@@ -1,0 +1,195 @@
+#ifndef DEVICE_AGENT_CUH
+#define DEVICE_AGENT_CUH
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cuda_runtime.h>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <queue>
+#include <thread>
+#include <vector>
+
+#include "buffer_types.cuh"
+#include "device_config.cuh"
+#include "scheduler_daemons.cuh"
+#include "workers.cuh"
+
+#ifdef ScoreBoard
+    #error "ScoreBoard is defined as a macro!"
+#endif
+
+// ============================================
+// Daemon Kernel - 128 threads, 2 blocks (Issuer + Watcher)
+// ============================================
+__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) daemon_kernel(
+    JobQueue* jq,
+    ScoreBoard* sb[], size_t sb_size,
+    TokenInBuffer* ti[], size_t ti_size,
+    TokenOutBuffer* to[], size_t to_size,
+    DaemonStatus* ds,
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
+);
+
+
+// ============================================
+// Worker Kernel - 16x16 blocks, 150 blocks
+// ============================================
+__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
+    JobQueue* jq,
+    WorkerStatusBoard* wsb,
+    ExpertMapLocal* eml,
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
+);
+
+// omni_entry block layout:
+//   block 0               – JobIssuer
+//   block 1               – ScoreBoardWatcher
+//   block 2               – HelpRequesterDaemon
+//   block 3               – HelpProviderDaemon
+//   blocks 4 .. 4+N_WORKERS_PER_DEVICE-1 – Workers
+// All state is accessed via __constant__ d_config; kernel is zero-arg.
+__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
+
+class DeviceAgent {
+public:
+    DeviceAgent(int physical_gpu, int logical_id);
+    ~DeviceAgent();
+
+    bool Initialize();
+    void LaunchKernels(cudaStream_t ws, cudaStream_t ds);
+    void StartMoveIn();   // starts DrainTokenQueue thread
+    void StartMoveOut();
+
+    // Called by HostScheduler to enqueue a token batch for this device.
+    // Blocks when the internal queue is at capacity (N_TOKEN_BUFFER entries).
+    void FeedToken(const float* h_data, size_t n_elements, uint32_t expert_id);
+
+    // Returns the current number of pending token batches in the queue.
+    // Used by HostScheduler for shortest-queue routing.
+    size_t TokenQueueSize() {
+        std::lock_guard<std::mutex> lock(token_queue_mutex_);
+        return token_queue_.size();
+    }
+
+    bool IsMoveInRunning()      const { return move_in_running_.load(); }
+    bool IsMoveOutRunning()     const { return move_out_running_.load(); }
+
+    void CheckInputBufferStatus();
+    void CheckOutputBufferStatus();
+    void CheckTokenQueueStatus();
+    void CheckHelpCoordStatus();
+
+    void PrintInputBuffers();
+    void PrintOutputBuffers();
+    void PrintFinalStatus(cudaStream_t stream);
+
+    uint32_t IsStopped() const { return (*h_stopFlag_).load(cuda::memory_order_relaxed); };
+    // Propagate stop to this device and any cascaded next device.
+    void Stop();
+
+    int GetGPUId() const { return gpu_; }
+
+    // Getters returning device pointer VALUES (addresses from cudaMalloc / cudaHostGetDevicePointer).
+    // These do NOT access device memory on the host — they just return stored pointer values
+    // so HostScheduler can build DeviceConfig and upload it via cudaMemcpyToSymbol.
+    HelpRequestQueue* GetDeviceHRQ()          const { return d_hrq_; }
+    HelpGrantList*    GetDeviceHGL()          const { return d_hgl_; }
+    HostMemcpyQueue*  GetDeviceHMQ()          const { return d_hmq_; }
+    SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
+    ExpertMapLocal*   GetDeviceEML()          const { return d_expMapLocal_; }
+    float*            GetExpertMatricesBase() const { return d_matrices_; }
+    ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
+    // Scheduling state getters
+    JobQueue*          GetDeviceJQ()        const { return d_jq_; }
+    DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
+    ScoreBoardWatcherStatus* GetDeviceSBWS() const { return d_sbws_; }
+    WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* GetDeviceStopFlag() const { return d_stopFlag_; }
+    TokenInBuffer**    GetDeviceTIB()       const { return d_tib_; }
+    TokenOutBuffer**   GetDeviceTOB()       const { return d_tob_; }
+
+    void UploadDeviceConfig(const DeviceConfig& cfg);
+    void StartMemcpyMonitor(cudaStream_t stream);
+
+private:
+
+    bool DeviceMemAlloc();
+
+    void CreateExperts();
+    void DrainTokenQueue();     // drain thread: dequeues requests and fills h_tib_ slots sequentially
+    void MonitorAndMoveDataToHost();
+
+    void MoveDataToHostAndCompare(float* src, size_t buf_size);
+    void CompareResults(const float* data, float target, size_t n);
+
+    void StopAllThreads();
+
+    // Token batch request for the internal producer-consumer queue
+    struct TokenBatchRequest {
+        const float* h_data;
+        size_t       n_elements;
+        uint32_t     expert_id;
+    };
+
+    int gpu_;
+    int logical_id_;
+
+    // per device memory allocation
+    TokenInBuffer* h_tib_[N_TOKEN_BUFFER];
+    TokenInBuffer* d_tib_container_[N_TOKEN_BUFFER]; // host pointer that holds the device pointers
+    TokenInBuffer** d_tib_ = nullptr;
+    TokenOutBuffer* h_tob_[N_TOKEN_BUFFER];
+    TokenOutBuffer* d_tob_container_[N_TOKEN_BUFFER];
+    TokenOutBuffer** d_tob_ = nullptr;
+
+    ExpertMapLocal* d_expMapLocal_;
+
+    float* d_matrices_;
+    float* d_inBuf_[N_TOKEN_BUFFER];
+    float* d_outBuf_[N_TOKEN_BUFFER];
+
+    int32_t h_expert_ids_[N_LOCAL_EXPERT_PER_DEVICE];
+    size_t h_expert_offsets_[N_LOCAL_EXPERT_PER_DEVICE];
+    float* h_matrices_;
+
+    JobQueue* d_jq_;
+    ScoreBoard* d_sb_container_[N_TOKEN_BUFFER];
+    ScoreBoard** d_sb_ = nullptr;
+    DaemonStatus* d_ds_;
+    WorkerStatusBoard* d_wsb_;
+    ScoreBoardWatcherStatus* d_sbws_;
+
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* h_stopFlag_{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* d_stopFlag_{0};
+
+    // Coordination structures — device-only (cudaMalloc), cross-device via P2P
+    HelpRequestQueue* d_hrq_{nullptr};
+    HelpGrantList*    d_hgl_{nullptr};
+    SwapExpertMap*    d_sem_{nullptr};
+    float*            d_swapBuf_{nullptr};  // backing weight memory for d_sem_->matrices
+
+    // Host-signaling queue — pinned-mapped (device writes, host reads)
+    HostMemcpyQueue*  h_hmq_{nullptr};  // host pointer
+    HostMemcpyQueue*  d_hmq_{nullptr};  // device pointer
+
+    // Host memcpy monitor thread
+    std::thread   memcpy_thread_;
+    cudaStream_t  memcpy_stream_{nullptr};
+
+    // Producer-consumer queue for incoming token batches (host → device)
+    std::queue<TokenBatchRequest> token_queue_;
+    std::mutex                    token_queue_mutex_;
+    std::condition_variable       token_queue_cv_;
+    bool                          feed_stop_{false};
+
+    std::thread move_in_thread_;
+    std::thread move_out_thread_;
+
+    std::atomic<bool> move_in_running_{false};
+    std::atomic<bool> move_out_running_{false};
+};
+
+#endif

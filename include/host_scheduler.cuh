@@ -1,0 +1,54 @@
+#ifndef HOST_SCHEDULER_CUH
+#define HOST_SCHEDULER_CUH
+
+#include <memory>
+#include <thread>
+#include <chrono>
+#include <cstdio>
+
+#include "device_agent.cuh"
+#include "coordinate_daemons.cuh"
+
+class HostScheduler {
+public:
+    HostScheduler() = default;
+    ~HostScheduler();
+
+    // gpu_ids: array of N_DEVICES physical GPU indices, mapping logical 0..N_DEVICES-1
+    bool Initialize(const int* gpu_ids);
+    void LaunchAll();
+    void WaitForStop();
+    void Shutdown();
+
+    bool IsAllStopped() const;
+
+    void CheckInputBufferStatus();
+    void CheckOutputBufferStatus();
+    void CheckTokenQueueStatus();
+    void CheckHelpCoordStatus();
+    void CheckRouterMapStatus();
+    void PrintFinalStatus();
+
+private:
+    void EnablePeerAccess();
+    void AllocateSharedRouterMap();
+    void WireUpCrossDevicePointers();
+    void StartMemcpyMonitors();
+    void StartDataFeeder();
+
+    int                          gpu_ids_[N_DEVICES]{};
+    std::unique_ptr<DeviceAgent> agents_[N_DEVICES];
+    cudaStream_t                 streams_[N_DEVICES]{};
+
+    // Shared ExpertRouterMap — one pinned-mapped copy; all devices write own column, host reads
+    ExpertRouterMap*             h_router_map_{nullptr};
+
+    // Dedicated streams for cudaMemcpyPeerAsync per device
+    cudaStream_t                 memcpy_streams_[N_DEVICES]{};
+
+    // Centralized data feeder — routes token batches to target devices via router_map
+    float*       h_feed_data_{nullptr};
+    std::thread  data_feeder_thread_;
+};
+
+#endif // HOST_SCHEDULER_CUH
