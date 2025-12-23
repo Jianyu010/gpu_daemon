@@ -20,7 +20,10 @@ def main(data_dir="data"):
     x0, x1 = x[:16], x[16:]
 
     y0 = W1 @ x0
-    a1 = np.sinh(y0)     # activation
+    a0 = np.sinh(y0)     # activation
+    y0 = W2 @ a0
+    y1 = W1 @ x1
+    a1 = np.sinh(y1)     # activation
     y1 = W2 @ a1
     logits = np.concatenate([y0, y1]).astype(np.float32)
     probs = softmax(logits)
