@@ -11,16 +11,15 @@ set -euo pipefail
 
 DATA_DIR="${1:-data}"
 APP_PATH="${2:-./app}"
-MAKE_TARGET="${3:-all}"
 
 echo "[1/4] Generating input binaries into: ${DATA_DIR}"
-python3 input/generate_data.py "${DATA_DIR}" || python3 generate_inputs.py
+python3 inputs/generate_data.py
 
 echo "[2/4] Computing Python reference outputs into: ${DATA_DIR}"
-python3 input/reference.py "${DATA_DIR}" || python3 reference.py
+python3 inputs/cpu_compute.py
 
-echo "[3/4] Building with make target: ${MAKE_TARGET}"
-make "${MAKE_TARGET}"
+echo "[3/4] Building with make target"
+make
 
 echo "[4/4] Running app: ${APP_PATH} ${DATA_DIR}"
 if [[ ! -x "${APP_PATH}" ]]; then
