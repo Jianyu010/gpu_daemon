@@ -6,3 +6,7 @@
 *.o
 
 app
+
+data/*
+
+run_docker.sh
