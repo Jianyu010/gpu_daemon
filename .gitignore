@@ -1,11 +1,19 @@
 .DS_Store
 **/.DS_Store
 
+# Claude
+.claude/
+CLAUDE.md
+node_modules/
+package.json
+package-lock.json
+
 .vscode
 
 *.o
 
 app
+build/
 
 data/*
 
