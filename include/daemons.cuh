@@ -59,10 +59,23 @@ __device__ void JobIssuer(
 );
 
 __device__ void ScoreBoardWatcher(
-    ScoreBoard* sb[], // should contain a bunch of scoreboards  
+    ScoreBoard* sb[], // should contain a bunch of scoreboards
     size_t sb_size,
     ScoreBoardWatcherStatus* sbws,
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
+);
+
+// Daemon that watches the JobQueue count with a 1-second sliding window.
+// If count never reaches 0 within the window, sets bsr->triggered to signal
+// the host that this device is fully loaded and a new device should be spun up.
+// Mirrors ScoreBoardWatcher in structure: thread 0 drives all logic, all 256
+// threads sync each iteration so the block can be woken/stopped uniformly.
+__device__ void ReportBusyStatus(
+    JobQueue* jq,
+    BusyStatusReport* bsr,
+    BusyWatcherStatus* bws,
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag,
+    uint64_t timer_cycles = 1410000000ULL // ~1 s at 1.41 GHz (A100 base clock)
 );
 
 

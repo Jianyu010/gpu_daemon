@@ -396,6 +396,82 @@ __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb, ScoreBoardWatcherStatus* s
     return result;
 }
 
+// ---------------------------------------------------------------------------
+// ReportBusyStatus daemon  (block 2 in omni_entry)
+//
+// Sliding-window algorithm:
+//   • Maintains a 1-second window tracked by clock64().
+//   • Every iteration it reads jq->count.
+//   • If count == 0 at any point inside the window the queue is draining fine;
+//     we record that we saw an empty queue and reset the window start.
+//   • When a full window elapses without count ever being 0 the device is
+//     saturated: write bsr->triggered=1 so the host BusyWatcher thread can
+//     launch the whole system on the next device.
+//   • After triggering (whether or not the host has acked) always open a new
+//     window — we don't want to spam triggers.
+//
+// Thread coordination mirrors ScoreBoardWatcher:
+//   thread 0  — drives all logic via __shared__ state
+//   all 256t  — hit __syncthreads() each iteration to keep the block alive
+//              and __nanosleep() together to reduce power draw while polling.
+// ---------------------------------------------------------------------------
+__device__ void ReportBusyStatus(
+    JobQueue* jq,
+    BusyStatusReport* bsr,
+    BusyWatcherStatus* bws,
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag,
+    uint64_t timer_cycles
+)
+{
+    const ThreadLayout t = LinearThreadLayout();
+
+    __shared__ uint64_t window_start;
+    __shared__ bool     saw_zero_in_window;
+
+    if (t.linear_id == 0) {
+        bws->status.store(BW_INITIATED, cuda::memory_order_release);
+        window_start       = clock64();
+        saw_zero_in_window = false;
+    }
+    __syncthreads();
+
+    while ((*stop_flag).load(cuda::memory_order_acquire) == 0) {
+
+        if (t.linear_id == 0) {
+            bws->status.store(BW_MONITORING, cuda::memory_order_release);
+            bws->heartbeat.fetch_add(1u, cuda::memory_order_relaxed);
+
+            uint32_t count = jq->count.load(cuda::memory_order_acquire);
+            if (count == 0) {
+                // Queue drained at least once — healthy; slide the window forward.
+                saw_zero_in_window = true;
+                window_start       = clock64();
+            }
+
+            uint64_t elapsed = clock64() - window_start;
+            if (elapsed >= timer_cycles) {
+                if (!saw_zero_in_window) {
+                    // Full 1-s window without an empty queue → signal host.
+                    bsr->triggered.store(1u, cuda::memory_order_release);
+                    bws->status.store(BW_TRIGGERED, cuda::memory_order_release);
+                    bws->n_triggered.fetch_add(1u, cuda::memory_order_relaxed);
+                    __threadfence_system(); // ensure host sees the write
+                }
+                // Open a fresh window regardless of whether we triggered.
+                window_start       = clock64();
+                saw_zero_in_window = false;
+            }
+        }
+
+        __syncthreads();
+        __nanosleep(64); // same cadence as ScoreBoardWatcher
+    }
+
+    if (t.linear_id == 0) {
+        bws->status.store(BW_RETURNED, cuda::memory_order_release);
+    }
+}
+
 __device__ void ScoreBoardWatcher(
     ScoreBoard* sb[], // should contain a bunch of scoreboards  
     size_t sb_size,

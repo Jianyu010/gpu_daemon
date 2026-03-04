@@ -107,6 +107,22 @@ struct ScoreBoardWatcherStatus {
     cuda::atomic<uint32_t, cuda::thread_scope_block> check_result{0};
 };
 
+// Status flags for the ReportBusyStatus device daemon (block 2 in omni_entry).
+// Mirrors ScoreBoardWatcherFlags in structure and purpose.
+enum BusyWatcherFlags {
+    BW_NOT_INITIATED,
+    BW_INITIATED,
+    BW_MONITORING,  // actively polling JobQueue count each iteration
+    BW_TRIGGERED,   // busy detected: set flag to host, reset window
+    BW_RETURNED
+};
+
+struct BusyWatcherStatus {
+    cuda::atomic<BusyWatcherFlags, cuda::thread_scope_block> status{BW_NOT_INITIATED};
+    cuda::atomic<uint64_t, cuda::thread_scope_block> heartbeat{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_block> n_triggered{0}; // cumulative trigger count
+};
+
 __device__ __host__ const char* BufferStatusToString(BufferStatus status);
 
 const char* WorkerStatusFlagsToString(WorkerStatusFlags status);
@@ -118,6 +134,8 @@ const char* DaemonStatusFlagsToString(DaemonStatusFlags status);
 const char* DaemonReturnCodeToString(DaemonReturnCode code);
 
 const char* ScoreBoardWatcherStatusFlagsToString(ScoreBoardWatcherFlags status);
+
+const char* BusyWatcherFlagsToString(BusyWatcherFlags status);
 
 __device__ ThreadLayout LinearThreadLayout();
 

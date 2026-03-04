@@ -123,6 +123,14 @@ struct JobQueue {
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};
 };
 
+// IPC flag written by the device ReportBusyStatus daemon, read by the host BusyWatcher thread.
+// Allocated as pinned mapped memory so both sides can access it directly.
+struct BusyStatusReport {
+    // Device sets triggered=1 after a full timer window with count never hitting 0.
+    // Host resets to 0 after handling (launching next device).
+    cuda::atomic<uint32_t, cuda::thread_scope_system> triggered{0};
+};
+
 // mailbox communication on one device, among host, daemons and workers
 // struct Mailbox_Local {
 //     JobQueue* jq;

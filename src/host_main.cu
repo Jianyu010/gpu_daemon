@@ -47,6 +47,13 @@ HostToDeviceCommunicator::~HostToDeviceCommunicator()
     // CUDA_CHECK(cudaFree(d_wsb_));
     // CUDA_CHECK(cudaFree(d_stopFlag_));
 
+    // Destroy streams we own (created for cascaded-device launch).
+    if (owns_streams_) {
+        cudaStreamDestroy(ws_);
+        cudaStreamDestroy(ds_);
+        printf("[Host] streams destroyed for device %d\n", gpu_);
+    }
+
     cudaPointerAttributes attr;
     err = cudaPointerGetAttributes(&attr, d_matrices_);
     printf("[Host] d_matrices_=%p attributes: type=%d device=%d (error: %s)\n",
@@ -104,13 +111,17 @@ void HostToDeviceCommunicator::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // );
 
     dim3 worker_block(16, 16);
-    omni_entry<<<N_WORKERS_PER_DEVICE + 2, worker_block, 0, ds>>> (
+    // Block layout: 0=JobIssuer, 1=ScoreBoardWatcher, 2=ReportBusyStatus,
+    //               3..N_WORKERS_PER_DEVICE+2 = Workers
+    omni_entry<<<N_WORKERS_PER_DEVICE + 3, worker_block, 0, ds>>> (
         d_jq_,
         d_sb_, N_TOKEN_BUFFER,
         d_tib_, N_TOKEN_BUFFER,
         d_tob_, N_TOKEN_BUFFER,
         d_ds_,
         d_sbws_,
+        d_bsr_,
+        d_bws_,
         d_stopFlag_,
         d_wsb_,
         d_expMapLocal_
@@ -189,6 +200,17 @@ void HostToDeviceCommunicator::CheckScoreBoardStatus()
           jobs_expected,
           workers_str[0] ? workers_str : "none");
   }
+}
+
+void HostToDeviceCommunicator::CheckBusyWatcherStatus()
+{
+    auto status      = h_bws_->status.load(cuda::memory_order_acquire);
+    auto heartbeat   = h_bws_->heartbeat.load(cuda::memory_order_acquire);
+    auto n_triggered = h_bws_->n_triggered.load(cuda::memory_order_acquire);
+    auto triggered   = h_bsr_->triggered.load(cuda::memory_order_acquire);
+
+    printf("[BusyWatcher] device=%d | status: %s | heartbeat: %lu | n_triggered: %u | flag: %u\n",
+           gpu_, BusyWatcherFlagsToString(status), heartbeat, n_triggered, triggered);
 }
 
 void HostToDeviceCommunicator::CheckScoreBoardWatcherStatus()
@@ -408,6 +430,18 @@ bool HostToDeviceCommunicator::DeviceMemAlloc()
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_sbws_, (void*)h_sbws_, 0));
     printf("[DeviceMemAlloc] ScoreBoardWatcherStatus set\n");
 
+    // BusyStatusReport: device ReportBusyStatus daemon writes; host BusyWatcher reads.
+    CUDA_CHECK(cudaHostAlloc((void**)&h_bsr_, sizeof(BusyStatusReport), cudaHostAllocMapped));
+    memset(h_bsr_, 0, sizeof(BusyStatusReport));
+    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_bsr_, (void*)h_bsr_, 0));
+    printf("[DeviceMemAlloc] BusyStatusReport set\n");
+
+    // BusyWatcherStatus: observability for the device daemon.
+    CUDA_CHECK(cudaHostAlloc((void**)&h_bws_, sizeof(BusyWatcherStatus), cudaHostAllocMapped));
+    memset(h_bws_, 0, sizeof(BusyWatcherStatus));
+    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_bws_, (void*)h_bws_, 0));
+    printf("[DeviceMemAlloc] BusyWatcherStatus set\n");
+
     return true;
 }
 
@@ -457,6 +491,91 @@ void HostToDeviceCommunicator::StartMoveOut() {
     });
 }
 
+void HostToDeviceCommunicator::StartBusyWatcher() {
+    if (busy_watcher_running_.exchange(true)) {
+        std::cerr << "BusyWatcher thread already running!" << std::endl;
+        return;
+    }
+
+    busy_watcher_thread_ = std::thread([this]() {
+        #ifdef __linux__
+        pthread_setname_np(pthread_self(), "BusyWatcher");
+        #endif
+
+        std::cout << "[BusyWatcher] thread started on device " << gpu_ << std::endl;
+
+        while ((*h_stopFlag_).load() == 0) {
+            MonitorBusyAndLaunchOnNewDevice();
+        }
+
+        std::cout << "[BusyWatcher] thread stopping on device " << gpu_ << std::endl;
+        busy_watcher_running_.store(false);
+    });
+}
+
+void HostToDeviceCommunicator::MonitorBusyAndLaunchOnNewDevice() {
+    while ((*h_stopFlag_).load(cuda::memory_order_relaxed) == 0) {
+        if (h_bsr_->triggered.load(cuda::memory_order_acquire) == 1) {
+            int next_device = gpu_ + 1;
+
+            if (next_device < (int)N_DEVICES && next_device_comm_ == nullptr) {
+                printf("[BusyWatcher] Device %d sustained busy — launching system on device %d\n",
+                       gpu_, next_device);
+                // Acknowledge (reset) the flag before launching so the device
+                // daemon can continue opening fresh windows without re-triggering.
+                h_bsr_->triggered.store(0u, cuda::memory_order_release);
+                LaunchOnNewDevice(next_device);
+            } else {
+                // Either no more devices or already launched; just clear the flag.
+                h_bsr_->triggered.store(0u, cuda::memory_order_release);
+                if (next_device >= (int)N_DEVICES) {
+                    printf("[BusyWatcher] Device %d busy but no more devices available (N_DEVICES=%zu)\n",
+                           gpu_, N_DEVICES);
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
+void HostToDeviceCommunicator::LaunchOnNewDevice(int device_id) {
+    printf("[Host] Launching full system on device %d\n", device_id);
+
+    CUDA_CHECK(cudaSetDevice(device_id));
+
+    next_device_comm_ = std::make_unique<HostToDeviceCommunicator>(device_id);
+    if (!next_device_comm_->Initialize()) {
+        fprintf(stderr, "[Host] Failed to initialize communicator for device %d\n", device_id);
+        next_device_comm_.reset();
+        CUDA_CHECK(cudaSetDevice(gpu_));
+        return;
+    }
+
+    // Create streams on the new device; the new communicator owns them.
+    CUDA_CHECK(cudaStreamCreateWithFlags(&next_device_comm_->ws_, cudaStreamNonBlocking));
+    CUDA_CHECK(cudaStreamCreateWithFlags(&next_device_comm_->ds_, cudaStreamNonBlocking));
+    next_device_comm_->owns_streams_ = true;
+
+    next_device_comm_->LaunchKernels(next_device_comm_->ws_, next_device_comm_->ds_);
+    next_device_comm_->StartMoveIn();
+    next_device_comm_->StartMoveOut();
+    next_device_comm_->StartBusyWatcher();
+
+    printf("[Host] System launched on device %d\n", device_id);
+
+    // Switch back to original device context.
+    CUDA_CHECK(cudaSetDevice(gpu_));
+}
+
+void HostToDeviceCommunicator::Stop() {
+    if (h_stopFlag_) {
+        h_stopFlag_->store(1u, cuda::memory_order_release);
+    }
+    if (next_device_comm_) {
+        next_device_comm_->Stop();
+    }
+}
+
 void HostToDeviceCommunicator::StopAllThreads() {
 
     if (move_in_thread_.joinable()) {
@@ -467,6 +586,15 @@ void HostToDeviceCommunicator::StopAllThreads() {
     if (move_out_thread_.joinable()) {
         move_out_thread_.join();
         std::cout << "MoveOut thread joined" << std::endl;
+    }
+
+    if (busy_watcher_thread_.joinable()) {
+        busy_watcher_thread_.join();
+        std::cout << "BusyWatcher thread joined" << std::endl;
+    }
+
+    if (next_device_comm_) {
+        next_device_comm_->StopAllThreads();
     }
 }
 
@@ -629,6 +757,8 @@ __global__ void __launch_bounds__(256, 1) omni_entry (
     TokenOutBuffer* to[], size_t to_size,
     DaemonStatus* ds,
     ScoreBoardWatcherStatus* sbws,
+    BusyStatusReport* bsr,
+    BusyWatcherStatus* bws,
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag,
     WorkerStatusBoard* wsb,
     ExpertMapLocal* eml
@@ -643,15 +773,19 @@ __global__ void __launch_bounds__(256, 1) omni_entry (
         // ScoreBoardWatcher
         ScoreBoardWatcher(sb, sb_size, sbws, stop_flag);
     }
+    else if (role == 2) {
+        // ReportBusyStatus — monitors JobQueue saturation, triggers host on sustained load
+        ReportBusyStatus(jq, bsr, bws, stop_flag);
+    }
     else {
-        if (role >= N_WORKERS_PER_DEVICE + 2) return;
+        if (role >= N_WORKERS_PER_DEVICE + 3) return;
         PersistentCore(
             jq,
             wsb,
             eml,
-            role - 2,
+            role - 3,       // worker_id: 0-based, shifted by 3 daemon blocks
             stop_flag,
-            1410000000          // retry_limit
+            1410000000      // retry_limit
         );
-    } 
+    }
 }
