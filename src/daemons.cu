@@ -166,7 +166,7 @@ __device__ void Termination(
 }
 
 __device__ void JobIssuer(
-    JobQueue* jq, // one jobqueue
+    JobQueue** jqs, size_t n_workers,
     ScoreBoard* sb[], // should contain a bunch of scoreboards
     size_t sb_size,
     TokenInBuffer* ti[], // should contain 2 buffers for pingpong usage
@@ -270,17 +270,19 @@ __device__ void JobIssuer(
                 j.output_row_end = tile.row_end;
                 j.expert = this_buffer_out->expert;
                 
-                failed = !try_enqueue(jq, j, this_sb, retry_limit);
+                failed = !try_enqueue(jqs[idx % n_workers], j, this_sb, retry_limit);
                 if (failed) {
                     printf("=== DAEMON ENQUEUE FAILURE ===\n");
                     printf("Failed at tile index: %u\n", idx);
                     printf("Total tiles expected: %u\n", n_tiles_total);
                     printf("Stripe width (blockDim.x): %u\n", t.stride);
-                    printf("JobQueue capacity: %u\n", jq->capacity);
-                    printf("JobQueue head: %u, tail: %u, count: %d\n", 
-                        jq->head.load(cuda::memory_order_relaxed),
-                        jq->tail.load(cuda::memory_order_relaxed),
-                        jq->count.load(cuda::memory_order_relaxed));
+                    JobQueue* dbg_jq = jqs[idx % n_workers];
+                    printf("JobQueue[%u] capacity: %u\n", idx % n_workers, dbg_jq->capacity);
+                    printf("JobQueue[%u] head: %u, tail: %u, count: %d\n",
+                        idx % n_workers,
+                        dbg_jq->head.load(cuda::memory_order_relaxed),
+                        dbg_jq->tail.load(cuda::memory_order_relaxed),
+                        dbg_jq->count.load(cuda::memory_order_relaxed));
                     printf("ScoreBoard: epoch=%d, jobs_expected=%u, jobs_finished=%u\n",
                         this_sb->epoch_id,
                         this_sb->n_jobs_expected.load(cuda::memory_order_relaxed),
@@ -416,7 +418,7 @@ __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb, ScoreBoardWatcherStatus* s
 //              and __nanosleep() together to reduce power draw while polling.
 // ---------------------------------------------------------------------------
 __device__ void ReportBusyStatus(
-    JobQueue* jq,
+    JobQueue** jqs, size_t n_workers,
     BusyStatusReport* bsr,
     BusyWatcherStatus* bws,
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag,
@@ -441,7 +443,10 @@ __device__ void ReportBusyStatus(
             bws->status.store(BW_MONITORING, cuda::memory_order_release);
             bws->heartbeat.fetch_add(1u, cuda::memory_order_relaxed);
 
-            uint32_t count = jq->count.load(cuda::memory_order_acquire);
+            uint32_t count = 0;
+            for (size_t i = 0; i < n_workers; i++) {
+                count += jqs[i]->count.load(cuda::memory_order_acquire);
+            }
             if (count == 0) {
                 // Queue drained at least once — healthy; slide the window forward.
                 saw_zero_in_window = true;

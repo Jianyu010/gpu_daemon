@@ -45,7 +45,7 @@ __device__ bool check_all_zero(volatile uint32_t* active_workers, int n);
 __device__ bool CheckJobDone(ScoreBoard* sb);
 
 __device__ void JobIssuer(
-    JobQueue* jq, // one jobqueue
+    JobQueue** jqs, size_t n_workers,
     ScoreBoard* sb[], // should contain a bunch of scoreboards
     size_t sb_size,
     TokenInBuffer* ti[], // should contain 2 buffers for pingpong usage
@@ -71,7 +71,7 @@ __device__ void ScoreBoardWatcher(
 // Mirrors ScoreBoardWatcher in structure: thread 0 drives all logic, all 256
 // threads sync each iteration so the block can be woken/stopped uniformly.
 __device__ void ReportBusyStatus(
-    JobQueue* jq,
+    JobQueue** jqs, size_t n_workers,
     BusyStatusReport* bsr,
     BusyWatcherStatus* bws,
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag,

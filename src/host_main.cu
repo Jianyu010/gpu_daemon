@@ -114,7 +114,7 @@ void HostToDeviceCommunicator::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // Block layout: 0=JobIssuer, 1=ScoreBoardWatcher, 2=ReportBusyStatus,
     //               3..N_WORKERS_PER_DEVICE+2 = Workers
     omni_entry<<<N_WORKERS_PER_DEVICE + 3, worker_block, 0, ds>>> (
-        d_jq_,
+        d_jqs_, N_WORKERS_PER_DEVICE,
         d_sb_, N_TOKEN_BUFFER,
         d_tib_, N_TOKEN_BUFFER,
         d_tob_, N_TOKEN_BUFFER,
@@ -148,10 +148,14 @@ void HostToDeviceCommunicator::CheckOutputBufferStatus()
 
 void HostToDeviceCommunicator::CheckJobQueueInfo()
 {
-    printf("[JobQueue] capacity at %u\n", h_jq_->capacity);
-    printf("[JobQueue] Head at %u\n", h_jq_->head.load(cuda::memory_order_relaxed));
-    printf("[JobQueue] Tail at %u\n", h_jq_->tail.load(cuda::memory_order_relaxed));
-    printf("[JobQueue] Count at %u\n", h_jq_->count.load(cuda::memory_order_relaxed));
+    JobQueue h_jq;
+    CUDA_CHECK(cudaMemcpy(&h_jq, d_jq_container_[0], sizeof(JobQueue), cudaMemcpyDeviceToHost));
+    printf("[JobQueue 0/%zu] capacity=%u | head=%u | tail=%u | count=%u\n",
+        N_WORKERS_PER_DEVICE,
+        h_jq.capacity,
+        h_jq.head.load(cuda::memory_order_relaxed),
+        h_jq.tail.load(cuda::memory_order_relaxed),
+        h_jq.count.load(cuda::memory_order_relaxed));
 }
 
 void HostToDeviceCommunicator::CheckDaemonStatus()
@@ -164,12 +168,14 @@ void HostToDeviceCommunicator::CheckDaemonStatus()
 
 void HostToDeviceCommunicator::CheckWorkerStatus()
 {
+    WorkerStatusBoard h_wsb;
+    CUDA_CHECK(cudaMemcpy(&h_wsb, d_wsb_, sizeof(WorkerStatusBoard), cudaMemcpyDeviceToHost));
     for (int i = 0; i < 3; i++){
-        printf("[Worker%d] status %s, return code %s\n", 
+        printf("[Worker%d] status %s, return code %s\n",
             i,
-            WorkerStatusFlagsToString((*h_wsb_)[i].status.load(cuda::memory_order_relaxed)),
-            WorkerReturnCodeToString((*h_wsb_)[i].return_code.load(cuda::memory_order_relaxed)));
-        printf("[Worker] HeartBeat %lu\n", (*h_wsb_)[i].heartbeat.load(cuda::memory_order_relaxed));
+            WorkerStatusFlagsToString(h_wsb[i].status.load(cuda::memory_order_relaxed)),
+            WorkerReturnCodeToString(h_wsb[i].return_code.load(cuda::memory_order_relaxed)));
+        printf("[Worker] HeartBeat %lu\n", h_wsb[i].heartbeat.load(cuda::memory_order_relaxed));
     }
 }
 
@@ -204,9 +210,11 @@ void HostToDeviceCommunicator::CheckScoreBoardStatus()
 
 void HostToDeviceCommunicator::CheckBusyWatcherStatus()
 {
-    auto status      = h_bws_->status.load(cuda::memory_order_acquire);
-    auto heartbeat   = h_bws_->heartbeat.load(cuda::memory_order_acquire);
-    auto n_triggered = h_bws_->n_triggered.load(cuda::memory_order_acquire);
+    BusyWatcherStatus h_bws;
+    CUDA_CHECK(cudaMemcpy(&h_bws, d_bws_, sizeof(BusyWatcherStatus), cudaMemcpyDeviceToHost));
+    auto status      = h_bws.status.load(cuda::memory_order_relaxed);
+    auto heartbeat   = h_bws.heartbeat.load(cuda::memory_order_relaxed);
+    auto n_triggered = h_bws.n_triggered.load(cuda::memory_order_relaxed);
     auto triggered   = h_bsr_->triggered.load(cuda::memory_order_acquire);
 
     printf("[BusyWatcher] device=%d | status: %s | heartbeat: %lu | n_triggered: %u | flag: %u\n",
@@ -215,15 +223,17 @@ void HostToDeviceCommunicator::CheckBusyWatcherStatus()
 
 void HostToDeviceCommunicator::CheckScoreBoardWatcherStatus()
 {
-    auto status = h_sbws_->status.load(cuda::memory_order_acquire);
-    auto heartbeat = h_sbws_->heartbeat.load(cuda::memory_order_acquire);
-    auto sb_id = h_sbws_->scoreboard_id.load(cuda::memory_order_acquire);
+    ScoreBoardWatcherStatus h_sbws;
+    CUDA_CHECK(cudaMemcpy(&h_sbws, d_sbws_, sizeof(ScoreBoardWatcherStatus), cudaMemcpyDeviceToHost));
+    auto status = h_sbws.status.load(cuda::memory_order_relaxed);
+    auto heartbeat = h_sbws.heartbeat.load(cuda::memory_order_relaxed);
+    auto sb_id = h_sbws.scoreboard_id.load(cuda::memory_order_relaxed);
 
-    auto finished = h_sbws_->n_jobs_finished.load(cuda::memory_order_acquire);
-    auto expected = h_sbws_->n_jobs_expected.load(cuda::memory_order_acquire);
-    auto in_use = h_sbws_->in_use.load(cuda::memory_order_acquire);
-    auto workers_sum = h_sbws_->active_workers_sum.load(cuda::memory_order_acquire);
-    auto check_result = h_sbws_->check_result.load(cuda::memory_order_acquire);
+    auto finished = h_sbws.n_jobs_finished.load(cuda::memory_order_relaxed);
+    auto expected = h_sbws.n_jobs_expected.load(cuda::memory_order_relaxed);
+    auto in_use = h_sbws.in_use.load(cuda::memory_order_relaxed);
+    auto workers_sum = h_sbws.active_workers_sum.load(cuda::memory_order_relaxed);
+    auto check_result = h_sbws.check_result.load(cuda::memory_order_relaxed);
 
     printf("[ScoreBoardWatcher] status: %s | heartbeat: %lu | current_sb: %u\n",
            ScoreBoardWatcherStatusFlagsToString(status), heartbeat, sb_id);
@@ -371,15 +381,18 @@ bool HostToDeviceCommunicator::DeviceMemAlloc()
     // h_jq.count = 0;
     // cudaMalloc(&d_jq_, sizeof(JobQueue));
     // cudaMemcpy(d_jq_, &h_jq, sizeof(JobQueue), cudaMemcpyHostToDevice);
-    CUDA_CHECK(cudaHostAlloc((void**)&h_jq_, sizeof(JobQueue), cudaHostAllocMapped));
-    memset(h_jq_, 0, sizeof(JobQueue));
-    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_jq_, (void*)h_jq_, 0));
-    h_jq_->capacity = JOBQUEUE_CAPACITY;
-    h_jq_->head = 0;
-    h_jq_->tail = 0;
-    h_jq_->count = 0;
-
-    printf("[DeviceMemAlloc] JobQueue set\n");
+    {
+        const size_t cap_offset = offsetof(JobQueue, capacity);
+        const uint32_t cap = JOBQUEUE_CAPACITY;
+        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
+            CUDA_CHECK(cudaMalloc(&d_jq_container_[i], sizeof(JobQueue)));
+            CUDA_CHECK(cudaMemset(d_jq_container_[i], 0, sizeof(JobQueue)));
+            CUDA_CHECK(cudaMemcpy((char*)d_jq_container_[i] + cap_offset, &cap, sizeof(uint32_t), cudaMemcpyHostToDevice));
+        }
+        CUDA_CHECK(cudaMalloc(&d_jqs_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*)));
+        CUDA_CHECK(cudaMemcpy(d_jqs_, d_jq_container_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] JobQueues set (%zu workers)\n", N_WORKERS_PER_DEVICE);
 
     // create scoreboards
     // ScoreBoard h_sb{};
@@ -420,14 +433,12 @@ bool HostToDeviceCommunicator::DeviceMemAlloc()
     // cudaMalloc(&d_wsb_, sizeof(WorkerStatusBoard));
     // WorkerStatusBoard h_wsb{};
     // cudaMemcpy(d_wsb_, &h_wsb, sizeof(WorkerStatusBoard), cudaMemcpyHostToDevice);
-    CUDA_CHECK(cudaHostAlloc((void**)&h_wsb_, sizeof(WorkerStatusBoard), cudaHostAllocMapped));
-    memset(h_wsb_, 0, sizeof(WorkerStatusBoard));
-    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_wsb_, (void*)h_wsb_, 0));
+    CUDA_CHECK(cudaMalloc(&d_wsb_, sizeof(WorkerStatusBoard)));
+    CUDA_CHECK(cudaMemset(d_wsb_, 0, sizeof(WorkerStatusBoard)));
     printf("[DeviceMemAlloc] WorkerStatusBoard set\n");
 
-    CUDA_CHECK(cudaHostAlloc((void**)&h_sbws_, sizeof(ScoreBoardWatcherStatus), cudaHostAllocMapped));
-    memset(h_sbws_, 0, sizeof(ScoreBoardWatcherStatus));
-    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_sbws_, (void*)h_sbws_, 0));
+    CUDA_CHECK(cudaMalloc(&d_sbws_, sizeof(ScoreBoardWatcherStatus)));
+    CUDA_CHECK(cudaMemset(d_sbws_, 0, sizeof(ScoreBoardWatcherStatus)));
     printf("[DeviceMemAlloc] ScoreBoardWatcherStatus set\n");
 
     // BusyStatusReport: device ReportBusyStatus daemon writes; host BusyWatcher reads.
@@ -437,9 +448,8 @@ bool HostToDeviceCommunicator::DeviceMemAlloc()
     printf("[DeviceMemAlloc] BusyStatusReport set\n");
 
     // BusyWatcherStatus: observability for the device daemon.
-    CUDA_CHECK(cudaHostAlloc((void**)&h_bws_, sizeof(BusyWatcherStatus), cudaHostAllocMapped));
-    memset(h_bws_, 0, sizeof(BusyWatcherStatus));
-    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_bws_, (void*)h_bws_, 0));
+    CUDA_CHECK(cudaMalloc(&d_bws_, sizeof(BusyWatcherStatus)));
+    CUDA_CHECK(cudaMemset(d_bws_, 0, sizeof(BusyWatcherStatus)));
     printf("[DeviceMemAlloc] BusyWatcherStatus set\n");
 
     return true;
@@ -708,18 +718,18 @@ void HostToDeviceCommunicator::CompareResults(const float* data, float target, s
 }
 
 __global__ void __launch_bounds__(256, 1) worker_kernel(
-    JobQueue* jq,
+    JobQueue** jqs, size_t n_workers,
     WorkerStatusBoard* wsb,
     ExpertMapLocal* eml,
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
 )
 {
     const uint32_t worker_id = blockIdx.x;
-    
+
     if (worker_id >= N_WORKERS_PER_DEVICE) return;
-    
+
     PersistentCore(
-        jq,
+        jqs[worker_id],
         wsb,
         eml,
         worker_id,
@@ -729,7 +739,7 @@ __global__ void __launch_bounds__(256, 1) worker_kernel(
 }
 
 __global__ void __launch_bounds__(256, 1) daemon_kernel(
-    JobQueue* jq,
+    JobQueue** jqs, size_t n_workers,
     ScoreBoard* sb[], size_t sb_size,
     TokenInBuffer* ti[], size_t ti_size,
     TokenOutBuffer* to[], size_t to_size,
@@ -739,10 +749,10 @@ __global__ void __launch_bounds__(256, 1) daemon_kernel(
 )
 {
     const uint32_t role = blockIdx.x;  // 0 = Issuer, 1 = Watcher
-    
+
     if (role == 0) {
         // JobIssuer
-        JobIssuer(jq, sb, sb_size, ti, ti_size, to, to_size, ds, stop_flag, 141000000, 100);
+        JobIssuer(jqs, n_workers, sb, sb_size, ti, ti_size, to, to_size, ds, stop_flag, 141000000, 100);
     }
     else if (role == 1) {
         // ScoreBoardWatcher
@@ -752,7 +762,7 @@ __global__ void __launch_bounds__(256, 1) daemon_kernel(
 
 
 __global__ void __launch_bounds__(256, 1) omni_entry (
-    JobQueue* jq,
+    JobQueue** jqs, size_t n_workers,
     ScoreBoard* sb[], size_t sb_size,
     TokenInBuffer* ti[], size_t ti_size,
     TokenOutBuffer* to[], size_t to_size,
@@ -768,7 +778,7 @@ __global__ void __launch_bounds__(256, 1) omni_entry (
     const uint32_t role = blockIdx.x;
     if (role == 0) {
         // JobIssuer
-        JobIssuer(jq, sb, sb_size, ti, ti_size, to, to_size, ds, stop_flag, 1410000000, 1410000000);
+        JobIssuer(jqs, n_workers, sb, sb_size, ti, ti_size, to, to_size, ds, stop_flag, 1410000000, 1410000000);
     }
     else if (role == 1) {
         // ScoreBoardWatcher
@@ -776,15 +786,16 @@ __global__ void __launch_bounds__(256, 1) omni_entry (
     }
     else if (role == 2) {
         // ReportBusyStatus — monitors JobQueue saturation, triggers host on sustained load
-        ReportBusyStatus(jq, bsr, bws, stop_flag);
+        ReportBusyStatus(jqs, n_workers, bsr, bws, stop_flag);
     }
     else {
         if (role >= N_WORKERS_PER_DEVICE + 3) return;
+        const uint32_t worker_id = role - 3;
         PersistentCore(
-            jq,
+            jqs[worker_id],
             wsb,
             eml,
-            role - 3,       // worker_id: 0-based, shifted by 3 daemon blocks
+            worker_id,
             stop_flag,
             1410000000      // retry_limit
         );

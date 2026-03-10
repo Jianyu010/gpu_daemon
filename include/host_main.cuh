@@ -21,7 +21,7 @@
 // Daemon Kernel - 128 threads, 2 blocks (Issuer + Watcher)
 // ============================================
 __global__ void __launch_bounds__(256, 1) daemon_kernel(
-    JobQueue* jq,
+    JobQueue** jqs, size_t n_workers,
     ScoreBoard* sb[], size_t sb_size,
     TokenInBuffer* ti[], size_t ti_size,
     TokenOutBuffer* to[], size_t to_size,
@@ -34,7 +34,7 @@ __global__ void __launch_bounds__(256, 1) daemon_kernel(
 // Worker Kernel - 16x16 blocks, 150 blocks
 // ============================================
 __global__ void __launch_bounds__(256, 1) worker_kernel(
-    JobQueue* jq,
+    JobQueue** jqs, size_t n_workers,
     WorkerStatusBoard* wsb,
     ExpertMapLocal* eml,
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
@@ -46,7 +46,7 @@ __global__ void __launch_bounds__(256, 1) worker_kernel(
 //   block 2               – ReportBusyStatus  (NEW)
 //   blocks 3 .. 3+N_WORKERS_PER_DEVICE-1 – Workers
 __global__ void __launch_bounds__(256, 1) omni_entry (
-    JobQueue* jq,
+    JobQueue** jqs, size_t n_workers,
     ScoreBoard* sb[], size_t sb_size,
     TokenInBuffer* ti[], size_t ti_size,
     TokenOutBuffer* to[], size_t to_size,
@@ -132,17 +132,15 @@ private:
     size_t h_expert_offsets_[N_LOCAL_EXPERT_PER_DEVICE];
     float* h_matrices_;
 
-    JobQueue* h_jq_;
-    JobQueue* d_jq_;
+    JobQueue* d_jq_container_[N_WORKERS_PER_DEVICE];
+    JobQueue** d_jqs_ = nullptr;
     ScoreBoard* h_sb_[N_TOKEN_BUFFER];
     ScoreBoard* d_sb_container_[N_TOKEN_BUFFER];
     ScoreBoard** d_sb_ = nullptr;
     DaemonStatus* h_ds_;
     DaemonStatus* d_ds_;
-    WorkerStatusBoard* h_wsb_;
     WorkerStatusBoard* d_wsb_;
 
-    ScoreBoardWatcherStatus* h_sbws_;
     ScoreBoardWatcherStatus* d_sbws_;
 
     // BusyStatusReport: device writes, host reads (pinned mapped memory).
@@ -150,7 +148,6 @@ private:
     BusyStatusReport* d_bsr_{nullptr};
 
     // BusyWatcherStatus: observability for the ReportBusyStatus daemon.
-    BusyWatcherStatus* h_bws_{nullptr};
     BusyWatcherStatus* d_bws_{nullptr};
 
     cuda::atomic<uint32_t, cuda::thread_scope_system>* h_stopFlag_{0};
