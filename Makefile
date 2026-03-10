@@ -1,28 +1,53 @@
-# Compiler
 NVCC := nvcc
-
-# Directories
 SRC_DIR := src
 INC_DIR := include
+BUILD_DIR := build
 
-# Compiler flags (tell it where to find headers)
-NVCC_FLAGS := -I$(INC_DIR) -O2 -rdc=true
+ARCH ?= sm_80
+DEBUG ?= 0
 
-# Find all .cu files in src/
-SRCS := $(wildcard $(SRC_DIR)/*.cu)
+INC_FLAGS := -I$(INC_DIR)
+STD_FLAGS := -std=c++17
+ARCH_FLAGS := -arch=$(ARCH)
+RDC_FLAGS := -rdc=true
 
-# Convert .cu filenames to .o filenames (e.g., src/main.cu -> src/main.o)
-OBJS := $(SRCS:.cu=.o)
+ifeq ($(DEBUG),1)
+  OPT_FLAGS := -O0 -g -G -lineinfo
+else
+  OPT_FLAGS := -O2
+endif
 
-# Main target
-app: $(OBJS)
+NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS)
+
+CU_SRCS  := $(wildcard $(SRC_DIR)/*.cu)
+CPP_SRCS := $(wildcard $(SRC_DIR)/*.cpp)
+CU_OBJS  := $(patsubst $(SRC_DIR)/%.cu,$(BUILD_DIR)/%.o,$(CU_SRCS))
+CPP_OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
+
+DLINK_OBJ := $(BUILD_DIR)/dlink.o
+TARGET    := $(BUILD_DIR)/persistent_test
+
+.PHONY: all clean
+
+all: $(TARGET)
+
+$(BUILD_DIR):
+	mkdir -p $(BUILD_DIR)
+
+$(TARGET): $(CU_OBJS) $(CPP_OBJS) $(DLINK_OBJ)
 	$(NVCC) $(NVCC_FLAGS) -o $@ $^
 
-# --- THE MISSING PART ---
-# This rule tells make how to build src/%.o from src/%.cu
-$(SRC_DIR)/%.o: $(SRC_DIR)/%.cu
+# compile CUDA files
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
-# ------------------------
+
+# compile C++ files
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -x c++ -c $< -o $@
+
+# device link step (required with -rdc=true across multiple .cu files)
+$(DLINK_OBJ): $(CU_OBJS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
 
 clean:
-	rm -f $(SRC_DIR)/*.o app
+	rm -rf $(BUILD_DIR)
