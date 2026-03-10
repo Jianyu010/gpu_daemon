@@ -518,13 +518,14 @@ void HostToDeviceCommunicator::MonitorBusyAndLaunchOnNewDevice() {
         if (h_bsr_->triggered.load(cuda::memory_order_acquire) == 1) {
             int next_device = gpu_ + 1;
 
-            if (next_device < (int)N_DEVICES && next_device_comm_ == nullptr) {
+            if (nDevices_ < (int)N_DEVICES && next_device_comm_ == nullptr) {
                 printf("[BusyWatcher] Device %d sustained busy — launching system on device %d\n",
                        gpu_, next_device);
                 // Acknowledge (reset) the flag before launching so the device
                 // daemon can continue opening fresh windows without re-triggering.
                 h_bsr_->triggered.store(0u, cuda::memory_order_release);
                 LaunchOnNewDevice(next_device);
+                nDevices_ += 1;
             } else {
                 // Either no more devices or already launched; just clear the flag.
                 h_bsr_->triggered.store(0u, cuda::memory_order_release);
