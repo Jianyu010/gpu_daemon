@@ -64,10 +64,10 @@ __device__ bool GEMMCompute(
     const uint32_t tile_height = job->output_row_end - job->output_row_beg;
     const uint32_t tile_width = job->output_col_end - job->output_col_beg;
     
-    // for (int i = 0; i < 64; i++) {
-    //     __nanosleep(1000 * 1000 * 1000);
-    //     __threadfence_block();
-    // }
+    for (int i = 0; i < 64; i++) {
+        __nanosleep(1000 * 1000 * 1000);
+        __threadfence_block();
+    }
 
     #pragma unroll
     for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {

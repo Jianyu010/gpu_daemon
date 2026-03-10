@@ -62,6 +62,7 @@ int main(int argc, char** argv) {
         comm.LaunchKernels(ws, ds);
         comm.StartMoveIn();
         comm.StartMoveOut();
+        comm.StartBusyWatcher();
 
         printf("[Host] Buffer Status right after kernel launch:\n");
         comm.CheckInputBufferStatus();
@@ -75,8 +76,9 @@ int main(int argc, char** argv) {
             milliseconds++;
             
             if (milliseconds % 100 == 0) {
-                std::cout << "[Host] Status: MoveIn=" << comm.IsMoveInRunning() 
-                         << ", MoveOut=" << comm.IsMoveOutRunning() 
+                std::cout << "[Host] Status: MoveIn=" << comm.IsMoveInRunning()
+                         << ", MoveOut=" << comm.IsMoveOutRunning()
+                         << ", BusyWatcher=" << comm.IsBusyWatcherRunning()
                          << ", Time=" << milliseconds << "ms" << std::endl;
                 
                 comm.CheckInputBufferStatus();
@@ -85,6 +87,7 @@ int main(int argc, char** argv) {
                 comm.CheckDaemonStatus();
                 comm.CheckScoreBoardStatus();
                 comm.CheckWorkerStatus();
+                comm.CheckBusyWatcherStatus();
                 // comm.CheckScoreBoardWatcherStatus();
             }
         }
@@ -97,6 +100,7 @@ int main(int argc, char** argv) {
         comm.CheckDaemonStatus();
         comm.CheckScoreBoardStatus();
         comm.CheckWorkerStatus();
+        comm.CheckBusyWatcherStatus();
         comm.CheckScoreBoardWatcherStatus();
         printf("\n[Host] Buffer content after device sync:\n");
         comm.PrintInputBuffers();
