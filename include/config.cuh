@@ -1,0 +1,93 @@
+#ifndef CONFIG_CUH
+#define CONFIG_CUH
+
+#include <cstdint>
+
+// ====================================================================
+// Compile-time constants
+// Changing these affects struct sizes, kernel launch configuration,
+// and tiling layout — a full recompile is required.
+// ====================================================================
+
+// --- Model / Expert ---
+static const size_t N_DEVICES                 = 3;
+static const size_t EXPERT_DIM_0              = 8192;
+static const size_t EXPERT_DIM_1              = EXPERT_DIM_0;
+static const size_t N_LOCAL_EXPERT_PER_DEVICE = 32;
+static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * EXPERT_DIM_1;
+static const size_t TOTAL_NUM_EXPERT          = N_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
+
+// --- Worker / Thread layout ---
+static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
+static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
+static const size_t ROW_DIM_PER_BLOCK    = 128;
+static const size_t COL_DIM_PER_BLOCK    = 128;
+static const size_t ROW_DIM_PER_THREAD   = 8;
+static const size_t COL_DIM_PER_THREAD   = 8;
+
+// --- Buffer / Queue ---
+static const size_t N_MAX_SWAP_EXPERT = 8;
+static const size_t JOBQUEUE_CAPACITY = 128;  // per-worker queue depth
+static const size_t N_ROWS_BUFFER     = 8192;
+static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * EXPERT_DIM_0;
+static const size_t N_MAX_TILE        = N_ROWS_BUFFER / ROW_DIM_PER_BLOCK * EXPERT_DIM_0 / COL_DIM_PER_BLOCK;
+static const size_t N_TOKEN_BUFFER    = 15;  // ring of input buffers; must be >= 2
+static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
+
+// --- Coordination ---
+static const size_t MAX_HELP_BLOCK_DURATION   = 1000 * 1000;   // 1 ms in nanoseconds
+static const size_t MAX_EXPERT_ID             = TOTAL_NUM_EXPERT;
+static const size_t HR_QUEUE_CAPACITY         = N_LOCAL_EXPERT_PER_DEVICE;
+static const size_t GRANT_LIST_CAPACITY       = N_MAX_SWAP_EXPERT;
+static const size_t HOST_MEMCPY_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * N_DEVICES;  // =16
+static const uint32_t HOTSPOT_SB_THRESHOLD    = 3;  // occupied input buffers per expert to declare hotspot
+
+
+// ====================================================================
+// Tunable parameters
+// Control timing, retry limits, and polling behavior.
+// These are passed as function arguments and do not affect struct
+// layout or kernel launch configuration.
+// ====================================================================
+
+// GPU polling delays (nanoseconds, passed to __nanosleep)
+static const uint32_t NANOSLEEP_POLL_DELAY_NS = 64;   // general polling spin delay
+static const uint32_t NANOSLEEP_SLOT_WAIT_NS  = 16;   // slot-ready spin delay
+
+// Provider-side idle retraction: polling cycles with n_act_job==0 before a
+// provider self-revokes an active swap slot (~10 ms at 64 ns per iteration).
+static const uint32_t PROVIDER_IDLE_RETRACT_ITERS =
+    (uint32_t)(10 * 1000 * 1000 / NANOSLEEP_POLL_DELAY_NS);
+
+// JobIssuer / PersistentCore retry limits
+static const uint64_t DAEMON_RETRY_LIMIT = 100;
+static const uint64_t OMNI_RETRY_LIMIT   = 1410000000;
+
+// Host-side monitor thread sleep (milliseconds)
+static const int HOST_MONITOR_SLEEP_MS = 1;
+
+
+// ====================================================================
+// Debug / test constants
+// Used only in diagnostic and test code paths.
+// ====================================================================
+
+// Dummy GEMM workload (workers.cu)
+static const int      GEMM_DUMMY_SLEEP_ITERS = 64;
+static const uint32_t NANOSLEEP_1S_NS        = 1000 * 1000 * 1000;
+
+// Diagnostic print limits (host_main.cu)
+static const int DEBUG_PRINT_BUFFER_ELEMENTS = 10;   // elements printed per buffer
+static const int DEBUG_MAX_ERROR_PRINT       = 10;   // max mismatch errors reported
+static const int DEBUG_CHECK_WORKER_LIMIT    = 3;    // workers checked in CheckWorkerStatus
+
+// ScoreBoard status string buffer sizes
+static const int SCOREBOARD_STR_BUF_SIZE = 64;
+static const int SCOREBOARD_STR_MAX_LEN  = 60;
+
+// Test data values
+static const float    TEST_INPUT_VALUE  = 1.0f;      // fill value for input buffers
+static const float    TEST_OUTPUT_VALUE = 2.0f;      // expected output (input 1.0 + expert_1 value 1.0)
+static const float    FLOAT_CMP_EPSILON = 1e-5f;     // tolerance for float comparison
+
+#endif // CONFIG_CUH

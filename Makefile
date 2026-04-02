@@ -17,7 +17,8 @@ else
   OPT_FLAGS := -O2
 endif
 
-NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS)
+WARN_FLAGS :=
+NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS)
 
 CU_SRCS  := $(wildcard $(SRC_DIR)/*.cu)
 CPP_SRCS := $(wildcard $(SRC_DIR)/*.cpp)
@@ -25,7 +26,7 @@ CU_OBJS  := $(patsubst $(SRC_DIR)/%.cu,$(BUILD_DIR)/%.o,$(CU_SRCS))
 CPP_OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 
 DLINK_OBJ := $(BUILD_DIR)/dlink.o
-TARGET    := $(BUILD_DIR)/persistent_test
+TARGET    := $(BUILD_DIR)/tapid_test
 
 .PHONY: all clean
 
