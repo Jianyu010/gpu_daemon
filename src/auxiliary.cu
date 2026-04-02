@@ -77,17 +77,6 @@ const char* ScoreBoardWatcherStatusFlagsToString(ScoreBoardWatcherFlags status) 
     }
 }
 
-const char* BusyWatcherFlagsToString(BusyWatcherFlags status) {
-    switch (status) {
-        case BW_NOT_INITIATED:  return "BW_NOT_INITIATED";
-        case BW_INITIATED:      return "BW_INITIATED";
-        case BW_MONITORING:     return "BW_MONITORING";
-        case BW_TRIGGERED:      return "BW_TRIGGERED";
-        case BW_RETURNED:       return "BW_RETURNED";
-        default:                return "UNKNOWN_BW_STATUS";
-    }
-}
-
 __device__ ThreadLayout LinearThreadLayout()
 {
     ThreadLayout t;

@@ -1,5 +1,8 @@
 #include "auxiliary.cuh"
+#include "device_config.cuh"
 #include "workers.cuh"
+
+extern __constant__ DeviceConfig d_config;
 
 __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
 {
@@ -10,7 +13,7 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
         tail = jq->tail.load(cuda::memory_order_acquire);
         if (head >= tail) {
             n_retry++;
-            __nanosleep(64);
+            __nanosleep(NANOSLEEP_POLL_DELAY_NS);
             continue; // head == tail, no new job
         }
         uint32_t slot = head % jq->capacity;
@@ -18,11 +21,11 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
         Slot &temp = jq->slots[slot];
         __threadfence();
 
-        if (jq->head.compare_exchange_strong(head, head + 1, 
+        if (jq->head.compare_exchange_strong(head, head + 1,
             cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
             while (temp.ready.load(cuda::memory_order_acquire) == 0) {
                 // slot acquired but job not ready by daemon yet
-                __nanosleep(16);
+                __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
             }
             j = temp.job;
             jq->count.fetch_sub(1u, cuda::memory_order_release);
@@ -36,12 +39,25 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
     return false;
 }
 
-__device__ float* FindExpertById(const uint32_t expert_id, const ExpertMapLocal* em)
-{ 
+__device__ float* FindExpertById(const uint32_t expert_id, const ExpertMapLocal* em,
+                                   uint32_t* out_swap_slot)
+{
+    *out_swap_slot = UINT32_MAX;
+    // Primary: local expert map
     #pragma unroll
     for (int i = 0; i < N_LOCAL_EXPERT_PER_DEVICE; i++) {
         if (em->ids[i] == expert_id) {
             return em->matrices + em->offsets[i];
+        }
+    }
+    // Fallback: swap expert map (weights loaded by provider daemon via host DMA)
+    SwapExpertMap* sem = d_config.local_sem;
+    for (int i = 0; i < (int)N_MAX_SWAP_EXPERT; i++) {
+        if (sem->slots[i].status.load(cuda::memory_order_acquire) == SE_ACTIVE
+                && sem->slots[i].id == expert_id) {
+            sem->slots[i].n_act_job.fetch_add(1u, cuda::memory_order_relaxed);
+            *out_swap_slot = (uint32_t)i;
+            return (float*)((char*)sem->matrices + sem->slots[i].offset);
         }
     }
     return nullptr;
@@ -64,8 +80,8 @@ __device__ bool GEMMCompute(
     const uint32_t tile_height = job->output_row_end - job->output_row_beg;
     const uint32_t tile_width = job->output_col_end - job->output_col_beg;
     
-    for (int i = 0; i < 64; i++) {
-        __nanosleep(1000 * 1000 * 1000);
+    for (int i = 0; i < GEMM_DUMMY_SLEEP_ITERS; i++) {
+        __nanosleep(NANOSLEEP_1S_NS);
         __threadfence_block();
     }
 
@@ -96,32 +112,30 @@ __device__ bool GEMMCompute(
     return true;
 }
 
-__device__ void PersistentCore(
-    JobQueue* jq, // one jobqueue
-    WorkerStatusBoard* wsb, // worker status board
-    ExpertMapLocal* eml,
-    uint32_t worker_id, // assigned by kernel entry
-    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag, // now try to stop with explicit CPU flag swapping
-    uint64_t retry_limit
-)
+__device__ void PersistentCore(uint32_t worker_id)
 {
-    (*wsb)[worker_id].status.store(W_INITIALIZED, cuda::memory_order_release);
+    (*d_config.wsb)[worker_id].status.store(W_INITIALIZED, cuda::memory_order_release);
     const ThreadLayout t = LinearThreadLayout();
     __shared__ Job s_j;
     __shared__ bool s_dequeued;
     __shared__ float* expert_head;
+    __shared__ uint32_t s_swap_slot;
 
-    while ((*stop_flag).load(cuda::memory_order_acquire) == 0) {
-        // similar to daemon, thread0 does ochestration, and all threads participate in the computation
+    while (d_config.stop_flag->load(cuda::memory_order_acquire) == 0) {
+        // thread 0 does orchestration; all threads participate in computation
         if (t.linear_id == 0) {
-            (*wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
-            s_dequeued = try_dequeue(jq, s_j, retry_limit);
-            // after each retry, exit this loop and check other conditions -- but do not exit the outer while loop
+            (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
+            s_dequeued = try_dequeue(d_config.jq, s_j, OMNI_RETRY_LIMIT);
             if (s_dequeued) {
-                expert_head = FindExpertById(s_j.expert, eml);
+                uint32_t found_swap_slot = UINT32_MAX;
+                expert_head = FindExpertById(s_j.expert, d_config.local_eml, &found_swap_slot);
                 if (expert_head == nullptr) {
-                    // could not find the expert? job sent to a wrong device but just report and continue for now
+                    // could not find the expert — job sent to wrong device; skip
+                    printf("[gpu%u worker%u] expert %u not found in local/swap map — job skipped\n",
+                        d_config.self_device_id, worker_id, s_j.expert);
                     s_dequeued = false;
+                } else {
+                    s_swap_slot = found_swap_slot;
                 }
             }
         }
@@ -131,16 +145,15 @@ __device__ void PersistentCore(
 
         // got a job, compute
         if (t.linear_id == 0) {
-            (*wsb)[worker_id].status.store(W_JOB_FETCHED, cuda::memory_order_release);
+            (*d_config.wsb)[worker_id].status.store(W_JOB_FETCHED, cuda::memory_order_release);
             s_j.sb->active_workers[worker_id] = 1;
             __threadfence();
         }
         bool job_done = GEMMCompute(&s_j, expert_head, t);
         if (!__syncthreads_and(job_done)) {
-            // some threads failed
             if (t.linear_id == 0) {
-                (*wsb)[worker_id].status.store(W_ERROR, cuda::memory_order_release);
-                (*wsb)[worker_id].return_code.store(W_FAILED_TO_FINISH_A_JOB, cuda::memory_order_release);
+                (*d_config.wsb)[worker_id].status.store(W_ERROR, cuda::memory_order_release);
+                (*d_config.wsb)[worker_id].return_code.store(W_FAILED_TO_FINISH_A_JOB, cuda::memory_order_release);
                 s_j.sb->active_workers[worker_id] = 0;
             }
             return;
@@ -148,15 +161,19 @@ __device__ void PersistentCore(
         __syncthreads();
         // job done
         if (t.linear_id == 0) {
-            (*wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
+            (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
             s_j.sb->active_workers[worker_id] = 0;
             s_j.sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
-            (*wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
+            (*d_config.wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
+            if (s_swap_slot != UINT32_MAX) {
+                d_config.local_sem->slots[s_swap_slot].n_act_job
+                    .fetch_sub(1u, cuda::memory_order_release);
+            }
         }
         __syncthreads();
     }
     if (t.linear_id == 0) {
-        (*wsb)[worker_id].status.store(W_RETURNED, cuda::memory_order_release);
-        (*wsb)[worker_id].return_code.store(W_END_BY_STOP_FLAG, cuda::memory_order_release);
+        (*d_config.wsb)[worker_id].status.store(W_RETURNED, cuda::memory_order_release);
+        (*d_config.wsb)[worker_id].return_code.store(W_END_BY_STOP_FLAG, cuda::memory_order_release);
     }
 }
