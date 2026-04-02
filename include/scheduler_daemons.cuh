@@ -34,7 +34,7 @@ __device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, TokenInBuffer* 
 
 // Device-state helpers — all device state accessed via d_config
 __device__ ScoreBoard* FetchScoreBoard();
-__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit);
+__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq);
 __device__ void Termination(ScoreBoard* sb, DaemonStatusFlags status, DaemonReturnCode code);
 __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb);
 

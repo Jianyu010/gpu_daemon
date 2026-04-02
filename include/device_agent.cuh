@@ -103,7 +103,7 @@ public:
     float*            GetExpertMatricesBase() const { return d_matrices_; }
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
     // Scheduling state getters
-    JobQueue*          GetDeviceJQ()        const { return d_jq_; }
+    JobQueue**         GetDeviceJQ()        const { return d_jq_; }
     DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
     ScoreBoardWatcherStatus* GetDeviceSBWS() const { return d_sbws_; }
     WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
@@ -155,7 +155,7 @@ private:
     size_t h_expert_offsets_[N_LOCAL_EXPERT_PER_DEVICE];
     float* h_matrices_;
 
-    JobQueue* d_jq_;
+    JobQueue** d_jq_;
     ScoreBoard* d_sb_container_[N_TOKEN_BUFFER];
     ScoreBoard** d_sb_ = nullptr;
     DaemonStatus* d_ds_;

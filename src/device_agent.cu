@@ -48,7 +48,14 @@ DeviceAgent::~DeviceAgent()
         cudaSetDevice(gpu_);
     }
 
-    CUDA_CHECK(cudaFree(d_jq_));
+    {
+        JobQueue* h_jq_ptrs[N_WORKERS_PER_DEVICE];
+        CUDA_CHECK(cudaMemcpy(h_jq_ptrs, d_jq_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyDeviceToHost));
+        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
+            CUDA_CHECK(cudaFree(h_jq_ptrs[i]));
+        }
+        CUDA_CHECK(cudaFree(d_jq_));
+    }
     CUDA_CHECK(cudaFree(d_ds_));
     CUDA_CHECK(cudaFree(d_wsb_));
     CUDA_CHECK(cudaFree(d_sbws_));
@@ -200,14 +207,18 @@ void DeviceAgent::PrintFinalStatus(cudaStream_t stream)
     CheckInputBufferStatus();
     CheckOutputBufferStatus();
 
-    // --- JobQueue ---
-    JobQueue h_jq;
-    CUDA_CHECK(cudaMemcpy(&h_jq, d_jq_, sizeof(JobQueue), cudaMemcpyDeviceToHost));
-    printf("[JobQueue] capacity=%u head=%u tail=%u count=%u\n",
-        h_jq.capacity,
-        h_jq.head.load(cuda::memory_order_relaxed),
-        h_jq.tail.load(cuda::memory_order_relaxed),
-        h_jq.count.load(cuda::memory_order_relaxed));
+    // --- JobQueues (per-worker) ---
+    {
+        JobQueue* h_jq_ptrs[N_WORKERS_PER_DEVICE];
+        CUDA_CHECK(cudaMemcpy(h_jq_ptrs, d_jq_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyDeviceToHost));
+        uint32_t total_count = 0;
+        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
+            JobQueue h_jq;
+            CUDA_CHECK(cudaMemcpy(&h_jq, h_jq_ptrs[i], sizeof(JobQueue), cudaMemcpyDeviceToHost));
+            total_count += h_jq.count.load(cuda::memory_order_relaxed);
+        }
+        printf("[JobQueue] %d per-worker queues, total pending count=%u\n", (int)N_WORKERS_PER_DEVICE, total_count);
+    }
 
     // --- JobIssuer (DaemonStatus) ---
     DaemonStatus h_ds;
@@ -391,14 +402,19 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemcpy(d_expMapLocal_, &h_expMapLocal, sizeof(ExpertMapLocal), cudaMemcpyHostToDevice));
     printf("[DeviceMemAlloc] expert map copied to device\n");
 
-    // create job queue
+    // create per-worker job queues
     {
-        JobQueue h_jq{};
-        h_jq.capacity = JOBQUEUE_CAPACITY;
-        CUDA_CHECK(cudaMalloc(&d_jq_, sizeof(JobQueue)));
-        CUDA_CHECK(cudaMemcpy(d_jq_, &h_jq, sizeof(JobQueue), cudaMemcpyHostToDevice));
+        JobQueue* h_jq_ptrs[N_WORKERS_PER_DEVICE];
+        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
+            JobQueue h_jq{};
+            h_jq.capacity = JOBQUEUE_CAPACITY;
+            CUDA_CHECK(cudaMalloc(&h_jq_ptrs[i], sizeof(JobQueue)));
+            CUDA_CHECK(cudaMemcpy(h_jq_ptrs[i], &h_jq, sizeof(JobQueue), cudaMemcpyHostToDevice));
+        }
+        CUDA_CHECK(cudaMalloc(&d_jq_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*)));
+        CUDA_CHECK(cudaMemcpy(d_jq_, h_jq_ptrs, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyHostToDevice));
     }
-    printf("[DeviceMemAlloc] JobQueue set\n");
+    printf("[DeviceMemAlloc] JobQueues set (%d per-worker queues)\n", (int)N_WORKERS_PER_DEVICE);
 
     // create scoreboards
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {

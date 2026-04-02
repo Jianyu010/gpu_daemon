@@ -27,7 +27,7 @@ static const size_t COL_DIM_PER_THREAD   = 8;
 
 // --- Buffer / Queue ---
 static const size_t N_MAX_SWAP_EXPERT = 8;
-static const size_t JOBQUEUE_CAPACITY = 2048;
+static const size_t JOBQUEUE_CAPACITY = 128;  // per-worker queue depth
 static const size_t N_ROWS_BUFFER     = 8192;
 static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * EXPERT_DIM_0;
 static const size_t N_MAX_TILE        = N_ROWS_BUFFER / ROW_DIM_PER_BLOCK * EXPERT_DIM_0 / COL_DIM_PER_BLOCK;

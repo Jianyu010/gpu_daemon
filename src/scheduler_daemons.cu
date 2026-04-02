@@ -81,30 +81,30 @@ __device__ ScoreBoard* FetchScoreBoard()
     return nullptr;
 }
 
-__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit)
+__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq)
 {
 	uint32_t head, tail;
     uint32_t n_retry = 0;
     while (true) {
-        head = d_config.jq->head.load(cuda::memory_order_acquire);
-        tail = d_config.jq->tail.load(cuda::memory_order_acquire);
-        if (tail - head >= d_config.jq->capacity) {
+        head = jq->head.load(cuda::memory_order_acquire);
+        tail = jq->tail.load(cuda::memory_order_acquire);
+        if (tail - head >= jq->capacity) {
             n_retry++;
             __nanosleep(NANOSLEEP_POLL_DELAY_NS);
             continue;
         }
 
-        uint32_t slot = tail % d_config.jq->capacity;
+        uint32_t slot = tail % jq->capacity;
 
-        if (d_config.jq->tail.compare_exchange_strong(tail, tail + 1,
+        if (jq->tail.compare_exchange_strong(tail, tail + 1,
             cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-            while (d_config.jq->slots[slot].ready.load(cuda::memory_order_acquire) == 1) {
+            while (jq->slots[slot].ready.load(cuda::memory_order_acquire) == 1) {
                 __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
             }
-            d_config.jq->slots[slot].job = j;
-            d_config.jq->count.fetch_add(1u, cuda::memory_order_release);
+            jq->slots[slot].job = j;
+            jq->count.fetch_add(1u, cuda::memory_order_release);
             __threadfence();
-            d_config.jq->slots[slot].ready.store(1u, cuda::memory_order_release);
+            jq->slots[slot].ready.store(1u, cuda::memory_order_release);
             sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
             return true;
         }
@@ -229,17 +229,18 @@ __device__ void JobIssuer()
                 j.output_row_end = tile.row_end;
                 j.expert = this_buffer_out->expert;
 
-                failed = !try_enqueue(j, this_sb, OMNI_RETRY_LIMIT);
+                uint32_t tgt = idx % N_WORKERS_PER_DEVICE;
+                failed = !try_enqueue(j, this_sb, OMNI_RETRY_LIMIT, d_config.jq[tgt]);
                 if (failed) {
                     printf("=== DAEMON ENQUEUE FAILURE ===\n");
                     printf("Failed at tile index: %u\n", idx);
                     printf("Total tiles expected: %u\n", n_tiles_total);
                     printf("Stripe width (blockDim.x): %u\n", t.stride);
-                    printf("JobQueue capacity: %u\n", d_config.jq->capacity);
-                    printf("JobQueue head: %u, tail: %u, count: %d\n",
-                        d_config.jq->head.load(cuda::memory_order_relaxed),
-                        d_config.jq->tail.load(cuda::memory_order_relaxed),
-                        d_config.jq->count.load(cuda::memory_order_relaxed));
+                    printf("JobQueue[%u] capacity: %u\n", tgt, d_config.jq[tgt]->capacity);
+                    printf("JobQueue[%u] head: %u, tail: %u, count: %d\n", tgt,
+                        d_config.jq[tgt]->head.load(cuda::memory_order_relaxed),
+                        d_config.jq[tgt]->tail.load(cuda::memory_order_relaxed),
+                        d_config.jq[tgt]->count.load(cuda::memory_order_relaxed));
                     printf("ScoreBoard: epoch=%d, jobs_expected=%u, jobs_finished=%u\n",
                         this_sb->epoch_id,
                         this_sb->n_jobs_expected.load(cuda::memory_order_relaxed),

@@ -125,7 +125,7 @@ __device__ void PersistentCore(uint32_t worker_id)
         // thread 0 does orchestration; all threads participate in computation
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
-            s_dequeued = try_dequeue(d_config.jq, s_j, OMNI_RETRY_LIMIT);
+            s_dequeued = try_dequeue(d_config.jq[worker_id], s_j, OMNI_RETRY_LIMIT);
             if (s_dequeued) {
                 uint32_t found_swap_slot = UINT32_MAX;
                 expert_head = FindExpertById(s_j.expert, d_config.local_eml, &found_swap_slot);
