@@ -98,8 +98,8 @@ struct Job {
     uint32_t output_col_end;
 
     uint32_t expert;
-    FuncType      func_type{FuncType::MatrixSum};
-    DirectiveType directive_type{DirectiveType::Standard2D};
+    FuncType      func_type;       // set by JobIssuer from TokenOutBuffer before enqueue
+    DirectiveType directive_type;  // set by JobIssuer from TokenOutBuffer before enqueue
     const float* input;   // matrix head pointer
     float*       output;  // matrix head pointer
     ScoreBoard*  sb;      // scoreboard for this job's batch

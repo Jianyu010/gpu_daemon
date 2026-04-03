@@ -269,6 +269,14 @@ void HostScheduler::CheckRouterMapStatus()
     for (int d = 0; d < (int)N_DEVICES; d++)
         printf("  dev%d=%u", d, h_router_map_->expert_to_devices[1][d]);
     printf("\n");
+    printf("[RouterMap] expert 33:");
+    for (int d = 0; d < (int)N_DEVICES; d++)
+        printf("  dev%d=%u", d, h_router_map_->expert_to_devices[33][d]);
+    printf("\n");
+    printf("[RouterMap] expert 65:");
+    for (int d = 0; d < (int)N_DEVICES; d++)
+        printf("  dev%d=%u", d, h_router_map_->expert_to_devices[65][d]);
+    printf("\n");
 }
 
 void HostScheduler::PrintFinalStatus()
