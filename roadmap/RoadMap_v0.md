@@ -296,6 +296,162 @@ class DaemonClient:
 
 ---
 
+## Phase 5 — Distributed Transport Layer (RDMA / NVSHMEM)
+
+**Goal:** Extend the coordination system across node boundaries for distributed/serverless deployment.
+Workers that cannot reach remote state via SM escalate to a `NetworkProxyDaemon` block; the host
+`NetworkDaemon` thread executes the operation via UCX/RDMA. NVSHMEM is the fast path for
+control-plane signals; host-relay is the data path for large weight migration.
+
+### The Escalation Ladder (central invariant)
+
+Every cross-device operation picks the cheapest transport that is topologically reachable:
+
+```
+SM  →  P2P atomic (intra-node NVLink)  →  NVSHMEM (cross-node GPU-initiated)  →  NetworkProxy host relay
+```
+
+Adding a new transport = adding a new `TransportStrategy` case. Nothing else changes.
+
+### 5a — Transport Abstraction Layer (TAL)
+
+New file: `include/transport.cuh`
+
+```cpp
+enum class TransportStrategy : uint8_t {
+    P2P_ATOMIC,   // intra-node NVLink — direct pointer r/w (current behavior)
+    NVSHMEM,      // cross-node GPU-initiated symmetric memory
+    HOST_RELAY,   // cross-node host-daemon-mediated (UCX/RDMA)
+};
+
+struct NodePeerInfo {
+    uint32_t         global_rank;       // NVSHMEM PE or UCX endpoint index
+    TransportStrategy strategy;
+    bool             alive;             // updated by HeartBeat
+};
+
+struct NodeTopology {
+    uint32_t    local_device_id;
+    uint32_t    n_peers;
+    NodePeerInfo peers[MAX_CLUSTER_NODES];
+};
+```
+
+Add `NodeTopology* topology` to `DeviceConfig`.
+
+`HelpProvider` and `HelpRequester` call `TAL_ScanHelpRequestQueue(peer_id)` before any
+cross-device operation. The `strategy` field drives dispatch:
+
+```cpp
+__device__ void TAL_ScanHelpRequestQueue(int peer_id, HelpRequestQueue* out) {
+    NodePeerInfo& p = d_config.topology->peers[peer_id];
+    if (p.strategy == TransportStrategy::P2P_ATOMIC) {
+        *out = *d_config.peer_hrq[peer_id];                         // existing path
+    } else if (p.strategy == TransportStrategy::NVSHMEM) {
+        nvshmem_getmem(out, sym_hrq_addr, sizeof(HelpRequestQueue), p.global_rank);
+    } else {
+        CrossNodeCmd_PostFetch(peer_id, CMD_FETCH_HRQ);             // escalate to NetworkProxy
+        // spin-wait on CrossNodeResponseQueue slot
+    }
+}
+```
+
+### 5b — NVSHMEM Integration
+
+**Control-plane only** — state machine CAS transitions, heartbeat signals, small metadata.
+Do not route weight tensors through NVSHMEM; use host-relay for those.
+
+Changes:
+- Allocate `HelpRequestQueue`, `HeartBeatSlot`, and `EventRegistry` as NVSHMEM symmetric memory
+  (`nvshmem_malloc`) so all PEs can address them.
+- Replace P2P CAS in `HelpProvider` with `nvshmem_uint32_atomic_compare_swap(..., pe)` when
+  `strategy == NVSHMEM`.
+- Use `nvshmemx_putmem_on_stream` for small metadata pushes.
+
+> **Correctness note:** Do NOT mix NVSHMEM atomics with CUDA `thread_scope_system` atomics on
+> the same address across nodes. Symmetric NVSHMEM addresses must be accessed exclusively through
+> NVSHMEM primitives for cross-PE operations.
+
+`DeviceConfig` additions:
+```cpp
+HelpRequestQueue* sym_hrq;    // nvshmem_malloc'd — symmetric address
+HeartBeatSlot*    sym_hb;     // per-device heartbeat slot, symmetric
+```
+
+### 5c — NetworkProxyDaemon (new Block 7)
+
+GPU block that proxies "SM cannot reach this" operations to the host `NetworkDaemon` thread.
+Mirrors the existing `MemcpyMonitor` pattern: GPU writes command, host executes, GPU polls done.
+
+```cpp
+struct CrossNodeCommand {
+    enum Type : uint8_t {
+        FETCH_HRQ,      // fetch remote HelpRequestQueue state
+        POST_HELPGRANT, // write HelpGrant CAS to remote node
+        MIGRATE_WEIGHT, // trigger inter-node weight DMA (GPUDirect RDMA)
+        CLUSTER_UPDATE, // join/leave event — update NodeTopology
+    } type;
+    uint32_t  target_rank;
+    uint8_t   payload[XNODE_CMD_PAYLOAD_BYTES];
+    atomic<uint32_t, thread_scope_system> state; // EMPTY → PENDING → DONE
+};
+
+struct CrossNodeCommandQueue {
+    CrossNodeCommand slots[XNODE_CMD_QUEUE_DEPTH];
+};
+```
+
+**GPU side (NetworkProxyDaemon block):** polls `CrossNodeCommandQueue` (pinned-mapped), classifies
+and forwards commands; writes results back via `CrossNodeResponseQueue` (pinned-mapped).
+
+**Host side (NetworkDaemon thread, per-node):**
+- `FETCH_HRQ` → `ucx_get` / RDMA read from remote pinned buffer
+- `MIGRATE_WEIGHT` → GPUDirect RDMA write (large tensor, async); fall back to host-bounce if
+  `nvidia_peermem` + RDMA-capable NIC not available
+- `CLUSTER_UPDATE` → UCX AM broadcast to all live peers
+- Sets `state = DONE` when complete
+
+### 5d — HeartBeat + ClusterRegistry
+
+Extend `ScoreBoardWatcher` (Block 1) to also post heartbeat, or promote to a dedicated block.
+
+```cpp
+struct HeartBeatSlot {
+    atomic<uint64_t, thread_scope_system> last_tick;  // host wall-clock (not GPU clock64 — not synchronized across nodes)
+    uint32_t  node_id;
+};
+
+struct ClusterRegistry {
+    HeartBeatSlot slots[MAX_CLUSTER_NODES];
+    atomic<uint32_t, thread_scope_system> n_live;
+};
+```
+
+- Every `HEARTBEAT_INTERVAL_MS`, Block 1 writes to `sym_hb[local_pe]` via `nvshmem_put` to all PEs.
+- `HelpProvider` checks `topology->peers[i].alive` before scanning any peer's HRQ.
+- Host `NetworkDaemon` monitors timeouts; posts `CMD_CLUSTER_UPDATE` when a node goes silent.
+- `NetworkProxyDaemon` (Block 7) applies the update: marks `alive = false`, removes from routing.
+
+**Abort path (critical for serverless churn):** `HelpGrantTracker` must check `alive` before
+calling `SwapStateActivator`. A migration fulfilled to a dead node leaves a stale `ExpertRouterMap`
+entry routing tokens into the void.
+
+### Updated Block Layout (Phase 5)
+
+```
+Block 0   – JobIssuer
+Block 1   – ScoreBoardWatcher / HeartBeatDaemon (extended)
+Block 2   – HelpRequester          (TAL-aware)
+Block 3   – HelpRequestTracker     (TAL-aware)
+Block 4   – HelpProvider           (TAL-aware)
+Block 5   – HelpGrantTracker       (TAL-aware, abort path checks alive flag)
+Block 6   – HostCommandDecoder     (Phase 2)
+Block 7   – NetworkProxyDaemon     (Phase 5, NEW)
+Blocks 8+ – PersistentCore workers
+```
+
+---
+
 ## Implementation Order
 
 ```
@@ -310,6 +466,17 @@ Step 7   device_agent.cu       Allocate pinned pipeline/hcq/event_registry; add 
 Step 8   coordinate_daemons.cu Add HostCommandDecoder block (new Block 6, poll hcq)
 Step 9   host_scheduler.cu     Wire HostCommandDecoder host thread into DeviceAgent lifecycle
 Step 10  python/tapid/         DaemonClient, enums, ctypes/pybind11 bridge
+Step 11  include/transport.cuh New file: TransportStrategy, NodePeerInfo, NodeTopology
+Step 12  buffer_types.cuh      Add CrossNodeCommand, CrossNodeCommandQueue/ResponseQueue,
+                               HeartBeatSlot, ClusterRegistry
+Step 13  device_config.cuh     Add topology*, xnode_cmd_q*, xnode_resp_q*, cluster_registry*
+Step 14  coordinate_daemons.cu Wrap HelpProvider/Requester cross-device ops with TAL_* calls
+Step 15  coordinate_daemons.cu Add NetworkProxyDaemon block (Block 7)
+Step 16  device_agent.cu       nvshmem_init; nvshmem_malloc for sym_hrq, sym_hb
+Step 17  host_scheduler.cu     Add NetworkDaemon thread (UCX init, poll CrossNodeCommandQueue)
+Step 18  scheduler_daemons.cu  Extend ScoreBoardWatcher to post heartbeat via nvshmem_put
+Step 19  host_scheduler.cu     HeartBeat timeout monitor; post CMD_CLUSTER_UPDATE on silence
+Step 20  coordinate_daemons.cu HelpGrantTracker abort path: check alive before SwapStateActivator
 ```
 
 ---
@@ -323,8 +490,14 @@ Step 10  python/tapid/         DaemonClient, enums, ctypes/pybind11 bridge
 | FuncTypes to ship compiled-in | Gemm, LayerNorm, Softmax, Copy, Rebalance — covers transformer inference |
 | Python ↔ runtime IPC mechanism | Shared-memory mapped file to start; Unix socket for multi-process later |
 | `rank="auto"` in ActionSpec | Map to current hotspot device from `HotSpotIdentifier` output |
-| HostCommandDecoder block numbering | Renumber PersistentCore workers to start at Block 7 (was Block 6) |
+| HostCommandDecoder block numbering | Renumber PersistentCore workers to start at Block 7 (was Block 6); Phase 5 pushes to Block 8 |
 | Thread safety of PipelineDescriptor updates | Version counter + reader checks version before/after read; retry on mismatch |
+| NVSHMEM symmetric memory vs. pinned-mapped for HRQ | NVSHMEM for cross-node; keep pinned-mapped for intra-node (avoid NVSHMEM overhead on fast path) |
+| UCX vs. MPI for host-relay transport | UCX — lower latency, no collective overhead, integrates cleanly with RDMA stacks |
+| GPUDirect RDMA for weight migration | Requires `nvidia_peermem` driver + RDMA-capable NIC; fall back to host-bounce buffer if unavailable |
+| Heartbeat clock source | Use host wall-clock for inter-node heartbeats; `clock64()` is not synchronized across nodes |
+| NVSHMEM PE numbering vs. CUDA device IDs | Keep a `global_rank → local_device_id` mapping in `NodeTopology`; never conflate them |
+| Serverless node churn during active weight migration | `HelpGrantTracker` must abort in-flight grants if target node goes dead (check `alive` before `SwapStateActivator`) |
 
 ---
 
@@ -336,3 +509,5 @@ Step 10  python/tapid/         DaemonClient, enums, ctypes/pybind11 bridge
 - `thread_scope_device` atomics for block-local state
 - `__threadfence_system()` before any status publish visible to host or peer GPUs
 - P2P writes for GPU↔GPU direct state transitions (avoid host round-trips on critical path)
+- NVSHMEM atomics exclusively on symmetric addresses for cross-PE operations — never mix with CUDA `thread_scope_system` CAS on the same address across nodes
+- TAL transport selection is read-only from the GPU; only host `NetworkDaemon` mutates `NodeTopology` (via `CMD_CLUSTER_UPDATE` → `NetworkProxyDaemon`)

@@ -460,7 +460,7 @@ __device__ void HelpRequester()
     }
     __syncthreads();
 
-    while (d_config.stop_flag->load(cuda::memory_order_acquire) == 0) {
+    while (ShouldRun()) {
 
         // HotSpotIdentifier uses __syncthreads internally; all threads must participate
         bool hotspot = HotSpotIdentifier(&s_hot_expert);
@@ -548,7 +548,7 @@ __device__ void HelpRequestTracker()
 {
     const ThreadLayout t = LinearThreadLayout();
 
-    while (d_config.stop_flag->load(cuda::memory_order_acquire) == 0) {
+    while (ShouldRun()) {
         if (t.linear_id == 0) {
             TrackHelpRequest();  // non-blocking single-pass scan
         }
@@ -570,7 +570,7 @@ __device__ void HelpProvider()
 
     const ThreadLayout t = LinearThreadLayout();
 
-    while (d_config.stop_flag->load(cuda::memory_order_acquire) == 0) {
+    while (ShouldRun()) {
 
         // SelfIdleChecker uses __syncthreads; all threads participate
         bool idle = SelfIdleChecker();
@@ -699,7 +699,7 @@ __device__ void HelpGrantTracker()
     }
     __syncthreads();
 
-    while (d_config.stop_flag->load(cuda::memory_order_acquire) == 0) {
+    while (ShouldRun()) {
 
         if (t.linear_id == 0) {
             for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
