@@ -59,6 +59,9 @@ struct DeviceConfig {
 
     // Shared routing map — one pinned-mapped copy; all devices write own column, host reads
     ExpertRouterMap*  router_map;
+
+    // Drain handshake — pinned-mapped; device writes signal, host DrainTokenQueue writes ack
+    HostDrainSignal*  drain_sig;
 };
 
 // Definition lives in device_agent.cu; all other .cu files use extern.

@@ -224,4 +224,11 @@ struct HostMemcpyQueue {
     cuda::atomic<uint32_t, cuda::thread_scope_system> tail{0};
 };
 
+// Drain handshake — pinned-mapped; device writes 1 to request drain,
+// host DrainTokenQueue writes 2 to ack after flushing pending tokens for that expert.
+// Reset to 0 by device after swap slot cleanup completes.
+struct HostDrainSignal {
+    cuda::atomic<uint32_t, cuda::thread_scope_system> expert_drain[MAX_EXPERT_ID];
+};
+
 #endif

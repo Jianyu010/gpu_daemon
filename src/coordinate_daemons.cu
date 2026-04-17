@@ -759,21 +759,39 @@ __device__ void HelpGrantTracker()
                 } else if (gs == HG_ABORTED) {
                     HelpAbortHandler(grant, req, swap_slot);
                 } else if (gs == HG_REVOKED) {
-                    // Step 1: clear router map first so no new tokens are routed here.
+                    // Step 1: clear router map — DataFeeder stops routing new tokens here.
                     d_config.router_map->expert_to_devices[grant.expert_id]
                                                           [d_config.self_device_id] = 0u;
                     __threadfence_system();
-                    // Step 2: drain active jobs (safe: map is cleared, no new arrivals).
+                    // Step 2: signal host DrainTokenQueue to flush any tokens for this expert
+                    // that are already queued but haven't reached TokenInBuffer yet.
+                    // Without this, DrainTokenQueue could fill a TokenInBuffer slot after
+                    // JobDrainer returns and the swap weight buffer is freed.
+                    d_config.drain_sig->expert_drain[grant.expert_id]
+                        .store(1u, cuda::memory_order_release);
+                    __threadfence_system();
+                    // Step 3: wait for host ACK — guarantees no further tokens for this expert
+                    // will be placed into TokenInBuffer before we release the swap weights.
+                    while (d_config.drain_sig->expert_drain[grant.expert_id]
+                               .load(cuda::memory_order_acquire) != 2u) {
+                        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+                    }
+                    // Step 4: drain active GPU jobs (safe: map cleared + host acked).
                     JobDrainer(swap_slot);
-                    // Step 3: notify requester — P2P write HR_CANCELED so TrackHelpRequest
+                    // Step 5: notify requester — P2P write HR_CANCELED so TrackHelpRequest
                     // can clean the HRQ slot. Must happen before grant slot is torn down.
                     req.status.store(HR_CANCELED, cuda::memory_order_release);
                     __threadfence_system();
-                    // Step 4: free swap slot and clean grant.
+                    // Step 6: free swap slot and clean grant.
                     d_config.local_sem->slots[swap_slot].status.store(SE_STALE,
                         cuda::memory_order_release);
                     d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY,
                         cuda::memory_order_release);
+                    // Step 7: reset drain signal before releasing the grant, so a future
+                    // swap of the same expert sees a clean state.
+                    d_config.drain_sig->expert_drain[grant.expert_id]
+                        .store(0u, cuda::memory_order_release);
+                    __threadfence_system();
                     grant.status.store(HG_EMPTY, cuda::memory_order_release);
                     d_config.local_hgl->count.fetch_sub(1u, cuda::memory_order_release);
                 }

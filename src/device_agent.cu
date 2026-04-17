@@ -87,6 +87,7 @@ DeviceAgent::~DeviceAgent()
     CUDA_CHECK(cudaFree(d_swapBuf_));
     CUDA_CHECK(cudaFree(d_sem_));
     CUDA_CHECK(cudaFreeHost(h_hmq_));
+    CUDA_CHECK(cudaFreeHost(h_drain_sig_));
 
     StopAllThreads();
 }
@@ -473,6 +474,12 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_hmq_, (void*)h_hmq_, 0));
     printf("[DeviceMemAlloc] HostMemcpyQueue set\n");
 
+    // Drain signal — pinned-mapped (device writes signal, host DrainTokenQueue writes ack)
+    CUDA_CHECK(cudaHostAlloc((void**)&h_drain_sig_, sizeof(HostDrainSignal), cudaHostAllocMapped));
+    memset(h_drain_sig_, 0, sizeof(HostDrainSignal));
+    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_drain_sig_, (void*)h_drain_sig_, 0));
+    printf("[DeviceMemAlloc] HostDrainSignal set\n");
+
     return true;
 }
 
@@ -613,8 +620,37 @@ void DeviceAgent::DrainTokenQueue()
         token_queue_cv_.notify_all();  // unblock any FeedToken waiting for space
         lock.unlock();
 
-        // sequential: wait for a B_CLEANED slot, then fill it
-        while (!feed_stop_) {
+        // check_drain: called before and during the fill loop.
+        // If the device has set drain_sig == 1 for this expert, flush all remaining
+        // tokens for that expert from the queue (they would reference a swap weight buffer
+        // that is about to be freed) and write ACK == 2 so the device can proceed.
+        auto check_drain = [&]() -> bool {
+            if (h_drain_sig_->expert_drain[req.expert_id]
+                    .load(cuda::memory_order_acquire) != 1u)
+                return false;
+            {
+                std::unique_lock<std::mutex> lk(token_queue_mutex_);
+                std::queue<TokenBatchRequest> kept;
+                while (!token_queue_.empty()) {
+                    if (token_queue_.front().expert_id != req.expert_id)
+                        kept.push(token_queue_.front());
+                    token_queue_.pop();
+                }
+                token_queue_ = std::move(kept);
+                token_queue_cv_.notify_all();
+            }
+            h_drain_sig_->expert_drain[req.expert_id]
+                .store(2u, cuda::memory_order_release);
+            return true;
+        };
+
+        if (check_drain()) continue;   // current token discarded; go wait for next
+
+        // Sequential fill: wait for a B_CLEANED slot, then copy token data in.
+        // Re-check drain signal on each iteration in case it fires while we are spinning.
+        bool discarded = false;
+        while (!feed_stop_ && !discarded) {
+            if (check_drain()) { discarded = true; break; }
             bool found = false;
             for (auto& ti : h_tib_) {
                 if (ti->status.load(cuda::memory_order_acquire) == B_CLEANED) {
