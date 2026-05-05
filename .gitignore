@@ -18,3 +18,9 @@ build/
 data/*
 
 run_docker.sh
+
+# EPLB simulation artifacts
+scripts/eplb_sim/sampled/
+scripts/eplb_sim/results/
+scripts/eplb_sim/**/__pycache__/
+scripts/eplb_sim/**/*.pyc
