@@ -121,4 +121,9 @@ const char* ScoreBoardWatcherStatusFlagsToString(ScoreBoardWatcherFlags status);
 
 __device__ ThreadLayout LinearThreadLayout();
 
+// Returns true while the persistent kernel should keep running.
+// Centralises the stop-flag load so the expression is not duplicated
+// in every daemon and worker loop.
+__device__ bool ShouldRun();
+
 #endif

@@ -98,6 +98,7 @@ public:
     HelpRequestQueue* GetDeviceHRQ()          const { return d_hrq_; }
     HelpGrantList*    GetDeviceHGL()          const { return d_hgl_; }
     HostMemcpyQueue*  GetDeviceHMQ()          const { return d_hmq_; }
+    HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
     SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
     ExpertMapLocal*   GetDeviceEML()          const { return d_expMapLocal_; }
     float*            GetExpertMatricesBase() const { return d_matrices_; }
@@ -174,6 +175,10 @@ private:
     // Host-signaling queue — pinned-mapped (device writes, host reads)
     HostMemcpyQueue*  h_hmq_{nullptr};  // host pointer
     HostMemcpyQueue*  d_hmq_{nullptr};  // device pointer
+
+    // Drain handshake — pinned-mapped (device writes signal, host DrainTokenQueue writes ack)
+    HostDrainSignal*  h_drain_sig_{nullptr};  // host pointer
+    HostDrainSignal*  d_drain_sig_{nullptr};  // device pointer (UVA alias)
 
     // Host memcpy monitor thread
     std::thread   memcpy_thread_;

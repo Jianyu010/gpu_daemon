@@ -5,6 +5,26 @@
 
 #include "config.cuh"
 
+// ====================================================================
+// Kernel dispatch enums
+// Defined here so Job, TokenInBuffer, and TokenOutBuffer can carry them
+// without introducing a circular include through func_registry.cuh.
+// ====================================================================
+
+enum class FuncType : uint8_t {
+    MatrixSum,   // element-wise matrix addition (A + B)
+    Gemm,        // tiled matrix multiply (A * B)
+    Softmax,     // row-wise softmax
+    ReLU,        // element-wise max(0, x)
+    GELU,        // element-wise GELU (tanh approximation)
+    SiLU,        // element-wise x * sigmoid(x)
+};
+
+enum class DirectiveType : uint8_t {
+    Standard2D,  // current 2-D ROW×COL tiling (all Phase 1 ops)
+    SplitK,      // K-dimension tiling — reserved for Phase 2
+};
+
 enum BufferStatus {
     B_READY, // data ready to be used
     B_INUSE, // read-only access happening to this buffer
@@ -14,22 +34,25 @@ enum BufferStatus {
     B_ERROR // specifically for output buffer to be cleaned
 };
 
-// let's just assume it is fully loaded beforehand. Status could wait
 struct TokenInBuffer {
     float* matrix;
-    int32_t epoch_id; // which layer this data is at
-    uint32_t expert; // which expert this block of data is to. For now let's just say it is assigned when received by this GEMM device
-    uint32_t token_row_n; // would be fixed buffer region, the hidden dimension. 
-    uint32_t token_col_n; // would be fixed buffer region, pre-allocated buffer size
+    int32_t epoch_id;
+    uint32_t expert;
+    uint32_t token_row_n;
+    uint32_t token_col_n;
+    FuncType      func_type{FuncType::MatrixSum};
+    DirectiveType directive_type{DirectiveType::Standard2D};
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
 };
 
 struct TokenOutBuffer {
     float* matrix;
-    int32_t epoch_id; // which layer this data is at
-    uint32_t expert; // which expert this block of data is to
-    uint32_t token_row_n; // would be fixed buffer region, the hidden dimension. 
-    uint32_t token_col_n; // would be fixed buffer region, pre-allocated buffer size
+    int32_t epoch_id;
+    uint32_t expert;
+    uint32_t token_row_n;
+    uint32_t token_col_n;
+    FuncType      func_type{FuncType::MatrixSum};
+    DirectiveType directive_type{DirectiveType::Standard2D};
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
 };
 
@@ -67,17 +90,19 @@ struct Job {
     uint32_t job_id;
     int32_t epoch_id;
 
-    // tiling info. computing the tile of COL_DIM X ROW_DIM starting at input beg at the output matrix
-    // marked as logical locations. Need to convert to offsets by each worker
+    // Tile bounds in logical output-matrix coordinates.
+    // Workers convert to flat indices via (row * EXPERT_DIM_1 + col).
     uint32_t output_row_beg;
     uint32_t output_col_beg;
     uint32_t output_row_end;
     uint32_t output_col_end;
 
     uint32_t expert;
-    const float* input; // head pointer. At the moment the offsets need to be computed by each worker
-    float* output; // head pointer
-    ScoreBoard* sb; // scoreboard of this job
+    FuncType      func_type;       // set by JobIssuer from TokenOutBuffer before enqueue
+    DirectiveType directive_type;  // set by JobIssuer from TokenOutBuffer before enqueue
+    const float* input;   // matrix head pointer
+    float*       output;  // matrix head pointer
+    ScoreBoard*  sb;      // scoreboard for this job's batch
 };
 
 struct Slot {
@@ -197,6 +222,13 @@ struct HostMemcpyQueue {
     cuda::atomic<uint32_t, cuda::thread_scope_system> count{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> head{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> tail{0};
+};
+
+// Drain handshake — pinned-mapped; device writes 1 to request drain,
+// host DrainTokenQueue writes 2 to ack after flushing pending tokens for that expert.
+// Reset to 0 by device after swap slot cleanup completes.
+struct HostDrainSignal {
+    cuda::atomic<uint32_t, cuda::thread_scope_system> expert_drain[MAX_EXPERT_ID];
 };
 
 #endif

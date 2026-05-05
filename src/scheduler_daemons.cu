@@ -1,6 +1,7 @@
 #include "buffer_types.cuh"
 #include "scheduler_daemons.cuh"
 #include "device_config.cuh"
+#include "control_registry.cuh"
 
 extern __constant__ DeviceConfig d_config;
 
@@ -116,10 +117,12 @@ __device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, 
 __device__ uint32_t InitOutBuffer(TokenInBuffer* ti, TokenOutBuffer* to)
 {
     int32_t epoch_id = ti->epoch_id;
-    to->epoch_id = epoch_id;
-    to->expert = ti->expert;
-    to->token_col_n = EXPERT_DIM_1;
-    to->token_row_n = ti->token_row_n;
+    to->epoch_id       = epoch_id;
+    to->expert         = ti->expert;
+    to->token_col_n    = EXPERT_DIM_1;
+    to->token_row_n    = ti->token_row_n;
+    to->func_type      = ti->func_type;
+    to->directive_type = ti->directive_type;
     __threadfence();
 
     return epoch_id;
@@ -170,7 +173,7 @@ __device__ void JobIssuer()
 
     __syncthreads();
 
-    while (d_config.stop_flag->load(cuda::memory_order_acquire) == 0) {
+    while (ShouldRun()) {
 
         if (t.linear_id == 0) {
             b_exit = false;
@@ -218,16 +221,15 @@ __device__ void JobIssuer()
                                     tile,
                                     n_tiles_total);
                 Job j{};
-                j.job_id = idx;
-                j.epoch_id = epoch_id;
-                j.output = this_buffer_out->matrix;
-                j.input = this_buffer_in->matrix;
-                j.sb = this_sb;
-                j.output_col_beg = tile.col_start;
-                j.output_col_end = tile.col_end;
-                j.output_row_beg = tile.row_start;
-                j.output_row_end = tile.row_end;
-                j.expert = this_buffer_out->expert;
+                j.job_id        = idx;
+                j.epoch_id      = epoch_id;
+                j.output        = this_buffer_out->matrix;
+                j.input         = this_buffer_in->matrix;
+                j.sb            = this_sb;
+                j.expert        = this_buffer_out->expert;
+                j.func_type     = this_buffer_out->func_type;
+                j.directive_type = this_buffer_out->directive_type;
+                ControlDispatch(j.directive_type, tile, j);
 
                 uint32_t tgt = idx % N_WORKERS_PER_DEVICE;
                 failed = !try_enqueue(j, this_sb, OMNI_RETRY_LIMIT, d_config.jq[tgt]);
@@ -358,7 +360,7 @@ __device__ void ScoreBoardWatcher()
         d_config.sbws->status.store(SB_INITIATED, cuda::memory_order_release);
     }
 
-    while (d_config.stop_flag->load(cuda::memory_order_acquire) == 0) {
+    while (ShouldRun()) {
         for (size_t i = 0; i < d_config.sb_size; i++) {
             if (t.linear_id == 0) {
                 this_sb = d_config.sb[i];

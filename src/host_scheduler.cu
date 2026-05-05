@@ -50,6 +50,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.router_map            = d_erm;
         cfg.local_sem             = agents_[i]->GetDeviceSEM();
         cfg.local_hmq             = agents_[i]->GetDeviceHMQ();
+        cfg.drain_sig             = agents_[i]->GetDeviceDrainSig();
         cfg.local_hgl             = agents_[i]->GetDeviceHGL();
         cfg.local_eml             = agents_[i]->GetDeviceEML();
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
@@ -268,6 +269,14 @@ void HostScheduler::CheckRouterMapStatus()
     printf("[RouterMap] expert 1:");
     for (int d = 0; d < (int)N_DEVICES; d++)
         printf("  dev%d=%u", d, h_router_map_->expert_to_devices[1][d]);
+    printf("\n");
+    printf("[RouterMap] expert 33:");
+    for (int d = 0; d < (int)N_DEVICES; d++)
+        printf("  dev%d=%u", d, h_router_map_->expert_to_devices[33][d]);
+    printf("\n");
+    printf("[RouterMap] expert 65:");
+    for (int d = 0; d < (int)N_DEVICES; d++)
+        printf("  dev%d=%u", d, h_router_map_->expert_to_devices[65][d]);
     printf("\n");
 }
 

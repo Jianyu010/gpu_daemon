@@ -72,10 +72,6 @@ static const int HOST_MONITOR_SLEEP_MS = 1;
 // Used only in diagnostic and test code paths.
 // ====================================================================
 
-// Dummy GEMM workload (workers.cu)
-static const int      GEMM_DUMMY_SLEEP_ITERS = 64;
-static const uint32_t NANOSLEEP_1S_NS        = 1000 * 1000 * 1000;
-
 // Diagnostic print limits (host_main.cu)
 static const int DEBUG_PRINT_BUFFER_ELEMENTS = 10;   // elements printed per buffer
 static const int DEBUG_MAX_ERROR_PRINT       = 10;   // max mismatch errors reported
