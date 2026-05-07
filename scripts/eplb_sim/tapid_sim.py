@@ -40,13 +40,17 @@ from itertools import islice
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import SimConfig
-from eplb import EPLBManager, EPLBStrategy, LayerLoadResult, LoadResult, _flatten_ints
+from eplb import EPLBManager, EPLBStrategy, LayerLoadResult, LoadResult, _flatten_ints, _greedy_assign
 from scenarios import BaseScenario
 
 logger = logging.getLogger(__name__)
 
 # expert_gpu_tok[layer_idx][expert_id][gpu_id] = tokens routed here this step
 ExpertGpuTok = List[Dict[int, Dict[int, int]]]
+
+
+def _total_wait_us(load: LoadResult) -> float:
+    return sum(sum(layer.wait_us) for layer in load.layer_results)
 
 
 # ---------------------------------------------------------------------------
@@ -59,7 +63,7 @@ class TapidConfig:
     alpha_request: float = 1.5    # request help when expert_tok > alpha_request * mean
     alpha_retract: float = 0.8    # retract when expert_tok < alpha_retract * mean / (n_prov+1)
     request_ttl_ms: float = 50.0  # pending request expires if not granted within this
-    pool_capacity: Optional[int] = None  # None → n_experts // n_gpus at runtime
+    pool_capacity: Optional[int] = None  # None → global dynamic slots at runtime
 
 
 # ---------------------------------------------------------------------------
@@ -193,21 +197,33 @@ class HelpManager:
     def __init__(
         self,
         n_gpus: int,
-        pool_capacity: int,
+        pool_capacity: List[int],
         help_delay_ms: float,
         alpha_request: float = 1.5,
         alpha_retract: float = 0.8,
         request_ttl_ms: float = 50.0,
     ):
         self.n_gpus = n_gpus
-        self.pool_capacity = pool_capacity
+        self.pool_capacity = list(pool_capacity)
         self.help_delay_ms = help_delay_ms
         self.alpha_request = alpha_request
         self.alpha_retract = alpha_retract
         self.request_ttl_ms = request_ttl_ms
-        self.pool_used: List[int] = [0] * n_gpus   # slots reserved per GPU
+        self.pool_used: List[int] = [0] * n_gpus
         self.pending: List[HelpSession] = []
         self.active: List[HelpSession] = []
+
+    def _has_pool_slot(self, layer_idx: int, gpu_id: int) -> bool:
+        return self.pool_used[gpu_id] < self.pool_capacity[gpu_id]
+
+    def _reserve_pool_slot(self, layer_idx: int, gpu_id: int) -> None:
+        self.pool_used[gpu_id] += 1
+
+    def _release_pool_slot(self, layer_idx: int, gpu_id: int) -> None:
+        self.pool_used[gpu_id] -= 1
+
+    def pool_used_summary(self) -> List[int]:
+        return list(self.pool_used)
 
     # ------------------------------------------------------------------ #
 
@@ -269,7 +285,7 @@ class HelpManager:
         for sess in self.active:
             if gpu_eff[sess.requester_gpu] < ret_thr:
                 retracted.append(sess)
-                self.pool_used[sess.provider_gpu] -= 1
+                self._release_pool_slot(sess.layer_idx, sess.provider_gpu)
             else:
                 still_active.append(sess)
         self.active = still_active
@@ -280,7 +296,7 @@ class HelpManager:
         for sess in self.pending:
             age = current_time_ms - sess.requested_at_ms
             if age > self.request_ttl_ms:
-                self.pool_used[sess.provider_gpu] -= 1
+                self._release_pool_slot(sess.layer_idx, sess.provider_gpu)
             elif current_time_ms >= sess.grant_time_ms:
                 sess.active = True
                 self.active.append(sess)
@@ -331,7 +347,7 @@ class HelpManager:
                 for prov in volunteer_gpus:
                     if prov == gpu_id:
                         continue
-                    if self.pool_used[prov] >= self.pool_capacity:
+                    if not self._has_pool_slot(layer_idx, prov):
                         continue
                     already = any(
                         s.layer_idx == layer_idx
@@ -350,7 +366,7 @@ class HelpManager:
                         grant_time_ms=current_time_ms + self.help_delay_ms,
                     )
                     self.pending.append(sess)
-                    self.pool_used[prov] += 1
+                    self._reserve_pool_slot(layer_idx, prov)
                     pending_keys.add((layer_idx, expert_id, gpu_id))
                     break
                 else:
@@ -391,11 +407,13 @@ class TapidSimEvent:
     raw_imbalance_ratio: float
     raw_gap_from_perfect: float
     raw_step_time_us: float
+    raw_total_wait_us: float
 
     # With tapid help (provider GPUs added to routing for active sessions)
     tapid_imbalance_ratio: float
     tapid_gap_from_perfect: float
     tapid_step_time_us: float
+    tapid_total_wait_us: float
 
     # Help system state at end of this step
     n_active_sessions: int
@@ -472,37 +490,91 @@ class TapidSimulator:
         self.tapid_cfg = tapid_cfg
         self.scenario = scenario
 
-        pool_cap = tapid_cfg.pool_capacity
-        if pool_cap is None:
-            pool_cap = cfg.n_experts // cfg.n_gpus   # 1 layer worth of slots
-        self._pool_cap = pool_cap
-
-        # Fixed EP strategy — eplb_interval set to infinity to disable rebalancing
-        mgr = EPLBManager(
-            n_experts=cfg.n_experts,
-            n_gpus=cfg.n_gpus,
-            n_moe_layers=cfg.n_moe_layers,
-            eplb_interval=10 ** 9,
-            redundancy_gpus=cfg.redundancy_gpus,
-        )
-        if cfg.initial_strategy == "sampled_average" and sampled_records:
-            self.strategy: EPLBStrategy = mgr.init_from_sampled(sampled_records)
-        else:
-            if cfg.initial_strategy == "sampled_average":
-                logger.warning(
-                    "initial_strategy='sampled_average' but no sampled_records — "
-                    "falling back to uniform."
-                )
-            self.strategy = mgr.init_uniform()
+        self.strategy = self._init_primary_only_strategy(sampled_records)
+        self._dynamic_pool_cap = self._dynamic_pool_capacity(self.strategy)
+        if tapid_cfg.pool_capacity is not None:
+            self._dynamic_pool_cap = [tapid_cfg.pool_capacity] * cfg.total_gpus
 
         self.help_mgr = HelpManager(
             n_gpus=cfg.total_gpus,
-            pool_capacity=pool_cap,
+            pool_capacity=self._dynamic_pool_cap,
             help_delay_ms=tapid_cfg.help_delay_ms,
             alpha_request=tapid_cfg.alpha_request,
             alpha_retract=tapid_cfg.alpha_retract,
             request_ttl_ms=tapid_cfg.request_ttl_ms,
         )
+
+    def _init_primary_only_strategy(
+        self,
+        sampled_records: Optional[List[Dict[str, Any]]],
+    ) -> EPLBStrategy:
+        """Initial TAPID placement: one primary GPU per expert, no fixed replicas."""
+        cfg = self.cfg
+        total_gpus = cfg.total_gpus
+
+        if cfg.initial_strategy == "sampled_average" and sampled_records:
+            mgr = EPLBManager(
+                n_experts=cfg.n_experts,
+                n_gpus=cfg.n_gpus,
+                n_moe_layers=cfg.n_moe_layers,
+                eplb_interval=10 ** 9,
+                redundancy_gpus=cfg.redundancy_gpus,
+            )
+            freq = mgr._zero_freq()
+            for record in sampled_records:
+                mgr._accumulate_record(record, freq)
+            base_assignment = [
+                _greedy_assign(freq[layer_idx], total_gpus)[0]
+                for layer_idx in range(cfg.n_moe_layers)
+            ]
+        else:
+            if cfg.initial_strategy == "sampled_average":
+                logger.warning(
+                    "initial_strategy='sampled_average' but no sampled_records — "
+                    "falling back to uniform primary-only placement."
+                )
+            base_assignment = [
+                [expert_id % total_gpus for expert_id in range(cfg.n_experts)]
+                for _ in range(cfg.n_moe_layers)
+            ]
+
+        expert_to_gpus = [[[gpu_id] for gpu_id in layer] for layer in base_assignment]
+        gpu_to_experts = [[[] for _ in range(total_gpus)] for _ in range(cfg.n_moe_layers)]
+        for layer_idx, layer in enumerate(base_assignment):
+            for expert_id, gpu_id in enumerate(layer):
+                gpu_to_experts[layer_idx][gpu_id].append(expert_id)
+
+        return EPLBStrategy(
+            expert_to_gpus=expert_to_gpus,
+            gpu_to_experts=gpu_to_experts,
+            n_moe_layers=cfg.n_moe_layers,
+            n_experts=cfg.n_experts,
+            n_gpus=cfg.n_gpus,
+            redundancy_gpus=cfg.redundancy_gpus,
+            version=0,
+            batch_origin=0,
+        )
+
+    def _dynamic_pool_capacity(self, strategy: EPLBStrategy) -> List[int]:
+        slots_per_gpu = self.cfg.n_experts // self.cfg.n_gpus if self.cfg.n_gpus else 0
+        total_slots_per_gpu = slots_per_gpu * (self.cfg.n_moe_layers + 1)
+        primary_counts = [
+            sum(
+                len(strategy.gpu_to_experts[layer_idx][gpu_id])
+                for layer_idx in range(strategy.n_moe_layers)
+            )
+            for gpu_id in range(strategy.total_gpus)
+        ]
+        return [
+            max(0, total_slots_per_gpu - primary_counts[gpu_id])
+            for gpu_id in range(strategy.total_gpus)
+        ]
+
+    @staticmethod
+    def _spread_slots(total_slots: int, n_gpus: int) -> List[int]:
+        base = total_slots // n_gpus if n_gpus else 0
+        extra = total_slots % n_gpus if n_gpus else 0
+        return [base + (1 if gpu_id < extra else 0) for gpu_id in range(n_gpus)]
 
     # ------------------------------------------------------------------ #
 
@@ -523,6 +595,7 @@ class TapidSimulator:
                 "t_load_us": cfg.t_load_us,
                 "t_token_us": cfg.t_token_us,
                 "initial_strategy": cfg.initial_strategy,
+                "tapid_primary_only": True,
                 "n_batches": n_batches,
             },
             tapid_config={
@@ -530,7 +603,8 @@ class TapidSimulator:
                 "alpha_request": tcfg.alpha_request,
                 "alpha_retract": tcfg.alpha_retract,
                 "request_ttl_ms": tcfg.request_ttl_ms,
-                "pool_capacity": self._pool_cap,
+                "pool_capacity": self._dynamic_pool_cap,
+                "pool_capacity_total": sum(self._dynamic_pool_cap),
             },
             scenario_desc=repr(self.scenario),
         )
@@ -632,10 +706,12 @@ class TapidSimulator:
             raw_imbalance_ratio=raw_load.imbalance_ratio,
             raw_gap_from_perfect=raw_load.gap_from_perfect,
             raw_step_time_us=raw_load.step_time_us,
+            raw_total_wait_us=_total_wait_us(raw_load),
             tapid_imbalance_ratio=tapid_load.imbalance_ratio,
             tapid_gap_from_perfect=tapid_load.gap_from_perfect,
             tapid_step_time_us=tapid_load.step_time_us,
+            tapid_total_wait_us=_total_wait_us(tapid_load),
             n_active_sessions=len(help_mgr.active),
             n_pending_sessions=len(help_mgr.pending),
-            pool_used=list(help_mgr.pool_used),
+            pool_used=help_mgr.pool_used_summary(),
         ))
