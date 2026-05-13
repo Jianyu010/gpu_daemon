@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 4 — Event System</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 4 — Event System</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-4--event-system">Phase 4 — Event System</h1>
+<h2 id="goal">Goal</h2>
+<p>Named threshold-triggered events that dispatch GPU-side actions
+without host polling. Users register events via
+<code>HostCommandQueue</code> (Phase 3); the on-device
+<code>EventMonitor</code> watches for trigger conditions and dispatches
+actions (job issue, rebalance signal, etc.) autonomously.</p>
+<h2 id="status-not-started">Status: NOT STARTED</h2>
+<hr />
+<h2 id="what-this-phase-unlocks">What This Phase Unlocks</h2>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Register once; fires automatically on-device whenever threshold is crossed</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>rt.register_event(</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>    name    <span class="op">=</span> <span class="st">&quot;overload_alert&quot;</span>,</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    trigger <span class="op">=</span> EventSpec(flag_type<span class="op">=</span><span class="st">&quot;threshold&quot;</span>, threshold<span class="op">=</span><span class="fl">0.9</span>),</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    action  <span class="op">=</span> ActionSpec(job<span class="op">=</span>FuncType.Rebalance, rank<span class="op">=</span><span class="st">&quot;auto&quot;</span>),</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="co"># Update threshold at runtime via HostCommandDecoder</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>rt.update_event(<span class="st">&quot;kv_cache_ready&quot;</span>, {<span class="st">&quot;threshold&quot;</span>: <span class="dv">64</span>, <span class="st">&quot;reset_policy&quot;</span>: <span class="st">&quot;zero&quot;</span>})</span></code></pre></div>
+<hr />
+<h2 id="new-data-structures">New Data Structures</h2>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> EventSpec <span class="op">{</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> FlagType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span> Threshold<span class="op">,</span> RateLimit<span class="op">,</span> Absolute <span class="op">}</span> <span class="dt">flag_type</span><span class="op">;</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">float</span>    threshold<span class="op">;</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">char</span>     reset_policy<span class="op">[</span><span class="dv">16</span><span class="op">];</span>   <span class="co">// &quot;zero&quot;, &quot;retain&quot;, etc.</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ActionSpec <span class="op">{</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    FuncType func<span class="op">;</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> rank<span class="op">;</span>   <span class="co">// target device; UINT32_MAX = &quot;auto&quot; (hotspot device)</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> EventEntry <span class="op">{</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">char</span>      name<span class="op">[</span><span class="dv">32</span><span class="op">];</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>    EventSpec trigger<span class="op">;</span></span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a>    ActionSpec action<span class="op">;</span></span>
+<span id="cb2-16"><a href="#cb2-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span>      active<span class="op">;</span></span>
+<span id="cb2-17"><a href="#cb2-17" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-18"><a href="#cb2-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-19"><a href="#cb2-19" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> EventRegistry <span class="op">{</span></span>
+<span id="cb2-20"><a href="#cb2-20" aria-hidden="true" tabindex="-1"></a>    EventEntry entries<span class="op">[</span>MAX_EVENTS<span class="op">];</span></span>
+<span id="cb2-21"><a href="#cb2-21" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_device<span class="op">&gt;</span> n_events<span class="op">;</span></span>
+<span id="cb2-22"><a href="#cb2-22" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>EventRegistry</code> is pinned-mapped so
+<code>HostCommandDecoder</code> (host-writable) and the
+<code>EventMonitor</code> daemon (device-readable) can both access
+it.</p>
+<hr />
+<h2 id="eventmonitor-design-options">EventMonitor Design Options</h2>
+<p><strong>Option A — Extend ScoreBoardWatcher (Block 1)</strong> After
+completing a batch, ScoreBoardWatcher checks all active
+<code>EventEntry</code> conditions against current system state
+(scoreboard occupancy, queue lengths, etc.).</p>
+<p>Pros: no new block, no renumbering. Cons: event checking frequency
+tied to batch completion rate.</p>
+<p><strong>Option B — New EventMonitor Daemon Block</strong> Runs
+independently, polling on <code>__nanosleep</code>. Can check events at
+a configurable cadence regardless of batch throughput.</p>
+<p>Pros: independent polling rate; clean separation of concerns. Cons:
+uses another block; requires another renumber.</p>
+<p><strong>Recommendation</strong>: start with Option A (extend
+SBWatcher). Promote to dedicated block if event check latency becomes a
+constraint.</p>
+<hr />
+<h2 id="trigger-condition-evaluation">Trigger Condition Evaluation</h2>
+<p>Each <code>EventEntry</code> maps to a system metric:</p>
+<table>
+<thead>
+<tr>
+<th>FlagType</th>
+<th>Metric</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Threshold</td>
+<td>scoreboard occupancy ratio</td>
+<td><code>active_sbs / total_sbs &gt; 0.9</code></td>
+</tr>
+<tr>
+<td>RateLimit</td>
+<td>job throughput (jobs/sec via heartbeat delta)</td>
+<td>token rate exceeds limit</td>
+</tr>
+<tr>
+<td>Absolute</td>
+<td>raw count (e.g., queue depth)</td>
+<td><code>jq[k].count &gt; 64</code></td>
+</tr>
+</tbody>
+</table>
+<p>Initial implementation: <code>Threshold</code> on scoreboard
+occupancy (simplest to compute from existing state; same scan used by
+HotSpotIdentifier).</p>
+<hr />
+<h2 id="action-dispatch">Action Dispatch</h2>
+<p>When a trigger fires:</p>
+<ul>
+<li><code>FuncType::Rebalance</code> → signal <code>HelpRequester</code>
+directly (post synthetic hotspot without waiting for
+<code>HotSpotIdentifier</code> threshold). For <code>rank="auto"</code>,
+use <code>HotSpotIdentifier</code>'s current hot expert.</li>
+<li>Other <code>FuncType</code> values → issue a special job via the
+normal <code>JobQueue</code> path, targeting <code>rank</code> device's
+workers.</li>
+</ul>
+<p>The <code>rank="auto"</code> resolution maps to
+<code>HotSpotIdentifier</code>'s last-known hot expert, stored in a
+shared variable accessible to EventMonitor.</p>
+<hr />
+<h2
+id="hostcommanddecoder-extensions-phase-3--phase-4">HostCommandDecoder
+Extensions (Phase 3 + Phase 4)</h2>
+<p>Two new command types handled by <code>HostCommandDecoder</code>:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="cf">case</span> HostCommand<span class="op">::</span>UPDATE_EVENT<span class="op">:</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Patch existing EventEntry by name match</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>    ApplyUpdateEvent<span class="op">(</span>payload<span class="op">);</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a><span class="cf">case</span> HostCommand<span class="op">::</span>REGISTER_EVENT<span class="op">:</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Append new EventEntry, increment n_events</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    ApplyRegisterEvent<span class="op">(</span>payload<span class="op">);</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>    <span class="cf">break</span><span class="op">;</span></span></code></pre></div>
+<p>Payloads include full <code>EventEntry</code> for
+<code>REGISTER_EVENT</code> and partial <code>{name, EventSpec}</code>
+for <code>UPDATE_EVENT</code>.</p>
+<hr />
+<h2 id="files-affected">Files Affected</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>buffer_types.cuh</code></td>
+<td>Add <code>EventSpec</code>, <code>ActionSpec</code>,
+<code>EventEntry</code>, <code>EventRegistry</code></td>
+</tr>
+<tr>
+<td><code>device_config.cuh</code></td>
+<td>Add <code>EventRegistry* event_registry</code></td>
+</tr>
+<tr>
+<td><code>scheduler_daemons.cu</code></td>
+<td><code>ScoreBoardWatcher</code>: add event check after batch
+completion</td>
+</tr>
+<tr>
+<td><code>coordinate_daemons.cu</code></td>
+<td><code>HostCommandDecoder</code>: handle <code>UPDATE_EVENT</code>,
+<code>REGISTER_EVENT</code></td>
+</tr>
+<tr>
+<td><code>device_agent.cu</code></td>
+<td>Allocate pinned <code>EventRegistry</code>; init with zero
+events</td>
+</tr>
+</tbody>
+</table>
+
+</div>
+</body>
+</html>

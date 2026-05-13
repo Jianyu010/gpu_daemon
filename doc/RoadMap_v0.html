@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>tapid Roadmap v0</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="grand_roadmap.html">↖ Grand Roadmap</a>
+  
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">tapid Roadmap v0</span>
+  <a class="md-link" href="RoadMap_v0.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="tapid-roadmap-v0">tapid Roadmap v0</h1>
+<p><strong>tapid</strong> — Topology-flexible Asynchronous Programming
+Infrastructure on Devices</p>
+<p>This document captures the architecture plan for turning the
+GPU_Daemon demo into a user-facing service library.</p>
+<hr />
+<h2 id="vision">Vision</h2>
+<p>A user imports <code>tapid</code> in Python, defines a pipeline of
+computation stages using pre-compiled function types, and submits it to
+the runtime — no recompilation required. Due to the absence of
+<code>dlopen</code> on GPUs, the user cannot insert entirely new kernel
+implementations at runtime, but can freely reorder stages, adjust tiling
+parameters, and configure event-driven behaviors.</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a>rt <span class="op">=</span> DaemonClient()</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>rt.set_pipeline(<span class="st">&quot;attn_stage&quot;</span>, [</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    FuncType.Gemm,</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    FuncType.LayerNorm,</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    FuncType.Softmax,</span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    FuncType.Copy,</span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>])</span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>rt.update_directive(<span class="st">&quot;attn_stage&quot;</span>, {</span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tiling&quot;</span>:  TilingStrategy.SplitK,</span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tile_mb&quot;</span>: <span class="dv">128</span>,</span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>})</span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>rt.update_event(<span class="st">&quot;kv_cache_ready&quot;</span>, {</span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;threshold&quot;</span>: <span class="dv">64</span>,</span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;reset_policy&quot;</span>: <span class="st">&quot;zero&quot;</span>,</span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>})</span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>rt.register_event(</span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>    name    <span class="op">=</span> <span class="st">&quot;overload_alert&quot;</span>,</span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>    trigger <span class="op">=</span> EventSpec(flag_type<span class="op">=</span><span class="st">&quot;threshold&quot;</span>, threshold<span class="op">=</span><span class="fl">0.9</span>),</span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>    action  <span class="op">=</span> ActionSpec(job<span class="op">=</span>FuncType.Rebalance, rank<span class="op">=</span><span class="st">&quot;auto&quot;</span>),</span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div>
+<p>For users who want to add new kernel implementations, compile-time
+registration macros are provided:</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>REGISTER_WORKER<span class="op">(</span>FuncType<span class="op">::</span>Gemm<span class="op">,</span> gemm_kernel<span class="op">);</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>REGISTER_CONTROL<span class="op">(</span>DirectiveType<span class="op">::</span>BatchGemm<span class="op">,</span> issue_batch_gemm<span class="op">);</span></span></code></pre></div>
+<hr />
+<h2 id="current-architecture-as-of-v0">Current Architecture (as of
+v0)</h2>
+<p>The demo has one hardcoded pipeline:
+<code>JobIssuer → JobDecoder (2D GEMM tiling) → PersistentCore → GEMMCompute</code>.
+Every step is statically compiled. The kernel layout in
+<code>omni_entry</code> is:</p>
+<pre><code>Block 0   – JobIssuer
+Block 1   – ScoreBoardWatcher
+Block 2   – HelpRequester
+Block 3   – HelpRequestTracker
+Block 4   – HelpProvider
+Block 5   – HelpGrantTracker
+Blocks 6+ – PersistentCore workers (N_WORKERS_PER_DEVICE blocks)</code></pre>
+<p>Host-to-GPU communication uses pinned-mapped buffers. The
+<code>DeviceConfig</code> <code>__constant__</code> struct holds all
+device-side pointers. The inter-node help system
+(Requester/Provider/Tracker) handles load rebalancing via P2P expert
+weight migration triggered by <code>HostMemcpyInstruction</code> entries
+written by the GPU and processed by the host <code>MemcpyMonitor</code>
+thread.</p>
+<hr />
+<h2 id="phase-1--compile-time-function-registry">Phase 1 — Compile-Time
+Function Registry</h2>
+<p><strong>Goal:</strong> Replace the hardcoded
+<code>GEMMCompute()</code> call in <code>PersistentCore</code> with a
+runtime-dispatchable table keyed by <code>FuncType</code>.</p>
+<h3 id="data-model-changes">Data model changes</h3>
+<p>Add <code>FuncType func_type</code> to the <code>Job</code> struct in
+<code>buffer_types.cuh</code>:</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> Job <span class="op">{</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ... existing fields (tile bounds, expert id, ptrs, scoreboard ref) ...</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    FuncType <span class="dt">func_type</span><span class="op">;</span>   <span class="co">// &lt;-- new</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<h3 id="new-files">New files</h3>
+<p><strong><code>include/func_registry.cuh</code></strong> — worker-side
+dispatch:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> FuncType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    Gemm<span class="op">,</span> LayerNorm<span class="op">,</span> Softmax<span class="op">,</span> Copy<span class="op">,</span> Rebalance</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> WorkerDispatch<span class="op">(</span>FuncType ft<span class="op">,</span> Job<span class="op">&amp;</span> job<span class="op">,</span> ExpertHead<span class="op">*</span> eh<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>    <span class="cf">switch</span> <span class="op">(</span>ft<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>Gemm<span class="op">:</span>      gemm_kernel<span class="op">(</span>job<span class="op">,</span> eh<span class="op">);</span>       <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>LayerNorm<span class="op">:</span> layer_norm_kernel<span class="op">(</span>job<span class="op">,</span> eh<span class="op">);</span>  <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>Softmax<span class="op">:</span>   softmax_kernel<span class="op">(</span>job<span class="op">,</span> eh<span class="op">);</span>     <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>Copy<span class="op">:</span>      copy_kernel<span class="op">(</span>job<span class="op">,</span> eh<span class="op">);</span>        <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>Rebalance<span class="op">:</span> rebalance_kernel<span class="op">(</span>job<span class="op">,</span> eh<span class="op">);</span>   <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a><span class="co">// Compile-time registration macro. Adding a new FuncType requires recompilation.</span></span>
+<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_WORKER</span><span class="op">(</span>ft<span class="op">,</span><span class="pp"> </span>fn<span class="op">)</span><span class="pp"> </span><span class="co">// expands to a case in WorkerDispatch</span></span></code></pre></div>
+<p><strong><code>include/control_registry.cuh</code></strong> —
+issuer-side dispatch:</p>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> DirectiveType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span> BatchGemm<span class="op">,</span> SplitKGemm<span class="op">,</span> <span class="co">/* ... */</span> <span class="op">};</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> TilingStrategy <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span> Standard<span class="op">,</span> SplitK <span class="op">};</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> ControlDispatch<span class="op">(</span>DirectiveType dt<span class="op">,</span> JobState<span class="op">&amp;</span> state<span class="op">)</span> <span class="op">{</span> <span class="co">/* switch */</span> <span class="op">}</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_CONTROL</span><span class="op">(</span>dt<span class="op">,</span><span class="pp"> </span>fn<span class="op">)</span><span class="pp"> </span><span class="co">// expands to a case in ControlDispatch</span></span></code></pre></div>
+<h3 id="file-changes">File changes</h3>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>include/workers.cuh</code></td>
+<td>Replace <code>GEMMCompute()</code> call with
+<code>WorkerDispatch(job.func_type, job, expert_head)</code></td>
+</tr>
+<tr>
+<td><code>workers.cu</code></td>
+<td>Same — remove direct GEMMCompute invocation</td>
+</tr>
+<tr>
+<td><code>buffer_types.cuh</code></td>
+<td>Add <code>FuncType func_type</code> to <code>Job</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="deliverable">Deliverable</h3>
+<p>Workers can execute different kernels based on a flag in the Job
+struct. All kernel implementations are compiled in; the flag selects
+which one runs.</p>
+<hr />
+<h2
+id="phase-2--pipeline-representation--hostcommanddecoder-daemon">Phase 2
+— Pipeline Representation + HostCommandDecoder Daemon</h2>
+<p><strong>Goal:</strong> The pipeline (ordered sequence of FuncTypes +
+per-stage directives) lives in a pinned-mapped buffer that the host can
+update at runtime without touching the GPU binary.</p>
+<h3 id="new-data-structures-add-to-buffer_typescuh">New data structures
+(add to <code>buffer_types.cuh</code>)</h3>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#define MAX_PIPELINE_STAGES </span><span class="dv">16</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define CMD_QUEUE_DEPTH     </span><span class="dv">32</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a><span class="pp">#define CMD_PAYLOAD_BYTES   </span><span class="dv">128</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a><span class="pp">#define MAX_EVENTS          </span><span class="dv">16</span></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> StageDirective <span class="op">{</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>    FuncType        func<span class="op">;</span></span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a>    TilingStrategy  tiling<span class="op">;</span></span>
+<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>        tile_mb<span class="op">,</span> tile_nb<span class="op">,</span> tile_kb<span class="op">;</span></span>
+<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb7-11"><a href="#cb7-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-12"><a href="#cb7-12" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> PipelineDescriptor <span class="op">{</span></span>
+<span id="cb7-13"><a href="#cb7-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       n_stages<span class="op">;</span></span>
+<span id="cb7-14"><a href="#cb7-14" aria-hidden="true" tabindex="-1"></a>    StageDirective stages<span class="op">[</span>MAX_PIPELINE_STAGES<span class="op">];</span></span>
+<span id="cb7-15"><a href="#cb7-15" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_system<span class="op">&gt;</span> version<span class="op">;</span>  <span class="co">// host bumps on each update</span></span>
+<span id="cb7-16"><a href="#cb7-16" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb7-17"><a href="#cb7-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-18"><a href="#cb7-18" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommand <span class="op">{</span></span>
+<span id="cb7-19"><a href="#cb7-19" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> Type <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb7-20"><a href="#cb7-20" aria-hidden="true" tabindex="-1"></a>        SET_PIPELINE<span class="op">,</span> UPDATE_DIRECTIVE<span class="op">,</span> UPDATE_EVENT<span class="op">,</span> REGISTER_EVENT</span>
+<span id="cb7-21"><a href="#cb7-21" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> type<span class="op">;</span></span>
+<span id="cb7-22"><a href="#cb7-22" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>  payload<span class="op">[</span>CMD_PAYLOAD_BYTES<span class="op">];</span></span>
+<span id="cb7-23"><a href="#cb7-23" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_system<span class="op">&gt;</span> ready<span class="op">;</span>  <span class="co">// 0=empty, 1=pending, 2=consumed</span></span>
+<span id="cb7-24"><a href="#cb7-24" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb7-25"><a href="#cb7-25" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-26"><a href="#cb7-26" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommandQueue <span class="op">{</span></span>
+<span id="cb7-27"><a href="#cb7-27" aria-hidden="true" tabindex="-1"></a>    HostCommand <span class="ex">slots</span><span class="op">[</span>CMD_QUEUE_DEPTH<span class="op">];</span></span>
+<span id="cb7-28"><a href="#cb7-28" aria-hidden="true" tabindex="-1"></a>    <span class="co">// SPSC: host is producer, HostCommandDecoder daemon is consumer</span></span>
+<span id="cb7-29"><a href="#cb7-29" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<h3 id="new-daemon-hostcommanddecoder-block-6">New daemon:
+HostCommandDecoder (Block 6)</h3>
+<p>Shift existing block numbering up by 1 (Blocks 7+ become
+PersistentCore workers).</p>
+<p>Responsibilities:</p>
+<ul>
+<li>Poll <code>HostCommandQueue</code> (pinned-mapped, host writes)</li>
+<li><code>SET_PIPELINE</code> → overwrite
+<code>PipelineDescriptor</code>, bump version</li>
+<li><code>UPDATE_DIRECTIVE</code> → patch a specific stage's
+<code>StageDirective</code> in-place</li>
+<li><code>UPDATE_EVENT</code> → patch an entry in
+<code>EventRegistry</code> (Phase 3)</li>
+<li><code>REGISTER_EVENT</code> → append a new entry to
+<code>EventRegistry</code></li>
+<li>Issue <code>__threadfence_system()</code> after each update so all
+other blocks observe the new state</li>
+</ul>
+<h3 id="changes-to-deviceconfig-device_configcuh">Changes to
+<code>DeviceConfig</code> (<code>device_config.cuh</code>)</h3>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a>PipelineDescriptor<span class="op">*</span> pipeline<span class="op">;</span>       <span class="co">// pinned-mapped</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>HostCommandQueue<span class="op">*</span>   hcq<span class="op">;</span>            <span class="co">// pinned-mapped</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>EventRegistry<span class="op">*</span>      event_registry<span class="op">;</span> <span class="co">// pinned-mapped (Phase 3)</span></span></code></pre></div>
+<h3 id="changes-to-jobissuer-scheduler_daemonscu">Changes to
+<code>JobIssuer</code> (<code>scheduler_daemons.cu</code>)</h3>
+<ul>
+<li>Read <code>pipeline-&gt;stages[stage_idx]</code> to determine
+<code>FuncType</code> and tiling strategy per job</li>
+<li>Set <code>job.func_type = stage.func</code> before enqueue</li>
+<li>Handle multi-stage token flow (see architectural decision
+below)</li>
+</ul>
+<h3 id="changes-to-device_agentcu">Changes to
+<code>device_agent.cu</code></h3>
+<ul>
+<li>Allocate pinned <code>PipelineDescriptor</code>,
+<code>HostCommandQueue</code>, <code>EventRegistry</code></li>
+<li>Add host-side command serialization thread</li>
+</ul>
+<h3 id="architecture-decision-stage-chaining">Architecture Decision:
+Stage Chaining</h3>
+<blockquote>
+<p><strong>Decide this before implementing Phase 2.</strong></p>
+</blockquote>
+<p>Two options:</p>
+<p><strong>Option A — Sequential per token (recommended to
+start):</strong> Token goes through all N stages before the next token
+enters. Stage N+1's input is stage N's output. Requires
+<code>TokenOutBuffer</code> of stage N to be handed back as
+<code>TokenInBuffer</code> of stage N+1. Scoreboard tracks completion of
+all stages together.</p>
+<p><strong>Option B — Parallel/pipelined stages:</strong> Each stage is
+an independent op on different tokens simultaneously. Higher throughput
+but requires a DAG of scoreboards and more complex buffer
+management.</p>
+<p>Start with Option A. The scoreboard-per-batch model extends
+naturally.</p>
+<hr />
+<h2 id="phase-3--event-system">Phase 3 — Event System</h2>
+<p><strong>Goal:</strong> Named events with threshold-based triggers and
+action dispatch (issue a job, trigger rebalance, etc.).</p>
+<h3 id="new-data-structures">New data structures</h3>
+<div class="sourceCode" id="cb9"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> EventSpec <span class="op">{</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> FlagType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span> Threshold<span class="op">,</span> RateLimit<span class="op">,</span> Absolute <span class="op">}</span> <span class="dt">flag_type</span><span class="op">;</span></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">float</span> threshold<span class="op">;</span></span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">char</span>  reset_policy<span class="op">[</span><span class="dv">16</span><span class="op">];</span>  <span class="co">// e.g., &quot;zero&quot;</span></span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ActionSpec <span class="op">{</span></span>
+<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a>    FuncType func<span class="op">;</span></span>
+<span id="cb9-9"><a href="#cb9-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> rank<span class="op">;</span>  <span class="co">// UINT32_MAX means &quot;auto&quot; (route to hotspot device)</span></span>
+<span id="cb9-10"><a href="#cb9-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb9-11"><a href="#cb9-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-12"><a href="#cb9-12" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> EventEntry <span class="op">{</span></span>
+<span id="cb9-13"><a href="#cb9-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">char</span>      name<span class="op">[</span><span class="dv">32</span><span class="op">];</span></span>
+<span id="cb9-14"><a href="#cb9-14" aria-hidden="true" tabindex="-1"></a>    EventSpec trigger<span class="op">;</span></span>
+<span id="cb9-15"><a href="#cb9-15" aria-hidden="true" tabindex="-1"></a>    ActionSpec action<span class="op">;</span></span>
+<span id="cb9-16"><a href="#cb9-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span>      active<span class="op">;</span></span>
+<span id="cb9-17"><a href="#cb9-17" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb9-18"><a href="#cb9-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-19"><a href="#cb9-19" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> EventRegistry <span class="op">{</span></span>
+<span id="cb9-20"><a href="#cb9-20" aria-hidden="true" tabindex="-1"></a>    EventEntry entries<span class="op">[</span>MAX_EVENTS<span class="op">];</span></span>
+<span id="cb9-21"><a href="#cb9-21" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_device<span class="op">&gt;</span> n_events<span class="op">;</span></span>
+<span id="cb9-22"><a href="#cb9-22" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<h3 id="event-monitoring">Event monitoring</h3>
+<p>Two options:</p>
+<ul>
+<li><strong>Extend <code>ScoreBoardWatcher</code></strong> to check
+event conditions after each batch completion (simpler)</li>
+<li><strong>New <code>EventMonitor</code> daemon block</strong> (cleaner
+separation)</li>
+</ul>
+<p>When a trigger condition fires:</p>
+<ul>
+<li>Issue a special job with <code>func_type = action.func</code> into
+the appropriate worker queue</li>
+<li><code>FuncType::Rebalance</code> signals <code>HelpRequester</code>
+directly (or posts a synthetic hotspot)</li>
+<li><code>rank="auto"</code> maps to the device identified by
+<code>HotSpotIdentifier</code></li>
+</ul>
+<hr />
+<h2 id="phase-4--python-bindings-tapid-library">Phase 4 — Python
+Bindings (<code>tapid</code> library)</h2>
+<p><strong>Goal:</strong> <code>DaemonClient</code> Python class that
+serializes user commands into <code>HostCommandQueue</code>.</p>
+<h3 id="new-files-1">New files</h3>
+<pre><code>python/
+  tapid/
+    __init__.py
+    client.py      — DaemonClient class
+    types.py       — FuncType, TilingStrategy, EventSpec, ActionSpec enums
+    _native.so     — pybind11 or ctypes bridge</code></pre>
+<h3 id="daemonclient-sketch"><code>DaemonClient</code> sketch</h3>
+<div class="sourceCode" id="cb11"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> DaemonClient:</span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="fu">__init__</span>(<span class="va">self</span>):</span>
+<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._lib <span class="op">=</span> ctypes.CDLL(<span class="st">&quot;libtapid.so&quot;</span>)</span>
+<span id="cb11-4"><a href="#cb11-4" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._handle <span class="op">=</span> <span class="va">self</span>._lib.tapid_connect()</span>
+<span id="cb11-5"><a href="#cb11-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-6"><a href="#cb11-6" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> set_pipeline(<span class="va">self</span>, name: <span class="bu">str</span>, funcs: <span class="bu">list</span>[FuncType]):</span>
+<span id="cb11-7"><a href="#cb11-7" aria-hidden="true" tabindex="-1"></a>        <span class="co"># serialize to HostCommand(SET_PIPELINE), write to shared queue</span></span>
+<span id="cb11-8"><a href="#cb11-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-9"><a href="#cb11-9" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_directive(<span class="va">self</span>, stage: <span class="bu">str</span>, params: <span class="bu">dict</span>):</span>
+<span id="cb11-10"><a href="#cb11-10" aria-hidden="true" tabindex="-1"></a>        <span class="co"># serialize to HostCommand(UPDATE_DIRECTIVE)</span></span>
+<span id="cb11-11"><a href="#cb11-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-12"><a href="#cb11-12" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_event(<span class="va">self</span>, name: <span class="bu">str</span>, params: <span class="bu">dict</span>):</span>
+<span id="cb11-13"><a href="#cb11-13" aria-hidden="true" tabindex="-1"></a>        <span class="co"># serialize to HostCommand(UPDATE_EVENT)</span></span>
+<span id="cb11-14"><a href="#cb11-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-15"><a href="#cb11-15" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> register_event(<span class="va">self</span>, name: <span class="bu">str</span>, trigger: EventSpec, action: ActionSpec):</span>
+<span id="cb11-16"><a href="#cb11-16" aria-hidden="true" tabindex="-1"></a>        <span class="co"># serialize to HostCommand(REGISTER_EVENT)</span></span></code></pre></div>
+<h3 id="host--python-ipc">Host ↔︎ Python IPC</h3>
+<ul>
+<li><strong>Shared-memory mapped file</strong> — simplest, sufficient
+for single-process use</li>
+<li><strong>Unix socket</strong> — upgrade path if multi-process or
+remote client is needed</li>
+</ul>
+<hr />
+<h2 id="phase-5--distributed-transport-layer-rdma--nvshmem">Phase 5 —
+Distributed Transport Layer (RDMA / NVSHMEM)</h2>
+<p><strong>Goal:</strong> Extend the coordination system across node
+boundaries for distributed/serverless deployment. Workers that cannot
+reach remote state via SM escalate to a <code>NetworkProxyDaemon</code>
+block; the host <code>NetworkDaemon</code> thread executes the operation
+via UCX/RDMA. NVSHMEM is the fast path for control-plane signals;
+host-relay is the data path for large weight migration.</p>
+<h3 id="the-escalation-ladder-central-invariant">The Escalation Ladder
+(central invariant)</h3>
+<p>Every cross-device operation picks the cheapest transport that is
+topologically reachable:</p>
+<pre><code>SM  →  P2P atomic (intra-node NVLink)  →  NVSHMEM (cross-node GPU-initiated)  →  NetworkProxy host relay</code></pre>
+<p>Adding a new transport = adding a new <code>TransportStrategy</code>
+case. Nothing else changes.</p>
+<h3 id="5a--transport-abstraction-layer-tal">5a — Transport Abstraction
+Layer (TAL)</h3>
+<p>New file: <code>include/transport.cuh</code></p>
+<div class="sourceCode" id="cb13"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> TransportStrategy <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a>    P2P_ATOMIC<span class="op">,</span>   <span class="co">// intra-node NVLink — direct pointer r/w (current behavior)</span></span>
+<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a>    NVSHMEM<span class="op">,</span>      <span class="co">// cross-node GPU-initiated symmetric memory</span></span>
+<span id="cb13-4"><a href="#cb13-4" aria-hidden="true" tabindex="-1"></a>    HOST_RELAY<span class="op">,</span>   <span class="co">// cross-node host-daemon-mediated (UCX/RDMA)</span></span>
+<span id="cb13-5"><a href="#cb13-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb13-6"><a href="#cb13-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-7"><a href="#cb13-7" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> NodePeerInfo <span class="op">{</span></span>
+<span id="cb13-8"><a href="#cb13-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>         global_rank<span class="op">;</span>       <span class="co">// NVSHMEM PE or UCX endpoint index</span></span>
+<span id="cb13-9"><a href="#cb13-9" aria-hidden="true" tabindex="-1"></a>    TransportStrategy strategy<span class="op">;</span></span>
+<span id="cb13-10"><a href="#cb13-10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span>             alive<span class="op">;</span>             <span class="co">// updated by HeartBeat</span></span>
+<span id="cb13-11"><a href="#cb13-11" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb13-12"><a href="#cb13-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-13"><a href="#cb13-13" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> NodeTopology <span class="op">{</span></span>
+<span id="cb13-14"><a href="#cb13-14" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    local_device_id<span class="op">;</span></span>
+<span id="cb13-15"><a href="#cb13-15" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    n_peers<span class="op">;</span></span>
+<span id="cb13-16"><a href="#cb13-16" aria-hidden="true" tabindex="-1"></a>    NodePeerInfo peers<span class="op">[</span>MAX_CLUSTER_NODES<span class="op">];</span></span>
+<span id="cb13-17"><a href="#cb13-17" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>Add <code>NodeTopology* topology</code> to
+<code>DeviceConfig</code>.</p>
+<p><code>HelpProvider</code> and <code>HelpRequester</code> call
+<code>TAL_ScanHelpRequestQueue(peer_id)</code> before any cross-device
+operation. The <code>strategy</code> field drives dispatch:</p>
+<div class="sourceCode" id="cb14"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> TAL_ScanHelpRequestQueue<span class="op">(</span><span class="dt">int</span> peer_id<span class="op">,</span> HelpRequestQueue<span class="op">*</span> out<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>    NodePeerInfo<span class="op">&amp;</span> p <span class="op">=</span> d_config<span class="op">.</span>topology<span class="op">-&gt;</span>peers<span class="op">[</span>peer_id<span class="op">];</span></span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>p<span class="op">.</span>strategy <span class="op">==</span> TransportStrategy<span class="op">::</span>P2P_ATOMIC<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a>        <span class="op">*</span>out <span class="op">=</span> <span class="op">*</span>d_config<span class="op">.</span>peer_hrq<span class="op">[</span>peer_id<span class="op">];</span>                         <span class="co">// existing path</span></span>
+<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> <span class="cf">else</span> <span class="cf">if</span> <span class="op">(</span>p<span class="op">.</span>strategy <span class="op">==</span> TransportStrategy<span class="op">::</span>NVSHMEM<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a>        nvshmem_getmem<span class="op">(</span>out<span class="op">,</span> sym_hrq_addr<span class="op">,</span> <span class="kw">sizeof</span><span class="op">(</span>HelpRequestQueue<span class="op">),</span> p<span class="op">.</span>global_rank<span class="op">);</span></span>
+<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb14-8"><a href="#cb14-8" aria-hidden="true" tabindex="-1"></a>        CrossNodeCmd_PostFetch<span class="op">(</span>peer_id<span class="op">,</span> CMD_FETCH_HRQ<span class="op">);</span>             <span class="co">// escalate to NetworkProxy</span></span>
+<span id="cb14-9"><a href="#cb14-9" aria-hidden="true" tabindex="-1"></a>        <span class="co">// spin-wait on CrossNodeResponseQueue slot</span></span>
+<span id="cb14-10"><a href="#cb14-10" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb14-11"><a href="#cb14-11" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<h3 id="5b--nvshmem-integration">5b — NVSHMEM Integration</h3>
+<p><strong>Control-plane only</strong> — state machine CAS transitions,
+heartbeat signals, small metadata. Do not route weight tensors through
+NVSHMEM; use host-relay for those.</p>
+<p>Changes:</p>
+<ul>
+<li>Allocate <code>HelpRequestQueue</code>, <code>HeartBeatSlot</code>,
+and <code>EventRegistry</code> as NVSHMEM symmetric memory
+(<code>nvshmem_malloc</code>) so all PEs can address them.</li>
+<li>Replace P2P CAS in <code>HelpProvider</code> with
+<code>nvshmem_uint32_atomic_compare_swap(..., pe)</code> when
+<code>strategy == NVSHMEM</code>.</li>
+<li>Use <code>nvshmemx_putmem_on_stream</code> for small metadata
+pushes.</li>
+</ul>
+<blockquote>
+<p><strong>Correctness note:</strong> Do NOT mix NVSHMEM atomics with
+CUDA <code>thread_scope_system</code> atomics on the same address across
+nodes. Symmetric NVSHMEM addresses must be accessed exclusively through
+NVSHMEM primitives for cross-PE operations.</p>
+</blockquote>
+<p><code>DeviceConfig</code> additions:</p>
+<div class="sourceCode" id="cb15"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a>HelpRequestQueue<span class="op">*</span> sym_hrq<span class="op">;</span>    <span class="co">// nvshmem_malloc&#39;d — symmetric address</span></span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>HeartBeatSlot<span class="op">*</span>    sym_hb<span class="op">;</span>     <span class="co">// per-device heartbeat slot, symmetric</span></span></code></pre></div>
+<h3 id="5c--networkproxydaemon-new-block-7">5c — NetworkProxyDaemon (new
+Block 7)</h3>
+<p>GPU block that proxies "SM cannot reach this" operations to the host
+<code>NetworkDaemon</code> thread. Mirrors the existing
+<code>MemcpyMonitor</code> pattern: GPU writes command, host executes,
+GPU polls done.</p>
+<div class="sourceCode" id="cb16"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> CrossNodeCommand <span class="op">{</span></span>
+<span id="cb16-2"><a href="#cb16-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> Type <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb16-3"><a href="#cb16-3" aria-hidden="true" tabindex="-1"></a>        FETCH_HRQ<span class="op">,</span>      <span class="co">// fetch remote HelpRequestQueue state</span></span>
+<span id="cb16-4"><a href="#cb16-4" aria-hidden="true" tabindex="-1"></a>        POST_HELPGRANT<span class="op">,</span> <span class="co">// write HelpGrant CAS to remote node</span></span>
+<span id="cb16-5"><a href="#cb16-5" aria-hidden="true" tabindex="-1"></a>        MIGRATE_WEIGHT<span class="op">,</span> <span class="co">// trigger inter-node weight DMA (GPUDirect RDMA)</span></span>
+<span id="cb16-6"><a href="#cb16-6" aria-hidden="true" tabindex="-1"></a>        CLUSTER_UPDATE<span class="op">,</span> <span class="co">// join/leave event — update NodeTopology</span></span>
+<span id="cb16-7"><a href="#cb16-7" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> type<span class="op">;</span></span>
+<span id="cb16-8"><a href="#cb16-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>  target_rank<span class="op">;</span></span>
+<span id="cb16-9"><a href="#cb16-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>   payload<span class="op">[</span>XNODE_CMD_PAYLOAD_BYTES<span class="op">];</span></span>
+<span id="cb16-10"><a href="#cb16-10" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_system<span class="op">&gt;</span> state<span class="op">;</span> <span class="co">// EMPTY → PENDING → DONE</span></span>
+<span id="cb16-11"><a href="#cb16-11" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb16-12"><a href="#cb16-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb16-13"><a href="#cb16-13" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> CrossNodeCommandQueue <span class="op">{</span></span>
+<span id="cb16-14"><a href="#cb16-14" aria-hidden="true" tabindex="-1"></a>    CrossNodeCommand <span class="ex">slots</span><span class="op">[</span>XNODE_CMD_QUEUE_DEPTH<span class="op">];</span></span>
+<span id="cb16-15"><a href="#cb16-15" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><strong>GPU side (NetworkProxyDaemon block):</strong> polls
+<code>CrossNodeCommandQueue</code> (pinned-mapped), classifies and
+forwards commands; writes results back via
+<code>CrossNodeResponseQueue</code> (pinned-mapped).</p>
+<p><strong>Host side (NetworkDaemon thread, per-node):</strong></p>
+<ul>
+<li><code>FETCH_HRQ</code> → <code>ucx_get</code> / RDMA read from
+remote pinned buffer</li>
+<li><code>MIGRATE_WEIGHT</code> → GPUDirect RDMA write (large tensor,
+async); fall back to host-bounce if <code>nvidia_peermem</code> +
+RDMA-capable NIC not available</li>
+<li><code>CLUSTER_UPDATE</code> → UCX AM broadcast to all live
+peers</li>
+<li>Sets <code>state = DONE</code> when complete</li>
+</ul>
+<h3 id="5d--heartbeat--clusterregistry">5d — HeartBeat +
+ClusterRegistry</h3>
+<p>Extend <code>ScoreBoardWatcher</code> (Block 1) to also post
+heartbeat, or promote to a dedicated block.</p>
+<div class="sourceCode" id="cb17"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HeartBeatSlot <span class="op">{</span></span>
+<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint64_t</span><span class="op">,</span> thread_scope_system<span class="op">&gt;</span> last_tick<span class="op">;</span>  <span class="co">// host wall-clock (not GPU clock64 — not synchronized across nodes)</span></span>
+<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>  node_id<span class="op">;</span></span>
+<span id="cb17-4"><a href="#cb17-4" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb17-5"><a href="#cb17-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-6"><a href="#cb17-6" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ClusterRegistry <span class="op">{</span></span>
+<span id="cb17-7"><a href="#cb17-7" aria-hidden="true" tabindex="-1"></a>    HeartBeatSlot <span class="ex">slots</span><span class="op">[</span>MAX_CLUSTER_NODES<span class="op">];</span></span>
+<span id="cb17-8"><a href="#cb17-8" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_system<span class="op">&gt;</span> n_live<span class="op">;</span></span>
+<span id="cb17-9"><a href="#cb17-9" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<ul>
+<li>Every <code>HEARTBEAT_INTERVAL_MS</code>, Block 1 writes to
+<code>sym_hb[local_pe]</code> via <code>nvshmem_put</code> to all
+PEs.</li>
+<li><code>HelpProvider</code> checks
+<code>topology-&gt;peers[i].alive</code> before scanning any peer's
+HRQ.</li>
+<li>Host <code>NetworkDaemon</code> monitors timeouts; posts
+<code>CMD_CLUSTER_UPDATE</code> when a node goes silent.</li>
+<li><code>NetworkProxyDaemon</code> (Block 7) applies the update: marks
+<code>alive = false</code>, removes from routing.</li>
+</ul>
+<p><strong>Abort path (critical for serverless churn):</strong>
+<code>HelpGrantTracker</code> must check <code>alive</code> before
+calling <code>SwapStateActivator</code>. A migration fulfilled to a dead
+node leaves a stale <code>ExpertRouterMap</code> entry routing tokens
+into the void.</p>
+<h3 id="updated-block-layout-phase-5">Updated Block Layout (Phase
+5)</h3>
+<pre><code>Block 0   – JobIssuer
+Block 1   – ScoreBoardWatcher / HeartBeatDaemon (extended)
+Block 2   – HelpRequester          (TAL-aware)
+Block 3   – HelpRequestTracker     (TAL-aware)
+Block 4   – HelpProvider           (TAL-aware)
+Block 5   – HelpGrantTracker       (TAL-aware, abort path checks alive flag)
+Block 6   – HostCommandDecoder     (Phase 2)
+Block 7   – NetworkProxyDaemon     (Phase 5, NEW)
+Blocks 8+ – PersistentCore workers</code></pre>
+<hr />
+<h2 id="implementation-order">Implementation Order</h2>
+<pre><code>Step 1   buffer_types.cuh      Add FuncType to Job; add StageDirective, PipelineDescriptor,
+                               HostCommand, HostCommandQueue, EventEntry, EventRegistry
+Step 2   func_registry.cuh     New file: FuncType enum, WorkerDispatch, REGISTER_WORKER macro
+Step 3   control_registry.cuh  New file: DirectiveType enum, TilingStrategy, REGISTER_CONTROL macro
+Step 4   workers.cu            Replace GEMMCompute() with WorkerDispatch(job.func_type, ...)
+Step 5   scheduler_daemons.cu  JobIssuer reads pipeline-&gt;stages[i]; sets job.func_type per tile
+Step 6   device_config.cuh     Add pipeline*, hcq*, event_registry* pointers to DeviceConfig
+Step 7   device_agent.cu       Allocate pinned pipeline/hcq/event_registry; add host command thread
+Step 8   coordinate_daemons.cu Add HostCommandDecoder block (new Block 6, poll hcq)
+Step 9   host_scheduler.cu     Wire HostCommandDecoder host thread into DeviceAgent lifecycle
+Step 10  python/tapid/         DaemonClient, enums, ctypes/pybind11 bridge
+Step 11  include/transport.cuh New file: TransportStrategy, NodePeerInfo, NodeTopology
+Step 12  buffer_types.cuh      Add CrossNodeCommand, CrossNodeCommandQueue/ResponseQueue,
+                               HeartBeatSlot, ClusterRegistry
+Step 13  device_config.cuh     Add topology*, xnode_cmd_q*, xnode_resp_q*, cluster_registry*
+Step 14  coordinate_daemons.cu Wrap HelpProvider/Requester cross-device ops with TAL_* calls
+Step 15  coordinate_daemons.cu Add NetworkProxyDaemon block (Block 7)
+Step 16  device_agent.cu       nvshmem_init; nvshmem_malloc for sym_hrq, sym_hb
+Step 17  host_scheduler.cu     Add NetworkDaemon thread (UCX init, poll CrossNodeCommandQueue)
+Step 18  scheduler_daemons.cu  Extend ScoreBoardWatcher to post heartbeat via nvshmem_put
+Step 19  host_scheduler.cu     HeartBeat timeout monitor; post CMD_CLUSTER_UPDATE on silence
+Step 20  coordinate_daemons.cu HelpGrantTracker abort path: check alive before SwapStateActivator</code></pre>
+<hr />
+<h2 id="key-risks--open-questions">Key Risks &amp; Open Questions</h2>
+<table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Recommendation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sequential vs. parallel stages per token</td>
+<td>Sequential first — fits existing scoreboard-per-batch model</td>
+</tr>
+<tr>
+<td>Stage chaining buffer management</td>
+<td>Decide before Phase 2: reuse <code>TokenOutBuffer</code> as next
+stage's <code>TokenInBuffer</code>, or allocate intermediate
+buffers</td>
+</tr>
+<tr>
+<td>FuncTypes to ship compiled-in</td>
+<td>Gemm, LayerNorm, Softmax, Copy, Rebalance — covers transformer
+inference</td>
+</tr>
+<tr>
+<td>Python ↔︎ runtime IPC mechanism</td>
+<td>Shared-memory mapped file to start; Unix socket for multi-process
+later</td>
+</tr>
+<tr>
+<td><code>rank="auto"</code> in ActionSpec</td>
+<td>Map to current hotspot device from <code>HotSpotIdentifier</code>
+output</td>
+</tr>
+<tr>
+<td>HostCommandDecoder block numbering</td>
+<td>Renumber PersistentCore workers to start at Block 7 (was Block 6);
+Phase 5 pushes to Block 8</td>
+</tr>
+<tr>
+<td>Thread safety of PipelineDescriptor updates</td>
+<td>Version counter + reader checks version before/after read; retry on
+mismatch</td>
+</tr>
+<tr>
+<td>NVSHMEM symmetric memory vs. pinned-mapped for HRQ</td>
+<td>NVSHMEM for cross-node; keep pinned-mapped for intra-node (avoid
+NVSHMEM overhead on fast path)</td>
+</tr>
+<tr>
+<td>UCX vs. MPI for host-relay transport</td>
+<td>UCX — lower latency, no collective overhead, integrates cleanly with
+RDMA stacks</td>
+</tr>
+<tr>
+<td>GPUDirect RDMA for weight migration</td>
+<td>Requires <code>nvidia_peermem</code> driver + RDMA-capable NIC; fall
+back to host-bounce buffer if unavailable</td>
+</tr>
+<tr>
+<td>Heartbeat clock source</td>
+<td>Use host wall-clock for inter-node heartbeats;
+<code>clock64()</code> is not synchronized across nodes</td>
+</tr>
+<tr>
+<td>NVSHMEM PE numbering vs. CUDA device IDs</td>
+<td>Keep a <code>global_rank → local_device_id</code> mapping in
+<code>NodeTopology</code>; never conflate them</td>
+</tr>
+<tr>
+<td>Serverless node churn during active weight migration</td>
+<td><code>HelpGrantTracker</code> must abort in-flight grants if target
+node goes dead (check <code>alive</code> before
+<code>SwapStateActivator</code>)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="invariants-to-preserve">Invariants to Preserve</h2>
+<ul>
+<li>All device state accessed through
+<code>__constant__ DeviceConfig d_config</code> — no kernel
+arguments</li>
+<li>Pinned-mapped buffers for all host↔︎GPU shared state</li>
+<li><code>thread_scope_system</code> atomics for cross-device and
+host-visible flags</li>
+<li><code>thread_scope_device</code> atomics for block-local state</li>
+<li><code>__threadfence_system()</code> before any status publish
+visible to host or peer GPUs</li>
+<li>P2P writes for GPU↔︎GPU direct state transitions (avoid host
+round-trips on critical path)</li>
+<li>NVSHMEM atomics exclusively on symmetric addresses for cross-PE
+operations — never mix with CUDA <code>thread_scope_system</code> CAS on
+the same address across nodes</li>
+<li>TAL transport selection is read-only from the GPU; only host
+<code>NetworkDaemon</code> mutates <code>NodeTopology</code> (via
+<code>CMD_CLUSTER_UPDATE</code> → <code>NetworkProxyDaemon</code>)</li>
+</ul>
+
+</div>
+</body>
+</html>

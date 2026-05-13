@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 2 — Registry Design</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase2_registries</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 2 — Registry Design</span>
+  <a class="md-link" href="impl_registries.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-2--registry-design">Phase 2 — Registry Design</h1>
+<h2 id="why-a-switch-table-instead-of-function-pointers">Why a Switch
+Table Instead of Function Pointers</h2>
+<p>On GPUs, <code>__device__</code> function pointers are legal but
+carry hidden costs:</p>
+<ul>
+<li>Each indirect call prevents the compiler from inlining the kernel
+body.</li>
+<li>Warp divergence when different threads call different function
+pointers in the same warp forces serialization — even if all threads
+call the same function.</li>
+<li>The switch-based dispatch lets the compiler analyze all branches
+statically and apply inlining, register allocation, and predication
+across them.</li>
+</ul>
+<p><code>__forceinline__</code> on <code>WorkerDispatch</code> ensures
+the entire switch is inlined into <code>PersistentCore</code>. At
+runtime with uniform <code>func_type</code> across a warp (typical: one
+token batch → one job type), the switch collapses to a direct jump.</p>
+<hr />
+<h2 id="metadata-propagation-path">Metadata Propagation Path</h2>
+<pre><code>Host (DataFeeder / MoveIn)
+  sets TokenInBuffer.func_type = FuncType::Gemm
+  sets TokenInBuffer.directive_type = DirectiveType::Standard2D
+       │
+       ▼
+JobIssuer (Block 0)
+  InitOutBuffer():
+    to-&gt;func_type      = ti-&gt;func_type       ← copy from input
+    to-&gt;directive_type = ti-&gt;directive_type
+  for each tile:
+    j.func_type      = this_buffer_out-&gt;func_type
+    j.directive_type = this_buffer_out-&gt;directive_type
+    ControlDispatch(j.directive_type, tile, j)   ← fills tile bounds
+    try_enqueue(j, ...)
+       │
+       ▼
+Worker (Block 6+k)
+  job = dequeue()
+  WorkerDispatch(job.func_type, &amp;job, expert_head, t)   ← executes kernel</code></pre>
+<p><code>FuncType</code> flows from host intent all the way to the
+executing kernel without any intermediate translation. This makes
+per-token kernel selection transparent.</p>
+<hr />
+<h2 id="controldispatch">ControlDispatch</h2>
+<p>The JobIssuer-side dispatch fills tile coordinate fields into the
+<code>Job</code> struct based on the tiling strategy:</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>__device__ __forceinline__ <span class="dt">void</span> ControlDispatch<span class="op">(</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    DirectiveType dt<span class="op">,</span> Tile<span class="op">&amp;</span> tile<span class="op">,</span> Job<span class="op">&amp;</span> j<span class="op">)</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">switch</span> <span class="op">(</span>dt<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> DirectiveType<span class="op">::</span>Standard2D<span class="op">:</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>            j<span class="op">.</span>output_row_beg <span class="op">=</span> tile<span class="op">.</span>row_start<span class="op">;</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>            j<span class="op">.</span>output_col_beg <span class="op">=</span> tile<span class="op">.</span>col_start<span class="op">;</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>            j<span class="op">.</span>output_row_end <span class="op">=</span> tile<span class="op">.</span>row_end<span class="op">;</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>            j<span class="op">.</span>output_col_end <span class="op">=</span> tile<span class="op">.</span>col_end<span class="op">;</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> DirectiveType<span class="op">::</span>SplitK<span class="op">:</span></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>            <span class="co">// Phase 3: K-dimension tiling will set K-stride fields here</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p>Adding a new directive type: add enumerator to
+<code>DirectiveType</code>, add case to <code>ControlDispatch</code>,
+add corresponding tile decode logic to <code>JobDecoder</code>
+variant.</p>
+<hr />
+<h2 id="register_worker--register_control-macros">REGISTER_WORKER /
+REGISTER_CONTROL Macros</h2>
+<p>Currently defined as no-ops:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_WORKER</span><span class="op">(</span>ft<span class="op">,</span><span class="pp"> </span>fn<span class="op">)</span><span class="pp">   </span><span class="co">// expands to a case in WorkerDispatch</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_CONTROL</span><span class="op">(</span>dt<span class="op">,</span><span class="pp"> </span>fn<span class="op">)</span><span class="pp">  </span><span class="co">// expands to a case in ControlDispatch</span></span></code></pre></div>
+<p>These are placeholders for a future macro-expansion approach where
+the switch cases are generated from registration calls scattered across
+kernel implementation files. For now, cases are added manually to
+<code>WorkerDispatch</code> / <code>ControlDispatch</code>.</p>
+<p>The macro approach would look like (not yet implemented):</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">// In src/kernels/gemm.cu:</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>REGISTER_WORKER<span class="op">(</span>FuncType<span class="op">::</span>Gemm<span class="op">,</span> Gemm<span class="op">);</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a><span class="co">// Expands in func_registry.cuh via X-macro table to:</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a><span class="cf">case</span> FuncType<span class="op">::</span>Gemm<span class="op">:</span> <span class="cf">return</span> Gemm<span class="op">(</span>job<span class="op">,</span> expert_head<span class="op">,</span> t<span class="op">);</span></span></code></pre></div>
+<p>This is deferred until the kernel library grows large enough to
+justify the complexity.</p>
+<hr />
+<h2 id="workerdispatch-return-value">WorkerDispatch Return Value</h2>
+<p><code>WorkerDispatch</code> returns <code>bool</code> —
+<code>true</code> if the kernel completed normally, <code>false</code>
+for unknown <code>FuncType</code>. Workers currently ignore the return
+value (the <code>default: return false</code> path is a safety net).
+Future: on <code>false</code>, worker could write an error to a worker
+status board (<code>wsb</code>) for host diagnosis.</p>
+
+</div>
+</body>
+</html>

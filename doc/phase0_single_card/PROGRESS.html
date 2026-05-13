@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 0 Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase0_single_card</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 0 Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-0-progress">Phase 0 Progress</h1>
+<p><strong>Status: COMPLETE</strong></p>
+<hr />
+<h2 id="checklist">Checklist</h2>
+<h3 id="core-daemon-infrastructure">Core Daemon Infrastructure</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>omni_entry</code>
+mega-kernel with <code>blockIdx.x</code> dispatch</label></li>
+<li><label><input type="checkbox" checked="" /><code>ShouldRun()</code>
+— stop_flag polling (pinned-mapped)</label></li>
+<li><label><input type="checkbox" checked="" /><code>DeviceConfig</code>
+<code>__constant__</code> struct wired up</label></li>
+<li><label><input type="checkbox" checked="" /><code>ThreadLayout</code>
+/ <code>LinearThreadLayout</code> utility</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>Termination()</code> error path with DaemonStatus
+writeback</label></li>
+</ul>
+<h3 id="jobissuer-block-0">JobIssuer (Block 0)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>FetchBuffer</code>
+— round-robin status-CAS buffer acquisition</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>FetchScoreBoard</code> — poll for free scoreboard
+slot</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>InitOutBuffer</code> — metadata copy from input to
+output buffer</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ComputeTotalTile</code> — 2D tile count from matrix
+dimensions</label></li>
+<li><label><input type="checkbox" checked="" /><code>JobDecoder</code> —
+flat tile index → 2D (row_beg, col_beg, row_end, col_end)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>InitScoreboard</code> — bind input/output, set
+n_expected, in_use=1</label></li>
+<li><label><input type="checkbox" checked="" /><code>try_enqueue</code>
+— CAS-tail lock-free enqueue with ready-flag handshake</label></li>
+<li><label><input type="checkbox" checked="" />Striped tile loop across
+all threads in block</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ControlDispatch</code> integration for tile bound
+filling</label></li>
+</ul>
+<h3 id="scoreboardwatcher-block-1">ScoreBoardWatcher (Block 1)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />Scan all scoreboards each
+iteration</label></li>
+<li><label><input type="checkbox" checked="" /><code>CheckJobDone</code>
+— completion condition with active_workers bitmask</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>BufferCleaner</code> — parallel input matrix zeroing
+(all threads)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ScoreBoardResetter</code> — zero all scoreboard
+fields, in_use=0</label></li>
+<li><label><input type="checkbox" checked="" />Output buffer
+<code>B_FILLING → B_READY</code> transition</label></li>
+<li><label><input type="checkbox" checked="" />Input buffer
+<code>B_STALED → B_CLEANED</code> transition</label></li>
+<li><label><input type="checkbox" checked="" />Debug status writes to
+<code>SBWatcherStatus</code> for host visibility</label></li>
+</ul>
+<h3 id="persistentcore-workers-blocks-6">PersistentCore Workers (Blocks
+6+)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />Per-worker dedicated
+<code>JobQueue</code> (eliminates dequeue contention)</label></li>
+<li><label><input type="checkbox" checked="" />Dequeue with ready-flag
+spin + slot release</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>active_workers[w]</code> bitmask set/clear around
+compute</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>n_jobs_finished.fetch_add(1)</code> on
+completion</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>WorkerDispatch(func_type, ...)</code> dispatch
+call</label></li>
+</ul>
+<h3 id="buffer-state-machines">Buffer State Machines</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>TokenInBuffer</code>: B_STALED → B_READY → B_INUSE →
+B_STALED → B_CLEANED cycle</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>TokenOutBuffer</code>: B_CLEANED → B_FILLING →
+B_READY → B_STALED cycle</label></li>
+<li><label><input type="checkbox" checked="" /><code>B_ERROR</code>
+terminal state on fatal daemon failure</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>thread_scope_system</code> atomics on all
+shared-buffer status fields</label></li>
+</ul>
+<h3 id="host-infrastructure">Host Infrastructure</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>DeviceAgent</code>
+— allocates all pinned-mapped and device buffers</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>DeviceAgent::LaunchKernels</code> — cooperative
+kernel launch</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>DeviceAgent::StartMoveIn</code> — host thread polling
+TokenQueue → TokenInBuffer</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>DeviceAgent::StartMoveOut</code> — host thread
+polling TokenOutBuffer → output</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HostScheduler::DataFeeder</code> — token generation,
+expert routing, burst pacing</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HostScheduler::WireUpCrossDevicePointers</code> —
+<code>DeviceConfig</code> upload via
+<code>cudaMemcpyToSymbol</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ExpertRouterMap</code> — shared pinned-mapped 2D
+lookup (home experts initialized at startup)</label></li>
+</ul>
+<h3 id="kernels">Kernels</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>MatrixSum</code> —
+element-wise A + B</label></li>
+<li><label><input type="checkbox" checked="" /><code>Gemm</code> — tiled
+matrix multiply</label></li>
+<li><label><input type="checkbox" checked="" /><code>Softmax</code> —
+row-wise softmax</label></li>
+<li><label><input type="checkbox" checked="" /><code>ReLU</code>,
+<code>GELU</code>, <code>SiLU</code> — element-wise
+activations</label></li>
+</ul>
+<h3 id="known-limitations-resolved-in-later-phases">Known Limitations
+(resolved in later phases)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />FuncType hardcoded to
+MatrixSum → fixed in Phase 2 (WorkerDispatch registry)</label></li>
+<li><label><input type="checkbox" />Pipeline shape is hardcoded (one
+stage) → Phase 3 (PipelineDescriptor)</label></li>
+<li><label><input type="checkbox" />No cross-device coordination → Phase
+1 (HelpRequester/Provider)</label></li>
+</ul>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 6 Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase6_distributed</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 6 Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-6-progress">Phase 6 Progress</h1>
+<p><strong>Status: NOT STARTED</strong></p>
+<hr />
+<h2 id="prerequisite-decisions">Prerequisite Decisions</h2>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>UCX vs MPI for host-relay
+transport</strong> → Recommendation: UCX (lower latency, no collective
+overhead)</label></li>
+<li><label><input type="checkbox" /><strong>GPUDirect RDMA for weight
+migration</strong> — requires <code>nvidia_peermem</code> driver + RDMA
+NIC; fallback to host-bounce buffer must work without
+GPUDirect</label></li>
+<li><label><input type="checkbox" /><strong>nvshmem_init
+bootstrapping</strong> — MPI-based or UCX-based? Depends on cluster
+setup</label></li>
+<li><label><input type="checkbox" /><strong>EventRegistry
+cross-node</strong> — per-device pinned-mapped or symmetric? Defer until
+cross-node event use cases defined</label></li>
+<li><label><input type="checkbox" /><strong>Heartbeat clock
+source</strong> — confirm host wall-clock approach; define
+<code>host_clock</code> mechanism (pinned-mapped updated by host
+thread)</label></li>
+</ul>
+<hr />
+<h2 id="implementation-checklist">Implementation Checklist</h2>
+<h3 id="6a--transport-abstraction-layer">6a — Transport Abstraction
+Layer</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>include/transport.cuh</code> —
+TransportStrategy, NodePeerInfo, NodeTopology</label></li>
+<li><label><input
+type="checkbox" /><code>TAL_ScanHelpRequestQueue(peer_id, out*)</code>
+device function</label></li>
+<li><label><input
+type="checkbox" /><code>TAL_CASHelpRequestStatus(peer_id, slot, expected, desired)</code>
+device function</label></li>
+<li><label><input
+type="checkbox" /><code>TAL_WriteHelpRequestBackPointers(peer_id, slot, ...)</code>
+device function</label></li>
+<li><label><input
+type="checkbox" /><code>TAL_WriteHRCanceled(peer_id, slot)</code> device
+function</label></li>
+<li><label><input type="checkbox" />Update
+<code>HelpProvider::HelpRequestSeeker</code> to call TAL instead of
+direct P2P pointer</label></li>
+<li><label><input type="checkbox" />Update <code>HelpGrantPoster</code>
+to call TAL for cross-device CAS</label></li>
+<li><label><input type="checkbox" />Update <code>HelpGrantTracker</code>
+to call TAL for P2P-write of HR_CANCELED</label></li>
+<li><label><input type="checkbox" />Add
+<code>NodeTopology* topology</code> to
+<code>DeviceConfig</code></label></li>
+<li><label><input type="checkbox" />Host:
+<code>HostScheduler::BuildNodeTopology()</code> — fill topology from
+cluster discovery</label></li>
+</ul>
+<h3 id="6b--nvshmem-integration">6b — NVSHMEM Integration</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>nvshmem_init</code> in
+<code>HostScheduler::Initialize()</code> (before DeviceAgent
+init)</label></li>
+<li><label><input
+type="checkbox" /><code>DeviceAgent::Initialize</code>:
+<code>nvshmem_malloc(HelpRequestQueue)</code> →
+<code>sym_hrq</code></label></li>
+<li><label><input
+type="checkbox" /><code>DeviceAgent::Initialize</code>:
+<code>nvshmem_malloc(HeartBeatSlot)</code> →
+<code>sym_hb</code></label></li>
+<li><label><input type="checkbox" />Wire <code>sym_hrq</code>,
+<code>sym_hb</code> into <code>DeviceConfig</code></label></li>
+<li><label><input
+type="checkbox" /><code>TAL_ScanHelpRequestQueue</code> NVSHMEM path:
+<code>nvshmem_getmem</code> + <code>nvshmem_quiet</code></label></li>
+<li><label><input
+type="checkbox" /><code>TAL_CASHelpRequestStatus</code> NVSHMEM path:
+<code>nvshmem_uint32_atomic_compare_swap</code></label></li>
+<li><label><input type="checkbox" /><code>nvshmem_finalize()</code> in
+<code>HostScheduler::Shutdown()</code></label></li>
+<li><label><input type="checkbox" />Verify: NVSHMEM atomics never mixed
+with CUDA <code>thread_scope_system</code> CAS on same
+address</label></li>
+</ul>
+<h3 id="6c--networkproxydaemon">6c — NetworkProxyDaemon</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>CrossNodeCommand</code> +
+<code>CrossNodeCommandQueue</code> structs
+(buffer_types.cuh)</label></li>
+<li><label><input type="checkbox" /><code>CrossNodeResponseSlot</code>
+struct</label></li>
+<li><label><input type="checkbox" /><code>NetworkProxyDaemon()</code>
+daemon loop (coordinate_daemons.cu)</label></li>
+<li><label><input
+type="checkbox" /><code>CrossNodeCmd_PostFetch()</code> device
+helper</label></li>
+<li><label><input type="checkbox" />Block 7 case in
+<code>omni_entry</code> switch; workers shift to Block 8+</label></li>
+<li><label><input type="checkbox" /><code>N_DAEMON_BLOCKS</code> 7 → 8
+in config.cuh</label></li>
+<li><label><input type="checkbox" /><code>NetworkDaemon</code> host
+thread: UCX init, FETCH_HRQ, POST_HELPGRANT, MIGRATE_WEIGHT,
+CLUSTER_UPDATE</label></li>
+<li><label><input type="checkbox" />GPUDirect RDMA path for
+MIGRATE_WEIGHT (conditioned on <code>nvidia_peermem</code>
+availability)</label></li>
+<li><label><input type="checkbox" />Host-bounce fallback for
+MIGRATE_WEIGHT</label></li>
+<li><label><input type="checkbox" />Add <code>xncq*</code> to
+<code>DeviceConfig</code></label></li>
+</ul>
+<h3 id="6d--heartbeat--clusterregistry">6d — HeartBeat +
+ClusterRegistry</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>HeartBeatSlot</code> +
+<code>ClusterRegistry</code> structs (buffer_types.cuh)</label></li>
+<li><label><input type="checkbox" />Allocate pinned
+<code>ClusterRegistry</code> in <code>HostScheduler</code></label></li>
+<li><label><input type="checkbox" /><code>host_clock</code> mechanism:
+host thread writes wall-clock ms to pinned-mapped atomic</label></li>
+<li><label><input type="checkbox" />ScoreBoardWatcher: periodic
+heartbeat send via <code>nvshmem_put64</code> to all live
+PEs</label></li>
+<li><label><input type="checkbox" /><code>NetworkDaemon</code> heartbeat
+monitor: poll ClusterRegistry for stale entries</label></li>
+<li><label><input type="checkbox" />On timeout: post
+<code>CLUSTER_UPDATE</code> command → <code>NetworkProxyDaemon</code>
+applies alive=false</label></li>
+<li><label><input type="checkbox" /><code>HelpGrantTracker</code>: check
+<code>alive</code> before <code>SwapStateActivator</code> (abort
+path)</label></li>
+<li><label><input type="checkbox" /><code>HelpGrantTracker</code>: check
+<code>alive</code> before P2P-write HR_CANCELED</label></li>
+<li><label><input type="checkbox" /><code>HelpProvider</code>: skip dead
+peers in <code>HelpRequestSeeker</code></label></li>
+<li><label><input type="checkbox" /><code>n_live</code> counter
+maintenance</label></li>
+</ul>
+<h3 id="integration-tests">Integration Tests</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Single-node multi-GPU: verify TAL
+P2P_ATOMIC path unchanged from Phase 1 behavior</label></li>
+<li><label><input type="checkbox" />Two-node NVSHMEM: verify HR_PENDING
+visible across nodes, CAS succeeds</label></li>
+<li><label><input type="checkbox" />Node failure simulation: kill one
+node, verify alive=false propagates, grants abort cleanly</label></li>
+<li><label><input type="checkbox" />Node join: new node comes online,
+heartbeat detected, topology updated, starts providing help</label></li>
+</ul>
+
+</div>
+</body>
+</html>

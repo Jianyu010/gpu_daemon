@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 1 — Multi-Card Coordination</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 1 — Multi-Card Coordination</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-1--multi-card-coordination">Phase 1 — Multi-Card
+Coordination</h1>
+<h2 id="goal">Goal</h2>
+<p>Enable N GPUs to share expert weight tensors at runtime when load
+imbalance is detected. An overloaded device (hotspot) borrows compute
+capacity from idle peers without host involvement on the control plane.
+Weight data transfer uses host-relay (<code>cudaMemcpyPeerAsync</code>)
+because it is too large for SM pipes; all control signals go direct
+P2P.</p>
+<h2 id="status-complete">Status: COMPLETE</h2>
+<hr />
+<h2 id="delivered-components">Delivered Components</h2>
+<h3 id="on-device-coordination-daemons">On-Device Coordination
+Daemons</h3>
+<table>
+<thead>
+<tr>
+<th>Block</th>
+<th>Name</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2</td>
+<td><code>HelpRequester</code></td>
+<td>Detects hotspot experts via scoreboard scan; posts
+<code>HR_PENDING</code> to own <code>HelpRequestQueue</code></td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>HelpRequestTracker</code></td>
+<td>Advances request state machine; calls
+<code>HelpGrantPermitter</code> on <code>HR_CLAIMED</code> slots;
+revokes grants when hotspot clears</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>HelpProvider</code></td>
+<td>Detects idle state; scans peer <code>HelpRequestQueues</code> via
+P2P; CAS-claims <code>HR_PENDING</code> requests; posts
+<code>HG_PENDING</code> grants</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>HelpGrantTracker</code></td>
+<td>Manages full grant lifecycle: confirm → trigger weight copy →
+activate → drain → clean</td>
+</tr>
+</tbody>
+</table>
+<h3 id="new-data-structures">New Data Structures</h3>
+<ul>
+<li><code>HelpRequest</code> / <code>HelpRequestQueue</code> —
+requester-side per-device queue, P2P-readable by all providers</li>
+<li><code>HelpGrant</code> / <code>HelpGrantList</code> — provider-side
+grant list</li>
+<li><code>SwapExpertSlot</code> / <code>SwapExpertMap</code> —
+provider-side swap weight region with lifecycle state</li>
+<li><code>ExpertRouterMap</code> — pinned-mapped 2D
+<code>expert×device</code> routing table (already in Phase 0, now
+written by providers)</li>
+<li><code>HostMemcpyInstruction</code> / <code>HostMemcpyQueue</code> —
+GPU→host weight copy requests</li>
+<li><code>HostDrainSignal</code> — drain handshake: GPU signals host to
+stop feeding tokens, host ACKs</li>
+</ul>
+<h3 id="new-host-threads-per-deviceagent">New Host Threads (per
+DeviceAgent)</h3>
+<table>
+<thead>
+<tr>
+<th>Thread</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MemcpyMonitor</code></td>
+<td>Polls <code>HostMemcpyQueue</code>; executes
+<code>cudaMemcpyPeerAsync</code>; writes <code>done=1</code> after
+stream sync</td>
+</tr>
+<tr>
+<td><code>DrainTokenQueue</code></td>
+<td>On <code>drain_sig[expert]=1</code>: flushes pending tokens for that
+expert from host queue; writes <code>drain_sig[expert]=2</code> to
+ACK</td>
+</tr>
+</tbody>
+</table>
+<h3 id="hostscheduler-changes">HostScheduler Changes</h3>
+<ul>
+<li><code>EnablePeerAccess()</code> —
+<code>cudaDeviceEnablePeerAccess</code> for all device pairs</li>
+<li><code>WireUpCrossDevicePointers()</code> — populates
+<code>cfg.peer_hrq[j]</code> and <code>cfg.peer_hgl[j]</code> with all
+devices' queue device pointers</li>
+<li><code>StartMemcpyMonitors()</code> — launches one MemcpyMonitor
+thread per device</li>
+</ul>
+<hr />
+<h2 id="key-design-decisions">Key Design Decisions</h2>
+<p><strong>Why separate HelpRequester (Block 2) from HelpRequestTracker
+(Block 3)?</strong> <code>HelpRequester</code> calls
+<code>HotSpotIdentifier</code> which uses <code>__syncthreads()</code>
+(all threads participate in the scan). <code>HelpRequestTracker</code>'s
+<code>TrackHelpRequest</code> is thread-0-only and must not call
+<code>__syncthreads()</code>. Combining them would force synchronization
+barriers at incompatible points.</p>
+<p><strong>Why CAS on HR_PENDING rather than a lock?</strong> Multiple
+providers may simultaneously see the same <code>HR_PENDING</code>
+request. CAS ensures exactly one wins. Losers retry next iteration — no
+blocking. The request remains <code>HR_PENDING</code> if no provider is
+available, allowing the requester to add a second helper on the next
+hotspot detection cycle.</p>
+<p><strong>Why abort if provider becomes busy after claiming
+(HG_PENDING/HG_GRANTED)?</strong> Provider claiming a request while idle
+doesn't guarantee it stays idle through the blocking weight copy. If new
+tokens arrive mid-negotiation, the provider must abort to avoid starving
+its own workers. <code>HelpGrantTracker</code> detects this and
+CAS-transitions to <code>HG_ABORTED</code>, allowing
+<code>HelpAbortHandler</code> to cleanly revert all state.</p>
+<p><strong>Why DrainTokenQueue before JobDrainer?</strong> Without host
+drain ACK, tokens already in the host-side queue (not yet in
+<code>TokenInBuffer</code>) could land after GPU <code>JobDrainer</code>
+returns and the swap weights are freed. The drain handshake (device sets
+<code>drain_sig=1</code>, host ACKs <code>drain_sig=2</code>) guarantees
+no further tokens for that expert will enter <code>TokenInBuffer</code>
+before the swap region is released.</p>
+<p><strong>Provider-initiated idle retraction</strong> If the requester
+never revokes (e.g., it stays loaded but the provider's swap slot sees
+zero active jobs for <code>PROVIDER_IDLE_RETRACT_ITERS</code> scan
+iterations), the provider self-revokes via
+<code>HG_ACTIVE → HG_REVOKED</code> CAS. Prevents dead grant slots
+accumulating when workload shifts to a different expert without
+triggering the hotspot-gone threshold.</p>
+
+</div>
+</body>
+</html>

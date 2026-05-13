@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>tapid Architecture</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="grand_roadmap.html">↖ Grand Roadmap</a>
+  
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">tapid Architecture</span>
+  <a class="md-link" href="architecture.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="tapid-architecture">tapid Architecture</h1>
+<p><strong>tapid</strong> — Topology-flexible Asynchronous Programming
+Infrastructure on Devices</p>
+<p>This document is the canonical design reference for the tapid system.
+It describes the permanent architectural choices that govern all
+implementation phases. Treat it as immutable: update only when a
+foundational design decision changes, not when a phase adds new features
+on top of an existing layer.</p>
+<hr />
+<h2 id="overview">Overview</h2>
+<p>tapid is a runtime execution system for LLM inference on multi-GPU
+clusters. The goal is to run a full transformer forward pass as a
+continuously-running service across N GPUs — with no kernel relaunches
+between batches, no host-initiated scheduling per token, and no
+recompilation required when the user changes the pipeline shape or
+tuning parameters.</p>
+<p>The system is structured around a <strong>Mega-Kernel</strong> on
+each GPU, coordinated by a lightweight <strong>Host Process</strong>
+through shared pinned-mapped memory. GPUs communicate directly with each
+other via P2P atomics, escalating to host-mediated transport only when
+data crosses NVLink topology boundaries.</p>
+<hr />
+<h2 id="core-design-philosophy">Core Design Philosophy</h2>
+<h3 id="1-the-mega-kernel-model">1. The Mega-Kernel Model</h3>
+<p>Every XPU runs a single persistent CUDA kernel
+(<code>omni_entry</code>) that launches at startup and never exits. The
+traditional model — one kernel launch per operation — is replaced by an
+internal block dispatch model:</p>
+<ul>
+<li>The kernel is launched with enough blocks to cover all daemons + all
+workers.</li>
+<li>Each block checks <code>blockIdx.x</code> at entry and branches into
+its assigned role.</li>
+<li>Roles never change at runtime. Each block is permanently
+specialized.</li>
+</ul>
+<p>This eliminates kernel launch overhead entirely. Scheduling becomes a
+matter of updating shared memory state, not launching new GPU work.</p>
+<pre><code>cudaLaunchCooperativeKernel(omni_entry, N_DAEMONS + N_WORKERS, THREADS_PER_BLOCK, ...)
+                                │
+                    ┌───────────┴──────────┐
+                    │  blockIdx.x dispatch  │
+                    └───────────────────────┘
+                   /            |            \
+           daemon blocks   more daemons   worker blocks
+           (scheduling,    (coordination)  (compute)
+            tracking)</code></pre>
+<p>No <code>dlopen</code>. No dynamic kernel registration at runtime.
+All kernel implementations are compiled in; the dispatch table
+(<code>WorkerDispatch</code>, <code>ControlDispatch</code>) selects
+which one runs based on job metadata.</p>
+<hr />
+<h3 id="2-daemon-worker-separation">2. Daemon-Worker Separation</h3>
+<p>Blocks are partitioned into two categories with no overlap:</p>
+<p><strong>Daemon blocks</strong> handle scheduling, completion
+tracking, and cross-device coordination. They never touch the compute
+data directly. They manipulate state machines, enqueue jobs, and react
+to state transitions.</p>
+<p><strong>Worker blocks</strong> dequeue one job at a time, execute the
+kernel specified by <code>job.func_type</code>, and atomically increment
+the completion counter. They never communicate with other workers or
+with daemons — only through the ScoreBoard and JobQueue.</p>
+<p>This separation means:</p>
+<ul>
+<li>Compute throughput never stalls waiting for coordination logic.</li>
+<li>Coordination logic never starves because workers are running long
+jobs.</li>
+<li>Adding a new kernel type touches only the worker dispatch table, not
+the daemon logic.</li>
+</ul>
+<hr />
+<h3 id="3-mdmp-multi-daemon-multi-pipeline">3. MDMP: Multi-Daemon,
+Multi-Pipeline</h3>
+<p>Multiple daemon blocks run concurrently and independently within the
+same kernel launch. Each daemon owns one concern:</p>
+<table>
+<thead>
+<tr>
+<th>Block</th>
+<th>Daemon</th>
+<th>Concern</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>JobIssuer</td>
+<td>Tile decomposition; job enqueue per token batch</td>
+</tr>
+<tr>
+<td>1</td>
+<td>ScoreBoardWatcher</td>
+<td>Completion detection; buffer recycling; input zeroing</td>
+</tr>
+<tr>
+<td>2</td>
+<td>HelpRequester</td>
+<td>Hotspot detection; cross-device help request posting</td>
+</tr>
+<tr>
+<td>3</td>
+<td>HelpRequestTracker</td>
+<td>Request state machine advancement</td>
+</tr>
+<tr>
+<td>4</td>
+<td>HelpProvider</td>
+<td>Idle detection; help grant claiming</td>
+</tr>
+<tr>
+<td>5</td>
+<td>HelpGrantTracker</td>
+<td>Weight migration; grant lifecycle management</td>
+</tr>
+</tbody>
+</table>
+<p>No daemon calls another daemon's function. They communicate only
+through shared data structures (JobQueues, ScoreBoards,
+HelpRequestQueues, HelpGrantLists) in pinned-mapped memory. This makes
+each daemon independently testable and replaceable.</p>
+<p>Worker blocks (6 through 6+N-1) each run an independent
+dequeue-compute-complete loop. There is no work-stealing or inter-worker
+communication; each worker has its own dedicated
+<code>JobQueue</code>.</p>
+<p>The result is a permanently parallel execution model: scheduling,
+tracking, coordination, and computation all proceed simultaneously
+without any barrier synchronizing them.</p>
+<hr />
+<h3 id="4-pinned-mapped-state-machine-communication">4. Pinned-Mapped
+State Machine Communication</h3>
+<p>All host↔︎XPU and XPU↔︎XPU (via host) communication uses a single
+mechanism: <strong>pinned-mapped buffers with atomic state
+transitions</strong>.</p>
+<p>A pinned-mapped buffer is a host allocation
+(<code>cudaHostAlloc</code> with <code>cudaHostAllocMapped</code>) that
+is directly addressable from both CPU and GPU without explicit
+<code>cudaMemcpy</code>. Under CUDA Unified Virtual Addressing (UVA),
+the device pointer is identical across all GPUs.</p>
+<p>Every shared data structure is a state machine:</p>
+<ul>
+<li>A <code>status</code> or <code>state</code> field is the transition
+variable.</li>
+<li>Transitions use <code>compare_exchange_strong</code>
+(<code>cuda::atomic</code>, <code>thread_scope_system</code>).</li>
+<li>Writers call <code>__threadfence_system()</code> before publishing a
+status change to guarantee all field writes are visible before the
+status is observed by readers on any device.</li>
+<li>Readers spin-poll on the status field with <code>__nanosleep</code>
+yielding between iterations.</li>
+</ul>
+<pre><code>Producer                          Shared Buffer                       Consumer
+─────────                         ─────────────                       ────────
+write all fields
+__threadfence_system()
+status.store(READY, release) ──► status.load(acquire)  ──► observe READY
+                                                              read fields</code></pre>
+<p>This pattern is used for:</p>
+<ul>
+<li><code>TokenInBuffer</code> / <code>TokenOutBuffer</code> — host↔︎XPU
+token data flow</li>
+<li><code>JobQueue</code> / <code>Slot</code> — JobIssuer→Worker
+per-tile job delivery</li>
+<li><code>ScoreBoard</code> — JobIssuer→ScoreBoardWatcher batch
+tracking</li>
+<li><code>HelpRequestQueue</code> — HelpRequester→HelpProvider
+cross-device coordination</li>
+<li><code>HelpGrantList</code> — HelpProvider→HelpGrantTracker grant
+lifecycle</li>
+<li><code>SwapExpertMap</code> — expert weight migration slot
+tracking</li>
+<li><code>HostMemcpyQueue</code> — HelpGrantTracker→MemcpyMonitor weight
+copy requests</li>
+<li><code>HostDrainSignal</code> — HelpGrantTracker→DrainTokenQueue
+drain handshake</li>
+</ul>
+<hr />
+<h3 id="5-p2p-direct-xpu-xpu-coordination">5. P2P Direct XPU-XPU
+Coordination</h3>
+<p>Within a node (GPUs connected via NVLink), XPUs coordinate directly
+without host involvement on the control plane:</p>
+<ul>
+<li><strong><code>HelpRequestSeeker</code></strong> reads peer
+<code>HelpRequestQueue</code> buffers via P2P pointer reads. The queue
+is a pinned-mapped buffer; under UVA, all GPUs can address it
+directly.</li>
+<li><strong><code>HelpGrantPoster</code></strong> CAS-writes into the
+requester's <code>HelpRequest</code> slot via P2P.</li>
+<li><strong><code>HelpGrantTracker</code></strong> P2P-writes
+<code>HR_CANCELED</code> into the requester's slot to signal retraction
+completion.</li>
+</ul>
+<p>Only the <strong>data plane</strong> (expert weight tensor transfer,
+O(GB)) escalates to host-mediated copy via <code>HostMemcpyQueue</code>
+→ <code>MemcpyMonitor</code> → <code>cudaMemcpyPeerAsync</code>. The
+reason is that streaming large tensors through SM (shared memory pipes)
+would occupy compute bandwidth needed for inference.</p>
+<p>The control/data plane split:</p>
+<pre><code>Control plane  (O(bytes))  ─►  P2P atomic reads/writes  (GPU-direct, no host)
+Data plane     (O(GB))     ─►  HostMemcpyQueue → cudaMemcpyPeerAsync (host relay)</code></pre>
+<hr />
+<h3 id="6-compile-time-registry-runtime-flexibility">6. Compile-Time
+Registry, Runtime Flexibility</h3>
+<p>Because GPUs have no <code>dlopen</code>, new kernel implementations
+require recompilation. tapid accepts this constraint and provides clean
+registration macros:</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>REGISTER_WORKER<span class="op">(</span>FuncType<span class="op">::</span>MyKernel<span class="op">,</span> my_kernel_function<span class="op">);</span>   <span class="co">// adds case to WorkerDispatch</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>REGISTER_CONTROL<span class="op">(</span>DirectiveType<span class="op">::</span>MySplit<span class="op">,</span> my_tile_splitter<span class="op">);</span> <span class="co">// adds case to ControlDispatch</span></span></code></pre></div>
+<p>What does <em>not</em> require recompilation:</p>
+<ul>
+<li>The order of kernels in a pipeline (Phase 3:
+<code>PipelineDescriptor</code>)</li>
+<li>Per-stage tiling parameters (Phase 3:
+<code>StageDirective</code>)</li>
+<li>Event thresholds and trigger actions (Phase 4:
+<code>EventRegistry</code>)</li>
+<li>Adding or removing experts at runtime</li>
+</ul>
+<p>Runtime flexibility lives in the <strong>pipeline descriptor</strong>
+and <strong>event registry</strong> — both pinned-mapped, host-writable,
+XPU-readable. The <code>HostCommandDecoder</code> daemon (Phase 3)
+processes updates from the host and applies them atomically.</p>
+<hr />
+<h2 id="system-architecture">System Architecture</h2>
+<h3 id="block-layout-single-device">Block Layout (Single Device)</h3>
+<pre><code>┌─────────────────────────────────────────────────────────────────┐
+│                 omni_entry  (one launch, persistent)            │
+├────────────────────────────┬────────────────────────────────────┤
+│    SCHEDULER DAEMONS       │       COORDINATION DAEMONS         │
+│                            │                                    │
+│  Block 0    Block 1        │  Block 2  Block 3  Block 4  Block 5│
+│  ┌────────┐ ┌────────────┐ │  ┌──────┐ ┌──────┐ ┌──────┐ ┌────┐│
+│  │Job-    │ │ScoreBoard  │ │  │Help  │ │Help  │ │Help  │ │Help││
+│  │Issuer  │ │Watcher     │ │  │Req-  │ │Req-  │ │Prov- │ │Grnt││
+│  │        │ │+Buffer-    │ │  │uester│ │Trkr  │ │ider  │ │Trkr││
+│  └────────┘ │Cleaner     │ │  └──────┘ └──────┘ └──────┘ └────┘│
+│             └────────────┘ │                                    │
+│                            │  (Phase 3 adds: HostCmdDecoder)    │
+│                            │  (Phase 6 adds: NetworkProxy)      │
+├────────────────────────────┴────────────────────────────────────┤
+│                       WORKER BLOCKS                             │
+│  Block 6    Block 7    Block 8    ...    Block 6+N-1            │
+│  ┌────────┐ ┌────────┐ ┌────────┐       ┌──────────┐           │
+│  │Worker 0│ │Worker 1│ │Worker 2│  ...  │Worker N-1│           │
+│  │JobQueue│ │JobQueue│ │JobQueue│       │JobQueue  │           │
+│  └────────┘ └────────┘ └────────┘       └──────────┘           │
+└─────────────────────────────────────────────────────────────────┘</code></pre>
+<h3 id="multi-device-system-architecture">Multi-Device System
+Architecture</h3>
+<pre><code>HOST PROCESS
+┌──────────────────────────────────────────────────────────────────────┐
+│  HostScheduler                                                        │
+│                                                                       │
+│  ┌────────────┐    ┌─────────────────────────────────────────────┐   │
+│  │ DataFeeder │    │ DeviceAgent[0]          DeviceAgent[1] ...   │   │
+│  │ (thread)   │    │ ┌──────┐ ┌───────┐     ┌──────┐ ┌───────┐  │   │
+│  │            │    │ │MoveIn│ │MoveOut│     │MoveIn│ │MoveOut│  │   │
+│  │ ExpertRtr  │    │ └──────┘ └───────┘     └──────┘ └───────┘  │   │
+│  │ Map lookup │    │ ┌───────────────────┐   ┌───────────────┐   │   │
+│  └────────────┘    │ │  MemcpyMonitor    │   │ MemcpyMonitor │   │   │
+│                    │ └───────────────────┘   └───────────────┘   │   │
+│                    └─────────────────────────────────────────────┘   │
+└────────────────────────────────────────────────────────────────────┬─┘
+                     │ Pinned-Mapped (UVA)                           │
+          ┌──────────▼──────────┐                   ┌───────────────▼──┐
+          │     GPU 0           │◄── P2P atomics ──►│     GPU 1        │
+          │  Mega-Kernel        │                   │  Mega-Kernel      │
+          └─────────────────────┘                   └──────────────────┘</code></pre>
+<h3 id="token-processing-pipeline-end-to-end">Token Processing Pipeline
+(End-to-End)</h3>
+<pre><code>HOST                          SHARED STATE                    XPU MEGA-KERNEL
+────                          ────────────                    ───────────────
+
+DataFeeder
+  │ consults ExpertRouterMap
+  │ picks target device
+  │ memcpy to TokenInBuffer[i]
+  └─────────────────────────► TokenInBuffer[i]
+                               status: B_STALED → B_READY
+                                                              JobIssuer (Block 0)
+                                                                polls B_READY
+                                                                B_READY → B_INUSE
+                                                                fetch TokenOutBuffer (B_CLEANED → B_FILLING)
+                                                                fetch ScoreBoard (in_use=0 → 1)
+                                                                decompose matrix into tiles
+                                                                set job.func_type from buffer
+                                                                ControlDispatch sets tile bounds
+                                                                enqueue Job into JobQueue[tile%N]
+                                                                B_INUSE → B_STALED
+
+                                                              Worker[k] (Block 6+k)
+                                                                dequeue Job from JobQueue[k]
+                                                                WorkerDispatch(job.func_type, ...)
+                                                                n_jobs_finished.fetch_add(1)
+
+                                                              ScoreBoardWatcher (Block 1)
+                                                                polls all ScoreBoards
+                                                                when n_finished == n_expected:
+                                                                  output.status: B_FILLING → B_READY
+                                                                  BufferCleaner zeros input matrix
+                                                                  input.status: B_STALED → B_CLEANED
+                                                                  reset ScoreBoard (in_use → 0)
+
+MoveOut
+  polls TokenOutBuffer B_READY ◄──── TokenOutBuffer[i]
+  reads result                        status: B_FILLING → B_READY
+  B_READY → B_STALED
+
+MoveIn (feeds next token)             TokenInBuffer[i]
+  sees B_CLEANED                ◄──── status: B_STALED → B_CLEANED
+  writes new data
+  B_CLEANED → B_READY</code></pre>
+<hr />
+<h2 id="state-machine-designs">State Machine Designs</h2>
+<h3 id="token-buffer-state-machine">Token Buffer State Machine</h3>
+<pre><code>                  ┌──── DataFeeder writes new data ────┐
+                  │                                     │
+B_CLEANED ────────┘                              B_STALED
+    ▲                                                │
+    │                                                │ JobIssuer picks up
+  SBWatcher zeros                                    │
+  input matrix                                       ▼
+    │                                            B_INUSE
+    │                                                │
+    │                                                │ JobIssuer done issuing
+    └──────────────────────────────────── B_STALED ──┘
+                                              │
+                                    (tracked by SBWatcher;
+                                     cleaned after all jobs finish)
+
+OutputBuffer path:
+B_CLEANED → B_FILLING (JobIssuer claims it)
+B_FILLING → B_READY   (SBWatcher after all jobs complete)
+B_READY   → B_STALED  (MoveOut reads result)
+B_STALED  → B_CLEANED (not currently used; recycled via SBWatcher path)</code></pre>
+<h3 id="help-request-state-machine-helprequestqueue">Help Request State
+Machine (HelpRequestQueue)</h3>
+<pre><code>HR_EMPTY
+   │ HelpRequester: HotSpot detected, CAS tail to post
+   ▼
+HR_PENDING
+   │ HelpProvider: CAS HR_PENDING → HR_CLAIMED (one provider wins)
+   ▼
+HR_CLAIMED
+   │ HelpRequestTracker: calls HelpGrantPermitter
+   │ → CAS grant.status HG_PENDING → HG_GRANTED
+   ▼
+HR_GRANTED
+   │ (weight transfer in progress via HostMemcpyQueue)
+   │ HelpGrantTracker: SwapStateActivator sets HR_FULFILLED
+   ▼
+HR_FULFILLED ──[hotspot gone, threshold drops]──► HR_STALED
+   │                                                 │
+   │                                    HelpGrantTracker: HG_ACTIVE → HG_REVOKED
+   │                                    drain jobs, P2P-write HR_CANCELED
+   │                                                 │
+   └──[provider self-retract or abort]──────────────►▼
+                                               HR_CANCELED
+                                                    │ HelpRequestTracker: HelpRequestCleaner
+                                                    ▼
+                                               HR_EMPTY</code></pre>
+<h3 id="help-grant-state-machine-helpgrantlist">Help Grant State Machine
+(HelpGrantList)</h3>
+<pre><code>HG_EMPTY
+   │ HelpGrantPoster: allocate swap slot, fill fields, publish
+   ▼
+HG_PENDING ──[provider gets busy before requester confirms]──► HG_ABORTED
+   │                                                                │ HelpAbortHandler
+   │ HelpGrantPermitter: CAS HG_PENDING → HG_GRANTED               │ swap → SE_EMPTY
+   ▼                                                                │ req → HR_CANCELED
+HG_GRANTED ──[provider gets busy after requester confirms]──► HG_ABORTED (same path)
+   │
+   │ HelpGrantTracker: TriggerHostMemcpy (blocking wait)
+   │ HostMemcpyQueue → MemcpyMonitor → cudaMemcpyPeerAsync
+   │ SwapStateActivator: swap → SE_ACTIVE, update router map
+   ▼
+HG_ACTIVE ──[requester revokes (hotspot gone)]──► HG_REVOKED
+   │       └──[provider idle timeout self-revoke]──► HG_REVOKED
+   │
+   │ HelpGrantTracker HG_REVOKED path:
+   │   1. clear router map
+   │   2. signal HostDrainSignal, wait for host ACK
+   │   3. JobDrainer: wait n_act_job == 0
+   │   4. P2P-write HR_CANCELED to requester
+   │   5. free swap slot (SE_ACTIVE → SE_EMPTY)
+   │   6. reset drain signal
+   ▼
+HG_EMPTY</code></pre>
+<hr />
+<h2 id="cross-device-coordination">Cross-Device Coordination</h2>
+<h3 id="expert-load-balancing">Expert Load Balancing</h3>
+<p>The system implements a <strong>demand-driven expert weight
+migration</strong> protocol. An expert's weight tensor normally lives on
+its home device. When that device becomes a hotspot (pending batches
+exceed <code>HOTSPOT_SB_THRESHOLD</code>), it borrows compute from an
+idle device:</p>
+<ol type="1">
+<li><strong>Requester</strong> detects hotspot via scoreboard scan →
+posts <code>HR_PENDING</code> to own HRQ.</li>
+<li><strong>Provider</strong> detects idle state → scans all peer HRQs →
+CAS to claim a request.</li>
+<li>Provider allocates a swap slot, posts <code>HG_PENDING</code> →
+triggers host weight copy.</li>
+<li>After copy, provider activates swap slot, updates
+<code>ExpertRouterMap</code>.</li>
+<li><code>DataFeeder</code> now splits incoming tokens between home and
+provider devices.</li>
+<li>When hotspot clears, requester revokes → provider drains, cleans,
+releases.</li>
+</ol>
+<p>Design invariants:</p>
+<ul>
+<li>Only the <strong>home device</strong> posts help requests (it has
+the source weight tensor).</li>
+<li>Only the <strong>provider</strong> updates the router map (after
+weights are confirmed present).</li>
+<li>No GPU ever routes tokens to a device before that device has the
+weights ready.</li>
+</ul>
+<h3 id="expertroutermap">ExpertRouterMap</h3>
+<p>A pinned-mapped 2D array (<code>expert_id × device_id → 0|1</code>)
+visible to both host and all GPUs. The host <code>DataFeeder</code>
+reads it to decide which device to send each token batch. Provider GPUs
+write to it (their column only) via P2P. No host involvement in
+inter-device expert routing decisions after initial setup.</p>
+<hr />
+<h2 id="future-distributed-transport-phase-6">Future: Distributed
+Transport (Phase 6)</h2>
+<p>For multi-node deployments, the P2P atomic model must escalate to
+NVSHMEM or host-relay when peers are not NVLink-reachable. The
+<strong>Transport Abstraction Layer (TAL)</strong> wraps all
+cross-device state accesses behind a strategy selection:</p>
+<pre><code>Intra-node NVLink  →  P2P atomic (current)
+Cross-node GPU     →  NVSHMEM symmetric memory (control plane only)
+Cross-node data    →  Host NetworkDaemon + UCX/RDMA (data plane)</code></pre>
+<p>TAL selection is determined at startup from <code>NodeTopology</code>
+(populated by host) and is read-only from the GPU during operation. Only
+the host <code>NetworkDaemon</code> mutates topology (via
+<code>NetworkProxyDaemon</code> command queue) in response to cluster
+join/leave events.</p>
+<p>See <code>doc/phase6_distributed/</code> for the complete design.</p>
+<hr />
+<h2 id="vision-tapid-python-interface">Vision: tapid Python
+Interface</h2>
+<p>The end-state for users:</p>
+<div class="sourceCode" id="cb12"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a>rt <span class="op">=</span> DaemonClient()</span>
+<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-3"><a href="#cb12-3" aria-hidden="true" tabindex="-1"></a><span class="co"># Set pipeline: which kernels run, in which order</span></span>
+<span id="cb12-4"><a href="#cb12-4" aria-hidden="true" tabindex="-1"></a>rt.set_pipeline(<span class="st">&quot;attn_stage&quot;</span>, [FuncType.Gemm, FuncType.LayerNorm, FuncType.Softmax])</span>
+<span id="cb12-5"><a href="#cb12-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-6"><a href="#cb12-6" aria-hidden="true" tabindex="-1"></a><span class="co"># Tune tiling parameters without recompiling</span></span>
+<span id="cb12-7"><a href="#cb12-7" aria-hidden="true" tabindex="-1"></a>rt.update_directive(<span class="st">&quot;attn_stage&quot;</span>, {<span class="st">&quot;tiling&quot;</span>: TilingStrategy.SplitK, <span class="st">&quot;tile_mb&quot;</span>: <span class="dv">128</span>})</span>
+<span id="cb12-8"><a href="#cb12-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-9"><a href="#cb12-9" aria-hidden="true" tabindex="-1"></a><span class="co"># Register event-driven behaviors</span></span>
+<span id="cb12-10"><a href="#cb12-10" aria-hidden="true" tabindex="-1"></a>rt.register_event(</span>
+<span id="cb12-11"><a href="#cb12-11" aria-hidden="true" tabindex="-1"></a>    name    <span class="op">=</span> <span class="st">&quot;overload_alert&quot;</span>,</span>
+<span id="cb12-12"><a href="#cb12-12" aria-hidden="true" tabindex="-1"></a>    trigger <span class="op">=</span> EventSpec(flag_type<span class="op">=</span><span class="st">&quot;threshold&quot;</span>, threshold<span class="op">=</span><span class="fl">0.9</span>),</span>
+<span id="cb12-13"><a href="#cb12-13" aria-hidden="true" tabindex="-1"></a>    action  <span class="op">=</span> ActionSpec(job<span class="op">=</span>FuncType.Rebalance, rank<span class="op">=</span><span class="st">&quot;auto&quot;</span>),</span>
+<span id="cb12-14"><a href="#cb12-14" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div>
+<p>All calls serialize to <code>HostCommand</code> entries in a
+pinned-mapped <code>HostCommandQueue</code>. The
+<code>HostCommandDecoder</code> daemon (Phase 3) polls this queue and
+applies updates atomically. No GPU binary is touched. No kernel is
+relaunched.</p>
+<hr />
+<h2 id="core-invariants">Core Invariants</h2>
+<p>These invariants must be preserved across all implementation
+phases:</p>
+<ol type="1">
+<li><p><strong>Single <code>__constant__</code> access</strong>: All
+device state accessed through
+<code>__constant__ DeviceConfig d_config</code>. No kernel arguments for
+shared pointers.</p></li>
+<li><p><strong>Pinned-mapped for all shared state</strong>: Host↔︎GPU and
+GPU↔︎GPU (via host) coordination uses only
+<code>cudaHostAllocMapped</code> buffers. No on-device
+<code>cudaMalloc</code> for state machines that the host must
+observe.</p></li>
+<li><p><strong><code>thread_scope_system</code> for cross-boundary
+atomics</strong>: Any atomic on a pinned-mapped buffer visible to host
+or peer GPUs must use <code>cuda::thread_scope_system</code>.
+Intra-device (block-local) state uses
+<code>cuda::thread_scope_device</code>.</p></li>
+<li><p><strong><code>__threadfence_system()</code> before status
+publish</strong>: Every state transition that must be observable from
+outside the current device calls <code>__threadfence_system()</code>
+before the release store.</p></li>
+<li><p><strong>P2P writes for GPU↔︎GPU control</strong>: Cross-device
+control-plane transitions (CAS on peer HRQ/HGL slots) go direct via P2P.
+No host round-trip on the critical path.</p></li>
+<li><p><strong>Router map updated only after weights land</strong>:
+<code>ExpertRouterMap</code> is written by the provider only after
+<code>SwapStateActivator</code> confirms the weight tensor is in place.
+DataFeeder routing and weight availability are always in sync.</p></li>
+<li><p><strong>NVSHMEM atomics exclusively on symmetric
+addresses</strong> (Phase 6): Never mix NVSHMEM atomics with CUDA
+<code>thread_scope_system</code> CAS on the same address across
+nodes.</p></li>
+<li><p><strong>TAL transport selection is host-only-mutable</strong>
+(Phase 6): GPU daemons read <code>NodeTopology</code> but only
+<code>NetworkProxyDaemon</code> applies host-issued topology updates.
+GPU never self-modifies the topology.</p></li>
+</ol>
+
+</div>
+</body>
+</html>

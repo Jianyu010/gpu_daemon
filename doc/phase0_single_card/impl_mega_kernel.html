@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 0 — Mega-Kernel Design</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase0_single_card</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 0 — Mega-Kernel Design</span>
+  <a class="md-link" href="impl_mega_kernel.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-0--mega-kernel-design">Phase 0 — Mega-Kernel Design</h1>
+<h2 id="the-persistent-kernel-model">The Persistent Kernel Model</h2>
+<p><code>omni_entry</code> is a single CUDA cooperative kernel launched
+once at startup:</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a>cudaLaunchCooperativeKernel<span class="op">(</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>    omni_entry<span class="op">,</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>    N_DAEMON_BLOCKS <span class="op">+</span> N_WORKERS_PER_DEVICE<span class="op">,</span>  <span class="co">// gridDim</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    THREADS_PER_BLOCK<span class="op">,</span>                        <span class="co">// blockDim</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    args</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="op">);</span></span></code></pre></div>
+<p>It never returns. Internal block dispatch at the top of the
+kernel:</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>__global__ <span class="dt">void</span> omni_entry<span class="op">(...)</span> <span class="op">{</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">switch</span> <span class="op">(</span>blockIdx<span class="op">.</span>x<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> <span class="dv">0</span><span class="op">:</span> JobIssuer<span class="op">();</span>          <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> <span class="dv">1</span><span class="op">:</span> ScoreBoardWatcher<span class="op">();</span>  <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> <span class="dv">2</span><span class="op">:</span> HelpRequester<span class="op">();</span>      <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> <span class="dv">3</span><span class="op">:</span> HelpRequestTracker<span class="op">();</span> <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> <span class="dv">4</span><span class="op">:</span> HelpProvider<span class="op">();</span>       <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> <span class="dv">5</span><span class="op">:</span> HelpGrantTracker<span class="op">();</span>   <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>        <span class="cf">default</span><span class="op">:</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>            <span class="co">// blockIdx.x &gt;= 6 → worker index = blockIdx.x - 6</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>            PersistentCore<span class="op">(</span>blockIdx<span class="op">.</span>x <span class="op">-</span> N_DAEMON_BLOCKS<span class="op">);</span></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>            <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p>Each block runs an infinite <code>while (ShouldRun())</code> loop.
+<code>ShouldRun()</code> reads <code>d_config.stop_flag</code> — a
+pinned-mapped atomic that the host sets to 1 at shutdown.</p>
+<hr />
+<h2 id="block-specialization">Block Specialization</h2>
+<h3 id="block-0--jobissuer">Block 0 — JobIssuer</h3>
+<p>The on-device scheduler. Runs the full issue cycle for one token
+batch per iteration:</p>
+<pre><code>1. FetchBuffer(ti, B_READY → B_INUSE)         — claim an input buffer
+2. FetchBuffer(to, B_CLEANED → B_FILLING)      — claim an output buffer
+3. FetchScoreBoard()                           — claim a free scoreboard (in_use 0→1)
+4. InitOutBuffer()                             — copy metadata (expert, dims, func_type)
+5. ComputeTotalTile()                          — how many tiles does this matrix produce?
+6. InitScoreboard()                            — set n_expected, bind input/output
+7. for each tile (striped across threads):
+     JobDecoder(tile_idx) → tile bounds
+     ControlDispatch(directive_type, tile, job) → fill tile fields
+     try_enqueue(job, sb, jq[tile_idx % N_WORKERS])
+8. input.status → B_STALED</code></pre>
+<p>All threads in Block 0 participate in step 7 (striped loop over
+tiles). Steps 1-6 and 8 run on thread 0 only, protected by
+<code>__syncthreads()</code>.</p>
+<h3 id="block-1--scoreboardwatcher">Block 1 — ScoreBoardWatcher</h3>
+<p>Continuously scans all <code>N_SCORE_BOARD</code> slots. When it
+finds one where
+<code>n_finished == n_expected &amp;&amp; in_use == 1 &amp;&amp; n_expected &gt; 0 &amp;&amp; active_workers == 0</code>:</p>
+<pre><code>1. output.status → B_READY              (host MoveOut can now read)
+2. BufferCleaner(input.matrix, t)       — parallel zeroing (all threads participate)
+3. input.status → B_CLEANED             (host MoveIn can reuse)
+4. ScoreBoardResetter(sb)               — zero all fields, in_use → 0</code></pre>
+<p><code>BufferCleaner</code> is a parallel loop:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> <span class="op">(</span><span class="dt">uint32_t</span> i <span class="op">=</span> t<span class="op">.</span>linear_id<span class="op">;</span> i <span class="op">&lt;</span> N_ROWS_BUFFER <span class="op">*</span> EXPERT_DIM_0<span class="op">;</span> i <span class="op">+=</span> t<span class="op">.</span>stride<span class="op">)</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    ref<span class="op">[</span>i<span class="op">]</span> <span class="op">=</span> <span class="fl">0.</span><span class="bu">f</span><span class="op">;</span></span></code></pre></div>
+<h3 id="blocks-6--persistentcore-workers">Blocks 6+ — PersistentCore
+Workers</h3>
+<p>Each block owns worker index
+<code>w = blockIdx.x - N_DAEMON_BLOCKS</code> and dequeues from
+<code>d_config.jq[w]</code> exclusively.</p>
+<pre><code>while (ShouldRun()):
+    spin until jq[w]-&gt;slots[head % cap].ready == 1
+    copy job to shared memory
+    mark slot ready = 0, advance head
+    sb-&gt;active_workers[w] |= 1
+    WorkerDispatch(job.func_type, &amp;job, expert_head, thread_layout)
+    sb-&gt;active_workers[w] = 0
+    sb-&gt;n_jobs_finished.fetch_add(1)</code></pre>
+<p>The <code>active_workers</code> bitmask lets
+<code>ScoreBoardWatcher</code> confirm all workers have exited the job
+before marking the batch complete. Without it, a worker could still be
+running after <code>n_finished == n_expected</code> if it incremented
+the counter but hadn't cleared the active flag.</p>
+<hr />
+<h2 id="deviceconfig--the-single-source-of-truth">DeviceConfig — The
+Single Source of Truth</h2>
+<p>All device-side pointers live in
+<code>__constant__ DeviceConfig d_config</code>. No kernel arguments
+pass buffer pointers. This avoids register pressure from pointer
+arguments and ensures a single update path (host writes via
+<code>cudaMemcpyToSymbol</code>).</p>
+<p>Key fields for Phase 0:</p>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> DeviceConfig <span class="op">{</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Buffers</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>    TokenInBuffer<span class="op">**</span>   ti<span class="op">;</span>         <span class="dt">size_t</span> ti_size<span class="op">;</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>    TokenOutBuffer<span class="op">**</span>  to<span class="op">;</span>         <span class="dt">size_t</span> to_size<span class="op">;</span></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>    JobQueue<span class="op">**</span>        jq<span class="op">;</span>         <span class="co">// [N_WORKERS_PER_DEVICE]</span></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>    ScoreBoard<span class="op">**</span>      sb<span class="op">;</span>         <span class="dt">size_t</span> sb_size<span class="op">;</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Status / control</span></span>
+<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a>    DaemonStatus<span class="op">*</span>     ds<span class="op">;</span></span>
+<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a>    SBWatcherStatus<span class="op">*</span>  sbws<span class="op">;</span></span>
+<span id="cb7-11"><a href="#cb7-11" aria-hidden="true" tabindex="-1"></a>    WorkerStatusBoard<span class="op">*</span> wsb<span class="op">;</span></span>
+<span id="cb7-12"><a href="#cb7-12" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;*</span> stop_flag<span class="op">;</span></span>
+<span id="cb7-13"><a href="#cb7-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-14"><a href="#cb7-14" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Expert data (Phase 0: home experts only)</span></span>
+<span id="cb7-15"><a href="#cb7-15" aria-hidden="true" tabindex="-1"></a>    ExpertMapLocal<span class="op">*</span>   local_eml<span class="op">;</span></span>
+<span id="cb7-16"><a href="#cb7-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">float</span><span class="op">*</span>            local_expert_matrices<span class="op">;</span></span>
+<span id="cb7-17"><a href="#cb7-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-18"><a href="#cb7-18" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Identity</span></span>
+<span id="cb7-19"><a href="#cb7-19" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>          self_device_id<span class="op">;</span></span>
+<span id="cb7-20"><a href="#cb7-20" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>          self_physical_gpu_id<span class="op">;</span></span>
+<span id="cb7-21"><a href="#cb7-21" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<hr />
+<h2 id="thread-layout-utility">Thread Layout Utility</h2>
+<p>All blocks use <code>LinearThreadLayout</code> for a consistent
+stripe pattern:</p>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ThreadLayout <span class="op">{</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> linear_id<span class="op">;</span>   <span class="co">// threadIdx.x (within block)</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> stride<span class="op">;</span>      <span class="co">// blockDim.x</span></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a>__device__ ThreadLayout LinearThreadLayout<span class="op">()</span> <span class="op">{</span></span>
+<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> <span class="op">{</span> threadIdx<span class="op">.</span>x<span class="op">,</span> blockDim<span class="op">.</span>x <span class="op">};</span></span>
+<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p>Single-threaded operations (state transitions, queue head/tail CAS)
+always guard with <code>if (t.linear_id == 0)</code> followed by
+<code>__syncthreads()</code>.</p>
+<hr />
+<h2 id="shutdown-protocol">Shutdown Protocol</h2>
+<p>Host sets <code>stop_flag = 1</code> (pinned-mapped). All daemons and
+workers exit their <code>while (ShouldRun())</code> loop on the next
+poll. The host then calls <code>cudaStreamSynchronize</code> to wait for
+the kernel to return.</p>
+<p>If a daemon calls <code>Termination(sb, status, code)</code> due to
+an error, it additionally writes <code>ds-&gt;status</code> and
+<code>ds-&gt;return_code</code> so the host can read the failure
+reason.</p>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 5 Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase5_python</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 5 Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-5-progress">Phase 5 Progress</h1>
+<p><strong>Status: NOT STARTED</strong></p>
+<hr />
+<h2 id="prerequisite-decisions">Prerequisite Decisions</h2>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>IPC mechanism</strong>:
+shared memory mapped file (Option A) vs Unix socket (Option B) →
+Recommendation: Option A (single-process)</label></li>
+<li><label><input type="checkbox" /><strong>Binding approach</strong>:
+ctypes vs pybind11 → Recommendation: ctypes first</label></li>
+<li><label><input type="checkbox" /><strong>shm_path
+convention</strong>: <code>/dev/shm/tapid_hcq</code> or configurable via
+env var?</label></li>
+</ul>
+<hr />
+<h2 id="implementation-checklist">Implementation Checklist</h2>
+<h3 id="runtime-c-api-tapid_capih--tapid_capicpp">Runtime C API
+(tapid_capi.h / tapid_capi.cpp)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>tapid_connect(shm_path)</code>
+— open/create shared memory region, return handle</label></li>
+<li><label><input
+type="checkbox" /><code>tapid_set_pipeline(handle, func_types, n)</code>
+— serialize + send SET_PIPELINE</label></li>
+<li><label><input
+type="checkbox" /><code>tapid_update_directive(handle, stage_idx, ...)</code>
+— serialize + send UPDATE_DIRECTIVE</label></li>
+<li><label><input
+type="checkbox" /><code>tapid_update_event(handle, name, ...)</code> —
+serialize + send UPDATE_EVENT</label></li>
+<li><label><input
+type="checkbox" /><code>tapid_register_event(handle, name, trigger, action)</code>
+— serialize + send REGISTER_EVENT</label></li>
+<li><label><input
+type="checkbox" /><code>tapid_disconnect(handle)</code> — close
+shm</label></li>
+<li><label><input type="checkbox" />Build as
+<code>libtapid.so</code></label></li>
+</ul>
+<h3 id="runtime-shared-memory-exposure-device_agentcu">Runtime Shared
+Memory Exposure (device_agent.cu)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>shm_open</code> +
+<code>ftruncate</code> + <code>mmap</code> for
+<code>HostCommandQueue</code> in
+<code>DeviceAgent::Initialize</code></label></li>
+<li><label><input type="checkbox" /><code>cudaHostRegister</code> the
+mapped region so GPU can also access it</label></li>
+<li><label><input type="checkbox" /><code>shm_unlink</code> on
+shutdown</label></li>
+<li><label><input type="checkbox" />Pass shm path to host command
+serialization thread</label></li>
+</ul>
+<h3 id="python-package-pythontapid">Python Package (python/tapid/)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>__init__.py</code> — public
+API exports</label></li>
+<li><label><input type="checkbox" /><code>types.py</code> — FuncType,
+TilingStrategy, EventSpec, ActionSpec Python
+enums/dataclasses</label></li>
+<li><label><input type="checkbox" /><code>_bridge.py</code> — ctypes
+wrapper loading <code>libtapid.so</code></label></li>
+<li><label><input type="checkbox" /><code>client.py</code> —
+DaemonClient class (set_pipeline, update_directive, update_event,
+register_event, close)</label></li>
+<li><label><input type="checkbox" /><code>setup.py</code> /
+<code>pyproject.toml</code> — package metadata</label></li>
+</ul>
+<h3 id="enum-drift-prevention">Enum Drift Prevention</h3>
+<ul class="task-list">
+<li><label><input
+type="checkbox" /><code>scripts/gen_python_types.py</code> — parse
+buffer_types.cuh, emit types.py</label></li>
+<li><label><input type="checkbox" />Makefile target:
+<code>python/tapid/types.py: include/buffer_types.cuh</code></label></li>
+<li><label><input type="checkbox" />CI step: verify types.py matches
+buffer_types.cuh on every build</label></li>
+</ul>
+<h3 id="tests">Tests</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Python script: instantiate
+DaemonClient, call set_pipeline, verify runtime updates
+pipeline</label></li>
+<li><label><input type="checkbox" />Python script: update_directive
+changes tiling params</label></li>
+<li><label><input type="checkbox" />Python script: register_event +
+trigger condition → verify action dispatched</label></li>
+<li><label><input type="checkbox" />Multi-call stress test: rapid fire
+set_pipeline calls, verify no corruption</label></li>
+<li><label><input type="checkbox" />Import test:
+<code>python3 -c "import tapid; print(tapid.FuncType.Gemm)"</code>
+works</label></li>
+</ul>
+
+</div>
+</body>
+</html>
