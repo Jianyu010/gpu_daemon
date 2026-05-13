@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 2 — Function & Control Registries</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 2 — Function & Control Registries</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-2--function--control-registries">Phase 2 — Function &amp;
+Control Registries</h1>
+<h2 id="goal">Goal</h2>
+<p>Replace every hardcoded kernel call site with a dispatch table keyed
+by metadata fields on the <code>Job</code> struct. Workers call
+<code>WorkerDispatch(job.func_type, ...)</code> and the JobIssuer calls
+<code>ControlDispatch(job.directive_type, ...)</code>. Adding a new
+kernel type requires only extending the enum and adding a case — no
+changes to daemon or worker loop logic.</p>
+<h2 id="status-complete">Status: COMPLETE</h2>
+<hr />
+<h2 id="delivered-components">Delivered Components</h2>
+<h3 id="new-enums-in-buffer_typescuh">New Enums (in
+<code>buffer_types.cuh</code>)</h3>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> FuncType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>    MatrixSum<span class="op">,</span>  <span class="co">// element-wise A + B</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>    Gemm<span class="op">,</span>       <span class="co">// tiled matrix multiply</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    Softmax<span class="op">,</span>    <span class="co">// row-wise softmax</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    ReLU<span class="op">,</span>       <span class="co">// element-wise max(0, x)</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    GELU<span class="op">,</span>       <span class="co">// GELU (tanh approx)</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    SiLU<span class="op">,</span>       <span class="co">// x * sigmoid(x)</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> DirectiveType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>    Standard2D<span class="op">,</span>  <span class="co">// current 2-D ROW×COL tiling</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    SplitK<span class="op">,</span>      <span class="co">// K-dimension tiling (reserved for Phase 3)</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<h3
+id="func_registrycuh--worker-dispatch"><code>func_registry.cuh</code> —
+Worker Dispatch</h3>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>__device__ __forceinline__ <span class="dt">bool</span> WorkerDispatch<span class="op">(</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    FuncType ft<span class="op">,</span> Job<span class="op">*</span> job<span class="op">,</span> <span class="dt">float</span><span class="op">*</span> expert_head<span class="op">,</span> <span class="at">const</span> ThreadLayout<span class="op">&amp;</span> t<span class="op">)</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">switch</span> <span class="op">(</span>ft<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>MatrixSum<span class="op">:</span> <span class="cf">return</span> MatrixSum<span class="op">(</span>job<span class="op">,</span> expert_head<span class="op">,</span> t<span class="op">);</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>Gemm<span class="op">:</span>      <span class="cf">return</span> Gemm<span class="op">(</span>job<span class="op">,</span> expert_head<span class="op">,</span> t<span class="op">);</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>Softmax<span class="op">:</span>   <span class="cf">return</span> Softmax<span class="op">(</span>job<span class="op">,</span> expert_head<span class="op">,</span> t<span class="op">);</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>ReLU<span class="op">:</span>      <span class="cf">return</span> ReLU<span class="op">(</span>job<span class="op">,</span> expert_head<span class="op">,</span> t<span class="op">);</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>GELU<span class="op">:</span>      <span class="cf">return</span> GELU<span class="op">(</span>job<span class="op">,</span> expert_head<span class="op">,</span> t<span class="op">);</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>SiLU<span class="op">:</span>      <span class="cf">return</span> SiLU<span class="op">(</span>job<span class="op">,</span> expert_head<span class="op">,</span> t<span class="op">);</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>        <span class="cf">default</span><span class="op">:</span>                  <span class="cf">return</span> <span class="kw">false</span><span class="op">;</span></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_WORKER</span><span class="op">(</span>ft<span class="op">,</span><span class="pp"> </span>fn<span class="op">)</span><span class="pp">  </span><span class="co">// placeholder — expands to a case in WorkerDispatch</span></span></code></pre></div>
+<h3
+id="control_registrycuh--issuer-dispatch"><code>control_registry.cuh</code>
+— Issuer Dispatch</h3>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a>__device__ __forceinline__ <span class="dt">void</span> ControlDispatch<span class="op">(</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    DirectiveType dt<span class="op">,</span> Tile<span class="op">&amp;</span> tile<span class="op">,</span> Job<span class="op">&amp;</span> j<span class="op">)</span> <span class="op">{</span> <span class="co">/* switch on dt */</span> <span class="op">}</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_CONTROL</span><span class="op">(</span>dt<span class="op">,</span><span class="pp"> </span>fn<span class="op">)</span><span class="pp">  </span><span class="co">// placeholder — expands to a case in ControlDispatch</span></span></code></pre></div>
+<h3 id="struct-changes">Struct Changes</h3>
+<p><code>FuncType func_type</code> and
+<code>DirectiveType directive_type</code> added to:</p>
+<ul>
+<li><code>TokenInBuffer</code> (set by host when feeding token; carries
+intent through to workers)</li>
+<li><code>TokenOutBuffer</code> (copied from input by
+<code>InitOutBuffer</code> in JobIssuer)</li>
+<li><code>Job</code> (copied from TokenOutBuffer by JobIssuer before
+enqueue)</li>
+</ul>
+<hr />
+<h2 id="how-to-add-a-new-kernel">How to Add a New Kernel</h2>
+<ol type="1">
+<li>Add enumerator to <code>FuncType</code> in
+<code>buffer_types.cuh</code></li>
+<li>Implement kernel in <code>src/kernels/my_kernel.cu</code>, declare
+in <code>include/kernels/my_kernel.cuh</code></li>
+<li>Add <code>#include "kernels/my_kernel.cuh"</code> to
+<code>func_registry.cuh</code></li>
+<li>Add
+<code>case FuncType::MyKernel: return MyKernel(job, expert_head, t);</code>
+to <code>WorkerDispatch</code></li>
+<li>Recompile</li>
+</ol>
+<p>No changes needed to <code>workers.cu</code>, daemon blocks, or the
+host.</p>
+<hr />
+<h2 id="delta-from-roadmap-v0">Delta from Roadmap v0</h2>
+<p>Roadmap v0 specified FuncTypes:
+<code>Gemm, LayerNorm, Softmax, Copy, Rebalance</code>. Actual
+implementation has:
+<code>MatrixSum, Gemm, Softmax, ReLU, GELU, SiLU</code>.</p>
+<p>Rationale: <code>MatrixSum</code> replaces <code>Copy</code> as the
+simpler baseline test kernel. <code>ReLU/GELU/SiLU</code> cover
+transformer activation functions more completely than
+<code>Rebalance</code> (which is a coordination action, not a compute
+kernel, and belongs in Phase 4 events). <code>LayerNorm</code> is
+deferred — it requires mean/variance reductions across the tile, adding
+complexity best tackled when the pipeline stage model (Phase 3) is in
+place.</p>
+<h2 id="files">Files</h2>
+<pre><code>include/buffer_types.cuh      — FuncType, DirectiveType enums; fields on Job/TokenInBuffer/TokenOutBuffer
+include/func_registry.cuh     — WorkerDispatch, REGISTER_WORKER
+include/control_registry.cuh  — ControlDispatch, REGISTER_CONTROL
+include/kernels/activations.cuh
+src/kernels/activations.cu    — ReLU, GELU, SiLU
+src/kernels/gemm.cu           — Gemm
+src/kernels/softmax.cu        — Softmax
+src/kernels/matrix_sum.cu     — MatrixSum</code></pre>
+
+</div>
+</body>
+</html>

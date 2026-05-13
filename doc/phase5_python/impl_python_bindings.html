@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 5 — Python Bindings Implementation</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase5_python</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 5 — Python Bindings Implementation</span>
+  <a class="md-link" href="impl_python_bindings.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-5--python-bindings-implementation">Phase 5 — Python
+Bindings Implementation</h1>
+<h2 id="daemonclient-sketch-ctypes-approach">DaemonClient Sketch (ctypes
+approach)</h2>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co"># client.py</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> ctypes</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> mmap</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> struct</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> .types <span class="im">import</span> FuncType, TilingStrategy</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>CMD_QUEUE_DEPTH   <span class="op">=</span> <span class="dv">32</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>CMD_PAYLOAD_BYTES <span class="op">=</span> <span class="dv">128</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>CMD_SLOT_SIZE     <span class="op">=</span> <span class="dv">1</span> <span class="op">+</span> CMD_PAYLOAD_BYTES <span class="op">+</span> <span class="dv">4</span>  <span class="co"># type(1) + payload(128) + ready(4)</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> DaemonClient:</span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="fu">__init__</span>(<span class="va">self</span>, shm_path: <span class="bu">str</span> <span class="op">=</span> <span class="st">&quot;/dev/shm/tapid_hcq&quot;</span>):</span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._lib  <span class="op">=</span> ctypes.CDLL(<span class="st">&quot;libtapid.so&quot;</span>)</span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._shm  <span class="op">=</span> <span class="bu">open</span>(shm_path, <span class="st">&quot;r+b&quot;</span>)</span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._mmap <span class="op">=</span> mmap.mmap(<span class="va">self</span>._shm.fileno(), <span class="dv">0</span>)</span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> _send_command(<span class="va">self</span>, cmd_type: <span class="bu">int</span>, payload: <span class="bu">bytes</span>) <span class="op">-&gt;</span> <span class="va">None</span>:</span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>        <span class="cf">assert</span> <span class="bu">len</span>(payload) <span class="op">&lt;=</span> CMD_PAYLOAD_BYTES</span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a>        payload <span class="op">=</span> payload.ljust(CMD_PAYLOAD_BYTES, <span class="st">b&#39;</span><span class="ch">\x00</span><span class="st">&#39;</span>)</span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> i <span class="kw">in</span> <span class="bu">range</span>(CMD_QUEUE_DEPTH):</span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>            offset <span class="op">=</span> i <span class="op">*</span> CMD_SLOT_SIZE</span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>            ready  <span class="op">=</span> struct.unpack_from(<span class="st">&quot;&lt;I&quot;</span>, <span class="va">self</span>._mmap, offset <span class="op">+</span> <span class="dv">1</span> <span class="op">+</span> CMD_PAYLOAD_BYTES)[<span class="dv">0</span>]</span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> ready <span class="kw">in</span> (<span class="dv">0</span>, <span class="dv">2</span>):   <span class="co"># empty or consumed — slot available</span></span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a>                struct.pack_into(<span class="st">&quot;&lt;B&quot;</span>, <span class="va">self</span>._mmap, offset, cmd_type)</span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a>                <span class="va">self</span>._mmap[offset <span class="op">+</span> <span class="dv">1</span> : offset <span class="op">+</span> <span class="dv">1</span> <span class="op">+</span> CMD_PAYLOAD_BYTES] <span class="op">=</span> payload</span>
+<span id="cb1-26"><a href="#cb1-26" aria-hidden="true" tabindex="-1"></a>                <span class="va">self</span>._mmap.flush()</span>
+<span id="cb1-27"><a href="#cb1-27" aria-hidden="true" tabindex="-1"></a>                struct.pack_into(<span class="st">&quot;&lt;I&quot;</span>, <span class="va">self</span>._mmap, offset <span class="op">+</span> <span class="dv">1</span> <span class="op">+</span> CMD_PAYLOAD_BYTES, <span class="dv">1</span>)</span>
+<span id="cb1-28"><a href="#cb1-28" aria-hidden="true" tabindex="-1"></a>                <span class="va">self</span>._mmap.flush()</span>
+<span id="cb1-29"><a href="#cb1-29" aria-hidden="true" tabindex="-1"></a>                <span class="cf">return</span></span>
+<span id="cb1-30"><a href="#cb1-30" aria-hidden="true" tabindex="-1"></a>        <span class="cf">raise</span> <span class="pp">RuntimeError</span>(<span class="st">&quot;HostCommandQueue full — retry&quot;</span>)</span>
+<span id="cb1-31"><a href="#cb1-31" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-32"><a href="#cb1-32" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> set_pipeline(<span class="va">self</span>, name: <span class="bu">str</span>, funcs: <span class="bu">list</span>[FuncType]) <span class="op">-&gt;</span> <span class="va">None</span>:</span>
+<span id="cb1-33"><a href="#cb1-33" aria-hidden="true" tabindex="-1"></a>        n <span class="op">=</span> <span class="bu">len</span>(funcs)</span>
+<span id="cb1-34"><a href="#cb1-34" aria-hidden="true" tabindex="-1"></a>        <span class="co"># Pack: uint32_t n_stages, then n * StageDirective (func:u8, tiling:u8, mb:u32, nb:u32, kb:u32)</span></span>
+<span id="cb1-35"><a href="#cb1-35" aria-hidden="true" tabindex="-1"></a>        payload <span class="op">=</span> struct.pack(<span class="st">&quot;&lt;I&quot;</span>, n)</span>
+<span id="cb1-36"><a href="#cb1-36" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> ft <span class="kw">in</span> funcs:</span>
+<span id="cb1-37"><a href="#cb1-37" aria-hidden="true" tabindex="-1"></a>            payload <span class="op">+=</span> struct.pack(<span class="st">&quot;&lt;BBIII&quot;</span>, <span class="bu">int</span>(ft), <span class="dv">0</span>, <span class="dv">0</span>, <span class="dv">0</span>, <span class="dv">0</span>)</span>
+<span id="cb1-38"><a href="#cb1-38" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send_command(<span class="dv">0</span>, payload)  <span class="co"># 0 = SET_PIPELINE</span></span>
+<span id="cb1-39"><a href="#cb1-39" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-40"><a href="#cb1-40" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_directive(<span class="va">self</span>, stage_idx: <span class="bu">int</span>, params: <span class="bu">dict</span>) <span class="op">-&gt;</span> <span class="va">None</span>:</span>
+<span id="cb1-41"><a href="#cb1-41" aria-hidden="true" tabindex="-1"></a>        payload <span class="op">=</span> struct.pack(</span>
+<span id="cb1-42"><a href="#cb1-42" aria-hidden="true" tabindex="-1"></a>            <span class="st">&quot;&lt;IBIII&quot;</span>,</span>
+<span id="cb1-43"><a href="#cb1-43" aria-hidden="true" tabindex="-1"></a>            stage_idx,</span>
+<span id="cb1-44"><a href="#cb1-44" aria-hidden="true" tabindex="-1"></a>            <span class="bu">int</span>(params.get(<span class="st">&quot;tiling&quot;</span>, TilingStrategy.Standard2D)),</span>
+<span id="cb1-45"><a href="#cb1-45" aria-hidden="true" tabindex="-1"></a>            params.get(<span class="st">&quot;tile_mb&quot;</span>, <span class="dv">0</span>),</span>
+<span id="cb1-46"><a href="#cb1-46" aria-hidden="true" tabindex="-1"></a>            params.get(<span class="st">&quot;tile_nb&quot;</span>, <span class="dv">0</span>),</span>
+<span id="cb1-47"><a href="#cb1-47" aria-hidden="true" tabindex="-1"></a>            params.get(<span class="st">&quot;tile_kb&quot;</span>, <span class="dv">0</span>),</span>
+<span id="cb1-48"><a href="#cb1-48" aria-hidden="true" tabindex="-1"></a>        )</span>
+<span id="cb1-49"><a href="#cb1-49" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send_command(<span class="dv">1</span>, payload)  <span class="co"># 1 = UPDATE_DIRECTIVE</span></span>
+<span id="cb1-50"><a href="#cb1-50" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-51"><a href="#cb1-51" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_event(<span class="va">self</span>, name: <span class="bu">str</span>, params: <span class="bu">dict</span>) <span class="op">-&gt;</span> <span class="va">None</span>:</span>
+<span id="cb1-52"><a href="#cb1-52" aria-hidden="true" tabindex="-1"></a>        name_bytes <span class="op">=</span> name.encode()[:<span class="dv">31</span>].ljust(<span class="dv">32</span>, <span class="st">b&#39;</span><span class="ch">\x00</span><span class="st">&#39;</span>)</span>
+<span id="cb1-53"><a href="#cb1-53" aria-hidden="true" tabindex="-1"></a>        flag_map   <span class="op">=</span> {<span class="st">&quot;threshold&quot;</span>: <span class="dv">0</span>, <span class="st">&quot;rate_limit&quot;</span>: <span class="dv">1</span>, <span class="st">&quot;absolute&quot;</span>: <span class="dv">2</span>}</span>
+<span id="cb1-54"><a href="#cb1-54" aria-hidden="true" tabindex="-1"></a>        flag_type  <span class="op">=</span> flag_map.get(params.get(<span class="st">&quot;flag_type&quot;</span>, <span class="st">&quot;threshold&quot;</span>), <span class="dv">0</span>)</span>
+<span id="cb1-55"><a href="#cb1-55" aria-hidden="true" tabindex="-1"></a>        threshold  <span class="op">=</span> params.get(<span class="st">&quot;threshold&quot;</span>, <span class="fl">0.0</span>)</span>
+<span id="cb1-56"><a href="#cb1-56" aria-hidden="true" tabindex="-1"></a>        reset      <span class="op">=</span> params.get(<span class="st">&quot;reset_policy&quot;</span>, <span class="st">&quot;zero&quot;</span>).encode()[:<span class="dv">15</span>].ljust(<span class="dv">16</span>, <span class="st">b&#39;</span><span class="ch">\x00</span><span class="st">&#39;</span>)</span>
+<span id="cb1-57"><a href="#cb1-57" aria-hidden="true" tabindex="-1"></a>        payload <span class="op">=</span> name_bytes <span class="op">+</span> struct.pack(<span class="st">&quot;&lt;Bf&quot;</span>, flag_type, threshold) <span class="op">+</span> reset</span>
+<span id="cb1-58"><a href="#cb1-58" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send_command(<span class="dv">2</span>, payload)  <span class="co"># 2 = UPDATE_EVENT</span></span>
+<span id="cb1-59"><a href="#cb1-59" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-60"><a href="#cb1-60" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> register_event(<span class="va">self</span>, name: <span class="bu">str</span>, trigger: <span class="st">&quot;EventSpec&quot;</span>, action: <span class="st">&quot;ActionSpec&quot;</span>) <span class="op">-&gt;</span> <span class="va">None</span>:</span>
+<span id="cb1-61"><a href="#cb1-61" aria-hidden="true" tabindex="-1"></a>        name_bytes <span class="op">=</span> name.encode()[:<span class="dv">31</span>].ljust(<span class="dv">32</span>, <span class="st">b&#39;</span><span class="ch">\x00</span><span class="st">&#39;</span>)</span>
+<span id="cb1-62"><a href="#cb1-62" aria-hidden="true" tabindex="-1"></a>        flag_type  <span class="op">=</span> {<span class="st">&quot;threshold&quot;</span>: <span class="dv">0</span>, <span class="st">&quot;rate_limit&quot;</span>: <span class="dv">1</span>, <span class="st">&quot;absolute&quot;</span>: <span class="dv">2</span>}[trigger.flag_type]</span>
+<span id="cb1-63"><a href="#cb1-63" aria-hidden="true" tabindex="-1"></a>        reset      <span class="op">=</span> trigger.reset_policy.encode()[:<span class="dv">15</span>].ljust(<span class="dv">16</span>, <span class="st">b&#39;</span><span class="ch">\x00</span><span class="st">&#39;</span>)</span>
+<span id="cb1-64"><a href="#cb1-64" aria-hidden="true" tabindex="-1"></a>        rank       <span class="op">=</span> <span class="bn">0xFFFFFFFF</span> <span class="cf">if</span> action.rank <span class="op">==</span> <span class="st">&quot;auto&quot;</span> <span class="cf">else</span> <span class="bu">int</span>(action.rank)</span>
+<span id="cb1-65"><a href="#cb1-65" aria-hidden="true" tabindex="-1"></a>        payload <span class="op">=</span> (name_bytes</span>
+<span id="cb1-66"><a href="#cb1-66" aria-hidden="true" tabindex="-1"></a>                   <span class="op">+</span> struct.pack(<span class="st">&quot;&lt;Bf&quot;</span>, flag_type, trigger.threshold)</span>
+<span id="cb1-67"><a href="#cb1-67" aria-hidden="true" tabindex="-1"></a>                   <span class="op">+</span> reset</span>
+<span id="cb1-68"><a href="#cb1-68" aria-hidden="true" tabindex="-1"></a>                   <span class="op">+</span> struct.pack(<span class="st">&quot;&lt;BI&quot;</span>, <span class="bu">int</span>(action.job), rank))</span>
+<span id="cb1-69"><a href="#cb1-69" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send_command(<span class="dv">3</span>, payload)  <span class="co"># 3 = REGISTER_EVENT</span></span>
+<span id="cb1-70"><a href="#cb1-70" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-71"><a href="#cb1-71" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> close(<span class="va">self</span>) <span class="op">-&gt;</span> <span class="va">None</span>:</span>
+<span id="cb1-72"><a href="#cb1-72" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._mmap.close()</span>
+<span id="cb1-73"><a href="#cb1-73" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._shm.close()</span></code></pre></div>
+<hr />
+<h2 id="libtapidso--shared-library">libtapid.so — Shared Library</h2>
+<p>A thin C wrapper around the runtime's <code>DeviceAgent</code>
+command path, compiled as a shared library. This lets non-Python callers
+(Go, Rust, other C programs) also issue commands.</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode c"><code class="sourceCode c"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co">// tapid_capi.h</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="kw">extern</span> <span class="st">&quot;C&quot;</span> <span class="op">{</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span><span class="op">*</span> tapid_connect<span class="op">(</span><span class="dt">const</span> <span class="dt">char</span><span class="op">*</span> shm_path<span class="op">);</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span>   tapid_set_pipeline<span class="op">(</span><span class="dt">void</span><span class="op">*</span> handle<span class="op">,</span> <span class="dt">uint8_t</span><span class="op">*</span> func_types<span class="op">,</span> <span class="dt">int</span> n_stages<span class="op">);</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span>   tapid_update_directive<span class="op">(</span><span class="dt">void</span><span class="op">*</span> handle<span class="op">,</span> <span class="dt">int</span> stage_idx<span class="op">,</span> <span class="dt">int</span> tiling<span class="op">,</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>                                 <span class="dt">uint32_t</span> mb<span class="op">,</span> <span class="dt">uint32_t</span> nb<span class="op">,</span> <span class="dt">uint32_t</span> kb<span class="op">);</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span>  tapid_disconnect<span class="op">(</span><span class="dt">void</span><span class="op">*</span> handle<span class="op">);</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<hr />
+<h2 id="runtime-side-exposing-the-hostcommandqueue">Runtime-Side:
+Exposing the HostCommandQueue</h2>
+<p><code>DeviceAgent</code> creates the shared memory region at
+initialization:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// In DeviceAgent::Initialize():</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> fd <span class="op">=</span> shm_open<span class="op">(</span><span class="st">&quot;/tapid_hcq&quot;</span><span class="op">,</span> O_CREAT <span class="op">|</span> O_RDWR<span class="op">,</span> <span class="bn">0600</span><span class="op">);</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>ftruncate<span class="op">(</span>fd<span class="op">,</span> <span class="kw">sizeof</span><span class="op">(</span>HostCommandQueue<span class="op">));</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="va">h_hcq_</span> <span class="op">=</span> <span class="op">(</span>HostCommandQueue<span class="op">*)</span>mmap<span class="op">(</span><span class="kw">nullptr</span><span class="op">,</span> <span class="kw">sizeof</span><span class="op">(</span>HostCommandQueue<span class="op">),</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>                                  PROT_READ <span class="op">|</span> PROT_WRITE<span class="op">,</span> MAP_SHARED<span class="op">,</span> fd<span class="op">,</span> <span class="dv">0</span><span class="op">);</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>close<span class="op">(</span>fd<span class="op">);</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a><span class="co">// Also map as pinned for GPU access:</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a><span class="co">// cudaHostRegister(h_hcq_, sizeof(HostCommandQueue), cudaHostRegisterMapped);</span></span></code></pre></div>
+<p>The Python <code>DaemonClient</code> opens the same
+<code>/dev/shm/tapid_hcq</code> path with <code>mmap</code>. Both
+processes share the same physical memory pages; writes from Python are
+visible to the runtime's host thread immediately (cache-coherent on
+x86).</p>
+<hr />
+<h2 id="enum-drift-prevention">Enum Drift Prevention</h2>
+<p>A build step generates <code>python/tapid/types.py</code> from
+<code>include/buffer_types.cuh</code> by parsing the enum definitions
+with a simple regex. This prevents Python enums from diverging when C++
+enum values change order.</p>
+<p>Makefile target:</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode makefile"><code class="sourceCode makefile"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="dv">python/tapid/types.py:</span><span class="dt"> include/buffer_types.cuh scripts/gen_python_types.py</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="er">    </span>python3 scripts/gen_python_types.py <span class="ch">$&lt;</span> &gt; <span class="ch">$@</span></span></code></pre></div>
+<p>Until this script exists, <code>types.py</code> is maintained
+manually and must be updated whenever <code>buffer_types.cuh</code>
+enums change.</p>
+
+</div>
+</body>
+</html>

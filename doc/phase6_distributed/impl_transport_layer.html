@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 6 — Transport Abstraction Layer (TAL)</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase6_distributed</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 6 — Transport Abstraction Layer (TAL)</span>
+  <a class="md-link" href="impl_transport_layer.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-6--transport-abstraction-layer-tal">Phase 6 — Transport
+Abstraction Layer (TAL)</h1>
+<h2 id="design-goal">Design Goal</h2>
+<p>Isolate all cross-device state access behind TAL wrappers so that
+daemons don't need to know whether a peer is on the same node or a
+different one. Transport selection is resolved at runtime from
+<code>NodeTopology</code>; daemons always call the same API.</p>
+<hr />
+<h2 id="core-structures-includetransportcuh">Core Structures
+(<code>include/transport.cuh</code>)</h2>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#define MAX_CLUSTER_NODES </span><span class="dv">256</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> TransportStrategy <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    P2P_ATOMIC<span class="op">,</span>   <span class="co">// intra-node NVLink: direct pointer r/w (current behavior)</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    NVSHMEM<span class="op">,</span>      <span class="co">// cross-node GPU-initiated: nvshmem_get/put + atomics</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    HOST_RELAY<span class="op">,</span>   <span class="co">// cross-node: escalate to NetworkProxyDaemon → NetworkDaemon</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> NodePeerInfo <span class="op">{</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>          global_rank<span class="op">;</span>     <span class="co">// NVSHMEM PE index (also used as UCX endpoint key)</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>    TransportStrategy strategy<span class="op">;</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span>              alive<span class="op">;</span>           <span class="co">// false = heartbeat timed out, skip this peer</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> NodeTopology <span class="op">{</span></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    local_device_id<span class="op">;</span></span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    local_global_rank<span class="op">;</span>     <span class="co">// this device&#39;s NVSHMEM PE</span></span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    n_peers<span class="op">;</span></span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a>    NodePeerInfo peers<span class="op">[</span>MAX_CLUSTER_NODES<span class="op">];</span></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>Add to <code>DeviceConfig</code>:</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>NodeTopology<span class="op">*</span> topology<span class="op">;</span>               <span class="co">// pinned-mapped, host-mutable via NetworkProxyDaemon</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>HelpRequestQueue<span class="op">*</span> sym_hrq<span class="op">;</span>            <span class="co">// nvshmem_malloc&#39;d (symmetric address)</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>HeartBeatSlot<span class="op">*</span>    sym_hb<span class="op">;</span>             <span class="co">// nvshmem_malloc&#39;d</span></span></code></pre></div>
+<hr />
+<h2 id="tal-api-includetransportcuh">TAL API
+(<code>include/transport.cuh</code>)</h2>
+<p>All TAL functions are <code>__device__</code> and called from daemon
+blocks:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Read a peer&#39;s HelpRequestQueue (full copy or partial scan)</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> TAL_ScanHelpRequestQueue<span class="op">(</span><span class="dt">int</span> peer_id<span class="op">,</span> HelpRequestQueue<span class="op">*</span> out<span class="op">);</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="co">// CAS a status field on a peer&#39;s HelpRequest slot</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">bool</span> TAL_CASHelpRequestStatus<span class="op">(</span><span class="dt">int</span> peer_id<span class="op">,</span> <span class="dt">uint32_t</span> slot<span class="op">,</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>                                          HelpRequestStatus expected<span class="op">,</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>                                          HelpRequestStatus desired<span class="op">);</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a><span class="co">// Write back-pointers into a peer&#39;s HelpRequest slot (provider_device_id, grant_slot_idx)</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> TAL_WriteHelpRequestBackPointers<span class="op">(</span><span class="dt">int</span> peer_id<span class="op">,</span> <span class="dt">uint32_t</span> slot<span class="op">,</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>                                                  <span class="dt">uint32_t</span> prov_dev<span class="op">,</span> <span class="dt">uint32_t</span> grant_slot<span class="op">,</span></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>                                                  <span class="dt">uint32_t</span> swap_slot<span class="op">);</span></span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a><span class="co">// P2P write HR_CANCELED to requester (HelpGrantTracker retraction path)</span></span>
+<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> TAL_WriteHRCanceled<span class="op">(</span><span class="dt">int</span> peer_id<span class="op">,</span> <span class="dt">uint32_t</span> slot<span class="op">);</span></span></code></pre></div>
+<p>Each TAL function dispatches based on
+<code>topology-&gt;peers[peer_id].strategy</code>:</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> TAL_ScanHelpRequestQueue<span class="op">(</span><span class="dt">int</span> peer_id<span class="op">,</span> HelpRequestQueue<span class="op">*</span> out<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    NodePeerInfo<span class="op">&amp;</span> p <span class="op">=</span> d_config<span class="op">.</span>topology<span class="op">-&gt;</span>peers<span class="op">[</span>peer_id<span class="op">];</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(!</span>p<span class="op">.</span>alive<span class="op">)</span> <span class="op">{</span> <span class="co">/* zero out output and return */</span> <span class="cf">return</span><span class="op">;</span> <span class="op">}</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>    <span class="cf">switch</span> <span class="op">(</span>p<span class="op">.</span>strategy<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> TransportStrategy<span class="op">::</span>P2P_ATOMIC<span class="op">:</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>            <span class="op">*</span>out <span class="op">=</span> <span class="op">*</span>d_config<span class="op">.</span>peer_hrq<span class="op">[</span>peer_id<span class="op">];</span>    <span class="co">// existing P2P pointer dereference</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> TransportStrategy<span class="op">::</span>NVSHMEM<span class="op">:</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>            nvshmem_getmem<span class="op">(</span>out<span class="op">,</span> d_config<span class="op">.</span>sym_hrq<span class="op">,</span></span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a>                           <span class="kw">sizeof</span><span class="op">(</span>HelpRequestQueue<span class="op">),</span> p<span class="op">.</span>global_rank<span class="op">);</span></span>
+<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a>            nvshmem_quiet<span class="op">();</span>                        <span class="co">// wait for get completion</span></span>
+<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-16"><a href="#cb4-16" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> TransportStrategy<span class="op">::</span>HOST_RELAY<span class="op">:</span></span>
+<span id="cb4-17"><a href="#cb4-17" aria-hidden="true" tabindex="-1"></a>            CrossNodeCmd_PostFetch<span class="op">(</span>peer_id<span class="op">,</span> CMD_FETCH_HRQ<span class="op">,</span> out<span class="op">);</span></span>
+<span id="cb4-18"><a href="#cb4-18" aria-hidden="true" tabindex="-1"></a>            <span class="co">// blocks until NetworkProxyDaemon receives response from NetworkDaemon</span></span>
+<span id="cb4-19"><a href="#cb4-19" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-20"><a href="#cb4-20" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb4-21"><a href="#cb4-21" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<hr />
+<h2 id="topology-initialization">Topology Initialization</h2>
+<p>At startup, <code>HostScheduler</code> (or a separate cluster
+manager) fills <code>NodeTopology</code> based on node discovery:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a>NodeTopology topo<span class="op">;</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>topo<span class="op">.</span>local_device_id   <span class="op">=</span> logical_id<span class="op">;</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>topo<span class="op">.</span>local_global_rank <span class="op">=</span> nvshmem_my_pe<span class="op">();</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>topo<span class="op">.</span>n_peers           <span class="op">=</span> nvshmem_n_pes<span class="op">()</span> <span class="op">-</span> <span class="dv">1</span><span class="op">;</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> pe <span class="op">=</span> <span class="dv">0</span><span class="op">,</span> idx <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> pe <span class="op">&lt;</span> nvshmem_n_pes<span class="op">();</span> pe<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>pe <span class="op">==</span> nvshmem_my_pe<span class="op">())</span> <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a>    topo<span class="op">.</span>peers<span class="op">[</span>idx<span class="op">]</span> <span class="op">=</span> <span class="op">{</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>global_rank <span class="op">=</span> <span class="op">(</span><span class="dt">uint32_t</span><span class="op">)</span>pe<span class="op">,</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>strategy    <span class="op">=</span> same_node<span class="op">(</span>pe<span class="op">)</span> <span class="op">?</span> TransportStrategy<span class="op">::</span>P2P_ATOMIC</span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>                                     <span class="op">:</span> TransportStrategy<span class="op">::</span>NVSHMEM<span class="op">,</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>alive       <span class="op">=</span> <span class="kw">true</span><span class="op">,</span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a>    <span class="op">};</span></span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a>    idx<span class="op">++;</span></span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p>For peers without NVSHMEM connectivity (heterogeneous clusters),
+strategy defaults to <code>HOST_RELAY</code>.</p>
+<hr />
+<h2 id="tal-transport-selection-is-host-only-mutable">TAL Transport
+Selection Is Host-Only-Mutable</h2>
+<p>GPU daemons read <code>topology-&gt;peers[i].strategy</code> but
+never write it. Only <code>NetworkProxyDaemon</code> processes
+<code>CLUSTER_UPDATE</code> commands from <code>NetworkDaemon</code> and
+applies topology changes (alive flags, strategy changes). This invariant
+prevents races where two daemons simultaneously try to update topology
+for the same peer.</p>
+
+</div>
+</body>
+</html>

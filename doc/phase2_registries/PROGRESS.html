@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 2 Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase2_registries</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 2 Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-2-progress">Phase 2 Progress</h1>
+<p><strong>Status: COMPLETE</strong></p>
+<hr />
+<h2 id="checklist">Checklist</h2>
+<h3 id="enums--struct-changes">Enums &amp; Struct Changes</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>FuncType</code>
+enum in <code>buffer_types.cuh</code> (MatrixSum, Gemm, Softmax, ReLU,
+GELU, SiLU)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>DirectiveType</code> enum in
+<code>buffer_types.cuh</code> (Standard2D, SplitK reserved)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>FuncType func_type</code> field on
+<code>TokenInBuffer</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>FuncType func_type</code> field on
+<code>TokenOutBuffer</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>DirectiveType directive_type</code> field on
+<code>TokenInBuffer</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>DirectiveType directive_type</code> field on
+<code>TokenOutBuffer</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>FuncType func_type</code> field on
+<code>Job</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>DirectiveType directive_type</code> field on
+<code>Job</code></label></li>
+</ul>
+<h3 id="func_registrycuh">func_registry.cuh</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>WorkerDispatch(FuncType, Job*, float*, ThreadLayout)</code>
+with full switch</label></li>
+<li><label><input type="checkbox" checked="" />Cases: MatrixSum, Gemm,
+Softmax, ReLU, GELU, SiLU, default(false)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>REGISTER_WORKER</code> macro placeholder</label></li>
+<li><label><input type="checkbox" checked="" />Include chain:
+buffer_types → auxiliary → kernels/*</label></li>
+</ul>
+<h3 id="control_registrycuh">control_registry.cuh</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>ControlDispatch(DirectiveType, Tile&amp;, Job&amp;)</code>
+with Standard2D case</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>REGISTER_CONTROL</code> macro
+placeholder</label></li>
+</ul>
+<h3 id="workers-integration">Workers Integration</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>workers.cu</code>:
+<code>WorkerDispatch(s_j.func_type, &amp;s_j, expert_head, t)</code> —
+hardcoded <code>GEMMCompute</code> removed</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>scheduler_daemons.cu</code>:
+<code>ControlDispatch(j.directive_type, tile, j)</code> in JobIssuer
+tile loop</label></li>
+</ul>
+<h3 id="metadata-propagation">Metadata Propagation</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>InitOutBuffer</code> copies <code>func_type</code>
+and <code>directive_type</code> from <code>TokenInBuffer</code> to
+<code>TokenOutBuffer</code></label></li>
+<li><label><input type="checkbox" checked="" />JobIssuer sets
+<code>j.func_type</code> and <code>j.directive_type</code> from
+<code>this_buffer_out</code> before enqueue</label></li>
+<li><label><input type="checkbox" checked="" />Host
+<code>DataFeeder</code>/<code>MoveIn</code> sets <code>func_type</code>
+on <code>TokenInBuffer</code> when feeding</label></li>
+</ul>
+<h3 id="kernel-implementations">Kernel Implementations</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>MatrixSum</code> —
+element-wise A + B (was the original hardcoded kernel)</label></li>
+<li><label><input type="checkbox" checked="" /><code>Gemm</code> — tiled
+matrix multiply (existing, now dispatched)</label></li>
+<li><label><input type="checkbox" checked="" /><code>Softmax</code> —
+row-wise softmax (existing, now dispatched)</label></li>
+<li><label><input type="checkbox" checked="" /><code>ReLU</code> —
+element-wise activation (new)</label></li>
+<li><label><input type="checkbox" checked="" /><code>GELU</code> —
+element-wise activation (new)</label></li>
+<li><label><input type="checkbox" checked="" /><code>SiLU</code> —
+element-wise activation (new)</label></li>
+</ul>
+<h3 id="deferred">Deferred</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>LayerNorm</code> — requires
+tile-level reduction; defer to Phase 3 (pipeline stage
+model)</label></li>
+<li><label><input type="checkbox" /><code>Rebalance</code> as FuncType —
+coordination action; defer to Phase 4 (event system)</label></li>
+<li><label><input type="checkbox" /><code>SplitK</code> directive —
+K-dimension tiling; defer to Phase 3</label></li>
+<li><label><input type="checkbox" /><code>REGISTER_WORKER</code> /
+<code>REGISTER_CONTROL</code> real macro expansion — defer until kernel
+library is large</label></li>
+</ul>
+
+</div>
+</body>
+</html>

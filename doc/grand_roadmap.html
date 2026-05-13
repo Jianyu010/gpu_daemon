@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>tapid — Grand Roadmap</title>
+<style>
+  :root {
+    --bg:        #0f1117;
+    --surface:   #1a1d27;
+    --border:    #2a2d3a;
+    --text:      #e2e4ed;
+    --muted:     #6b7280;
+    --green:     #22c55e;
+    --green-dim: #14532d;
+    --yellow:    #eab308;
+    --yellow-dim:#713f12;
+    --blue:      #60a5fa;
+    --blue-dim:  #1e3a5f;
+    --gray:      #6b7280;
+    --gray-dim:  #1f2937;
+    --accent:    #818cf8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+    font-size: 14px;
+    line-height: 1.6;
+    padding: 48px 24px;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .header { max-width: 900px; margin: 0 auto 48px; }
+  .header h1 { font-size: 2rem; color: var(--text); letter-spacing: -0.5px; }
+  .header .tagline { color: var(--muted); margin-top: 6px; font-size: 13px; }
+  .header .links { margin-top: 16px; display: flex; gap: 20px; }
+  .header .links a { color: var(--accent); font-size: 13px; }
+
+  .section-label {
+    max-width: 900px;
+    margin: 0 auto 16px;
+    color: var(--muted);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 2px;
+  }
+
+  .phase-grid {
+    max-width: 900px;
+    margin: 0 auto 48px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .phase-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 20px 24px;
+    display: grid;
+    grid-template-columns: 200px 1fr auto;
+    gap: 16px;
+    align-items: start;
+    transition: border-color 0.15s;
+  }
+  .phase-card:hover { border-color: var(--accent); }
+
+  .phase-id {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .phase-num {
+    font-size: 11px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+  }
+  .phase-name {
+    font-size: 15px;
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    margin-top: 4px;
+  }
+  .badge-complete  { background: var(--green-dim);  color: var(--green);  }
+  .badge-planned   { background: var(--gray-dim);   color: var(--gray);   }
+  .badge-next      { background: var(--blue-dim);   color: var(--blue);   }
+
+  .phase-body { display: flex; flex-direction: column; gap: 8px; }
+  .phase-desc { color: var(--text); font-size: 13px; }
+  .phase-delivers {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.8;
+  }
+  .phase-delivers span { color: var(--text); }
+
+  .phase-links {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: flex-end;
+    min-width: 120px;
+  }
+  .phase-links a {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .phase-links a:hover { color: var(--accent); }
+
+  .connector {
+    width: 2px;
+    height: 8px;
+    background: var(--border);
+    margin: 0 auto;
+  }
+
+  .vision-box {
+    max-width: 900px;
+    margin: 0 auto 48px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 8px;
+    padding: 24px;
+  }
+  .vision-box h3 { color: var(--accent); margin-bottom: 12px; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; }
+  .vision-box pre {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 16px;
+    font-size: 12px;
+    color: #a5b4fc;
+    overflow-x: auto;
+    line-height: 1.7;
+  }
+
+  .invariants {
+    max-width: 900px;
+    margin: 0 auto;
+    color: var(--muted);
+    font-size: 12px;
+    border-top: 1px solid var(--border);
+    padding-top: 24px;
+  }
+  .invariants h3 { color: var(--text); margin-bottom: 12px; font-size: 13px; }
+  .invariants ul { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  .invariants ul li::before { content: "→ "; color: var(--accent); }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>tapid</h1>
+  <div class="tagline">Topology-flexible Asynchronous Programming Infrastructure on Devices</div>
+  <div class="links">
+    <a href="architecture.html">↗ Architecture Reference</a>
+    <a href="RoadMap_v0.html">↗ RoadMap v0 (legacy detail)</a>
+    <a href="../README.md">↗ README</a>
+  </div>
+</div>
+
+<div class="section-label">Development Phases</div>
+
+<div class="phase-grid">
+
+  <!-- Phase 0 -->
+  <div class="phase-card">
+    <div class="phase-id">
+      <div class="phase-num">Phase 0</div>
+      <div class="phase-name">Single-Card<br>Mega-Kernel</div>
+      <div><span class="badge badge-complete">Complete</span></div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-desc">
+        One persistent CUDA kernel per GPU. Internal block dispatch separates scheduling
+        daemons from compute workers. Full token pipeline with pinned-mapped state machines.
+      </div>
+      <div class="phase-delivers">
+        Delivers: <span>JobIssuer · ScoreBoardWatcher · BufferCleaner · PersistentCore workers ·
+        TokenInBuffer/OutBuffer state machines · JobQueue · ScoreBoard ·
+        Host: DataFeeder, MoveIn, MoveOut, DeviceAgent</span>
+      </div>
+    </div>
+    <div class="phase-links">
+      <a href="phase0_single_card/OVERVIEW.html">Overview</a>
+      <a href="phase0_single_card/impl_mega_kernel.html">Mega-Kernel Design</a>
+      <a href="phase0_single_card/impl_token_pipeline.html">Token Pipeline</a>
+      <a href="phase0_single_card/PROGRESS.html">Progress</a>
+    </div>
+  </div>
+
+  <div class="connector"></div>
+
+  <!-- Phase 1 -->
+  <div class="phase-card">
+    <div class="phase-id">
+      <div class="phase-num">Phase 1</div>
+      <div class="phase-name">Multi-Card<br>Coordination</div>
+      <div><span class="badge badge-complete">Complete</span></div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-desc">
+        Cross-device expert load balancing via demand-driven weight migration.
+        P2P atomic control plane; host-mediated data plane for weight tensors.
+        Full Requester/Provider dual-system with 5-stage grant lifecycle.
+      </div>
+      <div class="phase-delivers">
+        Delivers: <span>HelpRequester · HelpRequestTracker · HelpProvider · HelpGrantTracker ·
+        HelpRequestQueue · HelpGrantList · SwapExpertMap · ExpertRouterMap ·
+        HostMemcpyQueue · MemcpyMonitor · HostDrainSignal · P2P peer access</span>
+      </div>
+    </div>
+    <div class="phase-links">
+      <a href="phase1_coordination/OVERVIEW.html">Overview</a>
+      <a href="phase1_coordination/impl_help_system.html">Help System</a>
+      <a href="phase1_coordination/impl_weight_migration.html">Weight Migration</a>
+      <a href="phase1_coordination/PROGRESS.html">Progress</a>
+    </div>
+  </div>
+
+  <div class="connector"></div>
+
+  <!-- Phase 2 -->
+  <div class="phase-card">
+    <div class="phase-id">
+      <div class="phase-num">Phase 2</div>
+      <div class="phase-name">Function &amp;<br>Control Registries</div>
+      <div><span class="badge badge-complete">Complete</span></div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-desc">
+        Replace hardcoded GEMMCompute with runtime-dispatchable kernel tables keyed
+        by <code>FuncType</code> and <code>DirectiveType</code>. Workers and the JobIssuer
+        select kernels from job metadata — no hardcoded call sites.
+      </div>
+      <div class="phase-delivers">
+        Delivers: <span>FuncType enum (MatrixSum, Gemm, Softmax, ReLU, GELU, SiLU) ·
+        DirectiveType enum · WorkerDispatch() · ControlDispatch() ·
+        func_type on Job/TokenInBuffer/TokenOutBuffer · REGISTER_WORKER / REGISTER_CONTROL macros</span>
+      </div>
+    </div>
+    <div class="phase-links">
+      <a href="phase2_registries/OVERVIEW.html">Overview</a>
+      <a href="phase2_registries/impl_registries.html">Registry Design</a>
+      <a href="phase2_registries/PROGRESS.html">Progress</a>
+    </div>
+  </div>
+
+  <div class="connector"></div>
+
+  <!-- Phase 3 -->
+  <div class="phase-card">
+    <div class="phase-id">
+      <div class="phase-num">Phase 3</div>
+      <div class="phase-name">Pipeline Repr. &amp;<br>HostCommandDecoder</div>
+      <div><span class="badge badge-next">Next Up</span></div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-desc">
+        Runtime-configurable pipeline shape without recompilation. Host writes pipeline
+        updates to a pinned-mapped command queue; a new HostCommandDecoder daemon
+        applies them atomically on-device.
+      </div>
+      <div class="phase-delivers">
+        Delivers: <span>PipelineDescriptor · StageDirective · HostCommand · HostCommandQueue ·
+        HostCommandDecoder daemon (new Block 6) · JobIssuer reads from pipeline ·
+        host command serialization thread</span>
+      </div>
+    </div>
+    <div class="phase-links">
+      <a href="phase3_pipeline/OVERVIEW.html">Overview</a>
+      <a href="phase3_pipeline/impl_pipeline_descriptor.html">Pipeline Descriptor</a>
+      <a href="phase3_pipeline/impl_host_command_decoder.html">HostCmdDecoder</a>
+      <a href="phase3_pipeline/PROGRESS.html">Progress</a>
+    </div>
+  </div>
+
+  <div class="connector"></div>
+
+  <!-- Phase 4 -->
+  <div class="phase-card">
+    <div class="phase-id">
+      <div class="phase-num">Phase 4</div>
+      <div class="phase-name">Event System</div>
+      <div><span class="badge badge-planned">Planned</span></div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-desc">
+        Named threshold-triggered events that dispatch GPU-side actions without host
+        polling. Enables load-rebalancing, rate-limiting, and adaptive behaviors
+        configurable at runtime through the HostCommand interface.
+      </div>
+      <div class="phase-delivers">
+        Delivers: <span>EventSpec · ActionSpec · EventEntry · EventRegistry ·
+        EventMonitor (extended SBWatcher or dedicated daemon) · event dispatch into WorkerDispatch</span>
+      </div>
+    </div>
+    <div class="phase-links">
+      <a href="phase4_events/OVERVIEW.html">Overview</a>
+      <a href="phase4_events/impl_event_system.html">Event System</a>
+      <a href="phase4_events/PROGRESS.html">Progress</a>
+    </div>
+  </div>
+
+  <div class="connector"></div>
+
+  <!-- Phase 5 -->
+  <div class="phase-card">
+    <div class="phase-id">
+      <div class="phase-num">Phase 5</div>
+      <div class="phase-name">Python tapid<br>Bindings</div>
+      <div><span class="badge badge-planned">Planned</span></div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-desc">
+        <code>DaemonClient</code> Python class: the user-facing API for configuring the
+        runtime. Serializes Python calls to HostCommandQueue entries via ctypes or pybind11.
+        No C++ knowledge required to operate the inference engine.
+      </div>
+      <div class="phase-delivers">
+        Delivers: <span>python/tapid/__init__.py · DaemonClient · FuncType/TilingStrategy/EventSpec/ActionSpec enums ·
+        ctypes or pybind11 bridge (_native.so) · shared-memory IPC · libtapid.so</span>
+      </div>
+    </div>
+    <div class="phase-links">
+      <a href="phase5_python/OVERVIEW.html">Overview</a>
+      <a href="phase5_python/impl_python_bindings.html">Python Bindings</a>
+      <a href="phase5_python/PROGRESS.html">Progress</a>
+    </div>
+  </div>
+
+  <div class="connector"></div>
+
+  <!-- Phase 6 -->
+  <div class="phase-card">
+    <div class="phase-id">
+      <div class="phase-num">Phase 6</div>
+      <div class="phase-name">Distributed<br>Transport (RDMA)</div>
+      <div><span class="badge badge-planned">Planned</span></div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-desc">
+        Extend coordination across node boundaries. Transport Abstraction Layer (TAL) selects
+        the cheapest reachable transport per operation: P2P → NVSHMEM → UCX/RDMA host relay.
+        Enables multi-node serverless deployment with live node join/leave handling.
+      </div>
+      <div class="phase-delivers">
+        Delivers: <span>TransportStrategy · NodeTopology · TAL_* device API ·
+        NVSHMEM symmetric memory for control-plane ·
+        NetworkProxyDaemon (Block 7) · NetworkDaemon host thread ·
+        HeartBeatSlot · ClusterRegistry · alive-check in HelpGrantTracker abort path</span>
+      </div>
+    </div>
+    <div class="phase-links">
+      <a href="phase6_distributed/OVERVIEW.html">Overview</a>
+      <a href="phase6_distributed/impl_transport_layer.html">Transport Layer</a>
+      <a href="phase6_distributed/impl_nvshmem_integration.html">NVSHMEM</a>
+      <a href="phase6_distributed/impl_network_proxy.html">NetworkProxy</a>
+      <a href="phase6_distributed/impl_heartbeat_cluster.html">HeartBeat/Cluster</a>
+      <a href="phase6_distributed/PROGRESS.html">Progress</a>
+    </div>
+  </div>
+
+</div>
+
+<!-- Vision -->
+<div class="section-label">Target Vision</div>
+<div class="vision-box">
+  <h3>tapid Python API (end state)</h3>
+  <pre>
+rt = DaemonClient()
+
+# Runtime pipeline configuration — no recompilation
+rt.set_pipeline("attn_stage", [
+    FuncType.Gemm,
+    FuncType.LayerNorm,
+    FuncType.Softmax,
+])
+
+# Per-stage tiling parameters
+rt.update_directive("attn_stage", {
+    "tiling":  TilingStrategy.SplitK,
+    "tile_mb": 128,
+})
+
+# Event-driven on-device behaviors
+rt.update_event("kv_cache_ready", {
+    "threshold": 64,
+    "reset_policy": "zero",
+})
+
+rt.register_event(
+    name    = "overload_alert",
+    trigger = EventSpec(flag_type="threshold", threshold=0.9),
+    action  = ActionSpec(job=FuncType.Rebalance, rank="auto"),
+)</pre>
+</div>
+
+<!-- Invariants -->
+<div class="invariants">
+  <h3>Core Invariants (see architecture.md for full rationale)</h3>
+  <ul>
+    <li>All device state through <code>__constant__ DeviceConfig d_config</code> — no kernel args for shared ptrs</li>
+    <li>Pinned-mapped buffers for all host↔GPU and GPU↔GPU (via host) shared state</li>
+    <li><code>thread_scope_system</code> atomics for host-visible and cross-device flags</li>
+    <li><code>__threadfence_system()</code> before any status publish crossing device boundaries</li>
+    <li>P2P writes for GPU↔GPU control-plane transitions — no host round-trip on critical path</li>
+    <li>ExpertRouterMap updated by provider only after weight tensor confirmed in place</li>
+    <li>NVSHMEM atomics exclusively on symmetric addresses (Phase 6) — never mix with CUDA CAS</li>
+    <li>TAL transport selection is host-only-mutable; GPU reads topology, never self-modifies</li>
+  </ul>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 6 — HeartBeat & ClusterRegistry</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase6_distributed</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 6 — HeartBeat & ClusterRegistry</span>
+  <a class="md-link" href="impl_heartbeat_cluster.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-6--heartbeat--clusterregistry">Phase 6 — HeartBeat &amp;
+ClusterRegistry</h1>
+<h2 id="purpose">Purpose</h2>
+<p>HeartBeat allows nodes to detect peer failures and stop routing
+coordination requests to dead peers. Without it, a dead peer's
+<code>HelpRequestQueue</code> looks like a valid target, and migration
+grants to it leave the router map in a permanently wrong state.</p>
+<hr />
+<h2 id="heartbeatslot">HeartBeatSlot</h2>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HeartBeatSlot <span class="op">{</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint64_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> last_tick<span class="op">;</span>  <span class="co">// host wall-clock ms</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> node_id<span class="op">;</span>   <span class="co">// global rank of this slot&#39;s owner</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ClusterRegistry <span class="op">{</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    HeartBeatSlot <span class="ex">slots</span><span class="op">[</span>MAX_CLUSTER_NODES<span class="op">];</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> n_live<span class="op">;</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>HeartBeatSlot</code> uses <strong>host wall-clock</strong>
+(<code>last_tick</code>), not <code>clock64()</code>.
+<code>clock64()</code> is not synchronized across nodes — two GPUs on
+different nodes with the same <code>clock64()</code> value can represent
+different wall-clock times. Host wall-clock is set by the host thread
+that writes the heartbeat.</p>
+<p><code>ClusterRegistry</code> is pinned-mapped (all GPUs and hosts can
+read it). Each device writes only its own slot
+(<code>slots[local_global_rank]</code>).</p>
+<hr />
+<h2 id="heartbeat-send-scoreboardwatcher-extension">Heartbeat Send
+(ScoreBoardWatcher Extension)</h2>
+<p>Every <code>HEARTBEAT_INTERVAL_MS</code>, the ScoreBoardWatcher
+thread-0 path (or a dedicated heartbeat daemon if added) updates its
+local slot and broadcasts to all PEs:</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Thread-0 only, inside ScoreBoardWatcher loop:</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="at">static</span> <span class="dt">uint64_t</span> last_hb_tick <span class="op">=</span> <span class="dv">0</span><span class="op">;</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="dt">uint64_t</span> now <span class="op">=</span> d_config<span class="op">.</span>host_clock<span class="op">-&gt;</span>load<span class="op">(</span>cuda<span class="op">::</span>memory_order_acquire<span class="op">);</span>  <span class="co">// pinned host-written clock</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="op">(</span>now <span class="op">-</span> last_hb_tick <span class="op">&gt;=</span> HEARTBEAT_INTERVAL_TICKS<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    last_hb_tick <span class="op">=</span> now<span class="op">;</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Update own slot (local write)</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    d_config<span class="op">.</span>cluster_registry<span class="op">-&gt;</span><span class="ex">slots</span><span class="op">[</span>d_config<span class="op">.</span>local_global_rank<span class="op">]</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>last_tick<span class="op">.</span>store<span class="op">(</span>now<span class="op">,</span> cuda<span class="op">::</span>memory_order_release<span class="op">);</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Broadcast to all live peers via NVSHMEM</span></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">uint32_t</span> pe <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> pe <span class="op">&lt;</span> n_peers<span class="op">;</span> pe<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="op">(!</span>d_config<span class="op">.</span>topology<span class="op">-&gt;</span>peers<span class="op">[</span>pe<span class="op">].</span>alive<span class="op">)</span> <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>        nvshmem_put64<span class="op">(</span></span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a>            <span class="op">(</span><span class="dt">uint64_t</span><span class="op">*)&amp;</span>d_config<span class="op">.</span>sym_hb<span class="op">-&gt;</span>last_tick<span class="op">,</span></span>
+<span id="cb2-16"><a href="#cb2-16" aria-hidden="true" tabindex="-1"></a>            <span class="op">&amp;</span>now<span class="op">,</span></span>
+<span id="cb2-17"><a href="#cb2-17" aria-hidden="true" tabindex="-1"></a>            <span class="dv">1</span><span class="op">,</span></span>
+<span id="cb2-18"><a href="#cb2-18" aria-hidden="true" tabindex="-1"></a>            d_config<span class="op">.</span>topology<span class="op">-&gt;</span>peers<span class="op">[</span>pe<span class="op">].</span>global_rank</span>
+<span id="cb2-19"><a href="#cb2-19" aria-hidden="true" tabindex="-1"></a>        <span class="op">);</span></span>
+<span id="cb2-20"><a href="#cb2-20" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb2-21"><a href="#cb2-21" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<hr />
+<h2 id="heartbeat-monitoring-networkdaemon">Heartbeat Monitoring
+(NetworkDaemon)</h2>
+<p><code>NetworkDaemon</code> polls <code>ClusterRegistry</code> for
+stale entries:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="cf">while</span> <span class="op">(!</span><span class="va">stopped_</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span> now <span class="op">=</span> now_ms<span class="op">();</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> n_live_peers<span class="op">;</span> i<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint64_t</span> last <span class="op">=</span> <span class="va">h_cluster_registry_</span><span class="op">-&gt;</span><span class="ex">slots</span><span class="op">[</span>i<span class="op">].</span>last_tick<span class="op">.</span>load<span class="op">();</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="op">(</span>now <span class="op">-</span> last <span class="op">&gt;</span> HEARTBEAT_TIMEOUT_MS<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>            <span class="co">// Peer i has gone silent</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>            ClusterUpdatePayload payload<span class="op">;</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>            payload<span class="op">.</span>global_rank <span class="op">=</span> i<span class="op">;</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>            payload<span class="op">.</span>new_alive   <span class="op">=</span> <span class="kw">false</span><span class="op">;</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>            PostClusterUpdate<span class="op">(&amp;</span>payload<span class="op">);</span>   <span class="co">// write CLUSTER_UPDATE to CrossNodeCommandQueue</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>this_thread::sleep_for<span class="op">(</span><span class="bu">std::</span>chrono::milliseconds<span class="op">(</span>HEARTBEAT_CHECK_INTERVAL_MS<span class="op">));</span></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<hr />
+<h2 id="alive-check-in-helpgranttracker-abort-path">Alive Check in
+HelpGrantTracker (Abort Path)</h2>
+<p>The most critical invariant: <code>SwapStateActivator</code> must not
+run if the requester is dead.</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">// In HelpGrantTracker, HG_GRANTED path, before TriggerHostMemcpy:</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>NodePeerInfo<span class="op">&amp;</span> peer <span class="op">=</span> d_config<span class="op">.</span>topology<span class="op">-&gt;</span>peers<span class="op">[</span>req_dev<span class="op">];</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="op">(!</span>peer<span class="op">.</span>alive<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Requester is dead; abort without notifying (it can&#39;t receive)</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Just free local resources</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>    d_config<span class="op">.</span>local_sem<span class="op">-&gt;</span><span class="ex">slots</span><span class="op">[</span>swap_slot<span class="op">].</span>status<span class="op">.</span>store<span class="op">(</span>SE_EMPTY<span class="op">,</span> release<span class="op">);</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>    grant<span class="op">.</span>status<span class="op">.</span>store<span class="op">(</span>HG_EMPTY<span class="op">,</span> release<span class="op">);</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>    d_config<span class="op">.</span>local_hgl<span class="op">-&gt;</span>count<span class="op">.</span>fetch_sub<span class="op">(</span><span class="dv">1</span><span class="op">,</span> release<span class="op">);</span></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a><span class="co">// ... proceed with TriggerHostMemcpy</span></span></code></pre></div>
+<p>Similarly in <code>HelpGrantTracker</code>, <code>HG_REVOKED</code>
+path — before P2P-writing <code>HR_CANCELED</code>:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="op">(!</span>d_config<span class="op">.</span>topology<span class="op">-&gt;</span>peers<span class="op">[</span>req_dev<span class="op">].</span>alive<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Skip HR_CANCELED write (peer is dead, its HRQ is irrelevant)</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Proceed directly to slot cleanup</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<hr />
+<h2 id="n_live-counter">n_live Counter</h2>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a>cluster_registry<span class="op">-&gt;</span>n_live</span></code></pre></div>
+<p>Decremented by <code>NetworkProxyDaemon</code> when
+<code>CLUSTER_UPDATE</code> marks a peer dead. Incremented when a new
+node joins (alive=true).</p>
+<p><code>HelpProvider::SelfIdleChecker</code> can optionally skip
+checking dead peers' HRQs by consulting
+<code>topology-&gt;peers[i].alive</code> before each scan — avoids
+timeout delays when many peers are down.</p>
+<hr />
+<h2 id="configuration-constants-add-to-configcuh">Configuration
+Constants (add to <code>config.cuh</code>)</h2>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#define HEARTBEAT_INTERVAL_MS        </span><span class="dv">500</span><span class="pp">    </span><span class="co">// ms between heartbeat sends</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define HEARTBEAT_TIMEOUT_MS         </span><span class="dv">2000</span><span class="pp">   </span><span class="co">// ms without heartbeat → peer declared dead</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a><span class="pp">#define HEARTBEAT_CHECK_INTERVAL_MS  </span><span class="dv">200</span><span class="pp">    </span><span class="co">// NetworkDaemon polling interval</span></span></code></pre></div>
+<p>Tune <code>HEARTBEAT_TIMEOUT_MS</code> based on expected network
+jitter. Setting it too low causes false positives during transient
+network hiccups; too high delays failure detection and leaves stale
+router map entries.</p>
+
+</div>
+</body>
+</html>

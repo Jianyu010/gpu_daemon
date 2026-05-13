@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 1 — Weight Migration & Drain Handshake</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase1_coordination</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 1 — Weight Migration & Drain Handshake</span>
+  <a class="md-link" href="impl_weight_migration.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-1--weight-migration--drain-handshake">Phase 1 — Weight
+Migration &amp; Drain Handshake</h1>
+<h2 id="why-host-relay-for-weight-transfer">Why Host-Relay for Weight
+Transfer</h2>
+<p>Expert weight tensors are O(GB) per expert. Streaming them through SM
+shared memory pipes (GPU-to-GPU direct copy through compute cores)
+would:</p>
+<ol type="1">
+<li>Occupy SM resources needed for inference compute.</li>
+<li>Saturate PCIe/NVLink bandwidth in a way that competes with job
+data.</li>
+</ol>
+<p>Instead, the GPU writes a <code>HostMemcpyInstruction</code> into a
+pinned-mapped queue and blocks waiting for the host to execute
+<code>cudaMemcpyPeerAsync</code> on a dedicated stream. The GPU's
+blocking wait is in a daemon block (HelpGrantTracker, Block 5) — it does
+not block worker blocks or other daemons.</p>
+<hr />
+<h2 id="hostmemcpyqueue-protocol">HostMemcpyQueue Protocol</h2>
+<pre><code>GPU (HelpGrantTracker)                Host (MemcpyMonitor thread)
+─────────────────────                 ────────────────────────────
+
+TriggerHostMemcpy():
+  CAS hmq.tail → reserve slot
+  write instr fields:
+    src, dst, size
+    src_gpu, dst_gpu
+    swap_slot_idx
+    done.store(0)
+  __threadfence_system()
+  hmq.count.fetch_add(1)
+                                      polls hmq.count &gt; 0
+                                      reads instr (all fields stable after count++)
+                                      cudaMemcpyPeerAsync(dst, dst_gpu, src, src_gpu, size, stream)
+                                      cudaStreamSynchronize(stream)
+                                      instr.done.store(1)
+                                      __threadfence_system()
+
+  spin: while done.load() == 0
+  hmq.head.fetch_add(1)
+  hmq.count.fetch_sub(1)
+  SwapStateActivator(grant, req, swap_slot)</code></pre>
+<p><code>HostMemcpyInstruction.done</code> uses
+<code>thread_scope_system</code> so both GPU and CPU can observe the
+transition atomically.</p>
+<hr />
+<h2 id="swapstateactivator">SwapStateActivator</h2>
+<p>Called immediately after <code>TriggerHostMemcpy</code> returns
+(weight copy confirmed):</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> SwapStateActivator<span class="op">(</span>HelpGrant<span class="op">&amp;</span> grant<span class="op">,</span> HelpRequest<span class="op">&amp;</span> req<span class="op">,</span> <span class="dt">uint32_t</span> swap_slot<span class="op">)</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    <span class="co">// 1. Mark swap slot active (workers can now use this weight)</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    d_config<span class="op">.</span>local_sem<span class="op">-&gt;</span><span class="ex">slots</span><span class="op">[</span>swap_slot<span class="op">].</span>status<span class="op">.</span>store<span class="op">(</span>SE_ACTIVE<span class="op">,</span> release<span class="op">);</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">// 2. Advertise in router map (DataFeeder now routes tokens here)</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>    d_config<span class="op">.</span>router_map<span class="op">-&gt;</span>expert_to_devices<span class="op">[</span>grant<span class="op">.</span>expert_id<span class="op">][</span>d_config<span class="op">.</span>self_device_id<span class="op">]</span> <span class="op">=</span> <span class="dv">1</span><span class="bu">u</span><span class="op">;</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    __threadfence_system<span class="op">();</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>    <span class="co">// 3. Signal requester that provider is now serving</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>    req<span class="op">.</span>status<span class="op">.</span>store<span class="op">(</span>HR_FULFILLED<span class="op">,</span> release<span class="op">);</span></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a>    <span class="co">// 4. Transition grant to HG_ACTIVE (slot stays alive until retraction)</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>    grant<span class="op">.</span>status<span class="op">.</span>store<span class="op">(</span>HG_ACTIVE<span class="op">,</span> release<span class="op">);</span></span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p><strong>Critical ordering</strong>: router map is updated BEFORE
+<code>HR_FULFILLED</code> is set. This ensures <code>DataFeeder</code>
+only routes tokens here after <code>FindExpertById</code> on this device
+will succeed. If reversed, tokens could arrive before weights are
+addressable.</p>
+<hr />
+<h2 id="drain-handshake-hostdrainsignal">Drain Handshake
+(HostDrainSignal)</h2>
+<p>When a provider retracts (HG_REVOKED path), it must guarantee no new
+tokens for the swap expert will arrive after it releases the swap weight
+buffer. The problem:</p>
+<ul>
+<li>Tokens already in the host-side <code>TokenQueue</code> (not yet
+memcpy'd to <code>TokenInBuffer</code>) can still arrive after the GPU
+clears the router map.</li>
+<li><code>JobDrainer</code> only waits for GPU-side in-flight jobs, not
+host-queued ones.</li>
+</ul>
+<p>The drain handshake solves this:</p>
+<pre><code>GPU (HelpGrantTracker, HG_REVOKED path):
+
+  1. clear router map entry (DataFeeder stops routing NEW tokens here)
+  2. __threadfence_system()
+  3. drain_sig-&gt;expert_drain[expert].store(1)   ← signal host to flush
+  4. __threadfence_system()
+  5. spin: while drain_sig-&gt;expert_drain[expert].load() != 2  ← wait host ACK
+  6. JobDrainer(swap_slot)                       ← wait GPU jobs drain
+  7. req.status.store(HR_CANCELED)               ← notify requester
+  8. free swap slot (SE_STALE → SE_EMPTY)
+  9. drain_sig-&gt;expert_drain[expert].store(0)    ← reset for next use</code></pre>
+<pre><code>Host (DrainTokenQueue thread):
+
+  polls drain_sig-&gt;expert_drain[expert] == 1
+  flushes all queued tokens for this expert from TokenQueue (drops or reroutes)
+  drain_sig-&gt;expert_drain[expert].store(2)   ← ACK</code></pre>
+<p>After step 5 returns, no new tokens for this expert will enter
+<code>TokenInBuffer</code> (host has flushed its queue and stopped
+routing to this device). After step 6, no GPU jobs for this expert are
+in-flight. The swap weights are now safe to release.</p>
+<p><strong>Reset in step 9 must happen before grant slot is
+cleared</strong>, so a future swap of the same expert starts with
+<code>drain_sig == 0</code> and doesn't interpret a stale signal.</p>
+<hr />
+<h2 id="memcpymonitor-thread">MemcpyMonitor Thread</h2>
+<p>One thread per DeviceAgent. Runs a polling loop:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="cf">while</span> <span class="op">(!</span>stopped<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>local_hmq<span class="op">-&gt;</span>count<span class="op">.</span>load<span class="op">()</span> <span class="op">==</span> <span class="dv">0</span><span class="op">)</span> <span class="op">{</span> sleep_briefly<span class="op">;</span> <span class="cf">continue</span><span class="op">;</span> <span class="op">}</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> head <span class="op">=</span> local_hmq<span class="op">-&gt;</span>head<span class="op">.</span>load<span class="op">();</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>    <span class="kw">auto</span><span class="op">&amp;</span> instr <span class="op">=</span> local_hmq<span class="op">-&gt;</span><span class="ex">slots</span><span class="op">[</span>head <span class="op">%</span> capacity<span class="op">];</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>instr<span class="op">.</span>done<span class="op">.</span>load<span class="op">()</span> <span class="op">!=</span> <span class="dv">0</span><span class="op">)</span> <span class="op">{</span> sleep_briefly<span class="op">;</span> <span class="cf">continue</span><span class="op">;</span> <span class="op">}</span>  <span class="co">// already processed</span></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>    cudaSetDevice<span class="op">(</span>instr<span class="op">.</span>dst_gpu<span class="op">);</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>    cudaMemcpyPeerAsync<span class="op">(</span>instr<span class="op">.</span>dst<span class="op">,</span> instr<span class="op">.</span>dst_gpu<span class="op">,</span></span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>                        instr<span class="op">.</span>src<span class="op">,</span> instr<span class="op">.</span>src_gpu<span class="op">,</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>                        instr<span class="op">.</span>size<span class="op">,</span> <span class="va">memcpy_stream_</span><span class="op">);</span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a>    cudaStreamSynchronize<span class="op">(</span><span class="va">memcpy_stream_</span><span class="op">);</span></span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a>    instr<span class="op">.</span>done<span class="op">.</span>store<span class="op">(</span><span class="dv">1</span><span class="op">,</span> release<span class="op">);</span></span>
+<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a>    __threadfence_system<span class="op">();</span>   <span class="co">// (via std::atomic_thread_fence with seq_cst)</span></span>
+<span id="cb5-17"><a href="#cb5-17" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p>The <code>cudaMemcpyPeerAsync</code> +
+<code>cudaStreamSynchronize</code> pair on a dedicated non-blocking
+stream avoids interfering with the main inference stream.</p>
+<hr />
+<h2 id="expertroutermap">ExpertRouterMap</h2>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ExpertRouterMap <span class="op">{</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> expert_to_devices<span class="op">[</span>MAX_EXPERT_ID<span class="op">][</span>N_DEVICES<span class="op">];</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<ul>
+<li>Allocated by <code>HostScheduler</code> as a pinned-mapped
+buffer.</li>
+<li>Initialized at startup:
+<code>expert_to_devices[e][e / N_LOCAL_EXPERT_PER_DEVICE] = 1</code>
+(home mapping).</li>
+<li>Provider writes its column
+(<code>expert_to_devices[expert][self_device_id]</code>) only after
+<code>SwapStateActivator</code> confirms weight copy is done.</li>
+<li>Provider clears its column (<code>= 0</code>) at the start of the
+<code>HG_REVOKED</code> drain path.</li>
+<li><code>DataFeeder</code> reads the map to find eligible devices for
+each incoming token.</li>
+<li>Under UVA, both host and all GPUs address the same pinned-mapped
+buffer.</li>
+</ul>
+<p>No lock is needed on the router map because:</p>
+<ul>
+<li>Each device only writes its own column.</li>
+<li>DataFeeder reads are advisory (a stale <code>=1</code> entry causes
+a wasted send; a stale <code>=0</code> entry causes a missed routing
+opportunity — both are transient and self-correcting).</li>
+</ul>
+
+</div>
+</body>
+</html>

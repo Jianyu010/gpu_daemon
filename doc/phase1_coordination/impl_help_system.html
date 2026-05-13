@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 1 — Help Request/Provider System</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase1_coordination</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 1 — Help Request/Provider System</span>
+  <a class="md-link" href="impl_help_system.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-1--help-requestprovider-system">Phase 1 — Help
+Request/Provider System</h1>
+<h2 id="overview">Overview</h2>
+<p>The help system is a demand-driven, lock-free coordination protocol
+between two roles:</p>
+<ul>
+<li><strong>Requester</strong> — overloaded device that needs compute
+help for a hot expert</li>
+<li><strong>Provider</strong> — idle device that has spare capacity and
+claims the request</li>
+</ul>
+<p>Each device runs both roles simultaneously (it can be a requester for
+its own experts and a provider for others). The roles are
+non-exclusive.</p>
+<hr />
+<h2 id="helprequest-state-machine">HelpRequest State Machine</h2>
+<pre><code>HR_EMPTY
+   │
+   │ [Requester] HotSpotIdentifier detects pending batches ≥ HOTSPOT_SB_THRESHOLD
+   │ HelpRequesterPoster: CAS tail → post request for hot expert
+   ▼
+HR_PENDING
+   │
+   │ [Provider] HelpRequestSeeker scans peer HRQs
+   │ HelpGrantPoster: CAS HR_PENDING → HR_CLAIMED
+   │ fills provider_device_id, grant_slot_idx, swap_slot_idx
+   ▼
+HR_CLAIMED
+   │
+   │ [Requester] HelpRequestTracker calls HelpGrantPermitter
+   │ CAS provider&#39;s grant: HG_PENDING → HG_GRANTED
+   ▼
+HR_GRANTED
+   │
+   │ (weight transfer in progress via HostMemcpyQueue)
+   │ [Provider] HelpGrantTracker.TriggerHostMemcpy → SwapStateActivator
+   │ SwapStateActivator: swap→SE_ACTIVE, router map updated, then:
+   ▼
+HR_FULFILLED ─────────────────────────────────────────────────────────┐
+   │                                                                  │
+   │ [Requester] HelpRequestTracker scans pending batches             │
+   │ if pending &lt; revoke_threshold (scaled by n_active_providers):    │
+   │   CAS provider grant: HG_ACTIVE → HG_REVOKED                    │
+   │   req.status → HR_STALED                                         │
+   ▼                                                                  │
+HR_STALED                                                             │
+   │                                                                  │
+   │ [Provider] HelpGrantTracker sees HG_REVOKED:                    │
+   │   clear router map                                               │
+   │   drain_sig → 1, wait host ACK (2)                              │
+   │   JobDrainer: wait n_act_job == 0                               │
+   │   P2P write HR_CANCELED on requester&#39;s slot                     │
+   │   free swap slot                                                  │
+   ▼                                                                  │
+HR_CANCELED ◄─────────────── HG_ABORTED path (provider aborted) ──────┘
+   │
+   │ [Requester] HelpRequestTracker: HelpRequestCleaner
+   │ decrement count, advance head
+   ▼
+HR_EMPTY</code></pre>
+<hr />
+<h2 id="helpgrant-state-machine">HelpGrant State Machine</h2>
+<pre><code>HG_EMPTY
+   │
+   │ [Provider] HelpGrantPoster allocates swap + grant slots
+   │ fills all grant fields, __threadfence_system(), publishes
+   ▼
+HG_PENDING
+   │                            │
+   │ [Requester] permits        │ [Provider] HelpGrantTracker.IsProviderBusy()
+   │ CAS HG_PENDING→HG_GRANTED  │ CAS HG_PENDING→HG_ABORTED
+   ▼                            ▼
+HG_GRANTED               HG_ABORTED
+   │                            │
+   │ [Provider] TriggerHostMemcpy     HelpAbortHandler:
+   │ (or CAS HG_GRANTED→HG_ABORTED   swap → SE_EMPTY
+   │  if busy after grant)           req → HR_CANCELED
+   │                                 grant → HG_EMPTY
+   ▼
+HG_ACTIVE ──── [Requester revoke or Provider idle timeout] ──► HG_REVOKED
+   │                                                                │
+   │ (slot stays alive, provider keeps serving tokens)             │ drain + clean path
+   │                                                               │ → HG_EMPTY
+   └─────────── (self-retract: PROVIDER_IDLE_RETRACT_ITERS) ──────┘</code></pre>
+<hr />
+<h2 id="hotspot-detection-hotspotidentifier">Hotspot Detection
+(<code>HotSpotIdentifier</code>)</h2>
+<p>Thread-0 scans all <code>TokenInBuffer</code> slots, counts pending
+batches per expert:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="dt">uint32_t</span> pending<span class="op">[</span>MAX_EXPERT_ID<span class="op">]</span> <span class="op">=</span> <span class="op">{};</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> each ti in d_config<span class="op">.</span>ti<span class="op">[]:</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> ti<span class="op">.</span>status is B_READY <span class="kw">or</span> B_INUSE<span class="op">:</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>        pending<span class="op">[</span>ti<span class="op">.</span>expert<span class="op">]++</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>hot_expert <span class="op">=</span> argmax<span class="op">(</span>pending<span class="op">)</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>hotspot <span class="op">=</span> <span class="op">(</span>pending<span class="op">[</span>hot_expert<span class="op">]</span> <span class="op">&gt;=</span> HOTSPOT_SB_THRESHOLD<span class="op">)</span></span></code></pre></div>
+<p>Uses <code>__shared__</code> variables + <code>__syncthreads()</code>
+to broadcast result to all block threads.</p>
+<hr />
+<h2 id="cooldown--guard-logic-in-helprequester">Cooldown &amp; Guard
+Logic in HelpRequester</h2>
+<p>To prevent posting help requests too aggressively (which would cause
+oscillation):</p>
+<p><strong>Guard A — swap-expert filter</strong>: if the hot expert is
+already being provided via a swap slot on this device (i.e., we are the
+provider for someone else for this expert), don't request help for it.
+The pending count for that expert on the local scoreboard isn't
+indicative of local overload.</p>
+<p><strong>Guard B — setup-in-progress</strong>: if any request for the
+hot expert is in <code>HR_PENDING | HR_CLAIMED | HR_GRANTED</code>,
+don't post another — negotiation is ongoing.</p>
+<p><strong>Guard C (FULFILLED cooldown)</strong>: after a helper becomes
+<code>HR_FULFILLED</code>, wait <code>BATCHES_BEFORE_NEW_HELPER</code>
+scoreboard completions before posting a new request for the same expert.
+Prevents immediately recruiting a second helper when the first just
+arrived. The cooldown clock starts from when FULFILLED is first seen,
+not from when the request was posted.</p>
+<hr />
+<h2 id="multi-provider-revocation-scaling">Multi-Provider Revocation
+Scaling</h2>
+<p>When N providers are simultaneously active for the same expert:</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="dt">uint32_t</span> np <span class="op">=</span> n_active_providers<span class="op">[</span>expert_id<span class="op">];</span>   <span class="co">// count of HR_FULFILLED slots for expert</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="op">(</span>np <span class="op">==</span> <span class="dv">0</span><span class="op">)</span> np <span class="op">=</span> <span class="dv">1</span><span class="op">;</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="dt">uint32_t</span> revoke_threshold <span class="op">=</span> HOTSPOT_SB_THRESHOLD <span class="op">/</span> <span class="op">(</span>np <span class="op">+</span> <span class="dv">1</span><span class="op">)</span> <span class="op">-</span> <span class="dv">1</span><span class="op">;</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>revoke_threshold <span class="op">=</span> max<span class="op">(</span>revoke_threshold<span class="op">,</span> <span class="dv">1</span><span class="bu">u</span><span class="op">);</span>  <span class="co">// never revoke on pending==0 prematurely</span></span></code></pre></div>
+<p>Each provider is revoked independently when pending drops below the
+per-provider share. This prevents all providers being revoked
+simultaneously, which would cause a spike followed by immediate
+re-recruitment (oscillation).</p>
+<hr />
+<h2 id="provider-idle-detection-selfidlechecker">Provider Idle Detection
+(<code>SelfIdleChecker</code>)</h2>
+<p>All threads participate. Thread-0 checks all
+<code>TokenInBuffer</code> slots:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="va">s_idle</span> <span class="op">=</span> <span class="kw">true</span><span class="op">;</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> each ti in d_config<span class="op">.</span>ti<span class="op">[]:</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> ti<span class="op">.</span>status <span class="op">==</span> B_READY <span class="kw">or</span> B_INUSE<span class="op">:</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>        <span class="va">s_idle</span> <span class="op">=</span> <span class="kw">false</span><span class="op">;</span> <span class="cf">break</span></span></code></pre></div>
+<p>If idle, proceed to <code>HelpRequestSeeker</code>. If not idle, skip
+this iteration — provider should not claim new requests when its own
+workers are busy.</p>
+<hr />
+<h2 id="helprequestseeker-multi-thread-parallel-scan">HelpRequestSeeker
+(Multi-Thread Parallel Scan)</h2>
+<p>Each thread handles one device (<code>linear_id % N_DEVICES</code>),
+skipping self:</p>
+<pre><code>Thread 0 → scans GPU 0&#39;s HRQ (if not self)
+Thread 1 → scans GPU 1&#39;s HRQ (if not self)
+...
+Thread k → scans GPU (k % N_DEVICES)&#39;s HRQ</code></pre>
+<p>Multiple threads may find <code>HR_PENDING</code> simultaneously.
+<code>atomicCAS</code> on a shared variable <code>s_found_dev</code>
+ensures only one winner. After <code>__syncthreads()</code>, thread-0
+reads the result and calls <code>HelpGrantPoster</code>.</p>
+<hr />
+<h2 id="swapexpertslot-lifecycle">SwapExpertSlot Lifecycle</h2>
+<pre><code>SE_EMPTY
+   │ [Provider] HelpGrantPoster claims slot (CAS SE_EMPTY → SE_MIGRATING)
+   ▼
+SE_MIGRATING
+   │ [Provider] HelpGrantTracker.TriggerHostMemcpy completes
+   │ SwapStateActivator: router map written
+   ▼
+SE_ACTIVE ── workers receive jobs for this expert, n_act_job tracks active jobs
+   │
+   │ [HelpGrantTracker] HG_REVOKED path:
+   │   JobDrainer waits n_act_job == 0
+   ▼
+SE_STALE → SE_EMPTY (two-step transition to prevent slot reuse before fully clean)</code></pre>
+<p>The <code>n_act_job</code> counter is incremented by workers when
+they start a job for a swap expert and decremented on completion. This
+lets <code>JobDrainer</code> know when it is safe to release the swap
+weights.</p>
+
+</div>
+</body>
+</html>

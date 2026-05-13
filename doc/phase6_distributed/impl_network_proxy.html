@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 6 — NetworkProxyDaemon & NetworkDaemon</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase6_distributed</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 6 — NetworkProxyDaemon & NetworkDaemon</span>
+  <a class="md-link" href="impl_network_proxy.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-6--networkproxydaemon--networkdaemon">Phase 6 —
+NetworkProxyDaemon &amp; NetworkDaemon</h1>
+<h2 id="role">Role</h2>
+<p><code>NetworkProxyDaemon</code> (Block 7) is the on-device bridge for
+operations that SM cannot reach via P2P or NVSHMEM. It mirrors the
+<code>HostMemcpyQueue</code> pattern from Phase 1: GPU writes a command,
+host executes the operation, GPU polls done.</p>
+<p><code>NetworkDaemon</code> is a host thread (one per node, not per
+device) that processes <code>CrossNodeCommandQueue</code> entries using
+UCX/RDMA.</p>
+<hr />
+<h2 id="crossnodecommandqueue">CrossNodeCommandQueue</h2>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#define XNODE_CMD_QUEUE_DEPTH   </span><span class="dv">16</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define XNODE_CMD_PAYLOAD_BYTES </span><span class="dv">256</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> CrossNodeCommand <span class="op">{</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> Type <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>        FETCH_HRQ<span class="op">,</span>       <span class="co">// read remote HelpRequestQueue into local buffer</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>        POST_HELPGRANT<span class="op">,</span>  <span class="co">// write HelpGrant back-pointers + CAS status on remote</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>        MIGRATE_WEIGHT<span class="op">,</span>  <span class="co">// inter-node weight DMA (GPUDirect RDMA or host-bounce)</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>        CLUSTER_UPDATE<span class="op">,</span>  <span class="co">// join/leave — apply topology change</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> type<span class="op">;</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> target_rank<span class="op">;</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>  payload<span class="op">[</span>XNODE_CMD_PAYLOAD_BYTES<span class="op">];</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> state<span class="op">;</span></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>    <span class="co">// EMPTY(0) → PENDING(1) → DONE(2)</span></span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> CrossNodeResponseSlot <span class="op">{</span></span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>  data<span class="op">[</span>XNODE_CMD_PAYLOAD_BYTES<span class="op">];</span>   <span class="co">// result data (e.g., fetched HRQ)</span></span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> ready<span class="op">;</span></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> CrossNodeCommandQueue <span class="op">{</span></span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>    CrossNodeCommand     cmds<span class="op">[</span>XNODE_CMD_QUEUE_DEPTH<span class="op">];</span></span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a>    CrossNodeResponseSlot responses<span class="op">[</span>XNODE_CMD_QUEUE_DEPTH<span class="op">];</span></span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>Both queues are pinned-mapped (accessible by GPU and host). Add to
+<code>DeviceConfig</code>:</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>CrossNodeCommandQueue<span class="op">*</span> xncq<span class="op">;</span></span></code></pre></div>
+<hr />
+<h2 id="networkproxydaemon-block-7">NetworkProxyDaemon (Block 7)</h2>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> NetworkProxyDaemon<span class="op">()</span> <span class="op">{</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">while</span> <span class="op">(</span>ShouldRun<span class="op">())</span> <span class="op">{</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> XNODE_CMD_QUEUE_DEPTH<span class="op">;</span> i<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>            CrossNodeCommand<span class="op">&amp;</span> cmd <span class="op">=</span> d_config<span class="op">.</span>xncq<span class="op">-&gt;</span>cmds<span class="op">[</span>i<span class="op">];</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="op">(</span>cmd<span class="op">.</span>state<span class="op">.</span>load<span class="op">(</span>cuda<span class="op">::</span>memory_order_acquire<span class="op">)</span> <span class="op">!=</span> <span class="dv">1</span><span class="op">)</span> <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>            <span class="co">// Response slot [i] will be written by NetworkDaemon when cmd is done</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>            <span class="co">// GPU reads response in cmd.state == DONE path</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>            <span class="co">// cmd.state transitions: GPU writes PENDING(1), host writes DONE(2), GPU resets EMPTY(0)</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>        __nanosleep<span class="op">(</span>NANOSLEEP_POLL_DELAY_NS<span class="op">);</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p>GPU helper to post a command and block until DONE:</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> CrossNodeCmd_PostFetch<span class="op">(</span><span class="dt">int</span> peer_id<span class="op">,</span> CrossNodeCommand<span class="op">::</span>Type type<span class="op">,</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>                                        <span class="dt">void</span><span class="op">*</span> response_buf<span class="op">,</span> <span class="dt">size_t</span> response_size<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    <span class="co">// find empty slot</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> XNODE_CMD_QUEUE_DEPTH<span class="op">;</span> i<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>        CrossNodeCommand<span class="op">&amp;</span> cmd <span class="op">=</span> d_config<span class="op">.</span>xncq<span class="op">-&gt;</span>cmds<span class="op">[</span>i<span class="op">];</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint32_t</span> expected <span class="op">=</span> <span class="dv">0</span><span class="op">;</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="op">(!</span>cmd<span class="op">.</span>state<span class="op">.</span>compare_exchange_strong<span class="op">(</span>expected<span class="op">,</span> <span class="dv">1</span><span class="op">,</span> acq_rel<span class="op">,</span> acquire<span class="op">))</span> <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>        cmd<span class="op">.</span>type        <span class="op">=</span> type<span class="op">;</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>        cmd<span class="op">.</span>target_rank <span class="op">=</span> peer_id<span class="op">;</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>        __threadfence_system<span class="op">();</span></span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a>        <span class="co">// wait for NetworkDaemon to complete</span></span>
+<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a>        <span class="cf">while</span> <span class="op">(</span>cmd<span class="op">.</span>state<span class="op">.</span>load<span class="op">(</span>cuda<span class="op">::</span>memory_order_acquire<span class="op">)</span> <span class="op">!=</span> <span class="dv">2</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a>            __nanosleep<span class="op">(</span>NANOSLEEP_POLL_DELAY_NS<span class="op">);</span></span>
+<span id="cb4-16"><a href="#cb4-16" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb4-17"><a href="#cb4-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-18"><a href="#cb4-18" aria-hidden="true" tabindex="-1"></a>        <span class="co">// copy response data</span></span>
+<span id="cb4-19"><a href="#cb4-19" aria-hidden="true" tabindex="-1"></a>        memcpy<span class="op">(</span>response_buf<span class="op">,</span> d_config<span class="op">.</span>xncq<span class="op">-&gt;</span>responses<span class="op">[</span>i<span class="op">].</span>data<span class="op">,</span> response_size<span class="op">);</span></span>
+<span id="cb4-20"><a href="#cb4-20" aria-hidden="true" tabindex="-1"></a>        cmd<span class="op">.</span>state<span class="op">.</span>store<span class="op">(</span><span class="dv">0</span><span class="op">,</span> cuda<span class="op">::</span>memory_order_release<span class="op">);</span>  <span class="co">// release slot</span></span>
+<span id="cb4-21"><a href="#cb4-21" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb4-22"><a href="#cb4-22" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb4-23"><a href="#cb4-23" aria-hidden="true" tabindex="-1"></a>    <span class="co">// queue full — caller must handle</span></span>
+<span id="cb4-24"><a href="#cb4-24" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<hr />
+<h2 id="networkdaemon-host-thread">NetworkDaemon (Host Thread)</h2>
+<p>One thread per node (not per device). Owns UCX context + endpoint
+table.</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> HostScheduler<span class="op">::</span>NetworkDaemon<span class="op">()</span> <span class="op">{</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">while</span> <span class="op">(!</span><span class="va">stopped_</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> XNODE_CMD_QUEUE_DEPTH<span class="op">;</span> i<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>            <span class="kw">auto</span><span class="op">&amp;</span> cmd <span class="op">=</span> <span class="va">h_xncq_</span><span class="op">-&gt;</span>cmds<span class="op">[</span>i<span class="op">];</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="op">(</span>cmd<span class="op">.</span>state<span class="op">.</span>load<span class="op">()</span> <span class="op">!=</span> <span class="dv">1</span><span class="op">)</span> <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a>            <span class="cf">switch</span> <span class="op">(</span>cmd<span class="op">.</span>type<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a>                <span class="cf">case</span> CrossNodeCommand<span class="op">::</span>FETCH_HRQ<span class="op">:</span> <span class="op">{</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>                    <span class="co">// UCX get: read remote node&#39;s HelpRequestQueue</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>                    <span class="co">// Write result into responses[i].data</span></span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>                    ucx_get_remote_hrq<span class="op">(</span>cmd<span class="op">.</span>target_rank<span class="op">,</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>                                       <span class="va">h_xncq_</span><span class="op">-&gt;</span>responses<span class="op">[</span>i<span class="op">].</span>data<span class="op">,</span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a>                                       <span class="kw">sizeof</span><span class="op">(</span>HelpRequestQueue<span class="op">));</span></span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a>                    <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a>                <span class="op">}</span></span>
+<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a>                <span class="cf">case</span> CrossNodeCommand<span class="op">::</span>POST_HELPGRANT<span class="op">:</span> <span class="op">{</span></span>
+<span id="cb5-17"><a href="#cb5-17" aria-hidden="true" tabindex="-1"></a>                    <span class="co">// UCX put: write back-pointers + CAS on remote HelpRequest slot</span></span>
+<span id="cb5-18"><a href="#cb5-18" aria-hidden="true" tabindex="-1"></a>                    PostHelpGrantPayload<span class="op">*</span> p <span class="op">=</span> <span class="op">(</span>PostHelpGrantPayload<span class="op">*)</span>cmd<span class="op">.</span>payload<span class="op">;</span></span>
+<span id="cb5-19"><a href="#cb5-19" aria-hidden="true" tabindex="-1"></a>                    ucx_put_help_grant<span class="op">(</span>cmd<span class="op">.</span>target_rank<span class="op">,</span> p<span class="op">);</span></span>
+<span id="cb5-20"><a href="#cb5-20" aria-hidden="true" tabindex="-1"></a>                    <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb5-21"><a href="#cb5-21" aria-hidden="true" tabindex="-1"></a>                <span class="op">}</span></span>
+<span id="cb5-22"><a href="#cb5-22" aria-hidden="true" tabindex="-1"></a>                <span class="cf">case</span> CrossNodeCommand<span class="op">::</span>MIGRATE_WEIGHT<span class="op">:</span> <span class="op">{</span></span>
+<span id="cb5-23"><a href="#cb5-23" aria-hidden="true" tabindex="-1"></a>                    MigrateWeightPayload<span class="op">*</span> p <span class="op">=</span> <span class="op">(</span>MigrateWeightPayload<span class="op">*)</span>cmd<span class="op">.</span>payload<span class="op">;</span></span>
+<span id="cb5-24"><a href="#cb5-24" aria-hidden="true" tabindex="-1"></a>                    <span class="cf">if</span> <span class="op">(</span><span class="va">rdma_available_</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-25"><a href="#cb5-25" aria-hidden="true" tabindex="-1"></a>                        <span class="co">// GPUDirect RDMA via nvidia_peermem + UCX</span></span>
+<span id="cb5-26"><a href="#cb5-26" aria-hidden="true" tabindex="-1"></a>                        ucx_rdma_put<span class="op">(</span>cmd<span class="op">.</span>target_rank<span class="op">,</span> p<span class="op">-&gt;</span>src<span class="op">,</span> p<span class="op">-&gt;</span>dst<span class="op">,</span> p<span class="op">-&gt;</span>size_bytes<span class="op">);</span></span>
+<span id="cb5-27"><a href="#cb5-27" aria-hidden="true" tabindex="-1"></a>                    <span class="op">}</span> <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb5-28"><a href="#cb5-28" aria-hidden="true" tabindex="-1"></a>                        <span class="co">// Host-bounce: cudaMemcpy to host buffer, UCX send, remote cudaMemcpy</span></span>
+<span id="cb5-29"><a href="#cb5-29" aria-hidden="true" tabindex="-1"></a>                        bounce_transfer<span class="op">(</span>cmd<span class="op">.</span>target_rank<span class="op">,</span> p<span class="op">);</span></span>
+<span id="cb5-30"><a href="#cb5-30" aria-hidden="true" tabindex="-1"></a>                    <span class="op">}</span></span>
+<span id="cb5-31"><a href="#cb5-31" aria-hidden="true" tabindex="-1"></a>                    <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb5-32"><a href="#cb5-32" aria-hidden="true" tabindex="-1"></a>                <span class="op">}</span></span>
+<span id="cb5-33"><a href="#cb5-33" aria-hidden="true" tabindex="-1"></a>                <span class="cf">case</span> CrossNodeCommand<span class="op">::</span>CLUSTER_UPDATE<span class="op">:</span> <span class="op">{</span></span>
+<span id="cb5-34"><a href="#cb5-34" aria-hidden="true" tabindex="-1"></a>                    ClusterUpdatePayload<span class="op">*</span> p <span class="op">=</span> <span class="op">(</span>ClusterUpdatePayload<span class="op">*)</span>cmd<span class="op">.</span>payload<span class="op">;</span></span>
+<span id="cb5-35"><a href="#cb5-35" aria-hidden="true" tabindex="-1"></a>                    ApplyTopologyChange<span class="op">(</span>p<span class="op">);</span></span>
+<span id="cb5-36"><a href="#cb5-36" aria-hidden="true" tabindex="-1"></a>                    <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb5-37"><a href="#cb5-37" aria-hidden="true" tabindex="-1"></a>                <span class="op">}</span></span>
+<span id="cb5-38"><a href="#cb5-38" aria-hidden="true" tabindex="-1"></a>            <span class="op">}</span></span>
+<span id="cb5-39"><a href="#cb5-39" aria-hidden="true" tabindex="-1"></a>            <span class="bu">std::</span>atomic_thread_fence<span class="op">(</span><span class="bu">std::</span>memory_order_release<span class="op">);</span></span>
+<span id="cb5-40"><a href="#cb5-40" aria-hidden="true" tabindex="-1"></a>            cmd<span class="op">.</span>state<span class="op">.</span>store<span class="op">(</span><span class="dv">2</span><span class="op">);</span>  <span class="co">// DONE — GPU polling loop will see this</span></span>
+<span id="cb5-41"><a href="#cb5-41" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb5-42"><a href="#cb5-42" aria-hidden="true" tabindex="-1"></a>        <span class="bu">std::</span>this_thread::sleep_for<span class="op">(</span><span class="bu">std::</span>chrono::microseconds<span class="op">(</span><span class="dv">100</span><span class="op">));</span></span>
+<span id="cb5-43"><a href="#cb5-43" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb5-44"><a href="#cb5-44" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<hr />
+<h2 id="cluster_update-path">CLUSTER_UPDATE Path</h2>
+<p>When <code>NetworkDaemon</code> detects a peer heartbeat timeout or
+receives a join notification:</p>
+<ol type="1">
+<li>Writes a <code>CLUSTER_UPDATE</code> command into
+<code>CrossNodeCommandQueue</code>.</li>
+<li><code>NetworkProxyDaemon</code> processes it: updates
+<code>topology-&gt;peers[i].alive</code>, changes strategy.</li>
+<li><code>HelpProvider</code> checks <code>alive</code> before scanning;
+<code>HelpGrantTracker</code> checks <code>alive</code> before calling
+<code>SwapStateActivator</code>.</li>
+</ol>
+<p>Join events (new node comes online):</p>
+<ol type="1">
+<li>New node broadcasts its PE number via UCX AM.</li>
+<li><code>NetworkDaemon</code> receives, adds entry to topology, sets
+<code>alive=true</code>.</li>
+<li>Posts <code>CLUSTER_UPDATE</code> for
+<code>NetworkProxyDaemon</code> to apply.</li>
+</ol>
+
+</div>
+</body>
+</html>

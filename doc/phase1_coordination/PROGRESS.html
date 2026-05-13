@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 1 Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase1_coordination</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 1 Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-1-progress">Phase 1 Progress</h1>
+<p><strong>Status: COMPLETE</strong></p>
+<hr />
+<h2 id="checklist">Checklist</h2>
+<h3 id="on-device-coordination-daemons">On-Device Coordination
+Daemons</h3>
+<p><strong>HelpRequester (Block 2)</strong></p>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>HotSpotIdentifier</code> — scoreboard-based pending
+count per expert, <code>__syncthreads</code> broadcast</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HelpRequesterPoster</code> — CAS tail, write
+HR_PENDING, post to own HRQ</label></li>
+<li><label><input type="checkbox" checked="" />Guard A: skip if hot
+expert is already a swap expert (this device is a provider for
+it)</label></li>
+<li><label><input type="checkbox" checked="" />Guard B: skip if
+HR_PENDING/HR_CLAIMED/HR_GRANTED in-flight for this expert</label></li>
+<li><label><input type="checkbox" checked="" />Guard C: FULFILLED
+cooldown — <code>BATCHES_BEFORE_NEW_HELPER</code> scoreboard
+completions</label></li>
+<li><label><input type="checkbox" checked="" />Batch-completion counter
+via <code>in_use 1→0</code> transition detection</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>s_fulfilled_at[]</code> /
+<code>s_was_fulfilled[]</code> per-expert cooldown tracking</label></li>
+</ul>
+<p><strong>HelpRequestTracker (Block 3)</strong></p>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>TrackHelpRequest</code> — full HRQ state machine scan
+(thread-0 only)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HelpGrantPermitter</code> — CAS HG_PENDING →
+HG_GRANTED on provider grant slot</label></li>
+<li><label><input type="checkbox" checked="" />Revocation logic: pending
+count &lt; scaled threshold → CAS HG_ACTIVE → HG_REVOKED</label></li>
+<li><label><input type="checkbox" checked="" />Multi-provider scaling:
+<code>n_active_providers[]</code> pre-pass, threshold =
+<code>SB_THRESHOLD / (np+1) - 1</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HelpRequestCleaner</code> — decrement count, advance
+head on HR_CANCELED</label></li>
+</ul>
+<p><strong>HelpProvider (Block 4)</strong></p>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>SelfIdleChecker</code> — scoreboard scan for idle,
+<code>__syncthreads</code> broadcast</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HelpRequestSeeker</code> — per-thread per-device
+scan, <code>atomicCAS</code> on shared winner vars</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HelpGrantPoster</code> — CAS HR_PENDING → HR_CLAIMED,
+allocate swap + grant slots, publish HG_PENDING</label></li>
+<li><label><input type="checkbox" checked="" />Duplicate-expert guard:
+reject if already providing this expert (SE_MIGRATING or
+SE_ACTIVE)</label></li>
+</ul>
+<p><strong>HelpGrantTracker (Block 5)</strong></p>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>HG_PENDING</code>
+path: abort if <code>IsProviderBusy()</code></label></li>
+<li><label><input type="checkbox" checked="" /><code>HG_GRANTED</code>
+path: abort if busy, else <code>TriggerHostMemcpy</code>
+(blocking)</label></li>
+<li><label><input type="checkbox" checked="" /><code>HG_ABORTED</code>
+path: <code>HelpAbortHandler</code> — revert swap slot, P2P write
+HR_CANCELED</label></li>
+<li><label><input type="checkbox" checked="" /><code>HG_ACTIVE</code>
+path: provider-initiated idle retraction
+(<code>PROVIDER_IDLE_RETRACT_ITERS</code>)</label></li>
+<li><label><input type="checkbox" checked="" /><code>HG_REVOKED</code>
+path: full drain sequence (router map clear → drain signal → JobDrainer
+→ HR_CANCELED → slot free)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>SwapStateActivator</code> — SE_ACTIVE, router map
+write, HR_FULFILLED, HG_ACTIVE (correct ordering)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>TriggerHostMemcpy</code> — HostMemcpyQueue enqueue +
+blocking done-flag poll</label></li>
+<li><label><input type="checkbox" checked="" /><code>JobDrainer</code> —
+spin until <code>swap_slot.n_act_job == 0</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>IsProviderBusy()</code> — thread-0-only scoreboard
+scan (no <code>__syncthreads</code>)</label></li>
+</ul>
+<h3 id="data-structures">Data Structures</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>HelpRequest</code>
++ <code>HelpRequestQueue</code> (system-scope atomics, P2P
+readable)</label></li>
+<li><label><input type="checkbox" checked="" /><code>HelpGrant</code> +
+<code>HelpGrantList</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>SwapExpertSlot</code> + <code>SwapExpertMap</code>
+(SE_EMPTY/MIGRATING/ACTIVE/DRAINING/STALE)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HostMemcpyInstruction</code> +
+<code>HostMemcpyQueue</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HostDrainSignal</code> — per-expert drain handshake
+(0=idle, 1=drain requested, 2=ACK)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ExpertRouterMap</code> — <code>expert×device</code>
+pinned-mapped routing table</label></li>
+</ul>
+<h3 id="host-infrastructure">Host Infrastructure</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>HostScheduler::EnablePeerAccess</code> — all-pairs
+<code>cudaDeviceEnablePeerAccess</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HostScheduler::WireUpCrossDevicePointers</code> —
+<code>cfg.peer_hrq[j]</code> / <code>cfg.peer_hgl[j]</code> for all
+devices</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HostScheduler::StartMemcpyMonitors</code> — one
+<code>MemcpyMonitor</code> thread per device</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>DeviceAgent::StartMemcpyMonitor</code> — polling loop
++ <code>cudaMemcpyPeerAsync</code> execution</label></li>
+<li><label><input type="checkbox" checked="" />DrainTokenQueue:
+host-side flush of queued tokens for drained expert, drain_sig
+ACK</label></li>
+</ul>
+<h3 id="known-limitations-resolved-in-later-phases">Known Limitations
+(resolved in later phases)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Pipeline shape is single-stage —
+Phase 3</label></li>
+<li><label><input type="checkbox" />No cross-node transport — Phase
+6</label></li>
+</ul>
+
+</div>
+</body>
+</html>

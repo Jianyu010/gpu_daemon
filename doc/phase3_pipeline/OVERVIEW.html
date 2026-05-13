@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 3 — Pipeline Representation & HostCommandDecoder</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 3 — Pipeline Representation & HostCommandDecoder</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-3--pipeline-representation--hostcommanddecoder">Phase 3 —
+Pipeline Representation &amp; HostCommandDecoder</h1>
+<h2 id="goal">Goal</h2>
+<p>Make the pipeline shape (which kernels run, in which order, with what
+tiling parameters) a runtime-configurable property that the host can
+update without recompiling. Introduce a <code>PipelineDescriptor</code>
+pinned-mapped buffer and a <code>HostCommandDecoder</code> daemon block
+that applies host-written commands atomically on-device.</p>
+<h2 id="status-not-started">Status: NOT STARTED</h2>
+<hr />
+<h2 id="what-this-phase-unlocks">What This Phase Unlocks</h2>
+<p>Before Phase 3:</p>
+<ul>
+<li>Pipeline = one hardcoded stage (the single <code>FuncType</code>
+carried on the token)</li>
+<li>Changing the kernel requires changing host code that sets
+<code>TokenInBuffer.func_type</code></li>
+</ul>
+<p>After Phase 3:</p>
+<ul>
+<li><code>rt.set_pipeline("attn", [Gemm, LayerNorm, Softmax])</code>
+writes a <code>HostCommand</code></li>
+<li><code>HostCommandDecoder</code> picks it up on-device, updates
+<code>PipelineDescriptor</code> atomically</li>
+<li><code>JobIssuer</code> reads pipeline stages instead of reading
+<code>FuncType</code> directly from the buffer</li>
+<li>No GPU binary change, no restart</li>
+</ul>
+<hr />
+<h2 id="architecture-decision-stage-chaining">Architecture Decision:
+Stage Chaining</h2>
+<p><strong>Must be resolved before implementation begins.</strong></p>
+<p><strong>Option A — Sequential per token (recommended starting
+point)</strong> Token goes through all N stages before the next token
+enters. Stage k+1's input is stage k's output. JobIssuer issues stage 0
+jobs first; on completion ScoreBoardWatcher triggers stage 1 issue;
+etc.</p>
+<p>Pros: fits existing scoreboard-per-batch model cleanly. Cons: no
+pipeline overlap between tokens.</p>
+<p><strong>Option B — Pipelined stages</strong> Different tokens are in
+different stages simultaneously. Stage 0 processes token T while stage 1
+processes token T-1.</p>
+<p>Pros: higher throughput. Cons: requires a DAG of scoreboards, more
+complex buffer management.</p>
+<p><strong>Decision</strong>: start with Option A. The
+scoreboard-per-batch model extends naturally. Pipelining can be added
+without changing the data structures — only the issue logic.</p>
+<hr />
+<h2 id="new-data-structures-add-to-buffer_typescuh">New Data Structures
+(add to <code>buffer_types.cuh</code>)</h2>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#define MAX_PIPELINE_STAGES </span><span class="dv">16</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define CMD_QUEUE_DEPTH     </span><span class="dv">32</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="pp">#define CMD_PAYLOAD_BYTES   </span><span class="dv">128</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> StageDirective <span class="op">{</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    FuncType        func<span class="op">;</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    DirectiveType   tiling<span class="op">;</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>        tile_mb<span class="op">,</span> tile_nb<span class="op">,</span> tile_kb<span class="op">;</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> PipelineDescriptor <span class="op">{</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       n_stages<span class="op">;</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>    StageDirective stages<span class="op">[</span>MAX_PIPELINE_STAGES<span class="op">];</span></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> version<span class="op">;</span></span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>    <span class="co">// JobIssuer reads version before and after reading stages;</span></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>    <span class="co">// retries if version changed mid-read (seqlock pattern)</span></span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommand <span class="op">{</span></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> Type <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>        SET_PIPELINE<span class="op">,</span></span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>        UPDATE_DIRECTIVE<span class="op">,</span></span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>        UPDATE_EVENT<span class="op">,</span>       <span class="co">// Phase 4</span></span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a>        REGISTER_EVENT<span class="op">,</span>     <span class="co">// Phase 4</span></span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> type<span class="op">;</span></span>
+<span id="cb1-26"><a href="#cb1-26" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>  payload<span class="op">[</span>CMD_PAYLOAD_BYTES<span class="op">];</span></span>
+<span id="cb1-27"><a href="#cb1-27" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> ready<span class="op">;</span></span>
+<span id="cb1-28"><a href="#cb1-28" aria-hidden="true" tabindex="-1"></a>    <span class="co">// 0 = empty, 1 = pending, 2 = consumed</span></span>
+<span id="cb1-29"><a href="#cb1-29" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-30"><a href="#cb1-30" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-31"><a href="#cb1-31" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommandQueue <span class="op">{</span></span>
+<span id="cb1-32"><a href="#cb1-32" aria-hidden="true" tabindex="-1"></a>    HostCommand <span class="ex">slots</span><span class="op">[</span>CMD_QUEUE_DEPTH<span class="op">];</span></span>
+<span id="cb1-33"><a href="#cb1-33" aria-hidden="true" tabindex="-1"></a>    <span class="co">// SPSC: host is sole producer, HostCommandDecoder is sole consumer</span></span>
+<span id="cb1-34"><a href="#cb1-34" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<hr />
+<h2 id="new-daemon-hostcommanddecoder-block-6">New Daemon:
+HostCommandDecoder (Block 6)</h2>
+<p>All existing blocks shift up by 1 (workers become Blocks 7+).</p>
+<p>Responsibilities:</p>
+<ul>
+<li>Poll <code>HostCommandQueue</code> (pinned-mapped, host writes
+<code>ready=1</code>)</li>
+<li><code>SET_PIPELINE</code>: overwrite
+<code>PipelineDescriptor.stages[0..n]</code>, store
+<code>n_stages</code>, bump <code>version</code></li>
+<li><code>UPDATE_DIRECTIVE</code>: patch
+<code>stages[stage_idx].tiling</code> / tile dimensions in-place, bump
+<code>version</code></li>
+<li><code>UPDATE_EVENT</code>: patch <code>EventRegistry</code> entry
+(Phase 4)</li>
+<li><code>REGISTER_EVENT</code>: append entry to
+<code>EventRegistry</code> (Phase 4)</li>
+<li>After each update: <code>__threadfence_system()</code> + mark
+command <code>ready=2</code></li>
+</ul>
+<hr />
+<h2 id="changes-required">Changes Required</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>buffer_types.cuh</code></td>
+<td>Add <code>StageDirective</code>, <code>PipelineDescriptor</code>,
+<code>HostCommand</code>, <code>HostCommandQueue</code></td>
+</tr>
+<tr>
+<td><code>device_config.cuh</code></td>
+<td>Add <code>pipeline*</code>, <code>hcq*</code> pointers</td>
+</tr>
+<tr>
+<td><code>coordinate_daemons.cu</code></td>
+<td>Add <code>HostCommandDecoder</code> block (new Block 6)</td>
+</tr>
+<tr>
+<td><code>scheduler_daemons.cu</code></td>
+<td><code>JobIssuer</code>: read
+<code>pipeline-&gt;stages[stage_idx]</code> instead of buffer
+<code>func_type</code>; seqlock on version</td>
+</tr>
+<tr>
+<td><code>device_agent.cu</code></td>
+<td>Allocate pinned <code>PipelineDescriptor</code>,
+<code>HostCommandQueue</code>; initialize with sensible defaults</td>
+</tr>
+<tr>
+<td><code>host_scheduler.cu</code></td>
+<td>Add host command serialization thread; <code>set_pipeline()</code> /
+<code>update_directive()</code> entry points</td>
+</tr>
+<tr>
+<td>Block numbering</td>
+<td>N_DAEMON_BLOCKS += 1; PersistentCore offset += 1</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="open-questions-for-implementation">Open Questions for
+Implementation</h2>
+<ol type="1">
+<li><p><strong>Seqlock or version retry in JobIssuer?</strong> JobIssuer
+reads up to 16 <code>StageDirective</code> entries while
+<code>HostCommandDecoder</code> may be writing. Options: (a) seqlock
+(read version before+after, retry on mismatch); (b) double-buffer
+descriptors (host writes to B while GPU reads from A, then atomically
+swaps). Seqlock is simpler.</p></li>
+<li><p><strong>Stage 0 only, or full multi-stage?</strong> Start with
+n_stages=1 and a single-stage JobIssuer that reads
+<code>pipeline-&gt;stages[0].func</code> instead of
+<code>buffer.func_type</code>. Extend to N stages once the seqlock
+pattern is verified.</p></li>
+<li><p><strong>Default pipeline?</strong> On startup,
+<code>PipelineDescriptor</code> should default to a single-stage Gemm
+pipeline (matching current behavior) so existing tests pass without
+host-side changes.</p></li>
+</ol>
+
+</div>
+</body>
+</html>

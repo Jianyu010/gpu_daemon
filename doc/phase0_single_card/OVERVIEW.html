@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 0 — Single-Card Mega-Kernel</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 0 — Single-Card Mega-Kernel</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-0--single-card-mega-kernel">Phase 0 — Single-Card
+Mega-Kernel</h1>
+<h2 id="goal">Goal</h2>
+<p>Establish the foundational execution model: one persistent CUDA
+kernel per GPU that internally specializes blocks into schedulers and
+workers. Prove that the pinned-mapped state machine approach can sustain
+a full token-processing pipeline — input → tile jobs → compute → output
+→ recycle — without host-driven kernel relaunches.</p>
+<h2 id="status-complete">Status: COMPLETE</h2>
+<hr />
+<h2 id="delivered-components">Delivered Components</h2>
+<h3 id="on-device-daemons">On-Device Daemons</h3>
+<table>
+<thead>
+<tr>
+<th>Block</th>
+<th>Name</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>JobIssuer</code></td>
+<td>Polls <code>TokenInBuffer</code> for <code>B_READY</code>,
+decomposes matrix into tiles, initializes <code>ScoreBoard</code>,
+enqueues <code>Job</code> per tile into per-worker
+<code>JobQueue</code></td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>ScoreBoardWatcher</code></td>
+<td>Polls all <code>ScoreBoard</code> slots; on completion calls
+<code>BufferCleaner</code> to zero input, marks output
+<code>B_READY</code>, resets scoreboard</td>
+</tr>
+</tbody>
+</table>
+<p>Helper functions called within daemon blocks (not separate
+blocks):</p>
+<ul>
+<li><code>BufferCleaner</code> — parallel zeroing of input matrix
+(called by ScoreBoardWatcher)</li>
+<li><code>JobDecoder</code> — converts flat tile index to 2D
+<code>(row_beg, col_beg, row_end, col_end)</code> bounds</li>
+<li><code>ControlDispatch</code> — fills tile bounds into
+<code>Job</code> based on <code>DirectiveType</code> (initially only
+<code>Standard2D</code>)</li>
+<li><code>FetchBuffer</code>, <code>FetchScoreBoard</code> — round-robin
+polling helpers</li>
+</ul>
+<h3 id="on-device-workers">On-Device Workers</h3>
+<p>Blocks 6 through 6+N-1, each running <code>PersistentCore</code>:</p>
+<ul>
+<li>Dequeues <code>Job</code> from own dedicated
+<code>JobQueue</code></li>
+<li>Calls <code>WorkerDispatch(job.func_type, ...)</code> to compute the
+tile</li>
+<li>Increments <code>n_jobs_finished</code> on the
+<code>ScoreBoard</code></li>
+</ul>
+<h3 id="host-threads-per-deviceagent">Host Threads (per
+DeviceAgent)</h3>
+<table>
+<thead>
+<tr>
+<th>Thread</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MoveIn</code></td>
+<td>Monitors token arrival queue; copies token data into
+<code>TokenInBuffer</code> slots, sets <code>B_READY</code></td>
+</tr>
+<tr>
+<td><code>MoveOut</code></td>
+<td>Polls <code>TokenOutBuffer</code> for <code>B_READY</code>; reads
+results; marks <code>B_STALED</code></td>
+</tr>
+<tr>
+<td><code>DataFeeder</code></td>
+<td>(HostScheduler-level) generates/routes token data to target device's
+<code>TokenInBuffer</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="key-data-structures">Key Data Structures</h3>
+<ul>
+<li><code>TokenInBuffer</code> / <code>TokenOutBuffer</code> —
+pinned-mapped, 5-state status machine</li>
+<li><code>Job</code> — tile bounds + expert + func_type + directive_type
++ ScoreBoard pointer</li>
+<li><code>Slot</code> / <code>JobQueue</code> — per-worker MPSC ring
+buffer (lock-free CAS tail)</li>
+<li><code>ScoreBoard</code> — batch tracking: n_expected, n_published,
+n_finished, active_workers bitmap</li>
+<li><code>DeviceConfig</code> — <code>__constant__</code> struct holding
+all device-side pointers</li>
+<li><code>DaemonStatus</code> — status/return_code for host-visible
+daemon health</li>
+</ul>
+<h2 id="key-design-decisions">Key Design Decisions</h2>
+<p><strong>Why per-worker dedicated JobQueues?</strong> Initial design
+used a shared JobQueue with multiple workers dequeuing. This created
+dequeue contention under high tile counts. Switched to N dedicated
+queues with round-robin assignment by JobIssuer
+(<code>tile_idx % N_WORKERS</code>). Eliminates all dequeue contention;
+each worker is the sole consumer of its queue.</p>
+<p><strong>Why poll with <code>__nanosleep</code> instead of
+spin?</strong> GPU persistent threads burning warp slots on a pure spin
+loop starve workers of SMs.
+<code>__nanosleep(NANOSLEEP_POLL_DELAY_NS)</code> yields the SM slot
+between poll iterations.</p>
+<p><strong>Why separate ScoreBoardWatcher from JobIssuer?</strong>
+JobIssuer is latency-sensitive (enqueuing must complete before workers
+can start). Completion handling (zeroing input buffer, recycling
+scoreboard) involves a parallel memory-clear pass
+(<code>BufferCleaner</code>) that would block the next batch's issue if
+combined.</p>
+<h2 id="files">Files</h2>
+<pre><code>include/buffer_types.cuh        — TokenInBuffer, TokenOutBuffer, Job, ScoreBoard, JobQueue
+include/device_config.cuh       — DeviceConfig __constant__ struct
+include/scheduler_daemons.cuh   — JobIssuer, ScoreBoardWatcher declarations
+include/workers.cuh             — PersistentCore declaration
+include/auxiliary.cuh           — ThreadLayout, ShouldRun, LinearThreadLayout
+include/control_registry.cuh    — ControlDispatch, DirectiveType
+include/func_registry.cuh       — WorkerDispatch, FuncType
+src/scheduler_daemons.cu        — JobIssuer, ScoreBoardWatcher, BufferCleaner impl
+src/workers.cu                  — PersistentCore impl
+src/device_agent.cu             — DeviceAgent: alloc, launch, MoveIn/MoveOut threads
+src/host_scheduler.cu           — HostScheduler: DataFeeder, LaunchAll, WireUp
+src/main.cu                     — Entry point
+src/kernels/                    — gemm.cu, softmax.cu, matrix_sum.cu, activations.cu</code></pre>
+
+</div>
+</body>
+</html>

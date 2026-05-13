@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 0 — Token Processing Pipeline & State Machines</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase0_single_card</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 0 — Token Processing Pipeline & State Machines</span>
+  <a class="md-link" href="impl_token_pipeline.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-0--token-processing-pipeline--state-machines">Phase 0 —
+Token Processing Pipeline &amp; State Machines</h1>
+<h2 id="end-to-end-token-flow">End-to-End Token Flow</h2>
+<pre><code>Host DataFeeder                XPU (omni_entry)              Host MoveOut
+───────────────                ────────────────              ────────────
+
+consult ExpertRouterMap
+pick target DeviceAgent
+call FeedToken()
+  enqueue to TokenQueue
+  (host-side std::queue)
+       │
+DeviceAgent MoveIn thread
+  dequeue from TokenQueue
+  cudaMemcpy → TokenInBuffer[i].matrix
+  set status: B_STALED → B_READY ──────────────────────────►
+                                   Block 0: JobIssuer
+                                     polls B_READY
+                                     B_READY → B_INUSE
+                                     fetch TokenOutBuffer (B_CLEANED → B_FILLING)
+                                     fetch ScoreBoard (in_use 0→1)
+                                     InitOutBuffer: copy expert/dims/func_type
+                                     ComputeTotalTile → n_tiles
+                                     InitScoreboard: n_expected=n_tiles
+                                     for each tile (all threads striped):
+                                       JobDecoder → tile bounds
+                                       ControlDispatch → fill job
+                                       try_enqueue → jq[tile%N]
+                                     B_INUSE → B_STALED
+
+                                   Block 6+k: Worker[k]
+                                     dequeue Job from jq[k]
+                                     active_workers[k] = 1
+                                     WorkerDispatch(func_type, job, expert_head, t)
+                                     active_workers[k] = 0
+                                     sb.n_jobs_finished++
+                                     (repeat for next job)
+
+                                   Block 1: ScoreBoardWatcher
+                                     polls all scoreboards
+                                     when n_finished==n_expected
+                                          &amp;&amp; active_workers==0:
+                                       output.status: B_FILLING → B_READY ──────►
+                                       BufferCleaner(input.matrix)               DeviceAgent MoveOut
+                                       input.status: B_STALED → B_CLEANED        reads TokenOutBuffer
+                                       ScoreBoardResetter(sb)                    B_READY → B_STALED
+       ◄── MoveIn sees B_CLEANED
+  next token reuses this slot</code></pre>
+<hr />
+<h2 id="tokeninbuffer-state-machine">TokenInBuffer State Machine</h2>
+<pre><code>          ┌──────────────────────────────────────────────┐
+          │                                              │
+          ▼                                              │
+       B_STALED ──[MoveIn writes data]──► B_READY        │
+                                              │          │
+                                    [JobIssuer picks up] │
+                                              │          │
+                                          B_INUSE        │
+                                              │          │
+                              [JobIssuer done issuing]   │
+                                              │          │
+                                          B_STALED ──────┘
+                                    [SBWatcher buffercleans after
+                                     all jobs finish]
+                                              │
+                                          B_CLEANED
+                                              │
+                              [MoveIn reuses slot, writes new data]
+                                              │
+                                          B_READY (cycle repeats)</code></pre>
+<p>Note: <code>B_ERROR</code> is a terminal state set by
+<code>Termination()</code> on fatal error. <code>B_CLEANED</code> only
+appears on input buffers (output buffers are never zeroed by
+workers).</p>
+<h2 id="tokenoutbuffer-state-machine">TokenOutBuffer State Machine</h2>
+<pre><code>B_CLEANED ──[JobIssuer claims it]──► B_FILLING
+                                         │
+                          [SBWatcher detects batch complete]
+                                         │
+                                     B_READY ──[MoveOut reads result]──► B_STALED
+                                                                              │
+                                                         (recycled; host resets to B_CLEANED
+                                                          before next use — or MoveOut does it)</code></pre>
+<hr />
+<h2 id="jobqueue-per-worker-ring-buffer">JobQueue (Per-Worker Ring
+Buffer)</h2>
+<p>Each worker has a dedicated <code>JobQueue</code>. JobIssuer is the
+sole producer; the worker is the sole consumer.</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> Slot <span class="op">{</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    Job job<span class="op">;</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_device<span class="op">&gt;</span> ready<span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> JobQueue <span class="op">{</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>    Slot     <span class="ex">slots</span><span class="op">[</span>JOBQUEUE_CAPACITY<span class="op">];</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> capacity<span class="op">;</span></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">&gt;</span> head<span class="op">,</span> tail<span class="op">,</span> count<span class="op">;</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><strong>Enqueue</strong> (<code>try_enqueue</code>, called by
+JobIssuer — multiple threads, one per tile stripe):</p>
+<ol type="1">
+<li>CAS <code>tail → tail+1</code> to reserve a slot.</li>
+<li>Wait until <code>slots[slot].ready == 0</code> (slot is free; worker
+cleared it after dequeue).</li>
+<li>Write <code>job</code> fields.</li>
+<li><code>count.fetch_add(1)</code>, <code>__threadfence()</code>,
+<code>ready.store(1)</code>.</li>
+<li><code>sb-&gt;n_jobs_published.fetch_add(1)</code>.</li>
+</ol>
+<p><strong>Dequeue</strong> (worker block, single thread per queue):</p>
+<ol type="1">
+<li>Spin until <code>slots[head % cap].ready == 1</code>.</li>
+<li>Copy job to shared memory.</li>
+<li><code>count.fetch_sub(1)</code>, <code>ready.store(0)</code>
+(releases slot for reuse).</li>
+<li><code>head.fetch_add(1)</code>.</li>
+</ol>
+<p>The <code>ready</code> flag serves as the slot-level handshake.
+Without it, a fast-running JobIssuer could wrap the tail around and
+overwrite a slot the worker hasn't consumed yet.</p>
+<hr />
+<h2 id="scoreboard">ScoreBoard</h2>
+<p>Tracks one token batch from issue to completion.</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ScoreBoard <span class="op">{</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span>   epoch_id<span class="op">;</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">&gt;</span> n_jobs_expected<span class="op">;</span>    <span class="co">// set by JobIssuer at init</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">&gt;</span> n_jobs_published<span class="op">;</span>   <span class="co">// incremented as tiles enqueue</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">&gt;</span> n_jobs_finished<span class="op">;</span>    <span class="co">// incremented by workers on completion</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>    TokenInBuffer<span class="op">*</span>   input<span class="op">;</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a>    TokenOutBuffer<span class="op">*</span>  output<span class="op">;</span></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">volatile</span> <span class="dt">uint32_t</span> active_workers<span class="op">[</span>N_WORKERS_PER_DEVICE<span class="op">];</span>  <span class="co">// bitmask</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">&gt;</span> in_use<span class="op">;</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>Completion condition (checked by ScoreBoardWatcher each scan):</p>
+<pre><code>n_jobs_finished == n_jobs_expected
+&amp;&amp; in_use == 1
+&amp;&amp; n_jobs_expected &gt; 0
+&amp;&amp; all(active_workers[i] == 0)</code></pre>
+<p>The <code>active_workers</code> bitmask prevents a false completion
+when a worker has incremented <code>n_jobs_finished</code> but is still
+in the middle of the compute function (e.g., mid-store to output
+buffer). ScoreBoardWatcher waits until every worker has cleared its
+active flag.</p>
+<p>Pool size <code>N_SCORE_BOARD</code> allows multiple token batches to
+be in-flight simultaneously (one per scoreboard). JobIssuer round-robins
+through the pool, skipping slots where <code>in_use != 0</code>.</p>
+<hr />
+<h2 id="host-thread-roles">Host Thread Roles</h2>
+<h3 id="movein-per-deviceagent">MoveIn (per DeviceAgent)</h3>
+<ul>
+<li>Owns a host-side <code>std::queue&lt;TokenData&gt;</code> (the
+<code>TokenQueue</code>).</li>
+<li>Loops: if <code>TokenQueue</code> non-empty AND a
+<code>TokenInBuffer</code> slot is <code>B_STALED</code>:
+<ul>
+<li><code>cudaMemcpy</code> token data → slot's matrix</li>
+<li><code>status.store(B_READY)</code></li>
+</ul></li>
+<li>The store is system-scope so JobIssuer observes it immediately.</li>
+</ul>
+<h3 id="moveout-per-deviceagent">MoveOut (per DeviceAgent)</h3>
+<ul>
+<li>Polls all <code>TokenOutBuffer</code> slots for
+<code>B_READY</code>.</li>
+<li>On finding one: reads/processes result, stores
+<code>B_STALED</code>.</li>
+<li>(In demo: logs result. In production: feeds to next pipeline stage
+or returns to caller.)</li>
+</ul>
+<h3 id="datafeeder-hostscheduler-level">DataFeeder
+(HostScheduler-level)</h3>
+<ul>
+<li>Generates or receives token batches.</li>
+<li>Consults <code>ExpertRouterMap</code> to decide which device(s) can
+serve the target expert.</li>
+<li>Calls <code>DeviceAgent::FeedToken()</code> on the chosen device
+(round-robins eligible devices by token queue length).</li>
+<li>Controls burst rate and long-pause intervals to simulate realistic
+server traffic patterns.</li>
+</ul>
+
+</div>
+</body>
+</html>
