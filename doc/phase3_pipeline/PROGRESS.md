@@ -140,5 +140,20 @@ questions block implementation.
   `tests/phase3_contracts.cu` static asserts. `make clean && make all
   test-contracts test-device-agent-contracts test-decoder-contracts
   test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source
-  test-command-exercise-source` all pass. Node_H200 GPU-bound re-verification
-  still owed (no driver in workstation container).
+  test-command-exercise-source` all pass.
+- 2026-05-25 Node_H200 (L20X x3, CUDA 13.0): clean rebuild + all 7 tests pass.
+  E2E runs:
+    `TAPID_PHASE3_EXERCISE_COMMANDS=1` → `set_pipeline result=1` and
+       `update_directive result=1` (regression preserved after patches).
+    `TAPID_PHASE3_TWO_PIPELINE=1` → `MatrixSum sample[gpu0]=2 expected=2
+       match=yes`, `Gemm sample[gpu0]=8192 expected=8192 match=yes`,
+       `distinguishable=yes PASS=yes` — Task 8 distinguishable-output
+       verification confirmed on real GPUs.
+    `TAPID_PHASE3_DESCRIPTOR_STRESS=1` → `ok_count=32/32
+       multi_stage_rejected=yes (result=3)` — 16 × (set_pipeline +
+       update_directive) all `Ok`, and the `n_stages > 1` Phase 3C gate
+       correctly returns `InvalidPayload` (= `3`).
+  Sampler tuning note: initial sampler used 10ms polling × 50 retries and
+  failed to catch the brief B_READY/B_INUSE window; bumped to 1ms polling ×
+  2000 retries (max ~2s wait) with a status histogram on timeout so future
+  failures are diagnosable.

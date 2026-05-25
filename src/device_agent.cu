@@ -158,21 +158,40 @@ bool DeviceAgent::SampleFirstReadyOutput(float* out_value)
     if (out_value == nullptr) return false;
 
     cudaSetDevice(gpu_);
-    for (int i = 0; i < N_TOKEN_BUFFER; i++) {
-        BufferStatus st = h_tob_[i]->status.load(cuda::memory_order_acquire);
-        if (st != B_READY) continue;
-        float* d_ptr = h_tob_[i]->matrix;
-        if (d_ptr == nullptr) continue;
-        cudaError_t err = cudaMemcpy(out_value, d_ptr, sizeof(float),
-                                     cudaMemcpyDeviceToHost);
-        if (err != cudaSuccess) {
-            fprintf(stderr,
-                "[DeviceAgent gpu=%d] SampleFirstReadyOutput cudaMemcpy failed: %s\n",
-                gpu_, cudaGetErrorString(err));
-            return false;
+    // Accept B_READY or B_INUSE — the matrix is filled with fresh kernel output
+    // in both states. B_READY is brief (MoveOut flips it to B_INUSE on the next
+    // poll), so a B_READY-only scan would race and miss most samples. B_INUSE
+    // means MoveOut is in the middle of DtoH-copying it but the device-side
+    // bytes are still the valid completed-batch output, which is what we want.
+    // Retry for up to ~2s so a quiescent moment doesn't flunk the sample.
+    // Poll every 1ms because B_READY/B_INUSE windows are short (MoveOut clears
+    // them within a few ms of the worker setting B_READY).
+    int seen_counts[6] = {0, 0, 0, 0, 0, 0};  // index = BufferStatus value
+    for (int attempt = 0; attempt < 2000; attempt++) {
+        for (int i = 0; i < N_TOKEN_BUFFER; i++) {
+            BufferStatus st = h_tob_[i]->status.load(cuda::memory_order_acquire);
+            int sti = static_cast<int>(st);
+            if (sti >= 0 && sti < 6) seen_counts[sti]++;
+            if (st != B_READY && st != B_INUSE) continue;
+            float* d_ptr = h_tob_[i]->matrix;
+            if (d_ptr == nullptr) continue;
+            cudaError_t err = cudaMemcpy(out_value, d_ptr, sizeof(float),
+                                         cudaMemcpyDeviceToHost);
+            if (err != cudaSuccess) {
+                fprintf(stderr,
+                    "[DeviceAgent gpu=%d] SampleFirstReadyOutput cudaMemcpy failed: %s\n",
+                    gpu_, cudaGetErrorString(err));
+                return false;
+            }
+            return true;
         }
-        return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    fprintf(stderr,
+        "[DeviceAgent gpu=%d] SampleFirstReadyOutput timed out. status histogram: "
+        "READY=%d INUSE=%d FILLING=%d STALED=%d CLEANED=%d ERROR=%d\n",
+        gpu_, seen_counts[0], seen_counts[1], seen_counts[2],
+        seen_counts[3], seen_counts[4], seen_counts[5]);
     return false;
 }
 
