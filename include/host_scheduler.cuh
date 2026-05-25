@@ -38,6 +38,13 @@ public:
         const StageDirective& directive,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
 
+    // Phase 3B / Task 8: scan every device for the first B_READY TokenOutBuffer
+    // and DtoH-copy its output[0] into *out_value. Returns true on success, the
+    // device index in *out_device_idx (if non-null). Used by the
+    // TAPID_PHASE3_TWO_PIPELINE exercise to verify FuncType switches change the
+    // observed output value (MatrixSum -> ~2.0, Gemm -> ~EXPERT_DIM_0).
+    bool SampleFirstReadyOutput(float* out_value, int* out_device_idx = nullptr);
+
 private:
     void EnablePeerAccess();
     void AllocateSharedRouterMap();

@@ -1,8 +1,10 @@
 #include <csignal>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
 #include <iostream>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -71,38 +73,80 @@ int main(int argc, char** argv) {
         }
 
         if (std::getenv("TAPID_PHASE3_TWO_PIPELINE") != nullptr) {
-            // Task 8 formal exercise: switch between two distinct FuncType
-            // pipelines (MatrixSum then Gemm) so the runtime exercises a real
-            // FuncType change at the set_pipeline boundary. Output-value diff
-            // verification needs controlled input fixtures and is deferred to
-            // Phase 3C validation harness (see PROGRESS.md / Task 13).
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            // Task 8 formal distinguishable-output verification.
+            // Both input data (TEST_INPUT_VALUE = 1.0) and expert weights for
+            // expert id 1 (= float(expert_id) = 1.0) are deterministic, so the
+            // expected output value at index [0,0] is closed-form:
+            //   MatrixSum(input, expert) = 1.0 + 1.0           = 2.0
+            //   Gemm(input, expert)      = sum_k 1.0 * 1.0 = K = EXPERT_DIM_0
+            // These differ by EXPERT_DIM_0 / 2 ≈ 4096× — far outside any
+            // realistic float-noise tolerance, so a single sample is enough.
+            const float expected_matsum = 2.0f;
+            const float expected_gemm   = static_cast<float>(EXPERT_DIM_0);
+
             StageDirective stage_a{};
-            stage_a.func = FuncType::MatrixSum;
+            stage_a.func      = FuncType::MatrixSum;
             stage_a.directive = DirectiveType::Standard2D;
-            stage_a.dep = StageDependency::TileLocal;
+            stage_a.dep       = StageDependency::TileLocal;
             stage_a.params.gemm = {
                 (uint32_t)ROW_DIM_PER_BLOCK,
                 (uint32_t)COL_DIM_PER_BLOCK,
                 (uint32_t)ROW_DIM_PER_BLOCK,
                 1u
             };
+            // Gemm reuses the same tile-shape params; only the kernel selection
+            // changes. dep is irrelevant for a single-stage pipeline (no upstream
+            // tiles to depend on); keep TileLocal so the validator path matches.
             StageDirective stage_b = stage_a;
             stage_b.func = FuncType::Gemm;
-            stage_b.dep  = StageDependency::CrossStripe;
 
+            // Phase A: enforce MatrixSum pipeline, drain in-flight from the
+            // startup default, then sample.
             std::vector<StageDirective> pipe_a{stage_a};
-            std::vector<StageDirective> pipe_b{stage_b};
-
             HostCommandResult ra =
                 scheduler.set_pipeline(pipe_a, std::chrono::milliseconds(2000));
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            float sample_a = std::numeric_limits<float>::quiet_NaN();
+            int   dev_a    = -1;
+            bool  got_a    = scheduler.SampleFirstReadyOutput(&sample_a, &dev_a);
+
+            // Phase B: switch to Gemm. Wait long enough for any in-flight
+            // MatrixSum tokens to retire and at least one Gemm token to
+            // complete on the new pipeline before sampling.
+            std::vector<StageDirective> pipe_b{stage_b};
             HostCommandResult rb =
                 scheduler.set_pipeline(pipe_b, std::chrono::milliseconds(2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+            float sample_b = std::numeric_limits<float>::quiet_NaN();
+            int   dev_b    = -1;
+            bool  got_b    = scheduler.SampleFirstReadyOutput(&sample_b, &dev_b);
+
+            // Tolerances: MatrixSum is exact float add (no rounding), Gemm has
+            // K-term accumulation rounding so allow 0.5% relative slack.
+            const float tol_matsum = 1e-3f;
+            const float tol_gemm   = 0.005f * expected_gemm;
+
+            bool matsum_match = got_a && std::fabs(sample_a - expected_matsum) < tol_matsum;
+            bool gemm_match   = got_b && std::fabs(sample_b - expected_gemm)   < tol_gemm;
+            bool distinguishable =
+                got_a && got_b &&
+                std::fabs(sample_a - sample_b) > (expected_gemm / 2.0f);
+
             std::cout << "[Phase3 TwoPipeline] set_pipeline MatrixSum result="
                       << static_cast<uint32_t>(ra)
-                      << " Gemm result="
-                      << static_cast<uint32_t>(rb) << std::endl;
+                      << " sample[gpu" << dev_a << "]=" << sample_a
+                      << " expected=" << expected_matsum
+                      << " match=" << (matsum_match ? "yes" : "NO") << std::endl;
+            std::cout << "[Phase3 TwoPipeline] set_pipeline Gemm      result="
+                      << static_cast<uint32_t>(rb)
+                      << " sample[gpu" << dev_b << "]=" << sample_b
+                      << " expected=" << expected_gemm
+                      << " match=" << (gemm_match ? "yes" : "NO") << std::endl;
+            std::cout << "[Phase3 TwoPipeline] distinguishable="
+                      << (distinguishable ? "yes" : "NO")
+                      << " PASS=" << (matsum_match && gemm_match && distinguishable
+                                        ? "yes" : "NO")
+                      << std::endl;
         }
 
         if (std::getenv("TAPID_PHASE3_DESCRIPTOR_STRESS") != nullptr) {

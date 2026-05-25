@@ -258,6 +258,18 @@ void HostScheduler::CheckOutputBufferStatus()
     }
 }
 
+bool HostScheduler::SampleFirstReadyOutput(float* out_value, int* out_device_idx)
+{
+    if (out_value == nullptr) return false;
+    for (int i = 0; i < N_DEVICES; i++) {
+        if (agents_[i] && agents_[i]->SampleFirstReadyOutput(out_value)) {
+            if (out_device_idx) *out_device_idx = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 void HostScheduler::CheckTokenQueueStatus()
 {
     for (int i = 0; i < N_DEVICES; i++)

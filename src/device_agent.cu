@@ -153,6 +153,29 @@ void DeviceAgent::CheckOutputBufferStatus()
     }
 }
 
+bool DeviceAgent::SampleFirstReadyOutput(float* out_value)
+{
+    if (out_value == nullptr) return false;
+
+    cudaSetDevice(gpu_);
+    for (int i = 0; i < N_TOKEN_BUFFER; i++) {
+        BufferStatus st = h_tob_[i]->status.load(cuda::memory_order_acquire);
+        if (st != B_READY) continue;
+        float* d_ptr = h_tob_[i]->matrix;
+        if (d_ptr == nullptr) continue;
+        cudaError_t err = cudaMemcpy(out_value, d_ptr, sizeof(float),
+                                     cudaMemcpyDeviceToHost);
+        if (err != cudaSuccess) {
+            fprintf(stderr,
+                "[DeviceAgent gpu=%d] SampleFirstReadyOutput cudaMemcpy failed: %s\n",
+                gpu_, cudaGetErrorString(err));
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
 void DeviceAgent::CheckTokenQueueStatus()
 {
     std::lock_guard<std::mutex> lock(token_queue_mutex_);

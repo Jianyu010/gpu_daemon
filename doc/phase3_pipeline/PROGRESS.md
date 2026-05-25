@@ -79,11 +79,16 @@ questions block implementation.
       slot to `ready=0` before write. `src/device_agent.cu` `SendCommand`. Frees
       timed-out-then-completed slots so they no longer strand until full HCQ
       wraparound (G1).
-- [x] Task 8 formal two-pipeline test wiring: `TAPID_PHASE3_TWO_PIPELINE=1` env
-      path in `src/main.cu` issues a `set_pipeline(MatrixSum)` then
-      `set_pipeline(Gemm)` so the runtime exercises an actual FuncType switch.
-      Output-value diff verification still needs controlled input fixtures —
-      tracked separately under Task 13 (Phase 3C verification).
+- [x] Task 8 formal two-pipeline test (real output-diff): controlled fixture
+      uses `TEST_INPUT_VALUE = 1.0` and expert 1 weights = 1.0, giving
+      closed-form `MatrixSum -> 2.0` and `Gemm -> EXPERT_DIM_0 = 8192`.
+      `TAPID_PHASE3_TWO_PIPELINE=1` sets each pipeline, waits for in-flight
+      drain, DtoH-samples `output[0]` from the first `B_READY`
+      `TokenOutBuffer` via new `DeviceAgent::SampleFirstReadyOutput` +
+      `HostScheduler::SampleFirstReadyOutput`, asserts both values match
+      within tolerance AND are distinguishable. Prints `PASS=yes/NO`.
+      Compile + static-asserts green via container; Node_H200 run owed for
+      the actual PASS evidence.
 - [x] G6 stress: `TAPID_PHASE3_DESCRIPTOR_STRESS=1` env path runs 16 ×
       (`set_pipeline` + `update_directive`) then sends an `n_stages > 1` payload
       and asserts the Phase 3C gate returns `InvalidPayload`. Lives in
