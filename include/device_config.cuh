@@ -41,6 +41,18 @@ struct DeviceConfig {
     // Scoreboard access — device-local pointers, needed by zero-arg HotSpotIdentifier/SelfIdleChecker
     ScoreBoard**      sb;       // d_sb_ from DeviceAgent (device pointer array)
     size_t            sb_size;  // = N_SCORE_BOARD
+    ScoreBoard**      peer_sb[N_DEVICES];  // Phase 4 cross-device scoreboard routing, null until populated
+
+    // Phase 3 runtime pipeline state — pinned-mapped host/device shared control plane
+    PipelineDescriptor* pipeline;
+    HostCommandQueue*   hcq;
+    BatchContext*       batch_ctx;  // defined now for Phase 4 dynamic routing
+
+    // Phase 3C intermediate buffers — device-only HBM (cudaMalloc).
+    // ibuf[0..MAX_BARRIER_FREE_DEPTH] hold inter-stage data; never exposed to host.
+    // Pool is shared across all in-flight batches; at most one batch may occupy
+    // the barrier-free pipeline stages at a time (enforced by Phase 3C scheduling).
+    float* ibuf[MAX_BARRIER_FREE_DEPTH + 1];
 
     // Scheduling state — device-allocated struct pointers
     JobQueue**         jq;   // array of N_WORKERS_PER_DEVICE per-worker queues

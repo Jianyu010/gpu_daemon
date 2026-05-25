@@ -128,6 +128,48 @@ __device__ uint32_t InitOutBuffer(TokenInBuffer* ti, TokenOutBuffer* to)
     return epoch_id;
 }
 
+struct PipelineSnapshot {
+    uint32_t n_stages;
+    StageDirective stages[MAX_PIPELINE_STAGES];
+};
+
+__device__ bool ReadPipelineSnapshot(PipelineSnapshot& snapshot)
+{
+    PipelineDescriptor* pipeline = d_config.pipeline;
+    if (pipeline == nullptr) {
+        snapshot.n_stages = 0;
+        return false;
+    }
+
+    while (ShouldRun()) {
+        uint32_t v1 = pipeline->version.load(cuda::memory_order_acquire);
+        if (v1 & 1u) {
+            __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
+            continue;
+        }
+
+        uint32_t n_stages = pipeline->n_stages;
+        if (n_stages > MAX_PIPELINE_STAGES) {
+            snapshot.n_stages = 0;
+            return false;
+        }
+
+        snapshot.n_stages = n_stages;
+        for (uint32_t i = 0; i < n_stages; i++) {
+            snapshot.stages[i] = pipeline->stages[i];
+        }
+        __threadfence_system();
+
+        uint32_t v2 = pipeline->version.load(cuda::memory_order_acquire);
+        if (v1 == v2 && ((v2 & 1u) == 0u)) {
+            return n_stages > 0;
+        }
+    }
+
+    snapshot.n_stages = 0;
+    return false;
+}
+
 __device__ void InitScoreboard(
     ScoreBoard* sb, int32_t epoch_id, TokenInBuffer* input, TokenOutBuffer* output, uint32_t n_jobs_expected)
 {
@@ -165,6 +207,8 @@ __device__ void JobIssuer()
     __shared__ bool b_exit;
     __shared__ uint32_t n_tiles_total;
     __shared__ uint32_t input_buf_cursor;
+    __shared__ PipelineSnapshot pipeline_snapshot;
+    __shared__ bool has_pipeline_snapshot;
 
     if (t.linear_id == 0) {
         d_config.ds->status.store(D_INITIALIZED, cuda::memory_order_release);
@@ -193,6 +237,11 @@ __device__ void JobIssuer()
             } else {
                 d_config.ds->status.store(D_READY_TO_ISSUE_JOBS, cuda::memory_order_release);
                 epoch_id = InitOutBuffer(this_buffer_in, this_buffer_out);
+                has_pipeline_snapshot = ReadPipelineSnapshot(pipeline_snapshot);
+                if (has_pipeline_snapshot) {
+                    this_buffer_out->func_type = pipeline_snapshot.stages[0].func;
+                    this_buffer_out->directive_type = pipeline_snapshot.stages[0].directive;
+                }
                 n_tiles_total = ComputeTotalTile(
                     this_buffer_out->token_row_n, this_buffer_out->token_col_n, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
                 InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out, n_tiles_total);
@@ -227,8 +276,25 @@ __device__ void JobIssuer()
                 j.input         = this_buffer_in->matrix;
                 j.sb            = this_sb;
                 j.expert        = this_buffer_out->expert;
-                j.func_type     = this_buffer_out->func_type;
-                j.directive_type = this_buffer_out->directive_type;
+                // Phase 3B: single-stage only — always stages[0].
+                // Phase 3C (Task 11) replaces this with a multi-stage loop:
+                // each stage issues its own job set with its own func/directive/dep,
+                // and ScoreBoardWatcher unblocks stage-k jobs using per-tile readiness
+                // bitmaps once the required StageDirective.dep condition is satisfied.
+                j.func_type     = has_pipeline_snapshot
+                    ? pipeline_snapshot.stages[0].func
+                    : this_buffer_out->func_type;
+                j.directive_type = has_pipeline_snapshot
+                    ? pipeline_snapshot.stages[0].directive
+                    : this_buffer_out->directive_type;
+                // accumulate=0: plain store. accumulate=1 is for cross-worker output
+                // contribution under TP/EP (each worker P2P-writes a partial result
+                // into a shared output buffer via atomicAdd). Not used in Phase 3;
+                // JobIssuer sets this per-stage when multi-device TP/EP routing is active.
+                j.accumulate    = 0u;
+                // stage_idx=0: single-stage path. Phase 3C multi-stage loop will set
+                // the correct stage index for each pre-enqueued job set.
+                j.stage_idx     = 0u;
                 ControlDispatch(j.directive_type, tile, j);
 
                 uint32_t tgt = idx % N_WORKERS_PER_DEVICE;

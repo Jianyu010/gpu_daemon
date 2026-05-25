@@ -36,7 +36,9 @@ All state is accessed via `extern __constant__ DeviceConfig d_config` — zero k
 ```text
 Block 0   JobIssuer           fetches B_READY input → tiles into Jobs → enqueues onto per-worker JobQueues
 Block 1   ScoreBoardWatcher   polls ScoreBoards → recycles input/output buffers when all jobs finish
-Blocks 6…N+5  Worker × 100   each dequeues its own JobQueue → FindExpertById → GEMMCompute
+Block 6   HostCommandDecoder consumes runtime pipeline commands
+Blocks N_DAEMON_BLOCKS…N_DAEMON_BLOCKS+N-1
+          Worker × 100 each dequeues its own JobQueue → FindExpertById → GEMMCompute
 ```
 
 **Per-worker dedicated queues:** each of the 100 workers owns one `JobQueue` (capacity 128). The JobIssuer distributes tiles round-robin (`tile_idx % N_WORKERS`), so every worker dequeues from its private queue with no contention. There is no shared dequeue lock.

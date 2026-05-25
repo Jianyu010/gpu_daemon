@@ -56,6 +56,12 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
         cfg.sb_size               = N_SCORE_BOARD;
+        cfg.pipeline              = agents_[i]->GetDevicePipeline();
+        cfg.hcq                   = agents_[i]->GetDeviceHCQ();
+        cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
+        for (size_t k = 0; k < MAX_BARRIER_FREE_DEPTH + 1; k++) {
+            cfg.ibuf[k] = agents_[i]->GetDeviceIBuf(k);
+        }
         cfg.jq                    = agents_[i]->GetDeviceJQ();
         cfg.ds                    = agents_[i]->GetDeviceDS();
         cfg.sbws                  = agents_[i]->GetDeviceSBWS();
@@ -68,6 +74,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         for (int j = 0; j < N_DEVICES; j++) {
             cfg.peer_hrq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
+            cfg.peer_sb[j]      = agents_[j]->GetDeviceSBArray();
             cfg.peer_gpu_ids[j] = (uint32_t)gpu_ids_[j];
         }
         agents_[i]->UploadDeviceConfig(cfg);
@@ -285,4 +292,55 @@ void HostScheduler::PrintFinalStatus()
     for (int i = 0; i < N_DEVICES; i++) {
         agents_[i]->PrintFinalStatus(streams_[i]);
     }
+}
+
+HostCommandResult HostScheduler::set_pipeline(
+    const std::vector<StageDirective>& stages,
+    std::chrono::milliseconds timeout)
+{
+    if (stages.size() > MAX_PIPELINE_STAGES) {
+        return HostCommandResult::InvalidPayload;
+    }
+
+    SetPipelinePayload payload{};
+    payload.n_stages = (uint32_t)stages.size();
+    for (size_t i = 0; i < stages.size(); i++) {
+        payload.stages[i] = stages[i];
+    }
+
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < N_DEVICES; i++) {
+        HostCommandResult result = agents_[i]->SendCommand(
+            HostCommandType::SetPipeline,
+            &payload,
+            sizeof(payload),
+            timeout);
+        if (result != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = result;
+        }
+    }
+    return final_result;
+}
+
+HostCommandResult HostScheduler::update_directive(
+    uint32_t stage_idx,
+    const StageDirective& directive,
+    std::chrono::milliseconds timeout)
+{
+    UpdateDirectivePayload payload{};
+    payload.stage_idx = stage_idx;
+    payload.directive = directive;
+
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < N_DEVICES; i++) {
+        HostCommandResult result = agents_[i]->SendCommand(
+            HostCommandType::UpdateDirective,
+            &payload,
+            sizeof(payload),
+            timeout);
+        if (result != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = result;
+        }
+    }
+    return final_result;
 }

@@ -5,6 +5,7 @@
 #include <thread>
 #include <chrono>
 #include <cstdio>
+#include <vector>
 
 #include "device_agent.cuh"
 #include "coordinate_daemons.cuh"
@@ -28,6 +29,14 @@ public:
     void CheckHelpCoordStatus();
     void CheckRouterMapStatus();
     void PrintFinalStatus();
+
+    HostCommandResult set_pipeline(
+        const std::vector<StageDirective>& stages,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+    HostCommandResult update_directive(
+        uint32_t stage_idx,
+        const StageDirective& directive,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
 
 private:
     void EnablePeerAccess();

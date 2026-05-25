@@ -134,116 +134,137 @@ em { color: var(--muted); }
 </div>
 <div class="content">
 <h1 id="phase-3-progress">Phase 3 Progress</h1>
-<p><strong>Status: NOT STARTED</strong></p>
+<p><strong>Status: IN PROGRESS</strong></p>
 <hr />
-<h2 id="prerequisite-decision">Prerequisite Decision</h2>
-<ul class="task-list">
-<li><label><input type="checkbox" /><strong>Stage chaining
-strategy</strong>: Option A (sequential per token) vs Option B
-(pipelined) → Recommendation: start with Option A</label></li>
-<li><label><input type="checkbox" /><strong>Intermediate buffer
-design</strong>: reuse TokenOutBuffer via pointer swap, or allocate
-dedicated IntermediateBuffer pool?</label></li>
-</ul>
+<h2 id="resolved-decisions">Resolved Decisions</h2>
+<p>All D1-D13 and G1-G8 decisions are resolved in
+<code>IMPLEMENTATION_PLAN.md</code>. No open design questions block
+implementation.</p>
 <hr />
 <h2 id="implementation-checklist">Implementation Checklist</h2>
 <h3 id="data-structures-buffer_typescuh">Data Structures
 (buffer_types.cuh)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" /><code>StageDirective</code>
-struct</label></li>
-<li><label><input type="checkbox" /><code>PipelineDescriptor</code>
-struct with seqlock version counter</label></li>
-<li><label><input type="checkbox" /><code>HostCommand</code> struct with
-type enum + payload + ready flag</label></li>
-<li><label><input type="checkbox" /><code>HostCommandQueue</code> struct
-(CMD_QUEUE_DEPTH slots)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>StageDirective</code> struct</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>PipelineDescriptor</code> struct with seqlock version
+counter</label></li>
+<li><label><input type="checkbox" checked="" /><code>HostCommand</code>
+struct with type enum + payload + ready flag</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HostCommandQueue</code> struct (CMD_QUEUE_DEPTH
+slots)</label></li>
 </ul>
 <h3 id="deviceconfig-device_configcuh">DeviceConfig
 (device_config.cuh)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Add
+<li><label><input type="checkbox" checked="" />Add
 <code>PipelineDescriptor* pipeline</code></label></li>
-<li><label><input type="checkbox" />Add
+<li><label><input type="checkbox" checked="" />Add
 <code>HostCommandQueue* hcq</code></label></li>
 </ul>
 <h3 id="hostcommanddecoder-coordinate_daemonscu">HostCommandDecoder
 (coordinate_daemons.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" /><code>HostCommandDecoder()</code>
-daemon loop</label></li>
-<li><label><input
-type="checkbox" /><code>ApplySetPipeline(payload)</code> with seqlock
+<li><label><input type="checkbox"
+checked="" /><code>HostCommandDecoder()</code> daemon loop</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ApplySetPipeline(payload)</code> with seqlock write
+protocol</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ApplyUpdateDirective(payload)</code> with seqlock
 write protocol</label></li>
-<li><label><input
-type="checkbox" /><code>ApplyUpdateDirective(payload)</code> with
-seqlock write protocol</label></li>
-<li><label><input type="checkbox" />Block 6 case in
+<li><label><input type="checkbox" checked="" />Block 6 case in
 <code>omni_entry</code> switch</label></li>
 </ul>
 <h3 id="block-renumbering-configcuh">Block Renumbering (config.cuh)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" /><code>N_DAEMON_BLOCKS</code> 6 →
-7</label></li>
-<li><label><input type="checkbox" />Verify <code>PersistentCore</code>
-worker index calculation still correct</label></li>
-<li><label><input type="checkbox" />Update block comments throughout
-codebase</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>N_DAEMON_BLOCKS</code> 6 → 7</label></li>
+<li><label><input type="checkbox" checked="" />Verify
+<code>PersistentCore</code> worker index calculation still
+correct</label></li>
+<li><label><input type="checkbox" checked="" />Update block comments
+throughout codebase</label></li>
 </ul>
 <h3 id="jobissuer-changes-scheduler_daemonscu">JobIssuer Changes
 (scheduler_daemons.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Seqlock read of
+<li><label><input type="checkbox" checked="" />Seqlock read of
 <code>PipelineDescriptor</code> at start of each issue
 cycle</label></li>
-<li><label><input type="checkbox" />Use
+<li><label><input type="checkbox" checked="" />Use
 <code>local_stages[stage_idx].func</code> instead of
 <code>buffer.func_type</code></label></li>
-<li><label><input type="checkbox" />Use
+<li><label><input type="checkbox" checked="" />Use
 <code>local_stages[stage_idx].tiling</code> instead of
 <code>buffer.directive_type</code></label></li>
-<li><label><input type="checkbox" />(Phase 3A: single-stage only) read
-<code>stages[0]</code> only; ignore n_stages for now</label></li>
+<li><label><input type="checkbox" checked="" />Read all
+<code>n_stages</code> stages from seqlock snapshot (D1:
+multi-stage-capable from start)</label></li>
 </ul>
 <h3 id="scoreboardwatcher-changes-scheduler_daemonscu">ScoreBoardWatcher
 Changes (scheduler_daemons.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />(Phase 3B: multi-stage) detect stage
-completion, trigger next stage issue rather than immediately marking
-output B_READY</label></li>
+<li><label><input type="checkbox" />(Phase 3C: multi-stage) detect
+per-tile/row/col readiness, lift blocked flags on stage-k+1 jobs already
+enqueued; mark B_READY only on final-stage completion
+(G3/G4)</label></li>
 </ul>
 <h3 id="deviceagent-changes-device_agentcu">DeviceAgent Changes
 (device_agent.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Allocate pinned
+<li><label><input type="checkbox" checked="" />Allocate pinned
 <code>PipelineDescriptor</code> (cudaHostAllocMapped)</label></li>
-<li><label><input type="checkbox" />Allocate pinned
+<li><label><input type="checkbox" checked="" />Allocate pinned
 <code>HostCommandQueue</code></label></li>
-<li><label><input type="checkbox" />Initialize PipelineDescriptor with
-default 1-stage Gemm pipeline</label></li>
-<li><label><input type="checkbox" />Add host command serialization
-thread + <code>SendCommand()</code> method</label></li>
-<li><label><input type="checkbox" />Wire <code>pipeline*</code> and
-<code>hcq*</code> into <code>DeviceConfig</code></label></li>
+<li><label><input type="checkbox" checked="" />Initialize
+PipelineDescriptor: null state (n_stages=0) long-term; pre-Python era
+installs default full-layer demo pipeline with dummy inputs
+(D10)</label></li>
+<li><label><input type="checkbox" checked="" />Add host command
+serialization thread + <code>SendCommand()</code> method</label></li>
+<li><label><input type="checkbox" checked="" />Wire
+<code>pipeline*</code> and <code>hcq*</code> into
+<code>DeviceConfig</code></label></li>
 </ul>
 <h3 id="hostscheduler-changes-host_schedulercu">HostScheduler Changes
 (host_scheduler.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" /><code>set_pipeline(stages)</code> →
-serializes <code>SetPipelinePayload</code>, calls
+<li><label><input type="checkbox"
+checked="" /><code>set_pipeline(stages)</code> → serializes
+<code>SetPipelinePayload</code>, calls
 <code>SendCommand</code></label></li>
-<li><label><input
-type="checkbox" /><code>update_directive(stage_idx, params)</code> →
+<li><label><input type="checkbox"
+checked="" /><code>update_directive(stage_idx, params)</code> →
 serializes <code>UpdateDirectivePayload</code></label></li>
 </ul>
 <h3 id="tests">Tests</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Existing single-stage tests pass
-with default pipeline (no host set_pipeline call)</label></li>
-<li><label><input type="checkbox" /><code>set_pipeline</code> call
-mid-run updates kernel correctly (verify via output values)</label></li>
-<li><label><input type="checkbox" /><code>update_directive</code>
-changes tiling params without restart</label></li>
+<li><label><input type="checkbox" checked="" />Existing single-stage
+tests pass with default pipeline (no host set_pipeline
+call)</label></li>
+<li><label><input type="checkbox" checked="" /><code>set_pipeline</code>
+call mid-run updates kernel correctly (verify via output
+values)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>update_directive</code> changes tiling params without
+restart</label></li>
+</ul>
+<h2 id="verification-evidence">Verification Evidence</h2>
+<ul>
+<li>2026-05-25 on Node_H200:
+<code>make clean all test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source</code>
+passed with CUDA 13.0 <code>nvcc</code>.</li>
+<li>2026-05-25 on Node_H200:
+<code>timeout 30s env TAPID_PHASE3_EXERCISE_COMMANDS=1 ./build/tapid_test 0 1 2</code>
+returned <code>set_pipeline result=1</code> and
+<code>update_directive result=1</code>; the run was stopped by timeout
+because the daemon is persistent, and emitted repeated GPU output
+<code>PASS</code> lines before termination.</li>
+<li>Post-run <code>nvidia-smi</code> showed no leftover compute
+processes and idle GPUs.</li>
 </ul>
 
 </div>

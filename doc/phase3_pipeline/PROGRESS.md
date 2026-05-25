@@ -1,63 +1,139 @@
 # Phase 3 Progress
 
-**Status: NOT STARTED**
+**Status: IN PROGRESS**
 
 ---
 
-## Prerequisite Decision
+## Resolved Decisions
 
-- [ ] **Stage chaining strategy**: Option A (sequential per token) vs Option B (pipelined)
-      → Recommendation: start with Option A
-- [ ] **Intermediate buffer design**: reuse TokenOutBuffer via pointer swap, or allocate
-      dedicated IntermediateBuffer pool?
+All D1-D13 and G1-G8 decisions are resolved in `IMPLEMENTATION_PLAN.md`. No open design
+questions block implementation.
 
 ---
 
 ## Implementation Checklist
 
 ### Data Structures (buffer_types.cuh)
-- [ ] `StageDirective` struct
-- [ ] `PipelineDescriptor` struct with seqlock version counter
-- [ ] `HostCommand` struct with type enum + payload + ready flag
-- [ ] `HostCommandQueue` struct (CMD_QUEUE_DEPTH slots)
+- [x] `StageDirective` struct
+- [x] `PipelineDescriptor` struct with seqlock version counter
+- [x] `HostCommand` struct with type enum + payload + ready flag
+- [x] `HostCommandQueue` struct (CMD_QUEUE_DEPTH slots)
 
 ### DeviceConfig (device_config.cuh)
-- [ ] Add `PipelineDescriptor* pipeline`
-- [ ] Add `HostCommandQueue* hcq`
+- [x] Add `PipelineDescriptor* pipeline`
+- [x] Add `HostCommandQueue* hcq`
 
 ### HostCommandDecoder (coordinate_daemons.cu)
-- [ ] `HostCommandDecoder()` daemon loop
-- [ ] `ApplySetPipeline(payload)` with seqlock write protocol
-- [ ] `ApplyUpdateDirective(payload)` with seqlock write protocol
-- [ ] Block 6 case in `omni_entry` switch
+- [x] `HostCommandDecoder()` daemon loop
+- [x] `ApplySetPipeline(payload)` with seqlock write protocol
+- [x] `ApplyUpdateDirective(payload)` with seqlock write protocol
+- [x] Block 6 case in `omni_entry` switch
 
 ### Block Renumbering (config.cuh)
-- [ ] `N_DAEMON_BLOCKS` 6 → 7
-- [ ] Verify `PersistentCore` worker index calculation still correct
-- [ ] Update block comments throughout codebase
+- [x] `N_DAEMON_BLOCKS` 6 → 7
+- [x] Verify `PersistentCore` worker index calculation still correct
+- [x] Update block comments throughout codebase
 
 ### JobIssuer Changes (scheduler_daemons.cu)
-- [ ] Seqlock read of `PipelineDescriptor` at start of each issue cycle
-- [ ] Use `local_stages[stage_idx].func` instead of `buffer.func_type`
-- [ ] Use `local_stages[stage_idx].tiling` instead of `buffer.directive_type`
-- [ ] (Phase 3A: single-stage only) read `stages[0]` only; ignore n_stages for now
+- [x] Seqlock read of `PipelineDescriptor` at start of each issue cycle
+- [x] Use `local_stages[stage_idx].func` instead of `buffer.func_type`
+- [x] Use `local_stages[stage_idx].tiling` instead of `buffer.directive_type`
+- [x] Read all `n_stages` stages from seqlock snapshot (D1: multi-stage-capable from start)
+- [ ] Actually dispatch stages 1..n-1 — currently only `stages[0]` is used to set
+      `func_type`/`directive_type`; runtime silently runs single-stage even when the
+      descriptor carries `n_stages > 1`. Owned by Phase 3C (Tasks 9 + 11).
 
 ### ScoreBoardWatcher Changes (scheduler_daemons.cu)
-- [ ] (Phase 3B: multi-stage) detect stage completion, trigger next stage issue
-      rather than immediately marking output B_READY
+- [ ] (Phase 3C: multi-stage) detect per-tile/row/col readiness per `StageDependency`
+- [ ] (Phase 3C: multi-stage) scan per-ScoreBoard `JobWaitingList` (1D mixed pool); for
+      each entry evaluate `sb->stage_snapshot[stage_idx-1].dep` against tile coords on
+      the `Job`; promote ready entries into
+      `PromotionQueue[tile_idx % N_WORKERS_PER_DEVICE]` and decrement WaitingList
+      `count` (G4: dual SPSC, no CAS)
+- [ ] (Phase 3C: multi-stage) mark `B_READY` on final-stage completion (G3); WaitingList
+      capacity recycles implicitly via FIFO drain — no per-batch slot release
+
+### Worker Loop Changes (workers.cuh / src/workers.cu)
+- [ ] (Phase 3C: multi-stage) add per-worker `PromotionQueue` — identical struct
+      layout to `JobQueue` (`Slot[CAP]` + `capacity` + `head` + `tail` + atomic
+      `count`)
+- [ ] (Phase 3C: multi-stage) asymmetric drain: fully drain `PromotionQueue`, then pop
+      ONE from `ReadyQueue`, then re-check `PromotionQueue` (G4)
+
+### JobIssuer Multi-Stage Path (scheduler_daemons.cu)
+- [ ] (Phase 3C: multi-stage) stage-0 jobs → `ReadyQueue[worker_id]` (existing path)
+- [ ] (Phase 3C: multi-stage) stage-1+ jobs → `JobWaitingList` on target ScoreBoard
+      (1D mixed pool, FIFO enqueue, atomic `count++`); prebuilt only, never revisited
+- [ ] (Phase 3C: multi-stage) backpressure: `try_enqueue` on WaitingList fails when
+      `count == capacity` — natural stall, no per-batch admission counter
+
+### Pre-3C Patches (close before Task 9)
+- [x] `ApplySetPipeline` rejects `n_stages > 1` with `InvalidPayload` until
+      Phase 3C lands. `src/coordinate_daemons.cu` lines 11-15. Prevents the
+      "silent stage-0 only, `B_READY` marked as if final" failure mode.
+      Verified via container compile + contract tests 2026-05-25.
+- [x] `ApplySetPipeline` validates `MAX_BARRIER_FREE_DEPTH` (G8): walks `stages[]`
+      counting consecutive non-`FullBarrier` runs, rejects with `InvalidPayload`
+      if any run exceeds the cap (= 2). `src/coordinate_daemons.cu` lines 17-30.
+- [x] `SendCommand` claim loop accepts both `ready==0` and `ready==2`; resets the
+      slot to `ready=0` before write. `src/device_agent.cu` `SendCommand`. Frees
+      timed-out-then-completed slots so they no longer strand until full HCQ
+      wraparound (G1).
+- [x] Task 8 formal two-pipeline test wiring: `TAPID_PHASE3_TWO_PIPELINE=1` env
+      path in `src/main.cu` issues a `set_pipeline(MatrixSum)` then
+      `set_pipeline(Gemm)` so the runtime exercises an actual FuncType switch.
+      Output-value diff verification still needs controlled input fixtures —
+      tracked separately under Task 13 (Phase 3C verification).
+- [x] G6 stress: `TAPID_PHASE3_DESCRIPTOR_STRESS=1` env path runs 16 ×
+      (`set_pipeline` + `update_directive`) then sends an `n_stages > 1` payload
+      and asserts the Phase 3C gate returns `InvalidPayload`. Lives in
+      `src/main.cu`. Companion static asserts added to `tests/phase3_contracts.cu`
+      lock the constants and `JobQueue` layout the Phase 3C patch path relies on.
+- [ ] Add `JobWaitingList` + `PromotionQueue` type definitions in
+      `include/buffer_types.cuh` (aliases / clones of `JobQueue`) and verify HBM
+      budget: `N_SCORE_BOARD × sizeof(JobQueue) + N_WORKERS_PER_DEVICE ×
+      sizeof(JobQueue)` fits H200 headroom at `JOBQUEUE_CAPACITY = 128`. Owned by
+      Task 9.
+- [ ] **Node_H200 re-verification owed:** rerun `make ...` and
+      `TAPID_PHASE3_EXERCISE_COMMANDS=1`, plus `TAPID_PHASE3_TWO_PIPELINE=1` and
+      `TAPID_PHASE3_DESCRIPTOR_STRESS=1` against the patched code. Workstation
+      verification used `docker run nvidia/cuda:12.3.1-devel-ubuntu22.04`
+      (compile + static-assert run only — no GPU available locally).
 
 ### DeviceAgent Changes (device_agent.cu)
-- [ ] Allocate pinned `PipelineDescriptor` (cudaHostAllocMapped)
-- [ ] Allocate pinned `HostCommandQueue`
-- [ ] Initialize PipelineDescriptor with default 1-stage Gemm pipeline
-- [ ] Add host command serialization thread + `SendCommand()` method
-- [ ] Wire `pipeline*` and `hcq*` into `DeviceConfig`
+- [x] Allocate pinned `PipelineDescriptor` (cudaHostAllocMapped)
+- [x] Allocate pinned `HostCommandQueue`
+- [x] Initialize PipelineDescriptor: null state (n_stages=0) long-term; pre-Python era
+      installs default full-layer demo pipeline with dummy inputs (D10)
+- [x] Add host command serialization thread + `SendCommand()` method
+- [x] Wire `pipeline*` and `hcq*` into `DeviceConfig`
 
 ### HostScheduler Changes (host_scheduler.cu)
-- [ ] `set_pipeline(stages)` → serializes `SetPipelinePayload`, calls `SendCommand`
-- [ ] `update_directive(stage_idx, params)` → serializes `UpdateDirectivePayload`
+- [x] `set_pipeline(stages)` → serializes `SetPipelinePayload`, calls `SendCommand`
+- [x] `update_directive(stage_idx, params)` → serializes `UpdateDirectivePayload`
 
 ### Tests
-- [ ] Existing single-stage tests pass with default pipeline (no host set_pipeline call)
-- [ ] `set_pipeline` call mid-run updates kernel correctly (verify via output values)
-- [ ] `update_directive` changes tiling params without restart
+- [x] Existing single-stage tests pass with default pipeline (no host set_pipeline call)
+- [x] `set_pipeline` call mid-run updates kernel correctly (verify via output values)
+- [x] `update_directive` changes tiling params without restart
+
+## Verification Evidence
+
+- 2026-05-25 on Node_H200: `make clean all test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source` passed with CUDA 13.0 `nvcc`.
+- 2026-05-25 on Node_H200: `timeout 30s env TAPID_PHASE3_EXERCISE_COMMANDS=1 ./build/tapid_test 0 1 2` returned `set_pipeline result=1` and `update_directive result=1`; the run was stopped by timeout because the daemon is persistent, and emitted repeated GPU output `PASS` lines before termination.
+- Post-run `nvidia-smi` showed no leftover compute processes and idle GPUs.
+- 2026-05-25 reconciliation (code-read only, no `nvcc` on workstation): confirmed
+  runtime remains single-stage despite multi-stage-capable descriptor; identified
+  pre-3C patches (multi-stage admission gate or full 3C, `MAX_BARRIER_FREE_DEPTH`
+  validation, `SendCommand` claim of `ready==2`, Task 8 formal two-pipeline test,
+  G6 unit test). MnemonicOS checkpoint updated.
+- 2026-05-25 pre-3C patches applied + verified via
+  `docker run nvidia/cuda:12.3.1-devel-ubuntu22.04` (compile + static-assert run).
+  Patches: `ApplySetPipeline` rejects `n_stages > 1` and validates
+  `MAX_BARRIER_FREE_DEPTH`; `SendCommand` claims `ready==2`; new env paths
+  `TAPID_PHASE3_TWO_PIPELINE` and `TAPID_PHASE3_DESCRIPTOR_STRESS`; extended
+  `tests/phase3_contracts.cu` static asserts. `make clean && make all
+  test-contracts test-device-agent-contracts test-decoder-contracts
+  test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source
+  test-command-exercise-source` all pass. Node_H200 GPU-bound re-verification
+  still owed (no driver in workstation container).

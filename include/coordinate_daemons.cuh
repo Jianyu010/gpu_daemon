@@ -55,11 +55,13 @@ __device__ void HelpGrantPoster(uint32_t found_dev, uint32_t found_slot, bool re
 // Block 3: HelpRequestTracker   — request state machine (continuous)
 // Block 4: HelpProvider         — idle check + request seeking + grant posting
 // Block 5: HelpGrantTracker     — grant confirmation + memcpy + cleanup (continuous)
+// Block 6: HostCommandDecoder   — host command queue consumer
 // ======================================
 
 __device__ void HelpRequester();
 __device__ void HelpRequestTracker();
 __device__ void HelpProvider();
 __device__ void HelpGrantTracker();
+__device__ void HostCommandDecoder();
 
 #endif // COORDINATE_DAEMONS_CUH

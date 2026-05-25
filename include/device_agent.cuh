@@ -48,8 +48,11 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
 //   block 0               – JobIssuer
 //   block 1               – ScoreBoardWatcher
 //   block 2               – HelpRequesterDaemon
-//   block 3               – HelpProviderDaemon
-//   blocks 4 .. 4+N_WORKERS_PER_DEVICE-1 – Workers
+//   block 3               – HelpRequestTracker
+//   block 4               – HelpProviderDaemon
+//   block 5               – HelpGrantTracker
+//   block 6               – HostCommandDecoder
+//   blocks N_DAEMON_BLOCKS .. N_DAEMON_BLOCKS+N_WORKERS_PER_DEVICE-1 – Workers
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
@@ -77,6 +80,12 @@ public:
     bool IsMoveInRunning()      const { return move_in_running_.load(); }
     bool IsMoveOutRunning()     const { return move_out_running_.load(); }
 
+    HostCommandResult SendCommand(
+        HostCommandType type,
+        const void* payload,
+        size_t payload_size,
+        std::chrono::milliseconds timeout);
+
     void CheckInputBufferStatus();
     void CheckOutputBufferStatus();
     void CheckTokenQueueStatus();
@@ -99,6 +108,9 @@ public:
     HelpGrantList*    GetDeviceHGL()          const { return d_hgl_; }
     HostMemcpyQueue*  GetDeviceHMQ()          const { return d_hmq_; }
     HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
+    PipelineDescriptor* GetDevicePipeline()   const { return d_pipeline_; }
+    HostCommandQueue*   GetDeviceHCQ()        const { return d_hcq_; }
+    BatchContext*       GetDeviceBatchContext() const { return d_batch_ctx_; }
     SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
     ExpertMapLocal*   GetDeviceEML()          const { return d_expMapLocal_; }
     float*            GetExpertMatricesBase() const { return d_matrices_; }
@@ -111,6 +123,7 @@ public:
     cuda::atomic<uint32_t, cuda::thread_scope_system>* GetDeviceStopFlag() const { return d_stopFlag_; }
     TokenInBuffer**    GetDeviceTIB()       const { return d_tib_; }
     TokenOutBuffer**   GetDeviceTOB()       const { return d_tob_; }
+    float*             GetDeviceIBuf(size_t i) const { return d_ibuf_[i]; }
 
     void UploadDeviceConfig(const DeviceConfig& cfg);
     void StartMemcpyMonitor(cudaStream_t stream);
@@ -180,6 +193,18 @@ private:
     HostDrainSignal*  h_drain_sig_{nullptr};  // host pointer
     HostDrainSignal*  d_drain_sig_{nullptr};  // device pointer (UVA alias)
 
+    // Phase 3 control plane — pinned-mapped host/device shared memory
+    PipelineDescriptor* h_pipeline_{nullptr};
+    PipelineDescriptor* d_pipeline_{nullptr};
+    HostCommandQueue*   h_hcq_{nullptr};
+    HostCommandQueue*   d_hcq_{nullptr};
+    BatchContext*       h_batch_ctx_{nullptr};
+    BatchContext*       d_batch_ctx_{nullptr};
+
+    // Phase 3C intermediate buffers — device-only HBM (cudaMalloc).
+    // d_ibuf_[0..MAX_BARRIER_FREE_DEPTH] hold inter-stage matrix data.
+    float* d_ibuf_[MAX_BARRIER_FREE_DEPTH + 1]{};
+
     // Host memcpy monitor thread
     std::thread   memcpy_thread_;
     cudaStream_t  memcpy_stream_{nullptr};
@@ -195,6 +220,9 @@ private:
 
     std::atomic<bool> move_in_running_{false};
     std::atomic<bool> move_out_running_{false};
+
+    std::mutex command_mutex_;
+    uint32_t command_sequence_{0};
 };
 
 #endif

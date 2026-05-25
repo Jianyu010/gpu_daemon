@@ -2,6 +2,111 @@
 
 extern __constant__ DeviceConfig d_config;
 
+__device__ HostCommandResult ApplySetPipeline(const SetPipelinePayload& payload)
+{
+    if (payload.n_stages > MAX_PIPELINE_STAGES) {
+        return HostCommandResult::InvalidPayload;
+    }
+
+    // Phase 3C gate: runtime executes only stages[0] until Tasks 9-13 land.
+    // Accepting n_stages > 1 here would silently drop later stages and still
+    // mark output B_READY as if the full pipeline ran. Reject for now.
+    if (payload.n_stages > 1u) {
+        return HostCommandResult::InvalidPayload;
+    }
+
+    // G8: validate MAX_BARRIER_FREE_DEPTH. Count consecutive non-FullBarrier
+    // StageDependency entries; reject if any contiguous run exceeds the cap.
+    // Required before Task 10 allocates intermediate buffers.
+    {
+        uint32_t run = 0u;
+        for (uint32_t i = 0; i < payload.n_stages; i++) {
+            if (payload.stages[i].dep == StageDependency::FullBarrier) {
+                run = 0u;
+            } else {
+                run++;
+                if (run > MAX_BARRIER_FREE_DEPTH) {
+                    return HostCommandResult::InvalidPayload;
+                }
+            }
+        }
+    }
+
+    PipelineDescriptor* pipeline = d_config.pipeline;
+    uint32_t version = pipeline->version.load(cuda::memory_order_acquire);
+    if (version & 1u) version++;
+    pipeline->version.store(version + 1u, cuda::memory_order_release);
+    __threadfence_system();
+
+    pipeline->n_stages = payload.n_stages;
+    for (uint32_t i = 0; i < payload.n_stages; i++) {
+        pipeline->stages[i] = payload.stages[i];
+    }
+    for (uint32_t i = payload.n_stages; i < MAX_PIPELINE_STAGES; i++) {
+        pipeline->stages[i] = StageDirective{};
+    }
+
+    __threadfence_system();
+    pipeline->version.store(version + 2u, cuda::memory_order_release);
+    return HostCommandResult::Ok;
+}
+
+__device__ HostCommandResult ApplyUpdateDirective(const UpdateDirectivePayload& payload)
+{
+    PipelineDescriptor* pipeline = d_config.pipeline;
+    uint32_t n_stages = pipeline->n_stages;
+    if (payload.stage_idx >= n_stages || n_stages > MAX_PIPELINE_STAGES) {
+        return HostCommandResult::InvalidPayload;
+    }
+
+    uint32_t version = pipeline->version.load(cuda::memory_order_acquire);
+    if (version & 1u) version++;
+    pipeline->version.store(version + 1u, cuda::memory_order_release);
+    __threadfence_system();
+
+    pipeline->stages[payload.stage_idx] = payload.directive;
+
+    __threadfence_system();
+    pipeline->version.store(version + 2u, cuda::memory_order_release);
+    return HostCommandResult::Ok;
+}
+
+__device__ HostCommandResult DecodeHostCommand(HostCommand& cmd)
+{
+    switch (cmd.type) {
+    case HostCommandType::SetPipeline:
+        return ApplySetPipeline(*reinterpret_cast<const SetPipelinePayload*>(cmd.payload));
+    case HostCommandType::UpdateDirective:
+        return ApplyUpdateDirective(*reinterpret_cast<const UpdateDirectivePayload*>(cmd.payload));
+    case HostCommandType::RegisterEvent:
+    case HostCommandType::UpdateEvent:
+    default:
+        return HostCommandResult::InvalidType;
+    }
+}
+
+__device__ void HostCommandDecoder()
+{
+    const ThreadLayout t = LinearThreadLayout();
+
+    while (ShouldRun()) {
+        if (t.linear_id == 0 && d_config.hcq != nullptr && d_config.pipeline != nullptr) {
+            for (uint32_t i = 0; i < CMD_QUEUE_DEPTH; i++) {
+                HostCommand& cmd = d_config.hcq->slots[i];
+                if (cmd.ready.load(cuda::memory_order_acquire) != 1u) {
+                    continue;
+                }
+                HostCommandResult result = DecodeHostCommand(cmd);
+                cmd.result = result;
+                __threadfence_system();
+                cmd.ready.store(2u, cuda::memory_order_release);
+            }
+        }
+        __syncthreads();
+        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+    }
+}
+
 
 // ======================================
 // Shared-memory layout for coordinator blocks

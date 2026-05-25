@@ -7,7 +7,21 @@ a runtime-configurable property that the host can update without recompiling. In
 `PipelineDescriptor` pinned-mapped buffer and a `HostCommandDecoder` daemon block that
 applies host-written commands atomically on-device.
 
-## Status: NOT STARTED
+## Status: PHASES 3A + 3B IN PLACE; 3C NOT STARTED
+
+- Phase 3A (Tasks 1-4): done. `StageDirective` / `PipelineDescriptor` /
+  `HostCommand` / `HostCommandQueue` contracts, DeviceConfig wiring, daemon block
+  numbering, `HostCommandDecoder` (block 6) all verified on Node_H200.
+- Phase 3B (Tasks 5-7): done. `JobIssuer` seqlock snapshot read, `SendCommand` write
+  path, developer-facing command exercise — all verified. Task 8 single-stage path
+  done; formal two-pipeline distinguishable-output test (MatrixSum vs element-wise
+  GEMM) still owed.
+- Phase 3C (Tasks 9-13): not started. Runtime path remains single-stage — `JobIssuer`
+  snapshots all `n_stages` but uses only `stages[0]`. `ScoreBoard` has no
+  `current_stage` / `n_stages` / per-stage records / `JobWaitingList`. Worker loop has
+  no `PromotionQueue`. `ScoreBoardWatcher` only checks aggregate `n_jobs_finished ==
+  n_jobs_expected` and marks `B_READY` immediately.
+- Phase 3D (Tasks 14-15): deferred until 3C lands.
 
 ---
 
@@ -76,28 +90,70 @@ ScoreBoards. Same seqlock pattern as `PipelineDescriptor`.
 
 ---
 
-## Stage Chaining Model (D2 — Resolved)
+## Stage Chaining Model (D2 / G4 — Resolved)
 
-**Decided: non-strict sequential enqueue by input batch, with asynchronous queue
-depletion across batches.**
+**Decided: non-strict sequential enqueue by input batch with a WaitingList pool +
+dual SPSC queues per worker, asymmetric drain.**
 
-For each arriving token batch, `JobIssuer` enqueues **all** jobs for **all** tiles and
-**all** stages of that batch before moving to the next batch. This ordering constraint
-applies to job *issuance*, not to worker *execution*. Workers drain `JobQueue`
-asynchronously — different workers naturally execute different stages of different
-batches simultaneously.
+For each arriving token batch, `JobIssuer` builds **all** jobs for **all** tiles of
+**all** stages of that batch before moving to the next. The issuance ordering does
+not constrain worker execution: different workers naturally execute different stages
+of different batches simultaneously. The accelerator has no batch identity — the
+host owns the (batch → output buffer) mapping; the device only routes a `Job` via
+its `output` pointer and updates its `sb`.
 
-Data-dependent jobs (GEMM `CrossStripe`, Softmax `RowStripe`) whose input tiles are not
-yet complete are inserted into `JobQueue` with a **blocked** flag. Workers skip blocked
-entries and immediately pull any ready job from anywhere in the queue.
-`ScoreBoardWatcher` lifts the blocked flag once the required per-tile, per-row, or
-per-column readiness condition is satisfied (see D2 and G8 in ROADMAP for the full
-dependency taxonomy). No worker ever stalls waiting for a single blocked entry when
-other ready work exists — the "always-working workers" invariant.
+Job placement at issue time:
 
-Multiple in-flight batches are natural: `TokenInBuffer`/`TokenOutBuffer` buffer sets
-cover the host boundaries; `IntermediateBuffer` (device HBM only) handles all inter-stage
-data without PCIe overhead. See D3 for the three-tier memory architecture.
+- **Stage 0 jobs** → `ReadyQueue[worker_id]` (the existing per-worker SPSC
+  `JobQueue`, sole producer = `JobIssuer`). Immediately executable.
+- **Stage 1+ jobs** → `JobWaitingList` on the relevant `ScoreBoard`. 1D mixed pool
+  of `Job` structs, structurally identical to `JobQueue` (`Slot slots[CAP]`,
+  `capacity`, `head`, `tail`, atomic `count`). No batch axis, no stage axis, no tile
+  axis — each `Job` already self-describes via `stage_idx`, tile coordinates, and
+  `sb*`. Not visible to workers.
+
+Promotion path:
+
+- `ScoreBoardWatcher` scans its ScoreBoard's `WaitingList` (`count` entries).
+- For each entry: reads `stage_idx` + tile coords from the `Job`, looks up
+  `sb->stage_snapshot[stage_idx - 1].dep`, evaluates the readiness condition
+  (`TileLocal` / `RowStripe` / `CrossStripe` / `FullBarrier`) against scoreboard
+  completion state.
+- Ready entries: removed from `WaitingList` (`count--`), enqueued into
+  `PromotionQueue[tile_idx % N_WORKERS_PER_DEVICE]` — a second per-worker SPSC ring
+  with the **identical struct layout** as `JobQueue`, whose sole producer is
+  `ScoreBoardWatcher`. SPSC preserved on both queues; no CAS.
+
+Worker dequeue (asymmetric drain, implemented in `src/workers.cu`):
+
+```text
+loop:
+  while PromotionQueue not empty: pop + execute   // drain priority queue
+  if ReadyQueue not empty:        pop ONE + execute
+  // recheck PromotionQueue first
+```
+
+Stage-0 jobs have no downstream waiter, so delaying any one of them costs only that
+job's own latency. Promoted (stage-1+) jobs always unblock further stages and batch
+retirement, so they get within-one-job dequeue latency. The "always-working workers"
+invariant is preserved: blocked entries never enter a worker queue, so workers never
+spin on one.
+
+Backpressure: `ReadyQueue` overflow causes `JobIssuer.try_enqueue` to fail and stall
+naturally. `WaitingList` is fixed capacity — when `count == capacity`,
+`JobIssuer` backpressures the same way. No per-batch admission counter needed.
+
+The earlier sketch (blocked-flag in a single per-worker `JobQueue`, workers skip
+blocked entries) is **rejected**: SPSC FIFO head cannot be skipped or undequeued,
+and spinning on a blocked head defeats the always-working invariant. An earlier
+3D `[batch_slot][stage][tile]` WaitingList layout is also rejected — the
+accelerator does not need batch identity. See G4 in `IMPLEMENTATION_PLAN.md` for
+the full discussion, including why dual SPSC was chosen over an MPSC upgrade with
+CAS.
+
+Multiple in-flight batches are natural: `TokenInBuffer`/`TokenOutBuffer` buffer
+sets cover the host boundaries; `IntermediateBuffer` (device HBM only) handles all
+inter-stage data without PCIe overhead (see D3).
 
 ---
 

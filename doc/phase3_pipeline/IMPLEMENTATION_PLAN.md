@@ -1,8 +1,8 @@
-# Phase 3 Pipeline Implementation Plan
+# Phase 3 Pipeline Implementation Plan And Status
 
-> **Planning-only document:** this file describes implementation work. `ROADMAP.md` is
-> the source of truth for architectural decisions; this plan mirrors those decisions and
-> calls out remaining implementation-time checks.
+> **Canonical Phase 3 planning document:** this file now owns the roadmap, decision
+> gates, implementation plan, and current status. `PROGRESS.md` remains the lightweight
+> checklist/evidence log.
 
 ## Goal
 
@@ -11,9 +11,34 @@ pipeline control layer. The host should be able to update pipeline stages and pe
 directives through a shared command queue, while device daemons apply those updates
 without relaunching the persistent kernel.
 
-## Current Baseline
+## Current Roadmap Status
 
-The repository currently has:
+| Segment | Outcome | Status | Remaining Open Decisions |
+| --- | --- | --- | --- |
+| 3A. Data contracts | Pipeline and command structures exist. | Verified on Node_H200 | — |
+| 3B. Memory wiring | Descriptor and command queue are allocated and visible to device code. | Verified on Node_H200 | — |
+| 3C. Decoder daemon | `HostCommandDecoder` consumes host commands and mutates descriptor state. | Verified on Node_H200 | — |
+| 3D. Runtime pipeline foundation | `JobIssuer` issues work from a multi-stage-capable `PipelineDescriptor`. | Verified for single-stage descriptor exercise | — |
+| 3E. Host command API | Host can send `set_pipeline` and `update_directive`. | Verified on Node_H200 | — |
+| 3F. Multi-stage execution | `n_stages > 1` executes correctly with smart blocking and per-tile readiness. | Not started | — |
+| 3G. Cleanup and docs | Compatibility policy and progress docs are accurate. | In progress | — |
+| 3H. Cross-GPU P2P wiring | `peer_sb`, `BatchContext`, JobIssuer cross-GPU routing. | Blocked (Phase 4+) | — |
+
+## Latest Verification Evidence
+
+- 2026-05-25 on Node_H200: `make clean all test-contracts test-device-agent-contracts
+  test-decoder-contracts test-host-command-contracts test-daemon-layout
+  test-jobissuer-pipeline-source test-command-exercise-source` passed with CUDA 13.0
+  `nvcc`.
+- 2026-05-25 on Node_H200: `timeout 30s env TAPID_PHASE3_EXERCISE_COMMANDS=1
+  ./build/tapid_test 0 1 2` returned `set_pipeline result=1` and
+  `update_directive result=1`, emitted repeated GPU output `PASS` lines, and was stopped
+  by `timeout` because the daemon is persistent.
+- Post-run `nvidia-smi` showed no leftover compute processes and idle GPUs.
+
+## Initial Baseline
+
+Before Phase 3 implementation, the repository had:
 
 - Persistent mega-kernel dispatch in `omni_entry`.
 - Six daemon blocks: `JobIssuer`, `ScoreBoardWatcher`, `HelpRequester`,
@@ -24,7 +49,7 @@ The repository currently has:
 - `FuncType` and `DirectiveType` carried on `TokenInBuffer`, copied to
   `TokenOutBuffer`, and copied again into each `Job`.
 
-The repository does not yet have:
+Before Phase 3 implementation, the repository did not yet have:
 
 - `StageDirective`.
 - `PipelineDescriptor`.
@@ -50,26 +75,770 @@ The repository does not yet have:
 - Do not remove token-carried `func_type`/`directive_type` until the compatibility
   policy is decided.
 
-## Decision Gates
+## Decision Ledger
 
-The ROADMAP is the source of truth for decisions. This table mirrors the currently
-resolved gates so implementation tasks do not need to re-derive them.
+### D1 - Phase 3A Scope: Single-Stage First Or Full Multi-Stage Immediately
 
-| ID | Decision | Why It Matters | Blocks |
-| --- | --- | --- | --- |
-| D1 | Is Phase 3A allowed to be single-stage only? | **RESOLVED: multi-stage-capable path immediately (Option B).** `JobIssuer`, `ScoreBoard`, buffers, and command handling shaped for `n_stages > 1` from the start. | — |
-| D2 | Stage chaining model. | **RESOLVED: non-strict sequential enqueue by batch with smart blocking.** `JobIssuer` enqueues all stages/tiles per batch upfront; blocked jobs skipped by workers; `ScoreBoardWatcher` lifts block flags on readiness. "Always-working workers" design. | — |
-| D3 | Intermediate buffer strategy. | **RESOLVED: three-tier (IntermediateBuffer HBM pool).** | — |
-| D4 | Pipeline descriptor ownership. | **RESOLVED: per-device `PipelineDescriptor`; `HostScheduler` fans out.** Each `DeviceAgent` owns its descriptor. `SET_PIPELINE`/`UPDATE_DIRECTIVE` iterate all agents. | — |
-| D5 | Host command producer location. | **RESOLVED: HostScheduler global API; DeviceAgent per-device queue.** | — |
-| D6 | Command queue shape. | **RESOLVED: scan-all fixed slots, SPSC.** | — |
-| D7 | Command acknowledgement semantics. | **RESOLVED: status-bearing blocking completion (Option C).** Host waits for `ready==2` with configurable timeout; result code distinguishes success, validation failure, and unknown command type. | — |
-| D8 | `CMD_PAYLOAD_BYTES` and max stage count. | **RESOLVED: MAX_PIPELINE_STAGES=16, CMD_PAYLOAD_BYTES=328.** Shape arrays removed from static payload (G2); `sizeof(SetPipelinePayload)` = 4 + 16×20 = 324 → 328. | — |
-| D9 | Consistency protocol. | **RESOLVED: seqlock.** | — |
-| D10 | Startup pipeline policy. | **RESOLVED: long-term null stage; pre-Python compatibility installs a default full-layer demo pipeline and dummy inputs.** Token metadata remains compatibility/debug only until Task 14. | — |
-| D11 | Verification strategy. | **RESOLVED: comprehensive output-value, trace, invalid-command, blocked-job, and buffer-reuse checks.** | — |
-| D12 | Doc update timing. | **RESOLVED: continuous.** | — |
-| D13 | AllReduce partial accumulation mechanism. | **RESOLVED: atomicAdd via `Job.accumulate` flag — no new `FuncType`.** Workers use `atomicAdd` when flag set; plain store otherwise. Communication implicit in `job.output` P2P address. | Task 1 (add `accumulate` field to `Job`) |
+**Open question:** Should the first implementation milestone support only
+`stages[0]`, or should it support `n_stages > 1` from the start?
+
+**Option A: single-stage first**
+- Pros: proves descriptor, command queue, decoder, seqlock, and host command path with
+  minimal scheduler disruption.
+- Cons: requires a second pass through `ScoreBoardWatcher` and buffer lifecycle for
+  multi-stage.
+
+**Option B: full multi-stage immediately**
+- Pros: avoids temporary single-stage-only semantics.
+- Cons: couples descriptor transport with the hardest scheduling and buffer questions.
+
+**Decided: implement a multi-stage-capable runtime path immediately (Option B).**
+
+Phase 3 should not bake in a single-stage-only semantic. The initial executable pipeline
+may still be a small/default pipeline for testability, but `JobIssuer`, `ScoreBoard`,
+intermediate buffers, and command payload handling should be shaped around `n_stages > 1`
+from the start.
+
+**Current state:** resolved.
+
+### D2 - Stage Chaining Model
+
+**Question:** Should stages execute sequentially per token (one token traverses all
+stages before the next token enters), or should different tokens be allowed to occupy
+different stages simultaneously (pipelined)? Sequential fits the existing
+scoreboard-per-batch model; pipelined offers higher throughput but requires separate
+buffer sets and scoreboard tracking per in-flight token.
+
+**Decided: non-strict sequential enqueue by input batch, with asynchronous queue
+depletion across batches.**
+
+For one arriving token batch, `JobIssuer` must enqueue all jobs for all tiles and all
+stages belonging to that batch before moving on to the next batch. This ordering applies
+to job issuance, not to worker completion. Workers may naturally execute different
+batches at different stages at the same time because the job queues drain asynchronously.
+
+Data-dependent stages such as GEMM/GEMV must not stall workers waiting on a row/column
+stripe. The chosen mechanism (see G4 for full discussion) is a two-tier structure: a
+per-ScoreBoard `JobWaitingList` holds prebuilt stage-1+ jobs until their
+`StageDependency` is satisfied; `ScoreBoardWatcher` then promotes ready jobs into a
+dedicated per-worker `PromotionQueue` (second SPSC ring) while stage-0 jobs continue
+to flow through the existing `ReadyQueue`. Workers run an asymmetric drain
+(`PromotionQueue` fully → one `ReadyQueue` pop → recheck). Blocked entries never enter
+a worker queue, so the "always-working workers" invariant is structural rather than
+guarded by skip logic.
+
+**Current state:** resolved. This supersedes both the earlier strict "one token
+traverses all stages before the next token enters" wording and the earlier "blocked
+flag in a single per-worker JobQueue with skip-over" sketch.
+
+### D3 - Intermediate Buffer Strategy
+
+**Question:** Where does the output of stage k live before becoming input to stage k+1?
+Options considered: reuse `TokenOutBuffer` (pinned-mapped, host-visible — creates PCIe
+overhead and host buffer collision risk), pointer-swap between existing token buffers
+(same problems), or a dedicated `IntermediateBuffer` pool. The key constraint is that
+intermediate data must never be visible to the host as a final output, and inter-stage
+accesses must not pay PCIe cost.
+
+**Decided: three-tier memory architecture.**
+
+```
+TokenInBuffer  (cudaHostAllocMapped struct + cudaMalloc HBM matrix)
+  — host→GPU boundary only; PCIe access for metadata is acceptable here
+       ↓ stage 0 reads HBM matrix (fast); reads struct fields once (PCIe, one-time)
+IntermediateBuffer[0 .. MAX_BARRIER_FREE_DEPTH]
+  — cudaMalloc HBM only; plain float* + dims; no pinned struct, no status atomics
+       ↓ all intermediate stages: pure HBM reads/writes, zero PCIe overhead
+TokenOutBuffer (cudaHostAllocMapped struct + cudaMalloc HBM matrix)
+  — GPU→host boundary only; ScoreBoardWatcher writes B_READY here (one PCIe write)
+```
+
+No ping-pong between `TokenInBuffer` and `TokenOutBuffer` even for `FullBarrier`
+pipelines. All inter-stage data lives in `IntermediateBuffer` (HBM). PCIe touches
+reduced to exactly two per token: one struct read at stage 0, one struct write at final
+stage.
+
+`IntermediateBuffer` pool size = `MAX_BARRIER_FREE_DEPTH + 1`, allocated once at
+`DeviceAgent` init via `cudaMalloc`. `MAX_BARRIER_FREE_DEPTH = 2` compile-time constant
+in `config.cuh`. Host validates `SET_PIPELINE` and rejects pipelines where the maximum
+contiguous run of non-`FullBarrier` stages exceeds this depth.
+
+`ScoreBoard.input` and `ScoreBoard.output` must accommodate both boundary buffer types
+(`TokenInBuffer*`, `TokenOutBuffer*`) and intermediate buffer type (`float*` + dims).
+`ScoreBoardWatcher` uses `current_stage` (G3) to determine which type applies on
+completion and whether to mark `B_READY` (final stage) or advance to the next stage.
+
+**Current state:** resolved.
+
+### D4 - Pipeline Descriptor Ownership
+
+**Question:** Is the active pipeline one shared descriptor for all logical devices,
+or one descriptor per `DeviceAgent`? A shared descriptor means all devices see the same
+pipeline but requires careful command ack and partial-update semantics across devices. A
+per-device descriptor matches existing per-device config ownership and allows targeted
+updates, but forces the host to fan out any global pipeline change to all agents.
+
+**Clarified split: static descriptor vs active pipeline state.**
+
+If "descriptor" means the static stage chain, the current decision is one logical
+pipeline definition shared by all devices: all devices should respect the same stage
+sequence. If "active pipeline" means the runtime progress of work through that chain,
+then active state is per device: each device has its own loosely connected progress bars,
+scoreboards, buffers, and queues, without strict lockstep across devices.
+
+**Decided: per-device `PipelineDescriptor` (Option B). `HostScheduler` fans out.**
+
+Each `DeviceAgent` allocates and owns its `PipelineDescriptor` (pinned-mapped). On
+`SET_PIPELINE` or `UPDATE_DIRECTIVE`, `HostScheduler` iterates all relevant `DeviceAgent`
+instances and calls their command API; each agent writes to its own descriptor. Matches
+existing per-device ownership pattern (`DeviceConfig`, scoreboards, job queues). All
+devices carry the same stage chain under normal operation; heterogeneous roles deferred
+to Phase 4+.
+
+**Current state:** resolved.
+
+### D5 - Host Command API Owner
+
+**Question:** Which host component owns command serialization — `DeviceAgent`,
+`HostScheduler`, or a dedicated command service?
+
+**Decided: layered ownership. `DeviceAgent` owns the device communication interface;
+`HostScheduler` orchestrates by iterating those interfaces.**
+
+`DeviceAgent` owns the per-device `HostCommandQueue` and exposes the API for sending
+commands to its device. `HostScheduler` already owns all `DeviceAgent` instances and
+coordinates cross-device operations, so global pipeline commands iterate over the
+relevant agents and call their command API. Per-device targeted updates go through the
+same `DeviceAgent` interface.
+
+The "dedicated command service" option remains underspecified: unless it can avoid
+iterating over `DeviceAgent` instances while still reaching all devices, it adds a layer
+without changing the routing problem. Reconsider only when the Python bridge introduces
+a concrete external API boundary.
+
+**Current state:** resolved.
+
+### D6 - Command Queue Shape
+
+**Question:** How should host commands be queued between host producer and device
+consumer? Options range from scan-all fixed slots (simple, no strict FIFO) to an SPSC
+ring with head/tail (FIFO, cheap) to MPSC (supports concurrent producers). Key
+considerations: command volume is low (user-initiated pipeline updates), only one host
+thread produces commands, strict FIFO ordering is not required.
+
+**Decided: scan-all fixed slots, SPSC (Option A).**
+
+Host is sole producer; `HostCommandDecoder` is sole consumer. The corrected `SendCommand`
+implementation scans all `CMD_QUEUE_DEPTH` slots for state 0 or 2 and claims with a
+plain release-store (no CAS needed — SPSC). Decoder scans all slots each iteration.
+Command volume is low (user-initiated pipeline updates only). FIFO ordering is not
+required; all that matters is eventual consumption.
+
+**Current state:** resolved.
+
+### D7 - Acknowledgement And Error Semantics
+
+**Question:** What does the host learn after posting a command? Fire-and-forget is
+simplest but makes invalid commands hard to detect. Blocking ack (host waits for
+`ready==2`) is easy to reason about. Status-bearing completion supports error codes and
+a Python API but requires more fields.
+
+**Decided: status-bearing completion (Option C).**
+
+Pipeline commands are rare, and the later Python bridge needs robust feedback. The host
+waits for command completion with a configurable timeout, and completion includes a result
+code written by `HostCommandDecoder`. `ready==2` means the slot is complete and reusable;
+the status/result field distinguishes success, validation failure, unknown command type,
+and other decoder-side errors.
+
+**Current state:** resolved.
+
+### D8 - Payload Size And Max Stage Count
+
+**Question:** How many stages must `SET_PIPELINE` support, and how large must
+`CMD_PAYLOAD_BYTES` be to fit a full `SetPipelinePayload`? The original sketch used
+`MAX_PIPELINE_STAGES = 16` and `CMD_PAYLOAD_BYTES = 128`, but these are inconsistent:
+16 `StageDirective` entries overflow 128 bytes once alignment is accounted for.
+
+**Decided: `MAX_PIPELINE_STAGES = 16`; command payload sizing follows the revised G2
+runtime-shape decision.**
+
+`sizeof(StageDirective)` = **20 bytes**: FuncType:1 + DirectiveType:1 + StageDependency:1
++ _pad:1 + KernelParams union:16 (union width = GemmParams = 3×uint32 + 4×uint8 = 16).
+
+G2 no longer assumes all output extents are known at `SET_PIPELINE` time. Some shapes,
+especially the number of tokens routed to a specific expert, are decided JIT. Therefore
+static pipeline payloads should carry stage directives and compile-time/static shape
+constraints only; per-batch extents, tile-grid counts, and intermediate write offsets
+belong in runtime records such as `ScoreBoard`/`BatchContext`, filled by `JobIssuer` or
+device workers as the batch becomes concrete.
+
+With shape arrays removed from the static pipeline payload, the current payload estimate
+is `sizeof(SetPipelinePayload)` = 4 (n_stages) + 16×20 (stages) = 324 bytes; rounded to
+**328** bytes. Re-check this with `static_assert` when the concrete status-bearing
+command fields from D7 are added.
+
+MAX_PIPELINE_STAGES = 16 confirmed by minimum LLM layer analysis: one full transformer
+layer (Attention → TP AllReduce → MoE → EP AllReduce) requires up to 16 named stages.
+Earlier values of 128 and 264 are too small. 456 belonged to the rejected static
+per-stage shape-array design; 328 is the current estimate before D7 status fields are
+finalized.
+
+**Current state:** resolved.
+
+### D9 - Descriptor Consistency Protocol
+
+**Question:** How should `JobIssuer` (reader) avoid seeing a partial `PipelineDescriptor`
+while `HostCommandDecoder` (writer) is updating it? Two main approaches: seqlock version
+counter (version goes odd during write, even when stable; reader retries on odd or
+changed version) vs. double-buffered descriptor swap (writer fills inactive copy, then
+atomically swaps active index; readers always see a complete snapshot). Seqlock is
+simpler and avoids duplicate storage; double-buffer avoids reader spinning but needs an
+extra descriptor allocation and atomic index.
+
+**Decided: seqlock version counter (Option A).**
+
+Writer (`HostCommandDecoder`) increments version to odd before write, increments to even
+after `__threadfence_system()`. Reader (`JobIssuer`) loads version with acquire, reads
+fields, fences, re-loads version; retries if odd or changed. Protocol is fully specified
+in `impl_pipeline_descriptor.md`. See G6 for a note on verifying fence correctness under
+CUDA `thread_scope_system` before Task 5 ships.
+
+**Current state:** resolved.
+
+### D10 - Startup Compatibility And Source Of Truth
+
+**Question:** What is the initial pipeline state on startup, and what happens to the
+existing token-carried `func_type`/`directive_type` fields? The descriptor must be
+initialized to something before any host `SET_PIPELINE` call, or existing tests and demos
+will break. The correct default must match what the current codebase actually dispatches,
+not what the roadmap examples illustrate.
+
+**Decided: support a startup "null" stage, with a default full-layer demo pipeline for
+the pre-Python era.**
+
+Long term, after launch the daemon-worker system starts in a null state: persistent
+loops spin, but no execution occurs until both data and a pipeline definition exist. If
+data arrives first, it waits and subsequent data is blocked at the token queue until a
+pipeline is defined. If a pipeline arrives first, it is stored and waits for data.
+
+For the current pre-Python implementation, keep compatibility by installing a default
+full-stage demo pipeline and dummy input data at startup. The old MatrixSum/GEMM dummy
+path should evolve toward one full LLM layer: dummy matrices request a specific expert,
+and the default pipeline exercises the full layer shape instead of a single operation.
+Token-carried `func_type` and `directive_type` remain as compatibility/debug fields until
+Task 14 cleanup.
+
+**Current state:** resolved.
+
+### D11 - Verification Strategy
+
+**Question:** What evidence is required to consider each milestone done?
+
+**Decided: comprehensive output-value, trace, and edge-case checks.**
+
+Phase 3A–3B: verify descriptor/command plumbing, startup null/default behavior, command
+ack status codes, and deterministic output changes when the runtime pipeline changes.
+Phase 3F: add per-stage completion traces (command ack state, scoreboard version,
+descriptor version, stage index, tile readiness, WaitingList `count` and promotion
+event counts per ScoreBoard) in addition to output-value checks. Tests must cover
+successful multi-stage flow, data-dependent stage-1+ jobs sitting in `JobWaitingList`
+and later being promoted into `PromotionQueue` when their `StageDependency` is
+satisfied, invalid command rejection, and intermediate buffer reuse without leaks or
+stale reads.
+
+**Current state:** resolved.
+
+### D12 - Documentation Update Timing
+
+**Question:** Should docs be updated continuously or only at verified milestones?
+
+**Decided: continuous updates.**
+
+Design decisions are recorded as they are made (this session being an example). Progress
+docs updated after each verified task. Rationale: decisions resolved in conversation are
+perishable — recording them immediately prevents re-derivation in later sessions.
+
+**Current state:** resolved.
+
+---
+
+> The following questions (G1–G7) were not in the original decision ledger. They are
+> narrower than D1–D12 but must be answered before the relevant tasks can be implemented
+> correctly.
+
+### G1 - Command Slot Reclaim: Who Resets ready=2 Slots
+
+**Question:** After `HostCommandDecoder` stores `ready=2`, who makes the slot available
+for reuse? If nobody resets, all 32 slots fill after 32 commands and the queue is dead.
+
+**Decided: host reuses state-2 slots directly (Option A).**
+
+`SendCommand` treats `ready==2` as available and overwrites with the new payload before
+storing `ready=1`. The acquire load on the `state` value in `SendCommand` synchronizes
+with the decoder's release store of `2`, guaranteeing the payload area is no longer being
+read. No explicit `store(0)` needed. This is already implemented correctly in the
+corrected `SendCommand` sketch in `impl_host_command_decoder.md`.
+
+**Current state:** resolved.
+
+### G2 - Output Shape Tracking Across Stages
+
+**Question:** `StageDirective` carries tiling parameters but no output dimension fields.
+For multi-stage chaining, what tells the runtime the output shape of stage k?
+
+**Decided: static descriptor plus JIT runtime shape records.**
+
+The host cannot know every output extent at `SET_PIPELINE` time. For example, the number
+of tokens routed by the gate to a specific expert is known only when that batch arrives.
+The static descriptor should describe the chain of operations, tiling policy, and static
+dimension constraints. Runtime records should carry batch-specific shape entries:
+effective token count, tile-grid dimensions, and per-stage write offsets into
+preallocated intermediate buffers.
+
+Intermediate buffers remain preallocated at compile-time/device-init capacity. JIT shape
+handling changes where a worker writes within an intermediate buffer block; it should not
+trigger reallocation. The most straightforward implementation is to extend the relevant
+`ScoreBoard`/`BatchContext` per-stage records with runtime shape and offset fields, then
+let `JobIssuer` and workers fill them as concrete routed batches arrive.
+
+**Current state:** resolved. The previous C1/C2 static `out_rows`/`out_cols` payload
+options are refactored away by this decision; see D8 for the revised payload-size note.
+
+### G3 - Stage Tracking Field In ScoreBoard
+
+**Question:** `ScoreBoard` has no `current_stage` field. For multi-stage execution,
+`ScoreBoardWatcher` must know when to advance vs. mark `B_READY`.
+
+**Decided: add `current_stage: uint32_t` and `n_stages: uint32_t` to `ScoreBoard`
+(Option A).**
+
+`ScoreBoardWatcher` increments `current_stage` bookkeeping after each stage's tiles
+complete and **promotes** newly-ready stage-`k+1` jobs from the per-ScoreBoard
+`JobWaitingList` (1D mixed pool) into the destination worker's `PromotionQueue` (via
+the G4 dual-SPSC mechanism — jobs are pre-built by `JobIssuer` at batch arrival and
+parked in the WaitingList, not re-issued per stage). When `current_stage == n_stages
+- 1` and all jobs finish, it marks `B_READY`. WaitingList capacity is recycled
+implicitly through FIFO drain — no per-batch slot accounting. Also stores a snapshot
+of the pipeline `StageDirective` array
+for the in-flight token (resolves G5 — see below). `epoch_id` is not a replacement for
+`current_stage`, but an epoch-like entry remains useful in per-stage records for tracking
+which batch/stage observation a completion belongs to.
+
+**Current state:** resolved.
+
+### G4 - Stage 1+ Job Issue Mechanism
+
+**Question:** When `ScoreBoardWatcher` detects stage k complete, how does it trigger
+stage k+1 without calling `JobIssuer` directly, and without violating the
+"always-working workers" invariant by parking blocked entries at the head of an SPSC
+worker queue?
+
+**Decided: WaitingList pool + dual SPSC queues per worker with asymmetric drain.**
+
+The earlier "blocked-flag in single JobQueue, workers skip blocked entries" sketch is
+**rejected**. SPSC ring is FIFO from the consumer side: head cannot be skipped without
+dequeueing, an entry cannot be "put back", and spinning on a blocked head defeats the
+always-working invariant.
+
+Design principle: the accelerator (GPU/NPU/XPU) does not need a batch identity. The
+host owns the (batch → output buffer) mapping; the device only routes a `Job` to its
+`output` pointer and updates its `sb`. Every `Job` is already self-describing —
+`stage_idx`, tile coordinates (`output_row_beg/col_beg/end`), and `sb*` are enough
+for `ScoreBoardWatcher` to test readiness without any batch index.
+
+Replacement structure:
+
+1. **`JobWaitingList` per ScoreBoard** — 1D mixed pool of `Job` structs in device
+   HBM. **Structurally identical to `JobQueue`** (`Slot slots[CAP]`, `capacity`,
+   `head`, `tail`, `count`). Same compile-time `JOBQUEUE_CAPACITY`. No batch axis,
+   no stage axis, no tile axis — stage-1+ jobs of any stage live mixed in the pool.
+   `count` is atomically incremented by `JobIssuer` on enqueue and decremented by
+   `ScoreBoardWatcher` on promotion.
+
+2. **`ReadyQueue` per worker** = the existing `JobQueue` (SPSC FIFO,
+   `JOBQUEUE_CAPACITY = 128`). Sole producer: `JobIssuer`. Consumer: worker.
+
+3. **`PromotionQueue` per worker** — second SPSC FIFO with the **identical struct
+   layout** as `JobQueue`. Same `Slot`, same `capacity` / `head` / `tail` / `count`
+   fields, same compile-time capacity. Sole producer: `ScoreBoardWatcher`. Consumer:
+   worker. No CAS.
+
+Issue path:
+
+- `JobIssuer` writes stage-0 jobs directly to the destination worker's `ReadyQueue`
+  (unchanged from Phase 3A/3B).
+- `JobIssuer` writes stage-1+ jobs into the relevant ScoreBoard's `WaitingList`
+  (FIFO enqueue into the mixed pool; `count` incremented atomically). It never
+  revisits these jobs.
+- Admission: `JobIssuer.try_enqueue` on `WaitingList` fails when
+  `count == capacity`; `JobIssuer` backpressures. Same shape as `ReadyQueue`
+  overflow.
+
+Promotion path:
+
+- `ScoreBoardWatcher` scans its ScoreBoard's `WaitingList` (`count` entries). For
+  each entry it reads `stage_idx` and tile coords from the `Job`, looks up
+  `sb->stage_snapshot[stage_idx - 1].dep`, and evaluates the per-tile / per-row /
+  per-column readiness condition against scoreboard completion state.
+- On a ready entry: remove from `WaitingList`, decrement `count`, enqueue into
+  `PromotionQueue[tile_idx % N_WORKERS_PER_DEVICE]` (same dispatch rule `JobIssuer`
+  uses for `ReadyQueue`). Scan cost is `O(WaitingList.count)` per pass — bounded by
+  `JOBQUEUE_CAPACITY`, run by a dedicated daemon.
+- When final-stage tiles retire, `ScoreBoardWatcher` marks the corresponding
+  `TokenOutBuffer` `B_READY` via existing path. WaitingList entries for that batch
+  were already drained as part of promotion; no per-batch slot bookkeeping needed,
+  no per-batch admission gate.
+
+Worker dequeue policy (asymmetric drain):
+
+```text
+loop:
+  while PromotionQueue not empty:
+      pop + execute
+  if ReadyQueue not empty:
+      pop ONE + execute          // do not drain ReadyQueue
+  // loop back; recheck PromotionQueue first thing
+  idle only if both empty
+```
+
+`PromotionQueue` is drained to empty; `ReadyQueue` is popped one job at a time and the
+loop returns to check `PromotionQueue` again. Rationale:
+
+- Stage-0 jobs (ReadyQueue) have no downstream waiter yet. Delaying any one of them
+  costs only that job's own latency.
+- Promoted jobs (PromotionQueue) always have downstream dependents, including the
+  retirement of an older batch. Delaying them amplifies latency for the whole pipeline.
+- Worst-case promoted-job dequeue latency is bounded by one stage-0 job duration, not
+  by `JOBQUEUE_CAPACITY`.
+- Throughput is preserved because `ReadyQueue` still drains over time; if it overflows,
+  `JobIssuer.try_enqueue` fails and `JobIssuer` naturally backpressures.
+
+Backpressure (resolves the "WaitingList explosion" failure mode):
+
+- `WaitingList` is a fixed-capacity 1D pool. When `count == capacity`,
+  `JobIssuer.try_enqueue` fails and `JobIssuer` backpressures. Self-regulating; no
+  per-batch admission counter needed.
+
+Why dual SPSC and not MPSC (Option A in the design discussion):
+
+- MPSC `ReadyQueue` (CAS) lets the fast `JobIssuer` consistently beat the
+  event-driven `ScoreBoardWatcher` to the tail slot, starving promotion latency and
+  forcing reserved-headroom heuristics.
+- Dual SPSC keeps each queue lock-free with plain release-stores, gives promotion a
+  dedicated path it cannot lose, and pushes priority enforcement into the worker
+  dequeue loop where it belongs.
+
+Storage cost (conservative — sized to bring up Phase 3C without OOM; tune later):
+
+- `JobWaitingList`: `JOBQUEUE_CAPACITY × sizeof(Slot)` per ScoreBoard.
+- `PromotionQueue`: `JOBQUEUE_CAPACITY × sizeof(Slot)` per worker.
+- All three structures (`ReadyQueue`, `PromotionQueue`, `WaitingList`) share the
+  same compile-time capacity.
+- HBM budget check during Task 9 must verify
+  `N_SCORE_BOARD × sizeof(JobQueue)` (WaitingList) +
+  `N_WORKERS_PER_DEVICE × sizeof(JobQueue)` (PromotionQueue) fits H200 headroom.
+  If tight, shrink `JOBQUEUE_CAPACITY` uniformly.
+
+The older `StageWorkQueue` and "blocked flag in JobQueue" sketches are superseded.
+Earlier 3D `[batch_slot][stage][tile]` WaitingList layout is also superseded by the
+1D mixed-pool design above.
+
+**Current state:** resolved.
+
+### G5 - Descriptor Snapshot Timing For Stage 1+ Jobs
+
+**Question:** Stage k+1 jobs are triggered later than stage 0. Should they use the
+snapshot from stage 0 or re-snapshot the descriptor?
+
+**Decided: one snapshot per token taken at stage 0, stored in `ScoreBoard`.**
+
+`ScoreBoard` gains a `stage_snapshot[MAX_PIPELINE_STAGES]` field (array of
+`StageDirective`) copied from the seqlock snapshot when stage 0 is issued. All
+subsequent stages read from this stored snapshot, not from `PipelineDescriptor` directly.
+A `SET_PIPELINE` arriving mid-token takes effect for the *next* token, not the current
+one. Semantics are simple: a token's pipeline is fixed at the moment it enters the system.
+Storage cost: `MAX_PIPELINE_STAGES × sizeof(StageDirective)` = 16 × 20 = 320 bytes per
+active `ScoreBoard` entry — acceptable given `N_SCORE_BOARD` is a small compile-time
+constant.
+
+**Current state:** resolved.
+
+### G6 - Seqlock Reader Fence Correctness On GPU
+
+**Open question:** The reader sketch in `impl_pipeline_descriptor.md` uses:
+
+```cpp
+v1 = pipeline->version.load(acquire);   // acquire load
+// ... read struct fields ...
+__threadfence_system();                  // fence before re-read
+v2 = pipeline->version.load(acquire);
+```
+
+The `acquire` on v1 prevents the struct reads from being reordered *before* v1. The
+`__threadfence_system()` prevents v2 from being reordered *before* the struct reads.
+Together they implement the seqlock reader protocol.
+
+**Ambiguity:** under the CUDA memory model for reads of pinned mapped (host-accessible)
+memory from a device thread, does `cuda::memory_order_acquire` on the v1 load provide
+the same happens-before guarantee as it does for device-scope atomics? The writer is
+`HostCommandDecoder` (a device thread writing pinned-mapped memory with
+`thread_scope_system`), so the system scope should propagate. This should be verified
+against the CUDA programming guide for `thread_scope_system` acquire/release semantics.
+
+**Decided implementation choice: keep the system-scope seqlock protocol.**
+
+- `PipelineDescriptor.version` uses `cuda::atomic<uint32_t, cuda::thread_scope_system>`.
+- Writer (`HostCommandDecoder`) publishes odd version, applies descriptor writes, calls
+  `__threadfence_system()`, then publishes the next even version with release ordering.
+- Reader (`JobIssuer`) loads `version` with acquire, reads `n_stages` and stage records
+  into a local snapshot, calls `__threadfence_system()`, then re-loads `version` with
+  acquire and accepts the snapshot only if both versions match and are even.
+- The accepted snapshot is fixed for the token/batch being issued; a concurrent command
+  affects subsequent issue cycles, not jobs already built from a previous snapshot.
+
+**Empirical verification:** verified on Node_H200 on 2026-05-25 with the persistent
+kernel running and `TAPID_PHASE3_EXERCISE_COMMANDS=1`. The host issued `SET_PIPELINE`
+and `UPDATE_DIRECTIVE` through the live `HostCommandQueue`; both returned
+`HostCommandResult::Ok` (`1`) and subsequent output batches continued to pass value
+checks. This validates the implemented command publication and reader snapshot path for
+the current single-stage descriptor exercise.
+
+**Residual risk:** this is not yet a stress proof of rapid descriptor mutation racing
+with deep multi-stage execution. Phase 3C should add a targeted seqlock stress test with
+repeated descriptor updates while batches are being issued, plus invalid-payload checks,
+before treating G6 as fully covered for multi-stage runtime switching.
+
+**Current state:** resolved for Phase 3A/3B command plumbing; stress coverage remains
+required before full Phase 3 completion.
+
+### G7 - HostCommandDecoder Block Thread Count
+
+**Question:** How many threads per block does `HostCommandDecoder` use?
+
+**Decided: single thread (thread 0 only).**
+
+SPSC sole-consumer guarantee means no concurrent consumer threads. Serial scan has no
+descriptor write races and no need for CAS on slot claim. Lowest logic cost. In the
+current `omni_entry` launch all daemon/worker blocks use the common worker block shape;
+`HostCommandDecoder` still executes only on `thread 0`, so the extra threads immediately
+idle at synchronization points. A future launch-shape cleanup can split daemon block
+thread counts, but it is not required for correctness.
+
+**Current state:** resolved.
+
+### G8 - Per-Stage Dependency Model And Intermediate Buffer Pool Sizing
+
+**Context:** Not all stage transitions require a global barrier. The correct dependency
+is per-output-tile: each output tile of stage k can be issued as soon as its specific
+input tiles from stage k-1 are ready. "Ready" depends on the kernel:
+
+| Kernel | Output tile (r,c) depends on |
+|---|---|
+| ReLU, GELU, SiLU, MatrixSum | input tile (r,c) only — 1-to-1 |
+| Softmax | all input tiles in row r — row stripe |
+| GEMM | all input tiles in row r of left matrix AND column c of right matrix — cross-stripe |
+| FullBarrier (fallback) | all input tiles — conservative |
+
+A binary `barrier_before` flag does not express this. GEMM receiving streamed input can
+issue output job (r,c) only after a row-r stripe of the left input AND a col-c stripe of
+the right input have arrived — not all tiles, but not one tile either. Softmax needs the
+full input row to compute its normalization denominator.
+
+**Decided: replace `barrier_before: bool` with `dep: StageDependency` enum.**
+
+```cpp
+enum class StageDependency : uint8_t {
+    TileLocal,    // output (r,c) needs input (r,c) only          — elementwise ops
+    RowStripe,    // output (r,c) needs all input tiles in row r  — Softmax
+    CrossStripe,  // output (r,c) needs row r of left + col c of right — GEMM
+    FullBarrier,  // all input tiles before any output            — conservative fallback
+};
+
+struct StageDirective {
+    FuncType        func;
+    DirectiveType   tiling;
+    uint32_t        tile_mb, tile_nb, tile_kb;
+    StageDependency dep;
+};
+```
+
+`FullBarrier` uses current `ScoreBoardWatcher` B_READY path. All non-FullBarrier
+dependency types require per-output-tile readiness tracking at the receiving stage and
+additional intermediate buffers (see below). `dep` can be inferred from `func` by the
+host at `SET_PIPELINE` validation time; the field exists for explicit override.
+
+Stages where dep is NOT FullBarrier require intermediate buffers because the sending
+stage may still be writing to its output buffer while the receiving stage has already
+started reading completed tiles from it.
+
+**Decided: compile-time constant `MAX_BARRIER_FREE_DEPTH` in `config.cuh`.**
+
+- Buffer pool size = `MAX_BARRIER_FREE_DEPTH + 1` intermediate buffers, allocated once
+  at `DeviceAgent` init via `cudaMalloc` device HBM. Cannot be reallocated while the
+  persistent kernel runs.
+- Consistent with existing compile-time sizing constants (`N_WORKERS_PER_DEVICE`,
+  `JOBQUEUE_CAPACITY`, etc.).
+- Host validates `SET_PIPELINE` at command time: rejects any pipeline whose contiguous
+  barrier-free run exceeds `MAX_BARRIER_FREE_DEPTH`. Device never sees an invalid config.
+- Changing the cap requires recompile. Acceptable: inference engine operators know their
+  model architecture at deployment time.
+
+**Resolved sub-decisions:**
+
+1. **Default value of `MAX_BARRIER_FREE_DEPTH`: decided 2.**
+
+   Minimal buffer plan for `matmul -> (act -> act -> act) -> matmul`: input buffer,
+   output from the first matmul, output from the chained activations, for three
+   independent buffers total. The first matmul input can be reused as the second matmul
+   output. Therefore `MAX_BARRIER_FREE_DEPTH = 2`, requiring `2 + 1 = 3`
+   intermediate buffers.
+
+   **Practical note:** pure activation chains (act→act→act) are almost always kernel-fused
+   in real inference engines and never appear as separate pipeline stages. The primary
+   use case for non-`FullBarrier` chaining is mixed pipelines like matmul→norm+act where
+   norm and act are fused but the matmul output is tile-independent for the fused kernel.
+
+   **Multi-GPU communication model (DECIDED — no collectives):**
+   AllReduce, AllToAll, AllScatter are eliminated. They require a global barrier that
+   stalls all workers and drains `JobQueue` to zero.
+
+   **Replacement: tile-level P2P continuation.** After `cudaEnablePeerAccess`, peer GPU
+   HBM is directly addressable. `JobIssuer` sets:
+   - `job.output = peer_hbm_ptr` — worker writes tile result directly to destination GPU
+     via NVLink; no kernel changes needed, all kernels write to `job.output[...]`.
+   - `job.sb = peer_sb[target_gpu][sb_idx]` — worker's `n_jobs_finished.fetch_add()` is
+     a P2P atomic; `ScoreBoardWatcher` on target GPU handles downstream job posting as
+     normal.
+
+   New `DeviceConfig` field: `ScoreBoard** peer_sb[N_DEVICES]` (same pattern as
+   `peer_hrq`, `peer_hgl`).
+
+   `StageDependency` applies uniformly across local and cross-GPU transitions:
+   `TileLocal` unblocks on each tile arrival, `CrossStripe` waits for row+col stripe,
+   etc. The transport layer (local HBM vs NVLink) is invisible to the dependency model.
+
+   Cross-GPU transport wiring (`peer_sb` allocation, `JobIssuer` cross-GPU routing logic)
+   is **Phase 4+**. The `StageDependency` model, `StageDirective.CommParams`, and
+   `BatchContext` buffer are designed in Phase 3 to avoid rework later.
+
+   See also: D13 (AllReduce accumulation) below.
+
+2. **Per-output-tile readiness tracking mechanism: decided by expanding `ScoreBoard`.**
+
+   Non-FullBarrier `dep` types require
+   the issuer to determine, for each candidate output tile (r,c) of stage k, whether its
+   specific input dependencies from stage k-1 are satisfied:
+   - `TileLocal`: is input tile (r,c) done? → single bit per tile
+   - `RowStripe`: are all tiles in input row r done? → per-row counter or bitmap
+   - `CrossStripe`: are all tiles in input row r of A AND column c of B done? → per-row
+     AND per-column counters; output job (r,c) issues when both saturate
+
+   Current `ScoreBoard` tracks only `n_jobs_finished` as a global batch counter. Expand
+   scoreboard entries so they track exact tile completion and the derived row/column
+   readiness needed by `StageDependency`. `n_jobs_finished` can remain as an aggregate,
+   but it is no longer sufficient for issuing dependent jobs. This expanded scoreboard
+   state is also what lifts smart-blocking flags in `JobQueue`.
+
+3. **Decided: intermediate buffers are device-only HBM (`cudaMalloc`), not
+   pinned-mapped.**
+
+   Current layout per token:
+   ```
+   TokenInBuffer struct  — cudaHostAllocMapped (pinned DRAM, PCIe-accessed from device)
+     └─ .matrix          — cudaMalloc (HBM, fast device access)
+   TokenOutBuffer struct — cudaHostAllocMapped (pinned DRAM)
+     └─ .matrix          — cudaMalloc (HBM)
+   ```
+
+   The problem with ping-ponging between TokenIn and TokenOut across stages is not the
+   matrix data (already HBM) but the **struct metadata** (status, epoch_id, expert,
+   func_type) — all pinned-mapped and PCIe-accessed by device code on every read/write.
+   Routing intermediate stages through these structs adds PCIe round trips for no reason:
+   no host code needs to see intermediate stage status.
+
+   Correct three-tier architecture:
+   ```
+   TokenInBuffer (pinned struct + HBM matrix)  ← host→GPU boundary only
+        ↓ stage 0: reads HBM matrix (fast); reads struct fields once (PCIe, acceptable)
+   IntermediateBuffer[0..N] (cudaMalloc HBM only — float* + dims, no pinned struct)
+        ↓ all intermediate stages: pure HBM reads/writes, zero PCIe overhead
+   TokenOutBuffer (pinned struct + HBM matrix) ← GPU→host boundary only
+        ↓ ScoreBoardWatcher flips B_READY (one PCIe write, acceptable)
+   ```
+
+   PCIe touches reduce to: one struct read at stage 0 input, one struct write at final
+   stage output. All intermediate traffic is pure HBM.
+
+   Consequence: `ScoreBoard.input` and `ScoreBoard.output` are typed differently per
+   stage role — boundary stages point to `TokenInBuffer*`/`TokenOutBuffer*`; intermediate
+   stages track `float*` + dims only. ScoreBoardWatcher must know the stage role (G3
+   `current_stage`) to decide which path to take on completion.
+
+**Current state:** resolved for Phase 3. `barrier_before` is replaced by
+`StageDependency`; intermediate buffers are device-only HBM; `MAX_BARRIER_FREE_DEPTH = 2`
+with three intermediate buffers; exact tile completion is tracked by expanded
+`ScoreBoard` entries; stage-1+ jobs are parked in the per-ScoreBoard `JobWaitingList`
+and promoted by `ScoreBoardWatcher` into a dedicated per-worker `PromotionQueue` (G4),
+so worker queues never contain blocked entries.
+
+### D13 - AllReduce Partial Accumulation Mechanism
+
+**Context:** AllToAll token dispatch requires no accumulation — each token slot has one
+sender, so `job.output` plain store suffices. AllReduce (tensor-parallel output summing)
+has N GPUs each writing the same-shape partial result to the same output region.
+
+**Option A: `FuncType::PartialAdd` kernel**
+- Worker uses `atomicAdd(job.output + idx, value)` instead of `job.output[idx] = value`.
+- P2P atomics over NVLink are supported on NVLink-connected GPUs.
+- Requires one new kernel entry in `func_registry.cuh`.
+- Pros: single-step, no extra buffer allocation.
+- Cons: floating-point `atomicAdd` is not bit-exact across arrival orders; acceptable for
+  ML but must be documented.
+
+**Option B: distinct-lane write + local reduce job**
+- Each GPU writes to its own lane: `output[gpu_id * stride + idx] = value`.
+- After all N lanes filled (ScoreBoard `n_jobs_finished == N`), a local reduce job runs
+  and sums the N lanes into the final buffer.
+- Pros: exact, no P2P atomics.
+- Cons: requires N× buffer space for the lane staging area; adds a reduce job per AllReduce.
+
+**Decided: `Job.accumulate` flag mechanism — no new `FuncType`, no separate communication job.**
+
+What the flag is NOT for: intra-kernel K-dimension accumulation. A GEMM kernel already
+accumulates its K-tiles into per-thread registers (`acc[r][c]`) at L1/register speed.
+Splitting K across workers would force HBM atomicAdd for each partial K-tile — slower,
+no benefit, not the design intent.
+
+What the flag IS for: cross-worker output contribution under TP/EP. Each GPU computes
+its full local shard (K-loop runs to completion normally in registers), then writes its
+partial result to a shared output location — which may be on a peer GPU via P2P
+(`job.output` is a peer HBM pointer). When N GPUs all write different partial shard
+results to the same output tile, they must add, not overwrite. `accumulate=1` signals
+this. Attention output projection under TP needs the same treatment as FFN output
+projection — no novel pattern; EP-only attention never needs accumulation.
+
+`FuncType::PartialAdd` (Option A as a separate kernel) is not added. Communication is
+implicit in where `job.output` points; accumulation is a single flag on the existing job.
+Option B (distinct-lane + reduce job) is rejected: adds a separate reduce job type and
+N× staging buffer.
+
+`Job` struct gains one field: `uint8_t accumulate;` (0 = plain store, 1 = accumulate).
+
+**Implementation method: open design question, deferred to TP/EP phase.**
+
+The atomicAdd concept is agreed. What is NOT decided: whether the store-site change
+lives inside existing kernels (one `if (accumulate) atomicAdd else store` branch at the
+final tile write — NOT in the K-loop) or is handled by a post-processing step outside
+the compute kernels. The in-kernel approach adds one branch per tile write (acceptable
+overhead); the out-of-kernel approach keeps kernels pure but adds a reduction stage.
+This choice is left to the TP/EP design phase. In Phase 3 `accumulate` is always `0`
+and no kernel changes are needed.
+
+**Current state:** resolved for Phase 3. Implementation method for `accumulate=1` path
+deferred to TP/EP phase.
+
+---
 
 ## Phase 3A - Descriptor And Command Foundations
 
@@ -78,6 +847,8 @@ preserving a compatibility startup path until the default full-layer demo pipeli
 place.
 
 ### Task 1: Define Pipeline And Command Data Contracts
+
+**Status:** Done — all structs, static asserts, and constants verified. `Job.accumulate` field added and always set to `0`. No kernel changes needed for Phase 3; implementation method for the `accumulate=1` path (in-kernel store-site branch vs. out-of-kernel reduction) is an open design question deferred to the TP/EP phase (see D13).
 
 **Files:**
 - Modify: `include/config.cuh`
@@ -111,6 +882,8 @@ place.
 
 ### Task 2: Wire Descriptor And Command Queue Into DeviceConfig
 
+**Status:** Done — `h_pipeline_`, `d_pipeline_`, `h_hcq_`, `d_hcq_`, `h_batch_ctx_`, `d_batch_ctx_` allocated with `cudaHostAlloc` + `cudaHostGetDevicePointer`. D10 default single-stage MatrixSum pipeline installed at startup. All HCQ slots initialized to `ready=0`.
+
 **Files:**
 - Modify: `include/device_config.cuh`
 - Modify: `include/device_agent.cuh`
@@ -138,6 +911,8 @@ place.
 
 ### Task 3: Normalize Daemon Block Numbering
 
+**Status:** Done — `N_DAEMON_BLOCKS = 7` in `config.cuh`. Worker offset uses `role - N_DAEMON_BLOCKS`. `test-daemon-layout` grep check passes.
+
 **Files:**
 - Modify: `include/config.cuh`
 - Modify: `include/device_agent.cuh`
@@ -160,6 +935,8 @@ place.
 - Confirm worker id calculation is `role - N_DAEMON_BLOCKS`.
 
 ### Task 4: Define HostCommandDecoder Boundary
+
+**Status:** Done — `HostCommandDecoder()` in `coordinate_daemons.cu`, dispatched from `omni_entry` at `role == 6`. `ApplySetPipeline`, `ApplyUpdateDirective`, `DecodeHostCommand` implemented. `RegisterEvent`/`UpdateEvent` return `InvalidType` without mutating descriptor.
 
 **Files:**
 - Modify: `include/coordinate_daemons.cuh`
@@ -190,6 +967,8 @@ capable from the start, even if the first smoke test uses a small compatibility 
 
 ### Task 5: Add Descriptor Snapshot Read In JobIssuer
 
+**Status:** Done — `ReadPipelineSnapshot` with seqlock (acquire v1, read n\_stages entries, fence, acquire v2, retry if odd or changed). `JobIssuer` reads `pipeline_snapshot.stages[0]` for `func_type` and `directive_type`. Token metadata used as fallback only.
+
 **Files:**
 - Modify: `src/scheduler_daemons.cu`
 - Optionally modify: `include/scheduler_daemons.cuh`
@@ -213,6 +992,8 @@ capable from the start, even if the first smoke test uses a small compatibility 
 - Confirm output behavior still matches the selected default pipeline.
 
 ### Task 6: Implement Host Command Write Path
+
+**Status:** Done — `DeviceAgent::SendCommand` scans HCQ slots for `ready==0`, serializes payload, sets `ready=1`, polls for `ready==2`, reads result, resets slot to `ready=0`. `HostScheduler::set_pipeline` and `update_directive` fan out to all devices. Timeout path returns `HostCommandResult::Timeout`.
 
 **Files:**
 - Modify: `include/device_agent.cuh`
@@ -238,6 +1019,8 @@ capable from the start, even if the first smoke test uses a small compatibility 
 
 ### Task 7: Add A Developer-Facing Command Exercise Path
 
+**Status:** Done — `TAPID_PHASE3_EXERCISE_COMMANDS` env var in `main.cu` issues `set_pipeline` + `update_directive` after 100ms startup delay. D7 status-bearing completion makes timing deterministic. Verified on Node_H200: both commands return `result=1` (Ok).
+
 **Files:**
 - Modify: `src/main.cu`, or create a dedicated test/demo entry point if preferred.
 - Modify: `README.md` only if D12 says docs should be updated with each task.
@@ -257,6 +1040,8 @@ capable from the start, even if the first smoke test uses a small compatibility 
 - Confirm the daemon remains alive after the command is consumed.
 
 ### Task 8: Verify Runtime Pipeline Switching
+
+**Status:** Done (single-stage) — command exercise sets and updates same MatrixSum pipeline; output values remain correct after update. Descriptor update takes effect on next `ReadPipelineSnapshot` call at start of next issue cycle (snapshot is per-batch). Formal two-pipeline distinguishable test (two different FuncTypes with verifiable output difference) is not yet added; current exercise reuses the same definition. Multi-stage dispatch is not yet implemented here (Phase 3C, Tasks 9–13).
 
 **Files:**
 - Modify or create test/demo files according to D11's comprehensive validation strategy.
@@ -287,6 +1072,8 @@ intermediate buffer decisions are explicit.
 
 ### Task 9: Implement Stage Execution State
 
+**Status:** Not started.
+
 **Files:**
 - Modify: `include/buffer_types.cuh`
 - Modify: `doc/phase3_pipeline/OVERVIEW.md` if D12 chooses continuous docs.
@@ -295,10 +1082,17 @@ intermediate buffer decisions are explicit.
 - Add `current_stage` and `n_stages` to `ScoreBoard`.
 - Add per-stage records for runtime shape, tile-grid dimensions, intermediate-buffer
   offsets, and an epoch-like identifier for stage/batch observation tracking.
+- Add per-ScoreBoard `JobWaitingList` (G4): 1D mixed pool of `Job` structs in device
+  HBM, **structurally identical to `JobQueue`** (`Slot slots[JOBQUEUE_CAPACITY]`,
+  `capacity`, `head`, `tail`, atomic `count`). No batch / stage / tile axes — `Job`
+  is self-describing via `stage_idx` + tile coords + `sb*`.
+- Verify HBM budget: `N_SCORE_BOARD × sizeof(JobQueue) +
+  N_WORKERS_PER_DEVICE × sizeof(JobQueue)` fits H200 headroom with current
+  `JOBQUEUE_CAPACITY = 128`. Conservative first; shrink uniformly if tight.
 - Keep one scoreboard tracking the token batch through the stage chain, extended with
   exact tile completion and derived row/column readiness state.
-- Treat `n_jobs_finished` as an aggregate only; dependent issue/unblocking uses the exact
-  tile/stripe readiness state from G8.
+- Treat `n_jobs_finished` as an aggregate only; dependent issue/promotion uses the
+  exact tile/stripe readiness state from G8 and the WaitingList from G4.
 
 **Decision gates:** D2, D3.
 
@@ -308,6 +1102,8 @@ intermediate buffer decisions are explicit.
   scoreboards for the same token.
 
 ### Task 10: Implement Intermediate Buffer Policy
+
+**Status:** Not started.
 
 **Files:**
 - Modify: `include/buffer_types.cuh`
@@ -334,28 +1130,54 @@ intermediate buffer decisions are explicit.
 
 ### Task 11: Rework Stage Advancement
 
+**Status:** Not started.
+
 **Files:**
-- Modify: `src/scheduler_daemons.cu`
+- Modify: `include/buffer_types.cuh` (add `JobWaitingList`, `PromotionQueue` — both
+  identical layout to `JobQueue`)
+- Modify: `include/workers.cuh`, `src/workers.cu` (asymmetric drain loop)
+- Modify: `src/scheduler_daemons.cu` (`ScoreBoardWatcher` promotion, `JobIssuer`
+  routing of stage-1+ to WaitingList)
 - Optionally modify: `include/scheduler_daemons.cuh`
 
 **Work:**
-- Implement `ScoreBoardWatcher` tile-readiness tracking for all `StageDependency` types:
-  per-tile completion bits (`TileLocal`), per-row counters (`RowStripe`), per-row + per-column
-  counters (`CrossStripe`), aggregate count (`FullBarrier`).
-- When a dependency condition is satisfied, clear the `blocked` flag on the corresponding
-  stage-k jobs already enqueued in `JobQueue`. `ScoreBoardWatcher` lifts blocks;
-  `JobIssuer` is the sole job creator (D2/G4 resolved — no re-issue per stage).
-- Increment `ScoreBoard.current_stage` bookkeeping as each stage's tiles complete.
-- On final-stage completion (`current_stage == n_stages - 1`): mark `B_READY`.
+- Define `JobWaitingList` and `PromotionQueue` as type aliases / clones of `JobQueue`
+  (same `Slot`, same `JOBQUEUE_CAPACITY`, same `capacity` / `head` / `tail` / atomic
+  `count`). One `JobWaitingList` per ScoreBoard; one `PromotionQueue` per worker.
+  Rename comments on the existing `JobQueue` to the role name `ReadyQueue`; the
+  struct itself need not be renamed.
+- Implement `ScoreBoardWatcher` tile-readiness tracking for all `StageDependency`
+  types: per-tile completion bits (`TileLocal`), per-row counters (`RowStripe`),
+  per-row + per-column counters (`CrossStripe`), aggregate count (`FullBarrier`).
+- `ScoreBoardWatcher` scans the per-ScoreBoard `WaitingList` (`count` entries each
+  pass). For each `Job`, reads `stage_idx` + tile coords from the `Job` itself, looks
+  up `sb->stage_snapshot[stage_idx - 1].dep`, evaluates the readiness condition.
+  Ready entries are removed from `WaitingList` (`count--`) and enqueued into
+  `PromotionQueue[tile_idx % N_WORKERS_PER_DEVICE]`. `ScoreBoardWatcher` is the sole
+  producer of `PromotionQueue` — SPSC preserved.
+- Update worker loop in `src/workers.cu` to the asymmetric drain policy: fully drain
+  `PromotionQueue`, then pop one entry from `ReadyQueue`, then loop back. Workers
+  never see `WaitingList` directly.
+- Increment `ScoreBoard.current_stage` bookkeeping as each stage's tiles complete;
+  on `current_stage == n_stages - 1` with all tiles done, mark `B_READY`. No
+  per-batch slot release — WaitingList capacity is recycled implicitly through FIFO
+  drain.
 
-**Decision gates:** D2, D3.
+**Decision gates:** D2, D3, G4.
 
 **Validation:**
 - Build with `make`.
-- Run a two-stage pipeline smoke test.
+- Run a two-stage pipeline smoke test where stage 1 has `CrossStripe` or `RowStripe`
+  dependency; confirm stage-1 jobs only execute after their dependency stripes
+  complete.
+- Drive multiple in-flight batches into the same ScoreBoard's WaitingList; confirm
+  promotion order matches readiness (not enqueue order) and no entry is leaked or
+  double-promoted.
 - Confirm final output becomes `B_READY` only after the final stage.
 
 ### Task 12: Multi-Stage Directive And Shape Semantics
+
+**Status:** Not started.
 
 **Files:**
 - Modify: `src/scheduler_daemons.cu`
@@ -377,6 +1199,8 @@ intermediate buffer decisions are explicit.
 - Confirm invalid commands do not poison the active descriptor.
 
 ### Task 13: Verify Multi-Stage Execution
+
+**Status:** Not started.
 
 **Files:**
 - Test/demo location depends on D11.
@@ -401,6 +1225,8 @@ traps.
 
 ### Task 14: Compatibility Policy For Token Metadata
 
+**Status:** Not started — `func_type`/`directive_type` still carried on `TokenInBuffer`/`TokenOutBuffer`; `JobIssuer` still writes them in `InitOutBuffer` and then overwrites from snapshot when available. No explicit written policy yet.
+
 **Files:**
 - Modify: `include/buffer_types.cuh`
 - Modify: `src/scheduler_daemons.cu`
@@ -420,12 +1246,14 @@ traps.
 - Build with `make`.
 - Run compatibility smoke tests from the D11 comprehensive verification set.
 
-### Task 15: Update Phase 3 Docs And Roadmap
+### Task 15: Update Phase 3 Docs
+
+**Status:** In progress — this file updated continuously. `PROGRESS.md` and `OVERVIEW.md` still lag.
 
 **Files:**
 - Modify: `doc/phase3_pipeline/PROGRESS.md`
 - Modify: `doc/phase3_pipeline/OVERVIEW.md`
-- Modify: `doc/phase3_pipeline/ROADMAP.md`
+- Modify: `doc/phase3_pipeline/IMPLEMENTATION_PLAN.md`
 - Optionally modify: `doc/architecture.md` only if a foundational decision changes.
 
 **Work:**
@@ -440,6 +1268,22 @@ traps.
 - Run `python3 doc/build_html.py` only if docs HTML regeneration is part of the current
   documentation workflow.
 - Confirm generated HTML, if any, is intentional.
+
+## Known Implementation Gaps (as of 2026-05-25)
+
+These are confirmed gaps between the design decision and the current code. None block Phase 3B
+verification but must be closed before the corresponding Phase 3C/3D work starts.
+
+| Gap | Decision | Location | Notes |
+| --- | --- | --- | --- |
+| `job.accumulate` not yet actionable — implementation method open | D13 | `src/kernels/*.cu` | Field exists and is always `0` in Phase 3. `accumulate=1` is for TP/EP cross-worker output contribution: each GPU computes its shard fully (K-loop in registers, unchanged), then writes partial result to shared output via P2P. Implementation method for the `accumulate=1` path is an open design question for the TP/EP phase: (a) in-kernel branch at final tile write only — one `if (accumulate) atomicAdd else store`, system-scope, NOT in K-loop; or (b) out-of-kernel post-processing reduction. Not a Phase 3 gap to close. |
+| `JobIssuer` dispatches `stages[0]` only | D1 (multi-stage-capable from start) | `src/scheduler_daemons.cu` (snapshot read at line 136, stage-0-only use at line 270) | Snapshot is read for all `n_stages` but only stage 0 is used to set `func_type`/`directive_type`. Per G4: stage 0 → `ReadyQueue` (current path); stages 1..n-1 → `JobWaitingList` (1D mixed pool on ScoreBoard, new structure). Owned by Tasks 9 + 11. |
+| `JobWaitingList` + `PromotionQueue` not yet present | G4 (WaitingList pool + dual SPSC, asymmetric drain) | `include/buffer_types.cuh`, `src/scheduler_daemons.cu`, `src/workers.cu` | Required before any `n_stages > 1` job can be issued safely. Both new structs use the existing `JobQueue` layout (`Slot[CAP]` + `capacity` + `head` + `tail` + atomic `count`). Tasks 9 (WaitingList in ScoreBoard, HBM budget check) and 11 (PromotionQueue + worker asymmetric drain + ScoreBoardWatcher scan/promote) own this. |
+| ~~`ApplySetPipeline` accepts `n_stages > 1` while runtime only executes stage 0~~ | safety gap, patched 2026-05-25 | `coordinate_daemons.cu` (`ApplySetPipeline`, n_stages>1 rejection lines 11-15) | **Closed.** Returns `InvalidPayload` when `n_stages > 1` until Phase 3C lands. |
+| ~~`set_pipeline` does not validate `MAX_BARRIER_FREE_DEPTH`~~ | G8, patched 2026-05-25 | `coordinate_daemons.cu` (`ApplySetPipeline` lines 17-30) | **Closed.** Walks `stages[]` counting consecutive non-`FullBarrier` runs; rejects with `InvalidPayload` if any run > `MAX_BARRIER_FREE_DEPTH`. |
+| ~~`SendCommand` only claims `ready==0` slots~~ | G1, patched 2026-05-25 | `src/device_agent.cu` (`SendCommand`) | **Closed.** Claim loop accepts `ready==0` and `ready==2`; resets to `ready=0` before write. Frees timed-out-then-completed slots. |
+| ~~Task 8 two-pipeline test not formal~~ | D11, wiring landed 2026-05-25 | `src/main.cu` (`TAPID_PHASE3_TWO_PIPELINE=1`) | **Wiring closed; output-value diff verification still owed.** Env path issues `set_pipeline(MatrixSum)` then `set_pipeline(Gemm)` exercising a real FuncType switch. Controlled-input fixtures + assertion belong to Task 13 (Phase 3C verification). |
+| G6 stress harness not present | G6 (stress descriptor update path) | `src/main.cu` (`TAPID_PHASE3_DESCRIPTOR_STRESS=1`) | **Wiring closed.** Runs 16 × (`set_pipeline` + `update_directive`) plus an `n_stages > 1` invalid-payload assertion. Companion static asserts in `tests/phase3_contracts.cu` lock the constants the gate relies on. Needs Node_H200 run for live stress evidence. |
 
 ## Suggested Implementation Order
 
@@ -476,7 +1320,9 @@ Full Phase 3 can be considered complete only when:
 - Descriptor updates are atomic from the perspective of `JobIssuer`.
 - Invalid pipeline commands are rejected or safely ignored according to documented
   command semantics.
-- Hardware smoke evidence exists for default startup, runtime pipeline update, blocked
-  job unblocking, invalid-command status, buffer reuse, and at least one multi-stage
-  pipeline.
-- `PROGRESS.md` and `ROADMAP.md` match the implemented state.
+- Hardware smoke evidence exists for default startup, runtime pipeline update,
+  `JobWaitingList` → `PromotionQueue` promotion under each `StageDependency` type
+  (`TileLocal`, `RowStripe`, `CrossStripe`, `FullBarrier`), invalid-command status,
+  buffer reuse, and at least one multi-stage pipeline running across overlapping
+  batches.
+- `PROGRESS.md`, `OVERVIEW.md`, and this implementation plan match the implemented state.

@@ -25,6 +25,111 @@ enum class DirectiveType : uint8_t {
     SplitK,      // K-dimension tiling — reserved for Phase 2
 };
 
+enum class StageDependency : uint8_t {
+    TileLocal,
+    RowStripe,
+    CrossStripe,
+    FullBarrier,
+};
+
+struct GemmParams {
+    uint32_t tile_m;
+    uint32_t tile_n;
+    uint32_t tile_k;
+    uint32_t split_k;
+};
+
+struct NormParams {
+    uint32_t vector_width;
+    float epsilon;
+    uint32_t reserved0;
+    uint32_t reserved1;
+};
+
+struct ActParams {
+    float alpha;
+    float beta;
+    uint32_t reserved0;
+    uint32_t reserved1;
+};
+
+struct CommParams {
+    uint32_t dst_device;
+    uint32_t src_stage;
+    uint32_t n_expected;
+    uint32_t flags;
+};
+
+union KernelParams {
+    GemmParams gemm;
+    NormParams norm;
+    ActParams act;
+    CommParams comm;
+    uint32_t raw[4];
+};
+
+struct StageDirective {
+    FuncType func;
+    DirectiveType directive;
+    StageDependency dep;
+    uint8_t reserved0;
+    KernelParams params;
+};
+
+static_assert(sizeof(StageDirective) == 20,
+              "StageDirective size is part of the fixed host-command payload ABI");
+
+struct PipelineDescriptor {
+    cuda::atomic<uint32_t, cuda::thread_scope_system> version{0};
+    uint32_t n_stages{0};
+    StageDirective stages[MAX_PIPELINE_STAGES]{};
+};
+
+enum class HostCommandType : uint32_t {
+    None = 0,
+    SetPipeline = 1,
+    UpdateDirective = 2,
+    RegisterEvent = 3,
+    UpdateEvent = 4,
+};
+
+enum class HostCommandResult : uint32_t {
+    Pending = 0,
+    Ok = 1,
+    InvalidType = 2,
+    InvalidPayload = 3,
+    Timeout = 4,
+};
+
+struct SetPipelinePayload {
+    uint32_t n_stages;
+    StageDirective stages[MAX_PIPELINE_STAGES];
+};
+
+struct UpdateDirectivePayload {
+    uint32_t stage_idx;
+    StageDirective directive;
+};
+
+static_assert(sizeof(SetPipelinePayload) == 324,
+              "D8 expects 4 + 16 * sizeof(StageDirective) bytes");
+static_assert(sizeof(SetPipelinePayload) <= CMD_PAYLOAD_BYTES,
+              "SET_PIPELINE payload must fit in HostCommand payload");
+
+struct HostCommand {
+    HostCommandType type{HostCommandType::None};
+    uint32_t sequence{0};
+    HostCommandResult result{HostCommandResult::Pending};
+    uint8_t payload[CMD_PAYLOAD_BYTES]{};
+
+    // D7 ready states: 0 empty/consumed, 1 host-published, 2 device-completed.
+    cuda::atomic<uint32_t, cuda::thread_scope_system> ready{0};
+};
+
+struct HostCommandQueue {
+    HostCommand slots[CMD_QUEUE_DEPTH];
+};
+
 enum BufferStatus {
     B_READY, // data ready to be used
     B_INUSE, // read-only access happening to this buffer
@@ -100,6 +205,8 @@ struct Job {
     uint32_t expert;
     FuncType      func_type;       // set by JobIssuer from TokenOutBuffer before enqueue
     DirectiveType directive_type;  // set by JobIssuer from TokenOutBuffer before enqueue
+    uint8_t accumulate;            // 0 = plain store, 1 = atomicAdd (TP/EP cross-worker, Phase 4+)
+    uint8_t stage_idx;             // pipeline stage this job belongs to (0 = first stage)
     const float* input;   // matrix head pointer
     float*       output;  // matrix head pointer
     ScoreBoard*  sb;      // scoreboard for this job's batch
@@ -147,6 +254,13 @@ struct ExpertRouterMap {
     // should be a 2D map. For demo purpose, I just did arrays of uint32_t for expert availability on each device
     // no lock design -- only providers would modify the (transposed) array of their corresponding gpu
     uint32_t expert_to_devices[MAX_EXPERT_ID][N_DEVICES];
+};
+
+struct BatchContext {
+    cuda::atomic<uint32_t, cuda::thread_scope_system> version{0};
+    uint32_t seq_len{0};
+    uint32_t batch_size{0};
+    uint32_t n_tokens_per_expert[MAX_EXPERT_ID]{};
 };
 
 // Request Components

@@ -31,7 +31,7 @@ ALL_CU_OBJS  := $(CU_OBJS) $(KERNEL_OBJS)
 DLINK_OBJ := $(BUILD_DIR)/dlink.o
 TARGET    := $(BUILD_DIR)/tapid_test
 
-.PHONY: all clean
+.PHONY: all clean test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source
 
 all: $(TARGET)
 
@@ -59,3 +59,33 @@ $(DLINK_OBJ): $(ALL_CU_OBJS) | $(BUILD_DIR)
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+test-contracts: $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/phase3_contracts.cu -o $(BUILD_DIR)/phase3_contracts
+	$(BUILD_DIR)/phase3_contracts
+
+test-device-agent-contracts: $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/phase3_device_agent_contracts.cu -o $(BUILD_DIR)/phase3_device_agent_contracts
+	$(BUILD_DIR)/phase3_device_agent_contracts
+
+test-decoder-contracts: $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/phase3_decoder_contracts.cu -o $(BUILD_DIR)/phase3_decoder_contracts
+	$(BUILD_DIR)/phase3_decoder_contracts
+
+test-host-command-contracts: $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/phase3_host_command_contracts.cu -o $(BUILD_DIR)/phase3_host_command_contracts
+	$(BUILD_DIR)/phase3_host_command_contracts
+
+test-daemon-layout:
+	@if grep -nE 'N_WORKERS_PER_DEVICE[[:space:]]*[+][[:space:]]*6|role[[:space:]]*-[[:space:]]*6|N[+]5|blockIdx.x[[:space:]]*-[[:space:]]*6' src/device_agent.cu include/device_agent.cuh include/workers.cuh README.md; then \
+		echo "hardcoded daemon block count remains"; exit 1; \
+	fi
+
+test-jobissuer-pipeline-source:
+	@grep -q 'ReadPipelineSnapshot' src/scheduler_daemons.cu
+	@grep -q 'pipeline_snapshot.stages' src/scheduler_daemons.cu
+
+test-command-exercise-source:
+	@grep -q 'TAPID_PHASE3_EXERCISE_COMMANDS' src/main.cu
+	@grep -q 'set_pipeline' src/main.cu
+	@grep -q 'update_directive' src/main.cu
