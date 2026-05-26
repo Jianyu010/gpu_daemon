@@ -270,22 +270,22 @@
     <div class="phase-id">
       <div class="phase-num">Phase 2.5</div>
       <div class="phase-name">Real I/O<br>Interface</div>
-      <div><span class="badge badge-planned">Not Started</span></div>
+      <div><span class="badge badge-complete">Core Complete</span></div>
     </div>
     <div class="phase-body">
       <div class="phase-desc">
         Decouple the data path from the test harness. Callers submit requests via
-        <code>SubmitToken(request_id, data)</code>; <code>DataFeeder</code> bridges
-        to the pinned buffer. <code>MoveOut</code> auto-saves results to a
+        <code>SubmitToken(request_id, data)</code>; the feeder queue bridges
+        to device token buffers. <code>MoveOut</code> auto-saves results to a
         <code>ResultStore</code> keyed by <code>request_id</code> before the
         <code>TokenOutBuffer</code> slot is recycled. Callers retrieve via
         <code>FetchResult(request_id)</code>.
       </div>
       <div class="phase-delivers">
-        Delivers: <span>OutputCallback type · DeviceAgent::SetOutputCallback() ·
-        HostScheduler::SubmitToken() · HostScheduler::StartSelfTest() ·
+        Delivers: <span>request_id propagation · shared ResultStore ·
+        HostScheduler::SubmitToken() · HostScheduler::FetchResult() ·
         MoveDataToHost() replaces MoveDataToHostAndCompare() ·
-        expert_id propagated to callback</span>
+        Node_H200 two-pipeline E2E PASS</span>
       </div>
     </div>
     <div class="phase-links">

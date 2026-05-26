@@ -7,6 +7,21 @@ Phase 5 (Python bindings) cannot work around them: it needs to submit real data 
 receive identified results. Phase 2.5 re-plumbs the last mile on both sides with
 minimal invasiveness to the GPU pipeline.
 
+## Current Status
+
+The core implementation is complete. `SubmitToken` copies caller data into a
+host-side queue, the feeder thread routes the request to a device, `request_id`
+round-trips through `TokenInBuffer` and `TokenOutBuffer`, and `MoveOut` stores
+the host result into a shared `ResultStore` for `FetchResult`.
+
+Node_H200 E2E verification on 2026-05-26 used
+`TAPID_PHASE3_TWO_PIPELINE=1` and confirmed distinct request-id keyed results:
+`MatrixSum` returned `2`, `ElemMul` returned `1`, and the harness reported
+`PASS=yes`.
+
+This document now describes the implemented shape plus the remaining hardening
+items. It is not a promise that the public API is final.
+
 ---
 
 ## `request_id` — The Correlation Key
@@ -17,7 +32,7 @@ Every token submission gets a caller-assigned `uint64_t request_id`. This id flo
 SubmitToken(req_id, data, n, expert_hint)
     │
     ▼
-DataFeederQueue  {req_id, data_copy, n, expert_hint}
+feeder queue  {req_id, data_copy, n, expert_hint}
     │
 DataFeeder thread
     │   TokenInBuffer.request_id = req_id
@@ -60,9 +75,9 @@ struct TokenOutBuffer {
 
 ## Input Path in Detail
 
-### `DataFeederQueue`
+### Feeder Queue
 
-`DataFeeder` gets an internal MPSC queue (or a mutex-protected `std::queue`):
+`HostScheduler` owns a mutex-protected `std::queue<FeedRequest>`:
 
 ```cpp
 struct FeedRequest {
@@ -76,9 +91,10 @@ struct FeedRequest {
 Copy happens on the caller's thread — caller's buffer is free to reuse after
 `SubmitToken` returns.
 
-`DataFeeder` thread drains the queue, waiting for a `B_CLEANED` `TokenInBuffer`
-slot as before, then copies data to pinned buffer via `cudaMemcpy` (or direct
-write since pinned). Sets `request_id` and `expert` fields, marks `B_READY`.
+The feeder thread drains the queue and calls `DeviceAgent::FeedToken`. Each
+device's `DrainTokenQueue` waits for a `B_CLEANED` `TokenInBuffer` slot, then
+copies data to device memory via `cudaMemcpy`. It sets `request_id` and
+`expert`, then marks the slot `B_READY`.
 
 ### `SubmitToken` signature
 
@@ -86,26 +102,30 @@ write since pinned). Sets `request_id` and `expert` fields, marks `B_READY`.
 // include/host_scheduler.cuh
 
 // Returns immediately. Data is copied internally.
-// Blocks only if DataFeederQueue is at capacity (optional backpressure limit).
+// Returns after copying the data into the HostScheduler feeder queue.
 void HostScheduler::SubmitToken(uint64_t   request_id,
                                 const float* data,
                                 size_t       n_elements,
                                 uint32_t     expert_hint);
 ```
 
-### Self-test `DataFeeder` loop
+Current implementation note: the `HostScheduler` feeder queue is not yet
+bounded. Backpressure currently happens only at each `DeviceAgent` token queue,
+where `FeedToken` waits if the per-device queue reaches `N_TOKEN_BUFFER`.
 
-In self-test mode, `DataFeeder` ignores the queue and loops as before:
+### Self-test producer loop
+
+`StartSelfTest()` is implemented as a producer thread that calls `SubmitToken`
+with synthetic data:
 
 ```cpp
-if (self_test_mode_) {
-    // old behavior: fill with TEST_INPUT_VALUE, auto-increment request_id
-    uint64_t auto_id = next_auto_id_++;
-    SubmitToken(auto_id, h_feed_data_, n_elements, hot_expert);
-} else {
-    // drain queue
-}
+uint64_t auto_id = next_auto_id_.fetch_add(1, std::memory_order_relaxed);
+SubmitToken(auto_id, feed_data.data(), n_elements, hot_expert);
 ```
+
+Current caveat: generated self-test results are not fetched, so this loop should
+be gated behind an explicit harness/env flag or changed to consume its own
+results before long-running default use.
 
 ---
 
@@ -114,7 +134,7 @@ if (self_test_mode_) {
 ### `ResultStore`
 
 ```cpp
-// include/device_agent.cuh (or a standalone header)
+// include/result_store.cuh
 
 class ResultStore {
 public:
@@ -147,7 +167,7 @@ void DeviceAgent::MoveDataToHost(float* src, size_t buf_size, uint64_t request_i
     std::vector<float> result(n_elements);
     cudaMemcpy(result.data(), src, n_elements * sizeof(float), cudaMemcpyDeviceToHost);
     cudaMemset(src, 0, buf_size);   // recycle before Put — buffer is safe to reuse
-    result_store_.Put(request_id, std::move(result));
+    result_store_->Put(request_id, std::move(result));
 }
 ```
 
@@ -178,15 +198,14 @@ into it, caller fetches from it without knowing which GPU produced the result.
 
 ## `CompareResults` Fate
 
-Retained as `public` on `DeviceAgent`. Self-test registers no callback — instead,
-after `FetchResult` returns, self-test code calls:
+Retained as `public` on `DeviceAgent` as a test utility:
 
 ```cpp
 agent->CompareResults(result.data(), TEST_OUTPUT_VALUE, result.size());
 ```
 
 No production-path code ever calls `CompareResults`. The green PASS/FAIL lines
-remain available in self-test mode.
+remain available to dedicated harnesses.
 
 ---
 
@@ -194,7 +213,7 @@ remain available in self-test mode.
 
 | Boundary | Mechanism |
 |---|---|
-| `SubmitToken` ← multiple caller threads | `DataFeederQueue` mutex |
+| `SubmitToken` ← multiple caller threads | feeder queue mutex |
 | `DataFeeder` → `TokenInBuffer` | existing single-writer (`DrainTokenQueue`) |
 | `MoveOut` → `ResultStore::Put` | `ResultStore` internal mutex |
 | caller → `ResultStore::Fetch` | `ResultStore` internal mutex + condvar |
@@ -207,12 +226,12 @@ No new locks needed on the GPU pipeline side.
 
 `ResultStore` holds results in RAM until `Fetch` consumes them. One unconsumed
 result = `N_TOKEN_BUFFER × EXPERT_DIM_0 × 4 bytes` = `15 × 8192 × 4 = 480 KB`.
-For moderate request rates this is negligible. A depth limit on `ResultStore`
-(evict oldest if > N entries) is a Phase 5 concern, not Phase 2.5.
+For moderate request rates this is small, but a production-facing service still
+needs an explicit retention/eviction policy before Phase 5 bindings.
 
-`DataFeederQueue` copies caller data at `SubmitToken` time: same 480 KB per pending
-request. Backpressure via queue depth cap (e.g., `2 × N_TOKEN_BUFFER`) prevents
-unbounded RAM growth.
+The feeder queue copies caller data at `SubmitToken` time: same 480 KB per
+pending request. A queue depth cap is still a hardening item; without it,
+host-side submissions can outpace device queues and grow RAM.
 
 ---
 
@@ -220,7 +239,7 @@ unbounded RAM growth.
 
 ```
 HostScheduler::SubmitToken(request_id, data, n, expert_hint)
-  Returns immediately. Copies data. Blocks only if queue is at capacity.
+  Copies data into HostScheduler's feeder queue and returns.
   Thread-safe.
 
 HostScheduler::FetchResult(request_id, timeout)
@@ -233,6 +252,16 @@ DeviceAgent::CompareResults(data, target, n)
   Test utility. Public. Never called from production path.
 
 HostScheduler::StartSelfTest()
-  Activates legacy DataFeeder loop. Generates SubmitToken calls with
-  TEST_INPUT_VALUE data. Self-test code calls FetchResult + CompareResults.
+  Generates SubmitToken calls with TEST_INPUT_VALUE data.
+  Current caveat: generated results are not consumed by the self-test loop.
 ```
+
+## Remaining Hardening
+
+- Validate `expert_hint < MAX_EXPERT_ID` before indexing router/drain arrays.
+- Validate `n_elements` before copying into the fixed device buffer.
+- Return explicit dropped/error state when no eligible device exists or drain
+  discards a request.
+- Replace empty-vector timeout/error signaling with a status-bearing result type.
+- Bound `ResultStore` and the feeder queue, or make all synthetic producers fetch
+  their generated results.

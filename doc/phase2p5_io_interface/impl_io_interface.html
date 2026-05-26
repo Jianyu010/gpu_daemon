@@ -141,6 +141,20 @@ existed from Phase 0 as minimal observability. Phase 5 (Python bindings)
 cannot work around them: it needs to submit real data and receive
 identified results. Phase 2.5 re-plumbs the last mile on both sides with
 minimal invasiveness to the GPU pipeline.</p>
+<h2 id="current-status">Current Status</h2>
+<p>The core implementation is complete. <code>SubmitToken</code> copies
+caller data into a host-side queue, the feeder thread routes the request
+to a device, <code>request_id</code> round-trips through
+<code>TokenInBuffer</code> and <code>TokenOutBuffer</code>, and
+<code>MoveOut</code> stores the host result into a shared
+<code>ResultStore</code> for <code>FetchResult</code>.</p>
+<p>Node_H200 E2E verification on 2026-05-26 used
+<code>TAPID_PHASE3_TWO_PIPELINE=1</code> and confirmed distinct
+request-id keyed results: <code>MatrixSum</code> returned
+<code>2</code>, <code>ElemMul</code> returned <code>1</code>, and the
+harness reported <code>PASS=yes</code>.</p>
+<p>This document now describes the implemented shape plus the remaining
+hardening items. It is not a promise that the public API is final.</p>
 <hr />
 <h2 id="request_id--the-correlation-key"><code>request_id</code> — The
 Correlation Key</h2>
@@ -149,7 +163,7 @@ Correlation Key</h2>
 <pre><code>SubmitToken(req_id, data, n, expert_hint)
     │
     ▼
-DataFeederQueue  {req_id, data_copy, n, expert_hint}
+feeder queue  {req_id, data_copy, n, expert_hint}
     │
 DataFeeder thread
     │   TokenInBuffer.request_id = req_id
@@ -185,9 +199,9 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#c
 concern in practice.</p>
 <hr />
 <h2 id="input-path-in-detail">Input Path in Detail</h2>
-<h3 id="datafeederqueue"><code>DataFeederQueue</code></h3>
-<p><code>DataFeeder</code> gets an internal MPSC queue (or a
-mutex-protected <code>std::queue</code>):</p>
+<h3 id="feeder-queue">Feeder Queue</h3>
+<p><code>HostScheduler</code> owns a mutex-protected
+<code>std::queue&lt;FeedRequest&gt;</code>:</p>
 <div class="sourceCode" id="cb3"><pre
 class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> FeedRequest <span class="op">{</span></span>
 <span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span>    request_id<span class="op">;</span></span>
@@ -198,38 +212,40 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#c
 <code>FeedRequest</code> and pushes to the queue. Copy happens on the
 caller's thread — caller's buffer is free to reuse after
 <code>SubmitToken</code> returns.</p>
-<p><code>DataFeeder</code> thread drains the queue, waiting for a
-<code>B_CLEANED</code> <code>TokenInBuffer</code> slot as before, then
-copies data to pinned buffer via <code>cudaMemcpy</code> (or direct
-write since pinned). Sets <code>request_id</code> and
-<code>expert</code> fields, marks <code>B_READY</code>.</p>
+<p>The feeder thread drains the queue and calls
+<code>DeviceAgent::FeedToken</code>. Each device's
+<code>DrainTokenQueue</code> waits for a <code>B_CLEANED</code>
+<code>TokenInBuffer</code> slot, then copies data to device memory via
+<code>cudaMemcpy</code>. It sets <code>request_id</code> and
+<code>expert</code>, then marks the slot <code>B_READY</code>.</p>
 <h3 id="submittoken-signature"><code>SubmitToken</code> signature</h3>
 <div class="sourceCode" id="cb4"><pre
 class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/host_scheduler.cuh</span></span>
 <span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="co">// Returns immediately. Data is copied internally.</span></span>
-<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a><span class="co">// Blocks only if DataFeederQueue is at capacity (optional backpressure limit).</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a><span class="co">// Returns after copying the data into the HostScheduler feeder queue.</span></span>
 <span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> HostScheduler<span class="op">::</span>SubmitToken<span class="op">(</span><span class="dt">uint64_t</span>   request_id<span class="op">,</span></span>
 <span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>                                <span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data<span class="op">,</span></span>
 <span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">size_t</span>       n_elements<span class="op">,</span></span>
 <span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">uint32_t</span>     expert_hint<span class="op">);</span></span></code></pre></div>
-<h3 id="self-test-datafeeder-loop">Self-test <code>DataFeeder</code>
-loop</h3>
-<p>In self-test mode, <code>DataFeeder</code> ignores the queue and
-loops as before:</p>
+<p>Current implementation note: the <code>HostScheduler</code> feeder
+queue is not yet bounded. Backpressure currently happens only at each
+<code>DeviceAgent</code> token queue, where <code>FeedToken</code> waits
+if the per-device queue reaches <code>N_TOKEN_BUFFER</code>.</p>
+<h3 id="self-test-producer-loop">Self-test producer loop</h3>
+<p><code>StartSelfTest()</code> is implemented as a producer thread that
+calls <code>SubmitToken</code> with synthetic data:</p>
 <div class="sourceCode" id="cb5"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="op">(</span><span class="va">self_test_mode_</span><span class="op">)</span> <span class="op">{</span></span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="co">// old behavior: fill with TEST_INPUT_VALUE, auto-increment request_id</span></span>
-<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span> auto_id <span class="op">=</span> <span class="va">next_auto_id_</span><span class="op">++;</span></span>
-<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>    SubmitToken<span class="op">(</span>auto_id<span class="op">,</span> <span class="va">h_feed_data_</span><span class="op">,</span> n_elements<span class="op">,</span> hot_expert<span class="op">);</span></span>
-<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a><span class="op">}</span> <span class="cf">else</span> <span class="op">{</span></span>
-<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">// drain queue</span></span>
-<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="dt">uint64_t</span> auto_id <span class="op">=</span> <span class="va">next_auto_id_</span><span class="op">.</span>fetch_add<span class="op">(</span><span class="dv">1</span><span class="op">,</span> <span class="bu">std::</span>memory_order_relaxed<span class="op">);</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>SubmitToken<span class="op">(</span>auto_id<span class="op">,</span> feed_data<span class="op">.</span>data<span class="op">(),</span> n_elements<span class="op">,</span> hot_expert<span class="op">);</span></span></code></pre></div>
+<p>Current caveat: generated self-test results are not fetched, so this
+loop should be gated behind an explicit harness/env flag or changed to
+consume its own results before long-running default use.</p>
 <hr />
 <h2 id="output-path-in-detail">Output Path in Detail</h2>
 <h3 id="resultstore"><code>ResultStore</code></h3>
 <div class="sourceCode" id="cb6"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/device_agent.cuh (or a standalone header)</span></span>
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/result_store.cuh</span></span>
 <span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ResultStore <span class="op">{</span></span>
 <span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="kw">public</span><span class="op">:</span></span>
@@ -259,7 +275,7 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#c
 <span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">(</span>n_elements<span class="op">);</span></span>
 <span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>    cudaMemcpy<span class="op">(</span>result<span class="op">.</span>data<span class="op">(),</span> src<span class="op">,</span> n_elements <span class="op">*</span> <span class="kw">sizeof</span><span class="op">(</span><span class="dt">float</span><span class="op">),</span> cudaMemcpyDeviceToHost<span class="op">);</span></span>
 <span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>    cudaMemset<span class="op">(</span>src<span class="op">,</span> <span class="dv">0</span><span class="op">,</span> buf_size<span class="op">);</span>   <span class="co">// recycle before Put — buffer is safe to reuse</span></span>
-<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>    <span class="va">result_store_</span><span class="op">.</span>Put<span class="op">(</span>request_id<span class="op">,</span> <span class="bu">std::</span>move<span class="op">(</span>result<span class="op">));</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>    <span class="va">result_store_</span><span class="op">-&gt;</span>Put<span class="op">(</span>request_id<span class="op">,</span> <span class="bu">std::</span>move<span class="op">(</span>result<span class="op">));</span></span>
 <span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
 <p><code>MonitorAndMoveDataToHost</code> passes
 <code>this_to-&gt;request_id</code>:</p>
@@ -281,13 +297,12 @@ simpler: <code>MoveOut</code> on any GPU writes into it, caller fetches
 from it without knowing which GPU produced the result.</p>
 <hr />
 <h2 id="compareresults-fate"><code>CompareResults</code> Fate</h2>
-<p>Retained as <code>public</code> on <code>DeviceAgent</code>.
-Self-test registers no callback — instead, after
-<code>FetchResult</code> returns, self-test code calls:</p>
+<p>Retained as <code>public</code> on <code>DeviceAgent</code> as a test
+utility:</p>
 <div class="sourceCode" id="cb10"><pre
 class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a>agent<span class="op">-&gt;</span>CompareResults<span class="op">(</span>result<span class="op">.</span>data<span class="op">(),</span> TEST_OUTPUT_VALUE<span class="op">,</span> result<span class="op">.</span>size<span class="op">());</span></span></code></pre></div>
 <p>No production-path code ever calls <code>CompareResults</code>. The
-green PASS/FAIL lines remain available in self-test mode.</p>
+green PASS/FAIL lines remain available to dedicated harnesses.</p>
 <hr />
 <h2 id="thread-safety">Thread Safety</h2>
 <table>
@@ -300,7 +315,7 @@ green PASS/FAIL lines remain available in self-test mode.</p>
 <tbody>
 <tr>
 <td><code>SubmitToken</code> ← multiple caller threads</td>
-<td><code>DataFeederQueue</code> mutex</td>
+<td>feeder queue mutex</td>
 </tr>
 <tr>
 <td><code>DataFeeder</code> → <code>TokenInBuffer</code></td>
@@ -323,16 +338,16 @@ green PASS/FAIL lines remain available in self-test mode.</p>
 <code>Fetch</code> consumes them. One unconsumed result =
 <code>N_TOKEN_BUFFER × EXPERT_DIM_0 × 4 bytes</code> =
 <code>15 × 8192 × 4 = 480 KB</code>. For moderate request rates this is
-negligible. A depth limit on <code>ResultStore</code> (evict oldest if
-&gt; N entries) is a Phase 5 concern, not Phase 2.5.</p>
-<p><code>DataFeederQueue</code> copies caller data at
-<code>SubmitToken</code> time: same 480 KB per pending request.
-Backpressure via queue depth cap (e.g., <code>2 × N_TOKEN_BUFFER</code>)
-prevents unbounded RAM growth.</p>
+small, but a production-facing service still needs an explicit
+retention/eviction policy before Phase 5 bindings.</p>
+<p>The feeder queue copies caller data at <code>SubmitToken</code> time:
+same 480 KB per pending request. A queue depth cap is still a hardening
+item; without it, host-side submissions can outpace device queues and
+grow RAM.</p>
 <hr />
 <h2 id="interface-contract-summary">Interface Contract Summary</h2>
 <pre><code>HostScheduler::SubmitToken(request_id, data, n, expert_hint)
-  Returns immediately. Copies data. Blocks only if queue is at capacity.
+  Copies data into HostScheduler&#39;s feeder queue and returns.
   Thread-safe.
 
 HostScheduler::FetchResult(request_id, timeout)
@@ -345,8 +360,21 @@ DeviceAgent::CompareResults(data, target, n)
   Test utility. Public. Never called from production path.
 
 HostScheduler::StartSelfTest()
-  Activates legacy DataFeeder loop. Generates SubmitToken calls with
-  TEST_INPUT_VALUE data. Self-test code calls FetchResult + CompareResults.</code></pre>
+  Generates SubmitToken calls with TEST_INPUT_VALUE data.
+  Current caveat: generated results are not consumed by the self-test loop.</code></pre>
+<h2 id="remaining-hardening">Remaining Hardening</h2>
+<ul>
+<li>Validate <code>expert_hint &lt; MAX_EXPERT_ID</code> before indexing
+router/drain arrays.</li>
+<li>Validate <code>n_elements</code> before copying into the fixed
+device buffer.</li>
+<li>Return explicit dropped/error state when no eligible device exists
+or drain discards a request.</li>
+<li>Replace empty-vector timeout/error signaling with a status-bearing
+result type.</li>
+<li>Bound <code>ResultStore</code> and the feeder queue, or make all
+synthetic producers fetch their generated results.</li>
+</ul>
 
 </div>
 </body>

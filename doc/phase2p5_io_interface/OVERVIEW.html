@@ -149,13 +149,38 @@ never lost to buffer overwrite.</li>
 which blocks until the result is ready or a timeout elapses.</li>
 <li><code>expert_id</code> is internal routing metadata, not exposed to
 callers. Output is identified by <code>request_id</code> only.</li>
-<li><code>DataFeeder</code> (self-test loop) and
-<code>CompareResults</code> move to self-test scope.</li>
+<li><code>CompareResults</code> moves out of the production move-out
+path and remains only as a test utility.</li>
 </ul>
 <p>This phase has no dependency on Phase 3 or later. It is inserted here
 because Phase 3 is the first point where the hardcoded test harness
 became a real obstacle to observable correctness.</p>
-<h2 id="status-not-started">Status: NOT STARTED</h2>
+<h2 id="status-core-complete">Status: CORE COMPLETE</h2>
+<p>The core Phase 2.5 bridge is implemented and hardware-smoked on
+Node_H200. The current code provides <code>SubmitToken</code>, a feeder
+queue, request-id propagation, shared <code>ResultStore</code>, and
+<code>FetchResult</code>. A focused Node_H200 E2E run on 2026-05-26
+verified request-id based output retrieval across a pipeline switch:</p>
+<pre class="text"><code>timeout 30s env TAPID_PHASE3_TWO_PIPELINE=1 ./build/tapid_test 0 1 2
+RC=124
+[Phase3 TwoPipeline] set_pipeline MatrixSum result=1 sample=2 expected=2 match=yes
+[Phase3 TwoPipeline] set_pipeline ElemMul   result=1 sample=1 expected=1 match=yes
+[Phase3 TwoPipeline] transition_observed=yes PASS=yes</code></pre>
+<p><code>RC=124</code> is expected because the daemon is persistent and
+the harness uses <code>timeout</code> to stop it.</p>
+<p>Remaining items are hardening and API polish:</p>
+<ul>
+<li>validate <code>expert_hint</code> and <code>n_elements</code> before
+indexing/copying;</li>
+<li>report dropped/error requests explicitly instead of surfacing only
+timeouts;</li>
+<li>add bounded queues/stores or consume all generated self-test
+requests;</li>
+<li>replace the empty-vector timeout sentinel with a status-bearing
+result before external bindings depend on the API;</li>
+<li>move env-gated probes/self-test behavior out of production
+<code>main.cu</code>.</li>
+</ul>
 <hr />
 <h2 id="motivation">Motivation</h2>
 <h3 id="current-coupling">Current coupling</h3>
@@ -220,7 +245,7 @@ pipeline evolves toward full transformer stages.</p>
 <code>this_to-&gt;request_id</code> to key the result in
 <code>ResultStore</code>.</p>
 <pre><code>SubmitToken(req_id=42, data, n)
-  → DataFeederQueue: {req_id=42, data, n, expert_hint}
+  → feeder queue: {req_id=42, data, n, expert_hint}
        │
 DataFeeder thread
   → TokenInBuffer.request_id = 42
@@ -234,32 +259,32 @@ MoveOut
   → ResultStore[42] = move(result)
   → notify FetchResult waiters</code></pre>
 <h3 id="resultstore"><code>ResultStore</code></h3>
-<div class="sourceCode" id="cb2"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/result_store.cuh (or device_agent.cuh)</span></span>
-<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ResultStore <span class="op">{</span></span>
-<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="kw">public</span><span class="op">:</span></span>
-<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> Put<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">);</span></span>
-<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Blocks until result is available or timeout elapses.</span></span>
-<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Returns empty vector on timeout.</span></span>
-<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> Fetch<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
-<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>                             <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span>
-<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a><span class="kw">private</span><span class="op">:</span></span>
-<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>mutex                              <span class="va">mu_</span><span class="op">;</span></span>
-<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>condition_variable                 <span class="va">cv_</span><span class="op">;</span></span>
-<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>unordered_map<span class="op">&lt;</span><span class="dt">uint64_t</span><span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;&gt;</span> <span class="va">store_</span><span class="op">;</span></span>
-<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/result_store.cuh (or device_agent.cuh)</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ResultStore <span class="op">{</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="kw">public</span><span class="op">:</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> Put<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">);</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Blocks until result is available or timeout elapses.</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Returns empty vector on timeout.</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> Fetch<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>                             <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a><span class="kw">private</span><span class="op">:</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>mutex                              <span class="va">mu_</span><span class="op">;</span></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>condition_variable                 <span class="va">cv_</span><span class="op">;</span></span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>unordered_map<span class="op">&lt;</span><span class="dt">uint64_t</span><span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;&gt;</span> <span class="va">store_</span><span class="op">;</span></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
 <p><code>Put</code> is called from the <code>MoveOut</code> thread.
 <code>Fetch</code> is called from the caller's thread.
 <code>Fetch</code> removes the entry on success (one-shot: each result
 consumed once).</p>
 <h3 id="submittoken"><code>SubmitToken</code></h3>
-<div class="sourceCode" id="cb3"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/host_scheduler.cuh</span></span>
-<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> HostScheduler<span class="op">::</span>SubmitToken<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
-<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>                                <span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data<span class="op">,</span></span>
-<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">size_t</span> n_elements<span class="op">,</span></span>
-<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">uint32_t</span> expert_hint<span class="op">);</span></span></code></pre></div>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/host_scheduler.cuh</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> HostScheduler<span class="op">::</span>SubmitToken<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>                                <span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data<span class="op">,</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">size_t</span> n_elements<span class="op">,</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">uint32_t</span> expert_hint<span class="op">);</span></span></code></pre></div>
 <p>Enqueues a request into <code>DataFeeder</code>'s internal queue.
 Returns immediately. <code>DataFeeder</code> thread drains the queue and
 copies data into the next <code>B_CLEANED</code>
@@ -269,25 +294,27 @@ copies data into the next <code>B_CLEANED</code>
 <code>TEST_INPUT_VALUE</code>. In production mode its queue is fed
 entirely by <code>SubmitToken</code> calls.</p>
 <h3 id="fetchresult"><code>FetchResult</code></h3>
-<div class="sourceCode" id="cb4"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/host_scheduler.cuh  (delegates to ResultStore)</span></span>
-<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> HostScheduler<span class="op">::</span>FetchResult<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
-<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>                                               <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span></code></pre></div>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/host_scheduler.cuh  (delegates to ResultStore)</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> HostScheduler<span class="op">::</span>FetchResult<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>                                               <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span></code></pre></div>
 <p>Caller blocks here until MoveOut saves the result or timeout fires.
 On timeout, returns empty vector — caller can retry or treat as
 error.</p>
 <h3 id="self-test-mode">Self-test mode</h3>
-<p><code>StartSelfTest()</code> activates the old
-<code>DataFeeder</code> loop: generates synthetic requests with
+<p><code>StartSelfTest()</code> generates synthetic requests with
 auto-incrementing <code>request_id</code>, <code>TEST_INPUT_VALUE</code>
-data, <code>expert_hint=1</code>. After each batch, self-test code calls
-<code>FetchResult</code> and runs <code>CompareResults</code> against
-<code>TEST_OUTPUT_VALUE</code>. Self-test exercises the full new
+data, and <code>expert_hint=1</code>, then submits them through
+<code>SubmitToken</code>. This exercises the input side of the new
 path.</p>
-<pre><code>TAPID_SELFTEST=1 → StartSelfTest() → SubmitToken(auto_id, 1.0f..., 1)
-                                    → FetchResult(auto_id) → CompareResults(data, 2.0f)</code></pre>
+<pre><code>StartSelfTest() → SubmitToken(auto_id, 1.0f..., 1)</code></pre>
+<p>Current caveat: the production <code>main.cu</code> starts this loop
+automatically when no Phase 3 probe env var is set, and the generated
+request IDs are not fetched. That should move to an explicit harness/env
+flag before the API is treated as stable.</p>
 <p><code>CompareResults</code> is retained as a public test utility on
-<code>DeviceAgent</code>.</p>
+<code>DeviceAgent</code>, but the production move-out path no longer
+calls it.</p>
 <hr />
 <h2 id="what-does-not-change">What Does Not Change</h2>
 <ul>
@@ -314,13 +341,15 @@ unchanged.</li>
 <hr />
 <h2 id="files-touched">Files Touched</h2>
 <pre><code>include/buffer_types.cuh          — add request_id field to TokenInBuffer, TokenOutBuffer
-include/device_agent.cuh          — ResultStore class; MoveDataToHost decl; remove MoveDataToHostAndCompare
-src/device_agent.cu               — MoveDataToHost impl; ResultStore Put/Fetch
+include/result_store.cuh          — ResultStore class
+include/device_agent.cuh          — MoveDataToHost decl; remove MoveDataToHostAndCompare
+src/io_interface.cu               — ResultStore, SubmitToken/FetchResult, feeder, MoveDataToHost impls
 include/host_scheduler.cuh        — SubmitToken(); FetchResult(); StartSelfTest()
-src/host_scheduler.cu             — SubmitToken enqueue; DataFeeder drains queue; StartSelfTest
+src/host_scheduler.cu             — result-store wiring; StartFeederThread from LaunchAll()
 src/scheduler_daemons.cu          — InitOutBuffer copies request_id (JobIssuer)
-src/main.cu                       — wire SubmitToken + FetchResult; TAPID_SELFTEST gate
-include/config.cuh                — annotate TEST_* constants as self-test only</code></pre>
+src/main.cu                       — env-gated E2E probes use SubmitToken + FetchResult
+include/kernels/elem_mul.cuh      — ElemMul test kernel declaration
+src/kernels/elem_mul.cu           — ElemMul test kernel implementation</code></pre>
 
 </div>
 </body>

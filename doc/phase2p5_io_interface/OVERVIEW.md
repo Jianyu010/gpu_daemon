@@ -13,13 +13,39 @@ Decouple the data path from the test harness. After this phase:
   result is ready or a timeout elapses.
 - `expert_id` is internal routing metadata, not exposed to callers. Output is
   identified by `request_id` only.
-- `DataFeeder` (self-test loop) and `CompareResults` move to self-test scope.
+- `CompareResults` moves out of the production move-out path and remains only as
+  a test utility.
 
 This phase has no dependency on Phase 3 or later. It is inserted here because
 Phase 3 is the first point where the hardcoded test harness became a real obstacle
 to observable correctness.
 
-## Status: NOT STARTED
+## Status: CORE COMPLETE
+
+The core Phase 2.5 bridge is implemented and hardware-smoked on Node_H200. The
+current code provides `SubmitToken`, a feeder queue, request-id propagation,
+shared `ResultStore`, and `FetchResult`. A focused Node_H200 E2E run on
+2026-05-26 verified request-id based output retrieval across a pipeline switch:
+
+```text
+timeout 30s env TAPID_PHASE3_TWO_PIPELINE=1 ./build/tapid_test 0 1 2
+RC=124
+[Phase3 TwoPipeline] set_pipeline MatrixSum result=1 sample=2 expected=2 match=yes
+[Phase3 TwoPipeline] set_pipeline ElemMul   result=1 sample=1 expected=1 match=yes
+[Phase3 TwoPipeline] transition_observed=yes PASS=yes
+```
+
+`RC=124` is expected because the daemon is persistent and the harness uses
+`timeout` to stop it.
+
+Remaining items are hardening and API polish:
+
+- validate `expert_hint` and `n_elements` before indexing/copying;
+- report dropped/error requests explicitly instead of surfacing only timeouts;
+- add bounded queues/stores or consume all generated self-test requests;
+- replace the empty-vector timeout sentinel with a status-bearing result before
+  external bindings depend on the API;
+- move env-gated probes/self-test behavior out of production `main.cu`.
 
 ---
 
@@ -59,7 +85,7 @@ copies `ti->request_id → to->request_id`, matching how `expert` is already pro
 
 ```
 SubmitToken(req_id=42, data, n)
-  → DataFeederQueue: {req_id=42, data, n, expert_hint}
+  → feeder queue: {req_id=42, data, n, expert_hint}
        │
 DataFeeder thread
   → TokenInBuffer.request_id = 42
@@ -127,17 +153,21 @@ returns empty vector — caller can retry or treat as error.
 
 ### Self-test mode
 
-`StartSelfTest()` activates the old `DataFeeder` loop: generates synthetic requests
-with auto-incrementing `request_id`, `TEST_INPUT_VALUE` data, `expert_hint=1`.
-After each batch, self-test code calls `FetchResult` and runs `CompareResults`
-against `TEST_OUTPUT_VALUE`. Self-test exercises the full new path.
+`StartSelfTest()` generates synthetic requests with auto-incrementing
+`request_id`, `TEST_INPUT_VALUE` data, and `expert_hint=1`, then submits them
+through `SubmitToken`. This exercises the input side of the new path.
 
 ```
-TAPID_SELFTEST=1 → StartSelfTest() → SubmitToken(auto_id, 1.0f..., 1)
-                                    → FetchResult(auto_id) → CompareResults(data, 2.0f)
+StartSelfTest() → SubmitToken(auto_id, 1.0f..., 1)
 ```
 
-`CompareResults` is retained as a public test utility on `DeviceAgent`.
+Current caveat: the production `main.cu` starts this loop automatically when no
+Phase 3 probe env var is set, and the generated request IDs are not fetched.
+That should move to an explicit harness/env flag before the API is treated as
+stable.
+
+`CompareResults` is retained as a public test utility on `DeviceAgent`, but the
+production move-out path no longer calls it.
 
 ---
 
@@ -167,11 +197,13 @@ Phase 0  ──► Phase 1  ──► Phase 2  ──► Phase 2.5 (this)
 
 ```
 include/buffer_types.cuh          — add request_id field to TokenInBuffer, TokenOutBuffer
-include/device_agent.cuh          — ResultStore class; MoveDataToHost decl; remove MoveDataToHostAndCompare
-src/device_agent.cu               — MoveDataToHost impl; ResultStore Put/Fetch
+include/result_store.cuh          — ResultStore class
+include/device_agent.cuh          — MoveDataToHost decl; remove MoveDataToHostAndCompare
+src/io_interface.cu               — ResultStore, SubmitToken/FetchResult, feeder, MoveDataToHost impls
 include/host_scheduler.cuh        — SubmitToken(); FetchResult(); StartSelfTest()
-src/host_scheduler.cu             — SubmitToken enqueue; DataFeeder drains queue; StartSelfTest
+src/host_scheduler.cu             — result-store wiring; StartFeederThread from LaunchAll()
 src/scheduler_daemons.cu          — InitOutBuffer copies request_id (JobIssuer)
-src/main.cu                       — wire SubmitToken + FetchResult; TAPID_SELFTEST gate
-include/config.cuh                — annotate TEST_* constants as self-test only
+src/main.cu                       — env-gated E2E probes use SubmitToken + FetchResult
+include/kernels/elem_mul.cuh      — ElemMul test kernel declaration
+src/kernels/elem_mul.cu           — ElemMul test kernel implementation
 ```

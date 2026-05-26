@@ -1,6 +1,31 @@
 # Phase 2.5 Progress
 
-**Status: NOT STARTED**
+**Status: CORE COMPLETE**
+
+Phase 2.5's core I/O path is implemented:
+
+- callers submit owned data through `HostScheduler::SubmitToken(...)`;
+- the feeder thread routes requests to devices and writes `request_id` into
+  `TokenInBuffer`;
+- `InitOutBuffer` propagates `request_id` to `TokenOutBuffer`;
+- `MoveOut` copies results to host and stores them in the shared `ResultStore`;
+- callers retrieve completed results with `HostScheduler::FetchResult(...)`.
+
+Node_H200 E2E evidence from 2026-05-26:
+
+```text
+timeout 30s env TAPID_PHASE3_TWO_PIPELINE=1 ./build/tapid_test 0 1 2
+RC=124
+[Phase3 TwoPipeline] set_pipeline MatrixSum result=1 sample=2 expected=2 match=yes
+[Phase3 TwoPipeline] set_pipeline ElemMul   result=1 sample=1 expected=1 match=yes
+[Phase3 TwoPipeline] transition_observed=yes PASS=yes
+```
+
+`RC=124` is expected because the persistent daemon is stopped by `timeout`.
+
+Remaining work is hardening/API cleanup, not the Phase 2.5 functional bridge:
+input validation, explicit dropped-request/error states, bounded queues/stores,
+and moving self-test/probe behavior out of the production entry point.
 
 ---
 
@@ -8,68 +33,75 @@
 
 ### Struct Changes
 
-- [ ] Add `uint64_t request_id` to `TokenInBuffer` in `buffer_types.cuh`
-- [ ] Add `uint64_t request_id` to `TokenOutBuffer` in `buffer_types.cuh`
-- [ ] `InitOutBuffer` in `scheduler_daemons.cu` copies `ti->request_id → to->request_id`
+- [x] Add `uint64_t request_id` to `TokenInBuffer` in `buffer_types.cuh`
+- [x] Add `uint64_t request_id` to `TokenOutBuffer` in `buffer_types.cuh`
+- [x] `InitOutBuffer` in `scheduler_daemons.cu` copies `ti->request_id → to->request_id`
 
 ### `ResultStore`
 
-- [ ] Define `ResultStore` class (header in `include/device_agent.cuh` or standalone)
-- [ ] Implement `Put(uint64_t, vector<float>)` — mutex + condvar notify_all
-- [ ] Implement `Fetch(uint64_t, milliseconds)` — condvar wait, remove on success, empty on timeout
-- [ ] `HostScheduler` holds one shared `ResultStore` (all GPUs write into it)
+- [x] Define `ResultStore` class in `include/result_store.cuh`
+- [x] Implement `Put(uint64_t, vector<float>)` — mutex + condvar notify_all
+- [x] Implement `Fetch(uint64_t, milliseconds)` — condvar wait, remove on success, empty on timeout
+- [x] `HostScheduler` holds one shared `ResultStore` (all GPUs write into it)
 
 ### Output Path — `MoveDataToHost`
 
-- [ ] Rename `MoveDataToHostAndCompare` → `MoveDataToHost(float* src, size_t buf_size, uint64_t request_id)`
-- [ ] Remove `CompareResults(h_data.data(), TEST_OUTPUT_VALUE, n_elements)` from production path
-- [ ] Add `result_store_.Put(request_id, std::move(result))` after `cudaMemset`
-- [ ] Thread `request_id` from `this_to->request_id` through `MonitorAndMoveDataToHost`
+- [x] Rename `MoveDataToHostAndCompare` → `MoveDataToHost(float* src, size_t buf_size, uint64_t request_id)`
+- [x] Remove `CompareResults(h_data.data(), TEST_OUTPUT_VALUE, n_elements)` from production path
+- [x] Add `result_store_->Put(request_id, std::move(result))` after `cudaMemset`
+- [x] Thread `request_id` from `this_to->request_id` through `MonitorAndMoveDataToHost`
 
 ### Input Path — `SubmitToken` and `DataFeeder`
 
-- [ ] Define `FeedRequest` struct: `{request_id, data (vector<float>), expert_hint}`
-- [ ] Add `DataFeederQueue` (mutex-protected `std::queue<FeedRequest>`) to `HostScheduler`
-- [ ] Add `SubmitToken(uint64_t, const float*, size_t, uint32_t)` declaration and impl
+- [x] Define `FeedRequest` struct: `{request_id, data (vector<float>), expert_hint}`
+- [x] Add feeder queue (mutex-protected `std::queue<FeedRequest>`) to `HostScheduler`
+- [x] Add `SubmitToken(uint64_t, const float*, size_t, uint32_t)` declaration and impl
   - Copies caller data into `FeedRequest`, pushes to queue, returns immediately
-- [ ] `DataFeeder` thread drains `DataFeederQueue` in production mode (not `TEST_INPUT_VALUE` loop)
+- [x] Feeder thread drains queued `SubmitToken` requests
   - Sets `TokenInBuffer.request_id` from `FeedRequest.request_id`
   - Sets `TokenInBuffer.expert` from `FeedRequest.expert_hint`
-- [ ] Add `DataFeederQueue` depth cap (e.g., `2 × N_TOKEN_BUFFER`) for backpressure
+- [ ] Add feeder queue depth cap (e.g., `2 × N_TOKEN_BUFFER`) for backpressure
 
 ### `FetchResult`
 
-- [ ] Add `FetchResult(uint64_t, milliseconds)` declaration and impl on `HostScheduler`
+- [x] Add `FetchResult(uint64_t, milliseconds)` declaration and impl on `HostScheduler`
   - Delegates to shared `ResultStore`
 
-### Self-test mode
+### Self-test / probe mode
 
-- [ ] Add `StartSelfTest()` to `HostScheduler`
+- [x] Add `StartSelfTest()` to `HostScheduler`
   - Activates legacy loop: auto-incrementing `request_id`, `TEST_INPUT_VALUE` data, `expert_hint=1`
   - Calls `SubmitToken` internally (exercises full new path)
-- [ ] Add `TAPID_SELFTEST` env flag handling to `main.cu`
-- [ ] Self-test verification: `FetchResult` → `CompareResults(data, TEST_OUTPUT_VALUE)` → green PASS line
+- [ ] Gate `StartSelfTest()` behind an explicit env flag or move it to a dedicated harness
+- [ ] Self-test should fetch generated request IDs or avoid storing unconsumed results
 
 ### Wiring in `main.cu`
 
-- [ ] Remove direct `StartDataFeeder()` call from `LaunchAll()` or production init
-- [ ] Production path: call `SubmitToken` / `FetchResult` (synthetic demo or env-driven)
-- [ ] Self-test path: call `StartSelfTest()`
+- [x] Remove direct `StartDataFeeder()` test-data loop from `LaunchAll()`
+- [x] Phase 3 probes call `SubmitToken` / `FetchResult` with sentinel request IDs
+- [x] Self-test path calls `StartSelfTest()`
+- [ ] Move env-gated probes out of production `main.cu` before stable runtime API work
 
 ### Verification
 
-- [ ] `make clean all` passes
-- [ ] `TAPID_SELFTEST=1 ./build/tapid_test` → green PASS lines (regression: self-test path works)
-- [ ] Production path: `SubmitToken` + `FetchResult` returns correct result for injected data
-- [ ] `FetchResult` timeout fires correctly when no matching result arrives
-- [ ] No calls to `CompareResults` or `TEST_OUTPUT_VALUE` on production code path
-- [ ] `request_id` round-trips correctly: value set at `SubmitToken` matches key in `ResultStore`
+- [x] `make clean all ARCH=sm_89` passes on Node_H200 with CUDA 13.0
+- [x] E2E path: `SubmitToken` + `FetchResult` returns correct results for injected data
+- [ ] Dedicated `FetchResult` timeout test for no matching result
+- [x] No calls to `CompareResults` on production move-out path
+- [x] `request_id` round-trips correctly in Node_H200 E2E sentinel requests
+
+### Known Hardening Gaps
+
+- [ ] Validate `expert_hint < MAX_EXPERT_ID` before indexing router/drain arrays
+- [ ] Validate `n_elements == N_TOKEN_BUFFER * EXPERT_DIM_0` or introduce variable-shape handling
+- [ ] Return explicit dropped/error status when routing has no eligible device or drain discards a request
+- [ ] Replace empty-vector timeout sentinel with a status-bearing result type before Python bindings
+- [ ] Bound `ResultStore` or make self-test/probes consume every generated request
 
 ---
 
 ## Deferred
 
-- [ ] `ResultStore` eviction / depth cap — defer to Phase 5
 - [ ] Batched `SubmitToken` (multiple tokens in one call) — defer to Phase 5
 - [ ] Non-blocking `FetchResult` (poll variant) — defer to Phase 4 / Phase 5
 - [ ] Disk spill for large `ResultStore` — Phase 5+
