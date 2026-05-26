@@ -163,6 +163,11 @@ slots)</label></li>
 <code>PipelineDescriptor* pipeline</code></label></li>
 <li><label><input type="checkbox" checked="" />Add
 <code>HostCommandQueue* hcq</code></label></li>
+<li><label><input type="checkbox" checked="" />Add
+<code>PromotionQueue** pq</code></label></li>
+<li><label><input type="checkbox" checked="" />Wire
+<code>ibuf[0..MAX_BARRIER_FREE_DEPTH]</code> intermediate HBM
+buffers</label></li>
 </ul>
 <h3 id="hostcommanddecoder-coordinate_daemonscu">HostCommandDecoder
 (coordinate_daemons.cu)</h3>
@@ -203,14 +208,121 @@ cycle</label></li>
 <li><label><input type="checkbox" checked="" />Read all
 <code>n_stages</code> stages from seqlock snapshot (D1:
 multi-stage-capable from start)</label></li>
+<li><label><input type="checkbox" checked="" />Dispatch stages 1..n-1:
+stage 0 jobs go to per-worker ReadyQueues; stage 1+ jobs are prebuilt
+from the same per-token descriptor snapshot and parked in the ScoreBoard
+<code>JobWaitingList</code>.</label></li>
+<li><label><input type="checkbox" checked="" />Route intermediate stage
+outputs through <code>DeviceConfig::ibuf[]</code>; only the final stage
+writes the host-visible <code>TokenOutBuffer</code>.</label></li>
 </ul>
 <h3 id="scoreboardwatcher-changes-scheduler_daemonscu">ScoreBoardWatcher
 Changes (scheduler_daemons.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />(Phase 3C: multi-stage) detect
-per-tile/row/col readiness, lift blocked flags on stage-k+1 jobs already
-enqueued; mark B_READY only on final-stage completion
-(G3/G4)</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+detect per-tile/row/col readiness per
+<code>StageDependency</code></label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+scan per-ScoreBoard <code>JobWaitingList</code> (1D mixed pool); for
+each entry evaluate <code>sb-&gt;stage_snapshot[stage_idx-1].dep</code>
+against tile coords on the <code>Job</code>; promote ready entries into
+<code>PromotionQueue[tile_idx % N_WORKERS_PER_DEVICE]</code> and
+decrement WaitingList <code>count</code> (G4: dual SPSC, no
+CAS)</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+mark <code>B_READY</code> on final-stage completion (G3); WaitingList
+capacity recycles implicitly via FIFO drain — no per-batch slot
+release</label></li>
+</ul>
+<h3 id="worker-loop-changes-workerscuh--srcworkerscu">Worker Loop
+Changes (workers.cuh / src/workers.cu)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+add per-worker <code>PromotionQueue</code> — identical struct layout to
+<code>JobQueue</code> (<code>Slot[CAP]</code> + <code>capacity</code> +
+<code>head</code> + <code>tail</code> + atomic
+<code>count</code>)</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+asymmetric drain: fully drain <code>PromotionQueue</code>, then pop ONE
+from <code>ReadyQueue</code>, then re-check <code>PromotionQueue</code>
+(G4)</label></li>
+</ul>
+<h3 id="jobissuer-multi-stage-path-scheduler_daemonscu">JobIssuer
+Multi-Stage Path (scheduler_daemons.cu)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+stage-0 jobs → <code>ReadyQueue[worker_id]</code> (existing
+path)</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+stage-1+ jobs → <code>JobWaitingList</code> on target ScoreBoard (1D
+mixed pool, FIFO enqueue, atomic <code>count++</code>); prebuilt only,
+never revisited</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+backpressure: <code>try_enqueue</code> on WaitingList fails when
+<code>count == capacity</code> — natural stall, no per-batch admission
+counter</label></li>
+</ul>
+<h3 id="pre-3c-patches-and-3c-baseline-transitions">Pre-3C Patches And
+3C Baseline Transitions</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>ApplySetPipeline</code> rejected
+<code>n_stages &gt; 1</code> with <code>InvalidPayload</code> until
+Phase 3C lands. <code>src/coordinate_daemons.cu</code> lines 11-15.
+Prevents the "silent stage-0 only, <code>B_READY</code> marked as if
+final" failure mode. Verified via container compile + contract tests
+2026-05-25. <strong>Superseded 2026-05-26:</strong> Phase 3C baseline is
+live and this temporary gate is removed;
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> now verifies two-stage
+acceptance.</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ApplySetPipeline</code> validates
+<code>MAX_BARRIER_FREE_DEPTH</code> (G8): walks <code>stages[]</code>
+counting consecutive non-<code>FullBarrier</code> runs, rejects with
+<code>InvalidPayload</code> if any run exceeds the cap (= 2).
+<code>src/coordinate_daemons.cu</code> lines 17-30.</label></li>
+<li><label><input type="checkbox" checked="" /><code>SendCommand</code>
+claim loop accepts both <code>ready==0</code> and <code>ready==2</code>;
+resets the slot to <code>ready=0</code> before write.
+<code>src/device_agent.cu</code> <code>SendCommand</code>. Frees
+timed-out-then-completed slots so they no longer strand until full HCQ
+wraparound (G1).</label></li>
+<li><label><input type="checkbox" checked="" />Task 8 formal
+two-pipeline test (real output-diff): controlled fixture uses
+<code>TEST_INPUT_VALUE = 1.0</code> and expert 1 weights = 1.0, giving
+closed-form <code>MatrixSum -&gt; 2.0</code> and
+<code>Gemm -&gt; EXPERT_DIM_0 = 8192</code>.
+<code>TAPID_PHASE3_TWO_PIPELINE=1</code> sets each pipeline, waits for
+in-flight drain, DtoH-samples <code>output[0]</code> from the first
+<code>B_READY</code> <code>TokenOutBuffer</code> via new
+<code>DeviceAgent::SampleFirstReadyOutput</code> +
+<code>HostScheduler::SampleFirstReadyOutput</code>, asserts both values
+match within tolerance AND are distinguishable. Prints
+<code>PASS=yes/NO</code>. Compile + static-asserts green via container;
+Node_H200 evidence recorded below.</label></li>
+<li><label><input type="checkbox" checked="" />G6 stress:
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> env path runs 16 ×
+(<code>set_pipeline</code> + <code>update_directive</code>) then sends a
+two-stage <code>MatrixSum -&gt; ReLU</code> payload and asserts
+multi-stage acceptance. Lives in <code>src/main.cu</code>. Companion
+static asserts added to <code>tests/phase3_contracts.cu</code> lock the
+constants and <code>JobQueue</code> layout the Phase 3C patch path
+relies on.</label></li>
+<li><label><input type="checkbox" checked="" />Add
+<code>JobWaitingList</code> + <code>PromotionQueue</code> type
+definitions in <code>include/buffer_types.cuh</code> (aliases / clones
+of <code>JobQueue</code>) and verify HBM budget:
+<code>N_SCORE_BOARD × sizeof(JobQueue) + N_WORKERS_PER_DEVICE × sizeof(JobQueue)</code>
+is comfortably below H200/L20X headroom at
+<code>JOBQUEUE_CAPACITY = 128</code>. Contract compilation locks the
+layout.</label></li>
+<li><label><input type="checkbox" checked="" /><strong>Node_H200
+re-verification:</strong> reran <code>make ...</code> and
+<code>TAPID_PHASE3_EXERCISE_COMMANDS=1</code>, plus
+<code>TAPID_PHASE3_TWO_PIPELINE=1</code> and
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> against the patched code
+on 2026-05-26. Added <code>TAPID_PHASE3_MULTISTAGE=1</code> for the
+direct Phase 3C runtime smoke.</label></li>
 </ul>
 <h3 id="deviceagent-changes-device_agentcu">DeviceAgent Changes
 (device_agent.cu)</h3>
@@ -228,6 +340,14 @@ serialization thread + <code>SendCommand()</code> method</label></li>
 <li><label><input type="checkbox" checked="" />Wire
 <code>pipeline*</code> and <code>hcq*</code> into
 <code>DeviceConfig</code></label></li>
+<li><label><input type="checkbox" checked="" />Allocate and expose Phase
+3C intermediate HBM buffers</label></li>
+<li><label><input type="checkbox" checked="" />Allocate and expose
+per-worker <code>PromotionQueue</code>s</label></li>
+<li><label><input type="checkbox" checked="" />Tighten
+<code>SampleFirstReadyOutput</code> to sample only <code>B_READY</code>,
+avoiding the <code>B_INUSE</code>/<code>cudaMemset</code> race in the
+diagnostic smoke harness</label></li>
 </ul>
 <h3 id="hostscheduler-changes-host_schedulercu">HostScheduler Changes
 (host_scheduler.cu)</h3>
@@ -239,6 +359,9 @@ checked="" /><code>set_pipeline(stages)</code> → serializes
 <li><label><input type="checkbox"
 checked="" /><code>update_directive(stage_idx, params)</code> →
 serializes <code>UpdateDirectivePayload</code></label></li>
+<li><label><input type="checkbox" checked="" />Wire per-device
+<code>PromotionQueue**</code> and intermediate buffers through
+<code>DeviceConfig</code></label></li>
 </ul>
 <h3 id="tests">Tests</h3>
 <ul class="task-list">
@@ -251,6 +374,13 @@ values)</label></li>
 <li><label><input type="checkbox"
 checked="" /><code>update_directive</code> changes tiling params without
 restart</label></li>
+<li><label><input type="checkbox" checked="" />Phase 3C static/source
+contracts cover ScoreBoard stage state, <code>JobWaitingList</code>,
+<code>PromotionQueue</code>, <code>DeviceConfig::pq</code>, and the
+<code>TAPID_PHASE3_MULTISTAGE</code> harness</label></li>
+<li><label><input type="checkbox" checked="" />Two-stage same-shape
+hardware smoke: <code>MatrixSum -&gt; ReLU</code> through intermediate
+HBM</label></li>
 </ul>
 <h2 id="verification-evidence">Verification Evidence</h2>
 <ul>
@@ -265,6 +395,99 @@ because the daemon is persistent, and emitted repeated GPU output
 <code>PASS</code> lines before termination.</li>
 <li>Post-run <code>nvidia-smi</code> showed no leftover compute
 processes and idle GPUs.</li>
+<li>2026-05-25 reconciliation (code-read only, no <code>nvcc</code> on
+workstation): confirmed the then-current runtime was single-stage
+despite multi-stage-capable descriptor; identified pre-3C patches
+(multi-stage admission gate or full 3C,
+<code>MAX_BARRIER_FREE_DEPTH</code> validation, <code>SendCommand</code>
+claim of <code>ready==2</code>, Task 8 formal two-pipeline test, G6 unit
+test). MnemonicOS checkpoint updated.</li>
+<li>2026-05-25 pre-3C patches applied + verified via
+<code>docker run nvidia/cuda:12.3.1-devel-ubuntu22.04</code> (compile +
+static-assert run). Patches: <code>ApplySetPipeline</code> rejects
+<code>n_stages &gt; 1</code> and validates
+<code>MAX_BARRIER_FREE_DEPTH</code>; <code>SendCommand</code> claims
+<code>ready==2</code>; new env paths
+<code>TAPID_PHASE3_TWO_PIPELINE</code> and
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS</code>; extended
+<code>tests/phase3_contracts.cu</code> static asserts.
+<code>make clean &amp;&amp; make all test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source</code>
+all pass.</li>
+<li>2026-05-25 Node_H200 (L20X x3, CUDA 13.0): clean rebuild + all 7
+tests pass. E2E runs: <code>TAPID_PHASE3_EXERCISE_COMMANDS=1</code> →
+<code>set_pipeline result=1</code> and
+<code>update_directive result=1</code> (regression preserved after
+patches). <code>TAPID_PHASE3_TWO_PIPELINE=1</code> →
+<code>MatrixSum sample[gpu0]=2 expected=2 match=yes</code>,
+<code>Gemm sample[gpu0]=8192 expected=8192 match=yes</code>,
+<code>distinguishable=yes PASS=yes</code> — Task 8
+distinguishable-output verification confirmed on real GPUs.
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> →
+<code>ok_count=32/32 multi_stage_rejected=yes (result=3)</code> — 16 ×
+(set_pipeline + update_directive) all <code>Ok</code>, and the
+<code>n_stages &gt; 1</code> Phase 3C gate correctly returns
+<code>InvalidPayload</code> (= <code>3</code>). Superseded by the
+2026-05-26 Phase 3C baseline, where descriptor stress now expects
+<code>multi_stage_accepted=yes</code>. Sampler tuning note: initial
+sampler used 10ms polling × 50 retries and failed to catch the brief
+B_READY/B_INUSE window; bumped to 1ms polling × 2000 retries (max ~2s
+wait) with a status histogram on timeout so future failures are
+diagnosable.</li>
+<li>2026-05-26 local workstation via CUDA Docker
+(<code>nvidia/cuda:12.3.1-devel-ubuntu22.04</code>):
+<code>make clean &amp;&amp; make all test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3c-source-contracts</code>
+passed. No local GPU runtime was available in that container.</li>
+<li>2026-05-26 Node_H200 (L20X x3 used, CUDA 13.0): source subset synced
+to <code>/root/jylong/GPU_Daemon</code>;
+<code>PATH=/usr/local/cuda-13.0/bin:$PATH</code>; build/contracts passed
+with
+<code>make clean all test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3c-source-contracts</code>.</li>
+<li>2026-05-26 Node_H200 E2E:
+<code>timeout 30s env TAPID_PHASE3_EXERCISE_COMMANDS=1 ./build/tapid_test 0 1 2</code>
+returned rc 124 as expected for a persistent daemon, printed
+<code>set_pipeline result=1</code>,
+<code>update_directive result=1</code>, and repeated output
+<code>PASS</code>.</li>
+<li>2026-05-26 Node_H200 E2E:
+<code>timeout 30s env TAPID_PHASE3_MULTISTAGE=1 ./build/tapid_test 0 1 2</code>
+returned rc 124 as expected and printed
+<code>[Phase3 MultiStage] set_pipeline result=1 sample[gpu0]=2 expected=2 match=yes PASS=yes</code>,
+verifying <code>MatrixSum -&gt; ReLU</code> through the Phase 3C
+WaitingList/PromotionQueue/intermediate-buffer path.</li>
+<li>2026-05-26 Node_H200 E2E:
+<code>timeout 30s env TAPID_PHASE3_DESCRIPTOR_STRESS=1 ./build/tapid_test 0 1 2</code>
+returned rc 124 as expected and printed
+<code>[Phase3 DescStress] ok_count=32/32 multi_stage_accepted=yes (result=1)</code>.</li>
+<li>2026-05-26 Node_H200 E2E:
+<code>timeout 30s env TAPID_PHASE3_TWO_PIPELINE=1 ./build/tapid_test 0 1 2</code>
+returned rc 124 as expected and explicit summary lines reported
+<code>MatrixSum sample[gpu0]=2 expected=2 match=yes</code>,
+<code>Gemm sample[gpu0]=8192 expected=8192 match=yes</code>, and
+<code>distinguishable=yes PASS=yes</code>. The legacy fixed MatrixSum
+move-out checker still prints expected <code>FAIL</code> lines after
+switching to Gemm; this is diagnostic harness noise and is tracked as
+output-validation coupling debt.</li>
+</ul>
+<h2 id="remaining-phase-3c--3d-gaps">Remaining Phase 3C / 3D Gaps</h2>
+<ul>
+<li>Runtime shape semantics are still same-shape 2D bring-up: the
+verified path is <code>MatrixSum -&gt; ReLU</code>. Rich per-stage shape
+changes, routed token counts, and static compatibility validation remain
+Task 12 work.</li>
+<li><code>RowStripe</code>, <code>CrossStripe</code>, and
+<code>FullBarrier</code> readiness code is present in
+<code>ScoreBoardWatcher</code>, but hardware E2E coverage so far
+exercises <code>TileLocal</code>.</li>
+<li>Descriptor update from one two-stage pipeline to another and
+repeated multi-stage buffer reuse under long soak are not yet formalized
+beyond descriptor stress and the short <code>MatrixSum -&gt; ReLU</code>
+smoke.</li>
+<li><code>SampleFirstReadyOutput</code> and env-gated Phase 3 probes
+remain diagnostic scaffolding; move them to a dedicated integration
+runner or remove them before stable runtime API.</li>
+<li>Output movement still compares every output to
+<code>TEST_OUTPUT_VALUE = 2.0</code>, which is useful for MatrixSum/ReLU
+smoke but wrong for arbitrary runtime pipelines.</li>
 </ul>
 
 </div>

@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 2.5 — I/O Interface Design</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase2p5_io_interface</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 2.5 — I/O Interface Design</span>
+  <a class="md-link" href="impl_io_interface.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-25--io-interface-design">Phase 2.5 — I/O Interface
+Design</h1>
+<h2 id="why-now">Why Now</h2>
+<p>The <code>CompareResults</code> / <code>DataFeeder</code> coupling
+existed from Phase 0 as a minimal correctness check. It was never
+load-bearing design — it just kept the system observable during early
+development. Every phase up to and including Phase 3 worked around it.
+Phase 5 (Python bindings) cannot: it needs a real callback to receive
+output, and a real API to submit input.</p>
+<p>The fix is small. All the infrastructure already exists. This phase
+only re-plumbs the last mile on both sides.</p>
+<hr />
+<h2 id="output-path-from-dtoh-copy-to-caller-callback">Output Path: From
+DtoH Copy to Caller Callback</h2>
+<h3 id="current-path">Current path</h3>
+<pre><code>MonitorAndMoveDataToHost
+  └─► MoveDataToHostAndCompare(this_to-&gt;matrix, BUFFER_SIZE)
+        ├─ cudaMemcpy → h_data[]
+        ├─ cudaMemset (recycle)
+        └─ CompareResults(h_data.data(), TEST_OUTPUT_VALUE, n_elements)
+               └─ logs &quot;✅ PASS&quot; or &quot;❌ FAIL&quot;
+                  result never leaves DeviceAgent</code></pre>
+<h3 id="new-path">New path</h3>
+<pre><code>MonitorAndMoveDataToHost
+  └─► MoveDataToHost(this_to-&gt;matrix, BUFFER_SIZE, this_to-&gt;expert)
+        ├─ cudaMemcpy → result[]       (same)
+        ├─ cudaMemset (recycle)        (same)
+        └─ output_cb_(move(result), gpu_, expert_id)
+               └─ caller receives vector&lt;float&gt;</code></pre>
+<p>Buffer recycle (<code>cudaMemset</code>) stays in
+<code>MoveDataToHost</code> before the callback fires. This keeps buffer
+turnover decoupled from how long the caller takes to consume output.</p>
+<h3 id="outputcallback-contract"><code>OutputCallback</code>
+contract</h3>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">using</span> OutputCallback <span class="op">=</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>function<span class="op">&lt;</span><span class="dt">void</span><span class="op">(</span><span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">,</span> <span class="dt">int</span> gpu_id<span class="op">,</span> <span class="dt">uint32_t</span> expert_id<span class="op">)&gt;;</span></span></code></pre></div>
+<ul>
+<li>Called on the <code>MoveOut</code> thread. Caller must not block for
+long — buffer is already recycled (zeroed) before callback fires, so no
+re-entry hazard on <code>this_to</code>, but a long callback delays the
+next <code>MonitorAndMoveDataToHost</code> iteration.</li>
+<li><code>result</code> is moved in: caller owns the vector. No shared
+ownership, no copy.</li>
+<li><code>gpu_id</code> and <code>expert_id</code> let the caller route
+results without inspecting buffer headers directly.</li>
+<li><code>output_cb_</code> is checked for null before calling. If no
+callback is registered, output is silently dropped (identical to current
+behavior for non-test callers).</li>
+</ul>
+<h3 id="self-test-fallback">Self-test fallback</h3>
+<p>Test code that still wants the green PASS/FAIL lines registers an
+explicit callback:</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>agent<span class="op">-&gt;</span>SetOutputCallback<span class="op">([&amp;](</span><span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">,</span> <span class="dt">int</span> gpu<span class="op">,</span> <span class="dt">uint32_t</span> expert<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    agent<span class="op">-&gt;</span>CompareResults<span class="op">(</span>result<span class="op">.</span>data<span class="op">(),</span> TEST_OUTPUT_VALUE<span class="op">,</span> result<span class="op">.</span>size<span class="op">());</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="op">});</span></span></code></pre></div>
+<p><code>CompareResults</code> is now a public test utility, not called
+from the production path.</p>
+<hr />
+<h2 id="input-path-from-datafeeder-thread-to-submittoken">Input Path:
+From DataFeeder Thread to <code>SubmitToken</code></h2>
+<h3 id="current-datafeeder">Current <code>DataFeeder</code></h3>
+<p><code>StartDataFeeder</code> in <code>HostScheduler</code>:</p>
+<ol type="1">
+<li>Allocates pinned <code>h_feed_data_</code> filled with
+<code>TEST_INPUT_VALUE = 1.0f</code>.</li>
+<li>Spawns a thread that loops forever, calling
+<code>FeedToken(h_feed_data_, ...)</code> in bursts.</li>
+<li>Expert is hardcoded to <code>hot_expert = 1u</code>.</li>
+</ol>
+<p>This works for self-testing but cannot be used from external
+callers.</p>
+<h3 id="new-submittoken">New <code>SubmitToken</code></h3>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> HostScheduler<span class="op">::</span>SubmitToken<span class="op">(</span><span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data<span class="op">,</span> <span class="dt">size_t</span> n_elements<span class="op">,</span> <span class="dt">uint32_t</span> expert_id<span class="op">)</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Identical device-routing logic as DataFeeder&#39;s inner loop.</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> eligible<span class="op">[</span>N_DEVICES<span class="op">];</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> n_eligible <span class="op">=</span> <span class="dv">0</span><span class="op">;</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> d <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> d <span class="op">&lt;</span> <span class="op">(</span><span class="dt">int</span><span class="op">)</span>N_DEVICES<span class="op">;</span> d<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="op">(</span><span class="va">h_router_map_</span><span class="op">-&gt;</span>expert_to_devices<span class="op">[</span>expert_id<span class="op">][</span>d<span class="op">])</span></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a>            eligible<span class="op">[</span>n_eligible<span class="op">++]</span> <span class="op">=</span> d<span class="op">;</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>n_eligible <span class="op">==</span> <span class="dv">0</span><span class="op">)</span> <span class="cf">return</span><span class="op">;</span>   <span class="co">// expert not mapped to any device</span></span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> target <span class="op">=</span> eligible<span class="op">[</span><span class="dv">0</span><span class="op">];</span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">size_t</span> min_q <span class="op">=</span> <span class="va">agents_</span><span class="op">[</span>eligible<span class="op">[</span><span class="dv">0</span><span class="op">]]-&gt;</span>TokenQueueSize<span class="op">();</span></span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> j <span class="op">=</span> <span class="dv">1</span><span class="op">;</span> j <span class="op">&lt;</span> n_eligible<span class="op">;</span> j<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a>        <span class="dt">size_t</span> q <span class="op">=</span> <span class="va">agents_</span><span class="op">[</span>eligible<span class="op">[</span>j<span class="op">]]-&gt;</span>TokenQueueSize<span class="op">();</span></span>
+<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="op">(</span>q <span class="op">&lt;</span> min_q<span class="op">)</span> <span class="op">{</span> min_q <span class="op">=</span> q<span class="op">;</span> target <span class="op">=</span> eligible<span class="op">[</span>j<span class="op">];</span> <span class="op">}</span></span>
+<span id="cb5-17"><a href="#cb5-17" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb5-18"><a href="#cb5-18" aria-hidden="true" tabindex="-1"></a>    <span class="va">agents_</span><span class="op">[</span>target<span class="op">]-&gt;</span>FeedToken<span class="op">(</span>data<span class="op">,</span> n_elements<span class="op">,</span> expert_id<span class="op">);</span></span>
+<span id="cb5-19"><a href="#cb5-19" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p><code>FeedToken</code> already handles backpressure: it blocks until
+a <code>B_CLEANED</code> slot is available. <code>SubmitToken</code>
+inherits that behavior.</p>
+<h3 id="datafeeder-becomes-self-test-only"><code>DataFeeder</code>
+becomes self-test only</h3>
+<p><code>StartDataFeeder</code> is renamed <code>StartSelfTest</code>
+and called only when the caller opts in:</p>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="co">// main.cu — self-test mode</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="op">(</span>getenv<span class="op">(</span><span class="st">&quot;TAPID_SELFTEST&quot;</span><span class="op">))</span> <span class="op">{</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>    scheduler<span class="op">-&gt;</span>StartSelfTest<span class="op">();</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="op">}</span> <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Production: caller drives input via SubmitToken</span></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>    scheduler<span class="op">-&gt;</span>SubmitToken<span class="op">(</span>my_data<span class="op">,</span> n_elements<span class="op">,</span> expert_id<span class="op">);</span></span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p><code>LaunchAll()</code> no longer calls
+<code>StartDataFeeder</code>. The <code>h_feed_data_</code> pinned
+buffer is allocated only if <code>StartSelfTest()</code> is called.</p>
+<hr />
+<h2 id="expert-id-through-moveout">Expert ID Through MoveOut</h2>
+<p><code>TokenOutBuffer.expert</code> is set by
+<code>InitOutBuffer</code> in the JobIssuer:</p>
+<pre class="cuda"><code>// scheduler_daemons.cu — JobIssuer, InitOutBuffer
+to-&gt;expert = ti-&gt;expert;</code></pre>
+<p>So at MoveOut time, <code>this_to-&gt;expert</code> already holds the
+correct expert id. The only required change is to read it and pass it
+through:</p>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="co">// MonitorAndMoveDataToHost (before)</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>MoveDataToHostAndCompare<span class="op">(</span>this_to<span class="op">-&gt;</span>matrix<span class="op">,</span> BUFFER_SIZE<span class="op">);</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a><span class="co">// MonitorAndMoveDataToHost (after)</span></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>MoveDataToHost<span class="op">(</span>this_to<span class="op">-&gt;</span>matrix<span class="op">,</span> BUFFER_SIZE<span class="op">,</span> this_to<span class="op">-&gt;</span>expert<span class="op">);</span></span></code></pre></div>
+<p>No GPU-side changes needed.</p>
+<hr />
+<h2 id="thread-safety">Thread Safety</h2>
+<p><code>SetOutputCallback</code> should be called before
+<code>StartMoveOut</code>. If called after (dynamic reconfiguration),
+the caller must ensure <code>output_cb_</code> assignment is visible to
+the <code>MoveOut</code> thread. A simple <code>std::mutex</code> around
+<code>output_cb_</code> read/write is sufficient since callbacks are
+infrequent compared to GPU compute cycles.</p>
+<p><code>SubmitToken</code> is safe to call from multiple threads: it
+holds the existing <code>token_queue_mutex_</code> inside
+<code>FeedToken</code>. No additional locking needed at the
+<code>SubmitToken</code> level.</p>
+<hr />
+<h2 id="interface-contract-summary">Interface Contract Summary</h2>
+<pre><code>HostScheduler::SubmitToken(data, n, expert)
+  → Thread-safe. Blocks on full queue. Caller owns data buffer.
+
+DeviceAgent::SetOutputCallback(cb)
+  → Call before StartMoveOut. cb fires on MoveOut thread.
+  → cb receives: vector&lt;float&gt; (moved), int gpu_id, uint32_t expert_id.
+  → cb must not block for extended periods.
+  → null cb = silent drop.
+
+DeviceAgent::CompareResults(data, target, n)
+  → Test utility. Public. Not called from production path.
+
+HostScheduler::StartSelfTest()
+  → Activates DataFeeder thread with TEST_INPUT_VALUE / hot_expert = 1.
+  → Mutually exclusive with SubmitToken by convention (not enforced).</code></pre>
+
+</div>
+</body>
+</html>

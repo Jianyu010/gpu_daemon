@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 2.5 — Real I/O Interface</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 2.5 — Real I/O Interface</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-25--real-io-interface">Phase 2.5 — Real I/O Interface</h1>
+<h2 id="goal">Goal</h2>
+<p>Decouple the data path from the test harness. After this phase,
+<code>DeviceAgent</code> delivers output to an external caller via a
+registered callback, and <code>HostScheduler</code> accepts arbitrary
+input data through a public <code>SubmitToken</code> API. The internal
+<code>DataFeeder</code> and <code>CompareResults</code> machinery moves
+to test-only scope — not called by the production path.</p>
+<p>This phase has no dependency on Phase 3 (pipeline control) or later
+phases. It could have been done after Phase 0. It is inserted here
+because Phase 3 is the first point where distinguishable intermediate
+values matter and the lack of real output became visible.</p>
+<h2 id="status-not-started">Status: NOT STARTED</h2>
+<hr />
+<h2 id="motivation">Motivation</h2>
+<p>Currently the system is self-contained in a way that makes external
+use impossible:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Current behavior</th>
+<th>Required behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DataFeeder</code></td>
+<td>Fills all input with <code>TEST_INPUT_VALUE = 1.0f</code>
+forever</td>
+<td>External caller provides arbitrary <code>float*</code> data</td>
+</tr>
+<tr>
+<td><code>MoveDataToHostAndCompare</code></td>
+<td>DtoH-copies, then calls
+<code>CompareResults(data, TEST_OUTPUT_VALUE)</code></td>
+<td>DtoH-copies, then delivers <code>vector&lt;float&gt;</code> to
+registered callback</td>
+</tr>
+<tr>
+<td><code>CompareResults</code></td>
+<td>Hardcoded constant comparison, logs PASS/FAIL</td>
+<td>Stays in codebase as test utility; not called from production
+path</td>
+</tr>
+</tbody>
+</table>
+<p>This means any caller that wants to run real inference — including
+the Phase 5 Python bindings — has nowhere to feed input or receive
+output.</p>
+<hr />
+<h2 id="design">Design</h2>
+<h3 id="output-side--outputcallback">Output Side —
+<code>OutputCallback</code></h3>
+<p>Add a callback type and setter to <code>DeviceAgent</code>:</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/device_agent.cuh</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="kw">using</span> OutputCallback <span class="op">=</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>function<span class="op">&lt;</span><span class="dt">void</span><span class="op">(</span><span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">,</span> <span class="dt">int</span> gpu_id<span class="op">,</span> <span class="dt">uint32_t</span> expert_id<span class="op">)&gt;;</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> DeviceAgent <span class="op">{</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="kw">public</span><span class="op">:</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> SetOutputCallback<span class="op">(</span>OutputCallback cb<span class="op">);</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ...</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a><span class="kw">private</span><span class="op">:</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>    OutputCallback <span class="va">output_cb_</span><span class="op">;</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>MoveDataToHostAndCompare</code> is renamed
+<code>MoveDataToHost</code> and modified:</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co">// src/device_agent.cu</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> DeviceAgent<span class="op">::</span>MoveDataToHost<span class="op">(</span><span class="dt">float</span><span class="op">*</span> src<span class="op">,</span> <span class="dt">size_t</span> buf_size<span class="op">,</span> <span class="dt">uint32_t</span> expert_id<span class="op">)</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    <span class="at">const</span> <span class="dt">size_t</span> n_elements <span class="op">=</span> N_TOKEN_BUFFER <span class="op">*</span> EXPERT_DIM_0<span class="op">;</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">(</span>n_elements<span class="op">);</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>    cudaMemcpy<span class="op">(</span>result<span class="op">.</span>data<span class="op">(),</span> src<span class="op">,</span> n_elements <span class="op">*</span> <span class="kw">sizeof</span><span class="op">(</span><span class="dt">float</span><span class="op">),</span> cudaMemcpyDeviceToHost<span class="op">);</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    cudaMemset<span class="op">(</span>src<span class="op">,</span> <span class="dv">0</span><span class="op">,</span> buf_size<span class="op">);</span>   <span class="co">// recycle buffer — unchanged</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span><span class="va">output_cb_</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>        <span class="va">output_cb_</span><span class="op">(</span><span class="bu">std::</span>move<span class="op">(</span>result<span class="op">),</span> <span class="va">gpu_</span><span class="op">,</span> expert_id<span class="op">);</span></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p><code>MonitorAndMoveDataToHost</code> passes <code>expert_id</code>
+from <code>this_to-&gt;expert</code> so the callback can route by
+expert.</p>
+<h3 id="input-side--submittoken">Input Side —
+<code>SubmitToken</code></h3>
+<p>Add a public method to <code>HostScheduler</code> that replaces
+<code>DataFeeder</code> for production use:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/host_scheduler.cuh</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> HostScheduler <span class="op">{</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="kw">public</span><span class="op">:</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Production path: caller provides data and target expert.</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Routes to the eligible device with the shortest queue.</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Blocks when all eligible device queues are full.</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> SubmitToken<span class="op">(</span><span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data<span class="op">,</span> <span class="dt">size_t</span> n_elements<span class="op">,</span> <span class="dt">uint32_t</span> expert_id<span class="op">);</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ...</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>SubmitToken</code> reuses the existing <code>FeedToken</code> /
+<code>DrainTokenQueue</code> / <code>TokenInBuffer</code> path unchanged
+— it only bypasses the <code>DataFeeder</code> thread.</p>
+<p><code>StartDataFeeder</code> and <code>h_feed_data_</code> remain but
+are activated only in self-test mode (e.g.,
+<code>TAPID_SELFTEST=1</code> env flag or explicit
+<code>HostScheduler::StartSelfTest()</code> call).</p>
+<h3 id="test-mode-vs-production-mode">Test Mode vs Production Mode</h3>
+<pre><code>Production mode (default):
+  caller → SubmitToken(data, n, expert)
+         → FeedToken (existing)
+         → DrainTokenQueue → TokenInBuffer
+         → GPU pipeline → TokenOutBuffer
+         → MoveDataToHost → output_cb_(result, gpu, expert)
+         → caller receives result
+
+Self-test mode (TAPID_SELFTEST=1 or StartSelfTest()):
+  DataFeeder thread → FeedToken(TEST_INPUT_VALUE, ..., expert=1)
+  MoveDataToHost → output_cb_ if set, or CompareResults(data, TEST_OUTPUT_VALUE) as fallback</code></pre>
+<p>No production-path code changes for test mode. Test mode is purely
+additive.</p>
+<h3 id="compareresults-fate"><code>CompareResults</code> Fate</h3>
+<p><code>CompareResults</code> stays in <code>device_agent.cu</code>. It
+is a useful assertion primitive for tests:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Explicit test assertion — call directly in test harness, not from production path.</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> DeviceAgent<span class="op">::</span>CompareResults<span class="op">(</span><span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data<span class="op">,</span> <span class="dt">float</span> target<span class="op">,</span> <span class="dt">size_t</span> n<span class="op">);</span></span></code></pre></div>
+<p>Tests that currently rely on the green PASS/FAIL lines keep working
+by registering a callback that calls <code>CompareResults</code>
+explicitly, or by calling <code>StartSelfTest()</code>.</p>
+<hr />
+<h2 id="expert-id-propagation-fix">Expert ID Propagation Fix</h2>
+<p><code>MoveDataToHostAndCompare</code> currently ignores
+<code>expert_id</code> — it does not read
+<code>this_to-&gt;expert</code> before delivering output.
+<code>MoveDataToHost</code> must propagate
+<code>this_to-&gt;expert</code> to the callback so the caller can route
+results.</p>
+<p><code>TokenOutBuffer.expert</code> is already set by
+<code>InitOutBuffer</code> in the JobIssuer
+(<code>to-&gt;expert = ti-&gt;expert</code>), so the field is valid at
+MoveOut time.</p>
+<hr />
+<h2 id="what-does-not-change">What Does Not Change</h2>
+<ul>
+<li><code>FeedToken</code>, <code>DrainTokenQueue</code>,
+<code>TokenInBuffer</code> ring — unchanged.</li>
+<li>GPU pipeline, kernels, <code>JobIssuer</code>,
+<code>ScoreBoardWatcher</code> — unchanged.</li>
+<li><code>TEST_INPUT_VALUE</code> / <code>TEST_OUTPUT_VALUE</code> in
+<code>config.cuh</code> — kept for self-test.</li>
+<li><code>MonitorAndMoveDataToHost</code> polling loop structure —
+unchanged.</li>
+<li><code>cudaMemset</code> buffer recycle in
+<code>MoveDataToHost</code> — unchanged.</li>
+<li>Buffer state machine (<code>B_READY → B_INUSE → B_CLEANED</code>) —
+unchanged.</li>
+</ul>
+<hr />
+<h2 id="dependency-graph">Dependency Graph</h2>
+<pre><code>Phase 0  ──► Phase 1  ──► Phase 2  ──► Phase 2.5 (this)
+                                              │
+                                              ▼
+                                         Phase 3
+                                         Phase 5 (Python bindings — needs SubmitToken + OutputCallback)</code></pre>
+<p>Phase 2.5 must land before Phase 5. It has no dependency on Phase 3
+or Phase 4.</p>
+<hr />
+<h2 id="files-touched">Files Touched</h2>
+<pre><code>include/device_agent.cuh          — OutputCallback type; SetOutputCallback(); remove MoveDataToHostAndCompare decl
+src/device_agent.cu               — MoveDataToHost() replaces MoveDataToHostAndCompare(); SetOutputCallback() impl
+include/host_scheduler.cuh        — SubmitToken() declaration; StartSelfTest() declaration
+src/host_scheduler.cu             — SubmitToken() impl; DataFeeder gated on self-test flag
+src/main.cu                       — wire OutputCallback in non-self-test path (print or no-op)
+include/config.cuh                — TEST_INPUT_VALUE / TEST_OUTPUT_VALUE annotated as test-only</code></pre>
+
+</div>
+</body>
+</html>

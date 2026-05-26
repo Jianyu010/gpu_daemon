@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 2.5 Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase2p5_io_interface</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 2.5 Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-25-progress">Phase 2.5 Progress</h1>
+<p><strong>Status: NOT STARTED</strong></p>
+<hr />
+<h2 id="checklist">Checklist</h2>
+<h3 id="output-side--outputcallback">Output Side —
+<code>OutputCallback</code></h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Add <code>OutputCallback</code> type
+alias to <code>include/device_agent.cuh</code></label></li>
+<li><label><input type="checkbox" />Add
+<code>SetOutputCallback(OutputCallback)</code> declaration to
+<code>DeviceAgent</code></label></li>
+<li><label><input type="checkbox" />Add <code>output_cb_</code> member
+to <code>DeviceAgent</code></label></li>
+<li><label><input type="checkbox" />Implement
+<code>SetOutputCallback</code> in
+<code>src/device_agent.cu</code></label></li>
+<li><label><input type="checkbox" />Rename
+<code>MoveDataToHostAndCompare</code> → <code>MoveDataToHost</code>
+(signature adds <code>expert_id</code>)</label></li>
+<li><label><input type="checkbox" />Remove
+<code>CompareResults(h_data.data(), TEST_OUTPUT_VALUE, n_elements)</code>
+call from production path</label></li>
+<li><label><input type="checkbox" />Add
+<code>if (output_cb_) output_cb_(std::move(result), gpu_, expert_id)</code>
+in <code>MoveDataToHost</code></label></li>
+<li><label><input type="checkbox" />Thread <code>expert_id</code> from
+<code>this_to-&gt;expert</code> through
+<code>MonitorAndMoveDataToHost</code> →
+<code>MoveDataToHost</code></label></li>
+</ul>
+<h3 id="input-side--submittoken">Input Side —
+<code>SubmitToken</code></h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Add
+<code>SubmitToken(const float*, size_t, uint32_t)</code> declaration to
+<code>HostScheduler</code></label></li>
+<li><label><input type="checkbox" />Implement <code>SubmitToken</code>
+in <code>src/host_scheduler.cu</code> (reuse device-routing logic from
+<code>DataFeeder</code>)</label></li>
+<li><label><input type="checkbox" />Add <code>StartSelfTest()</code>
+declaration and implementation (activates <code>DataFeeder</code>
+thread)</label></li>
+<li><label><input type="checkbox" />Gate <code>DataFeeder</code> thread
+startup on self-test flag (not called from <code>LaunchAll</code> by
+default)</label></li>
+</ul>
+<h3 id="wiring-in-maincu">Wiring in <code>main.cu</code></h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Register a default
+<code>OutputCallback</code> that prints result summary (gpu, expert,
+n_elements, first value)</label></li>
+<li><label><input type="checkbox" />Self-test path: call
+<code>StartSelfTest()</code> when
+<code>TAPID_SELFTEST=1</code></label></li>
+<li><label><input type="checkbox" />Non-self-test path: demonstrate
+<code>SubmitToken</code> with one synthetic batch</label></li>
+</ul>
+<h3 id="test-harness-preservation">Test Harness Preservation</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Confirm existing green PASS/FAIL
+lines still work via <code>StartSelfTest()</code> +
+<code>CompareResults</code> fallback</label></li>
+<li><label><input type="checkbox" />Add <code>TAPID_SELFTEST</code> env
+flag handling to <code>main.cu</code></label></li>
+</ul>
+<h3 id="verification">Verification</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>make clean all</code>
+passes</label></li>
+<li><label><input
+type="checkbox" /><code>TAPID_SELFTEST=1 ./build/tapid_test</code>
+produces green PASS lines (regression: existing behavior
+preserved)</label></li>
+<li><label><input type="checkbox" />Non-self-test path:
+<code>OutputCallback</code> fires with correct <code>gpu_id</code>,
+<code>expert_id</code>, <code>n_elements</code></label></li>
+<li><label><input type="checkbox" /><code>SubmitToken</code> routes to
+shortest-queue eligible device (inspect via
+<code>TokenQueueSize()</code>)</label></li>
+<li><label><input type="checkbox" />No calls to
+<code>CompareResults</code> or <code>TEST_OUTPUT_VALUE</code> remain on
+the production code path</label></li>
+</ul>
+<hr />
+<h2 id="deferred">Deferred</h2>
+<ul class="task-list">
+<li><label><input type="checkbox" /><code>SubmitToken</code> with
+timeout / backpressure signal — caller currently blocks; Phase 4 events
+can add non-blocking variant</label></li>
+<li><label><input type="checkbox" />Batched <code>SubmitToken</code>
+(multiple tokens in one call) — defer to Phase 5</label></li>
+<li><label><input type="checkbox" />OutputCallback routing table
+(per-expert callback) — defer to Phase 5</label></li>
+</ul>
+
+</div>
+</body>
+</html>

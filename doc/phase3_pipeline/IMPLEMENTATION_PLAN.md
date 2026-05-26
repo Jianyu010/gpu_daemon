@@ -1041,7 +1041,7 @@ capable from the start, even if the first smoke test uses a small compatibility 
 
 ### Task 8: Verify Runtime Pipeline Switching
 
-**Status:** Done (single-stage) — command exercise sets and updates same MatrixSum pipeline; output values remain correct after update. Descriptor update takes effect on next `ReadPipelineSnapshot` call at start of next issue cycle (snapshot is per-batch). Formal two-pipeline distinguishable test (two different FuncTypes with verifiable output difference) is not yet added; current exercise reuses the same definition. Multi-stage dispatch is not yet implemented here (Phase 3C, Tasks 9–13).
+**Status:** Done (single-stage switching) — command exercise sets and updates same MatrixSum pipeline; output values remain correct after update. Descriptor update takes effect on next `ReadPipelineSnapshot` call at start of next issue cycle (snapshot is per-batch). A two-pipeline distinguishable smoke path exists behind `TAPID_PHASE3_TWO_PIPELINE=1`, but it currently depends on the temporary `SampleFirstReadyOutput` runtime hook described in the scaffolding note below. Multi-stage execution is covered separately by Phase 3C Tasks 9-13.
 
 **Files:**
 - Modify or create test/demo files according to D11's comprehensive validation strategy.
@@ -1065,6 +1065,32 @@ capable from the start, even if the first smoke test uses a small compatibility 
 - Record command ack and output evidence in `doc/phase3_pipeline/PROGRESS.md` if D12
   chooses continuous docs.
 
+### Pre-3C Cleanup: Verification Scaffolding Boundary
+
+These items are useful to make Phase 3B/3C observable on a live persistent daemon, but
+they should not silently become stable runtime API.
+
+- `DeviceAgent::SampleFirstReadyOutput` and `HostScheduler::SampleFirstReadyOutput` are
+  Task 8 / Phase 3C verification scaffolding, not production API. Remove them before
+  stable runtime API work, or move the logic into a standalone integration/debug harness.
+  Reason: the helper
+  reaches into private runtime internals (`h_tob_`, `gpu_`, and raw output matrix pointers),
+  samples whichever device/buffer first happens to be `B_READY`, has no batch or
+  descriptor identity, and encodes timing assumptions around the host move-out thread. That is
+  acceptable for a smoke check but not for core scheduler/device-agent surface area.
+- `TAPID_PHASE3_EXERCISE_COMMANDS`, `TAPID_PHASE3_TWO_PIPELINE`, and
+  `TAPID_PHASE3_DESCRIPTOR_STRESS` in `src/main.cu` are live-daemon integration probes. Keep
+  them while Phase 3C is being verified if they remain the fastest CUDA smoke path, then move
+  them to a dedicated integration runner or diagnostic binary before stable runtime cleanup.
+- `MonitorAndMoveDataToHost`, `MoveDataToHostAndCompare`, and `CompareResults` still hardwire
+  demo output validation to `TEST_INPUT_VALUE` / `TEST_OUTPUT_VALUE`. Phase 3C can reuse that
+  for bring-up, but stable data egress should not compare every output buffer against a fixed
+  MatrixSum fixture.
+- The 100ms host status sweep in `main.cu` and high-volume device `printf` diagnostics
+  (`DeviceAgent` allocation/destructor traces, `JobIssuer` tile-count prints, help-coordination
+  traces) should be gated behind an explicit debug/diagnostic mode before long-running stable
+  tests. They are observability debt, not a blocker for the first Phase 3C algorithmic patch.
+
 ## Phase 3C - Multi-Stage Pipeline Execution
 
 Purpose: support `n_stages > 1`. This phase must not start until the chaining and
@@ -1072,7 +1098,11 @@ intermediate buffer decisions are explicit.
 
 ### Task 9: Implement Stage Execution State
 
-**Status:** Not started.
+**Status:** Done for Phase 3C baseline — `ScoreBoard` now carries `current_stage`,
+`n_stages`, the per-token `stage_snapshot`, per-stage tile-grid metadata,
+per-stage aggregate counters, per-row/per-column counters, per-tile done bits, and
+a per-ScoreBoard `JobWaitingList`. Verified by CUDA contract compilation and
+Node_H200 `TAPID_PHASE3_MULTISTAGE=1` smoke.
 
 **Files:**
 - Modify: `include/buffer_types.cuh`
@@ -1097,13 +1127,18 @@ intermediate buffer decisions are explicit.
 **Decision gates:** D2, D3.
 
 **Validation:**
-- Static review against ScoreBoardWatcher and HelpRequester assumptions.
-- Confirm hotspot detection remains meaningful when multiple stages may occupy
-  scoreboards for the same token.
+- Static/source contracts cover the new ScoreBoard fields and `JobWaitingList`.
+- Node_H200 hardware smoke verifies a two-stage same-shape pipeline reaches final
+  output only after the second stage.
+- Remaining: hotspot heuristics still use aggregate scoreboard state and should be
+  revisited before multi-expert routed stages rely on it.
 
 ### Task 10: Implement Intermediate Buffer Policy
 
-**Status:** Not started.
+**Status:** Done for Phase 3C baseline — `DeviceAgent` allocates
+`MAX_BARRIER_FREE_DEPTH + 1` HBM buffers with `cudaMalloc`, `HostScheduler` wires
+them through `DeviceConfig::ibuf[]`, and `JobIssuer` routes stage-k intermediate
+outputs through this pool. Verified by `MatrixSum -> ReLU` on Node_H200.
 
 **Files:**
 - Modify: `include/buffer_types.cuh`
@@ -1124,13 +1159,17 @@ intermediate buffer decisions are explicit.
 **Decision gates:** D2, D3.
 
 **Validation:**
-- Build with `make`.
-- Add lifecycle tracing or assertions if D11 includes status tracing.
-- Confirm host `MoveOut` cannot consume non-final stage outputs.
+- Build/contracts passed locally in CUDA Docker and on Node_H200 with CUDA 13.0.
+- `TAPID_PHASE3_MULTISTAGE=1` confirms host `MoveOut` consumes the final
+  `TokenOutBuffer`, not the stage-0 intermediate.
+- Remaining: long soak / repeated multi-stage buffer reuse is not yet formalized.
 
 ### Task 11: Rework Stage Advancement
 
-**Status:** Not started.
+**Status:** Done for Phase 3C baseline — `JobIssuer` prebuilds all stage jobs,
+stage 0 goes to ReadyQueues, stage 1+ goes to `JobWaitingList`,
+`ScoreBoardWatcher` promotes ready jobs to per-worker `PromotionQueue`s, and
+workers check promotion work before ready work.
 
 **Files:**
 - Modify: `include/buffer_types.cuh` (add `JobWaitingList`, `PromotionQueue` — both
@@ -1166,18 +1205,19 @@ intermediate buffer decisions are explicit.
 **Decision gates:** D2, D3, G4.
 
 **Validation:**
-- Build with `make`.
-- Run a two-stage pipeline smoke test where stage 1 has `CrossStripe` or `RowStripe`
-  dependency; confirm stage-1 jobs only execute after their dependency stripes
-  complete.
-- Drive multiple in-flight batches into the same ScoreBoard's WaitingList; confirm
-  promotion order matches readiness (not enqueue order) and no entry is leaked or
-  double-promoted.
-- Confirm final output becomes `B_READY` only after the final stage.
+- Build/contracts passed locally in CUDA Docker and on Node_H200 with CUDA 13.0.
+- `TAPID_PHASE3_MULTISTAGE=1` verifies stage-1 promotion and final output for a
+  `TileLocal` two-stage path.
+- `TAPID_PHASE3_DESCRIPTOR_STRESS=1` verifies repeated descriptor mutation plus
+  two-stage acceptance.
+- Remaining: RowStripe/CrossStripe/FullBarrier hardware E2E and multi-batch
+  promotion-order stress are not yet formalized.
 
 ### Task 12: Multi-Stage Directive And Shape Semantics
 
-**Status:** Not started.
+**Status:** Partially done — static descriptor acceptance now supports
+`n_stages > 1`, the runtime records tile-grid metadata per stage, and same-shape 2D
+stage chains execute. Full JIT shape semantics and compatibility validation remain.
 
 **Files:**
 - Modify: `src/scheduler_daemons.cu`
@@ -1195,12 +1235,16 @@ intermediate buffer decisions are explicit.
 **Decision gates:** D2, D3, D7, D11.
 
 **Validation:**
-- Add tests for invalid stage sequence rejection through D7 status codes.
-- Confirm invalid commands do not poison the active descriptor.
+- `TAPID_PHASE3_DESCRIPTOR_STRESS=1` verifies repeated valid command mutation and
+  two-stage acceptance.
+- Remaining: invalid multi-stage compatibility cases are not yet covered.
 
 ### Task 13: Verify Multi-Stage Execution
 
-**Status:** Not started.
+**Status:** Baseline verified — Node_H200 `TAPID_PHASE3_MULTISTAGE=1` runs
+`MatrixSum -> ReLU` and samples `2.0` from the final output. Descriptor stress also
+accepts a two-stage `MatrixSum -> ReLU` payload after 16 x (`set_pipeline` +
+`update_directive`) single-stage mutations.
 
 **Files:**
 - Test/demo location depends on D11.
@@ -1215,8 +1259,9 @@ intermediate buffer decisions are explicit.
 **Decision gates:** D11, D12.
 
 **Validation:**
-- Hardware smoke test with repeated updates.
-- Capture status evidence sufficient for future regression work.
+- Hardware smoke test passed on Node_H200.
+- Evidence captured in `doc/phase3_pipeline/PROGRESS.md`.
+- Remaining: two-stage-to-two-stage update boundary and long-running leak/soak tests.
 
 ## Phase 3D - Cleanup, Compatibility, And Documentation
 
@@ -1248,7 +1293,9 @@ traps.
 
 ### Task 15: Update Phase 3 Docs
 
-**Status:** In progress — this file updated continuously. `PROGRESS.md` and `OVERVIEW.md` still lag.
+**Status:** In progress — this file, `PROGRESS.md`, and `OVERVIEW.md` now reflect
+the Phase 3C baseline and the verified Node_H200 evidence. Continue updating as the
+remaining 3C/3D gaps close.
 
 **Files:**
 - Modify: `doc/phase3_pipeline/PROGRESS.md`
@@ -1269,21 +1316,28 @@ traps.
   documentation workflow.
 - Confirm generated HTML, if any, is intentional.
 
-## Known Implementation Gaps (as of 2026-05-25)
+## Known Implementation Gaps (as of 2026-05-26)
 
-These are confirmed gaps between the design decision and the current code. None block Phase 3B
-verification but must be closed before the corresponding Phase 3C/3D work starts.
+These are confirmed gaps between the design decision and the current code. The Phase 3C
+baseline is live, but the items below remain before treating the runtime as stable API.
 
 | Gap | Decision | Location | Notes |
 | --- | --- | --- | --- |
 | `job.accumulate` not yet actionable — implementation method open | D13 | `src/kernels/*.cu` | Field exists and is always `0` in Phase 3. `accumulate=1` is for TP/EP cross-worker output contribution: each GPU computes its shard fully (K-loop in registers, unchanged), then writes partial result to shared output via P2P. Implementation method for the `accumulate=1` path is an open design question for the TP/EP phase: (a) in-kernel branch at final tile write only — one `if (accumulate) atomicAdd else store`, system-scope, NOT in K-loop; or (b) out-of-kernel post-processing reduction. Not a Phase 3 gap to close. |
-| `JobIssuer` dispatches `stages[0]` only | D1 (multi-stage-capable from start) | `src/scheduler_daemons.cu` (snapshot read at line 136, stage-0-only use at line 270) | Snapshot is read for all `n_stages` but only stage 0 is used to set `func_type`/`directive_type`. Per G4: stage 0 → `ReadyQueue` (current path); stages 1..n-1 → `JobWaitingList` (1D mixed pool on ScoreBoard, new structure). Owned by Tasks 9 + 11. |
-| `JobWaitingList` + `PromotionQueue` not yet present | G4 (WaitingList pool + dual SPSC, asymmetric drain) | `include/buffer_types.cuh`, `src/scheduler_daemons.cu`, `src/workers.cu` | Required before any `n_stages > 1` job can be issued safely. Both new structs use the existing `JobQueue` layout (`Slot[CAP]` + `capacity` + `head` + `tail` + atomic `count`). Tasks 9 (WaitingList in ScoreBoard, HBM budget check) and 11 (PromotionQueue + worker asymmetric drain + ScoreBoardWatcher scan/promote) own this. |
-| ~~`ApplySetPipeline` accepts `n_stages > 1` while runtime only executes stage 0~~ | safety gap, patched 2026-05-25 | `coordinate_daemons.cu` (`ApplySetPipeline`, n_stages>1 rejection lines 11-15) | **Closed.** Returns `InvalidPayload` when `n_stages > 1` until Phase 3C lands. |
+| ~~`JobIssuer` dispatches `stages[0]` only~~ | D1/G4, closed 2026-05-26 | `src/scheduler_daemons.cu` | **Closed for same-shape Phase 3C baseline.** Stage 0 jobs enqueue to ReadyQueues; stage 1+ jobs enqueue to ScoreBoard `JobWaitingList`; `ScoreBoardWatcher` promotes to `PromotionQueue`. |
+| ~~`JobWaitingList` + `PromotionQueue` not yet present~~ | G4, closed 2026-05-26 | `include/buffer_types.cuh`, `include/device_config.cuh`, `src/device_agent.cu`, `src/scheduler_daemons.cu`, `src/workers.cu` | **Closed for baseline.** `JobWaitingList` and `PromotionQueue` clone `JobQueue`; per-worker promotion queues are allocated and workers prioritize them. |
+| ~~`ApplySetPipeline` accepts `n_stages > 1` while runtime only executes stage 0~~ | safety gap, patched 2026-05-25; superseded 2026-05-26 | `coordinate_daemons.cu` | **Closed and superseded.** The temporary rejection gate protected pre-3C runtime. Phase 3C removed it; `TAPID_PHASE3_DESCRIPTOR_STRESS=1` now verifies `multi_stage_accepted=yes`. |
 | ~~`set_pipeline` does not validate `MAX_BARRIER_FREE_DEPTH`~~ | G8, patched 2026-05-25 | `coordinate_daemons.cu` (`ApplySetPipeline` lines 17-30) | **Closed.** Walks `stages[]` counting consecutive non-`FullBarrier` runs; rejects with `InvalidPayload` if any run > `MAX_BARRIER_FREE_DEPTH`. |
 | ~~`SendCommand` only claims `ready==0` slots~~ | G1, patched 2026-05-25 | `src/device_agent.cu` (`SendCommand`) | **Closed.** Claim loop accepts `ready==0` and `ready==2`; resets to `ready=0` before write. Frees timed-out-then-completed slots. |
-| ~~Task 8 two-pipeline test not formal~~ | D11, closed 2026-05-25 | `src/main.cu` (`TAPID_PHASE3_TWO_PIPELINE=1`), `src/device_agent.cu::SampleFirstReadyOutput`, `src/host_scheduler.cu::SampleFirstReadyOutput` | **Closed.** Real distinguishable-output test: known-input fixture (`TEST_INPUT_VALUE = 1.0`, expert 1 weights = 1.0) gives closed-form expected outputs (MatrixSum → 2.0, Gemm → `EXPERT_DIM_0` = 8192, separated by ~4096×). Exercise sets each pipeline, waits for in-flight drain, DtoH-samples output[0] from first `B_READY` `TokenOutBuffer`, asserts both values match within tolerance AND distinguishable. Prints `PASS=yes/NO`. Needs Node_H200 run for evidence. |
-| G6 stress harness not present | G6 (stress descriptor update path) | `src/main.cu` (`TAPID_PHASE3_DESCRIPTOR_STRESS=1`) | **Wiring closed.** Runs 16 × (`set_pipeline` + `update_directive`) plus an `n_stages > 1` invalid-payload assertion. Companion static asserts in `tests/phase3_contracts.cu` lock the constants the gate relies on. Needs Node_H200 run for live stress evidence. |
+| ~~Task 8 two-pipeline test not formal~~ | D11, closed 2026-05-25 | `src/main.cu` (`TAPID_PHASE3_TWO_PIPELINE=1`), `src/device_agent.cu::SampleFirstReadyOutput`, `src/host_scheduler.cu::SampleFirstReadyOutput` | **Closed as a smoke harness.** Real distinguishable-output test: known-input fixture (`TEST_INPUT_VALUE = 1.0`, expert 1 weights = 1.0) gives closed-form expected outputs (MatrixSum -> 2.0, Gemm -> `EXPERT_DIM_0` = 8192, separated by ~4096x). Exercise sets each pipeline, waits for in-flight drain, DtoH-samples output[0], asserts both values match within tolerance and are distinguishable. Remaining cleanup: the sampling hook itself is test scaffolding and must be removed from runtime classes or moved to a standalone harness before stable runtime API work. |
+| `SampleFirstReadyOutput` is runtime-class test scaffolding | D11/D12 cleanup | `src/device_agent.cu::SampleFirstReadyOutput`, `include/device_agent.cuh`, `src/host_scheduler.cu::SampleFirstReadyOutput`, `include/host_scheduler.cuh` | Remove or relocate before stable runtime API work. It requires private `DeviceAgent` internals, samples the first available device/buffer without batch identity, and exists only to make output switching and Phase 3C smoke checks observable. It was tightened to sample only `B_READY` after a 2026-05-26 `B_INUSE`/`cudaMemset` race in the diagnostic harness. |
+| ~~G6 stress harness not present~~ | G6, closed 2026-05-26 | `src/main.cu` (`TAPID_PHASE3_DESCRIPTOR_STRESS=1`) | **Closed as an env-gated harness.** Runs 16 x (`set_pipeline` + `update_directive`) plus two-stage `MatrixSum -> ReLU` acceptance. Node_H200: `ok_count=32/32 multi_stage_accepted=yes (result=1)`. |
+| RowStripe/CrossStripe/FullBarrier not hardware-E2E verified | G8 | `src/scheduler_daemons.cu`, future tests | Readiness code exists, but Node_H200 smoke currently verifies `TileLocal` via `MatrixSum -> ReLU`. Add targeted RowStripe/CrossStripe/FullBarrier pipelines before declaring broad dependency coverage. |
+| Full shape compatibility/JIT semantics incomplete | G2/G8, Task 12 | `src/scheduler_daemons.cu`, command validation path | Baseline assumes same-shape 2D stages. Runtime tile metadata exists, but static compatibility rejection and richer per-stage extents remain. |
+| Two-stage-to-two-stage update boundary not formalized | D11/G6, Task 13 | `src/main.cu` or future integration runner | Existing stress mutates single-stage descriptors then accepts a two-stage pipeline. Need direct update between distinguishable two-stage pipelines and in-flight boundary evidence. |
+| Env-gated Phase 3 probes live in production `main.cu` | D11/D12 cleanup | `src/main.cu` (`TAPID_PHASE3_EXERCISE_COMMANDS`, `TAPID_PHASE3_TWO_PIPELINE`, `TAPID_PHASE3_MULTISTAGE`, `TAPID_PHASE3_DESCRIPTOR_STRESS`) | Hard to make fully standalone because they need the persistent daemon alive, but they should not remain in the production entry point long-term. Keep only while they are the fastest local/Node_H200 smoke path, then move to a dedicated integration runner or diagnostic binary. |
+| Output movement is coupled to fixed MatrixSum validation | D10/D11 cleanup | `src/device_agent.cu::MonitorAndMoveDataToHost`, `MoveDataToHostAndCompare`, `CompareResults`; `include/config.cuh` (`TEST_INPUT_VALUE`, `TEST_OUTPUT_VALUE`) | Useful for bring-up and regression smoke tests, but stable runtime output egress should not assume every completed buffer equals the MatrixSum fixture. Split data movement from validation, or gate fixture comparison behind an explicit test mode. |
+| High-volume diagnostics are unconditional | D12 cleanup | `src/main.cu` 100ms status sweep; `src/device_agent.cu` allocation/destructor/monitor prints; `src/scheduler_daemons.cu` tile-count prints; help-coordination traces | Not a Phase 3C functional blocker, but it will make long-running pipeline tests noisy and can hide real failures. Gate behind debug flags or a diagnostic logging mode before stable runtime tests. |
 
 ## Suggested Implementation Order
 

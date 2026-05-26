@@ -63,6 +63,7 @@ void HostScheduler::WireUpCrossDevicePointers()
             cfg.ibuf[k] = agents_[i]->GetDeviceIBuf(k);
         }
         cfg.jq                    = agents_[i]->GetDeviceJQ();
+        cfg.pq                    = agents_[i]->GetDevicePQ();
         cfg.ds                    = agents_[i]->GetDeviceDS();
         cfg.sbws                  = agents_[i]->GetDeviceSBWS();
         cfg.wsb                   = agents_[i]->GetDeviceWSB();

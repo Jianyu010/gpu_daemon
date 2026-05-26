@@ -56,6 +56,14 @@ DeviceAgent::~DeviceAgent()
         }
         CUDA_CHECK(cudaFree(d_jq_));
     }
+    {
+        PromotionQueue* h_pq_ptrs[N_WORKERS_PER_DEVICE];
+        CUDA_CHECK(cudaMemcpy(h_pq_ptrs, d_pq_, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*), cudaMemcpyDeviceToHost));
+        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
+            CUDA_CHECK(cudaFree(h_pq_ptrs[i]));
+        }
+        CUDA_CHECK(cudaFree(d_pq_));
+    }
     CUDA_CHECK(cudaFree(d_ds_));
     CUDA_CHECK(cudaFree(d_wsb_));
     CUDA_CHECK(cudaFree(d_sbws_));
@@ -158,21 +166,17 @@ bool DeviceAgent::SampleFirstReadyOutput(float* out_value)
     if (out_value == nullptr) return false;
 
     cudaSetDevice(gpu_);
-    // Accept B_READY or B_INUSE — the matrix is filled with fresh kernel output
-    // in both states. B_READY is brief (MoveOut flips it to B_INUSE on the next
-    // poll), so a B_READY-only scan would race and miss most samples. B_INUSE
-    // means MoveOut is in the middle of DtoH-copying it but the device-side
-    // bytes are still the valid completed-batch output, which is what we want.
-    // Retry for up to ~2s so a quiescent moment doesn't flunk the sample.
-    // Poll every 1ms because B_READY/B_INUSE windows are short (MoveOut clears
-    // them within a few ms of the worker setting B_READY).
+    // B_READY is the only unambiguous completed-output state. MoveOut changes
+    // B_READY -> B_INUSE, copies to host, then cudaMemset()s the device buffer
+    // before flipping it back to B_CLEANED; sampling B_INUSE can therefore race
+    // with that zeroing path and observe stale zeros.
     int seen_counts[6] = {0, 0, 0, 0, 0, 0};  // index = BufferStatus value
-    for (int attempt = 0; attempt < 2000; attempt++) {
+    for (int attempt = 0; attempt < 20000; attempt++) {
         for (int i = 0; i < N_TOKEN_BUFFER; i++) {
             BufferStatus st = h_tob_[i]->status.load(cuda::memory_order_acquire);
             int sti = static_cast<int>(st);
             if (sti >= 0 && sti < 6) seen_counts[sti]++;
-            if (st != B_READY && st != B_INUSE) continue;
+            if (st != B_READY) continue;
             float* d_ptr = h_tob_[i]->matrix;
             if (d_ptr == nullptr) continue;
             cudaError_t err = cudaMemcpy(out_value, d_ptr, sizeof(float),
@@ -185,7 +189,7 @@ bool DeviceAgent::SampleFirstReadyOutput(float* out_value)
             }
             return true;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
     fprintf(stderr,
         "[DeviceAgent gpu=%d] SampleFirstReadyOutput timed out. status histogram: "
@@ -465,6 +469,20 @@ bool DeviceAgent::DeviceMemAlloc()
         CUDA_CHECK(cudaMemcpy(d_jq_, h_jq_ptrs, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyHostToDevice));
     }
     printf("[DeviceMemAlloc] JobQueues set (%d per-worker queues)\n", (int)N_WORKERS_PER_DEVICE);
+
+    // create per-worker promotion queues
+    {
+        PromotionQueue* h_pq_ptrs[N_WORKERS_PER_DEVICE];
+        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
+            PromotionQueue h_pq{};
+            h_pq.capacity = JOBQUEUE_CAPACITY;
+            CUDA_CHECK(cudaMalloc(&h_pq_ptrs[i], sizeof(PromotionQueue)));
+            CUDA_CHECK(cudaMemcpy(h_pq_ptrs[i], &h_pq, sizeof(PromotionQueue), cudaMemcpyHostToDevice));
+        }
+        CUDA_CHECK(cudaMalloc(&d_pq_, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*)));
+        CUDA_CHECK(cudaMemcpy(d_pq_, h_pq_ptrs, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*), cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] PromotionQueues set (%d per-worker queues)\n", (int)N_WORKERS_PER_DEVICE);
 
     // create scoreboards
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {

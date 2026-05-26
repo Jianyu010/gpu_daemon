@@ -123,6 +123,7 @@ public:
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
     // Scheduling state getters
     JobQueue**         GetDeviceJQ()        const { return d_jq_; }
+    PromotionQueue**   GetDevicePQ()        const { return d_pq_; }
     DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
     ScoreBoardWatcherStatus* GetDeviceSBWS() const { return d_sbws_; }
     WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
@@ -176,6 +177,7 @@ private:
     float* h_matrices_;
 
     JobQueue** d_jq_;
+    PromotionQueue** d_pq_;
     ScoreBoard* d_sb_container_[N_TOKEN_BUFFER];
     ScoreBoard** d_sb_ = nullptr;
     DaemonStatus* d_ds_;

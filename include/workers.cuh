@@ -17,6 +17,7 @@
 #include "func_registry.cuh"
 
 __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit);
+__device__ bool try_dequeue_once(JobQueue* jq, Job& j);
 
 __device__ float* FindExpertById(const uint32_t expert_id, const ExpertMapLocal* em,
                                    uint32_t* out_swap_slot);

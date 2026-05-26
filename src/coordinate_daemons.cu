@@ -8,10 +8,7 @@ __device__ HostCommandResult ApplySetPipeline(const SetPipelinePayload& payload)
         return HostCommandResult::InvalidPayload;
     }
 
-    // Phase 3C gate: runtime executes only stages[0] until Tasks 9-13 land.
-    // Accepting n_stages > 1 here would silently drop later stages and still
-    // mark output B_READY as if the full pipeline ran. Reject for now.
-    if (payload.n_stages > 1u) {
+    if (payload.n_stages == 0u) {
         return HostCommandResult::InvalidPayload;
     }
 

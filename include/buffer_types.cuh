@@ -180,16 +180,7 @@ struct ExpertMapLocal {
 //     uint32_t status[N_MAX_SWAP_EXPERT] = SE_STALED;
 // };
 
-struct ScoreBoard {
-    int32_t epoch_id;
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_published{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
-    TokenInBuffer* input; // to be cleaned when jobs are all finished
-    TokenOutBuffer* output; // to be used in ScoreBoardWatcher
-    volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
-    cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
-};
+struct ScoreBoard;
 
 struct Job {
     uint32_t job_id;
@@ -223,6 +214,35 @@ struct JobQueue {
     cuda::atomic<uint32_t, cuda::thread_scope_device> head{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> tail{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};
+};
+
+// Phase 3C G4: WaitingList parks stage-1+ jobs per ScoreBoard until their
+// StageDependency is satisfied; PromotionQueue is the per-worker SPSC ring
+// that ScoreBoardWatcher pushes ready jobs into (drained first by workers).
+// Both share JobQueue layout so the same head/tail/count primitives apply.
+using JobWaitingList = JobQueue;
+using PromotionQueue = JobQueue;
+
+struct ScoreBoard {
+    int32_t epoch_id;
+    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_published{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
+    uint32_t current_stage{0};
+    uint32_t n_stages{0};
+    uint32_t stage_tile_rows[MAX_PIPELINE_STAGES]{};
+    uint32_t stage_tile_cols[MAX_PIPELINE_STAGES]{};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_expected[MAX_PIPELINE_STAGES];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_finished[MAX_PIPELINE_STAGES];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_row_finished[MAX_PIPELINE_STAGES][N_ROWS_BUFFER / ROW_DIM_PER_BLOCK];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_col_finished[MAX_PIPELINE_STAGES][EXPERT_DIM_1 / COL_DIM_PER_BLOCK];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_tile_done[MAX_PIPELINE_STAGES][(N_MAX_TILE + 31) / 32];
+    StageDirective stage_snapshot[MAX_PIPELINE_STAGES]{};
+    JobWaitingList waiting_list;
+    TokenInBuffer* input; // to be cleaned when jobs are all finished
+    TokenOutBuffer* output; // to be used in ScoreBoardWatcher
+    volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
+    cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 };
 
 // dynamic regime for cross-device coordinations

@@ -7,21 +7,22 @@ a runtime-configurable property that the host can update without recompiling. In
 `PipelineDescriptor` pinned-mapped buffer and a `HostCommandDecoder` daemon block that
 applies host-written commands atomically on-device.
 
-## Status: PHASES 3A + 3B IN PLACE; 3C NOT STARTED
+## Status: PHASES 3A + 3B IN PLACE; 3C BASELINE LIVE
 
 - Phase 3A (Tasks 1-4): done. `StageDirective` / `PipelineDescriptor` /
   `HostCommand` / `HostCommandQueue` contracts, DeviceConfig wiring, daemon block
   numbering, `HostCommandDecoder` (block 6) all verified on Node_H200.
 - Phase 3B (Tasks 5-7): done. `JobIssuer` seqlock snapshot read, `SendCommand` write
-  path, developer-facing command exercise — all verified. Task 8 single-stage path
-  done; formal two-pipeline distinguishable-output test (MatrixSum vs element-wise
-  GEMM) still owed.
-- Phase 3C (Tasks 9-13): not started. Runtime path remains single-stage — `JobIssuer`
-  snapshots all `n_stages` but uses only `stages[0]`. `ScoreBoard` has no
-  `current_stage` / `n_stages` / per-stage records / `JobWaitingList`. Worker loop has
-  no `PromotionQueue`. `ScoreBoardWatcher` only checks aggregate `n_jobs_finished ==
-  n_jobs_expected` and marks `B_READY` immediately.
-- Phase 3D (Tasks 14-15): deferred until 3C lands.
+  path, developer-facing command exercise, and Task 8 two-pipeline MatrixSum/Gemm
+  smoke — all verified.
+- Phase 3C (Tasks 9-13): baseline multi-stage path is live for same-shape 2D stages.
+  `JobIssuer` builds all stage jobs from the per-token descriptor snapshot, stage 0
+  goes to per-worker ReadyQueues, stage 1+ jobs park in the per-ScoreBoard
+  `JobWaitingList`, `ScoreBoardWatcher` promotes ready jobs into per-worker
+  `PromotionQueue`s, and workers drain promotion work before stage-0 work. Node_H200
+  verified `MatrixSum -> ReLU` with `TAPID_PHASE3_MULTISTAGE=1`.
+- Phase 3D (Tasks 14-15): cleanup/docs in progress. Runtime-class sampling hooks and
+  env-gated probes remain diagnostic scaffolding.
 
 ---
 

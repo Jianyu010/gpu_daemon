@@ -149,10 +149,45 @@ int main(int argc, char** argv) {
                       << std::endl;
         }
 
+        if (std::getenv("TAPID_PHASE3_MULTISTAGE") != nullptr) {
+            // Phase 3C smoke: stage 0 writes MatrixSum into HBM intermediate
+            // storage; stage 1 is promoted through JobWaitingList/PromotionQueue
+            // and applies ReLU into the host-visible TokenOutBuffer.
+            const float expected = 2.0f;
+            StageDirective stage0{};
+            stage0.func = FuncType::MatrixSum;
+            stage0.directive = DirectiveType::Standard2D;
+            stage0.dep = StageDependency::TileLocal;
+            stage0.params.gemm = {
+                (uint32_t)ROW_DIM_PER_BLOCK,
+                (uint32_t)COL_DIM_PER_BLOCK,
+                (uint32_t)ROW_DIM_PER_BLOCK,
+                1u
+            };
+            StageDirective stage1 = stage0;
+            stage1.func = FuncType::ReLU;
+
+            std::vector<StageDirective> stages{stage0, stage1};
+            HostCommandResult result =
+                scheduler.set_pipeline(stages, std::chrono::milliseconds(2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+
+            float sample = std::numeric_limits<float>::quiet_NaN();
+            int dev = -1;
+            bool got = scheduler.SampleFirstReadyOutput(&sample, &dev);
+            bool match = got && std::fabs(sample - expected) < 1e-3f;
+
+            std::cout << "[Phase3 MultiStage] set_pipeline result="
+                      << static_cast<uint32_t>(result)
+                      << " sample[gpu" << dev << "]=" << sample
+                      << " expected=" << expected
+                      << " match=" << (match ? "yes" : "NO")
+                      << " PASS=" << (result == HostCommandResult::Ok && match ? "yes" : "NO")
+                      << std::endl;
+        }
+
         if (std::getenv("TAPID_PHASE3_DESCRIPTOR_STRESS") != nullptr) {
-            // G6 stress: repeated set_pipeline + update_directive while batches
-            // are being issued, plus an invalid-payload (n_stages > 1) check
-            // that must be rejected with InvalidPayload after Phase 3C gate.
+            // G6 stress phase 1: single-stage descriptor churn while daemon runs.
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
             StageDirective stage{};
             stage.func = FuncType::MatrixSum;
@@ -176,17 +211,55 @@ int main(int argc, char** argv) {
                 if (ur == HostCommandResult::Ok) ok_count++;
             }
 
-            // Invalid: n_stages > 1 must be rejected by the Phase 3C gate.
-            std::vector<StageDirective> multi{stage, stage};
-            HostCommandResult reject =
+            StageDirective relu_stage = stage;
+            relu_stage.func = FuncType::ReLU;
+            std::vector<StageDirective> multi{stage, relu_stage};
+            HostCommandResult multi_result =
                 scheduler.set_pipeline(multi, std::chrono::milliseconds(1000));
-            bool reject_ok = (reject == HostCommandResult::InvalidPayload);
+            bool multi_ok = (multi_result == HostCommandResult::Ok);
 
             std::cout << "[Phase3 DescStress] ok_count=" << ok_count
-                      << "/32 multi_stage_rejected="
-                      << (reject_ok ? "yes" : "no")
-                      << " (result=" << static_cast<uint32_t>(reject) << ")"
+                      << "/32 multi_stage_accepted="
+                      << (multi_ok ? "yes" : "no")
+                      << " (result=" << static_cast<uint32_t>(multi_result) << ")"
                       << std::endl;
+
+            // G6 stress phase 2: descriptor mutations while multi-stage batches
+            // actively flow through JobWaitingList -> PromotionQueue -> workers.
+            // Install two-stage pipeline, let batches reach steady-state, then
+            // fire rapid set_pipeline + update_directive and verify no timeouts.
+            {
+                HostCommandResult init_r =
+                    scheduler.set_pipeline(multi, std::chrono::milliseconds(1000));
+                // Let several two-stage batches start flowing before mutating.
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+                uint32_t ms_ok = 0, ms_timeout = 0;
+                for (int i = 0; i < 8; i++) {
+                    HostCommandResult sr =
+                        scheduler.set_pipeline(multi, std::chrono::milliseconds(1000));
+                    HostCommandResult ur =
+                        scheduler.update_directive(0u, stage, std::chrono::milliseconds(1000));
+                    if (sr == HostCommandResult::Ok)      ms_ok++;
+                    else if (sr == HostCommandResult::Timeout) ms_timeout++;
+                    if (ur == HostCommandResult::Ok)      ms_ok++;
+                    else if (ur == HostCommandResult::Timeout) ms_timeout++;
+                }
+                // Settle then sample output to confirm pipeline still live.
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                float ms_sample = std::numeric_limits<float>::quiet_NaN();
+                bool ms_got = scheduler.SampleFirstReadyOutput(&ms_sample);
+                bool ms_pass = (init_r == HostCommandResult::Ok) &&
+                               (ms_timeout == 0) && ms_got &&
+                               std::isfinite(ms_sample);
+
+                std::cout << "[Phase3 DescStress/MultistageG6]"
+                          << " ok=" << ms_ok << "/16"
+                          << " timeout=" << ms_timeout
+                          << " sample=" << ms_sample
+                          << " PASS=" << (ms_pass ? "yes" : "NO")
+                          << std::endl;
+            }
         }
 
         int milliseconds = 0;

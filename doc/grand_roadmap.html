@@ -265,6 +265,36 @@
 
   <div class="connector"></div>
 
+  <!-- Phase 2.5 -->
+  <div class="phase-card">
+    <div class="phase-id">
+      <div class="phase-num">Phase 2.5</div>
+      <div class="phase-name">Real I/O<br>Interface</div>
+      <div><span class="badge badge-planned">Not Started</span></div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-desc">
+        Decouple the data path from the test harness. External callers submit real
+        input via <code>SubmitToken()</code> and receive output via a registered
+        <code>OutputCallback</code>. <code>DataFeeder</code> and
+        <code>CompareResults</code> move to self-test scope only.
+      </div>
+      <div class="phase-delivers">
+        Delivers: <span>OutputCallback type · DeviceAgent::SetOutputCallback() ·
+        HostScheduler::SubmitToken() · HostScheduler::StartSelfTest() ·
+        MoveDataToHost() replaces MoveDataToHostAndCompare() ·
+        expert_id propagated to callback</span>
+      </div>
+    </div>
+    <div class="phase-links">
+      <a href="phase2p5_io_interface/OVERVIEW.html">Overview</a>
+      <a href="phase2p5_io_interface/impl_io_interface.html">I/O Interface Design</a>
+      <a href="phase2p5_io_interface/PROGRESS.html">Progress</a>
+    </div>
+  </div>
+
+  <div class="connector"></div>
+
   <!-- Phase 3 -->
   <div class="phase-card">
     <div class="phase-id">

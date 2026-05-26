@@ -31,7 +31,7 @@ ALL_CU_OBJS  := $(CU_OBJS) $(KERNEL_OBJS)
 DLINK_OBJ := $(BUILD_DIR)/dlink.o
 TARGET    := $(BUILD_DIR)/tapid_test
 
-.PHONY: all clean test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source
+.PHONY: all clean test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3c-source-contracts
 
 all: $(TARGET)
 
@@ -89,3 +89,6 @@ test-command-exercise-source:
 	@grep -q 'TAPID_PHASE3_EXERCISE_COMMANDS' src/main.cu
 	@grep -q 'set_pipeline' src/main.cu
 	@grep -q 'update_directive' src/main.cu
+
+test-phase3c-source-contracts:
+	bash tests/phase3c_source_contracts.sh

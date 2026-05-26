@@ -2,6 +2,7 @@
 
 #include "buffer_types.cuh"
 #include "config.cuh"
+#include "device_config.cuh"
 
 static_assert(MAX_PIPELINE_STAGES == 16, "Phase 3 D8 fixes MAX_PIPELINE_STAGES at 16");
 static_assert(CMD_PAYLOAD_BYTES == 328, "Phase 3 D8 fixes CMD_PAYLOAD_BYTES at 328");
@@ -43,5 +44,18 @@ static_assert(sizeof(((JobQueue*)nullptr)->slots) ==
 // G4 readiness condition on a 1D mixed WaitingList — no batch index required.
 static_assert(std::is_same<decltype(((Job*)nullptr)->stage_idx), uint8_t>::value,
               "Job.stage_idx is required for G4 WaitingList readiness scan");
+
+static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->current_stage), uint32_t>::value,
+              "ScoreBoard must track the currently retiring pipeline stage");
+static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->n_stages), uint32_t>::value,
+              "ScoreBoard must carry the per-token pipeline stage count");
+static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->waiting_list), JobWaitingList>::value,
+              "Each ScoreBoard must own a Phase 3C JobWaitingList");
+static_assert(std::is_same<
+                  typename std::remove_reference<decltype(((ScoreBoard*)nullptr)->stage_snapshot[0])>::type,
+                  StageDirective>::value,
+              "ScoreBoard must retain the descriptor snapshot used for stage-1+ jobs");
+static_assert(std::is_same<decltype(((DeviceConfig*)nullptr)->pq), PromotionQueue**>::value,
+              "DeviceConfig must expose per-worker PromotionQueue pointers");
 
 int main() { return 0; }

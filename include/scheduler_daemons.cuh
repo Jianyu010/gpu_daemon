@@ -30,11 +30,14 @@ __device__ bool check_all_zero(volatile uint32_t* active_workers, int n);
 __device__ bool CheckJobDone(ScoreBoard* sb);
 __device__ uint32_t InitOutBuffer(TokenInBuffer* ti, TokenOutBuffer* to);
 __device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, TokenInBuffer* input,
-    TokenOutBuffer* output, uint32_t n_jobs_expected);
+    TokenOutBuffer* output, const StageDirective* stages, uint32_t n_stages,
+    uint32_t n_tiles_total, uint32_t tile_rows, uint32_t tile_cols);
 
 // Device-state helpers — all device state accessed via d_config
 __device__ ScoreBoard* FetchScoreBoard();
+__device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages);
 __device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq);
+__device__ bool try_enqueue_without_publish(const Job& j, uint64_t retry_limit, JobQueue* jq);
 __device__ void Termination(ScoreBoard* sb, DaemonStatusFlags status, DaemonReturnCode code);
 __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb);
 
