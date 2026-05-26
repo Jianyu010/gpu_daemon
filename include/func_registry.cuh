@@ -13,6 +13,7 @@
 #include "buffer_types.cuh"
 #include "auxiliary.cuh"
 #include "kernels/matrix_sum.cuh"
+#include "kernels/elem_mul.cuh"
 #include "kernels/gemm.cuh"
 #include "kernels/softmax.cuh"
 #include "kernels/activations.cuh"
@@ -22,6 +23,7 @@ __device__ __forceinline__ bool WorkerDispatch(
 {
     switch (ft) {
         case FuncType::MatrixSum: return MatrixSum(job, expert_head, t);
+        case FuncType::ElemMul:   return ElemMul(job, expert_head, t);
         case FuncType::Gemm:      return Gemm(job, expert_head, t);
         case FuncType::Softmax:   return Softmax(job, expert_head, t);
         case FuncType::ReLU:      return ReLU(job, expert_head, t);

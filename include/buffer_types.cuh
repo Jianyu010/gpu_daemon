@@ -13,6 +13,7 @@
 
 enum class FuncType : uint8_t {
     MatrixSum,   // element-wise matrix addition (A + B)
+    ElemMul,     // element-wise matrix multiply (A * B)
     Gemm,        // tiled matrix multiply (A * B)
     Softmax,     // row-wise softmax
     ReLU,        // element-wise max(0, x)

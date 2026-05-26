@@ -47,7 +47,18 @@ int main(int argc, char** argv) {
         }
 
         scheduler.LaunchAll();
-        scheduler.StartSelfTest();   // Phase 2.5: feed test data until stopped
+
+        // Self-test conflicts with Phase 3 sentinel tests: both compete for the same
+        // token queue and GPU pipeline, causing FetchResult timeouts. Skip self-test
+        // when any Phase 3 env var is active so sentinel tokens get immediate access.
+        bool phase3_test_active =
+            std::getenv("TAPID_PHASE3_EXERCISE_COMMANDS")  != nullptr ||
+            std::getenv("TAPID_PHASE3_TWO_PIPELINE")       != nullptr ||
+            std::getenv("TAPID_PHASE3_MULTISTAGE")         != nullptr ||
+            std::getenv("TAPID_PHASE3_DESCRIPTOR_STRESS")  != nullptr;
+        if (!phase3_test_active) {
+            scheduler.StartSelfTest();   // Phase 2.5: feed test data until stopped
+        }
         std::cout << "[Host] System running. Press Ctrl+C to stop." << std::endl;
 
         if (std::getenv("TAPID_PHASE3_EXERCISE_COMMANDS") != nullptr) {
@@ -74,87 +85,81 @@ int main(int argc, char** argv) {
         }
 
         if (std::getenv("TAPID_PHASE3_TWO_PIPELINE") != nullptr) {
-            // Task 8 formal distinguishable-output verification.
-            // Both input data (TEST_INPUT_VALUE = 1.0) and expert weights for
-            // expert id 1 (= float(expert_id) = 1.0) are deterministic, so the
-            // expected output value at index [0,0] is closed-form:
-            //   MatrixSum(input, expert) = 1.0 + 1.0           = 2.0
-            //   Gemm(input, expert)      = sum_k 1.0 * 1.0 = K = EXPERT_DIM_0
-            // These differ by EXPERT_DIM_0 / 2 ≈ 4096× — far outside any
-            // realistic float-noise tolerance, so a single sample is enough.
+            // Stage-swap distinguishable-output test using the Phase 2.5 I/O interface.
+            //
+            // Inputs and expert weights are deterministic (all 1.0f), so expected
+            // outputs are closed-form:
+            //   MatrixSum(input, expert) = 1.0 + 1.0 = 2.0
+            //   ElemMul(input, expert)   = 1.0 * 1.0 = 1.0
+            //
+            // Each phase submits a sentinel token via SubmitToken and retrieves its
+            // result via FetchResult — no racy polling against a shared ring buffer.
             const float expected_matsum = 2.0f;
-            const float expected_gemm   = static_cast<float>(EXPERT_DIM_0);
+            const float expected_elmmul = 1.0f;
+            const float tol             = 1e-3f;
 
-            StageDirective stage_a{};
-            stage_a.func      = FuncType::MatrixSum;
-            stage_a.directive = DirectiveType::Standard2D;
-            stage_a.dep       = StageDependency::TileLocal;
-            stage_a.params.gemm = {
-                (uint32_t)ROW_DIM_PER_BLOCK,
-                (uint32_t)COL_DIM_PER_BLOCK,
-                (uint32_t)ROW_DIM_PER_BLOCK,
-                1u
+            const size_t n_elem = N_TOKEN_BUFFER * EXPERT_DIM_0;
+            std::vector<float> test_input(n_elem, TEST_INPUT_VALUE);
+            constexpr uint32_t expert_hint = 1u;
+
+            StageDirective sd{};
+            sd.directive = DirectiveType::Standard2D;
+            sd.dep       = StageDependency::TileLocal;
+            sd.params.gemm = {
+                (uint32_t)ROW_DIM_PER_BLOCK, (uint32_t)COL_DIM_PER_BLOCK,
+                (uint32_t)ROW_DIM_PER_BLOCK, 1u
             };
-            // Gemm reuses the same tile-shape params; only the kernel selection
-            // changes. dep is irrelevant for a single-stage pipeline (no upstream
-            // tiles to depend on); keep TileLocal so the validator path matches.
-            StageDirective stage_b = stage_a;
-            stage_b.func = FuncType::Gemm;
 
-            // Phase A: enforce MatrixSum pipeline, drain in-flight from the
-            // startup default, then sample.
-            std::vector<StageDirective> pipe_a{stage_a};
-            HostCommandResult ra =
-                scheduler.set_pipeline(pipe_a, std::chrono::milliseconds(2000));
-            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-            float sample_a = std::numeric_limits<float>::quiet_NaN();
-            int   dev_a    = -1;
-            bool  got_a    = scheduler.SampleFirstReadyOutput(&sample_a, &dev_a);
+            // Phase A — MatrixSum: set pipeline, wait for stabilisation,
+            // submit one sentinel token, fetch its result.
+            sd.func = FuncType::MatrixSum;
+            HostCommandResult ra = scheduler.set_pipeline({sd}, std::chrono::milliseconds(2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            const uint64_t id_a = 0xFFFF'0001ULL;
+            scheduler.SubmitToken(id_a, test_input.data(), n_elem, expert_hint);
+            auto res_a = scheduler.FetchResult(id_a, std::chrono::milliseconds(15000));
+            float sample_a = res_a.empty() ? std::numeric_limits<float>::quiet_NaN() : res_a[0];
+            bool  got_a    = !res_a.empty();
 
-            // Phase B: switch to Gemm. Wait long enough for any in-flight
-            // MatrixSum tokens to retire and at least one Gemm token to
-            // complete on the new pipeline before sampling.
-            std::vector<StageDirective> pipe_b{stage_b};
-            HostCommandResult rb =
-                scheduler.set_pipeline(pipe_b, std::chrono::milliseconds(2000));
-            std::this_thread::sleep_for(std::chrono::milliseconds(2500));
-            float sample_b = std::numeric_limits<float>::quiet_NaN();
-            int   dev_b    = -1;
-            bool  got_b    = scheduler.SampleFirstReadyOutput(&sample_b, &dev_b);
+            // Phase B — ElemMul: switch pipeline, drain in-flight MatrixSum tokens,
+            // submit a fresh sentinel, fetch its result.
+            sd.func = FuncType::ElemMul;
+            HostCommandResult rb = scheduler.set_pipeline({sd}, std::chrono::milliseconds(2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            const uint64_t id_b = 0xFFFF'0002ULL;
+            scheduler.SubmitToken(id_b, test_input.data(), n_elem, expert_hint);
+            auto res_b = scheduler.FetchResult(id_b, std::chrono::milliseconds(15000));
+            float sample_b = res_b.empty() ? std::numeric_limits<float>::quiet_NaN() : res_b[0];
+            bool  got_b    = !res_b.empty();
 
-            // Tolerances: MatrixSum is exact float add (no rounding), Gemm has
-            // K-term accumulation rounding so allow 0.5% relative slack.
-            const float tol_matsum = 1e-3f;
-            const float tol_gemm   = 0.005f * expected_gemm;
-
-            bool matsum_match = got_a && std::fabs(sample_a - expected_matsum) < tol_matsum;
-            bool gemm_match   = got_b && std::fabs(sample_b - expected_gemm)   < tol_gemm;
-            bool distinguishable =
-                got_a && got_b &&
-                std::fabs(sample_a - sample_b) > (expected_gemm / 2.0f);
+            bool matsum_ok = got_a && std::fabs(sample_a - expected_matsum) < tol;
+            bool elmmul_ok = got_b && std::fabs(sample_b - expected_elmmul) < tol;
+            bool transition = got_a && got_b && std::fabs(sample_a - sample_b) > tol;
 
             std::cout << "[Phase3 TwoPipeline] set_pipeline MatrixSum result="
                       << static_cast<uint32_t>(ra)
-                      << " sample[gpu" << dev_a << "]=" << sample_a
+                      << " sample=" << sample_a
                       << " expected=" << expected_matsum
-                      << " match=" << (matsum_match ? "yes" : "NO") << std::endl;
-            std::cout << "[Phase3 TwoPipeline] set_pipeline Gemm      result="
+                      << " match=" << (matsum_ok ? "yes" : "NO") << std::endl;
+            std::cout << "[Phase3 TwoPipeline] set_pipeline ElemMul   result="
                       << static_cast<uint32_t>(rb)
-                      << " sample[gpu" << dev_b << "]=" << sample_b
-                      << " expected=" << expected_gemm
-                      << " match=" << (gemm_match ? "yes" : "NO") << std::endl;
-            std::cout << "[Phase3 TwoPipeline] distinguishable="
-                      << (distinguishable ? "yes" : "NO")
-                      << " PASS=" << (matsum_match && gemm_match && distinguishable
-                                        ? "yes" : "NO")
+                      << " sample=" << sample_b
+                      << " expected=" << expected_elmmul
+                      << " match=" << (elmmul_ok ? "yes" : "NO") << std::endl;
+            std::cout << "[Phase3 TwoPipeline] transition_observed="
+                      << (transition ? "yes" : "NO")
+                      << " PASS=" << (matsum_ok && elmmul_ok && transition ? "yes" : "NO")
                       << std::endl;
         }
 
         if (std::getenv("TAPID_PHASE3_MULTISTAGE") != nullptr) {
-            // Phase 3C smoke: stage 0 writes MatrixSum into HBM intermediate
-            // storage; stage 1 is promoted through JobWaitingList/PromotionQueue
-            // and applies ReLU into the host-visible TokenOutBuffer.
-            const float expected = 2.0f;
+            // Phase 3C smoke: stage 0 MatrixSum (input=1+expert=1 → 2.0f intermediate),
+            // stage 1 SiLU (SiLU(2.0) ≈ 1.7616f) — distinct from stage-0 value.
+            // SiLU(x) = x / (1 + exp(-x)); SiLU(2.0) ≈ 1.76159f.
+            const float expected_stage0 = 2.0f;
+            const float expected_final  = 2.0f / (1.0f + std::exp(-2.0f)); // ≈1.7616f
+            const float tol = 1e-3f;
+
             StageDirective stage0{};
             stage0.func = FuncType::MatrixSum;
             stage0.directive = DirectiveType::Standard2D;
@@ -166,22 +171,27 @@ int main(int argc, char** argv) {
                 1u
             };
             StageDirective stage1 = stage0;
-            stage1.func = FuncType::ReLU;
+            stage1.func = FuncType::SiLU;
 
             std::vector<StageDirective> stages{stage0, stage1};
             HostCommandResult result =
                 scheduler.set_pipeline(stages, std::chrono::milliseconds(2000));
-            std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
-            float sample = std::numeric_limits<float>::quiet_NaN();
-            int dev = -1;
-            bool got = scheduler.SampleFirstReadyOutput(&sample, &dev);
-            bool match = got && std::fabs(sample - expected) < 1e-3f;
+            const size_t n_elem = N_TOKEN_BUFFER * EXPERT_DIM_0;
+            std::vector<float> test_input(n_elem, TEST_INPUT_VALUE);
+            const uint64_t id_ms = 0xFFFF'0010ULL;
+            scheduler.SubmitToken(id_ms, test_input.data(), n_elem, 1u);
+            auto res_ms = scheduler.FetchResult(id_ms, std::chrono::milliseconds(20000));
+            float sample = res_ms.empty() ? std::numeric_limits<float>::quiet_NaN() : res_ms[0];
+            bool  got    = !res_ms.empty();
+            bool  match  = got && std::fabs(sample - expected_final) < tol;
 
             std::cout << "[Phase3 MultiStage] set_pipeline result="
                       << static_cast<uint32_t>(result)
-                      << " sample[gpu" << dev << "]=" << sample
-                      << " expected=" << expected
+                      << " sample=" << sample
+                      << " expected_stage0=" << expected_stage0
+                      << " expected_final=" << expected_final
                       << " match=" << (match ? "yes" : "NO")
                       << " PASS=" << (result == HostCommandResult::Ok && match ? "yes" : "NO")
                       << std::endl;
@@ -212,9 +222,9 @@ int main(int argc, char** argv) {
                 if (ur == HostCommandResult::Ok) ok_count++;
             }
 
-            StageDirective relu_stage = stage;
-            relu_stage.func = FuncType::ReLU;
-            std::vector<StageDirective> multi{stage, relu_stage};
+            StageDirective silu_stage = stage;
+            silu_stage.func = FuncType::SiLU;
+            std::vector<StageDirective> multi{stage, silu_stage};
             HostCommandResult multi_result =
                 scheduler.set_pipeline(multi, std::chrono::milliseconds(1000));
             bool multi_ok = (multi_result == HostCommandResult::Ok);
@@ -246,13 +256,19 @@ int main(int argc, char** argv) {
                     if (ur == HostCommandResult::Ok)      ms_ok++;
                     else if (ur == HostCommandResult::Timeout) ms_timeout++;
                 }
-                // Settle then sample output to confirm pipeline still live.
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                float ms_sample = std::numeric_limits<float>::quiet_NaN();
-                bool ms_got = scheduler.SampleFirstReadyOutput(&ms_sample);
+                // Settle then fetch a sentinel to confirm pipeline still live.
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                const float ms_expected = 2.0f / (1.0f + std::exp(-2.0f));
+                const size_t ms_n_elem = N_TOKEN_BUFFER * EXPERT_DIM_0;
+                std::vector<float> ms_input(ms_n_elem, TEST_INPUT_VALUE);
+                const uint64_t id_stress = 0xFFFF'0020ULL;
+                scheduler.SubmitToken(id_stress, ms_input.data(), ms_n_elem, 1u);
+                auto ms_res = scheduler.FetchResult(id_stress, std::chrono::milliseconds(5000));
+                float ms_sample = ms_res.empty() ? std::numeric_limits<float>::quiet_NaN() : ms_res[0];
+                bool ms_got = !ms_res.empty();
                 bool ms_pass = (init_r == HostCommandResult::Ok) &&
                                (ms_timeout == 0) && ms_got &&
-                               std::isfinite(ms_sample);
+                               std::fabs(ms_sample - ms_expected) < 1e-3f;
 
                 std::cout << "[Phase3 DescStress/MultistageG6]"
                           << " ok=" << ms_ok << "/16"
