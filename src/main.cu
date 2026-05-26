@@ -47,6 +47,7 @@ int main(int argc, char** argv) {
         }
 
         scheduler.LaunchAll();
+        scheduler.StartSelfTest();   // Phase 2.5: feed test data until stopped
         std::cout << "[Host] System running. Press Ctrl+C to stop." << std::endl;
 
         if (std::getenv("TAPID_PHASE3_EXERCISE_COMMANDS") != nullptr) {

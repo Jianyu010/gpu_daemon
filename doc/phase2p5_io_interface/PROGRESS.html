@@ -137,96 +137,145 @@ em { color: var(--muted); }
 <p><strong>Status: NOT STARTED</strong></p>
 <hr />
 <h2 id="checklist">Checklist</h2>
-<h3 id="output-side--outputcallback">Output Side —
-<code>OutputCallback</code></h3>
+<h3 id="struct-changes">Struct Changes</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Add <code>OutputCallback</code> type
-alias to <code>include/device_agent.cuh</code></label></li>
-<li><label><input type="checkbox" />Add
-<code>SetOutputCallback(OutputCallback)</code> declaration to
-<code>DeviceAgent</code></label></li>
-<li><label><input type="checkbox" />Add <code>output_cb_</code> member
-to <code>DeviceAgent</code></label></li>
+<li><label><input type="checkbox" />Add <code>uint64_t request_id</code>
+to <code>TokenInBuffer</code> in
+<code>buffer_types.cuh</code></label></li>
+<li><label><input type="checkbox" />Add <code>uint64_t request_id</code>
+to <code>TokenOutBuffer</code> in
+<code>buffer_types.cuh</code></label></li>
+<li><label><input type="checkbox" /><code>InitOutBuffer</code> in
+<code>scheduler_daemons.cu</code> copies
+<code>ti-&gt;request_id → to-&gt;request_id</code></label></li>
+</ul>
+<h3 id="resultstore"><code>ResultStore</code></h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Define <code>ResultStore</code>
+class (header in <code>include/device_agent.cuh</code> or
+standalone)</label></li>
 <li><label><input type="checkbox" />Implement
-<code>SetOutputCallback</code> in
-<code>src/device_agent.cu</code></label></li>
+<code>Put(uint64_t, vector&lt;float&gt;)</code> — mutex + condvar
+notify_all</label></li>
+<li><label><input type="checkbox" />Implement
+<code>Fetch(uint64_t, milliseconds)</code> — condvar wait, remove on
+success, empty on timeout</label></li>
+<li><label><input type="checkbox" /><code>HostScheduler</code> holds one
+shared <code>ResultStore</code> (all GPUs write into it)</label></li>
+</ul>
+<h3 id="output-path--movedatatohost">Output Path —
+<code>MoveDataToHost</code></h3>
+<ul class="task-list">
 <li><label><input type="checkbox" />Rename
-<code>MoveDataToHostAndCompare</code> → <code>MoveDataToHost</code>
-(signature adds <code>expert_id</code>)</label></li>
+<code>MoveDataToHostAndCompare</code> →
+<code>MoveDataToHost(float* src, size_t buf_size, uint64_t request_id)</code></label></li>
 <li><label><input type="checkbox" />Remove
 <code>CompareResults(h_data.data(), TEST_OUTPUT_VALUE, n_elements)</code>
-call from production path</label></li>
+from production path</label></li>
 <li><label><input type="checkbox" />Add
-<code>if (output_cb_) output_cb_(std::move(result), gpu_, expert_id)</code>
-in <code>MoveDataToHost</code></label></li>
-<li><label><input type="checkbox" />Thread <code>expert_id</code> from
-<code>this_to-&gt;expert</code> through
-<code>MonitorAndMoveDataToHost</code> →
-<code>MoveDataToHost</code></label></li>
+<code>result_store_.Put(request_id, std::move(result))</code> after
+<code>cudaMemset</code></label></li>
+<li><label><input type="checkbox" />Thread <code>request_id</code> from
+<code>this_to-&gt;request_id</code> through
+<code>MonitorAndMoveDataToHost</code></label></li>
 </ul>
-<h3 id="input-side--submittoken">Input Side —
-<code>SubmitToken</code></h3>
+<h3 id="input-path--submittoken-and-datafeeder">Input Path —
+<code>SubmitToken</code> and <code>DataFeeder</code></h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Define <code>FeedRequest</code>
+struct:
+<code>{request_id, data (vector&lt;float&gt;), expert_hint}</code></label></li>
+<li><label><input type="checkbox" />Add <code>DataFeederQueue</code>
+(mutex-protected <code>std::queue&lt;FeedRequest&gt;</code>) to
+<code>HostScheduler</code></label></li>
+<li><label><input type="checkbox" />Add
+<code>SubmitToken(uint64_t, const float*, size_t, uint32_t)</code>
+declaration and impl</label>
+<ul>
+<li>Copies caller data into <code>FeedRequest</code>, pushes to queue,
+returns immediately</li>
+</ul></li>
+<li><label><input type="checkbox" /><code>DataFeeder</code> thread
+drains <code>DataFeederQueue</code> in production mode (not
+<code>TEST_INPUT_VALUE</code> loop)</label>
+<ul>
+<li>Sets <code>TokenInBuffer.request_id</code> from
+<code>FeedRequest.request_id</code></li>
+<li>Sets <code>TokenInBuffer.expert</code> from
+<code>FeedRequest.expert_hint</code></li>
+</ul></li>
+<li><label><input type="checkbox" />Add <code>DataFeederQueue</code>
+depth cap (e.g., <code>2 × N_TOKEN_BUFFER</code>) for
+backpressure</label></li>
+</ul>
+<h3 id="fetchresult"><code>FetchResult</code></h3>
 <ul class="task-list">
 <li><label><input type="checkbox" />Add
-<code>SubmitToken(const float*, size_t, uint32_t)</code> declaration to
-<code>HostScheduler</code></label></li>
-<li><label><input type="checkbox" />Implement <code>SubmitToken</code>
-in <code>src/host_scheduler.cu</code> (reuse device-routing logic from
-<code>DataFeeder</code>)</label></li>
-<li><label><input type="checkbox" />Add <code>StartSelfTest()</code>
-declaration and implementation (activates <code>DataFeeder</code>
-thread)</label></li>
-<li><label><input type="checkbox" />Gate <code>DataFeeder</code> thread
-startup on self-test flag (not called from <code>LaunchAll</code> by
-default)</label></li>
+<code>FetchResult(uint64_t, milliseconds)</code> declaration and impl on
+<code>HostScheduler</code></label>
+<ul>
+<li>Delegates to shared <code>ResultStore</code></li>
+</ul></li>
+</ul>
+<h3 id="self-test-mode">Self-test mode</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Add <code>StartSelfTest()</code> to
+<code>HostScheduler</code></label>
+<ul>
+<li>Activates legacy loop: auto-incrementing <code>request_id</code>,
+<code>TEST_INPUT_VALUE</code> data, <code>expert_hint=1</code></li>
+<li>Calls <code>SubmitToken</code> internally (exercises full new
+path)</li>
+</ul></li>
+<li><label><input type="checkbox" />Add <code>TAPID_SELFTEST</code> env
+flag handling to <code>main.cu</code></label></li>
+<li><label><input type="checkbox" />Self-test verification:
+<code>FetchResult</code> →
+<code>CompareResults(data, TEST_OUTPUT_VALUE)</code> → green PASS
+line</label></li>
 </ul>
 <h3 id="wiring-in-maincu">Wiring in <code>main.cu</code></h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Register a default
-<code>OutputCallback</code> that prints result summary (gpu, expert,
-n_elements, first value)</label></li>
+<li><label><input type="checkbox" />Remove direct
+<code>StartDataFeeder()</code> call from <code>LaunchAll()</code> or
+production init</label></li>
+<li><label><input type="checkbox" />Production path: call
+<code>SubmitToken</code> / <code>FetchResult</code> (synthetic demo or
+env-driven)</label></li>
 <li><label><input type="checkbox" />Self-test path: call
-<code>StartSelfTest()</code> when
-<code>TAPID_SELFTEST=1</code></label></li>
-<li><label><input type="checkbox" />Non-self-test path: demonstrate
-<code>SubmitToken</code> with one synthetic batch</label></li>
-</ul>
-<h3 id="test-harness-preservation">Test Harness Preservation</h3>
-<ul class="task-list">
-<li><label><input type="checkbox" />Confirm existing green PASS/FAIL
-lines still work via <code>StartSelfTest()</code> +
-<code>CompareResults</code> fallback</label></li>
-<li><label><input type="checkbox" />Add <code>TAPID_SELFTEST</code> env
-flag handling to <code>main.cu</code></label></li>
+<code>StartSelfTest()</code></label></li>
 </ul>
 <h3 id="verification">Verification</h3>
 <ul class="task-list">
 <li><label><input type="checkbox" /><code>make clean all</code>
 passes</label></li>
 <li><label><input
-type="checkbox" /><code>TAPID_SELFTEST=1 ./build/tapid_test</code>
-produces green PASS lines (regression: existing behavior
-preserved)</label></li>
-<li><label><input type="checkbox" />Non-self-test path:
-<code>OutputCallback</code> fires with correct <code>gpu_id</code>,
-<code>expert_id</code>, <code>n_elements</code></label></li>
-<li><label><input type="checkbox" /><code>SubmitToken</code> routes to
-shortest-queue eligible device (inspect via
-<code>TokenQueueSize()</code>)</label></li>
+type="checkbox" /><code>TAPID_SELFTEST=1 ./build/tapid_test</code> →
+green PASS lines (regression: self-test path works)</label></li>
+<li><label><input type="checkbox" />Production path:
+<code>SubmitToken</code> + <code>FetchResult</code> returns correct
+result for injected data</label></li>
+<li><label><input type="checkbox" /><code>FetchResult</code> timeout
+fires correctly when no matching result arrives</label></li>
 <li><label><input type="checkbox" />No calls to
-<code>CompareResults</code> or <code>TEST_OUTPUT_VALUE</code> remain on
-the production code path</label></li>
+<code>CompareResults</code> or <code>TEST_OUTPUT_VALUE</code> on
+production code path</label></li>
+<li><label><input type="checkbox" /><code>request_id</code> round-trips
+correctly: value set at <code>SubmitToken</code> matches key in
+<code>ResultStore</code></label></li>
 </ul>
 <hr />
 <h2 id="deferred">Deferred</h2>
 <ul class="task-list">
-<li><label><input type="checkbox" /><code>SubmitToken</code> with
-timeout / backpressure signal — caller currently blocks; Phase 4 events
-can add non-blocking variant</label></li>
+<li><label><input type="checkbox" /><code>ResultStore</code> eviction /
+depth cap — defer to Phase 5</label></li>
 <li><label><input type="checkbox" />Batched <code>SubmitToken</code>
 (multiple tokens in one call) — defer to Phase 5</label></li>
-<li><label><input type="checkbox" />OutputCallback routing table
-(per-expert callback) — defer to Phase 5</label></li>
+<li><label><input type="checkbox" />Non-blocking
+<code>FetchResult</code> (poll variant) — defer to Phase 4 / Phase
+5</label></li>
+<li><label><input type="checkbox" />Disk spill for large
+<code>ResultStore</code> — Phase 5+</label></li>
 </ul>
 
 </div>

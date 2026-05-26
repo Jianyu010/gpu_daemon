@@ -147,6 +147,7 @@ struct TokenInBuffer {
     uint32_t token_col_n;
     FuncType      func_type{FuncType::MatrixSum};
     DirectiveType directive_type{DirectiveType::Standard2D};
+    uint64_t request_id{0};   // correlation key: set by DataFeeder, propagated to TokenOutBuffer
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
 };
 
@@ -158,6 +159,7 @@ struct TokenOutBuffer {
     uint32_t token_col_n;
     FuncType      func_type{FuncType::MatrixSum};
     DirectiveType directive_type{DirectiveType::Standard2D};
+    uint64_t request_id{0};   // copied from TokenInBuffer by InitOutBuffer; keyed into ResultStore
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
 };
 

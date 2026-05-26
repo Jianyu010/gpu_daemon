@@ -14,6 +14,7 @@
 
 #include "buffer_types.cuh"
 #include "device_config.cuh"
+#include "result_store.cuh"
 #include "scheduler_daemons.cuh"
 #include "workers.cuh"
 
@@ -66,9 +67,17 @@ public:
     void StartMoveIn();   // starts DrainTokenQueue thread
     void StartMoveOut();
 
-    // Called by HostScheduler to enqueue a token batch for this device.
-    // Blocks when the internal queue is at capacity (N_TOKEN_BUFFER entries).
-    void FeedToken(const float* h_data, size_t n_elements, uint32_t expert_id);
+    // Called by DataFeeder thread to enqueue a token batch for this device.
+    // Copies data into an owned buffer. Blocks when queue is at capacity.
+    void FeedToken(uint64_t request_id, const float* h_data,
+                   size_t n_elements, uint32_t expert_hint);
+
+    // Wire the shared ResultStore (owned by HostScheduler). Must be called before StartMoveOut.
+    void SetResultStore(ResultStore* rs) { result_store_ = rs; }
+
+    // Test utility: compare data against target with FLOAT_CMP_EPSILON tolerance.
+    // Not called from the production path — use in self-test callbacks only.
+    void CompareResults(const float* data, float target, size_t n);
 
     // Returns the current number of pending token batches in the queue.
     // Used by HostScheduler for shortest-queue routing.
@@ -140,19 +149,18 @@ private:
     bool DeviceMemAlloc();
 
     void CreateExperts();
-    void DrainTokenQueue();     // drain thread: dequeues requests and fills h_tib_ slots sequentially
+    void DrainTokenQueue();
     void MonitorAndMoveDataToHost();
-
-    void MoveDataToHostAndCompare(float* src, size_t buf_size);
-    void CompareResults(const float* data, float target, size_t n);
+    void MoveDataToHost(float* src, size_t buf_size, uint64_t request_id);
 
     void StopAllThreads();
 
-    // Token batch request for the internal producer-consumer queue
+    // Token batch request for the internal producer-consumer queue.
+    // Owns a copy of the data so the caller's buffer is free after FeedToken returns.
     struct TokenBatchRequest {
-        const float* h_data;
-        size_t       n_elements;
-        uint32_t     expert_id;
+        uint64_t          request_id;
+        std::vector<float> data;
+        uint32_t          expert_hint;
     };
 
     int gpu_;
@@ -231,6 +239,8 @@ private:
 
     std::mutex command_mutex_;
     uint32_t command_sequence_{0};
+
+    ResultStore* result_store_{nullptr};   // non-owning; set by HostScheduler before StartMoveOut
 };
 
 #endif

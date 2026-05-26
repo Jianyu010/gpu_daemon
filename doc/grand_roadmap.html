@@ -274,10 +274,12 @@
     </div>
     <div class="phase-body">
       <div class="phase-desc">
-        Decouple the data path from the test harness. External callers submit real
-        input via <code>SubmitToken()</code> and receive output via a registered
-        <code>OutputCallback</code>. <code>DataFeeder</code> and
-        <code>CompareResults</code> move to self-test scope only.
+        Decouple the data path from the test harness. Callers submit requests via
+        <code>SubmitToken(request_id, data)</code>; <code>DataFeeder</code> bridges
+        to the pinned buffer. <code>MoveOut</code> auto-saves results to a
+        <code>ResultStore</code> keyed by <code>request_id</code> before the
+        <code>TokenOutBuffer</code> slot is recycled. Callers retrieve via
+        <code>FetchResult(request_id)</code>.
       </div>
       <div class="phase-delivers">
         Delivers: <span>OutputCallback type · DeviceAgent::SetOutputCallback() ·

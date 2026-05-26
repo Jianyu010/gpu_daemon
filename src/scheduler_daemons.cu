@@ -195,6 +195,7 @@ __device__ uint32_t InitOutBuffer(TokenInBuffer* ti, TokenOutBuffer* to)
     to->token_row_n    = ti->token_row_n;
     to->func_type      = ti->func_type;
     to->directive_type = ti->directive_type;
+    to->request_id     = ti->request_id;
     __threadfence();
 
     return epoch_id;

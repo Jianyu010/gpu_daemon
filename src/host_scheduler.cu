@@ -123,63 +123,13 @@ void HostScheduler::LaunchAll()
     for (int i = 0; i < N_DEVICES; i++) {
         cudaSetDevice(gpu_ids_[i]);
         cudaStreamCreateWithFlags(&streams_[i], cudaStreamNonBlocking);
+        agents_[i]->SetResultStore(&result_store_);
         agents_[i]->LaunchKernels(streams_[i], streams_[i]);
         agents_[i]->StartMoveIn();
         agents_[i]->StartMoveOut();
         printf("[Scheduler] physical gpu %d (logical %d) launched\n", gpu_ids_[i], i);
     }
-    StartDataFeeder();
-}
-
-void HostScheduler::StartDataFeeder()
-{
-    const size_t n_elements = N_TOKEN_BUFFER * EXPERT_DIM_0;
-    cudaHostAlloc(&h_feed_data_, n_elements * sizeof(float), cudaHostAllocDefault);
-    std::fill(h_feed_data_, h_feed_data_ + n_elements, TEST_INPUT_VALUE);
-
-    // Pacing constants: tune to simulate realistic server gaps.
-    // FEED_BATCH_SIZE tokens are sent per burst; a short sleep follows each burst.
-    // Every FEED_LONG_PAUSE_EVERY batches a long sleep drains the pipeline, allowing
-    // the hotspot-gone detection in TrackHelpRequest to trigger helper retraction.
-    static constexpr int FEED_BATCH_SIZE       = 3;    // tokens per burst
-    static constexpr int FEED_BATCH_SLEEP_MS   = 50;   // ms between bursts
-    static constexpr int FEED_LONG_PAUSE_EVERY = 30;   // batches between long pauses
-    static constexpr int FEED_LONG_PAUSE_MS    = 500;  // ms for long pause
-
-    constexpr uint32_t hot_expert = 1u;
-    printf("[Scheduler] DataFeeder started for expert %u\n", hot_expert);
-    data_feeder_thread_ = std::thread([this, n_elements, hot_expert]() {
-        uint32_t batch_count = 0;
-        while (!IsAllStopped()) {
-            int eligible[N_DEVICES];
-            int n_eligible = 0;
-            for (int d = 0; d < (int)N_DEVICES; d++) {
-                if (h_router_map_->expert_to_devices[hot_expert][d])
-                    eligible[n_eligible++] = d;
-            }
-            if (n_eligible == 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                continue;
-            }
-
-            // Send one burst: each token goes to the eligible device with the shortest queue.
-            for (int i = 0; i < FEED_BATCH_SIZE && !IsAllStopped(); i++) {
-                int target = eligible[0];
-                size_t min_q = agents_[eligible[0]]->TokenQueueSize();
-                for (int j = 1; j < n_eligible; j++) {
-                    size_t q = agents_[eligible[j]]->TokenQueueSize();
-                    if (q < min_q) { min_q = q; target = eligible[j]; }
-                }
-                agents_[target]->FeedToken(h_feed_data_, n_elements, hot_expert);
-            }
-
-            batch_count++;
-            if (batch_count % FEED_LONG_PAUSE_EVERY == 0)
-                std::this_thread::sleep_for(std::chrono::milliseconds(FEED_LONG_PAUSE_MS));
-            else
-                std::this_thread::sleep_for(std::chrono::milliseconds(FEED_BATCH_SLEEP_MS));
-        }
-    });
+    StartFeederThread();
 }
 
 void HostScheduler::WaitForStop()
@@ -219,13 +169,13 @@ void HostScheduler::Shutdown()
             memcpy_streams_[i] = nullptr;
         }
     }
-    if (data_feeder_thread_.joinable()) {
-        data_feeder_thread_.join();
+    {
+        std::lock_guard<std::mutex> lk(feeder_mutex_);
+        feeder_stop_ = true;
     }
-    if (h_feed_data_) {
-        cudaFreeHost(h_feed_data_);
-        h_feed_data_ = nullptr;
-    }
+    feeder_cv_.notify_all();
+    if (feeder_thread_.joinable())    feeder_thread_.join();
+    if (self_test_thread_.joinable()) self_test_thread_.join();
     if (h_router_map_) {
         cudaFreeHost(h_router_map_);
         h_router_map_ = nullptr;

@@ -2,15 +2,22 @@
 
 ## Goal
 
-Decouple the data path from the test harness. After this phase, `DeviceAgent` delivers
-output to an external caller via a registered callback, and `HostScheduler` accepts
-arbitrary input data through a public `SubmitToken` API. The internal `DataFeeder` and
-`CompareResults` machinery moves to test-only scope — not called by the production path.
+Decouple the data path from the test harness. After this phase:
 
-This phase has no dependency on Phase 3 (pipeline control) or later phases. It could
-have been done after Phase 0. It is inserted here because Phase 3 is the first point
-where distinguishable intermediate values matter and the lack of real output became
-visible.
+- External callers submit requests via `SubmitToken(request_id, data, n)`.
+  `DataFeeder` is the pinned-buffer bridge — `SubmitToken` feeds its queue.
+- `MoveOut` auto-saves each completed result to a `ResultStore` (in-RAM map keyed
+  by `request_id`) before the `TokenOutBuffer` slot is recycled. Results are never
+  lost to buffer overwrite.
+- Callers retrieve results via `FetchResult(request_id)`, which blocks until the
+  result is ready or a timeout elapses.
+- `expert_id` is internal routing metadata, not exposed to callers. Output is
+  identified by `request_id` only.
+- `DataFeeder` (self-test loop) and `CompareResults` move to self-test scope.
+
+This phase has no dependency on Phase 3 or later. It is inserted here because
+Phase 3 is the first point where the hardcoded test harness became a real obstacle
+to observable correctness.
 
 ## Status: NOT STARTED
 
@@ -18,135 +25,130 @@ visible.
 
 ## Motivation
 
-Currently the system is self-contained in a way that makes external use impossible:
+### Current coupling
 
-| Component | Current behavior | Required behavior |
+| Component | Current | Required |
 |---|---|---|
-| `DataFeeder` | Fills all input with `TEST_INPUT_VALUE = 1.0f` forever | External caller provides arbitrary `float*` data |
-| `MoveDataToHostAndCompare` | DtoH-copies, then calls `CompareResults(data, TEST_OUTPUT_VALUE)` | DtoH-copies, then delivers `vector<float>` to registered callback |
-| `CompareResults` | Hardcoded constant comparison, logs PASS/FAIL | Stays in codebase as test utility; not called from production path |
+| `DataFeeder` | Loops forever, fills pinned buffer with `TEST_INPUT_VALUE = 1.0f` | Queue draining `SubmitToken` requests; caller provides data |
+| `MoveDataToHostAndCompare` | DtoH copy → `CompareResults(data, TEST_OUTPUT_VALUE)` | DtoH copy → save to `ResultStore` by `request_id` |
+| Output delivery | Logged to stdout, result discarded | Held in `ResultStore` until caller calls `FetchResult` |
+| Output identifier | None (or `expert_id`, internal routing detail) | `request_id` assigned by caller at `SubmitToken` time |
 
-This means any caller that wants to run real inference — including the Phase 5 Python
-bindings — has nowhere to feed input or receive output.
+### Why results must be auto-saved
+
+`TokenOutBuffer` is a fixed-size ring. `MoveOut` recycles each slot immediately after
+DtoH copy. If the caller is not ready to receive at that exact moment, the result is
+lost. The `ResultStore` decouples the fast GPU-driven recycle from the slower
+caller-driven fetch.
+
+### Why `expert_id` is wrong as output identifier
+
+Expert routing is a pipeline-internal concern. In an LLM inference pipeline, the caller
+submits a token and receives a result — which expert processed it is irrelevant and will
+not be meaningful as the pipeline evolves toward full transformer stages.
 
 ---
 
 ## Design
 
-### Output Side — `OutputCallback`
+### `request_id` Propagation
 
-Add a callback type and setter to `DeviceAgent`:
+Add `request_id` to `TokenInBuffer` and `TokenOutBuffer`. `InitOutBuffer` in `JobIssuer`
+copies `ti->request_id → to->request_id`, matching how `expert` is already propagated.
+`MoveOut` reads `this_to->request_id` to key the result in `ResultStore`.
+
+```
+SubmitToken(req_id=42, data, n)
+  → DataFeederQueue: {req_id=42, data, n, expert_hint}
+       │
+DataFeeder thread
+  → TokenInBuffer.request_id = 42
+  → TokenInBuffer.expert     = expert_hint   (routing; internal)
+       │
+GPU pipeline (JobIssuer copies request_id to TokenOutBuffer)
+       │
+MoveOut
+  → DtoH copy → result[]
+  → cudaMemset (recycle buffer)
+  → ResultStore[42] = move(result)
+  → notify FetchResult waiters
+```
+
+### `ResultStore`
 
 ```cpp
-// include/device_agent.cuh
+// include/result_store.cuh (or device_agent.cuh)
 
-using OutputCallback =
-    std::function<void(std::vector<float> result, int gpu_id, uint32_t expert_id)>;
-
-class DeviceAgent {
+class ResultStore {
 public:
-    void SetOutputCallback(OutputCallback cb);
-    // ...
+    void Put(uint64_t request_id, std::vector<float> result);
+    // Blocks until result is available or timeout elapses.
+    // Returns empty vector on timeout.
+    std::vector<float> Fetch(uint64_t request_id,
+                             std::chrono::milliseconds timeout);
 private:
-    OutputCallback output_cb_;
+    std::mutex                              mu_;
+    std::condition_variable                 cv_;
+    std::unordered_map<uint64_t, std::vector<float>> store_;
 };
 ```
 
-`MoveDataToHostAndCompare` is renamed `MoveDataToHost` and modified:
+`Put` is called from the `MoveOut` thread. `Fetch` is called from the caller's thread.
+`Fetch` removes the entry on success (one-shot: each result consumed once).
 
-```cpp
-// src/device_agent.cu
-
-void DeviceAgent::MoveDataToHost(float* src, size_t buf_size, uint32_t expert_id)
-{
-    const size_t n_elements = N_TOKEN_BUFFER * EXPERT_DIM_0;
-    std::vector<float> result(n_elements);
-    cudaMemcpy(result.data(), src, n_elements * sizeof(float), cudaMemcpyDeviceToHost);
-    cudaMemset(src, 0, buf_size);   // recycle buffer — unchanged
-
-    if (output_cb_) {
-        output_cb_(std::move(result), gpu_, expert_id);
-    }
-}
-```
-
-`MonitorAndMoveDataToHost` passes `expert_id` from `this_to->expert` so the callback
-can route by expert.
-
-### Input Side — `SubmitToken`
-
-Add a public method to `HostScheduler` that replaces `DataFeeder` for production use:
+### `SubmitToken`
 
 ```cpp
 // include/host_scheduler.cuh
-
-class HostScheduler {
-public:
-    // Production path: caller provides data and target expert.
-    // Routes to the eligible device with the shortest queue.
-    // Blocks when all eligible device queues are full.
-    void SubmitToken(const float* data, size_t n_elements, uint32_t expert_id);
-    // ...
-};
+void HostScheduler::SubmitToken(uint64_t request_id,
+                                const float* data,
+                                size_t n_elements,
+                                uint32_t expert_hint);
 ```
 
-`SubmitToken` reuses the existing `FeedToken` / `DrainTokenQueue` / `TokenInBuffer`
-path unchanged — it only bypasses the `DataFeeder` thread.
+Enqueues a request into `DataFeeder`'s internal queue. Returns immediately.
+`DataFeeder` thread drains the queue and copies data into the next `B_CLEANED`
+`TokenInBuffer` slot, setting `request_id` and `expert` fields before marking
+`B_READY`.
 
-`StartDataFeeder` and `h_feed_data_` remain but are activated only in self-test mode
-(e.g., `TAPID_SELFTEST=1` env flag or explicit `HostScheduler::StartSelfTest()` call).
+`DataFeeder` no longer loops on `TEST_INPUT_VALUE`. In production mode its queue
+is fed entirely by `SubmitToken` calls.
 
-### Test Mode vs Production Mode
-
-```
-Production mode (default):
-  caller → SubmitToken(data, n, expert)
-         → FeedToken (existing)
-         → DrainTokenQueue → TokenInBuffer
-         → GPU pipeline → TokenOutBuffer
-         → MoveDataToHost → output_cb_(result, gpu, expert)
-         → caller receives result
-
-Self-test mode (TAPID_SELFTEST=1 or StartSelfTest()):
-  DataFeeder thread → FeedToken(TEST_INPUT_VALUE, ..., expert=1)
-  MoveDataToHost → output_cb_ if set, or CompareResults(data, TEST_OUTPUT_VALUE) as fallback
-```
-
-No production-path code changes for test mode. Test mode is purely additive.
-
-### `CompareResults` Fate
-
-`CompareResults` stays in `device_agent.cu`. It is a useful assertion primitive for tests:
+### `FetchResult`
 
 ```cpp
-// Explicit test assertion — call directly in test harness, not from production path.
-void DeviceAgent::CompareResults(const float* data, float target, size_t n);
+// include/host_scheduler.cuh  (delegates to ResultStore)
+std::vector<float> HostScheduler::FetchResult(uint64_t request_id,
+                                               std::chrono::milliseconds timeout);
 ```
 
-Tests that currently rely on the green PASS/FAIL lines keep working by registering a
-callback that calls `CompareResults` explicitly, or by calling `StartSelfTest()`.
+Caller blocks here until MoveOut saves the result or timeout fires. On timeout,
+returns empty vector — caller can retry or treat as error.
 
----
+### Self-test mode
 
-## Expert ID Propagation Fix
+`StartSelfTest()` activates the old `DataFeeder` loop: generates synthetic requests
+with auto-incrementing `request_id`, `TEST_INPUT_VALUE` data, `expert_hint=1`.
+After each batch, self-test code calls `FetchResult` and runs `CompareResults`
+against `TEST_OUTPUT_VALUE`. Self-test exercises the full new path.
 
-`MoveDataToHostAndCompare` currently ignores `expert_id` — it does not read
-`this_to->expert` before delivering output. `MoveDataToHost` must propagate
-`this_to->expert` to the callback so the caller can route results.
+```
+TAPID_SELFTEST=1 → StartSelfTest() → SubmitToken(auto_id, 1.0f..., 1)
+                                    → FetchResult(auto_id) → CompareResults(data, 2.0f)
+```
 
-`TokenOutBuffer.expert` is already set by `InitOutBuffer` in the JobIssuer
-(`to->expert = ti->expert`), so the field is valid at MoveOut time.
+`CompareResults` is retained as a public test utility on `DeviceAgent`.
 
 ---
 
 ## What Does Not Change
 
-- `FeedToken`, `DrainTokenQueue`, `TokenInBuffer` ring — unchanged.
-- GPU pipeline, kernels, `JobIssuer`, `ScoreBoardWatcher` — unchanged.
-- `TEST_INPUT_VALUE` / `TEST_OUTPUT_VALUE` in `config.cuh` — kept for self-test.
+- `FeedToken`, `DrainTokenQueue` — unchanged; DataFeeder calls them as before.
+- `TokenInBuffer` / `TokenOutBuffer` ring state machine — unchanged.
+- GPU pipeline, kernels, `JobIssuer`, daemons — unchanged.
 - `MonitorAndMoveDataToHost` polling loop structure — unchanged.
-- `cudaMemset` buffer recycle in `MoveDataToHost` — unchanged.
-- Buffer state machine (`B_READY → B_INUSE → B_CLEANED`) — unchanged.
+- `cudaMemset` buffer recycle in `MoveDataToHost` — unchanged; fires before `Put`.
+- `TEST_INPUT_VALUE` / `TEST_OUTPUT_VALUE` in `config.cuh` — kept for self-test.
 
 ---
 
@@ -155,22 +157,21 @@ callback that calls `CompareResults` explicitly, or by calling `StartSelfTest()`
 ```
 Phase 0  ──► Phase 1  ──► Phase 2  ──► Phase 2.5 (this)
                                               │
-                                              ▼
-                                         Phase 3
-                                         Phase 5 (Python bindings — needs SubmitToken + OutputCallback)
+                                              ├──► Phase 3 (pipeline control)
+                                              └──► Phase 5 (Python bindings — SubmitToken + FetchResult)
 ```
-
-Phase 2.5 must land before Phase 5. It has no dependency on Phase 3 or Phase 4.
 
 ---
 
 ## Files Touched
 
 ```
-include/device_agent.cuh          — OutputCallback type; SetOutputCallback(); remove MoveDataToHostAndCompare decl
-src/device_agent.cu               — MoveDataToHost() replaces MoveDataToHostAndCompare(); SetOutputCallback() impl
-include/host_scheduler.cuh        — SubmitToken() declaration; StartSelfTest() declaration
-src/host_scheduler.cu             — SubmitToken() impl; DataFeeder gated on self-test flag
-src/main.cu                       — wire OutputCallback in non-self-test path (print or no-op)
-include/config.cuh                — TEST_INPUT_VALUE / TEST_OUTPUT_VALUE annotated as test-only
+include/buffer_types.cuh          — add request_id field to TokenInBuffer, TokenOutBuffer
+include/device_agent.cuh          — ResultStore class; MoveDataToHost decl; remove MoveDataToHostAndCompare
+src/device_agent.cu               — MoveDataToHost impl; ResultStore Put/Fetch
+include/host_scheduler.cuh        — SubmitToken(); FetchResult(); StartSelfTest()
+src/host_scheduler.cu             — SubmitToken enqueue; DataFeeder drains queue; StartSelfTest
+src/scheduler_daemons.cu          — InitOutBuffer copies request_id (JobIssuer)
+src/main.cu                       — wire SubmitToken + FetchResult; TAPID_SELFTEST gate
+include/config.cuh                — annotate TEST_* constants as self-test only
 ```
