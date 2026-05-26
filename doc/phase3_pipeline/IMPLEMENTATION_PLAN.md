@@ -20,8 +20,8 @@ without relaunching the persistent kernel.
 | 3C. Decoder daemon | `HostCommandDecoder` consumes host commands and mutates descriptor state. | Verified on Node_H200 | — |
 | 3D. Runtime pipeline foundation | `JobIssuer` issues work from a multi-stage-capable `PipelineDescriptor`. | Multi-stage (TileLocal) verified Node_H200 2026-05-26 | — |
 | 3E. Host command API | Host can send `set_pipeline` and `update_directive`. | Verified on Node_H200 | — |
-| 3F. Multi-stage execution | `n_stages > 1` executes correctly with smart blocking and per-tile readiness. | TileLocal baseline verified Node_H200 2026-05-26; RowStripe/CrossStripe/FullBarrier E2E pending | — |
-| 3G. Cleanup and docs | Compatibility policy and progress docs are accurate. | In progress | — |
+| 3F. Multi-stage execution | `n_stages > 1` executes correctly with smart blocking and per-tile readiness. | All dep types verified Node_H200 2026-05-26 | — |
+| 3G. Cleanup and docs | Compatibility policy and progress docs are accurate. | Complete 2026-05-26 | — |
 | 3H. Cross-GPU P2P wiring | `peer_sb`, `BatchContext`, JobIssuer cross-GPU routing. | Blocked (Phase 4+) | — |
 
 ## Latest Verification Evidence
@@ -1219,8 +1219,8 @@ workers check promotion work before ready work.
   `TileLocal` two-stage path.
 - `TAPID_PHASE3_DESCRIPTOR_STRESS=1` verifies repeated descriptor mutation plus
   two-stage acceptance.
-- Remaining: RowStripe/CrossStripe/FullBarrier hardware E2E and multi-batch
-  promotion-order stress are not yet formalized.
+- 2026-05-26 Node_H200: RowStripe, CrossStripe, FullBarrier, and two-stage-to-two-stage
+  update all pass. Phase 3 complete.
 
 ### Task 12: Multi-Stage Directive And Shape Semantics
 
@@ -1350,9 +1350,9 @@ baseline is live, but the items below remain before treating the runtime as stab
 | ~~Task 8 two-pipeline test not formal~~ | D11, closed 2026-05-25 | `src/main.cu` (`TAPID_PHASE3_TWO_PIPELINE=1`), `src/device_agent.cu::SampleFirstReadyOutput`, `src/host_scheduler.cu::SampleFirstReadyOutput` | **Closed as a smoke harness.** Real distinguishable-output test: known-input fixture (`TEST_INPUT_VALUE = 1.0`, expert 1 weights = 1.0) gives closed-form expected outputs (MatrixSum -> 2.0, Gemm -> `EXPERT_DIM_0` = 8192, separated by ~4096x). Exercise sets each pipeline, waits for in-flight drain, DtoH-samples output[0], asserts both values match within tolerance and are distinguishable. Remaining cleanup: the sampling hook itself is test scaffolding and must be removed from runtime classes or moved to a standalone harness before stable runtime API work. |
 | `SampleFirstReadyOutput` is runtime-class test scaffolding | D11/D12 cleanup | `src/device_agent.cu::SampleFirstReadyOutput`, `include/device_agent.cuh`, `src/host_scheduler.cu::SampleFirstReadyOutput`, `include/host_scheduler.cuh` | No longer called from Phase 3 test paths — all tests now use `SubmitToken`/`FetchResult`. Functions remain in codebase but are unused by any active probe. Remove before stable runtime API work. |
 | ~~G6 stress harness not present~~ | G6, closed 2026-05-26 | `src/main.cu` (`TAPID_PHASE3_DESCRIPTOR_STRESS=1`) | **Closed as an env-gated harness.** Runs 16 x (`set_pipeline` + `update_directive`) plus two-stage `MatrixSum -> ReLU` acceptance. Node_H200: `ok_count=32/32 multi_stage_accepted=yes (result=1)`. |
-| RowStripe/CrossStripe/FullBarrier not hardware-E2E verified | G8 | `src/scheduler_daemons.cu`, future tests | Readiness code exists, but Node_H200 smoke currently verifies `TileLocal` via `MatrixSum -> ReLU`. Add targeted RowStripe/CrossStripe/FullBarrier pipelines before declaring broad dependency coverage. |
+| ~~RowStripe/CrossStripe/FullBarrier not hardware-E2E verified~~ | G8, closed 2026-05-26 | `src/scheduler_daemons.cu`, `src/main.cu` | **Closed.** Bug fixed: `PromoteReadyWaitingJobs` used `OMNI_RETRY_LIMIT` + `return` on pq-full, blocking ScoreBoardWatcher. Fix: `PQ_ENQUEUE_RETRY = 1M` + `continue`. All four dep types pass on Node_H200 L20X ×3. |
+| ~~Two-stage-to-two-stage update boundary not formalized~~ | D11/G6, closed 2026-05-26 | `src/main.cu` (`TAPID_PHASE3_UPDATE_TWOSTAGE=1`) | **Closed.** `transition_observed=yes PASS=yes` on Node_H200. |
 | Full shape compatibility/JIT semantics incomplete | G2/G8, Task 12 | `src/scheduler_daemons.cu`, command validation path | Baseline assumes same-shape 2D stages. Runtime tile metadata exists, but static compatibility rejection and richer per-stage extents remain. |
-| Two-stage-to-two-stage update boundary not formalized | D11/G6, Task 13 | `src/main.cu` or future integration runner | Existing stress mutates single-stage descriptors then accepts a two-stage pipeline. Need direct update between distinguishable two-stage pipelines and in-flight boundary evidence. |
 | Env-gated Phase 3 probes live in production `main.cu` | D11/D12 cleanup | `src/main.cu` (`TAPID_PHASE3_EXERCISE_COMMANDS`, `TAPID_PHASE3_TWO_PIPELINE`, `TAPID_PHASE3_MULTISTAGE`, `TAPID_PHASE3_DESCRIPTOR_STRESS`) | Hard to make fully standalone because they need the persistent daemon alive, but they should not remain in the production entry point long-term. Keep only while they are the fastest local/Node_H200 smoke path, then move to a dedicated integration runner or diagnostic binary. |
 | Output movement is coupled to fixed MatrixSum validation | D10/D11 cleanup | `src/device_agent.cu::MonitorAndMoveDataToHost`, `MoveDataToHostAndCompare`, `CompareResults`; `include/config.cuh` (`TEST_INPUT_VALUE`, `TEST_OUTPUT_VALUE`) | Useful for bring-up and regression smoke tests, but stable runtime output egress should not assume every completed buffer equals the MatrixSum fixture. Split data movement from validation, or gate fixture comparison behind an explicit test mode. |
 | High-volume diagnostics are unconditional | D12 cleanup | `src/main.cu` 100ms status sweep; `src/device_agent.cu` allocation/destructor/monitor prints; `src/scheduler_daemons.cu` tile-count prints; help-coordination traces | Not a Phase 3C functional blocker, but it will make long-running pipeline tests noisy and can hide real failures. Gate behind debug flags or a diagnostic logging mode before stable runtime tests. |

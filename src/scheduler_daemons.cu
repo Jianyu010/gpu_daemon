@@ -598,12 +598,18 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb)
         }
 
         uint32_t target = job.job_id % N_WORKERS_PER_DEVICE;
-        if (try_enqueue_without_publish(job, OMNI_RETRY_LIMIT, d_config.pq[target])) {
+        // Short retry limit: if pq[target] is transiently full, back off and
+        // continue scanning other slots rather than blocking the entire watcher.
+        // Using OMNI_RETRY_LIMIT here would spin ~90 s on a single slot and
+        // prevent promotion of all other ready jobs.
+        const uint64_t PQ_ENQUEUE_RETRY = 1000000u;  // ~64 ms at 64 ns/retry
+        if (try_enqueue_without_publish(job, PQ_ENQUEUE_RETRY, d_config.pq[target])) {
             wl->count.fetch_sub(1u, cuda::memory_order_release);
             wl->slots[slot].ready.store(0u, cuda::memory_order_release);
         } else {
+            // pq[target] still full after ~64 ms — restore slot and skip it for now.
+            // ScoreBoardWatcher will retry on the next outer-loop iteration.
             wl->slots[slot].ready.store(1u, cuda::memory_order_release);
-            return;
         }
     }
 }
@@ -613,11 +619,9 @@ __device__ void ScoreBoardWatcher()
     const ThreadLayout t = LinearThreadLayout();
     __shared__ bool do_cleaning;
     __shared__ ScoreBoard* this_sb;
-    __shared__ uint32_t dbg_rowstripe_prints;
 
     if (t.linear_id == 0) {
         d_config.sbws->status.store(SB_INITIATED, cuda::memory_order_release);
-        dbg_rowstripe_prints = 0u;
     }
 
     __syncthreads();
@@ -629,34 +633,6 @@ __device__ void ScoreBoardWatcher()
                 d_config.sbws->status.store(SB_IDLE, cuda::memory_order_release);
                 d_config.sbws->scoreboard_id.store((uint32_t)i);
                 PromoteReadyWaitingJobs(this_sb);
-                // Diagnostic: print at milestones for RowStripe scoreboard.
-                // Fires at nfin = 0, 256, 1024, 4096, 4160, 4352, 8192 (and when full).
-                if (this_sb->in_use.load(cuda::memory_order_relaxed) != 0 &&
-                    this_sb->n_stages > 1u &&
-                    this_sb->stage_snapshot[0].dep == StageDependency::RowStripe) {
-                    uint32_t nfin = this_sb->n_jobs_finished.load(cuda::memory_order_relaxed);
-                    bool milestone = (dbg_rowstripe_prints == 0u) ||
-                                     (dbg_rowstripe_prints == 1u && nfin >= 256u) ||
-                                     (dbg_rowstripe_prints == 2u && nfin >= 1024u) ||
-                                     (dbg_rowstripe_prints == 3u && nfin >= 4096u) ||
-                                     (dbg_rowstripe_prints == 4u && nfin >= 4160u) ||
-                                     (dbg_rowstripe_prints == 5u && nfin >= 4352u) ||
-                                     (dbg_rowstripe_prints == 6u && nfin >= 8192u);
-                    if (milestone) {
-                        dbg_rowstripe_prints++;
-                        printf("[SBWDBG #%u] nfin=%u nexp=%u wl=%u wl_cap=%u "
-                               "row0=%u tc=%u s0fin=%u s0exp=%u s1fin=%u\n",
-                            dbg_rowstripe_prints, nfin,
-                            this_sb->n_jobs_expected.load(cuda::memory_order_relaxed),
-                            this_sb->waiting_list.count.load(cuda::memory_order_relaxed),
-                            this_sb->waiting_list.capacity,
-                            this_sb->stage_row_finished[0][0].load(cuda::memory_order_relaxed),
-                            this_sb->stage_tile_cols[0],
-                            this_sb->stage_jobs_finished[0].load(cuda::memory_order_relaxed),
-                            this_sb->stage_jobs_expected[0].load(cuda::memory_order_relaxed),
-                            this_sb->stage_jobs_finished[1].load(cuda::memory_order_relaxed));
-                    }
-                }
                 for (uint32_t stage = 0; stage < this_sb->n_stages; stage++) {
                     if (this_sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire) > 0 &&
                         this_sb->stage_jobs_finished[stage].load(cuda::memory_order_acquire) >=

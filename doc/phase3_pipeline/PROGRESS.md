@@ -1,6 +1,6 @@
 # Phase 3 Progress
 
-**Status: IN PROGRESS**
+**Status: COMPLETE**
 
 ---
 
@@ -134,10 +134,10 @@ questions block implementation.
       `JobWaitingList`, `PromotionQueue`, `DeviceConfig::pq`, and the
       `TAPID_PHASE3_MULTISTAGE` harness
 - [x] Two-stage same-shape hardware smoke: `MatrixSum -> SiLU` (TileLocal dep) through intermediate HBM
-- [ ] RowStripe dep hardware E2E: two-stage pipeline with `StageDependency::RowStripe` on stage 0
-- [ ] CrossStripe dep hardware E2E: two-stage pipeline with `StageDependency::CrossStripe` on stage 0
-- [ ] FullBarrier dep hardware E2E: two-stage pipeline with `StageDependency::FullBarrier` on stage 0
-- [ ] Two-stage-to-two-stage descriptor update: switch between two distinguishable two-stage pipelines, verify both outputs correct
+- [x] RowStripe dep hardware E2E: two-stage pipeline with `StageDependency::RowStripe` on stage 0
+- [x] CrossStripe dep hardware E2E: two-stage pipeline with `StageDependency::CrossStripe` on stage 0
+- [x] FullBarrier dep hardware E2E: two-stage pipeline with `StageDependency::FullBarrier` on stage 0
+- [x] Two-stage-to-two-stage descriptor update: switch between two distinguishable two-stage pipelines, verify both outputs correct
 
 ## Verification Evidence
 
@@ -205,16 +205,22 @@ questions block implementation.
   `ElemMul sample=1 expected=1 match=yes`, `transition_observed=yes PASS=yes`.
   Pipeline switching via sentinel tokens.
 
-## Remaining Phase 3D Gaps (open before Phase 3 can be closed)
+- 2026-05-26 Node_H200 E2E (Phase 3D — all dep types, `MatrixSum -> SiLU`):
+  Bug identified: `PromoteReadyWaitingJobs` called `try_enqueue_without_publish`
+  with `OMNI_RETRY_LIMIT` (~90 s spin) and `return`-ed on failure, blocking the
+  entire ScoreBoardWatcher loop. Fix: short retry cap (`PQ_ENQUEUE_RETRY = 1M`
+  retries ≈ 64 ms) and `continue` (skip temporarily-full pq, retry next pass).
+  All four dep types pass on L20X ×3, CUDA 13.0, `ARCH=sm_89`:
+  - `TAPID_PHASE3_ROWSTRIPE=1`   → `dep=1 sample=1.76159 match=yes PASS=yes`
+  - `TAPID_PHASE3_CROSSSTRIPE=1` → `dep=2 sample=1.76159 match=yes PASS=yes`
+  - `TAPID_PHASE3_FULLBARRIER=1` → `dep=3 sample=1.76159 match=yes PASS=yes`
+  - `TAPID_PHASE3_UPDATE_TWOSTAGE=1` → `transition_observed=yes PASS=yes`
 
-- `RowStripe`, `CrossStripe`, and `FullBarrier` readiness code is present in
-  `ScoreBoardWatcher`, but hardware E2E coverage so far only exercises `TileLocal`
-  (via `MatrixSum -> SiLU`). Each dep type needs at least one passing smoke run on
-  Node_H200.
-- Descriptor update from one two-stage pipeline to another is not yet formalized.
-  Existing descriptor stress mutates single-stage descriptors then accepts a
-  two-stage payload; a direct two-stage-to-two-stage update with verified output
-  distinguishability is required.
+## Phase 3D Gaps — All Closed (2026-05-26)
+
+- ~~`RowStripe`, `CrossStripe`, `FullBarrier` hardware coverage~~: all four dep
+  types verified on Node_H200 2026-05-26.
+- ~~Two-stage-to-two-stage update~~: `TAPID_PHASE3_UPDATE_TWOSTAGE=1` verified.
 - `SampleFirstReadyOutput` is no longer called from Phase 3 test paths (replaced by
   `SubmitToken`/`FetchResult`), but the function remains in
   `DeviceAgent`/`HostScheduler`. Remove before stable runtime API work.
