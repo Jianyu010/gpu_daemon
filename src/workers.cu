@@ -81,10 +81,20 @@ __device__ void MarkJobFinished(const Job& job)
     const uint32_t mask = 1u << (tile_id % 32u);
 
     sb->stage_tile_done[stage][word].fetch_or(mask, cuda::memory_order_release);
-    sb->stage_row_finished[stage][row].fetch_add(1u, cuda::memory_order_release);
+    uint32_t prev_row = sb->stage_row_finished[stage][row].fetch_add(1u, cuda::memory_order_release);
     sb->stage_col_finished[stage][col].fetch_add(1u, cuda::memory_order_release);
     sb->stage_jobs_finished[stage].fetch_add(1u, cuda::memory_order_release);
     sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
+
+    // Diagnostic: print when a row first becomes complete for stage 0.
+    if (stage == 0 && sb->n_stages > 1u &&
+        sb->stage_snapshot[0].dep != StageDependency::TileLocal) {
+        uint32_t tc = sb->stage_tile_cols[0];
+        if (prev_row + 1u == tc) {
+            printf("[ROWDBG] stage-0 row %u complete (tile_cols=%u nfin=%u)\n",
+                row, tc, sb->n_jobs_finished.load(cuda::memory_order_relaxed));
+        }
+    }
 }
 
 __device__ float* FindExpertById(const uint32_t expert_id, const ExpertMapLocal* em,
