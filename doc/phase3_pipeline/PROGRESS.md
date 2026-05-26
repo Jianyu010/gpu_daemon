@@ -133,7 +133,11 @@ questions block implementation.
 - [x] Phase 3C static/source contracts cover ScoreBoard stage state,
       `JobWaitingList`, `PromotionQueue`, `DeviceConfig::pq`, and the
       `TAPID_PHASE3_MULTISTAGE` harness
-- [x] Two-stage same-shape hardware smoke: `MatrixSum -> ReLU` through intermediate HBM
+- [x] Two-stage same-shape hardware smoke: `MatrixSum -> SiLU` (TileLocal dep) through intermediate HBM
+- [ ] RowStripe dep hardware E2E: two-stage pipeline with `StageDependency::RowStripe` on stage 0
+- [ ] CrossStripe dep hardware E2E: two-stage pipeline with `StageDependency::CrossStripe` on stage 0
+- [ ] FullBarrier dep hardware E2E: two-stage pipeline with `StageDependency::FullBarrier` on stage 0
+- [ ] Two-stage-to-two-stage descriptor update: switch between two distinguishable two-stage pipelines, verify both outputs correct
 
 ## Verification Evidence
 
@@ -188,36 +192,44 @@ questions block implementation.
   `timeout 30s env TAPID_PHASE3_EXERCISE_COMMANDS=1 ./build/tapid_test 0 1 2`
   returned rc 124 as expected for a persistent daemon, printed
   `set_pipeline result=1`, `update_directive result=1`, and repeated output `PASS`.
+- 2026-05-26 Node_H200 E2E (Phase 3C baseline + Phase 2.5 I/O, `SubmitToken`/`FetchResult`
+  sentinel protocol):
+  `TAPID_PHASE3_MULTISTAGE=1` → `MatrixSum -> SiLU (TileLocal)`;
+  `sample=1.76159 expected≈1.76159 PASS=yes`.
+  Verifies `JobWaitingList -> PromotionQueue` promotion for `TileLocal` dep.
 - 2026-05-26 Node_H200 E2E:
-  `timeout 30s env TAPID_PHASE3_MULTISTAGE=1 ./build/tapid_test 0 1 2`
-  returned rc 124 as expected and printed
-  `[Phase3 MultiStage] set_pipeline result=1 sample[gpu0]=2 expected=2
-  match=yes PASS=yes`, verifying `MatrixSum -> ReLU` through the Phase 3C
-  WaitingList/PromotionQueue/intermediate-buffer path.
+  `TAPID_PHASE3_DESCRIPTOR_STRESS=1` → `ok=32/32 timeout=0 sample=1.76159 PASS=yes`.
+  Multi-stage acceptance and live descriptor mutation under flowing two-stage batches.
 - 2026-05-26 Node_H200 E2E:
-  `timeout 30s env TAPID_PHASE3_DESCRIPTOR_STRESS=1 ./build/tapid_test 0 1 2`
-  returned rc 124 as expected and printed
-  `[Phase3 DescStress] ok_count=32/32 multi_stage_accepted=yes (result=1)`.
-- 2026-05-26 Node_H200 E2E:
-  `timeout 30s env TAPID_PHASE3_TWO_PIPELINE=1 ./build/tapid_test 0 1 2`
-  returned rc 124 as expected and explicit summary lines reported
-  `MatrixSum sample[gpu0]=2 expected=2 match=yes`,
-  `Gemm sample[gpu0]=8192 expected=8192 match=yes`, and
-  `distinguishable=yes PASS=yes`. The legacy fixed MatrixSum move-out checker still
-  prints expected `FAIL` lines after switching to Gemm; this is diagnostic harness
-  noise and is tracked as output-validation coupling debt.
+  `TAPID_PHASE3_TWO_PIPELINE=1` → `MatrixSum sample=2 expected=2 match=yes`,
+  `ElemMul sample=1 expected=1 match=yes`, `transition_observed=yes PASS=yes`.
+  Pipeline switching via sentinel tokens.
 
-## Remaining Phase 3C / 3D Gaps
+## Remaining Phase 3D Gaps (open before Phase 3 can be closed)
 
-- Runtime shape semantics are still same-shape 2D bring-up: the verified path is
-  `MatrixSum -> ReLU`. Rich per-stage shape changes, routed token counts, and static
-  compatibility validation remain Task 12 work.
 - `RowStripe`, `CrossStripe`, and `FullBarrier` readiness code is present in
-  `ScoreBoardWatcher`, but hardware E2E coverage so far exercises `TileLocal`.
-- Descriptor update from one two-stage pipeline to another and repeated multi-stage
-  buffer reuse under long soak are not yet formalized beyond descriptor stress and
-  the short `MatrixSum -> ReLU` smoke.
-- `SampleFirstReadyOutput` and env-gated Phase 3 probes remain diagnostic scaffolding;
-  move them to a dedicated integration runner or remove them before stable runtime API.
-- Output movement still compares every output to `TEST_OUTPUT_VALUE = 2.0`, which is
-  useful for MatrixSum/ReLU smoke but wrong for arbitrary runtime pipelines.
+  `ScoreBoardWatcher`, but hardware E2E coverage so far only exercises `TileLocal`
+  (via `MatrixSum -> SiLU`). Each dep type needs at least one passing smoke run on
+  Node_H200.
+- Descriptor update from one two-stage pipeline to another is not yet formalized.
+  Existing descriptor stress mutates single-stage descriptors then accepts a
+  two-stage payload; a direct two-stage-to-two-stage update with verified output
+  distinguishability is required.
+- `SampleFirstReadyOutput` is no longer called from Phase 3 test paths (replaced by
+  `SubmitToken`/`FetchResult`), but the function remains in
+  `DeviceAgent`/`HostScheduler`. Remove before stable runtime API work.
+- Env-gated Phase 3 probes (`TAPID_PHASE3_*`) still live in production `main.cu`.
+  Move to a dedicated integration runner or diagnostic binary before stable API work.
+
+## Closed Since Last Checkpoint (2026-05-26)
+
+- ~~`SampleFirstReadyOutput` race~~: replaced by `SubmitToken`/`FetchResult` sentinel
+  protocol in all Phase 3 test paths. Verified on Node_H200 2026-05-26.
+- ~~Output movement coupled to `TEST_OUTPUT_VALUE = 2.0` on production path~~:
+  `MoveDataToHost` (renamed from `MoveDataToHostAndCompare`) calls `ResultStore::Put`
+  instead of `CompareResults`. `CompareResults` retained as test-only utility.
+- ~~Phase 3C multi-stage not started~~: baseline live; `MatrixSum -> SiLU` (TileLocal)
+  verified on Node_H200 2026-05-26.
+- ~~Phase 2.5 I/O not implemented~~: `SubmitToken`/`FetchResult`/`ResultStore` fully
+  implemented and verified on Node_H200 2026-05-26.
+- Token metadata compatibility policy (Task 14): policy written and documented.

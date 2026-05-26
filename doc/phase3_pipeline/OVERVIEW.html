@@ -160,10 +160,15 @@ ReadyQueues, stage 1+ jobs park in the per-ScoreBoard
 <code>JobWaitingList</code>, <code>ScoreBoardWatcher</code> promotes
 ready jobs into per-worker <code>PromotionQueue</code>s, and workers
 drain promotion work before stage-0 work. Node_H200 verified
-<code>MatrixSum -&gt; ReLU</code> with
-<code>TAPID_PHASE3_MULTISTAGE=1</code>.</li>
-<li>Phase 3D (Tasks 14-15): cleanup/docs in progress. Runtime-class
-sampling hooks and env-gated probes remain diagnostic scaffolding.</li>
+<code>MatrixSum -&gt; SiLU</code> (<code>TileLocal</code> dep) with
+<code>TAPID_PHASE3_MULTISTAGE=1</code>. Phase 2.5 I/O interface
+(<code>SubmitToken</code>/<code>FetchResult</code>/<code>ResultStore</code>)
+is live; all Phase 3 tests use sentinel tokens instead of
+<code>SampleFirstReadyOutput</code>.</li>
+<li>Phase 3D (Tasks 14-15): in progress. Token metadata compatibility
+policy written and implemented (Task 14).
+RowStripe/CrossStripe/FullBarrier E2E and two-stage update boundary
+tests pending before Phase 3 can be closed.</li>
 </ul>
 <hr />
 <h2 id="what-this-phase-unlocks">What This Phase Unlocks</h2>

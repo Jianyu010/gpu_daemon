@@ -20,9 +20,12 @@ applies host-written commands atomically on-device.
   goes to per-worker ReadyQueues, stage 1+ jobs park in the per-ScoreBoard
   `JobWaitingList`, `ScoreBoardWatcher` promotes ready jobs into per-worker
   `PromotionQueue`s, and workers drain promotion work before stage-0 work. Node_H200
-  verified `MatrixSum -> ReLU` with `TAPID_PHASE3_MULTISTAGE=1`.
-- Phase 3D (Tasks 14-15): cleanup/docs in progress. Runtime-class sampling hooks and
-  env-gated probes remain diagnostic scaffolding.
+  verified `MatrixSum -> SiLU` (`TileLocal` dep) with `TAPID_PHASE3_MULTISTAGE=1`.
+  Phase 2.5 I/O interface (`SubmitToken`/`FetchResult`/`ResultStore`) is live; all
+  Phase 3 tests use sentinel tokens instead of `SampleFirstReadyOutput`.
+- Phase 3D (Tasks 14-15): in progress. Token metadata compatibility policy written
+  and implemented (Task 14). RowStripe/CrossStripe/FullBarrier E2E and two-stage
+  update boundary tests pending before Phase 3 can be closed.
 
 ---
 

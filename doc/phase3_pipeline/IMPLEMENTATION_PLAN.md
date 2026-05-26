@@ -18,9 +18,9 @@ without relaunching the persistent kernel.
 | 3A. Data contracts | Pipeline and command structures exist. | Verified on Node_H200 | — |
 | 3B. Memory wiring | Descriptor and command queue are allocated and visible to device code. | Verified on Node_H200 | — |
 | 3C. Decoder daemon | `HostCommandDecoder` consumes host commands and mutates descriptor state. | Verified on Node_H200 | — |
-| 3D. Runtime pipeline foundation | `JobIssuer` issues work from a multi-stage-capable `PipelineDescriptor`. | Verified for single-stage descriptor exercise | — |
+| 3D. Runtime pipeline foundation | `JobIssuer` issues work from a multi-stage-capable `PipelineDescriptor`. | Multi-stage (TileLocal) verified Node_H200 2026-05-26 | — |
 | 3E. Host command API | Host can send `set_pipeline` and `update_directive`. | Verified on Node_H200 | — |
-| 3F. Multi-stage execution | `n_stages > 1` executes correctly with smart blocking and per-tile readiness. | Not started | — |
+| 3F. Multi-stage execution | `n_stages > 1` executes correctly with smart blocking and per-tile readiness. | TileLocal baseline verified Node_H200 2026-05-26; RowStripe/CrossStripe/FullBarrier E2E pending | — |
 | 3G. Cleanup and docs | Compatibility policy and progress docs are accurate. | In progress | — |
 | 3H. Cross-GPU P2P wiring | `peer_sb`, `BatchContext`, JobIssuer cross-GPU routing. | Blocked (Phase 4+) | — |
 
@@ -34,6 +34,15 @@ without relaunching the persistent kernel.
   ./build/tapid_test 0 1 2` returned `set_pipeline result=1` and
   `update_directive result=1`, emitted repeated GPU output `PASS` lines, and was stopped
   by `timeout` because the daemon is persistent.
+- 2026-05-26 on Node_H200 (Phase 3C + Phase 2.5 I/O live):
+  - `TAPID_PHASE3_TWO_PIPELINE=1`: `MatrixSum sample=2 expected=2 match=yes`,
+    `ElemMul sample=1 expected=1 match=yes`, `transition_observed=yes PASS=yes`.
+  - `TAPID_PHASE3_MULTISTAGE=1`: `MatrixSum -> SiLU` two-stage,
+    `SiLU(2.0)=1.76159 PASS=yes`. Sentinel via `SubmitToken`/`FetchResult`.
+  - `TAPID_PHASE3_DESCRIPTOR_STRESS=1`: `ok=32/32 timeout=0 multi_stage_accepted=yes
+    sample=1.76159 PASS=yes`.
+  - All tests use `SubmitToken`/`FetchResult` sentinel protocol; `SampleFirstReadyOutput`
+    no longer called from Phase 3 test paths.
 - Post-run `nvidia-smi` showed no leftover compute processes and idle GPUs.
 
 ## Initial Baseline
@@ -1270,7 +1279,15 @@ traps.
 
 ### Task 14: Compatibility Policy For Token Metadata
 
-**Status:** Not started — `func_type`/`directive_type` still carried on `TokenInBuffer`/`TokenOutBuffer`; `JobIssuer` still writes them in `InitOutBuffer` and then overwrites from snapshot when available. No explicit written policy yet.
+**Status:** Done — policy decided and documented in code. `func_type`/`directive_type`
+are retained on `TokenInBuffer`/`TokenOutBuffer` as debug/compatibility fallback fields.
+Priority rule: pipeline descriptor wins when `pipeline != nullptr && n_stages > 0`;
+token metadata is used only when the pipeline pointer is null (startup before any
+`set_pipeline` call). `InitOutBuffer` continues to propagate these fields so they
+reflect the token's original intent. `JobIssuer` overwrites `to->func_type` and
+`to->directive_type` from the snapshot when a descriptor is present, and reads them
+back as fallback otherwise. Removal of these fields is deferred to a future
+compatibility-cleanup pass.
 
 **Files:**
 - Modify: `include/buffer_types.cuh`
@@ -1293,9 +1310,10 @@ traps.
 
 ### Task 15: Update Phase 3 Docs
 
-**Status:** In progress — this file, `PROGRESS.md`, and `OVERVIEW.md` now reflect
-the Phase 3C baseline and the verified Node_H200 evidence. Continue updating as the
-remaining 3C/3D gaps close.
+**Status:** In progress — this file, `PROGRESS.md`, and `OVERVIEW.md` updated
+to reflect Phase 3C baseline, Phase 2.5 I/O completion, and 2026-05-26 Node_H200
+evidence. Continuing to update as RowStripe/CrossStripe/FullBarrier and two-stage
+update boundary gaps close.
 
 **Files:**
 - Modify: `doc/phase3_pipeline/PROGRESS.md`
@@ -1330,7 +1348,7 @@ baseline is live, but the items below remain before treating the runtime as stab
 | ~~`set_pipeline` does not validate `MAX_BARRIER_FREE_DEPTH`~~ | G8, patched 2026-05-25 | `coordinate_daemons.cu` (`ApplySetPipeline` lines 17-30) | **Closed.** Walks `stages[]` counting consecutive non-`FullBarrier` runs; rejects with `InvalidPayload` if any run > `MAX_BARRIER_FREE_DEPTH`. |
 | ~~`SendCommand` only claims `ready==0` slots~~ | G1, patched 2026-05-25 | `src/device_agent.cu` (`SendCommand`) | **Closed.** Claim loop accepts `ready==0` and `ready==2`; resets to `ready=0` before write. Frees timed-out-then-completed slots. |
 | ~~Task 8 two-pipeline test not formal~~ | D11, closed 2026-05-25 | `src/main.cu` (`TAPID_PHASE3_TWO_PIPELINE=1`), `src/device_agent.cu::SampleFirstReadyOutput`, `src/host_scheduler.cu::SampleFirstReadyOutput` | **Closed as a smoke harness.** Real distinguishable-output test: known-input fixture (`TEST_INPUT_VALUE = 1.0`, expert 1 weights = 1.0) gives closed-form expected outputs (MatrixSum -> 2.0, Gemm -> `EXPERT_DIM_0` = 8192, separated by ~4096x). Exercise sets each pipeline, waits for in-flight drain, DtoH-samples output[0], asserts both values match within tolerance and are distinguishable. Remaining cleanup: the sampling hook itself is test scaffolding and must be removed from runtime classes or moved to a standalone harness before stable runtime API work. |
-| `SampleFirstReadyOutput` is runtime-class test scaffolding | D11/D12 cleanup | `src/device_agent.cu::SampleFirstReadyOutput`, `include/device_agent.cuh`, `src/host_scheduler.cu::SampleFirstReadyOutput`, `include/host_scheduler.cuh` | Remove or relocate before stable runtime API work. It requires private `DeviceAgent` internals, samples the first available device/buffer without batch identity, and exists only to make output switching and Phase 3C smoke checks observable. It was tightened to sample only `B_READY` after a 2026-05-26 `B_INUSE`/`cudaMemset` race in the diagnostic harness. |
+| `SampleFirstReadyOutput` is runtime-class test scaffolding | D11/D12 cleanup | `src/device_agent.cu::SampleFirstReadyOutput`, `include/device_agent.cuh`, `src/host_scheduler.cu::SampleFirstReadyOutput`, `include/host_scheduler.cuh` | No longer called from Phase 3 test paths — all tests now use `SubmitToken`/`FetchResult`. Functions remain in codebase but are unused by any active probe. Remove before stable runtime API work. |
 | ~~G6 stress harness not present~~ | G6, closed 2026-05-26 | `src/main.cu` (`TAPID_PHASE3_DESCRIPTOR_STRESS=1`) | **Closed as an env-gated harness.** Runs 16 x (`set_pipeline` + `update_directive`) plus two-stage `MatrixSum -> ReLU` acceptance. Node_H200: `ok_count=32/32 multi_stage_accepted=yes (result=1)`. |
 | RowStripe/CrossStripe/FullBarrier not hardware-E2E verified | G8 | `src/scheduler_daemons.cu`, future tests | Readiness code exists, but Node_H200 smoke currently verifies `TileLocal` via `MatrixSum -> ReLU`. Add targeted RowStripe/CrossStripe/FullBarrier pipelines before declaring broad dependency coverage. |
 | Full shape compatibility/JIT semantics incomplete | G2/G8, Task 12 | `src/scheduler_daemons.cu`, command validation path | Baseline assumes same-shape 2D stages. Runtime tile metadata exists, but static compatibility rejection and richer per-stage extents remain. |

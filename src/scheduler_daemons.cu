@@ -186,6 +186,13 @@ __device__ bool try_enqueue_waiting(const Job& j, ScoreBoard* sb, uint64_t retry
     return false;
 }
 
+// Token metadata compatibility policy (Task 14):
+// func_type and directive_type on TokenInBuffer/TokenOutBuffer are debug/compatibility
+// fallback fields. Priority rule: pipeline descriptor wins when pipeline != nullptr
+// && n_stages > 0; these token fields are used only when the pipeline pointer is null
+// (startup before any set_pipeline call). InitOutBuffer propagates them so the output
+// buffer reflects the token's original intent; JobIssuer overwrites with the descriptor
+// snapshot when one is available, and reads them back as fallback otherwise.
 __device__ uint32_t InitOutBuffer(TokenInBuffer* ti, TokenOutBuffer* to)
 {
     int32_t epoch_id = ti->epoch_id;

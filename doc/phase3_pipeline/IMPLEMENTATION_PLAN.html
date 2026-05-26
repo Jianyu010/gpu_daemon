@@ -182,7 +182,7 @@ descriptor state.</td>
 <td>3D. Runtime pipeline foundation</td>
 <td><code>JobIssuer</code> issues work from a multi-stage-capable
 <code>PipelineDescriptor</code>.</td>
-<td>Verified for single-stage descriptor exercise</td>
+<td>Multi-stage (TileLocal) verified Node_H200 2026-05-26</td>
 <td>—</td>
 </tr>
 <tr>
@@ -196,7 +196,8 @@ descriptor state.</td>
 <td>3F. Multi-stage execution</td>
 <td><code>n_stages &gt; 1</code> executes correctly with smart blocking
 and per-tile readiness.</td>
-<td>Not started</td>
+<td>TileLocal baseline verified Node_H200 2026-05-26;
+RowStripe/CrossStripe/FullBarrier E2E pending</td>
 <td>—</td>
 </tr>
 <tr>
@@ -225,6 +226,22 @@ returned <code>set_pipeline result=1</code> and
 <code>update_directive result=1</code>, emitted repeated GPU output
 <code>PASS</code> lines, and was stopped by <code>timeout</code> because
 the daemon is persistent.</li>
+<li>2026-05-26 on Node_H200 (Phase 3C + Phase 2.5 I/O live):
+<ul>
+<li><code>TAPID_PHASE3_TWO_PIPELINE=1</code>:
+<code>MatrixSum sample=2 expected=2 match=yes</code>,
+<code>ElemMul sample=1 expected=1 match=yes</code>,
+<code>transition_observed=yes PASS=yes</code>.</li>
+<li><code>TAPID_PHASE3_MULTISTAGE=1</code>:
+<code>MatrixSum -&gt; SiLU</code> two-stage,
+<code>SiLU(2.0)=1.76159 PASS=yes</code>. Sentinel via
+<code>SubmitToken</code>/<code>FetchResult</code>.</li>
+<li><code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code>:
+<code>ok=32/32 timeout=0 multi_stage_accepted=yes sample=1.76159 PASS=yes</code>.</li>
+<li>All tests use <code>SubmitToken</code>/<code>FetchResult</code>
+sentinel protocol; <code>SampleFirstReadyOutput</code> no longer called
+from Phase 3 test paths.</li>
+</ul></li>
 <li>Post-run <code>nvidia-smi</code> showed no leftover compute
 processes and idle GPUs.</li>
 </ul>
@@ -1730,12 +1747,19 @@ Cleanup, Compatibility, And Documentation</h2>
 compatibility traps.</p>
 <h3 id="task-14-compatibility-policy-for-token-metadata">Task 14:
 Compatibility Policy For Token Metadata</h3>
-<p><strong>Status:</strong> Not started —
-<code>func_type</code>/<code>directive_type</code> still carried on
-<code>TokenInBuffer</code>/<code>TokenOutBuffer</code>;
-<code>JobIssuer</code> still writes them in <code>InitOutBuffer</code>
-and then overwrites from snapshot when available. No explicit written
-policy yet.</p>
+<p><strong>Status:</strong> Done — policy decided and documented in
+code. <code>func_type</code>/<code>directive_type</code> are retained on
+<code>TokenInBuffer</code>/<code>TokenOutBuffer</code> as
+debug/compatibility fallback fields. Priority rule: pipeline descriptor
+wins when <code>pipeline != nullptr &amp;&amp; n_stages &gt; 0</code>;
+token metadata is used only when the pipeline pointer is null (startup
+before any <code>set_pipeline</code> call). <code>InitOutBuffer</code>
+continues to propagate these fields so they reflect the token's original
+intent. <code>JobIssuer</code> overwrites <code>to-&gt;func_type</code>
+and <code>to-&gt;directive_type</code> from the snapshot when a
+descriptor is present, and reads them back as fallback otherwise.
+Removal of these fields is deferred to a future compatibility-cleanup
+pass.</p>
 <p><strong>Files:</strong></p>
 <ul>
 <li>Modify: <code>include/buffer_types.cuh</code></li>
@@ -1761,9 +1785,11 @@ verification set.</li>
 </ul>
 <h3 id="task-15-update-phase-3-docs">Task 15: Update Phase 3 Docs</h3>
 <p><strong>Status:</strong> In progress — this file,
-<code>PROGRESS.md</code>, and <code>OVERVIEW.md</code> now reflect the
-Phase 3C baseline and the verified Node_H200 evidence. Continue updating
-as the remaining 3C/3D gaps close.</p>
+<code>PROGRESS.md</code>, and <code>OVERVIEW.md</code> updated to
+reflect Phase 3C baseline, Phase 2.5 I/O completion, and 2026-05-26
+Node_H200 evidence. Continuing to update as
+RowStripe/CrossStripe/FullBarrier and two-stage update boundary gaps
+close.</p>
 <p><strong>Files:</strong></p>
 <ul>
 <li>Modify: <code>doc/phase3_pipeline/PROGRESS.md</code></li>
@@ -1895,13 +1921,10 @@ scaffolding</td>
 <code>include/device_agent.cuh</code>,
 <code>src/host_scheduler.cu::SampleFirstReadyOutput</code>,
 <code>include/host_scheduler.cuh</code></td>
-<td>Remove or relocate before stable runtime API work. It requires
-private <code>DeviceAgent</code> internals, samples the first available
-device/buffer without batch identity, and exists only to make output
-switching and Phase 3C smoke checks observable. It was tightened to
-sample only <code>B_READY</code> after a 2026-05-26
-<code>B_INUSE</code>/<code>cudaMemset</code> race in the diagnostic
-harness.</td>
+<td>No longer called from Phase 3 test paths — all tests now use
+<code>SubmitToken</code>/<code>FetchResult</code>. Functions remain in
+codebase but are unused by any active probe. Remove before stable
+runtime API work.</td>
 </tr>
 <tr>
 <td><del>G6 stress harness not present</del></td>

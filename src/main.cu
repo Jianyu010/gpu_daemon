@@ -55,7 +55,11 @@ int main(int argc, char** argv) {
             std::getenv("TAPID_PHASE3_EXERCISE_COMMANDS")  != nullptr ||
             std::getenv("TAPID_PHASE3_TWO_PIPELINE")       != nullptr ||
             std::getenv("TAPID_PHASE3_MULTISTAGE")         != nullptr ||
-            std::getenv("TAPID_PHASE3_DESCRIPTOR_STRESS")  != nullptr;
+            std::getenv("TAPID_PHASE3_DESCRIPTOR_STRESS")  != nullptr ||
+            std::getenv("TAPID_PHASE3_ROWSTRIPE")          != nullptr ||
+            std::getenv("TAPID_PHASE3_CROSSSTRIPE")        != nullptr ||
+            std::getenv("TAPID_PHASE3_FULLBARRIER")        != nullptr ||
+            std::getenv("TAPID_PHASE3_UPDATE_TWOSTAGE")    != nullptr;
         if (!phase3_test_active) {
             scheduler.StartSelfTest();   // Phase 2.5: feed test data until stopped
         }
@@ -277,6 +281,121 @@ int main(int argc, char** argv) {
                           << " PASS=" << (ms_pass ? "yes" : "NO")
                           << std::endl;
             }
+        }
+
+        // Helper: build a two-stage MatrixSum->SiLU pipeline with a given dep on stage 0.
+        // Expected output: SiLU(2.0) = 2.0/(1+exp(-2.0)) ≈ 1.76159.
+        auto run_dep_smoke = [&](StageDependency dep, const char* label,
+                                 uint64_t sentinel_id) -> bool {
+            const float expected = 2.0f / (1.0f + std::exp(-2.0f));
+            const float tol      = 1e-3f;
+            StageDirective s0{};
+            s0.func      = FuncType::MatrixSum;
+            s0.directive = DirectiveType::Standard2D;
+            s0.dep       = dep;
+            s0.params.gemm = {(uint32_t)ROW_DIM_PER_BLOCK, (uint32_t)COL_DIM_PER_BLOCK,
+                              (uint32_t)ROW_DIM_PER_BLOCK, 1u};
+            StageDirective s1 = s0;
+            s1.func = FuncType::SiLU;
+            s1.dep  = StageDependency::TileLocal;  // stage 1 has no downstream stage
+            std::vector<StageDirective> stages{s0, s1};
+            HostCommandResult r = scheduler.set_pipeline(stages, std::chrono::milliseconds(2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            const size_t n = N_TOKEN_BUFFER * EXPERT_DIM_0;
+            std::vector<float> input(n, TEST_INPUT_VALUE);
+            scheduler.SubmitToken(sentinel_id, input.data(), n, 1u);
+            auto res = scheduler.FetchResult(sentinel_id, std::chrono::milliseconds(20000));
+            float sample = res.empty() ? std::numeric_limits<float>::quiet_NaN() : res[0];
+            bool  match  = !res.empty() && std::fabs(sample - expected) < tol;
+            std::cout << "[Phase3 " << label << "] set_pipeline result="
+                      << static_cast<uint32_t>(r)
+                      << " dep=" << static_cast<uint32_t>(dep)
+                      << " sample=" << sample
+                      << " expected≈" << expected
+                      << " match=" << (match ? "yes" : "NO")
+                      << " PASS=" << (r == HostCommandResult::Ok && match ? "yes" : "NO")
+                      << std::endl;
+            return r == HostCommandResult::Ok && match;
+        };
+
+        if (std::getenv("TAPID_PHASE3_ROWSTRIPE") != nullptr) {
+            run_dep_smoke(StageDependency::RowStripe, "RowStripe", 0xFFFF'0030ULL);
+        }
+
+        if (std::getenv("TAPID_PHASE3_CROSSSTRIPE") != nullptr) {
+            run_dep_smoke(StageDependency::CrossStripe, "CrossStripe", 0xFFFF'0031ULL);
+        }
+
+        if (std::getenv("TAPID_PHASE3_FULLBARRIER") != nullptr) {
+            run_dep_smoke(StageDependency::FullBarrier, "FullBarrier", 0xFFFF'0032ULL);
+        }
+
+        if (std::getenv("TAPID_PHASE3_UPDATE_TWOSTAGE") != nullptr) {
+            // Two-stage-to-two-stage descriptor update boundary test.
+            //
+            // Pipeline A: MatrixSum (TileLocal) -> SiLU (TileLocal)
+            //   stage 0 output = 1.0 + 1.0 = 2.0
+            //   final  output  = SiLU(2.0) ≈ 1.76159
+            //
+            // Pipeline B: MatrixSum (TileLocal) -> MatrixSum (TileLocal)
+            //   stage 0 output = 1.0 + 1.0 = 2.0
+            //   final  output  = 2.0 + expert(1.0) = 3.0
+            //
+            // Both stages of B use expert weights (all 1.0); stage-1 input is ibuf[0].
+            const float expected_a = 2.0f / (1.0f + std::exp(-2.0f)); // ≈ 1.76159
+            const float expected_b = 3.0f;
+            const float tol = 1e-3f;
+            const size_t n = N_TOKEN_BUFFER * EXPERT_DIM_0;
+            std::vector<float> input(n, TEST_INPUT_VALUE);
+
+            StageDirective base{};
+            base.directive = DirectiveType::Standard2D;
+            base.dep       = StageDependency::TileLocal;
+            base.params.gemm = {(uint32_t)ROW_DIM_PER_BLOCK, (uint32_t)COL_DIM_PER_BLOCK,
+                                (uint32_t)ROW_DIM_PER_BLOCK, 1u};
+
+            // Pipeline A
+            StageDirective s0a = base; s0a.func = FuncType::MatrixSum;
+            StageDirective s1a = base; s1a.func = FuncType::SiLU;
+            HostCommandResult ra = scheduler.set_pipeline({s0a, s1a}, std::chrono::milliseconds(2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            const uint64_t id_a = 0xFFFF'0040ULL;
+            scheduler.SubmitToken(id_a, input.data(), n, 1u);
+            auto res_a = scheduler.FetchResult(id_a, std::chrono::milliseconds(20000));
+            float sample_a = res_a.empty() ? std::numeric_limits<float>::quiet_NaN() : res_a[0];
+            bool  got_a    = !res_a.empty();
+
+            // Pipeline B (update in-place while daemon runs)
+            StageDirective s0b = base; s0b.func = FuncType::MatrixSum;
+            StageDirective s1b = base; s1b.func = FuncType::MatrixSum;
+            HostCommandResult rb = scheduler.set_pipeline({s0b, s1b}, std::chrono::milliseconds(2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            const uint64_t id_b = 0xFFFF'0041ULL;
+            scheduler.SubmitToken(id_b, input.data(), n, 1u);
+            auto res_b = scheduler.FetchResult(id_b, std::chrono::milliseconds(20000));
+            float sample_b = res_b.empty() ? std::numeric_limits<float>::quiet_NaN() : res_b[0];
+            bool  got_b    = !res_b.empty();
+
+            bool match_a    = got_a && std::fabs(sample_a - expected_a) < tol;
+            bool match_b    = got_b && std::fabs(sample_b - expected_b) < tol;
+            bool transition = got_a && got_b && std::fabs(sample_a - sample_b) > tol;
+            bool pass       = match_a && match_b && transition
+                              && ra == HostCommandResult::Ok
+                              && rb == HostCommandResult::Ok;
+
+            std::cout << "[Phase3 UpdateTwoStage] pipelineA result="
+                      << static_cast<uint32_t>(ra)
+                      << " sample=" << sample_a
+                      << " expected≈" << expected_a
+                      << " match=" << (match_a ? "yes" : "NO") << std::endl;
+            std::cout << "[Phase3 UpdateTwoStage] pipelineB result="
+                      << static_cast<uint32_t>(rb)
+                      << " sample=" << sample_b
+                      << " expected=" << expected_b
+                      << " match=" << (match_b ? "yes" : "NO") << std::endl;
+            std::cout << "[Phase3 UpdateTwoStage] transition_observed="
+                      << (transition ? "yes" : "NO")
+                      << " PASS=" << (pass ? "yes" : "NO") << std::endl;
         }
 
         int milliseconds = 0;
