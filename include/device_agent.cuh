@@ -104,12 +104,6 @@ public:
     void PrintOutputBuffers();
     void PrintFinalStatus(cudaStream_t stream);
 
-    // Phase 3B / Task 8 distinguishable-output verification.
-    // Scans the TokenOutBuffer ring for the first B_READY slot and DtoH-copies
-    // output[0] into *out_value. Returns true on success, false if no buffer is
-    // currently B_READY. Does not mutate buffer status.
-    bool SampleFirstReadyOutput(float* out_value);
-
     uint32_t IsStopped() const { return (*h_stopFlag_).load(cuda::memory_order_relaxed); };
     // Propagate stop to this device and any cascaded next device.
     void Stop();

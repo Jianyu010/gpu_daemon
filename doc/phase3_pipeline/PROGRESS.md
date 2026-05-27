@@ -87,18 +87,18 @@ questions block implementation.
       wraparound (G1).
 - [x] Task 8 formal two-pipeline test (real output-diff): controlled fixture
       uses `TEST_INPUT_VALUE = 1.0` and expert 1 weights = 1.0, giving
-      closed-form `MatrixSum -> 2.0` and `Gemm -> EXPERT_DIM_0 = 8192`.
-      `TAPID_PHASE3_TWO_PIPELINE=1` sets each pipeline, waits for in-flight
-      drain, DtoH-samples `output[0]` from the first `B_READY`
-      `TokenOutBuffer` via new `DeviceAgent::SampleFirstReadyOutput` +
-      `HostScheduler::SampleFirstReadyOutput`, asserts both values match
-      within tolerance AND are distinguishable. Prints `PASS=yes/NO`.
+      closed-form `MatrixSum -> 2.0` and `ElemMul -> 1.0`.
+      The Phase 3 E2E runner's `--case two-pipeline` path sets each pipeline,
+      sends sentinel tokens with `SubmitToken`, reads them with `FetchResult`,
+      and asserts both values match within tolerance AND are distinguishable.
+      Prints `PASS=yes/NO`.
       Compile + static-asserts green via container; Node_H200 evidence recorded below.
 - [x] G6 stress: `TAPID_PHASE3_DESCRIPTOR_STRESS=1` env path runs 16 ×
       (`set_pipeline` + `update_directive`) then sends a two-stage
-      `MatrixSum -> ReLU` payload and asserts multi-stage acceptance. Lives in
-      `src/main.cu`. Companion static asserts added to `tests/phase3_contracts.cu`
-      lock the constants and `JobQueue` layout the Phase 3C patch path relies on.
+      `MatrixSum -> SiLU` payload and asserts multi-stage acceptance. Lives in
+      `tests/phase3_e2e_runner.cu`; build with `make phase3-e2e`. Companion
+      static asserts added to `tests/phase3_contracts.cu` lock the constants
+      and `JobQueue` layout the Phase 3C patch path relies on.
 - [x] Add `JobWaitingList` + `PromotionQueue` type definitions in
       `include/buffer_types.cuh` (aliases / clones of `JobQueue`) and verify HBM
       budget: `N_SCORE_BOARD × sizeof(JobQueue) + N_WORKERS_PER_DEVICE ×
@@ -118,8 +118,8 @@ questions block implementation.
 - [x] Wire `pipeline*` and `hcq*` into `DeviceConfig`
 - [x] Allocate and expose Phase 3C intermediate HBM buffers
 - [x] Allocate and expose per-worker `PromotionQueue`s
-- [x] Tighten `SampleFirstReadyOutput` to sample only `B_READY`, avoiding the
-      `B_INUSE`/`cudaMemset` race in the diagnostic smoke harness
+- [x] Remove obsolete `SampleFirstReadyOutput` diagnostic hook from
+      `DeviceAgent`/`HostScheduler`; Phase 3 tests use `SubmitToken`/`FetchResult`
 
 ### HostScheduler Changes (host_scheduler.cu)
 - [x] `set_pipeline(stages)` → serializes `SetPipelinePayload`, calls `SendCommand`
@@ -221,16 +221,20 @@ questions block implementation.
 - ~~`RowStripe`, `CrossStripe`, `FullBarrier` hardware coverage~~: all four dep
   types verified on Node_H200 2026-05-26.
 - ~~Two-stage-to-two-stage update~~: `TAPID_PHASE3_UPDATE_TWOSTAGE=1` verified.
-- `SampleFirstReadyOutput` is no longer called from Phase 3 test paths (replaced by
-  `SubmitToken`/`FetchResult`), but the function remains in
-  `DeviceAgent`/`HostScheduler`. Remove before stable runtime API work.
-- Env-gated Phase 3 probes (`TAPID_PHASE3_*`) still live in production `main.cu`.
-  Move to a dedicated integration runner or diagnostic binary before stable API work.
+- ~~`SampleFirstReadyOutput` runtime scaffolding~~: removed from
+  `DeviceAgent`/`HostScheduler` on 2026-05-27.
+- ~~Env-gated Phase 3 probes in production `main.cu`~~: moved to
+  `tests/phase3_e2e_runner.cu` on 2026-05-27. Build with `make phase3-e2e`;
+  run `./build/phase3_e2e_runner <gpu0> <gpu1> <gpu2> --case multistage` or
+  `--all`.
 
 ## Closed Since Last Checkpoint (2026-05-26)
 
 - ~~`SampleFirstReadyOutput` race~~: replaced by `SubmitToken`/`FetchResult` sentinel
   protocol in all Phase 3 test paths. Verified on Node_H200 2026-05-26.
+- ~~Phase 3 E2E harness in production main~~: extracted to
+  `tests/phase3_e2e_runner.cu`; `src/main.cu` now starts only the daemon/self-test
+  path.
 - ~~Output movement coupled to `TEST_OUTPUT_VALUE = 2.0` on production path~~:
   `MoveDataToHost` (renamed from `MoveDataToHostAndCompare`) calls `ResultStore::Put`
   instead of `CompareResults`. `CompareResults` retained as test-only utility.

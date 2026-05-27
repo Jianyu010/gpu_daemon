@@ -1,3 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 3 Pipeline Implementation Plan And Status</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase3_pipeline</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 3 Pipeline Implementation Plan And Status</span>
+  <a class="md-link" href="IMPLEMENTATION_PLAN.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
 <h1 id="phase-3-pipeline-implementation-plan-and-status">Phase 3
 Pipeline Implementation Plan And Status</h1>
 <blockquote>
@@ -14,12 +149,6 @@ command queue, while device daemons apply those updates without
 relaunching the persistent kernel.</p>
 <h2 id="current-roadmap-status">Current Roadmap Status</h2>
 <table>
-<colgroup>
-<col style="width: 25%" />
-<col style="width: 25%" />
-<col style="width: 25%" />
-<col style="width: 25%" />
-</colgroup>
 <thead>
 <tr>
 <th>Segment</th>
@@ -112,6 +241,16 @@ the daemon is persistent.</li>
 sentinel protocol; <code>SampleFirstReadyOutput</code> no longer called
 from Phase 3 test paths.</li>
 </ul></li>
+<li>2026-05-27 cleanup: Phase 3 E2E probes moved from
+<code>src/main.cu</code> to <code>tests/phase3_e2e_runner.cu</code>,
+built by <code>make phase3-e2e</code> as
+<code>build/phase3_e2e_runner</code>. Run with:
+<code>./build/phase3_e2e_runner &lt;gpu0&gt; &lt;gpu1&gt; &lt;gpu2&gt; --case multistage</code>
+or <code>--all</code>. Legacy <code>TAPID_PHASE3_*</code> env vars
+remain accepted by the runner only.
+<code>DeviceAgent::SampleFirstReadyOutput</code> and
+<code>HostScheduler::SampleFirstReadyOutput</code> were removed from
+runtime classes.</li>
 <li>Post-run <code>nvidia-smi</code> showed no leftover compute
 processes and idle GPUs.</li>
 </ul>
@@ -171,13 +310,19 @@ Immediately</h3>
 <p><strong>Open question:</strong> Should the first implementation
 milestone support only <code>stages[0]</code>, or should it support
 <code>n_stages &gt; 1</code> from the start?</p>
-<p><strong>Option A: single-stage first</strong> - Pros: proves
-descriptor, command queue, decoder, seqlock, and host command path with
-minimal scheduler disruption. - Cons: requires a second pass through
-<code>ScoreBoardWatcher</code> and buffer lifecycle for multi-stage.</p>
-<p><strong>Option B: full multi-stage immediately</strong> - Pros:
-avoids temporary single-stage-only semantics. - Cons: couples descriptor
-transport with the hardest scheduling and buffer questions.</p>
+<p><strong>Option A: single-stage first</strong></p>
+<ul>
+<li>Pros: proves descriptor, command queue, decoder, seqlock, and host
+command path with minimal scheduler disruption.</li>
+<li>Cons: requires a second pass through <code>ScoreBoardWatcher</code>
+and buffer lifecycle for multi-stage.</li>
+</ul>
+<p><strong>Option B: full multi-stage immediately</strong></p>
+<ul>
+<li>Pros: avoids temporary single-stage-only semantics.</li>
+<li>Cons: couples descriptor transport with the hardest scheduling and
+buffer questions.</li>
+</ul>
 <p><strong>Decided: implement a multi-stage-capable runtime path
 immediately (Option B).</strong></p>
 <p>Phase 3 should not bake in a single-stage-only semantic. The initial
@@ -212,12 +357,12 @@ per-worker <code>PromotionQueue</code> (second SPSC ring) while stage-0
 jobs continue to flow through the existing <code>ReadyQueue</code>.
 Workers run an asymmetric drain (<code>PromotionQueue</code> fully → one
 <code>ReadyQueue</code> pop → recheck). Blocked entries never enter a
-worker queue, so the “always-working workers” invariant is structural
+worker queue, so the "always-working workers" invariant is structural
 rather than guarded by skip logic.</p>
 <p><strong>Current state:</strong> resolved. This supersedes both the
-earlier strict “one token traverses all stages before the next token
-enters” wording and the earlier “blocked flag in a single per-worker
-JobQueue with skip-over” sketch.</p>
+earlier strict "one token traverses all stages before the next token
+enters" wording and the earlier "blocked flag in a single per-worker
+JobQueue with skip-over" sketch.</p>
 <h3 id="d3---intermediate-buffer-strategy">D3 - Intermediate Buffer
 Strategy</h3>
 <p><strong>Question:</strong> Where does the output of stage k live
@@ -268,9 +413,9 @@ per-device config ownership and allows targeted updates, but forces the
 host to fan out any global pipeline change to all agents.</p>
 <p><strong>Clarified split: static descriptor vs active pipeline
 state.</strong></p>
-<p>If “descriptor” means the static stage chain, the current decision is
+<p>If "descriptor" means the static stage chain, the current decision is
 one logical pipeline definition shared by all devices: all devices
-should respect the same stage sequence. If “active pipeline” means the
+should respect the same stage sequence. If "active pipeline" means the
 runtime progress of work through that chain, then active state is per
 device: each device has its own loosely connected progress bars,
 scoreboards, buffers, and queues, without strict lockstep across
@@ -301,7 +446,7 @@ to its device. <code>HostScheduler</code> already owns all
 operations, so global pipeline commands iterate over the relevant agents
 and call their command API. Per-device targeted updates go through the
 same <code>DeviceAgent</code> interface.</p>
-<p>The “dedicated command service” option remains underspecified: unless
+<p>The "dedicated command service" option remains underspecified: unless
 it can avoid iterating over <code>DeviceAgent</code> instances while
 still reaching all devices, it adds a layer without changing the routing
 problem. Reconsider only when the Python bridge introduces a concrete
@@ -353,8 +498,11 @@ accounted for.</p>
 payload sizing follows the revised G2 runtime-shape
 decision.</strong></p>
 <p><code>sizeof(StageDirective)</code> = <strong>20 bytes</strong>:
-FuncType:1 + DirectiveType:1 + StageDependency:1 + _pad:1 + KernelParams
-union:16 (union width = GemmParams = 3×uint32 + 4×uint8 = 16).</p>
+FuncType:1 + DirectiveType:1 + StageDependency:1</p>
+<ul>
+<li>_pad:1 + KernelParams union:16 (union width = GemmParams = 3×uint32
++ 4×uint8 = 16).</li>
+</ul>
 <p>G2 no longer assumes all output extents are known at
 <code>SET_PIPELINE</code> time. Some shapes, especially the number of
 tokens routed to a specific expert, are decided JIT. Therefore static
@@ -381,8 +529,8 @@ Consistency Protocol</h3>
 avoid seeing a partial <code>PipelineDescriptor</code> while
 <code>HostCommandDecoder</code> (writer) is updating it? Two main
 approaches: seqlock version counter (version goes odd during write, even
-when stable; reader retries on odd or changed version)
-vs. double-buffered descriptor swap (writer fills inactive copy, then
+when stable; reader retries on odd or changed version) vs.
+double-buffered descriptor swap (writer fills inactive copy, then
 atomically swaps active index; readers always see a complete snapshot).
 Seqlock is simpler and avoids duplicate storage; double-buffer avoids
 reader spinning but needs an extra descriptor allocation and atomic
@@ -406,7 +554,7 @@ descriptor must be initialized to something before any host
 <code>SET_PIPELINE</code> call, or existing tests and demos will break.
 The correct default must match what the current codebase actually
 dispatches, not what the roadmap examples illustrate.</p>
-<p><strong>Decided: support a startup “null” stage, with a default
+<p><strong>Decided: support a startup "null" stage, with a default
 full-layer demo pipeline for the pre-Python era.</strong></p>
 <p>Long term, after launch the daemon-worker system starts in a null
 state: persistent loops spin, but no execution occurs until both data
@@ -466,7 +614,7 @@ A).</strong></p>
 <p><code>SendCommand</code> treats <code>ready==2</code> as available
 and overwrites with the new payload before storing <code>ready=1</code>.
 The acquire load on the <code>state</code> value in
-<code>SendCommand</code> synchronizes with the decoder’s release store
+<code>SendCommand</code> synchronizes with the decoder's release store
 of <code>2</code>, guaranteeing the payload area is no longer being
 read. No explicit <code>store(0)</code> needed. This is already
 implemented correctly in the corrected <code>SendCommand</code> sketch
@@ -501,40 +649,38 @@ note.</p>
 Field In ScoreBoard</h3>
 <p><strong>Question:</strong> <code>ScoreBoard</code> has no
 <code>current_stage</code> field. For multi-stage execution,
-<code>ScoreBoardWatcher</code> must know when to advance vs. mark
+<code>ScoreBoardWatcher</code> must know when to advance vs. mark
 <code>B_READY</code>.</p>
 <p><strong>Decided: add <code>current_stage: uint32_t</code> and
 <code>n_stages: uint32_t</code> to <code>ScoreBoard</code> (Option
 A).</strong></p>
 <p><code>ScoreBoardWatcher</code> increments <code>current_stage</code>
-bookkeeping after each stage’s tiles complete and
+bookkeeping after each stage's tiles complete and
 <strong>promotes</strong> newly-ready stage-<code>k+1</code> jobs from
 the per-ScoreBoard <code>JobWaitingList</code> (1D mixed pool) into the
-destination worker’s <code>PromotionQueue</code> (via the G4 dual-SPSC
+destination worker's <code>PromotionQueue</code> (via the G4 dual-SPSC
 mechanism — jobs are pre-built by <code>JobIssuer</code> at batch
 arrival and parked in the WaitingList, not re-issued per stage). When
-<code>current_stage == n_stages - 1</code> and all jobs finish, it marks
-<code>B_READY</code>. WaitingList capacity is recycled implicitly
-through FIFO drain — no per-batch slot accounting. Also stores a
-snapshot of the pipeline <code>StageDirective</code> array for the
-in-flight token (resolves G5 — see below). <code>epoch_id</code> is not
-a replacement for <code>current_stage</code>, but an epoch-like entry
-remains useful in per-stage records for tracking which batch/stage
-observation a completion belongs to.</p>
+`current_stage == n_stages</p>
+<ul>
+<li>1<code>and all jobs finish, it marks</code>B_READY<code>. WaitingList capacity is recycled implicitly through FIFO drain — no per-batch slot accounting. Also stores a snapshot of the pipeline </code>StageDirective<code>array for the in-flight token (resolves G5 — see below).</code>epoch_id<code>is not a replacement for</code>current_stage`,
+but an epoch-like entry remains useful in per-stage records for tracking
+which batch/stage observation a completion belongs to.</li>
+</ul>
 <p><strong>Current state:</strong> resolved.</p>
 <h3 id="g4---stage-1-job-issue-mechanism">G4 - Stage 1+ Job Issue
 Mechanism</h3>
 <p><strong>Question:</strong> When <code>ScoreBoardWatcher</code>
 detects stage k complete, how does it trigger stage k+1 without calling
 <code>JobIssuer</code> directly, and without violating the
-“always-working workers” invariant by parking blocked entries at the
+"always-working workers" invariant by parking blocked entries at the
 head of an SPSC worker queue?</p>
 <p><strong>Decided: WaitingList pool + dual SPSC queues per worker with
 asymmetric drain.</strong></p>
-<p>The earlier “blocked-flag in single JobQueue, workers skip blocked
-entries” sketch is <strong>rejected</strong>. SPSC ring is FIFO from the
+<p>The earlier "blocked-flag in single JobQueue, workers skip blocked
+entries" sketch is <strong>rejected</strong>. SPSC ring is FIFO from the
 consumer side: head cannot be skipped without dequeueing, an entry
-cannot be “put back”, and spinning on a blocked head defeats the
+cannot be "put back", and spinning on a blocked head defeats the
 always-working invariant.</p>
 <p>Design principle: the accelerator (GPU/NPU/XPU) does not need a batch
 identity. The host owns the (batch → output buffer) mapping; the device
@@ -570,10 +716,10 @@ SPSC FIFO with the <strong>identical struct layout</strong> as
 <p>Issue path:</p>
 <ul>
 <li><code>JobIssuer</code> writes stage-0 jobs directly to the
-destination worker’s <code>ReadyQueue</code> (unchanged from Phase
+destination worker's <code>ReadyQueue</code> (unchanged from Phase
 3A/3B).</li>
 <li><code>JobIssuer</code> writes stage-1+ jobs into the relevant
-ScoreBoard’s <code>WaitingList</code> (FIFO enqueue into the mixed pool;
+ScoreBoard's <code>WaitingList</code> (FIFO enqueue into the mixed pool;
 <code>count</code> incremented atomically). It never revisits these
 jobs.</li>
 <li>Admission: <code>JobIssuer.try_enqueue</code> on
@@ -583,7 +729,7 @@ jobs.</li>
 </ul>
 <p>Promotion path:</p>
 <ul>
-<li><code>ScoreBoardWatcher</code> scans its ScoreBoard’s
+<li><code>ScoreBoardWatcher</code> scans its ScoreBoard's
 <code>WaitingList</code> (<code>count</code> entries). For each entry it
 reads <code>stage_idx</code> and tile coords from the <code>Job</code>,
 looks up <code>sb-&gt;stage_snapshot[stage_idx - 1].dep</code>, and
@@ -614,7 +760,7 @@ admission gate.</li>
 to check <code>PromotionQueue</code> again. Rationale:</p>
 <ul>
 <li>Stage-0 jobs (ReadyQueue) have no downstream waiter yet. Delaying
-any one of them costs only that job’s own latency.</li>
+any one of them costs only that job's own latency.</li>
 <li>Promoted jobs (PromotionQueue) always have downstream dependents,
 including the retirement of an older batch. Delaying them amplifies
 latency for the whole pipeline.</li>
@@ -624,7 +770,7 @@ job duration, not by <code>JOBQUEUE_CAPACITY</code>.</li>
 over time; if it overflows, <code>JobIssuer.try_enqueue</code> fails and
 <code>JobIssuer</code> naturally backpressures.</li>
 </ul>
-<p>Backpressure (resolves the “WaitingList explosion” failure mode):</p>
+<p>Backpressure (resolves the "WaitingList explosion" failure mode):</p>
 <ul>
 <li><code>WaitingList</code> is a fixed-capacity 1D pool. When
 <code>count == capacity</code>, <code>JobIssuer.try_enqueue</code> fails
@@ -657,7 +803,7 @@ compile-time capacity.</li>
 fits H200 headroom. If tight, shrink <code>JOBQUEUE_CAPACITY</code>
 uniformly.</li>
 </ul>
-<p>The older <code>StageWorkQueue</code> and “blocked flag in JobQueue”
+<p>The older <code>StageWorkQueue</code> and "blocked flag in JobQueue"
 sketches are superseded. Earlier 3D
 <code>[batch_slot][stage][tile]</code> WaitingList layout is also
 superseded by the 1D mixed-pool design above.</p>
@@ -676,7 +822,7 @@ descriptor?</p>
 from <code>PipelineDescriptor</code> directly. A
 <code>SET_PIPELINE</code> arriving mid-token takes effect for the
 <em>next</em> token, not the current one. Semantics are simple: a
-token’s pipeline is fixed at the moment it enters the system. Storage
+token's pipeline is fixed at the moment it enters the system. Storage
 cost: <code>MAX_PIPELINE_STAGES × sizeof(StageDirective)</code> = 16 ×
 20 = 320 bytes per active <code>ScoreBoard</code> entry — acceptable
 given <code>N_SCORE_BOARD</code> is a small compile-time constant.</p>
@@ -758,12 +904,8 @@ id="g8---per-stage-dependency-model-and-intermediate-buffer-pool-sizing">G8
 <p><strong>Context:</strong> Not all stage transitions require a global
 barrier. The correct dependency is per-output-tile: each output tile of
 stage k can be issued as soon as its specific input tiles from stage k-1
-are ready. “Ready” depends on the kernel:</p>
+are ready. "Ready" depends on the kernel:</p>
 <table>
-<colgroup>
-<col style="width: 50%" />
-<col style="width: 50%" />
-</colgroup>
 <thead>
 <tr>
 <th>Kernel</th>
@@ -867,7 +1009,7 @@ They require a global barrier that stalls all workers and drains
 <li><code>job.output = peer_hbm_ptr</code> — worker writes tile result
 directly to destination GPU via NVLink; no kernel changes needed, all
 kernels write to <code>job.output[...]</code>.</li>
-<li><code>job.sb = peer_sb[target_gpu][sb_idx]</code> — worker’s
+<li><code>job.sb = peer_sb[target_gpu][sb_idx]</code> — worker's
 <code>n_jobs_finished.fetch_add()</code> is a P2P atomic;
 <code>ScoreBoardWatcher</code> on target GPU handles downstream job
 posting as normal.</li>
@@ -955,21 +1097,29 @@ accumulation — each token slot has one sender, so
 <code>job.output</code> plain store suffices. AllReduce (tensor-parallel
 output summing) has N GPUs each writing the same-shape partial result to
 the same output region.</p>
-<p><strong>Option A: <code>FuncType::PartialAdd</code> kernel</strong> -
-Worker uses <code>atomicAdd(job.output + idx, value)</code> instead of
-<code>job.output[idx] = value</code>. - P2P atomics over NVLink are
-supported on NVLink-connected GPUs. - Requires one new kernel entry in
-<code>func_registry.cuh</code>. - Pros: single-step, no extra buffer
-allocation. - Cons: floating-point <code>atomicAdd</code> is not
-bit-exact across arrival orders; acceptable for ML but must be
-documented.</p>
-<p><strong>Option B: distinct-lane write + local reduce job</strong> -
-Each GPU writes to its own lane:
-<code>output[gpu_id * stride + idx] = value</code>. - After all N lanes
-filled (ScoreBoard <code>n_jobs_finished == N</code>), a local reduce
-job runs and sums the N lanes into the final buffer. - Pros: exact, no
-P2P atomics. - Cons: requires N× buffer space for the lane staging area;
-adds a reduce job per AllReduce.</p>
+<p><strong>Option A: <code>FuncType::PartialAdd</code>
+kernel</strong></p>
+<ul>
+<li>Worker uses <code>atomicAdd(job.output + idx, value)</code> instead
+of <code>job.output[idx] = value</code>.</li>
+<li>P2P atomics over NVLink are supported on NVLink-connected GPUs.</li>
+<li>Requires one new kernel entry in
+<code>func_registry.cuh</code>.</li>
+<li>Pros: single-step, no extra buffer allocation.</li>
+<li>Cons: floating-point <code>atomicAdd</code> is not bit-exact across
+arrival orders; acceptable for ML but must be documented.</li>
+</ul>
+<p><strong>Option B: distinct-lane write + local reduce job</strong></p>
+<ul>
+<li>Each GPU writes to its own lane:
+<code>output[gpu_id * stride + idx] = value</code>.</li>
+<li>After all N lanes filled (ScoreBoard
+<code>n_jobs_finished == N</code>), a local reduce job runs and sums the
+N lanes into the final buffer.</li>
+<li>Pros: exact, no P2P atomics.</li>
+<li>Cons: requires N× buffer space for the lane staging area; adds a
+reduce job per AllReduce.</li>
+</ul>
 <p><strong>Decided: <code>Job.accumulate</code> flag mechanism — no new
 <code>FuncType</code>, no separate communication job.</strong></p>
 <p>What the flag is NOT for: intra-kernel K-dimension accumulation. A
@@ -1018,39 +1168,54 @@ Define Pipeline And Command Data Contracts</h3>
 constants verified. <code>Job.accumulate</code> field added and always
 set to <code>0</code>. No kernel changes needed for Phase 3;
 implementation method for the <code>accumulate=1</code> path (in-kernel
-store-site branch vs. out-of-kernel reduction) is an open design
+store-site branch vs. out-of-kernel reduction) is an open design
 question deferred to the TP/EP phase (see D13).</p>
-<p><strong>Files:</strong> - Modify: <code>include/config.cuh</code> -
-Modify: <code>include/buffer_types.cuh</code> - Review:
-<code>doc/phase3_pipeline/impl_pipeline_descriptor.md</code> - Review:
-<code>doc/phase3_pipeline/impl_host_command_decoder.md</code></p>
-<p><strong>Work:</strong> - Add constants for maximum pipeline stages,
-command queue depth, and command payload size only after D8 is resolved.
-- Add <code>KernelParams</code> union (GemmParams, NormParams,
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>include/config.cuh</code></li>
+<li>Modify: <code>include/buffer_types.cuh</code></li>
+<li>Review:
+<code>doc/phase3_pipeline/impl_pipeline_descriptor.md</code></li>
+<li>Review:
+<code>doc/phase3_pipeline/impl_host_command_decoder.md</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Add constants for maximum pipeline stages, command queue depth, and
+command payload size only after D8 is resolved.</li>
+<li>Add <code>KernelParams</code> union (GemmParams, NormParams,
 ActParams, CommParams branches), <code>StageDirective</code> (with
 <code>StageDependency dep</code> field and
 <code>KernelParams params</code> union),
 <code>PipelineDescriptor</code>, payload structs,
-<code>HostCommand</code>, and <code>HostCommandQueue</code>. - Add
-<code>BatchContext</code> struct (seq_len, batch_size,
+<code>HostCommand</code>, and <code>HostCommandQueue</code>.</li>
+<li>Add <code>BatchContext</code> struct (seq_len, batch_size,
 n_tokens_per_expert[], seqlock version) to
 <code>buffer_types.cuh</code>. Wire pointer into
-<code>DeviceConfig</code> — no live data written yet. - Add
-<code>ScoreBoard** peer_sb[N_DEVICES]</code> to
+<code>DeviceConfig</code> — no live data written yet.</li>
+<li>Add <code>ScoreBoard** peer_sb[N_DEVICES]</code> to
 <code>DeviceConfig</code> struct — null-initialized, populated in Phase
-4. Defining it now prevents Phase 4 struct layout changes. - Add
-<code>uint8_t accumulate</code> to <code>Job</code> for D13
-(<code>0 = plain store</code>, <code>1 = atomicAdd</code>). - Preserve
-existing <code>FuncType</code> and <code>DirectiveType</code> enum
-values unless a compatibility decision explicitly says otherwise. - Do
-not add <code>FuncType::PartialAdd</code>; D13 uses
-<code>Job.accumulate</code>. - Ensure any host/device shared atomic uses
-<code>cuda::thread_scope_system</code>.</p>
+4. Defining it now prevents Phase 4 struct layout changes.</li>
+<li>Add <code>uint8_t accumulate</code> to <code>Job</code> for D13
+(<code>0 = plain store</code>, <code>1 = atomicAdd</code>).</li>
+<li>Preserve existing <code>FuncType</code> and
+<code>DirectiveType</code> enum values unless a compatibility decision
+explicitly says otherwise.</li>
+<li>Do not add <code>FuncType::PartialAdd</code>; D13 uses
+<code>Job.accumulate</code>.</li>
+<li>Ensure any host/device shared atomic uses
+<code>cuda::thread_scope_system</code>.</li>
+</ul>
 <p><strong>Decision gates:</strong> D8, D9, D13.</p>
-<p><strong>Validation:</strong> - Build with <code>make</code>. -
-Confirm <code>sizeof(SetPipelinePayload) &lt;= CMD_PAYLOAD_BYTES</code>
-if the command format uses fixed payload bytes. - Confirm the plan does
-not silently reduce the effective max stage count.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build with <code>make</code>.</li>
+<li>Confirm
+<code>sizeof(SetPipelinePayload) &lt;= CMD_PAYLOAD_BYTES</code> if the
+command format uses fixed payload bytes.</li>
+<li>Confirm the plan does not silently reduce the effective max stage
+count.</li>
+</ul>
 <h3 id="task-2-wire-descriptor-and-command-queue-into-deviceconfig">Task
 2: Wire Descriptor And Command Queue Into DeviceConfig</h3>
 <p><strong>Status:</strong> Done — <code>h_pipeline_</code>,
@@ -1059,49 +1224,72 @@ not silently reduce the effective max stage count.</p>
 <code>cudaHostAlloc</code> + <code>cudaHostGetDevicePointer</code>. D10
 default single-stage MatrixSum pipeline installed at startup. All HCQ
 slots initialized to <code>ready=0</code>.</p>
-<p><strong>Files:</strong> - Modify:
-<code>include/device_config.cuh</code> - Modify:
-<code>include/device_agent.cuh</code> - Modify:
-<code>src/device_agent.cu</code> - Modify:
-<code>src/host_scheduler.cu</code></p>
-<p><strong>Work:</strong> - Add
-<code>PipelineDescriptor* pipeline</code>. - Add
-<code>HostCommandQueue* hcq</code>. - Allocate host-pinned mapped
-storage for the descriptor and command queue. - Obtain device-visible
-pointers with the same pinned-mapped pattern used by
-<code>HostMemcpyQueue</code> and <code>HostDrainSignal</code>. -
-Initialize all command slots to empty/consumed according to D7. -
-Initialize the descriptor according to D10: null state when no default
-demo pipeline is installed; otherwise a compatibility default full-layer
-demo pipeline. - Upload pointers through <code>DeviceConfig</code>.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>include/device_config.cuh</code></li>
+<li>Modify: <code>include/device_agent.cuh</code></li>
+<li>Modify: <code>src/device_agent.cu</code></li>
+<li>Modify: <code>src/host_scheduler.cu</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Add <code>PipelineDescriptor* pipeline</code>.</li>
+<li>Add <code>HostCommandQueue* hcq</code>.</li>
+<li>Allocate host-pinned mapped storage for the descriptor and command
+queue.</li>
+<li>Obtain device-visible pointers with the same pinned-mapped pattern
+used by <code>HostMemcpyQueue</code> and
+<code>HostDrainSignal</code>.</li>
+<li>Initialize all command slots to empty/consumed according to D7.</li>
+<li>Initialize the descriptor according to D10: null state when no
+default demo pipeline is installed; otherwise a compatibility default
+full-layer demo pipeline.</li>
+<li>Upload pointers through <code>DeviceConfig</code>.</li>
+</ul>
 <p><strong>Decision gates:</strong> D4, D7, D10.</p>
-<p><strong>Validation:</strong> - Build with <code>make</code>. - Add a
-host-side debug print or existing status check extension for D11 trace
-evidence. - Confirm each logical device receives its own per-device
-descriptor pointer, and that <code>HostScheduler</code> fans out global
-pipeline commands to all relevant agents.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build with <code>make</code>.</li>
+<li>Add a host-side debug print or existing status check extension for
+D11 trace evidence.</li>
+<li>Confirm each logical device receives its own per-device descriptor
+pointer, and that <code>HostScheduler</code> fans out global pipeline
+commands to all relevant agents.</li>
+</ul>
 <h3 id="task-3-normalize-daemon-block-numbering">Task 3: Normalize
 Daemon Block Numbering</h3>
 <p><strong>Status:</strong> Done — <code>N_DAEMON_BLOCKS = 7</code> in
 <code>config.cuh</code>. Worker offset uses
 <code>role - N_DAEMON_BLOCKS</code>. <code>test-daemon-layout</code>
 grep check passes.</p>
-<p><strong>Files:</strong> - Modify: <code>include/config.cuh</code> -
-Modify: <code>include/device_agent.cuh</code> - Modify:
-<code>src/device_agent.cu</code> - Review: comments in
-<code>doc/architecture.md</code></p>
-<p><strong>Work:</strong> - Introduce a named daemon-block count
-constant if one is not present. - Replace hardcoded worker offset
-<code>6</code> with the named constant. - Add a placeholder block case
-for <code>HostCommandDecoder</code> only after Task 4 defines the
-function boundary. - Keep old <code>daemon_kernel</code> comments from
-misleading future work, or mark it as legacy if it is still unused.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>include/config.cuh</code></li>
+<li>Modify: <code>include/device_agent.cuh</code></li>
+<li>Modify: <code>src/device_agent.cu</code></li>
+<li>Review: comments in <code>doc/architecture.md</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Introduce a named daemon-block count constant if one is not
+present.</li>
+<li>Replace hardcoded worker offset <code>6</code> with the named
+constant.</li>
+<li>Add a placeholder block case for <code>HostCommandDecoder</code>
+only after Task 4 defines the function boundary.</li>
+<li>Keep old <code>daemon_kernel</code> comments from misleading future
+work, or mark it as legacy if it is still unused.</li>
+</ul>
 <p><strong>Decision gates:</strong> none;
 <code>HostCommandDecoder</code> is part of Phase 3.</p>
-<p><strong>Validation:</strong> - Build with <code>make</code>. -
-Confirm launch block count is
-<code>N_DAEMON_BLOCKS + N_WORKERS_PER_DEVICE</code>. - Confirm worker id
-calculation is <code>role - N_DAEMON_BLOCKS</code>.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build with <code>make</code>.</li>
+<li>Confirm launch block count is
+<code>N_DAEMON_BLOCKS + N_WORKERS_PER_DEVICE</code>.</li>
+<li>Confirm worker id calculation is
+<code>role - N_DAEMON_BLOCKS</code>.</li>
+</ul>
 <h3 id="task-4-define-hostcommanddecoder-boundary">Task 4: Define
 HostCommandDecoder Boundary</h3>
 <p><strong>Status:</strong> Done — <code>HostCommandDecoder()</code> in
@@ -1111,22 +1299,32 @@ HostCommandDecoder Boundary</h3>
 <code>DecodeHostCommand</code> implemented.
 <code>RegisterEvent</code>/<code>UpdateEvent</code> return
 <code>InvalidType</code> without mutating descriptor.</p>
-<p><strong>Files:</strong> - Modify:
-<code>include/coordinate_daemons.cuh</code> - Modify:
-<code>src/coordinate_daemons.cu</code> - Modify:
-<code>src/device_agent.cu</code></p>
-<p><strong>Work:</strong> - Add <code>HostCommandDecoder()</code> as a
-daemon function. - Add command apply helpers for
-<code>SET_PIPELINE</code> and <code>UPDATE_DIRECTIVE</code>. - Leave
-<code>UPDATE_EVENT</code> and <code>REGISTER_EVENT</code> as
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>include/coordinate_daemons.cuh</code></li>
+<li>Modify: <code>src/coordinate_daemons.cu</code></li>
+<li>Modify: <code>src/device_agent.cu</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Add <code>HostCommandDecoder()</code> as a daemon function.</li>
+<li>Add command apply helpers for <code>SET_PIPELINE</code> and
+<code>UPDATE_DIRECTIVE</code>.</li>
+<li>Leave <code>UPDATE_EVENT</code> and <code>REGISTER_EVENT</code> as
 rejected/unsupported Phase 4 commands, returning
-<code>ERR_INVALID_TYPE</code>. - Add block dispatch from
-<code>omni_entry</code>. - Bad commands set the D7 command result code;
-they do not mutate descriptor state or stop the daemon.</p>
+<code>ERR_INVALID_TYPE</code>.</li>
+<li>Add block dispatch from <code>omni_entry</code>.</li>
+<li>Bad commands set the D7 command result code; they do not mutate
+descriptor state or stop the daemon.</li>
+</ul>
 <p><strong>Decision gates:</strong> D5, D6, D7, D9.</p>
-<p><strong>Validation:</strong> - Build with <code>make</code>. - Verify
-no worker block is lost after adding the decoder block. - Verify
-unsupported command types cannot silently mutate descriptor state.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build with <code>make</code>.</li>
+<li>Verify no worker block is lost after adding the decoder block.</li>
+<li>Verify unsupported command types cannot silently mutate descriptor
+state.</li>
+</ul>
 <h2 id="phase-3b---runtime-pipeline-foundation">Phase 3B - Runtime
 Pipeline Foundation</h2>
 <p>Purpose: prove <code>JobIssuer</code> can read a stable runtime
@@ -1141,26 +1339,38 @@ with seqlock (acquire v1, read n_stages entries, fence, acquire v2,
 retry if odd or changed). <code>JobIssuer</code> reads
 <code>pipeline_snapshot.stages[0]</code> for <code>func_type</code> and
 <code>directive_type</code>. Token metadata used as fallback only.</p>
-<p><strong>Files:</strong> - Modify:
-<code>src/scheduler_daemons.cu</code> - Optionally modify:
-<code>include/scheduler_daemons.cuh</code></p>
-<p><strong>Work:</strong> - Add a small device helper to read a stable
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>src/scheduler_daemons.cu</code></li>
+<li>Optionally modify: <code>include/scheduler_daemons.cuh</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Add a small device helper to read a stable
 <code>PipelineDescriptor</code> snapshot via seqlock (acquire v1, read
 all <code>n_stages</code> entries, fence, acquire v2; retry if odd or
-changed). - Read all <code>n_stages</code> stages from the snapshot —
-multi-stage from the start (D1 resolved). - Replace
-<code>j.func_type = this_buffer_out-&gt;func_type</code> with
-descriptor-derived <code>j.func_type</code> once the descriptor is
+changed).</li>
+<li>Read all <code>n_stages</code> stages from the snapshot —
+multi-stage from the start (D1 resolved).</li>
+<li>Replace <code>j.func_type = this_buffer_out-&gt;func_type</code>
+with descriptor-derived <code>j.func_type</code> once the descriptor is
 non-null (startup compatibility protected by the D10 default demo
-pipeline). - Replace
+pipeline).</li>
+<li>Replace
 <code>j.directive_type = this_buffer_out-&gt;directive_type</code> with
 descriptor-derived <code>j.directive_type</code> and <code>j.dep</code>
-from <code>StageDirective.dep</code>. - Continue using existing
-<code>ControlDispatch</code> for tile bounds.</p>
+from <code>StageDirective.dep</code>.</li>
+<li>Continue using existing <code>ControlDispatch</code> for tile
+bounds.</li>
+</ul>
 <p><strong>Decision gates:</strong> D9, D10.</p>
-<p><strong>Validation:</strong> - Build with <code>make</code>. - Run
-the existing hardware smoke command if available. - Confirm output
-behavior still matches the selected default pipeline.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build with <code>make</code>.</li>
+<li>Run the existing hardware smoke command if available.</li>
+<li>Confirm output behavior still matches the selected default
+pipeline.</li>
+</ul>
 <h3 id="task-6-implement-host-command-write-path">Task 6: Implement Host
 Command Write Path</h3>
 <p><strong>Status:</strong> Done — <code>DeviceAgent::SendCommand</code>
@@ -1170,100 +1380,133 @@ resets slot to <code>ready=0</code>.
 <code>HostScheduler::set_pipeline</code> and
 <code>update_directive</code> fan out to all devices. Timeout path
 returns <code>HostCommandResult::Timeout</code>.</p>
-<p><strong>Files:</strong> - Modify:
-<code>include/device_agent.cuh</code> - Modify:
-<code>src/device_agent.cu</code> - Modify:
-<code>include/host_scheduler.cuh</code> - Modify:
-<code>src/host_scheduler.cu</code></p>
-<p><strong>Work:</strong> - Add a host method that serializes a command
-into <code>HostCommandQueue</code>. - Expose
-<code>set_pipeline(...)</code> and <code>update_directive(...)</code>
-through <code>HostScheduler</code>, with per-device sends delegated to
-<code>DeviceAgent</code>. - Block for status-bearing completion with a
-configurable timeout. - Treat a full queue as retry-until-timeout, then
-return a timeout result. - Fan out commands to all relevant
-<code>DeviceAgent</code> instances according to D4.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>include/device_agent.cuh</code></li>
+<li>Modify: <code>src/device_agent.cu</code></li>
+<li>Modify: <code>include/host_scheduler.cuh</code></li>
+<li>Modify: <code>src/host_scheduler.cu</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Add a host method that serializes a command into
+<code>HostCommandQueue</code>.</li>
+<li>Expose <code>set_pipeline(...)</code> and
+<code>update_directive(...)</code> through <code>HostScheduler</code>,
+with per-device sends delegated to <code>DeviceAgent</code>.</li>
+<li>Block for status-bearing completion with a configurable
+timeout.</li>
+<li>Treat a full queue as retry-until-timeout, then return a timeout
+result.</li>
+<li>Fan out commands to all relevant <code>DeviceAgent</code> instances
+according to D4.</li>
+</ul>
 <p><strong>Decision gates:</strong> D4, D5, D6, D7, D8.</p>
-<p><strong>Validation:</strong> - Build with <code>make</code>. - Add a
-minimal host-only serialization check if the build/test framework
-permits it. - Verify a command transitions through the expected ready
-states and returns the expected status/result code during a running
-kernel.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build with <code>make</code>.</li>
+<li>Add a minimal host-only serialization check if the build/test
+framework permits it.</li>
+<li>Verify a command transitions through the expected ready states and
+returns the expected status/result code during a running kernel.</li>
+</ul>
 <h3 id="task-7-add-a-developer-facing-command-exercise-path">Task 7: Add
 A Developer-Facing Command Exercise Path</h3>
-<p><strong>Status:</strong> Done —
-<code>TAPID_PHASE3_EXERCISE_COMMANDS</code> env var in
-<code>main.cu</code> issues <code>set_pipeline</code> +
-<code>update_directive</code> after 100ms startup delay. D7
-status-bearing completion makes timing deterministic. Verified on
-Node_H200: both commands return <code>result=1</code> (Ok).</p>
-<p><strong>Files:</strong> - Modify: <code>src/main.cu</code>, or create
-a dedicated test/demo entry point if preferred. - Modify:
-<code>README.md</code> only if D12 says docs should be updated with each
-task.</p>
-<p><strong>Work:</strong> - Provide a way to issue
-<code>set_pipeline</code> and <code>update_directive</code> while the
-daemon is running. - Keep this path narrow: it should exercise Phase 3
-command transport, not become the Python API. - Use D7 status-bearing
-completion to make command timing deterministic enough for tests.</p>
+<p><strong>Status:</strong> Done — the command exercise now lives in
+<code>tests/phase3_e2e_runner.cu</code> as <code>--case exercise</code>
+(or legacy <code>TAPID_PHASE3_EXERCISE_COMMANDS=1</code> on the runner).
+It issues <code>set_pipeline</code> + <code>update_directive</code>
+after startup. D7 status-bearing completion makes timing deterministic.
+Verified on Node_H200: both commands return <code>result=1</code>
+(Ok).</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>src/main.cu</code>, or create a dedicated test/demo
+entry point if preferred.</li>
+<li>Modify: <code>README.md</code> only if D12 says docs should be
+updated with each task.</li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Provide a way to issue <code>set_pipeline</code> and
+<code>update_directive</code> while the daemon is running.</li>
+<li>Keep this path narrow: it should exercise Phase 3 command transport,
+not become the Python API.</li>
+<li>Use D7 status-bearing completion to make command timing
+deterministic enough for tests.</li>
+</ul>
 <p><strong>Decision gates:</strong> D5, D7, D11.</p>
-<p><strong>Validation:</strong> - Build with <code>make</code>. - Run
-the demo on the CUDA environment. - Confirm the daemon remains alive
-after the command is consumed.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build with <code>make</code>.</li>
+<li>Run the demo on the CUDA environment.</li>
+<li>Confirm the daemon remains alive after the command is consumed.</li>
+</ul>
 <h3 id="task-8-verify-runtime-pipeline-switching">Task 8: Verify Runtime
 Pipeline Switching</h3>
 <p><strong>Status:</strong> Done (single-stage switching) — command
 exercise sets and updates same MatrixSum pipeline; output values remain
 correct after update. Descriptor update takes effect on next
 <code>ReadPipelineSnapshot</code> call at start of next issue cycle
-(snapshot is per-batch). A two-pipeline distinguishable smoke path
-exists behind <code>TAPID_PHASE3_TWO_PIPELINE=1</code>, but it currently
-depends on the temporary <code>SampleFirstReadyOutput</code> runtime
-hook described in the scaffolding note below. Multi-stage execution is
-covered separately by Phase 3C Tasks 9-13.</p>
-<p><strong>Files:</strong> - Modify or create test/demo files according
-to D11’s comprehensive validation strategy. - Review:
-<code>src/kernels/matrix_sum.cu</code>,
+(snapshot is per-batch). A two-pipeline distinguishable smoke path lives
+in <code>tests/phase3_e2e_runner.cu</code> as
+<code>--case two-pipeline</code> and uses the
+<code>SubmitToken</code>/<code>FetchResult</code> sentinel protocol.
+Multi-stage execution is covered separately by Phase 3C Tasks 9-13.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify or create test/demo files according to D11's comprehensive
+validation strategy.</li>
+<li>Review: <code>src/kernels/matrix_sum.cu</code>,
 <code>src/kernels/activations.cu</code>,
 <code>src/kernels/gemm.cu</code>,
-<code>src/kernels/softmax.cu</code></p>
-<p><strong>Work:</strong> - Choose two already-compiled pipeline
-definitions whose outputs can be distinguished reliably. A single-stage
-compatibility pipeline is acceptable for the first smoke test only if
-the implementation path remains multi-stage capable. - Issue a pipeline
-update from one definition to the other during runtime. - Confirm newly
-issued batches use the new descriptor and older in-flight work remains
-valid. - Document whether descriptor updates apply per new input buffer,
-per scoreboard, or immediately for all future job enqueue attempts.</p>
+<code>src/kernels/softmax.cu</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Choose two already-compiled pipeline definitions whose outputs can
+be distinguished reliably. A single-stage compatibility pipeline is
+acceptable for the first smoke test only if the implementation path
+remains multi-stage capable.</li>
+<li>Issue a pipeline update from one definition to the other during
+runtime.</li>
+<li>Confirm newly issued batches use the new descriptor and older
+in-flight work remains valid.</li>
+<li>Document whether descriptor updates apply per new input buffer, per
+scoreboard, or immediately for all future job enqueue attempts.</li>
+</ul>
 <p><strong>Decision gates:</strong> D10, D11.</p>
-<p><strong>Validation:</strong> - Hardware smoke test on at least one
-supported CUDA setup. - Record command ack and output evidence in
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Hardware smoke test on at least one supported CUDA setup.</li>
+<li>Record command ack and output evidence in
 <code>doc/phase3_pipeline/PROGRESS.md</code> if D12 chooses continuous
-docs.</p>
+docs.</li>
+</ul>
 <h3 id="pre-3c-cleanup-verification-scaffolding-boundary">Pre-3C
 Cleanup: Verification Scaffolding Boundary</h3>
-<p>These items are useful to make Phase 3B/3C observable on a live
-persistent daemon, but they should not silently become stable runtime
-API.</p>
+<p>These items made Phase 3B/3C observable on a live persistent daemon,
+but should not silently become stable runtime API.</p>
 <ul>
 <li><code>DeviceAgent::SampleFirstReadyOutput</code> and
-<code>HostScheduler::SampleFirstReadyOutput</code> are Task 8 / Phase 3C
-verification scaffolding, not production API. Remove them before stable
-runtime API work, or move the logic into a standalone integration/debug
-harness. Reason: the helper reaches into private runtime internals
-(<code>h_tob_</code>, <code>gpu_</code>, and raw output matrix
-pointers), samples whichever device/buffer first happens to be
-<code>B_READY</code>, has no batch or descriptor identity, and encodes
-timing assumptions around the host move-out thread. That is acceptable
-for a smoke check but not for core scheduler/device-agent surface
-area.</li>
+<code>HostScheduler::SampleFirstReadyOutput</code> were removed in the
+2026-05-27 cleanup. The old helper reached into private runtime
+internals (<code>h_tob_</code>, <code>gpu_</code>, and raw output matrix
+pointers), sampled whichever device/buffer first happened to be
+<code>B_READY</code>, and had no batch or descriptor identity. Phase 3
+tests now use <code>SubmitToken</code>/<code>FetchResult</code>.</li>
 <li><code>TAPID_PHASE3_EXERCISE_COMMANDS</code>,
-<code>TAPID_PHASE3_TWO_PIPELINE</code>, and
-<code>TAPID_PHASE3_DESCRIPTOR_STRESS</code> in <code>src/main.cu</code>
-are live-daemon integration probes. Keep them while Phase 3C is being
-verified if they remain the fastest CUDA smoke path, then move them to a
-dedicated integration runner or diagnostic binary before stable runtime
-cleanup.</li>
+<code>TAPID_PHASE3_TWO_PIPELINE</code>,
+<code>TAPID_PHASE3_MULTISTAGE</code>,
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS</code>,
+<code>TAPID_PHASE3_ROWSTRIPE</code>,
+<code>TAPID_PHASE3_CROSSSTRIPE</code>,
+<code>TAPID_PHASE3_FULLBARRIER</code>, and
+<code>TAPID_PHASE3_UPDATE_TWOSTAGE</code> moved out of
+<code>src/main.cu</code> into <code>tests/phase3_e2e_runner.cu</code>.
+Prefer CLI cases (<code>--case two-pipeline</code>, <code>--all</code>);
+the legacy env vars are accepted by the runner for compatibility with
+older runbooks.</li>
 <li><code>MonitorAndMoveDataToHost</code>,
 <code>MoveDataToHostAndCompare</code>, and <code>CompareResults</code>
 still hardwire demo output validation to <code>TEST_INPUT_VALUE</code> /
@@ -1292,37 +1535,48 @@ per-stage tile-grid metadata, per-stage aggregate counters,
 per-row/per-column counters, per-tile done bits, and a per-ScoreBoard
 <code>JobWaitingList</code>. Verified by CUDA contract compilation and
 Node_H200 <code>TAPID_PHASE3_MULTISTAGE=1</code> smoke.</p>
-<p><strong>Files:</strong> - Modify:
-<code>include/buffer_types.cuh</code> - Modify:
-<code>doc/phase3_pipeline/OVERVIEW.md</code> if D12 chooses continuous
-docs.</p>
-<p><strong>Work:</strong> - Add <code>current_stage</code> and
-<code>n_stages</code> to <code>ScoreBoard</code>. - Add per-stage
-records for runtime shape, tile-grid dimensions, intermediate-buffer
-offsets, and an epoch-like identifier for stage/batch observation
-tracking. - Add per-ScoreBoard <code>JobWaitingList</code> (G4): 1D
-mixed pool of <code>Job</code> structs in device HBM,
-<strong>structurally identical to <code>JobQueue</code></strong>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>include/buffer_types.cuh</code></li>
+<li>Modify: <code>doc/phase3_pipeline/OVERVIEW.md</code> if D12 chooses
+continuous docs.</li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Add <code>current_stage</code> and <code>n_stages</code> to
+<code>ScoreBoard</code>.</li>
+<li>Add per-stage records for runtime shape, tile-grid dimensions,
+intermediate-buffer offsets, and an epoch-like identifier for
+stage/batch observation tracking.</li>
+<li>Add per-ScoreBoard <code>JobWaitingList</code> (G4): 1D mixed pool
+of <code>Job</code> structs in device HBM, <strong>structurally
+identical to <code>JobQueue</code></strong>
 (<code>Slot slots[JOBQUEUE_CAPACITY]</code>, <code>capacity</code>,
 <code>head</code>, <code>tail</code>, atomic <code>count</code>). No
 batch / stage / tile axes — <code>Job</code> is self-describing via
-<code>stage_idx</code> + tile coords + <code>sb*</code>. - Verify HBM
-budget:
-<code>N_SCORE_BOARD × sizeof(JobQueue) +   N_WORKERS_PER_DEVICE × sizeof(JobQueue)</code>
+<code>stage_idx</code> + tile coords + <code>sb*</code>.</li>
+<li>Verify HBM budget:
+<code>N_SCORE_BOARD × sizeof(JobQueue) + N_WORKERS_PER_DEVICE × sizeof(JobQueue)</code>
 fits H200 headroom with current <code>JOBQUEUE_CAPACITY = 128</code>.
-Conservative first; shrink uniformly if tight. - Keep one scoreboard
-tracking the token batch through the stage chain, extended with exact
-tile completion and derived row/column readiness state. - Treat
-<code>n_jobs_finished</code> as an aggregate only; dependent
+Conservative first; shrink uniformly if tight.</li>
+<li>Keep one scoreboard tracking the token batch through the stage
+chain, extended with exact tile completion and derived row/column
+readiness state.</li>
+<li>Treat <code>n_jobs_finished</code> as an aggregate only; dependent
 issue/promotion uses the exact tile/stripe readiness state from G8 and
-the WaitingList from G4.</p>
+the WaitingList from G4.</li>
+</ul>
 <p><strong>Decision gates:</strong> D2, D3.</p>
-<p><strong>Validation:</strong> - Static/source contracts cover the new
-ScoreBoard fields and <code>JobWaitingList</code>. - Node_H200 hardware
-smoke verifies a two-stage same-shape pipeline reaches final output only
-after the second stage. - Remaining: hotspot heuristics still use
-aggregate scoreboard state and should be revisited before multi-expert
-routed stages rely on it.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Static/source contracts cover the new ScoreBoard fields and
+<code>JobWaitingList</code>.</li>
+<li>Node_H200 hardware smoke verifies a two-stage same-shape pipeline
+reaches final output only after the second stage.</li>
+<li>Remaining: hotspot heuristics still use aggregate scoreboard state
+and should be revisited before multi-expert routed stages rely on
+it.</li>
+</ul>
 <h3 id="task-10-implement-intermediate-buffer-policy">Task 10: Implement
 Intermediate Buffer Policy</h3>
 <p><strong>Status:</strong> Done for Phase 3C baseline —
@@ -1332,28 +1586,38 @@ Intermediate Buffer Policy</h3>
 <code>DeviceConfig::ibuf[]</code>, and <code>JobIssuer</code> routes
 stage-k intermediate outputs through this pool. Verified by
 <code>MatrixSum -&gt; ReLU</code> on Node_H200.</p>
-<p><strong>Files:</strong> - Modify:
-<code>include/buffer_types.cuh</code> - Modify:
-<code>include/device_agent.cuh</code> - Modify:
-<code>src/device_agent.cu</code> - Modify:
-<code>src/scheduler_daemons.cu</code></p>
-<p><strong>Work:</strong> - Implement the D3/G8 buffer model:
-<code>IntermediateBuffer</code> is device-only HBM allocated with
-<code>cudaMalloc</code>. - Allocate
-<code>MAX_BARRIER_FREE_DEPTH + 1</code> buffers per relevant in-flight
-context. With <code>MAX_BARRIER_FREE_DEPTH = 2</code>, the Phase 3
-target is three intermediate buffers. - Ensure
-<code>TokenInBuffer</code> and <code>TokenOutBuffer</code> remain
-host-boundary structures only; no intermediate stage should expose
-host-visible completion metadata. - Define lifecycle and reuse rules so
-repeated batches cannot read stale intermediate tiles.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>include/buffer_types.cuh</code></li>
+<li>Modify: <code>include/device_agent.cuh</code></li>
+<li>Modify: <code>src/device_agent.cu</code></li>
+<li>Modify: <code>src/scheduler_daemons.cu</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Implement the D3/G8 buffer model: <code>IntermediateBuffer</code> is
+device-only HBM allocated with <code>cudaMalloc</code>.</li>
+<li>Allocate <code>MAX_BARRIER_FREE_DEPTH + 1</code> buffers per
+relevant in-flight context. With
+<code>MAX_BARRIER_FREE_DEPTH = 2</code>, the Phase 3 target is three
+intermediate buffers.</li>
+<li>Ensure <code>TokenInBuffer</code> and <code>TokenOutBuffer</code>
+remain host-boundary structures only; no intermediate stage should
+expose host-visible completion metadata.</li>
+<li>Define lifecycle and reuse rules so repeated batches cannot read
+stale intermediate tiles.</li>
+</ul>
 <p><strong>Decision gates:</strong> D2, D3.</p>
-<p><strong>Validation:</strong> - Build/contracts passed locally in CUDA
-Docker and on Node_H200 with CUDA 13.0. -
-<code>TAPID_PHASE3_MULTISTAGE=1</code> confirms host
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build/contracts passed locally in CUDA Docker and on Node_H200 with
+CUDA 13.0.</li>
+<li><code>TAPID_PHASE3_MULTISTAGE=1</code> confirms host
 <code>MoveOut</code> consumes the final <code>TokenOutBuffer</code>, not
-the stage-0 intermediate. - Remaining: long soak / repeated multi-stage
-buffer reuse is not yet formalized.</p>
+the stage-0 intermediate.</li>
+<li>Remaining: long soak / repeated multi-stage buffer reuse is not yet
+formalized.</li>
+</ul>
 <h3 id="task-11-rework-stage-advancement">Task 11: Rework Stage
 Advancement</h3>
 <p><strong>Status:</strong> Done for Phase 3C baseline —
@@ -1362,54 +1626,65 @@ ReadyQueues, stage 1+ goes to <code>JobWaitingList</code>,
 <code>ScoreBoardWatcher</code> promotes ready jobs to per-worker
 <code>PromotionQueue</code>s, and workers check promotion work before
 ready work.</p>
-<p><strong>Files:</strong> - Modify:
-<code>include/buffer_types.cuh</code> (add <code>JobWaitingList</code>,
-<code>PromotionQueue</code> — both identical layout to
-<code>JobQueue</code>) - Modify: <code>include/workers.cuh</code>,
-<code>src/workers.cu</code> (asymmetric drain loop) - Modify:
-<code>src/scheduler_daemons.cu</code> (<code>ScoreBoardWatcher</code>
-promotion, <code>JobIssuer</code> routing of stage-1+ to WaitingList) -
-Optionally modify: <code>include/scheduler_daemons.cuh</code></p>
-<p><strong>Work:</strong> - Define <code>JobWaitingList</code> and
-<code>PromotionQueue</code> as type aliases / clones of
-<code>JobQueue</code> (same <code>Slot</code>, same
-<code>JOBQUEUE_CAPACITY</code>, same <code>capacity</code> /
-<code>head</code> / <code>tail</code> / atomic <code>count</code>). One
-<code>JobWaitingList</code> per ScoreBoard; one
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>include/buffer_types.cuh</code> (add
+<code>JobWaitingList</code>, <code>PromotionQueue</code> — both
+identical layout to <code>JobQueue</code>)</li>
+<li>Modify: <code>include/workers.cuh</code>,
+<code>src/workers.cu</code> (asymmetric drain loop)</li>
+<li>Modify: <code>src/scheduler_daemons.cu</code>
+(<code>ScoreBoardWatcher</code> promotion, <code>JobIssuer</code>
+routing of stage-1+ to WaitingList)</li>
+<li>Optionally modify: <code>include/scheduler_daemons.cuh</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Define <code>JobWaitingList</code> and <code>PromotionQueue</code>
+as type aliases / clones of <code>JobQueue</code> (same
+<code>Slot</code>, same <code>JOBQUEUE_CAPACITY</code>, same
+<code>capacity</code> / <code>head</code> / <code>tail</code> / atomic
+<code>count</code>). One <code>JobWaitingList</code> per ScoreBoard; one
 <code>PromotionQueue</code> per worker. Rename comments on the existing
 <code>JobQueue</code> to the role name <code>ReadyQueue</code>; the
-struct itself need not be renamed. - Implement
-<code>ScoreBoardWatcher</code> tile-readiness tracking for all
-<code>StageDependency</code> types: per-tile completion bits
+struct itself need not be renamed.</li>
+<li>Implement <code>ScoreBoardWatcher</code> tile-readiness tracking for
+all <code>StageDependency</code> types: per-tile completion bits
 (<code>TileLocal</code>), per-row counters (<code>RowStripe</code>),
 per-row + per-column counters (<code>CrossStripe</code>), aggregate
-count (<code>FullBarrier</code>). - <code>ScoreBoardWatcher</code> scans
-the per-ScoreBoard <code>WaitingList</code> (<code>count</code> entries
-each pass). For each <code>Job</code>, reads <code>stage_idx</code> +
-tile coords from the <code>Job</code> itself, looks up
+count (<code>FullBarrier</code>).</li>
+<li><code>ScoreBoardWatcher</code> scans the per-ScoreBoard
+<code>WaitingList</code> (<code>count</code> entries each pass). For
+each <code>Job</code>, reads <code>stage_idx</code> + tile coords from
+the <code>Job</code> itself, looks up
 <code>sb-&gt;stage_snapshot[stage_idx - 1].dep</code>, evaluates the
 readiness condition. Ready entries are removed from
 <code>WaitingList</code> (<code>count--</code>) and enqueued into
 <code>PromotionQueue[tile_idx % N_WORKERS_PER_DEVICE]</code>.
 <code>ScoreBoardWatcher</code> is the sole producer of
-<code>PromotionQueue</code> — SPSC preserved. - Update worker loop in
-<code>src/workers.cu</code> to the asymmetric drain policy: fully drain
-<code>PromotionQueue</code>, then pop one entry from
-<code>ReadyQueue</code>, then loop back. Workers never see
-<code>WaitingList</code> directly. - Increment
-<code>ScoreBoard.current_stage</code> bookkeeping as each stage’s tiles
-complete; on <code>current_stage == n_stages - 1</code> with all tiles
-done, mark <code>B_READY</code>. No per-batch slot release — WaitingList
-capacity is recycled implicitly through FIFO drain.</p>
+<code>PromotionQueue</code> — SPSC preserved.</li>
+<li>Update worker loop in <code>src/workers.cu</code> to the asymmetric
+drain policy: fully drain <code>PromotionQueue</code>, then pop one
+entry from <code>ReadyQueue</code>, then loop back. Workers never see
+<code>WaitingList</code> directly.</li>
+<li>Increment <code>ScoreBoard.current_stage</code> bookkeeping as each
+stage's tiles complete; on <code>current_stage == n_stages - 1</code>
+with all tiles done, mark <code>B_READY</code>. No per-batch slot
+release — WaitingList capacity is recycled implicitly through FIFO
+drain.</li>
+</ul>
 <p><strong>Decision gates:</strong> D2, D3, G4.</p>
-<p><strong>Validation:</strong> - Build/contracts passed locally in CUDA
-Docker and on Node_H200 with CUDA 13.0. -
-<code>TAPID_PHASE3_MULTISTAGE=1</code> verifies stage-1 promotion and
-final output for a <code>TileLocal</code> two-stage path. -
-<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> verifies repeated
-descriptor mutation plus two-stage acceptance. - 2026-05-26 Node_H200:
-RowStripe, CrossStripe, FullBarrier, and two-stage-to-two-stage update
-all pass. Phase 3 complete.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build/contracts passed locally in CUDA Docker and on Node_H200 with
+CUDA 13.0.</li>
+<li><code>TAPID_PHASE3_MULTISTAGE=1</code> verifies stage-1 promotion
+and final output for a <code>TileLocal</code> two-stage path.</li>
+<li><code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> verifies repeated
+descriptor mutation plus two-stage acceptance.</li>
+<li>2026-05-26 Node_H200: RowStripe, CrossStripe, FullBarrier, and
+two-stage-to-two-stage update all pass. Phase 3 complete.</li>
+</ul>
 <h3 id="task-12-multi-stage-directive-and-shape-semantics">Task 12:
 Multi-Stage Directive And Shape Semantics</h3>
 <p><strong>Status:</strong> Partially done — static descriptor
@@ -1417,23 +1692,33 @@ acceptance now supports <code>n_stages &gt; 1</code>, the runtime
 records tile-grid metadata per stage, and same-shape 2D stage chains
 execute. Full JIT shape semantics and compatibility validation
 remain.</p>
-<p><strong>Files:</strong> - Modify:
-<code>src/scheduler_daemons.cu</code> - Modify: kernel-specific
-validation helpers if introduced.</p>
-<p><strong>Work:</strong> - Implement static descriptor plus JIT runtime
-shape records from G2. - Compute per-stage runtime extents when each
-concrete batch arrives, including routed token counts, tile-grid
-dimensions, and intermediate-buffer write offsets. - Validate static
-stage compatibility before publishing <code>SET_PIPELINE</code> where
-possible; validate runtime extents when the batch becomes concrete. -
-Return status-bearing command errors for invalid static payloads and
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>src/scheduler_daemons.cu</code></li>
+<li>Modify: kernel-specific validation helpers if introduced.</li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Implement static descriptor plus JIT runtime shape records from
+G2.</li>
+<li>Compute per-stage runtime extents when each concrete batch arrives,
+including routed token counts, tile-grid dimensions, and
+intermediate-buffer write offsets.</li>
+<li>Validate static stage compatibility before publishing
+<code>SET_PIPELINE</code> where possible; validate runtime extents when
+the batch becomes concrete.</li>
+<li>Return status-bearing command errors for invalid static payloads and
 ensure invalid runtime sequences do not poison the active
-descriptor.</p>
+descriptor.</li>
+</ul>
 <p><strong>Decision gates:</strong> D2, D3, D7, D11.</p>
-<p><strong>Validation:</strong> -
-<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> verifies repeated valid
-command mutation and two-stage acceptance. - Remaining: invalid
-multi-stage compatibility cases are not yet covered.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li><code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> verifies repeated
+valid command mutation and two-stage acceptance.</li>
+<li>Remaining: invalid multi-stage compatibility cases are not yet
+covered.</li>
+</ul>
 <h3 id="task-13-verify-multi-stage-execution">Task 13: Verify
 Multi-Stage Execution</h3>
 <p><strong>Status:</strong> Baseline verified — Node_H200
@@ -1443,20 +1728,29 @@ final output. Descriptor stress also accepts a two-stage
 <code>MatrixSum -&gt; ReLU</code> payload after 16 x
 (<code>set_pipeline</code> + <code>update_directive</code>) single-stage
 mutations.</p>
-<p><strong>Files:</strong> - Test/demo location depends on D11. -
-Modify: <code>doc/phase3_pipeline/PROGRESS.md</code> if D12 chooses
-continuous docs.</p>
-<p><strong>Work:</strong> - Run a two-stage pipeline with
-distinguishable expected output. - Run a descriptor update from one
-two-stage pipeline to another. - Verify in-flight token behavior at
-update boundary. - Verify no input/output/intermediate buffer leaks
-under repeated batches.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Test/demo location depends on D11.</li>
+<li>Modify: <code>doc/phase3_pipeline/PROGRESS.md</code> if D12 chooses
+continuous docs.</li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Run a two-stage pipeline with distinguishable expected output.</li>
+<li>Run a descriptor update from one two-stage pipeline to another.</li>
+<li>Verify in-flight token behavior at update boundary.</li>
+<li>Verify no input/output/intermediate buffer leaks under repeated
+batches.</li>
+</ul>
 <p><strong>Decision gates:</strong> D11, D12.</p>
-<p><strong>Validation:</strong> - Hardware smoke test passed on
-Node_H200. - Evidence captured in
-<code>doc/phase3_pipeline/PROGRESS.md</code>. - Remaining:
-two-stage-to-two-stage update boundary and long-running leak/soak
-tests.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Hardware smoke test passed on Node_H200.</li>
+<li>Evidence captured in
+<code>doc/phase3_pipeline/PROGRESS.md</code>.</li>
+<li>Remaining: two-stage-to-two-stage update boundary and long-running
+leak/soak tests.</li>
+</ul>
 <h2 id="phase-3d---cleanup-compatibility-and-documentation">Phase 3D -
 Cleanup, Compatibility, And Documentation</h2>
 <p>Purpose: make Phase 3 usable by the next phase without leaving hidden
@@ -1470,28 +1764,35 @@ debug/compatibility fallback fields. Priority rule: pipeline descriptor
 wins when <code>pipeline != nullptr &amp;&amp; n_stages &gt; 0</code>;
 token metadata is used only when the pipeline pointer is null (startup
 before any <code>set_pipeline</code> call). <code>InitOutBuffer</code>
-continues to propagate these fields so they reflect the token’s original
+continues to propagate these fields so they reflect the token's original
 intent. <code>JobIssuer</code> overwrites <code>to-&gt;func_type</code>
 and <code>to-&gt;directive_type</code> from the snapshot when a
 descriptor is present, and reads them back as fallback otherwise.
 Removal of these fields is deferred to a future compatibility-cleanup
 pass.</p>
-<p><strong>Files:</strong> - Modify:
-<code>include/buffer_types.cuh</code> - Modify:
-<code>src/scheduler_daemons.cu</code> - Modify:
-<code>src/host_scheduler.cu</code> - Modify:
-<code>src/device_agent.cu</code></p>
-<p><strong>Work:</strong> - Decide whether
-<code>TokenInBuffer.func_type</code> and
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>include/buffer_types.cuh</code></li>
+<li>Modify: <code>src/scheduler_daemons.cu</code></li>
+<li>Modify: <code>src/host_scheduler.cu</code></li>
+<li>Modify: <code>src/device_agent.cu</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Decide whether <code>TokenInBuffer.func_type</code> and
 <code>TokenOutBuffer.func_type</code> remain as compatibility/debug
-fields, are ignored, or are removed. - Decide the same for
-<code>directive_type</code>. - If retained, document exactly which
-source of truth wins when token metadata and pipeline descriptor
-disagree.</p>
+fields, are ignored, or are removed.</li>
+<li>Decide the same for <code>directive_type</code>.</li>
+<li>If retained, document exactly which source of truth wins when token
+metadata and pipeline descriptor disagree.</li>
+</ul>
 <p><strong>Decision gates:</strong> D10.</p>
-<p><strong>Validation:</strong> - Build with <code>make</code>. - Run
-compatibility smoke tests from the D11 comprehensive verification
-set.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Build with <code>make</code>.</li>
+<li>Run compatibility smoke tests from the D11 comprehensive
+verification set.</li>
+</ul>
 <h3 id="task-15-update-phase-3-docs">Task 15: Update Phase 3 Docs</h3>
 <p><strong>Status:</strong> In progress — this file,
 <code>PROGRESS.md</code>, and <code>OVERVIEW.md</code> updated to
@@ -1499,33 +1800,35 @@ reflect Phase 3C baseline, Phase 2.5 I/O completion, and 2026-05-26
 Node_H200 evidence. Continuing to update as
 RowStripe/CrossStripe/FullBarrier and two-stage update boundary gaps
 close.</p>
-<p><strong>Files:</strong> - Modify:
-<code>doc/phase3_pipeline/PROGRESS.md</code> - Modify:
-<code>doc/phase3_pipeline/OVERVIEW.md</code> - Modify:
-<code>doc/phase3_pipeline/IMPLEMENTATION_PLAN.md</code> - Optionally
-modify: <code>doc/architecture.md</code> only if a foundational decision
-changes.</p>
-<p><strong>Work:</strong> - Mark completed tasks only after verification
-evidence exists. - Move decisions from unresolved to resolved only when
-an explicit decision exists. - Keep <code>doc/architecture.md</code>
-immutable unless Phase 3 changes a permanent design principle.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code>doc/phase3_pipeline/PROGRESS.md</code></li>
+<li>Modify: <code>doc/phase3_pipeline/OVERVIEW.md</code></li>
+<li>Modify: <code>doc/phase3_pipeline/IMPLEMENTATION_PLAN.md</code></li>
+<li>Optionally modify: <code>doc/architecture.md</code> only if a
+foundational decision changes.</li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Mark completed tasks only after verification evidence exists.</li>
+<li>Move decisions from unresolved to resolved only when an explicit
+decision exists.</li>
+<li>Keep <code>doc/architecture.md</code> immutable unless Phase 3
+changes a permanent design principle.</li>
+</ul>
 <p><strong>Decision gates:</strong> D12.</p>
-<p><strong>Validation:</strong> - Run
-<code>python3 doc/build_html.py</code> only if docs HTML regeneration is
-part of the current documentation workflow. - Confirm generated HTML, if
-any, is intentional.</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Run <code>python3 doc/build_html.py</code> only if docs HTML
+regeneration is part of the current documentation workflow.</li>
+<li>Confirm generated HTML, if any, is intentional.</li>
+</ul>
 <h2 id="known-implementation-gaps-as-of-2026-05-26">Known Implementation
 Gaps (as of 2026-05-26)</h2>
 <p>These are confirmed gaps between the design decision and the current
 code. The Phase 3C baseline is live, but the items below remain before
 treating the runtime as stable API.</p>
 <table>
-<colgroup>
-<col style="width: 25%" />
-<col style="width: 25%" />
-<col style="width: 25%" />
-<col style="width: 25%" />
-</colgroup>
 <thead>
 <tr>
 <th>Gap</th>
@@ -1605,49 +1908,43 @@ Frees timed-out-then-completed slots.</td>
 </tr>
 <tr>
 <td><del>Task 8 two-pipeline test not formal</del></td>
-<td>D11, closed 2026-05-25</td>
-<td><code>src/main.cu</code> (<code>TAPID_PHASE3_TWO_PIPELINE=1</code>),
-<code>src/device_agent.cu::SampleFirstReadyOutput</code>,
-<code>src/host_scheduler.cu::SampleFirstReadyOutput</code></td>
+<td>D11, closed 2026-05-25; moved 2026-05-27</td>
+<td><code>tests/phase3_e2e_runner.cu</code>
+(<code>--case two-pipeline</code> or legacy
+<code>TAPID_PHASE3_TWO_PIPELINE=1</code>)</td>
 <td><strong>Closed as a smoke harness.</strong> Real
 distinguishable-output test: known-input fixture
 (<code>TEST_INPUT_VALUE = 1.0</code>, expert 1 weights = 1.0) gives
-closed-form expected outputs (MatrixSum -&gt; 2.0, Gemm -&gt;
-<code>EXPERT_DIM_0</code> = 8192, separated by ~4096x). Exercise sets
-each pipeline, waits for in-flight drain, DtoH-samples output[0],
-asserts both values match within tolerance and are distinguishable.
-Remaining cleanup: the sampling hook itself is test scaffolding and must
-be removed from runtime classes or moved to a standalone harness before
-stable runtime API work.</td>
+closed-form expected outputs (MatrixSum -&gt; 2.0, ElemMul -&gt; 1.0).
+The runner submits sentinel tokens through <code>SubmitToken</code> and
+reads results through <code>FetchResult</code>.</td>
 </tr>
 <tr>
-<td><code>SampleFirstReadyOutput</code> is runtime-class test
-scaffolding</td>
-<td>D11/D12 cleanup</td>
-<td><code>src/device_agent.cu::SampleFirstReadyOutput</code>,
-<code>include/device_agent.cuh</code>,
-<code>src/host_scheduler.cu::SampleFirstReadyOutput</code>,
-<code>include/host_scheduler.cuh</code></td>
-<td>No longer called from Phase 3 test paths — all tests now use
-<code>SubmitToken</code>/<code>FetchResult</code>. Functions remain in
-codebase but are unused by any active probe. Remove before stable
-runtime API work.</td>
+<td><del><code>SampleFirstReadyOutput</code> is runtime-class test
+scaffolding</del></td>
+<td>D11/D12 cleanup, closed 2026-05-27</td>
+<td>removed from <code>DeviceAgent</code> and
+<code>HostScheduler</code></td>
+<td><strong>Closed.</strong> All Phase 3 tests use
+<code>SubmitToken</code>/<code>FetchResult</code>; no runtime-class
+sampling hook remains.</td>
 </tr>
 <tr>
 <td><del>G6 stress harness not present</del></td>
-<td>G6, closed 2026-05-26</td>
-<td><code>src/main.cu</code>
-(<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code>)</td>
-<td><strong>Closed as an env-gated harness.</strong> Runs 16 x
+<td>G6, closed 2026-05-26; moved 2026-05-27</td>
+<td><code>tests/phase3_e2e_runner.cu</code>
+(<code>--case descriptor-stress</code>)</td>
+<td><strong>Closed as an integration harness.</strong> Runs 16 x
 (<code>set_pipeline</code> + <code>update_directive</code>) plus
-two-stage <code>MatrixSum -&gt; ReLU</code> acceptance. Node_H200:
+two-stage acceptance and live multistage mutation. Node_H200:
 <code>ok_count=32/32 multi_stage_accepted=yes (result=1)</code>.</td>
 </tr>
 <tr>
 <td><del>RowStripe/CrossStripe/FullBarrier not hardware-E2E
 verified</del></td>
-<td>G8, closed 2026-05-26</td>
-<td><code>src/scheduler_daemons.cu</code>, <code>src/main.cu</code></td>
+<td>G8, closed 2026-05-26; moved 2026-05-27</td>
+<td><code>src/scheduler_daemons.cu</code>,
+<code>tests/phase3_e2e_runner.cu</code></td>
 <td><strong>Closed.</strong> Bug fixed:
 <code>PromoteReadyWaitingJobs</code> used <code>OMNI_RETRY_LIMIT</code>
 + <code>return</code> on pq-full, blocking ScoreBoardWatcher. Fix:
@@ -1657,9 +1954,9 @@ types pass on Node_H200 L20X ×3.</td>
 <tr>
 <td><del>Two-stage-to-two-stage update boundary not
 formalized</del></td>
-<td>D11/G6, closed 2026-05-26</td>
-<td><code>src/main.cu</code>
-(<code>TAPID_PHASE3_UPDATE_TWOSTAGE=1</code>)</td>
+<td>D11/G6, closed 2026-05-26; moved 2026-05-27</td>
+<td><code>tests/phase3_e2e_runner.cu</code>
+(<code>--case update-twostage</code>)</td>
 <td><strong>Closed.</strong>
 <code>transition_observed=yes PASS=yes</code> on Node_H200.</td>
 </tr>
@@ -1672,19 +1969,14 @@ but static compatibility rejection and richer per-stage extents
 remain.</td>
 </tr>
 <tr>
-<td>Env-gated Phase 3 probes live in production
-<code>main.cu</code></td>
-<td>D11/D12 cleanup</td>
-<td><code>src/main.cu</code>
-(<code>TAPID_PHASE3_EXERCISE_COMMANDS</code>,
-<code>TAPID_PHASE3_TWO_PIPELINE</code>,
-<code>TAPID_PHASE3_MULTISTAGE</code>,
-<code>TAPID_PHASE3_DESCRIPTOR_STRESS</code>)</td>
-<td>Hard to make fully standalone because they need the persistent
-daemon alive, but they should not remain in the production entry point
-long-term. Keep only while they are the fastest local/Node_H200 smoke
-path, then move to a dedicated integration runner or diagnostic
-binary.</td>
+<td><del>Env-gated Phase 3 probes live in production
+<code>main.cu</code></del></td>
+<td>D11/D12 cleanup, closed 2026-05-27</td>
+<td><code>tests/phase3_e2e_runner.cu</code>, <code>Makefile</code>
+target <code>phase3-e2e</code></td>
+<td><strong>Closed.</strong> Production <code>src/main.cu</code> now
+starts the normal daemon/self-test path only. The runner owns all Phase
+3 E2E cases.</td>
 </tr>
 <tr>
 <td>Output movement is coupled to fixed MatrixSum validation</td>
@@ -1764,3 +2056,7 @@ across overlapping batches.</li>
 <li><code>PROGRESS.md</code>, <code>OVERVIEW.md</code>, and this
 implementation plan match the implemented state.</li>
 </ul>
+
+</div>
+</body>
+</html>

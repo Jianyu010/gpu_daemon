@@ -36,6 +36,10 @@ DeviceAgent::DeviceAgent(int physical_gpu, int logical_id)
 DeviceAgent::~DeviceAgent()
 {
     printf("[Host] entered destructor\n");
+    Stop();
+    StopAllThreads();
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    CUDA_CHECK(cudaDeviceSynchronize());
 
     int current_device;
     cudaError_t err = cudaGetDevice(&current_device);
@@ -103,7 +107,6 @@ DeviceAgent::~DeviceAgent()
         if (d_ibuf_[i]) CUDA_CHECK(cudaFree(d_ibuf_[i]));
     }
 
-    StopAllThreads();
 }
 
 bool DeviceAgent::Initialize()
@@ -159,44 +162,6 @@ void DeviceAgent::CheckOutputBufferStatus()
         printf("[Buffer] Output #%d: %s\n", i,
             BufferStatusToString(h_tob_[i]->status.load(cuda::memory_order_acquire)));
     }
-}
-
-bool DeviceAgent::SampleFirstReadyOutput(float* out_value)
-{
-    if (out_value == nullptr) return false;
-
-    cudaSetDevice(gpu_);
-    // B_READY is the only unambiguous completed-output state. MoveOut changes
-    // B_READY -> B_INUSE, copies to host, then cudaMemset()s the device buffer
-    // before flipping it back to B_CLEANED; sampling B_INUSE can therefore race
-    // with that zeroing path and observe stale zeros.
-    int seen_counts[6] = {0, 0, 0, 0, 0, 0};  // index = BufferStatus value
-    for (int attempt = 0; attempt < 20000; attempt++) {
-        for (int i = 0; i < N_TOKEN_BUFFER; i++) {
-            BufferStatus st = h_tob_[i]->status.load(cuda::memory_order_acquire);
-            int sti = static_cast<int>(st);
-            if (sti >= 0 && sti < 6) seen_counts[sti]++;
-            if (st != B_READY) continue;
-            float* d_ptr = h_tob_[i]->matrix;
-            if (d_ptr == nullptr) continue;
-            cudaError_t err = cudaMemcpy(out_value, d_ptr, sizeof(float),
-                                         cudaMemcpyDeviceToHost);
-            if (err != cudaSuccess) {
-                fprintf(stderr,
-                    "[DeviceAgent gpu=%d] SampleFirstReadyOutput cudaMemcpy failed: %s\n",
-                    gpu_, cudaGetErrorString(err));
-                return false;
-            }
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-    }
-    fprintf(stderr,
-        "[DeviceAgent gpu=%d] SampleFirstReadyOutput timed out. status histogram: "
-        "READY=%d INUSE=%d FILLING=%d STALED=%d CLEANED=%d ERROR=%d\n",
-        gpu_, seen_counts[0], seen_counts[1], seen_counts[2],
-        seen_counts[3], seen_counts[4], seen_counts[5]);
-    return false;
 }
 
 void DeviceAgent::CheckTokenQueueStatus()

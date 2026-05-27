@@ -157,6 +157,21 @@ void HostScheduler::WaitForStop()
 
 void HostScheduler::Shutdown()
 {
+    {
+        std::lock_guard<std::mutex> lk(feeder_mutex_);
+        feeder_stop_ = true;
+    }
+    feeder_cv_.notify_all();
+    if (feeder_thread_.joinable())    feeder_thread_.join();
+    if (self_test_thread_.joinable()) self_test_thread_.join();
+
+    for (int i = 0; i < N_DEVICES; i++) {
+        if (agents_[i]) agents_[i]->Stop();
+    }
+    for (int i = 0; i < N_DEVICES; i++) {
+        agents_[i].reset();
+    }
+
     for (int i = 0; i < N_DEVICES; i++) {
         if (streams_[i]) {
             cudaSetDevice(gpu_ids_[i]);
@@ -169,19 +184,9 @@ void HostScheduler::Shutdown()
             memcpy_streams_[i] = nullptr;
         }
     }
-    {
-        std::lock_guard<std::mutex> lk(feeder_mutex_);
-        feeder_stop_ = true;
-    }
-    feeder_cv_.notify_all();
-    if (feeder_thread_.joinable())    feeder_thread_.join();
-    if (self_test_thread_.joinable()) self_test_thread_.join();
     if (h_router_map_) {
         cudaFreeHost(h_router_map_);
         h_router_map_ = nullptr;
-    }
-    for (int i = 0; i < N_DEVICES; i++) {
-        agents_[i].reset();
     }
 }
 
@@ -207,18 +212,6 @@ void HostScheduler::CheckOutputBufferStatus()
         printf("[Scheduler] gpu %d:\n", i);
         agents_[i]->CheckOutputBufferStatus();
     }
-}
-
-bool HostScheduler::SampleFirstReadyOutput(float* out_value, int* out_device_idx)
-{
-    if (out_value == nullptr) return false;
-    for (int i = 0; i < N_DEVICES; i++) {
-        if (agents_[i] && agents_[i]->SampleFirstReadyOutput(out_value)) {
-            if (out_device_idx) *out_device_idx = i;
-            return true;
-        }
-    }
-    return false;
 }
 
 void HostScheduler::CheckTokenQueueStatus()

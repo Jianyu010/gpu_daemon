@@ -43,6 +43,13 @@ without relaunching the persistent kernel.
     sample=1.76159 PASS=yes`.
   - All tests use `SubmitToken`/`FetchResult` sentinel protocol; `SampleFirstReadyOutput`
     no longer called from Phase 3 test paths.
+- 2026-05-27 cleanup: Phase 3 E2E probes moved from `src/main.cu` to
+  `tests/phase3_e2e_runner.cu`, built by `make phase3-e2e` as
+  `build/phase3_e2e_runner`. Run with:
+  `./build/phase3_e2e_runner <gpu0> <gpu1> <gpu2> --case multistage` or
+  `--all`. Legacy `TAPID_PHASE3_*` env vars remain accepted by the runner only.
+  `DeviceAgent::SampleFirstReadyOutput` and `HostScheduler::SampleFirstReadyOutput`
+  were removed from runtime classes.
 - Post-run `nvidia-smi` showed no leftover compute processes and idle GPUs.
 
 ## Initial Baseline
@@ -1028,7 +1035,11 @@ capable from the start, even if the first smoke test uses a small compatibility 
 
 ### Task 7: Add A Developer-Facing Command Exercise Path
 
-**Status:** Done — `TAPID_PHASE3_EXERCISE_COMMANDS` env var in `main.cu` issues `set_pipeline` + `update_directive` after 100ms startup delay. D7 status-bearing completion makes timing deterministic. Verified on Node_H200: both commands return `result=1` (Ok).
+**Status:** Done — the command exercise now lives in `tests/phase3_e2e_runner.cu`
+as `--case exercise` (or legacy `TAPID_PHASE3_EXERCISE_COMMANDS=1` on the runner).
+It issues `set_pipeline` + `update_directive` after startup. D7 status-bearing
+completion makes timing deterministic. Verified on Node_H200: both commands return
+`result=1` (Ok).
 
 **Files:**
 - Modify: `src/main.cu`, or create a dedicated test/demo entry point if preferred.
@@ -1050,7 +1061,13 @@ capable from the start, even if the first smoke test uses a small compatibility 
 
 ### Task 8: Verify Runtime Pipeline Switching
 
-**Status:** Done (single-stage switching) — command exercise sets and updates same MatrixSum pipeline; output values remain correct after update. Descriptor update takes effect on next `ReadPipelineSnapshot` call at start of next issue cycle (snapshot is per-batch). A two-pipeline distinguishable smoke path exists behind `TAPID_PHASE3_TWO_PIPELINE=1`, but it currently depends on the temporary `SampleFirstReadyOutput` runtime hook described in the scaffolding note below. Multi-stage execution is covered separately by Phase 3C Tasks 9-13.
+**Status:** Done (single-stage switching) — command exercise sets and updates same
+MatrixSum pipeline; output values remain correct after update. Descriptor update takes
+effect on next `ReadPipelineSnapshot` call at start of next issue cycle (snapshot is
+per-batch). A two-pipeline distinguishable smoke path lives in
+`tests/phase3_e2e_runner.cu` as `--case two-pipeline` and uses the
+`SubmitToken`/`FetchResult` sentinel protocol. Multi-stage execution is covered
+separately by Phase 3C Tasks 9-13.
 
 **Files:**
 - Modify or create test/demo files according to D11's comprehensive validation strategy.
@@ -1076,21 +1093,20 @@ capable from the start, even if the first smoke test uses a small compatibility 
 
 ### Pre-3C Cleanup: Verification Scaffolding Boundary
 
-These items are useful to make Phase 3B/3C observable on a live persistent daemon, but
-they should not silently become stable runtime API.
+These items made Phase 3B/3C observable on a live persistent daemon, but should not
+silently become stable runtime API.
 
-- `DeviceAgent::SampleFirstReadyOutput` and `HostScheduler::SampleFirstReadyOutput` are
-  Task 8 / Phase 3C verification scaffolding, not production API. Remove them before
-  stable runtime API work, or move the logic into a standalone integration/debug harness.
-  Reason: the helper
-  reaches into private runtime internals (`h_tob_`, `gpu_`, and raw output matrix pointers),
-  samples whichever device/buffer first happens to be `B_READY`, has no batch or
-  descriptor identity, and encodes timing assumptions around the host move-out thread. That is
-  acceptable for a smoke check but not for core scheduler/device-agent surface area.
-- `TAPID_PHASE3_EXERCISE_COMMANDS`, `TAPID_PHASE3_TWO_PIPELINE`, and
-  `TAPID_PHASE3_DESCRIPTOR_STRESS` in `src/main.cu` are live-daemon integration probes. Keep
-  them while Phase 3C is being verified if they remain the fastest CUDA smoke path, then move
-  them to a dedicated integration runner or diagnostic binary before stable runtime cleanup.
+- `DeviceAgent::SampleFirstReadyOutput` and `HostScheduler::SampleFirstReadyOutput`
+  were removed in the 2026-05-27 cleanup. The old helper reached into private runtime
+  internals (`h_tob_`, `gpu_`, and raw output matrix pointers), sampled whichever
+  device/buffer first happened to be `B_READY`, and had no batch or descriptor identity.
+  Phase 3 tests now use `SubmitToken`/`FetchResult`.
+- `TAPID_PHASE3_EXERCISE_COMMANDS`, `TAPID_PHASE3_TWO_PIPELINE`,
+  `TAPID_PHASE3_MULTISTAGE`, `TAPID_PHASE3_DESCRIPTOR_STRESS`,
+  `TAPID_PHASE3_ROWSTRIPE`, `TAPID_PHASE3_CROSSSTRIPE`, `TAPID_PHASE3_FULLBARRIER`,
+  and `TAPID_PHASE3_UPDATE_TWOSTAGE` moved out of `src/main.cu` into
+  `tests/phase3_e2e_runner.cu`. Prefer CLI cases (`--case two-pipeline`, `--all`);
+  the legacy env vars are accepted by the runner for compatibility with older runbooks.
 - `MonitorAndMoveDataToHost`, `MoveDataToHostAndCompare`, and `CompareResults` still hardwire
   demo output validation to `TEST_INPUT_VALUE` / `TEST_OUTPUT_VALUE`. Phase 3C can reuse that
   for bring-up, but stable data egress should not compare every output buffer against a fixed
@@ -1347,13 +1363,13 @@ baseline is live, but the items below remain before treating the runtime as stab
 | ~~`ApplySetPipeline` accepts `n_stages > 1` while runtime only executes stage 0~~ | safety gap, patched 2026-05-25; superseded 2026-05-26 | `coordinate_daemons.cu` | **Closed and superseded.** The temporary rejection gate protected pre-3C runtime. Phase 3C removed it; `TAPID_PHASE3_DESCRIPTOR_STRESS=1` now verifies `multi_stage_accepted=yes`. |
 | ~~`set_pipeline` does not validate `MAX_BARRIER_FREE_DEPTH`~~ | G8, patched 2026-05-25 | `coordinate_daemons.cu` (`ApplySetPipeline` lines 17-30) | **Closed.** Walks `stages[]` counting consecutive non-`FullBarrier` runs; rejects with `InvalidPayload` if any run > `MAX_BARRIER_FREE_DEPTH`. |
 | ~~`SendCommand` only claims `ready==0` slots~~ | G1, patched 2026-05-25 | `src/device_agent.cu` (`SendCommand`) | **Closed.** Claim loop accepts `ready==0` and `ready==2`; resets to `ready=0` before write. Frees timed-out-then-completed slots. |
-| ~~Task 8 two-pipeline test not formal~~ | D11, closed 2026-05-25 | `src/main.cu` (`TAPID_PHASE3_TWO_PIPELINE=1`), `src/device_agent.cu::SampleFirstReadyOutput`, `src/host_scheduler.cu::SampleFirstReadyOutput` | **Closed as a smoke harness.** Real distinguishable-output test: known-input fixture (`TEST_INPUT_VALUE = 1.0`, expert 1 weights = 1.0) gives closed-form expected outputs (MatrixSum -> 2.0, Gemm -> `EXPERT_DIM_0` = 8192, separated by ~4096x). Exercise sets each pipeline, waits for in-flight drain, DtoH-samples output[0], asserts both values match within tolerance and are distinguishable. Remaining cleanup: the sampling hook itself is test scaffolding and must be removed from runtime classes or moved to a standalone harness before stable runtime API work. |
-| `SampleFirstReadyOutput` is runtime-class test scaffolding | D11/D12 cleanup | `src/device_agent.cu::SampleFirstReadyOutput`, `include/device_agent.cuh`, `src/host_scheduler.cu::SampleFirstReadyOutput`, `include/host_scheduler.cuh` | No longer called from Phase 3 test paths — all tests now use `SubmitToken`/`FetchResult`. Functions remain in codebase but are unused by any active probe. Remove before stable runtime API work. |
-| ~~G6 stress harness not present~~ | G6, closed 2026-05-26 | `src/main.cu` (`TAPID_PHASE3_DESCRIPTOR_STRESS=1`) | **Closed as an env-gated harness.** Runs 16 x (`set_pipeline` + `update_directive`) plus two-stage `MatrixSum -> ReLU` acceptance. Node_H200: `ok_count=32/32 multi_stage_accepted=yes (result=1)`. |
-| ~~RowStripe/CrossStripe/FullBarrier not hardware-E2E verified~~ | G8, closed 2026-05-26 | `src/scheduler_daemons.cu`, `src/main.cu` | **Closed.** Bug fixed: `PromoteReadyWaitingJobs` used `OMNI_RETRY_LIMIT` + `return` on pq-full, blocking ScoreBoardWatcher. Fix: `PQ_ENQUEUE_RETRY = 1M` + `continue`. All four dep types pass on Node_H200 L20X ×3. |
-| ~~Two-stage-to-two-stage update boundary not formalized~~ | D11/G6, closed 2026-05-26 | `src/main.cu` (`TAPID_PHASE3_UPDATE_TWOSTAGE=1`) | **Closed.** `transition_observed=yes PASS=yes` on Node_H200. |
+| ~~Task 8 two-pipeline test not formal~~ | D11, closed 2026-05-25; moved 2026-05-27 | `tests/phase3_e2e_runner.cu` (`--case two-pipeline` or legacy `TAPID_PHASE3_TWO_PIPELINE=1`) | **Closed as a smoke harness.** Real distinguishable-output test: known-input fixture (`TEST_INPUT_VALUE = 1.0`, expert 1 weights = 1.0) gives closed-form expected outputs (MatrixSum -> 2.0, ElemMul -> 1.0). The runner submits sentinel tokens through `SubmitToken` and reads results through `FetchResult`. |
+| ~~`SampleFirstReadyOutput` is runtime-class test scaffolding~~ | D11/D12 cleanup, closed 2026-05-27 | removed from `DeviceAgent` and `HostScheduler` | **Closed.** All Phase 3 tests use `SubmitToken`/`FetchResult`; no runtime-class sampling hook remains. |
+| ~~G6 stress harness not present~~ | G6, closed 2026-05-26; moved 2026-05-27 | `tests/phase3_e2e_runner.cu` (`--case descriptor-stress`) | **Closed as an integration harness.** Runs 16 x (`set_pipeline` + `update_directive`) plus two-stage acceptance and live multistage mutation. Node_H200: `ok_count=32/32 multi_stage_accepted=yes (result=1)`. |
+| ~~RowStripe/CrossStripe/FullBarrier not hardware-E2E verified~~ | G8, closed 2026-05-26; moved 2026-05-27 | `src/scheduler_daemons.cu`, `tests/phase3_e2e_runner.cu` | **Closed.** Bug fixed: `PromoteReadyWaitingJobs` used `OMNI_RETRY_LIMIT` + `return` on pq-full, blocking ScoreBoardWatcher. Fix: `PQ_ENQUEUE_RETRY = 1M` + `continue`. All four dep types pass on Node_H200 L20X ×3. |
+| ~~Two-stage-to-two-stage update boundary not formalized~~ | D11/G6, closed 2026-05-26; moved 2026-05-27 | `tests/phase3_e2e_runner.cu` (`--case update-twostage`) | **Closed.** `transition_observed=yes PASS=yes` on Node_H200. |
 | Full shape compatibility/JIT semantics incomplete | G2/G8, Task 12 | `src/scheduler_daemons.cu`, command validation path | Baseline assumes same-shape 2D stages. Runtime tile metadata exists, but static compatibility rejection and richer per-stage extents remain. |
-| Env-gated Phase 3 probes live in production `main.cu` | D11/D12 cleanup | `src/main.cu` (`TAPID_PHASE3_EXERCISE_COMMANDS`, `TAPID_PHASE3_TWO_PIPELINE`, `TAPID_PHASE3_MULTISTAGE`, `TAPID_PHASE3_DESCRIPTOR_STRESS`) | Hard to make fully standalone because they need the persistent daemon alive, but they should not remain in the production entry point long-term. Keep only while they are the fastest local/Node_H200 smoke path, then move to a dedicated integration runner or diagnostic binary. |
+| ~~Env-gated Phase 3 probes live in production `main.cu`~~ | D11/D12 cleanup, closed 2026-05-27 | `tests/phase3_e2e_runner.cu`, `Makefile` target `phase3-e2e` | **Closed.** Production `src/main.cu` now starts the normal daemon/self-test path only. The runner owns all Phase 3 E2E cases. |
 | Output movement is coupled to fixed MatrixSum validation | D10/D11 cleanup | `src/device_agent.cu::MonitorAndMoveDataToHost`, `MoveDataToHostAndCompare`, `CompareResults`; `include/config.cuh` (`TEST_INPUT_VALUE`, `TEST_OUTPUT_VALUE`) | Useful for bring-up and regression smoke tests, but stable runtime output egress should not assume every completed buffer equals the MatrixSum fixture. Split data movement from validation, or gate fixture comparison behind an explicit test mode. |
 | High-volume diagnostics are unconditional | D12 cleanup | `src/main.cu` 100ms status sweep; `src/device_agent.cu` allocation/destructor/monitor prints; `src/scheduler_daemons.cu` tile-count prints; help-coordination traces | Not a Phase 3C functional blocker, but it will make long-running pipeline tests noisy and can hide real failures. Gate behind debug flags or a diagnostic logging mode before stable runtime tests. |
 

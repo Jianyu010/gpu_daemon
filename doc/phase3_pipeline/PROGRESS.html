@@ -1,3 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 3 Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase3_pipeline</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 3 Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
 <h1 id="phase-3-progress">Phase 3 Progress</h1>
 <p><strong>Status: COMPLETE</strong></p>
 <hr />
@@ -7,7 +142,7 @@
 implementation.</p>
 <hr />
 <h2 id="implementation-checklist">Implementation Checklist</h2>
-<h3 id="data-structures-buffer_types.cuh">Data Structures
+<h3 id="data-structures-buffer_typescuh">Data Structures
 (buffer_types.cuh)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox"
@@ -21,7 +156,7 @@ struct with type enum + payload + ready flag</label></li>
 checked="" /><code>HostCommandQueue</code> struct (CMD_QUEUE_DEPTH
 slots)</label></li>
 </ul>
-<h3 id="deviceconfig-device_config.cuh">DeviceConfig
+<h3 id="deviceconfig-device_configcuh">DeviceConfig
 (device_config.cuh)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox" checked="" />Add
@@ -34,7 +169,7 @@ slots)</label></li>
 <code>ibuf[0..MAX_BARRIER_FREE_DEPTH]</code> intermediate HBM
 buffers</label></li>
 </ul>
-<h3 id="hostcommanddecoder-coordinate_daemons.cu">HostCommandDecoder
+<h3 id="hostcommanddecoder-coordinate_daemonscu">HostCommandDecoder
 (coordinate_daemons.cu)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox"
@@ -48,8 +183,7 @@ write protocol</label></li>
 <li><label><input type="checkbox" checked="" />Block 6 case in
 <code>omni_entry</code> switch</label></li>
 </ul>
-<h3 id="block-renumbering-config.cuh">Block Renumbering
-(config.cuh)</h3>
+<h3 id="block-renumbering-configcuh">Block Renumbering (config.cuh)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox"
 checked="" /><code>N_DAEMON_BLOCKS</code> 6 → 7</label></li>
@@ -59,7 +193,7 @@ correct</label></li>
 <li><label><input type="checkbox" checked="" />Update block comments
 throughout codebase</label></li>
 </ul>
-<h3 id="jobissuer-changes-scheduler_daemons.cu">JobIssuer Changes
+<h3 id="jobissuer-changes-scheduler_daemonscu">JobIssuer Changes
 (scheduler_daemons.cu)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox" checked="" />Seqlock read of
@@ -82,8 +216,7 @@ from the same per-token descriptor snapshot and parked in the ScoreBoard
 outputs through <code>DeviceConfig::ibuf[]</code>; only the final stage
 writes the host-visible <code>TokenOutBuffer</code>.</label></li>
 </ul>
-<h3
-id="scoreboardwatcher-changes-scheduler_daemons.cu">ScoreBoardWatcher
+<h3 id="scoreboardwatcher-changes-scheduler_daemonscu">ScoreBoardWatcher
 Changes (scheduler_daemons.cu)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
@@ -101,7 +234,7 @@ mark <code>B_READY</code> on final-stage completion (G3); WaitingList
 capacity recycles implicitly via FIFO drain — no per-batch slot
 release</label></li>
 </ul>
-<h3 id="worker-loop-changes-workers.cuh-srcworkers.cu">Worker Loop
+<h3 id="worker-loop-changes-workerscuh--srcworkerscu">Worker Loop
 Changes (workers.cuh / src/workers.cu)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
@@ -114,7 +247,7 @@ asymmetric drain: fully drain <code>PromotionQueue</code>, then pop ONE
 from <code>ReadyQueue</code>, then re-check <code>PromotionQueue</code>
 (G4)</label></li>
 </ul>
-<h3 id="jobissuer-multi-stage-path-scheduler_daemons.cu">JobIssuer
+<h3 id="jobissuer-multi-stage-path-scheduler_daemonscu">JobIssuer
 Multi-Stage Path (scheduler_daemons.cu)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
@@ -136,8 +269,8 @@ counter</label></li>
 checked="" /><code>ApplySetPipeline</code> rejected
 <code>n_stages &gt; 1</code> with <code>InvalidPayload</code> until
 Phase 3C lands. <code>src/coordinate_daemons.cu</code> lines 11-15.
-Prevents the “silent stage-0 only, <code>B_READY</code> marked as if
-final” failure mode. Verified via container compile + contract tests
+Prevents the "silent stage-0 only, <code>B_READY</code> marked as if
+final" failure mode. Verified via container compile + contract tests
 2026-05-25. <strong>Superseded 2026-05-26:</strong> Phase 3C baseline is
 live and this temporary gate is removed;
 <code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> now verifies two-stage
@@ -158,28 +291,28 @@ wraparound (G1).</label></li>
 two-pipeline test (real output-diff): controlled fixture uses
 <code>TEST_INPUT_VALUE = 1.0</code> and expert 1 weights = 1.0, giving
 closed-form <code>MatrixSum -&gt; 2.0</code> and
-<code>Gemm -&gt; EXPERT_DIM_0 = 8192</code>.
-<code>TAPID_PHASE3_TWO_PIPELINE=1</code> sets each pipeline, waits for
-in-flight drain, DtoH-samples <code>output[0]</code> from the first
-<code>B_READY</code> <code>TokenOutBuffer</code> via new
-<code>DeviceAgent::SampleFirstReadyOutput</code> +
-<code>HostScheduler::SampleFirstReadyOutput</code>, asserts both values
-match within tolerance AND are distinguishable. Prints
-<code>PASS=yes/NO</code>. Compile + static-asserts green via container;
-Node_H200 evidence recorded below.</label></li>
+<code>ElemMul -&gt; 1.0</code>. The Phase 3 E2E runner's
+<code>--case two-pipeline</code> path sets each pipeline, sends sentinel
+tokens with <code>SubmitToken</code>, reads them with
+<code>FetchResult</code>, and asserts both values match within tolerance
+AND are distinguishable. Prints <code>PASS=yes/NO</code>. Compile +
+static-asserts green via container; Node_H200 evidence recorded
+below.</label></li>
 <li><label><input type="checkbox" checked="" />G6 stress:
 <code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> env path runs 16 ×
 (<code>set_pipeline</code> + <code>update_directive</code>) then sends a
-two-stage <code>MatrixSum -&gt; ReLU</code> payload and asserts
-multi-stage acceptance. Lives in <code>src/main.cu</code>. Companion
-static asserts added to <code>tests/phase3_contracts.cu</code> lock the
-constants and <code>JobQueue</code> layout the Phase 3C patch path
-relies on.</label></li>
+two-stage <code>MatrixSum -&gt; SiLU</code> payload and asserts
+multi-stage acceptance. Lives in
+<code>tests/phase3_e2e_runner.cu</code>; build with
+<code>make phase3-e2e</code>. Companion static asserts added to
+<code>tests/phase3_contracts.cu</code> lock the constants and
+<code>JobQueue</code> layout the Phase 3C patch path relies
+on.</label></li>
 <li><label><input type="checkbox" checked="" />Add
 <code>JobWaitingList</code> + <code>PromotionQueue</code> type
 definitions in <code>include/buffer_types.cuh</code> (aliases / clones
 of <code>JobQueue</code>) and verify HBM budget:
-<code>N_SCORE_BOARD × sizeof(JobQueue) + N_WORKERS_PER_DEVICE ×     sizeof(JobQueue)</code>
+<code>N_SCORE_BOARD × sizeof(JobQueue) + N_WORKERS_PER_DEVICE × sizeof(JobQueue)</code>
 is comfortably below H200/L20X headroom at
 <code>JOBQUEUE_CAPACITY = 128</code>. Contract compilation locks the
 layout.</label></li>
@@ -191,7 +324,7 @@ re-verification:</strong> reran <code>make ...</code> and
 on 2026-05-26. Added <code>TAPID_PHASE3_MULTISTAGE=1</code> for the
 direct Phase 3C runtime smoke.</label></li>
 </ul>
-<h3 id="deviceagent-changes-device_agent.cu">DeviceAgent Changes
+<h3 id="deviceagent-changes-device_agentcu">DeviceAgent Changes
 (device_agent.cu)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox" checked="" />Allocate pinned
@@ -211,12 +344,12 @@ serialization thread + <code>SendCommand()</code> method</label></li>
 3C intermediate HBM buffers</label></li>
 <li><label><input type="checkbox" checked="" />Allocate and expose
 per-worker <code>PromotionQueue</code>s</label></li>
-<li><label><input type="checkbox" checked="" />Tighten
-<code>SampleFirstReadyOutput</code> to sample only <code>B_READY</code>,
-avoiding the <code>B_INUSE</code>/<code>cudaMemset</code> race in the
-diagnostic smoke harness</label></li>
+<li><label><input type="checkbox" checked="" />Remove obsolete
+<code>SampleFirstReadyOutput</code> diagnostic hook from
+<code>DeviceAgent</code>/<code>HostScheduler</code>; Phase 3 tests use
+<code>SubmitToken</code>/<code>FetchResult</code></label></li>
 </ul>
-<h3 id="hostscheduler-changes-host_scheduler.cu">HostScheduler Changes
+<h3 id="hostscheduler-changes-host_schedulercu">HostScheduler Changes
 (host_scheduler.cu)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox"
@@ -297,13 +430,13 @@ tests pass. E2E runs: <code>TAPID_PHASE3_EXERCISE_COMMANDS=1</code> →
 <code>set_pipeline result=1</code> and
 <code>update_directive result=1</code> (regression preserved after
 patches). <code>TAPID_PHASE3_TWO_PIPELINE=1</code> →
-<code>MatrixSum sample[gpu0]=2 expected=2      match=yes</code>,
+<code>MatrixSum sample[gpu0]=2 expected=2 match=yes</code>,
 <code>Gemm sample[gpu0]=8192 expected=8192 match=yes</code>,
 <code>distinguishable=yes PASS=yes</code> — Task 8
 distinguishable-output verification confirmed on real GPUs.
 <code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> →
-<code>ok_count=32/32      multi_stage_rejected=yes (result=3)</code> —
-16 × (set_pipeline + update_directive) all <code>Ok</code>, and the
+<code>ok_count=32/32 multi_stage_rejected=yes (result=3)</code> — 16 ×
+(set_pipeline + update_directive) all <code>Ok</code>, and the
 <code>n_stages &gt; 1</code> Phase 3C gate correctly returns
 <code>InvalidPayload</code> (= <code>3</code>). Superseded by the
 2026-05-26 Phase 3C baseline, where descriptor stress now expects
@@ -365,7 +498,7 @@ four dep types pass on L20X ×3, CUDA 13.0, <code>ARCH=sm_89</code>:</p>
 <code>transition_observed=yes PASS=yes</code></li>
 </ul></li>
 </ul>
-<h2 id="phase-3d-gaps-all-closed-2026-05-26">Phase 3D Gaps — All Closed
+<h2 id="phase-3d-gaps--all-closed-2026-05-26">Phase 3D Gaps — All Closed
 (2026-05-26)</h2>
 <ul>
 <li><del><code>RowStripe</code>, <code>CrossStripe</code>,
@@ -373,14 +506,15 @@ four dep types pass on L20X ×3, CUDA 13.0, <code>ARCH=sm_89</code>:</p>
 verified on Node_H200 2026-05-26.</li>
 <li><del>Two-stage-to-two-stage update</del>:
 <code>TAPID_PHASE3_UPDATE_TWOSTAGE=1</code> verified.</li>
-<li><code>SampleFirstReadyOutput</code> is no longer called from Phase 3
-test paths (replaced by
-<code>SubmitToken</code>/<code>FetchResult</code>), but the function
-remains in <code>DeviceAgent</code>/<code>HostScheduler</code>. Remove
-before stable runtime API work.</li>
-<li>Env-gated Phase 3 probes (<code>TAPID_PHASE3_*</code>) still live in
-production <code>main.cu</code>. Move to a dedicated integration runner
-or diagnostic binary before stable API work.</li>
+<li><del><code>SampleFirstReadyOutput</code> runtime scaffolding</del>:
+removed from <code>DeviceAgent</code>/<code>HostScheduler</code> on
+2026-05-27.</li>
+<li><del>Env-gated Phase 3 probes in production
+<code>main.cu</code></del>: moved to
+<code>tests/phase3_e2e_runner.cu</code> on 2026-05-27. Build with
+<code>make phase3-e2e</code>; run
+<code>./build/phase3_e2e_runner &lt;gpu0&gt; &lt;gpu1&gt; &lt;gpu2&gt; --case multistage</code>
+or <code>--all</code>.</li>
 </ul>
 <h2 id="closed-since-last-checkpoint-2026-05-26">Closed Since Last
 Checkpoint (2026-05-26)</h2>
@@ -388,6 +522,9 @@ Checkpoint (2026-05-26)</h2>
 <li><del><code>SampleFirstReadyOutput</code> race</del>: replaced by
 <code>SubmitToken</code>/<code>FetchResult</code> sentinel protocol in
 all Phase 3 test paths. Verified on Node_H200 2026-05-26.</li>
+<li><del>Phase 3 E2E harness in production main</del>: extracted to
+<code>tests/phase3_e2e_runner.cu</code>; <code>src/main.cu</code> now
+starts only the daemon/self-test path.</li>
 <li><del>Output movement coupled to <code>TEST_OUTPUT_VALUE = 2.0</code>
 on production path</del>: <code>MoveDataToHost</code> (renamed from
 <code>MoveDataToHostAndCompare</code>) calls
@@ -402,3 +539,7 @@ fully implemented and verified on Node_H200 2026-05-26.</li>
 <li>Token metadata compatibility policy (Task 14): policy written and
 documented.</li>
 </ul>
+
+</div>
+</body>
+</html>

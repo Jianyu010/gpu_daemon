@@ -51,7 +51,7 @@ __device__ T* FetchBuffer(
 {
     uint32_t buffer_idx = (cursor != nullptr) ? *cursor : 0;
 
-    while (true) {
+    while (ShouldRun()) {
         T* this_buffer = buf[buffer_idx];
 
         if (this_buffer->status.load(cuda::memory_order_acquire) == old_status) {

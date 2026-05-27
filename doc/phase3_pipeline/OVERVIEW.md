@@ -22,10 +22,12 @@ applies host-written commands atomically on-device.
   `PromotionQueue`s, and workers drain promotion work before stage-0 work. Node_H200
   verified `MatrixSum -> SiLU` (`TileLocal` dep) with `TAPID_PHASE3_MULTISTAGE=1`.
   Phase 2.5 I/O interface (`SubmitToken`/`FetchResult`/`ResultStore`) is live; all
-  Phase 3 tests use sentinel tokens instead of `SampleFirstReadyOutput`.
-- Phase 3D (Tasks 14-15): in progress. Token metadata compatibility policy written
-  and implemented (Task 14). RowStripe/CrossStripe/FullBarrier E2E and two-stage
-  update boundary tests pending before Phase 3 can be closed.
+  Phase 3 tests use sentinel tokens.
+- Phase 3D (Tasks 14-15): complete for the current Phase 3 scope. Token metadata
+  compatibility policy is written and implemented. RowStripe/CrossStripe/FullBarrier
+  E2E, two-stage update boundary, and descriptor stress probes live in
+  `tests/phase3_e2e_runner.cu`; build with `make phase3-e2e` and run
+  `./build/phase3_e2e_runner <gpu0> <gpu1> <gpu2> --all`.
 
 ---
 
