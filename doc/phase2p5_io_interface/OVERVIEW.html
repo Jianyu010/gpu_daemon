@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 2.5 — Real I/O Interface</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 2.5 — Real I/O Interface</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-25--real-io-interface">Phase 2.5 — Real I/O Interface</h1>
+<h2 id="goal">Goal</h2>
+<p>Decouple the data path from the test harness. After this phase:</p>
+<ul>
+<li>External callers submit requests via
+<code>SubmitToken(request_id, data, n)</code>. <code>DataFeeder</code>
+is the pinned-buffer bridge — <code>SubmitToken</code> feeds its
+queue.</li>
+<li><code>MoveOut</code> auto-saves each completed result to a
+<code>ResultStore</code> (in-RAM map keyed by <code>request_id</code>)
+before the <code>TokenOutBuffer</code> slot is recycled. Results are
+never lost to buffer overwrite.</li>
+<li>Callers retrieve results via <code>FetchResult(request_id)</code>,
+which blocks until the result is ready or a timeout elapses.</li>
+<li><code>expert_id</code> is internal routing metadata, not exposed to
+callers. Output is identified by <code>request_id</code> only.</li>
+<li><code>CompareResults</code> moves out of the production move-out
+path and remains only as a test utility.</li>
+</ul>
+<p>This phase has no dependency on Phase 3 or later. It is inserted here
+because Phase 3 is the first point where the hardcoded test harness
+became a real obstacle to observable correctness.</p>
+<h2 id="status-core-complete">Status: CORE COMPLETE</h2>
+<p>The core Phase 2.5 bridge is implemented and hardware-smoked on
+Node_H200. The current code provides <code>SubmitToken</code>, a feeder
+queue, request-id propagation, shared <code>ResultStore</code>, and
+<code>FetchResult</code>. A focused Node_H200 E2E run on 2026-05-26
+verified request-id based output retrieval across a pipeline switch:</p>
+<pre class="text"><code>timeout 30s env TAPID_PHASE3_TWO_PIPELINE=1 ./build/tapid_test 0 1 2
+RC=124
+[Phase3 TwoPipeline] set_pipeline MatrixSum result=1 sample=2 expected=2 match=yes
+[Phase3 TwoPipeline] set_pipeline ElemMul   result=1 sample=1 expected=1 match=yes
+[Phase3 TwoPipeline] transition_observed=yes PASS=yes</code></pre>
+<p><code>RC=124</code> is expected because the daemon is persistent and
+the harness uses <code>timeout</code> to stop it.</p>
+<p>Remaining items are hardening and API polish:</p>
+<ul>
+<li>validate <code>expert_hint</code> and <code>n_elements</code> before
+indexing/copying;</li>
+<li>report dropped/error requests explicitly instead of surfacing only
+timeouts;</li>
+<li>add bounded queues/stores or consume all generated self-test
+requests;</li>
+<li>replace the empty-vector timeout sentinel with a status-bearing
+result before external bindings depend on the API;</li>
+<li>move env-gated probes/self-test behavior out of production
+<code>main.cu</code>.</li>
+</ul>
+<hr />
+<h2 id="motivation">Motivation</h2>
+<h3 id="current-coupling">Current coupling</h3>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Current</th>
+<th>Required</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DataFeeder</code></td>
+<td>Loops forever, fills pinned buffer with
+<code>TEST_INPUT_VALUE = 1.0f</code></td>
+<td>Queue draining <code>SubmitToken</code> requests; caller provides
+data</td>
+</tr>
+<tr>
+<td><code>MoveDataToHostAndCompare</code></td>
+<td>DtoH copy →
+<code>CompareResults(data, TEST_OUTPUT_VALUE)</code></td>
+<td>DtoH copy → save to <code>ResultStore</code> by
+<code>request_id</code></td>
+</tr>
+<tr>
+<td>Output delivery</td>
+<td>Logged to stdout, result discarded</td>
+<td>Held in <code>ResultStore</code> until caller calls
+<code>FetchResult</code></td>
+</tr>
+<tr>
+<td>Output identifier</td>
+<td>None (or <code>expert_id</code>, internal routing detail)</td>
+<td><code>request_id</code> assigned by caller at
+<code>SubmitToken</code> time</td>
+</tr>
+</tbody>
+</table>
+<h3 id="why-results-must-be-auto-saved">Why results must be
+auto-saved</h3>
+<p><code>TokenOutBuffer</code> is a fixed-size ring.
+<code>MoveOut</code> recycles each slot immediately after DtoH copy. If
+the caller is not ready to receive at that exact moment, the result is
+lost. The <code>ResultStore</code> decouples the fast GPU-driven recycle
+from the slower caller-driven fetch.</p>
+<h3 id="why-expert_id-is-wrong-as-output-identifier">Why
+<code>expert_id</code> is wrong as output identifier</h3>
+<p>Expert routing is a pipeline-internal concern. In an LLM inference
+pipeline, the caller submits a token and receives a result — which
+expert processed it is irrelevant and will not be meaningful as the
+pipeline evolves toward full transformer stages.</p>
+<hr />
+<h2 id="design">Design</h2>
+<h3 id="request_id-propagation"><code>request_id</code> Propagation</h3>
+<p>Add <code>request_id</code> to <code>TokenInBuffer</code> and
+<code>TokenOutBuffer</code>. <code>InitOutBuffer</code> in
+<code>JobIssuer</code> copies
+<code>ti-&gt;request_id → to-&gt;request_id</code>, matching how
+<code>expert</code> is already propagated. <code>MoveOut</code> reads
+<code>this_to-&gt;request_id</code> to key the result in
+<code>ResultStore</code>.</p>
+<pre><code>SubmitToken(req_id=42, data, n)
+  → feeder queue: {req_id=42, data, n, expert_hint}
+       │
+DataFeeder thread
+  → TokenInBuffer.request_id = 42
+  → TokenInBuffer.expert     = expert_hint   (routing; internal)
+       │
+GPU pipeline (JobIssuer copies request_id to TokenOutBuffer)
+       │
+MoveOut
+  → DtoH copy → result[]
+  → cudaMemset (recycle buffer)
+  → ResultStore[42] = move(result)
+  → notify FetchResult waiters</code></pre>
+<h3 id="resultstore"><code>ResultStore</code></h3>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/result_store.cuh (or device_agent.cuh)</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ResultStore <span class="op">{</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="kw">public</span><span class="op">:</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> Put<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">);</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Blocks until result is available or timeout elapses.</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Returns empty vector on timeout.</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> Fetch<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>                             <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a><span class="kw">private</span><span class="op">:</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>mutex                              <span class="va">mu_</span><span class="op">;</span></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>condition_variable                 <span class="va">cv_</span><span class="op">;</span></span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>unordered_map<span class="op">&lt;</span><span class="dt">uint64_t</span><span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;&gt;</span> <span class="va">store_</span><span class="op">;</span></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>Put</code> is called from the <code>MoveOut</code> thread.
+<code>Fetch</code> is called from the caller's thread.
+<code>Fetch</code> removes the entry on success (one-shot: each result
+consumed once).</p>
+<h3 id="submittoken"><code>SubmitToken</code></h3>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/host_scheduler.cuh</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> HostScheduler<span class="op">::</span>SubmitToken<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>                                <span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data<span class="op">,</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">size_t</span> n_elements<span class="op">,</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">uint32_t</span> expert_hint<span class="op">);</span></span></code></pre></div>
+<p>Enqueues a request into <code>DataFeeder</code>'s internal queue.
+Returns immediately. <code>DataFeeder</code> thread drains the queue and
+copies data into the next <code>B_CLEANED</code>
+<code>TokenInBuffer</code> slot, setting <code>request_id</code> and
+<code>expert</code> fields before marking <code>B_READY</code>.</p>
+<p><code>DataFeeder</code> no longer loops on
+<code>TEST_INPUT_VALUE</code>. In production mode its queue is fed
+entirely by <code>SubmitToken</code> calls.</p>
+<h3 id="fetchresult"><code>FetchResult</code></h3>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/host_scheduler.cuh  (delegates to ResultStore)</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> HostScheduler<span class="op">::</span>FetchResult<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>                                               <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span></code></pre></div>
+<p>Caller blocks here until MoveOut saves the result or timeout fires.
+On timeout, returns empty vector — caller can retry or treat as
+error.</p>
+<h3 id="self-test-mode">Self-test mode</h3>
+<p><code>StartSelfTest()</code> generates synthetic requests with
+auto-incrementing <code>request_id</code>, <code>TEST_INPUT_VALUE</code>
+data, and <code>expert_hint=1</code>, then submits them through
+<code>SubmitToken</code>. This exercises the input side of the new
+path.</p>
+<pre><code>StartSelfTest() → SubmitToken(auto_id, 1.0f..., 1)</code></pre>
+<p>Current caveat: the production <code>main.cu</code> starts this loop
+automatically when no Phase 3 probe env var is set, and the generated
+request IDs are not fetched. That should move to an explicit harness/env
+flag before the API is treated as stable.</p>
+<p><code>CompareResults</code> is retained as a public test utility on
+<code>DeviceAgent</code>, but the production move-out path no longer
+calls it.</p>
+<hr />
+<h2 id="what-does-not-change">What Does Not Change</h2>
+<ul>
+<li><code>FeedToken</code>, <code>DrainTokenQueue</code> — unchanged;
+DataFeeder calls them as before.</li>
+<li><code>TokenInBuffer</code> / <code>TokenOutBuffer</code> ring state
+machine — unchanged.</li>
+<li>GPU pipeline, kernels, <code>JobIssuer</code>, daemons —
+unchanged.</li>
+<li><code>MonitorAndMoveDataToHost</code> polling loop structure —
+unchanged.</li>
+<li><code>cudaMemset</code> buffer recycle in
+<code>MoveDataToHost</code> — unchanged; fires before
+<code>Put</code>.</li>
+<li><code>TEST_INPUT_VALUE</code> / <code>TEST_OUTPUT_VALUE</code> in
+<code>config.cuh</code> — kept for self-test.</li>
+</ul>
+<hr />
+<h2 id="dependency-graph">Dependency Graph</h2>
+<pre><code>Phase 0  ──► Phase 1  ──► Phase 2  ──► Phase 2.5 (this)
+                                              │
+                                              ├──► Phase 3 (pipeline control)
+                                              └──► Phase 5 (Python bindings — SubmitToken + FetchResult)</code></pre>
+<hr />
+<h2 id="files-touched">Files Touched</h2>
+<pre><code>include/buffer_types.cuh          — add request_id field to TokenInBuffer, TokenOutBuffer
+include/result_store.cuh          — ResultStore class
+include/device_agent.cuh          — MoveDataToHost decl; remove MoveDataToHostAndCompare
+src/io_interface.cu               — ResultStore, SubmitToken/FetchResult, feeder, MoveDataToHost impls
+include/host_scheduler.cuh        — SubmitToken(); FetchResult(); StartSelfTest()
+src/host_scheduler.cu             — result-store wiring; StartFeederThread from LaunchAll()
+src/scheduler_daemons.cu          — InitOutBuffer copies request_id (JobIssuer)
+src/main.cu                       — env-gated E2E probes use SubmitToken + FetchResult
+include/kernels/elem_mul.cuh      — ElemMul test kernel declaration
+src/kernels/elem_mul.cu           — ElemMul test kernel implementation</code></pre>
+
+</div>
+</body>
+</html>

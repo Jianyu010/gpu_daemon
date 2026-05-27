@@ -13,6 +13,7 @@
 
 enum class FuncType : uint8_t {
     MatrixSum,   // element-wise matrix addition (A + B)
+    ElemMul,     // element-wise matrix multiply (A * B)
     Gemm,        // tiled matrix multiply (A * B)
     Softmax,     // row-wise softmax
     ReLU,        // element-wise max(0, x)
@@ -23,6 +24,111 @@ enum class FuncType : uint8_t {
 enum class DirectiveType : uint8_t {
     Standard2D,  // current 2-D ROW×COL tiling (all Phase 1 ops)
     SplitK,      // K-dimension tiling — reserved for Phase 2
+};
+
+enum class StageDependency : uint8_t {
+    TileLocal,
+    RowStripe,
+    CrossStripe,
+    FullBarrier,
+};
+
+struct GemmParams {
+    uint32_t tile_m;
+    uint32_t tile_n;
+    uint32_t tile_k;
+    uint32_t split_k;
+};
+
+struct NormParams {
+    uint32_t vector_width;
+    float epsilon;
+    uint32_t reserved0;
+    uint32_t reserved1;
+};
+
+struct ActParams {
+    float alpha;
+    float beta;
+    uint32_t reserved0;
+    uint32_t reserved1;
+};
+
+struct CommParams {
+    uint32_t dst_device;
+    uint32_t src_stage;
+    uint32_t n_expected;
+    uint32_t flags;
+};
+
+union KernelParams {
+    GemmParams gemm;
+    NormParams norm;
+    ActParams act;
+    CommParams comm;
+    uint32_t raw[4];
+};
+
+struct StageDirective {
+    FuncType func;
+    DirectiveType directive;
+    StageDependency dep;
+    uint8_t reserved0;
+    KernelParams params;
+};
+
+static_assert(sizeof(StageDirective) == 20,
+              "StageDirective size is part of the fixed host-command payload ABI");
+
+struct PipelineDescriptor {
+    cuda::atomic<uint32_t, cuda::thread_scope_system> version{0};
+    uint32_t n_stages{0};
+    StageDirective stages[MAX_PIPELINE_STAGES]{};
+};
+
+enum class HostCommandType : uint32_t {
+    None = 0,
+    SetPipeline = 1,
+    UpdateDirective = 2,
+    RegisterEvent = 3,
+    UpdateEvent = 4,
+};
+
+enum class HostCommandResult : uint32_t {
+    Pending = 0,
+    Ok = 1,
+    InvalidType = 2,
+    InvalidPayload = 3,
+    Timeout = 4,
+};
+
+struct SetPipelinePayload {
+    uint32_t n_stages;
+    StageDirective stages[MAX_PIPELINE_STAGES];
+};
+
+struct UpdateDirectivePayload {
+    uint32_t stage_idx;
+    StageDirective directive;
+};
+
+static_assert(sizeof(SetPipelinePayload) == 324,
+              "D8 expects 4 + 16 * sizeof(StageDirective) bytes");
+static_assert(sizeof(SetPipelinePayload) <= CMD_PAYLOAD_BYTES,
+              "SET_PIPELINE payload must fit in HostCommand payload");
+
+struct HostCommand {
+    HostCommandType type{HostCommandType::None};
+    uint32_t sequence{0};
+    HostCommandResult result{HostCommandResult::Pending};
+    uint8_t payload[CMD_PAYLOAD_BYTES]{};
+
+    // D7 ready states: 0 empty/consumed, 1 host-published, 2 device-completed.
+    cuda::atomic<uint32_t, cuda::thread_scope_system> ready{0};
+};
+
+struct HostCommandQueue {
+    HostCommand slots[CMD_QUEUE_DEPTH];
 };
 
 enum BufferStatus {
@@ -42,6 +148,7 @@ struct TokenInBuffer {
     uint32_t token_col_n;
     FuncType      func_type{FuncType::MatrixSum};
     DirectiveType directive_type{DirectiveType::Standard2D};
+    uint64_t request_id{0};   // correlation key: set by DataFeeder, propagated to TokenOutBuffer
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
 };
 
@@ -53,6 +160,7 @@ struct TokenOutBuffer {
     uint32_t token_col_n;
     FuncType      func_type{FuncType::MatrixSum};
     DirectiveType directive_type{DirectiveType::Standard2D};
+    uint64_t request_id{0};   // copied from TokenInBuffer by InitOutBuffer; keyed into ResultStore
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
 };
 
@@ -75,16 +183,7 @@ struct ExpertMapLocal {
 //     uint32_t status[N_MAX_SWAP_EXPERT] = SE_STALED;
 // };
 
-struct ScoreBoard {
-    int32_t epoch_id;
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_published{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
-    TokenInBuffer* input; // to be cleaned when jobs are all finished
-    TokenOutBuffer* output; // to be used in ScoreBoardWatcher
-    volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
-    cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
-};
+struct ScoreBoard;
 
 struct Job {
     uint32_t job_id;
@@ -100,6 +199,8 @@ struct Job {
     uint32_t expert;
     FuncType      func_type;       // set by JobIssuer from TokenOutBuffer before enqueue
     DirectiveType directive_type;  // set by JobIssuer from TokenOutBuffer before enqueue
+    uint8_t accumulate;            // 0 = plain store, 1 = atomicAdd (TP/EP cross-worker, Phase 4+)
+    uint8_t stage_idx;             // pipeline stage this job belongs to (0 = first stage)
     const float* input;   // matrix head pointer
     float*       output;  // matrix head pointer
     ScoreBoard*  sb;      // scoreboard for this job's batch
@@ -116,6 +217,35 @@ struct JobQueue {
     cuda::atomic<uint32_t, cuda::thread_scope_device> head{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> tail{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};
+};
+
+// Phase 3C G4: WaitingList parks stage-1+ jobs per ScoreBoard until their
+// StageDependency is satisfied; PromotionQueue is the per-worker SPSC ring
+// that ScoreBoardWatcher pushes ready jobs into (drained first by workers).
+// Both share JobQueue layout so the same head/tail/count primitives apply.
+using JobWaitingList = JobQueue;
+using PromotionQueue = JobQueue;
+
+struct ScoreBoard {
+    int32_t epoch_id;
+    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_published{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
+    uint32_t current_stage{0};
+    uint32_t n_stages{0};
+    uint32_t stage_tile_rows[MAX_PIPELINE_STAGES]{};
+    uint32_t stage_tile_cols[MAX_PIPELINE_STAGES]{};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_expected[MAX_PIPELINE_STAGES];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_finished[MAX_PIPELINE_STAGES];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_row_finished[MAX_PIPELINE_STAGES][N_ROWS_BUFFER / ROW_DIM_PER_BLOCK];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_col_finished[MAX_PIPELINE_STAGES][EXPERT_DIM_1 / COL_DIM_PER_BLOCK];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_tile_done[MAX_PIPELINE_STAGES][(N_MAX_TILE + 31) / 32];
+    StageDirective stage_snapshot[MAX_PIPELINE_STAGES]{};
+    JobWaitingList waiting_list;
+    TokenInBuffer* input; // to be cleaned when jobs are all finished
+    TokenOutBuffer* output; // to be used in ScoreBoardWatcher
+    volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
+    cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 };
 
 // dynamic regime for cross-device coordinations
@@ -147,6 +277,13 @@ struct ExpertRouterMap {
     // should be a 2D map. For demo purpose, I just did arrays of uint32_t for expert availability on each device
     // no lock design -- only providers would modify the (transposed) array of their corresponding gpu
     uint32_t expert_to_devices[MAX_EXPERT_ID][N_DEVICES];
+};
+
+struct BatchContext {
+    cuda::atomic<uint32_t, cuda::thread_scope_system> version{0};
+    uint32_t seq_len{0};
+    uint32_t batch_size{0};
+    uint32_t n_tokens_per_expert[MAX_EXPERT_ID]{};
 };
 
 // Request Components

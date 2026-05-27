@@ -136,23 +136,70 @@ em { color: var(--muted); }
 <h1 id="phase-3--pipelinedescriptor-design">Phase 3 — PipelineDescriptor
 Design</h1>
 <h2 id="structure">Structure</h2>
+<p><code>StageDirective</code> carries a per-kernel-class parameter
+union so that GEMM, norm/softmax, activation, and communication stages
+each encode only their relevant parameters without wasting payload
+space.</p>
 <div class="sourceCode" id="cb1"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> StageDirective <span class="op">{</span></span>
-<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>    FuncType       func<span class="op">;</span>         <span class="co">// which kernel to run</span></span>
-<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>    DirectiveType  tiling<span class="op">;</span>       <span class="co">// how to tile (Standard2D, SplitK, ...)</span></span>
-<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       tile_mb<span class="op">;</span>      <span class="co">// M-dimension tile size (rows)</span></span>
-<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       tile_nb<span class="op">;</span>      <span class="co">// N-dimension tile size (cols)</span></span>
-<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       tile_kb<span class="op">;</span>      <span class="co">// K-dimension tile size (for SplitK)</span></span>
-<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
-<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> PipelineDescriptor <span class="op">{</span></span>
-<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       n_stages<span class="op">;</span></span>
-<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>    StageDirective stages<span class="op">[</span>MAX_PIPELINE_STAGES<span class="op">];</span></span>
-<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> version<span class="op">;</span></span>
-<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
-<p>Allocated as a pinned-mapped buffer
-(<code>cudaHostAllocMapped</code>). All GPUs address the same physical
-memory. Host writes updates; GPUs read on each batch via seqlock.</p>
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Per-kernel parameter sets (union — pick the branch matching FuncType)</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="kw">union</span> KernelParams <span class="op">{</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>    <span class="co">// GEMM family: QKV proj, attention GEMM, out proj, expert FFN up/down</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">struct</span> GemmParams <span class="op">{</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint32_t</span> tile_mb<span class="op">;</span>      <span class="co">// block tile rows</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint32_t</span> tile_nb<span class="op">;</span>      <span class="co">// block tile cols</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint32_t</span> tile_kb<span class="op">;</span>      <span class="co">// K-strip per accumulation step</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint8_t</span>  splitk<span class="op">;</span>       <span class="co">// K split factor (1 = no split)</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint8_t</span>  thread_tm<span class="op">;</span>    <span class="co">// per-thread micro-tile rows (0 = kernel default)</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint8_t</span>  thread_tn<span class="op">;</span>    <span class="co">// per-thread micro-tile cols</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint8_t</span>  _pad<span class="op">;</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> gemm<span class="op">;</span>                    <span class="co">// 16 bytes</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Norm + Softmax family: RMSNorm, LayerNorm, row-wise Softmax</span></span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>    <span class="kw">struct</span> NormParams <span class="op">{</span></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint32_t</span> tile_rows<span class="op">;</span>    <span class="co">// rows per block</span></span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>        <span class="dt">float</span>    scale<span class="op">;</span>        <span class="co">// softmax: 1/sqrt(d); norm: 1.0 typically</span></span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> norm<span class="op">;</span>                    <span class="co">// 8 bytes</span></span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Elementwise activation family: ReLU, GELU, SiLU, residual add</span></span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>    <span class="kw">struct</span> ActParams <span class="op">{</span></span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint32_t</span> tile_elems<span class="op">;</span>   <span class="co">// elements per thread-block</span></span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> act<span class="op">;</span>                     <span class="co">// 4 bytes</span></span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Cross-GPU communication: AllReduce (TP/EP), AllToAll (MoE dispatch/collect)</span></span>
+<span id="cb1-26"><a href="#cb1-26" aria-hidden="true" tabindex="-1"></a>    <span class="co">// No ring/tree algo fields — collectives are eliminated (see OVERVIEW.md).</span></span>
+<span id="cb1-27"><a href="#cb1-27" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Workers write output directly to peer HBM via job.output P2P pointer.</span></span>
+<span id="cb1-28"><a href="#cb1-28" aria-hidden="true" tabindex="-1"></a>    <span class="co">// job.sb points to a ScoreBoard on the destination GPU; arrival counting is</span></span>
+<span id="cb1-29"><a href="#cb1-29" aria-hidden="true" tabindex="-1"></a>    <span class="co">// handled by the existing scoreboard completion mechanism.</span></span>
+<span id="cb1-30"><a href="#cb1-30" aria-hidden="true" tabindex="-1"></a>    <span class="kw">struct</span> CommParams <span class="op">{</span></span>
+<span id="cb1-31"><a href="#cb1-31" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint32_t</span> n_peers<span class="op">;</span>           <span class="co">// = n_GPUs for AllReduce; feeds sb.n_jobs_expected</span></span>
+<span id="cb1-32"><a href="#cb1-32" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint32_t</span> buffer_pool_size<span class="op">;</span>  <span class="co">// allocation hint for ReduceAccumBuffer / ExpertIncomingBuffer</span></span>
+<span id="cb1-33"><a href="#cb1-33" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> comm<span class="op">;</span>                         <span class="co">// 8 bytes</span></span>
+<span id="cb1-34"><a href="#cb1-34" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-35"><a href="#cb1-35" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-36"><a href="#cb1-36" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> StageDirective <span class="op">{</span></span>
+<span id="cb1-37"><a href="#cb1-37" aria-hidden="true" tabindex="-1"></a>    FuncType        func<span class="op">;</span>      <span class="co">// 1 byte</span></span>
+<span id="cb1-38"><a href="#cb1-38" aria-hidden="true" tabindex="-1"></a>    DirectiveType   tiling<span class="op">;</span>    <span class="co">// 1 byte — Standard2D | SplitK</span></span>
+<span id="cb1-39"><a href="#cb1-39" aria-hidden="true" tabindex="-1"></a>    StageDependency dep<span class="op">;</span>       <span class="co">// 1 byte — TileLocal | RowStripe | CrossStripe | FullBarrier</span></span>
+<span id="cb1-40"><a href="#cb1-40" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>         _pad<span class="op">;</span>      <span class="co">// 1 byte</span></span>
+<span id="cb1-41"><a href="#cb1-41" aria-hidden="true" tabindex="-1"></a>    KernelParams    params<span class="op">;</span>    <span class="co">// 16 bytes (union width = GemmParams)</span></span>
+<span id="cb1-42"><a href="#cb1-42" aria-hidden="true" tabindex="-1"></a><span class="op">};</span>                             <span class="co">// total: 20 bytes — fits in 1 cache line per stage</span></span>
+<span id="cb1-43"><a href="#cb1-43" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-44"><a href="#cb1-44" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> PipelineDescriptor <span class="op">{</span></span>
+<span id="cb1-45"><a href="#cb1-45" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       n_stages<span class="op">;</span></span>
+<span id="cb1-46"><a href="#cb1-46" aria-hidden="true" tabindex="-1"></a>    StageDirective stages<span class="op">[</span>MAX_PIPELINE_STAGES<span class="op">];</span></span>
+<span id="cb1-47"><a href="#cb1-47" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> version<span class="op">;</span></span>
+<span id="cb1-48"><a href="#cb1-48" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Per-batch output shapes (rows, cols, tile-grid counts, intermediate buffer offsets)</span></span>
+<span id="cb1-49"><a href="#cb1-49" aria-hidden="true" tabindex="-1"></a>    <span class="co">// are NOT stored here. The host cannot know token-count-dependent extents at</span></span>
+<span id="cb1-50"><a href="#cb1-50" aria-hidden="true" tabindex="-1"></a>    <span class="co">// SET_PIPELINE time (e.g., tokens routed to a specific expert vary per batch).</span></span>
+<span id="cb1-51"><a href="#cb1-51" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Runtime shapes live in ScoreBoard/BatchContext records, filled by JobIssuer</span></span>
+<span id="cb1-52"><a href="#cb1-52" aria-hidden="true" tabindex="-1"></a>    <span class="co">// and workers as each batch becomes concrete. See G2 in ROADMAP.</span></span>
+<span id="cb1-53"><a href="#cb1-53" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>Allocated per-device as a pinned-mapped buffer
+(<code>cudaHostAllocMapped</code>). Each <code>DeviceAgent</code> owns
+one descriptor. <code>HostScheduler</code> fans out
+<code>SET_PIPELINE</code> and <code>UPDATE_DIRECTIVE</code> to all
+relevant agents. Host writes updates; the device reads its own
+descriptor on each batch via seqlock.</p>
 <hr />
 <h2 id="seqlock-pattern-jobissuer--pipelinedescriptor">Seqlock Pattern
 (JobIssuer → PipelineDescriptor)</h2>
@@ -188,65 +235,163 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#c
 updates it mid-read. Retry loops are bounded in practice because
 pipeline updates are rare (user-initiated, not per-batch).</p>
 <hr />
-<h2 id="single-stage-initialization-default">Single-Stage Initialization
-Default</h2>
-<p>On startup, <code>DeviceAgent</code> initializes the descriptor to
-match current behavior:</p>
+<h2 id="startup-initialization">Startup Initialization</h2>
+<p>Long term, daemon startup supports a <strong>null</strong> pipeline
+state: persistent loops spin, but no execution starts until both a
+pipeline definition and data are present. If data arrives first, it
+waits behind the token queue until a pipeline is defined. If a pipeline
+arrives first, it is stored and waits for data.</p>
+<p>For the current pre-Python implementation, <code>DeviceAgent</code>
+installs a compatibility default pipeline so existing demos and smoke
+tests can run without an external Python client. That default should
+evolve toward a full-layer demo pipeline using dummy inputs (for
+example, matrices routed to a specific expert), not a permanent
+single-op semantic. A temporary MatrixSum single-stage default may be
+kept only as a compatibility shim while the full-layer demo path is
+being built.</p>
 <div class="sourceCode" id="cb4"><pre
 class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>PipelineDescriptor<span class="op">*</span> pd <span class="op">=</span> <span class="co">/* cudaHostAlloc */</span><span class="op">;</span></span>
-<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>pd<span class="op">-&gt;</span>n_stages <span class="op">=</span> <span class="dv">1</span><span class="op">;</span></span>
-<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>pd<span class="op">-&gt;</span>stages<span class="op">[</span><span class="dv">0</span><span class="op">]</span> <span class="op">=</span> <span class="op">{</span> FuncType<span class="op">::</span>Gemm<span class="op">,</span> DirectiveType<span class="op">::</span>Standard2D<span class="op">,</span></span>
-<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>                  ROW_DIM_PER_BLOCK<span class="op">,</span> COL_DIM_PER_BLOCK<span class="op">,</span> <span class="dv">0</span> <span class="op">};</span></span>
-<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>pd<span class="op">-&gt;</span>version<span class="op">.</span>store<span class="op">(</span><span class="dv">0</span><span class="op">,</span> relaxed<span class="op">);</span></span></code></pre></div>
-<p>Existing tests pass without any host-side <code>set_pipeline</code>
-call.</p>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="op">(</span>has_default_demo_pipeline<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    pd<span class="op">-&gt;</span>n_stages <span class="op">=</span> default_demo<span class="op">.</span>n_stages<span class="op">;</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">uint32_t</span> i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> default_demo<span class="op">.</span>n_stages<span class="op">;</span> <span class="op">++</span>i<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>        pd<span class="op">-&gt;</span>stages<span class="op">[</span>i<span class="op">]</span> <span class="op">=</span> default_demo<span class="op">.</span>stages<span class="op">[</span>i<span class="op">];</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a><span class="op">}</span> <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>    pd<span class="op">-&gt;</span>n_stages <span class="op">=</span> <span class="dv">0</span><span class="op">;</span>  <span class="co">// null state: JobIssuer does not issue compute work</span></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>pd<span class="op">-&gt;</span>version<span class="op">.</span>store<span class="op">(</span><span class="dv">0</span><span class="op">,</span> relaxed<span class="op">);</span></span></code></pre></div>
+<p>Token-carried <code>func_type</code> and <code>directive_type</code>
+remain compatibility/debug fields until Task 14 decides their cleanup.
+The descriptor is the source of truth for newly issued jobs once a
+non-null pipeline exists.</p>
 <hr />
-<h2 id="multi-stage-token-flow-option-a--sequential">Multi-Stage Token
-Flow (Option A — Sequential)</h2>
-<p>With N stages, JobIssuer issues jobs for all tiles of stage 0. When
-ScoreBoardWatcher detects stage 0 complete, it does NOT mark the output
-as <code>B_READY</code> for the host yet — instead it triggers stage 1
-by:</p>
-<ol type="1">
-<li>Setting the stage-0 output buffer as the stage-1 input buffer.</li>
-<li>Signaling JobIssuer to begin stage 1 issue (via a shared stage
-counter or by directly calling the issue function from
-ScoreBoardWatcher).</li>
-<li>After the final stage N-1 completes, marking the output
-<code>B_READY</code> for the host.</li>
-</ol>
-<p><strong>Buffer management for intermediate stages:</strong></p>
-<ul>
-<li>Intermediate buffers (stage 0 output = stage 1 input) can reuse the
-existing <code>TokenOutBuffer</code> pool for the first stage and a new
-<code>IntermediateBuffer</code> pool for subsequent stages. This is the
-key implementation decision for Phase 3.</li>
-<li>Alternatively: chain <code>TokenOutBuffer[i]</code> →
-<code>TokenInBuffer[j]</code> by pointer swap inside the
-ScoreBoardWatcher after stage completion. No new buffer type needed if
-dims match.</li>
-</ul>
+<h2
+id="multi-stage-token-flow-d2--non-strict-sequential-with-smart-blocking">Multi-Stage
+Token Flow (D2 — Non-Strict Sequential with Smart Blocking)</h2>
+<p>For each arriving token batch, <code>JobIssuer</code> enqueues
+<strong>all</strong> jobs for <strong>all</strong> tiles and
+<strong>all</strong> stages of that batch before advancing to the next
+batch. This is the enqueue ordering guarantee — it does not imply
+sequential stage execution by workers.</p>
+<p>Jobs whose input dependencies are not yet satisfied carry a
+<strong>blocked</strong> flag in <code>JobQueue</code>. Workers scan the
+queue, skip blocked entries, and execute any ready job. Workers
+naturally operate across batches and stages simultaneously — this is not
+coordinated; it is normal asynchronous queue depletion.</p>
+<p><strong>Unblocking taxonomy (from G8
+<code>StageDependency</code>):</strong></p>
+<table>
+<thead>
+<tr>
+<th><code>dep</code></th>
+<th>Output job (r,c) of stage k unblocks when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TileLocal</code></td>
+<td>input tile (r,c) of stage k-1 is done</td>
+</tr>
+<tr>
+<td><code>RowStripe</code></td>
+<td>all input tiles in row r of stage k-1 are done</td>
+</tr>
+<tr>
+<td><code>CrossStripe</code></td>
+<td>input row r of left matrix AND col c of right matrix are done</td>
+</tr>
+<tr>
+<td><code>FullBarrier</code></td>
+<td>all input tiles of stage k-1 are done</td>
+</tr>
+</tbody>
+</table>
+<p><code>ScoreBoardWatcher</code> updates per-tile completion bits and
+derived row/column counters in the expanded <code>ScoreBoard</code>.
+When the condition for a blocked job is met, it clears the blocked flag.
+Workers re-encounter the entry on the next scan and execute it.
+<code>JobIssuer</code> is the sole job creator.
+<code>ScoreBoardWatcher</code> is the sole unblocking agent. No stage-k
+job is ever re-issued; it is only unblocked.</p>
+<p><strong>Buffer assignment (set by <code>JobIssuer</code> at enqueue
+time):</strong></p>
+<pre><code>Stage 0           : input = TokenInBuffer.matrix (HBM),  output = IntermediateBuffer[0] (HBM)
+Stage k (middle)  : input = IntermediateBuffer[k-1],     output = IntermediateBuffer[k]
+Stage n-1 (last)  : input = IntermediateBuffer[n-2],     output = TokenOutBuffer.matrix</code></pre>
+<p>PCIe touches per token: one struct read at stage 0
+(<code>TokenInBuffer</code> metadata), one struct write at stage n-1
+(<code>B_READY</code> in <code>TokenOutBuffer</code>). All intermediate
+traffic is pure HBM. On final-stage completion,
+<code>ScoreBoardWatcher</code> marks <code>B_READY</code> for the
+host.</p>
 <hr />
-<h2 id="tiling-parameter-changes-via-update_directive">Tiling Parameter
-Changes via UPDATE_DIRECTIVE</h2>
+<h2 id="parameter-changes-via-update_directive">Parameter Changes via
+UPDATE_DIRECTIVE</h2>
 <p>The host serializes a <code>HostCommand</code> with
-<code>type=UPDATE_DIRECTIVE</code> and a payload like:</p>
-<div class="sourceCode" id="cb5"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> UpdateDirectivePayload <span class="op">{</span></span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> stage_idx<span class="op">;</span></span>
-<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    DirectiveType tiling<span class="op">;</span></span>
-<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> tile_mb<span class="op">,</span> tile_nb<span class="op">,</span> tile_kb<span class="op">;</span></span>
-<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
-<p><code>HostCommandDecoder</code> applies it:</p>
+<code>type=UPDATE_DIRECTIVE</code> and a payload:</p>
 <div class="sourceCode" id="cb6"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a>pipeline<span class="op">-&gt;</span>version<span class="op">.</span>fetch_add<span class="op">(</span><span class="dv">1</span><span class="op">,</span> acq_rel<span class="op">);</span>  <span class="co">// start write</span></span>
-<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>pipeline<span class="op">-&gt;</span>stages<span class="op">[</span>payload<span class="op">.</span>stage_idx<span class="op">].</span>tiling  <span class="op">=</span> payload<span class="op">.</span>tiling<span class="op">;</span></span>
-<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>pipeline<span class="op">-&gt;</span>stages<span class="op">[</span>payload<span class="op">.</span>stage_idx<span class="op">].</span>tile_mb <span class="op">=</span> payload<span class="op">.</span>tile_mb<span class="op">;</span></span>
-<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="co">// ... etc</span></span>
-<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>__threadfence_system<span class="op">();</span></span>
-<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>pipeline<span class="op">-&gt;</span>version<span class="op">.</span>fetch_add<span class="op">(</span><span class="dv">1</span><span class="op">,</span> release<span class="op">);</span>   <span class="co">// end write</span></span></code></pre></div>
-<p><code>JobIssuer</code>'s seqlock read ensures it either sees the old
-parameters or the new ones, never a partial update.</p>
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> UpdateDirectivePayload <span class="op">{</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>      stage_idx<span class="op">;</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>    DirectiveType tiling<span class="op">;</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>    StageDependency dep<span class="op">;</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>    KernelParams  params<span class="op">;</span>   <span class="co">// union; host fills only the branch matching stage func</span></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>HostCommandDecoder</code> applies it:</p>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a>pipeline<span class="op">-&gt;</span>version<span class="op">.</span>fetch_add<span class="op">(</span><span class="dv">1</span><span class="op">,</span> acq_rel<span class="op">);</span>  <span class="co">// start write</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="kw">auto</span><span class="op">&amp;</span> s <span class="op">=</span> pipeline<span class="op">-&gt;</span>stages<span class="op">[</span>payload<span class="op">.</span>stage_idx<span class="op">];</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>s<span class="op">.</span>tiling  <span class="op">=</span> payload<span class="op">.</span>tiling<span class="op">;</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>s<span class="op">.</span>dep     <span class="op">=</span> payload<span class="op">.</span>dep<span class="op">;</span></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>s<span class="op">.</span>params  <span class="op">=</span> payload<span class="op">.</span>params<span class="op">;</span></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>__threadfence_system<span class="op">();</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>pipeline<span class="op">-&gt;</span>version<span class="op">.</span>fetch_add<span class="op">(</span><span class="dv">1</span><span class="op">,</span> release<span class="op">);</span>  <span class="co">// end write</span></span></code></pre></div>
+<p><code>JobIssuer</code>'s seqlock read ensures it sees either old or
+new parameters, never partial.</p>
+<p><strong>Python-side parameter dataclasses:</strong></p>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="at">@dataclass</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> GemmStageParams:</span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>    tile_mb: <span class="bu">int</span> <span class="op">=</span> <span class="dv">128</span><span class="op">;</span> tile_nb: <span class="bu">int</span> <span class="op">=</span> <span class="dv">128</span><span class="op">;</span> tile_kb: <span class="bu">int</span> <span class="op">=</span> <span class="dv">16</span></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a>    splitk: <span class="bu">int</span> <span class="op">=</span> <span class="dv">1</span><span class="op">;</span>    thread_tm: <span class="bu">int</span> <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> thread_tn: <span class="bu">int</span> <span class="op">=</span> <span class="dv">0</span></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a><span class="at">@dataclass</span></span>
+<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> NormStageParams:</span>
+<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a>    tile_rows: <span class="bu">int</span> <span class="op">=</span> <span class="dv">32</span><span class="op">;</span> scale: <span class="bu">float</span> <span class="op">=</span> <span class="fl">1.0</span></span>
+<span id="cb8-9"><a href="#cb8-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-10"><a href="#cb8-10" aria-hidden="true" tabindex="-1"></a><span class="at">@dataclass</span></span>
+<span id="cb8-11"><a href="#cb8-11" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ActStageParams:</span>
+<span id="cb8-12"><a href="#cb8-12" aria-hidden="true" tabindex="-1"></a>    tile_elems: <span class="bu">int</span> <span class="op">=</span> <span class="dv">256</span></span>
+<span id="cb8-13"><a href="#cb8-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-14"><a href="#cb8-14" aria-hidden="true" tabindex="-1"></a><span class="at">@dataclass</span></span>
+<span id="cb8-15"><a href="#cb8-15" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> CommStageParams:</span>
+<span id="cb8-16"><a href="#cb8-16" aria-hidden="true" tabindex="-1"></a>    n_peers: <span class="bu">int</span> <span class="op">=</span> <span class="dv">8</span><span class="op">;</span> buffer_pool_size: <span class="bu">int</span> <span class="op">=</span> <span class="dv">0</span></span></code></pre></div>
+<p>Each maps to the corresponding <code>KernelParams</code> branch in
+the payload.</p>
+<hr />
+<h2 id="cross-gpu-job-routing-p2p-output-and-scoreboard">Cross-GPU Job
+Routing (P2P Output and ScoreBoard)</h2>
+<p>For pipeline stages that route output to another GPU,
+<code>JobIssuer</code> sets:</p>
+<div class="sourceCode" id="cb9"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a>job<span class="op">.</span>output <span class="op">=</span> peer_hbm_ptr<span class="op">;</span>          <span class="co">// P2P address on target GPU (via NVLink mapping)</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>job<span class="op">.</span>sb     <span class="op">=</span> peer_sb<span class="op">[</span>target_gpu<span class="op">][</span>sb_idx<span class="op">];</span>  <span class="co">// ScoreBoard on target GPU</span></span></code></pre></div>
+<p>The worker writes <code>job.output[...] = result</code> and calls
+<code>job.sb-&gt;n_jobs_finished.fetch_add(1)</code> — both are
+transparent NVLink writes. <code>ScoreBoardWatcher</code> on the target
+GPU sees completion and posts the downstream job. No communication
+kernel or <code>CommTarget</code> struct is needed; all communication is
+implicit in where <code>output</code> and <code>sb</code> point.</p>
+<p><strong>New <code>DeviceConfig</code> field:</strong></p>
+<div class="sourceCode" id="cb10"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a>ScoreBoard<span class="op">**</span> peer_sb<span class="op">[</span>N_DEVICES<span class="op">];</span>   <span class="co">// like peer_hrq / peer_hgl today</span></span></code></pre></div>
+<p><strong>AllReduce accumulation</strong> (multiple GPUs writing to
+same output region): ROADMAP D13 resolves this with a
+<code>Job.accumulate</code> flag. Workers use
+<code>atomicAdd(job.output + idx, value)</code> when
+<code>job.accumulate</code> is set and plain store otherwise.
+<code>FuncType::PartialAdd</code> is not added; distinct-lane staging
+plus a local reduce job is rejected for Phase 3 because it adds a reduce
+job type and N× staging space.</p>
 
 </div>
 </body>

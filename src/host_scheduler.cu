@@ -56,7 +56,14 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
         cfg.sb_size               = N_SCORE_BOARD;
+        cfg.pipeline              = agents_[i]->GetDevicePipeline();
+        cfg.hcq                   = agents_[i]->GetDeviceHCQ();
+        cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
+        for (size_t k = 0; k < MAX_BARRIER_FREE_DEPTH + 1; k++) {
+            cfg.ibuf[k] = agents_[i]->GetDeviceIBuf(k);
+        }
         cfg.jq                    = agents_[i]->GetDeviceJQ();
+        cfg.pq                    = agents_[i]->GetDevicePQ();
         cfg.ds                    = agents_[i]->GetDeviceDS();
         cfg.sbws                  = agents_[i]->GetDeviceSBWS();
         cfg.wsb                   = agents_[i]->GetDeviceWSB();
@@ -68,6 +75,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         for (int j = 0; j < N_DEVICES; j++) {
             cfg.peer_hrq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
+            cfg.peer_sb[j]      = agents_[j]->GetDeviceSBArray();
             cfg.peer_gpu_ids[j] = (uint32_t)gpu_ids_[j];
         }
         agents_[i]->UploadDeviceConfig(cfg);
@@ -115,63 +123,13 @@ void HostScheduler::LaunchAll()
     for (int i = 0; i < N_DEVICES; i++) {
         cudaSetDevice(gpu_ids_[i]);
         cudaStreamCreateWithFlags(&streams_[i], cudaStreamNonBlocking);
+        agents_[i]->SetResultStore(&result_store_);
         agents_[i]->LaunchKernels(streams_[i], streams_[i]);
         agents_[i]->StartMoveIn();
         agents_[i]->StartMoveOut();
         printf("[Scheduler] physical gpu %d (logical %d) launched\n", gpu_ids_[i], i);
     }
-    StartDataFeeder();
-}
-
-void HostScheduler::StartDataFeeder()
-{
-    const size_t n_elements = N_TOKEN_BUFFER * EXPERT_DIM_0;
-    cudaHostAlloc(&h_feed_data_, n_elements * sizeof(float), cudaHostAllocDefault);
-    std::fill(h_feed_data_, h_feed_data_ + n_elements, TEST_INPUT_VALUE);
-
-    // Pacing constants: tune to simulate realistic server gaps.
-    // FEED_BATCH_SIZE tokens are sent per burst; a short sleep follows each burst.
-    // Every FEED_LONG_PAUSE_EVERY batches a long sleep drains the pipeline, allowing
-    // the hotspot-gone detection in TrackHelpRequest to trigger helper retraction.
-    static constexpr int FEED_BATCH_SIZE       = 3;    // tokens per burst
-    static constexpr int FEED_BATCH_SLEEP_MS   = 50;   // ms between bursts
-    static constexpr int FEED_LONG_PAUSE_EVERY = 30;   // batches between long pauses
-    static constexpr int FEED_LONG_PAUSE_MS    = 500;  // ms for long pause
-
-    constexpr uint32_t hot_expert = 1u;
-    printf("[Scheduler] DataFeeder started for expert %u\n", hot_expert);
-    data_feeder_thread_ = std::thread([this, n_elements, hot_expert]() {
-        uint32_t batch_count = 0;
-        while (!IsAllStopped()) {
-            int eligible[N_DEVICES];
-            int n_eligible = 0;
-            for (int d = 0; d < (int)N_DEVICES; d++) {
-                if (h_router_map_->expert_to_devices[hot_expert][d])
-                    eligible[n_eligible++] = d;
-            }
-            if (n_eligible == 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                continue;
-            }
-
-            // Send one burst: each token goes to the eligible device with the shortest queue.
-            for (int i = 0; i < FEED_BATCH_SIZE && !IsAllStopped(); i++) {
-                int target = eligible[0];
-                size_t min_q = agents_[eligible[0]]->TokenQueueSize();
-                for (int j = 1; j < n_eligible; j++) {
-                    size_t q = agents_[eligible[j]]->TokenQueueSize();
-                    if (q < min_q) { min_q = q; target = eligible[j]; }
-                }
-                agents_[target]->FeedToken(h_feed_data_, n_elements, hot_expert);
-            }
-
-            batch_count++;
-            if (batch_count % FEED_LONG_PAUSE_EVERY == 0)
-                std::this_thread::sleep_for(std::chrono::milliseconds(FEED_LONG_PAUSE_MS));
-            else
-                std::this_thread::sleep_for(std::chrono::milliseconds(FEED_BATCH_SLEEP_MS));
-        }
-    });
+    StartFeederThread();
 }
 
 void HostScheduler::WaitForStop()
@@ -199,6 +157,21 @@ void HostScheduler::WaitForStop()
 
 void HostScheduler::Shutdown()
 {
+    {
+        std::lock_guard<std::mutex> lk(feeder_mutex_);
+        feeder_stop_ = true;
+    }
+    feeder_cv_.notify_all();
+    if (feeder_thread_.joinable())    feeder_thread_.join();
+    if (self_test_thread_.joinable()) self_test_thread_.join();
+
+    for (int i = 0; i < N_DEVICES; i++) {
+        if (agents_[i]) agents_[i]->Stop();
+    }
+    for (int i = 0; i < N_DEVICES; i++) {
+        agents_[i].reset();
+    }
+
     for (int i = 0; i < N_DEVICES; i++) {
         if (streams_[i]) {
             cudaSetDevice(gpu_ids_[i]);
@@ -211,19 +184,9 @@ void HostScheduler::Shutdown()
             memcpy_streams_[i] = nullptr;
         }
     }
-    if (data_feeder_thread_.joinable()) {
-        data_feeder_thread_.join();
-    }
-    if (h_feed_data_) {
-        cudaFreeHost(h_feed_data_);
-        h_feed_data_ = nullptr;
-    }
     if (h_router_map_) {
         cudaFreeHost(h_router_map_);
         h_router_map_ = nullptr;
-    }
-    for (int i = 0; i < N_DEVICES; i++) {
-        agents_[i].reset();
     }
 }
 
@@ -285,4 +248,55 @@ void HostScheduler::PrintFinalStatus()
     for (int i = 0; i < N_DEVICES; i++) {
         agents_[i]->PrintFinalStatus(streams_[i]);
     }
+}
+
+HostCommandResult HostScheduler::set_pipeline(
+    const std::vector<StageDirective>& stages,
+    std::chrono::milliseconds timeout)
+{
+    if (stages.size() > MAX_PIPELINE_STAGES) {
+        return HostCommandResult::InvalidPayload;
+    }
+
+    SetPipelinePayload payload{};
+    payload.n_stages = (uint32_t)stages.size();
+    for (size_t i = 0; i < stages.size(); i++) {
+        payload.stages[i] = stages[i];
+    }
+
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < N_DEVICES; i++) {
+        HostCommandResult result = agents_[i]->SendCommand(
+            HostCommandType::SetPipeline,
+            &payload,
+            sizeof(payload),
+            timeout);
+        if (result != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = result;
+        }
+    }
+    return final_result;
+}
+
+HostCommandResult HostScheduler::update_directive(
+    uint32_t stage_idx,
+    const StageDirective& directive,
+    std::chrono::milliseconds timeout)
+{
+    UpdateDirectivePayload payload{};
+    payload.stage_idx = stage_idx;
+    payload.directive = directive;
+
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < N_DEVICES; i++) {
+        HostCommandResult result = agents_[i]->SendCommand(
+            HostCommandType::UpdateDirective,
+            &payload,
+            sizeof(payload),
+            timeout);
+        if (result != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = result;
+        }
+    }
+    return final_result;
 }

@@ -15,6 +15,14 @@ no CAS needed on the producer side; `ready` flags provide the handshake.
 
 ```cpp
 struct HostCommand {
+    enum Result : uint32_t {
+        OK,
+        ERR_INVALID_TYPE,
+        ERR_INVALID_PAYLOAD,
+        ERR_INVALID_STAGE,
+        ERR_TIMEOUT,
+    };
+
     enum Type : uint8_t {
         SET_PIPELINE,
         UPDATE_DIRECTIVE,
@@ -22,8 +30,9 @@ struct HostCommand {
         REGISTER_EVENT,    // Phase 4
     } type;
     uint8_t  payload[CMD_PAYLOAD_BYTES];   // type-specific serialized params
+    cuda::atomic<uint32_t, cuda::thread_scope_system> result;
     cuda::atomic<uint32_t, cuda::thread_scope_system> ready;
-    // 0 = empty slot, 1 = pending (host wrote), 2 = consumed (decoder acked)
+    // ready: 0 = empty slot, 1 = pending (host wrote), 2 = complete (result valid)
 };
 
 struct HostCommandQueue {
@@ -31,9 +40,10 @@ struct HostCommandQueue {
 };
 ```
 
-`ready` field uses `thread_scope_system` because both host CPU and device GPU read it.
-There is no ring buffer head/tail because the queue is SPSC and CMD_QUEUE_DEPTH is small
-(32). The decoder scans all slots each iteration.
+`ready` and `result` use `thread_scope_system` because both host CPU and device GPU read
+them. There is no ring buffer head/tail because the queue is SPSC and CMD_QUEUE_DEPTH is
+small (32). The decoder scans all slots each iteration.
+`CMD_PAYLOAD_BYTES` = 328; see SET_PIPELINE Payload section for sizing rationale.
 
 ---
 
@@ -47,22 +57,27 @@ __device__ void HostCommandDecoder()
             HostCommand& cmd = d_config.hcq->slots[i];
             if (cmd.ready.load(cuda::memory_order_acquire) != 1) continue;
 
+            uint32_t result = HostCommand::OK;
             switch (cmd.type) {
                 case HostCommand::SET_PIPELINE:
-                    ApplySetPipeline(cmd.payload);
+                    result = ApplySetPipeline(cmd.payload);
                     break;
                 case HostCommand::UPDATE_DIRECTIVE:
-                    ApplyUpdateDirective(cmd.payload);
+                    result = ApplyUpdateDirective(cmd.payload);
                     break;
                 case HostCommand::UPDATE_EVENT:
-                    ApplyUpdateEvent(cmd.payload);   // Phase 4
+                    result = HostCommand::ERR_INVALID_TYPE; // Phase 4
                     break;
                 case HostCommand::REGISTER_EVENT:
-                    ApplyRegisterEvent(cmd.payload); // Phase 4
+                    result = HostCommand::ERR_INVALID_TYPE; // Phase 4
+                    break;
+                default:
+                    result = HostCommand::ERR_INVALID_TYPE;
                     break;
             }
 
-            cmd.ready.store(2, cuda::memory_order_release);  // ack to host
+            cmd.result.store(result, cuda::memory_order_release);
+            cmd.ready.store(2, cuda::memory_order_release);  // completion visible to host
         }
         __nanosleep(NANOSLEEP_POLL_DELAY_NS);
     }
@@ -80,23 +95,40 @@ fetch_add(version, 1) → write fields → `__threadfence_system()` → fetch_ad
 A new thread in `DeviceAgent` (or `HostScheduler`) exposes a command API:
 
 ```cpp
-void DeviceAgent::SendCommand(HostCommand::Type type, const void* payload, size_t size) {
-    // Find a slot with ready == 0 or ready == 2 (consumed)
+HostCommand::Result DeviceAgent::SendCommand(
+    HostCommand::Type type, const void* payload, size_t size, uint64_t timeout_ns) {
+    // SPSC: host is sole producer. Find a slot that is empty (0) or consumed (2).
+    // Write payload BEFORE storing ready=1; the release store is the visibility signal.
     for (int i = 0; i < CMD_QUEUE_DEPTH; i++) {
         auto& cmd = h_hcq_->slots[i];
-        uint32_t expected = 0;
-        if (cmd.ready.compare_exchange_strong(expected, 0,
-                std::memory_order_acquire, std::memory_order_acquire)) {
-            cmd.type = type;
-            memcpy(cmd.payload, payload, size);
-            std::atomic_thread_fence(std::memory_order_release);
-            cmd.ready.store(1, std::memory_order_release);
-            return;
+        uint32_t state = cmd.ready.load(std::memory_order_acquire);
+        if (state != 0 && state != 2) continue;   // slot still pending or mid-write
+        cmd.type = type;
+        memcpy(cmd.payload, payload, size);
+        cmd.result.store(HostCommand::OK, std::memory_order_relaxed);
+        // release: ensures type/payload writes are visible before decoder sees ready==1
+        cmd.ready.store(1, std::memory_order_release);
+        while (cmd.ready.load(std::memory_order_acquire) != 2) {
+            if (TimedOut(timeout_ns)) return HostCommand::ERR_TIMEOUT;
         }
+        return static_cast<HostCommand::Result>(
+            cmd.result.load(std::memory_order_acquire));
     }
-    // Queue full: caller must retry or handle backpressure
+    return HostCommand::ERR_TIMEOUT;  // queue remained full until caller's timeout policy fired
 }
 ```
+
+**Correctness notes:**
+- SPSC guarantee means only one thread ever writes to a slot, so a plain load + store
+  (not CAS) is safe. A CAS(0→1) placed *before* the payload write would expose the slot
+  to the decoder before the payload is ready — do not use that pattern here.
+- `ready==2` slots are safe to reuse: the decoder already stored 2 with release ordering,
+  and our acquire load of `state` synchronizes with that store. `ready==2` also means
+  `result` is valid.
+- The redundant `std::atomic_thread_fence(release)` before `store(1, release)` that
+  appeared in an earlier draft is unnecessary; the release store is sufficient.
+- Status-bearing completion is part of D7: unknown command types, invalid payloads, and
+  invalid stage indices return explicit result codes instead of being silently consumed.
 
 Pipeline and directive update methods on `HostScheduler` (or eventually `DaemonClient`)
 serialize their parameters into `payload` bytes and call `SendCommand`.
@@ -112,9 +144,18 @@ struct SetPipelinePayload {
 };
 ```
 
-Packed into `CMD_PAYLOAD_BYTES` (128 bytes). With `MAX_PIPELINE_STAGES=16` and
-`StageDirective` at ~20 bytes each, this fits in 8 stages. Increase `CMD_PAYLOAD_BYTES`
-if more stages are needed.
+`sizeof(StageDirective)` = **20 bytes**:
+  FuncType:1 + DirectiveType:1 + StageDependency:1 + _pad:1 + KernelParams union:16
+  (KernelParams union width = GemmParams = 3×uint32 + 4×uint8 = 16 bytes).
+
+Per-stage output shapes are **not** in the static payload (G2 resolution). The host
+cannot know token-count-dependent extents (e.g., tokens routed to a specific expert)
+at `SET_PIPELINE` time. Runtime shapes live in `ScoreBoard`/`BatchContext` records and
+are filled by `JobIssuer` and workers per batch.
+
+`sizeof(SetPipelinePayload)` = 4 + 16×20 = 324 bytes; rounded to **328** bytes.
+`CMD_PAYLOAD_BYTES` must be ≥ 324; set to **328** (next multiple of 8).
+(History: 128 → 264 → 456 [rejected: included static StageShapeInfo] → 328.)
 
 ---
 
@@ -124,13 +165,14 @@ if more stages are needed.
 struct UpdateDirectivePayload {
     uint32_t      stage_idx;
     DirectiveType tiling;
-    uint32_t      tile_mb;
-    uint32_t      tile_nb;
-    uint32_t      tile_kb;
+    StageDependency dep;
+    KernelParams  params;   // union; host fills only the branch matching stage func
 };
 ```
 
-`HostCommandDecoder` patches only `stages[stage_idx]`, bumps version.
+`HostCommandDecoder` validates `stage_idx`, patches `tiling`, `dep`, and `params` only,
+then bumps the descriptor version using the seqlock writer protocol. The stage function
+itself is changed by `SET_PIPELINE`, not by `UPDATE_DIRECTIVE`.
 
 ---
 

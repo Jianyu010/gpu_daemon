@@ -36,6 +36,10 @@ DeviceAgent::DeviceAgent(int physical_gpu, int logical_id)
 DeviceAgent::~DeviceAgent()
 {
     printf("[Host] entered destructor\n");
+    Stop();
+    StopAllThreads();
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    CUDA_CHECK(cudaDeviceSynchronize());
 
     int current_device;
     cudaError_t err = cudaGetDevice(&current_device);
@@ -55,6 +59,14 @@ DeviceAgent::~DeviceAgent()
             CUDA_CHECK(cudaFree(h_jq_ptrs[i]));
         }
         CUDA_CHECK(cudaFree(d_jq_));
+    }
+    {
+        PromotionQueue* h_pq_ptrs[N_WORKERS_PER_DEVICE];
+        CUDA_CHECK(cudaMemcpy(h_pq_ptrs, d_pq_, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*), cudaMemcpyDeviceToHost));
+        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
+            CUDA_CHECK(cudaFree(h_pq_ptrs[i]));
+        }
+        CUDA_CHECK(cudaFree(d_pq_));
     }
     CUDA_CHECK(cudaFree(d_ds_));
     CUDA_CHECK(cudaFree(d_wsb_));
@@ -88,8 +100,13 @@ DeviceAgent::~DeviceAgent()
     CUDA_CHECK(cudaFree(d_sem_));
     CUDA_CHECK(cudaFreeHost(h_hmq_));
     CUDA_CHECK(cudaFreeHost(h_drain_sig_));
+    CUDA_CHECK(cudaFreeHost(h_pipeline_));
+    CUDA_CHECK(cudaFreeHost(h_hcq_));
+    CUDA_CHECK(cudaFreeHost(h_batch_ctx_));
+    for (size_t i = 0; i < MAX_BARRIER_FREE_DEPTH + 1; i++) {
+        if (d_ibuf_[i]) CUDA_CHECK(cudaFree(d_ibuf_[i]));
+    }
 
-    StopAllThreads();
 }
 
 bool DeviceAgent::Initialize()
@@ -125,9 +142,10 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // Block layout: 0=JobIssuer, 1=ScoreBoardWatcher,
     //               2=HelpRequester, 3=HelpRequestTracker,
     //               4=HelpProvider,  5=HelpGrantTracker,
-    //               6..N_WORKERS_PER_DEVICE+5 = Workers
+    //               6=HostCommandDecoder,
+    //               N_DAEMON_BLOCKS..N_DAEMON_BLOCKS+N_WORKERS_PER_DEVICE-1 = Workers
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
-    omni_entry<<<N_WORKERS_PER_DEVICE + 6, worker_block, 0, ds>>>();
+    omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block, 0, ds>>>();
 }
 
 void DeviceAgent::CheckInputBufferStatus()
@@ -417,6 +435,20 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] JobQueues set (%d per-worker queues)\n", (int)N_WORKERS_PER_DEVICE);
 
+    // create per-worker promotion queues
+    {
+        PromotionQueue* h_pq_ptrs[N_WORKERS_PER_DEVICE];
+        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
+            PromotionQueue h_pq{};
+            h_pq.capacity = JOBQUEUE_CAPACITY;
+            CUDA_CHECK(cudaMalloc(&h_pq_ptrs[i], sizeof(PromotionQueue)));
+            CUDA_CHECK(cudaMemcpy(h_pq_ptrs[i], &h_pq, sizeof(PromotionQueue), cudaMemcpyHostToDevice));
+        }
+        CUDA_CHECK(cudaMalloc(&d_pq_, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*)));
+        CUDA_CHECK(cudaMemcpy(d_pq_, h_pq_ptrs, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*), cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] PromotionQueues set (%d per-worker queues)\n", (int)N_WORKERS_PER_DEVICE);
+
     // create scoreboards
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {
         ScoreBoard h_sb{};
@@ -480,6 +512,52 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_drain_sig_, (void*)h_drain_sig_, 0));
     printf("[DeviceMemAlloc] HostDrainSignal set\n");
 
+    // Phase 3 PipelineDescriptor — pinned-mapped so host commands can update it in place.
+    CUDA_CHECK(cudaHostAlloc((void**)&h_pipeline_, sizeof(PipelineDescriptor), cudaHostAllocMapped));
+    memset(h_pipeline_, 0, sizeof(PipelineDescriptor));
+    h_pipeline_->version.store(0u, cuda::memory_order_relaxed);
+    h_pipeline_->n_stages = 1;
+    h_pipeline_->stages[0].func = FuncType::MatrixSum;
+    h_pipeline_->stages[0].directive = DirectiveType::Standard2D;
+    h_pipeline_->stages[0].dep = StageDependency::TileLocal;
+    h_pipeline_->stages[0].params.gemm = {
+        (uint32_t)ROW_DIM_PER_BLOCK,
+        (uint32_t)COL_DIM_PER_BLOCK,
+        (uint32_t)ROW_DIM_PER_BLOCK,
+        1u
+    };
+    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_pipeline_, (void*)h_pipeline_, 0));
+    printf("[DeviceMemAlloc] PipelineDescriptor set\n");
+
+    // Phase 3 HostCommandQueue — all slots start consumed/empty (ready == 0).
+    CUDA_CHECK(cudaHostAlloc((void**)&h_hcq_, sizeof(HostCommandQueue), cudaHostAllocMapped));
+    memset(h_hcq_, 0, sizeof(HostCommandQueue));
+    for (size_t i = 0; i < CMD_QUEUE_DEPTH; i++) {
+        h_hcq_->slots[i].type = HostCommandType::None;
+        h_hcq_->slots[i].result = HostCommandResult::Pending;
+        h_hcq_->slots[i].ready.store(0u, cuda::memory_order_relaxed);
+    }
+    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_hcq_, (void*)h_hcq_, 0));
+    printf("[DeviceMemAlloc] HostCommandQueue set\n");
+
+    // BatchContext is defined for the Phase 4 live routing path; keep it zeroed in Phase 3A.
+    CUDA_CHECK(cudaHostAlloc((void**)&h_batch_ctx_, sizeof(BatchContext), cudaHostAllocMapped));
+    memset(h_batch_ctx_, 0, sizeof(BatchContext));
+    h_batch_ctx_->version.store(0u, cuda::memory_order_relaxed);
+    CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_batch_ctx_, (void*)h_batch_ctx_, 0));
+    printf("[DeviceMemAlloc] BatchContext set\n");
+
+    // Phase 3C intermediate buffers — device-only HBM, one per barrier-free depth slot.
+    // Each buffer holds one full inter-stage matrix (same capacity as TokenInBuffer matrix).
+    // Shared across all in-flight batches; at most one batch may occupy barrier-free stages
+    // simultaneously (enforced by Phase 3C scheduling — single-batch constraint for now).
+    for (size_t i = 0; i < MAX_BARRIER_FREE_DEPTH + 1; i++) {
+        CUDA_CHECK(cudaMalloc(&d_ibuf_[i], BUFFER_SIZE));
+        CUDA_CHECK(cudaMemset(d_ibuf_[i], 0, BUFFER_SIZE));
+    }
+    printf("[DeviceMemAlloc] %zu intermediate buffers allocated (%zu MB each)\n",
+           MAX_BARRIER_FREE_DEPTH + 1, BUFFER_SIZE / (1024 * 1024));
+
     return true;
 }
 
@@ -520,6 +598,68 @@ void DeviceAgent::UploadDeviceConfig(const DeviceConfig& cfg)
 {
     CUDA_CHECK(cudaSetDevice(gpu_));
     CUDA_CHECK(cudaMemcpyToSymbol(d_config, &cfg, sizeof(DeviceConfig)));
+}
+
+HostCommandResult DeviceAgent::SendCommand(
+    HostCommandType type,
+    const void* payload,
+    size_t payload_size,
+    std::chrono::milliseconds timeout)
+{
+    if (payload_size > CMD_PAYLOAD_BYTES || (payload_size > 0 && payload == nullptr)) {
+        return HostCommandResult::InvalidPayload;
+    }
+    if (h_hcq_ == nullptr) {
+        return HostCommandResult::InvalidPayload;
+    }
+
+    std::lock_guard<std::mutex> lock(command_mutex_);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+
+    // G1: claim either an empty slot (ready==0) or a previously-completed slot
+    // (ready==2). The ready==2 case covers commands that previously timed out
+    // here but were later completed by the decoder — without this, such slots
+    // would be stranded until full HCQ wraparound. Reset to ready=0 before
+    // writing so the decoder cannot observe a half-published command.
+    HostCommand* slot = nullptr;
+    while (std::chrono::steady_clock::now() < deadline) {
+        for (size_t i = 0; i < CMD_QUEUE_DEPTH; i++) {
+            uint32_t ready = h_hcq_->slots[i].ready.load(cuda::memory_order_acquire);
+            if (ready == 0u || ready == 2u) {
+                slot = &h_hcq_->slots[i];
+                if (ready == 2u) {
+                    slot->ready.store(0u, cuda::memory_order_release);
+                }
+                break;
+            }
+        }
+        if (slot != nullptr) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
+    }
+
+    if (slot == nullptr) {
+        return HostCommandResult::Timeout;
+    }
+
+    slot->type = type;
+    slot->sequence = ++command_sequence_;
+    slot->result = HostCommandResult::Pending;
+    memset(slot->payload, 0, CMD_PAYLOAD_BYTES);
+    if (payload_size > 0) {
+        memcpy(slot->payload, payload, payload_size);
+    }
+    slot->ready.store(1u, cuda::memory_order_release);
+
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (slot->ready.load(cuda::memory_order_acquire) == 2u) {
+            HostCommandResult result = slot->result;
+            slot->ready.store(0u, cuda::memory_order_release);
+            return result;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
+    }
+
+    return HostCommandResult::Timeout;
 }
 
 void DeviceAgent::StartMemcpyMonitor(cudaStream_t stream)
@@ -595,144 +735,6 @@ void DeviceAgent::CreateExperts()
     }
 }
 
-void DeviceAgent::FeedToken(const float* h_data, size_t n_elements, uint32_t expert_id)
-{
-    std::unique_lock<std::mutex> lock(token_queue_mutex_);
-    token_queue_cv_.wait(lock, [this]{
-        return token_queue_.size() < N_TOKEN_BUFFER || feed_stop_;
-    });
-    if (feed_stop_) return;
-    token_queue_.push({h_data, n_elements, expert_id});
-    token_queue_cv_.notify_one();
-}
-
-void DeviceAgent::DrainTokenQueue()
-{
-    cudaSetDevice(gpu_);
-    while (true) {
-        std::unique_lock<std::mutex> lock(token_queue_mutex_);
-        token_queue_cv_.wait(lock, [this]{
-            return !token_queue_.empty() || feed_stop_;
-        });
-        if (feed_stop_ && token_queue_.empty()) break;
-        TokenBatchRequest req = token_queue_.front();
-        token_queue_.pop();
-        token_queue_cv_.notify_all();  // unblock any FeedToken waiting for space
-        lock.unlock();
-
-        // check_drain: called before and during the fill loop.
-        // If the device has set drain_sig == 1 for this expert, flush all remaining
-        // tokens for that expert from the queue (they would reference a swap weight buffer
-        // that is about to be freed) and write ACK == 2 so the device can proceed.
-        auto check_drain = [&]() -> bool {
-            if (h_drain_sig_->expert_drain[req.expert_id]
-                    .load(cuda::memory_order_acquire) != 1u)
-                return false;
-            {
-                std::unique_lock<std::mutex> lk(token_queue_mutex_);
-                std::queue<TokenBatchRequest> kept;
-                while (!token_queue_.empty()) {
-                    if (token_queue_.front().expert_id != req.expert_id)
-                        kept.push(token_queue_.front());
-                    token_queue_.pop();
-                }
-                token_queue_ = std::move(kept);
-                token_queue_cv_.notify_all();
-            }
-            h_drain_sig_->expert_drain[req.expert_id]
-                .store(2u, cuda::memory_order_release);
-            return true;
-        };
-
-        if (check_drain()) continue;   // current token discarded; go wait for next
-
-        // Sequential fill: wait for a B_CLEANED slot, then copy token data in.
-        // Re-check drain signal on each iteration in case it fires while we are spinning.
-        bool discarded = false;
-        while (!feed_stop_ && !discarded) {
-            if (check_drain()) { discarded = true; break; }
-            bool found = false;
-            for (auto& ti : h_tib_) {
-                if (ti->status.load(cuda::memory_order_acquire) == B_CLEANED) {
-                    ti->status.store(B_FILLING, cuda::memory_order_release);
-                    cudaMemcpy(ti->matrix, req.h_data,
-                               req.n_elements * sizeof(float), cudaMemcpyHostToDevice);
-                    ti->epoch_id    = 0;
-                    ti->token_row_n = EXPERT_DIM_0;
-                    ti->token_col_n = N_TOKEN_BUFFER;
-                    ti->expert      = req.expert_id;
-                    ti->status.store(B_READY, cuda::memory_order_release);
-                    found = true;
-                    break;
-                }
-            }
-            if (found) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
-        }
-    }
-}
-
-void DeviceAgent::MonitorAndMoveDataToHost()
-{
-    printf("[DEBUG] MonitorAndMoveDataToHost entered\n");
-    fflush(stdout);
-
-    while ((*h_stopFlag_).load(cuda::memory_order_relaxed) == 0) {
-        // iterate over the token in buffers and fill data into the CLEANED ones
-        for (auto& this_to: h_tob_) {
-            if (this_to->status.load(cuda::memory_order_acquire) == B_READY) {
-                // found a clean place, move data in
-                this_to->status.store(B_INUSE, cuda::memory_order_release);
-                MoveDataToHostAndCompare(this_to->matrix, BUFFER_SIZE);
-                this_to->status.store(B_CLEANED, cuda::memory_order_release);
-            }
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
-    }
-}
-
-void DeviceAgent::MoveDataToHostAndCompare(float* src, size_t buf_size)
-{
-    const size_t n_elements = N_TOKEN_BUFFER * EXPERT_DIM_0;
-    const size_t bytes = n_elements * sizeof(float);
-
-    printf("\n\n[GPU %d] --- output batch ---\n", gpu_);
-
-    std::vector<float> h_data(n_elements);
-    cudaMemcpy(h_data.data(), src, bytes, cudaMemcpyDeviceToHost);
-    cudaMemset(src, 0, buf_size);
-
-    CompareResults(h_data.data(), TEST_OUTPUT_VALUE, n_elements);
-}
-
-bool FloatEquals(float a, float b, float epsilon = FLOAT_CMP_EPSILON)
-{
-    return std::fabs(a - b) < epsilon;
-}
-
-void DeviceAgent::CompareResults(const float* data, float target, size_t n)
-{
-    int errors = 0;
-    float max_diff = 0.0f;
-    
-    for (size_t i = 0; i < n; i++) {
-        float diff = std::fabs(data[i] - target);
-        if (diff > max_diff) max_diff = diff;
-        
-        if (!FloatEquals(data[i], target)) {
-            if (errors < DEBUG_MAX_ERROR_PRINT) {
-                std::cerr << "Error at [" << i << "]: got " << data[i] 
-                          << ", expected " << target << " (diff=" << diff << ")\n";
-            }
-            errors++;
-        }
-    }
-    
-    printf("[GPU %d] %s: %zu/%zu correct, max_diff=%.6f\n",
-           gpu_,
-           errors == 0 ? "✅ PASS" : "❌ FAIL",
-           n - errors, n, max_diff);
-}
 
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
     JobQueue* jq,
@@ -786,8 +788,11 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
     else if (role == 5) {
         HelpGrantTracker();
     }
+    else if (role == 6) {
+        HostCommandDecoder();
+    }
     else {
-        if (role >= N_WORKERS_PER_DEVICE + 6) return;
-        PersistentCore(role - 6);  // worker_id: 0-based, shifted by 6 daemon blocks
+        if (role >= N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS) return;
+        PersistentCore(role - N_DAEMON_BLOCKS);
     }
 }

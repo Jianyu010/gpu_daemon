@@ -17,11 +17,12 @@
 #include "func_registry.cuh"
 
 __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit);
+__device__ bool try_dequeue_once(JobQueue* jq, Job& j);
 
 __device__ float* FindExpertById(const uint32_t expert_id, const ExpertMapLocal* em,
                                    uint32_t* out_swap_slot);
 
-// worker_id = blockIdx.x - 6; all other state accessed via d_config
+// worker_id is supplied by omni_entry after subtracting N_DAEMON_BLOCKS.
 __device__ void PersistentCore(uint32_t worker_id);
 
 

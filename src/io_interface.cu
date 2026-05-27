@@ -1,0 +1,285 @@
+// io_interface.cu — Phase 2.5 real I/O interface
+//
+// Implements the data path between external callers and the GPU pipeline:
+//   SubmitToken → FeedRequest queue → DataFeeder thread → FeedToken → DrainTokenQueue → TokenInBuffer
+//   TokenOutBuffer → MonitorAndMoveDataToHost → MoveDataToHost → ResultStore → FetchResult
+//
+// Self-test path: StartSelfTest() spawns a producer thread that calls SubmitToken with
+// TEST_INPUT_VALUE data, exercising the full new path. CompareResults is a test utility.
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+
+#include <cuda_runtime.h>
+
+#include "config.cuh"
+#include "device_agent.cuh"
+#include "host_scheduler.cuh"
+#include "result_store.cuh"
+
+// ============================================================
+// ResultStore
+// ============================================================
+
+void ResultStore::Put(uint64_t request_id, std::vector<float> result)
+{
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        store_[request_id] = std::move(result);
+    }
+    cv_.notify_all();
+}
+
+std::vector<float> ResultStore::Fetch(uint64_t request_id,
+                                      std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lk(mu_);
+    bool ok = cv_.wait_for(lk, timeout, [&] {
+        return store_.count(request_id) != 0;
+    });
+    if (!ok) return {};
+    std::vector<float> result = std::move(store_.at(request_id));
+    store_.erase(request_id);
+    return result;
+}
+
+// ============================================================
+// DeviceAgent — input path
+// ============================================================
+
+void DeviceAgent::FeedToken(uint64_t request_id, const float* h_data,
+                            size_t n_elements, uint32_t expert_hint)
+{
+    std::unique_lock<std::mutex> lock(token_queue_mutex_);
+    token_queue_cv_.wait(lock, [this] {
+        return token_queue_.size() < N_TOKEN_BUFFER || feed_stop_;
+    });
+    if (feed_stop_) return;
+    token_queue_.push({request_id,
+                       std::vector<float>(h_data, h_data + n_elements),
+                       expert_hint});
+    token_queue_cv_.notify_one();
+}
+
+void DeviceAgent::DrainTokenQueue()
+{
+    cudaSetDevice(gpu_);
+    while (true) {
+        std::unique_lock<std::mutex> lock(token_queue_mutex_);
+        token_queue_cv_.wait(lock, [this] {
+            return !token_queue_.empty() || feed_stop_;
+        });
+        if (feed_stop_ && token_queue_.empty()) break;
+        TokenBatchRequest req = std::move(token_queue_.front());
+        token_queue_.pop();
+        token_queue_cv_.notify_all();
+        lock.unlock();
+
+        auto check_drain = [&]() -> bool {
+            if (h_drain_sig_->expert_drain[req.expert_hint]
+                    .load(cuda::memory_order_acquire) != 1u)
+                return false;
+            {
+                std::unique_lock<std::mutex> lk(token_queue_mutex_);
+                std::queue<TokenBatchRequest> kept;
+                while (!token_queue_.empty()) {
+                    if (token_queue_.front().expert_hint != req.expert_hint)
+                        kept.push(std::move(token_queue_.front()));
+                    token_queue_.pop();
+                }
+                token_queue_ = std::move(kept);
+                token_queue_cv_.notify_all();
+            }
+            h_drain_sig_->expert_drain[req.expert_hint]
+                .store(2u, cuda::memory_order_release);
+            return true;
+        };
+
+        if (check_drain()) continue;
+
+        bool discarded = false;
+        while (!feed_stop_ && !discarded) {
+            if (check_drain()) { discarded = true; break; }
+            bool found = false;
+            for (auto& ti : h_tib_) {
+                if (ti->status.load(cuda::memory_order_acquire) == B_CLEANED) {
+                    ti->status.store(B_FILLING, cuda::memory_order_release);
+                    cudaMemcpy(ti->matrix, req.data.data(),
+                               req.data.size() * sizeof(float),
+                               cudaMemcpyHostToDevice);
+                    ti->epoch_id    = 0;
+                    ti->token_row_n = EXPERT_DIM_0;
+                    ti->token_col_n = N_TOKEN_BUFFER;
+                    ti->expert      = req.expert_hint;
+                    ti->request_id  = req.request_id;
+                    ti->status.store(B_READY, cuda::memory_order_release);
+                    found = true;
+                    break;
+                }
+            }
+            if (found) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
+        }
+    }
+}
+
+// ============================================================
+// DeviceAgent — output path
+// ============================================================
+
+void DeviceAgent::MonitorAndMoveDataToHost()
+{
+    while ((*h_stopFlag_).load(cuda::memory_order_relaxed) == 0) {
+        for (auto& this_to : h_tob_) {
+            if (this_to->status.load(cuda::memory_order_acquire) == B_READY) {
+                this_to->status.store(B_INUSE, cuda::memory_order_release);
+                MoveDataToHost(this_to->matrix, BUFFER_SIZE, this_to->request_id);
+                this_to->status.store(B_CLEANED, cuda::memory_order_release);
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
+    }
+}
+
+void DeviceAgent::MoveDataToHost(float* src, size_t buf_size, uint64_t request_id)
+{
+    const size_t n_elements = N_TOKEN_BUFFER * EXPERT_DIM_0;
+    std::vector<float> result(n_elements);
+    cudaMemcpy(result.data(), src, n_elements * sizeof(float), cudaMemcpyDeviceToHost);
+    cudaMemset(src, 0, buf_size);   // recycle before Put — buffer safe to reuse
+
+    if (result_store_) {
+        result_store_->Put(request_id, std::move(result));
+    }
+}
+
+// ============================================================
+// DeviceAgent — test utility
+// ============================================================
+
+static bool FloatEquals(float a, float b, float epsilon = FLOAT_CMP_EPSILON)
+{
+    return std::fabs(a - b) < epsilon;
+}
+
+void DeviceAgent::CompareResults(const float* data, float target, size_t n)
+{
+    int errors = 0;
+    float max_diff = 0.0f;
+    for (size_t i = 0; i < n; i++) {
+        float diff = std::fabs(data[i] - target);
+        if (diff > max_diff) max_diff = diff;
+        if (!FloatEquals(data[i], target)) {
+            if (errors < DEBUG_MAX_ERROR_PRINT) {
+                std::cerr << "Error at [" << i << "]: got " << data[i]
+                          << ", expected " << target << " (diff=" << diff << ")\n";
+            }
+            errors++;
+        }
+    }
+    printf("[GPU %d] %s: %zu/%zu correct, max_diff=%.6f\n",
+           gpu_,
+           errors == 0 ? "✅ PASS" : "❌ FAIL",
+           n - errors, n, max_diff);
+}
+
+// ============================================================
+// HostScheduler — feeder thread (always active after LaunchAll)
+// ============================================================
+
+void HostScheduler::StartFeederThread()
+{
+    feeder_stop_ = false;
+    feeder_thread_ = std::thread([this]() {
+        while (true) {
+            std::unique_lock<std::mutex> lk(feeder_mutex_);
+            feeder_cv_.wait(lk, [this] {
+                return !feeder_queue_.empty() || feeder_stop_;
+            });
+            if (feeder_stop_ && feeder_queue_.empty()) break;
+            FeedRequest req = std::move(feeder_queue_.front());
+            feeder_queue_.pop();
+            lk.unlock();
+            RouteToDevice(req.request_id, req.data.data(), req.data.size(), req.expert_hint);
+        }
+    });
+}
+
+void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
+                                  size_t n_elements, uint32_t expert_hint)
+{
+    int eligible[N_DEVICES];
+    int n_eligible = 0;
+    for (int d = 0; d < (int)N_DEVICES; d++) {
+        if (h_router_map_->expert_to_devices[expert_hint][d])
+            eligible[n_eligible++] = d;
+    }
+    if (n_eligible == 0) return;
+
+    int target = eligible[0];
+    size_t min_q = agents_[eligible[0]]->TokenQueueSize();
+    for (int j = 1; j < n_eligible; j++) {
+        size_t q = agents_[eligible[j]]->TokenQueueSize();
+        if (q < min_q) { min_q = q; target = eligible[j]; }
+    }
+    agents_[target]->FeedToken(request_id, data, n_elements, expert_hint);
+}
+
+// ============================================================
+// HostScheduler — public I/O API
+// ============================================================
+
+void HostScheduler::SubmitToken(uint64_t request_id, const float* data,
+                                size_t n_elements, uint32_t expert_hint)
+{
+    FeedRequest req{request_id,
+                    std::vector<float>(data, data + n_elements),
+                    expert_hint};
+    {
+        std::lock_guard<std::mutex> lk(feeder_mutex_);
+        feeder_queue_.push(std::move(req));
+    }
+    feeder_cv_.notify_one();
+}
+
+std::vector<float> HostScheduler::FetchResult(uint64_t request_id,
+                                               std::chrono::milliseconds timeout)
+{
+    return result_store_.Fetch(request_id, timeout);
+}
+
+// ============================================================
+// HostScheduler — self-test mode
+// ============================================================
+
+void HostScheduler::StartSelfTest()
+{
+    const size_t n_elements = N_TOKEN_BUFFER * EXPERT_DIM_0;
+    constexpr uint32_t hot_expert = 1u;
+
+    static constexpr int FEED_BATCH_SIZE       = 3;
+    static constexpr int FEED_BATCH_SLEEP_MS   = 50;
+    static constexpr int FEED_LONG_PAUSE_EVERY = 30;
+    static constexpr int FEED_LONG_PAUSE_MS    = 500;
+
+    printf("[SelfTest] started for expert %u\n", hot_expert);
+
+    self_test_thread_ = std::thread([this, n_elements, hot_expert]() {
+        std::vector<float> feed_data(n_elements, TEST_INPUT_VALUE);
+        uint32_t batch_count = 0;
+
+        while (!IsAllStopped()) {
+            for (int i = 0; i < FEED_BATCH_SIZE && !IsAllStopped(); i++) {
+                uint64_t id = next_auto_id_.fetch_add(1, std::memory_order_relaxed);
+                SubmitToken(id, feed_data.data(), n_elements, hot_expert);
+            }
+            batch_count++;
+            if (batch_count % FEED_LONG_PAUSE_EVERY == 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(FEED_LONG_PAUSE_MS));
+            else
+                std::this_thread::sleep_for(std::chrono::milliseconds(FEED_BATCH_SLEEP_MS));
+        }
+    });
+}

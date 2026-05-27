@@ -19,6 +19,7 @@ static const size_t TOTAL_NUM_EXPERT          = N_DEVICES * N_LOCAL_EXPERT_PER_D
 
 // --- Worker / Thread layout ---
 static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
+static const size_t N_DAEMON_BLOCKS      = 7;     // includes Phase 3 HostCommandDecoder
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 static const size_t ROW_DIM_PER_BLOCK    = 128;
 static const size_t COL_DIM_PER_BLOCK    = 128;
@@ -33,6 +34,15 @@ static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * EXPERT_D
 static const size_t N_MAX_TILE        = N_ROWS_BUFFER / ROW_DIM_PER_BLOCK * EXPERT_DIM_0 / COL_DIM_PER_BLOCK;
 static const size_t N_TOKEN_BUFFER    = 15;  // ring of input buffers; must be >= 2
 static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
+
+// --- Phase 3 runtime pipeline control ---
+static const size_t MAX_PIPELINE_STAGES  = 16;
+static const size_t CMD_QUEUE_DEPTH      = 8;
+static const size_t CMD_PAYLOAD_BYTES    = 328;
+// Maximum contiguous run of non-FullBarrier stages in one pipeline definition.
+// Host validates SET_PIPELINE and rejects longer runs.
+// Pool size = MAX_BARRIER_FREE_DEPTH + 1 intermediate buffers per device.
+static const size_t MAX_BARRIER_FREE_DEPTH = 2;
 
 // --- Coordination ---
 static const size_t MAX_HELP_BLOCK_DURATION   = 1000 * 1000;   // 1 ms in nanoseconds

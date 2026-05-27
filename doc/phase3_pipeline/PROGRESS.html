@@ -134,116 +134,410 @@ em { color: var(--muted); }
 </div>
 <div class="content">
 <h1 id="phase-3-progress">Phase 3 Progress</h1>
-<p><strong>Status: NOT STARTED</strong></p>
+<p><strong>Status: COMPLETE</strong></p>
 <hr />
-<h2 id="prerequisite-decision">Prerequisite Decision</h2>
-<ul class="task-list">
-<li><label><input type="checkbox" /><strong>Stage chaining
-strategy</strong>: Option A (sequential per token) vs Option B
-(pipelined) → Recommendation: start with Option A</label></li>
-<li><label><input type="checkbox" /><strong>Intermediate buffer
-design</strong>: reuse TokenOutBuffer via pointer swap, or allocate
-dedicated IntermediateBuffer pool?</label></li>
-</ul>
+<h2 id="resolved-decisions">Resolved Decisions</h2>
+<p>All D1-D13 and G1-G8 decisions are resolved in
+<code>IMPLEMENTATION_PLAN.md</code>. No open design questions block
+implementation.</p>
 <hr />
 <h2 id="implementation-checklist">Implementation Checklist</h2>
 <h3 id="data-structures-buffer_typescuh">Data Structures
 (buffer_types.cuh)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" /><code>StageDirective</code>
-struct</label></li>
-<li><label><input type="checkbox" /><code>PipelineDescriptor</code>
-struct with seqlock version counter</label></li>
-<li><label><input type="checkbox" /><code>HostCommand</code> struct with
-type enum + payload + ready flag</label></li>
-<li><label><input type="checkbox" /><code>HostCommandQueue</code> struct
-(CMD_QUEUE_DEPTH slots)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>StageDirective</code> struct</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>PipelineDescriptor</code> struct with seqlock version
+counter</label></li>
+<li><label><input type="checkbox" checked="" /><code>HostCommand</code>
+struct with type enum + payload + ready flag</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HostCommandQueue</code> struct (CMD_QUEUE_DEPTH
+slots)</label></li>
 </ul>
 <h3 id="deviceconfig-device_configcuh">DeviceConfig
 (device_config.cuh)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Add
+<li><label><input type="checkbox" checked="" />Add
 <code>PipelineDescriptor* pipeline</code></label></li>
-<li><label><input type="checkbox" />Add
+<li><label><input type="checkbox" checked="" />Add
 <code>HostCommandQueue* hcq</code></label></li>
+<li><label><input type="checkbox" checked="" />Add
+<code>PromotionQueue** pq</code></label></li>
+<li><label><input type="checkbox" checked="" />Wire
+<code>ibuf[0..MAX_BARRIER_FREE_DEPTH]</code> intermediate HBM
+buffers</label></li>
 </ul>
 <h3 id="hostcommanddecoder-coordinate_daemonscu">HostCommandDecoder
 (coordinate_daemons.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" /><code>HostCommandDecoder()</code>
-daemon loop</label></li>
-<li><label><input
-type="checkbox" /><code>ApplySetPipeline(payload)</code> with seqlock
+<li><label><input type="checkbox"
+checked="" /><code>HostCommandDecoder()</code> daemon loop</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ApplySetPipeline(payload)</code> with seqlock write
+protocol</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ApplyUpdateDirective(payload)</code> with seqlock
 write protocol</label></li>
-<li><label><input
-type="checkbox" /><code>ApplyUpdateDirective(payload)</code> with
-seqlock write protocol</label></li>
-<li><label><input type="checkbox" />Block 6 case in
+<li><label><input type="checkbox" checked="" />Block 6 case in
 <code>omni_entry</code> switch</label></li>
 </ul>
 <h3 id="block-renumbering-configcuh">Block Renumbering (config.cuh)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" /><code>N_DAEMON_BLOCKS</code> 6 →
-7</label></li>
-<li><label><input type="checkbox" />Verify <code>PersistentCore</code>
-worker index calculation still correct</label></li>
-<li><label><input type="checkbox" />Update block comments throughout
-codebase</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>N_DAEMON_BLOCKS</code> 6 → 7</label></li>
+<li><label><input type="checkbox" checked="" />Verify
+<code>PersistentCore</code> worker index calculation still
+correct</label></li>
+<li><label><input type="checkbox" checked="" />Update block comments
+throughout codebase</label></li>
 </ul>
 <h3 id="jobissuer-changes-scheduler_daemonscu">JobIssuer Changes
 (scheduler_daemons.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Seqlock read of
+<li><label><input type="checkbox" checked="" />Seqlock read of
 <code>PipelineDescriptor</code> at start of each issue
 cycle</label></li>
-<li><label><input type="checkbox" />Use
+<li><label><input type="checkbox" checked="" />Use
 <code>local_stages[stage_idx].func</code> instead of
 <code>buffer.func_type</code></label></li>
-<li><label><input type="checkbox" />Use
+<li><label><input type="checkbox" checked="" />Use
 <code>local_stages[stage_idx].tiling</code> instead of
 <code>buffer.directive_type</code></label></li>
-<li><label><input type="checkbox" />(Phase 3A: single-stage only) read
-<code>stages[0]</code> only; ignore n_stages for now</label></li>
+<li><label><input type="checkbox" checked="" />Read all
+<code>n_stages</code> stages from seqlock snapshot (D1:
+multi-stage-capable from start)</label></li>
+<li><label><input type="checkbox" checked="" />Dispatch stages 1..n-1:
+stage 0 jobs go to per-worker ReadyQueues; stage 1+ jobs are prebuilt
+from the same per-token descriptor snapshot and parked in the ScoreBoard
+<code>JobWaitingList</code>.</label></li>
+<li><label><input type="checkbox" checked="" />Route intermediate stage
+outputs through <code>DeviceConfig::ibuf[]</code>; only the final stage
+writes the host-visible <code>TokenOutBuffer</code>.</label></li>
 </ul>
 <h3 id="scoreboardwatcher-changes-scheduler_daemonscu">ScoreBoardWatcher
 Changes (scheduler_daemons.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />(Phase 3B: multi-stage) detect stage
-completion, trigger next stage issue rather than immediately marking
-output B_READY</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+detect per-tile/row/col readiness per
+<code>StageDependency</code></label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+scan per-ScoreBoard <code>JobWaitingList</code> (1D mixed pool); for
+each entry evaluate <code>sb-&gt;stage_snapshot[stage_idx-1].dep</code>
+against tile coords on the <code>Job</code>; promote ready entries into
+<code>PromotionQueue[tile_idx % N_WORKERS_PER_DEVICE]</code> and
+decrement WaitingList <code>count</code> (G4: dual SPSC, no
+CAS)</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+mark <code>B_READY</code> on final-stage completion (G3); WaitingList
+capacity recycles implicitly via FIFO drain — no per-batch slot
+release</label></li>
+</ul>
+<h3 id="worker-loop-changes-workerscuh--srcworkerscu">Worker Loop
+Changes (workers.cuh / src/workers.cu)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+add per-worker <code>PromotionQueue</code> — identical struct layout to
+<code>JobQueue</code> (<code>Slot[CAP]</code> + <code>capacity</code> +
+<code>head</code> + <code>tail</code> + atomic
+<code>count</code>)</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+asymmetric drain: fully drain <code>PromotionQueue</code>, then pop ONE
+from <code>ReadyQueue</code>, then re-check <code>PromotionQueue</code>
+(G4)</label></li>
+</ul>
+<h3 id="jobissuer-multi-stage-path-scheduler_daemonscu">JobIssuer
+Multi-Stage Path (scheduler_daemons.cu)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+stage-0 jobs → <code>ReadyQueue[worker_id]</code> (existing
+path)</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+stage-1+ jobs → <code>JobWaitingList</code> on target ScoreBoard (1D
+mixed pool, FIFO enqueue, atomic <code>count++</code>); prebuilt only,
+never revisited</label></li>
+<li><label><input type="checkbox" checked="" />(Phase 3C: multi-stage)
+backpressure: <code>try_enqueue</code> on WaitingList fails when
+<code>count == capacity</code> — natural stall, no per-batch admission
+counter</label></li>
+</ul>
+<h3 id="pre-3c-patches-and-3c-baseline-transitions">Pre-3C Patches And
+3C Baseline Transitions</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>ApplySetPipeline</code> rejected
+<code>n_stages &gt; 1</code> with <code>InvalidPayload</code> until
+Phase 3C lands. <code>src/coordinate_daemons.cu</code> lines 11-15.
+Prevents the "silent stage-0 only, <code>B_READY</code> marked as if
+final" failure mode. Verified via container compile + contract tests
+2026-05-25. <strong>Superseded 2026-05-26:</strong> Phase 3C baseline is
+live and this temporary gate is removed;
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> now verifies two-stage
+acceptance.</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ApplySetPipeline</code> validates
+<code>MAX_BARRIER_FREE_DEPTH</code> (G8): walks <code>stages[]</code>
+counting consecutive non-<code>FullBarrier</code> runs, rejects with
+<code>InvalidPayload</code> if any run exceeds the cap (= 2).
+<code>src/coordinate_daemons.cu</code> lines 17-30.</label></li>
+<li><label><input type="checkbox" checked="" /><code>SendCommand</code>
+claim loop accepts both <code>ready==0</code> and <code>ready==2</code>;
+resets the slot to <code>ready=0</code> before write.
+<code>src/device_agent.cu</code> <code>SendCommand</code>. Frees
+timed-out-then-completed slots so they no longer strand until full HCQ
+wraparound (G1).</label></li>
+<li><label><input type="checkbox" checked="" />Task 8 formal
+two-pipeline test (real output-diff): controlled fixture uses
+<code>TEST_INPUT_VALUE = 1.0</code> and expert 1 weights = 1.0, giving
+closed-form <code>MatrixSum -&gt; 2.0</code> and
+<code>ElemMul -&gt; 1.0</code>. The Phase 3 E2E runner's
+<code>--case two-pipeline</code> path sets each pipeline, sends sentinel
+tokens with <code>SubmitToken</code>, reads them with
+<code>FetchResult</code>, and asserts both values match within tolerance
+AND are distinguishable. Prints <code>PASS=yes/NO</code>. Compile +
+static-asserts green via container; Node_H200 evidence recorded
+below.</label></li>
+<li><label><input type="checkbox" checked="" />G6 stress:
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> env path runs 16 ×
+(<code>set_pipeline</code> + <code>update_directive</code>) then sends a
+two-stage <code>MatrixSum -&gt; SiLU</code> payload and asserts
+multi-stage acceptance. Lives in
+<code>tests/phase3_e2e_runner.cu</code>; build with
+<code>make phase3-e2e</code>. Companion static asserts added to
+<code>tests/phase3_contracts.cu</code> lock the constants and
+<code>JobQueue</code> layout the Phase 3C patch path relies
+on.</label></li>
+<li><label><input type="checkbox" checked="" />Add
+<code>JobWaitingList</code> + <code>PromotionQueue</code> type
+definitions in <code>include/buffer_types.cuh</code> (aliases / clones
+of <code>JobQueue</code>) and verify HBM budget:
+<code>N_SCORE_BOARD × sizeof(JobQueue) + N_WORKERS_PER_DEVICE × sizeof(JobQueue)</code>
+is comfortably below H200/L20X headroom at
+<code>JOBQUEUE_CAPACITY = 128</code>. Contract compilation locks the
+layout.</label></li>
+<li><label><input type="checkbox" checked="" /><strong>Node_H200
+re-verification:</strong> reran <code>make ...</code> and
+<code>TAPID_PHASE3_EXERCISE_COMMANDS=1</code>, plus
+<code>TAPID_PHASE3_TWO_PIPELINE=1</code> and
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> against the patched code
+on 2026-05-26. Added <code>TAPID_PHASE3_MULTISTAGE=1</code> for the
+direct Phase 3C runtime smoke.</label></li>
 </ul>
 <h3 id="deviceagent-changes-device_agentcu">DeviceAgent Changes
 (device_agent.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Allocate pinned
+<li><label><input type="checkbox" checked="" />Allocate pinned
 <code>PipelineDescriptor</code> (cudaHostAllocMapped)</label></li>
-<li><label><input type="checkbox" />Allocate pinned
+<li><label><input type="checkbox" checked="" />Allocate pinned
 <code>HostCommandQueue</code></label></li>
-<li><label><input type="checkbox" />Initialize PipelineDescriptor with
-default 1-stage Gemm pipeline</label></li>
-<li><label><input type="checkbox" />Add host command serialization
-thread + <code>SendCommand()</code> method</label></li>
-<li><label><input type="checkbox" />Wire <code>pipeline*</code> and
-<code>hcq*</code> into <code>DeviceConfig</code></label></li>
+<li><label><input type="checkbox" checked="" />Initialize
+PipelineDescriptor: null state (n_stages=0) long-term; pre-Python era
+installs default full-layer demo pipeline with dummy inputs
+(D10)</label></li>
+<li><label><input type="checkbox" checked="" />Add host command
+serialization thread + <code>SendCommand()</code> method</label></li>
+<li><label><input type="checkbox" checked="" />Wire
+<code>pipeline*</code> and <code>hcq*</code> into
+<code>DeviceConfig</code></label></li>
+<li><label><input type="checkbox" checked="" />Allocate and expose Phase
+3C intermediate HBM buffers</label></li>
+<li><label><input type="checkbox" checked="" />Allocate and expose
+per-worker <code>PromotionQueue</code>s</label></li>
+<li><label><input type="checkbox" checked="" />Remove obsolete
+<code>SampleFirstReadyOutput</code> diagnostic hook from
+<code>DeviceAgent</code>/<code>HostScheduler</code>; Phase 3 tests use
+<code>SubmitToken</code>/<code>FetchResult</code></label></li>
 </ul>
 <h3 id="hostscheduler-changes-host_schedulercu">HostScheduler Changes
 (host_scheduler.cu)</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" /><code>set_pipeline(stages)</code> →
-serializes <code>SetPipelinePayload</code>, calls
+<li><label><input type="checkbox"
+checked="" /><code>set_pipeline(stages)</code> → serializes
+<code>SetPipelinePayload</code>, calls
 <code>SendCommand</code></label></li>
-<li><label><input
-type="checkbox" /><code>update_directive(stage_idx, params)</code> →
+<li><label><input type="checkbox"
+checked="" /><code>update_directive(stage_idx, params)</code> →
 serializes <code>UpdateDirectivePayload</code></label></li>
+<li><label><input type="checkbox" checked="" />Wire per-device
+<code>PromotionQueue**</code> and intermediate buffers through
+<code>DeviceConfig</code></label></li>
 </ul>
 <h3 id="tests">Tests</h3>
 <ul class="task-list">
-<li><label><input type="checkbox" />Existing single-stage tests pass
-with default pipeline (no host set_pipeline call)</label></li>
-<li><label><input type="checkbox" /><code>set_pipeline</code> call
-mid-run updates kernel correctly (verify via output values)</label></li>
-<li><label><input type="checkbox" /><code>update_directive</code>
-changes tiling params without restart</label></li>
+<li><label><input type="checkbox" checked="" />Existing single-stage
+tests pass with default pipeline (no host set_pipeline
+call)</label></li>
+<li><label><input type="checkbox" checked="" /><code>set_pipeline</code>
+call mid-run updates kernel correctly (verify via output
+values)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>update_directive</code> changes tiling params without
+restart</label></li>
+<li><label><input type="checkbox" checked="" />Phase 3C static/source
+contracts cover ScoreBoard stage state, <code>JobWaitingList</code>,
+<code>PromotionQueue</code>, <code>DeviceConfig::pq</code>, and the
+<code>TAPID_PHASE3_MULTISTAGE</code> harness</label></li>
+<li><label><input type="checkbox" checked="" />Two-stage same-shape
+hardware smoke: <code>MatrixSum -&gt; SiLU</code> (TileLocal dep)
+through intermediate HBM</label></li>
+<li><label><input type="checkbox" checked="" />RowStripe dep hardware
+E2E: two-stage pipeline with <code>StageDependency::RowStripe</code> on
+stage 0</label></li>
+<li><label><input type="checkbox" checked="" />CrossStripe dep hardware
+E2E: two-stage pipeline with <code>StageDependency::CrossStripe</code>
+on stage 0</label></li>
+<li><label><input type="checkbox" checked="" />FullBarrier dep hardware
+E2E: two-stage pipeline with <code>StageDependency::FullBarrier</code>
+on stage 0</label></li>
+<li><label><input type="checkbox" checked="" />Two-stage-to-two-stage
+descriptor update: switch between two distinguishable two-stage
+pipelines, verify both outputs correct</label></li>
+</ul>
+<h2 id="verification-evidence">Verification Evidence</h2>
+<ul>
+<li><p>2026-05-25 on Node_H200:
+<code>make clean all test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source</code>
+passed with CUDA 13.0 <code>nvcc</code>.</p></li>
+<li><p>2026-05-25 on Node_H200:
+<code>timeout 30s env TAPID_PHASE3_EXERCISE_COMMANDS=1 ./build/tapid_test 0 1 2</code>
+returned <code>set_pipeline result=1</code> and
+<code>update_directive result=1</code>; the run was stopped by timeout
+because the daemon is persistent, and emitted repeated GPU output
+<code>PASS</code> lines before termination.</p></li>
+<li><p>Post-run <code>nvidia-smi</code> showed no leftover compute
+processes and idle GPUs.</p></li>
+<li><p>2026-05-25 reconciliation (code-read only, no <code>nvcc</code>
+on workstation): confirmed the then-current runtime was single-stage
+despite multi-stage-capable descriptor; identified pre-3C patches
+(multi-stage admission gate or full 3C,
+<code>MAX_BARRIER_FREE_DEPTH</code> validation, <code>SendCommand</code>
+claim of <code>ready==2</code>, Task 8 formal two-pipeline test, G6 unit
+test). MnemonicOS checkpoint updated.</p></li>
+<li><p>2026-05-25 pre-3C patches applied + verified via
+<code>docker run nvidia/cuda:12.3.1-devel-ubuntu22.04</code> (compile +
+static-assert run). Patches: <code>ApplySetPipeline</code> rejects
+<code>n_stages &gt; 1</code> and validates
+<code>MAX_BARRIER_FREE_DEPTH</code>; <code>SendCommand</code> claims
+<code>ready==2</code>; new env paths
+<code>TAPID_PHASE3_TWO_PIPELINE</code> and
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS</code>; extended
+<code>tests/phase3_contracts.cu</code> static asserts.
+<code>make clean &amp;&amp; make all test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source</code>
+all pass.</p></li>
+<li><p>2026-05-25 Node_H200 (L20X x3, CUDA 13.0): clean rebuild + all 7
+tests pass. E2E runs: <code>TAPID_PHASE3_EXERCISE_COMMANDS=1</code> →
+<code>set_pipeline result=1</code> and
+<code>update_directive result=1</code> (regression preserved after
+patches). <code>TAPID_PHASE3_TWO_PIPELINE=1</code> →
+<code>MatrixSum sample[gpu0]=2 expected=2 match=yes</code>,
+<code>Gemm sample[gpu0]=8192 expected=8192 match=yes</code>,
+<code>distinguishable=yes PASS=yes</code> — Task 8
+distinguishable-output verification confirmed on real GPUs.
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> →
+<code>ok_count=32/32 multi_stage_rejected=yes (result=3)</code> — 16 ×
+(set_pipeline + update_directive) all <code>Ok</code>, and the
+<code>n_stages &gt; 1</code> Phase 3C gate correctly returns
+<code>InvalidPayload</code> (= <code>3</code>). Superseded by the
+2026-05-26 Phase 3C baseline, where descriptor stress now expects
+<code>multi_stage_accepted=yes</code>. Sampler tuning note: initial
+sampler used 10ms polling × 50 retries and failed to catch the brief
+B_READY/B_INUSE window; bumped to 1ms polling × 2000 retries (max ~2s
+wait) with a status histogram on timeout so future failures are
+diagnosable.</p></li>
+<li><p>2026-05-26 local workstation via CUDA Docker
+(<code>nvidia/cuda:12.3.1-devel-ubuntu22.04</code>):
+<code>make clean &amp;&amp; make all test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3c-source-contracts</code>
+passed. No local GPU runtime was available in that container.</p></li>
+<li><p>2026-05-26 Node_H200 (L20X x3 used, CUDA 13.0): source subset
+synced to <code>/root/jylong/GPU_Daemon</code>;
+<code>PATH=/usr/local/cuda-13.0/bin:$PATH</code>; build/contracts passed
+with
+<code>make clean all test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3c-source-contracts</code>.</p></li>
+<li><p>2026-05-26 Node_H200 E2E:
+<code>timeout 30s env TAPID_PHASE3_EXERCISE_COMMANDS=1 ./build/tapid_test 0 1 2</code>
+returned rc 124 as expected for a persistent daemon, printed
+<code>set_pipeline result=1</code>,
+<code>update_directive result=1</code>, and repeated output
+<code>PASS</code>.</p></li>
+<li><p>2026-05-26 Node_H200 E2E (Phase 3C baseline + Phase 2.5 I/O,
+<code>SubmitToken</code>/<code>FetchResult</code> sentinel protocol):
+<code>TAPID_PHASE3_MULTISTAGE=1</code> →
+<code>MatrixSum -&gt; SiLU (TileLocal)</code>;
+<code>sample=1.76159 expected≈1.76159 PASS=yes</code>. Verifies
+<code>JobWaitingList -&gt; PromotionQueue</code> promotion for
+<code>TileLocal</code> dep.</p></li>
+<li><p>2026-05-26 Node_H200 E2E:
+<code>TAPID_PHASE3_DESCRIPTOR_STRESS=1</code> →
+<code>ok=32/32 timeout=0 sample=1.76159 PASS=yes</code>. Multi-stage
+acceptance and live descriptor mutation under flowing two-stage
+batches.</p></li>
+<li><p>2026-05-26 Node_H200 E2E:
+<code>TAPID_PHASE3_TWO_PIPELINE=1</code> →
+<code>MatrixSum sample=2 expected=2 match=yes</code>,
+<code>ElemMul sample=1 expected=1 match=yes</code>,
+<code>transition_observed=yes PASS=yes</code>. Pipeline switching via
+sentinel tokens.</p></li>
+<li><p>2026-05-26 Node_H200 E2E (Phase 3D — all dep types,
+<code>MatrixSum -&gt; SiLU</code>): Bug identified:
+<code>PromoteReadyWaitingJobs</code> called
+<code>try_enqueue_without_publish</code> with
+<code>OMNI_RETRY_LIMIT</code> (~90 s spin) and <code>return</code>-ed on
+failure, blocking the entire ScoreBoardWatcher loop. Fix: short retry
+cap (<code>PQ_ENQUEUE_RETRY = 1M</code> retries ≈ 64 ms) and
+<code>continue</code> (skip temporarily-full pq, retry next pass). All
+four dep types pass on L20X ×3, CUDA 13.0, <code>ARCH=sm_89</code>:</p>
+<ul>
+<li><code>TAPID_PHASE3_ROWSTRIPE=1</code> →
+<code>dep=1 sample=1.76159 match=yes PASS=yes</code></li>
+<li><code>TAPID_PHASE3_CROSSSTRIPE=1</code> →
+<code>dep=2 sample=1.76159 match=yes PASS=yes</code></li>
+<li><code>TAPID_PHASE3_FULLBARRIER=1</code> →
+<code>dep=3 sample=1.76159 match=yes PASS=yes</code></li>
+<li><code>TAPID_PHASE3_UPDATE_TWOSTAGE=1</code> →
+<code>transition_observed=yes PASS=yes</code></li>
+</ul></li>
+</ul>
+<h2 id="phase-3d-gaps--all-closed-2026-05-26">Phase 3D Gaps — All Closed
+(2026-05-26)</h2>
+<ul>
+<li><del><code>RowStripe</code>, <code>CrossStripe</code>,
+<code>FullBarrier</code> hardware coverage</del>: all four dep types
+verified on Node_H200 2026-05-26.</li>
+<li><del>Two-stage-to-two-stage update</del>:
+<code>TAPID_PHASE3_UPDATE_TWOSTAGE=1</code> verified.</li>
+<li><del><code>SampleFirstReadyOutput</code> runtime scaffolding</del>:
+removed from <code>DeviceAgent</code>/<code>HostScheduler</code> on
+2026-05-27.</li>
+<li><del>Env-gated Phase 3 probes in production
+<code>main.cu</code></del>: moved to
+<code>tests/phase3_e2e_runner.cu</code> on 2026-05-27. Build with
+<code>make phase3-e2e</code>; run
+<code>./build/phase3_e2e_runner &lt;gpu0&gt; &lt;gpu1&gt; &lt;gpu2&gt; --case multistage</code>
+or <code>--all</code>.</li>
+</ul>
+<h2 id="closed-since-last-checkpoint-2026-05-26">Closed Since Last
+Checkpoint (2026-05-26)</h2>
+<ul>
+<li><del><code>SampleFirstReadyOutput</code> race</del>: replaced by
+<code>SubmitToken</code>/<code>FetchResult</code> sentinel protocol in
+all Phase 3 test paths. Verified on Node_H200 2026-05-26.</li>
+<li><del>Phase 3 E2E harness in production main</del>: extracted to
+<code>tests/phase3_e2e_runner.cu</code>; <code>src/main.cu</code> now
+starts only the daemon/self-test path.</li>
+<li><del>Output movement coupled to <code>TEST_OUTPUT_VALUE = 2.0</code>
+on production path</del>: <code>MoveDataToHost</code> (renamed from
+<code>MoveDataToHostAndCompare</code>) calls
+<code>ResultStore::Put</code> instead of <code>CompareResults</code>.
+<code>CompareResults</code> retained as test-only utility.</li>
+<li><del>Phase 3C multi-stage not started</del>: baseline live;
+<code>MatrixSum -&gt; SiLU</code> (TileLocal) verified on Node_H200
+2026-05-26.</li>
+<li><del>Phase 2.5 I/O not implemented</del>:
+<code>SubmitToken</code>/<code>FetchResult</code>/<code>ResultStore</code>
+fully implemented and verified on Node_H200 2026-05-26.</li>
+<li>Token metadata compatibility policy (Task 14): policy written and
+documented.</li>
 </ul>
 
 </div>

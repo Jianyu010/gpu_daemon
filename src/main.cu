@@ -1,7 +1,7 @@
 #include <csignal>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <chrono>
 #include <iostream>
 #include <thread>
 
@@ -44,6 +44,7 @@ int main(int argc, char** argv) {
         }
 
         scheduler.LaunchAll();
+        scheduler.StartSelfTest();
         std::cout << "[Host] System running. Press Ctrl+C to stop." << std::endl;
 
         int milliseconds = 0;

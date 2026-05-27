@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 2.5 — I/O Interface Design</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase2p5_io_interface</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 2.5 — I/O Interface Design</span>
+  <a class="md-link" href="impl_io_interface.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-25--io-interface-design">Phase 2.5 — I/O Interface
+Design</h1>
+<h2 id="why-now">Why Now</h2>
+<p><code>CompareResults</code> / hardcoded <code>DataFeeder</code>
+existed from Phase 0 as minimal observability. Phase 5 (Python bindings)
+cannot work around them: it needs to submit real data and receive
+identified results. Phase 2.5 re-plumbs the last mile on both sides with
+minimal invasiveness to the GPU pipeline.</p>
+<h2 id="current-status">Current Status</h2>
+<p>The core implementation is complete. <code>SubmitToken</code> copies
+caller data into a host-side queue, the feeder thread routes the request
+to a device, <code>request_id</code> round-trips through
+<code>TokenInBuffer</code> and <code>TokenOutBuffer</code>, and
+<code>MoveOut</code> stores the host result into a shared
+<code>ResultStore</code> for <code>FetchResult</code>.</p>
+<p>Node_H200 E2E verification on 2026-05-26 used
+<code>TAPID_PHASE3_TWO_PIPELINE=1</code> and confirmed distinct
+request-id keyed results: <code>MatrixSum</code> returned
+<code>2</code>, <code>ElemMul</code> returned <code>1</code>, and the
+harness reported <code>PASS=yes</code>.</p>
+<p>This document now describes the implemented shape plus the remaining
+hardening items. It is not a promise that the public API is final.</p>
+<hr />
+<h2 id="request_id--the-correlation-key"><code>request_id</code> — The
+Correlation Key</h2>
+<p>Every token submission gets a caller-assigned
+<code>uint64_t request_id</code>. This id flows:</p>
+<pre><code>SubmitToken(req_id, data, n, expert_hint)
+    │
+    ▼
+feeder queue  {req_id, data_copy, n, expert_hint}
+    │
+DataFeeder thread
+    │   TokenInBuffer.request_id = req_id
+    │   TokenInBuffer.expert     = expert_hint
+    ▼
+GPU JobIssuer — InitOutBuffer:
+    │   to-&gt;request_id = ti-&gt;request_id      ← new copy line
+    │   to-&gt;expert     = ti-&gt;expert          ← already exists
+    ▼
+MoveOut thread — MoveDataToHost:
+    │   DtoH copy → result[]
+    │   cudaMemset(src)                      ← recycle before Put
+    │   ResultStore.Put(req_id, move(result))
+    ▼
+FetchResult(req_id, timeout) → caller receives result</code></pre>
+<p><code>expert_hint</code> remains on <code>TokenInBuffer</code> for
+device routing. It is not part of the output contract — the caller never
+sees it on the fetch side.</p>
+<h3 id="struct-changes">Struct changes</h3>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/buffer_types.cuh</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> TokenInBuffer <span class="op">{</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ... existing fields ...</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span> request_id<span class="op">;</span>   <span class="co">// NEW: correlation key; set by DataFeeder</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> TokenOutBuffer <span class="op">{</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ... existing fields ...</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span> request_id<span class="op">;</span>   <span class="co">// NEW: copied from TokenInBuffer by InitOutBuffer</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>uint64_t</code> gives 1.8×10¹⁹ unique ids — no wraparound
+concern in practice.</p>
+<hr />
+<h2 id="input-path-in-detail">Input Path in Detail</h2>
+<h3 id="feeder-queue">Feeder Queue</h3>
+<p><code>HostScheduler</code> owns a mutex-protected
+<code>std::queue&lt;FeedRequest&gt;</code>:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> FeedRequest <span class="op">{</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span>    request_id<span class="op">;</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> data<span class="op">;</span>   <span class="co">// caller&#39;s data, copied at SubmitToken time</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    expert_hint<span class="op">;</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>SubmitToken</code> copies caller data into a
+<code>FeedRequest</code> and pushes to the queue. Copy happens on the
+caller's thread — caller's buffer is free to reuse after
+<code>SubmitToken</code> returns.</p>
+<p>The feeder thread drains the queue and calls
+<code>DeviceAgent::FeedToken</code>. Each device's
+<code>DrainTokenQueue</code> waits for a <code>B_CLEANED</code>
+<code>TokenInBuffer</code> slot, then copies data to device memory via
+<code>cudaMemcpy</code>. It sets <code>request_id</code> and
+<code>expert</code>, then marks the slot <code>B_READY</code>.</p>
+<h3 id="submittoken-signature"><code>SubmitToken</code> signature</h3>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/host_scheduler.cuh</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="co">// Returns immediately. Data is copied internally.</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a><span class="co">// Returns after copying the data into the HostScheduler feeder queue.</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> HostScheduler<span class="op">::</span>SubmitToken<span class="op">(</span><span class="dt">uint64_t</span>   request_id<span class="op">,</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>                                <span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data<span class="op">,</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">size_t</span>       n_elements<span class="op">,</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>                                <span class="dt">uint32_t</span>     expert_hint<span class="op">);</span></span></code></pre></div>
+<p>Current implementation note: the <code>HostScheduler</code> feeder
+queue is not yet bounded. Backpressure currently happens only at each
+<code>DeviceAgent</code> token queue, where <code>FeedToken</code> waits
+if the per-device queue reaches <code>N_TOKEN_BUFFER</code>.</p>
+<h3 id="self-test-producer-loop">Self-test producer loop</h3>
+<p><code>StartSelfTest()</code> is implemented as a producer thread that
+calls <code>SubmitToken</code> with synthetic data:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="dt">uint64_t</span> auto_id <span class="op">=</span> <span class="va">next_auto_id_</span><span class="op">.</span>fetch_add<span class="op">(</span><span class="dv">1</span><span class="op">,</span> <span class="bu">std::</span>memory_order_relaxed<span class="op">);</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>SubmitToken<span class="op">(</span>auto_id<span class="op">,</span> feed_data<span class="op">.</span>data<span class="op">(),</span> n_elements<span class="op">,</span> hot_expert<span class="op">);</span></span></code></pre></div>
+<p>Current caveat: generated self-test results are not fetched, so this
+loop should be gated behind an explicit harness/env flag or changed to
+consume its own results before long-running default use.</p>
+<hr />
+<h2 id="output-path-in-detail">Output Path in Detail</h2>
+<h3 id="resultstore"><code>ResultStore</code></h3>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="co">// include/result_store.cuh</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ResultStore <span class="op">{</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="kw">public</span><span class="op">:</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> Put<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">);</span></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Blocks until request_id is available or timeout fires.</span></span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a>    <span class="co">// On success: removes entry, returns result (move).</span></span>
+<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a>    <span class="co">// On timeout: returns empty vector.</span></span>
+<span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> Fetch<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
+<span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a>                              <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span>
+<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a><span class="kw">private</span><span class="op">:</span></span>
+<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>mutex              <span class="va">mu_</span><span class="op">;</span></span>
+<span id="cb6-14"><a href="#cb6-14" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>condition_variable <span class="va">cv_</span><span class="op">;</span></span>
+<span id="cb6-15"><a href="#cb6-15" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>unordered_map<span class="op">&lt;</span><span class="dt">uint64_t</span><span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;&gt;</span> <span class="va">store_</span><span class="op">;</span></span>
+<span id="cb6-16"><a href="#cb6-16" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>Put</code> is called by <code>MoveOut</code> thread only.
+<code>Fetch</code> is called by caller thread(s). Multiple callers can
+wait on different <code>request_id</code>s concurrently —
+<code>notify_all</code> on <code>Put</code> wakes all waiters, each
+checks its own id.</p>
+<h3 id="movedatatohost"><code>MoveDataToHost</code></h3>
+<p>Replaces <code>MoveDataToHostAndCompare</code>:</p>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> DeviceAgent<span class="op">::</span>MoveDataToHost<span class="op">(</span><span class="dt">float</span><span class="op">*</span> src<span class="op">,</span> <span class="dt">size_t</span> buf_size<span class="op">,</span> <span class="dt">uint64_t</span> request_id<span class="op">)</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>    <span class="at">const</span> <span class="dt">size_t</span> n_elements <span class="op">=</span> N_TOKEN_BUFFER <span class="op">*</span> EXPERT_DIM_0<span class="op">;</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> result<span class="op">(</span>n_elements<span class="op">);</span></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>    cudaMemcpy<span class="op">(</span>result<span class="op">.</span>data<span class="op">(),</span> src<span class="op">,</span> n_elements <span class="op">*</span> <span class="kw">sizeof</span><span class="op">(</span><span class="dt">float</span><span class="op">),</span> cudaMemcpyDeviceToHost<span class="op">);</span></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>    cudaMemset<span class="op">(</span>src<span class="op">,</span> <span class="dv">0</span><span class="op">,</span> buf_size<span class="op">);</span>   <span class="co">// recycle before Put — buffer is safe to reuse</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>    <span class="va">result_store_</span><span class="op">-&gt;</span>Put<span class="op">(</span>request_id<span class="op">,</span> <span class="bu">std::</span>move<span class="op">(</span>result<span class="op">));</span></span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p><code>MonitorAndMoveDataToHost</code> passes
+<code>this_to-&gt;request_id</code>:</p>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="co">// before:</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>MoveDataToHostAndCompare<span class="op">(</span>this_to<span class="op">-&gt;</span>matrix<span class="op">,</span> BUFFER_SIZE<span class="op">);</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a><span class="co">// after:</span></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>MoveDataToHost<span class="op">(</span>this_to<span class="op">-&gt;</span>matrix<span class="op">,</span> BUFFER_SIZE<span class="op">,</span> this_to<span class="op">-&gt;</span>request_id<span class="op">);</span></span></code></pre></div>
+<h3 id="fetchresult"><code>FetchResult</code></h3>
+<div class="sourceCode" id="cb9"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="co">// host_scheduler delegates to the relevant DeviceAgent&#39;s ResultStore,</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="co">// or a unified ResultStore shared across all agents.</span></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a><span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> HostScheduler<span class="op">::</span>FetchResult<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a>                                               <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span></code></pre></div>
+<p>Single <code>ResultStore</code> on <code>HostScheduler</code> is
+simpler: <code>MoveOut</code> on any GPU writes into it, caller fetches
+from it without knowing which GPU produced the result.</p>
+<hr />
+<h2 id="compareresults-fate"><code>CompareResults</code> Fate</h2>
+<p>Retained as <code>public</code> on <code>DeviceAgent</code> as a test
+utility:</p>
+<div class="sourceCode" id="cb10"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a>agent<span class="op">-&gt;</span>CompareResults<span class="op">(</span>result<span class="op">.</span>data<span class="op">(),</span> TEST_OUTPUT_VALUE<span class="op">,</span> result<span class="op">.</span>size<span class="op">());</span></span></code></pre></div>
+<p>No production-path code ever calls <code>CompareResults</code>. The
+green PASS/FAIL lines remain available to dedicated harnesses.</p>
+<hr />
+<h2 id="thread-safety">Thread Safety</h2>
+<table>
+<thead>
+<tr>
+<th>Boundary</th>
+<th>Mechanism</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SubmitToken</code> ← multiple caller threads</td>
+<td>feeder queue mutex</td>
+</tr>
+<tr>
+<td><code>DataFeeder</code> → <code>TokenInBuffer</code></td>
+<td>existing single-writer (<code>DrainTokenQueue</code>)</td>
+</tr>
+<tr>
+<td><code>MoveOut</code> → <code>ResultStore::Put</code></td>
+<td><code>ResultStore</code> internal mutex</td>
+</tr>
+<tr>
+<td>caller → <code>ResultStore::Fetch</code></td>
+<td><code>ResultStore</code> internal mutex + condvar</td>
+</tr>
+</tbody>
+</table>
+<p>No new locks needed on the GPU pipeline side.</p>
+<hr />
+<h2 id="sizing-and-memory">Sizing and Memory</h2>
+<p><code>ResultStore</code> holds results in RAM until
+<code>Fetch</code> consumes them. One unconsumed result =
+<code>N_TOKEN_BUFFER × EXPERT_DIM_0 × 4 bytes</code> =
+<code>15 × 8192 × 4 = 480 KB</code>. For moderate request rates this is
+small, but a production-facing service still needs an explicit
+retention/eviction policy before Phase 5 bindings.</p>
+<p>The feeder queue copies caller data at <code>SubmitToken</code> time:
+same 480 KB per pending request. A queue depth cap is still a hardening
+item; without it, host-side submissions can outpace device queues and
+grow RAM.</p>
+<hr />
+<h2 id="interface-contract-summary">Interface Contract Summary</h2>
+<pre><code>HostScheduler::SubmitToken(request_id, data, n, expert_hint)
+  Copies data into HostScheduler&#39;s feeder queue and returns.
+  Thread-safe.
+
+HostScheduler::FetchResult(request_id, timeout)
+  Blocks until MoveOut saves result for request_id, or timeout fires.
+  Returns vector&lt;float&gt; (moved). Empty vector = timeout.
+  One-shot: entry removed on success.
+  Thread-safe. Multiple callers can wait on different ids concurrently.
+
+DeviceAgent::CompareResults(data, target, n)
+  Test utility. Public. Never called from production path.
+
+HostScheduler::StartSelfTest()
+  Generates SubmitToken calls with TEST_INPUT_VALUE data.
+  Current caveat: generated results are not consumed by the self-test loop.</code></pre>
+<h2 id="remaining-hardening">Remaining Hardening</h2>
+<ul>
+<li>Validate <code>expert_hint &lt; MAX_EXPERT_ID</code> before indexing
+router/drain arrays.</li>
+<li>Validate <code>n_elements</code> before copying into the fixed
+device buffer.</li>
+<li>Return explicit dropped/error state when no eligible device exists
+or drain discards a request.</li>
+<li>Replace empty-vector timeout/error signaling with a status-bearing
+result type.</li>
+<li>Bound <code>ResultStore</code> and the feeder queue, or make all
+synthetic producers fetch their generated results.</li>
+</ul>
+
+</div>
+</body>
+</html>

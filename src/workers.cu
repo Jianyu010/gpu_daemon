@@ -42,6 +42,51 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
     return false;
 }
 
+__device__ bool try_dequeue_once(JobQueue* jq, Job& j)
+{
+    uint32_t head = jq->head.load(cuda::memory_order_relaxed);
+    uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
+    if (head >= tail) {
+        return false;
+    }
+
+    uint32_t slot = head % jq->capacity;
+    Slot &temp = jq->slots[slot];
+    if (temp.ready.load(cuda::memory_order_acquire) == 0) {
+        return false;
+    }
+
+    if (jq->head.compare_exchange_strong(head, head + 1,
+        cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+        while (temp.ready.load(cuda::memory_order_acquire) == 0) {
+            __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
+        }
+        j = temp.job;
+        jq->count.fetch_sub(1u, cuda::memory_order_release);
+        temp.ready.store(0u, cuda::memory_order_release);
+        __threadfence();
+        return true;
+    }
+    return false;
+}
+
+__device__ void MarkJobFinished(const Job& job)
+{
+    ScoreBoard* sb = job.sb;
+    const uint32_t stage = job.stage_idx;
+    const uint32_t tile_id = job.job_id;
+    const uint32_t row = job.output_row_beg / ROW_DIM_PER_BLOCK;
+    const uint32_t col = job.output_col_beg / COL_DIM_PER_BLOCK;
+    const uint32_t word = tile_id / 32u;
+    const uint32_t mask = 1u << (tile_id % 32u);
+
+    sb->stage_tile_done[stage][word].fetch_or(mask, cuda::memory_order_release);
+    sb->stage_row_finished[stage][row].fetch_add(1u, cuda::memory_order_release);
+    sb->stage_col_finished[stage][col].fetch_add(1u, cuda::memory_order_release);
+    sb->stage_jobs_finished[stage].fetch_add(1u, cuda::memory_order_release);
+    sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
+}
+
 __device__ float* FindExpertById(const uint32_t expert_id, const ExpertMapLocal* em,
                                    uint32_t* out_swap_slot)
 {
@@ -78,7 +123,19 @@ __device__ void PersistentCore(uint32_t worker_id)
     while (ShouldRun()) {
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
-            s_dequeued = try_dequeue(d_config.jq[worker_id], s_j, OMNI_RETRY_LIMIT);
+            s_dequeued = false;
+            // Asymmetric drain (G4): PromotionQueue gets priority. Check pq first
+            // every outer-loop iteration; jq only runs when pq was empty. Outer
+            // loop returns here before the next jq pop, so promoted jobs drain
+            // to completion before stage-0 work advances.
+            if (try_dequeue_once(d_config.pq[worker_id], s_j)) {
+                s_dequeued = true;
+            } else {
+                s_dequeued = try_dequeue_once(d_config.jq[worker_id], s_j);
+            }
+            if (!s_dequeued) {
+                __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+            }
             if (s_dequeued) {
                 uint32_t found_swap_slot = UINT32_MAX;
                 expert_head = FindExpertById(s_j.expert, d_config.local_eml, &found_swap_slot);
@@ -113,7 +170,7 @@ __device__ void PersistentCore(uint32_t worker_id)
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
             s_j.sb->active_workers[worker_id] = 0;
-            s_j.sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
+            MarkJobFinished(s_j);
             (*d_config.wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
             if (s_swap_slot != UINT32_MAX) {
                 d_config.local_sem->slots[s_swap_slot].n_act_job

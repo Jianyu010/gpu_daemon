@@ -27,13 +27,19 @@ CU_OBJS      := $(patsubst $(SRC_DIR)/%.cu,$(BUILD_DIR)/%.o,$(CU_SRCS))
 KERNEL_OBJS  := $(patsubst $(SRC_DIR)/kernels/%.cu,$(BUILD_DIR)/%.o,$(KERNEL_SRCS))
 CPP_OBJS     := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 ALL_CU_OBJS  := $(CU_OBJS) $(KERNEL_OBJS)
+LIB_CU_OBJS  := $(filter-out $(BUILD_DIR)/main.o,$(ALL_CU_OBJS))
 
 DLINK_OBJ := $(BUILD_DIR)/dlink.o
 TARGET    := $(BUILD_DIR)/tapid_test
+PHASE3_E2E_SRCS   := tests/phase3_e2e_runner.cu
+PHASE3_E2E_OBJ    := $(BUILD_DIR)/phase3_e2e_runner.o
+PHASE3_E2E_DLINK  := $(BUILD_DIR)/phase3_e2e_dlink.o
+PHASE3_E2E_TARGET := $(BUILD_DIR)/phase3_e2e_runner
 
-.PHONY: all clean
+.PHONY: all clean phase3-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts
 
 all: $(TARGET)
+phase3-e2e: $(PHASE3_E2E_TARGET)
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -49,6 +55,10 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cu | $(BUILD_DIR)
 $(BUILD_DIR)/%.o: $(SRC_DIR)/kernels/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
 
+# compile CUDA integration runners from tests/
+$(BUILD_DIR)/%.o: tests/%.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
+
 # compile C++ files
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -x c++ -c $< -o $@
@@ -57,5 +67,51 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
 $(DLINK_OBJ): $(ALL_CU_OBJS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
 
+$(PHASE3_E2E_DLINK): $(LIB_CU_OBJS) $(PHASE3_E2E_OBJ) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+
+$(PHASE3_E2E_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(PHASE3_E2E_OBJ) $(PHASE3_E2E_DLINK)
+	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+
 clean:
 	rm -rf $(BUILD_DIR)
+
+test-contracts: $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/phase3_contracts.cu -o $(BUILD_DIR)/phase3_contracts
+	$(BUILD_DIR)/phase3_contracts
+
+test-device-agent-contracts: $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/phase3_device_agent_contracts.cu -o $(BUILD_DIR)/phase3_device_agent_contracts
+	$(BUILD_DIR)/phase3_device_agent_contracts
+
+test-decoder-contracts: $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/phase3_decoder_contracts.cu -o $(BUILD_DIR)/phase3_decoder_contracts
+	$(BUILD_DIR)/phase3_decoder_contracts
+
+test-host-command-contracts: $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/phase3_host_command_contracts.cu -o $(BUILD_DIR)/phase3_host_command_contracts
+	$(BUILD_DIR)/phase3_host_command_contracts
+
+test-daemon-layout:
+	@if grep -nE 'N_WORKERS_PER_DEVICE[[:space:]]*[+][[:space:]]*6|role[[:space:]]*-[[:space:]]*6|N[+]5|blockIdx.x[[:space:]]*-[[:space:]]*6' src/device_agent.cu include/device_agent.cuh include/workers.cuh README.md; then \
+		echo "hardcoded daemon block count remains"; exit 1; \
+	fi
+
+test-jobissuer-pipeline-source:
+	@grep -q 'ReadPipelineSnapshot' src/scheduler_daemons.cu
+	@grep -q 'pipeline_snapshot.stages' src/scheduler_daemons.cu
+
+test-command-exercise-source: test-phase3-e2e-source
+
+test-phase3-e2e-source:
+	@grep -q 'phase3-e2e' tests/phase3_e2e_runner.cu
+	@grep -q 'TAPID_PHASE3_EXERCISE_COMMANDS' tests/phase3_e2e_runner.cu
+	@grep -q 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu
+	@grep -q 'set_pipeline' tests/phase3_e2e_runner.cu
+	@grep -q 'update_directive' tests/phase3_e2e_runner.cu
+	@if grep -q 'TAPID_PHASE3_' src/main.cu; then \
+		echo "Phase 3 E2E probes must not live in src/main.cu"; exit 1; \
+	fi
+
+test-phase3c-source-contracts:
+	bash tests/phase3c_source_contracts.sh

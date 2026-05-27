@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+search() {
+    if command -v rg >/dev/null 2>&1; then
+        rg -q "$1" "${@:2}"
+    else
+        grep -REq "$1" "${@:2}"
+    fi
+}
+
+search 'd_config\.pq\[worker_id\]' src/workers.cu
+search 'PromotionQueue' src/workers.cu
+search 'waiting_list' src/scheduler_daemons.cu
+search 'StageDependency::RowStripe' src/scheduler_daemons.cu
+search 'StageDependency::CrossStripe' src/scheduler_daemons.cu
+search 'pipeline_snapshot\.n_stages' src/scheduler_daemons.cu
+search 'TAPID_PHASE3_MULTISTAGE' tests/phase3_e2e_runner.cu
+search 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu
+search 'phase3-e2e' tests/phase3_e2e_runner.cu
+search 'PHASE3_E2E_SRCS' Makefile
+search 'test-phase3-e2e-source' Makefile
+if search 'TAPID_PHASE3_' src/main.cu; then
+    echo "Phase 3 E2E probes must live in tests/phase3_e2e_runner.cu, not src/main.cu" >&2
+    exit 1
+fi
+if search 'SampleFirstReadyOutput' src include tests/phase3_e2e_runner.cu; then
+    echo "SampleFirstReadyOutput test scaffolding must be removed from runtime classes" >&2
+    exit 1
+fi
+search 'multi_stage_accepted' tests/phase3_e2e_runner.cu
+search 'ApplySetPipeline\(const SetPipelinePayload& payload\)' src/coordinate_daemons.cu
+if search 'n_stages > 1' src/coordinate_daemons.cu; then
+    echo "Phase 3C must remove the temporary n_stages > 1 decoder gate" >&2
+    exit 1
+fi

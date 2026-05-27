@@ -51,7 +51,7 @@ __device__ T* FetchBuffer(
 {
     uint32_t buffer_idx = (cursor != nullptr) ? *cursor : 0;
 
-    while (true) {
+    while (ShouldRun()) {
         T* this_buffer = buf[buffer_idx];
 
         if (this_buffer->status.load(cuda::memory_order_acquire) == old_status) {
@@ -71,7 +71,7 @@ __device__ ScoreBoard* FetchScoreBoard()
     uint32_t sb_idx = 0;
     while (true) {
         ScoreBoard* this_sb = d_config.sb[sb_idx];
-        if (this_sb->in_use == 0) {
+        if (this_sb->in_use.load(cuda::memory_order_acquire) == 0) {
             return this_sb;
         }
         sb_idx = (sb_idx + 1) % d_config.sb_size;
@@ -82,11 +82,39 @@ __device__ ScoreBoard* FetchScoreBoard()
     return nullptr;
 }
 
-__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq)
+__device__ bool AllScoreBoardsIdle()
+{
+    for (size_t i = 0; i < d_config.sb_size; i++) {
+        if (d_config.sb[i]->in_use.load(cuda::memory_order_acquire) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+__device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages)
+{
+    if (n_stages <= 1u) {
+        return FetchScoreBoard();
+    }
+
+    while (ShouldRun()) {
+        if (AllScoreBoardsIdle()) {
+            ScoreBoard* sb = d_config.sb[0];
+            if (sb->in_use.load(cuda::memory_order_acquire) == 0) {
+                return sb;
+            }
+        }
+        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+    }
+    return nullptr;
+}
+
+__device__ bool enqueue_to_ring(const Job& j, uint64_t retry_limit, JobQueue* jq)
 {
 	uint32_t head, tail;
     uint32_t n_retry = 0;
-    while (true) {
+    while (n_retry <= retry_limit) {
         head = jq->head.load(cuda::memory_order_acquire);
         tail = jq->tail.load(cuda::memory_order_acquire);
         if (tail - head >= jq->capacity) {
@@ -106,7 +134,6 @@ __device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, 
             jq->count.fetch_add(1u, cuda::memory_order_release);
             __threadfence();
             jq->slots[slot].ready.store(1u, cuda::memory_order_release);
-            sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
             return true;
         }
         n_retry++;
@@ -114,6 +141,58 @@ __device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, 
     return false;
 }
 
+__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq)
+{
+    if (enqueue_to_ring(j, retry_limit, jq)) {
+        sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
+        return true;
+    }
+    return false;
+}
+
+__device__ bool try_enqueue_without_publish(const Job& j, uint64_t retry_limit, JobQueue* jq)
+{
+    return enqueue_to_ring(j, retry_limit, jq);
+}
+
+__device__ bool try_enqueue_waiting(const Job& j, ScoreBoard* sb, uint64_t retry_limit)
+{
+    JobWaitingList* wl = &sb->waiting_list;
+    uint32_t n_retry = 0;
+    while (n_retry <= retry_limit) {
+        if (wl->count.load(cuda::memory_order_acquire) >= wl->capacity) {
+            n_retry++;
+            __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+            continue;
+        }
+
+        uint32_t start = wl->tail.fetch_add(1u, cuda::memory_order_acq_rel);
+        for (uint32_t offset = 0; offset < wl->capacity; offset++) {
+            uint32_t slot = (start + offset) % wl->capacity;
+            uint32_t expected = 0u;
+            if (wl->slots[slot].ready.compare_exchange_strong(
+                    expected, 2u, cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+                wl->slots[slot].job = j;
+                __threadfence();
+                wl->count.fetch_add(1u, cuda::memory_order_release);
+                sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
+                wl->slots[slot].ready.store(1u, cuda::memory_order_release);
+                return true;
+            }
+        }
+        n_retry++;
+        __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
+    }
+    return false;
+}
+
+// Token metadata compatibility policy (Task 14):
+// func_type and directive_type on TokenInBuffer/TokenOutBuffer are debug/compatibility
+// fallback fields. Priority rule: pipeline descriptor wins when pipeline != nullptr
+// && n_stages > 0; these token fields are used only when the pipeline pointer is null
+// (startup before any set_pipeline call). InitOutBuffer propagates them so the output
+// buffer reflects the token's original intent; JobIssuer overwrites with the descriptor
+// snapshot when one is available, and reads them back as fallback otherwise.
 __device__ uint32_t InitOutBuffer(TokenInBuffer* ti, TokenOutBuffer* to)
 {
     int32_t epoch_id = ti->epoch_id;
@@ -123,19 +202,88 @@ __device__ uint32_t InitOutBuffer(TokenInBuffer* ti, TokenOutBuffer* to)
     to->token_row_n    = ti->token_row_n;
     to->func_type      = ti->func_type;
     to->directive_type = ti->directive_type;
+    to->request_id     = ti->request_id;
     __threadfence();
 
     return epoch_id;
 }
 
+struct PipelineSnapshot {
+    uint32_t n_stages;
+    StageDirective stages[MAX_PIPELINE_STAGES];
+};
+
+__device__ bool ReadPipelineSnapshot(PipelineSnapshot& snapshot)
+{
+    PipelineDescriptor* pipeline = d_config.pipeline;
+    if (pipeline == nullptr) {
+        snapshot.n_stages = 0;
+        return false;
+    }
+
+    while (ShouldRun()) {
+        uint32_t v1 = pipeline->version.load(cuda::memory_order_acquire);
+        if (v1 & 1u) {
+            __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
+            continue;
+        }
+
+        uint32_t n_stages = pipeline->n_stages;
+        if (n_stages > MAX_PIPELINE_STAGES) {
+            snapshot.n_stages = 0;
+            return false;
+        }
+
+        snapshot.n_stages = n_stages;
+        for (uint32_t i = 0; i < n_stages; i++) {
+            snapshot.stages[i] = pipeline->stages[i];
+        }
+        __threadfence_system();
+
+        uint32_t v2 = pipeline->version.load(cuda::memory_order_acquire);
+        if (v1 == v2 && ((v2 & 1u) == 0u)) {
+            return n_stages > 0;
+        }
+    }
+
+    snapshot.n_stages = 0;
+    return false;
+}
+
 __device__ void InitScoreboard(
-    ScoreBoard* sb, int32_t epoch_id, TokenInBuffer* input, TokenOutBuffer* output, uint32_t n_jobs_expected)
+    ScoreBoard* sb, int32_t epoch_id, TokenInBuffer* input, TokenOutBuffer* output,
+    const StageDirective* stages, uint32_t n_stages, uint32_t n_tiles_total,
+    uint32_t tile_rows, uint32_t tile_cols)
 {
     sb->epoch_id = epoch_id;
     sb->in_use.store(1, cuda::memory_order_release);
     sb->input = input;
     sb->output = output;
-    sb->n_jobs_expected.store(n_jobs_expected, cuda::memory_order_release);
+    sb->current_stage = 0u;
+    sb->n_stages = n_stages;
+    sb->waiting_list.capacity = JOBQUEUE_CAPACITY;
+    sb->waiting_list.head.store(0u, cuda::memory_order_release);
+    sb->waiting_list.tail.store(0u, cuda::memory_order_release);
+    sb->waiting_list.count.store(0u, cuda::memory_order_release);
+    sb->n_jobs_expected.store(n_tiles_total * n_stages, cuda::memory_order_release);
+    sb->n_jobs_published.store(0u, cuda::memory_order_release);
+    sb->n_jobs_finished.store(0u, cuda::memory_order_release);
+    for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
+        sb->stage_snapshot[stage] = (stage < n_stages) ? stages[stage] : StageDirective{};
+        sb->stage_tile_rows[stage] = (stage < n_stages) ? tile_rows : 0u;
+        sb->stage_tile_cols[stage] = (stage < n_stages) ? tile_cols : 0u;
+        sb->stage_jobs_expected[stage].store((stage < n_stages) ? n_tiles_total : 0u, cuda::memory_order_release);
+        sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
+        for (uint32_t row = 0; row < N_ROWS_BUFFER / ROW_DIM_PER_BLOCK; row++) {
+            sb->stage_row_finished[stage][row].store(0u, cuda::memory_order_release);
+        }
+        for (uint32_t col = 0; col < EXPERT_DIM_1 / COL_DIM_PER_BLOCK; col++) {
+            sb->stage_col_finished[stage][col].store(0u, cuda::memory_order_release);
+        }
+        for (uint32_t word = 0; word < (N_MAX_TILE + 31) / 32; word++) {
+            sb->stage_tile_done[stage][word].store(0u, cuda::memory_order_release);
+        }
+    }
     __threadfence();
 }
 
@@ -164,7 +312,12 @@ __device__ void JobIssuer()
     __shared__ int32_t epoch_id;
     __shared__ bool b_exit;
     __shared__ uint32_t n_tiles_total;
+    __shared__ uint32_t n_pipeline_stages;
+    __shared__ uint32_t tile_rows;
+    __shared__ uint32_t tile_cols;
     __shared__ uint32_t input_buf_cursor;
+    __shared__ PipelineSnapshot pipeline_snapshot;
+    __shared__ bool has_pipeline_snapshot;
 
     if (t.linear_id == 0) {
         d_config.ds->status.store(D_INITIALIZED, cuda::memory_order_release);
@@ -181,21 +334,38 @@ __device__ void JobIssuer()
             this_buffer_in = FetchBuffer(d_config.ti, d_config.ti_size, B_READY, B_INUSE, &input_buf_cursor);
             d_config.ds->status.store(D_FETCHING_OUTPUT_BUFFER, cuda::memory_order_release);
             this_buffer_out = FetchBuffer(d_config.to, d_config.to_size, B_CLEANED, B_FILLING, nullptr);
-            d_config.ds->status.store(D_FETCHING_SCOREBOARD, cuda::memory_order_release);
-            this_sb = FetchScoreBoard();
 
             if (this_buffer_in == nullptr || this_buffer_out == nullptr) {
-                Termination(this_sb, D_ERROR, D_FAILED_TO_GET_BUFFER);
-                b_exit = true;
-            } else if (this_sb == nullptr) {
-                Termination(this_sb, D_ERROR, D_FAILED_TO_GET_SCOREBOARD);
+                Termination(nullptr, D_ERROR, D_FAILED_TO_GET_BUFFER);
                 b_exit = true;
             } else {
                 d_config.ds->status.store(D_READY_TO_ISSUE_JOBS, cuda::memory_order_release);
                 epoch_id = InitOutBuffer(this_buffer_in, this_buffer_out);
+                has_pipeline_snapshot = ReadPipelineSnapshot(pipeline_snapshot);
+                n_pipeline_stages = has_pipeline_snapshot ? pipeline_snapshot.n_stages : 1u;
+                if (has_pipeline_snapshot) {
+                    this_buffer_out->func_type = pipeline_snapshot.stages[0].func;
+                    this_buffer_out->directive_type = pipeline_snapshot.stages[0].directive;
+                } else {
+                    pipeline_snapshot.n_stages = 1u;
+                    pipeline_snapshot.stages[0].func = this_buffer_out->func_type;
+                    pipeline_snapshot.stages[0].directive = this_buffer_out->directive_type;
+                    pipeline_snapshot.stages[0].dep = StageDependency::TileLocal;
+                }
+                d_config.ds->status.store(D_FETCHING_SCOREBOARD, cuda::memory_order_release);
+                this_sb = FetchScoreBoardForPipeline(n_pipeline_stages);
                 n_tiles_total = ComputeTotalTile(
                     this_buffer_out->token_row_n, this_buffer_out->token_col_n, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
-                InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out, n_tiles_total);
+                tile_rows = (this_buffer_out->token_row_n + ROW_DIM_PER_BLOCK - 1) / ROW_DIM_PER_BLOCK;
+                tile_cols = (this_buffer_out->token_col_n + COL_DIM_PER_BLOCK - 1) / COL_DIM_PER_BLOCK;
+                if (this_sb == nullptr) {
+                    Termination(this_sb, D_ERROR, D_FAILED_TO_GET_SCOREBOARD);
+                    b_exit = true;
+                } else {
+                    InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
+                                   pipeline_snapshot.stages, n_pipeline_stages,
+                                   n_tiles_total, tile_rows, tile_cols);
+                }
             }
         }
 
@@ -209,40 +379,49 @@ __device__ void JobIssuer()
             d_config.ds->status.store(D_ISSUING_JOBS, cuda::memory_order_release);
         }
         Tile tile;
-        for (int base = 0; base < n_tiles_total; base += t.stride) {
-            uint32_t idx = t.linear_id + base;
-            int failed = 0;
-            if (idx < n_tiles_total) {
-                (void) JobDecoder(this_buffer_out->token_row_n,
-                                    this_buffer_out->token_col_n,
-                                    COL_DIM_PER_BLOCK,
-                                    ROW_DIM_PER_BLOCK,
-                                    idx,
-                                    tile,
-                                    n_tiles_total);
-                Job j{};
-                j.job_id        = idx;
-                j.epoch_id      = epoch_id;
-                j.output        = this_buffer_out->matrix;
-                j.input         = this_buffer_in->matrix;
-                j.sb            = this_sb;
-                j.expert        = this_buffer_out->expert;
-                j.func_type     = this_buffer_out->func_type;
-                j.directive_type = this_buffer_out->directive_type;
-                ControlDispatch(j.directive_type, tile, j);
+        for (uint32_t stage = 0; stage < n_pipeline_stages; stage++) {
+            for (int base = 0; base < n_tiles_total; base += t.stride) {
+                uint32_t idx = t.linear_id + base;
+                int failed = 0;
+                if (idx < n_tiles_total) {
+                    (void) JobDecoder(this_buffer_out->token_row_n,
+                                        this_buffer_out->token_col_n,
+                                        COL_DIM_PER_BLOCK,
+                                        ROW_DIM_PER_BLOCK,
+                                        idx,
+                                        tile,
+                                        n_tiles_total);
+                    Job j{};
+                    j.job_id        = idx;
+                    j.epoch_id      = epoch_id;
+                    j.sb            = this_sb;
+                    j.expert        = this_buffer_out->expert;
+                    j.func_type     = pipeline_snapshot.stages[stage].func;
+                    j.directive_type = pipeline_snapshot.stages[stage].directive;
+                    j.accumulate    = 0u;
+                    j.stage_idx     = (uint8_t)stage;
 
-                uint32_t tgt = idx % N_WORKERS_PER_DEVICE;
-                failed = !try_enqueue(j, this_sb, OMNI_RETRY_LIMIT, d_config.jq[tgt]);
+                    if (stage == 0) {
+                        j.input = this_buffer_in->matrix;
+                    } else {
+                        j.input = d_config.ibuf[(stage - 1u) % (MAX_BARRIER_FREE_DEPTH + 1)];
+                    }
+                    if (stage + 1u == n_pipeline_stages) {
+                        j.output = this_buffer_out->matrix;
+                    } else {
+                        j.output = d_config.ibuf[stage % (MAX_BARRIER_FREE_DEPTH + 1)];
+                    }
+                    ControlDispatch(j.directive_type, tile, j);
+
+                    uint32_t tgt = idx % N_WORKERS_PER_DEVICE;
+                    failed = (stage == 0)
+                        ? !try_enqueue(j, this_sb, OMNI_RETRY_LIMIT, d_config.jq[tgt])
+                        : !try_enqueue_waiting(j, this_sb, OMNI_RETRY_LIMIT);
                 if (failed) {
                     printf("=== DAEMON ENQUEUE FAILURE ===\n");
-                    printf("Failed at tile index: %u\n", idx);
+                    printf("Failed at stage/tile: %u/%u\n", stage, idx);
                     printf("Total tiles expected: %u\n", n_tiles_total);
                     printf("Stripe width (blockDim.x): %u\n", t.stride);
-                    printf("JobQueue[%u] capacity: %u\n", tgt, d_config.jq[tgt]->capacity);
-                    printf("JobQueue[%u] head: %u, tail: %u, count: %d\n", tgt,
-                        d_config.jq[tgt]->head.load(cuda::memory_order_relaxed),
-                        d_config.jq[tgt]->tail.load(cuda::memory_order_relaxed),
-                        d_config.jq[tgt]->count.load(cuda::memory_order_relaxed));
                     printf("ScoreBoard: epoch=%d, jobs_expected=%u, jobs_finished=%u\n",
                         this_sb->epoch_id,
                         this_sb->n_jobs_expected.load(cuda::memory_order_relaxed),
@@ -269,6 +448,7 @@ __device__ void JobIssuer()
                     b_exit = true;
                 }
                 break;
+            }
             }
         }
 
@@ -311,6 +491,15 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     sb->n_jobs_expected.store(0u, cuda::memory_order_release);
     sb->n_jobs_finished.store(0u, cuda::memory_order_release);
     sb->n_jobs_published.store(0u, cuda::memory_order_release);
+    sb->current_stage = 0u;
+    sb->n_stages = 0u;
+    sb->waiting_list.head.store(0u, cuda::memory_order_release);
+    sb->waiting_list.tail.store(0u, cuda::memory_order_release);
+    sb->waiting_list.count.store(0u, cuda::memory_order_release);
+    for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
+        sb->stage_jobs_expected[stage].store(0u, cuda::memory_order_release);
+        sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
+    }
     sb->input = nullptr;
     sb->output = nullptr;
     sb->in_use.store(0, cuda::memory_order_release);
@@ -350,6 +539,81 @@ __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb)
     return result;
 }
 
+__device__ bool IsStageTileDone(ScoreBoard* sb, uint32_t stage, uint32_t tile_id)
+{
+    uint32_t word = tile_id / 32u;
+    uint32_t mask = 1u << (tile_id % 32u);
+    return (sb->stage_tile_done[stage][word].load(cuda::memory_order_acquire) & mask) != 0u;
+}
+
+__device__ bool IsWaitingJobReady(ScoreBoard* sb, const Job& job)
+{
+    if (job.stage_idx == 0u) {
+        return true;
+    }
+
+    const uint32_t prev_stage = (uint32_t)job.stage_idx - 1u;
+    const StageDependency dep = sb->stage_snapshot[prev_stage].dep;
+    const uint32_t row = job.output_row_beg / ROW_DIM_PER_BLOCK;
+    const uint32_t col = job.output_col_beg / COL_DIM_PER_BLOCK;
+
+    switch (dep) {
+        case StageDependency::TileLocal:
+            return IsStageTileDone(sb, prev_stage, job.job_id);
+        case StageDependency::RowStripe:
+            return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
+                   sb->stage_tile_cols[prev_stage];
+        case StageDependency::CrossStripe:
+            return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
+                       sb->stage_tile_cols[prev_stage] &&
+                   sb->stage_col_finished[prev_stage][col].load(cuda::memory_order_acquire) >=
+                       sb->stage_tile_rows[prev_stage];
+        case StageDependency::FullBarrier:
+        default:
+            return sb->stage_jobs_finished[prev_stage].load(cuda::memory_order_acquire) >=
+                   sb->stage_jobs_expected[prev_stage].load(cuda::memory_order_acquire);
+    }
+}
+
+__device__ void PromoteReadyWaitingJobs(ScoreBoard* sb)
+{
+    JobWaitingList* wl = &sb->waiting_list;
+    if (sb->in_use.load(cuda::memory_order_acquire) == 0 ||
+        wl->count.load(cuda::memory_order_acquire) == 0) {
+        return;
+    }
+
+    for (uint32_t slot = 0; slot < wl->capacity; slot++) {
+        if (wl->slots[slot].ready.load(cuda::memory_order_acquire) != 1u) {
+            continue;
+        }
+        Job job = wl->slots[slot].job;
+        if (!IsWaitingJobReady(sb, job)) {
+            continue;
+        }
+        uint32_t expected = 1u;
+        if (!wl->slots[slot].ready.compare_exchange_strong(
+                expected, 2u, cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+            continue;
+        }
+
+        uint32_t target = job.job_id % N_WORKERS_PER_DEVICE;
+        // Short retry limit: if pq[target] is transiently full, back off and
+        // continue scanning other slots rather than blocking the entire watcher.
+        // Using OMNI_RETRY_LIMIT here would spin ~90 s on a single slot and
+        // prevent promotion of all other ready jobs.
+        const uint64_t PQ_ENQUEUE_RETRY = 1000000u;  // ~64 ms at 64 ns/retry
+        if (try_enqueue_without_publish(job, PQ_ENQUEUE_RETRY, d_config.pq[target])) {
+            wl->count.fetch_sub(1u, cuda::memory_order_release);
+            wl->slots[slot].ready.store(0u, cuda::memory_order_release);
+        } else {
+            // pq[target] still full after ~64 ms — restore slot and skip it for now.
+            // ScoreBoardWatcher will retry on the next outer-loop iteration.
+            wl->slots[slot].ready.store(1u, cuda::memory_order_release);
+        }
+    }
+}
+
 __device__ void ScoreBoardWatcher()
 {
     const ThreadLayout t = LinearThreadLayout();
@@ -360,12 +624,22 @@ __device__ void ScoreBoardWatcher()
         d_config.sbws->status.store(SB_INITIATED, cuda::memory_order_release);
     }
 
+    __syncthreads();
+
     while (ShouldRun()) {
         for (size_t i = 0; i < d_config.sb_size; i++) {
             if (t.linear_id == 0) {
                 this_sb = d_config.sb[i];
                 d_config.sbws->status.store(SB_IDLE, cuda::memory_order_release);
                 d_config.sbws->scoreboard_id.store((uint32_t)i);
+                PromoteReadyWaitingJobs(this_sb);
+                for (uint32_t stage = 0; stage < this_sb->n_stages; stage++) {
+                    if (this_sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire) > 0 &&
+                        this_sb->stage_jobs_finished[stage].load(cuda::memory_order_acquire) >=
+                            this_sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire)) {
+                        this_sb->current_stage = stage;
+                    }
+                }
                 do_cleaning = CheckJobDoneWithDebug(this_sb);
             }
 
