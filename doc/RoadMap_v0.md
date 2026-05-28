@@ -8,7 +8,7 @@ This document captures the architecture plan for turning the GPU_Daemon demo int
 
 ## Vision
 
-A user imports `tapid` in Python, defines a pipeline of computation stages using pre-compiled function types, and submits it to the runtime — no recompilation required. Due to the absence of `dlopen` on GPUs, the user cannot insert entirely new kernel implementations at runtime, but can freely reorder stages, adjust tiling parameters, and configure event-driven behaviors.
+A user imports `tapid` in Python, defines a pipeline of computation stages using pre-compiled function types, and submits it to the runtime — no recompilation required. Due to the absence of `dlopen` on GPUs, the user cannot insert entirely new kernel implementations or scheduling logic at runtime. What is tunable without recompilation: stage order, per-stage tiling parameters, and numeric runtime parameters (thresholds, delays, retry limits). Host-side observable + react (Python callbacks on metric thresholds) requires no new GPU code and is entirely host-side logic.
 
 ```python
 rt = DaemonClient()
@@ -25,16 +25,8 @@ rt.update_directive("attn_stage", {
     "tile_mb": 128,
 })
 
-rt.update_event("kv_cache_ready", {
-    "threshold": 64,
-    "reset_policy": "zero",
-})
-
-rt.register_event(
-    name    = "overload_alert",
-    trigger = EventSpec(flag_type="threshold", threshold=0.9),
-    action  = ActionSpec(job=FuncType.Rebalance, rank="auto"),
-)
+rt.update_config("hotspot_sb_threshold", 2)
+rt.update_config("nanosleep_poll_delay_ns", 128)
 ```
 
 For users who want to add new kernel implementations, compile-time registration macros are provided:
@@ -84,7 +76,7 @@ struct Job {
 **`include/func_registry.cuh`** — worker-side dispatch:
 ```cpp
 enum class FuncType : uint8_t {
-    Gemm, LayerNorm, Softmax, Copy, Rebalance
+    Gemm, LayerNorm, Softmax, Copy
 };
 
 __device__ void WorkerDispatch(FuncType ft, Job& job, ExpertHead* eh) {
@@ -93,7 +85,6 @@ __device__ void WorkerDispatch(FuncType ft, Job& job, ExpertHead* eh) {
         case FuncType::LayerNorm: layer_norm_kernel(job, eh);  break;
         case FuncType::Softmax:   softmax_kernel(job, eh);     break;
         case FuncType::Copy:      copy_kernel(job, eh);        break;
-        case FuncType::Rebalance: rebalance_kernel(job, eh);   break;
     }
 }
 
@@ -134,7 +125,6 @@ Workers can execute different kernels based on a flag in the Job struct. All ker
 #define MAX_PIPELINE_STAGES 16
 #define CMD_QUEUE_DEPTH     32
 #define CMD_PAYLOAD_BYTES   128
-#define MAX_EVENTS          16
 
 struct StageDirective {
     FuncType        func;
@@ -150,7 +140,7 @@ struct PipelineDescriptor {
 
 struct HostCommand {
     enum Type : uint8_t {
-        SET_PIPELINE, UPDATE_DIRECTIVE, UPDATE_EVENT, REGISTER_EVENT
+        SET_PIPELINE, UPDATE_DIRECTIVE, UPDATE_CONFIG
     } type;
     uint8_t  payload[CMD_PAYLOAD_BYTES];
     atomic<uint32_t, thread_scope_system> ready;  // 0=empty, 1=pending, 2=consumed
@@ -170,16 +160,15 @@ Responsibilities:
 - Poll `HostCommandQueue` (pinned-mapped, host writes)
 - `SET_PIPELINE` → overwrite `PipelineDescriptor`, bump version
 - `UPDATE_DIRECTIVE` → patch a specific stage's `StageDirective` in-place
-- `UPDATE_EVENT` → patch an entry in `EventRegistry` (Phase 3)
-- `REGISTER_EVENT` → append a new entry to `EventRegistry`
-- Issue `__threadfence_system()` after each update so all other blocks observe the new state
+- `UPDATE_CONFIG` → write one field into HBM `RuntimeConfig` (Phase 3 / RuntimeConfig)
+- Issue `__threadfence_system()` after pipeline updates; `__threadfence_device()` after config writes
 
 ### Changes to `DeviceConfig` (`device_config.cuh`)
 
 ```cpp
-PipelineDescriptor* pipeline;       // pinned-mapped
-HostCommandQueue*   hcq;            // pinned-mapped
-EventRegistry*      event_registry; // pinned-mapped (Phase 3)
+PipelineDescriptor* pipeline;   // pinned-mapped
+HostCommandQueue*   hcq;        // pinned-mapped
+RuntimeConfig*      rt_cfg;     // HBM (cudaMalloc); GPU reads tunable params here
 ```
 
 ### Changes to `JobIssuer` (`scheduler_daemons.cu`)
@@ -190,7 +179,8 @@ EventRegistry*      event_registry; // pinned-mapped (Phase 3)
 
 ### Changes to `device_agent.cu`
 
-- Allocate pinned `PipelineDescriptor`, `HostCommandQueue`, `EventRegistry`
+- Allocate pinned `PipelineDescriptor`, `HostCommandQueue`
+- `cudaMalloc` `RuntimeConfig`; seed from `config.cuh` defaults
 - Add host-side command serialization thread
 
 ### Architecture Decision: Stage Chaining
@@ -209,53 +199,49 @@ Start with Option A. The scoreboard-per-batch model extends naturally.
 
 ---
 
-## Phase 3 — Event System
+## Phase 3 — RuntimeConfig
 
-**Goal:** Named events with threshold-based triggers and action dispatch (issue a job, trigger rebalance, etc.).
+**Goal:** Move runtime-tunable constants out of `config.cuh` into a HBM-resident
+`RuntimeConfig` struct updated via `UPDATE_CONFIG` host commands. GPU hot-path reads
+come from HBM (fast); host writes go through the `HostCommandQueue` pinned-mapped
+channel and are applied by `HostCommandDecoder` (block 6). No PCIe on the read path.
+
+**GPU limitation note:** All kernel logic is fixed at compile time (no `dlopen`). What
+`RuntimeConfig` enables is tuning the *numeric parameters* of existing compiled logic —
+thresholds, delays, retry limits — not inserting new logic. Any behavior not present in
+the compiled binary requires recompilation.
 
 ### New data structures
 
 ```cpp
-struct EventSpec {
-    enum FlagType : uint8_t { Threshold, RateLimit, Absolute } flag_type;
-    float threshold;
-    char  reset_policy[16];  // e.g., "zero"
+struct RuntimeConfig {
+    uint32_t hotspot_sb_threshold;        // was HOTSPOT_SB_THRESHOLD in config.cuh
+    uint32_t nanosleep_poll_delay_ns;     // was NANOSLEEP_POLL_DELAY_NS
+    uint32_t nanosleep_slot_wait_ns;      // was NANOSLEEP_SLOT_WAIT_NS
+    uint32_t provider_idle_retract_iters; // was PROVIDER_IDLE_RETRACT_ITERS
+    uint64_t omni_retry_limit;            // was OMNI_RETRY_LIMIT
 };
 
-struct ActionSpec {
-    FuncType func;
-    uint32_t rank;  // UINT32_MAX means "auto" (route to hotspot device)
+enum class ConfigField : uint32_t {
+    HotspotSbThreshold, NanosleepPollDelayNs, NanosleepSlotWaitNs,
+    ProviderIdleRetractIters, OmniRetryLimit,
 };
 
-struct EventEntry {
-    char      name[32];
-    EventSpec trigger;
-    ActionSpec action;
-    bool      active;
-};
-
-struct EventRegistry {
-    EventEntry entries[MAX_EVENTS];
-    atomic<uint32_t, thread_scope_device> n_events;
-};
+struct UpdateConfigPayload { ConfigField field; uint32_t _pad; uint64_t value; };
 ```
 
-### Event monitoring
+### Data flow
 
-Two options:
-- **Extend `ScoreBoardWatcher`** to check event conditions after each batch completion (simpler)
-- **New `EventMonitor` daemon block** (cleaner separation)
-
-When a trigger condition fires:
-- Issue a special job with `func_type = action.func` into the appropriate worker queue
-- `FuncType::Rebalance` signals `HelpRequester` directly (or posts a synthetic hotspot)
-- `rank="auto"` maps to the device identified by `HotSpotIdentifier`
+Host calls `update_config(field, value)` → writes `UPDATE_CONFIG` into `HostCommandQueue`
+(pinned-mapped) → Block 6 reads command (one PCIe read, rare) → writes to HBM
+`RuntimeConfig` → `__threadfence_device()` → ack. All other GPU code reads from HBM.
 
 ---
 
 ## Phase 4 — Python Bindings (`tapid` library)
 
-**Goal:** `DaemonClient` Python class that serializes user commands into `HostCommandQueue`.
+**Goal:** `DaemonClient` Python class that serializes user commands into `HostCommandQueue`,
+and a host-side metric observation system for observable + react patterns.
 
 ### New files
 
@@ -264,7 +250,7 @@ python/
   tapid/
     __init__.py
     client.py      — DaemonClient class
-    types.py       — FuncType, TilingStrategy, EventSpec, ActionSpec enums
+    types.py       — FuncType, TilingStrategy, ConfigField enums
     _native.so     — pybind11 or ctypes bridge
 ```
 
@@ -282,12 +268,24 @@ class DaemonClient:
     def update_directive(self, stage: str, params: dict):
         # serialize to HostCommand(UPDATE_DIRECTIVE)
 
-    def update_event(self, name: str, params: dict):
-        # serialize to HostCommand(UPDATE_EVENT)
+    def update_config(self, field: str | ConfigField, value: int):
+        # serialize to HostCommand(UPDATE_CONFIG)
 
-    def register_event(self, name: str, trigger: EventSpec, action: ActionSpec):
-        # serialize to HostCommand(REGISTER_EVENT)
+    def on_metric(self, metric: str, callback):
+        # register host-side Python callback; host monitor thread evaluates
+        # pinned-mapped metric projections and invokes callback when threshold crossed
+        # (entirely host-side; no GPU code change required)
 ```
+
+### Host-Side Observable + React
+
+GPU daemons project key metrics into pinned-mapped memory (n_active_workers,
+scoreboard occupancy, queue depths, etc.). The host monitor thread reads these values at
+HOST_MONITOR_SLEEP_MS cadence. `on_metric` registers a Python callback against a
+metric name + threshold; the monitor thread invokes it when the condition is met.
+
+This is entirely host-side logic. No new GPU code or HostCommandQueue roundtrip is
+required. The GPU's behavior does not change — only the host's reaction does.
 
 ### Host ↔ Python IPC
 
@@ -362,7 +360,7 @@ __device__ void TAL_ScanHelpRequestQueue(int peer_id, HelpRequestQueue* out) {
 Do not route weight tensors through NVSHMEM; use host-relay for those.
 
 Changes:
-- Allocate `HelpRequestQueue`, `HeartBeatSlot`, and `EventRegistry` as NVSHMEM symmetric memory
+- Allocate `HelpRequestQueue` and `HeartBeatSlot` as NVSHMEM symmetric memory
   (`nvshmem_malloc`) so all PEs can address them.
 - Replace P2P CAS in `HelpProvider` with `nvshmem_uint32_atomic_compare_swap(..., pe)` when
   `strategy == NVSHMEM`.
@@ -456,16 +454,21 @@ Blocks 8+ – PersistentCore workers
 
 ```
 Step 1   buffer_types.cuh      Add FuncType to Job; add StageDirective, PipelineDescriptor,
-                               HostCommand, HostCommandQueue, EventEntry, EventRegistry
+                               HostCommand, HostCommandQueue
 Step 2   func_registry.cuh     New file: FuncType enum, WorkerDispatch, REGISTER_WORKER macro
 Step 3   control_registry.cuh  New file: DirectiveType enum, TilingStrategy, REGISTER_CONTROL macro
 Step 4   workers.cu            Replace GEMMCompute() with WorkerDispatch(job.func_type, ...)
 Step 5   scheduler_daemons.cu  JobIssuer reads pipeline->stages[i]; sets job.func_type per tile
-Step 6   device_config.cuh     Add pipeline*, hcq*, event_registry* pointers to DeviceConfig
-Step 7   device_agent.cu       Allocate pinned pipeline/hcq/event_registry; add host command thread
-Step 8   coordinate_daemons.cu Add HostCommandDecoder block (new Block 6, poll hcq)
-Step 9   host_scheduler.cu     Wire HostCommandDecoder host thread into DeviceAgent lifecycle
-Step 10  python/tapid/         DaemonClient, enums, ctypes/pybind11 bridge
+Step 6   device_config.cuh     Add pipeline*, hcq* pointers; add RuntimeConfig* rt_cfg
+Step 7   device_agent.cu       Allocate pinned pipeline/hcq; cudaMalloc RuntimeConfig; seed defaults;
+                               add host command thread
+Step 8   coordinate_daemons.cu Add HostCommandDecoder block (new Block 6, poll hcq);
+                               ApplySetPipeline, ApplyUpdateDirective, ApplyUpdateConfig
+Step 9   host_scheduler.cu     Wire HostCommandDecoder host thread; add update_config() API
+Step 10  scheduler_daemons.cu  Migrate HOTSPOT_SB_THRESHOLD, NANOSLEEP_*, OMNI_RETRY_LIMIT,
+                               PROVIDER_IDLE_RETRACT_ITERS reads to d_config.rt_cfg->field
+Step 11  python/tapid/         DaemonClient, enums, ctypes/pybind11 bridge; on_metric host-side
+                               observable + react system
 Step 11  include/transport.cuh New file: TransportStrategy, NodePeerInfo, NodeTopology
 Step 12  buffer_types.cuh      Add CrossNodeCommand, CrossNodeCommandQueue/ResponseQueue,
                                HeartBeatSlot, ClusterRegistry
@@ -487,10 +490,11 @@ Step 20  coordinate_daemons.cu HelpGrantTracker abort path: check alive before S
 |---|---|
 | Sequential vs. parallel stages per token | Sequential first — fits existing scoreboard-per-batch model |
 | Stage chaining buffer management | Decide before Phase 2: reuse `TokenOutBuffer` as next stage's `TokenInBuffer`, or allocate intermediate buffers |
-| FuncTypes to ship compiled-in | Gemm, LayerNorm, Softmax, Copy, Rebalance — covers transformer inference |
+| FuncTypes to ship compiled-in | Gemm, LayerNorm, Softmax, Copy — covers transformer inference |
 | Python ↔ runtime IPC mechanism | Shared-memory mapped file to start; Unix socket for multi-process later |
-| `rank="auto"` in ActionSpec | Map to current hotspot device from `HotSpotIdentifier` output |
 | HostCommandDecoder block numbering | Renumber PersistentCore workers to start at Block 7 (was Block 6); Phase 5 pushes to Block 8 |
+| RuntimeConfig HBM vs pinned-mapped | HBM (cudaMalloc): GPU hot path reads at HBM bandwidth. Pinned-mapped would cost ~2-3 µs per access across PCIe — unacceptable for nanosleep delay params read in tight loops |
+| Host-side metric observation cadence | HOST_MONITOR_SLEEP_MS (1 ms default, runtime-tunable); on_metric callbacks fire on the host monitor thread, not GPU |
 | Thread safety of PipelineDescriptor updates | Version counter + reader checks version before/after read; retry on mismatch |
 | NVSHMEM symmetric memory vs. pinned-mapped for HRQ | NVSHMEM for cross-node; keep pinned-mapped for intra-node (avoid NVSHMEM overhead on fast path) |
 | UCX vs. MPI for host-relay transport | UCX — lower latency, no collective overhead, integrates cleanly with RDMA stacks |

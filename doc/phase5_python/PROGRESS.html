@@ -146,6 +146,10 @@ ctypes vs pybind11 → Recommendation: ctypes first</label></li>
 <li><label><input type="checkbox" /><strong>shm_path
 convention</strong>: <code>/dev/shm/tapid_hcq</code> or configurable via
 env var?</label></li>
+<li><label><input type="checkbox" /><strong>Metric projection
+structs</strong>: decide which fields from DaemonStatus /
+WorkerStatusBoard / ScoreBoardWatcherStatus to expose as named metrics
+for <code>on_metric</code></label></li>
 </ul>
 <hr />
 <h2 id="implementation-checklist">Implementation Checklist</h2>
@@ -161,11 +165,8 @@ type="checkbox" /><code>tapid_set_pipeline(handle, func_types, n)</code>
 type="checkbox" /><code>tapid_update_directive(handle, stage_idx, ...)</code>
 — serialize + send UPDATE_DIRECTIVE</label></li>
 <li><label><input
-type="checkbox" /><code>tapid_update_event(handle, name, ...)</code> —
-serialize + send UPDATE_EVENT</label></li>
-<li><label><input
-type="checkbox" /><code>tapid_register_event(handle, name, trigger, action)</code>
-— serialize + send REGISTER_EVENT</label></li>
+type="checkbox" /><code>tapid_update_config(handle, field, value)</code>
+— serialize + send UPDATE_CONFIG</label></li>
 <li><label><input
 type="checkbox" /><code>tapid_disconnect(handle)</code> — close
 shm</label></li>
@@ -186,18 +187,38 @@ shutdown</label></li>
 <li><label><input type="checkbox" />Pass shm path to host command
 serialization thread</label></li>
 </ul>
+<h3
+id="host-side-observable--react-monitorpy--host_schedulercu">Host-Side
+Observable + React (monitor.py / host_scheduler.cu)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" />Define metric projection interface:
+which pinned-mapped fields are readable as named metrics</label></li>
+<li><label><input type="checkbox" /><code>MetricMonitor</code> Python
+class: background thread, polls metrics at
+<code>HOST_MONITOR_SLEEP_MS</code></label></li>
+<li><label><input
+type="checkbox" /><code>on_metric(metric, condition, action)</code>
+registration</label></li>
+<li><label><input type="checkbox" />Condition evaluation loop: for each
+registered metric, read value, evaluate condition, invoke action
+callback if True</label></li>
+<li><label><input type="checkbox" />Thread-safe callback registration
+(mutex or thread-local queue)</label></li>
+</ul>
 <h3 id="python-package-pythontapid">Python Package (python/tapid/)</h3>
 <ul class="task-list">
 <li><label><input type="checkbox" /><code>__init__.py</code> — public
 API exports</label></li>
 <li><label><input type="checkbox" /><code>types.py</code> — FuncType,
-TilingStrategy, EventSpec, ActionSpec Python
-enums/dataclasses</label></li>
+TilingStrategy, ConfigField Python enums/dataclasses</label></li>
 <li><label><input type="checkbox" /><code>_bridge.py</code> — ctypes
 wrapper loading <code>libtapid.so</code></label></li>
 <li><label><input type="checkbox" /><code>client.py</code> —
-DaemonClient class (set_pipeline, update_directive, update_event,
-register_event, close)</label></li>
+DaemonClient class (set_pipeline, update_directive, update_config,
+on_metric, close)</label></li>
+<li><label><input type="checkbox" /><code>monitor.py</code> —
+MetricMonitor class (background thread, metric polling, callback
+dispatch)</label></li>
 <li><label><input type="checkbox" /><code>setup.py</code> /
 <code>pyproject.toml</code> — package metadata</label></li>
 </ul>
@@ -218,12 +239,14 @@ DaemonClient, call set_pipeline, verify runtime updates
 pipeline</label></li>
 <li><label><input type="checkbox" />Python script: update_directive
 changes tiling params</label></li>
-<li><label><input type="checkbox" />Python script: register_event +
-trigger condition → verify action dispatched</label></li>
+<li><label><input type="checkbox" />Python script: update_config changes
+hotspot threshold, observe help request behavior</label></li>
+<li><label><input type="checkbox" />Python script: on_metric callback
+fires when scoreboard occupancy exceeds threshold</label></li>
 <li><label><input type="checkbox" />Multi-call stress test: rapid fire
-set_pipeline calls, verify no corruption</label></li>
+set_pipeline + update_config calls, verify no corruption</label></li>
 <li><label><input type="checkbox" />Import test:
-<code>python3 -c "import tapid; print(tapid.FuncType.Gemm)"</code>
+<code>python3 -c "import tapid; print(tapid.ConfigField.HotspotSbThreshold)"</code>
 works</label></li>
 </ul>
 

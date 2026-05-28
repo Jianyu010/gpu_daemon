@@ -11,6 +11,8 @@
 - [ ] **Binding approach**: ctypes vs pybind11
       → Recommendation: ctypes first
 - [ ] **shm_path convention**: `/dev/shm/tapid_hcq` or configurable via env var?
+- [ ] **Metric projection structs**: decide which fields from DaemonStatus / WorkerStatusBoard /
+      ScoreBoardWatcherStatus to expose as named metrics for `on_metric`
 
 ---
 
@@ -20,8 +22,7 @@
 - [ ] `tapid_connect(shm_path)` — open/create shared memory region, return handle
 - [ ] `tapid_set_pipeline(handle, func_types, n)` — serialize + send SET_PIPELINE
 - [ ] `tapid_update_directive(handle, stage_idx, ...)` — serialize + send UPDATE_DIRECTIVE
-- [ ] `tapid_update_event(handle, name, ...)` — serialize + send UPDATE_EVENT
-- [ ] `tapid_register_event(handle, name, trigger, action)` — serialize + send REGISTER_EVENT
+- [ ] `tapid_update_config(handle, field, value)` — serialize + send UPDATE_CONFIG
 - [ ] `tapid_disconnect(handle)` — close shm
 - [ ] Build as `libtapid.so`
 
@@ -31,11 +32,20 @@
 - [ ] `shm_unlink` on shutdown
 - [ ] Pass shm path to host command serialization thread
 
+### Host-Side Observable + React (monitor.py / host_scheduler.cu)
+- [ ] Define metric projection interface: which pinned-mapped fields are readable as named metrics
+- [ ] `MetricMonitor` Python class: background thread, polls metrics at `HOST_MONITOR_SLEEP_MS`
+- [ ] `on_metric(metric, condition, action)` registration
+- [ ] Condition evaluation loop: for each registered metric, read value, evaluate condition,
+      invoke action callback if True
+- [ ] Thread-safe callback registration (mutex or thread-local queue)
+
 ### Python Package (python/tapid/)
 - [ ] `__init__.py` — public API exports
-- [ ] `types.py` — FuncType, TilingStrategy, EventSpec, ActionSpec Python enums/dataclasses
+- [ ] `types.py` — FuncType, TilingStrategy, ConfigField Python enums/dataclasses
 - [ ] `_bridge.py` — ctypes wrapper loading `libtapid.so`
-- [ ] `client.py` — DaemonClient class (set_pipeline, update_directive, update_event, register_event, close)
+- [ ] `client.py` — DaemonClient class (set_pipeline, update_directive, update_config, on_metric, close)
+- [ ] `monitor.py` — MetricMonitor class (background thread, metric polling, callback dispatch)
 - [ ] `setup.py` / `pyproject.toml` — package metadata
 
 ### Enum Drift Prevention
@@ -46,6 +56,7 @@
 ### Tests
 - [ ] Python script: instantiate DaemonClient, call set_pipeline, verify runtime updates pipeline
 - [ ] Python script: update_directive changes tiling params
-- [ ] Python script: register_event + trigger condition → verify action dispatched
-- [ ] Multi-call stress test: rapid fire set_pipeline calls, verify no corruption
-- [ ] Import test: `python3 -c "import tapid; print(tapid.FuncType.Gemm)"` works
+- [ ] Python script: update_config changes hotspot threshold, observe help request behavior
+- [ ] Python script: on_metric callback fires when scoreboard occupancy exceeds threshold
+- [ ] Multi-call stress test: rapid fire set_pipeline + update_config calls, verify no corruption
+- [ ] Import test: `python3 -c "import tapid; print(tapid.ConfigField.HotspotSbThreshold)"` works

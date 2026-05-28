@@ -109,11 +109,11 @@ After the put is complete, CAS the status field on the remote PE to `HR_CLAIMED`
 
 ---
 
-## EventRegistry as Symmetric Memory (optional)
+## RuntimeConfig Cross-Node (deferred)
 
-If `EventRegistry` needs to be visible across nodes (e.g., global load events), allocate
-it as symmetric memory. Otherwise keep it per-device pinned-mapped. Decision deferred
-until cross-node event use cases are clear.
+Each device's `RuntimeConfig` lives in its own HBM. UPDATE_CONFIG commands are sent
+independently to each device's `HostCommandQueue`. No symmetric sharing is required
+unless global threshold synchronization across nodes becomes a use case — defer.
 
 ---
 

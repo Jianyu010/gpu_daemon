@@ -139,8 +139,8 @@ Daemon</h1>
 <p><code>HostCommandDecoder</code> is a new daemon block (Block 6,
 shifting workers to Block 7+) that is the sole on-device consumer of the
 <code>HostCommandQueue</code>. It owns the
-<code>PipelineDescriptor</code> write path and (in Phase 4) the
-<code>EventRegistry</code> write path.</p>
+<code>PipelineDescriptor</code> write path (Phase 3) and the HBM
+<code>RuntimeConfig</code> write path (Phase 4).</p>
 <p>The host-side command serialization thread is the sole producer. This
 is a SPSC queue — no CAS needed on the producer side; <code>ready</code>
 flags provide the handshake.</p>

@@ -54,6 +54,13 @@ No `dlopen`. No dynamic kernel registration at runtime. All kernel implementatio
 compiled in; the dispatch table (`WorkerDispatch`, `ControlDispatch`) selects which one
 runs based on job metadata.
 
+**GPU runtime limitation:** Because GPUs have no `dlopen`, new kernel implementations
+require recompilation. What is tunable at runtime without recompilation: pipeline stage
+order, per-stage tiling parameters (Phase 3), and numeric thresholds/delays (Phase 4
+RuntimeConfig). Any logic not encoded in the compiled binary cannot be added at runtime.
+Host-side observable + react (Python callbacks on metric thresholds) lives entirely on
+the host and is documented in Phase 5.
+
 ---
 
 ### 2. Daemon-Worker Separation
@@ -176,12 +183,14 @@ REGISTER_CONTROL(DirectiveType::MySplit, my_tile_splitter); // adds case to Cont
 What does *not* require recompilation:
 - The order of kernels in a pipeline (Phase 3: `PipelineDescriptor`)
 - Per-stage tiling parameters (Phase 3: `StageDirective`)
-- Event thresholds and trigger actions (Phase 4: `EventRegistry`)
+- Tunable runtime parameters: thresholds, polling delays, retry limits (Phase 4: `RuntimeConfig`)
 - Adding or removing experts at runtime
 
-Runtime flexibility lives in the **pipeline descriptor** and **event registry** — both
-pinned-mapped, host-writable, XPU-readable. The `HostCommandDecoder` daemon (Phase 3)
-processes updates from the host and applies them atomically.
+Runtime flexibility lives in the **pipeline descriptor** (Phase 3, pinned-mapped) and
+**RuntimeConfig** (Phase 4, HBM-resident). The `HostCommandDecoder` daemon (Phase 3)
+processes `UPDATE_CONFIG` commands from the host and writes new values into the HBM
+`RuntimeConfig` struct. All other GPU code reads `RuntimeConfig` from HBM — no PCIe
+crossing on the hot path.
 
 ---
 
@@ -437,17 +446,22 @@ rt.set_pipeline("attn_stage", [FuncType.Gemm, FuncType.LayerNorm, FuncType.Softm
 # Tune tiling parameters without recompiling
 rt.update_directive("attn_stage", {"tiling": TilingStrategy.SplitK, "tile_mb": 128})
 
-# Register event-driven behaviors
-rt.register_event(
-    name    = "overload_alert",
-    trigger = EventSpec(flag_type="threshold", threshold=0.9),
-    action  = ActionSpec(job=FuncType.Rebalance, rank="auto"),
-)
+# Tune runtime parameters: thresholds, polling delays, retry limits
+rt.update_config("hotspot_sb_threshold", 2)
+rt.update_config("nanosleep_poll_delay_ns", 128)
+
+# Observe metrics and react in Python (host-side; no GPU logic change required)
+rt.on_metric("n_active_workers", lambda v: print(f"workers busy: {v}") if v > 80 else None)
 ```
 
-All calls serialize to `HostCommand` entries in a pinned-mapped `HostCommandQueue`.
-The `HostCommandDecoder` daemon (Phase 3) polls this queue and applies updates atomically.
-No GPU binary is touched. No kernel is relaunched.
+`set_pipeline`, `update_directive`, and `update_config` serialize to `HostCommand`
+entries in a pinned-mapped `HostCommandQueue`. The `HostCommandDecoder` daemon (Phase 3)
+polls this queue and applies updates atomically. No GPU binary is touched. No kernel is
+relaunched.
+
+`on_metric` registers a Python callback on the host — the host monitor thread reads
+pinned-mapped metric projections and invokes callbacks. This is entirely host-side logic;
+no new GPU code is required. See Phase 5.
 
 ---
 

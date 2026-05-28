@@ -356,19 +356,18 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#c
 <span id="cb5-34"><a href="#cb5-34" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> Type <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
 <span id="cb5-35"><a href="#cb5-35" aria-hidden="true" tabindex="-1"></a>        SET_PIPELINE<span class="op">,</span></span>
 <span id="cb5-36"><a href="#cb5-36" aria-hidden="true" tabindex="-1"></a>        UPDATE_DIRECTIVE<span class="op">,</span></span>
-<span id="cb5-37"><a href="#cb5-37" aria-hidden="true" tabindex="-1"></a>        UPDATE_EVENT<span class="op">,</span>       <span class="co">// Phase 4</span></span>
-<span id="cb5-38"><a href="#cb5-38" aria-hidden="true" tabindex="-1"></a>        REGISTER_EVENT<span class="op">,</span>     <span class="co">// Phase 4</span></span>
-<span id="cb5-39"><a href="#cb5-39" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> type<span class="op">;</span></span>
-<span id="cb5-40"><a href="#cb5-40" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>  payload<span class="op">[</span>CMD_PAYLOAD_BYTES<span class="op">];</span></span>
-<span id="cb5-41"><a href="#cb5-41" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> result<span class="op">;</span></span>
-<span id="cb5-42"><a href="#cb5-42" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> ready<span class="op">;</span></span>
-<span id="cb5-43"><a href="#cb5-43" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ready: 0 = empty, 1 = pending, 2 = complete (result valid)</span></span>
-<span id="cb5-44"><a href="#cb5-44" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
-<span id="cb5-45"><a href="#cb5-45" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb5-46"><a href="#cb5-46" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommandQueue <span class="op">{</span></span>
-<span id="cb5-47"><a href="#cb5-47" aria-hidden="true" tabindex="-1"></a>    HostCommand <span class="ex">slots</span><span class="op">[</span>CMD_QUEUE_DEPTH<span class="op">];</span></span>
-<span id="cb5-48"><a href="#cb5-48" aria-hidden="true" tabindex="-1"></a>    <span class="co">// SPSC: host is sole producer, HostCommandDecoder is sole consumer</span></span>
-<span id="cb5-49"><a href="#cb5-49" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<span id="cb5-37"><a href="#cb5-37" aria-hidden="true" tabindex="-1"></a>        UPDATE_CONFIG<span class="op">,</span>      <span class="co">// Phase 4: write one field into HBM RuntimeConfig</span></span>
+<span id="cb5-38"><a href="#cb5-38" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> type<span class="op">;</span></span>
+<span id="cb5-39"><a href="#cb5-39" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>  payload<span class="op">[</span>CMD_PAYLOAD_BYTES<span class="op">];</span></span>
+<span id="cb5-40"><a href="#cb5-40" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> result<span class="op">;</span></span>
+<span id="cb5-41"><a href="#cb5-41" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> ready<span class="op">;</span></span>
+<span id="cb5-42"><a href="#cb5-42" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ready: 0 = empty, 1 = pending, 2 = complete (result valid)</span></span>
+<span id="cb5-43"><a href="#cb5-43" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb5-44"><a href="#cb5-44" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-45"><a href="#cb5-45" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommandQueue <span class="op">{</span></span>
+<span id="cb5-46"><a href="#cb5-46" aria-hidden="true" tabindex="-1"></a>    HostCommand <span class="ex">slots</span><span class="op">[</span>CMD_QUEUE_DEPTH<span class="op">];</span></span>
+<span id="cb5-47"><a href="#cb5-47" aria-hidden="true" tabindex="-1"></a>    <span class="co">// SPSC: host is sole producer, HostCommandDecoder is sole consumer</span></span>
+<span id="cb5-48"><a href="#cb5-48" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
 <hr />
 <h2 id="new-daemon-hostcommanddecoder-block-6">New Daemon:
 HostCommandDecoder (Block 6)</h2>
@@ -383,13 +382,12 @@ HostCommandDecoder (Block 6)</h2>
 <li><code>UPDATE_DIRECTIVE</code>: patch
 <code>stages[stage_idx].tiling</code>, <code>dep</code>, and
 <code>params</code> in-place, bump <code>version</code></li>
-<li><code>UPDATE_EVENT</code>: patch <code>EventRegistry</code> entry
-(Phase 4)</li>
-<li><code>REGISTER_EVENT</code>: append entry to
-<code>EventRegistry</code> (Phase 4)</li>
+<li><code>UPDATE_CONFIG</code>: write one field into HBM
+<code>RuntimeConfig</code> (Phase 4)</li>
 <li>After each update: write command <code>result</code>,
-<code>__threadfence_system()</code> as needed for descriptor visibility,
-then mark command <code>ready=2</code></li>
+<code>__threadfence_system()</code> /
+<code>__threadfence_device()</code> as appropriate for descriptor or
+config visibility, then mark command <code>ready=2</code></li>
 </ul>
 <hr />
 <h2 id="changes-required">Changes Required</h2>

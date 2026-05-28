@@ -226,12 +226,13 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#c
 <p>After the put is complete, CAS the status field on the remote PE to
 <code>HR_CLAIMED</code>.</p>
 <hr />
-<h2 id="eventregistry-as-symmetric-memory-optional">EventRegistry as
-Symmetric Memory (optional)</h2>
-<p>If <code>EventRegistry</code> needs to be visible across nodes (e.g.,
-global load events), allocate it as symmetric memory. Otherwise keep it
-per-device pinned-mapped. Decision deferred until cross-node event use
-cases are clear.</p>
+<h2 id="runtimeconfig-cross-node-deferred">RuntimeConfig Cross-Node
+(deferred)</h2>
+<p>Each device's <code>RuntimeConfig</code> lives in its own HBM.
+UPDATE_CONFIG commands are sent independently to each device's
+<code>HostCommandQueue</code>. No symmetric sharing is required unless
+global threshold synchronization across nodes becomes a use case —
+defer.</p>
 <hr />
 <h2 id="nvshmem_init-placement">nvshmem_init Placement</h2>
 <div class="sourceCode" id="cb6"><pre

@@ -4,7 +4,7 @@
 
 `HostCommandDecoder` is a new daemon block (Block 6, shifting workers to Block 7+) that
 is the sole on-device consumer of the `HostCommandQueue`. It owns the `PipelineDescriptor`
-write path and (in Phase 4) the `EventRegistry` write path.
+write path (Phase 3) and the HBM `RuntimeConfig` write path (Phase 4).
 
 The host-side command serialization thread is the sole producer. This is a SPSC queue —
 no CAS needed on the producer side; `ready` flags provide the handshake.

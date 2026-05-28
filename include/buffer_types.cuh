@@ -90,8 +90,7 @@ enum class HostCommandType : uint32_t {
     None = 0,
     SetPipeline = 1,
     UpdateDirective = 2,
-    RegisterEvent = 3,
-    UpdateEvent = 4,
+    UpdateConfig = 3,
 };
 
 enum class HostCommandResult : uint32_t {

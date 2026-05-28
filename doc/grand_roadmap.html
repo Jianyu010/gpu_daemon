@@ -330,23 +330,27 @@
   <div class="phase-card">
     <div class="phase-id">
       <div class="phase-num">Phase 4</div>
-      <div class="phase-name">Event System</div>
+      <div class="phase-name">RuntimeConfig</div>
       <div><span class="badge badge-planned">Planned</span></div>
     </div>
     <div class="phase-body">
       <div class="phase-desc">
-        Named threshold-triggered events that dispatch GPU-side actions without host
-        polling. Enables load-rebalancing, rate-limiting, and adaptive behaviors
-        configurable at runtime through the HostCommand interface.
+        Move runtime-tunable constants (thresholds, polling delays, retry limits) out of
+        <code>config.cuh</code> into a HBM-resident <code>RuntimeConfig</code> struct.
+        Host sends <code>UPDATE_CONFIG</code> commands; <code>HostCommandDecoder</code>
+        writes to HBM; GPU hot path reads at HBM bandwidth — no PCIe on the read path.
+        Note: all kernel logic is fixed at compile time (no GPU <code>dlopen</code>);
+        RuntimeConfig tunes numeric parameters of existing compiled behavior only.
       </div>
       <div class="phase-delivers">
-        Delivers: <span>EventSpec · ActionSpec · EventEntry · EventRegistry ·
-        EventMonitor (extended SBWatcher or dedicated daemon) · event dispatch into WorkerDispatch</span>
+        Delivers: <span>RuntimeConfig · ConfigField enum · UpdateConfigPayload ·
+        ApplyUpdateConfig in HostCommandDecoder · GPU code migration off config.cuh constants ·
+        host update_config() API</span>
       </div>
     </div>
     <div class="phase-links">
       <a href="phase4_events/OVERVIEW.html">Overview</a>
-      <a href="phase4_events/impl_event_system.html">Event System</a>
+      <a href="phase4_events/impl_runtime_config.html">RuntimeConfig Impl</a>
       <a href="phase4_events/PROGRESS.html">Progress</a>
     </div>
   </div>
@@ -367,8 +371,9 @@
         No C++ knowledge required to operate the inference engine.
       </div>
       <div class="phase-delivers">
-        Delivers: <span>python/tapid/__init__.py · DaemonClient · FuncType/TilingStrategy/EventSpec/ActionSpec enums ·
-        ctypes or pybind11 bridge (_native.so) · shared-memory IPC · libtapid.so</span>
+        Delivers: <span>python/tapid/__init__.py · DaemonClient · FuncType/TilingStrategy/ConfigField enums ·
+        ctypes or pybind11 bridge (_native.so) · shared-memory IPC · libtapid.so ·
+        MetricMonitor (host-side observable + react: pinned-mapped metric polling · on_metric callbacks)</span>
       </div>
     </div>
     <div class="phase-links">
@@ -432,17 +437,15 @@ rt.update_directive("attn_stage", {
     "tile_mb": 128,
 })
 
-# Event-driven on-device behaviors
-rt.update_event("kv_cache_ready", {
-    "threshold": 64,
-    "reset_policy": "zero",
-})
+# Tune runtime parameters — no recompilation, no restart
+# (GPU logic is fixed at compile time; this tunes numeric params of existing behavior)
+rt.update_config("hotspot_sb_threshold", 2)
+rt.update_config("nanosleep_poll_delay_ns", 128)
 
-rt.register_event(
-    name    = "overload_alert",
-    trigger = EventSpec(flag_type="threshold", threshold=0.9),
-    action  = ActionSpec(job=FuncType.Rebalance, rank="auto"),
-)</pre>
+# Host-side observable + react (entirely host-side; no new GPU code required)
+rt.on_metric("scoreboard_occupancy",
+    condition=lambda v: v &gt; 0.85,
+    action=lambda v: rt.update_config("hotspot_sb_threshold", 1))</pre>
 </div>
 
 <!-- Invariants -->
@@ -450,7 +453,7 @@ rt.register_event(
   <h3>Core Invariants (see architecture.md for full rationale)</h3>
   <ul>
     <li>All device state through <code>__constant__ DeviceConfig d_config</code> — no kernel args for shared ptrs</li>
-    <li>Pinned-mapped buffers for all host↔GPU and GPU↔GPU (via host) shared state</li>
+    <li>Pinned-mapped buffers for all host↔GPU and GPU↔GPU (via host) shared state — <em>except</em> <code>RuntimeConfig</code> which is HBM (<code>cudaMalloc</code>); GPU hot-path reads must not cross PCIe</li>
     <li><code>thread_scope_system</code> atomics for host-visible and cross-device flags</li>
     <li><code>__threadfence_system()</code> before any status publish crossing device boundaries</li>
     <li>P2P writes for GPU↔GPU control-plane transitions — no host round-trip on critical path</li>

@@ -56,6 +56,27 @@ __device__ HostCommandResult ApplyUpdateDirective(const UpdateDirectivePayload& 
         return HostCommandResult::InvalidPayload;
     }
 
+    // P3-SW bug fix: revalidate MAX_BARRIER_FREE_DEPTH for the whole pipeline with
+    // the substituted stage. update_directive can change a stage's dep such that
+    // the pipeline now has a contiguous non-FullBarrier run > MAX_BARRIER_FREE_DEPTH,
+    // even if the original set_pipeline passed validation.
+    {
+        uint32_t run = 0u;
+        for (uint32_t i = 0; i < n_stages; i++) {
+            StageDependency dep = (i == payload.stage_idx)
+                ? payload.directive.dep
+                : pipeline->stages[i].dep;
+            if (dep == StageDependency::FullBarrier) {
+                run = 0u;
+            } else {
+                run++;
+                if (run > MAX_BARRIER_FREE_DEPTH) {
+                    return HostCommandResult::InvalidPayload;
+                }
+            }
+        }
+    }
+
     uint32_t version = pipeline->version.load(cuda::memory_order_acquire);
     if (version & 1u) version++;
     pipeline->version.store(version + 1u, cuda::memory_order_release);
@@ -75,8 +96,6 @@ __device__ HostCommandResult DecodeHostCommand(HostCommand& cmd)
         return ApplySetPipeline(*reinterpret_cast<const SetPipelinePayload*>(cmd.payload));
     case HostCommandType::UpdateDirective:
         return ApplyUpdateDirective(*reinterpret_cast<const UpdateDirectivePayload*>(cmd.payload));
-    case HostCommandType::RegisterEvent:
-    case HostCommandType::UpdateEvent:
     default:
         return HostCommandResult::InvalidType;
     }

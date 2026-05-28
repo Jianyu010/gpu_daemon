@@ -139,44 +139,123 @@ Bindings</h1>
 <p><code>DaemonClient</code> — a Python class that provides the full
 user-facing API. Users import <code>tapid</code>, instantiate a client,
 and call <code>set_pipeline</code>, <code>update_directive</code>,
-<code>update_event</code>, <code>register_event</code> without touching
-C++. Internally, each call serializes into a <code>HostCommand</code>
-entry and delivers it to the runtime's
-<code>HostCommandQueue</code>.</p>
+<code>update_config</code>, and <code>on_metric</code> without touching
+C++. Control-plane calls serialize into <code>HostCommand</code> entries
+delivered to <code>HostCommandQueue</code>. Metric observation calls
+register host-side Python callbacks that fire when pinned-mapped metric
+projections cross user-defined thresholds.</p>
 <h2 id="status-not-started">Status: NOT STARTED</h2>
+<hr />
+<h2 id="gpu-runtime-limitation-reiterated-for-python-users">GPU Runtime
+Limitation (reiterated for Python users)</h2>
+<p>All GPU kernel logic is fixed at compile time — no
+<code>dlopen</code>. Python cannot inject new kernel implementations or
+scheduling logic into the running GPU binary. What the Python API can
+do:</p>
+<ul>
+<li><strong>Reorder or replace pipeline stages</strong>
+(<code>set_pipeline</code>, <code>update_directive</code>) — changes
+which pre-compiled kernels run and in which order</li>
+<li><strong>Tune numeric parameters</strong>
+(<code>update_config</code>) — changes thresholds, delays, retry limits
+in the HBM-resident <code>RuntimeConfig</code> struct</li>
+<li><strong>Observe metrics and react in Python</strong>
+(<code>on_metric</code>) — entirely host-side; the host monitor thread
+reads pinned-mapped metric projections and invokes Python callbacks</li>
+</ul>
+<p><code>on_metric</code> does NOT change GPU behavior. It only changes
+what the <em>host</em> does in response to observed GPU state.</p>
 <hr />
 <h2 id="user-api-target">User API (Target)</h2>
 <div class="sourceCode" id="cb1"><pre
 class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> tapid</span>
-<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> tapid <span class="im">import</span> DaemonClient, FuncType, TilingStrategy, EventSpec, ActionSpec</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> tapid <span class="im">import</span> DaemonClient, FuncType, TilingStrategy, ConfigField</span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>rt <span class="op">=</span> DaemonClient()</span>
 <span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>rt.set_pipeline(<span class="st">&quot;attn_stage&quot;</span>, [</span>
-<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    FuncType.Gemm,</span>
-<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    FuncType.LayerNorm,</span>
-<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>    FuncType.Softmax,</span>
-<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>])</span>
-<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>rt.update_directive(<span class="st">&quot;attn_stage&quot;</span>, {</span>
-<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tiling&quot;</span>:  TilingStrategy.SplitK,</span>
-<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tile_mb&quot;</span>: <span class="dv">128</span>,</span>
-<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tile_nb&quot;</span>: <span class="dv">64</span>,</span>
-<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>})</span>
-<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>rt.update_event(<span class="st">&quot;kv_ready&quot;</span>, {<span class="st">&quot;threshold&quot;</span>: <span class="dv">64</span>, <span class="st">&quot;reset_policy&quot;</span>: <span class="st">&quot;zero&quot;</span>})</span>
-<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>rt.register_event(</span>
-<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>    name    <span class="op">=</span> <span class="st">&quot;overload&quot;</span>,</span>
-<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>    trigger <span class="op">=</span> EventSpec(flag_type<span class="op">=</span><span class="st">&quot;threshold&quot;</span>, threshold<span class="op">=</span><span class="fl">0.9</span>),</span>
-<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>    action  <span class="op">=</span> ActionSpec(job<span class="op">=</span>FuncType.Rebalance, rank<span class="op">=</span><span class="st">&quot;auto&quot;</span>),</span>
-<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="co"># Control pipeline shape — no recompilation needed</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>rt.set_pipeline(<span class="st">&quot;attn_stage&quot;</span>, [</span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    FuncType.Gemm,</span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>    FuncType.LayerNorm,</span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>    FuncType.Softmax,</span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>])</span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>rt.update_directive(<span class="st">&quot;attn_stage&quot;</span>, {</span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tiling&quot;</span>:  TilingStrategy.SplitK,</span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tile_mb&quot;</span>: <span class="dv">128</span>,</span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tile_nb&quot;</span>: <span class="dv">64</span>,</span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>})</span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a><span class="co"># Tune GPU runtime parameters</span></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>rt.update_config(<span class="st">&quot;hotspot_sb_threshold&quot;</span>, <span class="dv">2</span>)    <span class="co"># lower threshold → more aggressive rebalancing</span></span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>rt.update_config(<span class="st">&quot;nanosleep_poll_delay_ns&quot;</span>, <span class="dv">64</span>) <span class="co"># tighter daemon polling</span></span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a><span class="co"># Host-side observable + react (no GPU code change)</span></span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a>rt.on_metric(<span class="st">&quot;n_active_workers&quot;</span>,</span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a>    condition<span class="op">=</span><span class="kw">lambda</span> v: v <span class="op">&gt;</span> <span class="dv">80</span>,</span>
+<span id="cb1-26"><a href="#cb1-26" aria-hidden="true" tabindex="-1"></a>    action<span class="op">=</span><span class="kw">lambda</span> v: <span class="bu">print</span>(<span class="ss">f&quot;[alert] workers overloaded: </span><span class="sc">{</span>v<span class="sc">}</span><span class="ss">/100&quot;</span>))</span>
+<span id="cb1-27"><a href="#cb1-27" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-28"><a href="#cb1-28" aria-hidden="true" tabindex="-1"></a>rt.on_metric(<span class="st">&quot;scoreboard_occupancy&quot;</span>,</span>
+<span id="cb1-29"><a href="#cb1-29" aria-hidden="true" tabindex="-1"></a>    condition<span class="op">=</span><span class="kw">lambda</span> v: v <span class="op">&gt;</span> <span class="fl">0.85</span>,</span>
+<span id="cb1-30"><a href="#cb1-30" aria-hidden="true" tabindex="-1"></a>    action<span class="op">=</span><span class="kw">lambda</span> v: rt.update_config(<span class="st">&quot;hotspot_sb_threshold&quot;</span>, <span class="dv">1</span>))</span></code></pre></div>
+<hr />
+<h2 id="host-side-observable--react">Host-Side Observable + React</h2>
+<p>GPU daemons project key metrics into pinned-mapped memory at runtime.
+The host monitor thread (already running at
+<code>HOST_MONITOR_SLEEP_MS</code> cadence) reads these projections.</p>
+<p><code>on_metric</code> registers a Python callback against a metric
+name and condition function. On each monitor tick the host evaluates all
+registered conditions; those that return <code>True</code> invoke their
+<code>action</code> callback on the monitor thread.</p>
+<p><strong>Available metrics (projected by GPU daemons into
+pinned-mapped memory):</strong></p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Source</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n_active_workers</code></td>
+<td><code>WorkerStatusBoard</code></td>
+<td>count of workers with active jobs</td>
+</tr>
+<tr>
+<td><code>scoreboard_occupancy</code></td>
+<td><code>ScoreBoardWatcherStatus</code></td>
+<td>fraction of scoreboards in use</td>
+</tr>
+<tr>
+<td><code>help_request_count</code></td>
+<td><code>HelpRequestQueue.count</code></td>
+<td>pending cross-device help requests</td>
+</tr>
+<tr>
+<td><code>heartbeat</code></td>
+<td><code>ScoreBoardWatcherStatus.heartbeat</code></td>
+<td>SBWatcher liveness indicator</td>
+</tr>
+</tbody>
+</table>
+<p>Additional metrics can be added by projecting fields into existing
+pinned-mapped structs (e.g., <code>DaemonStatus</code>,
+<code>WorkerStatusBoard</code>). No GPU recompilation required — the
+monitor thread just reads more fields.</p>
+<p>This pattern is conceptually distinct from a GPU-side event system:
+the GPU does not react autonomously; the host observes and reacts.
+Latency is bounded by <code>HOST_MONITOR_SLEEP_MS</code> (default 1 ms),
+which is acceptable for operator-facing alerts and adaptive tuning but
+not for sub-millisecond scheduling decisions.</p>
 <hr />
 <h2 id="package-structure">Package Structure</h2>
 <pre><code>python/tapid/
-  __init__.py       — re-exports DaemonClient, FuncType, TilingStrategy, EventSpec, ActionSpec
-  client.py         — DaemonClient class
-  types.py          — Python enums mirroring C++ enums (FuncType, DirectiveType, etc.)
+  __init__.py       — re-exports DaemonClient, FuncType, TilingStrategy, ConfigField
+  client.py         — DaemonClient class (set_pipeline, update_directive, update_config, on_metric)
+  types.py          — Python enums mirroring C++ enums (FuncType, DirectiveType, ConfigField)
+  monitor.py        — MetricMonitor: host thread that reads pinned-mapped metrics, fires callbacks
   _bridge.py        — ctypes wrapper around libtapid.so  (or pybind11 alternative)
   _native.so        — (if pybind11) compiled extension module</code></pre>
 <hr />
@@ -243,22 +322,31 @@ if the API surface grows large or type errors become a maintenance
 burden.</p>
 <hr />
 <h2 id="enum-alignment">Enum Alignment</h2>
-<p>Python enums must match C++ <code>uint8_t</code> values exactly:</p>
+<p>Python enums must match C++
+<code>uint8_t</code>/<code>uint32_t</code> values exactly:</p>
 <div class="sourceCode" id="cb3"><pre
 class="sourceCode python"><code class="sourceCode python"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co"># types.py</span></span>
 <span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> enum <span class="im">import</span> IntEnum</span>
 <span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> FuncType(IntEnum):</span>
 <span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>    MatrixSum <span class="op">=</span> <span class="dv">0</span></span>
-<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    Gemm      <span class="op">=</span> <span class="dv">1</span></span>
-<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    Softmax   <span class="op">=</span> <span class="dv">2</span></span>
-<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>    ReLU      <span class="op">=</span> <span class="dv">3</span></span>
-<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>    GELU      <span class="op">=</span> <span class="dv">4</span></span>
-<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>    SiLU      <span class="op">=</span> <span class="dv">5</span></span>
-<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> TilingStrategy(IntEnum):</span>
-<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a>    Standard2D <span class="op">=</span> <span class="dv">0</span></span>
-<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a>    SplitK     <span class="op">=</span> <span class="dv">1</span></span></code></pre></div>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    ElemMul   <span class="op">=</span> <span class="dv">1</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    Gemm      <span class="op">=</span> <span class="dv">2</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>    Softmax   <span class="op">=</span> <span class="dv">3</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>    ReLU      <span class="op">=</span> <span class="dv">4</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>    GELU      <span class="op">=</span> <span class="dv">5</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>    SiLU      <span class="op">=</span> <span class="dv">6</span></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ConfigField(IntEnum):</span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a>    HotspotSbThreshold       <span class="op">=</span> <span class="dv">0</span></span>
+<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a>    NanosleepPollDelayNs     <span class="op">=</span> <span class="dv">1</span></span>
+<span id="cb3-16"><a href="#cb3-16" aria-hidden="true" tabindex="-1"></a>    NanosleepSlotWaitNs      <span class="op">=</span> <span class="dv">2</span></span>
+<span id="cb3-17"><a href="#cb3-17" aria-hidden="true" tabindex="-1"></a>    ProviderIdleRetractIters  <span class="op">=</span> <span class="dv">3</span></span>
+<span id="cb3-18"><a href="#cb3-18" aria-hidden="true" tabindex="-1"></a>    OmniRetryLimit           <span class="op">=</span> <span class="dv">4</span></span>
+<span id="cb3-19"><a href="#cb3-19" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-20"><a href="#cb3-20" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> TilingStrategy(IntEnum):</span>
+<span id="cb3-21"><a href="#cb3-21" aria-hidden="true" tabindex="-1"></a>    Standard2D <span class="op">=</span> <span class="dv">0</span></span>
+<span id="cb3-22"><a href="#cb3-22" aria-hidden="true" tabindex="-1"></a>    SplitK     <span class="op">=</span> <span class="dv">1</span></span></code></pre></div>
 <p>Any change to C++ enum ordering must be reflected here. Consider
 generating <code>types.py</code> from a shared definition file (e.g.,
 parsing <code>buffer_types.cuh</code>) to prevent drift.</p>

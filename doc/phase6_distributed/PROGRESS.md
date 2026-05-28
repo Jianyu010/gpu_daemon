@@ -10,7 +10,7 @@
 - [ ] **GPUDirect RDMA for weight migration** — requires `nvidia_peermem` driver + RDMA NIC;
       fallback to host-bounce buffer must work without GPUDirect
 - [ ] **nvshmem_init bootstrapping** — MPI-based or UCX-based? Depends on cluster setup
-- [ ] **EventRegistry cross-node** — per-device pinned-mapped or symmetric? Defer until cross-node event use cases defined
+- [ ] **RuntimeConfig cross-node** — each device applies UPDATE_CONFIG independently via its own HostCommandQueue; no symmetric sharing needed unless global threshold sync is required (defer)
 - [ ] **Heartbeat clock source** — confirm host wall-clock approach; define `host_clock` mechanism (pinned-mapped updated by host thread)
 
 ---
