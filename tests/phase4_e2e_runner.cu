@@ -16,9 +16,6 @@
 
 #include "host_scheduler.cuh"
 
-// forward declaration
-bool RunCase(HostScheduler& scheduler, const std::string& name);
-
 namespace {
 
 constexpr const char* kAllCases[] = {

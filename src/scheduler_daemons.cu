@@ -69,7 +69,7 @@ __device__ T* FetchBuffer(
 __device__ ScoreBoard* FetchScoreBoard()
 {
     uint32_t sb_idx = 0;
-    while (true) {
+    while (ShouldRun()) {
         ScoreBoard* this_sb = d_config.sb[sb_idx];
         if (this_sb->in_use.load(cuda::memory_order_acquire) == 0) {
             return this_sb;
@@ -127,7 +127,8 @@ __device__ bool enqueue_to_ring(const Job& j, uint64_t retry_limit, JobQueue* jq
 
         if (jq->tail.compare_exchange_strong(tail, tail + 1,
             cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-            while (jq->slots[slot].ready.load(cuda::memory_order_acquire) == 1) {
+            while (ShouldRun() &&
+                   jq->slots[slot].ready.load(cuda::memory_order_acquire) == 1) {
                 __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
             }
             jq->slots[slot].job = j;

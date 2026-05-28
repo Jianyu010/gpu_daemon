@@ -67,7 +67,7 @@ __device__ HostCommandResult ApplyUpdateConfig(const UpdateConfigPayload& payloa
         default:
             return HostCommandResult::InvalidPayload;
     }
-    __threadfence_device();
+    __threadfence();
     return HostCommandResult::Ok;
 }
 
@@ -742,7 +742,8 @@ __device__ void HelpProvider()
 
 __device__ void JobDrainer(uint32_t swap_slot)
 {
-    while (d_config.local_sem->slots[swap_slot].n_act_job
+    while (ShouldRun() &&
+           d_config.local_sem->slots[swap_slot].n_act_job
                .load(cuda::memory_order_acquire) > 0) {
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
@@ -794,10 +795,13 @@ __device__ void TriggerHostMemcpy(HelpGrant& grant, HelpRequest& req,
     __threadfence_system();
     d_config.local_hmq->count.fetch_add(1u, cuda::memory_order_release);
 
-    // Blocking wait: host signals done after cudaStreamSynchronize
-    while (instr.done.load(cuda::memory_order_acquire) == 0) {
+    // Blocking wait: host signals done after cudaStreamSynchronize.
+    // Check ShouldRun() so shutdown doesn't leave this block stuck when the
+    // MemcpyMonitor host thread has already exited.
+    while (ShouldRun() && instr.done.load(cuda::memory_order_acquire) == 0) {
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
+    if (!ShouldRun()) return;  // early exit: skip HMQ bookkeeping and state advance
 
     d_config.local_hmq->head.fetch_add(1u, cuda::memory_order_release);
     d_config.local_hmq->count.fetch_sub(1u, cuda::memory_order_release);
@@ -918,10 +922,14 @@ __device__ void HelpGrantTracker()
                     __threadfence_system();
                     // Step 3: wait for host ACK — guarantees no further tokens for this expert
                     // will be placed into TokenInBuffer before we release the swap weights.
-                    while (d_config.drain_sig->expert_drain[grant.expert_id]
+                    // Check ShouldRun() so shutdown doesn't deadlock when DrainTokenQueue
+                    // host thread has already been joined and will never write the ACK.
+                    while (ShouldRun() &&
+                           d_config.drain_sig->expert_drain[grant.expert_id]
                                .load(cuda::memory_order_acquire) != 2u) {
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                     }
+                    if (!ShouldRun()) break;  // skip remaining retraction steps; shutting down
                     // Step 4: drain active GPU jobs (safe: map cleared + host acked).
                     JobDrainer(swap_slot);
                     // Step 5: notify requester — P2P write HR_CANCELED so TrackHelpRequest
