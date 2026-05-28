@@ -53,25 +53,16 @@ class DaemonClient:
         )
         self._send_command(1, payload)  # 1 = UPDATE_DIRECTIVE
 
-    def update_event(self, name: str, params: dict) -> None:
-        name_bytes = name.encode()[:31].ljust(32, b'\x00')
-        flag_map   = {"threshold": 0, "rate_limit": 1, "absolute": 2}
-        flag_type  = flag_map.get(params.get("flag_type", "threshold"), 0)
-        threshold  = params.get("threshold", 0.0)
-        reset      = params.get("reset_policy", "zero").encode()[:15].ljust(16, b'\x00')
-        payload = name_bytes + struct.pack("<Bf", flag_type, threshold) + reset
-        self._send_command(2, payload)  # 2 = UPDATE_EVENT
+    def update_config(self, field: "ConfigField | str", value: int) -> None:
+        if isinstance(field, str):
+            field = ConfigField[field]
+        payload = struct.pack("<IIQ", int(field), 0, value)  # field, pad, value
+        self._send_command(2, payload)  # 2 = UPDATE_CONFIG
 
-    def register_event(self, name: str, trigger: "EventSpec", action: "ActionSpec") -> None:
-        name_bytes = name.encode()[:31].ljust(32, b'\x00')
-        flag_type  = {"threshold": 0, "rate_limit": 1, "absolute": 2}[trigger.flag_type]
-        reset      = trigger.reset_policy.encode()[:15].ljust(16, b'\x00')
-        rank       = 0xFFFFFFFF if action.rank == "auto" else int(action.rank)
-        payload = (name_bytes
-                   + struct.pack("<Bf", flag_type, trigger.threshold)
-                   + reset
-                   + struct.pack("<BI", int(action.job), rank))
-        self._send_command(3, payload)  # 3 = REGISTER_EVENT
+    def on_metric(self, metric: str, condition, action) -> None:
+        # Register host-side callback; MetricMonitor thread evaluates at HOST_MONITOR_SLEEP_MS
+        # cadence by reading pinned-mapped metric projections. No GPU code change required.
+        self._monitor.register(metric, condition, action)
 
     def close(self) -> None:
         self._mmap.close()

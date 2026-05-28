@@ -36,10 +36,16 @@ PHASE3_E2E_OBJ    := $(BUILD_DIR)/phase3_e2e_runner.o
 PHASE3_E2E_DLINK  := $(BUILD_DIR)/phase3_e2e_dlink.o
 PHASE3_E2E_TARGET := $(BUILD_DIR)/phase3_e2e_runner
 
-.PHONY: all clean phase3-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts
+PHASE4_E2E_SRCS   := tests/phase4_e2e_runner.cu
+PHASE4_E2E_OBJ    := $(BUILD_DIR)/phase4_e2e_runner.o
+PHASE4_E2E_DLINK  := $(BUILD_DIR)/phase4_e2e_dlink.o
+PHASE4_E2E_TARGET := $(BUILD_DIR)/phase4_e2e_runner
+
+.PHONY: all clean phase3-e2e phase4-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
+phase4-e2e: $(PHASE4_E2E_TARGET)
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -72,6 +78,22 @@ $(PHASE3_E2E_DLINK): $(LIB_CU_OBJS) $(PHASE3_E2E_OBJ) | $(BUILD_DIR)
 
 $(PHASE3_E2E_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(PHASE3_E2E_OBJ) $(PHASE3_E2E_DLINK)
 	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+
+$(PHASE4_E2E_DLINK): $(LIB_CU_OBJS) $(PHASE4_E2E_OBJ) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+
+$(PHASE4_E2E_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(PHASE4_E2E_OBJ) $(PHASE4_E2E_DLINK)
+	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+
+DOCKER_IMAGE := tapid-build
+DOCKER_ARCH  ?= sm_80
+
+docker-test:
+	docker build --platform linux/amd64 --build-arg ARCH=$(DOCKER_ARCH) -t $(DOCKER_IMAGE) .
+
+docker-shell:
+	docker run --rm -it --platform linux/amd64 -v "$(CURDIR):/work" -w /work \
+	    nvidia/cuda:12.3.1-devel-ubuntu22.04 bash
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -109,9 +131,23 @@ test-phase3-e2e-source:
 	@grep -q 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu
 	@grep -q 'set_pipeline' tests/phase3_e2e_runner.cu
 	@grep -q 'update_directive' tests/phase3_e2e_runner.cu
+	@grep -q 'TAPID_PHASE3_SWITCH_DRAIN' tests/phase3_e2e_runner.cu
+	@grep -q 'pipeline-switch-drain' tests/phase3_e2e_runner.cu
 	@if grep -q 'TAPID_PHASE3_' src/main.cu; then \
 		echo "Phase 3 E2E probes must not live in src/main.cu"; exit 1; \
 	fi
 
 test-phase3c-source-contracts:
 	bash tests/phase3c_source_contracts.sh
+
+test-phase4-contracts: $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/phase4_contracts.cu -o $(BUILD_DIR)/phase4_contracts
+	$(BUILD_DIR)/phase4_contracts
+
+test-phase4-e2e-source:
+	@grep -q 'phase4-e2e' tests/phase4_e2e_runner.cu
+	@grep -q 'TAPID_PHASE4_DEFAULTS' tests/phase4_e2e_runner.cu
+	@grep -q 'TAPID_PHASE4_ROUND_TRIP' tests/phase4_e2e_runner.cu
+	@grep -q 'TAPID_PHASE4_ZERO_REJECT' tests/phase4_e2e_runner.cu
+	@grep -q 'TAPID_PHASE4_HOTSPOT_THRESHOLD' tests/phase4_e2e_runner.cu
+	@grep -q 'update_config' tests/phase4_e2e_runner.cu

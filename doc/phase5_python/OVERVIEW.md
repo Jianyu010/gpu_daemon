@@ -4,10 +4,30 @@
 
 `DaemonClient` — a Python class that provides the full user-facing API. Users import
 `tapid`, instantiate a client, and call `set_pipeline`, `update_directive`,
-`update_event`, `register_event` without touching C++. Internally, each call serializes
-into a `HostCommand` entry and delivers it to the runtime's `HostCommandQueue`.
+`update_config`, and `on_metric` without touching C++. Control-plane calls serialize
+into `HostCommand` entries delivered to `HostCommandQueue`. Metric observation calls
+register host-side Python callbacks that fire when pinned-mapped metric projections
+cross user-defined thresholds.
 
 ## Status: NOT STARTED
+
+---
+
+## GPU Runtime Limitation (reiterated for Python users)
+
+All GPU kernel logic is fixed at compile time — no `dlopen`. Python cannot inject new
+kernel implementations or scheduling logic into the running GPU binary. What the Python
+API can do:
+
+- **Reorder or replace pipeline stages** (`set_pipeline`, `update_directive`) — changes
+  which pre-compiled kernels run and in which order
+- **Tune numeric parameters** (`update_config`) — changes thresholds, delays, retry
+  limits in the HBM-resident `RuntimeConfig` struct
+- **Observe metrics and react in Python** (`on_metric`) — entirely host-side; the host
+  monitor thread reads pinned-mapped metric projections and invokes Python callbacks
+
+`on_metric` does NOT change GPU behavior. It only changes what the *host* does in
+response to observed GPU state.
 
 ---
 
@@ -15,10 +35,11 @@ into a `HostCommand` entry and delivers it to the runtime's `HostCommandQueue`.
 
 ```python
 import tapid
-from tapid import DaemonClient, FuncType, TilingStrategy, EventSpec, ActionSpec
+from tapid import DaemonClient, FuncType, TilingStrategy, ConfigField
 
 rt = DaemonClient()
 
+# Control pipeline shape — no recompilation needed
 rt.set_pipeline("attn_stage", [
     FuncType.Gemm,
     FuncType.LayerNorm,
@@ -31,14 +52,48 @@ rt.update_directive("attn_stage", {
     "tile_nb": 64,
 })
 
-rt.update_event("kv_ready", {"threshold": 64, "reset_policy": "zero"})
+# Tune GPU runtime parameters
+rt.update_config("hotspot_sb_threshold", 2)    # lower threshold → more aggressive rebalancing
+rt.update_config("nanosleep_poll_delay_ns", 64) # tighter daemon polling
 
-rt.register_event(
-    name    = "overload",
-    trigger = EventSpec(flag_type="threshold", threshold=0.9),
-    action  = ActionSpec(job=FuncType.Rebalance, rank="auto"),
-)
+# Host-side observable + react (no GPU code change)
+rt.on_metric("n_active_workers",
+    condition=lambda v: v > 80,
+    action=lambda v: print(f"[alert] workers overloaded: {v}/100"))
+
+rt.on_metric("scoreboard_occupancy",
+    condition=lambda v: v > 0.85,
+    action=lambda v: rt.update_config("hotspot_sb_threshold", 1))
 ```
+
+---
+
+## Host-Side Observable + React
+
+GPU daemons project key metrics into pinned-mapped memory at runtime. The host monitor
+thread (already running at `HOST_MONITOR_SLEEP_MS` cadence) reads these projections.
+
+`on_metric` registers a Python callback against a metric name and condition function.
+On each monitor tick the host evaluates all registered conditions; those that return
+`True` invoke their `action` callback on the monitor thread.
+
+**Available metrics (projected by GPU daemons into pinned-mapped memory):**
+
+| Metric | Source | Notes |
+|--------|--------|-------|
+| `n_active_workers` | `WorkerStatusBoard` | count of workers with active jobs |
+| `scoreboard_occupancy` | `ScoreBoardWatcherStatus` | fraction of scoreboards in use |
+| `help_request_count` | `HelpRequestQueue.count` | pending cross-device help requests |
+| `heartbeat` | `ScoreBoardWatcherStatus.heartbeat` | SBWatcher liveness indicator |
+
+Additional metrics can be added by projecting fields into existing pinned-mapped structs
+(e.g., `DaemonStatus`, `WorkerStatusBoard`). No GPU recompilation required — the monitor
+thread just reads more fields.
+
+This pattern is conceptually distinct from a GPU-side event system: the GPU does not
+react autonomously; the host observes and reacts. Latency is bounded by
+`HOST_MONITOR_SLEEP_MS` (default 1 ms), which is acceptable for operator-facing alerts
+and adaptive tuning but not for sub-millisecond scheduling decisions.
 
 ---
 
@@ -46,9 +101,10 @@ rt.register_event(
 
 ```
 python/tapid/
-  __init__.py       — re-exports DaemonClient, FuncType, TilingStrategy, EventSpec, ActionSpec
-  client.py         — DaemonClient class
-  types.py          — Python enums mirroring C++ enums (FuncType, DirectiveType, etc.)
+  __init__.py       — re-exports DaemonClient, FuncType, TilingStrategy, ConfigField
+  client.py         — DaemonClient class (set_pipeline, update_directive, update_config, on_metric)
+  types.py          — Python enums mirroring C++ enums (FuncType, DirectiveType, ConfigField)
+  monitor.py        — MetricMonitor: host thread that reads pinned-mapped metrics, fires callbacks
   _bridge.py        — ctypes wrapper around libtapid.so  (or pybind11 alternative)
   _native.so        — (if pybind11) compiled extension module
 ```
@@ -90,7 +146,7 @@ or type errors become a maintenance burden.
 
 ## Enum Alignment
 
-Python enums must match C++ `uint8_t` values exactly:
+Python enums must match C++ `uint8_t`/`uint32_t` values exactly:
 
 ```python
 # types.py
@@ -98,11 +154,19 @@ from enum import IntEnum
 
 class FuncType(IntEnum):
     MatrixSum = 0
-    Gemm      = 1
-    Softmax   = 2
-    ReLU      = 3
-    GELU      = 4
-    SiLU      = 5
+    ElemMul   = 1
+    Gemm      = 2
+    Softmax   = 3
+    ReLU      = 4
+    GELU      = 5
+    SiLU      = 6
+
+class ConfigField(IntEnum):
+    HotspotSbThreshold       = 0
+    NanosleepPollDelayNs     = 1
+    NanosleepSlotWaitNs      = 2
+    ProviderIdleRetractIters  = 3
+    OmniRetryLimit           = 4
 
 class TilingStrategy(IntEnum):
     Standard2D = 0

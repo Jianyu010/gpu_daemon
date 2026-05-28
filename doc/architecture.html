@@ -184,6 +184,14 @@ matter of updating shared memory state, not launching new GPU work.</p>
 All kernel implementations are compiled in; the dispatch table
 (<code>WorkerDispatch</code>, <code>ControlDispatch</code>) selects
 which one runs based on job metadata.</p>
+<p><strong>GPU runtime limitation:</strong> Because GPUs have no
+<code>dlopen</code>, new kernel implementations require recompilation.
+What is tunable at runtime without recompilation: pipeline stage order,
+per-stage tiling parameters (Phase 3), and numeric thresholds/delays
+(Phase 4 RuntimeConfig). Any logic not encoded in the compiled binary
+cannot be added at runtime. Host-side observable + react (Python
+callbacks on metric thresholds) lives entirely on the host and is
+documented in Phase 5.</p>
 <hr />
 <h3 id="2-daemon-worker-separation">2. Daemon-Worker Separation</h3>
 <p>Blocks are partitioned into two categories with no overlap:</p>
@@ -347,14 +355,17 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#c
 <code>PipelineDescriptor</code>)</li>
 <li>Per-stage tiling parameters (Phase 3:
 <code>StageDirective</code>)</li>
-<li>Event thresholds and trigger actions (Phase 4:
-<code>EventRegistry</code>)</li>
+<li>Tunable runtime parameters: thresholds, polling delays, retry limits
+(Phase 4: <code>RuntimeConfig</code>)</li>
 <li>Adding or removing experts at runtime</li>
 </ul>
 <p>Runtime flexibility lives in the <strong>pipeline descriptor</strong>
-and <strong>event registry</strong> — both pinned-mapped, host-writable,
-XPU-readable. The <code>HostCommandDecoder</code> daemon (Phase 3)
-processes updates from the host and applies them atomically.</p>
+(Phase 3, pinned-mapped) and <strong>RuntimeConfig</strong> (Phase 4,
+HBM-resident). The <code>HostCommandDecoder</code> daemon (Phase 3)
+processes <code>UPDATE_CONFIG</code> commands from the host and writes
+new values into the HBM <code>RuntimeConfig</code> struct. All other GPU
+code reads <code>RuntimeConfig</code> from HBM — no PCIe crossing on the
+hot path.</p>
 <hr />
 <h2 id="system-architecture">System Architecture</h2>
 <h3 id="block-layout-single-device">Block Layout (Single Device)</h3>
@@ -587,17 +598,22 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb12-1"><a h
 <span id="cb12-6"><a href="#cb12-6" aria-hidden="true" tabindex="-1"></a><span class="co"># Tune tiling parameters without recompiling</span></span>
 <span id="cb12-7"><a href="#cb12-7" aria-hidden="true" tabindex="-1"></a>rt.update_directive(<span class="st">&quot;attn_stage&quot;</span>, {<span class="st">&quot;tiling&quot;</span>: TilingStrategy.SplitK, <span class="st">&quot;tile_mb&quot;</span>: <span class="dv">128</span>})</span>
 <span id="cb12-8"><a href="#cb12-8" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb12-9"><a href="#cb12-9" aria-hidden="true" tabindex="-1"></a><span class="co"># Register event-driven behaviors</span></span>
-<span id="cb12-10"><a href="#cb12-10" aria-hidden="true" tabindex="-1"></a>rt.register_event(</span>
-<span id="cb12-11"><a href="#cb12-11" aria-hidden="true" tabindex="-1"></a>    name    <span class="op">=</span> <span class="st">&quot;overload_alert&quot;</span>,</span>
-<span id="cb12-12"><a href="#cb12-12" aria-hidden="true" tabindex="-1"></a>    trigger <span class="op">=</span> EventSpec(flag_type<span class="op">=</span><span class="st">&quot;threshold&quot;</span>, threshold<span class="op">=</span><span class="fl">0.9</span>),</span>
-<span id="cb12-13"><a href="#cb12-13" aria-hidden="true" tabindex="-1"></a>    action  <span class="op">=</span> ActionSpec(job<span class="op">=</span>FuncType.Rebalance, rank<span class="op">=</span><span class="st">&quot;auto&quot;</span>),</span>
-<span id="cb12-14"><a href="#cb12-14" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div>
-<p>All calls serialize to <code>HostCommand</code> entries in a
-pinned-mapped <code>HostCommandQueue</code>. The
+<span id="cb12-9"><a href="#cb12-9" aria-hidden="true" tabindex="-1"></a><span class="co"># Tune runtime parameters: thresholds, polling delays, retry limits</span></span>
+<span id="cb12-10"><a href="#cb12-10" aria-hidden="true" tabindex="-1"></a>rt.update_config(<span class="st">&quot;hotspot_sb_threshold&quot;</span>, <span class="dv">2</span>)</span>
+<span id="cb12-11"><a href="#cb12-11" aria-hidden="true" tabindex="-1"></a>rt.update_config(<span class="st">&quot;nanosleep_poll_delay_ns&quot;</span>, <span class="dv">128</span>)</span>
+<span id="cb12-12"><a href="#cb12-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-13"><a href="#cb12-13" aria-hidden="true" tabindex="-1"></a><span class="co"># Observe metrics and react in Python (host-side; no GPU logic change required)</span></span>
+<span id="cb12-14"><a href="#cb12-14" aria-hidden="true" tabindex="-1"></a>rt.on_metric(<span class="st">&quot;n_active_workers&quot;</span>, <span class="kw">lambda</span> v: <span class="bu">print</span>(<span class="ss">f&quot;workers busy: </span><span class="sc">{</span>v<span class="sc">}</span><span class="ss">&quot;</span>) <span class="cf">if</span> v <span class="op">&gt;</span> <span class="dv">80</span> <span class="cf">else</span> <span class="va">None</span>)</span></code></pre></div>
+<p><code>set_pipeline</code>, <code>update_directive</code>, and
+<code>update_config</code> serialize to <code>HostCommand</code> entries
+in a pinned-mapped <code>HostCommandQueue</code>. The
 <code>HostCommandDecoder</code> daemon (Phase 3) polls this queue and
 applies updates atomically. No GPU binary is touched. No kernel is
 relaunched.</p>
+<p><code>on_metric</code> registers a Python callback on the host — the
+host monitor thread reads pinned-mapped metric projections and invokes
+callbacks. This is entirely host-side logic; no new GPU code is
+required. See Phase 5.</p>
 <hr />
 <h2 id="core-invariants">Core Invariants</h2>
 <p>These invariants must be preserved across all implementation

@@ -59,12 +59,28 @@ public:
         const StageDirective& directive,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
 
+    // Best-effort fan-out to all devices with bounded retry.
+    // Returns Ok only if every device acknowledges Ok; returns first non-Ok otherwise.
+    // Partial success is possible — some devices may apply the change even if
+    // the aggregate return value is non-Ok.
+    HostCommandResult update_config(
+        ConfigField field,
+        uint32_t value,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+
+    // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
+    RuntimeConfig ReadAgentRtCfg(int logical_id) const;
+
 private:
     void EnablePeerAccess();
     void AllocateSharedRouterMap();
     void WireUpCrossDevicePointers();
     void StartMemcpyMonitors();
     void StartFeederThread();    // always started by LaunchAll; drains feeder_queue_
+    void BlockInputAdmission();
+    void UnblockInputAdmission();
+    bool WaitAcceptedInputDrained(std::chrono::steady_clock::time_point deadline);
+    std::chrono::milliseconds RemainingUntil(std::chrono::steady_clock::time_point deadline) const;
 
     // Route data to shortest-queue eligible device. Called by DataFeeder thread.
     void RouteToDevice(uint64_t request_id, const float* data,
@@ -90,6 +106,10 @@ private:
     std::mutex               feeder_mutex_;
     std::condition_variable  feeder_cv_;
     bool                     feeder_stop_{false};
+    bool                     feeder_inflight_{false};
+    std::mutex               admission_mutex_;
+    std::condition_variable  admission_cv_;
+    bool                     input_admission_blocked_{false};
 
     std::thread  feeder_thread_;
     std::thread  self_test_thread_;

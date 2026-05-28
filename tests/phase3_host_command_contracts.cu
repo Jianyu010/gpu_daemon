@@ -28,4 +28,9 @@ static_assert(std::is_same<
                   HostCommandResult>::value,
               "HostScheduler::update_directive must fan out a status-bearing command");
 
+static_assert(std::is_same<
+                  decltype(std::declval<const DeviceAgent>().HasUnissuedInput()),
+                  bool>::value,
+              "DeviceAgent::HasUnissuedInput must be const and return bool");
+
 int main() { return 0; }

@@ -69,14 +69,14 @@ __device__ T* FetchBuffer(
 __device__ ScoreBoard* FetchScoreBoard()
 {
     uint32_t sb_idx = 0;
-    while (true) {
+    while (ShouldRun()) {
         ScoreBoard* this_sb = d_config.sb[sb_idx];
         if (this_sb->in_use.load(cuda::memory_order_acquire) == 0) {
             return this_sb;
         }
         sb_idx = (sb_idx + 1) % d_config.sb_size;
         if (sb_idx == 0) {
-            __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
         }
     }
     return nullptr;
@@ -105,7 +105,7 @@ __device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages)
                 return sb;
             }
         }
-        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
     return nullptr;
 }
@@ -119,7 +119,7 @@ __device__ bool enqueue_to_ring(const Job& j, uint64_t retry_limit, JobQueue* jq
         tail = jq->tail.load(cuda::memory_order_acquire);
         if (tail - head >= jq->capacity) {
             n_retry++;
-            __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             continue;
         }
 
@@ -127,8 +127,9 @@ __device__ bool enqueue_to_ring(const Job& j, uint64_t retry_limit, JobQueue* jq
 
         if (jq->tail.compare_exchange_strong(tail, tail + 1,
             cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-            while (jq->slots[slot].ready.load(cuda::memory_order_acquire) == 1) {
-                __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
+            while (ShouldRun() &&
+                   jq->slots[slot].ready.load(cuda::memory_order_acquire) == 1) {
+                __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
             }
             jq->slots[slot].job = j;
             jq->count.fetch_add(1u, cuda::memory_order_release);
@@ -162,7 +163,7 @@ __device__ bool try_enqueue_waiting(const Job& j, ScoreBoard* sb, uint64_t retry
     while (n_retry <= retry_limit) {
         if (wl->count.load(cuda::memory_order_acquire) >= wl->capacity) {
             n_retry++;
-            __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             continue;
         }
 
@@ -181,7 +182,7 @@ __device__ bool try_enqueue_waiting(const Job& j, ScoreBoard* sb, uint64_t retry
             }
         }
         n_retry++;
-        __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
     }
     return false;
 }
@@ -224,7 +225,7 @@ __device__ bool ReadPipelineSnapshot(PipelineSnapshot& snapshot)
     while (ShouldRun()) {
         uint32_t v1 = pipeline->version.load(cuda::memory_order_acquire);
         if (v1 & 1u) {
-            __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
+            __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
             continue;
         }
 
@@ -415,8 +416,8 @@ __device__ void JobIssuer()
 
                     uint32_t tgt = idx % N_WORKERS_PER_DEVICE;
                     failed = (stage == 0)
-                        ? !try_enqueue(j, this_sb, OMNI_RETRY_LIMIT, d_config.jq[tgt])
-                        : !try_enqueue_waiting(j, this_sb, OMNI_RETRY_LIMIT);
+                        ? !try_enqueue(j, this_sb, d_config.rt_cfg->omni_retry_limit, d_config.jq[tgt])
+                        : !try_enqueue_waiting(j, this_sb, d_config.rt_cfg->omni_retry_limit);
                 if (failed) {
                     printf("=== DAEMON ENQUEUE FAILURE ===\n");
                     printf("Failed at stage/tile: %u/%u\n", stage, idx);
@@ -666,6 +667,6 @@ __device__ void ScoreBoardWatcher()
             d_config.sbws->heartbeat.fetch_add(1u);
         }
         __syncthreads();
-        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }

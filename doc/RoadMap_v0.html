@@ -144,8 +144,11 @@ GPU_Daemon demo into a user-facing service library.</p>
 computation stages using pre-compiled function types, and submits it to
 the runtime — no recompilation required. Due to the absence of
 <code>dlopen</code> on GPUs, the user cannot insert entirely new kernel
-implementations at runtime, but can freely reorder stages, adjust tiling
-parameters, and configure event-driven behaviors.</p>
+implementations or scheduling logic at runtime. What is tunable without
+recompilation: stage order, per-stage tiling parameters, and numeric
+runtime parameters (thresholds, delays, retry limits). Host-side
+observable + react (Python callbacks on metric thresholds) requires no
+new GPU code and is entirely host-side logic.</p>
 <div class="sourceCode" id="cb1"><pre
 class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a>rt <span class="op">=</span> DaemonClient()</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
@@ -161,16 +164,8 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a hr
 <span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tile_mb&quot;</span>: <span class="dv">128</span>,</span>
 <span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>})</span>
 <span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>rt.update_event(<span class="st">&quot;kv_cache_ready&quot;</span>, {</span>
-<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;threshold&quot;</span>: <span class="dv">64</span>,</span>
-<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;reset_policy&quot;</span>: <span class="st">&quot;zero&quot;</span>,</span>
-<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>})</span>
-<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>rt.register_event(</span>
-<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>    name    <span class="op">=</span> <span class="st">&quot;overload_alert&quot;</span>,</span>
-<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>    trigger <span class="op">=</span> EventSpec(flag_type<span class="op">=</span><span class="st">&quot;threshold&quot;</span>, threshold<span class="op">=</span><span class="fl">0.9</span>),</span>
-<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>    action  <span class="op">=</span> ActionSpec(job<span class="op">=</span>FuncType.Rebalance, rank<span class="op">=</span><span class="st">&quot;auto&quot;</span>),</span>
-<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>rt.update_config(<span class="st">&quot;hotspot_sb_threshold&quot;</span>, <span class="dv">2</span>)</span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>rt.update_config(<span class="st">&quot;nanosleep_poll_delay_ns&quot;</span>, <span class="dv">128</span>)</span></code></pre></div>
 <p>For users who want to add new kernel implementations, compile-time
 registration macros are provided:</p>
 <div class="sourceCode" id="cb2"><pre
@@ -216,7 +211,7 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#c
 dispatch:</p>
 <div class="sourceCode" id="cb5"><pre
 class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> FuncType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    Gemm<span class="op">,</span> LayerNorm<span class="op">,</span> Softmax<span class="op">,</span> Copy<span class="op">,</span> Rebalance</span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    Gemm<span class="op">,</span> LayerNorm<span class="op">,</span> Softmax<span class="op">,</span> Copy</span>
 <span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
 <span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> WorkerDispatch<span class="op">(</span>FuncType ft<span class="op">,</span> Job<span class="op">&amp;</span> job<span class="op">,</span> ExpertHead<span class="op">*</span> eh<span class="op">)</span> <span class="op">{</span></span>
@@ -225,12 +220,11 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#c
 <span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>LayerNorm<span class="op">:</span> layer_norm_kernel<span class="op">(</span>job<span class="op">,</span> eh<span class="op">);</span>  <span class="cf">break</span><span class="op">;</span></span>
 <span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>Softmax<span class="op">:</span>   softmax_kernel<span class="op">(</span>job<span class="op">,</span> eh<span class="op">);</span>     <span class="cf">break</span><span class="op">;</span></span>
 <span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>Copy<span class="op">:</span>      copy_kernel<span class="op">(</span>job<span class="op">,</span> eh<span class="op">);</span>        <span class="cf">break</span><span class="op">;</span></span>
-<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> FuncType<span class="op">::</span>Rebalance<span class="op">:</span> rebalance_kernel<span class="op">(</span>job<span class="op">,</span> eh<span class="op">);</span>   <span class="cf">break</span><span class="op">;</span></span>
-<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
-<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
-<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a><span class="co">// Compile-time registration macro. Adding a new FuncType requires recompilation.</span></span>
-<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_WORKER</span><span class="op">(</span>ft<span class="op">,</span><span class="pp"> </span>fn<span class="op">)</span><span class="pp"> </span><span class="co">// expands to a case in WorkerDispatch</span></span></code></pre></div>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a><span class="co">// Compile-time registration macro. Adding a new FuncType requires recompilation.</span></span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_WORKER</span><span class="op">(</span>ft<span class="op">,</span><span class="pp"> </span>fn<span class="op">)</span><span class="pp"> </span><span class="co">// expands to a case in WorkerDispatch</span></span></code></pre></div>
 <p><strong><code>include/control_registry.cuh</code></strong> —
 issuer-side dispatch:</p>
 <div class="sourceCode" id="cb6"><pre
@@ -281,32 +275,31 @@ update at runtime without touching the GPU binary.</p>
 class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#define MAX_PIPELINE_STAGES </span><span class="dv">16</span></span>
 <span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define CMD_QUEUE_DEPTH     </span><span class="dv">32</span></span>
 <span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a><span class="pp">#define CMD_PAYLOAD_BYTES   </span><span class="dv">128</span></span>
-<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a><span class="pp">#define MAX_EVENTS          </span><span class="dv">16</span></span>
-<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> StageDirective <span class="op">{</span></span>
-<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>    FuncType        func<span class="op">;</span></span>
-<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a>    TilingStrategy  tiling<span class="op">;</span></span>
-<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>        tile_mb<span class="op">,</span> tile_nb<span class="op">,</span> tile_kb<span class="op">;</span></span>
-<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
-<span id="cb7-11"><a href="#cb7-11" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-12"><a href="#cb7-12" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> PipelineDescriptor <span class="op">{</span></span>
-<span id="cb7-13"><a href="#cb7-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       n_stages<span class="op">;</span></span>
-<span id="cb7-14"><a href="#cb7-14" aria-hidden="true" tabindex="-1"></a>    StageDirective stages<span class="op">[</span>MAX_PIPELINE_STAGES<span class="op">];</span></span>
-<span id="cb7-15"><a href="#cb7-15" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_system<span class="op">&gt;</span> version<span class="op">;</span>  <span class="co">// host bumps on each update</span></span>
-<span id="cb7-16"><a href="#cb7-16" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
-<span id="cb7-17"><a href="#cb7-17" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-18"><a href="#cb7-18" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommand <span class="op">{</span></span>
-<span id="cb7-19"><a href="#cb7-19" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> Type <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
-<span id="cb7-20"><a href="#cb7-20" aria-hidden="true" tabindex="-1"></a>        SET_PIPELINE<span class="op">,</span> UPDATE_DIRECTIVE<span class="op">,</span> UPDATE_EVENT<span class="op">,</span> REGISTER_EVENT</span>
-<span id="cb7-21"><a href="#cb7-21" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> type<span class="op">;</span></span>
-<span id="cb7-22"><a href="#cb7-22" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>  payload<span class="op">[</span>CMD_PAYLOAD_BYTES<span class="op">];</span></span>
-<span id="cb7-23"><a href="#cb7-23" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_system<span class="op">&gt;</span> ready<span class="op">;</span>  <span class="co">// 0=empty, 1=pending, 2=consumed</span></span>
-<span id="cb7-24"><a href="#cb7-24" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
-<span id="cb7-25"><a href="#cb7-25" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-26"><a href="#cb7-26" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommandQueue <span class="op">{</span></span>
-<span id="cb7-27"><a href="#cb7-27" aria-hidden="true" tabindex="-1"></a>    HostCommand <span class="ex">slots</span><span class="op">[</span>CMD_QUEUE_DEPTH<span class="op">];</span></span>
-<span id="cb7-28"><a href="#cb7-28" aria-hidden="true" tabindex="-1"></a>    <span class="co">// SPSC: host is producer, HostCommandDecoder daemon is consumer</span></span>
-<span id="cb7-29"><a href="#cb7-29" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> StageDirective <span class="op">{</span></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>    FuncType        func<span class="op">;</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>    TilingStrategy  tiling<span class="op">;</span></span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>        tile_mb<span class="op">,</span> tile_nb<span class="op">,</span> tile_kb<span class="op">;</span></span>
+<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-11"><a href="#cb7-11" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> PipelineDescriptor <span class="op">{</span></span>
+<span id="cb7-12"><a href="#cb7-12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       n_stages<span class="op">;</span></span>
+<span id="cb7-13"><a href="#cb7-13" aria-hidden="true" tabindex="-1"></a>    StageDirective stages<span class="op">[</span>MAX_PIPELINE_STAGES<span class="op">];</span></span>
+<span id="cb7-14"><a href="#cb7-14" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_system<span class="op">&gt;</span> version<span class="op">;</span>  <span class="co">// host bumps on each update</span></span>
+<span id="cb7-15"><a href="#cb7-15" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb7-16"><a href="#cb7-16" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-17"><a href="#cb7-17" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommand <span class="op">{</span></span>
+<span id="cb7-18"><a href="#cb7-18" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> Type <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb7-19"><a href="#cb7-19" aria-hidden="true" tabindex="-1"></a>        SET_PIPELINE<span class="op">,</span> UPDATE_DIRECTIVE<span class="op">,</span> UPDATE_CONFIG</span>
+<span id="cb7-20"><a href="#cb7-20" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> type<span class="op">;</span></span>
+<span id="cb7-21"><a href="#cb7-21" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>  payload<span class="op">[</span>CMD_PAYLOAD_BYTES<span class="op">];</span></span>
+<span id="cb7-22"><a href="#cb7-22" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_system<span class="op">&gt;</span> ready<span class="op">;</span>  <span class="co">// 0=empty, 1=pending, 2=consumed</span></span>
+<span id="cb7-23"><a href="#cb7-23" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb7-24"><a href="#cb7-24" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-25"><a href="#cb7-25" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostCommandQueue <span class="op">{</span></span>
+<span id="cb7-26"><a href="#cb7-26" aria-hidden="true" tabindex="-1"></a>    HostCommand <span class="ex">slots</span><span class="op">[</span>CMD_QUEUE_DEPTH<span class="op">];</span></span>
+<span id="cb7-27"><a href="#cb7-27" aria-hidden="true" tabindex="-1"></a>    <span class="co">// SPSC: host is producer, HostCommandDecoder daemon is consumer</span></span>
+<span id="cb7-28"><a href="#cb7-28" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
 <h3 id="new-daemon-hostcommanddecoder-block-6">New daemon:
 HostCommandDecoder (Block 6)</h3>
 <p>Shift existing block numbering up by 1 (Blocks 7+ become
@@ -318,19 +311,17 @@ PersistentCore workers).</p>
 <code>PipelineDescriptor</code>, bump version</li>
 <li><code>UPDATE_DIRECTIVE</code> → patch a specific stage's
 <code>StageDirective</code> in-place</li>
-<li><code>UPDATE_EVENT</code> → patch an entry in
-<code>EventRegistry</code> (Phase 3)</li>
-<li><code>REGISTER_EVENT</code> → append a new entry to
-<code>EventRegistry</code></li>
-<li>Issue <code>__threadfence_system()</code> after each update so all
-other blocks observe the new state</li>
+<li><code>UPDATE_CONFIG</code> → write one field into HBM
+<code>RuntimeConfig</code> (Phase 3 / RuntimeConfig)</li>
+<li>Issue <code>__threadfence_system()</code> after pipeline updates;
+<code>__threadfence_device()</code> after config writes</li>
 </ul>
 <h3 id="changes-to-deviceconfig-device_configcuh">Changes to
 <code>DeviceConfig</code> (<code>device_config.cuh</code>)</h3>
 <div class="sourceCode" id="cb8"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a>PipelineDescriptor<span class="op">*</span> pipeline<span class="op">;</span>       <span class="co">// pinned-mapped</span></span>
-<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>HostCommandQueue<span class="op">*</span>   hcq<span class="op">;</span>            <span class="co">// pinned-mapped</span></span>
-<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>EventRegistry<span class="op">*</span>      event_registry<span class="op">;</span> <span class="co">// pinned-mapped (Phase 3)</span></span></code></pre></div>
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a>PipelineDescriptor<span class="op">*</span> pipeline<span class="op">;</span>   <span class="co">// pinned-mapped</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>HostCommandQueue<span class="op">*</span>   hcq<span class="op">;</span>        <span class="co">// pinned-mapped</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>RuntimeConfig<span class="op">*</span>      rt_cfg<span class="op">;</span>     <span class="co">// HBM (cudaMalloc); GPU reads tunable params here</span></span></code></pre></div>
 <h3 id="changes-to-jobissuer-scheduler_daemonscu">Changes to
 <code>JobIssuer</code> (<code>scheduler_daemons.cu</code>)</h3>
 <ul>
@@ -344,7 +335,9 @@ below)</li>
 <code>device_agent.cu</code></h3>
 <ul>
 <li>Allocate pinned <code>PipelineDescriptor</code>,
-<code>HostCommandQueue</code>, <code>EventRegistry</code></li>
+<code>HostCommandQueue</code></li>
+<li><code>cudaMalloc</code> <code>RuntimeConfig</code>; seed from
+<code>config.cuh</code> defaults</li>
 <li>Add host-side command serialization thread</li>
 </ul>
 <h3 id="architecture-decision-stage-chaining">Architecture Decision:
@@ -366,61 +359,52 @@ management.</p>
 <p>Start with Option A. The scoreboard-per-batch model extends
 naturally.</p>
 <hr />
-<h2 id="phase-3--event-system">Phase 3 — Event System</h2>
-<p><strong>Goal:</strong> Named events with threshold-based triggers and
-action dispatch (issue a job, trigger rebalance, etc.).</p>
+<h2 id="phase-3--runtimeconfig">Phase 3 — RuntimeConfig</h2>
+<p><strong>Goal:</strong> Move runtime-tunable constants out of
+<code>config.cuh</code> into a HBM-resident <code>RuntimeConfig</code>
+struct updated via <code>UPDATE_CONFIG</code> host commands. GPU
+hot-path reads come from HBM (fast); host writes go through the
+<code>HostCommandQueue</code> pinned-mapped channel and are applied by
+<code>HostCommandDecoder</code> (block 6). No PCIe on the read path.</p>
+<p><strong>GPU limitation note:</strong> All kernel logic is fixed at
+compile time (no <code>dlopen</code>). What <code>RuntimeConfig</code>
+enables is tuning the <em>numeric parameters</em> of existing compiled
+logic — thresholds, delays, retry limits — not inserting new logic. Any
+behavior not present in the compiled binary requires recompilation.</p>
 <h3 id="new-data-structures">New data structures</h3>
 <div class="sourceCode" id="cb9"><pre
-class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> EventSpec <span class="op">{</span></span>
-<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> FlagType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span> Threshold<span class="op">,</span> RateLimit<span class="op">,</span> Absolute <span class="op">}</span> <span class="dt">flag_type</span><span class="op">;</span></span>
-<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">float</span> threshold<span class="op">;</span></span>
-<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">char</span>  reset_policy<span class="op">[</span><span class="dv">16</span><span class="op">];</span>  <span class="co">// e.g., &quot;zero&quot;</span></span>
-<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
-<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ActionSpec <span class="op">{</span></span>
-<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a>    FuncType func<span class="op">;</span></span>
-<span id="cb9-9"><a href="#cb9-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> rank<span class="op">;</span>  <span class="co">// UINT32_MAX means &quot;auto&quot; (route to hotspot device)</span></span>
-<span id="cb9-10"><a href="#cb9-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
-<span id="cb9-11"><a href="#cb9-11" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb9-12"><a href="#cb9-12" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> EventEntry <span class="op">{</span></span>
-<span id="cb9-13"><a href="#cb9-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">char</span>      name<span class="op">[</span><span class="dv">32</span><span class="op">];</span></span>
-<span id="cb9-14"><a href="#cb9-14" aria-hidden="true" tabindex="-1"></a>    EventSpec trigger<span class="op">;</span></span>
-<span id="cb9-15"><a href="#cb9-15" aria-hidden="true" tabindex="-1"></a>    ActionSpec action<span class="op">;</span></span>
-<span id="cb9-16"><a href="#cb9-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span>      active<span class="op">;</span></span>
-<span id="cb9-17"><a href="#cb9-17" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
-<span id="cb9-18"><a href="#cb9-18" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb9-19"><a href="#cb9-19" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> EventRegistry <span class="op">{</span></span>
-<span id="cb9-20"><a href="#cb9-20" aria-hidden="true" tabindex="-1"></a>    EventEntry entries<span class="op">[</span>MAX_EVENTS<span class="op">];</span></span>
-<span id="cb9-21"><a href="#cb9-21" aria-hidden="true" tabindex="-1"></a>    atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> thread_scope_device<span class="op">&gt;</span> n_events<span class="op">;</span></span>
-<span id="cb9-22"><a href="#cb9-22" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
-<h3 id="event-monitoring">Event monitoring</h3>
-<p>Two options:</p>
-<ul>
-<li><strong>Extend <code>ScoreBoardWatcher</code></strong> to check
-event conditions after each batch completion (simpler)</li>
-<li><strong>New <code>EventMonitor</code> daemon block</strong> (cleaner
-separation)</li>
-</ul>
-<p>When a trigger condition fires:</p>
-<ul>
-<li>Issue a special job with <code>func_type = action.func</code> into
-the appropriate worker queue</li>
-<li><code>FuncType::Rebalance</code> signals <code>HelpRequester</code>
-directly (or posts a synthetic hotspot)</li>
-<li><code>rank="auto"</code> maps to the device identified by
-<code>HotSpotIdentifier</code></li>
-</ul>
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> RuntimeConfig <span class="op">{</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> hotspot_sb_threshold<span class="op">;</span>        <span class="co">// was HOTSPOT_SB_THRESHOLD in config.cuh</span></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> nanosleep_poll_delay_ns<span class="op">;</span>     <span class="co">// was NANOSLEEP_POLL_DELAY_NS</span></span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> nanosleep_slot_wait_ns<span class="op">;</span>      <span class="co">// was NANOSLEEP_SLOT_WAIT_NS</span></span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> provider_idle_retract_iters<span class="op">;</span> <span class="co">// was PROVIDER_IDLE_RETRACT_ITERS</span></span>
+<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span> omni_retry_limit<span class="op">;</span>            <span class="co">// was OMNI_RETRY_LIMIT</span></span>
+<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-9"><a href="#cb9-9" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> ConfigField <span class="op">:</span> <span class="dt">uint32_t</span> <span class="op">{</span></span>
+<span id="cb9-10"><a href="#cb9-10" aria-hidden="true" tabindex="-1"></a>    HotspotSbThreshold<span class="op">,</span> NanosleepPollDelayNs<span class="op">,</span> NanosleepSlotWaitNs<span class="op">,</span></span>
+<span id="cb9-11"><a href="#cb9-11" aria-hidden="true" tabindex="-1"></a>    ProviderIdleRetractIters<span class="op">,</span> OmniRetryLimit<span class="op">,</span></span>
+<span id="cb9-12"><a href="#cb9-12" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb9-13"><a href="#cb9-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-14"><a href="#cb9-14" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> UpdateConfigPayload <span class="op">{</span> ConfigField field<span class="op">;</span> <span class="dt">uint32_t</span> _pad<span class="op">;</span> <span class="dt">uint64_t</span> value<span class="op">;</span> <span class="op">};</span></span></code></pre></div>
+<h3 id="data-flow">Data flow</h3>
+<p>Host calls <code>update_config(field, value)</code> → writes
+<code>UPDATE_CONFIG</code> into <code>HostCommandQueue</code>
+(pinned-mapped) → Block 6 reads command (one PCIe read, rare) → writes
+to HBM <code>RuntimeConfig</code> → <code>__threadfence_device()</code>
+→ ack. All other GPU code reads from HBM.</p>
 <hr />
 <h2 id="phase-4--python-bindings-tapid-library">Phase 4 — Python
 Bindings (<code>tapid</code> library)</h2>
 <p><strong>Goal:</strong> <code>DaemonClient</code> Python class that
-serializes user commands into <code>HostCommandQueue</code>.</p>
+serializes user commands into <code>HostCommandQueue</code>, and a
+host-side metric observation system for observable + react patterns.</p>
 <h3 id="new-files-1">New files</h3>
 <pre><code>python/
   tapid/
     __init__.py
     client.py      — DaemonClient class
-    types.py       — FuncType, TilingStrategy, EventSpec, ActionSpec enums
+    types.py       — FuncType, TilingStrategy, ConfigField enums
     _native.so     — pybind11 or ctypes bridge</code></pre>
 <h3 id="daemonclient-sketch"><code>DaemonClient</code> sketch</h3>
 <div class="sourceCode" id="cb11"><pre
@@ -435,11 +419,23 @@ class="sourceCode python"><code class="sourceCode python"><span id="cb11-1"><a h
 <span id="cb11-9"><a href="#cb11-9" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_directive(<span class="va">self</span>, stage: <span class="bu">str</span>, params: <span class="bu">dict</span>):</span>
 <span id="cb11-10"><a href="#cb11-10" aria-hidden="true" tabindex="-1"></a>        <span class="co"># serialize to HostCommand(UPDATE_DIRECTIVE)</span></span>
 <span id="cb11-11"><a href="#cb11-11" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb11-12"><a href="#cb11-12" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_event(<span class="va">self</span>, name: <span class="bu">str</span>, params: <span class="bu">dict</span>):</span>
-<span id="cb11-13"><a href="#cb11-13" aria-hidden="true" tabindex="-1"></a>        <span class="co"># serialize to HostCommand(UPDATE_EVENT)</span></span>
+<span id="cb11-12"><a href="#cb11-12" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_config(<span class="va">self</span>, field: <span class="bu">str</span> <span class="op">|</span> ConfigField, value: <span class="bu">int</span>):</span>
+<span id="cb11-13"><a href="#cb11-13" aria-hidden="true" tabindex="-1"></a>        <span class="co"># serialize to HostCommand(UPDATE_CONFIG)</span></span>
 <span id="cb11-14"><a href="#cb11-14" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb11-15"><a href="#cb11-15" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> register_event(<span class="va">self</span>, name: <span class="bu">str</span>, trigger: EventSpec, action: ActionSpec):</span>
-<span id="cb11-16"><a href="#cb11-16" aria-hidden="true" tabindex="-1"></a>        <span class="co"># serialize to HostCommand(REGISTER_EVENT)</span></span></code></pre></div>
+<span id="cb11-15"><a href="#cb11-15" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> on_metric(<span class="va">self</span>, metric: <span class="bu">str</span>, callback):</span>
+<span id="cb11-16"><a href="#cb11-16" aria-hidden="true" tabindex="-1"></a>        <span class="co"># register host-side Python callback; host monitor thread evaluates</span></span>
+<span id="cb11-17"><a href="#cb11-17" aria-hidden="true" tabindex="-1"></a>        <span class="co"># pinned-mapped metric projections and invokes callback when threshold crossed</span></span>
+<span id="cb11-18"><a href="#cb11-18" aria-hidden="true" tabindex="-1"></a>        <span class="co"># (entirely host-side; no GPU code change required)</span></span></code></pre></div>
+<h3 id="host-side-observable--react">Host-Side Observable + React</h3>
+<p>GPU daemons project key metrics into pinned-mapped memory
+(n_active_workers, scoreboard occupancy, queue depths, etc.). The host
+monitor thread reads these values at HOST_MONITOR_SLEEP_MS cadence.
+<code>on_metric</code> registers a Python callback against a metric name
++ threshold; the monitor thread invokes it when the condition is
+met.</p>
+<p>This is entirely host-side logic. No new GPU code or HostCommandQueue
+roundtrip is required. The GPU's behavior does not change — only the
+host's reaction does.</p>
 <h3 id="host--python-ipc">Host ↔︎ Python IPC</h3>
 <ul>
 <li><strong>Shared-memory mapped file</strong> — simplest, sufficient
@@ -507,8 +503,8 @@ heartbeat signals, small metadata. Do not route weight tensors through
 NVSHMEM; use host-relay for those.</p>
 <p>Changes:</p>
 <ul>
-<li>Allocate <code>HelpRequestQueue</code>, <code>HeartBeatSlot</code>,
-and <code>EventRegistry</code> as NVSHMEM symmetric memory
+<li>Allocate <code>HelpRequestQueue</code> and
+<code>HeartBeatSlot</code> as NVSHMEM symmetric memory
 (<code>nvshmem_malloc</code>) so all PEs can address them.</li>
 <li>Replace P2P CAS in <code>HelpProvider</code> with
 <code>nvshmem_uint32_atomic_compare_swap(..., pe)</code> when
@@ -608,16 +604,21 @@ Blocks 8+ – PersistentCore workers</code></pre>
 <hr />
 <h2 id="implementation-order">Implementation Order</h2>
 <pre><code>Step 1   buffer_types.cuh      Add FuncType to Job; add StageDirective, PipelineDescriptor,
-                               HostCommand, HostCommandQueue, EventEntry, EventRegistry
+                               HostCommand, HostCommandQueue
 Step 2   func_registry.cuh     New file: FuncType enum, WorkerDispatch, REGISTER_WORKER macro
 Step 3   control_registry.cuh  New file: DirectiveType enum, TilingStrategy, REGISTER_CONTROL macro
 Step 4   workers.cu            Replace GEMMCompute() with WorkerDispatch(job.func_type, ...)
 Step 5   scheduler_daemons.cu  JobIssuer reads pipeline-&gt;stages[i]; sets job.func_type per tile
-Step 6   device_config.cuh     Add pipeline*, hcq*, event_registry* pointers to DeviceConfig
-Step 7   device_agent.cu       Allocate pinned pipeline/hcq/event_registry; add host command thread
-Step 8   coordinate_daemons.cu Add HostCommandDecoder block (new Block 6, poll hcq)
-Step 9   host_scheduler.cu     Wire HostCommandDecoder host thread into DeviceAgent lifecycle
-Step 10  python/tapid/         DaemonClient, enums, ctypes/pybind11 bridge
+Step 6   device_config.cuh     Add pipeline*, hcq* pointers; add RuntimeConfig* rt_cfg
+Step 7   device_agent.cu       Allocate pinned pipeline/hcq; cudaMalloc RuntimeConfig; seed defaults;
+                               add host command thread
+Step 8   coordinate_daemons.cu Add HostCommandDecoder block (new Block 6, poll hcq);
+                               ApplySetPipeline, ApplyUpdateDirective, ApplyUpdateConfig
+Step 9   host_scheduler.cu     Wire HostCommandDecoder host thread; add update_config() API
+Step 10  scheduler_daemons.cu  Migrate HOTSPOT_SB_THRESHOLD, NANOSLEEP_*, OMNI_RETRY_LIMIT,
+                               PROVIDER_IDLE_RETRACT_ITERS reads to d_config.rt_cfg-&gt;field
+Step 11  python/tapid/         DaemonClient, enums, ctypes/pybind11 bridge; on_metric host-side
+                               observable + react system
 Step 11  include/transport.cuh New file: TransportStrategy, NodePeerInfo, NodeTopology
 Step 12  buffer_types.cuh      Add CrossNodeCommand, CrossNodeCommandQueue/ResponseQueue,
                                HeartBeatSlot, ClusterRegistry
@@ -651,8 +652,7 @@ buffers</td>
 </tr>
 <tr>
 <td>FuncTypes to ship compiled-in</td>
-<td>Gemm, LayerNorm, Softmax, Copy, Rebalance — covers transformer
-inference</td>
+<td>Gemm, LayerNorm, Softmax, Copy — covers transformer inference</td>
 </tr>
 <tr>
 <td>Python ↔︎ runtime IPC mechanism</td>
@@ -660,14 +660,20 @@ inference</td>
 later</td>
 </tr>
 <tr>
-<td><code>rank="auto"</code> in ActionSpec</td>
-<td>Map to current hotspot device from <code>HotSpotIdentifier</code>
-output</td>
-</tr>
-<tr>
 <td>HostCommandDecoder block numbering</td>
 <td>Renumber PersistentCore workers to start at Block 7 (was Block 6);
 Phase 5 pushes to Block 8</td>
+</tr>
+<tr>
+<td>RuntimeConfig HBM vs pinned-mapped</td>
+<td>HBM (cudaMalloc): GPU hot path reads at HBM bandwidth. Pinned-mapped
+would cost ~2-3 µs per access across PCIe — unacceptable for nanosleep
+delay params read in tight loops</td>
+</tr>
+<tr>
+<td>Host-side metric observation cadence</td>
+<td>HOST_MONITOR_SLEEP_MS (1 ms default, runtime-tunable); on_metric
+callbacks fire on the host monitor thread, not GPU</td>
 </tr>
 <tr>
 <td>Thread safety of PipelineDescriptor updates</td>

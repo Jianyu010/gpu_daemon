@@ -59,6 +59,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
+        cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
         for (size_t k = 0; k < MAX_BARRIER_FREE_DEPTH + 1; k++) {
             cfg.ibuf[k] = agents_[i]->GetDeviceIBuf(k);
         }
@@ -264,18 +265,68 @@ HostCommandResult HostScheduler::set_pipeline(
         payload.stages[i] = stages[i];
     }
 
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        return HostCommandResult::Timeout;
+    }
+
     HostCommandResult final_result = HostCommandResult::Ok;
     for (int i = 0; i < N_DEVICES; i++) {
+        std::chrono::milliseconds remaining = RemainingUntil(deadline);
+        if (remaining.count() <= 0) {
+            final_result = HostCommandResult::Timeout;
+            break;
+        }
         HostCommandResult result = agents_[i]->SendCommand(
             HostCommandType::SetPipeline,
             &payload,
             sizeof(payload),
-            timeout);
+            remaining);
         if (result != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
             final_result = result;
         }
     }
+    UnblockInputAdmission();
     return final_result;
+}
+
+HostCommandResult HostScheduler::update_config(
+    ConfigField field,
+    uint32_t value,
+    std::chrono::milliseconds timeout)
+{
+    static constexpr int MAX_UPDATE_CONFIG_RETRIES = 3;
+    UpdateConfigPayload payload{};
+    payload.field = field;
+    payload.value = value;
+
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < (int)N_DEVICES; i++) {
+        HostCommandResult r = HostCommandResult::Timeout;
+        for (int attempt = 0; attempt < MAX_UPDATE_CONFIG_RETRIES; attempt++) {
+            r = agents_[i]->SendCommand(
+                HostCommandType::UpdateConfig,
+                &payload, sizeof(payload), timeout);
+            if (r == HostCommandResult::Ok || r == HostCommandResult::InvalidPayload) {
+                break;
+            }
+        }
+        if (r != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = r;
+        }
+    }
+    return final_result;
+}
+
+RuntimeConfig HostScheduler::ReadAgentRtCfg(int logical_id) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    RuntimeConfig h{};
+    cudaMemcpy(&h, agents_[logical_id]->GetDeviceRtCfg(),
+               sizeof(RuntimeConfig), cudaMemcpyDeviceToHost);
+    return h;
 }
 
 HostCommandResult HostScheduler::update_directive(
@@ -287,16 +338,81 @@ HostCommandResult HostScheduler::update_directive(
     payload.stage_idx = stage_idx;
     payload.directive = directive;
 
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        return HostCommandResult::Timeout;
+    }
+
     HostCommandResult final_result = HostCommandResult::Ok;
     for (int i = 0; i < N_DEVICES; i++) {
+        std::chrono::milliseconds remaining = RemainingUntil(deadline);
+        if (remaining.count() <= 0) {
+            final_result = HostCommandResult::Timeout;
+            break;
+        }
         HostCommandResult result = agents_[i]->SendCommand(
             HostCommandType::UpdateDirective,
             &payload,
             sizeof(payload),
-            timeout);
+            remaining);
         if (result != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
             final_result = result;
         }
     }
+    UnblockInputAdmission();
     return final_result;
+}
+
+void HostScheduler::BlockInputAdmission()
+{
+    std::lock_guard<std::mutex> lock(admission_mutex_);
+    input_admission_blocked_ = true;
+}
+
+void HostScheduler::UnblockInputAdmission()
+{
+    {
+        std::lock_guard<std::mutex> lock(admission_mutex_);
+        input_admission_blocked_ = false;
+    }
+    admission_cv_.notify_all();
+}
+
+std::chrono::milliseconds HostScheduler::RemainingUntil(
+    std::chrono::steady_clock::time_point deadline) const
+{
+    auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+        return std::chrono::milliseconds(0);
+    }
+    return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+}
+
+bool HostScheduler::WaitAcceptedInputDrained(
+    std::chrono::steady_clock::time_point deadline)
+{
+    while (std::chrono::steady_clock::now() < deadline) {
+        bool feeder_drained = false;
+        {
+            std::lock_guard<std::mutex> lock(feeder_mutex_);
+            feeder_drained = feeder_queue_.empty() && !feeder_inflight_;
+        }
+
+        bool devices_drained = true;
+        for (int i = 0; i < N_DEVICES; i++) {
+            if (agents_[i]->HasUnissuedInput()) {
+                devices_drained = false;
+                break;
+            }
+        }
+
+        if (feeder_drained && devices_drained) {
+            return true;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
+    }
+    return false;
 }

@@ -53,7 +53,7 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
 //   block 4               – HelpProviderDaemon
 //   block 5               – HelpGrantTracker
 //   block 6               – HostCommandDecoder
-//   blocks N_DAEMON_BLOCKS .. N_DAEMON_BLOCKS+N_WORKERS_PER_DEVICE-1 – Workers
+//   blocks 7 .. 7+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=7, local to device_agent.cu)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
@@ -81,10 +81,11 @@ public:
 
     // Returns the current number of pending token batches in the queue.
     // Used by HostScheduler for shortest-queue routing.
-    size_t TokenQueueSize() {
+    size_t TokenQueueSize() const {
         std::lock_guard<std::mutex> lock(token_queue_mutex_);
         return token_queue_.size();
     }
+    bool HasUnissuedInput() const;
 
     bool IsMoveInRunning()      const { return move_in_running_.load(); }
     bool IsMoveOutRunning()     const { return move_out_running_.load(); }
@@ -117,7 +118,8 @@ public:
     HelpGrantList*    GetDeviceHGL()          const { return d_hgl_; }
     HostMemcpyQueue*  GetDeviceHMQ()          const { return d_hmq_; }
     HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
-    PipelineDescriptor* GetDevicePipeline()   const { return d_pipeline_; }
+    PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
+    RuntimeConfig*      GetDeviceRtCfg()       const { return d_rt_cfg_; }
     HostCommandQueue*   GetDeviceHCQ()        const { return d_hcq_; }
     BatchContext*       GetDeviceBatchContext() const { return d_batch_ctx_; }
     SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
@@ -203,6 +205,9 @@ private:
     HostDrainSignal*  h_drain_sig_{nullptr};  // host pointer
     HostDrainSignal*  d_drain_sig_{nullptr};  // device pointer (UVA alias)
 
+    // Phase 4 runtime config — HBM-resident (cudaMalloc, NOT pinned-mapped)
+    RuntimeConfig*      d_rt_cfg_{nullptr};
+
     // Phase 3 control plane — pinned-mapped host/device shared memory
     PipelineDescriptor* h_pipeline_{nullptr};
     PipelineDescriptor* d_pipeline_{nullptr};
@@ -221,9 +226,10 @@ private:
 
     // Producer-consumer queue for incoming token batches (host → device)
     std::queue<TokenBatchRequest> token_queue_;
-    std::mutex                    token_queue_mutex_;
+    mutable std::mutex            token_queue_mutex_;
     std::condition_variable       token_queue_cv_;
     bool                          feed_stop_{false};
+    bool                          move_in_inflight_{false};
 
     std::thread move_in_thread_;
     std::thread move_out_thread_;

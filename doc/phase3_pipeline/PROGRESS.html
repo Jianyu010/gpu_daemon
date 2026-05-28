@@ -134,7 +134,9 @@ em { color: var(--muted); }
 </div>
 <div class="content">
 <h1 id="phase-3-progress">Phase 3 Progress</h1>
-<p><strong>Status: COMPLETE</strong></p>
+<p><strong>Status: PATCH IMPLEMENTED — Phase 3-SW host admission
+barrier; Node_H200 two-GPU functional E2E passed; teardown hang
+remains</strong></p>
 <hr />
 <h2 id="resolved-decisions">Resolved Decisions</h2>
 <p>All D1-D13 and G1-G8 decisions are resolved in
@@ -516,9 +518,138 @@ removed from <code>DeviceAgent</code>/<code>HostScheduler</code> on
 <code>./build/phase3_e2e_runner &lt;gpu0&gt; &lt;gpu1&gt; &lt;gpu2&gt; --case multistage</code>
 or <code>--all</code>.</li>
 </ul>
+<h2 id="phase-3-sw--host-admission-barrier-patch">Phase 3-SW — Host
+Admission Barrier Patch</h2>
+<p><strong>Reason:</strong> opportunistic pipeline switching has an
+unbounded switch boundary at the host API layer. The intended Phase 3-SW
+contract is now <strong>Contract A</strong>: block new host input
+admission, wait for already accepted but unsnapshotted input to drain,
+apply the descriptor update, then reopen input. Inputs submitted after
+<code>set_pipeline()</code> / <code>update_directive()</code> returns
+must use the new pipeline. Already snapshotted <code>B_INUSE</code>
+batches may continue with their immutable
+<code>ScoreBoard.stage_snapshot[]</code>.</p>
+<p>Additionally, <code>ApplyUpdateDirective</code> did not revalidate
+<code>MAX_BARRIER_FREE_DEPTH</code> for the full pipeline after stage
+substitution. See <code>impl_pipeline_switch_drain.md</code>.</p>
+<h3 id="remove-superseded-device-side-drain-gate">Remove superseded
+device-side drain gate</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />Remove
+<code>PipelineDescriptor::drain_pending</code></label></li>
+<li><label><input type="checkbox" checked="" />Remove
+<code>drain_pending</code> initialization in
+<code>DeviceAgent</code></label></li>
+<li><label><input type="checkbox" checked="" />Remove
+<code>HostCommandDecoder</code> scoreboard-drain loops</label></li>
+<li><label><input type="checkbox" checked="" />Remove
+<code>JobIssuer</code> top-of-loop <code>drain_pending</code>
+gate</label></li>
+<li><label><input type="checkbox" checked="" />Remove
+<code>GetHostPipeline()</code> accessors if they only support
+<code>drain_pending</code> tests</label></li>
+</ul>
+<h3 id="hostscheduler-admission-gate">HostScheduler admission gate</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />Add host admission
+mutex/condition variable/state</label></li>
+<li><label><input type="checkbox" checked="" />Make
+<code>SubmitToken()</code> wait while pipeline switch admission is
+blocked</label></li>
+<li><label><input type="checkbox" checked="" />Add
+<code>BlockInputAdmission()</code> /
+<code>UnblockInputAdmission()</code></label></li>
+<li><label><input type="checkbox" checked="" />Guarantee admission
+unblocks on timeout or invalid command result</label></li>
+</ul>
+<h3 id="accepted-input-drain-observation">Accepted-input drain
+observation</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />Wait for
+<code>HostScheduler::feeder_queue_</code> empty</label></li>
+<li><label><input type="checkbox" checked="" />Wait for no in-flight
+host feeder dispatch</label></li>
+<li><label><input type="checkbox" checked="" />Wait for every
+<code>DeviceAgent::TokenQueueSize() == 0</code></label></li>
+<li><label><input type="checkbox" checked="" />Add
+<code>DeviceAgent::HasUnissuedInput()</code> or equivalent</label></li>
+<li><label><input type="checkbox" checked="" />Wait for no
+<code>TokenInBuffer</code> with status <code>B_READY</code> or
+<code>B_FILLING</code></label></li>
+<li><label><input type="checkbox" checked="" />Do not wait for
+<code>B_INUSE</code>; those batches have crossed the snapshot
+boundary</label></li>
+</ul>
+<h3 id="descriptor-update-sandwich">Descriptor update sandwich</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />Wrap
+<code>set_pipeline()</code> with block → drain accepted input →
+<code>SendCommand(SetPipeline)</code> → unblock</label></li>
+<li><label><input type="checkbox" checked="" />Wrap
+<code>update_directive()</code> with block → drain accepted input →
+<code>SendCommand(UpdateDirective)</code> → unblock</label></li>
+<li><label><input type="checkbox" checked="" />Keep
+<code>ApplySetPipeline</code> as seqlock descriptor write</label></li>
+<li><label><input type="checkbox" checked="" />Keep
+<code>ApplyUpdateDirective</code> full-pipeline
+<code>MAX_BARRIER_FREE_DEPTH</code> revalidation</label></li>
+</ul>
+<h3 id="tests-1">Tests</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>RunPipelineSwitchDrain</code>: pre-switch sanity P1
+(MatrixSum→2.0)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>RunPipelineSwitchDrain</code>: post-switch sanity P2
+(ElemMul→1.0)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>RunPipelineSwitchDrain</code>: hard guarantee — all
+post-return tokens → P2</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>RunPipelineSwitchDrain</code>: pre-switch tokens
+produce known valid values, not corruption</label></li>
+<li><label><input type="checkbox" checked="" />Source contracts reject
+reintroduction of <code>drain_pending</code> as the primary switch
+gate</label></li>
+<li><label><input type="checkbox" checked="" />Node_H200 runtime E2E on
+GPUs 0 1 with <code>N_DEVICES=2</code>: all functional Phase 3 cases
+passed</label></li>
+</ul>
+<p><strong>Implementation complete 2026-05-27. Compile/source
+verification passed locally and on Node_H200. Runtime E2E functional
+verification passed on Node_H200 with two GPUs after setting
+<code>N_DEVICES=2</code>; the runner still hangs during teardown after
+printing all PASS lines, so the process currently requires timeout/kill
+cleanup.</strong></p>
+<h3 id="2026-05-28-node_h200-two-gpu-verification">2026-05-28 Node_H200
+two-GPU verification</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />Changed
+<code>N_DEVICES</code> to 2 for the available idle GPU pair</label></li>
+<li><label><input type="checkbox" checked="" />Node_H200 CUDA 13.0 build
+with <code>ARCH=sm_89</code>: <code>make clean all</code> plus contract,
+source, daemon-layout, and <code>phase3-e2e</code> targets
+passed</label></li>
+<li><label><input type="checkbox" checked="" />Focused
+<code>./build/phase3_e2e_runner 0 1 --case pipeline-switch-drain</code>
+printed: P1 sanity <code>sample=2</code>, P2 sanity
+<code>sample=1</code>, <code>post-switch tokens 4/4</code>, and
+<code>[phase3-e2e] RESULT pipeline-switch-drain PASS</code></label></li>
+<li><label><input type="checkbox" checked="" />Full
+<code>./build/phase3_e2e_runner 0 1 --all</code> printed PASS for
+<code>exercise</code>, <code>two-pipeline</code>,
+<code>multistage</code>, <code>descriptor-stress</code>,
+<code>rowstripe</code>, <code>crossstripe</code>,
+<code>fullbarrier</code>, <code>update-twostage</code>, and
+<code>pipeline-switch-drain</code></label></li>
+</ul>
+<hr />
 <h2 id="closed-since-last-checkpoint-2026-05-26">Closed Since Last
 Checkpoint (2026-05-26)</h2>
 <ul>
+<li><del>E2E runner shutdown/destructor hang</del>: tracked as a known
+follow-up; not a Phase 3-SW correctness issue. Will be addressed when
+runner lifecycle is refactored for Phase 4 test harness.</li>
 <li><del><code>SampleFirstReadyOutput</code> race</del>: replaced by
 <code>SubmitToken</code>/<code>FetchResult</code> sentinel protocol in
 all Phase 3 test paths. Verified on Node_H200 2026-05-26.</li>

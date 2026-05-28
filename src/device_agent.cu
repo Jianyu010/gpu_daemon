@@ -18,6 +18,11 @@
 // by HostScheduler via cudaMemcpyToSymbol after all agents are initialized.
 __constant__ DeviceConfig d_config;
 
+// Block index offset: daemons occupy blocks [0, N_DAEMON_BLOCKS), workers [N_DAEMON_BLOCKS, ...).
+// Matches the omni_entry if-chain: roles 0-6 = daemons, role 7+ = workers.
+// Local to this file — not a global config parameter.
+static constexpr size_t N_DAEMON_BLOCKS = 7;
+
 #define CUDA_CHECK(call) \
     do { \
         cudaError_t err = call; \
@@ -103,6 +108,7 @@ DeviceAgent::~DeviceAgent()
     CUDA_CHECK(cudaFreeHost(h_pipeline_));
     CUDA_CHECK(cudaFreeHost(h_hcq_));
     CUDA_CHECK(cudaFreeHost(h_batch_ctx_));
+    if (d_rt_cfg_) CUDA_CHECK(cudaFree(d_rt_cfg_));
     for (size_t i = 0; i < MAX_BARRIER_FREE_DEPTH + 1; i++) {
         if (d_ibuf_[i]) CUDA_CHECK(cudaFree(d_ibuf_[i]));
     }
@@ -142,8 +148,8 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // Block layout: 0=JobIssuer, 1=ScoreBoardWatcher,
     //               2=HelpRequester, 3=HelpRequestTracker,
     //               4=HelpProvider,  5=HelpGrantTracker,
-    //               6=HostCommandDecoder,
-    //               N_DAEMON_BLOCKS..N_DAEMON_BLOCKS+N_WORKERS_PER_DEVICE-1 = Workers
+    //               6=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1 = 6)
+    //               7..7+N_WORKERS_PER_DEVICE-1 = Workers
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block, 0, ds>>>();
 }
@@ -557,6 +563,19 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] %zu intermediate buffers allocated (%zu MB each)\n",
            MAX_BARRIER_FREE_DEPTH + 1, BUFFER_SIZE / (1024 * 1024));
+
+    // Phase 4 RuntimeConfig — HBM, seeded once from config.cuh compile-time defaults.
+    {
+        CUDA_CHECK(cudaMalloc(&d_rt_cfg_, sizeof(RuntimeConfig)));
+        RuntimeConfig h_rt{};
+        h_rt.hotspot_sb_threshold        = HOTSPOT_SB_THRESHOLD;
+        h_rt.nanosleep_poll_delay_ns     = NANOSLEEP_POLL_DELAY_NS;
+        h_rt.nanosleep_slot_wait_ns      = NANOSLEEP_SLOT_WAIT_NS;
+        h_rt.provider_idle_retract_iters = PROVIDER_IDLE_RETRACT_ITERS;
+        h_rt.omni_retry_limit            = (uint32_t)OMNI_RETRY_LIMIT;
+        CUDA_CHECK(cudaMemcpy(d_rt_cfg_, &h_rt, sizeof(RuntimeConfig), cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] RuntimeConfig allocated and seeded\n");
 
     return true;
 }

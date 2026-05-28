@@ -202,8 +202,7 @@ struct HostCommand {
     enum Type : uint8_t {
         SET_PIPELINE,
         UPDATE_DIRECTIVE,
-        UPDATE_EVENT,       // Phase 4
-        REGISTER_EVENT,     // Phase 4
+        UPDATE_CONFIG,      // Phase 4: write one field into HBM RuntimeConfig
     } type;
     uint8_t  payload[CMD_PAYLOAD_BYTES];
     cuda::atomic<uint32_t, cuda::thread_scope_system> result;
@@ -227,10 +226,9 @@ Responsibilities:
 - Poll `HostCommandQueue` (pinned-mapped, host writes `ready=1`)
 - `SET_PIPELINE`: overwrite `PipelineDescriptor.stages[0..n]`, store `n_stages`, bump `version`
 - `UPDATE_DIRECTIVE`: patch `stages[stage_idx].tiling`, `dep`, and `params` in-place, bump `version`
-- `UPDATE_EVENT`: patch `EventRegistry` entry (Phase 4)
-- `REGISTER_EVENT`: append entry to `EventRegistry` (Phase 4)
-- After each update: write command `result`, `__threadfence_system()` as needed for
-  descriptor visibility, then mark command `ready=2`
+- `UPDATE_CONFIG`: write one field into HBM `RuntimeConfig` (Phase 4)
+- After each update: write command `result`, `__threadfence_system()` / `__threadfence_device()`
+  as appropriate for descriptor or config visibility, then mark command `ready=2`
 
 ---
 

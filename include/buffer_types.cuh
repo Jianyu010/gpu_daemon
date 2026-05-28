@@ -86,12 +86,36 @@ struct PipelineDescriptor {
     StageDirective stages[MAX_PIPELINE_STAGES]{};
 };
 
+// HBM-resident runtime parameters. GPU code reads; host writes via UPDATE_CONFIG command.
+struct RuntimeConfig {
+    uint32_t hotspot_sb_threshold;        // default: HOTSPOT_SB_THRESHOLD
+    uint32_t nanosleep_poll_delay_ns;     // default: NANOSLEEP_POLL_DELAY_NS
+    uint32_t nanosleep_slot_wait_ns;      // default: NANOSLEEP_SLOT_WAIT_NS
+    uint32_t provider_idle_retract_iters; // default: PROVIDER_IDLE_RETRACT_ITERS
+    uint32_t omni_retry_limit;            // default: OMNI_RETRY_LIMIT
+};
+
+enum class ConfigField : uint32_t {
+    HotspotSbThreshold      = 0,
+    NanosleepPollDelayNs    = 1,
+    NanosleepSlotWaitNs     = 2,
+    ProviderIdleRetractIters = 3,
+    OmniRetryLimit          = 4,
+};
+
+struct UpdateConfigPayload {
+    ConfigField field;
+    uint32_t    value;
+};
+
+static_assert(sizeof(UpdateConfigPayload) <= CMD_PAYLOAD_BYTES,
+              "UPDATE_CONFIG payload must fit in HostCommand payload");
+
 enum class HostCommandType : uint32_t {
     None = 0,
     SetPipeline = 1,
     UpdateDirective = 2,
-    RegisterEvent = 3,
-    UpdateEvent = 4,
+    UpdateConfig = 3,
 };
 
 enum class HostCommandResult : uint32_t {

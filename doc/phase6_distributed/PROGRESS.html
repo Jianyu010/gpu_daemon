@@ -148,9 +148,10 @@ GPUDirect</label></li>
 <li><label><input type="checkbox" /><strong>nvshmem_init
 bootstrapping</strong> — MPI-based or UCX-based? Depends on cluster
 setup</label></li>
-<li><label><input type="checkbox" /><strong>EventRegistry
-cross-node</strong> — per-device pinned-mapped or symmetric? Defer until
-cross-node event use cases defined</label></li>
+<li><label><input type="checkbox" /><strong>RuntimeConfig
+cross-node</strong> — each device applies UPDATE_CONFIG independently
+via its own HostCommandQueue; no symmetric sharing needed unless global
+threshold sync is required (defer)</label></li>
 <li><label><input type="checkbox" /><strong>Heartbeat clock
 source</strong> — confirm host wall-clock approach; define
 <code>host_clock</code> mechanism (pinned-mapped updated by host

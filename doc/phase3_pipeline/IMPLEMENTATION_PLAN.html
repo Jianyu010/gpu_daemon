@@ -212,6 +212,15 @@ routing.</td>
 <td>Blocked (Phase 4+)</td>
 <td>—</td>
 </tr>
+<tr>
+<td><strong>3-SW. Pipeline switch admission barrier</strong></td>
+<td><code>set_pipeline</code>/<code>update_directive</code> block host
+input admission, wait for accepted-but-unsnapshotted input to drain,
+then update descriptor; post-return inputs use the new pipeline.</td>
+<td>Implemented 2026-05-27; Node_H200 two-GPU functional E2E passed
+2026-05-28; teardown hang remains</td>
+<td>D14</td>
+</tr>
 </tbody>
 </table>
 <h2 id="latest-verification-evidence">Latest Verification Evidence</h2>
@@ -251,6 +260,18 @@ remain accepted by the runner only.
 <code>DeviceAgent::SampleFirstReadyOutput</code> and
 <code>HostScheduler::SampleFirstReadyOutput</code> were removed from
 runtime classes.</li>
+<li>2026-05-28 on Node_H200 (<code>N_DEVICES=2</code>, GPUs 0 1, CUDA
+13.0, <code>ARCH=sm_89</code>): clean build and all compile/source
+contract targets passed. Focused <code>pipeline-switch-drain</code> E2E
+printed P1 sanity <code>sample=2</code>, P2 sanity
+<code>sample=1</code>, <code>post-switch tokens 4/4</code>, and PASS.
+Full <code>--all</code> E2E printed PASS for <code>exercise</code>,
+<code>two-pipeline</code>, <code>multistage</code>,
+<code>descriptor-stress</code>, <code>rowstripe</code>,
+<code>crossstripe</code>, <code>fullbarrier</code>,
+<code>update-twostage</code>, and <code>pipeline-switch-drain</code>.
+Caveat: the runner hangs during teardown after printing all PASS lines
+and currently needs timeout/kill cleanup.</li>
 <li>Post-run <code>nvidia-smi</code> showed no leftover compute
 processes and idle GPUs.</li>
 </ul>
@@ -1258,8 +1279,10 @@ commands to all relevant agents.</li>
 </ul>
 <h3 id="task-3-normalize-daemon-block-numbering">Task 3: Normalize
 Daemon Block Numbering</h3>
-<p><strong>Status:</strong> Done — <code>N_DAEMON_BLOCKS = 7</code> in
-<code>config.cuh</code>. Worker offset uses
+<p><strong>Status:</strong> Done — <code>N_DAEMON_BLOCKS = 7</code> as
+<code>static constexpr</code> local to <code>src/device_agent.cu</code>
+(not a global config constant; moved to emphasize it is an
+implementation detail of the dispatch table). Worker offset uses
 <code>role - N_DAEMON_BLOCKS</code>. <code>test-daemon-layout</code>
 grep check passes.</p>
 <p><strong>Files:</strong></p>
@@ -1285,10 +1308,10 @@ work, or mark it as legacy if it is still unused.</li>
 <p><strong>Validation:</strong></p>
 <ul>
 <li>Build with <code>make</code>.</li>
-<li>Confirm launch block count is
-<code>N_DAEMON_BLOCKS + N_WORKERS_PER_DEVICE</code>.</li>
-<li>Confirm worker id calculation is
-<code>role - N_DAEMON_BLOCKS</code>.</li>
+<li>Confirm launch block count is <code>7 + N_WORKERS_PER_DEVICE</code>
+(literal 7 in <code>device_agent.cu</code>, not a global).</li>
+<li>Confirm worker id calculation is <code>role - N_DAEMON_BLOCKS</code>
+(local constexpr in <code>device_agent.cu</code>).</li>
 </ul>
 <h3 id="task-4-define-hostcommanddecoder-boundary">Task 4: Define
 HostCommandDecoder Boundary</h3>
@@ -1823,6 +1846,209 @@ changes a permanent design principle.</li>
 regeneration is part of the current documentation workflow.</li>
 <li>Confirm generated HTML, if any, is intentional.</li>
 </ul>
+<h2 id="phase-3-sw--pipeline-switch-admission-barrier">Phase 3-SW —
+Pipeline Switch Admission Barrier</h2>
+<p><strong>Motivation and design:</strong> see
+<code>doc/phase3_pipeline/impl_pipeline_switch_drain.md</code>.</p>
+<h3
+id="d14---pipeline-switch-semantics-opportunistic-vs-host-admission-barrier">D14
+- Pipeline Switch Semantics: Opportunistic vs. Host Admission
+Barrier</h3>
+<p><strong>Problem:</strong> Before this patch,
+<code>SET_PIPELINE</code> and <code>UPDATE_DIRECTIVE</code> update the
+<code>PipelineDescriptor</code> immediately. <code>JobIssuer</code>
+reads the descriptor once per batch. The switch boundary is therefore an
+internal scheduling boundary only: tokens in <code>B_READY</code> slots
+when the command is processed may pick up the new pipeline before any
+"current queued" distinction is observable at the host API layer.</p>
+<p>Additionally, <code>ApplyUpdateDirective</code> does not revalidate
+<code>MAX_BARRIER_FREE_DEPTH</code> for the full pipeline after
+substituting the changed stage, allowing an update to silently create a
+barrier-free run longer than the compile-time cap.</p>
+<p><strong>Decided: Contract A — post-barrier inputs use the new
+pipeline.</strong></p>
+<p>Pipeline switching is a host-side input admission problem, not a
+device-side scoreboard drain problem. <code>set_pipeline()</code> /
+<code>update_directive()</code> should:</p>
+<ol type="1">
+<li>Block new <code>SubmitToken()</code> admission.</li>
+<li>Wait for already accepted host input to drain through
+<code>HostScheduler::feeder_queue_</code> and each
+<code>DeviceAgent::token_queue_</code>.</li>
+<li>Wait until every <code>TokenInBuffer</code> is neither
+<code>B_READY</code> nor <code>B_FILLING</code>.</li>
+<li>Submit the descriptor command and wait for
+<code>HostCommandResult::Ok</code>.</li>
+<li>Reopen host input admission.</li>
+</ol>
+<p>The switch does <strong>not</strong> wait for <code>B_INUSE</code>
+input buffers or active scoreboards. <code>B_INUSE</code> means
+<code>JobIssuer</code> has already claimed the input and crossed the
+snapshot boundary; all queued jobs use the immutable snapshot stored in
+the <code>ScoreBoard</code>.</p>
+<p><strong>Current state:</strong> Implemented 2026-05-27. CUDA Docker
+compile and Node_H200 compile pass. Node_H200 two-GPU functional E2E
+passed 2026-05-28; runner teardown still hangs after PASS output.</p>
+<hr />
+<h3
+id="task-16-remove-device-side-drain-gate-from-phase-3-sw-patch">Task
+16: Remove Device-Side Drain Gate From Phase 3-SW Patch</h3>
+<p><strong>Status:</strong> Done 2026-05-27.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li><code>include/buffer_types.cuh</code></li>
+<li><code>src/device_agent.cu</code></li>
+<li><code>src/coordinate_daemons.cu</code></li>
+<li><code>src/scheduler_daemons.cu</code></li>
+<li><code>include/device_agent.cuh</code></li>
+<li><code>include/host_scheduler.cuh</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Remove <code>PipelineDescriptor::drain_pending</code>.</li>
+<li>Remove startup initialization of <code>drain_pending</code>.</li>
+<li>Remove <code>HostCommandDecoder</code> scoreboard-drain loops from
+<code>ApplySetPipeline</code> and
+<code>ApplyUpdateDirective</code>.</li>
+<li>Remove the <code>JobIssuer</code> top-of-loop
+<code>drain_pending</code> spin.</li>
+<li>Remove <code>GetHostPipeline()</code> accessors if they exist only
+for observing <code>drain_pending</code>.</li>
+</ul>
+<p><strong>Validation:</strong></p>
+<ul>
+<li><code>rg -n "drain_pending|GetHostPipeline" include src tests</code>
+returns no production dependency on the removed device-side gate.</li>
+</ul>
+<hr />
+<h3 id="task-17-add-host-input-admission-barrier">Task 17: Add Host
+Input Admission Barrier</h3>
+<p><strong>Status:</strong> Done 2026-05-27.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li><code>include/host_scheduler.cuh</code></li>
+<li><code>src/host_scheduler.cu</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Add <code>admission_mutex_</code>, <code>admission_cv_</code>, and
+<code>input_admission_blocked_</code> to
+<code>HostScheduler</code>.</li>
+<li>Make <code>HostScheduler::SubmitToken()</code> wait while
+<code>input_admission_blocked_</code> is true before pushing into
+<code>feeder_queue_</code>.</li>
+<li>Add private helpers:
+<ul>
+<li><code>BlockInputAdmission()</code></li>
+<li><code>UnblockInputAdmission()</code></li>
+<li><code>WaitAcceptedInputDrained(std::chrono::milliseconds timeout)</code></li>
+</ul></li>
+<li>Ensure <code>UnblockInputAdmission()</code> runs on all command
+results, including timeout and invalid payload.</li>
+</ul>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>A switch command cannot admit new <code>SubmitToken()</code> work
+between barrier start and descriptor update completion.</li>
+</ul>
+<hr />
+<h3 id="task-18-add-accepted-input-drain-observations">Task 18: Add
+Accepted-Input Drain Observations</h3>
+<p><strong>Status:</strong> Done 2026-05-27.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li><code>include/device_agent.cuh</code></li>
+<li><code>src/device_agent.cu</code></li>
+<li><code>src/host_scheduler.cu</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Add a <code>DeviceAgent</code> helper such as
+<code>HasUnissuedInput() const</code>.</li>
+<li>The helper scans <code>h_tib_[]</code> and returns true if any input
+buffer is <code>B_READY</code> or <code>B_FILLING</code>.</li>
+<li><code>HostScheduler::WaitAcceptedInputDrained()</code> waits until:
+<ul>
+<li><code>feeder_queue_.empty()</code></li>
+<li>every <code>DeviceAgent::TokenQueueSize() == 0</code></li>
+<li>every <code>DeviceAgent::HasUnissuedInput() == false</code></li>
+</ul></li>
+<li>Do not wait for <code>B_INUSE</code>.</li>
+</ul>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>During a switch, accepted-but-unsnapshotted inputs cannot remain in
+host queues, device queues, <code>B_FILLING</code>, or
+<code>B_READY</code>.</li>
+</ul>
+<hr />
+<h3 id="task-19-sandwich-descriptor-update-with-host-barrier">Task 19:
+Sandwich Descriptor Update With Host Barrier</h3>
+<p><strong>Status:</strong> Done 2026-05-27.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li><code>src/host_scheduler.cu</code></li>
+<li><code>src/coordinate_daemons.cu</code></li>
+</ul>
+<p><strong>Work:</strong></p>
+<ul>
+<li>Wrap both <code>HostScheduler::set_pipeline()</code> and
+<code>HostScheduler::update_directive()</code>:
+<ol type="1">
+<li><code>BlockInputAdmission()</code></li>
+<li><code>WaitAcceptedInputDrained(timeout)</code></li>
+<li>existing <code>SendCommand(...)</code></li>
+<li><code>UnblockInputAdmission()</code></li>
+</ol></li>
+<li>Keep <code>ApplySetPipeline</code> as a seqlock descriptor
+write.</li>
+<li>Keep the <code>ApplyUpdateDirective</code> fix that revalidates the
+substituted full pipeline against
+<code>MAX_BARRIER_FREE_DEPTH</code>.</li>
+</ul>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>If the drain wait times out, return
+<code>HostCommandResult::Timeout</code> and unblock input.</li>
+<li>If the GPU command returns <code>InvalidPayload</code>, unblock
+input and return that result.</li>
+</ul>
+<hr />
+<h3 id="task-20---case-pipeline-switch-drain-contract-a-test">Task 20:
+<code>--case pipeline-switch-drain</code> Contract-A Test</h3>
+<p><strong>Status:</strong> Implemented; Node_H200 two-GPU functional
+runtime verification passed 2026-05-28. Runner teardown hang
+remains.</p>
+<p><strong>Files:</strong></p>
+<ul>
+<li><code>tests/phase3_e2e_runner.cu</code></li>
+<li><code>Makefile</code></li>
+<li><code>tests/phase3c_source_contracts.sh</code></li>
+</ul>
+<p><strong>Design:</strong> see
+<code>doc/phase3_pipeline/impl_pipeline_switch_drain.md</code> §
+Test.</p>
+<p><strong>Verifications:</strong></p>
+<ul>
+<li>P1 pre-switch sanity: MatrixSum → 2.0.</li>
+<li>P2 post-switch sanity: ElemMul → 1.0.</li>
+<li>Submit pre-switch tokens, then call
+<code>set_pipeline(P2)</code>.</li>
+<li>Verify the switch waits until there are no <code>B_READY</code> or
+<code>B_FILLING</code> input buffers.</li>
+<li>Verify all tokens submitted after <code>set_pipeline(P2)</code>
+returns produce P2 output.</li>
+<li>Verify pre-switch tokens produce either P1 or P2 expected values,
+not corruption.</li>
+</ul>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>Node_H200:
+<code>./build/phase3_e2e_runner 0 1 --case pipeline-switch-drain</code>
+PASS functionally (<code>post-switch tokens 4/4</code>), followed by a
+teardown hang that requires timeout/kill cleanup.</li>
+</ul>
+<hr />
 <h2 id="known-implementation-gaps-as-of-2026-05-26">Known Implementation
 Gaps (as of 2026-05-26)</h2>
 <p>These are confirmed gaps between the design decision and the current

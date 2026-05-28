@@ -21,13 +21,15 @@ constexpr const char* kAllCases[] = {
     "crossstripe",
     "fullbarrier",
     "update-twostage",
+    "pipeline-switch-drain",
 };
 
 void PrintUsage(const char* argv0) {
     std::fprintf(stderr,
-        "Usage: %s <gpu0> <gpu1> <gpu2> [--case <name> | --all]\n"
+        "Usage: %s <gpu0> ... <gpuN> [--case <name> | --all]\n"
         "Cases: exercise, two-pipeline, multistage, descriptor-stress,\n"
-        "       rowstripe, crossstripe, fullbarrier, update-twostage\n"
+        "       rowstripe, crossstripe, fullbarrier, update-twostage,\n"
+        "       pipeline-switch-drain\n"
         "Legacy env vars are also accepted when no --case/--all is provided.\n",
         argv0);
 }
@@ -278,6 +280,196 @@ bool RunUpdateTwoStage(HostScheduler& scheduler) {
     return pass;
 }
 
+// ---------------------------------------------------------------------------
+// P3-SW: pipeline-switch-drain
+//
+// Verifies Contract-A host admission-barrier semantics:
+//   (1) Pre-switch sanity:  P1=MatrixSum → 2.0
+//   (2) Post-switch sanity: P2=ElemMul, clean drain (no in-flight) → 1.0
+//   (3) HARD GUARANTEE: all tokens submitted AFTER set_pipeline(P2) returns → 1.0
+//   (4) PRE-SWITCH TOKENS: tokens queued before the switch produce a known valid
+//       value (2.0 or 1.0 depending on whether snapshotted before or after drain).
+//       Neither is corruption.
+//
+// How blocking is verified:
+//   Pre-switch tokens are submitted without any sleep before calling set_pipeline.
+//   set_pipeline blocks host input admission, waits for accepted but unsnapshotted
+//   input to drain out of host/device queues and B_READY/B_FILLING TokenInBuffers,
+//   then writes the new descriptor. After set_pipeline returns, ALL subsequently
+//   submitted tokens are guaranteed to use P2.
+// ---------------------------------------------------------------------------
+
+StageDirective ElemMulStage() {
+    StageDirective stage{};
+    stage.func = FuncType::ElemMul;
+    stage.directive = DirectiveType::Standard2D;
+    stage.dep = StageDependency::TileLocal;
+    stage.params.gemm = {
+        (uint32_t)ROW_DIM_PER_BLOCK,
+        (uint32_t)COL_DIM_PER_BLOCK,
+        (uint32_t)ROW_DIM_PER_BLOCK,
+        1u
+    };
+    return stage;
+}
+
+bool RunPipelineSwitchDrain(HostScheduler& scheduler) {
+    const float P1_EXPECTED = 2.0f;  // MatrixSum: input=1.0, expert weights=1.0 → 2.0
+    const float P2_EXPECTED = 1.0f;  // ElemMul:   input=1.0, expert weights=1.0 → 1.0
+    const float tol = 1e-3f;
+    const uint32_t expert_hint = 1u;
+    std::vector<float> input = TestInput();
+
+    StageDirective p1 = MatrixSumStage();
+    StageDirective p2 = ElemMulStage();
+
+    // -----------------------------------------------------------------------
+    // (1) Pre-switch sanity: set P1, submit token, verify P1 output
+    // -----------------------------------------------------------------------
+    {
+        HostCommandResult r =
+            scheduler.set_pipeline({p1}, std::chrono::milliseconds(2000));
+        if (r != HostCommandResult::Ok) {
+            std::cout << "[Phase3 SwitchDrain] FAIL: initial set_pipeline(P1) result="
+                      << static_cast<uint32_t>(r) << std::endl;
+            return false;
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const uint64_t id_p1_sanity = 0xFFFF'0200ULL;
+    scheduler.SubmitToken(id_p1_sanity, input.data(), input.size(), expert_hint);
+    auto res_p1_sanity = scheduler.FetchResult(id_p1_sanity, std::chrono::milliseconds(15000));
+    float s_p1 = res_p1_sanity.empty() ? std::numeric_limits<float>::quiet_NaN() : res_p1_sanity[0];
+    bool p1_sanity_ok = !res_p1_sanity.empty() && std::fabs(s_p1 - P1_EXPECTED) < tol;
+    std::cout << "[Phase3 SwitchDrain] (1) P1 sanity: sample=" << s_p1
+              << " expected=" << P1_EXPECTED
+              << " match=" << (p1_sanity_ok ? "yes" : "NO") << std::endl;
+    if (!p1_sanity_ok) return false;
+
+    // -----------------------------------------------------------------------
+    // (2) Post-switch sanity: switch to P2 cleanly (no in-flight), verify P2
+    // -----------------------------------------------------------------------
+    {
+        HostCommandResult r =
+            scheduler.set_pipeline({p2}, std::chrono::milliseconds(2000));
+        if (r != HostCommandResult::Ok) {
+            std::cout << "[Phase3 SwitchDrain] FAIL: set_pipeline(P2) clean result="
+                      << static_cast<uint32_t>(r) << std::endl;
+            return false;
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const uint64_t id_p2_sanity = 0xFFFF'0201ULL;
+    scheduler.SubmitToken(id_p2_sanity, input.data(), input.size(), expert_hint);
+    auto res_p2_sanity = scheduler.FetchResult(id_p2_sanity, std::chrono::milliseconds(15000));
+    float s_p2 = res_p2_sanity.empty() ? std::numeric_limits<float>::quiet_NaN() : res_p2_sanity[0];
+    bool p2_sanity_ok = !res_p2_sanity.empty() && std::fabs(s_p2 - P2_EXPECTED) < tol;
+    std::cout << "[Phase3 SwitchDrain] (2) P2 sanity: sample=" << s_p2
+              << " expected=" << P2_EXPECTED
+              << " match=" << (p2_sanity_ok ? "yes" : "NO") << std::endl;
+    if (!p2_sanity_ok) return false;
+
+    // -----------------------------------------------------------------------
+    // (3+4) Main barrier test: switch back to P1, submit N tokens without
+    // waiting, then immediately call set_pipeline(P2) while tokens may be
+    // accepted-but-unsnapshotted. After switch returns, submit M tokens and
+    // verify all M use P2 (hard guarantee).
+    // -----------------------------------------------------------------------
+
+    // Reset to P1 for the main test
+    {
+        HostCommandResult r =
+            scheduler.set_pipeline({p1}, std::chrono::milliseconds(2000));
+        if (r != HostCommandResult::Ok) {
+            std::cout << "[Phase3 SwitchDrain] FAIL: reset to P1 result="
+                      << static_cast<uint32_t>(r) << std::endl;
+            return false;
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // Submit N pre-switch tokens WITHOUT waiting — they queue up or start
+    constexpr int N_PRE = 4;
+    constexpr int M_POST = 4;
+    uint64_t pre_ids[N_PRE];
+    for (int i = 0; i < N_PRE; i++) {
+        pre_ids[i] = 0xFFFF'0210ULL + (uint64_t)i;
+        scheduler.SubmitToken(pre_ids[i], input.data(), input.size(), expert_hint);
+    }
+
+    // Call set_pipeline(P2) — this blocks host admission until accepted but
+    // unsnapshotted input has drained, then applies the descriptor update.
+    auto t0 = std::chrono::steady_clock::now();
+    HostCommandResult switch_result =
+        scheduler.set_pipeline({p2}, std::chrono::milliseconds(30000));
+    auto t1 = std::chrono::steady_clock::now();
+    long elapsed_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+
+    bool switch_ok = (switch_result == HostCommandResult::Ok);
+    std::cout << "[Phase3 SwitchDrain] (3) switch: result="
+              << static_cast<uint32_t>(switch_result)
+              << " elapsed_us=" << elapsed_us << std::endl;
+
+    if (!switch_ok) {
+        std::cout << "[Phase3 SwitchDrain] FAIL: set_pipeline(P2) during in-flight failed"
+                  << std::endl;
+        // Still collect pre-switch tokens to avoid dangling requests
+        for (int i = 0; i < N_PRE; i++) {
+            scheduler.FetchResult(pre_ids[i], std::chrono::milliseconds(15000));
+        }
+        return false;
+    }
+
+    // (3) HARD GUARANTEE: submit M tokens AFTER switch returned → must all be P2
+    uint64_t post_ids[M_POST];
+    for (int i = 0; i < M_POST; i++) {
+        post_ids[i] = 0xFFFF'0220ULL + (uint64_t)i;
+        scheduler.SubmitToken(post_ids[i], input.data(), input.size(), expert_hint);
+    }
+
+    int post_ok = 0;
+    for (int i = 0; i < M_POST; i++) {
+        auto res = scheduler.FetchResult(post_ids[i], std::chrono::milliseconds(15000));
+        float v = res.empty() ? std::numeric_limits<float>::quiet_NaN() : res[0];
+        bool ok = !res.empty() && std::fabs(v - P2_EXPECTED) < tol;
+        if (ok) post_ok++;
+        else {
+            std::cout << "[Phase3 SwitchDrain] (3) FAIL: post-switch token " << i
+                      << " sample=" << v << " expected=" << P2_EXPECTED << std::endl;
+        }
+    }
+    bool post_switch_all_ok = (post_ok == M_POST);
+    std::cout << "[Phase3 SwitchDrain] (3) post-switch tokens: "
+              << post_ok << "/" << M_POST << " correct (P2=" << P2_EXPECTED << ")" << std::endl;
+
+    // (5) Pre-switch tokens: accept P1 or P2 (not corruption)
+    // Tokens queued before switch: snapshotted before drain → P1; after drain → P2.
+    int pre_valid = 0;
+    int pre_p1 = 0, pre_p2 = 0;
+    for (int i = 0; i < N_PRE; i++) {
+        auto res = scheduler.FetchResult(pre_ids[i], std::chrono::milliseconds(15000));
+        float v = res.empty() ? std::numeric_limits<float>::quiet_NaN() : res[0];
+        bool is_p1 = !res.empty() && std::fabs(v - P1_EXPECTED) < tol;
+        bool is_p2 = !res.empty() && std::fabs(v - P2_EXPECTED) < tol;
+        if (is_p1) { pre_p1++; pre_valid++; }
+        else if (is_p2) { pre_p2++; pre_valid++; }
+        else {
+            std::cout << "[Phase3 SwitchDrain] (5) FAIL: pre-switch token " << i
+                      << " sample=" << v << " is neither P1=" << P1_EXPECTED
+                      << " nor P2=" << P2_EXPECTED << " (corruption)" << std::endl;
+        }
+    }
+    bool pre_no_corruption = (pre_valid == N_PRE);
+    std::cout << "[Phase3 SwitchDrain] (5) pre-switch tokens: "
+              << pre_valid << "/" << N_PRE << " valid"
+              << " (P1_output=" << pre_p1 << " P2_output=" << pre_p2 << ")" << std::endl;
+
+    bool pass = switch_ok && post_switch_all_ok && pre_no_corruption;
+    std::cout << "[Phase3 SwitchDrain] PASS=" << (pass ? "yes" : "NO") << std::endl;
+    return pass;
+}
+
 bool RunCase(HostScheduler& scheduler, const std::string& name) {
     if (name == "exercise") return RunExercise(scheduler);
     if (name == "two-pipeline") return RunTwoPipeline(scheduler);
@@ -293,6 +485,7 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
         return RunDepSmoke(scheduler, StageDependency::FullBarrier, "FullBarrier", 0xFFFF'0032ULL);
     }
     if (name == "update-twostage") return RunUpdateTwoStage(scheduler);
+    if (name == "pipeline-switch-drain") return RunPipelineSwitchDrain(scheduler);
     std::cerr << "[phase3-e2e] Unknown case: " << name << std::endl;
     return false;
 }
@@ -306,6 +499,7 @@ void AddLegacyEnvCases(std::vector<std::string>& cases) {
     if (std::getenv("TAPID_PHASE3_CROSSSTRIPE")) cases.emplace_back("crossstripe");
     if (std::getenv("TAPID_PHASE3_FULLBARRIER")) cases.emplace_back("fullbarrier");
     if (std::getenv("TAPID_PHASE3_UPDATE_TWOSTAGE")) cases.emplace_back("update-twostage");
+    if (std::getenv("TAPID_PHASE3_SWITCH_DRAIN"))  cases.emplace_back("pipeline-switch-drain");
 }
 
 }  // namespace
