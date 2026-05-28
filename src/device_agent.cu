@@ -108,6 +108,7 @@ DeviceAgent::~DeviceAgent()
     CUDA_CHECK(cudaFreeHost(h_pipeline_));
     CUDA_CHECK(cudaFreeHost(h_hcq_));
     CUDA_CHECK(cudaFreeHost(h_batch_ctx_));
+    if (d_rt_cfg_) CUDA_CHECK(cudaFree(d_rt_cfg_));
     for (size_t i = 0; i < MAX_BARRIER_FREE_DEPTH + 1; i++) {
         if (d_ibuf_[i]) CUDA_CHECK(cudaFree(d_ibuf_[i]));
     }
@@ -562,6 +563,19 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] %zu intermediate buffers allocated (%zu MB each)\n",
            MAX_BARRIER_FREE_DEPTH + 1, BUFFER_SIZE / (1024 * 1024));
+
+    // Phase 4 RuntimeConfig — HBM, seeded once from config.cuh compile-time defaults.
+    {
+        CUDA_CHECK(cudaMalloc(&d_rt_cfg_, sizeof(RuntimeConfig)));
+        RuntimeConfig h_rt{};
+        h_rt.hotspot_sb_threshold        = HOTSPOT_SB_THRESHOLD;
+        h_rt.nanosleep_poll_delay_ns     = NANOSLEEP_POLL_DELAY_NS;
+        h_rt.nanosleep_slot_wait_ns      = NANOSLEEP_SLOT_WAIT_NS;
+        h_rt.provider_idle_retract_iters = PROVIDER_IDLE_RETRACT_ITERS;
+        h_rt.omni_retry_limit            = (uint32_t)OMNI_RETRY_LIMIT;
+        CUDA_CHECK(cudaMemcpy(d_rt_cfg_, &h_rt, sizeof(RuntimeConfig), cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] RuntimeConfig allocated and seeded\n");
 
     return true;
 }

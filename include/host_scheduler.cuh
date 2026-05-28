@@ -59,6 +59,15 @@ public:
         const StageDirective& directive,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
 
+    // Best-effort fan-out to all devices with bounded retry.
+    // Returns Ok only if every device acknowledges Ok; returns first non-Ok otherwise.
+    // Partial success is possible — some devices may apply the change even if
+    // the aggregate return value is non-Ok.
+    HostCommandResult update_config(
+        ConfigField field,
+        uint32_t value,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+
 private:
     void EnablePeerAccess();
     void AllocateSharedRouterMap();

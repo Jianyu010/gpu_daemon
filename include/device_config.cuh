@@ -48,6 +48,10 @@ struct DeviceConfig {
     HostCommandQueue*   hcq;
     BatchContext*       batch_ctx;  // defined now for Phase 4 dynamic routing
 
+    // Phase 4 runtime-tunable parameters — HBM-resident (cudaMalloc, NOT pinned-mapped).
+    // HostCommandDecoder writes fields; all other GPU code reads at HBM bandwidth.
+    RuntimeConfig* rt_cfg;
+
     // Phase 3C intermediate buffers — device-only HBM (cudaMalloc).
     // ibuf[0..MAX_BARRIER_FREE_DEPTH] hold inter-stage data; never exposed to host.
     // Pool is shared across all in-flight batches; at most one batch may occupy

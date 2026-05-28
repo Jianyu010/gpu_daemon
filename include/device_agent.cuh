@@ -119,6 +119,7 @@ public:
     HostMemcpyQueue*  GetDeviceHMQ()          const { return d_hmq_; }
     HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
     PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
+    RuntimeConfig*      GetDeviceRtCfg()       const { return d_rt_cfg_; }
     HostCommandQueue*   GetDeviceHCQ()        const { return d_hcq_; }
     BatchContext*       GetDeviceBatchContext() const { return d_batch_ctx_; }
     SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
@@ -203,6 +204,9 @@ private:
     // Drain handshake — pinned-mapped (device writes signal, host DrainTokenQueue writes ack)
     HostDrainSignal*  h_drain_sig_{nullptr};  // host pointer
     HostDrainSignal*  d_drain_sig_{nullptr};  // device pointer (UVA alias)
+
+    // Phase 4 runtime config — HBM-resident (cudaMalloc, NOT pinned-mapped)
+    RuntimeConfig*      d_rt_cfg_{nullptr};
 
     // Phase 3 control plane — pinned-mapped host/device shared memory
     PipelineDescriptor* h_pipeline_{nullptr};

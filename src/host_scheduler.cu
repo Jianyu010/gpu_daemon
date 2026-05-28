@@ -59,6 +59,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
+        cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
         for (size_t k = 0; k < MAX_BARRIER_FREE_DEPTH + 1; k++) {
             cfg.ibuf[k] = agents_[i]->GetDeviceIBuf(k);
         }
@@ -288,6 +289,34 @@ HostCommandResult HostScheduler::set_pipeline(
         }
     }
     UnblockInputAdmission();
+    return final_result;
+}
+
+HostCommandResult HostScheduler::update_config(
+    ConfigField field,
+    uint32_t value,
+    std::chrono::milliseconds timeout)
+{
+    static constexpr int MAX_UPDATE_CONFIG_RETRIES = 3;
+    UpdateConfigPayload payload{};
+    payload.field = field;
+    payload.value = value;
+
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < (int)N_DEVICES; i++) {
+        HostCommandResult r = HostCommandResult::Timeout;
+        for (int attempt = 0; attempt < MAX_UPDATE_CONFIG_RETRIES; attempt++) {
+            r = agents_[i]->SendCommand(
+                HostCommandType::UpdateConfig,
+                &payload, sizeof(payload), timeout);
+            if (r == HostCommandResult::Ok || r == HostCommandResult::InvalidPayload) {
+                break;
+            }
+        }
+        if (r != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = r;
+        }
+    }
     return final_result;
 }
 

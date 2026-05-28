@@ -18,7 +18,7 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
         tail = jq->tail.load(cuda::memory_order_acquire);
         if (head >= tail) {
             n_retry++;
-            __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             continue;
         }
         uint32_t slot = head % jq->capacity;
@@ -29,7 +29,7 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
         if (jq->head.compare_exchange_strong(head, head + 1,
             cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
             while (temp.ready.load(cuda::memory_order_acquire) == 0) {
-                __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
+                __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
             }
             j = temp.job;
             jq->count.fetch_sub(1u, cuda::memory_order_release);
@@ -59,7 +59,7 @@ __device__ bool try_dequeue_once(JobQueue* jq, Job& j)
     if (jq->head.compare_exchange_strong(head, head + 1,
         cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
         while (temp.ready.load(cuda::memory_order_acquire) == 0) {
-            __nanosleep(NANOSLEEP_SLOT_WAIT_NS);
+            __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
         }
         j = temp.job;
         jq->count.fetch_sub(1u, cuda::memory_order_release);
@@ -134,7 +134,7 @@ __device__ void PersistentCore(uint32_t worker_id)
                 s_dequeued = try_dequeue_once(d_config.jq[worker_id], s_j);
             }
             if (!s_dequeued) {
-                __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+                __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             }
             if (s_dequeued) {
                 uint32_t found_swap_slot = UINT32_MAX;

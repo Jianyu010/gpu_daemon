@@ -48,6 +48,29 @@ __device__ HostCommandResult ApplySetPipeline(const SetPipelinePayload& payload)
     return HostCommandResult::Ok;
 }
 
+__device__ HostCommandResult ApplyUpdateConfig(const UpdateConfigPayload& payload)
+{
+    RuntimeConfig* rc = d_config.rt_cfg;
+    if (rc == nullptr) return HostCommandResult::InvalidPayload;
+    if (payload.value == 0u) return HostCommandResult::InvalidPayload;
+    switch (payload.field) {
+        case ConfigField::HotspotSbThreshold:
+            rc->hotspot_sb_threshold = payload.value; break;
+        case ConfigField::NanosleepPollDelayNs:
+            rc->nanosleep_poll_delay_ns = payload.value; break;
+        case ConfigField::NanosleepSlotWaitNs:
+            rc->nanosleep_slot_wait_ns = payload.value; break;
+        case ConfigField::ProviderIdleRetractIters:
+            rc->provider_idle_retract_iters = payload.value; break;
+        case ConfigField::OmniRetryLimit:
+            rc->omni_retry_limit = payload.value; break;
+        default:
+            return HostCommandResult::InvalidPayload;
+    }
+    __threadfence_device();
+    return HostCommandResult::Ok;
+}
+
 __device__ HostCommandResult ApplyUpdateDirective(const UpdateDirectivePayload& payload)
 {
     PipelineDescriptor* pipeline = d_config.pipeline;
@@ -96,6 +119,8 @@ __device__ HostCommandResult DecodeHostCommand(HostCommand& cmd)
         return ApplySetPipeline(*reinterpret_cast<const SetPipelinePayload*>(cmd.payload));
     case HostCommandType::UpdateDirective:
         return ApplyUpdateDirective(*reinterpret_cast<const UpdateDirectivePayload*>(cmd.payload));
+    case HostCommandType::UpdateConfig:
+        return ApplyUpdateConfig(*reinterpret_cast<const UpdateConfigPayload*>(cmd.payload));
     default:
         return HostCommandResult::InvalidType;
     }
@@ -119,7 +144,7 @@ __device__ void HostCommandDecoder()
             }
         }
         __syncthreads();
-        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }
 
@@ -167,7 +192,7 @@ __device__ bool HotSpotIdentifier(uint32_t* s_hot_expert)
                 hot = e;
             }
         }
-        s_found        = (max_pending >= HOTSPOT_SB_THRESHOLD);
+        s_found        = (max_pending >= d_config.rt_cfg->hotspot_sb_threshold);
         *s_hot_expert  = hot;
     }
     __syncthreads();
@@ -347,7 +372,7 @@ __device__ void TrackHelpRequest()
             }
             uint32_t np  = n_active_providers[req.expert_id];
             if (np == 0) np = 1;
-            uint32_t raw = (uint32_t)HOTSPOT_SB_THRESHOLD / (np + 1);
+            uint32_t raw = d_config.rt_cfg->hotspot_sb_threshold / (np + 1);
             // Clamp to minimum 1: pending < 1 fires only when pending == 0
             // (truly idle), so no provider can stay permanently sticky.
             uint32_t revoke_threshold = (raw > 0u) ? raw - 1u : 0u;
@@ -657,7 +682,7 @@ __device__ void HelpRequester()
         }
         __syncthreads();
 
-        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }
 
@@ -675,7 +700,7 @@ __device__ void HelpRequestTracker()
         }
         __syncthreads();
 
-        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }
 
@@ -706,7 +731,7 @@ __device__ void HelpProvider()
         }
         __syncthreads();
 
-        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }
 
@@ -719,7 +744,7 @@ __device__ void JobDrainer(uint32_t swap_slot)
 {
     while (d_config.local_sem->slots[swap_slot].n_act_job
                .load(cuda::memory_order_acquire) > 0) {
-        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }
 
@@ -771,7 +796,7 @@ __device__ void TriggerHostMemcpy(HelpGrant& grant, HelpRequest& req,
 
     // Blocking wait: host signals done after cudaStreamSynchronize
     while (instr.done.load(cuda::memory_order_acquire) == 0) {
-        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 
     d_config.local_hmq->head.fetch_add(1u, cuda::memory_order_release);
@@ -850,7 +875,7 @@ __device__ void HelpGrantTracker()
                     } else {
                         s_idle_iters[i] = 0;
                     }
-                    if (s_idle_iters[i] >= PROVIDER_IDLE_RETRACT_ITERS) {
+                    if (s_idle_iters[i] >= d_config.rt_cfg->provider_idle_retract_iters) {
                         HelpGrantStatus expected = HG_ACTIVE;
                         if (grant.status.compare_exchange_strong(expected, HG_REVOKED,
                                 cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
@@ -895,7 +920,7 @@ __device__ void HelpGrantTracker()
                     // will be placed into TokenInBuffer before we release the swap weights.
                     while (d_config.drain_sig->expert_drain[grant.expert_id]
                                .load(cuda::memory_order_acquire) != 2u) {
-                        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                     }
                     // Step 4: drain active GPU jobs (safe: map cleared + host acked).
                     JobDrainer(swap_slot);
@@ -920,6 +945,6 @@ __device__ void HelpGrantTracker()
         }
         __syncthreads();
 
-        __nanosleep(NANOSLEEP_POLL_DELAY_NS);
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }
