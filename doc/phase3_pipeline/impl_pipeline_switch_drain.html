@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 3-SW — Host-Side Pipeline Switch Admission Barrier</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span> <a href="OVERVIEW.html">↖ phase3_pipeline</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 3-SW — Host-Side Pipeline Switch Admission Barrier</span>
+  <a class="md-link" href="impl_pipeline_switch_drain.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-3-sw--host-side-pipeline-switch-admission-barrier">Phase
+3-SW — Host-Side Pipeline Switch Admission Barrier</h1>
+<h2 id="why-this-patch-exists">Why This Patch Exists</h2>
+<h3 id="problem-opportunistic-switch-semantics">Problem:
+opportunistic-switch semantics</h3>
+<p>Before this patch, <code>SET_PIPELINE</code> and
+<code>UPDATE_DIRECTIVE</code> commands update the
+<code>PipelineDescriptor</code> immediately under a seqlock.
+<code>JobIssuer</code> reads the descriptor once per batch at
+<code>ReadPipelineSnapshot</code>. The switch boundary is therefore an
+internal scheduling boundary, not a host-visible input boundary:</p>
+<ul>
+<li>A token already sitting in a <code>B_READY</code>
+<code>TokenInBuffer</code> slot when <code>set_pipeline()</code> is
+called will use whichever pipeline <code>JobIssuer</code> snapshots
+next.</li>
+<li>A token still in a host queue may also use the new pipeline if the
+command reaches <code>HostCommandDecoder</code> before that token
+reaches <code>ReadPipelineSnapshot</code>.</li>
+<li>The host cannot currently say: "all tokens accepted after this call
+use the new pipeline, and no pre-existing ready input will be admitted
+after the descriptor changes."</li>
+</ul>
+<p>The intended Phase 3-SW behavior is <strong>Contract A: post-barrier
+inputs use the new pipeline</strong>. This is weaker than full global
+drain, but sufficient for Phase 3 because already-issued batches carry
+immutable per-batch snapshots in
+<code>ScoreBoard.stage_snapshot[]</code>.</p>
+<hr />
+<h2 id="contract-a-host-side-input-admission-barrier">Contract A:
+Host-Side Input Admission Barrier</h2>
+<p><code>set_pipeline()</code> and <code>update_directive()</code>
+should run this host-side sequence:</p>
+<ol type="1">
+<li>Block new host input admission.</li>
+<li>Wait for host-side accepted input queues to drain.</li>
+<li>Wait until no <code>TokenInBuffer</code> is <code>B_READY</code> or
+<code>B_FILLING</code>.</li>
+<li>Submit the pipeline command to the GPU.</li>
+<li>Wait for GPU acknowledgement that the descriptor update
+completed.</li>
+<li>Unblock host input admission.</li>
+</ol>
+<p>After the call returns:</p>
+<ul>
+<li>Any token accepted after the call returns must use the new
+pipeline.</li>
+<li>Tokens already snapshotted before the barrier may continue with the
+old pipeline.</li>
+<li><code>B_INUSE</code> input buffers are allowed during the switch
+because their batch has already crossed the <code>JobIssuer</code>
+snapshot boundary; all stage jobs use either queued job fields or the
+immutable <code>ScoreBoard.stage_snapshot[]</code>.</li>
+</ul>
+<p>This deliberately does <strong>not</strong> wait for all scoreboards
+to become idle. Full scoreboard drain is Contract B and is not required
+for Phase 3-SW.</p>
+<h3 id="boundary-semantics">Boundary Semantics</h3>
+<table>
+<thead>
+<tr>
+<th>Token/input state while host switch barrier is active</th>
+<th>Which pipeline</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not yet accepted by host admission</td>
+<td>New pipeline after barrier opens</td>
+</tr>
+<tr>
+<td>Waiting in <code>HostScheduler::feeder_queue_</code></td>
+<td>Old/previous accepted work; must drain before descriptor update</td>
+</tr>
+<tr>
+<td>Waiting in <code>DeviceAgent::token_queue_</code></td>
+<td>Old/previous accepted work; must drain before descriptor update</td>
+</tr>
+<tr>
+<td><code>TokenInBuffer.status == B_FILLING</code></td>
+<td>Host feeder is still copying accepted input; wait</td>
+</tr>
+<tr>
+<td><code>TokenInBuffer.status == B_READY</code></td>
+<td>Not snapshotted yet; wait until JobIssuer consumes it</td>
+</tr>
+<tr>
+<td><code>TokenInBuffer.status == B_INUSE</code></td>
+<td>Already snapshotted/issued; do not wait</td>
+</tr>
+<tr>
+<td>ScoreBoard <code>in_use == 1</code></td>
+<td>Already snapshotted/issued; do not wait</td>
+</tr>
+<tr>
+<td>Submitted after <code>set_pipeline()</code> returns</td>
+<td>New pipeline, guaranteed</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="host-barrier-state">Host Barrier State</h2>
+<p>The switch should be represented by host-owned admission state, not
+by a device-side scoreboard drain flag.</p>
+<p>Recommended minimal shape:</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co">// HostScheduler</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="bu">std::</span>mutex <span class="va">admission_mutex_</span><span class="op">;</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="bu">std::</span>condition_variable <span class="va">admission_cv_</span><span class="op">;</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="dt">bool</span> <span class="va">input_admission_blocked_</span><span class="op">{</span><span class="kw">false</span><span class="op">};</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="co">// Optional monotonically increasing counter for tests and logging.</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="dt">uint64_t</span> <span class="va">pipeline_switch_epoch_</span><span class="op">{</span><span class="dv">0</span><span class="op">};</span></span></code></pre></div>
+<p><code>SubmitToken()</code> should take the admission mutex and wait
+while <code>input_admission_blocked_ == true</code> before enqueueing
+into <code>feeder_queue_</code>.</p>
+<p>The switch path should set
+<code>input_admission_blocked_ = true</code>, wait for the already
+accepted input path to drain, submit the GPU command, then set
+<code>input_admission_blocked_ = false</code> and notify waiters.</p>
+<hr />
+<h2 id="required-drain-observations">Required Drain Observations</h2>
+<p>The host switch path must observe all input queues and input-buffer
+rings that can contain accepted-but-unsnapshotted work.</p>
+<h3 id="hostscheduler-feeder-queue">HostScheduler feeder queue</h3>
+<p>Wait until <code>feeder_queue_.empty()</code>.</p>
+<p>This covers requests accepted by <code>SubmitToken()</code> but not
+yet routed to a <code>DeviceAgent</code>.</p>
+<h3 id="deviceagent-token-queue">DeviceAgent token queue</h3>
+<p>Wait until every <code>DeviceAgent::TokenQueueSize() == 0</code>.</p>
+<p>This covers requests already routed to a device but not yet copied
+into a <code>TokenInBuffer</code>.</p>
+<h3 id="tokeninbuffer-ring">TokenInBuffer ring</h3>
+<p>Wait until every input buffer on every device has status other than
+<code>B_READY</code> and <code>B_FILLING</code>.</p>
+<p>This covers:</p>
+<ul>
+<li><code>B_FILLING</code>: <code>DrainTokenQueue</code> is copying
+accepted input into HBM.</li>
+<li><code>B_READY</code>: input is present in HBM but has not crossed
+<code>ReadPipelineSnapshot()</code> yet.</li>
+</ul>
+<p>Do <strong>not</strong> wait on <code>B_INUSE</code>.
+<code>B_INUSE</code> means <code>JobIssuer</code> claimed the input. In
+the current Phase 3 design, that batch will snapshot once and enqueue
+all stage jobs; a later descriptor update cannot mutate its queued jobs
+or <code>ScoreBoard.stage_snapshot[]</code>.</p>
+<hr />
+<h2 id="gpu-descriptor-acknowledgement">GPU Descriptor
+Acknowledgement</h2>
+<p>The existing <code>DeviceAgent::SendCommand()</code> /
+<code>HostCommandResult::Ok</code> path can be the first acknowledgement
+mechanism:</p>
+<pre class="text"><code>Host set_pipeline()
+  -&gt; block input admission
+  -&gt; wait input path drained to no B_READY/B_FILLING
+  -&gt; SendCommand(SetPipeline)
+  -&gt; HostCommandDecoder applies seqlock update
+  -&gt; command ready == 2 and result == Ok
+  -&gt; unblock input admission</code></pre>
+<p>If runtime observability needs to be stronger later, add a
+pinned-mapped event record:</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> PipelineSwitchAck <span class="op">{</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> sequence<span class="op">;</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> descriptor_version<span class="op">;</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> result<span class="op">;</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>That is optional for Phase 3-SW. The command result is enough to
+prove that the descriptor write completed before host input admission
+reopens.</p>
+<hr />
+<h2
+id="applyupdatedirective-barrier-free-depth-revalidation"><code>ApplyUpdateDirective</code>
+Barrier-Free Depth Revalidation</h2>
+<p>This part remains device-side and should stay in the patch.</p>
+<p>Before Phase 3-SW, <code>ApplyUpdateDirective</code> changes
+<code>stages[stage_idx]</code> without revalidating
+<code>MAX_BARRIER_FREE_DEPTH</code> for the full pipeline. An
+<code>update_directive</code> call can introduce a new
+<code>StageDependency</code> value that creates a contiguous
+non-<code>FullBarrier</code> run longer than the cap even if the
+original <code>set_pipeline</code> passed.</p>
+<p><code>ApplyUpdateDirective</code> should rebuild the effective stage
+array with the substituted directive and walk it for barrier-free depth
+before applying the seqlock update.</p>
+<hr />
+<h2 id="files-to-change">Files To Change</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>include/host_scheduler.cuh</code></td>
+<td>Add host admission barrier state and public/private drain
+helpers</td>
+</tr>
+<tr>
+<td><code>include/device_agent.cuh</code></td>
+<td>Add input-buffer status observation helper for host barrier</td>
+</tr>
+<tr>
+<td><code>src/host_scheduler.cu</code></td>
+<td>Block <code>SubmitToken</code>; implement switch barrier around
+<code>set_pipeline()</code> / <code>update_directive()</code></td>
+</tr>
+<tr>
+<td><code>src/device_agent.cu</code></td>
+<td>Implement per-device token queue and input-ring drain
+observations</td>
+</tr>
+<tr>
+<td><code>src/coordinate_daemons.cu</code></td>
+<td>Keep seqlock update; add <code>update_directive</code>
+barrier-free-depth revalidation</td>
+</tr>
+<tr>
+<td><code>tests/phase3_e2e_runner.cu</code></td>
+<td>Replace device <code>drain_pending</code> test with host
+admission-barrier test</td>
+</tr>
+</tbody>
+</table>
+<p>Files that should <strong>not</strong> carry the main switch
+gate:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>include/buffer_types.cuh</code></td>
+<td><code>PipelineDescriptor</code> should not need
+<code>drain_pending</code> for Contract A</td>
+</tr>
+<tr>
+<td><code>src/scheduler_daemons.cu</code></td>
+<td><code>JobIssuer</code> already spins naturally when no
+<code>B_READY</code> input exists</td>
+</tr>
+<tr>
+<td><code>src/coordinate_daemons.cu</code></td>
+<td><code>HostCommandDecoder</code> should not wait for scoreboards for
+Contract A</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="implementation-steps">Implementation Steps</h2>
+<h3 id="step-1-replace-device-side-drain-with-host-admission-block">Step
+1: Replace Device-Side Drain With Host Admission Block</h3>
+<ul>
+<li>Remove <code>PipelineDescriptor::drain_pending</code>.</li>
+<li>Remove the <code>JobIssuer</code> top-of-loop drain gate.</li>
+<li>Remove <code>HostCommandDecoder</code> scoreboard-drain loops from
+<code>ApplySetPipeline</code> and
+<code>ApplyUpdateDirective</code>.</li>
+<li>Keep the existing seqlock descriptor write path.</li>
+</ul>
+<h3 id="step-2-add-host-admission-gate">Step 2: Add Host Admission
+Gate</h3>
+<ul>
+<li>Add <code>input_admission_blocked_</code> guarded by
+<code>admission_mutex_</code>.</li>
+<li><code>SubmitToken()</code> waits until
+<code>input_admission_blocked_ == false</code> before pushing into
+<code>feeder_queue_</code>.</li>
+<li><code>set_pipeline()</code> and <code>update_directive()</code> set
+the flag before observing queue drain.</li>
+</ul>
+<h3 id="step-3-add-drain-observation-helpers">Step 3: Add Drain
+Observation Helpers</h3>
+<p>HostScheduler should wait for:</p>
+<pre class="text"><code>feeder_queue_.empty()
+all DeviceAgent::TokenQueueSize() == 0
+all DeviceAgent input buffers have status != B_READY and status != B_FILLING</code></pre>
+<p>Add a <code>DeviceAgent</code> helper such as:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="dt">bool</span> DeviceAgent<span class="op">::</span>HasUnissuedInput<span class="op">()</span> <span class="at">const</span><span class="op">;</span></span></code></pre></div>
+<p>It should scan <code>h_tib_[]</code> and return true if any status is
+<code>B_READY</code> or <code>B_FILLING</code>.</p>
+<h3 id="step-4-sandwich-descriptor-update">Step 4: Sandwich Descriptor
+Update</h3>
+<p>Wrap both <code>set_pipeline()</code> and
+<code>update_directive()</code>:</p>
+<pre class="text"><code>BlockInputAdmission()
+WaitAcceptedInputDrained()
+SendCommand(...)
+UnblockInputAdmission()</code></pre>
+<p>Use RAII or a single cleanup path so admission is unblocked if
+<code>SendCommand()</code> returns <code>Timeout</code> or
+<code>InvalidPayload</code>.</p>
+<h3 id="step-5-test-contract-a">Step 5: Test Contract A</h3>
+<p>The test should verify:</p>
+<ol type="1">
+<li>P1 sanity: MatrixSum gives 2.0.</li>
+<li>Block starts while pre-switch tokens are already accepted.</li>
+<li><code>set_pipeline(P2)</code> waits until no <code>B_READY</code> /
+<code>B_FILLING</code> inputs remain.</li>
+<li>Tokens submitted after <code>set_pipeline(P2)</code> returns all use
+P2.</li>
+<li>Pre-switch tokens are valid P1 or P2 values, but not
+corruption.</li>
+</ol>
+<p>The hard guarantee is post-return behavior. The observation of no
+<code>B_READY</code> / <code>B_FILLING</code> is the
+implementation-specific drain check.</p>
+
+</div>
+</body>
+</html>

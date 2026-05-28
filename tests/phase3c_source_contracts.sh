@@ -34,3 +34,15 @@ if search 'n_stages > 1' src/coordinate_daemons.cu; then
     echo "Phase 3C must remove the temporary n_stages > 1 decoder gate" >&2
     exit 1
 fi
+# P3-SW host admission-barrier contracts.
+if search 'drain_pending' include src tests/phase3_e2e_runner.cu tests/phase3_host_command_contracts.cu; then
+    echo "Phase 3-SW must use host-side admission barrier, not PipelineDescriptor::drain_pending" >&2
+    exit 1
+fi
+search 'input_admission_blocked_' include/host_scheduler.cuh
+search 'BlockInputAdmission' include/host_scheduler.cuh
+search 'WaitAcceptedInputDrained' include/host_scheduler.cuh
+search 'HasUnissuedInput' include/device_agent.cuh
+search 'B_READY' src/io_interface.cu
+search 'B_FILLING' src/io_interface.cu
+search 'RunPipelineSwitchDrain' tests/phase3_e2e_runner.cu

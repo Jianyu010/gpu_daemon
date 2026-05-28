@@ -65,6 +65,10 @@ private:
     void WireUpCrossDevicePointers();
     void StartMemcpyMonitors();
     void StartFeederThread();    // always started by LaunchAll; drains feeder_queue_
+    void BlockInputAdmission();
+    void UnblockInputAdmission();
+    bool WaitAcceptedInputDrained(std::chrono::steady_clock::time_point deadline);
+    std::chrono::milliseconds RemainingUntil(std::chrono::steady_clock::time_point deadline) const;
 
     // Route data to shortest-queue eligible device. Called by DataFeeder thread.
     void RouteToDevice(uint64_t request_id, const float* data,
@@ -90,6 +94,10 @@ private:
     std::mutex               feeder_mutex_;
     std::condition_variable  feeder_cv_;
     bool                     feeder_stop_{false};
+    bool                     feeder_inflight_{false};
+    std::mutex               admission_mutex_;
+    std::condition_variable  admission_cv_;
+    bool                     input_admission_blocked_{false};
 
     std::thread  feeder_thread_;
     std::thread  self_test_thread_;

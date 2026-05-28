@@ -63,6 +63,24 @@ void DeviceAgent::FeedToken(uint64_t request_id, const float* h_data,
     token_queue_cv_.notify_one();
 }
 
+bool DeviceAgent::HasUnissuedInput() const
+{
+    {
+        std::lock_guard<std::mutex> lock(token_queue_mutex_);
+        if (!token_queue_.empty() || move_in_inflight_) {
+            return true;
+        }
+    }
+
+    for (auto& ti : h_tib_) {
+        BufferStatus status = ti->status.load(cuda::memory_order_acquire);
+        if (status == B_READY || status == B_FILLING) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void DeviceAgent::DrainTokenQueue()
 {
     cudaSetDevice(gpu_);
@@ -74,6 +92,7 @@ void DeviceAgent::DrainTokenQueue()
         if (feed_stop_ && token_queue_.empty()) break;
         TokenBatchRequest req = std::move(token_queue_.front());
         token_queue_.pop();
+        move_in_inflight_ = true;
         token_queue_cv_.notify_all();
         lock.unlock();
 
@@ -97,7 +116,12 @@ void DeviceAgent::DrainTokenQueue()
             return true;
         };
 
-        if (check_drain()) continue;
+        if (check_drain()) {
+            std::lock_guard<std::mutex> done_lock(token_queue_mutex_);
+            move_in_inflight_ = false;
+            token_queue_cv_.notify_all();
+            continue;
+        }
 
         bool discarded = false;
         while (!feed_stop_ && !discarded) {
@@ -122,6 +146,11 @@ void DeviceAgent::DrainTokenQueue()
             if (found) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
         }
+        {
+            std::lock_guard<std::mutex> done_lock(token_queue_mutex_);
+            move_in_inflight_ = false;
+        }
+        token_queue_cv_.notify_all();
     }
 }
 
@@ -201,8 +230,13 @@ void HostScheduler::StartFeederThread()
             if (feeder_stop_ && feeder_queue_.empty()) break;
             FeedRequest req = std::move(feeder_queue_.front());
             feeder_queue_.pop();
+            feeder_inflight_ = true;
             lk.unlock();
             RouteToDevice(req.request_id, req.data.data(), req.data.size(), req.expert_hint);
+            lk.lock();
+            feeder_inflight_ = false;
+            lk.unlock();
+            feeder_cv_.notify_all();
         }
     });
 }
@@ -234,6 +268,13 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
 void HostScheduler::SubmitToken(uint64_t request_id, const float* data,
                                 size_t n_elements, uint32_t expert_hint)
 {
+    {
+        std::unique_lock<std::mutex> admission_lock(admission_mutex_);
+        admission_cv_.wait(admission_lock, [this] {
+            return !input_admission_blocked_;
+        });
+    }
+
     FeedRequest req{request_id,
                     std::vector<float>(data, data + n_elements),
                     expert_hint};

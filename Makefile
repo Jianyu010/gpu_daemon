@@ -36,7 +36,7 @@ PHASE3_E2E_OBJ    := $(BUILD_DIR)/phase3_e2e_runner.o
 PHASE3_E2E_DLINK  := $(BUILD_DIR)/phase3_e2e_dlink.o
 PHASE3_E2E_TARGET := $(BUILD_DIR)/phase3_e2e_runner
 
-.PHONY: all clean phase3-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts
+.PHONY: all clean phase3-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -72,6 +72,16 @@ $(PHASE3_E2E_DLINK): $(LIB_CU_OBJS) $(PHASE3_E2E_OBJ) | $(BUILD_DIR)
 
 $(PHASE3_E2E_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(PHASE3_E2E_OBJ) $(PHASE3_E2E_DLINK)
 	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+
+DOCKER_IMAGE := tapid-build
+DOCKER_ARCH  ?= sm_80
+
+docker-test:
+	docker build --platform linux/amd64 --build-arg ARCH=$(DOCKER_ARCH) -t $(DOCKER_IMAGE) .
+
+docker-shell:
+	docker run --rm -it --platform linux/amd64 -v "$(CURDIR):/work" -w /work \
+	    nvidia/cuda:12.3.1-devel-ubuntu22.04 bash
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -109,6 +119,8 @@ test-phase3-e2e-source:
 	@grep -q 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu
 	@grep -q 'set_pipeline' tests/phase3_e2e_runner.cu
 	@grep -q 'update_directive' tests/phase3_e2e_runner.cu
+	@grep -q 'TAPID_PHASE3_SWITCH_DRAIN' tests/phase3_e2e_runner.cu
+	@grep -q 'pipeline-switch-drain' tests/phase3_e2e_runner.cu
 	@if grep -q 'TAPID_PHASE3_' src/main.cu; then \
 		echo "Phase 3 E2E probes must not live in src/main.cu"; exit 1; \
 	fi

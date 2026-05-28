@@ -19,7 +19,6 @@ static const size_t TOTAL_NUM_EXPERT          = N_DEVICES * N_LOCAL_EXPERT_PER_D
 
 // --- Worker / Thread layout ---
 static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
-static const size_t N_DAEMON_BLOCKS      = 7;     // includes Phase 3 HostCommandDecoder
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 static const size_t ROW_DIM_PER_BLOCK    = 128;
 static const size_t COL_DIM_PER_BLOCK    = 128;
@@ -45,7 +44,6 @@ static const size_t CMD_PAYLOAD_BYTES    = 328;
 static const size_t MAX_BARRIER_FREE_DEPTH = 2;
 
 // --- Coordination ---
-static const size_t MAX_HELP_BLOCK_DURATION   = 1000 * 1000;   // 1 ms in nanoseconds
 static const size_t MAX_EXPERT_ID             = TOTAL_NUM_EXPERT;
 static const size_t HR_QUEUE_CAPACITY         = N_LOCAL_EXPERT_PER_DEVICE;
 static const size_t GRANT_LIST_CAPACITY       = N_MAX_SWAP_EXPERT;
@@ -69,8 +67,8 @@ static const uint32_t NANOSLEEP_SLOT_WAIT_NS  = 16;   // slot-ready spin delay
 static const uint32_t PROVIDER_IDLE_RETRACT_ITERS =
     (uint32_t)(10 * 1000 * 1000 / NANOSLEEP_POLL_DELAY_NS);
 
-// JobIssuer / PersistentCore retry limits
-static const uint64_t DAEMON_RETRY_LIMIT = 100;
+// JobIssuer enqueue retry limit: large-but-finite timeout before panic-print.
+// ~90 s at 64 ns/spin. JobIssuer must not miss enqueue; this triggers a fatal print.
 static const uint64_t OMNI_RETRY_LIMIT   = 1410000000;
 
 // Host-side monitor thread sleep (milliseconds)

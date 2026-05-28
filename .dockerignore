@@ -1,0 +1,7 @@
+build/
+node_modules/
+.git/
+data/
+scripts/
+*.log
+doc/

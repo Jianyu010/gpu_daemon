@@ -18,6 +18,11 @@
 // by HostScheduler via cudaMemcpyToSymbol after all agents are initialized.
 __constant__ DeviceConfig d_config;
 
+// Block index offset: daemons occupy blocks [0, N_DAEMON_BLOCKS), workers [N_DAEMON_BLOCKS, ...).
+// Matches the omni_entry if-chain: roles 0-6 = daemons, role 7+ = workers.
+// Local to this file — not a global config parameter.
+static constexpr size_t N_DAEMON_BLOCKS = 7;
+
 #define CUDA_CHECK(call) \
     do { \
         cudaError_t err = call; \
@@ -142,8 +147,8 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // Block layout: 0=JobIssuer, 1=ScoreBoardWatcher,
     //               2=HelpRequester, 3=HelpRequestTracker,
     //               4=HelpProvider,  5=HelpGrantTracker,
-    //               6=HostCommandDecoder,
-    //               N_DAEMON_BLOCKS..N_DAEMON_BLOCKS+N_WORKERS_PER_DEVICE-1 = Workers
+    //               6=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1 = 6)
+    //               7..7+N_WORKERS_PER_DEVICE-1 = Workers
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block, 0, ds>>>();
 }

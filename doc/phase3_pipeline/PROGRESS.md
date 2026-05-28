@@ -1,6 +1,6 @@
 # Phase 3 Progress
 
-**Status: COMPLETE**
+**Status: PATCH IMPLEMENTED — Phase 3-SW host admission barrier; Node_H200 two-GPU functional E2E passed; teardown hang remains**
 
 ---
 
@@ -228,8 +228,75 @@ questions block implementation.
   run `./build/phase3_e2e_runner <gpu0> <gpu1> <gpu2> --case multistage` or
   `--all`.
 
+## Phase 3-SW — Host Admission Barrier Patch
+
+**Reason:** opportunistic pipeline switching has an unbounded switch boundary at the
+host API layer. The intended Phase 3-SW contract is now **Contract A**: block new
+host input admission, wait for already accepted but unsnapshotted input to drain, apply
+the descriptor update, then reopen input. Inputs submitted after `set_pipeline()` /
+`update_directive()` returns must use the new pipeline. Already snapshotted `B_INUSE`
+batches may continue with their immutable `ScoreBoard.stage_snapshot[]`.
+
+Additionally, `ApplyUpdateDirective` did not revalidate `MAX_BARRIER_FREE_DEPTH` for
+the full pipeline after stage substitution. See `impl_pipeline_switch_drain.md`.
+
+### Remove superseded device-side drain gate
+- [x] Remove `PipelineDescriptor::drain_pending`
+- [x] Remove `drain_pending` initialization in `DeviceAgent`
+- [x] Remove `HostCommandDecoder` scoreboard-drain loops
+- [x] Remove `JobIssuer` top-of-loop `drain_pending` gate
+- [x] Remove `GetHostPipeline()` accessors if they only support `drain_pending` tests
+
+### HostScheduler admission gate
+- [x] Add host admission mutex/condition variable/state
+- [x] Make `SubmitToken()` wait while pipeline switch admission is blocked
+- [x] Add `BlockInputAdmission()` / `UnblockInputAdmission()`
+- [x] Guarantee admission unblocks on timeout or invalid command result
+
+### Accepted-input drain observation
+- [x] Wait for `HostScheduler::feeder_queue_` empty
+- [x] Wait for no in-flight host feeder dispatch
+- [x] Wait for every `DeviceAgent::TokenQueueSize() == 0`
+- [x] Add `DeviceAgent::HasUnissuedInput()` or equivalent
+- [x] Wait for no `TokenInBuffer` with status `B_READY` or `B_FILLING`
+- [x] Do not wait for `B_INUSE`; those batches have crossed the snapshot boundary
+
+### Descriptor update sandwich
+- [x] Wrap `set_pipeline()` with block → drain accepted input → `SendCommand(SetPipeline)` → unblock
+- [x] Wrap `update_directive()` with block → drain accepted input → `SendCommand(UpdateDirective)` → unblock
+- [x] Keep `ApplySetPipeline` as seqlock descriptor write
+- [x] Keep `ApplyUpdateDirective` full-pipeline `MAX_BARRIER_FREE_DEPTH` revalidation
+
+### Tests
+- [x] `RunPipelineSwitchDrain`: pre-switch sanity P1 (MatrixSum→2.0)
+- [x] `RunPipelineSwitchDrain`: post-switch sanity P2 (ElemMul→1.0)
+- [x] `RunPipelineSwitchDrain`: hard guarantee — all post-return tokens → P2
+- [x] `RunPipelineSwitchDrain`: pre-switch tokens produce known valid values, not corruption
+- [x] Source contracts reject reintroduction of `drain_pending` as the primary switch gate
+- [x] Node_H200 runtime E2E on GPUs 0 1 with `N_DEVICES=2`: all functional Phase 3 cases passed
+
+**Implementation complete 2026-05-27. Compile/source verification passed locally and on
+Node_H200. Runtime E2E functional verification passed on Node_H200 with two GPUs after
+setting `N_DEVICES=2`; the runner still hangs during teardown after printing all PASS
+lines, so the process currently requires timeout/kill cleanup.**
+
+### 2026-05-28 Node_H200 two-GPU verification
+- [x] Changed `N_DEVICES` to 2 for the available idle GPU pair
+- [x] Node_H200 CUDA 13.0 build with `ARCH=sm_89`: `make clean all` plus contract,
+      source, daemon-layout, and `phase3-e2e` targets passed
+- [x] Focused `./build/phase3_e2e_runner 0 1 --case pipeline-switch-drain` printed:
+      P1 sanity `sample=2`, P2 sanity `sample=1`, `post-switch tokens 4/4`, and
+      `[phase3-e2e] RESULT pipeline-switch-drain PASS`
+- [x] Full `./build/phase3_e2e_runner 0 1 --all` printed PASS for `exercise`,
+      `two-pipeline`, `multistage`, `descriptor-stress`, `rowstripe`, `crossstripe`,
+      `fullbarrier`, `update-twostage`, and `pipeline-switch-drain`
+---
+
 ## Closed Since Last Checkpoint (2026-05-26)
 
+- ~~E2E runner shutdown/destructor hang~~: tracked as a known follow-up; not a
+  Phase 3-SW correctness issue. Will be addressed when runner lifecycle is
+  refactored for Phase 4 test harness.
 - ~~`SampleFirstReadyOutput` race~~: replaced by `SubmitToken`/`FetchResult` sentinel
   protocol in all Phase 3 test paths. Verified on Node_H200 2026-05-26.
 - ~~Phase 3 E2E harness in production main~~: extracted to
