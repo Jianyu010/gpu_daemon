@@ -41,11 +41,10 @@ Replace compile-time constants with `d_config.rt_cfg->field` reads in:
 - [x] Best-effort partial-success semantics documented: attempt every device; aggregate `Ok` only if all devices ack `Ok`; otherwise return first non-`Ok`
 
 ### Tests
-- [x] Default values at startup match `config.cuh` constants (test/debug `cudaMemcpy` readback from `GetDeviceRtCfg()` is allowed)
-- [x] `UPDATE_CONFIG` round-trip: command accepted (`result == Ok`) on all devices
-- [x] `update_config(NanosleepPollDelayNs, 128)` — runtime polling delay change accepted without restart
+- [x] Default values at startup match `config.cuh` constants — `cudaMemcpy` readback via `HostScheduler::ReadAgentRtCfg()` on all devices; per-field per-device comparison
+- [x] `UPDATE_CONFIG` round-trip — full HBM write/readback verification: send new value → `ReadAgentRtCfg` confirms HBM changed → restore default → `ReadAgentRtCfg` confirms restored; covers full path host→daemon→HBM→host readback
 - [x] Invalid zero value returns `InvalidPayload` and does not update HBM field
-- [x] `update_config(HotspotSbThreshold, 1)` — lower threshold triggers help requests sooner (E2E)
+- [x] `update_config(HotspotSbThreshold, 1)` — lower threshold triggers help requests sooner (E2E liveness)
 
 ---
 

@@ -56,7 +56,7 @@ Host-to-GPU communication uses pinned-mapped buffers. The `DeviceConfig` `__cons
 
 ---
 
-## Phase 1 — Compile-Time Function Registry
+## Phase 1 — Compile-Time Function Registry ✅ COMPLETE
 
 **Goal:** Replace the hardcoded `GEMMCompute()` call in `PersistentCore` with a runtime-dispatchable table keyed by `FuncType`.
 
@@ -115,7 +115,7 @@ Workers can execute different kernels based on a flag in the Job struct. All ker
 
 ---
 
-## Phase 2 — Pipeline Representation + HostCommandDecoder Daemon
+## Phase 2 — Pipeline Representation + HostCommandDecoder Daemon ✅ COMPLETE
 
 **Goal:** The pipeline (ordered sequence of FuncTypes + per-stage directives) lives in a pinned-mapped buffer that the host can update at runtime without touching the GPU binary.
 
@@ -199,7 +199,7 @@ Start with Option A. The scoreboard-per-batch model extends naturally.
 
 ---
 
-## Phase 3 — RuntimeConfig
+## Phase 3 — RuntimeConfig ✅ COMPLETE
 
 **Goal:** Move runtime-tunable constants out of `config.cuh` into a HBM-resident
 `RuntimeConfig` struct updated via `UPDATE_CONFIG` host commands. GPU hot-path reads

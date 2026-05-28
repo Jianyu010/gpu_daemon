@@ -7,7 +7,9 @@ struct. Host updates values via `UPDATE_CONFIG` command through `HostCommandQueu
 `HostCommandDecoder` (block 6) writes the new value to HBM; all GPU code reads from HBM
 at full memory bandwidth. No PCIe on the hot path.
 
-## Status: NOT STARTED
+## Status: COMPLETE
+
+Verified on Node_H200 (CUDA 13.0, sm_89, 3× GPU), 2026-05-28.
 
 ---
 

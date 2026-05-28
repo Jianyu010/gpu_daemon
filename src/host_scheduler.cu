@@ -320,6 +320,15 @@ HostCommandResult HostScheduler::update_config(
     return final_result;
 }
 
+RuntimeConfig HostScheduler::ReadAgentRtCfg(int logical_id) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    RuntimeConfig h{};
+    cudaMemcpy(&h, agents_[logical_id]->GetDeviceRtCfg(),
+               sizeof(RuntimeConfig), cudaMemcpyDeviceToHost);
+    return h;
+}
+
 HostCommandResult HostScheduler::update_directive(
     uint32_t stage_idx,
     const StageDirective& directive,

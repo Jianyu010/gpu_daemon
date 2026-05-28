@@ -68,6 +68,9 @@ public:
         uint32_t value,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
 
+    // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
+    RuntimeConfig ReadAgentRtCfg(int logical_id) const;
+
 private:
     void EnablePeerAccess();
     void AllocateSharedRouterMap();

@@ -33,68 +33,81 @@ void PrintUsage(const char* argv0) {
 }
 
 // -----------------------------------------------------------------------
-// Helpers
-// -----------------------------------------------------------------------
-
-RuntimeConfig ReadDeviceRtCfg(DeviceAgent& agent, int gpu_id) {
-    cudaSetDevice(gpu_id);
-    RuntimeConfig h{};
-    cudaMemcpy(&h, agent.GetDeviceRtCfg(), sizeof(RuntimeConfig), cudaMemcpyDeviceToHost);
-    return h;
-}
-
-// -----------------------------------------------------------------------
 // Case: defaults
 // Verify HBM RuntimeConfig matches config.cuh compile-time defaults at startup.
-// Uses cudaMemcpy readback via GetDeviceRtCfg() — allowed for tests.
+// Reads back each field via cudaMemcpy through HostScheduler::ReadAgentRtCfg().
 // -----------------------------------------------------------------------
 bool RunDefaults(HostScheduler& scheduler) {
-    (void)scheduler;
-    // HostScheduler does not expose agents directly; test default-values via
-    // the host API returning Ok and cross-checking with known compile-time values.
-    // A round-trip send of the default value should return Ok (not InvalidPayload).
-    std::cout << "[Phase4 Defaults] Verifying default config round-trip...\n";
-
-    // Send each field its own default value; expect Ok.
-    struct { ConfigField field; uint32_t expected; const char* name; } cases[] = {
-        { ConfigField::HotspotSbThreshold,      HOTSPOT_SB_THRESHOLD,      "HotspotSbThreshold" },
-        { ConfigField::NanosleepPollDelayNs,    NANOSLEEP_POLL_DELAY_NS,   "NanosleepPollDelayNs" },
-        { ConfigField::NanosleepSlotWaitNs,     NANOSLEEP_SLOT_WAIT_NS,    "NanosleepSlotWaitNs" },
-        { ConfigField::ProviderIdleRetractIters, PROVIDER_IDLE_RETRACT_ITERS, "ProviderIdleRetractIters" },
-        { ConfigField::OmniRetryLimit,          (uint32_t)OMNI_RETRY_LIMIT, "OmniRetryLimit" },
-    };
+    std::cout << "[Phase4 Defaults] Reading HBM RuntimeConfig from each device...\n";
     bool pass = true;
-    for (auto& c : cases) {
-        HostCommandResult r = scheduler.update_config(c.field, c.expected,
-                                                      std::chrono::milliseconds(2000));
-        bool ok = (r == HostCommandResult::Ok);
-        std::cout << "[Phase4 Defaults] " << c.name
-                  << " = " << c.expected
-                  << " -> " << (ok ? "Ok" : "FAIL") << "\n";
-        pass = pass && ok;
+    for (int dev = 0; dev < (int)N_DEVICES; dev++) {
+        RuntimeConfig h = scheduler.ReadAgentRtCfg(dev);
+        auto check = [&](const char* name, uint32_t got, uint32_t expected) {
+            bool ok = (got == expected);
+            std::cout << "[Phase4 Defaults] dev" << dev << " " << name
+                      << " expected=" << expected << " got=" << got
+                      << " " << (ok ? "PASS" : "FAIL") << "\n";
+            pass = pass && ok;
+        };
+        check("HotspotSbThreshold",       h.hotspot_sb_threshold,        HOTSPOT_SB_THRESHOLD);
+        check("NanosleepPollDelayNs",     h.nanosleep_poll_delay_ns,     NANOSLEEP_POLL_DELAY_NS);
+        check("NanosleepSlotWaitNs",      h.nanosleep_slot_wait_ns,      NANOSLEEP_SLOT_WAIT_NS);
+        check("ProviderIdleRetractIters", h.provider_idle_retract_iters, PROVIDER_IDLE_RETRACT_ITERS);
+        check("OmniRetryLimit",           h.omni_retry_limit,            (uint32_t)OMNI_RETRY_LIMIT);
     }
     return pass;
 }
 
 // -----------------------------------------------------------------------
 // Case: round-trip
-// Send UPDATE_CONFIG for NanosleepPollDelayNs=128; expect Ok.
-// Send UPDATE_CONFIG to restore default; expect Ok.
+// Verify full update path: host writes UPDATE_CONFIG → daemon applies to HBM →
+// ReadAgentRtCfg confirms HBM value changed, then confirm restore.
 // -----------------------------------------------------------------------
 bool RunRoundTrip(HostScheduler& scheduler) {
-    std::cout << "[Phase4 RoundTrip] Setting NanosleepPollDelayNs=128...\n";
-    HostCommandResult r = scheduler.update_config(
-        ConfigField::NanosleepPollDelayNs, 128u,
-        std::chrono::milliseconds(2000));
-    bool ok = (r == HostCommandResult::Ok);
-    std::cout << "[Phase4 RoundTrip] result=" << (uint32_t)r
-              << " " << (ok ? "PASS" : "FAIL") << "\n";
+    constexpr uint32_t kTestVal = 128u;
+    bool pass = true;
 
-    // Restore default
-    scheduler.update_config(ConfigField::NanosleepPollDelayNs,
-                            NANOSLEEP_POLL_DELAY_NS,
-                            std::chrono::milliseconds(2000));
-    return ok;
+    // Step 1: write new value, check Ok
+    std::cout << "[Phase4 RoundTrip] Sending NanosleepPollDelayNs=" << kTestVal << "...\n";
+    HostCommandResult r = scheduler.update_config(
+        ConfigField::NanosleepPollDelayNs, kTestVal,
+        std::chrono::milliseconds(2000));
+    bool cmd_ok = (r == HostCommandResult::Ok);
+    std::cout << "[Phase4 RoundTrip] command result=" << (uint32_t)r
+              << " " << (cmd_ok ? "PASS" : "FAIL") << "\n";
+    pass = pass && cmd_ok;
+
+    // Step 2: read back HBM on each device, verify field == kTestVal
+    for (int dev = 0; dev < (int)N_DEVICES; dev++) {
+        RuntimeConfig h = scheduler.ReadAgentRtCfg(dev);
+        bool ok = (h.nanosleep_poll_delay_ns == kTestVal);
+        std::cout << "[Phase4 RoundTrip] dev" << dev
+                  << " HBM NanosleepPollDelayNs expected=" << kTestVal
+                  << " got=" << h.nanosleep_poll_delay_ns
+                  << " " << (ok ? "PASS" : "FAIL") << "\n";
+        pass = pass && ok;
+    }
+
+    // Step 3: restore default, check Ok
+    r = scheduler.update_config(ConfigField::NanosleepPollDelayNs,
+                                NANOSLEEP_POLL_DELAY_NS,
+                                std::chrono::milliseconds(2000));
+    bool restore_ok = (r == HostCommandResult::Ok);
+    std::cout << "[Phase4 RoundTrip] restore result=" << (uint32_t)r
+              << " " << (restore_ok ? "PASS" : "FAIL") << "\n";
+    pass = pass && restore_ok;
+
+    // Step 4: read back again, verify restored
+    for (int dev = 0; dev < (int)N_DEVICES; dev++) {
+        RuntimeConfig h = scheduler.ReadAgentRtCfg(dev);
+        bool ok = (h.nanosleep_poll_delay_ns == NANOSLEEP_POLL_DELAY_NS);
+        std::cout << "[Phase4 RoundTrip] dev" << dev
+                  << " HBM NanosleepPollDelayNs restored expected=" << NANOSLEEP_POLL_DELAY_NS
+                  << " got=" << h.nanosleep_poll_delay_ns
+                  << " " << (ok ? "PASS" : "FAIL") << "\n";
+        pass = pass && ok;
+    }
+    return pass;
 }
 
 // -----------------------------------------------------------------------
