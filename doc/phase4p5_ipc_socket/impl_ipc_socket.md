@@ -43,14 +43,13 @@ struct ResponseHeader {
 // Inline payload structs — cast from raw bytes after reading payload_len bytes.
 
 struct SubmitTokenPayload {
-    uint64_t request_id;
+    uint64_t request_id;   // client-chosen; key for later FetchResult
+    uint32_t expert_hint;  // routing hint; passed straight to SubmitToken
     uint32_t n_floats;
     // float data[n_floats] follows immediately in the socket stream
 };
-
-struct SubmitTokenResponse {
-    uint64_t request_id;   // echo
-};
+// No SubmitTokenResponse struct: SubmitToken returns void. Server acks with an
+// empty-payload OK frame. Client already owns request_id.
 
 struct FetchResultRequest {
     uint64_t request_id;
@@ -64,10 +63,39 @@ struct FetchResultResponse {
 };
 ```
 
-All command payloads (SetPipeline, UpdateDirective, UpdateConfig) reuse the existing
+All control-plane payloads (SetPipeline, UpdateDirective, UpdateConfig) reuse the existing
 `SetPipelinePayload`, `UpdateDirectivePayload`, `UpdateConfigPayload` structs from
-`buffer_types.cuh` — copy them verbatim into the socket payload field. This keeps the
-wire format identical to the in-process `HostCommand` payload format.
+`buffer_types.cuh` **verbatim** — the socket payload bytes ARE those structs. Wire format
+is byte-identical to the in-process command payload format. Reference (do not redefine —
+include `buffer_types.cuh`):
+
+```cpp
+// from buffer_types.cuh — DO NOT redefine in ipc_protocol.h
+struct StageDirective {           // fixed 20-byte ABI (static_assert enforced)
+    FuncType func;                // uint8: MatrixSum,ElemMul,Gemm,Softmax,ReLU,GELU,SiLU
+    DirectiveType directive;      // uint8: Standard2D, SplitK
+    StageDependency dep;          // uint8: TileLocal,RowStripe,CrossStripe,FullBarrier
+    uint8_t reserved0;
+    KernelParams params;          // 16-byte union (gemm/norm/act/comm)
+};
+struct SetPipelinePayload {       // 324 bytes: 4 + 16*20
+    uint32_t n_stages;
+    StageDirective stages[MAX_PIPELINE_STAGES];   // MAX = 16
+};
+struct UpdateDirectivePayload {   // 24 bytes
+    uint32_t stage_idx;
+    StageDirective directive;
+};
+struct UpdateConfigPayload {      // 8 bytes
+    ConfigField field;            // uint32: 0..4
+    uint32_t    value;
+};
+```
+
+> **ABI note:** server casts payload bytes → struct and calls the scheduler. Because
+> `StageDirective` is a fixed 20-byte layout enforced by `static_assert`, the Python
+> client MUST pack the same byte layout (see protocol.py below). Any change to these
+> structs breaks both the in-process command path AND the wire format — update both.
 
 ---
 
@@ -97,6 +125,7 @@ private:
     bool ReadFrame(int fd, uint8_t& type, std::vector<uint8_t>& payload);
     bool WriteFrame(int fd, uint8_t status, const void* data, size_t len);
     bool WriteError(int fd, const char* msg);
+    void WriteResult(int fd, HostCommandResult r);   // maps result enum → frame
 
     HostScheduler*    sched_;
     std::string       socket_path_;
@@ -192,9 +221,9 @@ void IpcServer::HandleClient(int fd) {
         case RequestType::SubmitToken: {
             auto* p = reinterpret_cast<SubmitTokenPayload*>(payload.data());
             const float* data = reinterpret_cast<const float*>(p + 1);
-            uint64_t req_id = sched_->SubmitToken(p->request_id, data, p->n_floats);
-            SubmitTokenResponse resp{req_id};
-            WriteFrame(fd, (uint8_t)ResponseStatus::Ok, &resp, sizeof(resp));
+            // SubmitToken returns void — copies data, queues, returns immediately.
+            sched_->SubmitToken(p->request_id, data, p->n_floats, p->expert_hint);
+            WriteFrame(fd, (uint8_t)ResponseStatus::Ok, nullptr, 0);   // ack only
             break;
         }
 
@@ -206,27 +235,46 @@ void IpcServer::HandleClient(int fd) {
             if (result.empty()) {
                 WriteFrame(fd, (uint8_t)ResponseStatus::Timeout, nullptr, 0);
             } else {
-                // Prefix result with FetchResultResponse header then float data
+                // Assemble header + float data into one contiguous buffer, one write.
                 FetchResultResponse hdr{p->request_id, (uint32_t)result.size()};
-                // write header + data as two calls (or assemble into one buffer)
-                WriteFrame(fd, (uint8_t)ResponseStatus::Ok, &hdr, sizeof(hdr));
-                // TODO: extend WriteFrame to support scatter-gather or pre-allocate
+                std::vector<uint8_t> out(sizeof(hdr) + result.size() * sizeof(float));
+                memcpy(out.data(), &hdr, sizeof(hdr));
+                memcpy(out.data() + sizeof(hdr), result.data(),
+                       result.size() * sizeof(float));
+                WriteFrame(fd, (uint8_t)ResponseStatus::Ok, out.data(), out.size());
             }
             break;
         }
 
-        case RequestType::UpdateConfig: {
-            // payload == UpdateConfigPayload — identical to HostCommand payload
-            sched_->SendCommand(
-                0,  // gpu_id 0 for now; extend to per-gpu routing later
-                HostCommandType::UpdateConfig,
-                payload.data(), payload.size(),
-                std::chrono::milliseconds(2000));
-            WriteFrame(fd, (uint8_t)ResponseStatus::Ok, nullptr, 0);
+        case RequestType::SetPipeline: {
+            auto* p = reinterpret_cast<SetPipelinePayload*>(payload.data());
+            std::vector<StageDirective> stages(p->stages, p->stages + p->n_stages);
+            HostCommandResult r = sched_->set_pipeline(
+                stages, std::chrono::milliseconds(1000));
+            WriteResult(fd, r);
             break;
         }
 
-        // SetPipeline, UpdateDirective: same pattern as UpdateConfig above.
+        case RequestType::UpdateDirective: {
+            auto* p = reinterpret_cast<UpdateDirectivePayload*>(payload.data());
+            HostCommandResult r = sched_->update_directive(
+                p->stage_idx, p->directive, std::chrono::milliseconds(1000));
+            WriteResult(fd, r);
+            break;
+        }
+
+        case RequestType::UpdateConfig: {
+            auto* p = reinterpret_cast<UpdateConfigPayload*>(payload.data());
+            HostCommandResult r = sched_->update_config(
+                p->field, p->value, std::chrono::milliseconds(1000));
+            WriteResult(fd, r);
+            break;
+        }
+
+        case RequestType::Shutdown:
+            WriteFrame(fd, (uint8_t)ResponseStatus::Ok, nullptr, 0);
+            sched_->Stop();   // or signal main thread to begin shutdown
+            return;           // close this client connection
 
         default:
             WriteError(fd, "unknown request type");
@@ -235,38 +283,64 @@ void IpcServer::HandleClient(int fd) {
     }
     close(fd);
 }
+
+// Map HostCommandResult → response frame. Ok → OK; anything else → ERROR + name.
+void IpcServer::WriteResult(int fd, HostCommandResult r) {
+    if (r == HostCommandResult::Ok) {
+        WriteFrame(fd, (uint8_t)ResponseStatus::Ok, nullptr, 0);
+    } else {
+        const char* name =
+            r == HostCommandResult::InvalidType    ? "InvalidType"   :
+            r == HostCommandResult::InvalidPayload  ? "InvalidPayload" :
+            r == HostCommandResult::Timeout         ? "Timeout"        : "Pending";
+        WriteError(fd, name);
+    }
+}
 ```
 
 ---
 
 ## HostScheduler Additions
 
+Only two new methods. `SubmitToken`, `FetchResult`, `set_pipeline`, `update_directive`,
+`update_config` already exist with the signatures shown in OVERVIEW.md — IpcServer calls
+them unchanged.
+
 ```cpp
 // host_scheduler.cuh
 #include "ipc_server.cuh"
 
 class HostScheduler {
-    // ... existing ...
+    // ... existing public API (SubmitToken / FetchResult / set_pipeline /
+    //     update_directive / update_config) unchanged ...
 
     void StartIpcServer(const std::string& path = "/tmp/tapid.sock");
     void StopIpcServer();
 
-    // Expose for IpcServer — thread-safe wrappers around existing internal calls
-    uint64_t SubmitToken(uint64_t client_request_id,
-                         const float* data, size_t n_floats);
-    std::vector<float> FetchResult(uint64_t request_id,
-                                   std::chrono::milliseconds timeout);
-
 private:
-    std::unique_ptr<IpcServer>  ipc_server_;
-    std::atomic<uint64_t>       next_request_id_{1};
+    std::unique_ptr<IpcServer> ipc_server_;
 };
 ```
 
-`SubmitToken` generates a monotonic `request_id` (ignores client-provided one for
-uniqueness — echo client's id back, but key `ResultStore` on internal id). Or accept
-client id directly if client guarantees uniqueness. Decision: **use client-provided
-`request_id`** — simpler, client is responsible for uniqueness within a session.
+```cpp
+// host_scheduler.cu
+void HostScheduler::StartIpcServer(const std::string& path) {
+    ipc_server_ = std::make_unique<IpcServer>(this, path);
+    ipc_server_->Start();
+}
+void HostScheduler::StopIpcServer() {
+    if (ipc_server_) { ipc_server_->Stop(); ipc_server_.reset(); }
+}
+```
+
+**`request_id` is client-supplied** — IpcServer passes it straight through to
+`SubmitToken` and `FetchResult`. No server-side ID counter. Client owns uniqueness within
+its session. `ResultStore` is already keyed on this id.
+
+**Thread-safety check:** multiple `HandleClient` threads may call `SubmitToken`
+concurrently. Confirm the feeder-queue enqueue inside `SubmitToken` is mutex-guarded
+(it pushes to `feeder_queue_`). `FetchResult` / `ResultStore` already use mutex + condvar.
+`set_pipeline`/`update_config` serialize through `SendCommand`'s `command_mutex_`.
 
 ---
 
@@ -319,8 +393,10 @@ from dataclasses import dataclass
 from typing import Optional
 
 MAGIC = 0x54415049
-REQ_HDR = struct.Struct("=IBBB I")   # magic(4) type(1) pad(3) payload_len(4)
-RESP_HDR = struct.Struct("=IBBB I")
+# C header is 12 bytes: magic(4) + type(1) + _pad[3] + payload_len(4).
+# "=I B 3x I" → uint32, uint8, 3 pad bytes, uint32  (no implicit alignment with "=")
+HDR = struct.Struct("=IB3xI")
+assert HDR.size == 12
 
 class RequestType:
     SubmitToken     = 0x01
@@ -365,15 +441,16 @@ class DaemonClient:
         assert status == ResponseStatus.Pong
         return (time.monotonic() - t0) * 1000
 
-    def submit(self, request_id: int, data: list[float]) -> int:
-        """Send float array to GPU. Returns echoed request_id."""
+    def submit(self, request_id: int, data: list[float],
+               expert_hint: int = 0) -> None:
+        """Send float array to GPU, tagged with caller-chosen request_id.
+        Fire-and-forget: server acks immediately; result fetched later via fetch().
+        Payload = SubmitTokenPayload {request_id u64, expert_hint u32, n_floats u32} + floats."""
         floats = struct.pack(f"={len(data)}f", *data)
-        hdr = struct.pack("=QI", request_id, len(data))
+        hdr = struct.pack("=QII", request_id, expert_hint, len(data))
         self._send(RequestType.SubmitToken, hdr + floats)
-        status, payload = self._recv()
+        status, _ = self._recv()
         assert status == ResponseStatus.Ok
-        (rid,) = struct.unpack("=Q", payload)
-        return rid
 
     def fetch(self, request_id: int, timeout_ms: int = 5000) -> list[float]:
         """Block until GPU result is ready. Returns float list."""
@@ -388,20 +465,41 @@ class DaemonClient:
         return list(floats)
 
     def update_config(self, field: int, value: int):
+        """UpdateConfigPayload {field u32, value u32}. field ∈ ConfigField 0..4."""
         payload = struct.pack("=II", field, value)
         self._send(RequestType.UpdateConfig, payload)
-        status, _ = self._recv()
-        assert status == ResponseStatus.Ok
+        self._expect_ok()
+
+    def set_pipeline(self, stages: list["StageDirective"]):
+        """SetPipelinePayload {n_stages u32, stages StageDirective[16]} — fixed 324 B.
+        Pad the stages array to MAX_PIPELINE_STAGES=16 entries."""
+        from .protocol import pack_stage, MAX_PIPELINE_STAGES, STAGE_SIZE
+        body = struct.pack("=I", len(stages))
+        for s in stages:
+            body += pack_stage(s)
+        body += b"\x00" * (STAGE_SIZE * (MAX_PIPELINE_STAGES - len(stages)))
+        self._send(RequestType.SetPipeline, body)
+        self._expect_ok()
+
+    def update_directive(self, stage_idx: int, stage: "StageDirective"):
+        """UpdateDirectivePayload {stage_idx u32, directive StageDirective}."""
+        from .protocol import pack_stage
+        self._send(RequestType.UpdateDirective,
+                   struct.pack("=I", stage_idx) + pack_stage(stage))
+        self._expect_ok()
+
+    def _expect_ok(self):
+        status, payload = self._recv()
+        if status != ResponseStatus.Ok:
+            raise RuntimeError(f"command failed: {payload.decode(errors='replace')}")
 
     # ---- frame codec ----
 
     def _send(self, req_type: int, payload: bytes):
-        hdr = struct.pack("=IBBBBI", MAGIC, req_type, 0, 0, 0, len(payload))
-        self._sock.sendall(hdr + payload)
+        self._sock.sendall(HDR.pack(MAGIC, req_type, len(payload)) + payload)
 
     def _recv(self) -> tuple[int, bytes]:
-        hdr_bytes = self._recvexact(REQ_HDR.size)
-        magic, status, _, _, _, plen = RESP_HDR.unpack(hdr_bytes)
+        magic, status, plen = HDR.unpack(self._recvexact(HDR.size))
         assert magic == MAGIC
         payload = self._recvexact(plen) if plen else b""
         return status, payload
@@ -415,6 +513,89 @@ class DaemonClient:
             buf.extend(chunk)
         return bytes(buf)
 ```
+
+---
+
+## Python Enums (python/tapid/types.py)
+
+Mirror the C++ enums exactly — values must match `buffer_types.cuh` byte-for-byte.
+
+```python
+from enum import IntEnum
+from dataclasses import dataclass, field
+
+class FuncType(IntEnum):       # uint8 — order MUST match buffer_types.cuh
+    MatrixSum = 0
+    ElemMul   = 1
+    Gemm      = 2
+    Softmax   = 3
+    ReLU      = 4
+    GELU      = 5
+    SiLU      = 6
+
+class DirectiveType(IntEnum):  # uint8
+    Standard2D = 0
+    SplitK     = 1
+
+class StageDependency(IntEnum):  # uint8
+    TileLocal   = 0
+    RowStripe   = 1
+    CrossStripe = 2
+    FullBarrier = 3
+
+class ConfigField(IntEnum):    # uint32
+    HotspotSbThreshold       = 0
+    NanosleepPollDelayNs     = 1
+    NanosleepSlotWaitNs      = 2
+    ProviderIdleRetractIters = 3
+    OmniRetryLimit           = 4
+
+@dataclass
+class StageDirective:
+    func: FuncType
+    directive: DirectiveType = DirectiveType.Standard2D
+    dep: StageDependency = StageDependency.TileLocal
+    params: tuple = (0, 0, 0, 0)   # KernelParams union → 4× uint32 (raw view)
+```
+
+> **Enum drift is the #1 risk.** These values are hand-mirrored. If C++ reorders a
+> `FuncType`, Python silently sends the wrong kernel. Mitigation (future): generate
+> `types.py` by parsing `buffer_types.cuh`. For now, a unit test asserting known values
+> guards against accidental reorder.
+
+---
+
+## Wire Packing (python/tapid/protocol.py)
+
+`StageDirective` is the fixed 20-byte C ABI: `func u8, directive u8, dep u8, reserved u8,
+KernelParams params (16 B = 4× u32)`. The `KernelParams` union is treated as 4 raw u32s
+on the wire (`params.raw[4]`); the C++ side reinterprets the union per `func`.
+
+```python
+import struct
+from .types import StageDirective
+
+MAX_PIPELINE_STAGES = 16
+# func(B) directive(B) dep(B) reserved(B) + 4× u32 params  → 4 + 16 = 20 bytes
+STAGE = struct.Struct("=BBBB4I")
+STAGE_SIZE = STAGE.size
+assert STAGE_SIZE == 20, "StageDirective must be 20 bytes to match C++ ABI"
+
+def pack_stage(s: StageDirective) -> bytes:
+    p = tuple(s.params) + (0, 0, 0, 0)   # pad/truncate to 4 u32
+    return STAGE.pack(int(s.func), int(s.directive), int(s.dep), 0,
+                      p[0], p[1], p[2], p[3])
+
+def unpack_stage(b: bytes) -> StageDirective:
+    func, directive, dep, _r, *params = STAGE.unpack(b)
+    from .types import FuncType, DirectiveType, StageDependency
+    return StageDirective(FuncType(func), DirectiveType(directive),
+                          StageDependency(dep), tuple(params))
+```
+
+A round-trip test (`unpack_stage(pack_stage(s)) == s`) plus a `STAGE_SIZE == 20` assert
+catch ABI drift on the Python side. A C++ `static_assert(sizeof(StageDirective)==20)`
+already guards the native side.
 
 ---
 
