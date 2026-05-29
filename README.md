@@ -9,6 +9,83 @@ The host only feeds token batches and executes DMAs on demand; every routing and
 
 ---
 
+## Usage — Service + Python Client
+
+tapid runs as a **persistent background service** and is driven from Python — the same
+split as MongoDB (`mongod` daemon + `pymongo` client). The daemon owns all GPU state and
+stays warm across client sessions; the Python library is a thin client that speaks the
+daemon's Unix Domain Socket protocol. **Python never touches GPU memory.**
+
+### 1. Start the service (terminal, once)
+
+```bash
+make tapid ARCH=sm_89                              # build the daemon (build/tapid)
+./build/tapid start 0 1 2 --socket /tmp/tapid.sock  # launch on N_DEVICES GPUs (config.cuh)
+```
+
+`tapid start` initializes the GPUs, launches the persistent kernels, binds the socket, and
+**runs in the foreground** until stopped (use `nohup … &` or systemd to background it).
+Startup takes a few seconds (weight generation). Other subcommands:
+
+```bash
+./build/tapid status     # PONG + round-trip latency (readiness check)
+./build/tapid ping       # PONG, exit 0/1 for scripting
+./build/tapid stop       # SIGTERM via PID file → graceful shutdown
+```
+
+### 2. Use it (Python, any number of scripts)
+
+```bash
+pip install -e python/         # installs the `tapid` client library (pure stdlib, no CUDA)
+```
+
+```python
+from tapid import DaemonClient, ConfigField, StageDirective, FuncType
+
+with DaemonClient("/tmp/tapid.sock") as rt:
+    rt.set_pipeline([StageDirective(FuncType.Gemm)])      # shape the pipeline (optional)
+    rt.update_config(ConfigField.HotspotSbThreshold, 2)   # tune a runtime parameter
+
+    rt.submit(request_id=1, data=[1.0] * (8192 * 8192), expert_hint=1)
+    result = rt.fetch(request_id=1, timeout_ms=15000)     # blocks until the GPU is done
+    print(len(result), result[0])
+```
+
+The script exits; the daemon keeps running. The next script connects to the same warm
+daemon — that is the point of the service model. `request_id` is the correlation key:
+`fetch` finds the matching result, and concurrent clients stay isolated by it.
+
+### Command propagation
+
+Two planes, both ending at pinned-mapped buffers the GPU polls. Python serializes a call
+into a framed socket request; `IpcServer` (host-side adapter) dispatches it to an existing
+`HostScheduler` method — no GPU/runtime change.
+
+**Data plane** (`submit` → GPU → `fetch`):
+
+```text
+rt.submit(id,data,expert) → SUBMIT_TOKEN frame → IpcServer → HostScheduler::SubmitToken
+   → feeder_queue_ → DataFeeder thread → TokenInBuffer → GPU pipeline
+   → TokenOutBuffer (B_READY) → MoveOut thread → ResultStore.Put(id, floats)
+
+rt.fetch(id,timeout) → FETCH_RESULT frame → IpcServer → HostScheduler::FetchResult
+   → ResultStore.Fetch(id)  [blocks on condvar until Put(id)] → floats → socket → Python
+```
+
+**Control plane** (`set_pipeline` / `update_config` / `update_directive`):
+
+```text
+rt.set_pipeline(...) → SET_PIPELINE frame → IpcServer → HostScheduler::set_pipeline
+   → per-device SendCommand → HostCommandQueue (pinned-mapped)
+   → GPU HostCommandDecoder (block 6) → ApplySetPipeline → PipelineDescriptor (version bump)
+   → ack → socket → Python
+```
+
+See [`doc/phase4p5_ipc_socket/`](doc/phase4p5_ipc_socket/OVERVIEW.md) for the wire protocol
+and design, and [`doc/grand_roadmap.html`](doc/grand_roadmap.html) for the phase roadmap.
+
+---
+
 ## File Structure
 
 ```text
@@ -22,7 +99,12 @@ include/
   scheduler_daemons.cuh / .cu  JobIssuer, ScoreBoardWatcher
   coordinate_daemons.cuh / .cu HelpRequester, HelpRequestTracker, HelpProvider, HelpGrantTracker
   workers.cuh / .cu            PersistentCore
-src/main.cu                    entry point
+  ipc_protocol.h               Unix Domain Socket wire protocol (framing + payload structs)
+  ipc_server.cuh / .cu         IpcServer — host-side socket adapter over HostScheduler APIs
+src/main.cu                    default test entry point (build/tapid_test)
+src/tapid_main.cu              tapid service CLI: start | ping | status | stop (build/tapid)
+python/tapid/                  Python client library (DaemonClient, types, protocol) — pure stdlib
+python/tests/                  ABI guard + live client tests
 ```
 
 ---
@@ -192,8 +274,23 @@ TokenOutBuffer
 ## Build
 
 ```bash
-make
-./build/persistent_test <gpu0> <gpu1> <gpu2>
+make            ARCH=sm_89      # default test binary  → build/tapid_test
+make tapid      ARCH=sm_89      # service daemon CLI    → build/tapid
+make ipc-e2e    ARCH=sm_89      # IPC end-to-end runner → build/ipc_e2e_runner
+make phase4-e2e ARCH=sm_89      # RuntimeConfig E2E     → build/phase4_e2e_runner
+
+./build/tapid_test <gpu0> <gpu1> <gpu2>          # standalone self-test (no socket)
+./build/tapid start <gpu0> <gpu1> <gpu2>          # the service (see Usage above)
 ```
 
-Requires CUDA 12, `sm_80`. Run `make clean && make` when switching between build environments (e.g., macOS → Docker).
+`ARCH` defaults to `sm_80`; set it to your GPU (verified on Node_H200 / L20X = `sm_89`,
+CUDA 13.0). All binaries take exactly `N_DEVICES` (config.cuh, default 3) physical GPU
+indices. Run `make clean && make` when switching build environments (e.g., macOS → Docker).
+
+### Tests
+
+```bash
+./build/ipc_e2e_runner 0 1 2 --all          # full IPC coverage (9 cases)
+python3 python/tests/test_protocol_abi.py   # wire-ABI guard (no GPU needed)
+TAPID_SOCKET=/tmp/tapid.sock python3 python/tests/test_daemon_client.py   # live client (daemon must be running)
+```
