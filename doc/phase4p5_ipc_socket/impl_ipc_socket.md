@@ -353,19 +353,22 @@ int main(int argc, char** argv) {
 
     if (cmd == "start") {
         HostScheduler sched;
-        sched.Init();
-        sched.StartAll();
-        sched.StartIpcServer();                          // binds /tmp/tapid.sock
+        int gpu_ids[N_DEVICES] = {/* parsed from argv */};
+        sched.Initialize(gpu_ids);
+        sched.LaunchAll();
+        sched.StartIpcServer(socket_path);               // binds /tmp/tapid.sock
 
         // Write PID file
         std::ofstream("/tmp/tapid.pid") << getpid() << "\n";
 
-        // Block until SIGTERM
-        sigset_t mask; sigemptyset(&mask); sigaddset(&mask, SIGTERM);
-        int sig; sigwait(&mask, &sig);
+        // Poll until SIGTERM (global atomic flag) or a client SHUTDOWN request.
+        while (!g_stop.load() &&
+               !sched.IpcShutdownRequested() &&
+               !sched.IsAllStopped()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
 
-        sched.StopIpcServer();
-        sched.StopAll();
+        sched.Shutdown();   // calls StopIpcServer() internally, then tears down
         unlink("/tmp/tapid.pid");
 
     } else if (cmd == "stop") {
@@ -603,13 +606,12 @@ already guards the native side.
 
 ```cpp
 // In tapid_main or test binary, after existing init:
-sched.Init();        // existing
-sched.StartAll();    // existing — starts DataFeeder, MoveOut, MemcpyMonitor, GPU kernel
+sched.Initialize(gpu_ids);  // existing — allocates devices, peer access, router map
+sched.LaunchAll();          // existing — starts DataFeeder, MoveOut, MemcpyMonitor, GPU kernel
 
 sched.StartIpcServer("/tmp/tapid.sock");  // NEW — binds socket, starts accept loop
-// ... wait for SIGTERM ...
-sched.StopIpcServer();   // NEW
-sched.StopAll();         // existing
+// ... poll g_stop / IpcShutdownRequested() / IsAllStopped() ...
+sched.Shutdown();           // existing — calls StopIpcServer() first, then tears down
 ```
 
 No changes to `DeviceAgent`, `ResultStore`, `HostCommandQueue`, or GPU code.

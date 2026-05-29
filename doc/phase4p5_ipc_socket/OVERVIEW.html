@@ -370,10 +370,12 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#c
 <span id="cb8-14"><a href="#cb8-14" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb8-15"><a href="#cb8-15" aria-hidden="true" tabindex="-1"></a>HostCommandResult update_config<span class="op">(</span>ConfigField field<span class="op">,</span> <span class="dt">uint32_t</span> value<span class="op">,</span></span>
 <span id="cb8-16"><a href="#cb8-16" aria-hidden="true" tabindex="-1"></a>                                <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span></code></pre></div>
-<p><code>StartIpcServer</code> is called after <code>StartAll()</code>
+<p><code>StartIpcServer</code> is called after <code>LaunchAll()</code>
 in the <code>tapid</code> main entry point (or test binary).
-<code>StopIpcServer</code> is called in the shutdown path before
-<code>StopAll()</code>.</p>
+<code>StopIpcServer</code> is called inside <code>Shutdown()</code>
+(which calls it first, before tearing down the feeder and devices). Real
+scheduler lifecycle methods are <code>Initialize</code> /
+<code>LaunchAll</code> / <code>Shutdown</code>.</p>
 <p><strong>No <code>DeviceAgent::SendCommand</code> call from
 IpcServer.</strong>
 <code>set_pipeline</code>/<code>update_directive</code>/

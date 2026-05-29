@@ -198,8 +198,10 @@ HostCommandResult update_config(ConfigField field, uint32_t value,
                                 std::chrono::milliseconds timeout);
 ```
 
-`StartIpcServer` is called after `StartAll()` in the `tapid` main entry point (or test
-binary). `StopIpcServer` is called in the shutdown path before `StopAll()`.
+`StartIpcServer` is called after `LaunchAll()` in the `tapid` main entry point (or test
+binary). `StopIpcServer` is called inside `Shutdown()` (which calls it first, before
+tearing down the feeder and devices). Real scheduler lifecycle methods are
+`Initialize` / `LaunchAll` / `Shutdown`.
 
 **No `DeviceAgent::SendCommand` call from IpcServer.** `set_pipeline`/`update_directive`/
 `update_config` already do the per-device fan-out with bounded retry. IpcServer stays

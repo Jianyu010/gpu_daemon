@@ -27,10 +27,22 @@ CU_OBJS      := $(patsubst $(SRC_DIR)/%.cu,$(BUILD_DIR)/%.o,$(CU_SRCS))
 KERNEL_OBJS  := $(patsubst $(SRC_DIR)/kernels/%.cu,$(BUILD_DIR)/%.o,$(KERNEL_SRCS))
 CPP_OBJS     := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 ALL_CU_OBJS  := $(CU_OBJS) $(KERNEL_OBJS)
-LIB_CU_OBJS  := $(filter-out $(BUILD_DIR)/main.o,$(ALL_CU_OBJS))
+# Entrypoint objects each define main(); never link more than one into a binary.
+ENTRY_OBJS   := $(BUILD_DIR)/main.o $(BUILD_DIR)/tapid_main.o
+LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
 
 DLINK_OBJ := $(BUILD_DIR)/dlink.o
 TARGET    := $(BUILD_DIR)/tapid_test
+
+# Phase 4.5 — tapid service daemon CLI
+TAPID_MAIN_OBJ := $(BUILD_DIR)/tapid_main.o
+TAPID_DLINK    := $(BUILD_DIR)/tapid_dlink.o
+TAPID_TARGET   := $(BUILD_DIR)/tapid
+
+IPC_E2E_SRCS   := tests/ipc_e2e_runner.cu
+IPC_E2E_OBJ    := $(BUILD_DIR)/ipc_e2e_runner.o
+IPC_E2E_DLINK  := $(BUILD_DIR)/ipc_e2e_dlink.o
+IPC_E2E_TARGET := $(BUILD_DIR)/ipc_e2e_runner
 PHASE3_E2E_SRCS   := tests/phase3_e2e_runner.cu
 PHASE3_E2E_OBJ    := $(BUILD_DIR)/phase3_e2e_runner.o
 PHASE3_E2E_DLINK  := $(BUILD_DIR)/phase3_e2e_dlink.o
@@ -41,16 +53,18 @@ PHASE4_E2E_OBJ    := $(BUILD_DIR)/phase4_e2e_runner.o
 PHASE4_E2E_DLINK  := $(BUILD_DIR)/phase4_e2e_dlink.o
 PHASE4_E2E_TARGET := $(BUILD_DIR)/phase4_e2e_runner
 
-.PHONY: all clean phase3-e2e phase4-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts docker-test docker-shell
+.PHONY: all clean phase3-e2e phase4-e2e tapid ipc-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
 phase4-e2e: $(PHASE4_E2E_TARGET)
+tapid: $(TAPID_TARGET)
+ipc-e2e: $(IPC_E2E_TARGET)
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-$(TARGET): $(ALL_CU_OBJS) $(CPP_OBJS) $(DLINK_OBJ)
+$(TARGET): $(LIB_CU_OBJS) $(BUILD_DIR)/main.o $(CPP_OBJS) $(DLINK_OBJ)
 	$(NVCC) $(NVCC_FLAGS) -o $@ $^
 
 # compile CUDA files from src/
@@ -70,8 +84,23 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -x c++ -c $< -o $@
 
 # device link step (required with -rdc=true across multiple .cu files)
-$(DLINK_OBJ): $(ALL_CU_OBJS) | $(BUILD_DIR)
+# Only the default-app entrypoint (main.o); excludes tapid_main.o.
+$(DLINK_OBJ): $(LIB_CU_OBJS) $(BUILD_DIR)/main.o | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+
+# tapid service daemon — links the tapid_main entrypoint, not main.o
+$(TAPID_DLINK): $(LIB_CU_OBJS) $(TAPID_MAIN_OBJ) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+
+$(TAPID_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(TAPID_MAIN_OBJ) $(TAPID_DLINK)
+	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+
+# IPC end-to-end runner (in-process server + raw-socket client)
+$(IPC_E2E_DLINK): $(LIB_CU_OBJS) $(IPC_E2E_OBJ) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+
+$(IPC_E2E_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(IPC_E2E_OBJ) $(IPC_E2E_DLINK)
+	$(NVCC) $(NVCC_FLAGS) -o $@ $^
 
 $(PHASE3_E2E_DLINK): $(LIB_CU_OBJS) $(PHASE3_E2E_OBJ) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@

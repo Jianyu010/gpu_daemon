@@ -15,6 +15,7 @@
 #include "device_agent.cuh"
 #include "coordinate_daemons.cuh"
 #include "result_store.cuh"
+#include "ipc_server.cuh"
 
 class HostScheduler {
 public:
@@ -71,6 +72,14 @@ public:
     // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
     RuntimeConfig ReadAgentRtCfg(int logical_id) const;
 
+    // Phase 4.5 — IPC socket service. StartIpcServer binds a Unix Domain Socket
+    // and serves SubmitToken/FetchResult/set_pipeline/update_* over it. Call after
+    // LaunchAll(); StopIpcServer before Shutdown(). Returns false on bind failure.
+    bool StartIpcServer(const std::string& socket_path = "/tmp/tapid.sock");
+    void StopIpcServer();
+    // True once a client has sent a SHUTDOWN request over the socket.
+    bool IpcShutdownRequested() const;
+
 private:
     void EnablePeerAccess();
     void AllocateSharedRouterMap();
@@ -114,6 +123,8 @@ private:
     std::thread  feeder_thread_;
     std::thread  self_test_thread_;
     std::atomic<uint64_t> next_auto_id_{0};
+
+    std::unique_ptr<IpcServer> ipc_server_;
 };
 
 #endif // HOST_SCHEDULER_CUH
