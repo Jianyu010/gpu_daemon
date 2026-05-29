@@ -119,6 +119,7 @@ public:
     HostMemcpyQueue*  GetDeviceHMQ()          const { return d_hmq_; }
     HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
     PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
+    PipelineDescriptor* GetHostPipeline()      const { return h_pipeline_; }  // pinned-mapped, host-readable
     RuntimeConfig*      GetDeviceRtCfg()       const { return d_rt_cfg_; }
     HostCommandQueue*   GetDeviceHCQ()        const { return d_hcq_; }
     BatchContext*       GetDeviceBatchContext() const { return d_batch_ctx_; }

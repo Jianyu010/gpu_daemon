@@ -72,6 +72,12 @@ public:
     // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
     RuntimeConfig ReadAgentRtCfg(int logical_id) const;
 
+    // Read back PipelineDescriptor fields (pinned-mapped, host-readable) for a
+    // single logical device (test/debug use). PipelineDescriptor is non-copyable
+    // (atomic version), so fields are returned via out-params.
+    void ReadAgentPipeline(int logical_id, uint32_t* version, uint32_t* n_stages,
+                           FuncType* first_func) const;
+
     // Phase 4.5 — IPC socket service. StartIpcServer binds a Unix Domain Socket
     // and serves SubmitToken/FetchResult/set_pipeline/update_* over it. Call after
     // LaunchAll(); StopIpcServer before Shutdown(). Returns false on bind failure.

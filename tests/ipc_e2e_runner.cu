@@ -11,6 +11,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -29,14 +30,22 @@ namespace {
 
 constexpr const char* kSocketPath = "/tmp/tapid_ipc_e2e.sock";
 
+// Order matters:
+//  - data-submitting cases (submit-fetch, concurrent) run BEFORE any pipeline/
+//    directive mutation, so they exercise the known-good default pipeline and
+//    can't be tripped by unsupported ops (Softmax tile-independence = Gap D,
+//    SplitK = reserved).
+//  - "shutdown" must run last (it flips the server's shutdown flag).
 constexpr const char* kAllCases[] = {
-    "ping", "submit-fetch", "update-config", "set-pipeline",
+    "ping", "submit-fetch", "concurrent", "update-config", "update-directive",
+    "set-pipeline", "fetch-timeout", "bad-frame", "shutdown",
 };
 
 void PrintUsage(const char* argv0) {
     std::fprintf(stderr,
         "Usage: %s <gpu0> ... <gpuN> [--case <name> | --all]\n"
-        "Cases: ping, submit-fetch, update-config, set-pipeline\n",
+        "Cases: ping, submit-fetch, update-config, update-directive, set-pipeline,\n"
+        "       fetch-timeout, bad-frame, concurrent, shutdown\n",
         argv0);
 }
 
@@ -189,28 +198,199 @@ bool CaseUpdateConfig(int fd) {
     return ok1 && ok2 && ok3;
 }
 
-bool CaseSetPipeline(int fd) {
-    // Single-stage Gemm pipeline. Exercises the 324-byte SetPipelinePayload wire path.
-    SetPipelinePayload sp{};
-    sp.n_stages = 1;
-    sp.stages[0].func = FuncType::Gemm;
-    sp.stages[0].directive = DirectiveType::Standard2D;
-    sp.stages[0].dep = StageDependency::TileLocal;
-    if (!SendReq(fd, IpcRequestType::SetPipeline, &sp, sizeof(sp))) return false;
+bool CaseUpdateDirective(int fd) {
+    // Patch stage 0 to a Gemm/SplitK directive with explicit tile params.
+    UpdateDirectivePayload ud{};
+    ud.stage_idx = 0;
+    ud.directive.func = FuncType::Gemm;
+    ud.directive.directive = DirectiveType::SplitK;
+    ud.directive.dep = StageDependency::TileLocal;
+    ud.directive.params.gemm = {128u, 64u, 32u, 1u};
+    if (!SendReq(fd, IpcRequestType::UpdateDirective, &ud, sizeof(ud))) return false;
     uint8_t status; std::vector<uint8_t> payload;
     if (!RecvResp(fd, status, payload)) return false;
     bool ok = status == static_cast<uint8_t>(IpcStatus::Ok);
-    std::printf("[ipc set-pipeline] 1-stage Gemm status=%u (%s) %s\n", status,
+    std::printf("[ipc update-directive] stage0 Gemm/SplitK status=%u (%s) %s\n", status,
                 payload.empty() ? "" : reinterpret_cast<const char*>(payload.data()),
                 ok ? "PASS" : "FAIL");
     return ok;
 }
 
-bool RunCase(int fd, const std::string& name) {
-    if (name == "ping")          return CasePing(fd);
-    if (name == "submit-fetch")  return CaseSubmitFetch(fd);
-    if (name == "update-config") return CaseUpdateConfig(fd);
-    if (name == "set-pipeline")  return CaseSetPipeline(fd);
+// Multi-stage SetPipeline + readback: verify the descriptor actually changed
+// (n_stages, first func, and version bump) on every device.
+bool CaseSetPipeline(int fd, HostScheduler& sched) {
+    uint32_t ver_before = 0;
+    sched.ReadAgentPipeline(0, &ver_before, nullptr, nullptr);
+
+    SetPipelinePayload sp{};
+    sp.n_stages = 3;
+    const FuncType funcs[3] = {FuncType::Gemm, FuncType::Softmax, FuncType::GELU};
+    // A contiguous run of non-FullBarrier stages must not exceed
+    // MAX_BARRIER_FREE_DEPTH (=2). Break the run with a FullBarrier on stage 1.
+    const StageDependency deps[3] = {
+        StageDependency::TileLocal,
+        StageDependency::FullBarrier,
+        StageDependency::TileLocal,
+    };
+    for (int i = 0; i < 3; i++) {
+        sp.stages[i].func = funcs[i];
+        sp.stages[i].directive = DirectiveType::Standard2D;
+        sp.stages[i].dep = deps[i];
+    }
+    if (!SendReq(fd, IpcRequestType::SetPipeline, &sp, sizeof(sp))) return false;
+    uint8_t status; std::vector<uint8_t> payload;
+    if (!RecvResp(fd, status, payload)) return false;
+    bool ack_ok = status == static_cast<uint8_t>(IpcStatus::Ok);
+    std::printf("[ipc set-pipeline] 3-stage status=%u (%s) %s\n", status,
+                payload.empty() ? "" : reinterpret_cast<const char*>(payload.data()),
+                ack_ok ? "PASS" : "FAIL");
+    if (!ack_ok) return false;
+
+    // Readback on every device — confirms the descriptor was applied, not just acked.
+    bool readback_ok = true;
+    for (int dev = 0; dev < (int)N_DEVICES; dev++) {
+        uint32_t ver = 0, n = 0; FuncType first = FuncType::MatrixSum;
+        sched.ReadAgentPipeline(dev, &ver, &n, &first);
+        bool dev_ok = (n == 3) && (first == FuncType::Gemm) && (ver > ver_before);
+        std::printf("[ipc set-pipeline] readback dev%d n_stages=%u first=%d version=%u (was %u) %s\n",
+                    dev, n, (int)first, ver, ver_before, dev_ok ? "PASS" : "FAIL");
+        readback_ok = readback_ok && dev_ok;
+    }
+    return readback_ok;
+}
+
+bool CaseFetchTimeout(int fd) {
+    // Fetch a request_id that was never submitted -> server blocks then TIMEOUT.
+    IpcFetchResultRequest fr{0xDEAD'BEEFULL, 500u};
+    if (!SendReq(fd, IpcRequestType::FetchResult, &fr, sizeof(fr))) return false;
+    uint8_t status; std::vector<uint8_t> payload;
+    if (!RecvResp(fd, status, payload)) return false;
+    bool ok = status == static_cast<uint8_t>(IpcStatus::Timeout);
+    std::printf("[ipc fetch-timeout] unknown id -> status=%u %s\n", status,
+                ok ? "PASS (Timeout)" : "FAIL");
+    return ok;
+}
+
+bool CaseBadFrame(const std::string& path) {
+    bool pass = true;
+
+    // (a) Valid magic, unknown request type -> server replies Error, keeps connection.
+    {
+        int f = ConnectClient(path);
+        if (f < 0) return false;
+        IpcRequestHeader hdr{};
+        hdr.magic = IPC_MAGIC;
+        hdr.type = 0x7F;  // unknown
+        hdr.payload_len = 0;
+        WriteAll(f, &hdr, sizeof(hdr));
+        uint8_t status; std::vector<uint8_t> payload;
+        bool got = RecvResp(f, status, payload);
+        bool ok = got && status == static_cast<uint8_t>(IpcStatus::Error);
+        std::printf("[ipc bad-frame] unknown-type -> status=%u (%s) %s\n",
+                    got ? status : 255,
+                    payload.empty() ? "" : reinterpret_cast<const char*>(payload.data()),
+                    ok ? "PASS" : "FAIL");
+        pass = pass && ok;
+        ::close(f);
+    }
+
+    // (b) Bad magic -> server drops the connection (no valid response).
+    {
+        int f = ConnectClient(path);
+        if (f < 0) return false;
+        IpcRequestHeader hdr{};
+        hdr.magic = 0xBADCAFE;
+        hdr.type = static_cast<uint8_t>(IpcRequestType::Ping);
+        hdr.payload_len = 0;
+        WriteAll(f, &hdr, sizeof(hdr));
+        IpcResponseHeader resp{};
+        bool got = ReadAll(f, &resp, sizeof(resp));  // expect EOF (false)
+        bool ok = !got;
+        std::printf("[ipc bad-frame] bad-magic -> connection %s %s\n",
+                    ok ? "closed" : "stayed open", ok ? "PASS" : "FAIL");
+        pass = pass && ok;
+        ::close(f);
+    }
+    return pass;
+}
+
+// Two concurrent clients each submit a distinct request_id and fetch their own
+// result. Verifies ResultStore isolation (request_id keying) under concurrency.
+bool CaseConcurrent(const std::string& path) {
+    const uint32_t n = static_cast<uint32_t>(EXPERT_DIM_0 * EXPERT_DIM_0);
+    std::atomic<int> ok_count{0};
+
+    auto worker = [&](uint64_t req_id, uint32_t expert) {
+        int f = ConnectClient(path);
+        if (f < 0) return;
+        // ping first
+        if (!SendReq(f, IpcRequestType::Ping, nullptr, 0)) { ::close(f); return; }
+        uint8_t st; std::vector<uint8_t> pl;
+        if (!RecvResp(f, st, pl) || st != static_cast<uint8_t>(IpcStatus::Pong)) { ::close(f); return; }
+
+        std::vector<uint8_t> buf(sizeof(IpcSubmitTokenPayload) + (size_t)n * sizeof(float));
+        auto* p = reinterpret_cast<IpcSubmitTokenPayload*>(buf.data());
+        p->request_id = req_id; p->expert_hint = expert; p->n_floats = n;
+        std::vector<float> data(n, TEST_INPUT_VALUE);
+        std::memcpy(buf.data() + sizeof(IpcSubmitTokenPayload), data.data(),
+                    (size_t)n * sizeof(float));
+        if (!SendReq(f, IpcRequestType::SubmitToken, buf.data(), buf.size())) { ::close(f); return; }
+        if (!RecvResp(f, st, pl) || st != static_cast<uint8_t>(IpcStatus::Ok)) { ::close(f); return; }
+
+        IpcFetchResultRequest fr{req_id, 20000u};
+        if (!SendReq(f, IpcRequestType::FetchResult, &fr, sizeof(fr))) { ::close(f); return; }
+        if (!RecvResp(f, st, pl) || st != static_cast<uint8_t>(IpcStatus::Ok)) { ::close(f); return; }
+        if (pl.size() >= sizeof(IpcFetchResultResponse)) {
+            auto* rh = reinterpret_cast<IpcFetchResultResponse*>(pl.data());
+            if (rh->request_id == req_id && rh->n_floats > 0) ok_count.fetch_add(1);
+        }
+        ::close(f);
+    };
+
+    std::printf("[ipc concurrent] launching 2 clients (distinct request_ids)...\n");
+    std::thread t1(worker, 0xC0DE'0001ULL, 1u);
+    std::thread t2(worker, 0xC0DE'0002ULL, 2u);
+    t1.join();
+    t2.join();
+    bool ok = ok_count.load() == 2;
+    std::printf("[ipc concurrent] %d/2 clients got their own correct result %s\n",
+                ok_count.load(), ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+// Sends a SHUTDOWN frame on a dedicated connection and verifies the server set
+// its shutdown flag. Runs last. Does NOT call scheduler.Shutdown() — main does.
+bool CaseShutdown(const std::string& path, HostScheduler& sched) {
+    int f = ConnectClient(path);
+    if (f < 0) return false;
+    if (!SendReq(f, IpcRequestType::Shutdown, nullptr, 0)) { ::close(f); return false; }
+    uint8_t status; std::vector<uint8_t> payload;
+    bool got = RecvResp(f, status, payload);
+    ::close(f);
+    bool ack_ok = got && status == static_cast<uint8_t>(IpcStatus::Ok);
+
+    // Flag is set on the server thread; poll briefly.
+    bool flag_ok = false;
+    for (int i = 0; i < 50 && !flag_ok; i++) {
+        flag_ok = sched.IpcShutdownRequested();
+        if (!flag_ok) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::printf("[ipc shutdown] ack=%s flag=%s %s\n",
+                ack_ok ? "Ok" : "bad", flag_ok ? "set" : "unset",
+                (ack_ok && flag_ok) ? "PASS" : "FAIL");
+    return ack_ok && flag_ok;
+}
+
+bool RunCase(int fd, const std::string& path, HostScheduler& sched, const std::string& name) {
+    if (name == "ping")             return CasePing(fd);
+    if (name == "submit-fetch")     return CaseSubmitFetch(fd);
+    if (name == "update-config")    return CaseUpdateConfig(fd);
+    if (name == "update-directive") return CaseUpdateDirective(fd);
+    if (name == "set-pipeline")     return CaseSetPipeline(fd, sched);
+    if (name == "fetch-timeout")    return CaseFetchTimeout(fd);
+    if (name == "bad-frame")        return CaseBadFrame(path);
+    if (name == "concurrent")       return CaseConcurrent(path);
+    if (name == "shutdown")         return CaseShutdown(path, sched);
     std::fprintf(stderr, "[ipc-e2e] unknown case: %s\n", name.c_str());
     return false;
 }
@@ -259,7 +439,7 @@ int main(int argc, char** argv) {
     bool all_passed = true;
     for (const std::string& c : cases) {
         std::cout << "[ipc-e2e] RUN " << c << std::endl;
-        bool passed = RunCase(fd, c);
+        bool passed = RunCase(fd, kSocketPath, scheduler, c);
         std::cout << "[ipc-e2e] RESULT " << c << " " << (passed ? "PASS" : "FAIL") << std::endl;
         all_passed = all_passed && passed;
     }

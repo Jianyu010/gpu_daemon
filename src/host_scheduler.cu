@@ -331,6 +331,15 @@ RuntimeConfig HostScheduler::ReadAgentRtCfg(int logical_id) const
     return h;
 }
 
+void HostScheduler::ReadAgentPipeline(int logical_id, uint32_t* version,
+                                      uint32_t* n_stages, FuncType* first_func) const
+{
+    const PipelineDescriptor* p = agents_[logical_id]->GetHostPipeline();
+    if (version)    *version    = p->version.load(cuda::memory_order_acquire);
+    if (n_stages)   *n_stages   = p->n_stages;
+    if (first_func) *first_func = p->stages[0].func;
+}
+
 bool HostScheduler::StartIpcServer(const std::string& socket_path)
 {
     if (ipc_server_) return true;  // already running

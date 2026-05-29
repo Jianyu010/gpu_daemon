@@ -293,21 +293,37 @@ checked="" /><code>python/setup.py</code> or <code>pyproject.toml</code>
 <ul class="task-list">
 <li><label><input type="checkbox"
 checked="" /><code>tests/ipc_e2e_runner.cu</code> — single C++ runner
-with <code>--case</code>/<code>--all</code>; covers all four cases below
-(replaces the originally-planned separate
-<code>ipc_roundtrip_test</code>/<code>ipc_submit_fetch_test</code>)</label>
+with <code>--case</code>/<code>--all</code>; every request type and the
+error/edge paths are covered. Cases run data-submitting work before any
+pipeline mutation so unsupported ops can't cause false failures:</label>
 <ul class="task-list">
-<li><label><input type="checkbox" checked="" /><code>ping</code> —
-connect raw socket, send PING, verify PONG + measure rtt</label></li>
+<li><label><input type="checkbox" checked="" /><code>ping</code> — PING
+→ PONG + rtt</label></li>
 <li><label><input type="checkbox" checked="" /><code>submit-fetch</code>
-— submit a full token batch (67,108,864 floats, expert 1), fetch result,
-verify n_floats and request_id</label></li>
+— full token batch (67,108,864 floats, expert 1) → fetch, verify
+n_floats + request_id</label></li>
+<li><label><input type="checkbox" checked="" /><code>concurrent</code> —
+2 simultaneous clients, distinct request_ids, each fetches its own
+correct result (ResultStore isolation)</label></li>
 <li><label><input type="checkbox"
-checked="" /><code>update-config</code> — valid update → Ok, restore →
-Ok, zero value → Error(InvalidPayload)</label></li>
+checked="" /><code>update-config</code> — valid → Ok, restore → Ok, zero
+→ Error(InvalidPayload)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>update-directive</code> — patch stage 0 to
+Gemm/SplitK → Ok</label></li>
 <li><label><input type="checkbox" checked="" /><code>set-pipeline</code>
-— 1-stage Gemm via 324-byte SetPipelinePayload wire path →
-Ok</label></li>
+— 3-stage (Gemm / Softmax+FullBarrier / GELU) via 324-byte payload → Ok,
+then <strong>readback on all devices</strong> confirms n_stages=3, first
+func=Gemm, version bumped</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>fetch-timeout</code> — fetch an unsubmitted
+request_id → Timeout</label></li>
+<li><label><input type="checkbox" checked="" /><code>bad-frame</code> —
+unknown request type → Error frame (connection survives); bad magic →
+server drops connection</label></li>
+<li><label><input type="checkbox" checked="" /><code>shutdown</code> —
+SHUTDOWN frame → Ok ack + server <code>IpcShutdownRequested()</code>
+flag set</label></li>
 </ul></li>
 <li><label><input type="checkbox"
 checked="" /><code>python/tests/test_daemon_client.py</code> — live
@@ -333,9 +349,11 @@ id="verification-node_h200-l20x-sm_89-cuda-130-3-gpu-2026-05-29">Verification
 checked="" /><code>make ipc-e2e tapid all phase4-e2e ARCH=sm_89</code> —
 all targets build clean</label></li>
 <li><label><input type="checkbox"
-checked="" /><code>ipc_e2e_runner 0 1 2 --all</code> →
-ping/submit-fetch/update-config/set-pipeline <strong>ALL PASS</strong>
-(submit-fetch returned 122880 floats, first=2.000)</label></li>
+checked="" /><code>ipc_e2e_runner 0 1 2 --all</code> → <strong>9/9 ALL
+PASS</strong> (ping, submit-fetch [122880 floats, first=2.000],
+concurrent [2/2 isolated], update-config, update-directive, set-pipeline
+[readback version 2→4 on all 3 devices], fetch-timeout, bad-frame [both
+sub-cases], shutdown [flag set])</label></li>
 <li><label><input type="checkbox"
 checked="" /><code>tapid start 0 1 2 --socket /tmp/tapid.sock</code>
 runs as service, writes <code>/tmp/tapid.pid</code>, binds
@@ -353,10 +371,11 @@ MiB), no zombie process</label></li>
 <li><label><input type="checkbox" checked="" />Phase 4 regression
 (<code>phase4_e2e_runner --all</code>) still PASS with IpcServer linked
 in</label></li>
-<li><label><input type="checkbox" />Concurrent multi-client stress
-(multiple simultaneous <code>DaemonClient</code>s) — not yet exercised;
-ResultStore is request_id-keyed and HandleClient is per-thread, but
-concurrency under load remains unverified</label></li>
+<li><label><input type="checkbox" checked="" />Concurrent multi-client
+(2 simultaneous <code>DaemonClient</code>s, distinct request_ids) —
+verified result isolation via the <code>concurrent</code> E2E case.
+Heavier stress (many clients, sustained load) still left for future
+hardening.</label></li>
 </ul>
 <hr />
 <h2 id="notes--findings">Notes / Findings</h2>
@@ -385,6 +404,23 @@ check.</li>
 <code>tapid_main.cu</code> both define <code>main()</code>. Makefile now
 keeps an <code>ENTRY_OBJS</code> set excluded from
 <code>LIB_CU_OBJS</code>; each binary links exactly one entrypoint.</li>
+<li><strong>SetPipeline validation contract (test bug, not code
+bug):</strong> <code>ApplySetPipeline</code> rejects any contiguous run
+of non-<code>FullBarrier</code> stages longer than
+<code>MAX_BARRIER_FREE_DEPTH</code> (=2) with
+<code>InvalidPayload</code> — the intermediate-buffer pool is only
+<code>MAX_BARRIER_FREE_DEPTH+1</code> deep. A 3-stage
+all-<code>TileLocal</code> pipeline is therefore invalid; insert a
+<code>FullBarrier</code> to break the run. The E2E
+<code>set-pipeline</code> case uses Gemm / Softmax(FullBarrier) /
+GELU.</li>
+<li><strong>Readback for set-pipeline:</strong> added
+<code>DeviceAgent::GetHostPipeline()</code> (pinned-mapped,
+host-readable) and
+<code>HostScheduler::ReadAgentPipeline(id, &amp;version, &amp;n_stages, &amp;first_func)</code>
+(out-params because <code>PipelineDescriptor</code> holds a non-copyable
+atomic). Used by the E2E case to confirm the descriptor actually
+changed, not just that the command was acked.</li>
 </ul>
 </div>
 </body>

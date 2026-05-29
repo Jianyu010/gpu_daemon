@@ -58,24 +58,29 @@
 - [x] `python/setup.py` or `pyproject.toml` — installable package, no C extension needed
 
 ### Tests
-- [x] `tests/ipc_e2e_runner.cu` — single C++ runner with `--case`/`--all`; covers all four cases below (replaces the originally-planned separate `ipc_roundtrip_test`/`ipc_submit_fetch_test`)
-  - [x] `ping` — connect raw socket, send PING, verify PONG + measure rtt
-  - [x] `submit-fetch` — submit a full token batch (67,108,864 floats, expert 1), fetch result, verify n_floats and request_id
-  - [x] `update-config` — valid update → Ok, restore → Ok, zero value → Error(InvalidPayload)
-  - [x] `set-pipeline` — 1-stage Gemm via 324-byte SetPipelinePayload wire path → Ok
+- [x] `tests/ipc_e2e_runner.cu` — single C++ runner with `--case`/`--all`; every request type and the error/edge paths are covered. Cases run data-submitting work before any pipeline mutation so unsupported ops can't cause false failures:
+  - [x] `ping` — PING → PONG + rtt
+  - [x] `submit-fetch` — full token batch (67,108,864 floats, expert 1) → fetch, verify n_floats + request_id
+  - [x] `concurrent` — 2 simultaneous clients, distinct request_ids, each fetches its own correct result (ResultStore isolation)
+  - [x] `update-config` — valid → Ok, restore → Ok, zero → Error(InvalidPayload)
+  - [x] `update-directive` — patch stage 0 to Gemm/SplitK → Ok
+  - [x] `set-pipeline` — 3-stage (Gemm / Softmax+FullBarrier / GELU) via 324-byte payload → Ok, then **readback on all devices** confirms n_stages=3, first func=Gemm, version bumped
+  - [x] `fetch-timeout` — fetch an unsubmitted request_id → Timeout
+  - [x] `bad-frame` — unknown request type → Error frame (connection survives); bad magic → server drops connection
+  - [x] `shutdown` — SHUTDOWN frame → Ok ack + server `IpcShutdownRequested()` flag set
 - [x] `python/tests/test_daemon_client.py` — live Python test: `DaemonClient.ping()`, `update_config` round-trip, `submit` + `fetch` roundtrip
 - [x] `python/tests/test_protocol_abi.py` — Python ABI guard: `STAGE_SIZE == 20`, header == 12 B, `unpack_stage(pack_stage(s)) == s`, frozen enum values
 - [x] C++ `static_assert` guards `sizeof(StageDirective)==20`, `SetPipelinePayload==324`, and (new) all packed IPC header/payload sizes
 
 ### Verification (Node_H200, L20X sm_89, CUDA 13.0, 3× GPU, 2026-05-29)
 - [x] `make ipc-e2e tapid all phase4-e2e ARCH=sm_89` — all targets build clean
-- [x] `ipc_e2e_runner 0 1 2 --all` → ping/submit-fetch/update-config/set-pipeline **ALL PASS** (submit-fetch returned 122880 floats, first=2.000)
+- [x] `ipc_e2e_runner 0 1 2 --all` → **9/9 ALL PASS** (ping, submit-fetch [122880 floats, first=2.000], concurrent [2/2 isolated], update-config, update-directive, set-pipeline [readback version 2→4 on all 3 devices], fetch-timeout, bad-frame [both sub-cases], shutdown [flag set])
 - [x] `tapid start 0 1 2 --socket /tmp/tapid.sock` runs as service, writes `/tmp/tapid.pid`, binds socket
 - [x] `tapid ping`/`tapid status` return PONG at ~0.04–0.10 ms on localhost
 - [x] Python `DaemonClient` over the live daemon: ping + update_config + submit(268 MB)/fetch → **ALL PASS**, correct GPU result
 - [x] `tapid stop` → SIGTERM → graceful shutdown: socket + PID file removed, GPUs freed (0 MiB), no zombie process
 - [x] Phase 4 regression (`phase4_e2e_runner --all`) still PASS with IpcServer linked in
-- [ ] Concurrent multi-client stress (multiple simultaneous `DaemonClient`s) — not yet exercised; ResultStore is request_id-keyed and HandleClient is per-thread, but concurrency under load remains unverified
+- [x] Concurrent multi-client (2 simultaneous `DaemonClient`s, distinct request_ids) — verified result isolation via the `concurrent` E2E case. Heavier stress (many clients, sustained load) still left for future hardening.
 
 ---
 
@@ -95,3 +100,12 @@
   readiness check.
 - **Build wiring:** `main.cu` and `tapid_main.cu` both define `main()`. Makefile now keeps
   an `ENTRY_OBJS` set excluded from `LIB_CU_OBJS`; each binary links exactly one entrypoint.
+- **SetPipeline validation contract (test bug, not code bug):** `ApplySetPipeline` rejects
+  any contiguous run of non-`FullBarrier` stages longer than `MAX_BARRIER_FREE_DEPTH` (=2)
+  with `InvalidPayload` — the intermediate-buffer pool is only `MAX_BARRIER_FREE_DEPTH+1`
+  deep. A 3-stage all-`TileLocal` pipeline is therefore invalid; insert a `FullBarrier` to
+  break the run. The E2E `set-pipeline` case uses Gemm / Softmax(FullBarrier) / GELU.
+- **Readback for set-pipeline:** added `DeviceAgent::GetHostPipeline()` (pinned-mapped,
+  host-readable) and `HostScheduler::ReadAgentPipeline(id, &version, &n_stages, &first_func)`
+  (out-params because `PipelineDescriptor` holds a non-copyable atomic). Used by the E2E
+  case to confirm the descriptor actually changed, not just that the command was acked.
