@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 4.5 — IPC Socket Implementation</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 4.5 — IPC Socket Implementation</span>
+  <a class="md-link" href="impl_ipc_socket.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-45--ipc-socket-implementation">Phase 4.5 — IPC Socket
+Implementation</h1>
+<h2 id="protocol-header-includeipc_protocolh">Protocol Header
+(include/ipc_protocol.h)</h2>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#pragma once</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;cstdint&gt;</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="at">static</span> <span class="kw">constexpr</span> <span class="dt">uint32_t</span> IPC_MAGIC <span class="op">=</span> <span class="bn">0x54415049</span><span class="op">;</span>  <span class="co">// &quot;TAPI&quot;</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> RequestType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    SubmitToken     <span class="op">=</span> <span class="bn">0x01</span><span class="op">,</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    SetPipeline     <span class="op">=</span> <span class="bn">0x02</span><span class="op">,</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>    UpdateDirective <span class="op">=</span> <span class="bn">0x03</span><span class="op">,</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>    UpdateConfig    <span class="op">=</span> <span class="bn">0x04</span><span class="op">,</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>    FetchResult     <span class="op">=</span> <span class="bn">0x05</span><span class="op">,</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    Ping            <span class="op">=</span> <span class="bn">0x06</span><span class="op">,</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>    Shutdown        <span class="op">=</span> <span class="bn">0x07</span><span class="op">,</span></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> ResponseStatus <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>    Ok      <span class="op">=</span> <span class="bn">0x00</span><span class="op">,</span></span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>    Timeout <span class="op">=</span> <span class="bn">0x01</span><span class="op">,</span></span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a>    Error   <span class="op">=</span> <span class="bn">0x02</span><span class="op">,</span></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>    Pong    <span class="op">=</span> <span class="bn">0x03</span><span class="op">,</span></span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a><span class="co">// All multi-byte fields are native byte order (same machine).</span></span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> RequestHeader <span class="op">{</span></span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    magic<span class="op">;</span>        <span class="co">// IPC_MAGIC</span></span>
+<span id="cb1-26"><a href="#cb1-26" aria-hidden="true" tabindex="-1"></a>    RequestType type<span class="op">;</span></span>
+<span id="cb1-27"><a href="#cb1-27" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>     _pad<span class="op">[</span><span class="dv">3</span><span class="op">];</span></span>
+<span id="cb1-28"><a href="#cb1-28" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    payload_len<span class="op">;</span>  <span class="co">// bytes following this header</span></span>
+<span id="cb1-29"><a href="#cb1-29" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-30"><a href="#cb1-30" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-31"><a href="#cb1-31" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ResponseHeader <span class="op">{</span></span>
+<span id="cb1-32"><a href="#cb1-32" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       magic<span class="op">;</span></span>
+<span id="cb1-33"><a href="#cb1-33" aria-hidden="true" tabindex="-1"></a>    ResponseStatus status<span class="op">;</span></span>
+<span id="cb1-34"><a href="#cb1-34" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span>        _pad<span class="op">[</span><span class="dv">3</span><span class="op">];</span></span>
+<span id="cb1-35"><a href="#cb1-35" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>       payload_len<span class="op">;</span></span>
+<span id="cb1-36"><a href="#cb1-36" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-37"><a href="#cb1-37" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-38"><a href="#cb1-38" aria-hidden="true" tabindex="-1"></a><span class="co">// Inline payload structs — cast from raw bytes after reading payload_len bytes.</span></span>
+<span id="cb1-39"><a href="#cb1-39" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-40"><a href="#cb1-40" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> SubmitTokenPayload <span class="op">{</span></span>
+<span id="cb1-41"><a href="#cb1-41" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span> request_id<span class="op">;</span>   <span class="co">// client-chosen; key for later FetchResult</span></span>
+<span id="cb1-42"><a href="#cb1-42" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> expert_hint<span class="op">;</span>  <span class="co">// routing hint; passed straight to SubmitToken</span></span>
+<span id="cb1-43"><a href="#cb1-43" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> n_floats<span class="op">;</span></span>
+<span id="cb1-44"><a href="#cb1-44" aria-hidden="true" tabindex="-1"></a>    <span class="co">// float data[n_floats] follows immediately in the socket stream</span></span>
+<span id="cb1-45"><a href="#cb1-45" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-46"><a href="#cb1-46" aria-hidden="true" tabindex="-1"></a><span class="co">// No SubmitTokenResponse struct: SubmitToken returns void. Server acks with an</span></span>
+<span id="cb1-47"><a href="#cb1-47" aria-hidden="true" tabindex="-1"></a><span class="co">// empty-payload OK frame. Client already owns request_id.</span></span>
+<span id="cb1-48"><a href="#cb1-48" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-49"><a href="#cb1-49" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> FetchResultRequest <span class="op">{</span></span>
+<span id="cb1-50"><a href="#cb1-50" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span> request_id<span class="op">;</span></span>
+<span id="cb1-51"><a href="#cb1-51" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> timeout_ms<span class="op">;</span></span>
+<span id="cb1-52"><a href="#cb1-52" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-53"><a href="#cb1-53" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-54"><a href="#cb1-54" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> FetchResultResponse <span class="op">{</span></span>
+<span id="cb1-55"><a href="#cb1-55" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint64_t</span> request_id<span class="op">;</span></span>
+<span id="cb1-56"><a href="#cb1-56" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> n_floats<span class="op">;</span></span>
+<span id="cb1-57"><a href="#cb1-57" aria-hidden="true" tabindex="-1"></a>    <span class="co">// float data[n_floats] follows immediately in the socket stream</span></span>
+<span id="cb1-58"><a href="#cb1-58" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>All control-plane payloads (SetPipeline, UpdateDirective,
+UpdateConfig) reuse the existing <code>SetPipelinePayload</code>,
+<code>UpdateDirectivePayload</code>, <code>UpdateConfigPayload</code>
+structs from <code>buffer_types.cuh</code> <strong>verbatim</strong> —
+the socket payload bytes ARE those structs. Wire format is
+byte-identical to the in-process command payload format. Reference (do
+not redefine — include <code>buffer_types.cuh</code>):</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co">// from buffer_types.cuh — DO NOT redefine in ipc_protocol.h</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> StageDirective <span class="op">{</span>           <span class="co">// fixed 20-byte ABI (static_assert enforced)</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    FuncType func<span class="op">;</span>                <span class="co">// uint8: MatrixSum,ElemMul,Gemm,Softmax,ReLU,GELU,SiLU</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    DirectiveType directive<span class="op">;</span>      <span class="co">// uint8: Standard2D, SplitK</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    StageDependency dep<span class="op">;</span>          <span class="co">// uint8: TileLocal,RowStripe,CrossStripe,FullBarrier</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span> reserved0<span class="op">;</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>    KernelParams params<span class="op">;</span>          <span class="co">// 16-byte union (gemm/norm/act/comm)</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> SetPipelinePayload <span class="op">{</span>       <span class="co">// 324 bytes: 4 + 16*20</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> n_stages<span class="op">;</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>    StageDirective stages<span class="op">[</span>MAX_PIPELINE_STAGES<span class="op">];</span>   <span class="co">// MAX = 16</span></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> UpdateDirectivePayload <span class="op">{</span>   <span class="co">// 24 bytes</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> stage_idx<span class="op">;</span></span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a>    StageDirective directive<span class="op">;</span></span>
+<span id="cb2-16"><a href="#cb2-16" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-17"><a href="#cb2-17" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> UpdateConfigPayload <span class="op">{</span>      <span class="co">// 8 bytes</span></span>
+<span id="cb2-18"><a href="#cb2-18" aria-hidden="true" tabindex="-1"></a>    ConfigField field<span class="op">;</span>            <span class="co">// uint32: 0..4</span></span>
+<span id="cb2-19"><a href="#cb2-19" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    value<span class="op">;</span></span>
+<span id="cb2-20"><a href="#cb2-20" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<blockquote>
+<p><strong>ABI note:</strong> server casts payload bytes → struct and
+calls the scheduler. Because <code>StageDirective</code> is a fixed
+20-byte layout enforced by <code>static_assert</code>, the Python client
+MUST pack the same byte layout (see protocol.py below). Any change to
+these structs breaks both the in-process command path AND the wire
+format — update both.</p>
+</blockquote>
+<hr />
+<h2 id="ipcserver-class-includeipc_servercuh">IpcServer Class
+(include/ipc_server.cuh)</h2>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#pragma once</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;atomic&gt;</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;string&gt;</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;thread&gt;</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> HostScheduler<span class="op">;</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> IpcServer <span class="op">{</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a><span class="kw">public</span><span class="op">:</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>    IpcServer<span class="op">(</span>HostScheduler<span class="op">*</span> sched<span class="op">,</span> <span class="bu">std::</span>string socket_path<span class="op">);</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>    <span class="op">~</span>IpcServer<span class="op">();</span></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> Start<span class="op">();</span></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> Stop<span class="op">();</span></span>
+<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-16"><a href="#cb3-16" aria-hidden="true" tabindex="-1"></a><span class="kw">private</span><span class="op">:</span></span>
+<span id="cb3-17"><a href="#cb3-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> AcceptLoop<span class="op">();</span></span>
+<span id="cb3-18"><a href="#cb3-18" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> HandleClient<span class="op">(</span><span class="dt">int</span> client_fd<span class="op">);</span></span>
+<span id="cb3-19"><a href="#cb3-19" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-20"><a href="#cb3-20" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Returns false on EOF or fatal error.</span></span>
+<span id="cb3-21"><a href="#cb3-21" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span> ReadFrame<span class="op">(</span><span class="dt">int</span> fd<span class="op">,</span> <span class="dt">uint8_t</span><span class="op">&amp;</span> type<span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">uint8_t</span><span class="op">&gt;&amp;</span> payload<span class="op">);</span></span>
+<span id="cb3-22"><a href="#cb3-22" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span> WriteFrame<span class="op">(</span><span class="dt">int</span> fd<span class="op">,</span> <span class="dt">uint8_t</span> status<span class="op">,</span> <span class="at">const</span> <span class="dt">void</span><span class="op">*</span> data<span class="op">,</span> <span class="dt">size_t</span> len<span class="op">);</span></span>
+<span id="cb3-23"><a href="#cb3-23" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span> WriteError<span class="op">(</span><span class="dt">int</span> fd<span class="op">,</span> <span class="at">const</span> <span class="dt">char</span><span class="op">*</span> msg<span class="op">);</span></span>
+<span id="cb3-24"><a href="#cb3-24" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> WriteResult<span class="op">(</span><span class="dt">int</span> fd<span class="op">,</span> HostCommandResult r<span class="op">);</span>   <span class="co">// maps result enum → frame</span></span>
+<span id="cb3-25"><a href="#cb3-25" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-26"><a href="#cb3-26" aria-hidden="true" tabindex="-1"></a>    HostScheduler<span class="op">*</span>    <span class="va">sched_</span><span class="op">;</span></span>
+<span id="cb3-27"><a href="#cb3-27" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>string       <span class="va">socket_path_</span><span class="op">;</span></span>
+<span id="cb3-28"><a href="#cb3-28" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span>               <span class="va">server_fd_</span><span class="op">{-</span><span class="dv">1</span><span class="op">};</span></span>
+<span id="cb3-29"><a href="#cb3-29" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>atomic<span class="op">&lt;</span><span class="dt">bool</span><span class="op">&gt;</span> <span class="va">running_</span><span class="op">{</span><span class="kw">false</span><span class="op">};</span></span>
+<span id="cb3-30"><a href="#cb3-30" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>thread       <span class="va">accept_thread_</span><span class="op">;</span></span>
+<span id="cb3-31"><a href="#cb3-31" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<hr />
+<h2 id="ipcserver-implementation-notes-srcipc_servercu">IpcServer
+Implementation Notes (src/ipc_server.cu)</h2>
+<h3 id="socket-setup-in-start">Socket setup in <code>Start()</code></h3>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> IpcServer<span class="op">::</span>Start<span class="op">()</span> <span class="op">{</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    <span class="va">server_fd_</span> <span class="op">=</span> socket<span class="op">(</span>AF_UNIX<span class="op">,</span> SOCK_STREAM<span class="op">,</span> <span class="dv">0</span><span class="op">);</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ... error check ...</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>    <span class="kw">struct</span> sockaddr_un addr<span class="op">{};</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>    addr<span class="op">.</span>sun_family <span class="op">=</span> AF_UNIX<span class="op">;</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>    strncpy<span class="op">(</span>addr<span class="op">.</span>sun_path<span class="op">,</span> <span class="va">socket_path_</span><span class="op">.</span>c_str<span class="op">(),</span> <span class="kw">sizeof</span><span class="op">(</span>addr<span class="op">.</span>sun_path<span class="op">)</span> <span class="op">-</span> <span class="dv">1</span><span class="op">);</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>    unlink<span class="op">(</span><span class="va">socket_path_</span><span class="op">.</span>c_str<span class="op">());</span>  <span class="co">// remove stale socket file if present</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>    bind<span class="op">(</span><span class="va">server_fd_</span><span class="op">,</span> <span class="op">(</span><span class="kw">struct</span> sockaddr<span class="op">*)&amp;</span>addr<span class="op">,</span> <span class="kw">sizeof</span><span class="op">(</span>addr<span class="op">));</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>    listen<span class="op">(</span><span class="va">server_fd_</span><span class="op">,</span> <span class="co">/*backlog=*/</span><span class="dv">16</span><span class="op">);</span></span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a>    <span class="va">running_</span><span class="op">.</span>store<span class="op">(</span><span class="kw">true</span><span class="op">);</span></span>
+<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a>    <span class="va">accept_thread_</span> <span class="op">=</span> <span class="bu">std::</span>thread<span class="op">(&amp;</span>IpcServer<span class="op">::</span>AcceptLoop<span class="op">,</span> <span class="kw">this</span><span class="op">);</span></span>
+<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<h3 id="accept-loop">Accept loop</h3>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> IpcServer<span class="op">::</span>AcceptLoop<span class="op">()</span> <span class="op">{</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">while</span> <span class="op">(</span><span class="va">running_</span><span class="op">.</span>load<span class="op">())</span> <span class="op">{</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>        <span class="co">// Use select() with 1-second timeout so Stop() is noticed promptly.</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>        fd_set rfds<span class="op">;</span> FD_ZERO<span class="op">(&amp;</span>rfds<span class="op">);</span> FD_SET<span class="op">(</span><span class="va">server_fd_</span><span class="op">,</span> <span class="op">&amp;</span>rfds<span class="op">);</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>        <span class="kw">struct</span> timeval tv<span class="op">{</span><span class="dv">1</span><span class="op">,</span> <span class="dv">0</span><span class="op">};</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="op">(</span>select<span class="op">(</span><span class="va">server_fd_</span> <span class="op">+</span> <span class="dv">1</span><span class="op">,</span> <span class="op">&amp;</span>rfds<span class="op">,</span> <span class="kw">nullptr</span><span class="op">,</span> <span class="kw">nullptr</span><span class="op">,</span> <span class="op">&amp;</span>tv<span class="op">)</span> <span class="op">&lt;=</span> <span class="dv">0</span><span class="op">)</span> <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a>        <span class="dt">int</span> client_fd <span class="op">=</span> accept<span class="op">(</span><span class="va">server_fd_</span><span class="op">,</span> <span class="kw">nullptr</span><span class="op">,</span> <span class="kw">nullptr</span><span class="op">);</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="op">(</span>client_fd <span class="op">&lt;</span> <span class="dv">0</span><span class="op">)</span> <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>        <span class="bu">std::</span>thread<span class="op">([</span><span class="kw">this</span><span class="op">,</span> client_fd<span class="op">]()</span> <span class="op">{</span> HandleClient<span class="op">(</span>client_fd<span class="op">);</span> <span class="op">}).</span>detach<span class="op">();</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<h3 id="frame-codec">Frame codec</h3>
+<p><code>ReadFrame</code> must handle partial reads (TCP-like guarantee
+for stream sockets):</p>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="dt">bool</span> IpcServer<span class="op">::</span>ReadFrame<span class="op">(</span><span class="dt">int</span> fd<span class="op">,</span> <span class="dt">uint8_t</span><span class="op">&amp;</span> type<span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">uint8_t</span><span class="op">&gt;&amp;</span> payload<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>    RequestHeader hdr<span class="op">{};</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(!</span>ReadExact<span class="op">(</span>fd<span class="op">,</span> <span class="op">&amp;</span>hdr<span class="op">,</span> <span class="kw">sizeof</span><span class="op">(</span>hdr<span class="op">)))</span> <span class="cf">return</span> <span class="kw">false</span><span class="op">;</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>hdr<span class="op">.</span>magic <span class="op">!=</span> IPC_MAGIC<span class="op">)</span> <span class="cf">return</span> <span class="kw">false</span><span class="op">;</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>    type <span class="op">=</span> <span class="kw">static_cast</span><span class="op">&lt;</span><span class="dt">uint8_t</span><span class="op">&gt;(</span>hdr<span class="op">.</span>type<span class="op">);</span></span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a>    payload<span class="op">.</span>resize<span class="op">(</span>hdr<span class="op">.</span>payload_len<span class="op">);</span></span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> hdr<span class="op">.</span>payload_len <span class="op">==</span> <span class="dv">0</span> <span class="op">||</span> ReadExact<span class="op">(</span>fd<span class="op">,</span> payload<span class="op">.</span>data<span class="op">(),</span> hdr<span class="op">.</span>payload_len<span class="op">);</span></span>
+<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a><span class="co">// ReadExact: loop until all bytes received or error/EOF.</span></span>
+<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a><span class="at">static</span> <span class="dt">bool</span> ReadExact<span class="op">(</span><span class="dt">int</span> fd<span class="op">,</span> <span class="dt">void</span><span class="op">*</span> buf<span class="op">,</span> <span class="dt">size_t</span> n<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">size_t</span> done <span class="op">=</span> <span class="dv">0</span><span class="op">;</span></span>
+<span id="cb6-14"><a href="#cb6-14" aria-hidden="true" tabindex="-1"></a>    <span class="cf">while</span> <span class="op">(</span>done <span class="op">&lt;</span> n<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb6-15"><a href="#cb6-15" aria-hidden="true" tabindex="-1"></a>        <span class="dt">ssize_t</span> r <span class="op">=</span> read<span class="op">(</span>fd<span class="op">,</span> <span class="op">(</span><span class="dt">char</span><span class="op">*)</span>buf <span class="op">+</span> done<span class="op">,</span> n <span class="op">-</span> done<span class="op">);</span></span>
+<span id="cb6-16"><a href="#cb6-16" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="op">(</span>r <span class="op">&lt;=</span> <span class="dv">0</span><span class="op">)</span> <span class="cf">return</span> <span class="kw">false</span><span class="op">;</span></span>
+<span id="cb6-17"><a href="#cb6-17" aria-hidden="true" tabindex="-1"></a>        done <span class="op">+=</span> r<span class="op">;</span></span>
+<span id="cb6-18"><a href="#cb6-18" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb6-19"><a href="#cb6-19" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> <span class="kw">true</span><span class="op">;</span></span>
+<span id="cb6-20"><a href="#cb6-20" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<h3 id="handleclient-dispatch">HandleClient dispatch</h3>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> IpcServer<span class="op">::</span>HandleClient<span class="op">(</span><span class="dt">int</span> fd<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint8_t</span> type<span class="op">;</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">uint8_t</span><span class="op">&gt;</span> payload<span class="op">;</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>    <span class="cf">while</span> <span class="op">(</span>ReadFrame<span class="op">(</span>fd<span class="op">,</span> type<span class="op">,</span> payload<span class="op">))</span> <span class="op">{</span></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>        <span class="cf">switch</span> <span class="op">(</span><span class="kw">static_cast</span><span class="op">&lt;</span>RequestType<span class="op">&gt;(</span>type<span class="op">))</span> <span class="op">{</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> RequestType<span class="op">::</span>Ping<span class="op">:</span></span>
+<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a>            WriteFrame<span class="op">(</span>fd<span class="op">,</span> <span class="op">(</span><span class="dt">uint8_t</span><span class="op">)</span>ResponseStatus<span class="op">::</span>Pong<span class="op">,</span> <span class="kw">nullptr</span><span class="op">,</span> <span class="dv">0</span><span class="op">);</span></span>
+<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb7-11"><a href="#cb7-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-12"><a href="#cb7-12" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> RequestType<span class="op">::</span>SubmitToken<span class="op">:</span> <span class="op">{</span></span>
+<span id="cb7-13"><a href="#cb7-13" aria-hidden="true" tabindex="-1"></a>            <span class="kw">auto</span><span class="op">*</span> p <span class="op">=</span> <span class="kw">reinterpret_cast</span><span class="op">&lt;</span>SubmitTokenPayload<span class="op">*&gt;(</span>payload<span class="op">.</span>data<span class="op">());</span></span>
+<span id="cb7-14"><a href="#cb7-14" aria-hidden="true" tabindex="-1"></a>            <span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data <span class="op">=</span> <span class="kw">reinterpret_cast</span><span class="op">&lt;</span><span class="at">const</span> <span class="dt">float</span><span class="op">*&gt;(</span>p <span class="op">+</span> <span class="dv">1</span><span class="op">);</span></span>
+<span id="cb7-15"><a href="#cb7-15" aria-hidden="true" tabindex="-1"></a>            <span class="co">// SubmitToken returns void — copies data, queues, returns immediately.</span></span>
+<span id="cb7-16"><a href="#cb7-16" aria-hidden="true" tabindex="-1"></a>            <span class="va">sched_</span><span class="op">-&gt;</span>SubmitToken<span class="op">(</span>p<span class="op">-&gt;</span>request_id<span class="op">,</span> data<span class="op">,</span> p<span class="op">-&gt;</span>n_floats<span class="op">,</span> p<span class="op">-&gt;</span>expert_hint<span class="op">);</span></span>
+<span id="cb7-17"><a href="#cb7-17" aria-hidden="true" tabindex="-1"></a>            WriteFrame<span class="op">(</span>fd<span class="op">,</span> <span class="op">(</span><span class="dt">uint8_t</span><span class="op">)</span>ResponseStatus<span class="op">::</span>Ok<span class="op">,</span> <span class="kw">nullptr</span><span class="op">,</span> <span class="dv">0</span><span class="op">);</span>   <span class="co">// ack only</span></span>
+<span id="cb7-18"><a href="#cb7-18" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb7-19"><a href="#cb7-19" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb7-20"><a href="#cb7-20" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-21"><a href="#cb7-21" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> RequestType<span class="op">::</span>FetchResult<span class="op">:</span> <span class="op">{</span></span>
+<span id="cb7-22"><a href="#cb7-22" aria-hidden="true" tabindex="-1"></a>            <span class="kw">auto</span><span class="op">*</span> p <span class="op">=</span> <span class="kw">reinterpret_cast</span><span class="op">&lt;</span>FetchResultRequest<span class="op">*&gt;(</span>payload<span class="op">.</span>data<span class="op">());</span></span>
+<span id="cb7-23"><a href="#cb7-23" aria-hidden="true" tabindex="-1"></a>            <span class="kw">auto</span> result <span class="op">=</span> <span class="va">sched_</span><span class="op">-&gt;</span>FetchResult<span class="op">(</span></span>
+<span id="cb7-24"><a href="#cb7-24" aria-hidden="true" tabindex="-1"></a>                p<span class="op">-&gt;</span>request_id<span class="op">,</span></span>
+<span id="cb7-25"><a href="#cb7-25" aria-hidden="true" tabindex="-1"></a>                <span class="bu">std::</span>chrono::milliseconds<span class="op">(</span>p<span class="op">-&gt;</span>timeout_ms<span class="op">));</span></span>
+<span id="cb7-26"><a href="#cb7-26" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="op">(</span>result<span class="op">.</span>empty<span class="op">())</span> <span class="op">{</span></span>
+<span id="cb7-27"><a href="#cb7-27" aria-hidden="true" tabindex="-1"></a>                WriteFrame<span class="op">(</span>fd<span class="op">,</span> <span class="op">(</span><span class="dt">uint8_t</span><span class="op">)</span>ResponseStatus<span class="op">::</span>Timeout<span class="op">,</span> <span class="kw">nullptr</span><span class="op">,</span> <span class="dv">0</span><span class="op">);</span></span>
+<span id="cb7-28"><a href="#cb7-28" aria-hidden="true" tabindex="-1"></a>            <span class="op">}</span> <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb7-29"><a href="#cb7-29" aria-hidden="true" tabindex="-1"></a>                <span class="co">// Assemble header + float data into one contiguous buffer, one write.</span></span>
+<span id="cb7-30"><a href="#cb7-30" aria-hidden="true" tabindex="-1"></a>                FetchResultResponse hdr<span class="op">{</span>p<span class="op">-&gt;</span>request_id<span class="op">,</span> <span class="op">(</span><span class="dt">uint32_t</span><span class="op">)</span>result<span class="op">.</span>size<span class="op">()};</span></span>
+<span id="cb7-31"><a href="#cb7-31" aria-hidden="true" tabindex="-1"></a>                <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">uint8_t</span><span class="op">&gt;</span> out<span class="op">(</span><span class="kw">sizeof</span><span class="op">(</span>hdr<span class="op">)</span> <span class="op">+</span> result<span class="op">.</span>size<span class="op">()</span> <span class="op">*</span> <span class="kw">sizeof</span><span class="op">(</span><span class="dt">float</span><span class="op">));</span></span>
+<span id="cb7-32"><a href="#cb7-32" aria-hidden="true" tabindex="-1"></a>                memcpy<span class="op">(</span>out<span class="op">.</span>data<span class="op">(),</span> <span class="op">&amp;</span>hdr<span class="op">,</span> <span class="kw">sizeof</span><span class="op">(</span>hdr<span class="op">));</span></span>
+<span id="cb7-33"><a href="#cb7-33" aria-hidden="true" tabindex="-1"></a>                memcpy<span class="op">(</span>out<span class="op">.</span>data<span class="op">()</span> <span class="op">+</span> <span class="kw">sizeof</span><span class="op">(</span>hdr<span class="op">),</span> result<span class="op">.</span>data<span class="op">(),</span></span>
+<span id="cb7-34"><a href="#cb7-34" aria-hidden="true" tabindex="-1"></a>                       result<span class="op">.</span>size<span class="op">()</span> <span class="op">*</span> <span class="kw">sizeof</span><span class="op">(</span><span class="dt">float</span><span class="op">));</span></span>
+<span id="cb7-35"><a href="#cb7-35" aria-hidden="true" tabindex="-1"></a>                WriteFrame<span class="op">(</span>fd<span class="op">,</span> <span class="op">(</span><span class="dt">uint8_t</span><span class="op">)</span>ResponseStatus<span class="op">::</span>Ok<span class="op">,</span> out<span class="op">.</span>data<span class="op">(),</span> out<span class="op">.</span>size<span class="op">());</span></span>
+<span id="cb7-36"><a href="#cb7-36" aria-hidden="true" tabindex="-1"></a>            <span class="op">}</span></span>
+<span id="cb7-37"><a href="#cb7-37" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb7-38"><a href="#cb7-38" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb7-39"><a href="#cb7-39" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-40"><a href="#cb7-40" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> RequestType<span class="op">::</span>SetPipeline<span class="op">:</span> <span class="op">{</span></span>
+<span id="cb7-41"><a href="#cb7-41" aria-hidden="true" tabindex="-1"></a>            <span class="kw">auto</span><span class="op">*</span> p <span class="op">=</span> <span class="kw">reinterpret_cast</span><span class="op">&lt;</span>SetPipelinePayload<span class="op">*&gt;(</span>payload<span class="op">.</span>data<span class="op">());</span></span>
+<span id="cb7-42"><a href="#cb7-42" aria-hidden="true" tabindex="-1"></a>            <span class="bu">std::</span>vector<span class="op">&lt;</span>StageDirective<span class="op">&gt;</span> stages<span class="op">(</span>p<span class="op">-&gt;</span>stages<span class="op">,</span> p<span class="op">-&gt;</span>stages <span class="op">+</span> p<span class="op">-&gt;</span>n_stages<span class="op">);</span></span>
+<span id="cb7-43"><a href="#cb7-43" aria-hidden="true" tabindex="-1"></a>            HostCommandResult r <span class="op">=</span> <span class="va">sched_</span><span class="op">-&gt;</span>set_pipeline<span class="op">(</span></span>
+<span id="cb7-44"><a href="#cb7-44" aria-hidden="true" tabindex="-1"></a>                stages<span class="op">,</span> <span class="bu">std::</span>chrono::milliseconds<span class="op">(</span><span class="dv">1000</span><span class="op">));</span></span>
+<span id="cb7-45"><a href="#cb7-45" aria-hidden="true" tabindex="-1"></a>            WriteResult<span class="op">(</span>fd<span class="op">,</span> r<span class="op">);</span></span>
+<span id="cb7-46"><a href="#cb7-46" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb7-47"><a href="#cb7-47" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb7-48"><a href="#cb7-48" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-49"><a href="#cb7-49" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> RequestType<span class="op">::</span>UpdateDirective<span class="op">:</span> <span class="op">{</span></span>
+<span id="cb7-50"><a href="#cb7-50" aria-hidden="true" tabindex="-1"></a>            <span class="kw">auto</span><span class="op">*</span> p <span class="op">=</span> <span class="kw">reinterpret_cast</span><span class="op">&lt;</span>UpdateDirectivePayload<span class="op">*&gt;(</span>payload<span class="op">.</span>data<span class="op">());</span></span>
+<span id="cb7-51"><a href="#cb7-51" aria-hidden="true" tabindex="-1"></a>            HostCommandResult r <span class="op">=</span> <span class="va">sched_</span><span class="op">-&gt;</span>update_directive<span class="op">(</span></span>
+<span id="cb7-52"><a href="#cb7-52" aria-hidden="true" tabindex="-1"></a>                p<span class="op">-&gt;</span>stage_idx<span class="op">,</span> p<span class="op">-&gt;</span>directive<span class="op">,</span> <span class="bu">std::</span>chrono::milliseconds<span class="op">(</span><span class="dv">1000</span><span class="op">));</span></span>
+<span id="cb7-53"><a href="#cb7-53" aria-hidden="true" tabindex="-1"></a>            WriteResult<span class="op">(</span>fd<span class="op">,</span> r<span class="op">);</span></span>
+<span id="cb7-54"><a href="#cb7-54" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb7-55"><a href="#cb7-55" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb7-56"><a href="#cb7-56" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-57"><a href="#cb7-57" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> RequestType<span class="op">::</span>UpdateConfig<span class="op">:</span> <span class="op">{</span></span>
+<span id="cb7-58"><a href="#cb7-58" aria-hidden="true" tabindex="-1"></a>            <span class="kw">auto</span><span class="op">*</span> p <span class="op">=</span> <span class="kw">reinterpret_cast</span><span class="op">&lt;</span>UpdateConfigPayload<span class="op">*&gt;(</span>payload<span class="op">.</span>data<span class="op">());</span></span>
+<span id="cb7-59"><a href="#cb7-59" aria-hidden="true" tabindex="-1"></a>            HostCommandResult r <span class="op">=</span> <span class="va">sched_</span><span class="op">-&gt;</span>update_config<span class="op">(</span></span>
+<span id="cb7-60"><a href="#cb7-60" aria-hidden="true" tabindex="-1"></a>                p<span class="op">-&gt;</span>field<span class="op">,</span> p<span class="op">-&gt;</span>value<span class="op">,</span> <span class="bu">std::</span>chrono::milliseconds<span class="op">(</span><span class="dv">1000</span><span class="op">));</span></span>
+<span id="cb7-61"><a href="#cb7-61" aria-hidden="true" tabindex="-1"></a>            WriteResult<span class="op">(</span>fd<span class="op">,</span> r<span class="op">);</span></span>
+<span id="cb7-62"><a href="#cb7-62" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb7-63"><a href="#cb7-63" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb7-64"><a href="#cb7-64" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-65"><a href="#cb7-65" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> RequestType<span class="op">::</span>Shutdown<span class="op">:</span></span>
+<span id="cb7-66"><a href="#cb7-66" aria-hidden="true" tabindex="-1"></a>            WriteFrame<span class="op">(</span>fd<span class="op">,</span> <span class="op">(</span><span class="dt">uint8_t</span><span class="op">)</span>ResponseStatus<span class="op">::</span>Ok<span class="op">,</span> <span class="kw">nullptr</span><span class="op">,</span> <span class="dv">0</span><span class="op">);</span></span>
+<span id="cb7-67"><a href="#cb7-67" aria-hidden="true" tabindex="-1"></a>            <span class="va">sched_</span><span class="op">-&gt;</span>Stop<span class="op">();</span>   <span class="co">// or signal main thread to begin shutdown</span></span>
+<span id="cb7-68"><a href="#cb7-68" aria-hidden="true" tabindex="-1"></a>            <span class="cf">return</span><span class="op">;</span>           <span class="co">// close this client connection</span></span>
+<span id="cb7-69"><a href="#cb7-69" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-70"><a href="#cb7-70" aria-hidden="true" tabindex="-1"></a>        <span class="cf">default</span><span class="op">:</span></span>
+<span id="cb7-71"><a href="#cb7-71" aria-hidden="true" tabindex="-1"></a>            WriteError<span class="op">(</span>fd<span class="op">,</span> <span class="st">&quot;unknown request type&quot;</span><span class="op">);</span></span>
+<span id="cb7-72"><a href="#cb7-72" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb7-73"><a href="#cb7-73" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb7-74"><a href="#cb7-74" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb7-75"><a href="#cb7-75" aria-hidden="true" tabindex="-1"></a>    close<span class="op">(</span>fd<span class="op">);</span></span>
+<span id="cb7-76"><a href="#cb7-76" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb7-77"><a href="#cb7-77" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-78"><a href="#cb7-78" aria-hidden="true" tabindex="-1"></a><span class="co">// Map HostCommandResult → response frame. Ok → OK; anything else → ERROR + name.</span></span>
+<span id="cb7-79"><a href="#cb7-79" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> IpcServer<span class="op">::</span>WriteResult<span class="op">(</span><span class="dt">int</span> fd<span class="op">,</span> HostCommandResult r<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb7-80"><a href="#cb7-80" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>r <span class="op">==</span> HostCommandResult<span class="op">::</span>Ok<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb7-81"><a href="#cb7-81" aria-hidden="true" tabindex="-1"></a>        WriteFrame<span class="op">(</span>fd<span class="op">,</span> <span class="op">(</span><span class="dt">uint8_t</span><span class="op">)</span>ResponseStatus<span class="op">::</span>Ok<span class="op">,</span> <span class="kw">nullptr</span><span class="op">,</span> <span class="dv">0</span><span class="op">);</span></span>
+<span id="cb7-82"><a href="#cb7-82" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb7-83"><a href="#cb7-83" aria-hidden="true" tabindex="-1"></a>        <span class="at">const</span> <span class="dt">char</span><span class="op">*</span> name <span class="op">=</span></span>
+<span id="cb7-84"><a href="#cb7-84" aria-hidden="true" tabindex="-1"></a>            r <span class="op">==</span> HostCommandResult<span class="op">::</span>InvalidType    <span class="op">?</span> <span class="st">&quot;InvalidType&quot;</span>   <span class="op">:</span></span>
+<span id="cb7-85"><a href="#cb7-85" aria-hidden="true" tabindex="-1"></a>            r <span class="op">==</span> HostCommandResult<span class="op">::</span>InvalidPayload  <span class="op">?</span> <span class="st">&quot;InvalidPayload&quot;</span> <span class="op">:</span></span>
+<span id="cb7-86"><a href="#cb7-86" aria-hidden="true" tabindex="-1"></a>            r <span class="op">==</span> HostCommandResult<span class="op">::</span>Timeout         <span class="op">?</span> <span class="st">&quot;Timeout&quot;</span>        <span class="op">:</span> <span class="st">&quot;Pending&quot;</span><span class="op">;</span></span>
+<span id="cb7-87"><a href="#cb7-87" aria-hidden="true" tabindex="-1"></a>        WriteError<span class="op">(</span>fd<span class="op">,</span> name<span class="op">);</span></span>
+<span id="cb7-88"><a href="#cb7-88" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb7-89"><a href="#cb7-89" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<hr />
+<h2 id="hostscheduler-additions">HostScheduler Additions</h2>
+<p>Only two new methods. <code>SubmitToken</code>,
+<code>FetchResult</code>, <code>set_pipeline</code>,
+<code>update_directive</code>, <code>update_config</code> already exist
+with the signatures shown in OVERVIEW.md — IpcServer calls them
+unchanged.</p>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="co">// host_scheduler.cuh</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&quot;ipc_server.cuh&quot;</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> HostScheduler <span class="op">{</span></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ... existing public API (SubmitToken / FetchResult / set_pipeline /</span></span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">//     update_directive / update_config) unchanged ...</span></span>
+<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> StartIpcServer<span class="op">(</span><span class="at">const</span> <span class="bu">std::</span>string<span class="op">&amp;</span> path <span class="op">=</span> <span class="st">&quot;/tmp/tapid.sock&quot;</span><span class="op">);</span></span>
+<span id="cb8-9"><a href="#cb8-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> StopIpcServer<span class="op">();</span></span>
+<span id="cb8-10"><a href="#cb8-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-11"><a href="#cb8-11" aria-hidden="true" tabindex="-1"></a><span class="kw">private</span><span class="op">:</span></span>
+<span id="cb8-12"><a href="#cb8-12" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>unique_ptr<span class="op">&lt;</span>IpcServer<span class="op">&gt;</span> <span class="va">ipc_server_</span><span class="op">;</span></span>
+<span id="cb8-13"><a href="#cb8-13" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<div class="sourceCode" id="cb9"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="co">// host_scheduler.cu</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> HostScheduler<span class="op">::</span>StartIpcServer<span class="op">(</span><span class="at">const</span> <span class="bu">std::</span>string<span class="op">&amp;</span> path<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>    <span class="va">ipc_server_</span> <span class="op">=</span> <span class="bu">std::</span>make_unique<span class="op">&lt;</span>IpcServer<span class="op">&gt;(</span><span class="kw">this</span><span class="op">,</span> path<span class="op">);</span></span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>    <span class="va">ipc_server_</span><span class="op">-&gt;</span>Start<span class="op">();</span></span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> HostScheduler<span class="op">::</span>StopIpcServer<span class="op">()</span> <span class="op">{</span></span>
+<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span><span class="va">ipc_server_</span><span class="op">)</span> <span class="op">{</span> <span class="va">ipc_server_</span><span class="op">-&gt;</span>Stop<span class="op">();</span> <span class="va">ipc_server_</span><span class="op">.</span>reset<span class="op">();</span> <span class="op">}</span></span>
+<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p><strong><code>request_id</code> is client-supplied</strong> —
+IpcServer passes it straight through to <code>SubmitToken</code> and
+<code>FetchResult</code>. No server-side ID counter. Client owns
+uniqueness within its session. <code>ResultStore</code> is already keyed
+on this id.</p>
+<p><strong>Thread-safety check:</strong> multiple
+<code>HandleClient</code> threads may call <code>SubmitToken</code>
+concurrently. Confirm the feeder-queue enqueue inside
+<code>SubmitToken</code> is mutex-guarded (it pushes to
+<code>feeder_queue_</code>). <code>FetchResult</code> /
+<code>ResultStore</code> already use mutex + condvar.
+<code>set_pipeline</code>/<code>update_config</code> serialize through
+<code>SendCommand</code>'s <code>command_mutex_</code>.</p>
+<hr />
+<h2 id="tapid-main-binary-srctapid_maincu"><code>tapid</code> Main
+Binary (src/tapid_main.cu)</h2>
+<div class="sourceCode" id="cb10"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> main<span class="op">(</span><span class="dt">int</span> argc<span class="op">,</span> <span class="dt">char</span><span class="op">**</span> argv<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>argc <span class="op">&lt;</span> <span class="dv">2</span><span class="op">)</span> <span class="op">{</span> usage<span class="op">();</span> <span class="cf">return</span> <span class="dv">1</span><span class="op">;</span> <span class="op">}</span></span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>string cmd <span class="op">=</span> argv<span class="op">[</span><span class="dv">1</span><span class="op">];</span></span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>cmd <span class="op">==</span> <span class="st">&quot;start&quot;</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a>        HostScheduler sched<span class="op">;</span></span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a>        sched<span class="op">.</span>Init<span class="op">();</span></span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a>        sched<span class="op">.</span>StartAll<span class="op">();</span></span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>        sched<span class="op">.</span>StartIpcServer<span class="op">();</span>                          <span class="co">// binds /tmp/tapid.sock</span></span>
+<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a>        <span class="co">// Write PID file</span></span>
+<span id="cb10-12"><a href="#cb10-12" aria-hidden="true" tabindex="-1"></a>        <span class="bu">std::</span>ofstream<span class="op">(</span><span class="st">&quot;/tmp/tapid.pid&quot;</span><span class="op">)</span> <span class="op">&lt;&lt;</span> getpid<span class="op">()</span> <span class="op">&lt;&lt;</span> <span class="st">&quot;</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">;</span></span>
+<span id="cb10-13"><a href="#cb10-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-14"><a href="#cb10-14" aria-hidden="true" tabindex="-1"></a>        <span class="co">// Block until SIGTERM</span></span>
+<span id="cb10-15"><a href="#cb10-15" aria-hidden="true" tabindex="-1"></a>        <span class="dt">sigset_t</span> mask<span class="op">;</span> sigemptyset<span class="op">(&amp;</span>mask<span class="op">);</span> sigaddset<span class="op">(&amp;</span>mask<span class="op">,</span> SIGTERM<span class="op">);</span></span>
+<span id="cb10-16"><a href="#cb10-16" aria-hidden="true" tabindex="-1"></a>        <span class="dt">int</span> sig<span class="op">;</span> sigwait<span class="op">(&amp;</span>mask<span class="op">,</span> <span class="op">&amp;</span>sig<span class="op">);</span></span>
+<span id="cb10-17"><a href="#cb10-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-18"><a href="#cb10-18" aria-hidden="true" tabindex="-1"></a>        sched<span class="op">.</span>StopIpcServer<span class="op">();</span></span>
+<span id="cb10-19"><a href="#cb10-19" aria-hidden="true" tabindex="-1"></a>        sched<span class="op">.</span>StopAll<span class="op">();</span></span>
+<span id="cb10-20"><a href="#cb10-20" aria-hidden="true" tabindex="-1"></a>        unlink<span class="op">(</span><span class="st">&quot;/tmp/tapid.pid&quot;</span><span class="op">);</span></span>
+<span id="cb10-21"><a href="#cb10-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-22"><a href="#cb10-22" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> <span class="cf">else</span> <span class="cf">if</span> <span class="op">(</span>cmd <span class="op">==</span> <span class="st">&quot;stop&quot;</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb10-23"><a href="#cb10-23" aria-hidden="true" tabindex="-1"></a>        <span class="co">// Read PID, send SIGTERM</span></span>
+<span id="cb10-24"><a href="#cb10-24" aria-hidden="true" tabindex="-1"></a>        <span class="bu">std::</span>ifstream f<span class="op">(</span><span class="st">&quot;/tmp/tapid.pid&quot;</span><span class="op">);</span></span>
+<span id="cb10-25"><a href="#cb10-25" aria-hidden="true" tabindex="-1"></a>        <span class="dt">pid_t</span> pid<span class="op">;</span> f <span class="op">&gt;&gt;</span> pid<span class="op">;</span></span>
+<span id="cb10-26"><a href="#cb10-26" aria-hidden="true" tabindex="-1"></a>        kill<span class="op">(</span>pid<span class="op">,</span> SIGTERM<span class="op">);</span></span>
+<span id="cb10-27"><a href="#cb10-27" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-28"><a href="#cb10-28" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> <span class="cf">else</span> <span class="cf">if</span> <span class="op">(</span>cmd <span class="op">==</span> <span class="st">&quot;ping&quot;</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb10-29"><a href="#cb10-29" aria-hidden="true" tabindex="-1"></a>        <span class="co">// Connect, send PING, measure latency, print</span></span>
+<span id="cb10-30"><a href="#cb10-30" aria-hidden="true" tabindex="-1"></a>        <span class="op">...</span></span>
+<span id="cb10-31"><a href="#cb10-31" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb10-32"><a href="#cb10-32" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<hr />
+<h2 id="python-client-implementation-pythontapidclientpy">Python Client
+Implementation (python/tapid/client.py)</h2>
+<div class="sourceCode" id="cb11"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> socket</span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> struct</span>
+<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> time</span>
+<span id="cb11-4"><a href="#cb11-4" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> dataclasses <span class="im">import</span> dataclass</span>
+<span id="cb11-5"><a href="#cb11-5" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> typing <span class="im">import</span> Optional</span>
+<span id="cb11-6"><a href="#cb11-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-7"><a href="#cb11-7" aria-hidden="true" tabindex="-1"></a>MAGIC <span class="op">=</span> <span class="bn">0x54415049</span></span>
+<span id="cb11-8"><a href="#cb11-8" aria-hidden="true" tabindex="-1"></a><span class="co"># C header is 12 bytes: magic(4) + type(1) + _pad[3] + payload_len(4).</span></span>
+<span id="cb11-9"><a href="#cb11-9" aria-hidden="true" tabindex="-1"></a><span class="co"># &quot;=I B 3x I&quot; → uint32, uint8, 3 pad bytes, uint32  (no implicit alignment with &quot;=&quot;)</span></span>
+<span id="cb11-10"><a href="#cb11-10" aria-hidden="true" tabindex="-1"></a>HDR <span class="op">=</span> struct.Struct(<span class="st">&quot;=IB3xI&quot;</span>)</span>
+<span id="cb11-11"><a href="#cb11-11" aria-hidden="true" tabindex="-1"></a><span class="cf">assert</span> HDR.size <span class="op">==</span> <span class="dv">12</span></span>
+<span id="cb11-12"><a href="#cb11-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-13"><a href="#cb11-13" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> RequestType:</span>
+<span id="cb11-14"><a href="#cb11-14" aria-hidden="true" tabindex="-1"></a>    SubmitToken     <span class="op">=</span> <span class="bn">0x01</span></span>
+<span id="cb11-15"><a href="#cb11-15" aria-hidden="true" tabindex="-1"></a>    SetPipeline     <span class="op">=</span> <span class="bn">0x02</span></span>
+<span id="cb11-16"><a href="#cb11-16" aria-hidden="true" tabindex="-1"></a>    UpdateDirective <span class="op">=</span> <span class="bn">0x03</span></span>
+<span id="cb11-17"><a href="#cb11-17" aria-hidden="true" tabindex="-1"></a>    UpdateConfig    <span class="op">=</span> <span class="bn">0x04</span></span>
+<span id="cb11-18"><a href="#cb11-18" aria-hidden="true" tabindex="-1"></a>    FetchResult     <span class="op">=</span> <span class="bn">0x05</span></span>
+<span id="cb11-19"><a href="#cb11-19" aria-hidden="true" tabindex="-1"></a>    Ping            <span class="op">=</span> <span class="bn">0x06</span></span>
+<span id="cb11-20"><a href="#cb11-20" aria-hidden="true" tabindex="-1"></a>    Shutdown        <span class="op">=</span> <span class="bn">0x07</span></span>
+<span id="cb11-21"><a href="#cb11-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-22"><a href="#cb11-22" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ResponseStatus:</span>
+<span id="cb11-23"><a href="#cb11-23" aria-hidden="true" tabindex="-1"></a>    Ok      <span class="op">=</span> <span class="bn">0x00</span></span>
+<span id="cb11-24"><a href="#cb11-24" aria-hidden="true" tabindex="-1"></a>    Timeout <span class="op">=</span> <span class="bn">0x01</span></span>
+<span id="cb11-25"><a href="#cb11-25" aria-hidden="true" tabindex="-1"></a>    Error   <span class="op">=</span> <span class="bn">0x02</span></span>
+<span id="cb11-26"><a href="#cb11-26" aria-hidden="true" tabindex="-1"></a>    Pong    <span class="op">=</span> <span class="bn">0x03</span></span>
+<span id="cb11-27"><a href="#cb11-27" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-28"><a href="#cb11-28" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-29"><a href="#cb11-29" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> DaemonClient:</span>
+<span id="cb11-30"><a href="#cb11-30" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="fu">__init__</span>(<span class="va">self</span>, socket_path: <span class="bu">str</span> <span class="op">=</span> <span class="st">&quot;/tmp/tapid.sock&quot;</span>):</span>
+<span id="cb11-31"><a href="#cb11-31" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._path <span class="op">=</span> socket_path</span>
+<span id="cb11-32"><a href="#cb11-32" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._sock: Optional[socket.socket] <span class="op">=</span> <span class="va">None</span></span>
+<span id="cb11-33"><a href="#cb11-33" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-34"><a href="#cb11-34" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="ex">connect</span>(<span class="va">self</span>):</span>
+<span id="cb11-35"><a href="#cb11-35" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._sock <span class="op">=</span> socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)</span>
+<span id="cb11-36"><a href="#cb11-36" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._sock.<span class="ex">connect</span>(<span class="va">self</span>._path)</span>
+<span id="cb11-37"><a href="#cb11-37" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-38"><a href="#cb11-38" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> close(<span class="va">self</span>):</span>
+<span id="cb11-39"><a href="#cb11-39" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="va">self</span>._sock:</span>
+<span id="cb11-40"><a href="#cb11-40" aria-hidden="true" tabindex="-1"></a>            <span class="va">self</span>._sock.close()</span>
+<span id="cb11-41"><a href="#cb11-41" aria-hidden="true" tabindex="-1"></a>            <span class="va">self</span>._sock <span class="op">=</span> <span class="va">None</span></span>
+<span id="cb11-42"><a href="#cb11-42" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-43"><a href="#cb11-43" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="fu">__enter__</span>(<span class="va">self</span>): <span class="va">self</span>.<span class="ex">connect</span>()<span class="op">;</span> <span class="cf">return</span> <span class="va">self</span></span>
+<span id="cb11-44"><a href="#cb11-44" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="fu">__exit__</span>(<span class="va">self</span>, <span class="op">*</span>_): <span class="va">self</span>.close()</span>
+<span id="cb11-45"><a href="#cb11-45" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-46"><a href="#cb11-46" aria-hidden="true" tabindex="-1"></a>    <span class="co"># ---- public API ----</span></span>
+<span id="cb11-47"><a href="#cb11-47" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-48"><a href="#cb11-48" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> ping(<span class="va">self</span>) <span class="op">-&gt;</span> <span class="bu">float</span>:</span>
+<span id="cb11-49"><a href="#cb11-49" aria-hidden="true" tabindex="-1"></a>        <span class="co">&quot;&quot;&quot;Returns round-trip latency in milliseconds.&quot;&quot;&quot;</span></span>
+<span id="cb11-50"><a href="#cb11-50" aria-hidden="true" tabindex="-1"></a>        t0 <span class="op">=</span> time.monotonic()</span>
+<span id="cb11-51"><a href="#cb11-51" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send(RequestType.Ping, <span class="st">b&quot;&quot;</span>)</span>
+<span id="cb11-52"><a href="#cb11-52" aria-hidden="true" tabindex="-1"></a>        status, _ <span class="op">=</span> <span class="va">self</span>._recv()</span>
+<span id="cb11-53"><a href="#cb11-53" aria-hidden="true" tabindex="-1"></a>        <span class="cf">assert</span> status <span class="op">==</span> ResponseStatus.Pong</span>
+<span id="cb11-54"><a href="#cb11-54" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> (time.monotonic() <span class="op">-</span> t0) <span class="op">*</span> <span class="dv">1000</span></span>
+<span id="cb11-55"><a href="#cb11-55" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-56"><a href="#cb11-56" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> submit(<span class="va">self</span>, request_id: <span class="bu">int</span>, data: <span class="bu">list</span>[<span class="bu">float</span>],</span>
+<span id="cb11-57"><a href="#cb11-57" aria-hidden="true" tabindex="-1"></a>               expert_hint: <span class="bu">int</span> <span class="op">=</span> <span class="dv">0</span>) <span class="op">-&gt;</span> <span class="va">None</span>:</span>
+<span id="cb11-58"><a href="#cb11-58" aria-hidden="true" tabindex="-1"></a>        <span class="co">&quot;&quot;&quot;Send float array to GPU, tagged with caller-chosen request_id.</span></span>
+<span id="cb11-59"><a href="#cb11-59" aria-hidden="true" tabindex="-1"></a><span class="co">        Fire-and-forget: server acks immediately; result fetched later via fetch().</span></span>
+<span id="cb11-60"><a href="#cb11-60" aria-hidden="true" tabindex="-1"></a><span class="co">        Payload = SubmitTokenPayload {request_id u64, expert_hint u32, n_floats u32} + floats.&quot;&quot;&quot;</span></span>
+<span id="cb11-61"><a href="#cb11-61" aria-hidden="true" tabindex="-1"></a>        floats <span class="op">=</span> struct.pack(<span class="ss">f&quot;=</span><span class="sc">{</span><span class="bu">len</span>(data)<span class="sc">}</span><span class="ss">f&quot;</span>, <span class="op">*</span>data)</span>
+<span id="cb11-62"><a href="#cb11-62" aria-hidden="true" tabindex="-1"></a>        hdr <span class="op">=</span> struct.pack(<span class="st">&quot;=QII&quot;</span>, request_id, expert_hint, <span class="bu">len</span>(data))</span>
+<span id="cb11-63"><a href="#cb11-63" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send(RequestType.SubmitToken, hdr <span class="op">+</span> floats)</span>
+<span id="cb11-64"><a href="#cb11-64" aria-hidden="true" tabindex="-1"></a>        status, _ <span class="op">=</span> <span class="va">self</span>._recv()</span>
+<span id="cb11-65"><a href="#cb11-65" aria-hidden="true" tabindex="-1"></a>        <span class="cf">assert</span> status <span class="op">==</span> ResponseStatus.Ok</span>
+<span id="cb11-66"><a href="#cb11-66" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-67"><a href="#cb11-67" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> fetch(<span class="va">self</span>, request_id: <span class="bu">int</span>, timeout_ms: <span class="bu">int</span> <span class="op">=</span> <span class="dv">5000</span>) <span class="op">-&gt;</span> <span class="bu">list</span>[<span class="bu">float</span>]:</span>
+<span id="cb11-68"><a href="#cb11-68" aria-hidden="true" tabindex="-1"></a>        <span class="co">&quot;&quot;&quot;Block until GPU result is ready. Returns float list.&quot;&quot;&quot;</span></span>
+<span id="cb11-69"><a href="#cb11-69" aria-hidden="true" tabindex="-1"></a>        payload <span class="op">=</span> struct.pack(<span class="st">&quot;=QI&quot;</span>, request_id, timeout_ms)</span>
+<span id="cb11-70"><a href="#cb11-70" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send(RequestType.FetchResult, payload)</span>
+<span id="cb11-71"><a href="#cb11-71" aria-hidden="true" tabindex="-1"></a>        status, data <span class="op">=</span> <span class="va">self</span>._recv()</span>
+<span id="cb11-72"><a href="#cb11-72" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> status <span class="op">==</span> ResponseStatus.Timeout:</span>
+<span id="cb11-73"><a href="#cb11-73" aria-hidden="true" tabindex="-1"></a>            <span class="cf">raise</span> <span class="pp">TimeoutError</span>(<span class="ss">f&quot;request </span><span class="sc">{</span>request_id<span class="sc">}</span><span class="ss"> timed out&quot;</span>)</span>
+<span id="cb11-74"><a href="#cb11-74" aria-hidden="true" tabindex="-1"></a>        <span class="cf">assert</span> status <span class="op">==</span> ResponseStatus.Ok</span>
+<span id="cb11-75"><a href="#cb11-75" aria-hidden="true" tabindex="-1"></a>        rid, n <span class="op">=</span> struct.unpack_from(<span class="st">&quot;=QI&quot;</span>, data)</span>
+<span id="cb11-76"><a href="#cb11-76" aria-hidden="true" tabindex="-1"></a>        floats <span class="op">=</span> struct.unpack_from(<span class="ss">f&quot;=</span><span class="sc">{</span>n<span class="sc">}</span><span class="ss">f&quot;</span>, data, offset<span class="op">=</span><span class="dv">12</span>)</span>
+<span id="cb11-77"><a href="#cb11-77" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="bu">list</span>(floats)</span>
+<span id="cb11-78"><a href="#cb11-78" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-79"><a href="#cb11-79" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_config(<span class="va">self</span>, field: <span class="bu">int</span>, value: <span class="bu">int</span>):</span>
+<span id="cb11-80"><a href="#cb11-80" aria-hidden="true" tabindex="-1"></a>        <span class="co">&quot;&quot;&quot;UpdateConfigPayload {field u32, value u32}. field ∈ ConfigField 0..4.&quot;&quot;&quot;</span></span>
+<span id="cb11-81"><a href="#cb11-81" aria-hidden="true" tabindex="-1"></a>        payload <span class="op">=</span> struct.pack(<span class="st">&quot;=II&quot;</span>, field, value)</span>
+<span id="cb11-82"><a href="#cb11-82" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send(RequestType.UpdateConfig, payload)</span>
+<span id="cb11-83"><a href="#cb11-83" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._expect_ok()</span>
+<span id="cb11-84"><a href="#cb11-84" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-85"><a href="#cb11-85" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> set_pipeline(<span class="va">self</span>, stages: <span class="bu">list</span>[<span class="st">&quot;StageDirective&quot;</span>]):</span>
+<span id="cb11-86"><a href="#cb11-86" aria-hidden="true" tabindex="-1"></a>        <span class="co">&quot;&quot;&quot;SetPipelinePayload {n_stages u32, stages StageDirective[16]} — fixed 324 B.</span></span>
+<span id="cb11-87"><a href="#cb11-87" aria-hidden="true" tabindex="-1"></a><span class="co">        Pad the stages array to MAX_PIPELINE_STAGES=16 entries.&quot;&quot;&quot;</span></span>
+<span id="cb11-88"><a href="#cb11-88" aria-hidden="true" tabindex="-1"></a>        <span class="im">from</span> .protocol <span class="im">import</span> pack_stage, MAX_PIPELINE_STAGES, STAGE_SIZE</span>
+<span id="cb11-89"><a href="#cb11-89" aria-hidden="true" tabindex="-1"></a>        body <span class="op">=</span> struct.pack(<span class="st">&quot;=I&quot;</span>, <span class="bu">len</span>(stages))</span>
+<span id="cb11-90"><a href="#cb11-90" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> s <span class="kw">in</span> stages:</span>
+<span id="cb11-91"><a href="#cb11-91" aria-hidden="true" tabindex="-1"></a>            body <span class="op">+=</span> pack_stage(s)</span>
+<span id="cb11-92"><a href="#cb11-92" aria-hidden="true" tabindex="-1"></a>        body <span class="op">+=</span> <span class="st">b&quot;</span><span class="ch">\x00</span><span class="st">&quot;</span> <span class="op">*</span> (STAGE_SIZE <span class="op">*</span> (MAX_PIPELINE_STAGES <span class="op">-</span> <span class="bu">len</span>(stages)))</span>
+<span id="cb11-93"><a href="#cb11-93" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send(RequestType.SetPipeline, body)</span>
+<span id="cb11-94"><a href="#cb11-94" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._expect_ok()</span>
+<span id="cb11-95"><a href="#cb11-95" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-96"><a href="#cb11-96" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_directive(<span class="va">self</span>, stage_idx: <span class="bu">int</span>, stage: <span class="st">&quot;StageDirective&quot;</span>):</span>
+<span id="cb11-97"><a href="#cb11-97" aria-hidden="true" tabindex="-1"></a>        <span class="co">&quot;&quot;&quot;UpdateDirectivePayload {stage_idx u32, directive StageDirective}.&quot;&quot;&quot;</span></span>
+<span id="cb11-98"><a href="#cb11-98" aria-hidden="true" tabindex="-1"></a>        <span class="im">from</span> .protocol <span class="im">import</span> pack_stage</span>
+<span id="cb11-99"><a href="#cb11-99" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._send(RequestType.UpdateDirective,</span>
+<span id="cb11-100"><a href="#cb11-100" aria-hidden="true" tabindex="-1"></a>                   struct.pack(<span class="st">&quot;=I&quot;</span>, stage_idx) <span class="op">+</span> pack_stage(stage))</span>
+<span id="cb11-101"><a href="#cb11-101" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._expect_ok()</span>
+<span id="cb11-102"><a href="#cb11-102" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-103"><a href="#cb11-103" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> _expect_ok(<span class="va">self</span>):</span>
+<span id="cb11-104"><a href="#cb11-104" aria-hidden="true" tabindex="-1"></a>        status, payload <span class="op">=</span> <span class="va">self</span>._recv()</span>
+<span id="cb11-105"><a href="#cb11-105" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> status <span class="op">!=</span> ResponseStatus.Ok:</span>
+<span id="cb11-106"><a href="#cb11-106" aria-hidden="true" tabindex="-1"></a>            <span class="cf">raise</span> <span class="pp">RuntimeError</span>(<span class="ss">f&quot;command failed: </span><span class="sc">{</span>payload<span class="sc">.</span>decode(errors<span class="op">=</span><span class="st">&#39;replace&#39;</span>)<span class="sc">}</span><span class="ss">&quot;</span>)</span>
+<span id="cb11-107"><a href="#cb11-107" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-108"><a href="#cb11-108" aria-hidden="true" tabindex="-1"></a>    <span class="co"># ---- frame codec ----</span></span>
+<span id="cb11-109"><a href="#cb11-109" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-110"><a href="#cb11-110" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> _send(<span class="va">self</span>, req_type: <span class="bu">int</span>, payload: <span class="bu">bytes</span>):</span>
+<span id="cb11-111"><a href="#cb11-111" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._sock.sendall(HDR.pack(MAGIC, req_type, <span class="bu">len</span>(payload)) <span class="op">+</span> payload)</span>
+<span id="cb11-112"><a href="#cb11-112" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-113"><a href="#cb11-113" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> _recv(<span class="va">self</span>) <span class="op">-&gt;</span> <span class="bu">tuple</span>[<span class="bu">int</span>, <span class="bu">bytes</span>]:</span>
+<span id="cb11-114"><a href="#cb11-114" aria-hidden="true" tabindex="-1"></a>        magic, status, plen <span class="op">=</span> HDR.unpack(<span class="va">self</span>._recvexact(HDR.size))</span>
+<span id="cb11-115"><a href="#cb11-115" aria-hidden="true" tabindex="-1"></a>        <span class="cf">assert</span> magic <span class="op">==</span> MAGIC</span>
+<span id="cb11-116"><a href="#cb11-116" aria-hidden="true" tabindex="-1"></a>        payload <span class="op">=</span> <span class="va">self</span>._recvexact(plen) <span class="cf">if</span> plen <span class="cf">else</span> <span class="st">b&quot;&quot;</span></span>
+<span id="cb11-117"><a href="#cb11-117" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> status, payload</span>
+<span id="cb11-118"><a href="#cb11-118" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-119"><a href="#cb11-119" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> _recvexact(<span class="va">self</span>, n: <span class="bu">int</span>) <span class="op">-&gt;</span> <span class="bu">bytes</span>:</span>
+<span id="cb11-120"><a href="#cb11-120" aria-hidden="true" tabindex="-1"></a>        buf <span class="op">=</span> <span class="bu">bytearray</span>()</span>
+<span id="cb11-121"><a href="#cb11-121" aria-hidden="true" tabindex="-1"></a>        <span class="cf">while</span> <span class="bu">len</span>(buf) <span class="op">&lt;</span> n:</span>
+<span id="cb11-122"><a href="#cb11-122" aria-hidden="true" tabindex="-1"></a>            chunk <span class="op">=</span> <span class="va">self</span>._sock.recv(n <span class="op">-</span> <span class="bu">len</span>(buf))</span>
+<span id="cb11-123"><a href="#cb11-123" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="kw">not</span> chunk:</span>
+<span id="cb11-124"><a href="#cb11-124" aria-hidden="true" tabindex="-1"></a>                <span class="cf">raise</span> <span class="pp">ConnectionError</span>(<span class="st">&quot;server closed connection&quot;</span>)</span>
+<span id="cb11-125"><a href="#cb11-125" aria-hidden="true" tabindex="-1"></a>            buf.extend(chunk)</span>
+<span id="cb11-126"><a href="#cb11-126" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="bu">bytes</span>(buf)</span></code></pre></div>
+<hr />
+<h2 id="python-enums-pythontapidtypespy">Python Enums
+(python/tapid/types.py)</h2>
+<p>Mirror the C++ enums exactly — values must match
+<code>buffer_types.cuh</code> byte-for-byte.</p>
+<div class="sourceCode" id="cb12"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> enum <span class="im">import</span> IntEnum</span>
+<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> dataclasses <span class="im">import</span> dataclass, field</span>
+<span id="cb12-3"><a href="#cb12-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-4"><a href="#cb12-4" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> FuncType(IntEnum):       <span class="co"># uint8 — order MUST match buffer_types.cuh</span></span>
+<span id="cb12-5"><a href="#cb12-5" aria-hidden="true" tabindex="-1"></a>    MatrixSum <span class="op">=</span> <span class="dv">0</span></span>
+<span id="cb12-6"><a href="#cb12-6" aria-hidden="true" tabindex="-1"></a>    ElemMul   <span class="op">=</span> <span class="dv">1</span></span>
+<span id="cb12-7"><a href="#cb12-7" aria-hidden="true" tabindex="-1"></a>    Gemm      <span class="op">=</span> <span class="dv">2</span></span>
+<span id="cb12-8"><a href="#cb12-8" aria-hidden="true" tabindex="-1"></a>    Softmax   <span class="op">=</span> <span class="dv">3</span></span>
+<span id="cb12-9"><a href="#cb12-9" aria-hidden="true" tabindex="-1"></a>    ReLU      <span class="op">=</span> <span class="dv">4</span></span>
+<span id="cb12-10"><a href="#cb12-10" aria-hidden="true" tabindex="-1"></a>    GELU      <span class="op">=</span> <span class="dv">5</span></span>
+<span id="cb12-11"><a href="#cb12-11" aria-hidden="true" tabindex="-1"></a>    SiLU      <span class="op">=</span> <span class="dv">6</span></span>
+<span id="cb12-12"><a href="#cb12-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-13"><a href="#cb12-13" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> DirectiveType(IntEnum):  <span class="co"># uint8</span></span>
+<span id="cb12-14"><a href="#cb12-14" aria-hidden="true" tabindex="-1"></a>    Standard2D <span class="op">=</span> <span class="dv">0</span></span>
+<span id="cb12-15"><a href="#cb12-15" aria-hidden="true" tabindex="-1"></a>    SplitK     <span class="op">=</span> <span class="dv">1</span></span>
+<span id="cb12-16"><a href="#cb12-16" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-17"><a href="#cb12-17" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> StageDependency(IntEnum):  <span class="co"># uint8</span></span>
+<span id="cb12-18"><a href="#cb12-18" aria-hidden="true" tabindex="-1"></a>    TileLocal   <span class="op">=</span> <span class="dv">0</span></span>
+<span id="cb12-19"><a href="#cb12-19" aria-hidden="true" tabindex="-1"></a>    RowStripe   <span class="op">=</span> <span class="dv">1</span></span>
+<span id="cb12-20"><a href="#cb12-20" aria-hidden="true" tabindex="-1"></a>    CrossStripe <span class="op">=</span> <span class="dv">2</span></span>
+<span id="cb12-21"><a href="#cb12-21" aria-hidden="true" tabindex="-1"></a>    FullBarrier <span class="op">=</span> <span class="dv">3</span></span>
+<span id="cb12-22"><a href="#cb12-22" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-23"><a href="#cb12-23" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ConfigField(IntEnum):    <span class="co"># uint32</span></span>
+<span id="cb12-24"><a href="#cb12-24" aria-hidden="true" tabindex="-1"></a>    HotspotSbThreshold       <span class="op">=</span> <span class="dv">0</span></span>
+<span id="cb12-25"><a href="#cb12-25" aria-hidden="true" tabindex="-1"></a>    NanosleepPollDelayNs     <span class="op">=</span> <span class="dv">1</span></span>
+<span id="cb12-26"><a href="#cb12-26" aria-hidden="true" tabindex="-1"></a>    NanosleepSlotWaitNs      <span class="op">=</span> <span class="dv">2</span></span>
+<span id="cb12-27"><a href="#cb12-27" aria-hidden="true" tabindex="-1"></a>    ProviderIdleRetractIters <span class="op">=</span> <span class="dv">3</span></span>
+<span id="cb12-28"><a href="#cb12-28" aria-hidden="true" tabindex="-1"></a>    OmniRetryLimit           <span class="op">=</span> <span class="dv">4</span></span>
+<span id="cb12-29"><a href="#cb12-29" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-30"><a href="#cb12-30" aria-hidden="true" tabindex="-1"></a><span class="at">@dataclass</span></span>
+<span id="cb12-31"><a href="#cb12-31" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> StageDirective:</span>
+<span id="cb12-32"><a href="#cb12-32" aria-hidden="true" tabindex="-1"></a>    func: FuncType</span>
+<span id="cb12-33"><a href="#cb12-33" aria-hidden="true" tabindex="-1"></a>    directive: DirectiveType <span class="op">=</span> DirectiveType.Standard2D</span>
+<span id="cb12-34"><a href="#cb12-34" aria-hidden="true" tabindex="-1"></a>    dep: StageDependency <span class="op">=</span> StageDependency.TileLocal</span>
+<span id="cb12-35"><a href="#cb12-35" aria-hidden="true" tabindex="-1"></a>    params: <span class="bu">tuple</span> <span class="op">=</span> (<span class="dv">0</span>, <span class="dv">0</span>, <span class="dv">0</span>, <span class="dv">0</span>)   <span class="co"># KernelParams union → 4× uint32 (raw view)</span></span></code></pre></div>
+<blockquote>
+<p><strong>Enum drift is the #1 risk.</strong> These values are
+hand-mirrored. If C++ reorders a <code>FuncType</code>, Python silently
+sends the wrong kernel. Mitigation (future): generate
+<code>types.py</code> by parsing <code>buffer_types.cuh</code>. For now,
+a unit test asserting known values guards against accidental
+reorder.</p>
+</blockquote>
+<hr />
+<h2 id="wire-packing-pythontapidprotocolpy">Wire Packing
+(python/tapid/protocol.py)</h2>
+<p><code>StageDirective</code> is the fixed 20-byte C ABI:
+<code>func u8, directive u8, dep u8, reserved u8, KernelParams params (16 B = 4× u32)</code>.
+The <code>KernelParams</code> union is treated as 4 raw u32s on the wire
+(<code>params.raw[4]</code>); the C++ side reinterprets the union per
+<code>func</code>.</p>
+<div class="sourceCode" id="cb13"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> struct</span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> .types <span class="im">import</span> StageDirective</span>
+<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-4"><a href="#cb13-4" aria-hidden="true" tabindex="-1"></a>MAX_PIPELINE_STAGES <span class="op">=</span> <span class="dv">16</span></span>
+<span id="cb13-5"><a href="#cb13-5" aria-hidden="true" tabindex="-1"></a><span class="co"># func(B) directive(B) dep(B) reserved(B) + 4× u32 params  → 4 + 16 = 20 bytes</span></span>
+<span id="cb13-6"><a href="#cb13-6" aria-hidden="true" tabindex="-1"></a>STAGE <span class="op">=</span> struct.Struct(<span class="st">&quot;=BBBB4I&quot;</span>)</span>
+<span id="cb13-7"><a href="#cb13-7" aria-hidden="true" tabindex="-1"></a>STAGE_SIZE <span class="op">=</span> STAGE.size</span>
+<span id="cb13-8"><a href="#cb13-8" aria-hidden="true" tabindex="-1"></a><span class="cf">assert</span> STAGE_SIZE <span class="op">==</span> <span class="dv">20</span>, <span class="st">&quot;StageDirective must be 20 bytes to match C++ ABI&quot;</span></span>
+<span id="cb13-9"><a href="#cb13-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-10"><a href="#cb13-10" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> pack_stage(s: StageDirective) <span class="op">-&gt;</span> <span class="bu">bytes</span>:</span>
+<span id="cb13-11"><a href="#cb13-11" aria-hidden="true" tabindex="-1"></a>    p <span class="op">=</span> <span class="bu">tuple</span>(s.params) <span class="op">+</span> (<span class="dv">0</span>, <span class="dv">0</span>, <span class="dv">0</span>, <span class="dv">0</span>)   <span class="co"># pad/truncate to 4 u32</span></span>
+<span id="cb13-12"><a href="#cb13-12" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> STAGE.pack(<span class="bu">int</span>(s.func), <span class="bu">int</span>(s.directive), <span class="bu">int</span>(s.dep), <span class="dv">0</span>,</span>
+<span id="cb13-13"><a href="#cb13-13" aria-hidden="true" tabindex="-1"></a>                      p[<span class="dv">0</span>], p[<span class="dv">1</span>], p[<span class="dv">2</span>], p[<span class="dv">3</span>])</span>
+<span id="cb13-14"><a href="#cb13-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-15"><a href="#cb13-15" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> unpack_stage(b: <span class="bu">bytes</span>) <span class="op">-&gt;</span> StageDirective:</span>
+<span id="cb13-16"><a href="#cb13-16" aria-hidden="true" tabindex="-1"></a>    func, directive, dep, _r, <span class="op">*</span>params <span class="op">=</span> STAGE.unpack(b)</span>
+<span id="cb13-17"><a href="#cb13-17" aria-hidden="true" tabindex="-1"></a>    <span class="im">from</span> .types <span class="im">import</span> FuncType, DirectiveType, StageDependency</span>
+<span id="cb13-18"><a href="#cb13-18" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> StageDirective(FuncType(func), DirectiveType(directive),</span>
+<span id="cb13-19"><a href="#cb13-19" aria-hidden="true" tabindex="-1"></a>                          StageDependency(dep), <span class="bu">tuple</span>(params))</span></code></pre></div>
+<p>A round-trip test (<code>unpack_stage(pack_stage(s)) == s</code>)
+plus a <code>STAGE_SIZE == 20</code> assert catch ABI drift on the
+Python side. A C++
+<code>static_assert(sizeof(StageDirective)==20)</code> already guards
+the native side.</p>
+<hr />
+<h2 id="integration-with-existing-hostscheduler-startup">Integration
+with Existing HostScheduler Startup</h2>
+<div class="sourceCode" id="cb14"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="co">// In tapid_main or test binary, after existing init:</span></span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>sched<span class="op">.</span>Init<span class="op">();</span>        <span class="co">// existing</span></span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>sched<span class="op">.</span>StartAll<span class="op">();</span>    <span class="co">// existing — starts DataFeeder, MoveOut, MemcpyMonitor, GPU kernel</span></span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a>sched<span class="op">.</span>StartIpcServer<span class="op">(</span><span class="st">&quot;/tmp/tapid.sock&quot;</span><span class="op">);</span>  <span class="co">// NEW — binds socket, starts accept loop</span></span>
+<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a><span class="co">// ... wait for SIGTERM ...</span></span>
+<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a>sched<span class="op">.</span>StopIpcServer<span class="op">();</span>   <span class="co">// NEW</span></span>
+<span id="cb14-8"><a href="#cb14-8" aria-hidden="true" tabindex="-1"></a>sched<span class="op">.</span>StopAll<span class="op">();</span>         <span class="co">// existing</span></span></code></pre></div>
+<p>No changes to <code>DeviceAgent</code>, <code>ResultStore</code>,
+<code>HostCommandQueue</code>, or GPU code. <code>IpcServer</code> is a
+pure host-side layer that calls already-tested APIs.</p>
+<hr />
+<h2 id="struct-padding--alignment-notes">Struct Padding / Alignment
+Notes</h2>
+<p><code>RequestHeader</code> and <code>ResponseHeader</code> use
+explicit <code>_pad[3]</code> after the <code>uint8_t</code> type field
+to ensure <code>payload_len</code> is 4-byte aligned. Both sides use
+<code>=</code> (native, no swap) in Python <code>struct</code> format
+since this is always localhost IPC. If TCP transport is added later,
+switch to <code>!</code> (network order) and update both sides.</p>
+</div>
+</body>
+</html>

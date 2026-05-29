@@ -357,6 +357,37 @@
 
   <div class="connector"></div>
 
+  <!-- Phase 4.5 -->
+  <div class="phase-card">
+    <div class="phase-id">
+      <div class="phase-num">Phase 4.5</div>
+      <div class="phase-name">IPC Socket<br>Service</div>
+      <div><span class="badge badge-planned">Planned</span></div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-desc">
+        Turn tapid into a persistent service process reachable over a Unix Domain
+        Socket. A Python client connects, submits pipelines/tokens, and fetches GPU
+        results — without linking CUDA. The data-plane already exists
+        (<code>SubmitToken</code> → <code>ResultStore</code> → <code>FetchResult</code>);
+        this phase adds a host-side <code>IpcServer</code> that frames requests over the
+        socket and dispatches to existing scheduler APIs. No GPU/runtime core changes.
+      </div>
+      <div class="phase-delivers">
+        Delivers: <span>Unix socket wire protocol (byte-identical to in-process payloads) ·
+        IpcServer accept/handler threads · <code>tapid</code> start/stop/ping CLI ·
+        Python <code>DaemonClient</code> (pure sockets, no C ext) · <code>StartIpcServer</code>/<code>StopIpcServer</code></span>
+      </div>
+    </div>
+    <div class="phase-links">
+      <a href="phase4p5_ipc_socket/OVERVIEW.html">Overview</a>
+      <a href="phase4p5_ipc_socket/impl_ipc_socket.html">IPC Socket Impl</a>
+      <a href="phase4p5_ipc_socket/PROGRESS.html">Progress</a>
+    </div>
+  </div>
+
+  <div class="connector"></div>
+
   <!-- Phase 5 -->
   <div class="phase-card">
     <div class="phase-id">
