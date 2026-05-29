@@ -9,7 +9,12 @@ client (or any process) connects, submits jobs and config commands, and receives
 After this phase: `tapid` is a daemon. Python calls `DaemonClient.connect()`, submits a
 pipeline + data, and blocks until GPU result arrives over the socket.
 
-## Status: NOT STARTED
+## Status: COMPLETE
+
+Verified on Node_H200 (L20X sm_89, CUDA 13.0, 3× GPU), 2026-05-29. `ipc_e2e_runner --all`
+→ 9/9 PASS (every request type + error/edge/concurrency); `tapid` daemon start/ping/status/
+stop clean; Python `DaemonClient` submit(268 MB)/fetch returns correct GPU result. See
+[PROGRESS.md](PROGRESS.html) for the full checklist and verification record.
 
 ---
 

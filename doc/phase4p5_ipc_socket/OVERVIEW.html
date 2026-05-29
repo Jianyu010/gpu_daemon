@@ -142,7 +142,13 @@ runtime in the client process.</p>
 <p>After this phase: <code>tapid</code> is a daemon. Python calls
 <code>DaemonClient.connect()</code>, submits a pipeline + data, and
 blocks until GPU result arrives over the socket.</p>
-<h2 id="status-not-started">Status: NOT STARTED</h2>
+<h2 id="status-complete">Status: COMPLETE</h2>
+<p>Verified on Node_H200 (L20X sm_89, CUDA 13.0, 3× GPU), 2026-05-29.
+<code>ipc_e2e_runner --all</code> → 9/9 PASS (every request type +
+error/edge/concurrency); <code>tapid</code> daemon start/ping/status/
+stop clean; Python <code>DaemonClient</code> submit(268 MB)/fetch
+returns correct GPU result. See <a href="PROGRESS.html">PROGRESS.md</a>
+for the full checklist and verification record.</p>
 <hr />
 <h2 id="motivation">Motivation</h2>
 <p>Phases 1–4 built a complete in-process GPU pipeline:</p>
