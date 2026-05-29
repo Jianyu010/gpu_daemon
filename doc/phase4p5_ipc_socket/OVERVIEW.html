@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 4.5 — IPC Socket Service</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 4.5 — IPC Socket Service</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-45--ipc-socket-service">Phase 4.5 — IPC Socket
+Service</h1>
+<h2 id="goal">Goal</h2>
+<p>Turn tapid into a persistent service process reachable via Unix
+Domain Socket. A Python client (or any process) connects, submits jobs
+and config commands, and receives results — without embedding the CUDA
+runtime in the client process.</p>
+<p>After this phase: <code>tapid</code> is a daemon. Python calls
+<code>DaemonClient.connect()</code>, submits a pipeline + data, and
+blocks until GPU result arrives over the socket.</p>
+<h2 id="status-complete">Status: COMPLETE</h2>
+<p>Verified on Node_H200 (L20X sm_89, CUDA 13.0, 3× GPU), 2026-05-29.
+<code>ipc_e2e_runner --all</code> → 9/9 PASS (every request type +
+error/edge/concurrency); <code>tapid</code> daemon start/ping/status/
+stop clean; Python <code>DaemonClient</code> submit(268 MB)/fetch
+returns correct GPU result. See <a href="PROGRESS.html">PROGRESS.md</a>
+for the full checklist and verification record.</p>
+<hr />
+<h2 id="motivation">Motivation</h2>
+<p>Phases 1–4 built a complete in-process GPU pipeline:</p>
+<pre><code>SubmitToken → FeedRequest queue → DataFeeder → TokenInBuffer
+TokenOutBuffer → MoveOut thread → ResultStore → FetchResult (blocking)</code></pre>
+<p>All of that exists and works. The missing layer is <strong>network
+boundary</strong>: making <code>SubmitToken</code> and
+<code>FetchResult</code> callable from a separate Python process without
+linking CUDA.</p>
+<p>The service model (vs. embedded library) is the right choice for a
+shared 8-GPU server because:</p>
+<ul>
+<li>GPU memory stays warm across user sessions (no re-init per
+script)</li>
+<li>Multiple users queue jobs without fighting over CUDA context</li>
+<li>Pipeline state (<code>PipelineDescriptor</code>,
+<code>RuntimeConfig</code>) persists across calls</li>
+<li>Clean separation: users never touch CUDA, only the socket
+protocol</li>
+</ul>
+<hr />
+<h2 id="architecture">Architecture</h2>
+<pre><code>┌──────────────────────────────────────────────────────┐
+│  tapid  (C++ service process)                        │
+│                                                      │
+│  existing:  DataFeeder, MoveOut, ResultStore         │
+│             HostCommandQueue → HostCommandDecoder     │
+│                                                      │
+│  new:  IpcServer thread                              │
+│          accept() loop on /tmp/tapid.sock            │
+│          per-client handler thread                   │
+│          dispatch → scheduler SubmitToken /          │
+│                     set_pipeline / update_config      │
+│          FetchResult → write response frame          │
+└──────────────────────────────────────────────────────┘
+              ↕  /tmp/tapid.sock  (Unix Domain Socket)
+┌──────────────────────────────────────────────────────┐
+│  Python DaemonClient  (separate process)             │
+│  connects, sends framed request, reads framed result │
+└──────────────────────────────────────────────────────┘</code></pre>
+<hr />
+<h2 id="wire-protocol">Wire Protocol</h2>
+<p>Fixed-header framing. No external serialization library — plain
+<code>struct</code> over socket.</p>
+<h3 id="request-frame-client--server">Request frame (client →
+server)</h3>
+<pre><code>┌──────────────┬──────────────┬──────────────┬───────────────┐
+│ magic  4B    │ type   1B    │ payload_len 4B│ payload ...   │
+└──────────────┴──────────────┴──────────────┴───────────────┘
+magic = 0x54415049  (&quot;TAPI&quot;)</code></pre>
+<p><strong>Request types:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Value</th>
+<th>Payload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SUBMIT_TOKEN</code></td>
+<td>0x01</td>
+<td><code>{request_id: uint64, expert_hint: uint32, n_floats: uint32, data: float[n_floats]}</code></td>
+</tr>
+<tr>
+<td><code>SET_PIPELINE</code></td>
+<td>0x02</td>
+<td><code>SetPipelinePayload</code> =
+<code>{n_stages: uint32, stages: StageDirective[16]}</code> (324 B
+fixed)</td>
+</tr>
+<tr>
+<td><code>UPDATE_DIRECTIVE</code></td>
+<td>0x03</td>
+<td><code>UpdateDirectivePayload</code> =
+<code>{stage_idx: uint32, directive: StageDirective}</code> (24 B)</td>
+</tr>
+<tr>
+<td><code>UPDATE_CONFIG</code></td>
+<td>0x04</td>
+<td><code>UpdateConfigPayload</code> =
+<code>{field: uint32, value: uint32}</code> (8 B)</td>
+</tr>
+<tr>
+<td><code>FETCH_RESULT</code></td>
+<td>0x05</td>
+<td><code>{request_id: uint64, timeout_ms: uint32}</code></td>
+</tr>
+<tr>
+<td><code>PING</code></td>
+<td>0x06</td>
+<td>empty</td>
+</tr>
+<tr>
+<td><code>SHUTDOWN</code></td>
+<td>0x07</td>
+<td>empty (admin only — can gate on uid check)</td>
+</tr>
+</tbody>
+</table>
+<p><code>StageDirective</code>, <code>SetPipelinePayload</code>,
+<code>UpdateDirectivePayload</code>, <code>UpdateConfigPayload</code>
+are the <strong>exact structs from
+<code>buffer_types.cuh</code></strong> — copied verbatim onto the wire.
+The in-process command payload format and the socket payload format are
+byte-identical, so the server does zero re-serialization: it casts the
+payload bytes and hands them to the scheduler.
+<code>StageDirective</code> is a fixed 20-byte ABI
+(<code>static_assert</code> enforced).</p>
+<h3 id="response-frame-server--client">Response frame (server →
+client)</h3>
+<pre><code>┌──────────────┬──────────────┬──────────────┬───────────────┐
+│ magic  4B    │ status  1B   │ payload_len 4B│ payload ...   │
+└──────────────┴──────────────┴──────────────┴───────────────┘</code></pre>
+<p><strong>Status codes:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Value</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>OK</code></td>
+<td>0x00</td>
+<td>success; payload contains result data</td>
+</tr>
+<tr>
+<td><code>TIMEOUT</code></td>
+<td>0x01</td>
+<td>FetchResult timed out</td>
+</tr>
+<tr>
+<td><code>ERROR</code></td>
+<td>0x02</td>
+<td>bad request; payload is a null-terminated error string</td>
+</tr>
+<tr>
+<td><code>PONG</code></td>
+<td>0x03</td>
+<td>response to PING</td>
+</tr>
+</tbody>
+</table>
+<p>For <code>SUBMIT_TOKEN</code>: scheduler <code>SubmitToken</code>
+returns <code>void</code> (fire-and-forget — copies data, queues,
+returns immediately). Server replies <code>OK</code> with empty payload
+as an ack. The client already holds the <code>request_id</code> it sent;
+no echo needed. Correlation happens later via <code>FETCH_RESULT</code>
+keyed on that same <code>request_id</code>.</p>
+<p>For <code>SET_PIPELINE</code> / <code>UPDATE_DIRECTIVE</code> /
+<code>UPDATE_CONFIG</code>: scheduler methods return
+<code>HostCommandResult</code> (<code>Ok=1</code>,
+<code>InvalidType=2</code>, <code>InvalidPayload=3</code>,
+<code>Timeout=4</code>). Server maps <code>Ok</code> → status
+<code>OK</code>, anything else → status <code>ERROR</code> with the
+result name in the payload.</p>
+<p>For <code>FETCH_RESULT</code> OK response: payload =
+<code>{request_id: uint64, n_floats: uint32, data: float[n_floats]}</code>.
+Empty result vector from <code>FetchResult</code> (timeout) → status
+<code>TIMEOUT</code>.</p>
+<hr />
+<h2 id="new-files">New Files</h2>
+<pre><code>src/ipc_server.cu        — IpcServer: accept loop, per-client handler, frame codec
+include/ipc_server.cuh   — IpcServer class declaration</code></pre>
+<p><code>IpcServer</code> is owned by <code>HostScheduler</code>. It
+holds a <code>HostScheduler*</code> and dispatches to its existing
+public methods: <code>SubmitToken</code>, <code>FetchResult</code>,
+<code>set_pipeline</code>, <code>update_directive</code>,
+<code>update_config</code>.</p>
+<hr />
+<h2 id="ipcserver-class-sketch"><code>IpcServer</code> Class Sketch</h2>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> IpcServer <span class="op">{</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="kw">public</span><span class="op">:</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>    IpcServer<span class="op">(</span>HostScheduler<span class="op">*</span> sched<span class="op">,</span> <span class="at">const</span> <span class="bu">std::</span>string<span class="op">&amp;</span> socket_path<span class="op">);</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> Start<span class="op">();</span>   <span class="co">// spawns accept thread</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> Stop<span class="op">();</span>    <span class="co">// signals accept thread, closes fd, unlinks socket file</span></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a><span class="kw">private</span><span class="op">:</span></span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> AcceptLoop<span class="op">();</span></span>
+<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> HandleClient<span class="op">(</span><span class="dt">int</span> client_fd<span class="op">);</span></span>
+<span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Frame codec</span></span>
+<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span> ReadFrame<span class="op">(</span><span class="dt">int</span> fd<span class="op">,</span> <span class="dt">uint8_t</span><span class="op">&amp;</span> type<span class="op">,</span> <span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">uint8_t</span><span class="op">&gt;&amp;</span> payload<span class="op">);</span></span>
+<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">bool</span> WriteFrame<span class="op">(</span><span class="dt">int</span> fd<span class="op">,</span> <span class="dt">uint8_t</span> status<span class="op">,</span> <span class="at">const</span> <span class="dt">void</span><span class="op">*</span> data<span class="op">,</span> <span class="dt">size_t</span> len<span class="op">);</span></span>
+<span id="cb6-14"><a href="#cb6-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-15"><a href="#cb6-15" aria-hidden="true" tabindex="-1"></a>    HostScheduler<span class="op">*</span>  <span class="va">sched_</span><span class="op">;</span></span>
+<span id="cb6-16"><a href="#cb6-16" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>string     <span class="va">socket_path_</span><span class="op">;</span></span>
+<span id="cb6-17"><a href="#cb6-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span>             <span class="va">server_fd_</span><span class="op">{-</span><span class="dv">1</span><span class="op">};</span></span>
+<span id="cb6-18"><a href="#cb6-18" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>atomic<span class="op">&lt;</span><span class="dt">bool</span><span class="op">&gt;</span> <span class="va">running_</span><span class="op">{</span><span class="kw">false</span><span class="op">};</span></span>
+<span id="cb6-19"><a href="#cb6-19" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>thread     <span class="va">accept_thread_</span><span class="op">;</span></span>
+<span id="cb6-20"><a href="#cb6-20" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>Each accepted connection gets its own <code>std::thread</code>
+running <code>HandleClient</code>. Threads are detached; the socket fd
+is closed on handler exit. For the single-node use case (few concurrent
+users) this is sufficient — no thread pool needed.</p>
+<hr />
+<h2 id="hostscheduler-changes"><code>HostScheduler</code> Changes</h2>
+<p>Add to <code>HostScheduler</code>:</p>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> StartIpcServer<span class="op">(</span><span class="at">const</span> <span class="bu">std::</span>string<span class="op">&amp;</span> socket_path <span class="op">=</span> <span class="st">&quot;/tmp/tapid.sock&quot;</span><span class="op">);</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> StopIpcServer<span class="op">();</span></span></code></pre></div>
+<p><strong>These are the ONLY new methods on
+<code>HostScheduler</code>.</strong> Everything IpcServer dispatches to
+already exists and is already scheduler-level (fans out to devices
+internally — no per-GPU routing in the IPC layer):</p>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="co">// EXISTING — exact current signatures from host_scheduler.cuh:</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> SubmitToken<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span> <span class="at">const</span> <span class="dt">float</span><span class="op">*</span> data<span class="op">,</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>                 <span class="dt">size_t</span> n_elements<span class="op">,</span> <span class="dt">uint32_t</span> expert_hint<span class="op">);</span>          <span class="co">// returns void</span></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a><span class="bu">std::</span>vector<span class="op">&lt;</span><span class="dt">float</span><span class="op">&gt;</span> FetchResult<span class="op">(</span><span class="dt">uint64_t</span> request_id<span class="op">,</span></span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a>                               <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span>
+<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a>HostCommandResult set_pipeline<span class="op">(</span><span class="at">const</span> <span class="bu">std::</span>vector<span class="op">&lt;</span>StageDirective<span class="op">&gt;&amp;</span> stages<span class="op">,</span></span>
+<span id="cb8-9"><a href="#cb8-9" aria-hidden="true" tabindex="-1"></a>                               <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span>
+<span id="cb8-10"><a href="#cb8-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-11"><a href="#cb8-11" aria-hidden="true" tabindex="-1"></a>HostCommandResult update_directive<span class="op">(</span><span class="dt">uint32_t</span> stage_idx<span class="op">,</span></span>
+<span id="cb8-12"><a href="#cb8-12" aria-hidden="true" tabindex="-1"></a>                                   <span class="at">const</span> StageDirective<span class="op">&amp;</span> directive<span class="op">,</span></span>
+<span id="cb8-13"><a href="#cb8-13" aria-hidden="true" tabindex="-1"></a>                                   <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span>
+<span id="cb8-14"><a href="#cb8-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-15"><a href="#cb8-15" aria-hidden="true" tabindex="-1"></a>HostCommandResult update_config<span class="op">(</span>ConfigField field<span class="op">,</span> <span class="dt">uint32_t</span> value<span class="op">,</span></span>
+<span id="cb8-16"><a href="#cb8-16" aria-hidden="true" tabindex="-1"></a>                                <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">);</span></span></code></pre></div>
+<p><code>StartIpcServer</code> is called after <code>LaunchAll()</code>
+in the <code>tapid</code> main entry point (or test binary).
+<code>StopIpcServer</code> is called inside <code>Shutdown()</code>
+(which calls it first, before tearing down the feeder and devices). Real
+scheduler lifecycle methods are <code>Initialize</code> /
+<code>LaunchAll</code> / <code>Shutdown</code>.</p>
+<p><strong>No <code>DeviceAgent::SendCommand</code> call from
+IpcServer.</strong>
+<code>set_pipeline</code>/<code>update_directive</code>/
+<code>update_config</code> already do the per-device fan-out with
+bounded retry. IpcServer stays device-agnostic.</p>
+<hr />
+<h2 id="tapid-cli-entry-point"><code>tapid</code> CLI Entry Point</h2>
+<p>New binary: <code>tapid</code> (thin wrapper around
+<code>HostScheduler</code> + <code>IpcServer</code>).</p>
+<pre><code>tapid start [--socket /tmp/tapid.sock] [--gpus 0,1,2,3]
+tapid stop
+tapid status
+tapid ping</code></pre>
+<p><code>tapid start</code> daemonizes (double-fork), writes PID to
+<code>/tmp/tapid.pid</code>, redirects stdout/stderr to
+<code>/tmp/tapid.log</code>. Signal handlers: <code>SIGTERM</code> →
+graceful shutdown.</p>
+<p><code>tapid stop</code> reads <code>/tmp/tapid.pid</code>, sends
+<code>SIGTERM</code>. <code>tapid status</code> sends <code>PING</code>
+to socket, prints latency + GPU count. <code>tapid ping</code> same as
+status but exits 0/1 for scripting.</p>
+<hr />
+<h2 id="python-daemonclient-thin-layer">Python <code>DaemonClient</code>
+(thin layer)</h2>
+<div class="sourceCode" id="cb10"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="co"># python/tapid/client.py</span></span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> socket, struct</span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a>MAGIC <span class="op">=</span> <span class="bn">0x54415049</span></span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>HDR <span class="op">=</span> struct.Struct(<span class="st">&quot;&gt;IBI&quot;</span>)   <span class="co"># magic, type, payload_len</span></span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> DaemonClient:</span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="fu">__init__</span>(<span class="va">self</span>, socket_path<span class="op">=</span><span class="st">&quot;/tmp/tapid.sock&quot;</span>):</span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._sock <span class="op">=</span> socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)</span>
+<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>._sock.<span class="ex">connect</span>(socket_path)</span>
+<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-12"><a href="#cb10-12" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> submit(<span class="va">self</span>, request_id: <span class="bu">int</span>, data: <span class="bu">list</span>[<span class="bu">float</span>],</span>
+<span id="cb10-13"><a href="#cb10-13" aria-hidden="true" tabindex="-1"></a>               expert_hint: <span class="bu">int</span> <span class="op">=</span> <span class="dv">0</span>) <span class="op">-&gt;</span> <span class="va">None</span>:</span>
+<span id="cb10-14"><a href="#cb10-14" aria-hidden="true" tabindex="-1"></a>        <span class="co">&quot;&quot;&quot;Send float array tagged with caller-chosen request_id. Fire-and-forget;</span></span>
+<span id="cb10-15"><a href="#cb10-15" aria-hidden="true" tabindex="-1"></a><span class="co">        result retrieved later via fetch(request_id).&quot;&quot;&quot;</span></span>
+<span id="cb10-16"><a href="#cb10-16" aria-hidden="true" tabindex="-1"></a>        ...</span>
+<span id="cb10-17"><a href="#cb10-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-18"><a href="#cb10-18" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> fetch(<span class="va">self</span>, request_id: <span class="bu">int</span>, timeout_ms<span class="op">=</span><span class="dv">5000</span>) <span class="op">-&gt;</span> <span class="bu">list</span>[<span class="bu">float</span>]:</span>
+<span id="cb10-19"><a href="#cb10-19" aria-hidden="true" tabindex="-1"></a>        <span class="co">&quot;&quot;&quot;Block until result ready, return float array.&quot;&quot;&quot;</span></span>
+<span id="cb10-20"><a href="#cb10-20" aria-hidden="true" tabindex="-1"></a>        ...</span>
+<span id="cb10-21"><a href="#cb10-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-22"><a href="#cb10-22" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> set_pipeline(<span class="va">self</span>, stages: <span class="bu">list</span>[StageDirective]): ...</span>
+<span id="cb10-23"><a href="#cb10-23" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_directive(<span class="va">self</span>, stage_idx: <span class="bu">int</span>, d: StageDirective): ...</span>
+<span id="cb10-24"><a href="#cb10-24" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> update_config(<span class="va">self</span>, field: ConfigField, value: <span class="bu">int</span>): ...</span>
+<span id="cb10-25"><a href="#cb10-25" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> ping(<span class="va">self</span>) <span class="op">-&gt;</span> <span class="bu">float</span>:</span>
+<span id="cb10-26"><a href="#cb10-26" aria-hidden="true" tabindex="-1"></a>        <span class="co">&quot;&quot;&quot;Returns round-trip latency in ms.&quot;&quot;&quot;</span></span>
+<span id="cb10-27"><a href="#cb10-27" aria-hidden="true" tabindex="-1"></a>        ...</span></code></pre></div>
+<p>No CUDA dependency. Pure Python sockets + struct.</p>
+<hr />
+<h2 id="concurrency-model">Concurrency Model</h2>
+<table>
+<thead>
+<tr>
+<th>Thread</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>AcceptLoop</code></td>
+<td>blocks on <code>accept()</code>, spawns one
+<code>HandleClient</code> thread per connection</td>
+</tr>
+<tr>
+<td><code>HandleClient</code> (N)</td>
+<td>reads request, dispatches, writes response; exits when client
+disconnects</td>
+</tr>
+<tr>
+<td><code>DataFeeder</code></td>
+<td>existing — feeds TokenInBuffer (unchanged)</td>
+</tr>
+<tr>
+<td><code>MoveOut</code></td>
+<td>existing — polls TokenOutBuffer, calls <code>ResultStore.Put</code>
+(unchanged)</td>
+</tr>
+<tr>
+<td><code>MemcpyMonitor</code></td>
+<td>existing — async D→H transfers (unchanged)</td>
+</tr>
+<tr>
+<td><code>HostCommandDecoder</code> GPU block</td>
+<td>existing — processes HostCommandQueue (unchanged)</td>
+</tr>
+</tbody>
+</table>
+<p><code>ResultStore</code> is already thread-safe (mutex + condvar).
+<code>request_id</code> is <strong>client-supplied</strong> (not
+server-generated) — the client owns uniqueness within its session, so no
+server-side ID counter is needed. Verify <code>SubmitToken</code>'s
+feeder-queue enqueue is mutex-guarded for concurrent callers (multiple
+<code>HandleClient</code> threads may call it at once).</p>
+<hr />
+<h2 id="not-in-scope">Not in Scope</h2>
+<ul>
+<li>TLS / authentication — single-node localhost socket; OS-level
+permissions sufficient</li>
+<li>Multi-GPU routing in <code>IpcServer</code> — scheduler methods
+(<code>SubmitToken</code> with <code>expert_hint</code>,
+<code>set_pipeline</code>/<code>update_config</code> fan-out) already
+own device placement; IpcServer is device-agnostic and forwards the
+<code>expert_hint</code> the client supplies</li>
+<li>Job priority / fair queuing — FIFO via existing feeder queue;
+scheduling is Phase 6 territory</li>
+<li>Remote socket (TCP) — Unix socket only; TCP upgrade is a config flag
+change, not an architecture change</li>
+</ul>
+</div>
+</body>
+</html>

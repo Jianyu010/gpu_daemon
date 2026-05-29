@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 4.5 Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 4.5 — Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-45-progress">Phase 4.5 Progress</h1>
+<p><strong>Status: COMPLETE</strong> — verified on Node_H200 (L20X, CUDA
+13.0, sm_89, 3× GPU), 2026-05-29.</p>
+<hr />
+<h2 id="implementation-checklist">Implementation Checklist</h2>
+<h3 id="wire-protocol-includeipc_protocolh">Wire Protocol
+(include/ipc_protocol.h)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>#include "buffer_types.cuh"</code> — reuse
+<code>StageDirective</code>/<code>SetPipelinePayload</code>/<code>UpdateDirectivePayload</code>/<code>UpdateConfigPayload</code>
+verbatim; DO NOT redefine</label></li>
+<li><label><input type="checkbox" checked="" /><code>IPC_MAGIC</code>
+constant (<code>0x54415049</code>)</label></li>
+<li><label><input type="checkbox" checked="" /><code>RequestType</code>
+enum (SubmitToken, SetPipeline, UpdateDirective, UpdateConfig,
+FetchResult, Ping, Shutdown)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ResponseStatus</code> enum (Ok, Timeout, Error,
+Pong)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>RequestHeader</code> struct (magic u32, type u8,
+_pad[3], payload_len u32) — 12 B</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ResponseHeader</code> struct (magic u32, status u8,
+_pad[3], payload_len u32) — 12 B</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>SubmitTokenPayload</code> struct (request_id u64,
+expert_hint u32, n_floats u32, data[] follows)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>FetchResultRequest</code> struct (request_id u64,
+timeout_ms u32)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>FetchResultResponse</code> struct (request_id u64,
+n_floats u32, data[] follows)</label></li>
+</ul>
+<h3 id="ipcserver-srcipc_servercu--includeipc_servercuh">IpcServer
+(src/ipc_server.cu + include/ipc_server.cuh)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>IpcServer</code>
+class declaration in <code>ipc_server.cuh</code></label></li>
+<li><label><input type="checkbox" checked="" />Constructor: takes
+<code>HostScheduler*</code> + socket path</label></li>
+<li><label><input type="checkbox" checked="" /><code>Start()</code>:
+creates Unix socket, binds, listens, spawns <code>AcceptLoop</code>
+thread</label></li>
+<li><label><input type="checkbox" checked="" /><code>Stop()</code>: sets
+<code>running_ = false</code>, closes server fd, unlinks socket file,
+joins thread</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>AcceptLoop()</code>: blocks on <code>accept()</code>,
+spawns detached <code>HandleClient</code> thread per
+connection</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>HandleClient(fd)</code>: read-dispatch-write loop
+until client disconnects</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ReadFrame(fd, type, payload)</code>: read header +
+payload with partial-read handling</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>WriteFrame(fd, status, data, len)</code>: write
+header + payload atomically</label></li>
+<li><label><input type="checkbox" checked="" />Dispatch
+<code>SubmitToken</code> →
+<code>sched_-&gt;SubmitToken(request_id, data, n_floats, expert_hint)</code>
+(void) → ack OK</label></li>
+<li><label><input type="checkbox" checked="" />Dispatch
+<code>FetchResult</code> →
+<code>sched_-&gt;FetchResult(request_id, timeout)</code> → OK+data, or
+TIMEOUT on empty</label></li>
+<li><label><input type="checkbox" checked="" />Dispatch
+<code>SetPipeline</code> →
+<code>sched_-&gt;set_pipeline(stages, timeout)</code> →
+<code>WriteResult</code></label></li>
+<li><label><input type="checkbox" checked="" />Dispatch
+<code>UpdateDirective</code> →
+<code>sched_-&gt;update_directive(stage_idx, directive, timeout)</code>
+→ <code>WriteResult</code></label></li>
+<li><label><input type="checkbox" checked="" />Dispatch
+<code>UpdateConfig</code> →
+<code>sched_-&gt;update_config(field, value, timeout)</code> →
+<code>WriteResult</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>WriteResult(fd, HostCommandResult)</code> helper —
+Ok→OK, else→ERROR+name</label></li>
+<li><label><input type="checkbox" checked="" />Dispatch
+<code>Ping</code> → write <code>PONG</code> response</label></li>
+<li><label><input type="checkbox" checked="" />Dispatch
+<code>Shutdown</code> → ack OK, call <code>sched_-&gt;Stop()</code>,
+close connection</label></li>
+<li><label><input type="checkbox" checked="" />Error frame on unknown
+type or malformed payload</label></li>
+</ul>
+<h3 id="hostscheduler-changes-host_schedulercu--cuh">HostScheduler
+Changes (host_scheduler.cu / .cuh)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />Add
+<code>IpcServer</code> member (owned, nullable)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>StartIpcServer(socket_path)</code> — called after
+<code>StartAll()</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>StopIpcServer()</code> — called before
+<code>StopAll()</code></label></li>
+<li><label><input type="checkbox" checked="" />Verify
+<code>SubmitToken</code> is thread-safe (request_id generation under
+mutex or atomic)</label></li>
+<li><label><input type="checkbox" checked="" />Verify
+<code>FetchResult</code> is thread-safe (ResultStore already uses
+condvar)</label></li>
+</ul>
+<h3 id="tapid-cli-binary-srctapid_maincu"><code>tapid</code> CLI Binary
+(src/tapid_main.cu)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" />Parse args:
+<code>start</code>, <code>stop</code>, <code>status</code>,
+<code>ping</code></label></li>
+<li><label><input type="checkbox" checked="" /><code>start</code>: init
+<code>HostScheduler</code>, call <code>StartAll()</code>,
+<code>StartIpcServer()</code>, write PID to <code>/tmp/tapid.pid</code>,
+install <code>SIGTERM</code> handler</label></li>
+<li><label><input type="checkbox" checked="" /><code>stop</code>: read
+PID from <code>/tmp/tapid.pid</code>, send
+<code>SIGTERM</code></label></li>
+<li><label><input type="checkbox" checked="" /><code>status</code> /
+<code>ping</code>: connect to socket, send PING, print
+latency</label></li>
+<li><label><input type="checkbox" checked="" />Graceful shutdown on
+SIGTERM: <code>StopIpcServer()</code>, <code>StopAll()</code>, unlink
+PID file</label></li>
+</ul>
+<h3 id="python-client-pythontapid">Python Client (python/tapid/)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>python/tapid/__init__.py</code> — re-export
+<code>DaemonClient</code>, <code>StageDirective</code>,
+<code>FuncType</code>, <code>DirectiveType</code>,
+<code>ConfigField</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>python/tapid/client.py</code> —
+<code>DaemonClient</code> class (connect, submit, fetch, set_pipeline,
+update_directive, update_config, ping); 12-byte
+<code>HDR = struct.Struct("=IB3xI")</code></label></li>
+<li><label><input type="checkbox"
+checked="" /><code>python/tapid/types.py</code> — <code>FuncType</code>
+(7 values), <code>DirectiveType</code>, <code>StageDependency</code>,
+<code>ConfigField</code> IntEnums; <code>StageDirective</code>
+dataclass</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>python/tapid/protocol.py</code> —
+<code>pack_stage</code>/<code>unpack_stage</code> (20-byte
+<code>=BBBB4I</code>), <code>MAX_PIPELINE_STAGES=16</code>,
+<code>STAGE_SIZE</code> assert</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>python/setup.py</code> or <code>pyproject.toml</code>
+— installable package, no C extension needed</label></li>
+</ul>
+<h3 id="tests">Tests</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>tests/ipc_e2e_runner.cu</code> — single C++ runner
+with <code>--case</code>/<code>--all</code>; every request type and the
+error/edge paths are covered. Cases run data-submitting work before any
+pipeline mutation so unsupported ops can't cause false failures:</label>
+<ul class="task-list">
+<li><label><input type="checkbox" checked="" /><code>ping</code> — PING
+→ PONG + rtt</label></li>
+<li><label><input type="checkbox" checked="" /><code>submit-fetch</code>
+— full token batch (67,108,864 floats, expert 1) → fetch, verify
+n_floats + request_id</label></li>
+<li><label><input type="checkbox" checked="" /><code>concurrent</code> —
+2 simultaneous clients, distinct request_ids, each fetches its own
+correct result (ResultStore isolation)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>update-config</code> — valid → Ok, restore → Ok, zero
+→ Error(InvalidPayload)</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>update-directive</code> — patch stage 0 to
+Gemm/SplitK → Ok</label></li>
+<li><label><input type="checkbox" checked="" /><code>set-pipeline</code>
+— 3-stage (Gemm / Softmax+FullBarrier / GELU) via 324-byte payload → Ok,
+then <strong>readback on all devices</strong> confirms n_stages=3, first
+func=Gemm, version bumped</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>fetch-timeout</code> — fetch an unsubmitted
+request_id → Timeout</label></li>
+<li><label><input type="checkbox" checked="" /><code>bad-frame</code> —
+unknown request type → Error frame (connection survives); bad magic →
+server drops connection</label></li>
+<li><label><input type="checkbox" checked="" /><code>shutdown</code> —
+SHUTDOWN frame → Ok ack + server <code>IpcShutdownRequested()</code>
+flag set</label></li>
+</ul></li>
+<li><label><input type="checkbox"
+checked="" /><code>python/tests/test_daemon_client.py</code> — live
+Python test: <code>DaemonClient.ping()</code>,
+<code>update_config</code> round-trip, <code>submit</code> +
+<code>fetch</code> roundtrip</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>python/tests/test_protocol_abi.py</code> — Python ABI
+guard: <code>STAGE_SIZE == 20</code>, header == 12 B,
+<code>unpack_stage(pack_stage(s)) == s</code>, frozen enum
+values</label></li>
+<li><label><input type="checkbox" checked="" />C++
+<code>static_assert</code> guards
+<code>sizeof(StageDirective)==20</code>,
+<code>SetPipelinePayload==324</code>, and (new) all packed IPC
+header/payload sizes</label></li>
+</ul>
+<h3
+id="verification-node_h200-l20x-sm_89-cuda-130-3-gpu-2026-05-29">Verification
+(Node_H200, L20X sm_89, CUDA 13.0, 3× GPU, 2026-05-29)</h3>
+<ul class="task-list">
+<li><label><input type="checkbox"
+checked="" /><code>make ipc-e2e tapid all phase4-e2e ARCH=sm_89</code> —
+all targets build clean</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>ipc_e2e_runner 0 1 2 --all</code> → <strong>9/9 ALL
+PASS</strong> (ping, submit-fetch [122880 floats, first=2.000],
+concurrent [2/2 isolated], update-config, update-directive, set-pipeline
+[readback version 2→4 on all 3 devices], fetch-timeout, bad-frame [both
+sub-cases], shutdown [flag set])</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>tapid start 0 1 2 --socket /tmp/tapid.sock</code>
+runs as service, writes <code>/tmp/tapid.pid</code>, binds
+socket</label></li>
+<li><label><input type="checkbox"
+checked="" /><code>tapid ping</code>/<code>tapid status</code> return
+PONG at ~0.04–0.10 ms on localhost</label></li>
+<li><label><input type="checkbox" checked="" />Python
+<code>DaemonClient</code> over the live daemon: ping + update_config +
+submit(268 MB)/fetch → <strong>ALL PASS</strong>, correct GPU
+result</label></li>
+<li><label><input type="checkbox" checked="" /><code>tapid stop</code> →
+SIGTERM → graceful shutdown: socket + PID file removed, GPUs freed (0
+MiB), no zombie process</label></li>
+<li><label><input type="checkbox" checked="" />Phase 4 regression
+(<code>phase4_e2e_runner --all</code>) still PASS with IpcServer linked
+in</label></li>
+<li><label><input type="checkbox" checked="" />Concurrent multi-client
+(2 simultaneous <code>DaemonClient</code>s, distinct request_ids) —
+verified result isolation via the <code>concurrent</code> E2E case.
+Heavier stress (many clients, sustained load) still left for future
+hardening.</label></li>
+</ul>
+<hr />
+<h2 id="notes--findings">Notes / Findings</h2>
+<ul>
+<li><strong>ABI bug caught at compile time:</strong> the first build
+failed a <code>static_assert</code> —
+<code>IpcFetchResultRequest</code>/<code>IpcFetchResultResponse</code>
+(<code>uint64 + uint32</code>) padded to 16 bytes under natural
+alignment, but the Python client packs them as 12 bytes
+(<code>=QI</code>). Fixed by wrapping all IPC header/payload structs in
+<code>#pragma pack(push,1)</code>. The buffer_types.cuh control-plane
+payloads needed no packing (their sizes are already multiples of 4-byte
+alignment: StageDirective=20, SetPipelinePayload=324,
+UpdateConfigPayload=8).</li>
+<li><strong>Scheduler API names</strong> differ from the early design
+sketch: real lifecycle is <code>Initialize</code> /
+<code>LaunchAll</code> / <code>Shutdown</code> (not
+<code>Init</code>/<code>StartAll</code>/<code>StopAll</code>).
+<code>IpcServer</code> and <code>tapid_main</code> use the real
+names.</li>
+<li><strong>Daemon init is slow</strong> (~seconds: dummy expert weight
+generation for 3 GPUs). Clients must wait for the socket file to appear
+before connecting; <code>tapid status</code> is the readiness
+check.</li>
+<li><strong>Build wiring:</strong> <code>main.cu</code> and
+<code>tapid_main.cu</code> both define <code>main()</code>. Makefile now
+keeps an <code>ENTRY_OBJS</code> set excluded from
+<code>LIB_CU_OBJS</code>; each binary links exactly one entrypoint.</li>
+<li><strong>SetPipeline validation contract (test bug, not code
+bug):</strong> <code>ApplySetPipeline</code> rejects any contiguous run
+of non-<code>FullBarrier</code> stages longer than
+<code>MAX_BARRIER_FREE_DEPTH</code> (=2) with
+<code>InvalidPayload</code> — the intermediate-buffer pool is only
+<code>MAX_BARRIER_FREE_DEPTH+1</code> deep. A 3-stage
+all-<code>TileLocal</code> pipeline is therefore invalid; insert a
+<code>FullBarrier</code> to break the run. The E2E
+<code>set-pipeline</code> case uses Gemm / Softmax(FullBarrier) /
+GELU.</li>
+<li><strong>Readback for set-pipeline:</strong> added
+<code>DeviceAgent::GetHostPipeline()</code> (pinned-mapped,
+host-readable) and
+<code>HostScheduler::ReadAgentPipeline(id, &amp;version, &amp;n_stages, &amp;first_func)</code>
+(out-params because <code>PipelineDescriptor</code> holds a non-copyable
+atomic). Used by the E2E case to confirm the descriptor actually
+changed, not just that the command was acked.</li>
+</ul>
+</div>
+</body>
+</html>

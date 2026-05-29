@@ -158,6 +158,8 @@ void HostScheduler::WaitForStop()
 
 void HostScheduler::Shutdown()
 {
+    // Stop accepting new IPC clients first so no new work arrives mid-teardown.
+    StopIpcServer();
     {
         std::lock_guard<std::mutex> lk(feeder_mutex_);
         feeder_stop_ = true;
@@ -327,6 +329,39 @@ RuntimeConfig HostScheduler::ReadAgentRtCfg(int logical_id) const
     cudaMemcpy(&h, agents_[logical_id]->GetDeviceRtCfg(),
                sizeof(RuntimeConfig), cudaMemcpyDeviceToHost);
     return h;
+}
+
+void HostScheduler::ReadAgentPipeline(int logical_id, uint32_t* version,
+                                      uint32_t* n_stages, FuncType* first_func) const
+{
+    const PipelineDescriptor* p = agents_[logical_id]->GetHostPipeline();
+    if (version)    *version    = p->version.load(cuda::memory_order_acquire);
+    if (n_stages)   *n_stages   = p->n_stages;
+    if (first_func) *first_func = p->stages[0].func;
+}
+
+bool HostScheduler::StartIpcServer(const std::string& socket_path)
+{
+    if (ipc_server_) return true;  // already running
+    ipc_server_ = std::make_unique<IpcServer>(this, socket_path);
+    if (!ipc_server_->Start()) {
+        ipc_server_.reset();
+        return false;
+    }
+    return true;
+}
+
+void HostScheduler::StopIpcServer()
+{
+    if (ipc_server_) {
+        ipc_server_->Stop();
+        ipc_server_.reset();
+    }
+}
+
+bool HostScheduler::IpcShutdownRequested() const
+{
+    return ipc_server_ && ipc_server_->ShutdownRequested();
 }
 
 HostCommandResult HostScheduler::update_directive(

@@ -1,0 +1,131 @@
+"""DaemonClient — pure-Python client for the tapid IPC service.
+
+No CUDA dependency. Connects to the tapid Unix Domain Socket and submits
+tokens / pipelines / config updates, then fetches GPU results.
+
+Example:
+    from tapid import DaemonClient
+    with DaemonClient() as rt:
+        print("rtt", rt.ping(), "ms")
+        rt.submit(request_id=1, data=[1.0] * (8192 * 8192), expert_hint=1)
+        result = rt.fetch(request_id=1, timeout_ms=15000)
+"""
+
+from __future__ import annotations
+
+import socket
+import struct
+import time
+from typing import Optional
+
+from . import protocol as P
+from .types import ConfigField, StageDirective
+
+
+class DaemonClient:
+    def __init__(self, socket_path: str = "/tmp/tapid.sock"):
+        self._path = socket_path
+        self._sock: Optional[socket.socket] = None
+
+    # ---- lifecycle ----
+
+    def connect(self) -> "DaemonClient":
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.connect(self._path)
+        return self
+
+    def close(self) -> None:
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
+
+    def __enter__(self) -> "DaemonClient":
+        return self.connect()
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+    # ---- public API ----
+
+    def ping(self) -> float:
+        """Round-trip latency in milliseconds."""
+        t0 = time.monotonic()
+        self._send(P.RequestType.Ping, b"")
+        status, _ = self._recv()
+        if status != P.Status.Pong:
+            raise RuntimeError(f"unexpected ping status {status}")
+        return (time.monotonic() - t0) * 1000.0
+
+    def submit(self, request_id: int, data, expert_hint: int = 0) -> None:
+        """Send a float array tagged with caller-chosen request_id.
+
+        Fire-and-forget: the server acks immediately; retrieve the result later
+        via fetch(request_id).
+        """
+        floats = struct.pack(f"={len(data)}f", *data)
+        hdr = struct.pack("=QII", request_id, expert_hint, len(data))
+        self._send(P.RequestType.SubmitToken, hdr + floats)
+        self._expect_ok()
+
+    def fetch(self, request_id: int, timeout_ms: int = 5000) -> list:
+        """Block until the GPU result is ready; return it as a list of floats."""
+        payload = struct.pack("=QI", request_id, timeout_ms)
+        self._send(P.RequestType.FetchResult, payload)
+        status, data = self._recv()
+        if status == P.Status.Timeout:
+            raise TimeoutError(f"request {request_id} timed out after {timeout_ms} ms")
+        if status != P.Status.Ok:
+            raise RuntimeError(f"fetch failed: {self._err(data)}")
+        rid, n = struct.unpack_from("=QI", data, 0)
+        floats = struct.unpack_from(f"={n}f", data, 12)
+        return list(floats)
+
+    def update_config(self, field: ConfigField, value: int) -> None:
+        self._send(P.RequestType.UpdateConfig, struct.pack("=II", int(field), value))
+        self._expect_ok()
+
+    def set_pipeline(self, stages: list) -> None:
+        self._send(P.RequestType.SetPipeline, P.pack_set_pipeline(stages))
+        self._expect_ok()
+
+    def update_directive(self, stage_idx: int, stage: StageDirective) -> None:
+        body = struct.pack("=I", stage_idx) + P.pack_stage(stage)
+        self._send(P.RequestType.UpdateDirective, body)
+        self._expect_ok()
+
+    def shutdown(self) -> None:
+        """Ask the service to shut down."""
+        self._send(P.RequestType.Shutdown, b"")
+        self._expect_ok()
+
+    # ---- frame codec ----
+
+    def _send(self, req_type: int, payload: bytes) -> None:
+        assert self._sock is not None, "not connected"
+        self._sock.sendall(P.pack_header(req_type, len(payload)) + payload)
+
+    def _recv(self) -> tuple:
+        magic, status, plen = P.HDR.unpack(self._recvexact(P.HDR.size))
+        if magic != P.MAGIC:
+            raise RuntimeError(f"bad magic 0x{magic:08x}")
+        payload = self._recvexact(plen) if plen else b""
+        return status, payload
+
+    def _recvexact(self, n: int) -> bytes:
+        assert self._sock is not None, "not connected"
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = self._sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("server closed connection")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _expect_ok(self) -> None:
+        status, payload = self._recv()
+        if status != P.Status.Ok:
+            raise RuntimeError(f"command failed: {self._err(payload)}")
+
+    @staticmethod
+    def _err(payload: bytes) -> str:
+        return payload.split(b"\x00", 1)[0].decode(errors="replace") if payload else "(no detail)"
