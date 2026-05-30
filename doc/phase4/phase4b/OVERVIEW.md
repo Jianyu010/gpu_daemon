@@ -7,7 +7,11 @@ protocol into a registry-driven coordination framework. Any condition a device d
 autonomously can trigger a typed coordinated response — without blocking other compute flows
 and without waiting for the host to observe, decide, and act.
 
-## Status: NOT STARTED
+## Status: IN PROGRESS
+
+Landed: full `Help*`→`Coord*` rename, `CoordType` dispatch at the per-leaf seams, and a
+test-only `TestEcho` dummy validating the whole multi-party state machine. Deferred:
+`REGISTER_*` macros and genericized requester/provider loops (see [PROGRESS.md](PROGRESS.html)).
 
 ---
 
@@ -276,6 +280,20 @@ Edge case for a **pure GPU-performed action** (no host leg): performer and owner
 so it performs the op and advances the state machine in one place — no `done` round-trip needed for
 that type. The `done` flag exists specifically for host-delegated actions.
 
+### Decision 2b — Retraction drain is a fifth per-type seam (`RetractDrainDispatch`)
+
+Discovered during implementation: the `CG_REVOKED` retraction path blocks on a host
+`DrainTokenQueue` ACK (`expert_drain[expert]==2`) before releasing swap weights. But the host
+only writes that ACK while it is processing a **token batch** for that expert — a token-stream
+concern unique to ExpertShare. A coordination type with no token stream would block forever on
+an ACK that never comes.
+
+So the pre-release drain is dispatched by `CoordType`: ExpertShare performs the token-drain
+handshake; a stream-less type (e.g. `TestEcho`) returns immediately. This is not a workaround —
+it is the same principle as the other seams: the generic protocol (clear router map → drain →
+`JobDrainer` → P2P `CR_CANCELED` → free swap → clean grant) is preserved; only the type-specific
+leaf (what "drain" means) is dispatched.
+
 ### Decision 3 — `HostActionQueue` is restructured, not merely renamed
 
 `HostMemcpyInstruction` → `HostActionInstruction` carries a typed `payload` union larger than the
@@ -288,12 +306,44 @@ the boundary.
 
 ## Migration Plan
 
-1. Rename `HelpRequest` → `CoordRequest`; `HelpRequestStatus` → `CoordStatus`; etc. (mechanical)
-2. Add `CoordType` field; move `swap_slot_idx` into `payload.expert_share` (Decision 1).
-3. Extract HelpRequester hotspot detection → `detect_expert_hotspot()` function.
-4. Extract HelpProvider claim+initiate → `expert_share_initiate()` function.
-5. Extract MemcpyMonitor expert path → `execute_expert_memcpy()` (host DMA + `done` signal only);
-   keep `SwapStateActivator` as the GPU-side fulfillment-finalize, dispatched by `CoordType` (Decision 2).
-6. Replace hardcoded daemon logic with dispatch through ConditionRegistry / FulfillRegistry.
-7. Register existing functions via REGISTER_* macros.
-8. Re-run all E2E tests (phase4-e2e, ipc-e2e) — must pass unchanged.
+1. ✓ Rename `HelpRequest` → `CoordRequest`; `HelpRequestStatus` → `CoordStatus`; etc. (mechanical)
+2. ✓ Add `CoordType type` field to request/grant/host-instruction. (`swap_slot_idx` stays flat for
+   now; the `payload.expert_share` union from Decision 1 lands with the second real type.)
+3. ⏳ Extract HelpRequester hotspot detection → `detect_expert_hotspot()` — deferred; requester
+   keeps its hotspot detector, `CoordType` is carried so this can be extracted later.
+4. ⏳ Extract HelpProvider claim+initiate → `expert_share_initiate()` — deferred; claim stays generic.
+5. ✓ Host action dispatched by `CoordType` in `ActionMonitor` (host DMA + `done` only); `SwapStateActivator`
+   is the GPU-side finalize via `FulfillFinalizeDispatch` (Decision 2). Retraction drain via
+   `RetractDrainDispatch` (Decision 2b).
+6. ⏳ Replace requester/provider loops with full dispatch — partial (finalize/host-action/retract done).
+7. ⏳ `REGISTER_*` macros — deferred to the Post-Phase-6 extension track; dispatch is explicit `switch`.
+8. ✓ Re-run all E2E tests (phase4-e2e 4/4, ipc-e2e 9/9) — pass unchanged on Node_H200 (`sm_89`).
+
+---
+
+## Validation: the TestEcho dummy
+
+The state machine is validated by a **test-only** coordination type, `CoordType::TestEcho`,
+compiled in only under `#ifdef TAPID_TEST_COORD` (`make coord-e2e`). It rides the identical
+generic CAS protocol as ExpertShare but with no real expert, no DMA, and no token stream — its
+dispatched leaves are deliberately trivial and predictable:
+
+- **condition:** `CoordTestInject` posts one request when the host sets `rt_cfg.test_coord_inject`
+  (bypasses the ExpertShare hotspot detector, so production requester logic is untouched).
+- **host action:** no-op (the `done` handshake alone).
+- **finalize:** `TestEchoFinalize` — `SE_ACTIVE` + `CR_FULFILLED`/`CG_ACTIVE`, no router-map publish.
+- **retraction drain:** immediate (no token stream).
+
+`tests/coord_registry_runner.cu` injects one TestEcho request on dev0 and observes its request
+slot transition through the full lifecycle, asserting each milestone is reached **and** that the
+transitions are correctly ordered across parties:
+
+```
+EMPTY --requester--> PENDING --provider(peer)--> CLAIMED --requester--> GRANTED
+      --provider+host--> FULFILLED --requester--> STALED --provider(P2P)--> CANCELED
+      --requester--> EMPTY
+```
+
+Observed on Node_H200 exactly in this order, claimed by a peer device — proving the protocol is
+type-agnostic and every transition stays owned by its party. The daemons are slowed via
+`update_config(NanosleepPollDelayNs)` purely so host polling can sample each transient state.
