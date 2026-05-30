@@ -22,7 +22,7 @@ ssh Node_H200 'cd ~/jylong/GPU_Daemon && export PATH=/usr/local/cuda/bin:$PATH &
   make ARCH=sm_89 phase4-e2e ipc-e2e coord-e2e && \
   ./build/phase4_e2e_runner 0 1 2 --all && \
   ./build/ipc_e2e_runner 0 1 2 --all && \
-  ./build/coord_e2e_runner 0 1 2 --all'
+  ./build/coord_registry_runner 0 1 2 --all'
 ```
 
 GREEN baseline = `phase4_e2e` 4/4 PASS, `ipc_e2e` 9/9 PASS, `coord_e2e` TestEcho lifecycle PASS. `coord-e2e` is the `-DTAPID_TEST_COORD` single-shot build. Source-only checks (`test-phase4-e2e-source`) are grep-based and run locally.
@@ -51,7 +51,7 @@ ssh Node_H200 'cd ~/jylong/GPU_Daemon && export PATH=/usr/local/cuda/bin:$PATH &
   make clean && make ARCH=sm_89 phase4-e2e ipc-e2e coord-e2e && \
   ./build/phase4_e2e_runner 0 1 2 --all && \
   ./build/ipc_e2e_runner 0 1 2 --all && \
-  ./build/coord_e2e_runner 0 1 2 --all'
+  ./build/coord_registry_runner 0 1 2 --all'
 ```
 Expected: `phase4_e2e` 4/4 PASS, `ipc_e2e` 9/9 PASS, `coord_e2e` lifecycle PASS. **Do not proceed if any baseline case fails** — investigate first.
 
@@ -113,7 +113,7 @@ ssh Node_H200 'cd ~/jylong/GPU_Daemon && export PATH=/usr/local/cuda/bin:$PATH &
   make ARCH=sm_89 phase4-e2e ipc-e2e coord-e2e && \
   ./build/phase4_e2e_runner 0 1 2 --all && \
   ./build/ipc_e2e_runner 0 1 2 --all && \
-  ./build/coord_e2e_runner 0 1 2 --all'
+  ./build/coord_registry_runner 0 1 2 --all'
 ```
 Expected: same GREEN as Task 0 (4/4, 9/9, lifecycle PASS). A compile error here means a missed `req.matrix`/`req.swap_slot_idx` reference — fix and re-run.
 
@@ -296,7 +296,7 @@ ssh Node_H200 'cd ~/jylong/GPU_Daemon && export PATH=/usr/local/cuda/bin:$PATH &
   make ARCH=sm_89 phase4-e2e ipc-e2e coord-e2e && \
   ./build/phase4_e2e_runner 0 1 2 --all && \
   ./build/ipc_e2e_runner 0 1 2 --all && \
-  ./build/coord_e2e_runner 0 1 2 --all'
+  ./build/coord_registry_runner 0 1 2 --all'
 ```
 Expected: GREEN (4/4, 9/9, lifecycle PASS). Same behavior — the duplicate guard still runs before the CAS, alloc after, identical order.
 
@@ -484,7 +484,7 @@ ssh Node_H200 'cd ~/jylong/GPU_Daemon && export PATH=/usr/local/cuda/bin:$PATH &
   make ARCH=sm_89 phase4-e2e ipc-e2e coord-e2e && \
   ./build/phase4_e2e_runner 0 1 2 --all && \
   ./build/ipc_e2e_runner 0 1 2 --all && \
-  ./build/coord_e2e_runner 0 1 2 --all'
+  ./build/coord_registry_runner 0 1 2 --all'
 ```
 Expected: GREEN (4/4, 9/9, lifecycle PASS). The hotspot-threshold case in `phase4_e2e` exercises the full ExpertShare path through the new dispatch.
 
@@ -547,7 +547,7 @@ ssh Node_H200 'cd ~/jylong/GPU_Daemon && export PATH=/usr/local/cuda/bin:$PATH &
   make ARCH=sm_89 all test-phase4-contracts test-phase4-e2e-source phase4-e2e ipc-e2e coord-e2e && \
   ./build/phase4_e2e_runner 0 1 2 --all && \
   ./build/ipc_e2e_runner 0 1 2 --all && \
-  ./build/coord_e2e_runner 0 1 2 --all'
+  ./build/coord_registry_runner 0 1 2 --all'
 ```
 Expected: clean build, `phase4_e2e` 4/4, `ipc_e2e` 9/9, `coord_e2e` lifecycle PASS.
 
