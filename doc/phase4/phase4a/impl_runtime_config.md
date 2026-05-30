@@ -1,4 +1,4 @@
-# Phase 4 — RuntimeConfig Implementation
+# Phase 4A — RuntimeConfig Implementation
 
 ## Struct Definitions (buffer_types.cuh)
 

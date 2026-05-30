@@ -1,0 +1,207 @@
+# TAPID — Grand Roadmap
+
+**tapid** — Topology-flexible Asynchronous Programming Infrastructure on Devices
+
+Single-node multi-GPU dispatch infrastructure targeting MoE LLM inference, built from first
+principles: persistent GPU service, device-initiated coordination, registry-driven dispatch.
+
+---
+
+## Vision
+
+A user submits a typed pipeline of computation stages to a running GPU service. Workers
+execute tiles of each stage in parallel across devices, with automatic load rebalancing
+via device-initiated cross-GPU expert sharing. No recompilation per model, no host in the
+scheduling hot path.
+
+---
+
+## Phase Status Summary
+
+| Phase | Name | Status |
+|-------|------|--------|
+| 0 | Single-card kernel dispatch | ✓ Complete |
+| 1 | Multi-card coordination (help system) | ✓ Complete |
+| 2 | Func + Control registries | ✓ Complete |
+| 2.5 | IO interface (DataFeeder, ResultStore) | ✓ Complete |
+| 3 | Pipeline descriptor + HostCommandDecoder | ✓ Complete |
+| 4A | RuntimeConfig (host→device reactive) | ✓ Complete |
+| 4.5 | IPC socket service + Python DaemonClient | ✓ Complete |
+| 4B | CoordSystem (device-initiated reactive) | ◐ Not started |
+| 5 | Engine building (LLM inference substrate) | ◐ In progress (planning) |
+| 6 | Distributed transport (RDMA / NVSHMEM) | — Deferred |
+
+---
+
+## Phase 0 — Single-Card Kernel Dispatch
+
+**Docs:** [phase0_single_card/](phase0_single_card/OVERVIEW.html)
+
+Persistent GPU kernel (`omni_entry`) with a fixed block layout:
+`JobIssuer → ScoreBoardWatcher → HelpRequester/Provider/Tracker × 4 → Workers × N`.
+Initial implementation: single hardcoded GEMM pipeline on one device.
+
+**Key decisions made:**
+- All device state via `__constant__ DeviceConfig d_config` — no kernel arguments.
+- Pinned-mapped buffers for all host↔GPU shared state.
+- `thread_scope_system` atomics for cross-device / host-visible flags.
+- `thread_scope_device` atomics for block-local state.
+
+---
+
+## Phase 1 — Multi-Card Coordination
+
+**Docs:** [phase1_coordination/](phase1_coordination/OVERVIEW.html)
+
+Cross-device expert weight migration and tile sharing. HelpRequester detects hotspot →
+posts `HelpRequest` → HelpProvider on another device claims via P2P CAS → host
+`MemcpyMonitor` executes `cudaMemcpyPeerAsync` → provider starts stealing tiles.
+
+**Key decisions made:**
+- Help system uses P2P atomics for CAS (not host relay) — sub-microsecond claim latency.
+- Bulk data (expert weights) moves via host DMA engine: GPU writes `HostMemcpyInstruction`,
+  host executes, SM threads do not call CUDA APIs directly.
+- `ExpertRouterMap` tracks which experts are live on which devices; providers update it
+  after migration completes.
+
+---
+
+## Phase 2 — Registries
+
+**Docs:** [phase2_registries/](phase2_registries/OVERVIEW.html)
+
+`FuncType` dispatch table replaces hardcoded GEMM call in workers. `DirectiveType` dispatch
+replaces hardcoded 2D tiling in `JobIssuer`. Adding a new kernel = `REGISTER_WORKER` macro.
+
+---
+
+## Phase 2.5 — IO Interface
+
+**Docs:** [phase2p5_io_interface/](phase2p5_io_interface/OVERVIEW.html)
+
+`DataFeeder` thread feeds `TokenInBuffer` ring; `MoveOut` thread drains `TokenOutBuffer`
+ring into `ResultStore`. `ResultStore` maps `request_id → result` with condvar blocking
+for `FetchResult`.
+
+---
+
+## Phase 3 — Pipeline Descriptor
+
+**Docs:** [phase3_pipeline/](phase3_pipeline/OVERVIEW.html)
+
+`PipelineDescriptor` (pinned-mapped, version-stamped) carries N `StageDirective` entries.
+`HostCommandDecoder` (block 6) applies `SET_PIPELINE` / `UPDATE_DIRECTIVE` / `UPDATE_CONFIG`
+commands from `HostCommandQueue`. `ScoreBoard` tracks per-stage completion with dependency
+semantics: TileLocal / RowStripe / CrossStripe / FullBarrier.
+
+**Key constraint:** contiguous non-`FullBarrier` run ≤ `MAX_BARRIER_FREE_DEPTH` (= 2).
+
+---
+
+## Phase 4 — Reactive Infrastructure
+
+**Docs:** [phase4/GOVERNANCE.md](phase4/GOVERNANCE.html)
+
+Bidirectional reactive system. Both directions are non-blocking to ongoing compute.
+
+### Phase 4A — RuntimeConfig (Complete)
+
+**Docs:** [phase4/phase4a/](phase4/phase4a/OVERVIEW.html)
+
+Host→device direction. `RuntimeConfig` struct in HBM; `UPDATE_CONFIG` command flows through
+`HostCommandQueue` → `HostCommandDecoder` writes field → `__threadfence_device()`. All
+tunable GPU parameters (`hotspot_sb_threshold`, `nanosleep_*`, `omni_retry_limit`, etc.)
+live here. `config.cuh` constants become default initializers only.
+
+### Phase 4.5 — IPC Socket Service (Complete)
+
+**Docs:** [phase4p5_ipc_socket/](phase4p5_ipc_socket/OVERVIEW.html)
+
+TAPID as persistent service. `tapid start/stop/status/ping`. `IpcServer` accepts Unix Domain
+Socket connections; dispatches to `HostScheduler`. Python `DaemonClient` (pure stdlib).
+Verified: 9/9 E2E PASS on Node_H200 (2026-05-29).
+
+### Phase 4B — CoordSystem (Not started)
+
+**Docs:** [phase4/phase4b/](phase4/phase4b/OVERVIEW.html)
+
+Device→host/peer direction. Generalizes `HelpRequester`/`HelpProvider` daemons into
+registry-driven coordination. `ConditionRegistry` drives what the requester detects;
+`FulfillmentRegistry` drives what the provider does; `ActionMonitor` executes host-side
+heavy actions (DMA etc.) delegated by GPU instruction.
+
+Existing MoE expert sharing re-registers as `CoordType::ExpertShare` with identical
+behavior. Future use cases (KV page migration, token reroute) register without touching
+daemon structure.
+
+---
+
+## Phase 5 — Engine Building
+
+**Docs:** [phase5_engine/GOVERNANCE.md](phase5_engine/GOVERNANCE.html)
+
+Turn TAPID from dispatch infrastructure into a minimal single-node LLM inference engine.
+Target: one transformer layer, one forward pass, real weights, stable output contract.
+
+### Sub-phases
+
+| Sub-phase | Name | Status |
+|-----------|------|--------|
+| 5.0 | Structural foundations (ModelConfig, WeightPool, runtime dims, secondary_input) | ◐ Not started |
+| 5.1 | Func registry expansion (RMSNorm, SiLU/SwiGLU, RoPE, Gather) | ◐ Not started |
+| 5.2 | Weight system (safetensors loader, adapter manifest, MoE placement) | ◐ Not started |
+| 5.3 | Attention — FlashAttn kernel | ◐ Not started |
+| 5.4 | End-to-end integration (smoke test + Python Model API) | ◐ Not started |
+| 5.5 | Production extensions (KV cache, layer loop, residuals, decode loop) | — Deferred |
+| 5.6 | Correctness + benchmark harness | — Deferred |
+
+**Memory model:** compile-time constants in `config.cuh` are HBM capacity caps. `ModelConfig`
+is the runtime partition map applied at model load. `WeightPool` is a bump allocator carving
+the fixed weight HBM region into heterogeneous-shaped slots.
+
+**Prototype scope:** `PROTO-SKIP` items (KV cache, layer loop, continuous batching, tokenizer,
+quantization) are deferred but their extension paths are designed into prototype interfaces
+(FlashAttn accepts `KVPageTable* pgt = nullptr`; `Job.secondary_input = nullptr`; etc.).
+
+**Testbed:** DeepSeek-v2-lite (local, lightweight, MoE-shaped). TAPID core stays
+architecture-neutral; DeepSeek adapter owns checkpoint-specific tensor names.
+
+---
+
+## Phase 6 — Distributed Transport (Deferred)
+
+**Docs:** [phase6_distributed/](phase6_distributed/OVERVIEW.html)
+
+Cross-node extension of the coordination system. NVSHMEM for control-plane signals;
+GPUDirect RDMA for large weight migration; `NetworkProxyDaemon` block bridges SM threads
+to UCX/RDMA host relay. HeartBeat + `ClusterRegistry` for node liveness.
+
+Dependency: Phase 4B CoordSystem should be complete first — Phase 6 adds a new transport
+strategy to the same coordination framework.
+
+---
+
+## Key Invariants (All Phases)
+
+- Device state via `__constant__ DeviceConfig d_config` — no kernel arguments.
+- Pinned-mapped buffers for host↔GPU shared state.
+- `thread_scope_system` atomics on cross-device / host-visible flags.
+- `thread_scope_device` atomics on block-local state.
+- `__threadfence_system()` before any publish visible to host or peer GPUs.
+- GPU code writes instructions; host executes DMA and CUDA API calls.
+- `config.cuh` constants are capacity caps and defaults, never hot-path reads after init.
+- All tunable GPU parameters via `RuntimeConfig`; all coordination via `CoordRequestQueue`.
+- `ModelConfig` is sole source of runtime model dimensions; `WeightPool` is sole weight allocator.
+
+---
+
+## Node_H200 Build Reference
+
+```
+Node:    H200 (L20X sm_89, CUDA 13.0, 3× GPU)
+Path:    /root/jylong/GPU_Daemon
+Build:   make <target> ARCH=sm_89
+Targets: tapid  ipc-e2e  phase4-e2e  tapid_test  (default: tapid_test)
+Devices: N_DEVICES=3; poll for 3 free GPUs before running
+PATH:    /usr/local/cuda/bin
+```
