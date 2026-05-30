@@ -1,10 +1,11 @@
 # tapid → Fully Capable LLM Inference Engine: Gap Tracker
 
-**Baseline:** phases 1–4 complete (GPU daemon runtime, FuncType dispatch, RuntimeConfig, events system, expert weight migration).  
-**Phase 5** (Python API / `tapid` library) — fine-tuning.  
+**Baseline:** phases 1–4.5 complete (GPU daemon runtime, FuncType dispatch, RuntimeConfig, events system, IPC socket service, Python client, expert weight migration).
+**Phase 5** (Engine Building) — close the runtime gaps toward a minimal architecture-neutral LLM inference engine.
 **Phase 6** (RDMA/NVSHMEM distributed transport) — deferred; not needed for single-node multi-card.
 
-**Prototype scope:** single transformer layer, single forward pass, feasibility test.  
+**Prototype scope:** single transformer layer, single forward pass, real weights, stable output contract.
+**Testbed:** core runtime stays architecture-neutral; local DeepSeek-v2-lite is the first concrete adapter/testbed because it is lightweight and MoE-shaped enough to exercise EP coordination.
 Gaps marked `[PROTO-SKIP]` are real for production but unnecessary at prototype stage.
 
 Mark gaps `[x]` as implemented.
@@ -16,7 +17,7 @@ Mark gaps `[x]` as implemented.
 | Scope | Est. % done |
 |---|---|
 | Phases 1–4 done | ~30% |
-| + Phase 5 (Python API) | ~35% |
+| + Phase 4.5 (IPC service + Python client) | ~35% |
 | Single-layer prototype | ~60% |
 | Single-node multi-card full inference | 100% |
 | Full distributed (Phase 6) | bonus |
@@ -65,6 +66,19 @@ These require new primitives or structural changes — not just new kernel regis
 
 ---
 
+### Gap J2 — Job Secondary Input
+
+**Status:** `[ ]` open
+
+**Why it matters:** Several transformer operations need more than one input: SwiGLU uses gate
+and up tensors, residual add uses sublayer output and residual, norms use gamma/beta vectors,
+and future masks/biases need side inputs.
+
+**Fix:** Add a nullable `secondary_input` pointer or equivalent tensor binding to `Job`.
+Existing kernels ignore it; new kernels guard all reads.
+
+---
+
 ### Gap D — Attention and Tile-Independence Conflict  ⚠️ REAL EVEN FOR PROTOTYPE
 
 **Status:** `[ ]` open
@@ -78,6 +92,86 @@ These require new primitives or structural changes — not just new kernel regis
 2. **Disable help system on softmax stage.** Allow tile migration on GEMM stages only; softmax stage runs on a single block with full row visibility. Simpler to implement, loses load balancing on attention.
 
 **Recommendation for prototype:** Option 2 first (unblock working attention fast), Option 1 later for production performance.
+
+---
+
+### Gap I — Runtime Dimensions / Kernel Hardcoding
+
+**Status:** `[ ]` open
+
+**Why it matters:** Kernels and scoreboards still rely on compile-time `EXPERT_DIM_0`,
+`EXPERT_DIM_1`, `N_ROWS_BUFFER`, and derived tile counts. A real model has runtime dimensions:
+`d_model`, `d_ffn`, `vocab_size`, `seq_len`, `n_heads`, `head_dim`, and later batch dimensions.
+
+**Fix:** Keep compile-time constants as capacity limits and launch/layout constants, but pass
+actual dimensions through `ModelConfig`, `TensorDesc`, and kernel params (`k_dim`, `n_dim`,
+`vector_width`, row/col/stride fields).
+
+---
+
+### Gap J — Heterogeneous Weight Pool
+
+**Status:** `[ ]` open
+
+**Why it matters:** Existing expert storage assumes uniform square matrices. LLM weights include
+embeddings, Q/K/V/O projections, FFN gate/up/down projections, norm vectors, router weights,
+and MoE expert weights with different shapes.
+
+**Fix:** Static `WeightPool` bump allocator plus `WeightSlot` metadata:
+`{byte_offset, rows, cols, dtype}`. Do not use this allocator for KV cache; KV cache gets a
+separate paged allocator later.
+
+---
+
+### Gap K — Tensor Descriptors / Activation Arena
+
+**Status:** `[ ]` open
+
+**Why it matters:** The current pipeline models a single matrix stream. Transformer execution
+needs named intermediate tensors: token IDs, hidden states, Q/K/V, attention output, FFN gate/up,
+logits, and later residual/KV tensors.
+
+**Fix:** Minimal `TensorDesc` metadata over a preallocated activation arena:
+`{slot, dtype, rows, cols, stride, role}`. This is not a general graph runtime; it is enough to
+make the static prototype graph explicit.
+
+---
+
+### Gap L — Weight Identity and Stage Binding
+
+**Status:** `[ ]` open
+
+**Why it matters:** `expert` id is a placement/coordination concept, not a complete model-weight
+identity. Dense projections, norms, embeddings, router weights, and MoE expert weights need a
+generic identity layer.
+
+**Fix:** `WeightRole` / `WeightId` metadata and stage-to-weight binding. Model adapters map
+checkpoint tensor names (DeepSeek-v2-lite first) into generic roles. TAPID core should not know
+model-specific tensor names.
+
+---
+
+### Gap M — Dtype Policy
+
+**Status:** `[ ]` open
+
+**Why it matters:** The runtime mostly assumes `float*`, but checkpoints commonly store BF16 or
+FP16 tensors. Future quantized formats need even more metadata.
+
+**Fix:** Add dtype enum to model, tensor, and weight metadata. Prototype may convert resident
+weights to F32, but source dtype must remain visible in metadata.
+
+---
+
+### Gap N — Static Batching Metadata
+
+**Status:** `[ ]` open
+
+**Why it matters:** Continuous batching is deferred, but shape metadata should not assume a
+single unbatched `[seq, hidden]` matrix forever.
+
+**Fix:** Add static batch fields (`batch_size`, per-sequence lengths/row offsets) while
+implementing only `batch=1` first.
 
 ---
 
@@ -120,6 +214,7 @@ No architectural change. Just new kernels + `REGISTER_WORKER`.
 | Gap 7 — SiLU / SwiGLU / GELU | `[ ]` open | `REGISTER_WORKER(FuncType::SiLU/SwiGLU/GELU, ...)` |
 | Gap 8 — RoPE / ALiBi | `[ ]` open | `REGISTER_WORKER(FuncType::RoPE, ...)`; minor: `pos_id` field in Job |
 | Gap 9 — Embedding Lookup | `[ ]` open | `REGISTER_WORKER(FuncType::Gather, ...)` |
+| Gap H — RMSNorm / LayerNorm | `[ ]` open | `REGISTER_WORKER(FuncType::RMSNorm/LayerNorm, ...)`; gamma/beta via secondary input |
 | Gap 10 — Sampling Kernels | `[PROTO-SKIP]` | Host-side argmax/top-k/top-p; ~50 lines |
 | Gap 11 — Model Weight Loading | `[ ]` open | Host-side; parse safetensors/GGUF, fill weight pointer table |
 | Gap 12 — Model Configuration | `[ ]` open | `ModelConfig` struct: `d_model`, `n_heads`, `d_ffn`, `norm_eps`, etc. |
@@ -127,6 +222,7 @@ No architectural change. Just new kernels + `REGISTER_WORKER`.
 | Gap 14 — Quantization | `[PROTO-SKIP]` | New `FuncType::GemmINT8` etc.; production optimization |
 | Gap 15 — Continuous Batching | `[PROTO-SKIP]` | See Gap G above |
 | Gap 16 — Tensor / Pipeline Parallelism | `[PROTO-SKIP]` | Phase 6 territory; intra-node NVLink P2P already exists |
+| Gap O — Correctness / Benchmark Harness | `[NEXT-PHASE]` | PyTorch/reference comparison + kernel/pipeline/MoE benchmarks |
 
 ---
 
@@ -137,12 +233,14 @@ Phase 1  (FuncType dispatch)           ✓ done
 Phase 2  (Pipeline + HostCmdDecoder)   ✓ done
 Phase 3  (RuntimeConfig)               ✓ done
 Phase 4  (Events system)               ✓ done — fine-tuning
-Phase 5  (Python API / tapid)          ◑ fine-tuning
+Phase 4.5 (IPC service + Python client)✓ done
+Phase 5  (Engine Building)             [ ] active
 Phase 6  (RDMA/NVSHMEM distributed)   — deferred
 
 Gap A   KV Cache Persistence           [PROTO-SKIP]
 Gap B   Transformer Layer Loop         [PROTO-SKIP]
 Gap C   Residual Connections           [PROTO-SKIP]
+Gap J2  Job Secondary Input            [ ]
 Gap D   Attention / Tile Independence  [ ]  ← only real blocker for prototype
 Gap E   Autoregressive Decode Loop     [PROTO-SKIP]
 Gap F   Prefill/Decode Scheduling      [PROTO-SKIP]
@@ -150,6 +248,7 @@ Gap G   Continuous Batching            [PROTO-SKIP]
 Gap 7   SiLU / SwiGLU / GELU          [ ]
 Gap 8   RoPE / ALiBi                   [ ]
 Gap 9   Embedding Lookup               [ ]
+Gap H   RMSNorm / LayerNorm            [ ]
 Gap 10  Sampling Kernels               [PROTO-SKIP]
 Gap 11  Model Weight Loading           [ ]
 Gap 12  Model Configuration            [ ]
@@ -157,6 +256,13 @@ Gap 13  Tokenizer                      [PROTO-SKIP]
 Gap 14  Quantization                   [PROTO-SKIP]
 Gap 15  Continuous Batching            [PROTO-SKIP]
 Gap 16  Tensor / Pipeline Parallelism  [PROTO-SKIP]
+Gap I   Runtime Kernel Dimensions      [ ]
+Gap J   Heterogeneous Weight Pool       [ ]
+Gap K   TensorDesc / Activation Arena   [ ]
+Gap L   Weight Identity + Binding       [ ]
+Gap M   Dtype Policy                    [ ]
+Gap N   Static Batching Metadata        [ ]
+Gap O   Correctness + Benchmarks        [NEXT-PHASE]
 ```
 
 ---
@@ -167,11 +273,18 @@ Minimum to get one transformer layer running end-to-end:
 
 ```
 1. Gap 12  Model Configuration      — d_model, n_heads, d_ffn; drives everything below
-2. Gap 9   Embedding Lookup         — token IDs → vectors, input to layer
-3. Gap 7   SiLU / SwiGLU            — FFN activation
-4. Gap 8   RoPE                     — Q/K positional encoding before attention
-5. Gap D   Attention Kernel         — FlashAttn fused OR chained+disable-help-on-softmax
-6. Gap 11  Weight Loading           — load one layer's weights from checkpoint
+2. Gap I   Runtime Dimensions       — remove EXPERT_DIM_* assumptions from kernels/shape flow
+3. Gap J2  Job Secondary Input      — preserve multi-input path for SwiGLU, norms, residuals
+4. Gap J/K Weight + Tensor Substrate — WeightPool, TensorDesc, activation arena
+5. Gap L/M Binding + Dtype Metadata — model adapter maps checkpoint tensors to generic roles
+6. Gap 9   Embedding Lookup         — token IDs → vectors; tokenizer remains host-side/deferred
+7. Gap H   RMSNorm / LayerNorm      — normalization primitive
+8. Gap 7   SiLU / SwiGLU            — FFN activation
+9. Gap 8   RoPE                     — Q/K positional encoding before attention
+10. Gap D  Attention Kernel         — FlashAttn fused OR chained+disable-help-on-softmax
+11. Gap 11 Weight Loading           — load one layer / expert subset from checkpoint
+12. Gap N  Static batch metadata    — implement batch=1 through batch-aware descriptors
 ```
 
-After these 6: single-layer forward pass works. Everything else is production hardening.
+After these: single-layer forward pass works. Full reference correctness and benchmark claims
+belong to Gap O / Phase 5.6.

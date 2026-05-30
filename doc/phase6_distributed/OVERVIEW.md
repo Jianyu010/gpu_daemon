@@ -57,7 +57,7 @@ struct NodeTopology {
 };
 ```
 
-`HelpProvider` and `HelpRequester` call TAL wrappers instead of direct pointer reads:
+`HelpProvider` and `HelpRequester` (legacy names — renamed to `CoordProvider`/`CoordRequester` after Phase 4B) call TAL wrappers instead of direct pointer reads:
 
 ```cpp
 __device__ void TAL_ScanHelpRequestQueue(int peer_id, HelpRequestQueue* out) {
