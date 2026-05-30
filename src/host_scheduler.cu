@@ -331,6 +331,18 @@ RuntimeConfig HostScheduler::ReadAgentRtCfg(int logical_id) const
     return h;
 }
 
+#ifdef TAPID_TEST_COORD
+void HostScheduler::InjectTestCoord(int logical_id)
+{
+    agents_[logical_id]->InjectTestCoord();
+}
+
+void HostScheduler::ReadAgentCRQ(int logical_id, CoordRequestQueue& out) const
+{
+    agents_[logical_id]->ReadCRQ(out);
+}
+#endif
+
 void HostScheduler::ReadAgentPipeline(int logical_id, uint32_t* version,
                                       uint32_t* n_stages, FuncType* first_func) const
 {

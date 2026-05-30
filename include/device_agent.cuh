@@ -124,6 +124,13 @@ public:
     HostCommandQueue*   GetDeviceHCQ()        const { return d_hcq_; }
     BatchContext*       GetDeviceBatchContext() const { return d_batch_ctx_; }
     SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
+
+#ifdef TAPID_TEST_COORD
+    // Test-only (coord-registry E2E): trigger one TestEcho coordination request, and read
+    // back this device's CoordRequestQueue snapshot for status-transition observation.
+    void InjectTestCoord();
+    void ReadCRQ(CoordRequestQueue& out) const;   // out-param: queue is non-copyable (atomics)
+#endif
     ExpertMapLocal*   GetDeviceEML()          const { return d_expMapLocal_; }
     float*            GetExpertMatricesBase() const { return d_matrices_; }
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }

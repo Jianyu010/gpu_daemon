@@ -93,7 +93,18 @@ struct RuntimeConfig {
     uint32_t nanosleep_slot_wait_ns;      // default: NANOSLEEP_SLOT_WAIT_NS
     uint32_t provider_idle_retract_iters; // default: PROVIDER_IDLE_RETRACT_ITERS
     uint32_t omni_retry_limit;            // default: OMNI_RETRY_LIMIT
+#ifdef TAPID_TEST_COORD
+    // Test-only: host writes 1 to ask the CoordRequester to post one TestEcho request.
+    // The requester resets it to 0 after posting. Compiled out of production builds.
+    uint32_t test_coord_inject;
+#endif
 };
+
+#ifdef TAPID_TEST_COORD
+// Test-only sentinel expert id for TestEcho coordination requests. A valid router-map
+// index that no real workload routes to during the coord-registry test (no tokens submitted).
+static constexpr uint32_t TEST_ECHO_EXPERT_ID = MAX_EXPERT_ID - 1u;
+#endif
 
 enum class ConfigField : uint32_t {
     HotspotSbThreshold      = 0,

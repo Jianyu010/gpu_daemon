@@ -252,6 +252,46 @@ __device__ void CoordRequesterPoster(uint32_t hot_expert)
 }
 
 
+#ifdef TAPID_TEST_COORD
+// Test-only injection (thread-0): when the host sets rt_cfg->test_coord_inject, post exactly
+// one CoordType::TestEcho request onto own queue, then reset the flag. This is the dummy's
+// "condition" — it bypasses the ExpertShare hotspot detector so production requester logic is
+// untouched. The request rides the same generic CAS protocol as every real CoordType.
+__device__ void CoordTestInject()
+{
+    if (d_config.rt_cfg->test_coord_inject != 1u) return;
+
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    uint32_t head = crq->head.load(cuda::memory_order_acquire);
+    uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
+    if (tail - head >= CR_QUEUE_CAPACITY) return;   // full; retry next iter (flag stays set)
+
+    uint32_t reserved = tail;
+    if (!crq->tail.compare_exchange_strong(reserved, tail + 1,
+            cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+        return;
+    }
+    uint32_t slot = reserved % CR_QUEUE_CAPACITY;
+    CoordRequest& req = crq->slots[slot];
+    req.matrix              = nullptr;   // TestEcho host action is a no-op; never dereferenced
+    req.expert_id           = TEST_ECHO_EXPERT_ID;
+    req.requester_device_id = d_config.self_device_id;
+    req.provider_device_id  = UINT32_MAX;
+    req.grant_slot_idx      = UINT32_MAX;
+    req.swap_slot_idx       = UINT32_MAX;
+    req.type                = CoordType::TestEcho;
+    __threadfence_system();
+    req.status.store(CR_PENDING, cuda::memory_order_release);
+    crq->count.fetch_add(1u, cuda::memory_order_release);
+
+    d_config.rt_cfg->test_coord_inject = 0u;   // post exactly one
+    __threadfence_system();
+    printf("[CoordRequester gpu%u] TestEcho injected CR_PENDING in slot %u\n",
+        d_config.self_device_id, slot);
+}
+#endif
+
+
 __device__ void CoordGrantPermitter()
 {
     // after posting help request, the requester needs to wait for the provider to CAS the
@@ -614,6 +654,9 @@ __device__ void CoordRequester()
         bool hotspot = HotSpotIdentifier(&s_hot_expert);
 
         if (t.linear_id == 0) {
+#ifdef TAPID_TEST_COORD
+            CoordTestInject();   // test-only: post one TestEcho request when host triggers
+#endif
             // Step A — unconditional every iteration: advance the batch-completion
             // counter by detecting in_use 1→0 transitions across all scoreboards.
             for (size_t i = 0; i < d_config.sb_size; i++) {
@@ -770,6 +813,23 @@ __device__ void SwapStateActivator(CoordGrant& grant, CoordRequest& req, uint32_
     grant.status.store(CG_ACTIVE, cuda::memory_order_release);
 }
 
+#ifdef TAPID_TEST_COORD
+// Test-only finalize for CoordType::TestEcho. Same provider-owned transition as the real
+// path (SE_ACTIVE -> CR_FULFILLED -> CG_ACTIVE) but skips the ExpertShare-specific router-map
+// publish, since the dummy serves no real expert. Demonstrates that the state-machine
+// advance is generic while the published side effects are per-type.
+__device__ void TestEchoFinalize(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
+{
+    d_config.local_sem->slots[swap_slot].status.store(SE_ACTIVE,
+        cuda::memory_order_release);
+    __threadfence_system();
+    printf("[CoordGrantTracker gpu%u] TestEcho finalize, setting CR_FULFILLED\n",
+        d_config.self_device_id);
+    req.status.store(CR_FULFILLED, cuda::memory_order_release);
+    grant.status.store(CG_ACTIVE, cuda::memory_order_release);
+}
+#endif
+
 // Phase 4B device-finalize dispatch (Design Decision 2): after the host action's `done`
 // handshake, the provider's CoordGrantTracker publishes the type-specific device-resident
 // side effects and advances the state machine (CR_FULFILLED / CG_ACTIVE). The state
@@ -862,6 +922,38 @@ __device__ bool IsProviderBusy()
 }
 
 
+// Phase 4B retraction-drain dispatch: the pre-release drain that flushes in-flight tokens
+// is ExpertShare-specific (only it has a token stream feeding TokenInBuffer). Dispatch by
+// CoordType so a type without a token stream does not block on a host drain ACK that the
+// DrainTokenQueue thread only writes while processing a token batch for that expert.
+// Returns true on completion, false if shutdown began during the (ExpertShare) wait.
+__device__ bool RetractDrainDispatch(CoordGrant& grant)
+{
+    switch (grant.type) {
+        case CoordType::ExpertShare: {
+            // Signal host DrainTokenQueue to flush queued tokens for this expert, then wait
+            // for the ACK so no further tokens reach TokenInBuffer before swap weights free.
+            d_config.drain_sig->expert_drain[grant.expert_id]
+                .store(1u, cuda::memory_order_release);
+            __threadfence_system();
+            while (ShouldRun() &&
+                   d_config.drain_sig->expert_drain[grant.expert_id]
+                       .load(cuda::memory_order_acquire) != 2u) {
+                __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+            }
+            return ShouldRun();
+        }
+#ifdef TAPID_TEST_COORD
+        case CoordType::TestEcho:
+            // No token stream; nothing to drain. Retraction proceeds immediately.
+            return true;
+#endif
+        default:
+            return true;
+    }
+}
+
+
 // Block 5: scans ALL local grant slots each iteration and handles confirmations / cleanup.
 // Blocking waits (host memcpy done, active-job drain) are safe here because this block
 // is dedicated to tracking and does not hold back the provider seeker.
@@ -939,23 +1031,11 @@ __device__ void CoordGrantTracker()
                     d_config.router_map->expert_to_devices[grant.expert_id]
                                                           [d_config.self_device_id] = 0u;
                     __threadfence_system();
-                    // Step 2: signal host DrainTokenQueue to flush any tokens for this expert
-                    // that are already queued but haven't reached TokenInBuffer yet.
-                    // Without this, DrainTokenQueue could fill a TokenInBuffer slot after
-                    // JobDrainer returns and the swap weight buffer is freed.
-                    d_config.drain_sig->expert_drain[grant.expert_id]
-                        .store(1u, cuda::memory_order_release);
-                    __threadfence_system();
-                    // Step 3: wait for host ACK — guarantees no further tokens for this expert
-                    // will be placed into TokenInBuffer before we release the swap weights.
-                    // Check ShouldRun() so shutdown doesn't deadlock when DrainTokenQueue
-                    // host thread has already been joined and will never write the ACK.
-                    while (ShouldRun() &&
-                           d_config.drain_sig->expert_drain[grant.expert_id]
-                               .load(cuda::memory_order_acquire) != 2u) {
-                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-                    }
-                    if (!ShouldRun()) break;  // skip remaining retraction steps; shutting down
+                    // Step 2-3: per-type pre-release drain. The token-queue drain handshake is
+                    // ExpertShare-specific (only it has a token stream); dispatch by CoordType so
+                    // a type with no token stream does not block on a drain ACK that never comes.
+                    // Returns false if shutdown began mid-wait — skip remaining retraction steps.
+                    if (!RetractDrainDispatch(grant)) break;
                     // Step 4: drain active GPU jobs (safe: map cleared + host acked).
                     JobDrainer(swap_slot);
                     // Step 5: notify requester — P2P write CR_CANCELED so TrackCoordRequest

@@ -177,6 +177,22 @@ void DeviceAgent::CheckTokenQueueStatus()
         token_queue_.size(), (uint32_t)N_TOKEN_BUFFER);
 }
 
+#ifdef TAPID_TEST_COORD
+void DeviceAgent::InjectTestCoord()
+{
+    cudaSetDevice(gpu_);
+    uint32_t one = 1u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_coord_inject, &one,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
+
+void DeviceAgent::ReadCRQ(CoordRequestQueue& out) const
+{
+    cudaSetDevice(gpu_);
+    CUDA_CHECK(cudaMemcpy(&out, d_hrq_, sizeof(CoordRequestQueue), cudaMemcpyDeviceToHost));
+}
+#endif
+
 void DeviceAgent::CheckCoordRequestStatus()
 {
     cudaSetDevice(gpu_);
@@ -573,6 +589,9 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.nanosleep_slot_wait_ns      = NANOSLEEP_SLOT_WAIT_NS;
         h_rt.provider_idle_retract_iters = PROVIDER_IDLE_RETRACT_ITERS;
         h_rt.omni_retry_limit            = (uint32_t)OMNI_RETRY_LIMIT;
+#ifdef TAPID_TEST_COORD
+        h_rt.test_coord_inject           = 0u;
+#endif
         CUDA_CHECK(cudaMemcpy(d_rt_cfg_, &h_rt, sizeof(RuntimeConfig), cudaMemcpyHostToDevice));
     }
     printf("[DeviceMemAlloc] RuntimeConfig allocated and seeded\n");
