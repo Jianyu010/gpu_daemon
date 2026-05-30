@@ -322,6 +322,16 @@ enum CoordStatus {
     CR_CANCELED     // provider confirmed full retraction (written by provider via P2P, not requester)
 };
 
+// Phase 4B: the coordination type keys the per-leaf dispatch (condition / provider-initiate /
+// host-action / device-finalize). The generic CAS protocol + CoordStatus state machine is
+// type-agnostic; only the leaves vary. New in-tree types add an enum value + handlers + rebuild.
+enum class CoordType : uint8_t {
+    ExpertShare = 0,    // MoE expert weight migration (the original HelpSystem behavior)
+#ifdef TAPID_TEST_COORD
+    TestEcho    = 1,    // test-only: predictable no-op action exercising every state transition
+#endif
+};
+
 struct CoordRequest {
     float* matrix;      // head pointer to the matrix
     uint32_t expert_id;
@@ -329,6 +339,7 @@ struct CoordRequest {
     uint32_t provider_device_id;    // filled by Provider after CAS
     uint32_t grant_slot_idx;         // index to Provider's grant list
     uint32_t swap_slot_idx;         // index to Provider's swap region
+    CoordType type{CoordType::ExpertShare};  // keys per-leaf dispatch
     cuda::atomic<CoordStatus, cuda::thread_scope_system> status{CR_EMPTY};
 };
 
@@ -357,6 +368,7 @@ struct CoordGrant {
     uint32_t requester_device_id;   // needed by standalone CoordGrantTracker (separate block)
     uint32_t swap_slot_idx;         // index into local_sem; cached here so CoordGrantTracker
                                     // reads it locally instead of via P2P through the request
+    CoordType type{CoordType::ExpertShare};  // copied from request; keys provider-side dispatch
     cuda::atomic<CoordGrantStatus, cuda::thread_scope_system> status{CG_EMPTY};
 };
 
@@ -369,6 +381,7 @@ struct CoordGrantList {
 // instruction to trigger Host cudaMemcpyPeerAsync
 
 struct HostActionInstruction {
+    CoordType type{CoordType::ExpertShare};  // keys host-side ActionMonitor dispatch
     float*   src;
     float*   dst;
     uint64_t size;           // in bytes

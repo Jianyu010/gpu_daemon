@@ -242,6 +242,7 @@ __device__ void CoordRequesterPoster(uint32_t hot_expert)
     req.provider_device_id  = UINT32_MAX;
     req.grant_slot_idx      = UINT32_MAX;
     req.swap_slot_idx       = UINT32_MAX;
+    req.type                = CoordType::ExpertShare;
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
 
@@ -562,6 +563,7 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     grant.cr_slot_idx          = req_slot;
     grant.requester_device_id  = req_dev;
     grant.swap_slot_idx        = swap_slot;
+    grant.type                 = req.type;   // carry coord type to provider-side dispatch
     __threadfence_system();
     // Publish: CG_PENDING visible only after all fields are written.
     grant.status.store(CG_PENDING, cuda::memory_order_release);
@@ -768,6 +770,29 @@ __device__ void SwapStateActivator(CoordGrant& grant, CoordRequest& req, uint32_
     grant.status.store(CG_ACTIVE, cuda::memory_order_release);
 }
 
+// Phase 4B device-finalize dispatch (Design Decision 2): after the host action's `done`
+// handshake, the provider's CoordGrantTracker publishes the type-specific device-resident
+// side effects and advances the state machine (CR_FULFILLED / CG_ACTIVE). The state
+// transition stays provider-owned; only the published side effects vary by CoordType.
+__device__ void FulfillFinalizeDispatch(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
+{
+    switch (grant.type) {
+        case CoordType::ExpertShare:
+            SwapStateActivator(grant, req, swap_slot);
+            break;
+#ifdef TAPID_TEST_COORD
+        case CoordType::TestEcho:
+            TestEchoFinalize(grant, req, swap_slot);
+            break;
+#endif
+        default:
+            // Unknown type: still advance the state machine so the slot is not wedged.
+            req.status.store(CR_FULFILLED, cuda::memory_order_release);
+            grant.status.store(CG_ACTIVE, cuda::memory_order_release);
+            break;
+    }
+}
+
 __device__ void TriggerHostAction(CoordGrant& grant, CoordRequest& req,
                                    uint32_t req_dev, uint32_t swap_slot)
 {
@@ -785,6 +810,7 @@ __device__ void TriggerHostAction(CoordGrant& grant, CoordRequest& req,
 
     uint32_t haq_slot = reserved % HOST_ACTION_QUEUE_CAPACITY;
     HostActionInstruction& instr = d_config.local_haq->slots[haq_slot];
+    instr.type          = grant.type;   // keys host-side ActionMonitor dispatch
     instr.src           = src_ptr;
     instr.dst           = dst_ptr;
     instr.size          = MATRIX_BYTES;
@@ -806,7 +832,7 @@ __device__ void TriggerHostAction(CoordGrant& grant, CoordRequest& req,
     d_config.local_haq->head.fetch_add(1u, cuda::memory_order_release);
     d_config.local_haq->count.fetch_sub(1u, cuda::memory_order_release);
 
-    SwapStateActivator(grant, req, swap_slot);
+    FulfillFinalizeDispatch(grant, req, swap_slot);
 }
 
 __device__ void CoordAbortHandler(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)

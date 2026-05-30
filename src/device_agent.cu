@@ -695,10 +695,25 @@ void DeviceAgent::StartActionMonitor(cudaStream_t stream)
             while (drain_head != committed) {
                 HostActionInstruction& instr =
                     h_hmq_->slots[drain_head % HOST_ACTION_QUEUE_CAPACITY];
-                CUDA_CHECK(cudaMemcpyPeerAsync(
-                    instr.dst, instr.dst_gpu,
-                    instr.src, instr.src_gpu,
-                    instr.size, action_stream_));
+                // Phase 4B host-action dispatch (Design Decision 2): the host performs only
+                // its sub-action (enqueue the type-specific async op); the batched stream sync
+                // + `done` handshake below is generic. The provider daemon owns the state-machine
+                // advance after `done`.
+                switch (instr.type) {
+                    case CoordType::ExpertShare:
+                        CUDA_CHECK(cudaMemcpyPeerAsync(
+                            instr.dst, instr.dst_gpu,
+                            instr.src, instr.src_gpu,
+                            instr.size, action_stream_));
+                        break;
+#ifdef TAPID_TEST_COORD
+                    case CoordType::TestEcho:
+                        // No device work; completion is the `done` handshake only.
+                        break;
+#endif
+                    default:
+                        break;
+                }
                 drain_head++;
             }
             if (drain_head != batch_start) {
