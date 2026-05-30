@@ -2,16 +2,22 @@
 
 ## Goal
 
-Generalize the existing HelpRequester/HelpProvider daemons from a hardcoded MoE expert-sharing
-protocol into a registry-driven coordination framework. Any condition a device detects
+Generalize the existing CoordRequester/CoordProvider daemons (formerly HelpRequester/HelpProvider)
+from a hardcoded MoE expert-sharing protocol into a dispatch-driven coordination framework.
+Any condition a device detects
 autonomously can trigger a typed coordinated response — without blocking other compute flows
 and without waiting for the host to observe, decide, and act.
 
-## Status: IN PROGRESS
+## Status: COMPLETE (in-tree scope)
 
-Landed: full `Help*`→`Coord*` rename, `CoordType` dispatch at the per-leaf seams, and a
-test-only `TestEcho` dummy validating the whole multi-party state machine. Deferred:
-`REGISTER_*` macros and genericized requester/provider loops (see [PROGRESS.md](PROGRESS.html)).
+Landed: full `Help*`→`Coord*` rename, `CoordType`/`ConditionType` dispatch at all five
+per-leaf seams (condition, provider-initiate, host-action, device-finalize, retract-drain),
+the genericized requester/provider loops (`ConditionDispatch`/`ExpertShareCondition`,
+`FulfillPreClaimCheck`/`FulfillResourceAlloc`), the typed `CoordRequest` payload union, and a
+test-only `TestEcho` dummy validating the whole multi-party state machine. Deferred (post-phase-6
+developer-extension track): the `REGISTER_*` macros / dynamic function-pointer registry — dispatch
+is explicit `switch`, equivalent in capability for the fixed in-tree enum (see
+[PROGRESS.md](PROGRESS.html)).
 
 ---
 
@@ -22,13 +28,13 @@ parameter, GPU observes it on the next loop iteration. Phase 4B builds the **dev
 reactive direction: GPU detects a condition, initiates a coordination response, host executes
 only the parts it must (DMA, etc.).
 
-The existing HelpSystem (HelpRequester/HelpProvider/HelpGrantTracker) already implements
+The original HelpSystem — now CoordRequester/CoordProvider/CoordGrantTracker — already implements
 this pattern — but hardcoded for one specific use case: MoE expert weight migration triggered
 by scoreboard hotspot detection. The protocol machinery (CAS-based claim, state machine, host
 DMA relay) is entirely generic. Only the condition detector and the fulfillment action are
 MoE-specific.
 
-Phase 4B extracts that generic protocol into a compiled registry, then ports the existing
+Phase 4B extracts that generic protocol behind compiled `switch` dispatch, then ports the existing
 MoE behavior onto the first entry (`CoordType::ExpertShare`). No behavioral change to the
 existing path — all current E2E tests must continue to pass.
 
@@ -307,15 +313,18 @@ the boundary.
 ## Migration Plan
 
 1. ✓ Rename `HelpRequest` → `CoordRequest`; `HelpRequestStatus` → `CoordStatus`; etc. (mechanical)
-2. ✓ Add `CoordType type` field to request/grant/host-instruction. (`swap_slot_idx` stays flat for
-   now; the `payload.expert_share` union from Decision 1 lands with the second real type.)
-3. ⏳ Extract HelpRequester hotspot detection → `detect_expert_hotspot()` — deferred; requester
-   keeps its hotspot detector, `CoordType` is carried so this can be extracted later.
-4. ⏳ Extract HelpProvider claim+initiate → `expert_share_initiate()` — deferred; claim stays generic.
+2. ✓ Add `CoordType type` field to request/grant/host-instruction, and land the typed
+   `payload.expert_share` union (Decision 1): `matrix` + `swap_slot_idx` moved into the
+   `expert_share` arm, plus a `kv_xfer` demonstrator arm.
+3. ✓ Extract requester condition detection → `ExpertShareCondition` reached via `ConditionDispatch`
+   (`switch(ConditionType)`); the `__shared__` cooldown state stays in `CoordRequester` and is
+   passed by pointer.
+4. ✓ Extract provider claim+initiate → `FulfillPreClaimCheck` (pre-CAS guard) + `FulfillResourceAlloc`
+   (post-CAS swap-slot alloc); the CAS claim stays generic in `CoordGrantPoster`.
 5. ✓ Host action dispatched by `CoordType` in `ActionMonitor` (host DMA + `done` only); `SwapStateActivator`
    is the GPU-side finalize via `FulfillFinalizeDispatch` (Decision 2). Retraction drain via
    `RetractDrainDispatch` (Decision 2b).
-6. ⏳ Replace requester/provider loops with full dispatch — partial (finalize/host-action/retract done).
+6. ✓ Requester/provider loops fully dispatched — all five seams route by `CoordType`/`ConditionType`.
 7. ⏳ `REGISTER_*` macros — deferred to the Post-Phase-6 extension track; dispatch is explicit `switch`.
 8. ✓ Re-run all E2E tests (phase4-e2e 4/4, ipc-e2e 9/9) — pass unchanged on Node_H200 (`sm_89`).
 
