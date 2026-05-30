@@ -49,9 +49,9 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.self_physical_gpu_id  = (uint32_t)gpu_ids_[i];
         cfg.router_map            = d_erm;
         cfg.local_sem             = agents_[i]->GetDeviceSEM();
-        cfg.local_hmq             = agents_[i]->GetDeviceHMQ();
+        cfg.local_haq             = agents_[i]->GetDeviceHMQ();
         cfg.drain_sig             = agents_[i]->GetDeviceDrainSig();
-        cfg.local_hgl             = agents_[i]->GetDeviceHGL();
+        cfg.local_cgl             = agents_[i]->GetDeviceHGL();
         cfg.local_eml             = agents_[i]->GetDeviceEML();
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
@@ -74,7 +74,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.ti_size               = N_TOKEN_BUFFER;
         cfg.to_size               = N_TOKEN_BUFFER;
         for (int j = 0; j < N_DEVICES; j++) {
-            cfg.peer_hrq[j]     = agents_[j]->GetDeviceHRQ();
+            cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
             cfg.peer_sb[j]      = agents_[j]->GetDeviceSBArray();
             cfg.peer_gpu_ids[j] = (uint32_t)gpu_ids_[j];
@@ -85,13 +85,13 @@ void HostScheduler::WireUpCrossDevicePointers()
     }
 }
 
-void HostScheduler::StartMemcpyMonitors()
+void HostScheduler::StartActionMonitors()
 {
     for (int i = 0; i < N_DEVICES; i++) {
         cudaSetDevice(gpu_ids_[i]);
         cudaStreamCreateWithFlags(&memcpy_streams_[i], cudaStreamNonBlocking);
-        agents_[i]->StartMemcpyMonitor(memcpy_streams_[i]);
-        printf("[Scheduler] MemcpyMonitor started for logical gpu %d\n", i);
+        agents_[i]->StartActionMonitor(memcpy_streams_[i]);
+        printf("[Scheduler] ActionMonitor started for logical gpu %d\n", i);
     }
 }
 
@@ -120,7 +120,7 @@ void HostScheduler::EnablePeerAccess()
 
 void HostScheduler::LaunchAll()
 {
-    StartMemcpyMonitors();
+    StartActionMonitors();
     for (int i = 0; i < N_DEVICES; i++) {
         cudaSetDevice(gpu_ids_[i]);
         cudaStreamCreateWithFlags(&streams_[i], cudaStreamNonBlocking);
@@ -223,10 +223,10 @@ void HostScheduler::CheckTokenQueueStatus()
         agents_[i]->CheckTokenQueueStatus();
 }
 
-void HostScheduler::CheckHelpCoordStatus()
+void HostScheduler::CheckCoordRequestStatus()
 {
     for (int i = 0; i < N_DEVICES; i++)
-        agents_[i]->CheckHelpCoordStatus();
+        agents_[i]->CheckCoordRequestStatus();
 }
 
 void HostScheduler::CheckRouterMapStatus()

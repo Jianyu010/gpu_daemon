@@ -48,7 +48,7 @@ public:
     void CheckInputBufferStatus();
     void CheckOutputBufferStatus();
     void CheckTokenQueueStatus();
-    void CheckHelpCoordStatus();
+    void CheckCoordRequestStatus();
     void CheckRouterMapStatus();
     void PrintFinalStatus();
 
@@ -90,7 +90,7 @@ private:
     void EnablePeerAccess();
     void AllocateSharedRouterMap();
     void WireUpCrossDevicePointers();
-    void StartMemcpyMonitors();
+    void StartActionMonitors();
     void StartFeederThread();    // always started by LaunchAll; drains feeder_queue_
     void BlockInputAdmission();
     void UnblockInputAdmission();

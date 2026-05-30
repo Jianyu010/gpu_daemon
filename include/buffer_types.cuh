@@ -286,7 +286,7 @@ struct SwapExpertSlot {
     uint64_t offset; // slot offset from the head pointer of Swap region
     uint32_t id;
     uint32_t requester_device_id;   // logical id, not physical id
-    uint32_t hr_slot_idx;   // back-pointer into the Requester's HelpRequestQueue slot
+    uint32_t cr_slot_idx;   // back-pointer into the Requester's CoordRequestQueue slot
     cuda::atomic<SwapExpertStatus, cuda::thread_scope_system> status{SE_EMPTY};
     // for draining stage. workers increment and decrement this value
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_act_job{0}; 
@@ -312,28 +312,28 @@ struct BatchContext {
 
 // Request Components
 
-enum HelpRequestStatus {
-    HR_EMPTY,
-    HR_PENDING,     // request posted, waiting for provider CAS
-    HR_CLAIMED,     // provider won CAS battle (was HR_ACCEPTED)
-    HR_GRANTED,     // permission issued to provider (provider might abort the help)
-    HR_FULFILLED,    // provider finished weight transfer and is actively sharing workload
-    HR_STALED,      // requester signals retraction needed (hotspot gone)
-    HR_CANCELED     // provider confirmed full retraction (written by provider via P2P, not requester)
+enum CoordStatus {
+    CR_EMPTY,
+    CR_PENDING,     // request posted, waiting for provider CAS
+    CR_CLAIMED,     // provider won CAS battle (was CR_ACCEPTED)
+    CR_GRANTED,     // permission issued to provider (provider might abort the help)
+    CR_FULFILLED,    // provider finished weight transfer and is actively sharing workload
+    CR_STALED,      // requester signals retraction needed (hotspot gone)
+    CR_CANCELED     // provider confirmed full retraction (written by provider via P2P, not requester)
 };
 
-struct HelpRequest {
+struct CoordRequest {
     float* matrix;      // head pointer to the matrix
     uint32_t expert_id;
     uint32_t requester_device_id;
     uint32_t provider_device_id;    // filled by Provider after CAS
     uint32_t grant_slot_idx;         // index to Provider's grant list
     uint32_t swap_slot_idx;         // index to Provider's swap region
-    cuda::atomic<HelpRequestStatus, cuda::thread_scope_system> status{HR_EMPTY};
+    cuda::atomic<CoordStatus, cuda::thread_scope_system> status{CR_EMPTY};
 };
 
-struct HelpRequestQueue {
-    HelpRequest slots[HR_QUEUE_CAPACITY];
+struct CoordRequestQueue {
+    CoordRequest slots[CR_QUEUE_CAPACITY];
     cuda::atomic<uint32_t, cuda::thread_scope_system> count{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> head{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> tail{0};
@@ -341,34 +341,34 @@ struct HelpRequestQueue {
 
 // provider components
 
-enum HelpGrantStatus {
-    HG_EMPTY,
-    HG_PENDING,     // CAS obtained a request
-    HG_GRANTED,     // requester confirmed permission; memcpy in progress
-    HG_ACTIVE,      // memcpy done; provider actively serving (grant slot stays alive until retraction)
-    HG_ABORTED,     // provider aborted help without informing requester
-    HG_REVOKED      // requester triggered retraction; provider must drain, set HR_CANCELED, then clean
+enum CoordGrantStatus {
+    CG_EMPTY,
+    CG_PENDING,     // CAS obtained a request
+    CG_GRANTED,     // requester confirmed permission; memcpy in progress
+    CG_ACTIVE,      // memcpy done; provider actively serving (grant slot stays alive until retraction)
+    CG_ABORTED,     // provider aborted help without informing requester
+    CG_REVOKED      // requester triggered retraction; provider must drain, set CR_CANCELED, then clean
 };
 
-struct HelpGrant {
+struct CoordGrant {
     uint32_t expert_id;             // copied from request
     uint32_t provider_device_id;    // copied from request, double checked with iterator
-    uint32_t hr_slot_idx;           // index to the original help request
-    uint32_t requester_device_id;   // needed by standalone HelpGrantTracker (separate block)
-    uint32_t swap_slot_idx;         // index into local_sem; cached here so HelpGrantTracker
+    uint32_t cr_slot_idx;           // index to the original help request
+    uint32_t requester_device_id;   // needed by standalone CoordGrantTracker (separate block)
+    uint32_t swap_slot_idx;         // index into local_sem; cached here so CoordGrantTracker
                                     // reads it locally instead of via P2P through the request
-    cuda::atomic<HelpGrantStatus, cuda::thread_scope_system> status{HG_EMPTY};
+    cuda::atomic<CoordGrantStatus, cuda::thread_scope_system> status{CG_EMPTY};
 };
 
-struct HelpGrantList {
+struct CoordGrantList {
     // it is a list because there is no ordering of cancellation
-    HelpGrant slots[GRANT_LIST_CAPACITY];       // could provide as many as the swap region allows
+    CoordGrant slots[GRANT_LIST_CAPACITY];       // could provide as many as the swap region allows
     cuda::atomic<uint32_t, cuda::thread_scope_system> count{0};
 };
 
 // instruction to trigger Host cudaMemcpyPeerAsync
 
-struct HostMemcpyInstruction {
+struct HostActionInstruction {
     float*   src;
     float*   dst;
     uint64_t size;           // in bytes
@@ -378,8 +378,8 @@ struct HostMemcpyInstruction {
     cuda::atomic<uint32_t, cuda::thread_scope_system> done{0};  // host writes 1 after stream sync
 };
 
-struct HostMemcpyQueue {
-    HostMemcpyInstruction slots[HOST_MEMCPY_QUEUE_CAPACITY];
+struct HostActionQueue {
+    HostActionInstruction slots[HOST_ACTION_QUEUE_CAPACITY];
     cuda::atomic<uint32_t, cuda::thread_scope_system> count{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> head{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> tail{0};

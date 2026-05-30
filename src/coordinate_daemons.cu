@@ -152,14 +152,14 @@ __device__ void HostCommandDecoder()
 // ======================================
 // Shared-memory layout for coordinator blocks
 //
-// Both HelpRequester (block 2) and HelpProvider (block 4) use
+// Both CoordRequester (block 2) and CoordProvider (block 4) use
 // __shared__ variables to communicate between thread 0 (which drives logic)
-// and all threads (which participate in HelpRequestSeeker).
+// and all threads (which participate in CoordRequestSeeker).
 // ======================================
 
 
 // ======================================
-// Help Request Poster
+// Coord Request Poster
 // ======================================
 
 __device__ bool HotSpotIdentifier(uint32_t* s_hot_expert)
@@ -199,12 +199,12 @@ __device__ bool HotSpotIdentifier(uint32_t* s_hot_expert)
     return s_found;
 }
 
-__device__ void HelpRequesterPoster(uint32_t hot_expert)
+__device__ void CoordRequesterPoster(uint32_t hot_expert)
 {
     // the assembly of Request Poster logic. This function only handles posting help requests
-    // to the tail of the HelpRequestQueue.
+    // to the tail of the CoordRequestQueue.
     //
-    // CAS on own HRQ tail to reserve a slot, then writes fields and sets HR_PENDING.
+    // CAS on own HRQ tail to reserve a slot, then writes fields and sets CR_PENDING.
 
     const ThreadLayout t = LinearThreadLayout();
     if (t.linear_id != 0) return;
@@ -220,21 +220,21 @@ __device__ void HelpRequesterPoster(uint32_t hot_expert)
     }
     if (mat == nullptr) return;   // not a home expert; do not post
 
-    HelpRequestQueue* hrq = d_config.peer_hrq[d_config.self_device_id];
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
 
     // Check capacity
-    uint32_t head = hrq->head.load(cuda::memory_order_acquire);
-    uint32_t tail = hrq->tail.load(cuda::memory_order_acquire);
-    if (tail - head >= HR_QUEUE_CAPACITY) { return; }
+    uint32_t head = crq->head.load(cuda::memory_order_acquire);
+    uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
+    if (tail - head >= CR_QUEUE_CAPACITY) { return; }
 
     // CAS to reserve slot
     uint32_t reserved = tail;
-    if (!hrq->tail.compare_exchange_strong(reserved, tail + 1,
+    if (!crq->tail.compare_exchange_strong(reserved, tail + 1,
             cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
         return;
     }
-    uint32_t slot = reserved % HR_QUEUE_CAPACITY;
-    HelpRequest& req = hrq->slots[slot];
+    uint32_t slot = reserved % CR_QUEUE_CAPACITY;
+    CoordRequest& req = crq->slots[slot];
 
     req.matrix              = mat;
     req.expert_id           = hot_expert;
@@ -243,60 +243,60 @@ __device__ void HelpRequesterPoster(uint32_t hot_expert)
     req.grant_slot_idx      = UINT32_MAX;
     req.swap_slot_idx       = UINT32_MAX;
     __threadfence_system();
-    req.status.store(HR_PENDING, cuda::memory_order_release);
+    req.status.store(CR_PENDING, cuda::memory_order_release);
 
-    hrq->count.fetch_add(1u, cuda::memory_order_release);
-    printf("[HelpRequester gpu%u] posted HR_PENDING for expert %u in slot %u\n",
+    crq->count.fetch_add(1u, cuda::memory_order_release);
+    printf("[CoordRequester gpu%u] posted CR_PENDING for expert %u in slot %u\n",
         d_config.self_device_id, hot_expert, slot);
 }
 
 
-__device__ void HelpGrantPermitter()
+__device__ void CoordGrantPermitter()
 {
     // after posting help request, the requester needs to wait for the provider to CAS the
-    // request and post a help grant. This function checks each HR_CLAIMED slot in own HRQ,
-    // reads grant_slot_idx from the request, polls the provider's HelpGrantList via P2P,
-    // and CAS HG_PENDING -> HG_GRANTED to confirm. If HG_ABORTED, marks request HR_STALED.
+    // request and post a help grant. This function checks each CR_CLAIMED slot in own HRQ,
+    // reads grant_slot_idx from the request, polls the provider's CoordGrantList via P2P,
+    // and CAS CG_PENDING -> CG_GRANTED to confirm. If CG_ABORTED, marks request CR_STALED.
 
     const ThreadLayout t = LinearThreadLayout();
     if (t.linear_id != 0) return;
 
-    HelpRequestQueue* hrq = d_config.peer_hrq[d_config.self_device_id];
-    uint32_t head = hrq->head.load(cuda::memory_order_acquire);
-    uint32_t tail = hrq->tail.load(cuda::memory_order_acquire);
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    uint32_t head = crq->head.load(cuda::memory_order_acquire);
+    uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
 
     for (uint32_t s = head; s != tail; s++) {
-        uint32_t slot = s % HR_QUEUE_CAPACITY;
-        HelpRequest& req = hrq->slots[slot];
-        HelpRequestStatus status = req.status.load(cuda::memory_order_acquire);
+        uint32_t slot = s % CR_QUEUE_CAPACITY;
+        CoordRequest& req = crq->slots[slot];
+        CoordStatus status = req.status.load(cuda::memory_order_acquire);
 
-        if (status != HR_CLAIMED) continue;
+        if (status != CR_CLAIMED) continue;
 
         uint32_t prov_dev   = req.provider_device_id;
         uint32_t grant_slot = req.grant_slot_idx;
         if (prov_dev >= (uint32_t)N_DEVICES || grant_slot >= GRANT_LIST_CAPACITY) continue;
 
-        HelpGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
-        HelpGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
+        CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
+        CoordGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
 
-        if (gs == HG_PENDING) {
-            HelpGrantStatus expected = HG_PENDING;
-            if (grant.status.compare_exchange_strong(expected, HG_GRANTED,
+        if (gs == CG_PENDING) {
+            CoordGrantStatus expected = CG_PENDING;
+            if (grant.status.compare_exchange_strong(expected, CG_GRANTED,
                     cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-                req.status.store(HR_GRANTED, cuda::memory_order_release);
+                req.status.store(CR_GRANTED, cuda::memory_order_release);
             }
         }
-        // HG_ABORTED is handled by the provider's HelpGrantTracker, which will
-        // P2P-write HR_CANCELED directly — no action needed here.
+        // CG_ABORTED is handled by the provider's CoordGrantTracker, which will
+        // P2P-write CR_CANCELED directly — no action needed here.
     }
 }
 
 
 // ======================================
-// Help Request Tracker
+// Coord Request Tracker
 // ======================================
 
-__device__ void HelpRequestCleaner(uint32_t slot)
+__device__ void CoordRequestCleaner(uint32_t slot)
 {
     // Cleans a CANCELED/STALED/FULFILLED request slot.
     // slot: raw queue index (before modulo) passed in by the caller.
@@ -304,62 +304,62 @@ __device__ void HelpRequestCleaner(uint32_t slot)
     const ThreadLayout t = LinearThreadLayout();
     if (t.linear_id != 0) return;
 
-    HelpRequestQueue* hrq = d_config.peer_hrq[d_config.self_device_id];
-    HelpRequest& req = hrq->slots[slot % HR_QUEUE_CAPACITY];
-    req.status.store(HR_EMPTY, cuda::memory_order_release);
-    hrq->count.fetch_sub(1u, cuda::memory_order_release);
-    hrq->head.fetch_add(1u, cuda::memory_order_release);
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    CoordRequest& req = crq->slots[slot % CR_QUEUE_CAPACITY];
+    req.status.store(CR_EMPTY, cuda::memory_order_release);
+    crq->count.fetch_sub(1u, cuda::memory_order_release);
+    crq->head.fetch_add(1u, cuda::memory_order_release);
 }
 
 
-__device__ void TrackHelpRequest()
+__device__ void TrackCoordRequest()
 {
     // Full requester-side state machine for all HRQ slots.
     // Runs thread-0 only; cannot call HotSpotIdentifier (uses __syncthreads).
-    // Hotspot check in HR_FULFILLED is inlined as a thread-0-only scoreboard scan.
+    // Hotspot check in CR_FULFILLED is inlined as a thread-0-only scoreboard scan.
     //
-    // HR_CANCELED is always written by the provider via P2P — covers both retraction
-    // (HG_REVOKED) and abort (HG_ABORTED) paths. Requester only reads and cleans on it.
+    // CR_CANCELED is always written by the provider via P2P — covers both retraction
+    // (CG_REVOKED) and abort (CG_ABORTED) paths. Requester only reads and cleans on it.
 
     const ThreadLayout t = LinearThreadLayout();
     if (t.linear_id != 0) return;
 
-    HelpRequestQueue* hrq = d_config.peer_hrq[d_config.self_device_id];
-    uint32_t head = hrq->head.load(cuda::memory_order_acquire);
-    uint32_t tail = hrq->tail.load(cuda::memory_order_acquire);
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    uint32_t head = crq->head.load(cuda::memory_order_acquire);
+    uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
 
     // Pre-pass: count active providers per expert so the revocation threshold
     // can scale down proportionally, preventing oscillation when multiple helpers
     // are simultaneously active for the same expert.
     uint32_t n_active_providers[MAX_EXPERT_ID] = {};
     for (uint32_t s2 = head; s2 != tail; s2++) {
-        HelpRequest& r2 = hrq->slots[s2 % HR_QUEUE_CAPACITY];
-        if (r2.status.load(cuda::memory_order_acquire) == HR_FULFILLED
+        CoordRequest& r2 = crq->slots[s2 % CR_QUEUE_CAPACITY];
+        if (r2.status.load(cuda::memory_order_acquire) == CR_FULFILLED
                 && r2.expert_id < (uint32_t)MAX_EXPERT_ID) {
             n_active_providers[r2.expert_id]++;
         }
     }
 
     for (uint32_t s = head; s != tail; s++) {
-        uint32_t slot = s % HR_QUEUE_CAPACITY;
-        HelpRequest& req = hrq->slots[slot];
-        HelpRequestStatus status = req.status.load(cuda::memory_order_acquire);
+        uint32_t slot = s % CR_QUEUE_CAPACITY;
+        CoordRequest& req = crq->slots[slot];
+        CoordStatus status = req.status.load(cuda::memory_order_acquire);
 
         switch (status) {
-        case HR_PENDING:
-            // Nothing to do yet; provider will CAS to HR_CLAIMED
+        case CR_PENDING:
+            // Nothing to do yet; provider will CAS to CR_CLAIMED
             break;
 
-        case HR_CLAIMED:
+        case CR_CLAIMED:
             // Provider filled provider_device_id and grant_slot_idx; permit the grant
-            HelpGrantPermitter();
+            CoordGrantPermitter();
             break;
 
-        case HR_GRANTED:
-            // Provider is transferring weights; wait for HR_FULFILLED (set by provider)
+        case CR_GRANTED:
+            // Provider is transferring weights; wait for CR_FULFILLED (set by provider)
             break;
 
-        case HR_FULFILLED: {
+        case CR_FULFILLED: {
             // Provider is actively sharing workload.
             // Thread-0-only scoreboard scan (no __syncthreads) to check if hotspot persists.
             uint32_t pending[MAX_EXPERT_ID] = {};
@@ -378,30 +378,30 @@ __device__ void TrackHelpRequest()
             uint32_t revoke_threshold = (raw > 0u) ? raw - 1u : 0u;
             if (revoke_threshold < 1u) revoke_threshold = 1u;
             if (pending[req.expert_id] < revoke_threshold) {
-                // Hotspot gone: flip provider's grant HG_ACTIVE -> HG_REVOKED.
-                // HelpGrantTracker will clear router map, drain jobs,
-                // P2P-write HR_CANCELED here, then clean its grant slot.
+                // Hotspot gone: flip provider's grant CG_ACTIVE -> CG_REVOKED.
+                // CoordGrantTracker will clear router map, drain jobs,
+                // P2P-write CR_CANCELED here, then clean its grant slot.
                 uint32_t prov_dev   = req.provider_device_id;
                 uint32_t grant_slot = req.grant_slot_idx;
                 // Guard: provider hasn't written back-pointers yet (or stale sentinel); retry next cycle.
                 if (prov_dev >= (uint32_t)N_DEVICES || grant_slot >= GRANT_LIST_CAPACITY) break;
-                HelpGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
-                HelpGrantStatus expected = HG_ACTIVE;
-                grant.status.compare_exchange_strong(expected, HG_REVOKED,
+                CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
+                CoordGrantStatus expected = CG_ACTIVE;
+                grant.status.compare_exchange_strong(expected, CG_REVOKED,
                     cuda::memory_order_acq_rel, cuda::memory_order_acquire);
-                req.status.store(HR_STALED, cuda::memory_order_release);
+                req.status.store(CR_STALED, cuda::memory_order_release);
             }
             // else: hotspot still active — provider keeps helping, do nothing
             break;
         }
 
-        case HR_STALED:
-            // Retraction signaled. Wait for provider to P2P-write HR_CANCELED after draining.
+        case CR_STALED:
+            // Retraction signaled. Wait for provider to P2P-write CR_CANCELED after draining.
             break;
 
-        case HR_CANCELED:
-            // Provider confirmed full retraction (covers both HG_REVOKED and HG_ABORTED paths).
-            HelpRequestCleaner(s);
+        case CR_CANCELED:
+            // Provider confirmed full retraction (covers both CG_REVOKED and CG_ABORTED paths).
+            CoordRequestCleaner(s);
             break;
 
         default:
@@ -412,7 +412,7 @@ __device__ void TrackHelpRequest()
 
 
 // ======================================
-// Help Provider
+// Coord Provider
 // ======================================
 
 __device__ bool SelfIdleChecker()
@@ -436,15 +436,15 @@ __device__ bool SelfIdleChecker()
 }
 
 
-__device__ void HelpRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot,
+__device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot,
                                    bool* s_request_found)
 {
-    // seek for available help requests from other devices' HelpRequestQueue.
+    // seek for available help requests from other devices' CoordRequestQueue.
     // since it would be multi-thread by device nature, use each thread to keep track of a device
     // there will be a minimum of 32 threads (GPU warp), and a maximum of 8 devices per node,
     // this would be sufficient.
     //
-    // Thread (linear_id % N_DEVICES) scans that device's peer_hrq for HR_PENDING (skip self).
+    // Thread (linear_id % N_DEVICES) scans that device's peer_crq for CR_PENDING (skip self).
     // First found is written to shared vars owned by the caller; thread 0 reads after __syncthreads().
 
     const ThreadLayout t = LinearThreadLayout();
@@ -458,12 +458,12 @@ __device__ void HelpRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot,
 
     uint32_t target_dev = (uint32_t)(t.linear_id % N_DEVICES);
     if (target_dev != d_config.self_device_id) {
-        HelpRequestQueue* hrq = d_config.peer_hrq[target_dev];
-        uint32_t head = hrq->head.load(cuda::memory_order_acquire);
-        uint32_t tail = hrq->tail.load(cuda::memory_order_acquire);
+        CoordRequestQueue* crq = d_config.peer_crq[target_dev];
+        uint32_t head = crq->head.load(cuda::memory_order_acquire);
+        uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
         for (uint32_t s = head; s != tail; s++) {
-            uint32_t slot = s % HR_QUEUE_CAPACITY;
-            if (hrq->slots[slot].status.load(cuda::memory_order_acquire) == HR_PENDING) {
+            uint32_t slot = s % CR_QUEUE_CAPACITY;
+            if (crq->slots[slot].status.load(cuda::memory_order_acquire) == CR_PENDING) {
                 // Use atomicCAS to ensure only one thread wins the write
                 if (atomicCAS((unsigned int*)s_found_dev, UINT32_MAX, target_dev) == UINT32_MAX) {
                     *s_found_slot    = slot;
@@ -477,18 +477,18 @@ __device__ void HelpRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot,
 }
 
 
-__device__ void HelpGrantPoster(uint32_t found_dev, uint32_t found_slot, bool request_found)
+__device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool request_found)
 {
-    // CAS HR_PENDING -> HR_CLAIMED to win the request, allocate a swap slot and grant slot,
-    // write back-pointers into the request, and publish HG_PENDING on own grant list.
-    // Router map is updated later by HelpGrantTracker after P2P memcpy confirms SE_ACTIVE.
+    // CAS CR_PENDING -> CR_CLAIMED to win the request, allocate a swap slot and grant slot,
+    // write back-pointers into the request, and publish CG_PENDING on own grant list.
+    // Router map is updated later by CoordGrantTracker after P2P memcpy confirms SE_ACTIVE.
 
     if (!request_found) return;
 
     uint32_t req_dev  = found_dev;
     uint32_t req_slot = found_slot;
-    HelpRequestQueue* hrq = d_config.peer_hrq[req_dev];
-    HelpRequest& req = hrq->slots[req_slot];
+    CoordRequestQueue* crq = d_config.peer_crq[req_dev];
+    CoordRequest& req = crq->slots[req_slot];
 
     // Guard: reject if this provider already has an active or migrating swap slot
     // for the same expert — prevents a single provider from holding duplicate grants.
@@ -502,9 +502,9 @@ __device__ void HelpGrantPoster(uint32_t found_dev, uint32_t found_slot, bool re
         }
     }
 
-    // Step 1: CAS HR_PENDING -> HR_CLAIMED (bail if another provider won)
-    HelpRequestStatus expected_hr = HR_PENDING;
-    if (!req.status.compare_exchange_strong(expected_hr, HR_CLAIMED,
+    // Step 1: CAS CR_PENDING -> CR_CLAIMED (bail if another provider won)
+    CoordStatus expected_hr = CR_PENDING;
+    if (!req.status.compare_exchange_strong(expected_hr, CR_CLAIMED,
             cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
         return;
     }
@@ -518,24 +518,24 @@ __device__ void HelpGrantPoster(uint32_t found_dev, uint32_t found_slot, bool re
                 cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
             d_config.local_sem->slots[i].id                  = req.expert_id;
             d_config.local_sem->slots[i].requester_device_id = req_dev;
-            d_config.local_sem->slots[i].hr_slot_idx         = req_slot;
+            d_config.local_sem->slots[i].cr_slot_idx         = req_slot;
             d_config.local_sem->slots[i].offset              = (uint64_t)i * MATRIX_BYTES;
             swap_slot = i;
             break;
         }
     }
     if (swap_slot == UINT32_MAX) {
-        // No swap slot available; revert request to HR_PENDING
-        req.status.store(HR_PENDING, cuda::memory_order_release);
+        // No swap slot available; revert request to CR_PENDING
+        req.status.store(CR_PENDING, cuda::memory_order_release);
         return;
     }
 
-    // Step 3: Find a free HelpGrant slot (scan for HG_EMPTY, do NOT set status yet).
-    // HelpGrantPoster runs single-threaded (thread 0 only), so there is no concurrent
-    // writer to local_hgl from this device; reading without a CAS is safe.
+    // Step 3: Find a free CoordGrant slot (scan for CG_EMPTY, do NOT set status yet).
+    // CoordGrantPoster runs single-threaded (thread 0 only), so there is no concurrent
+    // writer to local_cgl from this device; reading without a CAS is safe.
     uint32_t grant_slot = UINT32_MAX;
     for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
-        if (d_config.local_hgl->slots[i].status.load(cuda::memory_order_acquire) == HG_EMPTY) {
+        if (d_config.local_cgl->slots[i].status.load(cuda::memory_order_acquire) == CG_EMPTY) {
             grant_slot = i;
             break;
         }
@@ -543,33 +543,33 @@ __device__ void HelpGrantPoster(uint32_t found_dev, uint32_t found_slot, bool re
     if (grant_slot == UINT32_MAX) {
         // No grant slot available; revert
         d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY, cuda::memory_order_release);
-        req.status.store(HR_PENDING, cuda::memory_order_release);
+        req.status.store(CR_PENDING, cuda::memory_order_release);
         return;
     }
 
-    // Step 4: Fill back-pointers into the requester's HelpRequest slot.
+    // Step 4: Fill back-pointers into the requester's CoordRequest slot.
     req.provider_device_id = d_config.self_device_id;
     req.grant_slot_idx     = grant_slot;
     req.swap_slot_idx      = swap_slot;
 
-    // Step 5: Fill ALL HelpGrant fields before publishing HG_PENDING.
-    // Ordering guarantee: any reader that observes HG_PENDING (via the release store below)
-    // is guaranteed to see all field values — eliminating the race where HelpGrantPermitter
-    // could CAS HG_PENDING→HG_GRANTED before hr_slot_idx/swap_slot_idx were written.
-    HelpGrant& grant = d_config.local_hgl->slots[grant_slot];
+    // Step 5: Fill ALL CoordGrant fields before publishing CG_PENDING.
+    // Ordering guarantee: any reader that observes CG_PENDING (via the release store below)
+    // is guaranteed to see all field values — eliminating the race where CoordGrantPermitter
+    // could CAS CG_PENDING→CG_GRANTED before cr_slot_idx/swap_slot_idx were written.
+    CoordGrant& grant = d_config.local_cgl->slots[grant_slot];
     grant.expert_id            = req.expert_id;
     grant.provider_device_id   = d_config.self_device_id;
-    grant.hr_slot_idx          = req_slot;
+    grant.cr_slot_idx          = req_slot;
     grant.requester_device_id  = req_dev;
     grant.swap_slot_idx        = swap_slot;
     __threadfence_system();
-    // Publish: HG_PENDING visible only after all fields are written.
-    grant.status.store(HG_PENDING, cuda::memory_order_release);
-    d_config.local_hgl->count.fetch_add(1u, cuda::memory_order_release);
-    printf("[HelpProvider gpu%u] claimed expert %u from dev%u, grant_slot=%u swap_slot=%u\n",
+    // Publish: CG_PENDING visible only after all fields are written.
+    grant.status.store(CG_PENDING, cuda::memory_order_release);
+    d_config.local_cgl->count.fetch_add(1u, cuda::memory_order_release);
+    printf("[CoordProvider gpu%u] claimed expert %u from dev%u, grant_slot=%u swap_slot=%u\n",
         d_config.self_device_id, req.expert_id, req_dev, grant_slot, swap_slot);
 
-    // NOTE: ExpertRouterMap is updated by HelpGrantTracker after the P2P memcpy confirms
+    // NOTE: ExpertRouterMap is updated by CoordGrantTracker after the P2P memcpy confirms
     // SE_ACTIVE — updating it here (before weights land) would let the DataFeeder send tokens
     // to this device while FindExpertById still returns nullptr, dropping jobs and stalling buffers.
 }
@@ -581,9 +581,9 @@ __device__ void HelpGrantPoster(uint32_t found_dev, uint32_t found_slot, bool re
 // ======================================
 
 // Block 2: detects hotspot experts and posts new help requests.
-// Runs a persistent loop; does NOT call TrackHelpRequest
+// Runs a persistent loop; does NOT call TrackCoordRequest
 // (that lives in its own block).
-__device__ void HelpRequester()
+__device__ void CoordRequester()
 {
     __shared__ uint32_t s_hot_expert;
     // Batch-completion counter: incremented each time any scoreboard transitions
@@ -637,24 +637,24 @@ __device__ void HelpRequester()
                 }
 
                 if (!is_swap_expert) {
-                    HelpRequestQueue* hrq = d_config.peer_hrq[d_config.self_device_id];
-                    uint32_t head = hrq->head.load(cuda::memory_order_acquire);
-                    uint32_t tail = hrq->tail.load(cuda::memory_order_acquire);
+                    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+                    uint32_t head = crq->head.load(cuda::memory_order_acquire);
+                    uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
 
                     // Guard B (revised): block if any in-flight request for this expert is
-                    // in a setup state (HR_PENDING / HR_CLAIMED / HR_GRANTED).
-                    // HR_FULFILLED requests are handled separately via the batch cooldown.
+                    // in a setup state (CR_PENDING / CR_CLAIMED / CR_GRANTED).
+                    // CR_FULFILLED requests are handled separately via the batch cooldown.
                     bool setup_in_progress = false;
                     bool any_fulfilled     = false;
                     for (uint32_t s = head; s != tail; s++) {
-                        HelpRequest& r = hrq->slots[s % HR_QUEUE_CAPACITY];
-                        HelpRequestStatus rs =
+                        CoordRequest& r = crq->slots[s % CR_QUEUE_CAPACITY];
+                        CoordStatus rs =
                             r.status.load(cuda::memory_order_acquire);
                         if (r.expert_id != s_hot_expert) continue;
-                        if (rs == HR_PENDING || rs == HR_CLAIMED || rs == HR_GRANTED) {
+                        if (rs == CR_PENDING || rs == CR_CLAIMED || rs == CR_GRANTED) {
                             setup_in_progress = true; break;
                         }
-                        if (rs == HR_FULFILLED) any_fulfilled = true;
+                        if (rs == CR_FULFILLED) any_fulfilled = true;
                     }
 
                     // Step B — detect first FULFILLED transition for this expert to
@@ -675,7 +675,7 @@ __device__ void HelpRequester()
                     if (!setup_in_progress && !fulfilled_cooldown) {
                         // Reset so next FULFILLED detection starts a fresh cooldown
                         s_was_fulfilled[s_hot_expert] = false;
-                        HelpRequesterPoster(s_hot_expert);
+                        CoordRequesterPoster(s_hot_expert);
                     }
                 }
             }
@@ -688,15 +688,15 @@ __device__ void HelpRequester()
 
 
 // Block 3: continuously advances the request state machine for all outstanding requests.
-// Runs independently from HelpRequester so tracking is never gated behind hotspot
+// Runs independently from CoordRequester so tracking is never gated behind hotspot
 // detection, and the queue drains continuously.
-__device__ void HelpRequestTracker()
+__device__ void CoordRequestTracker()
 {
     const ThreadLayout t = LinearThreadLayout();
 
     while (ShouldRun()) {
         if (t.linear_id == 0) {
-            TrackHelpRequest();  // non-blocking single-pass scan
+            TrackCoordRequest();  // non-blocking single-pass scan
         }
         __syncthreads();
 
@@ -706,9 +706,9 @@ __device__ void HelpRequestTracker()
 
 
 // Block 4: when idle, seeks pending help requests from peers and posts grants.
-// Non-blocking each pass; does NOT call HelpGrantTracker
-// (HelpGrantTracker lives in its own block so blocking waits don't stall seeking).
-__device__ void HelpProvider()
+// Non-blocking each pass; does NOT call CoordGrantTracker
+// (CoordGrantTracker lives in its own block so blocking waits don't stall seeking).
+__device__ void CoordProvider()
 {
     __shared__ uint32_t s_found_dev;
     __shared__ uint32_t s_found_slot;
@@ -722,11 +722,11 @@ __device__ void HelpProvider()
         bool idle = SelfIdleChecker();
 
         if (idle) {
-            // HelpRequestSeeker: all threads scan in parallel, ends with __syncthreads
-            HelpRequestSeeker(&s_found_dev, &s_found_slot, &s_request_found);
+            // CoordRequestSeeker: all threads scan in parallel, ends with __syncthreads
+            CoordRequestSeeker(&s_found_dev, &s_found_slot, &s_request_found);
 
             if (t.linear_id == 0) {
-                HelpGrantPoster(s_found_dev, s_found_slot, s_request_found);
+                CoordGrantPoster(s_found_dev, s_found_slot, s_request_found);
             }
         }
         __syncthreads();
@@ -737,7 +737,7 @@ __device__ void HelpProvider()
 
 
 // ======================================
-// HelpGrantTracker helpers
+// CoordGrantTracker helpers
 // ======================================
 
 __device__ void JobDrainer(uint32_t swap_slot)
@@ -749,42 +749,42 @@ __device__ void JobDrainer(uint32_t swap_slot)
     }
 }
 
-__device__ void SwapStateActivator(HelpGrant& grant, HelpRequest& req, uint32_t swap_slot)
+__device__ void SwapStateActivator(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
 {
     // Only after confirmed memcpy: activate swap slot, advertise in router map, then
-    // fulfil the request. Updating the map here (not in HelpGrantPoster) ensures the
+    // fulfil the request. Updating the map here (not in CoordGrantPoster) ensures the
     // DataFeeder only routes tokens here after FindExpertById will actually succeed.
     d_config.local_sem->slots[swap_slot].status.store(SE_ACTIVE,
         cuda::memory_order_release);
     d_config.router_map->expert_to_devices[grant.expert_id]
                                           [d_config.self_device_id] = 1u;
     __threadfence_system();
-    printf("[HelpGrantTracker gpu%u] memcpy done for expert %u,"
-        " router map updated, setting HR_FULFILLED\n",
+    printf("[CoordGrantTracker gpu%u] memcpy done for expert %u,"
+        " router map updated, setting CR_FULFILLED\n",
         d_config.self_device_id, grant.expert_id);
-    req.status.store(HR_FULFILLED, cuda::memory_order_release);
-    // Transition grant to HG_ACTIVE: slot stays alive until the requester signals
-    // retraction (HG_ACTIVE -> HG_REVOKED CAS). Do NOT clean or decrement count yet.
-    grant.status.store(HG_ACTIVE, cuda::memory_order_release);
+    req.status.store(CR_FULFILLED, cuda::memory_order_release);
+    // Transition grant to CG_ACTIVE: slot stays alive until the requester signals
+    // retraction (CG_ACTIVE -> CG_REVOKED CAS). Do NOT clean or decrement count yet.
+    grant.status.store(CG_ACTIVE, cuda::memory_order_release);
 }
 
-__device__ void TriggerHostMemcpy(HelpGrant& grant, HelpRequest& req,
+__device__ void TriggerHostAction(CoordGrant& grant, CoordRequest& req,
                                    uint32_t req_dev, uint32_t swap_slot)
 {
     float* src_ptr = req.matrix;
     float* dst_ptr = (float*)((char*)d_config.local_sem->matrices
                               + swap_slot * MATRIX_BYTES);
 
-    uint32_t hmq_tail = d_config.local_hmq->tail.load(cuda::memory_order_acquire);
-    uint32_t hmq_head = d_config.local_hmq->head.load(cuda::memory_order_acquire);
-    if (hmq_tail - hmq_head >= HOST_MEMCPY_QUEUE_CAPACITY) return;
+    uint32_t haq_tail = d_config.local_haq->tail.load(cuda::memory_order_acquire);
+    uint32_t haq_head = d_config.local_haq->head.load(cuda::memory_order_acquire);
+    if (haq_tail - haq_head >= HOST_ACTION_QUEUE_CAPACITY) return;
 
-    uint32_t reserved = hmq_tail;
-    if (!d_config.local_hmq->tail.compare_exchange_strong(reserved, hmq_tail + 1,
+    uint32_t reserved = haq_tail;
+    if (!d_config.local_haq->tail.compare_exchange_strong(reserved, haq_tail + 1,
             cuda::memory_order_acq_rel, cuda::memory_order_acquire)) return;
 
-    uint32_t hmq_slot = reserved % HOST_MEMCPY_QUEUE_CAPACITY;
-    HostMemcpyInstruction& instr = d_config.local_hmq->slots[hmq_slot];
+    uint32_t haq_slot = reserved % HOST_ACTION_QUEUE_CAPACITY;
+    HostActionInstruction& instr = d_config.local_haq->slots[haq_slot];
     instr.src           = src_ptr;
     instr.dst           = dst_ptr;
     instr.size          = MATRIX_BYTES;
@@ -793,36 +793,36 @@ __device__ void TriggerHostMemcpy(HelpGrant& grant, HelpRequest& req,
     instr.swap_slot_idx = swap_slot;
     instr.done.store(0u, cuda::memory_order_relaxed);
     __threadfence_system();
-    d_config.local_hmq->count.fetch_add(1u, cuda::memory_order_release);
+    d_config.local_haq->count.fetch_add(1u, cuda::memory_order_release);
 
     // Blocking wait: host signals done after cudaStreamSynchronize.
     // Check ShouldRun() so shutdown doesn't leave this block stuck when the
-    // MemcpyMonitor host thread has already exited.
+    // ActionMonitor host thread has already exited.
     while (ShouldRun() && instr.done.load(cuda::memory_order_acquire) == 0) {
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
     if (!ShouldRun()) return;  // early exit: skip HMQ bookkeeping and state advance
 
-    d_config.local_hmq->head.fetch_add(1u, cuda::memory_order_release);
-    d_config.local_hmq->count.fetch_sub(1u, cuda::memory_order_release);
+    d_config.local_haq->head.fetch_add(1u, cuda::memory_order_release);
+    d_config.local_haq->count.fetch_sub(1u, cuda::memory_order_release);
 
     SwapStateActivator(grant, req, swap_slot);
 }
 
-__device__ void HelpAbortHandler(HelpGrant& grant, HelpRequest& req, uint32_t swap_slot)
+__device__ void CoordAbortHandler(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
 {
     // Provider aborted before memcpy; no router map entry was made.
-    // Notify requester so TrackHelpRequest can clean the slot uniformly.
+    // Notify requester so TrackCoordRequest can clean the slot uniformly.
     d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY,
         cuda::memory_order_release);
-    req.status.store(HR_CANCELED, cuda::memory_order_release);
+    req.status.store(CR_CANCELED, cuda::memory_order_release);
     __threadfence_system();
-    grant.status.store(HG_EMPTY, cuda::memory_order_release);
-    d_config.local_hgl->count.fetch_sub(1u, cuda::memory_order_release);
+    grant.status.store(CG_EMPTY, cuda::memory_order_release);
+    d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
 }
 
 // Thread-0-only scoreboard scan. Returns true if this device has pending jobs.
-// No __syncthreads or shared memory — safe to call from within the HelpGrantTracker scan.
+// No __syncthreads or shared memory — safe to call from within the CoordGrantTracker scan.
 __device__ bool IsProviderBusy()
 {
     for (size_t i = 0; i < d_config.sb_size; i++) {
@@ -839,7 +839,7 @@ __device__ bool IsProviderBusy()
 // Block 5: scans ALL local grant slots each iteration and handles confirmations / cleanup.
 // Blocking waits (host memcpy done, active-job drain) are safe here because this block
 // is dedicated to tracking and does not hold back the provider seeker.
-__device__ void HelpGrantTracker()
+__device__ void CoordGrantTracker()
 {
     const ThreadLayout t = LinearThreadLayout();
 
@@ -853,23 +853,23 @@ __device__ void HelpGrantTracker()
 
         if (t.linear_id == 0) {
             for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
-                HelpGrant& grant = d_config.local_hgl->slots[i];
-                HelpGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
-                if (gs == HG_EMPTY) continue;
+                CoordGrant& grant = d_config.local_cgl->slots[i];
+                CoordGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
+                if (gs == CG_EMPTY) continue;
 
                 uint32_t req_dev   = grant.requester_device_id;
-                uint32_t req_slot  = grant.hr_slot_idx;
+                uint32_t req_slot  = grant.cr_slot_idx;
                 uint32_t swap_slot = grant.swap_slot_idx;
 
                 // Guard: skip if grant fields are not yet visible (stale from prior slot
                 // reuse or cross-device coherence lag). Will be valid next scan iteration.
                 if (req_dev  >= (uint32_t)N_DEVICES
-                        || req_slot  >= HR_QUEUE_CAPACITY
+                        || req_slot  >= CR_QUEUE_CAPACITY
                         || swap_slot >= N_MAX_SWAP_EXPERT) continue;
 
-                HelpRequest& req = d_config.peer_hrq[req_dev]->slots[req_slot];
+                CoordRequest& req = d_config.peer_crq[req_dev]->slots[req_slot];
 
-                if (gs == HG_ACTIVE) {
+                if (gs == CG_ACTIVE) {
                     // Provider-initiated idle retraction: if no job has landed on this
                     // swap slot for PROVIDER_IDLE_RETRACT_ITERS cycles, self-revoke so
                     // the requester is not the only retraction path.
@@ -880,35 +880,35 @@ __device__ void HelpGrantTracker()
                         s_idle_iters[i] = 0;
                     }
                     if (s_idle_iters[i] >= d_config.rt_cfg->provider_idle_retract_iters) {
-                        HelpGrantStatus expected = HG_ACTIVE;
-                        if (grant.status.compare_exchange_strong(expected, HG_REVOKED,
+                        CoordGrantStatus expected = CG_ACTIVE;
+                        if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
                                 cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
                             s_idle_iters[i] = 0;
                         }
                     }
                     continue;
-                } else if (gs == HG_PENDING) {
+                } else if (gs == CG_PENDING) {
                     // Requester hasn't confirmed yet; abort if we're no longer idle.
-                    // Race with requester's CAS(HG_PENDING→HG_GRANTED) is safe: only one wins.
+                    // Race with requester's CAS(CG_PENDING→CG_GRANTED) is safe: only one wins.
                     if (IsProviderBusy()) {
-                        HelpGrantStatus expected = HG_PENDING;
-                        grant.status.compare_exchange_strong(expected, HG_ABORTED,
+                        CoordGrantStatus expected = CG_PENDING;
+                        grant.status.compare_exchange_strong(expected, CG_ABORTED,
                             cuda::memory_order_acq_rel, cuda::memory_order_acquire);
-                        // HelpAbortHandler will run on the next iteration when gs == HG_ABORTED
+                        // CoordAbortHandler will run on the next iteration when gs == CG_ABORTED
                     }
                     // else: still idle — wait for requester to confirm
-                } else if (gs == HG_GRANTED) {
+                } else if (gs == CG_GRANTED) {
                     // Gate memcpy on idle check; abort before the blocking wait if busy.
                     if (IsProviderBusy()) {
-                        HelpGrantStatus expected = HG_GRANTED;
-                        grant.status.compare_exchange_strong(expected, HG_ABORTED,
+                        CoordGrantStatus expected = CG_GRANTED;
+                        grant.status.compare_exchange_strong(expected, CG_ABORTED,
                             cuda::memory_order_acq_rel, cuda::memory_order_acquire);
                     } else {
-                        TriggerHostMemcpy(grant, req, req_dev, swap_slot);
+                        TriggerHostAction(grant, req, req_dev, swap_slot);
                     }
-                } else if (gs == HG_ABORTED) {
-                    HelpAbortHandler(grant, req, swap_slot);
-                } else if (gs == HG_REVOKED) {
+                } else if (gs == CG_ABORTED) {
+                    CoordAbortHandler(grant, req, swap_slot);
+                } else if (gs == CG_REVOKED) {
                     // Step 1: clear router map — DataFeeder stops routing new tokens here.
                     d_config.router_map->expert_to_devices[grant.expert_id]
                                                           [d_config.self_device_id] = 0u;
@@ -932,9 +932,9 @@ __device__ void HelpGrantTracker()
                     if (!ShouldRun()) break;  // skip remaining retraction steps; shutting down
                     // Step 4: drain active GPU jobs (safe: map cleared + host acked).
                     JobDrainer(swap_slot);
-                    // Step 5: notify requester — P2P write HR_CANCELED so TrackHelpRequest
+                    // Step 5: notify requester — P2P write CR_CANCELED so TrackCoordRequest
                     // can clean the HRQ slot. Must happen before grant slot is torn down.
-                    req.status.store(HR_CANCELED, cuda::memory_order_release);
+                    req.status.store(CR_CANCELED, cuda::memory_order_release);
                     __threadfence_system();
                     // Step 6: free swap slot and clean grant.
                     d_config.local_sem->slots[swap_slot].status.store(SE_STALE,
@@ -946,8 +946,8 @@ __device__ void HelpGrantTracker()
                     d_config.drain_sig->expert_drain[grant.expert_id]
                         .store(0u, cuda::memory_order_release);
                     __threadfence_system();
-                    grant.status.store(HG_EMPTY, cuda::memory_order_release);
-                    d_config.local_hgl->count.fetch_sub(1u, cuda::memory_order_release);
+                    grant.status.store(CG_EMPTY, cuda::memory_order_release);
+                    d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
                 }
             }
         }

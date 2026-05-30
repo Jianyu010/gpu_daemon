@@ -87,21 +87,17 @@ See [phase4b/OVERVIEW.md](phase4b/OVERVIEW.html) and [phase4b/PROGRESS.md](phase
 - **ActionMonitor** (host thread): `CoordType → execute_fn` — executes heavy actions
   (cudaMemcpyPeerAsync, page table updates, etc.) delegated by GPU.
 
-The existing MoE expert-sharing behavior re-registers as `CoordType::ExpertShare` with
-identical logic. Zero behavioral change to existing paths; all E2E tests must pass.
+The existing MoE expert-sharing behavior is ported onto the compiled registry as
+`CoordType::ExpertShare` with identical logic. Zero behavioral change to existing paths;
+all E2E tests must pass.
 
-**Adding a new coordination behavior after 4B:**
-```
-1. Add ConditionType::NewCondition to enum
-2. Write detect_fn (__device__)
-3. REGISTER_CONDITION(NewCondition, detect_fn)
-4. Add CoordType::NewResponse to enum
-5. Write initiate_fn (__device__), execute_fn (host)
-6. REGISTER_FULFILLMENT(NewResponse, initiate_fn, retract_fn)
-7. REGISTER_HOST_ACTION(NewResponse, execute_fn)
-```
+Phase 4B follows the same model as `WorkerDispatch` and `ControlDispatch`: the registry is
+compiled into TAPID, and runtime state selects an already-compiled case. It does not add
+host-side or post-compilation registration. A polished developer extension API for adding
+new registry entries via stable headers/macros is deferred to the Post-Phase 6 continuation
+track in the grand roadmap.
 
-**Known future registrations (Phase 5.5+):**
+**Known future in-tree use cases (Phase 5.5+):**
 
 | CoordType | Condition | Action |
 |-----------|-----------|--------|
@@ -122,5 +118,5 @@ Phase 4B adds:
 - State machine (`CoordStatus`) transitions are atomic (`thread_scope_system`); no shortcuts.
 - Host ActionMonitor is the only path that executes `cudaMemcpyPeerAsync` or equivalent.
   GPU code writes `HostActionInstruction`; it does not call CUDA APIs directly.
-- Adding a new coordination type requires REGISTER_* macros only; no changes to daemon
-  loop structure, state machine, or queue layouts.
+- New coordination behavior must use the compiled registry surface; Phase 4B does not
+  require or permit daemon loop, state machine, or queue layout changes for `ExpertShare`.

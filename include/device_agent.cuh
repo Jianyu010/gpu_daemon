@@ -48,10 +48,10 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
 // omni_entry block layout:
 //   block 0               – JobIssuer
 //   block 1               – ScoreBoardWatcher
-//   block 2               – HelpRequesterDaemon
-//   block 3               – HelpRequestTracker
-//   block 4               – HelpProviderDaemon
-//   block 5               – HelpGrantTracker
+//   block 2               – CoordRequesterDaemon
+//   block 3               – CoordRequestTracker
+//   block 4               – CoordProviderDaemon
+//   block 5               – CoordGrantTracker
 //   block 6               – HostCommandDecoder
 //   blocks 7 .. 7+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=7, local to device_agent.cu)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
@@ -99,7 +99,7 @@ public:
     void CheckInputBufferStatus();
     void CheckOutputBufferStatus();
     void CheckTokenQueueStatus();
-    void CheckHelpCoordStatus();
+    void CheckCoordRequestStatus();
 
     void PrintInputBuffers();
     void PrintOutputBuffers();
@@ -114,9 +114,9 @@ public:
     // Getters returning device pointer VALUES (addresses from cudaMalloc / cudaHostGetDevicePointer).
     // These do NOT access device memory on the host — they just return stored pointer values
     // so HostScheduler can build DeviceConfig and upload it via cudaMemcpyToSymbol.
-    HelpRequestQueue* GetDeviceHRQ()          const { return d_hrq_; }
-    HelpGrantList*    GetDeviceHGL()          const { return d_hgl_; }
-    HostMemcpyQueue*  GetDeviceHMQ()          const { return d_hmq_; }
+    CoordRequestQueue* GetDeviceHRQ()          const { return d_hrq_; }
+    CoordGrantList*    GetDeviceHGL()          const { return d_hgl_; }
+    HostActionQueue*  GetDeviceHMQ()          const { return d_hmq_; }
     HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
     PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
     PipelineDescriptor* GetHostPipeline()      const { return h_pipeline_; }  // pinned-mapped, host-readable
@@ -139,7 +139,7 @@ public:
     float*             GetDeviceIBuf(size_t i) const { return d_ibuf_[i]; }
 
     void UploadDeviceConfig(const DeviceConfig& cfg);
-    void StartMemcpyMonitor(cudaStream_t stream);
+    void StartActionMonitor(cudaStream_t stream);
 
 private:
 
@@ -193,14 +193,14 @@ private:
     cuda::atomic<uint32_t, cuda::thread_scope_system>* d_stopFlag_{0};
 
     // Coordination structures — device-only (cudaMalloc), cross-device via P2P
-    HelpRequestQueue* d_hrq_{nullptr};
-    HelpGrantList*    d_hgl_{nullptr};
+    CoordRequestQueue* d_hrq_{nullptr};
+    CoordGrantList*    d_hgl_{nullptr};
     SwapExpertMap*    d_sem_{nullptr};
     float*            d_swapBuf_{nullptr};  // backing weight memory for d_sem_->matrices
 
     // Host-signaling queue — pinned-mapped (device writes, host reads)
-    HostMemcpyQueue*  h_hmq_{nullptr};  // host pointer
-    HostMemcpyQueue*  d_hmq_{nullptr};  // device pointer
+    HostActionQueue*  h_hmq_{nullptr};  // host pointer
+    HostActionQueue*  d_hmq_{nullptr};  // device pointer
 
     // Drain handshake — pinned-mapped (device writes signal, host DrainTokenQueue writes ack)
     HostDrainSignal*  h_drain_sig_{nullptr};  // host pointer
@@ -222,8 +222,8 @@ private:
     float* d_ibuf_[MAX_BARRIER_FREE_DEPTH + 1]{};
 
     // Host memcpy monitor thread
-    std::thread   memcpy_thread_;
-    cudaStream_t  memcpy_stream_{nullptr};
+    std::thread   action_thread_;
+    cudaStream_t  action_stream_{nullptr};
 
     // Producer-consumer queue for incoming token batches (host → device)
     std::queue<TokenBatchRequest> token_queue_;

@@ -7,8 +7,8 @@
 static_assert(MAX_PIPELINE_STAGES == 16, "Phase 3 D8 fixes MAX_PIPELINE_STAGES at 16");
 static_assert(CMD_PAYLOAD_BYTES == 328, "Phase 3 D8 fixes CMD_PAYLOAD_BYTES at 328");
 static_assert(CMD_QUEUE_DEPTH > 0, "HostCommandQueue must have at least one slot");
-// N_DAEMON_BLOCKS == 7 (DataFeeder=0, ScoreBoardWatcher=1, HelpRequester=2,
-// HelpRequestTracker=3, HelpProvider=4, HelpGrantTracker=5, HostCommandDecoder=6).
+// N_DAEMON_BLOCKS == 7 (DataFeeder=0, ScoreBoardWatcher=1, CoordRequester=2,
+// CoordRequestTracker=3, CoordProvider=4, CoordGrantTracker=5, HostCommandDecoder=6).
 // No longer a global config constant — moved to a local constexpr in device_agent.cu
 // to emphasize it is an implementation detail of the kernel dispatch table, not a
 // user-facing config parameter. The count is enforced by the explicit role assignments

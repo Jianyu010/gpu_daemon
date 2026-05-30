@@ -146,8 +146,8 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
 
     dim3 worker_block(16, 16);
     // Block layout: 0=JobIssuer, 1=ScoreBoardWatcher,
-    //               2=HelpRequester, 3=HelpRequestTracker,
-    //               4=HelpProvider,  5=HelpGrantTracker,
+    //               2=CoordRequester, 3=CoordRequestTracker,
+    //               4=CoordProvider,  5=CoordGrantTracker,
     //               6=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1 = 6)
     //               7..7+N_WORKERS_PER_DEVICE-1 = Workers
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
@@ -177,19 +177,19 @@ void DeviceAgent::CheckTokenQueueStatus()
         token_queue_.size(), (uint32_t)N_TOKEN_BUFFER);
 }
 
-void DeviceAgent::CheckHelpCoordStatus()
+void DeviceAgent::CheckCoordRequestStatus()
 {
     cudaSetDevice(gpu_);
 
     // Copy own HRQ from device
-    HelpRequestQueue h_hrq{};
-    CUDA_CHECK(cudaMemcpy(&h_hrq, d_hrq_, sizeof(HelpRequestQueue), cudaMemcpyDeviceToHost));
+    CoordRequestQueue h_hrq{};
+    CUDA_CHECK(cudaMemcpy(&h_hrq, d_hrq_, sizeof(CoordRequestQueue), cudaMemcpyDeviceToHost));
     uint32_t hrq_head  = h_hrq.head.load(cuda::memory_order_relaxed);
     uint32_t hrq_tail  = h_hrq.tail.load(cuda::memory_order_relaxed);
     uint32_t hrq_count = h_hrq.count.load(cuda::memory_order_relaxed);
     printf("[HRQ gpu%d] head=%u tail=%u count=%u\n", gpu_, hrq_head, hrq_tail, hrq_count);
     for (uint32_t s = hrq_head; s != hrq_tail; s++) {
-        uint32_t slot = s % HR_QUEUE_CAPACITY;
+        uint32_t slot = s % CR_QUEUE_CAPACITY;
         auto& req = h_hrq.slots[slot];
         printf("  slot[%u] expert=%u status=%d prov_dev=%u grant_slot=%u\n",
             slot, req.expert_id,
@@ -198,17 +198,17 @@ void DeviceAgent::CheckHelpCoordStatus()
     }
 
     // Copy own HGL from device
-    HelpGrantList h_hgl{};
-    CUDA_CHECK(cudaMemcpy(&h_hgl, d_hgl_, sizeof(HelpGrantList), cudaMemcpyDeviceToHost));
+    CoordGrantList h_hgl{};
+    CUDA_CHECK(cudaMemcpy(&h_hgl, d_hgl_, sizeof(CoordGrantList), cudaMemcpyDeviceToHost));
     uint32_t hgl_count = h_hgl.count.load(cuda::memory_order_relaxed);
     printf("[HGL gpu%d] count=%u\n", gpu_, hgl_count);
     for (int i = 0; i < (int)GRANT_LIST_CAPACITY; i++) {
         auto& g = h_hgl.slots[i];
         auto gs = g.status.load(cuda::memory_order_relaxed);
-        if (gs == HG_EMPTY) continue;
+        if (gs == CG_EMPTY) continue;
         printf("  grant[%d] expert=%u status=%d req_dev=%u hr_slot=%u swap_slot=%u\n",
             i, g.expert_id, (int)gs,
-            g.requester_device_id, g.hr_slot_idx, g.swap_slot_idx);
+            g.requester_device_id, g.cr_slot_idx, g.swap_slot_idx);
     }
 
     // Copy ScoreBoardWatcher status from device
@@ -489,15 +489,15 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] ScoreBoardWatcherStatus set\n");
 
-    // Coordination: HelpRequestQueue — device-only, cross-device via P2P
-    CUDA_CHECK(cudaMalloc(&d_hrq_, sizeof(HelpRequestQueue)));
-    CUDA_CHECK(cudaMemset(d_hrq_, 0, sizeof(HelpRequestQueue)));
-    printf("[DeviceMemAlloc] HelpRequestQueue set\n");
+    // Coordination: CoordRequestQueue — device-only, cross-device via P2P
+    CUDA_CHECK(cudaMalloc(&d_hrq_, sizeof(CoordRequestQueue)));
+    CUDA_CHECK(cudaMemset(d_hrq_, 0, sizeof(CoordRequestQueue)));
+    printf("[DeviceMemAlloc] CoordRequestQueue set\n");
 
-    // Coordination: HelpGrantList — device-only, cross-device via P2P
-    CUDA_CHECK(cudaMalloc(&d_hgl_, sizeof(HelpGrantList)));
-    CUDA_CHECK(cudaMemset(d_hgl_, 0, sizeof(HelpGrantList)));
-    printf("[DeviceMemAlloc] HelpGrantList set\n");
+    // Coordination: CoordGrantList — device-only, cross-device via P2P
+    CUDA_CHECK(cudaMalloc(&d_hgl_, sizeof(CoordGrantList)));
+    CUDA_CHECK(cudaMemset(d_hgl_, 0, sizeof(CoordGrantList)));
+    printf("[DeviceMemAlloc] CoordGrantList set\n");
 
     // Coordination: SwapExpertMap + backing weight buffer — device-only
     CUDA_CHECK(cudaMalloc(&d_swapBuf_, MATRIX_BYTES * N_MAX_SWAP_EXPERT));
@@ -506,11 +506,11 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemcpy(&(d_sem_->matrices), &d_swapBuf_, sizeof(float*), cudaMemcpyHostToDevice));
     printf("[DeviceMemAlloc] SwapExpertMap set\n");
 
-    // Coordination: HostMemcpyQueue — pinned-mapped (device writes instructions, host dispatches)
-    CUDA_CHECK(cudaHostAlloc((void**)&h_hmq_, sizeof(HostMemcpyQueue), cudaHostAllocMapped));
-    memset(h_hmq_, 0, sizeof(HostMemcpyQueue));
+    // Coordination: HostActionQueue — pinned-mapped (device writes instructions, host dispatches)
+    CUDA_CHECK(cudaHostAlloc((void**)&h_hmq_, sizeof(HostActionQueue), cudaHostAllocMapped));
+    memset(h_hmq_, 0, sizeof(HostActionQueue));
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_hmq_, (void*)h_hmq_, 0));
-    printf("[DeviceMemAlloc] HostMemcpyQueue set\n");
+    printf("[DeviceMemAlloc] HostActionQueue set\n");
 
     // Drain signal — pinned-mapped (device writes signal, host DrainTokenQueue writes ack)
     CUDA_CHECK(cudaHostAlloc((void**)&h_drain_sig_, sizeof(HostDrainSignal), cudaHostAllocMapped));
@@ -681,10 +681,10 @@ HostCommandResult DeviceAgent::SendCommand(
     return HostCommandResult::Timeout;
 }
 
-void DeviceAgent::StartMemcpyMonitor(cudaStream_t stream)
+void DeviceAgent::StartActionMonitor(cudaStream_t stream)
 {
-    memcpy_stream_ = stream;
-    memcpy_thread_ = std::thread([this]() {
+    action_stream_ = stream;
+    action_thread_ = std::thread([this]() {
         uint32_t drain_head = 0;
         while (h_stopFlag_->load(cuda::memory_order_relaxed) == 0
                || drain_head != h_hmq_->head.load(cuda::memory_order_acquire)
@@ -693,33 +693,33 @@ void DeviceAgent::StartMemcpyMonitor(cudaStream_t stream)
                                + h_hmq_->count.load(cuda::memory_order_acquire);
             uint32_t batch_start = drain_head;
             while (drain_head != committed) {
-                HostMemcpyInstruction& instr =
-                    h_hmq_->slots[drain_head % HOST_MEMCPY_QUEUE_CAPACITY];
+                HostActionInstruction& instr =
+                    h_hmq_->slots[drain_head % HOST_ACTION_QUEUE_CAPACITY];
                 CUDA_CHECK(cudaMemcpyPeerAsync(
                     instr.dst, instr.dst_gpu,
                     instr.src, instr.src_gpu,
-                    instr.size, memcpy_stream_));
+                    instr.size, action_stream_));
                 drain_head++;
             }
             if (drain_head != batch_start) {
-                CUDA_CHECK(cudaStreamSynchronize(memcpy_stream_));
+                CUDA_CHECK(cudaStreamSynchronize(action_stream_));
                 for (uint32_t i = batch_start; i != drain_head; i++) {
-                    h_hmq_->slots[i % HOST_MEMCPY_QUEUE_CAPACITY]
+                    h_hmq_->slots[i % HOST_ACTION_QUEUE_CAPACITY]
                         .done.store(1u, cuda::memory_order_release);
                 }
             }
             std::this_thread::sleep_for(
                 std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
         }
-        printf("[MemcpyMonitor] gpu %d exiting\n", gpu_);
+        printf("[ActionMonitor] gpu %d exiting\n", gpu_);
     });
 }
 
 void DeviceAgent::StopAllThreads() {
 
-    if (memcpy_thread_.joinable()) {
-        memcpy_thread_.join();
-        std::cout << "MemcpyMonitor thread joined" << std::endl;
+    if (action_thread_.joinable()) {
+        action_thread_.join();
+        std::cout << "ActionMonitor thread joined" << std::endl;
     }
 
     if (move_in_thread_.joinable()) {
@@ -796,16 +796,16 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
         ScoreBoardWatcher();
     }
     else if (role == 2) {
-        HelpRequester();
+        CoordRequester();
     }
     else if (role == 3) {
-        HelpRequestTracker();
+        CoordRequestTracker();
     }
     else if (role == 4) {
-        HelpProvider();
+        CoordProvider();
     }
     else if (role == 5) {
-        HelpGrantTracker();
+        CoordGrantTracker();
     }
     else if (role == 6) {
         HostCommandDecoder();

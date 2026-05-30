@@ -22,21 +22,21 @@
 struct DeviceConfig {
     uint32_t          self_device_id;
     uint32_t          self_physical_gpu_id;
-    uint32_t          peer_gpu_ids[N_DEVICES];  // physical GPU ids; used in HostMemcpyInstruction
+    uint32_t          peer_gpu_ids[N_DEVICES];  // physical GPU ids; used in HostActionInstruction
 
     // Per-device peer pointers — device-only (cudaMalloc).
     // Accessible cross-device via P2P after cudaEnablePeerAccess.
-    HelpRequestQueue* peer_hrq[N_DEVICES];
-    HelpGrantList*    peer_hgl[N_DEVICES];
+    CoordRequestQueue* peer_crq[N_DEVICES];
+    CoordGrantList*    peer_hgl[N_DEVICES];
 
     // Local device state — device-only, no P2P needed
-    HelpGrantList*    local_hgl;            // == peer_hgl[self_device_id], kept explicit
+    CoordGrantList*    local_cgl;            // == peer_hgl[self_device_id], kept explicit
     SwapExpertMap*    local_sem;
     ExpertMapLocal*   local_eml;
     float*            local_expert_matrices; // == local_eml->matrices
 
     // Host-signaling queue — pinned-mapped; device writes instructions, host reads and dispatches
-    HostMemcpyQueue*  local_hmq;
+    HostActionQueue*  local_haq;
 
     // Scoreboard access — device-local pointers, needed by zero-arg HotSpotIdentifier/SelfIdleChecker
     ScoreBoard**      sb;       // d_sb_ from DeviceAgent (device pointer array)
