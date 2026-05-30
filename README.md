@@ -3,7 +3,7 @@
 `gpu_daemon` is a multi-GPU persistent-kernel inference runtime with **automatic load rebalancing** built on two core mechanisms:
 
 1. **Daemon-Worker on-device Job Scheduling** — a set of persistent CUDA blocks per GPU act as daemons that tile incoming token batches into jobs and distribute them across 100 dedicated per-worker queues, eliminating dequeue contention entirely.
-2. **Help Requester–Provider non-host orchestration** — when a device detects a hotspot, its coordination daemons negotiate weight migration with an idle peer over P2P atomics, trigger a host `cudaMemcpyPeerAsync` directly from the GPU, and update the routing topology — all without host-side scheduling logic.
+2. **CoordRequester–CoordProvider non-host orchestration** — when a device detects a hotspot, its coordination daemons negotiate weight migration with an idle peer over P2P atomics, trigger a host `cudaMemcpyPeerAsync` directly from the GPU, and update the routing topology — all without host-side scheduling logic.
 
 The host only feeds token batches and executes DMAs on demand; every routing and load-balancing decision originates on-device.
 
@@ -97,7 +97,7 @@ include/
   device_agent.cuh / .cu       host-side per-GPU manager (alloc, launch, host threads)
   host_scheduler.cuh / .cu     multi-GPU coordinator (peer access, routing, data feeder)
   scheduler_daemons.cuh / .cu  JobIssuer, ScoreBoardWatcher
-  coordinate_daemons.cuh / .cu HelpRequester, HelpRequestTracker, HelpProvider, HelpGrantTracker
+  coordinate_daemons.cuh / .cu CoordRequester, CoordRequestTracker, CoordProvider, CoordGrantTracker
   workers.cuh / .cu            PersistentCore
   ipc_protocol.h               Unix Domain Socket wire protocol (framing + payload structs)
   ipc_server.cuh / .cu         IpcServer — host-side socket adapter over HostScheduler APIs
@@ -143,69 +143,69 @@ JobIssuer                        Worker[k]               ScoreBoardWatcher
     │                                │         in  → B_CLEANED
 ```
 
-### 2. Help Coordination — Non-Host Orchestration
+### 2. CoordRequester–CoordProvider Coordination — Non-Host Orchestration
 
 ```text
-Block 2   HelpRequester        hotspot detection (ScoreBoard occupancy ≥ threshold) → posts HR_PENDING
-Block 3   HelpRequestTracker   drives the requester side of the HelpRequest state machine
-Block 4   HelpProvider         idle detection → scans peer HelpRequestQueues → posts HelpGrant
-Block 5   HelpGrantTracker     drives the provider side; triggers host memcpy; updates router map
+Block 2   CoordRequester       hotspot detection (ScoreBoard occupancy ≥ threshold) → posts CR_PENDING
+Block 3   CoordRequestTracker  drives the requester side of the CoordRequest state machine
+Block 4   CoordProvider        idle detection → scans peer CoordRequestQueues → posts CoordGrant
+Block 5   CoordGrantTracker    drives the provider side; triggers host action; updates router map
 ```
 
-**GPU-initiated host action:** when Block 5 confirms a grant (HG_GRANTED), it writes a `HostMemcpyInstruction` into a pinned-mapped `HostMemcpyQueue` and spin-waits until the host's `MemcpyMonitor` thread sets `instr.done = 1` after `cudaStreamSynchronize`. Only then does Block 5 call `SwapStateActivator()` to mark the swap slot active and update the `ExpertRouterMap`. This ensures the DataFeeder never routes tokens to a provider before its weights have arrived.
+**GPU-initiated host action:** when Block 5 confirms a grant (CG_GRANTED), it writes a `HostActionInstruction` into a pinned-mapped `HostActionQueue` and spin-waits until the host's `ActionMonitor` thread sets `instr.done = 1` after `cudaStreamSynchronize`. Only then does Block 5 call `SwapStateActivator()` to mark the swap slot active and update the `ExpertRouterMap`. This ensures the DataFeeder never routes tokens to a provider before its weights have arrived.
 
-#### HelpRequest state machine (one slot per active request, lives on requester's device)
+#### CoordRequest state machine (one slot per active request, lives on requester's device)
 
 ```text
-HR_EMPTY
+CR_EMPTY
   │  [Block 2 – hotspot detected, home device only]
   ▼
-HR_PENDING ──[Block 4 peer CAS]──► HR_CLAIMED
+CR_PENDING ──[Block 4 peer CAS]──► CR_CLAIMED
   │                                    │
-  │                          [Block 3 CAS HG_PENDING→HG_GRANTED]
+  │                          [Block 3 CAS CG_PENDING→CG_GRANTED]
   │                                    ▼
-  │                               HR_GRANTED
+  │                               CR_GRANTED
   │                                    │
-  │                          [Block 5 memcpy done → SwapStateActivator]
+  │                          [Block 5 host action done → SwapStateActivator]
   │                                    ▼
-  │                               HR_FULFILLED
+  │                               CR_FULFILLED
   │                                    │
-  │         [Block 3: hotspot persists?]│[hotspot gone → CAS HG_ACTIVE→HG_REVOKED]
+  │         [Block 3: hotspot persists?]│[hotspot gone → CAS CG_ACTIVE→CG_REVOKED]
   │                                    ▼
-  │                               HR_STALED
+  │                               CR_STALED
   │                                    │
-  │                    [Block 5 P2P-writes HR_CANCELED after drain]
+  │                    [Block 5 P2P-writes CR_CANCELED after drain]
   │                                    ▼
-  │                               HR_CANCELED
+  │                               CR_CANCELED
   │                                    │
   │                          [Block 3 cleans slot]
   └────────────────────────────────────▼
-                                   HR_EMPTY
+                                   CR_EMPTY
 ```
 
-#### HelpGrant state machine (one slot per active grant, lives on provider's device)
+#### CoordGrant state machine (one slot per active grant, lives on provider's device)
 
 ```text
-HG_EMPTY
+CG_EMPTY
   │  [Block 4 – idle, claim succeeded]
   ▼
-HG_PENDING ──[provider busy?]──► HG_ABORTED ──[Block 5 cleanup]──► HG_EMPTY
+CG_PENDING ──[provider busy?]──► CG_ABORTED ──[Block 5 cleanup]──► CG_EMPTY
   │
-  │  [Block 3 CAS → HG_GRANTED]
+  │  [Block 3 CAS → CG_GRANTED]
   ▼
-HG_GRANTED ──[provider busy?]──► HG_ABORTED
+CG_GRANTED ──[provider busy?]──► CG_ABORTED
   │
-  │  [Block 5: TriggerHostMemcpy → spin-wait → SwapStateActivator]
+  │  [Block 5: TriggerHostAction → spin-wait → SwapStateActivator]
   ▼
-HG_ACTIVE
+CG_ACTIVE
   │  [provider idle too long → self-revoke]    [requester revokes]
-  ├──────────────────────────────────────────► HG_REVOKED
+  ├──────────────────────────────────────────► CG_REVOKED
   │                                                │
   │                             [Block 5: clear router map]
   │                             [Block 5: JobDrainer – wait n_act_job==0]
-  │                             [Block 5: P2P-write HR_CANCELED to requester]
+  │                             [Block 5: P2P-write CR_CANCELED to requester]
   │                             [Block 5: free swap slot, clean grant]
-  └──────────────────────────────────────────────► HG_EMPTY
+  └──────────────────────────────────────────────► CG_EMPTY
 ```
 
 #### Coordination sequence (Device A overloaded, Device B idle)
@@ -214,25 +214,25 @@ HG_ACTIVE
 Device A (overloaded)                              Device B (idle)
 ─────────────────────                              ───────────────
 Block 2: pending ≥ HOTSPOT_SB_THRESHOLD
-Block 2: post HR_PENDING ─────────────────────────►
-                                                   Block 4: scan peer HRQ, find HR_PENDING
-                                                   Block 4: CAS HR_PENDING → HR_CLAIMED
+Block 2: post CR_PENDING ─────────────────────────►
+                                                   Block 4: scan peer CRQ, find CR_PENDING
+                                                   Block 4: CAS CR_PENDING → CR_CLAIMED
                                                    Block 4: alloc swap slot (SE_MIGRATING)
-                                                   Block 4: post HG_PENDING
-Block 3: CAS HG_PENDING → HG_GRANTED, HR_GRANTED ◄─
-                                                   Block 5: sees HG_GRANTED
-                                                   Block 5: write HostMemcpyInstruction → HostMemcpyQueue
+                                                   Block 4: post CG_PENDING
+Block 3: CAS CG_PENDING → CG_GRANTED, CR_GRANTED ◄─
+                                                   Block 5: sees CG_GRANTED
+                                                   Block 5: write HostActionInstruction → HostActionQueue
                                                    Block 5: spin-wait done == 1
                                                        │
                                           ┌────────────┘
-                                          │ [Host MemcpyMonitor thread]
+                                          │ [Host ActionMonitor thread]
                                           │ cudaMemcpyPeerAsync(weights A→B)
                                           │ cudaStreamSynchronize
                                           │ instr.done = 1
                                           └───────────────────────────────────────────►
                                                    Block 5: SwapStateActivator
                                                      router_map[expert][B] = 1  (SE_ACTIVE)
-                                                     HR_FULFILLED
+                                                     CR_FULFILLED
 ──────────────────────────────────────────────────────────────────────────────────────────
 DataFeeder: eligible = {A, B} → shortest-queue round-robin to both devices
 ```
@@ -245,7 +245,7 @@ DataFeeder: eligible = {A, B} → shortest-queue round-robin to both devices
 | -------------------------- | -------------------------------------------------------------------------------------- |
 | `DrainTokenQueue`          | FIFO dequeue → `cudaMemcpy` into next clean `TokenInBuffer`                            |
 | `MonitorAndMoveDataToHost` | reads finished `TokenOutBuffer` (B_READY), validates results, zeroes and recycles      |
-| `MemcpyMonitor`            | polls `HostMemcpyQueue`; executes `cudaMemcpyPeerAsync`; signals `done=1` to GPU       |
+| `ActionMonitor`            | polls `HostActionQueue`; executes `cudaMemcpyPeerAsync`; signals `done=1` to GPU       |
 | `DataFeeder` *(shared)*    | phase-driven token feeder; routes each expert to eligible devices via `ExpertRouterMap`|
 
 ---

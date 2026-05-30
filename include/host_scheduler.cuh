@@ -48,7 +48,7 @@ public:
     void CheckInputBufferStatus();
     void CheckOutputBufferStatus();
     void CheckTokenQueueStatus();
-    void CheckHelpCoordStatus();
+    void CheckCoordRequestStatus();
     void CheckRouterMapStatus();
     void PrintFinalStatus();
 
@@ -72,6 +72,13 @@ public:
     // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
     RuntimeConfig ReadAgentRtCfg(int logical_id) const;
 
+#ifdef TAPID_TEST_COORD
+    // Test-only (coord-registry E2E): inject one TestEcho coordination request on a device,
+    // and snapshot a device's CoordRequestQueue for status-transition observation.
+    void InjectTestCoord(int logical_id);
+    void ReadAgentCRQ(int logical_id, CoordRequestQueue& out) const;
+#endif
+
     // Read back PipelineDescriptor fields (pinned-mapped, host-readable) for a
     // single logical device (test/debug use). PipelineDescriptor is non-copyable
     // (atomic version), so fields are returned via out-params.
@@ -90,7 +97,7 @@ private:
     void EnablePeerAccess();
     void AllocateSharedRouterMap();
     void WireUpCrossDevicePointers();
-    void StartMemcpyMonitors();
+    void StartActionMonitors();
     void StartFeederThread();    // always started by LaunchAll; drains feeder_queue_
     void BlockInputAdmission();
     void UnblockInputAdmission();

@@ -53,13 +53,26 @@ PHASE4_E2E_OBJ    := $(BUILD_DIR)/phase4_e2e_runner.o
 PHASE4_E2E_DLINK  := $(BUILD_DIR)/phase4_e2e_dlink.o
 PHASE4_E2E_TARGET := $(BUILD_DIR)/phase4_e2e_runner
 
-.PHONY: all clean phase3-e2e phase4-e2e tapid ipc-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts docker-test docker-shell
+# Phase 4B coord-registry E2E — built with -DTAPID_TEST_COORD so the TestEcho dummy is
+# compiled in. Standalone single-shot compile (own flag set), so it never mixes objects
+# with the flagless production targets above.
+COORD_E2E_SRC     := tests/coord_registry_runner.cu
+COORD_E2E_TARGET  := $(BUILD_DIR)/coord_registry_runner
+COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
 phase4-e2e: $(PHASE4_E2E_TARGET)
+coord-e2e: $(COORD_E2E_TARGET)
 tapid: $(TAPID_TARGET)
 ipc-e2e: $(IPC_E2E_TARGET)
+
+# Single-shot build with the test flag: nvcc compiles + device-links all sources in one
+# invocation (-rdc=true), keeping flagged objects out of build/ so other targets are unaffected.
+$(COORD_E2E_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_E2E_SRC) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_COORD $^ -o $@
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)

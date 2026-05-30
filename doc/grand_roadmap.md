@@ -27,7 +27,7 @@ scheduling hot path.
 | 3 | Pipeline descriptor + HostCommandDecoder | ✓ Complete |
 | 4A | RuntimeConfig (host→device reactive) | ✓ Complete |
 | 4.5 | IPC socket service + Python DaemonClient | ✓ Complete |
-| 4B | CoordSystem (device-initiated reactive) | ◐ Not started |
+| 4B | CoordSystem (device-initiated reactive) | ✓ Complete (in-tree scope) |
 | 5 | Engine building (LLM inference substrate) | ◐ In progress (planning) |
 | 6 | Distributed transport (RDMA / NVSHMEM) | — Deferred |
 
@@ -121,18 +121,21 @@ TAPID as persistent service. `tapid start/stop/status/ping`. `IpcServer` accepts
 Socket connections; dispatches to `HostScheduler`. Python `DaemonClient` (pure stdlib).
 Verified: 9/9 E2E PASS on Node_H200 (2026-05-29).
 
-### Phase 4B — CoordSystem (Not started)
+### Phase 4B — CoordSystem (Complete — in-tree scope)
 
 **Docs:** [phase4/phase4b/](phase4/phase4b/OVERVIEW.html)
 
-Device→host/peer direction. Generalizes `HelpRequester`/`HelpProvider` daemons into
-registry-driven coordination. `ConditionRegistry` drives what the requester detects;
-`FulfillmentRegistry` drives what the provider does; `ActionMonitor` executes host-side
-heavy actions (DMA etc.) delegated by GPU instruction.
+Device→host/peer direction. Generalizes the `CoordRequester`/`CoordProvider` daemons
+(formerly `HelpRequester`/`HelpProvider`) into dispatch-driven coordination. `ConditionDispatch`
+keys what the requester detects; `FulfillPreClaimCheck`/`FulfillResourceAlloc` key the provider's
+type-specific initiate; `ActionMonitor` executes host-side heavy actions (DMA etc.) delegated by
+GPU instruction. All dispatch is explicit `switch` by `CoordType`/`ConditionType`.
 
-Existing MoE expert sharing re-registers as `CoordType::ExpertShare` with identical
-behavior. Future use cases (KV page migration, token reroute) register without touching
-daemon structure.
+Existing MoE expert sharing is ported onto `CoordType::ExpertShare` with identical
+behavior. Future in-tree use cases (KV page migration, token reroute) can be added
+without touching daemon structure. The developer-facing extension API for adding out-of-tree
+registry entries is deferred to post-Phase 6; Phase 4B only establishes the compiled
+dispatch surface and ports the existing behavior onto it.
 
 ---
 
@@ -178,6 +181,33 @@ to UCX/RDMA host relay. HeartBeat + `ClusterRegistry` for node liveness.
 
 Dependency: Phase 4B CoordSystem should be complete first — Phase 6 adds a new transport
 strategy to the same coordination framework.
+
+---
+
+## Post-Phase 6 Continuation — Developer Extension APIs
+
+After the core runtime, engine substrate, and distributed transport are stable, TAPID should
+expose a build-time extension surface so developers can add modules without probing through
+internal daemon code.
+
+This is **not** runtime registration. GPUs cannot `dlopen`, and TAPID cannot insert new
+kernel logic into a running persistent kernel. Extensions are source-level modules compiled
+into a TAPID build, then selected at runtime through pre-compiled dispatch tables.
+
+Planned extension surfaces:
+
+| Surface | Purpose |
+|---------|---------|
+| `REGISTER_WORKER` | Add a compiled worker kernel selected by `FuncType` |
+| `REGISTER_CONTROL` | Add a compiled JobIssuer tiling/scheduling directive selected by `DirectiveType` |
+| `REGISTER_CONDITION` | Add a compiled device-side condition detector selected by `ConditionType` |
+| `REGISTER_FULFILLMENT` | Add a compiled device-side coordination response selected by `CoordType` |
+| `REGISTER_HOST_ACTION` | Add a compiled host-side action executor selected by `CoordType` |
+
+The goal is packaging and boundaries: stable headers, registration macros, payload contracts,
+examples, and tests that let an extension author add a module, rebuild TAPID, and use it
+through existing runtime descriptors. It is deferred because the current demo only needs the
+in-tree registries and `ExpertShare` port, not a polished third-party module system.
 
 ---
 

@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
                 scheduler.CheckOutputBufferStatus();
                 scheduler.CheckTokenQueueStatus();
                 scheduler.CheckRouterMapStatus();
-                scheduler.CheckHelpCoordStatus();
+                scheduler.CheckCoordRequestStatus();
             }
         }
 

@@ -45,9 +45,9 @@ static const size_t MAX_BARRIER_FREE_DEPTH = 2;
 
 // --- Coordination ---
 static const size_t MAX_EXPERT_ID             = TOTAL_NUM_EXPERT;
-static const size_t HR_QUEUE_CAPACITY         = N_LOCAL_EXPERT_PER_DEVICE;
+static const size_t CR_QUEUE_CAPACITY         = N_LOCAL_EXPERT_PER_DEVICE;
 static const size_t GRANT_LIST_CAPACITY       = N_MAX_SWAP_EXPERT;
-static const size_t HOST_MEMCPY_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * N_DEVICES;  // =16
+static const size_t HOST_ACTION_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * N_DEVICES;  // =16
 static const uint32_t HOTSPOT_SB_THRESHOLD    = 3;  // occupied input buffers per expert to declare hotspot
 
 
