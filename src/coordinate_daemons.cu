@@ -745,6 +745,10 @@ __device__ void ConditionDispatch(ConditionType ct, const RequesterCooldownState
         case ConditionType::ExpertHotspot:
             ExpertShareCondition(st);
             break;
+        default:
+            // Unknown ConditionType — no-op. Safe because ct is block-uniform (every thread
+            // passes the same value), so no thread diverges past a leaf __syncthreads().
+            break;
     }
 }
 
