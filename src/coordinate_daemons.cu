@@ -236,12 +236,12 @@ __device__ void CoordRequesterPoster(uint32_t hot_expert)
     uint32_t slot = reserved % CR_QUEUE_CAPACITY;
     CoordRequest& req = crq->slots[slot];
 
-    req.matrix              = mat;
+    req.payload.expert_share.matrix        = mat;
     req.expert_id           = hot_expert;
     req.requester_device_id = d_config.self_device_id;
     req.provider_device_id  = UINT32_MAX;
     req.grant_slot_idx      = UINT32_MAX;
-    req.swap_slot_idx       = UINT32_MAX;
+    req.payload.expert_share.swap_slot_idx = UINT32_MAX;
     req.type                = CoordType::ExpertShare;
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
@@ -273,12 +273,12 @@ __device__ void CoordTestInject()
     }
     uint32_t slot = reserved % CR_QUEUE_CAPACITY;
     CoordRequest& req = crq->slots[slot];
-    req.matrix              = nullptr;   // TestEcho host action is a no-op; never dereferenced
+    req.payload.expert_share.matrix        = nullptr;   // TestEcho host action is a no-op; never dereferenced
     req.expert_id           = TEST_ECHO_EXPERT_ID;
     req.requester_device_id = d_config.self_device_id;
     req.provider_device_id  = UINT32_MAX;
     req.grant_slot_idx      = UINT32_MAX;
-    req.swap_slot_idx       = UINT32_MAX;
+    req.payload.expert_share.swap_slot_idx = UINT32_MAX;
     req.type                = CoordType::TestEcho;
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
@@ -591,7 +591,7 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     // Step 4: Fill back-pointers into the requester's CoordRequest slot.
     req.provider_device_id = d_config.self_device_id;
     req.grant_slot_idx     = grant_slot;
-    req.swap_slot_idx      = swap_slot;
+    req.payload.expert_share.swap_slot_idx = swap_slot;
 
     // Step 5: Fill ALL CoordGrant fields before publishing CG_PENDING.
     // Ordering guarantee: any reader that observes CG_PENDING (via the release store below)
@@ -856,7 +856,7 @@ __device__ void FulfillFinalizeDispatch(CoordGrant& grant, CoordRequest& req, ui
 __device__ void TriggerHostAction(CoordGrant& grant, CoordRequest& req,
                                    uint32_t req_dev, uint32_t swap_slot)
 {
-    float* src_ptr = req.matrix;
+    float* src_ptr = req.payload.expert_share.matrix;
     float* dst_ptr = (float*)((char*)d_config.local_sem->matrices
                               + swap_slot * MATRIX_BYTES);
 

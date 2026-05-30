@@ -344,13 +344,17 @@ enum class CoordType : uint8_t {
 };
 
 struct CoordRequest {
-    float* matrix;      // head pointer to the matrix
-    uint32_t expert_id;
+    uint32_t expert_id;             // protocol-level: grant tracking keys on it
     uint32_t requester_device_id;
     uint32_t provider_device_id;    // filled by Provider after CAS
-    uint32_t grant_slot_idx;         // index to Provider's grant list
-    uint32_t swap_slot_idx;         // index to Provider's swap region
+    uint32_t grant_slot_idx;        // protocol-level resource handle into Provider's grant list
     CoordType type{CoordType::ExpertShare};  // keys per-leaf dispatch
+    union CoordPayload {
+        // ExpertShare (and the TestEcho dummy that mirrors it): weight pointer + swap-region slot
+        struct { float* matrix; uint32_t swap_slot_idx; } expert_share;
+        // KvPageTransfer demonstrator arm — no consumer yet; proves the union is real
+        struct { uint32_t page_ids[8]; uint32_t n_pages; } kv_xfer;
+    } payload;
     cuda::atomic<CoordStatus, cuda::thread_scope_system> status{CR_EMPTY};
 };
 
