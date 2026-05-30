@@ -518,11 +518,68 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
 }
 
 
+// Type-specific pre-claim guard. ExpertShare (and the TestEcho dummy that mirrors it) reject a
+// request whose expert is already being provided via an active/migrating swap slot. A future
+// type with no swap region returns true (default). Moved verbatim from CoordGrantPoster.
+__device__ bool FulfillPreClaimCheck(CoordType t, uint32_t expert_id)
+{
+    switch (t) {
+        case CoordType::ExpertShare:
+#ifdef TAPID_TEST_COORD
+        case CoordType::TestEcho:
+#endif
+        {
+            for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
+                SwapExpertStatus ss = d_config.local_sem->slots[i].status
+                                          .load(cuda::memory_order_acquire);
+                if ((ss == SE_MIGRATING || ss == SE_ACTIVE)
+                        && d_config.local_sem->slots[i].id == expert_id) {
+                    return false;  // already providing this expert; reject duplicate
+                }
+            }
+            return true;
+        }
+        default:
+            return true;
+    }
+}
+
+// Type-specific resource allocation, run AFTER the generic CAS claim. ExpertShare (and TestEcho)
+// reserve a free SwapExpertSlot (SE_EMPTY -> SE_MIGRATING) and fill its bookkeeping. Returns the
+// swap-slot index, or UINT32_MAX if none free (caller reverts the claim). Moved verbatim from
+// CoordGrantPoster step 2.
+__device__ uint32_t FulfillResourceAlloc(CoordType t, CoordRequest& req,
+                                         uint32_t req_dev, uint32_t req_slot)
+{
+    switch (t) {
+        case CoordType::ExpertShare:
+#ifdef TAPID_TEST_COORD
+        case CoordType::TestEcho:
+#endif
+        {
+            for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
+                SwapExpertStatus se_expected = SE_EMPTY;
+                if (d_config.local_sem->slots[i].status.compare_exchange_strong(
+                        se_expected, SE_MIGRATING,
+                        cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+                    d_config.local_sem->slots[i].id                  = req.expert_id;
+                    d_config.local_sem->slots[i].requester_device_id = req_dev;
+                    d_config.local_sem->slots[i].cr_slot_idx         = req_slot;
+                    d_config.local_sem->slots[i].offset              = (uint64_t)i * MATRIX_BYTES;
+                    return i;
+                }
+            }
+            return UINT32_MAX;
+        }
+        default:
+            return UINT32_MAX;
+    }
+}
+
 __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool request_found)
 {
-    // CAS CR_PENDING -> CR_CLAIMED to win the request, allocate a swap slot and grant slot,
-    // write back-pointers into the request, and publish CG_PENDING on own grant list.
-    // Router map is updated later by CoordGrantTracker after P2P memcpy confirms SE_ACTIVE.
+    // CAS CR_PENDING -> CR_CLAIMED to win the request, allocate a swap slot (type-specific) and
+    // grant slot, write back-pointers into the request, and publish CG_PENDING on own grant list.
 
     if (!request_found) return;
 
@@ -531,47 +588,24 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     CoordRequestQueue* crq = d_config.peer_crq[req_dev];
     CoordRequest& req = crq->slots[req_slot];
 
-    // Guard: reject if this provider already has an active or migrating swap slot
-    // for the same expert — prevents a single provider from holding duplicate grants.
-    uint32_t incoming_expert = req.expert_id;
-    for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
-        SwapExpertStatus ss = d_config.local_sem->slots[i].status
-                                  .load(cuda::memory_order_acquire);
-        if ((ss == SE_MIGRATING || ss == SE_ACTIVE)
-                && d_config.local_sem->slots[i].id == incoming_expert) {
-            return;  // already providing this expert; reject duplicate
-        }
-    }
+    // Pre-claim guard (type-specific). ExpertShare: reject if already providing this expert.
+    if (!FulfillPreClaimCheck(req.type, req.expert_id)) return;
 
-    // Step 1: CAS CR_PENDING -> CR_CLAIMED (bail if another provider won)
+    // Step 1: CAS CR_PENDING -> CR_CLAIMED (generic; bail if another provider won)
     CoordStatus expected_hr = CR_PENDING;
     if (!req.status.compare_exchange_strong(expected_hr, CR_CLAIMED,
             cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
         return;
     }
 
-    // Step 2: Find a free SwapExpertSlot (SE_EMPTY -> SE_MIGRATING)
-    uint32_t swap_slot = UINT32_MAX;
-    for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
-        SwapExpertStatus se_expected = SE_EMPTY;
-        if (d_config.local_sem->slots[i].status.compare_exchange_strong(
-                se_expected, SE_MIGRATING,
-                cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-            d_config.local_sem->slots[i].id                  = req.expert_id;
-            d_config.local_sem->slots[i].requester_device_id = req_dev;
-            d_config.local_sem->slots[i].cr_slot_idx         = req_slot;
-            d_config.local_sem->slots[i].offset              = (uint64_t)i * MATRIX_BYTES;
-            swap_slot = i;
-            break;
-        }
-    }
+    // Step 2: type-specific resource allocation (ExpertShare: SE_EMPTY -> SE_MIGRATING swap slot)
+    uint32_t swap_slot = FulfillResourceAlloc(req.type, req, req_dev, req_slot);
     if (swap_slot == UINT32_MAX) {
-        // No swap slot available; revert request to CR_PENDING
-        req.status.store(CR_PENDING, cuda::memory_order_release);
+        req.status.store(CR_PENDING, cuda::memory_order_release);  // revert claim
         return;
     }
 
-    // Step 3: Find a free CoordGrant slot (scan for CG_EMPTY, do NOT set status yet).
+    // Step 3: Find a free CoordGrant slot (generic; scan for CG_EMPTY, do NOT set status yet).
     // CoordGrantPoster runs single-threaded (thread 0 only), so there is no concurrent
     // writer to local_cgl from this device; reading without a CAS is safe.
     uint32_t grant_slot = UINT32_MAX;
@@ -582,7 +616,7 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
         }
     }
     if (grant_slot == UINT32_MAX) {
-        // No grant slot available; revert
+        // No grant slot available; revert swap slot and request
         d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY, cuda::memory_order_release);
         req.status.store(CR_PENDING, cuda::memory_order_release);
         return;
@@ -610,7 +644,6 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     d_config.local_cgl->count.fetch_add(1u, cuda::memory_order_release);
     printf("[CoordProvider gpu%u] claimed expert %u from dev%u, grant_slot=%u swap_slot=%u\n",
         d_config.self_device_id, req.expert_id, req_dev, grant_slot, swap_slot);
-
     // NOTE: ExpertRouterMap is updated by CoordGrantTracker after the P2P memcpy confirms
     // SE_ACTIVE — updating it here (before weights land) would let the DataFeeder send tokens
     // to this device while FindExpertById still returns nullptr, dropping jobs and stalling buffers.

@@ -49,6 +49,12 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
 // write back-pointers, post CG_PENDING. Router map updated later by CoordGrantTracker.
 __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool request_found);
 
+// Phase 4B provider-initiate seam (CoordType dispatch). Claim stays generic in CoordGrantPoster;
+// these two leaves hold the type-specific pre-claim guard and resource allocation.
+__device__ bool     FulfillPreClaimCheck(CoordType t, uint32_t expert_id);
+__device__ uint32_t FulfillResourceAlloc(CoordType t, CoordRequest& req,
+                                         uint32_t req_dev, uint32_t req_slot);
+
 // ======================================
 // Top-level daemon entry points
 // Block 2: CoordRequester        — hotspot detection + request posting
