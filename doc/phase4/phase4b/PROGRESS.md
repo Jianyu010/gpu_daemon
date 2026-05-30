@@ -1,7 +1,11 @@
 # Phase 4B Progress
 
-**Status: IN PROGRESS** — dispatch layer + state-machine validation landed; full
-registry-loop genericization and `REGISTER_*` macros deferred (see bottom).
+**Status: COMPLETE (in-tree scope)** — all five coordination seams dispatch by
+`CoordType`/`ConditionType`, typed payload union landed; `REGISTER_*` macros remain
+the post-phase-6 developer-extension track (see bottom).
+
+Live-GPU validation on Node_H200 (sm_89): phase4-e2e 4/4, ipc-e2e 9/9,
+coord-e2e TestEcho lifecycle PASS.
 
 Prerequisite: Phase 4A complete ✓, Phase 4.5 complete ✓.
 
@@ -21,7 +25,7 @@ See [OVERVIEW.md](OVERVIEW.html) for full design rationale.
 | Item | Status | Notes |
 |------|--------|-------|
 | `HelpRequestStatus` → `CoordStatus` (same values, `HR_`→`CR_`) | `[x]` | `buffer_types.cuh` |
-| `HelpRequest` → `CoordRequest`; add `CoordType type` field | `[x]` | `CoordType` enum added; uses existing fields (payload union deferred) |
+| `HelpRequest` → `CoordRequest`; add `CoordType type` field + typed payload union | `[x]` | `CoordType` enum added; typed union landed: `expert_share` arm (`matrix`+`swap_slot_idx`) + `kv_xfer` demonstrator arm |
 | `HelpGrant` → `CoordGrant`; add `CoordType type` | `[x]` | type carried from request for provider-side dispatch |
 | `HelpRequestQueue` → `CoordRequestQueue` | `[x]` | same layout |
 | `HelpGrantList` → `CoordGrantList` (`HG_`→`CG_`) | `[x]` | |
@@ -42,8 +46,8 @@ and `CoordStatus` state machine are unchanged; each party still owns its own tra
 | Host action | `ActionMonitor` switch on `instr.type` | `[x]` | ExpertShare = `cudaMemcpyPeerAsync`; batched sync + `done` stay generic |
 | Device finalize | `FulfillFinalizeDispatch` (provider-owned) | `[x]` | ExpertShare = `SwapStateActivator` (SE_ACTIVE + router map); advances `CR_FULFILLED`/`CG_ACTIVE` |
 | Retraction drain | `RetractDrainDispatch` (provider-owned) | `[x]` | **5th seam** — token-drain handshake is ExpertShare-specific; per-type so a stream-less type does not block on a `DrainTokenQueue` ACK |
-| Provider initiate | `grant.type` carried into `CoordGrantPoster` | `[~]` | claim/alloc stays generic; not yet extracted into a `FulfillInitiateDispatch` |
-| Condition | requester injection seam | `[~]` | ExpertShare keeps its hotspot detector; TestEcho uses `CoordTestInject`. Genericized `ConditionDispatch` loop deferred |
+| Provider initiate | `FulfillPreClaimCheck` + `FulfillResourceAlloc` | `[x]` | pre-claim guard before the generic CAS extracted into `FulfillPreClaimCheck`; resource alloc after claim into `FulfillResourceAlloc`; CAS itself stays generic |
+| Condition | `ConditionDispatch` + `ExpertShareCondition` | `[x]` | requester loop body extracted into `ConditionDispatch`; ExpertShare hotspot path reached via `ExpertShareCondition`; `CoordTestInject` remains the test-only condition injector |
 
 ---
 
@@ -72,13 +76,7 @@ and `CoordStatus` state machine are unchanged; each party still owns its own tra
 
 ---
 
-## Deferred (not in this landing)
+## Deferred (post-phase-6 developer-extension track)
 
 - **`REGISTER_*` macros** — dispatch is explicit `switch` for now; macro sugar over the
   switches belongs to the Post-Phase-6 developer-extension track (per grand roadmap).
-- **Genericized requester/provider loops** — `ConditionDispatch` replacing the hotspot
-  detector, and `FulfillInitiateDispatch` extracting the provider claim, are not yet done.
-  The delicate requester guards are untouched; `CoordType` is carried through so these can
-  be extracted later without protocol changes.
-- **`CoordRequest` payload union** — current code reuses the existing `matrix`/`expert_id`
-  fields. The typed union (`expert_share` / `kv_xfer`) lands when a second real type does.
