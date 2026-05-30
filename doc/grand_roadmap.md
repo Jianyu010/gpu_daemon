@@ -27,7 +27,7 @@ scheduling hot path.
 | 3 | Pipeline descriptor + HostCommandDecoder | ✓ Complete |
 | 4A | RuntimeConfig (host→device reactive) | ✓ Complete |
 | 4.5 | IPC socket service + Python DaemonClient | ✓ Complete |
-| 4B | CoordSystem (device-initiated reactive) | ◐ Not started |
+| 4B | CoordSystem (device-initiated reactive) | ✓ Complete (in-tree scope) |
 | 5 | Engine building (LLM inference substrate) | ◐ In progress (planning) |
 | 6 | Distributed transport (RDMA / NVSHMEM) | — Deferred |
 
@@ -121,14 +121,15 @@ TAPID as persistent service. `tapid start/stop/status/ping`. `IpcServer` accepts
 Socket connections; dispatches to `HostScheduler`. Python `DaemonClient` (pure stdlib).
 Verified: 9/9 E2E PASS on Node_H200 (2026-05-29).
 
-### Phase 4B — CoordSystem (Not started)
+### Phase 4B — CoordSystem (Complete — in-tree scope)
 
 **Docs:** [phase4/phase4b/](phase4/phase4b/OVERVIEW.html)
 
-Device→host/peer direction. Generalizes `HelpRequester`/`HelpProvider` daemons into
-registry-driven coordination. `ConditionRegistry` drives what the requester detects;
-`FulfillmentRegistry` drives what the provider does; `ActionMonitor` executes host-side
-heavy actions (DMA etc.) delegated by GPU instruction.
+Device→host/peer direction. Generalizes the `CoordRequester`/`CoordProvider` daemons
+(formerly `HelpRequester`/`HelpProvider`) into dispatch-driven coordination. `ConditionDispatch`
+keys what the requester detects; `FulfillPreClaimCheck`/`FulfillResourceAlloc` key the provider's
+type-specific initiate; `ActionMonitor` executes host-side heavy actions (DMA etc.) delegated by
+GPU instruction. All dispatch is explicit `switch` by `CoordType`/`ConditionType`.
 
 Existing MoE expert sharing is ported onto `CoordType::ExpertShare` with identical
 behavior. Future in-tree use cases (KV page migration, token reroute) can be added

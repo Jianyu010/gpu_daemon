@@ -202,9 +202,11 @@ REGISTER_FULFILLMENT(CoordType::ExpertShare, expert_share_initiate, expert_share
 REGISTER_HOST_ACTION(CoordType::ExpertShare, execute_expert_memcpy)
 ```
 
-The detection logic (`detect_expert_hotspot`) = current HelpRequester hotspot check.
-The initiation logic (`expert_share_initiate`) = current HelpProvider claim + HostMemcpyInstruction write.
-The host execution (`execute_expert_memcpy`) = current MemcpyMonitor cudaMemcpyPeerAsync path.
+The detection logic (`detect_expert_hotspot`) = current `ExpertShareCondition` hotspot check
+(`HotSpotIdentifier` + guards, reached via `ConditionDispatch`).
+The initiation logic (`expert_share_initiate`) = current `FulfillResourceAlloc` swap-slot claim
++ the `HostActionInstruction` write in `TriggerHostAction`.
+The host execution (`execute_expert_memcpy`) = current `ActionMonitor` `cudaMemcpyPeerAsync` path.
 
 Zero behavioral change. All existing E2E tests pass unmodified.
 
