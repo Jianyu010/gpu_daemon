@@ -343,6 +343,12 @@ enum class CoordType : uint8_t {
 #endif
 };
 
+// Phase 4B: requester-side condition keys the detect+post seam. Each condition produces a
+// request of some CoordType. New triggers (KV pressure, token reroute) add an enum value + leaf.
+enum class ConditionType : uint8_t {
+    ExpertHotspot = 0,   // scoreboard hotspot -> produces CoordType::ExpertShare
+};
+
 struct CoordRequest {
     uint32_t expert_id;             // protocol-level: grant tracking keys on it
     uint32_t requester_device_id;

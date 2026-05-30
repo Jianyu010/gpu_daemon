@@ -655,9 +655,101 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
 // Top-level daemon entry points
 // ======================================
 
-// Block 2: detects hotspot experts and posts new help requests.
-// Runs a persistent loop; does NOT call TrackCoordRequest
-// (that lives in its own block).
+// ExpertShare condition leaf: detect a scoreboard hotspot (all-thread; HotSpotIdentifier syncs),
+// then thread-0 advances the batch-completion counter and applies Guards A/B/C before posting.
+// Moved verbatim from the old CoordRequester loop body — no logic change.
+__device__ void ExpertShareCondition(const RequesterCooldownState& st)
+{
+    bool hotspot = HotSpotIdentifier(st.s_hot_expert);
+    const ThreadLayout t = LinearThreadLayout();
+
+    if (t.linear_id == 0) {
+#ifdef TAPID_TEST_COORD
+        CoordTestInject();   // test-only: post one TestEcho request when host triggers
+#endif
+        // Step A — unconditional every iteration: advance the batch-completion
+        // counter by detecting in_use 1→0 transitions across all scoreboards.
+        for (size_t i = 0; i < d_config.sb_size; i++) {
+            bool now_in_use =
+                (d_config.sb[i]->in_use.load(cuda::memory_order_acquire) != 0);
+            if (st.s_sb_was_in_use[i] && !now_in_use) (*st.s_sb_completions)++;
+            st.s_sb_was_in_use[i] = now_in_use;
+        }
+
+        if (hotspot) {
+            uint32_t hot = *st.s_hot_expert;
+            // Guard A — swap-expert filter: don't request help for an expert this device
+            // is already providing via a swap slot.  Zeroing the pending count inside
+            // HotSpotIdentifier would wrongly promote a non-hotspot local expert.
+            bool is_swap_expert = false;
+            SwapExpertMap* sem = d_config.local_sem;
+            for (int s = 0; s < (int)N_MAX_SWAP_EXPERT; s++) {
+                SwapExpertStatus ss = sem->slots[s].status.load(cuda::memory_order_acquire);
+                if ((ss == SE_MIGRATING || ss == SE_ACTIVE) && sem->slots[s].id == hot) {
+                    is_swap_expert = true;
+                    break;
+                }
+            }
+
+            if (!is_swap_expert) {
+                CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+                uint32_t head = crq->head.load(cuda::memory_order_acquire);
+                uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
+
+                // Guard B (revised): block if any in-flight request for this expert is
+                // in a setup state (CR_PENDING / CR_CLAIMED / CR_GRANTED).
+                // CR_FULFILLED requests are handled separately via the batch cooldown.
+                bool setup_in_progress = false;
+                bool any_fulfilled     = false;
+                for (uint32_t s = head; s != tail; s++) {
+                    CoordRequest& r = crq->slots[s % CR_QUEUE_CAPACITY];
+                    CoordStatus rs = r.status.load(cuda::memory_order_acquire);
+                    if (r.expert_id != hot) continue;
+                    if (rs == CR_PENDING || rs == CR_CLAIMED || rs == CR_GRANTED) {
+                        setup_in_progress = true; break;
+                    }
+                    if (rs == CR_FULFILLED) any_fulfilled = true;
+                }
+
+                // Step B — detect first FULFILLED transition for this expert to
+                // start the cooldown clock (must come AFTER the HRQ scan above).
+                if (any_fulfilled && !st.s_was_fulfilled[hot]) {
+                    st.s_fulfilled_at[hot] = *st.s_sb_completions;
+                }
+                st.s_was_fulfilled[hot] = any_fulfilled;
+
+                // Guard C (revised): block until BATCHES_BEFORE_NEW_HELPER
+                // scoreboard completions have elapsed since the last helper became
+                // FULFILLED.  Cooldown starts from FULFILLED, not from post time.
+                static constexpr uint64_t BATCHES_BEFORE_NEW_HELPER = 3;
+                bool fulfilled_cooldown = any_fulfilled &&
+                    (*st.s_sb_completions - st.s_fulfilled_at[hot]
+                        < BATCHES_BEFORE_NEW_HELPER);
+
+                if (!setup_in_progress && !fulfilled_cooldown) {
+                    // Reset so next FULFILLED detection starts a fresh cooldown
+                    st.s_was_fulfilled[hot] = false;
+                    CoordRequesterPoster(hot);
+                }
+            }
+        }
+    }
+    __syncthreads();
+}
+
+// Phase 4B requester-condition dispatch. One case per in-tree ConditionType, mirroring
+// FulfillFinalizeDispatch. New triggers add a case; the requester loop body stays generic.
+__device__ void ConditionDispatch(ConditionType ct, const RequesterCooldownState& st)
+{
+    switch (ct) {
+        case ConditionType::ExpertHotspot:
+            ExpertShareCondition(st);
+            break;
+    }
+}
+
+// Block 2: detects conditions and posts new coord requests. Owns the __shared__ cooldown state;
+// delegates the per-condition detect+post to ConditionDispatch.
 __device__ void CoordRequester()
 {
     __shared__ uint32_t s_hot_expert;
@@ -681,85 +773,12 @@ __device__ void CoordRequester()
     }
     __syncthreads();
 
+    RequesterCooldownState st{
+        s_sb_was_in_use, &s_sb_completions, s_fulfilled_at, s_was_fulfilled, &s_hot_expert
+    };
+
     while (ShouldRun()) {
-
-        // HotSpotIdentifier uses __syncthreads internally; all threads must participate
-        bool hotspot = HotSpotIdentifier(&s_hot_expert);
-
-        if (t.linear_id == 0) {
-#ifdef TAPID_TEST_COORD
-            CoordTestInject();   // test-only: post one TestEcho request when host triggers
-#endif
-            // Step A — unconditional every iteration: advance the batch-completion
-            // counter by detecting in_use 1→0 transitions across all scoreboards.
-            for (size_t i = 0; i < d_config.sb_size; i++) {
-                bool now_in_use =
-                    (d_config.sb[i]->in_use.load(cuda::memory_order_acquire) != 0);
-                if (s_sb_was_in_use[i] && !now_in_use) s_sb_completions++;
-                s_sb_was_in_use[i] = now_in_use;
-            }
-
-            if (hotspot) {
-                // Guard A — swap-expert filter: don't request help for an expert this device
-                // is already providing via a swap slot.  Zeroing the pending count inside
-                // HotSpotIdentifier would wrongly promote a non-hotspot local expert.
-                bool is_swap_expert = false;
-                SwapExpertMap* sem = d_config.local_sem;
-                for (int s = 0; s < (int)N_MAX_SWAP_EXPERT; s++) {
-                    SwapExpertStatus ss = sem->slots[s].status.load(cuda::memory_order_acquire);
-                    if ((ss == SE_MIGRATING || ss == SE_ACTIVE)
-                            && sem->slots[s].id == s_hot_expert) {
-                        is_swap_expert = true;
-                        break;
-                    }
-                }
-
-                if (!is_swap_expert) {
-                    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
-                    uint32_t head = crq->head.load(cuda::memory_order_acquire);
-                    uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
-
-                    // Guard B (revised): block if any in-flight request for this expert is
-                    // in a setup state (CR_PENDING / CR_CLAIMED / CR_GRANTED).
-                    // CR_FULFILLED requests are handled separately via the batch cooldown.
-                    bool setup_in_progress = false;
-                    bool any_fulfilled     = false;
-                    for (uint32_t s = head; s != tail; s++) {
-                        CoordRequest& r = crq->slots[s % CR_QUEUE_CAPACITY];
-                        CoordStatus rs =
-                            r.status.load(cuda::memory_order_acquire);
-                        if (r.expert_id != s_hot_expert) continue;
-                        if (rs == CR_PENDING || rs == CR_CLAIMED || rs == CR_GRANTED) {
-                            setup_in_progress = true; break;
-                        }
-                        if (rs == CR_FULFILLED) any_fulfilled = true;
-                    }
-
-                    // Step B — detect first FULFILLED transition for this expert to
-                    // start the cooldown clock (must come AFTER the HRQ scan above).
-                    if (any_fulfilled && !s_was_fulfilled[s_hot_expert]) {
-                        s_fulfilled_at[s_hot_expert] = s_sb_completions;
-                    }
-                    s_was_fulfilled[s_hot_expert] = any_fulfilled;
-
-                    // Guard C (revised): block until BATCHES_BEFORE_NEW_HELPER
-                    // scoreboard completions have elapsed since the last helper became
-                    // FULFILLED.  Cooldown starts from FULFILLED, not from post time.
-                    static constexpr uint64_t BATCHES_BEFORE_NEW_HELPER = 3;
-                    bool fulfilled_cooldown = any_fulfilled &&
-                        (s_sb_completions - s_fulfilled_at[s_hot_expert]
-                            < BATCHES_BEFORE_NEW_HELPER);
-
-                    if (!setup_in_progress && !fulfilled_cooldown) {
-                        // Reset so next FULFILLED detection starts a fresh cooldown
-                        s_was_fulfilled[s_hot_expert] = false;
-                        CoordRequesterPoster(s_hot_expert);
-                    }
-                }
-            }
-        }
-        __syncthreads();
-
+        ConditionDispatch(ConditionType::ExpertHotspot, st);
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }

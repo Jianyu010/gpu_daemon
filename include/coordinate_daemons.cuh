@@ -15,6 +15,22 @@
 // Returns true if any expert's pending count >= HOTSPOT_SB_THRESHOLD.
 __device__ bool HotSpotIdentifier(uint32_t* s_hot_expert);
 
+// Phase 4B requester-condition seam. CoordRequester owns the __shared__ cooldown state and passes
+// it by reference into the condition leaf; ConditionDispatch keys on ConditionType.
+// All members must point into __shared__ memory (kernel-lifetime); the struct is built in
+// CoordRequester and never escapes the kernel.
+struct RequesterCooldownState {
+    bool*     s_sb_was_in_use;   // [N_SCORE_BOARD] in_use state from previous iteration
+    uint64_t* s_sb_completions;  // monotonically increasing batch-completion counter
+    uint64_t* s_fulfilled_at;    // [MAX_EXPERT_ID] completions-count when FULFILLED first seen
+    bool*     s_was_fulfilled;   // [MAX_EXPERT_ID] had a FULFILLED slot last iteration
+    uint32_t* s_hot_expert;      // shared scalar written by HotSpotIdentifier
+};
+// Must be called by ALL threads in the block — condition leaves use __syncthreads()
+// internally (via HotSpotIdentifier). Calling from inside if(thread_0) will deadlock.
+__device__ void ExpertShareCondition(const RequesterCooldownState& st);
+__device__ void ConditionDispatch(ConditionType ct, const RequesterCooldownState& st);
+
 // Build a CoordRequest for the hottest expert (identified by HotSpotIdentifier).
 // Writes fields into the queue slot directly; does not return by value (atomic member).
 __device__ void CoordRequestWrapper();
