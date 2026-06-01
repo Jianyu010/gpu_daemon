@@ -127,6 +127,7 @@ em { color: var(--muted); }
 <body>
 <div class="topbar">
   <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+<span class="sep">|</span> <a href="OVERVIEW.html">↖ phase4p5_ipc_socket</a>
   <span class="sep">|</span>
   <span style="color:var(--muted)">Phase 4.5 — IPC Socket Implementation</span>
   <a class="md-link" href="impl_ipc_socket.md" title="View markdown source">source .md</a>
@@ -733,6 +734,7 @@ to ensure <code>payload_len</code> is 4-byte aligned. Both sides use
 <code>=</code> (native, no swap) in Python <code>struct</code> format
 since this is always localhost IPC. If TCP transport is added later,
 switch to <code>!</code> (network order) and update both sides.</p>
+
 </div>
 </body>
 </html>

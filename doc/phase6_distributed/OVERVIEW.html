@@ -127,7 +127,7 @@ em { color: var(--muted); }
 <body>
 <div class="topbar">
   <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
-  
+
   <span class="sep">|</span>
   <span style="color:var(--muted)">Phase 6 — Distributed Transport (RDMA / NVSHMEM)</span>
   <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
@@ -183,8 +183,10 @@ class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#c
 <span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    n_peers<span class="op">;</span></span>
 <span id="cb2-16"><a href="#cb2-16" aria-hidden="true" tabindex="-1"></a>    NodePeerInfo peers<span class="op">[</span>MAX_CLUSTER_NODES<span class="op">];</span></span>
 <span id="cb2-17"><a href="#cb2-17" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
-<p><code>HelpProvider</code> and <code>HelpRequester</code> call TAL
-wrappers instead of direct pointer reads:</p>
+<p><code>HelpProvider</code> and <code>HelpRequester</code> (legacy
+names — renamed to
+<code>CoordProvider</code>/<code>CoordRequester</code> after Phase 4B)
+call TAL wrappers instead of direct pointer reads:</p>
 <div class="sourceCode" id="cb3"><pre
 class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> TAL_ScanHelpRequestQueue<span class="op">(</span><span class="dt">int</span> peer_id<span class="op">,</span> HelpRequestQueue<span class="op">*</span> out<span class="op">)</span> <span class="op">{</span></span>
 <span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    NodePeerInfo<span class="op">&amp;</span> p <span class="op">=</span> d_config<span class="op">.</span>topology<span class="op">-&gt;</span>peers<span class="op">[</span>peer_id<span class="op">];</span></span>

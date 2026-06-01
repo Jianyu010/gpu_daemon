@@ -108,6 +108,7 @@ public:
     uint32_t IsStopped() const { return (*h_stopFlag_).load(cuda::memory_order_relaxed); };
     // Propagate stop to this device and any cascaded next device.
     void Stop();
+    void StopAllThreads();
 
     int GetGPUId() const { return gpu_; }
 
@@ -156,8 +157,6 @@ private:
     void DrainTokenQueue();
     void MonitorAndMoveDataToHost();
     void MoveDataToHost(float* src, size_t buf_size, uint64_t request_id);
-
-    void StopAllThreads();
 
     // Token batch request for the internal producer-consumer queue.
     // Owns a copy of the data so the caller's buffer is free after FeedToken returns.

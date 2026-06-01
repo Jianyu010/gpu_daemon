@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 5 — Engine Building: Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+<span class="sep">|</span> <a href="OVERVIEW.html">↖ phase5_engine</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 5 — Engine Building: Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-5--engine-building-progress">Phase 5 — Engine Building:
+Progress</h1>
+<p><strong>Overall status: IN PROGRESS</strong> Last updated:
+2026-06-01</p>
+<p>Prerequisite: Phases 1–4.5 and Phase 4B in-tree CoordSystem scope
+complete (dispatch, pipeline, RuntimeConfig, IPC socket, Python client,
+device-initiated CoordSystem). Main branch at <code>cc73492</code> after
+the Phase 4B CoordSystem merge. Node_H200 verification for Phase 4.5/4B
+is recorded in the prior phase progress docs (L20X <code>sm_89</code>,
+CUDA 13.0, 3× GPU used by <code>N_DEVICES=3</code>).</p>
+<p>Phase 5 engine-building code has not landed yet except for
+pre-existing activation coverage such as <code>FuncType::SiLU</code>.
+The remaining open items below are the gap-closing work needed for a
+minimal single-layer inference engine.</p>
+<p>See <a href="GOVERNANCE.html">GOVERNANCE.md</a> for full design
+rationale of each item.</p>
+<hr />
+<h2 id="phase-50--structural-foundations">Phase 5.0 — Structural
+Foundations</h2>
+<p>No functional output. Architecture safety changes. Required before
+any transformer code.</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Description</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>5.0-A</strong></td>
+<td><code>ModelConfig</code> struct (d_model, n_heads, d_head, d_ffn,
+n_layers, vocab_size, seq_len_max, norm_eps)</td>
+<td><code>[ ]</code> open</td>
+<td>New file <code>include/model_config.h</code>; add ptr to
+<code>DeviceConfig</code></td>
+</tr>
+<tr>
+<td><strong>5.0-B</strong></td>
+<td>Runtime kernel dims — <code>k_dim</code>/<code>n_dim</code> in
+<code>GemmParams</code>; <code>col_dim</code> in softmax; remove
+<code>EXPERT_DIM_0/1</code> from kernel loops</td>
+<td><code>[ ]</code> open</td>
+<td>Touches <code>gemm.cu</code>, <code>softmax.cu</code>, all
+<code>StageDirective</code> construction sites</td>
+</tr>
+<tr>
+<td><strong>5.0-C</strong></td>
+<td><code>Job.secondary_input = nullptr</code> field</td>
+<td><code>[ ]</code> open</td>
+<td>One-line struct change; verify all existing test builds pass
+unchanged</td>
+</tr>
+<tr>
+<td><strong>5.0-D</strong></td>
+<td>Heterogeneous <code>WeightPool</code> (bump allocator + per-slot
+<code>{byte_offset, rows, cols}</code>)</td>
+<td><code>[ ]</code> open</td>
+<td>Replaces <code>ExpertMapLocal</code> homogeneous alloc in
+<code>device_agent.cu</code></td>
+</tr>
+<tr>
+<td><strong>5.0-E</strong></td>
+<td>Minimal <code>TensorDesc</code> / activation arena —
+<code>{slot, dtype, rows, cols, stride, role}</code> for named
+intermediate tensors</td>
+<td><code>[ ]</code> open</td>
+<td>Keeps prototype graph from being hardcoded to one linear matrix
+stream</td>
+</tr>
+<tr>
+<td><strong>5.0-F</strong></td>
+<td>Runtime <code>WeightId</code> / <code>WeightRole</code> table and
+stage-to-weight binding</td>
+<td><code>[ ]</code> open</td>
+<td>Separates model weights from old <code>expert</code> identity;
+required for Q/K/V/O, FFN, norm, embedding, MoE experts</td>
+</tr>
+<tr>
+<td><strong>5.0-G</strong></td>
+<td>Dtype policy enum (<code>F32</code>, <code>F16</code>,
+<code>BF16</code>, later quantized)</td>
+<td><code>[ ]</code> open</td>
+<td>Prototype may compute in F32, but loader and descriptors must
+preserve source dtype</td>
+</tr>
+<tr>
+<td><strong>5.0-H</strong></td>
+<td>Static-batch metadata in <code>BatchContext</code>
+(<code>batch_size</code>, per-sequence row offsets)</td>
+<td><code>[ ]</code> open</td>
+<td>Implement <code>batch=1</code> first; ABI should not block fixed
+small batches later</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="phase-51--func-registry-expansion">Phase 5.1 — Func Registry
+Expansion</h2>
+<p>New kernels. Depends on 5.0-B (runtime dims) and 5.0-C
+(secondary_input) being landed first.</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Description</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>5.1-A</strong></td>
+<td><code>FuncType::RMSNorm</code> kernel (+ optional
+<code>FuncType::LayerNorm</code>)</td>
+<td><code>[ ]</code> open</td>
+<td>Per-row reduction; gamma via <code>secondary_input</code></td>
+</tr>
+<tr>
+<td><strong>5.1-B-i</strong></td>
+<td><code>FuncType::SiLU</code> — element-wise
+<code>x * sigmoid(x)</code></td>
+<td><code>[x]</code> done</td>
+<td>Enum, dispatch case, Python ABI mirror, and CUDA kernel already
+exist</td>
+</tr>
+<tr>
+<td><strong>5.1-B-ii</strong></td>
+<td><code>FuncType::SwiGLU</code> — <code>SiLU(gate) * up</code>;
+gate=<code>input</code>, up=<code>secondary_input</code></td>
+<td><code>[ ]</code> open</td>
+<td>Depends on 5.0-C</td>
+</tr>
+<tr>
+<td><strong>5.1-C</strong></td>
+<td><code>FuncType::RoPE</code> — rotary positional embeddings; cos/sin
+table via <code>secondary_input</code>; <code>pos_id</code> in
+<code>Job</code></td>
+<td><code>[ ]</code> open</td>
+<td>Depends on 5.0-B, 5.0-C; add <code>pos_id</code> field to
+<code>Job</code></td>
+</tr>
+<tr>
+<td><strong>5.1-D</strong></td>
+<td><code>FuncType::Gather</code> — embedding lookup; <code>input</code>
+reinterpreted as <code>int32_t[]</code> token IDs</td>
+<td><code>[ ]</code> open</td>
+<td>Depends on 5.0-B, 5.0-D</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="phase-52--weight-system">Phase 5.2 — Weight System</h2>
+<p>Host-side only. Depends on 5.0-D (WeightPool).</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Description</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>5.2-A</strong></td>
+<td><code>config.json</code> parser → <code>ModelConfig</code></td>
+<td><code>[ ]</code> open</td>
+<td>Architecture-neutral normalization layer; first adapter can target
+local DeepSeek-v2-lite</td>
+</tr>
+<tr>
+<td><strong>5.2-B</strong></td>
+<td><code>safetensors</code> loader → <code>WeightPool</code>;
+name→<code>WeightSlot</code> table; BF16→F32 conversion</td>
+<td><code>[ ]</code> open</td>
+<td>mmap or pread; load only prototype-required tensors first</td>
+</tr>
+<tr>
+<td><strong>5.2-C</strong></td>
+<td>Model adapter manifest — checkpoint tensor names → generic
+<code>WeightRole</code>s</td>
+<td><code>[ ]</code> open</td>
+<td>DeepSeek-v2-lite adapter is the first concrete testbed; TAPID core
+stays model-neutral</td>
+</tr>
+<tr>
+<td><strong>5.2-D</strong></td>
+<td>MoE expert placement manifest</td>
+<td><code>[ ]</code> open</td>
+<td>Allows sparse expert loading/sharding so EP coordination can be
+tested without full replication</td>
+</tr>
+<tr>
+<td><strong>5.2-E</strong></td>
+<td>GGUF loader</td>
+<td><code>[ ]</code> deferred</td>
+<td>Post-safetensors; quantized dtypes require Gap 14</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="phase-53--attention">Phase 5.3 — Attention</h2>
+<p>Hardest sub-phase. The only real prototype blocker.</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Description</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>5.3-A</strong></td>
+<td><code>FuncType::FlashAttn</code> — fused QKV projection + Flash
+Attention 2 + output projection</td>
+<td><code>[ ]</code> open</td>
+<td>Depends on 5.0-B, 5.0-D, 5.1 kernels for context; can prototype with
+random weights</td>
+</tr>
+<tr>
+<td>↳ causal masking</td>
+<td>Upper-triangle mask applied during score accumulation</td>
+<td><code>[ ]</code> open</td>
+<td>Part of 5.3-A</td>
+</tr>
+<tr>
+<td>↳ multi-head</td>
+<td>Outer loop over <code>n_heads</code>; each head independent</td>
+<td><code>[ ]</code> open</td>
+<td>Part of 5.3-A</td>
+</tr>
+<tr>
+<td>↳ paged KV interface</td>
+<td><code>KVPageTable* pgt</code> parameter (nullptr at prototype)</td>
+<td><code>[ ]</code> open</td>
+<td>Must be in initial design; activated in 5.5-A</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="phase-54--end-to-end-integration">Phase 5.4 — End-to-End
+Integration</h2>
+<p>Prototype milestone.</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Description</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>5.4-A</strong></td>
+<td>Single-layer forward pass E2E smoke test — real weights, stable
+output contract</td>
+<td><code>[ ]</code> open</td>
+<td>Full numerical reference harness moves to Phase 5.6</td>
+</tr>
+<tr>
+<td><strong>5.4-B</strong></td>
+<td><code>tapid.Model(checkpoint_path)</code> +
+<code>model.forward(token_ids)</code> → logits</td>
+<td><code>[ ]</code> open</td>
+<td>Pure Python wrapper over <code>DaemonClient</code></td>
+</tr>
+<tr>
+<td><strong>5.4-C</strong></td>
+<td>DeepSeek-v2-lite prototype adapter</td>
+<td><code>[ ]</code> open</td>
+<td>Use local lightweight MoE model as testbed without baking
+architecture-specific assumptions into core</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="phase-55--production-extensions-deferred">Phase 5.5 — Production
+Extensions (Deferred)</h2>
+<p>Not prototype blockers. Architecture notes in GOVERNANCE.md specify
+what the prototype must leave open for each.</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Description</th>
+<th>Status</th>
+<th>Prototype dependency</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>5.5-A</strong></td>
+<td>KV cache — VMM-paged allocator
+(<code>cuMemCreate</code>/<code>cuMemMap</code>) +
+<code>KVPageTable</code> + FlashAttn paged path</td>
+<td><code>[ ]</code> deferred</td>
+<td>FlashAttn inner loop accepts
+<code>KVPageTable* pgt = nullptr</code></td>
+</tr>
+<tr>
+<td><strong>5.5-B</strong></td>
+<td>Transformer layer loop — <code>n_layers</code> outer loop in
+<code>JobIssuer</code>; per-layer weight index table</td>
+<td><code>[ ]</code> deferred</td>
+<td><code>MAX_PIPELINE_STAGES</code> increase may be needed</td>
+</tr>
+<tr>
+<td><strong>5.5-C</strong></td>
+<td>Residual connections — <code>FuncType::Add</code>; reads
+<code>secondary_input</code></td>
+<td><code>[ ]</code> deferred</td>
+<td>Requires 5.0-C (already planned)</td>
+</tr>
+<tr>
+<td><strong>5.5-D</strong></td>
+<td>Autoregressive decode loop — host-side <code>generate()</code> API;
+argmax / top-k sampling</td>
+<td><code>[ ]</code> deferred</td>
+<td>No GPU change; pure Python host loop</td>
+</tr>
+<tr>
+<td><strong>5.5-E</strong></td>
+<td>Continuous batching — per-sequence KV slot management</td>
+<td><code>[ ]</code> deferred</td>
+<td>Tied to 5.5-A</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="phase-56--correctness--benchmark-harness-next-phase">Phase 5.6 —
+Correctness + Benchmark Harness (Next Phase)</h2>
+<p>Not required to build the first runtime substrate, but required
+before claiming the engine is competitive. This phase replaces ad-hoc
+E2E checks with repeatable correctness and performance evidence.</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Description</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>5.6-A</strong></td>
+<td>Golden reference harness</td>
+<td><code>[ ]</code> deferred</td>
+<td>PyTorch/Transformers or model-specific reference; compare kernel and
+layer outputs</td>
+</tr>
+<tr>
+<td><strong>5.6-B</strong></td>
+<td>Kernel microbenchmarks</td>
+<td><code>[ ]</code> deferred</td>
+<td>GEMM, Gather, RMSNorm, RoPE, SwiGLU, FlashAttn</td>
+</tr>
+<tr>
+<td><strong>5.6-C</strong></td>
+<td>Pipeline benchmarks</td>
+<td><code>[ ]</code> deferred</td>
+<td>One layer, N layers later, help on/off, barrier placements</td>
+</tr>
+<tr>
+<td><strong>5.6-D</strong></td>
+<td>MoE / EP coordination benchmarks</td>
+<td><code>[ ]</code> deferred</td>
+<td>Balanced vs skewed expert routing; local vs helper execution</td>
+</tr>
+<tr>
+<td><strong>5.6-E</strong></td>
+<td>Baseline comparison</td>
+<td><code>[ ]</code> deferred</td>
+<td>Compare against PyTorch eager/compiled and, where fair, existing
+inference engines</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="completed-prerequisites-from-prior-phases">Completed
+Prerequisites (from prior phases)</h2>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FuncType dispatch (<code>REGISTER_WORKER</code>)</td>
+<td>✓ Phase 1</td>
+</tr>
+<tr>
+<td>PipelineDescriptor + HostCommandDecoder</td>
+<td>✓ Phase 2</td>
+</tr>
+<tr>
+<td>RuntimeConfig (HBM-resident, UPDATE_CONFIG)</td>
+<td>✓ Phase 4A</td>
+</tr>
+<tr>
+<td>Events system (device→host reactivity)</td>
+<td>✓ Phase 4B CoordSystem complete for in-tree scope; post-Phase-6
+developer extension API remains deferred</td>
+</tr>
+<tr>
+<td>IPC socket service (<code>tapid start/stop/ping</code>)</td>
+<td>✓ Phase 4.5</td>
+</tr>
+<tr>
+<td>Python <code>DaemonClient</code>
+(submit/fetch/set_pipeline/update_config)</td>
+<td>✓ Phase 4.5</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="known-gap--sub-phase-mapping">Known Gap → Sub-Phase Mapping</h2>
+<p>Cross-reference with
+<code>doc/gaps_from_LLM_inference_engine.md</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Gap</th>
+<th>Sub-phase</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Gap 12 — ModelConfig</td>
+<td>5.0-A</td>
+</tr>
+<tr>
+<td>Gap I — Runtime kernel dims (new)</td>
+<td>5.0-B</td>
+</tr>
+<tr>
+<td>Gap J2 — Job secondary input (new)</td>
+<td>5.0-C</td>
+</tr>
+<tr>
+<td>Gap J — Heterogeneous weight pool (new)</td>
+<td>5.0-D</td>
+</tr>
+<tr>
+<td>Gap K — Tensor descriptors / activation arena (new)</td>
+<td>5.0-E</td>
+</tr>
+<tr>
+<td>Gap L — Weight identity and stage binding (new)</td>
+<td>5.0-F</td>
+</tr>
+<tr>
+<td>Gap M — Dtype policy (new)</td>
+<td>5.0-G</td>
+</tr>
+<tr>
+<td>Gap N — Static batching metadata (new)</td>
+<td>5.0-H</td>
+</tr>
+<tr>
+<td>Gap H — RMSNorm (new)</td>
+<td>5.1-A</td>
+</tr>
+<tr>
+<td>Gap 7 — SiLU / SwiGLU</td>
+<td>5.1-B</td>
+</tr>
+<tr>
+<td>Gap 8 — RoPE</td>
+<td>5.1-C</td>
+</tr>
+<tr>
+<td>Gap 9 — Embedding Lookup</td>
+<td>5.1-D</td>
+</tr>
+<tr>
+<td>Gap 11 — Weight Loading</td>
+<td>5.2-B, 5.2-C, 5.2-D</td>
+</tr>
+<tr>
+<td>Gap D — Attention / FlashAttn</td>
+<td>5.3-A</td>
+</tr>
+<tr>
+<td>Gap A — KV Cache</td>
+<td>5.5-A</td>
+</tr>
+<tr>
+<td>Gap B — Layer Loop</td>
+<td>5.5-B</td>
+</tr>
+<tr>
+<td>Gap C — Residual Connections</td>
+<td>5.5-C</td>
+</tr>
+<tr>
+<td>Gap E — Decode Loop</td>
+<td>5.5-D</td>
+</tr>
+<tr>
+<td>Gap F — Prefill/Decode Scheduling</td>
+<td>tied to 5.5-A</td>
+</tr>
+<tr>
+<td>Gap G — Continuous Batching</td>
+<td>5.5-E</td>
+</tr>
+<tr>
+<td>Gap 10 — Sampling Kernels</td>
+<td>5.5-D</td>
+</tr>
+<tr>
+<td>Gap 13 — Tokenizer</td>
+<td>post-5.5</td>
+</tr>
+<tr>
+<td>Gap 14 — Quantization</td>
+<td>post-5.5</td>
+</tr>
+<tr>
+<td>Gap 16 — Tensor/Pipeline Parallelism</td>
+<td>Phase 6</td>
+</tr>
+<tr>
+<td>Gap O — Correctness + benchmark harness (new)</td>
+<td>5.6</td>
+</tr>
+</tbody>
+</table>
+
+</div>
+</body>
+</html>

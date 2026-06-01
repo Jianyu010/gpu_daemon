@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 4A — RuntimeConfig</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../../grand_roadmap.html">↖ Grand Roadmap</a>
+
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 4A — RuntimeConfig</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-4a--runtimeconfig">Phase 4A — RuntimeConfig</h1>
+<h2 id="goal">Goal</h2>
+<p>Move runtime-tunable constants out of <code>config.cuh</code> into a
+HBM-resident <code>RuntimeConfig</code> struct. Host updates values via
+<code>UPDATE_CONFIG</code> command through
+<code>HostCommandQueue</code>; <code>HostCommandDecoder</code> (block 6)
+writes the new value to HBM; all GPU code reads from HBM at full memory
+bandwidth. No PCIe on the hot path.</p>
+<h2 id="status-complete">Status: COMPLETE</h2>
+<p>Verified on Node_H200 (CUDA 13.0, sm_89, 3× GPU), 2026-05-28.</p>
+<hr />
+<h2 id="gpu-runtime-limitation">GPU Runtime Limitation</h2>
+<p>Because GPUs have no <code>dlopen</code>, <strong>all kernel logic is
+fixed at compile time</strong>. tapid cannot insert new kernel
+implementations or new scheduling logic at runtime. What is
+possible:</p>
+<ul>
+<li>Reorder existing kernel stages (PipelineDescriptor, Phase 3)</li>
+<li>Change per-stage tiling parameters (StageDirective, Phase 3)</li>
+<li>Change tunable numeric constants (RuntimeConfig, this phase)</li>
+</ul>
+<p>Any behavior not encoded in the compiled binary requires
+recompilation. This is a fundamental constraint of the CUDA execution
+model, not a tapid limitation.</p>
+<p>Host-side observable + react (Python callbacks that fire when metrics
+cross thresholds) is a Phase 5 concern — the host reads pinned-mapped
+metric projections and runs arbitrary Python logic. That mechanism does
+not require any new GPU code and is documented in Phase 5.</p>
+<hr />
+<h2 id="user-facing-api">User-Facing API</h2>
+<p><strong>Config surface</strong> — operator / system tuning,
+set-and-forget:</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a>scheduler<span class="op">.</span>update_config<span class="op">(</span>ConfigField<span class="op">::</span>NanosleepPollDelayNs<span class="op">,</span> <span class="dv">128</span><span class="op">);</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>scheduler<span class="op">.</span>update_config<span class="op">(</span>ConfigField<span class="op">::</span>OmniRetryLimit<span class="op">,</span> <span class="dv">500000000</span><span class="bu">u</span><span class="op">);</span></span></code></pre></div>
+<p><strong>Tuning surface</strong> — user-observable,
+threshold-interactive (Phase 5 Python):</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>rt.update_config(<span class="st">&quot;hotspot_sb_threshold&quot;</span>, <span class="dv">2</span>)  <span class="co"># lower threshold, watch help request rate</span></span></code></pre></div>
+<p>Same <code>UPDATE_CONFIG</code> command under the hood. Different
+ergonomics. The Python layer (Phase 5) also adds host-side metric
+observation and callback registration.</p>
+<hr />
+<h2 id="runtimeconfig-struct">RuntimeConfig Struct</h2>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// HBM-resident (cudaMalloc, NOT pinned-mapped).</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="co">// HostCommandDecoder (block 6) writes fields on UPDATE_CONFIG command.</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="co">// All other GPU code reads at HBM bandwidth.</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> RuntimeConfig <span class="op">{</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> hotspot_sb_threshold<span class="op">;</span>        <span class="co">// was HOTSPOT_SB_THRESHOLD in config.cuh</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> nanosleep_poll_delay_ns<span class="op">;</span>     <span class="co">// was NANOSLEEP_POLL_DELAY_NS</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> nanosleep_slot_wait_ns<span class="op">;</span>      <span class="co">// was NANOSLEEP_SLOT_WAIT_NS</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> provider_idle_retract_iters<span class="op">;</span> <span class="co">// was PROVIDER_IDLE_RETRACT_ITERS (standalone — see note)</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> omni_retry_limit<span class="op">;</span>            <span class="co">// was OMNI_RETRY_LIMIT</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><code>config.cuh</code> constants become <strong>default initializers
+only</strong> — they seed the HBM struct at startup. No GPU code reads
+the <code>config.cuh</code> constants directly after initialization.</p>
+<p><strong><code>provider_idle_retract_iters</code> note:</strong> In
+<code>config.cuh</code> this was a derived constant
+(<code>10ms / nanosleep_poll_delay_ns</code>). In RuntimeConfig it is an
+independent field. Changing <code>nanosleep_poll_delay_ns</code> does
+NOT automatically recalculate <code>provider_idle_retract_iters</code> —
+the user is responsible for updating both if they want to preserve the
+effective idle timeout. This coupling will be revisited later.</p>
+<p><strong>Host wait constants note:</strong> Host-only waits have no
+GPU read path and are not part of RuntimeConfig. Keep them compile-time
+for Phase 4, split by purpose when touched
+(<code>HOST_COMMAND_POLL_SLEEP_MS</code>,
+<code>HOST_MEMCPY_MONITOR_SLEEP_MS</code>,
+<code>HOST_DRAIN_POLL_SLEEP_MS</code>, etc.) instead of adding a runtime
+tuning API.</p>
+<hr />
+<h2 id="data-flow">Data Flow</h2>
+<pre><code>Host
+  calls update_config(field, value)
+  writes UPDATE_CONFIG into HostCommandQueue (pinned-mapped)
+  returns immediately
+
+Block 6 (HostCommandDecoder) — on GPU, polls HostCommandQueue
+  reads new value from pinned-mapped slot    (one PCIe read, rare, acceptable)
+  validates field/value
+  writes → d_config.rt_cfg-&gt;field            (HBM write, device-local)
+  __threadfence_device()
+  acks slot with HostCommandResult, then ready = 2
+
+All other GPU blocks
+  read d_config.rt_cfg-&gt;field                (HBM read, L1/L2 cacheable)</code></pre>
+<p>No <code>cudaMemcpy</code>. No <code>cudaMemcpyToSymbol</code>. No
+stream synchronization. PCIe only on command receive (rare); hot path is
+HBM-only.</p>
+<p><code>update_config</code> is best effort across devices. The host
+sends the command to every device with bounded retry. The aggregate API
+returns <code>Ok</code> only if all devices ack <code>Ok</code>;
+otherwise it returns the first non-<code>Ok</code> result. Partial
+success is possible and must be documented at the API boundary. This is
+acceptable for Phase 4 runtime knobs because they do not invalidate
+in-flight pipeline snapshots.</p>
+<hr />
+<h2 id="why-hbm-not-pinned-mapped">Why HBM, Not Pinned-Mapped</h2>
+<p>Pinned-mapped reads from the GPU cross PCIe, measured at ~2–3 µs per
+access. Parameters like <code>nanosleep_poll_delay_ns</code> are read
+thousands of times per second in tight daemon loops — pinned-mapped
+would dominate latency. HBM reads are L1/L2 cacheable and take ~1 GPU
+clock on a hit. The trade-off: host cannot read back current GPU values
+directly (acceptable — host receives the command ack). Tests and debug
+tooling may explicitly <code>cudaMemcpy</code> the HBM struct through
+the <code>DeviceAgent</code> getter.</p>
+<p>RuntimeConfig reads must occur inside the recurring daemon/worker
+loop body, or at most once per loop iteration. Long-lived loops must not
+cache these values before their outer <code>while (!stop)</code> loop,
+otherwise runtime updates may never be observed.</p>
+<hr />
+<h2 id="files-affected">Files Affected</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>config.cuh</code></td>
+<td>Constants stay as compile-time defaults (seed values only); add
+comment marking them as defaults</td>
+</tr>
+<tr>
+<td><code>buffer_types.cuh</code></td>
+<td>Add <code>RuntimeConfig</code> struct; <code>ConfigField</code>
+enum; <code>UpdateConfigPayload</code> with <code>uint32_t value</code>;
+<code>HostCommandType::UpdateConfig = 3</code></td>
+</tr>
+<tr>
+<td><code>device_config.cuh</code></td>
+<td>Add <code>RuntimeConfig* rt_cfg</code></td>
+</tr>
+<tr>
+<td><code>device_agent.cu</code></td>
+<td><code>cudaMalloc</code> <code>RuntimeConfig</code>; seed from
+<code>config.cuh</code> defaults; wire into DeviceConfig</td>
+</tr>
+<tr>
+<td><code>coordinate_daemons.cu</code></td>
+<td><code>ApplyUpdateConfig(payload)</code> validation/write/ack in
+<code>HostCommandDecoder</code> dispatch</td>
+</tr>
+<tr>
+<td><code>scheduler_daemons.cu</code></td>
+<td>Replace all <code>HOTSPOT_SB_THRESHOLD</code>,
+<code>NANOSLEEP_*</code>, <code>OMNI_RETRY_LIMIT</code>,
+<code>PROVIDER_IDLE_RETRACT_ITERS</code> with
+<code>d_config.rt_cfg-&gt;field</code></td>
+</tr>
+<tr>
+<td><code>coordinate_daemons.cu</code></td>
+<td>Same for <code>NANOSLEEP_*</code>, <code>OMNI_RETRY_LIMIT</code>
+references</td>
+</tr>
+<tr>
+<td><code>workers.cu</code></td>
+<td>Same for <code>NANOSLEEP_*</code> references</td>
+</tr>
+<tr>
+<td><code>host_scheduler.cu</code></td>
+<td>Add <code>update_config(ConfigField, uint32_t)</code> host API with
+bounded retry and documented partial-success semantics</td>
+</tr>
+</tbody>
+</table>
+
+</div>
+</body>
+</html>

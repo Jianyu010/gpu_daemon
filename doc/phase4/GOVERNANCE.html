@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 4 — Reactive Infrastructure: Governance Plan</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+<span class="sep">|</span> <a href="OVERVIEW.html">↖ phase4</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 4 — Reactive Infrastructure: Governance Plan</span>
+  <a class="md-link" href="GOVERNANCE.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-4--reactive-infrastructure-governance-plan">Phase 4 —
+Reactive Infrastructure: Governance Plan</h1>
+<p><strong>Goal:</strong> Make TAPID bidirectionally reactive. Operators
+and devices can both observe conditions and trigger responses without
+disrupting ongoing compute flows.</p>
+<hr />
+<h2 id="the-two-directions">The Two Directions</h2>
+<pre><code>Phase 4A  (host → device):   host writes tuning parameter → GPU observes on next loop tick
+Phase 4B  (device → host/peer): GPU detects condition → initiates coordinated response,
+                               host executes heavy actions (DMA etc.) only when needed</code></pre>
+<p>Both directions are non-blocking to ongoing compute. Phase 4A is
+complete. Phase 4B has also landed for the in-tree scope: the existing
+HelpSystem has been generalized into a compiled CoordSystem dispatch
+surface, with <code>ExpertShare</code> preserving the old behavior.</p>
+<p><strong>Why device-initiated matters:</strong></p>
+<p>Traditional inference engines: host polls device state → host decides
+→ host acts. Round-trip: PCIe read + decision + PCIe write ≈ 5–20µs per
+event.</p>
+<p>TAPID Phase 4B: GPU detects condition in daemon loop → writes
+CoordRequest to own queue (device-local, ~nanoseconds) → peer GPUs
+observe and claim via P2P atomic → host executes DMA or other heavy
+action only when triggered by the device instruction. Detection +
+initiation latency ≈ 0. Host involvement is off the critical path.</p>
+<hr />
+<h2 id="sub-phase-map">Sub-Phase Map</h2>
+<pre><code>4A   RuntimeConfig             — host→device reactive; tunable GPU parameters
+                                 Status: COMPLETE (2026-05-28, Node_H200 verified)
+
+4.5  IPC Socket Service        — Python DaemonClient; Unix socket; tapid start/stop/ping
+                                 Status: COMPLETE (2026-05-29, 9/9 E2E PASS)
+
+4B   CoordSystem               — device-initiated reactive; registry-driven coordination
+                                 Status: COMPLETE (in-tree scope, 2026-05-31)</code></pre>
+<hr />
+<h2 id="phase-4a--runtimeconfig-complete">Phase 4A — RuntimeConfig
+(Complete)</h2>
+<p>See <a href="phase4a/OVERVIEW.html">phase4a/OVERVIEW.md</a> and <a
+href="phase4a/PROGRESS.html">phase4a/PROGRESS.md</a>.</p>
+<p><strong>Summary:</strong> <code>RuntimeConfig</code> struct lives in
+HBM. Host sends <code>UPDATE_CONFIG</code> command through
+<code>HostCommandQueue</code> → <code>HostCommandDecoder</code> (block
+6) writes single field → <code>__threadfence_device()</code> → all GPU
+code reads from HBM on next loop iteration. No PCIe on hot path.</p>
+<p><strong>Tunable fields:</strong> <code>hotspot_sb_threshold</code>,
+<code>nanosleep_poll_delay_ns</code>,
+<code>nanosleep_slot_wait_ns</code>,
+<code>provider_idle_retract_iters</code>,
+<code>omni_retry_limit</code>.</p>
+<p><strong>Invariants established:</strong></p>
+<ul>
+<li>All tunable GPU parameters flow through <code>RuntimeConfig</code>,
+not <code>config.cuh</code> reads.</li>
+<li><code>config.cuh</code> constants are default initializers
+only.</li>
+<li>Host-side wait constants remain compile-time (no GPU read
+path).</li>
+</ul>
+<hr />
+<h2 id="phase-45--ipc-socket-service-complete">Phase 4.5 — IPC Socket
+Service (Complete)</h2>
+<p>See <a
+href="../phase4p5_ipc_socket/OVERVIEW.html">../phase4p5_ipc_socket/OVERVIEW.md</a>.</p>
+<p><strong>Summary:</strong> TAPID is a persistent service process.
+<code>IpcServer</code> accepts Unix Domain Socket connections;
+per-client handler threads dispatch to <code>HostScheduler</code>
+methods. Python <code>DaemonClient</code> (pure stdlib, no CUDA
+dependency) submits jobs and commands over the socket.</p>
+<p><strong>Verification:</strong> 9/9 E2E cases PASS on Node_H200 (L20X
+sm_89, CUDA 13.0, 3× GPU).</p>
+<hr />
+<h2 id="phase-4b--coordsystem">Phase 4B — CoordSystem</h2>
+<p>See <a href="phase4b/OVERVIEW.html">phase4b/OVERVIEW.md</a> and <a
+href="phase4b/PROGRESS.html">phase4b/PROGRESS.md</a>.</p>
+<p><strong>Status:</strong> Complete for the in-tree scope. Merged to
+<code>main</code> via Phase 4B CoordSystem updates
+(<code>cc73492</code>). Live-GPU validation recorded in Phase 4B
+progress: <code>phase4-e2e</code> 4/4 PASS, <code>ipc-e2e</code> 9/9
+PASS, and <code>coord-e2e</code> TestEcho lifecycle PASS on Node_H200
+(L20X <code>sm_89</code>, CUDA 13.0).</p>
+<p><strong>Summary:</strong> Extract the generic protocol machinery from
+<code>HelpRequester</code>/<code>HelpProvider</code>/
+<code>HelpGrantTracker</code> daemons into two registries:</p>
+<ul>
+<li><strong>ConditionRegistry</strong>:
+<code>ConditionType → (detect_fn, format_request_fn)</code> — runs in
+CoordRequester daemon; determines what constitutes a triggerable
+condition.</li>
+<li><strong>FulfillmentRegistry</strong>:
+<code>CoordType → (initiate_fn, retract_fn)</code> — runs in
+CoordProvider daemon; determines how to respond when a request is
+claimed.</li>
+<li><strong>ActionMonitor</strong> (host thread):
+<code>CoordType → execute_fn</code> — executes heavy actions
+(cudaMemcpyPeerAsync, page table updates, etc.) delegated by GPU.</li>
+</ul>
+<p>The existing MoE expert-sharing behavior is ported onto the compiled
+registry as <code>CoordType::ExpertShare</code> with identical logic.
+Existing ExpertShare behavior is preserved and covered by the Phase 4B
+validation suite.</p>
+<p>Phase 4B follows the same model as <code>WorkerDispatch</code> and
+<code>ControlDispatch</code>: the registry is compiled into TAPID, and
+runtime state selects an already-compiled case. It does not add
+host-side or post-compilation registration. A polished developer
+extension API for adding new registry entries via stable headers/macros
+is deferred to the Post-Phase 6 continuation track in the grand
+roadmap.</p>
+<p><strong>Known future in-tree use cases (Phase 5.5+):</strong></p>
+<table>
+<thead>
+<tr>
+<th>CoordType</th>
+<th>Condition</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>KvPageTransfer</code></td>
+<td>KV pool pressure</td>
+<td>Migrate KV pages to peer device via P2P DMA</td>
+</tr>
+<tr>
+<td><code>TokenReroute</code></td>
+<td>Expert queue depth imbalance</td>
+<td>Redirect token stream to underloaded device</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="invariants">Invariants</h2>
+<p>All Phase 4A invariants carry forward:</p>
+<ul>
+<li><code>RuntimeConfig</code> is sole source of tunable GPU
+parameters.</li>
+<li><code>config.cuh</code> constants are defaults/caps, not hot-path
+reads.</li>
+</ul>
+<p>Phase 4B adds:</p>
+<ul>
+<li>All device-initiated coordination flows through
+<code>CoordRequestQueue</code>; no ad-hoc P2P writes outside the
+CoordSystem state machine.</li>
+<li>State machine (<code>CoordStatus</code>) transitions are atomic
+(<code>thread_scope_system</code>); no shortcuts.</li>
+<li>Host ActionMonitor is the only path that executes
+<code>cudaMemcpyPeerAsync</code> or equivalent. GPU code writes
+<code>HostActionInstruction</code>; it does not call CUDA APIs
+directly.</li>
+<li>New coordination behavior must use the compiled registry surface;
+Phase 4B does not require or permit daemon loop, state machine, or queue
+layout changes for <code>ExpertShare</code>.</li>
+</ul>
+
+</div>
+</body>
+</html>

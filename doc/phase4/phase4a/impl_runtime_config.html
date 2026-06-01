@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 4A — RuntimeConfig Implementation</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../../grand_roadmap.html">↖ Grand Roadmap</a>
+<span class="sep">|</span> <a href="OVERVIEW.html">↖ phase4</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 4A — RuntimeConfig Implementation</span>
+  <a class="md-link" href="impl_runtime_config.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-4a--runtimeconfig-implementation">Phase 4A — RuntimeConfig
+Implementation</h1>
+<h2 id="struct-definitions-buffer_typescuh">Struct Definitions
+(buffer_types.cuh)</h2>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co">// HBM-resident runtime parameters. All GPU code reads from here; host writes</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="co">// indirectly via UPDATE_CONFIG command → HostCommandDecoder → HBM write.</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> RuntimeConfig <span class="op">{</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> hotspot_sb_threshold<span class="op">;</span>        <span class="co">// default: HOTSPOT_SB_THRESHOLD</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> nanosleep_poll_delay_ns<span class="op">;</span>     <span class="co">// default: NANOSLEEP_POLL_DELAY_NS</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> nanosleep_slot_wait_ns<span class="op">;</span>      <span class="co">// default: NANOSLEEP_SLOT_WAIT_NS</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> provider_idle_retract_iters<span class="op">;</span> <span class="co">// default: PROVIDER_IDLE_RETRACT_ITERS</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> omni_retry_limit<span class="op">;</span>            <span class="co">// default: OMNI_RETRY_LIMIT</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> ConfigField <span class="op">:</span> <span class="dt">uint32_t</span> <span class="op">{</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    HotspotSbThreshold       <span class="op">=</span> <span class="dv">0</span><span class="op">,</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>    NanosleepPollDelayNs     <span class="op">=</span> <span class="dv">1</span><span class="op">,</span></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>    NanosleepSlotWaitNs      <span class="op">=</span> <span class="dv">2</span><span class="op">,</span></span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>    ProviderIdleRetractIters  <span class="op">=</span> <span class="dv">3</span><span class="op">,</span></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>    OmniRetryLimit           <span class="op">=</span> <span class="dv">4</span><span class="op">,</span></span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> UpdateConfigPayload <span class="op">{</span></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>    ConfigField field<span class="op">;</span></span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    value<span class="op">;</span></span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a><span class="kw">static_assert</span><span class="op">(</span><span class="kw">sizeof</span><span class="op">(</span>UpdateConfigPayload<span class="op">)</span> <span class="op">&lt;=</span> CMD_PAYLOAD_BYTES<span class="op">,</span></span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a>              <span class="st">&quot;UPDATE_CONFIG payload must fit in HostCommand payload&quot;</span><span class="op">);</span></span></code></pre></div>
+<hr />
+<h2 id="deviceconfig-addition-device_configcuh">DeviceConfig Addition
+(device_config.cuh)</h2>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>RuntimeConfig<span class="op">*</span> rt_cfg<span class="op">;</span>   <span class="co">// HBM pointer; all GPU code reads tunable params here</span></span></code></pre></div>
+<hr />
+<h2 id="deviceagent-allocation-device_agentcu">DeviceAgent Allocation
+(device_agent.cu)</h2>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// In DeviceMemAlloc():</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>RuntimeConfig<span class="op">*</span> d_rt_cfg <span class="op">=</span> <span class="kw">nullptr</span><span class="op">;</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>CUDA_CHECK<span class="op">(</span>cudaMalloc<span class="op">(&amp;</span>d_rt_cfg<span class="op">,</span> <span class="kw">sizeof</span><span class="op">(</span>RuntimeConfig<span class="op">)));</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a><span class="co">// Seed from config.cuh defaults</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>RuntimeConfig h_rt_cfg_init<span class="op">{};</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>h_rt_cfg_init<span class="op">.</span>hotspot_sb_threshold        <span class="op">=</span> HOTSPOT_SB_THRESHOLD<span class="op">;</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>h_rt_cfg_init<span class="op">.</span>nanosleep_poll_delay_ns     <span class="op">=</span> NANOSLEEP_POLL_DELAY_NS<span class="op">;</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>h_rt_cfg_init<span class="op">.</span>nanosleep_slot_wait_ns      <span class="op">=</span> NANOSLEEP_SLOT_WAIT_NS<span class="op">;</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>h_rt_cfg_init<span class="op">.</span>provider_idle_retract_iters <span class="op">=</span> PROVIDER_IDLE_RETRACT_ITERS<span class="op">;</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>h_rt_cfg_init<span class="op">.</span>omni_retry_limit            <span class="op">=</span> OMNI_RETRY_LIMIT<span class="op">;</span></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>CUDA_CHECK<span class="op">(</span>cudaMemcpy<span class="op">(</span>d_rt_cfg<span class="op">,</span> <span class="op">&amp;</span>h_rt_cfg_init<span class="op">,</span> <span class="kw">sizeof</span><span class="op">(</span>RuntimeConfig<span class="op">),</span></span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a>                      cudaMemcpyHostToDevice<span class="op">));</span></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a><span class="co">// Wire into DeviceConfig before UploadDeviceConfig()</span></span>
+<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a>cfg<span class="op">.</span>rt_cfg <span class="op">=</span> d_rt_cfg<span class="op">;</span></span></code></pre></div>
+<p>This <code>cudaMemcpy</code> is one-time at startup (not on the hot
+path). Runtime updates go through <code>ApplyUpdateConfig</code>, not
+<code>cudaMemcpy</code>.</p>
+<hr />
+<h2 id="applyupdateconfig-coordinate_daemonscu">ApplyUpdateConfig
+(coordinate_daemons.cu)</h2>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>__device__ HostCommandResult ApplyUpdateConfig<span class="op">(</span><span class="at">const</span> UpdateConfigPayload<span class="op">&amp;</span> payload<span class="op">)</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    RuntimeConfig<span class="op">*</span> rc <span class="op">=</span> d_config<span class="op">.</span>rt_cfg<span class="op">;</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">switch</span> <span class="op">(</span>payload<span class="op">.</span>field<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> ConfigField<span class="op">::</span>HotspotSbThreshold<span class="op">:</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="op">(</span>payload<span class="op">.</span>value <span class="op">==</span> <span class="dv">0</span><span class="bu">u</span><span class="op">)</span> <span class="cf">return</span> HostCommandResult<span class="op">::</span>InvalidPayload<span class="op">;</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>            rc<span class="op">-&gt;</span>hotspot_sb_threshold <span class="op">=</span> payload<span class="op">.</span>value<span class="op">;</span> <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> ConfigField<span class="op">::</span>NanosleepPollDelayNs<span class="op">:</span></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="op">(</span>payload<span class="op">.</span>value <span class="op">==</span> <span class="dv">0</span><span class="bu">u</span><span class="op">)</span> <span class="cf">return</span> HostCommandResult<span class="op">::</span>InvalidPayload<span class="op">;</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>            rc<span class="op">-&gt;</span>nanosleep_poll_delay_ns <span class="op">=</span> payload<span class="op">.</span>value<span class="op">;</span> <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> ConfigField<span class="op">::</span>NanosleepSlotWaitNs<span class="op">:</span></span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="op">(</span>payload<span class="op">.</span>value <span class="op">==</span> <span class="dv">0</span><span class="bu">u</span><span class="op">)</span> <span class="cf">return</span> HostCommandResult<span class="op">::</span>InvalidPayload<span class="op">;</span></span>
+<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a>            rc<span class="op">-&gt;</span>nanosleep_slot_wait_ns <span class="op">=</span> payload<span class="op">.</span>value<span class="op">;</span> <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> ConfigField<span class="op">::</span>ProviderIdleRetractIters<span class="op">:</span></span>
+<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="op">(</span>payload<span class="op">.</span>value <span class="op">==</span> <span class="dv">0</span><span class="bu">u</span><span class="op">)</span> <span class="cf">return</span> HostCommandResult<span class="op">::</span>InvalidPayload<span class="op">;</span></span>
+<span id="cb4-16"><a href="#cb4-16" aria-hidden="true" tabindex="-1"></a>            rc<span class="op">-&gt;</span>provider_idle_retract_iters <span class="op">=</span> payload<span class="op">.</span>value<span class="op">;</span> <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-17"><a href="#cb4-17" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> ConfigField<span class="op">::</span>OmniRetryLimit<span class="op">:</span></span>
+<span id="cb4-18"><a href="#cb4-18" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="op">(</span>payload<span class="op">.</span>value <span class="op">==</span> <span class="dv">0</span><span class="bu">u</span><span class="op">)</span> <span class="cf">return</span> HostCommandResult<span class="op">::</span>InvalidPayload<span class="op">;</span></span>
+<span id="cb4-19"><a href="#cb4-19" aria-hidden="true" tabindex="-1"></a>            rc<span class="op">-&gt;</span>omni_retry_limit <span class="op">=</span> payload<span class="op">.</span>value<span class="op">;</span> <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-20"><a href="#cb4-20" aria-hidden="true" tabindex="-1"></a>        <span class="cf">default</span><span class="op">:</span></span>
+<span id="cb4-21"><a href="#cb4-21" aria-hidden="true" tabindex="-1"></a>            <span class="cf">return</span> HostCommandResult<span class="op">::</span>InvalidPayload<span class="op">;</span></span>
+<span id="cb4-22"><a href="#cb4-22" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb4-23"><a href="#cb4-23" aria-hidden="true" tabindex="-1"></a>    __threadfence_device<span class="op">();</span></span>
+<span id="cb4-24"><a href="#cb4-24" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> HostCommandResult<span class="op">::</span>Ok<span class="op">;</span></span>
+<span id="cb4-25"><a href="#cb4-25" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p><code>__threadfence_device()</code> ensures the write is visible to
+all other blocks on the same device before the next iteration of any
+daemon loop. Cross-device consistency is not required — each device
+applies its own UPDATE_CONFIG command independently.
+<code>HostCommandDecoder</code> is the only GPU-side writer. Its
+<code>HostCommandResult</code> ack is the production success signal;
+explicit host <code>cudaMemcpy</code> readback of
+<code>RuntimeConfig</code> is reserved for tests/debugging.</p>
+<hr />
+<h2
+id="decodehostcommand-addition-coordinate_daemonscu">DecodeHostCommand
+Addition (coordinate_daemons.cu)</h2>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="cf">case</span> HostCommandType<span class="op">::</span>UpdateConfig<span class="op">:</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> ApplyUpdateConfig<span class="op">(*</span><span class="kw">reinterpret_cast</span><span class="op">&lt;</span><span class="at">const</span> UpdateConfigPayload<span class="op">*&gt;(</span>cmd<span class="op">.</span>payload<span class="op">));</span></span></code></pre></div>
+<hr />
+<h2 id="gpu-code-migration-pattern">GPU Code Migration Pattern</h2>
+<p>Every former <code>config.cuh</code> constant reference becomes a
+struct field read:</p>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Before</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>__nanosleep<span class="op">(</span>NANOSLEEP_POLL_DELAY_NS<span class="op">);</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="co">// After</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>__nanosleep<span class="op">(</span>d_config<span class="op">.</span>rt_cfg<span class="op">-&gt;</span>nanosleep_poll_delay_ns<span class="op">);</span></span></code></pre></div>
+<p>The pointer read adds one HBM load per use. Compilers will cache the
+pointer in a register across a loop; only the field dereference is
+repeated. Runtime config reads must happen inside the recurring
+daemon/worker loop body, or at most once per loop iteration. Do not
+cache these values before an outer <code>while (!stop)</code> loop,
+otherwise long-lived blocks may never observe updates. This applies to
+loops such as JobIssuer, ScoreBoardWatcher, HelpRequesterDaemon,
+HelpProviderDaemon, HostCommandDecoder, and worker dequeue/poll loops
+that use <code>__nanosleep</code>, hotspot thresholds, provider idle
+retract counts, or enqueue retry limits.</p>
+<hr />
+<h2 id="host-api-host_schedulercu">Host API (host_scheduler.cu)</h2>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a>HostCommandResult HostScheduler<span class="op">::</span>update_config<span class="op">(</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>    ConfigField field<span class="op">,</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> value<span class="op">,</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>    <span class="bu">std::</span>chrono::milliseconds timeout<span class="op">)</span></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>    UpdateConfigPayload payload<span class="op">{};</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>    payload<span class="op">.</span>field <span class="op">=</span> field<span class="op">;</span></span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a>    payload<span class="op">.</span>value <span class="op">=</span> value<span class="op">;</span></span>
+<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a>    HostCommandResult final_result <span class="op">=</span> HostCommandResult<span class="op">::</span>Ok<span class="op">;</span></span>
+<span id="cb7-11"><a href="#cb7-11" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> N_DEVICES<span class="op">;</span> i<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb7-12"><a href="#cb7-12" aria-hidden="true" tabindex="-1"></a>        HostCommandResult r <span class="op">=</span> HostCommandResult<span class="op">::</span>Timeout<span class="op">;</span></span>
+<span id="cb7-13"><a href="#cb7-13" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> attempt <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> attempt <span class="op">&lt;</span> MAX_UPDATE_CONFIG_RETRIES<span class="op">;</span> attempt<span class="op">++)</span> <span class="op">{</span></span>
+<span id="cb7-14"><a href="#cb7-14" aria-hidden="true" tabindex="-1"></a>            r <span class="op">=</span> <span class="va">agents_</span><span class="op">[</span>i<span class="op">]-&gt;</span>SendCommand<span class="op">(</span></span>
+<span id="cb7-15"><a href="#cb7-15" aria-hidden="true" tabindex="-1"></a>                HostCommandType<span class="op">::</span>UpdateConfig<span class="op">,</span></span>
+<span id="cb7-16"><a href="#cb7-16" aria-hidden="true" tabindex="-1"></a>                <span class="op">&amp;</span>payload<span class="op">,</span> <span class="kw">sizeof</span><span class="op">(</span>payload<span class="op">),</span> timeout<span class="op">);</span></span>
+<span id="cb7-17"><a href="#cb7-17" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> <span class="op">(</span>r <span class="op">==</span> HostCommandResult<span class="op">::</span>Ok <span class="op">||</span></span>
+<span id="cb7-18"><a href="#cb7-18" aria-hidden="true" tabindex="-1"></a>                r <span class="op">==</span> HostCommandResult<span class="op">::</span>InvalidPayload<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb7-19"><a href="#cb7-19" aria-hidden="true" tabindex="-1"></a>                <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb7-20"><a href="#cb7-20" aria-hidden="true" tabindex="-1"></a>            <span class="op">}</span></span>
+<span id="cb7-21"><a href="#cb7-21" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb7-22"><a href="#cb7-22" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> <span class="op">(</span>r <span class="op">!=</span> HostCommandResult<span class="op">::</span>Ok <span class="op">&amp;&amp;</span> final_result <span class="op">==</span> HostCommandResult<span class="op">::</span>Ok<span class="op">)</span></span>
+<span id="cb7-23"><a href="#cb7-23" aria-hidden="true" tabindex="-1"></a>            final_result <span class="op">=</span> r<span class="op">;</span></span>
+<span id="cb7-24"><a href="#cb7-24" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb7-25"><a href="#cb7-25" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> final_result<span class="op">;</span></span>
+<span id="cb7-26"><a href="#cb7-26" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p>No <code>BlockInputAdmission</code> needed — config changes are
+additive and do not invalidate in-flight pipeline snapshots on
+<code>ScoreBoard</code>.</p>
+<p><code>update_config</code> is best effort across devices. The host
+attempts every device with a bounded retry count even if an earlier
+device fails. The aggregate return value is <code>Ok</code> only when
+all devices acknowledge <code>Ok</code>; otherwise it returns the first
+non-<code>Ok</code> result. This means partial success is possible: some
+GPUs may have applied the new value even when the host observes
+<code>Timeout</code> or another non-<code>Ok</code> result. Callers that
+need stronger cross-device atomicity must use a future two-phase
+command, not Phase 4 <code>UPDATE_CONFIG</code>.</p>
+<hr />
+<h2 id="concurrency">Concurrency</h2>
+<p><code>RuntimeConfig</code> fields are plain <code>uint32_t</code>
+values. HostCommandDecoder (block 6) writes one field at a time; other
+blocks read. The worst case: a daemon reads the old value on one
+iteration and the new value on the next. For threshold, delay, retry,
+and idle parameters, this is acceptable — one extra or missed iteration
+is not a correctness issue. If field-level atomicity is ever required,
+promote the affected field to
+<code>cuda::atomic&lt;uint32_t, cuda::thread_scope_device&gt;</code>.</p>
+
+</div>
+</body>
+</html>

@@ -16,6 +16,47 @@ scheduling hot path.
 
 ---
 
+## Device-Initiated Channel — Future Use Cases (Motivation)
+
+> **Status: postponed.** This section records *why* the device-initiated channel
+> (Phase 4B `CoordSystem`) matters beyond MoE expert sharing. None of these are built
+> yet. They are deliberately deferred until TAPID's minimal closed loop is stable
+> (Phase 5 engine + the existing `ExpertShare` port). Listed here so the architecture
+> keeps room for them, not as committed work.
+
+TAPID's core differentiator is letting a device push asynchronous, data-dependent
+signals to the host mid-kernel **without** interrupting the compute pipeline or routing
+through a host sync barrier. A use case fits this channel only when the signal is:
+
+1. **Data-dependent** — host cannot predict it statically ahead of time.
+2. **Actionable before the next sync point** — host must react *this* iteration, not next.
+3. **Fast-decaying in value** — one-iteration lag destroys most of the benefit.
+
+MoE expert load passes all three (unpredictable, varies per token, host must rebalance
+before the next layer). Predictable workloads do not benefit: e.g. KV-cache *size growth*
+is fully predictable (one row per decode step per prompt), so it gains nothing from a
+device-initiated channel. The general principle: **TAPID wins on data-dependent control
+flow and the resource/collective decisions that depend on it.**
+
+Candidate use cases, roughly by leverage:
+
+| Use case | Device-only signal | Host reaction (must be timely) |
+|----------|--------------------|--------------------------------|
+| **MoE all-to-all sizing + expert prefetch** | Per-expert dispatch token counts, known before the collective | Size transfers exactly (skip worst-case padding); prefetch hot expert weights from CPU/NVMe. Superset of plain rebalance. |
+| **Continuous-batching slot reclaim** | EOS token generated for a sequence | Admit a new request into the freed slot *this* step, not next scheduler tick. Directly raises serving slot utilization. |
+| **Speculative decoding adaptation** | Accept length per step (highly variable) | Tune draft length γ, swap draft model, rebalance batch composition for the next step. |
+| **Training numerical-health interrupt** | NaN/Inf, fp8/fp16 overflow, loss/grad spike seen inside the kernel | Adjust loss-scale mid-step, skip batch, checkpoint, or abort before corruption propagates through all-reduce. |
+| **Early-exit / mixture-of-depths** | Sample/token exits at layer N (data-dependent) | Reclaim its slot, dynamic-batch new work into the freed compute. |
+| **KV-cache eviction (not growth)** | Attention-score-based block importance (H2O / SnapKV style) | Offload/evict the right blocks. Size growth is predictable; *importance* is not — only the importance part fits TAPID. |
+
+The unifying bet: modern model architectures are increasingly **conditional** (MoE,
+speculative decoding, early-exit, MoD, variable-length generation). Every conditional
+branch creates information only the device knows mid-flight, while the resource decision
+(memory, collective sizing, scheduling, prefetch) lives on the host. That gap is exactly
+the slot TAPID's device-initiated channel fills.
+
+---
+
 ## Phase Status Summary
 
 | Phase | Name | Status |
@@ -228,10 +269,10 @@ in-tree registries and `ExpertShare` port, not a polished third-party module sys
 ## Node_H200 Build Reference
 
 ```
-Node:    H200 (L20X sm_89, CUDA 13.0, 3× GPU)
+Node:    Node_H200 (misnamed; L20X sm_89, CUDA 13.0, 3× GPU used by N_DEVICES=3)
 Path:    /root/jylong/GPU_Daemon
 Build:   make <target> ARCH=sm_89
 Targets: tapid  ipc-e2e  phase4-e2e  tapid_test  (default: tapid_test)
 Devices: N_DEVICES=3; poll for 3 free GPUs before running
-PATH:    /usr/local/cuda/bin
+PATH:    /usr/local/cuda-13.0/bin first; /usr/local/cuda/bin if that symlink is present
 ```
