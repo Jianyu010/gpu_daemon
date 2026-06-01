@@ -60,7 +60,7 @@ COORD_E2E_SRC     := tests/coord_registry_runner.cu
 COORD_E2E_TARGET  := $(BUILD_DIR)/coord_registry_runner
 COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts docker-test docker-shell
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -185,6 +185,9 @@ test-phase3c-source-contracts:
 test-phase4-contracts: $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) tests/phase4_contracts.cu -o $(BUILD_DIR)/phase4_contracts
 	$(BUILD_DIR)/phase4_contracts
+
+test-phase4b-shutdown-contracts:
+	bash tests/phase4b_shutdown_contracts.sh
 
 test-phase4-e2e-source:
 	@grep -q 'phase4-e2e' tests/phase4_e2e_runner.cu

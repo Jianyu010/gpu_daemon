@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 4B Progress</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../../grand_roadmap.html">↖ Grand Roadmap</a>
+<span class="sep">|</span> <a href="OVERVIEW.html">↖ phase4</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 4B Progress</span>
+  <a class="md-link" href="PROGRESS.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-4b-progress">Phase 4B Progress</h1>
+<p><strong>Status: COMPLETE (in-tree scope)</strong> — all five
+coordination seams dispatch by
+<code>CoordType</code>/<code>ConditionType</code>, typed payload union
+landed; <code>REGISTER_*</code> macros remain the post-phase-6
+developer-extension track (see bottom).</p>
+<p>Live-GPU validation on Node_H200 (sm_89): phase4-e2e 4/4, ipc-e2e
+9/9, coord-e2e TestEcho lifecycle PASS.</p>
+<p>Prerequisite: Phase 4A complete ✓, Phase 4.5 complete ✓.</p>
+<p>Verified on Node_H200 / L20X (<code>sm_89</code>, CUDA 13.0):</p>
+<ul>
+<li>flagless <code>phase4-e2e</code> 4/4 PASS, <code>ipc-e2e</code> 9/9
+ALL PASS (ExpertShare behavior unchanged)</li>
+<li><code>coord-e2e</code> TestEcho lifecycle PASS — observed
+<code>PENDING → CLAIMED → GRANTED → FULFILLED → STALED → CANCELED → EMPTY</code>
+(claimed by peer)</li>
+</ul>
+<p>Commits: step 1 (rename), step 2a (dispatch seams), step 2b (TestEcho
+dummy + test).</p>
+<p>See <a href="OVERVIEW.html">OVERVIEW.md</a> for full design
+rationale.</p>
+<hr />
+<h2
+id="struct--enum-rename-mechanical-no-behavior-change---done-step-1">Struct
+/ Enum Rename (mechanical, no behavior change) — ✓ DONE (step 1)</h2>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>HelpRequestStatus</code> → <code>CoordStatus</code> (same
+values, <code>HR_</code>→<code>CR_</code>)</td>
+<td><code>[x]</code></td>
+<td><code>buffer_types.cuh</code></td>
+</tr>
+<tr>
+<td><code>HelpRequest</code> → <code>CoordRequest</code>; add
+<code>CoordType type</code> field + typed payload union</td>
+<td><code>[x]</code></td>
+<td><code>CoordType</code> enum added; typed union landed:
+<code>expert_share</code> arm
+(<code>matrix</code>+<code>swap_slot_idx</code>) + <code>kv_xfer</code>
+demonstrator arm</td>
+</tr>
+<tr>
+<td><code>HelpGrant</code> → <code>CoordGrant</code>; add
+<code>CoordType type</code></td>
+<td><code>[x]</code></td>
+<td>type carried from request for provider-side dispatch</td>
+</tr>
+<tr>
+<td><code>HelpRequestQueue</code> → <code>CoordRequestQueue</code></td>
+<td><code>[x]</code></td>
+<td>same layout</td>
+</tr>
+<tr>
+<td><code>HelpGrantList</code> → <code>CoordGrantList</code>
+(<code>HG_</code>→<code>CG_</code>)</td>
+<td><code>[x]</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>HostMemcpyInstruction</code> →
+<code>HostActionInstruction</code>; add <code>CoordType type</code></td>
+<td><code>[x]</code></td>
+<td><code>done</code> flag retained (Decision 2)</td>
+</tr>
+<tr>
+<td><code>HostMemcpyQueue</code> → <code>HostActionQueue</code></td>
+<td><code>[x]</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>MemcpyMonitor</code> → <code>ActionMonitor</code>;
+<code>TriggerHostMemcpy</code> → <code>TriggerHostAction</code></td>
+<td><code>[x]</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>SwapExpertSlot</code> / <code>SwapExpertMap</code> /
+<code>SE_*</code></td>
+<td><code>[x]</code></td>
+<td>kept as-is (swap-slot lifecycle, not Help-specific)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="dispatch-seams-coordtype---done-step-2a2b">Dispatch Seams
+(CoordType) — ✓ DONE (step 2a/2b)</h2>
+<p>Implemented as explicit <code>switch (CoordType)</code> dispatch
+functions. The generic CAS protocol and <code>CoordStatus</code> state
+machine are unchanged; each party still owns its own transition.</p>
+<table>
+<thead>
+<tr>
+<th>Seam</th>
+<th>Function</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Host action</td>
+<td><code>ActionMonitor</code> switch on <code>instr.type</code></td>
+<td><code>[x]</code></td>
+<td>ExpertShare = <code>cudaMemcpyPeerAsync</code>; batched sync +
+<code>done</code> stay generic</td>
+</tr>
+<tr>
+<td>Device finalize</td>
+<td><code>FulfillFinalizeDispatch</code> (provider-owned)</td>
+<td><code>[x]</code></td>
+<td>ExpertShare = <code>SwapStateActivator</code> (SE_ACTIVE + router
+map); advances <code>CR_FULFILLED</code>/<code>CG_ACTIVE</code></td>
+</tr>
+<tr>
+<td>Retraction drain</td>
+<td><code>RetractDrainDispatch</code> (provider-owned)</td>
+<td><code>[x]</code></td>
+<td><strong>5th seam</strong> — token-drain handshake is
+ExpertShare-specific; per-type so a stream-less type does not block on a
+<code>DrainTokenQueue</code> ACK</td>
+</tr>
+<tr>
+<td>Provider initiate</td>
+<td><code>FulfillPreClaimCheck</code> +
+<code>FulfillResourceAlloc</code></td>
+<td><code>[x]</code></td>
+<td>pre-claim guard before the generic CAS extracted into
+<code>FulfillPreClaimCheck</code>; resource alloc after claim into
+<code>FulfillResourceAlloc</code>; CAS itself stays generic</td>
+</tr>
+<tr>
+<td>Condition</td>
+<td><code>ConditionDispatch</code> +
+<code>ExpertShareCondition</code></td>
+<td><code>[x]</code></td>
+<td>requester loop body extracted into <code>ConditionDispatch</code>;
+ExpertShare hotspot path reached via <code>ExpertShareCondition</code>;
+<code>CoordTestInject</code> remains the test-only condition
+injector</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2
+id="testecho-dummy--state-machine-test---done-step-2b-behind-ifdef-tapid_test_coord">TestEcho
+Dummy + State-Machine Test — ✓ DONE (step 2b, behind
+<code>#ifdef TAPID_TEST_COORD</code>)</h2>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CoordType::TestEcho</code> enum value</td>
+<td><code>[x]</code></td>
+<td>test-only; compiled out of production binary</td>
+</tr>
+<tr>
+<td><code>CoordTestInject</code> (host-triggered via
+<code>rt_cfg.test_coord_inject</code>)</td>
+<td><code>[x]</code></td>
+<td>posts one TestEcho request; bypasses hotspot detector</td>
+</tr>
+<tr>
+<td><code>TestEchoFinalize</code></td>
+<td><code>[x]</code></td>
+<td>provider finalize without router-map publish (dummy serves no real
+expert)</td>
+</tr>
+<tr>
+<td>Host accessors <code>InjectTestCoord</code> /
+<code>ReadCRQ</code></td>
+<td><code>[x]</code></td>
+<td><code>DeviceAgent</code> + <code>HostScheduler</code></td>
+</tr>
+<tr>
+<td><code>make coord-e2e</code> single-shot flagged build</td>
+<td><code>[x]</code></td>
+<td>flagged objects never mix with production targets</td>
+</tr>
+<tr>
+<td><code>tests/coord_registry_runner.cu</code> lifecycle
+assertions</td>
+<td><code>[x]</code></td>
+<td>asserts ordered multi-party transitions + return to EMPTY</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="verification">Verification</h2>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Flagless build clean
+(<code>make ARCH=sm_89 phase4-e2e ipc-e2e</code>)</td>
+<td><code>[x]</code></td>
+</tr>
+<tr>
+<td><code>phase4-e2e</code> all 4 cases pass</td>
+<td><code>[x]</code></td>
+</tr>
+<tr>
+<td><code>ipc-e2e</code> all 9 cases pass</td>
+<td><code>[x]</code></td>
+</tr>
+<tr>
+<td>ExpertShare behavior identical to pre-4B (hotspot-threshold
+exercises full path)</td>
+<td><code>[x]</code></td>
+</tr>
+<tr>
+<td><code>coord-e2e</code> TestEcho full lifecycle pass (multi-party,
+multi-stage)</td>
+<td><code>[x]</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="deferred-post-phase-6-developer-extension-track">Deferred
+(post-phase-6 developer-extension track)</h2>
+<ul>
+<li><strong><code>REGISTER_*</code> macros</strong> — dispatch is
+explicit <code>switch</code> for now; macro sugar over the switches
+belongs to the Post-Phase-6 developer-extension track (per grand
+roadmap).</li>
+</ul>
+
+</div>
+</body>
+</html>

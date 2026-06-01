@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 4B — Device-Initiated Reactive System (CoordSystem)</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../../grand_roadmap.html">↖ Grand Roadmap</a>
+
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 4B — Device-Initiated Reactive System (CoordSystem)</span>
+  <a class="md-link" href="OVERVIEW.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-4b--device-initiated-reactive-system-coordsystem">Phase 4B
+— Device-Initiated Reactive System (CoordSystem)</h1>
+<h2 id="goal">Goal</h2>
+<p>Generalize the existing CoordRequester/CoordProvider daemons
+(formerly HelpRequester/HelpProvider) from a hardcoded MoE
+expert-sharing protocol into a dispatch-driven coordination framework.
+Any condition a device detects autonomously can trigger a typed
+coordinated response — without blocking other compute flows and without
+waiting for the host to observe, decide, and act.</p>
+<h2 id="status-complete-in-tree-scope">Status: COMPLETE (in-tree
+scope)</h2>
+<p>Landed: full <code>Help*</code>→<code>Coord*</code> rename,
+<code>CoordType</code>/<code>ConditionType</code> dispatch at all five
+per-leaf seams (condition, provider-initiate, host-action,
+device-finalize, retract-drain), the genericized requester/provider
+loops (<code>ConditionDispatch</code>/<code>ExpertShareCondition</code>,
+<code>FulfillPreClaimCheck</code>/<code>FulfillResourceAlloc</code>),
+the typed <code>CoordRequest</code> payload union, and a test-only
+<code>TestEcho</code> dummy validating the whole multi-party state
+machine. Deferred (post-phase-6 developer-extension track): the
+<code>REGISTER_*</code> macros / dynamic function-pointer registry —
+dispatch is explicit <code>switch</code>, equivalent in capability for
+the fixed in-tree enum (see <a
+href="PROGRESS.html">PROGRESS.md</a>).</p>
+<hr />
+<h2 id="motivation-and-context">Motivation and Context</h2>
+<p>Phase 4A (RuntimeConfig) built the <strong>host→device</strong>
+reactive direction: host writes a tuning parameter, GPU observes it on
+the next loop iteration. Phase 4B builds the
+<strong>device→host/peer</strong> reactive direction: GPU detects a
+condition, initiates a coordination response, host executes only the
+parts it must (DMA, etc.).</p>
+<p>The original HelpSystem — now
+CoordRequester/CoordProvider/CoordGrantTracker — already implements this
+pattern — but hardcoded for one specific use case: MoE expert weight
+migration triggered by scoreboard hotspot detection. The protocol
+machinery (CAS-based claim, state machine, host DMA relay) is entirely
+generic. Only the condition detector and the fulfillment action are
+MoE-specific.</p>
+<p>Phase 4B extracts that generic protocol behind compiled
+<code>switch</code> dispatch, then ports the existing MoE behavior onto
+the first entry (<code>CoordType::ExpertShare</code>). No behavioral
+change to the existing path — all current E2E tests must continue to
+pass.</p>
+<p><strong>Why device-initiated matters:</strong></p>
+<p>Traditional inference engines observe condition on host → host
+decides → host acts. Round-trip latency: PCIe read + decision + PCIe
+write ≈ 5–20µs per event. For conditions that require fast response
+(expert hotspot, KV memory pressure, token queue overflow), this latency
+is unacceptable.</p>
+<p>TAPID's approach: GPU detects condition in the daemon loop → writes a
+CoordRequest to its own queue (device-local write, ~nanoseconds) → other
+GPU daemons observe and claim via P2P atomic → heavy actions (DMA) are
+delegated to host ActionMonitor. Detection and initiation latency ≈ 0.
+Host involvement latency is bounded by
+<code>HOST_MONITOR_SLEEP_MS</code> but is off the critical path.</p>
+<hr />
+<h2 id="architecture">Architecture</h2>
+<h3 id="what-changes">What changes</h3>
+<pre><code>Before (Phase 4B):                      After (Phase 4B):
+
+HelpRequester daemon                    CoordRequester daemon
+  hardcoded: detect hotspot               dispatch: ConditionRegistry[ConditionType]
+  hardcoded: format HelpRequest           dispatch: condition-specific format_fn
+
+HelpProvider daemon                     CoordProvider daemon
+  hardcoded: scan HRQs                    dispatch: FulfillmentRegistry[CoordType]
+  hardcoded: claim + initiate memcpy      dispatch: fulfillment-specific initiate_fn
+
+MemcpyMonitor (host thread)             ActionMonitor (host thread, replaces MemcpyMonitor)
+  hardcoded: cudaMemcpyPeerAsync          dispatch: HostActionRegistry[CoordType]
+  hardcoded: advance swap slot state      dispatch: action-specific execute_fn</code></pre>
+<p>State machine (<code>CoordStatus</code>: EMPTY → PENDING → CLAIMED →
+GRANTED → FULFILLED → STALED → CANCELED) is unchanged and fully reused.
+It was already generic.</p>
+<h3 id="new-enums-and-structs">New enums and structs</h3>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Replaces HelpRequestStatus enum (same values, generic names):</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> CoordStatus <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    Empty<span class="op">,</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    Pending<span class="op">,</span>    <span class="co">// request posted, awaiting provider CAS</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    Claimed<span class="op">,</span>    <span class="co">// provider won CAS</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>    Granted<span class="op">,</span>    <span class="co">// host DMA (or other action) initiated</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>    Fulfilled<span class="op">,</span>  <span class="co">// provider actively serving</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    Staled<span class="op">,</span>     <span class="co">// requester signaling retraction</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>    Canceled<span class="op">,</span>   <span class="co">// provider confirmed retraction</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a><span class="co">// Typed coordination request (replaces HelpRequest):</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> CoordType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>    ExpertShare<span class="op">,</span>        <span class="co">// existing: copy expert weight + share tile queue</span></span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a>    KvPageTransfer<span class="op">,</span>     <span class="co">// future: migrate KV cache pages to another device</span></span>
+<span id="cb2-16"><a href="#cb2-16" aria-hidden="true" tabindex="-1"></a>    TokenReroute<span class="op">,</span>       <span class="co">// future: redirect token stream to underloaded device</span></span>
+<span id="cb2-17"><a href="#cb2-17" aria-hidden="true" tabindex="-1"></a>    <span class="co">// more: add in source + rebuild</span></span>
+<span id="cb2-18"><a href="#cb2-18" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-19"><a href="#cb2-19" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-20"><a href="#cb2-20" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> CoordRequest <span class="op">{</span></span>
+<span id="cb2-21"><a href="#cb2-21" aria-hidden="true" tabindex="-1"></a>    CoordType   type<span class="op">;</span></span>
+<span id="cb2-22"><a href="#cb2-22" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    requesting_device<span class="op">;</span></span>
+<span id="cb2-23"><a href="#cb2-23" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    provider_device<span class="op">;</span>       <span class="co">// filled by provider after CAS</span></span>
+<span id="cb2-24"><a href="#cb2-24" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    grant_slot_idx<span class="op">;</span>        <span class="co">// protocol-level: which grant slot on provider (see Design Decision 1)</span></span>
+<span id="cb2-25"><a href="#cb2-25" aria-hidden="true" tabindex="-1"></a>    <span class="kw">union</span> <span class="op">{</span></span>
+<span id="cb2-26"><a href="#cb2-26" aria-hidden="true" tabindex="-1"></a>        <span class="co">// CoordType::ExpertShare — swap_slot_idx lives here, not in base (Design Decision 1)</span></span>
+<span id="cb2-27"><a href="#cb2-27" aria-hidden="true" tabindex="-1"></a>        <span class="kw">struct</span> <span class="op">{</span> <span class="dt">float</span><span class="op">*</span> matrix<span class="op">;</span> <span class="dt">uint32_t</span> expert_id<span class="op">;</span> <span class="dt">uint32_t</span> swap_slot_idx<span class="op">;</span> <span class="op">}</span> expert_share<span class="op">;</span></span>
+<span id="cb2-28"><a href="#cb2-28" aria-hidden="true" tabindex="-1"></a>        <span class="kw">struct</span> <span class="op">{</span> <span class="dt">uint32_t</span> page_ids<span class="op">[</span><span class="dv">8</span><span class="op">];</span> <span class="dt">uint32_t</span> n_pages<span class="op">;</span> <span class="op">}</span>  kv_xfer<span class="op">;</span> <span class="co">// CoordType::KvPageTransfer</span></span>
+<span id="cb2-29"><a href="#cb2-29" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint8_t</span>  raw<span class="op">[</span><span class="dv">32</span><span class="op">];</span></span>
+<span id="cb2-30"><a href="#cb2-30" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> payload<span class="op">;</span></span>
+<span id="cb2-31"><a href="#cb2-31" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span>CoordStatus<span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> status<span class="op">{</span>CoordStatus<span class="op">::</span>Empty<span class="op">};</span></span>
+<span id="cb2-32"><a href="#cb2-32" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb2-33"><a href="#cb2-33" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-34"><a href="#cb2-34" aria-hidden="true" tabindex="-1"></a><span class="co">// Condition type — what the requester daemon detects:</span></span>
+<span id="cb2-35"><a href="#cb2-35" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> ConditionType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb2-36"><a href="#cb2-36" aria-hidden="true" tabindex="-1"></a>    ExpertHotspot<span class="op">,</span>   <span class="co">// existing: too many tokens routed to one expert</span></span>
+<span id="cb2-37"><a href="#cb2-37" aria-hidden="true" tabindex="-1"></a>    KvPressure<span class="op">,</span>      <span class="co">// future: KV pool near-full</span></span>
+<span id="cb2-38"><a href="#cb2-38" aria-hidden="true" tabindex="-1"></a>    QueueDepth<span class="op">,</span>      <span class="co">// future: job queue depth threshold</span></span>
+<span id="cb2-39"><a href="#cb2-39" aria-hidden="true" tabindex="-1"></a>    <span class="co">// more: add in source + rebuild</span></span>
+<span id="cb2-40"><a href="#cb2-40" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<h3 id="gpu-side-registries">GPU-side registries</h3>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Condition registry: detect + format CoordRequest</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="co">// Runs in CoordRequester daemon block.</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">bool</span> <span class="op">(*</span>ConditionDetectFn<span class="op">)(</span><span class="at">const</span> DeviceConfig<span class="op">*,</span> CoordRequest<span class="op">*</span> out<span class="op">);</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_CONDITION</span><span class="op">(</span>ct<span class="op">,</span><span class="pp"> </span>detect_fn<span class="op">)</span><span class="pp"> </span><span class="co">// expands to case in ConditionDispatch</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">bool</span> ConditionDispatch<span class="op">(</span>ConditionType ct<span class="op">,</span> <span class="at">const</span> DeviceConfig<span class="op">*</span> cfg<span class="op">,</span> CoordRequest<span class="op">*</span> out<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    <span class="cf">switch</span> <span class="op">(</span>ct<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> ConditionType<span class="op">::</span>ExpertHotspot<span class="op">:</span> <span class="cf">return</span> detect_expert_hotspot<span class="op">(</span>cfg<span class="op">,</span> out<span class="op">);</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>        <span class="co">// ...</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a><span class="co">// Fulfillment registry: claim + initiate (may write HostActionInstruction)</span></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a><span class="co">// Runs in CoordProvider daemon block.</span></span>
+<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">void</span> <span class="op">(*</span>FulfillInitiateFn<span class="op">)(</span>DeviceConfig<span class="op">*,</span> CoordGrant<span class="op">*,</span> CoordRequest<span class="op">*);</span></span>
+<span id="cb3-16"><a href="#cb3-16" aria-hidden="true" tabindex="-1"></a><span class="pp">#define REGISTER_FULFILLMENT</span><span class="op">(</span>ct<span class="op">,</span><span class="pp"> </span>initiate_fn<span class="op">,</span><span class="pp"> </span>retract_fn<span class="op">)</span><span class="pp"> </span><span class="co">// expands to case in FulfillDispatch</span></span>
+<span id="cb3-17"><a href="#cb3-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-18"><a href="#cb3-18" aria-hidden="true" tabindex="-1"></a>__device__ <span class="dt">void</span> FulfillDispatch<span class="op">(</span>CoordType ct<span class="op">,</span> DeviceConfig<span class="op">*</span> cfg<span class="op">,</span></span>
+<span id="cb3-19"><a href="#cb3-19" aria-hidden="true" tabindex="-1"></a>                                CoordGrant<span class="op">*</span> grant<span class="op">,</span> CoordRequest<span class="op">*</span> req<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb3-20"><a href="#cb3-20" aria-hidden="true" tabindex="-1"></a>    <span class="cf">switch</span> <span class="op">(</span>ct<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb3-21"><a href="#cb3-21" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> CoordType<span class="op">::</span>ExpertShare<span class="op">:</span> expert_share_initiate<span class="op">(</span>cfg<span class="op">,</span> grant<span class="op">,</span> req<span class="op">);</span> <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb3-22"><a href="#cb3-22" aria-hidden="true" tabindex="-1"></a>        <span class="co">// ...</span></span>
+<span id="cb3-23"><a href="#cb3-23" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb3-24"><a href="#cb3-24" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<h3 id="host-side-actionmonitor">Host-side ActionMonitor</h3>
+<p>Replaces <code>MemcpyMonitor</code>. Polls
+<code>HostActionQueue</code> (pinned-mapped, GPU writes). Dispatches by
+<code>CoordType</code>. The ExpertShare action preserves the old
+<code>cudaMemcpyPeerAsync</code> path as one dispatch case — no
+behavioral change.</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> HostActionInstruction <span class="op">{</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    CoordType   type<span class="op">;</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    src_device<span class="op">;</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    dst_device<span class="op">;</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span>    coord_slot_idx<span class="op">;</span>   <span class="co">// back-pointer into CoordRequestQueue slot; the owning daemon</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>                                  <span class="co">// (not the host) advances CoordRequest[...].status (Design Decision 2)</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>    <span class="kw">union</span> <span class="op">{</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>        <span class="kw">struct</span> <span class="op">{</span> <span class="dt">float</span><span class="op">*</span> src<span class="op">;</span> <span class="dt">float</span><span class="op">*</span> dst<span class="op">;</span> <span class="dt">size_t</span> bytes<span class="op">;</span> <span class="op">}</span> memcpy<span class="op">;</span>  <span class="co">// ExpertShare / KvPageTransfer</span></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>        <span class="dt">uint8_t</span> raw<span class="op">[</span><span class="dv">40</span><span class="op">];</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span> payload<span class="op">;</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Retained: host→GPU completion handoff. Host writes 1 after cudaStreamSynchronize; the owning</span></span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a>    <span class="co">// daemon waits on it, then publishes device side-effects and advances status (Design Decision 2).</span></span>
+<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a>    cuda<span class="op">::</span>atomic<span class="op">&lt;</span><span class="dt">uint32_t</span><span class="op">,</span> cuda<span class="op">::</span>thread_scope_system<span class="op">&gt;</span> done<span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
+<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-16"><a href="#cb4-16" aria-hidden="true" tabindex="-1"></a><span class="co">// Host dispatch:</span></span>
+<span id="cb4-17"><a href="#cb4-17" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> ActionMonitor<span class="op">::</span>Execute<span class="op">(</span>HostActionInstruction<span class="op">*</span> instr<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-18"><a href="#cb4-18" aria-hidden="true" tabindex="-1"></a>    <span class="cf">switch</span> <span class="op">(</span>instr<span class="op">-&gt;</span>type<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-19"><a href="#cb4-19" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> CoordType<span class="op">::</span>ExpertShare<span class="op">:</span>    execute_expert_memcpy<span class="op">(</span>instr<span class="op">);</span>    <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-20"><a href="#cb4-20" aria-hidden="true" tabindex="-1"></a>        <span class="cf">case</span> CoordType<span class="op">::</span>KvPageTransfer<span class="op">:</span> execute_kv_page_transfer<span class="op">(</span>instr<span class="op">);</span> <span class="cf">break</span><span class="op">;</span></span>
+<span id="cb4-21"><a href="#cb4-21" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb4-22"><a href="#cb4-22" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<h3 id="daemon-block-layout-unchanged-count">Daemon block layout
+(unchanged count)</h3>
+<p>Block 2 (HelpRequester) → <strong>CoordRequester</strong>: polls
+ConditionRegistry; posts CoordRequests. Block 3 (HelpRequestTracker) →
+<strong>CoordRequestTracker</strong>: unchanged logic, generic struct
+names. Block 4 (HelpProvider) → <strong>CoordProvider</strong>: scans
+peer CoordRequestQueues; dispatches FulfillRegistry. Block 5
+(HelpGrantTracker) → <strong>CoordGrantTracker</strong>: unchanged
+logic, generic struct names.</p>
+<p>No new blocks. Same P2P atomic protocol. Same retraction path.</p>
+<hr />
+<h2 id="existing-use-case-expertshare">Existing Use Case:
+ExpertShare</h2>
+<p>After refactor, MoE expert sharing is compiled in as:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a>REGISTER_CONDITION<span class="op">(</span>ConditionType<span class="op">::</span>ExpertHotspot<span class="op">,</span> detect_expert_hotspot<span class="op">)</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>REGISTER_FULFILLMENT<span class="op">(</span>CoordType<span class="op">::</span>ExpertShare<span class="op">,</span> expert_share_initiate<span class="op">,</span> expert_share_retract<span class="op">)</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="co">// host side:</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>REGISTER_HOST_ACTION<span class="op">(</span>CoordType<span class="op">::</span>ExpertShare<span class="op">,</span> execute_expert_memcpy<span class="op">)</span></span></code></pre></div>
+<p>The detection logic (<code>detect_expert_hotspot</code>) = current
+<code>ExpertShareCondition</code> hotspot check
+(<code>HotSpotIdentifier</code> + guards, reached via
+<code>ConditionDispatch</code>). The initiation logic
+(<code>expert_share_initiate</code>) = current
+<code>FulfillResourceAlloc</code> swap-slot claim</p>
+<ul>
+<li>the <code>HostActionInstruction</code> write in
+<code>TriggerHostAction</code>. The host execution
+(<code>execute_expert_memcpy</code>) = current
+<code>ActionMonitor</code> <code>cudaMemcpyPeerAsync</code> path.</li>
+</ul>
+<p>Zero behavioral change. All existing E2E tests pass unmodified.</p>
+<hr />
+<h2 id="future-use-cases-internal-post-demo">Future Use Cases (internal,
+post-demo)</h2>
+<pre><code>CoordType::KvPageTransfer   — KV cache eviction: GPU detects pool pressure,
+                               requests peer to accept pages, MemcpyPeerAsync transfers blocks,
+                               both devices update page tables.
+
+CoordType::TokenReroute     — Router detects expert queue depth imbalance,
+                               redirects tokens to underloaded device without host involvement.</code></pre>
+<p>Each new in-tree use case = one <code>CoordType</code> enum value +
+2–3 handler functions + REGISTER_* macros + rebuild. No changes to
+daemon loop structure or state machine — the extension point is the
+compiled registry, not the loop.</p>
+<p>A polished developer-facing extension API for out-of-tree modules is
+not part of Phase 4B. That belongs to the Post-Phase 6 continuation
+track in the grand roadmap, alongside similar extension surfaces for
+<code>REGISTER_WORKER</code> and <code>REGISTER_CONTROL</code>.</p>
+<hr />
+<h2 id="resolved-design-decisions">Resolved Design Decisions</h2>
+<h3
+id="decision-1--grant_slot_idx-stays-in-base-swap_slot_idx-moves-to-payload">Decision
+1 — <code>grant_slot_idx</code> stays in base,
+<code>swap_slot_idx</code> moves to payload</h3>
+<p><code>grant_slot_idx</code> is <strong>protocol-level</strong>: every
+CoordType that goes through the CAS claim cycle allocates a grant slot
+on the provider. It tracks "what help this device actually provided."
+Universal → stays in the base <code>CoordRequest</code> struct.</p>
+<p><code>swap_slot_idx</code> is <strong>action-specific</strong>: it
+indexes the expert swap buffer, meaningful only for ExpertShare. Other
+CoordTypes (e.g. TokenReroute) have no associated memory region. → moved
+into <code>payload.expert_share</code>.</p>
+<p><strong>Phase 5 forward-compat:</strong> Phase 5 replaces per-expert
+buffers with a single large weight buffer addressed by
+<code>{offset, size, dtype}</code>. When that lands,
+<code>swap_slot_idx</code> inside the payload union evolves into a
+descriptor like
+<code>{ uint64_t buffer_offset; uint32_t size; uint16_t dtype_flags; }</code>.
+Because it lives inside the per-type payload union, this redesign
+touches <strong>only the ExpertShare / KvPageTransfer payload
+members</strong> — the base struct and all other CoordTypes are
+unaffected. This is exactly why the field does not belong in the base
+struct.</p>
+<h3
+id="decision-2--completion-is-two-staged-performer-signals-its-sub-action-owning-daemon-advances-the-state-machine">Decision
+2 — Completion is two-staged: performer signals its sub-action, owning
+daemon advances the state machine</h3>
+<p>Verified against current code (<a
+href="../../../src/coordinate_daemons.cu"><code>src/coordinate_daemons.cu</code></a>
+<code>TriggerHostMemcpy</code> / <code>SwapStateActivator</code>, <a
+href="../../../src/device_agent.cu"><code>src/device_agent.cu</code></a>
+<code>StartMemcpyMonitor</code>). The naive "host writes
+<code>Fulfilled</code> directly and we drop the <code>done</code> flag"
+is <strong>wrong</strong> and would break the protocol. Reason:</p>
+<p><code>CoordStatus::Fulfilled</code> means <em>"serveable."</em> For
+ExpertShare, serveable requires two <strong>device-resident</strong>
+publishes the host cannot perform:</p>
+<ul>
+<li>the swap-slot semaphore → <code>SE_ACTIVE</code></li>
+<li><code>router_map-&gt;expert_to_devices[expert_id][self_device_id] = 1</code></li>
+</ul>
+<p>Only the provider GPU daemon can write those, and they must become
+visible (<code>__threadfence_system</code>) <strong>before</strong> the
+<code>Fulfilled</code> transition, or the router would advertise an
+expert that isn't actually serving yet.</p>
+<p>So completion runs in two stages:</p>
+<ol type="1">
+<li><strong>Performer signals its sub-action.</strong> The host
+<code>ActionMonitor</code> does <code>cudaMemcpyPeerAsync</code> +
+<code>cudaStreamSynchronize</code>, then writes
+<code>instr.done = 1</code>. This signals only <em>"the bytes
+landed"</em> — the host cannot know or assert protocol-level
+serveability. (Only the performer can observe completion of its own op;
+for a future GPU-performed P2P action, that GPU daemon is the
+performer.)</li>
+<li><strong>The CoordType-owning daemon advances the state
+machine.</strong> The provider's <code>CoordGrantTracker</code> block
+spin-waits on <code>instr.done</code>, then publishes the
+device-resident side effects (swap slot + router map) under
+<code>__threadfence_system</code>, and only then writes
+<code>CoordStatus::Fulfilled</code> into the requester's slot via P2P,
+and <code>grant → Active</code>.</li>
+</ol>
+<p><strong>Consequence:</strong> the <code>done</code> flag is
+<strong>retained</strong> in <code>HostActionInstruction</code> — it is
+the host→GPU completion handoff that gates the owning daemon's publish
+step, not a redundant signal. <code>CoordGrantTracker</code> logic is
+the existing <code>HelpGrantTracker</code> logic, renamed; the
+post-action publish (<code>SwapStateActivator</code>) becomes the
+per-CoordType fulfillment-finalize step, dispatched by
+<code>CoordType</code>.</p>
+<p>Edge case for a <strong>pure GPU-performed action</strong> (no host
+leg): performer and owner are the same daemon, so it performs the op and
+advances the state machine in one place — no <code>done</code>
+round-trip needed for that type. The <code>done</code> flag exists
+specifically for host-delegated actions.</p>
+<h3
+id="decision-2b--retraction-drain-is-a-fifth-per-type-seam-retractdraindispatch">Decision
+2b — Retraction drain is a fifth per-type seam
+(<code>RetractDrainDispatch</code>)</h3>
+<p>Discovered during implementation: the <code>CG_REVOKED</code>
+retraction path blocks on a host <code>DrainTokenQueue</code> ACK
+(<code>expert_drain[expert]==2</code>) before releasing swap weights.
+But the host only writes that ACK while it is processing a <strong>token
+batch</strong> for that expert — a token-stream concern unique to
+ExpertShare. A coordination type with no token stream would block
+forever on an ACK that never comes.</p>
+<p>So the pre-release drain is dispatched by <code>CoordType</code>:
+ExpertShare performs the token-drain handshake; a stream-less type (e.g.
+<code>TestEcho</code>) returns immediately. This is not a workaround —
+it is the same principle as the other seams: the generic protocol (clear
+router map → drain → <code>JobDrainer</code> → P2P
+<code>CR_CANCELED</code> → free swap → clean grant) is preserved; only
+the type-specific leaf (what "drain" means) is dispatched.</p>
+<h3
+id="decision-3--hostactionqueue-is-restructured-not-merely-renamed">Decision
+3 — <code>HostActionQueue</code> is restructured, not merely
+renamed</h3>
+<p><code>HostMemcpyInstruction</code> →
+<code>HostActionInstruction</code> carries a typed <code>payload</code>
+union larger than the old memcpy-only payload, so the queue slot size
+and pinned allocation size both change. The struct must live in a header
+includable by both <code>.cu</code> and host <code>.cpp</code>
+translation units; it uses only plain types (<code>uint8_t</code> enum,
+<code>uint32_t</code>, raw pointers, <code>uint8_t[]</code>) — no
+CUDA-only types leak across the boundary.</p>
+<hr />
+<h2 id="migration-plan">Migration Plan</h2>
+<ol type="1">
+<li>✓ Rename <code>HelpRequest</code> → <code>CoordRequest</code>;
+<code>HelpRequestStatus</code> → <code>CoordStatus</code>; etc.
+(mechanical)</li>
+<li>✓ Add <code>CoordType type</code> field to
+request/grant/host-instruction, and land the typed
+<code>payload.expert_share</code> union (Decision 1):
+<code>matrix</code> + <code>swap_slot_idx</code> moved into the
+<code>expert_share</code> arm, plus a <code>kv_xfer</code> demonstrator
+arm.</li>
+<li>✓ Extract requester condition detection →
+<code>ExpertShareCondition</code> reached via
+<code>ConditionDispatch</code> (<code>switch(ConditionType)</code>); the
+<code>__shared__</code> cooldown state stays in
+<code>CoordRequester</code> and is passed by pointer.</li>
+<li>✓ Extract provider claim+initiate →
+<code>FulfillPreClaimCheck</code> (pre-CAS guard) +
+<code>FulfillResourceAlloc</code> (post-CAS swap-slot alloc); the CAS
+claim stays generic in <code>CoordGrantPoster</code>.</li>
+<li>✓ Host action dispatched by <code>CoordType</code> in
+<code>ActionMonitor</code> (host DMA + <code>done</code> only);
+<code>SwapStateActivator</code> is the GPU-side finalize via
+<code>FulfillFinalizeDispatch</code> (Decision 2). Retraction drain via
+<code>RetractDrainDispatch</code> (Decision 2b).</li>
+<li>✓ Requester/provider loops fully dispatched — all five seams route
+by <code>CoordType</code>/<code>ConditionType</code>.</li>
+<li>⏳ <code>REGISTER_*</code> macros — deferred to the Post-Phase-6
+extension track; dispatch is explicit <code>switch</code>.</li>
+<li>✓ Re-run all E2E tests (phase4-e2e 4/4, ipc-e2e 9/9) — pass
+unchanged on Node_H200 (<code>sm_89</code>).</li>
+</ol>
+<hr />
+<h2 id="validation-the-testecho-dummy">Validation: the TestEcho
+dummy</h2>
+<p>The state machine is validated by a <strong>test-only</strong>
+coordination type, <code>CoordType::TestEcho</code>, compiled in only
+under <code>#ifdef TAPID_TEST_COORD</code>
+(<code>make coord-e2e</code>). It rides the identical generic CAS
+protocol as ExpertShare but with no real expert, no DMA, and no token
+stream — its dispatched leaves are deliberately trivial and
+predictable:</p>
+<ul>
+<li><strong>condition:</strong> <code>CoordTestInject</code> posts one
+request when the host sets <code>rt_cfg.test_coord_inject</code>
+(bypasses the ExpertShare hotspot detector, so production requester
+logic is untouched).</li>
+<li><strong>host action:</strong> no-op (the <code>done</code> handshake
+alone).</li>
+<li><strong>finalize:</strong> <code>TestEchoFinalize</code> —
+<code>SE_ACTIVE</code> +
+<code>CR_FULFILLED</code>/<code>CG_ACTIVE</code>, no router-map
+publish.</li>
+<li><strong>retraction drain:</strong> immediate (no token stream).</li>
+</ul>
+<p><code>tests/coord_registry_runner.cu</code> injects one TestEcho
+request on dev0 and observes its request slot transition through the
+full lifecycle, asserting each milestone is reached <strong>and</strong>
+that the transitions are correctly ordered across parties:</p>
+<pre><code>EMPTY --requester--&gt; PENDING --provider(peer)--&gt; CLAIMED --requester--&gt; GRANTED
+      --provider+host--&gt; FULFILLED --requester--&gt; STALED --provider(P2P)--&gt; CANCELED
+      --requester--&gt; EMPTY</code></pre>
+<p>Observed on Node_H200 exactly in this order, claimed by a peer device
+— proving the protocol is type-agnostic and every transition stays owned
+by its party. The daemons are slowed via
+<code>update_config(NanosleepPollDelayNs)</code> purely so host polling
+can sample each transient state.</p>
+
+</div>
+</body>
+</html>

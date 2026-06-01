@@ -127,7 +127,7 @@ em { color: var(--muted); }
 <body>
 <div class="topbar">
   <a href="grand_roadmap.html">↖ Grand Roadmap</a>
-  
+
   <span class="sep">|</span>
   <span style="color:var(--muted)">tapid Roadmap v0</span>
   <a class="md-link" href="RoadMap_v0.md" title="View markdown source">source .md</a>
@@ -193,8 +193,9 @@ weight migration triggered by <code>HostMemcpyInstruction</code> entries
 written by the GPU and processed by the host <code>MemcpyMonitor</code>
 thread.</p>
 <hr />
-<h2 id="phase-1--compile-time-function-registry">Phase 1 — Compile-Time
-Function Registry</h2>
+<h2
+id="phase-1--compile-time-function-registry-white_check_mark-complete">Phase
+1 — Compile-Time Function Registry ✅ COMPLETE</h2>
 <p><strong>Goal:</strong> Replace the hardcoded
 <code>GEMMCompute()</code> call in <code>PersistentCore</code> with a
 runtime-dispatchable table keyed by <code>FuncType</code>.</p>
@@ -264,8 +265,8 @@ struct. All kernel implementations are compiled in; the flag selects
 which one runs.</p>
 <hr />
 <h2
-id="phase-2--pipeline-representation--hostcommanddecoder-daemon">Phase 2
-— Pipeline Representation + HostCommandDecoder Daemon</h2>
+id="phase-2--pipeline-representation--hostcommanddecoder-daemon-white_check_mark-complete">Phase
+2 — Pipeline Representation + HostCommandDecoder Daemon ✅ COMPLETE</h2>
 <p><strong>Goal:</strong> The pipeline (ordered sequence of FuncTypes +
 per-stage directives) lives in a pinned-mapped buffer that the host can
 update at runtime without touching the GPU binary.</p>
@@ -359,7 +360,8 @@ management.</p>
 <p>Start with Option A. The scoreboard-per-batch model extends
 naturally.</p>
 <hr />
-<h2 id="phase-3--runtimeconfig">Phase 3 — RuntimeConfig</h2>
+<h2 id="phase-3--runtimeconfig-white_check_mark-complete">Phase 3 —
+RuntimeConfig ✅ COMPLETE</h2>
 <p><strong>Goal:</strong> Move runtime-tunable constants out of
 <code>config.cuh</code> into a HBM-resident <code>RuntimeConfig</code>
 struct updated via <code>UPDATE_CONFIG</code> host commands. GPU

@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>tapid → Fully Capable LLM Inference Engine: Gap Tracker</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="grand_roadmap.html">↖ Grand Roadmap</a>
+
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">tapid → Fully Capable LLM Inference Engine: Gap Tracker</span>
+  <a class="md-link" href="gaps_from_LLM_inference_engine.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="tapid--fully-capable-llm-inference-engine-gap-tracker">tapid →
+Fully Capable LLM Inference Engine: Gap Tracker</h1>
+<p><strong>Baseline:</strong> phases 1–4.5 complete (GPU daemon runtime,
+FuncType dispatch, RuntimeConfig, events system, IPC socket service,
+Python client, expert weight migration). <strong>Phase 5</strong>
+(Engine Building) — close the runtime gaps toward a minimal
+architecture-neutral LLM inference engine. <strong>Phase 6</strong>
+(RDMA/NVSHMEM distributed transport) — deferred; not needed for
+single-node multi-card.</p>
+<p><strong>Prototype scope:</strong> single transformer layer, single
+forward pass, real weights, stable output contract.
+<strong>Testbed:</strong> core runtime stays architecture-neutral; local
+DeepSeek-v2-lite is the first concrete adapter/testbed because it is
+lightweight and MoE-shaped enough to exercise EP coordination. Gaps
+marked <code>[PROTO-SKIP]</code> are real for production but unnecessary
+at prototype stage.</p>
+<p>Mark gaps <code>[x]</code> as implemented.</p>
+<hr />
+<h2 id="completion-estimate">Completion Estimate</h2>
+<table>
+<thead>
+<tr>
+<th>Scope</th>
+<th>Est. % done</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Phases 1–4 done</td>
+<td>~30%</td>
+</tr>
+<tr>
+<td>+ Phase 4.5 (IPC service + Python client)</td>
+<td>~35%</td>
+</tr>
+<tr>
+<td>Single-layer prototype</td>
+<td>~60%</td>
+</tr>
+<tr>
+<td>Single-node multi-card full inference</td>
+<td>100%</td>
+</tr>
+<tr>
+<td>Full distributed (Phase 6)</td>
+<td>bonus</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="architectural-gaps">Architectural Gaps</h2>
+<p>These require new primitives or structural changes — not just new
+kernel registrations.</p>
+<hr />
+<h3 id="gap-a--kv-cache-persistence">Gap A — KV Cache Persistence</h3>
+<p><strong>Status:</strong> <code>[PROTO-SKIP]</code> — prototype
+recomputes full sequence each step; no decode loop needed</p>
+<p><strong>Prototype rationale:</strong> For feasibility testing, feed
+full token sequence each forward pass and recompute. Wasteful but
+correct. KV cache is an optimization for production decode, not a
+correctness requirement for a single forward pass.</p>
+<p><strong>When needed:</strong> autoregressive decode at scale.</p>
+<p><strong>Architecture gap:</strong> Pipeline is stateless across
+invocations. Job completes → all intermediate buffers released. No
+buffer survives to the next decode step. Fix requires one of:</p>
+<ul>
+<li>Persistent named buffers in <code>DeviceConfig</code> that survive
+job completion</li>
+<li>Host-managed KV pointers passed as metadata in each decode Job
+(<code>kv_k_ptr</code>, <code>kv_v_ptr</code>, <code>seq_pos</code>,
+<code>seq_capacity</code> added to Job struct)</li>
+</ul>
+<hr />
+<h3 id="gap-b--transformer-layer-loop">Gap B — Transformer Layer
+Loop</h3>
+<p><strong>Status:</strong> <code>[PROTO-SKIP]</code> — prototype runs
+one layer; <code>MAX_PIPELINE_STAGES = 16</code> sufficient</p>
+<p><strong>Prototype rationale:</strong> Single layer fits trivially in
+current PipelineDescriptor. For N-layer expansion: increase
+<code>MAX_PIPELINE_STAGES</code> and add per-layer weight pointer table
++ layer-loop in JobIssuer. Straightforward extension, not a
+redesign.</p>
+<p><strong>Architecture gap (production):</strong> PipelineDescriptor is
+flat. A 32-layer model needs 224 stages. Real fix: <code>n_layers</code>
++ per-layer weight pointer table in <code>DeviceConfig</code>; JobIssuer
+gets layer-loop primitive.</p>
+<hr />
+<h3 id="gap-c--residual--skip-connections">Gap C — Residual / Skip
+Connections</h3>
+<p><strong>Status:</strong> <code>[PROTO-SKIP]</code> — not used in
+prototype by design</p>
+<p><strong>Prototype rationale:</strong> Prototype tests the dispatch +
+compute substrate for one layer without residual connections. Residuals
+are an architectural choice on top of that substrate, not a prerequisite
+for validating the pipeline machinery.</p>
+<p><strong>Note:</strong> Residual connections are standard in all
+production transformer architectures (pre-norm and post-norm). Skipping
+them in prototype is fine; omitting them in production changes the
+mathematical function being computed.</p>
+<p><strong>Architecture gap (production):</strong> Current token stream
+is a single buffer flowing stage → stage.
+<code>Add(sublayer_out, residual)</code> needs two named inputs.
+<code>StageDirective</code> has no <code>secondary_input_slot</code>.
+Needs: optional named buffer ref in <code>StageDirective</code> +
+<code>FuncType::Add</code> kernel.</p>
+<hr />
+<h3 id="gap-j2--job-secondary-input">Gap J2 — Job Secondary Input</h3>
+<p><strong>Status:</strong> <code>[ ]</code> open</p>
+<p><strong>Why it matters:</strong> Several transformer operations need
+more than one input: SwiGLU uses gate and up tensors, residual add uses
+sublayer output and residual, norms use gamma/beta vectors, and future
+masks/biases need side inputs.</p>
+<p><strong>Fix:</strong> Add a nullable <code>secondary_input</code>
+pointer or equivalent tensor binding to <code>Job</code>. Existing
+kernels ignore it; new kernels guard all reads.</p>
+<hr />
+<h3
+id="gap-d--attention-and-tile-independence-conflict-warning-real-even-for-prototype">Gap
+D — Attention and Tile-Independence Conflict ⚠️ REAL EVEN FOR
+PROTOTYPE</h3>
+<p><strong>Status:</strong> <code>[ ]</code> open</p>
+<p><strong>Why this one is not skippable:</strong> Attention softmax
+requires a reduction across the full sequence-length dimension. The help
+system's tile migration works because tiles are independent — any worker
+can execute any tile. Softmax breaks this: a worker seeing only tokens
+[0:64] cannot compute correct softmax without knowing <code>max</code>
+and <code>sum_exp</code> over the full row.</p>
+<p><strong>Two options:</strong></p>
+<ol type="1">
+<li><p><strong><code>FuncType::FlashAttn</code> — fused kernel
+(recommended).</strong> Single kernel handles QK^T + online softmax + ×V
+internally. Tiles remain independent from the pipeline's perspective —
+one job, one output. Sidesteps the problem entirely. This is why Flash
+Attention was invented.</p></li>
+<li><p><strong>Disable help system on softmax stage.</strong> Allow tile
+migration on GEMM stages only; softmax stage runs on a single block with
+full row visibility. Simpler to implement, loses load balancing on
+attention.</p></li>
+</ol>
+<p><strong>Recommendation for prototype:</strong> Option 2 first
+(unblock working attention fast), Option 1 later for production
+performance.</p>
+<hr />
+<h3 id="gap-i--runtime-dimensions--kernel-hardcoding">Gap I — Runtime
+Dimensions / Kernel Hardcoding</h3>
+<p><strong>Status:</strong> <code>[ ]</code> open</p>
+<p><strong>Why it matters:</strong> Kernels and scoreboards still rely
+on compile-time <code>EXPERT_DIM_0</code>, <code>EXPERT_DIM_1</code>,
+<code>N_ROWS_BUFFER</code>, and derived tile counts. A real model has
+runtime dimensions: <code>d_model</code>, <code>d_ffn</code>,
+<code>vocab_size</code>, <code>seq_len</code>, <code>n_heads</code>,
+<code>head_dim</code>, and later batch dimensions.</p>
+<p><strong>Fix:</strong> Keep compile-time constants as capacity limits
+and launch/layout constants, but pass actual dimensions through
+<code>ModelConfig</code>, <code>TensorDesc</code>, and kernel params
+(<code>k_dim</code>, <code>n_dim</code>, <code>vector_width</code>,
+row/col/stride fields).</p>
+<hr />
+<h3 id="gap-j--heterogeneous-weight-pool">Gap J — Heterogeneous Weight
+Pool</h3>
+<p><strong>Status:</strong> <code>[ ]</code> open</p>
+<p><strong>Why it matters:</strong> Existing expert storage assumes
+uniform square matrices. LLM weights include embeddings, Q/K/V/O
+projections, FFN gate/up/down projections, norm vectors, router weights,
+and MoE expert weights with different shapes.</p>
+<p><strong>Fix:</strong> Static <code>WeightPool</code> bump allocator
+plus <code>WeightSlot</code> metadata:
+<code>{byte_offset, rows, cols, dtype}</code>. Do not use this allocator
+for KV cache; KV cache gets a separate paged allocator later.</p>
+<hr />
+<h3 id="gap-k--tensor-descriptors--activation-arena">Gap K — Tensor
+Descriptors / Activation Arena</h3>
+<p><strong>Status:</strong> <code>[ ]</code> open</p>
+<p><strong>Why it matters:</strong> The current pipeline models a single
+matrix stream. Transformer execution needs named intermediate tensors:
+token IDs, hidden states, Q/K/V, attention output, FFN gate/up, logits,
+and later residual/KV tensors.</p>
+<p><strong>Fix:</strong> Minimal <code>TensorDesc</code> metadata over a
+preallocated activation arena:
+<code>{slot, dtype, rows, cols, stride, role}</code>. This is not a
+general graph runtime; it is enough to make the static prototype graph
+explicit.</p>
+<hr />
+<h3 id="gap-l--weight-identity-and-stage-binding">Gap L — Weight
+Identity and Stage Binding</h3>
+<p><strong>Status:</strong> <code>[ ]</code> open</p>
+<p><strong>Why it matters:</strong> <code>expert</code> id is a
+placement/coordination concept, not a complete model-weight identity.
+Dense projections, norms, embeddings, router weights, and MoE expert
+weights need a generic identity layer.</p>
+<p><strong>Fix:</strong> <code>WeightRole</code> / <code>WeightId</code>
+metadata and stage-to-weight binding. Model adapters map checkpoint
+tensor names (DeepSeek-v2-lite first) into generic roles. TAPID core
+should not know model-specific tensor names.</p>
+<hr />
+<h3 id="gap-m--dtype-policy">Gap M — Dtype Policy</h3>
+<p><strong>Status:</strong> <code>[ ]</code> open</p>
+<p><strong>Why it matters:</strong> The runtime mostly assumes
+<code>float*</code>, but checkpoints commonly store BF16 or FP16
+tensors. Future quantized formats need even more metadata.</p>
+<p><strong>Fix:</strong> Add dtype enum to model, tensor, and weight
+metadata. Prototype may convert resident weights to F32, but source
+dtype must remain visible in metadata.</p>
+<hr />
+<h3 id="gap-n--static-batching-metadata">Gap N — Static Batching
+Metadata</h3>
+<p><strong>Status:</strong> <code>[ ]</code> open</p>
+<p><strong>Why it matters:</strong> Continuous batching is deferred, but
+shape metadata should not assume a single unbatched
+<code>[seq, hidden]</code> matrix forever.</p>
+<p><strong>Fix:</strong> Add static batch fields
+(<code>batch_size</code>, per-sequence lengths/row offsets) while
+implementing only <code>batch=1</code> first.</p>
+<hr />
+<h2 id="extension-gaps">Extension Gaps</h2>
+<p>Architecture is capable; needs targeted additions.</p>
+<hr />
+<h3 id="gap-e--autoregressive-decode-loop">Gap E — Autoregressive Decode
+Loop</h3>
+<p><strong>Status:</strong> <code>[PROTO-SKIP]</code> — prototype does
+single forward pass only</p>
+<p><strong>What's needed (production):</strong> Host-side loop,
+<code>seq_pos</code> in Job struct, EOS detection,
+<code>DaemonClient.generate()</code> API. No GPU architecture
+change.</p>
+<hr />
+<h3 id="gap-f--prefill--decode-scheduling">Gap F — Prefill / Decode
+Scheduling</h3>
+<p><strong>Status:</strong> <code>[PROTO-SKIP]</code> — prototype is
+prefill-only (full sequence, one shot)</p>
+<p><strong>What's needed (production):</strong>
+<code>TilingStrategy::GEMV</code> for decode (M=1 degenerate GEMM).
+Different job geometry, same dispatch path.</p>
+<hr />
+<h3 id="gap-g--continuous-batching">Gap G — Continuous Batching</h3>
+<p><strong>Status:</strong> <code>[PROTO-SKIP]</code> — single sequence
+prototype</p>
+<p><strong>What's needed (production):</strong> Per-sequence KV position
++ completion flag; dynamic slot management on top of existing
+scoreboard. Tied to Gap A.</p>
+<hr />
+<h2 id="functional-gaps-functype-registration-only">Functional Gaps
+(FuncType Registration Only)</h2>
+<p>No architectural change. Just new kernels +
+<code>REGISTER_WORKER</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Gap</th>
+<th>Status</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Gap 7 — SiLU / SwiGLU / GELU</td>
+<td><code>[ ]</code> open</td>
+<td><code>REGISTER_WORKER(FuncType::SiLU/SwiGLU/GELU, ...)</code></td>
+</tr>
+<tr>
+<td>Gap 8 — RoPE / ALiBi</td>
+<td><code>[ ]</code> open</td>
+<td><code>REGISTER_WORKER(FuncType::RoPE, ...)</code>; minor:
+<code>pos_id</code> field in Job</td>
+</tr>
+<tr>
+<td>Gap 9 — Embedding Lookup</td>
+<td><code>[ ]</code> open</td>
+<td><code>REGISTER_WORKER(FuncType::Gather, ...)</code></td>
+</tr>
+<tr>
+<td>Gap H — RMSNorm / LayerNorm</td>
+<td><code>[ ]</code> open</td>
+<td><code>REGISTER_WORKER(FuncType::RMSNorm/LayerNorm, ...)</code>;
+gamma/beta via secondary input</td>
+</tr>
+<tr>
+<td>Gap 10 — Sampling Kernels</td>
+<td><code>[PROTO-SKIP]</code></td>
+<td>Host-side argmax/top-k/top-p; ~50 lines</td>
+</tr>
+<tr>
+<td>Gap 11 — Model Weight Loading</td>
+<td><code>[ ]</code> open</td>
+<td>Host-side; parse safetensors/GGUF, fill weight pointer table</td>
+</tr>
+<tr>
+<td>Gap 12 — Model Configuration</td>
+<td><code>[ ]</code> open</td>
+<td><code>ModelConfig</code> struct: <code>d_model</code>,
+<code>n_heads</code>, <code>d_ffn</code>, <code>norm_eps</code>,
+etc.</td>
+</tr>
+<tr>
+<td>Gap 13 — Tokenizer</td>
+<td><code>[PROTO-SKIP]</code></td>
+<td>Host-side; bind existing library (tiktoken / sentencepiece)</td>
+</tr>
+<tr>
+<td>Gap 14 — Quantization</td>
+<td><code>[PROTO-SKIP]</code></td>
+<td>New <code>FuncType::GemmINT8</code> etc.; production
+optimization</td>
+</tr>
+<tr>
+<td>Gap 15 — Continuous Batching</td>
+<td><code>[PROTO-SKIP]</code></td>
+<td>See Gap G above</td>
+</tr>
+<tr>
+<td>Gap 16 — Tensor / Pipeline Parallelism</td>
+<td><code>[PROTO-SKIP]</code></td>
+<td>Phase 6 territory; intra-node NVLink P2P already exists</td>
+</tr>
+<tr>
+<td>Gap O — Correctness / Benchmark Harness</td>
+<td><code>[NEXT-PHASE]</code></td>
+<td>PyTorch/reference comparison + kernel/pipeline/MoE benchmarks</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="phase--gap-summary">Phase + Gap Summary</h2>
+<pre><code>Phase 1  (FuncType dispatch)           ✓ done
+Phase 2  (Pipeline + HostCmdDecoder)   ✓ done
+Phase 3  (RuntimeConfig)               ✓ done
+Phase 4  (Events system)               ✓ done — fine-tuning
+Phase 4.5 (IPC service + Python client)✓ done
+Phase 5  (Engine Building)             [ ] active
+Phase 6  (RDMA/NVSHMEM distributed)   — deferred
+
+Gap A   KV Cache Persistence           [PROTO-SKIP]
+Gap B   Transformer Layer Loop         [PROTO-SKIP]
+Gap C   Residual Connections           [PROTO-SKIP]
+Gap J2  Job Secondary Input            [ ]
+Gap D   Attention / Tile Independence  [ ]  ← only real blocker for prototype
+Gap E   Autoregressive Decode Loop     [PROTO-SKIP]
+Gap F   Prefill/Decode Scheduling      [PROTO-SKIP]
+Gap G   Continuous Batching            [PROTO-SKIP]
+Gap 7   SiLU / SwiGLU / GELU          [ ]
+Gap 8   RoPE / ALiBi                   [ ]
+Gap 9   Embedding Lookup               [ ]
+Gap H   RMSNorm / LayerNorm            [ ]
+Gap 10  Sampling Kernels               [PROTO-SKIP]
+Gap 11  Model Weight Loading           [ ]
+Gap 12  Model Configuration            [ ]
+Gap 13  Tokenizer                      [PROTO-SKIP]
+Gap 14  Quantization                   [PROTO-SKIP]
+Gap 15  Continuous Batching            [PROTO-SKIP]
+Gap 16  Tensor / Pipeline Parallelism  [PROTO-SKIP]
+Gap I   Runtime Kernel Dimensions      [ ]
+Gap J   Heterogeneous Weight Pool       [ ]
+Gap K   TensorDesc / Activation Arena   [ ]
+Gap L   Weight Identity + Binding       [ ]
+Gap M   Dtype Policy                    [ ]
+Gap N   Static Batching Metadata        [ ]
+Gap O   Correctness + Benchmarks        [NEXT-PHASE]</code></pre>
+<hr />
+<h2 id="prototype-implementation-order">Prototype Implementation
+Order</h2>
+<p>Minimum to get one transformer layer running end-to-end:</p>
+<pre><code>1. Gap 12  Model Configuration      — d_model, n_heads, d_ffn; drives everything below
+2. Gap I   Runtime Dimensions       — remove EXPERT_DIM_* assumptions from kernels/shape flow
+3. Gap J2  Job Secondary Input      — preserve multi-input path for SwiGLU, norms, residuals
+4. Gap J/K Weight + Tensor Substrate — WeightPool, TensorDesc, activation arena
+5. Gap L/M Binding + Dtype Metadata — model adapter maps checkpoint tensors to generic roles
+6. Gap 9   Embedding Lookup         — token IDs → vectors; tokenizer remains host-side/deferred
+7. Gap H   RMSNorm / LayerNorm      — normalization primitive
+8. Gap 7   SiLU / SwiGLU            — FFN activation
+9. Gap 8   RoPE                     — Q/K positional encoding before attention
+10. Gap D  Attention Kernel         — FlashAttn fused OR chained+disable-help-on-softmax
+11. Gap 11 Weight Loading           — load one layer / expert subset from checkpoint
+12. Gap N  Static batch metadata    — implement batch=1 through batch-aware descriptors</code></pre>
+<p>After these: single-layer forward pass works. Full reference
+correctness and benchmark claims belong to Gap O / Phase 5.6.</p>
+
+</div>
+</body>
+</html>

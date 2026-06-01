@@ -144,7 +144,7 @@ TEMPLATE = """\
 <body>
 <div class="topbar">
   <a href="{hub_rel}">↖ Grand Roadmap</a>
-  {phase_link}
+{phase_link}
   <span class="sep">|</span>
   <span style="color:var(--muted)">{title}</span>
   <a class="md-link" href="{md_name}" title="View markdown source">source .md</a>

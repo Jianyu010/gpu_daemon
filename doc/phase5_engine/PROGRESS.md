@@ -1,10 +1,17 @@
 # Phase 5 — Engine Building: Progress
 
 **Overall status: IN PROGRESS**
-Last updated: 2026-05-30
+Last updated: 2026-06-01
 
-Prerequisite: Phases 1–4.5 complete (dispatch, pipeline, RuntimeConfig, IPC socket, Python
-client). Main branch at `378ff97`. Node_H200 verified (L20X sm_89, CUDA 13.0, 3× GPU).
+Prerequisite: Phases 1–4.5 and Phase 4B in-tree CoordSystem scope complete (dispatch,
+pipeline, RuntimeConfig, IPC socket, Python client, device-initiated CoordSystem).
+Main branch at `cc73492` after the Phase 4B CoordSystem merge. Node_H200 verification
+for Phase 4.5/4B is recorded in the prior phase progress docs (L20X `sm_89`, CUDA 13.0,
+3× GPU used by `N_DEVICES=3`).
+
+Phase 5 engine-building code has not landed yet except for pre-existing activation
+coverage such as `FuncType::SiLU`. The remaining open items below are the gap-closing
+work needed for a minimal single-layer inference engine.
 
 See [GOVERNANCE.md](GOVERNANCE.html) for full design rationale of each item.
 
@@ -34,7 +41,7 @@ New kernels. Depends on 5.0-B (runtime dims) and 5.0-C (secondary_input) being l
 | Item | Description | Status | Notes |
 |------|-------------|--------|-------|
 | **5.1-A** | `FuncType::RMSNorm` kernel (+ optional `FuncType::LayerNorm`) | `[ ]` open | Per-row reduction; gamma via `secondary_input` |
-| **5.1-B-i** | `FuncType::SiLU` — element-wise `x * sigmoid(x)` | `[ ]` open | Enum value exists; verify kernel stub or implement |
+| **5.1-B-i** | `FuncType::SiLU` — element-wise `x * sigmoid(x)` | `[x]` done | Enum, dispatch case, Python ABI mirror, and CUDA kernel already exist |
 | **5.1-B-ii** | `FuncType::SwiGLU` — `SiLU(gate) * up`; gate=`input`, up=`secondary_input` | `[ ]` open | Depends on 5.0-C |
 | **5.1-C** | `FuncType::RoPE` — rotary positional embeddings; cos/sin table via `secondary_input`; `pos_id` in `Job` | `[ ]` open | Depends on 5.0-B, 5.0-C; add `pos_id` field to `Job` |
 | **5.1-D** | `FuncType::Gather` — embedding lookup; `input` reinterpreted as `int32_t[]` token IDs | `[ ]` open | Depends on 5.0-B, 5.0-D |
@@ -118,7 +125,7 @@ evidence.
 | FuncType dispatch (`REGISTER_WORKER`) | ✓ Phase 1 |
 | PipelineDescriptor + HostCommandDecoder | ✓ Phase 2 |
 | RuntimeConfig (HBM-resident, UPDATE_CONFIG) | ✓ Phase 4A |
-| Events system (device→host reactivity) | ✓ Phase 4A complete; Phase 4B (orchestration layer) pending — Phase 5 depends only on 4A/4.5 |
+| Events system (device→host reactivity) | ✓ Phase 4B CoordSystem complete for in-tree scope; post-Phase-6 developer extension API remains deferred |
 | IPC socket service (`tapid start/stop/ping`) | ✓ Phase 4.5 |
 | Python `DaemonClient` (submit/fetch/set_pipeline/update_config) | ✓ Phase 4.5 |
 

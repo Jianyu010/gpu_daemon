@@ -80,6 +80,11 @@ D/E/F immediately after).
 Kernels (5.0-B) consume ModelConfig dimensions as `KernelParams` fields. They stride through
 the fixed-size buffer using runtime dims, never exceeding the compile-time capacity.
 
+5.0-I is a separate scheduling concern (not part of the memory layout descriptor): how producer
+tiles are *ordered* to unblock the next GEMM soonest, and how a two-input op depends on *two*
+producer stages. It carries HIGH refactor risk for the dependency-model half (5.0-I.2) and is
+listed last because it builds on the existing stripe scoreboard rather than the new descriptor structs.
+
 ---
 
 ### 5.0-A: ModelConfig
@@ -428,6 +433,121 @@ rewrite later.
 
 **Boundary:** This is not continuous batching. No dynamic admission, no per-request KV slot
 recycling, no decode scheduler. Those remain Phase 5.5-E.
+
+---
+
+### 5.0-I: Stripe-Priority Dispatch Ordering and Multi-Producer Dependencies
+
+**What:** Two related scheduling concerns that surface as soon as one GEMM's output feeds the
+next GEMM. (1) A host-side **emission-order policy** so a producer stage's tiles complete in
+the order that unblocks the most downstream tiles soonest. (2) A **multi-producer dependency**
+extension so a two-input op (e.g. `S = Q·Kᵀ`) can wait on stripes from two different producer
+stages — the current dependency model is strictly linear and cannot express this.
+
+**Background — what already exists (do not rebuild):** The stripe-level scoreboard is already
+live. `StageDependency = {TileLocal, RowStripe, CrossStripe, FullBarrier}` (`buffer_types.cuh`),
+per-stage `stage_row_finished[stage][row]` / `stage_col_finished[stage][col]` counters, and
+`IsWaitingJobReady` (`scheduler_daemons.cu`) which pops a parked job the moment its producer
+stripe is complete. Stage-1+ jobs park in `ScoreBoard::waiting_list`; `ScoreBoardWatcher` →
+`PromoteReadyWaitingJobs` promotes them into per-worker `PromotionQueue`s (drained before the
+main `JobQueue`). The dependency *test* exists; the two items below are the *ordering policy*
+on top of it and the *multi-source* extension underneath it.
+
+#### 5.0-I.1 — Emission-order policy (low risk, JobIssuer-only)
+
+To compute output tile (i,j) of the next GEMM `C = A·B`, you need **row-stripe i of A** and
+**col-stripe j of B**. So the order in which a *producer* stage's tiles finish determines how
+early downstream tiles unblock. With `N_WORKERS_PER_DEVICE` workers draining a FIFO in parallel,
+emission order does not strictly serialize completion, but it *biases the completion rate* of
+whole stripes — enough to shorten the cross-stage critical path.
+
+**The rule (complete for transformer dataflow):**
+
+> **Emit a producer's tiles row-major if its output is a *left* operand downstream;
+> column-major if its output is a *right* operand downstream.**
+
+This single rule covers all three consumption shapes:
+
+| Step-2 shape | What unblocks a step-2 tile | Step-1 emission order |
+|---|---|---|
+| step-1 output is step-2's **left** operand | a completed **row**-stripe | **row-major** |
+| step-1 output is step-2's **right** operand | a completed **col**-stripe | **column-major** |
+| step-2 = matmul of **two** step-1 outputs | left's row-stripe + right's col-stripe | the matmul that produced the **left** → row-major; the one that produced the **right** → column-major |
+
+The third row needs no special handling because the two operands come from **two different
+producer matmuls**, each with a single downstream role. Each producer optimizes its own axis;
+there is no conflict.
+
+**The one case the rule does not cover** — a *single* output consumed as a left operand by one
+matmul **and** a right operand by another (a fan-out conflict). Only then would a blended
+"L-shaped" emission order (emit row k and col k together so row-stripe k and col-stripe k both
+close at step k) be needed, at the cost of each stripe closing later than under single-axis
+priority. **This pattern does not occur in standard transformer dataflow** — activations are
+almost always left operands; the right-operand activations (`K` in `Q·Kᵀ`, `V` in `P·V`) each
+come from their own projection and are not reused as a left operand elsewhere. Recorded only so
+a future non-transformer graph does not silently hit it.
+
+**Predictability — fully host-schedulable.** The tile graph is static given matrix dims + tile
+sizes, so JobIssuer knows every (row,col) tile and the downstream operand role before emission.
+The axis choice is a property of the producer stage, derived from its consumer's operand role;
+it is **orthogonal** to the `StageDependency` value (which gates readiness) and lives entirely in
+emission order. MoE does **not** break this: token→expert routing is data-dependent only in
+*how many* row-blocks an activation matrix has, never in *which axis* a matrix is ordered by —
+that axis comes from the matrix's static operand role (routed activations = left, expert weights
+= right). JobIssuer reads `BatchContext.n_tokens_per_expert` (after routing, before emission), so
+by emit time the count is known; the ordering rule is unaffected by routing outcome.
+
+**How:**
+- Add a 1-byte `EmitOrder` tag to `StageDirective` using the existing free `reserved0` byte
+  (currently `uint8_t reserved0` at `buffer_types.cuh:76`; `static_assert(sizeof(StageDirective)
+  == 20)` is preserved — no ABI growth):
+  ```cpp
+  enum class EmitOrder : uint8_t { RowMajor, ColMajor, LShaped };
+  // StageDirective: replace `uint8_t reserved0;` with `EmitOrder emit_order;`
+  ```
+- Host sets `emit_order` when building the `PipelineDescriptor`, derived from the downstream
+  consumer's operand role for this stage's output.
+- JobIssuer's tile-emission loop (`scheduler_daemons.cu` ~line 403, where `j.stage_idx` is set)
+  orders enqueues by the tagged axis instead of a fixed traversal.
+
+**Risk:** Low. Pure emission-order change + 1 repurposed byte. No kernel change, no scoreboard
+change. Can land independently and incrementally (default `RowMajor` = current behavior is
+already row-stripe-friendly).
+
+#### 5.0-I.2 — Multi-producer dependency (HIGH refactor risk; structural)
+
+**The gap:** The readiness test assumes a **linear chain** — `IsWaitingJobReady` computes
+`prev_stage = stage_idx - 1` (single source) and `CrossStripe` checks the row **and** col of
+*that one* stage (`scheduler_daemons.cu:556-571`). A two-input op whose operands come from **two
+different** producer stages — `S = Q·Kᵀ` (Q from one projection stage, K from another), SwiGLU
+(`gate` and `up` from two GEMMs), residual add (sublayer out + residual) — needs "row-stripe of
+stage A **and** col-stripe of stage B." The current model **cannot express** this.
+
+5.0-C adds `Job.secondary_input` (the *pointer* to the second operand) but does **not** add its
+*dependency*. So a two-input op today would either over-synchronize (FullBarrier on the single
+prev_stage) or read a not-yet-produced secondary input. This item closes that.
+
+**How (design; implement when the first two-input op lands — FlashAttn 5.3 fuses QKV and sidesteps
+it, so the first real consumer is likely SwiGLU/residual in 5.1/5.5-C):**
+- Carry a **second source-stage index** for stage-1+ jobs (and optionally a per-operand axis):
+  e.g. `uint8_t primary_src_stage`, `uint8_t secondary_src_stage` on `Job` (or in the
+  `StageDirective` stage binding), replacing the implicit `stage_idx - 1`.
+- Extend `IsWaitingJobReady` to AND the readiness of both sources, each against its own axis:
+  primary's row-stripe **and** secondary's col-stripe (for a `Q·Kᵀ`-shaped consumer), or both
+  tile-local (for element-wise SwiGLU/residual).
+- Keep the single-source linear path as the default (`secondary_src_stage == UINT8_MAX` → behave
+  exactly as today). Backward compatible.
+
+**Why high refactor risk:** This touches the readiness predicate every parked job passes through
+and the `Job`/`StageDirective` source-stage encoding. Adding it after multiple two-input ops are
+already wired = re-touching every two-input stage's construction and the watcher simultaneously.
+Deciding the encoding now (even if the predicate extension lands with the first consumer) keeps it
+a localized change. Note this also generalizes the pipeline from a strict chain toward a small
+static DAG — keep it *static* (host-declared edges), not a dynamic graph runtime.
+
+**Dependency:** 5.0-C (secondary_input pointer must exist before its dependency is meaningful).
+Pairs with 5.0-I.1 (the per-operand axis tag is shared between emission ordering and the
+multi-source readiness check).
 
 ---
 
@@ -1030,3 +1150,9 @@ New invariants added in Phase 5:
   `secondary_input` reads with a nullptr check.
 - FlashAttn inner KV loop must accept `KVPageTable* pgt`; pass nullptr at prototype stage.
   Do not hardcode dense-array assumption into the loop structure.
+- Producer emission order is keyed on the downstream operand role: row-major if the output is a
+  left operand, column-major if a right operand (5.0-I.1). This is orthogonal to `StageDependency`
+  and must not be conflated with it.
+- The cross-stage dependency model is no longer assumed strictly linear: any op whose operands
+  come from two different producer stages must declare both source stages explicitly; the
+  `stage_idx - 1` single-source path is the backward-compatible default only (5.0-I.2).

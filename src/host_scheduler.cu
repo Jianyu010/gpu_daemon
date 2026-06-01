@@ -172,6 +172,9 @@ void HostScheduler::Shutdown()
         if (agents_[i]) agents_[i]->Stop();
     }
     for (int i = 0; i < N_DEVICES; i++) {
+        if (agents_[i]) agents_[i]->StopAllThreads();
+    }
+    for (int i = 0; i < N_DEVICES; i++) {
         agents_[i].reset();
     }
 

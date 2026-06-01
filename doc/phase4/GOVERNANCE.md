@@ -14,7 +14,8 @@ Phase 4B  (device → host/peer): GPU detects condition → initiates coordinate
 ```
 
 Both directions are non-blocking to ongoing compute. Phase 4A is complete. Phase 4B
-generalizes the existing HelpSystem into a registry-driven framework.
+has also landed for the in-tree scope: the existing HelpSystem has been generalized into
+a compiled CoordSystem dispatch surface, with `ExpertShare` preserving the old behavior.
 
 **Why device-initiated matters:**
 
@@ -38,7 +39,7 @@ Detection + initiation latency ≈ 0. Host involvement is off the critical path.
                                  Status: COMPLETE (2026-05-29, 9/9 E2E PASS)
 
 4B   CoordSystem               — device-initiated reactive; registry-driven coordination
-                                 Status: NOT STARTED
+                                 Status: COMPLETE (in-tree scope, 2026-05-31)
 ```
 
 ---
@@ -77,6 +78,11 @@ connections; per-client handler threads dispatch to `HostScheduler` methods. Pyt
 
 See [phase4b/OVERVIEW.md](phase4b/OVERVIEW.html) and [phase4b/PROGRESS.md](phase4b/PROGRESS.html).
 
+**Status:** Complete for the in-tree scope. Merged to `main` via Phase 4B CoordSystem
+updates (`cc73492`). Live-GPU validation recorded in Phase 4B progress: `phase4-e2e`
+4/4 PASS, `ipc-e2e` 9/9 PASS, and `coord-e2e` TestEcho lifecycle PASS on Node_H200
+(L20X `sm_89`, CUDA 13.0).
+
 **Summary:** Extract the generic protocol machinery from `HelpRequester`/`HelpProvider`/
 `HelpGrantTracker` daemons into two registries:
 
@@ -88,8 +94,8 @@ See [phase4b/OVERVIEW.md](phase4b/OVERVIEW.html) and [phase4b/PROGRESS.md](phase
   (cudaMemcpyPeerAsync, page table updates, etc.) delegated by GPU.
 
 The existing MoE expert-sharing behavior is ported onto the compiled registry as
-`CoordType::ExpertShare` with identical logic. Zero behavioral change to existing paths;
-all E2E tests must pass.
+`CoordType::ExpertShare` with identical logic. Existing ExpertShare behavior is preserved
+and covered by the Phase 4B validation suite.
 
 Phase 4B follows the same model as `WorkerDispatch` and `ControlDispatch`: the registry is
 compiled into TAPID, and runtime state selects an already-compiled case. It does not add

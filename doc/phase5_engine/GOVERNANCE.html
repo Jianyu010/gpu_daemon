@@ -1,0 +1,1475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phase 5 — Engine Building: Governance Plan</title>
+
+<style>
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
+</style>
+
+</head>
+<body>
+<div class="topbar">
+  <a href="../grand_roadmap.html">↖ Grand Roadmap</a>
+<span class="sep">|</span> <a href="OVERVIEW.html">↖ phase5_engine</a>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">Phase 5 — Engine Building: Governance Plan</span>
+  <a class="md-link" href="GOVERNANCE.md" title="View markdown source">source .md</a>
+</div>
+<div class="content">
+<h1 id="phase-5--engine-building-governance-plan">Phase 5 — Engine
+Building: Governance Plan</h1>
+<p><strong>Goal:</strong> Turn TAPID from a dispatch infrastructure into
+a minimal single-node LLM inference engine. One transformer layer, one
+forward pass, real weights, stable output contract.</p>
+<hr />
+<h2 id="guiding-principles">Guiding Principles</h2>
+<p><strong>Prototype scope.</strong> Target: one transformer layer
+end-to-end, single forward pass, real weights, stable output contract.
+Full correctness harness, numerical tolerance tracking, and competitive
+benchmarking are moved to Phase 5.6 so Phase 5 can focus on the runtime
+substrate. Multi-layer, KV cache, decode loop, tokenizer, quantization
+are explicitly deferred.</p>
+<p><strong>Architecture-neutral core.</strong> TAPID should not encode
+LLaMA, DeepSeek, or any other model family into core structs or dispatch
+logic. Core concepts are generic: model dimensions, tensor descriptors,
+weight roles, dtype, stage bindings, and scheduling metadata.
+Model-specific checkpoint names and graph quirks live in
+adapters/manifests.</p>
+<p><strong>Concrete testbed.</strong> The first testbed is
+DeepSeek-v2-lite because it is local, lightweight enough for iteration,
+and MoE-shaped enough to exercise TAPID's expert-parallel coordination.
+The DeepSeek adapter is allowed to know DeepSeek tensor names and
+routing details; the runtime is not.</p>
+<p><strong>No massive refactors later.</strong> Several architectural
+decisions — if made wrong at prototype stage — require touching every
+kernel, every job creation site, or every buffer allocation when
+production features are added. These decisions are identified below as
+<strong>HIGH refactor risk</strong> and must be made correctly now even
+though their full benefit appears only later.</p>
+<p><strong>Production-extensible.</strong> Deferred items (KV cache,
+layer loop, residuals, decode loop) must be designable on top of the
+prototype substrate without redesigning the substrate. Each deferred
+item includes an <strong>Architecture note</strong> specifying what the
+prototype must leave open to avoid closing the door.</p>
+<hr />
+<h2 id="sub-phase-map">Sub-Phase Map</h2>
+<pre><code>5.0  Structural Foundations      — architectural safety changes; no functional output
+5.1  Func Registry Expansion     — new kernels: norm, activation, positional encoding, embed
+5.2  Weight System               — heterogeneous pool + safetensors loader
+5.3  Attention (FlashAttn)       — the only real prototype blocker
+5.4  End-to-End Integration      — single-layer prototype + minimal Python API
+5.5  Production Extensions       — deferred; design now so adding later is not a refactor
+5.6  Correctness + Benchmarks    — reference comparisons and performance evidence</code></pre>
+<p>Dependency order: <code>5.0 → 5.1 → 5.2 → 5.3 → 5.4</code>. Phase 5.5
+items are independent of each other but all depend on 5.0–5.4 being
+stable.</p>
+<hr />
+<h2 id="phase-50--structural-foundations">Phase 5.0 — Structural
+Foundations</h2>
+<p>No new kernels. No new functionality. Just getting the architecture
+right before any transformer code is written. All items in this group
+carry <strong>HIGH refactor risk</strong> if deferred.</p>
+<h3 id="memory-model-read-this-first">Memory model (read this
+first)</h3>
+<p>TAPID allocates all HBM at <code>tapid start</code>, sized by
+compile-time constants in <code>config.cuh</code>
+(<code>EXPERT_DIM_0</code>, <code>N_LOCAL_EXPERT_PER_DEVICE</code>,
+<code>N_ROWS_BUFFER</code>, etc.). These constants are capacity upper
+bounds — they determine cudaMalloc sizes, struct layouts, and
+shared-memory tiling. They do not change at runtime and do not change
+per-model.</p>
+<p>ModelConfig (5.0-A) is a <strong>partition map</strong>: given the
+fixed pre-allocated HBM, this is how to interpret it for the currently
+loaded model. <code>d_model=4096</code> means "the first 4096 floats of
+each buffer row are live data, even though the buffer has
+EXPERT_DIM_0=8192 floats per row."</p>
+<p>WeightPool (5.0-D) is the concrete partition of the weight HBM
+region: a bump allocator that carves slots of varying shape out of the
+fixed weight buffer and records their
+<code>{offset, rows, cols}</code>.</p>
+<p>TensorDesc / activation arena (5.0-E) and WeightId / WeightRole
+(5.0-F) are the naming and description layers on top of those
+partitions. Together, A + D + E + F form one unified concept:
+<strong>the model memory layout descriptor</strong>. They are presented
+as separate items because they land in different structs and files, but
+they should be designed as a unit (5.0-A first, D/E/F immediately
+after).</p>
+<p>Kernels (5.0-B) consume ModelConfig dimensions as
+<code>KernelParams</code> fields. They stride through the fixed-size
+buffer using runtime dims, never exceeding the compile-time
+capacity.</p>
+<p>5.0-I is a separate scheduling concern (not part of the memory layout
+descriptor): how producer tiles are <em>ordered</em> to unblock the next
+GEMM soonest, and how a two-input op depends on <em>two</em> producer
+stages. It carries HIGH refactor risk for the dependency-model half
+(5.0-I.2) and is listed last because it builds on the existing stripe
+scoreboard rather than the new descriptor structs.</p>
+<hr />
+<h3 id="50-a-modelconfig">5.0-A: ModelConfig</h3>
+<p><strong>What:</strong> New struct <code>ModelConfig</code> carrying
+all per-model dimension constants: <code>d_model</code>,
+<code>n_heads</code>, <code>d_head</code>, <code>d_ffn</code>,
+<code>n_layers</code>, <code>vocab_size</code>,
+<code>seq_len_max</code>, <code>norm_eps</code>.</p>
+<p><strong>What for:</strong> Single source of truth for how the fixed
+HBM allocation is partitioned for the loaded model. Currently
+<code>EXPERT_DIM_0 = EXPERT_DIM_1 = 8192</code> is hardcoded as both
+capacity bound and stride in <code>config.cuh</code>. Different models
+(LLaMA-7B: d_model=4096 d_ffn=11008, LLaMA-65B: d_model=8192) need
+different strides at runtime. ModelConfig separates "capacity"
+(compile-time, unchanged) from "active shape" (runtime, per-model).</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>New file <code>include/model_config.h</code> (plain C++ struct, no
+CUDA headers needed).</li>
+<li>Host populates from checkpoint metadata at model load time.</li>
+<li>Device receives via <code>DeviceConfig</code> pointer
+(pinned-mapped, written once at model load, read-only during inference;
+updated on model swap).</li>
+<li><code>config.cuh</code> compile-time constants
+(<code>EXPERT_DIM_0</code>, <code>EXPERT_DIM_1</code>) stay as HBM
+capacity caps and maximum buffer sizing. ModelConfig carries the actual
+live dimensions.</li>
+<li>Invariant: <code>model_config.d_model &lt;= EXPERT_DIM_0</code> must
+hold or model load is rejected.</li>
+</ul>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> ModelConfig <span class="op">{</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> d_model<span class="op">;</span>       <span class="co">// hidden dimension (e.g. 4096, 8192)</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> n_heads<span class="op">;</span>       <span class="co">// number of attention heads</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> d_head<span class="op">;</span>        <span class="co">// head dimension = d_model / n_heads</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> d_ffn<span class="op">;</span>         <span class="co">// FFN intermediate dimension (e.g. 11008 for LLaMA-7B)</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> n_layers<span class="op">;</span>      <span class="co">// transformer depth</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> vocab_size<span class="op">;</span>    <span class="co">// embedding table rows</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> seq_len_max<span class="op">;</span>   <span class="co">// maximum sequence length (caps buffer allocation)</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">float</span>    norm_eps<span class="op">;</span>      <span class="co">// RMSNorm / LayerNorm epsilon</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><strong>Why:</strong> Everything downstream (kernels, buffer
+allocation, weight loading) depends on these dimensions. Defining them
+here first prevents ad-hoc constants scattered across files.</p>
+<hr />
+<h3 id="50-b-runtime-kernel-dimensions">5.0-B: Runtime Kernel
+Dimensions</h3>
+<p><strong>What:</strong> Replace the hardcoded
+<code>EXPERT_DIM_0</code> / <code>EXPERT_DIM_1</code> references inside
+kernel implementations with runtime parameters passed through
+<code>KernelParams</code>.</p>
+<p><strong>What for:</strong> Currently <code>gemm.cu</code> has
+<code>const uint32_t K = EXPERT_DIM_0; N = EXPERT_DIM_1</code> and
+<code>softmax.cu</code> loops <code>for c in EXPERT_DIM_1</code>. This
+means recompiling changes the model dimension — no runtime flexibility.
+Fix makes all kernels model-agnostic.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li><code>GemmParams</code> already has 4 × uint32_t slots
+(<code>tile_m, tile_n, tile_k, split_k</code>). Add <code>k_dim</code>
+and <code>n_dim</code> fields (repurpose <code>split_k</code> or expand
+the union — <code>KernelParams.raw[4]</code> has room).</li>
+<li>Softmax: add <code>col_dim</code> to
+<code>NormParams.vector_width</code> (field already exists and is unused
+in production; clarify naming).</li>
+<li>Tiling constants (<code>ROW_DIM_PER_BLOCK = 128</code>,
+<code>COL_DIM_PER_BLOCK = 128</code>, <code>BK = 16</code>) stay
+compile-time — they determine shared memory layout and cannot be
+runtime-variable without dynamic shared memory (acceptable trade-off;
+these are performance constants not model constants).</li>
+<li>All kernel call sites that build <code>StageDirective</code> must
+populate <code>k_dim</code> / <code>n_dim</code> from
+<code>ModelConfig</code>.</li>
+</ul>
+<p><strong>Concrete GemmParams layout (proposed):</strong></p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> GemmParams <span class="op">{</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> tile_m<span class="op">;</span>    <span class="co">// output tile height (rows)</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> tile_n<span class="op">;</span>    <span class="co">// output tile width  (cols)</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> k_dim<span class="op">;</span>     <span class="co">// inner dimension K  (was hardcoded EXPERT_DIM_0)</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> n_dim<span class="op">;</span>     <span class="co">// output width N     (was hardcoded EXPERT_DIM_1)</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><strong>Why high refactor risk:</strong> Every kernel reads these
+constants. Every <code>StageDirective</code> creation site sets them. If
+changed later: every kernel file + every test + every E2E case needs
+touching simultaneously. Cost of doing it now: one pass through kernels
++ one pass through StageDirective construction. Cost of doing it at
+layer 3 of a transformer debug session: catastrophic.</p>
+<hr />
+<h3 id="50-c-job-secondary-input">5.0-C: Job Secondary Input</h3>
+<p><strong>What:</strong> Add <code>const float* secondary_input</code>
+field to <code>Job</code> struct, defaulting to
+<code>nullptr</code>.</p>
+<p><strong>What for:</strong> Several transformer operations require two
+input tensors:</p>
+<ul>
+<li>Residual add: <code>out = sublayer_out + residual</code> — two
+inputs</li>
+<li>SwiGLU: <code>out = SiLU(gate) * up</code> — gate and up are
+separate tensors</li>
+<li>LayerNorm: gamma/beta scale+shift are weight vectors
+(secondary)</li>
+<li>Attention mask (future): bias added to attention scores before
+softmax</li>
+</ul>
+<p><strong>How:</strong></p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> Job <span class="op">{</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ... existing fields ...</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    <span class="at">const</span> <span class="dt">float</span><span class="op">*</span> input<span class="op">;</span>             <span class="co">// primary input (existing)</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">float</span><span class="op">*</span>       output<span class="op">;</span>            <span class="co">// output (existing)</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>    <span class="at">const</span> <span class="dt">float</span><span class="op">*</span> secondary_input<span class="op">;</span>   <span class="co">// NEW — nullptr if unused</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>    <span class="co">// ... rest unchanged ...</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>Kernels that don't use <code>secondary_input</code> ignore it (zero
+runtime cost). Kernels that need it check
+<code>job-&gt;secondary_input != nullptr</code> before reading. No
+change to existing kernel dispatch paths.</p>
+<p><strong>Why high refactor risk:</strong> <code>Job</code> is the core
+dispatch primitive. Every worker kernel receives it, every
+<code>JobIssuer</code> enqueue writes it, every test constructs it.
+Adding a field after the fact = changing all of these simultaneously
+across CUDA and host code. Adding it now with a harmless nullptr default
+= zero-cost forward compatibility.</p>
+<hr />
+<h3 id="50-d-heterogeneous-weight-pool">5.0-D: Heterogeneous Weight
+Pool</h3>
+<p><strong>Design note:</strong> 5.0-D is the concrete implementation of
+how 5.0-A partitions the fixed weight HBM. Design them together:
+ModelConfig defines the dimensions; WeightPool applies those dimensions
+to carve the pre-allocated weight buffer into named slots. Neither is
+useful without the other.</p>
+<p><strong>Impact on JobIssuer and Worker loading:</strong> This is a
+mechanical but mandatory update.</p>
+<ul>
+<li><strong>JobIssuer currently:</strong> sets
+<code>job-&gt;expert = expert_id</code>; workers do
+<code>ExpertMapLocal[expert_id] → weight_ptr (always MATRIX_BYTES stride)</code>.</li>
+<li><strong>JobIssuer after 5.0-D:</strong> sets
+<code>job-&gt;weight_slot_id = slot_id</code>; workers do
+<code>weight_slot_table[slot_id] → {base + byte_offset, rows, cols}</code>.
+The <code>rows</code>/<code>cols</code> are passed to the kernel via
+<code>GemmParams</code> (5.0-B). No change to the dispatch or scheduling
+machinery — only the pointer lookup changes.</li>
+<li>MoE routed experts continue to use <code>job-&gt;expert</code> for
+EP coordination identity; they additionally carry a
+<code>weight_slot_id</code> for the actual weight pointer. These two
+concepts are now distinct: routing identity vs. memory placement.</li>
+</ul>
+<p><strong>What:</strong> Replace <code>ExpertMapLocal</code>'s
+homogeneous allocation
+(<code>MATRIX_BYTES × N_LOCAL_EXPERT_PER_DEVICE</code>) with a
+bump-allocator <code>WeightPool</code> + per-slot
+<code>{byte_offset, rows, cols}</code> metadata.</p>
+<p><strong>What for:</strong> Current allocation assumes every weight
+matrix is <code>EXPERT_DIM_0 × EXPERT_DIM_1</code> (8192 × 8192 = 268 MB
+per "slot"). The compile-time <code>MATRIX_BYTES</code> constant sets
+the stride; kernels assume it. Transformer weight matrices have varying
+shapes and the pre-allocated weight region must be sliced at runtime to
+fit them:</p>
+<table>
+<thead>
+<tr>
+<th>Weight</th>
+<th>Shape (LLaMA-7B)</th>
+<th>Size</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q/K/V projection</td>
+<td>[4096, 128 × n_heads]</td>
+<td>varies</td>
+</tr>
+<tr>
+<td>FFN up / gate</td>
+<td>[4096, 11008]</td>
+<td>176 MB</td>
+</tr>
+<tr>
+<td>FFN down</td>
+<td>[11008, 4096]</td>
+<td>176 MB</td>
+</tr>
+<tr>
+<td>Embedding</td>
+<td>[32000, 4096]</td>
+<td>512 MB</td>
+</tr>
+<tr>
+<td>RMSNorm gamma</td>
+<td>[4096]</td>
+<td>16 KB</td>
+</tr>
+</tbody>
+</table>
+<p>The current allocator cannot represent these shapes. Kernels receive
+only a base pointer and assume <code>EXPERT_DIM_0 × EXPERT_DIM_1</code>
+strides — wrong for any non-square weight.</p>
+<p><strong>How:</strong></p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Host-side (device_agent.cu)</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> WeightPool <span class="op">{</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">float</span><span class="op">*</span>  base<span class="op">;</span>       <span class="co">// one cudaMalloc covering all model weights</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">size_t</span>  capacity<span class="op">;</span>   <span class="co">// total bytes allocated</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">size_t</span>  cursor<span class="op">;</span>     <span class="co">// bump pointer, advances on each Alloc</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> WeightSlot <span class="op">{</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">size_t</span>   byte_offset<span class="op">;</span> <span class="co">// from pool.base</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> rows<span class="op">;</span></span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> cols<span class="op">;</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>    <span class="co">// name/id table maintained on host; device receives base + slot lookup table</span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a><span class="co">// Allocation:</span></span>
+<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a><span class="dt">size_t</span> WeightPool<span class="op">::</span>Alloc<span class="op">(</span><span class="dt">uint32_t</span> rows<span class="op">,</span> <span class="dt">uint32_t</span> cols<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-17"><a href="#cb5-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">size_t</span> off <span class="op">=</span> cursor<span class="op">;</span></span>
+<span id="cb5-18"><a href="#cb5-18" aria-hidden="true" tabindex="-1"></a>    cursor <span class="op">+=</span> rows <span class="op">*</span> cols <span class="op">*</span> <span class="kw">sizeof</span><span class="op">(</span><span class="dt">float</span><span class="op">);</span></span>
+<span id="cb5-19"><a href="#cb5-19" aria-hidden="true" tabindex="-1"></a>    cursor <span class="op">=</span> <span class="op">(</span>cursor <span class="op">+</span> <span class="dv">127</span><span class="op">)</span> <span class="op">&amp;</span> <span class="op">~</span><span class="dv">127</span><span class="op">;</span>  <span class="co">// 128-byte align for coalescing</span></span>
+<span id="cb5-20"><a href="#cb5-20" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> off<span class="op">;</span></span>
+<span id="cb5-21"><a href="#cb5-21" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb5-22"><a href="#cb5-22" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-23"><a href="#cb5-23" aria-hidden="true" tabindex="-1"></a><span class="co">// Kernel receives:</span></span>
+<span id="cb5-24"><a href="#cb5-24" aria-hidden="true" tabindex="-1"></a><span class="dt">float</span><span class="op">*</span> weight_ptr <span class="op">=</span> <span class="op">(</span><span class="dt">float</span><span class="op">*)((</span><span class="dt">uint8_t</span><span class="op">*)</span>pool<span class="op">.</span>base <span class="op">+</span> slot<span class="op">.</span>byte_offset<span class="op">);</span></span>
+<span id="cb5-25"><a href="#cb5-25" aria-hidden="true" tabindex="-1"></a><span class="co">// + slot.rows, slot.cols passed via GemmParams (5.0-B)</span></span></code></pre></div>
+<p>No deallocation during inference — bump allocator is correct because
+weights are static. Cursor reset only on model unload.</p>
+<p><strong>Architecture note for KV cache (Phase 5.5):</strong> KV cache
+requires dynamic alloc/free. Do NOT use the weight bump allocator for
+KV. KV cache gets a separate VMM-paged allocator (see Phase 5.5-A). The
+WeightPool is static-only by design.</p>
+<p><strong>Why high refactor risk:</strong> <code>ExpertMapLocal</code>
+allocation, <code>device_agent.cu</code> init, the swap region
+(<code>d_swapBuf_</code>), and all expert-lookup paths in
+<code>coordinate_daemons.cu</code> all assume uniform
+<code>MATRIX_BYTES</code>. Changing this later = touching all of these.
+Changing it now as part of the weight-loading infrastructure = natural
+evolution.</p>
+<hr />
+<h3 id="50-e-tensordesc-and-activation-arena">5.0-E: TensorDesc and
+Activation Arena</h3>
+<p><strong>Grouping note (5.0-A / 5.0-E / 5.0-F):</strong> These three
+items are facets of the same concept — the model memory layout
+descriptor. 5.0-A names the scalar dimensions; 5.0-E describes the named
+intermediate activation tensors that live in the activation arena; 5.0-F
+describes the named weight tensors that live in the WeightPool. Together
+they form the complete picture of what data exists, where it lives, and
+what shape it has. The split into three items reflects that they land in
+different files, not that they are independent design problems.</p>
+<p><strong>What:</strong> Add a minimal tensor descriptor layer for
+activation and intermediate buffers:
+<code>{slot, dtype, rows, cols, stride, role}</code> plus a static
+activation arena allocated at model load time. The arena itself is a
+fixed HBM region (sized by compile-time constants); TensorDesc describes
+how to interpret a named slice of that arena for the current model.</p>
+<p><strong>What for:</strong> The current runtime mostly models "one
+matrix flowing through stages." A transformer graph has multiple named
+tensors: token IDs, embeddings, norm outputs, Q/K/V, attention output,
+FFN gate/up/down, logits, and later residual/KV tensors. Without
+descriptors, every new operation must smuggle meaning through buffer
+order and implicit shape conventions.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Keep allocation simple: one activation arena per device, fixed
+capacity, no <code>cudaMalloc</code> during inference.</li>
+<li>Use descriptors to describe live slices of the arena.</li>
+<li>Keep the first graph static and small. This is not a general dynamic
+graph runtime.</li>
+<li>Compile-time constants remain capacity limits; runtime descriptors
+carry actual shape.</li>
+</ul>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> TensorRole <span class="op">:</span> <span class="dt">uint16_t</span> <span class="op">{</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>    TokenIds<span class="op">,</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>    Hidden<span class="op">,</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>    Norm<span class="op">,</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>    Q<span class="op">,</span></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>    K<span class="op">,</span></span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a>    V<span class="op">,</span></span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a>    AttentionOut<span class="op">,</span></span>
+<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a>    FfnGate<span class="op">,</span></span>
+<span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a>    FfnUp<span class="op">,</span></span>
+<span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a>    FfnOut<span class="op">,</span></span>
+<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a>    Logits<span class="op">,</span></span>
+<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb6-14"><a href="#cb6-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-15"><a href="#cb6-15" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> TensorDesc <span class="op">{</span></span>
+<span id="cb6-16"><a href="#cb6-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> slot<span class="op">;</span></span>
+<span id="cb6-17"><a href="#cb6-17" aria-hidden="true" tabindex="-1"></a>    DType    dtype<span class="op">;</span></span>
+<span id="cb6-18"><a href="#cb6-18" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> rows<span class="op">;</span></span>
+<span id="cb6-19"><a href="#cb6-19" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> cols<span class="op">;</span></span>
+<span id="cb6-20"><a href="#cb6-20" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> stride<span class="op">;</span></span>
+<span id="cb6-21"><a href="#cb6-21" aria-hidden="true" tabindex="-1"></a>    TensorRole role<span class="op">;</span></span>
+<span id="cb6-22"><a href="#cb6-22" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><strong>Why high refactor risk:</strong> If the prototype hardcodes
+the old linear buffer flow, adding SwiGLU, residuals, logits, KV cache,
+or batching later becomes a rewrite of the graph plumbing. A small
+descriptor layer now keeps those additions local.</p>
+<hr />
+<h3 id="50-f-weight-identity-and-stage-binding">5.0-F: Weight Identity
+and Stage Binding</h3>
+<p><strong>What:</strong> Separate model weight identity from the old
+<code>expert</code> id. Add generic <code>WeightRole</code> metadata and
+bind pipeline stages to weight slots through an explicit table.</p>
+<p><strong>What for:</strong> LLM weights are not just experts. A model
+has token embeddings, Q/K/V/O projections, FFN gate/up/down projections,
+norm vectors, output heads, router weights, and MoE expert weights. The
+existing <code>expert</code> field is useful for EP coordination, but it
+is too narrow to represent the full model.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Host owns a <code>WeightId -&gt; WeightSlot</code> table.</li>
+<li>Each <code>WeightId</code> carries
+<code>{role, layer_idx, expert_id_or_none, shape, dtype, placement}</code>.</li>
+<li><code>StageDirective</code> or job construction uses an explicit
+weight reference instead of relying on <code>job-&gt;expert</code> for
+every operation.</li>
+<li>MoE expert weights may still map into the expert coordination path;
+dense weights do not.</li>
+</ul>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> WeightRole <span class="op">:</span> <span class="dt">uint16_t</span> <span class="op">{</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>    TokEmbed<span class="op">,</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>    QProj<span class="op">,</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>    KProj<span class="op">,</span></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>    VProj<span class="op">,</span></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>    OProj<span class="op">,</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>    Router<span class="op">,</span></span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a>    ExpertGate<span class="op">,</span></span>
+<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a>    ExpertUp<span class="op">,</span></span>
+<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a>    ExpertDown<span class="op">,</span></span>
+<span id="cb7-11"><a href="#cb7-11" aria-hidden="true" tabindex="-1"></a>    DenseGate<span class="op">,</span></span>
+<span id="cb7-12"><a href="#cb7-12" aria-hidden="true" tabindex="-1"></a>    DenseUp<span class="op">,</span></span>
+<span id="cb7-13"><a href="#cb7-13" aria-hidden="true" tabindex="-1"></a>    DenseDown<span class="op">,</span></span>
+<span id="cb7-14"><a href="#cb7-14" aria-hidden="true" tabindex="-1"></a>    RmsNorm<span class="op">,</span></span>
+<span id="cb7-15"><a href="#cb7-15" aria-hidden="true" tabindex="-1"></a>    LmHead<span class="op">,</span></span>
+<span id="cb7-16"><a href="#cb7-16" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb7-17"><a href="#cb7-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-18"><a href="#cb7-18" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> WeightMeta <span class="op">{</span></span>
+<span id="cb7-19"><a href="#cb7-19" aria-hidden="true" tabindex="-1"></a>    WeightRole role<span class="op">;</span></span>
+<span id="cb7-20"><a href="#cb7-20" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> layer_idx<span class="op">;</span></span>
+<span id="cb7-21"><a href="#cb7-21" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> expert_id<span class="op">;</span>      <span class="co">// UINT32_MAX for non-expert weights</span></span>
+<span id="cb7-22"><a href="#cb7-22" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> rows<span class="op">;</span></span>
+<span id="cb7-23"><a href="#cb7-23" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> cols<span class="op">;</span></span>
+<span id="cb7-24"><a href="#cb7-24" aria-hidden="true" tabindex="-1"></a>    DType dtype<span class="op">;</span></span>
+<span id="cb7-25"><a href="#cb7-25" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> owner_device<span class="op">;</span>   <span class="co">// placement policy, not math identity</span></span>
+<span id="cb7-26"><a href="#cb7-26" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p><strong>Memory note:</strong> The compile-time function registry is
+not the HBM problem. Kernels add code size; weights and activation
+arenas consume model-scale memory. Phase 5 should therefore optimize
+weight placement, not worry about registering all needed
+<code>FuncType</code>s. For MoE models, full expert replication on every
+GPU should not be the default. Load the prototype-required layer/expert
+subset first, and keep placement metadata capable of sharding later.</p>
+<hr />
+<h3 id="50-g-dtype-policy">5.0-G: Dtype Policy</h3>
+<p><strong>What:</strong> Add an explicit dtype enum to model, tensor,
+and weight metadata.</p>
+<p><strong>What for:</strong> The current compute path is mostly
+<code>float*</code>, but real checkpoints commonly store BF16 or FP16
+tensors, and future quantized checkpoints require more metadata. Even if
+the prototype converts everything to F32 for simplicity, the loader
+should not erase source dtype knowledge.</p>
+<p><strong>How:</strong></p>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> DType <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>    F32<span class="op">,</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>    F16<span class="op">,</span></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a>    BF16<span class="op">,</span></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>    I8<span class="op">,</span></span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a>    Q4<span class="op">,</span></span>
+<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a>    Unknown<span class="op">,</span></span>
+<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>Prototype rule: source <code>BF16</code>/<code>F16</code> may be
+converted to <code>F32</code> on load; descriptors still record both
+source dtype and resident dtype. Quantized dtypes remain post-5.5.</p>
+<hr />
+<h3 id="50-h-static-batching-metadata">5.0-H: Static Batching
+Metadata</h3>
+<p><strong>What:</strong> Make batch metadata explicit while
+implementing only <code>batch=1</code> first.</p>
+<p><strong>What for:</strong> Batching flexibility becomes painful if
+tensor shape is assumed to be just <code>[seq, hidden]</code>. Even a
+fixed small batch wants row offsets, sequence lengths, and per-sequence
+status. Continuous batching is deferred, but static batch shape should
+not require an ABI rewrite later.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Extend <code>BatchContext</code> with <code>batch_size</code>,
+<code>seq_lens[]</code>, and row offsets within activation tensors.</li>
+<li>Prototype sets <code>batch_size = 1</code>.</li>
+<li>Fixed small batches can reuse the same descriptors before
+KV-cache-backed continuous batching is implemented.</li>
+</ul>
+<p><strong>Boundary:</strong> This is not continuous batching. No
+dynamic admission, no per-request KV slot recycling, no decode
+scheduler. Those remain Phase 5.5-E.</p>
+<hr />
+<h3
+id="50-i-stripe-priority-dispatch-ordering-and-multi-producer-dependencies">5.0-I:
+Stripe-Priority Dispatch Ordering and Multi-Producer Dependencies</h3>
+<p><strong>What:</strong> Two related scheduling concerns that surface
+as soon as one GEMM's output feeds the next GEMM. (1) A host-side
+<strong>emission-order policy</strong> so a producer stage's tiles
+complete in the order that unblocks the most downstream tiles soonest.
+(2) A <strong>multi-producer dependency</strong> extension so a
+two-input op (e.g. <code>S = Q·Kᵀ</code>) can wait on stripes from two
+different producer stages — the current dependency model is strictly
+linear and cannot express this.</p>
+<p><strong>Background — what already exists (do not rebuild):</strong>
+The stripe-level scoreboard is already live.
+<code>StageDependency = {TileLocal, RowStripe, CrossStripe, FullBarrier}</code>
+(<code>buffer_types.cuh</code>), per-stage
+<code>stage_row_finished[stage][row]</code> /
+<code>stage_col_finished[stage][col]</code> counters, and
+<code>IsWaitingJobReady</code> (<code>scheduler_daemons.cu</code>) which
+pops a parked job the moment its producer stripe is complete. Stage-1+
+jobs park in <code>ScoreBoard::waiting_list</code>;
+<code>ScoreBoardWatcher</code> → <code>PromoteReadyWaitingJobs</code>
+promotes them into per-worker <code>PromotionQueue</code>s (drained
+before the main <code>JobQueue</code>). The dependency <em>test</em>
+exists; the two items below are the <em>ordering policy</em> on top of
+it and the <em>multi-source</em> extension underneath it.</p>
+<h4 id="50-i1--emission-order-policy-low-risk-jobissuer-only">5.0-I.1 —
+Emission-order policy (low risk, JobIssuer-only)</h4>
+<p>To compute output tile (i,j) of the next GEMM <code>C = A·B</code>,
+you need <strong>row-stripe i of A</strong> and <strong>col-stripe j of
+B</strong>. So the order in which a <em>producer</em> stage's tiles
+finish determines how early downstream tiles unblock. With
+<code>N_WORKERS_PER_DEVICE</code> workers draining a FIFO in parallel,
+emission order does not strictly serialize completion, but it <em>biases
+the completion rate</em> of whole stripes — enough to shorten the
+cross-stage critical path.</p>
+<p><strong>The rule (complete for transformer dataflow):</strong></p>
+<blockquote>
+<p><strong>Emit a producer's tiles row-major if its output is a
+<em>left</em> operand downstream; column-major if its output is a
+<em>right</em> operand downstream.</strong></p>
+</blockquote>
+<p>This single rule covers all three consumption shapes:</p>
+<table>
+<thead>
+<tr>
+<th>Step-2 shape</th>
+<th>What unblocks a step-2 tile</th>
+<th>Step-1 emission order</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>step-1 output is step-2's <strong>left</strong> operand</td>
+<td>a completed <strong>row</strong>-stripe</td>
+<td><strong>row-major</strong></td>
+</tr>
+<tr>
+<td>step-1 output is step-2's <strong>right</strong> operand</td>
+<td>a completed <strong>col</strong>-stripe</td>
+<td><strong>column-major</strong></td>
+</tr>
+<tr>
+<td>step-2 = matmul of <strong>two</strong> step-1 outputs</td>
+<td>left's row-stripe + right's col-stripe</td>
+<td>the matmul that produced the <strong>left</strong> → row-major; the
+one that produced the <strong>right</strong> → column-major</td>
+</tr>
+</tbody>
+</table>
+<p>The third row needs no special handling because the two operands come
+from <strong>two different producer matmuls</strong>, each with a single
+downstream role. Each producer optimizes its own axis; there is no
+conflict.</p>
+<p><strong>The one case the rule does not cover</strong> — a
+<em>single</em> output consumed as a left operand by one matmul
+<strong>and</strong> a right operand by another (a fan-out conflict).
+Only then would a blended "L-shaped" emission order (emit row k and col
+k together so row-stripe k and col-stripe k both close at step k) be
+needed, at the cost of each stripe closing later than under single-axis
+priority. <strong>This pattern does not occur in standard transformer
+dataflow</strong> — activations are almost always left operands; the
+right-operand activations (<code>K</code> in <code>Q·Kᵀ</code>,
+<code>V</code> in <code>P·V</code>) each come from their own projection
+and are not reused as a left operand elsewhere. Recorded only so a
+future non-transformer graph does not silently hit it.</p>
+<p><strong>Predictability — fully host-schedulable.</strong> The tile
+graph is static given matrix dims + tile sizes, so JobIssuer knows every
+(row,col) tile and the downstream operand role before emission. The axis
+choice is a property of the producer stage, derived from its consumer's
+operand role; it is <strong>orthogonal</strong> to the
+<code>StageDependency</code> value (which gates readiness) and lives
+entirely in emission order. MoE does <strong>not</strong> break this:
+token→expert routing is data-dependent only in <em>how many</em>
+row-blocks an activation matrix has, never in <em>which axis</em> a
+matrix is ordered by — that axis comes from the matrix's static operand
+role (routed activations = left, expert weights = right). JobIssuer
+reads <code>BatchContext.n_tokens_per_expert</code> (after routing,
+before emission), so by emit time the count is known; the ordering rule
+is unaffected by routing outcome.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Add a 1-byte <code>EmitOrder</code> tag to
+<code>StageDirective</code> using the existing free
+<code>reserved0</code> byte (currently <code>uint8_t reserved0</code> at
+<code>buffer_types.cuh:76</code>;
+<code>static_assert(sizeof(StageDirective) == 20)</code> is preserved —
+no ABI growth):
+<div class="sourceCode" id="cb9"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> EmitOrder <span class="op">:</span> <span class="dt">uint8_t</span> <span class="op">{</span> RowMajor<span class="op">,</span> ColMajor<span class="op">,</span> LShaped <span class="op">};</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="co">// StageDirective: replace `uint8_t reserved0;` with `EmitOrder emit_order;`</span></span></code></pre></div></li>
+<li>Host sets <code>emit_order</code> when building the
+<code>PipelineDescriptor</code>, derived from the downstream consumer's
+operand role for this stage's output.</li>
+<li>JobIssuer's tile-emission loop (<code>scheduler_daemons.cu</code>
+~line 403, where <code>j.stage_idx</code> is set) orders enqueues by the
+tagged axis instead of a fixed traversal.</li>
+</ul>
+<p><strong>Risk:</strong> Low. Pure emission-order change + 1 repurposed
+byte. No kernel change, no scoreboard change. Can land independently and
+incrementally (default <code>RowMajor</code> = current behavior is
+already row-stripe-friendly).</p>
+<h4
+id="50-i2--multi-producer-dependency-high-refactor-risk-structural">5.0-I.2
+— Multi-producer dependency (HIGH refactor risk; structural)</h4>
+<p><strong>The gap:</strong> The readiness test assumes a <strong>linear
+chain</strong> — <code>IsWaitingJobReady</code> computes
+<code>prev_stage = stage_idx - 1</code> (single source) and
+<code>CrossStripe</code> checks the row <strong>and</strong> col of
+<em>that one</em> stage (<code>scheduler_daemons.cu:556-571</code>). A
+two-input op whose operands come from <strong>two different</strong>
+producer stages — <code>S = Q·Kᵀ</code> (Q from one projection stage, K
+from another), SwiGLU (<code>gate</code> and <code>up</code> from two
+GEMMs), residual add (sublayer out + residual) — needs "row-stripe of
+stage A <strong>and</strong> col-stripe of stage B." The current model
+<strong>cannot express</strong> this.</p>
+<p>5.0-C adds <code>Job.secondary_input</code> (the <em>pointer</em> to
+the second operand) but does <strong>not</strong> add its
+<em>dependency</em>. So a two-input op today would either
+over-synchronize (FullBarrier on the single prev_stage) or read a
+not-yet-produced secondary input. This item closes that.</p>
+<p><strong>How (design; implement when the first two-input op lands —
+FlashAttn 5.3 fuses QKV and sidesteps it, so the first real consumer is
+likely SwiGLU/residual in 5.1/5.5-C):</strong></p>
+<ul>
+<li>Carry a <strong>second source-stage index</strong> for stage-1+ jobs
+(and optionally a per-operand axis): e.g.
+<code>uint8_t primary_src_stage</code>,
+<code>uint8_t secondary_src_stage</code> on <code>Job</code> (or in the
+<code>StageDirective</code> stage binding), replacing the implicit
+<code>stage_idx - 1</code>.</li>
+<li>Extend <code>IsWaitingJobReady</code> to AND the readiness of both
+sources, each against its own axis: primary's row-stripe
+<strong>and</strong> secondary's col-stripe (for a
+<code>Q·Kᵀ</code>-shaped consumer), or both tile-local (for element-wise
+SwiGLU/residual).</li>
+<li>Keep the single-source linear path as the default
+(<code>secondary_src_stage == UINT8_MAX</code> → behave exactly as
+today). Backward compatible.</li>
+</ul>
+<p><strong>Why high refactor risk:</strong> This touches the readiness
+predicate every parked job passes through and the
+<code>Job</code>/<code>StageDirective</code> source-stage encoding.
+Adding it after multiple two-input ops are already wired = re-touching
+every two-input stage's construction and the watcher simultaneously.
+Deciding the encoding now (even if the predicate extension lands with
+the first consumer) keeps it a localized change. Note this also
+generalizes the pipeline from a strict chain toward a small static DAG —
+keep it <em>static</em> (host-declared edges), not a dynamic graph
+runtime.</p>
+<p><strong>Dependency:</strong> 5.0-C (secondary_input pointer must
+exist before its dependency is meaningful). Pairs with 5.0-I.1 (the
+per-operand axis tag is shared between emission ordering and the
+multi-source readiness check).</p>
+<hr />
+<h2 id="phase-51--func-registry-expansion">Phase 5.1 — Func Registry
+Expansion</h2>
+<p>New <code>FuncType</code> kernels + <code>REGISTER_WORKER</code>
+entries. No architectural changes required, but Phase 5.0 (specifically
+5.0-B and 5.0-C) should land first so kernels are written correctly from
+the start.</p>
+<hr />
+<h3 id="51-a-rmsnorm--layernorm">5.1-A: RMSNorm / LayerNorm</h3>
+<p><strong>What:</strong> <code>FuncType::RMSNorm</code> (LLaMA-style)
+and optionally <code>FuncType::LayerNorm</code> (GPT-style).</p>
+<p><strong>What for:</strong> Every transformer layer requires a norm
+operation before attention and before FFN. Without it, pre-activation
+values grow unbounded — output is mathematically incorrect even if
+pipeline dispatch is working.</p>
+<ul>
+<li><strong>RMSNorm</strong> (LLaMA, Mistral):
+<code>out[i] = x[i] / sqrt(mean(x^2) + eps) * gamma[i]</code> — no mean
+subtraction, no beta. Used by LLaMA-2, Mistral, Gemma.</li>
+<li><strong>LayerNorm</strong> (GPT-2, BERT):
+<code>out[i] = (x[i] - mean) / sqrt(var + eps) * gamma[i] + beta[i]</code>
+— full normalization with mean subtraction and additive bias.</li>
+</ul>
+<p><strong>How:</strong></p>
+<ul>
+<li>One thread per row. Each thread reduces its row (sum of squares for
+RMSNorm; mean + variance for LayerNorm), then writes normalized + scaled
+output.</li>
+<li><code>gamma</code> (and <code>beta</code> for LayerNorm) read from
+<code>job-&gt;secondary_input</code> (5.0-C). When
+<code>secondary_input == nullptr</code>, skip scale/shift (useful for
+ablation testing).</li>
+<li><code>NormParams.norm_eps</code> carries the epsilon.
+<code>NormParams.vector_width</code> carries the row width (d_model),
+using the runtime dimension from 5.0-B.</li>
+<li>Threads beyond <code>tile_height</code> return early (same pattern
+as Softmax).</li>
+</ul>
+<p><strong>Dependency:</strong> 5.0-B (runtime col_dim), 5.0-C
+(secondary_input for gamma/beta).</p>
+<hr />
+<h3 id="51-b-silu--swiglu">5.1-B: SiLU / SwiGLU</h3>
+<p><strong>What:</strong> <code>FuncType::SiLU</code> (already in enum,
+kernel likely a stub) and <code>FuncType::SwiGLU</code>.</p>
+<p><strong>What for:</strong> LLaMA FFN uses SwiGLU activation:
+<code>FFN(x) = SwiGLU(gate_proj(x), up_proj(x)) × down_proj</code> where
+<code>SwiGLU(gate, up) = SiLU(gate) * up</code> element-wise.</p>
+<p>SiLU alone: <code>out[i] = x[i] * sigmoid(x[i])</code> — pure
+element-wise, no secondary input.</p>
+<p>SwiGLU: needs two inputs (gate tensor + up tensor) →
+<code>job-&gt;input</code> = gate, <code>job-&gt;secondary_input</code>
+= up (5.0-C required).</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>SiLU: per-element <code>x / (1 + exp(-x))</code>. One thread per
+multiple elements for coalescing.</li>
+<li>SwiGLU: read <code>input[i]</code> (gate) and
+<code>secondary_input[i]</code> (up), write
+<code>output[i] = (gate / (1 + exp(-gate))) * up</code>.</li>
+<li>Both are embarrassingly parallel; use
+<code>t.linear_id + stride</code> grid-stride loop.</li>
+</ul>
+<p><strong>Dependency:</strong> 5.0-C (secondary_input) for SwiGLU. SiLU
+can land without it.</p>
+<hr />
+<h3 id="51-c-rope">5.1-C: RoPE</h3>
+<p><strong>What:</strong> <code>FuncType::RoPE</code> — applies Rotary
+Position Embeddings to Q and K tensors.</p>
+<p><strong>What for:</strong> LLaMA positional encoding. Unlike learned
+embeddings, RoPE is a geometric rotation applied to query and key
+vectors before attention. Required for attention to be
+position-aware.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Input shape: <code>[seq_len, n_heads, d_head]</code> (or
+equivalently <code>[seq_len, d_model]</code> then reshape implicitly in
+kernel).</li>
+<li>Per 2-element pair <code>(x_{2i}, x_{2i+1})</code> at position
+<code>pos</code>: <code>theta_i = pos / 10000^(2i/d_head)</code>
+<code>out_{2i}   = x_{2i} * cos(theta_i) - x_{2i+1} * sin(theta_i)</code>
+<code>out_{2i+1} = x_{2i} * sin(theta_i) + x_{2i+1} * cos(theta_i)</code></li>
+<li><code>pos</code> comes from <code>Job</code> — needs a position ID
+field. Options:
+<ol type="1">
+<li>Add <code>uint32_t pos_id</code> to <code>Job</code> struct (1
+field, low cost, clean).</li>
+<li>Pack <code>pos_id</code> into <code>KernelParams.act.alpha</code>
+cast to uint32_t (hack, avoid). Option 1 preferred; add alongside 5.0-C
+changes.</li>
+</ol></li>
+<li>Precompute <code>cos</code>/<code>sin</code> table on host at model
+load; pass as <code>secondary_input</code> (avoids computing
+transcendentals per-token on GPU).</li>
+</ul>
+<p><strong>Dependency:</strong> 5.0-B (d_head from runtime dims), 5.0-C
+(cos/sin table via secondary_input).</p>
+<hr />
+<h3 id="51-d-embedding-lookup-gather">5.1-D: Embedding Lookup
+(Gather)</h3>
+<p><strong>What:</strong> <code>FuncType::Gather</code> — map integer
+token IDs to embedding vectors.</p>
+<p><strong>What for:</strong> First operation in every forward pass.
+Converts <code>[seq_len]</code> integer token IDs to
+<code>[seq_len, d_model]</code> float vectors via indexed lookup into
+the embedding table <code>[vocab_size, d_model]</code>.</p>
+<p><strong>Boundary:</strong> Tokenization is separate from embedding.
+The tokenizer performs the dictionary-like conversion from text to token
+IDs and stays host-side/deferred. The GPU embedding kernel is only a
+gather from an already-loaded weight matrix.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Input: <code>job-&gt;input</code> interpreted as
+<code>int32_t[]</code> token IDs, length <code>seq_len</code>.</li>
+<li>Weight: embedding table <code>float[vocab_size][d_model]</code> from
+<code>WeightPool</code> (5.0-D).</li>
+<li>Output: <code>float[seq_len][d_model]</code>.</li>
+<li>One thread block per output row. Each thread copies a contiguous
+chunk of one embedding vector. Coalesced if threads within a block cover
+adjacent <code>d_model</code> columns.</li>
+<li>Bounds check: <code>token_id &lt; vocab_size</code> — clamp or
+assert.</li>
+</ul>
+<p><strong>Note on type mismatch:</strong> <code>job-&gt;input</code> is
+<code>const float*</code> but Gather needs <code>int32_t*</code>.
+Options:</p>
+<ol type="1">
+<li>Reinterpret cast in kernel
+(<code>reinterpret_cast&lt;const int32_t*&gt;(job-&gt;input)</code>).
+Valid so long as the host populates the buffer with integer-typed
+data.</li>
+<li>Add <code>const void* raw_input</code> to Job for non-float inputs
+(over-engineering for prototype). Option 1 is acceptable for
+prototype.</li>
+</ol>
+<p><strong>Dependency:</strong> 5.0-B (d_model runtime dim), 5.0-D
+(WeightPool for embedding table).</p>
+<hr />
+<h2 id="phase-52--weight-system">Phase 5.2 — Weight System</h2>
+<p>Host-side only. No GPU kernel changes. Populates the WeightPool
+(5.0-D) with actual model weights from a checkpoint file and maps weight
+tensor names to WeightSlot indices.</p>
+<p>The weight system has two layers:</p>
+<ul>
+<li>A <strong>generic TAPID layer</strong>: <code>ModelConfig</code>,
+<code>WeightRole</code>, <code>WeightSlot</code>, placement metadata,
+dtype policy, and device transfer.</li>
+<li>A <strong>model adapter layer</strong>: checkpoint-specific tensor
+names and graph conventions mapped into generic TAPID roles.</li>
+</ul>
+<p>The first adapter should target the local DeepSeek-v2-lite
+checkpoint. That gives Phase 5 a real MoE testbed while keeping the core
+engine architecture-neutral.</p>
+<hr />
+<h3 id="52-a-modelconfig-parser">5.2-A: ModelConfig Parser</h3>
+<p><strong>What:</strong> Parse HuggingFace <code>config.json</code> to
+populate <code>ModelConfig</code> struct.</p>
+<p><strong>What for:</strong> <code>config.json</code> is the standard
+model metadata file shipped alongside every HuggingFace checkpoint. It
+contains <code>hidden_size</code> (= d_model),
+<code>num_attention_heads</code>, <code>intermediate_size</code> (=
+d_ffn), <code>num_hidden_layers</code>, <code>vocab_size</code>,
+<code>rms_norm_eps</code>, etc.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Lightweight JSON parser. Options:
+<ol type="1">
+<li><code>nlohmann/json</code> — header-only, single-file include,
+well-known.</li>
+<li>Hand-rolled (just need 6-8 integer/float fields) — ~100 lines, no
+dependency. Prefer option 1 for maintainability; add as a submodule or
+vendor copy.</li>
+</ol></li>
+<li>Map HuggingFace field names to <code>ModelConfig</code> fields
+(<code>hidden_size</code>, <code>intermediate_size</code>,
+<code>num_attention_heads</code>, <code>num_hidden_layers</code>, etc.)
+through adapter-specific normalization.</li>
+<li>Keep fields for MoE metadata when present: number of experts, top-k
+routing, routed expert intermediate size, shared experts, and router
+dtype/shape.</li>
+</ul>
+<hr />
+<h3 id="52-b-safetensors-loader">5.2-B: safetensors Loader</h3>
+<p><strong>What:</strong> Parse <code>.safetensors</code> checkpoint,
+copy named tensors into <code>WeightPool</code> on device, populate a
+name→WeightSlot index table.</p>
+<p><strong>What for:</strong> safetensors is the HuggingFace standard
+format for model weights. LLaMA-2, Mistral, Gemma, and most recent open
+models distribute weights in this format. It has a well-specified binary
+layout with no external parser dependency.</p>
+<p><strong>How — format overview:</strong></p>
+<pre><code>[header_len: uint64_le]
+[header: UTF-8 JSON, header_len bytes]
+[tensor data: raw bytes, back-to-back]</code></pre>
+<p>Header JSON maps tensor name →
+<code>{dtype, shape, data_offsets: [start, end]}</code>.</p>
+<ul>
+<li>Open file, read <code>header_len</code>, parse JSON header.</li>
+<li>For each expected weight name (Q/K/V/O proj, FFN up/gate/down,
+RMSNorm gamma, embedding):
+<ol type="1">
+<li>Look up in header → get <code>dtype</code>, <code>shape</code>,
+<code>data_offsets</code>.</li>
+<li>Validate dtype = <code>F32</code> (or <code>BF16</code> — convert to
+F32 if needed for prototype).</li>
+<li>Compute <code>rows = shape[0], cols = shape[1]</code> (1D tensors:
+rows = shape[0], cols = 1).</li>
+<li>Call <code>WeightPool::Alloc(rows, cols)</code> → get
+<code>byte_offset</code>.</li>
+<li><code>mmap</code> or <code>pread</code> the tensor bytes from the
+file.</li>
+<li><code>cudaMemcpy</code> to
+<code>(uint8_t*)pool.base + byte_offset</code>.</li>
+<li>Record <code>WeightSlot{byte_offset, rows, cols}</code> in a
+<code>std::map&lt;std::string, WeightSlot&gt;</code>.</li>
+</ol></li>
+</ul>
+<p><strong>Weight name table (example LLaMA-style
+convention):</strong></p>
+<pre><code>model.layers.{i}.self_attn.q_proj.weight     → Q projection for layer i
+model.layers.{i}.self_attn.k_proj.weight     → K
+model.layers.{i}.self_attn.v_proj.weight     → V
+model.layers.{i}.self_attn.o_proj.weight     → output projection
+model.layers.{i}.mlp.gate_proj.weight        → FFN gate
+model.layers.{i}.mlp.up_proj.weight          → FFN up
+model.layers.{i}.mlp.down_proj.weight        → FFN down
+model.layers.{i}.input_layernorm.weight      → pre-attention RMSNorm gamma
+model.layers.{i}.post_attention_layernorm.weight → pre-FFN RMSNorm gamma
+model.embed_tokens.weight                    → token embedding table
+model.norm.weight                            → final RMSNorm gamma
+lm_head.weight                               → output logit projection</code></pre>
+<p>Do not hardcode this table in core runtime. It belongs in an adapter
+manifest.</p>
+<p><strong>BF16 handling:</strong> LLaMA-2 weights are BF16 in official
+HuggingFace releases. For prototype: convert BF16 → F32 on CPU before
+<code>cudaMemcpy</code>. Later phase can add native BF16 kernel variants
+(Gap 14 / quantization territory).</p>
+<hr />
+<h3 id="52-c-model-adapter-manifest">5.2-C: Model Adapter Manifest</h3>
+<p><strong>What:</strong> A manifest that maps checkpoint tensor names
+and model-specific graph semantics to generic TAPID
+<code>WeightRole</code>s and stage templates.</p>
+<p><strong>What for:</strong> Architecture neutrality. The core engine
+should know "Q projection" or "MoE expert up projection," not
+<code>model.layers.0.self_attn.q_proj.weight</code> or a
+DeepSeek-specific name. The adapter is the compatibility boundary.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Start with a simple C++/Python manifest structure loaded at model
+init.</li>
+<li>For each checkpoint tensor:
+<code>{name, role, layer_idx, expert_id, expected_shape}</code>.</li>
+<li>For graph construction: declare stage templates using generic
+roles.</li>
+<li>DeepSeek-v2-lite adapter can be handwritten first; general HF
+auto-detection can come later.</li>
+</ul>
+<hr />
+<h3 id="52-d-moe-expert-placement-manifest">5.2-D: MoE Expert Placement
+Manifest</h3>
+<p><strong>What:</strong> Placement metadata for MoE expert weights:
+which experts are loaded, where they reside, and whether helper devices
+may request/migrate them.</p>
+<p><strong>What for:</strong> DeepSeek-v2-lite is useful specifically
+because it is MoE-shaped. Loading all experts on all GPUs would hide the
+expert-parallel coordination behavior TAPID was built to exercise and
+would waste HBM. Prototype loading should support a subset of experts
+and a non-replicated placement policy.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Record
+<code>{layer_idx, expert_id, role, owner_device, resident_state}</code>.</li>
+<li>Let dense weights be replicated or placed once, independent of
+expert placement.</li>
+<li>Let routed expert weights participate in existing EP/help machinery
+after their identity is mapped through <code>WeightRole</code>.</li>
+<li>Benchmark balanced and skewed routing later in Phase 5.6.</li>
+</ul>
+<hr />
+<h3 id="52-e-gguf-loader-deferred-optional">5.2-E: GGUF Loader
+(deferred, optional)</h3>
+<p><strong>What:</strong> Parse GGUF format checkpoints (llama.cpp
+ecosystem).</p>
+<p><strong>What for:</strong> GGUF covers quantized weights (Q4_K_M,
+Q8_0, etc.) and is the primary distribution format for
+llama.cpp-compatible models. Broader model compatibility.</p>
+<p><strong>Why deferred:</strong> More complex binary format; quantized
+dtypes require dequant kernels (Gap 14). Defer until safetensors path is
+validated end-to-end.</p>
+<hr />
+<h2 id="phase-53--attention-flashattn">Phase 5.3 — Attention
+(FlashAttn)</h2>
+<p>The architecturally hardest sub-phase and the only real prototype
+blocker (Gap D).</p>
+<hr />
+<h3 id="53-a-flashattn-kernel">5.3-A: FlashAttn Kernel</h3>
+<p><strong>What:</strong> <code>FuncType::FlashAttn</code> — fused
+multi-head attention kernel implementing Flash Attention 2
+algorithm.</p>
+<p><strong>What for:</strong> Standard attention has two problems that
+require architectural changes to fit into TAPID's execution model:</p>
+<ol type="1">
+<li><strong>Tile-independence violation.</strong> TAPID workers can
+steal tiles from each other — the cross-GPU load balancing daemons
+(HelpRequester/HelpProvider) rely on the invariant that any tile of any
+job can be executed by any worker independently. Standard softmax breaks
+this: computing <code>softmax(QK^T)</code> requires knowing the row
+maximum and sum over the full sequence, so a worker that only sees a
+tile cannot produce a correct partial result. FlashAttn fixes this via
+online softmax: the fused kernel accumulates running max and sum
+internally and emits one complete, normalized output tile. From the
+pipeline's perspective it is a single atomic Job — tile-independence is
+restored. The HelpRequester/ HelpProvider daemons do not need to change;
+they just continue stealing tiles as usual.</li>
+<li><strong>Fan-out problem.</strong> Separate Q/K/V projections would
+require three Gemm stages all reading the same
+<code>[seq, d_model]</code> input simultaneously — the current linear
+pipeline has no fan-out primitive. Fused QKV inside FlashAttn eliminates
+the fan-out entirely.</li>
+<li><strong>O(seq) HBM memory.</strong> No full <code>[seq, seq]</code>
+materialization; tiled SRAM blocking.</li>
+</ol>
+<p><strong>Input/output contract:</strong></p>
+<ul>
+<li><code>job-&gt;input</code>: token activations
+<code>float[seq_len, d_model]</code></li>
+<li>Weight access via <code>WeightPool</code> (5.0-D): fused
+<code>W_QKV [d_model, 3 * d_head]</code> +
+<code>W_O [d_head, d_model]</code></li>
+<li><code>job-&gt;output</code>:
+<code>float[seq_len, d_model]</code></li>
+<li><code>GemmParams.k_dim = d_model</code>,
+<code>GemmParams.n_dim = d_model</code> (runtime dims from 5.0-B)</li>
+<li>Page table pointer for KV cache: <code>nullptr</code> at prototype
+stage; paged path activated in 5.5-A.</li>
+</ul>
+<p><strong>Algorithm outline (Flash Attention 2):</strong></p>
+<pre><code>For each query block Q_i (tile of seq_len rows):
+  Load Q_i from input × W_Q
+  Initialize output accumulator O_i = 0, running max m_i = -inf, running sum l_i = 0
+  For each key-value block K_j, V_j:
+    Compute S_ij = Q_i × K_j^T / sqrt(d_head)   (local attention scores, fits in SRAM)
+    m_ij = rowmax(S_ij)
+    Update running max: m_new = max(m_i, m_ij)
+    Rescale: O_i = O_i * exp(m_i - m_new) * l_i; l_i = l_i * exp(m_i - m_new)
+    Compute P_ij = exp(S_ij - m_ij)
+    l_i += rowsum(P_ij)
+    O_i += P_ij × V_j   (from input × W_V)
+    m_i = m_new
+  O_i /= l_i   (normalize)
+Write O_i × W_O → output</code></pre>
+<p><strong>Implementation notes:</strong></p>
+<ul>
+<li>Block size: <code>BLOCK_Q = 64</code> rows,
+<code>BLOCK_KV = 64</code> rows (fits in SRAM with d_head ≤ 128).</li>
+<li>Shared memory: <code>sQ[BLOCK_Q][d_head]</code> +
+<code>sK[BLOCK_KV][d_head]</code> + <code>sV[BLOCK_KV][d_head]</code>
+<ul>
+<li>accumulators. Dynamic shared memory needed if d_head is runtime
+(5.0-B dependency).</li>
+</ul></li>
+<li>Causal masking: <code>S_ij[r][c] = -inf</code> where
+<code>c &gt; r + query_block_start</code> — standard for autoregressive
+models.</li>
+<li>Multi-head: outer loop over <code>n_heads</code>; each head is
+independent.</li>
+</ul>
+<p><strong>Architecture note for paged KV (5.5-A):</strong> FlashAttn
+inner KV loop currently iterates over a dense
+<code>[seq_len, d_head]</code> K/V buffer. For paged KV, replace this
+with a page table walk: <code>page_table[block_idx]</code> → physical
+pointer, then load <code>block_size</code> rows. The outer kernel
+structure is identical; only the K/V pointer resolution changes. Design
+the inner loop to accept a <code>KVPageTable* pgt</code> pointer —
+<code>nullptr</code> means dense (prototype), non-null means paged.</p>
+<p><strong>Dependency:</strong> 5.0-B (runtime d_model, d_head, d_ffn),
+5.0-D (WeightPool for QKV+O weights), 5.2-B (weights actually loaded).
+Can be prototyped with random weights before 5.2.</p>
+<hr />
+<h2 id="phase-54--end-to-end-integration">Phase 5.4 — End-to-End
+Integration</h2>
+<p>Wire all sub-phases together. Produce a stable single-layer runtime
+path with real weights and a clear output contract. Deep numerical
+validation and benchmarking move to Phase 5.6.</p>
+<hr />
+<h3 id="54-a-single-layer-forward-pass-smoke-test">5.4-A: Single-Layer
+Forward Pass Smoke Test</h3>
+<p><strong>What:</strong> Integration test running one complete
+transformer layer:</p>
+<pre><code>Embed → RMSNorm → FlashAttn → RMSNorm → FFN (Gate + Up → SwiGLU → Down)</code></pre>
+<p>With real weights from the chosen testbed checkpoint.</p>
+<p><strong>What for:</strong> Validates the mechanical stack: config
+parse → WeightPool load → adapter manifest → pipeline stage construction
+→ GPU dispatch → result fetch.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Host: load config + layer 0 weights via safetensors loader (5.2-B)
+and adapter manifest (5.2-C).</li>
+<li>Host: construct 7-stage PipelineDescriptor:
+<code>[Gather, RMSNorm, FlashAttn, RMSNorm, Gemm(gate), Gemm(up), SwiGLU, Gemm(down)]</code>
+with appropriate FullBarrier placements.</li>
+<li>Submit token ID sequence; fetch float output.</li>
+<li>Verify shape, finite values, deterministic output for fixed weights
+and tokens.</li>
+<li>Exact reference comparison is Phase 5.6-A.</li>
+</ul>
+<hr />
+<h3 id="54-b-minimal-python-inference-api">5.4-B: Minimal Python
+Inference API</h3>
+<p><strong>What:</strong> <code>tapid.Model(checkpoint_path)</code> →
+<code>model.forward(token_ids: list[int]) → logits: np.ndarray</code></p>
+<p><strong>What for:</strong> Hides pipeline construction and weight
+loading behind a single API call. Makes the prototype usable without
+deep internals knowledge.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li><code>Model.__init__</code>: parse config.json →
+<code>ModelConfig</code>; load weights → <code>WeightPool</code>;
+construct and submit <code>PipelineDescriptor</code> via existing
+<code>DaemonClient.set_pipeline</code>.</li>
+<li><code>Model.forward</code>: call
+<code>DaemonClient.submit(token_ids as float reinterpret)</code>, call
+<code>DaemonClient.fetch()</code>, reshape output to
+<code>[seq_len, vocab_size]</code> logits.</li>
+<li>Thin wrapper; no new C++ code. Pure Python over
+<code>DaemonClient</code>.</li>
+</ul>
+<hr />
+<h3 id="54-c-deepseek-v2-lite-prototype-adapter">5.4-C: DeepSeek-v2-lite
+Prototype Adapter</h3>
+<p><strong>What:</strong> A concrete adapter for the local
+DeepSeek-v2-lite checkpoint.</p>
+<p><strong>What for:</strong> Provides a realistic lightweight MoE
+testbed. This exercises model config normalization, safetensors loading,
+routed expert placement, and EP/help coordination.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Adapter maps DeepSeek checkpoint names to generic
+<code>WeightRole</code>s.</li>
+<li>Adapter records MoE routing metadata needed by TAPID, but TAPID core
+remains generic.</li>
+<li>Prototype may start with one layer and a small expert subset.</li>
+<li>Dense-only fallback path is acceptable for first bring-up; routed
+experts are needed before declaring Phase 5 useful for TAPID's EP
+story.</li>
+</ul>
+<hr />
+<h2 id="phase-55--production-extensions-deferred">Phase 5.5 — Production
+Extensions (Deferred)</h2>
+<p>Explicitly deferred. Not needed for prototype. Documented here so
+that when the time comes, the extension path is clear and no prototype
+decision has closed the door.</p>
+<hr />
+<h3 id="55-a-kv-cache-gap-a">5.5-A: KV Cache (Gap A)</h3>
+<p><strong>What:</strong> Persistent K/V buffers per sequence across
+autoregressive decode steps. Pages are fixed-size physical HBM blocks
+mapped to a contiguous virtual address range via CUDA VMM API
+(<code>cuMemCreate</code>, <code>cuMemMap</code>,
+<code>cuMemAddressReserve</code>).</p>
+<p><strong>What for:</strong> Without KV cache, every decode step
+recomputes attention over the full sequence (O(n²) compute, O(n)
+memory). KV cache reduces each step to O(n) compute by caching past K/V
+projections.</p>
+<p><strong>Why deferred:</strong> Prototype recomputes full sequence per
+step. Wasteful but correct for feasibility testing.</p>
+<p><strong>Architecture design (must not be closed by
+prototype):</strong></p>
+<div class="sourceCode" id="cb14"><pre
+class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Physical block (fixed size, e.g. 16 tokens × d_head × 2 × sizeof(float)):</span></span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> KVBlock <span class="op">{</span></span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> block_id<span class="op">;</span></span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a>    <span class="co">// physical HBM page, allocated via cuMemCreate</span></span>
+<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span>
+<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a><span class="co">// Per-sequence page table (host-managed, device-readable):</span></span>
+<span id="cb14-8"><a href="#cb14-8" aria-hidden="true" tabindex="-1"></a><span class="kw">struct</span> KVPageTable <span class="op">{</span></span>
+<span id="cb14-9"><a href="#cb14-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">float</span><span class="op">**</span>  pages<span class="op">;</span>           <span class="co">// device-side pointer-to-pointer table</span></span>
+<span id="cb14-10"><a href="#cb14-10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> n_blocks<span class="op">;</span>        <span class="co">// allocated so far</span></span>
+<span id="cb14-11"><a href="#cb14-11" aria-hidden="true" tabindex="-1"></a>    <span class="dt">uint32_t</span> block_size<span class="op">;</span>      <span class="co">// tokens per block (e.g. 16)</span></span>
+<span id="cb14-12"><a href="#cb14-12" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<p>FlashAttn kernel inner loop must accept <code>KVPageTable* pgt</code>
+(nullptr = dense prototype path). This is the one interface the
+prototype must leave open (see 5.3-A architecture note).</p>
+<p>VMM approach rationale: <code>cuMemCreate</code> allocates fixed-size
+physical chunks (2MB pages on H200). <code>cuMemMap</code> maps
+non-contiguous physical chunks to a reserved contiguous VA range. Kernel
+sees a contiguous pointer; physical layout is paged. Fragmentation is
+impossible at the CUDA VMM level — each chunk is independent.
+<code>~300 lines</code> for the allocator.</p>
+<hr />
+<h3 id="55-b-transformer-layer-loop-gap-b">5.5-B: Transformer Layer Loop
+(Gap B)</h3>
+<p><strong>What:</strong> <code>n_layers</code>-deep forward pass with
+per-layer weight pointers.</p>
+<p><strong>What for:</strong> Full model depth. LLaMA-2-7B has 32
+layers; current flat <code>PipelineDescriptor</code> (16 stages) handles
+one layer.</p>
+<p><strong>How:</strong> <code>JobIssuer</code> gains a layer-loop
+primitive: outer loop over <code>n_layers</code>, inner loop over
+pipeline stages. Per-layer weight slot index table in
+<code>DeviceConfig</code>:
+<code>layer_weights[layer_idx][proj_idx] → WeightSlot</code>. No change
+to kernel dispatch.</p>
+<p><strong>Prototype note:</strong>
+<code>MAX_PIPELINE_STAGES = 16</code> is sufficient for one layer (7-8
+stages). Increase to handle deeper pipeline when layer loop is
+added.</p>
+<hr />
+<h3 id="55-c-residual-connections-gap-c">5.5-C: Residual Connections
+(Gap C)</h3>
+<p><strong>What:</strong> <code>FuncType::Add</code> — element-wise add
+of two tensors.</p>
+<p><strong>What for:</strong> Standard skip connections in all
+production transformer architectures.
+<code>out = sublayer_output + residual_input</code>.</p>
+<p><strong>How:</strong> One new kernel. <code>job-&gt;input</code> =
+sublayer output, <code>job-&gt;secondary_input</code> = residual (5.0-C
+required). <code>StageDependency::TileLocal</code> (fully independent).
+~20 lines.</p>
+<p><strong>Prototype note:</strong> Prototype omits residuals by design
+(validates dispatch substrate only). Having 5.0-C in place means this is
+a 1-day add when needed.</p>
+<hr />
+<h3 id="55-d-autoregressive-decode-loop-gap-e">5.5-D: Autoregressive
+Decode Loop (Gap E)</h3>
+<p><strong>What:</strong> Host-side generation loop emitting one token
+per step.</p>
+<p><strong>What for:</strong> Actual text generation.
+<code>generate(prompt_ids) → token_ids[]</code>.</p>
+<p><strong>How:</strong> Host loop:</p>
+<div class="sourceCode" id="cb15"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="cf">while</span> <span class="kw">not</span> eos:</span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>    logits <span class="op">=</span> model.forward(all_tokens_so_far)</span>
+<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a>    next_token <span class="op">=</span> sample(logits[<span class="op">-</span><span class="dv">1</span>])   <span class="co"># argmax or top-k/top-p</span></span>
+<span id="cb15-4"><a href="#cb15-4" aria-hidden="true" tabindex="-1"></a>    all_tokens_so_far.append(next_token)</span>
+<span id="cb15-5"><a href="#cb15-5" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> next_token <span class="op">==</span> EOS_TOKEN_ID: <span class="cf">break</span></span></code></pre></div>
+<p>No GPU architecture change. New Python wrapper.</p>
+<p><strong>What for (sampling kernels, Gap 10):</strong> argmax is ~50
+lines. top-k / top-p sampling is host-side on the logits vector; no GPU
+kernel needed for prototype throughput levels.</p>
+<hr />
+<h3 id="55-e-continuous-batching-gap-g">5.5-E: Continuous Batching (Gap
+G)</h3>
+<p><strong>What:</strong> Serve multiple sequences simultaneously in one
+GPU pass.</p>
+<p><strong>What for:</strong> Production throughput. Single-sequence
+prototype wastes GPU utilization.</p>
+<p><strong>How:</strong> Per-sequence
+<code>{seq_pos, is_complete, kv_slot}</code> metadata in
+<code>BatchContext</code>. Dynamic slot management: completed sequences
+release KV pages; new sequences fill vacated slots. Tied to 5.5-A (KV
+cache required for efficient batching).</p>
+<hr />
+<h2 id="phase-56--correctness-and-benchmark-harness">Phase 5.6 —
+Correctness and Benchmark Harness</h2>
+<p>Phase 5.6 is the evidence phase. Phase 5 builds the substrate; Phase
+5.6 proves where it is correct and where it is actually faster.</p>
+<h3 id="56-a-golden-reference-harness">5.6-A: Golden Reference
+Harness</h3>
+<p><strong>What:</strong> Compare TAPID outputs against a trusted
+reference at kernel, subgraph, and layer levels.</p>
+<p><strong>What for:</strong> Attention, RoPE, normalization, and MoE
+routing bugs can produce plausible but wrong tensors. A small reference
+harness prevents silent math drift while the runtime evolves.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Use PyTorch/Transformers or a model-specific reference for the
+selected checkpoint.</li>
+<li>Compare intermediate tensors where possible: embedding, norm, Q/K/V
+or attention output, FFN output, final hidden/logits.</li>
+<li>Track max absolute error and relative error by dtype.</li>
+<li>Start with FP32. Lower precision tolerances are defined only after
+BF16/F16 kernels exist.</li>
+</ul>
+<h3 id="56-b-kernel-microbenchmarks">5.6-B: Kernel Microbenchmarks</h3>
+<p><strong>What:</strong> Measure individual kernels in isolation: GEMM,
+Gather, RMSNorm, RoPE, SwiGLU, FlashAttn.</p>
+<p><strong>What for:</strong> TAPID's persistent daemon removes some
+launch/orchestration overhead, but raw kernel quality still matters.
+Custom GEMM/attention may lose to cuBLASLt or production FlashAttention
+if the kernels are naive.</p>
+<p><strong>How:</strong> Fixed shapes from <code>ModelConfig</code>,
+repeatable warmup/measurement loops, H200 timing via CUDA events or
+device-side timing counters.</p>
+<h3 id="56-c-pipeline-benchmarks">5.6-C: Pipeline Benchmarks</h3>
+<p><strong>What:</strong> Measure whole graph execution: one layer
+first, then repeated layers once 5.5-B exists.</p>
+<p><strong>What for:</strong> TAPID's likely advantage is not one
+isolated kernel. It is persistent execution, reduced host orchestration,
+device-side scheduling, fewer sync points, and EP coordination.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Compare help system on/off.</li>
+<li>Compare barrier placements.</li>
+<li>Compare prefill sequence lengths.</li>
+<li>Separate data transfer time from GPU-resident execution time.</li>
+</ul>
+<h3 id="56-d-moe--ep-coordination-benchmarks">5.6-D: MoE / EP
+Coordination Benchmarks</h3>
+<p><strong>What:</strong> Benchmark expert routing under balanced and
+skewed token-to-expert distributions.</p>
+<p><strong>What for:</strong> TAPID's EP coordination should matter most
+when expert load is imbalanced and helper devices can absorb hotspots.
+DeepSeek-v2-lite is the first useful testbed for this.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>Synthetic router outputs first: balanced, single-hotspot,
+multi-hotspot.</li>
+<li>Real router outputs later from the model adapter.</li>
+<li>Measure helper activation, migration cost, drain time, throughput,
+and tail latency.</li>
+</ul>
+<h3 id="56-e-baseline-comparison">5.6-E: Baseline Comparison</h3>
+<p><strong>What:</strong> Compare TAPID against reasonable
+baselines.</p>
+<p><strong>What for:</strong> Avoid overclaiming. Persistent kernels
+avoid normal launch overhead, but modern engines also use CUDA Graphs,
+fused kernels, cuBLASLt, and optimized attention.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li>PyTorch eager for basic correctness/perf sanity.</li>
+<li>PyTorch compiled/CUDA Graph path where convenient.</li>
+<li>Existing inference engines only where model support and measurement
+scope are fair.</li>
+<li>Report where TAPID wins: orchestration overhead, irregular MoE
+routing, help-system load balance, or full pipeline latency.</li>
+</ul>
+<hr />
+<h2 id="invariants-to-preserve">Invariants to Preserve</h2>
+<p>All invariants from prior phases remain in force:</p>
+<ul>
+<li>Device state accessed through
+<code>__constant__ DeviceConfig d_config</code> — no kernel
+arguments.</li>
+<li>Pinned-mapped buffers for all host↔︎GPU shared state.</li>
+<li><code>thread_scope_system</code> atomics for cross-device and
+host-visible flags.</li>
+<li><code>thread_scope_device</code> atomics for block-local state.</li>
+<li><code>__threadfence_system()</code> before any status publish
+visible to host or peer GPUs.</li>
+<li>P2P writes for GPU↔︎GPU direct state transitions.</li>
+<li><code>KernelParams</code> union must not grow beyond
+<code>uint32_t raw[4]</code> without updating
+<code>static_assert(sizeof(StageDirective) == 20)</code> and the IPC
+wire protocol.</li>
+</ul>
+<p>New invariants added in Phase 5:</p>
+<ul>
+<li><code>ModelConfig</code> is the sole source of runtime dimension
+constants. No new hardcoded dimension literals in kernel code after
+5.0-B lands.</li>
+<li><code>WeightPool</code> is bump-only during inference. No
+mid-inference free. Reset only at model unload.</li>
+<li><code>TensorDesc</code> carries actual runtime shape. Compile-time
+constants are capacity limits, not model dimensions.</li>
+<li><code>WeightRole</code>/<code>WeightId</code> carry math identity.
+<code>expert</code>/owner device carries placement and EP coordination
+identity.</li>
+<li>Dtype is explicit in model, tensor, and weight metadata. Prototype
+conversion to F32 must not erase source dtype metadata.</li>
+<li>Core runtime is architecture-neutral. Model-specific tensor names
+and routing conventions stay in adapters/manifests.</li>
+<li><code>Job.secondary_input</code> == nullptr in all pre-5.1 kernel
+paths. Kernels must guard all <code>secondary_input</code> reads with a
+nullptr check.</li>
+<li>FlashAttn inner KV loop must accept <code>KVPageTable* pgt</code>;
+pass nullptr at prototype stage. Do not hardcode dense-array assumption
+into the loop structure.</li>
+<li>Producer emission order is keyed on the downstream operand role:
+row-major if the output is a left operand, column-major if a right
+operand (5.0-I.1). This is orthogonal to <code>StageDependency</code>
+and must not be conflated with it.</li>
+<li>The cross-stage dependency model is no longer assumed strictly
+linear: any op whose operands come from two different producer stages
+must declare both source stages explicitly; the
+<code>stage_idx - 1</code> single-source path is the backward-compatible
+default only (5.0-I.2).</li>
+</ul>
+
+</div>
+</body>
+</html>

@@ -3,496 +3,581 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>tapid — Grand Roadmap</title>
+<title>TAPID — Grand Roadmap</title>
+
 <style>
-  :root {
-    --bg:        #0f1117;
-    --surface:   #1a1d27;
-    --border:    #2a2d3a;
-    --text:      #e2e4ed;
-    --muted:     #6b7280;
-    --green:     #22c55e;
-    --green-dim: #14532d;
-    --yellow:    #eab308;
-    --yellow-dim:#713f12;
-    --blue:      #60a5fa;
-    --blue-dim:  #1e3a5f;
-    --gray:      #6b7280;
-    --gray-dim:  #1f2937;
-    --accent:    #818cf8;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: var(--bg);
-    color: var(--text);
-    font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
-    font-size: 14px;
-    line-height: 1.6;
-    padding: 48px 24px;
-  }
-  a { color: var(--accent); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-
-  .header { max-width: 900px; margin: 0 auto 48px; }
-  .header h1 { font-size: 2rem; color: var(--text); letter-spacing: -0.5px; }
-  .header .tagline { color: var(--muted); margin-top: 6px; font-size: 13px; }
-  .header .links { margin-top: 16px; display: flex; gap: 20px; }
-  .header .links a { color: var(--accent); font-size: 13px; }
-
-  .section-label {
-    max-width: 900px;
-    margin: 0 auto 16px;
-    color: var(--muted);
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 2px;
-  }
-
-  .phase-grid {
-    max-width: 900px;
-    margin: 0 auto 48px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .phase-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 20px 24px;
-    display: grid;
-    grid-template-columns: 200px 1fr auto;
-    gap: 16px;
-    align-items: start;
-    transition: border-color 0.15s;
-  }
-  .phase-card:hover { border-color: var(--accent); }
-
-  .phase-id {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .phase-num {
-    font-size: 11px;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 1px;
-  }
-  .phase-name {
-    font-size: 15px;
-    color: var(--text);
-    font-weight: 600;
-  }
-
-  .badge {
-    display: inline-block;
-    padding: 2px 10px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.5px;
-    text-transform: uppercase;
-    margin-top: 4px;
-  }
-  .badge-complete  { background: var(--green-dim);  color: var(--green);  }
-  .badge-planned   { background: var(--gray-dim);   color: var(--gray);   }
-  .badge-next      { background: var(--blue-dim);   color: var(--blue);   }
-
-  .phase-body { display: flex; flex-direction: column; gap: 8px; }
-  .phase-desc { color: var(--text); font-size: 13px; }
-  .phase-delivers {
-    color: var(--muted);
-    font-size: 12px;
-    line-height: 1.8;
-  }
-  .phase-delivers span { color: var(--text); }
-
-  .phase-links {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    align-items: flex-end;
-    min-width: 120px;
-  }
-  .phase-links a {
-    font-size: 12px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .phase-links a:hover { color: var(--accent); }
-
-  .connector {
-    width: 2px;
-    height: 8px;
-    background: var(--border);
-    margin: 0 auto;
-  }
-
-  .vision-box {
-    max-width: 900px;
-    margin: 0 auto 48px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--accent);
-    border-radius: 8px;
-    padding: 24px;
-  }
-  .vision-box h3 { color: var(--accent); margin-bottom: 12px; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; }
-  .vision-box pre {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 16px;
-    font-size: 12px;
-    color: #a5b4fc;
-    overflow-x: auto;
-    line-height: 1.7;
-  }
-
-  .invariants {
-    max-width: 900px;
-    margin: 0 auto;
-    color: var(--muted);
-    font-size: 12px;
-    border-top: 1px solid var(--border);
-    padding-top: 24px;
-  }
-  .invariants h3 { color: var(--text); margin-bottom: 12px; font-size: 13px; }
-  .invariants ul { list-style: none; display: flex; flex-direction: column; gap: 6px; }
-  .invariants ul li::before { content: "→ "; color: var(--accent); }
+:root {
+  --bg:      #0f1117;
+  --surface: #1a1d27;
+  --border:  #2a2d3a;
+  --text:    #e2e4ed;
+  --muted:   #6b7280;
+  --accent:  #818cf8;
+  --green:   #22c55e;
+  --yellow:  #eab308;
+  --blue:    #60a5fa;
+  --code-bg: #13151f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 14px;
+  line-height: 1.75;
+  padding: 0;
+}
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 40px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.topbar a { color: var(--accent); text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sep { color: var(--border); }
+.topbar .md-link { color: var(--muted); margin-left: auto; }
+.content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px 80px;
+}
+h1 { font-size: 1.8rem; color: var(--text); margin-bottom: 8px; letter-spacing: -0.5px; }
+h2 { font-size: 1.2rem; color: var(--text); margin: 40px 0 12px; padding-bottom: 6px;
+     border-bottom: 1px solid var(--border); }
+h3 { font-size: 1rem; color: var(--accent); margin: 28px 0 10px; }
+h4 { font-size: 0.9rem; color: var(--muted); margin: 20px 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+p { margin: 10px 0; color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 13px;
+  color: #a5b4fc;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 16px 0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: #c4cde8;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 13px;
+}
+th {
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: #12141e; }
+ul, ol { padding-left: 24px; margin: 8px 0; }
+li { margin: 4px 0; }
+li input[type=checkbox] { margin-right: 6px; accent-color: var(--accent); }
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 8px 16px;
+  margin: 16px 0;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+}
+hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+strong { color: var(--text); }
+em { color: var(--muted); }
+.status-complete { color: #22c55e; }
+.status-next     { color: #60a5fa; }
+.status-planned  { color: #6b7280; }
 </style>
+
 </head>
 <body>
+<div class="topbar">
+  <a href="grand_roadmap.html">↖ Grand Roadmap</a>
 
-<div class="header">
-  <h1>tapid</h1>
-  <div class="tagline">Topology-flexible Asynchronous Programming Infrastructure on Devices</div>
-  <div class="links">
-    <a href="architecture.html">↗ Architecture Reference</a>
-    <a href="RoadMap_v0.html">↗ RoadMap v0 (legacy detail)</a>
-    <a href="../README.md">↗ README</a>
-  </div>
+  <span class="sep">|</span>
+  <span style="color:var(--muted)">TAPID — Grand Roadmap</span>
+  <a class="md-link" href="grand_roadmap.md" title="View markdown source">source .md</a>
 </div>
-
-<div class="section-label">Development Phases</div>
-
-<div class="phase-grid">
-
-  <!-- Phase 0 -->
-  <div class="phase-card">
-    <div class="phase-id">
-      <div class="phase-num">Phase 0</div>
-      <div class="phase-name">Single-Card<br>Mega-Kernel</div>
-      <div><span class="badge badge-complete">Complete</span></div>
-    </div>
-    <div class="phase-body">
-      <div class="phase-desc">
-        One persistent CUDA kernel per GPU. Internal block dispatch separates scheduling
-        daemons from compute workers. Full token pipeline with pinned-mapped state machines.
-      </div>
-      <div class="phase-delivers">
-        Delivers: <span>JobIssuer · ScoreBoardWatcher · BufferCleaner · PersistentCore workers ·
-        TokenInBuffer/OutBuffer state machines · JobQueue · ScoreBoard ·
-        Host: DataFeeder, MoveIn, MoveOut, DeviceAgent</span>
-      </div>
-    </div>
-    <div class="phase-links">
-      <a href="phase0_single_card/OVERVIEW.html">Overview</a>
-      <a href="phase0_single_card/impl_mega_kernel.html">Mega-Kernel Design</a>
-      <a href="phase0_single_card/impl_token_pipeline.html">Token Pipeline</a>
-      <a href="phase0_single_card/PROGRESS.html">Progress</a>
-    </div>
-  </div>
-
-  <div class="connector"></div>
-
-  <!-- Phase 1 -->
-  <div class="phase-card">
-    <div class="phase-id">
-      <div class="phase-num">Phase 1</div>
-      <div class="phase-name">Multi-Card<br>Coordination</div>
-      <div><span class="badge badge-complete">Complete</span></div>
-    </div>
-    <div class="phase-body">
-      <div class="phase-desc">
-        Cross-device expert load balancing via demand-driven weight migration.
-        P2P atomic control plane; host-mediated data plane for weight tensors.
-        Full Requester/Provider dual-system with 5-stage grant lifecycle.
-      </div>
-      <div class="phase-delivers">
-        Delivers: <span>HelpRequester · HelpRequestTracker · HelpProvider · HelpGrantTracker ·
-        HelpRequestQueue · HelpGrantList · SwapExpertMap · ExpertRouterMap ·
-        HostMemcpyQueue · MemcpyMonitor · HostDrainSignal · P2P peer access</span>
-      </div>
-    </div>
-    <div class="phase-links">
-      <a href="phase1_coordination/OVERVIEW.html">Overview</a>
-      <a href="phase1_coordination/impl_help_system.html">Help System</a>
-      <a href="phase1_coordination/impl_weight_migration.html">Weight Migration</a>
-      <a href="phase1_coordination/PROGRESS.html">Progress</a>
-    </div>
-  </div>
-
-  <div class="connector"></div>
-
-  <!-- Phase 2 -->
-  <div class="phase-card">
-    <div class="phase-id">
-      <div class="phase-num">Phase 2</div>
-      <div class="phase-name">Function &amp;<br>Control Registries</div>
-      <div><span class="badge badge-complete">Complete</span></div>
-    </div>
-    <div class="phase-body">
-      <div class="phase-desc">
-        Replace hardcoded GEMMCompute with runtime-dispatchable kernel tables keyed
-        by <code>FuncType</code> and <code>DirectiveType</code>. Workers and the JobIssuer
-        select kernels from job metadata — no hardcoded call sites.
-      </div>
-      <div class="phase-delivers">
-        Delivers: <span>FuncType enum (MatrixSum, Gemm, Softmax, ReLU, GELU, SiLU) ·
-        DirectiveType enum · WorkerDispatch() · ControlDispatch() ·
-        func_type on Job/TokenInBuffer/TokenOutBuffer · REGISTER_WORKER / REGISTER_CONTROL macros</span>
-      </div>
-    </div>
-    <div class="phase-links">
-      <a href="phase2_registries/OVERVIEW.html">Overview</a>
-      <a href="phase2_registries/impl_registries.html">Registry Design</a>
-      <a href="phase2_registries/PROGRESS.html">Progress</a>
-    </div>
-  </div>
-
-  <div class="connector"></div>
-
-  <!-- Phase 2.5 -->
-  <div class="phase-card">
-    <div class="phase-id">
-      <div class="phase-num">Phase 2.5</div>
-      <div class="phase-name">Real I/O<br>Interface</div>
-      <div><span class="badge badge-complete">Core Complete</span></div>
-    </div>
-    <div class="phase-body">
-      <div class="phase-desc">
-        Decouple the data path from the test harness. Callers submit requests via
-        <code>SubmitToken(request_id, data)</code>; the feeder queue bridges
-        to device token buffers. <code>MoveOut</code> auto-saves results to a
-        <code>ResultStore</code> keyed by <code>request_id</code> before the
-        <code>TokenOutBuffer</code> slot is recycled. Callers retrieve via
-        <code>FetchResult(request_id)</code>.
-      </div>
-      <div class="phase-delivers">
-        Delivers: <span>request_id propagation · shared ResultStore ·
-        HostScheduler::SubmitToken() · HostScheduler::FetchResult() ·
-        MoveDataToHost() replaces MoveDataToHostAndCompare() ·
-        Node_H200 two-pipeline E2E PASS</span>
-      </div>
-    </div>
-    <div class="phase-links">
-      <a href="phase2p5_io_interface/OVERVIEW.html">Overview</a>
-      <a href="phase2p5_io_interface/impl_io_interface.html">I/O Interface Design</a>
-      <a href="phase2p5_io_interface/PROGRESS.html">Progress</a>
-    </div>
-  </div>
-
-  <div class="connector"></div>
-
-  <!-- Phase 3 -->
-  <div class="phase-card">
-    <div class="phase-id">
-      <div class="phase-num">Phase 3</div>
-      <div class="phase-name">Pipeline Repr. &amp;<br>HostCommandDecoder</div>
-      <div><span class="badge badge-next">Next Up</span></div>
-    </div>
-    <div class="phase-body">
-      <div class="phase-desc">
-        Runtime-configurable pipeline shape without recompilation. Host writes pipeline
-        updates to a pinned-mapped command queue; a new HostCommandDecoder daemon
-        applies them atomically on-device.
-      </div>
-      <div class="phase-delivers">
-        Delivers: <span>PipelineDescriptor · StageDirective · HostCommand · HostCommandQueue ·
-        HostCommandDecoder daemon (new Block 6) · JobIssuer reads from pipeline ·
-        host command serialization thread</span>
-      </div>
-    </div>
-    <div class="phase-links">
-      <a href="phase3_pipeline/OVERVIEW.html">Overview</a>
-      <a href="phase3_pipeline/impl_pipeline_descriptor.html">Pipeline Descriptor</a>
-      <a href="phase3_pipeline/impl_host_command_decoder.html">HostCmdDecoder</a>
-      <a href="phase3_pipeline/PROGRESS.html">Progress</a>
-    </div>
-  </div>
-
-  <div class="connector"></div>
-
-  <!-- Phase 4 -->
-  <div class="phase-card">
-    <div class="phase-id">
-      <div class="phase-num">Phase 4</div>
-      <div class="phase-name">RuntimeConfig</div>
-      <div><span class="badge badge-planned">Planned</span></div>
-    </div>
-    <div class="phase-body">
-      <div class="phase-desc">
-        Move runtime-tunable constants (thresholds, polling delays, retry limits) out of
-        <code>config.cuh</code> into a HBM-resident <code>RuntimeConfig</code> struct.
-        Host sends <code>UPDATE_CONFIG</code> commands; <code>HostCommandDecoder</code>
-        writes to HBM; GPU hot path reads at HBM bandwidth — no PCIe on the read path.
-        Note: all kernel logic is fixed at compile time (no GPU <code>dlopen</code>);
-        RuntimeConfig tunes numeric parameters of existing compiled behavior only.
-      </div>
-      <div class="phase-delivers">
-        Delivers: <span>RuntimeConfig · ConfigField enum · UpdateConfigPayload ·
-        ApplyUpdateConfig in HostCommandDecoder · GPU code migration off config.cuh constants ·
-        host update_config() API</span>
-      </div>
-    </div>
-    <div class="phase-links">
-      <a href="phase4_events/OVERVIEW.html">Overview</a>
-      <a href="phase4_events/impl_runtime_config.html">RuntimeConfig Impl</a>
-      <a href="phase4_events/PROGRESS.html">Progress</a>
-    </div>
-  </div>
-
-  <div class="connector"></div>
-
-  <!-- Phase 4.5 -->
-  <div class="phase-card">
-    <div class="phase-id">
-      <div class="phase-num">Phase 4.5</div>
-      <div class="phase-name">IPC Socket<br>Service</div>
-      <div><span class="badge badge-complete">Complete</span></div>
-    </div>
-    <div class="phase-body">
-      <div class="phase-desc">
-        Turn tapid into a persistent service process reachable over a Unix Domain
-        Socket. A Python client connects, submits pipelines/tokens, and fetches GPU
-        results — without linking CUDA. The data-plane already exists
-        (<code>SubmitToken</code> → <code>ResultStore</code> → <code>FetchResult</code>);
-        this phase adds a host-side <code>IpcServer</code> that frames requests over the
-        socket and dispatches to existing scheduler APIs. No GPU/runtime core changes.
-      </div>
-      <div class="phase-delivers">
-        Delivers: <span>Unix socket wire protocol (byte-identical to in-process payloads) ·
-        IpcServer accept/handler threads · <code>tapid</code> start/stop/ping CLI ·
-        Python <code>DaemonClient</code> (pure sockets, no C ext) · <code>StartIpcServer</code>/<code>StopIpcServer</code></span>
-      </div>
-    </div>
-    <div class="phase-links">
-      <a href="phase4p5_ipc_socket/OVERVIEW.html">Overview</a>
-      <a href="phase4p5_ipc_socket/impl_ipc_socket.html">IPC Socket Impl</a>
-      <a href="phase4p5_ipc_socket/PROGRESS.html">Progress</a>
-    </div>
-  </div>
-
-  <div class="connector"></div>
-
-  <!-- Phase 5 -->
-  <div class="phase-card">
-    <div class="phase-id">
-      <div class="phase-num">Phase 5</div>
-      <div class="phase-name">Python tapid<br>Bindings</div>
-      <div><span class="badge badge-planned">Planned</span></div>
-    </div>
-    <div class="phase-body">
-      <div class="phase-desc">
-        <code>DaemonClient</code> Python class: the user-facing API for configuring the
-        runtime. Serializes Python calls to HostCommandQueue entries via ctypes or pybind11.
-        No C++ knowledge required to operate the inference engine.
-      </div>
-      <div class="phase-delivers">
-        Delivers: <span>python/tapid/__init__.py · DaemonClient · FuncType/TilingStrategy/ConfigField enums ·
-        ctypes or pybind11 bridge (_native.so) · shared-memory IPC · libtapid.so ·
-        MetricMonitor (host-side observable + react: pinned-mapped metric polling · on_metric callbacks)</span>
-      </div>
-    </div>
-    <div class="phase-links">
-      <a href="phase5_python/OVERVIEW.html">Overview</a>
-      <a href="phase5_python/impl_python_bindings.html">Python Bindings</a>
-      <a href="phase5_python/PROGRESS.html">Progress</a>
-    </div>
-  </div>
-
-  <div class="connector"></div>
-
-  <!-- Phase 6 -->
-  <div class="phase-card">
-    <div class="phase-id">
-      <div class="phase-num">Phase 6</div>
-      <div class="phase-name">Distributed<br>Transport (RDMA)</div>
-      <div><span class="badge badge-planned">Planned</span></div>
-    </div>
-    <div class="phase-body">
-      <div class="phase-desc">
-        Extend coordination across node boundaries. Transport Abstraction Layer (TAL) selects
-        the cheapest reachable transport per operation: P2P → NVSHMEM → UCX/RDMA host relay.
-        Enables multi-node serverless deployment with live node join/leave handling.
-      </div>
-      <div class="phase-delivers">
-        Delivers: <span>TransportStrategy · NodeTopology · TAL_* device API ·
-        NVSHMEM symmetric memory for control-plane ·
-        NetworkProxyDaemon (Block 7) · NetworkDaemon host thread ·
-        HeartBeatSlot · ClusterRegistry · alive-check in HelpGrantTracker abort path</span>
-      </div>
-    </div>
-    <div class="phase-links">
-      <a href="phase6_distributed/OVERVIEW.html">Overview</a>
-      <a href="phase6_distributed/impl_transport_layer.html">Transport Layer</a>
-      <a href="phase6_distributed/impl_nvshmem_integration.html">NVSHMEM</a>
-      <a href="phase6_distributed/impl_network_proxy.html">NetworkProxy</a>
-      <a href="phase6_distributed/impl_heartbeat_cluster.html">HeartBeat/Cluster</a>
-      <a href="phase6_distributed/PROGRESS.html">Progress</a>
-    </div>
-  </div>
+<div class="content">
+<h1 id="tapid--grand-roadmap">TAPID — Grand Roadmap</h1>
+<p><strong>tapid</strong> — Topology-flexible Asynchronous Programming
+Infrastructure on Devices</p>
+<p>Single-node multi-GPU dispatch infrastructure targeting MoE LLM
+inference, built from first principles: persistent GPU service,
+device-initiated coordination, registry-driven dispatch.</p>
+<hr />
+<h2 id="vision">Vision</h2>
+<p>A user submits a typed pipeline of computation stages to a running
+GPU service. Workers execute tiles of each stage in parallel across
+devices, with automatic load rebalancing via device-initiated cross-GPU
+expert sharing. No recompilation per model, no host in the scheduling
+hot path.</p>
+<hr />
+<h2
+id="device-initiated-channel--future-use-cases-motivation">Device-Initiated
+Channel — Future Use Cases (Motivation)</h2>
+<blockquote>
+<p><strong>Status: postponed.</strong> This section records <em>why</em>
+the device-initiated channel (Phase 4B <code>CoordSystem</code>) matters
+beyond MoE expert sharing. None of these are built yet. They are
+deliberately deferred until TAPID's minimal closed loop is stable (Phase
+5 engine + the existing <code>ExpertShare</code> port). Listed here so
+the architecture keeps room for them, not as committed work.</p>
+</blockquote>
+<p>TAPID's core differentiator is letting a device push asynchronous,
+data-dependent signals to the host mid-kernel <strong>without</strong>
+interrupting the compute pipeline or routing through a host sync
+barrier. A use case fits this channel only when the signal is:</p>
+<ol type="1">
+<li><strong>Data-dependent</strong> — host cannot predict it statically
+ahead of time.</li>
+<li><strong>Actionable before the next sync point</strong> — host must
+react <em>this</em> iteration, not next.</li>
+<li><strong>Fast-decaying in value</strong> — one-iteration lag destroys
+most of the benefit.</li>
+</ol>
+<p>MoE expert load passes all three (unpredictable, varies per token,
+host must rebalance before the next layer). Predictable workloads do not
+benefit: e.g. KV-cache <em>size growth</em> is fully predictable (one
+row per decode step per prompt), so it gains nothing from a
+device-initiated channel. The general principle: <strong>TAPID wins on
+data-dependent control flow and the resource/collective decisions that
+depend on it.</strong></p>
+<p>Candidate use cases, roughly by leverage:</p>
+<table>
+<thead>
+<tr>
+<th>Use case</th>
+<th>Device-only signal</th>
+<th>Host reaction (must be timely)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>MoE all-to-all sizing + expert prefetch</strong></td>
+<td>Per-expert dispatch token counts, known before the collective</td>
+<td>Size transfers exactly (skip worst-case padding); prefetch hot
+expert weights from CPU/NVMe. Superset of plain rebalance.</td>
+</tr>
+<tr>
+<td><strong>Continuous-batching slot reclaim</strong></td>
+<td>EOS token generated for a sequence</td>
+<td>Admit a new request into the freed slot <em>this</em> step, not next
+scheduler tick. Directly raises serving slot utilization.</td>
+</tr>
+<tr>
+<td><strong>Speculative decoding adaptation</strong></td>
+<td>Accept length per step (highly variable)</td>
+<td>Tune draft length γ, swap draft model, rebalance batch composition
+for the next step.</td>
+</tr>
+<tr>
+<td><strong>Training numerical-health interrupt</strong></td>
+<td>NaN/Inf, fp8/fp16 overflow, loss/grad spike seen inside the
+kernel</td>
+<td>Adjust loss-scale mid-step, skip batch, checkpoint, or abort before
+corruption propagates through all-reduce.</td>
+</tr>
+<tr>
+<td><strong>Early-exit / mixture-of-depths</strong></td>
+<td>Sample/token exits at layer N (data-dependent)</td>
+<td>Reclaim its slot, dynamic-batch new work into the freed
+compute.</td>
+</tr>
+<tr>
+<td><strong>KV-cache eviction (not growth)</strong></td>
+<td>Attention-score-based block importance (H2O / SnapKV style)</td>
+<td>Offload/evict the right blocks. Size growth is predictable;
+<em>importance</em> is not — only the importance part fits TAPID.</td>
+</tr>
+</tbody>
+</table>
+<p>The unifying bet: modern model architectures are increasingly
+<strong>conditional</strong> (MoE, speculative decoding, early-exit,
+MoD, variable-length generation). Every conditional branch creates
+information only the device knows mid-flight, while the resource
+decision (memory, collective sizing, scheduling, prefetch) lives on the
+host. That gap is exactly the slot TAPID's device-initiated channel
+fills.</p>
+<hr />
+<h2 id="phase-status-summary">Phase Status Summary</h2>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Name</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>Single-card kernel dispatch</td>
+<td>✓ Complete</td>
+</tr>
+<tr>
+<td>1</td>
+<td>Multi-card coordination (help system)</td>
+<td>✓ Complete</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Func + Control registries</td>
+<td>✓ Complete</td>
+</tr>
+<tr>
+<td>2.5</td>
+<td>IO interface (DataFeeder, ResultStore)</td>
+<td>✓ Complete</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Pipeline descriptor + HostCommandDecoder</td>
+<td>✓ Complete</td>
+</tr>
+<tr>
+<td>4A</td>
+<td>RuntimeConfig (host→device reactive)</td>
+<td>✓ Complete</td>
+</tr>
+<tr>
+<td>4.5</td>
+<td>IPC socket service + Python DaemonClient</td>
+<td>✓ Complete</td>
+</tr>
+<tr>
+<td>4B</td>
+<td>CoordSystem (device-initiated reactive)</td>
+<td>✓ Complete (in-tree scope)</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Engine building (LLM inference substrate)</td>
+<td>◐ In progress (planning)</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Distributed transport (RDMA / NVSHMEM)</td>
+<td>— Deferred</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="phase-0--single-card-kernel-dispatch">Phase 0 — Single-Card
+Kernel Dispatch</h2>
+<p><strong>Docs:</strong> <a
+href="phase0_single_card/OVERVIEW.html">phase0_single_card/</a></p>
+<p>Persistent GPU kernel (<code>omni_entry</code>) with a fixed block
+layout:
+<code>JobIssuer → ScoreBoardWatcher → HelpRequester/Provider/Tracker × 4 → Workers × N</code>.
+Initial implementation: single hardcoded GEMM pipeline on one
+device.</p>
+<p><strong>Key decisions made:</strong></p>
+<ul>
+<li>All device state via <code>__constant__ DeviceConfig d_config</code>
+— no kernel arguments.</li>
+<li>Pinned-mapped buffers for all host↔︎GPU shared state.</li>
+<li><code>thread_scope_system</code> atomics for cross-device /
+host-visible flags.</li>
+<li><code>thread_scope_device</code> atomics for block-local state.</li>
+</ul>
+<hr />
+<h2 id="phase-1--multi-card-coordination">Phase 1 — Multi-Card
+Coordination</h2>
+<p><strong>Docs:</strong> <a
+href="phase1_coordination/OVERVIEW.html">phase1_coordination/</a></p>
+<p>Cross-device expert weight migration and tile sharing. HelpRequester
+detects hotspot → posts <code>HelpRequest</code> → HelpProvider on
+another device claims via P2P CAS → host <code>MemcpyMonitor</code>
+executes <code>cudaMemcpyPeerAsync</code> → provider starts stealing
+tiles.</p>
+<p><strong>Key decisions made:</strong></p>
+<ul>
+<li>Help system uses P2P atomics for CAS (not host relay) —
+sub-microsecond claim latency.</li>
+<li>Bulk data (expert weights) moves via host DMA engine: GPU writes
+<code>HostMemcpyInstruction</code>, host executes, SM threads do not
+call CUDA APIs directly.</li>
+<li><code>ExpertRouterMap</code> tracks which experts are live on which
+devices; providers update it after migration completes.</li>
+</ul>
+<hr />
+<h2 id="phase-2--registries">Phase 2 — Registries</h2>
+<p><strong>Docs:</strong> <a
+href="phase2_registries/OVERVIEW.html">phase2_registries/</a></p>
+<p><code>FuncType</code> dispatch table replaces hardcoded GEMM call in
+workers. <code>DirectiveType</code> dispatch replaces hardcoded 2D
+tiling in <code>JobIssuer</code>. Adding a new kernel =
+<code>REGISTER_WORKER</code> macro.</p>
+<hr />
+<h2 id="phase-25--io-interface">Phase 2.5 — IO Interface</h2>
+<p><strong>Docs:</strong> <a
+href="phase2p5_io_interface/OVERVIEW.html">phase2p5_io_interface/</a></p>
+<p><code>DataFeeder</code> thread feeds <code>TokenInBuffer</code> ring;
+<code>MoveOut</code> thread drains <code>TokenOutBuffer</code> ring into
+<code>ResultStore</code>. <code>ResultStore</code> maps
+<code>request_id → result</code> with condvar blocking for
+<code>FetchResult</code>.</p>
+<hr />
+<h2 id="phase-3--pipeline-descriptor">Phase 3 — Pipeline Descriptor</h2>
+<p><strong>Docs:</strong> <a
+href="phase3_pipeline/OVERVIEW.html">phase3_pipeline/</a></p>
+<p><code>PipelineDescriptor</code> (pinned-mapped, version-stamped)
+carries N <code>StageDirective</code> entries.
+<code>HostCommandDecoder</code> (block 6) applies
+<code>SET_PIPELINE</code> / <code>UPDATE_DIRECTIVE</code> /
+<code>UPDATE_CONFIG</code> commands from <code>HostCommandQueue</code>.
+<code>ScoreBoard</code> tracks per-stage completion with dependency
+semantics: TileLocal / RowStripe / CrossStripe / FullBarrier.</p>
+<p><strong>Key constraint:</strong> contiguous
+non-<code>FullBarrier</code> run ≤ <code>MAX_BARRIER_FREE_DEPTH</code>
+(= 2).</p>
+<hr />
+<h2 id="phase-4--reactive-infrastructure">Phase 4 — Reactive
+Infrastructure</h2>
+<p><strong>Docs:</strong> <a
+href="phase4/GOVERNANCE.html">phase4/GOVERNANCE.md</a></p>
+<p>Bidirectional reactive system. Both directions are non-blocking to
+ongoing compute.</p>
+<h3 id="phase-4a--runtimeconfig-complete">Phase 4A — RuntimeConfig
+(Complete)</h3>
+<p><strong>Docs:</strong> <a
+href="phase4/phase4a/OVERVIEW.html">phase4/phase4a/</a></p>
+<p>Host→device direction. <code>RuntimeConfig</code> struct in HBM;
+<code>UPDATE_CONFIG</code> command flows through
+<code>HostCommandQueue</code> → <code>HostCommandDecoder</code> writes
+field → <code>__threadfence_device()</code>. All tunable GPU parameters
+(<code>hotspot_sb_threshold</code>, <code>nanosleep_*</code>,
+<code>omni_retry_limit</code>, etc.) live here. <code>config.cuh</code>
+constants become default initializers only.</p>
+<h3 id="phase-45--ipc-socket-service-complete">Phase 4.5 — IPC Socket
+Service (Complete)</h3>
+<p><strong>Docs:</strong> <a
+href="phase4p5_ipc_socket/OVERVIEW.html">phase4p5_ipc_socket/</a></p>
+<p>TAPID as persistent service.
+<code>tapid start/stop/status/ping</code>. <code>IpcServer</code>
+accepts Unix Domain Socket connections; dispatches to
+<code>HostScheduler</code>. Python <code>DaemonClient</code> (pure
+stdlib). Verified: 9/9 E2E PASS on Node_H200 (2026-05-29).</p>
+<h3 id="phase-4b--coordsystem-complete--in-tree-scope">Phase 4B —
+CoordSystem (Complete — in-tree scope)</h3>
+<p><strong>Docs:</strong> <a
+href="phase4/phase4b/OVERVIEW.html">phase4/phase4b/</a></p>
+<p>Device→host/peer direction. Generalizes the
+<code>CoordRequester</code>/<code>CoordProvider</code> daemons (formerly
+<code>HelpRequester</code>/<code>HelpProvider</code>) into
+dispatch-driven coordination. <code>ConditionDispatch</code> keys what
+the requester detects;
+<code>FulfillPreClaimCheck</code>/<code>FulfillResourceAlloc</code> key
+the provider's type-specific initiate; <code>ActionMonitor</code>
+executes host-side heavy actions (DMA etc.) delegated by GPU
+instruction. All dispatch is explicit <code>switch</code> by
+<code>CoordType</code>/<code>ConditionType</code>.</p>
+<p>Existing MoE expert sharing is ported onto
+<code>CoordType::ExpertShare</code> with identical behavior. Future
+in-tree use cases (KV page migration, token reroute) can be added
+without touching daemon structure. The developer-facing extension API
+for adding out-of-tree registry entries is deferred to post-Phase 6;
+Phase 4B only establishes the compiled dispatch surface and ports the
+existing behavior onto it.</p>
+<hr />
+<h2 id="phase-5--engine-building">Phase 5 — Engine Building</h2>
+<p><strong>Docs:</strong> <a
+href="phase5_engine/GOVERNANCE.html">phase5_engine/GOVERNANCE.md</a></p>
+<p>Turn TAPID from dispatch infrastructure into a minimal single-node
+LLM inference engine. Target: one transformer layer, one forward pass,
+real weights, stable output contract.</p>
+<h3 id="sub-phases">Sub-phases</h3>
+<table>
+<thead>
+<tr>
+<th>Sub-phase</th>
+<th>Name</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5.0</td>
+<td>Structural foundations (ModelConfig, WeightPool, runtime dims,
+secondary_input)</td>
+<td>◐ Not started</td>
+</tr>
+<tr>
+<td>5.1</td>
+<td>Func registry expansion (RMSNorm, SiLU/SwiGLU, RoPE, Gather)</td>
+<td>◐ Not started</td>
+</tr>
+<tr>
+<td>5.2</td>
+<td>Weight system (safetensors loader, adapter manifest, MoE
+placement)</td>
+<td>◐ Not started</td>
+</tr>
+<tr>
+<td>5.3</td>
+<td>Attention — FlashAttn kernel</td>
+<td>◐ Not started</td>
+</tr>
+<tr>
+<td>5.4</td>
+<td>End-to-end integration (smoke test + Python Model API)</td>
+<td>◐ Not started</td>
+</tr>
+<tr>
+<td>5.5</td>
+<td>Production extensions (KV cache, layer loop, residuals, decode
+loop)</td>
+<td>— Deferred</td>
+</tr>
+<tr>
+<td>5.6</td>
+<td>Correctness + benchmark harness</td>
+<td>— Deferred</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Memory model:</strong> compile-time constants in
+<code>config.cuh</code> are HBM capacity caps. <code>ModelConfig</code>
+is the runtime partition map applied at model load.
+<code>WeightPool</code> is a bump allocator carving the fixed weight HBM
+region into heterogeneous-shaped slots.</p>
+<p><strong>Prototype scope:</strong> <code>PROTO-SKIP</code> items (KV
+cache, layer loop, continuous batching, tokenizer, quantization) are
+deferred but their extension paths are designed into prototype
+interfaces (FlashAttn accepts <code>KVPageTable* pgt = nullptr</code>;
+<code>Job.secondary_input = nullptr</code>; etc.).</p>
+<p><strong>Testbed:</strong> DeepSeek-v2-lite (local, lightweight,
+MoE-shaped). TAPID core stays architecture-neutral; DeepSeek adapter
+owns checkpoint-specific tensor names.</p>
+<hr />
+<h2 id="phase-6--distributed-transport-deferred">Phase 6 — Distributed
+Transport (Deferred)</h2>
+<p><strong>Docs:</strong> <a
+href="phase6_distributed/OVERVIEW.html">phase6_distributed/</a></p>
+<p>Cross-node extension of the coordination system. NVSHMEM for
+control-plane signals; GPUDirect RDMA for large weight migration;
+<code>NetworkProxyDaemon</code> block bridges SM threads to UCX/RDMA
+host relay. HeartBeat + <code>ClusterRegistry</code> for node
+liveness.</p>
+<p>Dependency: Phase 4B CoordSystem should be complete first — Phase 6
+adds a new transport strategy to the same coordination framework.</p>
+<hr />
+<h2 id="post-phase-6-continuation--developer-extension-apis">Post-Phase
+6 Continuation — Developer Extension APIs</h2>
+<p>After the core runtime, engine substrate, and distributed transport
+are stable, TAPID should expose a build-time extension surface so
+developers can add modules without probing through internal daemon
+code.</p>
+<p>This is <strong>not</strong> runtime registration. GPUs cannot
+<code>dlopen</code>, and TAPID cannot insert new kernel logic into a
+running persistent kernel. Extensions are source-level modules compiled
+into a TAPID build, then selected at runtime through pre-compiled
+dispatch tables.</p>
+<p>Planned extension surfaces:</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>REGISTER_WORKER</code></td>
+<td>Add a compiled worker kernel selected by <code>FuncType</code></td>
+</tr>
+<tr>
+<td><code>REGISTER_CONTROL</code></td>
+<td>Add a compiled JobIssuer tiling/scheduling directive selected by
+<code>DirectiveType</code></td>
+</tr>
+<tr>
+<td><code>REGISTER_CONDITION</code></td>
+<td>Add a compiled device-side condition detector selected by
+<code>ConditionType</code></td>
+</tr>
+<tr>
+<td><code>REGISTER_FULFILLMENT</code></td>
+<td>Add a compiled device-side coordination response selected by
+<code>CoordType</code></td>
+</tr>
+<tr>
+<td><code>REGISTER_HOST_ACTION</code></td>
+<td>Add a compiled host-side action executor selected by
+<code>CoordType</code></td>
+</tr>
+</tbody>
+</table>
+<p>The goal is packaging and boundaries: stable headers, registration
+macros, payload contracts, examples, and tests that let an extension
+author add a module, rebuild TAPID, and use it through existing runtime
+descriptors. It is deferred because the current demo only needs the
+in-tree registries and <code>ExpertShare</code> port, not a polished
+third-party module system.</p>
+<hr />
+<h2 id="key-invariants-all-phases">Key Invariants (All Phases)</h2>
+<ul>
+<li>Device state via <code>__constant__ DeviceConfig d_config</code> —
+no kernel arguments.</li>
+<li>Pinned-mapped buffers for host↔︎GPU shared state.</li>
+<li><code>thread_scope_system</code> atomics on cross-device /
+host-visible flags.</li>
+<li><code>thread_scope_device</code> atomics on block-local state.</li>
+<li><code>__threadfence_system()</code> before any publish visible to
+host or peer GPUs.</li>
+<li>GPU code writes instructions; host executes DMA and CUDA API
+calls.</li>
+<li><code>config.cuh</code> constants are capacity caps and defaults,
+never hot-path reads after init.</li>
+<li>All tunable GPU parameters via <code>RuntimeConfig</code>; all
+coordination via <code>CoordRequestQueue</code>.</li>
+<li><code>ModelConfig</code> is sole source of runtime model dimensions;
+<code>WeightPool</code> is sole weight allocator.</li>
+</ul>
+<hr />
+<h2 id="node_h200-build-reference">Node_H200 Build Reference</h2>
+<pre><code>Node:    Node_H200 (misnamed; L20X sm_89, CUDA 13.0, 3× GPU used by N_DEVICES=3)
+Path:    /root/jylong/GPU_Daemon
+Build:   make &lt;target&gt; ARCH=sm_89
+Targets: tapid  ipc-e2e  phase4-e2e  tapid_test  (default: tapid_test)
+Devices: N_DEVICES=3; poll for 3 free GPUs before running
+PATH:    /usr/local/cuda-13.0/bin first; /usr/local/cuda/bin if that symlink is present</code></pre>
 
 </div>
-
-<!-- Vision -->
-<div class="section-label">Target Vision</div>
-<div class="vision-box">
-  <h3>tapid Python API (end state)</h3>
-  <pre>
-rt = DaemonClient()
-
-# Runtime pipeline configuration — no recompilation
-rt.set_pipeline("attn_stage", [
-    FuncType.Gemm,
-    FuncType.LayerNorm,
-    FuncType.Softmax,
-])
-
-# Per-stage tiling parameters
-rt.update_directive("attn_stage", {
-    "tiling":  TilingStrategy.SplitK,
-    "tile_mb": 128,
-})
-
-# Tune runtime parameters — no recompilation, no restart
-# (GPU logic is fixed at compile time; this tunes numeric params of existing behavior)
-rt.update_config("hotspot_sb_threshold", 2)
-rt.update_config("nanosleep_poll_delay_ns", 128)
-
-# Host-side observable + react (entirely host-side; no new GPU code required)
-rt.on_metric("scoreboard_occupancy",
-    condition=lambda v: v &gt; 0.85,
-    action=lambda v: rt.update_config("hotspot_sb_threshold", 1))</pre>
-</div>
-
-<!-- Invariants -->
-<div class="invariants">
-  <h3>Core Invariants (see architecture.md for full rationale)</h3>
-  <ul>
-    <li>All device state through <code>__constant__ DeviceConfig d_config</code> — no kernel args for shared ptrs</li>
-    <li>Pinned-mapped buffers for all host↔GPU and GPU↔GPU (via host) shared state — <em>except</em> <code>RuntimeConfig</code> which is HBM (<code>cudaMalloc</code>); GPU hot-path reads must not cross PCIe</li>
-    <li><code>thread_scope_system</code> atomics for host-visible and cross-device flags</li>
-    <li><code>__threadfence_system()</code> before any status publish crossing device boundaries</li>
-    <li>P2P writes for GPU↔GPU control-plane transitions — no host round-trip on critical path</li>
-    <li>ExpertRouterMap updated by provider only after weight tensor confirmed in place</li>
-    <li>NVSHMEM atomics exclusively on symmetric addresses (Phase 6) — never mix with CUDA CAS</li>
-    <li>TAL transport selection is host-only-mutable; GPU reads topology, never self-modifies</li>
-  </ul>
-</div>
-
 </body>
 </html>
