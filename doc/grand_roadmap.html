@@ -161,68 +161,141 @@ the architecture keeps room for them, not as committed work.</p>
 <p>TAPID's core differentiator is letting a device push asynchronous,
 data-dependent signals to the host mid-kernel <strong>without</strong>
 interrupting the compute pipeline or routing through a host sync
-barrier. A use case fits this channel only when the signal is:</p>
+barrier.</p>
+<h3 id="what-the-channel-actually-buys-and-what-it-does-not">What the
+channel actually buys (and what it does not)</h3>
+<p>The naive pitch — "perceive and act in the <em>same</em> iteration" —
+does not hold and should not be claimed. Per-kernel runtime is
+sub-millisecond, while host actions (a weight DMA, a scheduling
+decision) take tens of µs to milliseconds. The action does not complete
+within the iteration that produced the signal, even if perception is
+instantaneous.</p>
+<p>The defensible value is three things, none of which require
+same-iteration action:</p>
 <ol type="1">
-<li><strong>Data-dependent</strong> — host cannot predict it statically
-ahead of time.</li>
-<li><strong>Actionable before the next sync point</strong> — host must
-react <em>this</em> iteration, not next.</li>
-<li><strong>Fast-decaying in value</strong> — one-iteration lag destroys
-most of the benefit.</li>
+<li><strong>Observe without a sync barrier.</strong> In plain CUDA the
+host cannot read device-resident data without a copy + sync, which
+drains the pipeline and serializes execution. A device-initiated push
+lets the signal leave the device with no barrier — compute keeps
+running. The win is <em>observing without stalling</em>, not
+latency-to-action.</li>
+<li><strong>Start slow actions early to overlap.</strong> A long action
+is a <em>reason</em> to signal early, not an argument against the
+channel: the earlier the action starts, the more it overlaps subsequent
+compute. Device-initiated signaling starts it at detection time instead
+of at the next host sync point.</li>
+<li><strong>Compound over a long loop.</strong> Decode is thousands of
+sequential steps; removing a per-step bubble or round-trip compounds
+across the whole generation.</li>
 </ol>
-<p>MoE expert load passes all three (unpredictable, varies per token,
-host must rebalance before the next layer). Predictable workloads do not
-benefit: e.g. KV-cache <em>size growth</em> is fully predictable (one
-row per decode step per prompt), so it gains nothing from a
-device-initiated channel. The general principle: <strong>TAPID wins on
-data-dependent control flow and the resource/collective decisions that
-depend on it.</strong></p>
-<p>Candidate use cases, roughly by leverage:</p>
+<p>A use case fits the channel only when the signal is
+<strong>data-dependent</strong> (host cannot predict it statically)
+<em>and</em> the reaction needs a <strong>host resource</strong> (memory
+management, DMA, collective sizing, queue admission). If the reaction is
+a small scalar the device can decide itself, the channel earns nothing.
+Predictable workloads also gain nothing: KV-cache <em>size growth</em>
+is fully predictable (one row per decode step per prompt) — only KV
+<em>importance/eviction</em> (data-dependent) fits.</p>
+<h3 id="the-regime-that-makes-the-claim-strong">The regime that makes
+the claim strong</h3>
+<p>The channel's value peaks in the <strong>persistent-kernel /
+whole-loop-on-device regime</strong> — which is exactly TAPID's
+<code>omni_entry</code> design. The argument and its boundaries:</p>
+<ul>
+<li><strong>Plain decode loop</strong> (host relaunches kernels per
+step): host is already in the loop every token and already sees EOS,
+sampled tokens, etc. TAPID adds little here.</li>
+<li><strong>CUDA graphs, graph-per-step</strong> (today's industrial
+norm — vLLM, TensorRT-LLM): a graph is a frozen DAG; the host cannot
+intervene <em>within</em> a launch. But a launch is one decode step, and
+the host fully re-enters between launches. So CUDA graphs do
+<strong>not</strong> blind the host across the generation — that
+inference is wrong. The graph only removes per-kernel launch
+overhead.</li>
+<li><strong>Whole-loop-on-device</strong>: either a
+<strong>megakernel</strong> (whole service fused — not yet
+industrialized) or a <strong>CUDA-graph conditional
+<code>WHILE</code>-node loop</strong> (CUDA 12.3+, the loop condition
+evaluated on device, launched once for the full generation —
+vendor-supported, not research-only). <em>Here the host is genuinely
+blind for the entire multi-second generation.</em> This is the regime
+where TAPID's "react mid-generation in real time" reframing is valid:
+the comparison is no longer ms-orchestration vs sub-ms kernel, but a
+device→host channel vs a host locked out for seconds.</li>
+</ul>
+<p>So the honest scoping: TAPID recovers host-side
+scheduling/coordination <strong>without</strong> reintroducing the
+per-step sync that the persistent kernel existed to remove — and the
+real-time framing applies specifically against whole-loop-on-device
+constructions, not against graph-per-step.</p>
+<h3 id="independent-friction-the-static-shape-tax">Independent friction:
+the static-shape tax</h3>
+<p>Even in the host-in-loop graph-per-step regime, CUDA graphs require
+<strong>static shapes</strong> (tensor dims are baked at capture).
+Continuous batching mutates the active-set size every step, so
+deployments pad to bucketed batch sizes (capture 1/2/4/8/16…, pad up —
+wasting compute) or pay recapture cost. A persistent kernel with a
+device-initiated admission channel admits/evicts by editing the
+active-set + KV page table at a step boundary — <strong>no recapture, no
+shape-bucket padding.</strong> This holds regardless of the visibility
+argument.</p>
+<h3 id="candidate-use-cases">Candidate use cases</h3>
+<p>Roughly by leverage. The strong cases both (a) need the
+persistent-kernel regime and (b) require a host resource; the weak cases
+are listed honestly.</p>
 <table>
 <thead>
 <tr>
 <th>Use case</th>
+<th>Strength</th>
 <th>Device-only signal</th>
-<th>Host reaction (must be timely)</th>
+<th>Host reaction</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><strong>MoE all-to-all sizing + expert prefetch</strong></td>
+<td>Strong</td>
 <td>Per-expert dispatch token counts, known before the collective</td>
 <td>Size transfers exactly (skip worst-case padding); prefetch hot
 expert weights from CPU/NVMe. Superset of plain rebalance.</td>
 </tr>
 <tr>
-<td><strong>Continuous-batching slot reclaim</strong></td>
-<td>EOS token generated for a sequence</td>
-<td>Admit a new request into the freed slot <em>this</em> step, not next
-scheduler tick. Directly raises serving slot utilization.</td>
-</tr>
-<tr>
-<td><strong>Speculative decoding adaptation</strong></td>
-<td>Accept length per step (highly variable)</td>
-<td>Tune draft length γ, swap draft model, rebalance batch composition
-for the next step.</td>
+<td><strong>Continuous-batching admission</strong></td>
+<td>Strong</td>
+<td>EOS / sequence done at a step boundary</td>
+<td>Pop finished sequences, admit queued prompts into freed slots, edit
+active-set + page table. Keeps the batch full → keeps decode in its
+bandwidth-efficient regime. Avoids the graph static-shape tax.</td>
 </tr>
 <tr>
 <td><strong>Training numerical-health interrupt</strong></td>
-<td>NaN/Inf, fp8/fp16 overflow, loss/grad spike seen inside the
-kernel</td>
-<td>Adjust loss-scale mid-step, skip batch, checkpoint, or abort before
+<td>Medium</td>
+<td>NaN/Inf, fp8/fp16 overflow, loss/grad spike inside the kernel</td>
+<td>Adjust loss-scale, skip batch, checkpoint, or abort before
 corruption propagates through all-reduce.</td>
 </tr>
 <tr>
 <td><strong>Early-exit / mixture-of-depths</strong></td>
+<td>Medium</td>
 <td>Sample/token exits at layer N (data-dependent)</td>
-<td>Reclaim its slot, dynamic-batch new work into the freed
-compute.</td>
+<td>Reclaim its slot, dynamic-batch new work into freed compute.</td>
 </tr>
 <tr>
 <td><strong>KV-cache eviction (not growth)</strong></td>
-<td>Attention-score-based block importance (H2O / SnapKV style)</td>
-<td>Offload/evict the right blocks. Size growth is predictable;
-<em>importance</em> is not — only the importance part fits TAPID.</td>
+<td>Medium</td>
+<td>Attention-score block importance (H2O / SnapKV style)</td>
+<td>Offload/evict the right blocks. Size growth is predictable; only
+<em>importance</em> fits.</td>
+</tr>
+<tr>
+<td><strong>Speculative decoding adaptation</strong></td>
+<td>Weak</td>
+<td>Accept length per step</td>
+<td>Tuning scalar draft-length γ is device-local (no host needed) → not
+a TAPID case. Only the host-resource variants — swap draft-model weights
+from CPU, rebalance batch composition — fit. Note: acceptance is
+autocorrelated, so reacting next-step is fine.</td>
 </tr>
 </tbody>
 </table>
@@ -231,8 +304,9 @@ compute.</td>
 MoD, variable-length generation). Every conditional branch creates
 information only the device knows mid-flight, while the resource
 decision (memory, collective sizing, scheduling, prefetch) lives on the
-host. That gap is exactly the slot TAPID's device-initiated channel
-fills.</p>
+host. In the persistent-kernel regime that gap is unbridgeable without a
+device-initiated channel — that is exactly the slot TAPID's
+<code>CoordSystem</code> fills.</p>
 <hr />
 <h2 id="phase-status-summary">Phase Status Summary</h2>
 <table>
