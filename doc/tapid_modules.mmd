@@ -1,0 +1,67 @@
+flowchart TB
+    subgraph API["API LAYER — user-facing (Python)"]
+        M8["M8 · DaemonClient<br/>submit / fetch · set_pipeline(load model)<br/>update_config · on_metric"]
+    end
+
+    IPC{{"IPC protocol<br/>Unix Domain Socket"}}
+
+    subgraph HOST["HOST — CPU process"]
+        M7["M7 · Control plane<br/>HostScheduler · IpcServer<br/>safetensors loader + model adapter"]
+        M6["M6 · Data plane<br/>input queue · DataFeeder<br/>ResultStore · collector"]
+        M5["M5 · Multi-device agents<br/>DeviceAgent[i] · MemcpyMonitor"]
+    end
+
+    HCQ{{"HostCommandQueue<br/>(pinned-mapped)"}}
+    TOK{{"Token In/Out buffers<br/>(pinned-mapped · ABI)"}}
+    ERM{{"ExpertRouterMap<br/>(pinned-mapped)"}}
+    ACT{{"Action / MemcpyQueue<br/>(pinned-mapped)"}}
+
+    subgraph DEV0["DEVICE — GPU 0 · omni_entry megakernel"]
+        M0["M0 · Memory substrate<br/>ModelConfig · WeightPool · TensorDesc/arena · WeightRole"]
+        M3["M3 · Dynamic reconfig<br/>HostCommandDecoder<br/>PipelineDescriptor · RuntimeConfig"]
+        M1["M1 · Compute pipeline<br/>JobIssuer · Workers · ScoreBoard+Watcher · Job/JobQueue"]
+        M2["M2 · Kernel library<br/>contract-conformant kernels<br/>GEMM · FlashAttn · RMSNorm …"]
+        M4["M4 (star) CoordSystem — THESIS<br/>CoordRequester/Provider/Trackers<br/>condition + fulfillment registries"]
+    end
+
+    subgraph DEV1["DEVICE — GPU 1 · peer"]
+        M4b["M4' · CoordSystem peer<br/>+ M0'/M1'/M2'/M3' (same stack)"]
+    end
+
+    P2P{{"P2P atomic CAS<br/>GPU-GPU direct · NVLink"}}
+
+    M8 <-->|request/response| IPC
+    IPC <--> M7
+
+    M7 -->|serialize cmds| HCQ
+    HCQ -->|decode| M3
+    M3 -->|writes descriptor/config| M1
+    M3 -.->|writes dims| M0
+
+    M7 ==>|cudaMemcpy weights @ load| M0
+
+    M6 <-->|token data| TOK
+    TOK <-->|in / out| M1
+
+    M0 -.->|dims · ptrs · slots| M1
+    M0 -.->|weight ptrs| M2
+    M0 -.->|expert weights| M4
+    M1 <-->|FuncType dispatch| M2
+
+    M1 -->|hotspot signal| M4
+    M4 <-->|grant / migrate| P2P
+    P2P <--> M4b
+    M4 -->|heavy-action req| ACT
+    ACT -->|exec DMA| M5
+    M5 -.->|expert weight peer-copy| M0
+    M4 -->|update routing| ERM
+    ERM -->|route target| M6
+
+    classDef api fill:#1e3a8a,stroke:#60a5fa,color:#fff;
+    classDef host fill:#14532d,stroke:#4ade80,color:#fff;
+    classDef dev fill:#7f1d1d,stroke:#f87171,color:#fff;
+    classDef conn fill:#374151,stroke:#9ca3af,color:#fff,stroke-dasharray: 5 3;
+    class M8 api;
+    class M7,M6,M5 host;
+    class M0,M1,M2,M3,M4,M4b dev;
+    class IPC,HCQ,TOK,ERM,ACT,P2P conn;

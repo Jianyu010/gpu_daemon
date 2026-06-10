@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 600" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Full aligned conventional stack and TAPID responsibility layers without FlashAttention claim">
+      <defs>
+        <filter id="shadow5" x="-8%" y="-8%" width="116%" height="116%">
+          <feDropShadow dx="0" dy="2" stdDeviation="3" flood-opacity=".10"/>
+        </filter>
+      </defs>
+      <rect width="1280" height="600" fill="#f8fafc"/>
+      <text x="44" y="38" style="font:700 25px system-ui;fill:#0f172a">Where TAPID sits: a deep-and-narrow vertical slice</text>
+      <text x="44" y="62" style="font:13px system-ui;fill:#64748b">It does not replace the whole inference stack. It innovates in scheduling, coordination, kernels, and persistent execution.</text>
+
+      <text x="44" y="92" style="font:700 12px system-ui;letter-spacing:1px;fill:#475569">CONVENTIONAL INFERENCE STACK</text>
+      <text x="570" y="92" style="font:700 12px system-ui;letter-spacing:1px;fill:#6d28d9">TAPID RESPONSIBILITY AT THE SAME LAYER</text>
+
+      <g transform="translate(44,105)" filter="url(#shadow5)">
+        <rect x="0" y="0" width="480" height="43" rx="6" fill="#dbeafe"/>
+        <text x="14" y="19" style="font:700 13px system-ui;fill:#1e3a8a">L1 · Serving / API</text>
+        <text x="14" y="34" style="font:9.5px system-ui;fill:#475569"><tspan style="font-weight:700">vLLM · SGLang</tspan> — HTTP / OpenAI API · request lifecycle · tokenization · sampling</text>
+        <rect x="526" y="0" width="666" height="43" rx="6" fill="#eff6ff" stroke="#93c5fd"/>
+        <rect x="540" y="8" width="66" height="27" rx="13" fill="#2563eb"/>
+        <text x="573" y="26" text-anchor="middle" style="font:700 10px system-ui;fill:white">THIN</text>
+        <text x="622" y="19" style="font:700 12px system-ui;fill:#1e3a8a">DaemonClient + minimal Model API</text>
+        <text x="622" y="34" style="font:10px system-ui;fill:#475569">Submit / fetch / configure; not a full serving product.</text>
+
+        <rect x="0" y="49" width="480" height="61" rx="6" fill="#bfdbfe"/>
+        <text x="14" y="69" style="font:700 14px system-ui;fill:#1e3a8a">L2 · Request scheduler</text>
+        <text x="14" y="85" style="font:9.5px system-ui;fill:#475569"><tspan style="font-weight:700">vLLM · SGLang · TensorRT-LLM</tspan> — continuous batching · admission · routing</text>
+        <text x="14" y="100" style="font:10px system-ui;fill:#475569">KV-cache management · placement · preemption · EPLB</text>
+        <rect x="526" y="49" width="666" height="61" rx="6" fill="#ede9fe" stroke="#8b5cf6" stroke-width="2"/>
+        <rect x="540" y="66" width="98" height="27" rx="13" fill="#6d28d9"/>
+        <text x="589" y="84" text-anchor="middle" style="font:700 10px system-ui;fill:white">INNOVATION</text>
+        <text x="654" y="69" style="font:700 13px system-ui;fill:#5b21b6">Scheduler duties move onto the XPU</text>
+        <text x="654" y="85" style="font:10px system-ui;fill:#334155">JobIssuer + ScoreBoard schedule persistent work.</text>
+        <text x="654" y="100" style="font:10px system-ui;fill:#334155">CoordSystem performs reactive EP routing and EPLB.</text>
+
+        <rect x="0" y="116" width="480" height="47" rx="6" fill="#e2e8f0"/>
+        <text x="14" y="136" style="font:700 13px system-ui;fill:#475569">L3 · Model definition</text>
+        <text x="14" y="152" style="font:9.5px system-ui;fill:#64748b"><tspan style="font-weight:700">PyTorch · JAX / Flax</tspan> — modules / functions · autograd · eager / traced graphs</text>
+        <rect x="526" y="116" width="666" height="47" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <rect x="540" y="126" width="66" height="27" rx="13" fill="#64748b"/>
+        <text x="573" y="144" text-anchor="middle" style="font:700 10px system-ui;fill:white">N/A</text>
+        <text x="622" y="136" style="font:700 12px system-ui;fill:#475569">No general model-definition framework</text>
+        <text x="622" y="152" style="font:10px system-ui;fill:#64748b">Models use a declarative pipeline + weight manifest.</text>
+
+        <rect x="0" y="169" width="480" height="47" rx="6" fill="#e2e8f0"/>
+        <text x="14" y="189" style="font:700 13px system-ui;fill:#475569">L4 · Compiler / graph capture</text>
+        <text x="14" y="205" style="font:9.5px system-ui;fill:#64748b"><tspan style="font-weight:700">Inductor · XLA · TensorRT-LLM</tspan> — fusion · autotuning · codegen · CUDA Graph capture</text>
+        <rect x="526" y="169" width="666" height="47" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <rect x="540" y="179" width="66" height="27" rx="13" fill="#64748b"/>
+        <text x="573" y="197" text-anchor="middle" style="font:700 10px system-ui;fill:white">N/A</text>
+        <text x="622" y="189" style="font:700 12px system-ui;fill:#475569">No compiler, fusion, or kernel code generation</text>
+        <text x="622" y="205" style="font:10px system-ui;fill:#64748b">Persistent megakernel is the runtime form, not compiler output.</text>
+
+        <rect x="0" y="222" width="480" height="52" rx="6" fill="#ffedd5"/>
+        <text x="14" y="243" style="font:700 13px system-ui;fill:#9a3412">L5 · Kernel authoring</text>
+        <text x="14" y="260" style="font:9.5px system-ui;fill:#64748b"><tspan style="font-weight:700">Triton · CUTLASS · CUDA C++</tspan> — DSLs · templates · hand-written kernels</text>
+        <rect x="526" y="222" width="666" height="52" rx="6" fill="#fff7ed" stroke="#fb923c" stroke-width="1.5"/>
+        <rect x="540" y="234" width="84" height="27" rx="13" fill="#ea580c"/>
+        <text x="582" y="252" text-anchor="middle" style="font:700 10px system-ui;fill:white">CONTRACT</text>
+        <text x="640" y="243" style="font:700 12px system-ui;fill:#9a3412">Manual TAPID-conformant kernel authoring</text>
+        <text x="640" y="260" style="font:10px system-ui;fill:#475569">Block-scoped and tile-independent; no arbitrary stock kernel linkage.</text>
+
+        <rect x="0" y="280" width="480" height="51" rx="6" fill="#fecaca"/>
+        <text x="14" y="301" style="font:700 13px system-ui;fill:#991b1b">L6 · Kernel library</text>
+        <text x="14" y="318" style="font:9.5px system-ui;fill:#64748b"><tspan style="font-weight:700">cuBLAS · cuDNN · FlashAttention</tspan> — prebuilt compiled kernels</text>
+        <rect x="526" y="280" width="666" height="51" rx="6" fill="#fee2e2" stroke="#ef4444" stroke-width="2"/>
+        <rect x="540" y="292" width="98" height="27" rx="13" fill="#dc2626"/>
+        <text x="589" y="310" text-anchor="middle" style="font:700 10px system-ui;fill:white">INNOVATION</text>
+        <text x="654" y="301" style="font:700 12px system-ui;fill:#991b1b">Own inference kernel library under the contract</text>
+        <text x="654" y="318" style="font:10px system-ui;fill:#475569">GEMM · RMSNorm · RoPE · activation · MoE operators.</text>
+
+        <rect x="0" y="337" width="480" height="61" rx="6" fill="#fca5a5"/>
+        <text x="14" y="358" style="font:700 14px system-ui;fill:#7f1d1d">L7 · Execution runtime</text>
+        <text x="14" y="376" style="font:9.5px system-ui;fill:#475569"><tspan style="font-weight:700">CUDA Runtime / Graphs · NCCL</tspan> — launches · streams · replay · collectives</text>
+        <rect x="526" y="337" width="666" height="61" rx="6" fill="#ffe4e6" stroke="#be123c" stroke-width="2.5"/>
+        <rect x="540" y="354" width="98" height="27" rx="13" fill="#be123c"/>
+        <text x="589" y="372" text-anchor="middle" style="font:700 10px system-ui;fill:white">INNOVATION</text>
+        <text x="654" y="358" style="font:700 13px system-ui;fill:#9f1239">Persistent omni_entry execution runtime</text>
+        <text x="654" y="375" style="font:10px system-ui;fill:#334155">One long-lived megakernel + on-device block dispatch.</text>
+        <text x="654" y="390" style="font:10px system-ui;fill:#334155">Host coordinates with the XPU instead of driving every operation.</text>
+
+        <rect x="0" y="404" width="480" height="42" rx="6" fill="#ef4444"/>
+        <text x="14" y="430" style="font:700 12px system-ui;fill:white">L8 · Driver / hardware — CUDA Driver API · NVIDIA GPU</text>
+        <rect x="526" y="404" width="666" height="42" rx="6" fill="#7f1d1d"/>
+        <rect x="540" y="411" width="94" height="27" rx="13" fill="#fff" opacity=".18"/>
+        <text x="587" y="429" text-anchor="middle" style="font:700 10px system-ui;fill:white">FOUNDATION</text>
+        <text x="650" y="430" style="font:11px system-ui;fill:white">Pinned-mapped UVA · P2P atomics · VMM · persistent kernels</text>
+      </g>
+
+      <rect x="44" y="568" width="1192" height="25" rx="12" fill="#ede9fe"/>
+      <text x="640" y="585" text-anchor="middle" style="font:700 11px system-ui;fill:#5b21b6">Core thesis: device-side scheduling + bilateral CoordSystem + persistent execution enable reaction during conditional inference.</text>
+    </svg>

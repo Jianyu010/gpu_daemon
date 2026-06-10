@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 600" preserveAspectRatio="xMidYMid meet" role="img" aria-label="TAPID 在大模型推理技术栈中的纵向切面">
+  <defs>
+    <filter id="shadow-zh" x="-8%" y="-8%" width="116%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-opacity=".10"/>
+    </filter>
+  </defs>
+  <rect width="1280" height="600" fill="#f8fafc"/>
+  <text x="44" y="38" style="font:700 25px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#0f172a">TAPID 的定位：贯穿多层、聚焦关键职责的纵向切面</text>
+  <text x="44" y="62" style="font:13px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#64748b">它并不替代完整推理技术栈，而是在调度、协同、算子内核与常驻执行方面创新。</text>
+
+  <text x="44" y="92" style="font:700 12px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;letter-spacing:1px;fill:#475569">传统大模型推理技术栈</text>
+  <text x="570" y="92" style="font:700 12px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;letter-spacing:1px;fill:#6d28d9">TAPID 在对应层级承担的职责</text>
+
+  <g transform="translate(44,105)" filter="url(#shadow-zh)">
+    <rect x="0" y="0" width="480" height="43" rx="6" fill="#dbeafe"/>
+    <text x="14" y="19" style="font:700 13px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#1e3a8a">L1 · 服务与 API</text>
+    <text x="14" y="34" style="font:9.5px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569"><tspan style="font-weight:700">vLLM · SGLang</tspan> — HTTP / OpenAI API · 请求生命周期 · 分词 · 采样</text>
+    <rect x="526" y="0" width="666" height="43" rx="6" fill="#eff6ff" stroke="#93c5fd"/>
+    <rect x="540" y="8" width="66" height="27" rx="13" fill="#2563eb"/>
+    <text x="573" y="26" text-anchor="middle" style="font:700 10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">轻量</text>
+    <text x="622" y="19" style="font:700 12px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#1e3a8a">DaemonClient + 最小化模型 API</text>
+    <text x="622" y="34" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569">提交 / 获取结果 / 配置；不是完整推理服务系统。</text>
+
+    <rect x="0" y="49" width="480" height="61" rx="6" fill="#bfdbfe"/>
+    <text x="14" y="69" style="font:700 14px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#1e3a8a">L2 · 请求调度器</text>
+    <text x="14" y="85" style="font:9.5px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569"><tspan style="font-weight:700">vLLM · SGLang · TensorRT-LLM</tspan> — 连续批处理 · 准入 · 路由</text>
+    <text x="14" y="100" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569">KV 缓存管理 · 布局 · 抢占 · EPLB</text>
+    <rect x="526" y="49" width="666" height="61" rx="6" fill="#ede9fe" stroke="#8b5cf6" stroke-width="2"/>
+    <rect x="540" y="66" width="98" height="27" rx="13" fill="#6d28d9"/>
+    <text x="589" y="84" text-anchor="middle" style="font:700 10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">创新</text>
+    <text x="654" y="69" style="font:700 13px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#5b21b6">调度职责下沉至 XPU</text>
+    <text x="654" y="85" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#334155">JobIssuer + ScoreBoard 对常驻任务进行设备侧调度。</text>
+    <text x="654" y="100" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#334155">CoordSystem 实现响应式 EP 路由与 EPLB。</text>
+
+    <rect x="0" y="116" width="480" height="47" rx="6" fill="#e2e8f0"/>
+    <text x="14" y="136" style="font:700 13px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569">L3 · 模型定义</text>
+    <text x="14" y="152" style="font:9.5px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#64748b"><tspan style="font-weight:700">PyTorch · JAX / Flax</tspan> — 模块 / 函数 · 自动微分 · 动态图 / 追踪式计算图</text>
+    <rect x="526" y="116" width="666" height="47" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <rect x="540" y="126" width="66" height="27" rx="13" fill="#64748b"/>
+    <text x="573" y="144" text-anchor="middle" style="font:700 10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">N/A</text>
+    <text x="622" y="136" style="font:700 12px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569">不提供通用模型定义框架</text>
+    <text x="622" y="152" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#64748b">模型由声明式流水线 + 权重清单表达。</text>
+
+    <rect x="0" y="169" width="480" height="47" rx="6" fill="#e2e8f0"/>
+    <text x="14" y="189" style="font:700 13px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569">L4 · 编译器 / 计算图捕获</text>
+    <text x="14" y="205" style="font:9.5px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#64748b"><tspan style="font-weight:700">Inductor · XLA · TensorRT-LLM</tspan> — 算子融合 · 自动调优 · 代码生成 · CUDA Graph 捕获</text>
+    <rect x="526" y="169" width="666" height="47" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <rect x="540" y="179" width="66" height="27" rx="13" fill="#64748b"/>
+    <text x="573" y="197" text-anchor="middle" style="font:700 10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">N/A</text>
+    <text x="622" y="189" style="font:700 12px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569">不提供编译、融合或内核代码生成</text>
+    <text x="622" y="205" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#64748b">常驻巨型内核是执行形态，并非编译器产物。</text>
+
+    <rect x="0" y="222" width="480" height="52" rx="6" fill="#ffedd5"/>
+    <text x="14" y="243" style="font:700 13px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#9a3412">L5 · 算子内核开发</text>
+    <text x="14" y="260" style="font:9.5px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#64748b"><tspan style="font-weight:700">Triton · CUTLASS · CUDA C++</tspan> — 领域专用语言 · 模板 · 手写内核</text>
+    <rect x="526" y="222" width="666" height="52" rx="6" fill="#fff7ed" stroke="#fb923c" stroke-width="1.5"/>
+    <rect x="540" y="234" width="84" height="27" rx="13" fill="#ea580c"/>
+    <text x="582" y="252" text-anchor="middle" style="font:700 10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">规范</text>
+    <text x="640" y="243" style="font:700 12px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#9a3412">手工编写符合 TAPID 规范的内核</text>
+    <text x="640" y="260" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569">线程块级、计算分块彼此独立；不能直接链接任意现成内核。</text>
+
+    <rect x="0" y="280" width="480" height="51" rx="6" fill="#fecaca"/>
+    <text x="14" y="301" style="font:700 13px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#991b1b">L6 · 算子内核库</text>
+    <text x="14" y="318" style="font:9.5px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#64748b"><tspan style="font-weight:700">cuBLAS · cuDNN · FlashAttention</tspan> — 预构建的已编译内核</text>
+    <rect x="526" y="280" width="666" height="51" rx="6" fill="#fee2e2" stroke="#ef4444" stroke-width="2"/>
+    <rect x="540" y="292" width="98" height="27" rx="13" fill="#dc2626"/>
+    <text x="589" y="310" text-anchor="middle" style="font:700 10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">创新</text>
+    <text x="654" y="301" style="font:700 12px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#991b1b">按 TAPID 规范自建推理内核库</text>
+    <text x="654" y="318" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569">GEMM · RMSNorm · RoPE · 激活函数 · MoE 算子。</text>
+
+    <rect x="0" y="337" width="480" height="61" rx="6" fill="#fca5a5"/>
+    <text x="14" y="358" style="font:700 14px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#7f1d1d">L7 · 执行运行时</text>
+    <text x="14" y="376" style="font:9.5px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#475569"><tspan style="font-weight:700">CUDA Runtime / Graphs · NCCL</tspan> — 内核启动 · 流 · 图重放 · 集合通信</text>
+    <rect x="526" y="337" width="666" height="61" rx="6" fill="#ffe4e6" stroke="#be123c" stroke-width="2.5"/>
+    <rect x="540" y="354" width="98" height="27" rx="13" fill="#be123c"/>
+    <text x="589" y="372" text-anchor="middle" style="font:700 10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">创新</text>
+    <text x="654" y="358" style="font:700 13px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#9f1239">常驻 omni_entry 执行运行时</text>
+    <text x="654" y="375" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#334155">单一长驻巨型内核 + 设备侧线程块分派。</text>
+    <text x="654" y="390" style="font:10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#334155">主机与 XPU 协同，而非逐算子驱动 XPU。</text>
+
+    <rect x="0" y="404" width="480" height="42" rx="6" fill="#ef4444"/>
+    <text x="14" y="430" style="font:700 12px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">L8 · 驱动 / 硬件 — CUDA Driver API · NVIDIA GPU</text>
+    <rect x="526" y="404" width="666" height="42" rx="6" fill="#7f1d1d"/>
+    <rect x="540" y="411" width="94" height="27" rx="13" fill="#fff" opacity=".18"/>
+    <text x="587" y="429" text-anchor="middle" style="font:700 10px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">基础</text>
+    <text x="650" y="430" style="font:11px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:white">页锁定映射 UVA · P2P 原子操作 · VMM · 常驻内核</text>
+  </g>
+
+  <rect x="44" y="568" width="1192" height="25" rx="12" fill="#ede9fe"/>
+  <text x="640" y="585" text-anchor="middle" style="font:700 11px 'PingFang SC','Heiti SC','Microsoft YaHei',sans-serif;fill:#5b21b6">核心论点：设备侧调度 + 双向 CoordSystem + 常驻执行，使系统能在条件化推理过程中实时响应。</text>
+</svg>
