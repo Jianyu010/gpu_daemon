@@ -1,0 +1,152 @@
+<style>
+  .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .card-image { background: #f7f9fc; padding: 10px; min-height: 330px; }
+  .card-body p { min-height: 54px; }
+  svg { width: 100%; height: auto; display: block; }
+  .tiny { font: 9px system-ui, sans-serif; fill: #334155; }
+  .small { font: 10px system-ui, sans-serif; fill: #1e293b; }
+  .label-svg { font: 700 11px system-ui, sans-serif; fill: #0f172a; }
+  .white { fill: white; }
+  .muted { fill: #64748b; }
+</style>
+
+<h2>How should the “TAPID vertical slice” read on one slide?</h2>
+<p class="subtitle">Click a direction. Recommendation: A, because it answers “where does TAPID sit?” immediately without implying a full-stack replacement.</p>
+
+<div class="cards">
+  <div class="card" data-choice="a-vertical-slice" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <svg viewBox="0 0 310 330" role="img" aria-label="Vertical slice through inference stack">
+        <text x="15" y="18" class="label-svg">CONVENTIONAL INFERENCE STACK</text>
+        <g transform="translate(15,30)">
+          <rect x="0" y="0" width="280" height="34" rx="5" fill="#dbeafe"/>
+          <text x="10" y="15" class="label-svg">Serving / API</text>
+          <text x="10" y="27" class="tiny">request lifecycle · tokenizer · sampling</text>
+
+          <rect x="0" y="39" width="280" height="42" rx="5" fill="#bfdbfe"/>
+          <text x="10" y="55" class="label-svg">Request scheduler</text>
+          <text x="10" y="69" class="tiny">batching · admission · KV · EPLB</text>
+
+          <rect x="0" y="86" width="280" height="34" rx="5" fill="#e2e8f0"/>
+          <text x="10" y="102" class="label-svg">Model definition</text>
+          <text x="10" y="114" class="tiny">graph · forward() · autograd</text>
+
+          <rect x="0" y="125" width="280" height="34" rx="5" fill="#e2e8f0"/>
+          <text x="10" y="141" class="label-svg">Compiler / graph capture</text>
+          <text x="10" y="153" class="tiny">fusion · codegen · CUDA Graph</text>
+
+          <rect x="0" y="164" width="280" height="34" rx="5" fill="#fed7aa"/>
+          <text x="10" y="180" class="label-svg">Kernel authoring</text>
+          <text x="10" y="192" class="tiny">manual kernels under TAPID contract</text>
+
+          <rect x="0" y="203" width="280" height="34" rx="5" fill="#fecaca"/>
+          <text x="10" y="219" class="label-svg">Kernel library</text>
+          <text x="10" y="231" class="tiny">GEMM · Attention · RMSNorm · MoE</text>
+
+          <rect x="0" y="242" width="280" height="34" rx="5" fill="#fca5a5"/>
+          <text x="10" y="258" class="label-svg">Execution runtime</text>
+          <text x="10" y="270" class="tiny">persistent omni_entry · on-device dispatch</text>
+
+          <rect x="0" y="281" width="280" height="30" rx="5" fill="#ef4444"/>
+          <text x="10" y="301" class="label-svg white">Driver / hardware primitives</text>
+
+          <path d="M238,42 L268,42 L268,305 L238,305 Z" fill="#7c3aed" opacity=".88"/>
+          <path d="M238,42 L253,25 L268,42" fill="#7c3aed"/>
+          <text x="248" y="188" text-anchor="middle" transform="rotate(-90 248 188)"
+                style="font:700 13px system-ui;fill:white">TAPID CO-EXECUTION SLICE</text>
+          <rect x="232" y="91" width="42" height="64" rx="5" fill="none" stroke="#7c3aed" stroke-width="2" stroke-dasharray="5 3"/>
+        </g>
+      </svg>
+    </div>
+    <div class="card-body">
+      <h3>A. Vertical Slice <span style="color:#7c3aed">(Recommended)</span></h3>
+      <p>Stack remains recognizable. One bold band shows deep ownership; dashed middle shows declarative replacement rather than framework ownership.</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="b-before-after" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <svg viewBox="0 0 310 330" role="img" aria-label="Before and after control model">
+        <text x="15" y="19" class="label-svg">CONTROL MODEL SHIFT</text>
+        <text x="15" y="42" class="small muted">Conventional: host drives every step</text>
+        <rect x="18" y="55" width="102" height="44" rx="8" fill="#2563eb"/>
+        <text x="69" y="76" text-anchor="middle" class="label-svg white">HOST</text>
+        <text x="69" y="89" text-anchor="middle" class="tiny white">schedule · launch · react</text>
+        <rect x="190" y="55" width="102" height="44" rx="8" fill="#64748b"/>
+        <text x="241" y="76" text-anchor="middle" class="label-svg white">XPU</text>
+        <text x="241" y="89" text-anchor="middle" class="tiny white">passive responder</text>
+        <path d="M121,67 H184" stroke="#ef4444" stroke-width="3" marker-end="url(#arr)"/>
+        <path d="M189,87 H126" stroke="#ef4444" stroke-width="3" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+        <rect x="111" y="107" width="88" height="22" rx="11" fill="#fee2e2"/>
+        <text x="155" y="122" text-anchor="middle" class="tiny" fill="#991b1b">SYNC BARRIER</text>
+
+        <line x1="15" x2="295" y1="151" y2="151" stroke="#cbd5e1"/>
+        <text x="15" y="176" class="small muted">TAPID: host and device co-execute</text>
+        <rect x="18" y="190" width="102" height="44" rx="8" fill="#2563eb"/>
+        <text x="69" y="211" text-anchor="middle" class="label-svg white">HOST</text>
+        <text x="69" y="224" text-anchor="middle" class="tiny white">DMA · memory · service</text>
+        <rect x="190" y="190" width="102" height="76" rx="8" fill="#7c3aed"/>
+        <text x="241" y="211" text-anchor="middle" class="label-svg white">PERSISTENT XPU</text>
+        <text x="241" y="226" text-anchor="middle" class="tiny white">schedule · dispatch</text>
+        <text x="241" y="239" text-anchor="middle" class="tiny white">detect · coordinate</text>
+        <text x="241" y="252" text-anchor="middle" class="tiny white">continue computing</text>
+        <path d="M121,202 C151,172 170,172 188,202" stroke="#22c55e" stroke-width="3" fill="none" marker-end="url(#arrg)"/>
+        <path d="M189,244 C163,277 141,277 122,224" stroke="#22c55e" stroke-width="3" fill="none" marker-end="url(#arrg)"/>
+        <text x="154" y="289" text-anchor="middle" class="small" fill="#166534">asynchronous bilateral channel</text>
+        <text x="154" y="305" text-anchor="middle" class="tiny muted">observe without stall · overlap host action</text>
+        <defs>
+          <marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#ef4444"/></marker>
+          <marker id="arrg" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#22c55e"/></marker>
+        </defs>
+      </svg>
+    </div>
+    <div class="card-body">
+      <h3>B. Control-Model Shift</h3>
+      <p>Best explanation of architectural novelty. Less direct as an answer to “where does TAPID sit in the software stack?”</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="c-ownership-map" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <svg viewBox="0 0 310 330" role="img" aria-label="TAPID ownership matrix">
+        <text x="15" y="19" class="label-svg">RESPONSIBILITY MAP</text>
+        <text x="166" y="40" class="tiny muted">TAPID relationship</text>
+        <g transform="translate(15,52)">
+          <g class="small">
+            <text x="0" y="18">Serving / API</text>
+            <text x="0" y="50">Scheduler</text>
+            <text x="0" y="82">Model definition</text>
+            <text x="0" y="114">Compiler</text>
+            <text x="0" y="146">Kernel authoring</text>
+            <text x="0" y="178">Kernel library</text>
+            <text x="0" y="210">Execution runtime</text>
+            <text x="0" y="242">Driver primitives</text>
+          </g>
+          <g transform="translate(150,0)">
+            <rect x="0" y="0" width="112" height="24" rx="12" fill="#dbeafe"/>
+            <text x="56" y="16" text-anchor="middle" class="tiny">THIN API</text>
+            <rect x="0" y="32" width="112" height="24" rx="12" fill="#7c3aed"/>
+            <text x="56" y="48" text-anchor="middle" class="tiny white">ANNEXES / MOVES</text>
+            <rect x="0" y="64" width="112" height="24" rx="12" fill="#ede9fe" stroke="#7c3aed" stroke-dasharray="4 2"/>
+            <text x="56" y="80" text-anchor="middle" class="tiny">DECLARATIVE SPEC</text>
+            <rect x="0" y="96" width="112" height="24" rx="12" fill="#f1f5f9"/>
+            <text x="56" y="112" text-anchor="middle" class="tiny">ABSENT</text>
+            <rect x="0" y="128" width="112" height="24" rx="12" fill="#ffedd5"/>
+            <text x="56" y="144" text-anchor="middle" class="tiny">CONTRACT</text>
+            <rect x="0" y="160" width="112" height="24" rx="12" fill="#fecaca"/>
+            <text x="56" y="176" text-anchor="middle" class="tiny">OWNS</text>
+            <rect x="0" y="192" width="112" height="24" rx="12" fill="#fca5a5"/>
+            <text x="56" y="208" text-anchor="middle" class="tiny">OWNS CORE</text>
+            <rect x="0" y="224" width="112" height="24" rx="12" fill="#ef4444"/>
+            <text x="56" y="240" text-anchor="middle" class="tiny white">DIRECT USE</text>
+          </g>
+        </g>
+        <rect x="15" y="315" width="280" height="3" fill="#7c3aed"/>
+      </svg>
+    </div>
+    <div class="card-body">
+      <h3>C. Ownership Matrix</h3>
+      <p>Most precise and easiest to defend in review. Visually calmer, but weaker at expressing the architectural “slice” as one memorable object.</p>
+    </div>
+  </div>
+</div>

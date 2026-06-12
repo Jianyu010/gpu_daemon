@@ -1,0 +1,126 @@
+<style>
+  .slide-wrap { max-width: 1120px; margin: 0 auto; }
+  .slide-card { border: 2px solid #cbd5e1; border-radius: 14px; overflow: hidden; background: white; cursor: pointer; }
+  .slide-card.selected { border-color: #7c3aed; box-shadow: 0 0 0 3px rgba(124,58,237,.16); }
+  .slide-card svg { display:block; width:100%; height:auto; }
+  .decision { display:flex; gap:14px; margin-top:16px; }
+  .decision .option { flex:1; }
+</style>
+
+<h2>Revised A: emphasize TAPID’s innovation core</h2>
+<p class="subtitle">The non-TAPID layers are compressed and muted. The center of gravity is scheduler annexation + CoordSystem + persistent execution.</p>
+
+<div class="slide-wrap">
+  <div class="slide-card" data-choice="approve-focused-vertical-slice" onclick="toggleSelect(this)">
+    <svg viewBox="0 0 960 540" role="img" aria-label="TAPID deep and narrow innovation slice presentation slide">
+      <defs>
+        <linearGradient id="core" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0" stop-color="#6d28d9"/>
+          <stop offset="1" stop-color="#b91c1c"/>
+        </linearGradient>
+        <marker id="arrowWhite" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <path d="M0,0 L8,4 L0,8 z" fill="#fff"/>
+        </marker>
+        <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+          <feDropShadow dx="0" dy="4" stdDeviation="5" flood-opacity=".16"/>
+        </filter>
+      </defs>
+
+      <rect width="960" height="540" fill="#f8fafc"/>
+      <text x="54" y="54" style="font:700 27px system-ui;fill:#0f172a">TAPID cuts a deep-and-narrow control / execution slice</text>
+      <text x="54" y="82" style="font:15px system-ui;fill:#64748b">Not another framework layer. A host–XPU co-execution architecture for conditional inference.</text>
+
+      <!-- conventional stack -->
+      <text x="54" y="121" style="font:700 13px system-ui;letter-spacing:1px;fill:#475569">CONVENTIONAL STACK</text>
+      <g transform="translate(54,137)" filter="url(#shadow)">
+        <rect x="0" y="0" width="300" height="45" rx="7" fill="#dbeafe"/>
+        <text x="18" y="21" style="font:700 14px system-ui;fill:#1e3a8a">Serving / API</text>
+        <text x="18" y="36" style="font:11px system-ui;fill:#475569">request lifecycle · tokenizer · sampling</text>
+
+        <rect x="0" y="51" width="300" height="67" rx="7" fill="#bfdbfe"/>
+        <text x="18" y="74" style="font:700 15px system-ui;fill:#1e3a8a">Request scheduler</text>
+        <text x="18" y="91" style="font:11px system-ui;fill:#475569">batching · admission · expert routing</text>
+        <text x="18" y="106" style="font:11px system-ui;fill:#475569">placement · EPLB · queue policy</text>
+
+        <rect x="0" y="124" width="300" height="49" rx="7" fill="#e2e8f0"/>
+        <text x="18" y="145" style="font:700 14px system-ui;fill:#475569">Model definition + compiler</text>
+        <text x="18" y="161" style="font:11px system-ui;fill:#64748b">nn.Module · autograd · fusion · codegen</text>
+
+        <rect x="0" y="179" width="300" height="52" rx="7" fill="#ffedd5"/>
+        <text x="18" y="201" style="font:700 14px system-ui;fill:#9a3412">Kernel authoring / libraries</text>
+        <text x="18" y="217" style="font:11px system-ui;fill:#64748b">Triton · CUTLASS · cuBLAS · FlashAttention</text>
+
+        <rect x="0" y="237" width="300" height="57" rx="7" fill="#fecaca"/>
+        <text x="18" y="260" style="font:700 14px system-ui;fill:#991b1b">Execution runtime</text>
+        <text x="18" y="277" style="font:11px system-ui;fill:#64748b">host launch loop · streams · graphs · NCCL</text>
+
+        <rect x="0" y="300" width="300" height="42" rx="7" fill="#fca5a5"/>
+        <text x="18" y="326" style="font:700 14px system-ui;fill:#7f1d1d">Driver / XPU hardware</text>
+      </g>
+
+      <!-- innovation core -->
+      <text x="408" y="121" style="font:700 13px system-ui;letter-spacing:1px;fill:#6d28d9">TAPID INNOVATION CORE</text>
+      <g transform="translate(408,137)" filter="url(#shadow)">
+        <rect x="0" y="0" width="492" height="342" rx="15" fill="url(#core)"/>
+
+        <!-- thin API -->
+        <rect x="22" y="17" width="448" height="31" rx="6" fill="#fff" opacity=".18"/>
+        <text x="38" y="38" style="font:12px system-ui;fill:white">Thin API: submit / fetch / configuration</text>
+
+        <!-- scheduler innovation -->
+        <rect x="22" y="62" width="448" height="89" rx="10" fill="#fff" opacity=".96"/>
+        <text x="40" y="87" style="font:700 17px system-ui;fill:#5b21b6">① Scheduler duties move onto the XPU</text>
+        <text x="40" y="109" style="font:12px system-ui;fill:#334155">JobIssuer + ScoreBoard perform persistent on-device scheduling</text>
+        <text x="40" y="128" style="font:12px system-ui;fill:#334155">CoordSystem detects skew and initiates expert routing / EPLB actions</text>
+        <rect x="348" y="76" width="102" height="54" rx="27" fill="#ede9fe"/>
+        <text x="399" y="99" text-anchor="middle" style="font:700 12px system-ui;fill:#6d28d9">DEVICE</text>
+        <text x="399" y="116" text-anchor="middle" style="font:10px system-ui;fill:#6d28d9">decides mid-flight</text>
+
+        <!-- bilateral channel -->
+        <rect x="22" y="164" width="448" height="54" rx="10" fill="#4c1d95" stroke="#c4b5fd" stroke-width="1.5"/>
+        <text x="40" y="187" style="font:700 15px system-ui;fill:white">② Bilateral coordination without a synchronization barrier</text>
+        <text x="40" y="205" style="font:11px system-ui;fill:#ddd6fe">XPU → host / peer signal while compute continues; host starts DMA and resource actions early</text>
+        <path d="M358,183 C384,163 415,163 441,183" stroke="#fff" stroke-width="2.5" fill="none" marker-end="url(#arrowWhite)"/>
+        <path d="M441,202 C415,222 384,222 358,202" stroke="#fff" stroke-width="2.5" fill="none" marker-end="url(#arrowWhite)"/>
+
+        <!-- kernel contract -->
+        <rect x="22" y="231" width="210" height="87" rx="10" fill="#fff7ed"/>
+        <text x="39" y="256" style="font:700 15px system-ui;fill:#9a3412">③ TAPID kernel contract</text>
+        <text x="39" y="277" style="font:11px system-ui;fill:#475569">Own inference kernels</text>
+        <text x="39" y="294" style="font:11px system-ui;fill:#475569">block-scoped · tile-independent</text>
+        <text x="39" y="311" style="font:10px system-ui;fill:#9a3412">manual, not generated</text>
+
+        <!-- runtime core -->
+        <rect x="244" y="231" width="226" height="87" rx="10" fill="#fff1f2"/>
+        <text x="261" y="256" style="font:700 15px system-ui;fill:#9f1239">④ Persistent execution runtime</text>
+        <text x="261" y="277" style="font:11px system-ui;fill:#475569">one omni_entry megakernel</text>
+        <text x="261" y="294" style="font:11px system-ui;fill:#475569">on-device block dispatch</text>
+        <text x="261" y="311" style="font:10px system-ui;fill:#9f1239">replaces per-op host launch loop</text>
+      </g>
+
+      <!-- out of scope badge -->
+      <g transform="translate(54,497)">
+        <rect x="0" y="-2" width="846" height="28" rx="14" fill="#e2e8f0"/>
+        <text x="423" y="17" text-anchor="middle" style="font:12px system-ui;fill:#475569">
+          OUTSIDE THIS PROJECT: general tensor framework · autograd · compiler / codegen · full serving product
+        </text>
+      </g>
+
+      <!-- bridge arrow -->
+      <path d="M365,224 H397" stroke="#6d28d9" stroke-width="5"/>
+      <path d="M396,214 L409,224 L396,234 Z" fill="#6d28d9"/>
+      <text x="381" y="207" text-anchor="middle" style="font:700 10px system-ui;fill:#6d28d9">ANNEX</text>
+    </svg>
+  </div>
+</div>
+
+<div class="decision">
+  <div class="option" data-choice="approve-focused-vertical-slice" onclick="toggleSelect(this)">
+    <div class="letter">✓</div>
+    <div class="content"><h3>Use this direction</h3><p>Proceed to editable slide figure and insert it into §1.1.</p></div>
+  </div>
+  <div class="option" data-choice="revise-focused-vertical-slice" onclick="toggleSelect(this)">
+    <div class="letter">↺</div>
+    <div class="content"><h3>Revise once more</h3><p>Tell me which claim, label, or visual balance needs adjustment.</p></div>
+  </div>
+</div>

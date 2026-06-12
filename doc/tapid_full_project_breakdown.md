@@ -377,7 +377,7 @@ Phase 5 — the single most expensive sequencing mistake (see closing lesson).*
   but records both source and resident dtype.
 - **Goal:** dtype always recoverable from metadata; conversion is policy, not information loss.
 
-**WP2.6 BatchContext (static batching metadata)** `[M0 · —]`
+**WP2.6 BatchContext (static batching metadata)** `[M0 · @Phase4-partial: struct+plumbing exist, kept zeroed]`
 - **Why:** shape ABI assuming a single `[seq, hidden]` matrix forever makes batching an ABI
   rewrite later. (Restored after review — was Gap 5.0-H.)
 - **What:** `batch_size`, `seq_lens[]`, per-sequence row offsets + status. Implement `batch=1`
@@ -420,8 +420,8 @@ matches a CPU reference; descriptor round-trip (host writes, device reads) verif
 **WP3.1 Persistent megakernel + block dispatch** `[M1 · @Phase0]`
 - **Why:** the execution form replacing launch-per-op: one launch, blocks permanently specialized,
   scheduling becomes memory writes instead of kernel launches.
-- **What:** `omni_entry` via `cudaLaunchCooperativeKernel`; `blockIdx.x` → permanent role; daemon
-  vs worker partition; never exits.
+- **What:** `omni_entry` persistent kernel (plain launch — no grid-wide sync used, cooperative
+  launch unnecessary); `blockIdx.x` → permanent role; daemon vs worker partition; never exits.
 - **Goal:** kernel up, all roles entered, clean shutdown path proven.
 
 **WP3.2 Worker loop** `[M1 · @Phase0]`
@@ -973,3 +973,117 @@ Three corrections made against the first-pass decomposition, preserved as teachi
 own module (M2) — separate skill, recurring, fully parallel per-kernel; (3) token/intermediate
 buffers are the shared host↔device ABI bridge, defined once as named tensors (M0's
 `TensorDesc`/arena), never anonymous device scratch.
+
+---
+
+---
+
+# Appendix B — Project directory skeleton (NPU port)
+
+*The backbone layout for the clean build. Mirrors GPU_Daemon's structure with one structural
+shift: there is no single megakernel covering all roles. On the NPU, **daemons (M1 scheduling,
+M3 decode, M4 coordination) run as persistent AICPU kernels**, the **worker wrapper runs as a
+persistent AICORE kernel**, and compute kernels are AICORE code dispatched inside it. The
+execution-side split therefore lives in `src/`, not `include/`. Backbone-level: file lists
+inside `src/`, `demos/`, `tests/` will grow; the header set and TU rule below are the frozen
+part.*
+
+## B.1 The TU rule (build convention)
+
+Three compile languages; headers are plain `.h`, includable from all three. **Extension ≠
+hardware side**: `.asc` is the heterogeneous Ascend C TU type (the launch boundary), not "the
+AICORE file" — it is where AICORE kernels are *defined* and where every `<<<>>>` launch
+(AICORE *and* AICPU) lives. *(Verified against the asc-devkit official compile docs.)*
+
+| TU | CMake language | Contains |
+|---|---|---|
+| `.cpp` | CXX | pure host: device pool/manager, paged-HBM carve + sliders, data plane, IPC, main — never `<<<>>>`; calls `extern "C"` wrappers from `.asc` |
+| `.aicpu` | AICPU | `__global__ __aicpu__` kernel **definitions only**: daemon loops + AICPU-side paged-HBM allocators |
+| `.asc` | ASC (bisheng heterogeneous) | `__global__ __aicore__` kernel definitions; `extern` declarations of `.aicpu` kernels; all `<<<grid, …, stream>>>` launches; `extern "C"` entry points exported to host |
+
+The pairing rule: **every AICPU daemon needs a `.aicpu` definition TU + an `.asc` glue TU**
+(extern declaration + launch wrapper) — bisheng rejects an AICPU kernel *definition* in an
+`.asc` TU ("can only be extern declaration"). AICORE kernels need no pair: definition and
+launch wrapper coexist in one `.asc` TU. Device code spanning multiple `.asc` TUs requires
+`-dc` (separate compilation); default is whole-program per TU.
+
+CMake: `find_package(ASC)`/`find_package(AICPU)` before `project(... LANGUAGES ASC AICPU CXX)`;
+extensions auto-map (`asc`→ASC, `aicpu`→AICPU); `LINKER_LANGUAGE ASC` pulls the AICPU dep libs
+automatically. `Makefile` is a thin wrapper over CMake.
+
+## B.2 Skeleton
+
+```
+tapid/
+├── include/                  # plain .h — frozen ABI + per-side interfaces
+│   ├── auxiliary.h           # detached helpers: FlagsToString, timers, logging — never crucial
+│   ├── config.h              # compile-time meta-capacities + launch-time constants (PAGE_SIZE)
+│   ├── buffers.h             # the connector ABI (WP1.1+WP2.7+WP2.8): Job/JobQueue, WaitQueue,
+│   │                         #   ScoreBoard, TokenIn/OutBuffer, HostCommandQueue, CoordRequestQueue
+│   │                         #   — version-stamped, static_assert size locks, reserved bytes
+│   ├── descriptors.h         # T2: ModelConfig, WeightPool/WeightSlot, TensorDesc, BatchContext,
+│   │                         #   PipelineDescriptor, RuntimeConfig
+│   ├── paged_hbm.h           # T1: RegionDesc, page table (index-based), allocator API — plain .h;
+│   │                         #   host impl in src/host/, device impl in src/aicpu/; AICORE never sees it
+│   ├── device_pool.h         # host: owns DeviceManager[i]            (was host_scheduler.cuh)
+│   ├── device_manager.h      # host: per-NPU owner — slab, streams, MoveIn/Out, ActionMonitor,
+│   │                         #   launch + shutdown                    (was device_agent.cuh)
+│   ├── daemons.h             # AICPU daemons, one header: JobIssuer, ScoreBoardWatcher,
+│   │                         #   HostCommandDecoder; HelpRequester/Provider, trackers,
+│   │                         #   condition+fulfillment dispatch (split lives in src/, not here)
+│   ├── worker_wrapper.h      # AICORE: PersistentCore wrapper + FuncType dispatch table
+│   └── kernels/              # per-kernel params/decls (gemm.h, rmsnorm.h, …)
+├── src/
+│   ├── host/                                 # .cpp (CXX)
+│   │   ├── main.cpp                          #   tapid start/stop/status entry; service lifecycle (T8)
+│   │   ├── device_pool.cpp                   #   DeviceManager[i] bring-up/teardown, N-NPU symmetry (T9)
+│   │   ├── device_manager.cpp                #   slab+streams, MoveIn/Out, ActionMonitor, launch+shutdown
+│   │   ├── paged_hbm.cpp                     #   slab carve, region accounting, slider protocol (WP1.2/1.5)
+│   │   ├── data_plane.cpp                    #   DataFeeder, ResultStore, collector (T5)
+│   │   ├── ipc_server.cpp                    #   UDS server + marshaling (T8)
+│   │   └── auxiliary.cpp
+│   ├── aicpu/                                # .aicpu — definitions only, launched via launch/
+│   │   ├── scheduler_daemon.aicpu            #   JobIssuer + ScoreBoardWatcher + HostCommandDecoder loops
+│   │   ├── coordinator_daemon.aicpu          #   HelpRequester/Provider, trackers, fulfillment
+│   │   └── paged_hbm.aicpu                   #   device allocators bump/ring/slot + lease (WP1.3/1.6)
+│   ├── aicore/                               # .asc — definition + launch wrapper same TU
+│   │   ├── worker_wrapper.asc                #   persistent worker kernel + FuncType dispatch
+│   │   └── kernels/                          #   gemm.asc, rmsnorm.asc, swiglu.asc, rope.asc,
+│   │                                         #   attention.asc, moe_route.asc, …
+│   └── launch/                               # .asc — glue for .aicpu daemons: extern decls +
+│       ├── scheduler_daemon.asc              #   <<<>>> wrappers + extern "C" host entries
+│       └── coordinator_daemon.asc            #   (one per daemon TU)
+├── demos/                    # tier demonstrables, one runner each
+├── tests/                    # contract runners (phaseN_contracts style) + E2E
+├── scripts/                  # eplb_sim, bench harness
+├── python/                   # DaemonClient (stdlib-only)
+├── CMakeLists.txt
+└── Makefile                  # thin wrapper: make / make test / make ci
+```
+
+## B.3 GPU_Daemon → tapid mapping
+
+| GPU_Daemon | tapid | Side |
+|---|---|---|
+| `auxiliary.cuh` (helpers) | `auxiliary.h` | shared |
+| `auxiliary.cuh` (structs) + `buffer_types.cuh` | `buffers.h` | shared ABI |
+| `config.cuh` + `device_config.cuh` | `config.h` | shared |
+| — (Phase 5 plan) | `descriptors.h`, `paged_hbm.h` | shared ABI |
+| `host_scheduler.cuh` | `device_pool.h` | host |
+| `device_agent.cuh` | `device_manager.h` | host |
+| `scheduler_daemons.cuh` + `coordinate_daemons.cuh` | `daemons.h` (impl split in `src/aicpu/`) | **AICPU** |
+| `workers.cuh` | `worker_wrapper.h` | **AICORE** |
+| `kernels/` | `include/kernels/` + `src/aicore/kernels/` | AICORE |
+| `func_registry.cuh` / `control_registry.cuh` | dispatch tables in `worker_wrapper.h` / `daemons.h` (split out at WP15.5) | per side |
+| `ipc_protocol.h` / `ipc_server.cuh` / `result_store.cuh` / `io_interface.cu` | `src/host/` (headers added at T5/T8) | host |
+
+Two notes. (1) `paged_hbm.h` needs no device-language extension: the header is structs + index
+math; the AICPU-side atomic allocators are an implementation TU. (2) GPU `omni_entry` becomes
+two persistent launches — daemon kernels on an AICPU stream, the worker kernel on an AICORE
+stream — both issued from `src/launch/` / `src/aicore/` `.asc` wrappers, synchronized only
+through the `buffers.h` state machines, never streams.
+
+**Deferred optimization (not architecture):** the worker wrapper's `FuncType` dispatch ladder is
+the same shape as tiling-key dispatch moved on-device, which cost ~5% in icache misses in CANN's
+AICPU-tiling work; `AscendC::ICachePreLoad` flipped it to +15%. Revisit at the first
+`pipeline_bench` baseline (T13), not before.

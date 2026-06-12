@@ -645,3 +645,95 @@ TAPID 不是任何一层的精简版。它切出一个**深而窄的垂直切片
 ## A.3 分解修正（历史记录）
 
 针对初版分解的三处修正，作为教学点保留：(1) "动态运行时"不是平级模块——它是 M3，即 M1 所读结构体的*写侧*（流水线 vs 配置 = 同一解码器上的命令类型，不是独立模块）；(2) kernel 是独立模块（M2）——独立技能、持续产出、按 kernel 完全并行；(3) token/中间缓冲是共享的主机↔设备 ABI 桥，作为命名张量定义一次（M0 的 `TensorDesc`/arena），绝不是匿名设备暂存区。
+
+---
+
+---
+
+# 附录 B — 项目目录骨架（NPU 移植）
+
+*干净构建的骨架布局。镜像 GPU_Daemon 的结构，但有一个结构性差异：不存在覆盖所有角色的单一 megakernel。在 NPU 上，**daemon（M1 调度、M3 解码、M4 协调）作为常驻 AICPU kernel 运行**，**worker 封装作为常驻 AICORE kernel 运行**，计算 kernel 是在其内部分派的 AICORE 代码。因此执行侧的划分体现在 `src/`，而不是 `include/`。骨架级：`src/`、`demos/`、`tests/` 内的文件清单会增长；头文件集合与下面的 TU 规则才是冻结部分。*
+
+## B.1 TU 规则（构建约定）
+
+三种编译语言；头文件一律为普通 `.h`，三侧均可包含。**扩展名 ≠ 硬件侧**：`.asc` 是异构 Ascend C TU 类型（启动边界），不是"AICORE 文件"——AICORE kernel 在其中*定义*，且所有 `<<<>>>` 启动（AICORE *与* AICPU）都住在这里。*（已对照 asc-devkit 官方编译文档核实。）*
+
+| TU | CMake 语言 | 内容 |
+|---|---|---|
+| `.cpp` | CXX | 纯主机：device pool/manager、paged-HBM 切分 + 滑杆、数据面、IPC、main——绝无 `<<<>>>`；调用 `.asc` 导出的 `extern "C"` 封装 |
+| `.aicpu` | AICPU | `__global__ __aicpu__` kernel **仅定义**：daemon 循环 + AICPU 侧 paged-HBM 分配器 |
+| `.asc` | ASC（bisheng 异构） | `__global__ __aicore__` kernel 定义；`.aicpu` kernel 的 `extern` 声明；所有 `<<<grid, …, stream>>>` 启动；导出给主机的 `extern "C"` 入口 |
+
+配对规则：**每个 AICPU daemon 需要一个 `.aicpu` 定义 TU + 一个 `.asc` 胶水 TU**（extern 声明 + 启动封装）——bisheng 拒绝在 `.asc` TU 中*定义* AICPU kernel（"can only be extern declaration"）。AICORE kernel 无需配对：定义与启动封装共存于同一 `.asc` TU。跨多个 `.asc` TU 的设备代码需 `-dc`（单独编译）；默认每 TU 全程序编译。
+
+CMake：`find_package(ASC)`/`find_package(AICPU)` 须在 `project(... LANGUAGES ASC AICPU CXX)` 之前；扩展名自动映射（`asc`→ASC、`aicpu`→AICPU）；`LINKER_LANGUAGE ASC` 自动拉入 AICPU 依赖库。`Makefile` 是 CMake 之上的薄封装。
+
+## B.2 骨架
+
+```
+tapid/
+├── include/                  # 普通 .h —— 冻结 ABI + 各侧接口
+│   ├── auxiliary.h           # 游离辅助：FlagsToString、计时、日志——永不关键
+│   ├── config.h              # 编译期元容量 + 启动期常量（PAGE_SIZE）
+│   ├── buffers.h             # 连接器 ABI（WP1.1+WP2.7+WP2.8）：Job/JobQueue、WaitQueue、
+│   │                         #   ScoreBoard、TokenIn/OutBuffer、HostCommandQueue、CoordRequestQueue
+│   │                         #   ——版本戳、static_assert 尺寸锁、保留字节
+│   ├── descriptors.h         # T2：ModelConfig、WeightPool/WeightSlot、TensorDesc、BatchContext、
+│   │                         #   PipelineDescriptor、RuntimeConfig
+│   ├── paged_hbm.h           # T1：RegionDesc、页表（基于索引）、分配器 API——普通 .h；
+│   │                         #   主机实现在 src/host/，设备实现在 src/aicpu/；AICORE 永不可见
+│   ├── device_pool.h         # 主机：拥有 DeviceManager[i]          （原 host_scheduler.cuh）
+│   ├── device_manager.h      # 主机：每 NPU 所有者——slab、stream、MoveIn/Out、ActionMonitor、
+│   │                         #   启动 + 关停                        （原 device_agent.cuh）
+│   ├── daemons.h             # AICPU daemon 单一头文件：JobIssuer、ScoreBoardWatcher、
+│   │                         #   HostCommandDecoder；HelpRequester/Provider、trackers、
+│   │                         #   condition+fulfillment 分派（拆分在 src/，不在头文件）
+│   ├── worker_wrapper.h      # AICORE：PersistentCore 封装 + FuncType 分派表
+│   └── kernels/              # 每 kernel 参数/声明（gemm.h、rmsnorm.h、…）
+├── src/
+│   ├── host/                                 # .cpp（CXX）
+│   │   ├── main.cpp                          #   tapid start/stop/status 入口；服务生命周期（T8）
+│   │   ├── device_pool.cpp                   #   DeviceManager[i] 启停、N-NPU 对称（T9）
+│   │   ├── device_manager.cpp                #   slab+stream、MoveIn/Out、ActionMonitor、启动+关停
+│   │   ├── paged_hbm.cpp                     #   slab 切分、region 记账、滑杆协议（WP1.2/1.5）
+│   │   ├── data_plane.cpp                    #   DataFeeder、ResultStore、收集器（T5）
+│   │   ├── ipc_server.cpp                    #   UDS 服务器 + 编组（T8）
+│   │   └── auxiliary.cpp
+│   ├── aicpu/                                # .aicpu——仅定义，经 launch/ 启动
+│   │   ├── scheduler_daemon.aicpu            #   JobIssuer + ScoreBoardWatcher + HostCommandDecoder 循环
+│   │   ├── coordinator_daemon.aicpu          #   HelpRequester/Provider、trackers、fulfillment
+│   │   └── paged_hbm.aicpu                   #   设备分配器 bump/ring/slot + lease（WP1.3/1.6）
+│   ├── aicore/                               # .asc——定义与启动封装同 TU
+│   │   ├── worker_wrapper.asc                #   常驻 worker kernel + FuncType 分派
+│   │   └── kernels/                          #   gemm.asc、rmsnorm.asc、swiglu.asc、rope.asc、
+│   │                                         #   attention.asc、moe_route.asc、…
+│   └── launch/                               # .asc——.aicpu daemon 胶水：extern 声明 +
+│       ├── scheduler_daemon.asc              #   <<<>>> 封装 + extern "C" 主机入口
+│       └── coordinator_daemon.asc            #   （每 daemon TU 一个）
+├── demos/                    # 各层可演示物，每个一个 runner
+├── tests/                    # 契约 runner（phaseN_contracts 风格）+ E2E
+├── scripts/                  # eplb_sim、bench 工具
+├── python/                   # DaemonClient（仅 stdlib）
+├── CMakeLists.txt
+└── Makefile                  # 薄封装：make / make test / make ci
+```
+
+## B.3 GPU_Daemon → tapid 映射
+
+| GPU_Daemon | tapid | 侧 |
+|---|---|---|
+| `auxiliary.cuh`（辅助函数） | `auxiliary.h` | 共享 |
+| `auxiliary.cuh`（结构体）+ `buffer_types.cuh` | `buffers.h` | 共享 ABI |
+| `config.cuh` + `device_config.cuh` | `config.h` | 共享 |
+| —（Phase 5 计划） | `descriptors.h`、`paged_hbm.h` | 共享 ABI |
+| `host_scheduler.cuh` | `device_pool.h` | 主机 |
+| `device_agent.cuh` | `device_manager.h` | 主机 |
+| `scheduler_daemons.cuh` + `coordinate_daemons.cuh` | `daemons.h`（实现拆分在 `src/aicpu/`） | **AICPU** |
+| `workers.cuh` | `worker_wrapper.h` | **AICORE** |
+| `kernels/` | `include/kernels/` + `src/aicore/kernels/` | AICORE |
+| `func_registry.cuh` / `control_registry.cuh` | 分派表并入 `worker_wrapper.h` / `daemons.h`（WP15.5 时拆出） | 各侧 |
+| `ipc_protocol.h` / `ipc_server.cuh` / `result_store.cuh` / `io_interface.cu` | `src/host/`（头文件在 T5/T8 落地） | 主机 |
+
+两点说明。(1) `paged_hbm.h` 不需要设备语言扩展名：头文件只是结构体 + 索引算术；AICPU 侧原子分配器是实现 TU。(2) GPU 的 `omni_entry` 变为两次常驻启动——daemon kernel 在 AICPU stream，worker kernel 在 AICORE stream——均由 `src/launch/` / `src/aicore/` 的 `.asc` 封装发起，只通过 `buffers.h` 的状态机同步，绝不通过 stream。
+
+**推迟的优化（非架构）：** worker 封装的 `FuncType` 分派阶梯与 CANN AICPU-tiling 下沉中移到设备侧的 tiling-key 分派同形，后者曾因 icache miss 损失约 5%；`AscendC::ICachePreLoad` 反转为 +15%。在第一次 `pipeline_bench` 基线（T13）时再考虑，之前不动。
