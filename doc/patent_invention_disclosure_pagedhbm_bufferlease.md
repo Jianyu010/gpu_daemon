@@ -3,12 +3,55 @@
 **Status:** DRAFT for patent counsel review — CONFIDENTIAL / ATTORNEY WORK PRODUCT once received by counsel
 **Inventor(s):** Jianyu Long [+ any co-inventors to be named]
 **Conception date:** on or before 2026-06-11 (design recorded in `doc/tapid_full_project_breakdown.md`, Tier 1 + WP9.6)
-**Disclosure prepared:** 2026-06-11
+**Disclosure prepared:** 2026-06-11 · **Assessment updated:** 2026-06-15
 **Working title of system:** TAPID (GPU daemon runtime)
+**Companion document:** `doc/defensive_publication_pagedhbm.md` — the no-patent (defensive-publication) alternative covering the same techniques.
 
-> Counsel note: this disclosure describes one independent invention with two cooperating parts
-> (a memory substrate and a leasing protocol that runs on it). It is drafted so the **combination**
-> is the primary independent claim, with each part claimable as a fallback. See §6–§7.
+---
+
+## 0. Assessment & Recommendation — READ FIRST (updated 2026-06-15)
+
+A second prior-art pass (DeepEP issue #241; the 2026 MoE-comm papers; the 2025–26 cross-domain
+elastic-memory literature) **materially downgraded** the original "combination = strong patent"
+read. Honest current position:
+
+- **Broad moat — NO.** The headline idea (device-initiated exact-demand buffer provisioning) was
+  **publicly proposed in DeepEP issue #241 on 2025-06-21** — ~1 year before conception — and the
+  surrounding mechanisms are blanketed by 2026 papers and NVIDIA/AMD patents. Under US first-to-file,
+  an earlier *conception* does not rescue novelty against third-party publications. Broad claims face
+  severe §102/§103 risk.
+- **The moat is inverted from the original framing.** The **BufferLease handshake / exact-demand** is
+  the *most* anticipated part (DeepEP #241; Pooled-HBM arXiv:2605.06055; NCCL EP arXiv:2603.13606).
+  The **PagedHBM substrate** is the *less* anticipated part — but it too sits in a crowded space
+  (cross-domain elastic memory: eLLM, MIRAGE/Oneiros, SGLang, LeanKV, kvcached, Tangram), almost all
+  of which do elasticity **host/VMM-mediated**.
+- **The one narrow cell that may survive:** *driver-free, device-initiated, cross-domain repartition
+  of a single per-device paged pool*, with **grow-not-drop** backpressure. DeepEP #241 *discards* on
+  overflow and has no elastic region; the cross-domain crowd remaps via host/VMM. The combination —
+  device rewrites a software index table by CAS (no driver call), reallocates pages across functional
+  domains (weights/KV/MoE-routed/…) in flight, and grows-not-drops on exhaustion — is not shown in any
+  single reference. **This, not the lease, is the claim anchor.**
+- **Value:** defensive / moderate. A *narrow* allowed claim is design-aroundable (the goal is reachable
+  by the host-mediated routes others already publish). It deters; it does not dominate.
+- **Urgency:** high *if filing at all* — closest public art is 2026-03 and 2026-05; the field
+  converges monthly.
+
+**Recommendation — choose one path (this is the comparison to weigh):**
+
+| | **Patent (narrow)** — this document | **Defensive publication** — companion doc |
+|---|---|---|
+| Goal | Hold a narrow exclusive claim (substrate + grow-not-drop) | Keep TAPID free-in-topology; block others from patenting it |
+| What you get | Right to exclude on a narrow mechanism | Guaranteed freedom to operate; no exclusivity |
+| Cost | Attorney + prosecution; multi-year | ~Free (TDCommons); days |
+| Risk | Narrow claim designed around; prior-art density | None to FTO; you forgo any monopoly |
+| Detectability | Device-internal mechanism hard to detect black-box | n/a |
+| Fit to stated goal ("free in topology") | Partial | **Strong** |
+
+Given the goal is freedom (not monopoly) and the field is dense, **defensive publication is the
+higher-ROI default**; a narrow provisional is worth it only if counsel sees strategic value
+(fundraising / licensing / blocking a named competitor). The remainder of this document is the
+*narrow-patent* path, rewritten around the **substrate + grow-not-drop** anchor so counsel can
+evaluate it head-to-head.
 
 ---
 
@@ -184,66 +227,87 @@ exhaustion → host `UpdateRegion` grow.
 
 ---
 
-## 6. Points of Novelty (the defensible hooks)
+## 6. Points of Novelty (reordered by defensibility, post-2026-06-15)
 
-1. **A GPU memory page/region table held in ordinary device memory and mutated by GPU device code at
-   runtime via atomics**, as distinct from a host-managed block table (vLLM) and a hardware-MMU page
-   table (CUDA VMM). *(Core.)*
-2. **A two-loop authority split** in which the host provisions capacity at epoch speed and the device
-   may only *assign* pre-provisioned capacity at step speed and is structurally prevented from
-   mapping/unmapping physical memory. *(This is the daylight over general device allocators.)*
-3. **Index-based (not pointer-based) table entries** enabling transparent physical relocation and an
-   optional hardware-VMM-backed embodiment without changing consumers.
-4. **Region-typed, inference-lifetime allocator policies** (bump/ring/slot) over the shared paged
-   substrate, with O(1) bulk release at natural compute boundaries.
-5. **Build-time resolution of logical references to physical pointers** keeping all compute kernels
-   page-unaware. *(Likely dependent.)*
-6. **A device-initiated exact-fit buffer-leasing rendezvous (RTS/CTS)** that satisfies the lease from
-   the device-assignable paged region of (1)–(2) — i.e., reserves exact-fit memory for a
-   data-dependent transfer at device speed with no host round-trip and no on-device physical mapping.
-   *(Core — strongest in combination with 1–2.)*
-7. **Integrated backpressure** binding the device protocol to the host slider: denied lease → reroute;
-   persistent exhaustion → host grows the region. *(Dependent.)*
+*Ordered most → least defensible against the verified prior art (§8). The lease, formerly "core," is
+now a dependent embodiment.*
 
----
-
-## 7. Draft Claim Skeleton (for counsel to rewrite)
-
-**Independent claim 1 (combination — primary):** A method for memory management in a GPU runtime,
-comprising: allocating, at process start, a single device-memory slab divided into fixed-size pages;
-maintaining in device memory a table whose entries are page indices grouping pages into regions;
-provisioning region capacity by a host control loop at epoch boundaries; assigning, by GPU device
-code via atomic operations on said table, pages of a pre-provisioned region to consumers during
-execution without a host driver call and without altering a physical-to-virtual mapping; and
-granting, by a device-initiated rendezvous in which a receiving GPU leases page extents of said
-pre-provisioned region responsive to a request that specifies a data-dependent size computed on the
-GPU, an exact-fit buffer to a sender that writes into the leased extents.
-
-**Independent claim 2 (substrate alone — fallback):** ...the slab/index-table/two-loop assign
-elements of claim 1 without the rendezvous limitation.
-
-**Independent claim 3 (protocol alone — fallback):** ...the RTS/lease/CTS exact-fit rendezvous over
-a pre-provisioned device-assignable region, without reciting the full substrate.
-
-**Dependent claims (menu):** PAGE_SIZE as launch-time constant; index-based entries enabling
-relocation / hardware-VMM backing; bump/ring/slot policies; epoch-fenced shrink at region-specific
-safe points; O(1) ring-reset release at layer boundary; build-time `(region_id, offset)`→pointer
-resolution with page-unaware kernels; control-on-CAS / data-on-DMA split; backpressure reroute;
-exhaustion-driven host grow; HBM-resident table with host-only pinned mirror; MoE expert-parallel
-embodiment; multi-GPU peer embodiment.
+1. **Driver-free device-initiated repartition.** A device-resident loop reassigns pages by atomic
+   write to a software index table held in ordinary device memory — **no host driver call, no
+   hardware-MMU remap.** Distinct from the cross-domain crowd (eLLM / MIRAGE / SGLang / kvcached) that
+   remaps via host/VMM. *(Anchor.)*
+2. **Cross-domain elastic repartition of a single per-device pool.** One paged pool serves all
+   functional consumers (weights, KV, arena, MoE-routed, token-input); free or freed pages move
+   *between domains* in flight. Distinct from single-domain paging (vLLM KV-only) and from
+   host-orchestrated weights↔KV remap (MIRAGE/Oneiros). *(Anchor.)*
+3. **Grow-not-drop backpressure.** On exhaustion the device grows the region (reclaim free/donor-domain
+   pages; signal host slider) and reroutes — never drops. DeepEP #241 (2025-06-21) does the opposite
+   (discard overflow). *(The single cleanest novel coupling.)*
+4. **Two-loop authority split** — host provisions capacity at epoch speed; device only *assigns*
+   pre-provisioned capacity at step speed and is structurally barred from mapping/unmapping physical
+   memory. *(Daylight over general device allocators; bounds the device's power.)*
+5. **Index-based table entries** enabling transparent relocation and an optional hardware-VMM-backed
+   embodiment without touching consumers. *(Dependent.)*
+6. **Region-typed, inference-lifetime allocators** (bump/ring/slot) with O(1) bulk release at compute
+   boundaries; **build-time resolution** keeping kernels page-unaware. *(Dependent.)*
+7. **Device-initiated exact-fit buffer-lease rendezvous (RTS/CTS)** satisfied from the device-assignable
+   region. *(Now a dependent embodiment — most anticipated part: DeepEP #241, Pooled-HBM, NCCL EP.
+   Claim only as narrowed by receiver-authoritative noncontiguous extent grant + grow-not-drop + lease
+   generation / admission / revoke-drain-reclaim.)*
 
 ---
 
-## 8. Distinctions Over Known Prior Art
+## 7. Draft Claim Skeleton (inverted to the substrate anchor — for counsel to rewrite)
 
-| Reference | What it teaches | Distinguishing limitation to emphasize |
-|---|---|---|
-| **vLLM PagedAttention** (arXiv:2309.06180) | Host/CPU-managed block table; KV-cache only; fixed blocks | Device-managed table; whole-HBM, multi-region; device performs the assignment |
-| **CUDA VMM / GPU MMU; NVIDIA US2008/0028181, US11307993** | Hardware-MMU translation; driver-managed mapping/remap; TLB pre-population | Software table in ordinary memory mutated by device code; no driver call; device never maps physical |
-| **Device allocators: ScatterAlloc, Halloc, Ouroboros** | Massively-parallel device malloc/free over a heap via CAS | Two-loop authority split (host provisions / device only assigns, never maps); inference-typed region lifetimes; build-time resolution to page-unaware kernels |
-| **DeepEP; NVSHMEM** | MoE all-to-all; worst-case recv buffers; symmetric *collective, static, equal-size* allocation | Asymmetric, post-routing, **exact-fit** lease; device-initiated per-transfer reservation from an elastic region |
-| **Paged Stashing, ECHO, HybridEP, device-initiated grouped GEMM** (2025–26) | Single-device exact-token storage; hot-expert cloning; device-initiated MoE primitives | A general cross-peer **lease rendezvous** that reserves exact-fit memory from a device-manipulable paged substrate, with reroute/grow backpressure |
-| **Megakernel runtimes: Mirage MPK (arXiv:2512.22219), TileRT, Hazy Research** | Kernel fusion, SM-level task graphs, persistent kernels — *compute scheduling* | Orthogonal: a memory substrate + leasing protocol, not a fusion/scheduling technique; complementary, not anticipatory |
+**Independent claim 1 (substrate + cross-domain repartition + grow-not-drop — PRIMARY):** A method for
+memory management in an accelerator (XPU) inference runtime, comprising: allocating at process start a
+single per-device memory pool divided into fixed-size pages; maintaining in device memory a table
+whose entries are page indices grouping pages into a plurality of regions each associated with a
+distinct functional consumer (e.g., model weights, key-value cache, activation scratch, routed expert
+buffers); a host loop provisioning region capacity at epoch boundaries; **device code reassigning, by
+atomic operation on said table and without a host driver call or alteration of a hardware
+physical-to-virtual mapping, pages from one said region to another responsive to demand sensed on the
+device during execution**; and, on a region approaching exhaustion, **growing said region by
+reclaiming free or donor-region pages and/or signaling the host loop, and rerouting pending work, in
+lieu of dropping work.**
+
+**Independent claim 2 (substrate alone — fallback):** claim 1 without the cross-domain / grow-not-drop
+limitations (the per-device paged pool + index table + two-loop device assignment).
+
+**Dependent claims (menu, attached to claim 1):**
+- the device-initiated exact-fit buffer-lease rendezvous (RTS → receiver grants noncontiguous page
+  extents from a pre-provisioned region → sender writes exactly → bulk ring-reset release), with lease
+  generation/identity, admission-before-payload, and revoke-drain-reclaim;
+- index-based entries enabling relocation / hardware-VMM backing;
+- bump/ring/slot region policies; epoch-fenced shrink at region-specific safe points; O(1) ring-reset
+  release;
+- build-time `(region_id, offset)`→pointer resolution with page-unaware kernels;
+- control-on-CAS / data-on-DMA split; multi-device peer embodiment; MoE expert-parallel embodiment;
+  NPU embodiment.
+
+> Note vs original: claim 1 was the **combination/lease**; it is now the **substrate + cross-domain +
+> grow-not-drop**, with the lease demoted to a dependent claim — because the lease is the most
+> anticipated element (§8).
+
+---
+
+## 8. Distinctions Over Known Prior Art (verified 2026-06-15)
+
+> Threat type: **§102** = could anticipate (discloses all limitations of a broad claim); **§103** =
+> obviousness building block (distinguish by combination). All references below predate conception
+> (2026-06-11).
+
+| Reference | Date | What it teaches | Threat | Distinguishing limitation to recite |
+|---|---|---|---|---|
+| **DeepEP issue #241** (public GitHub) | 2025-06 | Device-side per-expert token counting + **atomic slot reservation** from a fixed (statistically-sized) buffer; **discard** overflow / defer | **§102/§103 — killer for broad claims** | Elastic device-managed region (not fixed); **grow-not-drop** (not discard); receiver-authoritative noncontiguous extent grant; cross-domain repartition |
+| **Pooled-HBM / relay-free comm** (arXiv:2605.06055) | 2026-05 | Symmetric pooled HBM **across devices**; exchange exact counts+offsets; direct placement into expert windows | §103 | Single **per-device** pool; **cross-domain** (not MoE-only); driver-free device table rewrite |
+| **NCCL EP** (arXiv:2603.13606) | 2026-03 | Device-initiated EP comm + compact receive layouts | §103 | Cross-domain elastic substrate + grow-not-drop, not a comm-layout compaction |
+| **Cross-domain elastic memory: eLLM (2506.15155), MIRAGE/Oneiros (2507.11507), SGLang elastic, LeanKV, kvcached, Tangram** | 2025–26 | Unified / ballooning pools; weights↔KV remap; resizable pools — **host/CUDA-VMM-mediated** | §103 (closest on cross-domain) | **Driver-free device-initiated** repartition (theirs is host/VMM); two-loop "device never maps physical"; device-sensed trigger |
+| **NVIDIA US2023/0315655A1** | — | Consumer publishes receive buffer+barrier+expected count; producer store-and-arrive — **intra-GPU (SM↔SM DSMEM) only** | §103 (weak; not inter-device) | Inter-device / cross-domain HBM leasing from a paged pool, not on-chip shared-memory sync |
+| **Device allocators: ScatterAlloc/Halloc/Ouroboros; AMD US2021/0216368A1** | 2012–21 | Device malloc/free over a heap via CAS; device alloc from a pre-provisioned pool | §103 | Two-loop (device never maps physical); cross-domain inference-region semantics; page-unaware kernels |
+| **vLLM PagedAttention** (arXiv:2309.06180) | 2023 | Host-managed block table; **KV-only**; fixed blocks | §103 | Device-managed; **whole-HBM cross-domain**; device performs assignment |
+| **CUDA VMM / NVIDIA US2008/0028181, US11307993** | — | Hardware-MMU translation; driver-managed remap | §103 (diff. mechanism) | Software table in ordinary memory mutated by device code; no driver call |
+| **Megakernel runtimes: Mirage MPK (2512.22219), TileRT, Hazy** | 2025 | Kernel fusion / SM scheduling | Orthogonal | Memory substrate, not compute scheduling — complementary, non-anticipatory |
 
 ---
 
@@ -261,12 +325,17 @@ embodiment; multi-GPU peer embodiment.
 
 ---
 
-## 10. Advantages / Commercial Significance
-- Reclaims the HBM that capacity-factor preallocation wastes → **more users per device / larger model
-  per chip** (the quantifiable claim), with **zero token drops**.
-- Relaunch-free `LoadModel` and runtime-dialable batch/buffer sizes from one mechanism.
-- Device-speed elasticity (assignment moves at step speed; capacity at epoch speed) without exposing
-  the danger of arbitrary device-side physical remapping.
+## 10. Advantages / Commercial Significance (honestly scoped)
+- **Cross-domain elasticity:** one pool lends idle capacity across functions (idle KV → MoE spike;
+  grow weights for a bigger model) with **no restart and no driver/VMM call** — relaunch-free
+  `LoadModel` and runtime-dialable budgets from one mechanism. Strongest and most externally-detectable
+  benefit (an observer sees a bigger model shrink KV headroom without a restart or VMM-call signature).
+- Reclaims HBM that worst-case routed-buffer preallocation wastes, with **zero token drops**
+  (grow-not-drop). **Caveat:** quantify against *balanced* baselines (DeepEP + EPLB / aux-loss-free
+  routing shrink the worst-case-vs-actual gap on purpose); savings are largest under imbalance, not
+  uniform load. Do not cite a naive `O(layers × worst)` strawman.
+- Device-speed elasticity (assign at step speed, provision at epoch speed) without exposing arbitrary
+  device-side physical remapping.
 
 ---
 
@@ -295,19 +364,28 @@ which gives actual reduction to practice and measured HBM-saving numbers for the
 ---
 
 ## 12. Prior-Art Reference List (for the IDS / counsel's search)
-- vLLM PagedAttention — Kwon et al., *Efficient Memory Management for LLM Serving with PagedAttention*, arXiv:2309.06180.
-- Mirage Persistent Kernel — arXiv:2512.22219; TileRT (github.com/tile-ai/TileRT); Hazy Research megakernel blog posts.
+- **DeepEP issue #241** (deepseek-ai/DeepEP, 2025-06-21) — device-side token counting + atomic slot reservation + overflow discard. **[Mandatory cite — closest art.]**
+- Pooled-HBM / relay-free MoE comm — arXiv:2605.06055 (2026-05).
+- NCCL EP — arXiv:2603.13606 (2026-03).
+- Cross-domain elastic memory — eLLM (arXiv:2506.15155), MIRAGE/Oneiros (arXiv:2507.11507), SGLang elastic pools, LeanKV, kvcached, Tangram ElasticKV (arXiv:2512.01357).
+- vLLM PagedAttention — Kwon et al., arXiv:2309.06180.
 - Device-side GPU allocators — ScatterAlloc (2012), Halloc (2014), Ouroboros (2020); survey: Winter et al., *Are Dynamic Memory Managers on GPUs Slow?*
-- NVIDIA memory/page-table patents — US2008/0028181A1 (dedicated GPU page-mapping mechanism), US11307993 (dynamic VA-range remapping); related: US9507726, US12380034.
-- MoE expert parallelism — DeepEP (DeepSeek); NVSHMEM (symmetric memory, device-initiated ops); MegaBlocks / dropless MoE; Paged Stashing, ECHO, HybridEP, device-initiated grouped GEMM, NCCL EP (2025–26).
+- Patents — NVIDIA US2008/0028181A1, US11307993 (page mapping / VA remap), US2023/0315655A1 (intra-GPU producer-consumer sync); AMD US2021/0216368A1 (device pool alloc).
+- MoE context — DeepEP (DeepSeek), NVSHMEM, MegaBlocks / dropless MoE, EPLB; Paged Stashing, ECHO, HybridEP, device-initiated grouped GEMM.
+- Megakernel context — Mirage MPK (arXiv:2512.22219), TileRT, Hazy Research.
 
 ---
 
 ## 13. Open Questions for Counsel
-1. File the combination as the single independent claim with substrate-only and protocol-only
-   fallbacks — agreed?
-2. Provisional now (conception) vs wait ~weeks for M5 E2E + measured numbers? (Recommendation: file
-   provisional now; the MoE-buffer art is moving fast.)
-3. Freedom-to-operate read on the NVIDIA page-table patents (§8) before any product claim language.
-4. Inventorship: confirm sole vs co-inventors for the CoordSystem machinery vs the new substrate/protocol.
-5. Defensive publication of any element we choose **not** to claim, to block others?
+1. **Patent (narrow) vs defensive publication?** Given the §8 density and the "free-in-topology" goal,
+   is a narrow provisional worth prosecuting, or is defensive publication (companion doc) the better
+   instrument? (See §0 comparison.)
+2. If filing: confirm the **inverted anchor** — independent claim on substrate + cross-domain
+   repartition + grow-not-drop (§7 claim 1), lease demoted to dependent — is the strongest position
+   over DeepEP #241 et al.
+3. FTO read on **NVIDIA US2023/0315655A1, AMD US2021/0216368A1**, and the NVIDIA page-table patents
+   before any product claim language.
+4. Inventorship: CoordSystem machinery (built) vs the new substrate/protocol (designed).
+5. Timing: provisional now vs after M5 measured numbers — weighed against the closing window (closest
+   art 2026-03/05). If defensive-publishing instead, lock any to-be-claimed elements **before**
+   publishing (no-grace-period jurisdictions).
