@@ -181,6 +181,21 @@ fall out of the design with no new primitive.
 
 ---
 
+## 4b. Confirmed decisions (2026-06-16)
+
+- **D1 Router:** trace-first; on-device gate kernel added later.
+- **D2 FFN granularity:** fused — SwiGLU fused into one kernel (not a 4-stage pipeline).
+- **D2′ Integration:** **2-stage fused chain** — `GateUpSwiGLU` (X→H) then `Down` (H→Y), wired
+  as two scoreboard stages with a `RowStripe` dep (stage-1 down-tile needs the full H row from
+  stage-0). The down projection sums over all of `d_ffn`, so a single all-in-one kernel would
+  force H-recompute (~10× slow) or large H scratch; the 2-stage split is the natural-perf form and
+  the existing chain already supports the `RowStripe` dependency + `ibuf` intermediate.
+- **D3 Dispatch:** gather tokens into per-expert dense `[n_tok_e, d_model]` buffers.
+- **D5 dtype:** F32 prototype first (run vLLM in F32 to match); BF16 native as a follow-up.
+
+Integration work this implies (B2/B4): per-stage weight selection (`Wg‖Wu` for stage 0, `Wd` for
+stage 1) and runtime `k_dim`/`n_dim` + per-stage `tile_cols` in the scoreboard.
+
 ## 5. Open decisions (resolve before coding)
 
 - **D1 — Router location:** on-device `Router` kernel now, or consume captured trace routings
