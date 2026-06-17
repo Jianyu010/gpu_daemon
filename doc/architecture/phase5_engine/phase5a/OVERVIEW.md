@@ -10,6 +10,13 @@ it" boundary (the CUDA analogy: you write kernels + a launch graph; you never ed
 `JobIssuer → JobQueue → WaitList → ScoreBoardWatcher` and the invariant **one Job = one independent
 tile** — is preserved. 5a changes the structures *around* it.
 
+**Scope: prefill only, stateless.** 5a runs the **prefill** path only — TAPID holds **no
+per-sequence state** (no KV-cache, no decode). A capability demo wires the forward loop to
+**recompute prefill-style** (re-run the prefill path per step), not to decode. KV-cache and decode
+are **out of 5a** and revisited later; the only forward-hook is the (currently unused) `kv_loc`
+field reserved in the back-route record. Because there is no decode, every buffer is short-lived and
+the whole data substrate is **fixed-size** (compile-time pool sizes, tunable by constant — see Step 1).
+
 ---
 
 ## 1. The two-layer program model
@@ -22,7 +29,17 @@ next.
   `attention → route → dispatch → ffn → combine → attention(L+1) → …`. Edges = "stage done → next
   stage-class (+ layer advance)." Loaded once. Answers **what next.** (Step 2.)
 - **SOP / procedure (per-buffer-class).** The execution recipe for *one* stage: its op list,
-  tiling, dependencies, weight-binding rule. Keyed by buffer-class. Answers **how.** (Step 3.)
+  tiling, dependencies, weight-binding rule. Keyed by buffer-class. Answers **how to schedule.**
+  (Step 3.)
+- **WorkerOp (per-op).** The pure compute body for one tile. Answers **how to compute.** (Step 4.)
+
+**Scheduling and computation come in pairs.** Each op id selects *both* a **SOP** (how `JobIssuer`
+tiles/issues + deps) and a **WorkerOp** (what `PersistentCore` computes) — two parallel device-resident
+registries, one entry-pair per op. The two daemons become **thin dumb dispatchers**: `JobIssuer`
+decodes a buffer → `SopFor(class)` → issue; `PersistentCore` decodes a job → `WorkerOp[op]` → compute
+→ route output. Neither daemon holds op-specific logic; the registries do. **Adding an op = register
+one `{SOP, WorkerOp}` pair — touch no daemon.** This is the "develop around TAPID" boundary made
+concrete (Steps 3+4).
 
 A buffer carries a **program counter `(class, layer)`**. JobIssuer reads the buffer's class, runs
 `SOP(class)`, and consults `Pipeline(class, layer)` to **stamp the successor class onto the output
@@ -51,15 +68,29 @@ cross-SOP collision), sized by `dim_rule`. The **residual** (original token vect
 (`request_id, src_device, src_row`, + reserved `kv_loc`) and an **`expert_id` tag** for
 receiver-side gather.
 
-### WorkerOp ABI (Step 4)
-A worker op = a pure **body** `(TileCtx) -> done` + a declared **descriptor**
-(`n_inputs, n_weights, produces_dep, dim_rule`). The scheduler reads the descriptor → stays
-dim-agnostic and weight-count-agnostic (kills the hardcoded square-dim / one-weight assumptions).
-Bodies include only the ABI header, never scheduler headers. Dispatch is a `switch` for now
-(Tier 1); a device function-pointer registry is a later option (Tier 2). The **fused 2-stage**
-`ExpertFFN` is the ABI's **first client** — the *scheduler* sees two stages (`GateUpSwiGLU` then
-`Down`, `RowStripe` dep); the SwiGLU fan-in is fused *inside* stage-0's body, invisible to the
-scheduler. (`fused` = fused-within-stage, not collapsed-to-one-stage.)
+### WorkerOp ABI — two contracts (Step 4)
+The worker splits into **two contracts**, not one:
+- **Compute body** (the WorkerOp ABI) = a *pure* `(TileCtx) -> done` + a declared **descriptor**
+  (`n_inputs, n_weights, produces_dep, dim_rule`). It knows nothing about where inputs come from or
+  where the result lands. Intra-op kernel fusion + L1 ping-pong live *inside* the body. Bodies include
+  only the ABI header, never scheduler headers.
+- **Wrapper I/O** (PersistentCore) = **input-resolve** + **output-route**, *around* the body. Today's
+  hardcoded `FindExpertById` becomes one resolve mode; output-writing moves **out of the compute func
+  into the wrapper** (today `MatrixSum` writes `job->output` itself — that comes out). Two output
+  modes selected by a job label: **`WriteLocal`** (local tile) and **`WriteRemote`** (resolve dst from
+  a table → scatter). The scheduler reads the descriptor → stays dim-agnostic and weight-count-agnostic
+  (kills the hardcoded square-dim / one-weight assumptions).
+
+**Output routing is table-driven.** `WriteRemote` resolves a dst pointer from a table; the dst may be
+**peer device HBM** (a CAS-claimed reception block, bulk-send/local-regroup dispatch) *or* **pinned+mapped host DRAM** — same
+store path, the table entry decides (`kind: DEVICE_HBM | HOST_DRAM`). Host dst = flexibility/fallback
+(PCIe-bandwidth-bound). Dispatch writes are **bulk** (whole dest-device chunk per send); no per-token
+remote atomic.
+
+Dispatch is a `switch` for now (Tier 1); a device function-pointer registry is a later option
+(Tier 2). The **fused 2-stage** `ExpertFFN` is the ABI's **first client** — the *scheduler* sees two
+stages (`GateUpSwiGLU` then `Down`, `RowStripe` dep); the SwiGLU fan-in is fused *inside* stage-0's
+body, invisible to the scheduler. (`fused` = fused-within-stage, not collapsed-to-one-stage.)
 
 ### Channel — device↔device comms (Step 5)
 The host↔device pipeline generalizes to one **Channel**: producer fills a region + flips status;
@@ -69,15 +100,21 @@ targets the **remote** status word (already `thread_scope_system`). Requires: `F
 (Step 1), a **system-scope fence** on the completion path, a **peer address map**, and
 `cudaDeviceEnablePeerAccess`. Non-P2P device pairs fall back to host-staged copy.
 
-### Dispatch / Aggregate / Combine (Step 6)
-MoE routing is a **barrier that produces data**: everything up to top-k is statically issued;
-past it, a **second issue round** reads the routing table (now plain data) and issues with known
-destinations. **No worker-side dynamic dispatch.** Sparse same-expert arrivals are batched:
-**per-sender-block dispatch** (each sender CAS-claims its own DataBlock on the owner device, fills,
-flips — self-completing, no multi-writer coordination) + **receiver gather-by-expert** (a time-window
-Aggregator packs same-`expert_id` blocks into one dense FFN batch → amortizes the 34 MB expert weight
-load, the EPLB lever). Combine scatters results home via the back-route map. Backpressure falls out
-of the bounded pool + CAS claim (claim fails → defer).
+### Dispatch / Aggregate / Combine (Step 6 — bulk-send/local-regroup dispatch, locked 2026-06-16)
+MoE routing has a **logical barrier** — a token's destination is unknown until its top-k completes —
+resolved **in the routing job's wrapper at output time, not by a second issue round** (the planner
+round-trip has no gain). The routing WorkerOp computes `expert_ids`; the wrapper groups the source
+batch **by destination device** (coarse — `N_DEVICES` buckets) and **bulk-sends** each device's chunk:
+a remote CAS-claim of one **reception block** on the owner device + a bulk `WriteRemote` + a clean
+per-block `B_READY` flip. **No per-token remote atomic** — skew-robust (a hot expert can't serialize
+cross-device atomics, the failure mode of the dropped per-expert-bump *per-expert-bump dispatch*).
+
+Receiver **gather-and-group SOP** locally regroups: read each reception row's `expert_id`, scatter it
+(`LocalScatter`, local `atomicAdd`) into that expert's **uniform `max_batch` slab**, packing sparse
+rows dense → amortizes the 34 MB expert weight load (the EPLB lever). FFN runs **in-place** on each
+slab `[0, count)`. **Combine** scatters results home via the back-route map (bulk `WriteRemote` by
+dest device). **Backpressure** = reception/slab free-list exhaustion (claim fails → defer);
+`max_batch` is a hard cap, overflow spills to the next window. (D6.1 resolved → bulk-send/local-regroup dispatch.)
 
 ---
 
@@ -123,9 +160,10 @@ Test gate per step (full detail in each `DESIGN_step<N>_*.md` / `PROGRESS_step<N
 | `FetchBuffer` ([scheduler_daemons.cu:44](../../../../src/scheduler_daemons.cu)) | load-then-store (single-writer) | `compare_exchange` (multi-writer safe) | 1 |
 | `PipelineDescriptor` ([buffer_types.cuh:83](../../../../include/buffer_types.cuh)) | one global pipeline | split: **Pipeline** graph + **SOP** keyed by class | 2,3 |
 | `JobIssuer` snapshot read ([scheduler_daemons.cu:345](../../../../src/scheduler_daemons.cu)) | global snapshot | select SOP by buffer class; stamp successor via Pipeline | 2,3 |
-| Op dispatch `switch` ([func_registry.cuh:24](../../../../include/func_registry.cuh)) | `switch(FuncType)` | WorkerOp body+descriptor; Tier-1 switch behind the ABI | 4 |
+| Op dispatch `switch` ([func_registry.cuh:24](../../../../include/func_registry.cuh)) | `switch(FuncType)` | **paired** SOP + WorkerOp registries; WorkerOp body+descriptor; Tier-1 switch behind the ABI | 3,4 |
+| Output write (inside compute func, e.g. `MatrixSum` `job->output=...` [matrix_sum.cu:29](../../../../src/kernels/matrix_sum.cu)) | written by the compute func | moved into the **wrapper**: `WriteLocal` / `WriteRemote` (table-driven dst ∈ device HBM \| mapped host DRAM) | 4,5,6 |
 | Hardcoded dims (`EXPERT_DIM_0`/`EXPERT_DIM_1`, square) ([gemm.cu:23](../../../../src/kernels/gemm.cu) `K=EXPERT_DIM_0; N=EXPERT_DIM_1`; scoreboard col arrays sized `EXPERT_DIM_1/COL`) | compile-time square | runtime *used extent* from descriptor `dim_rule` (arrays stay upper-bound-sized) | 4 |
-| `Job` ([buffer_types.cuh:223](../../../../include/buffer_types.cuh)) | single `input`, square coords | per-op `TileCtx`; output ptr may be peer-mapped | 4,5 |
+| `Job` ([buffer_types.cuh:223](../../../../include/buffer_types.cuh)) | single `input`, square coords | per-op `TileCtx`; `out_mode` label (`WriteLocal`/`WriteRemote`); output ptr may be peer-mapped | 4,5 |
 | `MonitorAndMoveData` host feeder ([io_interface.cu](../../../../src/io_interface.cu)) | host DataFeeder | device Sender mirror = worker-direct-write (host path kept as PCIe fallback) | 5 |
 
 **Invariants preserved:** one Job = one independent tile; JobIssuer/WaitList/SBW promotion core;
@@ -148,6 +186,25 @@ target's** dims — **Qwen3.6** for kernel-correctness bring-up, **Qwen3.5** for
 from the model adapter/manifest at the 5b loader. The architectural docs name **no** concrete dims;
 the testbed model is Qwen, not DeepSeek-V2-Lite. (`ffn_reference.py` must be re-parameterized to the
 Qwen config — tracked on the milestone side.)
+
+**Decisions D1–D5 (2026-06-17 design session).**
+- **D1 — Dual paired registries.** SOP (scheduling) and WorkerOp (compute) are registered as a pair
+  per op; `JobIssuer` and `PersistentCore` are thin dispatchers. (§1; Steps 3+4.)
+- **D2 — Two-contract worker.** Compute body is pure; the **wrapper** (PersistentCore) owns
+  input-resolve + output-route. Output-writing moves out of the compute func into the wrapper. (Step 4.)
+- **D3 — Output routing modes.** `WriteLocal` / `WriteRemote` (+ bulk-send/local-regroup `LocalScatter` regroup),
+  table-driven; dst ∈ {peer device HBM, pinned+mapped host DRAM}. Host dst = fallback. (Steps 4–6.)
+- **D4 — Dynamic dispatch in the wrapper, not a planner round.** Routing's logical barrier is resolved
+  at the routing job's output time. Supersedes the earlier "second issue round." (Step 6.)
+- **D6.1 — Dispatch = bulk-send/local-regroup dispatch (locked 2026-06-16).** Per-sender **bulk send to a reception block** +
+  **local regroup** into uniform `max_batch` `ExpertGrouped` slabs. Skew-robust (no per-token remote
+  atomic), uniform-slab allocator (Step 1, no buddy/paging/thread). Drops per-expert-bump dispatch (per-expert remote
+  bump + paged region). (Step 6 §1b.)
+- **D5 — Order: ABI-extract first.** Build the clean spine (Steps 1–4 incl. the WorkerOp ABI) before
+  the FFN feature work; the fused `ExpertFFN` is the ABI's **first client**, not a pre-ABI hardcode.
+- **D0 (allocator) — slab now, buddy/paging later.** DataBlocks use a contiguous **slab allocator**
+  (`Claim/Release`, uniform sizes via `max_batch` cap + short lifetime → no fragmentation, no thread);
+  true scattered-paging is reserved for **KV-cache (5b)**. (Step 1 §3b.)
 
 ---
 

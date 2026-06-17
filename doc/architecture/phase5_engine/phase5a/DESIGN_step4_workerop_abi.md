@@ -8,11 +8,24 @@ numpy golden, max err 1.7e-16).
 
 ## 1. Scope
 
-Draw the **kernel-author boundary**: a worker op = a pure **body** over an opaque `TileCtx` + a
-declared **descriptor** the scheduler reads. This removes the scheduler's hardcoded square-dim and
-one-weight-per-expert assumptions and makes adding a kernel "author a `.cu` against the ABI," not
-"edit the scheduler." Tier 1 (this step) keeps the dispatch `switch` behind the ABI; Tier 2 (later,
-optional) replaces it with a device function-pointer registry.
+Draw the **kernel-author boundary** as **two contracts** (D1/D2), not one:
+
+1. **Compute body** (the WorkerOp ABI) — a *pure* `body(TileCtx) -> done` + a declared **descriptor**
+   the scheduler reads. The body knows nothing about *where* inputs come from or *where* the result
+   lands; it reads `TileCtx` and produces a tile. **Intra-op kernel fusion + L1 ping-pong live inside
+   the body** (e.g. the dual `accg/accu` accumulation in `GateUpSwiGLUTile`) — invisible to the
+   scheduler.
+2. **Wrapper I/O** (PersistentCore, *around* the body) — **input-resolve** + **output-route**. Today
+   the wrapper already does an input map lookup (`FindExpertById`, [workers.cu:141](../../../../src/workers.cu));
+   this generalizes to a resolve mode, and **output-writing moves out of the compute func into the
+   wrapper** (today `MatrixSum` writes `job->output` itself, [matrix_sum.cu:29](../../../../src/kernels/matrix_sum.cu)
+   — that comes out). Output is selected by a job `out_mode` label: **`WriteLocal`** (local tile) /
+   **`WriteRemote`** (resolve dst from a table → scatter; Step 5/6).
+
+This removes the scheduler's hardcoded square-dim and one-weight-per-expert assumptions and makes
+adding a kernel "author a `.cu` body against the ABI + pick I/O modes," not "edit the scheduler."
+The body and the SOP are registered as a **pair** (Step 3). Tier 1 (this step) keeps the dispatch
+`switch` behind the ABI; Tier 2 (later, optional) replaces it with a device function-pointer registry.
 
 ### In scope
 - `TileCtx` — opaque accessor: input(s), output, weight(s), tile bounds, runtime `K/N`, params,
@@ -21,6 +34,10 @@ optional) replaces it with a device function-pointer registry.
 - Scheduler reads the descriptor for per-stage dims (kills hardcoded `EXPERT_DIM_0`/`EXPERT_DIM_1`,
   e.g. [gemm.cu:23](../../../../src/kernels/gemm.cu) `K=EXPERT_DIM_0; N=EXPERT_DIM_1`, and the square
   scoreboard col arrays) and weight count.
+- **Wrapper I/O split:** a small `resolve_in` set (`None | RoutedExpert | RoutingTable`, generalizing
+  `FindExpertById`) and the two `out_mode` writers `WriteLocal`/`WriteRemote`, called by PersistentCore
+  around the body. `WriteRemote`'s dst-table + scatter mechanics are Step 5 (static) / Step 6 (dynamic);
+  Step 4 defines the **mode label + the two writer functions** and routes `WriteLocal` through them.
 - Port `GateUpSwiGLU` + `Down` to the ABI as the first client; per-stage weight selection
   (`Wg‖Wu` for stage 0, `Wd` for stage 1) via `n_weights` + offset rule (B2/B4 from
   [../DESIGN_moe_layer.md](../DESIGN_moe_layer.md)).
@@ -85,10 +102,27 @@ InitScoreboard(sb, sop):
      desc = DescriptorFor(O_s)
      desc.dim_rule(params_s, M, K_in) → (rows_s, cols_s, inner_K_s)   // no hardcoded dims
      size stage_tile_rows/cols + col-finished arrays from (rows_s, cols_s)
-worker:
-  ctx = BuildTileCtx(job, sb)         // resolves in/out/weight ptrs, bounds, K/N
-  done = WorkerBody[op](ctx)          // Tier-1 switch → body
+worker (PersistentCore = the wrapper):
+  ctx  = BuildTileCtx(job, sb)        // resolve_in + point ctx.out() at the dst the out_mode implies
+  done = WorkerBody[op](ctx)          // Tier-1 switch → PURE compute body; writes its tile to ctx.out()
+  if (out_mode == LocalScatter) scatter_rows(ctx)   // ONLY the local-regroup needs a post-store (local)
 ```
+
+The body always writes to `ctx.out()` — it never names a destination, so it is reusable across
+targets (the D2 split). **Where `ctx.out()` points is the wrapper's choice, set in `BuildTileCtx`:**
+
+| `out_mode` | `ctx.out()` points at | extra store? |
+|---|---|---|
+| `WriteLocal` | local sink block | none — body's write is final |
+| `WriteRemote` | **peer-mapped** block (Step 5) — incl. a claimed **reception** block for dispatch (bulk-send/local-regroup dispatch) | none — body writes peer HBM directly (the round-trip saving) |
+| `LocalScatter` (local-regroup) | a local scratch | yes — wrapper scatters each row to its per-expert **local** `ExpertGrouped` slab via `atomicAdd(slab.count)` (Step 6); dst is per-row, local-HBM, no remote atomic |
+
+**bulk-send/local-regroup dispatch (Step 6, locked):** dispatch send = `WriteRemote` of a whole dest-device chunk into a
+claimed **reception** block (bulk, contiguous — no per-token remote atomic); the per-row regroup is
+`LocalScatter` on the **receiver**, into local `ExpertGrouped` slabs. So static local/remote writes
+incur **no extra copy** (the body's store lands directly); only the local regroup needs a scatter pass,
+and it is **local** (the skew-robust choice — the dropped per-expert-bump dispatch did this scatter *remotely* per
+token). The planner "write-local then re-read then write-remote" round-trip is avoided (D4).
 
 **`BuildTileCtx` placement (reviewer gap).** It runs **in the worker**, immediately before the body
 call — replacing today's direct `job.input`/`job.output` reads in the worker dispatch path
@@ -110,7 +144,7 @@ computes the *used extent* per stage from `dim_rule` (it does **not** shrink the
 | `include/func_registry.cuh` | descriptor table + Tier-1 dispatch behind the ABI |
 | `src/kernels/expert_ffn.cu` | add `GateUpSwiGLUBody`/`DownBody` wrapping the existing tile cores + descriptors |
 | `src/scheduler_daemons.cu` | `InitScoreboard` computes per-stage *used extent* from `dim_rule` (was `EXPERT_DIM_1/COL`) |
-| `src/workers.cu` | `BuildTileCtx` before the body call; per-stage weight offsets via `n_weights` |
+| `src/workers.cu` | `BuildTileCtx` (resolve_in + point `ctx.out()`) before the body; `route_out` after (`WriteLocal` now; `WriteRemote`/`scatter_rows` stubs → Steps 5/6); per-stage weight offsets via `n_weights`. Output-write removed from the compute bodies. |
 | `include/buffer_types.cuh` | (arrays stay upper-bound-sized; no struct change in Step 4) |
 | `tests/` | FFN-via-ABI vs numpy golden |
 
@@ -137,3 +171,8 @@ computes the *used extent* per stage from `dim_rule` (it does **not** shrink the
   weight-bind. *Lean: descriptor `n_weights` + a stride convention; SOP picks the expert base.*
 - **D4.3 — `TileCtx` cost.** Accessor indirection vs inlined struct of pointers. *Lean: plain struct
   of resolved pointers built once per job; accessors inline.*
+- **D4.4 — bodies that already write `ctx.out()`.** The ported FFN/`Down` tile cores write `H`/`Y`
+  directly — that *is* writing `ctx.out()`, so static modes need no change. Confirm the cores take
+  `ctx.out()` as their output pointer (they already take an explicit ptr) and that `LocalScatter`'s
+  scratch target is wired only for the local-regroup op. *Lean: cores unchanged; only the regroup op
+  uses the scratch+scatter path.*

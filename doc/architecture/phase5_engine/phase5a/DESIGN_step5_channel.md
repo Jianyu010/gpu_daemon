@@ -25,6 +25,10 @@ status flip is SBW's existing job, just a remote pointer.
 - Grouping by expert / windowing (Step 6) — here a single source→dest group is enough to prove the
   Channel.
 - Combine scatter-home (Step 6).
+- **The local-regroup scatter** (Step 6). Step 5 proves the Channel that dispatch actually uses: a
+  whole **reception block** CAS-claimed on the peer, body bulk-writes it directly (no extra copy, no
+  per-token remote atomic). The per-row regroup into per-expert slabs is a **local** scatter on the
+  receiver (Step 6) — it does not cross the device boundary, so it is out of scope here.
 
 ## 2. Why worker-direct-write (recap of the decision)
 
@@ -54,9 +58,18 @@ bool        peer_access[N_DEVICES][N_DEVICES];   // probe result; [src][dst] tru
 
 **Dest resolution = two existing lookups, no new routing table.** `expert_id → owner device` comes
 from the existing `ExpertRouterMap` ([buffer_types.cuh:311](../../../../include/buffer_types.cuh)
-`expert_to_devices`); `device → its DataBlock pool base` is `peer_pool[device]`. The planner CAS-claims
+`expert_to_devices`); `device → its DataBlock pool base` is `peer_pool[device]`. The claimer CAS-claims
 a free block in that peer pool (Step-1 CAS over a P2P-mapped pointer) and gets a stable base
 (Step-1 §3 guarantees stable bases).
+
+**Dst kind = `DEVICE_HBM | HOST_DRAM` (D3 — max-flexibility output target).** `WriteRemote` resolves a
+*device-visible pointer*; whether it points at peer HBM or **pinned+mapped host DRAM** is invisible to
+the store — the table entry carries a `kind`. Host dst requires `cudaHostAlloc(...Mapped)` +
+`cudaHostGetDevicePointer` (the device-ptr placed in the table; this is the device-provides-host-ptr
+path). Same `__threadfence_system()` + status flip. Caveats: (1) device→host (PCIe) bandwidth ≪ NVLink
+→ **host dst = flexibility/fallback**, not the perf path; (2) system-scope `atomicAdd` to host DRAM is
+**unreliable over PCIe** → a host dst uses a **static pre-assigned offset**, never the Step-6 bump
+allocator. So the write path is identical; only the table entry and the slot-allocation rule differ.
 
 **Probe + fallback decision (reviewer gap).** At init, for every pair call
 `cudaDeviceCanAccessPeer`; on success `cudaDeviceEnablePeerAccess`, set `peer_access[s][d]=true`;

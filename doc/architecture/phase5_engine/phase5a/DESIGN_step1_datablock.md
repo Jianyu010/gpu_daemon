@@ -32,11 +32,13 @@ makes the pool + roles + CAS exist.
 
 ### In scope
 - `DataBlock` struct (replaces the two buffer structs **and** the role of `ibuf`).
-- One pool `DataBlock* pool[]` per device (replaces `ti[]`/`to[]`/`ibuf[]`).
+- **One struct + one state-machine, allocated as per-regime pools** (§3c): pinned-mapped-DRAM meta for
+  the host-I/O pool, HBM for internal + `Reception`; data `matrix` always HBM. Replaces `ti[]`/`to[]`/`ibuf[]`.
 - `FetchBuffer` → `compare_exchange` claim.
-- Role-flip on completion via status transitions over the unified pool.
+- Role-flip on completion via status transitions (within a regime's pool, §5).
 - `BlockRole` tag (SOURCE/SINK/SCRATCH/PINNED) carried on the claim wiring (the *roles* exist;
   the *block-set computation* is Step 3).
+- **Admission-credit atomic** (§3d) — `K_max` gate so the unified pool can't pipeline-deadlock.
 - Back-route arena reserved + allocated; field on the block (`nullptr` in Legacy; Step 6 populates).
 - `DeviceConfig` migration (see §6) + `BatchContext` disposition (see §7).
 - Keep the existing single-op e2e green on the new type.
@@ -71,6 +73,7 @@ struct DataBlock {
     uint16_t   layer_idx{0};
 
     uint32_t   expert_id;            // gather key on the receiver (Step 6)
+    cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 6)
     BackRoute* back_route;           // into the back-route arena; nullptr in Legacy (Step 6 fills)
     uint32_t   n_back_route;
 
@@ -92,12 +95,112 @@ struct DataBlock {
   pointer array into it — same shape as today's `ti[]`/`to[]`. Each `block.matrix` is a `cudaMalloc`
   HBM region of the **max** block byte size (`BUFFER_SIZE`). Bases are **stable** for the device's
   lifetime → satisfies Step 5's peer address map (it maps to these bases).
-- **Pool size** `POOL_SIZE` ≥ (max concurrent in-flight SOPs × max block-set per SOP). Sizing rule
-  finalized in Step 3; Step 1 picks a safe constant ≥ `ti_size + to_size + (MAX_BARRIER_FREE_DEPTH+1)`
-  so legacy + first-client FFN fit. **D1.5**.
+- **All pool sizes are compile-time constants (decided 2026-06-18).** Prefill-only + stateless →
+  every block is short-lived, so the substrate is **fixed-size**, not dynamically grown. In
+  particular the **pipeline-terminal pool** (host-facing model input/output, pinned-DRAM meta) has a
+  **fixed compile-time count** — exactly like today's `N_TOKEN_BUFFER` — which *defines the max
+  concurrent pipeline terminals*. Tune by changing the constant, not at runtime.
+- **HBM work-pool size** `POOL_SIZE` ≥ (max concurrent in-flight SOPs × max block-set per SOP); the
+  admission-credit `K_max` (§3d) finalizes it. Step 1 picks a safe constant ≥
+  `ti_size + to_size + (MAX_BARRIER_FREE_DEPTH+1)` so legacy + first-client FFN fit.
 - **Back-route arena**: one `cudaMalloc` `BackRoute arena[POOL_SIZE * N_ROWS_BUFFER]`; `block.back_route`
   points at `arena + block_idx * N_ROWS_BUFFER` (max rows per block). Reserved in Step 1; written by
   the gather in Step 6. **D1.2** resolved → side arena.
+
+## 3b. Sizing & the slab allocator (decided 2026-06-16)
+
+The acquisition interface — **not** addressing — is the only indirection installed now. All
+acquisition goes through:
+```cpp
+DataBlock* Claim(BlockClass c, uint32_t rows);   // fixed-single today; bucketed slab later
+void       Release(DataBlock*);                  // → free-list of its size-class
+```
+Because `Claim` always returns a **contiguous** `matrix`, swapping the allocator later is a pure
+allocator change with **zero kernel/gather/comms impact** (no resolver, no page table — the addressing
+surface never moves). Kernels keep flat `matrix[row*N+col]`.
+
+**Why slab, not buddy/paging (refactor-risk answer).** The MoE gather's two design rules make slabs
+**uniform**, which removes all allocator dynamism:
+- **`max_batch` hard cap + overflow→next-window** (Step 6) → every `ExpertGrouped` slab is the same
+  size → a plain **free-list, atomic pop/push, zero external fragmentation**. No grow → no paging.
+- **Short slab lifetime** (gather→FFN→free, one pass) → **free the whole slab**; the unfilled tail
+  `[count, max_batch)` is held briefly then released wholesale → **no partial-page return**, no bitmap,
+  no coalescing.
+
+So **buddy buys nothing here** (sizes are uniform); keep buddy / true scattered-paging for **KV-cache
+(5b)**, where growth is genuinely unbounded. **No dedicated allocator thread:** the free-list *is* the
+distributor — `Claim`/`Release` are atomic pop/push by any worker/JobIssuer, local **or remote**
+(a remote sender pops from the peer's free-list = the Step-5 cross-device claim). A thread/daemon is
+only warranted for buddy-coalescing or partial-return — both deferred. Start **fixed-single-size**;
+swap in bucketed slabs when short-batch waste bites — free, anytime.
+
+### MoE-layer DataBlock classes (bulk-send/local-regroup dispatch, Step 6)
+| class | size | role | lifetime |
+|---|---|---|---|
+| `Reception` | **bucketed** to the bulk-send count | mixed-expert ingress (one per sender→device send); flips `B_READY` per arrival | short (until regroup) |
+| `ExpertGrouped` | **uniform `max_batch`** | per-active-expert regroup target + FFN input; `count` = local fill | short (until FFN done) |
+| boundary / scratch / pinned | per `dim_rule` | the Step-1/3 roles | per pass |
+
+(Option for `ExpertGrouped`: pre-allocate one `max_batch` slab per **local** expert — `N_LOCAL_EXPERT_PER_DEVICE`
+= 32 — and just reset `count` per window; skips the free-list entirely for the grouped stage. Revisit
+if `32 × max_batch` HBM is too large under aggressive `max_batch`. **D1.6**.)
+
+## 3c. Meta location — unified type, per-pool placement (decided 2026-06-17)
+
+Confirmed in the current code: a `TokenInBuffer`/`TokenOutBuffer` **struct** (meta: status, dims,
+`matrix` ptr) is allocated in **pinned-mapped DRAM**
+([device_agent.cu:382,398](../../../../src/device_agent.cu) `cudaHostAlloc(..., cudaHostAllocMapped)`)
+so the **host** reads/writes status **zero-copy** (the rotation handshake); the **data `matrix` is
+HBM** ([:415-418](../../../../src/device_agent.cu)). `ibuf` is **pure HBM, no meta struct**
+([:577](../../../../src/device_agent.cu)). The unification keeps **one `DataBlock` struct + one
+state-machine**, but the **meta struct array is allocated per pool** in the right memory — **logical
+separation, not a second type**:
+
+| pool (by `BlockClass`) | meta struct | data `matrix` | who flips status |
+|---|---|---|---|
+| **model I/O** (layer-0 input, final output) | **pinned-mapped DRAM** (`cudaHostAllocMapped`) | HBM | **host** + device |
+| **`Reception`** (device↔device) | **HBM, P2P-mapped** (system-scope atomic over NVLink) | HBM | **peer device** + device |
+| **everything internal** (per-layer intermediates, scratch, pinned residual, `ExpertGrouped`) | **HBM** | HBM | local device only |
+
+Rule: **meta in pinned DRAM iff the host participates in that block's status handshake; else HBM**
+(putting host-boundary meta in HBM would force the host to `cudaMemcpy` status every rotation =
+PCIe waste + latency + a maintained copy; putting scratch meta in DRAM would make the GPU read
+ping-pong meta over PCIe every stage). **Data is always HBM.**
+
+**The DRAM pool is tiny.** SOP outputs are normally internal intermediates (HBM); the host only
+touches the **model entry** and **model exit**. So **meta-location = terminal-vs-internal**, which the
+**Pipeline already knows**: the successor edge is `TERMINAL` (→ claim sink from the small DRAM output
+pool) or internal (→ HBM work pool). Meta-pool selection **rides the Step-2 successor stamp** — no new
+decision point; layer L→L+1 stays HBM, only the final layer crosses to DRAM. The status atomic stays
+`thread_scope_system` for both boundary regimes; scratch may use device-scope (it is touched only at
+claim/release — the per-tile ping-pong dependency runs on scoreboard stage-counters, not block status).
+
+## 3d. Admission credit — pipeline-wide deadlock-freedom (decided 2026-06-17)
+
+Serialized claims (§4) stop the concurrent-claim race, **not** the pipeline-wide deadlock: each
+in-flight batch holds ≥1 **pinned** residual (whole life, to Combine) + a transient block-set; under
+unbounded admission, in-flight batches exhaust the pool → no batch can claim a sink to advance →
+deadlock, and drain-priority is helpless (nothing completes to free anything). The fix is **admission
+credit** (don't start what you can't finish):
+
+```
+K_max = min over pools p:  floor( (cap_p − reserve_p) / per_batch_demand_on_p )
+per_batch_demand_p = n_pinned(p) + max over the stage path of ( n_pingpong scratch(p) + sink(p) )
+```
+- **Binding pool = the HBM work pool** (holds the pinned residual + intermediates). `Reception` /
+  `ExpertGrouped` are **separate pools with their own backpressure** → carved out as `reserve`, they
+  don't fight the credit. So admission governs only the per-batch **pipeline** blocks.
+- `K_max` is **computable from the loaded program** (Pipeline path × SOP block-sets), not guessed.
+- **Two mechanisms, two jobs:** admission credit = **safety** (deadlock-freedom); PC drain-priority =
+  **liveness/latency** (push completions so credits free fast). Distinct.
+- **Mechanics:** a device atomic `credits{K_max}`. JobIssuer admits a **stage-0 source** only on
+  `credits.fetch_sub` (>0); SBW on **batch-complete** `credits.fetch_add(1)`. Self-balancing:
+  completion → free credit → admit one. Single admitter (JobIssuer) → no admit race beyond the atomic.
+- **Load-time assertion:** `cap_p − reserve_p ≥ per_batch_demand_p` for every pool, else `K_max = 0`
+  → the program can't fit this HBM → **config error at Pipeline load**, not a runtime hang.
+
+This makes stage-0 starvation a non-issue: stage-0 only competes for a credit, which only a completion
+frees — no separate "don't starve stage-0" rule needed.
 
 ## 4. CAS claim
 
@@ -123,9 +226,12 @@ __device__ T* FetchBuffer(T* pool[], size_t n, BufferStatus want, BufferStatus s
 ```
 
 Single-writer call sites behave identically (CAS succeeds first try). Multi-writer correctness is
-what Step 5 relies on. **Note:** local claims are serialized by the single JobIssuer block
-([scheduler_daemons.cu:332](../../../../src/scheduler_daemons.cu)) → no hold-and-wait deadlock on one
-device even after Step 3's multi-block claim; pool exhaustion is backpressure, not deadlock.
+what Step 5 relies on. **Note:** the single JobIssuer block serializes claims
+([scheduler_daemons.cu:332](../../../../src/scheduler_daemons.cu)) → this prevents the *concurrent-claim
+race* (two batches grabbing the same block) and the *partial-claim* hazard within one batch's
+all-or-nothing block-set. It does **not** prevent **pipeline-wide** deadlock (in-flight batches'
+held pinned + transient blocks exhausting the pool so nothing can claim a sink to advance) — that
+needs **admission credit**, §3c.
 
 ## 5. Role-flip + dim update over one pool
 
@@ -135,12 +241,26 @@ A round (control flow unchanged in JobIssuer/SBW):
 3. Workers fill the sink (+ scratch, Step 3).
 4. SBW on batch-complete: sink `B_FILLING → B_READY` ([scheduler_daemons.cu:651](../../../../src/scheduler_daemons.cu)),
    source `B_INUSE → … → B_CLEANED` ([:655-658](../../../../src/scheduler_daemons.cu)).
-5. The sink (now `B_READY`) is the next round's source. Ping-pong over one pool.
+5. The sink (now `B_READY`) is the next round's source. Ping-pong within the regime's HBM work pool
+   (§3c — role-flip-in-place is a *same-regime* optimization; host I/O crosses to the DRAM pool only
+   at model entry/exit).
 
 **`token_row_n`/`token_col_n` update timing (reviewer gap):** non-square, stage-varying stages mean
 the same block carries different row/col counts as it changes role across rounds. **JobIssuer sets
 them on the SINK at claim time** from the SOP's output shape (Step 3/`dim_rule`, Step 4); the SOURCE
 keeps the counts stamped when it was a sink. In Legacy they are set once as today.
+
+## 5b. Host channel — no new atomicity
+
+Host↔device I/O (load the layer's input batch from DRAM; drain results to DRAM) is **just another
+coarse producer/consumer on the unified pool** — identical to today's `DataFeeder` /
+`MonitorAndMoveData` ([io_interface.cu](../../../../src/io_interface.cu)): claim `B_CLEANED` →
+`cudaMemcpy` H2D → flip `B_READY`; out: `B_READY` → `cudaMemcpy` D2H → `B_CLEANED`. **No new atomicity
+is needed** — the `status` atom is already `thread_scope_system`, which is *why* it spans host↔device.
+The one (benign) difference: the host is not in the megakernel, so it can only do **whole-block (coarse)**
+ops — no per-token bump/scatter. That is fine: host I/O is the **bulk entry/exit** of the layer; the
+fine bump/regroup (Step 6) stays device-side. Same status machine, same atomic, different granularity
++ initiator. (PCIe / no-P2P device pairs reuse this host-staged path as the Step-5 fallback.)
 
 ## 6. DeviceConfig migration (explicit — reviewer gap)
 
@@ -149,8 +269,9 @@ touches only the buffer arrays; everything else is **explicitly deferred** with 
 
 | `d_config` field | Step-1 disposition |
 |------------------|--------------------|
-| `ti[] / to[] / ti_size / to_size` | **replaced** by `pool[] / pool_size` |
-| `ibuf[MAX_BARRIER_FREE_DEPTH+1]` | **removed** (scratch now claimed from `pool[]`) |
+| `ti[] / to[] / ti_size / to_size` | **replaced** by the **per-regime pools** (§3c): a small pinned-mapped-DRAM **model-I/O pool** (keeps today's `cudaHostAllocMapped` meta) + **HBM** work/`Reception` pools |
+| `ibuf[MAX_BARRIER_FREE_DEPTH+1]` | **removed** (scratch now claimed from an HBM work pool) |
+| *(new)* `credits` | admission-credit atomic (§3d); `K_max` from the loaded program |
 | `sb[] / sb_size / peer_sb[]` | unchanged (Step 5 uses `peer_sb` pattern for the peer map) |
 | `batch_ctx` | unchanged — stays HBM-resident (see §7) |
 | `pipeline` (`PipelineDescriptor*`) | unchanged in Step 1; split into Pipeline+SOP in Steps 2–3 |
@@ -185,11 +306,11 @@ and correct. **Step 4 does not shrink the arrays**; it computes the *used extent
 | File | Change |
 |------|--------|
 | `include/buffer_types.cuh` | replace `TokenInBuffer`/`TokenOutBuffer` with `DataBlock`; add `BlockClass`, `BlockRole`, `BackRoute`; `ScoreBoard.input/output` → `DataBlock*` |
-| `include/device_config.cuh` | drop `ti/to/ti_size/to_size/ibuf`; add `pool/pool_size` + back-route arena ptr (§6) |
+| `include/device_config.cuh` | drop `ti/to/ti_size/to_size/ibuf`; add per-regime `pool/pool_size` + back-route arena ptr + `credits` (§6) |
 | `include/scheduler_daemons.cuh` | `FetchBuffer` signature stays; impl → CAS |
-| `src/scheduler_daemons.cu` | `FetchBuffer` CAS; `JobIssuer`/`SBW` use `DataBlock`; `InitOutBuffer`/`InitScoreboard` field renames; stage in/out wiring still uses ibuf-equivalent (legacy ring carved from pool until Step 3) |
+| `src/scheduler_daemons.cu` | `FetchBuffer` CAS; `JobIssuer`/`SBW` use `DataBlock`; **admission credit** (`fetch_sub` admit / `fetch_add` on complete); `InitOutBuffer`/`InitScoreboard` field renames; stage in/out wiring still uses ibuf-equivalent (legacy ring carved from pool until Step 3) |
 | `src/io_interface.cu` | host feeder writes `DataBlock` fields; claims `B_CLEANED` by CAS |
-| `src/device_agent.cu` | allocate `pool_blocks[]` + matrices + back-route arena; populate `d_config.pool` |
+| `src/device_agent.cu` | allocate per-regime pools — **`cudaHostAllocMapped` meta for the model-I/O pool, `cudaMalloc` for HBM pools** (§3c); matrices (HBM) + back-route arena; populate `d_config` pools + `credits` |
 | `tests/*` | rename in the existing tapid e2e; add the Step-1 unit test |
 
 ## 10. Test gate
@@ -199,8 +320,13 @@ Green = all of:
    exactly M succeed, no double-claim, no torn status. (standalone, no daemon)
 2. **Ping-pong test** — drive K rounds where each round's sink becomes the next source over one
    pool of size P < K; data integrity preserved across rounds.
-3. **Regression** — the existing single-op tapid e2e (`make tapid-test`) passes unchanged on
-   `DataBlock` with `BlockClass::Legacy` (scratch carved from `pool[]` as a legacy ring).
+3. **Admission/deadlock test** — multi-stage batches each holding a PINNED block, pool sized so
+   unbounded admission would deadlock; credit-gating keeps output rate positive (no pileup, no hang),
+   and a no-credit config trips the load-time `K_max ≥ 1` assertion.
+4. **Host-meta zero-copy** — host-boundary block's status rotates via pinned-mapped DRAM with **no
+   `cudaMemcpy` of status**; data `matrix` stays HBM.
+5. **Regression** — the existing single-op tapid e2e (`make tapid-test`) passes unchanged on
+   `DataBlock` with `BlockClass::Legacy` (scratch carved from an HBM pool as a legacy ring).
 
 New target: `make datablock-test ARCH=sm_89 && ./build/datablock_test` → PASS.
 

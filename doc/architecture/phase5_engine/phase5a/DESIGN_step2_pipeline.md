@@ -73,6 +73,11 @@ ScoreBoardWatcher:
 SBW stays a one-line flip; the successor is already on the buffer. Terminal edge → JobIssuer routes
 the sink to the output path instead of re-queuing.
 
+**Successor stamp also selects the sink's meta-pool (Step 1 §3c).** The edge tells JobIssuer whether
+the sink is `TERMINAL` (→ claim from the small **pinned-DRAM** model-output pool, host-readable) or
+internal (→ **HBM** work pool). So host-visibility is decided by the same `Pipeline.edge` lookup — no
+separate decision point; layer L→L+1 stays HBM, only the final layer crosses to DRAM.
+
 ## 3b. Lifecycle & versioning (reviewer gap)
 
 `Pipeline.version` mirrors today's `PipelineDescriptor.version` semantics (checked at issue):

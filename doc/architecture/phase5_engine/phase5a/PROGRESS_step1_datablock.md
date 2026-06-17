@@ -27,32 +27,49 @@
 - [ ] `ScoreBoardWatcher` flip/clean path on `DataBlock` (`:651`, `:655-658`).
 - [ ] Legacy scratch ring carved from `pool[]` (full per-SOP claim is Step 3).
 
-### E. DeviceConfig / BatchContext (§6, §7)
-- [ ] `d_config`: drop `ti/to/ti_size/to_size` **and `ibuf[]`**; add `pool/pool_size` + back-route arena ptr.
+### E. Meta-pools + admission credit (§3c, §3d)
+- [ ] Per-pool meta allocation: **model-I/O pool** struct array in pinned-mapped DRAM (`cudaHostAllocMapped`); **HBM** pools for internal + `Reception` (P2P-mapped). Data `matrix` always `cudaMalloc` HBM.
+- [ ] Sink meta-pool chosen by Pipeline edge (TERMINAL→DRAM, else HBM) — rides the Step-2 successor stamp.
+- [ ] `credits{K_max}` device atomic; JobIssuer admits stage-0 on `fetch_sub`; SBW `fetch_add` on batch-complete.
+- [ ] Compute `K_max = min_p floor((cap_p−reserve_p)/per_batch_demand_p)` from the loaded Pipeline×SOPs.
+- [ ] Load-time assert `cap_p−reserve_p ≥ per_batch_demand_p` (else config error, not hang).
+
+### F. DeviceConfig / BatchContext (§6, §7)
+- [ ] `d_config`: drop `ti/to/ti_size/to_size` **and `ibuf[]`**; add `pool/pool_size` (per-pool) + back-route arena ptr + `credits`.
 - [ ] Confirm all other `d_config` fields untouched (migration table §6).
 - [ ] `BatchContext` left as-is (HBM-resident; Step 6 reuses) — no change.
 
-### F. Host interface
+### G. Host interface
 - [ ] `DataFeeder` / `MonitorAndMoveData*` in `src/io_interface.cu` write `DataBlock` fields.
 - [ ] Host claims a `B_CLEANED` block by CAS (mirror device claim).
 
-### E. Tests
+### H. Tests
 - [ ] `tests/datablock_test.cu` — CAS race (M<N free, exactly M succeed, no double-claim).
 - [ ] `tests/datablock_test.cu` — ping-pong K rounds over pool size P<K, integrity preserved.
+- [ ] **Admission/deadlock** — multi-stage batches with a PINNED hold, pool sized so unbounded
+      admission would deadlock; assert credit-gating keeps output rate positive (no pileup, no hang).
+- [ ] Host-boundary meta in pinned-mapped DRAM survives the rotation handshake zero-copy (no `cudaMemcpy` of status).
 - [ ] `Makefile` target `datablock-test` (single-call nvcc build like `expert-ffn-test`).
 - [ ] Regression: `make tapid-test` passes unchanged (Legacy class).
 
-### F. Verify on node (L20X-4 primary; Node_H200 fallback — per milestone plan; build under `/home/jylong`)
+### I. Verify on node (L20X-4 primary; Node_H200 fallback — per milestone plan; build under `/home/jylong`)
 - [ ] `make datablock-test ARCH=sm_89 && ./build/datablock_test` → PASS.
 - [ ] `make tapid-test ARCH=sm_89` e2e green.
 - [ ] Record commit + actual GPU model/topology (alias may report L20X) + node result here.
 
 ## Decisions log
-- **D1.1 resolved** — one pool, status-claimed (host feeder is just another producer).
+- **D1.1 resolved** — one *type*, but **per-pool meta placement** (logical separation, §3c): host-I/O
+  meta in pinned-mapped DRAM, internal + `Reception` in HBM; data always HBM.
 - **D1.2 resolved** — back_route side arena.
 - D1.3 (`BlockClass` width = `uint16_t`; `MAX_BLOCK_CLASS` fixed in Step 2; class→SOP registry Step 3).
 - D1.4 (`B_REMOTE_FILLING`?) — defer → Step 5.
-- D1.5 (`POOL_SIZE`) — finalize with Step 3 block-set.
+- **D1.5 resolved (2026-06-18)** — all pool sizes are **compile-time constants** (prefill-only +
+  stateless → fixed-size substrate). The pinned-DRAM **terminal pool** count is a compile-time
+  constant (like `N_TOKEN_BUFFER`) = max concurrent pipeline terminals; the HBM work-pool size is
+  bounded by `K_max` (admission credit). Tune by constant, not at runtime.
+- **D1.7 resolved (2026-06-17)** — **admission credit** for pipeline-wide deadlock-freedom (§3d):
+  serialization + all-or-nothing claim alone is **insufficient** against held-pinned accumulation.
+- D1.6 (`ExpertGrouped` pre-allocated-per-local-expert vs free-list) — Step 6 measurement.
 
 ## Notes
 - `ibuf` is **merged in** (decided 2026-06-16): scratch is now a claimed DataBlock role, not the

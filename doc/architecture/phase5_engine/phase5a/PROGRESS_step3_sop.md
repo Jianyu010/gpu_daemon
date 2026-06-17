@@ -7,7 +7,7 @@
 
 ### A. Types + registry
 - [ ] `SOP` struct (§2): stage list, `n_pingpong`, `n_pinned`, `FetchRule`, `FanoutRule`, `WeightSource`.
-- [ ] `FetchRule {Single, GatherByExpertWindow}` + `FanoutRule {SingleSink, DispatchByHistogram}` + `WeightSource {None, RoutedExpert, SharedExpert}` enums.
+- [ ] `FetchRule {Single, GatherByExpertWindow}` + `FanoutRule {SingleSink, BulkByDevice, LocalScatter}` (selects wrapper out_mode, Step 4) + `WeightSource {None, RoutedExpert, SharedExpert}` enums.
 - [ ] **Remove `WeightBindKind`** — replaced by `WeightSource` (SOP) + op `n_weights` (Step 4). (resolves D3.2)
 - [ ] SOP registry table (size `MAX_BLOCK_CLASS`) + `__device__ SopFor(BlockClass)` in `func_registry.cuh`.
 - [ ] Migrate today's global `PipelineDescriptor` into the `Legacy`-class SOP.
@@ -19,7 +19,7 @@
 - [ ] Ping-pong = modulo over **claimed scratch** (`claimed_scratch[stage % n_pingpong]`, replaces `ibuf[stage%3]`).
 - [ ] PINNED = held source (residual); recycle only after consuming stage.
 - [ ] `fetch(SOP.fetch)` hook — `Single` impl now; `GatherByExpertWindow` stub → Step 6.
-- [ ] `fanout(SOP.fanout)` hook — `SingleSink` impl now; `DispatchByHistogram` stub → Step 6.
+- [ ] `fanout(SOP.fanout)` → stamps job `out_mode` — `SingleSink`/`WriteLocal` impl now; `BulkByDevice`/`LocalScatter` stub → Steps 4/6.
 - [ ] `InitScoreboard` driven by the selected SOP.
 
 ### C. Host load path

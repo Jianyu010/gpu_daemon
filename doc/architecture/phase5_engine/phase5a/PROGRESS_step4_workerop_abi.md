@@ -17,9 +17,15 @@
 ### C. Scheduler reads descriptor
 - [ ] `InitScoreboard` sizes per-stage dims via `dim_rule` (drop hardcoded `EXPERT_DIM`).
 - [ ] Scoreboard col arrays sized from runtime dims (`buffer_types.cuh`).
-- [ ] `BuildTileCtx(job, sb)` resolves in/out/weight ptrs + K/N.
+- [ ] `BuildTileCtx(job, sb)` resolves in/weight ptrs + K/N + points `ctx.out()` per `out_mode`.
 - [ ] Per-stage weight offset via `n_weights` + stride convention.
 - [ ] Tier-1 dispatch `switch` behind the ABI.
+
+### C2. Wrapper I/O split (D2)
+- [ ] Remove output-write from the compute bodies (cores write `ctx.out()`, not a fixed `job->output`).
+- [ ] `resolve_in` modes (`None | RoutedExpert | RoutingTable`) generalizing `FindExpertById`.
+- [ ] `route_out`: `WriteLocal` (this step); `WriteRemote`/`scatter_rows` stubs deferred to Steps 5/6.
+- [ ] Confirm static local/remote = body's direct write (no extra copy); only `LocalScatter` (local-regroup) scratch+scatter. (D4.4)
 
 ### D. Tests
 - [ ] `tests/workerop_test.cu` — FFN-via-ABI vs `ffn_reference.py` (F32 tol).

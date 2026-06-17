@@ -33,10 +33,14 @@ its own stages/deps/block-set — the precondition for a real transformer layer.
 ## 2. Model — the block-set and the strategies
 
 ```cpp
-// how sources are acquired / how many sinks-or-sends are issued — data-dependent counts
-// live in BATCH metadata (histogram / pool scan), NOT as fixed integers (see §3).
+// how sources are acquired / how the output is routed — data-dependent shapes
+// live in BATCH metadata / the routing table, NOT as fixed integers (see §3).
 enum class FetchRule  : uint8_t { Single, GatherByExpertWindow };
-enum class FanoutRule : uint8_t { SingleSink, DispatchByHistogram };
+// FanoutRule selects the wrapper out_mode (Step 4), NOT an N-job fan-out from the SOP (bulk-send/local-regroup dispatch):
+//   SingleSink   → WriteLocal / WriteRemote (single dst)
+//   BulkByDevice → group rows by dest device; bulk WriteRemote one reception block per device
+//   LocalScatter → per-row scatter into LOCAL per-expert ExpertGrouped slabs (the regroup)
+enum class FanoutRule : uint8_t { SingleSink, BulkByDevice, LocalScatter };
 
 enum class WeightSource : uint8_t { None, RoutedExpert, SharedExpert };  // which weights; n_weights is the op's (Step 4)
 
@@ -48,9 +52,9 @@ struct SOP {
     uint8_t n_pingpong;     // transient scratch ring depth (default MAX_BARRIER_FREE_DEPTH+1)
     uint8_t n_pinned;       // long-lived intermediates (residual h1, gate weights)
 
-    // data-dependent shape (counts come from batch metadata at issue — §3)
+    // data-dependent shape (counts come from batch metadata / routing table at issue — §3)
     FetchRule    fetch;     // Single | GatherByExpertWindow
-    FanoutRule   fanout;    // SingleSink | DispatchByHistogram
+    FanoutRule   fanout;    // SingleSink | BulkByDevice | LocalScatter → selects wrapper out_mode (Step 4)
     WeightSource weight_src;// which weight set the stages bind (count/offsets are Step-4 descriptor)
 };
 
@@ -61,9 +65,15 @@ Today's `PipelineDescriptor` becomes **the `Legacy` class's SOP**. The clean sep
 
 ```
 Pipeline.edge[class]  → what stage-class next        (Step 2)
-SopFor(class)         → how to execute this stage     (Step 3)
-WorkerOp(op)          → how to compute one tile        (Step 4)
+SopFor(class)         → how to schedule this stage     (Step 3)   ┐ paired per op
+WorkerOp(op)          → how to compute one tile        (Step 4)   ┘ {SOP, WorkerOp}
 ```
+
+**SOP and WorkerOp are a pair (D1).** A stage's op id keys *both* `SopFor`/the stage recipe (this
+step) *and* the `WorkerOp` body+descriptor (Step 4). `JobIssuer` is a thin dispatcher over the SOP
+registry exactly as `PersistentCore` is a thin dispatcher over the WorkerOp registry — "scheduling
+and computation come in pairs." Adding an op = register one `{SOP, WorkerOp}` pair; **JobIssuer's
+body is never edited** (§3).
 
 ## 3. `n_in`/`n_out` are NOT fixed integers — they are strategies (reviewer/`n_in`-`n_out` gap)
 
@@ -72,32 +82,33 @@ Fan-in (gather) and fan-out (dispatch) counts are **data-dependent**, read from 
 
 | SOP (class) | fetch | fanout | n_in | n_out |
 |---|---|---|---|---|
-| NormRoute | Single | SingleSink | 1 | 1 |
-| Dispatch | Single | **DispatchByHistogram** | 1 | **N jobs** (from `BatchContext.n_tokens_per_expert`) |
-| ExpertFFN (ExpertIngress) | **GatherByExpertWindow** | SingleSink | **N** (pool scan of `B_READY` + matching `expert_id`) | 1 |
-| Combine | Single | SingleSink | 1 (+ static `top_k` index) | 1 |
+| Route+Dispatch | Single | **BulkByDevice** | 1 | bulk `WriteRemote`, ≤ `N_DEVICES` sends (one reception block per dest device) |
+| GatherGroup (`Reception`→`ExpertGrouped`) | **GatherByExpertWindow** | **LocalScatter** | **N** reception blocks (window scan) | per-expert dense slabs (local) |
+| ExpertFFN (`ExpertGrouped`) | Single | SingleSink | 1 (the dense slab) | 1 |
+| Combine | Single | **BulkByDevice** | 1 (+ static `top_k` / back-route index) | bulk home, ≤ `N_DEVICES` sends |
 | Legacy / plain compute | Single | SingleSink | 1 | 1 |
 
-Disentangling that keeps JobIssuer uniform:
-- **Dispatch fan-out is N independent send-jobs, not one job with N sinks.** The dispatch SOP's issue
-  step loops over nonzero experts (count from the histogram), each emitting a normal 1-sink
-  worker-direct-write (Step 5). The Pipeline edge stays single (`route→dispatch`).
-- **Gather fan-in is the one genuinely variable count.** The ExpertIngress SOP's `GatherByExpertWindow`
-  fetch claims all `B_READY` blocks matching `(class, expert_id)` within the window → a source list;
-  count = the pool scan. Downstream tiling/issue is uniform.
+Disentangling that keeps JobIssuer uniform (bulk-send/local-regroup dispatch):
+- **Dispatch fan-out is NOT an SOP-level N-job fan-out.** The Route+Dispatch SOP issues **normal
+  tiles**; the **wrapper's `BulkByDevice` out_mode** (Step 4) groups rows by dest device and does
+  ≤ `N_DEVICES` bulk sends at output time. JobIssuer never loops over experts; the fan-out is
+  invisible to it. The Pipeline edge stays single (`route→ffn`). **No per-token remote atomic.**
+- **The regroup is a distinct SOP** (`GatherGroup`): its `GatherByExpertWindow` fetch collects the
+  window's reception blocks; its `LocalScatter` out_mode scatters each row into the right **local**
+  `ExpertGrouped` slab. Then **ExpertFFN** runs `Single`/`SingleSink` on each dense slab.
 - **Combine is not variable-claim.** Inputs = `top_k` (static, from `ModelConfig`) + shared + residual,
-  accessed via the inverse-permutation / back-route index, not by claiming N whole blocks.
+  via the back-route index; it sends home `BulkByDevice` (symmetric to dispatch).
 
 JobIssuer becomes one path:
 ```
-fetch(SOP.fetch)        → claim source(s)        // Single: 1; Gather: N from pool scan
+fetch(SOP.fetch)        → claim source(s)        // Single: 1; Gather: N from window scan
 claim block-set         → n_pingpong scratch + n_pinned + sink(s)   (all-or-nothing)
-tile + issue stages     → UNCHANGED machinery
-fanout(SOP.fanout)      → 1 sink, or N sends from histogram
+tile + issue stages     → UNCHANGED machinery; stamp jobs with out_mode = fanout→{WriteLocal|BulkByDevice|LocalScatter}
 stamp successor         → Pipeline (Step 2)
 ```
-The counting happens, but as a **declared rule executed uniformly** (scan pool / read histogram), not
-per-op branchy code. Adding an op = pick a `{fetch}×{fanout}` strategy; **never edit JobIssuer's body**.
+The variable shape happens, but as a **declared rule executed uniformly** (window scan on the fetch
+side; per-row scatter in the wrapper on the output side — Step 4), not per-op branchy code in
+JobIssuer. Adding an op = pick a `{fetch}×{fanout}` strategy; **never edit JobIssuer's body**.
 
 ## 4. `StageDirective.func` (`FuncType`) → WorkerOp migration (reviewer gap)
 
@@ -133,8 +144,14 @@ Scratch is no longer the device-global `ibuf` ring; it is DataBlocks the SOP **c
   SOURCE). Never modulo-indexed.
 - **Per-scoreboard isolation:** claimed scratch belongs to this batch → no cross-SOP collision (the
   global-ring collision is gone).
-- **Claim discipline:** all-or-nothing at issue; local claims serialized by the single JobIssuer
-  block → no hold-and-wait deadlock; pool exhaustion = backpressure. Finalizes `POOL_SIZE` (D1.5).
+- **Claim discipline (two layers):**
+  - *all-or-nothing claim* at issue + single-JobIssuer serialization → stops the **concurrent-claim
+    race** and the **partial-claim** hazard *within* one batch. **Insufficient alone** for
+    pipeline-wide safety.
+  - **admission credit** (Step 1 §3d) → stops the **pipeline-wide deadlock** (in-flight batches'
+    held pinned residual + transient block-sets exhausting the pool so no sink can be claimed). A
+    stage-0 source is admitted only on a free credit; a credit frees on batch-complete. This is the
+    real deadlock-freedom guarantee; `K_max` finalizes `POOL_SIZE` (D1.5).
 
 ## 7. Files touched
 
