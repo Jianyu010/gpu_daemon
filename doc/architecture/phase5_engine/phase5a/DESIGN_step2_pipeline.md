@@ -43,12 +43,18 @@ struct Pipeline {
 };
 ```
 
+**`MAX_BLOCK_CLASS` (reviewer gap — must be defined for this to compile).** Not in today's code.
+Add to `config.cuh` as a fixed cap on registered block-classes — set **`MAX_BLOCK_CLASS = 64`**
+(comfortably covers attention/route/dispatch/ffn/combine/output-head × any per-layer variants;
+`BlockClass` is `uint16_t` from Step 1 so the id space is far larger — 64 is just the `edge[]` /
+SOP-registry table size). The class→SOP registry (Step 3) is sized by the same constant.
+
 Example program (MoE transformer):
 `AttnIn →(0) NormRoute →(0) Dispatch →(0) ExpertIngress →(0) CombineIn →(+1 to AttnIn)` … until
 `layer == n_layers` → `TERMINAL` (output head).
 
 `Pipeline` is the generalization of today's single global `PipelineDescriptor`
-([buffer_types.cuh:83](../../../include/buffer_types.cuh)) — but where that object is *one linear
+([buffer_types.cuh:83](../../../../include/buffer_types.cuh)) — but where that object is *one linear
 stage list applied to every buffer*, `Pipeline` is the **graph of stage-classes**; the per-stage
 "how" moves to SOP (Step 3).
 
@@ -67,11 +73,28 @@ ScoreBoardWatcher:
 SBW stays a one-line flip; the successor is already on the buffer. Terminal edge → JobIssuer routes
 the sink to the output path instead of re-queuing.
 
+## 3b. Lifecycle & versioning (reviewer gap)
+
+`Pipeline.version` mirrors today's `PipelineDescriptor.version` semantics (checked at issue):
+- **Read at issue.** JobIssuer reads the current `Pipeline` when computing the successor stamp. The
+  `(class, layer)` PC is **self-contained on the buffer**, so an in-flight buffer carries its own
+  program identity — it finishes its current SOP regardless of a concurrent version bump.
+- **Host swap.** Host writes a new `Pipeline` graph + bumps `version` (release). New rounds picked up
+  *after* the bump use the new program; buffers already stamped under the old program drain naturally
+  (no explicit barrier needed because the PC travels with the buffer).
+- **No mid-SOP reprogram.** A version change never rewrites a buffer already stamped — it only
+  affects the *next* successor computation. So there is no torn-program hazard.
+- **D2.4 — cross-program drain.** If a swap must guarantee *no* old-program buffers remain (e.g.
+  model reload), add an explicit drain handshake (quiesce JobIssuer until pool has no old-version
+  PCs). *Lean: not needed for 5a prefill; note for model-reload later.*
+
 ## 4. Files touched
 
 | File | Change |
 |------|--------|
+| `include/config.cuh` | add `MAX_BLOCK_CLASS = 64` |
 | `include/buffer_types.cuh` | add `Pipeline`, `PipelineEdge`; keep `PipelineDescriptor` until Step 3 migrates SOP out of it |
+| `include/device_config.cuh` | add `Pipeline* pipeline_graph` (HBM, versioned — D2.2) alongside existing `pipeline` |
 | `src/scheduler_daemons.cu` | JobIssuer computes successor + stamps sink; terminal handling |
 | host command path | a `SetPipeline`-class command to load the `Pipeline` graph (extend existing `HostCommandType`) |
 | `tests/` | dummy-SOP transition test |

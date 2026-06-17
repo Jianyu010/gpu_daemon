@@ -1,0 +1,63 @@
+=== FOLLOWUP_START host_alias=L20X-4 ===
+2026-06-16T20:48:26+08:00
+--- env qwen/cache/container hints ---
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
+PYTHON_VERSION_STR=312
+--- python candidates ---
+PY /usr/bin/python3
+Python 3.10.12
+exe /usr/bin/python3
+vllm NOT_FOUND
+torch NOT_FOUND
+transformers NOT_FOUND
+huggingface_hub NOT_FOUND
+PY python3
+Python 3.10.12
+exe /usr/bin/python3
+vllm NOT_FOUND
+torch NOT_FOUND
+transformers NOT_FOUND
+huggingface_hub NOT_FOUND
+PY python
+Python 3.10.12
+exe /usr/bin/python
+vllm NOT_FOUND
+torch NOT_FOUND
+transformers NOT_FOUND
+huggingface_hub NOT_FOUND
+--- pip package hints ---
+PIP /usr/bin/python3
+/usr/bin/python3: No module named pip
+--- /home/jylong project dirs ---
+/home/jylong/GPU_Daemon
+/home/jylong/GPU_Daemon/build
+/home/jylong/GPU_Daemon/include
+/home/jylong/GPU_Daemon/src
+/home/jylong/GPU_Daemon/tests
+/home/jylong/multi_entry_probe
+--- GPU_Daemon current info ---
+total 40
+drwxr-xr-x 6 root root   177 Jun 15 16:39 .
+drwxr-xr-x 4 root root    61 Jun 13 16:49 ..
+-rw-r--r-- 1  501 staff  163 Jun 15 15:55 ._Makefile
+-rwxr-xr-x 1  501 staff  163 Jun 15 15:52 ._include
+-rwxr-xr-x 1  501 staff  163 Jun 15 16:37 ._src
+-rwxr-xr-x 1  501 staff  163 Jun  1 10:42 ._tests
+-rw-r--r-- 1  501 staff 7990 Jun 15 15:55 Makefile
+drwxr-xr-x 2 root root  4096 Jun 15 16:39 build
+drwxr-xr-x 3  501 staff 4096 Jun 15 16:40 include
+drwxr-xr-x 3  501 staff 4096 Jun 15 16:37 src
+drwxr-xr-x 2  501 staff 4096 Jun  1 10:42 tests
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+--- mount/disk summary ---
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         3.5T  2.3T  1.3T  64% /
+overlay         3.5T  2.3T  1.3T  64% /
+total 4
+drwxr-xr-x 2 root root    6 Oct  1  2025 .
+drwxr-xr-x 1 root root 4096 Jun 16 11:12 ..
+--- qwen targeted search broader ---
+BASE /home/jylong
+BASE /mnt
+=== FOLLOWUP_END host_alias=L20X-4 ===

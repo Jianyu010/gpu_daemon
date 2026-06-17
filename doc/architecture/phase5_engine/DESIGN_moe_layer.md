@@ -5,8 +5,15 @@ takes the post-attention residual stream `h1` and produces `out = h1 + MoE(RMSNo
 tensor that feeds the **next** layer's attention. Covers routing, communication, expert MLP,
 shared expert, combine, and residual. **Plan only — no code yet.**
 
-Testbed dims (DeepSeek-V2-Lite): `d_model=2048`, `d_ffn=1408`, `n_routed=64`, `top_k=6`,
-`n_shared=2`, MoE layers 1–26.
+> **Model note (2026-06-16): DeepSeek-V2-Lite is dropped as a target** (too old) — see
+> [vllm_comparison_plan.md](../../milestone/2026-07-31-eplb-comparison-evidence-pack/vllm_comparison_plan.md).
+> Active targets: **Qwen3.6-35B-A3B** (debug) / **Qwen3.5-122B-A10B** (main). The DeepSeek dims below
+> and any DeepSeek loader/golden references are **scaffolding / reference only**; the TAPID core is
+> dim-agnostic (dims flow via `ModelConfig`/`dim_rule`), so they do not bind the runtime. Re-parameterize
+> the golden to the Qwen config at the 5b loader.
+
+Original scaffolding dims (DeepSeek-V2-Lite, reference only): `d_model=2048`, `d_ffn=1408`,
+`n_routed=64`, `top_k=6`, `n_shared=2`, MoE layers 1–26.
 
 ---
 

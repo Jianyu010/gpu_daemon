@@ -51,7 +51,27 @@ Combine: weighted scatter-add + shared + residual → scatter home via back-rout
 ```
 
 The Pipeline edges (Step 2) are single (`route→dispatch→ffn→combine`); the N-way fan-out lives
-inside the dispatch SOP (Step 3) — the graph stays simple.
+inside the dispatch SOP via the **`DispatchByHistogram` fanout strategy** (Step 3 §3) — issued as **N
+independent 1-sink send-jobs**, not one job with N outputs. The gather side uses the
+**`GatherByExpertWindow` fetch strategy** (Step 3 §3); its `n_in` = the pool scan count.
+
+## 2b. Round-1 → Round-2 data contract (reviewer gap — the critical boundary)
+
+**Routing-table DataBlock** (`BlockClass::RoutingTable`). Round-1's sink. Its `matrix` region holds
+two fixed-shape arrays (sizes known from `ModelConfig` `T`, `top_k`):
+```
+expert_ids   : int32[T][top_k]     // which experts each token routes to
+gate_weights : float[T][top_k]     // softmax/top-k weights for Combine
+```
+plus the normalized token stream `X : float[T][d_model]` kept in a **separate PINNED block** (it is
+also the residual source — Step 1 PINNED role). Trace-first: the host writes `expert_ids`/`gate_weights`
+directly (the on-device router/top-k kernel that produces them is 5b). The int arrays live in the
+`float* matrix` region by reinterpretation (or a small typed side struct — **D6.6**).
+
+**Barrier mechanism (reviewer gap).** It is the **ordinary buffer-status handshake**, not a special
+`FullBarrier` dep: Round-1's SBW flips the RoutingTable block `B_READY`; Round-2's JobIssuer cannot
+claim it until then (CAS `B_READY→B_INUSE`). So "barrier" = Round-2 simply has no source to fetch
+until the table is ready. No new primitive.
 
 ## 3. Structures
 
@@ -59,8 +79,15 @@ inside the dispatch SOP (Step 3) — the graph stays simple.
 - **Aggregator window policy**: `(T_window, max_rows)` tunable on the SOP (prefill → large; decode →
   small, ties to the cold-replicate insight). Logged, not a constant.
 - **`dispatch_remaining`**: per source DataBlock; decremented as groups place; recycle at 0.
-- Reuse `BatchContext.n_tokens_per_expert` ([buffer_types.cuh:321](../../../include/buffer_types.cuh))
-  for the histogram output.
+- Reuse `BatchContext.n_tokens_per_expert` ([buffer_types.cuh:321](../../../../include/buffer_types.cuh))
+  for the histogram output (HBM-resident `d_config.batch_ctx`, unchanged by Step 1 — see Step 1 §7).
+
+**Shared-expert placement (reviewer gap).** The shared expert FFN over **all T rows** is issued as a
+**separate ExpertFFN batch** (own source block, `weight_src = SharedExpert` per Step 3 §5) that runs
+alongside the routed-expert batches; Combine adds its output. D6.3 still decides *where the shared
+weights live* (replicated per device vs owned+broadcast); the **issue mechanism** is fixed: a normal
+ExpertFFN SOP instance with `WeightSource::SharedExpert`, no routing/gather. It does not need the
+`GatherByExpertWindow` fetch (it is dense over all T already).
 
 ## 4. Files touched
 
@@ -77,8 +104,9 @@ inside the dispatch SOP (Step 3) — the graph stays simple.
 - **Gather correctness** — multiple sparse same-expert blocks pack into one dense batch; FFN output
   matches a single-batch reference; no row lost/duplicated.
 - **Back-route round-trip** — each output row returns to its `(src_device, src_row)`; full
-  layer `out` matches the numpy golden (`scripts/eplb_sim/ffn_reference.py`) including top_k weights
-  + shared + residual.
+  layer `out` matches the numpy golden (`scripts/eplb_sim/ffn_reference.py`, run with the **active
+  target's** routing config — Qwen3.6 debug target per the milestone plan; parameterized,
+  DeepSeek-V2-Lite dropped — OVERVIEW Decision D0) including top_k weights + shared + residual.
 - **Window/backpressure** — under saturation, claims defer (not drop); late arrivals fall into the
   next window; `dispatch_remaining` recycles the source correctly.
 - **Multi-device** — experts spread across ≥2 GPUs; all-to-all via independent P2P deposits; correct
@@ -99,3 +127,6 @@ inside the dispatch SOP (Step 3) — the graph stays simple.
 - **D6.5 — Aggregator as JobIssuer-fetch vs separate.** Keep the window-gather inside JobIssuer's
   fetch for the ExpertIngress class (no extra daemon) vs a small Aggregator daemon. *Lean:
   fetch-side, gather-pack op does the work; no new daemon.*
+- **D6.6 — routing-table layout.** `int32` `expert_ids` reinterpreted in the `float* matrix` region
+  vs a small typed side struct alongside the block. *Lean: typed side struct (avoids int/float
+  aliasing); the gate_weights stay in `matrix`.*

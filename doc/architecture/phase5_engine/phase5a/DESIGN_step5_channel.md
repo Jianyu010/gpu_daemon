@@ -29,7 +29,7 @@ status flip is SBW's existing job, just a remote pointer.
 ## 2. Why worker-direct-write (recap of the decision)
 
 `sb->output` is already a pointer; SBW already flips `output->status = B_READY` on completion
-([scheduler_daemons.cu:651](../../../src/scheduler_daemons.cu)) and the status atomic is
+([scheduler_daemons.cu:651](../../../../src/scheduler_daemons.cu)) and the status atomic is
 `thread_scope_system` (cross-device visible). So:
 - Point the output at peer HBM → workers write direct (saves write-local + read-local-by-sender).
 - SBW's same one-line flip lands on the remote block. **No worker-to-worker coordination, no Sender
@@ -39,6 +39,31 @@ status flip is SBW's existing job, just a remote pointer.
 The one real correctness change: completion ordering must be **system-scope** (today it's
 device-scope, e.g. `MarkJobFinished`). A worker's remote writes must be globally visible before SBW
 flips `B_READY`.
+
+## 2b. Structures — peer map + P2P probe (reviewer gap)
+
+Reuses the existing `peer_*` pattern in `DeviceConfig`
+([device_config.cuh:44](../../../../include/device_config.cuh) `peer_sb[N_DEVICES]`). Two pieces:
+
+```cpp
+// in DeviceConfig:
+DataBlock** peer_pool[N_DEVICES];        // device d -> its DataBlock pointer array (P2P-mapped)
+size_t      peer_pool_size[N_DEVICES];
+bool        peer_access[N_DEVICES][N_DEVICES];   // probe result; [src][dst] true = direct P2P ok
+```
+
+**Dest resolution = two existing lookups, no new routing table.** `expert_id → owner device` comes
+from the existing `ExpertRouterMap` ([buffer_types.cuh:311](../../../../include/buffer_types.cuh)
+`expert_to_devices`); `device → its DataBlock pool base` is `peer_pool[device]`. The planner CAS-claims
+a free block in that peer pool (Step-1 CAS over a P2P-mapped pointer) and gets a stable base
+(Step-1 §3 guarantees stable bases).
+
+**Probe + fallback decision (reviewer gap).** At init, for every pair call
+`cudaDeviceCanAccessPeer`; on success `cudaDeviceEnablePeerAccess`, set `peer_access[s][d]=true`;
+on failure leave `false`. **At issue time** the planner reads `peer_access[self][dst]`: `true` →
+worker-direct-write; `false` → route that group via the host-staged fallback (existing
+`DataFeeder`/`MonitorAndMoveData`). So the per-pair path choice is a single `peer_access[][]` read,
+not a runtime guess.
 
 ## 3. Required changes
 

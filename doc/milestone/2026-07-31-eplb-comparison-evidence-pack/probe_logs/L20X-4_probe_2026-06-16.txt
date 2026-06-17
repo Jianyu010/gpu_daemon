@@ -1,0 +1,93 @@
+=== PROBE_START host_alias=L20X-4 ===
+2026-06-16T20:46:44+08:00
+hostname: dedicated-developjob-hsliu-vllm-cu130-dtz6a-f7b68b59f-qn2vm
+whoami: root
+pwd: /root
+HOME: /root
+--- path checks ---
+drwxr-xr-x 4 root root 61 Jun 13 16:49 /home/jylong
+drwxr-xr-x 6 root root 177 Jun 15 16:39 /home/jylong/GPU_Daemon
+missing /home/jylong/local/software/GPU_Daemon
+missing /root/jylong
+missing /root/jylong/GPU_Daemon
+--- gpu summary ---
+/usr/bin/nvidia-smi
+0, NVIDIA L20X, 143771, 0, 0, 33
+1, NVIDIA L20X, 143771, 0, 0, 31
+2, NVIDIA L20X, 143771, 0, 0, 37
+3, NVIDIA L20X, 143771, 0, 0, 34
+--- compute apps ---
+--- topology ---
+	[4mGPU0	GPU1	GPU2	GPU3	NIC0	NIC1	NIC2	NIC3	NIC4	NIC5	NIC6	NIC7	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	PIX	NODE	NODE	NODE	SYS	SYS	SYS	SYS	0-55,112-167	0		N/A
+GPU1	NV18	 X 	NV18	NV18	NODE	PIX	NODE	NODE	SYS	SYS	SYS	SYS	0-55,112-167	0		N/A
+GPU2	NV18	NV18	 X 	NV18	NODE	NODE	PIX	NODE	SYS	SYS	SYS	SYS	0-55,112-167	0		N/A
+GPU3	NV18	NV18	NV18	 X 	NODE	NODE	NODE	PIX	SYS	SYS	SYS	SYS	0-55,112-167	0		N/A
+NIC0	PIX	NODE	NODE	NODE	 X 	NODE	NODE	NODE	SYS	SYS	SYS	SYS				
+NIC1	NODE	PIX	NODE	NODE	NODE	 X 	NODE	NODE	SYS	SYS	SYS	SYS				
+NIC2	NODE	NODE	PIX	NODE	NODE	NODE	 X 	NODE	SYS	SYS	SYS	SYS				
+NIC3	NODE	NODE	NODE	PIX	NODE	NODE	NODE	 X 	SYS	SYS	SYS	SYS				
+NIC4	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	 X 	NODE	NODE	NODE				
+NIC5	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	NODE	 X 	NODE	NODE				
+NIC6	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	NODE	NODE	 X 	NODE				
+NIC7	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	NODE	NODE	NODE	 X 				
+
+Legend:
+
+  X    = Self
+  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)
+  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node
+  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)
+  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)
+  PIX  = Connection traversing at most a single PCIe bridge
+  NV#  = Connection traversing a bonded set of # NVLinks
+
+NIC Legend:
+
+  NIC0: mlx5_bond_0
+  NIC1: mlx5_bond_1
+  NIC2: mlx5_bond_2
+  NIC3: mlx5_bond_3
+  NIC4: mlx5_bond_4
+  NIC5: mlx5_bond_5
+  NIC6: mlx5_bond_6
+  NIC7: mlx5_bond_7
+
+--- cuda/python/vllm default env ---
+bash: line 21: nvcc: command not found
+/usr/bin/python3
+Python 3.10.12
+python_executable /usr/bin/python3
+vllm_spec NOT_FOUND
+/usr/bin/python3: No module named pip
+--- conda / env hints ---
+bash: line 36: conda: command not found
+--- container hints ---
+bash: line 40: docker: command not found
+bash: line 43: podman: command not found
+bash: line 45: apptainer: command not found
+--- qwen model cache search ---
+missing base /home/jylong/.cache/huggingface/hub
+missing base /home/jylong/.cache/modelscope/hub
+missing base /home/jylong/models
+missing base /home/jylong/model
+missing base /data
+missing base /data/models
+missing base /mnt/data
+missing base /mnt/data/models
+BASE /mnt
+--- vllm command hints ---
+/usr/local/bin/vllm
+Traceback (most recent call last):
+  File "/usr/local/bin/vllm", line 3, in <module>
+    from vllm.entrypoints.cli.main import main
+  File "/usr/local/lib/python3.12/dist-packages/vllm/__init__.py", line 14, in <module>
+    import vllm.env_override  # noqa: F401
+    ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/vllm/env_override.py", line 87, in <module>
+    import torch
+  File "/usr/local/lib/python3.12/dist-packages/torch/__init__.py", line 442, in <module>
+    from torch._C import *  # noqa: F403
+    ^^^^^^^^^^^^^^^^^^^^^^
+ImportError: /usr/local/lib/python3.12/dist-packages/torch/lib/libtorch_cuda.so: undefined symbol: ncclDevCommDestroy
+=== PROBE_END host_alias=L20X-4 ===

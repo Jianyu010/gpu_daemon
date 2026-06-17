@@ -38,21 +38,28 @@ per-stage-simple.
 ## 2. The substrate pieces
 
 ### Unified DataBlock pool (Step 1)
-`TokenInBuffer` and `TokenOutBuffer` collapse into one **`DataBlock`** type. In/Out is a *role at a
-point in time*, not a type. A round claims a `B_READY` source + a `B_CLEANED` sink; on completion
-source→`B_CLEANED`, sink→`B_READY` + stamped `(class', layer')`. Pure ping-pong over one pool →
-flexible HBM, one fetch path. SOP-internal scratch (intermediates like FFN `H`) stays separate (in
-the scoreboard, never triggers a round). `FetchBuffer` becomes a **CAS** so multi-source remote
-claims are safe. DataBlock also carries the **back-route map** (`request_id, src_device, src_row`,
-+ reserved `kv_loc`) and an **`expert_id` tag** for receiver-side gather.
+`TokenInBuffer`, `TokenOutBuffer`, **and the intermediate scratch ring (`d_config.ibuf`)** collapse
+into one **`DataBlock`** type. In/Out/scratch is a *role at a point in time*
+(`SOURCE/SINK/SCRATCH/PINNED`), not a type. A round claims a `B_READY` source + a `B_CLEANED` sink
+(+ the SOP's scratch/pinned blocks, Step 3); on completion source→`B_CLEANED`, sink→`B_READY` +
+stamped `(class', layer')`. Pure ping-pong over one pool → flexible HBM, one fetch path. **Scratch is
+merged in:** the old `ibuf[stage%3]` device-global ring becomes per-SOP **claimed** scratch
+(`claimed_scratch[stage % n_pingpong]`) — same modulo mechanism, isolated per scoreboard (no
+cross-SOP collision), sized by `dim_rule`. The **residual** (original token vector into Combine) is a
+**PINNED** role: the source held, not recycled, until Combine reads it. `FetchBuffer` becomes a
+**CAS** so multi-source remote claims are safe. DataBlock also carries the **back-route map**
+(`request_id, src_device, src_row`, + reserved `kv_loc`) and an **`expert_id` tag** for
+receiver-side gather.
 
 ### WorkerOp ABI (Step 4)
 A worker op = a pure **body** `(TileCtx) -> done` + a declared **descriptor**
 (`n_inputs, n_weights, produces_dep, dim_rule`). The scheduler reads the descriptor → stays
 dim-agnostic and weight-count-agnostic (kills the hardcoded square-dim / one-weight assumptions).
 Bodies include only the ABI header, never scheduler headers. Dispatch is a `switch` for now
-(Tier 1); a device function-pointer registry is a later option (Tier 2). The fused `ExpertFFN`
-(`GateUpSwiGLU` + `Down`) is the ABI's **first client**.
+(Tier 1); a device function-pointer registry is a later option (Tier 2). The **fused 2-stage**
+`ExpertFFN` is the ABI's **first client** — the *scheduler* sees two stages (`GateUpSwiGLU` then
+`Down`, `RowStripe` dep); the SwiGLU fan-in is fused *inside* stage-0's body, invisible to the
+scheduler. (`fused` = fused-within-stage, not collapsed-to-one-stage.)
 
 ### Channel — device↔device comms (Step 5)
 The host↔device pipeline generalizes to one **Channel**: producer fills a region + flips status;
@@ -112,18 +119,35 @@ Test gate per step (full detail in each `DESIGN_step<N>_*.md` / `PROGRESS_step<N
 
 | Structure | Today | 5a change | Step |
 |-----------|-------|-----------|------|
-| `TokenInBuffer` / `TokenOutBuffer` ([buffer_types.cuh:178,190](../../../include/buffer_types.cuh)) | two types, In/Out fixed | unify → `DataBlock` (+ `class`, `layer`, `expert_id`, back-route) | 1 |
-| `FetchBuffer` ([scheduler_daemons.cu:44](../../../src/scheduler_daemons.cu)) | load-then-store (single-writer) | `compare_exchange` (multi-writer safe) | 1 |
-| `PipelineDescriptor` ([buffer_types.cuh:83](../../../include/buffer_types.cuh)) | one global pipeline | split: **Pipeline** graph + **SOP** keyed by class | 2,3 |
-| `JobIssuer` snapshot read ([scheduler_daemons.cu:345](../../../src/scheduler_daemons.cu)) | global snapshot | select SOP by buffer class; stamp successor via Pipeline | 2,3 |
-| Op dispatch `switch` ([func_registry.cuh:24](../../../include/func_registry.cuh)) | `switch(FuncType)` | WorkerOp body+descriptor; Tier-1 switch behind the ABI | 4 |
-| Hardcoded dims (`EXPERT_DIM`, square) ([gemm.cu:23](../../../src/kernels/gemm.cu), scoreboard col arrays) | compile-time square | runtime dims from descriptor `dim_rule` | 4 |
-| `Job` ([buffer_types.cuh:223](../../../include/buffer_types.cuh)) | single `input`, square coords | per-op `TileCtx`; output ptr may be peer-mapped | 4,5 |
-| `MonitorAndMoveData` host feeder ([io_interface.cu](../../../src/io_interface.cu)) | host DataFeeder | device Sender mirror = worker-direct-write (host path kept as PCIe fallback) | 5 |
+| `TokenInBuffer` / `TokenOutBuffer` ([buffer_types.cuh:178,190](../../../../include/buffer_types.cuh)) | two types, In/Out fixed | unify → `DataBlock` (+ `class`, `layer`, `expert_id`, back-route) | 1 |
+| `FetchBuffer` ([scheduler_daemons.cu:44](../../../../src/scheduler_daemons.cu)) | load-then-store (single-writer) | `compare_exchange` (multi-writer safe) | 1 |
+| `PipelineDescriptor` ([buffer_types.cuh:83](../../../../include/buffer_types.cuh)) | one global pipeline | split: **Pipeline** graph + **SOP** keyed by class | 2,3 |
+| `JobIssuer` snapshot read ([scheduler_daemons.cu:345](../../../../src/scheduler_daemons.cu)) | global snapshot | select SOP by buffer class; stamp successor via Pipeline | 2,3 |
+| Op dispatch `switch` ([func_registry.cuh:24](../../../../include/func_registry.cuh)) | `switch(FuncType)` | WorkerOp body+descriptor; Tier-1 switch behind the ABI | 4 |
+| Hardcoded dims (`EXPERT_DIM_0`/`EXPERT_DIM_1`, square) ([gemm.cu:23](../../../../src/kernels/gemm.cu) `K=EXPERT_DIM_0; N=EXPERT_DIM_1`; scoreboard col arrays sized `EXPERT_DIM_1/COL`) | compile-time square | runtime *used extent* from descriptor `dim_rule` (arrays stay upper-bound-sized) | 4 |
+| `Job` ([buffer_types.cuh:223](../../../../include/buffer_types.cuh)) | single `input`, square coords | per-op `TileCtx`; output ptr may be peer-mapped | 4,5 |
+| `MonitorAndMoveData` host feeder ([io_interface.cu](../../../../src/io_interface.cu)) | host DataFeeder | device Sender mirror = worker-direct-write (host path kept as PCIe fallback) | 5 |
 
 **Invariants preserved:** one Job = one independent tile; JobIssuer/WaitList/SBW promotion core;
 the scoreboard dependency kinds (`TileLocal/RowStripe/CrossStripe/FullBarrier`); SBW's
 completion→`B_READY` flip.
+
+**Target models (model-neutral core).** The 5a spine is **dim-agnostic** — all dims flow at runtime
+via `dim_rule`/`ModelConfig`, never compiled in. Concrete model/dtype/server specifics live in the
+**milestone** plan, not here (that is the `doc/architecture` ↔ `doc/milestone` split: rationale vs
+evidence/ops). Per
+[vllm_comparison_plan.md](../../../milestone/2026-07-31-eplb-comparison-evidence-pack/vllm_comparison_plan.md):
+- **DeepSeek-V2-Lite is dropped** as a comparison target (too old). Any DeepSeek-based scripts —
+  including the current default dims in `scripts/eplb_sim/ffn_reference.py` — are **scaffolding /
+  reference only**.
+- **Debug target: `Qwen/Qwen3.6-35B-A3B`** (fast bring-up, kernel/trace validation). **Main target:
+  `Qwen/Qwen3.5-122B-A10B`** (EP/EPLB evidence).
+
+**Decision D0 (revised):** the FFN/Combine golden is **parameterized**; run it with the **active
+target's** dims — **Qwen3.6** for kernel-correctness bring-up, **Qwen3.5** for the main path — sourced
+from the model adapter/manifest at the 5b loader. The architectural docs name **no** concrete dims;
+the testbed model is Qwen, not DeepSeek-V2-Lite. (`ffn_reference.py` must be re-parameterized to the
+Qwen config — tracked on the milestone side.)
 
 ---
 

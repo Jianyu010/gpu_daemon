@@ -6,6 +6,8 @@ Prepare the vLLM side of the July TAPID vs vLLM EPLB comparison. The target evid
 
 This milestone is about EPLB mechanism evidence, not a claim that TAPID full serving already beats vLLM full serving.
 
+DeepSeek-V2-Lite is no longer an active comparison target. Any existing DeepSeek-based EPLB scripts are scaffolding/reference only; new probes, traces, and evidence should target the newer Qwen MoE models below.
+
 ## Server Convention
 
 - Prefer host `L20X-4` for GPU tests. Use host `Node_H200` only as the fallback server.
@@ -30,6 +32,7 @@ This milestone is about EPLB mechanism evidence, not a claim that TAPID full ser
 
 ## Artifacts
 
+- `environment_probe_2026-06-16.md`: first light probe of `L20X-4` and `Node_H200`, including raw log locations and blockers.
 - `vllm_run_meta.json`: vLLM version, model, dtype, EP/EPLB flags, GPU names, topology, CUDA version, command line
 - `vllm_moe_times.json`: per-layer MoE timing records classified as prefill or decode
 - routing trace files: per request or per batch token-to-expert assignments
