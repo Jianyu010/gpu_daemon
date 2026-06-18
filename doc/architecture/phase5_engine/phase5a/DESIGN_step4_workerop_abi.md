@@ -131,6 +131,11 @@ base pointers (weight base from the SOP's `weight_src` + `n_weights` offsets), o
 or peer-mapped in Step 7), tile bounds, and runtime `K/N` (from the stage's `dim_rule`). JobIssuer
 does **not** build the ctx; it only sizes the scoreboard.
 
+**Per-stage *expected* counts (mark, deferred).** Step 4 sizes the per-stage *extent* from `dim_rule`,
+but the **`stage_jobs_expected[s]` value** for data-dependent stages (Gather/Dispatch) comes from
+`BatchContext` at issue, not `dim_rule` — see [DESIGN_step3_sop.md](DESIGN_step3_sop.md) §10 M3 (and
+M1–M5 for the stage-tracking / tile-unblock policy this `InitScoreboard` feeds).
+
 The scoreboard arrays (`stage_col_finished[...][EXPERT_DIM_1/COL_DIM_PER_BLOCK]`,
 [buffer_types.cuh:276](../../../../include/buffer_types.cuh)) stay **upper-bound-sized**; Step 4
 computes the *used extent* per stage from `dim_rule` (it does **not** shrink the arrays — see Step 1

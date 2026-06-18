@@ -22,8 +22,9 @@ bump" — see §1b for why.)
   blocks and **locally scatters** each row into its per-expert **grouped slab** (uniform `max_batch`),
   packing sparse rows dense → amortizes the 34 MB expert weight load (the EPLB lever). Local atomics,
   local-HBM bandwidth.
-- **Combine** scatters each output row home via the **back-route map** (`request_id, src_device,
-  src_row`) — grouped by dest device, `WriteRemote` bulk (symmetric to dispatch).
+- **Combine** scatters each output row home via the per-row **BackRoute** sidecar
+  (`batch_id + BlockRef{device,pool,dblock,row,epoch}`) — grouped by dest device, `WriteRemote` bulk
+  (symmetric to dispatch).
 - **Backpressure** = reception/grouped free-list exhaustion (claim fails → defer). `max_batch` is a
   hard per-batch cap; **overflow spills to the next window** (not dropped, not residual).
 
@@ -39,7 +40,8 @@ experts fragmented across blocks → weak amortization). Resolves D8.1.
 - **Routing+dispatch fused job**: routing WorkerOp (softmax+top-k, trace-fed) + wrapper bulk
   `WriteRemote` to per-dest-device reception blocks.
 - **Gather-and-group SOP**: window/watermark Aggregator + **local per-row scatter** (regroup) into
-  per-expert `max_batch` grouped slabs; build the back-route map for scattered rows; FFN **in-place**.
+  per-expert `max_batch` grouped slabs; preserve/copy the BackRoute sidecar for scattered rows; FFN
+  **in-place**.
 - **Combine WorkerOp**: weighted scatter-add (top_k gates + shared expert + residual) → out rows;
   return cross-device via back-route (bulk by dest device).
 - `dispatch_remaining` on the source block → defer `B_STALED` until all rows sent.
@@ -130,8 +132,8 @@ mechanism** is fixed — a normal ExpertFFN SOP, no routing/gather (it is dense 
 - **Regroup correctness** — sparse mixed-expert reception blocks from multiple senders regroup into
   dense per-expert slabs; FFN output matches a single-batch reference; no row lost/duplicated; spill
   beyond `max_batch` lands in the next window (not dropped).
-- **Back-route round-trip** — each output row returns to its `(src_device, src_row)`; full layer `out`
-  matches the numpy golden (`scripts/eplb_sim/ffn_reference.py`, run with the **active target's**
+- **Back-route round-trip** — each output row returns to its `BlockRef{device,pool,dblock,row,epoch}`;
+  full layer `out` matches the numpy golden (`scripts/eplb_sim/ffn_reference.py`, run with the **active target's**
   routing config — Qwen3.6 debug per the milestone plan; parameterized, DeepSeek-V2-Lite dropped —
   OVERVIEW Decision D0) including top_k weights + shared + residual.
 - **Skew robustness** — heavy-skew routing (one hot expert): bulk sends + local regroup hold up; no

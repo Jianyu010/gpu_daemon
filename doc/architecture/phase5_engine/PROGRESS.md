@@ -18,7 +18,7 @@ Detail per step in `phase5a/PROGRESS_step<N>_*.md`.
 
 | Step | Name | Depends on | State |
 |------|------|-----------|-------|
-| 1 | Unified DataBlock pool | — | **not started** |
+| 1 | Data substrate | — | **not started** |
 | 2 | Pipeline (program) | 1 | not started |
 | 3 | SOP (per-class procedure) | 1, 2 | not started |
 | 4 | WorkerOp ABI (FFN first client) | 1, 3 | not started |
@@ -34,5 +34,7 @@ Detail per step in `phase5a/PROGRESS_step<N>_*.md`.
 
 ## Next action
 
-Step 1 — implement the unified DataBlock pool + CAS FetchBuffer. See
-[phase5a/PROGRESS_step1_datablock.md](phase5a/PROGRESS_step1_datablock.md).
+Step 1 — implement the data substrate foundation: unified DataBlock pool + CAS FetchBuffer, with
+reserved weight/map substrate interfaces. See
+[phase5a/PROGRESS_step1_data_substrate.md](phase5a/PROGRESS_step1_data_substrate.md) and
+[phase5a/IMPLEMENT_step1_data_substrate.md](phase5a/IMPLEMENT_step1_data_substrate.md).

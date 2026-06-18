@@ -186,3 +186,48 @@ Scratch is no longer the device-global `ibuf` ring; it is DataBlocks the SOP **c
   5b needs a new fetch shape.*
 - **D3.5 — Gather window owner.** the `GatherByExpertWindow` fetch inside JobIssuer's fetch step vs a
   small Aggregator helper. *Lean: in the fetch step (no new daemon); body lands Step 8.*
+
+## 10. Marks — scoreboard stage-tracking (NOT yet ultra-designed)
+
+**Why this section exists.** Per-SOP issuance means JobIssuer now issues a whole **stage list** per
+batch (ExpertFFN = `GateUpSwiGLU`→`Down`, RowStripe dep), not one job per WorkerOp. Consequence: each
+`ScoreBoard` must track **per-stage** progress for tile-level sync and inter-stage unblock. The struct
+([buffer_types.cuh:264](../../../../include/buffer_types.cuh)) is **already stage-indexed**
+(`current_stage`, `n_stages`, `stage_jobs_expected/finished[]`, `stage_row_finished[][]`,
+`stage_col_finished[][]`, `stage_tile_done[][]`, `stage_snapshot[]`) — so the foundation holds; the
+gaps below are **policy/ownership**, deferred to detailed design when this step is implemented. Do NOT
+treat these leans as final; revisit each.
+
+- **M1 — issue model: eager + tile-gated vs stage barrier.** Either issue *all* stages' jobs at once
+  with stage-`s+1` tiles parked in the Waitlist keyed on `stage_row_finished[s][r]` (pipelines tiles —
+  what the per-row/col arrays + `produces_dep` exist for), or issue stage-by-stage behind a full
+  barrier (simple, but collapses RowStripe to a barrier and wastes the arrays). *Lean: eager + tile-
+  gated; spell out the WaitList key granularity = (stage, row|col).*
+
+- **M2 — flat vs per-stage counters (one source of truth).** Scoreboard carries BOTH flat
+  (`n_jobs_expected/published/finished`, lines 266–268) and per-stage arrays. Pick one authority for
+  **batch-complete + admission-credit release (§6 / Step 1 §3d)**: flat = Σ-over-stages stamped at
+  `InitScoreboard`, or retire flat and use `current_stage == n_stages-1 && stage_jobs_finished[last]
+  == stage_jobs_expected[last]`. *Lean: decide before wiring credit-free, since release timing depends
+  on it.*
+
+- **M3 — data-dependent `stage_jobs_expected` (sizing).** ExpertFFN is static (dims from `dim_rule`,
+  Step 4). But Gather/Dispatch SOPs (`GatherByExpertWindow`, `BulkByDevice`) have a **runtime** stage
+  job count from `BatchContext.n_tokens_per_expert`, not `dim_rule` alone. Arrays stay upper-bound-
+  sized (Step 4 §3), but the **`expected` value is stamped at issue from BatchContext**, and the
+  `stage_tile_done` bitmap bound (`N_MAX_TILE`) must cover worst-case expert skew. *Lean:
+  `InitScoreboard` reads BatchContext for variable-extent stages.*
+
+- **M4 — dep-satisfied predicate per dep-kind.** Only RowStripe is named today. Enumerate
+  `StageDependency { None, RowStripe, ColStripe, Full }` and define the Waitlist predicate per kind
+  over `stage_row/col_finished`. e.g. RowStripe row `r` ready ⟺ `stage_row_finished[s][r] ==
+  stage_tile_cols[s]`. *Lean: closed enum for 5a; predicate is a small switch.*
+
+- **M5 — unblock actor.** A worker bumps `stage_row_finished` on tile-done; who then promotes ready
+  Waitlist entries → JobQueue? Extend `ScoreBoardWatcher` to scan (in-use scoreboards × stages ×
+  waitlist) or add a dedicated DepDaemon. Now per-scoreboard → nested loop. OVERVIEW row 2 ("Data
+  dependency (WaitList) → scoreboard") implies the watcher owns it. *Lean: extend ScoreBoardWatcher;
+  measure scan cost before splitting out a daemon.*
+
+Cross-ref: Step 4 `InitScoreboard` ([DESIGN_step4_workerop_abi.md](DESIGN_step4_workerop_abi.md) §3)
+sizes per-stage extent from `dim_rule`; M3 adds the BatchContext-driven `expected` stamp on top.
