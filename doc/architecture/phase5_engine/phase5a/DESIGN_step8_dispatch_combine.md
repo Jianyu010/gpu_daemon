@@ -1,6 +1,6 @@
-# Phase 5a · Step 6 — Dispatch / Aggregate / Combine
+# Phase 5a · Step 8 — Dispatch / Aggregate / Combine
 
-**Depends on:** Steps 1 (DataBlock + back-route), 3 (SOP), 5 (Channel). **Status:** not started.
+**Depends on:** Steps 1 (DataBlock + back-route), 3 (SOP), 7 (Channel). **Status:** not started.
 
 ## 1. Scope
 
@@ -15,7 +15,7 @@ bump" — see §1b for why.)
   source batch **by destination device** (coarse — `N_DEVICES` buckets, not `N_experts`) and bulk-sends
   each device's chunk.
 - **Per-sender bulk send → reception block.** The wrapper claims **one reception DataBlock** on the
-  dest device (Step-5 remote CAS-claim, bucketed to the chunk size), bulk-writes its dest-bound rows
+  dest device (Step-7 remote CAS-claim, bucketed to the chunk size), bulk-writes its dest-bound rows
   (`WriteRemote`, contiguous) + per-row `{expert_id, gate, back-route}`, flips it `B_READY`.
   **Clean per-block flip, self-completing, no per-token remote atomic** → skew-robust.
 - **Receiver gather-and-group SOP.** A time-window/watermark Aggregator reads arriving reception
@@ -33,7 +33,7 @@ routing (the milestone's core case) the hottest expert serializes the cross-devi
 bottleneck precisely where EPLB should win. bulk-send/local-regroup dispatch uses **bulk contiguous remote writes** (NVLink-
 efficient) + a **local** regroup (local atomics ≫ remote-atomic latency). It is the per-sender-block
 CAS-claim path (clean flip), with the **local regroup** fixing that path's only weakness (sparse
-experts fragmented across blocks → weak amortization). Resolves D6.1.
+experts fragmented across blocks → weak amortization). Resolves D8.1.
 
 ### In scope
 - **Routing+dispatch fused job**: routing WorkerOp (softmax+top-k, trace-fed) + wrapper bulk
@@ -57,7 +57,7 @@ Routing (one job): X → RMSNorm → Router GEMM → top-k            [compute b
    wrapper (per source batch, at output time):
       group rows by dest device d = ExpertRouterMap[expert_id]   (N_DEVICES buckets, coarse)
       for each dest device d:
-         blk = remote-claim a reception DataBlock on d (Step-5 CAS, bucketed)   [per-sender block]
+         blk = remote-claim a reception DataBlock on d (Step-7 CAS, bucketed)   [per-sender block]
          bulk WriteRemote rows[d] (+ per-row {expert_id, gate, back-route}) → blk ; __threadfence_system()
          flip blk.status = B_READY                                              [clean per-block flip]
    (X kept PINNED on the source = the residual source for Combine)
@@ -93,7 +93,7 @@ a real per-block status flip, no watermark needed for *arrival*. The **window cl
 soft part: end the gather on `T_window` **or** `max_rows` **or** a **routing-epoch-done watermark**
 (all source devices' routing jobs for this epoch complete — SBW completion broadcast as an epoch
 counter). Watermark avoids cutting off a straggler's late-but-valid rows; the time-window is the
-safety cap. (**D6.8**.)
+safety cap. (**D8.8**.)
 
 ## 3. Structures
 
@@ -106,11 +106,11 @@ safety cap. (**D6.8**.)
   (prefill → large; decode → small, ties to the cold-replicate insight). Logged, not a constant.
 - **`dispatch_remaining`**: per source block; decremented as rows send; recycle at 0.
 - `BatchContext.n_tokens_per_expert` ([buffer_types.cuh:321](../../../../include/buffer_types.cuh))
-  is **optional** (EPLB stats / receiver pre-sizing only — D6.7), not the dispatch driver.
+  is **optional** (EPLB stats / receiver pre-sizing only — D8.7), not the dispatch driver.
 
 **Shared-expert placement.** The shared expert FFN over **all T rows** is a **separate ExpertFFN
 batch** (`weight_src = SharedExpert`, Step 3 §5) alongside the routed batches; Combine adds its
-output. D6.3 decides *where the shared weights live* (replicated vs owned+broadcast); the **issue
+output. D8.3 decides *where the shared weights live* (replicated vs owned+broadcast); the **issue
 mechanism** is fixed — a normal ExpertFFN SOP, no routing/gather (it is dense over all T already).
 
 ## 4. Files touched
@@ -145,23 +145,23 @@ mechanism** is fixed — a normal ExpertFFN SOP, no routing/gather (it is dense 
 
 ## 6. Open questions
 
-- **D6.1 — RESOLVED → bulk-send/local-regroup dispatch** (per-sender bulk send + local regroup). Skew-robust; uniform-slab
+- **D8.1 — RESOLVED → bulk-send/local-regroup dispatch** (per-sender bulk send + local regroup). Skew-robust; uniform-slab
   allocator (Step 1); no per-token remote atomic; clean per-block flip. per-expert-bump dispatch (per-expert remote
   bump) dropped.
-- **D6.2 — Combine accumulation.** atomic scatter-add vs per-token gather over the inverse permutation
+- **D8.2 — Combine accumulation.** atomic scatter-add vs per-token gather over the inverse permutation
   ([../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) D4). *Decide with the round-trip test.*
-- **D6.3 — shared-expert placement.** replicated per device vs owned+broadcast
-  ([../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) D6).
-- **D6.4 — window policy default.** starting `(T_window, max_rows)` for prefill; log on truncation.
+- **D8.3 — shared-expert placement.** replicated per device vs owned+broadcast
+  ([../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) D8).
+- **D8.4 — window policy default.** starting `(T_window, max_rows)` for prefill; log on truncation.
   No industry fixed-timer analog — closest is continuous/iteration-level batching (vLLM/SGLang);
   treat as a measured tunable. *No silent caps.*
-- **D6.6 — trace-fed routing-result format.** how the wrapper reads `expert_ids`/`gate_weights`:
+- **D8.6 — trace-fed routing-result format.** how the wrapper reads `expert_ids`/`gate_weights`:
   inline per-row in the reception block (chosen) vs a side buffer. *Lean: per-row fields on the
   Reception block (§2b).*
-- **D6.7 — keep the histogram op?** Optional EPLB-stats / receiver pre-sizing aid behind a measurement
+- **D8.7 — keep the histogram op?** Optional EPLB-stats / receiver pre-sizing aid behind a measurement
   flag — not the dispatch driver, not on the hot path.
-- **D6.8 — window close: watermark vs time-window.** routing-epoch watermark (correct under
+- **D8.8 — window close: watermark vs time-window.** routing-epoch watermark (correct under
   stragglers) + a time-window safety cap. *Lean: both, watermark primary.*
-- **D6.9 — regroup copy vs segment-index.** bulk-send/local-regroup dispatch pays one local regroup copy to get dense tiles;
+- **D8.9 — regroup copy vs segment-index.** bulk-send/local-regroup dispatch pays one local regroup copy to get dense tiles;
   the no-copy segment-index alternative wastes partial tiles on sparse experts. *Lean: copy (the
   weight-amortization win dominates the local-HBM copy cost).*

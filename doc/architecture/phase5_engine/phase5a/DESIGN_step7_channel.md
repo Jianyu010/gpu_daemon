@@ -1,4 +1,4 @@
-# Phase 5a · Step 5 — Channel (worker-direct-write comms)
+# Phase 5a · Step 7 — Channel (worker-direct-write comms)
 
 **Depends on:** Steps 1 (CAS claim, DataBlock), 4 (worker output ptr via `TileCtx`). **Status:** not started.
 
@@ -22,13 +22,13 @@ status flip is SBW's existing job, just a remote pointer.
   `DataFeeder`/`MonitorAndMoveData` route) — kept as fallback only.
 
 ### Out of scope
-- Grouping by expert / windowing (Step 6) — here a single source→dest group is enough to prove the
+- Grouping by expert / windowing (Step 8) — here a single source→dest group is enough to prove the
   Channel.
-- Combine scatter-home (Step 6).
-- **The local-regroup scatter** (Step 6). Step 5 proves the Channel that dispatch actually uses: a
+- Combine scatter-home (Step 8).
+- **The local-regroup scatter** (Step 8). Step 7 proves the Channel that dispatch actually uses: a
   whole **reception block** CAS-claimed on the peer, body bulk-writes it directly (no extra copy, no
   per-token remote atomic). The per-row regroup into per-expert slabs is a **local** scatter on the
-  receiver (Step 6) — it does not cross the device boundary, so it is out of scope here.
+  receiver (Step 8) — it does not cross the device boundary, so it is out of scope here.
 
 ## 2. Why worker-direct-write (recap of the decision)
 
@@ -68,7 +68,7 @@ the store — the table entry carries a `kind`. Host dst requires `cudaHostAlloc
 `cudaHostGetDevicePointer` (the device-ptr placed in the table; this is the device-provides-host-ptr
 path). Same `__threadfence_system()` + status flip. Caveats: (1) device→host (PCIe) bandwidth ≪ NVLink
 → **host dst = flexibility/fallback**, not the perf path; (2) system-scope `atomicAdd` to host DRAM is
-**unreliable over PCIe** → a host dst uses a **static pre-assigned offset**, never the Step-6 bump
+**unreliable over PCIe** → a host dst uses a **static pre-assigned offset**, never the Step-8 bump
 allocator. So the write path is identical; only the table entry and the slot-allocation rule differ.
 
 **Probe + fallback decision (reviewer gap).** At init, for every pair call
@@ -104,13 +104,13 @@ not a runtime guess.
 
 ## 5. Open questions
 
-- **D5.1 — claim-vs-issue coupling.** JobIssuer stalls a group if no remote block free. Mitigate by
+- **D7.1 — claim-vs-issue coupling.** JobIssuer stalls a group if no remote block free. Mitigate by
   issuing local groups first / round-robin (Step 1 cursor). Confirm no deadlock when all peers
   saturated. *Lean: defer-and-retry; never block the issuer hard.*
-- **D5.2 — distinct remote-fill status?** Add `B_REMOTE_FILLING` so local cleaners never touch an
+- **D7.2 — distinct remote-fill status?** Add `B_REMOTE_FILLING` so local cleaners never touch an
   in-flight remote sink (D1.4). *Lean: yes if the local cleaner could otherwise race; decide with
   the 2-device test.*
-- **D5.3 — fence granularity.** Per-tile `__threadfence_system()` vs once per job at completion.
+- **D7.3 — fence granularity.** Per-tile `__threadfence_system()` vs once per job at completion.
   *Lean: once at completion (before done-count), not per-tile store — measure.*
-- **D5.4 — address-map vs EPLB.** Map updates must be atomic w.r.t. `router_map` flips
-  (coord `SwapStateActivator`). *Wire the read-side here; coordinated updates land with Step 6/EPLB.*
+- **D7.4 — address-map vs EPLB.** Map updates must be atomic w.r.t. `router_map` flips
+  (coord `SwapStateActivator`). *Wire the read-side here; coordinated updates land with Step 8/EPLB.*

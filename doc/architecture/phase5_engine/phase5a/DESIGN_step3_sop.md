@@ -27,8 +27,8 @@ its own stages/deps/block-set — the precondition for a real transformer layer.
 ### Out of scope
 - The op *bodies* + their dim/weight descriptors (Step 4). Here a stage still names a `FuncType`
   (see §4 migration note).
-- The *implementation* of the Gather fetch + Dispatch fan-out strategies (Step 6); Step 3 defines the
-  **enums + the uniform JobIssuer hooks**, Step 6 fills the bodies.
+- The *implementation* of the Gather fetch + Dispatch fan-out strategies (Step 8); Step 3 defines the
+  **enums + the uniform JobIssuer hooks**, Step 8 fills the bodies.
 
 ## 2. Model — the block-set and the strategies
 
@@ -69,10 +69,11 @@ SopFor(class)         → how to schedule this stage     (Step 3)   ┐ paired p
 WorkerOp(op)          → how to compute one tile        (Step 4)   ┘ {SOP, WorkerOp}
 ```
 
-**SOP and WorkerOp are a pair (D1).** A stage's op id keys *both* `SopFor`/the stage recipe (this
-step) *and* the `WorkerOp` body+descriptor (Step 4). `JobIssuer` is a thin dispatcher over the SOP
-registry exactly as `PersistentCore` is a thin dispatcher over the WorkerOp registry — "scheduling
-and computation come in pairs." Adding an op = register one `{SOP, WorkerOp}` pair; **JobIssuer's
+**SOP and WorkerOp are related registries, not the same keyspace (D1).** The buffer's `BlockClass`
+keys `SopFor(class)` and selects the stage recipe; each stage inside that SOP names a `FuncType`/op id
+that keys the `WorkerOp` body+descriptor (Step 4). `JobIssuer` is a thin dispatcher over the SOP
+registry exactly as `PersistentCore` is a thin dispatcher over the WorkerOp registry. Adding a stage
+family = register the class-level SOP recipe plus the WorkerOp bodies it references; **JobIssuer's
 body is never edited** (§3).
 
 ## 3. `n_in`/`n_out` are NOT fixed integers — they are strategies (reviewer/`n_in`-`n_out` gap)
@@ -159,7 +160,7 @@ Scratch is no longer the device-global `ibuf` ring; it is DataBlocks the SOP **c
 |------|--------|
 | `include/buffer_types.cuh` | `SOP`, `FetchRule`, `FanoutRule`, `WeightSource` |
 | `include/func_registry.cuh` | SOP registry table + `SopFor` |
-| `src/scheduler_daemons.cu` | JobIssuer selects `SopFor(class)`; all-or-nothing block-set claim; ping-pong over claimed scratch; `fetch`/`fanout` hooks (Single/SingleSink impl now; Gather/Dispatch stubs → Step 6); `InitScoreboard` from SOP |
+| `src/scheduler_daemons.cu` | JobIssuer selects `SopFor(class)`; all-or-nothing block-set claim; ping-pong over claimed scratch; `fetch`/`fanout` hooks (Single/SingleSink impl now; Gather/Dispatch stubs → Step 8); `InitScoreboard` from SOP |
 | host command path | register/load SOPs (extend host command set) |
 | `tests/` | two-class SOP test |
 
@@ -184,4 +185,4 @@ Scratch is no longer the device-global `ibuf` ring; it is DataBlocks the SOP **c
   function-pointer strategies for open extension? *Lean: enums for 5a (closed small set); revisit if
   5b needs a new fetch shape.*
 - **D3.5 — Gather window owner.** the `GatherByExpertWindow` fetch inside JobIssuer's fetch step vs a
-  small Aggregator helper. *Lean: in the fetch step (no new daemon); body lands Step 6.*
+  small Aggregator helper. *Lean: in the fetch step (no new daemon); body lands Step 8.*

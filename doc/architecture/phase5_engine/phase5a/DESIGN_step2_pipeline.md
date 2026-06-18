@@ -18,11 +18,11 @@ transition machinery is testable in isolation.
 - `Pipeline(class, layer) -> (class', layer')` lookup (device-side, cheap, constant-ish).
 - JobIssuer stamps the **output** DataBlock with `(class', layer')` at `InitOutBuffer` time.
 - Layer counter advance + terminal handling (final layer → output head / done).
-- Single next-class edges only; fan-out stays inside SOPs (Step 6).
+- Single next-class edges only; fan-out stays inside SOPs (Step 8).
 
 ### Out of scope
 - The SOP recipes themselves (Step 3).
-- Fan-out / dispatch (Step 6) — the `route → dispatch` edge is a single edge here.
+- Fan-out / dispatch (Step 8) — the `route → dispatch` edge is a single edge here.
 - Multi-program / speculative paths.
 
 ## 2. Model

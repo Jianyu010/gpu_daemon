@@ -262,8 +262,8 @@ the fixed weight HBM region into heterogeneous-shaped slots.
 quantization) are deferred but their extension paths are designed into prototype interfaces
 (FlashAttn accepts `KVPageTable* pgt = nullptr`; `Job.secondary_input = nullptr`; etc.).
 
-**Testbed:** DeepSeek-v2-lite (local, lightweight, MoE-shaped). TAPID core stays
-architecture-neutral; DeepSeek adapter owns checkpoint-specific tensor names.
+**Testbed:** Qwen3.6-35B-A3B for bring-up/debug and Qwen3.5-122B-A10B for main EP/EPLB evidence.
+TAPID core stays architecture-neutral; model adapters own checkpoint-specific tensor names.
 
 ---
 

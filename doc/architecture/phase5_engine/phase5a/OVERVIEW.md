@@ -1,217 +1,466 @@
-# Phase 5a — Runtime spine (overview)
+# TAPID Phase 5a — Overview
 
-**What 5a is.** The set of abstractions that turn TAPID from "one global pipeline over fixed
-TokenIn/TokenOut buffers" into a substrate where a **multi-layer transformer with MoE expert
-parallelism** runs over the *same* scheduler core. After 5a, building a model = **register SOPs +
-author a Pipeline graph**. No scheduler edits. This is the "develop **around** TAPID, not inside
-it" boundary (the CUDA analogy: you write kernels + a launch graph; you never edit the driver).
+## 0. Purpose
 
-**What 5a is not.** Not a scheduler rewrite. The core —
-`JobIssuer → JobQueue → WaitList → ScoreBoardWatcher` and the invariant **one Job = one independent
-tile** — is preserved. 5a changes the structures *around* it.
+Phase 5a turns TAPID from ad-hoc scheduler/runtime pieces into a **registry-driven runtime
+architecture**: **one data substrate** + **three cooperating runtime modules** ("wheels"). After 5a,
+building a model = **register ops + author a Pipeline graph**. No core/daemon edits. This is the
+"develop **around** TAPID, not inside it" boundary.
 
-**Scope: prefill only, stateless.** 5a runs the **prefill** path only — TAPID holds **no
-per-sequence state** (no KV-cache, no decode). A capability demo wires the forward loop to
-**recompute prefill-style** (re-run the prefill path per step), not to decode. KV-cache and decode
-are **out of 5a** and revisited later; the only forward-hook is the (currently unused) `kv_loc`
-field reserved in the back-route record. Because there is no decode, every buffer is short-lived and
-the whole data substrate is **fixed-size** (compile-time pool sizes, tunable by constant — see Step 1).
+Two orthogonal axes — never conflate:
+- **Module map** (§1) = **runtime ownership**. Which wheel owns which structure at runtime.
+- **Step DAG** (§7) = **implementation / verification order**. Build and test gates.
 
----
+Step files are implementation gates, **not** architectural ownership boundaries.
 
-## 1. The two-layer program model
+The five developer-facing contracts — **Pipeline, SOP, WorkerOP, RequestOP, GrantOP** — are extension
+points (§2), not modules.
 
-The central correction that drives 5a: **"what to run" and "how to run one stage" are different
-layers.** Conflating them means that after finishing one stage the runtime doesn't know what comes
-next.
-
-- **Pipeline (program).** The model graph as a state machine over stages:
-  `attention → route → dispatch → ffn → combine → attention(L+1) → …`. Edges = "stage done → next
-  stage-class (+ layer advance)." Loaded once. Answers **what next.** (Step 2.)
-- **SOP / procedure (per-buffer-class).** The execution recipe for *one* stage: its op list,
-  tiling, dependencies, weight-binding rule. Keyed by buffer-class. Answers **how to schedule.**
-  (Step 3.)
-- **WorkerOp (per-op).** The pure compute body for one tile. Answers **how to compute.** (Step 4.)
-
-**Scheduling and computation come in pairs.** Each op id selects *both* a **SOP** (how `JobIssuer`
-tiles/issues + deps) and a **WorkerOp** (what `PersistentCore` computes) — two parallel device-resident
-registries, one entry-pair per op. The two daemons become **thin dumb dispatchers**: `JobIssuer`
-decodes a buffer → `SopFor(class)` → issue; `PersistentCore` decodes a job → `WorkerOp[op]` → compute
-→ route output. Neither daemon holds op-specific logic; the registries do. **Adding an op = register
-one `{SOP, WorkerOp}` pair — touch no daemon.** This is the "develop around TAPID" boundary made
-concrete (Steps 3+4).
-
-A buffer carries a **program counter `(class, layer)`**. JobIssuer reads the buffer's class, runs
-`SOP(class)`, and consults `Pipeline(class, layer)` to **stamp the successor class onto the output
-buffer at issue-time**. ScoreBoardWatcher's existing completion→`B_READY` flip is unchanged — the
-output buffer is never an orphan because it already carries its next-class.
-
-Data-dependent **fan-out (routing) lives inside the SOP**, not the Pipeline graph. The Pipeline
-edge `route → dispatch` is single; the dispatch SOP does the N-way placement. The graph stays
-per-stage-simple.
+**Scope: prefill only, stateless** — no KV-cache, no decode in 5a; every buffer short-lived, the
+substrate fixed-size. KV/decode are reserved hooks, realized in 5b.
 
 ---
 
-## 2. The substrate pieces
-
-### Unified DataBlock pool (Step 1)
-`TokenInBuffer`, `TokenOutBuffer`, **and the intermediate scratch ring (`d_config.ibuf`)** collapse
-into one **`DataBlock`** type. In/Out/scratch is a *role at a point in time*
-(`SOURCE/SINK/SCRATCH/PINNED`), not a type. A round claims a `B_READY` source + a `B_CLEANED` sink
-(+ the SOP's scratch/pinned blocks, Step 3); on completion source→`B_CLEANED`, sink→`B_READY` +
-stamped `(class', layer')`. Pure ping-pong over one pool → flexible HBM, one fetch path. **Scratch is
-merged in:** the old `ibuf[stage%3]` device-global ring becomes per-SOP **claimed** scratch
-(`claimed_scratch[stage % n_pingpong]`) — same modulo mechanism, isolated per scoreboard (no
-cross-SOP collision), sized by `dim_rule`. The **residual** (original token vector into Combine) is a
-**PINNED** role: the source held, not recycled, until Combine reads it. `FetchBuffer` becomes a
-**CAS** so multi-source remote claims are safe. DataBlock also carries the **back-route map**
-(`request_id, src_device, src_row`, + reserved `kv_loc`) and an **`expert_id` tag** for
-receiver-side gather.
-
-### WorkerOp ABI — two contracts (Step 4)
-The worker splits into **two contracts**, not one:
-- **Compute body** (the WorkerOp ABI) = a *pure* `(TileCtx) -> done` + a declared **descriptor**
-  (`n_inputs, n_weights, produces_dep, dim_rule`). It knows nothing about where inputs come from or
-  where the result lands. Intra-op kernel fusion + L1 ping-pong live *inside* the body. Bodies include
-  only the ABI header, never scheduler headers.
-- **Wrapper I/O** (PersistentCore) = **input-resolve** + **output-route**, *around* the body. Today's
-  hardcoded `FindExpertById` becomes one resolve mode; output-writing moves **out of the compute func
-  into the wrapper** (today `MatrixSum` writes `job->output` itself — that comes out). Two output
-  modes selected by a job label: **`WriteLocal`** (local tile) and **`WriteRemote`** (resolve dst from
-  a table → scatter). The scheduler reads the descriptor → stays dim-agnostic and weight-count-agnostic
-  (kills the hardcoded square-dim / one-weight assumptions).
-
-**Output routing is table-driven.** `WriteRemote` resolves a dst pointer from a table; the dst may be
-**peer device HBM** (a CAS-claimed reception block, bulk-send/local-regroup dispatch) *or* **pinned+mapped host DRAM** — same
-store path, the table entry decides (`kind: DEVICE_HBM | HOST_DRAM`). Host dst = flexibility/fallback
-(PCIe-bandwidth-bound). Dispatch writes are **bulk** (whole dest-device chunk per send); no per-token
-remote atomic.
-
-Dispatch is a `switch` for now (Tier 1); a device function-pointer registry is a later option
-(Tier 2). The **fused 2-stage** `ExpertFFN` is the ABI's **first client** — the *scheduler* sees two
-stages (`GateUpSwiGLU` then `Down`, `RowStripe` dep); the SwiGLU fan-in is fused *inside* stage-0's
-body, invisible to the scheduler. (`fused` = fused-within-stage, not collapsed-to-one-stage.)
-
-### Channel — device↔device comms (Step 5)
-The host↔device pipeline generalizes to one **Channel**: producer fills a region + flips status;
-consumer CAS-claims it. Device↔device uses **worker-direct-write**: a worker writes its output tile
-straight to a peer-mapped DataBlock (saves the local-HBM round trip); SBW's existing completion flip
-targets the **remote** status word (already `thread_scope_system`). Requires: `FetchBuffer` CAS
-(Step 1), a **system-scope fence** on the completion path, a **peer address map**, and
-`cudaDeviceEnablePeerAccess`. Non-P2P device pairs fall back to host-staged copy.
-
-### Dispatch / Aggregate / Combine (Step 6 — bulk-send/local-regroup dispatch, locked 2026-06-16)
-MoE routing has a **logical barrier** — a token's destination is unknown until its top-k completes —
-resolved **in the routing job's wrapper at output time, not by a second issue round** (the planner
-round-trip has no gain). The routing WorkerOp computes `expert_ids`; the wrapper groups the source
-batch **by destination device** (coarse — `N_DEVICES` buckets) and **bulk-sends** each device's chunk:
-a remote CAS-claim of one **reception block** on the owner device + a bulk `WriteRemote` + a clean
-per-block `B_READY` flip. **No per-token remote atomic** — skew-robust (a hot expert can't serialize
-cross-device atomics, the failure mode of the dropped per-expert-bump *per-expert-bump dispatch*).
-
-Receiver **gather-and-group SOP** locally regroups: read each reception row's `expert_id`, scatter it
-(`LocalScatter`, local `atomicAdd`) into that expert's **uniform `max_batch` slab**, packing sparse
-rows dense → amortizes the 34 MB expert weight load (the EPLB lever). FFN runs **in-place** on each
-slab `[0, count)`. **Combine** scatters results home via the back-route map (bulk `WriteRemote` by
-dest device). **Backpressure** = reception/slab free-list exhaustion (claim fails → defer);
-`max_batch` is a hard cap, overflow spills to the next window. (D6.1 resolved → bulk-send/local-regroup dispatch.)
-
----
-
-## 3. Step DAG (each step depends at most on previous; each fully testable when done)
+## 1. One substrate, three wheels
 
 ```
-  Step 1  Unified DataBlock pool ........... (foundation)
-     │
-     ▼
-  Step 2  Pipeline (program) .............. needs 1   (PC on DataBlock)
-     │
-     ▼
-  Step 3  SOP (per-class procedure) ....... needs 1,2 (class→SOP select)
-     │
-     ▼
-  Step 4  WorkerOp ABI .................... needs 1,3 (SOP references ops; FFN first client)
-     │
-     ▼
-  Step 5  Channel (worker-direct-write) ... needs 1,4 (remote claim + remote output ptr)
-     │
-     ▼
-  Step 6  Dispatch / Aggregate / Combine .. needs 1,3,5 (routing barrier + gather + back-route)
+                      ┌───────────────────────────────────────────────┐
+   Wheel 1            │              DATA SUBSTRATE                     │
+   Job Handling  ───▶ │  DataBlock pool · slab alloc · descriptors ·   │ ◀─── Wheel 3
+   Wheel 2            │  route maps · token identity · move primitives │      Coordination
+   Computation   ───▶ │  (physical storage + data identity only)       │
+                      └───────────────────────────────────────────────┘
 ```
 
-Test gate per step (full detail in each `DESIGN_step<N>_*.md` / `PROGRESS_step<N>_*.md`):
+All wheels operate **on** the substrate. The substrate decides **no** policy — not job, not compute,
+not coordination. Split of state: **wheels own runtime *control* state** (queues, scoreboards,
+request/grant lifecycle); **the substrate owns physical *data/storage* state**. Wheels are policy
+dispatchers over substrate-held data, not holders of the data itself.
 
-| Step | Test gate (green = done) |
-|------|--------------------------|
-| 1 | DataBlock pool: concurrent CAS claim is race-free; role-flip ping-pong over one pool drives N rounds; existing single-op flow still passes on DataBlock. |
-| 2 | A multi-class transition (dummy SOPs A→B→A) advances `(class,layer)` correctly; output buffer always stamped with the right successor. |
-| 3 | Per-class SOP issues the correct stage set + deps for ≥2 classes; intermediate scratch never enters the pool. |
-| 4 | `ExpertFFN` via the ABI matches the numpy golden (reuses `expert_ffn` cores); scheduler reads dims/weights from the descriptor (no hardcoded `EXPERT_DIM`). |
-| 5 | 2-device P2P deposit: worker-direct-write + system-scope fence + remote flip; consumer reads correct bytes; CAS prevents double-claim. |
-| 6 | Multi-source gather-by-expert packs sparse blocks into a dense FFN batch; back-route returns each row home; window + backpressure behave under saturation. |
+### 1.1 Data substrate (foundation)
+
+Owns:
+- `DataBlock` pool — In/Out/scratch is a **role at a point in time** (`SOURCE / SINK / SCRATCH /
+  PINNED`), not a type. Short-lived *activations* only.
+- Slab allocator (`Claim/Release`, uniform sizes, short lifetime → no fragmentation).
+- **Persistent weight storage** — model parameters (attention, expert FFN matrices) are long-lived,
+  *not* in the role-flipped pool. The substrate owns the persistent weight region; Wheel 2 reads it via
+  the WorkerOP descriptor weight-source; Wheel 3 migrates entries (EPLB). (Was `local_expert_matrices`.)
+- **Expert-location map (versioned)** — the EPLB router map naming which device hosts which expert.
+  **Mutable shared state:** Wheel 3 *writes* it on migration; Wheel 1/2 *read* it every dispatch for
+  dest resolution. Substrate owns storage **and the consistency contract**: W3 mutates via a
+  **versioned, retractable** update; W1/W2 reads are version-checked so a dispatch in flight never
+  scatters to a just-migrated expert. (E.g. a batch/dispatch context version + a retraction contract.)
+- Block descriptors, per-token route maps, location metadata.
+- **Per-token identity** (§1.1.1).
+- Movement primitives (raw substrate ops; *managed* transport is Wheel 3, §4). One **`PeerWrite`
+  primitive** (resolve peer address from the peer map → system-scope fenced store → flip remote status)
+  written **once** here; both the data plane (a compute worker, dispatch `WriteRemote`) and the control
+  plane (the Provider Daemon, expert migration) are **callers** of it — never re-implementations.
+- Physical storage + data identity.
+
+A round claims a `B_READY` source + a `B_CLEANED` sink (+ the SOP's scratch/pinned blocks); on
+completion source→`B_CLEANED`, sink→`B_READY` + stamped successor `(class', layer')`. `FetchBuffer` is
+a CAS so multi-source remote claims are safe.
+
+#### 1.1.1 Per-token identity — two classes that move differently
+
+TAPID keeps no fixed batch: tokens flow and rebatch inside the pipeline (dispatched per-expert, regrouped
+across devices, returned + reassembled). A per-*buffer* correlation key can't track one token. Identity
+splits by **how it moves**:
+
+**A. Resident logical identity — pinned to the home slot, NEVER travels**
+```
+seq_id   : which sequence
+pos      : position within the sequence
+```
+Set once by the feeder at ingest; held at the home slot for the **whole forward pass** (Combine returns
+results to `home_row` → the next layer's attention reads the same row → identity persists). Read only by
+**attention** (RoPE position + intra-sequence mask) and **final output** (reassembly). Does **not** ride
+the dispatch bus — expert FFN is per-token, position-agnostic.
+
+**B. Travelling return address — rides dispatch, consumed by Combine**
+```
+home_device : originating device
+home_row    : slot to write the result back to
+expert_id   : receiver-side gather tag
+```
+The **only** per-token payload on the wire → bulk-send stays tiny and skew-robust.
+
+**Reassembly needs no travelling position.** Combine scatters the result to `home_row`; `home_row`
+already encodes order; the slot already knows `(seq_id,pos)`. Reassembly = read home slots sorted by
+`(seq_id,pos)` at output.
+
+**Daemon law:** daemons move rows by **physical address only** — identity-agnostic. Logical identity is
+slot-resident metadata, read only by the ops that need it. No daemon threads `seq_id`/`pos`.
+
+### 1.2 Wheel 1 — Job Handling
+
+Owns: host feeder threads · Pipeline setup route · Pipeline graph · SOP registry · `JobIssuer` ·
+ScoreBoard daemons / progress tracking · job queues, waitlists, dependency labels · **Job Handling SDK**.
+
+```
+Pipeline graph ─▶ SOP registry entry ─▶ issued jobs ─▶ scoreboard progress
+```
+- Pipeline is **global / injected** — a graph over SOP entries, not a per-block object. Data enters with
+  an incrementing `(class, layer)` program counter and treads the graph.
+- `JobIssuer` reads a buffer's class → runs `SOP(class)` → consults `Pipeline(class, layer)` to **stamp
+  the successor onto the output at issue-time**. The output is never an orphan.
+- SOP = **how a stage issues**: what enters JobQueue, what enters Waitlist, dependency labels,
+  scoreboard expectations, the WorkerOP id per job, stage-local routing/fanout. Data-dependent fan-out
+  (routing) lives **inside the SOP**, keeping the Pipeline graph per-stage-simple.
+
+### 1.3 Wheel 2 — Computation
+
+Owns: `PersistentCore` · WorkerOP registry · WorkerOP ABI · function registry · worker-side payload
+contract · completion signaling · **Computation SDK**.
+
+```
+issued job ─▶ WorkerOP id ─▶ worker registry ─▶ PersistentCore executes
+```
+**Two contracts:**
+- **Compute body** (the WorkerOP ABI) = a *pure* `(TileCtx) -> done` + a **descriptor**
+  (`n_inputs, n_weights, produces_dep, dim_rule`). Knows nothing of where inputs come from or where the
+  result lands. Intra-op fusion + L1 ping-pong live *inside*. Bodies include only the ABI header.
+- **Wrapper I/O** (`PersistentCore`) = **input-resolve** + **output-route** around the body.
+  Output-writing lives in the wrapper, not the body. Output modes by job label: **`WriteLocal`** /
+  **`WriteRemote`** (resolve dst from a table → scatter). Scheduler reads the descriptor → dim- and
+  weight-count-agnostic.
+
+SOP (Wheel 1) and WorkerOP (Wheel 2) are **coupled by user design** but **owned by different wheels**.
+TAPID provides registry/ABI substrate, not fixed kernels. The **completion signal** is the Wheel 2 →
+Wheel 1 handoff (worker emits; SBW consumes to flip `B_READY`).
+
+### 1.4 Wheel 3 — Coordination
+
+**Service-level, not task-level.** Coordination moves resources/data and runs help/grant lifecycle. Two
+levels of awareness, kept distinct:
+- **Compute-body-agnostic** — it never knows *what* a kernel computes (no op semantics, no math).
+- **Resource-type-aware** — it *does* know the kind of thing it moves: expert weights, KV blocks, slots,
+  reception buffers. Migration is resource-typed (EPLB expert-weight move, §1.1; KV-block move, §4), not
+  compute-typed.
+
+So EPLB weight migration and KV migration are not exceptions — both are **resource-type-aware,
+compute-body-agnostic** realizations.
+
+Owns: Request registry · Grant registry · RequestOP registry · GrantOP registry · request/grant
+state-machine executors · retraction/drain/failure contracts · **CoordTransportService** · transport
+abstraction (intra/inter-node) · **Coordination SDK**.
+
+```
+RequestRecord + RequestOP hooks               (requester half)
+GrantRecord   + GrantOP hooks                 (provider half)
+TransportAction descriptors ─▶ CoordTransportService
+```
+
+Two coordination ops, **not one**: RequestOP (requester-side hooks) + GrantOP (provider-side hooks),
+paired by user design. A **trigger table** keeps *when to ask* separate from *the protocol* (not 1:1):
+```
+CoordTrigger : ConditionType → CoordType
+```
+
+The four daemons (`CoordRequester`/`CoordRequestTracker`, `CoordProvider`/`CoordGrantTracker`) own
+**all** lifecycle + the `CR_*`/`CG_*` state machines. RequestOP/GrantOP hooks are **state-aware but not
+state-owning**: they instruct the runtime when/how a state can advance, what actions to propose, and when
+to retract/drain. The refactor only moves the per-type policy leaves into the registry; it adds no daemon.
+
+**Two cross-wheel surfaces onto Job Handling (distinct):**
+- **Observation (read-only).** The canonical trigger ("scoreboards-in-use > threshold → post request")
+  means Coordination **reads** Wheel-1 scheduling pressure. Explicit, not incidental.
+- **Control (write).** KV-migration must **pause/resume** issue for a slot-set (`FENCE_COMPUTE`/
+  `RESUME`, §4) — coordination *controlling* Job Handling, not observing it. Wheel 1 exposes an
+  **issue-fence control point** (fence/resume a slot-set). **Reserved now** (like `kv_loc`): the hook
+  exists in the W1 design from Step 2/3 so 5b KV-migration is additive, not a W1 redesign. Unused in 5a.
+
+**Identity taxonomy (no overloaded `request_id`):**
+```
+batch_id          external / client batch identity
+seq_id, pos       per-token logical identity (resident; §1.1.1)
+home_dev, row     per-token return address (travelling; §1.1.1)
+job_id            issued-job identity
+coord_req_id      coordination request demand identity
+grant_id          provider-side grant identity
+action_id         transport / host action identity
+```
+
+### 1.5 Cross-cutting runtime contracts
+
+Not a wheel — three contracts every wheel relies on.
+
+**Host Runtime / bootstrap.** A host-side launcher (not a wheel; runtime/device wheels start *after*
+it) owns the **init order**, once, pre-launch: alloc per-regime pools + weight region → load weights →
+`InitRegistries()` (§5) → compute + assert `K_max` (Step-1 §3d) → launch daemons + feeder threads.
+Shares the host process with the Wheel-1 feeder threads. A bad config (`K_max < 1`) fails **here**, not
+as a runtime hang.
+
+**Flow control (who throttles whom).** Five throttle points; two are **independent backpressure
+domains** (1 and 3) carved apart so they cannot deadlock against each other (Step-1 §3d):
+
+| # | Throttle | Blocks | Protects | Signal |
+|---|----------|--------|----------|--------|
+| 1 | Admission credit (`K_max`) | JobIssuer admitting a new stage-0 batch | pipeline HBM pool (deadlock) | `credits` atomic |
+| 2 | Data dependency (WaitList) | a job until deps satisfied | correctness / ordering | scoreboard |
+| 3 | Dispatch free-list | remote sender's claim → defer | reception / expert-slab pools (skew) | CAS-claim fail |
+| 4 | Coord fence (`FENCE_COMPUTE`) | JobIssuer issue for a slot-set | KV migration (5b) | control surface (§1.4) |
+| 5 | Host I/O rate | feeder / drain claim | PCIe entry / exit | block status |
+
+**Fault model — 5a is fail-stop.** No mid-pipeline fault recovery in 5a: any fault (hung tile,
+never-completing worker, partial bulk-send whose sender dies) → **abort the run**. Recovery policy is
+deferred because it needs steady-state timings to separate a long stall from a hang. **Two hooks
+reserved now** so recovery is additive, not a redesign: (a) each daemon exposes a **liveness signal**
+(progress counter / last-advance epoch); (b) daemons honor a **global abort** (existing
+`stop_flag`/`drain_sig`). The future **HealthMonitor** is a **coordination-plane daemon** (service-level;
+reads liveness, sets abort, later drives recovery actions over the transport service) — **not built in
+5a**.
 
 ---
 
-## 4. Old structures touched (summary; per-step docs carry the exact diffs)
+## 2. Extension contracts: Pipeline · SOP · WorkerOP · RequestOP · GrantOP
 
-| Structure | Today | 5a change | Step |
-|-----------|-------|-----------|------|
-| `TokenInBuffer` / `TokenOutBuffer` ([buffer_types.cuh:178,190](../../../../include/buffer_types.cuh)) | two types, In/Out fixed | unify → `DataBlock` (+ `class`, `layer`, `expert_id`, back-route) | 1 |
-| `FetchBuffer` ([scheduler_daemons.cu:44](../../../../src/scheduler_daemons.cu)) | load-then-store (single-writer) | `compare_exchange` (multi-writer safe) | 1 |
-| `PipelineDescriptor` ([buffer_types.cuh:83](../../../../include/buffer_types.cuh)) | one global pipeline | split: **Pipeline** graph + **SOP** keyed by class | 2,3 |
-| `JobIssuer` snapshot read ([scheduler_daemons.cu:345](../../../../src/scheduler_daemons.cu)) | global snapshot | select SOP by buffer class; stamp successor via Pipeline | 2,3 |
-| Op dispatch `switch` ([func_registry.cuh:24](../../../../include/func_registry.cuh)) | `switch(FuncType)` | **paired** SOP + WorkerOp registries; WorkerOp body+descriptor; Tier-1 switch behind the ABI | 3,4 |
-| Output write (inside compute func, e.g. `MatrixSum` `job->output=...` [matrix_sum.cu:29](../../../../src/kernels/matrix_sum.cu)) | written by the compute func | moved into the **wrapper**: `WriteLocal` / `WriteRemote` (table-driven dst ∈ device HBM \| mapped host DRAM) | 4,5,6 |
-| Hardcoded dims (`EXPERT_DIM_0`/`EXPERT_DIM_1`, square) ([gemm.cu:23](../../../../src/kernels/gemm.cu) `K=EXPERT_DIM_0; N=EXPERT_DIM_1`; scoreboard col arrays sized `EXPERT_DIM_1/COL`) | compile-time square | runtime *used extent* from descriptor `dim_rule` (arrays stay upper-bound-sized) | 4 |
-| `Job` ([buffer_types.cuh:223](../../../../include/buffer_types.cuh)) | single `input`, square coords | per-op `TileCtx`; `out_mode` label (`WriteLocal`/`WriteRemote`); output ptr may be peer-mapped | 4,5 |
-| `MonitorAndMoveData` host feeder ([io_interface.cu](../../../../src/io_interface.cu)) | host DataFeeder | device Sender mirror = worker-direct-write (host path kept as PCIe fallback) | 5 |
+Five ops, two planes, **one shape**: thin wrappers own lifecycle; a device-resident registry owns the
+per-op leaves.
 
-**Invariants preserved:** one Job = one independent tile; JobIssuer/WaitList/SBW promotion core;
-the scoreboard dependency kinds (`TileLocal/RowStripe/CrossStripe/FullBarrier`); SBW's
-completion→`B_READY` flip.
+```
+DATA plane :  Pipeline ─▶ JobIssuer + PersistentCore ─registry─▶ {SOP, WorkerOP}
+CTRL plane :  Trigger  ─▶ Requester+Tracker + Provider+Tracker ─registry─▶ {RequestOP, GrantOP}
+```
 
-**Target models (model-neutral core).** The 5a spine is **dim-agnostic** — all dims flow at runtime
-via `dim_rule`/`ModelConfig`, never compiled in. Concrete model/dtype/server specifics live in the
-**milestone** plan, not here (that is the `doc/architecture` ↔ `doc/milestone` split: rationale vs
-evidence/ops). Per
-[vllm_comparison_plan.md](../../../milestone/2026-07-31-eplb-comparison-evidence-pack/vllm_comparison_plan.md):
-- **DeepSeek-V2-Lite is dropped** as a comparison target (too old). Any DeepSeek-based scripts —
-  including the current default dims in `scripts/eplb_sim/ffn_reference.py` — are **scaffolding /
-  reference only**.
-- **Debug target: `Qwen/Qwen3.6-35B-A3B`** (fast bring-up, kernel/trace validation). **Main target:
-  `Qwen/Qwen3.5-122B-A10B`** (EP/EPLB evidence).
-
-**Decision D0 (revised):** the FFN/Combine golden is **parameterized**; run it with the **active
-target's** dims — **Qwen3.6** for kernel-correctness bring-up, **Qwen3.5** for the main path — sourced
-from the model adapter/manifest at the 5b loader. The architectural docs name **no** concrete dims;
-the testbed model is Qwen, not DeepSeek-V2-Lite. (`ffn_reference.py` must be re-parameterized to the
-Qwen config — tracked on the milestone side.)
-
-**Decisions D1–D5 (2026-06-17 design session).**
-- **D1 — Dual paired registries.** SOP (scheduling) and WorkerOp (compute) are registered as a pair
-  per op; `JobIssuer` and `PersistentCore` are thin dispatchers. (§1; Steps 3+4.)
-- **D2 — Two-contract worker.** Compute body is pure; the **wrapper** (PersistentCore) owns
-  input-resolve + output-route. Output-writing moves out of the compute func into the wrapper. (Step 4.)
-- **D3 — Output routing modes.** `WriteLocal` / `WriteRemote` (+ bulk-send/local-regroup `LocalScatter` regroup),
-  table-driven; dst ∈ {peer device HBM, pinned+mapped host DRAM}. Host dst = fallback. (Steps 4–6.)
-- **D4 — Dynamic dispatch in the wrapper, not a planner round.** Routing's logical barrier is resolved
-  at the routing job's output time. Supersedes the earlier "second issue round." (Step 6.)
-- **D6.1 — Dispatch = bulk-send/local-regroup dispatch (locked 2026-06-16).** Per-sender **bulk send to a reception block** +
-  **local regroup** into uniform `max_batch` `ExpertGrouped` slabs. Skew-robust (no per-token remote
-  atomic), uniform-slab allocator (Step 1, no buddy/paging/thread). Drops per-expert-bump dispatch (per-expert remote
-  bump + paged region). (Step 6 §1b.)
-- **D5 — Order: ABI-extract first.** Build the clean spine (Steps 1–4 incl. the WorkerOp ABI) before
-  the FFN feature work; the fused `ExpertFFN` is the ABI's **first client**, not a pre-ABI hardcode.
-- **D0 (allocator) — slab now, buddy/paging later.** DataBlocks use a contiguous **slab allocator**
-  (`Claim/Release`, uniform sizes via `max_batch` cap + short lifetime → no fragmentation, no thread);
-  true scattered-paging is reserved for **KV-cache (5b)**. (Step 1 §3b.)
+- **Pipeline** — host-loaded graph over registered SOPs. Answers: which stage/class next; legal
+  transitions; how data advances. Does NOT answer: how jobs issue, how kernels run, how coordination
+  happens.
+- **SOP** — stage issuing policy (keyed by `BlockClass`): JobQueue/Waitlist membership, dependency
+  labels, scoreboard expectations, WorkerOP id per job, stage-local fanout.
+- **WorkerOP** — computation execution contract (keyed by op id): worker fn, payload ABI, tile/block
+  interpretation, compute-side I/O, completion semantics. Pure body + descriptor.
+- **RequestOP** — requester-side policy hooks: when help is needed (via the trigger), what
+  `RequestRecord` to publish, how to interpret observed grants, when to retract, and what state-aware
+  advancement conditions hold. It does **not** own the `CR_*` state machine.
+- **GrantOP** — provider-side policy hooks: which `RequestRecord`s are eligible, whether the provider can
+  satisfy, what to claim, what `TransportAction`s or direct-write intents to propose, how to
+  drain/revoke/finalize, and what state-aware advancement conditions hold. It does **not** own the `CG_*`
+  state machine or transport (§4).
 
 ---
 
-## 5. Doc map
+## 3. Coordination state machines
 
-- This overview — spine architecture + step DAG.
+Trackers are **runtime executors**. They own the durable state machines and advance each active record by
+at most one legal step per scan. RequestOP/GrantOP hooks are state-aware policy leaves that tell the
+runtime whether a step is enabled, which payload/action to propose, and whether retraction/drain should
+start.
+
+Requester loop:
+```
+evaluate RequestOP trigger
+if needed, post RequestRecord / coord_req_id
+scan active local RequestRecords
+advance each runtime-owned CR_* state by one legal step if possible
+apply RequestOP retraction contract where applicable
+repeat
+```
+
+Provider loop:
+```
+scan open RequestRecords
+evaluate GrantOP eligibility / can-take hook
+claim/take if possible
+scan active GrantRecords
+invoke GrantOP conduct hook for the current CG_* state
+advance each runtime-owned CG_* state by one legal step if possible
+apply GrantOP retraction/drain contract where applicable
+repeat
+```
+
+The state transition itself is runtime-defined:
+```
+(state, record, hook_result, action_completion) -> next_state
+```
+
+The hook shape is narrower:
+```
+(runtime_state, record, observed_context) -> decision / action proposal / retraction signal
+```
+
+**Adding a coordination protocol = register one RequestOP + one GrantOP (+ a CoordTrigger for a new
+condition) — touch no daemon.**
+
+**Asymmetry vs the data plane is deliberate.** A data-plane SOP genuinely *is* its stage's issuing
+policy (rich); a buggy SOP only mis-schedules its own stage (local blast radius). A buggy coordination
+*state machine* could corrupt cross-device state (global blast radius). So coordination keeps the SM
+**runtime-owned** and narrows the OPs to hooks — deadlock/drain/retraction correctness is guaranteed by
+the runtime, never delegated to a user op.
+
+---
+
+## 4. CoordTransportService — managed-transport executor
+
+A coordination-owned executor for transports needing a **managed channel** (a host runtime call or a
+device-side queue). The fork is **driver, not link type**: can the runtime select a direct peer write that
+the worker/wrapper performs inline, or does it need a managed runtime call?
+
+| Transport | Driver | Executor | Service? |
+|---|---|---|---|
+| Intra-node P2P **direct access** | raw device store | data plane: compute **worker**; control plane: **Provider Daemon** — both call the substrate `PeerWrite` (§1.1) | **No** — direct |
+| Intra-node P2P **host-init** (`cudaMemcpyAsync`) | host runtime call | CoordTransportService | **Yes** |
+| Inter-node **RDMA** (host- or device-triggered) | managed queue | CoordTransportService | **Yes** |
+| **Host-staged** copy | host thread | CoordTransportService | **Yes** |
+
+The fork is **driver, not link type**: a raw device store the caller does inline, vs a managed runtime
+call/queue. The store **primitive** is single (substrate `PeerWrite`); only the **caller** differs —
+data-plane dispatch uses the compute worker, control-plane migration uses the Provider Daemon. Neither
+re-implements the fence/peer-map.
+
+```
+GrantOP either proposes:
+  (a) DirectWriteIntent(...)           // runtime validates → Provider Daemon calls substrate PeerWrite (direct P2P)
+  (b) TransportAction(...)             // host-init P2P | RDMA | host-staged
+       → CoordTransportService selects transport (by peer reachability) + executes + publishes completion
+```
+The service owns: device-visible HBM/mailbox queues; host worker thread(s); `TransportAction`
+descriptors; completion publication; failure/retraction interaction; transport selection. Direct-access
+P2P never enters it. GrantOP owns neither managed transport nor the direct store; it proposes the legal
+movement intent for the current grant state.
+
+**KV-migration realization** (compute-aware coordination, absorbed here — not a special case):
+```
+GrantOP emits: [ FENCE_COMPUTE(slot_set),   // quiesce: pause JobIssuer for the slot-set
+                 MIGRATE(kv, src, dst),
+                 RESUME(slot_set) ]
+executor runs them in order
+```
+Requires the Wheel-1 observation **and** control surfaces (§1.4) — `FENCE_COMPUTE` is the control action the
+executor enforces against Wheel 1. KV-awareness lives in this realization's action vocabulary, **not**
+in the service layer. (5b.)
+
+---
+
+## 5. SDK model — not a fourth wheel
+
+Each wheel exposes its own surface; one shared subsection carries the registry plumbing.
+```
+Job Handling SDK:   REGISTER_SOP ; Pipeline graph builder / loader
+Computation SDK:    REGISTER_WORKER_OP ; worker payload ABI helpers
+Coordination SDK:   REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; Request/Grant descriptor helpers
+
+Shared registry plumbing (one mechanism):
+   REGISTER_* macro → __device__ fn-ptr symbol + host-side static registrar
+   host discovery → cudaMemcpyFromSymbol → InitRegistries() device upload (once, pre-launch)
+```
+No central file lists the ops. Adding an op = author a `.cu` against published `tapid/*.cuh` headers +
+one `REGISTER_*` line + recompile; **no core file is edited** (CI rejects a TU that includes a core
+header). Recompile is the floor — a `__device__` fn must link into the megakernel; no runtime `.so`.
+
+---
+
+## 6. Realizations — first clients on the substrate
+
+Not wheels — first clients that **cross** wheels and prove the substrate.
+
+- **Channel — device↔device comms.** Producer fills + flips status; consumer CAS-claims. Device↔device
+  uses **worker-direct-write** (a worker writes its output tile straight to a peer-mapped DataBlock; SBW
+  flips the **remote** status word). Forces two core primitives: a **system-scope completion fence** + a
+  **peer address map**. Non-P2P pairs fall back to host-staged. *Uses Computation + Coordination + Data
+  substrate.*
+- **Dispatch / Aggregate / Combine.** MoE's routing barrier (destination unknown until top-k) is
+  resolved **in the routing job's wrapper at output time**, not a second issue round. The wrapper groups
+  the batch **by destination device** (`N_DEVICES` buckets) and **bulk-sends** each chunk (remote
+  CAS-claim of one reception block + bulk `WriteRemote` + a clean `B_READY` flip). **No per-token remote
+  atomic** → skew-robust. Receiver gather-and-group SOP regroups into each expert's uniform `max_batch`
+  slab (packs sparse dense — the EPLB lever); FFN runs in-place; Combine scatters results home via the
+  return address. Backpressure = reception/slab free-list exhaustion. *Uses Job Handling + Computation +
+  Data substrate.*
+
+---
+
+## 7. Step DAG — build / verification order
+
+The module map (§1) is runtime ownership. The step DAG is build order. Each step depends at most on
+previous steps and is fully testable when done.
+
+```
+  Step 1  Data substrate (unified DataBlock pool) .......... (foundation)
+     ▼
+  Step 2  Pipeline setup route / graph ..................... Job Handling   (needs 1)
+     ▼
+  Step 3  SOP registry ..................................... Job Handling   (needs 1,2)
+     ▼
+  Step 4  WorkerOP ABI ..................................... Computation    (needs 1,3; ExpertFFN first client)
+     ▼
+  Step 5  RequestOP + GrantOP .............................. Coordination   (needs 4)
+     ▼
+  Step 6  SDK surfaces + shared registry plumbing .......... all wheels     (needs 3,4,5)
+     ▼
+  Step 7  Channel realization .............................. (needs 1,4; +5 for managed transport)
+     ▼
+  Step 8  Dispatch / Aggregate / Combine realization ....... (needs 1,3,7)
+```
+
+Step 7 dep nuance: **direct-P2P worker-direct-write needs only `1,4`** (substrate `PeerWrite` + the
+peer map — no coordination). The **managed-transport path** (host-staged fallback, host-init P2P, RDMA
+via `CoordTransportService`) additionally **needs `5`** (RequestOP/GrantOP + the service). Split Step 7
+accordingly if direct-P2P lands first.
+
+`CoordTransportService` abstraction lands with Step 5 (Coordination owns it); its first managed-transport
+realization lands with Step 7 (Channel).
+
+---
+
+## 8. Non-goals / boundaries (anti-drift)
+
+- Pipeline is **not** per-block (global graph over SOP entries).
+- SOP is **not** compute execution.
+- WorkerOP is **not** issuing policy.
+- RequestRecord is **not** a batch request (`coord_req_id` ≠ `batch_id`).
+- GrantOP does **not** own transport (proposes `TransportAction`s or `DirectWriteIntent`s).
+- CoordTransportService scope = **managed** transports only; direct-access P2P is caller-inline via
+  substrate `PeerWrite` (worker/wrapper for the data plane's `WriteRemote`; Provider Daemon for the
+  control plane, after a validated `DirectWriteIntent`).
+- Per-token `(seq_id,pos)` does **not** travel the dispatch bus (slot-resident).
+- Daemons are **identity-agnostic** (physical rows only).
+- Coordination is **service-level**: **compute-body-agnostic** but **resource-type-aware** (expert
+  weights / KV blocks / slots); EPLB + KV migration are realizations, not exceptions.
+- SDK is **not** a fourth runtime subsystem.
+- Step files are **not** architectural modules.
+- Model **weights** are **not** in the role-flipped DataBlock pool (substrate persistent region, §1.1).
+- The expert-location map is **not** lock-free-read-uncontrolled — reads are **version-checked** against
+  W3 migration writes (§1.1).
+- The `PeerWrite` primitive is **not** re-implemented per caller (one substrate fn; §1.1, §4).
+- The W3→W1 coupling is **not** purely read-only — a reserved **issue-fence control** surface exists (§1.4).
+- 5a does **not** recover from faults — **fail-stop**; HealthMonitor is deferred (§1.5).
+
+---
+
+## 9. Open design points
+
+1. Exact `RequestRecord` / `GrantRecord` state enum (beyond the existing `CR_*` / `CG_*`).
+2. `TransportAction` descriptor vocabulary (`MIGRATE_EXPERT`, `FENCE_COMPUTE`, `RESUME`, …).
+3. Coord executor layout: one warp per `CoordType`, or configurable lanes? (Caps max concurrent
+   coordinations — acceptable if stated.) Includes the **Requester+RequestTracker merge** option — one
+   warp cycling `trigger→post→track→retract` rather than two daemons — a per-`CoordType` implementation
+   choice that does not change the §1.4 ownership.
+4. RequestOP/GrantOP pairing: allow one-sided registrations (ask-only / grant-only roles)?
+5. First `CoordTransportService` realization: serial host thread vs host worker pool.
+6. Window/round id for backpressure scoping, or is free-list exhaustion sufficient?
+   *Lean: free-list is enough; skip a window id.*
+7. `seq_id` width / source — client-assigned 64-bit vs TAPID-internal monotonic at ingest?
+   *Lean: client-assigned, monotonic fallback at ingest.*
+8. Expert-location map **versioning mechanism** — epoch counter vs seqlock vs double-buffer for the
+   W3-write / W1-W2-read consistency contract (§1.1). (Detail; the *contract* is decided, the mechanism is not.)
+9. **Weight region** layout + how migration rewrites it in place vs into a shadow slot (§1.1).
+10. `PeerWrite` signature + where the system-scope fence sits relative to the remote status flip
+    (§1.1; pinned down in Step 7).
+11. HealthMonitor (5b): liveness-signal granularity (per-daemon vs per-job) + timeout policy (§1.5).
+
+---
+
+## 10. Doc map
+
+- This overview — module map + extension contracts + step DAG (source of truth for the three-wheel model).
 - `DESIGN_step<N>_*.md` — scope, struct/file diffs, contract, test gate, open questions (per step).
-- `PROGRESS_step<N>_*.md` — fine-grained task checklist + status (per step).
-- [../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) — MoE compute design; input to step 4.
+- `PROGRESS_step<N>_*.md` — task checklist + status (per step).
+- [../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) — MoE compute design; input to Step 4.
 - [../GOVERNANCE.md](../GOVERNANCE.md) / [../PROGRESS.md](../PROGRESS.md) — phase-level.
+
+> **Per-step files not yet reconciled.** The step DESIGN/PROGRESS files still use the old framing
+> (single CoordOp, `request_id`, Step 5/6 split). This overview supersedes them for the three-wheel
+> model, the contract set, and the identity taxonomy; reconciling them is the next pass.

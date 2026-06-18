@@ -1,6 +1,6 @@
-# Phase 5a · Step 5 — Channel (worker-direct-write comms) (progress)
+# Phase 5a · Step 7 — Channel (worker-direct-write comms) (progress)
 
-**Status: NOT STARTED.** Design: [DESIGN_step5_channel.md](DESIGN_step5_channel.md).
+**Status: NOT STARTED.** Design: [DESIGN_step7_channel.md](DESIGN_step7_channel.md).
 **Blocked on:** Steps 1, 4. **Needs:** ≥2 GPUs on node.
 
 ## Task checklist
@@ -11,13 +11,13 @@
 
 ### B. Issue-side remote claim
 - [ ] JobIssuer CAS-claims a peer `B_CLEANED→B_FILLING` block (uses Step-1 CAS).
-- [ ] Backpressure: claim-fail → defer group (D5.1, no hard block).
+- [ ] Backpressure: claim-fail → defer group (D7.1, no hard block).
 - [ ] `BuildTileCtx`/`Job.output` resolves to peer base + tile offset.
 
 ### C. Completion ordering
 - [ ] `__threadfence_system()` in worker before done-count (`workers.cu`).
 - [ ] SBW acquire-load on completion; remote `B_READY` flip.
-- [ ] Decide D5.2 (`B_REMOTE_FILLING`?), D5.3 (fence granularity).
+- [ ] Decide D7.2 (`B_REMOTE_FILLING`?), D7.3 (fence granularity).
 
 ### D. Fallback
 - [ ] No-P2P pairs route via existing host feeder path.
@@ -34,7 +34,7 @@
 - [ ] Record commit + node result.
 
 ## Decisions log
-- (pending) D5.1, D5.2, D5.3, D5.4 (EPLB-coordinated map updates → Step 6).
+- (pending) D7.1, D7.2, D7.3, D7.4 (EPLB-coordinated map updates → Step 8).
 
 ## Notes
 - The win is bytes: direct-to-remote avoids the local round trip. If a Sender daemon creeps in for

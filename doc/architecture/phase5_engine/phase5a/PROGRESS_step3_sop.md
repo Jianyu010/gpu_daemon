@@ -18,8 +18,8 @@
 - [ ] **All-or-nothing block-set claim** at issue: `n_pingpong` scratch + `n_pinned` + sink(s); release+retry on partial.
 - [ ] Ping-pong = modulo over **claimed scratch** (`claimed_scratch[stage % n_pingpong]`, replaces `ibuf[stage%3]`).
 - [ ] PINNED = held source (residual); recycle only after consuming stage.
-- [ ] `fetch(SOP.fetch)` hook — `Single` impl now; `GatherByExpertWindow` stub → Step 6.
-- [ ] `fanout(SOP.fanout)` → stamps job `out_mode` — `SingleSink`/`WriteLocal` impl now; `BulkByDevice`/`LocalScatter` stub → Steps 4/6.
+- [ ] `fetch(SOP.fetch)` hook — `Single` impl now; `GatherByExpertWindow` stub → Step 8.
+- [ ] `fanout(SOP.fanout)` → stamps job `out_mode` — `SingleSink`/`WriteLocal` impl now; `BulkByDevice`/`LocalScatter` stub → Steps 4/8.
 - [ ] `InitScoreboard` driven by the selected SOP.
 
 ### C. Host load path
@@ -41,12 +41,13 @@
 - D3.1 (registry static vs host-loadable) — lean host-loadable.
 - D3.3 (tiling split SOP vs `dim_rule`) — finalize with Step 4.
 - D3.4 (fetch/fanout enums vs fn-ptr) — enums for 5a.
-- D3.5 (Gather window owner) — JobIssuer fetch step; body lands Step 6.
+- D3.5 (Gather window owner) — JobIssuer fetch step; body lands Step 8.
 
 ## Notes
 - **`n_in`/`n_out` are NOT fixed integers** (decided 2026-06-16): gather fan-in / dispatch fan-out are
   data-dependent. Declared as `FetchRule`/`FanoutRule` strategies; counts come from batch metadata
-  (pool scan / histogram) at issue. Dispatch fan-out = N independent 1-sink jobs, not one N-out job.
+  (pool scan / histogram) at issue. Dispatch fan-out is wrapper-side `BulkByDevice`: normal issued
+  tiles, then ≤ `N_DEVICES` bulk `WriteRemote` sends at output time; it is not SOP-level N-job fan-out.
 - **Scratch merged into the pool** (Step 1): the old "scratch stays in `ibuf`" task is gone — scratch
   is a claimed DataBlock role. Stages still name a bare `FuncType`; Step 4 attaches a descriptor to
   the same value (no field change). Don't hardcode dims in the SOP beyond batch shape.

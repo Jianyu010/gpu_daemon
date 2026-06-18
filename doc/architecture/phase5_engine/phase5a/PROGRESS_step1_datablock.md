@@ -6,8 +6,9 @@
 
 ### A. Types
 - [ ] Add `BlockClass` enum (`Legacy = 0`, `uint16_t`) + `BlockRole` enum (`Source/Sink/Scratch/Pinned`) to `buffer_types.cuh`.
-- [ ] Add `BackRoute` struct (`request_id, src_device, src_row, kv_loc`).
-- [ ] Define `DataBlock` (fields per design §2); keep legacy `func_type`/`directive_type`/`request_id`.
+- [ ] Add `BackRoute` struct (`batch_id, src_device, src_row, kv_loc`) — travelling return addr.
+- [ ] Add `TokenId` struct (`seq_id, pos`) — resident positioning side array (**D1.8**).
+- [ ] Define `DataBlock` (fields per design §2); add `token_id` ptr + `n_rows_meta`; keep legacy `func_type`/`directive_type`/`request_id`.
 - [ ] Remove `TokenInBuffer` / `TokenOutBuffer`; update `ScoreBoard.input/output` → `DataBlock*`.
 - [ ] **D1.1 resolved** (one pool), **D1.2 resolved** (back_route side arena) — implement per §3.
 
@@ -18,6 +19,7 @@
 ### C. Allocation (§3)
 - [ ] `DataBlock pool_blocks[POOL_SIZE]` device array + `pool[]` pointer array; each `matrix` = `cudaMalloc(BUFFER_SIZE)`, **stable base**.
 - [ ] Back-route arena `cudaMalloc(BackRoute[POOL_SIZE * N_ROWS_BUFFER])`; wire `block.back_route`.
+- [ ] Token-id arena `cudaMalloc(TokenId[POOL_SIZE * N_ROWS_BUFFER])`; wire `block.token_id` (**D1.8**, sibling to back-route arena).
 - [ ] Pick safe `POOL_SIZE` ≥ legacy + first-client FFN set (**D1.5**, finalized in Step 3).
 
 ### D. Daemon wiring
@@ -35,12 +37,13 @@
 - [ ] Load-time assert `cap_p−reserve_p ≥ per_batch_demand_p` (else config error, not hang).
 
 ### F. DeviceConfig / BatchContext (§6, §7)
-- [ ] `d_config`: drop `ti/to/ti_size/to_size` **and `ibuf[]`**; add `pool/pool_size` (per-pool) + back-route arena ptr + `credits`.
+- [ ] `d_config`: drop `ti/to/ti_size/to_size` **and `ibuf[]`**; add `pool/pool_size` (per-pool) + back-route arena ptr + **token-id arena ptr** + `credits`.
 - [ ] Confirm all other `d_config` fields untouched (migration table §6).
-- [ ] `BatchContext` left as-is (HBM-resident; Step 6 reuses) — no change.
+- [ ] `BatchContext` left as-is (HBM-resident; Step 8 reuses) — no change.
 
 ### G. Host interface
 - [ ] `DataFeeder` / `MonitorAndMoveData*` in `src/io_interface.cu` write `DataBlock` fields.
+- [ ] Feeder stamps `token_id[r] = {seq_id, pos}` at model ingest + sets `n_rows_meta` (**D1.8**; resident, set once).
 - [ ] Host claims a `B_CLEANED` block by CAS (mirror device claim).
 
 ### H. Tests
@@ -62,14 +65,19 @@
   meta in pinned-mapped DRAM, internal + `Reception` in HBM; data always HBM.
 - **D1.2 resolved** — back_route side arena.
 - D1.3 (`BlockClass` width = `uint16_t`; `MAX_BLOCK_CLASS` fixed in Step 2; class→SOP registry Step 3).
-- D1.4 (`B_REMOTE_FILLING`?) — defer → Step 5.
+- D1.4 (`B_REMOTE_FILLING`?) — defer → Step 7.
 - **D1.5 resolved (2026-06-18)** — all pool sizes are **compile-time constants** (prefill-only +
   stateless → fixed-size substrate). The pinned-DRAM **terminal pool** count is a compile-time
   constant (like `N_TOKEN_BUFFER`) = max concurrent pipeline terminals; the HBM work-pool size is
   bounded by `K_max` (admission credit). Tune by constant, not at runtime.
 - **D1.7 resolved (2026-06-17)** — **admission credit** for pipeline-wide deadlock-freedom (§3d):
   serialization + all-or-nothing claim alone is **insufficient** against held-pinned accumulation.
-- D1.6 (`ExpertGrouped` pre-allocated-per-local-expert vs free-list) — Step 6 measurement.
+- D1.6 (`ExpertGrouped` pre-allocated-per-local-expert vs free-list) — Step 8 measurement.
+- **D1.8 resolved (2026-06-18)** — per-token **resident** identity `TokenId{seq_id, pos}` as a
+  row-parallel side array (sibling to back-route arena), distinct from the **travelling** back-route.
+  Positioning (RoPE/mask/reassembly) reads it; never on the dispatch bus; feeder stamps at ingest.
+  Meaningful on layer-spine / terminal blocks; `ExpertGrouped` slabs need only `back_route`. (OVERVIEW
+  §1.1.1 / D12.)
 
 ## Notes
 - `ibuf` is **merged in** (decided 2026-06-16): scratch is now a claimed DataBlock role, not the

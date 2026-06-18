@@ -8,8 +8,18 @@ Collapse `TokenInBuffer` + `TokenOutBuffer` **and the intermediate scratch ring 
 **`DataBlock`** type, managed as a single per-device pool, claimed by status, with **roles**
 (SOURCE / SINK / SCRATCH / PINNED) assigned per issue round rather than baked into the type. Make the
 claim **CAS** so multiple writers (later: remote senders) are race-free. Add the fields the rest of
-5a needs: the program counter `(class, layer)`, the `expert_id` tag, and the per-row **back-route
-map** pointer.
+5a needs: the program counter `(class, layer)`, the `expert_id` tag, the per-row **back-route map**
+pointer (travelling return address), and the per-row **token-identity** side array (resident
+positioning — `seq_id`/`pos`).
+
+**Layout law — Struct-of-Arrays.** `matrix` is the *only* contiguous data plane: row `r` = token `r`'s
+vector, packed dense from 0, so a batch is a real matrix `[token_row_n × token_col_n]` for one GEMM
+(`matrix[r*C + c]`). **No per-token metadata is interleaved into `matrix`** (that would break the
+leading dimension). All per-token meta lives in **row-parallel side arrays keyed by `r`**: the
+back-route entry (travelling) and the token-identity entry (resident). "Dynamic batch" = a dense valid
+prefix `[0, token_row_n)` of a fixed-capacity slab; contiguity is re-established at each regroup by
+**packing** (Step 8 `LocalScatter` pops a dense slot via the `count` cursor, carrying the row's side
+arrays under the same permutation).
 
 This step is **structures + the fetch/claim mechanism only.** Pipeline/SOP semantics (who sets
 `class`, the block-set an SOP claims, the transitions) arrive in Steps 2–3; here `class`/`layer` are
@@ -39,15 +49,15 @@ makes the pool + roles + CAS exist.
 - `BlockRole` tag (SOURCE/SINK/SCRATCH/PINNED) carried on the claim wiring (the *roles* exist;
   the *block-set computation* is Step 3).
 - **Admission-credit atomic** (§3d) — `K_max` gate so the unified pool can't pipeline-deadlock.
-- Back-route arena reserved + allocated; field on the block (`nullptr` in Legacy; Step 6 populates).
+- Back-route arena reserved + allocated; field on the block (`nullptr` in Legacy; Step 8 populates).
 - `DeviceConfig` migration (see §6) + `BatchContext` disposition (see §7).
 - Keep the existing single-op e2e green on the new type.
 
 ### Out of scope (later steps)
 - Block-set sizing + all-or-nothing claim per SOP (Step 3).
 - Meaning of `class`/`layer` transitions (Step 2).
-- Remote/peer claim + system-scope fence (Step 5 — the CAS lands here; the fence does not).
-- Dispatch populating the back-route map (Step 6).
+- Remote/peer claim + system-scope fence (Step 7 — the CAS lands here; the fence does not).
+- Dispatch populating the back-route map (Step 8).
 - Sizing the scoreboard finished-arrays from `dim_rule` (Step 4 — see §8 for why 1–3 don't break).
 
 ## 2. The `DataBlock` type (proposed)
@@ -56,15 +66,20 @@ makes the pool + roles + CAS exist.
 enum class BlockClass : uint16_t { Legacy = 0 /* 5b/5c add AttnIn, NormRoute, ExpertIngress, ... */ };
 enum class BlockRole  : uint8_t  { Source, Sink, Scratch, Pinned };
 
-struct BackRoute {                   // per-row origin, for Combine scatter-home (Step 6)
-    uint64_t request_id;
-    uint32_t src_device;
-    uint32_t src_row;
+struct BackRoute {                   // per-row TRAVELLING return address, for Combine scatter-home (Step 8)
+    uint64_t batch_id;               // client/correlation key (was per-buffer request_id; renamed per taxonomy)
+    uint32_t src_device;             // = home_device
+    uint32_t src_row;                // = home_row
     uint32_t kv_loc;                 // reserved for decode (5b+); 0 in prefill
 };
 
+struct TokenId {                     // per-row RESIDENT logical identity (positioning); D1.8
+    uint64_t seq_id;                 // which sequence
+    uint32_t pos;                    // position within the sequence (RoPE / mask / reassembly)
+};
+
 struct DataBlock {
-    float*   matrix;                 // pre-allocated HBM (cudaMalloc); STABLE base (Step 5 peer map)
+    float*   matrix;                 // pre-allocated HBM (cudaMalloc); STABLE base (Step 7 peer map)
     int32_t  epoch_id;
     uint32_t token_row_n;            // current logical rows  — updated at claim/stamp (§5)
     uint32_t token_col_n;            // current logical cols  — updated at claim/stamp (§5)
@@ -72,10 +87,11 @@ struct DataBlock {
     BlockClass block_class{BlockClass::Legacy};   // program counter (Step 2 drives transitions)
     uint16_t   layer_idx{0};
 
-    uint32_t   expert_id;            // gather key on the receiver (Step 6)
-    cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 6)
-    BackRoute* back_route;           // into the back-route arena; nullptr in Legacy (Step 6 fills)
-    uint32_t   n_back_route;
+    uint32_t   expert_id;            // gather key on the receiver (Step 8)
+    cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)
+    BackRoute* back_route;           // per-row TRAVELLING return addr; into the back-route arena; nullptr in Legacy (Step 8 fills)
+    TokenId*   token_id;             // per-row RESIDENT identity; into the token-id arena; nullptr in Legacy (D1.8)
+    uint32_t   n_rows_meta;          // valid length of both side arrays (≤ N_ROWS_BUFFER)
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};
@@ -94,7 +110,7 @@ struct DataBlock {
 - **DataBlock structs live in a device array** `DataBlock pool_blocks[POOL_SIZE]`, with `pool[]` a
   pointer array into it — same shape as today's `ti[]`/`to[]`. Each `block.matrix` is a `cudaMalloc`
   HBM region of the **max** block byte size (`BUFFER_SIZE`). Bases are **stable** for the device's
-  lifetime → satisfies Step 5's peer address map (it maps to these bases).
+  lifetime → satisfies Step 7's peer address map (it maps to these bases).
 - **All pool sizes are compile-time constants (decided 2026-06-18).** Prefill-only + stateless →
   every block is short-lived, so the substrate is **fixed-size**, not dynamically grown. In
   particular the **pipeline-terminal pool** (host-facing model input/output, pinned-DRAM meta) has a
@@ -105,7 +121,15 @@ struct DataBlock {
   `ti_size + to_size + (MAX_BARRIER_FREE_DEPTH+1)` so legacy + first-client FFN fit.
 - **Back-route arena**: one `cudaMalloc` `BackRoute arena[POOL_SIZE * N_ROWS_BUFFER]`; `block.back_route`
   points at `arena + block_idx * N_ROWS_BUFFER` (max rows per block). Reserved in Step 1; written by
-  the gather in Step 6. **D1.2** resolved → side arena.
+  the gather in Step 8. **D1.2** resolved → side arena.
+- **Token-id arena** (D1.8): a sibling `cudaMalloc` `TokenId arena[POOL_SIZE * N_ROWS_BUFFER]`;
+  `block.token_id` points at `arena + block_idx * N_ROWS_BUFFER`. Same SoA shape as the back-route
+  arena (row-parallel to `matrix`). **Resident, not travelling:** the feeder stamps `seq_id`/`pos` at
+  model ingest; the entry stays valid across the whole forward pass because the layer-spine row `r`
+  ping-pongs L→L+1 in place and Combine returns the MoE detour to the same `r`. Read only by attention
+  (RoPE/mask) and final output (reassembly); `nullptr` in Legacy. Internal-only FFN slabs
+  (`ExpertGrouped`) need just `back_route` — `token_id` is meaningful on the layer-spine / terminal
+  blocks. Reserved in Step 1; populated by the feeder + Step-8 gather.
 
 ## 3b. Sizing & the slab allocator (decided 2026-06-16)
 
@@ -121,7 +145,7 @@ surface never moves). Kernels keep flat `matrix[row*N+col]`.
 
 **Why slab, not buddy/paging (refactor-risk answer).** The MoE gather's two design rules make slabs
 **uniform**, which removes all allocator dynamism:
-- **`max_batch` hard cap + overflow→next-window** (Step 6) → every `ExpertGrouped` slab is the same
+- **`max_batch` hard cap + overflow→next-window** (Step 8) → every `ExpertGrouped` slab is the same
   size → a plain **free-list, atomic pop/push, zero external fragmentation**. No grow → no paging.
 - **Short slab lifetime** (gather→FFN→free, one pass) → **free the whole slab**; the unfilled tail
   `[count, max_batch)` is held briefly then released wholesale → **no partial-page return**, no bitmap,
@@ -130,11 +154,11 @@ surface never moves). Kernels keep flat `matrix[row*N+col]`.
 So **buddy buys nothing here** (sizes are uniform); keep buddy / true scattered-paging for **KV-cache
 (5b)**, where growth is genuinely unbounded. **No dedicated allocator thread:** the free-list *is* the
 distributor — `Claim`/`Release` are atomic pop/push by any worker/JobIssuer, local **or remote**
-(a remote sender pops from the peer's free-list = the Step-5 cross-device claim). A thread/daemon is
+(a remote sender pops from the peer's free-list = the Step-7 cross-device claim). A thread/daemon is
 only warranted for buddy-coalescing or partial-return — both deferred. Start **fixed-single-size**;
 swap in bucketed slabs when short-batch waste bites — free, anytime.
 
-### MoE-layer DataBlock classes (bulk-send/local-regroup dispatch, Step 6)
+### MoE-layer DataBlock classes (bulk-send/local-regroup dispatch, Step 8)
 | class | size | role | lifetime |
 |---|---|---|---|
 | `Reception` | **bucketed** to the bulk-send count | mixed-expert ingress (one per sender→device send); flips `B_READY` per arrival | short (until regroup) |
@@ -226,7 +250,7 @@ __device__ T* FetchBuffer(T* pool[], size_t n, BufferStatus want, BufferStatus s
 ```
 
 Single-writer call sites behave identically (CAS succeeds first try). Multi-writer correctness is
-what Step 5 relies on. **Note:** the single JobIssuer block serializes claims
+what Step 7 relies on. **Note:** the single JobIssuer block serializes claims
 ([scheduler_daemons.cu:332](../../../../src/scheduler_daemons.cu)) → this prevents the *concurrent-claim
 race* (two batches grabbing the same block) and the *partial-claim* hazard within one batch's
 all-or-nothing block-set. It does **not** prevent **pipeline-wide** deadlock (in-flight batches'
@@ -259,8 +283,8 @@ coarse producer/consumer on the unified pool** — identical to today's `DataFee
 is needed** — the `status` atom is already `thread_scope_system`, which is *why* it spans host↔device.
 The one (benign) difference: the host is not in the megakernel, so it can only do **whole-block (coarse)**
 ops — no per-token bump/scatter. That is fine: host I/O is the **bulk entry/exit** of the layer; the
-fine bump/regroup (Step 6) stays device-side. Same status machine, same atomic, different granularity
-+ initiator. (PCIe / no-P2P device pairs reuse this host-staged path as the Step-5 fallback.)
+fine bump/regroup (Step 8) stays device-side. Same status machine, same atomic, different granularity
++ initiator. (PCIe / no-P2P device pairs reuse this host-staged path as the Step-7 fallback.)
 
 ## 6. DeviceConfig migration (explicit — reviewer gap)
 
@@ -272,10 +296,10 @@ touches only the buffer arrays; everything else is **explicitly deferred** with 
 | `ti[] / to[] / ti_size / to_size` | **replaced** by the **per-regime pools** (§3c): a small pinned-mapped-DRAM **model-I/O pool** (keeps today's `cudaHostAllocMapped` meta) + **HBM** work/`Reception` pools |
 | `ibuf[MAX_BARRIER_FREE_DEPTH+1]` | **removed** (scratch now claimed from an HBM work pool) |
 | *(new)* `credits` | admission-credit atomic (§3d); `K_max` from the loaded program |
-| `sb[] / sb_size / peer_sb[]` | unchanged (Step 5 uses `peer_sb` pattern for the peer map) |
+| `sb[] / sb_size / peer_sb[]` | unchanged (Step 7 uses `peer_sb` pattern for the peer map) |
 | `batch_ctx` | unchanged — stays HBM-resident (see §7) |
 | `pipeline` (`PipelineDescriptor*`) | unchanged in Step 1; split into Pipeline+SOP in Steps 2–3 |
-| `router_map` (`ExpertRouterMap*`) | unchanged (Step 5/6 read it for dest resolution) |
+| `router_map` (`ExpertRouterMap*`) | unchanged (Step 7/8 read it for dest resolution) |
 | `local_eml / local_sem / local_expert_matrices` | unchanged (expert weights; Step 4 weight base) |
 | `jq / pq / ds / sbws / wsb / rt_cfg / hcq / haq / drain_sig / stop_flag` | unchanged |
 | `peer_crq / peer_hgl / local_cgl` | unchanged (coord) |
@@ -288,8 +312,8 @@ expert-map churn.
 `BatchContext` ([buffer_types.cuh:317](../../../../include/buffer_types.cuh): `version` +
 `n_tokens_per_expert[MAX_EXPERT_ID]`) **stays a separate HBM-resident struct** (`d_config.batch_ctx`).
 It is **not** merged into `DataBlock` and **not** into the SOP: it is per-*batch* routing metadata,
-written by routing/histogram (Step 6) and read by the dispatch planner. Step 1 leaves it untouched;
-Step 6 reuses `n_tokens_per_expert` as the histogram output that drives the dispatch fan-out count.
+written by routing/histogram (Step 8) and read by the dispatch planner. Step 1 leaves it untouched;
+Step 8 reuses `n_tokens_per_expert` as the histogram output that drives the dispatch fan-out count.
 
 ## 8. ScoreBoard finished-arrays — why Steps 1–3 don't break (reviewer gap)
 
@@ -305,12 +329,12 @@ and correct. **Step 4 does not shrink the arrays**; it computes the *used extent
 
 | File | Change |
 |------|--------|
-| `include/buffer_types.cuh` | replace `TokenInBuffer`/`TokenOutBuffer` with `DataBlock`; add `BlockClass`, `BlockRole`, `BackRoute`; `ScoreBoard.input/output` → `DataBlock*` |
-| `include/device_config.cuh` | drop `ti/to/ti_size/to_size/ibuf`; add per-regime `pool/pool_size` + back-route arena ptr + `credits` (§6) |
+| `include/buffer_types.cuh` | replace `TokenInBuffer`/`TokenOutBuffer` with `DataBlock`; add `BlockClass`, `BlockRole`, `BackRoute`, **`TokenId`**; `ScoreBoard.input/output` → `DataBlock*` |
+| `include/device_config.cuh` | drop `ti/to/ti_size/to_size/ibuf`; add per-regime `pool/pool_size` + back-route arena ptr + **token-id arena ptr** + `credits` (§6) |
 | `include/scheduler_daemons.cuh` | `FetchBuffer` signature stays; impl → CAS |
 | `src/scheduler_daemons.cu` | `FetchBuffer` CAS; `JobIssuer`/`SBW` use `DataBlock`; **admission credit** (`fetch_sub` admit / `fetch_add` on complete); `InitOutBuffer`/`InitScoreboard` field renames; stage in/out wiring still uses ibuf-equivalent (legacy ring carved from pool until Step 3) |
 | `src/io_interface.cu` | host feeder writes `DataBlock` fields; claims `B_CLEANED` by CAS |
-| `src/device_agent.cu` | allocate per-regime pools — **`cudaHostAllocMapped` meta for the model-I/O pool, `cudaMalloc` for HBM pools** (§3c); matrices (HBM) + back-route arena; populate `d_config` pools + `credits` |
+| `src/device_agent.cu` | allocate per-regime pools — **`cudaHostAllocMapped` meta for the model-I/O pool, `cudaMalloc` for HBM pools** (§3c); matrices (HBM) + back-route arena + **token-id arena**; populate `d_config` pools + `credits` |
 | `tests/*` | rename in the existing tapid e2e; add the Step-1 unit test |
 
 ## 10. Test gate
@@ -337,5 +361,9 @@ New target: `make datablock-test ARCH=sm_89 && ./build/datablock_test` → PASS.
 - **D1.2 — back_route allocation.** *Resolved: side arena (§3).*
 - **D1.3 — `BlockClass` width / namespace.** *`uint16_t` reserves room; the class→SOP registry is
   Step 3; `MAX_BLOCK_CLASS` is fixed in Step 2 (§ Step-2 doc).*
-- **D1.4 — distinct remote-fill status** (`B_REMOTE_FILLING`)? *Defer to Step 5.*
+- **D1.4 — distinct remote-fill status** (`B_REMOTE_FILLING`)? *Defer to Step 7.*
 - **D1.5 — `POOL_SIZE`.** Finalize with Step 3's per-SOP block-set; Step 1 picks a safe lower bound.
+- **D1.8 — per-token identity side array (resolved 2026-06-18).** Add `TokenId{seq_id, pos}` as a
+  row-parallel **resident** side array (sibling to the back-route arena), distinct from the travelling
+  back-route. Positioning (RoPE/mask/reassembly) reads it; it never rides the dispatch bus. Reserved
+  in Step 1, populated by the feeder at ingest. (Per OVERVIEW §1.1.1 / D12.)

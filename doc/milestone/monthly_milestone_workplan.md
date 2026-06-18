@@ -6,8 +6,8 @@
 - 你作为主架构工程师，负责项目主干、关键 ABI、集成节奏、技术取舍和最终验收。
 - TAPID 已有基础包括：GPU persistent daemon/worker、CoordSystem、ExpertShare/EPLB 基础、RuntimeConfig、PipelineDescriptor、IPC service、Python client 等。
 - 模型选择固定为：
-  - 早期调试模型：`Qwen/Qwen3.6-35B-A3B`。轻量、迭代快，用于单层、kernel、loader、HF oracle 和端到端 bring-up。
-  - 7 月 EPLB 严肃目标与最终主展示模型：`Qwen/Qwen3.5-122B-A10B`。规模足够大，EP/EPLB 有意义，适合作为 TAPID 对比 vLLM 的主要证据模型。
+  - 早期调试模型：`Qwen/Qwen3.6-35B-A3B`。轻量、迭代快，用于单层、kernel、loader、HF oracle、MoE 层 bring-up 和端到端 bring-up。
+  - EPLB 严肃目标与最终主展示模型：`Qwen/Qwen3.5-122B-A10B`。规模足够大，EP/EPLB 有意义，适合作为 TAPID 对比 vLLM 的主要证据模型。7 月不再把它作为硬性完成目标，而是在 5a architecture/registry 稳定后进入严肃 evidence path。
 - TAPID core 必须保持模型无关。Qwen3.6 与 Qwen3.5 的结构差异通过 adapter/manifest 吸收，不允许把某个 checkpoint 的细节写死进 runtime 主干。
 - 最终验收平台以 Ascend NPU 为准。GPU 路线用于快速开发、正确性参考、EPLB 早期证据和 vLLM 对比基线；从 9 月开始，所有核心 runtime/adapter/kernel 工作都必须同步考虑 Ascend 落地，11 月最终 evidence pack 应包含 Ascend NPU 上的 TAPID 运行结果。
 
@@ -17,8 +17,9 @@
 
 | 截止日期 | 月度目标 | 目标简述 | 最重工作 / 最大风险 |
 |---|---|---|---|
-| 2026-07-31 | GPU 上完成 TAPID vs vLLM 的真实 EPLB 对比 | 以 Qwen3.5-122B-A10B 为严肃目标，构造/捕获 MoE routing 负载，在 GPU 上比较 TAPID EPLB 与 vLLM 在 skewed expert load 下的表现；Qwen3.6-35B-A3B 用于早期 trace/debug。 | 公平且可信的 benchmark 方法；把现有 ExpertShare/CoordSystem 接到真实 MoE 负载与可解释指标上。 |
-| 2026-08-31 | 完成 Ascend C NPU 初步机制验证，同时完成 GPU 单层推理内部门槛 | Ascend 侧验证 P2P、Host-Device、on-device daemon-worker、host action 等机制是否可映射；GPU 侧完成 Qwen3.6 单层 MoE/attention 关键路径 bring-up。 | Ascend 机制不确定；GPU inference ABI 若未冻结，会阻塞 9 月全链路，也会让后续 NPU port 变成重写。 |
+| 2026-07-15 | Phase 5a architecture freeze | 冻结 DataBlock/Pipeline/SOP/WorkerOP/RequestOP/GrantOP/SDK 的所有权边界、状态机责任、注册约定和关键 D-decisions；允许实现有 bug，但不再做概念级重排。 | 继续在 daemon 内部改策略会破坏“develop around TAPID, not inside it”的并行边界。 |
+| 2026-07-31 | Registry-driven E2E smoke path | 用简单函数填充 Pipeline/SOP/WorkerOP/RequestOP/GrantOP registry，证明无需修改 daemon/core 即可跑通一条端到端路径；同时保留 HF oracle、vLLM baseline、Qwen trace 的准备工作。 | 5a 步骤多且互相依赖；如果 registry/SDK 约定不收敛，P2/P3/P4 无法按 convention 并行。 |
+| 2026-08-31 | 完成 TAPID-native MoE 层 + Ascend C NPU 初步机制验证 | GPU 侧完成 Qwen3.6-A3B 路径上的 MoE dispatch/combine/ExpertFFN capability test；Ascend 侧验证 P2P、Host-Device、on-device daemon-worker、host action 等机制是否可映射，并留下可继续开发的 skeleton。 | MoE 层若没有跑在 5a registry spine 上，后续 EPLB/vLLM evidence 会回到 demo；Ascend 机制不确定会拖累最终平台。 |
 | 2026-09-30 | TAPID 完成小 MoE 模型 full-loop inference，并启动 Ascend NPU 主干迁移 | TAPID 在 GPU 上用 Qwen3.6 跑通完整 forward/prefill loop，同时把 runtime ABI、adapter、部分 kernel wrapper 和 daemon-worker 骨架迁到 Ascend。 | attention、MoE routing/combine、layer loop、HF 对齐调试与 NPU 抽象迁移同时汇合，容易形成集成拥塞。 |
 | 2026-10-31 | 完成主要组件优化、多精度 correctness，并形成 Ascend NPU 可运行候选 | FP32/BF16/FP16 correctness matrix 基本稳定；GPU 作为 reference，Ascend NPU 上完成 Qwen3.6 关键路径或 full-loop 候选；Qwen3.5 进入 NPU 资源/placement 压测。 | 数值漂移定位、GPU/NPU 行为差异、Ascend kernel/daemon 稳定性、性能优化引入 correctness regression。 |
 | 2026-11-30 | 在 Ascend NPU 上完成最终 benchmark、对比、报告和后续规划 | 最终验收以 Ascend NPU 上的 Qwen3.5-122B-A10B TAPID 为主：本地模拟真实 traffic，prompts in、prefill first token out，测 latency/throughput，并与 vLLM/GPU reference 对比，形成最终 evidence pack；Qwen3.6 保留为 debug/regression/fallback。 | Ascend benchmark 公平性、可复现性、稳定性；最后阶段发现 NPU 平台级性能或正确性问题。 |
@@ -51,37 +52,42 @@ AI agents 的定位：
 
 ---
 
-## 2. 2026 年 7 月：GPU EPLB 真实对比
+## 2. 2026 年 7 月：Phase 5a architecture freeze + registry E2E
 
 ### 2.1 月底目标
 
-到 2026-07-31，完成 GPU 上 TAPID 与 vLLM 的 EPLB 对比。目标模型以 `Qwen/Qwen3.5-122B-A10B` 为主，使用其 MoE 规模和 expert 分布构造严肃工作负载；`Qwen/Qwen3.6-35B-A3B` 用于更快的早期调试和 trace 管道验证。
+到 2026-07-15，完成 Phase 5a architecture freeze：DataBlock substrate、Job Handling、Computation、Coordination 三个 wheel 的所有权边界固定；Pipeline、SOP、WorkerOP、RequestOP、GrantOP 五个 extension contracts 的职责固定；CoordRequester/CoordRequestTracker/CoordProvider/CoordGrantTracker 继续拥有 `CR_*`/`CG_*` lifecycle，RequestOP/GrantOP 只做 state-aware policy leaves。
 
-本月目标不是完成 TAPID 全 LLM 推理，而是证明 TAPID 现有的 device-initiated coordination / ExpertShare / EPLB 机制能在真实 MoE 负载形态下产生可测优势。
+到 2026-07-31，完成 registry-driven E2E smoke path：用简单函数填充 Pipeline/SOP/WorkerOP/RequestOP/GrantOP registry，证明工程师可以按照 TAPID convention “develop around TAPID, not inside it”。本月目标不是完成 TAPID 全 LLM 推理，也不再把 Qwen3.5-122B-A10B 的严肃 EPLB/vLLM 对比作为硬门槛；7 月的成功标准是 architecture/API 收敛和可并行开发边界成立。
 
 ### 2.2 骨干工作
 
-1. 固定 benchmark 方法：
-   - 明确 vLLM baseline 版本、启动参数、GPU 拓扑、batch/seq/prompt 分布。
-   - 明确 TAPID EPLB 指标：expert load skew、迁移触发延迟、迁移完成延迟、吞吐恢复、stall 时间、GPU 利用率。
-   - 明确哪些比较是 full vLLM serving，哪些是 MoE/replay 层面对比，避免口径混乱。
+1. 完成 Phase 5a architecture freeze：
+   - 固定 DataBlock pool、resident token identity、travelling back-route、admission credit、host/device meta-pool 的职责。
+   - 固定 Pipeline/SOP/WorkerOP 的 data-plane 边界：Pipeline 只管 program transition，SOP 只管 issue/fetch/fanout policy，WorkerOP body 保持 pure body + descriptor。
+   - 固定 RequestOP/GrantOP 的 control-plane 边界：daemon 拥有 lifecycle 和状态机，registry 只承载 per-type policy leaves。
+   - 关闭关键 D-decisions；剩余不影响架构边界的问题只能作为实现细节进入 step progress doc。
 
-2. 建立 Qwen MoE trace/replay 管道：
-   - 从 Qwen3.6 先跑通 router trace/debug。
-   - 将 workload 映射到 Qwen3.5-122B-A10B 的 expert 规模与 top-k 形态。
-   - 支持 balanced、mild skew、heavy skew 三类输入。
+2. 跑通 registry-driven E2E smoke path：
+   - Pipeline graph 能 host-load 或以等价方式注入。
+   - 一个简单 SOP 能从 DataBlock 取源、申请 sink/scratch、发出 job 并 stamp successor。
+   - 一个简单 WorkerOP 能通过 registry 被 PersistentCore 调用。
+   - 一对简单 RequestOP/GrantOP 加 CoordTrigger 能通过 registry 跑完 request/grant lifecycle，而不修改四个 coord daemons。
+   - 形成最小 SDK 使用样例：新 `.cu` 只 include TAPID SDK header + 注册宏，即可参与 E2E。
 
-3. 接通 TAPID EPLB 实测路径：
-   - 让现有 CoordSystem/ExpertShare 输出可观测事件。
-   - 记录 request、grant、host action、migration done、router map update 等时间线。
-   - 确保 benchmark 可重复运行。
+3. 保留 benchmark/correctness 早期准备：
+   - HF oracle skeleton 可运行，先服务 Qwen3.6-A3B 单层和 MoE 层 bring-up。
+   - vLLM baseline 环境和命令记录下来，但不要求 7 月完成严肃 comparison。
+   - Qwen3.6/Qwen3.5 router trace 格式先定草案，避免后续 adapter/benchmark 重新返工。
 
-4. 形成 7 月 evidence pack：
-   - benchmark 命令、环境说明、原始日志、解析脚本、图表和简短结论。
+4. 文档与验收材料：
+   - `phase5a/OVERVIEW.md` 与 step progress docs 对齐，不再出现相互矛盾的所有权描述。
+   - 记录 architecture freeze 的 commit、剩余 bug、风险和不再允许随意改动的边界。
+   - 输出 registry E2E 的命令、日志和简短结论。
 
 ### 2.3 人力估计
 
-约 3-4 人月。AI agents 可显著减少脚本、日志解析、图表和重复 glue code，但 benchmark 方法、公平性和关键 runtime 接入仍需人工主导。
+约 3-4 人月。AI agents 可显著减少 step scaffolding、测试样例、SDK 样例和文档整理，但 architecture freeze、ABI 边界、状态机职责和 registry convention 必须由主架构工程师亲自把关。
 
 预估新增代码量：约 2k-3.5k LoC。
 
@@ -89,22 +95,22 @@ AI agents 的定位：
 
 | 人员 | 任务 |
 |---|---|
-| P1：你 | 定义 EPLB comparison 口径；接入 TAPID runtime 事件；冻结 7 月 benchmark 的“可声明结论”；review 所有会影响主干 ABI 的改动。 |
-| P2 | 增加 GPU 侧 MoE replay/counting 支持；补齐必要的 expert-load counter；保证 replay kernel 足够稳定可测。 |
-| P3 | 搭建 Qwen3.6/Qwen3.5 router trace 格式；用 HF 侧脚本生成/验证 expert 分布；准备后续 adapter 所需的 tensor-name 观察。 |
-| P4 | 搭建 vLLM baseline 和 benchmark runner；输出 latency/throughput/utilization 数据；整理 7 月 evidence pack。 |
+| P1：你 | 冻结 5a architecture/API；关闭关键 D-decisions；确保 daemon lifecycle 与 registry policy 的边界不再漂移；验收 registry E2E。 |
+| P2 | 准备 WorkerOP first clients 和 kernel/reference scaffolding；确保 FFN/MoE compute body 能贴合 pure body + descriptor ABI。 |
+| P3 | 搭建 HF oracle skeleton、Qwen3.6/Qwen3.5 trace 草案、adapter 观察表；提前暴露 `WeightRole`/`TensorDesc` 压力。 |
+| P4 | 搭建 vLLM baseline 与 benchmark runner 的可复现环境；同时协助 registry E2E 日志、命令和 evidence 整理。 |
 
 ### 2.5 本月最大风险
 
-最大风险是 benchmark 口径不清：如果 TAPID 测的是 MoE replay，而 vLLM 测的是完整 serving，必须在报告中明确“比较的是 EPLB 机制效果”，不是完整 engine 的吞吐胜负。7 月的目标是证明 TAPID architecture differentiator，不是提前完成 11 月最终 benchmark。
+最大风险是把 7 月继续当成 demo/evidence month，而不是 architecture/API convergence month。如果 registry E2E 没有证明“新增功能只注册 op，不改 core daemon”，P2/P3/P4 进入 8-9 月后仍会被主干阻塞。7 月允许有 bug，但不允许所有权边界和 extension convention 继续漂移。
 
 ---
 
-## 3. 2026 年 8 月：Ascend C 机制验证 + GPU 单层门槛
+## 3. 2026 年 8 月：TAPID-native MoE 层 + Ascend C 机制验证
 
 ### 3.1 月底目标
 
-到 2026-08-31，完成 Ascend C NPU 的初步机制验证，并在 GPU 侧完成至少一个 Qwen3.6 单层推理内部门槛。Ascend 的目标是判断 TAPID 架构如何落地，而不是仅写一个可行性报告；GPU 单层门槛是为了保护 9 月 full-loop，同时为 NPU port 提供 reference。
+到 2026-08-31，完成 Ascend C NPU 的初步机制验证，并在 GPU 侧完成 TAPID-native MoE 层 capability test。MoE 层必须跑在 5a registry spine 上，覆盖 dispatch、local regroup、ExpertFFN、combine、back-route scatter 等关键路径；`Qwen/Qwen3.6-35B-A3B` 作为 A3/debug 路径用于快速验证。Ascend 的目标是判断 TAPID 架构如何落地，而不是仅写一个可行性报告。
 
 ### 3.2 骨干工作
 
@@ -117,7 +123,14 @@ AI agents 的定位：
    - 输出“可直接映射 / 需要改造 / 不可行或高风险”的机制矩阵。
    - 形成最小 NPU runtime skeleton 的目录、编译和运行约定，避免 9 月从零搭框架。
 
-2. 冻结 TAPID inference ABI：
+2. TAPID-native MoE layer capability：
+   - Trace-fed routing table，暂不要求 5b on-device router。
+   - Dispatch 使用 bulk-send/local-regroup 路径，避免 per-token remote atomic hot spot。
+   - ExpertFFN 通过 WorkerOP ABI 跑 gate/up/SwiGLU/down。
+   - Combine 完成 weighted scatter-add、shared expert/residual 预留或最小实现、back-route 返回。
+   - 输出可与 `ffn_reference.py` 或等价 numpy/PyTorch oracle 对齐的 MoE 层结果。
+
+3. 冻结 TAPID inference ABI 的生产化子集：
    - `ModelConfig`
    - `TensorDesc`
    - `WeightDesc` / `WeightRole`
@@ -126,14 +139,14 @@ AI agents 的定位：
    - layer-loop contract
    - adapter/manifest 边界
 
-3. GPU 单层 bring-up：
-   - Qwen3.6 的单层 attention + MoE FFN 数据流。
+4. GPU 单层 bring-up 准备：
+   - Qwen3.6 的单层 attention + MoE FFN 数据流设计和最小路径。
    - per-kernel reference tests。
    - HF layer-wise oracle 能读出对齐目标。
 
 ### 3.3 人力估计
 
-约 4-5 人月。Ascend 约 1.5-2 人月，GPU inference ABI + 单层 bring-up 约 2.5-3 人月。由于最终验收在 Ascend，8 月的 Ascend 产出必须是可继续开发的 skeleton 和风险矩阵，不只是实验日志。
+约 4-5 人月。Ascend 约 1.5-2 人月，TAPID-native MoE 层 + inference ABI 约 2.5-3 人月。由于最终验收在 Ascend，8 月的 Ascend 产出必须是可继续开发的 skeleton 和风险矩阵，不只是实验日志。
 
 预估新增代码量：约 3k-5k LoC。
 
@@ -141,17 +154,17 @@ AI agents 的定位：
 
 | 人员 | 任务 |
 |---|---|
-| P1：你 | 主持 inference ABI freeze；把 CUDA/TAPID 概念映射到 Ascend 概念；决定哪些抽象必须 architecture-neutral；review 单层数据流；定义 GPU reference 与 Ascend acceptance 的边界。 |
-| P2 | 实现/验证 RMSNorm、RoPE、SwiGLU、MoE FFN、attention prototype 的 standalone reference tests。 |
-| P3 | 完成 Qwen3.6 adapter 初版；实现 safetensors/manifest 到 `WeightRole` 的映射；搭建 HF 单层 oracle。 |
+| P1：你 | 主持 inference ABI freeze；把 CUDA/TAPID 概念映射到 Ascend 概念；验收 MoE 层是否真正跑在 5a registry spine 上；定义 GPU reference 与 Ascend acceptance 的边界。 |
+| P2 | 实现/验证 SwiGLU、MoE FFN、routing/combine 相关 kernel/reference；准备 RMSNorm、RoPE、attention prototype 的 standalone tests。 |
+| P3 | 完成 Qwen3.6 adapter 初版；实现 safetensors/manifest 到 `WeightRole` 的映射；搭建 HF/MoE 层 oracle。 |
 | P4 | 主导 Ascend C 机制测试；形成机制矩阵和风险报告；维护 vLLM/benchmark runner 不掉线。 |
 
 ### 3.5 本月最大风险
 
-最大风险是 8 月只完成 Ascend 报告，却没有完成 GPU inference ABI、单层门槛和 NPU skeleton。这样 9 月会同时面对 loader、kernel、ABI、layer loop、HF debug、NPU port，风险叠加。8 月必须有三个内部硬门槛：
+最大风险是 8 月只完成 Ascend 报告，或者只完成一个绕开 5a spine 的 MoE demo。这样 9 月会同时面对 loader、kernel、ABI、layer loop、HF debug、NPU port，风险叠加。8 月必须有三个内部硬门槛：
 
 - 2026-08-10 前后：inference ABI 冻结。
-- 2026-08-31：Qwen3.6 至少单层路径可跑、可对齐、可 debug。
+- 2026-08-31：TAPID-native MoE 层可跑、可对齐、可 debug。
 - 2026-08-31：Ascend NPU skeleton 可编译/可运行最小机制测试。
 
 ---
@@ -194,6 +207,11 @@ AI agents 的定位：
    - 建立 Ascend 侧 kernel wrapper / worker wrapper 的最小接口。
    - 将 daemon-worker、host action、队列状态机按 8 月结论迁入 skeleton。
    - 选择 2-3 个核心 op 做 NPU reference 对齐，优先选 norm、MoE FFN 或 routing/combine 中最能暴露数据流的部分。
+
+6. 恢复 EPLB/vLLM evidence path：
+   - 基于 8 月 TAPID-native MoE 层，而不是 isolated replay demo，重新定义 Qwen3.5-122B-A10B 的 EPLB comparison 口径。
+   - 保留 vLLM baseline、Qwen router trace、balanced/skewed workload 和 TAPID runtime events 的可复现脚本。
+   - 明确哪些结论是 MoE/EPLB mechanism-level，哪些结论需要等到 11 月 Ascend benchmark 才能声明。
 
 ### 4.3 人力估计
 
@@ -332,10 +350,10 @@ AI agents 的定位：
 | 日期 | 门槛 | 意义 |
 |---|---|---|
 | 2026-06-30 | Qwen3.6/Qwen3.5 模型选择、fallback、环境版本冻结 | 防止模型选择拖延到 adapter 阶段。 |
-| 2026-07-15 | vLLM baseline 和 HF oracle skeleton 可运行 | benchmark/correctness 从 7 月开始成熟。 |
-| 2026-07-31 | Qwen3.5-122B-A10B EPLB comparison evidence pack | 第一份严肃架构证据。 |
+| 2026-07-15 | Phase 5a architecture freeze | DataBlock/Pipeline/SOP/WorkerOP/RequestOP/GrantOP/SDK 边界固定；允许实现 bug，不允许概念级重排。 |
+| 2026-07-31 | Registry-driven E2E smoke path；HF oracle 和 vLLM baseline skeleton 可运行 | 第一份严肃架构证据是“无需改 daemon/core 即可扩展”的工程 convention，而不是提前完成 benchmark。 |
 | 2026-08-10 | TAPID inference ABI freeze | 保护 P2/P3/P4 并行，不让 9 月全员等主干。 |
-| 2026-08-31 | Qwen3.6 单层 GPU correctness gate | 保护 9 月 full-loop。 |
+| 2026-08-31 | TAPID-native MoE 层 GPU correctness gate | 保护 9 月 full-loop，并给 EPLB/vLLM comparison 提供真实 runtime substrate。 |
 | 2026-08-31 | Ascend NPU skeleton 可运行最小机制测试 | 防止最终验收平台到 10/11 月才真正开始。 |
 | 2026-09-15 | GPU N-layer loop 可运行，可逐层 dump；Ascend 主干迁移开始跑 reference case | 给 9 月底 correctness 和 NPU 迁移留调试时间。 |
 | 2026-10-15 | FP32 + BF16/FP16 correctness matrix 大部分通过；Ascend Qwen3.6 candidate 可测 | 给 10 月底优化和 NPU candidate 收敛留时间。 |
@@ -347,20 +365,22 @@ AI agents 的定位：
 
 为了让 4 人团队在 2026-11-30 前完成，必须明确以下控制线：
 
-1. 7 月 EPLB 目标是机制和架构证据，不是完整 TAPID serving。
-2. 8 月 Ascend C 是机制验证 + skeleton 起步，不是完整 NPU port，但必须给后续 port 留下可继续开发的代码主干。
-3. 9 月 full-loop 优先 GPU prefill/forward correctness，同时启动 Ascend 主干迁移；不追求 decode/KV/continuous batching 的完整生产形态。
-4. 10 月多精度优先 FP32、BF16、FP16，不扩展到量化全家桶；Ascend candidate 比 GPU 极限优化更优先。
-5. 11 月 benchmark 是 Ascend NPU 上的本地严肃 traffic 模拟，不接入真实线上服务；Qwen3.5-122B-A10B 是主验收模型，GPU/vLLM 作为 reference 和对照，不替代 NPU 验收。
-6. TAPID core 保持 model-neutral；Qwen3.6 与 Qwen3.5 差异只应扩大 adapter/manifest，不应导致 runtime 主干重写。
+1. 7 月目标是 architecture/API convergence + registry E2E，不是完整 TAPID serving，也不是严肃 EPLB/vLLM comparison。
+2. 8 月目标是 TAPID-native MoE 层和 Ascend C 机制验证；MoE 必须跑在 5a registry spine 上，不能退回 isolated demo。
+3. 8 月 Ascend C 是机制验证 + skeleton 起步，不是完整 NPU port，但必须给后续 port 留下可继续开发的代码主干。
+4. 9 月 full-loop 优先 GPU prefill/forward correctness，同时启动 Ascend 主干迁移；不追求 decode/KV/continuous batching 的完整生产形态。
+5. 10 月多精度优先 FP32、BF16、FP16，不扩展到量化全家桶；Ascend candidate 比 GPU 极限优化更优先。
+6. 11 月 benchmark 是 Ascend NPU 上的本地严肃 traffic 模拟，不接入真实线上服务；Qwen3.5-122B-A10B 是主验收模型，GPU/vLLM 作为 reference 和对照，不替代 NPU 验收。
+7. TAPID core 保持 model-neutral；Qwen3.6 与 Qwen3.5 差异只应扩大 adapter/manifest，不应导致 runtime 主干重写。
 
 如果必须压缩范围，优先保留：
 
-1. Qwen3.5-122B-A10B EPLB 对比证据。
-2. Qwen3.6 full-loop correctness。
-3. Ascend NPU 上 Qwen3.6 可运行 candidate。
-4. Ascend NPU 上 Qwen3.5 adapter 差异验证、placement 风险评估和最终 benchmark 主路径。
-5. vLLM benchmark 可复现对比。
+1. Phase 5a registry convention 和端到端 smoke path。
+2. TAPID-native MoE 层 correctness。
+3. Qwen3.6 full-loop correctness。
+4. Ascend NPU 上 Qwen3.6 可运行 candidate。
+5. Ascend NPU 上 Qwen3.5 adapter 差异验证、placement 风险评估和最终 benchmark 主路径。
+6. vLLM benchmark 可复现对比。
 
 可以延后的内容：
 

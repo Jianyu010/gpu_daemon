@@ -20,7 +20,7 @@ Draw the **kernel-author boundary** as **two contracts** (D1/D2), not one:
    this generalizes to a resolve mode, and **output-writing moves out of the compute func into the
    wrapper** (today `MatrixSum` writes `job->output` itself, [matrix_sum.cu:29](../../../../src/kernels/matrix_sum.cu)
    — that comes out). Output is selected by a job `out_mode` label: **`WriteLocal`** (local tile) /
-   **`WriteRemote`** (resolve dst from a table → scatter; Step 5/6).
+   **`WriteRemote`** (resolve dst from a table → scatter; Step 7/8).
 
 This removes the scheduler's hardcoded square-dim and one-weight-per-expert assumptions and makes
 adding a kernel "author a `.cu` body against the ABI + pick I/O modes," not "edit the scheduler."
@@ -36,7 +36,7 @@ The body and the SOP are registered as a **pair** (Step 3). Tier 1 (this step) k
   scoreboard col arrays) and weight count.
 - **Wrapper I/O split:** a small `resolve_in` set (`None | RoutedExpert | RoutingTable`, generalizing
   `FindExpertById`) and the two `out_mode` writers `WriteLocal`/`WriteRemote`, called by PersistentCore
-  around the body. `WriteRemote`'s dst-table + scatter mechanics are Step 5 (static) / Step 6 (dynamic);
+  around the body. `WriteRemote`'s dst-table + scatter mechanics are Step 7 (static) / Step 8 (dynamic);
   Step 4 defines the **mode label + the two writer functions** and routes `WriteLocal` through them.
 - Port `GateUpSwiGLU` + `Down` to the ABI as the first client; per-stage weight selection
   (`Wg‖Wu` for stage 0, `Wd` for stage 1) via `n_weights` + offset rule (B2/B4 from
@@ -46,7 +46,7 @@ The body and the SOP are registered as a **pair** (Step 3). Tier 1 (this step) k
 
 ### Out of scope
 - Tier-2 device fn-ptr registry (note it; RDC already on so it's feasible later).
-- Remote output pointers (Step 5 — `TileCtx.out()` may resolve to peer HBM there).
+- Remote output pointers (Step 7 — `TileCtx.out()` may resolve to peer HBM there).
 - Non-FFN ops (RMSNorm/Router/Attention) — 5b authors them against this ABI.
 
 ## 2. Model
@@ -114,10 +114,10 @@ targets (the D2 split). **Where `ctx.out()` points is the wrapper's choice, set 
 | `out_mode` | `ctx.out()` points at | extra store? |
 |---|---|---|
 | `WriteLocal` | local sink block | none — body's write is final |
-| `WriteRemote` | **peer-mapped** block (Step 5) — incl. a claimed **reception** block for dispatch (bulk-send/local-regroup dispatch) | none — body writes peer HBM directly (the round-trip saving) |
-| `LocalScatter` (local-regroup) | a local scratch | yes — wrapper scatters each row to its per-expert **local** `ExpertGrouped` slab via `atomicAdd(slab.count)` (Step 6); dst is per-row, local-HBM, no remote atomic |
+| `WriteRemote` | **peer-mapped** block (Step 7) — incl. a claimed **reception** block for dispatch (bulk-send/local-regroup dispatch) | none — body writes peer HBM directly (the round-trip saving) |
+| `LocalScatter` (local-regroup) | a local scratch | yes — wrapper scatters each row to its per-expert **local** `ExpertGrouped` slab via `atomicAdd(slab.count)` (Step 8); dst is per-row, local-HBM, no remote atomic |
 
-**bulk-send/local-regroup dispatch (Step 6, locked):** dispatch send = `WriteRemote` of a whole dest-device chunk into a
+**bulk-send/local-regroup dispatch (Step 8, locked):** dispatch send = `WriteRemote` of a whole dest-device chunk into a
 claimed **reception** block (bulk, contiguous — no per-token remote atomic); the per-row regroup is
 `LocalScatter` on the **receiver**, into local `ExpertGrouped` slabs. So static local/remote writes
 incur **no extra copy** (the body's store lands directly); only the local regroup needs a scatter pass,
@@ -128,7 +128,7 @@ token). The planner "write-local then re-read then write-remote" round-trip is a
 call — replacing today's direct `job.input`/`job.output` reads in the worker dispatch path
 (`src/workers.cu`, where `ControlDispatch`/the op is currently invoked). It resolves: input/weight
 base pointers (weight base from the SOP's `weight_src` + `n_weights` offsets), output pointer (local,
-or peer-mapped in Step 5), tile bounds, and runtime `K/N` (from the stage's `dim_rule`). JobIssuer
+or peer-mapped in Step 7), tile bounds, and runtime `K/N` (from the stage's `dim_rule`). JobIssuer
 does **not** build the ctx; it only sizes the scoreboard.
 
 The scoreboard arrays (`stage_col_finished[...][EXPERT_DIM_1/COL_DIM_PER_BLOCK]`,
@@ -144,7 +144,7 @@ computes the *used extent* per stage from `dim_rule` (it does **not** shrink the
 | `include/func_registry.cuh` | descriptor table + Tier-1 dispatch behind the ABI |
 | `src/kernels/expert_ffn.cu` | add `GateUpSwiGLUBody`/`DownBody` wrapping the existing tile cores + descriptors |
 | `src/scheduler_daemons.cu` | `InitScoreboard` computes per-stage *used extent* from `dim_rule` (was `EXPERT_DIM_1/COL`) |
-| `src/workers.cu` | `BuildTileCtx` (resolve_in + point `ctx.out()`) before the body; `route_out` after (`WriteLocal` now; `WriteRemote`/`scatter_rows` stubs → Steps 5/6); per-stage weight offsets via `n_weights`. Output-write removed from the compute bodies. |
+| `src/workers.cu` | `BuildTileCtx` (resolve_in + point `ctx.out()`) before the body; `route_out` after (`WriteLocal` now; `WriteRemote`/`scatter_rows` stubs → Steps 7/8); per-stage weight offsets via `n_weights`. Output-write removed from the compute bodies. |
 | `include/buffer_types.cuh` | (arrays stay upper-bound-sized; no struct change in Step 4) |
 | `tests/` | FFN-via-ABI vs numpy golden |
 

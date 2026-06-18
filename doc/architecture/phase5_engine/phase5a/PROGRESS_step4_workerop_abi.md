@@ -24,7 +24,7 @@
 ### C2. Wrapper I/O split (D2)
 - [ ] Remove output-write from the compute bodies (cores write `ctx.out()`, not a fixed `job->output`).
 - [ ] `resolve_in` modes (`None | RoutedExpert | RoutingTable`) generalizing `FindExpertById`.
-- [ ] `route_out`: `WriteLocal` (this step); `WriteRemote`/`scatter_rows` stubs deferred to Steps 5/6.
+- [ ] `route_out`: `WriteLocal` (this step); `WriteRemote`/`scatter_rows` stubs deferred to Steps 7/8.
 - [ ] Confirm static local/remote = body's direct write (no extra copy); only `LocalScatter` (local-regroup) scratch+scatter. (D4.4)
 
 ### D. Tests

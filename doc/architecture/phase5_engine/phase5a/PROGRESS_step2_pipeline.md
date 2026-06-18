@@ -33,4 +33,4 @@
 
 ## Notes
 - Dummy SOPs only here — real SOPs are Step 3. Keep this step about the **transition machinery**.
-- Fan-out edges (`route→dispatch`) are single edges; N-way placement is Step 6 inside the SOP.
+- Fan-out edges (`route→dispatch`) are single edges; N-way placement is Step 8 inside the SOP.
