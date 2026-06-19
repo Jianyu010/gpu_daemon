@@ -51,11 +51,16 @@ __device__ T* FetchBuffer(
 {
     uint32_t buffer_idx = (cursor != nullptr) ? *cursor : 0;
 
+    // Phase 5a Step 1: claim via compare_exchange so multiple writers (later: remote senders,
+    // Step 7) are race-free. Exactly one claimant wins each slot; existing single-writer call
+    // sites keep the same fast path. (DESIGN §4 / IMPLEMENT §C.)
     while (ShouldRun()) {
         T* this_buffer = buf[buffer_idx];
 
-        if (this_buffer->status.load(cuda::memory_order_acquire) == old_status) {
-            this_buffer->status.store(new_status, cuda::memory_order_release);
+        BufferStatus expected = old_status;
+        if (this_buffer->status.compare_exchange_strong(
+                expected, new_status,
+                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
             if (cursor != nullptr) {
                 *cursor = (buffer_idx + 1) % buf_size;
             }
@@ -114,7 +119,7 @@ __device__ bool enqueue_to_ring(const Job& j, uint64_t retry_limit, JobQueue* jq
 {
 	uint32_t head, tail;
     uint32_t n_retry = 0;
-    while (n_retry <= retry_limit) {
+    while (ShouldRun() && n_retry <= retry_limit) {
         head = jq->head.load(cuda::memory_order_acquire);
         tail = jq->tail.load(cuda::memory_order_acquire);
         if (tail - head >= jq->capacity) {
@@ -131,6 +136,7 @@ __device__ bool enqueue_to_ring(const Job& j, uint64_t retry_limit, JobQueue* jq
                    jq->slots[slot].ready.load(cuda::memory_order_acquire) == 1) {
                 __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
             }
+            if (!ShouldRun()) return false;
             jq->slots[slot].job = j;
             jq->count.fetch_add(1u, cuda::memory_order_release);
             __threadfence();
@@ -160,7 +166,7 @@ __device__ bool try_enqueue_waiting(const Job& j, ScoreBoard* sb, uint64_t retry
 {
     JobWaitingList* wl = &sb->waiting_list;
     uint32_t n_retry = 0;
-    while (n_retry <= retry_limit) {
+    while (ShouldRun() && n_retry <= retry_limit) {
         if (wl->count.load(cuda::memory_order_acquire) >= wl->capacity) {
             n_retry++;
             __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
@@ -188,17 +194,17 @@ __device__ bool try_enqueue_waiting(const Job& j, ScoreBoard* sb, uint64_t retry
 }
 
 // Token metadata compatibility policy (Task 14):
-// func_type and directive_type on TokenInBuffer/TokenOutBuffer are debug/compatibility
+// func_type and directive_type on the DataBlock (BlockClass::Legacy) are debug/compatibility
 // fallback fields. Priority rule: pipeline descriptor wins when pipeline != nullptr
 // && n_stages > 0; these token fields are used only when the pipeline pointer is null
 // (startup before any set_pipeline call). InitOutBuffer propagates them so the output
 // buffer reflects the token's original intent; JobIssuer overwrites with the descriptor
 // snapshot when one is available, and reads them back as fallback otherwise.
-__device__ uint32_t InitOutBuffer(TokenInBuffer* ti, TokenOutBuffer* to)
+__device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
 {
     int32_t epoch_id = ti->epoch_id;
     to->epoch_id       = epoch_id;
-    to->expert         = ti->expert;
+    to->expert_id      = ti->expert_id;
     to->token_col_n    = EXPERT_DIM_1;
     to->token_row_n    = ti->token_row_n;
     to->func_type      = ti->func_type;
@@ -252,7 +258,7 @@ __device__ bool ReadPipelineSnapshot(PipelineSnapshot& snapshot)
 }
 
 __device__ void InitScoreboard(
-    ScoreBoard* sb, int32_t epoch_id, TokenInBuffer* input, TokenOutBuffer* output,
+    ScoreBoard* sb, int32_t epoch_id, DataBlock* input, DataBlock* output,
     const StageDirective* stages, uint32_t n_stages, uint32_t n_tiles_total,
     uint32_t tile_rows, uint32_t tile_cols)
 {
@@ -307,8 +313,8 @@ __device__ void JobIssuer()
 {
     const ThreadLayout t = LinearThreadLayout();
 
-    __shared__ TokenInBuffer* this_buffer_in;
-    __shared__ TokenOutBuffer* this_buffer_out;
+    __shared__ DataBlock* this_buffer_in;
+    __shared__ DataBlock* this_buffer_out;
     __shared__ ScoreBoard* this_sb;
     __shared__ int32_t epoch_id;
     __shared__ bool b_exit;
@@ -332,9 +338,9 @@ __device__ void JobIssuer()
         if (t.linear_id == 0) {
             b_exit = false;
             d_config.ds->status.store(D_FETCHING_INPUT_DATA, cuda::memory_order_release);
-            this_buffer_in = FetchBuffer(d_config.ti, d_config.ti_size, B_READY, B_INUSE, &input_buf_cursor);
+            this_buffer_in = FetchBuffer(d_config.term_in, d_config.term_in_size, B_READY, B_INUSE, &input_buf_cursor);
             d_config.ds->status.store(D_FETCHING_OUTPUT_BUFFER, cuda::memory_order_release);
-            this_buffer_out = FetchBuffer(d_config.to, d_config.to_size, B_CLEANED, B_FILLING, nullptr);
+            this_buffer_out = FetchBuffer(d_config.term_out, d_config.term_out_size, B_CLEANED, B_FILLING, nullptr);
 
             if (this_buffer_in == nullptr || this_buffer_out == nullptr) {
                 Termination(nullptr, D_ERROR, D_FAILED_TO_GET_BUFFER);
@@ -396,21 +402,23 @@ __device__ void JobIssuer()
                     j.job_id        = idx;
                     j.epoch_id      = epoch_id;
                     j.sb            = this_sb;
-                    j.expert        = this_buffer_out->expert;
+                    j.expert        = this_buffer_out->expert_id;
                     j.func_type     = pipeline_snapshot.stages[stage].func;
                     j.directive_type = pipeline_snapshot.stages[stage].directive;
                     j.accumulate    = 0u;
                     j.stage_idx     = (uint8_t)stage;
 
+                    // Step-1: legacy inter-stage scratch is carved from the HBM work pool
+                    // (was the ibuf ring). Per-SOP block-set claim arrives in Step 3.
                     if (stage == 0) {
                         j.input = this_buffer_in->matrix;
                     } else {
-                        j.input = d_config.ibuf[(stage - 1u) % (MAX_BARRIER_FREE_DEPTH + 1)];
+                        j.input = d_config.work_pool[(stage - 1u) % d_config.work_pool_size]->matrix;
                     }
                     if (stage + 1u == n_pipeline_stages) {
                         j.output = this_buffer_out->matrix;
                     } else {
-                        j.output = d_config.ibuf[stage % (MAX_BARRIER_FREE_DEPTH + 1)];
+                        j.output = d_config.work_pool[stage % d_config.work_pool_size]->matrix;
                     }
                     ControlDispatch(j.directive_type, tile, j);
 

@@ -52,12 +52,6 @@ struct DeviceConfig {
     // HostCommandDecoder writes fields; all other GPU code reads at HBM bandwidth.
     RuntimeConfig* rt_cfg;
 
-    // Phase 3C intermediate buffers — device-only HBM (cudaMalloc).
-    // ibuf[0..MAX_BARRIER_FREE_DEPTH] hold inter-stage data; never exposed to host.
-    // Pool is shared across all in-flight batches; at most one batch may occupy
-    // the barrier-free pipeline stages at a time (enforced by Phase 3C scheduling).
-    float* ibuf[MAX_BARRIER_FREE_DEPTH + 1];
-
     // Scheduling state — device-allocated struct pointers
     JobQueue**         jq;   // array of N_WORKERS_PER_DEVICE per-worker queues
     PromotionQueue**   pq;   // array of N_WORKERS_PER_DEVICE per-worker promotion queues
@@ -68,11 +62,43 @@ struct DeviceConfig {
     // Stop signal — pinned-mapped; device reads, host writes
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag;
 
-    // Token buffer pointer arrays — device-allocated (arrays of device pointers)
-    TokenInBuffer**    ti;
-    TokenOutBuffer**   to;
-    size_t             ti_size;
-    size_t             to_size;
+    // ---- Phase 5a Step 1: data substrate (replaces ti/to/ibuf) ----
+    // Terminal regime = pinned-mapped-DRAM meta (host participates in the status handshake).
+    // Step-1 keeps input/output as two claimable DataBlock sets to preserve Legacy
+    // control flow; the single-pool merge rides BlockClass once Step 2 stamps roles.
+    // (See IMPLEMENT_step1_data_substrate.md "DeviceConfig Migration".)
+    DataBlock**        term_in;        // model-entry blocks  (was ti)
+    DataBlock**        term_out;       // model-exit blocks   (was to)
+    size_t             term_in_size;   // = N_TERMINAL
+    size_t             term_out_size;  // = N_TERMINAL
+
+    // Work regime = HBM meta (internal intermediates + Reception). Globally P2P-enabled,
+    // so a peer flips a work block's thread_scope_system status over NVLink like a local
+    // writer — no separate P2P regime. Step-1 carves legacy scratch from here (was ibuf).
+    DataBlock**        work_pool;      // HBM-meta intermediates / scratch
+    size_t             work_pool_size; // = N_WORK_SLABS
+
+    // Contiguous HBM matrix arena base per pool (D1.13). Each DataBlock is a logical slice
+    // over its pool's arena; matrix_offset_bytes + this base = the slice address.
+    float*             term_in_arena;
+    float*             term_out_arena;
+    float*             work_arena;
+
+    // Per-(dev,pool) peer arena-base table for single-shot P2P address decode (Step 7).
+    // Indexed by logical device id; self entry == local arena base. Null until P2P wired.
+    float*             peer_term_in_arena[N_DEVICES];
+    float*             peer_term_out_arena[N_DEVICES];
+    float*             peer_work_arena[N_DEVICES];
+
+    // Sidecar arenas (per pool) — row-parallel to matrix; reserved Step 1, populated Step 8.
+    BackRoute*         term_in_backroute;
+    TokenId*           term_in_tokenid;
+    BackRoute*         work_backroute;
+    TokenId*           work_tokenid;
+
+    // Admission credit (§3d, D1.7) — RESERVED inert in Step 1. Admit/release wiring,
+    // K_max compute, and the load-time assert land with the Pipeline/SOP (Step 2/3).
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* credits;
 
     // Shared routing map — one pinned-mapped copy; all devices write own column, host reads
     ExpertRouterMap*  router_map;

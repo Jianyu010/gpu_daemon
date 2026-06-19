@@ -63,7 +63,10 @@ COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(
 # Standalone expert-FFN kernel correctness test (no daemon objects; single-shot compile).
 EXPERT_FFN_TEST_TARGET := $(BUILD_DIR)/expert_ffn_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e expert-ffn-test test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
+# Phase 5a Step 1 data-substrate gate (no daemon objects; single-shot compile).
+DATABLOCK_TEST_TARGET := $(BUILD_DIR)/datablock_test
+
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e expert-ffn-test datablock-test test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -72,6 +75,7 @@ coord-e2e: $(COORD_E2E_TARGET)
 tapid: $(TAPID_TARGET)
 ipc-e2e: $(IPC_E2E_TARGET)
 expert-ffn-test: $(EXPERT_FFN_TEST_TARGET)
+datablock-test: $(DATABLOCK_TEST_TARGET)
 
 # Single-shot build with the test flag: nvcc compiles + device-links all sources in one
 # invocation (-rdc=true), keeping flagged objects out of build/ so other targets are unaffected.
@@ -82,6 +86,10 @@ $(COORD_E2E_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_E2E_SRC) | $(BUILD
 # invocation (-rdc device-link is automatic for a single-call executable build).
 $(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(SRC_DIR)/kernels/expert_ffn.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+
+# DataBlock substrate gate: test only (headers are self-contained; no daemon objects).
+$(DATABLOCK_TEST_TARGET): tests/datablock_test.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)

@@ -177,4 +177,3 @@ int main()
     cudaFree(dH); cudaFree(dY);
     return ok ? 0 : 1;
 }
-</content>
