@@ -136,7 +136,7 @@ void DeviceAgent::DrainTokenQueue()
                     ti->epoch_id    = 0;
                     ti->token_row_n = EXPERT_DIM_0;
                     ti->token_col_n = N_TOKEN_BUFFER;
-                    ti->expert      = req.expert_hint;
+                    ti->expert_id   = req.expert_hint;
                     ti->request_id  = req.request_id;
                     ti->status.store(B_READY, cuda::memory_order_release);
                     found = true;

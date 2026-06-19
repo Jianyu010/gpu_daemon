@@ -378,7 +378,7 @@ The module map (§1) is runtime ownership. The step DAG is build order. Each ste
 previous steps and is fully testable when done.
 
 ```
-  Step 1  Data substrate (unified DataBlock pool) .......... (foundation)
+  Step 1  Data substrate (unified DataBlock pool) .......... (foundation)  [DONE — GPU-verified on L20X-4]
      ▼
   Step 2  Pipeline setup route / graph ..................... Job Handling   (needs 1)
      ▼

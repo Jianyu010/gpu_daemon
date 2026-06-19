@@ -28,8 +28,8 @@
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) daemon_kernel(
     JobQueue* jq,
     ScoreBoard* sb[], size_t sb_size,
-    TokenInBuffer* ti[], size_t ti_size,
-    TokenOutBuffer* to[], size_t to_size,
+    DataBlock* ti[], size_t ti_size,
+    DataBlock* to[], size_t to_size,
     DaemonStatus* ds,
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
 );
@@ -142,9 +142,18 @@ public:
     ScoreBoardWatcherStatus* GetDeviceSBWS() const { return d_sbws_; }
     WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
     cuda::atomic<uint32_t, cuda::thread_scope_system>* GetDeviceStopFlag() const { return d_stopFlag_; }
-    TokenInBuffer**    GetDeviceTIB()       const { return d_tib_; }
-    TokenOutBuffer**   GetDeviceTOB()       const { return d_tob_; }
-    float*             GetDeviceIBuf(size_t i) const { return d_ibuf_[i]; }
+    // Phase 5a Step 1 substrate accessors (replace TIB/TOB/IBuf).
+    DataBlock**        GetDeviceTermIn()    const { return d_tib_; }
+    DataBlock**        GetDeviceTermOut()   const { return d_tob_; }
+    DataBlock**        GetDeviceWorkPool()  const { return d_work_; }
+    float*             GetTermInArena()     const { return d_term_in_arena_; }
+    float*             GetTermOutArena()    const { return d_term_out_arena_; }
+    float*             GetWorkArena()       const { return d_work_arena_; }
+    BackRoute*         GetTermInBackRoute() const { return d_term_in_backroute_; }
+    TokenId*           GetTermInTokenId()   const { return d_term_in_tokenid_; }
+    BackRoute*         GetWorkBackRoute()   const { return d_work_backroute_; }
+    TokenId*           GetWorkTokenId()     const { return d_work_tokenid_; }
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceCredits() const { return d_credits_; }
 
     void UploadDeviceConfig(const DeviceConfig& cfg);
     void StartActionMonitor(cudaStream_t stream);
@@ -169,19 +178,39 @@ private:
     int gpu_;
     int logical_id_;
 
-    // per device memory allocation
-    TokenInBuffer* h_tib_[N_TOKEN_BUFFER];
-    TokenInBuffer* d_tib_container_[N_TOKEN_BUFFER]; // host pointer that holds the device pointers
-    TokenInBuffer** d_tib_ = nullptr;
-    TokenOutBuffer* h_tob_[N_TOKEN_BUFFER];
-    TokenOutBuffer* d_tob_container_[N_TOKEN_BUFFER];
-    TokenOutBuffer** d_tob_ = nullptr;
+    // ---- Phase 5a Step 1 data substrate (replaces ti/to/ibuf) ----
+    // Terminal regime: DataBlock meta in pinned-mapped DRAM (host participates in handshake).
+    // Names/count preserved (N_TERMINAL == N_TOKEN_BUFFER) to keep debug/print paths stable.
+    DataBlock* h_tib_[N_TERMINAL];                 // term_in host (pinned-mapped) meta
+    DataBlock* d_tib_container_[N_TERMINAL];       // device-side pointers (UVA alias)
+    DataBlock** d_tib_ = nullptr;                  // device array → term_in
+    DataBlock* h_tob_[N_TERMINAL];                 // term_out host (pinned-mapped) meta
+    DataBlock* d_tob_container_[N_TERMINAL];
+    DataBlock** d_tob_ = nullptr;                  // device array → term_out
+
+    // Work regime: DataBlock meta in HBM (cudaMalloc). Replaces the ibuf scratch ring.
+    DataBlock* d_work_container_[N_WORK_SLABS];    // device descriptor pointers
+    DataBlock** d_work_ = nullptr;                 // device array → work_pool
+
+    // Contiguous HBM matrix arenas (one per pool, D1.13).
+    float* d_term_in_arena_{nullptr};
+    float* d_term_out_arena_{nullptr};
+    float* d_work_arena_{nullptr};
+
+    // Sidecar arenas (per pool) — reserved Step 1, populated Step 8.
+    BackRoute* d_term_in_backroute_{nullptr};
+    TokenId*   d_term_in_tokenid_{nullptr};
+    BackRoute* d_work_backroute_{nullptr};
+    TokenId*   d_work_tokenid_{nullptr};
+
+    // Admission credit (reserved inert in Step 1).
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* d_credits_{nullptr};
 
     ExpertMapLocal* d_expMapLocal_;
 
     float* d_matrices_;
-    float* d_inBuf_[N_TOKEN_BUFFER];
-    float* d_outBuf_[N_TOKEN_BUFFER];
+    float* d_inBuf_[N_TERMINAL];                   // cached slice ptrs into d_term_in_arena_  (debug)
+    float* d_outBuf_[N_TERMINAL];                  // cached slice ptrs into d_term_out_arena_ (debug)
 
     int32_t h_expert_ids_[N_LOCAL_EXPERT_PER_DEVICE];
     size_t h_expert_offsets_[N_LOCAL_EXPERT_PER_DEVICE];
@@ -222,10 +251,6 @@ private:
     HostCommandQueue*   d_hcq_{nullptr};
     BatchContext*       h_batch_ctx_{nullptr};
     BatchContext*       d_batch_ctx_{nullptr};
-
-    // Phase 3C intermediate buffers — device-only HBM (cudaMalloc).
-    // d_ibuf_[0..MAX_BARRIER_FREE_DEPTH] hold inter-stage matrix data.
-    float* d_ibuf_[MAX_BARRIER_FREE_DEPTH + 1]{};
 
     // Host memcpy monitor thread
     std::thread   action_thread_;

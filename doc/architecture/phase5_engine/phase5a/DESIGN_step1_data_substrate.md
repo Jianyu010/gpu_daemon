@@ -1,6 +1,8 @@
 # Phase 5a · Step 1 — Data substrate
 
-**Depends on:** nothing (foundation). **Status:** not started.
+**Depends on:** nothing (foundation). **Status:** COMPLETE on branch `phase5a_step1` — docker compile gate
+green (sm_80 + sm_89) and GPU-verified on L20X-4 (datablock_test 8/8, phase4-e2e + ipc-e2e ALL PASS). See
+[PROGRESS_step1_data_substrate.md](PROGRESS_step1_data_substrate.md) for the per-item status.
 **Implementation notes:** [IMPLEMENT_step1_data_substrate.md](IMPLEMENT_step1_data_substrate.md).
 
 ## 1. Scope
@@ -10,6 +12,16 @@ storage handles, routing/location maps, token identity sidecars, and the minimal
 contracts that every wheel will use. The implementation gate is still narrow: activate the
 `DataBlock` pool first, reserve the weight/map structures as ABI-shaped interfaces, and leave model
 loading, SOP meaning, and MoE dispatch population to their later steps.
+
+**Overview correspondence.** The Overview is the architectural north star and intentionally uses
+conceptual names such as `home_device/home_row`, "weight region", and "expert-location map". This
+Step-1 design realizes those concepts into actionable substrate structures:
+- `home_device/home_row` becomes `BlockRef{device_id,pool_id,dblock_id,row_id,slot_epoch}` when a
+  concrete, recycled, pre-allocated slot must be named.
+- the "weight region" becomes `WeightPool` + `WeightRef` + `TensorDesc`, with compile-time capacity
+  caps and runtime descriptors.
+- the "expert-location map" becomes per-layer/per-expert entries with single-writer availability bits
+  and local epochs.
 
 The substrate has one rule: **physical storage + data identity live here; policy lives in the wheels**.
 Job Handling chooses which stage to issue, Computation chooses which WorkerOP body to run, and
@@ -26,7 +38,8 @@ sidecar (travelling physical return/next-hop address), and the per-row **token-i
 
 **Layout law — Struct-of-Arrays.** `matrix` is the *only* contiguous data plane: row `r` = token `r`'s
 vector, packed dense from 0, so a batch is a real matrix `[token_row_n × token_col_n]` for one GEMM
-(`matrix[r*C + c]`). **Per-token metadata stays out of `matrix`** because interleaving it would break
+(`matrix[r*C + c]`, stride `C = token_col_cap` — the fixed allocated width, §3 Address resolution).
+**Per-token metadata stays out of `matrix`** because interleaving it would break
 the leading dimension. All per-token meta lives in **row-parallel side arrays keyed by `r`**: the
 back-route entry (travelling) and the token-identity entry (resident). "Dynamic batch" = a dense valid
 prefix `[0, token_row_n)` of a fixed-capacity slab; contiguity is re-established at each regroup by
@@ -59,7 +72,9 @@ makes the pool + roles + CAS exist.
 - Role-flip on completion via status transitions (within a regime's pool, §5).
 - `BlockRole` tag (SOURCE/SINK/SCRATCH/PINNED) carried on the claim wiring (the *roles* exist;
   the *block-set computation* is Step 3).
-- **Admission-credit atomic** (§3d) — `K_max` gate so the unified pool can't pipeline-deadlock.
+- **Reserve** the inert `credits{K_max}` field (§3d). Admission is a **pipeline phenomenon, not a buffer
+  one**: the admit/release mechanism, `K_max` compute, and load-time assert wire with the Pipeline/SOP +
+  bootstrap (Step 2/3, OVERVIEW §1.5). Step 1 only sizes pools so `K_max ≥ 1` is satisfiable.
 - Back-route arena reserved + allocated; field on the block (`nullptr` in Legacy; Step 8 populates).
 - Token-id arena reserved + allocated; field on the block (`nullptr` in Legacy; feeder/Step 8 populate
   according to the sidecar policy).
@@ -114,7 +129,7 @@ struct TokenId {                     // per-row logical identity (resident in 5a
 struct DataBlock {
     float*   matrix;                 // optional local cached pointer; not wire/meta authority
     uint32_t pool_id;                // terminal / work pool; matches BlockRef.pool_id
-    uint32_t block_idx;              // descriptor index inside that pool
+    uint32_t dblock_id;              // descriptor index inside that pool
     uint64_t matrix_offset_bytes;    // offset from the pool's HBM arena base
     uint32_t token_col_cap;          // FIXED physical row stride (allocated width); token_col_n ≤ this
     uint32_t slot_epoch;             // recycle generation; bumped on Release; BlockRef stale-check target
@@ -167,13 +182,17 @@ DataBlock         = per-slot descriptor over one arena slice
 BlockRef          = travelling/logical reference to one slot/row
 ```
 
+`BlockRef` is the implementation form of the Overview's travelling return address. The word "home" is
+still the policy meaning in `BackRoute.home`; the type is generic because the same reference shape is
+also useful for peer writes, host staging, future next-hop routes, and stale-recycle checks.
+
 ## 3. Allocation strategy
 
 - **One `DataBlock` type, two physical pools** (D1.1): a small **terminal pool** (pinned-mapped-DRAM
   meta, host I/O) and a **HBM work pool** (everything internal + `Reception`). Each pool is its own
   descriptor array `DataBlock <pool>_blocks[N]` + `pool[]` pointer array; `BlockRef.pool_id` selects the
   pool. The HBM payload is allocated as one contiguous arena per pool, then each `DataBlock` descriptor
-  is hand-initialized with `{pool_id, block_idx, matrix_offset_bytes, matrix = arena + offset}`. The
+  is hand-initialized with `{pool_id, dblock_id, matrix_offset_bytes, matrix = arena + offset}`. The
   stable arena base + offset satisfies Step 7's peer address map without requiring one `cudaMalloc` per
   block. **Terminal** descriptors are **batch-sized** (`BUFFER_SIZE`; the host delivers a whole batch);
   **work** descriptors are **slab-sized** (`SLAB_ROWS`, §3b) so MoE per-expert regroup is the common
@@ -189,10 +208,10 @@ BlockRef          = travelling/logical reference to one slot/row
   carry the concrete constants.
 - **Back-route arena** (per pool): `cudaMalloc` `BackRoute[N_blocks * rows_cap]` where `rows_cap` is the
   pool's block row capacity (`N_BATCH_ROW` terminal, `SLAB_ROWS` work); `block.back_route` points at
-  `arena + block_idx * rows_cap`. Reserved in Step 1; written by the gather in Step 8. **D1.2** resolved
+  `arena + dblock_id * rows_cap`. Reserved in Step 1; written by the gather in Step 8. **D1.2** resolved
   → side arena.
 - **Token-id arena** (D1.8, per pool): sibling `cudaMalloc` `TokenId[N_blocks * rows_cap]`;
-  `block.token_id` points at `arena + block_idx * rows_cap`. Same SoA shape as the back-route arena
+  `block.token_id` points at `arena + dblock_id * rows_cap`. Same SoA shape as the back-route arena
   (row-parallel to `matrix`). In the 5a **home-return** deployment, the feeder stamps globally
   unique `seq_id` + `pos` at model ingest; Combine returns every MoE detour to the same home
   `BlockRef`, so attention and final output read identity from the home slot. Internal-only FFN slabs
@@ -231,6 +250,12 @@ host-staged path.
   `ResolveRowPtr = arena_base + matrix_offset_bytes + row_id·token_col_cap·elem + col·elem`.
   `token_col_n` is only the valid logical extent (`≤ token_col_cap`); kernels iterate `[0, token_col_n)` but
   stride by `token_col_cap`. (`token_col_cap = BUFFER_SIZE / (rows_cap · elem)`.)
+- **Single-shot peer decode (no remote descriptor read).** Because work slabs are **uniform compile-time
+  size** (`SLAB_BYTES = SLAB_ROWS · token_col_cap · elem`), a peer address is pure arithmetic from the
+  `BlockRef` alone: `peer_arena_base[dev,pool] + dblock_id·SLAB_BYTES + row_id·token_col_cap·elem`. The
+  direct-P2P write path needs **one** decode — a per-`(dev,pool)` arena-base table lookup + the
+  arithmetic — and **never reads the remote descriptor**. `matrix_offset_bytes` on the descriptor is just
+  a local cache of `dblock_id·SLAB_BYTES`; the canonical compute uses the constant, so no chained lookups.
 
 ## 3b. Sizing & the slab allocator (decided 2026-06-16)
 
@@ -257,6 +282,13 @@ So **buddy buys nothing here** (sizes are uniform); keep buddy / true scattered-
 are atomic pop/push by any worker/JobIssuer, local **or remote**
 (a remote sender pops from the peer's free-list = the Step-7 cross-device claim). A thread/daemon is
 only warranted for buddy-coalescing or partial-return — both deferred.
+
+**v1 has no separate free-list structure.** A "free" block is simply one in `B_CLEANED`; `Claim(c, rows)`
+= `FetchBuffer` scanning the pool for `B_CLEANED` and CAS→`B_FILLING`, and `Release` flips back to
+`B_CLEANED`. That status-CAS-scan **is** the distributor — any worker/JobIssuer, local or remote (a peer
+scans + CAS-claims the peer pool = the Step-7 cross-device claim); no central allocator or daemon. An
+explicit index free-list is only the later bucketed-slab optimization (the `Claim`/`Release` signature
+is unchanged when it lands).
 
 **Step-1 slab size — start SMALL on purpose (decided 2026-06-18, D1.6).** The uniform work-slab is
 sized `SLAB_ROWS = N_BATCH_ROW / N_EXPERTS` — the per-expert row count under *perfectly balanced*
@@ -377,6 +409,14 @@ makes `E·grouped_in` ≈ one batch of rows.
 
 This makes stage-0 starvation a non-issue: stage-0 only competes for a credit, which only a completion
 frees — no separate "don't starve stage-0" rule needed.
+
+**Step-1 scope.** Admission is a **pipeline phenomenon, not a buffer one** — nothing is admitted until a
+Pipeline issues batches. So Step 1 only (a) sizes pools so `K_max ≥ 1` is satisfiable and (b) reserves
+the inert `credits` field. The admit/release wiring (`fetch_sub`/`fetch_add`), the `K_max` compute, and
+the load-time assert land with the Pipeline/SOP + bootstrap (Step 2/3, OVERVIEW §1.5). **No
+admission/deadlock test at Step 1** — the Step-1 gate proves only malloc + claim/CAS + read/write
+correctness. (Extreme sanity check: oversize the pools and the problem vanishes, confirming it is a
+sizing/scheduling property, not a substrate-correctness one.)
 
 ## 3e. Persistent weights — logical refs over fixed capacity
 
@@ -616,7 +656,7 @@ ordering change before Step 1 coding starts.
   Step 2/3.
 - **D1.13 — HBM arena + logical descriptors (resolved 2026-06-18).** Matrix payloads are allocated as
   one contiguous HBM arena per pool. Each `DataBlock` is a logical descriptor over a stable arena slice
-  (`pool_id`, `block_idx`, `matrix_offset_bytes`, `matrix = arena + offset`), hand-initialized during
+  (`pool_id`, `dblock_id`, `matrix_offset_bytes`, `matrix = arena + offset`), hand-initialized during
   bootstrap. This avoids N independent matrix allocations while preserving flat contiguous GEMM input
   per claimed block.
 - **D1.14 — substrate-owned address decoding (resolved 2026-06-18).** Wheels and sidecars carry

@@ -7,6 +7,26 @@ This file is the mutable implementation guide for Step 1. Keep architectural dec
 doc; keep codebase cross-checks, file-level edits, and test commands here. Short architectural
 correspondence is included so an implementer can verify each code change against the design.
 
+**OVERVIEW.md is the architectural source of truth.** Naming/structure changes forced by implementation
+reality update *these step docs* to match OVERVIEW; reconciling OVERVIEW itself is a separate later
+doc-sync pass, never a Step-1 coding blocker.
+
+> **Status (2026-06-19, branch `phase5a_step1`): COMPLETE — docker compile gate green (sm_80 + sm_89) and
+> GPU-verified on L20X-4 (datablock_test 8/8 PASS; phase4-e2e + ipc-e2e ALL PASS).** Per-item state +
+> verification log live in [PROGRESS_step1_data_substrate.md](PROGRESS_step1_data_substrate.md).
+>
+> **Implementation-reality reconciliation — terminal pool stays in/out-split.** The "two pools" in the
+> table below are realized as **meta-placement regimes**, not a single merged terminal array. A literal
+> `ti`+`to` merge breaks the Legacy path: with no Pipeline role/class tags yet (those land Step 2), a merged
+> pool cannot tell a fresh-input `B_READY` block from a done-output `B_READY` block, so JobIssuer's source
+> claim and the host drain would collide. Step 1 therefore keeps terminal **`term_in`** and **`term_out`**
+> as two claimable `DataBlock` sets in the DRAM-meta regime, unifies the *type* to `DataBlock`, and converts
+> the claim to CAS (the hard "no scheduler control-flow change" constraint dominates). The full single-pool
+> role-flip merge rides `BlockClass` once Step 2 stamps successor roles. Likewise, work-pool slabs stay
+> batch-sized (`BUFFER_SIZE`) in Step 1 so existing multi-stage pipelines keep full-size intermediates;
+> the small-slab (`SLAB_ROWS`) MoE regroup is exercised by the unit test on a test-local pool and becomes
+> the production sizing with the per-SOP block-set claim (Step 2/3).
+
 ## Architectural Correspondence
 
 Step 1 implements the activation half of the data substrate first:
@@ -40,6 +60,14 @@ Pool.matrix_arena = whole allocation
 DataBlock         = per-slot descriptor over one arena slice
 BlockRef          = travelling/logical reference to one slot/row
 ```
+
+Overview-to-code correspondence:
+- Overview `home_device/home_row` → code-level `BlockRef{device_id,pool_id,dblock_id,row_id,slot_epoch}`.
+- Overview "weight region" → `WeightPool` capacity + `WeightRef -> TensorDesc` resolver.
+- Overview "expert-location map" → `ExpertLocationMap[layer,expert]` entries with availability bits
+  and epoch checks.
+- Overview "movement primitives" → substrate resolvers + peer/host address decoding; callers pass
+  refs, not raw arena bases.
 
 Later steps wire the reserved substrate targets:
 - Phase 5.2 loader/manifest fills `WeightPool`, `WeightRef`, and `TensorDesc`;
@@ -87,7 +115,7 @@ Slot independence rule:
 |------------------|---------------|
 | `ti[] / to[] / ti_size / to_size` | Replace with **two pools**: small pinned-mapped-DRAM-meta terminal pool + one HBM-meta work pool (internal + reception) |
 | `ibuf[MAX_BARRIER_FREE_DEPTH+1]` | Remove; scratch is claimed from HBM work pool |
-| new `credits` | Add admission-credit atomic; initialized from loaded Pipeline × SOP demand when available, safe legacy constant first |
+| new `credits` | **Reserve** the inert atomic field only. Admit/release + `K_max` compute + load-assert wire with the Pipeline/bootstrap (Step 2/3, OVERVIEW §1.5) — not Step 1 |
 | new sidecar arenas | Add back-route arena pointer + token-id arena pointer |
 | `sb[] / sb_size / peer_sb[]` | Keep unchanged |
 | `batch_ctx` | Keep unchanged |
@@ -107,6 +135,7 @@ reasonable bring-up defaults, tune when the Qwen3.6 manifest lands.
 | `N_BATCH_ROW` | rows in a full terminal batch | start = current batch row capacity (`N_ROWS_BUFFER`) |
 | `N_EXPERTS` | local experts per card for slab division | `N_LOCAL_EXPERT_PER_DEVICE` (= 32) |
 | `SLAB_ROWS` | work-slab rows = balanced per-expert rows | `N_BATCH_ROW / N_EXPERTS` (intentionally small, §3b/D1.6) |
+| `token_col_cap` | fixed physical col width = row stride (per pool) | model max stage width; tie to `EXPERT_DIM_1` |
 | `N_WORK_SLABS` | work-pool slab count | `≥ K_max·per_batch_demand`; init `N_EXPERTS·(d+1) + dense_reserve` |
 | `N_TERMINAL` | terminal (model-I/O) pool count = max concurrent pipelines | like `N_TOKEN_BUFFER` (= 15) |
 | `MAX_LAYERS` | `ExpertLocationMap` layer cap | model layer count; init 64 |
@@ -122,11 +151,11 @@ by sweep. Sidecar arenas size to each pool's block row capacity (`N_BATCH_ROW` t
 
 | File | Change |
 |------|--------|
-| `include/buffer_types.cuh` | Replace `TokenInBuffer`/`TokenOutBuffer` with `DataBlock`; add descriptor fields `pool_id`, `block_idx`, `matrix_offset_bytes`; add `BlockClass`, `BlockRole`, `BlockRef`, `BackRoute`, `TokenId`; reserve `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`, `ExpertLocationEntry` / `ExpertLocationMap`; update `ScoreBoard.input/output` to `DataBlock*` |
-| `include/device_config.cuh` | Drop `ti/to/ti_size/to_size/ibuf`; add **terminal + work pools** (counts `N_TERMINAL`/`N_WORK_SLABS`), HBM matrix arena bases/sizes, sidecar arena pointers, and `credits`; reserve pointers for weight/map substrate if harmless |
-| substrate resolver header | Add `ResolveBlockMeta(BlockRef)`, `ResolveBlockMatrix(BlockRef)`, and `ResolveRowPtr(BlockRef, col)` helpers |
+| `include/buffer_types.cuh` | Replace `TokenInBuffer`/`TokenOutBuffer` with `DataBlock`; add descriptor fields `pool_id`, `dblock_id`, `matrix_offset_bytes`; add `BlockClass`, `BlockRole`, `BlockRef`, `BackRoute`, `TokenId`; reserve `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`, `ExpertLocationEntry` / `ExpertLocationMap`; update `ScoreBoard.input/output` to `DataBlock*` |
+| `include/device_config.cuh` | Drop `ti/to/ti_size/to_size/ibuf`; add **terminal + work pools** (counts `N_TERMINAL`/`N_WORK_SLABS`), HBM matrix arena bases/sizes, sidecar arena pointers, per-`(dev,pool)` peer arena-base table, and **reserve** the inert `credits` field; reserve pointers for weight/map substrate if harmless |
+| `include/data_substrate.cuh` (new) | Resolver helpers `ResolveBlockMeta/ResolveBlockMatrix/ResolveRowPtr(BlockRef)`; single-shot peer decode (arena-base table + arithmetic, no remote descriptor read) |
 | `include/scheduler_daemons.cuh` | Keep `FetchBuffer` signature if possible; implementation becomes CAS |
-| `src/scheduler_daemons.cu` | Convert `FetchBuffer`; update `JobIssuer`/`SBW` field names; add admission credit; carve legacy scratch from HBM work pool until Step 3 |
+| `src/scheduler_daemons.cu` | Convert `FetchBuffer` to CAS; update `JobIssuer`/`SBW` field names; carve legacy scratch from HBM work pool until Step 3 (admission-credit wiring is Step 2/3) |
 | `src/io_interface.cu` | `DataFeeder` / `MonitorAndMoveData*` write `DataBlock` fields and claim by CAS |
 | `src/device_agent.cu` | Allocate two pools (terminal + work); terminal metadata via `cudaHostAllocMapped`, work metadata via `cudaMalloc`; allocate one HBM matrix arena per pool (terminal batch-sized slices, work slab-sized slices); hand-initialize each DataBlock descriptor with arena offsets/pointers; allocate sidecar arenas; populate `d_config` |
 | `tests/datablock_test.cu` | Add Step-1 unit tests |
@@ -142,7 +171,7 @@ by sweep. Sidecar arenas size to each pool's block row capacity (`N_BATCH_ROW` t
 - [ ] Add `BlockRef {device_id, pool_id, dblock_id, row_id, slot_epoch}`.
 - [ ] Add `BackRoute {batch_id, home: BlockRef, expert_id, kv_loc}`.
 - [ ] Add `TokenId {seq_id, pos}`; `seq_id` is globally unique.
-- [ ] Define `DataBlock` fields from the design, including `pool_id`, `block_idx`,
+- [ ] Define `DataBlock` fields from the design, including `pool_id`, `dblock_id`,
   `matrix_offset_bytes`, `token_col_cap` (fixed physical row stride), and `slot_epoch` (recycle
   generation, distinct from batch `epoch_id`); keep legacy `func_type`, `directive_type`, and
   `request_id` for `BlockClass::Legacy`.
@@ -158,7 +187,7 @@ by sweep. Sidecar arenas size to each pool's block row capacity (`N_BATCH_ROW` t
 - [ ] Allocate one contiguous HBM matrix arena for the work pool:
   `N_WORK_SLABS * SLAB_ROWS * token_col_cap * sizeof(dtype)` bytes.
 - [ ] Hand-initialize every descriptor:
-  `pool_id`, `block_idx`, `matrix_offset_bytes`, and `matrix = arena_base + matrix_offset_bytes`.
+  `pool_id`, `dblock_id`, `matrix_offset_bytes`, and `matrix = arena_base + matrix_offset_bytes`.
   This makes `DataBlock` a logical slice descriptor over singleton HBM arenas, not an owner of an
   independent matrix allocation. `matrix` is a local cached pointer; resolvers remain authoritative.
 - [ ] Allocate `BackRoute` + `TokenId` sidecar arenas sized to each pool's block row capacity
@@ -170,8 +199,12 @@ by sweep. Sidecar arenas size to each pool's block row capacity (`N_BATCH_ROW` t
 ### C. Claim / Release
 - [ ] Rewrite `FetchBuffer` to `compare_exchange_strong` with acquire/release semantics.
 - [ ] Confirm existing single-writer call sites still take the same fast path.
-- [ ] Keep acquisition through `Claim(BlockClass c, uint32_t rows)` / `Release(DataBlock*)` even if
-  v1 maps to one fixed-size free list.
+- [ ] Keep acquisition through `Claim(BlockClass c, uint32_t rows)` / `Release(DataBlock*)`. **v1 has no
+  separate free-list structure:** `Claim` = `FetchBuffer` scan for `B_CLEANED` → CAS `B_FILLING`;
+  `Release` flips back to `B_CLEANED`. The status-CAS-scan *is* the distributor (explicit index free-list
+  = later bucketed-slab swap; signature unchanged).
+- [ ] Peer decode is **single-shot** from `BlockRef` + per-`(dev,pool)` arena-base table + compile-time
+  `SLAB_BYTES`/stride — **never read the remote descriptor** on the P2P write path.
 - [ ] `Release` bumps `block.slot_epoch`; every resolve/return compares `ref.slot_epoch` vs
   `block.slot_epoch` and rejects a mismatch (recycled slot). Sidecar round-trip test exercises it.
 - [ ] `ResolveRowPtr` strides by `token_col_cap` (fixed allocated width), **not** `token_col_n`:
@@ -217,8 +250,9 @@ __device__ T* FetchBuffer(T* pool[], size_t n, BufferStatus want, BufferStatus s
 - [ ] `ScoreBoardWatcher` flips sink/source status on `DataBlock`.
 - [ ] Legacy scratch ring is carved from claimed HBM work-pool blocks until Step 3 all-or-nothing
   block-set claim exists.
-- [ ] Add admission credit: JobIssuer admits stage-0 only when credit is available; SBW returns credit
-  on batch completion.
+- [ ] **(Step 2/3, not Step 1)** Admission-credit wiring — JobIssuer `fetch_sub` admit / SBW `fetch_add`
+  on complete / `K_max` compute / load-time assert. Step 1 only **reserves** the `credits` field and
+  sizes pools so `K_max ≥ 1` is satisfiable. Admission is a pipeline phenomenon, not a buffer one.
 
 ### E. Host Interface
 - [ ] Host feeder claims `B_CLEANED` by CAS, writes input matrix, stamps token sidecars, flips
@@ -252,15 +286,17 @@ Green = all of:
 3. **MoE-fill / re-batching test (sparse mode)**: a batch of `N_BATCH_ROW` rows regrouped across
    `N_EXPERTS` slabs of `SLAB_ROWS`; `count` bump-cursor fills each slab; overflow past `SLAB_ROWS`
    rolls to the next-window slab; row count conserved across the split.
-4. **Admission/deadlock test (both demand profiles)**: dense (cheap batch → high `K_max`) and MoE (full
-   expert-FFN fan-out, PINNED residual held → low `K_max`); pool sized so unbounded admission would
-   deadlock; credit-gating keeps output rate positive; a pool too small for one expert-FFN trips the
-   load-time `K_max >= 1` assertion (config error, not hang).
-5. **Host-meta zero-copy**: host-boundary block status rotates through pinned-mapped DRAM with no
+4. **Host-meta zero-copy**: host-boundary block status rotates through pinned-mapped DRAM with no
    status `cudaMemcpy`; matrix stays HBM.
-6. **Sidecar preservation**: packing/regroup copies `BackRoute` + `TokenId` under the same row
+5. **Sidecar preservation**: packing/regroup copies `BackRoute` + `TokenId` under the same row
    permutation and rejects stale `BlockRef.slot_epoch`.
+6. **Single-shot peer decode**: `ResolveRowPtr` on a peer `BlockRef` yields the correct address from the
+   arena-base table + arithmetic alone (assert vs a known layout); no remote descriptor read.
 7. **Regression**: existing single-op `make tapid-test` passes with `BlockClass::Legacy`.
+
+(Admission/deadlock is **not** a Step-1 test — it is a pipeline phenomenon, exercised in Step 2/3 once
+JobIssuer + Pipeline drive the `credits` gate. The Step-1 gate proves malloc + claim/CAS + read/write +
+resolve correctness only.)
 
 Command gate:
 ```bash

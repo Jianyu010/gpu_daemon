@@ -177,11 +177,11 @@ __device__ bool HotSpotIdentifier(uint32_t* s_hot_expert)
 
     if (t.linear_id == 0) {
         uint32_t pending[MAX_EXPERT_ID] = {};
-        for (size_t i = 0; i < d_config.ti_size; i++) {
-            TokenInBuffer* ti = d_config.ti[i];
+        for (size_t i = 0; i < d_config.term_in_size; i++) {
+            DataBlock* ti = d_config.term_in[i];
             BufferStatus st = ti->status.load(cuda::memory_order_acquire);
             if (st != B_READY && st != B_INUSE) continue;
-            uint32_t exp = ti->expert;
+            uint32_t exp = ti->expert_id;
             if (exp < MAX_EXPERT_ID) pending[exp] += 1;
         }
         uint32_t max_pending = 0;
@@ -404,11 +404,11 @@ __device__ void TrackCoordRequest()
             // Provider is actively sharing workload.
             // Thread-0-only scoreboard scan (no __syncthreads) to check if hotspot persists.
             uint32_t pending[MAX_EXPERT_ID] = {};
-            for (size_t i = 0; i < d_config.ti_size; i++) {
-                TokenInBuffer* ti = d_config.ti[i];
+            for (size_t i = 0; i < d_config.term_in_size; i++) {
+                DataBlock* ti = d_config.term_in[i];
                 BufferStatus st = ti->status.load(cuda::memory_order_acquire);
                 if (st != B_READY && st != B_INUSE) continue;
-                uint32_t exp = ti->expert;
+                uint32_t exp = ti->expert_id;
                 if (exp < MAX_EXPERT_ID) pending[exp] += 1;
             }
             uint32_t np  = n_active_providers[req.expert_id];
@@ -466,8 +466,8 @@ __device__ bool SelfIdleChecker()
 
     if (t.linear_id == 0) {
         s_idle = true;
-        for (size_t i = 0; i < d_config.ti_size; i++) {
-            TokenInBuffer* ti = d_config.ti[i];
+        for (size_t i = 0; i < d_config.term_in_size; i++) {
+            DataBlock* ti = d_config.term_in[i];
             BufferStatus st = ti->status.load(cuda::memory_order_acquire);
             if (st == B_READY || st == B_INUSE) { s_idle = false; break; }
         }

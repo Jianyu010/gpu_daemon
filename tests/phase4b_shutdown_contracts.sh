@@ -23,3 +23,28 @@ awk '
     }
   }
 ' src/host_scheduler.cu
+
+if ! grep -qF 'while (ShouldRun() && n_retry <= retry_limit)' src/workers.cu; then
+    echo "worker queue retry waits must observe ShouldRun() before shutdown" >&2
+    exit 1
+fi
+if ! grep -qF 'while (ShouldRun() && temp.ready.load(cuda::memory_order_acquire) == 0)' src/workers.cu; then
+    echo "worker queue ready waits must observe ShouldRun() before shutdown" >&2
+    exit 1
+fi
+if ! grep -qF 'while (ShouldRun() && n_retry <= retry_limit)' src/scheduler_daemons.cu; then
+    echo "scheduler queue retry waits must observe ShouldRun() before shutdown" >&2
+    exit 1
+fi
+if ! grep -qF 'if (!ShouldRun()) return false;' src/scheduler_daemons.cu; then
+    echo "scheduler queue publish waits must bail out when shutdown starts" >&2
+    exit 1
+fi
+if grep -qF '|| drain_head != h_hmq_->head.load(cuda::memory_order_acquire)' src/device_agent.cu; then
+    echo "ActionMonitor must not wait for HMQ drain convergence after stop_flag is set" >&2
+    exit 1
+fi
+if grep -qF 'CUDA_CHECK(cudaStreamSynchronize(action_stream_));' src/device_agent.cu; then
+    echo "ActionMonitor stream wait must be stop-aware; use cudaStreamQuery polling" >&2
+    exit 1
+fi

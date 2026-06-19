@@ -60,24 +60,36 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
         cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
-        for (size_t k = 0; k < MAX_BARRIER_FREE_DEPTH + 1; k++) {
-            cfg.ibuf[k] = agents_[i]->GetDeviceIBuf(k);
-        }
         cfg.jq                    = agents_[i]->GetDeviceJQ();
         cfg.pq                    = agents_[i]->GetDevicePQ();
         cfg.ds                    = agents_[i]->GetDeviceDS();
         cfg.sbws                  = agents_[i]->GetDeviceSBWS();
         cfg.wsb                   = agents_[i]->GetDeviceWSB();
         cfg.stop_flag             = agents_[i]->GetDeviceStopFlag();
-        cfg.ti                    = agents_[i]->GetDeviceTIB();
-        cfg.to                    = agents_[i]->GetDeviceTOB();
-        cfg.ti_size               = N_TOKEN_BUFFER;
-        cfg.to_size               = N_TOKEN_BUFFER;
+        // Phase 5a Step 1 data substrate (replaces ti/to/ibuf).
+        cfg.term_in               = agents_[i]->GetDeviceTermIn();
+        cfg.term_out              = agents_[i]->GetDeviceTermOut();
+        cfg.term_in_size          = N_TERMINAL;
+        cfg.term_out_size         = N_TERMINAL;
+        cfg.work_pool             = agents_[i]->GetDeviceWorkPool();
+        cfg.work_pool_size        = N_WORK_SLABS;
+        cfg.term_in_arena         = agents_[i]->GetTermInArena();
+        cfg.term_out_arena        = agents_[i]->GetTermOutArena();
+        cfg.work_arena            = agents_[i]->GetWorkArena();
+        cfg.term_in_backroute     = agents_[i]->GetTermInBackRoute();
+        cfg.term_in_tokenid       = agents_[i]->GetTermInTokenId();
+        cfg.work_backroute        = agents_[i]->GetWorkBackRoute();
+        cfg.work_tokenid          = agents_[i]->GetWorkTokenId();
+        cfg.credits               = agents_[i]->GetDeviceCredits();
         for (int j = 0; j < N_DEVICES; j++) {
             cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
             cfg.peer_sb[j]      = agents_[j]->GetDeviceSBArray();
             cfg.peer_gpu_ids[j] = (uint32_t)gpu_ids_[j];
+            // Per-(dev,pool) arena-base table for single-shot P2P decode (deref is Step 7).
+            cfg.peer_term_in_arena[j]  = agents_[j]->GetTermInArena();
+            cfg.peer_term_out_arena[j] = agents_[j]->GetTermOutArena();
+            cfg.peer_work_arena[j]     = agents_[j]->GetWorkArena();
         }
         agents_[i]->UploadDeviceConfig(cfg);
         printf("[Scheduler] DeviceConfig uploaded to logical gpu %d (physical %d)\n",
