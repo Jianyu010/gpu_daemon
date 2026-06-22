@@ -74,7 +74,12 @@ Receiver gather-and-group SOP (BlockClass::Reception → ExpertGrouped):
    close on (T_window | max_rows | routing-epoch watermark)
    → issue ExpertFFN SOP (Step 4) IN-PLACE on each slab[0, count)
 
-Combine: weighted scatter-add + shared + residual → group by dest device → WriteRemote home (back-route)
+Combine (per-token home accumulate — Step 2 D2.12, §2c): each expert's output × gate → CONTRIBUTE to
+        BackRoute.home accumulator + mark completion (one of top_k); shared + residual contribute too;
+        a home row is ready only when completion == top_k. NOT a single WriteRemote-final.
+        Correctness-first transport: bulk-write contribution blocks home → home-side Combine/Gather SOP
+        accumulates locally + advances completion (remote atomic-add = later optimization).
+        Row readiness is owned by the HOME RE-GATHER (issues the next AttnIn from completed rows).
 ```
 
 The Pipeline edge (Step 2) `route→ffn→combine` is single; the N-way fan-out is the wrapper's
@@ -97,6 +102,43 @@ soft part: end the gather on `T_window` **or** `max_rows` **or** a **routing-epo
 counter). Watermark avoids cutting off a straggler's late-but-valid rows; the time-window is the
 safety cap. (**D8.8**.)
 
+## 2c. Combine + home re-gather — per-token TopK join (Step 2 D2.12)
+
+A token is routed to **`top_k`** experts, so its home row receives **`top_k` weighted contributions**,
+not one final result. The join is **per-token at the home slot, never per-block** — this is what makes the
+re-batched MoE flow deadlock-free (Step 2 §5.4). Two pieces:
+
+**Home accumulator (per home row).** Each home row carries an `acc` (running `Σ gate·expert_out`) + a
+**completion counter/mask** (`done`/`mask` reaching `top_k`). Combine **contributes** into `acc` and
+advances completion; shared-expert output + residual contribute too. A home row is **ready iff
+completion == top_k**. (This is the D2.12 sidecar Step-1 `BackRoute` lacks; added here.)
+
+**Transport — correctness-first, atomic later (D8.2 resolved).** A remote contribution reaches the home
+device by the **safe path by default**:
+- **Baseline (correctness-first):** the remote Combine worker **bulk-writes a contribution block** home
+  (`WriteRemote` of `{gate·expert_out, back-route, expert slot}`); a **home-side Combine/Gather SOP**
+  reads arrived contribution blocks and **accumulates locally** into `acc` + advances completion. All
+  cross-token state mutation happens **on the owning (home) device** → no remote read-modify-write race;
+  the home side **owns validation + publish** (token/`slot_epoch` check before accumulate).
+- **Optimization (later):** a **direct remote atomic-add** into the home row (system-scope atomic + strict
+  token/`slot_epoch` check). Faster but the risky path — gated behind a measured win, not the baseline.
+
+**Home re-gather (owns row readiness).** A gather SOP on the home lane forms the next `AttnIn` batch from
+home rows whose **completion == top_k**; stragglers stay **PINNED** at home. This is a Pipeline boundary
+(Step 2 §2.1 — next batch not enumerable until counters reach `top_k`). Readiness is **not** owned by any
+single Combine write; it is owned here. Identical for traditional (home = attention device) and AFD
+(home = next attention device under `TravellingIdentity`).
+
+**Deadlock-freedom (the re-batch hazard this dissolves).** Block-granular advancement (a block advances
+only when *all* its rows are ready) head-of-line-blocks under re-batching: a block bundling token-1-piece-2
+(needs experts 2,3) with a 1-expert token waits on the slow one, and if that expert is queued behind this
+block's own resources the wait-for graph cycles → deadlock. Per-token home-join breaks it: the wait-for
+graph is acyclic — `home → waits-for → expert-jobs → write-to → home`, but expert jobs never wait for the
+home slot. Token 2 (one expert) hits `completion == top_k` and advances **without** waiting for token 1's
+experts 2,3 — they live in different slabs, joined at distinct home rows. Same-device experts serialize and
+each frees its slab (W = 1 floor, Step 1 §3d) → guaranteed progress. (This is the realization of the
+Pipeline-layer generic capability in Step 2 §5.4 / D2.12.)
+
 ## 3. Structures
 
 - **`BlockClass::Reception`** — mixed-expert ingress, bucketed; flips `B_READY` per arrival.
@@ -104,6 +146,12 @@ safety cap. (**D8.8**.)
   FFN input; carries a `count` (local bump cursor). FFN runs `[0, count)`; whole slab freed after.
 - **Back-route map** (Step 1 `BackRoute`): set by the wrapper at send time; carried through regroup;
   consumed by Combine.
+- **Home accumulator + completion (§2c, D2.12 sidecar)** — per home row: `acc` (`Σ gate·expert_out`) +
+  completion counter/mask; advanced by the home-side Combine/Gather SOP; `== top_k` ⇒ row ready.
+- **`BlockClass::ContribBlock`** — a remote Combine worker's bulk-written contribution chunk for a home
+  device (correctness-first transport); consumed by the home-side Combine/Gather SOP.
+- **Home re-gather SOP** — fetches home rows with `completion == top_k` into the next `AttnIn`; a
+  `FetchRule` (Step 3) for "completed home rows"; stragglers stay PINNED.
 - **Aggregator window policy**: `(T_window, max_rows)` + routing-epoch watermark, tunable on the SOP
   (prefill → large; decode → small, ties to the cold-replicate insight). Logged, not a constant.
 - **`dispatch_remaining`**: per source block; decremented as rows send; recycle at 0.
@@ -119,10 +167,10 @@ mechanism** is fixed — a normal ExpertFFN SOP, no routing/gather (it is dense 
 
 | File | Change |
 |------|--------|
-| `include/buffer_types.cuh` | `Reception` + `ExpertGrouped` classes; `ExpertGrouped.count`; Aggregator policy fields; `dispatch_remaining` |
-| `src/kernels/` | routing (trace-fed) + combine WorkerOps (Step-4 ABI bodies); local regroup-scatter pack |
-| `src/workers.cu` | dispatch wrapper: group-by-dest-device + bulk `WriteRemote` to reception block (Step-4 I/O); local regroup-scatter into grouped slabs |
-| `src/scheduler_daemons.cu` | gather-and-group SOP: window/watermark; lazy `Claim` of grouped slabs; regroup move jobs; FFN-in-place issue (JobIssuer fetch for `ExpertGrouped`) |
+| `include/buffer_types.cuh` | `Reception` + `ExpertGrouped` + `ContribBlock` classes; `ExpertGrouped.count`; **per-home-row `acc` + completion counter/mask (D2.12 sidecar)**; Aggregator policy fields; `dispatch_remaining` |
+| `src/kernels/` | routing (trace-fed) + combine WorkerOps (Step-4 ABI bodies): combine body emits a **weighted contribution** (× gate), not a final write; local regroup-scatter pack |
+| `src/workers.cu` | dispatch wrapper: group-by-dest-device + bulk `WriteRemote` to reception block (Step-4 I/O); local regroup-scatter into grouped slabs; combine wrapper **bulk-writes a `ContribBlock` home** (correctness-first; not a final WriteRemote) |
+| `src/scheduler_daemons.cu` | gather-and-group SOP: window/watermark; lazy `Claim` of grouped slabs; regroup move jobs; FFN-in-place issue; **home-side Combine/Gather SOP** (accumulate `ContribBlock`s into `acc` + advance completion, local) + **home re-gather SOP** (issue next `AttnIn` from `completion == top_k` rows) |
 | allocator (Step 1) | bucketed Reception slabs + uniform `max_batch` ExpertGrouped slabs via `Claim/Release` |
 | trace path | feed routing result (trace-first) |
 | `tests/` | multi-source bulk-send → regroup → back-route round-trip |
@@ -136,6 +184,12 @@ mechanism** is fixed — a normal ExpertFFN SOP, no routing/gather (it is dense 
   full layer `out` matches the numpy golden (`scripts/eplb_sim/ffn_reference.py`, run with the **active target's**
   routing config — Qwen3.6 debug per the milestone plan; parameterized, DeepSeek-V2-Lite dropped —
   OVERVIEW Decision D0) including top_k weights + shared + residual.
+- **TopK home-join (D2.12, §2c)** — a token routed to `top_k` experts accumulates exactly `top_k`
+  weighted contributions at its home row; `acc` equals the reference weighted sum; the row is gathered
+  into the next `AttnIn` **only** after `completion == top_k` (a row with `< top_k` contributions stays
+  PINNED and is **not** advanced). Contributions arriving in any order (incl. same-device serialized
+  experts) yield the same `acc`. Correctness-first transport: contributions go via `ContribBlock` +
+  home-side local accumulate (no remote read-modify-write).
 - **Skew robustness** — heavy-skew routing (one hot expert): bulk sends + local regroup hold up; no
   cross-device atomic hot spot (the per-expert-bump failure mode).
 - **Window/backpressure** — under saturation, claims defer (not drop); late arrivals → next window;
@@ -150,8 +204,13 @@ mechanism** is fixed — a normal ExpertFFN SOP, no routing/gather (it is dense 
 - **D8.1 — RESOLVED → bulk-send/local-regroup dispatch** (per-sender bulk send + local regroup). Skew-robust; uniform-slab
   allocator (Step 1); no per-token remote atomic; clean per-block flip. per-expert-bump dispatch (per-expert remote
   bump) dropped.
-- **D8.2 — Combine accumulation.** atomic scatter-add vs per-token gather over the inverse permutation
-  ([../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) D4). *Decide with the round-trip test.*
+- **D8.2 — RESOLVED → per-token home accumulate (Step 2 D2.12, §2c).** Combine **contributes** weighted
+  expert output into the per-home-row accumulator + completion counter; a row is ready at
+  `completion == top_k`; readiness owned by the **home re-gather**, not any single write. **Transport is
+  correctness-first:** remote workers bulk-write contribution blocks → a home-side Combine/Gather SOP
+  accumulates **locally** (home owns validation/publish). Direct remote atomic-add (system-scope +
+  token/`slot_epoch` check) is a **later optimization**, not the baseline. (Supersedes the old
+  "atomic scatter-add vs gather, decide with the round-trip test.")
 - **D8.3 — shared-expert placement.** replicated per device vs owned+broadcast
   ([../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) D8).
 - **D8.4 — window policy default.** starting `(T_window, max_rows)` for prefill; log on truncation.

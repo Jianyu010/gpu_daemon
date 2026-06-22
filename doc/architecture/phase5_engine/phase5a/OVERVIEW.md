@@ -4,7 +4,7 @@
 
 Phase 5a turns TAPID from ad-hoc scheduler/runtime pieces into a **registry-driven runtime
 architecture**: **one data substrate** + **three cooperating runtime modules** ("wheels"). After 5a,
-building a model = **register ops + author a Pipeline graph**. No core/daemon edits. This is the
+building a model = **register ops + author a Pipeline program**. No core/daemon edits. This is the
 "develop **around** TAPID, not inside it" boundary.
 
 Two orthogonal axes — never conflate:
@@ -60,7 +60,7 @@ Owns:
 - Physical storage + data identity.
 
 A round claims a `B_READY` source + a `B_CLEANED` sink (+ the SOP's scratch/pinned blocks); on
-completion source→`B_CLEANED`, sink→`B_READY` + stamped successor `(class', layer')`. `FetchBuffer` is
+completion source→`B_CLEANED`, sink→`B_READY` + stamped successor `pc'`. `FetchBuffer` is
 a CAS so multi-source remote claims are safe.
 
 #### 1.1.1 Per-token identity — two classes that move differently
@@ -96,19 +96,30 @@ slot-resident metadata, read only by the ops that need it. No daemon threads `se
 
 ### 1.2 Wheel 1 — Job Handling
 
-Owns: host feeder threads · Pipeline setup route · Pipeline graph · SOP registry · `JobIssuer` ·
+Owns: host feeder threads · Pipeline setup route · Pipeline program · SOP registry · `JobIssuer` ·
 ScoreBoard daemons / progress tracking · job queues, waitlists, dependency labels · **Job Handling SDK**.
 
 ```
-Pipeline graph ─▶ SOP registry entry ─▶ issued jobs ─▶ scoreboard progress
+Pipeline program ─▶ SOP registry entry ─▶ issued jobs ─▶ scoreboard progress
 ```
-- Pipeline is **global / injected** — a graph over SOP entries, not a per-block object. Data enters with
-  an incrementing `(class, layer)` program counter and treads the graph.
-- `JobIssuer` reads a buffer's class → runs `SOP(class)` → consults `Pipeline(class, layer)` to **stamp
-  the successor onto the output at issue-time**. The output is never an orphan.
+- Pipeline is **global / injected** — a program over SOP entries, not a per-block object. Data enters with
+  an incrementing **program-counter index `pc`** and treads the program. **node_kind** (the SOP key, =
+  the old `BlockClass`) says *what* a step is; **`pc`** says *where* in the program it is.
+- **The default Pipeline is a flat, fully dynamic end-to-end program — NOT a graph.**
+  `program[pc] → {node_kind, layer_idx (weight binding), next_pc}`; advance `pc → next_pc` (default
+  `pc+1`), terminate on a TERMINAL step. Any step may differ from any other (dense vs MoE layers,
+  irregular head/tail) with **no** special-casing — there is no layer-loop and no layer-band keying.
+- **Replay is a load-time fast path, a direct CUDA-graph imitation — not the structure.** LLM stacks are
+  mostly repeated layers (same node_kind sequence, weights differ by `layer_idx`), so the host may
+  register the program **folded** (a repeated block + count + layer-stride); the loader **unrolls** it to
+  the flat `program[]` (5a default), or keeps it folded with O(1) decode for very deep models. Repetition
+  is a *compression of identical structure* — instantiate-once / replay, exactly like a CUDA graph —
+  **never** a constraint on the runtime, which only ever sees the flat `pc`.
+- `JobIssuer` reads a buffer's `pc` → runs `SOP(program[pc].node_kind)` → consults the program for the
+  **successor `pc'`** and **stamps it onto the output at issue-time**. The output is never an orphan.
 - SOP = **how a stage issues**: what enters JobQueue, what enters Waitlist, dependency labels,
   scoreboard expectations, the WorkerOP id per job, stage-local routing/fanout. Data-dependent fan-out
-  (routing) lives **inside the SOP**, keeping the Pipeline graph per-stage-simple.
+  (routing) lives **inside the SOP**, keeping the Pipeline program per-stage-simple.
 
 ### 1.3 Wheel 2 — Computation
 
@@ -225,7 +236,8 @@ DATA plane :  Pipeline ─▶ JobIssuer + PersistentCore ─registry─▶ {SOP,
 CTRL plane :  Trigger  ─▶ Requester+Tracker + Provider+Tracker ─registry─▶ {RequestOP, GrantOP}
 ```
 
-- **Pipeline** — host-loaded graph over registered SOPs. Answers: which stage/class next; legal
+- **Pipeline** — host-loaded **flat end-to-end program** over registered SOPs (graph/replay is a
+  load-time fold of repeated layers, §1.2). Answers: which step (node_kind) next (`pc → next_pc`); legal
   transitions; how data advances. Does NOT answer: how jobs issue, how kernels run, how coordination
   happens.
 - **SOP** — stage issuing policy (keyed by `BlockClass`): JobQueue/Waitlist membership, dependency
@@ -338,7 +350,7 @@ in the service layer. (5b.)
 
 Each wheel exposes its own surface; one shared subsection carries the registry plumbing.
 ```
-Job Handling SDK:   REGISTER_SOP ; Pipeline graph builder / loader
+Job Handling SDK:   REGISTER_SOP ; Pipeline program builder / loader
 Computation SDK:    REGISTER_WORKER_OP ; worker payload ABI helpers
 Coordination SDK:   REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; Request/Grant descriptor helpers
 
@@ -380,7 +392,7 @@ previous steps and is fully testable when done.
 ```
   Step 1  Data substrate (unified DataBlock pool) .......... (foundation)  [DONE — GPU-verified on L20X-4]
      ▼
-  Step 2  Pipeline setup route / graph ..................... Job Handling   (needs 1)
+  Step 2  Pipeline setup route / program .................. Job Handling   (needs 1)
      ▼
   Step 3  SOP registry ..................................... Job Handling   (needs 1,2)
      ▼
@@ -407,7 +419,10 @@ realization lands with Step 7 (Channel).
 
 ## 8. Non-goals / boundaries (anti-drift)
 
-- Pipeline is **not** per-block (global graph over SOP entries).
+- Pipeline is **not** per-block (one global program over SOP entries).
+- Pipeline's default is a **flat end-to-end program** (single incrementing `pc`), **not** a graph. The
+  graph/replay form is a **load-time compression** of repeated layers (CUDA-graph-style instantiate-once/
+  replay), never the runtime structure — the runtime only ever sees the flat `pc` (§1.2).
 - SOP is **not** compute execution.
 - WorkerOP is **not** issuing policy.
 - RequestRecord is **not** a batch request (`coord_req_id` ≠ `batch_id`).

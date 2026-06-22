@@ -164,50 +164,51 @@ by sweep. Sidecar arenas size to each pool's block row capacity (`N_BATCH_ROW` t
 ## Implementation Tasks
 
 ### A. Types
-- [ ] Add `BlockClass` enum (`Legacy = 0`, `uint16_t`) and `BlockRole` enum
+- [x] Add `BlockClass` enum (`Legacy = 0`, `uint16_t`) and `BlockRole` enum
   (`Source/Sink/Scratch/Pinned`) to `buffer_types.cuh`.
   Role meaning: `Source` = read input, `Sink` = write output, `Scratch` = temp workspace,
   `Pinned` = retained input/residual held past normal source cleanup.
-- [ ] Add `BlockRef {device_id, pool_id, dblock_id, row_id, slot_epoch}`.
-- [ ] Add `BackRoute {batch_id, home: BlockRef, expert_id, kv_loc}`.
-- [ ] Add `TokenId {seq_id, pos}`; `seq_id` is globally unique.
-- [ ] Define `DataBlock` fields from the design, including `pool_id`, `dblock_id`,
+- [x] Add `BlockRef {device_id, pool_id, dblock_id, row_id, slot_epoch}`.
+- [x] Add `BackRoute {batch_id, home: BlockRef, expert_id, kv_loc}`.
+- [x] Add `TokenId {seq_id, pos}`; `seq_id` is globally unique.
+- [x] Define `DataBlock` fields from the design, including `pool_id`, `dblock_id`,
   `matrix_offset_bytes`, `token_col_cap` (fixed physical row stride), and `slot_epoch` (recycle
   generation, distinct from batch `epoch_id`); keep legacy `func_type`, `directive_type`, and
   `request_id` for `BlockClass::Legacy`.
-- [ ] Update `ScoreBoard.input/output` to `DataBlock*`.
-- [ ] Reserve substrate ABI structs: `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`,
+- [x] Update `ScoreBoard.input/output` to `DataBlock*`.
+- [x] Reserve substrate ABI structs: `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`,
   `ExpertLocationEntry`, `ExpertLocationMap`.
 
 ### B. Allocation
-- [ ] Allocate two `DataBlock <pool>_blocks[N]` descriptor arrays (terminal `N_TERMINAL`, work
+- [x] Allocate two `DataBlock <pool>_blocks[N]` descriptor arrays (terminal `N_TERMINAL`, work
   `N_WORK_SLABS`) + `pool[]` pointer arrays; `BlockRef.pool_id` selects pool.
-- [ ] Allocate one contiguous HBM matrix arena for the terminal pool:
+- [x] Allocate one contiguous HBM matrix arena for the terminal pool:
   `N_TERMINAL * BUFFER_SIZE` bytes.
-- [ ] Allocate one contiguous HBM matrix arena for the work pool:
-  `N_WORK_SLABS * SLAB_ROWS * token_col_cap * sizeof(dtype)` bytes.
-- [ ] Hand-initialize every descriptor:
+- [x] Allocate one contiguous HBM matrix arena for the work pool:
+  `N_WORK_SLABS * BUFFER_SIZE` bytes in the Step-1 legacy carve; the small-slab formula
+  (`N_WORK_SLABS * SLAB_ROWS * token_col_cap * sizeof(dtype)`) rides the Step-2/3 block-set claim.
+- [x] Hand-initialize every descriptor:
   `pool_id`, `dblock_id`, `matrix_offset_bytes`, and `matrix = arena_base + matrix_offset_bytes`.
   This makes `DataBlock` a logical slice descriptor over singleton HBM arenas, not an owner of an
   independent matrix allocation. `matrix` is a local cached pointer; resolvers remain authoritative.
 - [ ] Allocate `BackRoute` + `TokenId` sidecar arenas sized to each pool's block row capacity
   (`N_BATCH_ROW` terminal, `SLAB_ROWS` work); set each `block.back_route` / `block.token_id`.
-- [ ] Allocate terminal-pool (model-I/O) metadata in pinned-mapped DRAM.
-- [ ] Allocate work-pool (internal + reception) metadata in HBM — single pool, no separate P2P regime.
-- [ ] Reserve `WeightPool` capacity constants as HBM caps; real loader fills descriptors later.
+- [x] Allocate terminal-pool (model-I/O) metadata in pinned-mapped DRAM.
+- [x] Allocate work-pool (internal + reception) metadata in HBM — single pool, no separate P2P regime.
+- [x] Reserve `WeightPool` capacity constants as HBM caps; real loader fills descriptors later.
 
 ### C. Claim / Release
-- [ ] Rewrite `FetchBuffer` to `compare_exchange_strong` with acquire/release semantics.
-- [ ] Confirm existing single-writer call sites still take the same fast path.
+- [x] Rewrite `FetchBuffer` to `compare_exchange_strong` with acquire/release semantics.
+- [x] Confirm existing single-writer call sites still take the same fast path.
 - [ ] Keep acquisition through `Claim(BlockClass c, uint32_t rows)` / `Release(DataBlock*)`. **v1 has no
   separate free-list structure:** `Claim` = `FetchBuffer` scan for `B_CLEANED` → CAS `B_FILLING`;
   `Release` flips back to `B_CLEANED`. The status-CAS-scan *is* the distributor (explicit index free-list
   = later bucketed-slab swap; signature unchanged).
-- [ ] Peer decode is **single-shot** from `BlockRef` + per-`(dev,pool)` arena-base table + compile-time
+- [x] Peer decode is **single-shot** from `BlockRef` + per-`(dev,pool)` arena-base table + compile-time
   `SLAB_BYTES`/stride — **never read the remote descriptor** on the P2P write path.
 - [ ] `Release` bumps `block.slot_epoch`; every resolve/return compares `ref.slot_epoch` vs
   `block.slot_epoch` and rejects a mismatch (recycled slot). Sidecar round-trip test exercises it.
-- [ ] `ResolveRowPtr` strides by `token_col_cap` (fixed allocated width), **not** `token_col_n`:
+- [x] `ResolveRowPtr` strides by `token_col_cap` (fixed allocated width), **not** `token_col_n`:
   `arena_base + matrix_offset_bytes + row_id·token_col_cap·elem + col·elem`.
 
 Resolver shape:
@@ -244,11 +245,11 @@ __device__ T* FetchBuffer(T* pool[], size_t n, BufferStatus want, BufferStatus s
 ```
 
 ### D. Daemon Wiring
-- [ ] `JobIssuer` fetch pair uses `DataBlock` + CAS.
-- [ ] `InitOutBuffer` / `InitScoreboard` field names become `DataBlock` field names.
-- [ ] Sink `token_row_n` / `token_col_n` are set at claim/stamp time; legacy path may set them once.
-- [ ] `ScoreBoardWatcher` flips sink/source status on `DataBlock`.
-- [ ] Legacy scratch ring is carved from claimed HBM work-pool blocks until Step 3 all-or-nothing
+- [x] `JobIssuer` fetch pair uses `DataBlock` + CAS.
+- [x] `InitOutBuffer` / `InitScoreboard` field names become `DataBlock` field names.
+- [x] Sink `token_row_n` / `token_col_n` are set at claim/stamp time; legacy path may set them once.
+- [x] `ScoreBoardWatcher` flips sink/source status on `DataBlock`.
+- [x] Legacy scratch ring is carved from claimed HBM work-pool blocks until Step 3 all-or-nothing
   block-set claim exists.
 - [ ] **(Step 2/3, not Step 1)** Admission-credit wiring — JobIssuer `fetch_sub` admit / SBW `fetch_add`
   on complete / `K_max` compute / load-time assert. Step 1 only **reserves** the `credits` field and
@@ -259,22 +260,22 @@ __device__ T* FetchBuffer(T* pool[], size_t n, BufferStatus want, BufferStatus s
   `B_READY`.
 - [ ] Feeder stamps `token_id[r] = {globally_unique_seq_id, pos}` and sets `n_rows_meta`.
 - [ ] Output drain claims `B_READY`, copies whole-block D2H, then returns block to `B_CLEANED`.
-- [ ] Keep status metadata zero-copy for host-boundary blocks; avoid adding status `cudaMemcpy`.
+- [x] Keep status metadata zero-copy for host-boundary blocks; avoid adding status `cudaMemcpy`.
 
 ### F. Weight / Resource Placeholders
-- [ ] Define resolver contract `ResolveWeight(WeightRef) -> TensorDesc`; stub is acceptable in Step 1.
+- [x] Define resolver contract `ResolveWeight(WeightRef) -> TensorDesc`; stub is acceptable in Step 1.
 - [ ] Document model-load checks near loader TODOs: WorkerOP registered, SOP registered, Pipeline
   legal, manifest covers refs, shapes/dtypes compatible, placement/capacity fits.
-- [ ] Add `ResourceSlot` state names `Free`, `Loading`, `Ready`, `Retracting`, `Draining`.
-- [ ] Keep existing expert arrays wired until Phase 5.2 / migration rewiring.
-- [ ] Set `WeightRef.shard_id = 0` in 5a; field exists for future TP.
+- [x] Add `ResourceSlot` state names `Free`, `Loading`, `Ready`, `Retracting`, `Draining`.
+- [x] Keep existing expert arrays wired until Phase 5.2 / migration rewiring.
+- [x] Set `WeightRef.shard_id = 0` in 5a; field exists for future TP.
 
 ### G. Routing / Map Placeholders
-- [ ] Define `ExpertLocationMap` shape as `(layer_idx, expert_id) -> availability_bits + epoch`.
-- [ ] Preserve single-writer availability-bit protocol: publish bit after weight copy + descriptor
+- [x] Define `ExpertLocationMap` shape as `(layer_idx, expert_id) -> availability_bits + epoch`.
+- [x] Preserve single-writer availability-bit protocol: publish bit after weight copy + descriptor
   publish; clear bit before drain/reclaim.
-- [ ] Reserve per `(layer, expert)` epoch validation for Step 8 dispatch snapshots.
-- [ ] Keep `BatchContext` unchanged; later `DispatchPlan` sits beside it.
+- [x] Reserve per `(layer, expert)` epoch validation for Step 8 dispatch snapshots.
+- [x] Keep `BatchContext` unchanged; later `DispatchPlan` sits beside it.
 
 ## Test Gate
 

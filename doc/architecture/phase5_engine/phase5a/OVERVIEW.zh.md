@@ -2,7 +2,7 @@
 
 ## 0. 目标
 
-Phase 5a 将 TAPID 从一组临时拼装的调度器/运行时部件，推进为一个**由注册表驱动的运行时架构**：**一个数据基底** + **三个协同的运行时模块**（“轮子”）。完成 5a 之后，构建一个模型 = **注册 ops + 编写 Pipeline 图**，不再需要改核心代码或 daemon。这条边界的含义是：在 TAPID **外围**开发，而不是钻进 TAPID **内部**开发。
+Phase 5a 将 TAPID 从一组临时拼装的调度器/运行时部件，推进为一个**由注册表驱动的运行时架构**：**一个数据基底** + **三个协同的运行时模块**（“轮子”）。完成 5a 之后，构建一个模型 = **注册 ops + 编写 Pipeline 程序**，不再需要改核心代码或 daemon。这条边界的含义是：在 TAPID **外围**开发，而不是钻进 TAPID **内部**开发。
 
 两条正交轴线不能混淆：
 - **模块图**（§1）= **运行时所有权**。运行时由哪个轮子拥有哪类结构。
@@ -41,7 +41,7 @@ Phase 5a 将 TAPID 从一组临时拼装的调度器/运行时部件，推进为
 - 移动原语（裸基底操作；*managed* transport 属于 Wheel 3，见 §4）。在这里**只实现一次** `PeerWrite` 原语（从 peer map 解析 peer address -> system-scope fenced store -> 翻转远端 status）；数据平面（compute worker，dispatch `WriteRemote`）和控制平面（Provider Daemon，expert migration）都只是它的**调用者**，绝不重复实现。
 - 物理存储 + 数据身份。
 
-一个 round 会 claim 一个 `B_READY` source + 一个 `B_CLEANED` sink（再加 SOP 所需的 scratch/pinned blocks）；完成后 source -> `B_CLEANED`，sink -> `B_READY`，并打上 successor `(class', layer')`。`FetchBuffer` 是 CAS，因此多源远端 claim 是安全的。
+一个 round 会 claim 一个 `B_READY` source + 一个 `B_CLEANED` sink（再加 SOP 所需的 scratch/pinned blocks）；完成后 source -> `B_CLEANED`，sink -> `B_READY`，并打上 successor `pc'`。`FetchBuffer` 是 CAS，因此多源远端 claim 是安全的。
 
 #### 1.1.1 Per-token identity - 两类移动方式不同的身份
 
@@ -68,14 +68,16 @@ expert_id   : 接收端 gather tag
 
 ### 1.2 Wheel 1 - Job Handling
 
-拥有：host feeder threads · Pipeline setup route · Pipeline graph · SOP registry · `JobIssuer` · ScoreBoard daemons / progress tracking · job queues、waitlists、dependency labels · **Job Handling SDK**。
+拥有：host feeder threads · Pipeline setup route · Pipeline 程序 · SOP registry · `JobIssuer` · ScoreBoard daemons / progress tracking · job queues、waitlists、dependency labels · **Job Handling SDK**。
 
 ```
-Pipeline graph ─▶ SOP registry entry ─▶ issued jobs ─▶ scoreboard progress
+Pipeline 程序 ─▶ SOP registry entry ─▶ issued jobs ─▶ scoreboard progress
 ```
-- Pipeline 是**全局/注入式**的 - 它是覆盖 SOP entries 的图，不是 per-block 对象。数据进入时携带递增的 `(class, layer)` program counter，并沿图前进。
-- `JobIssuer` 读取 buffer 的 class -> 执行 `SOP(class)` -> 查询 `Pipeline(class, layer)`，在**发出 job 时**把 successor 打到 output 上。output 永远不会成为孤儿。
-- SOP = **一个 stage 如何发 job**：什么进入 JobQueue，什么进入 Waitlist，dependency labels，scoreboard expectations，每个 job 的 WorkerOP id，stage-local routing/fanout。数据相关的 fan-out（routing）放在 **SOP 内部**，从而让 Pipeline 图在每个 stage 层面保持简单。
+- Pipeline 是**全局/注入式**的 - 它是覆盖 SOP entries 的程序，不是 per-block 对象。数据进入时携带递增的 **program-counter 索引 `pc`**，并沿程序前进。**node_kind**（SOP key，= 旧的 `BlockClass`）表示一个 step *是什么*；**`pc`** 表示它在程序中的*位置*。
+- **默认的 Pipeline 是一个扁平、完全动态的端到端程序 - 不是图。** `program[pc] → {node_kind, layer_idx, next_pc}`；按 `pc → next_pc`（默认 `pc+1`）前进，遇到 `TERMINAL` step 终止。任意 step 都可以与其它 step 不同（dense vs MoE 层、不规则的头/尾），**无需**任何特殊处理 - 没有 layer-loop，也没有 layer-band keying。
+- **Replay 是一个 load-time 快路径，是 CUDA graph 的直接模仿 - 不是结构本身。** LLM 栈大多是重复的层（相同的 node_kind 序列，权重按 `layer_idx` 不同），因此 host 可以把程序**折叠**注册（一个重复块 + count + `layer_stride`），由 loader **展开**成扁平 `program[]`（5a 默认），或为超深模型保留折叠 + O(1) 解码。重复只是对*相同结构的压缩* - instantiate-once / replay，与 CUDA graph 完全一致 - **绝不**是运行时约束，运行时只看到扁平 `pc`。
+- `JobIssuer` 读取 buffer 的 `pc` -> 执行 `SOP(program[pc].node_kind)` -> 从程序取得 successor `pc'`，在**发出 job 时**把它打到 output 上。output 永远不会成为孤儿。
+- SOP = **一个 stage 如何发 job**：什么进入 JobQueue，什么进入 Waitlist，dependency labels，scoreboard expectations，每个 job 的 WorkerOP id，stage-local routing/fanout。数据相关的 fan-out（routing）放在 **SOP 内部**，从而让 Pipeline 程序在每个 step 层面保持简单。
 
 ### 1.3 Wheel 2 - Computation
 
@@ -157,7 +159,7 @@ DATA plane :  Pipeline ─▶ JobIssuer + PersistentCore ─registry─▶ {SOP,
 CTRL plane :  Trigger  ─▶ Requester+Tracker + Provider+Tracker ─registry─▶ {RequestOP, GrantOP}
 ```
 
-- **Pipeline** - host-loaded 的图，覆盖已注册 SOP。回答：下一步是哪个 stage/class；哪些 transition 合法；数据如何前进。不回答：job 如何 issue、kernel 如何运行、coordination 如何发生。
+- **Pipeline** - host-loaded 的**扁平端到端程序**，覆盖已注册 SOP（图/replay 是重复层的 load-time fold，§1.2）。回答：下一步是哪个 step（node_kind）（`pc → next_pc`）；哪些 transition 合法；数据如何前进。不回答：job 如何 issue、kernel 如何运行、coordination 如何发生。
 - **SOP** - stage issuing policy（以 `BlockClass` 为 key）：JobQueue/Waitlist membership、dependency labels、scoreboard expectations、每个 job 的 WorkerOP id、stage-local fanout。
 - **WorkerOP** - computation execution contract（以 op id 为 key）：worker fn、payload ABI、tile/block interpretation、compute-side I/O、completion semantics。纯 body + descriptor。
 - **RequestOP** - requester-side policy hooks：什么时候需要 help（通过 trigger）、发布什么 `RequestRecord`、如何解释观测到的 grants、何时 retract，以及哪些 state-aware advancement conditions 成立。它**不**拥有 `CR_*` 状态机。
@@ -245,7 +247,7 @@ executor runs them in order
 
 每个轮子暴露自己的 surface；共享的小节只承载 registry plumbing。
 ```
-Job Handling SDK:   REGISTER_SOP ; Pipeline graph builder / loader
+Job Handling SDK:   REGISTER_SOP ; Pipeline program builder / loader
 Computation SDK:    REGISTER_WORKER_OP ; worker payload ABI helpers
 Coordination SDK:   REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; Request/Grant descriptor helpers
 
@@ -274,7 +276,7 @@ Shared registry plumbing (one mechanism):
 ```
   Step 1  Data substrate (unified DataBlock pool) .......... (foundation)
      ▼
-  Step 2  Pipeline setup route / graph ..................... Job Handling   (needs 1)
+  Step 2  Pipeline setup route / program .................. Job Handling   (needs 1)
      ▼
   Step 3  SOP registry ..................................... Job Handling   (needs 1,2)
      ▼
@@ -297,7 +299,8 @@ Step 7 的依赖有个细节：**direct-P2P worker-direct-write 只需要 `1,4`*
 
 ## 8. Non-goals / boundaries（防漂移）
 
-- Pipeline **不是** per-block（它是覆盖 SOP entries 的全局图）。
+- Pipeline **不是** per-block（它是一个覆盖 SOP entries 的全局程序）。
+- Pipeline 的默认形态是**扁平端到端程序**（单个递增 `pc`），**不是**图。图/replay 形态是重复层的 **load-time 压缩**（CUDA-graph 式 instantiate-once/replay），绝不是运行时结构 - 运行时只看到扁平 `pc`（§1.2）。
 - SOP **不是** compute execution。
 - WorkerOP **不是** issuing policy。
 - RequestRecord **不是** batch request（`coord_req_id` ≠ `batch_id`）。

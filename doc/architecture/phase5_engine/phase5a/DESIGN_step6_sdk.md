@@ -79,7 +79,7 @@ cost: negligible (GEMM bodies dwarf the call; coord callbacks are cold). `REGIST
 | a compute op | `body(TileCtx)` + `REGISTER_WORKER_OP` | yes | **no** |
 | a scheduling op | `issue(IssueCtx)` + `REGISTER_SOP` (paired by id) | yes | **no** |
 | a coordination protocol | `CoordOp` bundle + `REGISTER_COORD_OP` (+ trigger) | yes | **no** |
-| a model | a Pipeline graph (`tapid/pipeline.cuh`) | **no** (data, host-loaded) | **no** |
+| a model | a Pipeline program (`tapid/pipeline.cuh`) | **no** (data, host-loaded) | **no** |
 
 **Three register macros + one data-loaded graph = the entire TAPID developer API. All cores frozen.**
 

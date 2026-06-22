@@ -32,9 +32,14 @@ Collapse `TokenInBuffer` + `TokenOutBuffer` **and the intermediate scratch ring 
 **`DataBlock`** type, managed as a single per-device pool, claimed by status, with **roles**
 (SOURCE / SINK / SCRATCH / PINNED) assigned per issue round rather than baked into the type. Make the
 claim **CAS** so multiple writers (later: remote senders) are race-free. Add the fields the rest of
-5a needs: the program counter `(class, layer)`, the `expert_id` tag, the per-row **back-route**
-sidecar (travelling physical return/next-hop address), and the per-row **token-identity** side array
-(logical positioning — globally unique `seq_id` + `pos`).
+5a needs: the program-counter fields (`block_class`, `layer_idx`), the `expert_id` tag, the per-row
+**back-route** sidecar (travelling physical return/next-hop address), and the per-row **token-identity**
+side array (logical positioning — globally unique `seq_id` + `pos`).
+
+> **Step-2 reconciliation (flat-`pc` model).** Step 2 makes the program counter a single flat-program
+> index **`pc`** (added to `DataBlock`) and reframes `block_class`/`layer_idx` as **caches of
+> `program[pc]`** (node_kind + layer). Step 1 ships `block_class`/`layer_idx` only (inert in `Legacy`);
+> the `pc` field + the `steps[]` program land in Step 2 (see [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) §4).
 
 **Layout law — Struct-of-Arrays.** `matrix` is the *only* contiguous data plane: row `r` = token `r`'s
 vector, packed dense from 0, so a batch is a real matrix `[token_row_n × token_col_n]` for one GEMM
@@ -137,8 +142,8 @@ struct DataBlock {
     uint32_t token_row_n;            // current logical rows  — updated at claim/stamp (§5)
     uint32_t token_col_n;            // current logical cols  — updated at claim/stamp (§5)
 
-    BlockClass block_class{BlockClass::Legacy};   // program counter (Step 2 drives transitions)
-    uint16_t   layer_idx{0};
+    BlockClass block_class{BlockClass::Legacy};   // node-kind cache; Step 2 adds authoritative `pc` (flat program index) + makes this a cache of program[pc].node_kind
+    uint16_t   layer_idx{0};                       // layer cache (weight binding); Step 2: cache of program[pc].layer_idx
 
     uint32_t   expert_id;            // gather key on the receiver (Step 8)
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)
@@ -309,18 +314,28 @@ TAPID keeps physical placement and logical identity separate:
   includes `device_id`, `pool_id`, `dblock_id`, `row_id`, and `slot_epoch`, because a fixed
   pre-allocated block can be recycled while an old remote result is still in flight.
 
-The first implementation uses **ResidentHome** sidecar movement:
+The first implementation uses **ResidentHome** sidecar movement. **TopK note (Step 2 D2.12):** a token is
+routed to **`top_k` experts**, so the home row receives **`top_k` contributions**, not one result — the
+join is per-token at the home slot, never per-block:
 ```
-home layer-spine row keeps TokenId(seq_id,pos)
-MoE dispatch sends vector + BackRoute(BlockRef home)
+home layer-spine row keeps TokenId(seq_id,pos) + a TopK completion accumulator (acc + count/mask)
+MoE dispatch sends vector + BackRoute(BlockRef home) to each of the token's top_k routed experts
 remote Reception/ExpertGrouped rows preserve BackRoute under every packing permutation
-FFN wrapper writes the result to BackRoute.home
-next attention reads vector + TokenId from the home row
+FFN/Combine CONTRIBUTES weighted expert output into BackRoute.home accumulator + marks completion (one of top_k)
+only home rows whose completion == top_k are gathered into the next AttnIn  (home re-gather, Step 2 §5.4)
 ```
 
+The per-home-row **accumulator + completion counter/mask** is **not** in Step-1's shipped `BackRoute`
+(`{batch_id, home, expert_id, kv_loc}`) — the shipped substrate does not carry it at all; it is the
+**D2.12 gap**, added as a new row-parallel sidecar with the Step-8 Combine work. The transport for a remote contribution is a
+**correctness-first** choice (Step 8 §2c): remote workers **bulk-write contribution blocks** that a
+**home-side Combine/Gather SOP accumulates locally**; a direct **remote atomic-add** into the home row
+(system-scope atomic + strict token/epoch check) is a **later optimization**, not the baseline.
+
 This matches the 5a deployment: each device owns a home batch lane with full attention capability
-(DP-style attention) and partial experts (EP-style FFN). MoE can rebatch chaotically, but every token
-returns to its home `DataBlock,row` before the next attention stage.
+(DP-style attention) and partial experts (EP-style FFN). MoE can rebatch chaotically, but every token's
+`top_k` expert contributions accumulate at its home row, and the next attention reads **only completed**
+home rows.
 
 AFD / attention-FFN disaggregation changes the invariant: the token's current owner can move from an
 attention device to an FFN device to another attention device, possibly across nodes. SOPs for that
@@ -466,7 +481,7 @@ WorkerOP wrappers and Coordination hooks pass `WeightRef`/`TensorDesc`, not chec
 hardcoded `local_expert_matrices[layer][expert]` arrays. Model adapters own checkpoint-specific naming
 and layout interpretation. A model is loadable when:
 - required WorkerOPs are compiled and registered;
-- required SOPs are registered and the Pipeline graph references only legal classes;
+- required SOPs are registered and the Pipeline program references only registered node_kinds;
 - the adapter manifest maps every required `WeightRef` to a valid `TensorDesc`;
 - tensor shapes/dtypes satisfy each WorkerOP descriptor;
 - `WeightPool` capacity and per-device placement constraints fit.
@@ -634,7 +649,7 @@ ordering change before Step 1 coding starts.
   state-machine, split into a terminal pool (pinned-mapped meta, host I/O) and a work pool (HBM meta,
   internal + reception). `BlockRef.pool_id` selects the pool; policy still comes from Pipeline/SOP.
 - **D1.2 — back_route allocation.** *Resolved: side arena (§3).*
-- **D1.3 — `BlockClass` width / namespace.** *`uint16_t` reserves room; the class→SOP registry is
+- **D1.3 — `BlockClass` width / namespace.** *`uint16_t` reserves room; the node_kind→SOP registry is
   Step 3; `MAX_BLOCK_CLASS` is fixed in Step 2 (§ Step-2 doc).*
 - **D1.4 — distinct remote-fill status** (`B_REMOTE_FILLING`)? *Defer to Step 7.*
 - **D1.5 — pool sizing.** All pool sizes are compile-time constants (prefill-only + stateless →

@@ -1,17 +1,17 @@
-# Phase 5a · Step 3 — SOP (per-class procedure)
+# Phase 5a · Step 3 — SOP (per-node-kind procedure)
 
 **Depends on:** Steps 1 (DataBlock pool + roles), 2 (Pipeline selects what's next). **Status:** not started.
 
 ## 1. Scope
 
-Define the **SOP (Standard Operating Procedure)** — the per-buffer-class execution recipe that
+Define the **SOP (Standard Operating Procedure)** — the per-node-kind execution recipe that
 answers **how** to run one stage: its ordered stage list, tiling, inter-stage dependencies, its
 **scratch/pinned block needs**, its **fetch/fan-out strategy**, and its weight-source binding.
 JobIssuer selects `SOP(block_class)` for the claimed source block and issues accordingly. This is the
 generalization of today's single global stage list ([buffer_types.cuh:83](../../../../include/buffer_types.cuh))
-into a **registry keyed by class**.
+into a **registry keyed by node_kind**.
 
-After this step the runtime can run **≥2 different stage-classes** over the same scheduler, each with
+After this step the runtime can run **≥2 different node_kinds** over the same scheduler, each with
 its own stages/deps/block-set — the precondition for a real transformer layer.
 
 ### In scope
@@ -61,19 +61,19 @@ struct SOP {
 __device__ const SOP* SopFor(BlockClass c);   // table lookup, not switch(FuncType)
 ```
 
-Today's `PipelineDescriptor` becomes **the `Legacy` class's SOP**. The clean separation:
+Today's `PipelineDescriptor` becomes **the `Legacy` node_kind's SOP**. The clean separation:
 
 ```
-Pipeline.edge[class]  → what stage-class next        (Step 2)
-SopFor(class)         → how to schedule this stage     (Step 3)   ┐ paired per op
-WorkerOp(op)          → how to compute one tile        (Step 4)   ┘ {SOP, WorkerOp}
+program[pc]           → what node_kind next (`next_pc`)  (Step 2)
+SopFor(node_kind)     → how to schedule this node         (Step 3)   ┐ paired per op
+WorkerOp(op)          → how to compute one tile           (Step 4)   ┘ {SOP, WorkerOp}
 ```
 
-**SOP and WorkerOp are related registries, not the same keyspace (D1).** The buffer's `BlockClass`
-keys `SopFor(class)` and selects the stage recipe; each stage inside that SOP names a `FuncType`/op id
-that keys the `WorkerOp` body+descriptor (Step 4). `JobIssuer` is a thin dispatcher over the SOP
-registry exactly as `PersistentCore` is a thin dispatcher over the WorkerOp registry. Adding a stage
-family = register the class-level SOP recipe plus the WorkerOp bodies it references; **JobIssuer's
+**SOP and WorkerOp are related registries, not the same keyspace (D1).** The buffer's `node_kind`
+(= `program[pc].node_kind`) keys `SopFor` and selects the stage recipe; each stage inside that SOP names a
+`FuncType`/op id that keys the `WorkerOp` body+descriptor (Step 4). `JobIssuer` is a thin dispatcher over
+the SOP registry exactly as `PersistentCore` is a thin dispatcher over the WorkerOp registry. Adding a
+stage family = register the node_kind-level SOP recipe plus the WorkerOp bodies it references; **JobIssuer's
 body is never edited** (§3).
 
 ## 3. `n_in`/`n_out` are NOT fixed integers — they are strategies (reviewer/`n_in`-`n_out` gap)
@@ -81,7 +81,7 @@ body is never edited** (§3).
 Fan-in (gather) and fan-out (dispatch) counts are **data-dependent**, read from batch metadata the
 *previous* step produced — like `dim_rule` derives dims. So the SOP declares a **rule**, not a number:
 
-| SOP (class) | fetch | fanout | n_in | n_out |
+| SOP (node_kind) | fetch | fanout | n_in | n_out |
 |---|---|---|---|---|
 | Route+Dispatch | Single | **BulkByDevice** | 1 | bulk `WriteRemote`, ≤ `N_DEVICES` sends (one reception block per dest device) |
 | GatherGroup (`Reception`→`ExpertGrouped`) | **GatherByExpertWindow** | **LocalScatter** | **N** reception blocks (window scan) | per-expert dense slabs (local) |
@@ -162,11 +162,11 @@ Scratch is no longer the device-global `ibuf` ring; it is DataBlocks the SOP **c
 | `include/func_registry.cuh` | SOP registry table + `SopFor` |
 | `src/scheduler_daemons.cu` | JobIssuer selects `SopFor(class)`; all-or-nothing block-set claim; ping-pong over claimed scratch; `fetch`/`fanout` hooks (Single/SingleSink impl now; Gather/Dispatch stubs → Step 8); `InitScoreboard` from SOP |
 | host command path | register/load SOPs (extend host command set) |
-| `tests/` | two-class SOP test |
+| `tests/` | two-node-kind SOP test |
 
 ## 8. Test gate
 
-- **Two-class test** — register SOP_A (1-stage GEMM, Single/SingleSink) and SOP_B (2-stage RowStripe,
+- **Two-node-kind test** — register SOP_A (1-stage GEMM, Single/SingleSink) and SOP_B (2-stage RowStripe,
   1 ping-pong scratch); two DataBlocks tagged A and B flow; each gets its correct stage set + deps +
   block-set; correct output.
 - **Scratch isolation** — SOP_B's intermediate is a *claimed* scratch block, recycled on complete;
