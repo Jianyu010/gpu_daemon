@@ -16,6 +16,27 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > the successor stamp. Most of the risk is in §D (snapshot generalization) and the successor-stamp wiring,
 > not in new infrastructure.
 
+## Pipeline is data, not a registered op (no `REGISTER_*`, no recompile)
+
+**There is nothing to register for a Pipeline.** Unlike WorkerOP / SOP / Coord ops — each a `REGISTER_*`
+macro that emits a `__device__` fn-ptr symbol and must link into the megakernel (recompile) — a
+**Pipeline program is pure host-authored data**: a flat `steps[]` array built with `tapid/pipeline.cuh`
+and loaded at runtime via the `SetProgram` host command (task C). Building a model = author the program +
+load it; **once the node_kinds it references have registered SOPs (Step 3) and WorkerOPs (Step 4), no
+further registration and no recompile are needed.**
+
+Loadable precondition (checked at load, §D.2): every referenced `node_kind` is a registered SOP, every
+`next_pc` is in range, the program is terminal-reachable, and `K_max ≥ 1`.
+
+Why data, not code:
+- **Runtime-swappable.** The program is read by the daemons through the seqlock + per-batch snapshot
+  (§6), so the host can swap it live; a compiled-in `__device__` op cannot be hot-swapped.
+- **Model-agnostic core.** Changing the model (different node sequence, depth, dense-vs-MoE mix) is a data
+  edit + reload — **no core file edited, no recompile** — the whole "develop around TAPID" boundary
+  (OVERVIEW §0/§5).
+- **Clean separation.** Pipeline answers *what node_kind next* (data); SOP/WorkerOP answer *how* (code).
+  Keeping the *what* as data is what lets the *how* stay a fixed, registered, compiled set.
+
 ## Architectural Correspondence
 
 Step 2 turns the single linear program into a **flat `pc`-indexed program** while reusing the existing
@@ -93,7 +114,7 @@ bounds the *position* array. Different axes (DESIGN §4).
 | File | Change |
 |------|--------|
 | `include/config.cuh` | add `MAX_BLOCK_CLASS = 64` and `MAX_PROGRAM_STEPS` |
-| `include/buffer_types.cuh` | add `Step`, `PipelineProgram` (with `cuda::atomic<uint32_t, thread_scope_system> version`); add `pc` to `DataBlock`; add `SetProgramPayload`/`RepeatBlock` (assert `<= CMD_PAYLOAD_BYTES` or stage via pinned buffer, §D.1); add `HostCommandType::SetProgram`; keep `PipelineDescriptor` and the `Legacy` path |
+| `include/buffer_types.cuh` | add `Step`, `PipelineProgram` (with `entry_pc` and `cuda::atomic<uint32_t, thread_scope_system> version`); add `pc` to `DataBlock`; add `SetProgramPayload`/`RepeatBlock` (assert `<= CMD_PAYLOAD_BYTES` or stage via pinned buffer, §D.1); add `HostCommandType::SetProgram`; keep `PipelineDescriptor` and the `Legacy` path |
 | `include/device_config.cuh` | add `PipelineProgram* program` (HBM, versioned) alongside existing `pipeline`; allocate in `device_agent` |
 | `src/coordinate_daemons.cu` | add `ApplySetProgram` (validation + folded-replay unroll + seqlock writer mirroring `ApplySetPipeline`); add the case to `DecodeHostCommand` |
 | `src/scheduler_daemons.cu` | program snapshot reader (resolve `program[pc]`, mirror `ReadPipelineSnapshot`); in JobIssuer resolve `steps[pc]` + successor `pc'`; extend `InitOutBuffer` with the successor stamp + meta-pool selection; terminal-step → output path; drain-priority/traced fetch (Mode T/L/P, task F) |
@@ -107,14 +128,15 @@ bounds the *position* array. Different axes (DESIGN §4).
 
 ### A. Types
 - [ ] `Step { BlockClass node_kind; uint16_t layer_idx; uint32_t next_pc; uint8_t flags; }` in `buffer_types.cuh`.
-- [ ] `PipelineProgram { atomic<uint32_t,system> version; uint32_t n_steps; Step steps[MAX_PROGRAM_STEPS]; }`.
+- [ ] `PipelineProgram { atomic<uint32_t,system> version; uint32_t entry_pc; uint32_t n_steps; Step steps[MAX_PROGRAM_STEPS]; }`.
 - [ ] Add `pc` to `DataBlock` (advancement authority); keep `block_class`/`layer_idx` as caches of `program[pc]`.
 - [ ] `BlockClass` (node-kind) values for the MoE-transformer program: `AttnIn, NormRoute, Dispatch,
   ExpertIngress, CombineIn, OutputHead` (extend the Step-1 `BlockClass` enum; `Legacy = 0` stays). These
   are **SDK-registered kinds**; no daemon branches on them.
 - [ ] `SetProgramPayload` (+ `RepeatBlock` folded form) + `static_assert(sizeof <= CMD_PAYLOAD_BYTES)` or
   stage via a pinned buffer (§D.1); add `HostCommandType::SetProgram`.
-- [ ] Decide D2.3 (terminal as node-kind vs special case). (**D2.1 dissolved** by flat-`pc`, D2.15.)
+- [ ] Add `TERMINAL` / `TERMINAL_META` flags. D2.3 is decided: terminal/output-head is a real node-kind
+  with a real SOP; the feeder stamps newly admitted terminal input blocks with `entry_pc`.
 
 ### B. Lookup + successor stamp
 - [ ] Device `program[pc] -> {node_kind, layer_idx, next_pc, flags}` resolve (O(1) array index).
@@ -129,6 +151,8 @@ bounds the *position* array. Different axes (DESIGN §4).
 
 ### C. Host load path
 - [ ] `host_scheduler::set_program(logical_id, program)` → `SendCommand(SetProgram,…)` (folded-replay form).
+- [ ] Keep a host-side accepted-program snapshot. Mark it active only after the target device or device
+  group acknowledges `SetProgram`; the HBM `PipelineProgram` remains the execution authority.
 - [ ] IPC server case mirroring `SetPipeline` ([ipc_server.cu:225](../../../../src/ipc_server.cu:225)),
   with size/`n_steps` bounds checks.
 - [ ] `ApplySetProgram` in `coordinate_daemons.cu`: validation (§D.2) + **unroll** the `RepeatBlock` into
@@ -157,7 +181,8 @@ bounds the *position* array. Different axes (DESIGN §4).
 - [ ] Reserve the global-quiesce hook for runtime program swap (issue-fence control surface, OVERVIEW §1.4);
   **not exercised in 5a**. No drain code in this step.
 - [ ] Cross-device PC continuity (sender-stamps-destination-PC) is **specified, realized in Step 8** — no
-  Step-2 code beyond the invariant note. (D2.6 still open.)
+  Step-2 code beyond the invariant note. D2.6 is decided: all devices load the same program; the producer
+  that fills a destination block owns the destination `pc` stamp and publishes it before `B_READY`.
 
 ### F. Advancement & scheduling modes (DESIGN §5.2–§5.4)
 - [ ] **Two-level unblock (D2.10).** Confirm cross-node advancement rides `B_READY` + JobIssuer pull;
@@ -170,12 +195,14 @@ bounds the *position* array. Different axes (DESIGN §4).
 - [ ] **Mode L — traced fetch.** Hold the just-stamped successor `BlockRef` and poll **that** block
   instead of scanning; admit no new stage-0 batch until terminal. Wire: feed `this_buffer_out`'s ref into
   the next JobIssuer iteration. Falls back to the §5.4 home-join block at fan-out boundaries.
-- [ ] **Mode P — traced + leave-trigger (DESIGN §5.3/§5.5).** Trace as in Mode L, but on a
-  **device-leave** (the traced batch hits a handoff/`DeviceScatter` step, or terminal) release the trace
-  and admit + trace a new furthest-node batch; returns re-enter via the Mode-T drain pull. Correctness of
-  "leave = local-finish" holds when the device is stateless (`TravellingIdentity`); under `ResidentHome`
-  the PINNED home slot is the retained state and the return re-enters normally. No new mechanism beyond
-  the leave detector + reusing Modes L/T.
+- [ ] **Mode P — traced + leaving-boundary trigger (DESIGN §5.3/§5.5).** Trace as in Mode L, but the
+  moment the current batch is **about to leave** — **all its remaining in-flight jobs sit at a device-leaving
+  boundary (`DeviceScatter`), or none are running** (a per-batch counter of not-yet-at-boundary jobs hits 0)
+  — release the trace and admit + trace the next furthest-`pc` batch; returns re-enter via the Mode-T drain
+  pull. **Do not wait for the data to physically leave** (too slow) — the leaving boundary is sufficient.
+  Correctness of "leaving-boundary = local-finish" holds when the device is stateless (`TravellingIdentity`);
+  under `ResidentHome` the PINNED home slot is the retained state and the return re-enters normally. No new
+  mechanism beyond the leaving-boundary detector + reusing Modes L/T.
 - [ ] **Step-8 ripple — do NOT implement in Step 2, record only.** MoE TopK join (§5.4) needs: a
   per-home-row **completion counter + accumulator** (Step 1 `BackRoute` lacks it — add in Step 8's sidecar
   work), commutative-accumulate Combine (× gate weight), and a home re-gather `FetchRule`. Step 2 only

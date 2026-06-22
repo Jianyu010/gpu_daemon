@@ -23,14 +23,25 @@ makes `block_class`/`layer_idx` caches of `program[pc]`).
   (Step 1 gap → Step 8).
 - **D2.13** — SOP keyed by `node_kind`; `pc` is the advancement authority; `layer_idx` = weights. No
   layer-loop / `layer_delta` / `n_layers` counter.
-- **D2.14** — Mode P (pseudo-min-latency): trace like L, but admit a new batch when the traced one leaves
-  the device. Free for meshed/AFD (stateless device) + symmetric; latency cost only under partial
-  disaggregation. Surfaces the device-statefulness axis (stateful only under `ResidentHome`).
+- **D2.14** — Mode P (**Pipelined**): trace like L, but admit the next batch the moment the current one is
+  **about to leave** (all remaining jobs at a device-leaving boundary, or none running) — not when data has
+  physically left (too slow). Free for meshed/AFD (stateless device) + symmetric; latency cost only under
+  partial disaggregation. Surfaces the device-statefulness axis (stateful only under `ResidentHome`).
 - **D2.15** — flat `pc` program is the default; replay is a load-time fold (CUDA-graph imitation):
   `RepeatBlock` unrolled into `steps[]` at load; runtime sees only flat `pc`. Supersedes the `(node,layer)`
   two-axis PC + layer-loop + edge graph; **dissolves D2.1**.
-- **Open:** D2.3 (terminal as node-kind vs special case), D2.4/§6.6 (cross-device program-swap drain —
-  reserved), **D2.6 (cross-device PC continuity — PROPOSED, user still deciding)**.
+- **D2.6** — cross-device PC continuity is decided: all devices load the same `PipelineProgram`; `pc` is a
+  global program position, while execution is device-local and ownership-driven. The producer that fills a
+  local or remote destination block owns the destination `pc` stamp and must publish it before `B_READY`.
+  Runtime cross-device program swaps require quiesce/drain in 5a.
+- **D2.2** — `PipelineProgram` lives in HBM, versioned on device; host keeps a CPU snapshot of the last
+  accepted logical program and marks it active only after device/group acknowledgement.
+- **D2.3** — terminal/output-head is a real node with a real SOP; entry is explicit program metadata
+  (`entry_pc`) stamped by the feeder. Trivial single-op programs are one real terminal step.
+- **D2.4** — runtime model/Pipeline swap is a group-level global quiesce/drain: stop admission, drain all
+  old `pc`s and handoffs, upload the same new program to all devices, update host snapshot, resume. 5a
+  reserves this path.
+- **Open:** none at the design-decision level; remaining items are implementation choices and test gates.
 
 ## Task checklist
 
@@ -38,7 +49,9 @@ makes `block_class`/`layer_idx` caches of `program[pc]`).
 - [ ] `Step` + `PipelineProgram` (`steps[MAX_PROGRAM_STEPS]`) in `buffer_types.cuh`; add `pc` to `DataBlock`.
 - [ ] `BlockClass` (node-kind) values for the MoE-transformer program (AttnIn, NormRoute, Dispatch,
   ExpertIngress, CombineIn, OutputHead) — SDK-registered; no daemon branch.
-- [ ] Decide D2.3 (terminal as node-kind vs special case).
+- [ ] Add `PipelineProgram.entry_pc`; feeder stamps admitted terminal input blocks with it.
+- [ ] Add `TERMINAL` / `TERMINAL_META` flags; terminal/output-head is represented as a real node-kind
+  with a real SOP.
 
 ### B. Lookup + stamp
 - [ ] Device `program[pc] -> {node_kind, layer_idx, next_pc, flags}` resolve.
@@ -49,6 +62,8 @@ makes `block_class`/`layer_idx` caches of `program[pc]`).
 ### C. Host load path
 - [ ] Host `SetProgram` command (extend `HostCommandType`); versioned (D2.2); folded `RepeatBlock` unrolled
   at load.
+- [ ] Maintain host-side accepted-program snapshot; mark active only after device/group `SetProgram`
+  acknowledgement.
 
 ### D. Tests
 - [ ] `tests/pipeline_test.cu` — dummy-SOP `steps[]` program; assert `pc'` stamping + advance + TERMINAL;

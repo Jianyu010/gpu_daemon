@@ -5,10 +5,14 @@
 **Implementation notes:** [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
 **Progress:** [PROGRESS_step2_pipeline.md](PROGRESS_step2_pipeline.md).
 
-> **Reading order.** §2 (boundary model), §5 (advancement & scheduling), and §6 (registration/update) are
-> the consolidated design decisions. §3 (cross-device PC continuity) is **PROPOSED, not finalized** —
-> flagged inline. The registration/update protocol in §6 is a **generalization of machinery that already
-> exists in code** (seqlock + per-batch snapshot); the code facts and exact call sites live in the
+**Pipeline is data, not code:** unlike the other extension contracts it has **nothing to `REGISTER_*` and
+needs no recompile** — once the SOPs/WorkerOPs it references are registered, building a model is authoring
++ host-loading a flat `steps[]` program (see IMPLEMENT "Pipeline is data, not a registered op").
+
+> **Reading order.** §2 (boundary model), §3 (cross-device PC continuity), §5 (advancement & scheduling),
+> and §6 (registration/update) are the consolidated design decisions. The registration/update protocol
+> in §6 is a **generalization of machinery that already exists in code** (seqlock + per-batch snapshot);
+> the code facts and exact call sites live in the
 > IMPLEMENT doc.
 
 ---
@@ -184,24 +188,38 @@ Every 5a sync (boundary or in-SOP `FullBarrier`) is either a **local reduction**
 
 ---
 
-## 3. Cross-device PC continuity — PROPOSED (not finalized)
+## 3. Cross-device PC continuity — decided
 
-> **Status: under discussion.** This section captures the current proposal so it is not lost; the final
-> shape may change. The key finding: **the Step-1 substrate already carries everything needed** — Step 2
-> adds only an invariant + a stamp rule, both of whose *mechanics* land in Step 8 (dispatch).
+The cross-device rule is a direct consequence of two existing contracts: the Pipeline program is global,
+and data ownership is expressed by the substrate's block state. Every device loads the same
+`PipelineProgram`; therefore the same `pc` resolves to the same `steps[pc]` (`node_kind`, `layer_idx`,
+and `next_pc`) on every device. At the same time, a device only executes work for blocks it currently
+owns. Ownership does not require a separate transfer message: when a block in a device-local pool becomes
+`B_READY`, that device's JobIssuer may fetch it, decode its stamped `pc`, and continue from that global
+program position.
 
-**Invariant — the program is replicated identically on every device.** OVERVIEW §1.2 already says Pipeline
-is "global / injected." Make it a hard invariant: the same `pc` resolves to the same `steps[pc]`
-(`node_kind`, `layer_idx`, `next_pc`) on *every* device. This is what makes a handoff coherent — the
-receiving device's JobIssuer, seeing a block at `pc`, resolves the same step the sender would have. **No
-ownership-transfer message exists or is needed: owning a `B_READY` block in your pool *is* ownership.**
+This distinction is what makes disaggregated layouts natural. A-devices and F-devices share the same
+program table, but they need not be executing the same SOP or WorkerOP at the same time. A token may
+progress through an attention interval on an A-device, cross a handoff boundary, and then progress through
+an FFN interval on an F-device. The handoff only moves ownership of a block that is already stamped with
+the receiver-entry `pc`. The receiver does not need to know the sender's local role; it only needs the
+global `pc` and the replicated program.
 
-**The mechanism is generic** — a block-level `pc` stamp on **any** cross-device handoff + per-row
-sidecars. The `Reception`/`ExpertGrouped`/`Combine` names below are the **illustrative first client** (MoE
-dispatch/combine, Step 8), **not** a Pipeline dependency: Pipeline knows only "a block crossed a device
-handoff carrying a stamped `pc`."
+Pipeline advancement is therefore always an `N -> N+1` local act by the current owner. The owner reads
+`program[N]`, issues the SOP for that step, and stamps the produced block with the successor `pc`. In
+normal local flow the successor block lives in a local pool. In cross-device flow the successor block may
+be a peer-owned block that the sender has claimed and filled directly. Scheduling mode T or P then chooses
+among locally ready frontiers: in effect, each JobIssuer advances from the highest locally useful `N` to
+`N+1`, while the global program identity remains coherent across devices and tokens.
 
-**PC is block-level, not per-row** (a dispatch chunk to one device is single-`pc` by construction):
+**The mechanism is generic:** any cross-device handoff carries a block-level `pc` stamp plus any per-row
+sidecars needed by the receiving SOP. The `Reception`/`ExpertGrouped`/`Combine` names below are the
+first MoE client, not Pipeline dependencies. Pipeline only relies on the fact that a newly owned
+`B_READY` block has a valid `pc`.
+
+**PC is block-level, not per-row** when the handoff chunk represents one program frontier. Rebatching does
+not invalidate that rule: a new cohort or block created by a gather/regroup SOP receives its own
+block-level `pc`, while per-row identity and return routing remain sidecar state.
 
 | State | Lives where | Why |
 |---|---|---|
@@ -215,28 +233,43 @@ wire, nothing else. **Neither `layer` nor `node_kind` is on the wire** — only 
 the receiver derives `node_kind` + `layer_idx` from its replicated `program[pc]`, so it binds
 `WeightRef{layer_idx, expert_id, role}` with no layer field in `BackRoute`.
 
-**Handoff protocol (DeviceScatter, e.g. routing→dispatch):**
-1. Sender's dispatch wrapper (`BulkByDevice` out_mode, Step 4/8) CAS-claims a peer `Reception` block and
-   bulk-writes the chunk via `WriteRemote` (substrate `PeerWrite`).
-2. The **same write stamps the destination block-level `pc`** (the receiver-side successor index — one
-   integer; node_kind + layer derived from `program[pc]`). Per-row `BackRoute{home, expert_id, batch_id}`
-   rides under the bulk write.
-3. Peer SBW flips the reception block `B_READY`; peer JobIssuer reads `pc` → `program[pc]` =
-   (`ExpertIngress`, L) → `GatherGroup` SOP → single-expert `ExpertGrouped` slabs (now `expert_id`
-   block-level) → `ExpertFFN` → `Combine`.
+**Stamp ownership.** The component that fills a destination block owns the destination `pc` stamp, and it
+must stamp before publishing `B_READY`.
 
-**Return handoff (DeviceGather, Combine) is symmetric:** Combine bulk-sends results home via
-`BackRoute.home` (peer write to the originating device's home slot). The home slot already holds resident
-`(seq_id, pos)` and its own local `pc`; when it flips `B_READY` the **home device** resolves
-`program[pc].next_pc` (the next-layer `AttnIn` step). The Step-1 `slot_epoch` stale-guard protects this return against the home slot
-being recycled mid-flight.
+- **Local sink:** JobIssuer / `InitOutBuffer` stamps `sink.pc = program[src.pc].next_pc`.
+- **Worker-direct remote sink:** the output wrapper stamps the peer block's receiver-entry `pc` as part
+  of the same fill that writes the payload and sidecars.
+- **Contribution block:** the Combine wrapper stamps the `ContribBlock` with the home-side contribution
+  handling `pc`, not with the sender's local compute `pc`.
+- **Home re-gather publish:** the home-side join SOP stamps the next `pc` only when its readiness
+  predicate passes for the row or cohort it is publishing.
 
-**Net:** cross-device continuity is **already structurally supported by Step 1**. Step 2's only new work
-is (a) the replicated-graph invariant + load path (this step), and (b) the sender-stamps-destination-PC
-rule (specified here, realized in Step 8).
+**Handoff protocol (DeviceScatter, e.g. routing -> dispatch):**
+1. Sender's dispatch wrapper (`BulkByDevice` out mode, Step 4/8) CAS-claims a peer `Reception` block and
+   bulk-writes the chunk via the substrate `PeerWrite`.
+2. The same fill stamps the destination block with the receiver-entry `pc`; in the normal linear case
+   this is `program[src.pc].next_pc` from the sender's frozen program view. Per-row
+   `BackRoute{home, expert_id, batch_id}` rides under the bulk write.
+3. The publisher performs the required system-scope completion fence and flips the peer block to
+   `B_READY`.
+4. The receiver's JobIssuer fetches the ready local block, reads `pc`, resolves `program[pc]`, and issues
+   the receiver-side SOP exactly as it would for any locally produced ready block.
 
-**Open for finalization:** see §8 (D2.6) — exact stamp ownership, and update coherence when a program swap
-races an in-flight handoff (§6.6).
+**Return handoff (DeviceGather / Combine) follows the same ownership rule.** A remote expert result does
+not directly advance the home row unless the relevant join state says the row is complete. The remote side
+may publish a contribution block to the home device. The home-side join or combine SOP owns validation,
+accumulation, readiness, and the final publish of the next `pc`. The Step-1 `slot_epoch` stale guard
+protects every return address against a recycled home slot.
+
+**Program update coherence.** Because `pc` is only meaningful relative to the globally registered
+program, runtime program swaps across devices are not allowed to race in-flight handoffs in 5a. Model
+reload or program replacement must run under a global quiesce: stop admission, drain in-flight blocks and
+handoffs, install the same new program on every device, then resume. Step 2 only specifies this invariant;
+the quiesce mechanism is reserved with the issue-fence/control surface described in OVERVIEW §1.4.
+
+**Net:** cross-device continuity is structurally supported by Step 1. Step 2 fixes the global-program
+invariant and the stamp-ownership rule. Step 8 realizes the first dynamic handoff client without adding an
+ownership-transfer protocol or a per-device Pipeline variant.
 
 ---
 
@@ -255,6 +288,7 @@ struct Step {
 
 struct PipelineProgram {
     cuda::atomic<uint32_t, cuda::thread_scope_system> version{0};   // SAME seqlock contract as PipelineDescriptor
+    uint32_t entry_pc;                   // feeder stamps newly admitted terminal-input blocks with this pc
     uint32_t n_steps;
     Step     steps[MAX_PROGRAM_STEPS];   // flat, pc-indexed; unrolled from the registration form (below)
 };
@@ -263,6 +297,13 @@ struct PipelineProgram {
 The `DataBlock` carries **`pc`** (the advancement authority). `node_kind` + `layer_idx` are **derived**
 from `steps[pc]`; JobIssuer may also stamp them onto the block as caches to avoid a program read on the
 hot path — the shipped Step-1 `block_class`/`layer_idx` fields become exactly those caches (§4.1).
+
+Program entry and exit are explicit, but not special runtime branches. The host feeder stamps each newly
+admitted terminal-input block with `entry_pc`. The final operation is represented by a real node-kind with
+a real SOP, usually an `OutputHead`-style node. `TERMINAL` means the produced block is not re-queued into
+the internal program; `TERMINAL_META` means the sink is claimed from the host-visible terminal pool. A
+trivial one-op program is therefore one real step whose flags mark it terminal, not a hidden special case
+inside JobIssuer.
 
 **Constants — two different axes.** `MAX_BLOCK_CLASS = 64` sizes the **node-kind registry** (`SopFor`
 table) = the number of *distinct* node kinds. `MAX_PROGRAM_STEPS` sizes the **unrolled program** = Σ nodes
@@ -378,7 +419,20 @@ dependency mechanism.
 
 ### 5.3 Scheduling modes — `rt_cfg.sched_mode ∈ {T, L, P}`
 
-Drain-priority is the default fetch order; the mode is a runtime enum (switchable via `UpdateConfig`):
+The mode defines **which batch JobIssuer issues for next** (runtime enum, switchable via `UpdateConfig`).
+In plain terms:
+
+- **L (latency-priority)** — JobIssuer **sticks to one batch** until it reaches the end of the program
+  before turning to a second. No matter what re-batching happens, **only tokens from one initial terminal
+  batch exist in the pipeline at a time**.
+- **T (throughput-priority)** — JobIssuer always seeks the **READY batch with the highest `pc`** to issue,
+  potentially driving all workers at 100%.
+- **P (pipelined)** — **between L and T**: it *is* L when no disaggregation exists (the batch never leaves
+  the device), but unblocks issuing **as soon as the current batch is about to leave the device** — i.e.
+  either no jobs are running, or **all remaining in-flight jobs sit at a device-leaving boundary** — at
+  which point it seeks the READY batch with the highest `pc`.
+
+Drain-priority (highest-`pc` `B_READY`) is the default fetch order. Details:
 
 - **Mode T (throughput, the norm)** — **anonymous drain-priority scan**: pull the **highest-`pc`
   `B_READY`** block available across all batches. Auto-adaptive: when high-`pc` work is blocked, the
@@ -392,12 +446,15 @@ Drain-priority is the default fetch order; the mode is a runtime enum (switchabl
   *Why a cap on Mode T won't do it:* issue-speed > compute-speed, so an anonymous scan always finds *some*
   ready job and interleaves it; only an explicit trace locks onto **this** batch's frontier. Wire: feed
   `this_buffer_out`'s ref back into the next iteration instead of `FetchBuffer`.
-- **Mode P (pseudo-min-latency / pipelined)** — Mode L's trace **while the batch is on-device**, but the
-  instant the traced batch **leaves the device** (a handoff / `DeviceScatter`), treat it as locally
-  finished and **admit + trace a new furthest-node batch**. Returns re-enter via the drain-priority pull
-  (a returning batch has high `pc` → wins the next trace selection). Concurrency = 1 on-device + the
-  off-device-in-flight set — strictly less than Mode T's fill-to-`K_max`. Fills the off-device bubble that
-  Mode L wastes, without Mode T's unbounded interleave. Latency cost depends on layout (§5.5).
+- **Mode P (pipelined)** — Mode L's trace **while the batch is on-device**, but the moment the current
+  batch is **about to leave the device** — **all its remaining in-flight jobs sit at a device-leaving
+  boundary (`DeviceScatter`), or none are running** — JobIssuer **admits + traces the next furthest-`pc`
+  READY batch**, overlapping the new batch's prep with the outgoing batch's departure. It does **not** wait
+  for the outgoing batch's data to *physically* leave: reaching the leaving boundary is **equivalently
+  sufficient**, because nothing further will be issued for that batch on this device — waiting longer only
+  wastes the next batch's preparation time. Returns re-enter via drain-priority pull (a returning batch has
+  high `pc` → wins the next trace selection). Concurrency = 1 on-device + the off-device-in-flight set —
+  strictly less than Mode T's fill-to-`K_max`. Latency cost depends on layout (§5.5).
 
 **Mode L caveat — tracing is for linear runs only.** It is clean on linear segments (the attention
 sub-graph, FFN-within-an-expert). At a **fan-out/handoff** (Dispatch) the batch becomes N peer blocks →
@@ -437,11 +494,11 @@ Step 8 (see the §7 ripple note).
 
 ### 5.5 Mode P layout sensitivity & device statefulness
 
-Mode P's "treat-as-finished-on-leave" is correct **iff the device is stateless for the departed batch** —
-i.e. it holds no **home obligation**. A device is stateful only under `ResidentHome` (the PINNED home slot
-holding the residual + `TokenId`, waiting for the return — Step 1); under `TravellingIdentity` (AFD /
-meshed) a departed batch leaves nothing behind. So Mode P's added latency, if any, comes only from a
-*return* contending with a freshly-admitted batch:
+Mode P's "treat-as-finished once all remaining jobs reach the device-leaving boundary" is correct **iff
+the device is stateless for the departing batch** — i.e. it holds no **home obligation**. A device is
+stateful only under `ResidentHome` (the PINNED home slot holding the residual + `TokenId`, waiting for the
+return — Step 1); under `TravellingIdentity` (AFD / meshed) a departing batch leaves nothing behind. So
+Mode P's added latency, if any, comes only from a *return* contending with a freshly-admitted batch:
 
 | Layout | Data returns to same device? | Mode P latency cost |
 |---|---|---|
@@ -466,6 +523,15 @@ Host → device over `HostCommandQueue` (`hcq`, UVA ring). The device daemon `Ho
 ([coordinate_daemons.cu:129](../../../../src/coordinate_daemons.cu:129)) consumes a slot, applies it, and
 publishes a `result` via a `ready` handshake (0 empty → 1 host-posted → 2 device-consumed). A new
 `SetProgram` command rides this same channel (extend `HostCommandType` / the payload union).
+
+The active device-side program lives in HBM, not host-pinned memory or constant memory. The host still
+keeps a normal CPU snapshot of the last accepted logical program because the user configures the Pipeline
+through host APIs, and because validation, readback, debugging, and future model-reload decisions need a
+host-visible copy. The device-side HBM object is the execution authority; the host snapshot is the
+control-plane mirror. `SetProgram` updates them transactionally at the API level: the host validates and
+builds the program, sends it through the command queue, waits for device acknowledgement, and only then
+marks the host snapshot as active for that device or device group. This is low-frequency control-plane
+work, so the extra host bookkeeping does not put PCIe on the scheduling hot path.
 
 ### 6.2 Update = a seqlock (exists, reused for the program object)
 `PipelineProgram.version` carries the **same seqlock contract** as `PipelineDescriptor.version`
@@ -517,14 +583,20 @@ A bad program fails here with `InvalidPayload`, exactly as a bad stage list does
 | Registered object | **new shape**: flat `pc`-program (`steps[]`, foldable replay) vs flat stage list |
 | `InitOutBuffer` propagation | **add** successor stamp `pc'` + meta-pool selection |
 
-### 6.6 Cross-device update coherence — OPEN (reserved)
+### 6.6 Cross-device update coherence — decided, reserved for implementation
 For multi-device with a replicated program, a host swap must update all devices. Per-batch freeze keeps
 each device's in-flight batches safe, but a row handed off mid-swap (§3) could reach a peer whose program
-version differs and resolve a different successor. Resolution (D2.4 elevated): program swaps are **rare** (model
-reload) and run under a **global quiesce** — stop admission, drain all in-flight (no old PCs anywhere),
-swap every device, resume. **5a loads one program at bootstrap and does not exercise runtime swap**, so
-the quiesce path is **specified but reserved**; the issue-fence control surface (OVERVIEW §1.4) is its
-natural hook.
+version differs and resolve a different successor. The answer is the same mono-program rule as D2.1 and
+D2.6: at any running instant there is one active Pipeline program for the device group, and all devices
+must agree on it. A model or Pipeline replacement is therefore a group operation, not a per-device hot
+patch.
+
+Program swaps are rare (model reload / user-selected Pipeline replacement) and run under a **global
+quiesce**: stop admission, drain all in-flight blocks and handoffs until no old `pc` remains anywhere,
+install the same new program on every device through `SetProgram`, update the host-side active snapshot
+after all devices acknowledge, then resume. **5a loads one program at bootstrap and does not exercise
+runtime swap**, so the quiesce path is specified but reserved; the issue-fence control surface
+(OVERVIEW §1.4) is its natural hook.
 
 ---
 
@@ -551,25 +623,42 @@ natural hook.
 
 ## 8. Open questions
 
-- **D2.1 — layer-band keying — RESOLVED (dissolved by flat-`pc`, D2.15).** In the flat program every
-  layer's steps are listed explicitly (or via a `RepeatBlock`), so heterogeneous layers (dense-FFN vs MoE)
-  are just different `steps[]` entries — no per-layer edge override is ever needed. The question only
-  existed under the old edge-graph + layer-loop model.
-- **D2.2 — where the program lives.** Constant memory vs HBM `d_config`. *Lean: HBM, versioned like
-  `PipelineDescriptor`, so the host can swap programs and the seqlock applies.*
-- **D2.3 — terminal/output-head representation.** A real node with a terminal SOP, or a JobIssuer
-  special case? *Lean: a node (`OutputHead`) so it's uniform.*
-- **D2.4 — cross-program / cross-device drain.** Required only for runtime program swap with handoffs in
-  flight (§6.6). *Lean: reserved for 5a (single load at bootstrap); design the quiesce when model-reload
-  lands.*
-- **D2.6 — cross-device PC continuity finalization** (§3). Confirm sender-stamps-destination-PC ownership
-  and the block-level-vs-per-row split; reconcile with Step 8's dispatch wrapper. *Owner: user is still
-  thinking; PROPOSED.*
+None. D2.1-D2.15 are captured in the decisions log below; implementation details remain in the
+IMPLEMENT file.
 
 ---
 
 ## 9. Decisions log
 
+- **D2.1 — layer-band keying removed by flat `pc` (decided 2026-06-22).** In the flat program every
+  layer's steps are listed explicitly, or generated from a load-time `RepeatBlock` before execution. A
+  heterogeneous stack therefore needs no per-layer edge override: dense-FFN layers, MoE layers, irregular
+  head/tail nodes, and model-specific exceptions are all ordinary `steps[]` entries with their own
+  `node_kind`, `layer_idx`, and `next_pc`. The question only existed under the older edge-graph plus
+  layer-loop model. The flat `pc` model dissolves it.
+- **D2.2 — PipelineProgram lives in HBM with a host-side accepted snapshot (decided 2026-06-22).** The
+  device-side `PipelineProgram` is HBM-resident and versioned with the same seqlock pattern as the current
+  `PipelineDescriptor`. JobIssuer reads it on device, so no PCIe round trip sits on the scheduling path.
+  The host keeps a CPU snapshot of the last accepted logical program because the user configures the
+  Pipeline through host APIs and because validation/readback/debugging need a host-visible copy. The HBM
+  object is the execution authority; the host snapshot is the control-plane mirror. A `SetProgram` API
+  call validates and builds the program on the host, uploads through `HostCommandQueue`, waits for device
+  acknowledgement, and only then marks the host snapshot active for that device group.
+- **D2.3 — terminal/output-head is a real node; entry is explicit program metadata (decided
+  2026-06-22).** Runtime terminal handling is uniform: the final program step is a real `node_kind`
+  (for example `OutputHead`) with a real SOP, and `flags & TERMINAL` tells JobIssuer that its result is
+  not re-queued. `flags & TERMINAL_META` selects the host-visible terminal pool for the sink. The
+  beginning is not a JobIssuer special case either: the host feeder stamps newly admitted terminal input
+  blocks with `PipelineProgram.entry_pc`. SDK/builders may offer PyTorch-like ergonomics, such as taking a
+  chain of ops and wrapping the first and last positions automatically, but the runtime receives explicit
+  `entry_pc`, real terminal node(s), and validated terminal reachability. Trivial single-op programs are
+  represented as one real step with `TERMINAL`/`TERMINAL_META`, not as a hidden branch in JobIssuer.
+- **D2.4 — program swap uses global quiesce/drain (decided 2026-06-22).** Runtime model or Pipeline
+  replacement is a group-level operation because all devices share one active flat `pc` program. The host
+  stops admission, drains all in-flight blocks and cross-device handoffs so no old `pc` remains, uploads
+  the same new program to every device, updates the host-side active snapshot after all devices
+  acknowledge, then resumes. 5a reserves this path and loads one program at bootstrap; the future quiesce
+  implementation should use the issue-fence/control surface already reserved for cross-wheel control.
 - **D2.5 — pure successor graph, no boundary-kind metadata (decided 2026-06-20).** Whether a boundary
   exists is a property of SOP **job-enumerability** (§2.1), not program shape. Reduce = `FullBarrier`
   stage inside the producing SOP; join = next SOP's fetch/gather + scoreboard cohort completion. The
@@ -600,14 +689,18 @@ natural hook.
   **L** = **traced** single-batch follow (poll the stamped successor's `BlockRef`, no scan, admit no other
   batch). A concurrency cap alone cannot give min-TTFT (issue-speed > compute-speed); tracing is required.
   Mode L traces linear runs and blocks on the §5.4 home-join at fan-out boundaries (§5.3).
-- **D2.14 — Mode P (pseudo-min-latency / pipelined) (decided 2026-06-20).** Trace like Mode L on-device,
-  but on a **device-leave (handoff/`DeviceScatter`)** treat the batch as locally finished and admit + trace
-  a new furthest-node batch; returns re-enter via drain-priority pull. Fills the off-device bubble Mode L
-  wastes, bounded below Mode T. Correct without latency cost **iff the device is stateless for the departed
+- **D2.14 — Mode P (pipelined) (decided 2026-06-20; trigger refined 2026-06-22).** Trace like Mode L
+  on-device, but admit + trace the next furthest-`pc` batch **the moment the current batch is *about to
+  leave* the device** — all its remaining in-flight jobs sit at a device-leaving boundary (`DeviceScatter`)
+  or none are running. **Not** when its data has physically left (that is too slow and wastes the next
+  batch's prep): reaching the leaving boundary is equivalently sufficient since nothing more will be issued
+  for it on this device. Returns re-enter via drain-priority pull. Fills the off-device bubble Mode L
+  wastes, bounded below Mode T. Correct without latency cost **iff the device is stateless for the departing
   batch** — i.e. no `ResidentHome` home obligation. Latency cost only under **partial disaggregation**
   (return contends with the new batch); none for meshed/AFD (stateless) or symmetric (inbound fills the
   bubble). Surfaces the **device-statefulness** axis: stateful only under `ResidentHome` (PINNED home
-  slot), stateless under `TravellingIdentity`. (§5.3, §5.5)
+  slot), stateless under `TravellingIdentity`. P = **Pipelined** (software-pipelining batches across the
+  leaving boundary). (§5.3, §5.5)
 - **D2.12 — Pipeline provides data-dependent per-row re-gather boundaries; MoE TopK is the first client
   (decided 2026-06-20).** Generic capability (Pipeline layer): a re-gather node whose fetch admits only
   rows satisfying a **SOP-owned per-row readiness predicate** (non-ready stay PINNED); a Pipeline boundary
@@ -628,6 +721,14 @@ natural hook.
   **never** a runtime structure; the runtime only ever sees the flat `pc` (a folded O(1) decode is a
   reserved optimization for very deep models). Supersedes the `(node, layer)` two-axis PC + layer-loop +
   `PipelineEdge edge[]`; dissolves D2.1. (OVERVIEW §1.2; §4.)
+- **D2.6 — cross-device PC continuity (decided 2026-06-22).** All devices load the same
+  `PipelineProgram`; `pc` is a global program position, while execution remains device-local and
+  ownership-driven. A device only issues work for blocks it owns (`B_READY` in a local pool). Any producer
+  that fills a destination block, local or remote, owns the destination `pc` stamp and must publish it
+  before `B_READY`. Handoffs therefore move stamped blocks, not ownership messages or per-device pipeline
+  variants. Rebatching creates new cohorts/blocks with their own block-level `pc`; per-row identity and
+  return routing stay in sidecars. Runtime program swaps across devices require global quiesce/drain in
+  5a so the same `pc` never means different steps on different devices. (§3, §6.6.)
 
 ---
 
