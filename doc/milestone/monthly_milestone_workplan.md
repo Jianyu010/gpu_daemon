@@ -18,11 +18,11 @@
 | 截止日期 | 月度目标 | 目标简述 | 最重工作 / 最大风险 |
 |---|---|---|---|
 | 2026-07-15 | Phase 5a architecture freeze | 冻结 DataBlock/Pipeline/SOP/WorkerOP/RequestOP/GrantOP/SDK 的所有权边界、状态机责任、注册约定和关键 D-decisions；允许实现有 bug，但不再做概念级重排。 | 继续在 daemon 内部改策略会破坏“develop around TAPID, not inside it”的并行边界。 |
-| 2026-07-31 | Registry-driven E2E smoke path | 用简单函数填充 Pipeline/SOP/WorkerOP/RequestOP/GrantOP registry，证明无需修改 daemon/core 即可跑通一条端到端路径；同时保留 HF oracle、vLLM baseline、Qwen trace 的准备工作。 | 5a 步骤多且互相依赖；如果 registry/SDK 约定不收敛，P2/P3/P4 无法按 convention 并行。 |
-| 2026-08-31 | 完成 TAPID-native MoE 层 + Ascend C NPU 初步机制验证 | GPU 侧完成 Qwen3.6-A3B 路径上的 MoE dispatch/combine/ExpertFFN capability test；Ascend 侧验证 P2P、Host-Device、on-device daemon-worker、host action 等机制是否可映射，并留下可继续开发的 skeleton。 | MoE 层若没有跑在 5a registry spine 上，后续 EPLB/vLLM evidence 会回到 demo；Ascend 机制不确定会拖累最终平台。 |
-| 2026-09-30 | TAPID 完成小 MoE 模型 full-loop inference，并启动 Ascend NPU 主干迁移 | TAPID 在 GPU 上用 Qwen3.6 跑通完整 forward/prefill loop，同时把 runtime ABI、adapter、部分 kernel wrapper 和 daemon-worker 骨架迁到 Ascend。 | attention、MoE routing/combine、layer loop、HF 对齐调试与 NPU 抽象迁移同时汇合，容易形成集成拥塞。 |
-| 2026-10-31 | 完成主要组件优化、多精度 correctness，并形成 Ascend NPU 可运行候选 | FP32/BF16/FP16 correctness matrix 基本稳定；GPU 作为 reference，Ascend NPU 上完成 Qwen3.6 关键路径或 full-loop 候选；Qwen3.5 进入 NPU 资源/placement 压测。 | 数值漂移定位、GPU/NPU 行为差异、Ascend kernel/daemon 稳定性、性能优化引入 correctness regression。 |
-| 2026-11-30 | 在 Ascend NPU 上完成最终 benchmark、对比、报告和后续规划 | 最终验收以 Ascend NPU 上的 Qwen3.5-122B-A10B TAPID 为主：本地模拟真实 traffic，prompts in、prefill first token out，测 latency/throughput，并与 vLLM/GPU reference 对比，形成最终 evidence pack；Qwen3.6 保留为 debug/regression/fallback。 | Ascend benchmark 公平性、可复现性、稳定性；最后阶段发现 NPU 平台级性能或正确性问题。 |
+| 2026-07-31 | Registry-driven E2E smoke path | 从已有 demo 抽象出 TAPID SDK/registry 路径，用简单 Pipeline/SOP/WorkerOP/RequestOP/GrantOP 证明无需修改 daemon/core 即可跑通端到端。 | P1 主攻主线；三位新成员主要学习设计，其中两人慢慢开始 MoE kernel realization，一人开始 Ascend C 平台探索。 |
+| 2026-08-31 | Qwen3.6-weight real MoE layer + Ascend C mechanism tests | 基于 TAPID SDK，用 Qwen3.6 权重实现真实 MoE layer；同时完成 Ascend C NPU 的 P2P、daemon-worker、coordination/host-action 等机制测试。 | P1 与一位成员负责把 TAPID SDK 和 kernel realization 缝合成里程碑；两位成员转入 Ascend C 专项任务。 |
+| 2026-09-30 | Qwen3.6 full-loop LLM inference + TAPID Ascend migration | 基于 TAPID SDK，实现 Qwen3.6 full-loop LLM inference；同时完成 TAPID runtime/SDK/核心路径向 Ascend NPU 的迁移。 | full-loop integration 与 Ascend migration 同时发生，必须避免 GPU 主线和 NPU 主线分叉。 |
+| 2026-10-31 | Ascend C full-loop accuracy tests | 完成 Ascend C 上基于 Qwen3.5-122B 和 Qwen3.6 的 full-loop inference accuracy tests；GPU 侧继续作为 reference，但重点是 NPU accuracies。 | Qwen3.5/Qwen3.6、GPU/NPU、多精度和层级对齐同时交汇，数值定位成本最高。 |
+| 2026-11-30 | Ascend C NPU optimization + benchmarking | 完成 Ascend C NPU 上的优化、benchmark、对比和报告；Qwen3.5-122B 是主展示模型，Qwen3.6 保留为 debug/regression/fallback。 | 优化不能破坏 correctness；benchmark 必须可复现并诚实区分 GPU reference、NPU result 和 vLLM context。 |
 
 ---
 
@@ -106,11 +106,13 @@ AI agents 的定位：
 
 ---
 
-## 3. 2026 年 8 月：TAPID-native MoE 层 + Ascend C 机制验证
+## 3. 2026 年 8 月：Qwen3.6-weight MoE layer + Ascend C 机制验证
 
 ### 3.1 月底目标
 
-到 2026-08-31，完成 Ascend C NPU 的初步机制验证，并在 GPU 侧完成 TAPID-native MoE 层 capability test。MoE 层必须跑在 5a registry spine 上，覆盖 dispatch、local regroup、ExpertFFN、combine、back-route scatter 等关键路径；`Qwen/Qwen3.6-35B-A3B` 作为 A3/debug 路径用于快速验证。Ascend 的目标是判断 TAPID 架构如何落地，而不是仅写一个可行性报告。
+到 2026-08-31，基于 TAPID SDK 和 Qwen3.6 权重实现真实 MoE layer，并完成 Ascend C NPU 的初步机制验证。MoE 层必须跑在 5a registry spine 上，覆盖 routing/dispatch、local regroup、ExpertFFN、combine、back-route scatter 等关键路径；`Qwen/Qwen3.6-35B-A3B` 作为 A3/debug 路径用于快速验证。Ascend 的目标是判断 TAPID 架构如何落地，而不是仅写一个可行性报告。
+
+人员节奏上，P1 与一位新成员共同把 TAPID SDK 和 MoE kernel realization 缝合成里程碑；另外两位新成员转入 Ascend C 专项任务。
 
 ### 3.2 骨干工作
 
@@ -123,8 +125,8 @@ AI agents 的定位：
    - 输出“可直接映射 / 需要改造 / 不可行或高风险”的机制矩阵。
    - 形成最小 NPU runtime skeleton 的目录、编译和运行约定，避免 9 月从零搭框架。
 
-2. TAPID-native MoE layer capability：
-   - Trace-fed routing table，暂不要求 5b on-device router。
+2. Qwen3.6-weight TAPID-native MoE layer：
+   - 从 Qwen3.6 权重和 routing/oracle 进入真实 MoE layer，而不是只跑 synthetic demo。
    - Dispatch 使用 bulk-send/local-regroup 路径，避免 per-token remote atomic hot spot。
    - ExpertFFN 通过 WorkerOP ABI 跑 gate/up/SwiGLU/down。
    - Combine 完成 weighted scatter-add、shared expert/residual 预留或最小实现、back-route 返回。
@@ -154,26 +156,26 @@ AI agents 的定位：
 
 | 人员 | 任务 |
 |---|---|
-| P1：你 | 主持 inference ABI freeze；把 CUDA/TAPID 概念映射到 Ascend 概念；验收 MoE 层是否真正跑在 5a registry spine 上；定义 GPU reference 与 Ascend acceptance 的边界。 |
-| P2 | 实现/验证 SwiGLU、MoE FFN、routing/combine 相关 kernel/reference；准备 RMSNorm、RoPE、attention prototype 的 standalone tests。 |
-| P3 | 完成 Qwen3.6 adapter 初版；实现 safetensors/manifest 到 `WeightRole` 的映射；搭建 HF/MoE 层 oracle。 |
-| P4 | 主导 Ascend C 机制测试；形成机制矩阵和风险报告；维护 vLLM/benchmark runner 不掉线。 |
+| P1：你 | 主持 inference ABI freeze；把 CUDA/TAPID 概念映射到 Ascend 概念；与 P2 缝合 TAPID SDK + MoE kernels；验收 MoE 层是否真正跑在 5a registry spine 上。 |
+| P2 | 与 P1 一起完成 Qwen3.6-weight MoE layer：SwiGLU、MoE FFN、routing/combine kernel/reference 和 WorkerOP integration。 |
+| P3 | 转入 Ascend C 专项之一：Qwen3.6 weight/oracle 到 Ascend op mapping，准备后续 NPU accuracy cases。 |
+| P4 | 主导 Ascend C 机制测试：P2P、daemon-worker、coordination/host-action、机制矩阵和 skeleton。 |
 
 ### 3.5 本月最大风险
 
-最大风险是 8 月只完成 Ascend 报告，或者只完成一个绕开 5a spine 的 MoE demo。这样 9 月会同时面对 loader、kernel、ABI、layer loop、HF debug、NPU port，风险叠加。8 月必须有三个内部硬门槛：
+最大风险是 8 月只完成 Ascend 报告，或者只完成一个绕开 5a spine / 不使用真实 Qwen3.6 权重的 MoE demo。这样 9 月会同时面对 loader、kernel、ABI、layer loop、HF debug、NPU port，风险叠加。8 月必须有三个内部硬门槛：
 
 - 2026-08-10 前后：inference ABI 冻结。
-- 2026-08-31：TAPID-native MoE 层可跑、可对齐、可 debug。
+- 2026-08-31：Qwen3.6-weight TAPID-native MoE 层可跑、可对齐、可 debug。
 - 2026-08-31：Ascend NPU skeleton 可编译/可运行最小机制测试。
 
 ---
 
-## 4. 2026 年 9 月：TAPID full-loop inference + Ascend 主干迁移
+## 4. 2026 年 9 月：Qwen3.6 full-loop inference + TAPID Ascend migration
 
 ### 4.1 月底目标
 
-到 2026-09-30，TAPID 能在 GPU 上用 `Qwen/Qwen3.6-35B-A3B` 完成 full-loop forward/prefill，并输出可与 HF 对齐的 logits 或中间层结果；同时 Ascend NPU 侧完成 runtime 主干迁移的第一阶段，包括 ABI、adapter、daemon-worker skeleton 和若干核心 op wrapper。随后同一套 model-neutral runtime 机制开始迁移到 `Qwen/Qwen3.5-122B-A10B`。
+到 2026-09-30，基于 TAPID SDK 用 `Qwen/Qwen3.6-35B-A3B` 完成 full-loop LLM inference，并输出可与 HF 对齐的 logits 或中间层结果；同时完成 TAPID runtime/SDK/核心路径向 Ascend NPU 的主干迁移，包括 ABI、adapter、daemon-worker skeleton 和若干核心 op wrapper。随后同一套 model-neutral runtime 机制开始迁移到 `Qwen/Qwen3.5-122B-A10B`。
 
 这里的 full-loop 指完整模型前向链路，不要求已经达到最终性能；优先级是正确性、可观测性和可继续优化。GPU 是最快的 bring-up 和 reference 平台，但不能成为最终验收平台的替代品。
 
@@ -202,7 +204,7 @@ AI agents 的定位：
    - 确认差异是否只需要 adapter 扩展。
    - 找出对 TAPID core 有压力的字段或数据流。
 
-5. 启动 Ascend NPU 主干迁移：
+5. 完成 TAPID Ascend NPU 主干迁移：
    - 复用已冻结的 `ModelConfig`、`TensorDesc`、`WeightRole`、dtype 和 manifest 语义。
    - 建立 Ascend 侧 kernel wrapper / worker wrapper 的最小接口。
    - 将 daemon-worker、host action、队列状态机按 8 月结论迁入 skeleton。
@@ -223,10 +225,10 @@ AI agents 的定位：
 
 | 人员 | 任务 |
 |---|---|
-| P1：你 | 主导 layer-loop 集成；维护 runtime 主干；裁剪 scope；处理 daemon、scoreboard、buffer lifetime、ABI 冲突等系统问题。 |
-| P2 | 完成 attention/MoE/routing/combine kernel 的 correctness-first 版本；修复 kernel-level 数值问题；提供 microbench。 |
-| P3 | 主导 Qwen3.6 full-loop adapter 与 HF oracle；定位 layer-wise drift；开始 Qwen3.5 adapter 差异表。 |
-| P4 | 主导 Ascend NPU runtime skeleton 迁移；维持 benchmark/repro pipeline；协助 full-loop 测试自动化；把 GPU reference case 转成 NPU acceptance case。 |
+| P1：你 | 主导 Qwen3.6 full-loop 集成；维护 runtime 主干；裁剪 scope；处理 daemon、scoreboard、buffer lifetime、ABI 冲突等系统问题。 |
+| P2 | 完成 attention/MoE/routing/combine/norm kernel 的 correctness-first 版本；修复 kernel-level 数值问题；提供 microbench。 |
+| P3 | 主导 Qwen3.6 full-loop adapter 与 HF oracle；定位 layer-wise drift；开始 Qwen3.5 adapter 差异表；协助 NPU acceptance case。 |
+| P4 | 主导 TAPID 向 Ascend NPU 的 runtime/SDK 迁移；维持 benchmark/repro pipeline；把 GPU reference case 转成 NPU acceptance case。 |
 
 ### 4.5 本月最大风险
 
@@ -234,11 +236,11 @@ AI agents 的定位：
 
 ---
 
-## 5. 2026 年 10 月：优化、多精度正确性与 Ascend 候选版本
+## 5. 2026 年 10 月：Ascend C full-loop accuracy tests
 
 ### 5.1 月底目标
 
-到 2026-10-31，TAPID 主要组件完成第一轮优化，并能证明 FP32、BF16、FP16 等目标精度下的 correctness。GPU 侧 Qwen3.6 应作为稳定 regression target；Ascend NPU 侧应形成可运行候选，至少跑通 Qwen3.6 关键路径，理想情况下完成 full-loop candidate；Qwen3.5-122B-A10B 应进入 NPU 资源/placement 压测，用于验证最终验收风险。
+到 2026-10-31，完成 Ascend C NPU 上基于 `Qwen/Qwen3.5-122B-A10B` 和 `Qwen/Qwen3.6-35B-A3B` 的 full-loop inference accuracy tests。GPU 侧继续作为 reference 和 regression target，但本月重点是 NPU accuracies：逐层对齐、full-loop logits 对齐、dtype/tolerance policy 和 GPU/NPU 差异解释。
 
 ### 5.2 骨干工作
 
@@ -247,16 +249,16 @@ AI agents 的定位：
    - 精度：FP32 reference，BF16/FP16 production path；Ascend 支持的主力精度作为验收重点。
    - 范围：per-kernel、single-layer、full-loop、selected prompt set；GPU/NPU 使用同一套 reference case。
 
-2. 性能优化：
-   - 找出最重 bottleneck：attention、MoE dispatch/combine、expert FFN、host-device synchronization、buffer allocation、scoreboard。
-   - 优先修掉结构性浪费，再做 kernel micro-optimization。
-   - 保持每次优化前后都有 correctness regression。
-
-3. Ascend NPU candidate：
+2. Ascend NPU accuracy candidate：
    - 完成 NPU 侧 daemon-worker 主循环或可接受的等价机制。
    - 完成 NPU 侧 host action / data movement 路径。
    - 完成 NPU 侧核心 op wrapper 与错误处理。
    - 对齐 GPU reference case，记录平台差异和剩余 gap。
+
+3. Qwen3.5/Qwen3.6 accuracy matrix：
+   - Qwen3.6 作为 fast debug/regression。
+   - Qwen3.5-122B 作为最终主展示模型的 accuracy gate。
+   - 同一组 prompt/shape/reference cases 在 GPU/NPU 间复用。
 
 4. 稳定 runtime：
    - 明确错误处理。
@@ -265,7 +267,7 @@ AI agents 的定位：
 
 ### 5.3 人力估计
 
-约 5-7 人月。优化阶段看似 coding 少，但 profile、定位、correctness regression 和 Ascend candidate 收敛成本高。
+约 5-7 人月。accuracy 阶段看似 coding 少，但 layer-wise dump、数值漂移定位、GPU/NPU 差异解释和 Qwen3.5 大模型资源压测成本高。
 
 预估新增代码量：约 4k-6k LoC。
 
@@ -273,22 +275,22 @@ AI agents 的定位：
 
 | 人员 | 任务 |
 |---|---|
-| P1：你 | 决定优化优先级；处理 runtime bottleneck；冻结或限制 API/ABI 变更；确保 GPU reference 与 Ascend candidate 不分叉。 |
-| P2 | BF16/FP16 kernel path；attention/MoE hot path tuning；协助 Ascend op wrapper 对齐；kernel microbench 和 profile。 |
-| P3 | correctness matrix、tolerance policy、HF regression suite；定位 precision drift；维护 GPU/NPU 共用 reference cases。 |
-| P4 | 主导 Ascend NPU candidate 收敛；stress test、benchmark automation、CI/reproducibility；准备 11 月 NPU 最终 benchmark 数据结构。 |
+| P1：你 | 主持 NPU accuracy signoff；冻结或限制 API/ABI 变更；确保 GPU reference 与 Ascend path 不分叉。 |
+| P2 | 修复 accuracy 暴露的 kernel 问题；维护 BF16/FP16 path；协助 Ascend op wrapper 对齐。 |
+| P3 | 主导 correctness matrix、tolerance policy、HF regression suite；定位 Qwen3.6/Qwen3.5 precision drift。 |
+| P4 | 主导 Ascend NPU accuracy candidate 收敛；stress test、CI/reproducibility；准备 11 月 benchmark 数据结构。 |
 
 ### 5.5 本月最大风险
 
-最大风险是优化、correctness 和 Ascend port 混在一起推进，导致性能变好但不知道是否仍然正确，或者 GPU 路径稳定而 NPU 路径落后。10 月必须坚持“GPU reference 先稳定，Ascend candidate 对齐 reference，每个优化都有 regression”的节奏。
+最大风险是提前转入 optimization，导致性能变好但 NPU full-loop accuracy 还没有站稳。10 月必须坚持“GPU reference 先稳定，Ascend accuracy 对齐 reference，所有平台差异都有记录”的节奏。
 
 ---
 
-## 6. 2026 年 11 月：Ascend NPU 最终 benchmark、对比和项目收口
+## 6. 2026 年 11 月：Ascend C NPU optimization + benchmarking
 
 ### 6.1 月底目标
 
-到 2026-11-30，完成以 Ascend NPU 为最终验收平台的 TAPID benchmark 和对比报告。最终主目标是 Ascend NPU 上的 `Qwen/Qwen3.5-122B-A10B`；`Qwen/Qwen3.6-35B-A3B` 保留为 debug/regression/fallback，不作为主验收替代。benchmark 不是接入真实线上服务，而是在本地模拟严肃 traffic：prompts in、prefill first token out，测 latency 和 throughput，并覆盖 skewed MoE routing 场景。GPU 结果保留为 reference 和开发对照；最终可交付结论必须说明 Ascend NPU 上 TAPID 的运行状态、正确性、性能和限制。
+到 2026-11-30，完成 Ascend C NPU 上的 optimization、benchmark、对比和项目收口。最终主目标是 Ascend NPU 上的 `Qwen/Qwen3.5-122B-A10B`；`Qwen/Qwen3.6-35B-A3B` 保留为 debug/regression/fallback，不作为主验收替代。benchmark 不是接入真实线上服务，而是在本地模拟严肃 traffic：prompts in、prefill first token out，测 latency 和 throughput，并覆盖 skewed MoE routing 场景。GPU 结果保留为 reference 和开发对照；最终可交付结论必须说明 Ascend NPU 上 TAPID 的运行状态、正确性、性能和限制。
 
 ### 6.2 骨干工作
 
@@ -308,14 +310,19 @@ AI agents 的定位：
    - GPU reference 拓扑和 vLLM baseline 环境。
    - dtype、memory policy、parallelism 参数。
 
-3. 输出核心指标：
+3. Ascend C NPU optimization：
+   - 找出最重 bottleneck：attention、MoE dispatch/combine、expert FFN、host-device synchronization、buffer allocation、scoreboard。
+   - 优先修掉结构性浪费，再做 kernel micro-optimization。
+   - 每次优化前后都有 correctness regression。
+
+4. 输出核心指标：
    - first-token latency：p50/p90/p99。
    - throughput：tokens/s、requests/s。
    - EPLB-specific：迁移次数、迁移延迟、load skew 降低、stall 避免。
    - 稳定性：失败率、长跑结果、资源占用。
    - 平台差异：GPU reference 与 Ascend NPU 结果之间的 correctness/performance 差异。
 
-4. 完成最终材料：
+5. 完成最终材料：
    - benchmark reproduction guide。
    - result tables/plots。
    - 技术报告。
@@ -353,11 +360,11 @@ AI agents 的定位：
 | 2026-07-15 | Phase 5a architecture freeze | DataBlock/Pipeline/SOP/WorkerOP/RequestOP/GrantOP/SDK 边界固定；允许实现 bug，不允许概念级重排。 |
 | 2026-07-31 | Registry-driven E2E smoke path；HF oracle 和 vLLM baseline skeleton 可运行 | 第一份严肃架构证据是“无需改 daemon/core 即可扩展”的工程 convention，而不是提前完成 benchmark。 |
 | 2026-08-10 | TAPID inference ABI freeze | 保护 P2/P3/P4 并行，不让 9 月全员等主干。 |
-| 2026-08-31 | TAPID-native MoE 层 GPU correctness gate | 保护 9 月 full-loop，并给 EPLB/vLLM comparison 提供真实 runtime substrate。 |
-| 2026-08-31 | Ascend NPU skeleton 可运行最小机制测试 | 防止最终验收平台到 10/11 月才真正开始。 |
-| 2026-09-15 | GPU N-layer loop 可运行，可逐层 dump；Ascend 主干迁移开始跑 reference case | 给 9 月底 correctness 和 NPU 迁移留调试时间。 |
-| 2026-10-15 | FP32 + BF16/FP16 correctness matrix 大部分通过；Ascend Qwen3.6 candidate 可测 | 给 10 月底优化和 NPU candidate 收敛留时间。 |
-| 2026-11-15 | Ascend NPU 上 Qwen3.5-122B-A10B 最终 benchmark 主要数据采完 | 给报告、复验、补图和修订留时间。 |
+| 2026-08-31 | Qwen3.6-weight TAPID-native MoE 层 GPU correctness gate | 保护 9 月 full-loop，并给 EPLB/vLLM comparison 提供真实 runtime substrate。 |
+| 2026-08-31 | Ascend C NPU mechanism tests + skeleton | 防止最终验收平台到 10/11 月才真正开始。 |
+| 2026-09-15 | GPU N-layer loop 可运行，可逐层 dump；Ascend 主干迁移开始跑 reference case | 给 9 月底 Qwen3.6 full-loop 和 Ascend migration 留调试时间。 |
+| 2026-10-15 | Ascend Qwen3.6 full-loop accuracy candidate 可测；Qwen3.5 accuracy path 已开始 | 给 10 月底 NPU accuracy 收敛留时间。 |
+| 2026-11-15 | Ascend NPU 上 Qwen3.5-122B-A10B 主要 benchmark 数据采完 | 给报告、复验、补图和修订留时间。 |
 
 ---
 
@@ -366,17 +373,17 @@ AI agents 的定位：
 为了让 4 人团队在 2026-11-30 前完成，必须明确以下控制线：
 
 1. 7 月目标是 architecture/API convergence + registry E2E，不是完整 TAPID serving，也不是严肃 EPLB/vLLM comparison。
-2. 8 月目标是 TAPID-native MoE 层和 Ascend C 机制验证；MoE 必须跑在 5a registry spine 上，不能退回 isolated demo。
+2. 8 月目标是 Qwen3.6-weight TAPID-native MoE 层和 Ascend C 机制验证；MoE 必须跑在 5a registry spine 上，不能退回 isolated demo。
 3. 8 月 Ascend C 是机制验证 + skeleton 起步，不是完整 NPU port，但必须给后续 port 留下可继续开发的代码主干。
 4. 9 月 full-loop 优先 GPU prefill/forward correctness，同时启动 Ascend 主干迁移；不追求 decode/KV/continuous batching 的完整生产形态。
-5. 10 月多精度优先 FP32、BF16、FP16，不扩展到量化全家桶；Ascend candidate 比 GPU 极限优化更优先。
-6. 11 月 benchmark 是 Ascend NPU 上的本地严肃 traffic 模拟，不接入真实线上服务；Qwen3.5-122B-A10B 是主验收模型，GPU/vLLM 作为 reference 和对照，不替代 NPU 验收。
+5. 10 月优先 Ascend C NPU full-loop accuracy，不把 GPU correctness 或早期性能优化当成 NPU accuracy 的替代品。
+6. 11 月再集中做 Ascend C NPU optimization + benchmark；Qwen3.5-122B-A10B 是主验收模型，GPU/vLLM 作为 reference 和对照，不替代 NPU 验收。
 7. TAPID core 保持 model-neutral；Qwen3.6 与 Qwen3.5 差异只应扩大 adapter/manifest，不应导致 runtime 主干重写。
 
 如果必须压缩范围，优先保留：
 
 1. Phase 5a registry convention 和端到端 smoke path。
-2. TAPID-native MoE 层 correctness。
+2. Qwen3.6-weight TAPID-native MoE 层 correctness。
 3. Qwen3.6 full-loop correctness。
 4. Ascend NPU 上 Qwen3.6 可运行 candidate。
 5. Ascend NPU 上 Qwen3.5 adapter 差异验证、placement 风险评估和最终 benchmark 主路径。
