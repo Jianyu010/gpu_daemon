@@ -29,8 +29,12 @@ Loadable precondition (checked at load, §D.2): every referenced `node_kind` is 
 `next_pc` is in range, the program is terminal-reachable, and `K_max ≥ 1`.
 
 Why data, not code:
-- **Runtime-swappable.** The program is read by the daemons through the seqlock + per-batch snapshot
-  (§6), so the host can swap it live; a compiled-in `__device__` op cannot be hot-swapped.
+- **Runtime-swappable under quiesce.** The host can install a new program through `SetProgram` from a
+  running client (terminal / notebook / service API) without recompiling kernels and without restarting
+  the TAPID service. This is **not** an in-flight hot swap: the swap protocol blocks new admission, voids
+  or rejects not-yet-admitted inputs, drains all old-program work across the device group, installs the
+  same new program on every device, then acknowledges success. A compiled-in `__device__` op cannot offer
+  this no-recompile / no-restart control-plane swap boundary.
 - **Model-agnostic core.** Changing the model (different node sequence, depth, dense-vs-MoE mix) is a data
   edit + reload — **no core file edited, no recompile** — the whole "develop around TAPID" boundary
   (OVERVIEW §0/§5).
@@ -84,8 +88,9 @@ it, not reinvent it:
   then `InitScoreboard` copies it into `sb->stage_snapshot[]`
   ([scheduler_daemons.cu:278](../../../../src/scheduler_daemons.cu:278);
   field [buffer_types.cuh:388](../../../../include/buffer_types.cuh)) and every issued job reads
-  `pipeline_snapshot.stages[stage]`. **This is the "in-flight batch is immune to a swap" property — keep
-  it.**
+  `pipeline_snapshot.stages[stage]`. **This protects one issued batch from torn descriptor reads.** It is
+  not the Step-2 program-swap policy; program replacement is a global quiesce/drain boundary (§E /
+  DESIGN §6.6), not a concurrent in-flight hot swap.
 - **Fallback path.** `pipeline == nullptr || n_stages == 0` → JobIssuer uses the DataBlock's own
   `func_type`/`directive_type` (Legacy single-op, [scheduler_daemons.cu:356](../../../../src/scheduler_daemons.cu:356)).
   Preserve: an unloaded graph must not break the Legacy regression path.
@@ -122,13 +127,13 @@ bounds the *position* array. Different axes (DESIGN §4).
 | File | Change |
 |------|--------|
 | `include/config.cuh` | add `MAX_BLOCK_CLASS = 64`, `MAX_PROGRAM_STEPS`, and `INVALID_PC = 0xFFFFFFFF` |
-| `include/buffer_types.cuh` | add `Step`, `PipelineProgram` (with `entry_pc` and `cuda::atomic<uint32_t, thread_scope_system> version`); add `uint32_t pc` to `DataBlock` (default `INVALID_PC`); add `SetProgramPayload`/`RepeatBlock` (`static_assert <= CMD_PAYLOAD_BYTES`, folded form §D.1); add `HostCommandType::SetProgram`; add `sched_mode` to `RuntimeConfig` + `ConfigField` entry; keep `PipelineDescriptor` and the `Legacy` path (coexistence precedence §4) |
+| `include/buffer_types.cuh` | add `Step`, `PipelineProgram` (with `entry_pc` and `cuda::atomic<uint32_t, thread_scope_system> version`); add `uint32_t pc` to `DataBlock` (default `INVALID_PC`); add `SetProgramPayload` as a compact section list of `RepeatBlock` and/or flat-tail sections (`static_assert <= CMD_PAYLOAD_BYTES`, folded form §D.1); add `HostCommandType::SetProgram`; add `sched_mode` to `RuntimeConfig` + `ConfigField` entry; keep `PipelineDescriptor` and the `Legacy` path (coexistence precedence §4) |
 | `include/device_config.cuh` | add `PipelineProgram* program` (HBM, versioned) alongside existing `pipeline`; allocate in `device_agent` |
-| `src/coordinate_daemons.cu` | add `ApplySetProgram` (validation incl. unroll-overflow §D.2 + folded-replay unroll + seqlock writer mirroring `ApplySetPipeline`); initialize `DeviceConfig.credits` to `K_max` (stub) at load; add the case to `DecodeHostCommand` |
+| `src/coordinate_daemons.cu` | add `ApplySetProgram` (validation incl. unroll-overflow §D.2 + folded-replay unroll + seqlock writer mirroring `ApplySetPipeline`); reset `DeviceConfig.credits` to the program-specific `K_max` stub at load (same `K_MAX_STUB` until Step 3 computes the real value); add the case to `DecodeHostCommand` |
 | `src/scheduler_daemons.cu` | program snapshot reader (resolve `program[pc]`, mirror `ReadPipelineSnapshot`); program/pipeline/Legacy precedence branch (§4); in JobIssuer resolve `steps[pc]` + successor `pc'`; extend `InitOutBuffer` with the successor stamp + meta-pool selection; terminal-step → output path; drain-priority (Mode T) / traced (Mode L) fetch + **`credits` admit/release wiring** (task F); Mode P spec-only (deferred) |
 | `include/host_scheduler.cuh` / `src/host_scheduler.cu` | `set_program(...)` builder + `SendCommand` |
 | `src/ipc_server.cu` | IPC request → `set_program` (mirror the `SetPipeline` case at [ipc_server.cu:225](../../../../src/ipc_server.cu:225)) |
-| `src/device_agent.cu` | allocate + zero-init `program`; allocate the `DeviceConfig.credits` atom (Step-1 reserved the field; Step 2 backs + inits it); wire into `d_config` |
+| `src/device_agent.cu` | allocate + zero-init `program`; allocate the `DeviceConfig.credits` atom (Step-1 reserved the field) and initialize it to nonzero `K_MAX_STUB = N_TERMINAL` at bootstrap so Legacy fallback admits work before `SetProgram`; wire into `d_config` |
 | `tests/pipeline_test.cu` (new) | dummy-SOP transition test |
 | `Makefile` | `pipeline-test` target, single-call nvcc style like `datablock-test` |
 
@@ -151,9 +156,12 @@ bounds the *position* array. Different axes (DESIGN §4).
   client in Step 8**, *not* hardcoded into the core enum now — that is exactly the "ready for a realization
   without changing TAPID core" boundary. No daemon branches on any id, so adding generic test kinds is
   harmless; the example program in DESIGN §4 names the MoE kinds only **illustratively**.
-- [ ] `SetProgramPayload` (+ `RepeatBlock` folded form) + `static_assert(sizeof <= CMD_PAYLOAD_BYTES)`;
-  add `HostCommandType::SetProgram`. **Decided: ship folded inline, unroll device-side** (§D.1) — the
-  folded form fits 324 B; the pinned-staging fallback is reserved, not built in 5a.
+- [ ] `SetProgramPayload` as a small section list (`n_sections`) whose sections are folded
+  `RepeatBlock`s and/or tiny flat tails (e.g. repeated body + `OutputHead` tail) +
+  `static_assert(sizeof <= CMD_PAYLOAD_BYTES)`;
+  add `HostCommandType::SetProgram`. **Decided: ship folded inline section list, unroll device-side**
+  (§D.1) — the compact section list fits the inline payload; the pinned-staging fallback is reserved, not
+  built in 5a.
 - [ ] Add `TERMINAL` / `TERMINAL_META` flags. D2.3 is decided: terminal/output-head is a real node-kind
   with a real SOP; the feeder stamps newly admitted terminal input blocks with `entry_pc`.
 
@@ -179,10 +187,12 @@ bounds the *position* array. Different axes (DESIGN §4).
   ([coordinate_daemons.cu:33](../../../../src/coordinate_daemons.cu:33)).
 
 ### D. Snapshot generalization (the real work — DESIGN §6.3)
-- [ ] **D.1 — payload transport. DECIDED: folded inline + device unroll** (matches DESIGN §6.1). Send the
-  program in the **folded `RepeatBlock`** form (tiny: one body + count + layer-stride) so it fits
-  `CMD_PAYLOAD_BYTES`; `ApplySetProgram` unrolls device-side into `steps[]`. The host-pinned staging-buffer
-  path (for a program too large to fold inline) is **reserved, not built in 5a** — do not implement it now.
+- [ ] **D.1 — payload transport. DECIDED: folded inline section list + device unroll** (matches DESIGN
+  §6.1). Send the program as a compact `SetProgramPayload` with `n_sections`; each section is either a
+  folded `RepeatBlock` or a tiny flat tail. This covers the normal repeated transformer body plus
+  `OutputHead` tail while fitting `CMD_PAYLOAD_BYTES`; `ApplySetProgram` concatenates the expanded
+  sections into `steps[]`. The host-pinned staging-buffer path (for a program too large to express inline)
+  is **reserved, not built in 5a** — do not implement it now.
 - [ ] **D.2 — generalized load-time validation** (mirror [coordinate_daemons.cu:15](../../../../src/coordinate_daemons.cu:15)).
   **Active Step-2 gates** (all computable at load, no Step-3 input — reject with `InvalidPayload`):
   - every `steps[i].next_pc < n_steps`; every `node_kind` registered; terminal-reachable;
@@ -191,23 +201,26 @@ bounds the *position* array. Different axes (DESIGN §4).
     would otherwise silently wrap); and the total unrolled `n_steps ≤ MAX_PROGRAM_STEPS`.
   - **Inert stub:** `K_max ≥ 1` satisfiable (Step 1 §3d — needs the per-SOP block-set from Step 3) returns
     true for now, finalized with Step 3.
-- [ ] **D.3 — reader.** Either snapshot the whole `steps[]` per batch (mirror `ReadPipelineSnapshot`) or
-  resolve the single needed step `program[pc]` under one seqlock read. *Lean: resolve-single-step under
-  the seqlock — O(1), no array copy.* **Scope of the frozen-at-issue guarantee.** Stamping `pc'` freezes
-  the *index*, not the program *contents* at that index. Resolve-single-step is therefore only torn-free
-  **in 5a**, where §6.6 forbids runtime program swaps (one program loaded at bootstrap, swaps need global
-  quiesce/drain) — so a batch can never see version A at step 5 and version B at step 6. **If runtime
-  swaps are ever enabled (post-5a), this lean is unsafe** and the reader must take a **full per-batch
-  `steps[]` snapshot** (the `ReadPipelineSnapshot` mirror) to freeze contents, not just the index. The
-  stamped `pc'` is the index authority; under the 5a no-swap invariant, later bumps cannot re-touch an
-  already-stamped buffer.
+- [ ] **D.3 — reader.** Resolve the single needed step `program[pc]` under one seqlock read. This is O(1),
+  avoids a whole-array copy, and is sufficient because Step 2's runtime swap is **quiesced**, not hot:
+  `SetProgram` may be invoked while the TAPID service is running, but the swap protocol first blocks
+  admission, voids/rejects not-yet-admitted inputs, drains all old-program work, then installs the new
+  program on all devices. **Scope of the guarantee:** the seqlock gives a torn-free read of the step being
+  resolved; the stamped `pc'` freezes the successor index for the block; global quiesce guarantees that a
+  later `SetProgram` cannot race an in-flight block and reinterpret that index under a different
+  `steps[]`. A future true hot-swap mode that lets old and new programs overlap would need a full
+  per-batch `steps[]` snapshot or a program-version handle carried with the block; that is explicitly out
+  of Step 2.
 - [ ] Preserve the **fallback**: `program == nullptr` → Legacy single-op path
   ([scheduler_daemons.cu:356](../../../../src/scheduler_daemons.cu:356)) unchanged.
 
 ### E. Cross-device + update coherence (reserve only — DESIGN §3, §6.6)
 - [ ] Document the replicated-**program** invariant; bootstrap loads the **same** `steps[]` on every device.
-- [ ] Reserve the global-quiesce hook for runtime program swap (issue-fence control surface, OVERVIEW §1.4);
-  **not exercised in 5a**. No drain code in this step.
+- [ ] Reserve the global-quiesce hook for runtime program swap (issue-fence control surface, OVERVIEW §1.4).
+  Swap is live control-plane work (no recompile, no service restart), but it is a hard boundary: block new
+  admission, void/reject not-yet-admitted inputs, drain all device-group work and handoffs from the old
+  program, install the same new program everywhere, then acknowledge success and allow new inputs. No
+  drain implementation code in Step 2.
 - [ ] Cross-device PC continuity (sender-stamps-destination-PC) is **specified, realized in Step 8** — no
   Step-2 code beyond the invariant note. D2.6 is decided: all devices load the same program; the producer
   that fills a destination block owns the destination `pc` stamp and publishes it before `B_READY`.
@@ -221,8 +234,11 @@ bounds the *position* array. Different axes (DESIGN §4).
 - [ ] **Admission credit wiring (`credits{K_max}`, Step 1 §3d — Step-1 deferred this to "Step 2/3"; do it
   here).** **Home (already in code):** the atomic is `DeviceConfig.credits` —
   `cuda::atomic<uint32_t, thread_scope_device>*` at [device_config.cuh:101](../../../../include/device_config.cuh),
-  device-allocated, **reserved inert in Step 1**. Step 2: allocate + **initialize it to `K_max` at program
-  load** (`ApplySetProgram` / bootstrap; `K_max` is the inert ≥1 stub value until Step 3), and wire the
+  device-allocated, **reserved inert in Step 1**. Step 2: allocate + initialize it to a nonzero bootstrap
+  default **`K_MAX_STUB = N_TERMINAL`** in `device_agent` so the Legacy fallback path can admit work before
+  any program is loaded; `ApplySetProgram` resets it to the program-specific `K_max` stub at load (same
+  `K_MAX_STUB` until Step 3 computes the real value).
+  Then wire the
   admit/release. JobIssuer admits a **stage-0 source** only on `credits->fetch_sub` (>0); SBW does
   `credits->fetch_add(1)` on **batch-complete**. This is the shared safety floor under **all** modes; the
   per-mode inflight ceiling rides on top: **L** holds inflight at **1** (admit no second batch until
@@ -252,26 +268,47 @@ bounds the *position* array. Different axes (DESIGN §4).
 
 ## Test Gate
 
+> **What a "dummy SOP" is (D2.16).** A **value-preserving op** — identity / MatSum-identity / copy-out —
+> issued through the existing single-op path driven by the program. **No `SopFor`, no SOP registry** (that
+> is Step 3). Value-preservation makes correctness trivially checkable (per-token `out == in`), and
+> labeled `seq_id`/`pos` let the test assert result-tracing accuracy.
+>
+> **Three assertion classes — only one is value-based; do not skip 2 and 3.** (1) **correctness/trace** =
+> value identity + label-to-home/output match; (2) **block-conflict** = CAS claim exclusivity (no two
+> issue rounds hold the same `dblock_id` in `B_FILLING`); (3) **Mode L/T accuracy** = assert on the
+> **issue/admission trace, NOT wall-clock** — identity ops are ~instant, so modes are distinguished only by
+> *issue order*. This requires a **per-issue-round trace record** (round → block, `pc`, batch, admit/release)
+> the test reads back; the qualitative perf read rides this same trace. **Intrinsic limits:** `credits`
+> *release timing* is degenerate with 1-job identity batches (real timing needs Step-3 M2), and Mode P is
+> untestable here (no `DeviceScatter`) — both validated later, not patched in.
+
 Green = all of:
 1. **Transition test** — a small `steps[]` program (`A→B→A→…→TERMINAL`, `next_pc` chain, one `B` step at a
-   higher `layer_idx`) over **dummy SOPs**: drive several rounds; assert each sink is stamped with the
-   correct `pc'` (and cached `node_kind`/`layer_idx`), `pc` advances via `next_pc`, and it terminates on
-   the `TERMINAL` step.
+   higher `layer_idx`) over **dummy SOPs** (value-preserving): drive several rounds; assert each sink is
+   stamped with the correct `pc'` (and cached `node_kind`/`layer_idx`), `pc` advances via `next_pc`, it
+   terminates on the `TERMINAL` step, **and per-token `out == in` with labels landing at the right slot**.
 2. **Folded-replay unroll** — register a `RepeatBlock` (body × count, `layer_stride=1`); assert the loader
    produces the identical flat `steps[]` an explicit unrolled program would, and a run matches.
 3. **Meta-pool selection** — a `TERMINAL_META` step routes the sink to the DRAM terminal pool; an internal
    step keeps it in the HBM work pool (assert pool id).
-4. **Seqlock under load** — host issues `SetProgram` swaps while JobIssuer issues; assert no torn read
-   (reader never observes an odd version's contents) and in-flight batches finish on their frozen program.
+4. **Seqlock install/read safety** — exercise `SetProgram` install while no old-program work is in flight
+   (the Step-2 quiesced-swap precondition); assert the reader never observes an odd version's contents and
+   the accepted program becomes visible only after the even-version publish / command acknowledgement. Do
+   **not** test concurrent in-flight hot swaps in Step 2; that mode is out of contract.
 5. **Validation** — a program with an out-of-range `next_pc` / an unregistered `node_kind` / a
-   non-terminal cycle is rejected with `InvalidPayload`; the live program is untouched.
-6. **Mode T/L advancement + admission** — over a multi-step program with ≥2 batches: Mode T keeps the
-   JobQueue non-empty and drains highest-`pc` first, with inflight bounded by `credits` (`fetch_sub`/`add`
-   plumbing exercised, even though the stub `K_max` is large); Mode L traces one batch to terminal before
-   admitting the next (assert the second batch's stage-0 is not issued until the first terminates).
-   **Mode P is NOT tested in Step 2** — its leaving boundary (`DeviceScatter`) is a Step-8 node_kind that
-   does not exist here; the Mode-P test lands with Step 8 (task F).
-7. **Regression** — Legacy single-op flow still runs (`program == nullptr` fallback; Legacy node-kind
+   non-terminal cycle / an unroll overflow (`base_layer + (count-1)·layer_stride > 0xFFFF` or expanded
+   `n_steps > MAX_PROGRAM_STEPS`) is rejected with `InvalidPayload`; the live program is untouched.
+6. **Mode T/L advancement + admission (assert on the issue trace, not timing).** Over a multi-step program
+   with ≥2 batches: Mode T keeps the JobQueue non-empty and drains highest-`pc` first, with inflight bounded
+   by `credits` (`fetch_sub`/`add` plumbing exercised, even though the stub `K_max` is large); Mode L traces
+   one batch to terminal before admitting the next (assert — from the per-issue-round trace — that the second
+   batch's stage-0 is not issued until the first terminates). **Mode P is NOT tested in Step 2** — its
+   leaving boundary (`DeviceScatter`) is a Step-8 node_kind that does not exist here; the Mode-P test lands
+   with Step 8 (task F).
+7. **Block-conflict freedom** — across all rounds, no two issue rounds ever hold the same `dblock_id` in
+   `B_FILLING` (CAS claim exclusivity); replay the claim log and assert no overlap. This is the
+   substrate-CAS guarantee under pipeline pressure, distinct from value correctness.
+8. **Regression** — Legacy single-op flow still runs (`program == nullptr` fallback; Legacy node-kind
    has a single TERMINAL step; the program/pipeline/Legacy precedence §4 resolves to Legacy). `make
    tapid-test` passes.
 

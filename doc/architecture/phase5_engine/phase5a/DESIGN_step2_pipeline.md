@@ -55,8 +55,9 @@ channel.
 - The SOP recipes themselves (Step 3); validated here with **dummy SOPs**.
 - Fan-out / dispatch mechanics (Step 8) — `route → dispatch` is a single `next_pc` step here.
 - Multi-program / speculative paths.
-- Cross-device graph-swap drain (§6.6) beyond reserving the quiesce hook; 5a loads one program at
-  bootstrap.
+- Cross-device graph-swap drain implementation (§6.6) beyond reserving the quiesce hook. The runtime swap
+  contract is specified here, but the full stop-admission / void-queued-input / drain-device-group control
+  path is implemented with the later issue-fence surface.
 
 ### 1.1 Abstraction boundary — what Pipeline provides vs what Step 8 instantiates (anti-hardcoding)
 
@@ -250,7 +251,7 @@ must stamp before publishing `B_READY`.
 1. Sender's dispatch wrapper (`BulkByDevice` out mode, Step 4/8) CAS-claims a peer `Reception` block and
    bulk-writes the chunk via the substrate `PeerWrite`.
 2. The same fill stamps the destination block with the receiver-entry `pc`; in the normal linear case
-   this is `program[src.pc].next_pc` from the sender's frozen program view. Per-row
+   this is `program[src.pc].next_pc` from the sender's seqlock-resolved step view. Per-row
    `BackRoute{home, expert_id, batch_id}` rides under the bulk write.
 3. The publisher performs the required system-scope completion fence and flips the peer block to
    `B_READY`.
@@ -326,12 +327,16 @@ vs positions — do not conflate.
 
 The **default** is the flat `steps[]` above — fully dynamic; any step may differ from any other (dense
 vs MoE layers, irregular head/tail), with **no layer-loop and no layer-band keying**. Because LLM stacks
-are mostly repeated layers, the host MAY register the program **folded** — a repeated block + count +
-`layer_stride` — and the **loader unrolls** it into `steps[]`:
+are mostly repeated layers, the host MAY register the program as a compact **section list**: each section
+is either a folded repeated block or a tiny flat tail. The loader concatenates the expanded sections into
+the single runtime `steps[]` array. This is the registration form behind the payload constraint in §6.1.
 
 ```
 RepeatBlock { Step body[period]; uint32_t count; uint16_t base_layer, layer_stride; }
    → unroll: for r in [0,count): for s in body: emit { s.node_kind, base_layer + r·layer_stride, ... }
+
+FlatTail { Step tail[n] }
+   → append tail steps as-is
 ```
 
 This is a direct **CUDA-graph imitation** (instantiate-once / replay), but it is a **load-time
@@ -339,9 +344,10 @@ compression of identical structure**, *never* a runtime structure — the runtim
 `pc`. (A folded O(1) decode `steps(pc)` that skips the unroll is a reserved optimization for very deep
 models — **D2.15**; not 5a.)
 
-Example program (MoE transformer = one repeated block × `n_layers`):
-`AttnIn → NormRoute → Dispatch → ExpertIngress → CombineIn` (× `n_layers`, `layer_stride = 1`)
-`→ OutputHead` (TERMINAL).
+Example program (MoE transformer = two sections):
+- Section 0, folded body: `AttnIn → NormRoute → Dispatch → ExpertIngress → CombineIn`
+  (× `n_layers`, `layer_stride = 1`)
+- Section 1, flat tail: `OutputHead` (`TERMINAL`, usually `TERMINAL_META`)
 
 **Relationship to the existing `PipelineDescriptor`.** `PipelineProgram` generalizes today's single linear
 `PipelineDescriptor` ([buffer_types.cuh:82](../../../../include/buffer_types.cuh)) (one stage list applied
@@ -474,7 +480,11 @@ admits a stage-0 source only via `credits.fetch_sub` (>0), and SBW returns a cre
 
 So the credit atom is the safety floor (deadlock-freedom) for all three; `sched_mode` is the liveness
 policy layered on top. **This admit/release wiring is implemented in Step 2** (Step 1 §3d deferred it to
-"Step 2/3"); the `K_max` *value* stays an inert ≥1 stub until Step 3 supplies the per-SOP block-set (§6.4).
+"Step 2/3"). `device_agent` initializes the atom to a nonzero bootstrap default
+(`K_MAX_STUB = N_TERMINAL`) so the Legacy fallback can admit work before any program is loaded;
+`ApplySetProgram` resets it to the program-specific `K_max` stub on load (same `K_MAX_STUB` until Step 3
+computes the real value). The real `K_max` *value*
+stays an inert ≥1 stub until Step 3 supplies the per-SOP block-set (§6.4).
 See IMPLEMENT task F.
 
 Drain-priority (highest-`pc` `B_READY`) is the default fetch order. Details:
@@ -587,14 +597,15 @@ Host → device over `HostCommandQueue` (`hcq`, UVA ring). The device daemon `Ho
 publishes a `result` via a `ready` handshake (0 empty → 1 host-posted → 2 device-consumed). A new
 `SetProgram` command rides this same channel (extend `HostCommandType` / the payload union).
 
-**Payload-sizing constraint (decided).** A `HostCommand` payload must fit `CMD_PAYLOAD_BYTES` (**324 B**,
-the existing `SetPipelinePayload` `static_assert`). The **unrolled** `steps[]` of a real model does **not**
-fit. Therefore `SetProgram` ships the program in its **folded `RepeatBlock` form** (one body + count +
-`base_layer`/`layer_stride`), which is tiny and fits the inline payload, and the device-side
-`ApplySetProgram` **unrolls it into `steps[]` in HBM at load** (§4 registration form, before the seqlock
-write window). The fallback for a program too large to fold inline — point the command at a host-pinned
-staging buffer the decoder copies from — is reserved but not needed in 5a. **Lean: folded inline payload +
-device-side unroll** (IMPLEMENT §D.1).
+**Payload-sizing constraint (decided).** A `HostCommand` payload must fit `CMD_PAYLOAD_BYTES` (the existing
+`SetPipelinePayload` is 324 B and has a `static_assert`). The **unrolled** `steps[]` of a real model does
+**not** fit. Therefore `SetProgram` ships a compact **section list**: a small `n_sections` sequence whose
+sections are folded `RepeatBlock`s and/or tiny flat tails. The common transformer form is one repeated
+body section plus one flat `OutputHead` tail section. The device-side `ApplySetProgram` concatenates the
+expanded sections into `steps[]` in HBM at load (§4 registration form, before the seqlock write window).
+The fallback for a program too large to express in the inline section list — point the command at a
+host-pinned staging buffer the decoder copies from — is reserved but not needed in 5a. **Lean: folded
+inline section list + device-side unroll** (IMPLEMENT §D.1).
 
 The active device-side program lives in HBM, not host-pinned memory or constant memory. The host still
 keeps a normal CPU snapshot of the last accepted logical program because the user configures the Pipeline
@@ -617,18 +628,18 @@ The reader is a seqlock load with retry-on-odd/torn (today `ReadPipelineSnapshot
 [scheduler_daemons.cu:223](../../../../src/scheduler_daemons.cu:223)). JobIssuer takes the snapshot
 **once per batch** and **freezes it into the scoreboard**
 ([scheduler_daemons.cu:351](../../../../src/scheduler_daemons.cu:351)), then issues every job for that
-batch from the frozen copy. Consequence — the property the crude design only *aspired to* **already
-holds**:
+batch from the frozen copy. This mechanism gives one issued batch a consistent descriptor view and
+prevents torn reads while the host command decoder is publishing a new object:
 
-- a batch's **program identity is frozen at issue**; an in-flight batch is **immune to a concurrent
-  host swap** and finishes on its captured program;
-- new batches pick up the new program after the bump;
-- **no torn-program hazard, no explicit drain needed** — the `pc` travels with the buffer.
+- the reader never accepts odd-version or torn contents;
+- a batch issued from a captured descriptor does not mix entries from two writes;
+- after the even-version publish and command acknowledgement, newly admitted work can resolve the new
+  program.
 
-For the program, "freeze the snapshot" means: JobIssuer resolves and stamps `pc'` from the program
-version current *at issue*; the PC then rides the buffer independent of later bumps. Whether to snapshot
-the whole `steps[]` per batch or just resolve the single needed step (`program[pc]`) under the seqlock is
-an implementation choice (IMPLEMENT §D) — the *contract* (frozen-at-issue) is unchanged.
+For the program, Step 2 resolves this as the **lean single-step read** (IMPLEMENT §D.3): JobIssuer reads
+`program[pc]` under the seqlock and stamps `pc'` from that stable step. This is valid under the **runtime
+swap contract in §6.6**: program replacement is a live control-plane operation, not an in-flight hot swap.
+It requires global quiesce/drain before any old `pc` can be reinterpreted by the new `steps[]`.
 
 ### 6.4 Load-time validation (exists, generalized)
 `ApplySetPipeline` already rejects illegal programs **before** the write window (the
@@ -647,8 +658,8 @@ the program:
   hang" — lands with Step 3. Listed here so the validation surface is complete, but it is **not** an active
   Step-2 gate.
 
-The active Step-2 gates (registered `node_kind`, in-range `next_pc`, terminal-reachable) reject a bad
-program with `InvalidPayload`, exactly as a bad stage list does today.
+The active Step-2 gates (registered `node_kind`, in-range `next_pc`, terminal-reachable, and
+unroll-overflow bounds) reject a bad program with `InvalidPayload`, exactly as a bad stage list does today.
 
 ### 6.5 What Step 2 reuses vs. generalizes
 
@@ -658,10 +669,10 @@ program with `InvalidPayload`, exactly as a bad stage list does today.
 | Seqlock version (odd/even, threadfence) | **reuse as-is** on `Pipeline.version` |
 | Per-batch snapshot freeze into scoreboard | **reuse as-is**; snapshot the program instead of the stage list |
 | Temporary-blockage spin (odd window) | **reuse as-is** |
-| Load-time validation gate | **generalize** to node_kind/`next_pc`/terminal checks (active); `K_max≥1` is an inert stub until Step 3 (§6.4) |
+| Load-time validation gate | **generalize** to node_kind/`next_pc`/terminal/unroll-overflow checks (active); `K_max≥1` is an inert stub until Step 3 (§6.4) |
 | Registered object | **new shape**: flat `pc`-program (`steps[]`, foldable replay) vs flat stage list |
 | `InitOutBuffer` propagation | **add** successor stamp `pc'` + meta-pool selection |
-| Admission credit `DeviceConfig.credits` (device_config.cuh:101, Step-1 reserved inert) | **back + init** to `K_max` (stub) at load; **wire** admit (`fetch_sub`) / release (`fetch_add`) per `sched_mode` (§5.3) |
+| Admission credit `DeviceConfig.credits` (device_config.cuh:101, Step-1 reserved inert) | **back + init** to a nonzero bootstrap default (`K_MAX_STUB = N_TERMINAL`) so Legacy fallback can run before any program load; `ApplySetProgram` resets it to the program-specific `K_max` stub on load (same `K_MAX_STUB` until Step 3 computes the real value); **wire** admit (`fetch_sub`) / release (`fetch_add`) per `sched_mode` (§5.3) |
 
 ### 6.6 Cross-device update coherence — decided, reserved for implementation
 For multi-device with a replicated program, a host swap must update all devices. Per-batch freeze keeps
@@ -672,11 +683,22 @@ must agree on it. A model or Pipeline replacement is therefore a group operation
 patch.
 
 Program swaps are rare (model reload / user-selected Pipeline replacement) and run under a **global
-quiesce**: stop admission, drain all in-flight blocks and handoffs until no old `pc` remains anywhere,
-install the same new program on every device through `SetProgram`, update the host-side active snapshot
-after all devices acknowledge, then resume. **5a loads one program at bootstrap and does not exercise
-runtime swap**, so the quiesce path is specified but reserved; the issue-fence control surface
-(OVERVIEW §1.4) is its natural hook.
+quiesce**. "Runtime swap" in 5a means **no recompile and no TAPID service restart**: a user can request a
+new `PipelineProgram` from a running terminal, notebook, or service client. It does **not** mean old and
+new programs overlap in flight. The required boundary is:
+
+1. stop admitting new terminal inputs immediately;
+2. void or reject inputs that are queued but not yet admitted, so the service never secretly resumes user
+   data under a different program;
+3. drain all in-flight blocks and cross-device handoffs until no old-program `pc` remains anywhere in the
+   device group;
+4. install the same new program on every device through `SetProgram`;
+5. update the host-side active snapshot only after all target devices acknowledge success;
+6. resume admission, at which point user-submitted data runs only on the new program.
+
+So the seqlock is the torn-read guard for the install window; the quiesce/drain is the semantic guard that
+keeps inference results unambiguous. Step 2 specifies this hard boundary and reserves the issue-fence /
+control surface (OVERVIEW §1.4) as its natural hook; no in-flight hot-swap mode is part of Step 2.
 
 ---
 
@@ -691,8 +713,8 @@ runtime swap**, so the quiesce path is specified but reserved; the issue-fence c
 | `src/coordinate_daemons.cu` | add `ApplySetProgram` (seqlock writer + active validation + folded-replay unroll; `K_max≥1` is an inert stub §6.4), wire into `DecodeHostCommand` |
 | `src/scheduler_daemons.cu` | program snapshot reader (`program[pc]`); JobIssuer computes successor `pc'` + stamps sink in `InitOutBuffer`; terminal handling; **drain-priority fetch** (Mode T, highest-`pc` `B_READY`) + **traced fetch** (Mode L); **credits admit/release wiring** (`fetch_sub` on stage-0 admit / `fetch_add` on batch-complete, §5.3). Mode P = spec-only (deferred to Step 8, §5.3) |
 | `include/buffer_types.cuh` (`RuntimeConfig`) | add `sched_mode ∈ {T, L, P}`, **default `T`** (the norm, D2.11; runtime-switchable via `UpdateConfig`); `ConfigField` enum entry |
-| `include/device_config.cuh` (`DeviceConfig`) + `src/device_agent.cu` | back + init the **already-declared** `DeviceConfig.credits` atom ([device_config.cuh:101](../../../../include/device_config.cuh), device-scope, Step-1-reserved inert) to `K_max` (stub) at program load; admit/release wired in `scheduler_daemons.cu` |
-| host command path | a `SetProgram` command (extend `HostCommandType` + payload; folded-replay form, fits `CMD_PAYLOAD_BYTES` §6.1) + `host_scheduler` method |
+| `include/device_config.cuh` (`DeviceConfig`) + `src/device_agent.cu` | back + init the **already-declared** `DeviceConfig.credits` atom ([device_config.cuh:101](../../../../include/device_config.cuh), device-scope, Step-1-reserved inert) to a nonzero bootstrap default (`K_MAX_STUB = N_TERMINAL`) so Legacy fallback can run before `SetProgram`; `ApplySetProgram` resets it to the program-specific `K_max` stub at program load (same `K_MAX_STUB` until Step 3 computes the real value); admit/release wired in `scheduler_daemons.cu` |
+| host command path | a `SetProgram` command (extend `HostCommandType` + payload; folded section-list form, fits `CMD_PAYLOAD_BYTES` §6.1) + `host_scheduler` method |
 | `tests/` | dummy-SOP transition test; meta-pool selection test; mode-T/L advancement test (Mode P deferred) |
 
 > **Step-8 ripple (not Step-2 code, recorded so it is not lost).** The §5.4 MoE TopK join needs: a
@@ -734,12 +756,15 @@ IMPLEMENT file.
   chain of ops and wrapping the first and last positions automatically, but the runtime receives explicit
   `entry_pc`, real terminal node(s), and validated terminal reachability. Trivial single-op programs are
   represented as one real step with `TERMINAL`/`TERMINAL_META`, not as a hidden branch in JobIssuer.
-- **D2.4 — program swap uses global quiesce/drain (decided 2026-06-22).** Runtime model or Pipeline
-  replacement is a group-level operation because all devices share one active flat `pc` program. The host
-  stops admission, drains all in-flight blocks and cross-device handoffs so no old `pc` remains, uploads
-  the same new program to every device, updates the host-side active snapshot after all devices
-  acknowledge, then resumes. 5a reserves this path and loads one program at bootstrap; the future quiesce
-  implementation should use the issue-fence/control surface already reserved for cross-wheel control.
+- **D2.4 — program swap uses global quiesce/drain (decided 2026-06-22; clarified 2026-06-22).** Runtime
+  model or Pipeline replacement is a group-level operation because all devices share one active flat `pc`
+  program. "Runtime" means no recompile and no TAPID service restart; a running client can request
+  `SetProgram`. It does **not** mean in-flight hot swap. The host stops admission, voids or rejects
+  queued/not-yet-admitted inputs, drains all in-flight blocks and cross-device handoffs so no old `pc`
+  remains, uploads the same new program to every device, updates the host-side active snapshot after all
+  devices acknowledge, then resumes. New user data must be submitted after the swap succeeds; TAPID must
+  not secretly resume pre-swap queued data under the new program. The quiesce implementation should use
+  the issue-fence/control surface already reserved for cross-wheel control.
 - **D2.5 — pure successor graph, no boundary-kind metadata (decided 2026-06-20).** Whether a boundary
   exists is a property of SOP **job-enumerability** (§2.1), not program shape. Reduce = `FullBarrier`
   stage inside the producing SOP; join = next SOP's fetch/gather + scoreboard cohort completion. The
@@ -810,6 +835,31 @@ IMPLEMENT file.
   variants. Rebatching creates new cohorts/blocks with their own block-level `pc`; per-row identity and
   return routing stay in sidecars. Runtime program swaps across devices require global quiesce/drain in
   5a so the same `pc` never means different steps on different devices. (§3, §6.6.)
+- **D2.16 — what Step 2 validates, the dummy-SOP form, and the bring-up vertical slice (decided
+  2026-06-22).** Step 2's contract is the **JobIssuer progression loop** (fetch-by-mode → admit-by-credit
+  → resolve `program[pc]` → stamp `pc'` → flip `B_READY`); a **dummy SOP** is just a **value-preserving op**
+  (identity / MatSum-identity / copy-out), issued through the existing single-op path driven by the
+  program — **no `SopFor`, no SOP registry in Step 2** (that is Step 3), so the Step-2→3 boundary is clean
+  and Step 2 owes the SOP layer nothing. Value-preservation is the **correctness oracle**: per-token
+  output == input, and labeled `seq_id`/`pos` must land at the right home/output slot (trace accuracy).
+  The Step-2 test gate asserts **three distinct classes**, only one value-based: (1) correctness/trace
+  (value identity + label match), (2) block-conflict (CAS claim exclusivity — no two rounds hold the same
+  `dblock_id` in `B_FILLING`), (3) Mode L/T accuracy via the **issue/admission trace, NOT wall-clock**
+  (identity ops are ~instant) — needs a per-issue-round trace record. **Intrinsic limits:** with 1-job
+  identity batches the `credits` **release timing is degenerate** (real batch-complete timing depends on
+  Step-3 M2 counter-authority), and Mode P is untestable (no `DeviceScatter`) — both are validated later,
+  not patched here.
+
+  **Bring-up vertical slice (implementation-time, not Step-2-alone).** Testing the pipeline *under the
+  final TAPID shape* (JobIssuer↔`SopFor`↔WorkerOp-ABI) cannot be done against the **Legacy bypass** — that
+  is a different, simpler path. So the first implementation increment is a **minimal *durable* vertical
+  slice**: pipeline + a **1-stage identity SOP** (the Step-3 skeleton's first entry) + a **1 identity
+  WorkerOp body** (the Step-4 skeleton; MatSum-identity is the seed), wired through the **real** `SopFor`
+  and WorkerOp ABI — *not* the Legacy bypass. Small, throws nothing away, surfaces integration/grid-class
+  bugs early, and gives M1–M5 (Step 3) a *working* spine to extend rather than paper. **Sequencing:** Steps
+  3–6 are designed to satisfaction *before any further coding* (doc patches are cheaper than coded-path
+  patches); the slice is the first thing built once that design layer is frozen. (See DESIGN_step3 §1
+  bring-up note.)
 
 ---
 

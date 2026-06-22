@@ -66,8 +66,8 @@ was publickey-denied).
 ### C. Allocation (§3)
 - [x] Two `DataBlock <pool>_blocks[N]` descriptor arrays (terminal + work) + `pool[]` pointer arrays; `BlockRef.pool_id` selects pool.
 - [x] Allocate one contiguous HBM matrix arena per pool; hand-initialize each `DataBlock` descriptor with `pool_id`, `dblock_id`, `matrix_offset_bytes`, and `matrix = arena + offset`.
-- [x] Back-route arena (per pool) `cudaMalloc(BackRoute[N_blocks * rows_cap])` (rows_cap = `N_BATCH_ROW` terminal, `SLAB_ROWS` work); wire `block.back_route`.
-- [x] Token-id arena (per pool) `cudaMalloc(TokenId[N_blocks * rows_cap])`; wire `block.token_id`.
+- [ ] Back-route arena (per pool) `cudaMalloc(BackRoute[N_blocks * rows_cap])` (rows_cap = `N_BATCH_ROW` terminal, `SLAB_ROWS` work); wire `block.back_route`. **Partial:** work-pool `DataBlock`s are wired; terminal term-in arena exists but terminal descriptors are not wired yet.
+- [ ] Token-id arena (per pool) `cudaMalloc(TokenId[N_blocks * rows_cap])`; wire `block.token_id`. **Partial:** work-pool `DataBlock`s are wired; terminal term-in arena exists but terminal descriptors are not wired yet.
 - [x] Size `N_WORK_SLABS` ≥ `K_max·per_batch_demand` for the **MoE** profile + "≥1 expert-FFN fits" floor.
 - [x] Reserve `WeightPool` capacity constants as HBM capacity caps; loader/manifest fills `TensorDesc` in Phase 5.2.
 
@@ -80,7 +80,7 @@ was publickey-denied).
 
 ### E. Meta-pools (§3c) + credits field reservation (§3d)
 - [x] Two-pool meta allocation: **terminal pool** struct array in pinned-mapped DRAM (`cudaHostAllocMapped`); single **HBM work pool** for internal + `Reception` (HBM is globally P2P-enabled — no separate P2P regime). Matrix arenas are HBM.
-- [x] Sink meta-pool chosen by Pipeline edge (TERMINAL→DRAM, else HBM) — rides the Step-2 successor stamp.
+- [x] Two meta-placement regimes established (terminal: pinned DRAM, work: HBM); selection logic rides Step-2 successor stamp (not implemented in Step 1).
 - [x] **Reserve** the inert `credits` field + size pools so `K_max ≥ 1` is satisfiable.
 - [ ] **(Step 2/3, not Step 1)** admit/release wiring (`fetch_sub`/`fetch_add`), `K_max` compute, load-time assert — pipeline phenomenon, wired with Pipeline/bootstrap (OVERVIEW §1.5).
 
@@ -90,13 +90,13 @@ was publickey-denied).
 - [x] `BatchContext` left as-is (HBM-resident; Step 8 reuses) — no change.
 
 ### G. Host interface
-- [x] `DataFeeder` / `MonitorAndMoveData*` in `src/io_interface.cu` write `DataBlock` fields.
-- [x] Feeder stamps `token_id[r] = {globally_unique_seq_id, pos}` at model ingest + sets `n_rows_meta` (resident under 5a home-return policy).
-- [x] Host claims a `B_CLEANED` block by CAS (mirror device claim).
+- [x] `DataFeeder` / `MonitorAndMoveData*` in `src/io_interface.cu` write `DataBlock` matrix/status and legacy metadata fields.
+- [ ] Feeder stamps `token_id[r] = {globally_unique_seq_id, pos}` at model ingest + sets `n_rows_meta` (resident under 5a home-return policy).
+- [ ] Host claims a `B_CLEANED` block by CAS (mirror device claim). Current host path uses load/store; device `FetchBuffer` claims use CAS.
 
 ### H. Weight/resource substrate placeholders
 - [x] Define resolver contract `ResolveWeight(WeightRef) -> TensorDesc`; implementation may be a stub until Phase 5.2.
-- [x] Document loadable-model checks in code comments or loader TODOs: registered WorkerOPs, registered SOPs, Pipeline legality, manifest coverage, shape/dtype compatibility, and `WeightPool`/placement capacity.
+- [x] Document loadable-model checks in Step-2 loader notes: registered WorkerOPs, registered SOPs, Pipeline legality, manifest coverage, shape/dtype compatibility, and `WeightPool`/placement capacity. Code-side loader hook waits for the loader path.
 - [x] Add `ResourceSlot` state names (`Free/Loading/Ready/Retracting/Draining`) for expert migration receive space; existing expert arrays remain wired until Phase 5.2 / migration steps.
 - [x] Reserve `shard_id` in `WeightRef` for future TP; 5a sets it to 0.
 
@@ -112,7 +112,7 @@ was publickey-denied).
 - [x] `tests/datablock_test.cu` — **MoE-fill / re-batching** (sparse mode): `N_BATCH_ROW` rows regrouped
       across `N_EXPERTS` slabs of `SLAB_ROWS`; `count` cursor fills + overflow→next-window; rows conserved.
 - [x] Host-boundary meta in pinned-mapped DRAM survives the rotation handshake zero-copy (no `cudaMemcpy` of status).
-- [x] Sidecar preservation unit: packing/regroup copies `BackRoute` + `TokenId` under the same row permutation and rejects stale `BlockRef.slot_epoch`.
+- [x] Sidecar preservation unit: packing/regroup copies `BackRoute` + `TokenId` under the same row permutation and exercises stale `BlockRef.slot_epoch` rejection predicate; release-time `slot_epoch` bump remains pending in IMPLEMENT §C.
 - [x] Single-shot peer decode: `ResolveRowPtr` on a peer `BlockRef` matches a known layout from arena-base table + arithmetic alone (no remote descriptor read).
 - [x] *(admission/deadlock is NOT a Step-1 test — pipeline phenomenon, Step 2/3)*
 - [x] `Makefile` target `datablock-test` (single-call nvcc build like `expert-ffn-test`).

@@ -76,8 +76,8 @@ Later steps wire the reserved substrate targets:
 
 Consistency / version checks to preserve:
 - `status` CAS owns claim/release of each slot.
-- `slot_epoch` is slot recycle generation; `Release` bumps it and resolver/return rejects stale
-  `BlockRef.slot_epoch`.
+- `slot_epoch` is slot recycle generation; resolver/return rejects stale `BlockRef.slot_epoch`.
+  Release-time bumping is still pending in the v1 status-flip release path.
 - `epoch_id` remains batch/run/debug correlation, not recycle safety.
 - `token_col_cap` is physical row stride for address math; `token_col_n` is logical valid width.
 - `ExpertLocationMap.epoch(layer, expert)` validates routing snapshots.
@@ -193,6 +193,9 @@ by sweep. Sidecar arenas size to each pool's block row capacity (`N_BATCH_ROW` t
   independent matrix allocation. `matrix` is a local cached pointer; resolvers remain authoritative.
 - [ ] Allocate `BackRoute` + `TokenId` sidecar arenas sized to each pool's block row capacity
   (`N_BATCH_ROW` terminal, `SLAB_ROWS` work); set each `block.back_route` / `block.token_id`.
+  **Partial:** work-pool arenas are allocated and wired on each work `DataBlock`; terminal term-in
+  sidecar arenas are allocated/exported through `DeviceConfig`, but terminal `DataBlock` descriptors do
+  not yet point at those sidecars.
 - [x] Allocate terminal-pool (model-I/O) metadata in pinned-mapped DRAM.
 - [x] Allocate work-pool (internal + reception) metadata in HBM — single pool, no separate P2P regime.
 - [x] Reserve `WeightPool` capacity constants as HBM caps; real loader fills descriptors later.
@@ -200,14 +203,15 @@ by sweep. Sidecar arenas size to each pool's block row capacity (`N_BATCH_ROW` t
 ### C. Claim / Release
 - [x] Rewrite `FetchBuffer` to `compare_exchange_strong` with acquire/release semantics.
 - [x] Confirm existing single-writer call sites still take the same fast path.
-- [ ] Keep acquisition through `Claim(BlockClass c, uint32_t rows)` / `Release(DataBlock*)`. **v1 has no
-  separate free-list structure:** `Claim` = `FetchBuffer` scan for `B_CLEANED` → CAS `B_FILLING`;
-  `Release` flips back to `B_CLEANED`. The status-CAS-scan *is* the distributor (explicit index free-list
-  = later bucketed-slab swap; signature unchanged).
+- [x] Keep acquisition through the v1 `Claim`/`Release` behavior. **v1 has no separate free-list
+  structure:** claim = `FetchBuffer` scan for the desired state → CAS to the in-use/filling state;
+  release flips back to `B_CLEANED`. The status-CAS-scan *is* the distributor (explicit index free-list
+  and named `Claim`/`Release` wrappers = later bucketed-slab swap).
 - [x] Peer decode is **single-shot** from `BlockRef` + per-`(dev,pool)` arena-base table + compile-time
   `SLAB_BYTES`/stride — **never read the remote descriptor** on the P2P write path.
 - [ ] `Release` bumps `block.slot_epoch`; every resolve/return compares `ref.slot_epoch` vs
-  `block.slot_epoch` and rejects a mismatch (recycled slot). Sidecar round-trip test exercises it.
+  `block.slot_epoch` and rejects a mismatch (recycled slot). The resolver stale check and sidecar
+  round-trip predicate are tested; the actual release-time epoch bump is still pending.
 - [x] `ResolveRowPtr` strides by `token_col_cap` (fixed allocated width), **not** `token_col_n`:
   `arena_base + matrix_offset_bytes + row_id·token_col_cap·elem + col·elem`.
 
@@ -257,15 +261,19 @@ __device__ T* FetchBuffer(T* pool[], size_t n, BufferStatus want, BufferStatus s
 
 ### E. Host Interface
 - [ ] Host feeder claims `B_CLEANED` by CAS, writes input matrix, stamps token sidecars, flips
-  `B_READY`.
+  `B_READY`. **Partial:** feeder writes `DataBlock` matrix/legacy fields and flips status with
+  load/store; host-side CAS and sidecar stamping are not in code yet.
 - [ ] Feeder stamps `token_id[r] = {globally_unique_seq_id, pos}` and sets `n_rows_meta`.
-- [ ] Output drain claims `B_READY`, copies whole-block D2H, then returns block to `B_CLEANED`.
+- [x] Output drain observes `B_READY`, marks `B_INUSE`, copies the logical result D2H, zeroes the HBM
+  buffer, then returns block to `B_CLEANED` (load/store path, not CAS).
 - [x] Keep status metadata zero-copy for host-boundary blocks; avoid adding status `cudaMemcpy`.
 
 ### F. Weight / Resource Placeholders
 - [x] Define resolver contract `ResolveWeight(WeightRef) -> TensorDesc`; stub is acceptable in Step 1.
-- [ ] Document model-load checks near loader TODOs: WorkerOP registered, SOP registered, Pipeline
-  legal, manifest covers refs, shapes/dtypes compatible, placement/capacity fits.
+- [x] Document model-load checks near loader TODOs: WorkerOP registered, SOP registered, Pipeline
+  legal, manifest covers refs, shapes/dtypes compatible, placement/capacity fits. Step 1 reserves the
+  vocabulary; the loadable-program precondition is documented in `IMPLEMENT_step2_pipeline.md`, while the
+  code-side loader hook waits for the Step-2/5.2 loader path.
 - [x] Add `ResourceSlot` state names `Free`, `Loading`, `Ready`, `Retracting`, `Draining`.
 - [x] Keep existing expert arrays wired until Phase 5.2 / migration rewiring.
 - [x] Set `WeightRef.shard_id = 0` in 5a; field exists for future TP.

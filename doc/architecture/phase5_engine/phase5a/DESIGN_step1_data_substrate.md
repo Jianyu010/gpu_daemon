@@ -327,7 +327,10 @@ only home rows whose completion == top_k are gathered into the next AttnIn  (hom
 
 The per-home-row **accumulator + completion counter/mask** is **not** in Step-1's shipped `BackRoute`
 (`{batch_id, home, expert_id, kv_loc}`) — the shipped substrate does not carry it at all; it is the
-**D2.12 gap**, added as a new row-parallel sidecar with the Step-8 Combine work. The transport for a remote contribution is a
+**D2.12 gap**, added as a new row-parallel sidecar with the Step-8 Combine work. (**Freeze note, light:**
+this sidecar is the *only* substrate item Step 8 forces back upstream — reserve its field/layout in the
+substrate contract at the architecture-freeze, inert now and wired in Step 8, same reserve-early/wire-late
+discipline as `pc`/`credits`, so Steps 3–6 freeze against a known shape. See DESIGN_step8 §1 abstraction note.) The transport for a remote contribution is a
 **correctness-first** choice (Step 8 §2c): remote workers **bulk-write contribution blocks** that a
 **home-side Combine/Gather SOP accumulates locally**; a direct **remote atomic-add** into the home row
 (system-scope atomic + strict token/epoch check) is a **later optimization**, not the baseline.

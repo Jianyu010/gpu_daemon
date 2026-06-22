@@ -14,6 +14,16 @@ into a **registry keyed by node_kind**.
 After this step the runtime can run **≥2 different node_kinds** over the same scheduler, each with
 its own stages/deps/block-set — the precondition for a real transformer layer.
 
+> **Bring-up note (decided 2026-06-22, DESIGN_step2 D2.16).** The pipeline substrate (Step 2) cannot be
+> validated *under the final TAPID shape* against the Legacy bypass — that is a simpler path. So the **first
+> implementation increment** is a minimal *durable* vertical slice: pipeline + a **1-stage identity SOP**
+> (this step's first `SopFor` entry) + a **1 identity WorkerOp body** (Step 4 skeleton; MatSum-identity is
+> the seed), wired through the **real** `SopFor` + WorkerOp ABI. That slice is what proves JobIssuer↔SOP↔WorkerOp
+> integration and gives the §10 M1–M5 per-stage engine a *working* spine to extend rather than paper.
+> **Sequencing:** Steps 3–6 are designed to satisfaction **before any further coding** — doc patches are
+> cheaper than coded-path patches, and the uncharted areas surface in design. The slice is built once that
+> design layer is frozen.
+
 ### In scope
 - `SOP` descriptor (§2): stage list, deps, **block-set** (`n_pingpong`, `n_pinned`), **fetch/fanout
   strategy**, **weight source**.

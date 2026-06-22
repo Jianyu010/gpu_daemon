@@ -10,6 +10,20 @@ writes its output tile straight into a peer-mapped DataBlock, saving the local-H
 existing SBW completion→`B_READY` flip targets the **remote** status word. No new data daemon; the
 status flip is SBW's existing job, just a remote pointer.
 
+> **Abstraction note (light — settle at this step).** Step 7 is **capability-completion, not a new
+> layer.** The remote-dst *contract* — SOP declares `out_mode = WriteRemote`, the PersistentCore wrapper
+> decodes it, consults the routing map, the substrate resolver returns the address — already lives in
+> **Step 4** (`WriteRemote` mode label + writer) and **Step 1** (`BlockRef.device_id` + `ResolveBlockMatrix`).
+> Step 7 only *activates the remote branch*: peer address map, the system-scope completion fence (the one
+> correctness change), `enablePeerAccess` + probe, and the no-P2P fallback.
+>
+> **Intra-node vs inter-node seam.** 5a Step 7 is **intra-node P2P only** (single node, NVLink). The
+> `device_id → transport` choice must stay **behind the resolver/wrapper** so SOPs and WorkerOp bodies
+> never branch on it; then **inter-node** direct-write (a genuinely new transport — RDMA/network, **phase 6
+> distributed**, not 5a) drops in as an additional resolver branch, touching zero SOPs and zero kernels —
+> exactly as the P2P-vs-host-staged fallback already is. Worth deciding at this step whether to own the
+> `WriteRemote` contract entirely in Step 4 and leave Step 7 as thin enablement.
+
 ### In scope
 - **Peer address map**: `expert/dest → (device, DataBlock base ptr)`, device-resident, P2P-mapped.
 - JobIssuer (issue-side) **claims a remote ingress block** via CAS before issuing the group; sets

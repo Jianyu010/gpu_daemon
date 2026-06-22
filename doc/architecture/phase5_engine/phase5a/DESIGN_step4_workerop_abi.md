@@ -49,6 +49,14 @@ The body and the SOP are registered as a **pair** (Step 3). Tier 1 (this step) k
 - Remote output pointers (Step 7 — `TileCtx.out()` may resolve to peer HBM there).
 - Non-FFN ops (RMSNorm/Router/Attention) — 5b authors them against this ABI.
 
+> **Abstraction note (light — settle at this step).** `out_mode = WriteRemote` is the **remote-dst
+> contract**: this step owns the mode label + the two writer functions; Steps 7/8 only supply the
+> dst-table + scatter mechanics. Design the writer so the **`device_id → transport` decision stays inside
+> the resolver/wrapper**, never in the body — `WriteRemote` should look identical to a body whether the
+> dst is local-node P2P (Step 7, 5a) or a future inter-node transport (phase 6). If that seam holds, Step 7
+> shrinks to "activate the remote branch" and inter-node is purely additive (no SOP/kernel edits). Confirm
+> here vs deferring the contract to Step 7.
+
 ## 2. Model
 
 ```cpp

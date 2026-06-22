@@ -52,6 +52,17 @@ experts fragmented across blocks → weak amortization). Resolves D8.1.
 - Dynamic replication / EPLB win measurement (uses this; later milestone — ties to
   `scripts/eplb_sim/DIRECT_COMPARISON_PLAN.md`).
 
+> **Abstraction note (light — settle at this step).** Step 8 is a **concrete client SOP set** authored
+> against the Step-3 SOP contract + Step-7 Channel — **not** new "SOP substrate." Dispatch / gather-and-group
+> / ExpertGrouped-FFN / Combine are all registered node-kinds; nothing here belongs in the core daemons.
+> **The one residue that is NOT client-local:** the per-home-row **completion counter + accumulator**
+> sidecar the home re-gather predicate (`completion == top_k`) needs — Step-1 `BackRoute`
+> (`{batch_id, home, expert_id, kv_loc}`) does not carry it (the **D2.12 gap**). That is a **substrate**
+> row-parallel sidecar, not an SOP-local structure. **Freeze action:** reserve its field/layout in the
+> Step-1 substrate contract at the architecture-freeze (inert now, wired here) — same reserve-early/wire-late
+> discipline as `pc`/`credits` — so 3–6 freeze against a known sidecar shape and Step 8 carries zero
+> upstream debt.
+
 ## 2. Flow
 
 ```
