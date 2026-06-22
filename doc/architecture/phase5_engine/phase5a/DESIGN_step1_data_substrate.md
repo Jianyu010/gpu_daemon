@@ -105,7 +105,7 @@ makes the pool + roles + CAS exist.
 ## 2. The `DataBlock` type (proposed)
 
 ```cpp
-enum class BlockClass : uint16_t { Legacy = 0 /* 5b/5c add AttnIn, NormRoute, ExpertIngress, ... */ };
+enum class BlockClass : uint16_t { Legacy = 0 /* Step 8 (first MoE client) SDK-registers AttnIn, NormRoute, Dispatch, ExpertIngress, CombineIn, OutputHead; Step 2 keeps the enum generic — see DESIGN_step2 §1.1 */ };
 enum class BlockRole  : uint8_t  { Source, Sink, Scratch, Pinned };
 
 // Claim-time role only: Source=read input, Sink=write output, Scratch=temp workspace,
@@ -142,7 +142,7 @@ struct DataBlock {
     uint32_t token_row_n;            // current logical rows  — updated at claim/stamp (§5)
     uint32_t token_col_n;            // current logical cols  — updated at claim/stamp (§5)
 
-    BlockClass block_class{BlockClass::Legacy};   // node-kind cache; Step 2 adds authoritative `pc` (flat program index) + makes this a cache of program[pc].node_kind
+    BlockClass block_class{BlockClass::Legacy};   // node-kind cache; Step 2 adds authoritative `uint32_t pc` (flat program index, default INVALID_PC) + makes this a cache of program[pc].node_kind
     uint16_t   layer_idx{0};                       // layer cache (weight binding); Step 2: cache of program[pc].layer_idx
 
     uint32_t   expert_id;            // gather key on the receiver (Step 8)

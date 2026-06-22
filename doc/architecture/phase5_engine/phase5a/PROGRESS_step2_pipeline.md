@@ -45,33 +45,73 @@ makes `block_class`/`layer_idx` caches of `program[pc]`).
 
 ## Task checklist
 
+> Lettering mirrors IMPLEMENT (A–F); Tests/Verify are G/H. (Prior versions reused D/E for Tests/Verify and
+> dropped D snapshot / E cross-device / F scheduling — restored here.)
+
 ### A. Types
-- [ ] `Step` + `PipelineProgram` (`steps[MAX_PROGRAM_STEPS]`) in `buffer_types.cuh`; add `pc` to `DataBlock`.
-- [ ] `BlockClass` (node-kind) values for the MoE-transformer program (AttnIn, NormRoute, Dispatch,
-  ExpertIngress, CombineIn, OutputHead) — SDK-registered; no daemon branch.
+- [ ] `Step` + `PipelineProgram` (`steps[MAX_PROGRAM_STEPS]`) in `buffer_types.cuh`; add **`uint32_t pc`**
+  to `DataBlock` (default `INVALID_PC = 0xFFFFFFFF`; authoritative only once stamped).
+- [ ] **No MoE-specific `BlockClass` ids in Step 2** — keep the substrate generic: `Legacy = 0` plus a
+  couple of generic dummy kinds for the transition test. The MoE-transformer node-kinds
+  (AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead) are **SDK-registered by the Step-8 MoE
+  client**, not hardcoded into the core enum now (decision: Step 2 = generic pipeline substrate, ready for
+  a realization without editing TAPID core). No daemon branches on any id.
 - [ ] Add `PipelineProgram.entry_pc`; feeder stamps admitted terminal input blocks with it.
-- [ ] Add `TERMINAL` / `TERMINAL_META` flags; terminal/output-head is represented as a real node-kind
-  with a real SOP.
+- [ ] Add `TERMINAL` / `TERMINAL_META` flags (bit0/bit1; rest reserved); terminal/output-head is a real
+  node-kind with a real SOP.
+- [ ] `SetProgramPayload` + `RepeatBlock` folded form; `static_assert(<= CMD_PAYLOAD_BYTES)`;
+  `HostCommandType::SetProgram`.
 
 ### B. Lookup + stamp
 - [ ] Device `program[pc] -> {node_kind, layer_idx, next_pc, flags}` resolve.
-- [ ] JobIssuer: resolve `steps[pc]`, stamp sink `pc' = next_pc` in `InitOutBuffer`.
+- [ ] JobIssuer: resolve `steps[pc]`, stamp sink `pc' = next_pc` in `InitOutBuffer` (+ cache node_kind/layer_idx).
+- [ ] **Meta-pool selection rides `steps[pc'].flags`:** `TERMINAL_META` → claim sink from the pinned-DRAM
+  terminal pool; else the HBM work pool (Step 1 §3c). Gate the unconditional `term_out` fetch on the flag.
 - [ ] TERMINAL step → route sink to output path (not re-queued).
 - [ ] Successor-advance correctness (`pc → next_pc`; terminate on TERMINAL). No layer counter.
 
 ### C. Host load path
 - [ ] Host `SetProgram` command (extend `HostCommandType`); versioned (D2.2); folded `RepeatBlock` unrolled
-  at load.
+  at load (folded inline payload + device unroll — decided).
 - [ ] Maintain host-side accepted-program snapshot; mark active only after device/group `SetProgram`
   acknowledgement.
 
-### D. Tests
+### D. Snapshot generalization + validation
+- [ ] Program snapshot reader (resolve-single-step `program[pc]` under the seqlock; mirror `ReadPipelineSnapshot`).
+- [ ] Load-time validation (active): registered `node_kind`, in-range `next_pc`, terminal-reachable,
+  **unroll-overflow** (`base_layer + (count-1)·layer_stride ≤ 0xFFFF`; unrolled `n_steps ≤ MAX_PROGRAM_STEPS`);
+  `K_max ≥ 1` is an **inert stub** (real gate needs Step-3 block-sets).
+- [ ] **Reader scope:** resolve-single-step under seqlock is torn-free **only in 5a** (no runtime swaps,
+  §6.6 quiesce). Post-5a swaps require a full per-batch `steps[]` snapshot — note, do not rely on it now.
+- [ ] **Coexistence precedence:** `program` non-null wins → else `pipeline` stage-list → else Legacy
+  fallback; preserve the Legacy regression path.
+
+### E. Cross-device + update coherence (reserve only)
+- [ ] Document the replicated-program invariant; bootstrap loads the same `steps[]` on every device.
+- [ ] Reserve the global-quiesce hook for runtime swap (not exercised in 5a; no drain code).
+
+### F. Scheduling modes + admission
+- [ ] Two-level unblock (D2.10): cross-node advancement rides `B_READY` + JobIssuer pull; waitlist stays
+  intra-ScoreBoard. No new cross-ScoreBoard dep structure.
+- [ ] `sched_mode ∈ {T, L, P}` in `RuntimeConfig`, **default `T`** + `ConfigField` entry (runtime-switchable
+  via `UpdateConfig`).
+- [ ] **Credit admit/release wiring** (Step 1 §3d): home is the **already-declared** `DeviceConfig.credits`
+  (device_config.cuh:101, reserved inert in Step 1) — Step 2 backs + inits it to `K_max` (stub) at load.
+  JobIssuer admits stage-0 via `credits->fetch_sub`; SBW `fetch_add` on batch-complete. `K_max` value =
+  inert ≥1 stub; the atom + plumbing are real so Modes T/L are bounded.
+- [ ] **Mode T** — drain-priority fetch (highest-`pc` `B_READY`); inflight ≤ `K_max`.
+- [ ] **Mode L** — traced single-batch follow; admit no second batch until terminal.
+- [ ] **Mode P — spec-only; implementation deferred to Step 8** (leaving boundary `DeviceScatter` does not
+  exist in Step 2). Reserve the enum value; no detector code, no Mode-P test here.
+
+### G. Tests
 - [ ] `tests/pipeline_test.cu` — dummy-SOP `steps[]` program; assert `pc'` stamping + advance + TERMINAL;
-  folded-replay unroll matches an explicit unrolled program.
-- [ ] Regression: Legacy single-op (single TERMINAL step) green.
+  folded-replay unroll matches an explicit unrolled program; meta-pool selection; seqlock-under-load;
+  validation rejects; Mode T/L advancement + credit bounding.
+- [ ] Regression: Legacy single-op (single TERMINAL step, precedence → Legacy) green.
 - [ ] `Makefile` target `pipeline-test`.
 
-### E. Verify on node
+### H. Verify on node
 - [ ] `make pipeline-test ARCH=sm_89 && ./build/pipeline_test` → PASS.
 - [ ] Record commit + node result (correct node = **L20X-4**).
 

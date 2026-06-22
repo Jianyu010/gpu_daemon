@@ -183,7 +183,7 @@ enum BufferStatus {
 // (Step 3), not baked into the type. See DESIGN_step1_data_substrate.md §2.
 // ====================================================================
 
-enum class BlockClass : uint16_t { Legacy = 0 /* Step 2+ adds AttnIn, NormRoute, ExpertIngress, ... */ };
+enum class BlockClass : uint16_t { Legacy = 0 /* Step 8 (first MoE client) SDK-registers AttnIn, NormRoute, Dispatch, ExpertIngress, CombineIn, OutputHead; Step 2 keeps the enum generic (generic dummy kinds only) */ };
 
 // Claim-time role only: Source=read input, Sink=write output, Scratch=temp workspace,
 // Pinned=retained input/residual held past normal Source cleanup.

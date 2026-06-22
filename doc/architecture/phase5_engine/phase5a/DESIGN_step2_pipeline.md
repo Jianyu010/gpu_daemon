@@ -47,7 +47,8 @@ channel.
 - Successor advance (`pc → next_pc`) + terminal handling (`TERMINAL` step → output head / done).
 - Reuse the seqlock + per-batch snapshot freeze (§6) for the program object, unchanged in mechanism.
 - Generalize load-time validation (§6.4): registered `node_kind`s + in-range `next_pc`, terminal
-  reachability, `K_max ≥ 1` (Step 1 §3d).
+  reachability. (The `K_max ≥ 1` check, Step 1 §3d, is a **reserved inert stub** in Step 2 — it needs the
+  per-SOP block-set from Step 3 to evaluate; it returns true for now, real gate lands with Step 3.)
 - Single `next_pc` successor only (default `pc+1`); data-dependent fan-out stays **inside** SOPs (Step 8).
 
 ### Out of scope
@@ -205,12 +206,13 @@ an FFN interval on an F-device. The handoff only moves ownership of a block that
 the receiver-entry `pc`. The receiver does not need to know the sender's local role; it only needs the
 global `pc` and the replicated program.
 
-Pipeline advancement is therefore always an `N -> N+1` local act by the current owner. The owner reads
-`program[N]`, issues the SOP for that step, and stamps the produced block with the successor `pc`. In
+Pipeline advancement is therefore always a `pc -> steps[pc].next_pc` local act by the current owner (the
+successor is an arbitrary in-range index, default `pc+1`; not necessarily contiguous). The owner reads
+`program[pc]`, issues the SOP for that step, and stamps the produced block with the successor `pc'`. In
 normal local flow the successor block lives in a local pool. In cross-device flow the successor block may
 be a peer-owned block that the sender has claimed and filled directly. Scheduling mode T or P then chooses
-among locally ready frontiers: in effect, each JobIssuer advances from the highest locally useful `N` to
-`N+1`, while the global program identity remains coherent across devices and tokens.
+among locally ready frontiers: in effect, each JobIssuer advances from the highest locally useful `pc` to
+its `next_pc`, while the global program identity remains coherent across devices and tokens.
 
 **The mechanism is generic:** any cross-device handoff carries a block-level `pc` stamp plus any per-row
 sidecars needed by the receiving SOP. The `Reception`/`ExpertGrouped`/`Combine` names below are the
@@ -281,9 +283,10 @@ end-to-end array of step descriptors** (one entry per pipeline-step of the whole
 ```cpp
 struct Step {
     BlockClass node_kind;   // SOP key (= the old BlockClass / "pipeline node kind")
-    uint16_t   layer_idx;   // weight binding (WeightRef.layer_idx)
+    uint16_t   layer_idx;   // weight binding (WeightRef.layer_idx); uint16 ⇒ ≤65535 layers (ample for 5a, widen if ever needed)
     uint32_t   next_pc;     // successor index; default pc+1; non-linear branches allowed
-    uint8_t    flags;       // TERMINAL | TERMINAL_META (host-output pool) | re-gather-predicate ref | ...
+    uint8_t    flags;       // bit0 TERMINAL | bit1 TERMINAL_META (host-output pool); remaining bits RESERVED
+                            // (re-gather-predicate ref etc. are NOT defined in Step 2 — they land in Step 8)
 };
 
 struct PipelineProgram {
@@ -294,9 +297,18 @@ struct PipelineProgram {
 };
 ```
 
-The `DataBlock` carries **`pc`** (the advancement authority). `node_kind` + `layer_idx` are **derived**
-from `steps[pc]`; JobIssuer may also stamp them onto the block as caches to avoid a program read on the
-hot path — the shipped Step-1 `block_class`/`layer_idx` fields become exactly those caches (§4.1).
+The `DataBlock` carries **`pc`** (the advancement authority). **Type + default:** `pc` is a
+**`uint32_t`** (matches `Step.next_pc` / `PipelineProgram.entry_pc`), added to the Step-1 `DataBlock`
+(the field the Step-1 struct annotates as "Step 2 adds authoritative `pc`"). A freshly allocated /
+recycled (`B_CLEANED`) block is zero-initialized to a sentinel **`INVALID_PC` (`0xFFFFFFFF`)**, never a
+valid index. `pc` becomes authoritative only when it is **stamped**: the feeder writes `entry_pc` onto a
+newly admitted terminal-input block, and `InitOutBuffer` writes `pc' = steps[pc].next_pc` onto a sink —
+both **before** the block flips `B_READY`. So every block JobIssuer can fetch as a pipeline source has a
+valid stamped `pc`; `B_CLEANED`/scratch blocks (which are never fetched as a pipeline source — scratch is
+intra-SOP, §2.0) keep `INVALID_PC`, so an erroneous fetch traps on the sentinel instead of indexing
+`steps[]` with garbage. `node_kind` + `layer_idx` are **derived** from `steps[pc]`; JobIssuer may also
+stamp them onto the block as caches to avoid a program read on the hot path — the shipped Step-1
+`block_class`/`layer_idx` fields become exactly those caches (§4.1).
 
 Program entry and exit are explicit, but not special runtime branches. The host feeder stamps each newly
 admitted terminal-input block with `entry_pc`. The final operation is represented by a real node-kind with
@@ -336,6 +348,20 @@ Example program (MoE transformer = one repeated block × `n_layers`):
 to every buffer) into a **flat program of per-step node-kinds**; the per-step "how" moves to SOP (Step 3).
 The legacy linear flow becomes the **`Legacy` node-kind's degenerate single-step program** (one step,
 TERMINAL), so the existing single-op path keeps running unchanged until Step 3 migrates it.
+
+**Transition coexistence rule (the two objects, one precedence).** During the Step-2→Step-3 window both
+the old `PipelineDescriptor` (`pipeline`) and the new `PipelineProgram` (`program`) exist as device
+fields, but JobIssuer selects **exactly one** by a fixed precedence, never both at once:
+
+1. `program != nullptr && program->n_steps > 0` → **program path** (flat `pc` advancement). The
+   `PipelineDescriptor` is ignored while a program is loaded.
+2. else `pipeline != nullptr && n_stages > 0` → **stage-list path** (today's linear descriptor).
+3. else → **Legacy single-op fallback** (the `DataBlock`'s own `func_type`/`directive_type`,
+   [scheduler_daemons.cu:356](../../../../src/scheduler_daemons.cu:356)).
+
+So loading a program **supersedes** the descriptor for issue decisions; the descriptor is kept only so an
+unloaded program (case 2/3) does not break the Legacy regression path. They are never simultaneously
+authoritative.
 
 ### 4.1 The identity hierarchy — node_kind (kind) vs step/`pc` (position)
 
@@ -389,8 +415,11 @@ ScoreBoardWatcher:
   flip sink B_READY (UNCHANGED) → downstream JobIssuer sees pc'
 ```
 
-SBW stays a one-line flip; the successor is already on the buffer. A `flags & TERMINAL` step → JobIssuer
-routes the sink to the output path instead of re-queuing.
+SBW stays a one-line status flip — it does **not** touch `pc`. The successor is already on the buffer
+because **JobIssuer** stamped `pc'` at issue time in `InitOutBuffer` (§5.1 listing), not because SBW wrote
+it; SBW only flips `B_FILLING → B_READY`, at which point the downstream JobIssuer reads the
+already-stamped `pc'`. A `flags & TERMINAL` step → JobIssuer routes the sink to the output path instead of
+re-queuing.
 
 **The successor stamp also selects the sink's meta-pool (Step 1 §3c).** `steps[pc'].flags & TERMINAL_META`
 tells JobIssuer the sink is host-output (→ claim from the small **pinned-DRAM** pool) vs internal (→ **HBM**
@@ -419,8 +448,8 @@ dependency mechanism.
 
 ### 5.3 Scheduling modes — `rt_cfg.sched_mode ∈ {T, L, P}`
 
-The mode defines **which batch JobIssuer issues for next** (runtime enum, switchable via `UpdateConfig`).
-In plain terms:
+The mode defines **which batch JobIssuer issues for next** (runtime enum, switchable via `UpdateConfig`;
+**default `T`**, the throughput norm). In plain terms:
 
 - **L (latency-priority)** — JobIssuer **sticks to one batch** until it reaches the end of the program
   before turning to a second. No matter what re-batching happens, **only tokens from one initial terminal
@@ -431,6 +460,22 @@ In plain terms:
   the device), but unblocks issuing **as soon as the current batch is about to leave the device** — i.e.
   either no jobs are running, or **all remaining in-flight jobs sit at a device-leaving boundary** — at
   which point it seeks the READY batch with the highest `pc`.
+
+**Admission is the shared substrate; `sched_mode` only bounds how many credits are outstanding.** The
+mode and the Step-1 `credits{K_max}` admission atom (§3d) are **one mechanism, not two**: every mode
+admits a stage-0 source only via `credits.fetch_sub` (>0), and SBW returns a credit on batch-complete via
+`credits.fetch_add(1)`. What differs per mode is the **inflight ceiling**, not the wiring:
+
+| Mode | Inflight admission ceiling | Selection |
+|---|---|---|
+| **L** | **1** batch (admit no second until the first terminates) | traced (poll the stamped successor) |
+| **T** | up to **`K_max`** (Step 1 §3d) | anonymous drain-priority scan |
+| **P** | **1 on-device + the off-device-in-flight set** (strictly < `K_max`) | traced + leaving-boundary trigger |
+
+So the credit atom is the safety floor (deadlock-freedom) for all three; `sched_mode` is the liveness
+policy layered on top. **This admit/release wiring is implemented in Step 2** (Step 1 §3d deferred it to
+"Step 2/3"); the `K_max` *value* stays an inert ≥1 stub until Step 3 supplies the per-SOP block-set (§6.4).
+See IMPLEMENT task F.
 
 Drain-priority (highest-`pc` `B_READY`) is the default fetch order. Details:
 
@@ -456,6 +501,14 @@ Drain-priority (highest-`pc` `B_READY`) is the default fetch order. Details:
   high `pc` → wins the next trace selection). Concurrency = 1 on-device + the off-device-in-flight set —
   strictly less than Mode T's fill-to-`K_max`. Latency cost depends on layout (§5.5).
 
+  **Step-2 scope — Mode P is spec-only / not testable here.** The "device-leaving boundary" is a step
+  flagged `DeviceScatter`, a **Step-8 node_kind that does not exist in Step 2**. Step 2's dummy-SOP
+  programs have **no** leaving boundary, so the leaving-boundary detector has nothing to fire on and Mode
+  P is **not in the Step-2 test gate** (only T and L are tested; IMPLEMENT §6 test 6). Step 2 therefore
+  **specifies** Mode P and **implements only Modes T and L**; the Mode-P detector + its test land with
+  Step 8 when `DeviceScatter` exists. (Modes L and T fully cover the dummy-SOP, single-device, no-handoff
+  workloads Step 2 can construct.)
+
 **Mode L caveat — tracing is for linear runs only.** It is clean on linear segments (the attention
 sub-graph, FFN-within-an-expert). At a **fan-out/handoff** (Dispatch) the batch becomes N peer blocks →
 not one ref; there Mode L blocks on the **home re-gather join** (§5.4, counters == K), same as Mode T, and
@@ -479,6 +532,16 @@ block-level all-rows-done.
 **What the Pipeline layer must NOT know:** the predicate, the state shape, the accumulation rule —
 those are SOP / WorkerOP / Step-8. (Pipeline keeps treating nodes opaquely; no `top_k`, no accumulator, no
 expert concept enters the Pipeline structs or logic.)
+
+**What Step 2 actually delivers for this (so "supported" is contractual, not aspirational):** *nothing
+re-gather-specific.* A re-gather boundary is, mechanically, **just a generic Pipeline boundary** (§2.1):
+JobIssuer re-entry on a stamped successor `pc`, `B_READY`-pull advancement, opaque `node_kind`. Step 2
+owes only that it does **not** bake in block-granular all-rows advancement that would foreclose per-row
+gating — i.e. advancement rides the stamped `pc` + `B_READY` (§5.2), never a "this whole block's rows are
+all done" assumption. The two pieces a real re-gather needs on top are **already owed by other steps, not
+Step 2**: the per-row readiness **`FetchRule` hook** is the SOP fetch interface (**Step 3**), and the
+**PINNED-role preservation** that keeps non-ready rows resident is **Step 1** (shipped). Step 2 adds no
+new struct field or code for re-gather; it only guarantees the advancement model leaves room for it.
 
 **Why it is a Pipeline concern at all:** block-granular all-rows advancement head-of-line-blocks and can
 deadlock under re-batching (a block bundling a 1-expert row with a 3-expert row waits on the slow one);
@@ -524,6 +587,15 @@ Host → device over `HostCommandQueue` (`hcq`, UVA ring). The device daemon `Ho
 publishes a `result` via a `ready` handshake (0 empty → 1 host-posted → 2 device-consumed). A new
 `SetProgram` command rides this same channel (extend `HostCommandType` / the payload union).
 
+**Payload-sizing constraint (decided).** A `HostCommand` payload must fit `CMD_PAYLOAD_BYTES` (**324 B**,
+the existing `SetPipelinePayload` `static_assert`). The **unrolled** `steps[]` of a real model does **not**
+fit. Therefore `SetProgram` ships the program in its **folded `RepeatBlock` form** (one body + count +
+`base_layer`/`layer_stride`), which is tiny and fits the inline payload, and the device-side
+`ApplySetProgram` **unrolls it into `steps[]` in HBM at load** (§4 registration form, before the seqlock
+write window). The fallback for a program too large to fold inline — point the command at a host-pinned
+staging buffer the decoder copies from — is reserved but not needed in 5a. **Lean: folded inline payload +
+device-side unroll** (IMPLEMENT §D.1).
+
 The active device-side program lives in HBM, not host-pinned memory or constant memory. The host still
 keeps a normal CPU snapshot of the last accepted logical program because the user configures the Pipeline
 through host APIs, and because validation, readback, debugging, and future model-reload decisions need a
@@ -566,10 +638,17 @@ the program:
 - every `steps[i].next_pc` is **in range** (`< n_steps`) and every `node_kind` is **registered** (has an
   SOP once Step 3 lands);
 - the program is **terminal-reachable** (every reachable path hits a `TERMINAL` step);
-- `K_max ≥ 1` is satisfiable for the loaded program (Step 1 §3d) — the program fits HBM, else a **config
-  error at load**, not a runtime hang.
+- **unroll bounds** (active, checked when expanding a `RepeatBlock`): the unrolled `layer_idx` fits its
+  type — `base_layer + (count-1)·layer_stride ≤ 0xFFFF` (`uint16_t`) — so a deep model with a large
+  `count` × `layer_stride > 1` cannot silently wrap; and total unrolled `n_steps ≤ MAX_PROGRAM_STEPS`;
+- `K_max ≥ 1` satisfiable (Step 1 §3d) — **reserved inert stub in Step 2.** Evaluating it needs the
+  per-SOP block-set (`per_batch_demand`), which only Step 3 supplies; in Step 2 this check **returns true
+  unconditionally**. The real gate — "the program fits HBM, else a **config error at load**, not a runtime
+  hang" — lands with Step 3. Listed here so the validation surface is complete, but it is **not** an active
+  Step-2 gate.
 
-A bad program fails here with `InvalidPayload`, exactly as a bad stage list does today.
+The active Step-2 gates (registered `node_kind`, in-range `next_pc`, terminal-reachable) reject a bad
+program with `InvalidPayload`, exactly as a bad stage list does today.
 
 ### 6.5 What Step 2 reuses vs. generalizes
 
@@ -579,9 +658,10 @@ A bad program fails here with `InvalidPayload`, exactly as a bad stage list does
 | Seqlock version (odd/even, threadfence) | **reuse as-is** on `Pipeline.version` |
 | Per-batch snapshot freeze into scoreboard | **reuse as-is**; snapshot the program instead of the stage list |
 | Temporary-blockage spin (odd window) | **reuse as-is** |
-| Load-time validation gate | **generalize** to node_kind/`next_pc`/terminal/`K_max` checks |
+| Load-time validation gate | **generalize** to node_kind/`next_pc`/terminal checks (active); `K_max≥1` is an inert stub until Step 3 (§6.4) |
 | Registered object | **new shape**: flat `pc`-program (`steps[]`, foldable replay) vs flat stage list |
 | `InitOutBuffer` propagation | **add** successor stamp `pc'` + meta-pool selection |
+| Admission credit `DeviceConfig.credits` (device_config.cuh:101, Step-1 reserved inert) | **back + init** to `K_max` (stub) at load; **wire** admit (`fetch_sub`) / release (`fetch_add`) per `sched_mode` (§5.3) |
 
 ### 6.6 Cross-device update coherence — decided, reserved for implementation
 For multi-device with a replicated program, a host swap must update all devices. Per-batch freeze keeps
@@ -605,14 +685,15 @@ runtime swap**, so the quiesce path is specified but reserved; the issue-fence c
 | File | Change |
 |------|--------|
 | `include/config.cuh` | add `MAX_BLOCK_CLASS = 64` |
-| `include/buffer_types.cuh` | add `PipelineProgram`, `Step`; add `pc` field on `DataBlock` (advancement authority; `block_class`/`layer_idx` become caches of `program[pc]`); keep `PipelineDescriptor` until Step 3 migrates SOP out |
-| `include/config.cuh` | also add `MAX_PROGRAM_STEPS` (unrolled program cap) |
+| `include/buffer_types.cuh` | add `PipelineProgram`, `Step`; add **`uint32_t pc`** field on `DataBlock` (advancement authority; default `INVALID_PC` sentinel; `block_class`/`layer_idx` become caches of `program[pc]`); keep `PipelineDescriptor` until Step 3 migrates SOP out (coexistence precedence §4) |
+| `include/config.cuh` | also add `MAX_PROGRAM_STEPS` (unrolled program cap) and `INVALID_PC = 0xFFFFFFFF` |
 | `include/device_config.cuh` | add `PipelineProgram* program` (HBM, versioned — D2.2) alongside existing `pipeline` |
-| `src/coordinate_daemons.cu` | add `ApplySetProgram` (seqlock writer + validation + folded-replay unroll), wire into `DecodeHostCommand` |
-| `src/scheduler_daemons.cu` | program snapshot reader (`program[pc]`); JobIssuer computes successor `pc'` + stamps sink in `InitOutBuffer`; terminal handling; **drain-priority fetch** (highest-`pc` `B_READY`) + **traced fetch** (Mode L) |
-| `include/buffer_types.cuh` (`RuntimeConfig`) | add `sched_mode ∈ {T, L, P}` (Step 1 §3d `credits` already reserved); `ConfigField` enum entry |
-| host command path | a `SetProgram` command (extend `HostCommandType` + payload; folded-replay form) + `host_scheduler` method |
-| `tests/` | dummy-SOP transition test; mode-T/L advancement test |
+| `src/coordinate_daemons.cu` | add `ApplySetProgram` (seqlock writer + active validation + folded-replay unroll; `K_max≥1` is an inert stub §6.4), wire into `DecodeHostCommand` |
+| `src/scheduler_daemons.cu` | program snapshot reader (`program[pc]`); JobIssuer computes successor `pc'` + stamps sink in `InitOutBuffer`; terminal handling; **drain-priority fetch** (Mode T, highest-`pc` `B_READY`) + **traced fetch** (Mode L); **credits admit/release wiring** (`fetch_sub` on stage-0 admit / `fetch_add` on batch-complete, §5.3). Mode P = spec-only (deferred to Step 8, §5.3) |
+| `include/buffer_types.cuh` (`RuntimeConfig`) | add `sched_mode ∈ {T, L, P}`, **default `T`** (the norm, D2.11; runtime-switchable via `UpdateConfig`); `ConfigField` enum entry |
+| `include/device_config.cuh` (`DeviceConfig`) + `src/device_agent.cu` | back + init the **already-declared** `DeviceConfig.credits` atom ([device_config.cuh:101](../../../../include/device_config.cuh), device-scope, Step-1-reserved inert) to `K_max` (stub) at program load; admit/release wired in `scheduler_daemons.cu` |
+| host command path | a `SetProgram` command (extend `HostCommandType` + payload; folded-replay form, fits `CMD_PAYLOAD_BYTES` §6.1) + `host_scheduler` method |
+| `tests/` | dummy-SOP transition test; meta-pool selection test; mode-T/L advancement test (Mode P deferred) |
 
 > **Step-8 ripple (not Step-2 code, recorded so it is not lost).** The §5.4 MoE TopK join needs: a
 > **per-home-row completion counter + accumulator** (Step 1 `BackRoute` lacks it), commutative-accumulate
