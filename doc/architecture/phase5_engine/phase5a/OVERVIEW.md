@@ -4,7 +4,7 @@
 
 Phase 5a turns TAPID from ad-hoc scheduler/runtime pieces into a **registry-driven runtime
 architecture**: **one data substrate** + **three cooperating runtime modules** ("wheels"). After 5a,
-building a model = **register ops + author a Pipeline graph**. No core/daemon edits. This is the
+building a model = **register ops + author a Pipeline program**. No core/daemon edits. This is the
 "develop **around** TAPID, not inside it" boundary.
 
 Two orthogonal axes — never conflate:
@@ -60,7 +60,7 @@ Owns:
 - Physical storage + data identity.
 
 A round claims a `B_READY` source + a `B_CLEANED` sink (+ the SOP's scratch/pinned blocks); on
-completion source→`B_CLEANED`, sink→`B_READY` + stamped successor `(class', layer')`. `FetchBuffer` is
+completion source→`B_CLEANED`, sink→`B_READY` + stamped successor `pc'`. `FetchBuffer` is
 a CAS so multi-source remote claims are safe.
 
 #### 1.1.1 Per-token identity — two classes that move differently
@@ -69,46 +69,62 @@ TAPID keeps no fixed batch: tokens flow and rebatch inside the pipeline (dispatc
 across devices, returned + reassembled). A per-*buffer* correlation key can't track one token. Identity
 splits by **how it moves**:
 
-**A. Resident logical identity — pinned to the home slot, NEVER travels**
+**A. Logical identity — TRAVELS with the token (`TokenId` sidecar)**
 ```
 seq_id   : which sequence
 pos      : position within the sequence
 ```
-Set once by the feeder at ingest; held at the home slot for the **whole forward pass** (Combine returns
-results to `home_row` → the next layer's attention reads the same row → identity persists). Read only by
-**attention** (RoPE position + intra-sequence mask) and **final output** (reassembly). Does **not** ride
-the dispatch bus — expert FFN is per-token, position-agnostic.
+Set once by the feeder at ingest. **Updated 2026-06-25 (disaggregated deployment):** identity **travels
+with the row** as a packing-preserved per-row sidecar (sibling to the back-route arena) — because under
+attention↔FFN disaggregation the **next attention runs on a different device than the home slot**, so
+identity cannot be left resident at home. Read by **attention** (RoPE position + intra-sequence mask),
+the **Recombine / re-batch SOP** (`seq_id` = contribution gather key + per-sequence fire signal), and
+**final output** (reassembly). *(Earlier model: resident-at-home / never-travels — correct only when the
+next attention is co-located with the home slot; disaggregation breaks that, so identity joins the wire.)*
 
-**B. Travelling return address — rides dispatch, consumed by Combine**
+**B. Travelling return address — rides dispatch, consumed by Combine (`BackRoute` sidecar)**
 ```
 home_device : originating device
 home_row    : slot to write the result back to
 expert_id   : receiver-side gather tag
 ```
-The **only** per-token payload on the wire → bulk-send stays tiny and skew-robust.
+Per-token physical routing; bulk-send stays tiny and skew-robust.
 
-**Reassembly needs no travelling position.** Combine scatters the result to `home_row`; `home_row`
-already encodes order; the slot already knows `(seq_id,pos)`. Reassembly = read home slots sorted by
-`(seq_id,pos)` at output.
+**Reassembly.** Combine sums each token's contributions into its `seq_id`/`BackRoute`-keyed accumulator;
+output reads completed rows sorted by the travelled `(seq_id,pos)`. The home slot still anchors a
+zig-zag-return layout, but the **travelled identity** is what lets a **forward / disaggregated** layout
+re-batch by sequence on whatever device runs the next attention.
 
-**Daemon law:** daemons move rows by **physical address only** — identity-agnostic. Logical identity is
-slot-resident metadata, read only by the ops that need it. No daemon threads `seq_id`/`pos`.
+**Daemon law (unchanged):** daemons move rows by **physical address only** — identity-agnostic. `TokenId`
+rides as an **opaque passenger** (copied under packing, exactly like `BackRoute`); no daemon **interprets**
+or threads `seq_id`/`pos` — only attention / re-batch / output read it.
 
 ### 1.2 Wheel 1 — Job Handling
 
-Owns: host feeder threads · Pipeline setup route · Pipeline graph · SOP registry · `JobIssuer` ·
+Owns: host feeder threads · Pipeline setup route · Pipeline program · SOP registry · `JobIssuer` ·
 ScoreBoard daemons / progress tracking · job queues, waitlists, dependency labels · **Job Handling SDK**.
 
 ```
-Pipeline graph ─▶ SOP registry entry ─▶ issued jobs ─▶ scoreboard progress
+Pipeline program ─▶ SOP registry entry ─▶ issued jobs ─▶ scoreboard progress
 ```
-- Pipeline is **global / injected** — a graph over SOP entries, not a per-block object. Data enters with
-  an incrementing `(class, layer)` program counter and treads the graph.
-- `JobIssuer` reads a buffer's class → runs `SOP(class)` → consults `Pipeline(class, layer)` to **stamp
-  the successor onto the output at issue-time**. The output is never an orphan.
+- Pipeline is **global / injected** — a program over SOP entries, not a per-block object. Data enters with
+  an incrementing **program-counter index `pc`** and treads the program. **node_kind** (the SOP key, =
+  the old `BlockClass`) says *what* a step is; **`pc`** says *where* in the program it is.
+- **The default Pipeline is a flat, fully dynamic end-to-end program — NOT a graph.**
+  `program[pc] → {node_kind, layer_idx (weight binding), next_pc}`; advance `pc → next_pc` (default
+  `pc+1`), terminate on a TERMINAL step. Any step may differ from any other (dense vs MoE layers,
+  irregular head/tail) with **no** special-casing — there is no layer-loop and no layer-band keying.
+- **Replay is a load-time fast path, a direct CUDA-graph imitation — not the structure.** LLM stacks are
+  mostly repeated layers (same node_kind sequence, weights differ by `layer_idx`), so the host may
+  register the program **folded** (a repeated block + count + layer-stride); the loader **unrolls** it to
+  the flat `program[]` (5a default), or keeps it folded with O(1) decode for very deep models. Repetition
+  is a *compression of identical structure* — instantiate-once / replay, exactly like a CUDA graph —
+  **never** a constraint on the runtime, which only ever sees the flat `pc`.
+- `JobIssuer` reads a buffer's `pc` → runs `SOP(program[pc].node_kind)` → consults the program for the
+  **successor `pc'`** and **stamps it onto the output at issue-time**. The output is never an orphan.
 - SOP = **how a stage issues**: what enters JobQueue, what enters Waitlist, dependency labels,
   scoreboard expectations, the WorkerOP id per job, stage-local routing/fanout. Data-dependent fan-out
-  (routing) lives **inside the SOP**, keeping the Pipeline graph per-stage-simple.
+  (routing) lives **inside the SOP**, keeping the Pipeline program per-stage-simple.
 
 ### 1.3 Wheel 2 — Computation
 
@@ -175,7 +191,7 @@ to retract/drain. The refactor only moves the per-type policy leaves into the re
 **Identity taxonomy (no overloaded `request_id`):**
 ```
 batch_id          external / client batch identity
-seq_id, pos       per-token logical identity (resident; §1.1.1)
+seq_id, pos       per-token logical identity (travelling — `TokenId` sidecar; §1.1.1)
 home_dev, row     per-token return address (travelling; §1.1.1)
 job_id            issued-job identity
 coord_req_id      coordination request demand identity
@@ -225,7 +241,8 @@ DATA plane :  Pipeline ─▶ JobIssuer + PersistentCore ─registry─▶ {SOP,
 CTRL plane :  Trigger  ─▶ Requester+Tracker + Provider+Tracker ─registry─▶ {RequestOP, GrantOP}
 ```
 
-- **Pipeline** — host-loaded graph over registered SOPs. Answers: which stage/class next; legal
+- **Pipeline** — host-loaded **flat end-to-end program** over registered SOPs (graph/replay is a
+  load-time fold of repeated layers, §1.2). Answers: which step (node_kind) next (`pc → next_pc`); legal
   transitions; how data advances. Does NOT answer: how jobs issue, how kernels run, how coordination
   happens.
 - **SOP** — stage issuing policy (keyed by `BlockClass`): JobQueue/Waitlist membership, dependency
@@ -338,7 +355,7 @@ in the service layer. (5b.)
 
 Each wheel exposes its own surface; one shared subsection carries the registry plumbing.
 ```
-Job Handling SDK:   REGISTER_SOP ; Pipeline graph builder / loader
+Job Handling SDK:   REGISTER_SOP ; Pipeline program builder / loader
 Computation SDK:    REGISTER_WORKER_OP ; worker payload ABI helpers
 Coordination SDK:   REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; Request/Grant descriptor helpers
 
@@ -380,7 +397,7 @@ previous steps and is fully testable when done.
 ```
   Step 1  Data substrate (unified DataBlock pool) .......... (foundation)  [DONE — GPU-verified on L20X-4]
      ▼
-  Step 2  Pipeline setup route / graph ..................... Job Handling   (needs 1)
+  Step 2  Pipeline setup route / program .................. Job Handling   (needs 1)
      ▼
   Step 3  SOP registry ..................................... Job Handling   (needs 1,2)
      ▼
@@ -407,7 +424,10 @@ realization lands with Step 7 (Channel).
 
 ## 8. Non-goals / boundaries (anti-drift)
 
-- Pipeline is **not** per-block (global graph over SOP entries).
+- Pipeline is **not** per-block (one global program over SOP entries).
+- Pipeline's default is a **flat end-to-end program** (single incrementing `pc`), **not** a graph. The
+  graph/replay form is a **load-time compression** of repeated layers (CUDA-graph-style instantiate-once/
+  replay), never the runtime structure — the runtime only ever sees the flat `pc` (§1.2).
 - SOP is **not** compute execution.
 - WorkerOP is **not** issuing policy.
 - RequestRecord is **not** a batch request (`coord_req_id` ≠ `batch_id`).
@@ -415,7 +435,8 @@ realization lands with Step 7 (Channel).
 - CoordTransportService scope = **managed** transports only; direct-access P2P is caller-inline via
   substrate `PeerWrite` (worker/wrapper for the data plane's `WriteRemote`; Provider Daemon for the
   control plane, after a validated `DirectWriteIntent`).
-- Per-token `(seq_id,pos)` does **not** travel the dispatch bus (slot-resident).
+- Per-token `(seq_id,pos)` **travels** as the `TokenId` sidecar (disaggregation needs identity on the
+  device that runs the next attention; §1.1.1) — but daemons still never **interpret** it (opaque passenger).
 - Daemons are **identity-agnostic** (physical rows only).
 - Coordination is **service-level**: **compute-body-agnostic** but **resource-type-aware** (expert
   weights / KV blocks / slots); EPLB + KV migration are realizations, not exceptions.
@@ -461,6 +482,8 @@ realization lands with Step 7 (Channel).
 - [../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) — MoE compute design; input to Step 4.
 - [../GOVERNANCE.md](../GOVERNANCE.md) / [../PROGRESS.md](../PROGRESS.md) — phase-level.
 
-> **Per-step files not yet reconciled.** The step DESIGN/PROGRESS files still use the old framing
-> (single CoordOp, `request_id`, Step 5/6 split). This overview supersedes them for the three-wheel
-> model, the contract set, and the identity taxonomy; reconciling them is the next pass.
+> **Per-step files partially reconciled (updated 2026-06-25).** Steps 1–3 are reconciled on the substrate,
+> identity (TokenId **travels**), terminology, and D1.15 axes. **Steps 4–8 still use the old framing**
+> (single CoordOp, the `request_id` legacy field, the old Step 5/6 split). This overview supersedes the
+> still-unreconciled parts for the three-wheel model, the contract set, and the identity taxonomy;
+> reconciling Steps 4–8 is the next pass.

@@ -1,13 +1,15 @@
 # Phase 5a · Step 4 — WorkerOp ABI (progress)
 
 **Status: NOT STARTED.** Design: [DESIGN_step4_workerop_abi.md](DESIGN_step4_workerop_abi.md).
+Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop_abi.md).
 **Blocked on:** Steps 1, 3. **First client:** `ExpertFFN` (cores already verified).
 
 ## Task checklist
 
 ### A. ABI header
 - [ ] `include/kernels/tapid_kernel.cuh`: `TileCtx`, `KernelDescriptor`, `WorkerBody` sig, `REGISTER_TAPID_KERNEL`.
-- [ ] Decide D4.2 (weight-offset rule), D4.3 (TileCtx representation).
+- [ ] Missing descriptor/body lookup is explicit; unavailable WorkerOP is distinguishable from a valid fallback.
+- [ ] Implement resolved descriptor/`TileCtx` conventions from DESIGN §4.
 
 ### B. FFN as first client
 - [ ] `GateUpSwiGLUBody` + `GATEUP_DESC` (n_inputs=1, n_weights=2, produces RowStripe).
@@ -17,20 +19,29 @@
 ### C. Scheduler reads descriptor
 - [ ] `InitScoreboard` sizes per-stage dims via `dim_rule` (drop hardcoded `EXPERT_DIM`).
 - [ ] Scoreboard col arrays sized from runtime dims (`buffer_types.cuh`).
-- [ ] `BuildTileCtx(job, sb)` resolves in/weight ptrs + K/N + points `ctx.out()` per `out_mode`.
+- [ ] `BuildTileCtx(job, sb)` reads JobDecoder-stamped input/weight pointers + output target, sets K/N,
+      and materializes `ctx.out()`; it decodes no addresses and claims no blocks.
 - [ ] Per-stage weight offset via `n_weights` + stride convention.
 - [ ] Tier-1 dispatch `switch` behind the ABI.
 
 ### C2. Wrapper I/O split (D2)
 - [ ] Remove output-write from the compute bodies (cores write `ctx.out()`, not a fixed `job->output`).
-- [ ] `resolve_in` modes (`None | RoutedExpert | RoutingTable`) generalizing `FindExpertById`.
-- [ ] `route_out`: `WriteLocal` (this step); `WriteRemote`/`scatter_rows` stubs deferred to Steps 7/8.
-- [ ] Confirm static local/remote = body's direct write (no extra copy); only `LocalScatter` (local-regroup) scratch+scatter. (D4.4)
+- [ ] Workers report WorkerOP-not-available as an error and do not mark the tile complete as successful.
+- [ ] **Remove worker-side `resolve_in` entirely:** input/weight resolution and output-target selection are
+      Step-3 `JobDecoder` work; `FindExpertById` moves there.
+- [ ] `out_mode` writer port: `WriteLocal` (this step); `WriteRemote`/`scatter_rows` transport stubs
+      deferred to Steps 7/8.
+- [ ] Keep reservation strategy out of WorkerOP: SOP/JobIssuer/JobDecoder own destination block claims
+      (MoE `BulkByDevice` = one reception block per **used** destination device today; future SOPs may
+      declare finer strategies).
+- [ ] Confirm static local/remote = body's direct write (no extra copy); local re-batch/regroup uses
+      explicit output target descriptors and writes directly into reserved local sink rows. (D4.4)
 
 ### D. Tests
 - [ ] `tests/workerop_test.cu` — FFN-via-ABI vs `ffn_reference.py` (F32 tol).
 - [ ] Non-square shape 2048→1408→2048 end-to-end.
 - [ ] Weight-selection assertions (2-weight gate/up, 1-weight down @ offset).
+- [ ] Unavailable-WorkerOP test: unregistered `FuncType` reports the error and is not counted as successful.
 - [ ] Regression: single-weight `Gemm` via ABI.
 - [ ] `Makefile` target `workerop-test`.
 
@@ -39,7 +50,10 @@
 - [ ] Record commit + node result.
 
 ## Decisions log
-- (pending) D4.1 (Tier-2 timing — defer), D4.2, D4.3.
+- D4.1 (Tier-2 timing) deferred as an optimization timing decision.
+- D4.2 resolved: weight offsets are SOP/JobDecoder realization choices behind descriptor counts.
+- D4.3 resolved: start with a plain inlined `TileCtx` struct of pre-resolved pointers/targets.
+- D4.4 resolved: no generic scratch+scatter path; re-batch/regroup writes to explicit reserved sinks.
 
 ## Notes
 - This step is the payoff for the `expert_ffn` cores: they slot in as bodies. If the ABI forces a

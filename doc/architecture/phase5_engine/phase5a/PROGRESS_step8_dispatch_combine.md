@@ -23,8 +23,18 @@
 - [ ] ExpertFFN SOP (Step 4) runs **in-place** on each slab `[0, count)`; free slab after. (D8.5)
 
 ### D. Combine
-- [ ] Combine WorkerOp: weighted scatter-add (top_k gates) + shared expert + residual. (D8.2, D8.3)
-- [ ] Scatter home via back-route (`WriteRemote`).
+- [ ] Wire `CombineRule` for MoE and TP examples: key rule, expected source
+      (`expected_static` vs dynamic metadata), combine op, and emit rule.
+- [ ] Recombine fetch path: find arrived `ContribBlock`s, validate `slot_epoch`, and resolve each
+      contribution to its accumulator entry by key (`seq_id`/`BackRoute` or tile key).
+- [ ] Recombine WorkerOp/wrapper emits contribution carrier blocks (`value`, `scale`, `branch_id`,
+      key, slice) for destination-side sum. (D8.2, D8.3)
+- [ ] Destination-side Recombine SOP sums `ContribBlock`s into an ordinary `B_FILLING` accumulator
+      (scoreboard `expected` = the key's contribution count, M3) — no retained Join / `JoinMeta` (D1.15).
+- [ ] Publish the accumulator `B_READY` on scoreboard completion (`finished == expected` or window-close);
+      ordinary `B_FILLING` is already invisible to source/sink claims, so no `B_RESERVED`/`B_JOINING`.
+- [ ] Re-gather/emit: the completed accumulator output is a normal stamped `B_READY` block. **Per-sequence**
+      fire signal + ready-sequence packing are deferred (D3.6); 5a fires on scoreboard completion.
 
 ### E. Tests (multi-GPU)
 - [ ] `tests/moe_layer_test.cu` — regroup correctness (pack mixed reception → dense, no loss/dup; spill→next window).

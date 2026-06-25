@@ -112,7 +112,7 @@ CTRL plane :  Trigger  ─▶ Requester+RequestTracker + Provider+GrantTracker �
 ```
 
 Same shape both planes: **thin wrappers own lifecycle; a device-resident registry owns the per-op
-leaves.** Data plane is driven by the Pipeline graph (buffer PC); control plane by Conditions/Events.
+leaves.** Data plane is driven by the Pipeline program (buffer `pc`); control plane by Conditions/Events.
 
 ## 5. Files touched
 

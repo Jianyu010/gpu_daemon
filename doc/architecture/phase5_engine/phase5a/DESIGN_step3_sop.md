@@ -1,18 +1,30 @@
-# Phase 5a · Step 3 — SOP (per-class procedure)
+# Phase 5a · Step 3 — SOP (per-node-kind procedure)
 
 **Depends on:** Steps 1 (DataBlock pool + roles), 2 (Pipeline selects what's next). **Status:** not started.
+**Implementation notes:** [IMPLEMENT_step3_sop.md](IMPLEMENT_step3_sop.md).
+**Progress:** [PROGRESS_step3_sop.md](PROGRESS_step3_sop.md).
 
 ## 1. Scope
 
-Define the **SOP (Standard Operating Procedure)** — the per-buffer-class execution recipe that
+Define the **SOP (Standard Operating Procedure)** — the per-node-kind execution recipe that
 answers **how** to run one stage: its ordered stage list, tiling, inter-stage dependencies, its
 **scratch/pinned block needs**, its **fetch/fan-out strategy**, and its weight-source binding.
 JobIssuer selects `SOP(block_class)` for the claimed source block and issues accordingly. This is the
 generalization of today's single global stage list ([buffer_types.cuh:83](../../../../include/buffer_types.cuh))
-into a **registry keyed by class**.
+into a **registry keyed by node_kind**.
 
-After this step the runtime can run **≥2 different stage-classes** over the same scheduler, each with
+After this step the runtime can run **≥2 different node_kinds** over the same scheduler, each with
 its own stages/deps/block-set — the precondition for a real transformer layer.
+
+> **Bring-up note (decided 2026-06-22, DESIGN_step2 D2.16).** The pipeline substrate (Step 2) cannot be
+> validated *under the final TAPID shape* against the Legacy bypass — that is a simpler path. So the **first
+> implementation increment** is a minimal *durable* vertical slice: pipeline + a **1-stage identity SOP**
+> (this step's first `SopFor` entry) + a **1 identity WorkerOp body** (Step 4 skeleton; MatSum-identity is
+> the seed), wired through the **real** `SopFor` + WorkerOp ABI. That slice is what proves JobIssuer↔SOP↔WorkerOp
+> integration and gives the §8 M1–M5 per-stage engine a *working* spine to extend rather than paper.
+> **Sequencing:** Steps 3–6 are designed to satisfaction **before any further coding** — doc patches are
+> cheaper than coded-path patches, and the uncharted areas surface in design. The slice is built once that
+> design layer is frozen.
 
 ### In scope
 - `SOP` descriptor (§2): stage list, deps, **block-set** (`n_pingpong`, `n_pinned`), **fetch/fanout
@@ -21,7 +33,9 @@ its own stages/deps/block-set — the precondition for a real transformer layer.
 - JobIssuer: select `SOP(class)`; **all-or-nothing claim** of the SOP's block-set from the pool
   (Step 1); wire stage in/out pointers to claimed blocks (ping-pong = modulo over claimed scratch);
   `InitScoreboard` from the SOP.
-- `BlockRole` wiring (SOURCE/SINK/SCRATCH/PINNED) from Step 1; **pinned = held source** (residual).
+- `BlockRole` wiring (SOURCE/SINK/SCRATCH/PINNED) from Step 1; **pinned = held source**
+  (residual). **No `Join` role** — D1.15 dropped the retained accumulator anchor; Recombine sums into
+  an ordinary `B_FILLING` sink published `B_READY` on scoreboard completion (no `JoinMeta`/`B_RESERVED`).
 - Pool-sizing / claim-discipline note (Step 1 §3, D1.5 finalized here).
 
 ### Out of scope
@@ -35,14 +49,33 @@ its own stages/deps/block-set — the precondition for a real transformer layer.
 ```cpp
 // how sources are acquired / how the output is routed — data-dependent shapes
 // live in BATCH metadata / the routing table, NOT as fixed integers (see §3).
-enum class FetchRule  : uint8_t { Single, GatherByExpertWindow };
-// FanoutRule selects the wrapper out_mode (Step 4), NOT an N-job fan-out from the SOP (bulk-send/local-regroup dispatch):
-//   SingleSink   → WriteLocal / WriteRemote (single dst)
-//   BulkByDevice → group rows by dest device; bulk WriteRemote one reception block per device
-//   LocalScatter → per-row scatter into LOCAL per-expert ExpertGrouped slabs (the regroup)
+// These enums name DATA-MOVEMENT TOPOLOGY, not per-model ops — a model is expressed by
+// COMPOSING them (§9), so onboarding a new model adds registry rows, not scheduler code.
+
+// FetchRule — fan-in topology (cardinality × selection), KEY-GENERIC.
+//   Single            → claim 1 source block
+//   GatherByKeyWindow → window-scan, claim N source blocks keyed by a generic tag
+//                       (key = expert_id in MoE; seq-pos / KV-page in attention/decode — NOT "Expert"-specific)
+enum class FetchRule  : uint8_t { Single, GatherByKeyWindow };
+
+// FanoutRule — fan-out topology (locality × scatter pattern). Selects the wrapper out_mode (Step 4),
+// NOT an N-job fan-out from the SOP. The SOP declares the LOCALITY CLASS only; the wrapper (WorkerOp)
+// picks the TRANSPORT (P2P / RDMA / UB) from locality + runtime topology — transport is never in the
+// SOP or JobIssuer (§9 fan-out tiering).
+//   SingleSink   → 1 dst        (local or single-remote)                  WriteLocal / WriteRemote
+//   BulkByDevice → remote: group rows by dest device; ≤ N_DEVICES bulk sends, 1 reception block / device
+//   LocalScatter → local:  per-row scatter into per-key (per-expert) slabs (the regroup)
 enum class FanoutRule : uint8_t { SingleSink, BulkByDevice, LocalScatter };
 
-enum class WeightSource : uint8_t { None, RoutedExpert, SharedExpert };  // which weights; n_weights is the op's (Step 4)
+// WeightSource — which weight ROLE the stages bind → (memory region, indexing).
+// n_weights / offsets are the op's KernelDescriptor (Step 4). A weight role is a real distinct
+// base-selection mechanism, so these stay role-named (NOT collapsed) — DenseWeight added so dense
+// sublayers (every model's attention; whole non-MoE models) are first-class, not forced through SharedExpert.
+//   None         → no weights (softmax, residual add, norm-without-affine)
+//   RoutedExpert → ExpertWeight region, base selected by the block's key (expert_id)   [MoE routed]
+//   SharedExpert → ExpertWeight region, fixed shared slot                              [MoE shared]
+//   DenseWeight  → DenseWeightShard region, fixed per-layer base (shard_id reserves TP) [attn QKVO, dense MLP]
+enum class WeightSource : uint8_t { None, RoutedExpert, SharedExpert, DenseWeight };
 
 struct SOP {
     uint16_t n_stages;
@@ -53,27 +86,67 @@ struct SOP {
     uint8_t n_pinned;       // long-lived intermediates (residual h1, gate weights)
 
     // data-dependent shape (counts come from batch metadata / routing table at issue — §3)
-    FetchRule    fetch;     // Single | GatherByExpertWindow
+    FetchRule    fetch;     // Single | GatherByKeyWindow
     FanoutRule   fanout;    // SingleSink | BulkByDevice | LocalScatter → selects wrapper out_mode (Step 4)
     WeightSource weight_src;// which weight set the stages bind (count/offsets are Step-4 descriptor)
 };
 
 __device__ const SOP* SopFor(BlockClass c);   // table lookup, not switch(FuncType)
+
+// Recombine rule (used by Combine-like SOPs; Step 8 wires first clients).
+// These are SOP/deployment semantics, not Pipeline or DataBlock special cases.
+// Recombine = gather contributions for a key + sum into an ordinary B_FILLING accumulator,
+// published B_READY on scoreboard completion. No retained anchor / reserved status (D1.15).
+enum class CombineKeyRule  : uint8_t {
+    SeqKey,           // contribution key is seq_id / BackRoute dest (the common case)
+    TileKey           // key is output tile coordinates (TP / tiled partition joins)
+};
+enum class CombineOp       : uint8_t {
+    Sum,
+    WeightedSum,
+    SliceAssembleThenSum   // place partition slices by slice metadata, then sum overlapping slices
+};
+enum class EmitRule        : uint8_t {
+    EmitForwardBlock  // publish a B_READY output block; destination (origin=zig-zag / forward) is BackRoute addressing
+};
+
+enum class OutputPcPolicy  : uint8_t {
+    DefaultNext,          // Pipeline stamps steps[src.pc].next_pc (normal advance)
+    RecirculateCurrent    // Pipeline stamps src.pc on a fresh retry/regroup carrier
+};
+
+struct CombineRule {
+    CombineKeyRule key_rule;      // contribution -> accumulator row/tile
+    CombineOp      op;            // how contribution sums into the accumulator
+    EmitRule       emit;          // publish completed result; realized by ReadyEmitSelector
+                                  // (per-sequence ready rule — mechanism deferred to M3/§8, not in 5a)
+    uint16_t       expected_static; // 0 means derive dynamically (BatchContext / routing metadata / TP config)
+};
+
+// Binding: implementations carry this as an optional/default SOP.combine_rule;
+// non-Recombine SOPs leave it empty.
 ```
 
-Today's `PipelineDescriptor` becomes **the `Legacy` class's SOP**. The clean separation:
+`expected_static` is intentionally narrow (`uint16_t`) because it seeds static branch counts such as
+`tp_degree`, fixed residual/shared branches, or fixed `top_k`; dynamic values use SOP-owned runtime
+metadata. `TileKey` is for tile-parallel combination (for example TP output tiles). "Return home" vs
+"forward" is **destination addressing** (`BackRoute`), not a separate emit kind. The per-sequence ready
+signal that gates the attention boundary is the correct firing unit but its **mechanism is deferred**
+(D1.15 / D2.12); 5a's combine publishes on scoreboard completion (`finished == expected`, M3).
+
+Today's `PipelineDescriptor` becomes **the `Legacy` node_kind's SOP**. The clean separation:
 
 ```
-Pipeline.edge[class]  → what stage-class next        (Step 2)
-SopFor(class)         → how to schedule this stage     (Step 3)   ┐ paired per op
-WorkerOp(op)          → how to compute one tile        (Step 4)   ┘ {SOP, WorkerOp}
+program[pc]           → what node_kind next (`next_pc`)  (Step 2)
+SopFor(node_kind)     → how to schedule this node         (Step 3)   ┐ paired per op
+WorkerOp(op)          → how to compute one tile           (Step 4)   ┘ {SOP, WorkerOp}
 ```
 
-**SOP and WorkerOp are related registries, not the same keyspace (D1).** The buffer's `BlockClass`
-keys `SopFor(class)` and selects the stage recipe; each stage inside that SOP names a `FuncType`/op id
-that keys the `WorkerOp` body+descriptor (Step 4). `JobIssuer` is a thin dispatcher over the SOP
-registry exactly as `PersistentCore` is a thin dispatcher over the WorkerOp registry. Adding a stage
-family = register the class-level SOP recipe plus the WorkerOp bodies it references; **JobIssuer's
+**SOP and WorkerOp are related registries, not the same keyspace (D1).** The buffer's `node_kind`
+(= `program[pc].node_kind`) keys `SopFor` and selects the stage recipe; each stage inside that SOP names a
+`FuncType`/op id that keys the `WorkerOp` body+descriptor (Step 4). `JobIssuer` is a thin dispatcher over
+the SOP registry exactly as `PersistentCore` is a thin dispatcher over the WorkerOp registry. Adding a
+stage family = register the node_kind-level SOP recipe plus the WorkerOp bodies it references; **JobIssuer's
 body is never edited** (§3).
 
 ## 3. `n_in`/`n_out` are NOT fixed integers — they are strategies (reviewer/`n_in`-`n_out` gap)
@@ -81,31 +154,46 @@ body is never edited** (§3).
 Fan-in (gather) and fan-out (dispatch) counts are **data-dependent**, read from batch metadata the
 *previous* step produced — like `dim_rule` derives dims. So the SOP declares a **rule**, not a number:
 
-| SOP (class) | fetch | fanout | n_in | n_out |
+| SOP (node_kind) | fetch | fanout | n_in | n_out |
 |---|---|---|---|---|
 | Route+Dispatch | Single | **BulkByDevice** | 1 | bulk `WriteRemote`, ≤ `N_DEVICES` sends (one reception block per dest device) |
-| GatherGroup (`Reception`→`ExpertGrouped`) | **GatherByExpertWindow** | **LocalScatter** | **N** reception blocks (window scan) | per-expert dense slabs (local) |
+| GatherGroup (`Reception`→`ExpertGrouped`) | **GatherByKeyWindow** | **LocalScatter** | **N** reception blocks (window scan) | per-expert dense slabs (local) |
 | ExpertFFN (`ExpertGrouped`) | Single | SingleSink | 1 (the dense slab) | 1 |
-| Combine | Single | **BulkByDevice** | 1 (+ static `top_k` / back-route index) | bulk home, ≤ `N_DEVICES` sends |
+| Recombine / Combine | Single or GatherByKeyWindow | SingleSink or **BulkByDevice** | contribution blocks selected by key | destination-side accumulate into a `B_FILLING` sink + publish on completion |
 | Legacy / plain compute | Single | SingleSink | 1 | 1 |
 
 Disentangling that keeps JobIssuer uniform (bulk-send/local-regroup dispatch):
 - **Dispatch fan-out is NOT an SOP-level N-job fan-out.** The Route+Dispatch SOP issues **normal
-  tiles**; the **wrapper's `BulkByDevice` out_mode** (Step 4) groups rows by dest device and does
-  ≤ `N_DEVICES` bulk sends at output time. JobIssuer never loops over experts; the fan-out is
-  invisible to it. The Pipeline edge stays single (`route→ffn`). **No per-token remote atomic.**
-- **The regroup is a distinct SOP** (`GatherGroup`): its `GatherByExpertWindow` fetch collects the
+  tiles**; `FanoutRule::BulkByDevice` tells the Step-4 WorkerOp wrapper to resolve one output
+  target per used destination device and have workers write their rows directly into those destination
+  tiles. JobIssuer never loops over experts; it only participates at the daemon boundary by claiming
+  the used destination `DataBlock`s and stamping per-device output refs into the jobs/scoreboard. The
+  Pipeline edge stays single (`route→ffn`). **No per-token remote atomic.** Workers use pointer+offset
+  stores; the only remote atomics/status transitions are the daemon-level claim and publish path
+  (JobIssuer CAS-claims usable remote blocks; SBW flips the used blocks to `B_READY`). Empty
+  destinations must be represented by an explicit null/unused block-ref flag, not by allocating a
+  scoreboard with `n_jobs_expected == n_jobs_finished == 0`; SBW must distinguish "unused destination"
+  from "claimed but not issued/published yet." **Scope:** the **cross-device CAS-claim of remote destination
+  blocks is a Step-7 capability** — the Step-1 `FetchBuffer` CAS is **local-only**. In Step 3, `BulkByDevice`
+  is **enum + JobIssuer-hook only (a stub)**; the actual remote claim + scatter body lands in Step 7/8.
+- **The regroup is a distinct SOP** (`GatherGroup`): its `GatherByKeyWindow` fetch collects the
   window's reception blocks; its `LocalScatter` out_mode scatters each row into the right **local**
   `ExpertGrouped` slab. Then **ExpertFFN** runs `Single`/`SingleSink` on each dense slab.
-- **Combine is not variable-claim.** Inputs = `top_k` (static, from `ModelConfig`) + shared + residual,
-  via the back-route index; it sends home `BulkByDevice` (symmetric to dispatch).
+- **Combine is Recombine, not a TopK special case.** SOP declares a `CombineRule`: contribution key
+  (`seq_id`/`BackRoute`, tile key), expected branches (`top_k`, `tp_degree`, shared/residual flags, or
+  coverage mask), combine op (`weighted_sum`, `sum`, slice-assemble+sum), and emit rule. JobIssuer still
+  claims fixed DataBlocks; it does not allocate a special arena. Contribution carriers **and the
+  accumulator are ordinary DataBlocks** — there is **no retained anchor / reserved status** (D1.15). The
+  accumulator is a `B_FILLING` sink (invisible to source/sink claims while filling); contributions sum into
+  it over the gather window, and SBW publishes it `B_READY` on scoreboard completion (`finished ==
+  expected`, M3). `ReadyEmitSelector` is the per-sequence emit hook; its **mechanism is deferred** — see §8.
 
 JobIssuer becomes one path:
 ```
 fetch(SOP.fetch)        → claim source(s)        // Single: 1; Gather: N from window scan
 claim block-set         → n_pingpong scratch + n_pinned + sink(s)   (all-or-nothing)
 tile + issue stages     → UNCHANGED machinery; stamp jobs with out_mode = fanout→{WriteLocal|BulkByDevice|LocalScatter}
-stamp successor         → Pipeline (Step 2)
+stamp output pc         → Pipeline (Step 2; default next_pc, or SOP OutputPcPolicy recirculates a retry carrier)
 ```
 The variable shape happens, but as a **declared rule executed uniformly** (window scan on the fetch
 side; per-row scatter in the wrapper on the output side — Step 4), not per-op branchy code in
@@ -127,13 +215,51 @@ is unchanged; it just acquires an associated descriptor.
 ## 5. Weight binding — `WeightSource` (SOP) vs `n_weights` (op) (reviewer conflict — resolved)
 
 Two distinct things, no overlap:
-- **SOP.`weight_src`** = *which weight set* this batch binds (a routed expert id from the block's
-  `expert_id`, or the shared expert, or none). Picks the **base pointer** in `local_eml`/`local_sem`.
+- **SOP.`weight_src`** = *which weight ROLE* this batch binds → `(region, indexing)`, picking the **base
+  pointer**: `RoutedExpert` (ExpertWeight region, indexed by the block's `expert_id`), `SharedExpert`
+  (ExpertWeight region, fixed shared slot), **`DenseWeight`** (DenseWeightShard region, fixed per-layer
+  base, `shard_id` reserves TP), or `None`.
 - **Op `KernelDescriptor.n_weights`** (Step 4) = *how many matrices* a stage reads and at what offsets
   (e.g. GateUp reads `Wg@0, Wu@K*N`; Down reads `Wd@2*K*N`).
 
 The earlier `WeightBindKind { None|PerExpertTriple|Shared }` is **removed** — it conflated the two.
 `WeightSource` answers "whose weights"; the op descriptor answers "how many / where." Aligns D3.2.
+
+### Operand resolution lives in JobDecoder (Step 3), not the worker (DECIDED 2026-06-25)
+
+**The `JobDecoder` (this step's hook) RESOLVES and stamps every operand pointer; the WorkerOP body only
+*consumes* them — it never knows weight-vs-activation.** This is what makes the worker the "lightweight"
+layer the WorkerOP ABI wants (Step 4 stays a pure body + arity/dim descriptor + output-router).
+
+- **Multi-input** (activation@activation, e.g. attention `Q@Kᵀ`, `S@V`): `JobDecoder` stamps `in[0]`,
+  `in[1]` from the claimed DataBlocks (with offsets). The body just multiplies the two operand pointers
+  it is handed.
+- **Weight binding is PER-STAGE, resolved here:** each stage's weight role can differ (attention
+  `QKV-proj = DenseWeight`; `scores`/`context = None`). So a single `SOP.weight_src` is **too coarse for a
+  multi-stage SOP** — `JobDecoder` resolves the weight pointer **per stage** via `ResolveWeight(role, layer)`
+  (role from the stage; `layer` from `steps[pc].layer_idx`) and stamps it. (`weight_src` remains the
+  declarative *role* for single-weight-role SOPs / the MoE FFN; multi-stage SOPs resolve per stage.)
+- **Governing principle (decided 2026-06-25): JobIssuer decodes EVERY knowable pointer; the worker is purely
+  mechanical.** `JobDecoder` stamps **all** addressable operands — inputs, weights, **and the output TARGET
+  ref** (the claimed local sink, or a peer reception block via Step-1 single-shot decode). The worker
+  **decodes nothing**. The split is **address-decode (JobIssuer) vs mechanical-execute (worker)**, NOT
+  input-vs-output. **The only execute-time residuals** (intrinsic, not pointer decoding): (a) `LocalScatter`'s
+  **per-row destination slot** (the atomic `count` bump — data-dependent at write), and (b) the **transport
+  primitive** (P2P/RDMA/UB) chosen from the locality tag `JobDecoder` stamped (§9 fan-out tiering: the Job
+  carries the *where*, the wrapper picks the *how*). *(Historical note: the worker-side `FindExpertById` was a
+  demo convention — left=data/JobIssuer, right=expert/worker — unified here to all-decode-in-JobIssuer.)*
+- **What stays in Step 4:** the op's **arity/dim descriptor** (`n_inputs`/`n_weights`/`dim_rule` — passive
+  metadata `JobDecoder` *reads* to know how many pointers to stamp + the worker reads for its arity), the
+  **pure body**, and the **output-routing wrapper**. Step-4's `BuildTileCtx` no longer does input-resolve
+  (that moved here) — it reads the pre-stamped input/weight pointers and resolves only the output. See
+  [DESIGN_step4_workerop_abi.md](DESIGN_step4_workerop_abi.md) §1/§3.
+
+> **`DenseWeight` added 2026-06-22.** Every model — including MoE Qwen — has **dense** sublayers:
+> attention `W_{q,k,v,o}` and (in dense variants) the MLP bind a fixed per-layer base, neither routed nor
+> shared-expert. Before this, dense weights had to masquerade as `SharedExpert`. The header already
+> anticipated it (`WeightRef.expert_id` *"INVALID for dense tensors"*, `shard_id` reserves TP,
+> `ResourceType::DenseWeightShard` — [buffer_types.cuh:267](../../../../include/buffer_types.cuh)). This makes
+> dense layers first-class so a non-MoE model, or the attention half of an MoE model, needs no contortion.
 
 ## 6. Scratch / `ibuf` merge (decided 2026-06-16)
 
@@ -154,80 +280,294 @@ Scratch is no longer the device-global `ibuf` ring; it is DataBlocks the SOP **c
     stage-0 source is admitted only on a free credit; a credit frees on batch-complete. This is the
     real deadlock-freedom guarantee; `K_max` finalizes `POOL_SIZE` (D1.5).
 
-## 7. Files touched
+File-level edits, test commands, and implementation-only error behavior live in
+[IMPLEMENT_step3_sop.md](IMPLEMENT_step3_sop.md).
 
-| File | Change |
-|------|--------|
-| `include/buffer_types.cuh` | `SOP`, `FetchRule`, `FanoutRule`, `WeightSource` |
-| `include/func_registry.cuh` | SOP registry table + `SopFor` |
-| `src/scheduler_daemons.cu` | JobIssuer selects `SopFor(class)`; all-or-nothing block-set claim; ping-pong over claimed scratch; `fetch`/`fanout` hooks (Single/SingleSink impl now; Gather/Dispatch stubs → Step 8); `InitScoreboard` from SOP |
-| host command path | register/load SOPs (extend host command set) |
-| `tests/` | two-class SOP test |
+## 7. Miscellaneous (resolved questions / decisions)
 
-## 8. Test gate
+- **D3.1 — registry representation. RESOLVED 2026-06-25 → host-loadable descriptor TABLE; the *process*
+    lives in compiled hooks + WorkerOPs.** *(Corrected 2026-06-25 after review pushback — an SOP is **NOT**
+    pure data; that was an overstatement. Per §9 it has two halves.)*
+  - **(A) Descriptor = DATA** (`{n_stages, stage[] (FuncType + dep + KernelParams), n_pingpong, n_pinned,
+    fetch/fanout/weight_src enums, combine_rule}` — POD; `StageDirective` is **already** a host-command
+    payload today, shipped by `SetPipeline`). This is what the `SopFor` registry stores; it is
+    **host-loadable** into an HBM table over the command channel (same seqlock as `PipelineProgram`).
+  - **(B) Strategy hooks = COMPILED CODE** (§9 part B): `ComputeTotalTile` / `JobDecoder` /
+    `ReadyEmitSelector` — the **tiling + address math + iteration order**, plus the **WorkerOP kernels** the
+    stages name. So the *process* (how tiles are enumerated/gated; fused iteration like FlashAttn) is
+    **code**. In 5a these hooks are a **closed prebuilt library** (D3.4) selected by the descriptor's enums.
+  - **JobIssuer is a generic DRIVER, compiled once, NEVER edited per SOP** (§9): it *invokes* the SOP's
+    selected hooks; per-SOP behavior is the descriptor (data) choosing which compiled hook + WorkerOP runs.
+  - **Recompile boundary, precisely:** composing an SOP from **already-compiled** hooks + WorkerOPs →
+    host-load the descriptor, **no recompile**. Introducing a **new iteration/fusion mechanic or a new
+    kernel** (e.g. the first attention SOP's FlashAttn WorkerOP, or a novel `JobDecoder`) → **compile + link**
+    that code (5a) / register a callback (5b); the descriptor then references it by id. A *later* model
+    reusing that compiled op family → **data only**.
+  - **`{SOP, WorkerOP}` are co-designed** (§1/§2): registering an op family = register the SOP recipe (data)
+    **and** the WorkerOP bodies it names (code).
+  - **"Host-loadable" = the loading mechanism for the descriptor table** (host fills it at runtime), **NOT**
+    "SOPs are pure data" and **NOT** a memory tier (table lives in HBM; pinned-vs-HBM is unrelated).
+  - **Bring-up:** the slice's identity SOP may ship as a **compiled bootstrap entry** first, ABI shaped so the
+    host-loadable loader drops in later (IMPLEMENT §A/C).
+- **D3.4 — fetch/fanout extensibility. RESOLVED 2026-06-22 (§9).** Enums for 5a, framed as a **closed
+  library of named prebuilt `JobDecoder`/`out_mode` strategies** (closed credit-bound reasoning, no
+  device-side indirect calls). 5b promotes the enum to a registered **callback table** with the generic
+  driver loop unchanged — the enum is the closed instantiation of the same callback contract, not its
+  opposite. So no re-litigation needed if 5b adds a movement shape.
+- **D3.5 — Gather window owner + issue model. RESOLVED 2026-06-25 → conditioned fetch in JobIssuer's fetch
+  step; stream issuance per fetched block (no window-close issuance barrier).** The gather is a
+  **conditioned, repeated fetch** in JobIssuer's existing fetch step (no new daemon/Aggregator): besides the
+  **universal/highest-pc `Single` fetch**, JobIssuer offers a **`GatherByKeyWindow` conditioned fetch** =
+  scan for `B_READY` blocks matching `{pc, key}` (key = `expert_id` in MoE, seq/KV-page in attention).
+  - **Issue model = streaming, not batch-at-window-close:** each fetched block's scatter jobs (`LocalScatter`
+    into per-`key` `ExpertGrouped` slabs via the atomic `count` cursor) are **issued immediately** — rows
+    append independently, so per-block scatter is safe to stream; no barrier holds issuance.
+  - **The "window" is only (1) the fetch-loop TERMINATION** (watermark: stop gathering when no more same-`pc`
+    `B_READY` arrives) **and (2) the slab-fill cap** (`count == max_batch` → overflow to next-window slab) —
+    **not** an issuance gate.
+  - **Window-close gates only the downstream `ExpertFFN` firing** (the `ExpertGrouped` slab must know it is
+    complete — via `count == max_batch` or watermark); that is the `ExpertGrouped → ExpertFFN` boundary, a
+    separate concern from the gather fetch. The scatter's `expected` (M3) is knowable up front from the
+    routing histogram (`BatchContext.n_tokens_per_expert`), so streaming issuance + completion tracking
+    compose cleanly.
+  - So JobIssuer's **only** new capability is the **conditioned fetch**; body lands Step 8.
+- **D3.6 — per-sequence re-batch: substrate+capability RESERVED in 5a, running SOP in PHASE 5b.** The
+  attention boundary fires **per-sequence**: a sequence may enter the next attention only when **all its
+  tokens** have completed Recombine (a per-`DataBlock` "all rows `B_READY`" fire is *wrong* — a recombine
+  output block holds partial/mixed sequences). The MoE returns are token-shuffled, so restoring
+  per-sequence order is an **attention-layer concern**. Split by the substrate-vs-realization rule:
+  - **5a prepares the substrate + SOP capability (inert):** the per-token `ContribCount{expected, arrived}`
+    sidecar (Step 1), and the SOP hooks `CombineRule` / `ReadyEmitSelector` / gather-scatter +
+    `OutputPcPolicy {DefaultNext, RecirculateCurrent}` (this step). These freeze so 5b adds no core
+    fields.
+  - **5b writes the running Attention re-batch SOP** (regroup-recirculate; design in
+    [../phase5b/README.md](../phase5b/README.md)).
+  **5a does not run it:** the MoE layer is verified by **injecting independent post-attention token
+  vectors** (raw matrices, e.g. from `transformers`) and checking the **per-token** combined output, so
+  there is no sequence to reassemble. 5a's combine publishes on plain scoreboard completion
+  (`finished == expected`, §8 M3) — batch-cohesive.
 
-- **Two-class test** — register SOP_A (1-stage GEMM, Single/SingleSink) and SOP_B (2-stage RowStripe,
-  1 ping-pong scratch); two DataBlocks tagged A and B flow; each gets its correct stage set + deps +
-  block-set; correct output.
-- **Scratch isolation** — SOP_B's intermediate is a *claimed* scratch block, recycled on complete;
-  two concurrent SOP_B batches do not collide.
-- **Pinned** — an SOP that holds its source as PINNED across stages (mini-residual); source recycled
-  only after the consuming stage.
-- **Regression** — Legacy SOP path unchanged.
-
-`make sop-test ARCH=sm_89 && ./build/sop_test` → PASS.
-
-## 9. Open questions
-
-- **D3.1 — registry representation.** static compiled table vs host-loadable. *Lean: host-loadable
-  (SDK boundary — register SOPs without recompiling the scheduler).*
-- **D3.4 — fetch/fanout extensibility.** keep `{Single,Gather}×{SingleSink,Dispatch}` as enums, or
-  function-pointer strategies for open extension? *Lean: enums for 5a (closed small set); revisit if
-  5b needs a new fetch shape.*
-- **D3.5 — Gather window owner.** the `GatherByExpertWindow` fetch inside JobIssuer's fetch step vs a
-  small Aggregator helper. *Lean: in the fetch step (no new daemon); body lands Step 8.*
-
-## 10. Marks — scoreboard stage-tracking (NOT yet ultra-designed)
+## 8. Marks — scoreboard stage-tracking (DESIGN CLEARED 2026-06-25; wiring pending)
 
 **Why this section exists.** Per-SOP issuance means JobIssuer now issues a whole **stage list** per
 batch (ExpertFFN = `GateUpSwiGLU`→`Down`, RowStripe dep), not one job per WorkerOp. Consequence: each
 `ScoreBoard` must track **per-stage** progress for tile-level sync and inter-stage unblock. The struct
-([buffer_types.cuh:264](../../../../include/buffer_types.cuh)) is **already stage-indexed**
+([buffer_types.cuh:374](../../../../include/buffer_types.cuh)) is **already stage-indexed**
 (`current_stage`, `n_stages`, `stage_jobs_expected/finished[]`, `stage_row_finished[][]`,
 `stage_col_finished[][]`, `stage_tile_done[][]`, `stage_snapshot[]`) — so the foundation holds; the
-gaps below are **policy/ownership**, deferred to detailed design when this step is implemented. Do NOT
-treat these leans as final; revisit each.
+gaps below are **policy/ownership**. **DESIGN CLEARED 2026-06-25** — M1–M5 are all **decided**, mechanisms
+specified below; the scoreboard struct is already stage-indexed, so these are **wiring/ownership calls, not
+new fields**. What remains is **implementation wiring** (tracked in
+[PROGRESS_step3_sop.md](PROGRESS_step3_sop.md)), plus three items that resolve at wiring/measurement time —
+**not design gaps**: (i) M2 — exact `n_pinned` capacity accounting when the pinned block *is* the held
+source (the conservative count is safe — never deadlocks); (ii) M2 — whether the flat `n_jobs_*` counter is
+kept as a Σ-derived cache or retired (cosmetic); (iii) M5 — measure scan cost before optionally splitting a
+dedicated `DepDaemon` off `ScoreBoardWatcher` (perf escape hatch). So this section is **no longer "not yet
+ultra-designed"** — it is decided.
 
-- **M1 — issue model: eager + tile-gated vs stage barrier.** Either issue *all* stages' jobs at once
-  with stage-`s+1` tiles parked in the Waitlist keyed on `stage_row_finished[s][r]` (pipelines tiles —
-  what the per-row/col arrays + `produces_dep` exist for), or issue stage-by-stage behind a full
-  barrier (simple, but collapses RowStripe to a barrier and wastes the arrays). *Lean: eager + tile-
-  gated; spell out the WaitList key granularity = (stage, row|col).*
+> **Terminology (a stage = one WorkerOP).** An **SOP** is an ordered list of **stages**; **each stage is
+> one WorkerOP body** (e.g. ExpertFFN = stage 0 `GateUpSwiGLU` → stage 1 `Down`). A **tile/job** is one
+> worker invocation of a stage. So "per-stage" below means **per-WorkerOP-within-the-SOP**.
 
-- **M2 — flat vs per-stage counters (one source of truth).** Scoreboard carries BOTH flat
-  (`n_jobs_expected/published/finished`, lines 266–268) and per-stage arrays. Pick one authority for
-  **batch-complete + admission-credit release (§6 / Step 1 §3d)**: flat = Σ-over-stages stamped at
-  `InitScoreboard`, or retire flat and use `current_stage == n_stages-1 && stage_jobs_finished[last]
-  == stage_jobs_expected[last]`. *Lean: decide before wiring credit-free, since release timing depends
-  on it.*
+- **M1 — issue model: eager + tile-gated. DECIDED 2026-06-25.** Issue *all* stages' jobs at once;
+  stage-`s+1` tiles park in the Waitlist keyed on the producer's per-stage progress
+  (`stage_row_finished[s][r]` / `stage_col_finished[s][c]`) and promote as tiles clear. Stage-by-stage
+  full-barrier issue is **rejected** (collapses RowStripe to a barrier, wastes the per-row/col arrays).
+  **WaitList key granularity = (stage, row|col)** per the dep kind (M4). This is the existing code path
+  (`try_enqueue_waiting` → `PromoteReadyWaitingJobs`).
 
-- **M3 — data-dependent `stage_jobs_expected` (sizing).** ExpertFFN is static (dims from `dim_rule`,
-  Step 4). But Gather/Dispatch SOPs (`GatherByExpertWindow`, `BulkByDevice`) have a **runtime** stage
-  job count from `BatchContext.n_tokens_per_expert`, not `dim_rule` alone. Arrays stay upper-bound-
-  sized (Step 4 §3), but the **`expected` value is stamped at issue from BatchContext**, and the
-  `stage_tile_done` bitmap bound (`N_MAX_TILE`) must cover worst-case expert skew. *Lean:
-  `InitScoreboard` reads BatchContext for variable-extent stages.*
+- **M2 — counters + credit accounting. DECIDED 2026-06-25 (two distinct questions, per review).**
+  - **(a) Completion counters — per-stage is AUTHORITATIVE.** Job-handling **needs** per-stage counters:
+    tile-gated unblock (M1) is impossible without them (a stage-`s+1` tile waits on stage-`s`'s per-row/col
+    progress). So `stage_jobs_finished[s]` / `stage_row_finished[s][r]` are the source of truth; the flat
+    `n_jobs_*` becomes a derived convenience (Σ over stages) or is retired. **Batch-complete** (the
+    credit-release trigger) = **last stage done**: `stage_jobs_finished[n_stages-1] ==
+    stage_jobs_expected[n_stages-1]` (+ workers idle) — generalizing today's flat `CheckJobDone`.
+  - **(b) Credit — reserve the SOP block-set up front, decrement by its size.** Aligned with the
+    all-or-nothing block-set claim (§6): before issuing **any** job, JobIssuer claims the SOP's full
+    block-set (`n_pingpong` scratch + `n_pinned` + sink). For a 2-stage tile-gated matmul (`H=A@B` then
+    `O=H@C`) that is **2 `B_CLEANED` blocks reserved** (scratch `H` + sink `O`; the source is the consumed
+    `B_READY` input), all-or-nothing, before issuance. **Subtle difference from the prior wording (resolved
+    to your model):** Step-1 §3d specified the credit as a **per-batch scalar** (`credits−1`, with `K_max =
+    floor((cap−reserve)/per_batch_demand)` pre-dividing by demand). **Adopted instead:** the credit is a
+    **per-pool free-pipeline-block budget**; a block-set claim decrements it by the **actual set size**
+    (`credits −= n_pingpong + n_pinned + n_sink`) and batch-complete returns it. This **merges**
+    admission-credit and block-set-claim into one all-or-nothing reservation and — unlike a scalar `K_max`
+    — handles **heterogeneous per-SOP demand** (attention vs FFN nodes) exactly, no worst-case
+    over-provisioning. Load-time floor becomes "`cap−reserve ≥ the largest single SOP block-set`". (Step-2
+    may wire the scalar stub as bootstrap; **Step-3 refines to this per-block budget.** Step-1 §3d carries
+    the same refinement note.)
 
-- **M4 — dep-satisfied predicate per dep-kind.** Only RowStripe is named today. Enumerate
-  `StageDependency { None, RowStripe, ColStripe, Full }` and define the Waitlist predicate per kind
-  over `stage_row/col_finished`. e.g. RowStripe row `r` ready ⟺ `stage_row_finished[s][r] ==
-  stage_tile_cols[s]`. *Lean: closed enum for 5a; predicate is a small switch.*
+- **M3 — data-dependent sizing: SOP-owned hook, NOT JobIssuer logic. DECIDED 2026-06-25 (your instinct).**
+  JobIssuer does **not** bake "how many jobs are coming." The count is the SOP developer's
+  **`ComputeTotalTile(BatchContext) → tile_count`** strategy hook (§9) — static SOPs derive it from
+  `dim_rule`; dynamic SOPs (`GatherByKeyWindow`/`BulkByDevice`) read `BatchContext.n_tokens_per_expert`.
+  Workers already take **per-tile size from the `Job`** (no whole-DataBlock hardcoding), so SOP devs build
+  whatever shape they want via the SDK. **The one irreducible substrate ownership:** the scoreboard still
+  needs a per-stage **`expected`** to detect completion (SBW fires on `finished == expected`), so JobIssuer
+  **stamps `stage_jobs_expected[s]` from the hook's return at issue**, and the arrays stay
+  **upper-bound-sized** (`N_MAX_TILE` covers worst-case skew) so any dynamic count fits. So: count *logic* =
+  developer's hook; count *plumbing* (stamp + upper-bound arrays) = substrate. Nothing else is baked.
 
-- **M5 — unblock actor.** A worker bumps `stage_row_finished` on tile-done; who then promotes ready
-  Waitlist entries → JobQueue? Extend `ScoreBoardWatcher` to scan (in-use scoreboards × stages ×
-  waitlist) or add a dedicated DepDaemon. Now per-scoreboard → nested loop. OVERVIEW row 2 ("Data
-  dependency (WaitList) → scoreboard") implies the watcher owns it. *Lean: extend ScoreBoardWatcher;
-  measure scan cost before splitting out a daemon.*
+- **M4 — dep predicate per kind: closed enum. DECIDED 2026-06-25.** Closed 5a enum; predicate is a small
+  switch over the producer's per-row/col progress. **Live enum = `StageDependency {TileLocal, RowStripe,
+  CrossStripe, FullBarrier}`** ([buffer_types.cuh:29](../../../../include/buffer_types.cuh)) — reconcile the
+  earlier `{None, ColStripe, Full}` wording to these (`TileLocal`≈1:1/"None", `CrossStripe`≈row+col,
+  `FullBarrier`≈"Full"). Predicates + representatives:
+
+  | dep | consumer tile ready when… | representative |
+  |---|---|---|
+  | `TileLocal` | producer tile `t` done (`stage_tile_done[s][t]`) | elementwise / activation / residual-add / RoPE-in-place — consumer tile ← producer tile (1:1) |
+  | `RowStripe` | producer **row-stripe** `r` done (`stage_row_finished[s][r] == stage_tile_cols[s]`) | producer consumed as the **LEFT/A** operand of the next matmul (reads full rows) — e.g. `H` in `O=H@C`; row-wise norm feeding a matmul |
+  | `ColStripe` | producer **col-stripe** `c` done (`stage_col_finished[s][c] == stage_tile_rows[s]`) | producer consumed as the **RIGHT/B** operand (reads full columns) — e.g. `H` in `O=C@H` |
+  | `CrossStripe` | **both** row-stripe `r` **and** col-stripe `c` done | consumer tile needs the producer as **both** operands / a 2-D-reduced tile |
+  | `FullBarrier` | whole producer stage done (`stage_jobs_finished[s] == stage_jobs_expected[s]`) | **softmax** (row/global max+sum), RMSNorm/LayerNorm statistics, global-max→normalize, any produced scalar the next stage needs |
+
+  (Code implements `TileLocal`/`RowStripe`/`CrossStripe`/`FullBarrier` in `IsWaitingJobReady`,
+  [scheduler_daemons.cu:558](../../../../src/scheduler_daemons.cu); **pure `ColStripe` is not in code yet** —
+  it is the col-only half of `CrossStripe`, add when a right-operand-only dep first appears.)
+
+- **M5 — unblock actor: ScoreBoardWatcher (the daemon, NOT the queue). DECIDED 2026-06-25.** Your
+  question — "`JobQueue` is a struct, how does it promote?" — is exactly right: the **queue is passive
+  storage**; the **`ScoreBoardWatcher` daemon is the actor**, and this is **already in code**.
+  `ScoreBoardWatcher` → `PromoteReadyWaitingJobs(sb)`
+  ([scheduler_daemons.cu:587](../../../../src/scheduler_daemons.cu)) scans `sb->waiting_list` (parked
+  stage-1+ jobs; `JobWaitingList = JobQueue`), tests `IsWaitingJobReady` (the M4 per-dep predicate,
+  [scheduler_daemons.cu:558](../../../../src/scheduler_daemons.cu)), and on ready pushes the job into
+  `d_config.pq[worker]` (the per-worker `PromotionQueue`); workers drain `pq` before `jq`. So: worker bumps
+  `stage_row_finished` on tile-done → SBW's next scan promotes the now-ready waitlist entries → `pq` →
+  worker. M5 = **extend this existing SBW loop** (wire the M4 predicates), not a new `DepDaemon`; measure
+  scan cost (in-use scoreboards × stages × waitlist) before splitting one out.
 
 Cross-ref: Step 4 `InitScoreboard` ([DESIGN_step4_workerop_abi.md](DESIGN_step4_workerop_abi.md) §3)
 sizes per-stage extent from `dim_rule`; M3 adds the BatchContext-driven `expected` stamp on top.
+
+## 9. What the SOP encodes vs what JobIssuer does (descriptor vs backend)
+
+The SOP is a **descriptor that parameterizes a generic JobIssuer** — JobIssuer is a driver, **not a
+tiling machine**. The current hardcoded JobIssuer *is* the `Legacy` SOP's logic inlined; Step 3 lifts
+that logic out into the registry so the driver body becomes op-agnostic. SOP content splits in two:
+
+**(A) Declarative descriptor — what the backend's INVARIANTS reason about.** Must be data (or a rule
+that yields a *bound*), because TAPID's safety machinery reads it directly:
+
+| Field | Backend invariant it feeds |
+|---|---|
+| block-set (`n_pingpong`, `n_pinned`, sink count) | all-or-nothing claim + **admission credit / deadlock-freedom** (§6) — must be bounded at issue |
+| stage DAG + per-edge `StageDependency` | scoreboard init + the M1–M5 unblock engine (§8) |
+| `weight_src` | base-pointer bind (§5) |
+| `fanout` **locality class** | routing / credit accounting (fan-out tiering below) |
+
+**(B) Strategy hooks — op-specific MECHANICS the generic driver invokes.** This is the tiling/address
+math, lifted out of JobIssuer:
+
+- `ComputeTotalTile(BatchContext) → tile_count` — static ops derive it from `dim_rule`; data-dependent
+  ops (Gather/Dispatch) read `BatchContext` (M3).
+- `JobDecoder(tile_idx, BatchContext, claimed_blocks) → Job` — the per-tile recipe: which source
+  rows/cols, which output region, which scratch (ping-pong modulo), `out_mode` from `fanout`.
+- `ReadyEmitSelector(ctx, claimed_blocks) → ready sequences + output block(s) + OutputPcPolicy` — used
+  only by Recombine emit/re-gather SOPs. It selects sequences whose contributions are all in (the
+  **per-sequence** ready rule) and publishes their accumulator output `B_READY`. Ready cohorts use
+  `DefaultNext`; retry/regroup carriers use `RecirculateCurrent`, which Step 2 resolves into `pc_out =
+  src.pc` on a fresh output block. This is the Step-3 hook Step 2 §5.4 refers to; it is not a new
+  `FetchRule` enum value. **Its concrete mechanism (the per-sequence completion signal + packing policy)
+  is deferred — see §8;** 5a's combine publishes on plain scoreboard completion.
+
+The driver is then uniform for every op:
+```
+SopFor(node_kind)                         // load descriptor (A) + hooks (B)
+claim block-set                           // from (A) sizes — all-or-nothing, on a free admission credit
+InitScoreboard                            // from (A) DAG + M3 BatchContext stamp
+for t in 0 .. ComputeTotalTile(ctx):      // hook (B)
+    stamp JobDecoder(t, ctx, claimed)     // hook (B) — JobIssuer never knows the op's shape
+stamp output pc                           // Pipeline (Step 2; default next_pc unless SOP emit recirculates)
+```
+
+**Matmul, concretely (the reference case).** `SOP(generic_matmul)` = `{ block-set: 1 sink; deps: none;
+weight_src: DenseWeight; ComputeTotalTile = ⌈M/BM⌉·⌈N/BN⌉; JobDecoder: t → (A row-block, B col-block,
+C out-tile); WorkerOp → GEMM }`. Pipeline node reads `generic_matmul` → driver loads this → loops the
+decoder → done. Nothing op-specific lives in JobIssuer.
+
+**Enum vs callback (resolves D3.4).** `FetchRule`/`FanoutRule` are a **closed library of named prebuilt
+`JobDecoder`/`out_mode` strategies** for 5a — equivalent to "pick a decoder by id", with closed
+reasoning about claim/credit bounds and no device-side indirect calls in the scheduler. The open-
+extension path (5b, if a new movement topology appears) **promotes the enum to a registered callback
+table**; the driver loop above is *unchanged*. So "JobIssuer's body is never edited" holds under both
+regimes — the enum is the closed instantiation of the same callback contract.
+
+**Fan-out tiering (resolves comment: who owns transport).** Three tiers, transport pushed to the edge:
+
+| Tier | Owns | Content |
+|---|---|---|
+| **SOP** (declarative) | fan-out **locality class** | `FanoutRule` → `{SingleSink \| BulkByDevice \| LocalScatter}` |
+| **Job** (JobDecoder output) | **resolved destination** | locality tag `{local \| intra_node \| inter_node}` + target ids (device / local slab) |
+| **WorkerOp wrapper** | **transport mechanism** | P2P copy / RDMA / UB put — chosen from locality tag + runtime topology |
+
+So the executor (worker), not JobIssuer, performs the send, exactly as proposed: the Job carries the
+*where* (locality + targets), the WorkerOp picks the *how* (P2P/RDMA/UB). Transport choice is **never**
+in the SOP or JobIssuer — swapping NVLink-P2P for RDMA changes only the wrapper, no scheduler edit.
+
+**The boundary, stated once:** *declarative iff a backend invariant (claim, credit, scoreboard,
+routing) must reason about it; a hook iff it is op-specific address math or transport.* Invariant-
+bearing facts stay data so the backend can prove safety; mechanics are pluggable.
+
+## 10. Model fit — FlashAttention mapping + Qwen
+
+### FlashAttention is one WorkerOp, NOT one worker per layer
+
+The fear ("FA monopolizes the GPU / SRAM, so one worker runs a whole attention layer at ~1%
+efficiency") rests on a misread of FA's parallelism. Corrected:
+
+- **FA's working set is per-CTA, not whole-GPU.** FA tiles `Q` into **row-blocks**; one CTA takes one
+  query row-block and **streams** `K,V` column-blocks, keeping a running `(m_i, l_i, O_acc)` —
+  per-query-row max, sum, accumulator — in **registers/SRAM**. Its resident set is `{Q block, current
+  K/V block, accumulators}` — tiny, fits in one CTA's shared memory. It does **not** need all of HBM.
+- **The only roundtrip FA removes is the `N×N` score matrix `S = QKᵀ`** — never materialized in HBM.
+  `K,V` are still read from HBM (once per query block); the projections `W_{q,k,v}` are still separate
+  GEMMs writing `Q,K,V` to HBM. FA is not "no roundtrips"; it is "no `S` roundtrip."
+- **Softmax max is per query ROW, not a global HBM value with a grid sync.** Each output row owns its
+  own softmax over the keys; the reduction runs **along the key dim, inside the CTA**, via the online
+  rescale. There is **no grid-wide sync point** — `(batch, head, query-block)` are fully independent.
+  (The mental model of "one HBM max updated by all SMs" is the misconception — that would force the
+  global sync TAPID's multi-grid scar warns against; FA deliberately avoids it.)
+
+**TAPID mapping = the standard tiled-kernel mapping.** One `Job` = one `(head, query-row-block)` output
+tile; the worker runs the inner `K/V` streaming + online-softmax loop **internally**. With
+`batch × heads × query-blocks` independent jobs, occupancy is full — same shape as one-job-per-GEMM-
+output-tile. **Yes: each FA query-block-CTA wires to one TAPID worker, exactly the no-special-
+optimization mapping.** Efficiency is not 1%.
+
+**Attention SOP granularity** (don't fuse across node boundaries):
+```
+[QKV-proj GEMM(s)]  --Full-->  [FlashAttn-core (fused, RoPE in prologue)]  --RowStripe-->  [O-proj GEMM]
+   weight_src=DenseWeight          weight_src=None (reads Q + streams K,V)        weight_src=DenseWeight
+```
+- The `proj → core` edge is `Full` (a core query-block needs its `Q` rows **and all** `K,V`) → a stage
+  barrier; the **intra-core softmax reduction lives inside the worker**, invisible to the SOP. So FA
+  needs **no new `StageDependency`** — the live `{TileLocal, RowStripe, CrossStripe, FullBarrier}` (M4)
+  already covers it (the `proj → core` edge is `FullBarrier`).
+- The all-to-all the user traced is **not** part of this node — it is the *Dispatch* SOP's fan-out, a
+  separate Pipeline node downstream of the router. Each sublayer is its own SOP; Pipeline (Step 2)
+  chains them. Do not fuse across the all-to-all.
+- **KV-cache:** prefill → `K,V` are in-batch transient (Scratch/Pinned). Decode (**5b**) → FA-core's
+  inner loop streams `K,V` from the **paged** cache; `fetch` becomes `GatherByKeyWindow(key = KV-page)`.
+  Same WorkerOp shape. Substrate reserved (`kv_loc`, `ResourceType::KVBlock`, PagedHBM) — keep `Pinned`
+  lifetime distinct from KV-cache lifetime so 5b slots in without reworking claim discipline.
+
+### Qwen is MoE (and still needs `DenseWeight`)
+
+Qwen3's flagship line is **MoE** — fine-grained routed experts + a **shared expert** + top-k routing
+(the `A`-notation, e.g. total-`A`active, is exactly active-vs-total params); small **dense** variants
+also ship. So "Qwen is MoE" is correct for the large models. **But every MoE Qwen layer still has a
+dense attention block (`W_{q,k,v,o}`) + RMSNorm** — so `DenseWeight` (§5) is needed regardless of
+MoE-ness; it is not a "dense-model-only" concession.
+
+A Qwen MoE layer composes entirely from the existing vocabulary + `DenseWeight`:
+```
+AttnIn/QKV-proj (DenseWeight) → FlashAttn-core → O-proj (DenseWeight) → RMSNorm → Router
+  → Dispatch (BulkByDevice) → GatherGroup (GatherByKeyWindow / LocalScatter)
+  → ExpertFFN (RoutedExpert) ‖ SharedExpert → Combine (BulkByDevice) → residual
+```
+No new fetch/fanout/dep topology — onboarding Qwen is **registry rows + WorkerOp kernels**, zero
+scheduler edits. The only thing that would force genuinely new design is a new *data-movement
+topology* (transformer → diffusion), which is the line we intend to draw.

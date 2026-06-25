@@ -2,7 +2,12 @@
 
 ## Goal
 
-Prepare the vLLM side of the July TAPID vs vLLM EPLB comparison. The target evidence is a reproducible GPU-side baseline for MoE-heavy prefill under skewed routing load, with enough metadata and traces for TAPID replay or TAPID-native MoE comparison.
+Prepare the vLLM side of the TAPID vs vLLM EPLB comparison. After the milestone reset, this is
+carry-forward benchmark scaffolding, not the July 31 acceptance target.
+
+The target evidence remains a reproducible GPU-side baseline for MoE-heavy prefill under skewed routing
+load, with enough metadata and traces for TAPID replay or TAPID-native MoE comparison. The serious
+comparison should resume after the TAPID-native MoE layer exists on the Phase 5a registry spine.
 
 This milestone is about EPLB mechanism evidence, not a claim that TAPID full serving already beats vLLM full serving.
 

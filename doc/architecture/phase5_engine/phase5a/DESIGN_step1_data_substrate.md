@@ -1,17 +1,16 @@
 # Phase 5a · Step 1 — Data substrate
 
-**Depends on:** nothing (foundation). **Status:** COMPLETE on branch `phase5a_step1` — docker compile gate
-green (sm_80 + sm_89) and GPU-verified on L20X-4 (datablock_test 8/8, phase4-e2e + ipc-e2e ALL PASS). See
-[PROGRESS_step1_data_substrate.md](PROGRESS_step1_data_substrate.md) for the per-item status.
+**Depends on:** nothing (foundation). **Implementation status:** tracked in
+[PROGRESS_step1_data_substrate.md](PROGRESS_step1_data_substrate.md).
 **Implementation notes:** [IMPLEMENT_step1_data_substrate.md](IMPLEMENT_step1_data_substrate.md).
 
 ## 1. Scope
 
-Step 1 installs the **data substrate** named by the Overview: activation blocks, persistent weight
+Step 1 defines the **data substrate** named by the Overview: activation blocks, persistent weight
 storage handles, routing/location maps, token identity sidecars, and the minimal movement/claim
-contracts that every wheel will use. The implementation gate is still narrow: activate the
-`DataBlock` pool first, reserve the weight/map structures as ABI-shaped interfaces, and leave model
-loading, SOP meaning, and MoE dispatch population to their later steps.
+contracts that every wheel will use. The design boundary is deliberately narrow: storage identity,
+sidecar shape, address resolution, and claim/release semantics live here; model loading, SOP meaning,
+and dispatch policy live in their owning steps.
 
 **Overview correspondence.** The Overview is the architectural north star and intentionally uses
 conceptual names such as `home_device/home_row`, "weight region", and "expert-location map". This
@@ -32,16 +31,22 @@ Collapse `TokenInBuffer` + `TokenOutBuffer` **and the intermediate scratch ring 
 **`DataBlock`** type, managed as a single per-device pool, claimed by status, with **roles**
 (SOURCE / SINK / SCRATCH / PINNED) assigned per issue round rather than baked into the type. Make the
 claim **CAS** so multiple writers (later: remote senders) are race-free. Add the fields the rest of
-5a needs: the program counter `(class, layer)`, the `expert_id` tag, the per-row **back-route**
-sidecar (travelling physical return/next-hop address), and the per-row **token-identity** side array
-(logical positioning — globally unique `seq_id` + `pos`).
+5a needs: the program-counter fields (`block_class`, `layer_idx`), the `expert_id` tag, the per-row
+**back-route** sidecar (travelling physical return/next-hop address), and the per-row **token-identity**
+side array (logical positioning — globally unique `seq_id` + `pos`).
+
+> **Step-2 reconciliation (flat-`pc` model).** Step 2 makes the program counter a single flat-program
+> index **`pc`** (added to `DataBlock`) and reframes `block_class`/`layer_idx` as **caches of
+> `program[pc]`** (node_kind + layer). This design treats `block_class`/`layer_idx` as compatibility
+> caches and makes `pc` + `steps[]` the authoritative pipeline model (see
+> [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) §4).
 
 **Layout law — Struct-of-Arrays.** `matrix` is the *only* contiguous data plane: row `r` = token `r`'s
 vector, packed dense from 0, so a batch is a real matrix `[token_row_n × token_col_n]` for one GEMM
 (`matrix[r*C + c]`, stride `C = token_col_cap` — the fixed allocated width, §3 Address resolution).
 **Per-token metadata stays out of `matrix`** because interleaving it would break
 the leading dimension. All per-token meta lives in **row-parallel side arrays keyed by `r`**: the
-back-route entry (travelling) and the token-identity entry (resident). "Dynamic batch" = a dense valid
+back-route entry (travelling) and the token-identity entry (travelling — D1.8). "Dynamic batch" = a dense valid
 prefix `[0, token_row_n)` of a fixed-capacity slab; contiguity is re-established at each regroup by
 **packing** (Step 8 `LocalScatter` pops a dense slot via the `count` cursor, carrying the row's side
 arrays under the same permutation).
@@ -72,14 +77,21 @@ makes the pool + roles + CAS exist.
 - Role-flip on completion via status transitions (within a regime's pool, §5).
 - `BlockRole` tag (SOURCE/SINK/SCRATCH/PINNED) carried on the claim wiring (the *roles* exist;
   the *block-set computation* is Step 3).
-- **Reserve** the inert `credits{K_max}` field (§3d). Admission is a **pipeline phenomenon, not a buffer
-  one**: the admit/release mechanism, `K_max` compute, and load-time assert wire with the Pipeline/SOP +
-  bootstrap (Step 2/3, OVERVIEW §1.5). Step 1 only sizes pools so `K_max ≥ 1` is satisfiable.
-- Back-route arena reserved + allocated; field on the block (`nullptr` in Legacy; Step 8 populates).
-- Token-id arena reserved + allocated; field on the block (`nullptr` in Legacy; feeder/Step 8 populate
-  according to the sidecar policy).
+- `credits` field semantics (§3d). Admission is a **pipeline phenomenon, not a buffer one**:
+  the admit/release mechanism, admission-budget / `K_max` compute, and load-time assert wire with the
+  Pipeline/SOP + bootstrap (Step 2/3, OVERVIEW §1.5). The data substrate must be sized so a nonzero
+  budget (`K_max ≥ 1` in the uniform-demand view) is satisfiable.
+- Back-route sidecar arena: row-parallel physical return/next-hop metadata carried with rows.
+- Token-id sidecar arena: row-parallel logical identity metadata carried with rows.
+- ContribCount sidecar arena: row-parallel per-token Recombine completion counter. It is a plain
+  counter, **not** a retained anchor.
+- **Recombine** (contribution gather + sum) needs **no retained-anchor substrate**: contributions are
+  ordinary `DataBlock`s; the combine output is an ordinary sink published `B_READY` via scoreboard
+  completion (Step 3). No `RetainPolicy`, no `BlockRole::Join`, no reserved status — see "Recombine" below.
+  The substrate defines the `ContribCount` counter + the SOP-capability hooks needed by a running
+  per-sequence re-batch SOP.
 - **Weight substrate vocabulary** (§3e): compile-time-capacity `WeightPool`, `WeightRef`,
-  `TensorDesc`, `WeightRole`, and `ResourceSlot` descriptors. Step 1 reserves the interface; Phase 5.2
+  `TensorDesc`, `WeightRole`, and `ResourceSlot` descriptors. This step defines the interface; Phase 5.2
   builds the safetensors loader and adapter manifest.
 - **Location/routing map vocabulary** (§3f): `ExpertLocationMap` with per `(layer, expert)` epoch,
   plus short-lived dispatch plans. Step 1 documents ownership and consistency; Step 7/8 wire the
@@ -100,7 +112,7 @@ makes the pool + roles + CAS exist.
 ## 2. The `DataBlock` type (proposed)
 
 ```cpp
-enum class BlockClass : uint16_t { Legacy = 0 /* 5b/5c add AttnIn, NormRoute, ExpertIngress, ... */ };
+enum class BlockClass : uint16_t { Legacy = 0 /* Step 8 (first MoE client) SDK-registers AttnIn, NormRoute, Dispatch, ExpertIngress, CombineIn, OutputHead; Step 2 keeps the enum generic — see DESIGN_step2 §1.1 */ };
 enum class BlockRole  : uint8_t  { Source, Sink, Scratch, Pinned };
 
 // Claim-time role only: Source=read input, Sink=write output, Scratch=temp workspace,
@@ -116,15 +128,20 @@ struct BlockRef {                    // logical substrate slot; address decoded 
 
 struct BackRoute {                   // per-row TRAVELLING physical route sidecar (Step 8)
     uint64_t batch_id;               // client/correlation key (was per-buffer request_id; renamed per taxonomy)
-    BlockRef home;                   // 5a home-return policy: Combine scatters back here
+    BlockRef home;                   // Recombine destination ref: origin device (zig-zag return) or forward device
     uint32_t expert_id;              // receiver-side gather tag / combine grouping key
     uint32_t kv_loc;                 // reserved for decode (5b+); 0 in prefill
 };
 
-struct TokenId {                     // per-row logical identity (resident in 5a; may travel in AFD)
+struct TokenId {                     // per-row logical identity — TRAVELS with the row (disaggregation/AFD; D1.8)
     uint64_t seq_id;                 // globally unique sequence id
     uint32_t pos;                    // position within the sequence (RoPE / mask / reassembly)
 };
+
+struct ContribCount {                // per-row (per-token) Recombine completion counter. NOT a retained
+    uint16_t expected;               //   anchor: just a counter. token done ⟺ arrived==expected.
+    uint16_t arrived;
+};                                   //   (no join_epoch — slot_epoch suffices; no B_RESERVED lifecycle.)
 
 struct DataBlock {
     float*   matrix;                 // optional local cached pointer; not wire/meta authority
@@ -137,14 +154,15 @@ struct DataBlock {
     uint32_t token_row_n;            // current logical rows  — updated at claim/stamp (§5)
     uint32_t token_col_n;            // current logical cols  — updated at claim/stamp (§5)
 
-    BlockClass block_class{BlockClass::Legacy};   // program counter (Step 2 drives transitions)
-    uint16_t   layer_idx{0};
+    BlockClass block_class{BlockClass::Legacy};   // node-kind cache; Step 2 adds authoritative `uint32_t pc` (flat program index, default INVALID_PC) + makes this a cache of program[pc].node_kind
+    uint16_t   layer_idx{0};                       // layer cache (weight binding); Step 2: cache of program[pc].layer_idx
 
     uint32_t   expert_id;            // gather key on the receiver (Step 8)
-    cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)
-    BackRoute* back_route;           // per-row TRAVELLING physical route; into the back-route arena; nullptr in Legacy
-    TokenId*   token_id;             // per-row logical identity; into the token-id arena; nullptr in Legacy (D1.8)
-    uint32_t   n_rows_meta;          // valid length of both side arrays (≤ pool rows_cap)
+    cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor for local regroup/fill; cross-device bump cursors require a system-scope variant at the channel/dispatch layer.
+    BackRoute*    back_route;        // per-row TRAVELLING physical route; into the back-route arena; nullptr in Legacy
+    TokenId*      token_id;          // per-row logical identity; into the token-id arena; nullptr in Legacy (D1.8)
+    ContribCount* contrib_count;     // per-row Recombine counter; into the contrib-count arena
+    uint32_t      n_rows_meta;       // valid length for row-parallel back_route/token_id/contrib_count arrays
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};
@@ -166,14 +184,21 @@ DeviceSubstrate
   │   ├─ DataBlock descriptors[N_TERMINAL]
   │   ├─ matrix_arena: one big HBM allocation
   │   ├─ BackRoute sidecar arena
-  │   └─ TokenId sidecar arena
+  │   ├─ TokenId sidecar arena
+  │   └─ ContribCount sidecar arena
   │
   └─ Pool[work]
       ├─ DataBlock descriptors[N_WORK_SLABS]
       ├─ matrix_arena: one big HBM allocation
       ├─ BackRoute sidecar arena
-      └─ TokenId sidecar arena
+      ├─ TokenId sidecar arena
+      └─ ContribCount sidecar arena
 ```
+
+> **Terminal-pool regime.** The terminal regime has two claimable roles — model entry and model exit.
+> Model-entry rows carry travelling sidecars stamped by the feeder; model-exit rows need only the
+> sidecars required by the program edge that consumes them. The diagram shows the uniform substrate
+> shape; implementation notes track any legacy in/out split used while the flat program is being wired.
 
 Ownership vocabulary:
 ```
@@ -182,9 +207,10 @@ DataBlock         = per-slot descriptor over one arena slice
 BlockRef          = travelling/logical reference to one slot/row
 ```
 
-`BlockRef` is the implementation form of the Overview's travelling return address. The word "home" is
-still the policy meaning in `BackRoute.home`; the type is generic because the same reference shape is
-also useful for peer writes, host staging, future next-hop routes, and stale-recycle checks.
+`BlockRef` is the implementation form of the Overview's travelling return address. `BackRoute.home` is the
+Recombine destination ref (origin device for a zig-zag return, or a forward device); the type is generic
+because the same reference shape is also useful for peer writes, host staging, future next-hop routes, and
+stale-recycle checks.
 
 ## 3. Allocation strategy
 
@@ -202,22 +228,25 @@ also useful for peer writes, host staging, future next-hop routes, and stale-rec
   particular the **pipeline-terminal pool** (host-facing model input/output, pinned-DRAM meta) has a
   **fixed compile-time count** — exactly like today's `N_TOKEN_BUFFER` — which *defines the max
   concurrent pipeline terminals*. Tune by changing the constant, not at runtime.
-- **HBM work-pool size** `N_WORK_SLABS` ≥ `K_max × per_batch_demand` (§3d); sized for the **MoE**
-  profile (the first client) so a useful number of expert-FFNs run concurrently, with the load-time
-  "≥1 expert-FFN fits" floor. Dense then under-utilizes (idle HBM, acceptable). Implementation notes
-  carry the concrete constants.
-- **Back-route arena** (per pool): `cudaMalloc` `BackRoute[N_blocks * rows_cap]` where `rows_cap` is the
+- **HBM work-pool size** is governed by the admission budget (§3d): in the uniform-demand view,
+  `N_WORK_SLABS ≥ K_max × per_batch_demand`; Step-3 M2 refines the live mechanism to per-pool block-set
+  budget claims. Size for the **MoE** profile (the first client) so a useful number of expert-FFNs run
+  concurrently, with the load-time "≥1 expert-FFN fits" floor. Dense then under-utilizes (idle HBM,
+  acceptable). Implementation notes carry the concrete constants.
+- **Back-route arena** (per pool): allocate `BackRoute[N_blocks * rows_cap]` where `rows_cap` is the
   pool's block row capacity (`N_BATCH_ROW` terminal, `SLAB_ROWS` work); `block.back_route` points at
-  `arena + dblock_id * rows_cap`. Reserved in Step 1; written by the gather in Step 8. **D1.2** resolved
-  → side arena.
-- **Token-id arena** (D1.8, per pool): sibling `cudaMalloc` `TokenId[N_blocks * rows_cap]`;
+  `arena + dblock_id * rows_cap`. Writers stamp entries on the movement edges that create or regroup
+  rows. **D1.2** resolved → side arena.
+- **Token-id arena** (D1.8, per pool): sibling allocation `TokenId[N_blocks * rows_cap]`;
   `block.token_id` points at `arena + dblock_id * rows_cap`. Same SoA shape as the back-route arena
-  (row-parallel to `matrix`). In the 5a **home-return** deployment, the feeder stamps globally
-  unique `seq_id` + `pos` at model ingest; Combine returns every MoE detour to the same home
-  `BlockRef`, so attention and final output read identity from the home slot. Internal-only FFN slabs
-  (`ExpertGrouped`) need `back_route` for the return path; they carry `token_id` only when an SOP opts
-  into travelling identity (see "Token sidecar policies" below). Reserved in Step 1; populated by the
-  feeder + Step-8 gather.
+  (row-parallel to `matrix`). The feeder stamps globally unique `seq_id` + `pos` at model ingest;
+  Recombine sums each token's contributions and the next attention reads identity from `seq_id`. Internal
+  FFN slabs (`ExpertGrouped`) carry `back_route` (the Recombine destination ref) and `token_id` (so the
+  per-sequence fire signal is computable).
+- **ContribCount arena** (D1.15, per pool): sibling allocation `ContribCount[N_blocks * rows_cap]`
+  (row-parallel, same shape as the back-route/token-id arenas); `block.contrib_count` points at
+  `arena + dblock_id * rows_cap`; `n_rows_meta` is its length too. It is a per-token completion counter,
+  **not** a retained-anchor — there is no `JoinMeta`/`B_RESERVED`/`RetainPolicy`.
 
 ### Address resolution — slot refs are the public currency
 
@@ -300,37 +329,62 @@ each slab stays GEMM-efficient; the exact `SLAB_ROWS` / slab-count is settled by
 not a fixed guess. Bucketed multi-class slabs stay a free, later swap (the `Claim`/`Release` interface is
 unchanged).
 
-### Token sidecar policies (home-return now, AFD later)
+### Token sidecar policies + Recombine (contribution gather)
 
 TAPID keeps physical placement and logical identity separate:
 - `TokenId{seq_id,pos}` answers "which token is this?" `seq_id` is globally unique; `pos` is logical
   sequence position for RoPE, masking, and output order.
-- `BackRoute{BlockRef,...}` answers "where should this physical row go next / return?" `BlockRef`
-  includes `device_id`, `pool_id`, `dblock_id`, `row_id`, and `slot_epoch`, because a fixed
-  pre-allocated block can be recycled while an old remote result is still in flight.
+- `BackRoute{BlockRef,...}` answers "where should this physical row go next?" `BlockRef` includes
+  `device_id`, `pool_id`, `dblock_id`, `row_id`, and `slot_epoch`, because a fixed pre-allocated block can
+  be recycled while an old remote result is still in flight.
 
-The first implementation uses **ResidentHome** sidecar movement:
+**Recombine** is the generic substrate mechanism (formerly "DataCombination / home-return"). A branch does
+not produce "the final row"; it produces a **contribution** carrying `{value, scale, branch_id, key, slice}`
+where `key` is a `seq_id`/`BackRoute`/tile id. A **Recombine SOP** gathers the contributions for a key and
+**sums** them into an output `DataBlock`, then publishes it `B_READY`. There is **no retained-anchor
+substrate** — no `JoinMeta`, no `RetainPolicy`, no reserved status:
 ```
-home layer-spine row keeps TokenId(seq_id,pos)
-MoE dispatch sends vector + BackRoute(BlockRef home)
-remote Reception/ExpertGrouped rows preserve BackRoute under every packing permutation
-FFN wrapper writes the result to BackRoute.home
-next attention reads vector + TokenId from the home row
+contribution carrier:  B_CLEANED --claim sink--> B_FILLING --SBW publish--> B_READY  (an ordinary block)
+recombine accumulator: B_CLEANED --claim sink--> B_FILLING (sums arriving contributions over the gather
+                       window; invisible to source/sink claims while filling) --SBW publish--> B_READY
 ```
+The accumulator is an ordinary `B_FILLING` sink: `B_FILLING` already means "in-write, not claimable", so it
+lingers safely across the gather window with **no new status**. Its scoreboard `expected` = the key's
+contribution count (data-dependent, stamped from the routing histogram — Step 3 M3); SBW flips it `B_READY`
+when `finished == expected` (or window-close). `slot_epoch` guards stale returns to a recycled slot; the
+window-close abort policy for a contribution that never arrives is owned by the Recombine SOP (Step 3).
 
-This matches the 5a deployment: each device owns a home batch lane with full attention capability
-(DP-style attention) and partial experts (EP-style FFN). MoE can rebatch chaotically, but every token
-returns to its home `DataBlock,row` before the next attention stage.
+**One mode; "return home" vs "forward" is destination addressing only.** The combine producer stamps the
+output device from `BackRoute`: origin device = a program **zig-zag** path (`A→FFN→A`), a downstream device
+= forward flow. Same SOP, same substrate; the deployment program picks the destination. So the substrate
+carries **no** `ResidentHome`/`TravellingIdentity` distinction and **no** retained lifecycle.
 
-AFD / attention-FFN disaggregation changes the invariant: the token's current owner can move from an
-attention device to an FFN device to another attention device, possibly across nodes. SOPs for that
-deployment use **TravellingIdentity** movement: `TokenId` travels with the vector on selected edges,
-because `row_id` is then only physical placement and no longer implies sequence position. The substrate
-supports both policies through the same row-parallel side arrays; SOP dispatch code decides which
-sidecars are copied on an edge. This keeps AFD additive without forcing every 5a FFN dispatch to carry
-metadata the FFN body never reads.
+**Firing granularity.** Contributions are **per-token** (a token's top-k expert outputs). The
+**attention boundary fires per-sequence** — a sequence enters the next attention only when **all its
+tokens** have completed Recombine; a per-`DataBlock` "all rows `B_READY`" fire is *wrong*
+(partial/mixed sequences). The substrate support for this is the per-token `ContribCount{expected,
+arrived}` counter sidecar (+ arena) and the SOP-capability hooks (`CombineRule`, `ReadyEmitSelector`,
+gather/scatter/`OutputPcPolicy`). The per-sequence `remaining` counter is routing-derived BatchContext
+state owned by the re-batch SOP, not persistent `DataBlock` state.
+
+MoE TopK is the first Recombine client: `key = seq_id`/`BackRoute`, `expected = top_k (+ shared/residual)`,
+op = weighted sum (`gate * expert_out` + residual/shared). TP uses the same path: `expected = tp_degree`,
+`branch_id = partition id`, op = sum or slice-assemble+sum. The substrate never names `top_k` or TP; those
+are Step-3 `CombineRule`/deployment parameters.
+
+**Transport — correctness-first (Step 8 §2c).** A remote contribution reaches the destination by the
+remote worker **bulk-writing a contribution block** that the destination-side Recombine SOP **sums
+locally**; a direct **remote atomic-add** is a **later optimization**, not the baseline. All cross-token
+state mutation happens on the owning device.
 
 ### MoE-layer DataBlock classes (bulk-send/local-regroup dispatch, Step 8)
+
+Vocabulary note: Step 1 seeds only the substrate enum/namespace (`BlockClass::Legacy` today). Step 2/3/8
+register concrete node kinds and logical DataBlock classes such as `Reception`, `ExpertGrouped`, and
+`ContribBlock` in that reserved namespace. Pipeline node kinds (`Route+Dispatch`, `GatherGroup`,
+`ExpertFFN`, `Recombine`) and logical carrier classes (`Reception`, `ExpertGrouped`,
+`ContribBlock`) are different axes even when both are encoded with the same `BlockClass` value space.
+
 | class | size | role | lifetime |
 |---|---|---|---|
 | `Reception` | **bucketed** to the bulk-send count | mixed-expert ingress (one per sender→device send); flips `B_READY` per arrival | short (until regroup) |
@@ -362,7 +416,7 @@ and work (HBM meta).
 **The DRAM pool is tiny.** SOP outputs are normally internal intermediates (HBM); the host only
 touches the **model entry** and **model exit**. So **meta-location = terminal-vs-internal**, which the
 **Pipeline already knows**: the successor edge is `TERMINAL` (→ claim sink from the small DRAM output
-pool) or internal (→ HBM work pool). Meta-pool selection **rides the Step-2 successor stamp** — no new
+pool) or internal (→ HBM work pool). Meta-pool selection **rides the Step-2 output-PC stamp** — no new
 decision point; layer L→L+1 stays HBM, only the final layer crosses to DRAM. The status atomic stays
 `thread_scope_system` for both boundary regimes; scratch may use device-scope (it is touched only at
 claim/release — the per-tile ping-pong dependency runs on scoreboard stage-counters, not block status).
@@ -390,30 +444,44 @@ makes `E·grouped_in` ≈ one batch of rows.
   `ExpertGrouped` are **separate size-classes (reserve carve-outs) inside that pool with their own
   backpressure** → as `reserve` they don't fight the credit. So admission governs only the per-batch
   **pipeline** blocks.
-- `K_max` is **computable from the loaded program** (Pipeline path × SOP block-sets), not guessed.
+- The admission budget is **computable from the loaded program** (Pipeline path × SOP block-sets), not
+  guessed; the scalar `K_max` is the uniform-demand summary of that budget.
 - **Two mechanisms, two jobs:** admission credit = **safety** (deadlock-freedom); PC drain-priority =
   **liveness/latency** (push completions so credits free fast). Distinct.
-- **Mechanics:** a device atomic `credits{K_max}`. JobIssuer admits a **stage-0 source** only on
-  `credits.fetch_sub` (>0); SBW on **batch-complete** `credits.fetch_add(1)`. Self-balancing:
-  completion → free credit → admit one. Single admitter (JobIssuer) → no admit race beyond the atomic.
+- **Mechanics:** a device atomic `credits` budget. In the uniform-demand bootstrap, JobIssuer admits a
+  **stage-0 source** only on `credits.fetch_sub` (>0), and SBW on **batch-complete**
+  `credits.fetch_add(1)`. Step-3 M2 refines this to the actual per-SOP block-set decrement
+  (`credits -= n_pingpong + n_pinned + n_sink`) and batch-complete return. Self-balancing:
+  completion → free budget → admit/claim more work. Single admitter (JobIssuer) → no admit race beyond
+  the atomic.
 - **Load-time assertion:** `cap_p − reserve_p ≥ per_batch_demand_p` for every pool, else `K_max = 0`
   → the program can't fit this HBM → **config error at Pipeline load**, not a runtime hang.
 - **Deadlock floor (MoE).** Liveness needs ≥ **one** full expert-FFN set to fit alongside the batch's
   held state: `cap_work − reserve ≥ n_pinned + E·grouped_in + 1·(n_pingpong + sink)`. If it fits,
   experts drain serially (`W = 1` worst case) → batch completes → frees → next admitted. The
   `K_max ≥ 1` assert turns a too-small pool into a config error, not a hang.
-- **`K_max` *is* the mode knob.** Dense batches are cheap → high `K_max` → all `N_pipe` pipelines busy.
-  MoE batches are ~`E×` heavier → low `K_max` → fewer concurrent batches = **throughput drop, not
-  deadlock**. Switching dense↔MoE never repartitions memory; it only changes how many batches the credit
-  admits. More MoE concurrency = a bigger compile-time `cap_work`, nothing else.
+- **The admission budget is the mode knob.** Dense paths claim fewer pipeline blocks → the budget admits
+  more concurrent batches; MoE paths claim ~`E×` more block capacity → the budget admits fewer concurrent
+  batches = **throughput drop, not deadlock**. In the uniform-demand shorthand this appears as high/low
+  `K_max`; the implementation contract is the per-pool block-set budget. Switching dense↔MoE never
+  repartitions memory. More MoE concurrency = a bigger compile-time `cap_work`, nothing else.
+
+> **Refined 2026-06-25 (Step-3 M2).** The credit is realized as a **per-pool free-pipeline-block budget**
+> decremented by the **actual SOP block-set size** at the all-or-nothing claim
+> (`credits −= n_pingpong + n_pinned + n_sink`), returned on batch-complete — **not** a per-batch scalar.
+> This handles **heterogeneous per-SOP demand** (attention vs FFN nodes) exactly; the scalar `K_max` above
+> is the uniform-demand special case, and the load-time floor becomes "`cap−reserve ≥ the largest single
+> SOP block-set`". Step-2 may wire a scalar stub as bootstrap; Step-3 wires the per-block budget. See
+> [DESIGN_step3_sop.md](DESIGN_step3_sop.md) §8 M2.
 
 This makes stage-0 starvation a non-issue: stage-0 only competes for a credit, which only a completion
 frees — no separate "don't starve stage-0" rule needed.
 
 **Step-1 scope.** Admission is a **pipeline phenomenon, not a buffer one** — nothing is admitted until a
-Pipeline issues batches. So Step 1 only (a) sizes pools so `K_max ≥ 1` is satisfiable and (b) reserves
-the inert `credits` field. The admit/release wiring (`fetch_sub`/`fetch_add`), the `K_max` compute, and
-the load-time assert land with the Pipeline/SOP + bootstrap (Step 2/3, OVERVIEW §1.5). **No
+Pipeline issues batches. So Step 1 only (a) sizes pools so a nonzero admission budget (`K_max ≥ 1` in the
+uniform-demand view) is satisfiable and (b) reserves the inert `credits` field. The admit/release wiring
+(`fetch_sub`/`fetch_add`), the budget / `K_max` compute, and the load-time assert land with the
+Pipeline/SOP + bootstrap (Step 2/3, OVERVIEW §1.5). **No
 admission/deadlock test at Step 1** — the Step-1 gate proves only malloc + claim/CAS + read/write
 correctness. (Extreme sanity check: oversize the pools and the problem vanishes, confirming it is a
 sizing/scheduling property, not a substrate-correctness one.)
@@ -466,7 +534,7 @@ WorkerOP wrappers and Coordination hooks pass `WeightRef`/`TensorDesc`, not chec
 hardcoded `local_expert_matrices[layer][expert]` arrays. Model adapters own checkpoint-specific naming
 and layout interpretation. A model is loadable when:
 - required WorkerOPs are compiled and registered;
-- required SOPs are registered and the Pipeline graph references only legal classes;
+- required SOPs are registered and the Pipeline program references only registered node_kinds;
 - the adapter manifest maps every required `WeightRef` to a valid `TensorDesc`;
 - tensor shapes/dtypes satisfy each WorkerOP descriptor;
 - `WeightPool` capacity and per-device placement constraints fit.
@@ -564,18 +632,19 @@ Map taxonomy:
   Step 8.
 - `BackRoute`: travelling per-row physical return/next-hop sidecar carrying a `BlockRef`, preserved
   under packing.
-- `TokenId`: per-row logical identity sidecar, resident in 5a home-return and optionally travelling for
-  AFD SOPs.
+- `TokenId`: per-row logical identity sidecar (`seq_id`/`pos`); travels with the row, and `seq_id` is the
+  Recombine gather key + the per-sequence fire-signal input.
 
-## 3g. Pool usage modes — one substrate, K_max as the only knob
+## 3g. Pool usage modes — one substrate, the admission-credit budget as the only knob
 
 The work pool is **mode-agnostic storage**: fixed-size slabs + CAS claim + the `count` bump cursor.
 "Dense" vs "MoE" is **not** pool state — it is a runtime *claim/fill pattern* an SOP runs over the same
-slabs, and its only substrate-visible effect is the admission credit `K_max` (§3d):
-- **dense** — large-partition use: claim {source, sink, ping-pong scratch}, fill ~full slabs; few blocks
-  per batch → high `K_max`.
+slabs, and its only substrate-visible effect is the admission credit (the per-pool **block-set budget**,
+§3d; the scalar `K_max` is the uniform-demand special case):
+- **dense** — large-partition use: claim {source, sink, ping-pong scratch}, fill ~full slabs; **few blocks
+  per batch → high concurrency** (the budget admits more batches).
 - **MoE (sparse)** — many-small-slab use: regroup into `E` per-expert slabs, run each as a full FFN with
-  its own ping-pong; many blocks per batch → low `K_max`.
+  its own ping-pong; **many blocks per batch → low concurrency** (the budget admits fewer).
 
 Total HBM is a **compile-time constant**; slab size + slab count are compile-time; concurrency is
 runtime (credits, `rt_cfg`). No mode flag lives on the block — the substrate never branches on mode.
@@ -609,6 +678,12 @@ A round:
    (§3c — role-flip-in-place is a *same-regime* optimization; host I/O crosses to the DRAM pool only
    at model entry/exit).
 
+**Recombine uses no exception to this wheel.** A Recombine accumulator is an ordinary `B_CLEANED → B_FILLING`
+sink that stays `B_FILLING` across the gather window (summing arriving contributions) and is published
+`B_READY` by SBW on scoreboard completion (§"Recombine"). No retained/reserved status exists: JobIssuer
+still fetches only `B_READY` sources and claims only `B_CLEANED` sinks, and `B_FILLING` is already invisible
+to both, so the accumulator needs no special protection.
+
 **`token_row_n`/`token_col_n` update timing (reviewer gap):** non-square, stage-varying stages mean
 the same block carries different row/col counts as it changes role across rounds. **JobIssuer sets
 them on the SINK at claim time** from the SOP's output shape (Step 3/`dim_rule`, Step 4); the SOURCE
@@ -634,7 +709,7 @@ ordering change before Step 1 coding starts.
   state-machine, split into a terminal pool (pinned-mapped meta, host I/O) and a work pool (HBM meta,
   internal + reception). `BlockRef.pool_id` selects the pool; policy still comes from Pipeline/SOP.
 - **D1.2 — back_route allocation.** *Resolved: side arena (§3).*
-- **D1.3 — `BlockClass` width / namespace.** *`uint16_t` reserves room; the class→SOP registry is
+- **D1.3 — `BlockClass` width / namespace.** *`uint16_t` reserves room; the node_kind→SOP registry is
   Step 3; `MAX_BLOCK_CLASS` is fixed in Step 2 (§ Step-2 doc).*
 - **D1.4 — distinct remote-fill status** (`B_REMOTE_FILLING`)? *Defer to Step 7.*
 - **D1.5 — pool sizing.** All pool sizes are compile-time constants (prefill-only + stateless →
@@ -645,15 +720,26 @@ ordering change before Step 1 coding starts.
   sufficient slab count — deliberately small so re-batching is frequent and the regroup/packing path is
   stress-tested from day one (§3b). At that size, pre-allocating one slab per local expert
   (`N_LOCAL_EXPERT_PER_DEVICE`) is affordable. Bucketed multi-class slabs stay a free, later swap.
-- **D1.7 — admission credit (resolved 2026-06-17).** Pipeline-wide deadlock-freedom needs an admission
-  credit (§3d); claim serialization + all-or-nothing block-set claim alone are **insufficient** against
-  held-pinned accumulation. `credits{K_max}`, computed from the loaded program.
-- **D1.12 — dense/MoE = `K_max`, not pool state (resolved 2026-06-18).** An expert is a full FFN, so MoE
-  per-batch demand carries an expert fan-out × ping-pong term (§3d), ~`E×` dense. The substrate stays
-  mode-agnostic (fixed slabs + `count`); mode's only runtime effect is the admission credit `K_max`.
-  Fixed compile-time total → dense gets high `K_max`, MoE low `K_max` (throughput drop, not deadlock),
-  guarded by a load-time "≥1 expert-FFN fits" floor. Throughput recovery (advancement strategy) is
-  Step 2/3.
+- **D1.7 — admission credit (resolved 2026-06-17; refined 2026-06-25 by Step-3 M2).**
+  Pipeline-wide deadlock-freedom needs an admission budget (§3d); claim serialization + all-or-nothing
+  block-set claim alone are **insufficient** against held-pinned accumulation. The device `credits` atom is
+  computed from the loaded program; scalar `K_max` is only the uniform-demand shorthand.
+- **D1.15 — Recombine: drop the retained anchor, keep the completion counter (resolved 2026-06-25;
+  supersedes the 2026-06-23 retained-Join reservation).** Combine = gather + sum into an ordinary
+  `B_FILLING→B_READY` sink whose scoreboard `expected` = the key's contribution count (Step-3 M3).
+  **Removed from the substrate (retention machinery):** `BlockRole::Join`, `RetainPolicy`, `JoinMeta` (the
+  retained-accumulator-with-status form), `join_epoch`, and the `B_RESERVED`/`B_JOINING` statuses.
+  **Kept in the substrate (counter + SOP-capability):** the per-token `ContribCount{expected, arrived}`
+  sidecar (+ field + arena), and the SOP hooks `CombineRule` / `ReadyEmitSelector` /
+  gather-scatter-`OutputPcPolicy`. "Return home" vs "forward" is destination addressing (`BackRoute`),
+  not a substrate mode — `ResidentHome`/`TravellingIdentity` leave the substrate.
+- **D1.12 — dense/MoE = admission-budget demand, not pool state (resolved 2026-06-18; refined
+  2026-06-25 by Step-3 M2).** An expert is a full FFN, so MoE per-batch demand carries an expert fan-out ×
+  ping-pong term (§3d), ~`E×` dense. The substrate stays mode-agnostic (fixed slabs + `count`); mode's only
+  runtime effect is how much of the per-pool block-set budget each SOP claim consumes. Fixed compile-time
+  total → dense admits more concurrent work, MoE admits less (throughput drop, not deadlock); in the
+  uniform-demand shorthand this is high/low `K_max`. The load-time floor remains "≥1 expert-FFN fits."
+  Throughput recovery (advancement strategy) is Step 2/3.
 - **D1.13 — HBM arena + logical descriptors (resolved 2026-06-18).** Matrix payloads are allocated as
   one contiguous HBM arena per pool. Each `DataBlock` is a logical descriptor over a stable arena slice
   (`pool_id`, `dblock_id`, `matrix_offset_bytes`, `matrix = arena + offset`), hand-initialized during
@@ -663,10 +749,9 @@ ordering change before Step 1 coding starts.
   `BlockRef`, not raw arena bases/pointers. The substrate resolver maps `BlockRef` to local, peer, or
   host-staged addresses. `DataBlock.matrix` is an optional local cache, not the authoritative address.
 - **D1.8 — per-token identity side array (resolved 2026-06-18).** Add `TokenId{seq_id, pos}` as a
-  row-parallel logical-identity side array (sibling to the back-route arena). In 5a home-return mode,
-  `TokenId` stays resident at the home row while `BackRoute{BlockRef}` travels through MoE. AFD SOPs can
-  choose travelling identity on selected edges. Reserved in Step 1, populated by feeder/Step 8 per the
-  sidecar policy. (Per OVERVIEW §1.1.1 / D12.)
+  row-parallel logical-identity side array (sibling to the back-route arena). `TokenId` travels with the
+  row; `seq_id` is the Recombine gather key and the input to the per-sequence attention fire signal
+  (Step 3). Feeder and regroup/dispatch edges populate it. (Per OVERVIEW §1.1.1 / D12.)
 - **D1.9 — weight substrate boundary (resolved 2026-06-18).** Core uses compile-time capacity caps plus
   runtime `WeightRef -> TensorDesc` manifest resolution. Qwen specifics live in the adapter/manifest,
   not daemon code. `shard_id` reserves TP without implementing TP in 5a.

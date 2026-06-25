@@ -41,6 +41,6 @@
   D6.3 (id allocation — accept the shared enum), D6.4 (multi-GPU symbol resolution).
 
 ## Notes
-- This is the "develop around TAPID" payoff: 3 register macros + 1 host-loaded Pipeline graph = the
+- This is the "develop around TAPID" payoff: 3 register macros + 1 host-loaded Pipeline program = the
   whole developer API; recompile is the floor (on-device `__device__` fns must link in — no runtime `.so`).
 - Cores frozen behind opaque Ctx accessors; the boundary-lint test is what *enforces* "no core edits."

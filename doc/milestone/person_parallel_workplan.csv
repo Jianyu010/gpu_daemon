@@ -1,0 +1,25 @@
+person,start,end,category,label
+P1 Architect,2026-06-22,2026-07-15,Architecture,Phase 5a freeze
+P1 Architect,2026-07-16,2026-07-31,SDK/E2E,Registry E2E from demo
+P1 Architect,2026-08-01,2026-08-31,Integration,Stitch SDK + Qwen3.6 MoE
+P1 Architect,2026-09-01,2026-09-30,Integration,Qwen3.6 full-loop
+P1 Architect,2026-10-01,2026-10-31,Accuracy,NPU accuracy signoff
+P1 Architect,2026-11-01,2026-11-30,Benchmark,Optimization + final benchmark
+P2 MoE/Kernels,2026-06-22,2026-07-15,Learning,Learn TAPID/MoE
+P2 MoE/Kernels,2026-07-16,2026-07-31,Kernels,MoE stubs
+P2 MoE/Kernels,2026-08-01,2026-08-31,Kernels,Qwen3.6 MoE kernels + WorkerOP
+P2 MoE/Kernels,2026-09-01,2026-09-30,Kernels,Full-loop kernels
+P2 MoE/Kernels,2026-10-01,2026-10-31,Accuracy,Fix kernel accuracy drift
+P2 MoE/Kernels,2026-11-01,2026-11-30,Optimization,Ascend hot-path optimization
+P3 Model/Correctness,2026-06-22,2026-07-15,Learning,Learn TAPID/Qwen
+P3 Model/Correctness,2026-07-16,2026-07-31,Correctness,HF oracle/trace
+P3 Model/Correctness,2026-08-01,2026-08-31,Ascend,Ascend op mapping
+P3 Model/Correctness,2026-09-01,2026-09-30,Correctness,Qwen3.6 adapter + oracle
+P3 Model/Correctness,2026-10-01,2026-10-31,Accuracy,Qwen3.5/Qwen3.6 NPU accuracy
+P3 Model/Correctness,2026-11-01,2026-11-30,Benchmark,Benchmark analysis + report
+P4 Ascend/Benchmark,2026-06-22,2026-07-15,Learning,Learn TAPID/Ascend
+P4 Ascend/Benchmark,2026-07-16,2026-07-31,Ascend,Ascend probes
+P4 Ascend/Benchmark,2026-08-01,2026-08-31,Ascend,P2P/daemon/coord tests
+P4 Ascend/Benchmark,2026-09-01,2026-09-30,Ascend,TAPID Ascend migration
+P4 Ascend/Benchmark,2026-10-01,2026-10-31,Accuracy,NPU accuracy infra + stress
+P4 Ascend/Benchmark,2026-11-01,2026-11-30,Benchmark,Benchmark runner + evidence pack
