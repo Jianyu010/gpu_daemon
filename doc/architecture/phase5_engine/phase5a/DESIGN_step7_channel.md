@@ -17,20 +17,26 @@ status flip is SBW's existing job, just a remote pointer.
 > Step 7 only *activates the remote branch*: peer address map, the system-scope completion fence (the one
 > correctness change), `enablePeerAccess` + probe, and the no-P2P fallback.
 >
-> **Intra-node vs inter-node seam.** 5a Step 7 is **intra-node P2P only** (single node, NVLink). The
-> `device_id → transport` choice must stay **behind the resolver/wrapper** so SOPs and WorkerOp bodies
-> never branch on it; then **inter-node** direct-write (a genuinely new transport — RDMA/network, **phase 6
-> distributed**, not 5a) drops in as an additional resolver branch, touching zero SOPs and zero kernels —
-> exactly as the P2P-vs-host-staged fallback already is. Worth deciding at this step whether to own the
-> `WriteRemote` contract entirely in Step 4 and leave Step 7 as thin enablement.
+> **Intra-node vs inter-node seam.** 5a Step 7 implements only the **intra-node P2P branch** (single
+> node, NVLink) of the Step-4 `WriteRemote` transport port. The `device_id → transport` choice stays
+> **behind the resolver/wrapper** so SOPs and WorkerOp bodies never branch on it; **inter-node**
+> direct-write (RDMA/network/UB, phase 6 distributed, not 5a) is an additional resolver branch behind
+> the same port, touching zero SOPs and zero kernels. Step 7 is therefore thin enablement for one
+> transport branch, not the owner of the remote-write contract.
 
 ### In scope
 - **Peer address map**: `expert/dest → (device, DataBlock base ptr)`, device-resident, P2P-mapped.
-- JobIssuer (issue-side) **claims a remote ingress block** via CAS before issuing the group; sets
-  `TileCtx.out()` to the peer base + tile offset.
+- JobIssuer (issue-side) **claims one remote ingress block per used destination device** via CAS before
+  issuing the group; unused destinations carry an explicit null/unused output ref rather than an empty
+  scoreboard.
+- `BuildTileCtx`/the Step-4 writer resolves the job's output ref to the peer base + tile offset. The
+  worker body writes through `ctx.out()`; it does not issue atomics or choose transport.
 - Worker writes tile to remote HBM (P2P) — body unchanged; only the pointer is remote.
 - **System-scope fence** on the completion path: worker `__threadfence_system()` before counting
   itself done; SBW acquire-load; then the remote `B_READY` flip is safe.
+- **Peer-owned bump cursors:** `DataBlock.count` remains a device-scope local regroup cursor. Any
+  cross-device row-placement cursor introduced by Step 7/8 must be a system-scope atomic, or the plan must
+  avoid remote bumping by assigning static offsets before the write.
 - `cudaDeviceEnablePeerAccess` at init; capability probe.
 - **PCIe / no-P2P fallback**: pairs without peer access stage through the host path (the existing
   `DataFeeder`/`MonitorAndMoveData` route) — kept as fallback only.
@@ -57,6 +63,10 @@ status flip is SBW's existing job, just a remote pointer.
 The one real correctness change: completion ordering must be **system-scope** (today it's
 device-scope, e.g. `MarkJobFinished`). A worker's remote writes must be globally visible before SBW
 flips `B_READY`.
+
+`DataBlock.count` is intentionally not that remote correctness primitive: it is a local, device-scope
+fill/regroup cursor. Cross-device placement either pre-assigns offsets or uses a separate system-scope
+cursor owned by the channel/dispatch path.
 
 ## 2b. Structures — peer map + P2P probe (reviewer gap)
 
@@ -97,10 +107,10 @@ not a runtime guess.
 | Change | Where | Note |
 |--------|-------|------|
 | Peer address map + P2P enable | init / `d_config` | `cudaDeviceEnablePeerAccess`; map `dest → peer DataBlock base` |
-| Remote claim at issue | `JobIssuer` | CAS a peer `B_CLEANED→B_FILLING` (needs Step-1 CAS); backpressure on fail |
-| Remote output ptr | `BuildTileCtx` / `Job.output` | resolve to peer base + offset |
+| Remote claim at issue | `JobIssuer` | CAS one peer `B_CLEANED→B_FILLING` block per used destination device (needs Step-1 CAS); unused destinations get explicit null/unused refs; backpressure on fail |
+| Remote output ptr | `BuildTileCtx` / Step-4 writer | resolve output ref to transport branch + base + offset; worker body only sees `ctx.out()` |
 | System-scope fence | worker completion (`workers.cu` `MarkJobFinished` path) | `__threadfence_system()` before done-count; SBW acquire |
-| Remote flip | `ScoreBoardWatcher` | same flip, remote block (unchanged logic) |
+| Remote flip | `ScoreBoardWatcher` | same flip for each used remote block after its expected jobs finish; null/unused refs are skipped |
 | PCIe fallback | host path | route via existing feeder when no peer access |
 
 ## 4. Test gate

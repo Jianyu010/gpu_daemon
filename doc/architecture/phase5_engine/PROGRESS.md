@@ -7,7 +7,7 @@ Qwen3.5-122B-A10B (main). Block-by-block; each block testable before the next.
 
 | Sub-phase | Scope | State |
 |-----------|-------|-------|
-| 5a | Runtime spine (DataBlock, Pipeline, SOP, WorkerOp ABI, Channel, Dispatch/Combine) | **in progress** |
+| 5a | Runtime spine (DataBlock, Pipeline, SOP, WorkerOp ABI, CoordOp, SDK, Channel, Dispatch/Combine) | **in progress** |
 | 5b | Attention layer | not started |
 | 5c | Precision (FP32→BF16/FP16) | not started |
 
@@ -18,12 +18,18 @@ Detail per step in `phase5a/PROGRESS_step<N>_*.md`.
 
 | Step | Name | Depends on | State |
 |------|------|-----------|-------|
-| 1 | Data substrate | — | **complete** |
-| 2 | Pipeline (program) | 1 | not started |
-| 3 | SOP (per-class procedure) | 1, 2 | not started |
-| 4 | WorkerOp ABI (FFN first client) | 1, 3 | not started |
-| 5 | Channel (worker-direct-write comms) | 1, 4 | not started |
-| 6 | Dispatch / Aggregate / Combine | 1, 3, 5 | not started |
+| 1 | Data substrate | — | **unfinished** (ContribCount ABI pending — see Next action) |
+| 2 | Pipeline (program) | 1 | design in progress |
+| 3 | SOP (per-node-kind procedure) | 1, 2 | design captured |
+| 4 | WorkerOp ABI (FFN first client) | 1, 3 | design captured |
+| 5 | CoordOp (control-plane registry) | 4 | design captured |
+| 6 | SDK (macro-registered drop-in registries) | 3, 4, 5 | design captured |
+| 7 | Channel (worker-direct-write comms) | 1, 4 | design captured |
+| 8 | Dispatch / Aggregate / Combine | 1, 3, 7 | design captured |
+
+(Taxonomy corrected 2026-06-25: the phase5a tree is **8 steps** — `DESIGN_step1..8` — not the old 6.
+Old "Step 5 Channel" → Step 7; old "Step 6 Dispatch/Combine" → Step 8; CoordOp + SDK are Steps 5–6.
+"design captured" = a DESIGN doc exists; **no step is coded yet** — coding is paused docs-first.)
 
 ## Done before 5a (inputs)
 
@@ -34,5 +40,8 @@ Detail per step in `phase5a/PROGRESS_step<N>_*.md`.
 
 ## Next action
 
-Step 2 — implement the Pipeline program route on top of the DataBlock substrate. See
-[phase5a/PROGRESS_step2_pipeline.md](phase5a/PROGRESS_step2_pipeline.md).
+**Docs-first (decided 2026-06-25):** finish the **Steps 1–6 design/implement docs** to satisfaction
+**before any further coding** (doc patches are cheaper than coded-path patches). Step 1 is **unfinished**
+until the reserved `ContribCount` ABI (D1.15) lands inert in code. Once the Step 1–6 doc layer is frozen,
+the first code is the bring-up vertical slice (pipeline + identity SOP + identity WorkerOp), per
+[phase5a/DESIGN_step2_pipeline.md](phase5a/DESIGN_step2_pipeline.md) D2.16.

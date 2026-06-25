@@ -1,6 +1,6 @@
 # Phase 5a · Step 2 — Pipeline (flat program + `pc`)
 
-**Depends on:** Step 1 (DataBlock carries the `pc` program counter — a flat-program index; pools + CAS + sidecars).
+**Depends on:** Step 1 (DataBlock **pools + CAS + sidecars**). **Step 2 defines `DataBlock.pc`** — the flat-program index — and makes `block_class`/`layer_idx` caches of `program[pc]`.
 **Status:** DESIGN in progress on branch `phase5a_step2`. Implementation not started.
 **Implementation notes:** [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
 **Progress:** [PROGRESS_step2_pipeline.md](PROGRESS_step2_pipeline.md).
@@ -21,35 +21,41 @@ needs no recompile** — once the SOPs/WorkerOPs it references are registered, b
 
 Introduce the **Pipeline** — the global model *program*, distinct from per-stage execution (SOP, Step 3)
 and per-tile compute (WorkerOP, Step 4). It is a **flat program over steps**: given a buffer's current
-**`pc`**, it yields the **successor `pc'`** (`steps[pc].next_pc`, default `pc+1`). This is what tells the
-runtime **what to run next** after one SOP completes — the whole forward pass laid end-to-end,
-terminating on a `TERMINAL` step (no layer-loop; repeated layers are a load-time fold, §4).
+**`pc`**, it yields the **default successor `pc'`** (`steps[pc].next_pc`, default `pc+1`). This is what
+tells the runtime **what to run next** after one SOP completes — the whole forward pass laid
+end-to-end, terminating on a `TERMINAL` step (no layer-loop; repeated layers are a load-time fold, §4).
+Most outputs use that default successor. Data-dependent regroup SOPs may use the Step-3
+`OutputPcPolicy` hook to publish a **fresh retry carrier** at the current `pc` (recirculate) instead of
+advancing; Pipeline still resolves and validates the stamp, and SOP only selects the policy.
 
 **This step is a generalization, not new infrastructure.** Today a single linear `PipelineDescriptor`
-(one stage list applied to *every* buffer, [buffer_types.cuh:82](../../../../include/buffer_types.cuh))
+(one stage list applied to *every* buffer, [buffer_types.cuh:83](../../../../include/buffer_types.cuh))
 is already registered host→device over a `HostCommandQueue`, updated under a **seqlock**, and read by
 JobIssuer as a **per-batch frozen snapshot** (§6). Step 2 keeps all of that machinery and changes only
 the **shape of the registered object**: from a flat stage list to a **flat `pc`-indexed program**
-(`steps[]`, with foldable replay for repeated layers, §4), plus the **issue-time successor stamp**. The
+(`steps[]`, with foldable replay for repeated layers, §4), plus the **issue-time output stamp**. The
 per-step "how" moves to SOP (Step 3); the per-tile "how" moves to WorkerOP (Step 4).
 
 **Overview correspondence.** OVERVIEW §1.2 / §2 name the Pipeline as "global / injected — a program over
 SOP entries." This step realizes that as a flat `PipelineProgram` (`steps[]`) + a device-side
-`program[pc]` lookup + the successor stamp in JobIssuer, layered on top of the existing registration
+`program[pc]` lookup + the output stamp in JobIssuer, layered on top of the existing registration
 channel.
 
 ### In scope
 - `PipelineProgram`: a flat `steps[]` array (each `{node_kind, layer_idx, next_pc, flags}`), loaded once
   host→device over the **existing** `HostCommandQueue` (§6); folded-replay registration unrolled at load.
 - Device-side `program[pc] -> {node_kind, layer_idx, next_pc}` lookup (O(1) array index).
-- JobIssuer stamps the **output** DataBlock with `pc'` at `InitOutBuffer` time (the "successor stamp");
-  `steps[pc'].flags` also selects the sink's **meta-pool** (Step 1 §3c).
-- Successor advance (`pc → next_pc`) + terminal handling (`TERMINAL` step → output head / done).
+- JobIssuer stamps the **output** DataBlock with an output `pc` at `InitOutBuffer` time. The default is
+  the successor stamp `steps[pc].next_pc`; Step-3 SOP emit may request `RecirculateCurrent` for a retry
+  carrier. The stamped output `pc` selects the sink's **meta-pool** (Step 1 §3c).
+- Successor advance (`pc → next_pc`), bounded recirculation (`pc → pc` for regroup retry carriers), and
+  terminal handling (`TERMINAL` step → output head / done).
 - Reuse the seqlock + per-batch snapshot freeze (§6) for the program object, unchanged in mechanism.
 - Generalize load-time validation (§6.4): registered `node_kind`s + in-range `next_pc`, terminal
   reachability. (The `K_max ≥ 1` check, Step 1 §3d, is a **reserved inert stub** in Step 2 — it needs the
   per-SOP block-set from Step 3 to evaluate; it returns true for now, real gate lands with Step 3.)
-- Single `next_pc` successor only (default `pc+1`); data-dependent fan-out stays **inside** SOPs (Step 8).
+- Single `next_pc` default successor only (default `pc+1`); data-dependent fan-out stays **inside** SOPs
+  (Step 8). The only 5a output-PC override is SOP-declared recirculation to the current `pc`.
 
 ### Out of scope
 - The SOP recipes themselves (Step 3); validated here with **dummy SOPs**.
@@ -70,12 +76,13 @@ program.
 
 | Pipeline / substrate provides (generic) | Step 8 (MoE) instantiates |
 |---|---|
-| flat `program[]` (`steps[]`), `program[pc]` + `next_pc`, successor stamp | the specific node_kinds `AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead` — **SDK-registered ids, not core control-flow** |
+| flat `program[]` (`steps[]`), `program[pc]` + `next_pc`, output-PC stamp | the specific node_kinds `AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead` — **SDK-registered ids, not core control-flow** |
 | `pc` program counter; two-level unblock (§5.2); modes T/L/P (§5.3) | which boundaries the MoE program has; which mode the workload picks |
+| default output-PC resolution (`next_pc`) plus bounded SOP override (`RecirculateCurrent`) | Attention-ready regroup in phase 5b can emit ready cohorts to attention and retry cohorts back to the regroup `pc` |
 | enumerability discriminator (§2.1); seqlock registration (§6); folded-replay unroll (§4) | the layer count, the repeated-block body |
 | replicated-program handoff: sender stamps destination `pc'` (§3) | `Dispatch/Reception/ExpertGrouped` as the example handoff node_kinds |
-| **data-dependent re-gather** (§5.4): a re-gather node whose `FetchRule` admits only rows passing a **per-row readiness predicate**; non-ready rows stay PINNED; row-parallel sidecar storage exists (Step 1) | the **predicate** (`completion == top_k`), the **state** (accumulator + counter), the accumulate op (**gate-weighted sum**), the **home** slot, `ContribBlock` transport |
-| device-statefulness axis: `ResidentHome` vs `TravellingIdentity` (§5.5) | — |
+| **data-dependent re-gather** (§5.4): an SOP-owned emit selector publishes only units passing a **readiness predicate** (per-sequence at the attention boundary — realized in **phase 5b**, D3.6); contributions are ordinary Step-1 `DataBlock`s | Recombine instances: MoE (`expected = top_k`, weighted sum, `seq_id` key), TP (`expected = tp_degree`, sum/slice assemble), contribution transport |
+| device-statefulness axis: zig-zag-return vs forward program path (§5.5) | — |
 
 So §5.4 is two things stacked: the **generic join-at-slot primitive** (Pipeline) and its **MoE
 instantiation** (Step 8). Only the primitive is part of the Step-2 contract.
@@ -171,8 +178,8 @@ not encode boundary "kinds." The collective-looking parts are realized elsewhere
 
 - a **reduction** is a stage *inside* the producing SOP (a `FullBarrier` stage), writing the reduced value
   to a small HBM boundary buffer the next step's SOP reads;
-- a **join** is the *next* SOP's **fetch/gather** (`GatherByExpertWindow` is exactly this shape) plus
-  scoreboard cohort-completion tracking.
+- a **join** is the *next* SOP's **fetch/gather or emit selector** (`GatherByKeyWindow` covers windowed
+  source collection; Recombine uses `ReadyEmitSelector`) plus scoreboard/cohort-completion tracking.
 
 So no `BoundaryKind` step metadata, no barrier/join primitive. (Considered and rejected — D2.5.)
 
@@ -185,7 +192,7 @@ Every 5a sync (boundary or in-SOP `FullBarrier`) is either a **local reduction**
 |---|---|---|
 | MoE dispatch (all-to-all-*shaped*) | N independent per-destination **bulk P2P writes** (group by dest device → one reception block per device → bulk `WriteRemote`; OVERVIEW §6 / Step 8) | **No** — P2P, not a collective |
 | AllGather | never needed — EP routes (scatter) then Combines (scatter back via `BackRoute`) | **No** — absent |
-| Global-max / softmax | **device-local** reduce (5a attention is DP-style, fully local — Step 1 "ResidentHome"); realized as an in-SOP `FullBarrier` stage (enumerable, §2.1) | **No** — local reduction |
+| Global-max / softmax | **device-local** reduce (5a attention is DP-style, fully local); realized as an in-SOP `FullBarrier` stage (enumerable, §2.1) | **No** — local reduction |
 | AllReduce | only arises with **TP**; 5a has no TP (`WeightRef.shard_id = 0`, reserved). Fits the discriminator if added (5b+), realized as P2P reduce-scatter, never a collective | **No** in 5a (reserved) |
 
 ---
@@ -207,10 +214,11 @@ an FFN interval on an F-device. The handoff only moves ownership of a block that
 the receiver-entry `pc`. The receiver does not need to know the sender's local role; it only needs the
 global `pc` and the replicated program.
 
-Pipeline advancement is therefore always a `pc -> steps[pc].next_pc` local act by the current owner (the
+Pipeline advancement is therefore normally a `pc -> steps[pc].next_pc` local act by the current owner (the
 successor is an arbitrary in-range index, default `pc+1`; not necessarily contiguous). The owner reads
-`program[pc]`, issues the SOP for that step, and stamps the produced block with the successor `pc'`. In
-normal local flow the successor block lives in a local pool. In cross-device flow the successor block may
+`program[pc]`, issues the SOP for that step, and stamps the produced block with the resolved output `pc`.
+In ordinary flow that is the successor `pc'`; in regroup retry flow it may be the current `pc`. In normal
+local flow the output block lives in a local pool. In cross-device flow the output block may
 be a peer-owned block that the sender has claimed and filled directly. Scheduling mode T or P then chooses
 among locally ready frontiers: in effect, each JobIssuer advances from the highest locally useful `pc` to
 its `next_pc`, while the global program identity remains coherent across devices and tokens.
@@ -229,23 +237,28 @@ block-level `pc`, while per-row identity and return routing remain sidecar state
 | `pc` | block-level (`DataBlock.pc`; `node_kind`/`layer_idx` derived from `program[pc]`) | uniform across a chunk |
 | `expert_id` | per-row in `Reception` (`BackRoute.expert_id`); block-level once regrouped to `ExpertGrouped` | mixed-expert until regroup, then uniform |
 | `home` BlockRef, `batch_id` | per-row (`BackRoute`) | genuine per-token return address |
-| `seq_id, pos` | resident at home slot (`TokenId`), never travels | OVERVIEW §1.1.1 |
+| `seq_id, pos` | per-row `TokenId` sidecar — **travels** with the row (disaggregation: next attention runs off-home) | OVERVIEW §1.1.1 |
 
-This matches the OVERVIEW §1.1.1 travelling set exactly — `{home_device, home_row, expert_id}` on the
-wire, nothing else. **Neither `layer` nor `node_kind` is on the wire** — only `pc` is stamped block-level;
+This matches the OVERVIEW §1.1.1 travelling set — `{home_device, home_row, expert_id}` (`BackRoute`) **plus
+`{seq_id, pos}` (`TokenId`)** on the wire (identity travels for disaggregation, updated 2026-06-25), nothing
+else. **Neither `layer` nor `node_kind` is on the wire** — only `pc` is stamped block-level;
 the receiver derives `node_kind` + `layer_idx` from its replicated `program[pc]`, so it binds
 `WeightRef{layer_idx, expert_id, role}` with no layer field in `BackRoute`.
 
 **Stamp ownership.** The component that fills a destination block owns the destination `pc` stamp, and it
-must stamp before publishing `B_READY`.
+must stamp before publishing `B_READY`. For ordinary outputs that stamp is `program[src.pc].next_pc`;
+for data-dependent regroup retry outputs it may be the current `src.pc`, but only through the Step-3
+`OutputPcPolicy` contract. This is still a fresh output block; recirculation never means keeping a
+consumed source block alive.
 
-- **Local sink:** JobIssuer / `InitOutBuffer` stamps `sink.pc = program[src.pc].next_pc`.
+- **Local sink:** JobIssuer / `InitOutBuffer` stamps `sink.pc = ResolveOutputPc(src.pc, sop_policy)`;
+  the default policy returns `program[src.pc].next_pc`.
 - **Worker-direct remote sink:** the output wrapper stamps the peer block's receiver-entry `pc` as part
   of the same fill that writes the payload and sidecars.
-- **Contribution block:** the Combine wrapper stamps the `ContribBlock` with the home-side contribution
-  handling `pc`, not with the sender's local compute `pc`.
-- **Home re-gather publish:** the home-side join SOP stamps the next `pc` only when its readiness
-  predicate passes for the row or cohort it is publishing.
+- **Contribution block:** the Recombine wrapper stamps the `ContribBlock` with the destination-side
+  contribution-consume `pc`, not with the sender's local compute `pc`.
+- **Re-gather publish:** the destination-side Recombine SOP stamps the next `pc` only when its readiness
+  predicate passes for the sequence/cohort it is publishing.
 
 **Handoff protocol (DeviceScatter, e.g. routing -> dispatch):**
 1. Sender's dispatch wrapper (`BulkByDevice` out mode, Step 4/8) CAS-claims a peer `Reception` block and
@@ -258,11 +271,11 @@ must stamp before publishing `B_READY`.
 4. The receiver's JobIssuer fetches the ready local block, reads `pc`, resolves `program[pc]`, and issues
    the receiver-side SOP exactly as it would for any locally produced ready block.
 
-**Return handoff (DeviceGather / Combine) follows the same ownership rule.** A remote expert result does
-not directly advance the home row unless the relevant join state says the row is complete. The remote side
-may publish a contribution block to the home device. The home-side join or combine SOP owns validation,
-accumulation, readiness, and the final publish of the next `pc`. The Step-1 `slot_epoch` stale guard
-protects every return address against a recycled home slot.
+**Return/combination handoff (DeviceGather / Recombine) follows the same ownership rule.** A remote
+contribution does not directly advance the result unless the destination-side gather says the sequence is
+complete. The remote side publishes a contribution block to the destination device/group; the
+destination-side Recombine SOP owns validation, accumulation, readiness, and the final publish of the next
+`pc`. The Step-1 `slot_epoch` stale guard protects every return address against a recycled slot.
 
 **Program update coherence.** Because `pc` is only meaningful relative to the globally registered
 program, runtime program swaps across devices are not allowed to race in-flight handoffs in 5a. Model
@@ -303,13 +316,14 @@ The `DataBlock` carries **`pc`** (the advancement authority). **Type + default:*
 (the field the Step-1 struct annotates as "Step 2 adds authoritative `pc`"). A freshly allocated /
 recycled (`B_CLEANED`) block is zero-initialized to a sentinel **`INVALID_PC` (`0xFFFFFFFF`)**, never a
 valid index. `pc` becomes authoritative only when it is **stamped**: the feeder writes `entry_pc` onto a
-newly admitted terminal-input block, and `InitOutBuffer` writes `pc' = steps[pc].next_pc` onto a sink —
-both **before** the block flips `B_READY`. So every block JobIssuer can fetch as a pipeline source has a
-valid stamped `pc`; `B_CLEANED`/scratch blocks (which are never fetched as a pipeline source — scratch is
-intra-SOP, §2.0) keep `INVALID_PC`, so an erroneous fetch traps on the sentinel instead of indexing
-`steps[]` with garbage. `node_kind` + `layer_idx` are **derived** from `steps[pc]`; JobIssuer may also
-stamp them onto the block as caches to avoid a program read on the hot path — the shipped Step-1
-`block_class`/`layer_idx` fields become exactly those caches (§4.1).
+newly admitted terminal-input block, and `InitOutBuffer` writes the resolved output `pc` onto a sink —
+default `steps[pc].next_pc`, or current `pc` when a Step-3 SOP emit explicitly requests
+`RecirculateCurrent` — both **before** the block flips `B_READY`. So every block JobIssuer can fetch as a
+pipeline source has a valid stamped `pc`; `B_CLEANED`/scratch blocks (which are never fetched as a
+pipeline source — scratch is intra-SOP, §2.0) keep `INVALID_PC`, so an erroneous fetch traps on the
+sentinel instead of indexing `steps[]` with garbage. `node_kind` + `layer_idx` are **derived** from
+`steps[pc]`; JobIssuer may also stamp them onto the block as caches to avoid a program read on the hot
+path — the shipped Step-1 `block_class`/`layer_idx` fields become exactly those caches (§4.1).
 
 Program entry and exit are explicit, but not special runtime branches. The host feeder stamps each newly
 admitted terminal-input block with `entry_pc`. The final operation is represented by a real node-kind with
@@ -318,10 +332,11 @@ the internal program; `TERMINAL_META` means the sink is claimed from the host-vi
 trivial one-op program is therefore one real step whose flags mark it terminal, not a hidden special case
 inside JobIssuer.
 
-**Constants — two different axes.** `MAX_BLOCK_CLASS = 64` sizes the **node-kind registry** (`SopFor`
-table) = the number of *distinct* node kinds. `MAX_PROGRAM_STEPS` sizes the **unrolled program** = Σ nodes
-over all layers; init to cover the deepest target (`MAX_LAYERS · nodes_per_layer`, low thousands). Kinds
-vs positions — do not conflate.
+**Constants — two different axes.** `MAX_BLOCK_CLASS` sizes the **node-kind registry** (`SopFor`
+table) = the number of *distinct* node kinds. Step 1 may carry a smaller compatibility placeholder
+(current code: `16`); this Step-2 design raises the registry cap to `64`. `MAX_PROGRAM_STEPS` sizes the
+**unrolled program** = Σ nodes over all layers; init to cover the deepest target
+(`MAX_LAYERS · nodes_per_layer`, low thousands). Kinds vs positions — do not conflate.
 
 ### Registration form — flat by default, foldable replay (CUDA-graph imitation)
 
@@ -350,7 +365,7 @@ Example program (MoE transformer = two sections):
 - Section 1, flat tail: `OutputHead` (`TERMINAL`, usually `TERMINAL_META`)
 
 **Relationship to the existing `PipelineDescriptor`.** `PipelineProgram` generalizes today's single linear
-`PipelineDescriptor` ([buffer_types.cuh:82](../../../../include/buffer_types.cuh)) (one stage list applied
+`PipelineDescriptor` ([buffer_types.cuh:83](../../../../include/buffer_types.cuh)) (one stage list applied
 to every buffer) into a **flat program of per-step node-kinds**; the per-step "how" moves to SOP (Step 3).
 The legacy linear flow becomes the **`Legacy` node-kind's degenerate single-step program** (one step,
 TERMINAL), so the existing single-op path keeps running unchanged until Step 3 migrates it.
@@ -408,32 +423,35 @@ Two distinct "lengths", not to be confused:
 
 ## 5. Consultation, advancement & scheduling
 
-### 5.1 The successor stamp
+### 5.1 The output-PC stamp
 
 ```
 JobIssuer (per round):
   src = claim DataBlock (B_READY)              // carries pc
   s   = program[pc]                            // {node_kind, layer_idx, next_pc, flags}
   ... issue this step via SOP(s.node_kind) ... // SOP arrives Step 3; dummy here (weights ← s.layer_idx)
-  pc' = s.next_pc                              // default pc+1
-  InitOutBuffer(sink): sink.pc = pc'           // ← successor stamp (+ cache node_kind/layer_idx of step pc')
+  policy = SOP output policy                   // default: DefaultNext
+  pc_out = ResolveOutputPc(pc, s, policy)       // next_pc, or current pc for regroup retry carriers
+  InitOutBuffer(sink): sink.pc = pc_out         // ← output stamp (+ cache node_kind/layer_idx of pc_out)
 ScoreBoardWatcher:
-  flip sink B_READY (UNCHANGED) → downstream JobIssuer sees pc'
+  flip sink B_READY (UNCHANGED) → downstream JobIssuer sees pc_out
 ```
 
-SBW stays a one-line status flip — it does **not** touch `pc`. The successor is already on the buffer
-because **JobIssuer** stamped `pc'` at issue time in `InitOutBuffer` (§5.1 listing), not because SBW wrote
-it; SBW only flips `B_FILLING → B_READY`, at which point the downstream JobIssuer reads the
-already-stamped `pc'`. A `flags & TERMINAL` step → JobIssuer routes the sink to the output path instead of
-re-queuing.
+SBW stays a one-line status flip — it does **not** touch `pc`. The output `pc` is already on the buffer
+because **JobIssuer** stamped `pc_out` at issue time in `InitOutBuffer` (§5.1 listing), not because SBW
+wrote it; SBW only flips `B_FILLING → B_READY`, at which point the downstream JobIssuer reads the
+already-stamped `pc_out`. A `flags & TERMINAL` step → JobIssuer routes the sink to the output path
+instead of re-queuing. A regroup retry output is the same mechanism with `pc_out == pc`: JobIssuer may
+later fetch that fresh `B_READY` block and re-enter the same regroup SOP.
 
-**The successor stamp also selects the sink's meta-pool (Step 1 §3c).** `steps[pc'].flags & TERMINAL_META`
-tells JobIssuer the sink is host-output (→ claim from the small **pinned-DRAM** pool) vs internal (→ **HBM**
-work pool). Host-visibility is decided by the same step lookup — no separate decision point; internal
-steps stay HBM, only the final (host-output) step crosses to DRAM.
+**The output stamp also selects the sink's meta-pool (Step 1 §3c).** `steps[pc_out].flags &
+TERMINAL_META` tells JobIssuer the sink is host-output (→ claim from the small **pinned-DRAM** pool) vs
+internal (→ **HBM** work pool). Host-visibility is decided by the same step lookup — no separate decision
+point; internal steps stay HBM, only the final (host-output) step crosses to DRAM. Recirculate outputs
+therefore use the current step's meta-pool, which is the intended retry-carrier pool.
 
 This generalizes today's `InitOutBuffer` ([scheduler_daemons.cu:203](../../../../src/scheduler_daemons.cu:203)),
-which currently propagates `func_type`/`directive_type` flat; the successor stamp adds `pc'` (and the
+which currently propagates `func_type`/`directive_type` flat; the output stamp adds `pc_out` (and the
 cached `node_kind`/`layer_idx`) plus the meta-pool selection.
 
 ### 5.2 Two-level unblocking — the load-bearing decision
@@ -447,7 +465,7 @@ A fundamental fact: **one ScoreBoard per SOP-instance; pipeline nodes span Score
 | **Inter-SOP / Pipeline** (across ScoreBoards) | pipeline nodes | **`B_READY` flip + JobIssuer pull** — the stamped PC + block status *is* the cross-node dependency |
 
 So **JobIssuer does NOT "continue" a specific buffer.** When an SOP completes, SBW flips its sink
-`B_READY` carrying `pc'`; that sink is now just another candidate in the pool. JobIssuer returns to its
+`B_READY` carrying `pc_out`; that sink is now just another candidate in the pool. JobIssuer returns to its
 fetch loop and pulls **whichever `B_READY` block its fetch policy selects** (§5.3). The waitlist is
 **never** used for cross-node deps. The next step is unblocked by **status visibility**, not by the
 dependency mechanism.
@@ -484,7 +502,11 @@ policy layered on top. **This admit/release wiring is implemented in Step 2** (S
 (`K_MAX_STUB = N_TERMINAL`) so the Legacy fallback can admit work before any program is loaded;
 `ApplySetProgram` resets it to the program-specific `K_max` stub on load (same `K_MAX_STUB` until Step 3
 computes the real value). The real `K_max` *value*
-stays an inert ≥1 stub until Step 3 supplies the per-SOP block-set (§6.4).
+stays an inert ≥1 stub until Step 3 supplies the per-SOP block-set (§6.4). **Granularity is Step-3's too
+(M2):** Step 3 wires the credit as a **per-pool free-block budget** decremented by the actual SOP block-set
+size; Step-2's scalar `fetch_sub(1)`/`fetch_add(1)` is the **bootstrap stub** — exact for the dummy
+single-sink SOPs here (a batch's block-set is one block) and unchanged by the refinement, so the Step-2
+Pipeline substrate is **agnostic to credit granularity**. (See [DESIGN_step3_sop.md](DESIGN_step3_sop.md) §8 M2.)
 See IMPLEMENT task F.
 
 Drain-priority (highest-`pc` `B_READY`) is the default fetch order. Details:
@@ -526,62 +548,94 @@ simply admits no other batch to fill the idle gap. So **Mode L = trace-where-lin
 boundaries, one batch at a time.** Mode P is exactly the variant that *does* admit another batch into that
 gap.
 
-### 5.4 Data-dependent re-gather boundaries (generic capability) — MoE TopK is the first client
+### 5.4 Data-dependent re-gather boundaries (generic capability) — Recombine
 
 The Pipeline layer must support **one** capability beyond plain successor edges, or re-batched flows with
-**heterogeneous per-row completion** deadlock: a **boundary whose next batch is gated on a data-dependent
-per-row readiness predicate**, evaluated by the next node's **fetch** (a SOP `FetchRule`), instead of by
-block-level all-rows-done.
+**heterogeneous completion** deadlock: a **boundary whose next batch is gated on a data-dependent readiness
+predicate**, evaluated by the next node's SOP-owned emit selector (`ReadyEmitSelector`, Step 3), instead of
+by block-level all-rows-done.
 
 **What the Pipeline layer provides (generic, zero domain content):**
-- per-row readiness MAY be SOP-owned state (the substrate already carries row-parallel sidecars, Step 1);
-- a **re-gather node** whose fetch admits only rows satisfying the predicate; non-ready rows stay PINNED;
+- readiness MAY be SOP-owned state computed from the row sidecars the substrate already carries (Step 1);
+- a **re-gather/emit node** whose owner-side SOP admits only units satisfying the predicate; non-ready
+  units are simply not emitted yet (their contributions have not all arrived);
+- an output-PC resolver with a default advance (`pc_out = next_pc`) and a bounded SOP override for
+  retry carriers (`pc_out = pc`). This is the substrate hook the phase-5b Attention re-batch SOP needs to
+  emit ready cohorts forward while recirculating not-yet-ready cohorts through the same regroup node;
 - this is a Pipeline boundary by §2.1 (next batch not enumerable until the predicate holds) → it gets a
   JobIssuer re-entry + the normal `B_READY`-pull advancement.
 
 **What the Pipeline layer must NOT know:** the predicate, the state shape, the accumulation rule —
-those are SOP / WorkerOP / Step-8. (Pipeline keeps treating nodes opaquely; no `top_k`, no accumulator, no
-expert concept enters the Pipeline structs or logic.)
+those are SOP / WorkerOP / Step-8. (Pipeline keeps treating nodes opaquely; no `top_k`, TP degree,
+accumulator, expert, or partition concept enters the Pipeline structs or logic.)
 
-**What Step 2 actually delivers for this (so "supported" is contractual, not aspirational):** *nothing
-re-gather-specific.* A re-gather boundary is, mechanically, **just a generic Pipeline boundary** (§2.1):
-JobIssuer re-entry on a stamped successor `pc`, `B_READY`-pull advancement, opaque `node_kind`. Step 2
-owes only that it does **not** bake in block-granular all-rows advancement that would foreclose per-row
-gating — i.e. advancement rides the stamped `pc` + `B_READY` (§5.2), never a "this whole block's rows are
-all done" assumption. The two pieces a real re-gather needs on top are **already owed by other steps, not
-Step 2**: the per-row readiness **`FetchRule` hook** is the SOP fetch interface (**Step 3**), and the
-**PINNED-role preservation** that keeps non-ready rows resident is **Step 1** (shipped). Step 2 adds no
-new struct field or code for re-gather; it only guarantees the advancement model leaves room for it.
+**What Step 2 actually delivers for this:** *no predicate or accumulation logic.* A completed
+re-gather/emit result is mechanically **just a generic Pipeline boundary** (§2.1): a fresh output
+DataBlock stamped with an output `pc`, `B_READY`-pull advancement, opaque `node_kind`. The default output
+`pc` is `next_pc`; an SOP may request `RecirculateCurrent` for a retry/regroup carrier. Step 2 owes only
+that it does **not** bake in block-granular all-rows advancement that would foreclose finer gating —
+advancement rides stamped `pc` + `B_READY` (§5.2), never a "this whole block's rows are all done"
+assumption. The readiness scan + emit hook is the SOP interface (**Step 3**); the contribution carriers
+are ordinary Step-1 `DataBlock`s.
+
+**Firing granularity — per sequence (the correct unit), mechanism deferred.** Recombine contributions are
+**per-token** (a token's top-k expert outputs), but the attention boundary fires **per-sequence**: a
+sequence enters the next attention only when **all its tokens** have completed Recombine. The fire signal
+is therefore **per-sequence — NOT per-`DataBlock`, NOT per-token.** Firing a re-gather on a per-`DataBlock`
+"all rows `B_READY`" signal is **wrong**: a recombine output block may hold partial or mixed sequences, so
+attention would run on incomplete sequences. MoE skew + FFN re-batching already give a *partial, minimal*
+sequence-level re-batching for free (short sequences complete sooner), but a **well-guaranteed per-sequence
+ready signal does not yet exist**. Step 2 only guarantees the advancement model leaves room for sub-block
+gating; the per-sequence ready rule (and any more aggressive ready-sequence regrouping that breaks
+original-batch cohesion) is **deferred to phase 5b** (D3.6).
+
+**Trigger and publication (no retained/reserved status).** The Recombine accumulator is an ordinary
+`B_FILLING` sink (invisible to source/sink claims while filling); the owner-side Recombine SOP is triggered
+by arrived contribution blocks (`B_READY`, JobIssuer-visible) or by its window/watermark policy, sums them
+in, and SBW publishes the accumulator `B_READY` on scoreboard completion (`finished == expected`, Step-3
+M3). No `B_RESERVED`/`JoinMeta`/retained anchor (D1.15).
 
 **Why it is a Pipeline concern at all:** block-granular all-rows advancement head-of-line-blocks and can
-deadlock under re-batching (a block bundling a 1-expert row with a 3-expert row waits on the slow one);
-per-row predicate gating does not. So the substrate must *support* per-row readiness gating — and must not
-bake in any particular predicate.
+deadlock under re-batching; finer predicate gating does not. So the substrate must *support* readiness
+gating below whole-block granularity — and must not bake in any particular predicate.
 
-**First client — MoE TopK (realized in Step 8, NOT here):** predicate = `completion == top_k`; state =
-per-home-row accumulator + counter; Combine contributes weighted expert outputs; the re-gather = the home
-re-gather; works for traditional + AFD. Full mechanics, the transport (correctness-first `ContribBlock` +
-home-side local accumulate), and the deadlock-freedom argument live in **Step 8 §2c / D8.2** and **D2.12**.
-This section only fixes the *capability* the Pipeline layer owes its clients — the MoE specifics stay in
-Step 8 (see the §7 ripple note).
+**Recombine clients (realized in Step 8, NOT here):** MoE TopK — `expected = top_k (+ shared/residual)`,
+`op = weighted_sum`, `key = seq_id`/`BackRoute`; TP — `expected = tp_degree`, `branch_id = partition id`,
+`op = sum`/slice-assemble+sum. Full mechanics + correctness-first contribution transport live in
+**Step 8 §2c / D8.2** and **D2.12**. This section only fixes the *capability* the Pipeline layer owes.
 
 ### 5.5 Mode P layout sensitivity & device statefulness
 
 Mode P's "treat-as-finished once all remaining jobs reach the device-leaving boundary" is correct **iff
-the device is stateless for the departing batch** — i.e. it holds no **home obligation**. A device is
-stateful only under `ResidentHome` (the PINNED home slot holding the residual + `TokenId`, waiting for the
-return — Step 1); under `TravellingIdentity` (AFD / meshed) a departing batch leaves nothing behind. So
-Mode P's added latency, if any, comes only from a *return* contending with a freshly-admitted batch:
+the device holds no inbound obligation for the departing batch** — i.e. the batch does not return here.
+Whether it returns is a **program-path** property, not a substrate mode: a **zig-zag** path (`A→FFN→A`, the
+Recombine output addressed back to the origin device) returns; a **forward** path does not. So Mode P's
+added latency, if any, comes only from a *return* contending with a freshly-admitted batch:
 
-| Layout | Data returns to same device? | Mode P latency cost |
+| Path / layout | Returns to same device? | Mode P latency cost |
 |---|---|---|
-| **Fully disaggregated / meshed** | No — **stateless** for the departed batch | **none** — admitting new is pure win |
-| **Symmetric (DP-attn + EP/TP-FFN)** | "leaves," but reciprocal **inbound** work fills the bubble | **none** — Mode P ≈ Mode L (aggregate on-device work never empties) |
+| **Forward (meshed / layer-per-device)** | No | **none** — admitting new is pure win |
+| **Symmetric (DP-attn + EP/TP-FFN), zig-zag** | "leaves," but reciprocal **inbound** work fills the bubble | **none** — Mode P ≈ Mode L (aggregate on-device work never empties) |
 | **Partial disaggregation (attn-group ↔ FFN-group)** | Yes — bounces between two groups | **possible** — the returning batch contends with the newly-admitted one |
 
-This is the scheduling-side reflection of Step 1's sidecar policies: `ResidentHome` ⇒ stateful device ⇒
-Mode P pays only when a partial-disaggregation return contends; `TravellingIdentity` ⇒ stateless device ⇒
-Mode P is free.
+So the device-statefulness axis is just: does this batch's program path **return here (zig-zag)** or **flow
+forward**? Mode P pays only when a zig-zag return contends; a forward path makes Mode P free.
+
+**Deployment layout is load-time configuration, not mid-flight adaptation.** The loaded
+`PipelineProgram`/SOP set declares, per Recombine boundary, the destination — origin device (zig-zag) or a
+forward device:
+
+| Deployment layout | Recombine destination |
+|---|---|
+| TP attention + EP/TP FFN | zig-zag back to the attention-owned device |
+| Attn group ↔ FFN group pingpong | zig-zag back to the owning group (a load-time owner-group id) |
+| Layer-per-device / meshed pipeline | forward to the next device |
+
+The substrate does not choose a topology at runtime. It provides fixed capabilities (`BlockRef`, sidecars,
+`seq_id` key, stale guards); the loaded program selects each boundary's Recombine destination. An **owner
+group id** is a device-set index from the loaded deployment program — a load-time placement label, not
+dynamic routing state. Hardware layout is assumed stable for the lifetime of an in-flight program and
+changes only under the quiesced program-swap protocol.
 
 ---
 
@@ -671,7 +725,7 @@ unroll-overflow bounds) reject a bad program with `InvalidPayload`, exactly as a
 | Temporary-blockage spin (odd window) | **reuse as-is** |
 | Load-time validation gate | **generalize** to node_kind/`next_pc`/terminal/unroll-overflow checks (active); `K_max≥1` is an inert stub until Step 3 (§6.4) |
 | Registered object | **new shape**: flat `pc`-program (`steps[]`, foldable replay) vs flat stage list |
-| `InitOutBuffer` propagation | **add** successor stamp `pc'` + meta-pool selection |
+| `InitOutBuffer` propagation | **add** output-PC stamp (default successor `pc'`, SOP recirculation override) + meta-pool selection |
 | Admission credit `DeviceConfig.credits` (device_config.cuh:101, Step-1 reserved inert) | **back + init** to a nonzero bootstrap default (`K_MAX_STUB = N_TERMINAL`) so Legacy fallback can run before any program load; `ApplySetProgram` resets it to the program-specific `K_max` stub on load (same `K_MAX_STUB` until Step 3 computes the real value); **wire** admit (`fetch_sub`) / release (`fetch_add`) per `sched_mode` (§5.3) |
 
 ### 6.6 Cross-device update coherence — decided, reserved for implementation
@@ -706,21 +760,23 @@ control surface (OVERVIEW §1.4) as its natural hook; no in-flight hot-swap mode
 
 | File | Change |
 |------|--------|
-| `include/config.cuh` | add `MAX_BLOCK_CLASS = 64` |
+| `include/config.cuh` | raise `MAX_BLOCK_CLASS` from the Step-1 placeholder (`16`) to the Step-2 registry cap (`64`) |
 | `include/buffer_types.cuh` | add `PipelineProgram`, `Step`; add **`uint32_t pc`** field on `DataBlock` (advancement authority; default `INVALID_PC` sentinel; `block_class`/`layer_idx` become caches of `program[pc]`); keep `PipelineDescriptor` until Step 3 migrates SOP out (coexistence precedence §4) |
 | `include/config.cuh` | also add `MAX_PROGRAM_STEPS` (unrolled program cap) and `INVALID_PC = 0xFFFFFFFF` |
 | `include/device_config.cuh` | add `PipelineProgram* program` (HBM, versioned — D2.2) alongside existing `pipeline` |
 | `src/coordinate_daemons.cu` | add `ApplySetProgram` (seqlock writer + active validation + folded-replay unroll; `K_max≥1` is an inert stub §6.4), wire into `DecodeHostCommand` |
-| `src/scheduler_daemons.cu` | program snapshot reader (`program[pc]`); JobIssuer computes successor `pc'` + stamps sink in `InitOutBuffer`; terminal handling; **drain-priority fetch** (Mode T, highest-`pc` `B_READY`) + **traced fetch** (Mode L); **credits admit/release wiring** (`fetch_sub` on stage-0 admit / `fetch_add` on batch-complete, §5.3). Mode P = spec-only (deferred to Step 8, §5.3) |
+| `src/scheduler_daemons.cu` | program snapshot reader (`program[pc]`); JobIssuer computes the default successor `pc'`, applies any SOP output-PC policy, and stamps the sink in `InitOutBuffer`; terminal handling; **drain-priority fetch** (Mode T, highest-`pc` `B_READY`) + **traced fetch** (Mode L); **credits admit/release wiring** (`fetch_sub` on stage-0 admit / `fetch_add` on batch-complete, §5.3). Mode P = spec-only (deferred to Step 8, §5.3) |
 | `include/buffer_types.cuh` (`RuntimeConfig`) | add `sched_mode ∈ {T, L, P}`, **default `T`** (the norm, D2.11; runtime-switchable via `UpdateConfig`); `ConfigField` enum entry |
 | `include/device_config.cuh` (`DeviceConfig`) + `src/device_agent.cu` | back + init the **already-declared** `DeviceConfig.credits` atom ([device_config.cuh:101](../../../../include/device_config.cuh), device-scope, Step-1-reserved inert) to a nonzero bootstrap default (`K_MAX_STUB = N_TERMINAL`) so Legacy fallback can run before `SetProgram`; `ApplySetProgram` resets it to the program-specific `K_max` stub at program load (same `K_MAX_STUB` until Step 3 computes the real value); admit/release wired in `scheduler_daemons.cu` |
 | host command path | a `SetProgram` command (extend `HostCommandType` + payload; folded section-list form, fits `CMD_PAYLOAD_BYTES` §6.1) + `host_scheduler` method |
 | `tests/` | dummy-SOP transition test; meta-pool selection test; mode-T/L advancement test (Mode P deferred) |
 
-> **Step-8 ripple (not Step-2 code, recorded so it is not lost).** The §5.4 MoE TopK join needs: a
-> **per-home-row completion counter + accumulator** (Step 1 `BackRoute` lacks it), commutative-accumulate
-> Combine, and a home re-gather `FetchRule`. Step 2 establishes the *advancement framework*; these land in
-> Step 8 / SOP.
+> **Step-8 ripple (not Step-2 code, recorded so it is not lost).** The §5.4 Recombine client needs:
+> ordinary contribution `DataBlock`s (no retained anchor — D1.15), a `B_FILLING` accumulator whose
+> scoreboard `expected` = the key's contribution count, commutative contribution accumulation, the
+> `ReadyEmitSelector` emit hook, `OutputPcPolicy` for default-advance vs retry-recirculate outputs, and
+> the **per-sequence** ready rule (realized in phase 5b, D3.6).
+> Step 2 establishes the *advancement framework*; these land in Step 8 / SOP.
 
 ---
 
@@ -782,7 +838,7 @@ IMPLEMENT file.
 - **D2.7 — reuse the existing seqlock + per-batch snapshot (decided 2026-06-20).** Registration/update is
   a generalization of in-code machinery (`HostCommandQueue` + `HostCommandDecoder` + seqlock version +
   per-batch snapshot freeze into the scoreboard), not new infrastructure (§6). Step 2 changes only the
-  registered object's shape and adds the successor stamp.
+  registered object's shape and adds the output-PC stamp.
 - **D2.8 — no collective communications (verified 2026-06-20).** Every 5a boundary is a local reduction
   or a P2P scatter/gather; dispatch's all-to-all *shape* is N P2P bulk writes, not a collective. AllReduce
   only with TP (out of 5a scope). The Pipeline model carries no collective concept (§2.4).
@@ -801,20 +857,24 @@ IMPLEMENT file.
   or none are running. **Not** when its data has physically left (that is too slow and wastes the next
   batch's prep): reaching the leaving boundary is equivalently sufficient since nothing more will be issued
   for it on this device. Returns re-enter via drain-priority pull. Fills the off-device bubble Mode L
-  wastes, bounded below Mode T. Correct without latency cost **iff the device is stateless for the departing
-  batch** — i.e. no `ResidentHome` home obligation. Latency cost only under **partial disaggregation**
-  (return contends with the new batch); none for meshed/AFD (stateless) or symmetric (inbound fills the
-  bubble). Surfaces the **device-statefulness** axis: stateful only under `ResidentHome` (PINNED home
-  slot), stateless under `TravellingIdentity`. P = **Pipelined** (software-pipelining batches across the
-  leaving boundary). (§5.3, §5.5)
-- **D2.12 — Pipeline provides data-dependent per-row re-gather boundaries; MoE TopK is the first client
-  (decided 2026-06-20).** Generic capability (Pipeline layer): a re-gather node whose fetch admits only
-  rows satisfying a **SOP-owned per-row readiness predicate** (non-ready stay PINNED); a Pipeline boundary
-  by §2.1. Pipeline carries **no** predicate/state/accumulation — those are SOP/Step-8. This is required
-  because block-granular all-rows advancement deadlocks under re-batching. **First realization (Step 8,
-  not Pipeline):** predicate `completion == top_k`, per-home-row accumulator + counter, commutative Combine
-  contributions, the home re-gather; correctness-first `ContribBlock` transport. Needs a per-home-row
-  counter Step 1 lacks (gap → Step 8 §2c / D8.2). (§5.4)
+  wastes, bounded below Mode T. Correct without latency cost **iff the batch's program path does not return
+  to this device** — a **forward** path leaves nothing behind; a **zig-zag** path (`A→FFN→A`) returns.
+  Latency cost only under **partial disaggregation** (return contends with the new batch); none for forward
+  meshed paths or symmetric (inbound fills the bubble). Surfaces the **device-statefulness** axis:
+  zig-zag-return vs forward program path. P = **Pipelined** (software-pipelining batches across the leaving
+  boundary). (§5.3, §5.5)
+- **D2.12 — Pipeline provides data-dependent re-gather boundaries; Recombine is the first client family
+  (decided 2026-06-20; generalized 2026-06-23; retained-anchor substrate dropped 2026-06-25).** Generic
+  capability (Pipeline layer): a re-gather/emit node whose SOP-owned selector publishes only units
+  satisfying a **readiness predicate**; a Pipeline boundary by §2.1. Pipeline supplies the default
+  default successor stamp and permits a bounded `RecirculateCurrent` output-PC policy for retry carriers, but
+  carries **no** predicate/state/accumulation — those are SOP/Step-8. Required because block-granular
+  all-rows advancement deadlocks under re-batching. **First realizations (Step 8, not Pipeline):** MoE (`expected = top_k +
+  optional shared/residual`, weighted sum, `seq_id` key) and TP (`expected = tp_degree` or coverage mask,
+  sum/slice assemble) via **ordinary contribution `DataBlock`s + a `B_FILLING` accumulator** (no retained
+  anchor — D1.15) and correctness-first `ContribBlock` transport. The attention fire signal is
+  **per-sequence**; its mechanism (Attention re-batch SOP) is **phase 5b**, not 5a — 5a verifies MoE with
+  injected independent post-attention vectors. (§5.4, Step 8 §2c / D8.2, ../phase5b/README.md)
 - **D2.13 — SOP keyed by `node_kind`; `pc` is the advancement authority; `layer_idx` = weights (decided
   2026-06-20; restated for flat-`pc`).** `SopFor` takes `node_kind = program[pc].node_kind` alone;
   `program[pc].layer_idx` selects `WeightRef.layer_idx` in the WorkerOP wrapper. No layer-loop, no
@@ -837,7 +897,7 @@ IMPLEMENT file.
   5a so the same `pc` never means different steps on different devices. (§3, §6.6.)
 - **D2.16 — what Step 2 validates, the dummy-SOP form, and the bring-up vertical slice (decided
   2026-06-22).** Step 2's contract is the **JobIssuer progression loop** (fetch-by-mode → admit-by-credit
-  → resolve `program[pc]` → stamp `pc'` → flip `B_READY`); a **dummy SOP** is just a **value-preserving op**
+  → resolve `program[pc]` → stamp output `pc` → flip `B_READY`); a **dummy SOP** is just a **value-preserving op**
   (identity / MatSum-identity / copy-out), issued through the existing single-op path driven by the
   program — **no `SopFor`, no SOP registry in Step 2** (that is Step 3), so the Step-2→3 boundary is clean
   and Step 2 owes the SOP layer nothing. Value-preservation is the **correctness oracle**: per-token

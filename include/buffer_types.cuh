@@ -203,12 +203,12 @@ struct BlockRef {                    // logical substrate slot; address decoded 
 
 struct BackRoute {                   // per-row TRAVELLING physical route sidecar (populated Step 8)
     uint64_t batch_id;               // client/correlation key (was per-buffer request_id)
-    BlockRef home;                   // 5a home-return policy: Combine scatters back here
+    BlockRef home;                   // Recombine destination ref: origin device (zig-zag return) or forward device
     uint32_t expert_id;              // receiver-side gather tag / combine grouping key
     uint32_t kv_loc;                 // reserved for decode (5b+); 0 in prefill
 };
 
-struct TokenId {                     // per-row logical identity (resident in 5a; may travel in AFD) (D1.8)
+struct TokenId {                     // per-row logical identity — TRAVELS with the row (disaggregation/AFD; D1.8)
     uint64_t seq_id;                 // globally unique sequence id
     uint32_t pos;                    // position within the sequence (RoPE / mask / reassembly)
 };
@@ -231,7 +231,7 @@ struct DataBlock {
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)
     BackRoute* back_route{nullptr};  // per-row TRAVELLING route; into the back-route arena; nullptr in Legacy
     TokenId*   token_id{nullptr};    // per-row logical identity; into the token-id arena; nullptr in Legacy (D1.8)
-    uint32_t   n_rows_meta{0};       // valid length of both side arrays (<= pool rows_cap)
+    uint32_t   n_rows_meta{0};       // valid length for row-parallel back_route/token_id arrays (<= pool rows_cap)
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};
@@ -410,7 +410,7 @@ struct SwapExpertSlot {
     uint32_t cr_slot_idx;   // back-pointer into the Requester's CoordRequestQueue slot
     cuda::atomic<SwapExpertStatus, cuda::thread_scope_system> status{SE_EMPTY};
     // for draining stage. workers increment and decrement this value
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_act_job{0}; 
+    cuda::atomic<uint32_t, cuda::thread_scope_device> n_act_job{0};
 };
 
 struct SwapExpertMap {

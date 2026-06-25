@@ -13,6 +13,8 @@
 - [ ] JobIssuer CAS-claims a peer `B_CLEANED→B_FILLING` block (uses Step-1 CAS).
 - [ ] Backpressure: claim-fail → defer group (D7.1, no hard block).
 - [ ] `BuildTileCtx`/`Job.output` resolves to peer base + tile offset.
+- [ ] Trace `DataBlock.count` scope boundary: keep it device-scope for local regroup; use static offsets
+      or a separate system-scope cursor for any peer-owned row placement.
 
 ### C. Completion ordering
 - [ ] `__threadfence_system()` in worker before done-count (`workers.cu`).

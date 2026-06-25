@@ -1,12 +1,22 @@
 # Phase 5a · Step 1 — Data substrate (progress)
 
-**Status: COMPLETE — docker compile gate green (sm_80 + sm_89) and GPU-verified on L20X-4 (datablock_test 8/8; phase4-e2e RC=0 ×2 shutdown-clean after the hang fix; ipc-e2e ALL PASS). See §K.**
+**Status: UNFINISHED — NOT frozen** (v1 substrate GPU-verified, but the reserved `ContribCount` ABI is
+not yet in code; coding paused until Steps 1–6 docs are done, docs-first 2026-06-25). **D1.15 reshaped
+(2026-06-25).** The 2026-06-19 Step-1 substrate remains GPU-verified
+on L20X-4 (datablock_test 8/8; phase4-e2e RC=0 ×2 shutdown-clean after the hang fix; ipc-e2e ALL PASS).
+D1.15 became **Recombine**: **retention machinery dropped** (`JoinMeta`-as-retained-accumulator,
+`RetainPolicy`, `BlockRole::Join`, `B_RESERVED`/`B_JOINING`, `join_epoch` — **not** added), but the
+per-token **`ContribCount{expected, arrived}` counter is RESERVED** as Step-1 substrate ABI (struct + field
++ per-pool arena, inert) so the phase-5b Attention re-batch SOP adds no Step-1 fields. Shipped v1 does
+**not** yet carry `ContribCount` → it is the **one open Step-1 item** (unchecked below). 5a combine is
+batch-cohesive (scoreboard `expected`). See §K for the v1 evidence.
 Design: [DESIGN_step1_data_substrate.md](DESIGN_step1_data_substrate.md).
 Implementation notes: [IMPLEMENT_step1_data_substrate.md](IMPLEMENT_step1_data_substrate.md).
 
 ## Implementation status (2026-06-19, branch `phase5a_step1`)
 
-Done (all of A–J except the explicitly Step-2/3-deferred admission wiring):
+Done for the 2026-06-19 v1 substrate (all of A–J except explicitly unchecked items and Step-2/3-deferred
+admission wiring):
 - `DataBlock` + `BlockClass`/`BlockRole`/`BlockRef`/`BackRoute`/`TokenId` and the weight/resource/map
   ABI reservations (`WeightRef`/`TensorDesc`/`WeightPool`/`ResourceSlot`/`ExpertLocationMap`) added to
   [buffer_types.cuh](../../../../include/buffer_types.cuh); `ScoreBoard.input/output` → `DataBlock*`.
@@ -23,6 +33,17 @@ Done (all of A–J except the explicitly Step-2/3-deferred admission wiring):
 - Daemon/IO wiring renamed to the new fields (`expert`→`expert_id`, `ti/to`→`term_in/term_out`,
   `ibuf`→`work_pool[..]->matrix`); `coordinate_daemons.cu` hotspot scan reads `term_in`.
 - New gate [tests/datablock_test.cu](../../../../tests/datablock_test.cu) + `make datablock-test`.
+
+D1.15 reshaped (2026-06-25): the combine mechanism is **Recombine**. Two parts:
+- **retention machinery NOT added** (dropped): `BlockRole::Join`, `RetainPolicy`,
+  `JoinMeta`-as-retained-accumulator, `join_meta`/`n_join_meta`/`retain_policy`, join-meta arenas,
+  `B_RESERVED`/`B_JOINING`, `join_epoch`;
+- **per-token counter RESERVED (Step-1 ABI, inert, the one open item):** `ContribCount{expected, arrived}`
+  struct + `DataBlock.contrib_count` field + per-pool arena, row-parallel (length = `n_rows_meta`); wired+run
+  by the phase-5b Attention re-batch SOP. **Not in shipped v1 yet.**
+- `n_rows_meta` covers `BackRoute`/`TokenId`/`ContribCount` (all row-parallel);
+- Recombine (Step 3/8) sums contributions into an ordinary `B_FILLING` accumulator published `B_READY` on
+  scoreboard completion (`finished == expected`, M3). Per-sequence re-batch is phase 5b (D3.6).
 
 Scoping note (control-flow constraint): a literal single-terminal-pool merge of `ti`+`to` breaks the
 Legacy path (a merged pool can't distinguish fresh-input `B_READY` from done-output `B_READY` without the
@@ -52,9 +73,12 @@ was publickey-denied).
 
 ### A. Types
 - [x] Add `BlockClass` enum (`Legacy = 0`, `uint16_t`) + `BlockRole` enum (`Source/Sink/Scratch/Pinned`) to `buffer_types.cuh`.
+- [x] **D1.15 — retention dropped:** `BlockRole` stays `{Source, Sink, Scratch, Pinned}` — no `Join`, no `RetainPolicy`.
 - [x] Add `BlockRef` (`device_id, pool_id, dblock_id, row_id, slot_epoch`) + `BackRoute` (`batch_id, home: BlockRef, expert_id, kv_loc`) — travelling logical slot sidecar resolved by substrate.
 - [x] Add `TokenId` struct (`seq_id, pos`) — logical identity side array; `seq_id` is globally unique.
+- [ ] **D1.15 — reserve `ContribCount{expected, arrived}` struct (inert)** — per-token Recombine counter; wired+run by phase-5b re-batch SOP. Not in shipped v1.
 - [x] Define `DataBlock` (fields per design §2); add arena descriptor fields (`pool_id`, `dblock_id`, `matrix_offset_bytes`, `token_col_cap`, `slot_epoch`), `token_id` ptr, and `n_rows_meta`; keep legacy `func_type`/`directive_type`/`request_id`.
+- [ ] **D1.15 — add `DataBlock.contrib_count` (`ContribCount*`, `nullptr` until 5b)**, row-parallel; `n_rows_meta` covers it. No `join_meta`/`n_join_meta`/`retain_policy` (retention dropped).
 - [x] Add substrate address resolver helpers: `ResolveBlockMeta(BlockRef)`, `ResolveBlockMatrix(BlockRef)`, `ResolveRowPtr(BlockRef, col)`.
 - [x] Remove `TokenInBuffer` / `TokenOutBuffer`; update `ScoreBoard.input/output` → `DataBlock*`.
 - [x] Reserve substrate ABI structs in `buffer_types.cuh`: `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`, `ExpertLocationEntry` / `ExpertLocationMap` (no loader or migration behavior in this step).
@@ -68,7 +92,12 @@ was publickey-denied).
 - [x] Allocate one contiguous HBM matrix arena per pool; hand-initialize each `DataBlock` descriptor with `pool_id`, `dblock_id`, `matrix_offset_bytes`, and `matrix = arena + offset`.
 - [ ] Back-route arena (per pool) `cudaMalloc(BackRoute[N_blocks * rows_cap])` (rows_cap = `N_BATCH_ROW` terminal, `SLAB_ROWS` work); wire `block.back_route`. **Partial:** work-pool `DataBlock`s are wired; terminal term-in arena exists but terminal descriptors are not wired yet.
 - [ ] Token-id arena (per pool) `cudaMalloc(TokenId[N_blocks * rows_cap])`; wire `block.token_id`. **Partial:** work-pool `DataBlock`s are wired; terminal term-in arena exists but terminal descriptors are not wired yet.
-- [x] Size `N_WORK_SLABS` ≥ `K_max·per_batch_demand` for the **MoE** profile + "≥1 expert-FFN fits" floor.
+- [ ] **D1.15 — allocate `ContribCount` arena** (per pool, row-parallel like back-route/token-id); wire
+      `block.contrib_count` (inert/`nullptr` until 5b). No retained join-meta arena (retention dropped).
+- [x] Size `N_WORK_SLABS` to the Step-1 legacy floor (`MAX_BARRIER_FREE_DEPTH + 1`) so existing
+      multi-stage paths remain runnable.
+- [ ] Retune `N_WORK_SLABS` to the real `K_max·per_batch_demand` MoE/TP value once Step 2/3 block-set
+      claims compute the demand.
 - [x] Reserve `WeightPool` capacity constants as HBM capacity caps; loader/manifest fills `TensorDesc` in Phase 5.2.
 
 ### D. Daemon wiring
@@ -76,11 +105,14 @@ was publickey-denied).
 - [x] `InitOutBuffer` / `InitScoreboard` field renames + carry `block_class`/`layer_idx` (defaults).
 - [x] Set sink `token_row_n`/`token_col_n` at claim time (§5); legacy = once.
 - [x] `ScoreBoardWatcher` flip/clean path on `DataBlock`.
+- [x] **D1.15 dropped:** no retained-anchor cleanup path. Recombine's accumulator is an ordinary
+      `B_FILLING` sink (already invisible to `B_READY`/`B_CLEANED` claims), published on scoreboard
+      completion; ordinary release applies; only `slot_epoch` is validated.
 - [x] Legacy scratch ring carved from `pool[]` (full per-SOP claim is Step 3).
 
 ### E. Meta-pools (§3c) + credits field reservation (§3d)
 - [x] Two-pool meta allocation: **terminal pool** struct array in pinned-mapped DRAM (`cudaHostAllocMapped`); single **HBM work pool** for internal + `Reception` (HBM is globally P2P-enabled — no separate P2P regime). Matrix arenas are HBM.
-- [x] Two meta-placement regimes established (terminal: pinned DRAM, work: HBM); selection logic rides Step-2 successor stamp (not implemented in Step 1).
+- [x] Two meta-placement regimes established (terminal: pinned DRAM, work: HBM); selection logic rides Step-2 output-PC stamp (not implemented in Step 1).
 - [x] **Reserve** the inert `credits` field + size pools so `K_max ≥ 1` is satisfiable.
 - [ ] **(Step 2/3, not Step 1)** admit/release wiring (`fetch_sub`/`fetch_add`), `K_max` compute, load-time assert — pipeline phenomenon, wired with Pipeline/bootstrap (OVERVIEW §1.5).
 
@@ -91,7 +123,7 @@ was publickey-denied).
 
 ### G. Host interface
 - [x] `DataFeeder` / `MonitorAndMoveData*` in `src/io_interface.cu` write `DataBlock` matrix/status and legacy metadata fields.
-- [ ] Feeder stamps `token_id[r] = {globally_unique_seq_id, pos}` at model ingest + sets `n_rows_meta` (resident under 5a home-return policy).
+- [ ] Feeder stamps `token_id[r] = {globally_unique_seq_id, pos}` at model ingest + sets `n_rows_meta` (`seq_id` is the Recombine gather key + per-sequence fire-signal input).
 - [ ] Host claims a `B_CLEANED` block by CAS (mirror device claim). Current host path uses load/store; device `FetchBuffer` claims use CAS.
 
 ### H. Weight/resource substrate placeholders
@@ -113,6 +145,8 @@ was publickey-denied).
       across `N_EXPERTS` slabs of `SLAB_ROWS`; `count` cursor fills + overflow→next-window; rows conserved.
 - [x] Host-boundary meta in pinned-mapped DRAM survives the rotation handshake zero-copy (no `cudaMemcpy` of status).
 - [x] Sidecar preservation unit: packing/regroup copies `BackRoute` + `TokenId` under the same row permutation and exercises stale `BlockRef.slot_epoch` rejection predicate; release-time `slot_epoch` bump remains pending in IMPLEMENT §C.
+- [x] **D1.15 dropped:** no retained-Join tests (that substrate is gone). Recombine correctness is a
+      Step-3/8 gate over an ordinary `B_FILLING` accumulator + scoreboard `expected`.
 - [x] Single-shot peer decode: `ResolveRowPtr` on a peer `BlockRef` matches a known layout from arena-base table + arithmetic alone (no remote descriptor read).
 - [x] *(admission/deadlock is NOT a Step-1 test — pipeline phenomenon, Step 2/3)*
 - [x] `Makefile` target `datablock-test` (single-call nvcc build like `expert-ffn-test`).
@@ -151,6 +185,9 @@ Architectural decisions and D-numbered rationale live only in
 - This step must NOT change scheduler control flow or the one-Job-one-tile invariant — structures +
   claim mechanism only. If a change here needs JobIssuer logic edits beyond field renames, stop and
   re-scope.
+- D1.15 reshaped (2026-06-25): retention machinery is dropped (no Join/RetainPolicy/B_RESERVED), but the
+  per-token `ContribCount` counter is **reserved** Step-1 ABI (inert) — the one open Step-1 item, not in
+  shipped v1 yet; the phase-5b re-batch SOP wires+runs it.
 - Weight/map additions in this doc are substrate ABI reservations unless the checklist says otherwise.
   Loader, adapter manifest, real expert migration rewiring, and dispatch-plan population land in their
   later phase/step gates.

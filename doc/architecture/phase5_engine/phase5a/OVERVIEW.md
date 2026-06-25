@@ -69,30 +69,35 @@ TAPID keeps no fixed batch: tokens flow and rebatch inside the pipeline (dispatc
 across devices, returned + reassembled). A per-*buffer* correlation key can't track one token. Identity
 splits by **how it moves**:
 
-**A. Resident logical identity — pinned to the home slot, NEVER travels**
+**A. Logical identity — TRAVELS with the token (`TokenId` sidecar)**
 ```
 seq_id   : which sequence
 pos      : position within the sequence
 ```
-Set once by the feeder at ingest; held at the home slot for the **whole forward pass** (Combine returns
-results to `home_row` → the next layer's attention reads the same row → identity persists). Read only by
-**attention** (RoPE position + intra-sequence mask) and **final output** (reassembly). Does **not** ride
-the dispatch bus — expert FFN is per-token, position-agnostic.
+Set once by the feeder at ingest. **Updated 2026-06-25 (disaggregated deployment):** identity **travels
+with the row** as a packing-preserved per-row sidecar (sibling to the back-route arena) — because under
+attention↔FFN disaggregation the **next attention runs on a different device than the home slot**, so
+identity cannot be left resident at home. Read by **attention** (RoPE position + intra-sequence mask),
+the **Recombine / re-batch SOP** (`seq_id` = contribution gather key + per-sequence fire signal), and
+**final output** (reassembly). *(Earlier model: resident-at-home / never-travels — correct only when the
+next attention is co-located with the home slot; disaggregation breaks that, so identity joins the wire.)*
 
-**B. Travelling return address — rides dispatch, consumed by Combine**
+**B. Travelling return address — rides dispatch, consumed by Combine (`BackRoute` sidecar)**
 ```
 home_device : originating device
 home_row    : slot to write the result back to
 expert_id   : receiver-side gather tag
 ```
-The **only** per-token payload on the wire → bulk-send stays tiny and skew-robust.
+Per-token physical routing; bulk-send stays tiny and skew-robust.
 
-**Reassembly needs no travelling position.** Combine scatters the result to `home_row`; `home_row`
-already encodes order; the slot already knows `(seq_id,pos)`. Reassembly = read home slots sorted by
-`(seq_id,pos)` at output.
+**Reassembly.** Combine sums each token's contributions into its `seq_id`/`BackRoute`-keyed accumulator;
+output reads completed rows sorted by the travelled `(seq_id,pos)`. The home slot still anchors a
+zig-zag-return layout, but the **travelled identity** is what lets a **forward / disaggregated** layout
+re-batch by sequence on whatever device runs the next attention.
 
-**Daemon law:** daemons move rows by **physical address only** — identity-agnostic. Logical identity is
-slot-resident metadata, read only by the ops that need it. No daemon threads `seq_id`/`pos`.
+**Daemon law (unchanged):** daemons move rows by **physical address only** — identity-agnostic. `TokenId`
+rides as an **opaque passenger** (copied under packing, exactly like `BackRoute`); no daemon **interprets**
+or threads `seq_id`/`pos` — only attention / re-batch / output read it.
 
 ### 1.2 Wheel 1 — Job Handling
 
@@ -186,7 +191,7 @@ to retract/drain. The refactor only moves the per-type policy leaves into the re
 **Identity taxonomy (no overloaded `request_id`):**
 ```
 batch_id          external / client batch identity
-seq_id, pos       per-token logical identity (resident; §1.1.1)
+seq_id, pos       per-token logical identity (travelling — `TokenId` sidecar; §1.1.1)
 home_dev, row     per-token return address (travelling; §1.1.1)
 job_id            issued-job identity
 coord_req_id      coordination request demand identity
@@ -430,7 +435,8 @@ realization lands with Step 7 (Channel).
 - CoordTransportService scope = **managed** transports only; direct-access P2P is caller-inline via
   substrate `PeerWrite` (worker/wrapper for the data plane's `WriteRemote`; Provider Daemon for the
   control plane, after a validated `DirectWriteIntent`).
-- Per-token `(seq_id,pos)` does **not** travel the dispatch bus (slot-resident).
+- Per-token `(seq_id,pos)` **travels** as the `TokenId` sidecar (disaggregation needs identity on the
+  device that runs the next attention; §1.1.1) — but daemons still never **interpret** it (opaque passenger).
 - Daemons are **identity-agnostic** (physical rows only).
 - Coordination is **service-level**: **compute-body-agnostic** but **resource-type-aware** (expert
   weights / KV blocks / slots); EPLB + KV migration are realizations, not exceptions.
@@ -476,6 +482,8 @@ realization lands with Step 7 (Channel).
 - [../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) — MoE compute design; input to Step 4.
 - [../GOVERNANCE.md](../GOVERNANCE.md) / [../PROGRESS.md](../PROGRESS.md) — phase-level.
 
-> **Per-step files not yet reconciled.** The step DESIGN/PROGRESS files still use the old framing
-> (single CoordOp, `request_id`, Step 5/6 split). This overview supersedes them for the three-wheel
-> model, the contract set, and the identity taxonomy; reconciling them is the next pass.
+> **Per-step files partially reconciled (updated 2026-06-25).** Steps 1–3 are reconciled on the substrate,
+> identity (TokenId **travels**), terminology, and D1.15 axes. **Steps 4–8 still use the old framing**
+> (single CoordOp, the `request_id` legacy field, the old Step 5/6 split). This overview supersedes the
+> still-unreconciled parts for the three-wheel model, the contract set, and the identity taxonomy;
+> reconciling Steps 4–8 is the next pass.

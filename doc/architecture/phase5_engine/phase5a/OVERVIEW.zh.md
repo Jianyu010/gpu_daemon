@@ -47,24 +47,24 @@ Phase 5a 将 TAPID 从一组临时拼装的调度器/运行时部件，推进为
 
 TAPID 不保留固定 batch：token 在 pipeline 内流动并重新分批（按 expert dispatch、跨设备 regroup、返回并 reassemble）。per-*buffer* 的 correlation key 无法追踪单个 token。身份按照**移动方式**拆成两类：
 
-**A. Resident logical identity - 固定在 home slot，永不随数据移动**
+**A. Logical identity - 随 token 一起移动（`TokenId` sidecar）**
 ```
 seq_id   : 哪条 sequence
 pos      : sequence 内的位置
 ```
-由 feeder 在 ingest 时设置一次；在**整个 forward pass** 中保存在 home slot（Combine 将结果返回到 `home_row` -> 下一层 attention 读取同一行 -> 身份持续存在）。只有 **attention**（RoPE position + intra-sequence mask）和**最终输出**（reassembly）读取它。它**不**搭乘 dispatch bus - expert FFN 是 per-token 的，与位置无关。
+由 feeder 在 ingest 时设置一次。**2026-06-25 更新（disaggregated 部署）：** 身份**随行移动**，作为 packing 保留的 per-row sidecar（与 back-route arena 并列）—— 因为在 attention↔FFN 解耦部署下，**下一层 attention 运行在与 home slot 不同的设备上**，身份不能留在 home。读取方：**attention**（RoPE position + intra-sequence mask）、**Recombine / re-batch SOP**（`seq_id` = contribution gather key + per-sequence fire signal）、以及**最终输出**（reassembly）。*（旧模型：resident-at-home / 永不移动 —— 仅当下一层 attention 与 home slot 同设备时成立；disaggregation 打破了这一点，所以身份上线。）*
 
-**B. Travelling return address - 随 dispatch 移动，由 Combine 消费**
+**B. Travelling return address - 随 dispatch 移动，由 Combine 消费（`BackRoute` sidecar）**
 ```
 home_device : 来源设备
 home_row    : 写回结果的 slot
 expert_id   : 接收端 gather tag
 ```
-这是线上**唯一**的 per-token payload -> bulk-send 保持很小，并且对 skew 足够稳健。
+per-token 物理路由；bulk-send 保持很小，并且对 skew 足够稳健。
 
-**Reassembly 不需要移动中的 position。** Combine 将结果 scatter 到 `home_row`；`home_row` 已经编码了顺序；slot 自己已经知道 `(seq_id,pos)`。Reassembly = 输出时按 `(seq_id,pos)` 排序读取 home slots。
+**Reassembly。** Combine 将每个 token 的 contributions 按 `seq_id`/`BackRoute` key 累加到 accumulator；输出按移动过来的 `(seq_id,pos)` 排序读取完成的行。home slot 仍然锚定 zig-zag-return 布局，但**移动的身份**才能让 **forward / disaggregated** 布局在运行下一层 attention 的任意设备上按 sequence 重新分批。
 
-**Daemon 法则：**daemon 只按**物理地址**移动行 - 不关心身份。逻辑身份是 slot-resident metadata，只由需要它的 op 读取。没有 daemon 会传递 `seq_id`/`pos`。
+**Daemon 法则（不变）：**daemon 只按**物理地址**移动行 - 不关心身份。`TokenId` 作为**不透明乘客**随行（像 `BackRoute` 一样在 packing 下被拷贝）；没有 daemon **解释**或传递 `seq_id`/`pos` —— 只有 attention / re-batch / output 读取它。
 
 ### 1.2 Wheel 1 - Job Handling
 
@@ -122,7 +122,7 @@ CoordTrigger : ConditionType → CoordType
 **身份分类（不要重载 `request_id`）：**
 ```
 batch_id          外部/客户端 batch 身份
-seq_id, pos       per-token 逻辑身份（resident；§1.1.1）
+seq_id, pos       per-token 逻辑身份（travelling — `TokenId` sidecar；§1.1.1）
 home_dev, row     per-token return address（travelling；§1.1.1）
 job_id            issued-job 身份
 coord_req_id      coordination request demand 身份
@@ -306,7 +306,7 @@ Step 7 的依赖有个细节：**direct-P2P worker-direct-write 只需要 `1,4`*
 - RequestRecord **不是** batch request（`coord_req_id` ≠ `batch_id`）。
 - GrantOP **不**拥有 transport（只提出 `TransportAction`s 或 `DirectWriteIntent`s）。
 - CoordTransportService 的范围 = 仅 **managed** transports；direct-access P2P 由 caller inline 调用 substrate `PeerWrite`（data plane 的 `WriteRemote` 由 worker/wrapper 调用；control plane 在验证 `DirectWriteIntent` 后由 Provider Daemon 调用）。
-- Per-token `(seq_id,pos)` **不**搭乘 dispatch bus（它是 slot-resident）。
+- Per-token `(seq_id,pos)` 作为 `TokenId` sidecar **随行移动**（disaggregation 需要身份在运行下一层 attention 的设备上；§1.1.1）—— 但 daemon 仍不**解释**它（不透明乘客）。
 - Daemons **不关心身份**（只处理物理行）。
 - Coordination 是**服务级**：**compute-body-agnostic** 但 **resource-type-aware**（expert weights / KV blocks / slots）；EPLB + KV migration 是 realizations，不是例外。
 - SDK **不是**第四个 runtime subsystem。

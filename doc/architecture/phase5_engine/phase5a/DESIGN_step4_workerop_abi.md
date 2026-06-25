@@ -1,6 +1,8 @@
 # Phase 5a · Step 4 — WorkerOp ABI
 
 **Depends on:** Steps 1 (DataBlock), 3 (SOP references ops). **Status:** not started.
+**Implementation notes:** [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop_abi.md).
+**Progress:** [PROGRESS_step4_workerop_abi.md](PROGRESS_step4_workerop_abi.md).
 **First client:** the **fused 2-stage** `ExpertFFN` — two scoreboard stages `GateUpSwiGLU` (X→H) and
 `Down` (H→Y) with a `RowStripe` dep; the SwiGLU fan-in is fused *inside* stage-0's body (not a
 collapse to one stage). Already implemented as tile cores (`src/kernels/expert_ffn.cu`, verified vs
@@ -15,12 +17,21 @@ Draw the **kernel-author boundary** as **two contracts** (D1/D2), not one:
    lands; it reads `TileCtx` and produces a tile. **Intra-op kernel fusion + L1 ping-pong live inside
    the body** (e.g. the dual `accg/accu` accumulation in `GateUpSwiGLUTile`) — invisible to the
    scheduler.
-2. **Wrapper I/O** (PersistentCore, *around* the body) — **input-resolve** + **output-route**. Today
-   the wrapper already does an input map lookup (`FindExpertById`, [workers.cu:141](../../../../src/workers.cu));
-   this generalizes to a resolve mode, and **output-writing moves out of the compute func into the
-   wrapper** (today `MatrixSum` writes `job->output` itself, [matrix_sum.cu:29](../../../../src/kernels/matrix_sum.cu)
-   — that comes out). Output is selected by a job `out_mode` label: **`WriteLocal`** (local tile) /
-   **`WriteRemote`** (resolve dst from a table → scatter; Step 7/8).
+2. **Wrapper I/O** (PersistentCore, *around* the body) — **mechanical output execution only**
+   (input/weight/output-target resolution moved UP to the Step-3 `JobDecoder`, decided 2026-06-25 — see
+   [DESIGN_step3](DESIGN_step3_sop.md) §5). `JobDecoder` stamps the resolved input/weight pointers and the
+   output target descriptor/ref into the `Job`; the wrapper reads those pre-stamped fields, builds
+   `TileCtx`, and invokes the selected writer/transport. It does **not** choose destinations, consult routing
+   tables, claim remote blocks, or run the old input map lookup (`FindExpertById`,
+   [workers.cu:141](../../../../src/workers.cu) — that moves into `JobDecoder`). **Output-writing moves out of
+   the compute func into the wrapper** (today `MatrixSum` writes `job->output` itself,
+   [matrix_sum.cu:29](../../../../src/kernels/matrix_sum.cu) — that comes out). Output is selected by a job
+   `out_mode` label: **`WriteLocal`** (local target) / **`WriteRemote`** (use a pre-stamped remote target;
+   Step 7/8 supply the transport branch). **The split (decided 2026-06-25):** `JobDecoder` (Step 3) decodes
+   **every knowable pointer/ref** — inputs, weights, and the output target (local sink, peer reception block,
+   or other SOP-declared destination). The wrapper **decodes no addresses**; it performs only the intrinsically
+   execute-time residuals — `LocalScatter`'s per-row slot (atomic `count`) and the transport-primitive
+   invocation (P2P/RDMA/UB, §9 tiering). Worker = mechanical.
 
 This removes the scheduler's hardcoded square-dim and one-weight-per-expert assumptions and makes
 adding a kernel "author a `.cu` body against the ABI + pick I/O modes," not "edit the scheduler."
@@ -34,10 +45,12 @@ The body and the SOP are registered as a **pair** (Step 3). Tier 1 (this step) k
 - Scheduler reads the descriptor for per-stage dims (kills hardcoded `EXPERT_DIM_0`/`EXPERT_DIM_1`,
   e.g. [gemm.cu:23](../../../../src/kernels/gemm.cu) `K=EXPERT_DIM_0; N=EXPERT_DIM_1`, and the square
   scoreboard col arrays) and weight count.
-- **Wrapper I/O split:** a small `resolve_in` set (`None | RoutedExpert | RoutingTable`, generalizing
-  `FindExpertById`) and the two `out_mode` writers `WriteLocal`/`WriteRemote`, called by PersistentCore
-  around the body. `WriteRemote`'s dst-table + scatter mechanics are Step 7 (static) / Step 8 (dynamic);
-  Step 4 defines the **mode label + the two writer functions** and routes `WriteLocal` through them.
+- **I/O split:** input/weight resolution and output-target selection **move to the Step-3 `JobDecoder`**
+  (decided 2026-06-25, DESIGN_step3 §5). The old worker-side `resolve_in`/`FindExpertById` method is removed.
+  Step 4 keeps only the mechanical **output writer port** — the `out_mode` labels `WriteLocal`/`WriteRemote`
+  and wrapper calls around the body. `WriteRemote`'s transport implementation is Step 7 (static P2P branch)
+  / Step 8 (dynamic dispatch clients); Step 4 defines the mode label + writer interface and routes
+  `WriteLocal` through it.
 - Port `GateUpSwiGLU` + `Down` to the ABI as the first client; per-stage weight selection
   (`Wg‖Wu` for stage 0, `Wd` for stage 1) via `n_weights` + offset rule (B2/B4 from
   [../DESIGN_moe_layer.md](../DESIGN_moe_layer.md)).
@@ -46,16 +59,21 @@ The body and the SOP are registered as a **pair** (Step 3). Tier 1 (this step) k
 
 ### Out of scope
 - Tier-2 device fn-ptr registry (note it; RDC already on so it's feasible later).
-- Remote output pointers (Step 7 — `TileCtx.out()` may resolve to peer HBM there).
+- Remote transport activation and peer address maps (Step 7 — `TileCtx.out()` may point at peer HBM once the
+  pre-stamped target is materialized by the wrapper).
 - Non-FFN ops (RMSNorm/Router/Attention) — 5b authors them against this ABI.
 
-> **Abstraction note (light — settle at this step).** `out_mode = WriteRemote` is the **remote-dst
-> contract**: this step owns the mode label + the two writer functions; Steps 7/8 only supply the
-> dst-table + scatter mechanics. Design the writer so the **`device_id → transport` decision stays inside
-> the resolver/wrapper**, never in the body — `WriteRemote` should look identical to a body whether the
-> dst is local-node P2P (Step 7, 5a) or a future inter-node transport (phase 6). If that seam holds, Step 7
-> shrinks to "activate the remote branch" and inter-node is purely additive (no SOP/kernel edits). Confirm
-> here vs deferring the contract to Step 7.
+> **Abstraction note (settled here).** `out_mode = WriteRemote` is the **remote-dst contract**:
+> this step owns the mode label + writer interface; Steps 7/8 only supply transport implementations,
+> dst-table/grouping mechanics, and dynamic dispatch clients. The writer is a small transport port:
+> materialize a **JobDecoder-stamped** `{device_id, block_ref, offset, length, locality}` target into a
+> device-visible output pointer plus publish metadata, then let the body write through `ctx.out()`. The
+> **reservation strategy** (for example MoE's current "one reception block per used destination device") is
+> SOP/JobIssuer/JobDecoder territory because it affects claims, credits, and scoreboards. It is not a
+> WorkerOp rule, and it is never "one block for every device" by default. The **`device_id → transport`**
+> decision stays inside the wrapper, never in the body — local-node P2P is the 5a implementation branch,
+> and future inter-node RDMA/UB/network transport is an additional branch behind the same port. Empty
+> fan-out destinations are explicit null/unused refs; they are not represented by zero-job scoreboards.
 
 ## 2. Model
 
@@ -111,81 +129,79 @@ InitScoreboard(sb, sop):
      desc.dim_rule(params_s, M, K_in) → (rows_s, cols_s, inner_K_s)   // no hardcoded dims
      size stage_tile_rows/cols + col-finished arrays from (rows_s, cols_s)
 worker (PersistentCore = the wrapper):
-  ctx  = BuildTileCtx(job, sb)        // resolve_in + point ctx.out() at the dst the out_mode implies
-  done = WorkerBody[op](ctx)          // Tier-1 switch → PURE compute body; writes its tile to ctx.out()
-  if (out_mode == LocalScatter) scatter_rows(ctx)   // ONLY the local-regroup needs a post-store (local)
+  ctx  = BuildTileCtx(job, sb)        // materialize stamped targets; in/weight ptrs PRE-RESOLVED by JobDecoder (Step 3)
+  done = WorkerBody[op](ctx)          // Tier-1 switch → compute or movement body over pre-stamped targets
 ```
 
-The body always writes to `ctx.out()` — it never names a destination, so it is reusable across
-targets (the D2 split). **Where `ctx.out()` points is the wrapper's choice, set in `BuildTileCtx`:**
+For single-destination compute modes, the body writes to `ctx.out()` — it never names a destination, so
+it is reusable across local and remote targets (the D2 split). For multi-destination movement/regroup
+modes, the wrapper exposes an output target set stamped by JobDecoder rather than pretending one pointer
+can describe every row destination. **Where output lands is dictated by the JobDecoder-stamped target and
+materialized by the wrapper in `BuildTileCtx`:**
 
 | `out_mode` | `ctx.out()` points at | extra store? |
 |---|---|---|
 | `WriteLocal` | local sink block | none — body's write is final |
-| `WriteRemote` | **peer-mapped** block (Step 7) — incl. a claimed **reception** block for dispatch (bulk-send/local-regroup dispatch) | none — body writes peer HBM directly (the round-trip saving) |
-| `LocalScatter` (local-regroup) | a local scratch | yes — wrapper scatters each row to its per-expert **local** `ExpertGrouped` slab via `atomicAdd(slab.count)` (Step 8); dst is per-row, local-HBM, no remote atomic |
+| `WriteRemote` | pre-stamped destination block materialized through the transport port (Step 7 P2P in 5a; future inter-node branch behind same port) — incl. a claimed **reception** block for dispatch (bulk-send/local-regroup dispatch) | none — body writes destination memory directly (the round-trip saving) |
+| `LocalScatter` (local-regroup / re-batch) | output target set: reserved local sink blocks plus row-placement descriptors | no generic scratch copy — the movement/regroup op writes rows directly into reserved sink rows (ready/retry cohorts before attention, or per-expert local slabs before MoE); local row placement may use `atomicAdd(sink.count)` or precomputed offsets, but dst is local-HBM |
 
-**bulk-send/local-regroup dispatch (Step 8, locked):** dispatch send = `WriteRemote` of a whole dest-device chunk into a
-claimed **reception** block (bulk, contiguous — no per-token remote atomic); the per-row regroup is
-`LocalScatter` on the **receiver**, into local `ExpertGrouped` slabs. So static local/remote writes
-incur **no extra copy** (the body's store lands directly); only the local regroup needs a scatter pass,
-and it is **local** (the skew-robust choice — the dropped per-expert-bump dispatch did this scatter *remotely* per
-token). The planner "write-local then re-read then write-remote" round-trip is avoided (D4).
+**bulk-send/local-regroup dispatch (Step 8, locked):** dispatch send = `WriteRemote` of each used
+dest-device chunk into a claimed **reception** block (bulk, contiguous — no per-token remote atomic);
+the per-row regroup is `LocalScatter` on the **receiver**, into reserved local `ExpertGrouped` slabs.
+Workers write with pointer+offset only. JobIssuer claims the used destination blocks; SBW publishes the
+used blocks with the normal ready flip after all jobs targeting each block complete. A destination with
+zero rows is an explicit null/unused output ref and must not rely on `expected == finished == 0` cleanup.
+That per-used-destination reception block is the **current MoE `BulkByDevice` strategy**, not a universal
+WorkerOp rule: another SOP may declare a finer reservation strategy (multiple blocks per destination,
+bucketed/windowed blocks, host-staged destinations, etc.), but JobIssuer/JobDecoder still own the
+reservation and stamped refs.
+So static local/remote writes incur **no extra copy** (the body's store lands directly). Local regroup is
+a direct local movement op, not "compute writes scratch, wrapper later scatters." In the attention
+re-batch case, one READY source may reserve two fresh sink cohorts (finishable within the time window vs
+retry/not-yet-finishable), restore sequence order while distributing rows, and keep accumulating later
+blocks with the same `pc`. In the MoE regroup case, sinks are the per-expert local slabs on this device.
+Scratch remains an SOP-claimed temporary workspace for multi-stage compute; it is not the official output
+path for local regroup. The planner "write-local then re-read then write-remote" round-trip is avoided
+(D4).
 
-**`BuildTileCtx` placement (reviewer gap).** It runs **in the worker**, immediately before the body
-call — replacing today's direct `job.input`/`job.output` reads in the worker dispatch path
-(`src/workers.cu`, where `ControlDispatch`/the op is currently invoked). It resolves: input/weight
-base pointers (weight base from the SOP's `weight_src` + `n_weights` offsets), output pointer (local,
-or peer-mapped in Step 7), tile bounds, and runtime `K/N` (from the stage's `dim_rule`). JobIssuer
-does **not** build the ctx; it only sizes the scoreboard.
+**`BuildTileCtx` placement (reviewer gap; refined 2026-06-25).** It runs **in the worker**, immediately
+before the body call — replacing today's direct `job.input`/`job.output` reads in the worker dispatch path
+(`src/workers.cu`). **Input/weight pointer resolution and output-target selection have moved UP to the
+Step-3 `JobDecoder`** (which stamps them into the Job; see [DESIGN_step3](DESIGN_step3_sop.md) §5), so
+`BuildTileCtx` now **reads the pre-resolved input/weight pointers AND the pre-stamped output target(s) from the
+Job** and performs only the execute-time residuals: single-destination materialization, local row-slot
+assignment for regroup, or the transport-primitive invocation, plus tile bounds and runtime `K/N` (from the stage's `dim_rule`). It
+**decodes no addresses and does not claim or choose destinations**. The input/weight *counts* still come from
+the op's `KernelDescriptor` (`n_inputs`/`n_weights`). JobIssuer does **not** build the ctx; it sizes the
+scoreboard, claims/reserves the SOP-declared block set, and its `JobDecoder` hook stamps every resolved
+pointer/ref.
 
 **Per-stage *expected* counts (mark, deferred).** Step 4 sizes the per-stage *extent* from `dim_rule`,
 but the **`stage_jobs_expected[s]` value** for data-dependent stages (Gather/Dispatch) comes from
-`BatchContext` at issue, not `dim_rule` — see [DESIGN_step3_sop.md](DESIGN_step3_sop.md) §10 M3 (and
+`BatchContext` at issue, not `dim_rule` — see [DESIGN_step3_sop.md](DESIGN_step3_sop.md) §8 M3 (and
 M1–M5 for the stage-tracking / tile-unblock policy this `InitScoreboard` feeds).
 
 The scoreboard arrays (`stage_col_finished[...][EXPERT_DIM_1/COL_DIM_PER_BLOCK]`,
-[buffer_types.cuh:276](../../../../include/buffer_types.cuh)) stay **upper-bound-sized**; Step 4
+[buffer_types.cuh:386](../../../../include/buffer_types.cuh)) stay **upper-bound-sized**; Step 4
 computes the *used extent* per stage from `dim_rule` (it does **not** shrink the arrays — see Step 1
 §8). So Steps 1–3 keep the compile-time arrays and only Step 4 changes the init extent.
 
-## 4. Files touched
+File-level edits, test commands, and implementation-only error behavior live in
+[IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop_abi.md).
 
-| File | Change |
-|------|--------|
-| `include/kernels/tapid_kernel.cuh` (new) | `TileCtx`, `KernelDescriptor`, `WorkerBody` sig, `REGISTER_TAPID_KERNEL` |
-| `include/func_registry.cuh` | descriptor table + Tier-1 dispatch behind the ABI |
-| `src/kernels/expert_ffn.cu` | add `GateUpSwiGLUBody`/`DownBody` wrapping the existing tile cores + descriptors |
-| `src/scheduler_daemons.cu` | `InitScoreboard` computes per-stage *used extent* from `dim_rule` (was `EXPERT_DIM_1/COL`) |
-| `src/workers.cu` | `BuildTileCtx` (resolve_in + point `ctx.out()`) before the body; `route_out` after (`WriteLocal` now; `WriteRemote`/`scatter_rows` stubs → Steps 7/8); per-stage weight offsets via `n_weights`. Output-write removed from the compute bodies. |
-| `include/buffer_types.cuh` | (arrays stay upper-bound-sized; no struct change in Step 4) |
-| `tests/` | FFN-via-ABI vs numpy golden |
+## 4. Resolved notes / deferred optimization
 
-## 5. Test gate
-
-- **FFN-via-ABI** — drive `GateUpSwiGLU` then `Down` through the ABI (ctx + descriptor + Tier-1
-  dispatch) on a small expert; output matches `scripts/eplb_sim/ffn_reference.py` to F32 tolerance
-  (the cores already hit 1.7e-16 standalone). Golden runs with the **active target's** dims
-  (Qwen3.6 debug target, per the milestone plan; the golden is parameterized — DeepSeek-V2-Lite is
-  dropped, see OVERVIEW Decision D0). No dims are compiled into the core.
-- **Dim-agnostic** — run a non-square shape (`K≠N`, both `≠ EXPERT_DIM_0`) end-to-end; per-stage
-  extent from `dim_rule`; correct result. Proves no compile-time-square assumption.
-- **Two-weight & three-weight** — `n_weights=2` (GateUp reads Wg,Wu) and the Down stage reads Wd at
-  offset `2*K*N`; assert correct weight selection.
-- **Regression** — an existing single-weight op (e.g. `Gemm`) still runs via the ABI.
-
-`make workerop-test ARCH=sm_89 && ./build/workerop_test` → PASS.
-
-## 6. Open questions
-
-- **D4.1 — Tier-2 timing.** Move to a device fn-ptr registry once ≥3 ops exist? *Lean: defer until
-  5b adds RMSNorm/Router/Attention; measure indirect-call cost then.*
-- **D4.2 — weight offset rule home.** Encode `Wg@0, Wu@K*N, Wd@2*K*N` in the descriptor vs the SOP
-  weight-bind. *Lean: descriptor `n_weights` + a stride convention; SOP picks the expert base.*
-- **D4.3 — `TileCtx` cost.** Accessor indirection vs inlined struct of pointers. *Lean: plain struct
-  of resolved pointers built once per job; accessors inline.*
-- **D4.4 — bodies that already write `ctx.out()`.** The ported FFN/`Down` tile cores write `H`/`Y`
-  directly — that *is* writing `ctx.out()`, so static modes need no change. Confirm the cores take
-  `ctx.out()` as their output pointer (they already take an explicit ptr) and that `LocalScatter`'s
-  scratch target is wired only for the local-regroup op. *Lean: cores unchanged; only the regroup op
-  uses the scratch+scatter path.*
+- **D4.1 — Tier-2 timing.** "Tier 2" means the optional device function-pointer registry that would
+  replace the initial Tier-1 `switch` once enough WorkerOPs exist to justify measuring indirect-call
+  overhead. It is a performance/maintainability timing question, not a substrate correctness issue.
+- **D4.2 — weight offset rule home.** Not a substrate question. WorkerOP descriptors expose
+  `n_weights`/shape expectations; the SOP/JobDecoder family binds concrete `WeightRef`s and pointer
+  offsets appropriate to the realization (plain SOP vs FlashAttention SOP, FFN variants, etc.).
+- **D4.3 — `TileCtx` cost.** "Cost" means the micro-cost of accessors/indirection versus a plain inlined
+  struct of pre-resolved pointers and target descriptors. Use the plain struct contract first; measure
+  only after real non-FFN WorkerOPs exist.
+- **D4.4 — output targets / scatter.** There is no generic scratch+scatter path. Single-destination
+  compute bodies use `ctx.out()` as the final output pointer. Multi-destination re-batch/regroup ops use
+  explicit target descriptors from the Job (`ctx.out(i,row)` or equivalent), writing directly into
+  reserved local sink rows. Remote vs local is a transport/protocol branch behind the writer; intra-node
+  remote is effectively a device-visible pointer, inter-node is a later transport branch.
