@@ -176,6 +176,18 @@ struct DataBlock {
 `ScoreBoard.input` / `.output` become `DataBlock*` (was `TokenInBuffer*` / `TokenOutBuffer*`).
 `BlockRole` is not stored on the block; it is how a **claim** wires the block into a stage (Step 3).
 
+> **Reserved (inert) — dispatch destination table.** The ABI reserves a batch-scoped
+> `ScoreBoard.recv_blocks[N_DEVICES]` + `n_recv` — the `{device → reception BlockRef}` table for the MoE
+> dispatch SOP. **JobIssuer** claims one reception block per SOP-declared destination device and stamps it
+> here at issue; **workers** index it by `lookup(expert→device)` and `WriteRemote` at a static offset; the
+> **sending device's SBW** flips each used entry `B_READY` on local completion (sender-local; zero remote
+> atomics). It is **batch-scoped (on `ScoreBoard`), not a per-`Job` field** — a per-`Job` table would
+> duplicate `|dests|` refs across every JobQueue slot; workers reach it via `j.sb`. Inert (`nullptr`/`0`)
+> until **5b** wires the dispatch SOP — see
+> [../phase5b/DESIGN_moe_dispatch_combine.md](../phase5b/DESIGN_moe_dispatch_combine.md) §1–§3. This is the
+> **only** dispatch-driven addition to the frozen Step-1/3 ABI; everything else is 5b SOP logic or the
+> freeze-gate `FencedPeerStore` comms primitive.
+
 ### Concise layout
 
 ```

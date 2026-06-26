@@ -1,6 +1,11 @@
-# Phase 5a · Step 8 — Dispatch / Aggregate / Combine
+# Phase 5b — MoE Dispatch / Aggregate / Combine
 
-**Depends on:** Steps 1 (DataBlock + back-route), 3 (SOP), 7 (Channel). **Status:** not started.
+**Moved from phase-5a Step 8 → 5b on 2026-06-26** (LLM-inference component, not core substrate).
+**Builds on frozen 5a:** Step 1 (DataBlock + back-route sidecar), Step 3 (SOP). **Transport:** the
+substrate `PeerWrite` primitive (relocated to the Step-5 revision — [../phase5a/DESIGN_step7_channel.md](../phase5a/DESIGN_step7_channel.md))
+for direct P2P, **or** the host-staged device→host→DMA path. *The dispatch transport choice (direct
+`WriteRemote` vs host-staged DMA) is a 5b decision — the body below assumes `WriteRemote`; revisit
+against the actual demo path.* **Status:** not started.
 
 ## 1. Scope
 
@@ -10,14 +15,26 @@ tokens to **reception blocks** on the owner device; a local **gather-and-group S
 per-expert dense slabs. (This supersedes the earlier per-expert-bump dispatch "sender per-expert remote `atomicAdd`
 bump" — see §1b for why.)
 
-- **Routing produces data, consumed by the dispatch wrapper.** Routing WorkerOp computes
-  `expert_ids`/`gate_weights` (trace-fed until the on-device router lands, 5b). The wrapper groups a
-  source batch **by destination device** (coarse — `N_DEVICES` buckets, not `N_experts`) and bulk-sends
-  each device's chunk.
-- **Per-sender bulk send → reception block.** The wrapper claims **one reception DataBlock** on the
-  dest device (Step-7 remote CAS-claim, bucketed to the chunk size), bulk-writes its dest-bound rows
-  (`WriteRemote`, contiguous) + per-row `{expert_id, gate, back-route}`, flips it `B_READY`.
-  **Clean per-block flip, self-completing, no per-token remote atomic** → skew-robust.
+- **JobIssuer pre-claims the destination table; workers only write.** *(Converged 2026-06-26 — replaces
+  the earlier "wrapper claims at output time", which is impossible: routing destinations are computed
+  inside the routing body, **after** issue. Workers claiming their own output is also broken — hundreds of
+  isolated workers would each reserve a one-tile block on every remote device.)* Routing WorkerOp computes
+  `expert_ids`/`gate_weights` (trace-fed until the on-device router lands, 5b). **JobIssuer claims exactly
+  one reception DataBlock per SOP-declared destination device** (`|dests|` ≤ `N_DEVICES`; self+remote or
+  remote-only per deployment) **before issuing**, and stamps the `{device → BlockRef}` table onto the
+  batch **`ScoreBoard.recv_blocks[]`** (§3; the one Step-1 reserved field). One claimer per sending
+  device → CAS contention is `O(|dests|)`, not `O(workers)`.
+- **Worker = route-then-write-to-table.** A dispatch worker job is "compute routing, **then `WriteRemote`
+  to the table's addresses**." After routing, per row: `d = ExpertLocationMap[expert_id]` →
+  `sb->recv_blocks[d]` → **static designated offset** (placed as if all tokens land → the reception block
+  has **holes**, compacted by the receiver regroup) → `FencedPeerStore` (decode + store +
+  `__threadfence_system`, **no flip**). The worker never claims a block and never picks placement
+  dynamically — **static offset, no per-token remote atomic** → skew-robust. Finishing the job =
+  **one local** `n_jobs_finished++` on the one SOP scoreboard — **not** `|dests|` remote bumps.
+- **Sender-local completion (SBW as usual).** The sending device's SBW flips each
+  `recv_blocks[d].status = B_READY` once its local `n_jobs_finished == expected` (`expected` = the
+  sender's own job count, locally known). **Zero remote atomics; SBW never scans remote scoreboards.**
+  Empty destinations (no rows routed) keep explicit null/unused refs and are skipped at flip.
 - **Receiver gather-and-group SOP.** A time-window/watermark Aggregator reads arriving reception
   blocks and **locally scatters** each row into its per-expert **grouped slab** (uniform `max_batch`),
   packing sparse rows dense → amortizes the 34 MB expert weight load (the EPLB lever). Local atomics,
@@ -36,9 +53,17 @@ efficient) + a **local** regroup (local atomics ≫ remote-atomic latency). It i
 CAS-claim path (clean flip), with the **local regroup** fixing that path's only weakness (sparse
 experts fragmented across blocks → weak amortization). Resolves D8.1.
 
+> **Refinement (2026-06-26 — converged claim/completion model).** Placement is **static designated
+> offsets** (holes in the reception block, compacted by the receiver regroup), **not** a sender-side
+> pre-grouped contiguous pack. Skew-robustness is preserved by the **static (non-atomic) offset** — the
+> §1b failure mode was the per-expert remote `atomicAdd` *cursor*, which static offsets eliminate. Writes
+> are per-tile contiguous (tile = `BM` rows) placed at static offsets; NVLink efficiency is tile-granular,
+> holes absorbed downstream. The claim moves to **JobIssuer** (issue time, `O(|dests|)`) and completion is
+> **sender-local** (the sender's SBW flips the remote `recv_blocks[]` — zero remote atomics). See §1/§2.
+
 ### In scope
-- **Routing+dispatch fused job**: routing WorkerOp (softmax+top-k, trace-fed) + wrapper bulk
-  `WriteRemote` to per-dest-device reception blocks.
+- **Routing+dispatch fused job**: routing WorkerOp (softmax+top-k, trace-fed) + worker `WriteRemote` to
+  the JobIssuer-claimed `ScoreBoard.recv_blocks[]` table (static offsets, holes); sender-local SBW flip.
 - **Gather-and-group SOP**: window/watermark Aggregator + **local per-row scatter** (regroup) into
   per-expert `max_batch` grouped slabs; preserve/copy the BackRoute sidecar for scattered rows; FFN
   **in-place**.
@@ -65,14 +90,22 @@ experts fragmented across blocks → weak amortization). Resolves D8.1.
 ## 2. Flow
 
 ```
-Routing (one job): X → RMSNorm → Router GEMM → top-k            [compute body, pure]
-   wrapper (per source batch, at output time):
-      group rows by dest device d = ExpertRouterMap[expert_id]   (N_DEVICES buckets, coarse)
-      for each dest device d:
-         blk = remote-claim a reception DataBlock on d (Step-7 CAS, bucketed)   [per-sender block]
-         bulk WriteRemote rows[d] (+ per-row {expert_id, gate, back-route}) → blk ; __threadfence_system()
-         flip blk.status = B_READY                                              [clean per-block flip]
+JobIssuer (issue time, BEFORE routing destinations are known):
+   for each SOP-declared dest device d:  claim one reception DataBlock on d (Step-1 remote CAS)
+   stamp the {device → BlockRef} table → ScoreBoard.recv_blocks[d]
+   issue the routing+dispatch jobs (each carries sb)
+
+Routing+dispatch job (pure body, THEN write-to-table):
+   body:  X → RMSNorm → Router GEMM → top-k   →   expert_id / gate per row   [compute body, pure]
+   write: for each row r:  d = ExpertLocationMap[expert_id[r]]
+             ptr = ResolveBlockMatrix(sb->recv_blocks[d]) + STATIC offset(r)        [holes; no bump]
+             store row + {expert_id, gate, back-route} ; __threadfence_system()     [FencedPeerStore, NO flip]
+   finish: n_jobs_finished++          [ONE local scoreboard bump — NOT |dests| remote ones]
    (X kept PINNED on the source = the residual source for Combine)
+
+Sender SBW (as usual — local count, remote flip):
+   when n_jobs_finished == expected:   for each used d:  flip recv_blocks[d].status = B_READY
+                                       (skip null/unused dests; ZERO remote atomics)
 
 Receiver gather-and-group SOP (BlockClass::Reception → ExpertGrouped):
    window: start timer; for each arriving Reception block (B_READY):
@@ -106,8 +139,9 @@ dest device owns), grouped only by dest device. Bucketed size (Step 1 allocator)
 the on-device router lands (5b), `expert_id`/`gate` may be fed from trace and the sender still does
 the bulk send.
 
-**Readiness is clean (bulk-send/local-regroup advantage).** Each reception block flips its own `B_READY` on arrival —
-a real per-block status flip, no watermark needed for *arrival*. The **window close** is the only
+**Readiness is clean (bulk-send/local-regroup advantage).** Each reception block is flipped `B_READY` by
+its **sending device's SBW** once that sender's dispatch jobs complete (sender-local; §1) — a real
+per-block status flip, no watermark needed for *arrival*. The **window close** is the only
 soft part: end the gather on `T_window` **or** `max_rows` **or** a **routing-epoch-done watermark**
 (all source devices' routing jobs for this epoch complete — SBW completion broadcast as an epoch
 counter). Watermark avoids cutting off a straggler's late-but-valid rows; the time-window is the
@@ -173,7 +207,12 @@ credit bounds in-flight batches; window-close + an abort policy (D8.4) bound a n
 
 ## 3. Structures
 
-- **`BlockClass::Reception`** — mixed-expert ingress, bucketed; flips `B_READY` per arrival.
+- **`ScoreBoard.recv_blocks[N_DEVICES]` + `n_recv`** (Step-1 reserved field, inert until 5b) — the
+  per-batch `{device → reception BlockRef}` table. **JobIssuer** claims one block per SOP-declared dest
+  device and stamps it here at issue; **workers** index it by `lookup(expert→device)` and write at a
+  static offset; the **sender's SBW** flips each used entry `B_READY` on local completion. Batch-scoped
+  (one per dispatch `ScoreBoard`), **not** a per-`Job` field — workers reach it via `j.sb`.
+- **`BlockClass::Reception`** — mixed-expert ingress, bucketed; sender-SBW flips `B_READY` on completion.
 - **`BlockClass::ExpertGrouped`** — uniform `max_batch` slab per active expert; the regroup target +
   FFN input; carries a `count` (local bump cursor). FFN runs `[0, count)`; whole slab freed after.
 - **Back-route map** (Step 1 `BackRoute`): set by the wrapper at send time; carried through regroup;
@@ -202,10 +241,10 @@ mechanism** is fixed — a normal ExpertFFN SOP, no routing/gather (it is dense 
 
 | File | Change |
 |------|--------|
-| `include/buffer_types.cuh` | `Reception` + `ExpertGrouped` + `ContribBlock` classes; `ExpertGrouped.count`; Aggregator policy fields; `dispatch_remaining`. **No** `JoinMeta`/retained-lifecycle fields (D1.15 — accumulator is an ordinary `B_FILLING` sink) |
+| `include/buffer_types.cuh` | wire the **reserved** `ScoreBoard.recv_blocks[N_DEVICES]` + `n_recv` (Step-1 ABI, §3); `Reception` + `ExpertGrouped` + `ContribBlock` classes; `ExpertGrouped.count`; Aggregator policy fields; `dispatch_remaining`. **No** `JoinMeta`/retained-lifecycle fields (D1.15 — accumulator is an ordinary `B_FILLING` sink) |
 | `src/kernels/` | routing (trace-fed) + combine WorkerOps (Step-4 ABI bodies): combine body emits a **weighted contribution** (× gate), not a final write; local regroup-scatter pack |
-| `src/workers.cu` | dispatch wrapper: group-by-dest-device + bulk `WriteRemote` to reception block (Step-4 I/O); local regroup-scatter into grouped slabs; combine wrapper **bulk-writes contribution carrier blocks** (correctness-first; not a final WriteRemote) |
-| `src/scheduler_daemons.cu` | gather-and-group SOP: window/watermark; lazy `Claim` of grouped slabs; regroup move jobs; FFN-in-place issue; **destination-side Recombine SOP** (sum `ContribBlock`s into a `B_FILLING` accumulator, local; publish `B_READY` on scoreboard completion) + emit/re-gather (next block from the completed accumulator) |
+| `src/workers.cu` | dispatch wrapper: per-row `lookup(expert→device)` → `WriteRemote` to `sb->recv_blocks[d]` at a **static offset** (holes; no claim, no group/bulk — the body is pure routing); local regroup-scatter into grouped slabs; combine wrapper **bulk-writes contribution carrier blocks** (correctness-first; not a final WriteRemote) |
+| `src/scheduler_daemons.cu` | **JobIssuer**: pre-claim one reception block per SOP-declared dest device → stamp `recv_blocks[]` at issue; **SBW**: sender-local flip of each used `recv_blocks[d]` `B_READY` on `n_jobs_finished == expected` (zero remote atomics); gather-and-group SOP: window/watermark; lazy `Claim` of grouped slabs; regroup move jobs; FFN-in-place issue; **destination-side Recombine SOP** (sum `ContribBlock`s into a `B_FILLING` accumulator, local; publish `B_READY` on scoreboard completion) + emit/re-gather (next block from the completed accumulator) |
 | allocator (Step 1) | bucketed Reception slabs + uniform `max_batch` ExpertGrouped slabs via `Claim/Release` |
 | trace path | feed routing result (trace-first) |
 | `tests/` | multi-source bulk-send → regroup → back-route round-trip |

@@ -24,11 +24,13 @@ Detail per step in `phase5a/PROGRESS_step<N>_*.md`.
 | 4 | WorkerOp ABI (FFN first client) | 1, 3 | design captured |
 | 5 | CoordOp (control-plane registry) | 4 | design captured |
 | 6 | SDK (macro-registered drop-in registries) | 3, 4, 5 | design captured |
-| 7 | Channel (worker-direct-write comms) | 1, 4 | design captured |
-| 8 | Dispatch / Aggregate / Combine | 1, 3, 7 | design captured |
+| ~~7~~ | ~~Channel~~ → **dissolved** (2026-06-26) | — | `PeerWrite` primitive → Step-5 revision (substrate-owned); demo → 5a freeze gate. See [phase5a/DESIGN_step7_channel.md](phase5a/DESIGN_step7_channel.md) |
+| ~~8~~ | ~~Dispatch / Aggregate / Combine~~ → **moved to 5b** (2026-06-26) | frozen 5a | [phase5b/DESIGN_moe_dispatch_combine.md](phase5b/DESIGN_moe_dispatch_combine.md) |
 
-(Taxonomy corrected 2026-06-25: the phase5a tree is **8 steps** — `DESIGN_step1..8` — not the old 6.
-Old "Step 5 Channel" → Step 7; old "Step 6 Dispatch/Combine" → Step 8; CoordOp + SDK are Steps 5–6.
+(**Reorg 2026-06-26:** phase 5a = core substrate only = **Steps 1–6** (three wheels + SDK). The old
+Step 7 *Channel* dissolved — its `PeerWrite` substrate primitive folds into the Step-5 coordination
+revision, its demo into the 5a freeze gate. The old Step 8 *Dispatch/Aggregate/Combine* moved to **5b**
+as an LLM-inference component. Earlier taxonomy (2026-06-25) called this an 8-step tree; superseded.
 "design captured" = a DESIGN doc exists; **no step is coded yet** — coding is paused docs-first.)
 
 ## Done before 5a (inputs)

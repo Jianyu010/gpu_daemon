@@ -5,6 +5,22 @@ phase 5a spine. Design docs land here after 5a is testable.
 
 ---
 
+## Deferred from 5a — systematic fail-mode analysis (carry list)
+
+5a is **fail-stop** (any fault → abort run; OVERVIEW §1.5). Systematic fail-mode design happens here in
+5b, anchored on the future **HealthMonitor** (coordination-plane liveness daemon). Carried items:
+
+- **Dispatch completion assumes sender liveness.** The locked model uses **sender-local** completion:
+  the sending device's SBW flips the `recv_blocks[]` remote statuses `B_READY` once its local
+  `n_jobs_finished == expected` (zero remote atomics; see [DESIGN_moe_dispatch_combine.md](DESIGN_moe_dispatch_combine.md)).
+  If a sender dies mid-dispatch the flip never fires → receiver waits forever. Fine under 5a fail-stop.
+  **Fallback if receiver-independent liveness is ever needed:** receiver-side completion (uniform
+  `expected = J` shipped to the receiver + per-block arrival counter) — correct but costs `J×|dests|`
+  remote atomics; adopt only when the fault model demands it, not as the baseline.
+- **Never-arriving contribution / straggler** (Recombine window close, D8.4) — already noted; the
+  window-close abort + `slot_epoch` bump-on-Release is the bound.
+- HealthMonitor liveness granularity + timeout policy (OVERVIEW §9 #11).
+
 ## Captured design — Attention re-batch SOP (per-sequence re-gather)
 
 **Status: design captured 2026-06-25, builds in 5b. Not a 5a step.** Rationale for 5b placement: the MoE

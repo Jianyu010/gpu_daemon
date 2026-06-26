@@ -389,6 +389,13 @@ struct ScoreBoard {
     JobWaitingList waiting_list;
     DataBlock* input;  // to be cleaned when jobs are all finished
     DataBlock* output; // to be used in ScoreBoardWatcher
+    // RESERVED (inert until 5b) — MoE dispatch destination table. Batch-scoped {device -> reception
+    // BlockRef}: JobIssuer claims one reception block per SOP-declared dest device and stamps it here at
+    // issue; workers index by lookup(expert->device) and WriteRemote at a static offset; this (sending)
+    // device's SBW flips each used entry B_READY on local completion (sender-local, zero remote atomics).
+    // Lives here (batch-scoped), NOT on Job, to avoid duplicating |dests| refs per JobQueue slot.
+    // Wired by the 5b dispatch SOP — see doc/.../phase5b/DESIGN_moe_dispatch_combine.md.
+    //   DataBlock* recv_blocks[N_DEVICES]{};   uint32_t n_recv{0};
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 };

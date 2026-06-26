@@ -1,44 +1,19 @@
-# Phase 5a · Step 7 — Channel (worker-direct-write comms) (progress)
+# Phase 5a · Step 7 — Channel (progress) — **DISSOLVED** (relocated 2026-06-26)
 
-**Status: NOT STARTED.** Design: [DESIGN_step7_channel.md](DESIGN_step7_channel.md).
-**Blocked on:** Steps 1, 4. **Needs:** ≥2 GPUs on node.
+**Status: NOT a standalone step.** Step 7 dissolved on review; see
+[DESIGN_step7_channel.md](DESIGN_step7_channel.md) for the relocation record + reference material.
+The checklist below is **not worked here** — each item moved to its new owner:
 
-## Task checklist
+- **A. P2P + address map** → **Step 5 revision** (substrate `PeerWrite` + peer map; substrate-owned).
+- **B. Issue-side remote claim** → **Step 5 revision** (uses Step-1 CAS, additive).
+- **C. Completion ordering** (`__threadfence_system` + SBW acquire) → **Step 5 revision** (the one real
+  correctness change; substrate-owned data-path fence).
+- **D. Fallback** (no-P2P host path) → **Step 5 revision**.
+- **E/F. Tests + node verify** (2-device deposit, CAS exclusivity, fence stress, fallback) → **5a freeze
+  gate** (the minimal end-to-end smoke proving the 5 contracts compose).
+- **D7.4 EPLB-coordinated map updates** → **5b** (with the Dispatch/Combine move).
 
-### A. P2P + address map
-- [ ] `cudaDeviceEnablePeerAccess` at init; capability probe per pair.
-- [ ] Peer address map `dest → (device, DataBlock base)` in `d_config`.
-
-### B. Issue-side remote claim
-- [ ] JobIssuer CAS-claims a peer `B_CLEANED→B_FILLING` block (uses Step-1 CAS).
-- [ ] Backpressure: claim-fail → defer group (D7.1, no hard block).
-- [ ] `BuildTileCtx`/`Job.output` resolves to peer base + tile offset.
-- [ ] Trace `DataBlock.count` scope boundary: keep it device-scope for local regroup; use static offsets
-      or a separate system-scope cursor for any peer-owned row placement.
-
-### C. Completion ordering
-- [ ] `__threadfence_system()` in worker before done-count (`workers.cu`).
-- [ ] SBW acquire-load on completion; remote `B_READY` flip.
-- [ ] Decide D7.2 (`B_REMOTE_FILLING`?), D7.3 (fence granularity).
-
-### D. Fallback
-- [ ] No-P2P pairs route via existing host feeder path.
-
-### E. Tests (multi-GPU)
-- [ ] `tests/channel_test.cu` — 2-device deposit; correct bytes vs local reference.
-- [ ] CAS exclusivity (two sources, one block).
-- [ ] Fence stress (no stale value after `B_READY`; looped).
-- [ ] Fallback path bytes match.
-- [ ] `Makefile` target `channel-test`.
-
-### F. Verify on node
-- [ ] `make channel-test ARCH=sm_89` on ≥2 GPUs → PASS.
-- [ ] Record commit + node result.
-
-## Decisions log
-- (pending) D7.1, D7.2, D7.3, D7.4 (EPLB-coordinated map updates → Step 8).
-
-## Notes
-- The win is bytes: direct-to-remote avoids the local round trip. If a Sender daemon creeps in for
-  data movement, re-read the design — SBW's flip is the only coordination needed.
+## Notes (kept)
+- The win is bytes: direct-to-remote avoids the local round trip. If a Sender daemon creeps in for data
+  movement, re-read the design — SBW's flip is the only coordination needed.
 - System-scope fence is the one mandatory correctness change; do not ship without the fence stress test.
