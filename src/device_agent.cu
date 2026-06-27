@@ -439,6 +439,8 @@ bool DeviceAgent::DeviceMemAlloc()
     printf("[DeviceMemAlloc] term_out pool set (%d blocks)\n", (int)N_TERMINAL);
 
     // Terminal sidecar arenas (back-route + token-id), row-parallel to matrix. Reserved Step 1.
+    // TODO(p5a-doc-refactor): rename to dest_route; alloc+zero contrib_count and `valid` (uint8_t,
+    //   Reception-only occupancy) arenas alongside (see buffer_types.cuh canonical TODO).
     CUDA_CHECK(cudaMalloc(&d_term_in_backroute_, N_TERMINAL * N_BATCH_ROW * sizeof(BackRoute)));
     CUDA_CHECK(cudaMemset(d_term_in_backroute_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(BackRoute)));
     CUDA_CHECK(cudaMalloc(&d_term_in_tokenid_,  N_TERMINAL * N_BATCH_ROW * sizeof(TokenId)));

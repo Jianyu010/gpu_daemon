@@ -32,7 +32,7 @@ Collapse `TokenInBuffer` + `TokenOutBuffer` **and the intermediate scratch ring 
 (SOURCE / SINK / SCRATCH / PINNED) assigned per issue round rather than baked into the type. Make the
 claim **CAS** so multiple writers (later: remote senders) are race-free. Add the fields the rest of
 5a needs: the program-counter fields (`block_class`, `layer_idx`), the `expert_id` tag, the per-row
-**back-route** sidecar (travelling physical return/next-hop address), and the per-row **token-identity**
+**dest-route** sidecar (travelling physical return/next-hop address), and the per-row **token-identity**
 side array (logical positioning — globally unique `seq_id` + `pos`).
 
 > **Step-2 reconciliation (flat-`pc` model).** Step 2 makes the program counter a single flat-program
@@ -46,10 +46,11 @@ vector, packed dense from 0, so a batch is a real matrix `[token_row_n × token_
 (`matrix[r*C + c]`, stride `C = token_col_cap` — the fixed allocated width, §3 Address resolution).
 **Per-token metadata stays out of `matrix`** because interleaving it would break
 the leading dimension. All per-token meta lives in **row-parallel side arrays keyed by `r`**: the
-back-route entry (travelling) and the token-identity entry (travelling — D1.8). "Dynamic batch" = a dense valid
+dest-route entry (travelling) and the token-identity entry (travelling — D1.8). "Dynamic batch" = a dense valid
 prefix `[0, token_row_n)` of a fixed-capacity slab; contiguity is re-established at each regroup by
-**packing** (Step 8 `LocalScatter` pops a dense slot via the `count` cursor, carrying the row's side
-arrays under the same permutation).
+**packing** (a regroup WorkerOp pops a dense slot via the `count` cursor, carrying the row's side
+arrays under the same permutation). The carry is a **core substrate primitive** — see §"Permutation —
+`MoveRow` + the sidecar registry".
 
 This step is **structures + the fetch/claim mechanism only** for activations, plus the substrate
 vocabulary for weights and maps. Pipeline/SOP semantics (who sets `class`, the block-set an SOP
@@ -81,10 +82,14 @@ makes the pool + roles + CAS exist.
   the admit/release mechanism, admission-budget / `K_max` compute, and load-time assert wire with the
   Pipeline/SOP + bootstrap (Step 2/3, OVERVIEW §1.5). The data substrate must be sized so a nonzero
   budget (`K_max ≥ 1` in the uniform-demand view) is satisfiable.
-- Back-route sidecar arena: row-parallel physical return/next-hop metadata carried with rows.
+- Dest-route sidecar arena: row-parallel physical return/next-hop metadata carried with rows.
 - Token-id sidecar arena: row-parallel logical identity metadata carried with rows.
 - ContribCount sidecar arena: row-parallel per-token Recombine completion counter. It is a plain
   counter, **not** a retained anchor.
+- Valid (occupancy) sidecar arena: row-parallel per-row occupancy marker (`uint8_t`, **byte-per-row —
+  NOT packed bits**, so static-offset dispatch writers never CAS-contend). **Reserved inert in 5a**
+  (like ContribCount); wired by the 5b dispatch/regroup. Marks which rows of a **sparse** `Reception`
+  block are occupied; **consumed** by the regroup (does not travel). See §"Permutation".
 - **Recombine** (contribution gather + sum) needs **no retained-anchor substrate**: contributions are
   ordinary `DataBlock`s; the combine output is an ordinary sink published `B_READY` via scoreboard
   completion (Step 3). No `RetainPolicy`, no `BlockRole::Join`, no reserved status — see "Recombine" below.
@@ -106,7 +111,7 @@ makes the pool + roles + CAS exist.
 - Dynamic weight paging / KV-cache buddy allocation (5b+). Step 1 keeps the allocation interfaces
   narrow so these can replace pool internals later.
 - Remote/peer claim + system-scope fence (Step 7 — the CAS lands here; the fence does not).
-- Dispatch populating the back-route sidecars (Step 8).
+- Dispatch populating the dest-route sidecars (Step 8).
 - Sizing the scoreboard finished-arrays from `dim_rule` (Step 4).
 
 ## 2. The `DataBlock` type (proposed)
@@ -126,9 +131,9 @@ struct BlockRef {                    // logical substrate slot; address decoded 
     uint32_t slot_epoch;             // protects against stale return to a recycled DataBlock
 };
 
-struct BackRoute {                   // per-row TRAVELLING physical route sidecar (Step 8)
+struct DestRoute {                   // per-row TRAVELLING physical route sidecar (Step 8)
     uint64_t batch_id;               // client/correlation key (was per-buffer request_id; renamed per taxonomy)
-    BlockRef home;                   // Recombine destination ref: origin device (zig-zag return) or forward device
+    BlockRef dest;                   // Recombine destination ref: origin device (zig-zag return) or forward device
     uint32_t expert_id;              // receiver-side gather tag / combine grouping key
     uint32_t kv_loc;                 // reserved for decode (5b+); 0 in prefill
 };
@@ -159,10 +164,12 @@ struct DataBlock {
 
     uint32_t   expert_id;            // gather key on the receiver (Step 8)
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor for local regroup/fill; cross-device bump cursors require a system-scope variant at the channel/dispatch layer.
-    BackRoute*    back_route;        // per-row TRAVELLING physical route; into the back-route arena; nullptr in Legacy
+    DestRoute*    dest_route;        // per-row TRAVELLING physical route; into the dest-route arena; nullptr in Legacy
     TokenId*      token_id;          // per-row logical identity; into the token-id arena; nullptr in Legacy (D1.8)
     ContribCount* contrib_count;     // per-row Recombine counter; into the contrib-count arena
-    uint32_t      n_rows_meta;       // valid length for row-parallel back_route/token_id/contrib_count arrays
+    uint8_t*      valid;             // per-row OCCUPANCY marker (byte-per-row, contention-free); Reception-only,
+                                     // nullptr elsewhere; reserved inert in 5a, wired 5b; CONSUMED by regroup (does not travel)
+    uint32_t      n_rows_meta;       // valid length for row-parallel dest_route/token_id/contrib_count/valid arrays
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};
@@ -178,11 +185,12 @@ struct DataBlock {
 
 > **Reserved (inert) — dispatch destination table.** The ABI reserves a batch-scoped
 > `ScoreBoard.recv_blocks[N_DEVICES]` + `n_recv` — the `{device → reception BlockRef}` table for the MoE
-> dispatch SOP. **JobIssuer** claims one reception block per SOP-declared destination device and stamps it
-> here at issue; **workers** index it by `lookup(expert→device)` and `WriteRemote` at a static offset; the
-> **sending device's SBW** flips each used entry `B_READY` on local completion (sender-local; zero remote
-> atomics). It is **batch-scoped (on `ScoreBoard`), not a per-`Job` field** — a per-`Job` table would
-> duplicate `|dests|` refs across every JobQueue slot; workers reach it via `j.sb`. Inert (`nullptr`/`0`)
+> dispatch SOP. **JobIssuer** creates the SOP-declared destination table, claims only the used reception
+> `DataBlock`s (unused destinations are explicit null/unused refs), and stamps the table here at issue;
+> **workers** index it by `lookup(expert→device)` and `WriteRemote` at a static offset; the **sending
+> device's SBW** flips each used entry `B_READY` on local completion (sender-local; zero remote atomics).
+> It is **batch-scoped (on `ScoreBoard`), not a per-`Job` field** — a per-`Job` table would duplicate
+> `|dests|` refs across every JobQueue slot; workers reach it via `j.sb`. Inert (`nullptr`/`0`)
 > until **5b** wires the dispatch SOP — see
 > [../phase5b/DESIGN_moe_dispatch_combine.md](../phase5b/DESIGN_moe_dispatch_combine.md) §1–§3. This is the
 > **only** dispatch-driven addition to the frozen Step-1/3 ABI; everything else is 5b SOP logic or the
@@ -195,14 +203,14 @@ DeviceSubstrate
   ├─ Pool[terminal]
   │   ├─ DataBlock descriptors[N_TERMINAL]
   │   ├─ matrix_arena: one big HBM allocation
-  │   ├─ BackRoute sidecar arena
+  │   ├─ DestRoute sidecar arena
   │   ├─ TokenId sidecar arena
   │   └─ ContribCount sidecar arena
   │
   └─ Pool[work]
       ├─ DataBlock descriptors[N_WORK_SLABS]
       ├─ matrix_arena: one big HBM allocation
-      ├─ BackRoute sidecar arena
+      ├─ DestRoute sidecar arena
       ├─ TokenId sidecar arena
       └─ ContribCount sidecar arena
 ```
@@ -219,7 +227,7 @@ DataBlock         = per-slot descriptor over one arena slice
 BlockRef          = travelling/logical reference to one slot/row
 ```
 
-`BlockRef` is the implementation form of the Overview's travelling return address. `BackRoute.home` is the
+`BlockRef` is the implementation form of the Overview's travelling return address. `DestRoute.dest` is the
 Recombine destination ref (origin device for a zig-zag return, or a forward device); the type is generic
 because the same reference shape is also useful for peer writes, host staging, future next-hop routes, and
 stale-recycle checks.
@@ -245,20 +253,46 @@ stale-recycle checks.
   budget claims. Size for the **MoE** profile (the first client) so a useful number of expert-FFNs run
   concurrently, with the load-time "≥1 expert-FFN fits" floor. Dense then under-utilizes (idle HBM,
   acceptable). Implementation notes carry the concrete constants.
-- **Back-route arena** (per pool): allocate `BackRoute[N_blocks * rows_cap]` where `rows_cap` is the
-  pool's block row capacity (`N_BATCH_ROW` terminal, `SLAB_ROWS` work); `block.back_route` points at
+- **Dest-route arena** (per pool): allocate `DestRoute[N_blocks * rows_cap]` where `rows_cap` is the
+  pool's block row capacity (`N_BATCH_ROW` terminal, `SLAB_ROWS` work); `block.dest_route` points at
   `arena + dblock_id * rows_cap`. Writers stamp entries on the movement edges that create or regroup
   rows. **D1.2** resolved → side arena.
 - **Token-id arena** (D1.8, per pool): sibling allocation `TokenId[N_blocks * rows_cap]`;
-  `block.token_id` points at `arena + dblock_id * rows_cap`. Same SoA shape as the back-route arena
+  `block.token_id` points at `arena + dblock_id * rows_cap`. Same SoA shape as the dest-route arena
   (row-parallel to `matrix`). The feeder stamps globally unique `seq_id` + `pos` at model ingest;
   Recombine sums each token's contributions and the next attention reads identity from `seq_id`. Internal
-  FFN slabs (`ExpertGrouped`) carry `back_route` (the Recombine destination ref) and `token_id` (so the
+  FFN slabs (`ExpertGrouped`) carry `dest_route` (the Recombine destination ref) and `token_id` (so the
   per-sequence fire signal is computable).
 - **ContribCount arena** (D1.15, per pool): sibling allocation `ContribCount[N_blocks * rows_cap]`
-  (row-parallel, same shape as the back-route/token-id arenas); `block.contrib_count` points at
+  (row-parallel, same shape as the dest-route/token-id arenas); `block.contrib_count` points at
   `arena + dblock_id * rows_cap`; `n_rows_meta` is its length too. It is a per-token completion counter,
   **not** a retained-anchor — there is no `JoinMeta`/`B_RESERVED`/`RetainPolicy`.
+- **Valid (occupancy) arena** (per pool): sibling allocation `uint8_t[N_blocks * rows_cap]`;
+  `block.valid` points at `arena + dblock_id * rows_cap`; `n_rows_meta` is its length too. Zero-init at
+  claim. **Reserved inert in 5a**; the 5b dispatch writer sets `valid[r]=1` as it stores row `r` (one
+  writer per static slot → no CAS), and the regroup reads it to pack. **Byte-per-row, not packed bits**,
+  so adjacent-row writers never share a word.
+
+### Permutation — `MoveRow` + the sidecar registry (core primitive)
+
+Any regroup/pack moves a row from one slot to another. The **carry is core-owned**, not per-op: the
+substrate provides `MoveRow(dst, dst_pos, src, src_pos)`, which copies the `matrix` row **and every
+registered travelling sidecar** under one index. The sidecar set is a substrate-owned **registry**
+(`{ptr-offset-in-DataBlock, elem_size}` per sidecar: `dest_route`, `token_id`, `contrib_count`, …),
+so adding a travelling sidecar later auto-participates with **no WorkerOp edit**. This generalizes the
+earlier per-op "sidecar preservation" convention into one primitive.
+
+- **One index, all arrays.** Misaligning matrix vs sidecars would pair a row's payload with the wrong
+  metadata; `MoveRow` makes that impossible.
+- **`valid` does not travel.** It is the *driver* of the permutation (which source rows to pack), not a
+  passenger — deliberately **absent** from the registry. After a pack the dense destination needs no
+  occupancy marker: `dst.token_row_n = dst.count = popcount(src.valid)` (dense-prefix invariant
+  restored). `Reception` is the **sole sparse block class** (the static-offset dispatch target); every
+  other block obeys the dense-prefix invariant.
+- **Layering.** `MoveRow` + the registry are **TAPID core** — they read core-owned sidecar layout, so no
+  SDK composition could keep the carry sidecar-complete across future sidecar additions. The regroup
+  *policy* that calls it (key extraction, slab selection, the row loop) is an **SDK WorkerOp**, not core
+  — e.g. the MoE `LocalScatter`/`RegroupByExpert` exemplars (Step 4; phase 5b).
 
 ### Address resolution — slot refs are the public currency
 
@@ -284,7 +318,7 @@ host-staged path.
 **Stale-ref + stride rules (the two things the resolver depends on).**
 - **Recycle guard:** `Release` bumps the descriptor's `slot_epoch`. Every resolve/return compares
   `ref.slot_epoch` against `block.slot_epoch` and **rejects a mismatch** — a logical ref to a since-recycled
-  slot resolves to nothing, not to whoever now holds the slab (this is why a travelling `BackRoute.home`
+  slot resolves to nothing, not to whoever now holds the slab (this is why a travelling `DestRoute.dest`
   is safe against in-flight recycling).
 - **Row stride:** addressing uses the slab's **fixed physical column width** `token_col_cap` (allocated
   stride, constant per pool / size-class), never the dynamic `token_col_n`:
@@ -346,13 +380,13 @@ unchanged).
 TAPID keeps physical placement and logical identity separate:
 - `TokenId{seq_id,pos}` answers "which token is this?" `seq_id` is globally unique; `pos` is logical
   sequence position for RoPE, masking, and output order.
-- `BackRoute{BlockRef,...}` answers "where should this physical row go next?" `BlockRef` includes
+- `DestRoute{BlockRef,...}` answers "where should this physical row go next?" `BlockRef` includes
   `device_id`, `pool_id`, `dblock_id`, `row_id`, and `slot_epoch`, because a fixed pre-allocated block can
   be recycled while an old remote result is still in flight.
 
 **Recombine** is the generic substrate mechanism (formerly "DataCombination / home-return"). A branch does
 not produce "the final row"; it produces a **contribution** carrying `{value, scale, branch_id, key, slice}`
-where `key` is a `seq_id`/`BackRoute`/tile id. A **Recombine SOP** gathers the contributions for a key and
+where `key` is a `seq_id`/`DestRoute`/tile id. A **Recombine SOP** gathers the contributions for a key and
 **sums** them into an output `DataBlock`, then publishes it `B_READY`. There is **no retained-anchor
 substrate** — no `JoinMeta`, no `RetainPolicy`, no reserved status:
 ```
@@ -367,7 +401,7 @@ when `finished == expected` (or window-close). `slot_epoch` guards stale returns
 window-close abort policy for a contribution that never arrives is owned by the Recombine SOP (Step 3).
 
 **One mode; "return home" vs "forward" is destination addressing only.** The combine producer stamps the
-output device from `BackRoute`: origin device = a program **zig-zag** path (`A→FFN→A`), a downstream device
+output device from `DestRoute`: origin device = a program **zig-zag** path (`A→FFN→A`), a downstream device
 = forward flow. Same SOP, same substrate; the deployment program picks the destination. So the substrate
 carries **no** `ResidentHome`/`TravellingIdentity` distinction and **no** retained lifecycle.
 
@@ -379,7 +413,7 @@ arrived}` counter sidecar (+ arena) and the SOP-capability hooks (`CombineRule`,
 gather/scatter/`OutputPcPolicy`). The per-sequence `remaining` counter is routing-derived BatchContext
 state owned by the re-batch SOP, not persistent `DataBlock` state.
 
-MoE TopK is the first Recombine client: `key = seq_id`/`BackRoute`, `expected = top_k (+ shared/residual)`,
+MoE TopK is the first Recombine client: `key = seq_id`/`DestRoute`, `expected = top_k (+ shared/residual)`,
 op = weighted sum (`gate * expert_out` + residual/shared). TP uses the same path: `expected = tp_degree`,
 `branch_id = partition id`, op = sum or slice-assemble+sum. The substrate never names `top_k` or TP; those
 are Step-3 `CombineRule`/deployment parameters.
@@ -642,10 +676,14 @@ Map taxonomy:
   Computation read for destination resolution.
 - `DispatchPlan`: short-lived per-batch/window output of routing + histogram. SOP-owned, populated in
   Step 8.
-- `BackRoute`: travelling per-row physical return/next-hop sidecar carrying a `BlockRef`, preserved
+- `DestRoute`: travelling per-row physical return/next-hop sidecar carrying a `BlockRef`, preserved
   under packing.
 - `TokenId`: per-row logical identity sidecar (`seq_id`/`pos`); travels with the row, and `seq_id` is the
   Recombine gather key + the per-sequence fire-signal input.
+- `valid`: per-row occupancy marker (`uint8_t`, byte-per-row); marks occupied rows of a **sparse**
+  `Reception` block; **consumed** by the regroup, not travelling. Reserved inert in 5a.
+- `MoveRow` + sidecar registry: **core** primitive carrying `matrix` + all registered travelling sidecars
+  under one permutation index (§"Permutation") — the canonical sidecar-complete row move.
 
 ## 3g. Pool usage modes — one substrate, the admission-credit budget as the only knob
 
@@ -720,7 +758,7 @@ ordering change before Step 1 coding starts.
 - **D1.1 — one type, two physical pools.** The substrate keeps one `DataBlock` type and one status
   state-machine, split into a terminal pool (pinned-mapped meta, host I/O) and a work pool (HBM meta,
   internal + reception). `BlockRef.pool_id` selects the pool; policy still comes from Pipeline/SOP.
-- **D1.2 — back_route allocation.** *Resolved: side arena (§3).*
+- **D1.2 — dest_route allocation.** *Resolved: side arena (§3).*
 - **D1.3 — `BlockClass` width / namespace.** *`uint16_t` reserves room; the node_kind→SOP registry is
   Step 3; `MAX_BLOCK_CLASS` is fixed in Step 2 (§ Step-2 doc).*
 - **D1.4 — distinct remote-fill status** (`B_REMOTE_FILLING`)? *Defer to Step 7.*
@@ -743,7 +781,7 @@ ordering change before Step 1 coding starts.
   retained-accumulator-with-status form), `join_epoch`, and the `B_RESERVED`/`B_JOINING` statuses.
   **Kept in the substrate (counter + SOP-capability):** the per-token `ContribCount{expected, arrived}`
   sidecar (+ field + arena), and the SOP hooks `CombineRule` / `ReadyEmitSelector` /
-  gather-scatter-`OutputPcPolicy`. "Return home" vs "forward" is destination addressing (`BackRoute`),
+  gather-scatter-`OutputPcPolicy`. "Return home" vs "forward" is destination addressing (`DestRoute`),
   not a substrate mode — `ResidentHome`/`TravellingIdentity` leave the substrate.
 - **D1.12 — dense/MoE = admission-budget demand, not pool state (resolved 2026-06-18; refined
   2026-06-25 by Step-3 M2).** An expert is a full FFN, so MoE per-batch demand carries an expert fan-out ×
@@ -761,7 +799,7 @@ ordering change before Step 1 coding starts.
   `BlockRef`, not raw arena bases/pointers. The substrate resolver maps `BlockRef` to local, peer, or
   host-staged addresses. `DataBlock.matrix` is an optional local cache, not the authoritative address.
 - **D1.8 — per-token identity side array (resolved 2026-06-18).** Add `TokenId{seq_id, pos}` as a
-  row-parallel logical-identity side array (sibling to the back-route arena). `TokenId` travels with the
+  row-parallel logical-identity side array (sibling to the dest-route arena). `TokenId` travels with the
   row; `seq_id` is the Recombine gather key and the input to the per-sequence attention fire signal
   (Step 3). Feeder and regroup/dispatch edges populate it. (Per OVERVIEW §1.1.1 / D12.)
 - **D1.9 — weight substrate boundary (resolved 2026-06-18).** Core uses compile-time capacity caps plus

@@ -91,6 +91,8 @@ struct DeviceConfig {
     float*             peer_work_arena[N_DEVICES];
 
     // Sidecar arenas (per pool) — row-parallel to matrix; reserved Step 1, populated Step 8.
+    // TODO(p5a-doc-refactor): BackRoute->DestRoute, *backroute->*dest_route; add contrib_count + `valid`
+    //   occupancy arenas (see buffer_types.cuh canonical TODO).
     BackRoute*         term_in_backroute;
     TokenId*           term_in_tokenid;
     BackRoute*         work_backroute;

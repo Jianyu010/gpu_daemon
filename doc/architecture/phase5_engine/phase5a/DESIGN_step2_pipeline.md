@@ -191,7 +191,7 @@ Every 5a sync (boundary or in-SOP `FullBarrier`) is either a **local reduction**
 | Pattern | 5a realization | Collective primitive? |
 |---|---|---|
 | MoE dispatch (all-to-all-*shaped*) | N independent per-destination **bulk P2P writes** (group by dest device → one reception block per device → bulk `WriteRemote`; OVERVIEW §6 / Step 8) | **No** — P2P, not a collective |
-| AllGather | never needed — EP routes (scatter) then Combines (scatter back via `BackRoute`) | **No** — absent |
+| AllGather | never needed — EP routes (scatter) then Combines (scatter back via `DestRoute`) | **No** — absent |
 | Global-max / softmax | **device-local** reduce (5a attention is DP-style, fully local); realized as an in-SOP `FullBarrier` stage (enumerable, §2.1) | **No** — local reduction |
 | AllReduce | only arises with **TP**; 5a has no TP (`WeightRef.shard_id = 0`, reserved). Fits the discriminator if added (5b+), realized as P2P reduce-scatter, never a collective | **No** in 5a (reserved) |
 
@@ -235,15 +235,15 @@ block-level `pc`, while per-row identity and return routing remain sidecar state
 | State | Lives where | Why |
 |---|---|---|
 | `pc` | block-level (`DataBlock.pc`; `node_kind`/`layer_idx` derived from `program[pc]`) | uniform across a chunk |
-| `expert_id` | per-row in `Reception` (`BackRoute.expert_id`); block-level once regrouped to `ExpertGrouped` | mixed-expert until regroup, then uniform |
-| `home` BlockRef, `batch_id` | per-row (`BackRoute`) | genuine per-token return address |
+| `expert_id` | per-row in `Reception` (`DestRoute.expert_id`); block-level once regrouped to `ExpertGrouped` | mixed-expert until regroup, then uniform |
+| `dest` BlockRef, `batch_id` | per-row (`DestRoute`) | genuine per-token return address |
 | `seq_id, pos` | per-row `TokenId` sidecar — **travels** with the row (disaggregation: next attention runs off-home) | OVERVIEW §1.1.1 |
 
-This matches the OVERVIEW §1.1.1 travelling set — `{home_device, home_row, expert_id}` (`BackRoute`) **plus
+This matches the OVERVIEW §1.1.1 travelling set — `{home_device, home_row, expert_id}` (`DestRoute`) **plus
 `{seq_id, pos}` (`TokenId`)** on the wire (identity travels for disaggregation, updated 2026-06-25), nothing
 else. **Neither `layer` nor `node_kind` is on the wire** — only `pc` is stamped block-level;
 the receiver derives `node_kind` + `layer_idx` from its replicated `program[pc]`, so it binds
-`WeightRef{layer_idx, expert_id, role}` with no layer field in `BackRoute`.
+`WeightRef{layer_idx, expert_id, role}` with no layer field in `DestRoute`.
 
 **Stamp ownership.** The component that fills a destination block owns the destination `pc` stamp, and it
 must stamp before publishing `B_READY`. For ordinary outputs that stamp is `program[src.pc].next_pc`;
@@ -261,13 +261,14 @@ consumed source block alive.
   predicate passes for the sequence/cohort it is publishing.
 
 **Handoff protocol (DeviceScatter, e.g. routing -> dispatch):**
-1. Sender's dispatch wrapper (`BulkByDevice` out mode, Step 4/8) CAS-claims a peer `Reception` block and
-   bulk-writes the chunk via the substrate `PeerWrite`.
-2. The same fill stamps the destination block with the receiver-entry `pc`; in the normal linear case
-   this is `program[src.pc].next_pc` from the sender's seqlock-resolved step view. Per-row
-   `BackRoute{home, expert_id, batch_id}` rides under the bulk write.
-3. The publisher performs the required system-scope completion fence and flips the peer block to
-   `B_READY`.
+1. Sender JobIssuer creates the SOP-declared destination table, claims the used peer `Reception` blocks,
+   stamps their receiver-entry `pc`, and records the refs in `ScoreBoard.recv_blocks[]`.
+2. Routing workers resolve `expert -> device`, pick the stamped reception ref, and write each row to its
+   static offset via the substrate `PeerWrite`. Per-row `DestRoute{dest, expert_id, batch_id}` rides with
+   the row, and the writer sets the reception block's byte-per-row `valid[offset] = 1`.
+3. Sender SBW performs the required system-scope completion fence and flips each used peer block to
+   `B_READY` once the sender-local dispatch jobs complete. Unused destinations stay explicit null/unused
+   refs, not zero-job scoreboards.
 4. The receiver's JobIssuer fetches the ready local block, reads `pc`, resolves `program[pc]`, and issues
    the receiver-side SOP exactly as it would for any locally produced ready block.
 
@@ -600,7 +601,7 @@ deadlock under re-batching; finer predicate gating does not. So the substrate mu
 gating below whole-block granularity — and must not bake in any particular predicate.
 
 **Recombine clients (realized in Step 8, NOT here):** MoE TopK — `expected = top_k (+ shared/residual)`,
-`op = weighted_sum`, `key = seq_id`/`BackRoute`; TP — `expected = tp_degree`, `branch_id = partition id`,
+`op = weighted_sum`, `key = seq_id`/`DestRoute`; TP — `expected = tp_degree`, `branch_id = partition id`,
 `op = sum`/slice-assemble+sum. Full mechanics + correctness-first contribution transport live in
 **Step 8 §2c / D8.2** and **D2.12**. This section only fixes the *capability* the Pipeline layer owes.
 

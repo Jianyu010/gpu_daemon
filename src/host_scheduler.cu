@@ -76,6 +76,8 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.term_in_arena         = agents_[i]->GetTermInArena();
         cfg.term_out_arena        = agents_[i]->GetTermOutArena();
         cfg.work_arena            = agents_[i]->GetWorkArena();
+        // TODO(p5a-doc-refactor): rename backroute->dest_route; wire contrib_count + `valid` arenas
+        //   (see buffer_types.cuh canonical TODO).
         cfg.term_in_backroute     = agents_[i]->GetTermInBackRoute();
         cfg.term_in_tokenid       = agents_[i]->GetTermInTokenId();
         cfg.work_backroute        = agents_[i]->GetWorkBackRoute();

@@ -90,10 +90,10 @@ Failure boundary:
 - [ ] **(Removed — input resolution moved to Step-3 `JobDecoder`, 2026-06-25.)** The old worker-side
   `resolve_in` / `FindExpertById` resolution is gone; `JobDecoder` stamps pre-resolved input/weight pointers
   and output targets. The worker only reads/materializes them and invokes the writer/transport.
-- [ ] Route `WriteLocal` through the wrapper in Step 4; leave `WriteRemote` and `scatter_rows` stubs for
+- [ ] Route `WriteLocal` through the wrapper in Step 4; leave `WriteRemote` and `LocalScatter` stubs for
   Steps 7/8.
-- [ ] Confirm static local/remote writes are direct body writes and only `LocalScatter` uses scratch plus
-  wrapper-side scatter.
+- [ ] Confirm static local/remote writes are direct body writes; `LocalScatter` uses wrapper-side local row
+  placement plus core `MoveRow`, not a generic scratch-copy path.
 - [ ] Keep reservation strategy out of WorkerOp: SOP/JobIssuer/JobDecoder own destination block claims
   (MoE `BulkByDevice` = one reception block per **used** destination device today; future SOPs may declare
   finer bucket/window/host-staged strategies).

@@ -67,6 +67,12 @@ enum class FetchRule  : uint8_t { Single, GatherByKeyWindow };
 //   LocalScatter → local:  per-row scatter into per-key (per-expert) slabs (the regroup)
 enum class FanoutRule : uint8_t { SingleSink, BulkByDevice, LocalScatter };
 
+// Core/SDK boundary (layering). `SingleSink` resolves to the CORE out-writers WriteLocal/WriteRemote
+// (transport, intra+inter-node — irreducible core; no SDK can synthesize it). `LocalScatter` /
+// `BulkByDevice` are **declaration tags only**: core does NOT implement them. A regroup/dispatch
+// WorkerOp realizes the pattern, calling the core MoveRow carry primitive (Step 1 §"Permutation") and
+// WriteLocal/WriteRemote. The SOP *names* the topology; an SDK exemplar WorkerOp *implements* it.
+
 // WeightSource — which weight ROLE the stages bind → (memory region, indexing).
 // n_weights / offsets are the op's KernelDescriptor (Step 4). A weight role is a real distinct
 // base-selection mechanism, so these stay role-named (NOT collapsed) — DenseWeight added so dense
@@ -98,7 +104,7 @@ __device__ const SOP* SopFor(BlockClass c);   // table lookup, not switch(FuncTy
 // Recombine = gather contributions for a key + sum into an ordinary B_FILLING accumulator,
 // published B_READY on scoreboard completion. No retained anchor / reserved status (D1.15).
 enum class CombineKeyRule  : uint8_t {
-    SeqKey,           // contribution key is seq_id / BackRoute dest (the common case)
+    SeqKey,           // contribution key is seq_id / DestRoute dest (the common case)
     TileKey           // key is output tile coordinates (TP / tiled partition joins)
 };
 enum class CombineOp       : uint8_t {
@@ -107,7 +113,7 @@ enum class CombineOp       : uint8_t {
     SliceAssembleThenSum   // place partition slices by slice metadata, then sum overlapping slices
 };
 enum class EmitRule        : uint8_t {
-    EmitForwardBlock  // publish a B_READY output block; destination (origin=zig-zag / forward) is BackRoute addressing
+    EmitForwardBlock  // publish a B_READY output block; destination (origin=zig-zag / forward) is DestRoute addressing
 };
 
 enum class OutputPcPolicy  : uint8_t {
@@ -130,7 +136,7 @@ struct CombineRule {
 `expected_static` is intentionally narrow (`uint16_t`) because it seeds static branch counts such as
 `tp_degree`, fixed residual/shared branches, or fixed `top_k`; dynamic values use SOP-owned runtime
 metadata. `TileKey` is for tile-parallel combination (for example TP output tiles). "Return home" vs
-"forward" is **destination addressing** (`BackRoute`), not a separate emit kind. The per-sequence ready
+"forward" is **destination addressing** (`DestRoute`), not a separate emit kind. The per-sequence ready
 signal that gates the attention boundary is the correct firing unit but its **mechanism is deferred**
 (D1.15 / D2.12); 5a's combine publishes on scoreboard completion (`finished == expected`, M3).
 
@@ -156,7 +162,7 @@ Fan-in (gather) and fan-out (dispatch) counts are **data-dependent**, read from 
 
 | SOP (node_kind) | fetch | fanout | n_in | n_out |
 |---|---|---|---|---|
-| Route+Dispatch | Single | **BulkByDevice** | 1 | bulk `WriteRemote`, ≤ `N_DEVICES` sends (one reception block per dest device) |
+| Route+Dispatch | Single | **BulkByDevice** | 1 | bulk `WriteRemote`, ≤ `N_DEVICES` sends (one reception block per **used** dest device; unused = explicit null ref) |
 | GatherGroup (`Reception`→`ExpertGrouped`) | **GatherByKeyWindow** | **LocalScatter** | **N** reception blocks (window scan) | per-expert dense slabs (local) |
 | ExpertFFN (`ExpertGrouped`) | Single | SingleSink | 1 (the dense slab) | 1 |
 | Recombine / Combine | Single or GatherByKeyWindow | SingleSink or **BulkByDevice** | contribution blocks selected by key | destination-side accumulate into a `B_FILLING` sink + publish on completion |
@@ -180,7 +186,7 @@ Disentangling that keeps JobIssuer uniform (bulk-send/local-regroup dispatch):
   window's reception blocks; its `LocalScatter` out_mode scatters each row into the right **local**
   `ExpertGrouped` slab. Then **ExpertFFN** runs `Single`/`SingleSink` on each dense slab.
 - **Combine is Recombine, not a TopK special case.** SOP declares a `CombineRule`: contribution key
-  (`seq_id`/`BackRoute`, tile key), expected branches (`top_k`, `tp_degree`, shared/residual flags, or
+  (`seq_id`/`DestRoute`, tile key), expected branches (`top_k`, `tp_degree`, shared/residual flags, or
   coverage mask), combine op (`weighted_sum`, `sum`, slice-assemble+sum), and emit rule. JobIssuer still
   claims fixed DataBlocks; it does not allocate a special arena. Contribution carriers **and the
   accumulator are ordinary DataBlocks** — there is **no retained anchor / reserved status** (D1.15). The

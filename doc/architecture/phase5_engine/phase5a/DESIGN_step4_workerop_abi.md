@@ -145,6 +145,14 @@ materialized by the wrapper in `BuildTileCtx`:**
 | `WriteRemote` | pre-stamped destination block materialized through the transport port (Step 7 P2P in 5a; future inter-node branch behind same port) — incl. a claimed **reception** block for dispatch (bulk-send/local-regroup dispatch) | none — body writes destination memory directly (the round-trip saving) |
 | `LocalScatter` (local-regroup / re-batch) | output target set: reserved local sink blocks plus row-placement descriptors | no generic scratch copy — the movement/regroup op writes rows directly into reserved sink rows (ready/retry cohorts before attention, or per-expert local slabs before MoE); local row placement may use `atomicAdd(sink.count)` or precomputed offsets, but dst is local-HBM |
 
+**Core vs SDK (layering).** `WriteLocal`/`WriteRemote` are **TAPID core** out-writers — transport
+(intra+inter-node) is irreducible, no SDK composition can synthesize it. `LocalScatter` is **not a core
+writer**: it is an **SDK exemplar WorkerOp** (declared by `SOP.fanout`, Step 3) that loops rows and calls
+the core **`MoveRow`** carry primitive (Step 1 §"Permutation") + `WriteLocal`. The reusable scatter
+*mechanism* may itself be a tier-2 SDK helper (`LocalScatter(src, dst, selector)`) into which the *policy*
+WorkerOp (`RegroupByExpert`, …) injects a selector — all in SDK land, calling core, never folded into the
+core writer set. (Common ≠ core: membership is by irreducibility, not call frequency.)
+
 **bulk-send/local-regroup dispatch (Step 8, locked):** dispatch send = `WriteRemote` of each used
 dest-device chunk into a claimed **reception** block (bulk, contiguous — no per-token remote atomic);
 the per-row regroup is `LocalScatter` on the **receiver**, into reserved local `ExpertGrouped` slabs.

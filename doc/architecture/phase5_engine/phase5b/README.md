@@ -37,7 +37,7 @@ destinations (overlapping subsets to different devices); each FFN device regroup
 slabs; the k outputs for `t` return from **different devices at different times in different ContribBlocks**.
 So a sequence's tokens almost never arrive together. Before the next attention can run, the substrate must:
 1. **Recombine** each token's topK (+ shared/residual) contributions into one vector (phase 5a already does
-   this: sum into a `seq_id`/`BackRoute`-keyed accumulator);
+   this: sum into a `seq_id`/`DestRoute`-keyed accumulator);
 2. **re-form attention batches** in proper per-sequence order — a sequence fires into attention only when
    **all its tokens** are complete. Firing on a per-`DataBlock` "all rows ready" signal is **wrong**: a
    recombine output block holds partial/mixed sequences.
@@ -87,12 +87,20 @@ phase 5a** so 5b adds **no** core/Step-1 fields — 5b writes only the running S
 
 - **`ContribCount{expected, arrived}` — per-token, row-parallel sidecar** — **reserved by the Step-1 ABI;
   to land inert before 5a freeze (NOT in code yet — the one open Step-1 item)**
-  (phase5a `DESIGN_step1` §2/§3, D1.15): sibling to `BackRoute`/`TokenId`, length = `n_rows_meta`,
+  (phase5a `DESIGN_step1` §2/§3, D1.15): sibling to `DestRoute`/`TokenId`, length = `n_rows_meta`,
   `block.contrib_count` field (`nullptr` until 5b wires it). `expected` = the token's branch count (topK +
   shared/residual), stamped at dispatch from routing; `arrived` bumped per contribution summed. Token done
   ⟺ `arrived == expected`. Must travel on the recirculating block. *(Optional `mask` only if branches are
   non-fungible, e.g. TP slices.)* Owner-local in the correctness-first transport; wire-visible only if the
   deferred remote-atomic-add transport is adopted.
+- **`valid` occupancy marker + `MoveRow` permutation primitive — specified by the Step-1 ABI design,
+  pending inert field/arena wiring** (phase5a `DESIGN_step1` §"Permutation", §3a): `DataBlock.valid`
+  (`uint8_t*`, byte-per-row, `nullptr` until 5b) marks occupied rows of a **sparse** `Reception` block; the
+  dispatch writer sets it contention-free (one writer per static slot, no CAS), the regroup consumes it
+  (does **not** travel). `MoveRow` + the substrate sidecar registry are the **core** sidecar-complete carry
+  the regroup calls. 5b wires `valid` and builds the SDK regroup
+  (`LocalScatter`/`RegroupByExpert`/`RegroupBySeq`) on top — see
+  [`DESIGN_moe_dispatch_combine` §3b](DESIGN_moe_dispatch_combine.md).
 - **SOP-capability hooks — reserved in 5a** (phase5a `DESIGN_step3`, D3.6): `CombineRule`,
   `ReadyEmitSelector`, and gather-scatter + per-output-block PC stamp (advance vs recirculate). 5b composes
   these into the running re-batch SOP.

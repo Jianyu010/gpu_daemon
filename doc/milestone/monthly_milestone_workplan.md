@@ -63,7 +63,7 @@ AI agents 的定位：
 ### 2.2 骨干工作
 
 1. 完成 Phase 5a architecture freeze：
-   - 固定 DataBlock pool、resident token identity、travelling back-route、admission credit、host/device meta-pool 的职责。
+   - 固定 DataBlock pool、resident token identity、travelling dest-route、admission credit、host/device meta-pool 的职责。
    - 固定 Pipeline/SOP/WorkerOP 的 data-plane 边界：Pipeline 只管 program transition，SOP 只管 issue/fetch/fanout policy，WorkerOP body 保持 pure body + descriptor。
    - 固定 RequestOP/GrantOP 的 control-plane 边界：daemon 拥有 lifecycle 和状态机，registry 只承载 per-type policy leaves。
    - 关闭关键 D-decisions；剩余不影响架构边界的问题只能作为实现细节进入 step progress doc。
@@ -110,7 +110,7 @@ AI agents 的定位：
 
 ### 3.1 月底目标
 
-到 2026-08-31，基于 TAPID SDK 和 Qwen3.6 权重实现真实 MoE layer，并完成 Ascend C NPU 的初步机制验证。MoE 层必须跑在 5a registry spine 上，覆盖 routing/dispatch、local regroup、ExpertFFN、combine、back-route scatter 等关键路径；`Qwen/Qwen3.6-35B-A3B` 作为 A3/debug 路径用于快速验证。Ascend 的目标是判断 TAPID 架构如何落地，而不是仅写一个可行性报告。
+到 2026-08-31，基于 TAPID SDK 和 Qwen3.6 权重实现真实 MoE layer，并完成 Ascend C NPU 的初步机制验证。MoE 层必须跑在 5a registry spine 上，覆盖 routing/dispatch、local regroup、ExpertFFN、combine、dest-route scatter 等关键路径；`Qwen/Qwen3.6-35B-A3B` 作为 A3/debug 路径用于快速验证。Ascend 的目标是判断 TAPID 架构如何落地，而不是仅写一个可行性报告。
 
 人员节奏上，P1 与一位新成员共同把 TAPID SDK 和 MoE kernel realization 缝合成里程碑；另外两位新成员转入 Ascend C 专项任务。
 
@@ -129,7 +129,7 @@ AI agents 的定位：
    - 从 Qwen3.6 权重和 routing/oracle 进入真实 MoE layer，而不是只跑 synthetic demo。
    - Dispatch 使用 bulk-send/local-regroup 路径，避免 per-token remote atomic hot spot。
    - ExpertFFN 通过 WorkerOP ABI 跑 gate/up/SwiGLU/down。
-   - Combine 完成 weighted scatter-add、shared expert/residual 预留或最小实现、back-route 返回。
+   - Combine 完成 weighted scatter-add、shared expert/residual 预留或最小实现、dest-route 返回。
    - 输出可与 `ffn_reference.py` 或等价 numpy/PyTorch oracle 对齐的 MoE 层结果。
 
 3. 冻结 TAPID inference ABI 的生产化子集：

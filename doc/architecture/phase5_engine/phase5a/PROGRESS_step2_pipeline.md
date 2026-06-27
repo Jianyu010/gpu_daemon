@@ -65,7 +65,7 @@ Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
   client**, not hardcoded into the core enum now (decision: Step 2 = generic pipeline substrate, ready for
   a realization without editing TAPID core). No daemon branches on any id.
 - [ ] Recombine destination (origin=zig-zag / forward device) and owner-group id are load-time deployment
-  attributes (`BackRoute` addressing), not a substrate mode. Step 2 may reserve a flag/table hook; concrete
+  attributes (`DestRoute` addressing), not a substrate mode. Step 2 may reserve a flag/table hook; concrete
   encoding can stay Step-8 SOP/program metadata until needed.
 - [ ] Add `PipelineProgram.entry_pc`; feeder stamps admitted terminal input blocks with it.
 - [ ] Add `TERMINAL` / `TERMINAL_META` flags (bit0/bit1; rest reserved); terminal/output-head is a real

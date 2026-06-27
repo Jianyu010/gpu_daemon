@@ -41,7 +41,7 @@ Step 1 implements the activation half of the data substrate first:
 - one `DataBlock` type in **two pools** (terminal: pinned-DRAM meta; work: HBM meta) replaces
   `TokenInBuffer`, `TokenOutBuffer`, and the global `ibuf` scratch ring. HBM is globally P2P-enabled,
   so `Reception` lives in the HBM work pool with no separate P2P meta regime;
-- sidecar arenas hold `BackRoute` and `TokenId` row metadata + a **reserved** per-token `ContribCount`
+- sidecar arenas hold `DestRoute` and `TokenId` row metadata + a **reserved** per-token `ContribCount`
   counter arena (inert; wired+run by the 5b re-batch SOP). No retained `JoinMeta` (D1.15 — retention dropped);
 - `FetchBuffer` becomes a CAS claim surface;
 - the `credits` field reserves the admission-credit hook; Step 2/3 wires the actual admit/release budget
@@ -54,14 +54,14 @@ DeviceSubstrate
   ├─ Pool[terminal]
   │   ├─ DataBlock descriptors[N_TERMINAL]
   │   ├─ matrix_arena: one big HBM allocation
-  │   ├─ BackRoute sidecar arena
+  │   ├─ DestRoute sidecar arena
   │   ├─ TokenId sidecar arena
   │   └─ ContribCount sidecar arena    (reserved inert; 5b wires+runs)
   │
   └─ Pool[work]
       ├─ DataBlock descriptors[N_WORK_SLABS]
       ├─ matrix_arena: one big HBM allocation
-      ├─ BackRoute sidecar arena
+      ├─ DestRoute sidecar arena
       ├─ TokenId sidecar arena
       └─ ContribCount sidecar arena    (reserved inert; 5b wires+runs)
 ```
@@ -135,7 +135,7 @@ Slot independence rule:
 | `ti[] / to[] / ti_size / to_size` | Replace with **two pools**: small pinned-mapped-DRAM-meta terminal pool + one HBM-meta work pool (internal + reception) |
 | `ibuf[MAX_BARRIER_FREE_DEPTH+1]` | Remove; scratch is claimed from HBM work pool |
 | new `credits` | **Reserve** the inert atomic field only. Admit/release + `K_max` compute + load-assert wire with the Pipeline/bootstrap (Step 2/3, OVERVIEW §1.5) — not Step 1 |
-| new sidecar arenas | Add back-route + token-id + **`ContribCount`** arena pointers (ContribCount reserved inert; no retained join-meta arena — D1.15) |
+| new sidecar arenas | Add dest-route + token-id + **`ContribCount`** arena pointers (ContribCount reserved inert; no retained join-meta arena — D1.15) |
 | `sb[] / sb_size / peer_sb[]` | Keep unchanged |
 | `batch_ctx` | Keep unchanged |
 | `pipeline` | Keep unchanged in Step 1; Step 2/3 split Pipeline + SOP |
@@ -172,13 +172,13 @@ from the routing histogram at issue (Step 3 M3).
 
 | File | Change |
 |------|--------|
-| `include/buffer_types.cuh` | Replace `TokenInBuffer`/`TokenOutBuffer` with `DataBlock`; add descriptor fields `pool_id`, `dblock_id`, `matrix_offset_bytes`; add `BlockClass`, `BlockRole` (`Source/Sink/Scratch/Pinned` — **no** `Join`), `BlockRef`, `BackRoute`, `TokenId`, **`ContribCount{expected,arrived}`** + `DataBlock.contrib_count` (reserved inert); reserve `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`, `ExpertLocationEntry` / `ExpertLocationMap`; update `ScoreBoard.input/output` to `DataBlock*`. **No** `RetainPolicy`/retained-`JoinMeta`/`join_epoch`/`retain_policy` (D1.15 — retention dropped) |
+| `include/buffer_types.cuh` | Replace `TokenInBuffer`/`TokenOutBuffer` with `DataBlock`; add descriptor fields `pool_id`, `dblock_id`, `matrix_offset_bytes`; add `BlockClass`, `BlockRole` (`Source/Sink/Scratch/Pinned` — **no** `Join`), `BlockRef`, `DestRoute`, `TokenId`, **`ContribCount{expected,arrived}`** + `DataBlock.contrib_count` (reserved inert); reserve `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`, `ExpertLocationEntry` / `ExpertLocationMap`; update `ScoreBoard.input/output` to `DataBlock*`. **No** `RetainPolicy`/retained-`JoinMeta`/`join_epoch`/`retain_policy` (D1.15 — retention dropped) |
 | `include/device_config.cuh` | Drop `ti/to/ti_size/to_size/ibuf`; add **terminal + work pools** (counts `N_TERMINAL`/`N_WORK_SLABS`), HBM matrix arena bases/sizes, sidecar arena pointers, per-`(dev,pool)` peer arena-base table, and **reserve** the inert `credits` field + the `ContribCount` arena pointer; reserve pointers for weight/map substrate if harmless (no retained join-meta arena — D1.15) |
 | `include/data_substrate.cuh` (new) | Resolver helpers `ResolveBlockMeta/ResolveBlockMatrix/ResolveRowPtr(BlockRef)`; single-shot peer decode (arena-base table + arithmetic, no remote descriptor read) |
 | `include/scheduler_daemons.cuh` | Keep `FetchBuffer` signature if possible; implementation becomes CAS |
 | `src/scheduler_daemons.cu` | Convert `FetchBuffer` to CAS; update `JobIssuer`/`SBW` field names; carve legacy scratch from HBM work pool until Step 3 (admission-credit wiring is Step 2/3) |
 | `src/io_interface.cu` | `DataFeeder` / `MonitorAndMoveData*` write `DataBlock` fields and claim by CAS |
-| `src/device_agent.cu` | Allocate two pools (terminal + work); terminal metadata via `cudaHostAllocMapped`, work metadata via `cudaMalloc`; allocate one HBM matrix arena per pool (terminal batch-sized slices, work slab-sized slices); hand-initialize each DataBlock descriptor with arena offsets/pointers; allocate back-route + token-id + **`ContribCount`** sidecar arenas (ContribCount inert); populate `d_config` (no retained join-meta arena — D1.15) |
+| `src/device_agent.cu` | Allocate two pools (terminal + work); terminal metadata via `cudaHostAllocMapped`, work metadata via `cudaMalloc`; allocate one HBM matrix arena per pool (terminal batch-sized slices, work slab-sized slices); hand-initialize each DataBlock descriptor with arena offsets/pointers; allocate dest-route + token-id + **`ContribCount`** sidecar arenas (ContribCount inert); populate `d_config` (no retained join-meta arena — D1.15) |
 | `tests/datablock_test.cu` | Add Step-1 unit tests |
 | `Makefile` | Add `datablock-test` target, single-call nvcc style like `expert-ffn-test` |
 
@@ -194,15 +194,17 @@ from the routing histogram at issue (Step 3 M3).
 - [ ] **D1.15 — reserve `ContribCount {uint16_t expected; uint16_t arrived;}`** (per-token Recombine
   counter). Inert in 5a; the phase-5b re-batch SOP wires+runs it. Not in shipped v1 code yet.
 - [x] Add `BlockRef {device_id, pool_id, dblock_id, row_id, slot_epoch}`.
-- [x] Add `BackRoute {batch_id, home: BlockRef, expert_id, kv_loc}`.
+- [x] Add `DestRoute {batch_id, dest: BlockRef, expert_id, kv_loc}`.
 - [x] Add `TokenId {seq_id, pos}`; `seq_id` is globally unique.
 - [x] Define `DataBlock` fields from the design, including `pool_id`, `dblock_id`,
   `matrix_offset_bytes`, `token_col_cap` (fixed physical row stride), and `slot_epoch` (recycle
   generation, distinct from batch `epoch_id`); keep legacy `func_type`, `directive_type`, and
   `request_id` for `BlockClass::Legacy`.
 - [ ] **D1.15 — add `DataBlock.contrib_count` (`ContribCount*`, `nullptr` in Legacy/until 5b)**, row-parallel
-  alongside `back_route`/`token_id`; `n_rows_meta` covers its length. No `join_meta`/`n_join_meta`/
+  alongside `dest_route`/`token_id`; `n_rows_meta` covers its length. No `join_meta`/`n_join_meta`/
   `retain_policy`/`join_epoch` (retention dropped). 5a combine rides scoreboard `expected`; 5b uses `contrib_count`.
+- [ ] **Add `DataBlock.valid` (`uint8_t*`, `nullptr` until 5b)** — per-row occupancy marker, row-parallel
+  alongside `contrib_count`; `n_rows_meta` covers its length. Reception-only; **byte-per-row, not packed bits**.
 - [x] Update `ScoreBoard.input/output` to `DataBlock*`.
 - [x] Reserve substrate ABI structs: `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`,
   `ExpertLocationEntry`, `ExpertLocationMap`.
@@ -219,14 +221,19 @@ from the routing histogram at issue (Step 3 M3).
   `pool_id`, `dblock_id`, `matrix_offset_bytes`, and `matrix = arena_base + matrix_offset_bytes`.
   This makes `DataBlock` a logical slice descriptor over singleton HBM arenas, not an owner of an
   independent matrix allocation. `matrix` is a local cached pointer; resolvers remain authoritative.
-- [ ] Allocate `BackRoute` + `TokenId` sidecar arenas sized to each pool's block row capacity
-  (`N_BATCH_ROW` terminal, `SLAB_ROWS` work); set each `block.back_route` / `block.token_id`.
+- [ ] Allocate `DestRoute` + `TokenId` sidecar arenas sized to each pool's block row capacity
+  (`N_BATCH_ROW` terminal, `SLAB_ROWS` work); set each `block.dest_route` / `block.token_id`.
   **Partial:** work-pool arenas are allocated and wired on each work `DataBlock`; terminal term-in
   sidecar arenas are allocated/exported through `DeviceConfig`, but terminal `DataBlock` descriptors do
   not yet point at those sidecars.
 - [ ] **D1.15 — allocate `ContribCount` arena** (per pool) `cudaMalloc(ContribCount[N_blocks * rows_cap])`,
-  row-parallel like back-route/token-id; wire `block.contrib_count` (inert/`nullptr` until 5b). No retained
+  row-parallel like dest-route/token-id; wire `block.contrib_count` (inert/`nullptr` until 5b). No retained
   join-meta arena (retention dropped); the Recombine accumulator is an ordinary `B_FILLING` sink.
+- [ ] **allocate `valid` (occupancy) arena** (per pool) `cudaMalloc(uint8_t[N_blocks * rows_cap])`,
+  row-parallel like contrib-count; wire `block.valid` (inert/`nullptr` until 5b); zero-init at claim.
+- [ ] **`MoveRow` + sidecar registry (core primitive)** — `MoveRow(dst,dpos,src,spos)` copies `matrix` row
+  + every registered sidecar (`dest_route`/`token_id`/`contrib_count`; `valid` deliberately excluded) under
+  one index. Generalizes the existing sidecar-preservation packing into a registry-driven core primitive.
 - [x] Allocate terminal-pool (model-I/O) metadata in pinned-mapped DRAM.
 - [x] Allocate work-pool (internal + reception) metadata in HBM — single pool, no separate P2P regime.
 - [x] Reserve `WeightPool` capacity constants as HBM caps; real loader fills descriptors later.
@@ -340,7 +347,7 @@ Green = all of:
    rolls to the next-window slab; row count conserved across the split.
 4. **Host-meta zero-copy**: host-boundary block status rotates through pinned-mapped DRAM with no
    status `cudaMemcpy`; matrix stays HBM.
-5. **Sidecar preservation**: packing/regroup copies `BackRoute` + `TokenId` under the same row
+5. **Sidecar preservation**: packing/regroup copies `DestRoute` + `TokenId` under the same row
    permutation and rejects stale `BlockRef.slot_epoch`.
    (No D1.15 retained-Join tests — that substrate was dropped; Recombine correctness is a Step-3/8
    gate over an ordinary `B_FILLING` accumulator + scoreboard `expected`.)

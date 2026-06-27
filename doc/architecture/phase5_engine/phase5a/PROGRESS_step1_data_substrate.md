@@ -17,7 +17,7 @@ Implementation notes: [IMPLEMENT_step1_data_substrate.md](IMPLEMENT_step1_data_s
 
 Done for the 2026-06-19 v1 substrate (all of A–J except explicitly unchecked items and Step-2/3-deferred
 admission wiring):
-- `DataBlock` + `BlockClass`/`BlockRole`/`BlockRef`/`BackRoute`/`TokenId` and the weight/resource/map
+- `DataBlock` + `BlockClass`/`BlockRole`/`BlockRef`/`DestRoute`/`TokenId` and the weight/resource/map
   ABI reservations (`WeightRef`/`TensorDesc`/`WeightPool`/`ResourceSlot`/`ExpertLocationMap`) added to
   [buffer_types.cuh](../../../../include/buffer_types.cuh); `ScoreBoard.input/output` → `DataBlock*`.
 - New [data_substrate.cuh](../../../../include/data_substrate.cuh): `SubstrateRowPtr` / `SubstratePeerRowPtr`
@@ -28,7 +28,7 @@ admission wiring):
   `N_TERMINAL`, `N_WORK_SLABS`, `TOKEN_COL_CAP`, `MAX_LAYERS`, `MAX_EXPERTS_PER_LAYER`, `MAX_BLOCK_CLASS`,
   `WEIGHT_POOL_CAP_BYTES`.
 - `DeviceConfig`: dropped `ti/to/ti_size/to_size/ibuf`; added `term_in`/`term_out`/`work_pool` (+ sizes),
-  per-pool HBM arenas, per-`(dev,pool)` peer arena-base tables, back-route + token-id sidecar arenas, and
+  per-pool HBM arenas, per-`(dev,pool)` peer arena-base tables, dest-route + token-id sidecar arenas, and
   the inert `credits` field. Allocation + hand-init wired in `device_agent.cu`; cfg build in `host_scheduler.cu`.
 - Daemon/IO wiring renamed to the new fields (`expert`→`expert_id`, `ti/to`→`term_in/term_out`,
   `ibuf`→`work_pool[..]->matrix`); `coordinate_daemons.cu` hotspot scan reads `term_in`.
@@ -41,7 +41,7 @@ D1.15 reshaped (2026-06-25): the combine mechanism is **Recombine**. Two parts:
 - **per-token counter RESERVED (Step-1 ABI, inert, the one open item):** `ContribCount{expected, arrived}`
   struct + `DataBlock.contrib_count` field + per-pool arena, row-parallel (length = `n_rows_meta`); wired+run
   by the phase-5b Attention re-batch SOP. **Not in shipped v1 yet.**
-- `n_rows_meta` covers `BackRoute`/`TokenId`/`ContribCount` (all row-parallel);
+- `n_rows_meta` covers `DestRoute`/`TokenId`/`ContribCount` (all row-parallel);
 - Recombine (Step 3/8) sums contributions into an ordinary `B_FILLING` accumulator published `B_READY` on
   scoreboard completion (`finished == expected`, M3). Per-sequence re-batch is phase 5b (D3.6).
 
@@ -74,7 +74,7 @@ was publickey-denied).
 ### A. Types
 - [x] Add `BlockClass` enum (`Legacy = 0`, `uint16_t`) + `BlockRole` enum (`Source/Sink/Scratch/Pinned`) to `buffer_types.cuh`.
 - [x] **D1.15 — retention dropped:** `BlockRole` stays `{Source, Sink, Scratch, Pinned}` — no `Join`, no `RetainPolicy`.
-- [x] Add `BlockRef` (`device_id, pool_id, dblock_id, row_id, slot_epoch`) + `BackRoute` (`batch_id, home: BlockRef, expert_id, kv_loc`) — travelling logical slot sidecar resolved by substrate.
+- [x] Add `BlockRef` (`device_id, pool_id, dblock_id, row_id, slot_epoch`) + `DestRoute` (`batch_id, dest: BlockRef, expert_id, kv_loc`) — travelling logical slot sidecar resolved by substrate.
 - [x] Add `TokenId` struct (`seq_id, pos`) — logical identity side array; `seq_id` is globally unique.
 - [ ] **D1.15 — reserve `ContribCount{expected, arrived}` struct (inert)** — per-token Recombine counter; wired+run by phase-5b re-batch SOP. Not in shipped v1.
 - [x] Define `DataBlock` (fields per design §2); add arena descriptor fields (`pool_id`, `dblock_id`, `matrix_offset_bytes`, `token_col_cap`, `slot_epoch`), `token_id` ptr, and `n_rows_meta`; keep legacy `func_type`/`directive_type`/`request_id`.
@@ -90,10 +90,14 @@ was publickey-denied).
 ### C. Allocation (§3)
 - [x] Two `DataBlock <pool>_blocks[N]` descriptor arrays (terminal + work) + `pool[]` pointer arrays; `BlockRef.pool_id` selects pool.
 - [x] Allocate one contiguous HBM matrix arena per pool; hand-initialize each `DataBlock` descriptor with `pool_id`, `dblock_id`, `matrix_offset_bytes`, and `matrix = arena + offset`.
-- [ ] Back-route arena (per pool) `cudaMalloc(BackRoute[N_blocks * rows_cap])` (rows_cap = `N_BATCH_ROW` terminal, `SLAB_ROWS` work); wire `block.back_route`. **Partial:** work-pool `DataBlock`s are wired; terminal term-in arena exists but terminal descriptors are not wired yet.
+- [ ] Dest-route arena (per pool) `cudaMalloc(DestRoute[N_blocks * rows_cap])` (rows_cap = `N_BATCH_ROW` terminal, `SLAB_ROWS` work); wire `block.dest_route`. **Partial:** work-pool `DataBlock`s are wired; terminal term-in arena exists but terminal descriptors are not wired yet.
 - [ ] Token-id arena (per pool) `cudaMalloc(TokenId[N_blocks * rows_cap])`; wire `block.token_id`. **Partial:** work-pool `DataBlock`s are wired; terminal term-in arena exists but terminal descriptors are not wired yet.
-- [ ] **D1.15 — allocate `ContribCount` arena** (per pool, row-parallel like back-route/token-id); wire
+- [ ] **D1.15 — allocate `ContribCount` arena** (per pool, row-parallel like dest-route/token-id); wire
       `block.contrib_count` (inert/`nullptr` until 5b). No retained join-meta arena (retention dropped).
+- [ ] **allocate `valid` (occupancy) arena** (per pool, `uint8_t`, row-parallel like contrib-count); wire
+      `block.valid` (inert/`nullptr` until 5b); zero-init at claim. Reception-only; byte-per-row.
+- [ ] **`MoveRow` + sidecar registry** (core): carry `matrix` + all registered travelling sidecars under one
+      permutation index; `valid` excluded (driver, not passenger). Generalizes the sidecar-preservation packing.
 - [x] Size `N_WORK_SLABS` to the Step-1 legacy floor (`MAX_BARRIER_FREE_DEPTH + 1`) so existing
       multi-stage paths remain runnable.
 - [ ] Retune `N_WORK_SLABS` to the real `K_max·per_batch_demand` MoE/TP value once Step 2/3 block-set
@@ -117,7 +121,7 @@ was publickey-denied).
 - [ ] **(Step 2/3, not Step 1)** admit/release wiring (`fetch_sub`/`fetch_add`), `K_max` compute, load-time assert — pipeline phenomenon, wired with Pipeline/bootstrap (OVERVIEW §1.5).
 
 ### F. DeviceConfig / BatchContext (§6, §7)
-- [x] `d_config`: drop `ti/to/ti_size/to_size` **and `ibuf[]`**; add `pool/pool_size` (per-pool) + back-route arena ptr + **token-id arena ptr** + `credits`.
+- [x] `d_config`: drop `ti/to/ti_size/to_size` **and `ibuf[]`**; add `pool/pool_size` (per-pool) + dest-route arena ptr + **token-id arena ptr** + `credits`.
 - [x] Confirm all other `d_config` fields untouched (see implementation notes).
 - [x] `BatchContext` left as-is (HBM-resident; Step 8 reuses) — no change.
 
@@ -144,7 +148,7 @@ was publickey-denied).
 - [x] `tests/datablock_test.cu` — **MoE-fill / re-batching** (sparse mode): `N_BATCH_ROW` rows regrouped
       across `N_EXPERTS` slabs of `SLAB_ROWS`; `count` cursor fills + overflow→next-window; rows conserved.
 - [x] Host-boundary meta in pinned-mapped DRAM survives the rotation handshake zero-copy (no `cudaMemcpy` of status).
-- [x] Sidecar preservation unit: packing/regroup copies `BackRoute` + `TokenId` under the same row permutation and exercises stale `BlockRef.slot_epoch` rejection predicate; release-time `slot_epoch` bump remains pending in IMPLEMENT §C.
+- [x] Sidecar preservation unit: packing/regroup copies `DestRoute` + `TokenId` under the same row permutation and exercises stale `BlockRef.slot_epoch` rejection predicate; release-time `slot_epoch` bump remains pending in IMPLEMENT §C.
 - [x] **D1.15 dropped:** no retained-Join tests (that substrate is gone). Recombine correctness is a
       Step-3/8 gate over an ordinary `B_FILLING` accumulator + scoreboard `expected`.
 - [x] Single-shot peer decode: `ResolveRowPtr` on a peer `BlockRef` matches a known layout from arena-base table + arithmetic alone (no remote descriptor read).

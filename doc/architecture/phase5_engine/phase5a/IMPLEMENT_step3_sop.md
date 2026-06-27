@@ -74,7 +74,7 @@ Failure boundary:
   and `WeightSource {None, RoutedExpert, SharedExpert, DenseWeight}`.
 - [ ] Add `CombineKeyRule {SeqKey, TileKey}`,
   `CombineOp {Sum, WeightedSum, SliceAssembleThenSum}`,
-  `EmitRule {EmitForwardBlock}` (destination — origin=zig-zag / forward — is `BackRoute` addressing, not an
+  `EmitRule {EmitForwardBlock}` (destination — origin=zig-zag / forward — is `DestRoute` addressing, not an
   emit kind), and `CombineRule {key_rule, op, emit, expected_static}`. `expected_static == 0` means derive
   from `BatchContext` / routing metadata / TP config.
 - [ ] Add `OutputPcPolicy {DefaultNext, RecirculateCurrent}`. `DefaultNext` is the normal Step-2

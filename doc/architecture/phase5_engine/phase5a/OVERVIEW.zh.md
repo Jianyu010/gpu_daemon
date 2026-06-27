@@ -52,9 +52,9 @@ TAPID 不保留固定 batch：token 在 pipeline 内流动并重新分批（按 
 seq_id   : 哪条 sequence
 pos      : sequence 内的位置
 ```
-由 feeder 在 ingest 时设置一次。**2026-06-25 更新（disaggregated 部署）：** 身份**随行移动**，作为 packing 保留的 per-row sidecar（与 back-route arena 并列）—— 因为在 attention↔FFN 解耦部署下，**下一层 attention 运行在与 home slot 不同的设备上**，身份不能留在 home。读取方：**attention**（RoPE position + intra-sequence mask）、**Recombine / re-batch SOP**（`seq_id` = contribution gather key + per-sequence fire signal）、以及**最终输出**（reassembly）。*（旧模型：resident-at-home / 永不移动 —— 仅当下一层 attention 与 home slot 同设备时成立；disaggregation 打破了这一点，所以身份上线。）*
+由 feeder 在 ingest 时设置一次。**2026-06-25 更新（disaggregated 部署）：** 身份**随行移动**，作为 packing 保留的 per-row sidecar（与 dest-route arena 并列）—— 因为在 attention↔FFN 解耦部署下，**下一层 attention 运行在与 home slot 不同的设备上**，身份不能留在 home。读取方：**attention**（RoPE position + intra-sequence mask）、**Recombine / re-batch SOP**（`seq_id` = contribution gather key + per-sequence fire signal）、以及**最终输出**（reassembly）。*（旧模型：resident-at-home / 永不移动 —— 仅当下一层 attention 与 home slot 同设备时成立；disaggregation 打破了这一点，所以身份上线。）*
 
-**B. Travelling return address - 随 dispatch 移动，由 Combine 消费（`BackRoute` sidecar）**
+**B. Travelling return address - 随 dispatch 移动，由 Combine 消费（`DestRoute` sidecar）**
 ```
 home_device : 来源设备
 home_row    : 写回结果的 slot
@@ -62,9 +62,9 @@ expert_id   : 接收端 gather tag
 ```
 per-token 物理路由；bulk-send 保持很小，并且对 skew 足够稳健。
 
-**Reassembly。** Combine 将每个 token 的 contributions 按 `seq_id`/`BackRoute` key 累加到 accumulator；输出按移动过来的 `(seq_id,pos)` 排序读取完成的行。home slot 仍然锚定 zig-zag-return 布局，但**移动的身份**才能让 **forward / disaggregated** 布局在运行下一层 attention 的任意设备上按 sequence 重新分批。
+**Reassembly。** Combine 将每个 token 的 contributions 按 `seq_id`/`DestRoute` key 累加到 accumulator；输出按移动过来的 `(seq_id,pos)` 排序读取完成的行。home slot 仍然锚定 zig-zag-return 布局，但**移动的身份**才能让 **forward / disaggregated** 布局在运行下一层 attention 的任意设备上按 sequence 重新分批。
 
-**Daemon 法则（不变）：**daemon 只按**物理地址**移动行 - 不关心身份。`TokenId` 作为**不透明乘客**随行（像 `BackRoute` 一样在 packing 下被拷贝）；没有 daemon **解释**或传递 `seq_id`/`pos` —— 只有 attention / re-batch / output 读取它。
+**Daemon 法则（不变）：**daemon 只按**物理地址**移动行 - 不关心身份。`TokenId` 作为**不透明乘客**随行（像 `DestRoute` 一样在 packing 下被拷贝）；没有 daemon **解释**或传递 `seq_id`/`pos` —— 只有 attention / re-batch / output 读取它。
 
 ### 1.2 Wheel 1 - Job Handling
 
@@ -88,7 +88,7 @@ issued job ─▶ WorkerOP id ─▶ worker registry ─▶ PersistentCore execu
 ```
 **两个契约：**
 - **Compute body**（WorkerOP ABI）= 一个*纯* `(TileCtx) -> done` + 一个 **descriptor**（`n_inputs, n_weights, produces_dep, dim_rule`）。它不知道输入来自哪里，也不知道结果落到哪里。op 内部 fusion + L1 ping-pong 都在*内部*处理。body 只 include ABI header。
-- **Wrapper I/O**（`PersistentCore`）= 围绕 body 的 **input-resolve** + **output-route**。写 output 是 wrapper 的职责，不是 body 的职责。按 job label 区分 output modes：**`WriteLocal`** / **`WriteRemote`**（从表中解析 dst -> scatter）。Scheduler 读取 descriptor -> 对 dim 和 weight count 无感。
+- **JobDecoder + Wrapper I/O。** `JobDecoder` 解析所有可在 issue 时确定的 input、weight 和 output target；`PersistentCore` 只在 body 周围执行机械动作。写 output 是 wrapper 的职责，不是 body 的职责。按 job label 区分 output modes：**`WriteLocal`** / **`WriteRemote`**（materialize 已 stamp 的 target 并调用 transport）。Scheduler 读取 descriptor -> 对 dim 和 weight count 无感。
 
 SOP（Wheel 1）和 WorkerOP（Wheel 2）由用户设计进行**耦合**，但**所有权属于不同轮子**。TAPID 提供 registry/ABI 基底，而不是固定 kernels。**completion signal** 是 Wheel 2 -> Wheel 1 的交接点（worker 发出；SBW 消费并翻转 `B_READY`）。
 
@@ -265,7 +265,7 @@ Shared registry plumbing (one mechanism):
 它们不是轮子 - 而是**跨越**多个轮子、并证明数据基底可用的第一批客户。
 
 - **Channel - device↔device comms。**Producer 填充并翻转 status；consumer 用 CAS claim。Device↔device 使用 **worker-direct-write**（worker 将自己的 output tile 直接写入 peer-mapped DataBlock；SBW 翻转**远端** status word）。这迫使两个核心原语成形：**system-scope completion fence** + **peer address map**。非 P2P 对回退到 host-staged。*使用 Computation + Coordination + Data substrate。*
-- **Dispatch / Aggregate / Combine。**MoE 的 routing barrier（top-k 之后才知道目的地）在**routing job 的 wrapper 的 output-time** 解决，而不是再发起第二个 issue round。wrapper 按**目的设备**对 batch 分组（`N_DEVICES` buckets），并对每个 chunk 做 **bulk-send**（远端 CAS-claim 一个 reception block + bulk `WriteRemote` + 干净地翻转为 `B_READY`）。**没有 per-token remote atomic** -> 对 skew 稳健。Receiver gather-and-group SOP 将数据 regroup 到每个 expert 的统一 `max_batch` slab（把 sparse pack 成 dense - 这是 EPLB 的杠杆）；FFN in-place 运行；Combine 通过 return address 将结果 scatter 回 home。Backpressure = reception/slab free-list exhaustion。*使用 Job Handling + Computation + Data substrate。*
+- **Dispatch / Aggregate / Combine。**MoE 的 routing barrier（top-k 之后才知道目的地）通过预先 claim 的 per-device reception table + worker-direct write 解决，而不是再发起第二个 issue round。JobIssuer stamp `recv_blocks[]`；routing worker 把 row 写到所选 reception block 的 static offset，并设置 byte-per-row 的 `valid` occupancy sidecar；SBW 干净地 publish 用到的 block 为 `B_READY`。**没有 per-token remote atomic** -> 对 skew 稳健。Receiver gather-and-group SOP 消费 `valid`，调用 core `MoveRow`，将数据 regroup 到每个 expert 的统一 `max_batch` slab（把 sparse pack 成 dense - 这是 EPLB 的杠杆）；FFN in-place 运行；Combine 通过 `DestRoute` scatter 结果。Backpressure = reception/slab free-list exhaustion。*使用 Job Handling + Computation + Data substrate。*
 
 ---
 

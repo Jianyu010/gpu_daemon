@@ -1,33 +1,39 @@
 # Phase 5b — MoE Dispatch / Aggregate / Combine (progress)
 
 **Moved from phase-5a Step 8 → 5b on 2026-06-26.** Design: [DESIGN_moe_dispatch_combine.md](DESIGN_moe_dispatch_combine.md).
-**Builds on frozen 5a:** Step 1 (DataBlock + back-route), Step 3 (SOP) + the `PeerWrite` primitive
+**Builds on frozen 5a:** Step 1 (DataBlock + dest-route), Step 3 (SOP) + the `PeerWrite` primitive
 (Step-5 revision) or host-staged DMA. **Needs:** ≥2 GPUs; trace-fed routing table. **Status:** NOT STARTED.
 
 ## Task checklist
 
 ### A. Routing+dispatch fused job (no second issue round — D4)
 - [ ] Routing compute body (trace-fed `expert_ids`/`gate_weights` until 5b on-device router).
-- [ ] Logical barrier resolved in-wrapper at output time (NOT a planner round).
+- [ ] Logical barrier resolved by JobIssuer-stamped destination refs plus worker-direct writes (NOT a
+      planner/second issue round).
 
 ### B. Dispatch = bulk send to reception block (bulk-send/local-regroup dispatch)
-- [ ] Wrapper groups source rows by **dest device** (`ExpertRouterMap`, `N_DEVICES` buckets, coarse).
-- [ ] Per dest device: remote **CAS-claim a `Reception` block** (Step 7, bucketed) → bulk `WriteRemote`
-      rows + per-row `{expert_id, gate, back-route}` → `__threadfence_system()` → flip `B_READY`.
+- [ ] JobIssuer creates the SOP-declared destination table, claims used peer `Reception` blocks, stamps
+      `ScoreBoard.recv_blocks[]`, and leaves unused destinations as explicit null/unused refs.
+- [ ] Workers resolve `expert_id -> device`, `WriteRemote` rows to static offsets in the stamped
+      `Reception` block, write per-row `{expert_id, gate, dest-route}`, and set `valid[offset]=1`
+      (byte-per-row, no CAS).
+- [ ] Sender SBW performs the completion fence and flips each used `Reception` block to `B_READY` when
+      sender-local dispatch jobs complete.
 - [ ] `dispatch_remaining` counter; defer source `B_STALED` until all rows sent.
 - [ ] No per-token remote atomic; clean per-block flip (the bulk-send/local-regroup win).
 
 ### C. Gather-and-group + Aggregate (receiver, local)
 - [ ] Window/`max_rows` + routing-epoch watermark on the gather SOP. (D8.4/D8.8, log truncation)
-- [ ] `LocalScatter` regroup: read each reception row's `expert_id` → lazy `Claim` a `max_batch`
-      `ExpertGrouped` slab → `atomicAdd(slab.count)` (local) → copy row; spill > `max_batch` to next window.
+- [ ] `LocalScatter` regroup: skip `!valid[r]`, read each occupied reception row's `expert_id` → lazy
+      `Claim` a `max_batch` `ExpertGrouped` slab → `atomicAdd(slab.count)` (local) → core `MoveRow`
+      (valid is consumed, not carried); spill > `max_batch` to next window.
 - [ ] ExpertFFN SOP (Step 4) runs **in-place** on each slab `[0, count)`; free slab after. (D8.5)
 
 ### D. Combine
 - [ ] Wire `CombineRule` for MoE and TP examples: key rule, expected source
       (`expected_static` vs dynamic metadata), combine op, and emit rule.
 - [ ] Recombine fetch path: find arrived `ContribBlock`s, validate `slot_epoch`, and resolve each
-      contribution to its accumulator entry by key (`seq_id`/`BackRoute` or tile key).
+      contribution to its accumulator entry by key (`seq_id`/`DestRoute` or tile key).
 - [ ] Recombine WorkerOp/wrapper emits contribution carrier blocks (`value`, `scale`, `branch_id`,
       key, slice) for destination-side sum. (D8.2, D8.3)
 - [ ] Destination-side Recombine SOP sums `ContribBlock`s into an ordinary `B_FILLING` accumulator
@@ -39,7 +45,7 @@
 
 ### E. Tests (multi-GPU)
 - [ ] `tests/moe_layer_test.cu` — regroup correctness (pack mixed reception → dense, no loss/dup; spill→next window).
-- [ ] Back-route round-trip: full `out` vs `ffn_reference.py` (gates+shared+residual).
+- [ ] Dest-route round-trip: full `out` vs `ffn_reference.py` (gates+shared+residual).
 - [ ] Skew robustness: one hot expert, no cross-device atomic hot spot (the per-expert-bump failure mode).
 - [ ] Window/backpressure under saturation; `dispatch_remaining` recycle.
 - [ ] Multi-device all-to-all via bulk P2P sends; correct `out`.
@@ -50,8 +56,9 @@
 - [ ] Prefer `L20X-4`; `Node_H200` fallback; build under `/home/jylong`. Record commit + GPU model + result.
 
 ## Decisions log
-- (settled 2026-06-17) **D4** — dispatch resolved in the routing job's wrapper at output time, NOT a
-  planner/second issue round (the write-local/re-read/write-remote round-trip has no gain).
+- (settled 2026-06-17, refined 2026-06-27) **D4** — dispatch resolved by JobIssuer-stamped destination
+  refs plus worker-direct writes, NOT a planner/second issue round (the write-local/re-read/write-remote
+  round-trip has no gain).
 - (settled 2026-06-16) **D8.1 → bulk-send/local-regroup dispatch** — per-sender **bulk send to reception block** + **local
   regroup** into `ExpertGrouped` slabs. Skew-robust (no per-token remote atomic), uniform-slab
   allocator (Step 1), clean per-block `B_READY` flip. per-expert-bump dispatch (per-expert remote bump + paged region)

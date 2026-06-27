@@ -15,7 +15,7 @@ shape with real model weights.
 - Trace-fed or HF-derived routing is accepted as the temporary router input.
 - Dispatch uses the bulk-send/local-regroup path.
 - ExpertFFN runs through the WorkerOP ABI.
-- Combine performs weighted scatter-add and returns rows by back-route.
+- Combine performs weighted scatter-add and returns rows by dest-route.
 - Output matches `ffn_reference.py` or an equivalent numpy/PyTorch oracle within the agreed tolerance.
 - The run records commands, GPU topology, commit, and any skipped pieces.
 

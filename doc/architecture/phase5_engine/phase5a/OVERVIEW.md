@@ -75,14 +75,14 @@ seq_id   : which sequence
 pos      : position within the sequence
 ```
 Set once by the feeder at ingest. **Updated 2026-06-25 (disaggregated deployment):** identity **travels
-with the row** as a packing-preserved per-row sidecar (sibling to the back-route arena) — because under
+with the row** as a packing-preserved per-row sidecar (sibling to the dest-route arena) — because under
 attention↔FFN disaggregation the **next attention runs on a different device than the home slot**, so
 identity cannot be left resident at home. Read by **attention** (RoPE position + intra-sequence mask),
 the **Recombine / re-batch SOP** (`seq_id` = contribution gather key + per-sequence fire signal), and
 **final output** (reassembly). *(Earlier model: resident-at-home / never-travels — correct only when the
 next attention is co-located with the home slot; disaggregation breaks that, so identity joins the wire.)*
 
-**B. Travelling return address — rides dispatch, consumed by Combine (`BackRoute` sidecar)**
+**B. Travelling return address — rides dispatch, consumed by Combine (`DestRoute` sidecar)**
 ```
 home_device : originating device
 home_row    : slot to write the result back to
@@ -90,13 +90,13 @@ expert_id   : receiver-side gather tag
 ```
 Per-token physical routing; bulk-send stays tiny and skew-robust.
 
-**Reassembly.** Combine sums each token's contributions into its `seq_id`/`BackRoute`-keyed accumulator;
+**Reassembly.** Combine sums each token's contributions into its `seq_id`/`DestRoute`-keyed accumulator;
 output reads completed rows sorted by the travelled `(seq_id,pos)`. The home slot still anchors a
 zig-zag-return layout, but the **travelled identity** is what lets a **forward / disaggregated** layout
 re-batch by sequence on whatever device runs the next attention.
 
 **Daemon law (unchanged):** daemons move rows by **physical address only** — identity-agnostic. `TokenId`
-rides as an **opaque passenger** (copied under packing, exactly like `BackRoute`); no daemon **interprets**
+rides as an **opaque passenger** (copied under packing, exactly like `DestRoute`); no daemon **interprets**
 or threads `seq_id`/`pos` — only attention / re-batch / output read it.
 
 ### 1.2 Wheel 1 — Job Handling
@@ -138,9 +138,10 @@ issued job ─▶ WorkerOP id ─▶ worker registry ─▶ PersistentCore execu
 - **Compute body** (the WorkerOP ABI) = a *pure* `(TileCtx) -> done` + a **descriptor**
   (`n_inputs, n_weights, produces_dep, dim_rule`). Knows nothing of where inputs come from or where the
   result lands. Intra-op fusion + L1 ping-pong live *inside*. Bodies include only the ABI header.
-- **Wrapper I/O** (`PersistentCore`) = **input-resolve** + **output-route** around the body.
-  Output-writing lives in the wrapper, not the body. Output modes by job label: **`WriteLocal`** /
-  **`WriteRemote`** (resolve dst from a table → scatter). Scheduler reads the descriptor → dim- and
+- **JobDecoder + Wrapper I/O.** `JobDecoder` resolves every knowable input, weight, and output target;
+  `PersistentCore` performs only mechanical execution around the body. Output-writing lives in the wrapper,
+  not the body. Output modes by job label: **`WriteLocal`** / **`WriteRemote`** (materialize the
+  pre-stamped target and invoke the transport). Scheduler reads the descriptor → dim- and
   weight-count-agnostic.
 
 SOP (Wheel 1) and WorkerOP (Wheel 2) are **coupled by user design** but **owned by different wheels**.
@@ -378,14 +379,14 @@ Not wheels — first clients that **cross** wheels and prove the substrate.
   flips the **remote** status word). Forces two core primitives: a **system-scope completion fence** + a
   **peer address map**. Non-P2P pairs fall back to host-staged. *Uses Computation + Coordination + Data
   substrate.*
-- **Dispatch / Aggregate / Combine.** MoE's routing barrier (destination unknown until top-k) is
-  resolved **in the routing job's wrapper at output time**, not a second issue round. The wrapper groups
-  the batch **by destination device** (`N_DEVICES` buckets) and **bulk-sends** each chunk (remote
-  CAS-claim of one reception block + bulk `WriteRemote` + a clean `B_READY` flip). **No per-token remote
-  atomic** → skew-robust. Receiver gather-and-group SOP regroups into each expert's uniform `max_batch`
-  slab (packs sparse dense — the EPLB lever); FFN runs in-place; Combine scatters results home via the
-  return address. Backpressure = reception/slab free-list exhaustion. *Uses Job Handling + Computation +
-  Data substrate.*
+- **Dispatch / Aggregate / Combine.** MoE's routing barrier (destination unknown until top-k) is handled
+  by a pre-claimed per-device reception table plus worker-direct writes, not by a second issue round.
+  JobIssuer stamps `recv_blocks[]`; routing workers write rows to static offsets in the selected reception
+  block and mark the byte-per-row `valid` occupancy sidecar; SBW publishes the used blocks with a clean
+  `B_READY` flip. **No per-token remote atomic** → skew-robust. Receiver gather-and-group SOP consumes
+  `valid`, calls core `MoveRow`, and regroups into each expert's uniform `max_batch` slab (packs sparse
+  dense — the EPLB lever); FFN runs in-place; Combine scatters results via `DestRoute`. Backpressure =
+  reception/slab free-list exhaustion. *Uses Job Handling + Computation + Data substrate.*
 
 ---
 

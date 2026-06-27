@@ -149,6 +149,8 @@ public:
     float*             GetTermInArena()     const { return d_term_in_arena_; }
     float*             GetTermOutArena()    const { return d_term_out_arena_; }
     float*             GetWorkArena()       const { return d_work_arena_; }
+    // TODO(p5a-doc-refactor): rename BackRoute/backroute getters+members -> DestRoute/dest_route;
+    //   add contrib_count + `valid` arena members/getters (see buffer_types.cuh canonical TODO).
     BackRoute*         GetTermInBackRoute() const { return d_term_in_backroute_; }
     TokenId*           GetTermInTokenId()   const { return d_term_in_tokenid_; }
     BackRoute*         GetWorkBackRoute()   const { return d_work_backroute_; }

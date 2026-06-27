@@ -33,7 +33,7 @@ SDK boundary.
 ## Scope control
 
 - 5a is prefill-first. Decode / KV-cache lifetime / continuous batching are **deferred** (the
-  DataBlock `BackRoute` sidecar reserves the field for KV location; not wired in 5a).
+  DataBlock `DestRoute` sidecar reserves the field for KV location; not wired in 5a).
 - Pipeline-parallel buffer accounting is **out of scope for 5a**; EP (expert parallel) only.
 - Core stays model-neutral. Qwen3.6 vs Qwen3.5 differences go to adapter/manifest.
 
