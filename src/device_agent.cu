@@ -90,11 +90,22 @@ DeviceAgent::~DeviceAgent()
 
     printf("[Host] h_matrices_ freed\n");
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {
-        cudaFree(d_inBuf_[i]);
-        cudaFree(d_outBuf_[i]);
         CUDA_CHECK(cudaFree(d_sb_container_[i]));
     }
-    printf("[Host] d_inBuf_ and d_outBuf_ freed\n");
+    // d_inBuf_/d_outBuf_ are arena slices (not independent allocations) — free the arenas once.
+    cudaFree(d_term_in_arena_);
+    cudaFree(d_term_out_arena_);
+    cudaFree(d_work_arena_);
+    for (int i = 0; i < (int)N_WORK_SLABS; i++) {
+        cudaFree(d_work_container_[i]);
+    }
+    cudaFree(d_work_);
+    cudaFree(d_term_in_backroute_);
+    cudaFree(d_term_in_tokenid_);
+    cudaFree(d_work_backroute_);
+    cudaFree(d_work_tokenid_);
+    if (d_credits_) cudaFree(d_credits_);
+    printf("[Host] data substrate arenas/pools freed\n");
     cudaFree(d_tib_);
     cudaFree(d_tob_);
     cudaFree(d_sb_);
@@ -109,9 +120,6 @@ DeviceAgent::~DeviceAgent()
     CUDA_CHECK(cudaFreeHost(h_hcq_));
     CUDA_CHECK(cudaFreeHost(h_batch_ctx_));
     if (d_rt_cfg_) CUDA_CHECK(cudaFree(d_rt_cfg_));
-    for (size_t i = 0; i < MAX_BARRIER_FREE_DEPTH + 1; i++) {
-        if (d_ibuf_[i]) CUDA_CHECK(cudaFree(d_ibuf_[i]));
-    }
 
 }
 
@@ -377,48 +385,67 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_stopFlag_, (void*)h_stopFlag_, 0));
     printf("[DeviceMemAlloc] stop flag set\n");
 
-    // create InputBuffers as pinned mapped buffer
-    for (int i = 0; i < N_TOKEN_BUFFER; i++) {
-        CUDA_CHECK(cudaHostAlloc((void**)&h_tib_[i], sizeof(TokenInBuffer), cudaHostAllocMapped));
-        memset(h_tib_[i], 0, sizeof(TokenInBuffer));
+    // ===== Phase 5a Step 1: data substrate (terminal regime, DRAM meta) =====
+    // One contiguous HBM matrix arena per pool (D1.13); each DataBlock is a logical slice.
+    CUDA_CHECK(cudaMalloc(&d_term_in_arena_,  N_TERMINAL * BUFFER_SIZE));
+    CUDA_CHECK(cudaMalloc(&d_term_out_arena_, N_TERMINAL * BUFFER_SIZE));
+
+    // term_in pool — DataBlock meta in pinned-mapped DRAM (host participates in handshake).
+    for (int i = 0; i < (int)N_TERMINAL; i++) {
+        CUDA_CHECK(cudaHostAlloc((void**)&h_tib_[i], sizeof(DataBlock), cudaHostAllocMapped));
+        memset(h_tib_[i], 0, sizeof(DataBlock));
         CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_tib_container_[i], (void*)h_tib_[i], 0));
 
-        h_tib_[i]->epoch_id = -1;
-        h_tib_[i]->expert = (uint32_t)N_LOCAL_EXPERT_PER_DEVICE + 1;
-        h_tib_[i]->token_col_n = (uint32_t)EXPERT_DIM_1;
-        h_tib_[i]->token_row_n = (uint32_t)EXPERT_DIM_0;
+        uint64_t off = (uint64_t)i * BUFFER_SIZE;
+        d_inBuf_[i] = (float*)((char*)d_term_in_arena_ + off);   // cached slice ptr (debug)
+        h_tib_[i]->pool_id            = POOL_TERMINAL;
+        h_tib_[i]->dblock_id          = (uint32_t)i;
+        h_tib_[i]->matrix_offset_bytes = off;
+        h_tib_[i]->matrix             = d_inBuf_[i];
+        h_tib_[i]->token_col_cap      = (uint32_t)TOKEN_COL_CAP;
+        h_tib_[i]->slot_epoch         = 0;
+        h_tib_[i]->epoch_id           = -1;
+        h_tib_[i]->expert_id          = (uint32_t)N_LOCAL_EXPERT_PER_DEVICE + 1;
+        h_tib_[i]->token_col_n        = (uint32_t)EXPERT_DIM_1;
+        h_tib_[i]->token_row_n        = (uint32_t)EXPERT_DIM_0;
         h_tib_[i]->status.store(B_CLEANED, cuda::memory_order_release);
     }
-    CUDA_CHECK(cudaMalloc(&d_tib_, N_TOKEN_BUFFER * sizeof(TokenInBuffer*)));
-    CUDA_CHECK(cudaMemcpy(d_tib_, d_tib_container_, N_TOKEN_BUFFER * sizeof(TokenInBuffer*), cudaMemcpyHostToDevice));
-    printf("[DeviceMemAlloc] input buffer info set\n");
+    CUDA_CHECK(cudaMalloc(&d_tib_, N_TERMINAL * sizeof(DataBlock*)));
+    CUDA_CHECK(cudaMemcpy(d_tib_, d_tib_container_, N_TERMINAL * sizeof(DataBlock*), cudaMemcpyHostToDevice));
+    printf("[DeviceMemAlloc] term_in pool set (%d blocks)\n", (int)N_TERMINAL);
 
-    // create OutputBuffers as pinned mapped buffer
-    for (int i = 0; i < N_TOKEN_BUFFER; i++) {
-        CUDA_CHECK(cudaHostAlloc((void**)&h_tob_[i], sizeof(TokenOutBuffer), cudaHostAllocMapped));
-        memset(h_tob_[i], 0, sizeof(TokenOutBuffer));
+    // term_out pool — DataBlock meta in pinned-mapped DRAM.
+    for (int i = 0; i < (int)N_TERMINAL; i++) {
+        CUDA_CHECK(cudaHostAlloc((void**)&h_tob_[i], sizeof(DataBlock), cudaHostAllocMapped));
+        memset(h_tob_[i], 0, sizeof(DataBlock));
         CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_tob_container_[i], (void*)h_tob_[i], 0));
 
-        h_tob_[i]->epoch_id = -1;
-        h_tob_[i]->expert = (uint32_t)N_LOCAL_EXPERT_PER_DEVICE + 1;
-        h_tob_[i]->token_col_n = 0;
-        h_tob_[i]->token_row_n = 0;
+        uint64_t off = (uint64_t)i * BUFFER_SIZE;
+        d_outBuf_[i] = (float*)((char*)d_term_out_arena_ + off);  // cached slice ptr (debug)
+        h_tob_[i]->pool_id            = POOL_TERMINAL;
+        h_tob_[i]->dblock_id          = (uint32_t)i;
+        h_tob_[i]->matrix_offset_bytes = off;
+        h_tob_[i]->matrix             = d_outBuf_[i];
+        h_tob_[i]->token_col_cap      = (uint32_t)TOKEN_COL_CAP;
+        h_tob_[i]->slot_epoch         = 0;
+        h_tob_[i]->epoch_id           = -1;
+        h_tob_[i]->expert_id          = (uint32_t)N_LOCAL_EXPERT_PER_DEVICE + 1;
+        h_tob_[i]->token_col_n        = 0;
+        h_tob_[i]->token_row_n        = 0;
         h_tob_[i]->status.store(B_CLEANED, cuda::memory_order_release);
     }
-    CUDA_CHECK(cudaMalloc(&d_tob_, N_TOKEN_BUFFER * sizeof(TokenOutBuffer*)));
-    CUDA_CHECK(cudaMemcpy(d_tob_, d_tob_container_, N_TOKEN_BUFFER * sizeof(TokenOutBuffer*), cudaMemcpyHostToDevice));
-    printf("[DeviceMemAlloc] output buffer info set\n");
+    CUDA_CHECK(cudaMalloc(&d_tob_, N_TERMINAL * sizeof(DataBlock*)));
+    CUDA_CHECK(cudaMemcpy(d_tob_, d_tob_container_, N_TERMINAL * sizeof(DataBlock*), cudaMemcpyHostToDevice));
+    printf("[DeviceMemAlloc] term_out pool set (%d blocks)\n", (int)N_TERMINAL);
 
-    // create device-specific memories
-    for (int i = 0; i < N_TOKEN_BUFFER; i++) {
-        // prepare in and out buffer regions
-        cudaMalloc(&d_inBuf_[i], BUFFER_SIZE);
-        cudaMalloc(&d_outBuf_[i], BUFFER_SIZE);
-
-        h_tib_[i]->matrix = d_inBuf_[i];
-        h_tob_[i]->matrix = d_outBuf_[i];
-    }
-    printf("[DeviceMemAlloc] actual buffers set\n");
+    // Terminal sidecar arenas (back-route + token-id), row-parallel to matrix. Reserved Step 1.
+    // TODO(p5a-doc-refactor): rename to dest_route; alloc+zero contrib_count and `valid` (uint8_t,
+    //   Reception-only occupancy) arenas alongside (see buffer_types.cuh canonical TODO).
+    CUDA_CHECK(cudaMalloc(&d_term_in_backroute_, N_TERMINAL * N_BATCH_ROW * sizeof(BackRoute)));
+    CUDA_CHECK(cudaMemset(d_term_in_backroute_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(BackRoute)));
+    CUDA_CHECK(cudaMalloc(&d_term_in_tokenid_,  N_TERMINAL * N_BATCH_ROW * sizeof(TokenId)));
+    CUDA_CHECK(cudaMemset(d_term_in_tokenid_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(TokenId)));
+    printf("[DeviceMemAlloc] terminal sidecar arenas set\n");
 
     // create expert map
     cudaMalloc(&d_expMapLocal_, sizeof(ExpertMapLocal));
@@ -569,16 +596,48 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_batch_ctx_, (void*)h_batch_ctx_, 0));
     printf("[DeviceMemAlloc] BatchContext set\n");
 
-    // Phase 3C intermediate buffers — device-only HBM, one per barrier-free depth slot.
-    // Each buffer holds one full inter-stage matrix (same capacity as TokenInBuffer matrix).
-    // Shared across all in-flight batches; at most one batch may occupy barrier-free stages
-    // simultaneously (enforced by Phase 3C scheduling — single-batch constraint for now).
-    for (size_t i = 0; i < MAX_BARRIER_FREE_DEPTH + 1; i++) {
-        CUDA_CHECK(cudaMalloc(&d_ibuf_[i], BUFFER_SIZE));
-        CUDA_CHECK(cudaMemset(d_ibuf_[i], 0, BUFFER_SIZE));
+    // ===== Phase 5a Step 1: work pool (HBM meta) — replaces the ibuf scratch ring =====
+    // One contiguous HBM matrix arena; each work DataBlock is a logical slice. Step-1 keeps
+    // slabs batch-sized (BUFFER_SIZE) so existing multi-stage pipelines keep full intermediates;
+    // real small-slab (SLAB_ROWS) MoE sizing lands with the per-SOP block-set claim (Step 2/3).
+    CUDA_CHECK(cudaMalloc(&d_work_arena_, N_WORK_SLABS * BUFFER_SIZE));
+    CUDA_CHECK(cudaMemset(d_work_arena_, 0, N_WORK_SLABS * BUFFER_SIZE));
+
+    // Work sidecar arenas — sized to the design's per-slab row capacity (SLAB_ROWS). Reserved.
+    CUDA_CHECK(cudaMalloc(&d_work_backroute_, N_WORK_SLABS * SLAB_ROWS * sizeof(BackRoute)));
+    CUDA_CHECK(cudaMemset(d_work_backroute_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(BackRoute)));
+    CUDA_CHECK(cudaMalloc(&d_work_tokenid_,  N_WORK_SLABS * SLAB_ROWS * sizeof(TokenId)));
+    CUDA_CHECK(cudaMemset(d_work_tokenid_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(TokenId)));
+
+    // Work DataBlock descriptors live in HBM (cudaMalloc); hand-initialize via host staging.
+    for (int i = 0; i < (int)N_WORK_SLABS; i++) {
+        DataBlock h_wb{};
+        uint64_t off = (uint64_t)i * BUFFER_SIZE;
+        h_wb.pool_id            = POOL_WORK;
+        h_wb.dblock_id          = (uint32_t)i;
+        h_wb.matrix_offset_bytes = off;
+        h_wb.matrix             = (float*)((char*)d_work_arena_ + off);
+        h_wb.token_col_cap      = (uint32_t)TOKEN_COL_CAP;
+        h_wb.slot_epoch         = 0;
+        h_wb.epoch_id           = -1;
+        h_wb.back_route         = d_work_backroute_ + (uint64_t)i * SLAB_ROWS;
+        h_wb.token_id           = d_work_tokenid_  + (uint64_t)i * SLAB_ROWS;
+        h_wb.status.store(B_CLEANED, cuda::memory_order_relaxed);
+        CUDA_CHECK(cudaMalloc(&d_work_container_[i], sizeof(DataBlock)));
+        CUDA_CHECK(cudaMemcpy(d_work_container_[i], &h_wb, sizeof(DataBlock), cudaMemcpyHostToDevice));
     }
-    printf("[DeviceMemAlloc] %zu intermediate buffers allocated (%zu MB each)\n",
-           MAX_BARRIER_FREE_DEPTH + 1, BUFFER_SIZE / (1024 * 1024));
+    CUDA_CHECK(cudaMalloc(&d_work_, N_WORK_SLABS * sizeof(DataBlock*)));
+    CUDA_CHECK(cudaMemcpy(d_work_, d_work_container_, N_WORK_SLABS * sizeof(DataBlock*), cudaMemcpyHostToDevice));
+    printf("[DeviceMemAlloc] work pool set (%d slabs, %zu MB each)\n",
+           (int)N_WORK_SLABS, BUFFER_SIZE / (1024 * 1024));
+
+    // Admission credit (§3d) — RESERVED inert in Step 1; sized so K_max >= 1 is satisfiable.
+    {
+        CUDA_CHECK(cudaMalloc(&d_credits_, sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
+        uint32_t k_init = (uint32_t)N_TERMINAL;   // placeholder; real K_max computed in Step 2/3
+        CUDA_CHECK(cudaMemcpy(d_credits_, &k_init, sizeof(uint32_t), cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] admission credit field reserved\n");
 
     // Phase 4 RuntimeConfig — HBM, seeded once from config.cuh compile-time defaults.
     {
@@ -705,9 +764,7 @@ void DeviceAgent::StartActionMonitor(cudaStream_t stream)
     action_stream_ = stream;
     action_thread_ = std::thread([this]() {
         uint32_t drain_head = 0;
-        while (h_stopFlag_->load(cuda::memory_order_relaxed) == 0
-               || drain_head != h_hmq_->head.load(cuda::memory_order_acquire)
-                              + h_hmq_->count.load(cuda::memory_order_acquire)) {
+        while (h_stopFlag_->load(cuda::memory_order_relaxed) == 0) {
             uint32_t committed = h_hmq_->head.load(cuda::memory_order_acquire)
                                + h_hmq_->count.load(cuda::memory_order_acquire);
             uint32_t batch_start = drain_head;
@@ -736,10 +793,20 @@ void DeviceAgent::StartActionMonitor(cudaStream_t stream)
                 drain_head++;
             }
             if (drain_head != batch_start) {
-                CUDA_CHECK(cudaStreamSynchronize(action_stream_));
-                for (uint32_t i = batch_start; i != drain_head; i++) {
-                    h_hmq_->slots[i % HOST_ACTION_QUEUE_CAPACITY]
-                        .done.store(1u, cuda::memory_order_release);
+                while (h_stopFlag_->load(cuda::memory_order_relaxed) == 0) {
+                    cudaError_t q = cudaStreamQuery(action_stream_);
+                    if (q == cudaSuccess) {
+                        for (uint32_t i = batch_start; i != drain_head; i++) {
+                            h_hmq_->slots[i % HOST_ACTION_QUEUE_CAPACITY]
+                                .done.store(1u, cuda::memory_order_release);
+                        }
+                        break;
+                    }
+                    if (q != cudaErrorNotReady) {
+                        CUDA_CHECK(q);
+                    }
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
                 }
             }
             std::this_thread::sleep_for(
@@ -804,8 +871,8 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) daemon_kernel(
     JobQueue* jq,
     ScoreBoard* sb[], size_t sb_size,
-    TokenInBuffer* ti[], size_t ti_size,
-    TokenOutBuffer* to[], size_t to_size,
+    DataBlock* ti[], size_t ti_size,
+    DataBlock* to[], size_t to_size,
     DaemonStatus* ds,
     ScoreBoardWatcherStatus* sbws,
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag

@@ -1,0 +1,918 @@
+=== DEPENDENCY_INVENTORY_START host_alias=L20X-4 ===
+2026-06-16T21:07:37+08:00
+hostname: dedicated-developjob-hsliu-vllm-cu130-dtz6a-f7b68b59f-qn2vm
+whoami: root
+id: uid=0(root) gid=0(root) groups=0(root)
+pwd: /root
+HOME: /root
+PATH: /usr/local/cuda/bin:/usr/local/cuda-13.0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
+LD_LIBRARY_PATH: <unset>
+--- OS / kernel / container ---
+Linux dedicated-developjob-hsliu-vllm-cu130-dtz6a-f7b68b59f-qn2vm 5.10.134-16.103.al8.x86_64 #1 SMP Fri Feb 28 19:03:39 CST 2025 x86_64 x86_64 x86_64 GNU/Linux
+PRETTY_NAME="Ubuntu 22.04.5 LTS"
+NAME="Ubuntu"
+VERSION_ID="22.04"
+VERSION="22.04.5 LTS (Jammy Jellyfish)"
+VERSION_CODENAME=jammy
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+UBUNTU_CODENAME=jammy
+cgroup head:
+15:name=cgp:/
+13:rdma:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+12:ioasids:/
+11:pids:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+10:net_cls,net_prio:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+9:blkio:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+8:devices:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+7:memory:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+6:cpuset:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+5:freezer:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+4:cpu,cpuacct:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+3:perf_event:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+2:hugetlb:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+1:name=systemd:/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope
+mount overlay/kube/container hints:
+9543 8776 0:2128 / / rw,relatime - overlay overlay rw,lowerdir=/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66434/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66433/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66432/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66431/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66430/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66429/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66427/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66426/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66425/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66424/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66423/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66422/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66420/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66419/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66418/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66417/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66416/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66415/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66414/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66413/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66412/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66411/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66410/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66409/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66408/fs,upperdir=/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/81144/fs,workdir=/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/81144/work,index=off
+9549 9543 259:1 /kubelet/pods/216a30c4-a3df-45cb-b677-017cc756c783/volumes/kubernetes.io~empty-dir/tini-volume /tmp-tini rw,relatime - xfs /dev/nvme1n1 rw,attr2,inode64,logbufs=8,logbsize=32k,sunit=256,swidth=256,noquota
+9553 9544 259:1 /kubelet/pods/216a30c4-a3df-45cb-b677-017cc756c783/containers/container-0/a60b4e0c /dev/termination-log rw,relatime - xfs /dev/nvme1n1 rw,attr2,inode64,logbufs=8,logbsize=32k,sunit=256,swidth=256,noquota
+9554 9543 259:1 /lib/containerd/io.containerd.grpc.v1.cri/sandboxes/f1fad2fe304957b8cfec7ad3779367a058f3d09fa153c81608e0139165ca0747/hostname /etc/hostname rw,relatime - xfs /dev/nvme1n1 rw,attr2,inode64,logbufs=8,logbsize=32k,sunit=256,swidth=256,noquota
+9555 9543 259:1 /kubelet/pods/216a30c4-a3df-45cb-b677-017cc756c783/etc-hosts /etc/hosts rw,relatime - xfs /dev/nvme1n1 rw,attr2,inode64,logbufs=8,logbsize=32k,sunit=256,swidth=256,noquota
+9556 9543 259:1 /lib/containerd/io.containerd.grpc.v1.cri/sandboxes/f1fad2fe304957b8cfec7ad3779367a058f3d09fa153c81608e0139165ca0747/resolv.conf /etc/resolv.conf rw,relatime - xfs /dev/nvme1n1 rw,attr2,inode64,logbufs=8,logbsize=32k,sunit=256,swidth=256,noquota
+9558 9557 0:27 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/systemd ro,nosuid,nodev,noexec,relatime master:5 - cgroup cgroup rw,xattr,release_agent=/usr/lib/systemd/systemd-cgroups-agent,name=systemd
+9559 9557 0:30 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/hugetlb ro,nosuid,nodev,noexec,relatime master:6 - cgroup cgroup rw,hugetlb
+9560 9557 0:31 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/perf_event ro,nosuid,nodev,noexec,relatime master:7 - cgroup cgroup rw,perf_event
+9561 9557 0:32 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/cpu,cpuacct ro,nosuid,nodev,noexec,relatime master:8 - cgroup cgroup rw,cpu,cpuacct
+9562 9557 0:33 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/freezer ro,nosuid,nodev,noexec,relatime master:9 - cgroup cgroup rw,freezer
+9563 9557 0:34 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/cpuset ro,nosuid,nodev,noexec,relatime master:10 - cgroup cgroup rw,cpuset
+9564 9557 0:35 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/memory ro,nosuid,nodev,noexec,relatime master:11 - cgroup cgroup rw,memory
+9565 9557 0:36 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/devices ro,nosuid,nodev,noexec,relatime master:12 - cgroup cgroup rw,devices
+9566 9557 0:37 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/blkio ro,nosuid,nodev,noexec,relatime master:13 - cgroup cgroup rw,blkio
+9567 9557 0:38 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/net_cls,net_prio ro,nosuid,nodev,noexec,relatime master:14 - cgroup cgroup rw,net_cls,net_prio
+9568 9557 0:39 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/pids ro,nosuid,nodev,noexec,relatime master:15 - cgroup cgroup rw,pids
+9572 9557 0:41 /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod216a30c4_a3df_45cb_b677_017cc756c783.slice/cri-containerd-5b5c86fb1873f26d81720ef5faaab058af9f2aa192b673b3e4abc5be22a33884.scope /sys/fs/cgroup/rdma ro,nosuid,nodev,noexec,relatime master:17 - cgroup cgroup rw,rdma
+9574 9543 8:19 /usr/lib64/libnvidia-egl-gbm.so.1.1.2 /usr/lib64/libnvidia-egl-gbm.so.1.1.2 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9575 9543 8:19 /usr/lib64/libnvidia-egl-wayland.so.1.1.18 /usr/lib64/libnvidia-egl-wayland.so.1.1.18 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9576 9543 8:19 /etc/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.json ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9577 9543 8:19 /etc/vulkan/implicit_layer.d/nvidia_layers.json /etc/vulkan/implicit_layer.d/nvidia_layers.json ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9578 9543 8:19 /usr/share/nvidia/nvoptix.bin /usr/share/nvidia/nvoptix.bin ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9579 9543 8:19 /usr/share/egl/egl_external_platform.d/10_nvidia_wayland.json /usr/share/egl/egl_external_platform.d/10_nvidia_wayland.json ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9580 9543 8:19 /usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json /usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9581 9543 8:19 /usr/share/glvnd/egl_vendor.d/10_nvidia.json /usr/share/glvnd/egl_vendor.d/10_nvidia.json ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9582 9543 0:927 / /run/secrets/kubernetes.io/serviceaccount ro,relatime - tmpfs tmpfs rw,size=2110784976k
+9583 9543 8:19 /usr/lib64/xorg/modules/drivers/nvidia_drv.so /usr/lib64/xorg/modules/drivers/nvidia_drv.so ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9584 9543 8:19 /usr/lib64/xorg/modules/extensions/libglxserver_nvidia.so.570.133.20 /usr/lib64/xorg/modules/extensions/libglxserver_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9585 9547 0:4225 / /proc/driver/nvidia rw,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw,mode=555
+9586 9543 0:4227 / /etc/nvidia/nvidia-application-profiles-rc.d rw,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw,mode=555
+9587 9543 8:19 /usr/bin/nvidia-smi /usr/bin/nvidia-smi ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9588 9543 8:19 /usr/bin/nvidia-debugdump /usr/bin/nvidia-debugdump ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9589 9543 8:19 /usr/bin/nvidia-persistenced /usr/bin/nvidia-persistenced ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9591 9543 8:19 /usr/bin/nvidia-cuda-mps-control /usr/bin/nvidia-cuda-mps-control ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9592 9543 8:19 /usr/bin/nvidia-cuda-mps-server /usr/bin/nvidia-cuda-mps-server ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9593 9543 8:19 /usr/lib64/libnvidia-ml.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9594 9543 8:19 /usr/lib64/libnvidia-cfg.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-cfg.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9597 9543 8:19 /usr/lib64/libnvidia-opencl.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-opencl.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9598 9543 8:19 /usr/lib64/libnvidia-gpucomp.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-gpucomp.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9599 9543 8:19 /usr/lib64/libnvidia-ptxjitcompiler.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9600 9543 8:19 /usr/lib64/libnvidia-allocator.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-allocator.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9601 9543 8:19 /usr/lib64/libnvidia-pkcs11.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-pkcs11.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9602 9543 8:19 /usr/lib64/libnvidia-pkcs11-openssl3.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-pkcs11-openssl3.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9603 9543 8:19 /usr/lib64/libnvidia-nvvm.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-nvvm.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9604 9543 8:19 /usr/lib64/libnvidia-ngx.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9605 9543 8:19 /usr/lib64/vdpau/libvdpau_nvidia.so.570.133.20 /usr/lib/x86_64-linux-gnu/libvdpau_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9606 9543 8:19 /usr/lib64/libnvidia-encode.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-encode.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9607 9543 8:19 /usr/lib64/libnvidia-opticalflow.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-opticalflow.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9615 9543 8:19 /usr/lib64/libnvidia-eglcore.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-eglcore.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9617 9543 8:19 /usr/lib64/libnvidia-glcore.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-glcore.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9621 9543 8:19 /usr/lib64/libnvidia-tls.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-tls.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9622 9543 8:19 /usr/lib64/libnvidia-glsi.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-glsi.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9623 9543 8:19 /usr/lib64/libnvidia-fbc.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-fbc.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9624 9543 8:19 /usr/lib64/libnvidia-rtcore.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-rtcore.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9626 9543 8:19 /usr/lib64/libGLX_nvidia.so.570.133.20 /usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9627 9543 8:19 /usr/lib64/libEGL_nvidia.so.570.133.20 /usr/lib/x86_64-linux-gnu/libEGL_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9628 9543 8:19 /usr/lib64/libGLESv2_nvidia.so.570.133.20 /usr/lib/x86_64-linux-gnu/libGLESv2_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9629 9543 8:19 /usr/lib64/libGLESv1_CM_nvidia.so.570.133.20 /usr/lib/x86_64-linux-gnu/libGLESv1_CM_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9630 9543 8:19 /usr/lib64/libnvidia-glvkspirv.so.570.133.20 /usr/lib/x86_64-linux-gnu/libnvidia-glvkspirv.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9631 9543 8:19 /usr/lib/libnvidia-ml.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-ml.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9633 9543 8:19 /usr/lib/libnvidia-opencl.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-opencl.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9634 9543 8:19 /usr/lib/libnvidia-gpucomp.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-gpucomp.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9635 9543 8:19 /usr/lib/libnvidia-ptxjitcompiler.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-ptxjitcompiler.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9636 9543 8:19 /usr/lib/libnvidia-allocator.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-allocator.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9637 9543 8:19 /usr/lib/libnvidia-nvvm.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-nvvm.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9638 9543 8:19 /usr/lib/vdpau/libvdpau_nvidia.so.570.133.20 /usr/lib/i386-linux-gnu/libvdpau_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9639 9543 8:19 /usr/lib/libnvidia-encode.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-encode.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9640 9543 8:19 /usr/lib/libnvidia-opticalflow.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-opticalflow.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9642 9543 8:19 /usr/lib/libnvidia-eglcore.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-eglcore.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9643 9543 8:19 /usr/lib/libnvidia-glcore.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-glcore.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9644 9543 8:19 /usr/lib/libnvidia-tls.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-tls.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9645 9543 8:19 /usr/lib/libnvidia-glsi.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-glsi.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9646 9543 8:19 /usr/lib/libnvidia-fbc.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-fbc.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9647 9543 8:19 /usr/lib/libGLX_nvidia.so.570.133.20 /usr/lib/i386-linux-gnu/libGLX_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9648 9543 8:19 /usr/lib/libEGL_nvidia.so.570.133.20 /usr/lib/i386-linux-gnu/libEGL_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9649 9543 8:19 /usr/lib/libGLESv2_nvidia.so.570.133.20 /usr/lib/i386-linux-gnu/libGLESv2_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9650 9543 8:19 /usr/lib/libGLESv1_CM_nvidia.so.570.133.20 /usr/lib/i386-linux-gnu/libGLESv1_CM_nvidia.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9651 9543 8:19 /usr/lib/libnvidia-glvkspirv.so.570.133.20 /usr/lib/i386-linux-gnu/libnvidia-glvkspirv.so.570.133.20 ro,nosuid,nodev,relatime master:1 - ext4 /dev/sdb3 rw
+9652 9543 0:2128 /usr/local/cuda-13.0/compat/libcuda.so.580.95.05 /usr/lib/x86_64-linux-gnu/libcuda.so.580.95.05 ro,nosuid,nodev,relatime - overlay overlay rw,lowerdir=/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66434/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66433/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66432/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66431/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66430/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66429/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66427/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66426/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66425/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66424/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66423/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66422/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66420/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66419/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66418/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66417/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66416/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66415/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66414/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66413/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66412/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66411/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66410/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66409/fs:/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/66408/fs,upperdir=/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/81144/fs,workdir=/data/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/81144/work,index=off
+--- resource limits / disk / permissions ---
+real-time non-blocking time  (microseconds, -R) unlimited
+core file size              (blocks, -c) unlimited
+data seg size               (kbytes, -d) unlimited
+scheduling priority                 (-e) 0
+file size                   (blocks, -f) unlimited
+pending signals                     (-i) 8251836
+max locked memory           (kbytes, -l) unlimited
+max memory size             (kbytes, -m) unlimited
+open files                          (-n) 1024
+pipe size                (512 bytes, -p) 8
+POSIX message queues         (bytes, -q) 819200
+real-time priority                  (-r) 0
+stack size                  (kbytes, -s) 8192
+cpu time                   (seconds, -t) unlimited
+max user processes                  (-u) unlimited
+virtual memory              (kbytes, -v) unlimited
+file locks                          (-x) unlimited
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         3.5T  2.3T  1.3T  64% /
+overlay         3.5T  2.3T  1.3T  64% /
+overlay         3.5T  2.3T  1.3T  64% /
+overlay         3.5T  2.3T  1.3T  64% /
+overlay         3.5T  2.3T  1.3T  64% /
+/home/jylong readable writable executable
+drwxr-xr-x 4 root root 61 Jun 13 16:49 /home/jylong
+/home/jylong/GPU_Daemon readable writable executable
+drwxr-xr-x 6 root root 177 Jun 15 16:39 /home/jylong/GPU_Daemon
+/tmp readable writable executable
+drwxrwxrwt 1 root root 552960 Jun 16 21:04 /tmp
+/root readable writable executable
+drwx------ 1 root root 4096 Jun 16 20:32 /root
+quota command unavailable
+--- GPU / driver ---
+/usr/bin/nvidia-smi
+Field "cuda_version" is not a valid field to query.
+
+	[4mGPU0	GPU1	GPU2	GPU3	NIC0	NIC1	NIC2	NIC3	NIC4	NIC5	NIC6	NIC7	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	PIX	NODE	NODE	NODE	SYS	SYS	SYS	SYS	0-55,112-167	0		N/A
+GPU1	NV18	 X 	NV18	NV18	NODE	PIX	NODE	NODE	SYS	SYS	SYS	SYS	0-55,112-167	0		N/A
+GPU2	NV18	NV18	 X 	NV18	NODE	NODE	PIX	NODE	SYS	SYS	SYS	SYS	0-55,112-167	0		N/A
+GPU3	NV18	NV18	NV18	 X 	NODE	NODE	NODE	PIX	SYS	SYS	SYS	SYS	0-55,112-167	0		N/A
+NIC0	PIX	NODE	NODE	NODE	 X 	NODE	NODE	NODE	SYS	SYS	SYS	SYS
+NIC1	NODE	PIX	NODE	NODE	NODE	 X 	NODE	NODE	SYS	SYS	SYS	SYS
+NIC2	NODE	NODE	PIX	NODE	NODE	NODE	 X 	NODE	SYS	SYS	SYS	SYS
+NIC3	NODE	NODE	NODE	PIX	NODE	NODE	NODE	 X 	SYS	SYS	SYS	SYS
+NIC4	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	 X 	NODE	NODE	NODE
+NIC5	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	NODE	 X 	NODE	NODE
+NIC6	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	NODE	NODE	 X 	NODE
+NIC7	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	NODE	NODE	NODE	 X
+
+Legend:
+
+  X    = Self
+  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)
+  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node
+  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)
+  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)
+  PIX  = Connection traversing at most a single PCIe bridge
+  NV#  = Connection traversing a bonded set of # NVLinks
+
+NIC Legend:
+
+  NIC0: mlx5_bond_0
+  NIC1: mlx5_bond_1
+  NIC2: mlx5_bond_2
+  NIC3: mlx5_bond_3
+  NIC4: mlx5_bond_4
+  NIC5: mlx5_bond_5
+  NIC6: mlx5_bond_6
+  NIC7: mlx5_bond_7
+
+--- compiler/toolchain ---
+nvcc: /usr/local/cuda/bin/nvcc
+gcc: /usr/bin/gcc
+g++: /usr/bin/g++
+make: /usr/bin/make
+cmake: NOT_FOUND
+ninja: /usr/local/bin/ninja
+git: /usr/bin/git
+git-lfs: NOT_FOUND
+curl: /usr/bin/curl
+wget: /usr/bin/wget
+rsync: NOT_FOUND
+tar: /usr/bin/tar
+gzip: /usr/bin/gzip
+unzip: /usr/bin/unzip
+ldd: /usr/bin/ldd
+ldconfig: /usr/sbin/ldconfig
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Wed_Aug_20_01:58:59_PM_PDT_2025
+Cuda compilation tools, release 13.0, V13.0.88
+Build cuda_13.0.r13.0/compiler.36424714_0
+gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+Copyright (C) 2021 Free Software Foundation, Inc.
+g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+Copyright (C) 2021 Free Software Foundation, Inc.
+GNU Make 4.3
+Built for x86_64-pc-linux-gnu
+bash: line 47: cmake: command not found
+git version 2.34.1
+git: 'lfs' is not a git command. See 'git --help'.
+
+The most similar command is
+	log
+--- CUDA libraries ---
+lrwxrwxrwx 1 root root  22 Oct 11  2025 /usr/local/cuda -> /etc/alternatives/cuda
+drwxr-xr-x 1 root root  96 Jun  6 06:46 /usr/local/cuda-13.0
+drwxr-xr-x 1 root root 210 Apr 28 06:09 /usr/local/cuda-13.0/bin
+drwxr-xr-x 3 root root  25 Jun  3 08:30 /usr/local/cuda-13.3
+drwxr-xr-x 1 root root 210 Apr 28 06:09 /usr/local/cuda/bin
+	libnvrtc.so.13 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libnvrtc.so.13
+	libnvrtc.alt.so.13 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libnvrtc.alt.so.13
+	libnvrtc-builtins.so.13.0 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libnvrtc-builtins.so.13.0
+	libnvrtc-builtins.alt.so.13.0 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libnvrtc-builtins.alt.so.13.0
+	libnccl.so.2 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libnccl.so.2
+	libnccl.so.2 (libc6,x86-64) => /lib/x86_64-linux-gnu/libnccl.so.2
+	libnccl.so (libc6,x86-64) => /lib/x86_64-linux-gnu/libnccl.so
+	libcusparse.so.12 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcusparse.so.12
+	libcurand.so.10 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcurand.so.10
+	libcurand.so (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcurand.so
+	libcudart.so.13 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcudart.so.13
+	libcudart.so.12 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcudart.so.12
+	libcudart.so (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcudart.so
+	libcudadebugger.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libcudadebugger.so.1
+	libcuda.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libcuda.so.1
+	libcuda.so (libc6,x86-64) => /lib/x86_64-linux-gnu/libcuda.so
+	libcublasLt.so.13 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcublasLt.so.13
+	libcublasLt.so.12 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcublasLt.so.12
+	libcublas.so.13 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcublas.so.13
+	libcublas.so.12 (libc6,x86-64) => /usr/local/cuda/targets/x86_64-linux/lib/libcublas.so.12
+/lib/x86_64-linux-gnu/libnccl.so
+/lib/x86_64-linux-gnu/libnccl.so.2
+/lib/x86_64-linux-gnu/libnccl.so.2.28.9
+/usr/lib/x86_64-linux-gnu/libnccl.so
+/usr/lib/x86_64-linux-gnu/libnccl.so.2
+/usr/lib/x86_64-linux-gnu/libnccl.so.2.28.9
+--- Python executables and package metadata (no secret values) ---
+### PYTHON /usr/bin/python3
+Python 3.10.12
+executable /usr/bin/python3
+path0
+spec vllm NOT_FOUND
+spec torch NOT_FOUND
+spec transformers NOT_FOUND
+spec huggingface_hub NOT_FOUND
+spec modelscope NOT_FOUND
+spec triton NOT_FOUND
+spec numpy NOT_FOUND
+spec safetensors NOT_FOUND
+spec flash_attn NOT_FOUND
+spec ray NOT_FOUND
+spec xformers NOT_FOUND
+dist vllm NOT_FOUND
+dist torch NOT_FOUND
+dist transformers NOT_FOUND
+dist huggingface-hub NOT_FOUND
+dist modelscope NOT_FOUND
+dist triton NOT_FOUND
+dist numpy NOT_FOUND
+dist safetensors NOT_FOUND
+dist nvidia-nccl-cu12 NOT_FOUND
+dist nvidia-nccl-cu13 NOT_FOUND
+/usr/bin/python3: No module named pip
+/usr/bin/python3: No module named pip
+### PYTHON /usr/bin/python
+Python 3.10.12
+executable /usr/bin/python
+path0
+spec vllm NOT_FOUND
+spec torch NOT_FOUND
+spec transformers NOT_FOUND
+spec huggingface_hub NOT_FOUND
+spec modelscope NOT_FOUND
+spec triton NOT_FOUND
+spec numpy NOT_FOUND
+spec safetensors NOT_FOUND
+spec flash_attn NOT_FOUND
+spec ray NOT_FOUND
+spec xformers NOT_FOUND
+dist vllm NOT_FOUND
+dist torch NOT_FOUND
+dist transformers NOT_FOUND
+dist huggingface-hub NOT_FOUND
+dist modelscope NOT_FOUND
+dist triton NOT_FOUND
+dist numpy NOT_FOUND
+dist safetensors NOT_FOUND
+dist nvidia-nccl-cu12 NOT_FOUND
+dist nvidia-nccl-cu13 NOT_FOUND
+/usr/bin/python: No module named pip
+/usr/bin/python: No module named pip
+### PYTHON python3
+Python 3.10.12
+executable /usr/bin/python3
+path0
+spec vllm NOT_FOUND
+spec torch NOT_FOUND
+spec transformers NOT_FOUND
+spec huggingface_hub NOT_FOUND
+spec modelscope NOT_FOUND
+spec triton NOT_FOUND
+spec numpy NOT_FOUND
+spec safetensors NOT_FOUND
+spec flash_attn NOT_FOUND
+spec ray NOT_FOUND
+spec xformers NOT_FOUND
+dist vllm NOT_FOUND
+dist torch NOT_FOUND
+dist transformers NOT_FOUND
+dist huggingface-hub NOT_FOUND
+dist modelscope NOT_FOUND
+dist triton NOT_FOUND
+dist numpy NOT_FOUND
+dist safetensors NOT_FOUND
+dist nvidia-nccl-cu12 NOT_FOUND
+dist nvidia-nccl-cu13 NOT_FOUND
+/usr/bin/python3: No module named pip
+/usr/bin/python3: No module named pip
+### PYTHON python
+Python 3.10.12
+executable /usr/bin/python
+path0
+spec vllm NOT_FOUND
+spec torch NOT_FOUND
+spec transformers NOT_FOUND
+spec huggingface_hub NOT_FOUND
+spec modelscope NOT_FOUND
+spec triton NOT_FOUND
+spec numpy NOT_FOUND
+spec safetensors NOT_FOUND
+spec flash_attn NOT_FOUND
+spec ray NOT_FOUND
+spec xformers NOT_FOUND
+dist vllm NOT_FOUND
+dist torch NOT_FOUND
+dist transformers NOT_FOUND
+dist huggingface-hub NOT_FOUND
+dist modelscope NOT_FOUND
+dist triton NOT_FOUND
+dist numpy NOT_FOUND
+dist safetensors NOT_FOUND
+dist nvidia-nccl-cu12 NOT_FOUND
+dist nvidia-nccl-cu13 NOT_FOUND
+/usr/bin/python: No module named pip
+/usr/bin/python: No module named pip
+--- vLLM install introspection ---
+/usr/local/bin/vllm
+-rwxr-xr-x 1 root root 175 Jun 16 06:12 /usr/local/bin/vllm
+#!/usr/bin/python3.12
+import sys
+from vllm.entrypoints.cli.main import main
+if __name__ == '__main__':
+    sys.argv[0] = sys.argv[0].removesuffix('.exe')
+    sys.exit(main())
+Traceback (most recent call last):
+  File "/usr/local/bin/vllm", line 3, in <module>
+    from vllm.entrypoints.cli.main import main
+  File "/usr/local/lib/python3.12/dist-packages/vllm/__init__.py", line 14, in <module>
+    import vllm.env_override  # noqa: F401
+    ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/vllm/env_override.py", line 87, in <module>
+    import torch
+  File "/usr/local/lib/python3.12/dist-packages/torch/__init__.py", line 442, in <module>
+    from torch._C import *  # noqa: F403
+    ^^^^^^^^^^^^^^^^^^^^^^
+ImportError: /usr/local/lib/python3.12/dist-packages/torch/lib/libtorch_cuda.so: undefined symbol: ncclDevCommDestroy
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:18:from vllm.distributed.eplb.eplb_state import EplbLayerState
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:28:    eplb_map_to_physical_and_record,
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:168:        self.eplb_state = EplbLayerState()
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:362:    def set_eplb_state(
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:369:        self.eplb_state.set_layer_state(
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:381:        def _to_eplb_view(name: str, t: torch.Tensor) -> torch.Tensor:
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:399:            _to_eplb_view("l1_packed", self._transformed_l1_weights[0]),
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:400:            _to_eplb_view("l1_scale", self._transformed_l1_weights[1]),
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:401:            _to_eplb_view("l2_weight", self._transformed_l2_weights[0]),
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:402:            _to_eplb_view("l2_scale", self._transformed_l2_weights[1]),
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:432:        eplb_state = self.eplb_state
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:433:        if eplb_state.logical_to_physical_map is not None:
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:434:            assert eplb_state.expert_load_view is not None
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:435:            assert eplb_state.logical_replica_count is not None
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:436:            assert eplb_state.should_record_tensor is not None
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:437:            topk_ids = eplb_map_to_physical_and_record(
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:439:                expert_load_view=eplb_state.expert_load_view,
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:440:                logical_to_physical_map=eplb_state.logical_to_physical_map,
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:441:                logical_replica_count=eplb_state.logical_replica_count,
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:442:                record_enabled=eplb_state.should_record_tensor,
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:490:        if self.use_mega_moe and not vllm_config.parallel_config.enable_expert_parallel:
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:578:        eplb_config = vllm_config.parallel_config.eplb_config
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:579:        self.n_redundant_experts = eplb_config.num_redundant_experts
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:586:            f"ep_size={self.ep_size}. Adjust num_redundant_experts."
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:888:        if self.use_mega_moe and not vllm_config.parallel_config.enable_expert_parallel:
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:1216:            self.num_redundant_experts = 0
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:1223:        self.num_redundant_experts = example_moe.n_redundant_experts
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:1233:        self.num_redundant_experts = num_physical_experts - self.num_logical_experts
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/nvidia/model.py:1237:            moe.n_redundant_experts = self.num_redundant_experts
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/xpu/model.py:609:        if self.use_mega_moe and not vllm_config.parallel_config.enable_expert_parallel:
+/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/xpu/model.py:958:        if self.use_mega_moe and not vllm_config.parallel_config.enable_expert_parallel:
+/usr/local/lib/python3.12/dist-packages/vllm/config/model.py:1137:    def _verify_with_expert_parallelism(self) -> None:
+/usr/local/lib/python3.12/dist-packages/vllm/config/model.py:1197:        if parallel_config.enable_expert_parallel:
+/usr/local/lib/python3.12/dist-packages/vllm/config/model.py:1198:            self._verify_with_expert_parallelism()
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:69:    num_redundant_experts: int = Field(default=0, ge=0)
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:100:    def _validate_eplb_config(self) -> Self:
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:154:    enable_expert_parallel: bool = False
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:163:    enable_eplb: bool = False
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:165:    eplb_config: EPLBConfig = Field(default_factory=EPLBConfig)
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:459:        if self.enable_eplb:
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:465:            if not self.enable_expert_parallel:
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:466:                raise ValueError("enable_expert_parallel must be True to use EPLB.")
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:474:            if self.eplb_config.num_redundant_experts != 0:
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:476:                    "num_redundant_experts is set to "
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:477:                    f"{self.eplb_config.num_redundant_experts} but EPLB is not "
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:479:                    "num_redundant_experts."
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:637:            and self.enable_expert_parallel
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:650:            and self.enable_expert_parallel
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:787:            if not self.enable_eplb:
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:788:                raise ValueError("Elastic EP is only supported with enable_eplb=True.")
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:907:        if self.enable_eplb and self.eplb_config.communicator is None:
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:912:                self.eplb_config.communicator = "pynccl"
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:922:                    self.eplb_config.communicator = "nixl"
+/usr/local/lib/python3.12/dist-packages/vllm/config/parallel.py:924:                    self.eplb_config.communicator = "torch_gloo"
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/policy/default.py:9:[DeepSeek EPLB](https://github.com/deepseek-ai/eplb).
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/policy/default.py:92:        num_redundant = num_phy - num_log
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/policy/default.py:93:        assert num_redundant >= 0
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:13:from vllm.distributed.parallel_state import get_eplb_group
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:16:from .eplb_utils import CpuGpuEvent
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:20:    from .eplb_state import EplbModelState, EplbState
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:29:    eplb_group = get_eplb_group().device_group
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:30:    rank = eplb_group.rank()
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:41:                eplb_group=eplb_group,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:55:    eplb_state: "EplbState",
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:59:    assert model_state.eplb_stats is not None
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:60:    eplb_stats = model_state.eplb_stats
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:64:        global_expert_load_window = eplb_stats.global_expert_load_window.cpu()
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:66:    new_physical_to_logical_map = eplb_state.policy.rebalance_experts(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:68:        eplb_stats.num_replicas,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:69:        eplb_stats.num_groups,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:70:        eplb_stats.num_nodes,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:71:        eplb_stats.num_gpus,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:81:    eplb_group: ProcessGroup,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/async_worker.py:120:                    ep_group=eplb_group,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_communicator.py:326:        return f"eplb-{self._rank}{pp_suffix}-{uid}"
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_communicator.py:618:def create_eplb_communicator(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:39:    get_eplb_group,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:49:from .eplb_communicator import EplbCommunicator, create_eplb_communicator
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:50:from .eplb_utils import CpuGpuEvent
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:116:    Shape: (num_moe_layers, num_logical_experts, num_redundant_experts + 1)
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:187:    eplb_stats: EplbStats | None
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:289:        num_redundant_experts: int,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:302:            i % num_routed_experts for i in range(num_redundant_experts)
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:315:                or model.num_redundant_experts != new_model.num_redundant_experts
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:329:                        model.num_redundant_experts,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:335:                        new_model.num_redundant_experts,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:351:        self.is_async = self.parallel_config.eplb_config.use_async
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:356:                model.num_redundant_experts,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:367:        assert model.num_redundant_experts <= MAX_EXPERT_REDUNDANCY, (
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:368:            f"num_redundant_experts {model.num_redundant_experts} "
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:420:        self.expert_load_window_size = self.parallel_config.eplb_config.window_size
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:432:        eplb_step_interval = self.parallel_config.eplb_config.step_interval
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:434:            0, eplb_step_interval - eplb_step_interval // 4
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:436:        self.expert_rearrangement_step_interval = eplb_step_interval
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:438:        policy_type = self.parallel_config.eplb_config.policy
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:442:        model.set_eplb_state(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:450:        communicator = create_eplb_communicator(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:451:            group_coordinator=get_eplb_group(),
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:452:            backend=self.parallel_config.eplb_config.communicator,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:467:            eplb_stats=None,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:506:            for eplb_model_state in self.model_states.values():
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:507:                eplb_model_state.expert_load_pass.zero_()
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:512:            % self.parallel_config.eplb_config.log_balancedness_interval
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:519:            for expert_load_pass, eplb_model_state in zip(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:550:                        eplb_model_state.model_name,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:561:            for eplb_model_state in self.model_states.values():
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:563:                    eplb_model_state.expert_load_window[
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:565:                    ].copy_(eplb_model_state.expert_load_pass)
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:566:                    eplb_model_state.expert_load_pass.zero_()
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:582:            for eplb_model_state in self.model_states.values():
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:585:                if eplb_model_state.rebalanced and self._all_ranks_result_ready(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:586:                    eplb_model_state
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:589:                        model_state=eplb_model_state,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:595:                eplb_model_state.rebalanced
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:596:                for eplb_model_state in self.model_states.values()
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:623:        log_interval = self.parallel_config.eplb_config.log_balancedness_interval
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:640:        Must be called after :meth:`model.set_eplb_state` so that each
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:641:        layer's ``eplb_state`` is already populated with the tensor views.
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:644:            layer.eplb_state
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:646:            if hasattr(layer, "eplb_state")
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:647:            and isinstance(layer.eplb_state, EplbLayerState)
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:693:        for eplb_model_state in self.model_states.values():
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:694:            expert_load_window = eplb_model_state.expert_load_window[
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:699:                eplb_model_state.model.num_moe_layers,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:700:                eplb_model_state.model.num_logical_experts,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:701:                dtype=eplb_model_state.expert_load_window.dtype,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:702:                device=eplb_model_state.expert_load_window.device,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:706:                index=eplb_model_state.physical_to_logical_map[
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:721:        eplb_model_state = next(iter(self.model_states.values()))
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:722:        model = eplb_model_state.model
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:751:        for eplb_model_state, global_expert_load_window in zip(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:762:                    eplb_model_state.physical_to_logical_map.cpu(),
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:767:                    eplb_model_state.physical_to_logical_map,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:769:                    eplb_model_state.model.expert_weights,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:770:                    eplb_model_state.expert_buffer,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:772:                    eplb_model_state.communicator,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:778:                    _commit_eplb_maps(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:779:                        eplb_model_state,
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:795:                eplb_model_state.eplb_stats = EplbStats(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:805:                eplb_model_state.rebalanced = True
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:875:        Doesn't update the expert load pass in eplb_model_state.
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:878:        for eplb_model_state in self.model_states.values():
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:879:            load_pass_list.append(eplb_model_state.expert_load_pass.clone())
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:892:        eplb_state = cls(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:896:        eplb_state.add_model(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:900:        eplb_state.num_valid_physical_experts = num_valid_physical_experts
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:901:        eplb_model_state = eplb_state.model_states[model_config.compute_hash()]
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:902:        eplb_model_state.physical_to_logical_map.copy_(expanded_physical_to_logical)
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:908:        max_num_replicas = eplb_model_state.logical_to_physical_map.shape[-1]
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:920:        eplb_model_state.logical_to_physical_map.copy_(logical_to_physical_map)
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:921:        eplb_model_state.logical_replica_count.copy_(logical_replica_count)
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:923:        return eplb_state
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:1080:def _commit_eplb_maps_for_layer(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:1086:    Per-layer version of _commit_eplb_maps that's used by the sync portion of EPLB
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:1117:def _commit_eplb_maps(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_state.py:1168:    _commit_eplb_maps_for_layer(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_utils.py:64:def override_envs_for_eplb(
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_utils.py:76:    is_eplb_enabled = parallel_config.enable_eplb
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_utils.py:77:    async_eplb = parallel_config.eplb_config.use_async
+/usr/local/lib/python3.12/dist-packages/vllm/distributed/eplb/eplb_utils.py:80:    is_nccl_based_eplb_communicator = parallel_config.eplb_config.communicator in (
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+
+try:
+    from ._version import __version__, __version_tuple__
+except Exception as e:
+    import warnings
+
+    warnings.warn(f"Failed to read commit hash:\n{e}", RuntimeWarning, stacklevel=2)
+
+    __version__ = "dev"
+    __version_tuple__ = (0, 0, __version__)
+
+
+def _prev_minor_version_was(version_str):
+    """Check whether a given version matches the previous minor version.
+
+    Return True if version_str matches the previous minor version.
+
+    For example - return True if the current version if 0.7.4 and the
+    supplied version_str is '0.6'.
+
+    Used for --show-hidden-metrics-for-version.
+    """
+    # Match anything if this is a dev tree
+    if __version_tuple__[0:2] == (0, 0):
+        return True
+
+    # Note - this won't do the right thing when we release 1.0!
+    assert __version_tuple__[0] == 0
+    assert isinstance(__version_tuple__[1], int)
+    return version_str == f"{__version_tuple__[0]}.{__version_tuple__[1] - 1}"
+
+
+def _prev_minor_version():
+    """For the purpose of testing, return a previous minor version number."""
+    # In dev tree, this will return "0.-1", but that will work fine"
+    assert isinstance(__version_tuple__[1], int)
+    return f"{__version_tuple__[0]}.{__version_tuple__[1] - 1}"
+--- container / image tooling availability ---
+docker: NOT_FOUND
+podman: NOT_FOUND
+nerdctl: NOT_FOUND
+crictl: NOT_FOUND
+ctr: NOT_FOUND
+kubectl: NOT_FOUND
+singularity: NOT_FOUND
+apptainer: NOT_FOUND
+enroot: NOT_FOUND
+nvidia-ctk: NOT_FOUND
+nvidia-container-cli: NOT_FOUND
+bash: line 95: docker: command not found
+bash: line 96: docker: command not found
+bash: line 97: nerdctl: command not found
+bash: line 98: crictl: command not found
+bash: line 99: ctr: command not found
+--- environment cache/auth hints (values redacted) ---
+HF_HOME=UNSET
+HUGGINGFACE_HUB_CACHE=UNSET
+TRANSFORMERS_CACHE=UNSET
+HF_DATASETS_CACHE=UNSET
+HF_TOKEN=UNSET
+HUGGING_FACE_HUB_TOKEN=UNSET
+MODELSCOPE_CACHE=UNSET
+MODELSCOPE_API_TOKEN=UNSET
+VLLM_USE_MODELSCOPE=UNSET
+HTTP_PROXY=UNSET
+HTTPS_PROXY=UNSET
+ALL_PROXY=UNSET
+NO_PROXY=UNSET
+missing /root/.cache/huggingface/token
+missing /home/jylong/.cache/huggingface/token
+missing /root/.netrc
+missing /home/jylong/.netrc
+missing /root/.huggingface/token
+missing /home/jylong/.huggingface/token
+--- model/cache filesystem search ---
+BASE /home/jylong
+8.0M	/home/jylong
+BASE /root/.cache
+578G	/root/.cache
+/root/.cache/huggingface/hub/.locks/models--Qwen--Qwen2.5-7B-Instruct
+/root/.cache/huggingface/hub/.locks/models--Qwen--Qwen2.5-Omni-7B
+/root/.cache/huggingface/hub/.locks/models--Qwen--Qwen3-0.6B
+/root/.cache/huggingface/hub/.locks/models--Qwen--Qwen3-1.7B
+/root/.cache/huggingface/hub/.locks/models--Qwen--Qwen3-32B
+/root/.cache/huggingface/hub/.locks/models--Qwen--Qwen3-4B
+/root/.cache/huggingface/hub/.locks/models--riverclouds--qwen_image_random
+/root/.cache/huggingface/hub/.locks/models--tiny-random--Qwen-Image
+/root/.cache/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct
+/root/.cache/huggingface/hub/models--Qwen--Qwen2.5-Omni-7B
+/root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B
+/root/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B
+/root/.cache/huggingface/hub/models--Qwen--Qwen3-32B
+/root/.cache/huggingface/hub/models--Qwen--Qwen3-4B
+/root/.cache/huggingface/hub/models--riverclouds--qwen_image_random
+/root/.cache/huggingface/hub/models--tiny-random--Qwen-Image
+/root/.cache/uv/archive-v0/1o4cO0PHtwl86BFS_fnpW/transformers/models/qwen2
+/root/.cache/uv/archive-v0/1o4cO0PHtwl86BFS_fnpW/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/1o4cO0PHtwl86BFS_fnpW/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/1o4cO0PHtwl86BFS_fnpW/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/1o4cO0PHtwl86BFS_fnpW/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/1o4cO0PHtwl86BFS_fnpW/transformers/models/qwen3
+/root/.cache/uv/archive-v0/1o4cO0PHtwl86BFS_fnpW/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/colqwen2
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen2
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen2_5_omni
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen3
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen3_5
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen3_5_moe
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen3_next
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen3_omni_moe
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen3_vl
+/root/.cache/uv/archive-v0/2uZ5vsLlIYQM0Eu9ixbPS/transformers/models/qwen3_vl_moe
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/colqwen2
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen2
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen2_5_omni
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen3
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen3_5
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen3_5_moe
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen3_next
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen3_omni_moe
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen3_vl
+/root/.cache/uv/archive-v0/5siahBhbgyoa9T7rNc-Wx/transformers/models/qwen3_vl_moe
+/root/.cache/uv/archive-v0/A4K-EE8OZjVCAxQSmviHS/diffusers/modular_pipelines/qwenimage
+/root/.cache/uv/archive-v0/A4K-EE8OZjVCAxQSmviHS/diffusers/pipelines/qwenimage
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/colqwen2
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen2
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen2_5_omni
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen3
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen3_5
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen3_5_moe
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen3_next
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen3_omni_moe
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen3_vl
+/root/.cache/uv/archive-v0/APk0WoqHk_wxlCk7mHz7Q/transformers/models/qwen3_vl_moe
+/root/.cache/uv/archive-v0/D3l35bmQmG2LL1AofSZc1
+/root/.cache/uv/archive-v0/GW8Su6eaZyqXVuSZzX0ac/dashscope/audio/qwen_asr
+/root/.cache/uv/archive-v0/GW8Su6eaZyqXVuSZzX0ac/dashscope/audio/qwen_omni
+/root/.cache/uv/archive-v0/GW8Su6eaZyqXVuSZzX0ac/dashscope/audio/qwen_tts
+/root/.cache/uv/archive-v0/GW8Su6eaZyqXVuSZzX0ac/dashscope/audio/qwen_tts_realtime
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/colqwen2
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen2
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen2_5_omni
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen3
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen3_5
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen3_5_moe
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen3_next
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen3_omni_moe
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen3_vl
+/root/.cache/uv/archive-v0/HirW-YrtUELS5uWzKtIYd/transformers/models/qwen3_vl_moe
+/root/.cache/uv/archive-v0/NmFtc4MDauY_Q89p0ipX4/flashinfer_cubin/cubins/10f64528a1172dae8e29601a3b99ab9dc78d37be
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/colqwen2
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen2
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen2_5_omni
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen3
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen3_5
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen3_5_moe
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen3_next
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen3_omni_moe
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen3_vl
+/root/.cache/uv/archive-v0/O8PigormRcvuKZ1E6lAvO/transformers/models/qwen3_vl_moe
+/root/.cache/uv/archive-v0/OVcXGSpoOSz6HtsEylqgw/funasr/datasets/llm_datasets_qwenaudio
+/root/.cache/uv/archive-v0/OVcXGSpoOSz6HtsEylqgw/funasr/models/qwen3_asr
+/root/.cache/uv/archive-v0/OVcXGSpoOSz6HtsEylqgw/funasr/models/qwen_audio
+/root/.cache/uv/archive-v0/gKFKzy7EhYh9PkAhc02qM/transformers/models/qwen2
+/root/.cache/uv/archive-v0/gKFKzy7EhYh9PkAhc02qM/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/gKFKzy7EhYh9PkAhc02qM/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/gKFKzy7EhYh9PkAhc02qM/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/gKFKzy7EhYh9PkAhc02qM/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/gKFKzy7EhYh9PkAhc02qM/transformers/models/qwen3
+/root/.cache/uv/archive-v0/gKFKzy7EhYh9PkAhc02qM/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/colqwen2
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen2
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen2_5_omni
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen3
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen3_next
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen3_omni_moe
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen3_vl
+/root/.cache/uv/archive-v0/idRuW1o40IMrKbobirH89/transformers/models/qwen3_vl_moe
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/colqwen2
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen2
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen2_5_omni
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen3
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen3_5
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen3_5_moe
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen3_next
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen3_omni_moe
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen3_vl
+/root/.cache/uv/archive-v0/jFtTihnaJHJH2eij4ig72/transformers/models/qwen3_vl_moe
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/colqwen2
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen2
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen2_5_omni
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen2_5_vl
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen2_audio
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen2_moe
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen2_vl
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen3
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen3_moe
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen3_next
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen3_omni_moe
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen3_vl
+/root/.cache/uv/archive-v0/v6V7ibYEuv__236xmiQPJ/transformers/models/qwen3_vl_moe
+/root/.cache/uv/archive-v0/zb_umQIzxn94uahUBjQ71/diffusers/modular_pipelines/qwenimage
+/root/.cache/uv/archive-v0/zb_umQIzxn94uahUBjQ71/diffusers/pipelines/qwenimage
+/root/.cache/vllm/torch_compile_cache/torch_aot_compile/bac690a99e255821001b45ad317d45a3bb85773eb37b3e55c09a1788ab093097
+/root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/.no_exist/c1899de289a04d12100db370d81485cdf75e47ca/model.safetensors.index.json
+/root/.cache/huggingface/hub/models--riverclouds--qwen_image_random/.no_exist/1d913f2e37527260899c599362a500c05f0844df/config.json
+/root/.cache/huggingface/hub/models--tiny-random--Qwen-Image/.no_exist/52f4097cd59880343f4ebb6c564010ca413718d2/config.json
+missing base /home/jylong/.cache
+BASE /mnt
+0	/mnt
+missing base /data
+missing base /models
+BASE /model
+0	/model
+--- internet reachability and model API checks (HEAD/metadata only) ---
+hf_home http=200 final=https://huggingface.co/ time=0.344388
+  header: HTTP/2 200
+  header: content-type: text/html; charset=utf-8
+  header: content-length: 179435
+  header: date: Tue, 16 Jun 2026 13:07:42 GMT
+  header: etag: W/"2bceb-jDm7JGetNRB7vlFtkECJbKq3EuA"
+  header: x-powered-by: huggingface-moon
+  header: x-request-id: Root=1-6a314a9e-50e66641040a6c513bd03fab
+  header: ratelimit: "pages";r=98;t=230
+  header: ratelimit-policy: "fixed window";"pages";q=100;w=300
+  header: cross-origin-opener-policy: same-origin
+  header: referrer-policy: strict-origin-when-cross-origin
+  header: x-frame-options: DENY
+hf_qwen35_api http=200 final=https://huggingface.co/api/models/Qwen/Qwen3.5-122B-A10B time=0.321755
+  header: HTTP/2 200
+  header: content-type: application/json; charset=utf-8
+  header: content-length: 21598
+  header: date: Tue, 16 Jun 2026 13:07:43 GMT
+  header: etag: W/"545e-5obIqJd2nVl7MudXVo98Z+peHVk"
+  header: x-powered-by: huggingface-moon
+  header: x-request-id: Root=1-6a314a9f-4f579f3d304eee707f498230
+  header: ratelimit: "api";r=499;t=133
+  header: ratelimit-policy: "fixed window";"api";q=500;w=300
+  header: cross-origin-opener-policy: same-origin
+  header: referrer-policy: strict-origin-when-cross-origin
+  header: access-control-max-age: 86400
+hf_qwen36_api http=200 final=https://huggingface.co/api/models/Qwen/Qwen3.6-35B-A3B time=0.333848
+  header: HTTP/2 200
+  header: content-type: application/json; charset=utf-8
+  header: content-length: 20688
+  header: date: Tue, 16 Jun 2026 13:07:44 GMT
+  header: etag: W/"50d0-JYWwgFqLkx2eaDpxYTlR8GInb9M"
+  header: x-powered-by: huggingface-moon
+  header: x-request-id: Root=1-6a314a9f-5712d34f7e05ed8c53635798
+  header: ratelimit: "api";r=499;t=25
+  header: ratelimit-policy: "fixed window";"api";q=500;w=300
+  header: cross-origin-opener-policy: same-origin
+  header: referrer-policy: strict-origin-when-cross-origin
+  header: access-control-max-age: 86400
+hf_qwen35_config http=200 final=https://huggingface.co/api/resolve-cache/models/Qwen/Qwen3.5-122B-A10B/dc4d348443bc740c68e2d77492492c11606384d5/config.json?%2FQwen%2FQwen3.5-122B-A10B%2Fresolve%2Fmain%2Fconfig.json=&etag=%2225714ef7628a411a59b096f2b30b7fb566b8c624%22 time=0.351110
+  header: HTTP/2 307
+  header: content-type: text/plain; charset=utf-8
+  header: content-length: 248
+  header: date: Tue, 16 Jun 2026 13:07:44 GMT
+  header: location: /api/resolve-cache/models/Qwen/Qwen3.5-122B-A10B/dc4d348443bc740c68e2d77492492c11606384d5/config.json?%2FQwen%2FQwen3.5-122B-A10B%2Fresolve%2Fmain%2Fconfig.json=&etag=%2225714ef7628a411a59b096f2b30b7fb566b8c624%22
+  header: x-powered-by: huggingface-moon
+  header: x-request-id: Root=1-6a314aa0-138069761715fb1d5df70c58
+  header: ratelimit: "resolvers";r=2999;t=132
+  header: ratelimit-policy: "fixed window";"resolvers";q=3000;w=300
+  header: cross-origin-opener-policy: same-origin
+  header: referrer-policy: strict-origin-when-cross-origin
+  header: access-control-max-age: 86400
+hf_qwen36_config http=200 final=https://huggingface.co/api/resolve-cache/models/Qwen/Qwen3.6-35B-A3B/995ad96eacd98c81ed38be0c5b274b04031597b0/config.json?%2FQwen%2FQwen3.6-35B-A3B%2Fresolve%2Fmain%2Fconfig.json=&etag=%229c2aacf8e27267fadb4f6bf8209e7f3c26f5dd66%22 time=0.325507
+  header: HTTP/2 307
+  header: content-type: text/plain; charset=utf-8
+  header: content-length: 244
+  header: date: Tue, 16 Jun 2026 13:07:44 GMT
+  header: location: /api/resolve-cache/models/Qwen/Qwen3.6-35B-A3B/995ad96eacd98c81ed38be0c5b274b04031597b0/config.json?%2FQwen%2FQwen3.6-35B-A3B%2Fresolve%2Fmain%2Fconfig.json=&etag=%229c2aacf8e27267fadb4f6bf8209e7f3c26f5dd66%22
+  header: x-powered-by: huggingface-moon
+  header: x-request-id: Root=1-6a314aa0-56d34ab16bb1f3e5006921e3
+  header: ratelimit: "resolvers";r=2999;t=24
+  header: ratelimit-policy: "fixed window";"resolvers";q=3000;w=300
+  header: cross-origin-opener-policy: same-origin
+  header: referrer-policy: strict-origin-when-cross-origin
+  header: access-control-max-age: 86400
+modelscope_home http=200 final=https://modelscope.cn/ time=2.276428
+  header: HTTP/1.1 200 OK
+  header: Server: nginx/1.24.0
+  header: Date: Tue, 16 Jun 2026 13:07:47 GMT
+  header: Content-Type: text/html; charset=utf-8
+  header: Connection: keep-alive
+  header: Vary: Accept-Encoding
+  header: Set-Cookie: acw_tc=2f5c8ddc17816152670637854ec5b218bf5e4186d43f555222ea2d9fe1f783;path=/;HttpOnly;Max-Age=1800
+  header: Strict-Transport-Security: max-age=15724800; includeSubDomains
+  header:
+pypi http=200 final=https://pypi.org/simple/vllm/ time=0.313128
+  header: HTTP/2 200
+  header: access-control-allow-methods: GET
+  header: x-pypi-last-serial: 38044521
+  header: access-control-expose-headers: X-PyPI-Last-Serial
+  header: access-control-allow-origin: *
+  header: etag: "KmqnD2o7DtWa1iuzsb5/DA"
+  header: cache-control: max-age=600, public
+  header: content-security-policy: default-src 'none'; sandbox allow-top-navigation
+  header: access-control-max-age: 86400
+  header: referrer-policy: origin-when-cross-origin
+  header: access-control-allow-headers: Content-Type, If-Match, If-Modified-Since, If-None-Match, If-Unmodified-Since
+  header: server: gunicorn
+github http=200 final=https://github.com/ time=0.088027
+  header: HTTP/2 200
+  header: date: Tue, 16 Jun 2026 13:07:40 GMT
+  header: content-type: text/html; charset=utf-8
+  header: vary: X-PJAX, X-PJAX-Container, Turbo-Visit, Turbo-Frame, X-Requested-With, Accept-Language, Sec-Fetch-Site,Accept-Encoding, Accept, X-Requested-With
+  header: content-language: en-US
+  header: etag: W/"7bc44ebb843b7c9fac9498cca0d0a256"
+  header: cache-control: max-age=0, private, must-revalidate
+  header: strict-transport-security: max-age=31536000; includeSubdomains; preload
+  header: x-frame-options: deny
+  header: x-content-type-options: nosniff
+  header: x-xss-protection: 0
+  header: referrer-policy: origin-when-cross-origin, strict-origin-when-cross-origin
+--- git/project state ---
+total 40
+drwxr-xr-x 6 root root   177 Jun 15 16:39 .
+drwxr-xr-x 4 root root    61 Jun 13 16:49 ..
+-rw-r--r-- 1  501 staff  163 Jun 15 15:55 ._Makefile
+-rwxr-xr-x 1  501 staff  163 Jun 15 15:52 ._include
+-rwxr-xr-x 1  501 staff  163 Jun 15 16:37 ._src
+-rwxr-xr-x 1  501 staff  163 Jun  1 10:42 ._tests
+-rw-r--r-- 1  501 staff 7990 Jun 15 15:55 Makefile
+drwxr-xr-x 2 root root  4096 Jun 15 16:39 build
+drwxr-xr-x 3  501 staff 4096 Jun 15 16:40 include
+drwxr-xr-x 3  501 staff 4096 Jun 15 16:37 src
+drwxr-xr-x 2  501 staff 4096 Jun  1 10:42 tests
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+=== DEPENDENCY_INVENTORY_END host_alias=L20X-4 ===

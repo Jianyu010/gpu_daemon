@@ -175,28 +175,155 @@ enum BufferStatus {
     B_ERROR // specifically for output buffer to be cleaned
 };
 
-struct TokenInBuffer {
-    float* matrix;
-    int32_t epoch_id;
-    uint32_t expert;
-    uint32_t token_row_n;
-    uint32_t token_col_n;
+// ====================================================================
+// Phase 5a · Step 1 — data substrate (DataBlock)
+//
+// One DataBlock type replaces TokenInBuffer, TokenOutBuffer, and the ibuf
+// scratch ring. Roles (SOURCE/SINK/SCRATCH/PINNED) are assigned per claim
+// (Step 3), not baked into the type. See DESIGN_step1_data_substrate.md §2.
+// ====================================================================
+
+enum class BlockClass : uint16_t { Legacy = 0 /* Step 8 (first MoE client) SDK-registers AttnIn, NormRoute, Dispatch, ExpertIngress, CombineIn, OutputHead; Step 2 keeps the enum generic (generic dummy kinds only) */ };
+
+// Claim-time role only: Source=read input, Sink=write output, Scratch=temp workspace,
+// Pinned=retained input/residual held past normal Source cleanup.
+enum class BlockRole : uint8_t { Source, Sink, Scratch, Pinned };
+
+// PoolId — terminal (pinned-mapped-DRAM meta, host I/O) vs work (HBM meta, internal + reception).
+// Block ids are per-pool; BlockRef.pool_id selects the pool. (D1.1)
+enum PoolId : uint32_t { POOL_TERMINAL = 0, POOL_WORK = 1, N_POOLS = 2 };
+
+struct BlockRef {                    // logical substrate slot; address decoded by substrate (D1.14)
+    uint32_t device_id;
+    uint32_t pool_id;                // PoolId; block ids are per-pool
+    uint32_t dblock_id;
+    uint32_t row_id;
+    uint32_t slot_epoch;             // protects against stale return to a recycled DataBlock
+};
+
+// TODO(p5a-doc-refactor): rename BackRoute -> DestRoute and field `home` -> `dest`
+//   (docs already renamed: "Back" is stale after the home-return/forward addressing merge —
+//    DestRoute.dest is a generic next-hop/destination ref, origin-return is just one case).
+//    Touch the satellites too: DeviceConfig.{term_in_backroute,work_backroute},
+//    DeviceAgent.{d_term_in_backroute_,d_work_backroute_,GetTermInBackRoute,GetWorkBackRoute},
+//    host_scheduler wiring. See DESIGN_step1_data_substrate.md.
+struct BackRoute {                   // per-row TRAVELLING physical route sidecar (populated Step 8)
+    uint64_t batch_id;               // client/correlation key (was per-buffer request_id)
+    BlockRef home;                   // Recombine destination ref: origin device (zig-zag return) or forward device
+    uint32_t expert_id;              // receiver-side gather tag / combine grouping key
+    uint32_t kv_loc;                 // reserved for decode (5b+); 0 in prefill
+};
+
+struct TokenId {                     // per-row logical identity — TRAVELS with the row (disaggregation/AFD; D1.8)
+    uint64_t seq_id;                 // globally unique sequence id
+    uint32_t pos;                    // position within the sequence (RoPE / mask / reassembly)
+};
+
+struct DataBlock {
+    float*   matrix;                 // optional local cached pointer; NOT the wire/meta authority
+    uint32_t pool_id;                // terminal / work pool; matches BlockRef.pool_id
+    uint32_t dblock_id;              // descriptor index inside that pool
+    uint64_t matrix_offset_bytes;    // offset from the pool's HBM arena base
+    uint32_t token_col_cap;          // FIXED physical row stride (allocated width); token_col_n <= this
+    uint32_t slot_epoch;             // recycle generation; bumped on Release; BlockRef stale-check target
+    int32_t  epoch_id;               // batch/run/debug correlation (NOT recycle safety)
+    uint32_t token_row_n;            // current logical rows  — updated at claim/stamp (§5)
+    uint32_t token_col_n;            // current logical cols  — updated at claim/stamp (§5)
+
+    BlockClass block_class{BlockClass::Legacy};   // program counter (Step 2 drives transitions)
+    uint16_t   layer_idx{0};
+
+    uint32_t   expert_id;            // gather key on the receiver (Step 8)
+    cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)
+    BackRoute* back_route{nullptr};  // per-row TRAVELLING route; into the back-route arena; nullptr in Legacy
+                                     // TODO(p5a-doc-refactor): rename back_route -> dest_route (type DestRoute).
+    TokenId*   token_id{nullptr};    // per-row logical identity; into the token-id arena; nullptr in Legacy (D1.8)
+    // TODO(p5a-doc-refactor): add the sidecars/primitive the docs now specify (Step 1 additive):
+    //   (1) ContribCount* contrib_count{nullptr}  — per-row Recombine counter (D1.15; inert until 5b).
+    //   (2) uint8_t* valid{nullptr}  — per-row OCCUPANCY marker (byte-per-row, NOT packed bits, so
+    //       static-offset dispatch writers never CAS-contend). Reception-class only; nullptr elsewhere;
+    //       zero-init at claim; CONSUMED by the GatherGroup regroup (does NOT travel). Reception is the
+    //       sole SPARSE block class (breaks the dense-prefix invariant); regroup restores density and
+    //       sets token_row_n = count = popcount(valid). See DESIGN_moe_dispatch_combine.md §2b.
+    //   (3) generic MoveRow(dst,dpos,src,spos) permutation primitive that copies matrix row + EVERY
+    //       registered sidecar under ONE index (sidecar-preservation). Enumerate sidecars via a
+    //       substrate-owned descriptor table so adding a sidecar auto-participates with no WorkerOp edit.
+    uint32_t   n_rows_meta{0};       // valid length for row-parallel back_route/token_id arrays (<= pool rows_cap)
+
+    // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};
     DirectiveType directive_type{DirectiveType::Standard2D};
-    uint64_t request_id{0};   // correlation key: set by DataFeeder, propagated to TokenOutBuffer
+    uint64_t request_id{0};
+
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
 };
 
-struct TokenOutBuffer {
-    float* matrix;
-    int32_t epoch_id;
-    uint32_t expert;
-    uint32_t token_row_n;
-    uint32_t token_col_n;
-    FuncType      func_type{FuncType::MatrixSum};
-    DirectiveType directive_type{DirectiveType::Standard2D};
-    uint64_t request_id{0};   // copied from TokenInBuffer by InitOutBuffer; keyed into ResultStore
-    cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
+// ====================================================================
+// Phase 5a · Step 1 — substrate ABI reservations.
+// These describe the interface shape only; loader/migration/dispatch behavior
+// lands in later phases (5.2 loader, coordination migration, Step 7/8 dispatch).
+// See DESIGN_step1_data_substrate.md §3e/§3f.
+// ====================================================================
+
+// --- Weight substrate (§3e, D1.9) — logical refs over fixed HBM capacity ---
+enum class WeightRole : uint16_t {
+    AttnQ, AttnK, AttnV, AttnO,
+    MlpGate, MlpUp, MlpDown,
+    ExpertGate, ExpertUp, ExpertDown,
+    NormScale,
+};
+
+enum class DType : uint16_t { F32 = 0, F16, BF16, F8E4M3, F8E5M2, I32, U8 };
+
+struct Shape  { uint32_t dim[4]; uint32_t rank; };   // up to 4-D tensor extents
+struct Stride { uint64_t dim[4]; };                  // element strides (bytes resolved by dtype)
+
+struct WeightRef {
+    uint16_t   layer_idx;
+    WeightRole role;
+    uint16_t   expert_id;     // INVALID for dense tensors
+    uint16_t   shard_id;      // 0 in 5a; reserves TP / sharded dense weights
+};
+
+struct TensorDesc {
+    uint64_t offset_bytes;    // from WeightPool base
+    uint64_t nbytes;
+    DType    dtype;
+    Shape    shape;
+    Stride   stride;
+    uint32_t owner_device;
+    uint32_t desc_epoch;
+};
+
+struct WeightPool {
+    void*    base;
+    uint64_t capacity_bytes;
+    uint64_t used_bytes;      // bump allocator in v1
+};
+
+// --- Resource slots (§3e, D1.10) — expert-migration receive space ---
+enum class ResourceType  : uint16_t { ExpertWeight, DenseWeightShard, KVBlock };
+enum class ResourceState : uint8_t  { Free, Loading, Ready, Retracting, Draining };
+
+struct ResourceSlot {
+    ResourceType  type;
+    ResourceState state;
+    uint32_t  owner_device;
+    uint32_t  slot_id;
+    uint64_t  offset_bytes;
+    uint64_t  capacity_bytes;
+    WeightRef bound_weight;   // valid for weight resources
+    uint32_t  slot_epoch;
+};
+
+// --- Routing/location map (§3f, D1.11) — single-writer bits + per (layer,expert) epoch ---
+struct ExpertLocationEntry {
+    uint64_t availability_bits;     // device bitset, or index into wider bitset storage
+    uint32_t epoch;                 // bumped on publish/retract for this layer/expert
+};
+
+struct ExpertLocationMap {
+    ExpertLocationEntry entries[MAX_LAYERS * MAX_EXPERTS_PER_LAYER];
 };
 
 struct ExpertMapLocal {
@@ -277,8 +404,15 @@ struct ScoreBoard {
     cuda::atomic<uint32_t, cuda::thread_scope_device> stage_tile_done[MAX_PIPELINE_STAGES][(N_MAX_TILE + 31) / 32];
     StageDirective stage_snapshot[MAX_PIPELINE_STAGES]{};
     JobWaitingList waiting_list;
-    TokenInBuffer* input; // to be cleaned when jobs are all finished
-    TokenOutBuffer* output; // to be used in ScoreBoardWatcher
+    DataBlock* input;  // to be cleaned when jobs are all finished
+    DataBlock* output; // to be used in ScoreBoardWatcher
+    // RESERVED (inert until 5b) — MoE dispatch destination table. Batch-scoped {device -> reception
+    // BlockRef}: JobIssuer claims one reception block per SOP-declared dest device and stamps it here at
+    // issue; workers index by lookup(expert->device) and WriteRemote at a static offset; this (sending)
+    // device's SBW flips each used entry B_READY on local completion (sender-local, zero remote atomics).
+    // Lives here (batch-scoped), NOT on Job, to avoid duplicating |dests| refs per JobQueue slot.
+    // Wired by the 5b dispatch SOP — see doc/.../phase5b/DESIGN_moe_dispatch_combine.md.
+    //   DataBlock* recv_blocks[N_DEVICES]{};   uint32_t n_recv{0};
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 };
@@ -300,7 +434,7 @@ struct SwapExpertSlot {
     uint32_t cr_slot_idx;   // back-pointer into the Requester's CoordRequestQueue slot
     cuda::atomic<SwapExpertStatus, cuda::thread_scope_system> status{SE_EMPTY};
     // for draining stage. workers increment and decrement this value
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_act_job{0}; 
+    cuda::atomic<uint32_t, cuda::thread_scope_device> n_act_job{0};
 };
 
 struct SwapExpertMap {

@@ -8,10 +8,12 @@ COPY . .
 # Compile-only: no GPU needed. sm_80 is sufficient for syntax + static-assert checks.
 ARG ARCH=sm_80
 RUN make clean && make ARCH=${ARCH} all \
+        datablock-test \
         test-contracts \
         test-device-agent-contracts \
         test-decoder-contracts \
         test-host-command-contracts \
+        test-phase4-contracts \
         test-daemon-layout \
         test-jobissuer-pipeline-source \
         test-command-exercise-source \

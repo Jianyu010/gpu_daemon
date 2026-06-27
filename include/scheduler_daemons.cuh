@@ -28,9 +28,9 @@ __device__ void BufferCleaner(float* ref, ThreadLayout t);
 __device__ void ScoreBoardResetter(ScoreBoard* sb);
 __device__ bool check_all_zero(volatile uint32_t* active_workers, int n);
 __device__ bool CheckJobDone(ScoreBoard* sb);
-__device__ uint32_t InitOutBuffer(TokenInBuffer* ti, TokenOutBuffer* to);
-__device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, TokenInBuffer* input,
-    TokenOutBuffer* output, const StageDirective* stages, uint32_t n_stages,
+__device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to);
+__device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, DataBlock* input,
+    DataBlock* output, const StageDirective* stages, uint32_t n_stages,
     uint32_t n_tiles_total, uint32_t tile_rows, uint32_t tile_cols);
 
 // Device-state helpers — all device state accessed via d_config

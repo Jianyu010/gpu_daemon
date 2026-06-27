@@ -1,11 +1,37 @@
-# gpu_daemon
+# TAPID / gpu_daemon
 
-`gpu_daemon` is a multi-GPU persistent-kernel inference runtime with **automatic load rebalancing** built on two core mechanisms:
+TAPID is a **registry-driven persistent inference runtime**, not a compiler. It is a
+model-neutral runtime spine for distributed LLM inference: a host-loaded Pipeline graph
+over registered SOPs is lowered at issue time into tile jobs, those jobs execute through
+registered WorkerOP bodies, and coordination protocols move resources or rebalance work
+without editing the core scheduler.
 
-1. **Daemon-Worker on-device Job Scheduling** — a set of persistent CUDA blocks per GPU act as daemons that tile incoming token batches into jobs and distribute them across 100 dedicated per-worker queues, eliminating dequeue contention entirely.
-2. **CoordRequester–CoordProvider non-host orchestration** — when a device detects a hotspot, its coordination daemons negotiate weight migration with an idle peer over P2P atomics, trigger a host `cudaMemcpyPeerAsync` directly from the GPU, and update the routing topology — all without host-side scheduling logic.
+TAPID is easiest to understand along two orthogonal axes:
 
-The host only feeds token batches and executes DMAs on demand; every routing and load-balancing decision originates on-device.
+1. **Program / extension contracts** — how a model becomes execution:
+   `Pipeline -> SOP -> WorkerOP`, with coordination hooks expressed as
+   `RequestOP / GrantOP`.
+   - **Pipeline** is the program graph and control-flow skeleton: it answers which
+     pipeline node comes next.
+   - **SOP** is the per-node issuing procedure: it claims sources/sinks/scratch,
+     instantiates jobs and dependencies, stamps scoreboard expectations, and handles
+     issue-time fetch/fanout policy.
+   - **WorkerOP** is the compute contract: a pure tile body plus descriptor, executed
+     by the persistent worker core.
+   - **RequestOP / GrantOP** are coordination policy leaves: they describe how the
+     runtime requests, grants, retracts, drains, or moves resources while the daemons
+     retain ownership of the state machines.
+2. **Runtime ownership / wheels** — who owns state and progress:
+   **Job Handling** (`JobIssuer`, `ScoreBoardWatcher`, queues, Pipeline/SOP registry),
+   **Computation** (`PersistentCore`, WorkerOP registry, completion signaling), and
+   **Coordination** (`CoordRequester`/`CoordProvider` trackers, RequestOP/GrantOP
+   registries, transport service), all operating on a shared DataBlock substrate.
+
+In Phase 5a, steps 1-6 build the reusable runtime spine and SDK boundary, step 7 adds
+device-to-device channel mechanics, and step 8 realizes the first TAPID-native MoE
+dataflow: route, dispatch, gather/regroup, ExpertFFN, and combine. The host feeds work,
+loads programs/registries, and executes managed transport actions on demand; scheduling,
+execution, routing, and coordination progress originate inside the runtime.
 
 ---
 
