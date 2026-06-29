@@ -40,7 +40,7 @@ The body and the SOP are registered as a **pair** (Step 3). Tier 1 (this step) k
 
 ### In scope
 - `TileCtx` — opaque accessor: input(s), output, weight(s), tile bounds, runtime `K/N`, params,
-  thread layout. Bodies include only `tapid_kernel.cuh`, never scheduler headers.
+  thread layout. Bodies include only `worker_op.cuh`, never scheduler headers.
 - `KernelDescriptor` — `n_inputs, n_weights, produces_dep, dim_rule(params, M, K_in) → (rows, cols, inner_K)`.
 - Scheduler reads the descriptor for per-stage dims (kills hardcoded `EXPERT_DIM_0`/`EXPERT_DIM_1`,
   e.g. [gemm.cu:23](../../../../src/kernels/gemm.cu) `K=EXPERT_DIM_0; N=EXPERT_DIM_1`, and the square
@@ -99,8 +99,9 @@ struct KernelDescriptor {
 __device__ bool WorkerBody(TileCtx& ctx);   // returns done (mirrors today's MatrixSum bool)
 
 // registration (Tier 1: populates switch + descriptor table)
-REGISTER_TAPID_KERNEL(GateUpSwiGLU, GateUpSwiGLUBody, GATEUP_DESC);
-REGISTER_TAPID_KERNEL(Down,         DownBody,         DOWN_DESC);
+// macro is REGISTER_WORKER_OP (Step 6 vocabulary)
+REGISTER_WORKER_OP(GateUpSwiGLU, GateUpSwiGLUBody, GATEUP_DESC);
+REGISTER_WORKER_OP(Down,         DownBody,         DOWN_DESC);
 ```
 
 `dim_rule` is the highest-value piece: it lets `JobIssuer`/`InitScoreboard` build the per-stage grid

@@ -7,7 +7,7 @@ Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop
 ## Task checklist
 
 ### A. ABI header
-- [ ] `include/kernels/tapid_kernel.cuh`: `TileCtx`, `KernelDescriptor`, `WorkerBody` sig, `REGISTER_TAPID_KERNEL`.
+- [ ] `include/kernels/worker_op.cuh`: `TileCtx`, `KernelDescriptor`, `WorkerBody` sig, `REGISTER_WORKER_OP`.
 - [ ] Missing descriptor/body lookup is explicit; unavailable WorkerOP is distinguishable from a valid fallback.
 - [ ] Implement resolved descriptor/`TileCtx` conventions from DESIGN §4.
 

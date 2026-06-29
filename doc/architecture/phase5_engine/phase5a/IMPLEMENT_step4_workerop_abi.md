@@ -48,7 +48,7 @@ Failure boundary:
 
 | File | Change |
 |------|--------|
-| `include/kernels/tapid_kernel.cuh` (new) | Add `TileCtx`, `KernelDescriptor`, WorkerOp body signature, and `REGISTER_TAPID_KERNEL` helpers. |
+| `include/kernels/worker_op.cuh` (new) | Add `TileCtx`, `KernelDescriptor`, WorkerOp body signature, and `REGISTER_WORKER_OP` helpers. (Step 6 carves this into the public `include/tapid/worker_op.cuh`.) |
 | `include/func_registry.cuh` | Add descriptor lookup and Tier-1 WorkerOp dispatch behind the ABI; expose unavailable-WorkerOp detection. |
 | `src/kernels/expert_ffn.cu` | Add `GateUpSwiGLUBody` / `DownBody` wrappers around existing tile cores plus descriptors. |
 | `src/scheduler_daemons.cu` | Compute per-stage used extents from `dim_rule` during ScoreBoard initialization. |
@@ -60,7 +60,7 @@ Failure boundary:
 ## Implementation Tasks
 
 ### A. ABI header
-- [ ] Add `include/kernels/tapid_kernel.cuh` with `TileCtx`, `KernelDescriptor`, WorkerOp body signature,
+- [ ] Add `include/kernels/worker_op.cuh` with `TileCtx`, `KernelDescriptor`, WorkerOp body signature,
   and registration helpers.
 - [ ] Add descriptor lookup keyed by `FuncType`.
 - [ ] Define unavailable descriptor/body behavior. A missing `FuncType` must be distinguishable from a

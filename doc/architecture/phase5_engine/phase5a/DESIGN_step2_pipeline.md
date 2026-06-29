@@ -809,7 +809,7 @@ IMPLEMENT file.
   (for example `OutputHead`) with a real SOP, and `flags & TERMINAL` tells JobIssuer that its result is
   not re-queued. `flags & TERMINAL_META` selects the host-visible terminal pool for the sink. The
   beginning is not a JobIssuer special case either: the host feeder stamps newly admitted terminal input
-  blocks with `PipelineProgram.entry_pc`. SDK/builders may offer PyTorch-like ergonomics, such as taking a
+  blocks with `PipelineProgram.entry_pc`. Host-side Pipeline builders may offer PyTorch-like ergonomics, such as taking a
   chain of ops and wrapping the first and last positions automatically, but the runtime receives explicit
   `entry_pc`, real terminal node(s), and validated terminal reachability. Trivial single-op programs are
   represented as one real step with `TERMINAL`/`TERMINAL_META`, not as a hidden branch in JobIssuer.
