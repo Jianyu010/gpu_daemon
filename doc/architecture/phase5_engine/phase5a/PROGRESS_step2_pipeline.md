@@ -1,11 +1,37 @@
 # Phase 5a · Step 2 — Pipeline (flat program) (progress)
 
-**Status: DESIGN CAPTURED (branch `phase5a_step2`), implementation not started.**
+**Status: DESIGN FROZEN + codebase reconciled (2026-06-29, branch `phase5a_step2`); implementation not started.**
 Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
-**Step 1's consumed surface (DataBlock pools + CAS + sidecars) is in place; Step 1 itself is NOT yet frozen**
-(reserved `ContribCount` ABI not in code, docs-first). **Step 2 itself adds the `pc` field** and makes
+**Step 1 R1–R7 is fully landed + GPU-verified on L20X-4** (`datablock_test` 12/12 PASS). The 2026-06-29
+codebase pass found most reuse machinery already in code, and several "to-be-wired" prerequisites already
+wired (notably `credits` allocated+initialized in R1–R7). **Step 2 itself adds the `pc` field** and makes
 `block_class`/`layer_idx` caches of `program[pc]` — Step 1 ships neither `pc` nor the program.
+
+## Implementation decisions settled (2026-06-29)
+- **Testing strategy.** The dummy-SOP gate tests exactly what Step 2 owns (the advancement machinery);
+  it deliberately does NOT cover real `SopFor`↔WorkerOp ABI integration. Three limits are **deferred, not
+  patched**: (a) real ABI integration → **bring-up vertical slice = Step 3's first increment** (D2.16);
+  (b) credit *bounding* under real latency → **Step 3 M2**; (c) **Mode P** → **5b** (`DeviceScatter`).
+- **Builder pulled forward (only that).** A minimal `include/tapid/pipeline.cuh` `PipelineBuilder`
+  (`add_repeat_block`/`add_flat_tail`/`set_entry_pc`/`build()`) is pulled forward from Step 6 — pure host
+  data (OVERVIEW §5 "Runtime API helper", no megakernel link, no recompile). **`REGISTER_SOP`/
+  `REGISTER_WORKER_OP` are NOT pulled forward** (compiled `__device__` fn-ptr macros — stay Step 3/4).
+- **One shared validator.** `ValidateAndUnrollProgram` is a single `__host__ __device__` function reused
+  by `ApplySetProgram` (device), `set_program` (host fail-fast before `SendCommand`), and Gate A1 (host
+  test, no kernel). One rule set, tested once.
+- **Host accepted snapshot owns feeder entry.** `HostScheduler::set_program` updates the accepted
+  snapshot and per-agent feeder `entry_pc` cache only after all devices acknowledge. Bad payloads and
+  partial installs leave the previous active entry untouched.
+- **Test split + trace.** Gate A = host-side unit tests (validation, unroll, payload `static_assert`s,
+  builder round-trip — no GPU); Gate B = device integration (pc-stamp/advance/TERMINAL, meta-pool, seqlock,
+  Mode T/L, block-conflict, regression). Mode T/L assert on a **per-issue-round trace ring** (shared
+  `DeviceConfig.trace` + atomic index across JobIssuer+SBW, behind `TAPID_TEST_PIPELINE_TRACE`), NOT
+  wall-clock. Oracle = MatSum with a known expert value (`out = in + expert_value`), stronger than identity.
+- **ABI/correctness facts pinned.** `sizeof(Step) == 12` (`BlockClass` is `uint16_t`, not 1 byte; do not
+  `#pragma pack` — would misalign `next_pc`). `SetProgramPayload` = 296 ≤ 328 (`MAX_SECTION_STEPS=7`,
+  `MAX_PROGRAM_SECTIONS=3`). Credit admit is `uint32_t prev = fetch_sub(1); if (prev > 0)` (NOT `>= 0` —
+  unsigned would never back off and underflow).
 
 ## Design decisions made (2026-06-20 .. 06-22)
 - **D2.5** — pure successor model (flat `pc`, `next_pc`); boundary = issue-frontier stall; no
@@ -87,8 +113,9 @@ Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 ### C. Host load path
 - [ ] Host `SetProgram` command (extend `HostCommandType`); versioned (D2.2); folded `RepeatBlock` unrolled
   at load (folded inline payload + device unroll — decided).
-- [ ] Maintain host-side accepted-program snapshot; mark active only after device/group `SetProgram`
-  acknowledgement.
+- [ ] Maintain host-side accepted-program snapshot; mark active only after all devices acknowledge
+  `SetProgram`, then publish the active `entry_pc` to every `DeviceAgent` feeder. On malformed payload or
+  partial ack, keep the previous active snapshot/entry unchanged.
 
 ### D. Snapshot generalization + validation
 - [ ] Program snapshot reader (resolve-single-step `program[pc]` under the seqlock; mirror `ReadPipelineSnapshot`).
@@ -117,25 +144,38 @@ Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 - [ ] Two-level unblock (D2.10): cross-node advancement rides `B_READY` + JobIssuer pull; waitlist stays
   intra-ScoreBoard. No new cross-ScoreBoard dep structure.
 - [ ] `sched_mode ∈ {T, L, P}` in `RuntimeConfig`, **default `T`** + `ConfigField` entry (runtime-switchable
-  via `UpdateConfig`).
-- [ ] **Credit admit/release wiring** (Step 1 §3d): home is the **already-declared** `DeviceConfig.credits`
-  (device_config.cuh:101, reserved inert in Step 1) — Step 2 backs + initializes it to nonzero
-  `K_MAX_STUB = N_TERMINAL` at bootstrap so Legacy fallback admits before `SetProgram`; `ApplySetProgram`
-  resets it to the program-specific `K_max` stub at load (same `K_MAX_STUB` until Step 3 computes the real
-  value). JobIssuer admits stage-0 via
-  `credits->fetch_sub`; SBW `fetch_add` on batch-complete. Real `K_max` compute waits for Step-3
-  block-sets; the atom + plumbing are real so Modes T/L are bounded.
+  via `UpdateConfig`). Replace the current blanket `payload.value == 0` rejection in `ApplyUpdateConfig`
+  with per-field validation so `SchedMode::T == 0` is accepted while invalid mode `3` rejects.
+- [ ] **Credit admit/release wiring** (Step 1 §3d): home is `DeviceConfig.credits`
+  (**device_config.cuh:104**) — **already allocated + initialized to `N_TERMINAL` in R1–R7**
+  (`device_agent.cu:653-658`, wired `cfg.credits` at `host_scheduler.cu:86`). Step 2 only adds the
+  **call sites**: JobIssuer admits stage-0 via `uint32_t prev = credits->fetch_sub(1); if (prev > 0)`
+  (else `fetch_add(1)` to undo + back off — **`> 0` not `>= 0`**, unsigned underflow guard); SBW
+  `fetch_add(1)` on batch-complete; `ApplySetProgram` resets to `K_MAX_STUB = N_TERMINAL` at load. Real
+  `K_max` compute waits for Step-3 block-sets; atom + plumbing are real so Modes T/L are bounded.
 - [ ] **Mode T** — drain-priority fetch (highest-`pc` `B_READY`); inflight ≤ `K_max`.
 - [ ] **Mode L** — traced single-batch follow; admit no second batch until terminal.
 - [ ] **Mode P — spec-only; implementation deferred to 5b** (leaving boundary `DeviceScatter` does not
   exist in Step 2). Reserve the enum value; no detector code, no Mode-P test here.
 
-### G. Tests
-- [ ] `tests/pipeline_test.cu` — dummy-SOP `steps[]` program; assert `pc'` stamping + advance + TERMINAL;
-  folded-replay unroll matches an explicit unrolled program; meta-pool selection; seqlock install/read
-  safety under the quiesced-swap precondition; validation rejects malformed `next_pc`, unregistered
-  `node_kind`, non-terminal cycles, and unroll-overflow; Mode T/L advancement + credit bounding.
-- [ ] Regression: Legacy single-op (single TERMINAL step, precedence → Legacy) green.
+### G. Builder + Tests
+- [ ] `include/tapid/pipeline.cuh` — minimal host `PipelineBuilder` (pulled forward from Step 6; data only,
+  no megakernel link). NOT `REGISTER_SOP`/`REGISTER_WORKER_OP`.
+- [ ] `include/pipeline_validate.cuh` — `ValidateAndUnrollProgram` (`__host__ __device__`, pure); the one
+  validator shared by device install, host fail-fast, and Gate A1.
+- [ ] **Gate A (host, no GPU):** A1 validation rejection (out-of-range `next_pc`/unregistered `node_kind`/
+  non-terminal cycle/unroll-overflow → `InvalidPayload`); A2 folded-replay unroll == explicit; A3 payload
+  ABI (`sizeof(Step)==12`, `SetProgramPayload ≤ CMD_PAYLOAD_BYTES`, builder round-trip); A4 seqlock
+  odd/even logic; A5 host control-plane state (bad payload/partial ack leaves accepted snapshot and feeder
+  entry cache unchanged; full ack updates both; `update_config(SchedMode::T)` accepts value `0`).
+- [ ] **Gate B (device, `pipeline-test`):** B1 transition (feeder stamps `entry_pc`, then pc-stamp/advance/
+  TERMINAL + `out = in + expert_value` + label-to-slot); B2 meta-pool (`pool_id` from trace); B3 seqlock
+  install/read safety (quiesced-swap only — no in-flight hot swap); B4 Mode T/L on the issue-trace (NOT
+  wall-clock); B5 block-conflict freedom (CAS exclusivity); B6 Legacy regression (`make tapid-test`).
+- [ ] **Trace instrumentation:** `DeviceConfig.trace` ring + atomic index (behind
+  `TAPID_TEST_PIPELINE_TRACE`); JobIssuer + SBW append; test `cudaMemcpy` D→H and replays.
+- [ ] **Deferred (do NOT patch in Step 2):** credit bounding → Step 3 M2; Mode P → 5b; real ABI
+  integration → bring-up vertical slice (Step 3 gate-zero).
 - [ ] `Makefile` target `pipeline-test`.
 
 ### H. Verify on node
