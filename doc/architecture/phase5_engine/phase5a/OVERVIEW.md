@@ -13,8 +13,9 @@ Two orthogonal axes — never conflate:
 
 Step files are implementation gates, **not** architectural ownership boundaries.
 
-The five developer-facing contracts — **Pipeline, SOP, WorkerOP, RequestOP, GrantOP** — are extension
-points (§2), not modules.
+The five runtime extension contracts — **Pipeline, SOP, WorkerOP, RequestOP, GrantOP** — are extension
+points (§2), not modules. Step 6 also exposes `CoordTrigger`, `CoordProtocol`, and compile-time config as
+SDK/API surfaces.
 
 **Scope: prefill only, stateless** — no KV-cache, no decode in 5a; every buffer short-lived, the
 substrate fixed-size. KV/decode are reserved hooks, realized in 5b.
@@ -344,8 +345,8 @@ The hook shape is narrower:
 (runtime_state, record, observed_context) -> decision / action proposal / retraction signal
 ```
 
-**Adding a coordination protocol = register one RequestOP + one GrantOP (+ a CoordTrigger for a new
-condition) — touch no daemon.**
+**Adding a coordination protocol = register one RequestOP + one GrantOP + one CoordProtocol metadata entry
+(+ a CoordTrigger for a new condition) — touch no daemon.**
 
 **Asymmetry vs the data plane is deliberate.** A data-plane SOP genuinely *is* its stage's issuing
 policy (rich); a buggy SOP only mis-schedules its own stage (local blast radius). A buggy coordination
@@ -410,12 +411,15 @@ in the service layer. (5b.)
 
 Each wheel exposes its own surface; one shared subsection carries the registry plumbing.
 ```
-Job Handling SDK:   REGISTER_SOP ; Pipeline program builder / loader
+Job Handling SDK:   REGISTER_SOP
+Runtime API helper: tapid/pipeline.cuh builder -> SetProgram payload (runtime data, no registration)
 Computation SDK:    REGISTER_WORKER_OP ; worker payload ABI helpers
-Coordination SDK:   REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; Request/Grant descriptor helpers
+Coordination SDK:   REGISTER_COORD_TRIGGER ; REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; REGISTER_COORD_PROTOCOL
+Config SDK surface: compile-time capacity/namespace constants (include/config.cuh) — separate from runtime UpdateConfig
 
 Shared registry plumbing (one mechanism):
-   REGISTER_* macro → __device__ fn-ptr symbol + host-side static registrar
+   hook macros (SOP/WorkerOP/Request/Grant/Trigger) → __device__ fn-ptr symbol + host registrar
+   protocol/config metadata (REGISTER_COORD_PROTOCOL, config caps) → descriptor registrar (no fn-ptr)
    host discovery → cudaMemcpyFromSymbol → InitRegistries() device upload (once, pre-launch)
 ```
 No central file lists the ops. Adding an op = author a `.cu` against published `tapid/*.cuh` headers +
@@ -460,7 +464,7 @@ previous steps and is fully testable when done.
      ▼
   Step 5  RequestOP + GrantOP .............................. Coordination   (needs 4)
      ▼
-  Step 6  SDK surfaces + shared registry plumbing .......... all wheels     (needs 3,4,5)
+  Step 6  SDKs + runtime APIs .............................. all wheels     (needs 1,2,3,4,5)
      ▼
   Step-5 PeerWrite/channel revision ........................ (needs 1,4; +5 for managed transport)
      ▼

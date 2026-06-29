@@ -18,8 +18,9 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 
 ## Pipeline is data, not a registered op (no `REGISTER_*`, no recompile)
 
-**There is nothing to register for a Pipeline.** Unlike WorkerOP / SOP / Coord ops — each a `REGISTER_*`
-macro that emits a `__device__` fn-ptr symbol and must link into the megakernel (recompile) — a
+**There is nothing to register for a Pipeline.** Unlike WorkerOP/SOP and coordination hook leaves
+(`CoordTrigger`, `RequestOP`, `GrantOP`) — each a `REGISTER_*` macro that emits a `__device__` fn-ptr
+symbol and must link into the megakernel (recompile), with `CoordProtocol` registered as metadata — a
 **Pipeline program is pure host-authored data**: a flat `steps[]` array built with `tapid/pipeline.cuh`
 and loaded at runtime via the `SetProgram` host command (task C). Building a model = author the program +
 load it; **once the node_kinds it references have registered SOPs (Step 3) and WorkerOPs (Step 4), no

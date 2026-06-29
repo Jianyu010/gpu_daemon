@@ -459,11 +459,11 @@ chosen answer; it does **not** mean the current code has already implemented tha
   **Question.** Are registered coordination ops automatically active, or does a user/runtime configuration
   choose which compiled coordinations run in this TAPID instance?
   **Decision.** Closed at the architectural level: triggering is runtime-mutable policy over compiled
-  registries, analogous to `SetPipeline`. Registered `CoordTrigger` / `RequestOP` / `GrantOP` entries are
-  available mechanism; they do **not** run merely because they exist.
+  registries, analogous to `SetPipeline`. Registered coordination surfaces (`CoordTrigger`, `RequestOP`,
+  `GrantOP`, and `CoordProtocol` metadata) are available mechanism; they do **not** run merely because they exist.
   **Reasoning / implication.** This answers the Pipeline analogy directly: SOP/WorkerOP code can be
-  registered, but the loaded Pipeline decides what is used. Likewise, RequestOP/GrantOP pairs can be
-  compiled, but runtime enablement decides which conditions are evaluated. Host writes use the existing
+  registered, but the loaded Pipeline decides what is used. Likewise, RequestOP/GrantOP pairs plus protocol
+  metadata can be compiled, but runtime enablement decides which conditions are evaluated. Host writes use the existing
   `HostCommand` channel, and device code reads the enabled-control surface on its scan path. This controls
   triggering only; it does not hand the host ownership of `CR_*` / `CG_*` transitions or protocol leaves.
 - **D5.10a — arm granularity.**
@@ -479,7 +479,7 @@ chosen answer; it does **not** mean the current code has already implemented tha
   enablement table that tells the Trigger daemon which registered coordinations to monitor continuously?
   **Decision.** Closed: use a bounded HBM enabled-coordination table as the primary control surface, not
   request injection. Capacity is compile-time bounded (`MAX_ENABLED_COORDS`). Host-facing APIs follow the
-  existing Pipeline naming style (`enable_coord`, `disable_coord`, `update_coord_params`; exact SDK surface
+  existing Pipeline naming style (`enable_coord`, `disable_coord`, `update_coord_params`; exact API surface
   lands in Step 6). These enablement/retune calls are the main user-facing TAPID coordination commands.
   **Reasoning / implication.** This decision changes the mental model from "host asks once, device executes
   once" to "user enables a coordination capability for this running TAPID instance." Each enabled entry

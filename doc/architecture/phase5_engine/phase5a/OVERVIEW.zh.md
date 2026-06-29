@@ -10,7 +10,8 @@ Phase 5a 将 TAPID 从一组临时拼装的调度器/运行时部件，推进为
 
 各 step 文件是实现闸门，**不是**架构所有权边界。
 
-五个面向开发者的契约 - **Pipeline, SOP, WorkerOP, RequestOP, GrantOP** - 是扩展点（§2），不是模块。
+五个运行时扩展契约 - **Pipeline, SOP, WorkerOP, RequestOP, GrantOP** - 是扩展点（§2），不是模块。
+Step 6 还把 `CoordTrigger`、`CoordProtocol` 和编译期 config 暴露为 SDK/API surface。
 
 **范围：仅 prefill，且无状态** - 5a 不包含 KV-cache，也不包含 decode；所有 buffer 都是短生命周期，数据基底固定大小。KV/decode 只预留 hook，在 5b 中落地。
 
@@ -217,7 +218,7 @@ hook 的形状更窄：
 (runtime_state, record, observed_context) -> decision / action proposal / retraction signal
 ```
 
-**新增一个 coordination protocol = 注册一个 RequestOP + 一个 GrantOP（再为新 condition 添加一个 CoordTrigger）- 不碰任何 daemon。**
+**新增一个 coordination protocol = 注册一个 RequestOP + 一个 GrantOP + 一个 CoordProtocol metadata entry（再为新 condition 添加一个 CoordTrigger）- 不碰任何 daemon。**
 
 **与数据平面的不对称是有意设计的。**数据平面的 SOP 真正就是该 stage 的 issuing policy（较丰富）；坏 SOP 只会把自己的 stage 调度错（局部影响半径）。但坏 coordination *state machine* 可能破坏跨设备状态（全局影响半径）。因此 coordination 保持 SM **由运行时拥有**，并把 OP 收窄为 hooks - deadlock/drain/retraction 的正确性由运行时保证，绝不委托给用户 op。
 
@@ -261,12 +262,15 @@ executor runs them in order
 
 每个轮子暴露自己的 surface；共享的小节只承载 registry plumbing。
 ```
-Job Handling SDK:   REGISTER_SOP ; Pipeline program builder / loader
+Job Handling SDK:   REGISTER_SOP
+Runtime API helper: tapid/pipeline.cuh builder -> SetProgram payload (runtime data, no registration)
 Computation SDK:    REGISTER_WORKER_OP ; worker payload ABI helpers
-Coordination SDK:   REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; Request/Grant descriptor helpers
+Coordination SDK:   REGISTER_COORD_TRIGGER ; REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; REGISTER_COORD_PROTOCOL
+Config SDK surface: 编译期 capacity/namespace 常量 (include/config.cuh) — 与 runtime UpdateConfig 区分
 
 Shared registry plumbing (one mechanism):
-   REGISTER_* macro → __device__ fn-ptr symbol + host-side static registrar
+   hook macros (SOP/WorkerOP/Request/Grant/Trigger) → __device__ fn-ptr symbol + host registrar
+   protocol/config metadata (REGISTER_COORD_PROTOCOL, config caps) → descriptor registrar (no fn-ptr)
    host discovery → cudaMemcpyFromSymbol → InitRegistries() device upload (once, pre-launch)
 ```
 
@@ -298,7 +302,7 @@ Shared registry plumbing (one mechanism):
      ▼
   Step 5  RequestOP + GrantOP .............................. Coordination   (needs 4)
      ▼
-  Step 6  SDK surfaces + shared registry plumbing .......... all wheels     (needs 3,4,5)
+  Step 6  SDKs + runtime APIs .............................. all wheels     (needs 1,2,3,4,5)
      ▼
   Step-5 PeerWrite/channel revision ........................ (needs 1,4; +5 for managed transport)
      ▼

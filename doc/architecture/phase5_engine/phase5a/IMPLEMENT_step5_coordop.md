@@ -58,22 +58,22 @@ one descriptor, and never touches the daemons, the state machines, or the schedu
 | the four daemon loops; `CR_*`/`CG_*` state machines | `CoordTrigger.condition` — *when* to ask (detection) |
 | CAS claim, permission handshake, slot pools | `RequestOP.build_request` — *what* to ask |
 | readiness, urgency/segment scheduling, fairness | `RequestOP.should_retract` (Persistent) |
-| transport execution (`PeerWrite` / `CoordTransportService`) | `GrantOP.{can_take,claim,finalize,retract_drain,propose_transport}` |
+| transport execution (`PeerWrite` / `CoordTransportService`) | `GrantOP.{can_take,claim,propose_transport,finalize,retract_drain}` |
 | ACTIVE-exit per `lifecycle`; publish-before-reclaim | the `CoordProtocol` literal: `lifecycle` + 2 segment policies |
 | runtime trigger control (enable / retune / debug inject) | — (the host *uses* it; nothing to author) |
 
-Abstract registration shape — one descriptor; per-segment urgency is two literals (DESIGN §2/§4):
+Registration — **four macros per `CoordType`** (the Step 6 SDK surface; no single bundled macro — see
+DESIGN_step6 §2.4 / D6.2). Per-segment urgency is two literals (DESIGN §2/§4):
 
 ```cpp
-REGISTER_COORD_TYPE(<Name>, {
-  .trigger  = { <condition_fn>, CoordType::<Name> },
-  .request  = { <build_request_fn>, <should_retract_fn-or-null>, <req_finalize-or-null> },
-  .grant    = { <can_take_fn>, <claim_fn>, <finalize_fn>, <retract_drain_fn-or-null>, <propose_transport_fn> },
-  .protocol = {
-     .lifecycle         = CoordLifecycle::<Persistent|OneShot>,
-     .establish         = { <urgency>, <run_mode>, <stop_milestone>, <max_steps>, <timeout_ns> },
-     .steady_or_retract = { <urgency>, <run_mode>, <stop_milestone>, <max_steps>, <timeout_ns> },
-  },
+REGISTER_COORD_TRIGGER(ConditionType::<Cond>, CoordType::<Name>, <condition_fn>);
+REGISTER_REQUEST_OP(CoordType::<Name>, <build_request_fn>, <should_retract_fn-or-null>, <req_finalize-or-null>);
+REGISTER_GRANT_OP(CoordType::<Name>, <can_take_fn>, <claim_fn>, <propose_transport_fn>,
+                  <finalize_fn>, <retract_drain_fn-or-null>);
+REGISTER_COORD_PROTOCOL(CoordType::<Name>, {
+  .lifecycle         = CoordLifecycle::<Persistent|OneShot>,
+  .establish         = { <urgency>, <run_mode>, <stop_milestone>, <max_steps>, <timeout_ns> },
+  .steady_or_retract = { <urgency>, <run_mode>, <stop_milestone>, <max_steps>, <timeout_ns> },
 });
 ```
 
