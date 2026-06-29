@@ -69,7 +69,7 @@ DATABLOCK_TEST_TARGET := $(BUILD_DIR)/datablock_test
 # Phase 5a Step 2 Pipeline gate. Gate A (host) runs on CPU; Gate B (device) needs a GPU.
 PIPELINE_TEST_TARGET := $(BUILD_DIR)/pipeline_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e expert-ffn-test datablock-test pipeline-test test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e expert-ffn-test datablock-test pipeline-test test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -207,6 +207,9 @@ test-phase3-e2e-source:
 
 test-phase3c-source-contracts:
 	bash tests/phase3c_source_contracts.sh
+
+test-phase5a-step2-source-contracts:
+	bash tests/phase5a_step2_source_contracts.sh
 
 test-phase4-contracts: $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) tests/phase4_contracts.cu -o $(BUILD_DIR)/phase4_contracts

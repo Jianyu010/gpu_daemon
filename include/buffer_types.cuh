@@ -306,6 +306,9 @@ struct DataBlock {
     uint32_t   pc{INVALID_PC};                      // Step 2 ADVANCEMENT AUTHORITY. Authoritative only once
                                                     //   STAMPED (feeder writes entry_pc; InitOutBuffer writes
                                                     //   pc' on a sink) BEFORE B_READY. Sentinel traps a bad fetch.
+    uint8_t    admission_credit_held{0};            // Step 2 bootstrap K_max token. Carried across pc
+                                                    //   intermediates and released only at terminal output.
+    uint8_t    _step2_pad[3]{};
 
     uint32_t   expert_id;            // gather key on the receiver (Step 8)
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)

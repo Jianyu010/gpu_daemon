@@ -65,6 +65,8 @@ __host__ __device__ inline void SubstrateSetDensePrefix(DataBlock* dst, uint32_t
 __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
 {
     blk->slot_epoch++;
+    blk->pc = INVALID_PC;
+    blk->admission_credit_held = 0u;
     blk->status.store(B_CLEANED, cuda::memory_order_release);
 }
 

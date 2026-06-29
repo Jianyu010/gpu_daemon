@@ -211,6 +211,7 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     to->func_type      = ti->func_type;
     to->directive_type = ti->directive_type;
     to->request_id     = ti->request_id;
+    to->admission_credit_held = ti->admission_credit_held;
     __threadfence();
 
     return epoch_id;
@@ -283,6 +284,146 @@ __device__ bool ReadProgramStep(uint32_t pc, Step& out)
         }
     }
     return false;
+}
+
+struct PipelineFrontier {
+    DataBlock* block;
+    BlockRef ref;
+    bool program_path;
+    bool entry_source;
+    Step step;
+};
+
+__device__ BlockRef MakeBlockRef(DataBlock* blk)
+{
+    BlockRef ref{};
+    if (blk != nullptr) {
+        ref.device_id  = d_config.self_device_id;
+        ref.pool_id    = blk->pool_id;
+        ref.dblock_id  = blk->dblock_id;
+        ref.row_id     = 0u;
+        ref.slot_epoch = blk->slot_epoch;
+    }
+    return ref;
+}
+
+__device__ bool ProgramLoaded()
+{
+    PipelineProgram* prog = d_config.program;
+    return prog != nullptr && prog->n_steps > 0u;
+}
+
+__device__ bool TryClaimReadyBlock(DataBlock* blk)
+{
+    if (blk == nullptr) return false;
+    BufferStatus expected = B_READY;
+    return blk->status.compare_exchange_strong(
+        expected, B_INUSE,
+        cuda::memory_order_acq_rel, cuda::memory_order_relaxed);
+}
+
+__device__ DataBlock* FetchHighestPcReady(
+    DataBlock** pool_a, size_t n_a,
+    DataBlock** pool_b, size_t n_b)
+{
+    while (ShouldRun()) {
+        DataBlock* best = nullptr;
+        uint32_t best_pc = 0u;
+
+        for (size_t i = 0; i < n_a; i++) {
+            DataBlock* blk = pool_a[i];
+            if (blk == nullptr) continue;
+            if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
+            if (blk->pc == INVALID_PC) continue;
+            if (best == nullptr || blk->pc > best_pc) {
+                best = blk;
+                best_pc = blk->pc;
+            }
+        }
+
+        for (size_t i = 0; i < n_b; i++) {
+            DataBlock* blk = pool_b[i];
+            if (blk == nullptr) continue;
+            if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
+            if (blk->pc == INVALID_PC) continue;
+            if (best == nullptr || blk->pc > best_pc) {
+                best = blk;
+                best_pc = blk->pc;
+            }
+        }
+
+        if (best != nullptr && TryClaimReadyBlock(best)) {
+            return best;
+        }
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+    }
+    return nullptr;
+}
+
+__device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy_cursor)
+{
+    frontier = PipelineFrontier{};
+
+    if (!ProgramLoaded()) {
+        DataBlock* src = FetchBuffer(
+            d_config.term_in, d_config.term_in_size, B_READY, B_INUSE, legacy_cursor);
+        frontier.block = src;
+        frontier.ref = MakeBlockRef(src);
+        frontier.program_path = false;
+        frontier.entry_source = (src != nullptr && src->pool_id == POOL_TERMINAL);
+        return src != nullptr;
+    }
+
+    SchedMode mode = d_config.rt_cfg->sched_mode;
+    if (mode == SchedMode::L) {
+        // TODO(STEP2_MODE_L_STUB): Replace this throughput-compatible fallback with a traced
+        // BlockRef frontier. The Step-2 trace ring/Gate B should assert that L follows one
+        // batch to terminal before admitting the next.
+    } else if (mode == SchedMode::P) {
+        // Mode P is reserved for 5b DeviceScatter boundaries; use Mode T behavior until then.
+    }
+
+    DataBlock* src = FetchHighestPcReady(
+        d_config.term_in, d_config.term_in_size,
+        d_config.work_pool, d_config.work_pool_size);
+    if (src == nullptr) return false;
+
+    frontier.block = src;
+    frontier.ref = MakeBlockRef(src);
+    frontier.program_path = true;
+    frontier.entry_source = (src->pool_id == POOL_TERMINAL);
+
+    if (!ReadProgramStep(src->pc, frontier.step)) {
+        src->status.store(B_ERROR, cuda::memory_order_release);
+        return false;
+    }
+    return true;
+}
+
+__device__ bool ClaimPipelineSink(
+    const PipelineFrontier& frontier,
+    uint32_t pc_out,
+    DataBlock** sink_out)
+{
+    *sink_out = nullptr;
+
+    if (!frontier.program_path) {
+        *sink_out = FetchBuffer(
+            d_config.term_out, d_config.term_out_size, B_CLEANED, B_FILLING, nullptr);
+        return *sink_out != nullptr;
+    }
+
+    Step out_step;
+    if (!ReadProgramStep(pc_out, out_step)) {
+        return false;
+    }
+
+    const bool terminal_meta = (out_step.flags & STEP_FLAG_TERMINAL_META) != 0u;
+    DataBlock** pool = terminal_meta ? d_config.term_out : d_config.work_pool;
+    size_t pool_size = terminal_meta ? d_config.term_out_size : d_config.work_pool_size;
+
+    *sink_out = FetchBuffer(pool, pool_size, B_CLEANED, B_FILLING, nullptr);
+    return *sink_out != nullptr;
 }
 
 // Step 2 — stamp the resolved output pc onto a sink (+ cache node_kind/layer_idx of pc_out) BEFORE
@@ -367,6 +508,8 @@ __device__ void JobIssuer()
     __shared__ uint32_t input_buf_cursor;
     __shared__ PipelineSnapshot pipeline_snapshot;
     __shared__ bool has_pipeline_snapshot;
+    __shared__ PipelineFrontier frontier;
+    __shared__ uint32_t pc_out;
 
     if (t.linear_id == 0) {
         d_config.ds->status.store(D_INITIALIZED, cuda::memory_order_release);
@@ -380,11 +523,18 @@ __device__ void JobIssuer()
         if (t.linear_id == 0) {
             b_exit = false;
             d_config.ds->status.store(D_FETCHING_INPUT_DATA, cuda::memory_order_release);
-            this_buffer_in = FetchBuffer(d_config.term_in, d_config.term_in_size, B_READY, B_INUSE, &input_buf_cursor);
+            bool got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
+            this_buffer_in = frontier.block;
             d_config.ds->status.store(D_FETCHING_OUTPUT_BUFFER, cuda::memory_order_release);
-            this_buffer_out = FetchBuffer(d_config.term_out, d_config.term_out_size, B_CLEANED, B_FILLING, nullptr);
+            pc_out = INVALID_PC;
+            if (got_source && frontier.program_path) {
+                pc_out = (frontier.step.flags & STEP_FLAG_TERMINAL)
+                             ? this_buffer_in->pc
+                             : frontier.step.next_pc;
+            }
+            bool got_sink = got_source && ClaimPipelineSink(frontier, pc_out, &this_buffer_out);
 
-            if (this_buffer_in == nullptr || this_buffer_out == nullptr) {
+            if (!got_source || !got_sink || this_buffer_in == nullptr || this_buffer_out == nullptr) {
                 Termination(nullptr, D_ERROR, D_FAILED_TO_GET_BUFFER);
                 b_exit = true;
             } else {
@@ -393,55 +543,65 @@ __device__ void JobIssuer()
                 // always >= 0 for unsigned, so >= 0 would never back off and would underflow). Sized so
                 // K_MAX_STUB == N_TERMINAL >= pool ⇒ never blocks here; the per-pool budget (real
                 // backpressure) is Step-3 M2. SBW returns the credit on batch-complete.
-                if (d_config.credits != nullptr) {
+                if (frontier.entry_source && d_config.credits != nullptr) {
                     uint32_t prev = d_config.credits->fetch_sub(1u, cuda::memory_order_acq_rel);
                     if (prev == 0u) {
                         d_config.credits->fetch_add(1u, cuda::memory_order_acq_rel);  // undo underflow
+                        this_buffer_in->status.store(B_READY, cuda::memory_order_release);
+                        this_buffer_out->status.store(B_CLEANED, cuda::memory_order_release);
+                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                        b_exit = true;
+                    } else {
+                        this_buffer_in->admission_credit_held = 1u;
                     }
                 }
-                d_config.ds->status.store(D_READY_TO_ISSUE_JOBS, cuda::memory_order_release);
-                epoch_id = InitOutBuffer(this_buffer_in, this_buffer_out);
-                has_pipeline_snapshot = ReadPipelineSnapshot(pipeline_snapshot);
-                n_pipeline_stages = has_pipeline_snapshot ? pipeline_snapshot.n_stages : 1u;
-                if (has_pipeline_snapshot) {
-                    this_buffer_out->func_type = pipeline_snapshot.stages[0].func;
-                    this_buffer_out->directive_type = pipeline_snapshot.stages[0].directive;
-                } else {
-                    pipeline_snapshot.n_stages = 1u;
-                    pipeline_snapshot.stages[0].func = this_buffer_out->func_type;
-                    pipeline_snapshot.stages[0].directive = this_buffer_out->directive_type;
-                    pipeline_snapshot.stages[0].dep = StageDependency::TileLocal;
-                }
-                // Step 2 — program output-PC stamp. When a program is loaded and the source carries a
-                // valid pc, resolve program[pc] and stamp the sink with the resolved output pc (+ cached
-                // node_kind/layer_idx) BEFORE B_READY. DefaultNext policy: pc_out = next_pc; a TERMINAL
-                // step stamps its own pc (the result is not re-queued). This is additive — program ==
-                // nullptr (Legacy) leaves the sink unstamped (pc stays INVALID_PC). The full per-step
-                // re-entry circulation + Mode T/L drain is the execution refinement (DESIGN §5.2/§5.3).
-                {
-                    Step prog_step;
-                    if (d_config.program != nullptr &&
-                        this_buffer_in->pc != INVALID_PC &&
-                        ReadProgramStep(this_buffer_in->pc, prog_step)) {
-                        uint32_t pc_out = (prog_step.flags & STEP_FLAG_TERMINAL)
-                                              ? this_buffer_in->pc
-                                              : prog_step.next_pc;
+                if (!b_exit) {
+                    d_config.ds->status.store(D_READY_TO_ISSUE_JOBS, cuda::memory_order_release);
+                    epoch_id = InitOutBuffer(this_buffer_in, this_buffer_out);
+                    if (frontier.program_path) {
+                        // TODO(STEP3_WORKEROP_STUB): Program nodes must dispatch through SopFor(node_kind)
+                        // and the WorkerOP ABI once Steps 3/4 land. Until then, a Step-2 program frontier
+                        // executes one legacy single-op wheel using the DataBlock func/directive fields;
+                        // this keeps pc circulation testable without pretending SOP/WorkerOP exists.
+                        pipeline_snapshot.n_stages = 1u;
+                        pipeline_snapshot.stages[0].func = this_buffer_out->func_type;
+                        pipeline_snapshot.stages[0].directive = this_buffer_out->directive_type;
+                        pipeline_snapshot.stages[0].dep = StageDependency::TileLocal;
+                        has_pipeline_snapshot = false;
+                    } else {
+                        has_pipeline_snapshot = ReadPipelineSnapshot(pipeline_snapshot);
+                        n_pipeline_stages = has_pipeline_snapshot ? pipeline_snapshot.n_stages : 1u;
+                        if (has_pipeline_snapshot) {
+                            this_buffer_out->func_type = pipeline_snapshot.stages[0].func;
+                            this_buffer_out->directive_type = pipeline_snapshot.stages[0].directive;
+                        } else {
+                            pipeline_snapshot.n_stages = 1u;
+                            pipeline_snapshot.stages[0].func = this_buffer_out->func_type;
+                            pipeline_snapshot.stages[0].directive = this_buffer_out->directive_type;
+                            pipeline_snapshot.stages[0].dep = StageDependency::TileLocal;
+                        }
+                    }
+                    n_pipeline_stages = pipeline_snapshot.n_stages;
+                    if (frontier.program_path) {
                         StampOutputPc(this_buffer_out, pc_out);
                     }
-                }
-                d_config.ds->status.store(D_FETCHING_SCOREBOARD, cuda::memory_order_release);
-                this_sb = FetchScoreBoardForPipeline(n_pipeline_stages);
-                n_tiles_total = ComputeTotalTile(
-                    this_buffer_out->token_row_n, this_buffer_out->token_col_n, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
-                tile_rows = (this_buffer_out->token_row_n + ROW_DIM_PER_BLOCK - 1) / ROW_DIM_PER_BLOCK;
-                tile_cols = (this_buffer_out->token_col_n + COL_DIM_PER_BLOCK - 1) / COL_DIM_PER_BLOCK;
-                if (this_sb == nullptr) {
-                    Termination(this_sb, D_ERROR, D_FAILED_TO_GET_SCOREBOARD);
-                    b_exit = true;
-                } else {
-                    InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
-                                   pipeline_snapshot.stages, n_pipeline_stages,
-                                   n_tiles_total, tile_rows, tile_cols);
+                    // TODO(STEP2_TRACE_STUB): Append a per-issue-round trace record here once
+                    // DeviceConfig.trace exists. Gate B should assert source pool, sink pool, pc, pc_out,
+                    // claim order, and credit transitions from that ring.
+                    d_config.ds->status.store(D_FETCHING_SCOREBOARD, cuda::memory_order_release);
+                    this_sb = FetchScoreBoardForPipeline(n_pipeline_stages);
+                    n_tiles_total = ComputeTotalTile(
+                        this_buffer_out->token_row_n, this_buffer_out->token_col_n, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
+                    tile_rows = (this_buffer_out->token_row_n + ROW_DIM_PER_BLOCK - 1) / ROW_DIM_PER_BLOCK;
+                    tile_cols = (this_buffer_out->token_col_n + COL_DIM_PER_BLOCK - 1) / COL_DIM_PER_BLOCK;
+                    if (this_sb == nullptr) {
+                        Termination(this_sb, D_ERROR, D_FAILED_TO_GET_SCOREBOARD);
+                        b_exit = true;
+                    } else {
+                        InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
+                                       pipeline_snapshot.stages, n_pipeline_stages,
+                                       n_tiles_total, tile_rows, tile_cols);
+                    }
                 }
             }
         }
@@ -727,6 +887,12 @@ __device__ void ScoreBoardWatcher()
             if (do_cleaning) {
                 if (t.linear_id == 0) {
                     this_sb->output->status.store(B_READY, cuda::memory_order_release);
+                    if (this_sb->output->admission_credit_held != 0u &&
+                        this_sb->output->pool_id == POOL_TERMINAL &&
+                        d_config.credits != nullptr) {
+                        this_sb->output->admission_credit_held = 0u;
+                        d_config.credits->fetch_add(1u, cuda::memory_order_acq_rel);
+                    }
                     d_config.sbws->status.store(SB_WORKING, cuda::memory_order_release);
                 }
                 __syncthreads();
@@ -734,10 +900,6 @@ __device__ void ScoreBoardWatcher()
                 __syncthreads();
                 if (t.linear_id == 0) {
                     SubstrateReleaseToCleaned(this_sb->input);
-                    // Step 2 — return the admission credit taken at stage-0 admit (§5.3).
-                    if (d_config.credits != nullptr) {
-                        d_config.credits->fetch_add(1u, cuda::memory_order_acq_rel);
-                    }
                     ScoreBoardResetter(this_sb);
                     do_cleaning = false;
                     __threadfence();

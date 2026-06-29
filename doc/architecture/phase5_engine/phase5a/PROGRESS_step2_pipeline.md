@@ -1,6 +1,9 @@
 # Phase 5a · Step 2 — Pipeline (flat program) (progress)
 
-**Status: DESIGN FROZEN + codebase reconciled (2026-06-29, branch `phase5a_step2`); implementation not started.**
+**Status: PARTIAL IMPLEMENTATION (2026-06-29, branch `tapid_core_abstraction`): control plane,
+program substrate, install path, host validation, feeder entry stamp, output-PC stamp, and the first
+program-frontier source/sink circulation refactor are landed at source level and compile/run-smoke on
+L20X-4; GPU Gate B's real device harness remains open.**
 Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
 **Step 1 R1–R7 is fully landed + GPU-verified on L20X-4** (`datablock_test` 12/12 PASS). The 2026-06-29
@@ -30,16 +33,25 @@ wired (notably `credits` allocated+initialized in R1–R7). **Step 2 itself adds
   wall-clock. Oracle = MatSum with a known expert value (`out = in + expert_value`), stronger than identity.
 - **ABI/correctness facts pinned.** `sizeof(Step) == 12` (`BlockClass` is `uint16_t`, not 1 byte; do not
   `#pragma pack` — would misalign `next_pc`). `SetProgramPayload` = 296 ≤ 328 (`MAX_SECTION_STEPS=7`,
-  `MAX_PROGRAM_SECTIONS=3`). Credit admit is `uint32_t prev = fetch_sub(1); if (prev > 0)` (NOT `>= 0` —
-  unsigned would never back off and underflow).
+  `MAX_PROGRAM_SECTIONS=3`). Credit admit uses `uint32_t prev = fetch_sub(1); if (prev == 0) undo + yield`;
+  the scalar credit is carried across intermediate `pc` outputs and released only when a terminal output
+  is produced. Real per-SOP/per-pool credit sizing remains Step 3.
 
 ## Implementation status (2026-06-29, branch `tapid_core_abstraction`)
 
-**Built + verified in docker (`nvcc 12.3.1`, `sm_80`):** `make tapid`, `make all` (tapid_test Legacy
-regression), `make pipeline-test`, `make datablock-test` all compile clean. **Gate A (host) = 10/10 PASS**
-on CPU (no GPU): validation rejection (out-of-range `next_pc`, unregistered `node_kind`, non-terminal
-cycle, layer + n_steps unroll overflow), folded-replay unroll == explicit, `sizeof(Step)==12` +
-payload-fits, builder round-trip byte-identical, seqlock odd/even/torn.
+**Built + verified in docker (`nvcc 12.3.1`, local Docker, `sm_89`):** `make docker-test DOCKER_ARCH=sm_89`
+completed the Dockerfile compile/contracts gate (`make all`, `datablock-test`, Phase 3/4 contract tests,
+source contracts) with `=== docker compile+contracts: OK ===`. The L20X-4 login environment currently has
+no `docker`/`podman`/`nerdctl` binary in `PATH`, so the server-side compile was run natively with
+`/tmp/rtp_cuda_wrap/bin/nvcc`.
+
+**Built + verified on L20X-4 (`/home/jylong/GPU_Daemon`, `ARCH=sm_89`):** source contract passed; `make clean
+all pipeline-test datablock-test ARCH=sm_89` compiled clean; `./build/pipeline_test` ran Gate A 10/10 PASS
+and reported Gate B as TODO; `./build/datablock_test` ran 12/12 PASS; `make phase4-e2e ARCH=sm_89 &&
+timeout 60s ./build/phase4_e2e_runner 0 1 2 --all` exited 0 after defaults/round-trip/zero-reject/
+hotspot-threshold PASS and clean destructor output. `./build/tapid_test 0 1 2` is an interactive/self-test
+loop, not a bounded pass/fail gate; a 90s timeout smoke run started and handled SIGTERM, but it should not
+be counted as B6.
 
 **DONE (control plane + install + program substrate):**
 - Types/constants: `Step`(12B)/`PipelineProgram`/`DataBlock.pc`/`SchedMode`/`ProgramSection`/
@@ -51,20 +63,22 @@ payload-fits, builder round-trip byte-identical, seqlock odd/even/torn.
   +credits reset); `DecodeHostCommand` + `HostCommandDecoder` guard; `ApplyUpdateConfig` per-field fix
   (`SchedMode::T==0` settable).
 - `ReadProgramStep` (seqlock single-step) + `StampOutputPc`; JobIssuer **output-PC stamp** wired
-  (additive; `program==nullptr` ⇒ Legacy unchanged); `credits` admit (`fetch_sub`>0) / release
-  (`fetch_add`) wiring.
+  (additive; `program==nullptr` ⇒ Legacy unchanged); program-frontier source/sink helpers
+  (`ClaimPipelineSource`, `ClaimPipelineSink`) route `term_in + work_pool` sources and
+  `TERMINAL_META -> term_out` / non-terminal -> `work_pool` sinks.
+- `credits` decrement/undo-on-zero + terminal-output release wiring; `admission_credit_held` carries the
+  scalar Step-2 bootstrap credit across intermediate `pc` blocks.
 - Host `set_program` (host fail-fast → quiesce → install → publish entry after all-ack → unblock; order
   load-bearing); feeder `entry_pc` stamp via `ActiveProgramEntryPc()`; IPC `SetProgram` (0x08).
 
-**REMAINING — the execution loop (needs L20X-4 in the loop; do NOT claim done until run):**
-- JobIssuer **program-path per-step re-entry circulation** (intermediate sinks → `work_pool`, re-fetched
-  as sources; the two-level-unblock B_READY-pull, DESIGN §5.2). Currently the program output-PC stamp
-  lands on the single-batch issue; full multi-step `pc` advancement via re-entry is not yet wired.
-- **Mode T** drain-priority highest-`pc` fetch + **Mode L** traced fetch (source selection).
-- **Meta-pool fetch gating** at claim (`TERMINAL_META`→`term_out` vs `work_pool`) — the flag is stamped;
-  the fetch-side gate is not.
-- **Trace ring** (`DeviceConfig.trace`, behind `TAPID_TEST_PIPELINE_TRACE`) + **Gate B** device tests +
-  the L20X-4 run (`make pipeline-test ARCH=sm_89 && ./build/pipeline_test`; `make tapid-test`).
+**REMAINING — needs real Gate B implementation, not just node access:**
+- True **Mode L** traced source selection. Current code has a throughput-compatible
+  `TODO(STEP2_MODE_L_STUB)` fallback.
+- **Trace ring** (`DeviceConfig.trace`, behind `TAPID_TEST_PIPELINE_TRACE`) + **Gate B** device tests.
+  The current `pipeline_test` binary runs on L20X-4 but still prints the Gate B TODO.
+- Replace `TODO(STEP3_WORKEROP_STUB)` once Step 3/4 real `SopFor(node_kind)` and WorkerOP ABI exist.
+- Validate source-level **Mode T** highest-`pc` fetch, work-pool re-entry, meta-pool sink routing, and
+  credit carry/release under Gate B.
 
 ## Design decisions made (2026-06-20 .. 06-22)
 - **D2.5** — pure successor model (flat `pc`, `next_pc`); boundary = issue-frontier stall; no
@@ -130,11 +144,12 @@ payload-fits, builder round-trip byte-identical, seqlock odd/even/torn.
 - [x] JobIssuer resolves `steps[pc]`, computes default `pc' = next_pc`, stamps sink `pc_out` (+ cache
   node_kind/layer_idx) via `StampOutputPc` (additive into the issue; `RecirculateCurrent` is the reserved
   Step-3 policy).
-- [ ] **Meta-pool fetch gating** (`TERMINAL_META`→`term_out` vs `work_pool` at claim) — the flag is
-  stamped + classified; the fetch-side gate is part of the execution loop (REMAINING).
+- [~] **Meta-pool fetch gating** (`TERMINAL_META`→`term_out` vs `work_pool` at claim) — source-level
+  helper is wired; Gate B still must prove it with real daemon execution.
 - [x] TERMINAL step classified (`STEP_FLAG_TERMINAL` → not re-queued); successor `pc_out` = own pc.
-- [~] Successor-advance: `pc' = next_pc` computed + stamped; full multi-step advancement via per-step
-  re-entry circulation is REMAINING (execution loop).
+- [~] Successor-advance: `pc' = next_pc` computed + stamped; intermediate sinks route to `work_pool` and
+  `ClaimPipelineSource` scans `term_in + work_pool`. Source-level contract is green; Gate B must prove
+  full multi-step circulation.
 
 ### C. Host load path — DONE
 - [x] Host `SetProgram` command; versioned (D2.2); folded sections unrolled device-side in `ApplySetProgram`.
@@ -151,9 +166,9 @@ payload-fits, builder round-trip byte-identical, seqlock odd/even/torn.
   that overlaps old/new programs would need a full per-batch `steps[]` snapshot or a program-version
   handle carried with the block.
 - [~] **Coexistence precedence:** `program`/`pipeline`/Legacy all present; `cfg.program` wired + decoder
-  guard accepts program-only; output-PC stamp gated on `program != nullptr`. The full JobIssuer *issue-source*
-  precedence branch (program-path fetch) is part of the execution loop (REMAINING). Legacy path verified
-  intact (`make all` green).
+  guard accepts program-only; program-loaded source path bypasses the old `PipelineDescriptor` and uses
+  the single-op `TODO(STEP3_WORKEROP_STUB)` wheel until Step 3/4. Gate B still needs to prove Legacy and
+  program paths side by side.
 
 ### E. Cross-device + update coherence (reserve only) — DONE
 - [x] Replicated-program invariant: `set_program` installs the same `steps[]` on every device in the group.
@@ -169,10 +184,10 @@ payload-fits, builder round-trip byte-identical, seqlock odd/even/torn.
   waitlist stays intra-ScoreBoard. No new cross-ScoreBoard dep structure added.
 - [x] `sched_mode ∈ {T, L, P}` in `RuntimeConfig`, default `T` + `ConfigField::SchedMode`; `ApplyUpdateConfig`
   per-field validation (blanket `value==0` reject removed; `SchedMode::T==0` accepted, mode `>2` rejected).
-- [x] **Credit admit/release wiring**: JobIssuer admits stage-0 via `uint32_t prev = credits->fetch_sub(1);
-  if (prev > 0)` (else `fetch_add(1)` undo — `> 0` not `>= 0`); SBW `fetch_add(1)` on batch-complete;
-  `ApplySetProgram` resets to `K_MAX_STUB`. Real `K_max` is Step-3.
-- [ ] **Mode T** — drain-priority highest-`pc` fetch — REMAINING (execution loop).
+- [~] **Credit admit/release wiring**: JobIssuer decrements on entry-source admit, undoes/yields when
+  `prev == 0`, carries `admission_credit_held` across intermediate blocks, and releases on terminal
+  output. Source-level wiring is in; Gate B still needs to prove the runtime sequence. Real `K_max` is Step 3.
+- [~] **Mode T** — drain-priority highest-`pc` fetch — source-level helper is wired; Gate B still needed.
 - [ ] **Mode L** — traced single-batch follow — REMAINING (execution loop).
 - [x] **Mode P — spec-only**: enum value reserved; no detector code, no Mode-P test (correct for Step 2).
 
@@ -183,19 +198,26 @@ payload-fits, builder round-trip byte-identical, seqlock odd/even/torn.
 - [x] **Gate A (host, no GPU) = 10/10 PASS** (docker, CPU): A1 validation rejection (all 6 cases); A2
   folded-replay unroll == explicit; A3 payload ABI + builder round-trip; A4 seqlock odd/even/torn.
   (A5 host control-plane needs the daemon harness + GPU — folds into Gate B on L20X-4.)
-- [ ] **Gate B (device, `pipeline-test`)** — REMAINING (needs L20X-4): B1 transition, B2 meta-pool, B3
+- [ ] **Gate B (device, `pipeline-test`)** — REMAINING (harness not implemented yet): B1 transition,
+  B2 meta-pool, B3
   seqlock install/read, B4 Mode T/L issue-trace, B5 block-conflict, B6 Legacy regression. Harness currently
-  SKIPs cleanly when no device present.
+  prints TODO even on L20X-4.
 - [ ] **Trace instrumentation:** `DeviceConfig.trace` ring + atomic index — REMAINING (with Gate B).
+- [x] **Source contract:** `make test-phase5a-step2-source-contracts` checks the frontier helper shape,
+  sink-pool decision, and explicit TODO stubs.
 - [x] **Deferred (correctly NOT patched):** credit bounding → Step 3 M2; Mode P → 5b; real ABI integration
   → bring-up vertical slice (Step 3 gate-zero).
 - [x] `Makefile` target `pipeline-test`.
 
 ### H. Verify on node
-- [x] Docker compile (`sm_80`): `make tapid` / `make all` / `make pipeline-test` / `make datablock-test`
-  all green; Gate A 10/10.
-- [ ] L20X-4: `make pipeline-test ARCH=sm_89 && ./build/pipeline_test` (Gate B) + `make tapid-test` — REMAINING.
-- [ ] Record commit + node result (correct node = **L20X-4**).
+- [x] Docker compile (`sm_89`, local Docker): `make docker-test DOCKER_ARCH=sm_89` green; Docker is not
+  available in the L20X-4 login environment.
+- [x] L20X-4 native compile (`/home/jylong/GPU_Daemon`): `PATH=/tmp/rtp_cuda_wrap/bin:$PATH make clean all
+  pipeline-test datablock-test ARCH=sm_89` green.
+- [x] L20X-4 source/runtime smoke: Step-2 source contract green; `pipeline_test` Gate A 10/10 PASS with
+  Gate B TODO; `datablock_test` 12/12 PASS; Phase 4 E2E `--all` PASS and exited 0.
+- [ ] Gate B real device harness and bounded B6 regression remain to implement.
+- [ ] Record commit result after local changes are committed (correct node = **L20X-4**).
 
 ## Notes
 - Dummy SOPs only here — real SOPs are Step 3. Keep this step about the **advancement machinery**.

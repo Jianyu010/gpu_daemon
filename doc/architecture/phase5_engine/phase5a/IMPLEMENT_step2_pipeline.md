@@ -10,7 +10,11 @@ is included so an implementer can verify each change against the design.
 **OVERVIEW.md is the architectural source of truth.** Naming/structure changes forced by implementation
 reality update *these step docs*; reconciling OVERVIEW itself is a separate later doc-sync pass.
 
-> **Status (2026-06-29, branch `phase5a_step2`): DESIGN frozen; implementation not started; codebase reconciled.**
+> **Status (2026-06-29, branch `tapid_core_abstraction`): PARTIAL IMPLEMENTATION; codebase reconciled.**
+> The control plane, program substrate, install path, host validation, feeder entry stamp, additive
+> output-PC stamp, and first program-frontier source/sink circulation refactor are landed at source level.
+> Remaining: true Mode L traced source selection, trace ring, Gate B device tests, bounded B6 regression,
+> and replacing `TODO(STEP3_WORKEROP_STUB)` with real Step-3/4 `SopFor(node_kind)` + WorkerOP ABI dispatch.
 > Step 1 R1–R7 is **fully landed and GPU-verified on L20X-4** (2026-06-29; `datablock_test` 12/12 PASS,
 > Legacy daemon smoke + phase4/ipc e2e green). The central finding from the codebase pass: **most of the
 > machinery Step 2 reuses is already in code, and several Step-2 prerequisites that the design doc
@@ -19,6 +23,13 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > **[in-code]** vs **[Step-2 delta]**. The risk concentrates in (a) the JobIssuer program-path branch +
 > output-PC stamp + Mode T/L fetch rewrite, (b) the `ApplySetProgram` writer + folded-replay unroll, and
 > (c) the new `pipeline_test.cu` gate — not in the substrate or the seqlock machinery.
+>
+> **Verification status (2026-06-29).** Local Docker compile/contracts passed with
+> `make docker-test DOCKER_ARCH=sm_89`. L20X-4 server verification ran from `/home/jylong/GPU_Daemon`
+> using `/tmp/rtp_cuda_wrap/bin/nvcc` because no `docker`/`podman`/`nerdctl` binary is available in that
+> login environment: native `make clean all pipeline-test datablock-test ARCH=sm_89` passed, `pipeline_test`
+> ran Gate A 10/10 and printed the Gate B TODO, `datablock_test` passed 12/12, and Phase 4 E2E `--all`
+> passed/exited 0. Treat this as compile + smoke evidence, not Gate B completion.
 >
 > **Testing approach settled (2026-06-29).** The dummy-SOP gate covers exactly what Step 2 owns (advancement
 > machinery); real `SopFor`↔WorkerOp ABI integration is **out of scope** — it is the bring-up vertical slice
@@ -738,7 +749,8 @@ a mock `d_config`.
   correctness.
 - **B6. Regression.** Legacy single-op flow still runs (`program == nullptr` fallback; Legacy node-kind
   has a single TERMINAL step; the program/pipeline/Legacy precedence §4 resolves to Legacy).
-  `make tapid-test` passes.
+  Use a bounded regression harness such as Phase 4 E2E or a future non-interactive Legacy runner; the
+  current `./build/tapid_test 0 1 2` binary is an interactive/self-test loop and is not a pass/fail gate.
 
 ### Explicitly deferred (NOT Step-2 gates — listed so a future implementer does not patch them in)
 
@@ -755,8 +767,8 @@ a mock `d_config`.
 Command gate:
 ```bash
 make pipeline-test ARCH=sm_89 && ./build/pipeline_test   # Gate A (host) + Gate B (device)
-make tapid-test ARCH=sm_89                                 # B6 regression
+make phase4-e2e ARCH=sm_89 && timeout 60s ./build/phase4_e2e_runner 0 1 2 --all  # bounded Legacy regression
 ```
 
-Record actual GPU model/topology and node name in the progress doc after node verification. (Correct node
-is **L20X-4**, per Step-1 verification — not Node_H200.)
+Record actual GPU model/topology and node name in the progress doc after node verification. Correct node
+is **L20X-4** and the intended workspace is `/home/jylong/GPU_Daemon` — not `/root/...` and not Node_H200.
