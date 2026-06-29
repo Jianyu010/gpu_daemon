@@ -3,6 +3,10 @@
 Not started. Scope: RMSNorm, RoPE, attention, KV (prefill), built as SOPs + WorkerOps on the
 phase 5a spine. Design docs land here after 5a is testable.
 
+**Coordination realizations:** [DESIGN_coord_realizations.md](DESIGN_coord_realizations.md) — concrete
+dev-authored protocols (ExpertShare persistent; KVMigrate one-shot, urgent-vs-bulk) over the Step-5
+substrate, plus the rule for which KV moves are coordination vs data-plane (negotiated vs scheduled).
+
 ---
 
 ## Deferred from 5a — systematic fail-mode analysis (carry list)

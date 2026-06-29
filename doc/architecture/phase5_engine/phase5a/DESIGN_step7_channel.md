@@ -19,8 +19,10 @@ resolvable until the Step-8 round folds it into 5b.
 **Ownership law (do not invert).** `PeerWrite` is **substrate-owned** even though it is *authored* during
 the Step-5 revision. Coordination and the data-plane worker are **callers**, never re-implementers
 (OVERVIEW §1.1, §4 non-goal). Keep both GrantOP output forms alive through the revision:
-`DirectWriteIntent` → Provider Daemon calls substrate `PeerWrite` (direct P2P);
-`TransportAction` → `CoordTransportService` (managed). Losing the direct form loses the fast path.
+`DirectWriteIntent` → the **Grant daemon** (`CG_*` lifecycle execution) calls substrate `PeerWrite`
+(direct P2P); `TransportAction` → `CoordTransportService` (managed). Losing the direct form loses the
+fast path. (The Provider daemon only seeks/claims/posts the grant; all actual movement runs in the Grant
+daemon's `CG_*` lifecycle.)
 
 **Pending Step-1 pointer fix (flagged, not yet applied):** `DESIGN_step1_data_substrate.md` out-of-scope
 line + D1.4 reference "Step 7"; retarget to "Step 5". One-line cross-ref edits only — no substrate change.

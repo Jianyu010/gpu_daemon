@@ -37,6 +37,10 @@ Dependency notes:
   ../phase5b/README.md).
 - [ ] JobIssuer body stays model-agnostic: new models add registry rows/hooks, not MoE/TP/attention
       branches in the driver.
+- [ ] **(Reserved, D3.7 — wired in 5b, not 5a)** `SOP.handler` = `JobHandlerMode{WORKER,HOST}` (default
+      WORKER). JobIssuer `HOST` fork: no compute job; post `WriteRemote` host-transport to the **dedicated
+      JobHandling host-action queue** (isolated 2nd instance of the coord host-action mechanism); completion
+      = host `B_READY`/`B_CLEANED` status-flip (Model B, no handshake). 5a runs WORKER only.
 - [ ] Replace global snapshot read with `SopFor(class)`.
 - [ ] JobIssuer reports SOP-not-available as an error and does not silently run `Legacy` or publish a sink.
 - [ ] **All-or-nothing block-set claim** at issue: `n_pingpong` scratch + `n_pinned` + sink(s); release+retry on partial.

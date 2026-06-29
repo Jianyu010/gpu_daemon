@@ -38,7 +38,7 @@ Phase 5a 将 TAPID 从一组临时拼装的调度器/运行时部件，推进为
 - **Expert-location map（带版本）** - EPLB router map，用来标明哪个设备托管哪个 expert。**可变共享状态：**Wheel 3 在迁移时*写入*；Wheel 1/2 在每次 dispatch 时*读取*，用于解析目的地。数据基底拥有存储**以及一致性契约**：W3 通过**带版本、可撤回**的更新来修改；W1/W2 的读取带版本检查，保证正在飞行的 dispatch 不会 scatter 到刚刚迁移走的 expert。（例如 batch/dispatch context version + retraction contract。）
 - Block descriptor、per-token route map、位置元数据。
 - **per-token identity**（§1.1.1）。
-- 移动原语（裸基底操作；*managed* transport 属于 Wheel 3，见 §4）。在这里**只实现一次** `PeerWrite` 原语（从 peer map 解析 peer address -> system-scope fenced store -> 翻转远端 status）；数据平面（compute worker，dispatch `WriteRemote`）和控制平面（Provider Daemon，expert migration）都只是它的**调用者**，绝不重复实现。
+- 移动原语（裸基底操作；*managed* transport 属于 Wheel 3，见 §4）。在这里**只实现一次** `PeerWrite` 原语（从 peer map 解析 peer address -> system-scope fenced store -> 翻转远端 status）；数据平面（compute worker，dispatch `WriteRemote`）和控制平面（Grant daemon 的 `CG_*` 生命周期执行，expert migration）都只是它的**调用者**，绝不重复实现。
 - 物理存储 + 数据身份。
 
 一个 round 会 claim 一个 `B_READY` source + 一个 `B_CLEANED` sink（再加 SOP 所需的 scratch/pinned blocks）；完成后 source -> `B_CLEANED`，sink -> `B_READY`，并打上 successor `pc'`。`FetchBuffer` 是 CAS，因此多源远端 claim 是安全的。
@@ -113,7 +113,7 @@ Coordination op 有两个，**不是一个**：RequestOP（requester-side hooks�
 CoordTrigger : ConditionType → CoordType
 ```
 
-四个 daemon（`CoordRequester`/`CoordRequestTracker`/`CoordProvider`/`CoordGrantTracker`）拥有**全部**生命周期以及 `CR_*`/`CG_*` 状态机。RequestOP/GrantOP hooks **知道状态但不拥有状态**：它们指示运行时何时/如何推进状态、提出什么 action、以及何时 retract/drain。这个重构只把每个类型的策略叶子移动到 registry；不会新增 daemon。
+Coordination 平面拥有**全部**生命周期以及 `CR_*`/`CG_*` 状态机，运行时角色拆成 trigger/post、request-track、provider-seek、grant-track。Step 5 保留 phase-2 realization 已有的**四个协同 daemon loop**，只是改为 registry 驱动——一个 `{requester, provider} × {originate, track}` 的对称 2×2：**Trigger daemon**（按 urgency layer 扫描 enabled coordinations、评估 condition、发布普通 request）、**Request daemon**（`CR_*` 生命周期：permit、observe、retract、clean）、**Provider daemon**（seek/claim peer request、post `CoordGrant`）、**Grant daemon**（`CG_*` 生命周期：conduct、publish、drain）。Trigger/Provider（origination）在 post 之后不拥有生命周期；Request/Grant（tracking）按 urgency/segment policy 推进合法 action，且不做无限阻塞。四个 loop 的边界（每一侧 origination 与 tracking 分离）继承自 realization，不是新拓扑，也不是每个 protocol 新增 daemon。RequestOP/GrantOP hooks **知道状态但不拥有状态**：它们指示运行时何时/如何推进状态、提出什么 action、以及何时 retract/drain。这个重构只把每个类型的策略叶子移动到 registry。
 
 **两个跨轮子接入 Job Handling 的面（彼此不同）：**
 - **Observation（只读）。**典型 trigger（“scoreboards-in-use > threshold -> post request”）意味着 Coordination **读取** Wheel-1 的调度压力。这是显式设计，不是偶然依赖。
@@ -156,7 +156,7 @@ action_id         transport / host action 身份
 
 ```
 DATA plane :  Pipeline ─▶ JobIssuer + PersistentCore ─registry─▶ {SOP, WorkerOP}
-CTRL plane :  Trigger  ─▶ Requester+Tracker + Provider+Tracker ─registry─▶ {RequestOP, GrantOP}
+CTRL plane :  Enabled Trigger ─▶ Trigger daemon + Request daemon + Provider daemon + Grant daemon ─registry─▶ {RequestOP, GrantOP}
 ```
 
 - **Pipeline** - host-loaded 的**扁平端到端程序**，覆盖已注册 SOP（图/replay 是重复层的 load-time fold，§1.2）。回答：下一步是哪个 step（node_kind）（`pc → next_pc`）；哪些 transition 合法；数据如何前进。不回答：job 如何 issue、kernel 如何运行、coordination 如何发生。
@@ -169,26 +169,40 @@ CTRL plane :  Trigger  ─▶ Requester+Tracker + Provider+Tracker ─registry�
 
 ## 3. Coordination 状态机
 
-Tracker 是**运行时执行器**。它们拥有持久状态机，并在每次 scan 中对每条 active record 最多推进一个合法步骤。RequestOP/GrantOP hooks 是知道状态的策略叶子，用来告诉运行时某一步是否 enabled、要提出什么 payload/action、以及是否应该开始 retraction/drain。
+Coordination daemons 是**运行时执行器**。它们拥有持久状态机，并按 urgency/segment policy 推进每条 active record 的合法 action。“合法”指 runtime-owned state machine 根据当前 record state、owner、generation、readiness bit、lifecycle class 和 segment policy 判断下一步已经 enabled。RequestOP/GrantOP hooks 是知道状态的策略叶子，用来告诉运行时某一步是否 enabled、要提出什么 payload/action、以及是否应该开始 retraction/drain。
 
-Requester loop:
+Trigger daemon:
 ```
-evaluate RequestOP trigger
-if needed, post RequestRecord / coord_req_id
-scan active local RequestRecords
-advance each runtime-owned CR_* state by one legal step if possible
-apply RequestOP retraction contract where applicable
+scan enabled coordination entries by urgency layer
+evaluate CoordTrigger condition
+if needed, post RequestRecord / coord_req_id through RequestOP.build_request
 repeat
 ```
 
-Provider loop:
+Request daemon:
 ```
-scan open RequestRecords
+scan active local RequestRecords / consume request-ready refs
+advance runtime-owned CR_* state by legal step(s) allowed by segment policy
+permit grants / observe fulfillment or cancellation
+apply RequestOP retraction contract where applicable
+clean requester-owned records
+repeat
+```
+
+Provider daemon:
+```
+scan open peer RequestRecords across devices
 evaluate GrantOP eligibility / can-take hook
 claim/take if possible
-scan active GrantRecords
+post GrantRecord and arm grant-ready ref
+repeat
+```
+
+Grant daemon:
+```
+scan active local GrantRecords / consume grant-ready refs
 invoke GrantOP conduct hook for the current CG_* state
-advance each runtime-owned CG_* state by one legal step if possible
+advance runtime-owned CG_* state by legal step(s) allowed by segment policy
 apply GrantOP retraction/drain contract where applicable
 repeat
 ```
@@ -215,16 +229,16 @@ hook 的形状更窄：
 
 | Transport | Driver | Executor | Service? |
 |---|---|---|---|
-| Intra-node P2P **direct access** | raw device store | data plane: compute **worker**；control plane: **Provider Daemon** - 二者都调用 substrate `PeerWrite`（§1.1） | **No** - direct |
+| Intra-node P2P **direct access** | raw device store | data plane: compute **worker**；control plane: **Grant daemon**（`CG_*` 生命周期执行）- 二者都调用 substrate `PeerWrite`（§1.1） | **No** - direct |
 | Intra-node P2P **host-init** (`cudaMemcpyAsync`) | host runtime call | CoordTransportService | **Yes** |
 | Inter-node **RDMA**（host- 或 device-triggered） | managed queue | CoordTransportService | **Yes** |
 | **Host-staged** copy | host thread | CoordTransportService | **Yes** |
 
-分叉依据是**driver，而不是链路类型**：raw device store 由 caller inline 执行；managed runtime call/queue 则进入托管路径。store **primitive** 只有一个（substrate `PeerWrite`）；只有**caller** 不同 - data-plane dispatch 使用 compute worker，control-plane migration 使用 Provider Daemon。两者都不重新实现 fence/peer-map。
+分叉依据是**driver，而不是链路类型**：raw device store 由 caller inline 执行；managed runtime call/queue 则进入托管路径。store **primitive** 只有一个（substrate `PeerWrite`）；只有**caller** 不同 - data-plane dispatch 使用 compute worker，control-plane migration 使用 Grant daemon（运行 `CG_*` 生命周期，含 transport 执行）。两者都不重新实现 fence/peer-map。
 
 ```
 GrantOP either proposes:
-  (a) DirectWriteIntent(...)           // runtime validates → Provider Daemon calls substrate PeerWrite (direct P2P)
+  (a) DirectWriteIntent(...)           // runtime validates → Grant daemon (CG_* exec) calls substrate PeerWrite (direct P2P)
   (b) TransportAction(...)             // host-init P2P | RDMA | host-staged
        → CoordTransportService selects transport (by peer reachability) + executes + publishes completion
 ```
@@ -305,7 +319,7 @@ Step 7 的依赖有个细节：**direct-P2P worker-direct-write 只需要 `1,4`*
 - WorkerOP **不是** issuing policy。
 - RequestRecord **不是** batch request（`coord_req_id` ≠ `batch_id`）。
 - GrantOP **不**拥有 transport（只提出 `TransportAction`s 或 `DirectWriteIntent`s）。
-- CoordTransportService 的范围 = 仅 **managed** transports；direct-access P2P 由 caller inline 调用 substrate `PeerWrite`（data plane 的 `WriteRemote` 由 worker/wrapper 调用；control plane 在验证 `DirectWriteIntent` 后由 Provider Daemon 调用）。
+- CoordTransportService 的范围 = 仅 **managed** transports；direct-access P2P 由 caller inline 调用 substrate `PeerWrite`（data plane 的 `WriteRemote` 由 worker/wrapper 调用；control plane 在验证 `DirectWriteIntent` 后由 Grant daemon 的 `CG_*` 生命周期调用）。
 - Per-token `(seq_id,pos)` 作为 `TokenId` sidecar **随行移动**（disaggregation 需要身份在运行下一层 attention 的设备上；§1.1.1）—— 但 daemon 仍不**解释**它（不透明乘客）。
 - Daemons **不关心身份**（只处理物理行）。
 - Coordination 是**服务级**：**compute-body-agnostic** 但 **resource-type-aware**（expert weights / KV blocks / slots）；EPLB + KV migration 是 realizations，不是例外。
@@ -323,7 +337,7 @@ Step 7 的依赖有个细节：**direct-P2P worker-direct-write 只需要 `1,4`*
 
 1. 精确的 `RequestRecord` / `GrantRecord` state enum（超出现有 `CR_*` / `CG_*` 的部分）。
 2. `TransportAction` descriptor vocabulary（`MIGRATE_EXPERT`, `FENCE_COMPUTE`, `RESUME`, ...）。
-3. Coord executor layout：每个 `CoordType` 一个 warp，还是可配置 lanes？（会限制最大并发 coordinations - 只要明确说明就是可接受的。）包括 **Requester+RequestTracker merge** 选项 - 一个 warp 循环 `trigger→post→track→retract`，而不是两个 daemon - 这是每个 `CoordType` 的实现选择，不改变 §1.4 的所有权。
+3. Coord executor layout：每个 `CoordType` 一个 warp，还是可配置 lanes？（会限制最大并发 coordinations - 只要明确说明就是可接受的。）**Daemon count 已在 Step 5 决定：四个角色**，继承自 phase-2 realization 并改为 registry 驱动 - Trigger daemon 负责 enabled-coordination scan 和 request posting，Request daemon 负责 `CR_*` 生命周期，Provider daemon 负责 peer-request seek + grant posting，Grant daemon 负责 `CG_*` 生命周期。拆分原则是每一侧的 **origination vs tracking**（对称 2×2）：origination 扫描尚未拥有 record 的表（enabled-coordination 表 / peer request lists），tracking 推进已拥有的 record。这样 origination scan 不会 gate 对应的 tracker。仍开放：每个 loop 内的 lanes-per-`CoordType` 并发策略。
 4. RequestOP/GrantOP pairing：是否允许单边 registration（ask-only / grant-only roles）？
 5. 第一个 `CoordTransportService` realization：串行 host thread 还是 host worker pool。
 6. 是否需要 window/round id 来界定 backpressure scope，还是 free-list exhaustion 足够？

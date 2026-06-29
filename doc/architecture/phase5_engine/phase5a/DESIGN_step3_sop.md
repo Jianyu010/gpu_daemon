@@ -83,6 +83,16 @@ enum class FanoutRule : uint8_t { SingleSink, BulkByDevice, LocalScatter };
 //   DenseWeight  → DenseWeightShard region, fixed per-layer base (shard_id reserves TP) [attn QKVO, dense MLP]
 enum class WeightSource : uint8_t { None, RoutedExpert, SharedExpert, DenseWeight };
 
+// JobHandlerMode — executor axis (D3.7). Does this node dispatch a compute worker, or is it a
+// host-initiated DMA migration? Orthogonal to fetch/fanout/func — a HOST node still uses WriteRemote
+// (same stamped dest); only WHO executes differs. Default WORKER (every existing SOP unchanged).
+//   WORKER → generic issue path (JobQueue / WaitList / worker dispatch).
+//   HOST   → JobIssuer issues NO compute job; posts a WriteRemote host-transport to the dedicated
+//            JobHandling host-action queue; completion is the host B_READY/B_CLEANED status-flip
+//            (Model B, no handshake), not a worker-finished count.
+// RESERVED in 5a (runs WORKER only); realized 5b (scheduled KV migration). WorkerOP (Step 4) untouched.
+enum class JobHandlerMode : uint8_t { WORKER, HOST };
+
 struct SOP {
     uint16_t n_stages;
     StageDirective stage[MAX_PIPELINE_STAGES];   // op + dep + KernelParams (existing struct; see §4)
@@ -95,6 +105,7 @@ struct SOP {
     FetchRule    fetch;     // Single | GatherByKeyWindow
     FanoutRule   fanout;    // SingleSink | BulkByDevice | LocalScatter → selects wrapper out_mode (Step 4)
     WeightSource weight_src;// which weight set the stages bind (count/offsets are Step-4 descriptor)
+    JobHandlerMode handler{JobHandlerMode::WORKER}; // WORKER issue vs HOST migration (D3.7; reserved 5a)
 };
 
 __device__ const SOP* SopFor(BlockClass c);   // table lookup, not switch(FuncType)
@@ -352,6 +363,53 @@ File-level edits, test commands, and implementation-only error behavior live in
   vectors** (raw matrices, e.g. from `transformers`) and checking the **per-token** combined output, so
   there is no sequence to reassemble. 5a's combine publishes on plain scoreboard completion
   (`finished == expected`, §8 M3) — batch-cohesive.
+- **D3.7 — `JobHandlerMode {WORKER, HOST}` + host-initiated-DMA migration: capability RESERVED in 5a,
+  running SOP in PHASE 5b.** A *scheduled*, route-known migration (KV prefill→decode handoff, HBM↔DRAM
+  turn-boundary offload/reload — **data plane**, not Coordination, OVERVIEW §1) should move by a
+  **host-initiated DMA**, not by workers doing bit-by-bit remote writes: a trivial bulk copy must not burn
+  compute SMs that could run other jobs. **Fully expressible as a SOP, dev-authorable via the SDK by the end
+  of Step 6**, with no scheduler redesign — only the additions below (D3.4 already anticipates "a movement
+  shape added in 5b").
+
+  **The executor axis — `enum JobHandlerMode { WORKER = 0, HOST = 1 }`** (SOP field, defaults to `WORKER`
+  so every existing SOP is unchanged). It answers a question no existing field does — *does this node
+  dispatch a compute worker at all?* — and is **orthogonal** to the rest of the descriptor, so it is a new
+  1-bit discriminator, not a fold into an existing enum:
+  - **Not `FuncType`** (compute-body identity): the only way to route a host move "through" a worker is to
+    dispatch a worker whose body just posts and returns — which **occupies the very SM we are saving**.
+  - **Not `FanoutRule`/`out_mode`** (= *where* output goes): a `HOST` node still uses `WriteRemote` (same
+    pre-stamped dest). Only the *executor* differs — `(out_mode = where) × (JobHandlerMode = who executes)`.
+    Folding executor into out_mode would multiply it (`WriteRemote_worker`/`WriteRemote_host`); one
+    orthogonal bit is strictly cleaner.
+
+  **JobIssuer fork (one branch, top of node handling):**
+  - `WORKER` → the existing generic issue path (JobQueue / WaitList / worker dispatch).
+  - `HOST` → **issue no compute job**; read the JobDecoder-stamped `WriteRemote` dest, build a host-transport
+    descriptor `{src, dst, size, gpus, dst_status, src_status}`, enqueue it in the **JobHandling host-action
+    queue** (below). No JobQueue/WaitList/worker dispatch.
+
+  **Completion is decoupled (Model B — host lands a READY block, no handshake).** The host thread does the
+  DMA, then flips **dst → `B_READY`** (the consumer device's WaitList fires like any producer→consumer
+  dependency) and **src → `B_CLEANED`** (the source block reclaims). JobIssuer **does not wait** — no coupled
+  `done` gate, no cross-device prefill↔decode handshake; the host is "just another producer" satisfying the
+  destination's normal block-status dependency. Compute-then-ship decomposes into two pipeline nodes — a
+  `WORKER` compute node → a `HOST` migrate node — so the binary mode suffices (no hybrid).
+
+  **Dedicated JobHandling host-action queue (mimics coordination, but isolated).** *Scheduled* moves must
+  not share a FIFO with *negotiated* coordination work (OVERVIEW §1) — a burst of either would head-of-line
+  the other. So **reuse the coordination host-action mechanism (pinned ring + per-device host thread +
+  async DMA + status flip) as a second, isolated instance owned by JobHandling** — not a new mechanism, a
+  new instance + its own per-device thread. Governed by the existing **Host-I/O backpressure** (OVERVIEW
+  §1.5 throttle #5): queue-full → JobIssuer defers. **WorkerOP (Step 4) is untouched** — `HOST` is the
+  deliberately compute-free path around it.
+
+  **Dev consistency (JobIssuer validates, cheap asserts):** `HOST` ⇒ names **no** `FuncType`, **must** carry
+  a `WriteRemote` dest, completes on the **host status-flip** (not a worker-finished count); `WORKER` ⇒ must
+  name a `FuncType`. Split by the substrate-vs-realization rule:
+  - **5a reserves the capability (inert):** the `JobHandlerMode` field, the JobIssuer `HOST` branch, and the
+    isolated host-action queue instance are designed-in; 5a runs only `WORKER` SOPs.
+  - **5b writes the running migration SOP** (PD KV handoff / offload-reload; realization in
+    [../phase5b/DESIGN_coord_realizations.md](../phase5b/DESIGN_coord_realizations.md)).
 
 ## 8. Marks — scoreboard stage-tracking (DESIGN CLEARED 2026-06-25; wiring pending)
 
