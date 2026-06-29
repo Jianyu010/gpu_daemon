@@ -55,6 +55,14 @@ public:
     HostCommandResult set_pipeline(
         const std::vector<StageDirective>& stages,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+
+    // Step 2 — install a flat pc-program (built with tapid::PipelineBuilder, or hand-rolled).
+    // Host-validates first (fail-fast, no device round-trip), quiesces admission, installs on
+    // every device, then publishes the feeder entry_pc ONLY after all devices ack — before
+    // resuming admission. Partial failure leaves the previous active program + feeder entry intact.
+    HostCommandResult set_program(
+        const SetProgramPayload& payload,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
     HostCommandResult update_directive(
         uint32_t stage_idx,
         const StageDirective& directive,

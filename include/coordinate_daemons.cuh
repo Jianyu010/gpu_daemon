@@ -5,6 +5,7 @@
 #include "buffer_types.cuh"
 #include "auxiliary.cuh"
 #include "device_config.cuh"
+#include "pipeline_validate.cuh"   // Step 2: ValidateAndUnrollProgram (shared host/device)
 
 // ======================================
 // Requester-side device functions

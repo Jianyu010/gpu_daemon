@@ -141,6 +141,10 @@ void DeviceAgent::DrainTokenQueue()
                     ti->token_col_n = N_TOKEN_BUFFER;
                     ti->expert_id   = req.expert_hint;
                     ti->request_id  = req.request_id;
+                    // Step 2: stamp the program entry pc onto the admitted terminal-input block.
+                    // Reads the host-side active-entry cache (set by set_program after all-device ack).
+                    // INVALID_PC (no program loaded) → block stays on the pipeline/Legacy path.
+                    ti->pc          = ActiveProgramEntryPc();
                     // R7: stamp per-row token identity at model ingest (D1.8). seq_id from the request id
                     //   (one sequence per terminal block today); pos = row index. The token_id arena is
                     //   device HBM, so stage on host + copy. n_rows_meta was set at allocation.

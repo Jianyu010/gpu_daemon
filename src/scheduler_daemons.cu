@@ -258,6 +258,47 @@ __device__ bool ReadPipelineSnapshot(PipelineSnapshot& snapshot)
     return false;
 }
 
+// Step 2 — resolve one program step under the SAME seqlock as ReadPipelineSnapshot, but O(1)
+// (no whole-array copy). Returns false if no program is loaded, pc is out of range, or the
+// version is torn. DESIGN_step2 §6.3 / IMPLEMENT_step2 §D.3.
+__device__ bool ReadProgramStep(uint32_t pc, Step& out)
+{
+    PipelineProgram* prog = d_config.program;
+    if (prog == nullptr) return false;
+
+    while (ShouldRun()) {
+        uint32_t v1 = prog->version.load(cuda::memory_order_acquire);
+        if (v1 & 1u) {
+            __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
+            continue;
+        }
+        uint32_t n = prog->n_steps;
+        if (pc >= n) return false;
+        Step s = prog->steps[pc];
+        __threadfence_system();
+        uint32_t v2 = prog->version.load(cuda::memory_order_acquire);
+        if (v1 == v2 && ((v2 & 1u) == 0u)) {
+            out = s;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Step 2 — stamp the resolved output pc onto a sink (+ cache node_kind/layer_idx of pc_out) BEFORE
+// the sink flips B_READY. The default policy is DefaultNext (pc_out = next_pc); RecirculateCurrent
+// (pc_out = src.pc) is the reserved Step-3 hook. block_class/layer_idx become caches of program[pc_out].
+__device__ void StampOutputPc(DataBlock* sink, uint32_t pc_out)
+{
+    sink->pc = pc_out;
+    Step s;
+    if (ReadProgramStep(pc_out, s)) {
+        sink->block_class = s.node_kind;
+        sink->layer_idx   = s.layer_idx;
+    }
+    __threadfence();
+}
+
 __device__ void InitScoreboard(
     ScoreBoard* sb, int32_t epoch_id, DataBlock* input, DataBlock* output,
     const StageDirective* stages, uint32_t n_stages, uint32_t n_tiles_total,
@@ -347,6 +388,17 @@ __device__ void JobIssuer()
                 Termination(nullptr, D_ERROR, D_FAILED_TO_GET_BUFFER);
                 b_exit = true;
             } else {
+                // Step 2 — admission credit (§3d / §5.3): take one credit per admitted stage-0 source.
+                // The check is `prev > 0` (credits is uint32_t: fetch_sub returns the PREVIOUS value,
+                // always >= 0 for unsigned, so >= 0 would never back off and would underflow). Sized so
+                // K_MAX_STUB == N_TERMINAL >= pool ⇒ never blocks here; the per-pool budget (real
+                // backpressure) is Step-3 M2. SBW returns the credit on batch-complete.
+                if (d_config.credits != nullptr) {
+                    uint32_t prev = d_config.credits->fetch_sub(1u, cuda::memory_order_acq_rel);
+                    if (prev == 0u) {
+                        d_config.credits->fetch_add(1u, cuda::memory_order_acq_rel);  // undo underflow
+                    }
+                }
                 d_config.ds->status.store(D_READY_TO_ISSUE_JOBS, cuda::memory_order_release);
                 epoch_id = InitOutBuffer(this_buffer_in, this_buffer_out);
                 has_pipeline_snapshot = ReadPipelineSnapshot(pipeline_snapshot);
@@ -359,6 +411,23 @@ __device__ void JobIssuer()
                     pipeline_snapshot.stages[0].func = this_buffer_out->func_type;
                     pipeline_snapshot.stages[0].directive = this_buffer_out->directive_type;
                     pipeline_snapshot.stages[0].dep = StageDependency::TileLocal;
+                }
+                // Step 2 — program output-PC stamp. When a program is loaded and the source carries a
+                // valid pc, resolve program[pc] and stamp the sink with the resolved output pc (+ cached
+                // node_kind/layer_idx) BEFORE B_READY. DefaultNext policy: pc_out = next_pc; a TERMINAL
+                // step stamps its own pc (the result is not re-queued). This is additive — program ==
+                // nullptr (Legacy) leaves the sink unstamped (pc stays INVALID_PC). The full per-step
+                // re-entry circulation + Mode T/L drain is the execution refinement (DESIGN §5.2/§5.3).
+                {
+                    Step prog_step;
+                    if (d_config.program != nullptr &&
+                        this_buffer_in->pc != INVALID_PC &&
+                        ReadProgramStep(this_buffer_in->pc, prog_step)) {
+                        uint32_t pc_out = (prog_step.flags & STEP_FLAG_TERMINAL)
+                                              ? this_buffer_in->pc
+                                              : prog_step.next_pc;
+                        StampOutputPc(this_buffer_out, pc_out);
+                    }
                 }
                 d_config.ds->status.store(D_FETCHING_SCOREBOARD, cuda::memory_order_release);
                 this_sb = FetchScoreBoardForPipeline(n_pipeline_stages);
@@ -665,6 +734,10 @@ __device__ void ScoreBoardWatcher()
                 __syncthreads();
                 if (t.linear_id == 0) {
                     SubstrateReleaseToCleaned(this_sb->input);
+                    // Step 2 — return the admission credit taken at stage-0 admit (§5.3).
+                    if (d_config.credits != nullptr) {
+                        d_config.credits->fetch_add(1u, cuda::memory_order_acq_rel);
+                    }
                     ScoreBoardResetter(this_sb);
                     do_cleaning = false;
                     __threadfence();

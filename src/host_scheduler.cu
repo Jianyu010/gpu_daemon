@@ -57,6 +57,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
         cfg.sb_size               = N_SCORE_BOARD;
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
+        cfg.program               = agents_[i]->GetDeviceProgram();   // Step 2 HBM pc-program
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
         cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
@@ -308,6 +309,58 @@ HostCommandResult HostScheduler::set_pipeline(
             final_result = result;
         }
     }
+    UnblockInputAdmission();
+    return final_result;
+}
+
+HostCommandResult HostScheduler::set_program(
+    const SetProgramPayload& payload,
+    std::chrono::milliseconds timeout)
+{
+    // (0) Host fail-fast: reject a malformed program before any device round-trip or admission
+    //     block — the SAME validator the device install and Gate A use.
+    ProgramUnroll unroll;
+    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll);
+    if (vr != HostCommandResult::Ok) return vr;
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    // (1) Quiesce: stop admission + drain old-program work (reuse the existing helpers).
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        return HostCommandResult::Timeout;
+    }
+
+    // (2) Install on every device, collect acks.
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < N_DEVICES; i++) {
+        std::chrono::milliseconds remaining = RemainingUntil(deadline);
+        if (remaining.count() <= 0) {
+            final_result = HostCommandResult::Timeout;
+            break;
+        }
+        HostCommandResult result = agents_[i]->SendCommand(
+            HostCommandType::SetProgram, &payload, sizeof(payload), remaining);
+        if (result != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = result;
+        }
+    }
+
+    // (3) On FULL ack only: publish the feeder entry_pc on every agent (+ host snapshot mirror).
+    //     ORDER IS LOAD-BEARING — entry publish (3) must precede UnblockInputAdmission (4), else
+    //     the feeder could resume and stamp blocks with the stale/INVALID_PC entry.
+    if (final_result == HostCommandResult::Ok) {
+        for (int i = 0; i < N_DEVICES; i++) {
+            agents_[i]->SetActiveProgramEntryPc(payload.entry_pc);
+            if (agents_[i]->GetHostProgram() != nullptr) {
+                agents_[i]->GetHostProgram()->entry_pc = payload.entry_pc;
+                agents_[i]->GetHostProgram()->n_steps  = unroll.n_steps;
+            }
+        }
+    }
+    // On partial failure, leave the previous accepted program + feeder entry untouched.
+
+    // (4) Resume admission.
     UnblockInputAdmission();
     return final_result;
 }

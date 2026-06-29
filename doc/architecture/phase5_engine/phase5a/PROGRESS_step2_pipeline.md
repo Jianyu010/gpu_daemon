@@ -33,6 +33,39 @@ wired (notably `credits` allocated+initialized in R1–R7). **Step 2 itself adds
   `MAX_PROGRAM_SECTIONS=3`). Credit admit is `uint32_t prev = fetch_sub(1); if (prev > 0)` (NOT `>= 0` —
   unsigned would never back off and underflow).
 
+## Implementation status (2026-06-29, branch `tapid_core_abstraction`)
+
+**Built + verified in docker (`nvcc 12.3.1`, `sm_80`):** `make tapid`, `make all` (tapid_test Legacy
+regression), `make pipeline-test`, `make datablock-test` all compile clean. **Gate A (host) = 10/10 PASS**
+on CPU (no GPU): validation rejection (out-of-range `next_pc`, unregistered `node_kind`, non-terminal
+cycle, layer + n_steps unroll overflow), folded-replay unroll == explicit, `sizeof(Step)==12` +
+payload-fits, builder round-trip byte-identical, seqlock odd/even/torn.
+
+**DONE (control plane + install + program substrate):**
+- Types/constants: `Step`(12B)/`PipelineProgram`/`DataBlock.pc`/`SchedMode`/`ProgramSection`/
+  `SetProgramPayload`(296≤328); `MAX_BLOCK_CLASS` 16→64; `MAX_PROGRAM_STEPS`/`INVALID_PC`/`K_MAX_STUB`;
+  `TestA`/`TestB`; `HostCommandType::SetProgram`; `ConfigField::SchedMode`.
+- `include/pipeline_validate.cuh` `ValidateAndUnrollProgram` (shared host/device); `include/tapid/
+  pipeline.cuh` `PipelineBuilder`.
+- Device alloc/wire (`d_program_`/`h_program_`, `cfg.program`); `ApplySetProgram` (validate+unroll+seqlock
+  +credits reset); `DecodeHostCommand` + `HostCommandDecoder` guard; `ApplyUpdateConfig` per-field fix
+  (`SchedMode::T==0` settable).
+- `ReadProgramStep` (seqlock single-step) + `StampOutputPc`; JobIssuer **output-PC stamp** wired
+  (additive; `program==nullptr` ⇒ Legacy unchanged); `credits` admit (`fetch_sub`>0) / release
+  (`fetch_add`) wiring.
+- Host `set_program` (host fail-fast → quiesce → install → publish entry after all-ack → unblock; order
+  load-bearing); feeder `entry_pc` stamp via `ActiveProgramEntryPc()`; IPC `SetProgram` (0x08).
+
+**REMAINING — the execution loop (needs L20X-4 in the loop; do NOT claim done until run):**
+- JobIssuer **program-path per-step re-entry circulation** (intermediate sinks → `work_pool`, re-fetched
+  as sources; the two-level-unblock B_READY-pull, DESIGN §5.2). Currently the program output-PC stamp
+  lands on the single-batch issue; full multi-step `pc` advancement via re-entry is not yet wired.
+- **Mode T** drain-priority highest-`pc` fetch + **Mode L** traced fetch (source selection).
+- **Meta-pool fetch gating** at claim (`TERMINAL_META`→`term_out` vs `work_pool`) — the flag is stamped;
+  the fetch-side gate is not.
+- **Trace ring** (`DeviceConfig.trace`, behind `TAPID_TEST_PIPELINE_TRACE`) + **Gate B** device tests +
+  the L20X-4 run (`make pipeline-test ARCH=sm_89 && ./build/pipeline_test`; `make tapid-test`).
+
 ## Design decisions made (2026-06-20 .. 06-22)
 - **D2.5** — pure successor model (flat `pc`, `next_pc`); boundary = issue-frontier stall; no
   boundary-kind/barrier primitive.
@@ -78,108 +111,90 @@ wired (notably `credits` allocated+initialized in R1–R7). **Step 2 itself adds
 > Lettering mirrors IMPLEMENT (A–F); Tests/Verify are G/H. (Prior versions reused D/E for Tests/Verify and
 > dropped D snapshot / E cross-device / F scheduling — restored here.)
 
-### A. Types
-- [ ] `Step` + `PipelineProgram` (`steps[MAX_PROGRAM_STEPS]`) in `buffer_types.cuh`; add **`uint32_t pc`**
-  to `DataBlock` (default `INVALID_PC = 0xFFFFFFFF`; authoritative only once stamped).
-- [ ] Raise `MAX_BLOCK_CLASS` from the Step-1 placeholder (`16` in current `config.cuh`) to the Step-2
-  design value `64`; Step 3's SOP table depends on this cap.
-- [ ] Track `N_WORK_SLABS` retuning: current code uses the Step-1 legacy minimum
-  `MAX_BARRIER_FREE_DEPTH + 1`; Step 3 block-set sizing decides the real MoE/TP value.
-- [ ] **No MoE-specific `BlockClass` ids in Step 2** — keep the substrate generic: `Legacy = 0` plus a
-  couple of generic dummy kinds for the transition test. The MoE-transformer node-kinds
-  (AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead) are **SDK-registered by the 5b MoE
-  client**, not hardcoded into the core enum now (decision: Step 2 = generic pipeline substrate, ready for
-  a realization without editing TAPID core). No daemon branches on any id.
-- [ ] Recombine destination (origin=zig-zag / forward device) and owner-group id are load-time deployment
-  attributes (`DestRoute` addressing), not a substrate mode. Step 2 may reserve a flag/table hook; concrete
-  encoding can stay 5b SOP/program metadata until needed.
-- [ ] Add `PipelineProgram.entry_pc`; feeder stamps admitted terminal input blocks with it.
-- [ ] Add `TERMINAL` / `TERMINAL_META` flags (bit0/bit1; rest reserved); terminal/output-head is a real
-  node-kind with a real SOP.
-- [ ] `SetProgramPayload` as a small section list (`RepeatBlock` sections and/or tiny flat-tail sections);
-  `static_assert(<= CMD_PAYLOAD_BYTES)`;
+### A. Types — DONE
+- [x] `Step` + `PipelineProgram` (`steps[MAX_PROGRAM_STEPS]`) in `buffer_types.cuh`; **`uint32_t pc`**
+  on `DataBlock` (default `INVALID_PC`; authoritative only once stamped).
+- [x] Raise `MAX_BLOCK_CLASS` 16→64.
+- [x] Track `N_WORK_SLABS` retuning: kept at Step-1 minimum `MAX_BARRIER_FREE_DEPTH + 1`; real MoE/TP
+  value is Step-3 block-set sizing (noted, no change needed in Step 2).
+- [x] **No MoE-specific `BlockClass` ids** — `Legacy = 0` + generic `TestA`/`TestB`. No daemon branches on id.
+- [x] Recombine destination / owner-group id are load-time deployment attributes — reserved (no concrete
+  encoding added; stays 5b SOP/program metadata).
+- [x] `PipelineProgram.entry_pc`; feeder stamps it via `ActiveProgramEntryPc()`.
+- [x] `STEP_FLAG_TERMINAL` / `STEP_FLAG_TERMINAL_META` (bit0/bit1; rest reserved).
+- [x] `SetProgramPayload` folded section list (`ProgramSection` Repeat/Flat) + `static_assert`s;
   `HostCommandType::SetProgram`.
 
 ### B. Lookup + stamp
-- [ ] Device `program[pc] -> {node_kind, layer_idx, next_pc, flags}` resolve.
-- [ ] JobIssuer: resolve `steps[pc]`, compute default `pc' = next_pc`, apply SOP output-PC policy
-  (`DefaultNext` or `RecirculateCurrent`), and stamp sink `pc_out` in `InitOutBuffer` (+ cache
-  node_kind/layer_idx).
-- [ ] **Meta-pool selection rides `steps[pc_out].flags`:** `TERMINAL_META` → claim sink from the pinned-DRAM
-  terminal pool; else the HBM work pool (Step 1 §3c). Gate the unconditional `term_out` fetch on the flag.
-- [ ] TERMINAL step → route sink to output path (not re-queued).
-- [ ] Successor-advance correctness (`pc → next_pc`; terminate on TERMINAL). No layer counter.
+- [x] Device `program[pc]` resolve — `ReadProgramStep` (seqlock single-step).
+- [x] JobIssuer resolves `steps[pc]`, computes default `pc' = next_pc`, stamps sink `pc_out` (+ cache
+  node_kind/layer_idx) via `StampOutputPc` (additive into the issue; `RecirculateCurrent` is the reserved
+  Step-3 policy).
+- [ ] **Meta-pool fetch gating** (`TERMINAL_META`→`term_out` vs `work_pool` at claim) — the flag is
+  stamped + classified; the fetch-side gate is part of the execution loop (REMAINING).
+- [x] TERMINAL step classified (`STEP_FLAG_TERMINAL` → not re-queued); successor `pc_out` = own pc.
+- [~] Successor-advance: `pc' = next_pc` computed + stamped; full multi-step advancement via per-step
+  re-entry circulation is REMAINING (execution loop).
 
-### C. Host load path
-- [ ] Host `SetProgram` command (extend `HostCommandType`); versioned (D2.2); folded `RepeatBlock` unrolled
-  at load (folded inline payload + device unroll — decided).
-- [ ] Maintain host-side accepted-program snapshot; mark active only after all devices acknowledge
-  `SetProgram`, then publish the active `entry_pc` to every `DeviceAgent` feeder. On malformed payload or
-  partial ack, keep the previous active snapshot/entry unchanged.
+### C. Host load path — DONE
+- [x] Host `SetProgram` command; versioned (D2.2); folded sections unrolled device-side in `ApplySetProgram`.
+- [x] Host-side accepted snapshot; entry published to every `DeviceAgent` feeder only after all-device ack;
+  malformed/partial leaves the previous snapshot+entry unchanged (order: publish before unblock).
 
-### D. Snapshot generalization + validation
-- [ ] Program snapshot reader (resolve-single-step `program[pc]` under the seqlock; mirror `ReadPipelineSnapshot`).
-- [ ] Load-time validation (active): registered `node_kind`, in-range `next_pc`, terminal-reachable,
-  **unroll-overflow** (`base_layer + (count-1)·layer_stride ≤ 0xFFFF`; unrolled `n_steps ≤ MAX_PROGRAM_STEPS`);
-  `K_max ≥ 1` is an **inert stub** (real gate needs Step-3 block-sets).
-- [ ] **Reader scope:** resolve-single-step under seqlock is torn-free and sufficient under the §6.6
+### D. Snapshot generalization + validation — DONE
+- [x] Program reader (resolve-single-step `program[pc]` under seqlock) — `ReadProgramStep`.
+- [x] Load-time validation (active): registered `node_kind`, in-range `next_pc`, terminal-reachable,
+  unroll-overflow (layer + n_steps); `K_max ≥ 1` inert stub. Shared `ValidateAndUnrollProgram`.
+- [x] **Reader scope:** resolve-single-step under seqlock is torn-free and sufficient under the §6.6
   quiesced-swap contract: live `SetProgram` is allowed, but admission is blocked, queued inputs are
   voided/rejected, and old-program work drains before the new program can run. A future true hot-swap mode
   that overlaps old/new programs would need a full per-batch `steps[]` snapshot or a program-version
   handle carried with the block.
-- [ ] **Coexistence precedence:** `program` non-null wins → else `pipeline` stage-list → else Legacy
-  fallback; preserve the Legacy regression path.
+- [~] **Coexistence precedence:** `program`/`pipeline`/Legacy all present; `cfg.program` wired + decoder
+  guard accepts program-only; output-PC stamp gated on `program != nullptr`. The full JobIssuer *issue-source*
+  precedence branch (program-path fetch) is part of the execution loop (REMAINING). Legacy path verified
+  intact (`make all` green).
 
-### E. Cross-device + update coherence (reserve only)
-- [ ] Document the replicated-program invariant; every bootstrap load or quiesced runtime install loads the
-  same `steps[]` on every device in the group.
-- [ ] Reserve the global-quiesce hook for runtime swap. Swap is live control-plane work (no recompile, no
-  service restart), but Step 2 does not implement the full drain controller.
-- [ ] Record the Recombine trigger boundary: the destination-side Recombine SOP (driven by arrived
+### E. Cross-device + update coherence (reserve only) — DONE
+- [x] Replicated-program invariant: `set_program` installs the same `steps[]` on every device in the group.
+- [x] Reserve the global-quiesce hook: `set_program` reuses `BlockInputAdmission`/`WaitAcceptedInputDrained`;
+  no new drain controller built.
+- [x] Record the Recombine trigger boundary: the destination-side Recombine SOP (driven by arrived
   `ContribBlock`s) sums into a `B_FILLING` accumulator and publishes a fresh stamped `B_READY` output on
   scoreboard completion; Step 2 advancement remains stamped-`pc` + `B_READY` pull, with default advance or
   SOP-declared recirculation for retry carriers. No retained/`B_RESERVED` block (D1.15).
 
 ### F. Scheduling modes + admission
-- [ ] Two-level unblock (D2.10): cross-node advancement rides `B_READY` + JobIssuer pull; waitlist stays
-  intra-ScoreBoard. No new cross-ScoreBoard dep structure.
-- [ ] `sched_mode ∈ {T, L, P}` in `RuntimeConfig`, **default `T`** + `ConfigField` entry (runtime-switchable
-  via `UpdateConfig`). Replace the current blanket `payload.value == 0` rejection in `ApplyUpdateConfig`
-  with per-field validation so `SchedMode::T == 0` is accepted while invalid mode `3` rejects.
-- [ ] **Credit admit/release wiring** (Step 1 §3d): home is `DeviceConfig.credits`
-  (**device_config.cuh:104**) — **already allocated + initialized to `N_TERMINAL` in R1–R7**
-  (`device_agent.cu:653-658`, wired `cfg.credits` at `host_scheduler.cu:86`). Step 2 only adds the
-  **call sites**: JobIssuer admits stage-0 via `uint32_t prev = credits->fetch_sub(1); if (prev > 0)`
-  (else `fetch_add(1)` to undo + back off — **`> 0` not `>= 0`**, unsigned underflow guard); SBW
-  `fetch_add(1)` on batch-complete; `ApplySetProgram` resets to `K_MAX_STUB = N_TERMINAL` at load. Real
-  `K_max` compute waits for Step-3 block-sets; atom + plumbing are real so Modes T/L are bounded.
-- [ ] **Mode T** — drain-priority fetch (highest-`pc` `B_READY`); inflight ≤ `K_max`.
-- [ ] **Mode L** — traced single-batch follow; admit no second batch until terminal.
-- [ ] **Mode P — spec-only; implementation deferred to 5b** (leaving boundary `DeviceScatter` does not
-  exist in Step 2). Reserve the enum value; no detector code, no Mode-P test here.
+- [x] Two-level unblock (D2.10): unchanged — cross-node advancement rides `B_READY` + JobIssuer pull;
+  waitlist stays intra-ScoreBoard. No new cross-ScoreBoard dep structure added.
+- [x] `sched_mode ∈ {T, L, P}` in `RuntimeConfig`, default `T` + `ConfigField::SchedMode`; `ApplyUpdateConfig`
+  per-field validation (blanket `value==0` reject removed; `SchedMode::T==0` accepted, mode `>2` rejected).
+- [x] **Credit admit/release wiring**: JobIssuer admits stage-0 via `uint32_t prev = credits->fetch_sub(1);
+  if (prev > 0)` (else `fetch_add(1)` undo — `> 0` not `>= 0`); SBW `fetch_add(1)` on batch-complete;
+  `ApplySetProgram` resets to `K_MAX_STUB`. Real `K_max` is Step-3.
+- [ ] **Mode T** — drain-priority highest-`pc` fetch — REMAINING (execution loop).
+- [ ] **Mode L** — traced single-batch follow — REMAINING (execution loop).
+- [x] **Mode P — spec-only**: enum value reserved; no detector code, no Mode-P test (correct for Step 2).
 
 ### G. Builder + Tests
-- [ ] `include/tapid/pipeline.cuh` — minimal host `PipelineBuilder` (pulled forward from Step 6; data only,
-  no megakernel link). NOT `REGISTER_SOP`/`REGISTER_WORKER_OP`.
-- [ ] `include/pipeline_validate.cuh` — `ValidateAndUnrollProgram` (`__host__ __device__`, pure); the one
-  validator shared by device install, host fail-fast, and Gate A1.
-- [ ] **Gate A (host, no GPU):** A1 validation rejection (out-of-range `next_pc`/unregistered `node_kind`/
-  non-terminal cycle/unroll-overflow → `InvalidPayload`); A2 folded-replay unroll == explicit; A3 payload
-  ABI (`sizeof(Step)==12`, `SetProgramPayload ≤ CMD_PAYLOAD_BYTES`, builder round-trip); A4 seqlock
-  odd/even logic; A5 host control-plane state (bad payload/partial ack leaves accepted snapshot and feeder
-  entry cache unchanged; full ack updates both; `update_config(SchedMode::T)` accepts value `0`).
-- [ ] **Gate B (device, `pipeline-test`):** B1 transition (feeder stamps `entry_pc`, then pc-stamp/advance/
-  TERMINAL + `out = in + expert_value` + label-to-slot); B2 meta-pool (`pool_id` from trace); B3 seqlock
-  install/read safety (quiesced-swap only — no in-flight hot swap); B4 Mode T/L on the issue-trace (NOT
-  wall-clock); B5 block-conflict freedom (CAS exclusivity); B6 Legacy regression (`make tapid-test`).
-- [ ] **Trace instrumentation:** `DeviceConfig.trace` ring + atomic index (behind
-  `TAPID_TEST_PIPELINE_TRACE`); JobIssuer + SBW append; test `cudaMemcpy` D→H and replays.
-- [ ] **Deferred (do NOT patch in Step 2):** credit bounding → Step 3 M2; Mode P → 5b; real ABI
-  integration → bring-up vertical slice (Step 3 gate-zero).
-- [ ] `Makefile` target `pipeline-test`.
+- [x] `include/tapid/pipeline.cuh` — host `PipelineBuilder` (data only, no megakernel link). NOT `REGISTER_*`.
+- [x] `include/pipeline_validate.cuh` — `ValidateAndUnrollProgram` (`__host__ __device__`, pure); shared by
+  device install, host fail-fast, Gate A1.
+- [x] **Gate A (host, no GPU) = 10/10 PASS** (docker, CPU): A1 validation rejection (all 6 cases); A2
+  folded-replay unroll == explicit; A3 payload ABI + builder round-trip; A4 seqlock odd/even/torn.
+  (A5 host control-plane needs the daemon harness + GPU — folds into Gate B on L20X-4.)
+- [ ] **Gate B (device, `pipeline-test`)** — REMAINING (needs L20X-4): B1 transition, B2 meta-pool, B3
+  seqlock install/read, B4 Mode T/L issue-trace, B5 block-conflict, B6 Legacy regression. Harness currently
+  SKIPs cleanly when no device present.
+- [ ] **Trace instrumentation:** `DeviceConfig.trace` ring + atomic index — REMAINING (with Gate B).
+- [x] **Deferred (correctly NOT patched):** credit bounding → Step 3 M2; Mode P → 5b; real ABI integration
+  → bring-up vertical slice (Step 3 gate-zero).
+- [x] `Makefile` target `pipeline-test`.
 
 ### H. Verify on node
-- [ ] `make pipeline-test ARCH=sm_89 && ./build/pipeline_test` → PASS.
+- [x] Docker compile (`sm_80`): `make tapid` / `make all` / `make pipeline-test` / `make datablock-test`
+  all green; Gate A 10/10.
+- [ ] L20X-4: `make pipeline-test ARCH=sm_89 && ./build/pipeline_test` (Gate B) + `make tapid-test` — REMAINING.
 - [ ] Record commit + node result (correct node = **L20X-4**).
 
 ## Notes

@@ -48,22 +48,68 @@ __device__ HostCommandResult ApplySetPipeline(const SetPipelinePayload& payload)
     return HostCommandResult::Ok;
 }
 
+// Step 2 — install a flat pc-program. Validate + unroll via the shared authority (same rules
+// as the host fail-fast + Gate A1), then publish steps[] under the SAME seqlock as ApplySetPipeline.
+// Resets credits to K_MAX_STUB on success. DESIGN_step2 §6 / IMPLEMENT_step2 §8.
+__device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
+{
+    PipelineProgram* program = d_config.program;
+    if (program == nullptr) return HostCommandResult::InvalidPayload;
+
+    // Validate + unroll BEFORE the write window — the live program is untouched on rejection.
+    // ProgramUnroll is ~6 KB; it lives in this single decoder thread's local memory.
+    ProgramUnroll unroll;
+    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll);
+    if (vr != HostCommandResult::Ok) return vr;
+
+    // Seqlock writer (mirror ApplySetPipeline): odd → fence → write → fence → even.
+    uint32_t version = program->version.load(cuda::memory_order_acquire);
+    if (version & 1u) version++;
+    program->version.store(version + 1u, cuda::memory_order_release);
+    __threadfence_system();
+
+    program->entry_pc = unroll.entry_pc;
+    program->n_steps  = unroll.n_steps;
+    for (uint32_t i = 0; i < unroll.n_steps; i++) {
+        program->steps[i] = unroll.staging[i];
+    }
+
+    __threadfence_system();
+    program->version.store(version + 2u, cuda::memory_order_release);
+
+    // Reset admission credit to the program-specific stub (real K_max is Step 3).
+    if (d_config.credits != nullptr) {
+        d_config.credits->store(K_MAX_STUB, cuda::memory_order_release);
+    }
+    return HostCommandResult::Ok;
+}
+
 __device__ HostCommandResult ApplyUpdateConfig(const UpdateConfigPayload& payload)
 {
     RuntimeConfig* rc = d_config.rt_cfg;
     if (rc == nullptr) return HostCommandResult::InvalidPayload;
-    if (payload.value == 0u) return HostCommandResult::InvalidPayload;
+    // Step 2: per-field validation. The old blanket `value == 0 → Invalid` would reject
+    // SchedMode::T (== 0), the default mode; positive-only numeric knobs keep their guard
+    // inside their own case.
     switch (payload.field) {
         case ConfigField::HotspotSbThreshold:
+            if (payload.value == 0u) return HostCommandResult::InvalidPayload;
             rc->hotspot_sb_threshold = payload.value; break;
         case ConfigField::NanosleepPollDelayNs:
+            if (payload.value == 0u) return HostCommandResult::InvalidPayload;
             rc->nanosleep_poll_delay_ns = payload.value; break;
         case ConfigField::NanosleepSlotWaitNs:
+            if (payload.value == 0u) return HostCommandResult::InvalidPayload;
             rc->nanosleep_slot_wait_ns = payload.value; break;
         case ConfigField::ProviderIdleRetractIters:
+            if (payload.value == 0u) return HostCommandResult::InvalidPayload;
             rc->provider_idle_retract_iters = payload.value; break;
         case ConfigField::OmniRetryLimit:
+            if (payload.value == 0u) return HostCommandResult::InvalidPayload;
             rc->omni_retry_limit = payload.value; break;
+        case ConfigField::SchedMode:
+            if (payload.value > 2u) return HostCommandResult::InvalidPayload;  // {0=T,1=L,2=P}
+            rc->sched_mode = (SchedMode)payload.value; break;
         default:
             return HostCommandResult::InvalidPayload;
     }
@@ -121,6 +167,8 @@ __device__ HostCommandResult DecodeHostCommand(HostCommand& cmd)
         return ApplyUpdateDirective(*reinterpret_cast<const UpdateDirectivePayload*>(cmd.payload));
     case HostCommandType::UpdateConfig:
         return ApplyUpdateConfig(*reinterpret_cast<const UpdateConfigPayload*>(cmd.payload));
+    case HostCommandType::SetProgram:
+        return ApplySetProgram(*reinterpret_cast<const SetProgramPayload*>(cmd.payload));
     default:
         return HostCommandResult::InvalidType;
     }
@@ -131,7 +179,8 @@ __device__ void HostCommandDecoder()
     const ThreadLayout t = LinearThreadLayout();
 
     while (ShouldRun()) {
-        if (t.linear_id == 0 && d_config.hcq != nullptr && d_config.pipeline != nullptr) {
+        if (t.linear_id == 0 && d_config.hcq != nullptr &&
+            (d_config.pipeline != nullptr || d_config.program != nullptr)) {
             for (uint32_t i = 0; i < CMD_QUEUE_DEPTH; i++) {
                 HostCommand& cmd = d_config.hcq->slots[i];
                 if (cmd.ready.load(cuda::memory_order_acquire) != 1u) {

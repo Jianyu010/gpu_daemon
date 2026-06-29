@@ -108,6 +108,8 @@ DeviceAgent::~DeviceAgent()
     cudaFree(d_work_contrib_);
     cudaFree(d_work_valid_);
     if (d_credits_) cudaFree(d_credits_);
+    if (d_program_) cudaFree(d_program_);          // Step 2 HBM program
+    if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
     printf("[Host] data substrate arenas/pools freed\n");
     cudaFree(d_tib_);
     cudaFree(d_tob_);
@@ -658,6 +660,20 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] admission credit field reserved\n");
 
+    // Phase 5a Step 2 — flat pc-program (HBM execution authority + host readback mirror).
+    // Zero-init: version=0, n_steps=0 (→ JobIssuer falls through to pipeline/Legacy until SetProgram),
+    // entry_pc=INVALID_PC. ApplySetProgram installs the real steps[] under the seqlock.
+    {
+        CUDA_CHECK(cudaMalloc(&d_program_, sizeof(PipelineProgram)));
+        CUDA_CHECK(cudaMemset(d_program_, 0, sizeof(PipelineProgram)));
+        uint32_t inval = INVALID_PC;
+        CUDA_CHECK(cudaMemcpy(&d_program_->entry_pc, &inval, sizeof(uint32_t), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMallocHost(&h_program_, sizeof(PipelineProgram)));
+        memset(h_program_, 0, sizeof(PipelineProgram));
+        h_program_->entry_pc = INVALID_PC;
+    }
+    printf("[DeviceMemAlloc] pc-program allocated (HBM + host mirror)\n");
+
     // Phase 4 RuntimeConfig — HBM, seeded once from config.cuh compile-time defaults.
     {
         CUDA_CHECK(cudaMalloc(&d_rt_cfg_, sizeof(RuntimeConfig)));
@@ -667,6 +683,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.nanosleep_slot_wait_ns      = NANOSLEEP_SLOT_WAIT_NS;
         h_rt.provider_idle_retract_iters = PROVIDER_IDLE_RETRACT_ITERS;
         h_rt.omni_retry_limit            = (uint32_t)OMNI_RETRY_LIMIT;
+        h_rt.sched_mode                  = SchedMode::T;   // Step 2 default: throughput
 #ifdef TAPID_TEST_COORD
         h_rt.test_coord_inject           = 0u;
 #endif

@@ -45,6 +45,9 @@ struct DeviceConfig {
 
     // Phase 3 runtime pipeline state — pinned-mapped host/device shared control plane
     PipelineDescriptor* pipeline;
+    // Phase 5a Step 2: flat pc-program (HBM, versioned — D2.2). Coexists with `pipeline`;
+    // JobIssuer picks exactly one by precedence (program → pipeline → Legacy). nullptr until SetProgram.
+    PipelineProgram*    program;
     HostCommandQueue*   hcq;
     BatchContext*       batch_ctx;  // defined now for Phase 4 dynamic routing
 

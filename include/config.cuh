@@ -59,8 +59,22 @@ static const size_t TOKEN_COL_CAP         = EXPERT_DIM_1;                  // fi
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
 static const size_t MAX_EXPERTS_PER_LAYER = 128;
-// BlockClass namespace cap — fixed in Step 2; placeholder reservation here.
-static const size_t MAX_BLOCK_CLASS       = 16;
+// BlockClass (node-kind) registry cap — sizes the Step-3 SopFor table (distinct *kinds*).
+// Step 2 raises the Step-1 placeholder (16) to the design registry cap (64). DESIGN_step2 §4.
+static const size_t MAX_BLOCK_CLASS       = 64;
+
+// --- Phase 5a Step 2: Pipeline (flat pc-program) ---
+// Different axis from MAX_BLOCK_CLASS: this bounds the unrolled program *positions*
+// (Σ nodes over all layers), not distinct kinds. DESIGN_step2 §4.
+static const size_t   MAX_PROGRAM_STEPS    = 512;          // unrolled steps[] cap (MAX_LAYERS · nodes/layer)
+static const uint32_t INVALID_PC           = 0xFFFFFFFFu;  // unstamped DataBlock.pc sentinel (traps a bad fetch)
+// SetProgramPayload folded section-list caps. Pinned so sizeof fits CMD_PAYLOAD_BYTES (328):
+// 8 (header) + MAX_PROGRAM_SECTIONS · 96 (each ProgramSection: 12B padded header + 7·12B Steps).
+static const size_t   MAX_SECTION_STEPS    = 7;            // steps in one section body
+static const size_t   MAX_PROGRAM_SECTIONS = 3;            // sections per SetProgramPayload
+// Admission credit bootstrap stub (Step 1 §3d). Real K_max needs Step-3 per-SOP block-sets;
+// until then credits seed to N_TERMINAL so the Legacy fallback admits before any program load.
+static const uint32_t K_MAX_STUB           = (uint32_t)N_TERMINAL;
 // WeightPool HBM capacity cap (ABI reservation; real value from the loader in Phase 5.2).
 static const size_t WEIGHT_POOL_CAP_BYTES = MATRIX_BYTES * N_LOCAL_EXPERT_PER_DEVICE;
 

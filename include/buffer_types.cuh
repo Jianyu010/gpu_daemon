@@ -86,6 +86,45 @@ struct PipelineDescriptor {
     StageDirective stages[MAX_PIPELINE_STAGES]{};
 };
 
+// ====================================================================
+// Phase 5a · Step 2 — Pipeline (flat pc-program). DESIGN_step2_pipeline.md §4.
+//
+// Generalizes the single linear PipelineDescriptor into a flat, pc-indexed
+// program of per-step node-kinds. The per-step "how" moves to SOP (Step 3).
+// node_kind = recurring kind (= one SOP); pc = position in the flat program.
+// ====================================================================
+
+// Pipeline node kind = SOP key (the old "BlockClass"). Step 2 keeps it generic:
+// Legacy (shipped) + two generic dummy kinds for the transition test. The MoE
+// node-kinds (AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead) are
+// SDK-registered by the first 5b MoE client, NOT hardcoded here. No daemon
+// branches on any id. uint16_t ⇒ MAX_BLOCK_CLASS bounds the registry.
+enum class BlockClass : uint16_t { Legacy = 0, TestA = 1, TestB = 2 };
+
+// Step.flags bits (bit0/bit1 active in Step 2; rest reserved for 5b predicate-ref etc.).
+static const uint8_t STEP_FLAG_TERMINAL      = 0x1u;  // produced block is not re-queued into the program
+static const uint8_t STEP_FLAG_TERMINAL_META = 0x2u;  // sink claimed from the host-output (pinned-DRAM) pool
+
+struct Step {
+    BlockClass node_kind;   // SOP key (= old BlockClass / pipeline node kind)
+    uint16_t   layer_idx;   // weight binding (WeightRef.layer_idx); ≤65535 layers
+    uint32_t   next_pc;     // successor index; default pc+1; non-linear branches allowed
+    uint8_t    flags;       // STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; rest reserved
+    uint8_t    _rsvd[3];    // explicit pad → no implicit padding; documents the 12-byte ABI
+};
+// node_kind(2)+layer_idx(2)+next_pc(4)+flags(1)+pad(3) = 12. BlockClass is uint16_t (NOT 1B);
+// do not #pragma pack — packing to 9 would misalign next_pc (bad for GPU loads). DESIGN_step2 §4.
+static_assert(sizeof(Step) == 12, "Step is the fixed pc-program ABI (12 bytes)");
+
+struct PipelineProgram {
+    cuda::atomic<uint32_t, cuda::thread_scope_system> version{0};  // SAME seqlock as PipelineDescriptor
+    uint32_t entry_pc{INVALID_PC};       // feeder stamps newly admitted terminal-input blocks with this
+    uint32_t n_steps{0};
+    Step     steps[MAX_PROGRAM_STEPS]{}; // flat, pc-indexed; unrolled from the section list at load
+};
+
+enum class SchedMode : uint8_t { T = 0, L = 1, P = 2 };   // T=throughput(default), L=latency, P=pipelined(5b)
+
 // HBM-resident runtime parameters. GPU code reads; host writes via UPDATE_CONFIG command.
 struct RuntimeConfig {
     uint32_t hotspot_sb_threshold;        // default: HOTSPOT_SB_THRESHOLD
@@ -93,6 +132,7 @@ struct RuntimeConfig {
     uint32_t nanosleep_slot_wait_ns;      // default: NANOSLEEP_SLOT_WAIT_NS
     uint32_t provider_idle_retract_iters; // default: PROVIDER_IDLE_RETRACT_ITERS
     uint32_t omni_retry_limit;            // default: OMNI_RETRY_LIMIT
+    SchedMode sched_mode;                 // Step 2: T (default) / L / P; runtime-switchable via UpdateConfig
 #ifdef TAPID_TEST_COORD
     // Test-only: host writes 1 to ask the CoordRequester to post one TestEcho request.
     // The requester resets it to 0 after posting. Compiled out of production builds.
@@ -112,6 +152,7 @@ enum class ConfigField : uint32_t {
     NanosleepSlotWaitNs     = 2,
     ProviderIdleRetractIters = 3,
     OmniRetryLimit          = 4,
+    SchedMode               = 5,   // Step 2: select RuntimeConfig.sched_mode (value ∈ {0=T,1=L,2=P})
 };
 
 struct UpdateConfigPayload {
@@ -127,6 +168,7 @@ enum class HostCommandType : uint32_t {
     SetPipeline = 1,
     UpdateDirective = 2,
     UpdateConfig = 3,
+    SetProgram = 4,   // Step 2: install a flat pc-program (folded section list)
 };
 
 enum class HostCommandResult : uint32_t {
@@ -151,6 +193,34 @@ static_assert(sizeof(SetPipelinePayload) == 324,
               "D8 expects 4 + 16 * sizeof(StageDirective) bytes");
 static_assert(sizeof(SetPipelinePayload) <= CMD_PAYLOAD_BYTES,
               "SET_PIPELINE payload must fit in HostCommand payload");
+
+// Step 2 SetProgram payload — a folded section list (DESIGN_step2 §6.1). A section is either a
+// RepeatBlock (tag=1: body × count with per-repeat layer stride) or a FlatTail (tag=2: literal steps).
+// ApplySetProgram unrolls the sections into PipelineProgram.steps[] at load.
+enum SectionTag : uint8_t { SECTION_REPEAT = 1, SECTION_FLAT = 2 };
+
+struct ProgramSection {
+    uint8_t  tag;            // SectionTag
+    uint8_t  n_steps;        // active entries in steps[] (≤ MAX_SECTION_STEPS)
+    uint16_t base_layer;     // RepeatBlock: layer_idx of repeat 0 (FlatTail: 0)
+    uint16_t layer_stride;   // RepeatBlock: per-repeat layer increment (FlatTail: 0)
+    uint16_t _pad;
+    uint32_t count;          // RepeatBlock: number of repeats (FlatTail: 1)
+    Step     steps[MAX_SECTION_STEPS];
+};
+// header 1+1+2+2+2+4 = 12 (Step is align-4) + 7·12 = 96 bytes/section.
+static_assert(sizeof(ProgramSection) == 96, "ProgramSection ABI (12 header + 7·12 steps)");
+
+struct SetProgramPayload {
+    uint32_t       entry_pc;
+    uint8_t        n_sections;       // ≤ MAX_PROGRAM_SECTIONS
+    uint8_t        _pad[3];
+    ProgramSection sections[MAX_PROGRAM_SECTIONS];
+};
+static_assert(sizeof(SetProgramPayload) == 8 + (int)MAX_PROGRAM_SECTIONS * 96,
+              "SetProgramPayload = 8 header + MAX_PROGRAM_SECTIONS·96");
+static_assert(sizeof(SetProgramPayload) <= CMD_PAYLOAD_BYTES,
+              "SET_PROGRAM payload must fit in HostCommand payload");
 
 struct HostCommand {
     HostCommandType type{HostCommandType::None};
@@ -183,7 +253,7 @@ enum BufferStatus {
 // (Step 3), not baked into the type. See DESIGN_step1_data_substrate.md §2.
 // ====================================================================
 
-enum class BlockClass : uint16_t { Legacy = 0 /* Step 8 (first MoE client) SDK-registers AttnIn, NormRoute, Dispatch, ExpertIngress, CombineIn, OutputHead; Step 2 keeps the enum generic (generic dummy kinds only) */ };
+// BlockClass (pipeline node kind) is defined up with the Step-2 Pipeline types.
 
 // Claim-time role only: Source=read input, Sink=write output, Scratch=temp workspace,
 // Pinned=retained input/residual held past normal Source cleanup.
@@ -231,8 +301,11 @@ struct DataBlock {
     uint32_t token_row_n;            // current logical rows  — updated at claim/stamp (§5)
     uint32_t token_col_n;            // current logical cols  — updated at claim/stamp (§5)
 
-    BlockClass block_class{BlockClass::Legacy};   // program counter (Step 2 drives transitions)
-    uint16_t   layer_idx{0};
+    BlockClass block_class{BlockClass::Legacy};   // CACHE of program[pc].node_kind (Step 2)
+    uint16_t   layer_idx{0};                       // CACHE of program[pc].layer_idx (Step 2)
+    uint32_t   pc{INVALID_PC};                      // Step 2 ADVANCEMENT AUTHORITY. Authoritative only once
+                                                    //   STAMPED (feeder writes entry_pc; InitOutBuffer writes
+                                                    //   pc' on a sink) BEFORE B_READY. Sentinel traps a bad fetch.
 
     uint32_t   expert_id;            // gather key on the receiver (Step 8)
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)

@@ -121,6 +121,11 @@ public:
     HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
     PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
     PipelineDescriptor* GetHostPipeline()      const { return h_pipeline_; }  // pinned-mapped, host-readable
+    PipelineProgram*    GetDeviceProgram()     const { return d_program_; }   // Step 2: HBM execution authority
+    PipelineProgram*    GetHostProgram()       const { return h_program_; }   // Step 2: host readback mirror
+    // Step 2 feeder active-entry cache (host-side). Set after all-device ack; read in DrainTokenQueue.
+    void     SetActiveProgramEntryPc(uint32_t pc) { active_entry_pc_.store(pc, std::memory_order_release); }
+    uint32_t ActiveProgramEntryPc() const { return active_entry_pc_.load(std::memory_order_acquire); }
     RuntimeConfig*      GetDeviceRtCfg()       const { return d_rt_cfg_; }
     HostCommandQueue*   GetDeviceHCQ()        const { return d_hcq_; }
     BatchContext*       GetDeviceBatchContext() const { return d_batch_ctx_; }
@@ -253,6 +258,13 @@ private:
     // Phase 3 control plane — pinned-mapped host/device shared memory
     PipelineDescriptor* h_pipeline_{nullptr};
     PipelineDescriptor* d_pipeline_{nullptr};
+    // Phase 5a Step 2 — flat pc-program (HBM cudaMalloc, NOT pinned). h_program_ is a host-side
+    // readback/validation mirror; d_program_ is the device execution authority.
+    PipelineProgram*    h_program_{nullptr};
+    PipelineProgram*    d_program_{nullptr};
+    // Host-side feeder active-entry cache: stamped onto admitted terminal-input blocks. Set by
+    // HostScheduler::set_program ONLY after all devices ack (IMPLEMENT_step2 §18). INVALID_PC → Legacy path.
+    std::atomic<uint32_t> active_entry_pc_{INVALID_PC};
     HostCommandQueue*   h_hcq_{nullptr};
     HostCommandQueue*   d_hcq_{nullptr};
     BatchContext*       h_batch_ctx_{nullptr};
