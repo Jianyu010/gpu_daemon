@@ -11,10 +11,12 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <vector>
 
 #include <cuda_runtime.h>
 
 #include "config.cuh"
+#include "data_substrate.cuh"
 #include "device_agent.cuh"
 #include "host_scheduler.cuh"
 #include "result_store.cuh"
@@ -128,8 +130,9 @@ void DeviceAgent::DrainTokenQueue()
             if (check_drain()) { discarded = true; break; }
             bool found = false;
             for (auto& ti : h_tib_) {
-                if (ti->status.load(cuda::memory_order_acquire) == B_CLEANED) {
-                    ti->status.store(B_FILLING, cuda::memory_order_release);
+                BufferStatus expected = B_CLEANED;
+                if (ti->status.compare_exchange_strong(expected, B_FILLING,   // R7: CAS claim (was load+store)
+                        cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
                     cudaMemcpy(ti->matrix, req.data.data(),
                                req.data.size() * sizeof(float),
                                cudaMemcpyHostToDevice);
@@ -138,6 +141,18 @@ void DeviceAgent::DrainTokenQueue()
                     ti->token_col_n = N_TOKEN_BUFFER;
                     ti->expert_id   = req.expert_hint;
                     ti->request_id  = req.request_id;
+                    // R7: stamp per-row token identity at model ingest (D1.8). seq_id from the request id
+                    //   (one sequence per terminal block today); pos = row index. The token_id arena is
+                    //   device HBM, so stage on host + copy. n_rows_meta was set at allocation.
+                    if (ti->token_id) {
+                        std::vector<TokenId> stage(ti->token_row_n);
+                        for (uint32_t r = 0; r < ti->token_row_n; ++r) {
+                            stage[r].seq_id = (uint64_t)req.request_id;
+                            stage[r].pos    = r;
+                        }
+                        cudaMemcpy(ti->token_id, stage.data(),
+                                   (size_t)ti->token_row_n * sizeof(TokenId), cudaMemcpyHostToDevice);
+                    }
                     ti->status.store(B_READY, cuda::memory_order_release);
                     found = true;
                     break;
@@ -165,7 +180,7 @@ void DeviceAgent::MonitorAndMoveDataToHost()
             if (this_to->status.load(cuda::memory_order_acquire) == B_READY) {
                 this_to->status.store(B_INUSE, cuda::memory_order_release);
                 MoveDataToHost(this_to->matrix, BUFFER_SIZE, this_to->request_id);
-                this_to->status.store(B_CLEANED, cuda::memory_order_release);
+                SubstrateReleaseToCleaned(this_to);
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));

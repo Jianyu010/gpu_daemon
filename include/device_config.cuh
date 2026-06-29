@@ -91,12 +91,13 @@ struct DeviceConfig {
     float*             peer_work_arena[N_DEVICES];
 
     // Sidecar arenas (per pool) — row-parallel to matrix; reserved Step 1, populated Step 8.
-    // TODO(p5a-doc-refactor): BackRoute->DestRoute, *backroute->*dest_route; add contrib_count + `valid`
-    //   occupancy arenas (see buffer_types.cuh canonical TODO).
-    BackRoute*         term_in_backroute;
+    DestRoute*         term_in_dest_route;
     TokenId*           term_in_tokenid;
-    BackRoute*         work_backroute;
+    ContribCount*      term_in_contrib;     // R2: per-row Recombine counter arena (terminal pool); inert until 5b
+    DestRoute*         work_dest_route;
     TokenId*           work_tokenid;
+    ContribCount*      work_contrib;        // R2: per-row Recombine counter arena (work pool); inert until 5b
+    uint8_t*           work_valid;          // R3: per-row occupancy arena (work pool only); byte-per-row; inert until 5b
 
     // Admission credit (§3d, D1.7) — RESERVED inert in Step 1. Admit/release wiring,
     // K_max compute, and the load-time assert land with the Pipeline/SOP (Step 2/3).

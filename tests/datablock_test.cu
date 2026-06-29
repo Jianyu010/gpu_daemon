@@ -9,7 +9,7 @@
 //   3. MoE-fill / re-batch  — N_BATCH_ROW rows regrouped across N_EXPERTS slabs of SLAB_ROWS;
 //                             count bump-cursor fills; overflow past SLAB_ROWS rolls to next window; rows conserved.
 //   4. Host-meta zero-copy  — pinned-mapped DRAM status rotates with no cudaMemcpy of status; matrix stays HBM.
-//   5. Sidecar preservation — BackRoute + TokenId copied under the same row permutation; stale slot_epoch rejected.
+//   5. Sidecar preservation — DestRoute + TokenId copied under the same row permutation; stale slot_epoch rejected.
 //   6. Single-shot peer decode — peer BlockRef address from arena-base table + arithmetic alone (no remote read).
 
 #include <cstdio>
@@ -232,14 +232,8 @@ static bool test_host_meta_zerocopy() {
 // ============================================================
 // 5. Sidecar preservation + stale slot_epoch rejection.
 // ============================================================
-// Recycle guard mirrors data_substrate.cuh ResolveBlockMeta: a ref whose slot_epoch differs
-// from the descriptor's current slot_epoch resolves to nothing.
-__host__ __device__ inline bool RefIsFresh(uint32_t ref_epoch, uint32_t blk_epoch) {
-    return ref_epoch == blk_epoch;
-}
-
-__global__ void regroup_sidecars_kernel(const BackRoute* src_br, const TokenId* src_tid,
-                                         BackRoute* dst_br, TokenId* dst_tid,
+__global__ void regroup_sidecars_kernel(const DestRoute* src_br, const TokenId* src_tid,
+                                         DestRoute* dst_br, TokenId* dst_tid,
                                          const uint32_t* perm, uint32_t n) {
     uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -250,48 +244,86 @@ __global__ void regroup_sidecars_kernel(const BackRoute* src_br, const TokenId* 
 
 static bool test_sidecar_preservation() {
     const uint32_t n = 512;
-    std::vector<BackRoute> h_br(n);
+    std::vector<DestRoute> h_br(n);
     std::vector<TokenId>   h_tid(n);
     std::vector<uint32_t>  h_perm(n);
     for (uint32_t i = 0; i < n; i++) {
         h_tid[i].seq_id = 1000 + i;
         h_tid[i].pos    = i;
         h_br[i].batch_id = 7;
-        h_br[i].home = BlockRef{0, POOL_WORK, i, i, 1u};
+        h_br[i].dest = BlockRef{0, POOL_WORK, i, i, 1u};
         h_br[i].expert_id = i % N_EXPERTS;
         h_perm[i] = (n - 1) - i;     // reverse permutation
     }
-    BackRoute *d_sbr = nullptr, *d_dbr = nullptr;
+    DestRoute *d_sbr = nullptr, *d_dbr = nullptr;
     TokenId   *d_stid = nullptr, *d_dtid = nullptr;
     uint32_t  *d_perm = nullptr;
-    CK(cudaMalloc(&d_sbr, n * sizeof(BackRoute)));  CK(cudaMalloc(&d_dbr, n * sizeof(BackRoute)));
+    CK(cudaMalloc(&d_sbr, n * sizeof(DestRoute)));  CK(cudaMalloc(&d_dbr, n * sizeof(DestRoute)));
     CK(cudaMalloc(&d_stid, n * sizeof(TokenId)));   CK(cudaMalloc(&d_dtid, n * sizeof(TokenId)));
     CK(cudaMalloc(&d_perm, n * sizeof(uint32_t)));
-    CK(cudaMemcpy(d_sbr, h_br.data(), n * sizeof(BackRoute), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_sbr, h_br.data(), n * sizeof(DestRoute), cudaMemcpyHostToDevice));
     CK(cudaMemcpy(d_stid, h_tid.data(), n * sizeof(TokenId), cudaMemcpyHostToDevice));
     CK(cudaMemcpy(d_perm, h_perm.data(), n * sizeof(uint32_t), cudaMemcpyHostToDevice));
 
     regroup_sidecars_kernel<<<(n + 255) / 256, 256>>>(d_sbr, d_stid, d_dbr, d_dtid, d_perm, n);
     CK(cudaDeviceSynchronize());
 
-    std::vector<BackRoute> o_br(n);
+    std::vector<DestRoute> o_br(n);
     std::vector<TokenId>   o_tid(n);
-    CK(cudaMemcpy(o_br.data(), d_dbr, n * sizeof(BackRoute), cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(o_br.data(), d_dbr, n * sizeof(DestRoute), cudaMemcpyDeviceToHost));
     CK(cudaMemcpy(o_tid.data(), d_dtid, n * sizeof(TokenId), cudaMemcpyDeviceToHost));
 
     bool ok = true;
     for (uint32_t i = 0; i < n; i++) {
         uint32_t s = h_perm[i];
         if (o_tid[i].seq_id != h_tid[s].seq_id || o_tid[i].pos != h_tid[s].pos) ok = false;
-        if (o_br[i].home.dblock_id != h_br[s].home.dblock_id ||
+        if (o_br[i].dest.dblock_id != h_br[s].dest.dblock_id ||
             o_br[i].expert_id != h_br[s].expert_id) ok = false;
     }
-    // Stale slot_epoch: descriptor recycled (epoch 2); a ref minted at epoch 1 must be rejected.
-    bool stale_ok = RefIsFresh(2u, 2u) && !RefIsFresh(1u, 2u);
-
     cudaFree(d_sbr); cudaFree(d_dbr); cudaFree(d_stid); cudaFree(d_dtid); cudaFree(d_perm);
-    report("Sidecar preservation: BackRoute + TokenId follow the row permutation", ok);
-    report("Recycle guard: stale BlockRef.slot_epoch rejected", stale_ok);
+    report("Sidecar preservation: DestRoute + TokenId follow the row permutation", ok);
+    return true;
+}
+
+__global__ void release_epoch_kernel(DataBlock* blk, uint32_t* before, uint32_t* after,
+                                     uint32_t* stale_rejected, uint32_t* fresh_accepted) {
+    if (threadIdx.x != 0 || blockIdx.x != 0) return;
+    blk->slot_epoch = 41u;
+    blk->status.store(B_INUSE, cuda::memory_order_relaxed);
+    BlockRef stale{0, POOL_WORK, 0, 0, blk->slot_epoch};
+    *before = blk->slot_epoch;
+    SubstrateReleaseToCleaned(blk);
+    *after = blk->slot_epoch;
+    BlockRef fresh{0, POOL_WORK, 0, 0, blk->slot_epoch};
+    *stale_rejected = (stale.slot_epoch != blk->slot_epoch) ? 1u : 0u;
+    *fresh_accepted = (fresh.slot_epoch == blk->slot_epoch &&
+                       blk->status.load(cuda::memory_order_acquire) == B_CLEANED) ? 1u : 0u;
+}
+
+static bool test_release_epoch_bump() {
+    DataBlock h_blk{};
+    DataBlock* d_blk = nullptr;
+    uint32_t *d_before = nullptr, *d_after = nullptr, *d_stale = nullptr, *d_fresh = nullptr;
+    CK(cudaMalloc(&d_blk, sizeof(DataBlock)));
+    CK(cudaMemcpy(d_blk, &h_blk, sizeof(DataBlock), cudaMemcpyHostToDevice));
+    CK(cudaMalloc(&d_before, sizeof(uint32_t)));
+    CK(cudaMalloc(&d_after, sizeof(uint32_t)));
+    CK(cudaMalloc(&d_stale, sizeof(uint32_t)));
+    CK(cudaMalloc(&d_fresh, sizeof(uint32_t)));
+
+    release_epoch_kernel<<<1, 1>>>(d_blk, d_before, d_after, d_stale, d_fresh);
+    CK(cudaDeviceSynchronize());
+
+    uint32_t before = 0, after = 0, stale = 0, fresh = 0;
+    CK(cudaMemcpy(&before, d_before, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(&after, d_after, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(&stale, d_stale, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(&fresh, d_fresh, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+    cudaFree(d_blk); cudaFree(d_before); cudaFree(d_after); cudaFree(d_stale); cudaFree(d_fresh);
+
+    bool bumped = (before == 41u && after == 42u);
+    report("Recycle guard: release bumps slot_epoch exactly once", bumped);
+    report("Recycle guard: pre-release BlockRef rejected after real release", stale == 1u && fresh == 1u);
     return true;
 }
 
@@ -327,6 +359,111 @@ static bool test_peer_decode() {
     return true;
 }
 
+// ============================================================
+// 7. MoveRow + sidecar registry (R4) — matrix + every TRAVELLING sidecar move under ONE index;
+//    `valid` is the permutation driver and must NOT be carried.
+// ============================================================
+__global__ void moverow_kernel(DataBlock* dst, const DataBlock* src, const uint32_t* perm,
+                               uint32_t n, uint32_t dense_n) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0) {
+        SubstrateSetDensePrefix(dst, dense_n);
+    }
+    if (i >= n) return;
+    SubstrateMoveRow(dst, i, src, perm[i]);
+}
+
+static bool test_moverow_registry() {
+    const uint32_t n = 256;
+    const uint32_t C = 4;                       // small matrix width for the test
+    std::vector<float>        h_mat(n * C);
+    std::vector<DestRoute>    h_dr(n);
+    std::vector<TokenId>      h_tid(n);
+    std::vector<ContribCount> h_cc(n);
+    std::vector<uint8_t>      h_val(n);
+    std::vector<uint32_t>     h_perm(n);
+    for (uint32_t r = 0; r < n; r++) {
+        for (uint32_t c = 0; c < C; c++) h_mat[r * C + c] = (float)(r * 10 + c);
+        h_dr[r].dest = BlockRef{0, POOL_WORK, r, r, 1u};
+        h_tid[r].seq_id = 2000 + r; h_tid[r].pos = r;
+        h_cc[r].expected = (uint16_t)r; h_cc[r].arrived = 0;
+        h_val[r] = (uint8_t)(r & 1);
+        h_perm[r] = (n - 1) - r;                // reverse permutation
+    }
+    float        *d_smat=nullptr,*d_dmat=nullptr;
+    DestRoute    *d_sdr=nullptr,*d_ddr=nullptr;
+    TokenId      *d_stid=nullptr,*d_dtid=nullptr;
+    ContribCount *d_scc=nullptr,*d_dcc=nullptr;
+    uint8_t      *d_sval=nullptr,*d_dval=nullptr;
+    uint32_t     *d_perm=nullptr;
+    CK(cudaMalloc(&d_smat,n*C*sizeof(float))); CK(cudaMalloc(&d_dmat,n*C*sizeof(float)));
+    CK(cudaMalloc(&d_sdr,n*sizeof(DestRoute))); CK(cudaMalloc(&d_ddr,n*sizeof(DestRoute)));
+    CK(cudaMalloc(&d_stid,n*sizeof(TokenId)));  CK(cudaMalloc(&d_dtid,n*sizeof(TokenId)));
+    CK(cudaMalloc(&d_scc,n*sizeof(ContribCount))); CK(cudaMalloc(&d_dcc,n*sizeof(ContribCount)));
+    CK(cudaMalloc(&d_sval,n*sizeof(uint8_t)));  CK(cudaMalloc(&d_dval,n*sizeof(uint8_t)));
+    CK(cudaMalloc(&d_perm,n*sizeof(uint32_t)));
+    CK(cudaMemcpy(d_smat,h_mat.data(),n*C*sizeof(float),cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_sdr,h_dr.data(),n*sizeof(DestRoute),cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_stid,h_tid.data(),n*sizeof(TokenId),cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_scc,h_cc.data(),n*sizeof(ContribCount),cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_sval,h_val.data(),n*sizeof(uint8_t),cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_perm,h_perm.data(),n*sizeof(uint32_t),cudaMemcpyHostToDevice));
+    CK(cudaMemset(d_dmat,0,n*C*sizeof(float)));
+    CK(cudaMemset(d_ddr,0,n*sizeof(DestRoute)));
+    CK(cudaMemset(d_dtid,0,n*sizeof(TokenId)));
+    CK(cudaMemset(d_dcc,0,n*sizeof(ContribCount)));
+    CK(cudaMemset(d_dval,0xAB,n*sizeof(uint8_t)));    // sentinel — MoveRow must NOT overwrite valid
+
+    DataBlock h_src{}, h_dst{};
+    h_src.matrix=d_smat; h_src.token_col_cap=C; h_src.token_col_n=C; h_src.n_rows_meta=n;
+    h_src.dest_route=d_sdr; h_src.token_id=d_stid; h_src.contrib_count=d_scc; h_src.valid=d_sval;
+    h_dst.matrix=d_dmat; h_dst.token_col_cap=C; h_dst.token_col_n=C; h_dst.n_rows_meta=n;
+    h_dst.dest_route=d_ddr; h_dst.token_id=d_dtid; h_dst.contrib_count=d_dcc; h_dst.valid=d_dval;
+    DataBlock *d_src=nullptr,*d_dst=nullptr;
+    CK(cudaMalloc(&d_src,sizeof(DataBlock))); CK(cudaMalloc(&d_dst,sizeof(DataBlock)));
+    CK(cudaMemcpy(d_src,&h_src,sizeof(DataBlock),cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_dst,&h_dst,sizeof(DataBlock),cudaMemcpyHostToDevice));
+
+    uint32_t dense_n = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        dense_n += h_val[i] ? 1u : 0u;
+    }
+
+    moverow_kernel<<<(n+255)/256,256>>>(d_dst, d_src, d_perm, n, dense_n);
+    CK(cudaDeviceSynchronize());
+
+    std::vector<float>        o_mat(n*C);
+    std::vector<DestRoute>    o_dr(n);
+    std::vector<TokenId>      o_tid(n);
+    std::vector<ContribCount> o_cc(n);
+    std::vector<uint8_t>      o_val(n);
+    CK(cudaMemcpy(o_mat.data(),d_dmat,n*C*sizeof(float),cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(o_dr.data(),d_ddr,n*sizeof(DestRoute),cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(o_tid.data(),d_dtid,n*sizeof(TokenId),cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(o_cc.data(),d_dcc,n*sizeof(ContribCount),cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(o_val.data(),d_dval,n*sizeof(uint8_t),cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(&h_dst,d_dst,sizeof(DataBlock),cudaMemcpyDeviceToHost));
+
+    bool dense_prefix = (h_dst.token_row_n == dense_n &&
+                         h_dst.count.load(cuda::memory_order_relaxed) == dense_n);
+
+    bool carried=true, valid_untouched=true;
+    for (uint32_t i=0;i<n;i++) {
+        uint32_t s=h_perm[i];
+        for (uint32_t c=0;c<C;c++) if (o_mat[i*C+c]!=h_mat[s*C+c]) carried=false;
+        if (o_dr[i].dest.dblock_id != s) carried=false;
+        if (o_tid[i].seq_id != 2000 + s) carried=false;
+        if (o_cc[i].expected != (uint16_t)s) carried=false;   // contrib_count travels (R2 sidecar)
+        if (o_val[i] != 0xAB) valid_untouched=false;          // valid is the driver, NOT carried
+    }
+    cudaFree(d_smat);cudaFree(d_dmat);cudaFree(d_sdr);cudaFree(d_ddr);cudaFree(d_stid);cudaFree(d_dtid);
+    cudaFree(d_scc);cudaFree(d_dcc);cudaFree(d_sval);cudaFree(d_dval);cudaFree(d_perm);cudaFree(d_src);cudaFree(d_dst);
+    report("MoveRow: matrix + DestRoute + TokenId + ContribCount carried under one index", carried);
+    report("MoveRow: valid (permutation driver) NOT carried", valid_untouched);
+    report("MoveRow: dense-prefix occupancy restored from popcount(valid)", dense_prefix);
+    return true;
+}
+
 int main() {
     printf("=== Phase 5a Step 1 — DataBlock substrate gate ===\n");
     int dev_count = 0;
@@ -342,6 +479,8 @@ int main() {
         test_moe_fill() &&
         test_host_meta_zerocopy() &&
         test_sidecar_preservation() &&
+        test_release_epoch_bump() &&
+        test_moverow_registry() &&
         test_peer_decode();
 
     if (!launched) { printf("\nHARNESS ERROR (CUDA failure during setup)\n"); return 3; }

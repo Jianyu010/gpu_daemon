@@ -1,6 +1,7 @@
 #include "buffer_types.cuh"
 #include "scheduler_daemons.cuh"
 #include "device_config.cuh"
+#include "data_substrate.cuh"
 #include "control_registry.cuh"
 
 extern __constant__ DeviceConfig d_config;
@@ -663,7 +664,7 @@ __device__ void ScoreBoardWatcher()
                 BufferCleaner(this_sb->input->matrix, t);
                 __syncthreads();
                 if (t.linear_id == 0) {
-                    this_sb->input->status.store(B_CLEANED, cuda::memory_order_release);
+                    SubstrateReleaseToCleaned(this_sb->input);
                     ScoreBoardResetter(this_sb);
                     do_cleaning = false;
                     __threadfence();
