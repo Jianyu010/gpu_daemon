@@ -84,8 +84,8 @@ Overview-to-code correspondence:
 Later steps wire the reserved substrate targets:
 - Phase 5.2 loader/manifest fills `WeightPool`, `WeightRef`, and `TensorDesc`;
 - coordination/migration rewires expert arrays into `ResourceSlot`;
-- Step 7/8 wire `ExpertLocationMap`, dispatch snapshot epochs, and `DispatchPlan`.
-- Step 8 wires Recombine on the ordinary substrate (D1.15 — no retained anchor): contribution carriers and
+- Step-5 PeerWrite/channel revision + 5b dispatch realization wire `ExpertLocationMap`, dispatch snapshot epochs, and `DispatchPlan`.
+- 5b MoE dispatch/combine wires Recombine on the ordinary substrate (D1.15 — no retained anchor): contribution carriers and
   the accumulator are ordinary `DataBlock`s; the accumulator is a `B_FILLING` sink whose scoreboard
   `expected` = the key's contribution count, published `B_READY` on completion. Step 1 adds **no** join
   fields/arena.
@@ -124,7 +124,7 @@ Slot independence rule:
 - `ScoreBoard` contains upper-bound-sized finished arrays, not `ibuf`. Step 1 keeps array sizes and
   indexes only runtime-used prefixes. Step 4 computes used extents from `dim_rule`.
 - `BatchContext` is HBM-resident per-batch histogram/routing metadata. Step 1 leaves it separate;
-  Step 8 can place `DispatchPlan` beside it.
+  5b MoE dispatch/combine can place `DispatchPlan` beside it.
 
 ## DeviceConfig Migration
 
@@ -139,7 +139,7 @@ Slot independence rule:
 | `sb[] / sb_size / peer_sb[]` | Keep unchanged |
 | `batch_ctx` | Keep unchanged |
 | `pipeline` | Keep unchanged in Step 1; Step 2/3 split Pipeline + SOP |
-| `router_map` | Keep legacy field wired initially; target is `ExpertLocationMap` in Step 7/8 |
+| `router_map` | Keep legacy field wired initially; target is `ExpertLocationMap` in Step-5 PeerWrite/channel + 5b dispatch work |
 | `local_eml / local_sem / local_expert_matrices` | Keep legacy fields wired initially; target is `WeightPool` + `TensorDesc` + `ResourceSlot` in Phase 5.2/migration work |
 | `jq / pq / ds / sbws / wsb / rt_cfg / hcq / haq / drain_sig / stop_flag` | Keep unchanged |
 | `peer_crq / peer_hgl / local_cgl` | Keep unchanged |
@@ -332,7 +332,7 @@ __device__ T* FetchBuffer(T* pool[], size_t n, BufferStatus want, BufferStatus s
 - [x] Define `ExpertLocationMap` shape as `(layer_idx, expert_id) -> availability_bits + epoch`.
 - [x] Preserve single-writer availability-bit protocol: publish bit after weight copy + descriptor
   publish; clear bit before drain/reclaim.
-- [x] Reserve per `(layer, expert)` epoch validation for Step 8 dispatch snapshots.
+- [x] Reserve per `(layer, expert)` epoch validation for 5b dispatch snapshots.
 - [x] Keep `BatchContext` unchanged; later `DispatchPlan` sits beside it.
 
 ## Test Gate

@@ -30,7 +30,7 @@ Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop
 - [ ] **Remove worker-side `resolve_in` entirely:** input/weight resolution and output-target selection are
       Step-3 `JobDecoder` work; `FindExpertById` moves there.
 - [ ] `out_mode` writer port: `WriteLocal` (this step); `WriteRemote`/`LocalScatter` transport stubs
-      deferred to Steps 7/8.
+      deferred to Step-5 channel + 5b dispatch work.
 - [ ] Keep reservation strategy out of WorkerOP: SOP/JobIssuer/JobDecoder own destination block claims
       (MoE `BulkByDevice` = one reception block per **used** destination device today; future SOPs may
       declare finer strategies).

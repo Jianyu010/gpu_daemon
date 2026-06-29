@@ -7,7 +7,7 @@ Qwen3.5-122B-A10B (main). Block-by-block; each block testable before the next.
 
 | Sub-phase | Scope | State |
 |-----------|-------|-------|
-| 5a | Runtime spine (DataBlock, Pipeline, SOP, WorkerOp ABI, CoordOp, SDK, Channel, Dispatch/Combine) | **in progress** |
+| 5a | Runtime spine (DataBlock, Pipeline, SOP, WorkerOp ABI, RequestOP/GrantOP, SDK) | **in progress** |
 | 5b | Attention layer | not started |
 | 5c | Precision (FP32→BF16/FP16) | not started |
 
@@ -22,14 +22,14 @@ Detail per step in `phase5a/PROGRESS_step<N>_*.md`.
 | 2 | Pipeline (program) | 1 | design in progress |
 | 3 | SOP (per-node-kind procedure) | 1, 2 | design captured |
 | 4 | WorkerOp ABI (FFN first client) | 1, 3 | design captured |
-| 5 | CoordOp (control-plane registry) | 4 | design captured |
+| 5 | RequestOP + GrantOP (control-plane registries) | 4 | design captured |
 | 6 | SDK (macro-registered drop-in registries) | 3, 4, 5 | design captured |
 | ~~7~~ | ~~Channel~~ → **dissolved** (2026-06-26) | — | `PeerWrite` primitive → Step-5 revision (substrate-owned); demo → 5a freeze gate. See [phase5a/DESIGN_step7_channel.md](phase5a/DESIGN_step7_channel.md) |
 | ~~8~~ | ~~Dispatch / Aggregate / Combine~~ → **moved to 5b** (2026-06-26) | frozen 5a | [phase5b/DESIGN_moe_dispatch_combine.md](phase5b/DESIGN_moe_dispatch_combine.md) |
 
 (**Reorg 2026-06-26:** phase 5a = core substrate only = **Steps 1–6** (three wheels + SDK). The old
-Step 7 *Channel* dissolved — its `PeerWrite` substrate primitive folds into the Step-5 coordination
-revision, its demo into the 5a freeze gate. The old Step 8 *Dispatch/Aggregate/Combine* moved to **5b**
+channel branch dissolved — its `PeerWrite` substrate primitive folds into the Step-5 coordination
+revision, its demo into the 5a freeze gate. The old dispatch/aggregate/combine branch moved to **5b**
 as an LLM-inference component. Earlier taxonomy (2026-06-25) called this an 8-step tree; superseded.
 "design captured" = a DESIGN doc exists; **no step is coded yet** — coding is paused docs-first.)
 

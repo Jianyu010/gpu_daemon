@@ -37,6 +37,21 @@ not coordination. Split of state: **wheels own runtime *control* state** (queues
 request/grant lifecycle); **the substrate owns physical *data/storage* state**. Wheels are policy
 dispatchers over substrate-held data, not holders of the data itself.
 
+**Job Handling vs Coordination — scheduled vs negotiated.** The two policy-driving wheels differ by *how a
+movement is decided*, not by what moves:
+- **Wheel 1 / Job Handling — scheduled.** The route is fixed by the program: every batch follows it, the
+  destination is *assigned*, and a stage simply *waits* on its inputs (a WaitList data dependency).
+  Examples: a compute stage advancing X→H→Y along the Pipeline; a KV block shipped prefill→decode to the
+  *assigned* decode card (a blocking migration SOP — no negotiation).
+- **Wheel 3 / Coordination — negotiated.** The need is demand-driven and *contended*: a peer must agree to
+  grant, or a victim must be chosen, before anything moves. Examples: a hot expert migrated to whichever
+  device offers a free slot (request→grant→claim); evicting *some* sequence's KV under HBM pressure to make
+  room (quiesce via `FENCE_COMPUTE`, then move).
+
+Same bytes can fall on either side: an *assigned* decode card is Job Handling; *steal-at-ready* (whoever is
+free takes the KV) is Coordination. The transport substrate (`PeerWrite` / `CoordTransportService`) is
+shared; the plane is decided by contention, not link type.
+
 ### 1.1 Data substrate (foundation)
 
 Owns:
@@ -56,7 +71,8 @@ Owns:
 - Movement primitives (raw substrate ops; *managed* transport is Wheel 3, §4). One **`PeerWrite`
   primitive** (resolve peer address from the peer map → system-scope fenced store → flip remote status)
   written **once** here; both the data plane (a compute worker, dispatch `WriteRemote`) and the control
-  plane (the Provider Daemon, expert migration) are **callers** of it — never re-implementations.
+  plane (the Grant daemon's `CG_*` lifecycle execution, expert migration) are **callers** of it — never
+  re-implementations.
 - Physical storage + data identity.
 
 A round claims a `B_READY` source + a `B_CLEANED` sink (+ the SOP's scratch/pinned blocks); on
@@ -160,6 +176,10 @@ levels of awareness, kept distinct:
 So EPLB weight migration and KV migration are not exceptions — both are **resource-type-aware,
 compute-body-agnostic** realizations.
 
+The request/grant substrate supports two lifecycle classes: **persistent leases** (a provider keeps
+serving until an explicit retract/drain, as in EPLB expert sharing) and **one-shot commands** (a bounded
+move publishes its result and self-reclaims, as in future KV-block migration).
+
 Owns: Request registry · Grant registry · RequestOP registry · GrantOP registry · request/grant
 state-machine executors · retraction/drain/failure contracts · **CoordTransportService** · transport
 abstraction (intra/inter-node) · **Coordination SDK**.
@@ -176,10 +196,20 @@ paired by user design. A **trigger table** keeps *when to ask* separate from *th
 CoordTrigger : ConditionType → CoordType
 ```
 
-The four daemons (`CoordRequester`/`CoordRequestTracker`, `CoordProvider`/`CoordGrantTracker`) own
-**all** lifecycle + the `CR_*`/`CG_*` state machines. RequestOP/GrantOP hooks are **state-aware but not
-state-owning**: they instruct the runtime when/how a state can advance, what actions to propose, and when
-to retract/drain. The refactor only moves the per-type policy leaves into the registry; it adds no daemon.
+The coordination plane owns **all** lifecycle + the `CR_*`/`CG_*` state machines across distinct runtime
+roles (trigger/post, request-track, provider-seek, grant-track). Step 5 keeps these as the **four cooperative
+daemon loops** the phase-2 realization already runs, now registry-driven — a symmetric 2×2 of
+`{requester, provider} × {originate, track}`: a **Trigger daemon** (scan enabled coordinations by urgency
+layer, evaluate conditions, post ordinary requests), a **Request daemon** (`CR_*` lifecycle: permit, observe,
+retract, clean), a **Provider daemon** (seek/claim peer requests, post grant), and a **Grant daemon** (`CG_*`
+lifecycle: conduct, publish, drain), each one resident block/warp. The Trigger and Provider daemons (origination)
+have no lifecycle ownership past posting; the Request and Grant daemons (tracking) advance selected active
+records through legal actions according to urgency/segment policy and never block indefinitely. The four loops are an
+**ownership-boundary** decision (§9.3) inherited from the realization, not a new topology: origination is
+separated from tracking on each side, so an enablement/peer-request scan cannot starve `CR_*`/`CG_*` progress.
+RequestOP/GrantOP hooks are **state-aware but not state-owning**: they instruct the runtime when/how a
+state can advance, what actions to propose, and when to retract/drain. The refactor only moves the
+per-type policy leaves into the registry; it does not add per-protocol daemons.
 
 **Two cross-wheel surfaces onto Job Handling (distinct):**
 - **Observation (read-only).** The canonical trigger ("scoreboards-in-use > threshold → post request")
@@ -239,7 +269,7 @@ per-op leaves.
 
 ```
 DATA plane :  Pipeline ─▶ JobIssuer + PersistentCore ─registry─▶ {SOP, WorkerOP}
-CTRL plane :  Trigger  ─▶ Requester+Tracker + Provider+Tracker ─registry─▶ {RequestOP, GrantOP}
+CTRL plane :  Enabled Trigger ─▶ Trigger daemon + Request daemon + Provider daemon + Grant daemon ─registry─▶ {RequestOP, GrantOP}
 ```
 
 - **Pipeline** — host-loaded **flat end-to-end program** over registered SOPs (graph/replay is a
@@ -262,29 +292,44 @@ CTRL plane :  Trigger  ─▶ Requester+Tracker + Provider+Tracker ─registry�
 
 ## 3. Coordination state machines
 
-Trackers are **runtime executors**. They own the durable state machines and advance each active record by
-at most one legal step per scan. RequestOP/GrantOP hooks are state-aware policy leaves that tell the
-runtime whether a step is enabled, which payload/action to propose, and whether retraction/drain should
-start.
+Trackers are **runtime executors**. They own the durable state machines and advance each active record
+through legal actions selected by urgency/segment policy. "Legal" means the runtime-owned state machine
+has enabled the next action for the current record state, owner, generation, readiness bit, lifecycle class,
+and segment policy. RequestOP/GrantOP hooks are state-aware policy leaves that tell the runtime whether a
+step is enabled, which payload/action to propose, and whether retraction/drain should start.
 
-Requester loop:
+Trigger daemon:
 ```
-evaluate RequestOP trigger
-if needed, post RequestRecord / coord_req_id
-scan active local RequestRecords
-advance each runtime-owned CR_* state by one legal step if possible
-apply RequestOP retraction contract where applicable
+scan enabled coordination entries by urgency layer
+evaluate CoordTrigger condition
+if needed, post RequestRecord / coord_req_id through RequestOP.build_request
 repeat
 ```
 
-Provider loop:
+Request daemon:
 ```
-scan open RequestRecords
+scan active local RequestRecords / consume request-ready refs
+advance runtime-owned CR_* state by legal step(s) allowed by segment policy
+permit grants / observe fulfillment or cancellation
+apply RequestOP retraction contract where applicable
+clean requester-owned records
+repeat
+```
+
+Provider daemon:
+```
+scan open peer RequestRecords across devices
 evaluate GrantOP eligibility / can-take hook
 claim/take if possible
-scan active GrantRecords
+post GrantRecord and arm grant-ready ref
+repeat
+```
+
+Grant daemon:
+```
+scan active local GrantRecords / consume grant-ready refs
 invoke GrantOP conduct hook for the current CG_* state
-advance each runtime-owned CG_* state by one legal step if possible
+advance runtime-owned CG_* state by legal step(s) allowed by segment policy
 apply GrantOP retraction/drain contract where applicable
 repeat
 ```
@@ -318,19 +363,19 @@ the worker/wrapper performs inline, or does it need a managed runtime call?
 
 | Transport | Driver | Executor | Service? |
 |---|---|---|---|
-| Intra-node P2P **direct access** | raw device store | data plane: compute **worker**; control plane: **Provider Daemon** — both call the substrate `PeerWrite` (§1.1) | **No** — direct |
+| Intra-node P2P **direct access** | raw device store | data plane: compute **worker**; control plane: **Grant daemon** (`CG_*` lifecycle execution) — both call the substrate `PeerWrite` (§1.1) | **No** — direct |
 | Intra-node P2P **host-init** (`cudaMemcpyAsync`) | host runtime call | CoordTransportService | **Yes** |
 | Inter-node **RDMA** (host- or device-triggered) | managed queue | CoordTransportService | **Yes** |
 | **Host-staged** copy | host thread | CoordTransportService | **Yes** |
 
 The fork is **driver, not link type**: a raw device store the caller does inline, vs a managed runtime
 call/queue. The store **primitive** is single (substrate `PeerWrite`); only the **caller** differs —
-data-plane dispatch uses the compute worker, control-plane migration uses the Provider Daemon. Neither
-re-implements the fence/peer-map.
+data-plane dispatch uses the compute worker, control-plane migration uses the Grant daemon (which runs the
+`CG_*` lifecycle, including transport execution). Neither re-implements the fence/peer-map.
 
 ```
 GrantOP either proposes:
-  (a) DirectWriteIntent(...)           // runtime validates → Provider Daemon calls substrate PeerWrite (direct P2P)
+  (a) DirectWriteIntent(...)           // runtime validates → Grant daemon (CG_* exec) calls substrate PeerWrite (direct P2P)
   (b) TransportAction(...)             // host-init P2P | RDMA | host-staged
        → CoordTransportService selects transport (by peer reachability) + executes + publishes completion
 ```
@@ -338,6 +383,15 @@ The service owns: device-visible HBM/mailbox queues; host worker thread(s); `Tra
 descriptors; completion publication; failure/retraction interaction; transport selection. Direct-access
 P2P never enters it. GrantOP owns neither managed transport nor the direct store; it proposes the legal
 movement intent for the current grant state.
+
+**Plane-isolated host transport (data-plane sibling, reserved).** The host-action mechanism above
+(device→host queue + host worker thread + async DMA + status flip) is a substrate primitive **instanced per
+plane**. Coordination owns the `CoordTransportService` instance (negotiated moves). **Job Handling owns a
+separate, isolated instance** for *scheduled* host-initiated migrations (KV prefill→decode handoff,
+offload/reload — `DESIGN_step3` §D3.7, selected by a node's `JobHandlerMode::HOST`), so scheduled and
+negotiated transports never share a FIFO. Same mechanism, two instances + two host threads, both under
+throttle #5 (§1.5). The data-plane instance is **decoupled**: it flips `B_READY`/`B_CLEANED` on the moved
+blocks (the consumer waits on block status, no coupled handshake). **Reserved in 5a, wired in 5b.**
 
 **KV-migration realization** (compute-aware coordination, absorbed here — not a special case):
 ```
@@ -396,7 +450,7 @@ The module map (§1) is runtime ownership. The step DAG is build order. Each ste
 previous steps and is fully testable when done.
 
 ```
-  Step 1  Data substrate (unified DataBlock pool) .......... (foundation)  [DONE — GPU-verified on L20X-4]
+  Step 1  Data substrate (unified DataBlock pool) .......... (foundation)  [v1 GPU-verified; ContribCount ABI pending]
      ▼
   Step 2  Pipeline setup route / program .................. Job Handling   (needs 1)
      ▼
@@ -408,18 +462,18 @@ previous steps and is fully testable when done.
      ▼
   Step 6  SDK surfaces + shared registry plumbing .......... all wheels     (needs 3,4,5)
      ▼
-  Step 7  Channel realization .............................. (needs 1,4; +5 for managed transport)
+  Step-5 PeerWrite/channel revision ........................ (needs 1,4; +5 for managed transport)
      ▼
-  Step 8  Dispatch / Aggregate / Combine realization ....... (needs 1,3,7)
+  5b MoE dispatch / aggregate / combine realization ........ (needs 1,3,+channel)
 ```
 
-Step 7 dep nuance: **direct-P2P worker-direct-write needs only `1,4`** (substrate `PeerWrite` + the
+PeerWrite/channel dep nuance: **direct-P2P worker-direct-write needs only `1,4`** (substrate `PeerWrite` + the
 peer map — no coordination). The **managed-transport path** (host-staged fallback, host-init P2P, RDMA
-via `CoordTransportService`) additionally **needs `5`** (RequestOP/GrantOP + the service). Split Step 7
+via `CoordTransportService`) additionally **needs `5`** (RequestOP/GrantOP + the service). Split channel work
 accordingly if direct-P2P lands first.
 
 `CoordTransportService` abstraction lands with Step 5 (Coordination owns it); its first managed-transport
-realization lands with Step 7 (Channel).
+realization lands with the Step-5 PeerWrite/channel revision.
 
 ---
 
@@ -434,8 +488,8 @@ realization lands with Step 7 (Channel).
 - RequestRecord is **not** a batch request (`coord_req_id` ≠ `batch_id`).
 - GrantOP does **not** own transport (proposes `TransportAction`s or `DirectWriteIntent`s).
 - CoordTransportService scope = **managed** transports only; direct-access P2P is caller-inline via
-  substrate `PeerWrite` (worker/wrapper for the data plane's `WriteRemote`; Provider Daemon for the
-  control plane, after a validated `DirectWriteIntent`).
+  substrate `PeerWrite` (worker/wrapper for the data plane's `WriteRemote`; the Grant daemon's `CG_*`
+  lifecycle for the control plane, after a validated `DirectWriteIntent`).
 - Per-token `(seq_id,pos)` **travels** as the `TokenId` sidecar (disaggregation needs identity on the
   device that runs the next attention; §1.1.1) — but daemons still never **interpret** it (opaque passenger).
 - Daemons are **identity-agnostic** (physical rows only).
@@ -457,9 +511,15 @@ realization lands with Step 7 (Channel).
 1. Exact `RequestRecord` / `GrantRecord` state enum (beyond the existing `CR_*` / `CG_*`).
 2. `TransportAction` descriptor vocabulary (`MIGRATE_EXPERT`, `FENCE_COMPUTE`, `RESUME`, …).
 3. Coord executor layout: one warp per `CoordType`, or configurable lanes? (Caps max concurrent
-   coordinations — acceptable if stated.) Includes the **Requester+RequestTracker merge** option — one
-   warp cycling `trigger→post→track→retract` rather than two daemons — a per-`CoordType` implementation
-   choice that does not change the §1.4 ownership.
+   coordinations — acceptable if stated.) **Daemon count is decided (Step 5): four roles**, inherited from the
+   phase-2 realization and made registry-driven — a Trigger daemon for enabled-coordination scans and request
+   posting, a Request daemon for `CR_*` lifecycle, a Provider daemon for peer-request seek + grant posting,
+   and a Grant daemon for `CG_*` lifecycle. The split is **origination vs tracking on each side** (a symmetric
+   2×2): origination scans a not-yet-owned table (enabled-coordination table / peer request lists), tracking
+   marches already-owned records. Safe because trackers are cooperative (bounded legal segment, never block),
+   and an origination scan cannot gate the matching tracker. Motivation is access-pattern separation (and
+   per-loop SIMT layout); it does not change the §1.4 role ownership. Still open: lanes-per-`CoordType` for
+   concurrency within each loop.
 4. RequestOP/GrantOP pairing: allow one-sided registrations (ask-only / grant-only roles)?
 5. First `CoordTransportService` realization: serial host thread vs host worker pool.
 6. Window/round id for backpressure scoping, or is free-list exhaustion sufficient?
@@ -470,7 +530,7 @@ realization lands with Step 7 (Channel).
    W3-write / W1-W2-read consistency contract (§1.1). (Detail; the *contract* is decided, the mechanism is not.)
 9. **Weight region** layout + how migration rewrites it in place vs into a shadow slot (§1.1).
 10. `PeerWrite` signature + where the system-scope fence sits relative to the remote status flip
-    (§1.1; pinned down in Step 7).
+    (§1.1; pinned down in the Step-5 PeerWrite/channel revision).
 11. HealthMonitor (5b): liveness-signal granularity (per-daemon vs per-job) + timeout policy (§1.5).
 
 ---
@@ -483,8 +543,7 @@ realization lands with Step 7 (Channel).
 - [../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) — MoE compute design; input to Step 4.
 - [../GOVERNANCE.md](../GOVERNANCE.md) / [../PROGRESS.md](../PROGRESS.md) — phase-level.
 
-> **Per-step files partially reconciled (updated 2026-06-25).** Steps 1–3 are reconciled on the substrate,
-> identity (TokenId **travels**), terminology, and D1.15 axes. **Steps 4–8 still use the old framing**
-> (single CoordOp, the `request_id` legacy field, the old Step 5/6 split). This overview supersedes the
-> still-unreconciled parts for the three-wheel model, the contract set, and the identity taxonomy;
-> reconciling Steps 4–8 is the next pass.
+> **Per-step files partially reconciled (updated 2026-06-29).** Steps 1–5 are reconciled on the substrate,
+> identity (TokenId **travels**), terminology, D1.15 Recombine, WorkerOP output ownership, and
+> `RequestOP`/`GrantOP` control-plane split. Old channel/dispatch realization names are superseded by the
+> Step-5 PeerWrite/channel revision and the 5b MoE dispatch/combine realization docs.

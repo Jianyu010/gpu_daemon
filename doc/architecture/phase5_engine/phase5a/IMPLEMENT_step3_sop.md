@@ -24,8 +24,8 @@ Step 3 turns the selected `node_kind` into a scheduling recipe:
 - JobIssuer becomes a generic driver over the selected descriptor and its closed 5a strategy hooks;
 - each `SOP.stage[].func` still names a `FuncType`; Step 4 attaches `KernelDescriptor` and WorkerOp body
   behavior to that same op id.
-- `CombineRule` is a SOP-level descriptor type, not a Step-8-only side table. Step 3 reserves the type
-  and hook names; Step 8 registers the first MoE/TP clients and wires the mechanics.
+- `CombineRule` is a SOP-level descriptor type, not a 5b-only side table. Step 3 reserves the type
+  and hook names; 5b registers the first MoE/TP clients and wires the mechanics.
 
 Step dependencies to respect before coding:
 - Step 2 must provide `DataBlock.pc`, `PipelineProgram`, and `program[pc].node_kind`; Step 3 should not
@@ -108,7 +108,7 @@ Failure boundary:
   `JobDecoder` for `Qᵀ`/`Kᵀ`-style stages, read by the generic GEMM WorkerOP body. Cheap, avoids a separate
   transposed-GEMM op id.
 - [ ] Reserve `ReadyEmitSelector(ctx, claimed_blocks) -> ready sequences + output block(s) +
-  OutputPcPolicy` for Recombine emit/re-gather SOPs. Step 8 fills the first body, but Step 3 owns the hook
+  OutputPcPolicy` for Recombine emit/re-gather SOPs. 5b fills the first body, but Step 3 owns the hook
   slot and the "not a FetchRule" boundary. The per-sequence completion signal + packing policy are
   deferred (D3.6).
 - [ ] If `SopFor(node_kind)` is unavailable, report the error explicitly, set the existing daemon/error
@@ -123,7 +123,7 @@ Failure boundary:
 - [ ] Keep PINNED source blocks held until the SOP's consuming stage completes.
 - [ ] Implement `FetchRule::Single` and `FanoutRule::SingleSink`; leave `GatherByKeyWindow`,
   `BulkByDevice`, `LocalScatter`, and Recombine combinations of
-  `Single/GatherByKeyWindow` + `SingleSink/BulkByDevice` as uniform hooks/stubs for Step 8.
+  `Single/GatherByKeyWindow` + `SingleSink/BulkByDevice` as uniform hooks/stubs for 5b.
 - [ ] Stamp job `out_mode` from `FanoutRule` while keeping transport choice in the Step-4 WorkerOp wrapper.
 - [ ] Preserve the fan-out tiering boundary: SOP names only the locality class; `JobDecoder` resolves
   locality/target ids (`local` / `intra_node` / `inter_node`); the Step-4 WorkerOp wrapper chooses P2P,

@@ -1,6 +1,6 @@
 # Phase 5b — MoE Dispatch / Aggregate / Combine
 
-**Moved from phase-5a Step 8 → 5b on 2026-06-26** (LLM-inference component, not core substrate).
+**Moved from the old phase-5a dispatch/aggregate/combine branch → 5b on 2026-06-26** (LLM-inference component, not core substrate).
 **Builds on frozen 5a:** Step 1 (DataBlock + dest-route sidecar), Step 3 (SOP). **Transport:** the
 substrate `PeerWrite` primitive (relocated to the Step-5 revision — [../phase5a/DESIGN_step7_channel.md](../phase5a/DESIGN_step7_channel.md))
 for direct P2P, **or** the host-staged device→host→DMA path. *The dispatch transport choice (direct
@@ -78,8 +78,8 @@ experts fragmented across blocks → weak amortization). Resolves D8.1.
 - Dynamic replication / EPLB win measurement (uses this; later milestone — ties to
   `scripts/eplb_sim/DIRECT_COMPARISON_PLAN.md`).
 
-> **Abstraction note (light — settle at this step).** Step 8 is a **concrete client SOP set** authored
-> against the Step-3 SOP contract + Step-7 Channel — **not** new "SOP substrate." Dispatch / gather-and-group
+> **Abstraction note (light — settle here).** This is a **concrete client SOP set** authored
+> against the Step-3 SOP contract + Step-5 `PeerWrite` channel — **not** new "SOP substrate." Dispatch / gather-and-group
 > / ExpertGrouped-FFN / Combine are all registered node-kinds; nothing here belongs in the core daemons.
 > **No substrate residue (D1.15).** Recombine carries **no** retained-anchor substrate: contributions and
 > the accumulator are ordinary `DataBlock`s, and completion rides the scoreboard `expected` (Step-3 M3) on
@@ -236,7 +236,7 @@ credit bounds in-flight batches; window-close + an abort policy (D8.4) bound a n
 - **Recombine accumulator (§2c)** — an ordinary `B_FILLING` sink that contributions sum into; scoreboard
   `expected` = the key's contribution count (M3); published `B_READY` on completion. **No** `JoinMeta`,
   **no** retained/reserved status (D1.15).
-- **`BlockClass::ContribBlock`** — a Step-8 SDK-registered node_kind / logical DataBlock class for a
+- **`BlockClass::ContribBlock`** — a 5b SDK-registered node_kind / logical DataBlock class for a
   bulk-written contribution carrier block (correctness-first transport); consumed by a destination-side
   Recombine SOP. It is not part of the Step-1 `BlockClass` seed enum beyond reserved namespace.
 - **Recombine emit / re-gather SOP** — publishes the completed accumulator output as the next pipeline
@@ -260,7 +260,7 @@ primitives; the functions below are the **SDK realizations** 5b must implement �
 exemplars, replaceable by the community. (Common ≠ core: membership is by irreducibility, not frequency.)
 
 **Core primitives used (do NOT reimplement):**
-- `WriteRemote` — dispatch transport (intra-node P2P in 5a; inter-node behind the same Step-7 port).
+- `WriteRemote` — dispatch transport (intra-node P2P through the Step-5 channel; inter-node behind the same port).
 - `WriteLocal`, **`MoveRow` + sidecar registry** — the sidecar-complete row carry (Step 1 §"Permutation").
 - CAS `Claim`/`Release`, scoreboard SBW.
 

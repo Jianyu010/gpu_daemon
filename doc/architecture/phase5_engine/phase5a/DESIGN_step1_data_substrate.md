@@ -99,8 +99,8 @@ makes the pool + roles + CAS exist.
   `TensorDesc`, `WeightRole`, and `ResourceSlot` descriptors. This step defines the interface; Phase 5.2
   builds the safetensors loader and adapter manifest.
 - **Location/routing map vocabulary** (§3f): `ExpertLocationMap` with per `(layer, expert)` epoch,
-  plus short-lived dispatch plans. Step 1 documents ownership and consistency; Step 7/8 wire the
-  readers/writers.
+  plus short-lived dispatch plans. Step 1 documents ownership and consistency; the Step-5 PeerWrite/channel
+  revision plus 5b dispatch realization wire the readers/writers.
 - Codebase migration/disposition details live in the implementation notes.
 - Keep the existing single-op e2e green on the new type.
 
@@ -110,14 +110,14 @@ makes the pool + roles + CAS exist.
 - Real model adapter + safetensors loading + tensor-name parsing (Phase 5.2).
 - Dynamic weight paging / KV-cache buddy allocation (5b+). Step 1 keeps the allocation interfaces
   narrow so these can replace pool internals later.
-- Remote/peer claim + system-scope fence (Step 7 — the CAS lands here; the fence does not).
-- Dispatch populating the dest-route sidecars (Step 8).
+- Remote/peer claim + system-scope fence (Step-5 PeerWrite/channel revision — the CAS lands here; the fence does not).
+- Dispatch populating the dest-route sidecars (5b MoE dispatch/combine realization).
 - Sizing the scoreboard finished-arrays from `dim_rule` (Step 4).
 
 ## 2. The `DataBlock` type (proposed)
 
 ```cpp
-enum class BlockClass : uint16_t { Legacy = 0 /* Step 8 (first MoE client) SDK-registers AttnIn, NormRoute, Dispatch, ExpertIngress, CombineIn, OutputHead; Step 2 keeps the enum generic — see DESIGN_step2 §1.1 */ };
+enum class BlockClass : uint16_t { Legacy = 0 /* 5b MoE client SDK-registers AttnIn, NormRoute, Dispatch, ExpertIngress, CombineIn, OutputHead; Step 2 keeps the enum generic — see DESIGN_step2 §1.1 */ };
 enum class BlockRole  : uint8_t  { Source, Sink, Scratch, Pinned };
 
 // Claim-time role only: Source=read input, Sink=write output, Scratch=temp workspace,
@@ -131,7 +131,7 @@ struct BlockRef {                    // logical substrate slot; address decoded 
     uint32_t slot_epoch;             // protects against stale return to a recycled DataBlock
 };
 
-struct DestRoute {                   // per-row TRAVELLING physical route sidecar (Step 8)
+struct DestRoute {                   // per-row TRAVELLING physical route sidecar (5b)
     uint64_t batch_id;               // client/correlation key (was per-buffer request_id; renamed per taxonomy)
     BlockRef dest;                   // Recombine destination ref: origin device (zig-zag return) or forward device
     uint32_t expert_id;              // receiver-side gather tag / combine grouping key
@@ -162,7 +162,7 @@ struct DataBlock {
     BlockClass block_class{BlockClass::Legacy};   // node-kind cache; Step 2 adds authoritative `uint32_t pc` (flat program index, default INVALID_PC) + makes this a cache of program[pc].node_kind
     uint16_t   layer_idx{0};                       // layer cache (weight binding); Step 2: cache of program[pc].layer_idx
 
-    uint32_t   expert_id;            // gather key on the receiver (Step 8)
+    uint32_t   expert_id;            // gather key on the receiver (5b)
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor for local regroup/fill; cross-device bump cursors require a system-scope variant at the channel/dispatch layer.
     DestRoute*    dest_route;        // per-row TRAVELLING physical route; into the dest-route arena; nullptr in Legacy
     TokenId*      token_id;          // per-row logical identity; into the token-id arena; nullptr in Legacy (D1.8)
@@ -239,7 +239,7 @@ stale-recycle checks.
   descriptor array `DataBlock <pool>_blocks[N]` + `pool[]` pointer array; `BlockRef.pool_id` selects the
   pool. The HBM payload is allocated as one contiguous arena per pool, then each `DataBlock` descriptor
   is hand-initialized with `{pool_id, dblock_id, matrix_offset_bytes, matrix = arena + offset}`. The
-  stable arena base + offset satisfies Step 7's peer address map without requiring one `cudaMalloc` per
+  stable arena base + offset satisfies the Step-5 peer address map without requiring one `cudaMalloc` per
   block. **Terminal** descriptors are **batch-sized** (`BUFFER_SIZE`; the host delivers a whole batch);
   **work** descriptors are **slab-sized** (`SLAB_ROWS`, §3b) so MoE per-expert regroup is the common
   case and re-batching is exercised continuously.
@@ -346,7 +346,7 @@ surface never moves). Kernels keep flat `matrix[row*N+col]`.
 
 **Why slab, not buddy/paging (refactor-risk answer).** The MoE gather's two design rules make slabs
 **uniform**, which removes all allocator dynamism:
-- **`max_batch` hard cap + overflow→next-window** (Step 8) → every `ExpertGrouped` slab is the same
+- **`max_batch` hard cap + overflow→next-window** (5b MoE dispatch/combine realization) → every `ExpertGrouped` slab is the same
   size → a plain **free-list, atomic pop/push, zero external fragmentation**. No grow → no paging.
 - **Short slab lifetime** (gather→FFN→free, one pass) → **free the whole slab**; the unfilled tail
   `[count, max_batch)` is held briefly then released wholesale → **no partial-page return**, no bitmap,
@@ -355,13 +355,13 @@ surface never moves). Kernels keep flat `matrix[row*N+col]`.
 So **buddy buys nothing here** (sizes are uniform); keep buddy / true scattered-paging for **KV-cache
 (5b)**, where growth is genuinely unbounded. The free-list *is* the distributor: `Claim`/`Release`
 are atomic pop/push by any worker/JobIssuer, local **or remote**
-(a remote sender pops from the peer's free-list = the Step-7 cross-device claim). A thread/daemon is
+(a remote sender pops from the peer's free-list = the Step-5 cross-device claim). A thread/daemon is
 only warranted for buddy-coalescing or partial-return — both deferred.
 
 **v1 has no separate free-list structure.** A "free" block is simply one in `B_CLEANED`; `Claim(c, rows)`
 = `FetchBuffer` scanning the pool for `B_CLEANED` and CAS→`B_FILLING`, and `Release` flips back to
 `B_CLEANED`. That status-CAS-scan **is** the distributor — any worker/JobIssuer, local or remote (a peer
-scans + CAS-claims the peer pool = the Step-7 cross-device claim); no central allocator or daemon. An
+scans + CAS-claims the peer pool = the Step-5 cross-device claim); no central allocator or daemon. An
 explicit index free-list is only the later bucketed-slab optimization (the `Claim`/`Release` signature
 is unchanged when it lands).
 
@@ -418,14 +418,14 @@ op = weighted sum (`gate * expert_out` + residual/shared). TP uses the same path
 `branch_id = partition id`, op = sum or slice-assemble+sum. The substrate never names `top_k` or TP; those
 are Step-3 `CombineRule`/deployment parameters.
 
-**Transport — correctness-first (Step 8 §2c).** A remote contribution reaches the destination by the
+**Transport — correctness-first (5b MoE dispatch/combine).** A remote contribution reaches the destination by the
 remote worker **bulk-writing a contribution block** that the destination-side Recombine SOP **sums
 locally**; a direct **remote atomic-add** is a **later optimization**, not the baseline. All cross-token
 state mutation happens on the owning device.
 
-### MoE-layer DataBlock classes (bulk-send/local-regroup dispatch, Step 8)
+### MoE-layer DataBlock classes (bulk-send/local-regroup dispatch, 5b)
 
-Vocabulary note: Step 1 seeds only the substrate enum/namespace (`BlockClass::Legacy` today). Step 2/3/8
+Vocabulary note: Step 1 seeds only the substrate enum/namespace (`BlockClass::Legacy` today). Step 2/3 + 5b
 register concrete node kinds and logical DataBlock classes such as `Reception`, `ExpertGrouped`, and
 `ContribBlock` in that reserved namespace. Pipeline node kinds (`Route+Dispatch`, `GatherGroup`,
 `ExpertFFN`, `Recombine`) and logical carrier classes (`Reception`, `ExpertGrouped`,
@@ -675,7 +675,7 @@ Map taxonomy:
 - `ExpertLocationMap`: persistent mutable substrate table. Coordination writes; Job Handling /
   Computation read for destination resolution.
 - `DispatchPlan`: short-lived per-batch/window output of routing + histogram. SOP-owned, populated in
-  Step 8.
+  5b MoE dispatch/combine realization.
 - `DestRoute`: travelling per-row physical return/next-hop sidecar carrying a `BlockRef`, preserved
   under packing.
 - `TokenId`: per-row logical identity sidecar (`seq_id`/`pos`); travels with the row, and `seq_id` is the
@@ -711,7 +711,7 @@ just guarantees the slabs, claims, sidecars, and `count` cursor that any such st
 The unified pool and future remote senders need a real CAS claim surface:
 `FetchBuffer/Claim(want,set)` atomically changes a block from free/ready status to in-use/filling
 status and returns exactly one claimant. Existing single-writer call sites keep the same behavior; the
-CAS establishes the multi-writer contract that Step 7 relies on.
+CAS establishes the multi-writer contract that the Step-5 PeerWrite/channel revision relies on.
 
 Claim serialization inside JobIssuer prevents two issue rounds from taking the same block and prevents
 partial claims within one batch's all-or-nothing block-set. Admission credit (§3d) handles the separate
@@ -743,8 +743,8 @@ keeps the counts stamped when it was a sink. In Legacy they are set once as toda
 
 Host↔device I/O is another coarse producer/consumer on the unified pool: claim a host-boundary block,
 copy a whole matrix, and flip status. The host operates at whole-block granularity; device-side
-packing/regroup handles per-token movement in Step 8. PCIe / no-P2P device pairs reuse this
-host-staged path as the Step-7 fallback.
+packing/regroup handles per-token movement in the 5b MoE dispatch/combine realization. PCIe / no-P2P
+device pairs reuse this host-staged path as the Step-5 channel fallback.
 
 ## 6. Implementation Boundary
 
@@ -761,7 +761,7 @@ ordering change before Step 1 coding starts.
 - **D1.2 — dest_route allocation.** *Resolved: side arena (§3).*
 - **D1.3 — `BlockClass` width / namespace.** *`uint16_t` reserves room; the node_kind→SOP registry is
   Step 3; `MAX_BLOCK_CLASS` is fixed in Step 2 (§ Step-2 doc).*
-- **D1.4 — distinct remote-fill status** (`B_REMOTE_FILLING`)? *Defer to Step 7.*
+- **D1.4 — distinct remote-fill status** (`B_REMOTE_FILLING`)? *Defer to the Step-5 PeerWrite/channel revision.*
 - **D1.5 — pool sizing.** All pool sizes are compile-time constants (prefill-only + stateless →
   fixed-size substrate). `N_WORK_SLABS` is sized for the MoE profile (§3/§3d) and finalized with Step 3's
   per-SOP block-set; Step 1 picks a safe lower bound. Terminal count = max concurrent pipelines.

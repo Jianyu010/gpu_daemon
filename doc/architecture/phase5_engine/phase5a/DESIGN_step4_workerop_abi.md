@@ -27,7 +27,7 @@ Draw the **kernel-author boundary** as **two contracts** (D1/D2), not one:
    the compute func into the wrapper** (today `MatrixSum` writes `job->output` itself,
    [matrix_sum.cu:29](../../../../src/kernels/matrix_sum.cu) — that comes out). Output is selected by a job
    `out_mode` label: **`WriteLocal`** (local target) / **`WriteRemote`** (use a pre-stamped remote target;
-   Step 7/8 supply the transport branch). **The split (decided 2026-06-25):** `JobDecoder` (Step 3) decodes
+   Step-5 channel + 5b dispatch work supplies the transport branch). **The split (decided 2026-06-25):** `JobDecoder` (Step 3) decodes
    **every knowable pointer/ref** — inputs, weights, and the output target (local sink, peer reception block,
    or other SOP-declared destination). The wrapper **decodes no addresses**; it performs only the intrinsically
    execute-time residuals — `LocalScatter`'s per-row slot (atomic `count`) and the transport-primitive
@@ -48,8 +48,8 @@ The body and the SOP are registered as a **pair** (Step 3). Tier 1 (this step) k
 - **I/O split:** input/weight resolution and output-target selection **move to the Step-3 `JobDecoder`**
   (decided 2026-06-25, DESIGN_step3 §5). The old worker-side `resolve_in`/`FindExpertById` method is removed.
   Step 4 keeps only the mechanical **output writer port** — the `out_mode` labels `WriteLocal`/`WriteRemote`
-  and wrapper calls around the body. `WriteRemote`'s transport implementation is Step 7 (static P2P branch)
-  / Step 8 (dynamic dispatch clients); Step 4 defines the mode label + writer interface and routes
+  and wrapper calls around the body. `WriteRemote`'s transport implementation is Step-5 channel work (static P2P branch)
+  / 5b dispatch clients; Step 4 defines the mode label + writer interface and routes
   `WriteLocal` through it.
 - Port `GateUpSwiGLU` + `Down` to the ABI as the first client; per-stage weight selection
   (`Wg‖Wu` for stage 0, `Wd` for stage 1) via `n_weights` + offset rule (B2/B4 from
@@ -59,12 +59,12 @@ The body and the SOP are registered as a **pair** (Step 3). Tier 1 (this step) k
 
 ### Out of scope
 - Tier-2 device fn-ptr registry (note it; RDC already on so it's feasible later).
-- Remote transport activation and peer address maps (Step 7 — `TileCtx.out()` may point at peer HBM once the
+- Remote transport activation and peer address maps (Step-5 PeerWrite/channel revision — `TileCtx.out()` may point at peer HBM once the
   pre-stamped target is materialized by the wrapper).
 - Non-FFN ops (RMSNorm/Router/Attention) — 5b authors them against this ABI.
 
 > **Abstraction note (settled here).** `out_mode = WriteRemote` is the **remote-dst contract**:
-> this step owns the mode label + writer interface; Steps 7/8 only supply transport implementations,
+> this step owns the mode label + writer interface; Step-5 channel + 5b dispatch work supplies transport implementations,
 > dst-table/grouping mechanics, and dynamic dispatch clients. The writer is a small transport port:
 > materialize a **JobDecoder-stamped** `{device_id, block_ref, offset, length, locality}` target into a
 > device-visible output pointer plus publish metadata, then let the body write through `ctx.out()`. The
@@ -142,7 +142,7 @@ materialized by the wrapper in `BuildTileCtx`:**
 | `out_mode` | `ctx.out()` points at | extra store? |
 |---|---|---|
 | `WriteLocal` | local sink block | none — body's write is final |
-| `WriteRemote` | pre-stamped destination block materialized through the transport port (Step 7 P2P in 5a; future inter-node branch behind same port) — incl. a claimed **reception** block for dispatch (bulk-send/local-regroup dispatch) | none — body writes destination memory directly (the round-trip saving) |
+| `WriteRemote` | pre-stamped destination block materialized through the transport port (Step-5 channel P2P; future inter-node branch behind same port) — incl. a claimed **reception** block for dispatch (bulk-send/local-regroup dispatch) | none — body writes destination memory directly (the round-trip saving) |
 | `LocalScatter` (local-regroup / re-batch) | output target set: reserved local sink blocks plus row-placement descriptors | no generic scratch copy — the movement/regroup op writes rows directly into reserved sink rows (ready/retry cohorts before attention, or per-expert local slabs before MoE); local row placement may use `atomicAdd(sink.count)` or precomputed offsets, but dst is local-HBM |
 
 **Core vs SDK (layering).** `WriteLocal`/`WriteRemote` are **TAPID core** out-writers — transport
@@ -153,7 +153,7 @@ the core **`MoveRow`** carry primitive (Step 1 §"Permutation") + `WriteLocal`. 
 WorkerOp (`RegroupByExpert`, …) injects a selector — all in SDK land, calling core, never folded into the
 core writer set. (Common ≠ core: membership is by irreducibility, not call frequency.)
 
-**bulk-send/local-regroup dispatch (Step 8, locked):** dispatch send = `WriteRemote` of each used
+**bulk-send/local-regroup dispatch (5b, locked):** dispatch send = `WriteRemote` of each used
 dest-device chunk into a claimed **reception** block (bulk, contiguous — no per-token remote atomic);
 the per-row regroup is `LocalScatter` on the **receiver**, into reserved local `ExpertGrouped` slabs.
 Workers write with pointer+offset only. JobIssuer claims the used destination blocks; SBW publishes the
