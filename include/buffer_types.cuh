@@ -201,15 +201,11 @@ struct BlockRef {                    // logical substrate slot; address decoded 
     uint32_t slot_epoch;             // protects against stale return to a recycled DataBlock
 };
 
-// TODO(p5a-doc-refactor): rename BackRoute -> DestRoute and field `home` -> `dest`
-//   (docs already renamed: "Back" is stale after the home-return/forward addressing merge —
-//    DestRoute.dest is a generic next-hop/destination ref, origin-return is just one case).
-//    Touch the satellites too: DeviceConfig.{term_in_backroute,work_backroute},
-//    DeviceAgent.{d_term_in_backroute_,d_work_backroute_,GetTermInBackRoute,GetWorkBackRoute},
-//    host_scheduler wiring. See DESIGN_step1_data_substrate.md.
-struct BackRoute {                   // per-row TRAVELLING physical route sidecar (populated Step 8)
+// Per-row TRAVELLING physical route sidecar (populated Step 8). `dest` is a generic next-hop/
+// destination ref — origin-return (zig-zag) is just one case of forward addressing (D1.2).
+struct DestRoute {
     uint64_t batch_id;               // client/correlation key (was per-buffer request_id)
-    BlockRef home;                   // Recombine destination ref: origin device (zig-zag return) or forward device
+    BlockRef dest;                   // Recombine destination ref: origin device (zig-zag return) or forward device
     uint32_t expert_id;              // receiver-side gather tag / combine grouping key
     uint32_t kv_loc;                 // reserved for decode (5b+); 0 in prefill
 };
@@ -218,6 +214,11 @@ struct TokenId {                     // per-row logical identity — TRAVELS wit
     uint64_t seq_id;                 // globally unique sequence id
     uint32_t pos;                    // position within the sequence (RoPE / mask / reassembly)
 };
+
+struct ContribCount {                // per-row (per-token) Recombine completion counter (D1.15). NOT a retained
+    uint16_t expected;               //   anchor — just a counter: token done <=> arrived == expected.
+    uint16_t arrived;                //   (no join_epoch — slot_epoch suffices; no B_RESERVED lifecycle.)
+};                                   //   RESERVED inert in 5a; the phase-5b re-batch SOP wires + runs it.
 
 struct DataBlock {
     float*   matrix;                 // optional local cached pointer; NOT the wire/meta authority
@@ -235,20 +236,19 @@ struct DataBlock {
 
     uint32_t   expert_id;            // gather key on the receiver (Step 8)
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)
-    BackRoute* back_route{nullptr};  // per-row TRAVELLING route; into the back-route arena; nullptr in Legacy
-                                     // TODO(p5a-doc-refactor): rename back_route -> dest_route (type DestRoute).
-    TokenId*   token_id{nullptr};    // per-row logical identity; into the token-id arena; nullptr in Legacy (D1.8)
-    // TODO(p5a-doc-refactor): add the sidecars/primitive the docs now specify (Step 1 additive):
-    //   (1) ContribCount* contrib_count{nullptr}  — per-row Recombine counter (D1.15; inert until 5b).
-    //   (2) uint8_t* valid{nullptr}  — per-row OCCUPANCY marker (byte-per-row, NOT packed bits, so
-    //       static-offset dispatch writers never CAS-contend). Reception-class only; nullptr elsewhere;
-    //       zero-init at claim; CONSUMED by the GatherGroup regroup (does NOT travel). Reception is the
-    //       sole SPARSE block class (breaks the dense-prefix invariant); regroup restores density and
-    //       sets token_row_n = count = popcount(valid). See DESIGN_moe_dispatch_combine.md §2b.
-    //   (3) generic MoveRow(dst,dpos,src,spos) permutation primitive that copies matrix row + EVERY
-    //       registered sidecar under ONE index (sidecar-preservation). Enumerate sidecars via a
-    //       substrate-owned descriptor table so adding a sidecar auto-participates with no WorkerOp edit.
-    uint32_t   n_rows_meta{0};       // valid length for row-parallel back_route/token_id arrays (<= pool rows_cap)
+    DestRoute*    dest_route{nullptr};   // per-row TRAVELLING route; into the dest-route arena; nullptr in Legacy
+    TokenId*      token_id{nullptr};     // per-row logical identity; into the token-id arena; nullptr in Legacy (D1.8)
+    ContribCount* contrib_count{nullptr};// per-row Recombine counter (R2/D1.15); into the contrib arena; inert until 5b
+    uint8_t*      valid{nullptr};        // per-row OCCUPANCY marker (R3); byte-per-row, NOT packed bits, so static-offset
+                                         //   dispatch writers never CAS-contend. Reception-class only; nullptr elsewhere;
+                                         //   zero-init at claim; CONSUMED by the GatherGroup regroup (does NOT travel).
+                                         //   Reception is the sole SPARSE block class (breaks the dense-prefix invariant);
+                                         //   regroup restores density: token_row_n = count = popcount(valid). Inert until 5b.
+    // TODO(p5a R4): generic MoveRow(dst,dpos,src,spos) primitive that copies the matrix row + EVERY registered
+    //   TRAVELLING sidecar (dest_route/token_id/contrib_count; `valid` excluded — it is the permutation driver)
+    //   under ONE index. Enumerate sidecars via a substrate-owned registry so a new sidecar auto-participates
+    //   with no WorkerOp edit. See IMPLEMENT_step1 §R4.
+    uint32_t   n_rows_meta{0};       // valid length for row-parallel dest_route/token_id/contrib_count(/valid) arrays
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};

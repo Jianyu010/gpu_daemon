@@ -149,12 +149,13 @@ public:
     float*             GetTermInArena()     const { return d_term_in_arena_; }
     float*             GetTermOutArena()    const { return d_term_out_arena_; }
     float*             GetWorkArena()       const { return d_work_arena_; }
-    // TODO(p5a-doc-refactor): rename BackRoute/backroute getters+members -> DestRoute/dest_route;
-    //   add contrib_count + `valid` arena members/getters (see buffer_types.cuh canonical TODO).
-    BackRoute*         GetTermInBackRoute() const { return d_term_in_backroute_; }
+    DestRoute*         GetTermInDestRoute() const { return d_term_in_dest_route_; }
     TokenId*           GetTermInTokenId()   const { return d_term_in_tokenid_; }
-    BackRoute*         GetWorkBackRoute()   const { return d_work_backroute_; }
+    ContribCount*      GetTermInContrib()   const { return d_term_in_contrib_; }
+    DestRoute*         GetWorkDestRoute()   const { return d_work_dest_route_; }
     TokenId*           GetWorkTokenId()     const { return d_work_tokenid_; }
+    ContribCount*      GetWorkContrib()     const { return d_work_contrib_; }
+    uint8_t*           GetWorkValid()       const { return d_work_valid_; }
     cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceCredits() const { return d_credits_; }
 
     void UploadDeviceConfig(const DeviceConfig& cfg);
@@ -200,10 +201,13 @@ private:
     float* d_work_arena_{nullptr};
 
     // Sidecar arenas (per pool) — reserved Step 1, populated Step 8.
-    BackRoute* d_term_in_backroute_{nullptr};
-    TokenId*   d_term_in_tokenid_{nullptr};
-    BackRoute* d_work_backroute_{nullptr};
-    TokenId*   d_work_tokenid_{nullptr};
+    DestRoute*    d_term_in_dest_route_{nullptr};
+    TokenId*      d_term_in_tokenid_{nullptr};
+    ContribCount* d_term_in_contrib_{nullptr};   // R2: terminal Recombine-counter arena (inert until 5b)
+    DestRoute*    d_work_dest_route_{nullptr};
+    TokenId*      d_work_tokenid_{nullptr};
+    ContribCount* d_work_contrib_{nullptr};       // R2: work Recombine-counter arena (inert until 5b)
+    uint8_t*      d_work_valid_{nullptr};          // R3: work occupancy arena (inert until 5b)
 
     // Admission credit (reserved inert in Step 1).
     cuda::atomic<uint32_t, cuda::thread_scope_device>* d_credits_{nullptr};

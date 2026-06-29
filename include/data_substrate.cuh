@@ -14,6 +14,7 @@
 // The pure-arithmetic helpers below take explicit bases/strides so a peer address is a
 // single-shot decode (arena-base table + arithmetic) that NEVER reads the remote descriptor.
 
+#include <cstddef>
 #include <cstdint>
 #include <cuda/atomic>
 
@@ -43,6 +44,58 @@ __host__ __device__ inline float* SubstratePeerRowPtr(
     float* slice = reinterpret_cast<float*>(
         reinterpret_cast<char*>(peer_arena_base) + static_cast<uint64_t>(dblock_id) * slab_bytes);
     return slice + static_cast<uint64_t>(row_id) * token_col_cap + col;
+}
+
+// ---- Sidecar registry + MoveRow (R4) — the core sidecar-complete row permutation ----
+//
+// MoveRow copies a matrix row AND every registered TRAVELLING sidecar under ONE permutation index,
+// so a regroup/pack can never pair a row's payload with another row's metadata (DESIGN §"Permutation").
+// The `reg[]` table below IS the registry and the single source of truth: registering a new travelling
+// sidecar is one line here and it auto-participates — NO WorkerOp edit. `valid` is the permutation
+// DRIVER (which source rows to pack), not a passenger — deliberately ABSENT from the registry.
+
+struct SidecarDesc { uint32_t ptr_offset; uint32_t elem_size; };
+
+__host__ __device__ inline void SubstrateSetDensePrefix(DataBlock* dst, uint32_t n_rows)
+{
+    dst->token_row_n = n_rows;
+    dst->count.store(n_rows, cuda::memory_order_release);
+}
+
+__host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
+{
+    blk->slot_epoch++;
+    blk->status.store(B_CLEANED, cuda::memory_order_release);
+}
+
+// Copy matrix row spos->dpos (stride token_col_cap) + each registered sidecar under one index. Null
+// sidecar bases are skipped (Legacy/inert blocks). Caller owns dense-prefix bookkeeping after a pack
+// (dst.token_row_n = dst.count = popcount(src.valid)).
+__host__ __device__ inline void SubstrateMoveRow(DataBlock* dst, uint32_t dpos,
+                                                 const DataBlock* src, uint32_t spos) {
+    if (src->matrix && dst->matrix) {
+        const float* s = src->matrix + (uint64_t)spos * src->token_col_cap;
+        float*       d = dst->matrix + (uint64_t)dpos * dst->token_col_cap;
+        uint32_t w = src->token_col_n ? src->token_col_n : src->token_col_cap;
+        for (uint32_t c = 0; c < w; ++c) d[c] = s[c];
+    }
+    const SidecarDesc reg[] = {
+        { (uint32_t)offsetof(DataBlock, dest_route),    (uint32_t)sizeof(DestRoute) },
+        { (uint32_t)offsetof(DataBlock, token_id),      (uint32_t)sizeof(TokenId) },
+        { (uint32_t)offsetof(DataBlock, contrib_count), (uint32_t)sizeof(ContribCount) },
+        // valid: NOT here — it is the permutation driver, consumed not carried.
+    };
+    const uint32_t n = (uint32_t)(sizeof(reg) / sizeof(reg[0]));
+    for (uint32_t k = 0; k < n; ++k) {
+        const char* sbase = *reinterpret_cast<char* const*>(
+            reinterpret_cast<const char*>(src) + reg[k].ptr_offset);
+        char* dbase = *reinterpret_cast<char* const*>(
+            reinterpret_cast<const char*>(dst) + reg[k].ptr_offset);
+        if (!sbase || !dbase) continue;
+        const char* sp = sbase + (uint64_t)spos * reg[k].elem_size;
+        char*       dp = dbase + (uint64_t)dpos * reg[k].elem_size;
+        for (uint32_t b = 0; b < reg[k].elem_size; ++b) dp[b] = sp[b];
+    }
 }
 
 // ---- d_config-backed device resolvers (local device) ----

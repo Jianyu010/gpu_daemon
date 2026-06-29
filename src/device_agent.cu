@@ -100,10 +100,13 @@ DeviceAgent::~DeviceAgent()
         cudaFree(d_work_container_[i]);
     }
     cudaFree(d_work_);
-    cudaFree(d_term_in_backroute_);
+    cudaFree(d_term_in_dest_route_);
     cudaFree(d_term_in_tokenid_);
-    cudaFree(d_work_backroute_);
+    cudaFree(d_term_in_contrib_);
+    cudaFree(d_work_dest_route_);
     cudaFree(d_work_tokenid_);
+    cudaFree(d_work_contrib_);
+    cudaFree(d_work_valid_);
     if (d_credits_) cudaFree(d_credits_);
     printf("[Host] data substrate arenas/pools freed\n");
     cudaFree(d_tib_);
@@ -438,13 +441,22 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemcpy(d_tob_, d_tob_container_, N_TERMINAL * sizeof(DataBlock*), cudaMemcpyHostToDevice));
     printf("[DeviceMemAlloc] term_out pool set (%d blocks)\n", (int)N_TERMINAL);
 
-    // Terminal sidecar arenas (back-route + token-id), row-parallel to matrix. Reserved Step 1.
-    // TODO(p5a-doc-refactor): rename to dest_route; alloc+zero contrib_count and `valid` (uint8_t,
-    //   Reception-only occupancy) arenas alongside (see buffer_types.cuh canonical TODO).
-    CUDA_CHECK(cudaMalloc(&d_term_in_backroute_, N_TERMINAL * N_BATCH_ROW * sizeof(BackRoute)));
-    CUDA_CHECK(cudaMemset(d_term_in_backroute_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(BackRoute)));
+    // Terminal sidecar arenas (dest-route + token-id + R2 contrib-count), row-parallel to matrix.
+    // term_out stays minimal in Step 1: no sidecar arenas until Step 2 stamps a consuming output edge
+    // that needs one — its descriptor sidecar ptrs remain null (deliberate, not an allocation miss).
+    CUDA_CHECK(cudaMalloc(&d_term_in_dest_route_, N_TERMINAL * N_BATCH_ROW * sizeof(DestRoute)));
+    CUDA_CHECK(cudaMemset(d_term_in_dest_route_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(DestRoute)));
     CUDA_CHECK(cudaMalloc(&d_term_in_tokenid_,  N_TERMINAL * N_BATCH_ROW * sizeof(TokenId)));
     CUDA_CHECK(cudaMemset(d_term_in_tokenid_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(TokenId)));
+    CUDA_CHECK(cudaMalloc(&d_term_in_contrib_, N_TERMINAL * N_BATCH_ROW * sizeof(ContribCount)));   // R2 (inert)
+    CUDA_CHECK(cudaMemset(d_term_in_contrib_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(ContribCount)));
+    // R5: point each term_in descriptor at its slice of the terminal sidecar arenas (was unwired in v1).
+    for (int i = 0; i < (int)N_TERMINAL; i++) {
+        h_tib_[i]->dest_route    = d_term_in_dest_route_ + (uint64_t)i * N_BATCH_ROW;
+        h_tib_[i]->token_id      = d_term_in_tokenid_    + (uint64_t)i * N_BATCH_ROW;
+        h_tib_[i]->contrib_count = d_term_in_contrib_    + (uint64_t)i * N_BATCH_ROW;   // R2 (inert until 5b)
+        h_tib_[i]->n_rows_meta   = (uint32_t)N_BATCH_ROW;
+    }
     printf("[DeviceMemAlloc] terminal sidecar arenas set\n");
 
     // create expert map
@@ -604,10 +616,14 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemset(d_work_arena_, 0, N_WORK_SLABS * BUFFER_SIZE));
 
     // Work sidecar arenas — sized to the design's per-slab row capacity (SLAB_ROWS). Reserved.
-    CUDA_CHECK(cudaMalloc(&d_work_backroute_, N_WORK_SLABS * SLAB_ROWS * sizeof(BackRoute)));
-    CUDA_CHECK(cudaMemset(d_work_backroute_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(BackRoute)));
+    CUDA_CHECK(cudaMalloc(&d_work_dest_route_, N_WORK_SLABS * SLAB_ROWS * sizeof(DestRoute)));
+    CUDA_CHECK(cudaMemset(d_work_dest_route_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(DestRoute)));
     CUDA_CHECK(cudaMalloc(&d_work_tokenid_,  N_WORK_SLABS * SLAB_ROWS * sizeof(TokenId)));
     CUDA_CHECK(cudaMemset(d_work_tokenid_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(TokenId)));
+    CUDA_CHECK(cudaMalloc(&d_work_contrib_, N_WORK_SLABS * SLAB_ROWS * sizeof(ContribCount)));   // R2 (inert)
+    CUDA_CHECK(cudaMemset(d_work_contrib_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(ContribCount)));
+    CUDA_CHECK(cudaMalloc(&d_work_valid_, N_WORK_SLABS * SLAB_ROWS * sizeof(uint8_t)));            // R3 (inert)
+    CUDA_CHECK(cudaMemset(d_work_valid_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(uint8_t)));
 
     // Work DataBlock descriptors live in HBM (cudaMalloc); hand-initialize via host staging.
     for (int i = 0; i < (int)N_WORK_SLABS; i++) {
@@ -620,8 +636,11 @@ bool DeviceAgent::DeviceMemAlloc()
         h_wb.token_col_cap      = (uint32_t)TOKEN_COL_CAP;
         h_wb.slot_epoch         = 0;
         h_wb.epoch_id           = -1;
-        h_wb.back_route         = d_work_backroute_ + (uint64_t)i * SLAB_ROWS;
+        h_wb.dest_route         = d_work_dest_route_ + (uint64_t)i * SLAB_ROWS;
         h_wb.token_id           = d_work_tokenid_  + (uint64_t)i * SLAB_ROWS;
+        h_wb.contrib_count      = d_work_contrib_  + (uint64_t)i * SLAB_ROWS;   // R2 (inert until 5b)
+        h_wb.valid              = d_work_valid_    + (uint64_t)i * SLAB_ROWS;   // R3 (inert until 5b)
+        h_wb.n_rows_meta        = (uint32_t)SLAB_ROWS;
         h_wb.status.store(B_CLEANED, cuda::memory_order_relaxed);
         CUDA_CHECK(cudaMalloc(&d_work_container_[i], sizeof(DataBlock)));
         CUDA_CHECK(cudaMemcpy(d_work_container_[i], &h_wb, sizeof(DataBlock), cudaMemcpyHostToDevice));
