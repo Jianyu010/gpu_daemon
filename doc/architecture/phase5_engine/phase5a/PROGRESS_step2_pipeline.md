@@ -23,7 +23,7 @@ Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
   accumulator are ordinary `DataBlock`s; combine sums into a `B_FILLING` accumulator published `B_READY`
   on scoreboard completion (`finished == expected`, M3). MoE TopK and TP are first clients. The attention
   fire signal is **per-sequence** (D3.6, deferred); 5a fires on scoreboard completion. No `JoinMeta`/
-  retained lifecycle owed by Step 1. Mechanics in Step 8.
+  retained lifecycle owed by Step 1. Mechanics in 5b MoE dispatch/combine.
 - **D2.13** — SOP keyed by `node_kind`; `pc` is the advancement authority; `layer_idx` = weights. No
   layer-loop / `layer_delta` / `n_layers` counter.
 - **D2.14** — Mode P (**Pipelined**): trace like L, but admit the next batch the moment the current one is
@@ -61,12 +61,12 @@ Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
   `MAX_BARRIER_FREE_DEPTH + 1`; Step 3 block-set sizing decides the real MoE/TP value.
 - [ ] **No MoE-specific `BlockClass` ids in Step 2** — keep the substrate generic: `Legacy = 0` plus a
   couple of generic dummy kinds for the transition test. The MoE-transformer node-kinds
-  (AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead) are **SDK-registered by the Step-8 MoE
+  (AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead) are **SDK-registered by the 5b MoE
   client**, not hardcoded into the core enum now (decision: Step 2 = generic pipeline substrate, ready for
   a realization without editing TAPID core). No daemon branches on any id.
 - [ ] Recombine destination (origin=zig-zag / forward device) and owner-group id are load-time deployment
   attributes (`DestRoute` addressing), not a substrate mode. Step 2 may reserve a flag/table hook; concrete
-  encoding can stay Step-8 SOP/program metadata until needed.
+  encoding can stay 5b SOP/program metadata until needed.
 - [ ] Add `PipelineProgram.entry_pc`; feeder stamps admitted terminal input blocks with it.
 - [ ] Add `TERMINAL` / `TERMINAL_META` flags (bit0/bit1; rest reserved); terminal/output-head is a real
   node-kind with a real SOP.
@@ -127,7 +127,7 @@ Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
   block-sets; the atom + plumbing are real so Modes T/L are bounded.
 - [ ] **Mode T** — drain-priority fetch (highest-`pc` `B_READY`); inflight ≤ `K_max`.
 - [ ] **Mode L** — traced single-batch follow; admit no second batch until terminal.
-- [ ] **Mode P — spec-only; implementation deferred to Step 8** (leaving boundary `DeviceScatter` does not
+- [ ] **Mode P — spec-only; implementation deferred to 5b** (leaving boundary `DeviceScatter` does not
   exist in Step 2). Reserve the enum value; no detector code, no Mode-P test here.
 
 ### G. Tests
@@ -144,4 +144,4 @@ Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 
 ## Notes
 - Dummy SOPs only here — real SOPs are Step 3. Keep this step about the **advancement machinery**.
-- Fan-out (`route→dispatch`) is a single `next_pc` step; N-way placement is Step 8 inside the SOP.
+- Fan-out (`route→dispatch`) is a single `next_pc` step; N-way placement is 5b inside the SOP.

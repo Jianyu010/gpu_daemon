@@ -123,7 +123,7 @@ was publickey-denied).
 ### F. DeviceConfig / BatchContext (§6, §7)
 - [x] `d_config`: drop `ti/to/ti_size/to_size` **and `ibuf[]`**; add `pool/pool_size` (per-pool) + dest-route arena ptr + **token-id arena ptr** + `credits`.
 - [x] Confirm all other `d_config` fields untouched (see implementation notes).
-- [x] `BatchContext` left as-is (HBM-resident; Step 8 reuses) — no change.
+- [x] `BatchContext` left as-is (HBM-resident; 5b reuses) — no change.
 
 ### G. Host interface
 - [x] `DataFeeder` / `MonitorAndMoveData*` in `src/io_interface.cu` write `DataBlock` matrix/status and legacy metadata fields.
@@ -139,7 +139,7 @@ was publickey-denied).
 ### I. Routing/map substrate placeholders
 - [x] Define `ExpertLocationMap` shape as `(layer_idx, expert_id) -> availability_bits + epoch`.
 - [x] Preserve current single-writer availability-bit protocol: publish bit only after weight copy + descriptor publish; clear bit before drain/reclaim.
-- [x] Reserve per `(layer, expert)` epoch check for dispatch snapshot validation; Step 8 will build/retry `DispatchPlan` entries from it.
+- [x] Reserve per `(layer, expert)` epoch check for dispatch snapshot validation; 5b will build/retry `DispatchPlan` entries from it.
 - [x] Keep `BatchContext` as HBM histogram metadata; later `DispatchPlan` sits beside it instead of replacing it.
 
 ### J. Tests

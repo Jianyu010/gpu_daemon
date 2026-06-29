@@ -55,26 +55,26 @@ channel.
   reachability. (The `K_max ≥ 1` check, Step 1 §3d, is a **reserved inert stub** in Step 2 — it needs the
   per-SOP block-set from Step 3 to evaluate; it returns true for now, real gate lands with Step 3.)
 - Single `next_pc` default successor only (default `pc+1`); data-dependent fan-out stays **inside** SOPs
-  (Step 8). The only 5a output-PC override is SOP-declared recirculation to the current `pc`.
+  (5b MoE dispatch/combine). The only 5a output-PC override is SOP-declared recirculation to the current `pc`.
 
 ### Out of scope
 - The SOP recipes themselves (Step 3); validated here with **dummy SOPs**.
-- Fan-out / dispatch mechanics (Step 8) — `route → dispatch` is a single `next_pc` step here.
+- Fan-out / dispatch mechanics (5b MoE dispatch/combine) — `route → dispatch` is a single `next_pc` step here.
 - Multi-program / speculative paths.
 - Cross-device graph-swap drain implementation (§6.6) beyond reserving the quiesce hook. The runtime swap
   contract is specified here, but the full stop-admission / void-queued-input / drain-device-group control
   path is implemented with the later issue-fence surface.
 
-### 1.1 Abstraction boundary — what Pipeline provides vs what Step 8 instantiates (anti-hardcoding)
+### 1.1 Abstraction boundary — what Pipeline provides vs what 5b instantiates (anti-hardcoding)
 
-Step 2 builds a **model-agnostic substrate**, not an MoE layer. MoE is the *first client* (Steps 5–8),
+Step 2 builds a **model-agnostic substrate**, not an MoE layer. MoE is the first 5b client,
 not the abstraction. The load-bearing guarantee: **the runtime daemons (`JobIssuer`, `SBW`,
 `PersistentCore`) never branch on node identity** — they are table-driven (`SopFor(node_kind)`,
 `program[pc]`, `next_pc`). No MoE constant (`top_k`, gate weight, `expert_id`, `N_DEVICES`)
-lives in the Pipeline/substrate; all of it lives in registered SOPs/WorkerOPs (Step 8) and the loaded
+lives in the Pipeline/substrate; all of it lives in registered SOPs/WorkerOPs (5b MoE dispatch/combine) and the loaded
 program.
 
-| Pipeline / substrate provides (generic) | Step 8 (MoE) instantiates |
+| Pipeline / substrate provides (generic) | 5b MoE client instantiates |
 |---|---|
 | flat `program[]` (`steps[]`), `program[pc]` + `next_pc`, output-PC stamp | the specific node_kinds `AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead` — **SDK-registered ids, not core control-flow** |
 | `pc` program counter; two-level unblock (§5.2); modes T/L/P (§5.3) | which boundaries the MoE program has; which mode the workload picks |
@@ -85,7 +85,7 @@ program.
 | device-statefulness axis: zig-zag-return vs forward program path (§5.5) | — |
 
 So §5.4 is two things stacked: the **generic join-at-slot primitive** (Pipeline) and its **MoE
-instantiation** (Step 8). Only the primitive is part of the Step-2 contract.
+instantiation** (5b). Only the primitive is part of the Step-2 contract.
 
 ---
 
@@ -190,7 +190,7 @@ Every 5a sync (boundary or in-SOP `FullBarrier`) is either a **local reduction**
 
 | Pattern | 5a realization | Collective primitive? |
 |---|---|---|
-| MoE dispatch (all-to-all-*shaped*) | N independent per-destination **bulk P2P writes** (group by dest device → one reception block per device → bulk `WriteRemote`; OVERVIEW §6 / Step 8) | **No** — P2P, not a collective |
+| MoE dispatch (all-to-all-*shaped*) | N independent per-destination **bulk P2P writes** (group by dest device → one reception block per device → bulk `WriteRemote`; OVERVIEW §6 / 5b MoE dispatch/combine) | **No** — P2P, not a collective |
 | AllGather | never needed — EP routes (scatter) then Combines (scatter back via `DestRoute`) | **No** — absent |
 | Global-max / softmax | **device-local** reduce (5a attention is DP-style, fully local); realized as an in-SOP `FullBarrier` stage (enumerable, §2.1) | **No** — local reduction |
 | AllReduce | only arises with **TP**; 5a has no TP (`WeightRef.shard_id = 0`, reserved). Fits the discriminator if added (5b+), realized as P2P reduce-scatter, never a collective | **No** in 5a (reserved) |
@@ -285,7 +285,7 @@ handoffs, install the same new program on every device, then resume. Step 2 only
 the quiesce mechanism is reserved with the issue-fence/control surface described in OVERVIEW §1.4.
 
 **Net:** cross-device continuity is structurally supported by Step 1. Step 2 fixes the global-program
-invariant and the stamp-ownership rule. Step 8 realizes the first dynamic handoff client without adding an
+invariant and the stamp-ownership rule. 5b realizes the first dynamic handoff client without adding an
 ownership-transfer protocol or a per-device Pipeline variant.
 
 ---
@@ -301,7 +301,7 @@ struct Step {
     uint16_t   layer_idx;   // weight binding (WeightRef.layer_idx); uint16 ⇒ ≤65535 layers (ample for 5a, widen if ever needed)
     uint32_t   next_pc;     // successor index; default pc+1; non-linear branches allowed
     uint8_t    flags;       // bit0 TERMINAL | bit1 TERMINAL_META (host-output pool); remaining bits RESERVED
-                            // (re-gather-predicate ref etc. are NOT defined in Step 2 — they land in Step 8)
+                            // (re-gather-predicate ref etc. are NOT defined in Step 2 — they land in 5b)
 };
 
 struct PipelineProgram {
@@ -535,11 +535,11 @@ Drain-priority (highest-`pc` `B_READY`) is the default fetch order. Details:
   strictly less than Mode T's fill-to-`K_max`. Latency cost depends on layout (§5.5).
 
   **Step-2 scope — Mode P is spec-only / not testable here.** The "device-leaving boundary" is a step
-  flagged `DeviceScatter`, a **Step-8 node_kind that does not exist in Step 2**. Step 2's dummy-SOP
+  flagged `DeviceScatter`, a **5b MoE node_kind that does not exist in Step 2**. Step 2's dummy-SOP
   programs have **no** leaving boundary, so the leaving-boundary detector has nothing to fire on and Mode
   P is **not in the Step-2 test gate** (only T and L are tested; IMPLEMENT §6 test 6). Step 2 therefore
   **specifies** Mode P and **implements only Modes T and L**; the Mode-P detector + its test land with
-  Step 8 when `DeviceScatter` exists. (Modes L and T fully cover the dummy-SOP, single-device, no-handoff
+  5b when `DeviceScatter` exists. (Modes L and T fully cover the dummy-SOP, single-device, no-handoff
   workloads Step 2 can construct.)
 
 **Mode L caveat — tracing is for linear runs only.** It is clean on linear segments (the attention
@@ -567,7 +567,7 @@ by block-level all-rows-done.
   JobIssuer re-entry + the normal `B_READY`-pull advancement.
 
 **What the Pipeline layer must NOT know:** the predicate, the state shape, the accumulation rule —
-those are SOP / WorkerOP / Step-8. (Pipeline keeps treating nodes opaquely; no `top_k`, TP degree,
+those are SOP / WorkerOP / 5b realization code. (Pipeline keeps treating nodes opaquely; no `top_k`, TP degree,
 accumulator, expert, or partition concept enters the Pipeline structs or logic.)
 
 **What Step 2 actually delivers for this:** *no predicate or accumulation logic.* A completed
@@ -600,10 +600,10 @@ M3). No `B_RESERVED`/`JoinMeta`/retained anchor (D1.15).
 deadlock under re-batching; finer predicate gating does not. So the substrate must *support* readiness
 gating below whole-block granularity — and must not bake in any particular predicate.
 
-**Recombine clients (realized in Step 8, NOT here):** MoE TopK — `expected = top_k (+ shared/residual)`,
+**Recombine clients (realized in 5b, NOT here):** MoE TopK — `expected = top_k (+ shared/residual)`,
 `op = weighted_sum`, `key = seq_id`/`DestRoute`; TP — `expected = tp_degree`, `branch_id = partition id`,
 `op = sum`/slice-assemble+sum. Full mechanics + correctness-first contribution transport live in
-**Step 8 §2c / D8.2** and **D2.12**. This section only fixes the *capability* the Pipeline layer owes.
+**phase5b/DESIGN_moe_dispatch_combine.md §2c / D8.2** and **D2.12**. This section only fixes the *capability* the Pipeline layer owes.
 
 ### 5.5 Mode P layout sensitivity & device statefulness
 
@@ -766,18 +766,18 @@ control surface (OVERVIEW §1.4) as its natural hook; no in-flight hot-swap mode
 | `include/config.cuh` | also add `MAX_PROGRAM_STEPS` (unrolled program cap) and `INVALID_PC = 0xFFFFFFFF` |
 | `include/device_config.cuh` | add `PipelineProgram* program` (HBM, versioned — D2.2) alongside existing `pipeline` |
 | `src/coordinate_daemons.cu` | add `ApplySetProgram` (seqlock writer + active validation + folded-replay unroll; `K_max≥1` is an inert stub §6.4), wire into `DecodeHostCommand` |
-| `src/scheduler_daemons.cu` | program snapshot reader (`program[pc]`); JobIssuer computes the default successor `pc'`, applies any SOP output-PC policy, and stamps the sink in `InitOutBuffer`; terminal handling; **drain-priority fetch** (Mode T, highest-`pc` `B_READY`) + **traced fetch** (Mode L); **credits admit/release wiring** (`fetch_sub` on stage-0 admit / `fetch_add` on batch-complete, §5.3). Mode P = spec-only (deferred to Step 8, §5.3) |
+| `src/scheduler_daemons.cu` | program snapshot reader (`program[pc]`); JobIssuer computes the default successor `pc'`, applies any SOP output-PC policy, and stamps the sink in `InitOutBuffer`; terminal handling; **drain-priority fetch** (Mode T, highest-`pc` `B_READY`) + **traced fetch** (Mode L); **credits admit/release wiring** (`fetch_sub` on stage-0 admit / `fetch_add` on batch-complete, §5.3). Mode P = spec-only (deferred to 5b, §5.3) |
 | `include/buffer_types.cuh` (`RuntimeConfig`) | add `sched_mode ∈ {T, L, P}`, **default `T`** (the norm, D2.11; runtime-switchable via `UpdateConfig`); `ConfigField` enum entry |
 | `include/device_config.cuh` (`DeviceConfig`) + `src/device_agent.cu` | back + init the **already-declared** `DeviceConfig.credits` atom ([device_config.cuh:101](../../../../include/device_config.cuh), device-scope, Step-1-reserved inert) to a nonzero bootstrap default (`K_MAX_STUB = N_TERMINAL`) so Legacy fallback can run before `SetProgram`; `ApplySetProgram` resets it to the program-specific `K_max` stub at program load (same `K_MAX_STUB` until Step 3 computes the real value); admit/release wired in `scheduler_daemons.cu` |
 | host command path | a `SetProgram` command (extend `HostCommandType` + payload; folded section-list form, fits `CMD_PAYLOAD_BYTES` §6.1) + `host_scheduler` method |
 | `tests/` | dummy-SOP transition test; meta-pool selection test; mode-T/L advancement test (Mode P deferred) |
 
-> **Step-8 ripple (not Step-2 code, recorded so it is not lost).** The §5.4 Recombine client needs:
+> **5b ripple (not Step-2 code, recorded so it is not lost).** The §5.4 Recombine client needs:
 > ordinary contribution `DataBlock`s (no retained anchor — D1.15), a `B_FILLING` accumulator whose
 > scoreboard `expected` = the key's contribution count, commutative contribution accumulation, the
 > `ReadyEmitSelector` emit hook, `OutputPcPolicy` for default-advance vs retry-recirculate outputs, and
 > the **per-sequence** ready rule (realized in phase 5b, D3.6).
-> Step 2 establishes the *advancement framework*; these land in Step 8 / SOP.
+> Step 2 establishes the *advancement framework*; these land in 5b SOPs.
 
 ---
 
@@ -869,13 +869,13 @@ IMPLEMENT file.
   capability (Pipeline layer): a re-gather/emit node whose SOP-owned selector publishes only units
   satisfying a **readiness predicate**; a Pipeline boundary by §2.1. Pipeline supplies the default
   default successor stamp and permits a bounded `RecirculateCurrent` output-PC policy for retry carriers, but
-  carries **no** predicate/state/accumulation — those are SOP/Step-8. Required because block-granular
-  all-rows advancement deadlocks under re-batching. **First realizations (Step 8, not Pipeline):** MoE (`expected = top_k +
+  carries **no** predicate/state/accumulation — those are SOP/5b realization code. Required because block-granular
+  all-rows advancement deadlocks under re-batching. **First realizations (5b, not Pipeline):** MoE (`expected = top_k +
   optional shared/residual`, weighted sum, `seq_id` key) and TP (`expected = tp_degree` or coverage mask,
   sum/slice assemble) via **ordinary contribution `DataBlock`s + a `B_FILLING` accumulator** (no retained
   anchor — D1.15) and correctness-first `ContribBlock` transport. The attention fire signal is
   **per-sequence**; its mechanism (Attention re-batch SOP) is **phase 5b**, not 5a — 5a verifies MoE with
-  injected independent post-attention vectors. (§5.4, Step 8 §2c / D8.2, ../phase5b/README.md)
+  injected independent post-attention vectors. (§5.4, ../phase5b/DESIGN_moe_dispatch_combine.md §2c / D8.2, ../phase5b/README.md)
 - **D2.13 — SOP keyed by `node_kind`; `pc` is the advancement authority; `layer_idx` = weights (decided
   2026-06-20; restated for flat-`pc`).** `SopFor` takes `node_kind = program[pc].node_kind` alone;
   `program[pc].layer_idx` selects `WeightRef.layer_idx` in the WorkerOP wrapper. No layer-loop, no

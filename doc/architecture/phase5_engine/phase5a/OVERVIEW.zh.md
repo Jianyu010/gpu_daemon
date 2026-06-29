@@ -288,7 +288,7 @@ Shared registry plumbing (one mechanism):
 模块图（§1）描述运行时所有权。Step DAG 描述构建顺序。每个 step 最多依赖之前的 steps，并且完成后都可以完整测试。
 
 ```
-  Step 1  Data substrate (unified DataBlock pool) .......... (foundation)
+  Step 1  Data substrate (unified DataBlock pool) .......... (foundation)  [v1 GPU-verified; ContribCount ABI pending]
      ▼
   Step 2  Pipeline setup route / program .................. Job Handling   (needs 1)
      ▼
@@ -300,14 +300,14 @@ Shared registry plumbing (one mechanism):
      ▼
   Step 6  SDK surfaces + shared registry plumbing .......... all wheels     (needs 3,4,5)
      ▼
-  Step 7  Channel realization .............................. (needs 1,4; +5 for managed transport)
+  Step-5 PeerWrite/channel revision ........................ (needs 1,4; +5 for managed transport)
      ▼
-  Step 8  Dispatch / Aggregate / Combine realization ....... (needs 1,3,7)
+  5b MoE dispatch / aggregate / combine realization ........ (needs 1,3,+channel)
 ```
 
-Step 7 的依赖有个细节：**direct-P2P worker-direct-write 只需要 `1,4`**（substrate `PeerWrite` + peer map - 不需要 coordination）。**managed-transport path**（host-staged fallback、host-init P2P、经由 `CoordTransportService` 的 RDMA）额外**需要 `5`**（RequestOP/GrantOP + service）。如果 direct-P2P 先落地，就把 Step 7 相应拆分。
+PeerWrite/channel 依赖细节：**direct-P2P worker-direct-write 只需要 `1,4`**（substrate `PeerWrite` + peer map - 不需要 coordination）。**managed-transport path**（host-staged fallback、host-init P2P、经由 `CoordTransportService` 的 RDMA）额外**需要 `5`**（RequestOP/GrantOP + service）。如果 direct-P2P 先落地，就把 channel 工作相应拆分。
 
-`CoordTransportService` abstraction 随 Step 5 落地（Coordination 拥有它）；第一个 managed-transport realization 随 Step 7（Channel）落地。
+`CoordTransportService` abstraction 随 Step 5 落地（Coordination 拥有它）；第一个 managed-transport realization 随 Step-5 PeerWrite/channel revision 落地。
 
 ---
 
@@ -346,7 +346,7 @@ Step 7 的依赖有个细节：**direct-P2P worker-direct-write 只需要 `1,4`*
    *倾向：client-assigned；ingest 时提供 monotonic fallback。*
 8. Expert-location map 的**版本机制** - epoch counter、seqlock，还是 double-buffer，用于 W3-write / W1-W2-read 的一致性契约（§1.1）。（这是细节；*契约*已定，机制未定。）
 9. **Weight region** layout + migration 如何原地重写，还是写入 shadow slot（§1.1）。
-10. `PeerWrite` signature + system-scope fence 相对于 remote status flip 的位置（§1.1；在 Step 7 中钉住）。
+10. `PeerWrite` signature + system-scope fence 相对于 remote status flip 的位置（§1.1；在 Step-5 PeerWrite/channel revision 中钉住）。
 11. HealthMonitor（5b）：liveness-signal 粒度（per-daemon 还是 per-job）+ timeout policy（§1.5）。
 
 ---
@@ -359,4 +359,4 @@ Step 7 的依赖有个细节：**direct-P2P worker-direct-write 只需要 `1,4`*
 - [../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) - MoE compute design；Step 4 的输入。
 - [../GOVERNANCE.md](../GOVERNANCE.md) / [../PROGRESS.md](../PROGRESS.md) - phase 级。
 
-> **Per-step 文件尚未对齐。**Step DESIGN/PROGRESS 文件仍沿用旧框架（single CoordOp、`request_id`、Step 5/6 split）。对于三轮模型、契约集合和身份分类，以本 overview 为准；下一轮工作是将它们对齐。
+> **Per-step 文件部分对齐（更新于 2026-06-29）。**Steps 1–5 已在 substrate、identity（TokenId **travels**）、术语、D1.15 Recombine、WorkerOP 输出所有权、以及 `RequestOP`/`GrantOP` 控制平面拆分上对齐。旧的 channel/dispatch realization 命名被 Step-5 PeerWrite/channel revision 与 5b MoE dispatch/combine realization 文档取代。

@@ -52,7 +52,7 @@ Failure boundary:
 | `include/func_registry.cuh` | Add descriptor lookup and Tier-1 WorkerOp dispatch behind the ABI; expose unavailable-WorkerOp detection. |
 | `src/kernels/expert_ffn.cu` | Add `GateUpSwiGLUBody` / `DownBody` wrappers around existing tile cores plus descriptors. |
 | `src/scheduler_daemons.cu` | Compute per-stage used extents from `dim_rule` during ScoreBoard initialization. |
-| `src/workers.cu` | Build `TileCtx` from JobDecoder-stamped pointers/target (no input/weight/output-target resolution in the worker), report unavailable WorkerOp, call the body, route output through `WriteLocal`; leave `WriteRemote` / `LocalScatter` transport stubs for Steps 7/8. |
+| `src/workers.cu` | Build `TileCtx` from JobDecoder-stamped pointers/target (no input/weight/output-target resolution in the worker), report unavailable WorkerOp, call the body, route output through `WriteLocal`; leave `WriteRemote` / `LocalScatter` transport stubs for Step-5 channel + 5b dispatch work. |
 | `include/buffer_types.cuh` | Keep ScoreBoard arrays upper-bound-sized; add only fields required to carry out-mode / descriptor-derived extents if not already present. |
 | `tests/workerop_test.cu` (new) | FFN-via-ABI, dim-agnostic shape, weight selection, unavailable-WorkerOp error path, and single-weight regression. |
 | `Makefile` | Add `workerop-test` target, single-call nvcc style like the existing phase test targets. |
@@ -91,7 +91,7 @@ Failure boundary:
   `resolve_in` / `FindExpertById` resolution is gone; `JobDecoder` stamps pre-resolved input/weight pointers
   and output targets. The worker only reads/materializes them and invokes the writer/transport.
 - [ ] Route `WriteLocal` through the wrapper in Step 4; leave `WriteRemote` and `LocalScatter` stubs for
-  Steps 7/8.
+  Step-5 channel + 5b dispatch work.
 - [ ] Confirm static local/remote writes are direct body writes; `LocalScatter` uses wrapper-side local row
   placement plus core `MoveRow`, not a generic scratch-copy path.
 - [ ] Keep reservation strategy out of WorkerOp: SOP/JobIssuer/JobDecoder own destination block claims

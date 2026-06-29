@@ -41,8 +41,8 @@ its own stages/deps/block-set — the precondition for a real transformer layer.
 ### Out of scope
 - The op *bodies* + their dim/weight descriptors (Step 4). Here a stage still names a `FuncType`
   (see §4 migration note).
-- The *implementation* of the Gather fetch + Dispatch fan-out strategies (Step 8); Step 3 defines the
-  **enums + the uniform JobIssuer hooks**, Step 8 fills the bodies.
+- The *implementation* of the Gather fetch + Dispatch fan-out strategies (5b); Step 3 defines the
+  **enums + the uniform JobIssuer hooks**, 5b fills the bodies.
 
 ## 2. Model — the block-set and the strategies
 
@@ -110,7 +110,7 @@ struct SOP {
 
 __device__ const SOP* SopFor(BlockClass c);   // table lookup, not switch(FuncType)
 
-// Recombine rule (used by Combine-like SOPs; Step 8 wires first clients).
+// Recombine rule (used by Combine-like SOPs; 5b wires first clients).
 // These are SOP/deployment semantics, not Pipeline or DataBlock special cases.
 // Recombine = gather contributions for a key + sum into an ordinary B_FILLING accumulator,
 // published B_READY on scoreboard completion. No retained anchor / reserved status (D1.15).
@@ -191,8 +191,8 @@ Disentangling that keeps JobIssuer uniform (bulk-send/local-regroup dispatch):
   destinations must be represented by an explicit null/unused block-ref flag, not by allocating a
   scoreboard with `n_jobs_expected == n_jobs_finished == 0`; SBW must distinguish "unused destination"
   from "claimed but not issued/published yet." **Scope:** the **cross-device CAS-claim of remote destination
-  blocks is a Step-7 capability** — the Step-1 `FetchBuffer` CAS is **local-only**. In Step 3, `BulkByDevice`
-  is **enum + JobIssuer-hook only (a stub)**; the actual remote claim + scatter body lands in Step 7/8.
+  blocks is a Step-5 PeerWrite/channel capability** — the Step-1 `FetchBuffer` CAS is **local-only**. In Step 3, `BulkByDevice`
+  is **enum + JobIssuer-hook only (a stub)**; the actual remote claim + scatter body lands in Step-5 channel + 5b dispatch.
 - **The regroup is a distinct SOP** (`GatherGroup`): its `GatherByKeyWindow` fetch collects the
   window's reception blocks; its `LocalScatter` out_mode scatters each row into the right **local**
   `ExpertGrouped` slab. Then **ExpertFFN** runs `Single`/`SingleSink` on each dense slab.
@@ -347,7 +347,7 @@ File-level edits, test commands, and implementation-only error behavior live in
     separate concern from the gather fetch. The scatter's `expected` (M3) is knowable up front from the
     routing histogram (`BatchContext.n_tokens_per_expert`), so streaming issuance + completion tracking
     compose cleanly.
-  - So JobIssuer's **only** new capability is the **conditioned fetch**; body lands Step 8.
+  - So JobIssuer's **only** new capability is the **conditioned fetch**; body lands in 5b.
 - **D3.6 — per-sequence re-batch: substrate+capability RESERVED in 5a, running SOP in PHASE 5b.** The
   attention boundary fires **per-sequence**: a sequence may enter the next attention only when **all its
   tokens** have completed Recombine (a per-`DataBlock` "all rows `B_READY`" fire is *wrong* — a recombine

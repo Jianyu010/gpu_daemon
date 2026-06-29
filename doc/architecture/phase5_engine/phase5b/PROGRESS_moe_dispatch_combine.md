@@ -1,6 +1,6 @@
 # Phase 5b — MoE Dispatch / Aggregate / Combine (progress)
 
-**Moved from phase-5a Step 8 → 5b on 2026-06-26.** Design: [DESIGN_moe_dispatch_combine.md](DESIGN_moe_dispatch_combine.md).
+**Moved from the old phase-5a dispatch/aggregate/combine branch → 5b on 2026-06-26.** Design: [DESIGN_moe_dispatch_combine.md](DESIGN_moe_dispatch_combine.md).
 **Builds on frozen 5a:** Step 1 (DataBlock + dest-route), Step 3 (SOP) + the `PeerWrite` primitive
 (Step-5 revision) or host-staged DMA. **Needs:** ≥2 GPUs; trace-fed routing table. **Status:** NOT STARTED.
 

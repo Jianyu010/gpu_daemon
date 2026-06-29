@@ -450,7 +450,7 @@ The module map (§1) is runtime ownership. The step DAG is build order. Each ste
 previous steps and is fully testable when done.
 
 ```
-  Step 1  Data substrate (unified DataBlock pool) .......... (foundation)  [DONE — GPU-verified on L20X-4]
+  Step 1  Data substrate (unified DataBlock pool) .......... (foundation)  [v1 GPU-verified; ContribCount ABI pending]
      ▼
   Step 2  Pipeline setup route / program .................. Job Handling   (needs 1)
      ▼
@@ -462,18 +462,18 @@ previous steps and is fully testable when done.
      ▼
   Step 6  SDK surfaces + shared registry plumbing .......... all wheels     (needs 3,4,5)
      ▼
-  Step 7  Channel realization .............................. (needs 1,4; +5 for managed transport)
+  Step-5 PeerWrite/channel revision ........................ (needs 1,4; +5 for managed transport)
      ▼
-  Step 8  Dispatch / Aggregate / Combine realization ....... (needs 1,3,7)
+  5b MoE dispatch / aggregate / combine realization ........ (needs 1,3,+channel)
 ```
 
-Step 7 dep nuance: **direct-P2P worker-direct-write needs only `1,4`** (substrate `PeerWrite` + the
+PeerWrite/channel dep nuance: **direct-P2P worker-direct-write needs only `1,4`** (substrate `PeerWrite` + the
 peer map — no coordination). The **managed-transport path** (host-staged fallback, host-init P2P, RDMA
-via `CoordTransportService`) additionally **needs `5`** (RequestOP/GrantOP + the service). Split Step 7
+via `CoordTransportService`) additionally **needs `5`** (RequestOP/GrantOP + the service). Split channel work
 accordingly if direct-P2P lands first.
 
 `CoordTransportService` abstraction lands with Step 5 (Coordination owns it); its first managed-transport
-realization lands with Step 7 (Channel).
+realization lands with the Step-5 PeerWrite/channel revision.
 
 ---
 
@@ -530,7 +530,7 @@ realization lands with Step 7 (Channel).
    W3-write / W1-W2-read consistency contract (§1.1). (Detail; the *contract* is decided, the mechanism is not.)
 9. **Weight region** layout + how migration rewrites it in place vs into a shadow slot (§1.1).
 10. `PeerWrite` signature + where the system-scope fence sits relative to the remote status flip
-    (§1.1; pinned down in Step 7).
+    (§1.1; pinned down in the Step-5 PeerWrite/channel revision).
 11. HealthMonitor (5b): liveness-signal granularity (per-daemon vs per-job) + timeout policy (§1.5).
 
 ---
@@ -543,8 +543,7 @@ realization lands with Step 7 (Channel).
 - [../DESIGN_moe_layer.md](../DESIGN_moe_layer.md) — MoE compute design; input to Step 4.
 - [../GOVERNANCE.md](../GOVERNANCE.md) / [../PROGRESS.md](../PROGRESS.md) — phase-level.
 
-> **Per-step files partially reconciled (updated 2026-06-25).** Steps 1–3 are reconciled on the substrate,
-> identity (TokenId **travels**), terminology, and D1.15 axes. **Steps 4–8 still use the old framing**
-> (single CoordOp, the `request_id` legacy field, the old Step 5/6 split). This overview supersedes the
-> still-unreconciled parts for the three-wheel model, the contract set, and the identity taxonomy;
-> reconciling Steps 4–8 is the next pass.
+> **Per-step files partially reconciled (updated 2026-06-29).** Steps 1–5 are reconciled on the substrate,
+> identity (TokenId **travels**), terminology, D1.15 Recombine, WorkerOP output ownership, and
+> `RequestOP`/`GrantOP` control-plane split. Old channel/dispatch realization names are superseded by the
+> Step-5 PeerWrite/channel revision and the 5b MoE dispatch/combine realization docs.

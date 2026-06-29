@@ -147,10 +147,10 @@ determine whether this constant must be raised for real MoE/TP pressure.
 
 ### A. Types
 - [ ] `Step { BlockClass node_kind; uint16_t layer_idx; uint32_t next_pc; uint8_t flags; }` in `buffer_types.cuh`.
-  (`flags` bits: bit0 `TERMINAL`, bit1 `TERMINAL_META`, rest **reserved** — predicate-ref etc. are Step 8.)
+  (`flags` bits: bit0 `TERMINAL`, bit1 `TERMINAL_META`, rest **reserved** — predicate-ref etc. are 5b.)
 - [ ] Do **not** add movement-policy fields blindly. The Recombine destination (origin device = zig-zag,
   or a forward device) and owner-group ids are **load-time deployment attributes**, not a substrate mode.
-  Step 2 may reserve a flag/table hook if needed, but the concrete encoding can stay Step-8 SOP/program
+  Step 2 may reserve a flag/table hook if needed, but the concrete encoding can stay 5b SOP/program
   metadata until a client needs it.
 - [ ] `PipelineProgram { atomic<uint32_t,system> version; uint32_t entry_pc; uint32_t n_steps; Step steps[MAX_PROGRAM_STEPS]; }`.
 - [ ] Add **`uint32_t pc`** to `DataBlock` (advancement authority; the Step-1 struct's "Step 2 adds
@@ -160,10 +160,10 @@ determine whether this constant must be raised for real MoE/TP pressure.
   blocks (never fetched as a pipeline source) keep `INVALID_PC` → an erroneous fetch traps, not indexes
   garbage. Keep `block_class`/`layer_idx` as caches of `program[pc]`.
 - [ ] **`BlockClass` (node-kind) ids — Step 2 adds NONE of the MoE-specific names** (decision: defer to
-  Step 8). Step 2 keeps the substrate generic: `Legacy = 0` (shipped) plus a couple of **generic dummy
+  5b). Step 2 keeps the substrate generic: `Legacy = 0` (shipped) plus a couple of **generic dummy
   kinds for the transition test only** (e.g. `TestA`, `TestB`). The MoE-transformer ids
   (`AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead`) are **SDK-registered by the first MoE
-  client in Step 8**, *not* hardcoded into the core enum now — that is exactly the "ready for a realization
+  client in 5b**, *not* hardcoded into the core enum now — that is exactly the "ready for a realization
   without changing TAPID core" boundary. No daemon branches on any id, so adding generic test kinds is
   harmless; the example program in DESIGN §4 names the MoE kinds only **illustratively**.
 - [ ] `SetProgramPayload` as a small section list (`n_sections`) whose sections are folded
@@ -233,7 +233,7 @@ determine whether this constant must be raised for real MoE/TP pressure.
   admission, void/reject not-yet-admitted inputs, drain all device-group work and handoffs from the old
   program, install the same new program everywhere, then acknowledge success and allow new inputs. No
   drain implementation code in Step 2.
-- [ ] Cross-device PC continuity (sender-stamps-destination-PC) is **specified, realized in Step 8** — no
+- [ ] Cross-device PC continuity (sender-stamps-destination-PC) is **specified, realized in Step-5 channel + 5b dispatch work** — no
   Step-2 code beyond the invariant note. D2.6 is decided: all devices load the same program; the producer
   that fills a destination block owns the destination `pc` stamp and publishes it before `B_READY`.
 
@@ -269,22 +269,22 @@ determine whether this constant must be raised for real MoE/TP pressure.
   the next JobIssuer iteration. At Recombine boundaries it resumes from the fresh `B_READY` output block
   the destination-side Recombine SOP publishes (an ordinary `B_FILLING→B_READY` accumulator); there is no
   retained/reserved block to avoid (D1.15).
-- [ ] **Mode P — SPEC-ONLY in Step 2, implementation DEFERRED to Step 8 (DESIGN §5.3/§5.5).** The
-  leaving-boundary trigger keys on a step flagged `DeviceScatter` — a **Step-8 node_kind that does not
+- [ ] **Mode P — SPEC-ONLY in Step 2, implementation DEFERRED to 5b (DESIGN §5.3/§5.5).** The
+  leaving-boundary trigger keys on a step flagged `DeviceScatter` — a **5b node_kind that does not
   exist in Step 2** — so there is nothing for the detector to fire on and **no dummy-SOP test can exercise
   it** (test gate covers T/L only). Step 2 reserves the `P` enum value and documents the design; the
-  per-batch not-yet-at-boundary counter, the leaving-boundary detector, and the Mode-P test land with Step 8.
+  per-batch not-yet-at-boundary counter, the leaving-boundary detector, and the Mode-P test land with 5b.
   **Do not implement the detector against a fake boundary in Step 2.** (Design intent, for the record: trace
   like L on-device; the moment all remaining in-flight jobs sit at a device-leaving boundary or none run,
   admit + trace the next furthest-`pc` batch — not when data has physically left. Free when the batch's
   program path is **forward**; under a **zig-zag** return path the inbound batch re-enters normally.)
-- [ ] **Step-8 ripple — do NOT implement in Step 2, record only.** Recombine (§5.4) needs ordinary
+- [ ] **5b ripple — do NOT implement in Step 2, record only.** Recombine (§5.4) needs ordinary
   contribution `DataBlock`s (no retained anchor — D1.15), a `B_FILLING` accumulator whose scoreboard
   `expected` = the key's contribution count, commutative contribution accumulation, and the
   `ReadyEmitSelector` emit hook plus `OutputPcPolicy`. Step 2 only establishes the advancement framework:
   completed emit outputs are ordinary stamped `B_READY` DataBlocks. The framework supports default advance
   and SOP-declared recirculation, but not arbitrary per-row Pipeline branches in Step 2.
-- [ ] **Trigger/publication boundary (record only).** The Step-8 Recombine SOP is triggered by arrived
+- [ ] **Trigger/publication boundary (record only).** The 5b Recombine SOP is triggered by arrived
   `ContribBlock`s or a window/watermark, sums them into the `B_FILLING` accumulator (validating
   `slot_epoch`), and publishes it `B_READY` on scoreboard completion. Step 2 must not bake block-granular
   all-rows advancement or unconditional `next_pc` stamping that would prevent finer (per-sequence) gating
@@ -330,8 +330,8 @@ Green = all of:
    by `credits` (`fetch_sub`/`add` plumbing exercised, even though the stub `K_max` is large); Mode L traces
    one batch to terminal before admitting the next (assert — from the per-issue-round trace — that the second
    batch's stage-0 is not issued until the first terminates). **Mode P is NOT tested in Step 2** — its
-   leaving boundary (`DeviceScatter`) is a Step-8 node_kind that does not exist here; the Mode-P test lands
-   with Step 8 (task F).
+   leaving boundary (`DeviceScatter`) is a 5b node_kind that does not exist here; the Mode-P test lands
+   with 5b (task F).
 7. **Block-conflict freedom** — across all rounds, no two issue rounds ever hold the same `dblock_id` in
    `B_FILLING` (CAS claim exclusivity); replay the claim log and assert no overlap. This is the
    substrate-CAS guarantee under pipeline pressure, distinct from value correctness.
