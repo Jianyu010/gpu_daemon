@@ -80,6 +80,38 @@ be counted as B6.
 - Validate source-level **Mode T** highest-`pc` fetch, work-pool re-entry, meta-pool sink routing, and
   credit carry/release under Gate B.
 
+## Frontier buffer protocol revision (2026-06-30) — supersedes the credit machinery
+
+A design review of the landed frontier refactor (commit `deaa1b4`) found the scalar admission credit
+(`K_max`) admits a reachable deadlock and is an unclean arithmetic proxy. Agreed to replace it with
+**structural working-set reservation**. Full rationale (reason/decision/impact) in **DESIGN_step2 §5.6**
+and **D2.17–D2.26**; code deltas in **IMPLEMENT_step2 §"Working-set reservation revision"**.
+
+**Agreed (to implement after docs freeze):**
+- Remove `credits`/`K_MAX_STUB`/`admission_credit_held` + admit/release call sites (D2.17).
+- **All-or-nothing working-set reservation** at admission; never acquire mid-flight → deadlock-free
+  structurally; `K_max` emergent (D2.17).
+- **Suffix-max** reserve per node (monotone down, check-free Banker's-degenerate); park vs drop (D2.18).
+- Load-time floor `N_WORK_SLABS ≥ M_pipeline`, else config error (D2.19).
+- **Bound scoreboard** + `ReservedSet[M_MAX]` authoritative array; drop the on-block `src/dst` chain
+  (orphans skipped slabs); `DataBlock.bound_sb` back-pointer (D2.20).
+- Add **`B_DROPPED`** only; keep `B_CLEANED`=free; ibuf locked `B_INUSE` + `pc=INVALID` (D2.21).
+- Global release only at terminal/suffix-drop; mid-pipeline recycles in place; error walks the set (D2.22).
+- **No-zero overwrite** on the program path (D2.23).
+- Modes = pick-policy; `N_SCORE_BOARD = N_TERMINAL` = concurrency ceiling; Mode T = highest-`pc`, wait when
+  busy (D2.24).
+- Per-SOP demand = SOP-registry metadata; meta-pool keys on **current** step (Finding 2 fix) (D2.25).
+- Constants: `M_MAX = 4`; small-slab tunables `SEQUENCE_LEN/BATCH_LEN/D_HIDDEN/BYTES_PER_ELEM/SLAB_ROWS`.
+
+**Deferred to next session (NOT in this revision):**
+- **N-to-M re-batching** (MoE dispatch/combine, Attention re-batch) — fan-out/in breaks reserve-and-pingpong.
+- **Cross-device** boundaries — reserved-set/bound-SB is single-device.
+- Proposed framing: typed boundaries `{term_in, term_out, device_out, device_in}` with per-type protocols,
+  merging re-batch + cross-device (D2.26 / §5.6.11).
+
+**Status: docs updated 2026-06-30; code NOT yet changed.** The `deaa1b4` frontier refactor (credit-based)
+is the current code; this revision supersedes its admission model and reworks JobIssuer/SBW per the above.
+
 ## Design decisions made (2026-06-20 .. 06-22)
 - **D2.5** — pure successor model (flat `pc`, `next_pc`); boundary = issue-frontier stall; no
   boundary-kind/barrier primitive.

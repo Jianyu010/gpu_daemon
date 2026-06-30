@@ -486,6 +486,12 @@ The mode defines **which batch JobIssuer issues for next** (runtime enum, switch
   either no jobs are running, or **all remaining in-flight jobs sit at a device-leaving boundary** — at
   which point it seeks the READY batch with the highest `pc`.
 
+> **SUPERSEDED (2026-06-30).** The scalar-credit (`K_max`) admission model in this subsection is replaced by
+> the **working-set reservation** in §5.6. The credit atom admitted a reachable deadlock (credit count
+> decoupled from work-slab capacity) and is an arithmetic proxy for "do not oversubscribe the pools."
+> §5.6 makes deadlock-freedom structural; `K_max` becomes emergent and the `credits` machinery is removed
+> from code. The paragraphs below are retained for history. See decisions log D2.17–D2.26.
+
 **Admission is the shared substrate; `sched_mode` only bounds how many credits are outstanding.** The
 mode and the Step-1 `credits{K_max}` admission atom (§3d) are **one mechanism, not two**: every mode
 admits a stage-0 source only via `credits.fetch_sub` (>0), and SBW returns a credit on batch-complete via
@@ -637,6 +643,267 @@ The substrate does not choose a topology at runtime. It provides fixed capabilit
 group id** is a device-set index from the loaded deployment program — a load-time placement label, not
 dynamic routing state. Hardware layout is assumed stable for the lifetime of an in-flight program and
 changes only under the quiesced program-swap protocol.
+
+---
+
+## 5.6 Frontier buffer protocol — working-set reservation (supersedes the credit floor)
+
+> **Status.** This section records a design revision agreed 2026-06-30 that **supersedes the scalar
+> admission-credit (`K_max`) model** described in §5.3 and §6.5. The credit atom remains documented in §5.3
+> for historical continuity, but the **authoritative deadlock-freedom mechanism is the working-set
+> reservation defined here.** The `credits`/`K_max`/`admission_credit_held` machinery is to be **removed**
+> from the code (see IMPLEMENT §"Working-set reservation"). Two boundary classes — **MoE/Attention
+> re-batching (N-to-M)** and **cross-device (device_in/device_out)** — are explicitly **out of scope of
+> this revision** and are carried as open threads (§5.6.11); the rules below govern the **linear,
+> single-device pipeline segment** only.
+
+### 5.6.1 Why the credit floor was replaced
+
+**Reason.** The Step-2 admission credit (`credits` atom seeded to `K_MAX_STUB = N_TERMINAL = 15`) was a
+*scalar* permit count, decoupled from the actual capacity of the work-block pool (`N_WORK_SLABS = 3`). A
+code review found this admits a reachable **deadlock**: the program path issues single-op SOPs with
+`n_stages = 1`, which do **not** serialize (the legacy multi-stage path serializes via
+`FetchScoreBoardForPipeline`'s `AllScoreBoardsIdle` gate; single-stage does not). With up to 15 batches
+admitted but only 3 work slabs, four concurrent batches each holding a frontier slab and blocking on a
+sink claim produce a classic hold-and-wait cycle: SBW frees only the *terminal-input* of completing
+batches (not their work outputs), so the work slabs fill with `B_READY` intermediates that only JobIssuer
+can drain — while JobIssuer is blocked holding a source and waiting for a work slab. No forward progress.
+
+The deeper problem is conceptual: a scalar `K_max` is an *arithmetic proxy* for "do not oversubscribe the
+block pools." It requires the hand-maintained invariant `N_WORK_SLABS ≥ K_max × per_batch_demand`, which
+was silently violated, and it cannot express per-pool or per-SOP demand without becoming the Step-3
+per-pool budget anyway.
+
+**Decision.** Replace the credit floor with **structural deadlock-freedom**: a batch reserves its entire
+worst-case working set at admission (all-or-nothing) and never acquires a buffer mid-flight. With no
+mid-flight acquisition there is no hold-and-wait, hence no deadlock — independent of any counter.
+
+**Impact.** `K_max` ceases to be a configured knob and becomes an *emergent* quantity (§5.6.4). The
+`credits` atom, `K_MAX_STUB`, `admission_credit_held`, and the JobIssuer/SBW admit/release call sites are
+deleted. `sched_mode` is demoted from an admission cap to a pure *pick-policy* (§5.6.9).
+
+### 5.6.2 The reservation rule
+
+**Decision.** When JobIssuer admits a batch it claims the batch's **working set** `M` — the maximum number
+of work-pool `DataBlock`s the batch will ever need simultaneously across its whole program — as a single
+all-or-nothing acquisition. If it cannot acquire the full set it **acquires nothing** (releases any
+partial claim and rescans). Once admitted, the batch holds its set and **rotates buffer roles internally**;
+it never claims another work slab mid-flight.
+
+**Reason.** Hold-and-wait — the necessary condition for resource deadlock — is eliminated by construction.
+Every admitted batch can run to completion (workers never claim buffers, so they never stall), then
+release its set; a waiting batch then admits. This is *wait-for-completion*, never a cycle.
+
+**Impact.** Buffers are reserved conservatively (a batch may hold slabs it is not momentarily using).
+Concurrency is bounded by how many full working sets fit in the pool (§5.6.4). This is the price of a
+counter-free deadlock guarantee; §5.6.3 reclaims most of the conservatism.
+
+### 5.6.3 Suffix-maximum reservation (the "moving maximum")
+
+**Decision.** The reserved size is not a flat pipeline maximum held for the batch's whole life. It is the
+**suffix maximum** of per-step demand: at program step `pc = i`,
+
+```
+reserve(i) = max over steps j reachable from i of demand(j)
+```
+
+precomputed at load (right-to-left: `reserve(i) = max(demand(i), reserve(next_pc(i)))`). As the batch
+advances, `reserve` is **monotonically non-increasing**, so the batch only ever **releases** slabs (never
+re-acquires). Surplus slabs beyond the current `reserve` are **dropped** (returned to the global pool);
+slabs still within `reserve` but not used by the current SOP are **parked** (held, idle, available again
+if a later step's demand needs the width back).
+
+**Reason.** Monotone-down reservation is the *check-free degenerate case of Banker's algorithm*: because
+the claim sequence never increases, every state is trivially safe, so no per-request safety check is
+needed. It recovers concurrency over flat-max by freeing the tail's surplus, while preserving the
+no-mid-flight-acquire property that guarantees deadlock-freedom.
+
+**Why not Banker's.** Banker's algorithm (incremental claim with a per-request safe-state check) would
+extract more overlap when demand is non-monotone (a late peak), but (a) it requires a safety scan on the
+scheduler hot path, (b) for repeated-layer LLMs the peak *recurs every layer*, so the suffix maximum stays
+pinned at the global max until the final layer and Banker's advantage largely evaporates, and (c) the
+incremental re-acquire it permits can block, reintroducing exactly the hazard we are removing. Rejected;
+buy concurrency through small slabs (§5.6.8 / constants) instead.
+
+**Impact.** The Pipeline substrate stores a **`suffix_max` value per program node** (per `pc`), computed
+at load from the per-SOP `demand` (§5.6.10). JobIssuer reads it when it starts a node and drops the
+surplus before issuing that node's jobs.
+
+### 5.6.4 Load-time invariant (replaces the K_max arithmetic)
+
+**Decision.** The only sizing invariant is
+
+```
+N_WORK_SLABS  ≥  reserve(entry_pc)  =  M_pipeline
+```
+
+checked at program load. Violation is a **configuration error reported at load**, never a runtime hang.
+
+**Reason.** This is precisely what `K_max`'s "real value = the program fits HBM, else a config error at
+load" (§5.3, Step-1 §3d) was groping toward — made structural and exact. Above the floor, sizing only
+tunes concurrency; below it, no batch can ever be admitted (a load-time reject), so there is no silent
+deadlock path.
+
+**Impact.** Effective concurrency is emergent: `floor(N_WORK_SLABS / M_working_set)` batches run at once,
+self-throttling toward serial (Mode-L-like) behavior under slab pressure. `K_max` is now a *diagnostic*
+derived quantity, not an input. The scheduling **modes themselves become emergent from sizing**: sizing
+`N_WORK_SLABS` to one working set forces serial execution; more slabs permit overlap.
+
+### 5.6.5 Bound scoreboard + reserved-set array
+
+**Decision.** Each in-flight batch **binds one `ScoreBoard` for its entire pipeline lifetime** (not one
+per SOP). The scoreboard carries the authoritative ownership record of the batch's reserved buffers:
+
+```
+struct ReservedSet {                 // lives on the bound ScoreBoard
+    BlockRef slab[M_MAX];            // the work-pool DataBlocks this batch owns
+    uint8_t  role[M_MAX];            // SOURCE / IBUF / SINK / SPARE per slot
+    uint8_t  active[M_MAX];          // in this SOP's flow vs parked
+    uint8_t  n;                      // reserved count = reserve(current pc)
+    uint8_t  direction;             // ping-pong flow direction bit
+};
+```
+
+Per-SOP routing is computed by **indexing** this array against the SOP's per-step demand; ping-pong is a
+**direction-bit flip**, not a pointer reversal; a skipped buffer is **marked inactive in place** (it
+stays in `slab[]`, owned); release/drop **walks the array**.
+
+**Reason.** An earlier candidate threaded the working set as an on-block `src_ptr`/`dst_ptr` doubly-linked
+chain. That carries an arbitrary-length linear set correctly *until a node is skipped* — splicing a node
+out of the chain leaves nothing pointing to it, so the slab is **orphaned and leaked** (it is never walked
+for release). An explicit ownership **array** cannot orphan a skipped slab: skip is a flag, not a splice.
+The array is also simpler (no pointer surgery surviving direction swaps) and is the natural place for the
+per-slot role/active/direction metadata. The on-block chain is therefore **dropped**.
+
+**Decision (frontier lookup).** JobIssuer finds work by scanning the pools for `B_READY` `DataBlock`s
+(highest-`pc`, §5.6.9). A `term_in` block starts a fresh batch → bind a new scoreboard. A non-terminal
+(mid-pipeline) frontier already belongs to a bound scoreboard; the **`DataBlock` carries a back-reference
+to its bound scoreboard** so JobIssuer recovers the reserved set from the frontier block.
+
+**Impact.** `DataBlock` gains a `ScoreBoard* bound_sb` back-pointer (null until bound; cleared on terminal
+release). `ScoreBoard` gains the `ReservedSet`. One scoreboard is tied up per in-flight batch, so
+`N_SCORE_BOARD` becomes the concurrency ceiling for pipelines (§5.6.9); kept equal to `N_TERMINAL`. The
+`ScoreBoard` struct is already large (per-stage tile/row/col atomic arrays); the `ReservedSet` addition is
+negligible by comparison.
+
+### 5.6.6 Buffer state machine — add `B_DROPPED`, keep `B_CLEANED` as free
+
+**Decision.** Add exactly one buffer state, **`B_DROPPED`**, as an *ordered drop handshake*: JobIssuer
+marks a surplus (suffix-dropped) slab `B_DROPPED`; the slab is finalized back to the global free state
+only after the producing node's completion is confirmed. Do **not** add a `B_FREE` state and do **not**
+repurpose `B_CLEANED`.
+
+**Reason.** `B_CLEANED` is already the global *claimable/free* state across the entire Step-1 substrate
+(`FetchBuffer` claims `B_CLEANED→B_FILLING`; `device_agent` initializes blocks to `B_CLEANED`;
+`datablock_test` asserts on it; `SubstrateReleaseToCleaned` is the release primitive). Introducing a
+`B_FREE` and demoting `B_CLEANED` to "reserved" would rename the free state across the whole substrate —
+a large ABI churn plus retest — for no functional gain. The "held vs claimable" split already exists:
+**held = `B_INUSE`** (a `B_CLEANED`-expecting CAS fails against it, so it is unclaimable), **claimable =
+`B_CLEANED`** (unchanged). The chain terminator that a `B_CLEANED`-marker would have provided is given for
+free by the reserved-set array bound `n`. `B_DROPPED` adds only the missing piece: an ordered "JobIssuer
+intends to free this, finalize after the worker is done" signal, preventing a free-while-read race.
+
+**Decision (ibuf locking).** Intermediate buffers are locked at **`B_INUSE`** for the SOP and carry
+`pc = INVALID_PC`. Their intra-SOP producer→consumer ordering is the **scoreboard tile bits**
+(`stage_tile_done` / `stage_row_finished`), not the `B_*` status. The `B_INUSE` lock does double duty: it
+reserves the slab (others' CAS fails) and excludes it from being mistaken for a pipeline frontier (a
+frontier must be `B_READY` with a valid `pc`).
+
+**Impact.** One new enum value (`B_DROPPED`); no change to existing `B_CLEANED` semantics or Step-1 tests.
+
+### 5.6.7 Mid-pipeline vs terminal release (the steal fix)
+
+**Decision.** A slab returns to the **global** pool (`B_CLEANED`) only at two points: the **terminal
+boundary**, or a **suffix-max drop** (via `B_DROPPED`, after completion). At a **mid-pipeline** SOP
+boundary, the just-consumed source and the finished intermediates are recycled **in place** within the
+batch's reserved set (role-flipped, kept `B_INUSE`, content overwritten on next use) — they are **never**
+returned to the global pool.
+
+**Reason.** Returning a still-needed slab to the global pool mid-flight lets another batch's admission
+*steal* it, starving the in-flight batch's continuation and re-creating the deadlock the reservation was
+built to remove. Because suffix-max guarantees a dropped slab is one the batch provably never needs again,
+*drop* is always safe; *mid-pipeline recycle* must stay batch-private. The current SBW behavior
+(`SubstrateReleaseToCleaned` on the SOP source unconditionally) is the steal hole and must be split into
+two modes.
+
+**Decision (error path).** Any error/`b_exit` mid-pipeline must **walk the reserved-set array and release
+every held slab**. Today's error path restores only the source and sink; with a reserved set it must
+account for all `n` slabs or they leak (`B_INUSE` forever → pool starvation).
+
+**Impact.** SBW gains a two-mode clean: *in-place recycle* (mid-pipeline) vs *global release* (terminal /
+`B_DROPPED`). Release sites (terminal, drop, error) all enumerate the reserved set.
+
+### 5.6.8 No-zero overwrite
+
+**Decision.** Do **not** zero work slabs on the program path. Drop the `BufferCleaner` full-buffer zero
+for reused intermediates; rely on **logical-extent discipline** — every job reads only
+`token_row_n × token_col_n`, which the tile decoder already enforces, and the scoreboard tile bits gate
+read-after-write. Zero (or pad-guard) only the **final `term_out` result**, and only if its host consumer
+reads the allocated width rather than the logical extent.
+
+**Reason.** A work slab is large; zeroing it every SOP is wasted bandwidth when no consumer ever reads
+stale data. Stale data can only leak if a consumer reads beyond the logical extent, which the bounded tile
+decoder never does.
+
+**Impact.** Removes a per-SOP full-slab memset from the hot path. Requires `token_row_n`/`token_col_n` to
+be re-stamped per SOP (already done in `InitOutBuffer`).
+
+### 5.6.9 Scheduling modes under the bound scoreboard
+
+**Decision.** There are `N_SCORE_BOARD` scoreboards (`= N_TERMINAL`), so up to that many pipelines run
+concurrently — multi-pipeline parallelism is real, not a single bound SB. `sched_mode` selects only *which
+ready frontier JobIssuer picks next*, never an admission cap:
+
+- **Mode T (throughput):** pick the **highest-`pc` `B_READY`** frontier across all batches. "T" means
+  JobIssuer is *not artificially blocked from advancing the most-drained work* — it does **not** mean
+  "admit a new batch regardless." When every scoreboard is bound (all pipelines busy), every worker is
+  already occupied, so JobIssuer simply **waits** for a resource to free rather than forcing new admission.
+- **Mode L (latency):** trace one batch to terminal before turning to the next.
+
+**Reason.** With reservation providing the deadlock floor and `N_SCORE_BOARD` providing the concurrency
+ceiling, the mode no longer needs to gate admission; it only orders the pick. Highest-`pc` drains the
+pipeline fastest and frees reserved sets soonest.
+
+**Impact.** `N_SCORE_BOARD` is the pipeline concurrency knob (kept `= N_TERMINAL = N_TOKEN_BUFFER`;
+retune after real workloads). No credit counter participates in admission.
+
+### 5.6.10 Per-SOP demand is SOP metadata; meta-pool keys on the current step
+
+**Decision (demand source).** The per-SOP buffer **demand** (the count feeding `suffix_max`) is **SOP
+metadata** the developer supplies and the **SOP registry** records (Step 3). Step-2's single-op stub
+declares its own demand (`M_work = 2`: a work source and a work sink for a mid-pipeline single-op step).
+
+**Decision (meta-pool — Finding 2 fix).** The sink's pool is selected by the **current** executing step's
+`TERMINAL_META` flag (`frontier.step.flags`), **not** by `program[pc_out].flags`. "Only the final
+*executing* step crosses to host-output DRAM." Keying on the successor mis-routes a non-terminal step's
+intermediate output into `term_out` when its successor is the output-head, and since the frontier scan
+covers `{term_in, work_pool}` only, that block is never re-fetched and the output-head never runs. Keying
+on the current step keeps the pre-terminal intermediate in `work_pool` (fetched, runs the output-head,
+produces the `term_out` result).
+
+**Impact.** `Step`/program metadata carries `suffix_max` per node; `ClaimPipelineSink` selects the pool
+from `frontier.step.flags`.
+
+### 5.6.11 Open threads carried to the next session (NOT covered by this revision)
+
+The rules above govern a **linear, single-device** pipeline segment (one frontier in, one frontier out per
+step). Two boundary classes break that assumption and are **explicitly deferred**:
+
+1. **N-to-M re-batching boundaries (MoE dispatch/combine, Attention re-batch).** Dispatch fans one batch
+   out to N device-destination blocks; combine gathers N contributions into one; attention re-batches by
+   sequence readiness. The "reserve `M` slabs and ping-pong within them" model is for 1-in/1-out flow and
+   does not directly express fan-out/fan-in. `M_MAX = 4` (set this revision — `MAX_BARRIER_FREE_DEPTH + 1`
+   live buffers + one reversal spare) covers the linear case; the re-batch boundaries need a distinct
+   protocol.
+2. **Cross-device boundaries.** The reserved-set/bound-SB model is single-device. Cross-device handoff (the
+   block-level `pc` stamp, §3) must compose with reservation.
+
+**Framing for the next session (proposed, not decided):** treat boundaries as a typed set —
+**`term_in`, `term_out`, `device_out` (cross-device departure / dispatch), `device_in` (cross-device
+arrival / reception)** — each with its own claim/release/stamp protocol, and let the N-to-M re-batch
+boundaries be realized at `device_out`/`device_in` (which is also where MoE dispatch/combine and the
+cross-device pc handoff already live). This merges open threads (1) and (2) into one boundary-protocol
+design.
 
 ---
 
@@ -921,6 +1188,58 @@ IMPLEMENT file.
   3–6 are designed to satisfaction *before any further coding* (doc patches are cheaper than coded-path
   patches); the slice is the first thing built once that design layer is frozen. (See DESIGN_step3 §1
   bring-up note.)
+
+### Frontier buffer protocol revision (2026-06-30) — supersedes the credit floor
+
+- **D2.17 — kill the scalar admission credit; deadlock-freedom is structural (decided 2026-06-30).** The
+  Step-2 `credits{K_max}` atom admitted a reachable deadlock (credit count decoupled from `N_WORK_SLABS`;
+  single-op program SOPs do not serialize like the legacy multi-stage path's `AllScoreBoardsIdle` gate) and
+  is an arithmetic proxy. Replace it with **all-or-nothing working-set reservation** (§5.6.2): a batch
+  claims its full working set at admission or nothing, and never acquires mid-flight → no hold-and-wait →
+  deadlock-free without a counter. Remove `credits`, `K_MAX_STUB`, `admission_credit_held`, and the
+  admit/release call sites. `K_max` becomes emergent.
+- **D2.18 — suffix-maximum reservation (decided 2026-06-30).** Reserve `reserve(i) = max over reachable
+  steps j≥i of demand(j)`, precomputed at load. Monotone non-increasing ⇒ only releases, never
+  re-acquires ⇒ the check-free degenerate case of Banker's (every state trivially safe). Surplus is
+  *dropped*; idle-but-still-reserved width is *parked*. Banker's rejected: hot-path safety scan, and the
+  recurring per-layer LLM peak makes suffix-max ≈ flat-max anyway. (§5.6.3)
+- **D2.19 — load-time floor replaces K_max arithmetic (decided 2026-06-30).** Sole invariant:
+  `N_WORK_SLABS ≥ reserve(entry_pc) = M_pipeline`, a config error at load if violated, never a runtime
+  hang. Concurrency = `floor(N_WORK_SLABS / working_set)`, emergent; modes emerge from sizing. (§5.6.4)
+- **D2.20 — bound scoreboard + reserved-set array (decided 2026-06-30).** Each batch binds one
+  `ScoreBoard` for its whole pipeline life, carrying a `ReservedSet{slab[],role[],active[],n,direction}`
+  array as the authoritative ownership record. Per-SOP routing = index by demand; ping-pong = direction
+  bit; skip = mark inactive in place; release = walk the array. The on-block `src/dst` chain candidate is
+  **dropped** — splicing a node to skip it orphans (leaks) the slab; an array cannot orphan. `DataBlock`
+  gains a `bound_sb` back-pointer so a mid-pipeline frontier recovers its set. (§5.6.5)
+- **D2.21 — add `B_DROPPED`; do not add `B_FREE`; keep `B_CLEANED` = free (decided 2026-06-30).**
+  `B_CLEANED` stays the global claimable state (no Step-1 substrate/test churn). Held = `B_INUSE`; ibuf
+  locked `B_INUSE` + `pc = INVALID_PC` (reservation + frontier-exclusion); intra-SOP order = scoreboard
+  tile bits. `B_DROPPED` is the ordered drop handshake (JobIssuer marks; finalize to `B_CLEANED` after
+  completion). (§5.6.6)
+- **D2.22 — global release only at terminal or suffix-drop; mid-pipeline recycles in place (decided
+  2026-06-30).** The steal fix: a slab returns to the global pool only at the terminal boundary or a
+  `B_DROPPED` drop; mid-pipeline source/ibuf recycle stays batch-private (`B_INUSE`, overwritten). Today's
+  unconditional `SubstrateReleaseToCleaned` on the SOP source is the steal hole → split into two SBW modes.
+  Error/`b_exit` must walk the reserved set and release every held slab. (§5.6.7)
+- **D2.23 — no-zero overwrite (decided 2026-06-30).** Drop the `BufferCleaner` full-slab zero on the
+  program path; rely on logical-extent (`token_row_n/col_n`) discipline the tile decoder already enforces.
+  Zero only the final `term_out` result, and only if its host consumer reads allocated width. (§5.6.8)
+- **D2.24 — modes are pick-policy, not admission cap; `N_SCORE_BOARD` is the concurrency ceiling (decided
+  2026-06-30).** There are `N_SCORE_BOARD = N_TERMINAL` scoreboards (multi-pipeline parallelism is real).
+  Mode T = pick highest-`pc` `B_READY`, *not blocked from advancing* (wait when all busy, do not force new
+  admission); Mode L = trace one batch. (§5.6.9)
+- **D2.25 — per-SOP demand is SOP-registry metadata; meta-pool keys on the current step (decided
+  2026-06-30).** Demand (the `suffix_max` input) is developer-supplied SOP metadata in the SOP registry
+  (Step 3); the Step-2 single-op stub declares `M_work = 2`. Sink pool selects on the **current** step's
+  `TERMINAL_META` (`frontier.step.flags`), not `program[pc_out]` — keying on the successor mis-routes a
+  pre-terminal intermediate into `term_out` (never re-fetched). (§5.6.10)
+- **D2.26 — N-to-M re-batching and cross-device boundaries are deferred (decided 2026-06-30).** The §5.6
+  rules govern the linear single-device segment. `M_MAX = 4` for that case (`MAX_BARRIER_FREE_DEPTH + 1`
+  live + one reversal spare). MoE dispatch/combine and Attention re-batch (N-to-M fan-out/in) and
+  cross-device handoff are **not** covered; proposed framing is a typed boundary set
+  `{term_in, term_out, device_out, device_in}` with per-type protocols, merging re-batch and cross-device
+  into one boundary design — next session. (§5.6.11)
 
 ---
 

@@ -40,6 +40,82 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > wall-clock) Mode T/L assertion. Three limits are deferred, not patched: credit bounding (Step 3 M2),
 > Mode P (5b), real ABI integration (the slice).
 
+## Working-set reservation revision (2026-06-30) — supersedes the credit machinery
+
+> **This section supersedes the admission-credit (`K_max`) tasks elsewhere in this doc** (task F, the
+> `credits` rows in the file table, and the §5.3 credit references). The design rationale, with
+> reason/decision/impact per item, is **DESIGN_step2 §5.6** and decisions **D2.17–D2.26**. This is the
+> code-delta view. **Scope: linear single-device pipeline segment only**; N-to-M re-batching (MoE/Attn)
+> and cross-device boundaries are deferred (§5.6.11 / D2.26 / "Open threads" below).
+
+**Why.** The landed frontier refactor (commit `deaa1b4`) wired a scalar `credits` atom as the deadlock
+floor. Review found it admits a reachable deadlock (credit count `=15` decoupled from `N_WORK_SLABS=3`;
+single-op program SOPs do not serialize like the legacy `AllScoreBoardsIdle` path) and is an unclean
+arithmetic proxy. The replacement makes deadlock-freedom structural via working-set reservation.
+
+### Remove (delete the credit machinery)
+- `include/config.cuh`: delete `K_MAX_STUB`.
+- `include/buffer_types.cuh`: delete `DataBlock.admission_credit_held` (+ its `_step2_pad`).
+- `include/device_config.cuh` / `src/device_agent.cu`: the `credits` atom may stay allocated (harmless) but
+  the **admit/release call sites are removed**. (Optional: delete `credits` entirely once nothing reads it.)
+- `src/scheduler_daemons.cu`: remove the JobIssuer `credits->fetch_sub`/undo block and the SBW
+  `credits->fetch_add` release; remove the `admission_credit_held` propagation in `InitOutBuffer`.
+- `src/coordinate_daemons.cu`: remove the `ApplySetProgram` `credits->store(K_MAX_STUB)` reset.
+
+### Add — types & constants
+- **`include/config.cuh`:**
+  - `M_MAX = 4` — reserved-set array cap (`MAX_BARRIER_FREE_DEPTH + 1` live buffers + 1 reversal spare).
+    Linear-segment value; the N-to-M boundaries (deferred) will revisit.
+  - Small-slab sizing tunables (Step-3 carve direction; define now, wire fully in Step 3):
+    `SEQUENCE_LEN` (e.g. 100), `BATCH_LEN` (e.g. 64), `D_HIDDEN` (e.g. 2048 for a ~50 MB slab; note the
+    current `EXPERT_DIM_0 = 8192` would give ~200 MB), `BYTES_PER_ELEM` (recommended name for
+    bytes-per-value; alternatives `ELEM_BYTES`/`DTYPE_SIZE_BYTES`), and `SLAB_ROWS = SEQUENCE_LEN ·
+    BATCH_LEN`. Slab bytes `= SLAB_ROWS · D_HIDDEN · BYTES_PER_ELEM`. These only affect efficiency, not
+    correctness (a too-large slab OOMs at alloc, a too-small one rejects at load) — keep them compile-time.
+- **`include/buffer_types.cuh`:**
+  - `enum BufferStatus { …, B_DROPPED }` — ordered drop handshake (JobIssuer marks; finalize to
+    `B_CLEANED` after producing-node completion). **Do NOT add `B_FREE`; do NOT repurpose `B_CLEANED`.**
+  - `struct ReservedSet { BlockRef slab[M_MAX]; uint8_t role[M_MAX]; uint8_t active[M_MAX]; uint8_t n;
+    uint8_t direction; };` on `ScoreBoard` (roles: SOURCE/IBUF/SINK/SPARE).
+  - `DataBlock`: add `ScoreBoard* bound_sb{nullptr}` (back-pointer; null until bound, cleared on terminal
+    release). ibuf stays `B_INUSE` + `pc = INVALID_PC`.
+  - Program metadata: a `suffix_max` value per node/`pc` (parallel to `steps[]`, computed at load from
+    per-SOP `demand`). Step-2 single-op stub: `demand = 2` (work source + work sink), so `suffix_max` is a
+    flat `2` over the program → degenerate park/drop, but the machinery is exercised.
+
+### Change — JobIssuer (stateless, all-or-nothing, suffix-drop, meta-pool fix)
+- **Stateless restart:** acquire {working set + scoreboard} as a unit; on **any** miss (no source, cannot
+  grab the full reserved set, no scoreboard) **release everything already acquired and restart the round**.
+  Never hold a partial set.
+- **All-or-nothing reserved-set claim:** at admission claim `reserve(entry_pc)` work slabs (Step-2: 2);
+  mid-pipeline inherit the set via the frontier's `bound_sb` (claim nothing new — suffix-max never grows).
+- **Non-blocking sink claim:** `ClaimPipelineSink` does a single scan and returns false on miss (so the
+  restart fires) — **not** the current blocking `FetchBuffer` spin.
+- **Suffix-max drop:** when starting a node, before issuing jobs, mark surplus slabs (`reserve(prev) −
+  reserve(this)`) `B_DROPPED`; park slabs that are reserved but not in this SOP's flow (`active=0`).
+- **Meta-pool fix (Finding 2 / D2.25):** select the sink pool from **`frontier.step.flags & TERMINAL_META`**
+  (the current step), not `program[pc_out].flags`.
+- **Frontier lookup:** scan `{term_in, work_pool}` for highest-`pc` `B_READY`; `term_in` → bind a fresh
+  scoreboard; non-terminal → recover the bound scoreboard via `block->bound_sb`.
+
+### Change — SBW (two-mode clean, reserved-set walk, no zero)
+- **Two-mode release:** mid-pipeline boundary → recycle source/ibufs **in place** (role-flip, keep
+  `B_INUSE`, do **not** `SubstrateReleaseToCleaned`); terminal or `B_DROPPED` → global release to
+  `B_CLEANED`.
+- **Walk the reserved set** at terminal/error to release/account for all `n` slabs (today's path handles
+  only source+sink → would leak ibufs).
+- **No zero:** drop the `BufferCleaner` full-slab memset on the program path; zero only the final
+  `term_out` result if its consumer reads allocated width (D2.23).
+
+### Open threads (next session — do NOT implement now)
+- **N-to-M re-batching** (MoE dispatch/combine, Attention re-batch): fan-out/fan-in breaks the
+  reserve-and-ping-pong model; needs its own protocol.
+- **Cross-device boundaries:** the reserved-set/bound-SB model is single-device; cross-device pc-stamp
+  handoff must compose with reservation.
+- **Proposed framing:** typed boundary set `{term_in, term_out, device_out, device_in}` with per-type
+  protocols; realize re-batch at `device_out`/`device_in` (where MoE dispatch/combine + cross-device
+  handoff already live). Merges both threads. (DESIGN §5.6.11.)
+
 ## Pipeline is data, not a registered op (no `REGISTER_*`, no recompile)
 
 **There is nothing to register for a Pipeline.** Unlike WorkerOP/SOP and coordination hook leaves
