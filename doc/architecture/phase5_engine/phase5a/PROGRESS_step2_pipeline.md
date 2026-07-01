@@ -1,21 +1,20 @@
 # Phase 5a · Step 2 — Pipeline (flat program) (progress)
 
-**Status: PARTIAL IMPLEMENTATION (2026-06-29, branch `tapid_core_abstraction`): control plane,
-program substrate, install path, host validation, feeder entry stamp, output-PC stamp, and the first
-program-frontier source/sink circulation refactor are landed at source level and compile/run-smoke on
-L20X-4; GPU Gate B's real device harness remains open.**
+**Status: PARTIAL IMPLEMENTATION (updated 2026-07-01, branch `tapid_core_abstraction`): control plane,
+program substrate, install path, host validation, feeder entry stamp, output-PC stamp, first
+program-frontier circulation, and the linear `free` counter + `ReservedSet` source-level slice are landed
+and Docker-compile. GPU Gate B's real device harness remains open.**
 Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
 **Step 1 R1–R7 is fully landed + GPU-verified on L20X-4** (`datablock_test` 12/12 PASS). The 2026-06-29
-codebase pass found most reuse machinery already in code, and several "to-be-wired" prerequisites already
-wired (notably `credits` allocated+initialized in R1–R7). **Step 2 itself adds the `pc` field** and makes
+codebase pass found most reuse machinery already in code. **Step 2 itself adds the `pc` field** and makes
 `block_class`/`layer_idx` caches of `program[pc]` — Step 1 ships neither `pc` nor the program.
 
 ## Implementation decisions settled (2026-06-29)
 - **Testing strategy.** The dummy-SOP gate tests exactly what Step 2 owns (the advancement machinery);
   it deliberately does NOT cover real `SopFor`↔WorkerOp ABI integration. Three limits are **deferred, not
   patched**: (a) real ABI integration → **bring-up vertical slice = Step 3's first increment** (D2.16);
-  (b) credit *bounding* under real latency → **Step 3 M2**; (c) **Mode P** → **5b** (`DeviceScatter`).
+  (b) budget pressure under real latency → **Step 3 M2**; (c) **Mode P** → **5b** (`DeviceScatter`).
 - **Builder pulled forward (only that).** A minimal `include/tapid/pipeline.cuh` `PipelineBuilder`
   (`add_repeat_block`/`add_flat_tail`/`set_entry_pc`/`build()`) is pulled forward from Step 6 — pure host
   data (OVERVIEW §5 "Runtime API helper", no megakernel link, no recompile). **`REGISTER_SOP`/
@@ -33,17 +32,23 @@ wired (notably `credits` allocated+initialized in R1–R7). **Step 2 itself adds
   wall-clock. Oracle = MatSum with a known expert value (`out = in + expert_value`), stronger than identity.
 - **ABI/correctness facts pinned.** `sizeof(Step) == 12` (`BlockClass` is `uint16_t`, not 1 byte; do not
   `#pragma pack` — would misalign `next_pc`). `SetProgramPayload` = 296 ≤ 328 (`MAX_SECTION_STEPS=7`,
-  `MAX_PROGRAM_SECTIONS=3`). Credit admit uses `uint32_t prev = fetch_sub(1); if (prev == 0) undo + yield`;
-  the scalar credit is carried across intermediate `pc` outputs and released only when a terminal output
-  is produced. Real per-SOP/per-pool credit sizing remains Step 3.
+  `MAX_PROGRAM_SECTIONS=3`). These ABI facts stand. The scalar-credit sentence that used to follow here
+  (`fetch_sub`/`fetch_add` admit-release on `credits`) described the pre-freeze `deaa1b4` baseline and is
+  **superseded 2026-06-30** by the `free` counter + `ReservedSet` model — see the RESOLVED note below and
+  DESIGN §5.7.1. Do not re-add scalar credit wiring here.
 
-## Implementation status (2026-06-29, branch `tapid_core_abstraction`)
+## Implementation status (updated 2026-07-01, branch `tapid_core_abstraction`)
 
 **Built + verified in docker (`nvcc 12.3.1`, local Docker, `sm_89`):** `make docker-test DOCKER_ARCH=sm_89`
 completed the Dockerfile compile/contracts gate (`make all`, `datablock-test`, Phase 3/4 contract tests,
 source contracts) with `=== docker compile+contracts: OK ===`. The L20X-4 login environment currently has
 no `docker`/`podman`/`nerdctl` binary in `PATH`, so the server-side compile was run natively with
 `/tmp/rtp_cuda_wrap/bin/nvcc`.
+
+**2026-07-01 Docker update:** after the frozen-budget implementation slice,
+`make docker-test DOCKER_ARCH=sm_89` passed again; `docker run --rm tapid-build bash -lc 'make pipeline-test
+ARCH=sm_89 && ./build/pipeline_test'` built `pipeline_test` and ran Gate A **10/10 PASS**. Gate B skipped
+inside Docker because no NVIDIA driver/GPU was exposed.
 
 **Built + verified on L20X-4 (`/home/jylong/GPU_Daemon`, `ARCH=sm_89`):** source contract passed; `make clean
 all pipeline-test datablock-test ARCH=sm_89` compiled clean; `./build/pipeline_test` ran Gate A 10/10 PASS
@@ -53,21 +58,46 @@ hotspot-threshold PASS and clean destructor output. `./build/tapid_test 0 1 2` i
 loop, not a bounded pass/fail gate; a 90s timeout smoke run started and handled SIGTERM, but it should not
 be counted as B6.
 
+**2026-07-01 native L20X-4 re-verification of the `free`+`ReservedSet` slice** (tar-sync — remote has no
+`rsync`; `PATH=/tmp/rtp_cuda_wrap/bin:$PATH`; `make clean` first): `make all pipeline-test datablock-test
+phase4-e2e ARCH=sm_89` compiled clean (0 errors); `./build/pipeline_test` Gate A **10/10 PASS**, Gate B
+still prints TODO; `./build/datablock_test` **12/12 PASS** (Step-1 substrate intact under the
+`admission_credit_held`→`bound_sb` field swap + `B_DROPPED` enum insert); `./build/phase4_e2e_runner 0 1 2
+--all` **PASS** (defaults / round-trip / zero-reject / hotspot-threshold, exit 0) — Legacy regression clean,
+per-field `UpdateConfig` validation intact.
+
+> **Review caveat (2026-07-01): the new reservation codepath has ZERO runtime coverage.** All passing gates
+> exercise only the Legacy path (`program == nullptr`); Gate A is host-only. `BindEntryReservedSet` /
+> `BindMidReservedSet` / `ClaimReservedSink` ping-pong / `ScoreBoardParkBound` / terminal budget release are
+> verified by **code review only**, not execution — Gate B is the gate that turns "reviewed" into
+> "verified." Additional review findings: (1) `B_DROPPED` has **no producer** (enum + source-contract check
+> only) — suffix-drop unwired, harmless only because Step-2 stub demand is flat (`Step2StubWorkDemand`=2/1);
+> (2) reservation logic runs only in its degenerate flat-`reserve_peak` case; real `demand>2` first exercises
+> the spare-claim loop under Step-3; (3) terminal `ReleaseReservedSetToCleaned` frees the input work slab
+> before the `BufferCleaner` phase — safe only because `ShouldZeroCompletedInput` skips the cleaner on the
+> program path (wants a Gate-B stress assertion); (4) Mode L silently runs as Mode T (`TODO(STEP2_MODE_L_STUB)`).
+> Budget accounting is balanced by construction (charge `reserve_peak` at term-in, return once at terminal;
+> `frontier` reset each `ClaimPipelineSource` call ⇒ no stale `budget_admitted`; `ReadProgramReservePeak`
+> after the `!ProgramLoaded()` early-return ⇒ Legacy unaffected — confirmed by the phase4-e2e PASS).
+
 **DONE (control plane + install + program substrate):**
-- Types/constants: `Step`(12B)/`PipelineProgram`/`DataBlock.pc`/`SchedMode`/`ProgramSection`/
-  `SetProgramPayload`(296≤328); `MAX_BLOCK_CLASS` 16→64; `MAX_PROGRAM_STEPS`/`INVALID_PC`/`K_MAX_STUB`;
-  `TestA`/`TestB`; `HostCommandType::SetProgram`; `ConfigField::SchedMode`.
+- Types/constants: `Step`(12B)/`PipelineProgram`/`reserve_peak[]`/`DataBlock.pc`/`DataBlock.bound_sb`/
+  `ReservedSet[M_MAX]`/`B_DROPPED`/`SchedMode`/`ProgramSection`/`SetProgramPayload`(296≤328);
+  `MAX_BLOCK_CLASS` 16→64; `MAX_PROGRAM_STEPS`/`INVALID_PC`/`M_MAX`; `TestA`/`TestB`;
+  `HostCommandType::SetProgram`; `ConfigField::SchedMode`.
 - `include/pipeline_validate.cuh` `ValidateAndUnrollProgram` (shared host/device); `include/tapid/
   pipeline.cuh` `PipelineBuilder`.
-- Device alloc/wire (`d_program_`/`h_program_`, `cfg.program`); `ApplySetProgram` (validate+unroll+seqlock
-  +credits reset); `DecodeHostCommand` + `HostCommandDecoder` guard; `ApplyUpdateConfig` per-field fix
-  (`SchedMode::T==0` settable).
+- Device alloc/wire (`d_program_`/`h_program_`, `cfg.program`, `work_pool_free`); `ApplySetProgram`
+  (validate+unroll+`reserve_peak[]`+seqlock+free-counter reset); `DecodeHostCommand` +
+  `HostCommandDecoder` guard; `ApplyUpdateConfig` per-field fix (`SchedMode::T==0` settable).
 - `ReadProgramStep` (seqlock single-step) + `StampOutputPc`; JobIssuer **output-PC stamp** wired
   (additive; `program==nullptr` ⇒ Legacy unchanged); program-frontier source/sink helpers
   (`ClaimPipelineSource`, `ClaimPipelineSink`) route `term_in + work_pool` sources and
   `TERMINAL_META -> term_out` / non-terminal -> `work_pool` sinks.
-- `credits` decrement/undo-on-zero + terminal-output release wiring; `admission_credit_held` carries the
-  scalar Step-2 bootstrap credit across intermediate `pc` blocks.
+- Scalar permit wiring has been removed from live Step-2 code. JobIssuer now charges `work_pool_free` at
+  `term_in`, binds a scoreboard-resident `ReservedSet`, reuses the bound set for mid-pipeline sinks, parks
+  the bound scoreboard across mid-pipeline completions, and returns the budget on terminal/error release.
+  Gate B must still assert the event ordering with a real trace ring.
 - Host `set_program` (host fail-fast → quiesce → install → publish entry after all-ack → unblock; order
   load-bearing); feeder `entry_pc` stamp via `ActiveProgramEntryPc()`; IPC `SetProgram` (0x08).
 
@@ -77,40 +107,88 @@ be counted as B6.
 - **Trace ring** (`DeviceConfig.trace`, behind `TAPID_TEST_PIPELINE_TRACE`) + **Gate B** device tests.
   The current `pipeline_test` binary runs on L20X-4 but still prints the Gate B TODO.
 - Replace `TODO(STEP3_WORKEROP_STUB)` once Step 3/4 real `SopFor(node_kind)` and WorkerOP ABI exist.
-- Validate source-level **Mode T** highest-`pc` fetch, work-pool re-entry, meta-pool sink routing, and
-  credit carry/release under Gate B.
+- Validate runtime **Mode T** highest-`pc` fetch, work-pool re-entry, current-step meta-pool sink routing,
+  and `free` counter + `ReservedSet` budget/ledger transitions under Gate B.
 
-## Frontier buffer protocol revision (2026-06-30) — supersedes the credit machinery
+## Frontier buffer protocol revision (2026-06-30) — RESOLVED (frozen synthesis; history below)
 
-A design review of the landed frontier refactor (commit `deaa1b4`) found the scalar admission credit
-(`K_max`) admits a reachable deadlock and is an unclean arithmetic proxy. Agreed to replace it with
-**structural working-set reservation**. Full rationale (reason/decision/impact) in **DESIGN_step2 §5.6**
-and **D2.17–D2.26**; code deltas in **IMPLEMENT_step2 §"Working-set reservation revision"**.
+> **Admission policy is FROZEN** — see the "RESOLVED 2026-06-30" block at the end of this section and
+> DESIGN §5.7–§5.9 / D2.27–D2.34. The reopen/candidate narrative below is the superseded reasoning trail,
+> kept for context; do not read it as an open question. The first source-level implementation slice landed
+> on 2026-07-01; remaining runtime proof is Gate B.
 
-**Agreed (to implement after docs freeze):**
-- Remove `credits`/`K_MAX_STUB`/`admission_credit_held` + admit/release call sites (D2.17).
-- **All-or-nothing working-set reservation** at admission; never acquire mid-flight → deadlock-free
-  structurally; `K_max` emergent (D2.17).
-- **Suffix-max** reserve per node (monotone down, check-free Banker's-degenerate); park vs drop (D2.18).
-- Load-time floor `N_WORK_SLABS ≥ M_pipeline`, else config error (D2.19).
-- **Bound scoreboard** + `ReservedSet[M_MAX]` authoritative array; drop the on-block `src/dst` chain
-  (orphans skipped slabs); `DataBlock.bound_sb` back-pointer (D2.20).
-- Add **`B_DROPPED`** only; keep `B_CLEANED`=free; ibuf locked `B_INUSE` + `pc=INVALID` (D2.21).
-- Global release only at terminal/suffix-drop; mid-pipeline recycles in place; error walks the set (D2.22).
-- **No-zero overwrite** on the program path (D2.23).
-- Modes = pick-policy; `N_SCORE_BOARD = N_TERMINAL` = concurrency ceiling; Mode T = highest-`pc`, wait when
-  busy (D2.24).
-- Per-SOP demand = SOP-registry metadata; meta-pool keys on **current** step (Finding 2 fix) (D2.25).
-- Constants: `M_MAX = 4`; small-slab tunables `SEQUENCE_LEN/BATCH_LEN/D_HIDDEN/BYTES_PER_ELEM/SLAB_ROWS`.
+A design review of the landed frontier refactor (commit `deaa1b4`) found the constant scalar admission
+credit (`K_MAX_STUB = N_TERMINAL`) unsafe because it is decoupled from actual work-pool capacity. The
+first §5.6 draft replaced it with long-lived working-set reservation. Follow-up review reopened the
+admission policy: node-level SOP boundaries may be cleaner if each node starts from one `B_READY` source,
+claims only its node-local block-set, publishes one sink, and releases source/scratch at node completion,
+while a **dynamic suffix-credit** budget accounts the remaining worst-case demand of all visible
+frontiers. Code deltas and both candidates are tracked in
+**IMPLEMENT_step2 §"Frontier reservation revision"**.
 
-**Deferred to next session (NOT in this revision):**
-- **N-to-M re-batching** (MoE dispatch/combine, Attention re-batch) — fan-out/in breaks reserve-and-pingpong.
-- **Cross-device** boundaries — reserved-set/bound-SB is single-device.
-- Proposed framing: typed boundaries `{term_in, term_out, device_out, device_in}` with per-type protocols,
-  merging re-batch + cross-device (D2.26 / §5.6.11).
+**Mechanically safe patches:**
+- [x] **Meta-pool fix:** sink pool keys on **current** `frontier.step.flags & TERMINAL_META`, not
+  successor `program[pc_out].flags` (Finding 2 / D2.25). Source contract covers this; Gate B still must
+  prove with daemon execution.
+- [x] **Non-blocking claim surface:** `ClaimPipelineSink` uses a single-scan claim path and returns false
+  on miss so JobIssuer can release partial claims and restart.
+- [~] **Partial-acquire cleanup:** `ReleaseIssueClaims` releases claimed source/sink/scoreboard budget on
+  sink miss, scoreboard miss, bind miss, and enqueue failure. Full unavailable-SOP handling waits for the
+  Step 3 `SopFor(node_kind)` dispatch path.
+- [x] **No-zero program intermediates:** `ShouldZeroCompletedInput` skips full-slab `BufferCleaner` for
+  program-path completions; Legacy/PipelineDescriptor keeps existing zero behavior.
+- [x] **Source contracts:** `phase5a_step2_source_contracts.sh` now asserts current-step meta-pool,
+  non-blocking sink claim, concrete `B_DROPPED`, `DataBlock.bound_sb`, `ReservedSet`, `work_pool_free`, no
+  live scalar permit symbols, no unconditional program-path zero, and explicit failed-claim cleanup.
 
-**Status: docs updated 2026-06-30; code NOT yet changed.** The `deaa1b4` frontier refactor (credit-based)
-is the current code; this revision supersedes its admission model and reworks JobIssuer/SBW per the above.
+**Policy-gated patches — RESOLVED 2026-06-30, see the frozen synthesis below.** The admission model is
+decided (DESIGN §5.7–§5.9, D2.27–D2.34); these are no longer blocked. Status against the frozen model:
+- [x] Delete/repurpose the scalar permit path → replace with the `work_pool_free` counter (D2.28) +
+  `ReservedSet`/`bound_sb` ledger (D2.27). Live code no longer uses scalar permit fields or call sites.
+- [x] Add `DataBlock.bound_sb` + `ReservedSet[M_MAX]` + `B_DROPPED` — **confirmed** by the synthesis
+  (Candidate A's ledger half, kept per D2.20/D2.27).
+- [~] SBW mid-pipeline private recycle, global release only at terminal/error — source-level path is wired:
+  work outputs keep `bound_sb`, inputs become private `B_INUSE` spares, and terminal/error release walks
+  the reserved set. Explicit suffix-drop (`B_DROPPED`) events are still future trace/Gate-B work.
+- [x] `M_MAX = 4` reservation-array cap — **confirmed** for the linear single-device segment (D2.26 note);
+  cross-device/combine boundaries use separate budgets (§5.8/§5.9), not `M_MAX`.
+
+**Candidate A — long-lived reservation (drafted in DESIGN §5.6, not frozen):**
+- Bind one scoreboard/reserved-set to a linear segment.
+- Claim `suffix_max(entry_pc)` slabs at entry.
+- Never acquire mid-flight; release only at terminal or suffix-drop.
+- Strength: simple no-hold-and-wait proof for linear 1-in/1-out single-device segments.
+- Weakness: awkward for user-shuffled SOP programs, N-to-M re-batching, and cross-device handoff.
+
+**Candidate B — node-level release + dynamic suffix-credit (reopened candidate):**
+- Keep Pipeline-node/SOP boundary as complete termination: one fresh `B_READY` source in, one sink out,
+  all node-local source/scratch/ibufs released on completion.
+- Store `suffix_max[pc]` in `PipelineProgram`, computed from SOP metadata.
+- Admit an issue only if:
+  `free_work_slabs - sum(reserve(pc_j) for visible in-flight frontiers j) >= reserve(k)`.
+- Treat the budget as weighted credit, not fixed `K_max`: terminal entry usually reserves the max;
+  mid-pipeline frontiers reserve smaller suffix demand.
+- Open proof point: SBW should likely **transfer** reserved weight from old `pc` to successor `pc_out`
+  before publishing non-terminal `B_READY`, so new entries cannot consume the released capacity before the
+  successor frontier is protected.
+
+**Status: first code slice landed 2026-07-01.** The `deaa1b4` scalar-permit frontier refactor has been
+superseded in live code by `work_pool_free` + `ReservedSet` for the Step-2 dummy linear path. The
+replacement policy remains the frozen synthesis below; device-trace proof and real Gate B are still open.
+
+**RESOLVED 2026-06-30 (DESIGN §5.7–§5.9, D2.27–D2.34) — A and B are synthesized, not either/or.** The
+frozen policy keeps **Candidate A's reserve-the-peak retention** (claim `reserve_peak(entry)` at admission,
+hold the bound `ReservedSet` for the batch's whole life, release only at terminal or suffix-drop — *not*
+node-level global release, which is the §5.6.7 steal hole) **and** adds **Candidate B's dynamic global
+admission counter** `free = N_WORK_SLABS − Σ reserve_peak[remaining] − Σ carve-outs` (§5.7.1). The
+**counter + ledger** are the two halves of one budget (D2.27). Candidate B's **open proof point** (transfer
+reserved weight to the successor before publishing) is **dissolved**: a mid-pipeline frontier indexes the
+*same* bound `ReservedSet` (§5.6.5), so capacity is never released-then-reacquired — there is no window for
+a new entry to steal it. The N-to-M re-batch / cross-device threads (§5.6.11) are closed by **boundary
+budgets** (§5.8, the `recv_blocks[]` ring depth + sender-local mirror) and **Reduction SOPs** (§5.9, combine
+only). **No new `DataBlock` field** beyond §5.6.5's `bound_sb` — the rest rides reserved-inert `valid` /
+`contrib_count` / `recv_blocks[]` / `pc` / `OutputPcPolicy`. Code still NOT changed; this is the frozen
+linear+boundary design layer, ready to implement.
 
 ## Design decisions made (2026-06-20 .. 06-22)
 - **D2.5** — pure successor model (flat `pc`, `next_pc`); boundary = issue-frontier stall; no
@@ -216,9 +294,11 @@ is the current code; this revision supersedes its admission model and reworks Jo
   waitlist stays intra-ScoreBoard. No new cross-ScoreBoard dep structure added.
 - [x] `sched_mode ∈ {T, L, P}` in `RuntimeConfig`, default `T` + `ConfigField::SchedMode`; `ApplyUpdateConfig`
   per-field validation (blanket `value==0` reject removed; `SchedMode::T==0` accepted, mode `>2` rejected).
-- [~] **Credit admit/release wiring**: JobIssuer decrements on entry-source admit, undoes/yields when
-  `prev == 0`, carries `admission_credit_held` across intermediate blocks, and releases on terminal
-  output. Source-level wiring is in; Gate B still needs to prove the runtime sequence. Real `K_max` is Step 3.
+- [~] **Budget/ledger admission path**: live code now charges `work_pool_free` at `term_in`, binds
+  `ReservedSet` ownership on the scoreboard, reuses the bound set for mid-pipeline sinks, and terminal/error
+  release walks the ledger. Gate B trace must still prove: term-in `BudgetAdmit` charges `reserve_peak`,
+  mid-pipeline issues do not emit another admit, suffix drops restore `free`, and terminal/error release
+  ordering is correct.
 - [~] **Mode T** — drain-priority highest-`pc` fetch — source-level helper is wired; Gate B still needed.
 - [ ] **Mode L** — traced single-batch follow — REMAINING (execution loop).
 - [x] **Mode P — spec-only**: enum value reserved; no detector code, no Mode-P test (correct for Step 2).
@@ -236,7 +316,8 @@ is the current code; this revision supersedes its admission model and reworks Jo
   prints TODO even on L20X-4.
 - [ ] **Trace instrumentation:** `DeviceConfig.trace` ring + atomic index — REMAINING (with Gate B).
 - [x] **Source contract:** `make test-phase5a-step2-source-contracts` checks the frontier helper shape,
-  sink-pool decision, and explicit TODO stubs.
+  current-step sink-pool decision, non-blocking sink claim, concrete ledger fields, no live scalar permit
+  symbols, no unconditional program-path `BufferCleaner`, and explicit cleanup helper.
 - [x] **Deferred (correctly NOT patched):** credit bounding → Step 3 M2; Mode P → 5b; real ABI integration
   → bring-up vertical slice (Step 3 gate-zero).
 - [x] `Makefile` target `pipeline-test`.
@@ -249,6 +330,9 @@ is the current code; this revision supersedes its admission model and reworks Jo
 - [x] L20X-4 source/runtime smoke: Step-2 source contract green; `pipeline_test` Gate A 10/10 PASS with
   Gate B TODO; `datablock_test` 12/12 PASS; Phase 4 E2E `--all` PASS and exited 0.
 - [ ] Gate B real device harness and bounded B6 regression remain to implement.
+- [x] 2026-07-01 local Docker compile/contracts: `make docker-test DOCKER_ARCH=sm_89` passed; Docker
+  `pipeline_test` Gate A ran 10/10 PASS with Gate B skipped because no GPU driver was exposed.
+- [ ] L20X-4 native runtime re-verification of this 2026-07-01 slice remains to run.
 - [ ] Record commit result after local changes are committed (correct node = **L20X-4**).
 
 ## Notes

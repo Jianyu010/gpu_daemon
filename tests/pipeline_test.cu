@@ -34,21 +34,16 @@ static void report(const char* name, bool ok) {
 
 // Build a minimal valid program: TestA(layer r) → ... → Legacy TERMINAL.
 static SetProgramPayload make_valid_program() {
-    Step body[1] = {};
-    body[0].node_kind = BlockClass::TestA;
-    body[0].next_pc   = 1;            // advance to the next position; loader patches via unroll order
     Step tail[1] = {};
     tail[0].node_kind = BlockClass::Legacy;
     tail[0].flags     = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
     // Build: 3 repeats of body (pc 0,1,2) + tail (pc 3). next_pc of each body step = its own+1.
-    Step b0 = body[0];
     // We craft explicit next_pc per unrolled position by using flat sections (clearer for the test).
     Step steps[4] = {};
     steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
     steps[1].node_kind = BlockClass::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
     steps[2].node_kind = BlockClass::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
     steps[3] = tail[0];                     steps[3].next_pc = 3;
-    (void)b0;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 4);
     return bld.build();
@@ -118,8 +113,6 @@ static void test_validation() {
 // A2 — folded RepeatBlock unrolls to the same flat steps[] an explicit program would.
 static void test_unroll() {
     // folded: body {TestA} × 3, stride 1, then flat tail {Legacy TERMINAL}
-    Step body[1] = {};
-    body[0].node_kind = BlockClass::TestA; body[0].next_pc = 0;  // next_pc placeholder; not followed in this check
     Step tail[1] = {};
     tail[0].node_kind = BlockClass::Legacy; tail[0].flags = STEP_FLAG_TERMINAL; tail[0].next_pc = 3;
     // make body steps terminal-safe: set their next_pc to point forward so reachability holds.

@@ -121,6 +121,7 @@ struct PipelineProgram {
     uint32_t entry_pc{INVALID_PC};       // feeder stamps newly admitted terminal-input blocks with this
     uint32_t n_steps{0};
     Step     steps[MAX_PROGRAM_STEPS]{}; // flat, pc-indexed; unrolled from the section list at load
+    uint32_t reserve_peak[MAX_PROGRAM_STEPS]{}; // suffix-max work-slab demand per pc (Step 2 stub computes it)
 };
 
 enum class SchedMode : uint8_t { T = 0, L = 1, P = 2 };   // T=throughput(default), L=latency, P=pipelined(5b)
@@ -242,6 +243,7 @@ enum BufferStatus {
     B_FILLING, // write-only access happening to this buffer
     B_STALED, // data used, but not necessarily safe to remove
     B_CLEANED, // buffer zeroed out, safe to write new data in
+    B_DROPPED, // suffix-drop handoff; finalized to B_CLEANED after producer completion
     B_ERROR // specifically for output buffer to be cleaned
 };
 
@@ -269,6 +271,26 @@ struct BlockRef {                    // logical substrate slot; address decoded 
     uint32_t dblock_id;
     uint32_t row_id;
     uint32_t slot_epoch;             // protects against stale return to a recycled DataBlock
+};
+
+struct ScoreBoard;
+
+enum class ReservedRole : uint8_t {
+    Empty  = 0,
+    Source = 1,
+    Sink   = 2,
+    Scratch = 3,
+    Spare  = 4,
+};
+
+struct ReservedSet {
+    BlockRef slab[M_MAX]{};
+    uint8_t role[M_MAX]{};
+    uint8_t active[M_MAX]{};
+    uint8_t n{0};
+    uint8_t direction{0};
+    uint16_t _pad{0};
+    uint32_t reserve_peak{0};
 };
 
 // Per-row TRAVELLING physical route sidecar (populated Step 8). `dest` is a generic next-hop/
@@ -306,9 +328,7 @@ struct DataBlock {
     uint32_t   pc{INVALID_PC};                      // Step 2 ADVANCEMENT AUTHORITY. Authoritative only once
                                                     //   STAMPED (feeder writes entry_pc; InitOutBuffer writes
                                                     //   pc' on a sink) BEFORE B_READY. Sentinel traps a bad fetch.
-    uint8_t    admission_credit_held{0};            // Step 2 bootstrap K_max token. Carried across pc
-                                                    //   intermediates and released only at terminal output.
-    uint8_t    _step2_pad[3]{};
+    ScoreBoard* bound_sb{nullptr};                  // bound ReservedSet ledger owner; null until pipeline-bound
 
     uint32_t   expert_id;            // gather key on the receiver (Step 8)
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)
@@ -421,8 +441,6 @@ struct ExpertMapLocal {
 //     uint32_t status[N_MAX_SWAP_EXPERT] = SE_STALED;
 // };
 
-struct ScoreBoard;
-
 struct Job {
     uint32_t job_id;
     int32_t epoch_id;
@@ -482,6 +500,7 @@ struct ScoreBoard {
     JobWaitingList waiting_list;
     DataBlock* input;  // to be cleaned when jobs are all finished
     DataBlock* output; // to be used in ScoreBoardWatcher
+    ReservedSet reserved_set{}; // Step 2: linear work-pool ownership ledger for a bound pipeline
     // RESERVED (inert until 5b) — MoE dispatch destination table. Batch-scoped {device -> reception
     // BlockRef}: JobIssuer claims one reception block per SOP-declared dest device and stamps it here at
     // issue; workers index by lookup(expert->device) and WriteRemote at a static offset; this (sending)

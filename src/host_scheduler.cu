@@ -84,7 +84,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.work_tokenid          = agents_[i]->GetWorkTokenId();
         cfg.work_contrib          = agents_[i]->GetWorkContrib();     // R2 (inert)
         cfg.work_valid            = agents_[i]->GetWorkValid();       // R3 (inert)
-        cfg.credits               = agents_[i]->GetDeviceCredits();
+        cfg.work_pool_free        = agents_[i]->GetDeviceWorkPoolFree();
         for (int j = 0; j < N_DEVICES; j++) {
             cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();

@@ -161,7 +161,7 @@ public:
     TokenId*           GetWorkTokenId()     const { return d_work_tokenid_; }
     ContribCount*      GetWorkContrib()     const { return d_work_contrib_; }
     uint8_t*           GetWorkValid()       const { return d_work_valid_; }
-    cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceCredits() const { return d_credits_; }
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceWorkPoolFree() const { return d_work_pool_free_; }
 
     void UploadDeviceConfig(const DeviceConfig& cfg);
     void StartActionMonitor(cudaStream_t stream);
@@ -214,8 +214,8 @@ private:
     ContribCount* d_work_contrib_{nullptr};       // R2: work Recombine-counter arena (inert until 5b)
     uint8_t*      d_work_valid_{nullptr};          // R3: work occupancy arena (inert until 5b)
 
-    // Admission credit (reserved inert in Step 1).
-    cuda::atomic<uint32_t, cuda::thread_scope_device>* d_credits_{nullptr};
+    // Exact Step-2 work-pool free counter (replaces scalar credits).
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* d_work_pool_free_{nullptr};
 
     ExpertMapLocal* d_expMapLocal_;
 

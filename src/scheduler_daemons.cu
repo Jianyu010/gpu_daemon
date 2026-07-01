@@ -6,6 +6,8 @@
 
 extern __constant__ DeviceConfig d_config;
 
+__device__ void ScoreBoardResetter(ScoreBoard* sb);
+
 __device__ uint32_t ComputeTotalTile(uint32_t n_row, uint32_t n_col, uint32_t tile_row_dim, uint32_t tile_col_dim)
 {
     uint32_t tiles_per_col = (n_row + tile_row_dim - 1) / tile_row_dim;
@@ -211,7 +213,6 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     to->func_type      = ti->func_type;
     to->directive_type = ti->directive_type;
     to->request_id     = ti->request_id;
-    to->admission_credit_held = ti->admission_credit_held;
     __threadfence();
 
     return epoch_id;
@@ -291,6 +292,8 @@ struct PipelineFrontier {
     BlockRef ref;
     bool program_path;
     bool entry_source;
+    bool budget_admitted;
+    uint32_t reserve_peak;
     Step step;
 };
 
@@ -320,6 +323,143 @@ __device__ bool TryClaimReadyBlock(DataBlock* blk)
     return blk->status.compare_exchange_strong(
         expected, B_INUSE,
         cuda::memory_order_acq_rel, cuda::memory_order_relaxed);
+}
+
+__device__ DataBlock* BlockFromRef(const BlockRef& ref)
+{
+    if (ref.pool_id == POOL_WORK && ref.dblock_id < d_config.work_pool_size) {
+        return d_config.work_pool[ref.dblock_id];
+    }
+    if (ref.pool_id == POOL_TERMINAL && ref.dblock_id < d_config.term_in_size) {
+        return d_config.term_in[ref.dblock_id];
+    }
+    return nullptr;
+}
+
+__device__ bool TryClaimBlockOnce(
+    DataBlock** pool,
+    size_t pool_size,
+    BufferStatus old_status,
+    BufferStatus new_status,
+    DataBlock** out)
+{
+    *out = nullptr;
+    for (size_t i = 0; i < pool_size; i++) {
+        DataBlock* blk = pool[i];
+        if (blk == nullptr) continue;
+        BufferStatus expected = old_status;
+        if (blk->status.compare_exchange_strong(
+                expected, new_status,
+                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+            *out = blk;
+            return true;
+        }
+    }
+    return false;
+}
+
+__device__ bool TryClaimCleanBlock(
+    DataBlock** pool,
+    size_t pool_size,
+    BufferStatus new_status,
+    DataBlock** out)
+{
+    return TryClaimBlockOnce(pool, pool_size, B_CLEANED, new_status, out);
+}
+
+__device__ bool TryReserveWorkBudget(uint32_t amount)
+{
+    if (amount == 0u) return true;
+    auto* free_counter = d_config.work_pool_free;
+    if (free_counter == nullptr) return true;
+
+    uint32_t old = free_counter->load(cuda::memory_order_acquire);
+    while (old >= amount) {
+        if (free_counter->compare_exchange_weak(
+                old, old - amount,
+                cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+__device__ void ReturnWorkBudget(uint32_t amount)
+{
+    if (amount != 0u && d_config.work_pool_free != nullptr) {
+        d_config.work_pool_free->fetch_add(amount, cuda::memory_order_acq_rel);
+    }
+}
+
+__device__ bool ReadProgramReservePeak(uint32_t pc, uint32_t& out)
+{
+    PipelineProgram* prog = d_config.program;
+    if (prog == nullptr) return false;
+
+    while (ShouldRun()) {
+        uint32_t v1 = prog->version.load(cuda::memory_order_acquire);
+        if (v1 & 1u) {
+            __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
+            continue;
+        }
+        uint32_t n = prog->n_steps;
+        if (pc >= n) return false;
+        uint32_t reserve = prog->reserve_peak[pc];
+        __threadfence_system();
+        uint32_t v2 = prog->version.load(cuda::memory_order_acquire);
+        if (v1 == v2 && ((v2 & 1u) == 0u)) {
+            out = reserve;
+            return reserve > 0u;
+        }
+    }
+    return false;
+}
+
+__device__ void ResetReservedSet(ReservedSet& rs)
+{
+    for (uint32_t i = 0; i < M_MAX; i++) {
+        rs.slab[i] = BlockRef{};
+        rs.role[i] = (uint8_t)ReservedRole::Empty;
+        rs.active[i] = 0u;
+    }
+    rs.n = 0u;
+    rs.direction = 0u;
+    rs.reserve_peak = 0u;
+}
+
+__device__ bool AddReservedBlock(ReservedSet& rs, DataBlock* blk, ReservedRole role, uint8_t active)
+{
+    if (blk == nullptr || rs.n >= M_MAX) return false;
+    uint32_t slot = rs.n++;
+    rs.slab[slot] = MakeBlockRef(blk);
+    rs.role[slot] = (uint8_t)role;
+    rs.active[slot] = active;
+    blk->bound_sb = nullptr;
+    return true;
+}
+
+__device__ void MarkReservedRole(ScoreBoard* sb, DataBlock* blk, ReservedRole role, uint8_t active)
+{
+    if (sb == nullptr || blk == nullptr) return;
+    ReservedSet& rs = sb->reserved_set;
+    for (uint32_t i = 0; i < rs.n; i++) {
+        DataBlock* cur = BlockFromRef(rs.slab[i]);
+        if (cur == blk) {
+            rs.role[i] = (uint8_t)role;
+            rs.active[i] = active;
+            return;
+        }
+    }
+}
+
+__device__ bool ReservedSetContains(ScoreBoard* sb, DataBlock* blk)
+{
+    if (sb == nullptr || blk == nullptr) return false;
+    ReservedSet& rs = sb->reserved_set;
+    for (uint32_t i = 0; i < rs.n; i++) {
+        if (BlockFromRef(rs.slab[i]) == blk) return true;
+    }
+    return false;
 }
 
 __device__ DataBlock* FetchHighestPcReady(
@@ -397,7 +537,34 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
         src->status.store(B_ERROR, cuda::memory_order_release);
         return false;
     }
+    if (!ReadProgramReservePeak(src->pc, frontier.reserve_peak)) {
+        src->status.store(B_ERROR, cuda::memory_order_release);
+        return false;
+    }
     return true;
+}
+
+__device__ bool ClaimReservedSink(ScoreBoard* sb, DataBlock* source, DataBlock** sink_out)
+{
+    *sink_out = nullptr;
+    if (sb == nullptr) return false;
+    ReservedSet& rs = sb->reserved_set;
+    for (uint32_t i = 0; i < rs.n; i++) {
+        DataBlock* blk = BlockFromRef(rs.slab[i]);
+        if (blk == nullptr || blk == source) continue;
+        if ((ReservedRole)rs.role[i] == ReservedRole::Source) continue;
+
+        BufferStatus expected = B_INUSE;
+        if (blk->status.compare_exchange_strong(
+                expected, B_FILLING,
+                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+            rs.role[i] = (uint8_t)ReservedRole::Sink;
+            rs.active[i] = 1u;
+            *sink_out = blk;
+            return true;
+        }
+    }
+    return false;
 }
 
 __device__ bool ClaimPipelineSink(
@@ -405,6 +572,7 @@ __device__ bool ClaimPipelineSink(
     uint32_t pc_out,
     DataBlock** sink_out)
 {
+    (void)pc_out;
     *sink_out = nullptr;
 
     if (!frontier.program_path) {
@@ -413,17 +581,14 @@ __device__ bool ClaimPipelineSink(
         return *sink_out != nullptr;
     }
 
-    Step out_step;
-    if (!ReadProgramStep(pc_out, out_step)) {
-        return false;
+    const bool terminal_meta = (frontier.step.flags & STEP_FLAG_TERMINAL_META) != 0u;
+    if (!terminal_meta && frontier.block != nullptr && frontier.block->bound_sb != nullptr) {
+        return ClaimReservedSink(frontier.block->bound_sb, frontier.block, sink_out);
     }
 
-    const bool terminal_meta = (out_step.flags & STEP_FLAG_TERMINAL_META) != 0u;
     DataBlock** pool = terminal_meta ? d_config.term_out : d_config.work_pool;
     size_t pool_size = terminal_meta ? d_config.term_out_size : d_config.work_pool_size;
-
-    *sink_out = FetchBuffer(pool, pool_size, B_CLEANED, B_FILLING, nullptr);
-    return *sink_out != nullptr;
+    return TryClaimCleanBlock(pool, pool_size, B_FILLING, sink_out);
 }
 
 // Step 2 — stamp the resolved output pc onto a sink (+ cache node_kind/layer_idx of pc_out) BEFORE
@@ -438,6 +603,96 @@ __device__ void StampOutputPc(DataBlock* sink, uint32_t pc_out)
         sink->layer_idx   = s.layer_idx;
     }
     __threadfence();
+}
+
+__device__ bool BindEntryReservedSet(
+    ScoreBoard* sb,
+    DataBlock* source,
+    DataBlock* sink,
+    uint32_t reserve_peak)
+{
+    if (sb == nullptr || source == nullptr || sink == nullptr) return false;
+    if (reserve_peak > M_MAX) return false;
+
+    ReservedSet& rs = sb->reserved_set;
+    ResetReservedSet(rs);
+    rs.reserve_peak = reserve_peak;
+
+    if (source->pool_id == POOL_WORK && !AddReservedBlock(rs, source, ReservedRole::Source, 1u)) {
+        return false;
+    }
+    if (sink->pool_id == POOL_WORK && !AddReservedBlock(rs, sink, ReservedRole::Sink, 1u)) {
+        return false;
+    }
+
+    while (rs.n < reserve_peak) {
+        DataBlock* spare = nullptr;
+        if (!TryClaimCleanBlock(d_config.work_pool, d_config.work_pool_size, B_INUSE, &spare)) {
+            return false;
+        }
+        if (!AddReservedBlock(rs, spare, ReservedRole::Spare, 0u)) {
+            SubstrateReleaseToCleaned(spare);
+            return false;
+        }
+    }
+
+    source->bound_sb = sb;
+    if (sink->pool_id == POOL_WORK) sink->bound_sb = sb;
+    for (uint32_t i = 0; i < rs.n; i++) {
+        DataBlock* blk = BlockFromRef(rs.slab[i]);
+        if (blk != nullptr) blk->bound_sb = sb;
+    }
+    return true;
+}
+
+__device__ bool BindMidReservedSet(ScoreBoard* sb, DataBlock* source, DataBlock* sink)
+{
+    if (sb == nullptr || source == nullptr || sink == nullptr) return false;
+    source->bound_sb = sb;
+    if (sink->pool_id == POOL_WORK) sink->bound_sb = sb;
+    MarkReservedRole(sb, source, ReservedRole::Source, 1u);
+    if (sink->pool_id == POOL_WORK) {
+        MarkReservedRole(sb, sink, ReservedRole::Sink, 1u);
+    }
+    return sb->reserved_set.n > 0u;
+}
+
+__device__ void ReleaseReservedSetToCleaned(ScoreBoard* sb, bool return_budget)
+{
+    if (sb == nullptr) return;
+    ReservedSet& rs = sb->reserved_set;
+    uint32_t released_budget = rs.reserve_peak;
+    for (uint32_t i = 0; i < rs.n; i++) {
+        DataBlock* blk = BlockFromRef(rs.slab[i]);
+        if (blk != nullptr) {
+            SubstrateReleaseToCleaned(blk);
+        }
+    }
+    ResetReservedSet(rs);
+    if (return_budget) {
+        ReturnWorkBudget(released_budget);
+    }
+}
+
+__device__ void ReleaseIssueClaims(
+    const PipelineFrontier& frontier,
+    DataBlock* sink,
+    ScoreBoard* sb)
+{
+    bool sink_in_reserved_set = ReservedSetContains(sb, sink);
+    if (sb != nullptr) {
+        ReleaseReservedSetToCleaned(sb, !frontier.budget_admitted);
+        ScoreBoardResetter(sb);
+    }
+    if (sink != nullptr && !sink_in_reserved_set) {
+        SubstrateReleaseToCleaned(sink);
+    }
+    if (frontier.block != nullptr) {
+        frontier.block->status.store(B_READY, cuda::memory_order_release);
+    }
+    if (frontier.budget_admitted) {
+        ReturnWorkBudget(frontier.reserve_peak);
+    }
 }
 
 __device__ void InitScoreboard(
@@ -522,6 +777,8 @@ __device__ void JobIssuer()
 
         if (t.linear_id == 0) {
             b_exit = false;
+            this_buffer_out = nullptr;
+            this_sb = nullptr;
             d_config.ds->status.store(D_FETCHING_INPUT_DATA, cuda::memory_order_release);
             bool got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
             this_buffer_in = frontier.block;
@@ -532,29 +789,27 @@ __device__ void JobIssuer()
                              ? this_buffer_in->pc
                              : frontier.step.next_pc;
             }
-            bool got_sink = got_source && ClaimPipelineSink(frontier, pc_out, &this_buffer_out);
-
-            if (!got_source || !got_sink || this_buffer_in == nullptr || this_buffer_out == nullptr) {
-                Termination(nullptr, D_ERROR, D_FAILED_TO_GET_BUFFER);
+            if (!got_source || this_buffer_in == nullptr) {
                 b_exit = true;
             } else {
-                // Step 2 — admission credit (§3d / §5.3): take one credit per admitted stage-0 source.
-                // The check is `prev > 0` (credits is uint32_t: fetch_sub returns the PREVIOUS value,
-                // always >= 0 for unsigned, so >= 0 would never back off and would underflow). Sized so
-                // K_MAX_STUB == N_TERMINAL >= pool ⇒ never blocks here; the per-pool budget (real
-                // backpressure) is Step-3 M2. SBW returns the credit on batch-complete.
-                if (frontier.entry_source && d_config.credits != nullptr) {
-                    uint32_t prev = d_config.credits->fetch_sub(1u, cuda::memory_order_acq_rel);
-                    if (prev == 0u) {
-                        d_config.credits->fetch_add(1u, cuda::memory_order_acq_rel);  // undo underflow
+                if (frontier.program_path && frontier.entry_source) {
+                    frontier.budget_admitted = TryReserveWorkBudget(frontier.reserve_peak);
+                    if (!frontier.budget_admitted) {
                         this_buffer_in->status.store(B_READY, cuda::memory_order_release);
-                        this_buffer_out->status.store(B_CLEANED, cuda::memory_order_release);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
-                    } else {
-                        this_buffer_in->admission_credit_held = 1u;
                     }
                 }
+
+                if (!b_exit) {
+                    bool got_sink = ClaimPipelineSink(frontier, pc_out, &this_buffer_out);
+                    if (!got_sink || this_buffer_out == nullptr) {
+                        ReleaseIssueClaims(frontier, this_buffer_out, nullptr);
+                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                        b_exit = true;
+                    }
+                }
+
                 if (!b_exit) {
                     d_config.ds->status.store(D_READY_TO_ISSUE_JOBS, cuda::memory_order_release);
                     epoch_id = InitOutBuffer(this_buffer_in, this_buffer_out);
@@ -587,15 +842,25 @@ __device__ void JobIssuer()
                     }
                     // TODO(STEP2_TRACE_STUB): Append a per-issue-round trace record here once
                     // DeviceConfig.trace exists. Gate B should assert source pool, sink pool, pc, pc_out,
-                    // claim order, and credit transitions from that ring.
+                    // claim order, and budget/ledger transitions from that ring.
                     d_config.ds->status.store(D_FETCHING_SCOREBOARD, cuda::memory_order_release);
-                    this_sb = FetchScoreBoardForPipeline(n_pipeline_stages);
+                    this_sb = (frontier.program_path && !frontier.entry_source)
+                                  ? this_buffer_in->bound_sb
+                                  : FetchScoreBoardForPipeline(n_pipeline_stages);
                     n_tiles_total = ComputeTotalTile(
                         this_buffer_out->token_row_n, this_buffer_out->token_col_n, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
                     tile_rows = (this_buffer_out->token_row_n + ROW_DIM_PER_BLOCK - 1) / ROW_DIM_PER_BLOCK;
                     tile_cols = (this_buffer_out->token_col_n + COL_DIM_PER_BLOCK - 1) / COL_DIM_PER_BLOCK;
                     if (this_sb == nullptr) {
-                        Termination(this_sb, D_ERROR, D_FAILED_TO_GET_SCOREBOARD);
+                        ReleaseIssueClaims(frontier, this_buffer_out, nullptr);
+                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                        b_exit = true;
+                    } else if (frontier.program_path &&
+                               !(frontier.entry_source
+                                   ? BindEntryReservedSet(this_sb, this_buffer_in, this_buffer_out, frontier.reserve_peak)
+                                   : BindMidReservedSet(this_sb, this_buffer_in, this_buffer_out))) {
+                        ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
+                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
                     } else {
                         InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
@@ -695,8 +960,10 @@ __device__ void JobIssuer()
 
         if (b_exit) {
             if (t.linear_id == 0) {
-                this_buffer_out->status.store(B_ERROR, cuda::memory_order_release);
-                this_buffer_in->status.store(B_READY, cuda::memory_order_release);
+                if (this_buffer_out != nullptr) {
+                    this_buffer_out->status.store(B_ERROR, cuda::memory_order_release);
+                }
+                ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
             }
             continue;
         }
@@ -741,7 +1008,29 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     }
     sb->input = nullptr;
     sb->output = nullptr;
+    ResetReservedSet(sb->reserved_set);
     sb->in_use.store(0, cuda::memory_order_release);
+}
+
+__device__ void ScoreBoardParkBound(ScoreBoard* sb)
+{
+    if (sb == nullptr) return;
+    sb->epoch_id = -1;
+    sb->n_jobs_expected.store(0u, cuda::memory_order_release);
+    sb->n_jobs_finished.store(0u, cuda::memory_order_release);
+    sb->n_jobs_published.store(0u, cuda::memory_order_release);
+    sb->current_stage = 0u;
+    sb->n_stages = 0u;
+    sb->input = nullptr;
+    sb->output = nullptr;
+    sb->in_use.store(1u, cuda::memory_order_release);
+}
+
+__device__ bool ShouldZeroCompletedInput(ScoreBoard* sb)
+{
+    // Program intermediates rely on logical extents and reserved-set ownership.
+    // Legacy / old PipelineDescriptor keeps existing full-buffer clear behavior.
+    return sb == nullptr || sb->output == nullptr || sb->output->pc == INVALID_PC;
 }
 
 __device__ bool check_all_zero(volatile uint32_t* active_workers, int n)
@@ -886,21 +1175,48 @@ __device__ void ScoreBoardWatcher()
 
             if (do_cleaning) {
                 if (t.linear_id == 0) {
+                    bool program_path = (this_sb->output != nullptr &&
+                                         this_sb->output->pc != INVALID_PC);
+                    bool terminal_output = program_path &&
+                                           this_sb->output->pool_id == POOL_TERMINAL;
                     this_sb->output->status.store(B_READY, cuda::memory_order_release);
-                    if (this_sb->output->admission_credit_held != 0u &&
-                        this_sb->output->pool_id == POOL_TERMINAL &&
-                        d_config.credits != nullptr) {
-                        this_sb->output->admission_credit_held = 0u;
-                        d_config.credits->fetch_add(1u, cuda::memory_order_acq_rel);
+                    if (program_path && this_sb->output->pool_id == POOL_WORK) {
+                        this_sb->output->bound_sb = this_sb;
                     }
                     d_config.sbws->status.store(SB_WORKING, cuda::memory_order_release);
+                    if (program_path && terminal_output) {
+                        ReleaseReservedSetToCleaned(this_sb, true);
+                    }
                 }
                 __syncthreads();
-                BufferCleaner(this_sb->input->matrix, t);
+                if (ShouldZeroCompletedInput(this_sb)) {
+                    BufferCleaner(this_sb->input->matrix, t);
+                }
                 __syncthreads();
                 if (t.linear_id == 0) {
-                    SubstrateReleaseToCleaned(this_sb->input);
-                    ScoreBoardResetter(this_sb);
+                    bool program_path = (this_sb->output != nullptr &&
+                                         this_sb->output->pc != INVALID_PC);
+                    bool terminal_output = program_path &&
+                                           this_sb->output->pool_id == POOL_TERMINAL;
+                    if (!program_path) {
+                        SubstrateReleaseToCleaned(this_sb->input);
+                        ScoreBoardResetter(this_sb);
+                    } else if (terminal_output) {
+                        if (this_sb->input != nullptr && this_sb->input->pool_id == POOL_TERMINAL) {
+                            SubstrateReleaseToCleaned(this_sb->input);
+                        }
+                        ScoreBoardResetter(this_sb);
+                    } else {
+                        if (this_sb->input != nullptr && this_sb->input->pool_id == POOL_TERMINAL) {
+                            SubstrateReleaseToCleaned(this_sb->input);
+                        } else if (this_sb->input != nullptr) {
+                            this_sb->input->pc = INVALID_PC;
+                            this_sb->input->status.store(B_INUSE, cuda::memory_order_release);
+                            MarkReservedRole(this_sb, this_sb->input, ReservedRole::Spare, 0u);
+                        }
+                        MarkReservedRole(this_sb, this_sb->output, ReservedRole::Source, 1u);
+                        ScoreBoardParkBound(this_sb);
+                    }
                     do_cleaning = false;
                     __threadfence();
                 }

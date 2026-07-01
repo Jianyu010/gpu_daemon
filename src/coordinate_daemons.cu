@@ -49,8 +49,8 @@ __device__ HostCommandResult ApplySetPipeline(const SetPipelinePayload& payload)
 }
 
 // Step 2 — install a flat pc-program. Validate + unroll via the shared authority (same rules
-// as the host fail-fast + Gate A1), then publish steps[] under the SAME seqlock as ApplySetPipeline.
-// Resets credits to K_MAX_STUB on success. DESIGN_step2 §6 / IMPLEMENT_step2 §8.
+// as the host fail-fast + Gate A1), then publish steps[] + reserve_peak[] under the SAME seqlock
+// as ApplySetPipeline. The exact work-pool free counter replaces the old scalar permit path.
 __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
 {
     PipelineProgram* program = d_config.program;
@@ -72,14 +72,18 @@ __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
     program->n_steps  = unroll.n_steps;
     for (uint32_t i = 0; i < unroll.n_steps; i++) {
         program->steps[i] = unroll.staging[i];
+        program->reserve_peak[i] = unroll.reserve_peak[i];
+    }
+    for (uint32_t i = unroll.n_steps; i < MAX_PROGRAM_STEPS; i++) {
+        program->steps[i] = Step{};
+        program->reserve_peak[i] = 0u;
     }
 
     __threadfence_system();
     program->version.store(version + 2u, cuda::memory_order_release);
 
-    // Reset admission credit to the program-specific stub (real K_max is Step 3).
-    if (d_config.credits != nullptr) {
-        d_config.credits->store(K_MAX_STUB, cuda::memory_order_release);
+    if (d_config.work_pool_free != nullptr) {
+        d_config.work_pool_free->store((uint32_t)N_WORK_SLABS, cuda::memory_order_release);
     }
     return HostCommandResult::Ok;
 }

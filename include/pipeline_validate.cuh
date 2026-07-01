@@ -19,6 +19,7 @@
 
 struct ProgramUnroll {
     Step     staging[MAX_PROGRAM_STEPS];
+    uint32_t reserve_peak[MAX_PROGRAM_STEPS];
     uint32_t n_steps;
     uint32_t entry_pc;
 };
@@ -28,6 +29,14 @@ struct ProgramUnroll {
 __host__ __device__ inline bool IsRegisteredNodeKind(BlockClass k)
 {
     return k == BlockClass::Legacy || k == BlockClass::TestA || k == BlockClass::TestB;
+}
+
+__host__ __device__ inline uint32_t Step2StubWorkDemand(const Step& st)
+{
+    // Step 2 dummy single-op path has no SOP registry yet. Use the conservative
+    // linear demand documented in DESIGN §5.6.10: one source + one sink, except
+    // a terminal-meta producer only needs one work slab in the linear ledger.
+    return (st.flags & STEP_FLAG_TERMINAL_META) ? 1u : 2u;
 }
 
 // Validate the section list and unroll it into out.staging[]. Returns Ok or InvalidPayload.
@@ -97,7 +106,24 @@ ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out)
         if (!reached) return HostCommandResult::InvalidPayload;
     }
 
-    // K_max >= 1 satisfiable — inert stub (real gate needs Step-3 block-sets). Returns true.
+    // Step 2 suffix-max reserve table. Real per-SOP demand comes from Step 3's
+    // registry; until then the dummy single-op path uses Step2StubWorkDemand().
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t pc = i;
+        uint32_t peak = 0u;
+        for (uint32_t hop = 0u; hop < n; hop++) {
+            uint32_t demand = Step2StubWorkDemand(out.staging[pc]);
+            if (demand > peak) peak = demand;
+            if (out.staging[pc].flags & STEP_FLAG_TERMINAL) break;
+            pc = out.staging[pc].next_pc;
+        }
+        out.reserve_peak[i] = peak;
+    }
+
+    if (out.reserve_peak[p.entry_pc] == 0u ||
+        out.reserve_peak[p.entry_pc] > (uint32_t)N_WORK_SLABS) {
+        return HostCommandResult::InvalidPayload;
+    }
 
     out.n_steps  = n;
     out.entry_pc = p.entry_pc;

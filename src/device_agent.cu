@@ -107,7 +107,7 @@ DeviceAgent::~DeviceAgent()
     cudaFree(d_work_tokenid_);
     cudaFree(d_work_contrib_);
     cudaFree(d_work_valid_);
-    if (d_credits_) cudaFree(d_credits_);
+    if (d_work_pool_free_) cudaFree(d_work_pool_free_);
     if (d_program_) cudaFree(d_program_);          // Step 2 HBM program
     if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
     printf("[Host] data substrate arenas/pools freed\n");
@@ -652,13 +652,14 @@ bool DeviceAgent::DeviceMemAlloc()
     printf("[DeviceMemAlloc] work pool set (%d slabs, %zu MB each)\n",
            (int)N_WORK_SLABS, BUFFER_SIZE / (1024 * 1024));
 
-    // Admission credit (§3d) — RESERVED inert in Step 1; sized so K_max >= 1 is satisfiable.
+    // Step 2 exact work-pool budget. Counts currently unreserved work slabs;
+    // ApplySetProgram resets it after a validated install.
     {
-        CUDA_CHECK(cudaMalloc(&d_credits_, sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
-        uint32_t k_init = (uint32_t)N_TERMINAL;   // placeholder; real K_max computed in Step 2/3
-        CUDA_CHECK(cudaMemcpy(d_credits_, &k_init, sizeof(uint32_t), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMalloc(&d_work_pool_free_, sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
+        uint32_t free_init = (uint32_t)N_WORK_SLABS;
+        CUDA_CHECK(cudaMemcpy(d_work_pool_free_, &free_init, sizeof(uint32_t), cudaMemcpyHostToDevice));
     }
-    printf("[DeviceMemAlloc] admission credit field reserved\n");
+    printf("[DeviceMemAlloc] work-pool free counter initialized\n");
 
     // Phase 5a Step 2 — flat pc-program (HBM execution authority + host readback mirror).
     // Zero-init: version=0, n_steps=0 (→ JobIssuer falls through to pipeline/Legacy until SetProgram),

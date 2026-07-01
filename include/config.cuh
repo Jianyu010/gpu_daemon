@@ -72,9 +72,9 @@ static const uint32_t INVALID_PC           = 0xFFFFFFFFu;  // unstamped DataBloc
 // 8 (header) + MAX_PROGRAM_SECTIONS · 96 (each ProgramSection: 12B padded header + 7·12B Steps).
 static const size_t   MAX_SECTION_STEPS    = 7;            // steps in one section body
 static const size_t   MAX_PROGRAM_SECTIONS = 3;            // sections per SetProgramPayload
-// Admission credit bootstrap stub (Step 1 §3d). Real K_max needs Step-3 per-SOP block-sets;
-// until then credits seed to N_TERMINAL so the Legacy fallback admits before any program load.
-static const uint32_t K_MAX_STUB           = (uint32_t)N_TERMINAL;
+// Linear single-device reserved-set cap: source + sink + scratch + reversal spare.
+// Cross-device and Reduction SOP budgets use their own ledgers.
+static const size_t   M_MAX                = 4;
 // WeightPool HBM capacity cap (ABI reservation; real value from the loader in Phase 5.2).
 static const size_t WEIGHT_POOL_CAP_BYTES = MATRIX_BYTES * N_LOCAL_EXPERT_PER_DEVICE;
 

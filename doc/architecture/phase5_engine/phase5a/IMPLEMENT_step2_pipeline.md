@@ -39,30 +39,77 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > Gate A (host, no GPU) + Gate B (device), and adds a per-issue-round trace ring for the issue-order (not
 > wall-clock) Mode T/L assertion. Three limits are deferred, not patched: credit bounding (Step 3 M2),
 > Mode P (5b), real ABI integration (the slice).
+>
+> **Implementation update (2026-07-01).** The first frozen-budget source slice is landed: `PipelineProgram`
+> now carries `reserve_peak[]`; `DeviceConfig.work_pool_free` replaces the old scalar permit path;
+> `DataBlock.bound_sb`, `ReservedSet[M_MAX]`, and `B_DROPPED` are concrete ABI; `ApplySetProgram` resets the
+> exact free counter; JobIssuer charges only entry frontiers, binds/reuses the scoreboard ledger, claims
+> sinks non-blocking, keys sink pool on the current step, and restarts through `ReleaseIssueClaims` on
+> partial acquisition failure; SBW parks bound scoreboards for mid-pipeline reuse and releases the ledger at
+> terminal/error. Source contracts and Docker compile pass. Still suspicious/open: this is source-level
+> and Docker-compiled only; the Gate B trace ring and real device assertions must prove issue ordering,
+> suffix-drop events, and no block conflict on L20X-4.
 
-## Working-set reservation revision (2026-06-30) — supersedes the credit machinery
+## Frontier reservation revision (2026-06-30) — POLICY FROZEN; patch list below
 
-> **This section supersedes the admission-credit (`K_max`) tasks elsewhere in this doc** (task F, the
-> `credits` rows in the file table, and the §5.3 credit references). The design rationale, with
-> reason/decision/impact per item, is **DESIGN_step2 §5.6** and decisions **D2.17–D2.26**. This is the
-> code-delta view. **Scope: linear single-device pipeline segment only**; N-to-M re-batching (MoE/Attn)
-> and cross-device boundaries are deferred (§5.6.11 / D2.26 / "Open threads" below).
+> **POLICY FROZEN 2026-06-30 (DESIGN §5.7–§5.9, D2.27–D2.34) — synthesis of A + B. This is the single
+> live stance; the History subsection right below is the superseded reasoning trail, kept for context
+> only — do not treat it as an open question.**
 
-**Why.** The landed frontier refactor (commit `deaa1b4`) wired a scalar `credits` atom as the deadlock
-floor. Review found it admits a reachable deadlock (credit count `=15` decoupled from `N_WORK_SLABS=3`;
-single-op program SOPs do not serialize like the legacy `AllScoreBoardsIdle` path) and is an unclean
-arithmetic proxy. The replacement makes deadlock-freedom structural via working-set reservation.
+> The replacement is
+> **A's reserve-the-peak retention** (claim `reserve(entry_pc)` at admission; hold the bound `ReservedSet`
+> for the batch's whole life; mid-pipeline SOPs **index that set**, never re-claim; release only at terminal
+> or `B_DROPPED` suffix-drop) **plus B's dynamic global admission counter**
+> `free = N_WORK_SLABS − Σ reserve_peak[remaining] − Σ carve-outs`, gated **only at `term_in`**. Counter +
+> `ReservedSet` are the two halves of one budget (D2.27/D2.28). **Reject B's node-level *global* release** —
+> it is the §5.6.7 steal hole; "node-level boundary" survives only as the *authoring* contract (logical
+> clean), with slabs kept batch-private. **5a coding surface (this doc):** replace `K_MAX_STUB` with the
+> `free` counter + the `ReservedSet`/`bound_sb` ledger; keep `admission_credit_held` semantics folded into
+> the counter. **Cross-device boundary budgets (§5.8) and Reduction SOPs (§5.9) are 5b-scoped** — they reuse
+> the reserved `recv_blocks[]` ABI + `valid`/`contrib_count`, so the 5a delta does **not** expand beyond the
+> linear counter+ledger. Candidates A/B below are retained as rationale; the frozen choice is the synthesis.
 
-### Remove (delete the credit machinery)
-- `include/config.cuh`: delete `K_MAX_STUB`.
-- `include/buffer_types.cuh`: delete `DataBlock.admission_credit_held` (+ its `_step2_pad`).
-- `include/device_config.cuh` / `src/device_agent.cu`: the `credits` atom may stay allocated (harmless) but
-  the **admit/release call sites are removed**. (Optional: delete `credits` entirely once nothing reads it.)
-- `src/scheduler_daemons.cu`: remove the JobIssuer `credits->fetch_sub`/undo block and the SBW
-  `credits->fetch_add` release; remove the `admission_credit_held` propagation in `InitOutBuffer`.
-- `src/coordinate_daemons.cu`: remove the `ApplySetProgram` `credits->store(K_MAX_STUB)` reset.
+### Mechanically safe patches (can land regardless of policy — policy is now decided too, see below)
+- **[landed 2026-07-01] Meta-pool fix (Finding 2 / D2.25):** select the sink pool from
+  **`frontier.step.flags & TERMINAL_META`** (the current step), not `program[pc_out].flags`. This is
+  independent of whether admission becomes long-lived reservation or dynamic suffix-credit.
+- **[landed 2026-07-01] Non-blocking claim surface:** `ClaimPipelineSink` must have a single-scan/non-blocking variant that
+  returns `false` on miss. Any all-or-nothing policy needs restart instead of blocking while holding a
+  source or scoreboard.
+- **[partial landed 2026-07-01] Partial-acquire cleanup helper:** add one helper path that releases whatever a failed issue round has
+  already claimed (source, sink, scratch, scoreboard). This is required by both candidate policies.
+- **Error-path cleanup:** `b_exit`, unavailable SOP, enqueue failure, and invalid `pc` must release every
+  block acquired by the current issue round. Today the failure path can leave the output/error state
+  inconsistent with future reservation work.
+- **[landed 2026-07-01] No-zero on program intermediates:** remove the full-slab `BufferCleaner` from the program path once
+  logical extent (`token_row_n/token_col_n`) is authoritative. Keep optional zero only for final
+  `term_out` if a host consumer reads padding.
+- **[landed 2026-07-01] Source contracts:** extend `tests/phase5a_step2_source_contracts.sh` to assert current-step meta-pool
+  selection, non-blocking sink claim, no unconditional program-path `BufferCleaner`, and explicit cleanup
+  on failed partial acquisition.
 
-### Add — types & constants
+### Formerly policy-gated patches — RESOLVED 2026-06-30, now actionable
+
+The admission model is frozen (§5.7–§5.9, D2.27–D2.34). The first source-level implementation slice landed
+on 2026-07-01; Gate B still owes runtime proof:
+- **[landed 2026-07-01] Delete scalar permit path.** Replace with the `free` counter (D2.28) — an exact function of
+  `N_WORK_SLABS` and live reservations, not the old decoupled proxy.
+- **[landed 2026-07-01] Add `DataBlock.bound_sb` + `ReservedSet[M_MAX]`** as mandatory pipeline-lifetime state — confirmed
+  (Candidate A's ledger half, D2.20/D2.27), not conditional on a "long-lived reservation" branch.
+- **[landed 2026-07-01] Add `B_DROPPED`.** Needed by suffix-drop (D2.21/D2.22) — confirmed, node-level global release is
+  rejected as the §5.6.7 steal hole, so the drop handshake does not disappear.
+- **[landed 2026-07-01] Remove carried scalar-admission field**, folded into the `free` counter (§5.7.1) — do together with the
+  counter/ledger swap so no in-flight release semantics are lost.
+
+### Candidate A — long-lived working-set reservation (history — retained as rationale for the frozen synthesis above, not a live alternative)
+
+This is the original §5.6 draft: bind one scoreboard/reserved-set to an admitted linear segment, claim
+`suffix_max(entry_pc)` slabs up front, never acquire more mid-flight, and release only at terminal or
+suffix-drop. It gives a strong no-hold-and-wait proof for **linear 1-in/1-out single-device segments**,
+but it complicates node-level SOP composition, cross-device handoff, and N-to-M re-batching because a
+logical request may need to split into child cohorts or move ownership to another device.
+
+Implementation if selected:
 - **`include/config.cuh`:**
   - `M_MAX = 4` — reserved-set array cap (`MAX_BARRIER_FREE_DEPTH + 1` live buffers + 1 reversal spare).
     Linear-segment value; the N-to-M boundaries (deferred) will revisit.
@@ -83,7 +130,7 @@ arithmetic proxy. The replacement makes deadlock-freedom structural via working-
     per-SOP `demand`). Step-2 single-op stub: `demand = 2` (work source + work sink), so `suffix_max` is a
     flat `2` over the program → degenerate park/drop, but the machinery is exercised.
 
-### Change — JobIssuer (stateless, all-or-nothing, suffix-drop, meta-pool fix)
+JobIssuer/SBW changes if selected:
 - **Stateless restart:** acquire {working set + scoreboard} as a unit; on **any** miss (no source, cannot
   grab the full reserved set, no scoreboard) **release everything already acquired and restart the round**.
   Never hold a partial set.
@@ -93,28 +140,49 @@ arithmetic proxy. The replacement makes deadlock-freedom structural via working-
   restart fires) — **not** the current blocking `FetchBuffer` spin.
 - **Suffix-max drop:** when starting a node, before issuing jobs, mark surplus slabs (`reserve(prev) −
   reserve(this)`) `B_DROPPED`; park slabs that are reserved but not in this SOP's flow (`active=0`).
-- **Meta-pool fix (Finding 2 / D2.25):** select the sink pool from **`frontier.step.flags & TERMINAL_META`**
-  (the current step), not `program[pc_out].flags`.
 - **Frontier lookup:** scan `{term_in, work_pool}` for highest-`pc` `B_READY`; `term_in` → bind a fresh
   scoreboard; non-terminal → recover the bound scoreboard via `block->bound_sb`.
-
-### Change — SBW (two-mode clean, reserved-set walk, no zero)
 - **Two-mode release:** mid-pipeline boundary → recycle source/ibufs **in place** (role-flip, keep
   `B_INUSE`, do **not** `SubstrateReleaseToCleaned`); terminal or `B_DROPPED` → global release to
   `B_CLEANED`.
 - **Walk the reserved set** at terminal/error to release/account for all `n` slabs (today's path handles
   only source+sink → would leak ibufs).
-- **No zero:** drop the `BufferCleaner` full-slab memset on the program path; zero only the final
-  `term_out` result if its consumer reads allocated width (D2.23).
 
-### Open threads (next session — do NOT implement now)
-- **N-to-M re-batching** (MoE dispatch/combine, Attention re-batch): fan-out/fan-in breaks the
-  reserve-and-ping-pong model; needs its own protocol.
-- **Cross-device boundaries:** the reserved-set/bound-SB model is single-device; cross-device pc-stamp
-  handoff must compose with reservation.
-- **Proposed framing:** typed boundary set `{term_in, term_out, device_out, device_in}` with per-type
-  protocols; realize re-batch at `device_out`/`device_in` (where MoE dispatch/combine + cross-device
-  handoff already live). Merges both threads. (DESIGN §5.6.11.)
+### Candidate B — node-level release + dynamic suffix-credit (history — rejected; kept as rationale)
+
+This is the reopened candidate, **rejected** by the frozen synthesis (its node-level global release is
+the §5.6.7 steal hole). Keep the natural Pipeline-node/SOP boundary: JobIssuer fetches one
+`B_READY` source for node `pc=k`; the node claims its local block-set all-or-nothing; SBW publishes exactly
+one sink and returns all sources/scratch/ibufs to `B_CLEANED` at node completion. Deadlock prevention is
+not a constant `K_max`; it is a dynamic budget:
+
+```
+free_work_slabs - sum(reserve(pc_j) for every in-flight frontier j) >= reserve(k)
+```
+
+`reserve(k)` is still the suffix maximum from the fetched block's current `pc`, but it is used as an
+**admission weight**, not as a long-lived set of specific slabs. A new or mid-pipeline frontier can issue
+only if the remaining capacity can cover its whole future suffix. This keeps node boundaries clean while
+preventing the old bug: admission is tied to actual work-pool capacity and each in-flight frontier's
+remaining worst-case demand, not to a fixed unrelated scalar.
+
+Implementation sketch if selected:
+- Replace `K_MAX_STUB` with a device-side `reserved_suffix_budget` (or equivalent) initialized from
+  `N_WORK_SLABS`; keep the existing `credits` allocation only as a migration carrier if useful.
+- Store `suffix_max[pc]` in loaded `PipelineProgram`, computed from SOP metadata.
+- On JobIssuer issue attempt for fetched source at `pc=k`, atomically reserve weight `suffix_max[k]`
+  before claiming the node-local block-set. On miss, restore source to `B_READY`, release partial claims,
+  and retry later.
+- On SBW completion, release the previous reserved weight and publish the sink with its own `pc_out`.
+  If the sink is non-terminal, the next issue attempt will reserve `suffix_max[pc_out]`; if terminal, no
+  new budget is reserved.
+- Node-local block claims stay all-or-nothing and non-blocking. No mid-node hold-and-wait.
+
+Open proof obligation: avoid a transient gap where completion releases `suffix_max(pc)` before the
+successor frontier reserves `suffix_max(pc_out)`, allowing too many new entry frontiers to enter and
+starve the successor. The clean form is likely an **atomic weight transfer** at SBW publish:
+release old weight and, for non-terminal output, retain or install the successor weight before publishing
+the sink `B_READY`. That preserves the invariant over visible frontiers.
 
 ## Pipeline is data, not a registered op (no `REGISTER_*`, no recompile)
 
@@ -153,8 +221,8 @@ host↔device registration machinery:
   the stage list to the `steps[]` program (Step 2 uses a **lean single-step read** instead of the full
   array copy — §D.3);
 - `InitOutBuffer` gains the **output-PC stamp** (default successor `pc'`, with a bounded SOP
-  `RecirculateCurrent` override for retry/regroup carriers) + cached node_kind/layer_idx + the meta-pool
-  (terminal vs work) selection that rides `steps[pc_out].flags`.
+  `RecirculateCurrent` override for retry/regroup carriers) + cached node_kind/layer_idx. The meta-pool
+  (terminal vs work) selection rides the **current** `frontier.step.flags`, not successor `pc_out`.
 
 Overview-to-code correspondence:
 - OVERVIEW "Pipeline is global / injected, a program over SOP entries" → `PipelineProgram.steps[]`,
@@ -234,13 +302,12 @@ it, not reinvent it. Line numbers are current as of the post-R1–R7 `tapid_core
   ([buffer_types.cuh:234](../../../../include/buffer_types.cuh)) already exist from Step 1. Step 2 adds
   the authoritative `pc` field and makes `block_class`/`layer_idx` the *cached* view of `program[pc]`;
   it also adds generic dummy kinds (`TestA`, `TestB`) for the transition test — **no MoE ids**.
-- **[in-code] `credits` atom — ALREADY ALLOCATED + INITIALIZED.** `DeviceConfig.credits`
-  ([device_config.cuh:104](../../../../include/device_config.cuh)) is `cuda::atomic<uint32_t,
-  thread_scope_device>*`, allocated in `device_agent.cu:653-658` and initialized to `N_TERMINAL`
-  (`K_MAX_STUB`). `cfg.credits` is wired in `host_scheduler.cu:86`. **Step 1's IMPLEMENT said this
-  wiring was deferred to "Step 2/3"; R1–R7 closed it early.** Step 2's only `credits` work is therefore
-  the **admit/release call sites** in JobIssuer/SBW (§F) + the `ApplySetProgram` reset-to-stub line;
-  no allocation, no new getter, no new cfg wiring.
+- **[in-code] Exact work-pool free counter.** `DeviceConfig.work_pool_free`
+  ([device_config.cuh](../../../../include/device_config.cuh)) is a `cuda::atomic<uint32_t,
+  thread_scope_device>*`, allocated in `device_agent.cu`, initialized to `N_WORK_SLABS`, wired through
+  `HostScheduler::WireUpCrossDevicePointers`, and reset by `ApplySetProgram` after validation. This is the
+  D2.28 counter half of the linear budget; the prior scalar permit allocation/call sites have been removed
+  from live Step-2 code.
 - **[in-code] RuntimeConfig + ConfigField + UpdateConfig path.** `RuntimeConfig`
   ([buffer_types.cuh:90](../../../../include/buffer_types.cuh)), `ConfigField`
   ([buffer_types.cuh:109](../../../../include/buffer_types.cuh)), and `ApplyUpdateConfig`
@@ -252,17 +319,21 @@ it, not reinvent it. Line numbers are current as of the post-R1–R7 `tapid_core
 
 ### Step-2 delta ([Step-2 delta]) — the actual new work
 
-- **[Step-2 delta]** `Step` + `PipelineProgram` types; `uint32_t pc` on `DataBlock`; `SetProgramPayload`
+- **[Step-2 delta]** `Step` + `PipelineProgram` types with `reserve_peak[]`; `uint32_t pc` +
+  `ScoreBoard* bound_sb` on `DataBlock`; `ReservedSet[M_MAX]`; `B_DROPPED`; `SetProgramPayload`
   (folded section list); `HostCommandType::SetProgram`; `SchedMode` enum + `RuntimeConfig.sched_mode` +
-  `ConfigField::SchedMode`; `MAX_BLOCK_CLASS` 16→64; `MAX_PROGRAM_STEPS`; `INVALID_PC = 0xFFFFFFFF`.
+  `ConfigField::SchedMode`; `MAX_BLOCK_CLASS` 16→64; `MAX_PROGRAM_STEPS`; `INVALID_PC = 0xFFFFFFFF`;
+  `M_MAX = 4`.
 - **[Step-2 delta]** `DeviceConfig.program` pointer (HBM, versioned) alongside `pipeline`; allocate in
   `device_agent.cu`; wire `cfg.program` in `host_scheduler.cu`.
 - **[Step-2 delta]** `ApplySetProgram` in `coordinate_daemons.cu` (validation + folded-replay unroll +
-  seqlock writer + `credits` reset-to-stub); `DecodeHostCommand` case; `HostCommandDecoder` guard
+  seqlock writer + `reserve_peak[]` table compute + `work_pool_free` init, §5.7.1/§5.6.3); `DecodeHostCommand` case; `HostCommandDecoder` guard
   extended to also accept `program != nullptr`.
 - **[Step-2 delta]** JobIssuer program-path branch (precedence: program → pipeline → Legacy); program
   single-step resolve; `InitOutBuffer` output-PC stamp + meta-pool selection; terminal-step routing;
-  Mode-T drain-priority fetch + Mode-L traced fetch; credits admit/release wiring; Mode-P spec-only.
+  Mode-T drain-priority fetch + Mode-L traced fetch; `free`-counter admit at `term_in` +
+  `ReservedSet`/`bound_sb` claim/index/release wiring (§5.7.1 — supersedes scalar credits admit/release);
+  Mode-P spec-only.
 - **[Step-2 delta]** Feeder stamps `entry_pc` on newly admitted terminal-input blocks
   ([io_interface.cu](../../../../src/io_interface.cu) R7 path — currently stamps `token_id`; add the
   `pc = ActiveProgramEntryPc()` write in the same critical section, reading the host-side
@@ -296,12 +367,12 @@ determine whether this constant must be raised for real MoE/TP pressure.
 | `include/device_config.cuh` | add `PipelineProgram* program` (HBM, versioned — D2.2) alongside existing `pipeline` | [Step-2 delta] |
 | `include/device_agent.cuh` | add `h_program_`/`d_program_` members + `GetDeviceProgram()`/`GetHostProgram()` getters | [Step-2 delta] |
 | `include/pipeline_validate.cuh` (new) | `ValidateAndUnrollProgram(payload, out)` — ONE pure `__host__ __device__` validator+unroller (no `d_config`); reused by `ApplySetProgram` (device), `set_program` (host fail-fast), Gate A1 (host test). See task 7a | [Step-2 delta] |
-| `src/coordinate_daemons.cu` | add `ApplySetProgram` = call `ValidateAndUnrollProgram` (task 7a) + seqlock writer mirroring `ApplySetPipeline` + reset `credits` to `K_MAX_STUB = N_TERMINAL` at load; add `SetProgram` case to `DecodeHostCommand`; extend `HostCommandDecoder` guard (line 134) to also accept `program != nullptr` | [Step-2 delta] |
-| `src/scheduler_daemons.cu` | add program single-step reader (resolve `program[pc]` under seqlock — §D.3); program/pipeline/Legacy precedence branch (§4); in JobIssuer program path resolve `steps[pc]`, compute default successor `pc'`, stamp sink in `InitOutBuffer` (+ cache node_kind/layer_idx) + meta-pool selection; terminal-step → output path; **drain-priority fetch (Mode T) / traced fetch (Mode L)** + **`credits` admit/release wiring** (task F); Mode P = spec-only (deferred) | [Step-2 delta] |
+| `src/coordinate_daemons.cu` | add `ApplySetProgram` = call `ValidateAndUnrollProgram` (task 7a) + seqlock writer mirroring `ApplySetPipeline` + write `reserve_peak[]` + reset `work_pool_free = N_WORK_SLABS` at load; add `SetProgram` case to `DecodeHostCommand`; extend `HostCommandDecoder` guard (line 134) to also accept `program != nullptr` | [Step-2 delta] |
+| `src/scheduler_daemons.cu` | add program single-step reader (resolve `program[pc]` under seqlock — §D.3); program/pipeline/Legacy precedence branch (§4); in JobIssuer program path resolve `steps[pc]`, compute default successor `pc'`, stamp sink in `InitOutBuffer` (+ cache node_kind/layer_idx) + current-step meta-pool selection; terminal-step → output path; **drain-priority fetch (Mode T) / traced fetch (Mode L)** + **`work_pool_free` term-in admit / `ReservedSet` bound-ledger reuse/release** (task F); Mode P = spec-only (deferred) | [Step-2 delta] |
 | `include/device_agent.cuh` / `src/io_interface.cu` | feeder stamps `pc = ActiveProgramEntryPc()` (host-side `active_entry_pc_` cache set by `HostScheduler` after all-device ack — NOT a peek into device HBM) on admitted terminal-input blocks in the R7 CAS critical section, alongside the existing `token_id` stamp; `INVALID_PC` → stay on Legacy path (item 18) | [Step-2 delta] |
 | `include/host_scheduler.cuh` / `src/host_scheduler.cu` | `set_program(const SetProgramPayload&, timeout)` — host-validate via `ValidateAndUnrollProgram` (fail-fast, no device round-trip), then `SendCommand(SetProgram, …)`; reuse `BlockInputAdmission`/`WaitAcceptedInputDrained` for the quiesce boundary; keep host-side accepted-program snapshot (mark active only after **all-device** ack) and expose the active `entry_pc` to each `DeviceAgent` feeder. No `logical_id` in Step 2 (one program per device group) | [Step-2 delta] |
 | `src/ipc_server.cu` + `include/ipc_protocol.h` | IPC `SetProgram` case (mirror `SetPipeline` at [ipc_server.cu:225](../../../../src/ipc_server.cu)); `IpcRequestType::SetProgram` | [Step-2 delta] |
-| `src/device_agent.cu` | allocate + zero-init `PipelineProgram` (HBM `cudaMalloc`, both `h_program_` for readback and `d_program_` device pointer); **`credits` already allocated+initialized — do NOT re-allocate**; wire `cfg.program` in `WireUpCrossDevicePointers`; free `d_program_` in destructor | [Step-2 delta] over [in-code] `credits` |
+| `src/device_agent.cu` | allocate + zero-init `PipelineProgram` (HBM `cudaMalloc`, both `h_program_` for readback and `d_program_` device pointer); allocate/init `work_pool_free`; wire `cfg.program` and `cfg.work_pool_free` in `WireUpCrossDevicePointers`; free `d_program_` and the counter in destructor | [Step-2 delta] |
 | `include/tapid/pipeline.cuh` (new) | **Minimal host-side program builder** pulled forward from Step 6 — `PipelineBuilder` (`add_repeat_block(...)` / `add_flat_tail(...)` / `set_entry_pc(...)` / `build() -> SetProgramPayload`). OVERVIEW §5 lists this as "Runtime API helper → SetProgram payload (runtime data, no registration)" — pure host ergonomics, no `__device__` fn-ptr, no megakernel link, no recompile. Step 2 ships the minimal subset; Step 6 polishes the full surface. **Not** the `REGISTER_SOP`/`REGISTER_WORKER_OP` SDK (those stay Step 3/4 — compiled, link into the megakernel). | [Step-2 delta] (pulled forward from Step 6) |
 | `tests/pipeline_test.cu` (new) | dummy-SOP transition test — **host-side unit tests** (validation, unroll, seqlock, payload `static_assert`s) + **device integration tests** (pc-stamping, advance, TERMINAL, meta-pool, Mode T/L issue-trace, block-conflict, regression). Includes a **per-issue-round trace buffer** (test instrumentation, behind `TAPID_TEST_PIPELINE_TRACE`) for the Mode T/L assertion. See §Test Gate. | [Step-2 delta] |
 | `Makefile` | `pipeline-test` target, single-call nvcc style like `datablock-test` | [Step-2 delta] |
@@ -362,8 +433,8 @@ determine whether this constant must be raised for real MoE/TP pressure.
   `RecirculateCurrent` to stamp a fresh retry carrier with the current `pc`. **In Step 2 the only policy
   is `DefaultNext`** (no SOP registry yet); `RecirculateCurrent` is a reserved enum value the Step-3 hook
   will select.
-- **[Step-2]** Meta-pool selection rides `steps[pc_out].flags`: `TERMINAL_META` → claim sink from the
-  pinned-DRAM terminal pool; else the HBM work pool (Step 1 §3c). Today JobIssuer fetches `term_out`
+- **[Step-2]** Meta-pool selection rides the current `frontier.step.flags`: `TERMINAL_META` → claim sink
+  from the pinned-DRAM terminal pool; else the HBM work pool (Step 1 §3c). Today JobIssuer fetches `term_out`
   ([scheduler_daemons.cu:344](../../../../src/scheduler_daemons.cu)) unconditionally — gate it on the flag
   (TERMINAL_META → `term_out`; else `work_pool`).
 - **[Step-2]** `TERMINAL` step → route sink to output path (not re-queued).
@@ -384,9 +455,10 @@ determine whether this constant must be raised for real MoE/TP pressure.
   with size/`n_steps` bounds checks. Add `IpcRequestType::SetProgram` to `ipc_protocol.h`.
 - **[Step-2]** `ApplySetProgram` in `coordinate_daemons.cu`: validation (§D.2) + **unroll** the
   `RepeatBlock` into `steps[]`, all **before** the write window, then the **same seqlock** as
-  `ApplySetPipeline` ([coordinate_daemons.cu:5](../../../../src/coordinate_daemons.cu)). Reset
-  `d_config.credits` to `K_MAX_STUB = N_TERMINAL` after a successful install (the atom already exists;
-  just store the stub value).
+  `ApplySetPipeline` ([coordinate_daemons.cu:5](../../../../src/coordinate_daemons.cu)).
+  **Landed 2026-07-01 (§5.7/D2.28):** after successful validation, write `reserve_peak[]` beside
+  `steps[]` and initialize `work_pool_free` to `N_WORK_SLABS − Σ carve-outs` (carve-outs are zero in the
+  Step-2 dummy linear path).
 
 ### D. Snapshot generalization (the real work — DESIGN §6.3)
 - **[Step-2]** **D.1 — payload transport. DECIDED: folded inline section list + device unroll** (matches
@@ -439,25 +511,13 @@ determine whether this constant must be raised for real MoE/TP pressure.
 - **[Step-2]** **`sched_mode ∈ {T, L, P}`** in `RuntimeConfig`, **default `T`** (the norm, D2.11) + a
   `ConfigField::SchedMode` entry (runtime-switchable via the existing `UpdateConfig` path,
   [coordinate_daemons.cu:51](../../../../src/coordinate_daemons.cu)).
-- **[Step-2 + in-code]** **Admission credit wiring (`credits{K_max}`, Step 1 §3d — Step-1 deferred this
-  to "Step 2/3"; do it here).** **Home (already in code):** the atomic is `DeviceConfig.credits` —
-  `cuda::atomic<uint32_t, thread_scope_device>*` at
-  [device_config.cuh:104](../../../../include/device_config.cuh), **device-allocated + initialized to
-  `N_TERMINAL` in `device_agent.cu:653-658`**, and **wired into `cfg.credits` at `host_scheduler.cu:86`**.
-  Step 1's R1–R7 closed the allocation/init/wiring early; Step 2 only adds the **admit/release call
-  sites** + the `ApplySetProgram` reset-to-stub line. JobIssuer admits a **stage-0 source** only on
-  `credits->fetch_sub(1)` (return value >0, else back off); SBW does `credits->fetch_add(1)` on
-  **batch-complete** (alongside the existing `SubstrateReleaseToCleaned` at
-  [scheduler_daemons.cu:666](../../../../src/scheduler_daemons.cu)). This is the shared safety floor
-  under **all** modes; the per-mode inflight ceiling rides on top: **L** holds inflight at **1** (admit no
-  second batch until terminal), **T** admits up to **`K_max`**, **P** = 1 on-device + off-device set
-  (Mode-P enforcement itself is deferred, see below). The `K_max` **value** is the inert ≥1 stub (real
-  compute needs Step-3 block-sets, §D.2); the **atom + admit/release plumbing is real in Step 2** so
-  Modes T/L are correctly bounded. **Credit granularity (per-batch scalar vs per-pool per-block budget)
-  is Step-3 M2, not Step 2:** the scalar `fetch_sub(1)`/`fetch_add(1)` here is the bootstrap stub — exact
-  for the dummy single-sink SOPs (block-set = one block), and Step 3 refines it to a per-block budget
-  **without touching this Pipeline plumbing** (DESIGN_step3 §8 M2). Step 2 stays agnostic to credit
-  granularity.
+- **[Step-2, landed 2026-07-01]** **Admission budget + ledger wiring (`work_pool_free` + `ReservedSet`).**
+  JobIssuer charges `reserve_peak[entry_pc]` from `DeviceConfig.work_pool_free` only when the claimed
+  source is `term_in`; mid-pipeline sources recover their bound scoreboard through `DataBlock.bound_sb` and
+  never make another global claim. `ClaimPipelineSink` uses a non-blocking scan, and when a bound set
+  exists it claims a private spare from that set. SBW parks bound scoreboards for mid-pipeline outputs and
+  returns the reserve at terminal/error by walking the set. The trace ring still needs to record
+  `BudgetAdmit`/`BudgetRelease`/`ReservedSet*` events for Gate B.
 - **[Step-2]** **Mode T — drain-priority fetch.** Generalize the source fetch from the first-`B_READY`
   cursor scan ([scheduler_daemons.cu:342](../../../../src/scheduler_daemons.cu)) to **highest-`pc`
   `B_READY`** (bounded scan over the fixed pool; per-`pc` ready-lists are a later optimization).
@@ -557,8 +617,8 @@ delta. Do them in order — later items depend on earlier naming/fields.
 5. **`src/device_agent.cu`** `DeviceMemAlloc()`: `cudaMalloc(&d_program_, sizeof(PipelineProgram))` +
    `cudaMemset` to 0; set `h_program_` to a host-side mirror for readback (or just use
    `cudaMemcpy` D→H when needed — choose the simpler one: a `cudaMallocHost` mirror is fine for
-   validation/debug). Initialize `version=0`, `n_steps=0`, `entry_pc=INVALID_PC`. **Do NOT touch
-   `d_credits_`** — it is already allocated+initialized at lines 653-658.
+   validation/debug). Initialize `version=0`, `n_steps=0`, `entry_pc=INVALID_PC`. Allocate
+   `d_work_pool_free_` and initialize it to `N_WORK_SLABS`.
 6. **`src/device_agent.cu`** destructor: `cudaFree(d_program_)` (+ `cudaFreeHost(h_program_)` if used).
 7. **`src/host_scheduler.cu`** `WireUpCrossDevicePointers()`: add `cfg.program = agents_[i]->GetDeviceProgram();`
    alongside `cfg.pipeline` (line 59).
@@ -591,8 +651,8 @@ delta. Do them in order — later items depend on earlier naming/fields.
      the `HostCommandDecoder` thread-0; else a small HBM scratch).
    - **Seqlock writer** mirroring `ApplySetPipeline` lines 32-47: `version` odd → `__threadfence_system`
      → copy `out.staging` into `d_config.program->steps[]` + set `entry_pc`/`n_steps` → fence → `version` even.
-   - **Reset `credits`** to `K_MAX_STUB = N_TERMINAL` after a successful install:
-     `d_config.credits->store(N_TERMINAL, release)`.
+   - **Landed 2026-07-01 (§5.7/D2.28):** after a successful install, initialize `work_pool_free` to
+     `N_WORK_SLABS − Σ carve-outs` and store `reserve_peak[]` in the program.
    - **Inert stub:** `K_max >= 1` check returns true unconditionally (real gate is Step 3).
 9. **`src/coordinate_daemons.cu`** `DecodeHostCommand` (line 115): add
    `case HostCommandType::SetProgram: return ApplySetProgram(*reinterpret_cast<const SetProgramPayload*>(cmd.payload));`.
@@ -614,9 +674,9 @@ delta. Do them in order — later items depend on earlier naming/fields.
     the issue loop (after fetching the source block):
     - **(1)** `program != nullptr && program->n_steps > 0` → **program path**:
       - `ReadProgramStep(src->pc, step)`.
-      - Compute `pc_out = step.next_pc` (default); `pc_out_step = program[pc_out]` (one more read for the
-        meta-pool flag + cached node_kind/layer_idx).
-      - **Meta-pool selection:** if `pc_out_step.flags & TERMINAL_META` → fetch sink from `term_out`
+      - Compute `pc_out = step.next_pc` (default); read `program[pc_out]` only for cached
+        node_kind/layer_idx on the output stamp.
+      - **Meta-pool selection:** if `frontier.step.flags & TERMINAL_META` → fetch sink from `term_out`
         (pinned-DRAM); else → `work_pool` (HBM). (Generalizes the unconditional `term_out` fetch at
         line 344.)
       - `InitOutBuffer` stamps `sink.pc = pc_out` + caches.
@@ -633,15 +693,10 @@ delta. Do them in order — later items depend on earlier naming/fields.
     stage-0 batch until the current one terminates. Wire: a `__shared__ BlockRef traced_ref` + a
     `__shared__ bool tracing` flag; on issue, set `traced_ref = sink_ref`; next iteration, if `tracing`,
     poll `traced_ref` instead of calling `FetchBuffer` scan.
-16. **`src/scheduler_daemons.cu`** `JobIssuer` + `ScoreBoardWatcher`: add **credits admit/release**:
-    - JobIssuer stage-0 admit: **`uint32_t prev = credits->fetch_sub(1, acq_rel); if (prev > 0)`** proceed;
-      else `fetch_add(1, acq_rel)` to undo and back off (yield/nanosleep). **The check is `> 0`, NOT `>= 0`**
-      — `credits` is `uint32_t`; `fetch_sub` returns the *previous* value, which is always `>= 0` for
-      unsigned, so `>= 0` would never back off and would underflow to `0xFFFFFFFF` when the pool is empty.
-      `prev > 0` means "there was ≥1 credit before the subtraction" (the only safe admit). Only for
-      stage-0 source admission (not internal advancement).
-    - SBW batch-complete (line 660 area, after `output->status.store(B_READY)`):
-      `credits->fetch_add(1, acq_rel)`.
+16. **Landed 2026-07-01 (§5.7.1/D2.28):** JobIssuer `term_in` admit reserves `reserve_peak[entry_pc]`
+    from the `free` counter (only at `term_in`, never mid-pipeline); SBW terminal/error completion returns
+    `reserve_peak` to `free`. Mid-pipeline advance indexes the batch's `ReservedSet` and never touches
+    `free`. Suffix-drop (`B_DROPPED`) trace events remain Gate-B/future work.
 17. **`src/coordinate_daemons.cu`** `ApplyUpdateConfig` (line 51): replace the current blanket
     `if (payload.value == 0u) return InvalidPayload;` with per-field validation, then add
     `case ConfigField::SchedMode: if (payload.value > 2u) return InvalidPayload; rc->sched_mode = (SchedMode)payload.value; break;`.
@@ -716,16 +771,29 @@ delta. Do them in order — later items depend on earlier naming/fields.
     a small HBM ring the JobIssuer writes one record per issue round and the test reads back. Needed
     because Mode T/L are distinguished by *issue order*, not wall-clock (identity ops are ~instant).
     ```cpp
+    enum class TraceEvent : uint8_t {
+        Issue = 0,          // JobIssuer selected a B_READY frontier and issued a SOP
+        BudgetAdmit,        // term_in admission decremented the free counter
+        BudgetShrink,       // suffix drop returned capacity while the ReservedSet stayed bound
+        BudgetRelease,      // terminal/error released the bound ReservedSet
+        ReservedSetClaim,   // bound ReservedSet was claimed at admission
+        ReservedSetDrop     // one or more reserved slabs entered B_DROPPED/final release
+    };
+
     struct IssueTraceRecord {
-        uint32_t round;        // monotonic issue-round counter
-        uint32_t dblock_id;    // claimed sink block id
-        uint32_t pc;           // source pc (the pc that was fetched)
-        uint32_t pc_out;       // stamped successor pc
-        uint32_t batch_id;     // batch correlation (from request_id / token_id.seq_id)
-        uint32_t admit_credit; // credits value after fetch_sub (0xFFFFFFFF if not a stage-0 admit)
-        uint32_t release_credit; // credits value after fetch_add (0xFFFFFFFF if not a batch-complete)
-        uint8_t  pool_id;      // sink pool (terminal vs work — proves meta-pool selection)
-        uint8_t  _pad[3];
+        uint32_t round;          // monotonic cross-daemon trace counter
+        TraceEvent event;        // issue vs budget/ledger transition
+        uint8_t  source_pool;    // source pool for Issue; 0xFF if not applicable
+        uint8_t  sink_pool;      // sink pool for Issue; proves current-step meta-pool selection
+        uint8_t  reserved_n;     // current ReservedSet bound after this event
+        uint32_t source_dblock;  // claimed source block id, or 0xFFFFFFFF
+        uint32_t sink_dblock;    // claimed sink block id, or 0xFFFFFFFF
+        uint32_t pc;             // source pc / budget owner pc
+        uint32_t pc_out;         // stamped successor pc, or INVALID_PC
+        uint32_t batch_id;       // batch correlation (from request_id / token_id.seq_id)
+        uint32_t reserve_peak;   // suffix-max peak charged/released for this batch/frontier
+        uint32_t free_before;    // work-pool free counter before budget event; 0xFFFFFFFF for pure Issue
+        uint32_t free_after;     // work-pool free counter after budget event; 0xFFFFFFFF for pure Issue
     };
     ```
     Home: a **dedicated shared ring**, NOT `DaemonStatus` — JobIssuer and SBW both append, so the round
@@ -739,7 +807,7 @@ delta. Do them in order — later items depend on earlier naming/fields.
     // DeviceConfig: IssueTraceRing* trace{nullptr};
     ```
     Each writer does `uint32_t r = trace->idx.fetch_add(1); trace->recs[r % N_TRACE] = rec;` — the
-    `fetch_add` gives the cross-daemon issue/complete ORDER the Mode T/L assertion needs. Test does
+    `fetch_add` gives the cross-daemon issue/complete/budget ORDER the Mode T/L assertion needs. Test does
     `cudaMemcpy` D→H and replays `recs[0..min(idx,N_TRACE))`. **Not a production API** — the field, the
     ring alloc, and the write sites all compile out unless `TAPID_TEST_PIPELINE_TRACE` is defined.
 26. **`Makefile`**: add
@@ -752,16 +820,17 @@ delta. Do them in order — later items depend on earlier naming/fields.
 
 > **Testing strategy — why the dummy-SOP gate is sufficient for Step 2, and what it deliberately does
 > NOT cover.** Step 2 owns the *advancement machinery* (pc-stamping, `next_pc` resolution, meta-pool
-> selection, Mode T/L fetch policy, credits admit/release plumbing, seqlock install, validation). The
+> selection, Mode T/L fetch policy, budget/ledger trace points, seqlock install, validation). The
 > dummy-SOP gate tests exactly that machinery — the program path resolves `steps[pc]` for the stamp,
 > and the existing single-op path (MatSum) does the compute; `node_kind` is a label the test asserts on.
 > No `SopFor`, no SOP registry, no WorkerOp ABI (those are Step 3/4). **What this gate does NOT cover:**
 > (a) real `SopFor`↔WorkerOp ABI integration — that is the **bring-up vertical slice** (D2.16), the
 > *first increment of Step 3* (pipeline + 1-stage identity SOP via real `SopFor` + 1 identity WorkerOp
 > via real ABI, NOT the Legacy bypass); Step 2's dummy gate proves the machinery, the slice proves the
-> composition; (b) credit *bounding* under real latency — identity ops are ~instant so `fetch_sub`/
-> `fetch_add` fire but never observe real backpressure (needs Step-3 M2 per-SOP block-set sizes); (c)
-> Mode P (needs `DeviceScatter`, a 5b node_kind). These three are **deferred**, not patched in Step 2.
+> composition; (b) reserve/budget backpressure under real SOP pressure — identity ops are ~instant, so the
+> trace can prove `free` counter and `ReservedSet` event ordering but not realistic pressure (needs Step-3
+> M2 per-SOP block-set sizes); (c) Mode P (needs `DeviceScatter`, a 5b node_kind). These three are
+> **deferred**, not patched in Step 2.
 >
 > **What a "dummy SOP" is (D2.16).** A **value-preserving op** — identity / MatSum-identity / copy-out —
 > issued through the existing single-op path driven by the program. **No `SopFor`, no SOP registry** (that
@@ -813,12 +882,14 @@ a mock `d_config`.
   flight (the Step-2 quiesced-swap precondition); assert the reader never observes an odd version's
   contents and the accepted program becomes visible only after the even-version publish / command
   acknowledgement. Do **not** test concurrent in-flight hot swaps in Step 2; that mode is out of contract.
-- **B4. Mode T/L advancement + admission (assert on the issue trace, not timing).** Over a multi-step
-  program with ≥2 batches: Mode T keeps the JobQueue non-empty and drains highest-`pc` first, with
-  inflight bounded by `credits` (`fetch_sub`/`add` plumbing exercised — the *call sites* fire, even
-  though the stub `K_max` is large and the *bounding effect* is degenerate with instant ops); Mode L
-  traces one batch to terminal before admitting the next (assert — from the per-issue-round trace —
-  that the second batch's stage-0 is not issued until the first terminates).
+- **B4. Mode T/L advancement + budget/ledger admission (assert on the issue trace, not timing).** Over a
+  multi-step program with ≥2 batches: Mode T keeps the JobQueue non-empty and drains highest-`pc` first;
+  term-in admission emits `BudgetAdmit` with `free_before >= reserve_peak` and
+  `free_after == free_before - reserve_peak`; mid-pipeline `Issue` records reuse the bound
+  `ReservedSet` (`reserved_n > 0`) and **do not** emit another `BudgetAdmit`; suffix drops and terminal
+  completion emit `BudgetShrink`/`BudgetRelease` events that monotonically restore `free`. Mode L traces
+  one batch to terminal before admitting the next (assert — from the trace — that the second batch's
+  `BudgetAdmit` / stage-0 `Issue` does not occur until the first batch's terminal `BudgetRelease`).
 - **B5. Block-conflict freedom.** Across all rounds, no two issue rounds ever hold the same
   `dblock_id` in `B_FILLING` (CAS claim exclusivity); replay the claim log (from the trace) and assert
   no overlap. This is the substrate-CAS guarantee under pipeline pressure, distinct from value
@@ -830,9 +901,9 @@ a mock `d_config`.
 
 ### Explicitly deferred (NOT Step-2 gates — listed so a future implementer does not patch them in)
 
-- **Credit bounding under real latency** → **Step 3 M2** (per-SOP block-set sizes give real
-  per-pool budgets; the scalar `fetch_sub(1)`/`fetch_add(1)` stub here is exact for the dummy
-  single-sink SOPs but degenerate for timing).
+- **Reserve/budget backpressure under real latency** → **Step 3 M2** (real per-SOP block-set sizes make
+  the `free` counter and `ReservedSet` pressure meaningful; Step 2's dummy single-sink SOPs can verify
+  event ordering, not realistic backpressure).
 - **Mode P** → **5b** (leaving-boundary trigger keys on `DeviceScatter`, a 5b node_kind that does not
   exist in Step 2; no dummy-SOP test can exercise it).
 - **Real `SopFor`↔WorkerOp ABI integration** → **bring-up vertical slice = Step 3's first increment**
