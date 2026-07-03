@@ -286,6 +286,11 @@ Scratch is no longer the device-global `ibuf` ring; it is DataBlocks the SOP **c
   (pool permitting) — so the old fixed ring depth is now a **default, not a hard cap** (reviewer §4).
 - **Pinned (long-lived):** `n_pinned` blocks held for the SOP duration (residual `h1` = the held
   SOURCE). Never modulo-indexed.
+  > **Naming clarification (added 2026-07-03).** `n_pinned` counts **work-pool blocks with SOP-duration
+  > claim lifetime** (`BlockRole::PINNED`, "held source/intermediate"). It has **nothing to do with**
+  > (a) terminal eligibility — a terminal-head SOP's sink is claimed from the terminal pool
+  > (`N_TERMINAL`) and never counted here; `n_pinned = 0` is fine for any placement including terminal —
+  > or (b) pinned **host** memory. A later cosmetic pass may rename it `n_held` to kill both collisions.
 - **Per-scoreboard isolation:** claimed scratch belongs to this batch → no cross-SOP collision (the
   global-ring collision is gone).
 - **Claim discipline (two layers):**
@@ -607,6 +612,19 @@ in the SOP or JobIssuer — swapping NVLink-P2P for RDMA changes only the wrappe
 **The boundary, stated once:** *declarative iff a backend invariant (claim, credit, scoreboard,
 routing) must reason about it; a hook iff it is op-specific address math or transport.* Invariant-
 bearing facts stay data so the backend can prove safety; mechanics are pluggable.
+
+**Decomposition is not constrained — only declarations and mechanisms are (added 2026-07-03).** The
+fused route-then-write dispatch (§3, Step-2 handoff) is the **promoted exemplar**, not a grammar rule. A
+developer may legally split it into a `Router` compute SOP (`Single`/`SingleSink`, local sink carrying
+`DestRoute` sidecars) followed by a `Dispatch` movement SOP (`Single`/`BulkByDevice`, trivial move body) —
+the SOP axes are orthogonal, and D3.7's `HOST` executor already *mandates* exactly this two-node
+compute→ship decomposition for host-DMA migration. The split pays its cost honestly (one extra local sink
+in `reserve_peak`, one extra HBM roundtrip, one extra scoreboard/issue round) and requires its **own
+layer-shape template id** with a matching budget derivation (Step 6 §2.6 — the body+budget pair is atomic
+per id, so a split ordering can never borrow the fused shape's budgets). The substrate's invariant
+machinery proves safety from the *declared* descriptors either way; it never cares which decomposition was
+chosen. Hard lines are below the grammar: no dev-owned status flips, no bypassing claims, no raw
+transport, no per-token remote atomics reintroduced through a custom body.
 
 ## 10. Model fit — FlashAttention mapping + Qwen
 

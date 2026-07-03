@@ -1,0 +1,466 @@
+// sop_test.cu — Phase 5a · Step 3 SOP gate (IMPLEMENT_step3 Gates B/C/D).
+//
+// Gate H (host, no GPU): registry mirror + declared-demand + load-time budget floor —
+//   the host-visible Step-3 logic (HostSopFor, SopWorkDemand, reserve_peak from
+//   declared block-sets, fat-demand rejection, hook-id selection, descriptor ABI).
+// Gate B (device): SopFor availability/unavailable sentinel, SOP contents on-device,
+//   hook selection, WorkerDescFor/WorkerBodyFor for the drop-in StageTag op.
+// Gate B unit (device, pre-launch): ClaimScratchFromReserved / ReleaseScratchToSpare
+//   all-or-nothing + rollback over the real pool/ledger (behavioral §6 proof the
+//   Gate C value oracle cannot give).
+// Gate C (device, real daemons): TestA→TestB(RowStripe)→kind5(FullBarrier)→TestA
+//   TERMINAL through SetProgram + SubmitToken/FetchResult. Value oracle
+//   out = in + 222 proves per-SOP stage lists + claimed-scratch chaining + BOTH
+//   M4 predicate shapes + WaitList/PromotionQueue + Tier-2 body dispatch, end to
+//   end; the trace additionally pins pc advance and node_kind/layer_idx caches.
+// Gate D (device, LAST — stops the daemons; ONE error case per process):
+//   default        → unavailable SOP (D_SOP_NOT_AVAILABLE, no Legacy fallback)
+//   --unsupported  → reserved-capability SOP (D_SOP_UNSUPPORTED, never silent)
+//   Run both invocations on the node.
+//
+// The SOPs/WorkerOPs used here are registered in tests/sop_test_sops.cu — a
+// developer TU restricted to the public tapid/*.cuh SDK surface (Gate A source
+// contract enforces that). This binary must NOT link src/sops_builtin.cu.
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+#include <cuda_runtime.h>
+
+#include "config.cuh"
+#include "buffer_types.cuh"
+#include "pipeline_validate.cuh"
+#include "sop_registry.cuh"     // harness-side probes (the developer TU never includes this)
+#include "scheduler_daemons.cuh"  // harness-side: ClaimScratchFromReserved unit (Gate B)
+#include "device_config.cuh"
+#include "tapid/pipeline.cuh"
+#include "tapid/registry.cuh"
+#ifdef TAPID_TEST_PIPELINE_TRACE
+#include "host_scheduler.cuh"
+#endif
+
+static int g_pass = 0, g_fail = 0;
+static void report(const char* name, bool ok) {
+    printf("  %s %s\n", ok ? "[PASS]" : "[FAIL]", name);
+    if (ok) g_pass++; else g_fail++;
+}
+
+// ---- programs ----
+
+// Gate C: TestA(MatSum,+expert) → TestB(StageTag ×2 RowStripe, +110) →
+// FullBarrier kind 5 (StageTag ×2 FullBarrier, +110) → TestA TERMINAL(+expert).
+// Exercises BOTH the per-stripe and the whole-stage M4 predicates on the SOP path.
+static SetProgramPayload make_program_step3() {
+    Step steps[4] = {};
+    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = BlockClass::TestB; steps[1].layer_idx = 1; steps[1].next_pc = 2;
+    steps[2].node_kind = (BlockClass)5;     steps[2].layer_idx = 2; steps[2].next_pc = 3;
+    steps[3].node_kind = BlockClass::TestA;
+    steps[3].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[3].next_pc = 3;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 4);
+    return bld.build();
+}
+
+// Gate D --unsupported: entry at the reserved-fetch kind (GatherByKeyWindow is a
+// declaration tag in 5a): loads fine, JobIssuer must refuse to RUN it.
+static SetProgramPayload make_program_reserved_entry() {
+    Step steps[2] = {};
+    steps[0].node_kind = (BlockClass)4;     steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = BlockClass::TestA;
+    steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 2);
+    return bld.build();
+}
+
+// Gate D: vocabulary-valid program whose pc-1 node kind (Legacy) has NO SOP here.
+static SetProgramPayload make_program_sop_absent() {
+    Step steps[2] = {};
+    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = BlockClass::Legacy;
+    steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 2);
+    return bld.build();
+}
+
+// Gate H: entry at the fat-demand kind (declared demand 4 > N_WORK_SLABS=3).
+static SetProgramPayload make_program_fat_entry() {
+    Step steps[2] = {};
+    steps[0].node_kind = (BlockClass)3;     steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = BlockClass::TestA;
+    steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 2);
+    return bld.build();
+}
+
+// ---- Gate H — host-only ----
+
+static void gate_h() {
+    // H1: static-init host mirror — registered kinds visible, absent kinds null.
+    report("H1 HostSopFor: TestA/TestB registered, Legacy absent, cap-guarded",
+           tapid::HostSopFor((uint16_t)BlockClass::TestA) != nullptr &&
+           tapid::HostSopFor((uint16_t)BlockClass::TestB) != nullptr &&
+           tapid::HostSopFor((uint16_t)BlockClass::Legacy) == nullptr &&
+           tapid::HostSopFor(63u) == nullptr &&
+           tapid::HostSopFor(64u) == nullptr);
+
+    // H2: declared block-set demand + stub fallback.
+    report("H2 SopWorkDemand: TestB(2-stage,1 scratch)=3; unregistered fallback=2/1",
+           SopWorkDemand(BlockClass::TestB, 0u) == 3u &&
+           SopWorkDemand(BlockClass::TestA, 0u) == 2u &&
+           SopWorkDemand(BlockClass::Legacy, 0u) == 2u &&
+           SopWorkDemand(BlockClass::Legacy, STEP_FLAG_TERMINAL_META) == 1u);
+
+    // H3: reserve_peak now derives from declared demand (suffix-max over the program).
+    {
+        ProgramUnroll u;
+        bool ok = ValidateAndUnrollProgram(make_program_step3(), u) == HostCommandResult::Ok;
+        ok = ok && u.n_steps == 4u &&
+             u.reserve_peak[0] == 3u && u.reserve_peak[1] == 3u &&
+             u.reserve_peak[2] == 3u && u.reserve_peak[3] == 1u;
+        report("H3 reserve_peak from declared SOP block-sets (3,3,3,1)", ok);
+    }
+
+    // H4: entry demand above the work-pool floor is rejected AT LOAD.
+    {
+        ProgramUnroll u;
+        report("H4 fat-demand entry (4 > N_WORK_SLABS) rejected at load",
+               ValidateAndUnrollProgram(make_program_fat_entry(), u) ==
+                   HostCommandResult::InvalidPayload);
+    }
+
+    // H5: SOP-absent program stays LOADABLE (runtime SopFor is the availability
+    // authority — the Gate D contract).
+    {
+        ProgramUnroll u;
+        report("H5 vocabulary-valid SOP-absent program loads (runtime authority)",
+               ValidateAndUnrollProgram(make_program_sop_absent(), u) == HostCommandResult::Ok);
+    }
+
+    // H6: closed hook-id selection (host-callable half of the device dispatch).
+    report("H6 SelectTileHook: Single/SingleSink→Single2D; reserved shapes→Unavailable",
+           SelectTileHook(FetchRule::Single, FanoutRule::SingleSink) == TileHookId::Single2D &&
+           SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::LocalScatter) == TileHookId::Unavailable &&
+           SelectTileHook(FetchRule::Single, FanoutRule::BulkByDevice) == TileHookId::Unavailable);
+
+    // H7: descriptor ABI stays POD / static-table friendly.
+    report("H7 SOP/Job ABI static bounds",
+           sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * sizeof(StageDirective) &&
+           sizeof(Job) <= 128 && MAX_BLOCK_CLASS == 64);
+
+    // H8: registration-time 5a-envelope validation — each rejection rule, unit-level
+    // (the same checks InitRegistries applies to every REGISTER_SOP entry).
+    {
+        const SOP* base = tapid::HostSopFor((uint16_t)BlockClass::TestA);
+        bool ok = base != nullptr && tapid::ValidateSopEnvelope(*base, "h8-accept", false);
+
+        SOP bad = *base;
+        bad.n_stages = 0u;
+        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-zero-stages", false);
+
+        bad = *base;
+        bad.n_stages = (uint16_t)MAX_PIPELINE_STAGES + 1u;
+        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-over-stages", false);
+
+        bad = *base;
+        bad.handler = JobHandlerMode::HOST;   // D3.7: reserved, 5a runs WORKER only
+        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-host-handler", false);
+
+        bad = *base;
+        bad.n_pinned = 1u;                    // reserved in the slice
+        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-pinned", false);
+
+        bad = *base;
+        bad.n_stages = 2u; bad.n_pingpong = 0u;   // multi-stage needs scratch
+        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-no-scratch", false);
+
+        bad = *base;
+        bad.n_pingpong = (uint8_t)(M_MAX);        // 2 + M_MAX > M_MAX ledger cap
+        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-over-mmax", false);
+
+        report("H8 registration envelope: accept + 6 rejection rules (n_stages/HOST/pinned/scratch/M_MAX)", ok);
+    }
+}
+
+// ---- Gate B — device registry probe ----
+
+__global__ void SopRegistryProbe(uint32_t* out) {
+    out[0] = SopFor(BlockClass::TestA).available ? 1u : 0u;
+    out[1] = SopFor(BlockClass::TestB).available ? 1u : 0u;
+    out[2] = SopFor(BlockClass::Legacy).available ? 1u : 0u;          // expect 0 (absent ≠ Legacy fallback)
+    out[3] = SopFor((BlockClass)63).available ? 1u : 0u;              // expect 0 (in-cap, unregistered)
+    const SopLookup b = SopFor(BlockClass::TestB);
+    out[4] = b.available ? (uint32_t)b.sop->n_stages : 0u;            // 2
+    out[5] = b.available ? (uint32_t)b.sop->stage[0].dep : 99u;       // RowStripe
+    out[6] = b.available ? (uint32_t)b.sop->n_pingpong : 99u;         // 1
+    out[7] = (uint32_t)SelectTileHook(FetchRule::Single, FanoutRule::SingleSink);
+    WorkerDescLookup dl = WorkerDescFor(FuncType::StageTag);
+    out[8] = (dl.available && dl.desc->n_weights == 0u) ? 1u : 0u;
+    out[9] = (WorkerBodyFor(FuncType::StageTag) != nullptr) ? 1u : 0u;
+    out[10] = SopWorkDemand(BlockClass::TestB, 0u);                   // 3 (device half)
+}
+
+// Gate B unit — ClaimScratchFromReserved over the REAL pool/ledger structures
+// (d_config-configured, daemons NOT yet launched). Proves the §6 all-or-nothing
+// discipline behaviorally — the Gate C value oracle alone cannot distinguish
+// claimed scratch from the old global ring (a 2-stage chain through work_pool[0]
+// computes identical values); this unit can.
+__global__ void ScratchClaimUnit(uint32_t* out) {
+    ScoreBoard* sb = d_config.sb[0];
+    ReservedSet& rs = sb->reserved_set;
+
+    // Build a 3-slab ledger over the work pool: [0]=Source, [1]/[2]=idle Spares.
+    for (int i = 0; i < 3; i++) {
+        DataBlock* blk = d_config.work_pool[i];
+        blk->status.store(B_INUSE, cuda::memory_order_release);
+        rs.slab[i] = BlockRef{};
+        rs.slab[i].device_id  = d_config.self_device_id;
+        rs.slab[i].pool_id    = POOL_WORK;
+        rs.slab[i].dblock_id  = (uint32_t)i;
+        rs.slab[i].slot_epoch = blk->slot_epoch;
+        rs.active[i] = 0u;
+    }
+    rs.n = 3u;
+    rs.role[0] = (uint8_t)ReservedRole::Source; rs.active[0] = 1u;
+    rs.role[1] = (uint8_t)ReservedRole::Spare;
+    rs.role[2] = (uint8_t)ReservedRole::Spare;
+
+    float* mats[M_MAX] = {};
+    DataBlock* src = d_config.work_pool[0];
+
+    // (1) success: exactly the idle spares become Scratch, in ledger order.
+    bool ok1 = ClaimScratchFromReserved(sb, src, nullptr, 2u, mats);
+    out[0] = ok1 ? 1u : 0u;
+    out[1] = (mats[0] == d_config.work_pool[1]->matrix &&
+              mats[1] == d_config.work_pool[2]->matrix) ? 1u : 0u;
+    out[2] = ((ReservedRole)rs.role[1] == ReservedRole::Scratch && rs.active[1] == 1u &&
+              (ReservedRole)rs.role[2] == ReservedRole::Scratch && rs.active[2] == 1u) ? 1u : 0u;
+
+    // (2) completion half: Scratch returns to idle Spare (SBW park behavior).
+    ReleaseScratchToSpare(sb);
+    out[3] = ((ReservedRole)rs.role[1] == ReservedRole::Spare && rs.active[1] == 0u &&
+              (ReservedRole)rs.role[2] == ReservedRole::Spare && rs.active[2] == 0u) ? 1u : 0u;
+
+    // (3) shortfall: one spare consumed as the Sink → a 2-scratch claim must FAIL
+    // and roll back every tentative Scratch mark (no partial claim survives).
+    rs.role[2] = (uint8_t)ReservedRole::Sink; rs.active[2] = 1u;
+    bool ok2 = ClaimScratchFromReserved(sb, src, d_config.work_pool[2], 2u, mats);
+    out[4] = ok2 ? 0u : 1u;
+    out[5] = ((ReservedRole)rs.role[1] == ReservedRole::Spare && rs.active[1] == 0u) ? 1u : 0u;
+
+    // Cleanup: leave the pool exactly as daemon launch expects it.
+    for (int i = 0; i < 3; i++) {
+        rs.slab[i] = BlockRef{};
+        rs.role[i] = (uint8_t)ReservedRole::Empty;
+        rs.active[i] = 0u;
+        d_config.work_pool[i]->status.store(B_CLEANED, cuda::memory_order_release);
+    }
+    rs.n = 0u;
+}
+
+static void gate_b_scratch_unit(int gpu0) {
+    cudaSetDevice(gpu0);
+    uint32_t* d_out = nullptr;
+    uint32_t h_out[6] = {};
+    cudaMalloc(&d_out, sizeof(h_out));
+    cudaMemset(d_out, 0xEE, sizeof(h_out));
+    ScratchClaimUnit<<<1, 1>>>(d_out);
+    cudaError_t e = cudaDeviceSynchronize();
+    cudaMemcpy(h_out, d_out, sizeof(h_out), cudaMemcpyDeviceToHost);
+    cudaFree(d_out);
+
+    report("B5 scratch claim: idle spares → Scratch (exact set, ledger order)",
+           e == cudaSuccess && h_out[0] == 1u && h_out[1] == 1u && h_out[2] == 1u);
+    report("B6 scratch release: Scratch → idle Spare (SBW completion half)", h_out[3] == 1u);
+    report("B7 scratch shortfall: all-or-nothing fail + full rollback (no partial claim)",
+           h_out[4] == 1u && h_out[5] == 1u);
+}
+
+static void gate_b_probe(int gpu0) {
+    cudaSetDevice(gpu0);
+    uint32_t* d_out = nullptr;
+    uint32_t h_out[11] = {};
+    cudaMalloc(&d_out, sizeof(h_out));
+    cudaMemset(d_out, 0xEE, sizeof(h_out));
+    SopRegistryProbe<<<1, 1>>>(d_out);
+    cudaError_t e = cudaDeviceSynchronize();
+    cudaMemcpy(h_out, d_out, sizeof(h_out), cudaMemcpyDeviceToHost);
+    cudaFree(d_out);
+
+    report("B1 device SopFor: TestA/TestB available; Legacy + unregistered → unavailable sentinel",
+           e == cudaSuccess && h_out[0] == 1u && h_out[1] == 1u && h_out[2] == 0u && h_out[3] == 0u);
+    report("B2 device SOP contents: TestB n_stages=2, stage0 dep=RowStripe, n_pingpong=1",
+           h_out[4] == 2u && h_out[5] == (uint32_t)StageDependency::RowStripe && h_out[6] == 1u);
+    report("B3 device hook + worker tables: Single2D selected; StageTag desc(nw=0) + Tier-2 body",
+           h_out[7] == (uint32_t)TileHookId::Single2D && h_out[8] == 1u && h_out[9] == 1u);
+    report("B4 device SopWorkDemand(TestB)=3 (matches host mirror)", h_out[10] == 3u);
+}
+
+// ---- Gates C/D — real daemons ----
+#ifdef TAPID_TEST_PIPELINE_TRACE
+
+static constexpr uint32_t kExpertHint  = 1u;    // expert 1 → matrix value 1.0f
+static const size_t       kNElems      = N_TOKEN_BUFFER * EXPERT_DIM_0;
+
+static bool run_batch(HostScheduler& s, uint64_t req_id, float expected,
+                      std::chrono::milliseconds timeout = std::chrono::milliseconds(120000)) {
+    std::vector<float> in(kNElems, TEST_INPUT_VALUE);
+    s.SubmitToken(req_id, in.data(), in.size(), kExpertHint);
+    std::vector<float> out = s.FetchResult(req_id, timeout);
+    if (out.size() != kNElems) {
+        printf("    (batch %llx: no result / timeout, size=%zu)\n",
+               (unsigned long long)req_id, out.size());
+        return false;
+    }
+    for (size_t i = 0; i < out.size(); i++) {
+        if (std::fabs(out[i] - expected) >= FLOAT_CMP_EPSILON) {
+            printf("    (batch %llx: out[%zu]=%f expected %f)\n",
+                   (unsigned long long)req_id, i, out[i], expected);
+            return false;
+        }
+    }
+    return true;
+}
+
+static uint32_t read_active_trace(HostScheduler& s, std::vector<IssueTraceRecord>& out) {
+    out.assign(N_TRACE, IssueTraceRecord{});
+    for (int d = 0; d < (int)N_DEVICES; d++) {
+        uint32_t n = s.ReadAgentTrace(d, out.data(), N_TRACE);
+        if (n > 0) { out.resize(n); return n; }
+    }
+    out.clear();
+    return 0;
+}
+
+static void gate_c(HostScheduler& scheduler) {
+    HostCommandResult r = scheduler.set_program(make_program_step3(),
+                                                std::chrono::milliseconds(10000));
+    report("C0 install TestA→TestB→FullBarrier→TERMINAL (device-side demand validation passes)",
+           r == HostCommandResult::Ok);
+    if (r != HostCommandResult::Ok) return;
+
+    for (int d = 0; d < (int)N_DEVICES; d++) scheduler.ResetAgentTrace(d);
+
+    // Value oracle: +1 (TestA MatSum expert) +110 (TestB, RowStripe edge) +110
+    // (kind 5, FullBarrier edge) +1 (terminal TestA) = in + 222. The old Step-2
+    // stub wheel would produce in + 4 — a wrong program path fails loudly,
+    // proving SopFor drives the stage lists AND both M4 predicate shapes clear.
+    report("C1 vertical slice: out == in + 222 (RowStripe + FullBarrier SOPs)",
+           run_batch(scheduler, 0xC100u, TEST_INPUT_VALUE + 222.0f));
+
+    std::vector<IssueTraceRecord> tr;
+    read_active_trace(scheduler, tr);
+    std::vector<IssueTraceRecord> issues;
+    for (const auto& rec : tr) if (rec.event == TraceEvent::Issue) issues.push_back(rec);
+    bool adv_ok = issues.size() == 4;
+    for (size_t i = 0; adv_ok && i < 4; i++) {
+        adv_ok = issues[i].pc == (uint32_t)i &&
+                 issues[i].pc_out == (uint32_t)(i < 3 ? i + 1 : 3);
+    }
+    report("C2 issue trace: pc 0→1→2→3, TERMINAL not re-queued", adv_ok);
+
+    // Inherited Step-2 Gate-B debt: the node_kind/layer_idx caches are now
+    // load-bearing (they key SopFor) — assert them explicitly so a cache bug
+    // localizes instead of surfacing as a wrong-value mystery.
+    static const uint16_t exp_kind[4]  = {1u /*TestA*/, 2u /*TestB*/, 5u /*FullBar*/, 1u /*TestA*/};
+    static const uint16_t exp_layer[4] = {0u, 1u, 2u, 0u};
+    bool cache_ok = issues.size() == 4;
+    for (size_t i = 0; cache_ok && i < 4; i++) {
+        cache_ok = issues[i].node_kind == exp_kind[i] && issues[i].layer_idx == exp_layer[i];
+    }
+    report("C2b issue trace carries node_kind/layer_idx (cache-corruption localizer)", cache_ok);
+
+    std::vector<IssueTraceRecord> admits;
+    for (const auto& rec : tr) if (rec.event == TraceEvent::BudgetAdmit) admits.push_back(rec);
+    report("C3 entry admit charges the DECLARED suffix-max (reserve_peak=3)",
+           admits.size() == 1 && admits[0].reserve_peak == 3u);
+
+    // Budget quiesce: every slab back, no scratch leak (Scratch→Spare→released).
+    bool budget_ok = false;
+    for (int i = 0; i < 500 && !budget_ok; i++) {
+        budget_ok = scheduler.ReadAgentWorkPoolFree(0) == (uint32_t)N_WORK_SLABS;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    report("C4 budget restored to N_WORK_SLABS after batch (no scratch leak)", budget_ok);
+}
+
+// Gate D — one daemon-stopping error case per PROCESS (Termination sets the stop
+// flag), so the two runtime failure modes are selected by invocation:
+//   default        → D1: node_kind with NO registered SOP (D_SOP_NOT_AVAILABLE)
+//   --unsupported  → D2: registered SOP declaring a reserved 5a capability
+//                        (GatherByKeyWindow) — must be an explicit refusal
+//                        (D_SOP_UNSUPPORTED), never silent success (D3.4).
+// Run BOTH on the node:  ./build/sop_test 0 1 2  &&  ./build/sop_test 0 1 2 --unsupported
+static void gate_d(HostScheduler& scheduler, bool unsupported_mode) {
+    SetProgramPayload p = unsupported_mode ? make_program_reserved_entry()
+                                           : make_program_sop_absent();
+    HostCommandResult r = scheduler.set_program(p, std::chrono::milliseconds(10000));
+    report(unsupported_mode
+               ? "D0 reserved-capability program loads (declaration tags load; runtime refuses)"
+               : "D0 SOP-absent program loads (vocabulary-valid; runtime is the authority)",
+           r == HostCommandResult::Ok);
+    if (r != HostCommandResult::Ok) return;
+
+    std::vector<float> in(kNElems, TEST_INPUT_VALUE);
+    scheduler.SubmitToken(0xD100u, in.data(), in.size(), kExpertHint);
+    std::vector<float> out = scheduler.FetchResult(0xD100u, std::chrono::milliseconds(30000));
+    // No sink published, no legacy fallback, no silent success ⇒ no result ever
+    // lands. Expect the daemon's explicit error line in stdout above.
+    report(unsupported_mode
+               ? "D2 reserved-capability SOP: explicit D_SOP_UNSUPPORTED refusal, no result"
+               : "D1 unavailable SOP: no result published, no Legacy fallback",
+           out.empty());
+}
+#endif  // TAPID_TEST_PIPELINE_TRACE
+
+int main(int argc, char** argv) {
+    printf("=== Phase 5a Step 3 — SOP gate ===\n");
+    printf("-- Gate H (host, no GPU) --\n");
+    gate_h();
+
+    printf("-- Gates B/C/D (device) --\n");
+    int ndev = 0;
+    cudaError_t e = cudaGetDeviceCount(&ndev);
+    if (e != cudaSuccess || ndev < (int)N_DEVICES) {
+        printf("  [SKIP] Gates B/C/D require %d CUDA devices (found %d) — run on L20X-4.\n",
+               (int)N_DEVICES, ndev);
+    } else {
+#ifdef TAPID_TEST_PIPELINE_TRACE
+        bool unsupported_mode = false;
+        int gpu_ids[N_DEVICES];
+        int gi = 0;
+        for (int a = 1; a < argc; a++) {
+            if (std::strcmp(argv[a], "--unsupported") == 0) { unsupported_mode = true; continue; }
+            if (gi < (int)N_DEVICES) gpu_ids[gi++] = std::atoi(argv[a]);
+        }
+        for (; gi < (int)N_DEVICES; gi++) gpu_ids[gi] = gi;
+        HostScheduler scheduler;
+        if (!scheduler.Initialize(gpu_ids)) {
+            report("B0 HostScheduler::Initialize (+ InitRegistries per device)", false);
+        } else {
+            report("B0 HostScheduler::Initialize (+ InitRegistries per device)", true);
+            gate_b_probe(gpu_ids[0]);
+            gate_b_scratch_unit(gpu_ids[0]);   // before LaunchAll: pool/ledger quiescent
+            scheduler.LaunchAll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            gate_c(scheduler);
+            gate_d(scheduler, unsupported_mode);   // stops the daemons — keep last
+            scheduler.Shutdown();
+        }
+#else
+        printf("  [SKIP] built without TAPID_TEST_PIPELINE_TRACE — use `make sop-test`.\n");
+#endif
+    }
+
+    printf("=== sop gate: %d passed, %d failed ===\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

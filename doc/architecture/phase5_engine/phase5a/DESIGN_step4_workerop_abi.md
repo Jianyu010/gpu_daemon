@@ -185,6 +185,37 @@ the op's `KernelDescriptor` (`n_inputs`/`n_weights`). JobIssuer does **not** bui
 scoreboard, claims/reserves the SOP-declared block set, and its `JobDecoder` hook stamps every resolved
 pointer/ref.
 
+**Wrapper = resolve + publish, never payload movement (clarified 2026-07-03).** The wrapper is **not a
+temporal phase that executes stores after the body returns** — it is the **core-owned half of the TileCtx
+ABI**, running on the *same threads, same CTA* as the body. The durable statement:
+
+- **Wrapper owns resolution and publication:** pre-body, `BuildTileCtx` decodes the Job's pre-stamped refs
+  into raw pointers; post-body, completion accounting (per-stage counter bump; the system-scope fence +
+  `B_READY` flip remain SBW's, never the worker's).
+- **Body owns ALL payload movement**, through pointers/helpers it was handed and cannot decode. This was
+  always true: under NVLink P2P a peer-mapped address is just an address, so `WriteLocal` vs `WriteRemote`
+  for `SingleSink` differs only in *which pointer `ctx.out()` resolves to* — the body's store instructions
+  are byte-identical and the body cannot tell local from remote.
+- **Row-scatter fanouts** (`BulkByDevice`/`LocalScatter`) move *resolution timing*, not execution: the
+  per-row destination is data-dependent at write (§5 residual (a)), so a **core-inline emission helper is
+  invoked in-body** — the typed front door to the core primitives. Named TileCtx emission/sidecar ABI
+  (this is the one compute→movement contract a kernel author touches; dogfooded via Step 6 §2.3):
+  `ctx.out()` (pre-resolved single sink), `ctx.emit_row(dst_ref, row, DestRoute)` (static-offset write via
+  the transport port + `valid[offset] = 1` + sidecar carry), `ctx.out_ref_for_device(dev)` (select among
+  the ≤`N_DEVICES` pre-stamped refs), `ctx.set_route(row, DestRoute)` / `ctx.route(in_idx, row)` (write /
+  read routing sidecars for split-decomposition producers/consumers). Under P2P, `emit_row` inlines to
+  address-compute + `st.global` + a `valid[]` byte — zero abstraction cost.
+- **Why SMEM cannot be a body→wrapper handoff medium:** there is nobody on the other side — the wrapper is
+  the same threads, so staging a tile in SMEM for "the wrapper to write out afterwards" is the same threads
+  copying SMEM→HBM with an extra roundtrip and sync, and SMEM dies at CTA scope so no *other* agent can
+  read it. Handoff to a genuinely different executor requires HBM, and the design already has exactly those
+  escape hatches: (1) **message-fabric transports** (inter-node RDMA, later): `ctx.out()` resolves to a
+  local **send-staging block**, and the post-body wrapper half becomes a real send-post (descriptor to the
+  proxy) — body unchanged; the locality tag decides load/store-fabric (final peer address, zero-copy) vs
+  message-fabric (staging + post). (2) **`JobHandlerMode::HOST`** (Step 3 D3.7): bulk scheduled moves go to
+  the host DMA executor — correctly a separate pipeline node, not a wrapper phase. Kernels remain free to
+  use SMEM *internally* (epilogue staging for coalescing); the final stores still target `ctx.out()`.
+
 **Per-stage *expected* counts (mark, deferred).** Step 4 sizes the per-stage *extent* from `dim_rule`,
 but the **`stage_jobs_expected[s]` value** for data-dependent stages (Gather/Dispatch) comes from
 `BatchContext` at issue, not `dim_rule` — see [DESIGN_step3_sop.md](DESIGN_step3_sop.md) §8 M3 (and

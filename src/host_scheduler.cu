@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 
 #include "host_scheduler.cuh"
+#include "tapid/registry.cuh"   // Step 3: per-device registry upload at Initialize
 
 HostScheduler::~HostScheduler()
 {
@@ -16,6 +17,14 @@ bool HostScheduler::Initialize(const int* gpu_ids)
         if (!agents_[i]->Initialize()) {
             fprintf(stderr, "[Scheduler] Failed to initialize DeviceAgent for physical gpu %d (logical %d)\n",
                 gpu_ids_[i], i);
+            return false;
+        }
+        // Step 3 (Step-6 §2.1 registrar slice): upload every REGISTER_SOP /
+        // REGISTER_WORKER_OP registration into THIS device's registry tables —
+        // after pool/weight allocation, before daemon launch.
+        cudaSetDevice(gpu_ids_[i]);
+        if (!tapid::InitRegistries()) {
+            fprintf(stderr, "[Scheduler] tapid::InitRegistries failed on logical device %d\n", i);
             return false;
         }
     }

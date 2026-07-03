@@ -13,7 +13,10 @@ search 'struct PipelineFrontier' src/scheduler_daemons.cu
 search 'ClaimPipelineSource' src/scheduler_daemons.cu
 search 'ClaimPipelineSink' src/scheduler_daemons.cu
 search 'FetchHighestPcReady' src/scheduler_daemons.cu
-search 'STEP3_WORKEROP_STUB' src/scheduler_daemons.cu
+# Step 3 replaces the temporary WorkerOP stub with SOP descriptor lookup; keep the
+# Step-2 gate pinned to "there is still a program-path implementation" instead of
+# the removed stub token.
+search 'SopFor\(frontier\.step\.node_kind\)' src/scheduler_daemons.cu
 # Trace ring is implemented (was STEP2_TRACE_STUB): flagged emit + shared ring types.
 search 'TAPID_TEST_PIPELINE_TRACE' src/scheduler_daemons.cu include/buffer_types.cuh include/device_config.cuh
 search 'EmitPipelineTrace' src/scheduler_daemons.cu

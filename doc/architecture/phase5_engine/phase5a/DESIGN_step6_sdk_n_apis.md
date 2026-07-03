@@ -188,6 +188,15 @@ REGISTER_WORKER_OP(OpId::BiasAdd, BiasAddBody, BIAS_ADD_DESC);
 
 **Naming decision.** Step 6 uses `REGISTER_WORKER_OP`. Step-4 docs are reconciled to this name.
 
+**TileCtx emission/sidecar ABI (added 2026-07-03).** The one compute→movement contract a kernel author
+touches is the named TileCtx helper set: `ctx.out()`, `ctx.emit_row(dst_ref, row, DestRoute)`,
+`ctx.out_ref_for_device(dev)`, `ctx.set_route(row, DestRoute)` / `ctx.route(in_idx, row)` — core-inline
+entry points invoked *in-body* for row-scatter fanouts (spec in DESIGN_step4 §3, "Wrapper = resolve +
+publish"). Porting an existing kernel library = re-skin indexing to TileCtx tile coords + read pre-stamped
+operands; a router-like kernel additionally emits the `DestRoute`/`TokenId` sidecars and the
+`BatchContext.n_tokens_per_expert` histogram through these helpers. The author never decodes refs, never
+picks transport, never flips status.
+
 ### 2.4 Coordination SDK
 
 **Designed for.** Coordination is split into three registered leaf families plus a protocol-metadata
@@ -290,6 +299,13 @@ and a placement/deployment plan, it emits the node-kind sequence for one repeate
 derives that sequence's boundary budgets (recv-ring depths, `reserve_peak`, carve-outs, §5.7-§5.9 of
 DESIGN_step2). Examples: `DenseDecoderLayer`, `MoeEpDecoderLayer`, `MoeTpDecoderLayer`.
 
+> **Budget-derivation split (decided 2026-07-03, D6.10).** The template returns **per-fragment demand**
+> (each node's declared block-set + its boundary ring depths); **`load_model` computes the global
+> `reserve_peak` suffix-max** after concatenating all fragments into the whole program — one cheap pass
+> over `steps[]`, since every SOP's block-set (`n_pingpong`/`n_pinned`/sinks) is declared data. A fragment
+> cannot compute the suffix-max itself because the reservation at `term_in` spans the *remaining full
+> program* (DESIGN_step2 §5.7.1), which crosses fragment boundaries.
+
 **Why this shape.** §5.9.0 of DESIGN_step2 established that Regular vs Reduction SOP is a per-`node_kind`
 registration choice, not something the substrate infers. That leaves open who decides the **order** and
 **budget sizing** of a multi-node boundary-bound sequence (dispatch → regroup → FFN → combine) — that
@@ -304,7 +320,9 @@ model families sharing the same topology class share one template.
 calls it with `{hyperparams, placement}`, and concatenates the returned per-layer `steps[]` fragment via the
 existing `tapid/pipeline.cuh` `PipelineProgramBuilder` (§3.2) — the template is the only caller of that
 builder for production models. The template's budget-derivation output feeds the same `DeviceConfig`
-admission-counter constants §5.7.1/§5.9.4 of DESIGN_step2 describe (`free`, `reserve_peak[]`, carve-outs).
+admission-counter constants §5.7.1/§5.9.4 of DESIGN_step2 describe (`free`, `reserve_peak[]`, carve-outs);
+per D6.10 the template supplies per-fragment demand and `load_model` computes the whole-program
+`reserve_peak` suffix-max after concatenation.
 
 Mock shape:
 
@@ -332,6 +350,30 @@ existing topology needs zero new code, only manifest data — matching how weigh
 (§3.1): tensor naming varies per checkpoint export format even within one architecture, while layer topology
 is shared across many model families. `load_model` calls both registries, but they are separate lookups at
 separate granularities, not one combined "model adapter."
+
+### 2.7 Shipped movement vocabulary (added 2026-07-03)
+
+**Designed for.** Model developers are **consumers** of data movement, not authors. The communication
+surface a compute-kernel author meets has two tiers, neither of which they implement:
+
+- **Sender side is not a node — it is the out-writer wrapper family.** `SOP.fanout` selects a core-owned
+  output path around the author's pure body (`WriteLocal` / `WriteRemote`-`PeerWrite` / `LocalScatter`
+  helpers; DESIGN_step4 §3). The promoted MoE dispatch is *fused route-then-write*: the Router body picks
+  per-row destinations via `ctx.emit_row` against JobIssuer-pre-claimed `recv_blocks[]`; there is no
+  standalone sender-side "dispatch node" in the promoted shape.
+- **Receiver side is two shipped exemplar SOPs**: `GatherGroup` (`GatherByKeyWindow` + `LocalScatter`
+  regroup via core `MoveRow`) and `Combine` (destination-side Reduction SOP under budget `Y`). These ship
+  **in-tree, registered through the same public macros** (descriptors 5a-frozen, bodies 5b) and are the
+  dogfood proof that movement patterns are SDK compositions over core primitives, not core writers.
+
+A developer authors a movement WorkerOp only for a genuinely new movement topology — and even then
+composes `MoveRow`/`WriteLocal`/`WriteRemote`, never raw transport (P2P/RDMA/UB stays behind the wrapper's
+locality-tag dispatch).
+
+**Decomposition freedom.** The fused dispatch is promoted, not mandated: TAPID constrains *declarations
+and mechanisms, not decompositions* (DESIGN_step3 §9, 2026-07-03 note). A split
+Router→Dispatch two-node variant is a legal SDK composition that declares its extra sink honestly and
+registers its own layer-shape template id.
 
 ## 3. APIs
 
@@ -504,6 +546,11 @@ OutputBatch y = rt.gather(h);
   record cleanup.
 - Pipeline is data, not a registered op. It can be runtime-loaded because it references compiled SOPs.
 - Compile-time config changes require rebuild; `UpdateConfig` changes live tunables only.
+- **TAPID constrains declarations and mechanisms, not decompositions (added 2026-07-03).** Any node
+  decomposition composed from the SOP axes is legal if its descriptors declare true bounds; promoted
+  exemplars (fused dispatch) are performance guidance, not grammar. Composition freedom lives at the SDK
+  tier (author SOPs + a matching layer-shape template, reviewed once); API users select registered
+  vocabulary only.
 - **Pipeline construction is not a public per-model API (added 2026-07-01).** `PipelineProgramBuilder` /
   `SetProgram` are called only by registered layer-shape templates (§2.6, via `load_model`) and by test
   gates. A model author never hand-assembles or reorders node kinds; they select a layer-shape template by
@@ -563,3 +610,13 @@ OutputBatch y = rt.gather(h);
   Rejected folding both into one "model adapter": tensor naming varies per checkpoint export format even
   within one architecture (finer-grained), while layer topology is shared across model families
   (coarser-grained). `load_model` (§3.1) calls both, but they resolve independently.
+- **D6.10 — `reserve_peak` suffix-max is computed by `load_model`, not the template (decided 2026-07-03).**
+  Templates return per-fragment demand (declared block-sets + boundary ring depths); `load_model` computes
+  the whole-program suffix-max in one pass after concatenation. Rationale: the `term_in` reservation spans
+  the remaining *full* program (DESIGN_step2 §5.7.1), which crosses fragment boundaries; and the pass is
+  trivially cheap since every SOP's demand is declared data. See §2.6.
+- **D6.11 — decompositions are not constrained (decided 2026-07-03).** The substrate proves safety from
+  declared descriptors, never from a blessed node decomposition. Promoted exemplars (fused route-then-write
+  dispatch) are performance guidance; split variants are legal SDK compositions paying their declared cost
+  under their own template id (body+budget pair atomic per id makes invalid pairings inexpressible). See
+  §2.7, §4, DESIGN_step3 §9.

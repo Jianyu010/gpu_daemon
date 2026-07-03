@@ -1,0 +1,82 @@
+#ifndef TAPID_REGISTRY_CUH
+#define TAPID_REGISTRY_CUH
+
+#include <cstdint>
+#include <cstddef>
+
+#include "config.cuh"
+#include "buffer_types.cuh"
+
+// ====================================================================
+// tapid — shared registry plumbing (Step 6 §2.1, pulled forward by Step 3).
+//
+// One registrar/upload pattern serves every compile-time registered leaf
+// (SOPs now; WorkerOP descriptors/bodies now; coordination leaves later).
+// A registration macro creates (a) an entry in the process-wide host list
+// and (b), for code leaves, a device-visible fn-pointer symbol. At startup,
+// host bootstrap calls tapid::InitRegistries() once per device (after
+// cudaSetDevice, before daemon launch): it validates the list, resolves
+// device fn symbols, and uploads the device registry tables.
+//
+// SOP descriptors are pure data (D3.1) — no device symbol; the descriptor
+// is host-mirrored at static-init time (load-time validation reads the
+// mirror) and uploaded to the device SopFor table by InitRegistries().
+// ====================================================================
+
+namespace tapid {
+
+enum class Plane : uint8_t { Sop = 0, WorkerOp = 1 };
+
+// One registered leaf. `payload` points at the author's static descriptor
+// (SOP or KernelDescriptor). `fetch_dev_fn` (code leaves only) copies the
+// registering TU's __device__ body fn-pointer symbol back to the host for
+// the device fn-table upload; nullptr for data-only planes.
+struct Registration {
+    Plane       plane;
+    uint16_t    id;
+    const void* payload;
+    size_t      payload_bytes;
+    bool (*fetch_dev_fn)(void** out);
+    const char* name;
+};
+
+struct RegistrationList {
+    static const uint32_t CAP = 256;
+    Registration items[CAP];
+    uint32_t n;
+    bool overflow;
+};
+
+// Single process-wide list (defined in src/registries.cu; a header-local
+// static would duplicate per TU under RDC).
+RegistrationList& RegistryList();
+
+// Host-side SOP mirror, filled at static-init by the Registrar ctor so
+// load-time validation (pipeline_validate.cuh reserve_peak demand) can read
+// declared block-sets without any device round-trip. Returns nullptr when
+// the id is out of cap or unregistered in this binary.
+const SOP* HostSopFor(uint16_t node_kind);
+
+struct Registrar {
+    Registrar(Plane plane, uint16_t id, const void* payload, size_t payload_bytes,
+              bool (*fetch_dev_fn)(void**), const char* name);
+};
+
+// 5a-slice envelope check for one SOP descriptor (the validation InitRegistries
+// applies to every REGISTER_SOP entry): n_stages in [1, MAX_PIPELINE_STAGES],
+// WORKER handler only (D3.7 reserved), n_pinned == 0 (reserved), multi-stage
+// needs scratch, block-set within M_MAX. Host-callable so gates can unit-test
+// each rejection rule directly.
+bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose = true);
+
+// Upload every registration to the CURRENT device's registry tables (caller
+// selects the device with cudaSetDevice; call once per device, after pool /
+// weight allocation and before daemon launch). Validates ids against table
+// caps, rejects duplicate ids within a plane, and validates SOP descriptors
+// against the 5a slice envelope (n_stages, block-set caps, WORKER handler).
+// Returns false (with a printed reason) on any invalid registration.
+bool InitRegistries();
+
+}  // namespace tapid
+
+#endif  // TAPID_REGISTRY_CUH

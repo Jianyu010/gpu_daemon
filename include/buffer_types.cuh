@@ -19,6 +19,8 @@ enum class FuncType : uint8_t {
     ReLU,        // element-wise max(0, x)
     GELU,        // element-wise GELU (tanh approximation)
     SiLU,        // element-wise x * sigmoid(x)
+    StageTag,    // Step-3/4 test body: out = in + (stage-distinct tag); registered via
+                 // REGISTER_WORKER_OP + dispatched through the Tier-2 fallback table
 };
 
 enum class DirectiveType : uint8_t {
@@ -126,6 +128,93 @@ struct PipelineProgram {
 
 enum class SchedMode : uint8_t { T = 0, L = 1, P = 2 };   // T=throughput(default), L=latency, P=pipelined(5b)
 
+// ====================================================================
+// Phase 5a · Step 3 — SOP descriptor (DESIGN_step3_sop.md §2).
+//
+// The SOP is the DATA half (D3.1): a POD descriptor the SopFor registry
+// stores. The strategy hooks (ComputeTotalTile/JobDecoder) are compiled
+// code selected by the descriptor's enums (closed 5a library, D3.4).
+// ====================================================================
+
+// FetchRule — fan-in topology (cardinality × selection), KEY-GENERIC.
+enum class FetchRule : uint8_t {
+    Single = 0,             // claim 1 source block
+    GatherByKeyWindow = 1,  // window-scan N sources by key (5b body; declaration tag in 5a)
+};
+
+// FanoutRule — fan-out LOCALITY CLASS only (selects the wrapper out_mode, Step 4).
+// Transport (P2P/RDMA/UB) is never in the SOP or JobIssuer (§9 fan-out tiering).
+enum class FanoutRule : uint8_t {
+    SingleSink = 0,     // 1 dst (local or single-remote) → WriteLocal/WriteRemote
+    BulkByDevice = 1,   // remote: ≤N_DEVICES bulk sends into pre-claimed reception blocks (5b body)
+    LocalScatter = 2,   // local: per-row scatter into per-key slabs (5b body)
+};
+
+// WeightSource — which weight ROLE the stages bind → (region, indexing). Base-pointer
+// selection only; per-op count/offsets are the Step-4 KernelDescriptor (§5).
+enum class WeightSource : uint8_t { None = 0, RoutedExpert = 1, SharedExpert = 2, DenseWeight = 3 };
+
+// JobHandlerMode — executor axis (D3.7): worker dispatch vs host-initiated DMA.
+// RESERVED in 5a (WORKER only); the HOST branch + isolated host-action queue land in 5b.
+enum class JobHandlerMode : uint8_t { WORKER = 0, HOST = 1 };
+
+// OutputPcPolicy — how the produced carrier's pc is stamped (Step 2 §5.4 hook).
+enum class OutputPcPolicy : uint8_t {
+    DefaultNext = 0,        // pc_out = program[src.pc].next_pc (normal advance)
+    RecirculateCurrent = 1, // pc_out = src.pc on a fresh retry/regroup carrier (Reduction SOP, 5b)
+};
+
+// Recombine rule (Combine-like SOPs; 5b wires first clients). Reserved-inert in 5a.
+enum class CombineKeyRule : uint8_t { SeqKey = 0, TileKey = 1 };
+enum class CombineOp      : uint8_t { Sum = 0, WeightedSum = 1, SliceAssembleThenSum = 2 };
+enum class EmitRule       : uint8_t { EmitForwardBlock = 0 };  // dest addressing is DestRoute, not an emit kind
+
+struct CombineRule {
+    CombineKeyRule key_rule;
+    CombineOp      op;
+    EmitRule       emit;            // realized by ReadyEmitSelector (mechanism deferred, D3.6)
+    uint8_t        _pad;
+    uint16_t       expected_static; // 0 = derive from BatchContext / routing metadata / TP config
+    uint16_t       _pad2;
+};
+
+struct SOP {
+    uint16_t n_stages;
+    // block-set (STATIC compute structure) — indexed from the batch's pre-reserved
+    // ReservedSet at issue (Step-2 §5.7.1 / D2.28), never a fresh mid-pipeline global claim.
+    uint8_t  n_pingpong;    // transient scratch ring depth (work-pool claim lifetime)
+    // n_pinned counts WORK-POOL blocks with SOP-duration claim lifetime (held source /
+    // residual, BlockRole::Pinned). NOT terminal-pool related, NOT pinned host memory
+    // (DESIGN_step3 §6 naming clarification). RESERVED in the 5a slice (must be 0).
+    uint8_t  n_pinned;
+    FetchRule      fetch;
+    FanoutRule     fanout;
+    WeightSource   weight_src;
+    JobHandlerMode handler;
+    OutputPcPolicy out_pc;
+    uint8_t  has_combine;   // 0 = combine_rule unused (non-Recombine SOP)
+    uint16_t _pad;
+    CombineRule combine_rule;
+    StageDirective stage[MAX_PIPELINE_STAGES];  // op (FuncType) + dep + KernelParams per stage
+};
+
+static_assert(sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * sizeof(StageDirective),
+              "SOP is a POD host-loadable descriptor (D3.1); no hidden padding drift");
+
+// Lookup result: a missing registry entry must be distinguishable from a valid Legacy SOP.
+struct SopLookup {
+    const SOP* sop;
+    bool available;
+};
+
+// Closed 5a tile-strategy hook ids (D3.4). The SOP's {fetch × fanout} enums SELECT a
+// prebuilt hook via SelectTileHook (sop_registry.cuh); 5b promotes this id space to a
+// registered callback table with the generic driver loop unchanged.
+enum class TileHookId : uint8_t {
+    Unavailable = 0,   // explicit deferred/unavailable result — never silent success
+    Single2D    = 1,   // Single fetch + SingleSink: the lifted legacy 2-D tiler
+};
+
 #ifdef TAPID_TEST_PIPELINE_TRACE
 // Step 2 Gate-B trace instrumentation (IMPLEMENT_step2 §25). NOT a production API — the ring,
 // the DeviceConfig field, and every write site compile out unless TAPID_TEST_PIPELINE_TRACE is
@@ -145,6 +234,8 @@ struct IssueTraceRecord {
     uint8_t  source_pool;    // source pool for Issue; 0xFF if not applicable
     uint8_t  sink_pool;      // sink pool for Issue; proves current-step meta-pool selection
     uint8_t  reserved_n;     // current ReservedSet bound after this event
+    uint16_t node_kind;      // Step 3 (inherited Gate-C debt): program[pc].node_kind at Issue; 0xFFFF n/a
+    uint16_t layer_idx;      // Step 3: program[pc].layer_idx at Issue; 0xFFFF n/a
     uint32_t source_dblock;  // claimed source block id, or 0xFFFFFFFF
     uint32_t sink_dblock;    // claimed sink block id, or 0xFFFFFFFF
     uint32_t pc;             // source pc / budget owner pc
@@ -480,6 +571,15 @@ struct ExpertMapLocal {
 //     uint32_t status[N_MAX_SWAP_EXPERT] = SE_STALED;
 // };
 
+// Job out_mode — mechanical output-writer selection (Step-4 wrapper tier). Stamped by
+// JobDecoder from SOP.fanout; the wrapper picks the transport from the locality tag.
+enum class OutMode : uint8_t { WriteLocal = 0, WriteRemote = 1, LocalScatter = 2 };
+enum class LocalityTag : uint8_t { Local = 0, IntraNode = 1, InterNode = 2 };
+
+// Sentinel for Job.out_target_idx: output goes through the direct pre-stamped `output`
+// pointer, not a batch-scoped target table entry.
+static const uint8_t JOB_OUT_DIRECT = 0xFFu;
+
 struct Job {
     uint32_t job_id;
     int32_t epoch_id;
@@ -496,10 +596,31 @@ struct Job {
     DirectiveType directive_type;  // set by JobIssuer from TokenOutBuffer before enqueue
     uint8_t accumulate;            // 0 = plain store, 1 = atomicAdd (TP/EP cross-worker, Phase 4+)
     uint8_t stage_idx;             // pipeline stage this job belongs to (0 = first stage)
-    const float* input;   // matrix head pointer
+    const float* input;   // matrix head pointer (legacy alias of in[0])
     float*       output;  // matrix head pointer
     ScoreBoard*  sb;      // scoreboard for this job's batch
+
+    // ---- Phase 5a Step 3 — pre-stamped operand ABI (DESIGN_step3 §5, A0 pin-down).
+    // JobIssuer's JobDecoder RESOLVES and stamps every knowable pointer; the worker only
+    // CONSUMES (address-decode vs mechanical-execute split). in[0] mirrors `input` during
+    // the bring-up slice; weights migrate here from worker-side FindExpertById in Step 4.
+    // Per-device output refs for BulkByDevice live in batch-scoped ScoreBoard state
+    // (reserved recv_blocks[] ABI), NOT here — Job carries only out_target_idx into that
+    // table (A0 decision 2026-07-03: keep Job compact, no ≤N_DEVICES refs per queue slot).
+    const float* in[MAX_JOB_INPUTS];
+    const float* wt[MAX_JOB_WEIGHTS];
+    uint8_t n_in;
+    uint8_t n_wt;
+    OutMode     out_mode;        // from SOP.fanout (WriteLocal in the 5a slice)
+    LocalityTag locality;        // resolved by JobDecoder; wrapper picks transport from it
+    uint8_t transpose_b;         // set by JobDecoder for Qᵀ/Kᵀ-style stages (generic GEMM body reads)
+    uint8_t out_target_idx;      // index into the batch-scoped target table; JOB_OUT_DIRECT = use `output`
+    uint8_t _rsvd_step3[2];
 };
+
+// Job rides device-resident JobQueue/PromotionQueue slots (JOBQUEUE_CAPACITY per worker),
+// never a host-command payload — the bound here is queue memory, not CMD_PAYLOAD_BYTES.
+static_assert(sizeof(Job) <= 128, "Job must stay queue-slot compact (A0 pin-down)");
 
 struct Slot {
     Job job;
