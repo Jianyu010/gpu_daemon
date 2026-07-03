@@ -95,10 +95,13 @@ $(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(SRC_DIR)/kernels/expert_ff
 $(DATABLOCK_TEST_TARGET): tests/datablock_test.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
-# Pipeline gate (Step 2). Gate A is host-only (validator/builder/unroll/ABI); single-shot compile,
-# no daemon objects. Gate B (device harness) is gated at runtime on a present CUDA device.
-$(PIPELINE_TEST_TARGET): tests/pipeline_test.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $< -o $@
+# Pipeline gate (Step 2). Gate A is host-only (validator/builder/unroll/ABI). Gate B runs the
+# real daemons via HostScheduler and reads the per-issue-round trace ring, so the target builds
+# all lib sources single-shot with -DTAPID_TEST_PIPELINE_TRACE (coord-e2e pattern: flagged
+# objects never land in build/, production targets unaffected). Gate B is runtime-gated on GPUs.
+PIPELINE_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+$(PIPELINE_TEST_TARGET): $(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/pipeline_test.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE $^ -o $@
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)

@@ -126,6 +126,45 @@ struct PipelineProgram {
 
 enum class SchedMode : uint8_t { T = 0, L = 1, P = 2 };   // T=throughput(default), L=latency, P=pipelined(5b)
 
+#ifdef TAPID_TEST_PIPELINE_TRACE
+// Step 2 Gate-B trace instrumentation (IMPLEMENT_step2 §25). NOT a production API — the ring,
+// the DeviceConfig field, and every write site compile out unless TAPID_TEST_PIPELINE_TRACE is
+// defined (the pipeline-test target builds all sources single-shot with the flag).
+enum class TraceEvent : uint8_t {
+    Issue = 0,          // JobIssuer selected a B_READY frontier and issued a SOP
+    BudgetAdmit,        // term_in admission decremented the free counter
+    BudgetShrink,       // suffix drop returned capacity while the ReservedSet stayed bound
+    BudgetRelease,      // terminal/error released the bound ReservedSet
+    ReservedSetClaim,   // bound ReservedSet was claimed at admission
+    ReservedSetDrop     // one or more reserved slabs entered B_DROPPED/final release
+};
+
+struct IssueTraceRecord {
+    uint32_t round;          // monotonic cross-daemon trace counter
+    TraceEvent event;        // issue vs budget/ledger transition
+    uint8_t  source_pool;    // source pool for Issue; 0xFF if not applicable
+    uint8_t  sink_pool;      // sink pool for Issue; proves current-step meta-pool selection
+    uint8_t  reserved_n;     // current ReservedSet bound after this event
+    uint32_t source_dblock;  // claimed source block id, or 0xFFFFFFFF
+    uint32_t sink_dblock;    // claimed sink block id, or 0xFFFFFFFF
+    uint32_t pc;             // source pc / budget owner pc
+    uint32_t pc_out;         // stamped successor pc, or INVALID_PC
+    uint32_t batch_id;       // batch correlation (from request_id / token_id.seq_id)
+    uint32_t reserve_peak;   // suffix-max peak charged/released for this batch/frontier
+    uint32_t free_before;    // work-pool free counter before budget event; 0xFFFFFFFF for pure Issue
+    uint32_t free_after;     // work-pool free counter after budget event; 0xFFFFFFFF for pure Issue
+};
+
+static const uint32_t N_TRACE = 4096;
+
+// One shared ring; JobIssuer and SBW both append, so the round index is one atomic across
+// both daemons (a per-daemon home could not give a single monotonic order).
+struct IssueTraceRing {
+    IssueTraceRecord recs[N_TRACE];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> idx{0};
+};
+#endif  // TAPID_TEST_PIPELINE_TRACE
+
 // HBM-resident runtime parameters. GPU code reads; host writes via UPDATE_CONFIG command.
 struct RuntimeConfig {
     uint32_t hotspot_sb_threshold;        // default: HOTSPOT_SB_THRESHOLD

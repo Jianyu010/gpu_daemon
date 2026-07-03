@@ -1,22 +1,38 @@
 # Phase 5a · Step 6 — SDKs and APIs progress
 
-**Status: NOT STARTED.**
+**Status (2026-06-30): PARTIAL API substrate landed through Steps 1/2; registry SDKs not started.**
 Design: [DESIGN_step6_sdk_n_apis.md](DESIGN_step6_sdk_n_apis.md).
 Implementation notes: [IMPLEMENT_step6_sdk_n_apis.md](IMPLEMENT_step6_sdk_n_apis.md).
-**Blocked on:** Steps 3 (SOP), 4 (WorkerOP), and 5 (RequestOP/GrantOP/CoordTrigger) Tier-1 surfaces.
+**Blocked on for full completion:** Steps 3 (SOP), 4 (WorkerOP), and 5 (RequestOP/GrantOP/CoordTrigger)
+Tier-1 surfaces. Step 3 now owns the first minimal `REGISTER_SOP` dogfood path.
+
+Current code-backed partials:
+- Step 2 pulled forward `include/tapid/pipeline.cuh` `PipelineBuilder`, `SetProgramPayload`,
+  `HostScheduler::set_program`, IPC `SetProgram`, and feeder `entry_pc` stamping. These are runtime API
+  pieces, not SDK registration.
+- Runtime `UpdateConfig` exists and Step 2 added `SchedMode` validation.
+- Step 1/2 provide terminal-pool feed/gather substrate (`SubmitToken`/`FetchResult`, feeder/drain,
+  terminal CAS claim, `token_id`/`pc` stamping), but no public `feed`/`gather` facade yet.
+- `REGISTER_SOP`, `REGISTER_WORKER_OP`, coordination registration macros, shared registrar plumbing, and
+  `sdk-test` are not implemented.
 
 ## Task checklist
 
 ### A. Public SDK header carve-out
 
 - [ ] `include/tapid/registry.cuh` — `TapidRegistrar`, `Plane`, macro internals, `InitRegistries()`.
-- [ ] `include/tapid/sop.cuh` — public SOP descriptor helpers and `REGISTER_SOP`.
+- [ ] `include/tapid/sop.cuh` — public SOP descriptor helpers and `REGISTER_SOP` (minimal subset pulled
+  into Step 3; full shared registrar integration remains Step 6).
 - [ ] `include/tapid/worker_op.cuh` — `TileCtx`, `KernelDescriptor`, `WorkerBody`, `REGISTER_WORKER_OP`.
 - [ ] `include/tapid/coordination.cuh` — `CoordTrigger`, `RequestOP`, `GrantOP`, `CoordProtocol`,
   `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`, `REGISTER_GRANT_OP`, `REGISTER_COORD_PROTOCOL`.
-- [ ] `include/tapid/pipeline.cuh` — runtime API helper header for Pipeline builder / folded-section helpers
-  for `SetProgram` payloads; not a registry SDK surface.
-- [ ] Host runtime API header — model load, set program, coordination control, config update, feed/gather.
+- [x] `include/tapid/pipeline.cuh` — minimal runtime-data-construction helper for Pipeline builder /
+  folded-section helpers for `SetProgram` payloads. **Not a public per-model API surface (2026-07-01,
+  DESIGN D6.7)** — called only by layer-shape templates and test gates.
+- [ ] `include/tapid/layer_shape.cuh` (new, 2026-07-01) — `REGISTER_LAYER_SHAPE`, `LayerShapeId`, template
+  body/budget function signatures (DESIGN §2.6).
+- [ ] Host runtime API header — model load (derives Pipeline via layer-shape templates), coordination
+  control, config update, feed/gather. No standalone `set_program` entry point.
 
 ### B. Shared registry plumbing
 
@@ -31,7 +47,8 @@ Implementation notes: [IMPLEMENT_step6_sdk_n_apis.md](IMPLEMENT_step6_sdk_n_apis
 ### C. Data-plane SDK dogfood
 
 - [ ] Rename public macro vocabulary in code to `REGISTER_WORKER_OP` (Step-4 docs already reconciled).
-- [ ] Convert the first in-tree SOP(s) to `REGISTER_SOP`.
+- [ ] Convert the first in-tree SOP(s) to `REGISTER_SOP` (Step 3 dogfoods this first; Step 6 keeps it under
+  the shared registrar).
 - [ ] Convert first in-tree WorkerOP(s) to `REGISTER_WORKER_OP`.
 - [ ] `JobIssuer` resolves SOPs through table lookup and reports "SOP not available" on missing entries.
 - [ ] Worker path resolves WorkerOPs through table lookup and reports "WorkerOP not available" on missing
@@ -48,22 +65,29 @@ Implementation notes: [IMPLEMENT_step6_sdk_n_apis.md](IMPLEMENT_step6_sdk_n_apis
 ### E. Compile-time config surface
 
 - [ ] Centralize Step-2/5 caps in `include/config.cuh` or a forwarding `include/tapid/config.cuh`.
-- [ ] Add/confirm `MAX_PROGRAM_STEPS`, `INVALID_PC`, `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`,
-  `MAX_ENABLED_COORDS`, and `COORD_URGENCY_LEVELS`.
-- [ ] Raise `MAX_BLOCK_CLASS` to the Step-2 registry cap before SOP table implementation depends on it.
+- [~] Add/confirm exposed constants: `MAX_PROGRAM_STEPS`, `INVALID_PC`, section-list caps, `K_MAX_STUB`,
+  and `MAX_BLOCK_CLASS=64` are in `include/config.cuh`; Step-5 coordination caps
+  `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`, `MAX_ENABLED_COORDS`, and `COORD_URGENCY_LEVELS` remain.
+- [x] Raise `MAX_BLOCK_CLASS` to the Step-2 registry cap before SOP table implementation depends on it.
 - [ ] Remove duplicate local definitions of exposed capacity constants from daemon implementation files.
 
 ### F. Runtime APIs
 
 - [ ] `load_model(manifest)` validates registered SOPs/WorkerOPs, tensor descriptors, dtype/shape, and
-  `WeightPool` capacity.
-- [ ] `set_program(program)` / `SetProgram` loads runtime Pipeline data with group quiesce/drain semantics.
-- [ ] Pipeline builder helpers construct `PipelineProgram` / `SetProgramPayload` as runtime data, not SDK
-  registration.
+  `WeightPool` capacity, **and** resolves `manifest.layer_shapes[]` against the layer-shape template
+  registry to derive + install the Pipeline program (2026-07-01, DESIGN §3.1/D6.7-D6.9).
+- [x] `SetProgram` (device command) loads runtime Pipeline data with group quiesce/drain semantics through
+  `HostScheduler::set_program`. **Superseded as a public per-model facade (2026-07-01):** no
+  `set_program(program)` method ships on `TapidRuntime`; it is called only from `load_model`'s layer-shape
+  template resolution and from test gates.
+- [x] Pipeline builder helpers construct `SetProgramPayload` as runtime data, not SDK registration; now an
+  internal mechanism only (DESIGN §3.2).
+- [ ] Layer-shape template registry (`REGISTER_LAYER_SHAPE`, host-only, IMPLEMENT §M2.5) — not started.
 - [ ] Deployment layout is load-time declared in program/SOP/deployment metadata, not auto-detected.
 - [ ] `enable_coord`, `disable_coord`, and `update_coord_params` update the enabled-coordination table.
-- [ ] `update_config` remains distinct from compile-time config and updates live `RuntimeConfig` fields.
-- [ ] `feed` and `gather` wrap terminal-pool feeder/drain behavior without exposing `DataBlock`.
+- [x] `update_config` remains distinct from compile-time config and updates live `RuntimeConfig` fields.
+- [~] `feed` and `gather` wrap terminal-pool feeder/drain behavior without exposing `DataBlock`: substrate and
+  `HostScheduler::SubmitToken`/`FetchResult` exist; public runtime facade remains.
 
 ### G. Boundary discipline
 
@@ -80,11 +104,14 @@ Implementation notes: [IMPLEMENT_step6_sdk_n_apis.md](IMPLEMENT_step6_sdk_n_apis
   without `JobIssuer` edits.
 - [ ] `tests/sdk_dropin_coord_test.cu` — trigger + RequestOP + GrantOP + protocol register through SDK headers;
   `enable_coord` drives the expected request/grant lifecycle.
+- [ ] `tests/sdk_dropin_layer_shape_test.cu` (new, 2026-07-01) — brand-new layer-shape template TU includes
+  only `tapid/layer_shape.cuh`; a manifest naming it by id produces a valid `steps[]` fragment + budget
+  derivation without editing `load_model`.
 - [ ] `tests/sdk_boundary_lint.sh` — private core header include fails.
-- [ ] Runtime API smoke test covers `set_program`, `update_config`, coordination enable/disable/retune,
-  feed, and gather.
-- [ ] Dogfood regression: identity SOP, FFN WorkerOPs, and `ExpertShare` pass Step-3/4/5 gates through the
-  SDK path.
+- [ ] Runtime API smoke test covers `load_model` (including derived program install), `update_config`,
+  coordination enable/disable/retune, feed, and gather. No standalone `set_program` call.
+- [ ] Dogfood regression: identity SOP, FFN WorkerOPs, `ExpertShare`, and at least one layer-shape template
+  pass Step-3/4/5/6 gates through the SDK path.
 - [ ] `Makefile` target `sdk-test`.
 
 ### I. Verify on node
@@ -104,3 +131,9 @@ Implementation notes: [IMPLEMENT_step6_sdk_n_apis.md](IMPLEMENT_step6_sdk_n_apis
 - D6.4 **decided: deployment layout is load-time declared** — not auto-detected, not mid-flight adaptive.
 - D6.5 **decided: compile-time config is exposed surface** — runtime `UpdateConfig` is separate.
 - D6.6 **decided for 5a: shared enum/id spaces are acceptable vocabulary edits** — not daemon-core edits.
+- D6.7 **decided: no freehand per-model Pipeline authoring as public API** — `PipelineProgramBuilder`/
+  `SetProgram` are internal mechanism (layer-shape templates + test gates only).
+- D6.8 **decided: layer-shape templates keyed by topology class, not model name** — registered vocabulary
+  (`DenseDecoderLayer`, `MoeEpDecoderLayer`, ...), not one entry per named model.
+- D6.9 **decided: tensor-naming adapter and layer-shape template are separate registries** — different
+  granularities, both invoked from `load_model`.

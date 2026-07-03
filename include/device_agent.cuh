@@ -162,6 +162,10 @@ public:
     ContribCount*      GetWorkContrib()     const { return d_work_contrib_; }
     uint8_t*           GetWorkValid()       const { return d_work_valid_; }
     cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceWorkPoolFree() const { return d_work_pool_free_; }
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Gate-B trace ring (test-only; IMPLEMENT_step2 §25). HBM alloc; host reads back via cudaMemcpy.
+    IssueTraceRing*    GetDeviceTraceRing() const { return d_trace_; }
+#endif
 
     void UploadDeviceConfig(const DeviceConfig& cfg);
     void StartActionMonitor(cudaStream_t stream);
@@ -216,6 +220,11 @@ private:
 
     // Exact Step-2 work-pool free counter (replaces scalar credits).
     cuda::atomic<uint32_t, cuda::thread_scope_device>* d_work_pool_free_{nullptr};
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Gate-B per-issue-round trace ring (test-only; compiled only under the flag).
+    IssueTraceRing* d_trace_{nullptr};
+#endif
 
     ExpertMapLocal* d_expMapLocal_;
 

@@ -106,6 +106,11 @@ struct DeviceConfig {
     // by a bound ReservedSet or a later carve-out. Replaces the old scalar permit path.
     cuda::atomic<uint32_t, cuda::thread_scope_device>* work_pool_free;
 
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Step 2 Gate-B per-issue-round trace ring (test-only; IMPLEMENT_step2 §25).
+    IssueTraceRing*   trace;
+#endif
+
     // Shared routing map — one pinned-mapped copy; all devices write own column, host reads
     ExpertRouterMap*  router_map;
 

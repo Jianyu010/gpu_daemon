@@ -566,6 +566,13 @@ simply admits no other batch to fill the idle gap. So **Mode L = trace-where-lin
 boundaries, one batch at a time.** Mode P is exactly the variant that *does* admit another batch into that
 gap.
 
+**Mode L caveat 2 — the trace ref is device-local; cross-device continuation needs a traveling label.**
+L's trace is a `BlockRef` poll, which dies when the batch leaves the device (the return is a *new*
+peer-written block, and `pc` is not unique per batch). Cross-device Mode L therefore requires a traveling
+batch label (`TokenId.seq_id`/`request_id`) plus a remote-terminal completion signal so the origin knows
+when to admit the next batch; Modes P and T are deliberately anonymous (drain-priority highest-`pc`
+re-entry) and need no label. Mechanism is 5b scope (§5.8 boundary budgets), recorded here as a constraint.
+
 ### 5.4 Data-dependent re-gather boundaries (generic capability) — Recombine
 
 The Pipeline layer must support **one** capability beyond plain successor edges, or re-batched flows with

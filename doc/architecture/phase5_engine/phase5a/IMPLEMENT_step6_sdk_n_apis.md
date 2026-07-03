@@ -6,6 +6,41 @@
 Step 6 turns the Step-3/4/5 Tier-1 tables and host-command surfaces into public TAPID SDK/API boundaries.
 This document is intentionally mutable: it names files, migration order, tests, and current-code cleanup.
 
+> **Status (2026-06-30): PARTIAL API substrate has landed through Steps 1/2; registry SDKs are still not
+> implemented.** Step 1 provides the terminal/work-pool substrate and the host feeder/drain path that future
+> `feed`/`gather` wrappers will hide. Step 2 has already pulled forward a minimal runtime API/helper surface:
+> `include/tapid/pipeline.cuh` `PipelineBuilder`, `SetProgramPayload`, `HostScheduler::set_program`,
+> IPC `SetProgram`, `RuntimeConfig` / `UpdateConfig`, and the feeder `entry_pc` stamp. These are API pieces,
+> not SDK registration surfaces. `REGISTER_SOP`, `REGISTER_WORKER_OP`, shared registrar plumbing, and
+> coordination SDK registration remain unimplemented; Step 3 now owns the first minimal `REGISTER_SOP`
+> dogfood path.
+
+## 0. Current code-backed surface inventory
+
+Already landed before Step 6:
+- **Pipeline runtime helper/API (Step 2):** `include/tapid/pipeline.cuh` exists and builds
+  `SetProgramPayload`; `HostScheduler::set_program` host-validates, quiesces admission, installs the program
+  on all devices, publishes feeder `entry_pc` only after all-device acknowledgement, then resumes admission.
+- **Runtime config API substrate (Phase 4 + Step 2):** `RuntimeConfig`, `ConfigField`, `UpdateConfigPayload`,
+  `HostScheduler::update_config`, `ApplyUpdateConfig`, and IPC `UpdateConfig` exist; Step 2 added
+  `SchedMode` and fixed zero-valued mode validation.
+- **IPC runtime control (Step 2):** `IpcRequestType::SetProgram` and the server forwarding path to
+  `HostScheduler::set_program` exist.
+- **Feed/gather substrate (Step 1/2):** `HostScheduler::SubmitToken`/`FetchResult`,
+  `DeviceAgent::DrainTokenQueue`, terminal-pool CAS claim, `token_id` stamping, `pc=ActiveProgramEntryPc()`
+  stamping, and `MonitorAndMoveDataToHost`/`ResultStore` exist. A public `feed`/`gather` wrapper that hides
+  `HostScheduler`/IPC details is still Step-6 work.
+- **Compile-time config surface pieces (Steps 1/2):** `MAX_BLOCK_CLASS`, `MAX_PROGRAM_STEPS`, `INVALID_PC`,
+  `MAX_SECTION_STEPS`, `MAX_PROGRAM_SECTIONS`, and `K_MAX_STUB` exist in `include/config.cuh`.
+
+Not landed yet:
+- `include/tapid/registry.cuh`, `include/tapid/sop.cuh`, `include/tapid/worker_op.cuh`, and
+  `include/tapid/coordination.cuh` as public SDK headers.
+- `REGISTER_SOP`, `REGISTER_WORKER_OP`, `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`,
+  `REGISTER_GRANT_OP`, and `REGISTER_COORD_PROTOCOL` in code.
+- Shared registrar collection/upload, `g_sops`/`g_worker_ops`/coord tables, registry completeness validation,
+  `sdk-test`, and public runtime API facade headers.
+
 ## 1. Implementation shape
 
 ### Public headers
@@ -14,11 +49,12 @@ This document is intentionally mutable: it names files, migration order, tests, 
 |---|---|
 | `include/tapid/registry.cuh` (new) | `TapidRegistrar`, `Plane`, registrar list hooks, macro internals, `InitRegistries()` declaration. |
 | `src/tapid/registry.cu` (new) | Host registry collection, `cudaMemcpyFromSymbol`, descriptor mirror upload, multi-device init loop. |
-| `include/tapid/sop.cuh` (new) | Public SOP descriptor types, `IssueCtx`/helpers as needed, `REGISTER_SOP`. |
+| `include/tapid/sop.cuh` (new, pulled forward by Step 3) | Public SOP descriptor types, `IssueCtx`/helpers as needed, `REGISTER_SOP`. Step 3 owns the minimal dogfood subset; Step 6 completes shared registrar integration. |
 | `include/tapid/worker_op.cuh` (new) | `TileCtx`, `KernelDescriptor`, `WorkerBody`, `REGISTER_WORKER_OP`. |
 | `include/tapid/coordination.cuh` (new) | `CoordTrigger`, `RequestOP`, `GrantOP`, `CoordProtocol`, registration macros. |
-| `include/tapid/pipeline.cuh` (new) | Runtime API helper header: host-side `PipelineProgramBuilder`, folded-section helpers, `SetProgram` payload builders. Not a registry SDK surface. |
-| `include/tapid/runtime_api.cuh` (new or host header) | Native host API declarations: model load, set program, coordination control, config update, feed/gather. |
+| `include/tapid/pipeline.cuh` (exists, Step 2 minimal) | Runtime-data-construction helper: host-side `PipelineBuilder`, folded-section helpers, `SetProgram` payload builders. **Not a public per-model API surface (2026-07-01, DESIGN §3.2/D6.7)** — called only by layer-shape templates and test gates. |
+| `include/tapid/layer_shape.cuh` (new, 2026-07-01) | `REGISTER_LAYER_SHAPE`, `LayerShapeId`, per-template body/budget function signatures (DESIGN §2.6). Host-side only; templates call `tapid/pipeline.cuh` internally. |
+| `include/tapid/runtime_api.cuh` (new or host header) | Native host API declarations: model load (derives Pipeline via layer-shape templates), coordination control, config update, feed/gather. No standalone `set_program` entry point. |
 | `include/tapid/config.cuh` (optional carve) | Public compile-time constants; may initially forward to existing `include/config.cuh`. |
 
 Keep private headers private: `scheduler_daemons.cuh`, `coordinate_daemons.cuh`, queue internals, scoreboard
@@ -28,14 +64,14 @@ internals, and pool internals should not be included by developer op TUs.
 
 | File | Change |
 |---|---|
-| `include/config.cuh` | Add Step-2/5 caps: `MAX_PROGRAM_STEPS`, `INVALID_PC`, `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`, `MAX_ENABLED_COORDS`, `COORD_URGENCY_LEVELS`; raise `MAX_BLOCK_CLASS` per Step 2. |
+| `include/config.cuh` | Step-2 caps already include `MAX_PROGRAM_STEPS`, `INVALID_PC`, section-list caps, `K_MAX_STUB`, and `MAX_BLOCK_CLASS=64`; Step-5 caps such as `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`, `MAX_ENABLED_COORDS`, `COORD_URGENCY_LEVELS` still need centralization. |
 | `include/func_registry.cuh` | Replace or wrap Tier-1 WorkerOP/SOP switches with registry table lookup; expose unavailable-entry errors. |
 | `include/buffer_types.cuh` | Ensure public ABI structs are carved or re-exported without leaking private scheduler fields. |
 | `src/scheduler_daemons.cu` | Use `SopFor(node_kind)` registry table and `DescriptorFor(op)`/WorkerOP table; report missing SOP. |
 | `src/workers.cu` | Invoke WorkerOP table through `TileCtx`; report missing WorkerOP. |
 | `src/coordinate_daemons.cu` | Replace fixed coordination dispatch with `g_coord_triggers`, `g_request_ops`, `g_grant_ops`, `g_coord_proto`; add host commands for enable/disable/update/inject if not already present. |
 | `src/device_agent.cu` / bootstrap path | Call `InitRegistries()` after pool/weight allocation and before daemon launch. |
-| `src/io_interface.cu` / host runtime wrapper | Route feed/gather through terminal-pool API wrappers. |
+| `src/io_interface.cu` / host runtime wrapper | Terminal feeder/drain substrate exists; add public feed/gather wrappers that route through it without exposing `DataBlock`. |
 | `Makefile` | Add `sdk-test` target and compile new `src/tapid/*.cu`; keep RDC/device-link enabled. |
 
 ## 2. Migration order
@@ -97,7 +133,9 @@ bool InitRegistries(int device) {
 
 ### M3 — Data-plane SDK dogfood
 
-- Convert the identity SOP and first Step-4 WorkerOP bodies to public macros.
+- Convert the identity/test SOPs to public `REGISTER_SOP` macros in Step 3; Step 6 verifies they survive the
+  shared registrar conversion.
+- Convert the first Step-4 WorkerOP bodies to public `REGISTER_WORKER_OP` macros.
 - `JobIssuer` must treat missing SOP as an implementation error through daemon/status surfaces.
 - Worker path must treat missing WorkerOP as an implementation error through worker/status surfaces.
 - Keep the legacy path only as a controlled coexistence branch until Step 3/4 fully replace it.
@@ -120,8 +158,7 @@ Native host API wrappers may be thin at first:
 ```cpp
 class TapidRuntime {
 public:
-    ModelHandle load_model(const ModelManifest&);
-    Status set_program(const PipelineProgram&);
+    ModelHandle load_model(const ModelManifest&);   // derives + installs the Pipeline program internally
     CoordSlot enable_coord(const EnabledCoordEntry&);
     Status disable_coord(CoordSlot);
     Status update_coord_params(CoordSlot, CoordParamPayload);
@@ -131,16 +168,42 @@ public:
 };
 ```
 
+**No standalone `set_program` method (2026-07-01, DESIGN D6.7).** The earlier draft exposed
+`set_program(const PipelineProgram&)` for a caller-supplied program. That let a caller assemble
+boundary-bound node kinds in an order their budget derivation never covered. `load_model` is now the only
+path that installs a Pipeline program for a model.
+
 Implementation routing:
 
-- `load_model` uses the model adapter/manifest and fills `WeightPool` + `TensorDesc` tables.
-- `set_program` uses a caller-provided `PipelineProgram` or `tapid/pipeline.cuh` builder output, builds
+- `load_model` resolves the tensor-naming adapter for `manifest.tensor_map`, fills `WeightPool` +
+  `TensorDesc`; separately resolves each `manifest.layer_shapes[i].shape` against the layer-shape template
+  registry (§M2.5), calls the template with `{params, placement}` to get a `steps[]` fragment + budget
+  derivation, assembles the full program via `tapid/pipeline.cuh`'s `PipelineProgramBuilder`, builds
   `SetProgramPayload`, uses the host command path, waits for acknowledgement, and updates the host-side
   accepted snapshot only after success.
 - `enable_coord` / `disable_coord` / `update_coord_params` write the enabled-coordination control table
   through host commands.
 - `update_config` reuses the existing `UpdateConfig` command and validates fields.
 - `feed` and `gather` wrap terminal-pool feeder/drain logic without exposing `DataBlock`.
+
+### M2.5 — Layer-shape template registry (added 2026-07-01)
+
+Same registrar shape as M2, one more `Plane`:
+
+```cpp
+enum class Plane : uint8_t { Sop, WorkerOp, CoordTrigger, RequestOp, GrantOp, CoordProtocol, LayerShape };
+
+struct LayerShapeEntry {
+    Steps (*body)(const void* params, const Placement&);
+    BoundaryBudget (*budget)(const void* params, const Placement&);
+};
+
+__host__ LayerShapeEntry g_layer_shapes[MAX_LAYER_SHAPE];   // host-resident; templates run on the host
+```
+
+No device symbol is required — a layer-shape template is pure host logic producing `steps[]`/budget data,
+consistent with "Pipeline is data, not code." `InitRegistries()` (M2) also validates `g_layer_shapes`
+completeness for any `LayerShapeId` a loaded manifest references.
 
 ### M6 — Compile-time config surface
 
@@ -172,8 +235,9 @@ If `include/tapid/config.cuh` is carved, it should forward/include the canonical
 | `tests/sdk_dropin_workerop_test.cu` | New WorkerOP TU includes only `tapid/worker_op.cuh`; runs through registry table. |
 | `tests/sdk_dropin_sop_test.cu` | New SOP TU includes only `tapid/sop.cuh`; Pipeline step resolves without `JobIssuer` edit. |
 | `tests/sdk_dropin_coord_test.cu` | Trigger + RequestOP + GrantOP + protocol register; enablement drives request/grant lifecycle. |
+| `tests/sdk_dropin_layer_shape_test.cu` | New layer-shape template TU includes only `tapid/layer_shape.cuh`; a manifest referencing it by id produces a valid `steps[]` fragment + budget derivation. |
 | `tests/sdk_boundary_lint.sh` | Developer TU including private core headers fails. |
-| `tests/runtime_api_test.cu` | `set_program`, `update_config`, enable/disable coord, feed/gather smoke. |
+| `tests/runtime_api_test.cu` | `load_model` (including derived program install), `update_config`, enable/disable coord, feed/gather smoke. No standalone `set_program` call. |
 | Existing Step-3/4/5 tests | In-tree dogfood keeps behavior unchanged after registry conversion. |
 
 ### Manual/node checks

@@ -108,6 +108,9 @@ DeviceAgent::~DeviceAgent()
     cudaFree(d_work_contrib_);
     cudaFree(d_work_valid_);
     if (d_work_pool_free_) cudaFree(d_work_pool_free_);
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    if (d_trace_) cudaFree(d_trace_);              // Gate-B trace ring (test build)
+#endif
     if (d_program_) cudaFree(d_program_);          // Step 2 HBM program
     if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
     printf("[Host] data substrate arenas/pools freed\n");
@@ -660,6 +663,13 @@ bool DeviceAgent::DeviceMemAlloc()
         CUDA_CHECK(cudaMemcpy(d_work_pool_free_, &free_init, sizeof(uint32_t), cudaMemcpyHostToDevice));
     }
     printf("[DeviceMemAlloc] work-pool free counter initialized\n");
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Gate-B trace ring — HBM, zero-init (idx=0). Test-only; compiled out without the flag.
+    CUDA_CHECK(cudaMalloc(&d_trace_, sizeof(IssueTraceRing)));
+    CUDA_CHECK(cudaMemset(d_trace_, 0, sizeof(IssueTraceRing)));
+    printf("[DeviceMemAlloc] pipeline trace ring allocated (test build)\n");
+#endif
 
     // Phase 5a Step 2 — flat pc-program (HBM execution authority + host readback mirror).
     // Zero-init: version=0, n_steps=0 (→ JobIssuer falls through to pipeline/Legacy until SetProgram),

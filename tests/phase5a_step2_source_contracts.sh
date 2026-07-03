@@ -14,8 +14,16 @@ search 'ClaimPipelineSource' src/scheduler_daemons.cu
 search 'ClaimPipelineSink' src/scheduler_daemons.cu
 search 'FetchHighestPcReady' src/scheduler_daemons.cu
 search 'STEP3_WORKEROP_STUB' src/scheduler_daemons.cu
-search 'STEP2_TRACE_STUB' src/scheduler_daemons.cu
-search 'STEP2_MODE_L_STUB' src/scheduler_daemons.cu
+# Trace ring is implemented (was STEP2_TRACE_STUB): flagged emit + shared ring types.
+search 'TAPID_TEST_PIPELINE_TRACE' src/scheduler_daemons.cu include/buffer_types.cuh include/device_config.cuh
+search 'EmitPipelineTrace' src/scheduler_daemons.cu
+# Mode L traced fetch is implemented (was STEP2_MODE_L_STUB).
+search 'ClaimPipelineSourceTraced' src/scheduler_daemons.cu
+search 'MODE_L_AWAIT_TERMINAL' src/scheduler_daemons.cu
+# B_DROPPED has a real producer (mark) + finalizer, not just the enum.
+search 'DropSurplusReserved' src/scheduler_daemons.cu
+search 'FinalizeDroppedReserved' src/scheduler_daemons.cu
+search 'B_DROPPED' src/scheduler_daemons.cu
 search 'TryClaimCleanBlock' src/scheduler_daemons.cu
 search 'ReleaseIssueClaims' src/scheduler_daemons.cu
 search 'ShouldZeroCompletedInput' src/scheduler_daemons.cu

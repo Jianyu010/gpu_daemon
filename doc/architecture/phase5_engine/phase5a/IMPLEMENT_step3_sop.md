@@ -11,10 +11,16 @@ change against the design.
 **OVERVIEW.md is the architectural source of truth.** Naming/structure changes forced by implementation
 reality update *these step docs*; reconciling OVERVIEW itself is a separate later doc-sync pass.
 
-> **Status (2026-06-23): DESIGN captured, implementation not started.** Step 3 should start with the
-> durable vertical slice agreed during Step 2 review: Pipeline + one identity SOP + one identity WorkerOp
-> body (Step 4 skeleton), all wired through the real `SopFor` and WorkerOp ABI rather than the Legacy
-> bypass.
+> **Status (2026-06-30): DESIGN captured, implementation not started; Step 1 is frozen and Step 2 is
+> source-landed enough to expose the Step-3 seam.** Current code still runs loaded `PipelineProgram` nodes
+> through `TODO(STEP3_WORKEROP_STUB)` in JobIssuer: one legacy single-op wheel is synthesized from the
+> `DataBlock` compatibility fields instead of dispatching through `SopFor(node_kind)`. Step 3 starts by
+> replacing that stub with the real SOP registry path while keeping WorkerOP bodies deliberately minimal.
+> The first durable vertical slice is therefore: Pipeline + public `REGISTER_SOP` dogfood +
+> `SopFor(TestA/TestB or bootstrap node_kind)` + one/two simple SOP descriptors + a minimal
+> Step-4-compatible WorkerOP body/stub, enough to prove JobIssuer->SOP->scoreboard->worker integration
+> without waiting for real MoE WorkerOP math. Test SOPs must enter through the designed SOP SDK surface,
+> not by hand-patching private registry tables.
 
 ## Architectural Correspondence
 
@@ -41,11 +47,28 @@ Failure boundary:
 
 ## Existing Code Facts To Preserve
 
-- `PipelineDescriptor` and `StageDirective` already exist in
+- Step 1 substrate residuals are coded and GPU-verified: `DataBlock`, CAS claim, `slot_epoch` release
+  bump, `DestRoute`/`TokenId`/`ContribCount`, `valid`, and `SubstrateMoveRow` exist. Treat block-set claim
+  and scratch/pinned lifetime as Step-3 scheduling work over this substrate, not new storage work.
+- Step 2 has `PipelineProgram`, `DataBlock.pc`, `ReadProgramStep`, `ClaimPipelineSource`,
+  `ClaimPipelineSink`, `StampOutputPc`, feeder `entry_pc`, and scalar bootstrap credit wiring. Gate B is
+  still open, but the source seam for Step 3 is explicit: `src/scheduler_daemons.cu` still carries
+  `TODO(STEP3_WORKEROP_STUB)`.
+- `PipelineDescriptor` and `StageDirective` still exist in
   [buffer_types.cuh](../../../../include/buffer_types.cuh); Step 3 should migrate the Legacy stage-list
-  behavior into the `Legacy` SOP without breaking the existing regression path.
+  behavior into the `Legacy` SOP without breaking the existing descriptor/Legacy regression path.
 - `StageDirective.func` stays a `FuncType` in Step 3. Do not move kernel shape/count/offset metadata into
   SOP; Step 4 adds the descriptor table for `FuncType` and WorkerOp bodies.
+- `BlockClass` is currently `Legacy`, `TestA`, and `TestB`; `MAX_BLOCK_CLASS` is already 64. Step 3 may use
+  `TestA/TestB` as bootstrap SOP keys, but real model-specific names remain SDK/client registrations later.
+- `func_registry.cuh` currently contains only WorkerDispatch; there is no SOP registry yet. Add SOP lookup
+  without collapsing it into WorkerDispatch.
+- Step 6 defines `include/tapid/sop.cuh` + `REGISTER_SOP` as the public SOP SDK surface. Step 3 now pulls
+  forward the minimal subset needed to dogfood SOP registration; Step 6 later unifies the shared registrar
+  and completes the broader SDK/API suite.
+- `Job` is still single-input/single-output (`input`, `output`) and WorkerDispatch is still direct
+  `FuncType` dispatch. Step 3 can keep the first vertical slice on that ABI, but must document and shape
+  the `JobDecoder` seam so Step 4 can extend `Job` to multi-input/weight/output-target stamping.
 - `FetchBuffer` is the status-CAS claim surface in
   [scheduler_daemons.cu](../../../../src/scheduler_daemons.cu). The all-or-nothing block-set claim should
   compose from the Step-1 pool primitives rather than reintroducing a separate scratch ring.
@@ -53,17 +76,22 @@ Failure boundary:
   DESIGN §8, while Step 4 supplies the runtime stage extents from `dim_rule`.
 - The WorkerOp bodies and descriptors are Step 4. Step 3 may use the first identity WorkerOp skeleton only
   to prove the registry path.
+- `IsWaitingJobReady` and `PromoteReadyWaitingJobs` already implement the Step-3 M4/M5 shape for
+  `TileLocal`, `RowStripe`, `CrossStripe`, and `FullBarrier`. Step 3 should test that SOP-driven
+  `StageDependency` values reach this path, not reimplement a dependency daemon.
 
 ## File-Level Edit Plan
 
 | File | Change |
 |------|--------|
 | `include/buffer_types.cuh` | Add `SOP`, `FetchRule`, `FanoutRule`, `WeightSource`, `CombineRule`, `CombineKeyRule`, `CombineOp`, `EmitRule`, and `OutputPcPolicy`; retain `StageDirective.func` as `FuncType`. |
-| `include/func_registry.cuh` | Add SOP registry table + `SopFor(BlockClass)` lookup; reserve the later host-loadable path if D3.1 resolves that way. |
+| `include/tapid/sop.cuh` (new) | Public Step-3 SOP SDK header: re-export public descriptor enums/types as needed, define the minimal `REGISTER_SOP` macro/helper shape, and keep developer SOP TUs away from private scheduler/scoreboard/pool headers. |
+| `include/func_registry.cuh` or a new `include/sop_registry.cuh` | Add SOP registry table + `SopFor(BlockClass)` lookup; keep it separate from WorkerDispatch even if both are included by JobIssuer. |
 | `src/scheduler_daemons.cu` | JobIssuer selects `SopFor(node_kind)`; reports unavailable SOP as an error; claims the SOP block-set all-or-nothing; uses claimed ping-pong scratch; stamps jobs through `ComputeTotalTile`, `JobDecoder`, fetch/fanout hooks, and the reserved `ReadyEmitSelector` hook; initializes ScoreBoard from SOP. |
-| host command path | Add register/load SOP command if D3.1 resolves host-loadable for Step 3. |
-| `tests/sop_test.cu` (new) | Two-node-kind SOP test, scratch isolation, pinned-source lifetime, and unavailable-SOP error path. |
-| `Makefile` | Add `sop-test` target, single-call nvcc style like the existing phase test targets. |
+| host command path | Add register/load SOP command only after the compiled bootstrap table is green; descriptor ABI should remain compatible with the later host-loadable table. |
+| `tests/sop_test.cu` (new) | Device/unit gate for SOP registry, descriptor validation, block-set claim, scoreboard init, dependency predicates, and unavailable-SOP error behavior. |
+| `tests/phase5a_step3_source_contracts.sh` (new) | Source contract that proves JobIssuer no longer contains the Step-3 legacy program stub, that `SopFor` is used on the program path, and that missing SOP is explicit. |
+| `Makefile` | Add `sop-test` and `test-phase5a-step3-source-contracts` targets, matching the Step-1/Step-2 gate style. |
 
 ## Implementation Tasks
 
@@ -85,10 +113,15 @@ Failure boundary:
   retained/`JoinMeta` state (D1.15).
 - [ ] Remove any remaining `WeightBindKind` wording from implementation comments; the split is
   `WeightSource` (whose weights) plus Step-4 `KernelDescriptor.n_weights` (how many/where).
-- [ ] Add `SopFor(BlockClass)` lookup in `func_registry.cuh`.
+- [ ] Add the minimal public SOP SDK surface in `include/tapid/sop.cuh` and require in-tree test SOPs to
+  use `REGISTER_SOP`.
+- [ ] Add `SopFor(BlockClass)` lookup in `func_registry.cuh` or `include/sop_registry.cuh`.
 - [ ] Define the unavailable-SOP sentinel/lookup result. A missing entry must be distinguishable from a
   valid `Legacy` SOP.
 - [ ] Migrate today's global `PipelineDescriptor` behavior into the `Legacy` node-kind SOP.
+- [ ] Keep the Step-3 registrar implementation minimal if needed, but preserve the public contract: SOP
+  authors include `tapid/sop.cuh`; private table population is an implementation detail behind
+  `REGISTER_SOP`, not the test authoring path.
 
 ### B. JobIssuer generic driver
 - [ ] Replace the inlined global stage-list path with:
@@ -133,34 +166,96 @@ Failure boundary:
   `B_READY` on scoreboard completion. No retained-anchor stamping.
 - [ ] Wire ScoreBoard init + M1–M5 per DESIGN §8 (decisions **settled 2026-06-25, design-cleared**):
   **M1** eager + tile-gated issue (WaitList key = `(stage, row|col)`); **M2a** per-stage counters
-  authoritative (flat `n_jobs_*` derived/retired), batch-complete = last-stage-done; **M2b** admission credit
-  = per-pool **free-block budget**, `credits -= n_pingpong+n_pinned+n_sink` at the all-or-nothing claim,
-  returned on batch-complete (scalar `K_max` = uniform-demand special case; load-floor `cap−reserve ≥ largest
-  single SOP block-set`); **M3** stamp `stage_jobs_expected` from `BatchContext` for data-dependent stages;
-  **M4** `StageDependency {TileLocal, RowStripe, CrossStripe, FullBarrier}` predicates (pure `ColStripe`
-  deferred); **M5** `ScoreBoardWatcher` daemon as the unblock actor (extend `PromoteReadyWaitingJobs`).
+  authoritative (flat `n_jobs_*` derived/retired), batch-complete = last-stage-done; **M2b — superseded
+  2026-06-30 by Step-2 §5.7.1/D2.28:** do NOT claim/decrement `credits -= n_pingpong+n_pinned+n_sink` per
+  SOP. Instead: `term_in` admission reserves `reserve_peak[entry]` from the `free` counter once; a
+  mid-pipeline SOP **claims its block-set by indexing the batch's pre-reserved `ReservedSet`** (no new
+  global claim); batch-complete/suffix-drop returns `reserve_peak` to `free` (load-floor `cap_work ≥
+  combine_M_sop + one local reserve_peak`, §5.9.4); **M3** stamp `stage_jobs_expected` from `BatchContext`
+  for data-dependent stages; **M4** `StageDependency {TileLocal, RowStripe, CrossStripe, FullBarrier}`
+  predicates (pure `ColStripe` deferred); **M5** `ScoreBoardWatcher` daemon as the unblock actor (extend
+  `PromoteReadyWaitingJobs`).
 
-### C. Host load path
-- [ ] If Step 3 chooses host-loadable SOPs, add host command payload validation and loader wiring.
-- [ ] If Step 3 chooses a compiled bootstrap table first, keep the ABI shape compatible with the later
-  host-loadable path.
+### C. Host load / SDK path
+- [ ] Pull forward the minimal `REGISTER_SOP` path from Step 6 for Step-3 test SOPs. This is compile/link-time
+  SDK registration, not a runtime `SetProgram`-style API and not device-code hot loading.
+- [ ] If descriptor upload/host-loadable SOP tables are introduced in Step 3, keep them behind the same
+  public SDK authoring path and validate payloads before table install.
+- [ ] If Step 3 starts with a compiled bootstrap table, the table entries must still be produced by
+  `REGISTER_SOP` in test/developer TUs so Step 6 can replace only registrar plumbing, not test semantics.
 
 ### D. Tests
-- [ ] Two-node-kind test: register SOP_A (1-stage, Single/SingleSink) and SOP_B (2-stage RowStripe,
-  1 ping-pong scratch); two DataBlocks tagged A and B flow with correct stage sets, deps, block-sets,
-  and output.
-- [ ] Unavailable-SOP test: a source stamped with an unregistered `node_kind` reports SOP-not-available
-  and does not silently run `Legacy`.
-- [ ] Scratch isolation: SOP_B's intermediate is a claimed scratch block, recycled on complete; two
-  concurrent SOP_B batches do not collide.
-- [ ] PINNED lifetime: source held across stages (mini-residual), recycled only after the consuming stage.
-- [ ] Strategy-hook tests: `ComputeTotalTile` / `JobDecoder` are invoked through the registry path, not
-  hardcoded in JobIssuer; a placeholder Recombine SOP can register `CombineRule` and prove
-  `ReadyEmitSelector` is unavailable/stubbed without being treated as a `FetchRule`.
-- [ ] Regression: Legacy SOP path remains green.
-- [ ] `Makefile` target `sop-test`.
+Step 3 should not stop at a "types compile" test. SOP as a substrate is only meaningful when it drives
+the real scheduler seam. The gate should therefore be layered:
+
+**Gate A — source/ABI contracts (local, no GPU).**
+- [ ] `test-phase5a-step3-source-contracts`: assert the program path no longer contains
+  `TODO(STEP3_WORKEROP_STUB)` or a synthetic one-stage legacy wheel for `program_path`.
+- [ ] Assert JobIssuer resolves `SopFor(frontier.step.node_kind)` (or equivalent) before issue, and that a
+  null/missing result reaches an explicit SOP-not-available error path.
+- [ ] Assert SOP registry code is separate from WorkerDispatch; `StageDirective.func` remains `FuncType`.
+- [ ] Assert in-tree test SOPs include `tapid/sop.cuh` and use `REGISTER_SOP`; tests must not populate
+  private SOP tables directly or include private scheduler/scoreboard/pool headers.
+- [ ] Assert `SOP`/strategy enums/`OutputPcPolicy`/`CombineRule` sizes stay POD/static-table friendly and
+  `MAX_BLOCK_CLASS` bounds the table.
+
+**Gate B — descriptor + registry device unit (`sop_test`, single process).**
+- [ ] Define bootstrap SOP_A in a test/developer TU through `REGISTER_SOP`: 1 stage,
+  `Single`/`SingleSink`, `n_pingpong=0 or 1`, no pinned, `DefaultNext`. Verify
+  `SopFor(BlockClass::TestA)` returns SOP_A and missing ids return the unavailable sentinel rather than
+  `Legacy`.
+- [ ] Define bootstrap SOP_B through `REGISTER_SOP`: 2 stages, `RowStripe`, one claimed scratch block, no
+  pinned. Verify `InitScoreboard` sees `n_stages=2`, per-stage expected counts, and
+  `stage_snapshot[0].dep=RowStripe`.
+- [ ] Unit-test the all-or-nothing block-set claim against a small test pool: success claims exactly
+  `n_pingpong + n_pinned + n_sink`; partial pressure releases every tentative claim and leaves no
+  `B_FILLING` leaks.
+- [ ] Unit-test scratch selection: stage-0 output uses the claimed scratch, last-stage output uses the
+  claimed sink, and no code indexes `d_config.work_pool[stage % work_pool_size]` as the SOP scratch ring.
+- [ ] Unit-test pinned lifetime with a mini-residual SOP: source stays unreleased until the consuming stage
+  completes; release uses `SubstrateReleaseToCleaned` and bumps `slot_epoch`.
+- [ ] Unit-test strategy hook dispatch: `ComputeTotalTile` and `JobDecoder` are selected through the SOP
+  hook id/enum, not via model-specific JobIssuer branches. For 5a, `GatherByKeyWindow`, `BulkByDevice`,
+  `LocalScatter`, and `ReadyEmitSelector` may return explicit unavailable/deferred results.
+
+**Gate C — vertical-slice runtime test (real daemons, simple WorkerOP stub allowed).**
+- [ ] Load a tiny program `TestA -> TestB -> Legacy/terminal` with the Step-2 `SetProgram` path, feed one
+  terminal block, and run the real daemons until terminal output. Acceptance: the output block reaches
+  terminal `B_READY`, `pc` advances through the program, and the program path used `SopFor` rather than
+  DataBlock `func_type` fallback.
+- [ ] The SOPs used by that program must be the same `REGISTER_SOP` test SOPs from Gate B. No runtime test
+  may rely on an unregistered private bootstrap row.
+- [ ] Use deterministic math stronger than pure identity when practical: e.g. MatSum-style add with known
+  constants or a stage tag written by the stub WorkerOP. The point is not MoE correctness; it is proving
+  that different SOPs select different stage lists and output targets through the real scheduler.
+- [ ] SOP_B must be two-stage so the test exercises the existing WaitList/PromotionQueue path. Pick a small
+  matrix/tile shape or test build constants so the gate is fast and bounded.
+- [ ] Verify per-stage completion, `ScoreBoardWatcher` promotion, source cleanup, sink publish, and terminal
+  credit release. Success requires process exit 0, not only printed PASS lines.
+
+**Gate D — negative/failure tests.**
+- [ ] Unavailable SOP: install a program step with a registered-by-Pipeline but absent-from-SOP `node_kind`;
+  JobIssuer reports "SOP not available", sets the existing daemon/status error surface, does not enqueue
+  jobs, and does not publish a sink.
+- [ ] Block pressure: configure the test pool with fewer free work blocks than SOP_B demands; JobIssuer
+  releases partial claims, leaves source retryable or errors according to the chosen failure convention,
+  and never publishes a partially initialized ScoreBoard.
+- [ ] Deferred hooks: a placeholder Recombine SOP may carry `CombineRule`, but `ReadyEmitSelector`
+  unavailable must be explicit and must not be treated as a `FetchRule` or silent success.
+
+**Gate E — regressions.**
+- [ ] Legacy no-program path remains green.
+- [ ] Existing `pipeline-test` Gate A remains green; Gate B may remain Step-2-open unless this work chooses
+  to reuse it.
+- [ ] `datablock_test` remains green.
+- [ ] Phase 4 bounded E2E remains green under watchdog.
+- [ ] `Makefile` targets: `sop-test` and `test-phase5a-step3-source-contracts`.
 
 ### E. Verify on node
-- [ ] `make sop-test ARCH=sm_89 && ./build/sop_test` -> PASS.
+- [ ] Local/source gate: `make test-phase5a-step3-source-contracts`.
+- [ ] Compile gate: `make clean all sop-test pipeline-test datablock-test ARCH=sm_89`.
+- [ ] Device unit: `./build/sop_test` -> PASS, including unavailable-SOP and block-pressure cases.
+- [ ] Runtime/regression: bounded daemon vertical slice and existing Phase 4 smoke under `timeout`; record
+  both visible PASS lines and process exit code.
 - [ ] Record GPU model/topology, node name, commit, and command output in
-  [PROGRESS_step3_sop.md](PROGRESS_step3_sop.md).
+  [PROGRESS_step3_sop.md](PROGRESS_step3_sop.md). Primary node remains L20X-4 unless the server plan changes.

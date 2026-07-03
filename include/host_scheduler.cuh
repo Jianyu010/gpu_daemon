@@ -80,6 +80,19 @@ public:
     // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
     RuntimeConfig ReadAgentRtCfg(int logical_id) const;
 
+    // Step 2 test/debug readbacks (HBM → host; no daemon interaction).
+    void ReadAgentProgramMeta(int logical_id, uint32_t* version,
+                              uint32_t* entry_pc, uint32_t* n_steps) const;
+    uint32_t ReadAgentWorkPoolFree(int logical_id) const;
+    BufferStatus ReadAgentWorkStatus(int logical_id, uint32_t slab) const;
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Gate-B trace ring readback (test builds only). Returns the record count copied
+    // into out (<= max_n); records are ordered by the shared cross-daemon round index.
+    uint32_t ReadAgentTrace(int logical_id, IssueTraceRecord* out, uint32_t max_n) const;
+    void ResetAgentTrace(int logical_id);
+#endif
+
 #ifdef TAPID_TEST_COORD
     // Test-only (coord-registry E2E): inject one TestEcho coordination request on a device,
     // and snapshot a device's CoordRequestQueue for status-transition observation.

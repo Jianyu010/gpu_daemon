@@ -49,6 +49,19 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > terminal/error. Source contracts and Docker compile pass. Still suspicious/open: this is source-level
 > and Docker-compiled only; the Gate B trace ring and real device assertions must prove issue ordering,
 > suffix-drop events, and no block conflict on L20X-4.
+>
+> **GATE COMPLETE (2026-07-03).** The remaining items above are landed and GPU-verified on L20X-4
+> (3× L20X, `sm_89`): trace ring (`IssueTraceRing` behind `TAPID_TEST_PIPELINE_TRACE`; one shared atomic
+> round index across JobIssuer+SBW; `pipeline-test` builds all sources single-shot with the flag), Mode L
+> traced fetch (`ClaimPipelineSourceTraced`: traced-ref poll + await-terminal + admission hold +
+> slot-epoch stale guard), the `B_DROPPED` producer (`DropSurplusReserved` mark at the mid-pipeline
+> suffix-max shrink, `FinalizeDroppedReserved` at SBW producer completion, budget returned at finalize;
+> `ReleaseReservedSetToCleaned` also settles marked-but-unfinalized drops on error paths), and the B1–B8
+> device harness. Result: **Gate A 10/10 + Gate B 22/22 PASS, exit 0**; `datablock_test` 12/12; Phase 4
+> E2E `--all` PASS. The run surfaced + fixed one real bug: the Legacy branch of `ClaimPipelineSource`
+> blocked inside `FetchBuffer` across a live `SetProgram`, so the first post-install batch ran single-op
+> Legacy — replaced with a single-pass non-blocking claim so `ProgramLoaded()` re-checks every iteration.
+> Only `TODO(STEP3_WORKEROP_STUB)` (real `SopFor`/WorkerOp ABI) remains, by design (D2.16).
 
 ## Frontier reservation revision (2026-06-30) — POLICY FROZEN; patch list below
 
@@ -690,13 +703,19 @@ delta. Do them in order — later items depend on earlier naming/fields.
     fixed pool; per-`pc` ready-lists are a later optimization.
 15. **`src/scheduler_daemons.cu`** `JobIssuer`: add **Mode-L traced fetch** — when `sched_mode == L`,
     hold the just-stamped successor `BlockRef` and poll **that** block instead of scanning; admit no new
-    stage-0 batch until the current one terminates. Wire: a `__shared__ BlockRef traced_ref` + a
-    `__shared__ bool tracing` flag; on issue, set `traced_ref = sink_ref`; next iteration, if `tracing`,
-    poll `traced_ref` instead of calling `FetchBuffer` scan.
+    stage-0 batch until the current one terminates. **Wire (landed 2026-07-03, refined from the original
+    `__shared__` 2-state prescription):** `__device__` globals `g_mode_l_state`/`g_mode_l_block`/
+    `g_mode_l_epoch` + a 3-state machine (`MODE_L_IDLE`/`MODE_L_TRACING`/`MODE_L_AWAIT_TERMINAL`).
+    `TRACING` polls the stamped successor (mid-pipeline, `TryClaimReadyBlock`); `AWAIT_TERMINAL` waits
+    for the terminal sink to leave `B_FILLING` (SBW publishes `B_READY` on batch completion); a
+    `slot_epoch` stale guard drops the trace if the slot was recycled. State is written only by the
+    JobIssuer block's thread 0, so plain `__device__` globals suffice (one JobIssuer per device).
 16. **Landed 2026-07-01 (§5.7.1/D2.28):** JobIssuer `term_in` admit reserves `reserve_peak[entry_pc]`
     from the `free` counter (only at `term_in`, never mid-pipeline); SBW terminal/error completion returns
     `reserve_peak` to `free`. Mid-pipeline advance indexes the batch's `ReservedSet` and never touches
-    `free`. Suffix-drop (`B_DROPPED`) trace events remain Gate-B/future work.
+    `free`. **Landed 2026-07-03:** the `B_DROPPED` suffix-drop handshake (`DropSurplusReserved` mark at
+    the mid-pipeline suffix-max shrink + `FinalizeDroppedReserved` at SBW producer completion, §5.6.6/§5.6.7)
+    and its trace events (`BudgetShrink`/`ReservedSetDrop`) are wired and asserted by Gate B8.
 17. **`src/coordinate_daemons.cu`** `ApplyUpdateConfig` (line 51): replace the current blanket
     `if (payload.value == 0u) return InvalidPayload;` with per-field validation, then add
     `case ConfigField::SchedMode: if (payload.value > 2u) return InvalidPayload; rc->sched_mode = (SchedMode)payload.value; break;`.
@@ -898,6 +917,20 @@ a mock `d_config`.
   has a single TERMINAL step; the program/pipeline/Legacy precedence §4 resolves to Legacy).
   Use a bounded regression harness such as Phase 4 E2E or a future non-interactive Legacy runner; the
   current `./build/tapid_test 0 1 2` binary is an interactive/self-test loop and is not a pass/fail gate.
+- **B7. Release-before-cleaner stress.** Terminal `ReleaseReservedSetToCleaned` returns the input work
+  slab to `B_CLEANED` *before* the `BufferCleaner` phase; safety rides `ShouldZeroCompletedInput` skipping
+  the cleaner on program-path completions (PROGRESS review caveat 3). Stress: many program-path terminals
+  under pipeline pressure while Legacy/descriptor traffic keeps the cleaner active; assert (trace + slab
+  audit) that the cleaner never zeroes/touches a released program-path slab after release, and that a full
+  drain leaves no `B_INUSE` leak (error paths must walk the entire `ReservedSet`, all `n` slabs — not just
+  source+sink).
+- **B8. `B_DROPPED` suffix-drop stress.** A dedicated test program forcing `reserve_peak > demand` (the
+  suffix-max shrinks mid-pipeline) — the only gate that exercises the drop path, since Step-2 flat stub
+  demand (`reserve_peak == demand`) leaves it inert. Assert the ordered handshake (§5.6.6): JobIssuer marks
+  surplus reserved slabs `B_DROPPED` (`reserve(prev) − reserve(this)` arithmetic over the bound
+  `ReservedSet`), SBW finalizes them to `B_CLEANED` at producing-node completion, `BudgetShrink` events
+  monotonically restore `free`, and a dropped slab never re-enters the batch's flow. Covers the "suffix
+  drops emit `BudgetShrink`" clause that B4 states but cannot trigger under flat demand.
 
 ### Explicitly deferred (NOT Step-2 gates — listed so a future implementer does not patch them in)
 

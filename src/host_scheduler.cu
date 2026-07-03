@@ -85,6 +85,9 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.work_contrib          = agents_[i]->GetWorkContrib();     // R2 (inert)
         cfg.work_valid            = agents_[i]->GetWorkValid();       // R3 (inert)
         cfg.work_pool_free        = agents_[i]->GetDeviceWorkPoolFree();
+#ifdef TAPID_TEST_PIPELINE_TRACE
+        cfg.trace                 = agents_[i]->GetDeviceTraceRing();
+#endif
         for (int j = 0; j < N_DEVICES; j++) {
             cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
@@ -401,6 +404,67 @@ RuntimeConfig HostScheduler::ReadAgentRtCfg(int logical_id) const
                sizeof(RuntimeConfig), cudaMemcpyDeviceToHost);
     return h;
 }
+
+void HostScheduler::ReadAgentProgramMeta(int logical_id, uint32_t* version,
+                                         uint32_t* entry_pc, uint32_t* n_steps) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    PipelineProgram* d_prog = agents_[logical_id]->GetDeviceProgram();
+    unsigned char hdr[sizeof(PipelineProgram)];
+    // Header only: version (atomic u32) + entry_pc + n_steps live in the first bytes.
+    cudaMemcpy(hdr, d_prog, offsetof(PipelineProgram, steps), cudaMemcpyDeviceToHost);
+    if (version)  memcpy(version,  hdr + offsetof(PipelineProgram, version),  sizeof(uint32_t));
+    if (entry_pc) memcpy(entry_pc, hdr + offsetof(PipelineProgram, entry_pc), sizeof(uint32_t));
+    if (n_steps)  memcpy(n_steps,  hdr + offsetof(PipelineProgram, n_steps),  sizeof(uint32_t));
+}
+
+uint32_t HostScheduler::ReadAgentWorkPoolFree(int logical_id) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    uint32_t v = 0u;
+    cudaMemcpy(&v, agents_[logical_id]->GetDeviceWorkPoolFree(),
+               sizeof(uint32_t), cudaMemcpyDeviceToHost);
+    return v;
+}
+
+BufferStatus HostScheduler::ReadAgentWorkStatus(int logical_id, uint32_t slab) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    DataBlock* d_blk = nullptr;
+    cudaMemcpy(&d_blk, agents_[logical_id]->GetDeviceWorkPool() + slab,
+               sizeof(DataBlock*), cudaMemcpyDeviceToHost);
+    unsigned char raw[sizeof(DataBlock)];
+    cudaMemcpy(raw, d_blk, sizeof(DataBlock), cudaMemcpyDeviceToHost);
+    BufferStatus st;
+    memcpy(&st, raw + offsetof(DataBlock, status), sizeof(BufferStatus));
+    return st;
+}
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+uint32_t HostScheduler::ReadAgentTrace(int logical_id, IssueTraceRecord* out,
+                                       uint32_t max_n) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    IssueTraceRing* d_ring = agents_[logical_id]->GetDeviceTraceRing();
+    uint32_t idx = 0u;
+    cudaMemcpy(&idx, reinterpret_cast<char*>(d_ring) + offsetof(IssueTraceRing, idx),
+               sizeof(uint32_t), cudaMemcpyDeviceToHost);
+    uint32_t n = idx < N_TRACE ? idx : N_TRACE;
+    if (n > max_n) n = max_n;
+    if (n > 0u) {
+        cudaMemcpy(out, d_ring, n * sizeof(IssueTraceRecord), cudaMemcpyDeviceToHost);
+    }
+    return n;
+}
+
+void HostScheduler::ResetAgentTrace(int logical_id)
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    IssueTraceRing* d_ring = agents_[logical_id]->GetDeviceTraceRing();
+    cudaMemset(reinterpret_cast<char*>(d_ring) + offsetof(IssueTraceRing, idx),
+               0, sizeof(uint32_t));
+}
+#endif
 
 #ifdef TAPID_TEST_COORD
 void HostScheduler::InjectTestCoord(int logical_id)

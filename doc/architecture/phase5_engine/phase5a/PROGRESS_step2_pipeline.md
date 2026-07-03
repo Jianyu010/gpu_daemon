@@ -1,9 +1,10 @@
 # Phase 5a · Step 2 — Pipeline (flat program) (progress)
 
-**Status: PARTIAL IMPLEMENTATION (updated 2026-07-01, branch `tapid_core_abstraction`): control plane,
-program substrate, install path, host validation, feeder entry stamp, output-PC stamp, first
-program-frontier circulation, and the linear `free` counter + `ReservedSet` source-level slice are landed
-and Docker-compile. GPU Gate B's real device harness remains open.**
+**Status: STEP 2 GATE COMPLETE (updated 2026-07-03, branch `tapid_core_abstraction`): Gate A 10/10 +
+Gate B 22/22 device asserts PASS on L20X-4 (3× L20X, `sm_89`). Landed since 2026-07-01: trace ring
+(`TAPID_TEST_PIPELINE_TRACE`), Mode L traced fetch (replaces `STEP2_MODE_L_STUB`), the `B_DROPPED`
+producer (mark + SBW finalize + budget shrink), and the B1–B8 device harness. Remaining Step-2 stubs are
+only the Step-3 seams (`STEP3_WORKEROP_STUB`, real `SopFor`/WorkerOp ABI).**
 Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
 **Step 1 R1–R7 is fully landed + GPU-verified on L20X-4** (`datablock_test` 12/12 PASS). The 2026-06-29
@@ -66,19 +67,21 @@ still prints TODO; `./build/datablock_test` **12/12 PASS** (Step-1 substrate int
 --all` **PASS** (defaults / round-trip / zero-reject / hotspot-threshold, exit 0) — Legacy regression clean,
 per-field `UpdateConfig` validation intact.
 
-> **Review caveat (2026-07-01): the new reservation codepath has ZERO runtime coverage.** All passing gates
-> exercise only the Legacy path (`program == nullptr`); Gate A is host-only. `BindEntryReservedSet` /
-> `BindMidReservedSet` / `ClaimReservedSink` ping-pong / `ScoreBoardParkBound` / terminal budget release are
-> verified by **code review only**, not execution — Gate B is the gate that turns "reviewed" into
-> "verified." Additional review findings: (1) `B_DROPPED` has **no producer** (enum + source-contract check
-> only) — suffix-drop unwired, harmless only because Step-2 stub demand is flat (`Step2StubWorkDemand`=2/1);
-> (2) reservation logic runs only in its degenerate flat-`reserve_peak` case; real `demand>2` first exercises
-> the spare-claim loop under Step-3; (3) terminal `ReleaseReservedSetToCleaned` frees the input work slab
-> before the `BufferCleaner` phase — safe only because `ShouldZeroCompletedInput` skips the cleaner on the
-> program path (wants a Gate-B stress assertion); (4) Mode L silently runs as Mode T (`TODO(STEP2_MODE_L_STUB)`).
-> Budget accounting is balanced by construction (charge `reserve_peak` at term-in, return once at terminal;
-> `frontier` reset each `ClaimPipelineSource` call ⇒ no stale `budget_admitted`; `ReadProgramReservePeak`
-> after the `!ProgramLoaded()` early-return ⇒ Legacy unaffected — confirmed by the phase4-e2e PASS).
+> **Review caveat (2026-07-01) — RESOLVED 2026-07-03 by the Gate B run.** The reservation codepath is now
+> runtime-verified on L20X-4: `BindEntryReservedSet` / `BindMidReservedSet` / `ClaimReservedSink` ping-pong /
+> `ScoreBoardParkBound` / terminal budget release all execute under the B1–B8 harness with trace-ring
+> assertions. Per finding: (1) `B_DROPPED` **has a producer** — JobIssuer `DropSurplusReserved` marks the
+> surplus at the 2→1 terminal-entry shrink, SBW `FinalizeDroppedReserved` releases + returns budget (Gate B8
+> asserts mark→finalize→release ordering and `free` restored to `N_WORK_SLABS`); (2) still true — real
+> `demand>2` spare-claim pressure first exercises under Step-3 M2 (deferred, unchanged); (3) covered by
+> **Gate B7** (6-batch reuse stress: values correct across slab reuse, no `B_INUSE` leak, budget restored
+> after every batch); (4) Mode L is implemented (traced `BlockRef` follow + await-terminal + single-batch
+> admission hold); Gate B4-L asserts no interleave from the issue trace.
+> **New bug found AND fixed by the first Gate B run (2026-07-03):** `ClaimPipelineSource`'s Legacy branch
+> used the blocking `FetchBuffer`, which outlives a live `SetProgram` install — the first post-install batch
+> was claimed by the stale Legacy fetch and ran single-op (out = in + 1·expert, no trace, 5 Gate-B FAILs).
+> Fixed with a single-pass non-blocking claim so `ProgramLoaded()` is re-checked every JobIssuer iteration.
+> Exactly the class of bug the on-device Gate B existed to catch.
 
 **DONE (control plane + install + program substrate):**
 - Types/constants: `Step`(12B)/`PipelineProgram`/`reserve_peak[]`/`DataBlock.pc`/`DataBlock.bound_sb`/
@@ -101,14 +104,18 @@ per-field `UpdateConfig` validation intact.
 - Host `set_program` (host fail-fast → quiesce → install → publish entry after all-ack → unblock; order
   load-bearing); feeder `entry_pc` stamp via `ActiveProgramEntryPc()`; IPC `SetProgram` (0x08).
 
-**REMAINING — needs real Gate B implementation, not just node access:**
-- True **Mode L** traced source selection. Current code has a throughput-compatible
-  `TODO(STEP2_MODE_L_STUB)` fallback.
-- **Trace ring** (`DeviceConfig.trace`, behind `TAPID_TEST_PIPELINE_TRACE`) + **Gate B** device tests.
-  The current `pipeline_test` binary runs on L20X-4 but still prints the Gate B TODO.
+**DONE 2026-07-03 (was REMAINING — closed by the Gate B slice):**
+- [x] True **Mode L** traced source selection — `ClaimPipelineSourceTraced` (traced `BlockRef` poll,
+  await-terminal state, single-batch admission hold, slot-epoch stale guard). Gate B4-L green.
+- [x] **Trace ring** (`DeviceConfig.trace`, behind `TAPID_TEST_PIPELINE_TRACE`) + **Gate B** device tests
+  B1–B8 — `pipeline_test 0 1 2` on L20X-4: **Gate A 10/10 + Gate B 22/22 PASS** (exit 0).
+- [x] Runtime **Mode T** highest-`pc` fetch, work-pool re-entry, current-step meta-pool sink routing,
+  and `free` counter + `ReservedSet` budget/ledger transitions — asserted from the issue trace (B1/B2/B4).
+- [x] `ClaimPipelineSource` Legacy branch converted to a single-pass non-blocking claim (bug found by
+  Gate B1: the blocking `FetchBuffer` outlived a live `SetProgram` install).
+
+**REMAINING (Step-3 seams only):**
 - Replace `TODO(STEP3_WORKEROP_STUB)` once Step 3/4 real `SopFor(node_kind)` and WorkerOP ABI exist.
-- Validate runtime **Mode T** highest-`pc` fetch, work-pool re-entry, current-step meta-pool sink routing,
-  and `free` counter + `ReservedSet` budget/ledger transitions under Gate B.
 
 ## Frontier buffer protocol revision (2026-06-30) — RESOLVED (frozen synthesis; history below)
 
@@ -147,9 +154,10 @@ decided (DESIGN §5.7–§5.9, D2.27–D2.34); these are no longer blocked. Stat
   `ReservedSet`/`bound_sb` ledger (D2.27). Live code no longer uses scalar permit fields or call sites.
 - [x] Add `DataBlock.bound_sb` + `ReservedSet[M_MAX]` + `B_DROPPED` — **confirmed** by the synthesis
   (Candidate A's ledger half, kept per D2.20/D2.27).
-- [~] SBW mid-pipeline private recycle, global release only at terminal/error — source-level path is wired:
+- [x] SBW mid-pipeline private recycle, global release only at terminal/error — wired and Gate-B-verified:
   work outputs keep `bound_sb`, inputs become private `B_INUSE` spares, and terminal/error release walks
-  the reserved set. Explicit suffix-drop (`B_DROPPED`) events are still future trace/Gate-B work.
+  the reserved set. The suffix-drop (`B_DROPPED`) handshake + its trace events landed 2026-07-03
+  (`DropSurplusReserved`/`FinalizeDroppedReserved`, §5.6.6/§5.6.7; Gate B8 green).
 - [x] `M_MAX = 4` reservation-array cap — **confirmed** for the linear single-device segment (D2.26 note);
   cross-device/combine boundaries use separate budgets (§5.8/§5.9), not `M_MAX`.
 
@@ -294,13 +302,14 @@ linear+boundary design layer, ready to implement.
   waitlist stays intra-ScoreBoard. No new cross-ScoreBoard dep structure added.
 - [x] `sched_mode ∈ {T, L, P}` in `RuntimeConfig`, default `T` + `ConfigField::SchedMode`; `ApplyUpdateConfig`
   per-field validation (blanket `value==0` reject removed; `SchedMode::T==0` accepted, mode `>2` rejected).
-- [~] **Budget/ledger admission path**: live code now charges `work_pool_free` at `term_in`, binds
-  `ReservedSet` ownership on the scoreboard, reuses the bound set for mid-pipeline sinks, and terminal/error
-  release walks the ledger. Gate B trace must still prove: term-in `BudgetAdmit` charges `reserve_peak`,
-  mid-pipeline issues do not emit another admit, suffix drops restore `free`, and terminal/error release
-  ordering is correct.
-- [~] **Mode T** — drain-priority highest-`pc` fetch — source-level helper is wired; Gate B still needed.
-- [ ] **Mode L** — traced single-batch follow — REMAINING (execution loop).
+- [x] **Budget/ledger admission path** — GPU-proven 2026-07-03 (Gate B4/B8 trace asserts): term-in
+  `BudgetAdmit` charges `reserve_peak` (`free_before/after` recorded), mid-pipeline issues emit no extra
+  admit, the suffix drop restores `free` (`BudgetShrink`), terminal release ordering correct
+  (drop-mark < shrink < release), `free` returns to `N_WORK_SLABS` after every batch.
+- [x] **Mode T** — drain-priority highest-`pc` fetch — GPU-proven (Gate B1/B4-T).
+- [x] **Mode L** — traced single-batch follow — implemented (`ClaimPipelineSourceTraced`: traced ref poll,
+  await-terminal, admission hold, epoch stale-guard); GPU-proven (Gate B4-L: no interleave, second admit
+  only after the first batch's terminal).
 - [x] **Mode P — spec-only**: enum value reserved; no detector code, no Mode-P test (correct for Step 2).
 
 ### G. Builder + Tests
@@ -310,11 +319,18 @@ linear+boundary design layer, ready to implement.
 - [x] **Gate A (host, no GPU) = 10/10 PASS** (docker, CPU): A1 validation rejection (all 6 cases); A2
   folded-replay unroll == explicit; A3 payload ABI + builder round-trip; A4 seqlock odd/even/torn.
   (A5 host control-plane needs the daemon harness + GPU — folds into Gate B on L20X-4.)
-- [ ] **Gate B (device, `pipeline-test`)** — REMAINING (harness not implemented yet): B1 transition,
-  B2 meta-pool, B3
-  seqlock install/read, B4 Mode T/L issue-trace, B5 block-conflict, B6 Legacy regression. Harness currently
-  prints TODO even on L20X-4.
-- [ ] **Trace instrumentation:** `DeviceConfig.trace` ring + atomic index — REMAINING (with Gate B).
+- [x] **Gate B (device, `pipeline-test`) = 22/22 PASS on L20X-4 (2026-07-03)**: B1 transition (MatSum
+  oracle `out == in + 4·expert` + pc 0→1→2→3 from the trace), B2 meta-pool, B3 seqlock install +
+  live re-install (version += 2), B4 Mode T/L issue-trace + budget/ledger, B5 block-conflict claim
+  replay, B6 Legacy regression (runs before install; bounded), B7 6-batch release-before-cleaner reuse
+  stress (no `B_INUSE` leak), B8 `B_DROPPED` suffix-drop (the 2→1 terminal-entry shrink triggers a real
+  drop every batch; mark→finalize→release ordering asserted). Note: B8's `reserve_peak > demand` trigger
+  is inherent in the 4-step program (non-terminal demand 2 → terminal-meta demand 1) — no synthetic
+  demand table needed.
+- [x] **Trace instrumentation:** `DeviceConfig.trace` ring (`IssueTraceRing`, 4096 recs) + one shared
+  atomic round index across JobIssuer+SBW, behind `TAPID_TEST_PIPELINE_TRACE`; `pipeline-test` Make
+  target builds all sources single-shot with the flag (coord-e2e pattern). Host readback via
+  `HostScheduler::ReadAgentTrace/ResetAgentTrace`.
 - [x] **Source contract:** `make test-phase5a-step2-source-contracts` checks the frontier helper shape,
   current-step sink-pool decision, non-blocking sink claim, concrete ledger fields, no live scalar permit
   symbols, no unconditional program-path `BufferCleaner`, and explicit cleanup helper.
@@ -329,10 +345,16 @@ linear+boundary design layer, ready to implement.
   pipeline-test datablock-test ARCH=sm_89` green.
 - [x] L20X-4 source/runtime smoke: Step-2 source contract green; `pipeline_test` Gate A 10/10 PASS with
   Gate B TODO; `datablock_test` 12/12 PASS; Phase 4 E2E `--all` PASS and exited 0.
-- [ ] Gate B real device harness and bounded B6 regression remain to implement.
 - [x] 2026-07-01 local Docker compile/contracts: `make docker-test DOCKER_ARCH=sm_89` passed; Docker
   `pipeline_test` Gate A ran 10/10 PASS with Gate B skipped because no GPU driver was exposed.
-- [ ] L20X-4 native runtime re-verification of this 2026-07-01 slice remains to run.
+- [x] **2026-07-03 full Gate B verification on L20X-4** (tar-sync; `make clean` first; `sm_89`):
+  `make docker-test DOCKER_ARCH=sm_89` green + Docker `pipeline_test` Gate A 10/10 (Gate B skips, no
+  GPU); L20X-4 `make clean all pipeline-test datablock-test phase4-e2e ARCH=sm_89` compiled clean;
+  `./build/pipeline_test 0 1 2` → **Gate A 10/10 + Gate B 22/22 PASS, exit 0**; `./build/datablock_test`
+  **12/12 PASS**; `timeout 120s ./build/phase4_e2e_runner 0 1 2 --all` **PASS, exit 0**; Step-2 source
+  contract green (updated to assert the implemented shapes: `EmitPipelineTrace`,
+  `ClaimPipelineSourceTraced`, `DropSurplusReserved`/`FinalizeDroppedReserved`, `B_DROPPED` producer).
+  First run surfaced + fixed the blocking-Legacy-fetch install race (see the resolved review caveat).
 - [ ] Record commit result after local changes are committed (correct node = **L20X-4**).
 
 ## Notes
