@@ -1,6 +1,6 @@
 # Phase 5a · Step 3 — SOP (per-node-kind procedure) (progress)
 
-**Status (2026-06-30): NOT STARTED; ready to implement against the current Step-1/Step-2 substrate.**
+**Status (2026-07-03): NOT STARTED; ready to implement against the current Step-1/Step-2 substrate.**
 Design: [DESIGN_step3_sop.md](DESIGN_step3_sop.md).
 Implementation notes: [IMPLEMENT_step3_sop.md](IMPLEMENT_step3_sop.md).
 **Preconditions:** Step 1 is implemented and GPU-verified. Step 2 has the program/control-plane substrate
@@ -24,20 +24,43 @@ Dependency notes:
 - WorkerOP bodies/descriptors remain Step 4. Step 3 may use a minimal deterministic WorkerOP stub to prove
   the SOP scheduling path, but must not claim real MoE/attention compute coverage.
 
+## Current code audit (2026-07-03)
+
+Checked against source before updating this checklist:
+- [x] Step-2 substrate exists: `BlockClass`, `Step`, `PipelineProgram`, `SetProgramPayload`,
+      `reserve_peak[]`, `DataBlock.pc`, `DataBlock.bound_sb`, and `ReservedSet` are in
+      `include/buffer_types.cuh`.
+- [x] Program-path seam exists: `src/scheduler_daemons.cu` still contains `TODO(STEP3_WORKEROP_STUB)` and
+      synthesizes a one-stage Legacy wheel from `DataBlock.func_type` / `directive_type`.
+- [x] Stage tracking substrate exists: `ScoreBoard` stage arrays, `IsWaitingJobReady`, and
+      `PromoteReadyWaitingJobs` already cover `TileLocal`, `RowStripe`, `CrossStripe`, and `FullBarrier`.
+- [ ] No `SOP` descriptor / `SopFor` / `REGISTER_SOP` code exists yet.
+- [ ] No public `include/tapid/sop.cuh` exists yet.
+- [ ] `Job` is still single-input/single-output and cannot carry Step-3 pre-stamped multi-operand targets.
+- [ ] Program path still uses `d_config.work_pool[stage % work_pool_size]` as implicit scratch instead of
+      SOP-claimed `ReservedSet` scratch.
+- [ ] No Step-3 tests or Makefile targets exist yet.
+
 ## Task checklist
 
 ### A. Types + registry
 - [ ] `SOP` struct (§2): stage list, `n_pingpong`, `n_pinned`, `FetchRule`, `FanoutRule`,
       `WeightSource`, optional/default `CombineRule`.
+- [ ] Add `JobHandlerMode {WORKER, HOST}` to the SOP descriptor as a reserved 5a field; all running 5a SOPs
+      use `WORKER`, and `HOST` remains inert until 5b.
 - [ ] `FetchRule {Single, GatherByKeyWindow}` + `FanoutRule {SingleSink, BulkByDevice, LocalScatter}` (selects wrapper out_mode, Step 4) + `WeightSource {None, RoutedExpert, SharedExpert, DenseWeight}` enums.
 - [ ] `CombineRule` + `CombineKeyRule {SeqKey, TileKey}`/`CombineOp`/`EmitRule {EmitForwardBlock}` for Recombine SOPs.
 - [ ] `OutputPcPolicy {DefaultNext, RecirculateCurrent}` reserved for SOP emit: normal outputs advance to
       `next_pc`; retry/regroup carriers are fresh blocks stamped with the current `pc`.
+- [ ] Document/code-comment `n_pinned` precisely as held work-pool block lifetime, not terminal eligibility
+      and not pinned host memory. If renamed to `n_held`, update DESIGN / IMPLEMENT / PROGRESS together.
 - [ ] `ReadyEmitSelector` hook is explicitly reserved behind `CombineRule.emit`; it is not a
       `FetchRule` variant. It returns ready output blocks plus `OutputPcPolicy`; per-sequence ready rule
       deferred (D3.6); 5a publishes on scoreboard completion.
 - [ ] **Remove `WeightBindKind`** — replaced by `WeightSource` (SOP) + op `n_weights` (Step 4). (resolves D3.2)
 - [ ] SOP registry table (size `MAX_BLOCK_CLASS`) + `__device__ SopFor(BlockClass)` in `func_registry.cuh`.
+- [ ] Prefer a separate `include/sop_registry.cuh` or a clearly separated SOP section; do not collapse SOP
+      lookup into `WorkerDispatch`.
 - [ ] Missing-SOP lookup result is explicit; unavailable SOP is distinguishable from `Legacy`.
 - [ ] Migrate today's global `PipelineDescriptor` into the `Legacy`-class SOP.
 - [ ] Wire the registry per **D3.1 (RESOLVED)** — host-loadable descriptor table; compiled bootstrap entry first (see Decisions log / DESIGN §7).
@@ -46,6 +69,8 @@ Dependency notes:
 
 ### B. JobIssuer — generic driver (NOT a tiling machine; DESIGN §9)
 - [ ] Driver loop: `load SOP → claim block-set → InitScoreboard → for t in ComputeTotalTile(ctx): stamp JobDecoder(t,ctx,claimed) → stamp output pc`.
+- [ ] Replace `TODO(STEP3_WORKEROP_STUB)` in `src/scheduler_daemons.cu`; loaded program nodes must no
+      longer synthesize a one-stage Legacy wheel from `DataBlock.func_type` / `directive_type`.
 - [ ] Strategy hooks lifted out of JobIssuer: `ComputeTotalTile(BatchContext)→count`, `JobDecoder(tile_idx,ctx,claimed)→Job` (op-specific tiling/gather/scatter address math). Legacy SOP's decoder = today's inlined logic.
 - [ ] `ReadyEmitSelector(ctx, claimed)→ready sequences + output blocks + OutputPcPolicy` for Recombine
   emit/re-gather; leave per-sequence mechanics (signal + packing) to phase 5b (D3.6 →
@@ -58,14 +83,26 @@ Dependency notes:
       = host `B_READY`/`B_CLEANED` status-flip (Model B, no handshake). 5a runs WORKER only.
 - [ ] Replace global snapshot read with `SopFor(class)`.
 - [ ] JobIssuer reports SOP-not-available as an error and does not silently run `Legacy` or publish a sink.
+- [ ] Extend `Job` from current single `input`/`output` fields to pre-stamped operand/target fields needed
+      by Step 4 (`in[]`, `wt[]`, output target refs/locality/out_mode, sidecar refs, `transpose_b`) while
+      keeping JobQueue POD/simple.
+- [x] **Job target-storage decision (2026-07-03):** keep `Job` compact. Per-device output refs live in
+      batch/scoreboard state (`ScoreBoard`/`ReservedSet`-adjacent target table); `Job` carries small target
+      indices/tags plus pre-stamped operands. Do not duplicate ≤`N_DEVICES` refs into every queued job.
 - [ ] **All-or-nothing block-set claim** at issue: `n_pingpong` scratch + `n_pinned` + sink(s); release+retry on partial.
+- [ ] Mid-pipeline SOP block-set claim indexes `this_buffer_in->bound_sb->reserved_set`; it never decrements
+      a fresh global budget after entry admission.
 - [ ] Ping-pong = modulo over **claimed scratch** (`claimed_scratch[stage % n_pingpong]`, replaces `ibuf[stage%3]`).
+- [ ] Delete program-path scratch fallback to `d_config.work_pool[stage % d_config.work_pool_size]`.
 - [ ] PINNED = held source (residual); recycle only after consuming stage.
 - [ ] `fetch(SOP.fetch)` hook — `Single` impl now; `GatherByKeyWindow` stub → 5b.
 - [ ] `fanout(SOP.fanout)` → stamps job `out_mode` — `SingleSink`/`WriteLocal` impl now; `BulkByDevice`/`LocalScatter` stub → Step 4 + 5b.
 - [ ] **Fan-out three-tier (DESIGN §9):** SOP = locality **class** (`FanoutRule`); Job = resolved dst `{local|intra_node|inter_node}` + targets (JobDecoder fills); WorkerOp wrapper = **transport** (P2P/RDMA/UB). Transport never in SOP or JobIssuer.
 - [ ] `BulkByDevice` destination refs: JobIssuer claims one remote `DataBlock` per used destination device;
   empty destinations are explicit null/unused refs, not zero-job scoreboards.
+- [ ] Split decomposition support is budget-honest: if a developer chooses `Router -> Dispatch` rather than
+      fused route-then-write, the later layer-shape template must declare that ordering and its own
+      per-fragment demand; no split path may borrow a fused template budget.
 - [ ] **No Join-role claim (D1.15 dropped):** the Recombine accumulator is claimed as an ordinary sink
       (`B_CLEANED→B_FILLING`), published `B_READY` on scoreboard completion. No retain-policy stamping.
 - [ ] `InitScoreboard` driven by the selected SOP.
@@ -86,6 +123,8 @@ Dependency notes:
       contains `TODO(STEP3_WORKEROP_STUB)`, uses `SopFor(node_kind)`, keeps SOP registry separate from
       WorkerDispatch, preserves `StageDirective.func` as `FuncType`, and rejects test SOPs that bypass
       public `tapid/sop.cuh` / `REGISTER_SOP`.
+- [ ] Gate A also rejects program-path scratch fallback to `d_config.work_pool[stage % d_config.work_pool_size]`
+      and requires a missing-SOP error string/path.
 - [ ] **Gate B `sop_test` descriptor/registry:** SOP_A (1-stage, `Single`/`SingleSink`) +
       SOP_B (2-stage `RowStripe`, 1 ping-pong scratch) are defined through `REGISTER_SOP`; class→SOP
       selection; missing lookup distinct from `Legacy`.

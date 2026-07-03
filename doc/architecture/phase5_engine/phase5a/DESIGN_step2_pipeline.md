@@ -993,7 +993,10 @@ the already-converged MoE dispatch pattern (Step-1 `ScoreBoard.recv_blocks[]` re
    flip** restores its mirror credit.
 
 **Impact.** Budgets are **receiver-local; no global cross-device counter exists.** Suffix-max values are
-program metadata (globally known, static); budgets are per-device. Unblocks the `recv_blocks[]` reserved
+program metadata (globally known, static); budgets are per-device. *(Host-side derivation owner, decided
+2026-07-03: `load_model` computes the suffix-max over the concatenated whole program from each SOP's
+declared block-set; layer-shape templates return per-fragment demand only — see DESIGN_step6 §2.6/§3.1.
+Ownership annotation above this contract; the reservation semantics here are unchanged.)* Unblocks the `recv_blocks[]` reserved
 ABI (buffer_types.cuh:491) with a depth + lane partition; no new remote atomic.
 
 ### 5.8.2 Land ≠ Run — the two-gate discipline

@@ -1,6 +1,6 @@
 # Phase 5a · Step 6 — SDKs and APIs progress
 
-**Status (2026-06-30): PARTIAL API substrate landed through Steps 1/2; registry SDKs not started.**
+**Status (2026-07-03): PARTIAL API substrate landed through Steps 1/2; registry SDKs not started.**
 Design: [DESIGN_step6_sdk_n_apis.md](DESIGN_step6_sdk_n_apis.md).
 Implementation notes: [IMPLEMENT_step6_sdk_n_apis.md](IMPLEMENT_step6_sdk_n_apis.md).
 **Blocked on for full completion:** Steps 3 (SOP), 4 (WorkerOP), and 5 (RequestOP/GrantOP/CoordTrigger)
@@ -15,6 +15,12 @@ Current code-backed partials:
   terminal CAS claim, `token_id`/`pc` stamping), but no public `feed`/`gather` facade yet.
 - `REGISTER_SOP`, `REGISTER_WORKER_OP`, coordination registration macros, shared registrar plumbing, and
   `sdk-test` are not implemented.
+- `include/tapid/pipeline.cuh` still carries an older comment that describes model building as authoring a
+  program and calling `set_program`; implementation must treat that as stale wording. Current DESIGN:
+  production model loading goes through `load_model` + registered layer-shape templates; the builder and
+  `SetProgram` are internal mechanisms and test-gate tools.
+- `REGISTER_LAYER_SHAPE`, tensor-naming adapter registry, `TapidRuntime`, `load_model`, public
+  `feed`/`gather`, and `runtime_api_test` are not implemented.
 
 ## Task checklist
 
@@ -30,7 +36,8 @@ Current code-backed partials:
   folded-section helpers for `SetProgram` payloads. **Not a public per-model API surface (2026-07-01,
   DESIGN D6.7)** — called only by layer-shape templates and test gates.
 - [ ] `include/tapid/layer_shape.cuh` (new, 2026-07-01) — `REGISTER_LAYER_SHAPE`, `LayerShapeId`, template
-  body/budget function signatures (DESIGN §2.6).
+  body/budget function signatures (DESIGN §2.6). Template budget callback returns per-fragment demand;
+  `load_model` computes whole-program `reserve_peak[]`.
 - [ ] Host runtime API header — model load (derives Pipeline via layer-shape templates), coordination
   control, config update, feed/gather. No standalone `set_program` entry point.
 
@@ -74,15 +81,20 @@ Current code-backed partials:
 ### F. Runtime APIs
 
 - [ ] `load_model(manifest)` validates registered SOPs/WorkerOPs, tensor descriptors, dtype/shape, and
-  `WeightPool` capacity, **and** resolves `manifest.layer_shapes[]` against the layer-shape template
-  registry to derive + install the Pipeline program (2026-07-01, DESIGN §3.1/D6.7-D6.9).
+      `WeightPool` capacity, **and** resolves `manifest.layer_shapes[]` against the layer-shape template
+      registry to derive + install the Pipeline program (2026-07-01, DESIGN §3.1/D6.7-D6.9).
+- [ ] `load_model` concatenates all layer-shape fragments/tails and computes the global `reserve_peak[]`
+      suffix-max over the whole program (2026-07-03, D6.10). Layer-shape templates provide per-fragment
+      demand only.
 - [x] `SetProgram` (device command) loads runtime Pipeline data with group quiesce/drain semantics through
-  `HostScheduler::set_program`. **Superseded as a public per-model facade (2026-07-01):** no
+      `HostScheduler::set_program`. **Superseded as a public per-model facade (2026-07-01):** no
   `set_program(program)` method ships on `TapidRuntime`; it is called only from `load_model`'s layer-shape
   template resolution and from test gates.
 - [x] Pipeline builder helpers construct `SetProgramPayload` as runtime data, not SDK registration; now an
   internal mechanism only (DESIGN §3.2).
 - [ ] Layer-shape template registry (`REGISTER_LAYER_SHAPE`, host-only, IMPLEMENT §M2.5) — not started.
+- [ ] Split-decomposition guard: a split `Router -> Dispatch` layer-shape template has its own
+      body+demand pair; it cannot reuse a fused route-then-write template budget.
 - [ ] Deployment layout is load-time declared in program/SOP/deployment metadata, not auto-detected.
 - [ ] `enable_coord`, `disable_coord`, and `update_coord_params` update the enabled-coordination table.
 - [x] `update_config` remains distinct from compile-time config and updates live `RuntimeConfig` fields.
@@ -107,9 +119,12 @@ Current code-backed partials:
 - [ ] `tests/sdk_dropin_layer_shape_test.cu` (new, 2026-07-01) — brand-new layer-shape template TU includes
   only `tapid/layer_shape.cuh`; a manifest naming it by id produces a valid `steps[]` fragment + budget
   derivation without editing `load_model`.
+- [ ] `tests/sdk_dropin_layer_shape_test.cu` also asserts `load_model` computes whole-program suffix-max
+      after concatenation, not inside a fragment callback.
 - [ ] `tests/sdk_boundary_lint.sh` — private core header include fails.
 - [ ] Runtime API smoke test covers `load_model` (including derived program install), `update_config`,
   coordination enable/disable/retune, feed, and gather. No standalone `set_program` call.
+- [ ] Negative load tests fail explicitly for missing layer-shape template and illegal derived budget.
 - [ ] Dogfood regression: identity SOP, FFN WorkerOPs, `ExpertShare`, and at least one layer-shape template
   pass Step-3/4/5/6 gates through the SDK path.
 - [ ] `Makefile` target `sdk-test`.
@@ -137,3 +152,6 @@ Current code-backed partials:
   (`DenseDecoderLayer`, `MoeEpDecoderLayer`, ...), not one entry per named model.
 - D6.9 **decided: tensor-naming adapter and layer-shape template are separate registries** — different
   granularities, both invoked from `load_model`.
+- D6.10 **decided: layer-shape template returns per-fragment demand; `load_model` owns global
+  `reserve_peak[]` suffix-max** — fragments cannot compute suffix-max because entry reservation spans the
+  remaining full program across fragment boundaries.

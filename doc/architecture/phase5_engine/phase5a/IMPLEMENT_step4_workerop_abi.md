@@ -11,9 +11,24 @@ change against the design.
 **OVERVIEW.md is the architectural source of truth.** Naming/structure changes forced by implementation
 reality update *these step docs*; reconciling OVERVIEW itself is a separate later doc-sync pass.
 
-> **Status (2026-06-23): DESIGN captured, implementation not started.** The first client is the fused
+> **Status (2026-07-03): DESIGN captured, implementation not started.** The first client is the fused
 > 2-stage `ExpertFFN` path: `GateUpSwiGLU` then `Down`, driven through `TileCtx`,
 > `KernelDescriptor`, and the Tier-1 WorkerOp dispatch.
+
+## 0. Current code audit (2026-07-03)
+
+- `src/workers.cu` still calls `FindExpertById` inside `PersistentCore`, then calls
+  `WorkerDispatch(s_j.func_type, &s_j, expert_head, t)`. This is the exact worker-side semantic lookup
+  Step 4 must remove after Step 3 stamps operands.
+- `include/func_registry.cuh` is still a direct `switch(FuncType)` over legacy kernel signatures. There is
+  no `KernelDescriptor`, `DescriptorFor`, `TileCtx`, `WorkerBody`, `REGISTER_WORKER_OP`, or unavailable
+  WorkerOP sentinel.
+- `Job` still carries only one `input` pointer and one `output` pointer. The Step-4 ABI depends on Step 3
+  extending it with pre-stamped operands/targets before `BuildTileCtx` can be real.
+- Completion accounting is already centralized enough to preserve: worker success calls `MarkJobFinished`,
+  which bumps per-stage row/col/tile and flat counters; SBW still owns final `B_READY` publication.
+- Existing kernels still write through `job->output`-style pointers. Step 4 must make `ctx.out()` and the
+  emission helpers the only body-visible output paths.
 
 ## Architectural Correspondence
 
@@ -84,6 +99,12 @@ Failure boundary:
   2026-06-25) and sets tile bounds, runtime `K/N` from `dim_rule`, params, and `ThreadLayout`. The only
   execute-time residuals are `LocalScatter`'s per-row slot (atomic `count`) + transport-primitive invocation
   from the stamped locality/target.
+- [ ] Treat the wrapper as same-CTA ABI code, not a post-body copy phase. `BuildTileCtx` resolves
+  pre-stamped refs before the body; after the body, the wrapper only does completion accounting. SBW keeps
+  the system-scope fence + `B_READY` flip.
+- [ ] Add named `TileCtx` helper methods from DESIGN §3: `ctx.out()`, `ctx.emit_row(dst_ref,row,DestRoute)`,
+  `ctx.out_ref_for_device(dev)`, `ctx.set_route(row,DestRoute)`, and `ctx.route(in_idx,row)`. Under the
+  P2P branch these inline to pointer arithmetic, a store, `valid[offset]=1`, and sidecar copy.
 - [ ] If descriptor/body lookup fails, report WorkerOP-not-available through worker status/error handling
   and do not mark the job as successfully done.
 - [ ] Remove fixed-output writes from compute bodies; bodies write `ctx.out()`.
@@ -92,11 +113,14 @@ Failure boundary:
   and output targets. The worker only reads/materializes them and invokes the writer/transport.
 - [ ] Route `WriteLocal` through the wrapper in Step 4; leave `WriteRemote` and `LocalScatter` stubs for
   Step-5 channel + 5b dispatch work.
-- [ ] Confirm static local/remote writes are direct body writes; `LocalScatter` uses wrapper-side local row
-  placement plus core `MoveRow`, not a generic scratch-copy path.
+- [ ] Confirm static local/remote writes are direct body writes; `LocalScatter`/`BulkByDevice` row fanouts
+  call the in-body TileCtx emission helpers. There is no "body writes SMEM, wrapper copies HBM later" phase.
 - [ ] Keep reservation strategy out of WorkerOp: SOP/JobIssuer/JobDecoder own destination block claims
   (MoE `BulkByDevice` = one reception block per **used** destination device today; future SOPs may declare
   finer bucket/window/host-staged strategies).
+- [ ] For future message-fabric transports, make `ctx.out()` resolve to either the final peer address
+  (load/store fabric, zero-copy) or a local send-staging block plus post-body send descriptor
+  (message fabric). The body remains unchanged.
 
 ### E. Tests
 - [ ] FFN-via-ABI: drive `GateUpSwiGLU` then `Down` through ctx + descriptor + Tier-1 dispatch on a small

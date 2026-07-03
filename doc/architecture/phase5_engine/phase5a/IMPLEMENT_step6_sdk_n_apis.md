@@ -6,7 +6,7 @@
 Step 6 turns the Step-3/4/5 Tier-1 tables and host-command surfaces into public TAPID SDK/API boundaries.
 This document is intentionally mutable: it names files, migration order, tests, and current-code cleanup.
 
-> **Status (2026-06-30): PARTIAL API substrate has landed through Steps 1/2; registry SDKs are still not
+> **Status (2026-07-03): PARTIAL API substrate has landed through Steps 1/2; registry SDKs are still not
 > implemented.** Step 1 provides the terminal/work-pool substrate and the host feeder/drain path that future
 > `feed`/`gather` wrappers will hide. Step 2 has already pulled forward a minimal runtime API/helper surface:
 > `include/tapid/pipeline.cuh` `PipelineBuilder`, `SetProgramPayload`, `HostScheduler::set_program`,
@@ -32,6 +32,10 @@ Already landed before Step 6:
   `HostScheduler`/IPC details is still Step-6 work.
 - **Compile-time config surface pieces (Steps 1/2):** `MAX_BLOCK_CLASS`, `MAX_PROGRAM_STEPS`, `INVALID_PC`,
   `MAX_SECTION_STEPS`, `MAX_PROGRAM_SECTIONS`, and `K_MAX_STUB` exist in `include/config.cuh`.
+- **Current caveat:** `include/tapid/pipeline.cuh` still has an older comment saying "Building a model =
+  author the program + load it via set_program." The code is still usable as an internal builder, but the
+  public contract is now DESIGN §3.2/D6.7: production model loading goes through `load_model` +
+  layer-shape templates, not freehand model-author program assembly.
 
 Not landed yet:
 - `include/tapid/registry.cuh`, `include/tapid/sop.cuh`, `include/tapid/worker_op.cuh`, and
@@ -40,6 +44,8 @@ Not landed yet:
   `REGISTER_GRANT_OP`, and `REGISTER_COORD_PROTOCOL` in code.
 - Shared registrar collection/upload, `g_sops`/`g_worker_ops`/coord tables, registry completeness validation,
   `sdk-test`, and public runtime API facade headers.
+- `include/tapid/layer_shape.cuh`, `REGISTER_LAYER_SHAPE`, host `g_layer_shapes[]`, tensor-naming adapter
+  registry, `TapidRuntime`, `load_model`, `feed`/`gather` facade, and `runtime_api_test`.
 
 ## 1. Implementation shape
 
@@ -177,10 +183,11 @@ Implementation routing:
 
 - `load_model` resolves the tensor-naming adapter for `manifest.tensor_map`, fills `WeightPool` +
   `TensorDesc`; separately resolves each `manifest.layer_shapes[i].shape` against the layer-shape template
-  registry (§M2.5), calls the template with `{params, placement}` to get a `steps[]` fragment + budget
-  derivation, assembles the full program via `tapid/pipeline.cuh`'s `PipelineProgramBuilder`, builds
-  `SetProgramPayload`, uses the host command path, waits for acknowledgement, and updates the host-side
-  accepted snapshot only after success.
+  registry (§M2.5), calls the template with `{params, placement}` to get a `steps[]` fragment + **per-fragment
+  demand**; concatenates the full program via `tapid/pipeline.cuh`'s `PipelineProgramBuilder`; computes the
+  global `reserve_peak[]` suffix-max over the concatenated whole program; builds `SetProgramPayload`; uses
+  the host command path; waits for acknowledgement; and updates the host-side accepted snapshot only after
+  success.
 - `enable_coord` / `disable_coord` / `update_coord_params` write the enabled-coordination control table
   through host commands.
 - `update_config` reuses the existing `UpdateConfig` command and validates fields.
@@ -195,15 +202,24 @@ enum class Plane : uint8_t { Sop, WorkerOp, CoordTrigger, RequestOp, GrantOp, Co
 
 struct LayerShapeEntry {
     Steps (*body)(const void* params, const Placement&);
-    BoundaryBudget (*budget)(const void* params, const Placement&);
+    BoundaryBudget (*budget)(const void* params, const Placement&); // returns per-fragment demand
 };
 
 __host__ LayerShapeEntry g_layer_shapes[MAX_LAYER_SHAPE];   // host-resident; templates run on the host
 ```
 
-No device symbol is required — a layer-shape template is pure host logic producing `steps[]`/budget data,
-consistent with "Pipeline is data, not code." `InitRegistries()` (M2) also validates `g_layer_shapes`
-completeness for any `LayerShapeId` a loaded manifest references.
+No device symbol is required — a layer-shape template is pure host logic producing `steps[]` plus local
+boundary-demand data, consistent with "Pipeline is data, not code." `InitRegistries()` (M2) also validates
+`g_layer_shapes` completeness for any `LayerShapeId` a loaded manifest references.
+
+Budget ownership from DESIGN §2.6/D6.10:
+- Template owns per-fragment demand: each emitted node's declared block-set, cross-boundary recv-ring
+  depths, and carve-out hints.
+- `load_model` owns global suffix-max: after all fragments/tails are concatenated, compute `reserve_peak[pc]`
+  over the whole `steps[]` array. A fragment cannot know this because the entry reservation spans the full
+  remaining program across fragment boundaries.
+- The body+budget pair is atomic by `LayerShapeId`: a split `Router -> Dispatch` decomposition must have its
+  own template/demand derivation and cannot borrow a fused route-then-write template's budget.
 
 ### M6 — Compile-time config surface
 
@@ -235,9 +251,9 @@ If `include/tapid/config.cuh` is carved, it should forward/include the canonical
 | `tests/sdk_dropin_workerop_test.cu` | New WorkerOP TU includes only `tapid/worker_op.cuh`; runs through registry table. |
 | `tests/sdk_dropin_sop_test.cu` | New SOP TU includes only `tapid/sop.cuh`; Pipeline step resolves without `JobIssuer` edit. |
 | `tests/sdk_dropin_coord_test.cu` | Trigger + RequestOP + GrantOP + protocol register; enablement drives request/grant lifecycle. |
-| `tests/sdk_dropin_layer_shape_test.cu` | New layer-shape template TU includes only `tapid/layer_shape.cuh`; a manifest referencing it by id produces a valid `steps[]` fragment + budget derivation. |
+| `tests/sdk_dropin_layer_shape_test.cu` | New layer-shape template TU includes only `tapid/layer_shape.cuh`; a manifest referencing it by id produces a valid `steps[]` fragment + per-fragment demand. |
 | `tests/sdk_boundary_lint.sh` | Developer TU including private core headers fails. |
-| `tests/runtime_api_test.cu` | `load_model` (including derived program install), `update_config`, enable/disable coord, feed/gather smoke. No standalone `set_program` call. |
+| `tests/runtime_api_test.cu` | `load_model` (including derived whole-program suffix-max + program install), `update_config`, enable/disable coord, feed/gather smoke. No standalone `set_program` call. |
 | Existing Step-3/4/5 tests | In-tree dogfood keeps behavior unchanged after registry conversion. |
 
 ### Manual/node checks
@@ -248,6 +264,8 @@ If `include/tapid/config.cuh` is carved, it should forward/include the canonical
   - missing SOP;
   - missing WorkerOP;
   - unregistered coordination condition/type;
+  - missing layer-shape template;
+  - layer-shape fragment whose demand cannot produce a legal whole-program `reserve_peak`;
   - `MAX_ENABLED_COORDS` overflow;
   - `K_max < 1` once Step 3 computes real block-set demand.
 

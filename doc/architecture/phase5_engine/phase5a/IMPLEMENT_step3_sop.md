@@ -11,7 +11,7 @@ change against the design.
 **OVERVIEW.md is the architectural source of truth.** Naming/structure changes forced by implementation
 reality update *these step docs*; reconciling OVERVIEW itself is a separate later doc-sync pass.
 
-> **Status (2026-06-30): DESIGN captured, implementation not started; Step 1 is frozen and Step 2 is
+> **Status (2026-07-03): DESIGN captured, implementation not started; Step 1 is frozen and Step 2 is
 > source-landed enough to expose the Step-3 seam.** Current code still runs loaded `PipelineProgram` nodes
 > through `TODO(STEP3_WORKEROP_STUB)` in JobIssuer: one legacy single-op wheel is synthesized from the
 > `DataBlock` compatibility fields instead of dispatching through `SopFor(node_kind)`. Step 3 starts by
@@ -21,6 +21,50 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > Step-4-compatible WorkerOP body/stub, enough to prove JobIssuer->SOP->scoreboard->worker integration
 > without waiting for real MoE WorkerOP math. Test SOPs must enter through the designed SOP SDK surface,
 > not by hand-patching private registry tables.
+
+## 0. Current code audit (2026-07-03)
+
+Use this audit as the starting map for the refactor. It is source-backed against the current checkout, not
+an inferred status from older progress docs.
+
+### Already landed and reusable
+
+- `include/buffer_types.cuh` already has the Step-2 flat program ABI: `BlockClass`, `Step`,
+  `PipelineProgram`, `SetProgramPayload`, and `PipelineProgram::reserve_peak[]`.
+- `DataBlock` already carries the Step-1/2 substrate fields Step 3 must reuse: `pool_id`, `BlockRef`
+  metadata, `slot_epoch`, `block_class`, `layer_idx`, `pc`, `bound_sb`, travelling sidecars, `valid`, and
+  legacy compatibility fields `func_type`/`directive_type`.
+- `ReservedSet` exists on `ScoreBoard` and is wired by Step 2. Entry sources bind it with
+  `BindEntryReservedSet`; mid-pipeline sources reuse it with `BindMidReservedSet`; suffix drop uses
+  `DropSurplusReserved`. Step 3 must index this bound ledger instead of adding a fresh mid-pipeline global
+  claim.
+- `ScoreBoard` is already stage-indexed: `stage_jobs_expected[]`, `stage_jobs_finished[]`,
+  `stage_row_finished[][]`, `stage_col_finished[][]`, `stage_tile_done[][]`, and `stage_snapshot[]` exist.
+  `IsWaitingJobReady` and `PromoteReadyWaitingJobs` already implement the M4/M5 shape for `TileLocal`,
+  `RowStripe`, `CrossStripe`, and `FullBarrier`.
+- `FetchBuffer`, `ClaimPipelineSource`, `ClaimPipelineSink`, `StampOutputPc`, budget admit/release trace,
+  `SetProgram`, and `PipelineBuilder` are the Step-2 host/device substrate Step 3 should reuse.
+
+### Not landed and must be built here
+
+- There is no `SOP` descriptor, `FetchRule`, `FanoutRule`, `WeightSource`, `CombineRule`,
+  `OutputPcPolicy`, `JobHandlerMode`, or `SopFor(BlockClass)` lookup in code.
+- `include/tapid/sop.cuh` does not exist. No public `REGISTER_SOP` path exists.
+- `include/func_registry.cuh` is still only `WorkerDispatch(FuncType, Job*, float*, ThreadLayout)` plus an
+  obsolete empty `REGISTER_WORKER` placeholder. Do not hide SOP lookup inside this switch.
+- The JobIssuer program path still enters `TODO(STEP3_WORKEROP_STUB)` and synthesizes a one-stage Legacy
+  wheel from `this_buffer_out->func_type` / `directive_type`; this is the main Step-3 replacement point.
+- `ComputeTotalTile` and `JobDecoder` are fixed 2-D helpers over `(n_row,n_col,ROW_DIM,COL_DIM)`. They are
+  not SOP-selected hooks and do not receive `BatchContext`, claimed blocks, `node_kind`, or layer/weight
+  metadata.
+- `Job` is still single-input/single-output and carries only `input`, `output`, `func_type`,
+  `directive_type`, `expert`, and tile bounds. It cannot yet carry pre-resolved `in[]`, `wt[]`, output refs,
+  locality, out-mode, sidecar refs, or `transpose_b`.
+- Inter-stage scratch still indexes `d_config.work_pool[(stage - 1) % work_pool_size]` /
+  `d_config.work_pool[stage % work_pool_size]`; Step 3 must replace that with `claimed_scratch[]` from the
+  bound `ReservedSet`.
+- Missing-SOP is not representable. A bad `node_kind` can only fall into the legacy program stub today.
+- No `sop-test`, `test-phase5a-step3-source-contracts`, or Step-3 Makefile target exists.
 
 ## Architectural Correspondence
 
@@ -80,20 +124,134 @@ Failure boundary:
   `TileLocal`, `RowStripe`, `CrossStripe`, and `FullBarrier`. Step 3 should test that SOP-driven
   `StageDependency` values reach this path, not reimplement a dependency daemon.
 
+## Refactor sequence against current code
+
+This is the implementation order the coding refactor should follow. Each slice should leave the repo
+compilable or have a source-only gate that proves the intended seam while the next slice fills runtime code.
+
+### 1. Carve public SOP descriptor types first
+
+- Add `FetchRule`, `FanoutRule`, `WeightSource`, `JobHandlerMode`, `CombineKeyRule`, `CombineOp`,
+  `EmitRule`, `OutputPcPolicy`, `CombineRule`, and `SOP` in a private-compatible location first
+  (`include/buffer_types.cuh` is acceptable for the bring-up because `StageDirective` and `BlockClass`
+  already live there).
+- Add `include/tapid/sop.cuh` as the public authoring header. Initially it may re-export the descriptor
+  types and define a minimal compile-time `REGISTER_SOP` macro that feeds a static table; it must not
+  expose scheduler, scoreboard, queue, or pool internals.
+- Include the DESIGN naming clarification in code comments: `n_pinned` means held work-pool block lifetime,
+  not terminal pool and not pinned host memory. If the coding pass renames it to `n_held`, update DESIGN /
+  IMPLEMENT / PROGRESS together.
+
+### 2. Add lookup without touching JobIssuer behavior yet
+
+- Add `include/sop_registry.cuh` or a SOP-specific section in `include/func_registry.cuh` with:
+  `struct SopLookup { const SOP* sop; bool available; };` and `__device__ SopLookup SopFor(BlockClass)`.
+- Populate `Legacy`, `TestA`, and `TestB` through public `REGISTER_SOP` entries in test/developer TUs.
+  `Legacy` should mirror today's `PipelineDescriptor` behavior so old no-program paths can coexist during
+  the transition.
+- Missing entries must return an unavailable sentinel, never `Legacy`.
+- Keep Worker dispatch separate. `WorkerDispatch` remains Step-4/Tier-1 compute dispatch until WorkerOP
+  registry conversion.
+
+### 3. Extend `Job` only enough to carry pre-stamped operands
+
+- Replace the single `input`/`output` assumption with fixed-cap POD arrays sized for the Step-4 ABI bring-up,
+  for example `in[MAX_JOB_INPUTS]`, `wt[MAX_JOB_WEIGHTS]`, and `out_targets[MAX_JOB_OUTPUT_TARGETS]`.
+  Keep legacy aliases or wrappers temporarily if needed to preserve existing kernels during the slice.
+- Add `out_mode`, locality/transport tag, optional `BlockRef` output refs, sidecar refs, and
+  `transpose_b`. These are implementation fields required by DESIGN §5 and Step-4 `TileCtx`; they should
+  stay POD so JobQueue layout remains simple.
+- Do not resolve weights in workers. Move `FindExpertById`-style semantic lookup to the Step-3 decoder path
+  and let Step 4 delete the worker-side call once `TileCtx` lands.
+
+### 4. Lift legacy tiling into SOP hooks
+
+- Rename the current fixed helpers to Legacy-specific implementations, e.g.
+  `LegacyComputeTotalTile(BatchContext, SOP, source, sink)` and
+  `LegacyJobDecoder(tile_idx, BatchContext, claimed_blocks, Job*)`.
+- Add hook ids or a closed switch selected by `FetchRule`/`FanoutRule` for 5a. Do not add model-specific
+  branches for MoE, attention, or TP inside JobIssuer.
+- First implemented hook pair: `Single` + `SingleSink` for `Legacy`/`TestA`/`TestB`.
+- Stub hook pairs must return explicit unavailable/deferred results. `GatherByKeyWindow`, `BulkByDevice`,
+  `LocalScatter`, `ReadyEmitSelector`, and `HOST` handler are reserved capability unless their gate is added
+  in this step.
+
+### 5. Replace the program-path stub in JobIssuer
+
+For `frontier.program_path`, replace the `TODO(STEP3_WORKEROP_STUB)` block with:
+
+1. Read `node_kind = frontier.step.node_kind`.
+2. `lookup = SopFor(node_kind)`.
+3. If unavailable: set daemon/status error with a message equivalent to "SOP not available"; release any
+   claimed budget/sink through the existing failure path; do not enqueue jobs; do not publish a sink.
+4. Claim/index the SOP block-set:
+   - entry source: bind the pre-reserved `ReservedSet` and mark roles for source, sink, scratch/spares;
+   - mid-pipeline source: recover `this_buffer_in->bound_sb`, index the existing `ReservedSet`, and never
+     decrement a new global budget;
+   - `n_pinned` means held source/intermediate role in the work pool only.
+5. Initialize the scoreboard from the SOP stage list and runtime `BatchContext` counts.
+6. Issue jobs by calling SOP-selected `ComputeTotalTile` / `JobDecoder`; enqueue stage 0 to `JobQueue` and
+   later stages to `waiting_list`, preserving M1 eager + tile-gated behavior.
+7. Stamp output `pc` through Step-2 `StampOutputPc` only for produced carriers. SOP-level
+   `OutputPcPolicy::RecirculateCurrent` is reserved until a running Recombine/regroup client exists.
+
+### 6. Remove global scratch-ring indexing from the program path
+
+- Replace `d_config.work_pool[stage % work_pool_size]` use with claimed scratch refs derived from the bound
+  `ReservedSet`.
+- `n_pingpong == 0` is legal for a one-stage `SingleSink` SOP.
+- Stage `s` intermediate output uses `claimed_scratch[s % n_pingpong]`; final stage uses the claimed sink.
+- Add a source contract that fails on program-path references to `TODO(STEP3_WORKEROP_STUB)` and
+  `d_config.work_pool[stage % d_config.work_pool_size]`.
+
+### 7. Keep Step-4 and Step-6 seams explicit
+
+- Step 3 may use a minimal deterministic WorkerOP stub only to prove the SOP scheduling path. It must not
+  claim the full WorkerOP ABI is implemented.
+- Test SOPs must include `tapid/sop.cuh` and use `REGISTER_SOP`. Private table mutation is not an
+  acceptable gate shortcut.
+- Layer-shape templates (Step 6) are not required to run Step 3, but any split decomposition introduced here
+  must carry its own template id and budget derivation later; do not reuse a fused template's budget for a
+  split `Router -> Dispatch` ordering.
+
 ## File-Level Edit Plan
 
 | File | Change |
 |------|--------|
-| `include/buffer_types.cuh` | Add `SOP`, `FetchRule`, `FanoutRule`, `WeightSource`, `CombineRule`, `CombineKeyRule`, `CombineOp`, `EmitRule`, and `OutputPcPolicy`; retain `StageDirective.func` as `FuncType`. |
+| `include/buffer_types.cuh` | Add `SOP`, `FetchRule`, `FanoutRule`, `WeightSource`, `JobHandlerMode`, `CombineRule`, `CombineKeyRule`, `CombineOp`, `EmitRule`, and `OutputPcPolicy`; retain `StageDirective.func` as `FuncType`; extend `Job` with pre-stamped operands/targets while preserving POD queue layout. |
 | `include/tapid/sop.cuh` (new) | Public Step-3 SOP SDK header: re-export public descriptor enums/types as needed, define the minimal `REGISTER_SOP` macro/helper shape, and keep developer SOP TUs away from private scheduler/scoreboard/pool headers. |
-| `include/func_registry.cuh` or a new `include/sop_registry.cuh` | Add SOP registry table + `SopFor(BlockClass)` lookup; keep it separate from WorkerDispatch even if both are included by JobIssuer. |
-| `src/scheduler_daemons.cu` | JobIssuer selects `SopFor(node_kind)`; reports unavailable SOP as an error; claims the SOP block-set all-or-nothing; uses claimed ping-pong scratch; stamps jobs through `ComputeTotalTile`, `JobDecoder`, fetch/fanout hooks, and the reserved `ReadyEmitSelector` hook; initializes ScoreBoard from SOP. |
+| `include/sop_registry.cuh` (new) or SOP section in `include/func_registry.cuh` | Add SOP registry table + `SopFor(BlockClass)` lookup; keep it separate from WorkerDispatch even if both are included by JobIssuer. |
+| `src/scheduler_daemons.cu` | JobIssuer selects `SopFor(node_kind)`; reports unavailable SOP as an error; indexes the bound `ReservedSet` for the SOP block-set; uses claimed ping-pong scratch; stamps jobs through SOP-selected `ComputeTotalTile`, `JobDecoder`, fetch/fanout hooks, and the reserved `ReadyEmitSelector` hook; initializes ScoreBoard from SOP. |
 | host command path | Add register/load SOP command only after the compiled bootstrap table is green; descriptor ABI should remain compatible with the later host-loadable table. |
 | `tests/sop_test.cu` (new) | Device/unit gate for SOP registry, descriptor validation, block-set claim, scoreboard init, dependency predicates, and unavailable-SOP error behavior. |
 | `tests/phase5a_step3_source_contracts.sh` (new) | Source contract that proves JobIssuer no longer contains the Step-3 legacy program stub, that `SopFor` is used on the program path, and that missing SOP is explicit. |
 | `Makefile` | Add `sop-test` and `test-phase5a-step3-source-contracts` targets, matching the Step-1/Step-2 gate style. |
 
 ## Implementation Tasks
+
+### A0. ABI pin-downs — fix BEFORE coding (added 2026-07-03)
+
+Cross-file commitments an implementer would otherwise invent mid-flight. Each is a pin-down, not a design
+question — the design already constrains the shape; pick and record the concrete values here/in code.
+
+- [ ] **Final `Job` struct shape.** Pin: `MAX_JOB_IN` / `MAX_JOB_WT` arities for the `in[]`/`wt[]`
+  extension (attention needs 2 inputs; FFN needs up to 3 weights); the output-ref + locality-tag fields —
+  including where the ≤`N_DEVICES` per-device refs for the `BulkByDevice` stub live (Job vs
+  `ScoreBoard.recv_blocks[]` with the Job carrying an index — DESIGN §3 allows either; recommend
+  scoreboard-resident refs + Job index to keep `Job` small); `transpose_b`. **Check `sizeof(Job)` against
+  the host-command payload constraint that bit Step 2 (296 ≤ 328) and any queue-slot sizing.**
+  **Decision (2026-07-03): accepted.** Keep `Job` compact: per-device output refs live in batch/scoreboard
+  state (`ScoreBoard`/`ReservedSet`-adjacent target table), and `Job` carries small target indices/tags plus
+  pre-stamped operand pointers/refs. Do not duplicate ≤`N_DEVICES` target refs into every queued job.
+- [ ] **`BatchContext` hook-facing shape.** `BatchContext` already exists in `include/buffer_types.cuh`
+  with `seq_len`, `batch_size`, and `n_tokens_per_expert[]`, but the current fixed 2-D helpers do not use
+  it. Pin the hook-facing fields for `ComputeTotalTile(BatchContext)` and
+  `JobDecoder(t, BatchContext, claimed)` now: 5a needs row/dim inputs plus the reserved
+  `n_tokens_per_expert[]` slot (unused until 5b gather), so hook signatures stay stable.
+- [ ] **Hook-selection representation.** Pin switch-over-enum vs hook-id table for the closed 5a
+  `ComputeTotalTile`/`JobDecoder` library. **Recommend the hook-id table from day one:** Gate B's
+  "strategy hook dispatch" unit test asserts against this shape, and D3.4's 5b promotion to a registered
+  callback table becomes a table-fill change instead of a rewrite.
 
 ### A. Types + registry
 - [ ] Add `SOP {n_stages, stage[], n_pingpong, n_pinned, fetch, fanout, weight_src, combine_rule?}`.
