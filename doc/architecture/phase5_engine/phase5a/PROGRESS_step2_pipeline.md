@@ -4,7 +4,9 @@
 Gate B 22/22 device asserts PASS on L20X-4 (3× L20X, `sm_89`). Landed since 2026-07-01: trace ring
 (`TAPID_TEST_PIPELINE_TRACE`), Mode L traced fetch (replaces `STEP2_MODE_L_STUB`), the `B_DROPPED`
 producer (mark + SBW finalize + budget shrink), and the B1–B8 device harness. Remaining Step-2 stubs are
-only the Step-3 seams (`STEP3_WORKEROP_STUB`, real `SopFor`/WorkerOp ABI).**
+only the Step-3 seams (`STEP3_WORKEROP_STUB`, real `SopFor`/WorkerOp ABI). Four Gate-B under-assertions
+are marked in task G and deferred to the Step-3 testbed (Mode T drain-priority order, `node_kind`/
+`layer_idx` cache assert, TokenId label landing) or a future hot-swap mode (adversarial seqlock stress).**
 Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
 **Step 1 R1–R7 is fully landed + GPU-verified on L20X-4** (`datablock_test` 12/12 PASS). The 2026-06-29
@@ -336,6 +338,23 @@ linear+boundary design layer, ready to implement.
   symbols, no unconditional program-path `BufferCleaner`, and explicit cleanup helper.
 - [x] **Deferred (correctly NOT patched):** credit bounding → Step 3 M2; Mode P → 5b; real ABI integration
   → bring-up vertical slice (Step 3 gate-zero).
+- [ ] **Under-asserted by Gate B (review 2026-07-03) — deferred, re-test under the Step-3 testbed:**
+  - **Mode T highest-`pc` drain priority** — B4-T asserts counts/budget/values, NOT that issue order
+    prefers higher `pc`. Not honestly assertable in Step 2: `N_WORK_SLABS=3` + entry `reserve_peak=2`
+    budget-serializes batches, so two concurrently-ready frontiers at different `pc`s (the precondition
+    for a drain-priority assert) almost never coexist, and the trace records issues, not
+    readiness-at-claim. → **Step 3 M2** (real per-SOP block-set sizes create real multi-frontier
+    pressure); consider a readiness-snapshot trace field then.
+  - **B1 cached `node_kind`/`layer_idx`** — IMPLEMENT B1 asks for the cache assert; the trace carries
+    only `pc`/`pc_out`. Closes itself at **Step 3 gate-zero**: `SopFor(node_kind)` makes the cache
+    load-bearing (wrong cache → wrong SOP → value oracle fails); add explicit trace fields there anyway.
+  - **TokenId label landing (D2.16 "labels land at the right slot")** — currently *unimplementable*, not
+    just unasserted: the dummy single-op wheel never copies sidecars (`MoveRow`/regroup are Step 3), so
+    `term_out.token_id` is never populated. → **Step 3** with the real SOP data path.
+  - **Adversarial seqlock stress (concurrent odd-version reads)** — B3 proves the quiesced-swap contract
+    (§6.6), which is Step 2's whole contract; concurrent in-flight hot swap is explicitly OUT of
+    contract (IMPLEMENT B3). Comeback trigger = a future **true hot-swap mode** (per-batch `steps[]`
+    snapshot / program-version handle), NOT Step 3.
 - [x] `Makefile` target `pipeline-test`.
 
 ### H. Verify on node

@@ -4,8 +4,10 @@
 Design: [DESIGN_step3_sop.md](DESIGN_step3_sop.md).
 Implementation notes: [IMPLEMENT_step3_sop.md](IMPLEMENT_step3_sop.md).
 **Preconditions:** Step 1 is implemented and GPU-verified. Step 2 has the program/control-plane substrate
-landed and exposes the Step-3 seam; Gate B remains open, and real `SopFor(node_kind)` + WorkerOP ABI
-integration is the Step-3 bring-up vertical slice.
+landed and exposes the Step-3 seam; **Step-2 Gate B is COMPLETE (2026-07-03, Gate A 10/10 + Gate B 22/22
+PASS on L20X-4)** — real `SopFor(node_kind)` + WorkerOP ABI integration is the Step-3 bring-up vertical
+slice. Step 2 hands Step 3 **three deferred test debts** (see the "Retrospective test debts from Step-2
+Gate B" block in §D below).
 
 Dependency notes:
 - Current code already provides `DataBlock.pc` + `PipelineProgram`; Step 3 selects SOPs from
@@ -103,8 +105,22 @@ Dependency notes:
       than a deterministic MatSum/tagged-output oracle.
 - [ ] **Gate D unavailable-SOP runtime:** program step with no SOP reports SOP-not-available, enqueues no
       jobs, and publishes no sink.
-- [ ] **Gate E regressions:** Legacy no-program path, `pipeline-test` Gate A, `datablock_test`, and bounded
-      Phase 4 smoke remain green.
+- [ ] **Gate E regressions:** Legacy no-program path, `pipeline-test` Gate A **+ Gate B (22/22 as of
+      2026-07-03 — no longer Step-2-open)**, `datablock_test`, and bounded Phase 4 smoke remain green.
+- [ ] **Retrospective test debts from Step-2 Gate B (deferred 2026-07-03 — do NOT forget; owed to the
+      Step-3 testbed, marked in PROGRESS_step2 task G):**
+  - [ ] **Mode T highest-`pc` drain-priority ORDER assert** — Step-2 B4-T proved counts/budget/values
+        only; the order assert needs ≥2 concurrently-ready frontiers at different `pc`s, which the 3-slab
+        budget serialization forbids. Owed to **M2** here (real per-SOP block-set sizes create real
+        multi-frontier pressure). Consider a readiness-snapshot field in the `IssueTraceRecord`.
+  - [ ] **Cached `node_kind`/`layer_idx` assert** — Step-2 B1 asserted `pc`/`pc_out` only; the caches
+        become load-bearing here (`SopFor(node_kind)` dispatch), so a wrong cache fails the Gate-C value
+        oracle implicitly — still add explicit trace fields + assert so the failure localizes.
+  - [ ] **TokenId label landing (D2.16 "labels land at the right slot")** — unimplementable in Step 2
+        (the dummy wheel never copies sidecars); assert `seq_id`/`pos` land correctly once the real SOP
+        data path (`MoveRow`/sidecar propagation) exists, in Gate C.
+  - *(Not owed here:* the adversarial concurrent-odd-version seqlock stress is out of the §6.6
+    quiesced-swap contract and waits for a future true hot-swap mode, not Step 3.)
 - [ ] `Makefile` targets `sop-test` and `test-phase5a-step3-source-contracts`.
 
 ### E. Verify on node

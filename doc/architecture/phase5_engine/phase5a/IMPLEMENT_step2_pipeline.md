@@ -62,6 +62,11 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > blocked inside `FetchBuffer` across a live `SetProgram`, so the first post-install batch ran single-op
 > Legacy — replaced with a single-pass non-blocking claim so `ProgramLoaded()` re-checks every iteration.
 > Only `TODO(STEP3_WORKEROP_STUB)` (real `SopFor`/WorkerOp ABI) remains, by design (D2.16).
+> **Gate-B under-assertions (review 2026-07-03, marked + deferred; details in PROGRESS task G):** Mode T
+> highest-`pc` order (not honestly assertable under the 3-slab budget serialization → Step 3 M2),
+> B1 `node_kind`/`layer_idx` cache fields (→ Step 3 gate-zero, where `SopFor` makes them load-bearing),
+> TokenId label landing (dummy wheel never copies sidecars → Step 3 real data path), adversarial
+> concurrent-odd-version seqlock stress (out of the §6.6 quiesced-swap contract → future hot-swap mode).
 
 ## Frontier reservation revision (2026-06-30) — POLICY FROZEN; patch list below
 

@@ -245,11 +245,28 @@ the real scheduler seam. The gate should therefore be layered:
 
 **Gate E — regressions.**
 - [ ] Legacy no-program path remains green.
-- [ ] Existing `pipeline-test` Gate A remains green; Gate B may remain Step-2-open unless this work chooses
-  to reuse it.
+- [ ] Existing `pipeline-test` Gate A **and Gate B (22/22 PASS as of 2026-07-03)** remain green — Gate B is
+  no longer Step-2-open; Step-3 changes to the JobIssuer program path must not regress it.
 - [ ] `datablock_test` remains green.
 - [ ] Phase 4 bounded E2E remains green under watchdog.
 - [ ] `Makefile` targets: `sop-test` and `test-phase5a-step3-source-contracts`.
+
+**Retrospective test debts inherited from Step-2 Gate B (deferred 2026-07-03; see PROGRESS_step2 task G
+for the full rationale — this list exists so Step 3 does not forget them):**
+- [ ] **Mode T highest-`pc` drain-priority ORDER** (→ fold into **M2**): Step-2 B4-T could not assert
+  issue order because `N_WORK_SLABS=3` + entry `reserve_peak=2` budget-serializes batches — two
+  concurrently-ready frontiers at different `pc`s never coexist. Once M2's per-SOP block-set sizes allow
+  real multi-frontier pressure, assert from the trace that a ready higher-`pc` frontier is issued before
+  a ready lower-`pc` one; consider adding a readiness-snapshot field to `IssueTraceRecord`.
+- [ ] **Cached `node_kind`/`layer_idx` assert** (→ fold into **Gate C**): Step-2 B1 asserted only
+  `pc`/`pc_out`. Here the caches become load-bearing (`SopFor(node_kind)`), so corruption fails the value
+  oracle implicitly — still add explicit `node_kind`/`layer_idx` fields to the trace record + assert, so
+  a cache bug localizes instead of surfacing as a wrong-value mystery.
+- [ ] **TokenId label landing, D2.16** (→ fold into **Gate C**): unimplementable in Step 2 — the dummy
+  single-op wheel never copies sidecars, so `term_out.token_id` was never populated. Once the real SOP
+  data path propagates sidecars (`MoveRow`), assert `seq_id`/`pos` land at the right output slot.
+- *(Not inherited:* adversarial concurrent-odd-version seqlock stress stays out of scope — the §6.6
+  quiesced-swap contract excludes in-flight hot swap; it waits for a future true hot-swap mode.)
 
 ### E. Verify on node
 - [ ] Local/source gate: `make test-phase5a-step3-source-contracts`.
