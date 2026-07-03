@@ -45,6 +45,9 @@ struct DeviceConfig {
 
     // Phase 3 runtime pipeline state — pinned-mapped host/device shared control plane
     PipelineDescriptor* pipeline;
+    // Phase 5a Step 2: flat pc-program (HBM, versioned — D2.2). Coexists with `pipeline`;
+    // JobIssuer picks exactly one by precedence (program → pipeline → Legacy). nullptr until SetProgram.
+    PipelineProgram*    program;
     HostCommandQueue*   hcq;
     BatchContext*       batch_ctx;  // defined now for Phase 4 dynamic routing
 
@@ -99,9 +102,14 @@ struct DeviceConfig {
     ContribCount*      work_contrib;        // R2: per-row Recombine counter arena (work pool); inert until 5b
     uint8_t*           work_valid;          // R3: per-row occupancy arena (work pool only); byte-per-row; inert until 5b
 
-    // Admission credit (§3d, D1.7) — RESERVED inert in Step 1. Admit/release wiring,
-    // K_max compute, and the load-time assert land with the Pipeline/SOP (Step 2/3).
-    cuda::atomic<uint32_t, cuda::thread_scope_device>* credits;
+    // Phase 5a Step 2 exact work-pool budget. Counts claimable work slabs not held
+    // by a bound ReservedSet or a later carve-out. Replaces the old scalar permit path.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* work_pool_free;
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Step 2 Gate-B per-issue-round trace ring (test-only; IMPLEMENT_step2 §25).
+    IssueTraceRing*   trace;
+#endif
 
     // Shared routing map — one pinned-mapped copy; all devices write own column, host reads
     ExpertRouterMap*  router_map;

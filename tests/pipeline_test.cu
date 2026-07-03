@@ -1,0 +1,524 @@
+// pipeline_test.cu — Phase 5a · Step 2 Pipeline gate.
+//
+// Gate A (host, no GPU): the validation + unroll + builder + payload-ABI surface — the logic
+// Step 2 owns that needs no device. Runs on CPU; no kernel launch, no cudaMalloc.
+//   A1. Validation rejection (out-of-range next_pc / unregistered node_kind / non-terminal cycle /
+//       unroll overflow) → InvalidPayload; a well-formed program → Ok.
+//   A2. Folded-replay unroll — RepeatBlock(body×count) == the explicit unrolled steps[].
+//   A3. Payload/builder ABI — sizeof(Step)==12, SetProgramPayload<=CMD_PAYLOAD_BYTES (compile-time),
+//       PipelineBuilder::build() round-trips a hand-constructed payload.
+//   A4. Seqlock odd/even logic — the writer/reader version protocol (host simulation).
+//
+// Gate B (device, needs N_DEVICES GPUs): B1 pc-stamp/advance/TERMINAL (MatSum oracle),
+// B2 meta-pool, B3 seqlock install/read, B4 Mode T/L + budget/ledger (issue-trace, not
+// wall-clock), B5 block-conflict, B6 bounded Legacy regression, B7 release-before-cleaner
+// stress, B8 B_DROPPED suffix-drop. Runs the real daemons via HostScheduler and reads the
+// per-issue-round trace ring (TAPID_TEST_PIPELINE_TRACE — the pipeline-test Make target
+// builds all sources single-shot with the flag, like the coord-e2e target).
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+#include <cuda_runtime.h>
+
+#include "config.cuh"
+#include "buffer_types.cuh"
+#include "pipeline_validate.cuh"
+#include "tapid/pipeline.cuh"
+#ifdef TAPID_TEST_PIPELINE_TRACE
+#include "host_scheduler.cuh"
+#endif
+
+static int g_pass = 0, g_fail = 0;
+static void report(const char* name, bool ok) {
+    printf("  %s %s\n", ok ? "[PASS]" : "[FAIL]", name);
+    if (ok) g_pass++; else g_fail++;
+}
+
+// Build a minimal valid program: TestA(layer r) → ... → Legacy TERMINAL.
+static SetProgramPayload make_valid_program() {
+    Step tail[1] = {};
+    tail[0].node_kind = BlockClass::Legacy;
+    tail[0].flags     = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    // Build: 3 repeats of body (pc 0,1,2) + tail (pc 3). next_pc of each body step = its own+1.
+    // We craft explicit next_pc per unrolled position by using flat sections (clearer for the test).
+    Step steps[4] = {};
+    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = BlockClass::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
+    steps[2].node_kind = BlockClass::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
+    steps[3] = tail[0];                     steps[3].next_pc = 3;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 4);
+    return bld.build();
+}
+
+// A1 — validation rejection + accept.
+static void test_validation() {
+    ProgramUnroll u;
+    // valid
+    {
+        SetProgramPayload p = make_valid_program();
+        report("A1 valid program accepted",
+               ValidateAndUnrollProgram(p, u) == HostCommandResult::Ok && u.n_steps == 4);
+    }
+    // out-of-range next_pc
+    {
+        SetProgramPayload p = make_valid_program();
+        p.sections[0].steps[1].next_pc = 99;
+        report("A1 out-of-range next_pc rejected",
+               ValidateAndUnrollProgram(p, u) == HostCommandResult::InvalidPayload);
+    }
+    // unregistered node_kind
+    {
+        SetProgramPayload p = make_valid_program();
+        p.sections[0].steps[0].node_kind = (BlockClass)50;   // not Legacy/TestA/TestB
+        report("A1 unregistered node_kind rejected",
+               ValidateAndUnrollProgram(p, u) == HostCommandResult::InvalidPayload);
+    }
+    // non-terminal cycle (no TERMINAL reachable from entry)
+    {
+        SetProgramPayload p = make_valid_program();
+        p.sections[0].steps[3].flags  = 0;        // strip terminal
+        p.sections[0].steps[3].next_pc = 0;       // 0→1→2→3→0 cycle, no terminal
+        report("A1 non-terminal cycle rejected",
+               ValidateAndUnrollProgram(p, u) == HostCommandResult::InvalidPayload);
+    }
+    // unroll overflow — layer_idx wraps uint16_t
+    {
+        Step body[1] = {};
+        body[0].node_kind = BlockClass::TestA; body[0].next_pc = 0;
+        SetProgramPayload p{};
+        p.entry_pc = 0; p.n_sections = 1;
+        p.sections[0].tag = SECTION_REPEAT; p.sections[0].n_steps = 1;
+        p.sections[0].base_layer = 0; p.sections[0].layer_stride = 2;
+        p.sections[0].count = 40000;             // 0 + 39999*2 = 79998 > 0xFFFF
+        p.sections[0].steps[0] = body[0];
+        report("A1 unroll layer overflow rejected",
+               ValidateAndUnrollProgram(p, u) == HostCommandResult::InvalidPayload);
+    }
+    // unroll overflow — total n_steps > MAX_PROGRAM_STEPS
+    {
+        Step body[MAX_SECTION_STEPS] = {};
+        for (int i = 0; i < (int)MAX_SECTION_STEPS; i++) {
+            body[i].node_kind = BlockClass::TestA; body[i].next_pc = 0;
+        }
+        SetProgramPayload p{};
+        p.entry_pc = 0; p.n_sections = 1;
+        p.sections[0].tag = SECTION_REPEAT; p.sections[0].n_steps = MAX_SECTION_STEPS;
+        p.sections[0].base_layer = 0; p.sections[0].layer_stride = 0;
+        p.sections[0].count = (MAX_PROGRAM_STEPS / MAX_SECTION_STEPS) + 10;  // overflow MAX_PROGRAM_STEPS
+        for (int i = 0; i < (int)MAX_SECTION_STEPS; i++) p.sections[0].steps[i] = body[i];
+        report("A1 unroll n_steps overflow rejected",
+               ValidateAndUnrollProgram(p, u) == HostCommandResult::InvalidPayload);
+    }
+}
+
+// A2 — folded RepeatBlock unrolls to the same flat steps[] an explicit program would.
+static void test_unroll() {
+    // folded: body {TestA} × 3, stride 1, then flat tail {Legacy TERMINAL}
+    Step tail[1] = {};
+    tail[0].node_kind = BlockClass::Legacy; tail[0].flags = STEP_FLAG_TERMINAL; tail[0].next_pc = 3;
+    // make body steps terminal-safe: set their next_pc to point forward so reachability holds.
+    // We instead use distinct next_pc via a flat reference program for the comparison.
+    SetProgramPayload folded{};
+    folded.entry_pc = 0; folded.n_sections = 2;
+    folded.sections[0].tag = SECTION_REPEAT; folded.sections[0].n_steps = 1;
+    folded.sections[0].base_layer = 5; folded.sections[0].layer_stride = 1; folded.sections[0].count = 3;
+    folded.sections[0].steps[0].node_kind = BlockClass::TestA;
+    folded.sections[0].steps[0].next_pc = 3;   // every body instance points to the terminal tail (pc 3)
+    folded.sections[1].tag = SECTION_FLAT; folded.sections[1].n_steps = 1; folded.sections[1].count = 1;
+    folded.sections[1].steps[0] = tail[0];
+
+    ProgramUnroll u;
+    bool ok = ValidateAndUnrollProgram(folded, u) == HostCommandResult::Ok && u.n_steps == 4;
+    // expected explicit: pc0 TestA L5, pc1 TestA L6, pc2 TestA L7, pc3 Legacy TERMINAL
+    ok = ok && u.staging[0].node_kind == BlockClass::TestA && u.staging[0].layer_idx == 5;
+    ok = ok && u.staging[1].node_kind == BlockClass::TestA && u.staging[1].layer_idx == 6;
+    ok = ok && u.staging[2].node_kind == BlockClass::TestA && u.staging[2].layer_idx == 7;
+    ok = ok && u.staging[3].node_kind == BlockClass::Legacy &&
+               (u.staging[3].flags & STEP_FLAG_TERMINAL);
+    report("A2 folded-replay unroll == explicit", ok);
+}
+
+// A3 — payload/builder ABI.
+static void test_abi() {
+    bool ok = (sizeof(Step) == 12) && (sizeof(SetProgramPayload) <= CMD_PAYLOAD_BYTES) &&
+              (sizeof(ProgramSection) == 96);
+    report("A3 sizeof(Step)==12 & payload fits CMD_PAYLOAD_BYTES", ok);
+
+    // builder round-trip: build the same program two ways, compare bytes.
+    SetProgramPayload a = make_valid_program();
+    tapid::PipelineBuilder bld;
+    Step steps[4] = {};
+    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = BlockClass::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
+    steps[2].node_kind = BlockClass::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
+    steps[3].node_kind = BlockClass::Legacy;
+    steps[3].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[3].next_pc = 3;
+    bld.set_entry_pc(0).add_flat_tail(steps, 4);
+    SetProgramPayload b = bld.build();
+    report("A3 builder round-trip byte-identical",
+           memcmp(&a, &b, sizeof(SetProgramPayload)) == 0);
+}
+
+// A4 — seqlock odd/even protocol (host simulation of the writer/reader contract).
+static void test_seqlock() {
+    uint32_t version = 0;                  // even = stable
+    // writer: bump to odd, "write", bump to even
+    auto writer_begin = [&]{ if (version & 1u) version++; version += 1; };  // → odd
+    auto writer_end   = [&]{ version += 1; };                               // → even
+    // reader sees odd during the write window, even after.
+    writer_begin();
+    bool odd_during = (version & 1u) != 0u;
+    writer_end();
+    bool even_after = (version & 1u) == 0u;
+    // a torn read (v1 != v2) must be rejected: simulate v1 even, write, v2 even+2 → v1 != v2.
+    uint32_t v1 = 0; writer_begin(); writer_end(); uint32_t v2 = version;
+    bool torn_rejected = (v1 != v2);
+    report("A4 seqlock odd-during / even-after / torn-rejected",
+           odd_during && even_after && torn_rejected);
+}
+
+// ====================================================================
+// Gate B — device integration harness (IMPLEMENT_step2 §Test Gate B1–B8).
+// ====================================================================
+#ifdef TAPID_TEST_PIPELINE_TRACE
+
+// 4-step transition program: TestA(L0) → TestA(L1) → TestB(L2) → Legacy TERMINAL|META.
+// Dummy single-op MatSum per step ⇒ out = in + n_steps * expert_value (oracle, DESIGN §"Test Gate").
+static SetProgramPayload make_program_4step() {
+    Step steps[4] = {};
+    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = BlockClass::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
+    steps[2].node_kind = BlockClass::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
+    steps[3].node_kind = BlockClass::Legacy;
+    steps[3].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[3].next_pc = 3;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 4);
+    return bld.build();
+}
+
+static SetProgramPayload make_program_2step() {
+    Step steps[2] = {};
+    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = BlockClass::Legacy;
+    steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 2);
+    return bld.build();
+}
+
+static constexpr uint32_t kExpertHint   = 1u;     // expert 1 → matrix value = 1.0f (CreateExperts)
+static constexpr float    kExpertValue  = 1.0f;
+static const size_t       kNElems       = N_TOKEN_BUFFER * EXPERT_DIM_0;
+
+// Submit one batch and check every fetched element against `expected`.
+static bool run_batch(HostScheduler& s, uint64_t req_id, float expected,
+                      std::chrono::milliseconds timeout = std::chrono::milliseconds(120000)) {
+    std::vector<float> in(kNElems, TEST_INPUT_VALUE);
+    s.SubmitToken(req_id, in.data(), in.size(), kExpertHint);
+    std::vector<float> out = s.FetchResult(req_id, timeout);
+    if (out.size() != kNElems) {
+        printf("    (batch %llx: no result / timeout, size=%zu)\n",
+               (unsigned long long)req_id, out.size());
+        return false;
+    }
+    for (size_t i = 0; i < out.size(); i++) {
+        if (std::fabs(out[i] - expected) >= FLOAT_CMP_EPSILON) {
+            printf("    (batch %llx: out[%zu]=%f expected %f)\n",
+                   (unsigned long long)req_id, i, out[i], expected);
+            return false;
+        }
+    }
+    return true;
+}
+
+// Read the trace of the (single) device that executed work this section.
+static uint32_t read_active_trace(HostScheduler& s, std::vector<IssueTraceRecord>& out,
+                                  int* active_dev = nullptr) {
+    out.assign(N_TRACE, IssueTraceRecord{});
+    for (int d = 0; d < (int)N_DEVICES; d++) {
+        uint32_t n = s.ReadAgentTrace(d, out.data(), N_TRACE);
+        if (n > 0) {
+            out.resize(n);
+            if (active_dev) *active_dev = d;
+            return n;
+        }
+    }
+    out.clear();
+    return 0;
+}
+
+static void reset_traces(HostScheduler& s) {
+    for (int d = 0; d < (int)N_DEVICES; d++) s.ResetAgentTrace(d);
+}
+
+template <typename Pred>
+static std::vector<IssueTraceRecord> filter_trace(const std::vector<IssueTraceRecord>& tr, Pred p) {
+    std::vector<IssueTraceRecord> out;
+    for (const auto& r : tr) if (p(r)) out.push_back(r);
+    return out;
+}
+
+// Poll an HBM-readback condition with a deadline (SBW release trails the result publish).
+template <typename Fn>
+static bool poll_until(Fn fn, int timeout_ms = 10000) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (fn()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return fn();
+}
+
+static bool budget_quiesced(HostScheduler& s, int dev) {
+    return poll_until([&] { return s.ReadAgentWorkPoolFree(dev) == (uint32_t)N_WORK_SLABS; });
+}
+
+static bool slabs_all_cleaned(HostScheduler& s, int dev) {
+    return poll_until([&] {
+        for (uint32_t i = 0; i < (uint32_t)N_WORK_SLABS; i++) {
+            if (s.ReadAgentWorkStatus(dev, i) != B_CLEANED) return false;
+        }
+        return true;
+    });
+}
+
+// B5 — block-conflict freedom: replay Issue claims in round order; a work-pool sink must not
+// be claimed as a sink again while still "filling" (until it reappears as a source, or the
+// batch's terminal BudgetRelease returns everything).
+static bool check_block_conflict(const std::vector<IssueTraceRecord>& tr) {
+    bool filling[64] = {};
+    for (const auto& r : tr) {
+        if (r.event == TraceEvent::BudgetRelease) {
+            for (auto& f : filling) f = false;   // terminal/error released the bound set
+            continue;
+        }
+        if (r.event != TraceEvent::Issue) continue;
+        if (r.source_pool == (uint8_t)POOL_WORK && r.source_dblock < 64u) {
+            filling[r.source_dblock] = false;    // consumed as a source → no longer a live sink
+        }
+        if (r.sink_pool == (uint8_t)POOL_WORK && r.sink_dblock < 64u) {
+            if (filling[r.sink_dblock]) return false;   // double-claimed while B_FILLING
+            filling[r.sink_dblock] = true;
+        }
+    }
+    return true;
+}
+
+static void gate_b(HostScheduler& scheduler) {
+    // ---- B6. Legacy regression (must run BEFORE any set_program: precedence is program-first). ----
+    report("B6 Legacy single-op regression (out == in + expert)",
+           run_batch(scheduler, 0xB600u, TEST_INPUT_VALUE + kExpertValue));
+
+    // ---- B3a. Program install: all-device ack + header readback. ----
+    {
+        HostCommandResult r = scheduler.set_program(make_program_4step(),
+                                                    std::chrono::milliseconds(10000));
+        bool ok = (r == HostCommandResult::Ok);
+        for (int d = 0; ok && d < (int)N_DEVICES; d++) {
+            uint32_t ver = 1u, entry = 123u, n = 0u;
+            scheduler.ReadAgentProgramMeta(d, &ver, &entry, &n);
+            ok = ok && ((ver & 1u) == 0u) && ver > 0u && entry == 0u && n == 4u;
+        }
+        report("B3 install: Ok + even version + entry/n_steps on every device", ok);
+    }
+
+    // ---- B1/B2/B8. One traced batch through the 4-step program. ----
+    reset_traces(scheduler);
+    int dev = 0;
+    {
+        bool val_ok = run_batch(scheduler, 0xB100u, TEST_INPUT_VALUE + 4.0f * kExpertValue);
+        report("B1 4-step transition: out == in + 4*expert", val_ok);
+
+        std::vector<IssueTraceRecord> tr;
+        read_active_trace(scheduler, tr, &dev);
+        auto issues = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::Issue; });
+        auto admits = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::BudgetAdmit; });
+        auto claims = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::ReservedSetClaim; });
+        auto drops  = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::ReservedSetDrop; });
+        auto shrinks= filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::BudgetShrink; });
+        auto rels   = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::BudgetRelease; });
+
+        bool adv_ok = issues.size() == 4;
+        for (size_t i = 0; adv_ok && i < 4; i++) {
+            adv_ok = issues[i].pc == (uint32_t)i &&
+                     issues[i].pc_out == (uint32_t)(i < 3 ? i + 1 : 3) &&
+                     issues[i].batch_id == 0xB100u;
+        }
+        report("B1 issue trace: pc 0→1→2→3, pc_out stamps, TERMINAL not re-queued", adv_ok);
+
+        bool pool_ok = issues.size() == 4 &&
+                       issues[0].source_pool == (uint8_t)POOL_TERMINAL &&
+                       issues[0].sink_pool == (uint8_t)POOL_WORK &&
+                       issues[1].sink_pool == (uint8_t)POOL_WORK &&
+                       issues[2].sink_pool == (uint8_t)POOL_WORK &&
+                       issues[3].sink_pool == (uint8_t)POOL_TERMINAL &&
+                       issues[3].source_pool == (uint8_t)POOL_WORK;
+        report("B2 meta-pool: current-step TERMINAL_META → terminal sink, else work sink", pool_ok);
+
+        bool admit_ok = admits.size() == 1 && admits[0].reserve_peak == 2u &&
+                        admits[0].free_before == (uint32_t)N_WORK_SLABS &&
+                        admits[0].free_after == (uint32_t)N_WORK_SLABS - 2u &&
+                        claims.size() == 1 && claims[0].reserved_n == 2u;
+        report("B4 entry admit: one BudgetAdmit charges reserve_peak, ledger bound n=2", admit_ok);
+
+        bool drop_ok = drops.size() == 1 && shrinks.size() == 1 && rels.size() == 1 &&
+                       drops[0].round < shrinks[0].round &&
+                       shrinks[0].round < rels[0].round &&
+                       shrinks[0].free_after == shrinks[0].free_before + 1u &&
+                       rels[0].reserve_peak == 1u &&
+                       issues.size() == 4 && drops[0].round < issues[3].round;
+        report("B8 suffix-drop: terminal-entry shrink marks B_DROPPED, SBW finalizes, budget balances", drop_ok);
+
+        report("B8 budget restored to N_WORK_SLABS", budget_quiesced(scheduler, dev));
+        report("B8 all work slabs finalized B_CLEANED", slabs_all_cleaned(scheduler, dev));
+    }
+
+    // ---- B4-T. Two batches, Mode T (throughput). ----
+    reset_traces(scheduler);
+    {
+        std::vector<float> in(kNElems, TEST_INPUT_VALUE);
+        scheduler.SubmitToken(0xB4A0u, in.data(), in.size(), kExpertHint);
+        scheduler.SubmitToken(0xB4A1u, in.data(), in.size(), kExpertHint);
+        std::vector<float> r0 = scheduler.FetchResult(0xB4A0u, std::chrono::milliseconds(180000));
+        std::vector<float> r1 = scheduler.FetchResult(0xB4A1u, std::chrono::milliseconds(180000));
+        bool vals_ok = r0.size() == kNElems && r1.size() == kNElems;
+        for (size_t i = 0; vals_ok && i < kNElems; i++) {
+            vals_ok = std::fabs(r0[i] - 5.0f) < FLOAT_CMP_EPSILON &&
+                      std::fabs(r1[i] - 5.0f) < FLOAT_CMP_EPSILON;
+        }
+        report("B4-T two batches complete with correct values", vals_ok);
+
+        std::vector<IssueTraceRecord> tr;
+        read_active_trace(scheduler, tr);
+        auto issues = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::Issue; });
+        auto admits = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::BudgetAdmit; });
+        auto rels   = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::BudgetRelease; });
+        auto shrinks= filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::BudgetShrink; });
+        bool budget_ok = issues.size() == 8 && admits.size() == 2 &&
+                         rels.size() == 2 && shrinks.size() == 2;
+        for (size_t i = 0; budget_ok && i < admits.size(); i++) {
+            budget_ok = admits[i].free_before >= 2u &&
+                        admits[i].free_after == admits[i].free_before - 2u;
+        }
+        report("B4-T budget/ledger: mid-pipeline issues emit NO extra admit; 2 admits/2 releases", budget_ok);
+        report("B4-T budget restored", budget_quiesced(scheduler, dev));
+        report("B5 block-conflict freedom (claim replay over the trace)", check_block_conflict(tr));
+    }
+
+    // ---- B4-L. Two batches, Mode L (traced single-batch follow). ----
+    {
+        bool mode_ok = scheduler.update_config(ConfigField::SchedMode, 1u,
+                                               std::chrono::milliseconds(5000)) == HostCommandResult::Ok;
+        report("B4-L update_config(SchedMode=L) accepted", mode_ok);
+        reset_traces(scheduler);
+
+        std::vector<float> in(kNElems, TEST_INPUT_VALUE);
+        scheduler.SubmitToken(0xB4B0u, in.data(), in.size(), kExpertHint);
+        scheduler.SubmitToken(0xB4B1u, in.data(), in.size(), kExpertHint);
+        std::vector<float> r0 = scheduler.FetchResult(0xB4B0u, std::chrono::milliseconds(180000));
+        std::vector<float> r1 = scheduler.FetchResult(0xB4B1u, std::chrono::milliseconds(180000));
+        bool vals_ok = r0.size() == kNElems && r1.size() == kNElems;
+        report("B4-L two batches complete under Mode L", vals_ok);
+
+        std::vector<IssueTraceRecord> tr;
+        read_active_trace(scheduler, tr);
+        auto issues = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::Issue; });
+        auto admits = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::BudgetAdmit; });
+        // The first admitted batch must run 0→terminal with NO interleaved issue from the
+        // second batch, and the second admit must come after the first batch's last issue.
+        bool l_ok = issues.size() == 8 && admits.size() == 2;
+        if (l_ok) {
+            uint32_t first_batch = admits[0].batch_id;
+            for (size_t i = 0; i < 4; i++) {
+                l_ok = l_ok && issues[i].batch_id == first_batch;
+            }
+            l_ok = l_ok && admits[1].round > issues[3].round &&
+                   issues[4].batch_id != first_batch;
+        }
+        report("B4-L trace: one batch to terminal before the second admits (no interleave)", l_ok);
+
+        bool restore_ok = scheduler.update_config(ConfigField::SchedMode, 0u,
+                                                  std::chrono::milliseconds(5000)) == HostCommandResult::Ok;
+        report("B4-L SchedMode restored to T", restore_ok);
+    }
+
+    // ---- B7. Release-before-cleaner + reuse stress: back-to-back batches over the same
+    //      3-slab pool. Value correctness across reuse proves no released program-path slab is
+    //      zeroed/corrupted after release; the leak check proves the full-ReservedSet walk. ----
+    reset_traces(scheduler);
+    {
+        bool ok = true;
+        for (int i = 0; ok && i < 6; i++) {
+            ok = run_batch(scheduler, 0xB700u + (uint64_t)i, TEST_INPUT_VALUE + 4.0f * kExpertValue);
+            ok = ok && budget_quiesced(scheduler, dev);
+        }
+        report("B7 6-batch reuse stress: values correct, budget restored after every batch", ok);
+        report("B7 no B_INUSE leak: all work slabs B_CLEANED after drain", slabs_all_cleaned(scheduler, dev));
+        std::vector<IssueTraceRecord> tr;
+        read_active_trace(scheduler, tr);
+        auto shrinks = filter_trace(tr, [](const IssueTraceRecord& r){ return r.event == TraceEvent::BudgetShrink; });
+        report("B8 drop path exercised on every batch (6 shrinks)", shrinks.size() == 6);
+    }
+
+    // ---- B3b. Live re-install under running daemons (seqlock writer path). ----
+    {
+        uint32_t ver_before = 0u;
+        scheduler.ReadAgentProgramMeta(0, &ver_before, nullptr, nullptr);
+        HostCommandResult r = scheduler.set_program(make_program_2step(),
+                                                    std::chrono::milliseconds(10000));
+        uint32_t ver_after = 0u, n_after = 0u;
+        scheduler.ReadAgentProgramMeta(0, &ver_after, nullptr, &n_after);
+        bool ok = (r == HostCommandResult::Ok) && ((ver_after & 1u) == 0u) &&
+                  ver_after == ver_before + 2u && n_after == 2u;
+        report("B3 re-install: quiesced swap, version += 2, even publish", ok);
+        report("B3 post-swap batch runs the NEW program (out == in + 2*expert)",
+               run_batch(scheduler, 0xB301u, TEST_INPUT_VALUE + 2.0f * kExpertValue));
+    }
+}
+#endif  // TAPID_TEST_PIPELINE_TRACE
+
+int main(int argc, char** argv) {
+    printf("=== Phase 5a Step 2 — Pipeline gate ===\n");
+    printf("-- Gate A (host, no GPU) --\n");
+    test_validation();
+    test_unroll();
+    test_abi();
+    test_seqlock();
+
+    printf("-- Gate B (device) --\n");
+    int ndev = 0;
+    cudaError_t e = cudaGetDeviceCount(&ndev);
+    if (e != cudaSuccess || ndev < (int)N_DEVICES) {
+        printf("  [SKIP] Gate B requires %d CUDA devices (found %d) — run on L20X-4.\n",
+               (int)N_DEVICES, ndev);
+    } else {
+#ifdef TAPID_TEST_PIPELINE_TRACE
+        int gpu_ids[N_DEVICES];
+        for (int i = 0; i < (int)N_DEVICES; i++) {
+            gpu_ids[i] = (argc > i + 1) ? std::atoi(argv[i + 1]) : i;
+        }
+        HostScheduler scheduler;
+        if (!scheduler.Initialize(gpu_ids)) {
+            report("B0 HostScheduler::Initialize", false);
+        } else {
+            scheduler.LaunchAll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            gate_b(scheduler);
+            scheduler.Shutdown();
+        }
+#else
+        printf("  [SKIP] built without TAPID_TEST_PIPELINE_TRACE — use `make pipeline-test`.\n");
+#endif
+    }
+
+    printf("=== pipeline gate: %d passed, %d failed ===\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

@@ -81,7 +81,10 @@ makes the pool + roles + CAS exist.
 - `credits` field semantics (§3d). Admission is a **pipeline phenomenon, not a buffer one**:
   the admit/release mechanism, admission-budget / `K_max` compute, and load-time assert wire with the
   Pipeline/SOP + bootstrap (Step 2/3, OVERVIEW §1.5). The data substrate must be sized so a nonzero
-  budget (`K_max ≥ 1` in the uniform-demand view) is satisfiable.
+  budget (`K_max ≥ 1` in the uniform-demand view) is satisfiable. **The live admission mechanism is now
+  the frozen counter+ledger budget** — see [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) §5.7
+  (`free` counter + `ReservedSet`); the scalar `K_max`/`credits` sketch below (§3d, D1.7, D1.12) is
+  superseded, kept for allocation-sizing rationale.
 - Dest-route sidecar arena: row-parallel physical return/next-hop metadata carried with rows.
 - Token-id sidecar arena: row-parallel logical identity metadata carried with rows.
 - ContribCount sidecar arena: row-parallel per-token Recombine completion counter. It is a plain
@@ -249,10 +252,12 @@ stale-recycle checks.
   **fixed compile-time count** — exactly like today's `N_TOKEN_BUFFER` — which *defines the max
   concurrent pipeline terminals*. Tune by changing the constant, not at runtime.
 - **HBM work-pool size** is governed by the admission budget (§3d): in the uniform-demand view,
-  `N_WORK_SLABS ≥ K_max × per_batch_demand`; Step-3 M2 refines the live mechanism to per-pool block-set
-  budget claims. Size for the **MoE** profile (the first client) so a useful number of expert-FFNs run
-  concurrently, with the load-time "≥1 expert-FFN fits" floor. Dense then under-utilizes (idle HBM,
-  acceptable). Implementation notes carry the concrete constants.
+  `N_WORK_SLABS ≥ K_max × per_batch_demand` is the original sizing intuition; the **live formula is the
+  frozen `free = N_WORK_SLABS − Σ reserve_peak[remaining] − Σ carve-outs`** (Step-2 §5.7.1, D2.28) —
+  `K_max × per_batch_demand` is its uniform-demand degenerate case. Size for the **MoE** profile (the
+  first client) so a useful number of expert-FFNs run concurrently, with the load-time "≥1 expert-FFN
+  fits" floor (now `cap_work ≥ combine_M_sop + one local reserve_peak`, §5.9.4). Dense then under-utilizes
+  (idle HBM, acceptable). Implementation notes carry the concrete constants.
 - **Dest-route arena** (per pool): allocate `DestRoute[N_blocks * rows_cap]` where `rows_cap` is the
   pool's block row capacity (`N_BATCH_ROW` terminal, `SLAB_ROWS` work); `block.dest_route` points at
   `arena + dblock_id * rows_cap`. Writers stamp entries on the movement edges that create or regroup
@@ -354,16 +359,22 @@ surface never moves). Kernels keep flat `matrix[row*N+col]`.
 
 So **buddy buys nothing here** (sizes are uniform); keep buddy / true scattered-paging for **KV-cache
 (5b)**, where growth is genuinely unbounded. The free-list *is* the distributor: `Claim`/`Release`
-are atomic pop/push by any worker/JobIssuer, local **or remote**
-(a remote sender pops from the peer's free-list = the Step-5 cross-device claim). A thread/daemon is
+are atomic pop/push by any worker/JobIssuer, **local**. A thread/daemon is
 only warranted for buddy-coalescing or partial-return — both deferred.
 
 **v1 has no separate free-list structure.** A "free" block is simply one in `B_CLEANED`; `Claim(c, rows)`
 = `FetchBuffer` scanning the pool for `B_CLEANED` and CAS→`B_FILLING`, and `Release` flips back to
-`B_CLEANED`. That status-CAS-scan **is** the distributor — any worker/JobIssuer, local or remote (a peer
-scans + CAS-claims the peer pool = the Step-5 cross-device claim); no central allocator or daemon. An
-explicit index free-list is only the later bucketed-slab optimization (the `Claim`/`Release` signature
+`B_CLEANED`. That status-CAS-scan **is** the distributor for local claims; no central allocator or daemon.
+An explicit index free-list is only the later bucketed-slab optimization (the `Claim`/`Release` signature
 is unchanged when it lands).
+
+**Cross-device ingress is NOT generic peer-CAS-scan (superseded 2026-06-30).** The two parenthetical
+remarks above ("a remote sender pops from the peer's free-list" / "a peer scans + CAS-claims the peer
+pool = the Step-5 cross-device claim") described the original device-edge model and are **superseded** by
+Step-2 §5.8 (D2.29–D2.31): the receiver **pre-claims** a pinned `recv_blocks[]` ring slot per
+`(sender, receiver)` lane; the sender writes into that reserved slot (`FencedPeerStore`) and decrements a
+**sender-local mirror** credit — the sender never scans or CAS-claims a slot in the peer's pool, and there
+is no remote atomic. See [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) §5.8.1.
 
 **Step-1 slab size — start SMALL on purpose (decided 2026-06-18, D1.6).** The uniform work-slab is
 sized `SLAB_ROWS = N_BATCH_ROW / N_EXPERTS` — the per-expert row count under *perfectly balanced*
@@ -412,6 +423,15 @@ tokens** have completed Recombine; a per-`DataBlock` "all rows `B_READY`" fire i
 arrived}` counter sidecar (+ arena) and the SOP-capability hooks (`CombineRule`, `ReadyEmitSelector`,
 gather/scatter/`OutputPcPolicy`). The per-sequence `remaining` counter is routing-derived BatchContext
 state owned by the re-batch SOP, not persistent `DataBlock` state.
+
+> **Reduction (Windowed) combine hooks (Step-2 §5.9, 2026-06-30).** The windowed Attn-combine SOP rides
+> these **existing reserved-inert** sidecars — **no new `DataBlock` field**: `valid` drives **real-time
+> source drain** (combine clears `valid[r]` as it places row `r`; `popcount(valid)==0` ⇒ SBW `CLEAN`s the
+> source **and restores the sender's cross-device recv-budget**), extending `valid` from "consumed wholesale
+> by the GatherGroup regroup" to "decremented per-row under partial consume"; `contrib_count` drives **sink
+> completion** (`arrived==expected` → emit `B_READY`); a partial source at window-close rolls back via
+> `OutputPcPolicy::RecirculateCurrent` while a partial sink **stays a retained `B_FILLING` sink**. Combine
+> is **lossless** — never `B_DROPPED`. See [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) §5.9.
 
 MoE TopK is the first Recombine client: `key = seq_id`/`DestRoute`, `expected = top_k (+ shared/residual)`,
 op = weighted sum (`gate * expert_out` + residual/shared). TP uses the same path: `expected = tp_degree`,
@@ -519,6 +539,17 @@ makes `E·grouped_in` ≈ one batch of rows.
 > is the uniform-demand special case, and the load-time floor becomes "`cap−reserve ≥ the largest single
 > SOP block-set`". Step-2 may wire a scalar stub as bootstrap; Step-3 wires the per-block budget. See
 > [DESIGN_step3_sop.md](DESIGN_step3_sop.md) §8 M2.
+
+> **Superseded 2026-06-30 (Step-2 §5.6 + §5.7).** The scalar admission credit (`credits` / `K_max` /
+> `K_MAX_STUB`) is replaced by **all-or-nothing working-set reservation** (Step-2 §5.6.2) plus a **dynamic
+> work-pool budget** `free = N_WORK_SLABS − Σ reserve_peak[remaining] − Σ carve-outs`, decremented **once at
+> `term_in` admission** by the suffix-max peak and returned at terminal — *not* a per-SOP scalar (D2.17,
+> D2.28). The "decrement by block-set at each claim" wording above is reconciled to **reserve-the-peak at
+> entry; mid-pipeline SOPs index the pre-reserved `ReservedSet`, never a new global claim**. The load-time
+> floor holds but **gains a combine carve-out term**: `cap_work ≥ combine_M_sop + one local reserve_peak`
+> (Step-2 §5.9.4). Cross-device receive buffers are a **separate** budget (the `recv_blocks[]` ring depth,
+> Step-2 §5.8), not part of this work-pool credit. See [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md)
+> §5.7–§5.9, D2.27–D2.34.
 
 This makes stage-0 starvation a non-issue: stage-0 only competes for a credit, which only a completion
 frees — no separate "don't starve stage-0" rule needed.
@@ -770,10 +801,13 @@ ordering change before Step 1 coding starts.
   sufficient slab count — deliberately small so re-batching is frequent and the regroup/packing path is
   stress-tested from day one (§3b). At that size, pre-allocating one slab per local expert
   (`N_LOCAL_EXPERT_PER_DEVICE`) is affordable. Bucketed multi-class slabs stay a free, later swap.
-- **D1.7 — admission credit (resolved 2026-06-17; refined 2026-06-25 by Step-3 M2).**
+- **D1.7 — admission credit (resolved 2026-06-17; refined 2026-06-25 by Step-3 M2; superseded 2026-06-30
+  by Step-2 D2.27/D2.28).**
   Pipeline-wide deadlock-freedom needs an admission budget (§3d); claim serialization + all-or-nothing
   block-set claim alone are **insufficient** against held-pinned accumulation. The device `credits` atom is
-  computed from the loaded program; scalar `K_max` is only the uniform-demand shorthand.
+  computed from the loaded program; scalar `K_max` is only the uniform-demand shorthand. **Live mechanism:**
+  the `free` counter + `ReservedSet` ledger ([DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) §5.7) —
+  this entry's insight (an admission budget is required) stands, the scalar-credit realization does not.
 - **D1.15 — Recombine: drop the retained anchor, keep the completion counter (resolved 2026-06-25;
   supersedes the 2026-06-23 retained-Join reservation).** Combine = gather + sum into an ordinary
   `B_FILLING→B_READY` sink whose scoreboard `expected` = the key's contribution count (Step-3 M3).
@@ -784,7 +818,9 @@ ordering change before Step 1 coding starts.
   gather-scatter-`OutputPcPolicy`. "Return home" vs "forward" is destination addressing (`DestRoute`),
   not a substrate mode — `ResidentHome`/`TravellingIdentity` leave the substrate.
 - **D1.12 — dense/MoE = admission-budget demand, not pool state (resolved 2026-06-18; refined
-  2026-06-25 by Step-3 M2).** An expert is a full FFN, so MoE per-batch demand carries an expert fan-out ×
+  2026-06-25 by Step-3 M2; the "per-pool block-set budget" mechanism below is superseded 2026-06-30 by
+  Step-2 D2.27/D2.28's `free` counter + `ReservedSet`, reserved-at-peak rather than decremented-per-claim).**
+  An expert is a full FFN, so MoE per-batch demand carries an expert fan-out ×
   ping-pong term (§3d), ~`E×` dense. The substrate stays mode-agnostic (fixed slabs + `count`); mode's only
   runtime effect is how much of the per-pool block-set budget each SOP claim consumes. Fixed compile-time
   total → dense admits more concurrent work, MoE admits less (throughput drop, not deadlock); in the

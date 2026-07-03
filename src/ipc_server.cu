@@ -240,6 +240,21 @@ void IpcServer::HandleClient(int fd) {
             break;
         }
 
+        case IpcRequestType::SetProgram: {
+            if (payload.size() < sizeof(SetProgramPayload)) {
+                WriteError(fd, "SetProgram payload size mismatch");
+                break;
+            }
+            auto* p = reinterpret_cast<SetProgramPayload*>(payload.data());
+            if (p->n_sections > MAX_PROGRAM_SECTIONS) {
+                WriteError(fd, "SetProgram n_sections exceeds MAX_PROGRAM_SECTIONS");
+                break;
+            }
+            HostCommandResult r = sched_->set_program(*p, std::chrono::milliseconds(1000));
+            WriteResult(fd, r);
+            break;
+        }
+
         case IpcRequestType::UpdateDirective: {
             if (payload.size() < sizeof(UpdateDirectivePayload)) {
                 WriteError(fd, "UpdateDirective payload size mismatch");

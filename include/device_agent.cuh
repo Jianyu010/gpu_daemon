@@ -121,6 +121,11 @@ public:
     HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
     PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
     PipelineDescriptor* GetHostPipeline()      const { return h_pipeline_; }  // pinned-mapped, host-readable
+    PipelineProgram*    GetDeviceProgram()     const { return d_program_; }   // Step 2: HBM execution authority
+    PipelineProgram*    GetHostProgram()       const { return h_program_; }   // Step 2: host readback mirror
+    // Step 2 feeder active-entry cache (host-side). Set after all-device ack; read in DrainTokenQueue.
+    void     SetActiveProgramEntryPc(uint32_t pc) { active_entry_pc_.store(pc, std::memory_order_release); }
+    uint32_t ActiveProgramEntryPc() const { return active_entry_pc_.load(std::memory_order_acquire); }
     RuntimeConfig*      GetDeviceRtCfg()       const { return d_rt_cfg_; }
     HostCommandQueue*   GetDeviceHCQ()        const { return d_hcq_; }
     BatchContext*       GetDeviceBatchContext() const { return d_batch_ctx_; }
@@ -156,7 +161,11 @@ public:
     TokenId*           GetWorkTokenId()     const { return d_work_tokenid_; }
     ContribCount*      GetWorkContrib()     const { return d_work_contrib_; }
     uint8_t*           GetWorkValid()       const { return d_work_valid_; }
-    cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceCredits() const { return d_credits_; }
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceWorkPoolFree() const { return d_work_pool_free_; }
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Gate-B trace ring (test-only; IMPLEMENT_step2 §25). HBM alloc; host reads back via cudaMemcpy.
+    IssueTraceRing*    GetDeviceTraceRing() const { return d_trace_; }
+#endif
 
     void UploadDeviceConfig(const DeviceConfig& cfg);
     void StartActionMonitor(cudaStream_t stream);
@@ -209,8 +218,13 @@ private:
     ContribCount* d_work_contrib_{nullptr};       // R2: work Recombine-counter arena (inert until 5b)
     uint8_t*      d_work_valid_{nullptr};          // R3: work occupancy arena (inert until 5b)
 
-    // Admission credit (reserved inert in Step 1).
-    cuda::atomic<uint32_t, cuda::thread_scope_device>* d_credits_{nullptr};
+    // Exact Step-2 work-pool free counter (replaces scalar credits).
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* d_work_pool_free_{nullptr};
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Gate-B per-issue-round trace ring (test-only; compiled only under the flag).
+    IssueTraceRing* d_trace_{nullptr};
+#endif
 
     ExpertMapLocal* d_expMapLocal_;
 
@@ -253,6 +267,13 @@ private:
     // Phase 3 control plane — pinned-mapped host/device shared memory
     PipelineDescriptor* h_pipeline_{nullptr};
     PipelineDescriptor* d_pipeline_{nullptr};
+    // Phase 5a Step 2 — flat pc-program (HBM cudaMalloc, NOT pinned). h_program_ is a host-side
+    // readback/validation mirror; d_program_ is the device execution authority.
+    PipelineProgram*    h_program_{nullptr};
+    PipelineProgram*    d_program_{nullptr};
+    // Host-side feeder active-entry cache: stamped onto admitted terminal-input blocks. Set by
+    // HostScheduler::set_program ONLY after all devices ack (IMPLEMENT_step2 §18). INVALID_PC → Legacy path.
+    std::atomic<uint32_t> active_entry_pc_{INVALID_PC};
     HostCommandQueue*   h_hcq_{nullptr};
     HostCommandQueue*   d_hcq_{nullptr};
     BatchContext*       h_batch_ctx_{nullptr};

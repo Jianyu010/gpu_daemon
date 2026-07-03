@@ -57,6 +57,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
         cfg.sb_size               = N_SCORE_BOARD;
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
+        cfg.program               = agents_[i]->GetDeviceProgram();   // Step 2 HBM pc-program
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
         cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
@@ -83,7 +84,10 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.work_tokenid          = agents_[i]->GetWorkTokenId();
         cfg.work_contrib          = agents_[i]->GetWorkContrib();     // R2 (inert)
         cfg.work_valid            = agents_[i]->GetWorkValid();       // R3 (inert)
-        cfg.credits               = agents_[i]->GetDeviceCredits();
+        cfg.work_pool_free        = agents_[i]->GetDeviceWorkPoolFree();
+#ifdef TAPID_TEST_PIPELINE_TRACE
+        cfg.trace                 = agents_[i]->GetDeviceTraceRing();
+#endif
         for (int j = 0; j < N_DEVICES; j++) {
             cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
@@ -312,6 +316,58 @@ HostCommandResult HostScheduler::set_pipeline(
     return final_result;
 }
 
+HostCommandResult HostScheduler::set_program(
+    const SetProgramPayload& payload,
+    std::chrono::milliseconds timeout)
+{
+    // (0) Host fail-fast: reject a malformed program before any device round-trip or admission
+    //     block — the SAME validator the device install and Gate A use.
+    ProgramUnroll unroll;
+    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll);
+    if (vr != HostCommandResult::Ok) return vr;
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    // (1) Quiesce: stop admission + drain old-program work (reuse the existing helpers).
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        return HostCommandResult::Timeout;
+    }
+
+    // (2) Install on every device, collect acks.
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < N_DEVICES; i++) {
+        std::chrono::milliseconds remaining = RemainingUntil(deadline);
+        if (remaining.count() <= 0) {
+            final_result = HostCommandResult::Timeout;
+            break;
+        }
+        HostCommandResult result = agents_[i]->SendCommand(
+            HostCommandType::SetProgram, &payload, sizeof(payload), remaining);
+        if (result != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = result;
+        }
+    }
+
+    // (3) On FULL ack only: publish the feeder entry_pc on every agent (+ host snapshot mirror).
+    //     ORDER IS LOAD-BEARING — entry publish (3) must precede UnblockInputAdmission (4), else
+    //     the feeder could resume and stamp blocks with the stale/INVALID_PC entry.
+    if (final_result == HostCommandResult::Ok) {
+        for (int i = 0; i < N_DEVICES; i++) {
+            agents_[i]->SetActiveProgramEntryPc(payload.entry_pc);
+            if (agents_[i]->GetHostProgram() != nullptr) {
+                agents_[i]->GetHostProgram()->entry_pc = payload.entry_pc;
+                agents_[i]->GetHostProgram()->n_steps  = unroll.n_steps;
+            }
+        }
+    }
+    // On partial failure, leave the previous accepted program + feeder entry untouched.
+
+    // (4) Resume admission.
+    UnblockInputAdmission();
+    return final_result;
+}
+
 HostCommandResult HostScheduler::update_config(
     ConfigField field,
     uint32_t value,
@@ -348,6 +404,67 @@ RuntimeConfig HostScheduler::ReadAgentRtCfg(int logical_id) const
                sizeof(RuntimeConfig), cudaMemcpyDeviceToHost);
     return h;
 }
+
+void HostScheduler::ReadAgentProgramMeta(int logical_id, uint32_t* version,
+                                         uint32_t* entry_pc, uint32_t* n_steps) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    PipelineProgram* d_prog = agents_[logical_id]->GetDeviceProgram();
+    unsigned char hdr[sizeof(PipelineProgram)];
+    // Header only: version (atomic u32) + entry_pc + n_steps live in the first bytes.
+    cudaMemcpy(hdr, d_prog, offsetof(PipelineProgram, steps), cudaMemcpyDeviceToHost);
+    if (version)  memcpy(version,  hdr + offsetof(PipelineProgram, version),  sizeof(uint32_t));
+    if (entry_pc) memcpy(entry_pc, hdr + offsetof(PipelineProgram, entry_pc), sizeof(uint32_t));
+    if (n_steps)  memcpy(n_steps,  hdr + offsetof(PipelineProgram, n_steps),  sizeof(uint32_t));
+}
+
+uint32_t HostScheduler::ReadAgentWorkPoolFree(int logical_id) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    uint32_t v = 0u;
+    cudaMemcpy(&v, agents_[logical_id]->GetDeviceWorkPoolFree(),
+               sizeof(uint32_t), cudaMemcpyDeviceToHost);
+    return v;
+}
+
+BufferStatus HostScheduler::ReadAgentWorkStatus(int logical_id, uint32_t slab) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    DataBlock* d_blk = nullptr;
+    cudaMemcpy(&d_blk, agents_[logical_id]->GetDeviceWorkPool() + slab,
+               sizeof(DataBlock*), cudaMemcpyDeviceToHost);
+    unsigned char raw[sizeof(DataBlock)];
+    cudaMemcpy(raw, d_blk, sizeof(DataBlock), cudaMemcpyDeviceToHost);
+    BufferStatus st;
+    memcpy(&st, raw + offsetof(DataBlock, status), sizeof(BufferStatus));
+    return st;
+}
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+uint32_t HostScheduler::ReadAgentTrace(int logical_id, IssueTraceRecord* out,
+                                       uint32_t max_n) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    IssueTraceRing* d_ring = agents_[logical_id]->GetDeviceTraceRing();
+    uint32_t idx = 0u;
+    cudaMemcpy(&idx, reinterpret_cast<char*>(d_ring) + offsetof(IssueTraceRing, idx),
+               sizeof(uint32_t), cudaMemcpyDeviceToHost);
+    uint32_t n = idx < N_TRACE ? idx : N_TRACE;
+    if (n > max_n) n = max_n;
+    if (n > 0u) {
+        cudaMemcpy(out, d_ring, n * sizeof(IssueTraceRecord), cudaMemcpyDeviceToHost);
+    }
+    return n;
+}
+
+void HostScheduler::ResetAgentTrace(int logical_id)
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    IssueTraceRing* d_ring = agents_[logical_id]->GetDeviceTraceRing();
+    cudaMemset(reinterpret_cast<char*>(d_ring) + offsetof(IssueTraceRing, idx),
+               0, sizeof(uint32_t));
+}
+#endif
 
 #ifdef TAPID_TEST_COORD
 void HostScheduler::InjectTestCoord(int logical_id)

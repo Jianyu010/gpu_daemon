@@ -363,6 +363,30 @@ File-level edits, test commands, and implementation-only error behavior live in
   vectors** (raw matrices, e.g. from `transformers`) and checking the **per-token** combined output, so
   there is no sequence to reassemble. 5a's combine publishes on plain scoreboard completion
   (`finished == expected`, §8 M3) — batch-cohesive.
+
+  **Reduction (Windowed) SOP — the substrate capability the 5b combine SOP needs (specified 2026-06-30,
+  Step-2 §5.9; clarified 2026-07-01, §5.9.0).** Regular vs Reduction SOP is a **per-`node_kind` registration
+  choice** (`SopFor`), not a mode the substrate infers from "this is MoE" or "this is attention" — see
+  DESIGN_step2 §5.9.0. As **5b registers them**, dispatch and combine land on **different boundaries**, and
+  only combine is windowed:
+  - **MoE dispatch → FFN, as registered: no data dependency** (per-token FFN) → a **regular** SOP behind a cross-device
+    **budget** (the `recv_blocks[]` ring depth `X`; Step-2 §5.8). This *is* the D3.5 streaming gather —
+    half-filled / split-sequence slabs are fine; no window, no timeout.
+  - **Attn combine → Attn, as registered: strong data dependency** (sequence reconstruct + branch sum) → a **Reduction
+    SOP** behind budget `Y`, decoupling **buffer lifecycle from SOP lifecycle**. The substrate hooks are all
+    **existing reserved-inert fields** (no new `DataBlock` field): retained `B_FILLING` accumulators
+    (`N_WORKS` sinks, never `B_DROPPED`); **`valid`** drives real-time per-row source drain
+    (`popcount==0` → CLEAN + **restore the recv-budget**); **`contrib_count`** drives sink completion;
+    window-close rolls a **partial source** back via **`OutputPcPolicy::RecirculateCurrent`** while a
+    **partial sink stays a retained sink** (carried into the next window — *not* rolled to a source).
+    Combine is **lossless** — a token is never dropped, so the §5.6.6 `B_DROPPED` drop is illegal here.
+  - **Completion predicate** (the window-close the SOP owns, previously "deferred"): *all-branches-arrived*
+    **OR** *sink-full* **OR** *timeout*. The recv-budget `Y` has a **correctness floor**
+    `Y ≥ max in-flight sequence-groups` (lossless + bounded sinks ⇒ deadlock below it); **FIFO/oldest-first**
+    is the same-`pc` tiebreak (anti-starvation for per-expert FFN blocks; bounds combine retention). The
+    combine's `M_sop` is an **accounting carve-out** on the work-pool floor (Step-2 §5.9.4). The SOP *body*
+    (grouping policy, timeout value) is the developer's; the substrate provides only budget + the windowed
+    lifecycle. See [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) §5.8–§5.9, D2.29–D2.34.
 - **D3.7 — `JobHandlerMode {WORKER, HOST}` + host-initiated-DMA migration: capability RESERVED in 5a,
   running SOP in PHASE 5b.** A *scheduled*, route-known migration (KV prefill→decode handoff, HBM↔DRAM
   turn-boundary offload/reload — **data plane**, not Coordination, OVERVIEW §1) should move by a
@@ -461,6 +485,15 @@ ultra-designed"** — it is decided.
     over-provisioning. Load-time floor becomes "`cap−reserve ≥ the largest single SOP block-set`". (Step-2
     may wire the scalar stub as bootstrap; **Step-3 refines to this per-block budget.** Step-1 §3d carries
     the same refinement note.)
+  - **Reconciled to Step-2 §5.7.1 reservation (2026-06-30).** "Decrement by block-set at the claim, return
+    at batch-complete" is realized as **reserve the suffix-max peak once at `term_in` admission**, not a new
+    global decrement per SOP. The budget is `free = N_WORK_SLABS − Σ reserve_peak[remaining] − Σ carve-outs`;
+    a **mid-pipeline** SOP claims its block-set by **indexing the batch's pre-reserved `ReservedSet`**
+    (§5.6.5), never a fresh global claim (a mid-flight global claim is hold-and-wait = the killed deadlock,
+    D2.17). `reserve_peak` shrinks as the batch passes its peak node (early free); batch-complete releases
+    the whole set. The load-time floor gains a **combine carve-out** term:
+    `cap_work ≥ combine_M_sop + one local reserve_peak` (Step-2 §5.9.4). See
+    [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) §5.7, D2.28.
 
 - **M3 — data-dependent sizing: SOP-owned hook, NOT JobIssuer logic. DECIDED 2026-06-25 (your instinct).**
   JobIssuer does **not** bake "how many jobs are coming." The count is the SOP developer's

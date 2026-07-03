@@ -25,6 +25,7 @@ enum class IpcRequestType : uint8_t {
     FetchResult     = 0x05,
     Ping            = 0x06,
     Shutdown        = 0x07,
+    SetProgram      = 0x08,   // Step 2: install a flat pc-program (SetProgramPayload)
 };
 
 enum class IpcStatus : uint8_t {

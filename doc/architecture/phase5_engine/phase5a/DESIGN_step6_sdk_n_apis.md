@@ -23,11 +23,15 @@ instance from that vocabulary.
 ### In scope
 
 - Carve public headers under `include/tapid/` for the Steps 3-5 registration contracts (SOP / WorkerOP /
-  coordination); the Step-2 Pipeline gets a runtime-API helper header (`tapid/pipeline.cuh`), not an SDK surface.
-- Define one shared registry mechanism for all compile-time registered leaves.
+  coordination); the Step-2 Pipeline gets a runtime-data-construction helper header (`tapid/pipeline.cuh`),
+  consumed by layer-shape templates and test gates, not a per-model public API surface (**clarified
+  2026-07-01**, §2.6, §3.1, §3.2).
+- Define one shared registry mechanism for all compile-time registered leaves, including layer-shape
+  templates (§2.6).
 - Define the runtime API families that use already-compiled leaves.
 - Name the central compile-time configuration surface and distinguish it from runtime `UpdateConfig`.
-- Dogfood in-tree SOPs, WorkerOPs, and coordination protocols through the same public surfaces.
+- Dogfood in-tree SOPs, WorkerOPs, coordination protocols, and layer-shape templates through the same
+  public surfaces.
 
 ### Out of scope
 
@@ -53,6 +57,7 @@ The SDK set is:
 Job Handling SDK:    REGISTER_SOP
 Computation SDK:     REGISTER_WORKER_OP ; TileCtx / KernelDescriptor helpers
 Coordination SDK:    REGISTER_COORD_TRIGGER ; REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; REGISTER_COORD_PROTOCOL
+Layer-shape SDK:     REGISTER_LAYER_SHAPE (§2.6) -- host-side only, no device symbol required
 Config SDK surface:  compile-time capacity constants and namespace caps
 Shared plumbing:     hook macros -> device fn symbol + host registrar; protocol/config metadata -> descriptor registrar
 ```
@@ -278,89 +283,141 @@ static constexpr size_t COORD_URGENCY_LEVELS = 3;
 users use `UpdateConfig` only for live tunables such as scheduling mode or trigger thresholds; they cannot
 change table capacities or pool sizes in a running binary.
 
+### 2.6 Layer-shape template SDK (added 2026-07-01)
+
+**Designed for.** A layer-shape template is registered composition logic: given structural hyperparameters
+and a placement/deployment plan, it emits the node-kind sequence for one repeated layer body **and**
+derives that sequence's boundary budgets (recv-ring depths, `reserve_peak`, carve-outs, §5.7-§5.9 of
+DESIGN_step2). Examples: `DenseDecoderLayer`, `MoeEpDecoderLayer`, `MoeTpDecoderLayer`.
+
+**Why this shape.** §5.9.0 of DESIGN_step2 established that Regular vs Reduction SOP is a per-`node_kind`
+registration choice, not something the substrate infers. That leaves open who decides the **order** and
+**budget sizing** of a multi-node boundary-bound sequence (dispatch → regroup → FFN → combine) — that
+composition knowledge cannot be inferred from "these SOPs exist in the registry" (knowing `RouteDispatch`,
+`ExpertFFN`, and `Combine` are registered does not tell you their valid order or how to size `X`/`Y`/
+`reserve_peak` for a given `{n_experts, top_k, placement}`). It has to be authored and reviewed once, the
+same way an SOP's stage list is authored once. A layer-shape template is that authored unit, scoped at the
+**topology-class** level (dense layer, MoE-EP layer, MoE-TP layer), not per named model — two different
+model families sharing the same topology class share one template.
+
+**Core wiring.** `load_model` (§3.1) resolves each `LayerShapeRef` in the manifest to a registered template,
+calls it with `{hyperparams, placement}`, and concatenates the returned per-layer `steps[]` fragment via the
+existing `tapid/pipeline.cuh` `PipelineProgramBuilder` (§3.2) — the template is the only caller of that
+builder for production models. The template's budget-derivation output feeds the same `DeviceConfig`
+admission-counter constants §5.7.1/§5.9.4 of DESIGN_step2 describe (`free`, `reserve_peak[]`, carve-outs).
+
+Mock shape:
+
+```cpp
+#include "tapid/layer_shape.cuh"
+
+Steps MoeEpDecoderLayerBody(const MoeEpLayerParams& p, const Placement& placement) {
+    // returns {AttnIn, NormRoute, Dispatch, ExpertIngress, CombineIn} wired for p.n_experts / p.top_k
+}
+
+BoundaryBudget MoeEpDecoderLayerBudget(const MoeEpLayerParams& p, const Placement& placement) {
+    // derives X (dispatch recv-ring depth), Y (combine recv-ring depth), reserve_peak, carve-outs
+}
+
+REGISTER_LAYER_SHAPE(LayerShapeId::MoeEpDecoderLayer, MoeEpDecoderLayerBody, MoeEpDecoderLayerBudget);
+```
+
+**How to use.** Register one template per topology class. A model manifest names the template id plus its
+own hyperparameters (§3.1) — it does not author or reorder node kinds itself. A genuinely new topology
+(not covered by any registered template) needs a new template authored and reviewed; a model that reuses an
+existing topology needs zero new code, only manifest data — matching how weight loading already works for a
+"slightly different" checkpoint of the same architecture.
+
+**Granularity note.** This registry is deliberately **coarser** than the model/weight-tensor-naming adapter
+(§3.1): tensor naming varies per checkpoint export format even within one architecture, while layer topology
+is shared across many model families. `load_model` calls both registries, but they are separate lookups at
+separate granularities, not one combined "model adapter."
+
 ## 3. APIs
 
 APIs are the runtime-facing controls for a compiled TAPID instance. They do not add new device code. They
-load model metadata, choose a Pipeline program, arm coordination policies, tune live runtime fields, and move
-data through terminal pools.
+load a model (deriving its Pipeline program in the same call, §3.1), arm coordination policies, tune live
+runtime fields, and move data through terminal pools. There is no separate per-model `set_program` entry
+point (**revised 2026-07-01** — see §3.2): Pipeline construction is an internal mechanism `load_model` and
+registered layer-shape templates use, not something a model author calls directly.
 
 The runtime API set is:
 
 ```
 load_model(manifest)
-set_program(program)
 enable_coord(entry) / disable_coord(slot) / update_coord_params(slot, params)
 update_config(field, value)
 feed(input_batch) / gather(output_handle)
 ```
 
-### 3.1 Model loading API
+### 3.1 Model loading API (revised 2026-07-01 — folds in Pipeline derivation)
 
 **Designed for.** Model loading turns a checkpoint/manifest into TAPID runtime metadata: weight allocation,
-`WeightRef -> TensorDesc` mapping, per-device placement, and compatibility validation against registered
-SOPs/WorkerOPs and compile-time capacity.
+`WeightRef -> TensorDesc` mapping, per-device placement, compatibility validation against registered
+SOPs/WorkerOPs and compile-time capacity, **and** the Pipeline program itself. A user does not separately
+hand-assemble a Pipeline for a model — `load_model` derives it, the same way it already derives weight
+mapping, so that a "slightly different" checkpoint of an already-supported architecture needs a new manifest,
+not new code.
 
-**Why this shape.** TAPID core should not know checkpoint tensor names or Qwen-specific layout. Model
-adapters own naming and layout interpretation; TAPID consumes typed refs and descriptors.
+**Why this shape.** TAPID core should not know checkpoint tensor names or a specific model's layer order any
+more than it should know its tensor names. Two registries do the interpretation, at two different
+granularities: a **tensor-naming adapter** (per checkpoint export format, owns naming/layout) and a
+**layer-shape template** (§2.6, per topology class, owns node-kind sequencing and boundary-budget sizing).
+`load_model` consumes both; TAPID core still only ever sees typed refs, descriptors, and `steps[]`.
 
-**Core wiring.** Host bootstrap allocates `WeightPool`, loads tensors, fills `TensorDesc` tables, validates
-that required WorkerOPs and SOPs exist, and checks descriptor shapes/dtypes. Daemons and WorkerOP wrappers
-receive only `WeightRef` / `TensorDesc`.
+**Core wiring.** Host bootstrap allocates `WeightPool`, loads tensors, fills `TensorDesc` tables via the
+tensor-naming adapter, resolves each `LayerShapeRef` in the manifest to a registered layer-shape template,
+calls it with `{hyperparams, placement}` to get a `steps[]` fragment + boundary-budget derivation, assembles
+the full program via `tapid/pipeline.cuh`'s `PipelineProgramBuilder` (§3.2, now an internal mechanism only),
+installs it through the existing `SetProgram` host-command path, and validates that required WorkerOPs and
+SOPs exist against compile-time capacity.
 
 Mock usage:
 
 ```cpp
 TapidRuntime rt;
 ModelHandle model = rt.load_model(ModelManifest{
-    .checkpoint = "/models/qwen",
-    .tensor_map = "qwen_tapid_manifest.json",
+    .checkpoint = "/models/qwen3-moe-a",
+    .tensor_map = "qwen3_moe_tapid_manifest.json",
+    .layer_shapes = {
+        LayerShapeRef{.shape = LayerShapeId::MoeEpDecoderLayer, .count = 32,
+                      .params = MoeEpLayerParams{.n_experts = 64, .top_k = 8, .hidden = 4096}},
+    },
     .placement = Placement::from_file("placement.json"),
 });
 ```
 
-### 3.2 Pipeline program API
+A model that differs only in `count`/`n_experts`/`top_k`/`hidden` (or any other template parameter) is a new
+manifest, zero new code. A model with a genuinely new per-layer topology needs a new registered layer-shape
+template (§2.6) — the same cost as needing a new SOP, and no cheaper, because composition/budget-sizing
+knowledge cannot be inferred from the SOP registry's contents alone.
 
-**Designed for.** `SetProgram` loads or swaps the flat `PipelineProgram` that defines what the runtime runs
-for new user data. Host-side builder helpers may construct this program, but they build runtime data; they
-do not register new device code.
+**Deployment layout.** Layout is declared in `placement`, consumed by the layer-shape template's
+budget-derivation call. It is not auto-detected and not mid-flight adaptive; the template stamps owner-group
+ids and Recombine destinations, runtime uses those stamps instead of inferring placement from traffic.
 
-**Why this shape.** Pipeline is pure data. Loading a new program should not require recompiling TAPID, but
-it must be semantically clean across devices. "Runtime adjustable" means no service restart and no recompile;
-it does not mean old and new programs overlap in flight.
+### 3.2 Pipeline program construction (revised 2026-07-01 — internal mechanism, not a public API)
 
-**Core wiring.** The host builder emits `PipelineProgram` / `SetProgramPayload` section-list data. The host
-sends `SetProgram` over the existing `HostCommandQueue`. Device-side command handling validates node kinds,
-`next_pc`, terminal reachability, unroll limits, and K-capacity floor, then uploads the new HBM-resident
-program under the seqlock discipline. A group swap stops admission, rejects not-yet-admitted inputs, drains
-old-program work and handoffs, installs the same program on all devices, then resumes.
+**Designed for.** `tapid/pipeline.cuh`'s `PipelineProgramBuilder` and the `SetProgram` host-command path
+build and install the flat `PipelineProgram` that defines what the runtime runs. This remains pure runtime
+data — no device code, no recompile — but it is **no longer a per-model public entry point**. Its callers
+are (a) registered layer-shape templates (§2.6, via `load_model`, §3.1) and (b) Step 2/3 test gates that
+need hand-built dummy programs. A user authoring a new model does not call this builder directly; they write
+a manifest (§3.1) or, for a new topology, a new layer-shape template (§2.6).
 
-Mock usage:
+**Why this shape.** Boundary-bound node kinds (non-default `fetch`/`fanout`, or a registered Reduction SOP)
+carry budget contracts — recv-ring depth, `reserve_peak`, carve-outs — that only make sense for one specific
+ordering and sizing (DESIGN_step2 §5.7-§5.9). Exposing freehand `.step()` composition as public API let a
+caller assemble an order the budget math was never derived for. Moving that composition into reviewed,
+registered layer-shape templates removes the failure mode entirely: every production program a user can load
+came from a template whose budget derivation matches its node-kind sequence by construction.
 
-```cpp
-#include "tapid/pipeline.cuh"
-
-PipelineProgramBuilder b;
-b.entry(BlockClass::ModelInput);
-b.repeat_layers(/*base_layer=*/0, /*count=*/32, [&](LayerBuilder& l) {
-    l.step(BlockClass::Attention);
-    l.step(BlockClass::RouteDispatch);
-    l.step(BlockClass::GatherGroup);
-    l.step(BlockClass::ExpertFFN);
-    l.step(BlockClass::Combine);
-});
-b.terminal(BlockClass::OutputHead);
-b.deployment(DeploymentLayout{
-    .attention_group = {0, 1},
-    .ffn_group = {2, 3},
-    .recombine_path = RecombinePath::ZigZagToOwnerGroup,
-});
-
-rt.set_program(b.build());
-```
-
-**Deployment layout.** Layout is declared at load time. It is not auto-detected and not mid-flight adaptive.
-The loaded program/SOP deployment metadata declares owner-group ids and Recombine destinations; runtime uses
-those stamps instead of inferring placement from traffic.
+**Core wiring (unchanged at the mechanism level).** The builder emits `PipelineProgram` / `SetProgramPayload`
+section-list data. The host sends `SetProgram` over the existing `HostCommandQueue`. Device-side command
+handling validates node kinds, `next_pc`, terminal reachability, unroll limits, and the K-capacity floor,
+then uploads the new HBM-resident program under the seqlock discipline. A group swap stops admission,
+rejects not-yet-admitted inputs, drains old-program work and handoffs, installs the same program on all
+devices, then resumes. None of this changes; only who is allowed to call the builder changes.
 
 ### 3.3 Coordination control API
 
@@ -447,6 +504,10 @@ OutputBatch y = rt.gather(h);
   record cleanup.
 - Pipeline is data, not a registered op. It can be runtime-loaded because it references compiled SOPs.
 - Compile-time config changes require rebuild; `UpdateConfig` changes live tunables only.
+- **Pipeline construction is not a public per-model API (added 2026-07-01).** `PipelineProgramBuilder` /
+  `SetProgram` are called only by registered layer-shape templates (§2.6, via `load_model`) and by test
+  gates. A model author never hand-assembles or reorders node kinds; they select a layer-shape template by
+  id and supply hyperparameters through the model manifest (§3.1).
 
 ## 5. Test gate
 
@@ -458,11 +519,17 @@ OutputBatch y = rt.gather(h);
   `enable_coord` activates the trigger; request/grant lifecycle reaches the expected published effect.
 - **Config surface:** Step-2/5 capacity constants live in the chosen config surface and are not duplicated in
   private daemon headers.
-- **Runtime APIs:** `load_model`, `set_program`, `enable_coord`/`disable_coord`/`update_coord_params`,
-  `update_config`, `feed`, and `gather` each have host-side smoke coverage.
+- **Drop-in layer-shape template (added 2026-07-01):** a new `.cu` includes only `tapid/layer_shape.cuh`,
+  registers a topology class via `REGISTER_LAYER_SHAPE`, and a manifest referencing it by id produces a
+  correctly-ordered, correctly-budgeted `steps[]` fragment without editing `load_model`.
+  `PipelineProgramBuilder`/`SetProgram` are exercised only as the template's and the test gate's internal
+  mechanism, never called directly from model-authoring code in this test.
+- **Runtime APIs:** `load_model` (including derived-program installation), `enable_coord`/
+  `disable_coord`/`update_coord_params`, `update_config`, `feed`, and `gather` each have host-side smoke
+  coverage.
 - **Boundary lint:** a developer TU including private core headers fails CI.
-- **Dogfood regression:** in-tree identity SOP, FFN WorkerOPs, and `ExpertShare` coordination use the public
-  macros and pass their Step-3/4/5 gates.
+- **Dogfood regression:** in-tree identity SOP, FFN WorkerOPs, `ExpertShare` coordination, and at least one
+  layer-shape template use the public macros and pass their Step-3/4/5/6 gates.
 
 ## 6. Decisions log
 
@@ -478,3 +545,21 @@ OutputBatch y = rt.gather(h);
   Implementation may start from existing `include/config.cuh` and later carve `include/tapid/config.cuh`.
 - **D6.6 — id allocation.** Closed for 5a: shared enum/id spaces are accepted as vocabulary changes, not core
   logic changes. String/hash ids can be revisited after the registry path is proven.
+- **D6.7 — drop freehand per-model Pipeline authoring as public API (decided 2026-07-01).** The original
+  §3.2 mock let a caller assemble `steps[]` node-by-node via `PipelineProgramBuilder.step()`, including
+  boundary-bound node kinds (dispatch/combine). Rejected: those node kinds carry budget contracts (recv-ring
+  depth, `reserve_peak`, DESIGN_step2 §5.7-§5.9) valid only for one specific order and sizing; free
+  reordering can silently violate them. `PipelineProgramBuilder`/`SetProgram` become internal mechanism only
+  (§3.2); 5a is a substrate for an inference engine, not a general op-composition surface — that flexibility
+  is unneeded complexity for the 5a/5b goal.
+- **D6.8 — layer-shape templates, keyed by topology class not model name (decided 2026-07-01).** Rejected
+  both extremes: (a) pure JIT assembly from SOP-registry contents alone — composition order and budget
+  sizing cannot be inferred from which SOPs merely exist; (b) one hardcoded template per named model (e.g.
+  `"qwen3_moe"`) — wrong granularity, forces redundant templates for models sharing a topology. Landed on:
+  register a small vocabulary of layer-shape templates (§2.6) at the **topology-class** level
+  (`DenseDecoderLayer`, `MoeEpDecoderLayer`, `MoeTpDecoderLayer`, ...); a model manifest names a template id
+  + hyperparameters, not a full node-kind sequence.
+- **D6.9 — tensor-naming adapter and layer-shape template are separate registries (decided 2026-07-01).**
+  Rejected folding both into one "model adapter": tensor naming varies per checkpoint export format even
+  within one architecture (finer-grained), while layer topology is shared across model families
+  (coarser-grained). `load_model` (§3.1) calls both, but they resolve independently.

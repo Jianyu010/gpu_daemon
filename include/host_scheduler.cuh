@@ -55,6 +55,14 @@ public:
     HostCommandResult set_pipeline(
         const std::vector<StageDirective>& stages,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+
+    // Step 2 — install a flat pc-program (built with tapid::PipelineBuilder, or hand-rolled).
+    // Host-validates first (fail-fast, no device round-trip), quiesces admission, installs on
+    // every device, then publishes the feeder entry_pc ONLY after all devices ack — before
+    // resuming admission. Partial failure leaves the previous active program + feeder entry intact.
+    HostCommandResult set_program(
+        const SetProgramPayload& payload,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
     HostCommandResult update_directive(
         uint32_t stage_idx,
         const StageDirective& directive,
@@ -71,6 +79,19 @@ public:
 
     // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
     RuntimeConfig ReadAgentRtCfg(int logical_id) const;
+
+    // Step 2 test/debug readbacks (HBM → host; no daemon interaction).
+    void ReadAgentProgramMeta(int logical_id, uint32_t* version,
+                              uint32_t* entry_pc, uint32_t* n_steps) const;
+    uint32_t ReadAgentWorkPoolFree(int logical_id) const;
+    BufferStatus ReadAgentWorkStatus(int logical_id, uint32_t slab) const;
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Gate-B trace ring readback (test builds only). Returns the record count copied
+    // into out (<= max_n); records are ordered by the shared cross-daemon round index.
+    uint32_t ReadAgentTrace(int logical_id, IssueTraceRecord* out, uint32_t max_n) const;
+    void ResetAgentTrace(int logical_id);
+#endif
 
 #ifdef TAPID_TEST_COORD
     // Test-only (coord-registry E2E): inject one TestEcho coordination request on a device,

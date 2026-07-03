@@ -107,7 +107,12 @@ DeviceAgent::~DeviceAgent()
     cudaFree(d_work_tokenid_);
     cudaFree(d_work_contrib_);
     cudaFree(d_work_valid_);
-    if (d_credits_) cudaFree(d_credits_);
+    if (d_work_pool_free_) cudaFree(d_work_pool_free_);
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    if (d_trace_) cudaFree(d_trace_);              // Gate-B trace ring (test build)
+#endif
+    if (d_program_) cudaFree(d_program_);          // Step 2 HBM program
+    if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
     printf("[Host] data substrate arenas/pools freed\n");
     cudaFree(d_tib_);
     cudaFree(d_tob_);
@@ -650,13 +655,35 @@ bool DeviceAgent::DeviceMemAlloc()
     printf("[DeviceMemAlloc] work pool set (%d slabs, %zu MB each)\n",
            (int)N_WORK_SLABS, BUFFER_SIZE / (1024 * 1024));
 
-    // Admission credit (§3d) — RESERVED inert in Step 1; sized so K_max >= 1 is satisfiable.
+    // Step 2 exact work-pool budget. Counts currently unreserved work slabs;
+    // ApplySetProgram resets it after a validated install.
     {
-        CUDA_CHECK(cudaMalloc(&d_credits_, sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
-        uint32_t k_init = (uint32_t)N_TERMINAL;   // placeholder; real K_max computed in Step 2/3
-        CUDA_CHECK(cudaMemcpy(d_credits_, &k_init, sizeof(uint32_t), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMalloc(&d_work_pool_free_, sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
+        uint32_t free_init = (uint32_t)N_WORK_SLABS;
+        CUDA_CHECK(cudaMemcpy(d_work_pool_free_, &free_init, sizeof(uint32_t), cudaMemcpyHostToDevice));
     }
-    printf("[DeviceMemAlloc] admission credit field reserved\n");
+    printf("[DeviceMemAlloc] work-pool free counter initialized\n");
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Gate-B trace ring — HBM, zero-init (idx=0). Test-only; compiled out without the flag.
+    CUDA_CHECK(cudaMalloc(&d_trace_, sizeof(IssueTraceRing)));
+    CUDA_CHECK(cudaMemset(d_trace_, 0, sizeof(IssueTraceRing)));
+    printf("[DeviceMemAlloc] pipeline trace ring allocated (test build)\n");
+#endif
+
+    // Phase 5a Step 2 — flat pc-program (HBM execution authority + host readback mirror).
+    // Zero-init: version=0, n_steps=0 (→ JobIssuer falls through to pipeline/Legacy until SetProgram),
+    // entry_pc=INVALID_PC. ApplySetProgram installs the real steps[] under the seqlock.
+    {
+        CUDA_CHECK(cudaMalloc(&d_program_, sizeof(PipelineProgram)));
+        CUDA_CHECK(cudaMemset(d_program_, 0, sizeof(PipelineProgram)));
+        uint32_t inval = INVALID_PC;
+        CUDA_CHECK(cudaMemcpy(&d_program_->entry_pc, &inval, sizeof(uint32_t), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMallocHost(&h_program_, sizeof(PipelineProgram)));
+        memset(h_program_, 0, sizeof(PipelineProgram));
+        h_program_->entry_pc = INVALID_PC;
+    }
+    printf("[DeviceMemAlloc] pc-program allocated (HBM + host mirror)\n");
 
     // Phase 4 RuntimeConfig — HBM, seeded once from config.cuh compile-time defaults.
     {
@@ -667,6 +694,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.nanosleep_slot_wait_ns      = NANOSLEEP_SLOT_WAIT_NS;
         h_rt.provider_idle_retract_iters = PROVIDER_IDLE_RETRACT_ITERS;
         h_rt.omni_retry_limit            = (uint32_t)OMNI_RETRY_LIMIT;
+        h_rt.sched_mode                  = SchedMode::T;   // Step 2 default: throughput
 #ifdef TAPID_TEST_COORD
         h_rt.test_coord_inject           = 0u;
 #endif

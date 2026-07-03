@@ -1,7 +1,10 @@
 # Phase 5a · Step 2 — Pipeline (flat program + `pc`)
 
 **Depends on:** Step 1 (DataBlock **pools + CAS + sidecars**). **Step 2 defines `DataBlock.pc`** — the flat-program index — and makes `block_class`/`layer_idx` caches of `program[pc]`.
-**Status:** DESIGN in progress on branch `phase5a_step2`. Implementation not started.
+**Status:** DESIGN settled; partial implementation landed; remaining implementation tracked in Progress.
+**Implementation note (2026-07-01):** the frozen §5.7 linear budget/ledger slice is now reflected in
+source (`work_pool_free`, `reserve_peak[]`, `ReservedSet`, `bound_sb`, `B_DROPPED`, current-step
+meta-pool selection). This does not close Gate B; runtime trace proof remains in PROGRESS.
 **Implementation notes:** [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
 **Progress:** [PROGRESS_step2_pipeline.md](PROGRESS_step2_pipeline.md).
 
@@ -68,7 +71,14 @@ channel.
 ### 1.1 Abstraction boundary — what Pipeline provides vs what 5b instantiates (anti-hardcoding)
 
 Step 2 builds a **model-agnostic substrate**, not an MoE layer. MoE is the first 5b client,
-not the abstraction. The load-bearing guarantee: **the runtime daemons (`JobIssuer`, `SBW`,
+not the abstraction.
+**Clarification (2026-07-01).** TAPID core never infers "MoE" or automatically turns on
+re-batching. Re-batching is an opt-in behavior of registered SOPs/WorkerOPs that use the
+provided substrate capabilities (`GatherByKeyWindow`, `BulkByDevice`, `LocalScatter`,
+Reduction SOP protocol, etc.). A developer can also register traditional `Single`/`SingleSink`
+SOPs and run dense, non-rebatching kernels over the same Pipeline/DataBlock substrate.
+
+The load-bearing guarantee: **the runtime daemons (`JobIssuer`, `SBW`,
 `PersistentCore`) never branch on node identity** — they are table-driven (`SopFor(node_kind)`,
 `program[pc]`, `next_pc`). No MoE constant (`top_k`, gate weight, `expert_id`, `N_DEVICES`)
 lives in the Pipeline/substrate; all of it lives in registered SOPs/WorkerOPs (5b MoE dispatch/combine) and the loaded
@@ -445,11 +455,12 @@ already-stamped `pc_out`. A `flags & TERMINAL` step → JobIssuer routes the sin
 instead of re-queuing. A regroup retry output is the same mechanism with `pc_out == pc`: JobIssuer may
 later fetch that fresh `B_READY` block and re-enter the same regroup SOP.
 
-**The output stamp also selects the sink's meta-pool (Step 1 §3c).** `steps[pc_out].flags &
-TERMINAL_META` tells JobIssuer the sink is host-output (→ claim from the small **pinned-DRAM** pool) vs
-internal (→ **HBM** work pool). Host-visibility is decided by the same step lookup — no separate decision
-point; internal steps stay HBM, only the final (host-output) step crosses to DRAM. Recirculate outputs
-therefore use the current step's meta-pool, which is the intended retry-carrier pool.
+**The current executing step selects the sink's meta-pool (Step 1 §3c).** `frontier.step.flags &
+TERMINAL_META` tells JobIssuer whether this step's produced sink is host-output (→ claim from the small
+**pinned-DRAM** pool) or internal (→ **HBM** work pool). The output stamp still writes `pc_out` onto the
+sink, but host-visibility is a property of the producer step, not of the successor step. Internal steps
+stay HBM; only the final host-output step crosses to DRAM. Recirculate outputs therefore use the current
+step's meta-pool, which is the intended retry-carrier pool.
 
 This generalizes today's `InitOutBuffer` ([scheduler_daemons.cu:203](../../../../src/scheduler_daemons.cu:203)),
 which currently propagates `func_type`/`directive_type` flat; the output stamp adds `pc_out` (and the
@@ -485,6 +496,12 @@ The mode defines **which batch JobIssuer issues for next** (runtime enum, switch
   the device), but unblocks issuing **as soon as the current batch is about to leave the device** — i.e.
   either no jobs are running, or **all remaining in-flight jobs sit at a device-leaving boundary** — at
   which point it seeks the READY batch with the highest `pc`.
+
+> **SUPERSEDED (2026-06-30).** The scalar-credit (`K_max`) admission model in this subsection is replaced by
+> the **working-set reservation** in §5.6. The credit atom admitted a reachable deadlock (credit count
+> decoupled from work-slab capacity) and is an arithmetic proxy for "do not oversubscribe the pools."
+> §5.6 makes deadlock-freedom structural; `K_max` becomes emergent and the `credits` machinery is removed
+> from code. The paragraphs below are retained for history. See decisions log D2.17–D2.26.
 
 **Admission is the shared substrate; `sched_mode` only bounds how many credits are outstanding.** The
 mode and the Step-1 `credits{K_max}` admission atom (§3d) are **one mechanism, not two**: every mode
@@ -548,6 +565,13 @@ not one ref; there Mode L blocks on the **home re-gather join** (§5.4, counters
 simply admits no other batch to fill the idle gap. So **Mode L = trace-where-linear + block-on-join-at-
 boundaries, one batch at a time.** Mode P is exactly the variant that *does* admit another batch into that
 gap.
+
+**Mode L caveat 2 — the trace ref is device-local; cross-device continuation needs a traveling label.**
+L's trace is a `BlockRef` poll, which dies when the batch leaves the device (the return is a *new*
+peer-written block, and `pc` is not unique per batch). Cross-device Mode L therefore requires a traveling
+batch label (`TokenId.seq_id`/`request_id`) plus a remote-terminal completion signal so the origin knows
+when to admit the next batch; Modes P and T are deliberately anonymous (drain-priority highest-`pc`
+re-entry) and need no label. Mechanism is 5b scope (§5.8 boundary budgets), recorded here as a constraint.
 
 ### 5.4 Data-dependent re-gather boundaries (generic capability) — Recombine
 
@@ -640,6 +664,481 @@ changes only under the quiesced program-swap protocol.
 
 ---
 
+## 5.6 Frontier buffer protocol — working-set reservation (supersedes the credit floor)
+
+> **Status.** This section records a design revision agreed 2026-06-30 that **supersedes the scalar
+> admission-credit (`K_max`) model** described in §5.3 and §6.5. The credit atom remains documented in §5.3
+> for historical continuity, but the **authoritative deadlock-freedom mechanism is the working-set
+> reservation defined here.** The `credits`/`K_max`/`admission_credit_held` machinery is to be **removed**
+> from the code (see IMPLEMENT §"Working-set reservation"). Two boundary classes — **MoE/Attention
+> re-batching (N-to-M)** and **cross-device (device_in/device_out)** — are explicitly **out of scope of
+> this revision** and are carried as open threads (§5.6.11); the rules below govern the **linear,
+> single-device pipeline segment** only.
+
+### 5.6.1 Why the credit floor was replaced
+
+**Reason.** The Step-2 admission credit (`credits` atom seeded to `K_MAX_STUB = N_TERMINAL = 15`) was a
+*scalar* permit count, decoupled from the actual capacity of the work-block pool (`N_WORK_SLABS = 3`). A
+code review found this admits a reachable **deadlock**: the program path issues single-op SOPs with
+`n_stages = 1`, which do **not** serialize (the legacy multi-stage path serializes via
+`FetchScoreBoardForPipeline`'s `AllScoreBoardsIdle` gate; single-stage does not). With up to 15 batches
+admitted but only 3 work slabs, four concurrent batches each holding a frontier slab and blocking on a
+sink claim produce a classic hold-and-wait cycle: SBW frees only the *terminal-input* of completing
+batches (not their work outputs), so the work slabs fill with `B_READY` intermediates that only JobIssuer
+can drain — while JobIssuer is blocked holding a source and waiting for a work slab. No forward progress.
+
+The deeper problem is conceptual: a scalar `K_max` is an *arithmetic proxy* for "do not oversubscribe the
+block pools." It requires the hand-maintained invariant `N_WORK_SLABS ≥ K_max × per_batch_demand`, which
+was silently violated, and it cannot express per-pool or per-SOP demand without becoming the Step-3
+per-pool budget anyway.
+
+**Decision.** Replace the credit floor with **structural deadlock-freedom**: a batch reserves its entire
+worst-case working set at admission (all-or-nothing) and never acquires a buffer mid-flight. With no
+mid-flight acquisition there is no hold-and-wait, hence no deadlock — independent of any counter.
+
+**Impact.** `K_max` ceases to be a configured knob and becomes an *emergent* quantity (§5.6.4). The
+`credits` atom, `K_MAX_STUB`, `admission_credit_held`, and the JobIssuer/SBW admit/release call sites are
+deleted. `sched_mode` is demoted from an admission cap to a pure *pick-policy* (§5.6.9).
+
+### 5.6.2 The reservation rule
+
+**Decision.** When JobIssuer admits a batch it claims the batch's **working set** `M` — the maximum number
+of work-pool `DataBlock`s the batch will ever need simultaneously across its whole program — as a single
+all-or-nothing acquisition. If it cannot acquire the full set it **acquires nothing** (releases any
+partial claim and rescans). Once admitted, the batch holds its set and **rotates buffer roles internally**;
+it never claims another work slab mid-flight.
+
+**Reason.** Hold-and-wait — the necessary condition for resource deadlock — is eliminated by construction.
+Every admitted batch can run to completion (workers never claim buffers, so they never stall), then
+release its set; a waiting batch then admits. This is *wait-for-completion*, never a cycle.
+
+**Impact.** Buffers are reserved conservatively (a batch may hold slabs it is not momentarily using).
+Concurrency is bounded by how many full working sets fit in the pool (§5.6.4). This is the price of a
+counter-free deadlock guarantee; §5.6.3 reclaims most of the conservatism.
+
+### 5.6.3 Suffix-maximum reservation (the "moving maximum")
+
+**Decision.** The reserved size is not a flat pipeline maximum held for the batch's whole life. It is the
+**suffix maximum** of per-step demand: at program step `pc = i`,
+
+```
+reserve(i) = max over steps j reachable from i of demand(j)
+```
+
+precomputed at load (right-to-left: `reserve(i) = max(demand(i), reserve(next_pc(i)))`). As the batch
+advances, `reserve` is **monotonically non-increasing**, so the batch only ever **releases** slabs (never
+re-acquires). Surplus slabs beyond the current `reserve` are **dropped** (returned to the global pool);
+slabs still within `reserve` but not used by the current SOP are **parked** (held, idle, available again
+if a later step's demand needs the width back).
+
+**Reason.** Monotone-down reservation is the *check-free degenerate case of Banker's algorithm*: because
+the claim sequence never increases, every state is trivially safe, so no per-request safety check is
+needed. It recovers concurrency over flat-max by freeing the tail's surplus, while preserving the
+no-mid-flight-acquire property that guarantees deadlock-freedom.
+
+**Why not Banker's.** Banker's algorithm (incremental claim with a per-request safe-state check) would
+extract more overlap when demand is non-monotone (a late peak), but (a) it requires a safety scan on the
+scheduler hot path, (b) for repeated-layer LLMs the peak *recurs every layer*, so the suffix maximum stays
+pinned at the global max until the final layer and Banker's advantage largely evaporates, and (c) the
+incremental re-acquire it permits can block, reintroducing exactly the hazard we are removing. Rejected;
+buy concurrency through small slabs (§5.6.8 / constants) instead.
+
+**Impact.** The Pipeline substrate stores a **`suffix_max` value per program node** (per `pc`), computed
+at load from the per-SOP `demand` (§5.6.10). JobIssuer reads it when it starts a node and drops the
+surplus before issuing that node's jobs.
+
+### 5.6.4 Load-time invariant (replaces the K_max arithmetic)
+
+**Decision.** The only sizing invariant is
+
+```
+N_WORK_SLABS  ≥  reserve(entry_pc)  =  M_pipeline
+```
+
+checked at program load. Violation is a **configuration error reported at load**, never a runtime hang.
+
+**Reason.** This is precisely what `K_max`'s "real value = the program fits HBM, else a config error at
+load" (§5.3, Step-1 §3d) was groping toward — made structural and exact. Above the floor, sizing only
+tunes concurrency; below it, no batch can ever be admitted (a load-time reject), so there is no silent
+deadlock path.
+
+**Impact.** Effective concurrency is emergent: `floor(N_WORK_SLABS / M_working_set)` batches run at once,
+self-throttling toward serial (Mode-L-like) behavior under slab pressure. `K_max` is now a *diagnostic*
+derived quantity, not an input. The scheduling **modes themselves become emergent from sizing**: sizing
+`N_WORK_SLABS` to one working set forces serial execution; more slabs permit overlap.
+
+### 5.6.5 Bound scoreboard + reserved-set array
+
+**Decision.** Each in-flight batch **binds one `ScoreBoard` for its entire pipeline lifetime** (not one
+per SOP). The scoreboard carries the authoritative ownership record of the batch's reserved buffers:
+
+```
+struct ReservedSet {                 // lives on the bound ScoreBoard
+    BlockRef slab[M_MAX];            // the work-pool DataBlocks this batch owns
+    uint8_t  role[M_MAX];            // SOURCE / IBUF / SINK / SPARE per slot
+    uint8_t  active[M_MAX];          // in this SOP's flow vs parked
+    uint8_t  n;                      // reserved count = reserve(current pc)
+    uint8_t  direction;             // ping-pong flow direction bit
+};
+```
+
+Per-SOP routing is computed by **indexing** this array against the SOP's per-step demand; ping-pong is a
+**direction-bit flip**, not a pointer reversal; a skipped buffer is **marked inactive in place** (it
+stays in `slab[]`, owned); release/drop **walks the array**.
+
+**Reason.** An earlier candidate threaded the working set as an on-block `src_ptr`/`dst_ptr` doubly-linked
+chain. That carries an arbitrary-length linear set correctly *until a node is skipped* — splicing a node
+out of the chain leaves nothing pointing to it, so the slab is **orphaned and leaked** (it is never walked
+for release). An explicit ownership **array** cannot orphan a skipped slab: skip is a flag, not a splice.
+The array is also simpler (no pointer surgery surviving direction swaps) and is the natural place for the
+per-slot role/active/direction metadata. The on-block chain is therefore **dropped**.
+
+**Decision (frontier lookup).** JobIssuer finds work by scanning the pools for `B_READY` `DataBlock`s
+(highest-`pc`, §5.6.9). A `term_in` block starts a fresh batch → bind a new scoreboard. A non-terminal
+(mid-pipeline) frontier already belongs to a bound scoreboard; the **`DataBlock` carries a back-reference
+to its bound scoreboard** so JobIssuer recovers the reserved set from the frontier block.
+
+**Impact.** `DataBlock` gains a `ScoreBoard* bound_sb` back-pointer (null until bound; cleared on terminal
+release). `ScoreBoard` gains the `ReservedSet`. One scoreboard is tied up per in-flight batch, so
+`N_SCORE_BOARD` becomes the concurrency ceiling for pipelines (§5.6.9); kept equal to `N_TERMINAL`. The
+`ScoreBoard` struct is already large (per-stage tile/row/col atomic arrays); the `ReservedSet` addition is
+negligible by comparison.
+
+### 5.6.6 Buffer state machine — add `B_DROPPED`, keep `B_CLEANED` as free
+
+**Decision.** Add exactly one buffer state, **`B_DROPPED`**, as an *ordered drop handshake*: JobIssuer
+marks a surplus (suffix-dropped) slab `B_DROPPED`; the slab is finalized back to the global free state
+only after the producing node's completion is confirmed. Do **not** add a `B_FREE` state and do **not**
+repurpose `B_CLEANED`.
+
+**Reason.** `B_CLEANED` is already the global *claimable/free* state across the entire Step-1 substrate
+(`FetchBuffer` claims `B_CLEANED→B_FILLING`; `device_agent` initializes blocks to `B_CLEANED`;
+`datablock_test` asserts on it; `SubstrateReleaseToCleaned` is the release primitive). Introducing a
+`B_FREE` and demoting `B_CLEANED` to "reserved" would rename the free state across the whole substrate —
+a large ABI churn plus retest — for no functional gain. The "held vs claimable" split already exists:
+**held = `B_INUSE`** (a `B_CLEANED`-expecting CAS fails against it, so it is unclaimable), **claimable =
+`B_CLEANED`** (unchanged). The chain terminator that a `B_CLEANED`-marker would have provided is given for
+free by the reserved-set array bound `n`. `B_DROPPED` adds only the missing piece: an ordered "JobIssuer
+intends to free this, finalize after the worker is done" signal, preventing a free-while-read race.
+
+**Decision (ibuf locking).** Intermediate buffers are locked at **`B_INUSE`** for the SOP and carry
+`pc = INVALID_PC`. Their intra-SOP producer→consumer ordering is the **scoreboard tile bits**
+(`stage_tile_done` / `stage_row_finished`), not the `B_*` status. The `B_INUSE` lock does double duty: it
+reserves the slab (others' CAS fails) and excludes it from being mistaken for a pipeline frontier (a
+frontier must be `B_READY` with a valid `pc`).
+
+**Impact.** One new enum value (`B_DROPPED`); no change to existing `B_CLEANED` semantics or Step-1 tests.
+
+### 5.6.7 Mid-pipeline vs terminal release (the steal fix)
+
+**Decision.** A slab returns to the **global** pool (`B_CLEANED`) only at two points: the **terminal
+boundary**, or a **suffix-max drop** (via `B_DROPPED`, after completion). At a **mid-pipeline** SOP
+boundary, the just-consumed source and the finished intermediates are recycled **in place** within the
+batch's reserved set (role-flipped, kept `B_INUSE`, content overwritten on next use) — they are **never**
+returned to the global pool.
+
+**Reason.** Returning a still-needed slab to the global pool mid-flight lets another batch's admission
+*steal* it, starving the in-flight batch's continuation and re-creating the deadlock the reservation was
+built to remove. Because suffix-max guarantees a dropped slab is one the batch provably never needs again,
+*drop* is always safe; *mid-pipeline recycle* must stay batch-private. The current SBW behavior
+(`SubstrateReleaseToCleaned` on the SOP source unconditionally) is the steal hole and must be split into
+two modes.
+
+**Decision (error path).** Any error/`b_exit` mid-pipeline must **walk the reserved-set array and release
+every held slab**. Today's error path restores only the source and sink; with a reserved set it must
+account for all `n` slabs or they leak (`B_INUSE` forever → pool starvation).
+
+**Impact.** SBW gains a two-mode clean: *in-place recycle* (mid-pipeline) vs *global release* (terminal /
+`B_DROPPED`). Release sites (terminal, drop, error) all enumerate the reserved set.
+
+### 5.6.8 No-zero overwrite
+
+**Decision.** Do **not** zero work slabs on the program path. Drop the `BufferCleaner` full-buffer zero
+for reused intermediates; rely on **logical-extent discipline** — every job reads only
+`token_row_n × token_col_n`, which the tile decoder already enforces, and the scoreboard tile bits gate
+read-after-write. Zero (or pad-guard) only the **final `term_out` result**, and only if its host consumer
+reads the allocated width rather than the logical extent.
+
+**Reason.** A work slab is large; zeroing it every SOP is wasted bandwidth when no consumer ever reads
+stale data. Stale data can only leak if a consumer reads beyond the logical extent, which the bounded tile
+decoder never does.
+
+**Impact.** Removes a per-SOP full-slab memset from the hot path. Requires `token_row_n`/`token_col_n` to
+be re-stamped per SOP (already done in `InitOutBuffer`).
+
+### 5.6.9 Scheduling modes under the bound scoreboard
+
+**Decision.** There are `N_SCORE_BOARD` scoreboards (`= N_TERMINAL`), so up to that many pipelines run
+concurrently — multi-pipeline parallelism is real, not a single bound SB. `sched_mode` selects only *which
+ready frontier JobIssuer picks next*, never an admission cap:
+
+- **Mode T (throughput):** pick the **highest-`pc` `B_READY`** frontier across all batches. "T" means
+  JobIssuer is *not artificially blocked from advancing the most-drained work* — it does **not** mean
+  "admit a new batch regardless." When every scoreboard is bound (all pipelines busy), every worker is
+  already occupied, so JobIssuer simply **waits** for a resource to free rather than forcing new admission.
+- **Mode L (latency):** trace one batch to terminal before turning to the next.
+
+**Reason.** With reservation providing the deadlock floor and `N_SCORE_BOARD` providing the concurrency
+ceiling, the mode no longer needs to gate admission; it only orders the pick. Highest-`pc` drains the
+pipeline fastest and frees reserved sets soonest.
+
+**Impact.** `N_SCORE_BOARD` is the pipeline concurrency knob (kept `= N_TERMINAL = N_TOKEN_BUFFER`;
+retune after real workloads). No credit counter participates in admission.
+
+### 5.6.10 Per-SOP demand is SOP metadata; meta-pool keys on the current step
+
+**Decision (demand source).** The per-SOP buffer **demand** (the count feeding `suffix_max`) is **SOP
+metadata** the developer supplies and the **SOP registry** records (Step 3). Step-2's single-op stub
+declares its own demand (`M_work = 2`: a work source and a work sink for a mid-pipeline single-op step).
+
+**Decision (meta-pool — Finding 2 fix).** The sink's pool is selected by the **current** executing step's
+`TERMINAL_META` flag (`frontier.step.flags`), **not** by `program[pc_out].flags`. "Only the final
+*executing* step crosses to host-output DRAM." Keying on the successor mis-routes a non-terminal step's
+intermediate output into `term_out` when its successor is the output-head, and since the frontier scan
+covers `{term_in, work_pool}` only, that block is never re-fetched and the output-head never runs. Keying
+on the current step keeps the pre-terminal intermediate in `work_pool` (fetched, runs the output-head,
+produces the `term_out` result).
+
+**Impact.** `Step`/program metadata carries `suffix_max` per node; `ClaimPipelineSink` selects the pool
+from `frontier.step.flags`.
+
+### 5.6.11 Open threads carried to the next session (NOT covered by this revision)
+
+The rules above govern a **linear, single-device** pipeline segment (one frontier in, one frontier out per
+step). Two boundary classes break that assumption and are **explicitly deferred**:
+
+1. **N-to-M re-batching boundaries (MoE dispatch/combine, Attention re-batch).** Dispatch fans one batch
+   out to N device-destination blocks; combine gathers N contributions into one; attention re-batches by
+   sequence readiness. The "reserve `M` slabs and ping-pong within them" model is for 1-in/1-out flow and
+   does not directly express fan-out/fan-in. `M_MAX = 4` (set this revision — `MAX_BARRIER_FREE_DEPTH + 1`
+   live buffers + one reversal spare) covers the linear case; the re-batch boundaries need a distinct
+   protocol.
+2. **Cross-device boundaries.** The reserved-set/bound-SB model is single-device. Cross-device handoff (the
+   block-level `pc` stamp, §3) must compose with reservation.
+
+**Framing for the next session (proposed, not decided):** treat boundaries as a typed set —
+**`term_in`, `term_out`, `device_out` (cross-device departure / dispatch), `device_in` (cross-device
+arrival / reception)** — each with its own claim/release/stamp protocol, and let the N-to-M re-batch
+boundaries be realized at `device_out`/`device_in` (which is also where MoE dispatch/combine and the
+cross-device pc handoff already live). This merges open threads (1) and (2) into one boundary-protocol
+design.
+
+> **RESOLVED 2026-06-30 → §5.7 (boundary-resource model), §5.8 (cross-device budgets), §5.9 (Reduction
+> SOPs).** The two threads collapse to **two substrate primitives** — a bounded **budget** (counter +
+> ownership ledger) instantiable per boundary, and an **accumulating/Reduction SOP** used at the combine
+> boundary only. Both ride **existing reserved-inert substrate** (`ScoreBoard.recv_blocks[]`, `valid`,
+> `contrib_count`, `pc`, `OutputPcPolicy::RecirculateCurrent`); the only new field is the `bound_sb`
+> already added in §5.6.5. Step 1 is **not** reopened. Decisions D2.27–D2.34.
+
+
+## 5.7 Boundary-resource model — budget counter + ownership ledger
+
+**Decision.** Every bounded buffer resource in the engine is a pair: a **budget counter** (the admission
+gate: how much is free) and an **ownership ledger** (which slabs are held, for release-walk, error-walk,
+and ping-pong indexing). They are two faces of one resource, **not** alternatives. Three instances:
+
+| resource | budget counter | ownership ledger |
+|---|---|---|
+| linear work-pool | dynamic free count (§5.7.1) | `ReservedSet` (§5.6.5) |
+| each cross-device boundary | recv-ring depth `X`/`Y` (§5.8) | `ScoreBoard.recv_blocks[]` table |
+| combine carve-out | `combine_M_sop` reservation (§5.9.4) | the Reduction SOP's bound `ReservedSet` |
+
+This unifies the linear case and the boundary cases: §5.6.5's `ReservedSet` is the **ledger half** of the
+linear work-pool budget; this section adds the **counter half** and generalizes the pair to boundaries.
+
+### 5.7.1 The dynamic work-pool budget (makes §5.6.4's emergent `K` explicit)
+
+**Decision.** Linear admission is a global counter, decremented at batch entry by the **suffix-max peak**:
+
+```
+free = N_WORK_SLABS − Σ reserve_peak[remaining_i] − Σ carve-outs(§5.9.4)
+admit a term_in batch  ⟺  free ≥ reserve_peak[entry_pc]
+```
+
+`reserve_peak[remaining]` (= `reserve(pc)`, the §5.6.3 suffix-max) **shrinks as a pipeline passes its peak
+node**, freeing admission room early — strictly more concurrent than §5.6.4's static
+`floor(N_WORK_SLABS / M)`. **The gate fires only at `term_in`.** A mid-pipeline frontier is already
+reserved; it advances by **indexing its own `ReservedSet`** and never makes a new global claim — guaranteed
+because the peak was reserved at entry, so current demand ≤ reserved, always.
+
+**Reason.** This is **not** a resurrection of the scalar credit killed in D2.17. D2.17 killed a *proxy
+decoupled from the pool* (`K_MAX_STUB = 15` while `N_WORK_SLABS = 3`); the lesson was *coupling*, not
+"no gate." This counter is an **exact function of the pool and the live reservations**, so it cannot
+decouple. Applying the gate to a **mid-pipeline** fetch (re-checking an already-admitted batch) would
+falsely block its advance and re-introduce the deadlock — the gate is term-in-only by construction.
+
+**Impact.** `free` is a device counter initialized to `N_WORK_SLABS − Σ carve-outs`, decremented by
+`reserve_peak[entry]` at admission, incremented when a `ReservedSet` shrinks past its peak (§5.6.7 drop)
+or releases at terminal. The static floor of §5.6.4 remains the *load-time* invariant; this counter is the
+*runtime* concurrency rule (supersedes `floor(N_WORK_SLABS / M)`).
+
+## 5.8 Cross-device boundary budgets (resolves §5.6.11 thread 2)
+
+### 5.8.1 The recv-ring is the budget; sender-local mirror; zero remote atomics
+
+**Decision.** A cross-device boundary budget **is the depth of the pre-claimed `recv_blocks[]` ring** on
+the receiver (`X` for MoE dispatch, `Y` for Attn combine), **partitioned per `(sender, receiver)` lane**.
+The counter lives on the receiver; each sender holds a **local mirror** of its lane credit. Mechanism =
+the already-converged MoE dispatch pattern (Step-1 `ScoreBoard.recv_blocks[]` reservation; memory:
+"pre-claim `recv_blocks[]`, route-then-write static-offset, sender-local SBW flip, zero remote atomics"):
+
+1. **Pre-claim** — receiver JobIssuer pre-claims the ring (depth `X`/`Y`), partitioned per lane.
+2. **Sender-local credit** — send decrements the sender's local mirror (no remote atomic); mirror 0 ⇒
+   backpressure (do not send until the prior block lands and is consumed).
+3. **Peer-write + stamp** — sender `FencedPeerStore`s into the reserved slot, stamps the block `pc` (§3
+   handoff); slot flips `B_READY`.
+4. **No special reschedule** — the receiver's normal highest-`pc` frontier scan picks the landed block up
+   as an ordinary `B_READY` frontier; there is no cross-device path in the scheduler.
+5. **Drain → restore** — on consume, the receiver SBW posts a completion back; the sender's **local SBW
+   flip** restores its mirror credit.
+
+**Impact.** Budgets are **receiver-local; no global cross-device counter exists.** Suffix-max values are
+program metadata (globally known, static); budgets are per-device. Unblocks the `recv_blocks[]` reserved
+ABI (buffer_types.cuh:491) with a depth + lane partition; no new remote atomic.
+
+### 5.8.2 Land ≠ Run — the two-gate discipline
+
+**Decision.** A landed block is **resident, not runnable.** The recv-budget gates **residency** only; the
+**work-pool reservation (§5.7.1) gates execution.** When JobIssuer fetches a landed source, it must reserve
+the consumer SOP's work-pool set through the §5.7.1 gate **before** issuing. If `free < reserve_peak`, it
+**does not start** — the source **waits as a `B_READY` frontier holding only its recv-slot, zero work-pool
+slabs.**
+
+**Reason.** A cross-device arrival bypasses the `term_in` admission gate (it arrived via recv-budget, not
+via admission). If it then grabbed work-pool sinks mid-flight without reserving, that is hold-and-wait =
+the §5.6.2 deadlock, re-entered through the device-edge back door. Holding zero work-pool slabs while
+waiting removes hold-and-wait; local pipelines drain (they advance unconditionally), `free` rises, the
+combine reserves and runs.
+
+**Impact.** No deadlock provided the work-pool floor admits a combine at all — see §5.9.4 carve-out.
+
+### 5.8.3 Pinned recv-ring vs fungible work-pool
+
+**Decision.** The cross-device recv-ring slots are **physically pinned** (stable addresses); the
+work-pool is **fungible** (budget = counter over the global `B_CLEANED` churn; blocks float, partitions
+are accounting only). The dividing line is the **device edge**.
+
+**Reason.** The sender writes **static-offset** (Step-1 single-shot peer decode, §3). A fungible recv slot
+changes address per round → the sender needs an address handshake per block → a **remote read** → breaks
+the zero-remote-atomic property. Pinned slots cycle `B_CLEANED → B_FILLING(peer-write) → B_READY →
+consumed → B_CLEANED` at the **same address**. Intra-device, fungibility buys zero-copy handoff (a combine
+sink completing *is* the next pipeline's frontier, same pool) + statistical multiplexing — pinning would
+force a copy at every boundary.
+
+**Impact.** The split is **invisible downstream**: data crosses the pinned→fungible line by the worker's
+read/gather (combine gathers tokens out; FFN reads tokens) — a read it does anyway — and the slot recycles
+**in place**; ownership never transfers across pools. Load-time layout:
+
+```
+physical HBM = { pinned recv rings: depth X/Y per boundary, per sender-lane }   ← fixed addresses
+             + { ONE fungible work-pool: N_WORK_SLABS, counter-partitioned }     ← floats (B_CLEANED churn)
+```
+
+### 5.8.4 Per-role budget allocation (deployment-driven)
+
+**Decision.** Enable a budget per **boundary the device terminates**, derived from the parallelism plan at
+load — **not** a single `is_moe` flag. A DP-attn + EP-FFN device is both an FFN-receiver and an
+Attn-receiver → **both** budgets live at once; disaggregation = one role = one boundary budget. Allocate
+the **union** of recv rings the role-set needs, then partition per lane. The **linear** work-pool budget
+(§5.7.1) is always present (every device runs local pipelines). HBM-fit is two load-time checks:
+**floor-fits** (`Σ floors ≤ HBM`, hard config error) and **target-fits** (`Σ user-targets ≤ HBM`,
+OOM-style error naming the knob `X`/`Y`/`N_WORK_SLABS`). **No silent auto-shrink** — shrinking a budget
+costs concurrency, never correctness, but the user owns the target and the system owns the floor.
+
+## 5.9 Reduction (Windowed) SOPs + the combine carve-out (resolves §5.6.11 thread 1)
+
+### 5.9.0 Capability, not mode — the substrate does not detect MoE
+
+**Decision (clarified 2026-07-01).** "Regular SOP" and "Reduction (Windowed) SOP" are **two SOP
+capability classes a developer picks per `node_kind` at registration** (`SopFor(node_kind)`, DESIGN_step3
+§2), the same way §5.8.4 already rejects a single `is_moe` flag for budget allocation. The substrate never
+inspects a block's `node_kind` to decide "this looks like MoE, turn on re-batching" — it exposes the
+Reduction SOP protocol (§5.9.2: retained sinks, `valid`-bitmap drain, `contrib_count` completion) as a
+capability any registered SOP may use for **any** boundary that needs windowed accumulation, and a
+developer is equally free to write a traditional 1-in/1-out kernel for a boundary that happens to sit
+after an MoE-shaped dispatch. **MoE dispatch (regular) and Attn combine (Reduction) below are 5b's first
+two clients, illustrating the two classes — they are not a hardcoded pairing of "MoE ⇒ regular" /
+"Attention ⇒ windowed."** A future SOP could register Attn-boundary work as regular (if it has no
+cross-branch dependency) or register a non-attention boundary as a Reduction SOP (if it needs windowed
+accumulation for some other reason); the substrate leverage (§5.8 budget, §5.9.2 protocol) is available to
+either, unconditionally.
+
+### 5.9.1 Two boundary classes — illustrated by MoE dispatch and Attn combine, not defined by them
+
+**Decision.** Dispatch and combine, **as 5b registers them**, land on different boundary classes:
+
+- **MoE dispatch → FFN, as registered: no data dependency** (FFN is per-token; half-filled / split-sequence
+  / no-full-sequence all process fine). → the developer registers **budget (§5.8) + a regular SOP.** No
+  window, no accumulation, no timeout. This is exactly the D3.5 gather (streaming issuance; "window" =
+  fetch-loop termination + slab-fill cap). Nothing stops a different SOP author from registering a
+  dispatch-shaped boundary as a Reduction SOP instead, if their node actually needs windowed accumulation.
+- **Attn combine → Attn, as registered: strong data dependency** (a sequence must reconstruct; all branches
+  must sum). → the developer registers **budget + a Reduction (Windowed) SOP** (§5.9.2). Budget and
+  Reduction-SOP are **orthogonal primitives that compose**; this registration uses both, the dispatch
+  registration above uses only the budget.
+
+### 5.9.2 The Reduction SOP protocol (substrate capability; SOP body is Step 3 / 5b)
+
+**Decision.** A Reduction SOP decouples **buffer lifecycle from SOP lifecycle**:
+
+1. Claim `N_WORKS` fresh **sinks** (accumulators) at the first stage — all sinks, **no ibuf, no
+   `B_DROPPED`**.
+2. Sinks are **retained** across many source lifetimes — an ordinary `B_FILLING` lingering over the gather
+   window (the Step-1 Recombine model already specifies this; no new status).
+3. **Indefinite** stages until a completion predicate fires: *all-branches-arrived* **OR** *sink-full*
+   **OR** *timeout*.
+4. **Real-time source drain + budget restore.** A source is a `Reception` block; its per-row **`valid`**
+   bitmap marks unconsumed rows. The combine clears `valid[r]` as it places row `r`; `popcount(valid) == 0`
+   ⇒ SBW `CLEAN`s the source **and restores the sender's recv-budget** (fast restore so new data can
+   arrive). Sink completion uses **`contrib_count`** (`arrived == expected`). *(This extends `valid` from
+   "consumed wholesale by the GatherGroup regroup" to "decremented per-row under partial consume"; same
+   field, finer lifecycle.)*
+5. **Emit-on-complete:** a sink whose `contrib_count` is satisfied flips `B_READY` and advances `pc`
+   (preferred for latency; deferrable to window-close).
+6. **Window-close handling is asymmetric** (the key Reduction-vs-regular difference):
+   - a **partially-consumed source** → back to `B_READY` source, `pc` **rolled back** via
+     `OutputPcPolicy::RecirculateCurrent` (Step 3) for the next round;
+   - a **partially-accumulated sink** **stays a sink** (retained, carried into the next window as an
+     already-owned accumulator; the next window claims `N_WORKS − retained` fresh) — it is **not** rolled
+     back to a source. Collapsing the two loses tokens.
+
+**Lossless invariant.** Combine **never drops a token**: `B_DROPPED` (the §5.6.6 suffix-drop handshake) is
+**illegal at combine**. Timeout means "emit complete sinks, retain the rest, retry" — never discard.
+
+### 5.9.3 Forward-progress floor (correctness, not just perf)
+
+**Decision.** The combine recv-budget `Y` has a **correctness floor**, not merely a tuning floor:
+`Y ≥ max concurrent sequence-groups in flight`. Below it, a partially-filled sink can neither be evicted
+(lossless) nor completed (no room for the late branch) ⇒ deadlock / token loss. Liveness holds because:
+(a) retained sinks are never evicted, (b) **FIFO / oldest-first** is the same-`pc` tiebreak so the oldest
+sequence-group always completes first (bounding retention), and (c) upstream FFN eventually sends every
+branch. Same-`pc` fairness for per-expert FFN blocks uses the same deterministic tiebreak (round-robin is
+acceptable there; FIFO double-serves combine).
+
+### 5.9.4 The combine carve-out (work-pool floor must include combine)
+
+**Decision.** The combine is a **first-class work-pool consumer** — its `N_WORKS` sinks draw from the
+work-pool — so its `reserve_peak` joins the load-time floor:
+
+```
+N_WORK_SLABS ≥ Σ_concurrent reserve_peak[SOP_type]  =  combine_M_sop + K · reserve_peak_local
+free_local   = (N_WORK_SLABS − combine_carve-out) − Σ reserve_peak_local
+```
+
+The carve-out is an **accounting reservation, not pinned slabs**: local admission (§5.7.1) operates on the
+reduced pool, so local pipelines can never starve a landed combine, yet the completed sink hands off to the
+next pipeline **zero-copy** (same physical pool, just re-accounted). Multiple combine boundaries (DP+EP)
+sum their carve-outs.
+
+**Reason.** §5.8.2's land-≠-run keeps a landed combine from hold-and-wait, but only guarantees liveness if
+the floor admits a combine *at all*. The original floor (§5.6.4) was scoped to linear/terminal blocks; a
+combine's `M_sop` was missing from it. Including it closes the cross-device/work-pool interaction.
+
+**Impact.** The §5.6.4 / §5.7.1 floor invariant gains the carve-out term. No new `DataBlock` field (the
+carve-out is a `DeviceConfig` admission-counter constant).
+
+---
+
 ## 6. Registration + runtime-update protocol
 
 **This protocol already exists in code for the linear `PipelineDescriptor` and is reused wholesale.**
@@ -727,7 +1226,7 @@ unroll-overflow bounds) reject a bad program with `InvalidPayload`, exactly as a
 | Load-time validation gate | **generalize** to node_kind/`next_pc`/terminal/unroll-overflow checks (active); `K_max≥1` is an inert stub until Step 3 (§6.4) |
 | Registered object | **new shape**: flat `pc`-program (`steps[]`, foldable replay) vs flat stage list |
 | `InitOutBuffer` propagation | **add** output-PC stamp (default successor `pc'`, SOP recirculation override) + meta-pool selection |
-| Admission credit `DeviceConfig.credits` (device_config.cuh:101, Step-1 reserved inert) | **back + init** to a nonzero bootstrap default (`K_MAX_STUB = N_TERMINAL`) so Legacy fallback can run before any program load; `ApplySetProgram` resets it to the program-specific `K_max` stub on load (same `K_MAX_STUB` until Step 3 computes the real value); **wire** admit (`fetch_sub`) / release (`fetch_add`) per `sched_mode` (§5.3) |
+| Dynamic work-pool budget | active mechanism is `free = N_WORK_SLABS − Σ reserve_peak − Σ carve-outs` (§5.7.1); the older `DeviceConfig.credits` / `K_MAX_STUB` scalar-credit sketch is superseded by exact pool accounting |
 
 ### 6.6 Cross-device update coherence — decided, reserved for implementation
 For multi-device with a replicated program, a host swap must update all devices. Per-batch freeze keeps
@@ -766,9 +1265,9 @@ control surface (OVERVIEW §1.4) as its natural hook; no in-flight hot-swap mode
 | `include/config.cuh` | also add `MAX_PROGRAM_STEPS` (unrolled program cap) and `INVALID_PC = 0xFFFFFFFF` |
 | `include/device_config.cuh` | add `PipelineProgram* program` (HBM, versioned — D2.2) alongside existing `pipeline` |
 | `src/coordinate_daemons.cu` | add `ApplySetProgram` (seqlock writer + active validation + folded-replay unroll; `K_max≥1` is an inert stub §6.4), wire into `DecodeHostCommand` |
-| `src/scheduler_daemons.cu` | program snapshot reader (`program[pc]`); JobIssuer computes the default successor `pc'`, applies any SOP output-PC policy, and stamps the sink in `InitOutBuffer`; terminal handling; **drain-priority fetch** (Mode T, highest-`pc` `B_READY`) + **traced fetch** (Mode L); **credits admit/release wiring** (`fetch_sub` on stage-0 admit / `fetch_add` on batch-complete, §5.3). Mode P = spec-only (deferred to 5b, §5.3) |
+| `src/scheduler_daemons.cu` | program snapshot reader (`program[pc]`); JobIssuer computes the default successor `pc'`, applies any SOP output-PC policy, and stamps the sink in `InitOutBuffer`; terminal handling; **drain-priority fetch** (Mode T, highest-`pc` `B_READY`) + **traced fetch** (Mode L); **work-pool budget admit/release** — reserve `reserve_peak[entry_pc]` from the `free` counter at **term-in only**, mid-pipeline advances index the bound `ReservedSet`, return at terminal/suffix-drop (§5.7.1, D2.28). Mode P = spec-only (deferred to 5b, §5.3). **(Superseded 2026-06-30: the landed `deaa1b4` baseline used a scalar `credits` `fetch_sub`/`fetch_add` per §5.3; that path is replaced by the `free` counter + `ReservedSet` ledger — do not re-implement scalar credits. See IMPLEMENT "Formerly policy-gated patches".)** |
 | `include/buffer_types.cuh` (`RuntimeConfig`) | add `sched_mode ∈ {T, L, P}`, **default `T`** (the norm, D2.11; runtime-switchable via `UpdateConfig`); `ConfigField` enum entry |
-| `include/device_config.cuh` (`DeviceConfig`) + `src/device_agent.cu` | back + init the **already-declared** `DeviceConfig.credits` atom ([device_config.cuh:101](../../../../include/device_config.cuh), device-scope, Step-1-reserved inert) to a nonzero bootstrap default (`K_MAX_STUB = N_TERMINAL`) so Legacy fallback can run before `SetProgram`; `ApplySetProgram` resets it to the program-specific `K_max` stub at program load (same `K_MAX_STUB` until Step 3 computes the real value); admit/release wired in `scheduler_daemons.cu` |
+| `include/device_config.cuh` (`DeviceConfig`) + `src/device_agent.cu` | add exact work-pool budget state (`free`) initialized from `N_WORK_SLABS − Σ carve-outs`; remove the detached scalar-credit path once the working-set reservation implementation lands |
 | host command path | a `SetProgram` command (extend `HostCommandType` + payload; folded section-list form, fits `CMD_PAYLOAD_BYTES` §6.1) + `host_scheduler` method |
 | `tests/` | dummy-SOP transition test; meta-pool selection test; mode-T/L advancement test (Mode P deferred) |
 
@@ -921,6 +1420,116 @@ IMPLEMENT file.
   3–6 are designed to satisfaction *before any further coding* (doc patches are cheaper than coded-path
   patches); the slice is the first thing built once that design layer is frozen. (See DESIGN_step3 §1
   bring-up note.)
+
+### Frontier buffer protocol revision (2026-06-30) — supersedes the credit floor
+
+- **D2.17 — kill the scalar admission credit; deadlock-freedom is structural (decided 2026-06-30).** The
+  Step-2 `credits{K_max}` atom admitted a reachable deadlock (credit count decoupled from `N_WORK_SLABS`;
+  single-op program SOPs do not serialize like the legacy multi-stage path's `AllScoreBoardsIdle` gate) and
+  is an arithmetic proxy. Replace it with **all-or-nothing working-set reservation** (§5.6.2): a batch
+  claims its full working set at admission or nothing, and never acquires mid-flight → no hold-and-wait →
+  deadlock-free without a counter. Remove `credits`, `K_MAX_STUB`, `admission_credit_held`, and the
+  admit/release call sites. `K_max` becomes emergent.
+- **D2.18 — suffix-maximum reservation (decided 2026-06-30).** Reserve `reserve(i) = max over reachable
+  steps j≥i of demand(j)`, precomputed at load. Monotone non-increasing ⇒ only releases, never
+  re-acquires ⇒ the check-free degenerate case of Banker's (every state trivially safe). Surplus is
+  *dropped*; idle-but-still-reserved width is *parked*. Banker's rejected: hot-path safety scan, and the
+  recurring per-layer LLM peak makes suffix-max ≈ flat-max anyway. (§5.6.3)
+- **D2.19 — load-time floor replaces K_max arithmetic (decided 2026-06-30).** Sole invariant:
+  `N_WORK_SLABS ≥ reserve(entry_pc) = M_pipeline`, a config error at load if violated, never a runtime
+  hang. Concurrency = `floor(N_WORK_SLABS / working_set)`, emergent; modes emerge from sizing. (§5.6.4)
+- **D2.20 — bound scoreboard + reserved-set array (decided 2026-06-30).** Each batch binds one
+  `ScoreBoard` for its whole pipeline life, carrying a `ReservedSet{slab[],role[],active[],n,direction}`
+  array as the authoritative ownership record. Per-SOP routing = index by demand; ping-pong = direction
+  bit; skip = mark inactive in place; release = walk the array. The on-block `src/dst` chain candidate is
+  **dropped** — splicing a node to skip it orphans (leaks) the slab; an array cannot orphan. `DataBlock`
+  gains a `bound_sb` back-pointer so a mid-pipeline frontier recovers its set. (§5.6.5)
+- **D2.21 — add `B_DROPPED`; do not add `B_FREE`; keep `B_CLEANED` = free (decided 2026-06-30).**
+  `B_CLEANED` stays the global claimable state (no Step-1 substrate/test churn). Held = `B_INUSE`; ibuf
+  locked `B_INUSE` + `pc = INVALID_PC` (reservation + frontier-exclusion); intra-SOP order = scoreboard
+  tile bits. `B_DROPPED` is the ordered drop handshake (JobIssuer marks; finalize to `B_CLEANED` after
+  completion). (§5.6.6)
+- **D2.22 — global release only at terminal or suffix-drop; mid-pipeline recycles in place (decided
+  2026-06-30).** The steal fix: a slab returns to the global pool only at the terminal boundary or a
+  `B_DROPPED` drop; mid-pipeline source/ibuf recycle stays batch-private (`B_INUSE`, overwritten). Today's
+  unconditional `SubstrateReleaseToCleaned` on the SOP source is the steal hole → split into two SBW modes.
+  Error/`b_exit` must walk the reserved set and release every held slab. (§5.6.7)
+- **D2.23 — no-zero overwrite (decided 2026-06-30).** Drop the `BufferCleaner` full-slab zero on the
+  program path; rely on logical-extent (`token_row_n/col_n`) discipline the tile decoder already enforces.
+  Zero only the final `term_out` result, and only if its host consumer reads allocated width. (§5.6.8)
+- **D2.24 — modes are pick-policy, not admission cap; `N_SCORE_BOARD` is the concurrency ceiling (decided
+  2026-06-30).** There are `N_SCORE_BOARD = N_TERMINAL` scoreboards (multi-pipeline parallelism is real).
+  Mode T = pick highest-`pc` `B_READY`, *not blocked from advancing* (wait when all busy, do not force new
+  admission); Mode L = trace one batch. (§5.6.9)
+- **D2.25 — per-SOP demand is SOP-registry metadata; meta-pool keys on the current step (decided
+  2026-06-30).** Demand (the `suffix_max` input) is developer-supplied SOP metadata in the SOP registry
+  (Step 3); the Step-2 single-op stub declares `M_work = 2`. Sink pool selects on the **current** step's
+  `TERMINAL_META` (`frontier.step.flags`), not `program[pc_out]` — keying on the successor mis-routes a
+  pre-terminal intermediate into `term_out` (never re-fetched). (§5.6.10)
+- **D2.26 — N-to-M re-batching and cross-device boundaries are deferred (decided 2026-06-30).** The §5.6
+  rules govern the linear single-device segment. `M_MAX = 4` for that case (`MAX_BARRIER_FREE_DEPTH + 1`
+  live + one reversal spare). MoE dispatch/combine and Attention re-batch (N-to-M fan-out/in) and
+  cross-device handoff are **not** covered; proposed framing is a typed boundary set
+  `{term_in, term_out, device_out, device_in}` with per-type protocols, merging re-batch and cross-device
+  into one boundary design — next session. (§5.6.11)
+
+  **Superseded by D2.29–D2.34 (§5.8, §5.9) — no longer deferred.** The Boundary protocol section below
+  resolves both threads: cross-device boundaries get recv-ring budgets (§5.8), MoE dispatch is budget-only
+  (regular SOP, no data dep), and Attention combine gets a Reduction/Windowed SOP (§5.9). This entry stands
+  as the historical record of the open question, not the current state.
+
+### Boundary protocol (2026-06-30) — resolves the §5.6.11 open threads
+
+- **D2.27 — every bounded buffer resource = (budget counter, ownership ledger) (decided 2026-06-30).**
+  The counter is the admission gate; the ledger records which slabs are held (release/error-walk,
+  ping-pong index). Two faces, not alternatives. Linear = (dynamic free count, `ReservedSet`); each
+  cross-device boundary = (recv-ring depth, `recv_blocks[]`); combine = (`combine_M_sop`, its `ReservedSet`).
+  `ReservedSet` (§5.6.5) is **kept** — it is the ledger half, not superseded. (§5.7)
+- **D2.28 — dynamic work-pool budget makes §5.6.4's emergent `K` explicit (decided 2026-06-30).**
+  `free = N_WORK_SLABS − Σ reserve_peak[remaining] − Σ carve-outs`; admit a `term_in` ⟺ `free ≥
+  reserve_peak[entry]`. `reserve_peak` shrinks past the peak node → more concurrent than the static
+  `floor(N_WORK_SLABS / M)`. **Gate fires only at `term_in`**; mid-pipeline advance indexes the
+  pre-reserved set (never a new global claim) — gating it mid-flight re-introduces the deadlock. **Not** a
+  revival of the D2.17 scalar credit: that was a proxy *decoupled* from the pool; this is an exact function
+  of pool + live reservations. (§5.7.1)
+- **D2.29 — cross-device budget = recv-ring depth, sender-local mirror, zero remote atomics (decided
+  2026-06-30).** `X` (dispatch) / `Y` (combine) = depth of the pre-claimed `recv_blocks[]` ring,
+  partitioned per `(sender, receiver)` lane, receiver-local. Sender decrements a **local mirror** on send;
+  receiver SBW posts completion → sender-local SBW flip restores it. Reuses the Step-1 `recv_blocks[]`
+  reserved ABI + the MoE-dispatch convergence verbatim — only depth + lane partition are new. **No global
+  cross-device counter.** (§5.8.1)
+- **D2.30 — land ≠ run: two gates (decided 2026-06-30).** recv-budget gates *residency*; the §5.7.1
+  work-pool reservation gates *execution*. JobIssuer reserves the consumer SOP's work-pool set before
+  issuing a landed source; if it cannot, the source waits as a `B_READY` frontier holding **zero work-pool
+  slabs** (no hold-and-wait). A cross-device arrival otherwise bypasses the `term_in` gate and re-enters
+  the §5.6.2 deadlock through the device edge. (§5.8.2)
+- **D2.31 — pinned recv-ring vs fungible work-pool; line = device edge (decided 2026-06-30).** Recv slots
+  are physically pinned (stable addresses for static-offset peer-write — fungible would need a per-block
+  address handshake = a remote read). The work-pool is fungible: budget = counter over the global
+  `B_CLEANED` churn, blocks float, partitions are accounting only. The split is invisible downstream — data
+  crosses by the worker's read/gather; the slot recycles in place; ownership never transfers across pools.
+  (§5.8.3)
+- **D2.32 — per-role budget allocation; floor vs target (decided 2026-06-30).** Enable a budget per
+  boundary the device *terminates* (DP-attn+EP-FFN → both; disaggregation → one), not a single `is_moe`
+  flag. Allocate the union, partition per lane. Two load checks: **floor-fits** (hard config error) and
+  **target-fits** (OOM error naming `X`/`Y`/`N_WORK_SLABS`). No silent auto-shrink. (§5.8.4)
+- **D2.33 — Reduction (Windowed) SOP is a capability any registered SOP may opt into, not an MoE/Attn
+  mode switch; combine (5b's first user) is lossless (decided 2026-06-30; clarified 2026-07-01, §5.9.0).**
+  The substrate does not detect "this is MoE" or "this is attention" — `SopFor(node_kind)` registration
+  decides regular vs Reduction per boundary. As **registered by 5b**: MoE dispatch→FFN has no data
+  dependency → budget + regular SOP (= D3.5 gather). Attn combine→Attn does → budget + a Reduction
+  SOP that decouples buffer lifecycle from SOP lifecycle: `N_WORKS` retained sinks (`B_FILLING` lingering,
+  no `B_DROPPED`); real-time source drain via the `valid` bitmap (`popcount==0` → CLEAN + restore
+  recv-budget); sink completion via `contrib_count`; window-close rolls a **partial source** back to
+  `B_READY` (`OutputPcPolicy::RecirculateCurrent`) but a **partial sink stays a retained sink** (carried
+  into the next window). `B_DROPPED` is **illegal at combine** — a token is never dropped. A different SOP
+  author may register either capability against either shape of boundary. (§5.9.0–§5.9.2)
+- **D2.34 — combine forward-progress floor + carve-out (decided 2026-06-30).** `Y ≥ max in-flight
+  sequence-groups` is a *correctness* floor (lossless + bounded sinks ⇒ deadlock below it). Liveness from:
+  retained sinks never evicted + FIFO/oldest-first same-`pc` tiebreak + upstream eventually sends every
+  branch. The combine's `M_sop` joins the work-pool floor as an **accounting carve-out**
+  (`free_local = (N_WORK_SLABS − carve-out) − Σ reserve_peak_local`) so a landed combine is never starved
+  by local work, while the completed sink hands off zero-copy (not pinned). (§5.9.3–§5.9.4)
 
 ---
 
