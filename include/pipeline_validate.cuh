@@ -4,6 +4,7 @@
 #include <cstdint>
 #include "config.cuh"
 #include "buffer_types.cuh"
+#include "sop_registry.cuh"   // Step 3: SopWorkDemand (declared block-set demand)
 
 // ====================================================================
 // Phase 5a · Step 2 — the single Pipeline validation + unroll authority.
@@ -24,19 +25,27 @@ struct ProgramUnroll {
     uint32_t entry_pc;
 };
 
-// Step-2 lean registered-kind check: Legacy/TestA/TestB. Step 3 replaces this with a real
-// SOP registry. No daemon branches on the id — this only gates a malformed program at load.
+// Step-3 registered-kind check (replaces the Step-2 lean list): the bring-up
+// vocabulary (Legacy/TestA/TestB) stays loadable regardless of SOP registration
+// (runtime SopFor is the availability authority — Gate D relies on this), and any
+// SOP-registered kind is loadable too. No daemon branches on the id — this only
+// gates a malformed program at load.
 __host__ __device__ inline bool IsRegisteredNodeKind(BlockClass k)
 {
-    return k == BlockClass::Legacy || k == BlockClass::TestA || k == BlockClass::TestB;
+    if (k == BlockClass::Legacy || k == BlockClass::TestA || k == BlockClass::TestB) return true;
+    return SopRegistered(k);
 }
 
+// Step 3 (2026-07-03): per-step demand now comes from the node kind's DECLARED
+// SOP block-set via SopWorkDemand (src + sink + n_pingpong + n_pinned; D6.10 —
+// load computes the whole-program suffix-max, templates/authors declare only
+// per-node demand). When the kind has no SOP registered in this binary, the
+// Step-2 conservative stub demand (1 source + 1 sink; terminal-meta = 1) is
+// the fallback so load stays permissive and runtime SopFor remains the
+// availability authority (Gate D loads SOP-absent programs on purpose).
 __host__ __device__ inline uint32_t Step2StubWorkDemand(const Step& st)
 {
-    // Step 2 dummy single-op path has no SOP registry yet. Use the conservative
-    // linear demand documented in DESIGN §5.6.10: one source + one sink, except
-    // a terminal-meta producer only needs one work slab in the linear ledger.
-    return (st.flags & STEP_FLAG_TERMINAL_META) ? 1u : 2u;
+    return SopWorkDemand(st.node_kind, st.flags);
 }
 
 // Validate the section list and unroll it into out.staging[]. Returns Ok or InvalidPayload.

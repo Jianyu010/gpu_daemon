@@ -1,6 +1,7 @@
 #include "auxiliary.cuh"
 #include "device_config.cuh"
 #include "workers.cuh"
+#include "sop_registry.cuh"   // Step 3/4 skeleton: WorkerDescFor (descriptor-guarded weight resolve)
 
 extern __constant__ DeviceConfig d_config;
 
@@ -139,14 +140,26 @@ __device__ void PersistentCore(uint32_t worker_id)
                 __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             }
             if (s_dequeued) {
-                uint32_t found_swap_slot = UINT32_MAX;
-                expert_head = FindExpertById(s_j.expert, d_config.local_eml, &found_swap_slot);
-                if (expert_head == nullptr) {
-                    printf("[gpu%u worker%u] expert %u not found in local/swap map — job skipped\n",
-                        d_config.self_device_id, worker_id, s_j.expert);
-                    s_dequeued = false;
+                // Step-4 skeleton: descriptor-guarded weight resolve. An op whose
+                // registered KernelDescriptor declares n_weights == 0 never touches the
+                // expert map (its operands are fully pre-stamped on the Job). Ops with
+                // weights — and ops with no registered descriptor (registry not
+                // initialized / legacy binaries) — keep the exact legacy resolve path.
+                // Full JobDecoder-side ResolveWeight migration is Step-4 work.
+                WorkerDescLookup dl = WorkerDescFor(s_j.func_type);
+                if (dl.available && dl.desc->n_weights == 0u) {
+                    expert_head = nullptr;
+                    s_swap_slot = UINT32_MAX;
                 } else {
-                    s_swap_slot = found_swap_slot;
+                    uint32_t found_swap_slot = UINT32_MAX;
+                    expert_head = FindExpertById(s_j.expert, d_config.local_eml, &found_swap_slot);
+                    if (expert_head == nullptr) {
+                        printf("[gpu%u worker%u] expert %u not found in local/swap map — job skipped\n",
+                            d_config.self_device_id, worker_id, s_j.expert);
+                        s_dequeued = false;
+                    } else {
+                        s_swap_slot = found_swap_slot;
+                    }
                 }
             }
         }

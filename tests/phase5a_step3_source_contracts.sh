@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Phase 5a · Step 3 — source/ABI contracts (Gate A; local, no GPU).
+set -euo pipefail
+
+search() {
+    if command -v rg >/dev/null 2>&1; then
+        rg -q "$1" "${@:2}"
+    else
+        grep -REq "$1" "${@:2}"
+    fi
+}
+
+absent() {
+    if command -v rg >/dev/null 2>&1; then
+        ! rg -q "$1" "${@:2}"
+    else
+        ! grep -REq "$1" "${@:2}"
+    fi
+}
+
+# --- The Step-2 program stub is gone; the SOP registry path exists. ---
+absent 'STEP3_WORKEROP_STUB' src/scheduler_daemons.cu || {
+    echo "JobIssuer still carries the STEP3_WORKEROP_STUB legacy program wheel" >&2; exit 1; }
+search 'SopFor\(frontier\.step\.node_kind\)' src/scheduler_daemons.cu
+search 'D_SOP_NOT_AVAILABLE' src/scheduler_daemons.cu include/auxiliary.cuh
+search 'D_SOP_UNSUPPORTED' src/scheduler_daemons.cu include/auxiliary.cuh
+search 'SelectTileHook' src/scheduler_daemons.cu include/sop_registry.cuh
+search 'SopComputeTotalTile' src/scheduler_daemons.cu
+search 'SopJobDecoder' src/scheduler_daemons.cu
+search 'ClaimScratchFromReserved' src/scheduler_daemons.cu
+search 'ReleaseScratchToSpare' src/scheduler_daemons.cu
+
+# --- Registry separation: SopFor lives outside WorkerDispatch/func_registry. ---
+search 'SopFor' include/sop_registry.cuh
+absent 'SopFor' include/func_registry.cuh || {
+    echo "SOP lookup must not be folded into WorkerDispatch (func_registry.cuh)" >&2; exit 1; }
+search 'struct SopLookup' include/buffer_types.cuh
+search 'FuncType func' include/buffer_types.cuh   # StageDirective.func stays a FuncType
+
+# --- JobIssuer program path resolves the SOP BEFORE issue; missing SOP errors explicitly. ---
+if ! awk '
+  /__device__ void JobIssuer\(\)/ { in_fn = 1 }
+  in_fn && /SopFor\(frontier\.step\.node_kind\)/ { resolve = NR }
+  in_fn && /D_SOP_NOT_AVAILABLE/ { err = NR }
+  in_fn && /sop->n_stages/ { snapshot = NR }
+  in_fn && /^}/ && resolve { exit }
+  END {
+    if (!resolve || !err || !snapshot) exit 1
+    if (!(resolve < snapshot)) exit 2
+  }
+' src/scheduler_daemons.cu; then
+    echo "JobIssuer must resolve SopFor(node_kind) before building the stage snapshot, with an explicit SOP-not-available error" >&2
+    exit 1
+fi
+
+# --- Program-path scratch comes from the bound ReservedSet, not the work-pool ring.
+#     The legacy ring indexing may appear ONLY on the non-program branch (after the
+#     program_path scratch line in each operand block). ---
+search 'sop_scratch_mat\[\(stage - 1u\) % sop_n_scratch\]' src/scheduler_daemons.cu
+search 'sop_scratch_mat\[stage % sop_n_scratch\]' src/scheduler_daemons.cu
+if ! awk '
+  /__device__ void JobIssuer\(\)/ { in_fn = 1 }
+  in_fn && /frontier\.program_path\) \{/ && /else if/ { prog_branch++ }
+  in_fn && /work_pool\[\(stage - 1u\) % d_config\.work_pool_size\]/ { legacy_in = NR; if (prog_branch < 1) exit 3 }
+  in_fn && /work_pool\[stage % d_config\.work_pool_size\]/ { legacy_out = NR; if (prog_branch < 2) exit 3 }
+  END { if (!legacy_in || !legacy_out) exit 1 }
+' src/scheduler_daemons.cu; then
+    echo "JobIssuer legacy work-pool ring must only serve the non-program branch; program path uses claimed scratch" >&2
+    exit 1
+fi
+
+# --- Developer TUs stay on the public SDK surface. ---
+search '#include "tapid/sop.cuh"' tests/sop_test_sops.cu src/sops_builtin.cu
+search 'REGISTER_SOP\(' tests/sop_test_sops.cu src/sops_builtin.cu
+search 'REGISTER_WORKER_OP\(' tests/sop_test_sops.cu src/sops_builtin.cu
+for tu in tests/sop_test_sops.cu src/sops_builtin.cu; do
+    if grep -nE '#include "(scheduler_daemons|sop_registry|func_registry|device_config|data_substrate|host_scheduler|coordinate_daemons)' "$tu"; then
+        echo "developer TU $tu includes a private core header" >&2; exit 1
+    fi
+done
+
+# --- Job operand ABI + descriptor types landed; ABI stays static-table friendly. ---
+search 'const float\* in\[MAX_JOB_INPUTS\]' include/buffer_types.cuh
+search 'const float\* wt\[MAX_JOB_WEIGHTS\]' include/buffer_types.cuh
+search 'transpose_b' include/buffer_types.cuh
+search 'sizeof\(Job\) <= 128' include/buffer_types.cuh
+search 'struct SOP' include/buffer_types.cuh
+search 'enum class FetchRule' include/buffer_types.cuh
+search 'enum class FanoutRule' include/buffer_types.cuh
+search 'enum class WeightSource' include/buffer_types.cuh
+search 'enum class JobHandlerMode' include/buffer_types.cuh
+search 'enum class OutputPcPolicy' include/buffer_types.cuh
+search 'struct CombineRule' include/buffer_types.cuh
+search 'MAX_BLOCK_CLASS' include/sop_registry.cuh
+
+# --- Step-2 touch is bounded: demand now reads declared SOP block-sets; the
+#     Step-2 validator/seqlock/reservation machinery is otherwise untouched. ---
+search 'SopWorkDemand' include/pipeline_validate.cuh src/registries.cu
+search 'SopRegistered' include/pipeline_validate.cuh src/registries.cu
+search 'ValidateAndUnrollProgram' include/pipeline_validate.cuh
+search 'ReservedSet' src/scheduler_daemons.cu
+
+# --- Registration-time envelope validation is real and unit-testable. ---
+search 'ValidateSopEnvelope' src/registries.cu include/tapid/registry.cuh tests/sop_test.cu
+
+# --- Registrar slice: shared mechanism + per-device upload before daemon launch. ---
+search 'InitRegistries' src/registries.cu src/host_scheduler.cu include/tapid/registry.cuh
+search 'cudaMemcpyToSymbol\(g_sop_table' src/registries.cu
+search 'cudaMemcpyFromSymbol' include/tapid/worker_op.cuh
+
+echo "phase5a step3 source contracts: OK"

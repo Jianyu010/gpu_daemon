@@ -25,6 +25,22 @@ substrate, plus the rule for which KV moves are coordination vs data-plane (nego
   window-close abort + `slot_epoch` bump-on-Release is the bound.
 - HealthMonitor liveness granularity + timeout policy (OVERVIEW §9 #11).
 
+**Test debts carried from the Step-3 scrutiny pass (2026-07-03; PROGRESS_step3 §"Scrutiny pass") — each
+unlocks with its first 5b client, do not lose them:**
+
+- **`ReadyEmitSelector` execution.** Step 3 reserved the hook + the "not a FetchRule" boundary; no runtime
+  selector exists until the first Recombine client registers here. Its gate: a combine SOP publishes on
+  scoreboard completion and the reserved emit path is exercised, not just declared.
+- **PINNED (`n_pinned > 0`) lifetime.** The 5a slice REJECTS `n_pinned > 0` at registration
+  (`ValidateSopEnvelope`, unit-tested in sop_test H8). The residual-carrying layer client here unlocks it:
+  relax the envelope, then test held-source lifetime (source unreleased until the consuming stage; release
+  via `SubstrateReleaseToCleaned` + `slot_epoch` bump).
+- **Mode-T highest-`pc` drain-priority ORDER + concurrent-batch scratch isolation.** Both need ≥2
+  concurrently-ready frontiers, which the 5a 3-slab budget serializes away. The first multi-frontier
+  workload here (bigger `N_WORK_SLABS` profile / real MoE batches) must assert from the issue trace that a
+  ready higher-`pc` frontier issues before a lower one, and that two in-flight batches' claimed scratch
+  never collides (consider a readiness-snapshot field on `IssueTraceRecord`).
+
 ## Captured design — Attention re-batch SOP (per-sequence re-gather)
 
 **Status: design captured 2026-06-25, builds in 5b. Not a 5a step.** Rationale for 5b placement: the MoE

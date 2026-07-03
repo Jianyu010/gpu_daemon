@@ -12,6 +12,8 @@
 
 #include "buffer_types.cuh"
 #include "auxiliary.cuh"
+#include "sop_registry.cuh"      // Step 3/4 skeleton: descriptor table + Tier-2 body fallback
+#include "tapid/worker_op.cuh"   // TileCtx + BuildTileCtx (core wrapper half)
 #include "kernels/matrix_sum.cuh"
 #include "kernels/elem_mul.cuh"
 #include "kernels/gemm.cuh"
@@ -29,12 +31,18 @@ __device__ __forceinline__ bool WorkerDispatch(
         case FuncType::ReLU:      return ReLU(job, expert_head, t);
         case FuncType::GELU:      return GELU(job, expert_head, t);
         case FuncType::SiLU:      return SiLU(job, expert_head, t);
-        default:                  return false;
+        default: {
+            // Step-4 ABI skeleton: Tier-2 fallback for REGISTER_WORKER_OP bodies not in
+            // the Tier-1 switch above — a drop-in op runs through PersistentCore without
+            // editing this file. The wrapper half (BuildTileCtx) materializes the body's
+            // view from the pre-stamped Job; the body decodes nothing (DESIGN_step4 §3).
+            // Existing ops keep the switch: no indirect call on the legacy hot path (D4.1).
+            tapid::WorkerBodyFn body = WorkerBodyFor(ft);
+            if (body == nullptr) return false;
+            tapid::TileCtx ctx = BuildTileCtx(*job, t);
+            return body(ctx);
+        }
     }
 }
-
-// Compile-time registration placeholder.
-// Phase 2 will expand this into a real macro-based table.
-#define REGISTER_WORKER(ft, fn) // expands to a case in WorkerDispatch
 
 #endif // FUNC_REGISTRY_CUH

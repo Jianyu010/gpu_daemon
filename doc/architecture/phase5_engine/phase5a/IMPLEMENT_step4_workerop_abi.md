@@ -11,20 +11,25 @@ change against the design.
 **OVERVIEW.md is the architectural source of truth.** Naming/structure changes forced by implementation
 reality update *these step docs*; reconciling OVERVIEW itself is a separate later doc-sync pass.
 
-> **Status (2026-07-03): DESIGN captured, implementation not started.** The first client is the fused
-> 2-stage `ExpertFFN` path: `GateUpSwiGLU` then `Down`, driven through `TileCtx`,
-> `KernelDescriptor`, and the Tier-1 WorkerOp dispatch.
+> **Status (2026-07-03): Step-4 ABI skeleton source-landed during Step 3; full Step 4 not started.** The
+> landed slice is deliberately small: public `include/tapid/worker_op.cuh`, `TileCtx`, `KernelDescriptor`,
+> `BuildTileCtx`, `REGISTER_WORKER_OP`, a Tier-2 fallback table, and descriptor-guarded skip of
+> worker-side expert lookup for `n_weights == 0` bodies. The first full Step-4 client is still the fused
+> 2-stage `ExpertFFN` path (`GateUpSwiGLU` then `Down`) driven through real descriptor dim rules and
+> pre-stamped weights.
 
 ## 0. Current code audit (2026-07-03)
 
-- `src/workers.cu` still calls `FindExpertById` inside `PersistentCore`, then calls
-  `WorkerDispatch(s_j.func_type, &s_j, expert_head, t)`. This is the exact worker-side semantic lookup
-  Step 4 must remove after Step 3 stamps operands.
-- `include/func_registry.cuh` is still a direct `switch(FuncType)` over legacy kernel signatures. There is
-  no `KernelDescriptor`, `DescriptorFor`, `TileCtx`, `WorkerBody`, `REGISTER_WORKER_OP`, or unavailable
-  WorkerOP sentinel.
-- `Job` still carries only one `input` pointer and one `output` pointer. The Step-4 ABI depends on Step 3
-  extending it with pre-stamped operands/targets before `BuildTileCtx` can be real.
+- `src/workers.cu` still calls `FindExpertById` inside `PersistentCore` for legacy/weighted ops, then calls
+  `WorkerDispatch(s_j.func_type, &s_j, expert_head, t)`. The Step-3 slice only skips that lookup when the
+  registered `KernelDescriptor` exists and declares `n_weights == 0`; full Step 4 must remove semantic
+  weight lookup from the worker.
+- `include/func_registry.cuh` keeps the direct Tier-1 `switch(FuncType)` over legacy kernel signatures, but
+  now has a Tier-2 fallback through `WorkerBodyFor(ft)` and `BuildTileCtx`. This is an ABI skeleton, not the
+  full WorkerOP conversion of existing kernels.
+- `Job` now carries Step-4 ABI skeleton fields (`in[]`, `wt[]`, arity, out-mode/locality, target index,
+  `transpose_b`) while retaining legacy `input` / `output` aliases. Full Step 4 must make these fields the
+  authoritative inputs for all WorkerOP bodies.
 - Completion accounting is already centralized enough to preserve: worker success calls `MarkJobFinished`,
   which bumps per-stage row/col/tile and flat counters; SBW still owns final `B_READY` publication.
 - Existing kernels still write through `job->output`-style pointers. Step 4 must make `ctx.out()` and the
@@ -73,6 +78,24 @@ Failure boundary:
 | `Makefile` | Add `workerop-test` target, single-call nvcc style like the existing phase test targets. |
 
 ## Implementation Tasks
+
+### A0. Test debts inherited from the Step-3 scrutiny pass (2026-07-03) — owed HERE
+
+The Step-3 gate audit (PROGRESS_step3 §"Scrutiny pass") left three signals that could not be made
+falsifiable with the slice's elementwise test bodies; each unlocks with a Step-4 deliverable:
+
+- [ ] **FullBarrier strictness oracle.** sop_test C1 proves the FullBarrier SOP completes (no deadlock,
+  no stale read of the tile's own region), but an elementwise body cannot distinguish FullBarrier from
+  TileLocal gating — stage-1 tile *i* reads exactly what stage-0 tile *i* wrote. When the first
+  cross-tile-reading body lands (softmax/RMSNorm row reduction, the M4 FullBarrier representatives),
+  add a value oracle that FAILS under premature promotion (reduction reads a region another tile owns).
+- [ ] **Descriptor-guarded weight-skip falsifier.** PersistentCore's `n_weights == 0` guard is inert in
+  the Step-3 harness (the expert exists, so a broken guard changes nothing observable). When weight
+  resolve moves into `JobDecoder` (§D below), assert a `n_weights==0` job completes with NO expert-map
+  access on a block whose `expert_id` is invalid — that submission would hang today.
+- [ ] **TokenId label landing (D2.16, carried from Step 2 → Step 3 → here).** Requires `MoveRow`/sidecar
+  propagation in the worker data path — a Step-4 wrapper deliverable. Once rows travel with sidecars,
+  assert `seq_id`/`pos` land at the right terminal output slot (sop_test Gate C is the natural home).
 
 ### A. ABI header
 - [ ] Add `include/kernels/worker_op.cuh` with `TileCtx`, `KernelDescriptor`, WorkerOp body signature,

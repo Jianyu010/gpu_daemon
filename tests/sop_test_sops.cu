@@ -1,0 +1,124 @@
+// sop_test_sops.cu — Step-3 Gate B/C/D developer TU.
+//
+// This TU plays the role of an EXTERNAL op author: it includes ONLY the public
+// tapid/*.cuh SDK headers and registers through the public macros (Gate A source
+// contract enforces this). It must never include private scheduler / scoreboard /
+// queue / pool headers or touch registry tables directly.
+//
+// Registered here (this binary does NOT link src/sops_builtin.cu):
+//   TestA — SOP_A: 1 stage, MatrixSum (Single/SingleSink, no scratch)  [Gate B]
+//   TestB — SOP_B: 2 stages, StageTag with a RowStripe edge, 1 ping-pong scratch
+//           [Gate B/C: exercises WaitList/PromotionQueue + claimed-scratch path]
+//   StageTag WorkerOP — TileCtx body via REGISTER_WORKER_OP, dispatched through
+//           the Tier-2 fallback table (drop-in op, no core edit)  [Gate C]
+//   FatDemand (BlockClass 3) — 2-stage, n_pingpong=2 → declared demand 4 >
+//           N_WORK_SLABS: loads must reject at the entry budget floor  [Gate D]
+//   Reserved (BlockClass 4) — GatherByKeyWindow fetch: a declaration-tag-only 5a
+//           capability; registration accepts it, RUNTIME must hit the explicit
+//           D_SOP_UNSUPPORTED path (never silent success)  [Gate D --unsupported]
+//   FullBarrier (BlockClass 5) — 2-stage StageTag behind a FullBarrier edge:
+//           exercises the M4 whole-stage predicate through the real WaitList  [Gate C]
+//   Legacy — deliberately NOT registered: a vocabulary-valid program step whose
+//           SOP is absent → runtime "SOP not available" error  [Gate D]
+//
+// Value oracle (Gate C): TestA adds the expert matrix (+1.0 with expert 1);
+// StageTag stage 0 adds 10, stage 1 adds 100.
+// Program TestA→TestB→FullBarrier(5)→TestA(TERM): out = in + 1 + 110 + 110 + 1 = in + 222.
+
+#include "tapid/sop.cuh"
+#include "tapid/worker_op.cuh"
+
+__device__ bool StageTagBody(tapid::TileCtx& ctx)
+{
+    const float tag = (ctx.stage_idx == 0u) ? 10.0f : 100.0f;
+    const uint32_t n_rows = ctx.row_end - ctx.row_beg;
+    const uint32_t n_cols = ctx.col_end - ctx.col_beg;
+    const uint32_t total  = n_rows * n_cols;
+    for (uint32_t k = ctx.tl.linear_id; k < total; k += ctx.tl.stride) {
+        const uint32_t r = ctx.row_beg + k / n_cols;
+        const uint32_t c = ctx.col_beg + k % n_cols;
+        ctx.out()[r * ctx.out_stride + c] = ctx.in(0)[r * ctx.in_stride + c] + tag;
+    }
+    return true;
+}
+
+namespace {
+
+constexpr tapid::KernelDescriptor STAGE_TAG_DESC{
+    /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::RowStripe, 0u};
+
+SOP MakeSopA()
+{
+    SOP s{};
+    s.n_stages   = 1u;
+    s.n_pingpong = 0u;
+    s.n_pinned   = 0u;
+    s.fetch      = FetchRule::Single;
+    s.fanout     = FanoutRule::SingleSink;
+    s.weight_src = WeightSource::RoutedExpert;
+    s.handler    = JobHandlerMode::WORKER;
+    s.out_pc     = OutputPcPolicy::DefaultNext;
+    s.stage[0].func      = FuncType::MatrixSum;
+    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].dep       = StageDependency::TileLocal;
+    return s;
+}
+
+SOP MakeSopB()
+{
+    SOP s{};
+    s.n_stages   = 2u;
+    s.n_pingpong = 1u;    // stage-0 output lands in claimed scratch, stage 1 reads it
+    s.n_pinned   = 0u;
+    s.fetch      = FetchRule::Single;
+    s.fanout     = FanoutRule::SingleSink;
+    s.weight_src = WeightSource::None;
+    s.handler    = JobHandlerMode::WORKER;
+    s.out_pc     = OutputPcPolicy::DefaultNext;
+    s.stage[0].func      = FuncType::StageTag;
+    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].dep       = StageDependency::RowStripe;   // gates stage-1 tiles per row-stripe (M1/M4)
+    s.stage[1].func      = FuncType::StageTag;
+    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].dep       = StageDependency::TileLocal;
+    return s;
+}
+
+SOP MakeFatDemandSop()
+{
+    SOP s = MakeSopB();
+    s.n_pingpong = 2u;    // declared demand 1+1+2 = 4 > N_WORK_SLABS(3): load must reject
+    return s;
+}
+
+SOP MakeReservedFetchSop()
+{
+    SOP s = MakeSopA();
+    s.fetch = FetchRule::GatherByKeyWindow;   // declaration tag only in 5a — registration
+                                              // accepts; JobIssuer must refuse to RUN it
+    return s;
+}
+
+SOP MakeFullBarrierSop()
+{
+    SOP s = MakeSopB();
+    s.stage[0].dep = StageDependency::FullBarrier;   // stage-1 tiles gate on the WHOLE
+                                                     // stage 0 (M4 softmax/norm shape)
+    return s;
+}
+
+const SOP SOP_A        = MakeSopA();
+const SOP SOP_B        = MakeSopB();
+const SOP SOP_FAT      = MakeFatDemandSop();
+const SOP SOP_RESERVED = MakeReservedFetchSop();
+const SOP SOP_FULLBAR  = MakeFullBarrierSop();
+
+}  // namespace
+
+REGISTER_SOP(sop_a, BlockClass::TestA, SOP_A);
+REGISTER_SOP(sop_b, BlockClass::TestB, SOP_B);
+REGISTER_SOP(sop_fat, (BlockClass)3, SOP_FAT);
+REGISTER_SOP(sop_reserved, (BlockClass)4, SOP_RESERVED);
+REGISTER_SOP(sop_fullbar, (BlockClass)5, SOP_FULLBAR);
+
+REGISTER_WORKER_OP(stage_tag, FuncType::StageTag, StageTagBody, STAGE_TAG_DESC);

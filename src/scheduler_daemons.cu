@@ -3,6 +3,7 @@
 #include "device_config.cuh"
 #include "data_substrate.cuh"
 #include "control_registry.cuh"
+#include "sop_registry.cuh"    // Step 3: SopFor + closed tile-strategy hook ids
 
 extern __constant__ DeviceConfig d_config;
 
@@ -14,7 +15,8 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb);
 __device__ void EmitPipelineTrace(
     TraceEvent ev, uint8_t source_pool, uint8_t sink_pool, uint8_t reserved_n,
     uint32_t source_dblock, uint32_t sink_dblock, uint32_t pc, uint32_t pc_out,
-    uint32_t batch_id, uint32_t reserve_peak, uint32_t free_before, uint32_t free_after)
+    uint32_t batch_id, uint32_t reserve_peak, uint32_t free_before, uint32_t free_after,
+    uint16_t node_kind = 0xFFFFu, uint16_t layer_idx = 0xFFFFu)
 {
     IssueTraceRing* tr = d_config.trace;
     if (tr == nullptr) return;
@@ -33,6 +35,8 @@ __device__ void EmitPipelineTrace(
     rec.reserve_peak  = reserve_peak;
     rec.free_before   = free_before;
     rec.free_after    = free_after;
+    rec.node_kind     = node_kind;
+    rec.layer_idx     = layer_idx;
     __threadfence();
 }
 #define TAPID_TRACE(...) EmitPipelineTrace(__VA_ARGS__)
@@ -73,6 +77,39 @@ __device__ bool JobDecoder(
     tile.col_end = min(tile.col_start + tile_col_dim, n_col);
 
     return true;
+}
+
+// ---- Step 3: closed 5a tile-strategy hook dispatch (DESIGN_step3 §9B, D3.4) ----
+// The SOP's {fetch × fanout} enums select a hook id (SelectTileHook); these
+// dispatchers are the closed library. Signatures pin the A0 hook ABI: the
+// BatchContext parameter is how data-dependent hooks (GatherByKeyWindow /
+// BulkByDevice, 5b) will read n_tokens_per_expert — Single2D ignores it.
+// JobIssuer never branches on a model; it only invokes the selected hook.
+
+__device__ uint32_t SopComputeTotalTile(
+    TileHookId hook, const BatchContext* /*batch_ctx*/, uint32_t n_row, uint32_t n_col)
+{
+    switch (hook) {
+        case TileHookId::Single2D:
+            return ComputeTotalTile(n_row, n_col, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
+        case TileHookId::Unavailable:
+        default:
+            return 0u;   // explicit deferred/unavailable — caller must not issue
+    }
+}
+
+__device__ bool SopJobDecoder(
+    TileHookId hook, const BatchContext* /*batch_ctx*/,
+    uint32_t n_row, uint32_t n_col, uint32_t tile_idx, uint32_t n_tiles, Tile& tile)
+{
+    switch (hook) {
+        case TileHookId::Single2D:
+            return JobDecoder(n_row, n_col, COL_DIM_PER_BLOCK, ROW_DIM_PER_BLOCK,
+                              tile_idx, tile, n_tiles);
+        case TileHookId::Unavailable:
+        default:
+            return false;
+    }
 }
 
 template<typename T>
@@ -678,6 +715,56 @@ __device__ bool ClaimReservedSink(ScoreBoard* sb, DataBlock* source, DataBlock**
     return false;
 }
 
+// Step 3 §6 — SOP ping-pong scratch comes from the batch's bound ReservedSet
+// (idle Spare slabs, already held B_INUSE by the ledger), NEVER from the global
+// work_pool ring (the old ibuf indexing) and never via a fresh mid-pipeline
+// global claim (D2.17/D2.28). Marks each used slab ReservedRole::Scratch;
+// ScoreBoardWatcher returns them to Spare on batch completion. All-or-nothing:
+// on shortfall every tentative Scratch mark is rolled back and the caller
+// releases-and-retries through the existing failure path.
+__device__ bool ClaimScratchFromReserved(
+    ScoreBoard* sb, DataBlock* source, DataBlock* sink,
+    uint32_t n_scratch, float** scratch_mats)
+{
+    if (n_scratch == 0u) return true;
+    if (sb == nullptr) return false;
+
+    ReservedSet& rs = sb->reserved_set;
+    uint32_t found = 0u;
+    for (uint32_t i = 0; i < rs.n && found < n_scratch; i++) {
+        if ((ReservedRole)rs.role[i] != ReservedRole::Spare || rs.active[i] != 0u) continue;
+        DataBlock* blk = BlockFromRef(rs.slab[i]);
+        if (blk == nullptr || blk == source || blk == sink) continue;
+        rs.role[i]   = (uint8_t)ReservedRole::Scratch;
+        rs.active[i] = 1u;
+        scratch_mats[found++] = blk->matrix;
+    }
+    if (found < n_scratch) {
+        for (uint32_t i = 0; i < rs.n; i++) {
+            if ((ReservedRole)rs.role[i] == ReservedRole::Scratch) {
+                rs.role[i]   = (uint8_t)ReservedRole::Spare;
+                rs.active[i] = 0u;
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
+// SBW completion half of the scratch lifetime: batch done → every Scratch slab
+// returns to an idle Spare so the next node (or DropSurplusReserved) can use it.
+__device__ void ReleaseScratchToSpare(ScoreBoard* sb)
+{
+    if (sb == nullptr) return;
+    ReservedSet& rs = sb->reserved_set;
+    for (uint32_t i = 0; i < rs.n; i++) {
+        if ((ReservedRole)rs.role[i] == ReservedRole::Scratch) {
+            rs.role[i]   = (uint8_t)ReservedRole::Spare;
+            rs.active[i] = 0u;
+        }
+    }
+}
+
 __device__ bool ClaimPipelineSink(
     const PipelineFrontier& frontier,
     uint32_t pc_out,
@@ -948,6 +1035,10 @@ __device__ void JobIssuer()
     __shared__ bool has_pipeline_snapshot;
     __shared__ PipelineFrontier frontier;
     __shared__ uint32_t pc_out;
+    // Step 3: SOP-selected issue state for the parallel stamp loop.
+    __shared__ TileHookId sop_hook;
+    __shared__ float*     sop_scratch_mat[M_MAX];
+    __shared__ uint32_t   sop_n_scratch;
 
     if (t.linear_id == 0) {
         d_config.ds->status.store(D_INITIALIZED, cuda::memory_order_release);
@@ -975,7 +1066,40 @@ __device__ void JobIssuer()
             if (!got_source || this_buffer_in == nullptr) {
                 b_exit = true;
             } else {
-                if (frontier.program_path && frontier.entry_source) {
+                // ---- Step 3: resolve the issuing recipe BEFORE any budget/sink claim.
+                // A program node_kind with no registered SOP is an implementation error,
+                // never a Legacy fallback (DESIGN_step3 failure boundary): report, mark
+                // the source B_ERROR (not retryable — registry/program mismatch), stop.
+                const SOP* sop = nullptr;
+                sop_hook = TileHookId::Unavailable;
+                if (frontier.program_path) {
+                    SopLookup lk = SopFor(frontier.step.node_kind);
+                    if (!lk.available) {
+                        printf("[gpu%u] SOP not available for node_kind %u (pc %u)\n",
+                               d_config.self_device_id,
+                               (uint32_t)frontier.step.node_kind, this_buffer_in->pc);
+                        this_buffer_in->status.store(B_ERROR, cuda::memory_order_release);
+                        Termination(nullptr, D_ERROR, D_SOP_NOT_AVAILABLE);
+                        b_exit = true;
+                    } else {
+                        sop = lk.sop;
+                        sop_hook = SelectTileHook(sop->fetch, sop->fanout);
+                        if (sop_hook == TileHookId::Unavailable ||
+                            sop->handler != JobHandlerMode::WORKER) {
+                            // Reserved capability (GatherByKeyWindow / BulkByDevice /
+                            // LocalScatter / HOST executor): explicit deferred result,
+                            // never silent success (D3.4 / D3.7; bodies land in 5b).
+                            printf("[gpu%u] SOP for node_kind %u uses a reserved 5a capability "
+                                   "(fetch/fanout/handler) — not runnable in this slice\n",
+                                   d_config.self_device_id, (uint32_t)frontier.step.node_kind);
+                            this_buffer_in->status.store(B_ERROR, cuda::memory_order_release);
+                            Termination(nullptr, D_ERROR, D_SOP_UNSUPPORTED);
+                            b_exit = true;
+                        }
+                    }
+                }
+
+                if (!b_exit && frontier.program_path && frontier.entry_source) {
                     uint32_t free_before = 0xFFFFFFFFu;
                     frontier.budget_admitted = TryReserveWorkBudget(frontier.reserve_peak, &free_before);
                     if (!frontier.budget_admitted) {
@@ -1009,14 +1133,14 @@ __device__ void JobIssuer()
                     d_config.ds->status.store(D_READY_TO_ISSUE_JOBS, cuda::memory_order_release);
                     epoch_id = InitOutBuffer(this_buffer_in, this_buffer_out);
                     if (frontier.program_path) {
-                        // TODO(STEP3_WORKEROP_STUB): Program nodes must dispatch through SopFor(node_kind)
-                        // and the WorkerOP ABI once Steps 3/4 land. Until then, a Step-2 program frontier
-                        // executes one legacy single-op wheel using the DataBlock func/directive fields;
-                        // this keeps pc circulation testable without pretending SOP/WorkerOP exists.
-                        pipeline_snapshot.n_stages = 1u;
-                        pipeline_snapshot.stages[0].func = this_buffer_out->func_type;
-                        pipeline_snapshot.stages[0].directive = this_buffer_out->directive_type;
-                        pipeline_snapshot.stages[0].dep = StageDependency::TileLocal;
+                        // Step 3: the stage list comes from the registered SOP descriptor —
+                        // SopFor(node_kind) resolved above. JobIssuer is a generic driver:
+                        // per-SOP behavior is the descriptor (data) selecting compiled hooks;
+                        // this body never gains a model-specific branch (DESIGN_step3 §9).
+                        pipeline_snapshot.n_stages = sop->n_stages;
+                        for (uint32_t s = 0; s < sop->n_stages; s++) {
+                            pipeline_snapshot.stages[s] = sop->stage[s];
+                        }
                         has_pipeline_snapshot = false;
                     } else {
                         has_pipeline_snapshot = ReadPipelineSnapshot(pipeline_snapshot);
@@ -1039,11 +1163,20 @@ __device__ void JobIssuer()
                     this_sb = (frontier.program_path && !frontier.entry_source)
                                   ? this_buffer_in->bound_sb
                                   : FetchScoreBoardForPipeline(n_pipeline_stages);
-                    n_tiles_total = ComputeTotalTile(
-                        this_buffer_out->token_row_n, this_buffer_out->token_col_n, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
+                    // Tile count via the SOP-selected strategy hook on the program path
+                    // (M3: count logic = hook; count plumbing = the expected-stamp below).
+                    n_tiles_total = frontier.program_path
+                        ? SopComputeTotalTile(sop_hook, d_config.batch_ctx,
+                                              this_buffer_out->token_row_n,
+                                              this_buffer_out->token_col_n)
+                        : ComputeTotalTile(
+                              this_buffer_out->token_row_n, this_buffer_out->token_col_n,
+                              ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
                     tile_rows = (this_buffer_out->token_row_n + ROW_DIM_PER_BLOCK - 1) / ROW_DIM_PER_BLOCK;
                     tile_cols = (this_buffer_out->token_col_n + COL_DIM_PER_BLOCK - 1) / COL_DIM_PER_BLOCK;
-                    if (this_sb == nullptr) {
+                    sop_n_scratch = (frontier.program_path && sop != nullptr)
+                                        ? (uint32_t)sop->n_pingpong : 0u;
+                    if (this_sb == nullptr || n_tiles_total == 0u) {
                         ReleaseIssueClaims(frontier, this_buffer_out, nullptr);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
@@ -1051,6 +1184,15 @@ __device__ void JobIssuer()
                                !(frontier.entry_source
                                    ? BindEntryReservedSet(this_sb, this_buffer_in, this_buffer_out, frontier.reserve_peak)
                                    : BindMidReservedSet(this_sb, this_buffer_in, this_buffer_out))) {
+                        ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
+                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                        b_exit = true;
+                    } else if (frontier.program_path &&
+                               !ClaimScratchFromReserved(this_sb, this_buffer_in, this_buffer_out,
+                                                         sop_n_scratch, sop_scratch_mat)) {
+                        // Block pressure: the bound ledger cannot cover the SOP's declared
+                        // ping-pong set — release every claim and retry; never publish a
+                        // partially initialized ScoreBoard (IMPLEMENT_step3 Gate D).
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
@@ -1077,7 +1219,9 @@ __device__ void JobIssuer()
                                         this_buffer_in->dblock_id, this_buffer_out->dblock_id,
                                         this_buffer_in->pc, pc_out,
                                         (uint32_t)this_buffer_out->request_id,
-                                        frontier.reserve_peak, 0xFFFFFFFFu, 0xFFFFFFFFu);
+                                        frontier.reserve_peak, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                                        (uint16_t)frontier.step.node_kind,
+                                        frontier.step.layer_idx);
                             if (d_config.rt_cfg->sched_mode == SchedMode::L) {
                                 // Lock the trace onto the block just stamped: poll it next
                                 // iteration instead of scanning (D2.11). A terminal sink is
@@ -1112,13 +1256,22 @@ __device__ void JobIssuer()
                 uint32_t idx = t.linear_id + base;
                 int failed = 0;
                 if (idx < n_tiles_total) {
-                    (void) JobDecoder(this_buffer_out->token_row_n,
-                                        this_buffer_out->token_col_n,
-                                        COL_DIM_PER_BLOCK,
-                                        ROW_DIM_PER_BLOCK,
-                                        idx,
-                                        tile,
-                                        n_tiles_total);
+                    if (frontier.program_path) {
+                        // SOP-selected strategy hook (closed 5a library) — JobIssuer never
+                        // knows the op's shape; the hook id came from the descriptor.
+                        (void) SopJobDecoder(sop_hook, d_config.batch_ctx,
+                                             this_buffer_out->token_row_n,
+                                             this_buffer_out->token_col_n,
+                                             idx, n_tiles_total, tile);
+                    } else {
+                        (void) JobDecoder(this_buffer_out->token_row_n,
+                                            this_buffer_out->token_col_n,
+                                            COL_DIM_PER_BLOCK,
+                                            ROW_DIM_PER_BLOCK,
+                                            idx,
+                                            tile,
+                                            n_tiles_total);
+                    }
                     Job j{};
                     j.job_id        = idx;
                     j.epoch_id      = epoch_id;
@@ -1129,18 +1282,36 @@ __device__ void JobIssuer()
                     j.accumulate    = 0u;
                     j.stage_idx     = (uint8_t)stage;
 
-                    // Step-1: legacy inter-stage scratch is carved from the HBM work pool
-                    // (was the ibuf ring). Per-SOP block-set claim arrives in Step 3.
+                    // Operand resolution (DESIGN_step3 §5): JobIssuer decodes every knowable
+                    // pointer; the worker only consumes. Program path inter-stage scratch is
+                    // the SOP's claimed ping-pong set from the bound ReservedSet
+                    // (claimed_scratch[stage % n_pingpong]) — never the global work-pool
+                    // ring. The Legacy no-program path keeps the Step-1 ring behavior.
                     if (stage == 0) {
                         j.input = this_buffer_in->matrix;
+                    } else if (frontier.program_path) {
+                        j.input = sop_scratch_mat[(stage - 1u) % sop_n_scratch];
                     } else {
                         j.input = d_config.work_pool[(stage - 1u) % d_config.work_pool_size]->matrix;
                     }
                     if (stage + 1u == n_pipeline_stages) {
                         j.output = this_buffer_out->matrix;
+                    } else if (frontier.program_path) {
+                        j.output = sop_scratch_mat[stage % sop_n_scratch];
                     } else {
                         j.output = d_config.work_pool[stage % d_config.work_pool_size]->matrix;
                     }
+
+                    // Pre-stamped operand ABI (Step 3 slice): in[0] mirrors `input`; weight
+                    // stamping via ResolveWeight(role, layer) migrates the worker-side
+                    // FindExpertById here with Step-4 full. Single-sink → direct output ptr.
+                    j.in[0]          = j.input;
+                    j.n_in           = 1u;
+                    j.n_wt           = 0u;
+                    j.out_mode       = OutMode::WriteLocal;
+                    j.locality       = LocalityTag::Local;
+                    j.transpose_b    = 0u;
+                    j.out_target_idx = JOB_OUT_DIRECT;
                     ControlDispatch(j.directive_type, tile, j);
 
                     uint32_t tgt = idx % N_WORKERS_PER_DEVICE;
@@ -1445,6 +1616,9 @@ __device__ void ScoreBoardWatcher()
                             this_sb->input->status.store(B_INUSE, cuda::memory_order_release);
                             MarkReservedRole(this_sb, this_sb->input, ReservedRole::Spare, 0u);
                         }
+                        // Step 3: the batch's ping-pong scratch is consumed — return every
+                        // Scratch slab to an idle Spare for the next node / suffix drop.
+                        ReleaseScratchToSpare(this_sb);
                         MarkReservedRole(this_sb, this_sb->output, ReservedRole::Source, 1u);
                         ScoreBoardParkBound(this_sb);
                     }

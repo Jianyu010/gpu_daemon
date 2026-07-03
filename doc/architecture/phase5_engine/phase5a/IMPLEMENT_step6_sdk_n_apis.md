@@ -6,14 +6,16 @@
 Step 6 turns the Step-3/4/5 Tier-1 tables and host-command surfaces into public TAPID SDK/API boundaries.
 This document is intentionally mutable: it names files, migration order, tests, and current-code cleanup.
 
-> **Status (2026-07-03): PARTIAL API substrate has landed through Steps 1/2; registry SDKs are still not
-> implemented.** Step 1 provides the terminal/work-pool substrate and the host feeder/drain path that future
-> `feed`/`gather` wrappers will hide. Step 2 has already pulled forward a minimal runtime API/helper surface:
+> **Status (2026-07-03): registrar/header slice source-landed through Step 3; full Step 6 not started.**
+> Step 1 provides the terminal/work-pool substrate and the host feeder/drain path that future
+> `feed`/`gather` wrappers will hide. Step 2 pulled forward runtime API/helper substrate:
 > `include/tapid/pipeline.cuh` `PipelineBuilder`, `SetProgramPayload`, `HostScheduler::set_program`,
-> IPC `SetProgram`, `RuntimeConfig` / `UpdateConfig`, and the feeder `entry_pc` stamp. These are API pieces,
-> not SDK registration surfaces. `REGISTER_SOP`, `REGISTER_WORKER_OP`, shared registrar plumbing, and
-> coordination SDK registration remain unimplemented; Step 3 now owns the first minimal `REGISTER_SOP`
-> dogfood path.
+> IPC `SetProgram`, `RuntimeConfig` / `UpdateConfig`, and feeder `entry_pc` stamping. Step 3 then pulled
+> forward only the registration slice needed by SOP/WorkerOP dogfood:
+> `include/tapid/registry.cuh`, `include/tapid/sop.cuh`, `include/tapid/worker_op.cuh`, `src/registries.cu`,
+> `REGISTER_SOP`, `REGISTER_WORKER_OP`, and per-device `InitRegistries()` upload. Coordination SDK
+> registration, layer-shape templates, `load_model`, public `feed`/`gather`, and `sdk-test` remain Step-6
+> work.
 
 ## 0. Current code-backed surface inventory
 
@@ -38,12 +40,12 @@ Already landed before Step 6:
   layer-shape templates, not freehand model-author program assembly.
 
 Not landed yet:
-- `include/tapid/registry.cuh`, `include/tapid/sop.cuh`, `include/tapid/worker_op.cuh`, and
-  `include/tapid/coordination.cuh` as public SDK headers.
-- `REGISTER_SOP`, `REGISTER_WORKER_OP`, `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`,
+- `include/tapid/coordination.cuh` as a public SDK header.
+- `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`,
   `REGISTER_GRANT_OP`, and `REGISTER_COORD_PROTOCOL` in code.
-- Shared registrar collection/upload, `g_sops`/`g_worker_ops`/coord tables, registry completeness validation,
-  `sdk-test`, and public runtime API facade headers.
+- Full shared registrar collection/upload for all planes, coord tables, registry completeness validation,
+  `sdk-test`, and public runtime API facade headers. The Step-3 slice currently covers SOP and WorkerOP
+  planes only and lives in `src/registries.cu` rather than a final `src/tapid/registry.cu` location.
 - `include/tapid/layer_shape.cuh`, `REGISTER_LAYER_SHAPE`, host `g_layer_shapes[]`, tensor-naming adapter
   registry, `TapidRuntime`, `load_model`, `feed`/`gather` facade, and `runtime_api_test`.
 
@@ -53,10 +55,10 @@ Not landed yet:
 
 | File | Responsibility |
 |---|---|
-| `include/tapid/registry.cuh` (new) | `TapidRegistrar`, `Plane`, registrar list hooks, macro internals, `InitRegistries()` declaration. |
-| `src/tapid/registry.cu` (new) | Host registry collection, `cudaMemcpyFromSymbol`, descriptor mirror upload, multi-device init loop. |
-| `include/tapid/sop.cuh` (new, pulled forward by Step 3) | Public SOP descriptor types, `IssueCtx`/helpers as needed, `REGISTER_SOP`. Step 3 owns the minimal dogfood subset; Step 6 completes shared registrar integration. |
-| `include/tapid/worker_op.cuh` (new) | `TileCtx`, `KernelDescriptor`, `WorkerBody`, `REGISTER_WORKER_OP`. |
+| `include/tapid/registry.cuh` (exists; Step-3 slice) | `Registrar`, `Plane`, registrar list hooks, macro internals, `InitRegistries()` declaration for SOP/WorkerOP planes. Full Step 6 may rename/widen this to `TapidRegistrar`. |
+| `src/registries.cu` (exists; Step-3 slice) | Host registry collection, `cudaMemcpyFromSymbol`, SOP host mirror, descriptor upload, and per-device table upload for SOP/WorkerOP planes. Full Step 6 may move this to `src/tapid/registry.cu` and add coord/layer-shape planes. |
+| `include/tapid/sop.cuh` (exists; pulled forward by Step 3) | Public SOP descriptor types, `REGISTER_SOP`. Step 3 owns the minimal dogfood subset; Step 6 completes shared registrar integration. |
+| `include/tapid/worker_op.cuh` (exists; Step-4 skeleton pulled forward by Step 3) | `TileCtx`, `KernelDescriptor`, `WorkerBody`, `REGISTER_WORKER_OP`. |
 | `include/tapid/coordination.cuh` (new) | `CoordTrigger`, `RequestOP`, `GrantOP`, `CoordProtocol`, registration macros. |
 | `include/tapid/pipeline.cuh` (exists, Step 2 minimal) | Runtime-data-construction helper: host-side `PipelineBuilder`, folded-section helpers, `SetProgram` payload builders. **Not a public per-model API surface (2026-07-01, DESIGN §3.2/D6.7)** — called only by layer-shape templates and test gates. |
 | `include/tapid/layer_shape.cuh` (new, 2026-07-01) | `REGISTER_LAYER_SHAPE`, `LayerShapeId`, per-template body/budget function signatures (DESIGN §2.6). Host-side only; templates call `tapid/pipeline.cuh` internally. |

@@ -63,6 +63,13 @@ static const size_t MAX_EXPERTS_PER_LAYER = 128;
 // Step 2 raises the Step-1 placeholder (16) to the design registry cap (64). DESIGN_step2 §4.
 static const size_t MAX_BLOCK_CLASS       = 64;
 
+// --- Phase 5a Step 3: SOP / Job operand ABI (A0 pin-downs, IMPLEMENT_step3) ---
+// Fixed-cap pre-stamped operand arities on Job. 2 inputs covers activation@activation
+// (attention Q@Kᵀ, S@V); 3 weights covers the FFN GateUp/Up/Down family. Raising either
+// changes JobQueue slot layout → full rebuild.
+static const size_t MAX_JOB_INPUTS  = 2;
+static const size_t MAX_JOB_WEIGHTS = 3;
+
 // --- Phase 5a Step 2: Pipeline (flat pc-program) ---
 // Different axis from MAX_BLOCK_CLASS: this bounds the unrolled program *positions*
 // (Σ nodes over all layers), not distinct kinds. DESIGN_step2 §4.

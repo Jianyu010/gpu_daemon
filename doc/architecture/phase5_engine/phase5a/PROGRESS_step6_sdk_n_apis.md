@@ -1,10 +1,10 @@
 # Phase 5a · Step 6 — SDKs and APIs progress
 
-**Status (2026-07-03): PARTIAL API substrate landed through Steps 1/2; registry SDKs not started.**
+**Status (2026-07-03): REGISTRAR/HEADER SLICE SOURCE-LANDED + GPU-VERIFIED THROUGH STEP 3; FULL STEP 6 NOT STARTED.**
 Design: [DESIGN_step6_sdk_n_apis.md](DESIGN_step6_sdk_n_apis.md).
 Implementation notes: [IMPLEMENT_step6_sdk_n_apis.md](IMPLEMENT_step6_sdk_n_apis.md).
-**Blocked on for full completion:** Steps 3 (SOP), 4 (WorkerOP), and 5 (RequestOP/GrantOP/CoordTrigger)
-Tier-1 surfaces. Step 3 now owns the first minimal `REGISTER_SOP` dogfood path.
+**Blocked on for full completion:** Step 4 full WorkerOP migration, Step 5 RequestOP/GrantOP/CoordTrigger,
+layer-shape templates, model loading, and public runtime facade work.
 
 Current code-backed partials:
 - Step 2 pulled forward `include/tapid/pipeline.cuh` `PipelineBuilder`, `SetProgramPayload`,
@@ -13,8 +13,9 @@ Current code-backed partials:
 - Runtime `UpdateConfig` exists and Step 2 added `SchedMode` validation.
 - Step 1/2 provide terminal-pool feed/gather substrate (`SubmitToken`/`FetchResult`, feeder/drain,
   terminal CAS claim, `token_id`/`pc` stamping), but no public `feed`/`gather` facade yet.
-- `REGISTER_SOP`, `REGISTER_WORKER_OP`, coordination registration macros, shared registrar plumbing, and
-  `sdk-test` are not implemented.
+- `REGISTER_SOP`, `REGISTER_WORKER_OP`, and shared registrar plumbing are source-landed as the minimal
+  Step-3 slice (`include/tapid/registry.cuh`, `include/tapid/sop.cuh`, `include/tapid/worker_op.cuh`,
+  `src/registries.cu`). Coordination registration macros and `sdk-test` are not implemented.
 - `include/tapid/pipeline.cuh` still carries an older comment that describes model building as authoring a
   program and calling `set_program`; implementation must treat that as stale wording. Current DESIGN:
   production model loading goes through `load_model` + registered layer-shape templates; the builder and
@@ -26,10 +27,10 @@ Current code-backed partials:
 
 ### A. Public SDK header carve-out
 
-- [ ] `include/tapid/registry.cuh` — `TapidRegistrar`, `Plane`, macro internals, `InitRegistries()`.
-- [ ] `include/tapid/sop.cuh` — public SOP descriptor helpers and `REGISTER_SOP` (minimal subset pulled
+- [x] `include/tapid/registry.cuh` — `Registrar`, `Plane`, macro internals, `InitRegistries()`.
+- [x] `include/tapid/sop.cuh` — public SOP descriptor helpers and `REGISTER_SOP` (minimal subset pulled
   into Step 3; full shared registrar integration remains Step 6).
-- [ ] `include/tapid/worker_op.cuh` — `TileCtx`, `KernelDescriptor`, `WorkerBody`, `REGISTER_WORKER_OP`.
+- [x] `include/tapid/worker_op.cuh` — `TileCtx`, `KernelDescriptor`, `WorkerBody`, `REGISTER_WORKER_OP`.
 - [ ] `include/tapid/coordination.cuh` — `CoordTrigger`, `RequestOP`, `GrantOP`, `CoordProtocol`,
   `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`, `REGISTER_GRANT_OP`, `REGISTER_COORD_PROTOCOL`.
 - [x] `include/tapid/pipeline.cuh` — minimal runtime-data-construction helper for Pipeline builder /
@@ -43,23 +44,26 @@ Current code-backed partials:
 
 ### B. Shared registry plumbing
 
-- [ ] `src/tapid/registry.cu` — collect host registrars and resolve device function symbols with
-  `cudaMemcpyFromSymbol`.
-- [ ] Upload/populate `g_worker_ops`, `g_sops`, `g_coord_triggers`, `g_request_ops`, `g_grant_ops`,
+- [x] `src/registries.cu` — collect host registrars and resolve device function symbols with
+  `cudaMemcpyFromSymbol` for the Step-3 SOP/WorkerOP planes. Full Step 6 may move this under
+  `src/tapid/registry.cu`.
+- [ ] Upload/populate full `g_worker_ops`, `g_sops`, `g_coord_triggers`, `g_request_ops`, `g_grant_ops`,
   and `g_coord_proto`.
-- [ ] Descriptor host-mirror upload (D6 implementation choice).
-- [ ] Multi-GPU per-device symbol resolution across the device group.
+- [x] Descriptor host mirror exists for SOPs and feeds load-time `SopWorkDemand()`.
+- [x] Multi-GPU per-device symbol upload/resolution exists for the SOP/WorkerOP slice via
+      `HostScheduler::Initialize()` calling `tapid::InitRegistries()` per device.
 - [ ] Registry completeness validation reports missing SOP/WorkerOP/coord leaves before launch where possible.
 
 ### C. Data-plane SDK dogfood
 
-- [ ] Rename public macro vocabulary in code to `REGISTER_WORKER_OP` (Step-4 docs already reconciled).
-- [ ] Convert the first in-tree SOP(s) to `REGISTER_SOP` (Step 3 dogfoods this first; Step 6 keeps it under
+- [x] Rename public macro vocabulary in code to `REGISTER_WORKER_OP` (Step-4 docs already reconciled).
+- [x] Convert the first in-tree SOP(s) to `REGISTER_SOP` (Step 3 dogfoods this first; Step 6 keeps it under
   the shared registrar).
-- [ ] Convert first in-tree WorkerOP(s) to `REGISTER_WORKER_OP`.
-- [ ] `JobIssuer` resolves SOPs through table lookup and reports "SOP not available" on missing entries.
-- [ ] Worker path resolves WorkerOPs through table lookup and reports "WorkerOP not available" on missing
-  entries.
+- [x] Convert first in-tree WorkerOP descriptor registrations to `REGISTER_WORKER_OP`; full body migration
+      remains Step 4.
+- [x] `JobIssuer` resolves SOPs through table lookup and reports "SOP not available" on missing entries.
+- [x] Worker path resolves Tier-2 WorkerOP bodies through table lookup; missing bodies return failure through
+  existing worker error status. Dedicated "WorkerOP not available" status remains full Step 4.
 
 ### D. Coordination SDK dogfood
 
@@ -103,7 +107,8 @@ Current code-backed partials:
 
 ### G. Boundary discipline
 
-- [ ] CI/lint rejects developer TUs that include private core headers (`scheduler_daemons.cuh`,
+- [x] Step-3 source gate rejects the new developer SOP TUs if they include private core headers
+  (`scheduler_daemons.cuh`,
   `coordinate_daemons.cuh`, queue/scoreboard/pool internals).
 - [ ] SDK headers expose opaque contexts, descriptors, enums, helpers, and macros only.
 - [ ] Runtime APIs cannot create new device leaves; they can only select compiled vocabulary.
@@ -131,6 +136,10 @@ Current code-backed partials:
 
 ### I. Verify on node
 
+- [x] Registrar/header slice verified through Step-3 L20X-4 gate:
+      `./build/sop_test 0 1 2` → `19 passed, 0 failed`. Covered public `REGISTER_SOP`,
+      public `REGISTER_WORKER_OP`, per-device `InitRegistries()`, SOP host mirror, device `SopFor`,
+      device WorkerOP descriptor/body lookup, and developer TU boundary lint in the Step-3 source contract.
 - [ ] `make sdk-test ARCH=sm_89 && ./build/sdk_test` -> PASS.
 - [ ] Multi-GPU registry init resolves symbols per device.
 - [ ] Tier-2 indirect-call overhead measured vs Tier-1 dispatch; result recorded with node/commit.
