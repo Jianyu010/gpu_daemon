@@ -13,6 +13,7 @@
 #include "auxiliary.cuh"
 #include "coordinate_daemons.cuh"
 #include "device_agent.cuh"
+#include "kernels/expert_ffn.cuh"
 
 // One __constant__ symbol per device; each device's copy is populated independently
 // by HostScheduler via cudaMemcpyToSymbol after all agents are initialized.
@@ -167,7 +168,8 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     //               6=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1 = 6)
     //               7..7+N_WORKERS_PER_DEVICE-1 = Workers
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
-    omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block, 0, ds>>>();
+    omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
+                 EXPERT_FFN_MAX_SMEM_BYTES, ds>>>();
 }
 
 void DeviceAgent::CheckInputBufferStatus()

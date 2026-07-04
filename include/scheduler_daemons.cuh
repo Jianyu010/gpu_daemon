@@ -45,7 +45,8 @@ __device__ bool CheckJobDone(ScoreBoard* sb);
 __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to);
 __device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, DataBlock* input,
     DataBlock* output, const StageDirective* stages, uint32_t n_stages,
-    uint32_t n_tiles_total, uint32_t tile_rows, uint32_t tile_cols);
+    const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
+    const uint32_t* stage_tile_cols, uint32_t n_jobs_total);
 
 // Device-state helpers — all device state accessed via d_config
 __device__ ScoreBoard* FetchScoreBoard();

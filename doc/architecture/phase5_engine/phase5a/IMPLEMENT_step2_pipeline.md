@@ -10,10 +10,10 @@ is included so an implementer can verify each change against the design.
 **OVERVIEW.md is the architectural source of truth.** Naming/structure changes forced by implementation
 reality update *these step docs*; reconciling OVERVIEW itself is a separate later doc-sync pass.
 
-> **Status (2026-06-29, branch `tapid_core_abstraction`): PARTIAL IMPLEMENTATION; codebase reconciled.**
+> **Historical status snapshot (2026-06-29, branch `tapid_core_abstraction`): PARTIAL IMPLEMENTATION at that checkpoint; codebase reconciled.**
 > The control plane, program substrate, install path, host validation, feeder entry stamp, additive
 > output-PC stamp, and first program-frontier source/sink circulation refactor are landed at source level.
-> Remaining: true Mode L traced source selection, trace ring, Gate B device tests, bounded B6 regression,
+> Then-remaining: true Mode L traced source selection, trace ring, Gate B device tests, bounded B6 regression,
 > and replacing `TODO(STEP3_WORKEROP_STUB)` with real Step-3/4 `SopFor(node_kind)` + WorkerOP ABI dispatch.
 > Step 1 R1–R7 is **fully landed and GPU-verified on L20X-4** (2026-06-29; `datablock_test` 12/12 PASS,
 > Legacy daemon smoke + phase4/ipc e2e green). The central finding from the codebase pass: **most of the
@@ -37,8 +37,7 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > host-side `tapid/pipeline.cuh` builder (runtime data, no megakernel link — NOT the `REGISTER_*` SDK),
 > factors validation into one shared `__host__ __device__` `ValidateAndUnrollProgram`, splits the gate into
 > Gate A (host, no GPU) + Gate B (device), and adds a per-issue-round trace ring for the issue-order (not
-> wall-clock) Mode T/L assertion. Three limits are deferred, not patched: credit bounding (Step 3 M2),
-> Mode P (5b), real ABI integration (the slice).
+> wall-clock) Mode T/L assertion. Deferred limits are listed once in **Deferred / Not In The Step-2 Gate**.
 >
 > **Implementation update (2026-07-01).** The first frozen-budget source slice is landed: `PipelineProgram`
 > now carries `reserve_peak[]`; `DeviceConfig.work_pool_free` replaces the old scalar permit path;
@@ -62,11 +61,23 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > blocked inside `FetchBuffer` across a live `SetProgram`, so the first post-install batch ran single-op
 > Legacy — replaced with a single-pass non-blocking claim so `ProgramLoaded()` re-checks every iteration.
 > Only `TODO(STEP3_WORKEROP_STUB)` (real `SopFor`/WorkerOp ABI) remains, by design (D2.16).
-> **Gate-B under-assertions (review 2026-07-03, marked + deferred; details in PROGRESS task G):** Mode T
-> highest-`pc` order (not honestly assertable under the 3-slab budget serialization → Step 3 M2),
-> B1 `node_kind`/`layer_idx` cache fields (→ Step 3 gate-zero, where `SopFor` makes them load-bearing),
-> TokenId label landing (dummy wheel never copies sidecars → Step 3 real data path), adversarial
-> concurrent-odd-version seqlock stress (out of the §6.6 quiesced-swap contract → future hot-swap mode).
+> Gate-B under-assertions and handoffs are listed once in **Deferred / Not In The Step-2 Gate**.
+
+## Deferred / Not In The Step-2 Gate
+
+These items are intentionally outside Step 2 or were handed off by the Gate-B review. They are not mixed
+into the landed Step-2 checklist below.
+
+| Deferred item | Why deferred |
+|---|---|
+| Reserve/budget backpressure under real latency | Real per-SOP block-set sizes make the `free` counter and `ReservedSet` pressure meaningful. Step 2's dummy single-sink SOPs verify event ordering, not realistic backpressure; the pressure test belongs to Step 3 M2. |
+| Mode P | The leaving-boundary trigger keys on `DeviceScatter`, a 5b `node_kind` that does not exist in Step 2. No dummy-SOP test can exercise it honestly. |
+| Real `SopFor` <-> WorkerOP ABI integration | D2.16 defines this as the bring-up vertical slice: pipeline plus 1-stage identity SOP via real `SopFor` plus 1 identity WorkerOP via real ABI, not the Legacy bypass. Step 2's dummy gate proves advancement machinery; Step 3 proves composition over the real TAPID shape. |
+| Movement-policy fields for Recombine destination / owner-group ids | Recombine destination (origin device zig-zag or forward device) and owner-group ids are load-time deployment attributes, not a substrate mode. Step 2 may reserve a flag/table hook, but concrete encoding can stay 5b SOP/program metadata until a client needs it. |
+| Mode T highest-`pc` drain priority | B4-T asserts counts, budget, and values, but not that issue order prefers higher `pc`. Under `N_WORK_SLABS=3` plus entry `reserve_peak=2`, batches are budget-serialized, so two concurrently-ready frontiers at different `pc`s rarely coexist. This needs Step 3 M2 and likely a readiness-snapshot trace field. |
+| B1 cached `node_kind` / `layer_idx` fields | Deferred at Gate-B review to Step 3 gate-zero, where `SopFor(node_kind)` makes the cache load-bearing. Current Step-3 docs record this debt as closed by trace fields plus Gate C2b. |
+| TokenId label landing | The dummy single-op wheel never copies sidecars, so `term_out.token_id` is not populated in Step 2. This needs the real SOP data path and `MoveRow`/sidecar propagation. |
+| Adversarial seqlock stress with concurrent odd-version reads | B3 proves Step 2's §6.6 quiesced-swap contract. Concurrent in-flight hot swap is explicitly outside that contract and belongs to a future true hot-swap mode with per-batch `steps[]` snapshot or program-version handle. |
 
 ## Frontier reservation revision (2026-06-30) — POLICY FROZEN; patch list below
 
@@ -408,10 +419,7 @@ determine whether this constant must be raised for real MoE/TP pressure.
   **`sizeof(Step) == 12`** under natural alignment (`BlockClass` is `uint16_t`, not `uint8_t`; see the
   Phase-1 item-2 note for the layout math + the no-`#pragma pack` rule). This 12-byte size gates the
   `MAX_PROGRAM_STEPS` shared-mem budget and the `SetProgramPayload` section caps.
-- [ ] **Do not** add movement-policy fields blindly. The Recombine destination (origin device = zig-zag,
-  or a forward device) and owner-group ids are **load-time deployment attributes**, not a substrate mode.
-  Step 2 may reserve a flag/table hook if needed, but the concrete encoding can stay 5b SOP/program
-  metadata until a client needs it.
+- [x] Movement-policy field encoding remains out of Step 2; see **Deferred / Not In The Step-2 Gate**.
 - **[Step-2]** `PipelineProgram { atomic<uint32_t,system> version; uint32_t entry_pc; uint32_t n_steps;
   Step steps[MAX_PROGRAM_STEPS]; }`.
 - **[Step-2]** Add **`uint32_t pc`** to `DataBlock` (advancement authority; the Step-1 struct's "Step 2
@@ -847,14 +855,8 @@ delta. Do them in order — later items depend on earlier naming/fields.
 > selection, Mode T/L fetch policy, budget/ledger trace points, seqlock install, validation). The
 > dummy-SOP gate tests exactly that machinery — the program path resolves `steps[pc]` for the stamp,
 > and the existing single-op path (MatSum) does the compute; `node_kind` is a label the test asserts on.
-> No `SopFor`, no SOP registry, no WorkerOp ABI (those are Step 3/4). **What this gate does NOT cover:**
-> (a) real `SopFor`↔WorkerOp ABI integration — that is the **bring-up vertical slice** (D2.16), the
-> *first increment of Step 3* (pipeline + 1-stage identity SOP via real `SopFor` + 1 identity WorkerOp
-> via real ABI, NOT the Legacy bypass); Step 2's dummy gate proves the machinery, the slice proves the
-> composition; (b) reserve/budget backpressure under real SOP pressure — identity ops are ~instant, so the
-> trace can prove `free` counter and `ReservedSet` event ordering but not realistic pressure (needs Step-3
-> M2 per-SOP block-set sizes); (c) Mode P (needs `DeviceScatter`, a 5b node_kind). These three are
-> **deferred**, not patched in Step 2.
+> No `SopFor`, no SOP registry, no WorkerOp ABI (those are Step 3/4). The items this gate deliberately
+> does not cover are listed once in **Deferred / Not In The Step-2 Gate**.
 >
 > **What a "dummy SOP" is (D2.16).** A **value-preserving op** — identity / MatSum-identity / copy-out —
 > issued through the existing single-op path driven by the program. **No `SopFor`, no SOP registry** (that
@@ -937,17 +939,7 @@ a mock `d_config`.
   monotonically restore `free`, and a dropped slab never re-enters the batch's flow. Covers the "suffix
   drops emit `BudgetShrink`" clause that B4 states but cannot trigger under flat demand.
 
-### Explicitly deferred (NOT Step-2 gates — listed so a future implementer does not patch them in)
-
-- **Reserve/budget backpressure under real latency** → **Step 3 M2** (real per-SOP block-set sizes make
-  the `free` counter and `ReservedSet` pressure meaningful; Step 2's dummy single-sink SOPs can verify
-  event ordering, not realistic backpressure).
-- **Mode P** → **5b** (leaving-boundary trigger keys on `DeviceScatter`, a 5b node_kind that does not
-  exist in Step 2; no dummy-SOP test can exercise it).
-- **Real `SopFor`↔WorkerOp ABI integration** → **bring-up vertical slice = Step 3's first increment**
-  (D2.16: pipeline + 1-stage identity SOP via real `SopFor` + 1 identity WorkerOp via real ABI, NOT the
-  Legacy bypass). Step 2's dummy gate proves the advancement machinery; the slice proves the
-  composition over the real TAPID shape.
+Deferred items are listed once near the top in **Deferred / Not In The Step-2 Gate**.
 
 Command gate:
 ```bash

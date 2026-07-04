@@ -1,6 +1,6 @@
 # Phase 5a · Step 6 — SDKs and APIs progress
 
-**Status (2026-07-03): REGISTRAR/HEADER SLICE SOURCE-LANDED + GPU-VERIFIED THROUGH STEP 3; FULL STEP 6 NOT STARTED.**
+**Status (2026-07-04): REGISTRAR/HEADER SLICE + STEP-4 COMPUTATION SDK SLICE SOURCE-LANDED AND L20X-4 VERIFIED AS STEP-4 COMPANION SCOPE; FULL STEP 6 NOT STARTED.**
 Design: [DESIGN_step6_sdk_n_apis.md](DESIGN_step6_sdk_n_apis.md).
 Implementation notes: [IMPLEMENT_step6_sdk_n_apis.md](IMPLEMENT_step6_sdk_n_apis.md).
 **Blocked on for full completion:** Step 4 full WorkerOP migration, Step 5 RequestOP/GrantOP/CoordTrigger,
@@ -22,6 +22,18 @@ Current code-backed partials:
   `SetProgram` are internal mechanisms and test-gate tools.
 - `REGISTER_LAYER_SHAPE`, tensor-naming adapter registry, `TapidRuntime`, `load_model`, public
   `feed`/`gather`, and `runtime_api_test` are not implemented.
+- Root `examples/` now contains non-runnable Qwen MoE SDK/API mocks for DP-attn+EP-MoE vs AFD deployment.
+  These examples document the target authoring model; they are not executable Step-6 implementation.
+
+Step-4 companion scope:
+- Step 4 completed the Step-6 **Computation SDK** slice needed by WorkerOP: finalized `tapid/worker_op.cuh`,
+  real FFN `REGISTER_WORKER_OP` dogfood, WorkerOP boundary lint, and `workerop-test`.
+- The Step-4 companion slice passed Docker compile/source gates and L20X-4 GPU verification:
+  `workerop_test` → `4 passed, 0 failed` (adds BuildTileCtx/emission-ABI probes + dim-rule table),
+  `expert_ffn_test` → PASS, and `sop_test 0 1 2` → `27 passed, 0 failed` (adds Gate F, the
+  daemon-level kind-6 FFN SOP with differing per-stage extents).
+- Full Step 6 remains blocked on coordination SDK, layer-shape templates, `load_model`, public
+  `feed`/`gather`, runtime facade, and `sdk-test`.
 
 ## Task checklist
 
@@ -61,6 +73,10 @@ Current code-backed partials:
   the shared registrar).
 - [x] Convert first in-tree WorkerOP descriptor registrations to `REGISTER_WORKER_OP`; full body migration
       remains Step 4.
+- [x] Convert first real WorkerOP bodies (`GateUpSwiGLU`, `Down`) to public `REGISTER_WORKER_OP` dogfood as
+      part of Step 4 full WorkerOP ABI.
+- [x] Add focused Step-4 Computation SDK source gate proving WorkerOP author TUs include public
+      `tapid/worker_op.cuh` and avoid private core headers.
 - [x] `JobIssuer` resolves SOPs through table lookup and reports "SOP not available" on missing entries.
 - [x] Worker path resolves Tier-2 WorkerOP bodies through table lookup; missing bodies return failure through
   existing worker error status. Dedicated "WorkerOP not available" status remains full Step 4.
@@ -110,13 +126,16 @@ Current code-backed partials:
 - [x] Step-3 source gate rejects the new developer SOP TUs if they include private core headers
   (`scheduler_daemons.cuh`,
   `coordinate_daemons.cuh`, queue/scoreboard/pool internals).
-- [ ] SDK headers expose opaque contexts, descriptors, enums, helpers, and macros only.
+- [x] SDK headers expose opaque contexts, descriptors, enums, helpers, and macros only for the Step-4
+      Computation SDK slice (`tapid/worker_op.cuh`); full Step-6 coordination/layer-shape/API headers remain.
 - [ ] Runtime APIs cannot create new device leaves; they can only select compiled vocabulary.
 
 ### H. Tests
 
 - [ ] `tests/sdk_dropin_workerop_test.cu` — brand-new WorkerOP TU includes only `tapid/worker_op.cuh` and
   runs through registry dispatch.
+- [x] Step-4 companion gates before full `sdk-test`: `tests/workerop_test.cu` and
+  `tests/phase5a_step4_source_contracts.sh` prove FFN WorkerOP SDK dogfood through `REGISTER_WORKER_OP`.
 - [ ] `tests/sdk_dropin_sop_test.cu` — brand-new SOP TU includes only `tapid/sop.cuh`; Pipeline step resolves
   without `JobIssuer` edits.
 - [ ] `tests/sdk_dropin_coord_test.cu` — trigger + RequestOP + GrantOP + protocol register through SDK headers;
@@ -140,6 +159,9 @@ Current code-backed partials:
       `./build/sop_test 0 1 2` → `19 passed, 0 failed`. Covered public `REGISTER_SOP`,
       public `REGISTER_WORKER_OP`, per-device `InitRegistries()`, SOP host mirror, device `SopFor`,
       device WorkerOP descriptor/body lookup, and developer TU boundary lint in the Step-3 source contract.
+- [x] Step-4 companion Computation SDK slice verified on L20X-4:
+      `workerop_test` → `4 passed, 0 failed`; `expert_ffn_test` → PASS; `sop_test 0 1 2` →
+      `27 passed, 0 failed` on four NVIDIA L20X GPUs.
 - [ ] `make sdk-test ARCH=sm_89 && ./build/sdk_test` -> PASS.
 - [ ] Multi-GPU registry init resolves symbols per device.
 - [ ] Tier-2 indirect-call overhead measured vs Tier-1 dispatch; result recorded with node/commit.

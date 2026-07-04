@@ -1,7 +1,7 @@
 #include "auxiliary.cuh"
 #include "device_config.cuh"
 #include "workers.cuh"
-#include "sop_registry.cuh"   // Step 3/4 skeleton: WorkerDescFor (descriptor-guarded weight resolve)
+#include "sop_registry.cuh"   // WorkerDescFor descriptor metadata
 
 extern __constant__ DeviceConfig d_config;
 
@@ -90,30 +90,8 @@ __device__ void MarkJobFinished(const Job& job)
     sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
 }
 
-__device__ float* FindExpertById(const uint32_t expert_id, const ExpertMapLocal* em,
-                                   uint32_t* out_swap_slot)
-{
-    *out_swap_slot = UINT32_MAX;
-    // Primary: local expert map
-    #pragma unroll
-    for (int i = 0; i < N_LOCAL_EXPERT_PER_DEVICE; i++) {
-        if (em->ids[i] == expert_id) {
-            return em->matrices + em->offsets[i];
-        }
-    }
-    // Fallback: swap expert map (weights loaded by provider daemon via host DMA)
-    SwapExpertMap* sem = d_config.local_sem;
-    for (int i = 0; i < (int)N_MAX_SWAP_EXPERT; i++) {
-        if (sem->slots[i].status.load(cuda::memory_order_acquire) == SE_ACTIVE
-                && sem->slots[i].id == expert_id) {
-            sem->slots[i].n_act_job.fetch_add(1u, cuda::memory_order_relaxed);
-            *out_swap_slot = (uint32_t)i;
-            return (float*)((char*)sem->matrices + sem->slots[i].offset);
-        }
-    }
-    return nullptr;
-}
-
+// Step 4: semantic expert lookup left the worker — JobIssuer resolves weights
+// via ResolveExpertWeightById (src/scheduler_daemons.cu) and stamps Job.wt[].
 __device__ void PersistentCore(uint32_t worker_id)
 {
     (*d_config.wsb)[worker_id].status.store(W_INITIALIZED, cuda::memory_order_release);
@@ -140,26 +118,15 @@ __device__ void PersistentCore(uint32_t worker_id)
                 __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             }
             if (s_dequeued) {
-                // Step-4 skeleton: descriptor-guarded weight resolve. An op whose
-                // registered KernelDescriptor declares n_weights == 0 never touches the
-                // expert map (its operands are fully pre-stamped on the Job). Ops with
-                // weights — and ops with no registered descriptor (registry not
-                // initialized / legacy binaries) — keep the exact legacy resolve path.
-                // Full JobDecoder-side ResolveWeight migration is Step-4 work.
-                WorkerDescLookup dl = WorkerDescFor(s_j.func_type);
-                if (dl.available && dl.desc->n_weights == 0u) {
-                    expert_head = nullptr;
-                    s_swap_slot = UINT32_MAX;
-                } else {
-                    uint32_t found_swap_slot = UINT32_MAX;
-                    expert_head = FindExpertById(s_j.expert, d_config.local_eml, &found_swap_slot);
-                    if (expert_head == nullptr) {
-                        printf("[gpu%u worker%u] expert %u not found in local/swap map — job skipped\n",
-                            d_config.self_device_id, worker_id, s_j.expert);
-                        s_dequeued = false;
-                    } else {
-                        s_swap_slot = found_swap_slot;
-                    }
+                // Step 4: operands are pre-stamped by JobIssuer/JobDecoder. The
+                // worker wrapper materializes TileCtx and invokes bodies; it never
+                // performs semantic expert-map lookup.
+                expert_head = (s_j.n_wt > 0u) ? const_cast<float*>(s_j.wt[0]) : nullptr;
+                s_swap_slot = s_j.weight_swap_slot;
+                if (s_j.n_wt > 0u && expert_head == nullptr) {
+                    printf("[gpu%u worker%u] WorkerOP weight not available for func %u expert %u\n",
+                        d_config.self_device_id, worker_id, (uint32_t)s_j.func_type, s_j.expert);
+                    s_dequeued = false;
                 }
             }
         }
@@ -187,7 +154,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             s_j.sb->active_workers[worker_id] = 0;
             MarkJobFinished(s_j);
             (*d_config.wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
-            if (s_swap_slot != UINT32_MAX) {
+            if (s_swap_slot != JOB_WEIGHT_SWAP_NONE) {
                 d_config.local_sem->slots[s_swap_slot].n_act_job
                     .fetch_sub(1u, cuda::memory_order_release);
             }

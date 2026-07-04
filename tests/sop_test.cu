@@ -13,6 +13,11 @@
 //   out = in + 222 proves per-SOP stage lists + claimed-scratch chaining + BOTH
 //   M4 predicate shapes + WaitList/PromotionQueue + Tier-2 body dispatch, end to
 //   end; the trace additionally pins pc advance and node_kind/layer_idx caches.
+// Gate F (device, real daemons): Step-4 FFN WorkerOP client — kind-6 SOP
+//   GateUpSwiGLU→Down with NON-SQUARE per-stage descriptor extents and
+//   distinct-constant [Wg|Wu|Wd] regions; closed-form Y oracle falsifies
+//   per-stage grids, cross-extent RowStripe promotion, and issuer weight
+//   offset stamping.
 // Gate D (device, LAST — stops the daemons; ONE error case per process):
 //   default        → unavailable SOP (D_SOP_NOT_AVAILABLE, no Legacy fallback)
 //   --unsupported  → reserved-capability SOP (D_SOP_UNSUPPORTED, never silent)
@@ -22,6 +27,7 @@
 // developer TU restricted to the public tapid/*.cuh SDK surface (Gate A source
 // contract enforces that). This binary must NOT link src/sops_builtin.cu.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -393,6 +399,119 @@ static void gate_c(HostScheduler& scheduler) {
     report("C4 budget restored to N_WORK_SLABS after batch (no scratch leak)", budget_ok);
 }
 
+// ---- Gate F — Step-4 daemon-level FFN WorkerOP client ----
+//
+// The one runtime path where per-stage descriptor extents actually DIFFER
+// (stage 0: 130x140 → 2x2 tiles; stage 1: 130x80 → 2x1 tiles). Equal-extent
+// SOPs (Gate C) cannot falsify the per-stage grid plumbing, the RowStripe
+// promotion across differing col counts, or JobIssuer's Wg/Wu/Wd offset
+// stamping — this gate can: the expert's weight regions are overwritten with
+// three DISTINCT constants, so a swapped/misoffset weight pointer, a wrong
+// stride, or a premature stage-1 promotion (reads zeroed scratch) each produce
+// a wrong Y and fail the closed-form oracle.
+
+static constexpr uint32_t kFfnM      = 130u;
+static constexpr uint32_t kFfnDModel = 80u;
+static constexpr uint32_t kFfnDFfn   = 140u;
+static constexpr uint32_t kFfnExpert = 2u;   // home device 0; matrix constant 2.0 elsewhere
+static constexpr float    kFfnWg     = 0.5f;
+static constexpr float    kFfnWu     = -0.25f;
+static constexpr float    kFfnWd     = 0.125f;
+
+// Per-device __constant__ defined in src/device_agent.cu; populated during
+// HostScheduler::Initialize. Read back host-side to locate the expert map.
+extern __constant__ DeviceConfig d_config;
+
+static SetProgramPayload make_program_ffn() {
+    Step steps[1] = {};
+    steps[0].node_kind = (BlockClass)6;
+    steps[0].layer_idx = 0;
+    steps[0].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    steps[0].next_pc = 0;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 1);
+    return bld.build();
+}
+
+static float ffn_row_x(uint32_t m) { return 0.002f * (float)(1u + (m % 5u)); }
+
+static bool poke_ffn_weights(int gpu0)
+{
+    if (cudaSetDevice(gpu0) != cudaSuccess) return false;
+    DeviceConfig h_cfg{};
+    if (cudaMemcpyFromSymbol(&h_cfg, d_config, sizeof(DeviceConfig)) != cudaSuccess ||
+        h_cfg.local_eml == nullptr) {
+        return false;
+    }
+    ExpertMapLocal h_eml{};
+    if (cudaMemcpy(&h_eml, h_cfg.local_eml, sizeof(ExpertMapLocal),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        return false;
+    }
+    float* w = nullptr;
+    for (int i = 0; i < (int)N_LOCAL_EXPERT_PER_DEVICE; i++) {
+        if (h_eml.ids[i] == kFfnExpert) { w = h_eml.matrices + h_eml.offsets[i]; break; }
+    }
+    if (w == nullptr) return false;
+
+    // Packed [Wg | Wu | Wd] at the JobIssuer stride convention (inner_K * cols;
+    // 80*140 == 140*80 for both stages).
+    const size_t stride = (size_t)kFfnDModel * kFfnDFfn;
+    const float vals[3] = {kFfnWg, kFfnWu, kFfnWd};
+    std::vector<float> region(stride);
+    for (int wi = 0; wi < 3; wi++) {
+        std::fill(region.begin(), region.end(), vals[wi]);
+        if (cudaMemcpy(w + (size_t)wi * stride, region.data(), stride * sizeof(float),
+                       cudaMemcpyHostToDevice) != cudaSuccess) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void gate_f(HostScheduler& scheduler, int gpu0)
+{
+    report("F0 stamp expert-2 [Wg|Wu|Wd] distinct-constant regions (offset falsifier)",
+           poke_ffn_weights(gpu0));
+
+    HostCommandResult r = scheduler.set_program(make_program_ffn(),
+                                                std::chrono::milliseconds(10000));
+    report("F1 install FFN(kind 6) non-square 2-stage TERMINAL program", r == HostCommandResult::Ok);
+    if (r != HostCommandResult::Ok) return;
+
+    std::vector<float> in(kNElems, 0.0f);
+    for (uint32_t m = 0; m < kFfnM; m++) {
+        for (uint32_t k = 0; k < kFfnDModel; k++) {
+            in[(size_t)m * kFfnDModel + k] = ffn_row_x(m);
+        }
+    }
+    scheduler.SubmitToken(0xF100u, in.data(), in.size(), kFfnExpert);
+    std::vector<float> out = scheduler.FetchResult(0xF100u, std::chrono::milliseconds(120000));
+
+    bool ok = out.size() == kNElems;
+    if (!ok) printf("    (ffn batch: no result / timeout, size=%zu)\n", out.size());
+    double max_err = 0.0;
+    for (uint32_t m = 0; ok && m < kFfnM; m++) {
+        const double x = (double)ffn_row_x(m);
+        const double g = (double)kFfnDModel * x * (double)kFfnWg;
+        const double u = (double)kFfnDModel * x * (double)kFfnWu;
+        const double h = (g / (1.0 + std::exp(-g))) * u;   // SiLU(g) * u
+        const double y = (double)kFfnDFfn * (double)kFfnWd * h;
+        for (uint32_t n = 0; n < kFfnDModel; n++) {
+            const double err = std::fabs((double)out[(size_t)m * kFfnDModel + n] - y);
+            if (err > max_err) max_err = err;
+            if (err >= 1e-4) {
+                printf("    (ffn Y[%u][%u]=%f expected %f)\n",
+                       m, n, out[(size_t)m * kFfnDModel + n], y);
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (ok) printf("    ffn oracle max|err| = %.3e\n", max_err);
+    report("F2 FFN oracle: per-stage extents + cross-extent RowStripe + Wg/Wu/Wd stamping", ok);
+}
+
 // Gate D — one daemon-stopping error case per PROCESS (Termination sets the stop
 // flag), so the two runtime failure modes are selected by invocation:
 //   default        → D1: node_kind with NO registered SOP (D_SOP_NOT_AVAILABLE)
@@ -453,6 +572,7 @@ int main(int argc, char** argv) {
             scheduler.LaunchAll();
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             gate_c(scheduler);
+            gate_f(scheduler, gpu_ids[0]);         // Step-4 FFN client (differing extents)
             gate_d(scheduler, unsupported_mode);   // stops the daemons — keep last
             scheduler.Shutdown();
         }

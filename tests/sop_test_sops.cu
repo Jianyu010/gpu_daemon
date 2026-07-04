@@ -18,6 +18,9 @@
 //           D_SOP_UNSUPPORTED path (never silent success)  [Gate D --unsupported]
 //   FullBarrier (BlockClass 5) — 2-stage StageTag behind a FullBarrier edge:
 //           exercises the M4 whole-stage predicate through the real WaitList  [Gate C]
+//   FFN (BlockClass 6) — GateUpSwiGLU→Down with non-square per-stage descriptor
+//           extents: the Step-4 daemon-level WorkerOP client (per-stage grids,
+//           cross-extent RowStripe promotion, issuer weight stamping)  [Gate F]
 //   Legacy — deliberately NOT registered: a vocabulary-valid program step whose
 //           SOP is absent → runtime "SOP not available" error  [Gate D]
 //
@@ -45,7 +48,7 @@ __device__ bool StageTagBody(tapid::TileCtx& ctx)
 namespace {
 
 constexpr tapid::KernelDescriptor STAGE_TAG_DESC{
-    /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::RowStripe, 0u};
+    /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
 
 SOP MakeSopA()
 {
@@ -107,11 +110,43 @@ SOP MakeFullBarrierSop()
     return s;
 }
 
+// FFN (BlockClass 6) — Step-4 first-client SOP: GateUpSwiGLU(X→H) → Down(H→Y)
+// behind a RowStripe edge, with NON-SQUARE per-stage descriptor extents
+// (M=130, d_model=80, d_ffn=140). Stage grids differ (2x2 vs 2x1 tiles), so the
+// gate falsifies per-stage extent plumbing, cross-extent RowStripe promotion,
+// and JobIssuer Wg/Wu/Wd offset stamping — none observable with equal extents.
+SOP MakeFfnSop()
+{
+    SOP s{};
+    s.n_stages   = 2u;
+    s.n_pingpong = 1u;    // H lands in claimed scratch, Down reads it
+    s.n_pinned   = 0u;
+    s.fetch      = FetchRule::Single;
+    s.fanout     = FanoutRule::SingleSink;
+    s.weight_src = WeightSource::RoutedExpert;
+    s.handler    = JobHandlerMode::WORKER;
+    s.out_pc     = OutputPcPolicy::DefaultNext;
+    s.stage[0].func      = FuncType::GateUpSwiGLU;
+    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].dep       = StageDependency::RowStripe;
+    s.stage[0].params.gemm.tile_m = 130u;
+    s.stage[0].params.gemm.tile_k = 80u;
+    s.stage[0].params.gemm.tile_n = 140u;
+    s.stage[1].func      = FuncType::Down;
+    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].dep       = StageDependency::TileLocal;
+    s.stage[1].params.gemm.tile_m = 130u;
+    s.stage[1].params.gemm.tile_k = 140u;
+    s.stage[1].params.gemm.tile_n = 80u;
+    return s;
+}
+
 const SOP SOP_A        = MakeSopA();
 const SOP SOP_B        = MakeSopB();
 const SOP SOP_FAT      = MakeFatDemandSop();
 const SOP SOP_RESERVED = MakeReservedFetchSop();
 const SOP SOP_FULLBAR  = MakeFullBarrierSop();
+const SOP SOP_FFN      = MakeFfnSop();
 
 }  // namespace
 
@@ -120,5 +155,6 @@ REGISTER_SOP(sop_b, BlockClass::TestB, SOP_B);
 REGISTER_SOP(sop_fat, (BlockClass)3, SOP_FAT);
 REGISTER_SOP(sop_reserved, (BlockClass)4, SOP_RESERVED);
 REGISTER_SOP(sop_fullbar, (BlockClass)5, SOP_FULLBAR);
+REGISTER_SOP(sop_ffn, (BlockClass)6, SOP_FFN);
 
 REGISTER_WORKER_OP(stage_tag, FuncType::StageTag, StageTagBody, STAGE_TAG_DESC);

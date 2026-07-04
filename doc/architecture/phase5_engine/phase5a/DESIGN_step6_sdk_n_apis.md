@@ -370,6 +370,14 @@ A developer authors a movement WorkerOp only for a genuinely new movement topolo
 composes `MoveRow`/`WriteLocal`/`WriteRemote`, never raw transport (P2P/RDMA/UB stays behind the wrapper's
 locality-tag dispatch).
 
+**First dogfood client moved up (2026-07-04).** The **Step 4.5 movement slice**
+([DESIGN_step4p5_two_wheel_e2e.md](DESIGN_step4p5_two_wheel_e2e.md) §2.4) builds trivial predictable
+versions of exactly this vocabulary — fused route-then-write sender (`RouteByRule` via `ctx.emit_row`
+against pre-claimed `recv_blocks[]`), receiver `LocalScatter` regroup (`RegroupLocal` via `MoveRow`),
+and a combine-by-key (`SumCombineBySeq`) — through the same public macros, before Step 5/6. So the
+"movement patterns are SDK compositions over core primitives" proof lands at Step 4.5 with trivial
+bodies; 5b replaces the bodies with real router/combine math against an already-verified protocol.
+
 **Decomposition freedom.** The fused dispatch is promoted, not mandated: TAPID constrains *declarations
 and mechanisms, not decompositions* (DESIGN_step3 §9, 2026-07-03 note). A split
 Router→Dispatch two-node variant is a legal SDK composition that declares its extra sink honestly and

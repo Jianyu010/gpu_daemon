@@ -150,8 +150,10 @@ int main()
     cudaMalloc(&dY, (size_t)M * d_model * sizeof(float));
 
     const dim3 block(16, 16);
-    RunGateUp<<<NTiles(M, d_ffn), block>>>(dX, dWg, dWu, dH, M, d_model, d_ffn);
-    RunDown<<<NTiles(M, d_model), block>>>(dH, dWd, dY, M, d_ffn, d_model);
+    RunGateUp<<<NTiles(M, d_ffn), block, EXPERT_FFN_GATEUP_SMEM_BYTES>>>(
+        dX, dWg, dWu, dH, M, d_model, d_ffn);
+    RunDown<<<NTiles(M, d_model), block, EXPERT_FFN_DOWN_SMEM_BYTES>>>(
+        dH, dWd, dY, M, d_ffn, d_model);
 
     cudaError_t err = cudaDeviceSynchronize();
     if (err != cudaSuccess) {
