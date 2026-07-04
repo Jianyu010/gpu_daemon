@@ -1,6 +1,6 @@
 # Phase 5a · Step 4 — WorkerOp ABI (progress)
 
-**Status (2026-07-03): ABI SKELETON SOURCE-LANDED + GPU-VERIFIED VIA STEP 3; FULL STEP 4 NOT STARTED.**
+**Status (2026-07-04): ABI SKELETON SOURCE-LANDED + GPU-VERIFIED VIA STEP 3; FULL STEP 4 NOT STARTED.**
 Design: [DESIGN_step4_workerop_abi.md](DESIGN_step4_workerop_abi.md).
 Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop_abi.md).
 **Blocked on:** Steps 1, 3. **First client:** `ExpertFFN` (cores already verified).
@@ -16,6 +16,8 @@ Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop
       exists for `REGISTER_WORKER_OP` bodies not in the switch.
 - [x] `TileCtx`, `KernelDescriptor`, `BuildTileCtx`, and `REGISTER_WORKER_OP` code exists in
       `include/tapid/worker_op.cuh`.
+- [ ] `KernelDescriptor` still lacks runtime `dim_rule`; `TileCtx` still lacks runtime K/N, descriptor-derived
+      strides, target refs, and the `emit_row` / `out_ref_for_device` / route-sidecar helper family.
 - [ ] Kernel bodies still write through legacy job/output pointers, not `ctx.out()` / TileCtx helpers.
 
 ## Task checklist
@@ -25,7 +27,10 @@ Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop
 - [x] Missing descriptor/body lookup is explicit at the Tier-2 dispatch boundary; missing body returns
       `false` and the worker reports existing job-failure status. A dedicated WorkerOP-not-available code is
       still full Step 4.
-- [ ] Implement resolved descriptor/`TileCtx` conventions from DESIGN §4.
+- [x] D4.2/D4.3 are implementation-ready: weight offsets belong to SOP/JobDecoder realization behind
+      descriptor counts, and `TileCtx` starts as a plain inlined pre-resolved struct.
+- [ ] Implement resolved descriptor/`TileCtx` conventions from DESIGN §3/§4: descriptor `dim_rule`, runtime
+      shape/stride fields, and emission/sidecar helpers.
 
 ### B. FFN as first client
 - [ ] `GateUpSwiGLUBody` + `GATEUP_DESC` (n_inputs=1, n_weights=2, produces RowStripe).
@@ -34,7 +39,7 @@ Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop
 
 ### C. Scheduler reads descriptor
 - [ ] `InitScoreboard` sizes per-stage dims via `dim_rule` (drop hardcoded `EXPERT_DIM`).
-- [ ] Scoreboard col arrays sized from runtime dims (`buffer_types.cuh`).
+- [ ] Scoreboard storage remains upper-bound-sized; active row/col/tile extents come from runtime dims.
 - [x] `BuildTileCtx(job, sb)` skeleton reads JobDecoder-stamped input/weight pointers + output target, sets
       fixed legacy strides, and materializes `ctx.out()`. Runtime K/N and descriptor dim rules remain full
       Step 4.
@@ -72,6 +77,8 @@ Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop
 - [ ] Unavailable-WorkerOP test: unregistered `FuncType` reports the error and is not counted as successful.
 - [ ] Regression: single-weight `Gemm` via ABI.
 - [ ] `Makefile` target `workerop-test`.
+- [ ] `tests/phase5a_step4_source_contracts.sh` + `make test-phase5a-step4-source-contracts` — source gate for
+      public `tapid/worker_op.cuh` authoring, `REGISTER_WORKER_OP` dogfood, and no private core-header leakage.
 
 ### E. Verify on node
 - [x] Skeleton verification via Step-3 gate on L20X-4:
@@ -79,6 +86,7 @@ Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop
       descriptor-guarded `n_weights == 0`, and Tier-2 `REGISTER_WORKER_OP` dispatch through the StageTag
       body. Full FFN WorkerOP ABI tests still remain below.
 - [ ] `make workerop-test ARCH=sm_89 && ./build/workerop_test` → PASS.
+- [ ] `make test-phase5a-step4-source-contracts` → PASS.
 - [ ] Record commit + node result.
 
 ## Decisions log

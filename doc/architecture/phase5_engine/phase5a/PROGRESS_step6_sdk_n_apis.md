@@ -1,6 +1,6 @@
 # Phase 5a · Step 6 — SDKs and APIs progress
 
-**Status (2026-07-03): REGISTRAR/HEADER SLICE SOURCE-LANDED + GPU-VERIFIED THROUGH STEP 3; FULL STEP 6 NOT STARTED.**
+**Status (2026-07-04): REGISTRAR/HEADER SLICE SOURCE-LANDED + GPU-VERIFIED THROUGH STEP 3; FULL STEP 6 NOT STARTED.**
 Design: [DESIGN_step6_sdk_n_apis.md](DESIGN_step6_sdk_n_apis.md).
 Implementation notes: [IMPLEMENT_step6_sdk_n_apis.md](IMPLEMENT_step6_sdk_n_apis.md).
 **Blocked on for full completion:** Step 4 full WorkerOP migration, Step 5 RequestOP/GrantOP/CoordTrigger,
@@ -22,6 +22,15 @@ Current code-backed partials:
   `SetProgram` are internal mechanisms and test-gate tools.
 - `REGISTER_LAYER_SHAPE`, tensor-naming adapter registry, `TapidRuntime`, `load_model`, public
   `feed`/`gather`, and `runtime_api_test` are not implemented.
+- Root `examples/` now contains non-runnable Qwen MoE SDK/API mocks for DP-attn+EP-MoE vs AFD deployment.
+  These examples document the target authoring model; they are not executable Step-6 implementation.
+
+Step-4 companion scope:
+- The next coding pass may complete the Step-6 **Computation SDK** slice needed by WorkerOP: finalized
+  `tapid/worker_op.cuh`, real FFN `REGISTER_WORKER_OP` dogfood, WorkerOP boundary lint, and
+  `workerop-test`.
+- Full Step 6 remains blocked on coordination SDK, layer-shape templates, `load_model`, public
+  `feed`/`gather`, runtime facade, and `sdk-test`.
 
 ## Task checklist
 
@@ -61,6 +70,10 @@ Current code-backed partials:
   the shared registrar).
 - [x] Convert first in-tree WorkerOP descriptor registrations to `REGISTER_WORKER_OP`; full body migration
       remains Step 4.
+- [ ] Convert first real WorkerOP bodies (`GateUpSwiGLU`, `Down`) to public `REGISTER_WORKER_OP` dogfood as
+      part of Step 4 full WorkerOP ABI.
+- [ ] Add focused Step-4 Computation SDK source gate proving WorkerOP author TUs include public
+      `tapid/worker_op.cuh` and avoid private core headers.
 - [x] `JobIssuer` resolves SOPs through table lookup and reports "SOP not available" on missing entries.
 - [x] Worker path resolves Tier-2 WorkerOP bodies through table lookup; missing bodies return failure through
   existing worker error status. Dedicated "WorkerOP not available" status remains full Step 4.
@@ -117,6 +130,8 @@ Current code-backed partials:
 
 - [ ] `tests/sdk_dropin_workerop_test.cu` — brand-new WorkerOP TU includes only `tapid/worker_op.cuh` and
   runs through registry dispatch.
+- [ ] Step-4 companion gates before full `sdk-test`: `tests/workerop_test.cu` and
+  `tests/phase5a_step4_source_contracts.sh` prove FFN WorkerOP SDK dogfood through `REGISTER_WORKER_OP`.
 - [ ] `tests/sdk_dropin_sop_test.cu` — brand-new SOP TU includes only `tapid/sop.cuh`; Pipeline step resolves
   without `JobIssuer` edits.
 - [ ] `tests/sdk_dropin_coord_test.cu` — trigger + RequestOP + GrantOP + protocol register through SDK headers;

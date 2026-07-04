@@ -11,12 +11,21 @@ change against the design.
 **OVERVIEW.md is the architectural source of truth.** Naming/structure changes forced by implementation
 reality update *these step docs*; reconciling OVERVIEW itself is a separate later doc-sync pass.
 
-> **Status (2026-07-03): Step-4 ABI skeleton source-landed during Step 3; full Step 4 not started.** The
+> **Status (2026-07-04): Step-4 ABI skeleton source-landed during Step 3; full Step 4 not started.** The
 > landed slice is deliberately small: public `include/tapid/worker_op.cuh`, `TileCtx`, `KernelDescriptor`,
 > `BuildTileCtx`, `REGISTER_WORKER_OP`, a Tier-2 fallback table, and descriptor-guarded skip of
 > worker-side expert lookup for `n_weights == 0` bodies. The first full Step-4 client is still the fused
 > 2-stage `ExpertFFN` path (`GateUpSwiGLU` then `Down`) driven through real descriptor dim rules and
 > pre-stamped weights.
+
+> **Scope split (decided 2026-07-04): Step 4.5 follows this step.** A new Step 4.5
+> ([DESIGN_step4p5_two_wheel_e2e.md](DESIGN_step4p5_two_wheel_e2e.md)) owns the two-wheel E2E harness
+> (multi-sequence variable-size batches, per-row-unique-payload + TokenId sequence-identity oracle),
+> the SBW WaitList stress SOPs, and the **5b gate-zero movement slice** (cross-device
+> dispatch→regroup→combine with trivial WorkerOPs — first real exerciser of `WriteRemote` /
+> `LocalScatter` / the emission helpers). Step 4 therefore stays scoped to the WorkerOP ABI itself +
+> the local `WriteLocal` client: the tests in §E prove the ABI, not the boundaries. Test items below
+> that re-home to Step 4.5 are marked.
 
 ## 0. Current code audit (2026-07-03)
 
@@ -68,13 +77,14 @@ Failure boundary:
 
 | File | Change |
 |------|--------|
-| `include/kernels/worker_op.cuh` (new) | Add `TileCtx`, `KernelDescriptor`, WorkerOp body signature, and `REGISTER_WORKER_OP` helpers. (Step 6 carves this into the public `include/tapid/worker_op.cuh`.) |
-| `include/func_registry.cuh` | Add descriptor lookup and Tier-1 WorkerOp dispatch behind the ABI; expose unavailable-WorkerOp detection. |
+| `include/tapid/worker_op.cuh` | Extend the landed public WorkerOP SDK header: add descriptor `dim_rule`, runtime K/N/stride fields, and the `TileCtx` emission/sidecar helper family. Keep kernel-author TUs on this public header, not private worker/scheduler headers. |
+| `include/func_registry.cuh` | Keep the existing Tier-1 switch as a coexistence branch, but route the Step-4 client path through `TileCtx`/WorkerOP bodies and keep unavailable-WorkerOP detection explicit. |
 | `src/kernels/expert_ffn.cu` | Add `GateUpSwiGLUBody` / `DownBody` wrappers around existing tile cores plus descriptors. |
 | `src/scheduler_daemons.cu` | Compute per-stage used extents from `dim_rule` during ScoreBoard initialization. |
 | `src/workers.cu` | Build `TileCtx` from JobDecoder-stamped pointers/target (no input/weight/output-target resolution in the worker), report unavailable WorkerOp, call the body, route output through `WriteLocal`; leave `WriteRemote` / `LocalScatter` transport stubs for Step-5 channel + 5b dispatch work. |
 | `include/buffer_types.cuh` | Keep ScoreBoard arrays upper-bound-sized; add only fields required to carry out-mode / descriptor-derived extents if not already present. |
 | `tests/workerop_test.cu` (new) | FFN-via-ABI, dim-agnostic shape, weight selection, unavailable-WorkerOp error path, and single-weight regression. |
+| `tests/phase5a_step4_source_contracts.sh` (new) | Source gate for the Step-4/Step-6 Computation SDK boundary: WorkerOP author TUs include only public `tapid/worker_op.cuh`, FFN bodies register via `REGISTER_WORKER_OP`, worker-side `FindExpertById` is no longer on the full Step-4 path, and dedicated `workerop-test` exists. |
 | `Makefile` | Add `workerop-test` target, single-call nvcc style like the existing phase test targets. |
 
 ## Implementation Tasks
@@ -84,10 +94,12 @@ Failure boundary:
 The Step-3 gate audit (PROGRESS_step3 §"Scrutiny pass") left three signals that could not be made
 falsifiable with the slice's elementwise test bodies; each unlocks with a Step-4 deliverable:
 
-- [ ] **FullBarrier strictness oracle.** sop_test C1 proves the FullBarrier SOP completes (no deadlock,
+- [ ] **FullBarrier strictness oracle** *(re-homed to Step 4.5 §2.3, 2026-07-04 — needs the
+  cross-tile-reading stress SOP)*. sop_test C1 proves the FullBarrier SOP completes (no deadlock,
   no stale read of the tile's own region), but an elementwise body cannot distinguish FullBarrier from
   TileLocal gating — stage-1 tile *i* reads exactly what stage-0 tile *i* wrote. When the first
-  cross-tile-reading body lands (softmax/RMSNorm row reduction, the M4 FullBarrier representatives),
+  cross-tile-reading body lands (softmax/RMSNorm row reduction, the M4 FullBarrier representatives —
+  the Step-4.5 multi-stage stress SOP's FullBarrier stage is the designated client),
   add a value oracle that FAILS under premature promotion (reduction reads a region another tile owns).
 - [ ] **Descriptor-guarded weight-skip falsifier.** PersistentCore's `n_weights == 0` guard is inert in
   the Step-3 harness (the expert exists, so a broken guard changes nothing observable). When weight
@@ -96,14 +108,21 @@ falsifiable with the slice's elementwise test bodies; each unlocks with a Step-4
 - [ ] **TokenId label landing (D2.16, carried from Step 2 → Step 3 → here).** Requires `MoveRow`/sidecar
   propagation in the worker data path — a Step-4 wrapper deliverable. Once rows travel with sidecars,
   assert `seq_id`/`pos` land at the right terminal output slot (sop_test Gate C is the natural home).
+  The *basic* landing assert stays HERE; the full sequence-identity oracle (per-row-unique payloads,
+  interleaved multi-sequence batches, misroute/loss/dup/reorder discrimination) is Step 4.5 §2.2.
 
 ### A. ABI header
-- [ ] Add `include/kernels/worker_op.cuh` with `TileCtx`, `KernelDescriptor`, WorkerOp body signature,
-  and registration helpers.
-- [ ] Add descriptor lookup keyed by `FuncType`.
-- [ ] Define unavailable descriptor/body behavior. A missing `FuncType` must be distinguishable from a
-  valid no-op or `MatrixSum` fallback.
-- [ ] Decide D4.2 (weight-offset rule) and D4.3 (`TileCtx` representation) before the FFN port spreads.
+- [x] Land public `include/tapid/worker_op.cuh` with `TileCtx`, `KernelDescriptor`, Worker body signature, and
+  `REGISTER_WORKER_OP` registration helpers.
+- [x] Add descriptor lookup keyed by `FuncType` (`WorkerDescFor`) and Tier-2 body lookup (`WorkerBodyFor`).
+- [x] Define skeleton unavailable descriptor/body behavior: missing Tier-2 body returns `false` and the worker
+  does not mark the job complete. Dedicated "WorkerOP not available" status remains below.
+- [x] Resolve D4.2/D4.3 before FFN porting: weight offsets are SOP/JobDecoder realization choices behind
+  descriptor counts, and `TileCtx` starts as a plain inlined struct of pre-resolved pointers/targets.
+- [ ] Extend `KernelDescriptor` with `dim_rule(params, M, K_in) -> (rows, cols, inner_K)` and any runtime shape
+  fields needed by `BuildTileCtx`.
+- [ ] Extend `TileCtx` beyond the skeleton fixed-stride shape: runtime `K/N`, physical strides, target refs, and
+  the emission/sidecar helpers from DESIGN §3.
 
 ### B. FFN as first client
 - [ ] Add `GateUpSwiGLUBody` + `GATEUP_DESC` (`n_inputs=1`, `n_weights=2`, produces RowStripe).
@@ -134,8 +153,10 @@ falsifiable with the slice's elementwise test bodies; each unlocks with a Step-4
 - [ ] **(Removed — input resolution moved to Step-3 `JobDecoder`, 2026-06-25.)** The old worker-side
   `resolve_in` / `FindExpertById` resolution is gone; `JobDecoder` stamps pre-resolved input/weight pointers
   and output targets. The worker only reads/materializes them and invokes the writer/transport.
-- [ ] Route `WriteLocal` through the wrapper in Step 4; leave `WriteRemote` and `LocalScatter` stubs for
-  Step-5 channel + 5b dispatch work.
+- [ ] Route `WriteLocal` through the wrapper in Step 4; leave `WriteRemote` and `LocalScatter` as stubs.
+  Their first real exerciser is now the **Step-4.5 movement slice** (P2P branch, `recv_blocks[]`
+  pre-claim, sender-local flip — 2026-07-04); RDMA/message-fabric transports remain Step-5 channel +
+  5b work.
 - [ ] Confirm static local/remote writes are direct body writes; `LocalScatter`/`BulkByDevice` row fanouts
   call the in-body TileCtx emission helpers. There is no "body writes SMEM, wrapper copies HBM later" phase.
 - [ ] Keep reservation strategy out of WorkerOp: SOP/JobIssuer/JobDecoder own destination block claims
@@ -154,8 +175,19 @@ falsifiable with the slice's elementwise test bodies; each unlocks with a Step-4
   counted as a successful tile completion.
 - [ ] Regression: an existing single-weight op, for example `Gemm`, still runs via the ABI.
 - [ ] `Makefile` target `workerop-test`.
+- [ ] `tests/phase5a_step4_source_contracts.sh`: assert the Step-4 Computation SDK slice stays public-header
+  only and does not depend on private scheduler/scoreboard/pool headers.
+
+**Deliberately NOT here (Step 4.5, decided 2026-07-04):** sequence-identity E2E oracle
+(per-row-unique payloads + TokenId asserts over multi-sequence variable-size batches), interleaved /
+out-of-order-fetch / soak tests, SBW WaitList stress SOPs + FullBarrier strictness oracle, the
+cross-device movement slice (`RouteByRule`/`RegroupLocal`/`DeviceTag`/`SumCombineBySeq`), and the
+Mode-T drain-order / scratch-collision deferred-debt closures — see
+[DESIGN_step4p5_two_wheel_e2e.md](DESIGN_step4p5_two_wheel_e2e.md). The §E tests above prove the ABI
+with the FFN client; Step 4.5 proves the two wheels at their boundaries.
 
 ### F. Verify on node
 - [ ] `make workerop-test ARCH=sm_89 && ./build/workerop_test` -> PASS.
+- [ ] `make test-phase5a-step4-source-contracts` -> PASS.
 - [ ] Record GPU model/topology, node name, commit, and command output in
   [PROGRESS_step4_workerop_abi.md](PROGRESS_step4_workerop_abi.md).
