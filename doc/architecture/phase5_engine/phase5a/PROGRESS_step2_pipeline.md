@@ -4,20 +4,34 @@
 Gate B 22/22 device asserts PASS on L20X-4 (3× L20X, `sm_89`). Landed since 2026-07-01: trace ring
 (`TAPID_TEST_PIPELINE_TRACE`), Mode L traced fetch (replaces `STEP2_MODE_L_STUB`), the `B_DROPPED`
 producer (mark + SBW finalize + budget shrink), and the B1–B8 device harness. Remaining Step-2 stubs are
-only the Step-3 seams (`STEP3_WORKEROP_STUB`, real `SopFor`/WorkerOp ABI). Four Gate-B under-assertions
-are marked in task G and deferred to the Step-3 testbed (Mode T drain-priority order, `node_kind`/
-`layer_idx` cache assert, TokenId label landing) or a future hot-swap mode (adversarial seqlock stress).**
+only the Step-3 seams (`STEP3_WORKEROP_STUB`, real `SopFor`/WorkerOp ABI). Gate-B handoffs and external
+bookkeeping are listed once in **Deferred / Not In The Step-2 Gate**.**
 Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
 **Step 1 R1–R7 is fully landed + GPU-verified on L20X-4** (`datablock_test` 12/12 PASS). The 2026-06-29
 codebase pass found most reuse machinery already in code. **Step 2 itself adds the `pc` field** and makes
 `block_class`/`layer_idx` caches of `program[pc]` — Step 1 ships neither `pc` nor the program.
 
+## Deferred / Not In The Step-2 Gate
+
+These items are intentionally deferred rather than unfinished by accident. They are kept out of the main
+completed checklist so the Step-2 landed slice is readable.
+
+| Deferred item | Why deferred |
+|---|---|
+| Reserve/budget backpressure under real latency | Real per-SOP block-set sizes make the `free` counter and `ReservedSet` pressure meaningful. Step 2's dummy single-sink SOPs verify event ordering, not realistic backpressure; the pressure test belongs to Step 3 M2. |
+| Mode P | The leaving-boundary trigger keys on `DeviceScatter`, a 5b `node_kind` that does not exist in Step 2. No dummy-SOP test can exercise it honestly. |
+| Real `SopFor` <-> WorkerOP ABI integration | D2.16 defines this as the bring-up vertical slice: pipeline plus 1-stage identity SOP via real `SopFor` plus 1 identity WorkerOP via real ABI, not the Legacy bypass. Step 2's dummy gate proves advancement machinery; Step 3 proves composition over the real TAPID shape. |
+| Mode T highest-`pc` drain priority | B4-T asserts counts, budget, and values, but not that issue order prefers higher `pc`. Under `N_WORK_SLABS=3` plus entry `reserve_peak=2`, batches are budget-serialized, so two concurrently-ready frontiers at different `pc`s rarely coexist. This needs Step 3 M2 and likely a readiness-snapshot trace field. |
+| B1 cached `node_kind` / `layer_idx` fields | Deferred at Gate-B review to Step 3 gate-zero, where `SopFor(node_kind)` makes the cache load-bearing. Current Step-3 docs record this debt as closed by trace fields plus Gate C2b. |
+| TokenId label landing | The dummy single-op wheel never copies sidecars, so `term_out.token_id` is not populated in Step 2. This needs the real SOP data path and `MoveRow`/sidecar propagation. |
+| Adversarial seqlock stress with concurrent odd-version reads | B3 proves Step 2's §6.6 quiesced-swap contract. Concurrent in-flight hot swap is explicitly outside that contract and belongs to a future true hot-swap mode with per-batch `steps[]` snapshot or program-version handle. |
+| Commit-result bookkeeping | This is not an implementation or verification gate. Record it only after local changes are committed/published, and keep it outside Step-2 completion status. |
+
 ## Implementation decisions settled (2026-06-29)
 - **Testing strategy.** The dummy-SOP gate tests exactly what Step 2 owns (the advancement machinery);
-  it deliberately does NOT cover real `SopFor`↔WorkerOp ABI integration. Three limits are **deferred, not
-  patched**: (a) real ABI integration → **bring-up vertical slice = Step 3's first increment** (D2.16);
-  (b) budget pressure under real latency → **Step 3 M2**; (c) **Mode P** → **5b** (`DeviceScatter`).
+  it deliberately does NOT cover real `SopFor`↔WorkerOp ABI integration. Deferred limits are listed once
+  in **Deferred / Not In The Step-2 Gate**.
 - **Builder pulled forward (only that).** A minimal `include/tapid/pipeline.cuh` `PipelineBuilder`
   (`add_repeat_block`/`add_flat_tail`/`set_entry_pc`/`build()`) is pulled forward from Step 6 — pure host
   data (OVERVIEW §5 "Runtime API helper", no megakernel link, no recompile). **`REGISTER_SOP`/
@@ -336,25 +350,8 @@ linear+boundary design layer, ready to implement.
 - [x] **Source contract:** `make test-phase5a-step2-source-contracts` checks the frontier helper shape,
   current-step sink-pool decision, non-blocking sink claim, concrete ledger fields, no live scalar permit
   symbols, no unconditional program-path `BufferCleaner`, and explicit cleanup helper.
-- [x] **Deferred (correctly NOT patched):** credit bounding → Step 3 M2; Mode P → 5b; real ABI integration
-  → bring-up vertical slice (Step 3 gate-zero).
-- [ ] **Under-asserted by Gate B (review 2026-07-03) — deferred, re-test under the Step-3 testbed:**
-  - **Mode T highest-`pc` drain priority** — B4-T asserts counts/budget/values, NOT that issue order
-    prefers higher `pc`. Not honestly assertable in Step 2: `N_WORK_SLABS=3` + entry `reserve_peak=2`
-    budget-serializes batches, so two concurrently-ready frontiers at different `pc`s (the precondition
-    for a drain-priority assert) almost never coexist, and the trace records issues, not
-    readiness-at-claim. → **Step 3 M2** (real per-SOP block-set sizes create real multi-frontier
-    pressure); consider a readiness-snapshot trace field then.
-  - **B1 cached `node_kind`/`layer_idx`** — IMPLEMENT B1 asks for the cache assert; the trace carries
-    only `pc`/`pc_out`. Closes itself at **Step 3 gate-zero**: `SopFor(node_kind)` makes the cache
-    load-bearing (wrong cache → wrong SOP → value oracle fails); add explicit trace fields there anyway.
-  - **TokenId label landing (D2.16 "labels land at the right slot")** — currently *unimplementable*, not
-    just unasserted: the dummy single-op wheel never copies sidecars (`MoveRow`/regroup are Step 3), so
-    `term_out.token_id` is never populated. → **Step 3** with the real SOP data path.
-  - **Adversarial seqlock stress (concurrent odd-version reads)** — B3 proves the quiesced-swap contract
-    (§6.6), which is Step 2's whole contract; concurrent in-flight hot swap is explicitly OUT of
-    contract (IMPLEMENT B3). Comeback trigger = a future **true hot-swap mode** (per-batch `steps[]`
-    snapshot / program-version handle), NOT Step 3.
+- [x] Deferred limits are extracted to **Deferred / Not In The Step-2 Gate**.
+- [x] Gate-B under-assertions and handoffs are extracted to **Deferred / Not In The Step-2 Gate**.
 - [x] `Makefile` target `pipeline-test`.
 
 ### H. Verify on node
@@ -374,7 +371,6 @@ linear+boundary design layer, ready to implement.
   contract green (updated to assert the implemented shapes: `EmitPipelineTrace`,
   `ClaimPipelineSourceTraced`, `DropSurplusReserved`/`FinalizeDroppedReserved`, `B_DROPPED` producer).
   First run surfaced + fixed the blocking-Legacy-fetch install race (see the resolved review caveat).
-- [ ] Record commit result after local changes are committed (correct node = **L20X-4**).
 
 ## Notes
 - Dummy SOPs only here — real SOPs are Step 3. Keep this step about the **advancement machinery**.

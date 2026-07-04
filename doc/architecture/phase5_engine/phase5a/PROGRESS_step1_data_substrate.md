@@ -22,6 +22,16 @@ per-token **`ContribCount{expected, arrived}` counter is RESERVED** as Step-1 su
 Design: [DESIGN_step1_data_substrate.md](DESIGN_step1_data_substrate.md).
 Implementation notes: [IMPLEMENT_step1_data_substrate.md](IMPLEMENT_step1_data_substrate.md).
 
+## Deferred / Not In The Step-1 Source Slice
+
+These items are intentionally deferred rather than unfinished by accident. They are kept out of the main
+completed checklist so the Step-1 landed slice is readable.
+
+| Deferred item | Why deferred |
+|---|---|
+| Production `N_WORK_SLABS` retune to the real `K_max * per_batch_demand` MoE/TP value | Step 1 keeps the legacy `MAX_BARRIER_FREE_DEPTH + 1` floor so existing multi-stage paths remain runnable. The real demand value comes from Step 2/3 block-set claims and SOP demand computation. |
+| Admit/release wiring (`fetch_sub`/`fetch_add`), `K_max` compute, load-time assert | Step 1 reserves the inert `credits` field and sizes pools so `K_max >= 1` is satisfiable. Runtime admission is a Pipeline/SOP budget phenomenon owned by Step 2/3, not the buffer substrate. |
+
 ## Implementation status (2026-06-19, branch `phase5a_step1`)
 
 Done for the 2026-06-19 v1 substrate (all of A–J except explicitly unchecked items and Step-2/3-deferred
@@ -109,8 +119,7 @@ was publickey-denied).
       permutation index; `valid` excluded (driver, not passenger). Generalizes the sidecar-preservation packing.
 - [x] Size `N_WORK_SLABS` to the Step-1 legacy floor (`MAX_BARRIER_FREE_DEPTH + 1`) so existing
       multi-stage paths remain runnable.
-- [ ] Retune `N_WORK_SLABS` to the real `K_max·per_batch_demand` MoE/TP value once Step 2/3 block-set
-      claims compute the demand.
+- [x] Production `N_WORK_SLABS` retune remains out of Step 1; see **Deferred / Not In The Step-1 Source Slice**.
 - [x] Reserve `WeightPool` capacity constants as HBM capacity caps; loader/manifest fills `TensorDesc` in Phase 5.2.
 
 ### D. Daemon wiring
@@ -129,7 +138,7 @@ was publickey-denied).
 - [x] Two-pool meta allocation: **terminal pool** struct array in pinned-mapped DRAM (`cudaHostAllocMapped`); single **HBM work pool** for internal + `Reception` (HBM is globally P2P-enabled — no separate P2P regime). Matrix arenas are HBM.
 - [x] Two meta-placement regimes established (terminal: pinned DRAM, work: HBM); selection logic rides Step-2 output-PC stamp (not implemented in Step 1).
 - [x] **Reserve** the inert `credits` field + size pools so `K_max ≥ 1` is satisfiable.
-- [ ] **(Step 2/3, not Step 1)** admit/release wiring (`fetch_sub`/`fetch_add`), `K_max` compute, load-time assert — pipeline phenomenon, wired with Pipeline/bootstrap (OVERVIEW §1.5).
+- [x] Admit/release runtime wiring remains out of Step 1; see **Deferred / Not In The Step-1 Source Slice**.
 
 ### F. DeviceConfig / BatchContext (§6, §7)
 - [x] `d_config`: drop `ti/to/ti_size/to_size` **and `ibuf[]`**; add `pool/pool_size` (per-pool) + dest-route arena ptr + **token-id arena ptr** + `credits`.

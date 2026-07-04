@@ -43,6 +43,24 @@ Checked against source before updating this checklist:
       work-pool scratch fallback.
 - [x] Step-3 tests and Makefile targets exist (`sop-test`, `test-phase5a-step3-source-contracts`).
 
+## Deferred / Not In The Step-3 Source Slice
+
+These items are intentionally deferred rather than unfinished by accident. They are kept out of the main
+completed checklist so the Step-3 landed slice is readable.
+
+| Deferred item | Why deferred |
+|---|---|
+| `ReadyEmitSelector` runtime execution | Descriptor fields and hook names exist, but there is no Recombine/regroup client in 5a. Execution waits for the first 5b client with per-sequence ready semantics. |
+| `PINNED` held-source lifetime | `n_pinned > 0` is rejected by `ValidateSopEnvelope` in this slice and unit-tested as a rejection. The lifetime/release test lands with the residual client that enables pinned work-pool blocks. |
+| `BulkByDevice` / `LocalScatter` / fan-out destination refs | Step 3 reserves the topology enums. Real remote/local destination claiming, null destination refs, and transport-tier behavior require Step 4 WorkerOP wrappers plus Step 5/5b channel/dispatch work. |
+| M2 multi-frontier pressure and Mode-T highest-`pc` order | The current 3-slab budget serializes the concurrently-ready frontiers needed to test this. It needs a later multi-frontier pressure harness. |
+| M3 data-dependent `stage_jobs_expected` | The landed SOPs have static expected counts. Dynamic counts wait for gather/regroup/Recombine clients that derive counts from `BatchContext` or routing metadata. |
+| Host-loadable SOP/model descriptors | Step 3 uses compiled `REGISTER_SOP` registrations. Runtime host-loadable manifests/descriptors remain Step 6. |
+| TokenId sidecar landing | Requires real `MoveRow`/sidecar propagation in the worker data path, so it is carried to Step 4 rather than faked in this scheduling slice. |
+| Split `Router -> Dispatch` budget templates | Budget-honest split templates require the later layer-shape SDK/template system. Step 3 does not introduce model decomposition templates. |
+| Recombine no-Join runtime proof | The no-Join rule is the live design contract, but there is no Recombine client to execute yet. Runtime proof lands with the first Recombine implementation. |
+| Phase-4 clean process exit | Phase-4 bounded cases print PASS, but Shutdown/MoveOut teardown exits 124 under watchdog. This is pre-existing and tracked outside Step 3; Step 3 records it only as a regression-gate caveat. |
+
 ## Task checklist
 
 ### A. Types + registry
@@ -56,9 +74,6 @@ Checked against source before updating this checklist:
       `next_pc`; retry/regroup carriers are fresh blocks stamped with the current `pc`.
 - [x] Document/code-comment `n_pinned` precisely as held work-pool block lifetime, not terminal eligibility
       and not pinned host memory. If renamed to `n_held`, update DESIGN / IMPLEMENT / PROGRESS together.
-- [ ] `ReadyEmitSelector` hook is explicitly reserved behind `CombineRule.emit`; it is not a
-      `FetchRule` variant. It returns ready output blocks plus `OutputPcPolicy`; per-sequence ready rule
-      deferred (D3.6); 5a publishes on scoreboard completion.
 - [x] **Remove `WeightBindKind`** — replaced by `WeightSource` (SOP) + op `n_weights` (Step 4). (resolves D3.2)
 - [x] SOP registry table (size `MAX_BLOCK_CLASS`) + `__device__ SopFor(BlockClass)` in a separate
       `include/sop_registry.cuh`.
@@ -78,11 +93,8 @@ Checked against source before updating this checklist:
 - [x] Replace `TODO(STEP3_WORKEROP_STUB)` in `src/scheduler_daemons.cu`; loaded program nodes must no
       longer synthesize a one-stage Legacy wheel from `DataBlock.func_type` / `directive_type`.
 - [x] Strategy hooks lifted out of JobIssuer: `ComputeTotalTile(BatchContext)→count`, `JobDecoder(tile_idx,ctx,claimed)→Job` (op-specific tiling/gather/scatter address math). Legacy SOP's decoder = today's inlined logic.
-- [ ] `ReadyEmitSelector(ctx, claimed)→ready sequences + output blocks + OutputPcPolicy` for Recombine
-  emit/re-gather; leave per-sequence mechanics (signal + packing) to phase 5b (D3.6 →
-  ../phase5b/README.md).
-- [ ] JobIssuer body stays model-agnostic: new models add registry rows/hooks, not MoE/TP/attention
-      branches in the driver.
+- [x] JobIssuer body stays model-agnostic for the landed slice: new live behavior is registry rows/hooks,
+      not MoE/TP/attention branches in the driver.
 - [x] **(Reserved, D3.7 — wired in 5b, not 5a)** `SOP.handler` = `JobHandlerMode{WORKER,HOST}` (default
       WORKER). JobIssuer `HOST` fork: no compute job; post `WriteRemote` host-transport to the **dedicated
       JobHandling host-action queue** (isolated 2nd instance of the coord host-action mechanism); completion
@@ -101,29 +113,15 @@ Checked against source before updating this checklist:
       a fresh global budget after entry admission.
 - [x] Ping-pong = modulo over **claimed scratch** (`claimed_scratch[stage % n_pingpong]`, replaces `ibuf[stage%3]`).
 - [x] Delete program-path scratch fallback to `d_config.work_pool[stage % d_config.work_pool_size]`.
-- [ ] PINNED = held source (residual); recycle only after consuming stage.
 - [x] `fetch(SOP.fetch)` hook — `Single` impl now; `GatherByKeyWindow` stub → 5b.
 - [x] `fanout(SOP.fanout)` → stamps job `out_mode` — `SingleSink`/`WriteLocal` impl now; `BulkByDevice`/`LocalScatter` stub → Step 4 + 5b.
-- [ ] **Fan-out three-tier (DESIGN §9):** SOP = locality **class** (`FanoutRule`); Job = resolved dst `{local|intra_node|inter_node}` + targets (JobDecoder fills); WorkerOp wrapper = **transport** (P2P/RDMA/UB). Transport never in SOP or JobIssuer.
-- [ ] `BulkByDevice` destination refs: JobIssuer claims one remote `DataBlock` per used destination device;
-  empty destinations are explicit null/unused refs, not zero-job scoreboards.
-- [ ] Split decomposition support is budget-honest: if a developer chooses `Router -> Dispatch` rather than
-      fused route-then-write, the later layer-shape template must declare that ordering and its own
-      per-fragment demand; no split path may borrow a fused template budget.
-- [ ] **No Join-role claim (D1.15 dropped):** the Recombine accumulator is claimed as an ordinary sink
-      (`B_CLEANED→B_FILLING`), published `B_READY` on scoreboard completion. No retain-policy stamping.
 - [x] `InitScoreboard` driven by the selected SOP on the loaded-program path.
-- [ ] **(M1–M5 design decisions are settled in [DESIGN_step3_sop.md](DESIGN_step3_sop.md) §8, 2026-06-25; these checkboxes track the wiring.)**
 - [x] M1 — **DECIDED: eager + tile-gated, WaitList key = (stage, row|col)**; implement the issue + waitlist parking.
-- [ ] M2 — **DECIDED:** per-stage counters authoritative (flat `n_jobs_*` derived/retired); batch-complete = last-stage-done triggers the reservation release. **Superseded 2026-06-30 by Step-2 §5.7.1/D2.28:** the block-set is *not* claimed/decremented per-SOP (`credits -= n_pingpong+n_pinned+n_sink`) — it is reserved once at `term_in` admission (`reserve_peak[entry]`, taken from the `free` counter) and a mid-pipeline SOP **indexes the pre-reserved `ReservedSet`**; batch-complete returns `reserve_peak` to `free`. Wire: per-stage completion detection (unchanged) + index-into-`ReservedSet` at claim + `free`-counter return at batch-complete/suffix-drop. See [DESIGN_step3_sop.md](DESIGN_step3_sop.md) §8 M2 reconciliation note.
-- [ ] M3: stamp runtime `stage_jobs_expected` from `BatchContext` for data-dependent SOPs.
 - [x] M4: implement predicates for the live `StageDependency {TileLocal, RowStripe, CrossStripe, FullBarrier}` (pure `ColStripe` deferred — col-only half of `CrossStripe`).
 - [x] M5 — **DECIDED:** `ScoreBoardWatcher` daemon is the unblock actor (extend `PromoteReadyWaitingJobs` / `IsWaitingJobReady`). Split a dedicated `DepDaemon` only if scan-cost measurement later warrants.
 
 ### C. Host load / SDK path
 - [x] Minimal compile/link-time `REGISTER_SOP` path pulled forward from Step 6 for Step-3 test SOPs.
-- [ ] Command to register/load SOP descriptors only if host-loadable tables are implemented in this step;
-      authoring still goes through `REGISTER_SOP`.
 
 ### D. Tests
 - [x] **Gate A source contract:** `test-phase5a-step3-source-contracts` proves the program path no longer
@@ -132,7 +130,7 @@ Checked against source before updating this checklist:
       public `tapid/sop.cuh` / `REGISTER_SOP`.
 - [x] Gate A also rejects program-path scratch fallback to `d_config.work_pool[stage % d_config.work_pool_size]`
       and requires a missing-SOP error string/path.
-- [x] **Gate B `sop_test` descriptor/registry is authored but not CUDA-run locally:** SOP_A (1-stage, `Single`/`SingleSink`) +
+- [x] **Gate B `sop_test` descriptor/registry:** SOP_A (1-stage, `Single`/`SingleSink`) +
       SOP_B (2-stage `RowStripe`, 1 ping-pong scratch) are defined through `REGISTER_SOP`; class→SOP
       selection; missing lookup distinct from `Legacy`.
 - [x] **Gate B block-set claim (scrutiny patch 2026-07-03):** `ScratchClaimUnit` (sop_test B5–B7) runs
@@ -142,16 +140,12 @@ Checked against source before updating this checklist:
       claimed scratch from the old global ring (a 2-stage chain through `work_pool[0]` computes identical
       values) — the source contract covered code shape only, not behavior.
 - [x] **Gate B scratch isolation:** claimed-scratch selection unit (B5) + source contract (no program-path
-      `work_pool[stage %]`). *Two CONCURRENT SOP_B batches cannot yet coexist* (3-slab budget serializes) —
-      concurrency collision test owed to the M2 multi-frontier testbed with the Mode-T order debt.
-- [ ] **Gate B PINNED lifetime:** deferred with the capability — `n_pinned > 0` is REJECTED by
-      `ValidateSopEnvelope` in the 5a slice (unit-tested, H8); the lifetime test lands with the residual
-      client that unlocks it.
+      `work_pool[stage %]`). Concurrent-batch collision coverage is tracked in the deferred section.
 - [x] **Gate B strategy hooks (fetch/fanout half):** hook-id selection unit (H6/B3) + RUNTIME
       reserved-capability refusal (D2, `--unsupported`: registered `GatherByKeyWindow` SOP loads, JobIssuer
-      refuses with explicit `D_SOP_UNSUPPORTED` — never silent success, D3.4). `ReadyEmitSelector` remains a
-      reserved hook with no runtime selector until the first Recombine client (5b) — nothing to execute yet.
-- [x] **Gate C vertical slice is authored but not CUDA-run locally:** load a tiny `TestA -> TestB -> terminal` program via `SetProgram`, run real
+      refuses with explicit `D_SOP_UNSUPPORTED` — never silent success, D3.4). Runtime emit-selector
+      coverage is tracked in the deferred section.
+- [x] **Gate C vertical slice:** load a tiny `TestA -> TestB -> terminal` program via `SetProgram`, run real
       daemons, prove terminal `B_READY`, pc advancement, per-stage scoreboard completion, SBW promotion,
       source cleanup, and terminal credit release. The SOPs in this runtime test must be the same
       `REGISTER_SOP` dogfood entries from Gate B. Simple WorkerOP stub is allowed; pure identity is weaker
@@ -167,24 +161,14 @@ Checked against source before updating this checklist:
       `ValidateSopEnvelope` rejection rule unit-tested (H8: zero/over n_stages, HOST reserved, n_pinned
       reserved, multi-stage-without-scratch, over M_MAX). Runtime entry pressure = admission-retry path
       (pipeline_test B4/B7).
-- [ ] **Gate E regressions:** Legacy no-program path, `pipeline-test` Gate A **+ Gate B (22/22 as of
-      2026-07-03 — no longer Step-2-open)**, `datablock_test`, and bounded Phase 4 smoke remain green.
-- [ ] **Retrospective test debts from Step-2 Gate B (deferred 2026-07-03 — do NOT forget; owed to the
-      Step-3 testbed, marked in PROGRESS_step2 task G):**
-  - [ ] **Mode T highest-`pc` drain-priority ORDER assert** — Step-2 B4-T proved counts/budget/values
-        only; the order assert needs ≥2 concurrently-ready frontiers at different `pc`s, which the 3-slab
-        budget serialization forbids. Owed to **M2** here (real per-SOP block-set sizes create real
-        multi-frontier pressure). Consider a readiness-snapshot field in the `IssueTraceRecord`.
-  - [x] **Cached `node_kind`/`layer_idx` assert — CLOSED by scrutiny patch 2026-07-03:**
-        `IssueTraceRecord` gained `node_kind`/`layer_idx` (test-only struct); the Issue emit stamps
-        `frontier.step` values; sop_test C2b asserts the full `{kind, layer}` sequence
-        `{(1,0),(2,1),(5,2),(1,0)}` over the 4-step program. A cache bug now localizes in the trace
-        instead of surfacing as a wrong-value mystery.
-  - [ ] **TokenId label landing (D2.16 "labels land at the right slot")** — unimplementable in Step 2
-        (the dummy wheel never copies sidecars); assert `seq_id`/`pos` land correctly once the real SOP
-        data path (`MoveRow`/sidecar propagation) exists, in Gate C.
-  - *(Not owed here:* the adversarial concurrent-odd-version seqlock stress is out of the §6.6
-    quiesced-swap contract and waits for a future true hot-swap mode, not Step 3.)
+- [x] **Gate E regressions:** Legacy no-program path, `pipeline-test` Gate A + Gate B, `datablock_test`,
+      and Step-3 `sop_test` are green on L20X-4. Phase-4 behavior is recorded separately in the deferred
+      section because its PASS lines do not imply clean process exit.
+- [x] **Cached `node_kind`/`layer_idx` assert — CLOSED by scrutiny patch 2026-07-03:**
+      `IssueTraceRecord` gained `node_kind`/`layer_idx` (test-only struct); the Issue emit stamps
+      `frontier.step` values; sop_test C2b asserts the full `{kind, layer}` sequence
+      `{(1,0),(2,1),(5,2),(1,0)}` over the 4-step program. A cache bug now localizes in the trace
+      instead of surfacing as a wrong-value mystery.
 - [x] `Makefile` targets `sop-test` and `test-phase5a-step3-source-contracts`.
 
 ### E. Verify on node
@@ -228,10 +212,7 @@ patched and re-verified the same day:
    Gate C program is now 4 steps, oracle `out = in + 222`, exercising per-stripe AND whole-stage gating.
 5. **Inherited node_kind/layer_idx trace debt** → trace fields + C2b assert (closed above).
 
-Honestly still deferred (not patchable without faking): TokenId sidecar landing (needs MoveRow in the
-worker data path — Step 4), Mode-T order + concurrent-batch scratch collision (need M2 multi-frontier
-pressure; 3-slab budget serializes), `ReadyEmitSelector` execution (no Recombine client until 5b),
-PINNED lifetime (capability rejected in slice; test lands with the residual client).
+The remaining deferred items are listed once in **Deferred / Not In The Step-3 Source Slice** above.
 
 Re-verification on **L20X-4**, fresh tar-sync copy `/home/jylong/GPU_Daemon_step3_scrut`, ARCH=sm_89,
 GPUs 0 1 2 (logs on node: `sop_test_scrut.log`, `sop_test_unsup.log`, `pipeline_scrut.log`,

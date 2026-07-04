@@ -40,7 +40,7 @@ doc-sync pass, never a Step-1 coding blocker.
 > the small-slab (`SLAB_ROWS`) MoE regroup is exercised by the unit test on a test-local pool and becomes
 > the production sizing with the per-SOP block-set claim (Step 2/3).
 
-## Remaining Work to Finish Step 1 (authoritative — 2026-06-29)
+## Implementation Record and R1-R7 Closure (authoritative — 2026-06-29)
 
 **Design contract, read as if no code exists.** Step 1 creates the physical storage substrate only:
 `DataBlock` slots in terminal/work pools, row-parallel travelling sidecars, logical `BlockRef`
@@ -73,6 +73,15 @@ holding.
 > unit (matrix + `DestRoute`+`TokenId`+`ContribCount` carried; `valid` not carried; dense-prefix restored)
 > plus a real `SubstrateReleaseToCleaned` recycle-bump unit. The per-task detail below is retained as the
 > implementation record.
+
+## Deferred / Not In The Step-1 Source Slice
+
+These items are intentionally outside Step 1. They are not mixed into the landed Step-1 checklist below.
+
+| Deferred item | Why deferred |
+|---|---|
+| Production `N_WORK_SLABS` retune to the real `K_max * per_batch_demand` MoE/TP value | Step 1 keeps the legacy `MAX_BARRIER_FREE_DEPTH + 1` floor so existing multi-stage paths remain runnable. The real demand value comes from Step 2/3 block-set claims and SOP demand computation. |
+| Admission-credit wiring: JobIssuer `fetch_sub` admit, SBW `fetch_add` on complete, `K_max` compute, load-time assert | Step 1 only reserves the inert `credits` field and sizes pools so `K_max >= 1` is satisfiable. Runtime admission is a Pipeline/SOP budget phenomenon owned by Step 2/3, not the buffer substrate. |
 
 ### R1 — Rename `BackRoute` → `DestRoute` (design↔code reconciliation; pure rename, zero behavior)
 The v1 code used stale `BackRoute`/`back_route`/`home` names; the frozen design uses
@@ -453,9 +462,7 @@ __device__ T* FetchBuffer(T* pool[], size_t n, BufferStatus want, BufferStatus s
   publishes it `B_READY` on scoreboard completion. No `B_RESERVED`/`B_JOINING`.
 - [x] Legacy scratch ring is carved from claimed HBM work-pool blocks until Step 3 all-or-nothing
   block-set claim exists.
-- [ ] **(Step 2/3, not Step 1)** Admission-credit wiring — JobIssuer `fetch_sub` admit / SBW `fetch_add`
-  on complete / `K_max` compute / load-time assert. Step 1 only **reserves** the `credits` field and
-  sizes pools so `K_max ≥ 1` is satisfiable. Admission is a pipeline phenomenon, not a buffer one.
+- [x] Admission-credit runtime wiring remains out of Step 1; see **Deferred / Not In The Step-1 Source Slice**.
 
 ### E. Host Interface
 - [x] Host feeder claims `B_CLEANED` by CAS, writes input matrix, stamps token sidecars, flips
