@@ -6,7 +6,8 @@
 Step 6 turns the Step-3/4/5 Tier-1 tables and host-command surfaces into public TAPID SDK/API boundaries.
 This document is intentionally mutable: it names files, migration order, tests, and current-code cleanup.
 
-> **Status (2026-07-04): registrar/header slice source-landed through Step 3; full Step 6 not started.**
+> **Status (2026-07-04): registrar/header slice + Step-4 Computation SDK slice source-landed and L20X-4
+> verified as Step-4 companion scope; full Step 6 not started.**
 > Step 1 provides the terminal/work-pool substrate and the host feeder/drain path that future
 > `feed`/`gather` wrappers will hide. Step 2 pulled forward runtime API/helper substrate:
 > `include/tapid/pipeline.cuh` `PipelineBuilder`, `SetProgramPayload`, `HostScheduler::set_program`,
@@ -17,11 +18,11 @@ This document is intentionally mutable: it names files, migration order, tests, 
 > registration, layer-shape templates, `load_model`, public `feed`/`gather`, and `sdk-test` remain Step-6
 > work.
 >
-> **Step-4 companion scope (2026-07-04):** the next coding slice may legitimately pull forward the Step-6
-> **Computation SDK** pieces needed to finish WorkerOP: public `tapid/worker_op.cuh`, real
-> `REGISTER_WORKER_OP` dogfood by FFN bodies, WorkerOP author-boundary lint, and a focused WorkerOP SDK test.
-> It must not be treated as permission to implement full Step 6 model loading, layer-shape templates,
-> coordination SDK, or runtime API facade in the same slice.
+> **Step-4 companion scope (2026-07-04):** Step 4 pulled forward the Step-6 **Computation SDK** pieces needed
+> to finish WorkerOP: public `tapid/worker_op.cuh`, real `REGISTER_WORKER_OP` dogfood by FFN bodies,
+> WorkerOP author-boundary lint, and a focused WorkerOP SDK test. These passed Docker compile/source gates
+> and L20X-4 GPU verification through Step 4. This does **not** complete full Step 6: model loading,
+> layer-shape templates, coordination SDK, runtime API facade, and `sdk-test` remain unchecked.
 >
 > **Step 4.5 inserted before this step (2026-07-04):** the two-wheel E2E harness + 5b gate-zero movement
 > slice ([DESIGN_step4p5_two_wheel_e2e.md](DESIGN_step4p5_two_wheel_e2e.md)) runs between Step 4 and
@@ -160,9 +161,10 @@ bool InitRegistries(int device) {
 
 - Convert the identity/test SOPs to public `REGISTER_SOP` macros in Step 3; Step 6 verifies they survive the
   shared registrar conversion.
-- Convert the first Step-4 WorkerOP bodies (`GateUpSwiGLU`, `Down`) to public `REGISTER_WORKER_OP` macros in a
+- [done in Step 4] Convert the first Step-4 WorkerOP bodies (`GateUpSwiGLU`, `Down`) to public
+  `REGISTER_WORKER_OP` macros in a
   developer-style TU that includes only `tapid/worker_op.cuh` plus stable public kernel/core-math headers.
-- Add a focused Step-4 source-contract gate (`tests/phase5a_step4_source_contracts.sh`) that proves the
+- [done in Step 4] Add a focused Step-4 source-contract gate (`tests/phase5a_step4_source_contracts.sh`) that proves the
   Computation SDK slice is public-header-only and that FFN WorkerOP bodies are dogfooded through
   `REGISTER_WORKER_OP`.
 - `JobIssuer` must treat missing SOP as an implementation error through daemon/status surfaces.
@@ -272,7 +274,7 @@ If `include/tapid/config.cuh` is carved, it should forward/include the canonical
 | Test | Requirement |
 |---|---|
 | `tests/sdk_dropin_workerop_test.cu` | New WorkerOP TU includes only `tapid/worker_op.cuh`; runs through registry table. |
-| `tests/workerop_test.cu` / `tests/phase5a_step4_source_contracts.sh` | Step-4 companion gates: FFN bodies dogfood `REGISTER_WORKER_OP`, run through `TileCtx`, and stay off private core headers. These are the focused Computation SDK slice before full `sdk-test`. |
+| `tests/workerop_test.cu` / `tests/phase5a_step4_source_contracts.sh` | Step-4 companion gates: FFN bodies dogfood `REGISTER_WORKER_OP`, run through `TileCtx`, and stay off private core headers. Landed in Step 4 as the focused Computation SDK slice before full `sdk-test`. |
 | `tests/sdk_dropin_sop_test.cu` | New SOP TU includes only `tapid/sop.cuh`; Pipeline step resolves without `JobIssuer` edit. |
 | `tests/sdk_dropin_coord_test.cu` | Trigger + RequestOP + GrantOP + protocol register; enablement drives request/grant lifecycle. |
 | `tests/sdk_dropin_layer_shape_test.cu` | New layer-shape template TU includes only `tapid/layer_shape.cuh`; a manifest referencing it by id produces a valid `steps[]` fragment + per-fragment demand. |

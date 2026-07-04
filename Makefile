@@ -73,7 +73,11 @@ PIPELINE_TEST_TARGET := $(BUILD_DIR)/pipeline_test
 # public SDK registrar path can supply SOPs and worker descriptors.
 SOP_TEST_TARGET := $(BUILD_DIR)/sop_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
+# Phase 5a Step 4 WorkerOP ABI gate. Built with the in-tree FFN WorkerOP body TU
+# and registry storage only; no daemon launch required.
+WORKEROP_TEST_TARGET := $(BUILD_DIR)/workerop_test
+
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -85,6 +89,7 @@ expert-ffn-test: $(EXPERT_FFN_TEST_TARGET)
 datablock-test: $(DATABLOCK_TEST_TARGET)
 pipeline-test: $(PIPELINE_TEST_TARGET)
 sop-test: $(SOP_TEST_TARGET)
+workerop-test: $(WORKEROP_TEST_TARGET)
 
 # Single-shot build with the test flag: nvcc compiles + device-links all sources in one
 # invocation (-rdc=true), keeping flagged objects out of build/ so other targets are unaffected.
@@ -93,7 +98,7 @@ $(COORD_E2E_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_E2E_SRC) | $(BUILD
 
 # Expert-FFN kernel test: compile the test + the kernel core together in one nvcc
 # invocation (-rdc device-link is automatic for a single-call executable build).
-$(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(SRC_DIR)/kernels/expert_ffn.cu | $(BUILD_DIR)
+$(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(SRC_DIR)/kernels/expert_ffn.cu $(SRC_DIR)/registries.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $^ -o $@
 
 # DataBlock substrate gate: test only (headers are self-contained; no daemon objects).
@@ -111,6 +116,9 @@ $(PIPELINE_TEST_TARGET): $(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/pipeline_test
 SOP_TEST_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
 $(SOP_TEST_TARGET): $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test.cu tests/sop_test_sops.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE $^ -o $@
+
+$(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/registries.cu $(SRC_DIR)/kernels/expert_ffn.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $^ -o $@
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -225,6 +233,9 @@ test-phase5a-step2-source-contracts:
 
 test-phase5a-step3-source-contracts:
 	bash tests/phase5a_step3_source_contracts.sh
+
+test-phase5a-step4-source-contracts:
+	bash tests/phase5a_step4_source_contracts.sh
 
 test-phase4-contracts: $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) tests/phase4_contracts.cu -o $(BUILD_DIR)/phase4_contracts

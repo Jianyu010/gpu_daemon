@@ -3,6 +3,14 @@
 
 #include "auxiliary.cuh"
 #include "buffer_types.cuh"
+#include "tapid/worker_op.cuh"
+
+static constexpr uint32_t EXPERT_FFN_BK = 16u;
+static constexpr size_t EXPERT_FFN_GATEUP_SMEM_BYTES =
+    (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + 2u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
+static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES =
+    (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
+static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = EXPERT_FFN_GATEUP_SMEM_BYTES;
 
 // ============================================================================
 // Expert FFN — the two fused stages of a DeepSeek-style SwiGLU MoE expert.
@@ -46,5 +54,8 @@ __device__ void DownTile(
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
     uint32_t K, uint32_t N, const ThreadLayout& t);
+
+__device__ bool GateUpSwiGLUBody(tapid::TileCtx& ctx);
+__device__ bool DownBody(tapid::TileCtx& ctx);
 
 #endif // KERNELS_EXPERT_FFN_CUH

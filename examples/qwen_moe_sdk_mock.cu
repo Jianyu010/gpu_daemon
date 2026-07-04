@@ -89,17 +89,17 @@ __device__ bool CombineTopKBody(tapid::TileCtx& ctx)
 }
 
 constexpr tapid::KernelDescriptor ATTN_DESC{
-    /*n_inputs=*/1u, /*n_weights=*/4u, StageDependency::FullBarrier, 0u};
+    /*n_inputs=*/1u, /*n_weights=*/4u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike};
 constexpr tapid::KernelDescriptor ROUTER_DESC{
-    /*n_inputs=*/1u, /*n_weights=*/1u, StageDependency::FullBarrier, 0u};
+    /*n_inputs=*/1u, /*n_weights=*/1u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike};
 constexpr tapid::KernelDescriptor GATEUP_DESC{
-    /*n_inputs=*/1u, /*n_weights=*/2u, StageDependency::RowStripe, 0u};
+    /*n_inputs=*/1u, /*n_weights=*/2u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
 constexpr tapid::KernelDescriptor DOWN_DESC{
-    /*n_inputs=*/1u, /*n_weights=*/1u, StageDependency::TileLocal, 0u};
+    /*n_inputs=*/1u, /*n_weights=*/1u, StageDependency::TileLocal, tapid::KernelDimRule::GemmLike};
 constexpr tapid::KernelDescriptor GATHER_DESC{
-    /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::FullBarrier, 0u};
+    /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity};
 constexpr tapid::KernelDescriptor COMBINE_DESC{
-    /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::FullBarrier, 0u};
+    /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity};
 
 REGISTER_WORKER_OP(qwen_attention, (FuncType)OpId::QwenAttention, QwenAttentionBody, ATTN_DESC);
 REGISTER_WORKER_OP(qwen_router, (FuncType)OpId::QwenRouter, QwenRouterBody, ROUTER_DESC);

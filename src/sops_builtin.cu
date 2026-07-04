@@ -42,7 +42,8 @@ const SOP TESTB_SOP  = MakeSingleStageMatSum();
 // n_weights=1 keeps the worker-side expert-map resolve exactly where Phase 3/4
 // behavior expects it. Honest per-op arities (and the worker-side resolve
 // removal) land with Step-4 full migration.
-constexpr tapid::KernelDescriptor LEGACY_UNARY_DESC{1u, 1u, StageDependency::TileLocal, 0u};
+constexpr tapid::KernelDescriptor LEGACY_UNARY_DESC{
+    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::LegacySquare};
 
 }  // namespace
 

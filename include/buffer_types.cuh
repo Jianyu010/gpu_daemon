@@ -21,6 +21,8 @@ enum class FuncType : uint8_t {
     SiLU,        // element-wise x * sigmoid(x)
     StageTag,    // Step-3/4 test body: out = in + (stage-distinct tag); registered via
                  // REGISTER_WORKER_OP + dispatched through the Tier-2 fallback table
+    GateUpSwiGLU,// Step-4 first real WorkerOP client: H = SiLU(X*Wg) * (X*Wu)
+    Down,        // Step-4 first real WorkerOP client: Y = H*Wd
 };
 
 enum class DirectiveType : uint8_t {
@@ -579,6 +581,7 @@ enum class LocalityTag : uint8_t { Local = 0, IntraNode = 1, InterNode = 2 };
 // Sentinel for Job.out_target_idx: output goes through the direct pre-stamped `output`
 // pointer, not a batch-scoped target table entry.
 static const uint8_t JOB_OUT_DIRECT = 0xFFu;
+static const uint16_t JOB_WEIGHT_SWAP_NONE = 0xFFFFu;
 
 struct Job {
     uint32_t job_id;
@@ -615,7 +618,7 @@ struct Job {
     LocalityTag locality;        // resolved by JobDecoder; wrapper picks transport from it
     uint8_t transpose_b;         // set by JobDecoder for Qᵀ/Kᵀ-style stages (generic GEMM body reads)
     uint8_t out_target_idx;      // index into the batch-scoped target table; JOB_OUT_DIRECT = use `output`
-    uint8_t _rsvd_step3[2];
+    uint16_t weight_swap_slot;   // JOB_WEIGHT_SWAP_NONE unless stamped weight came from SwapExpertMap
 };
 
 // Job rides device-resident JobQueue/PromotionQueue slots (JOBQUEUE_CAPACITY per worker),

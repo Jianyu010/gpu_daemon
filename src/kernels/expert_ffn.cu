@@ -1,8 +1,9 @@
 #include "kernels/expert_ffn.cuh"
+#include "tapid/worker_op.cuh"
 
-// K-tile size for shared-memory blocking (matches gemm.cu).
-// sA[BK][BM] + sBg[BK][BN] + sBu[BK][BN] = 16*128*4 * 3 = 24 KB per block.
-static constexpr uint32_t BK = 16;
+// K-tile size for dynamic shared-memory blocking (matches gemm.cu).
+// GateUp uses sA[BK][BM] + sBg[BK][BN] + sBu[BK][BN] = 24 KB per worker block.
+static constexpr uint32_t BK = EXPERT_FFN_BK;
 
 // ---------------------------------------------------------------------------
 // Stage 0: H = SiLU(X·Wg) ⊙ (X·Wu)
@@ -22,9 +23,10 @@ __device__ void GateUpSwiGLUTile(
     float accg[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
     float accu[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
-    __shared__ float sA[BK][ROW_DIM_PER_BLOCK];
-    __shared__ float sBg[BK][COL_DIM_PER_BLOCK];
-    __shared__ float sBu[BK][COL_DIM_PER_BLOCK];
+    extern __shared__ float smem[];
+    float* sA  = smem;
+    float* sBg = sA  + BK * ROW_DIM_PER_BLOCK;
+    float* sBu = sBg + BK * COL_DIM_PER_BLOCK;
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
@@ -34,9 +36,8 @@ __device__ void GateUpSwiGLUTile(
             uint32_t k = i % BK;   // k within this BK block
             uint32_t global_row = tile_row + m;
             uint32_t global_k   = k_base  + k;
-            sA[k][m] = (m < tile_height && global_k < K)
-                       ? X[global_row * K + global_k]
-                       : 0.f;
+            sA[k * ROW_DIM_PER_BLOCK + m] =
+                (m < tile_height && global_k < K) ? X[global_row * K + global_k] : 0.f;
         }
 
         // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width).
@@ -46,8 +47,8 @@ __device__ void GateUpSwiGLUTile(
             uint32_t global_k   = k_base   + k;
             uint32_t global_col = tile_col + n;
             bool ok = (global_k < K && n < tile_width);
-            sBg[k][n] = ok ? Wg[global_k * N + global_col] : 0.f;
-            sBu[k][n] = ok ? Wu[global_k * N + global_col] : 0.f;
+            sBg[k * COL_DIM_PER_BLOCK + n] = ok ? Wg[global_k * N + global_col] : 0.f;
+            sBu[k * COL_DIM_PER_BLOCK + n] = ok ? Wu[global_k * N + global_col] : 0.f;
         }
 
         __syncthreads();
@@ -56,11 +57,11 @@ __device__ void GateUpSwiGLUTile(
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k][t.y * ROW_DIM_PER_THREAD + r];
+                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    accg[r][c] += a * sBg[k][t.x * COL_DIM_PER_THREAD + c];
-                    accu[r][c] += a * sBu[k][t.x * COL_DIM_PER_THREAD + c];
+                    accg[r][c] += a * sBg[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    accu[r][c] += a * sBu[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
                 }
             }
         }
@@ -100,8 +101,9 @@ __device__ void DownTile(
 
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
-    __shared__ float sA[BK][ROW_DIM_PER_BLOCK];
-    __shared__ float sB[BK][COL_DIM_PER_BLOCK];
+    extern __shared__ float smem[];
+    float* sA = smem;
+    float* sB = sA + BK * ROW_DIM_PER_BLOCK;
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
@@ -110,9 +112,8 @@ __device__ void DownTile(
             uint32_t k = i % BK;
             uint32_t global_row = tile_row + m;
             uint32_t global_k   = k_base  + k;
-            sA[k][m] = (m < tile_height && global_k < K)
-                       ? Hin[global_row * K + global_k]
-                       : 0.f;
+            sA[k * ROW_DIM_PER_BLOCK + m] =
+                (m < tile_height && global_k < K) ? Hin[global_row * K + global_k] : 0.f;
         }
 
         for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
@@ -120,9 +121,8 @@ __device__ void DownTile(
             uint32_t n = i % COL_DIM_PER_BLOCK;
             uint32_t global_k   = k_base   + k;
             uint32_t global_col = tile_col + n;
-            sB[k][n] = (global_k < K && n < tile_width)
-                       ? Wd[global_k * N + global_col]
-                       : 0.f;
+            sB[k * COL_DIM_PER_BLOCK + n] =
+                (global_k < K && n < tile_width) ? Wd[global_k * N + global_col] : 0.f;
         }
 
         __syncthreads();
@@ -131,10 +131,10 @@ __device__ void DownTile(
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k][t.y * ROW_DIM_PER_THREAD + r];
+                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k][t.x * COL_DIM_PER_THREAD + c];
+                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
                 }
             }
         }
@@ -154,3 +154,40 @@ __device__ void DownTile(
         }
     }
 }
+
+__device__ bool GateUpSwiGLUBody(tapid::TileCtx& ctx)
+{
+    if (ctx.n_in < 1u || ctx.n_wt < 2u || ctx.in(0) == nullptr ||
+        ctx.weight(0) == nullptr || ctx.weight(1) == nullptr || ctx.out() == nullptr) {
+        return false;
+    }
+    GateUpSwiGLUTile(ctx.in(0), ctx.weight(0), ctx.weight(1), ctx.out(),
+                     ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end,
+                     ctx.K, ctx.N, ctx.tl);
+    return true;
+}
+
+__device__ bool DownBody(tapid::TileCtx& ctx)
+{
+    if (ctx.n_in < 1u || ctx.n_wt < 1u || ctx.in(0) == nullptr ||
+        ctx.weight(0) == nullptr || ctx.out() == nullptr) {
+        return false;
+    }
+    DownTile(ctx.in(0), ctx.weight(0), ctx.out(),
+             ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end,
+             ctx.K, ctx.N, ctx.tl);
+    return true;
+}
+
+namespace {
+
+constexpr tapid::KernelDescriptor GATEUP_DESC{
+    1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+
+constexpr tapid::KernelDescriptor DOWN_DESC{
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+
+}  // namespace
+
+REGISTER_WORKER_OP(gate_up_swiglu, FuncType::GateUpSwiGLU, GateUpSwiGLUBody, GATEUP_DESC);
+REGISTER_WORKER_OP(down, FuncType::Down, DownBody, DOWN_DESC);

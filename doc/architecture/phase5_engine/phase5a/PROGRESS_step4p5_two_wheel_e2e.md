@@ -15,9 +15,15 @@ by 5b.
 ### Tier 1 — single device (`wheel_e2e_test`)
 - [ ] Framework header `tests/tapid_e2e_harness.cuh` (BatchPlan, feeder, identity oracle,
       comparators, trace/budget asserts).
-- [ ] SDK-pure TU: stress SOPs, `SlowIdentity`, four movement ops (WriteLocal).
+- [ ] Ragged/tile-boundary batch corpus; failure artifact bundle for 5b precision/debug reuse.
+- [ ] Cross-boundary frontier-lineage trace schema (`pc`, `seq_id`, `slot_epoch`, boundary, src/dst,
+      event, budget snapshot) and host predicates.
+- [ ] SDK-pure TU: stress SOPs, `StageAffineTag`, `SlowIdentity`, four movement ops (WriteLocal).
 - [ ] T1.1 straight pipeline · T1.2 local dispatch–combine · T1.3 multi-frontier + debt closure
-      (Mode-T drain order, scratch collision, soak/budget) · T1.4 multi-pipeline.
+      (Mode-T drain order, scratch collision, soak/budget) · T1.4 bound-scoreboard pipeline
+      concurrency under one active program.
+- [ ] Non-commutative exact computation oracle for straight pipeline stage order / skip / duplicate /
+      wrong-`pc` detection.
 - [ ] SBW thread-0 scan measurement; source contract; Makefile targets.
 - [ ] Verify on node; record commit + output.
 
@@ -29,6 +35,8 @@ by 5b.
 
 ### Tier 3 — cross-device re-batch
 - [ ] Fan-out k=2 slice; ReadyEmitSelector row-level early advance + SlowIdentity skew.
+- [ ] Two-level re-batch gate: fast rows/tokens move early inside the window; final sequence output waits
+      for all in-sequence peers.
 - [ ] Phase (a) static fan-out; phase (b) zero-row destination (explicit null ref).
 - [ ] Full oracle (`k·f + Σ tags`, landing table, budgets, zero remote atomics).
 - [ ] Verify on node; record commit + output.
@@ -45,3 +53,5 @@ by 5b.
   each GPU-verified before the next.
 - 2026-07-04: transport = probe-first; P2P-absent fallback is staged-DMA inside the transport port
   (NOT a `JobHandlerMode::HOST` pull-forward; D3.7 stays reserved).
+- 2026-07-04: "multi-pipeline" in this step means Step-2 scoreboard/frontier concurrency under one
+  active `PipelineProgram`; a second program shape is installed only across quiesced subtests.
