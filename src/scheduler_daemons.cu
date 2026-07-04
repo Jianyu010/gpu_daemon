@@ -1219,8 +1219,13 @@ __device__ void JobIssuer()
                         StampOutputPc(this_buffer_out, pc_out);
                     }
                     d_config.ds->status.store(D_FETCHING_SCOREBOARD, cuda::memory_order_release);
-                    this_sb = (frontier.program_path && !frontier.entry_source)
-                                  ? this_buffer_in->bound_sb
+                    // Issue #39: program-path SOPs use per-sb claimed scratch (Step 3), so ANY
+                    // idle scoreboard works — the all-idle/sb[0] gate (a Phase-3C global-ring
+                    // simplification) deadlocked two queued multi-stage batches (hold-and-wait
+                    // between budget admission and scoreboard fetch). Legacy path keeps it.
+                    this_sb = frontier.program_path
+                                  ? (!frontier.entry_source ? this_buffer_in->bound_sb
+                                                            : FetchScoreBoard())
                                   : FetchScoreBoardForPipeline(n_pipeline_stages);
                     n_jobs_total = 0u;
                     for (uint32_t s = 0; s < MAX_PIPELINE_STAGES; s++) {

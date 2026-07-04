@@ -51,6 +51,10 @@ struct TileCtx {
     uint8_t  n_wt;
     uint8_t  transpose_b;
     uint8_t  stage_idx;
+    // Issue #33: the stage's raw KernelParams, so registered bodies can read
+    // op-specific parameter words (e.g. SlowIdentity's DelayConfig via params.comm)
+    // without any scheduler-only side channel.
+    KernelParams params;
     ThreadLayout tl;       // block-parallel iteration coordinates for the body
 
     __device__ const float* in(uint32_t i) const { return in_[i]; }
@@ -178,6 +182,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.n_wt        = (j.n_wt > 0u) ? j.n_wt : d.n_weights;
     ctx.transpose_b = j.transpose_b;
     ctx.stage_idx   = j.stage_idx;
+    ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
     return ctx;
 }

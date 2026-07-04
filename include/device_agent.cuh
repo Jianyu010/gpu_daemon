@@ -70,7 +70,7 @@ public:
     // Called by DataFeeder thread to enqueue a token batch for this device.
     // Copies data into an owned buffer. Blocks when queue is at capacity.
     void FeedToken(uint64_t request_id, const float* h_data,
-                   size_t n_elements, uint32_t expert_hint);
+                   size_t n_elements, uint32_t expert_hint, uint32_t n_rows = 0);
 
     // Wire the shared ResultStore (owned by HostScheduler). Must be called before StartMoveOut.
     void SetResultStore(ResultStore* rs) { result_store_ = rs; }
@@ -185,6 +185,7 @@ private:
         uint64_t          request_id;
         std::vector<float> data;
         uint32_t          expert_hint;
+        uint32_t          n_rows;      // issue #28: 0 = legacy full-block shape
     };
 
     int gpu_;

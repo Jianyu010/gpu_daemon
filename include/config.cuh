@@ -53,7 +53,13 @@ static const size_t N_TERMINAL            = N_TOKEN_BUFFER;                 // t
 // Step-1 legacy carve: work blocks stay batch-sized (BUFFER_SIZE) so existing multi-stage
 // pipelines keep full-size intermediates. Real small-slab (SLAB_ROWS) sizing + larger
 // N_WORK_SLABS for the MoE profile land with the per-SOP block-set claim (Step 2/3).
+// Test-config knob (issue #37, DESIGN_step4p5 §2.5): multi-frontier tests need >= 2 concurrent
+// batch reservations; production default stays MAX_BARRIER_FREE_DEPTH + 1.
+#ifdef TAPID_TEST_WORK_SLABS
+static const size_t N_WORK_SLABS          = TAPID_TEST_WORK_SLABS;
+#else
 static const size_t N_WORK_SLABS          = MAX_BARRIER_FREE_DEPTH + 1;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
+#endif
 static const size_t TOKEN_COL_CAP         = EXPERT_DIM_1;                  // fixed physical row stride (allocated col width)
 
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).

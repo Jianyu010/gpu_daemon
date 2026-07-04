@@ -52,7 +52,7 @@ std::vector<float> ResultStore::Fetch(uint64_t request_id,
 // ============================================================
 
 void DeviceAgent::FeedToken(uint64_t request_id, const float* h_data,
-                            size_t n_elements, uint32_t expert_hint)
+                            size_t n_elements, uint32_t expert_hint, uint32_t n_rows)
 {
     std::unique_lock<std::mutex> lock(token_queue_mutex_);
     token_queue_cv_.wait(lock, [this] {
@@ -61,7 +61,8 @@ void DeviceAgent::FeedToken(uint64_t request_id, const float* h_data,
     if (feed_stop_) return;
     token_queue_.push({request_id,
                        std::vector<float>(h_data, h_data + n_elements),
-                       expert_hint});
+                       expert_hint,
+                       n_rows});
     token_queue_cv_.notify_one();
 }
 
@@ -137,7 +138,10 @@ void DeviceAgent::DrainTokenQueue()
                                req.data.size() * sizeof(float),
                                cudaMemcpyHostToDevice);
                     ti->epoch_id    = 0;
-                    ti->token_row_n = EXPERT_DIM_0;
+                    // Issue #28: honor the submitted logical row count (variable-size
+                    // sequences); 0 keeps the legacy full-block shape.
+                    ti->token_row_n = (req.n_rows != 0u && req.n_rows <= (uint32_t)EXPERT_DIM_0)
+                                          ? req.n_rows : (uint32_t)EXPERT_DIM_0;
                     ti->token_col_n = N_TOKEN_BUFFER;
                     ti->expert_id   = req.expert_hint;
                     ti->request_id  = req.request_id;
@@ -251,7 +255,8 @@ void HostScheduler::StartFeederThread()
             feeder_queue_.pop();
             feeder_inflight_ = true;
             lk.unlock();
-            RouteToDevice(req.request_id, req.data.data(), req.data.size(), req.expert_hint);
+            RouteToDevice(req.request_id, req.data.data(), req.data.size(), req.expert_hint,
+                          req.n_rows);
             lk.lock();
             feeder_inflight_ = false;
             lk.unlock();
@@ -261,7 +266,7 @@ void HostScheduler::StartFeederThread()
 }
 
 void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
-                                  size_t n_elements, uint32_t expert_hint)
+                                  size_t n_elements, uint32_t expert_hint, uint32_t n_rows)
 {
     int eligible[N_DEVICES];
     int n_eligible = 0;
@@ -277,7 +282,7 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
         size_t q = agents_[eligible[j]]->TokenQueueSize();
         if (q < min_q) { min_q = q; target = eligible[j]; }
     }
-    agents_[target]->FeedToken(request_id, data, n_elements, expert_hint);
+    agents_[target]->FeedToken(request_id, data, n_elements, expert_hint, n_rows);
 }
 
 // ============================================================
@@ -285,7 +290,8 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
 // ============================================================
 
 void HostScheduler::SubmitToken(uint64_t request_id, const float* data,
-                                size_t n_elements, uint32_t expert_hint)
+                                size_t n_elements, uint32_t expert_hint,
+                                uint32_t n_rows)
 {
     {
         std::unique_lock<std::mutex> admission_lock(admission_mutex_);
@@ -296,7 +302,8 @@ void HostScheduler::SubmitToken(uint64_t request_id, const float* data,
 
     FeedRequest req{request_id,
                     std::vector<float>(data, data + n_elements),
-                    expert_hint};
+                    expert_hint,
+                    n_rows};
     {
         std::lock_guard<std::mutex> lk(feeder_mutex_);
         feeder_queue_.push(std::move(req));

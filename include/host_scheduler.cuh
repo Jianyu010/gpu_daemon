@@ -32,8 +32,11 @@ public:
 
     // Submit a token batch for inference. Copies data, returns immediately.
     // expert_hint routes to an eligible device; ignored if expert has no device mapping.
+    // n_rows (issue #28): logical row count of the submitted batch; 0 = legacy
+    // full-block shape (EXPERT_DIM_0 rows). Stamped onto token_row_n + TokenId rows.
     void SubmitToken(uint64_t request_id, const float* data,
-                     size_t n_elements, uint32_t expert_hint);
+                     size_t n_elements, uint32_t expert_hint,
+                     uint32_t n_rows = 0);
 
     // Block until request_id result is ready or timeout fires.
     // Returns empty vector on timeout. One-shot: entry removed on success.
@@ -127,7 +130,7 @@ private:
 
     // Route data to shortest-queue eligible device. Called by DataFeeder thread.
     void RouteToDevice(uint64_t request_id, const float* data,
-                       size_t n_elements, uint32_t expert_hint);
+                       size_t n_elements, uint32_t expert_hint, uint32_t n_rows);
 
     int                          gpu_ids_[N_DEVICES]{};
     std::unique_ptr<DeviceAgent> agents_[N_DEVICES];
@@ -144,6 +147,7 @@ private:
         uint64_t          request_id;
         std::vector<float> data;
         uint32_t          expert_hint;
+        uint32_t          n_rows;      // issue #28: 0 = legacy full-block shape
     };
     std::queue<FeedRequest>  feeder_queue_;
     std::mutex               feeder_mutex_;
