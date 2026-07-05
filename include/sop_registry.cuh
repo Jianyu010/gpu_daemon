@@ -21,8 +21,9 @@
 
 // Worker-descriptor table cap (FuncType id space). Distinct from
 // MAX_BLOCK_CLASS (node-kind space) — SOP and WorkerOP are related
-// registries, not the same keyspace (D1).
-static const size_t MAX_WORKER_OP = 16;
+// registries, not the same keyspace (D1). Step 4.5 raises 16 -> 32:
+// the movement vocabulary (RouteByMask, id 16) overflowed the old cap.
+static const size_t MAX_WORKER_OP = 32;
 
 extern __device__ SOP     g_sop_table[MAX_BLOCK_CLASS];
 extern __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];
@@ -75,8 +76,14 @@ __host__ __device__ inline TileHookId SelectTileHook(FetchRule fetch, FanoutRule
     if (fetch == FetchRule::Single && fanout == FanoutRule::SingleSink) {
         return TileHookId::Single2D;
     }
-    // GatherByKeyWindow / BulkByDevice / LocalScatter: declaration tags in 5a —
-    // explicit unavailable, never silent success (bodies land in Step 5 / 5b).
+    if (fetch == FetchRule::Single && fanout == FanoutRule::BulkByDevice) {
+        return TileHookId::BulkByDevice2D;
+    }
+    if (fetch == FetchRule::GatherByKeyWindow && fanout == FanoutRule::SingleSink) {
+        return TileHookId::GatherByKeyWindow2D;
+    }
+    // LocalScatter and mixed gather/fanout forms remain explicit unavailable
+    // until their Step 5 / 5b clients land.
     return TileHookId::Unavailable;
 }
 

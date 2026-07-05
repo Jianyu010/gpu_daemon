@@ -144,6 +144,12 @@ struct DestRoute {                   // per-row TRAVELLING physical route sideca
 struct TokenId {                     // per-row logical identity — TRAVELS with the row (disaggregation/AFD; D1.8)
     uint64_t seq_id;                 // globally unique sequence id
     uint32_t pos;                    // position within the sequence (RoPE / mask / reassembly)
+    uint32_t seq_rows;               // D1.8 amendment (2026-07-05, Step-4.5 #34): rows this sequence
+                                     //   contributes in THIS submission window — the per-sequence
+                                     //   re-gather gate unit (seq ready ⟺ ready_rows == seq_rows). NOT
+                                     //   the logical conversation length (`pos` serves that axis; decode
+                                     //   is degenerate at 1 row/step). Fills the pre-existing align-8
+                                     //   pad: sizeof(TokenId) stays 16 — arenas and strides unchanged.
 };
 
 struct ContribCount {                // per-row (per-token) Recombine completion counter. NOT a retained

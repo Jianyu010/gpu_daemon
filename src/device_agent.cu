@@ -97,10 +97,12 @@ DeviceAgent::~DeviceAgent()
     cudaFree(d_term_in_arena_);
     cudaFree(d_term_out_arena_);
     cudaFree(d_work_arena_);
-    for (int i = 0; i < (int)N_WORK_SLABS; i++) {
+    for (int i = 0; i < (int)N_WORK_POOL_TOTAL; i++) {
         cudaFree(d_work_container_[i]);
     }
     cudaFree(d_work_);
+    if (d_recv_released_) cudaFree(d_recv_released_);
+    if (d_term_out_tokenid_) cudaFree(d_term_out_tokenid_);
     cudaFree(d_term_in_dest_route_);
     cudaFree(d_term_in_tokenid_);
     cudaFree(d_term_in_contrib_);
@@ -418,6 +420,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_tib_[i]->expert_id          = (uint32_t)N_LOCAL_EXPERT_PER_DEVICE + 1;
         h_tib_[i]->token_col_n        = (uint32_t)EXPERT_DIM_1;
         h_tib_[i]->token_row_n        = (uint32_t)EXPERT_DIM_0;
+        h_tib_[i]->recv_src_device    = 0xFFFFFFFFu;   // memset(0) above; not a recv-ring slot
         h_tib_[i]->status.store(B_CLEANED, cuda::memory_order_release);
     }
     CUDA_CHECK(cudaMalloc(&d_tib_, N_TERMINAL * sizeof(DataBlock*)));
@@ -442,6 +445,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_tob_[i]->expert_id          = (uint32_t)N_LOCAL_EXPERT_PER_DEVICE + 1;
         h_tob_[i]->token_col_n        = 0;
         h_tob_[i]->token_row_n        = 0;
+        h_tob_[i]->recv_src_device    = 0xFFFFFFFFu;   // memset(0) above; not a recv-ring slot
         h_tob_[i]->status.store(B_CLEANED, cuda::memory_order_release);
     }
     CUDA_CHECK(cudaMalloc(&d_tob_, N_TERMINAL * sizeof(DataBlock*)));
@@ -463,6 +467,14 @@ bool DeviceAgent::DeviceMemAlloc()
         h_tib_[i]->token_id      = d_term_in_tokenid_    + (uint64_t)i * N_BATCH_ROW;
         h_tib_[i]->contrib_count = d_term_in_contrib_    + (uint64_t)i * N_BATCH_ROW;   // R2 (inert until 5b)
         h_tib_[i]->n_rows_meta   = (uint32_t)N_BATCH_ROW;
+    }
+    // Step 4.5 (issue #29): term_out TokenId arena — the terminal readback witness. Other
+    // term_out sidecars stay null (no consuming edge yet); TokenId must survive to the exit.
+    CUDA_CHECK(cudaMalloc(&d_term_out_tokenid_, N_TERMINAL * N_BATCH_ROW * sizeof(TokenId)));
+    CUDA_CHECK(cudaMemset(d_term_out_tokenid_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(TokenId)));
+    for (int i = 0; i < (int)N_TERMINAL; i++) {
+        h_tob_[i]->token_id    = d_term_out_tokenid_ + (uint64_t)i * N_BATCH_ROW;
+        h_tob_[i]->n_rows_meta = (uint32_t)N_BATCH_ROW;
     }
     printf("[DeviceMemAlloc] terminal sidecar arenas set\n");
 
@@ -619,21 +631,25 @@ bool DeviceAgent::DeviceMemAlloc()
     // One contiguous HBM matrix arena; each work DataBlock is a logical slice. Step-1 keeps
     // slabs batch-sized (BUFFER_SIZE) so existing multi-stage pipelines keep full intermediates;
     // real small-slab (SLAB_ROWS) MoE sizing lands with the per-SOP block-set claim (Step 2/3).
-    CUDA_CHECK(cudaMalloc(&d_work_arena_, N_WORK_SLABS * BUFFER_SIZE));
-    CUDA_CHECK(cudaMemset(d_work_arena_, 0, N_WORK_SLABS * BUFFER_SIZE));
+    // Step 4.5: pool = N_WORK_SLABS locally claimable slabs + N_RECV_SLABS carved
+    // reception-ring slots (issues #30/#31). Recv slots are appended AFTER the local
+    // slabs so every existing local-budget invariant (free == N_WORK_SLABS) holds.
+    CUDA_CHECK(cudaMalloc(&d_work_arena_, N_WORK_POOL_TOTAL * BUFFER_SIZE));
+    CUDA_CHECK(cudaMemset(d_work_arena_, 0, N_WORK_POOL_TOTAL * BUFFER_SIZE));
 
-    // Work sidecar arenas — sized to the design's per-slab row capacity (SLAB_ROWS). Reserved.
-    CUDA_CHECK(cudaMalloc(&d_work_dest_route_, N_WORK_SLABS * SLAB_ROWS * sizeof(DestRoute)));
-    CUDA_CHECK(cudaMemset(d_work_dest_route_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(DestRoute)));
-    CUDA_CHECK(cudaMalloc(&d_work_tokenid_,  N_WORK_SLABS * SLAB_ROWS * sizeof(TokenId)));
-    CUDA_CHECK(cudaMemset(d_work_tokenid_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(TokenId)));
-    CUDA_CHECK(cudaMalloc(&d_work_contrib_, N_WORK_SLABS * SLAB_ROWS * sizeof(ContribCount)));   // R2 (inert)
-    CUDA_CHECK(cudaMemset(d_work_contrib_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(ContribCount)));
-    CUDA_CHECK(cudaMalloc(&d_work_valid_, N_WORK_SLABS * SLAB_ROWS * sizeof(uint8_t)));            // R3 (inert)
-    CUDA_CHECK(cudaMemset(d_work_valid_, 0, N_WORK_SLABS * SLAB_ROWS * sizeof(uint8_t)));
+    // Work sidecar arenas — sized to the ALLOCATED per-slab row capacity (issue #43:
+    // SLAB_ROWS sidecars under BUFFER_SIZE slabs capped routed rows at 256/block).
+    CUDA_CHECK(cudaMalloc(&d_work_dest_route_, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(DestRoute)));
+    CUDA_CHECK(cudaMemset(d_work_dest_route_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(DestRoute)));
+    CUDA_CHECK(cudaMalloc(&d_work_tokenid_,  N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(TokenId)));
+    CUDA_CHECK(cudaMemset(d_work_tokenid_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(TokenId)));
+    CUDA_CHECK(cudaMalloc(&d_work_contrib_, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(ContribCount)));   // R2 (inert)
+    CUDA_CHECK(cudaMemset(d_work_contrib_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(ContribCount)));
+    CUDA_CHECK(cudaMalloc(&d_work_valid_, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(uint8_t)));           // R3
+    CUDA_CHECK(cudaMemset(d_work_valid_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(uint8_t)));
 
     // Work DataBlock descriptors live in HBM (cudaMalloc); hand-initialize via host staging.
-    for (int i = 0; i < (int)N_WORK_SLABS; i++) {
+    for (int i = 0; i < (int)N_WORK_POOL_TOTAL; i++) {
         DataBlock h_wb{};
         uint64_t off = (uint64_t)i * BUFFER_SIZE;
         h_wb.pool_id            = POOL_WORK;
@@ -643,19 +659,31 @@ bool DeviceAgent::DeviceMemAlloc()
         h_wb.token_col_cap      = (uint32_t)TOKEN_COL_CAP;
         h_wb.slot_epoch         = 0;
         h_wb.epoch_id           = -1;
-        h_wb.dest_route         = d_work_dest_route_ + (uint64_t)i * SLAB_ROWS;
-        h_wb.token_id           = d_work_tokenid_  + (uint64_t)i * SLAB_ROWS;
-        h_wb.contrib_count      = d_work_contrib_  + (uint64_t)i * SLAB_ROWS;   // R2 (inert until 5b)
-        h_wb.valid              = d_work_valid_    + (uint64_t)i * SLAB_ROWS;   // R3 (inert until 5b)
-        h_wb.n_rows_meta        = (uint32_t)SLAB_ROWS;
+        h_wb.dest_route         = d_work_dest_route_ + (uint64_t)i * N_BATCH_ROW;
+        h_wb.token_id           = d_work_tokenid_  + (uint64_t)i * N_BATCH_ROW;
+        h_wb.contrib_count      = d_work_contrib_  + (uint64_t)i * N_BATCH_ROW;   // R2 (inert until 5b)
+        h_wb.valid              = d_work_valid_    + (uint64_t)i * N_BATCH_ROW;
+        h_wb.n_rows_meta        = (uint32_t)N_BATCH_ROW;
+        // Ring layout: slot j of the ring fed by sender s has id N_WORK_SLABS + s*DEPTH + j.
+        h_wb.recv_src_device    = (i >= (int)N_WORK_SLABS)
+                                      ? (uint32_t)((i - (int)N_WORK_SLABS) / N_RECV_RING_DEPTH)
+                                      : 0xFFFFFFFFu;
         h_wb.status.store(B_CLEANED, cuda::memory_order_relaxed);
         CUDA_CHECK(cudaMalloc(&d_work_container_[i], sizeof(DataBlock)));
         CUDA_CHECK(cudaMemcpy(d_work_container_[i], &h_wb, sizeof(DataBlock), cudaMemcpyHostToDevice));
     }
-    CUDA_CHECK(cudaMalloc(&d_work_, N_WORK_SLABS * sizeof(DataBlock*)));
-    CUDA_CHECK(cudaMemcpy(d_work_, d_work_container_, N_WORK_SLABS * sizeof(DataBlock*), cudaMemcpyHostToDevice));
-    printf("[DeviceMemAlloc] work pool set (%d slabs, %zu MB each)\n",
-           (int)N_WORK_SLABS, BUFFER_SIZE / (1024 * 1024));
+    CUDA_CHECK(cudaMalloc(&d_work_, N_WORK_POOL_TOTAL * sizeof(DataBlock*)));
+    CUDA_CHECK(cudaMemcpy(d_work_, d_work_container_, N_WORK_POOL_TOTAL * sizeof(DataBlock*), cudaMemcpyHostToDevice));
+    printf("[DeviceMemAlloc] work pool set (%d local slabs + %d recv-ring slots, %zu MB each)\n",
+           (int)N_WORK_SLABS, (int)N_RECV_SLABS, BUFFER_SIZE / (1024 * 1024));
+
+    // Step 4.5: receiver-owned PER-SLOT release counters (P2P-readable by senders).
+    // One cell per ring slot (sender*depth + slot) — issue #45: consumption is
+    // drain-priority, not FIFO, so credit must be per slot identity.
+    CUDA_CHECK(cudaMalloc(&d_recv_released_,
+                          N_RECV_SLABS * sizeof(cuda::atomic<uint32_t, cuda::thread_scope_system>)));
+    CUDA_CHECK(cudaMemset(d_recv_released_, 0,
+                          N_RECV_SLABS * sizeof(cuda::atomic<uint32_t, cuda::thread_scope_system>)));
 
     // Step 2 exact work-pool budget. Counts currently unreserved work slabs;
     // ApplySetProgram resets it after a validated install.

@@ -152,14 +152,51 @@ __device__ inline float* ResolveRowPtr(BlockRef ref, uint32_t col = 0)
 }
 
 // Peer row pointer — single-shot decode via the per-(dev,pool) arena-base table; never
-// reads the remote descriptor. Uniform work-slab size (SLAB_ROWS) makes it pure arithmetic.
+// reads the remote descriptor. This 5a slice allocates work slabs as full BUFFER_SIZE
+// (N_ROWS_BUFFER-row) slices, so the peer stride is N_ROWS_BUFFER — NOT the design-target
+// SLAB_ROWS (that stride returns when true small slabs land; issues #30/#31, #43).
 __device__ inline float* ResolvePeerWorkRowPtr(BlockRef ref, uint32_t col = 0)
 {
     if (ref.device_id >= N_DEVICES) return nullptr;
     float* peer_base = d_config.peer_work_arena[ref.device_id];
     if (peer_base == nullptr) return nullptr;
     return SubstratePeerRowPtr(peer_base, ref.dblock_id, ref.row_id,
-                               (uint32_t)SLAB_ROWS, (uint32_t)TOKEN_COL_CAP, col);
+                               (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, col);
+}
+
+// ---- Step 4.5 peer work sidecar decode (issues #30/#31) — same single-shot rule. ----
+// Sidecar arenas are row-parallel with a uniform N_BATCH_ROW rows-per-slab stride (#43).
+
+__device__ inline DestRoute* ResolvePeerWorkDestRoute(BlockRef ref)
+{
+    if (ref.device_id >= N_DEVICES) return nullptr;
+    DestRoute* base = d_config.peer_work_dest_route[ref.device_id];
+    if (base == nullptr) return nullptr;
+    return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
+}
+
+__device__ inline TokenId* ResolvePeerWorkTokenId(BlockRef ref)
+{
+    if (ref.device_id >= N_DEVICES) return nullptr;
+    TokenId* base = d_config.peer_work_tokenid[ref.device_id];
+    if (base == nullptr) return nullptr;
+    return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
+}
+
+__device__ inline uint8_t* ResolvePeerWorkValid(BlockRef ref)
+{
+    if (ref.device_id >= N_DEVICES) return nullptr;
+    uint8_t* base = d_config.peer_work_valid[ref.device_id];
+    if (base == nullptr) return nullptr;
+    return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
+}
+
+__device__ inline ContribCount* ResolvePeerWorkContrib(BlockRef ref)
+{
+    if (ref.device_id >= N_DEVICES) return nullptr;
+    ContribCount* base = d_config.peer_work_contrib[ref.device_id];
+    if (base == nullptr) return nullptr;
+    return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
 }
 
 // Weight resolver contract (§3e, D1.9). Stub in Step 1 — the loader/manifest fills the real

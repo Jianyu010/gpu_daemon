@@ -108,6 +108,10 @@ enum class BlockClass : uint16_t { Legacy = 0, TestA = 1, TestB = 2 };
 // Step.flags bits (bit0/bit1 active in Step 2; rest reserved for 5b predicate-ref etc.).
 static const uint8_t STEP_FLAG_TERMINAL      = 0x1u;  // produced block is not re-queued into the program
 static const uint8_t STEP_FLAG_TERMINAL_META = 0x2u;  // sink claimed from the host-output (pinned-DRAM) pool
+// Step 4.5 (issue #35, pull-forward #1): this step's SOP is a device-leaving boundary.
+// Known at model registration (deployment strategy fixes the boundary); the Mode-P
+// detector keys on it — admit the next batch at the leaving boundary, never at return.
+static const uint8_t STEP_FLAG_DEVICE_BOUNDARY = 0x4u;
 
 struct Step {
     BlockClass node_kind;   // SOP key (= old BlockClass / pipeline node kind)
@@ -169,7 +173,11 @@ enum class OutputPcPolicy : uint8_t {
 // Recombine rule (Combine-like SOPs; 5b wires first clients). Reserved-inert in 5a.
 enum class CombineKeyRule : uint8_t { SeqKey = 0, TileKey = 1 };
 enum class CombineOp      : uint8_t { Sum = 0, WeightedSum = 1, SliceAssembleThenSum = 2 };
-enum class EmitRule       : uint8_t { EmitForwardBlock = 0 };  // dest addressing is DestRoute, not an emit kind
+enum class EmitRule       : uint8_t {
+    EmitForwardBlock = 0,   // whole-window fire: counters==K over whole blocks (5a default)
+    EmitPerSequence  = 1,   // Step 4.5 #34: ReadyEmitSelector — consume-on-arrival window sink,
+                            //   per-sequence cohort emit (ContribCount + TokenId.seq_rows gates)
+};
 
 struct CombineRule {
     CombineKeyRule key_rule;
@@ -213,8 +221,10 @@ struct SopLookup {
 // prebuilt hook via SelectTileHook (sop_registry.cuh); 5b promotes this id space to a
 // registered callback table with the generic driver loop unchanged.
 enum class TileHookId : uint8_t {
-    Unavailable = 0,   // explicit deferred/unavailable result — never silent success
-    Single2D    = 1,   // Single fetch + SingleSink: the lifted legacy 2-D tiler
+    Unavailable       = 0,   // explicit deferred/unavailable result — never silent success
+    Single2D          = 1,   // Single fetch + SingleSink: the lifted legacy 2-D tiler
+    BulkByDevice2D    = 2,   // Single fetch + BulkByDevice: static row fanout
+    GatherByKeyWindow2D = 3, // GatherByKeyWindow + SingleSink: fixed-count combine
 };
 
 #ifdef TAPID_TEST_PIPELINE_TRACE
@@ -227,7 +237,16 @@ enum class TraceEvent : uint8_t {
     BudgetShrink,       // suffix drop returned capacity while the ReservedSet stayed bound
     BudgetRelease,      // terminal/error released the bound ReservedSet
     ReservedSetClaim,   // bound ReservedSet was claimed at admission
-    ReservedSetDrop     // one or more reserved slabs entered B_DROPPED/final release
+    ReservedSetDrop,    // one or more reserved slabs entered B_DROPPED/final release
+    // Step 4.5 boundary/lineage events (issue #32). src_device/dst_device carry the hop;
+    // batch_id carries the traveling label (request_id == TokenId.seq_id today).
+    BoundaryLeave,      // sender SBW published a remote reception block (per destination)
+    BoundaryArrive,     // receiver JobIssuer claimed a landed reception block as a source
+    Terminal,           // SBW published a terminal output (RemoteTerminal when the batch landed here)
+    IssueFail,          // debug: an issue attempt released its claims and will retry
+    ParkPublish,        // debug: SBW park/flip published a block (sink_dblock, pc_out = its pc)
+    ReadyEmit           // #34: per-sequence cohort emitted from a combine window
+                        //   (batch_id = seq_id, source_dblock = window sink, sink_dblock = emit block)
 };
 
 struct IssueTraceRecord {
@@ -246,6 +265,10 @@ struct IssueTraceRecord {
     uint32_t reserve_peak;   // suffix-max peak charged/released for this batch/frontier
     uint32_t free_before;    // work-pool free counter before budget event; 0xFFFFFFFF for pure Issue
     uint32_t free_after;     // work-pool free counter after budget event; 0xFFFFFFFF for pure Issue
+    // Step 4.5 lineage fields (issue #32): valid on Boundary*/Terminal events; 0xFF otherwise.
+    uint8_t  src_device;     // hop source (logical id)
+    uint8_t  dst_device;     // hop destination (logical id)
+    uint8_t  _lin_pad[2];
 };
 
 static const uint32_t N_TRACE = 4096;
@@ -437,7 +460,13 @@ struct DestRoute {
 struct TokenId {                     // per-row logical identity — TRAVELS with the row (disaggregation/AFD; D1.8)
     uint64_t seq_id;                 // globally unique sequence id
     uint32_t pos;                    // position within the sequence (RoPE / mask / reassembly)
+    uint32_t seq_rows;               // D1.8 amendment (#34): rows this sequence contributes in THIS
+                                     //   submission window — the per-sequence re-gather gate unit
+                                     //   (seq ready <=> ready_rows == seq_rows). NOT the logical
+                                     //   conversation length (pos serves that axis). Fills the old
+                                     //   align-8 pad: sizeof stays 16, arenas/strides unchanged.
 };
+static_assert(sizeof(TokenId) == 16, "TokenId ABI: seq_rows fills the align-8 pad (D1.8/#34)");
 
 struct ContribCount {                // per-row (per-token) Recombine completion counter (D1.15). NOT a retained
     uint16_t expected;               //   anchor — just a counter: token done <=> arrived == expected.
@@ -477,6 +506,17 @@ struct DataBlock {
     //   under ONE index. Enumerate sidecars via a substrate-owned registry so a new sidecar auto-participates
     //   with no WorkerOp edit. See IMPLEMENT_step1 §R4.
     uint32_t   n_rows_meta{0};       // valid length for row-parallel dest_route/token_id/contrib_count(/valid) arrays
+
+    // Step 4.5 (issues #30/#31): reception-ring ownership. 0xFFFFFFFF = normal work block.
+    // Otherwise: this block is a carved recv-ring slot fed by sender device `recv_src_device`;
+    // local clean-claim paths skip it; release returns it to the ring (release-counter bump),
+    // never to the local work budget. Functions like a terminal block, just on HBM.
+    uint32_t   recv_src_device{0xFFFFFFFFu};
+
+    // Step 4.5 (#34): combine-window RETAINED sink (Step-2 §5.9 retained-sink realization).
+    // Never enters a batch ledger, never published by SBW, survives across consume/emit
+    // firings; owned by the JobIssuer's window bookkeeping until the window closes.
+    uint8_t    retained_sink{0u};
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};
@@ -664,13 +704,14 @@ struct ScoreBoard {
     DataBlock* input;  // to be cleaned when jobs are all finished
     DataBlock* output; // to be used in ScoreBoardWatcher
     ReservedSet reserved_set{}; // Step 2: linear work-pool ownership ledger for a bound pipeline
-    // RESERVED (inert until 5b) — MoE dispatch destination table. Batch-scoped {device -> reception
-    // BlockRef}: JobIssuer claims one reception block per SOP-declared dest device and stamps it here at
-    // issue; workers index by lookup(expert->device) and WriteRemote at a static offset; this (sending)
-    // device's SBW flips each used entry B_READY on local completion (sender-local, zero remote atomics).
-    // Lives here (batch-scoped), NOT on Job, to avoid duplicating |dests| refs per JobQueue slot.
-    // Wired by the 5b dispatch SOP — see doc/.../phase5b/DESIGN_moe_dispatch_combine.md.
-    //   DataBlock* recv_blocks[N_DEVICES]{};   uint32_t n_recv{0};
+    DataBlock* input_blocks[MAX_JOB_INPUTS]{}; // GatherByKeyWindow source set; input is slot 0
+    uint8_t n_input_blocks{0};
+    DataBlock* recv_blocks[N_DEVICES]{};       // BulkByDevice destination table; output is slot 0
+    // Step 4.5 (issues #30/#31): logical refs for the destination table so workers build
+    // out_refs without dereferencing a remote descriptor (single-shot peer decode rule).
+    // Local Tier-1 fanout keeps device_id == self; remote entries carry the peer id.
+    BlockRef recv_refs[N_DEVICES]{};
+    uint32_t n_recv{0};
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 };

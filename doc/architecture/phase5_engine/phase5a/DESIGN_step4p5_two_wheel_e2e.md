@@ -100,6 +100,14 @@ its shape has survived a real consumer. Five components:
 - **`SlowIdentity`** WorkerOP: calibrated-spin identity body (configurable µs). Creates READY-frontier
   churn for the Mode-T drain-order assert (§2.6) and per-device completion skew for Tier-3
   heterogeneous-completion tests.
+- **`DelayConfig` for `SlowIdentity`:** delay is selected from public stage parameters plus the travelling
+  row identity, not from hidden scheduler state. The test profile supports `{by_device, by_seq, by_row,
+  by_token_pos}` with millisecond-scale waits so a batch can contain drastically different sequence
+  lengths and intentionally staggered tokens. Canonical re-batch profile: short sequences route only
+  through fast rows; a long sequence has one or more token rows routed through `SlowIdentity(ms=slow)`;
+  another mixed sequence shares the same recombine sink to prove the ready selector is per-sequence, not
+  per-`DataBlock`. Delay is deterministic from `(seq_id, row, token_pos, dst_device)` so assertions never
+  depend on wall-clock ordering; traces assert the resulting frontier order.
 - **SBW parallel-check candidate:** have SBW check each ScoreBoard by thread rather than thread-0
   iterating over all of them. Perf investigation — measure the thread-0 loop under the Tier-1 load
   first, then decide.
@@ -162,6 +170,12 @@ Two phases:
 **(a)** static fan-out, every device used, fixed expected counts (dodges M3 dynamic
 `stage_jobs_expected`); **(b)** a **zero-row destination** — must be an explicit null/unused output
 ref, never `expected == finished == 0` cleanup (the design's forbidden case).
+The mandatory ragged corpus contains at least three simultaneously admitted batches:
+`SeqSpec{101, 1}`, `SeqSpec{202, tile-1}`, `SeqSpec{303, 3*tile+1}` plus a shuffled follow-up batch.
+`DelayConfig` pins one row of seq 303 and one row of seq 202 to the slow branch, while seq 101 stays
+fast. Assertions: seq 101 may terminal-publish first; fast rows from seq 303 may advance inside the
+window; seq 303's final sequence output waits for its slow row; and the mixed recombine block never
+fires as a whole block just because one sequence is complete.
 Oracle: `out[row] = k·f(req,row,col) + Σ device_tags(row)`; landing table; budget restoration;
 zero-remote-atomics trace assert.
 

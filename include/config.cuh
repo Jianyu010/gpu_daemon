@@ -53,8 +53,29 @@ static const size_t N_TERMINAL            = N_TOKEN_BUFFER;                 // t
 // Step-1 legacy carve: work blocks stay batch-sized (BUFFER_SIZE) so existing multi-stage
 // pipelines keep full-size intermediates. Real small-slab (SLAB_ROWS) sizing + larger
 // N_WORK_SLABS for the MoE profile land with the per-SOP block-set claim (Step 2/3).
+// Test-config knob (issue #37, DESIGN_step4p5 §2.5): multi-frontier tests need >= 2 concurrent
+// batch reservations; production default stays MAX_BARRIER_FREE_DEPTH + 1.
+#ifdef TAPID_TEST_WORK_SLABS
+static const size_t N_WORK_SLABS          = TAPID_TEST_WORK_SLABS;
+#else
 static const size_t N_WORK_SLABS          = MAX_BARRIER_FREE_DEPTH + 1;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
+#endif
 static const size_t TOKEN_COL_CAP         = EXPERT_DIM_1;                  // fixed physical row stride (allocated col width)
+
+// --- Phase 5a Step 4.5: cross-device reception rings (issues #30/#31) ---
+// Each device carves N_RECV_RING_DEPTH reception blocks PER SENDER device, appended
+// AFTER the locally claimable work slabs (dblock ids >= N_WORK_SLABS). They are scanned
+// by the JobIssuer READY-frontier walk like any work block, but excluded from local
+// clean-claim paths and from the work_pool_free budget (Step-2 boundary-budget freeze:
+// cross-device budget = recv-ring depth with a sender-local mirror, zero remote atomics).
+// Depth invariant (issues #31/#34/#45): a combine-gather PARKS a landed ring slot until
+// its cross-ring siblings arrive, so depth must be >= the budget-admitted concurrent
+// fan-out batches (N_WORK_SLABS / per-batch reserve peak), else FIFO slot waits can form
+// a cross-ring cycle. The structural fix — receiver-side re-gather freeing reception
+// slots at arrival — is the #34 ReadyEmitSelector substrate; until then depth covers it.
+static const size_t N_RECV_RING_DEPTH     = 4;                              // per (receiver, sender) ring depth
+static const size_t N_RECV_SLABS          = N_DEVICES * N_RECV_RING_DEPTH;  // ring slots appended per device
+static const size_t N_WORK_POOL_TOTAL     = N_WORK_SLABS + N_RECV_SLABS;    // full work-pool descriptor count
 
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
