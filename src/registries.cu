@@ -91,6 +91,15 @@ bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose)
         if (verbose) printf("[tapid] REGISTER_SOP %s: multi-stage SOP needs n_pingpong >= 1 scratch\n", name);
         return false;
     }
+    // #34: an EmitPerSequence combine's consume firings run with an EMPTY ledger (the
+    // retained window sink is off-ledger and the arrival is ring capacity), so ping-pong
+    // scratch has nowhere to come from — a declared n_pingpong would retry forever at
+    // ClaimScratchFromReserved. Reject at registration, never at runtime.
+    if (s.has_combine != 0u && s.combine_rule.emit == EmitRule::EmitPerSequence &&
+        s.n_pingpong != 0u) {
+        if (verbose) printf("[tapid] REGISTER_SOP %s: EmitPerSequence combine must declare n_pingpong == 0 (consume firings own no ledger scratch)\n", name);
+        return false;
+    }
     const uint32_t fanout_sinks =
         (s.fanout == FanoutRule::BulkByDevice)
             ? ((s.combine_rule.expected_static != 0u)

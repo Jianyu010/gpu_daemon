@@ -696,7 +696,6 @@ struct CombineWindow {
     uint32_t   cursor;                   // rows placed (seq bases allocated from here)
     uint32_t   n_seqs;
     uint32_t   n_emitted;
-    uint32_t   emit_seq;                 // seq slot being emitted while WIN_EMIT
     // in_flight: WIN_CONSUME/WIN_EMIT set by JobIssuer at issue; cleared to WIN_FREE by
     // SBW when the corresponding batch completes (device-scope handshake).
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_flight;
@@ -757,7 +756,6 @@ __device__ CombineWindow* OpenCombineWindow(uint32_t pc)
     free_slot->cursor = 0u;
     free_slot->n_seqs = 0u;
     free_slot->n_emitted = 0u;
-    free_slot->emit_seq = 0u;
     free_slot->in_flight.store(WIN_FREE, cuda::memory_order_release);
     return free_slot;
 }
@@ -829,14 +827,22 @@ __device__ bool PlaceArrivalRows(CombineWindow* win, DataBlock* arrival, uint16_
     }
     if (win->cursor > win->sink->token_row_n) win->sink->token_row_n = win->cursor;
 #ifdef TAPID_TEST_PIPELINE_TRACE
-    printf("[gpu%u] win pc=%u consumed req=%llu rows=%u -> nseqs=%u",
-           d_config.self_device_id, win->pc,
-           (unsigned long long)arrival->request_id, n, win->n_seqs);
-    for (uint32_t i = 0; i < win->n_seqs; i++) {
-        printf(" [seq %llu ready %u/%u%s]", (unsigned long long)win->seq_ids[i],
-               win->seq_ready[i], win->seq_rows[i], win->seq_emitted[i] ? " EMITTED" : "");
+    // Rate-limited window-state debug: fine for the Step-4.5 gates; a real 5b per-seq
+    // workload would otherwise print once per contribution block.
+    {
+        static __device__ uint32_t s_place_log = 0u;
+        if ((s_place_log++ % 64u) < 8u) {
+            printf("[gpu%u] win pc=%u consumed req=%llu rows=%u -> nseqs=%u",
+                   d_config.self_device_id, win->pc,
+                   (unsigned long long)arrival->request_id, n, win->n_seqs);
+            for (uint32_t i = 0; i < win->n_seqs; i++) {
+                printf(" [seq %llu ready %u/%u%s]", (unsigned long long)win->seq_ids[i],
+                       win->seq_ready[i], win->seq_rows[i],
+                       win->seq_emitted[i] ? " EMITTED" : "");
+            }
+            printf("\n");
+        }
     }
-    printf("\n");
 #endif
     return true;
 }

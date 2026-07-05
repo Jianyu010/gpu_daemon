@@ -34,7 +34,7 @@ Step 4.5 must dogfood what exists and name the missing hooks honestly.
 
 | Surface | Current symbol | Step 4.5 use | Required delta |
 |---|---|---|---|
-| WorkerOP SDK | `include/tapid/worker_op.cuh`: `TileCtx`, `KernelDescriptor`, `REGISTER_WORKER_OP` | `StageAffineTag`, `SlowIdentity`, `RouteByRule`, `RegroupLocal`, `DeviceTag`, `SumCombineBySeq` bodies | `emit_row` now materializes local WriteLocal rows; WriteRemote inline/staged branches remain Tier-2 work |
+| WorkerOP SDK | `include/tapid/worker_op.cuh`: `TileCtx`, `KernelDescriptor`, `REGISTER_WORKER_OP` | `StageAffineTag`, `SlowIdentity`, `RouteByRule`/`RouteByMask`, `RegroupLocal`, `DeviceTag`, `SumCombineBySeq`, `AccumulateByRoute`/`EmitCohort` bodies | `emit_row` materializes WriteLocal AND WriteRemote inline-P2P rows (+ContribCount stamp); staged-DMA arm rides #30 |
 | SOP SDK | `include/tapid/sop.cuh`: `REGISTER_SOP` with `SOP` POD from `buffer_types.cuh` | all test node kinds registered from `tests/wheel_e2e_sops.cu` | Add stable test `BlockClass` ids or local cast constants guarded by source contracts |
 | Pipeline helper | `include/tapid/pipeline.cuh`: `tapid::PipelineBuilder` | test programs built with `set_entry_pc().add_flat_tail()` | No new builder name; do not write `PipelineProgramBuilder` |
 | Existing trace | `TraceEvent` behind `TAPID_TEST_PIPELINE_TRACE` | issue/admit/release ordering, boundary lineage, `ReadyEmit` cohorts | Current ABI is enough for Step 4.5; #32 remains strict schema cleanup |
