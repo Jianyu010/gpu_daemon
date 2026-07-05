@@ -11,9 +11,8 @@
 //        no-starvation drain), Mode L traced single-batch contiguity; budgets restored.
 //   T1.4 pipeline concurrency — budget-ledger concurrency ceiling under one active
 //        program; quiesced program swap.
-//   T1.2 local dispatch–combine — LAST: FanoutRule::BulkByDevice is issue #31 /
-//        emit_row WriteLocal is issue #30; until they land the JobIssuer refuses the
-//        SOP (daemon-stopping), so this subtest documents the gap as [BLOCKED].
+//   T1.2 local dispatch–combine — BulkByDevice k=2 WriteLocal, regroup,
+//        branch sum, and terminal output checked by an exact oracle.
 //
 // Build: make wheel-e2e-test ARCH=sm_89 && ./build/wheel_e2e_test <gpu ids>
 // (single-shot nvcc, -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9)
@@ -183,6 +182,15 @@ static void t14_concurrency(HostScheduler& rt) {
                         r.round, (unsigned)r.event, r.pc, r.pc_out, r.batch_id, r.node_kind,
                         r.free_before, r.free_after);
         }
+        std::printf("    work-pool free now: %u / %u\n",
+                    rt.ReadAgentWorkPoolFree(0), (unsigned)N_WORK_SLABS);
+        for (uint32_t slab = 0; slab < (uint32_t)N_WORK_SLABS; slab++) {
+            const auto d = rt.ReadAgentWorkDebug(0, slab);
+            std::printf("    work[%u] st=%u pc=%u req=%llu epoch=%d rows=%u bound=%u\n",
+                        slab, (unsigned)d.status, d.pc,
+                        (unsigned long long)d.request_id, d.epoch_id,
+                        d.token_row_n, d.bound);
+        }
     }
 
     const auto tr = step45::read_trace_all(rt);
@@ -192,7 +200,19 @@ static void t14_concurrency(HostScheduler& rt) {
                 peak, cap, (unsigned)N_WORK_SLABS);
     g_score.report("T1.4c multi-frontier active (peak >= 2) within the budget cap (peak <= cap)",
                    peak >= 2u && peak <= cap);
-    g_score.report("T1.4d budget restored", step45::assert_budget_restored(rt));
+    const bool budget_ok = step45::assert_budget_restored(rt);
+    g_score.report("T1.4d budget restored", budget_ok);
+    if (!budget_ok && ok) {
+        std::printf("    work-pool free now: %u / %u\n",
+                    rt.ReadAgentWorkPoolFree(0), (unsigned)N_WORK_SLABS);
+        for (uint32_t slab = 0; slab < (uint32_t)N_WORK_SLABS; slab++) {
+            const auto d = rt.ReadAgentWorkDebug(0, slab);
+            std::printf("    work[%u] st=%u pc=%u req=%llu epoch=%d rows=%u bound=%u\n",
+                        slab, (unsigned)d.status, d.pc,
+                        (unsigned long long)d.request_id, d.epoch_id,
+                        d.token_row_n, d.bound);
+        }
+    }
 
     // Quiesced program swap: set_program quiesces admission + waits for drain by
     // contract; a batch after the swap must run the NEW program shape.
@@ -201,12 +221,28 @@ static void t14_concurrency(HostScheduler& rt) {
                        HostCommandResult::Ok);
     step45::BatchPlan post{8u, {step45::SeqSpec{1406u, 8u}}};
     step45::submit_plan(rt, post, kExpertHint);
-    g_score.report("T1.4f post-swap batch runs the new program (values exact)",
-                   step45::fetch_and_check_reverse("T1.4post", rt, post, kStraightStages,
-                                                   kFetchTimeout));
+    const bool post_ok = step45::fetch_and_check_reverse("T1.4post", rt, post,
+                                                         kStraightStages, kFetchTimeout);
+    g_score.report("T1.4f post-swap batch runs the new program (values exact)", post_ok);
+    if (!post_ok) {
+        for (const auto& r : step45::read_trace_all(rt)) {
+            std::printf("    round=%u ev=%u pc=%u pc_out=%u batch=%u kind=%u free=%u->%u\n",
+                        r.round, (unsigned)r.event, r.pc, r.pc_out, r.batch_id, r.node_kind,
+                        r.free_before, r.free_after);
+        }
+        std::printf("    work-pool free now: %u / %u\n",
+                    rt.ReadAgentWorkPoolFree(0), (unsigned)N_WORK_SLABS);
+        for (uint32_t slab = 0; slab < (uint32_t)N_WORK_SLABS; slab++) {
+            const auto d = rt.ReadAgentWorkDebug(0, slab);
+            std::printf("    work[%u] st=%u pc=%u req=%llu epoch=%d rows=%u bound=%u\n",
+                        slab, (unsigned)d.status, d.pc,
+                        (unsigned long long)d.request_id, d.epoch_id,
+                        d.token_row_n, d.bound);
+        }
+    }
 }
 
-// ---------------- T1.2 (LAST — daemon-stopping until #30/#31 land) ----------------
+// ---------------- T1.2 ----------------
 
 static void t12_local_dispatch(HostScheduler& rt) {
     std::printf("-- T1.2 local dispatch-combine (BulkByDevice via WriteLocal) --\n");
@@ -219,14 +255,27 @@ static void t12_local_dispatch(HostScheduler& rt) {
     step45::submit_plan(rt, p, kExpertHint);
     std::vector<float> got = rt.FetchResult(1203u, std::chrono::milliseconds(30000));
 
-    if (got.empty()) {
-        // JobIssuer refuses BulkByDevice/GatherByKeyWindow (TileHookId::Unavailable)
-        // until the Step-4.5 movement infrastructure lands.
-        g_score.report_blocked("T1.2b dispatch-combine oracle", "issues #30/#31/#34");
-    } else {
-        // Once #30/#31/#34 land: out = 2*f + tags (k=2 combine) — wire the exact
-        // oracle here (landing table + combine sum), then drop the BLOCKED path.
-        g_score.report("T1.2b dispatch-combine result arrived (oracle wiring pending)", false);
+    g_score.report("T1.2b k=2 local dispatch/regroup/combine exact",
+                   step45::expect_local_dispatch_combine_rows("T1.2", got, p, p.seqs.back(), 2u));
+    const bool budget_ok = step45::assert_budget_restored(rt);
+    g_score.report("T1.2c budget restored", budget_ok);
+    if (!budget_ok) {
+        for (const auto& r : step45::read_trace_all(rt)) {
+            std::printf("    round=%u ev=%u pc=%u pc_out=%u batch=%u kind=%u "
+                        "src=%u sink=%u free=%u->%u reserve=%u\n",
+                        r.round, (unsigned)r.event, r.pc, r.pc_out, r.batch_id, r.node_kind,
+                        r.source_dblock, r.sink_dblock, r.free_before, r.free_after,
+                        r.reserve_peak);
+        }
+        std::printf("    work-pool free now: %u / %u\n",
+                    rt.ReadAgentWorkPoolFree(0), (unsigned)N_WORK_SLABS);
+        for (uint32_t slab = 0; slab < (uint32_t)N_WORK_SLABS; slab++) {
+            const auto d = rt.ReadAgentWorkDebug(0, slab);
+            std::printf("    work[%u] st=%u pc=%u req=%llu epoch=%d rows=%u bound=%u\n",
+                        slab, (unsigned)d.status, d.pc,
+                        (unsigned long long)d.request_id, d.epoch_id,
+                        d.token_row_n, d.bound);
+        }
     }
 }
 
@@ -362,7 +411,7 @@ int main(int argc, char** argv) {
     t11_straight(rt);
     t13_frontier_modes(rt);
     t14_concurrency(rt);
-    t12_local_dispatch(rt);   // keep LAST: refusal path stops the daemons
+    t12_local_dispatch(rt);
 
     rt.Shutdown();
     std::printf("=== wheel e2e gate: %d passed, %d failed, %d blocked ===\n",

@@ -25,11 +25,12 @@
 // ResultStore
 // ============================================================
 
-void ResultStore::Put(uint64_t request_id, std::vector<float> result)
+void ResultStore::Put(uint64_t request_id, std::vector<float> result,
+                      std::vector<TokenId> token_ids)
 {
     {
         std::lock_guard<std::mutex> lk(mu_);
-        store_[request_id] = std::move(result);
+        store_[request_id] = Entry{std::move(result), std::move(token_ids)};
     }
     cv_.notify_all();
 }
@@ -42,9 +43,26 @@ std::vector<float> ResultStore::Fetch(uint64_t request_id,
         return store_.count(request_id) != 0;
     });
     if (!ok) return {};
-    std::vector<float> result = std::move(store_.at(request_id));
+    std::vector<float> result = std::move(store_.at(request_id).payload);
     store_.erase(request_id);
     return result;
+}
+
+bool ResultStore::FetchWithTokenIds(uint64_t request_id,
+                                    std::chrono::milliseconds timeout,
+                                    std::vector<float>& payload,
+                                    std::vector<TokenId>& token_ids)
+{
+    std::unique_lock<std::mutex> lk(mu_);
+    bool ok = cv_.wait_for(lk, timeout, [&] {
+        return store_.count(request_id) != 0;
+    });
+    if (!ok) return false;
+    Entry e = std::move(store_.at(request_id));
+    store_.erase(request_id);
+    payload   = std::move(e.payload);
+    token_ids = std::move(e.token_ids);
+    return true;
 }
 
 // ============================================================
@@ -187,7 +205,20 @@ void DeviceAgent::MonitorAndMoveDataToHost()
         for (auto& this_to : h_tob_) {
             if (this_to->status.load(cuda::memory_order_acquire) == B_READY) {
                 this_to->status.store(B_INUSE, cuda::memory_order_release);
-                MoveDataToHost(this_to->matrix, BUFFER_SIZE, this_to->request_id);
+                // Issue #29: read the terminal TokenId sidecar FIRST so the single Put
+                // publishes payload + witness atomically (no fetcher wake-up window).
+                std::vector<TokenId> ids;
+                if (this_to->token_id != nullptr) {
+                    const uint32_t n = std::min(this_to->token_row_n, this_to->n_rows_meta);
+                    if (n > 0u) {
+                        ids.resize(n);
+                        cudaMemcpy(ids.data(), this_to->token_id, (size_t)n * sizeof(TokenId),
+                                   cudaMemcpyDeviceToHost);
+                        cudaMemset(this_to->token_id, 0, (size_t)n * sizeof(TokenId));
+                    }
+                }
+                MoveDataToHost(this_to->matrix, BUFFER_SIZE, this_to->request_id,
+                               std::move(ids));
                 SubstrateReleaseToCleaned(this_to);
             }
         }
@@ -195,7 +226,8 @@ void DeviceAgent::MonitorAndMoveDataToHost()
     }
 }
 
-void DeviceAgent::MoveDataToHost(float* src, size_t buf_size, uint64_t request_id)
+void DeviceAgent::MoveDataToHost(float* src, size_t buf_size, uint64_t request_id,
+                                 std::vector<TokenId> token_ids)
 {
     const size_t n_elements = N_TOKEN_BUFFER * EXPERT_DIM_0;
     std::vector<float> result(n_elements);
@@ -203,7 +235,7 @@ void DeviceAgent::MoveDataToHost(float* src, size_t buf_size, uint64_t request_i
     cudaMemset(src, 0, buf_size);   // recycle before Put — buffer safe to reuse
 
     if (result_store_) {
-        result_store_->Put(request_id, std::move(result));
+        result_store_->Put(request_id, std::move(result), std::move(token_ids));
     }
 }
 
@@ -315,6 +347,14 @@ std::vector<float> HostScheduler::FetchResult(uint64_t request_id,
                                                std::chrono::milliseconds timeout)
 {
     return result_store_.Fetch(request_id, timeout);
+}
+
+bool HostScheduler::FetchResultWithTokenIds(uint64_t request_id,
+                                            std::vector<float>& payload,
+                                            std::vector<TokenId>& token_ids,
+                                            std::chrono::milliseconds timeout)
+{
+    return result_store_.FetchWithTokenIds(request_id, timeout, payload, token_ids);
 }
 
 // ============================================================

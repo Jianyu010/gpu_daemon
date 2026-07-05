@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 sdk_tu=tests/wheel_e2e_sops.cu
 harness=tests/tapid_e2e_harness.cuh
 test_tu=tests/wheel_e2e_test.cu
+movement_tu=tests/movement_e2e_test.cu
 
 fail=0
 check() {
@@ -44,11 +45,14 @@ check "harness has the exact-payload generator"       grep -q 'inline float payl
 check "harness has ExpectClose-style tolerance hook"  grep -q 'expect_close' "$harness"
 check "harness asserts are trace-based"               grep -q 'IssueTraceRecord' "$harness"
 
-# Test binary: keeps the daemon-stopping subtest last and documents blocked issues.
-check "T1.2 documents blocked core issues"            grep -q 'report_blocked' "$test_tu"
+# Test binary: T1.2 is an exact local dispatch/regroup/combine oracle, no blocked path.
+check "T1.2 has exact local dispatch-combine oracle"  grep -q 'expect_local_dispatch_combine_rows' "$test_tu"
+check "movement T2.0 probes P2P matrix"               grep -q 'cudaDeviceCanAccessPeer' "$movement_tu"
+check "movement T2.0 selects transport branch"        grep -q 'transport_branch' "$movement_tu"
 
 # Build wiring.
 check "Makefile has wheel-e2e-test target"            grep -q '^wheel-e2e-test:' Makefile
+check "Makefile has movement-e2e-test target"         grep -q '^movement-e2e-test:' Makefile
 check "Makefile has step4p5 source-contract target"   grep -q '^test-phase5a-step4p5-source-contracts:' Makefile
 
 if [ "$fail" -eq 0 ]; then

@@ -74,8 +74,9 @@ static SetProgramPayload make_program_step3() {
     return bld.build();
 }
 
-// Gate D --unsupported: entry at the reserved-fetch kind (GatherByKeyWindow is a
-// declaration tag in 5a): loads fine, JobIssuer must refuse to RUN it.
+// Gate D --unsupported: entry at an unsupported mixed gather/scatter shape. The
+// narrow Step-4.5 BulkByDevice and fixed-count GatherByKeyWindow hooks are live;
+// LocalScatter remains a declaration tag here.
 static SetProgramPayload make_program_reserved_entry() {
     Step steps[2] = {};
     steps[0].node_kind = (BlockClass)4;     steps[0].layer_idx = 0; steps[0].next_pc = 1;
@@ -153,10 +154,14 @@ static void gate_h() {
     }
 
     // H6: closed hook-id selection (host-callable half of the device dispatch).
-    report("H6 SelectTileHook: Single/SingleSink→Single2D; reserved shapes→Unavailable",
+    report("H6 SelectTileHook: Step-4.5 hooks live; LocalScatter remains unavailable",
            SelectTileHook(FetchRule::Single, FanoutRule::SingleSink) == TileHookId::Single2D &&
+           SelectTileHook(FetchRule::Single, FanoutRule::BulkByDevice) ==
+               TileHookId::BulkByDevice2D &&
+           SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::SingleSink) ==
+               TileHookId::GatherByKeyWindow2D &&
            SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::LocalScatter) == TileHookId::Unavailable &&
-           SelectTileHook(FetchRule::Single, FanoutRule::BulkByDevice) == TileHookId::Unavailable);
+           SelectTileHook(FetchRule::Single, FanoutRule::LocalScatter) == TileHookId::Unavailable);
 
     // H7: descriptor ABI stays POD / static-table friendly.
     report("H7 SOP/Job ABI static bounds",
@@ -515,8 +520,8 @@ static void gate_f(HostScheduler& scheduler, int gpu0)
 // Gate D — one daemon-stopping error case per PROCESS (Termination sets the stop
 // flag), so the two runtime failure modes are selected by invocation:
 //   default        → D1: node_kind with NO registered SOP (D_SOP_NOT_AVAILABLE)
-//   --unsupported  → D2: registered SOP declaring a reserved 5a capability
-//                        (GatherByKeyWindow) — must be an explicit refusal
+//   --unsupported  → D2: registered SOP declaring a still-reserved capability
+//                        (LocalScatter) — must be an explicit refusal
 //                        (D_SOP_UNSUPPORTED), never silent success (D3.4).
 // Run BOTH on the node:  ./build/sop_test 0 1 2  &&  ./build/sop_test 0 1 2 --unsupported
 static void gate_d(HostScheduler& scheduler, bool unsupported_mode) {

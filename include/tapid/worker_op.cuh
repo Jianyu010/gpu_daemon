@@ -23,6 +23,7 @@
 #include "config.cuh"
 #include "buffer_types.cuh"
 #include "auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
+#include "data_substrate.cuh"
 #include "tapid/registry.cuh"
 
 namespace tapid {
@@ -46,11 +47,18 @@ struct TileCtx {
     BlockRef out_refs[N_DEVICES];
     DestRoute* route_out;
     const DestRoute* route_in[MAX_JOB_INPUTS];
+    // Step 4.5 (#38): travelling TokenId sidecars — sources in, primary sink out.
+    // emit_row copies token_in_[0][row] with the payload so identity travels the hop.
+    const TokenId* token_in_[MAX_JOB_INPUTS];
+    TokenId* token_out_;
     uint8_t* valid;
     uint8_t  n_in;
     uint8_t  n_wt;
     uint8_t  transpose_b;
     uint8_t  stage_idx;
+    // Step 4.5: the executing device's logical id (public — a DeviceTag-style body may
+    // stamp a device-distinct path tag so misroutes are never silently correct).
+    uint32_t device_id;
     // Issue #33: the stage's raw KernelParams, so registered bodies can read
     // op-specific parameter words (e.g. SlowIdentity's DelayConfig via params.comm)
     // without any scheduler-only side channel.
@@ -74,10 +82,56 @@ struct TileCtx {
                    ? route_in[in_idx][row]
                    : DestRoute{};
     }
-    __device__ void emit_row(BlockRef /*dst_ref*/, uint32_t row, DestRoute r) const
+    __device__ void emit_row(BlockRef dst_ref, uint32_t row, DestRoute r) const
     {
-        set_route(row, r);
-        if (valid != nullptr) valid[row] = 1u;
+        bool emitted = false;
+        if (dst_ref.pool_id == POOL_WORK &&
+            dst_ref.device_id == d_config.self_device_id) {
+            // WriteLocal branch (Tier 1): destination descriptor is local.
+            DataBlock* dst = ResolveBlockMeta(dst_ref);
+            if (dst != nullptr && dst->matrix != nullptr && in_[0] != nullptr) {
+                for (uint32_t c = col_beg; c < col_end; c++) {
+                    dst->matrix[(uint64_t)row * out_stride + c] =
+                        in_[0][(uint64_t)row * in_stride + c];
+                }
+                if (dst->dest_route != nullptr && row < dst->n_rows_meta) dst->dest_route[row] = r;
+                if (dst->token_id != nullptr && token_in_[0] != nullptr && row < dst->n_rows_meta)
+                    dst->token_id[row] = token_in_[0][row];   // #38: identity travels the hop
+                if (dst->valid != nullptr && row < dst->n_rows_meta) dst->valid[row] = 1u;
+                emitted = true;
+            }
+        } else if (dst_ref.pool_id == POOL_WORK &&
+                   dst_ref.device_id < (uint32_t)N_DEVICES) {
+            // WriteRemote inline-P2P branch (issue #30, DESIGN_step4p5 §2.7): a peer
+            // address is just an address — pure arena arithmetic, no remote descriptor
+            // read. Publication ordering is owned by the sender SBW (system fence +
+            // remote B_READY flip after finished == expected); rows here are plain stores.
+            BlockRef row_ref = dst_ref;
+            row_ref.row_id = row;
+            // Slab base (row 0) + the SAME packed out_stride the local branch uses via
+            // dst->matrix — payload rows are stored packed at the stage's logical width,
+            // not at token_col_cap, on every hop (local/remote must agree).
+            BlockRef base_ref = dst_ref;
+            base_ref.row_id = 0u;
+            float* dst_base = ResolvePeerWorkRowPtr(base_ref, 0);
+            if (dst_base != nullptr && in_[0] != nullptr) {
+                for (uint32_t c = col_beg; c < col_end; c++) {
+                    dst_base[(uint64_t)row * out_stride + c] =
+                        in_[0][(uint64_t)row * in_stride + c];
+                }
+                DestRoute* pr = ResolvePeerWorkDestRoute(row_ref);
+                if (pr != nullptr) *pr = r;
+                TokenId* pt = ResolvePeerWorkTokenId(row_ref);
+                if (pt != nullptr && token_in_[0] != nullptr) *pt = token_in_[0][row];
+                uint8_t* pv = ResolvePeerWorkValid(row_ref);
+                if (pv != nullptr) *pv = 1u;
+                emitted = true;
+            }
+        }
+        if (!emitted) {
+            set_route(row, r);
+            if (valid != nullptr) valid[row] = 1u;
+        }
     }
 };
 
@@ -172,16 +226,29 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.weight_stride = ext.cols;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++)  ctx.in_[i] = j.in[i];
     for (uint32_t i = 0; i < MAX_JOB_WEIGHTS; i++) ctx.wt_[i] = j.wt[i];
-    for (uint32_t i = 0; i < N_DEVICES; i++) ctx.out_refs[i] = BlockRef{};
-    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) ctx.route_in[i] = nullptr;
+    for (uint32_t i = 0; i < N_DEVICES; i++) {
+        // Step 4.5 (#30/#31): destination refs come from the issue-time recv_refs table
+        // (JobIssuer resolved local slots AND remote ring slots there) — the worker never
+        // dereferences a remote descriptor. Local Tier-1 entries carry device_id == self.
+        ctx.out_refs[i] = (j.sb != nullptr && i < j.sb->n_recv)
+                              ? j.sb->recv_refs[i] : BlockRef{};
+    }
+    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
+        DataBlock* in_blk = (j.sb != nullptr && i < j.sb->n_input_blocks)
+                                ? j.sb->input_blocks[i] : nullptr;
+        ctx.route_in[i] = (in_blk != nullptr) ? in_blk->dest_route : nullptr;
+        ctx.token_in_[i] = (in_blk != nullptr) ? in_blk->token_id : nullptr;   // #38
+    }
     if (ctx.in_[0] == nullptr) ctx.in_[0] = j.input;   // legacy single-input alias
     ctx.out_        = j.output;
     ctx.route_out   = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->dest_route : nullptr;
+    ctx.token_out_  = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->token_id : nullptr;
     ctx.valid       = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->valid : nullptr;
     ctx.n_in        = (j.n_in > 0u) ? j.n_in : 1u;
     ctx.n_wt        = (j.n_wt > 0u) ? j.n_wt : d.n_weights;
     ctx.transpose_b = j.transpose_b;
     ctx.stage_idx   = j.stage_idx;
+    ctx.device_id   = d_config.self_device_id;
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
     return ctx;

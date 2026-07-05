@@ -82,7 +82,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.term_in_size          = N_TERMINAL;
         cfg.term_out_size         = N_TERMINAL;
         cfg.work_pool             = agents_[i]->GetDeviceWorkPool();
-        cfg.work_pool_size        = N_WORK_SLABS;
+        cfg.work_pool_size        = N_WORK_POOL_TOTAL;   // Step 4.5: local slabs + recv rings
         cfg.term_in_arena         = agents_[i]->GetTermInArena();
         cfg.term_out_arena        = agents_[i]->GetTermOutArena();
         cfg.work_arena            = agents_[i]->GetWorkArena();
@@ -94,6 +94,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.work_contrib          = agents_[i]->GetWorkContrib();     // R2 (inert)
         cfg.work_valid            = agents_[i]->GetWorkValid();       // R3 (inert)
         cfg.work_pool_free        = agents_[i]->GetDeviceWorkPoolFree();
+        cfg.recv_released         = agents_[i]->GetDeviceRecvReleased();  // Step 4.5 (#30/#31)
 #ifdef TAPID_TEST_PIPELINE_TRACE
         cfg.trace                 = agents_[i]->GetDeviceTraceRing();
 #endif
@@ -106,6 +107,15 @@ void HostScheduler::WireUpCrossDevicePointers()
             cfg.peer_term_in_arena[j]  = agents_[j]->GetTermInArena();
             cfg.peer_term_out_arena[j] = agents_[j]->GetTermOutArena();
             cfg.peer_work_arena[j]     = agents_[j]->GetWorkArena();
+            // Step 4.5 cross-device reception substrate (issues #30/#31).
+            cfg.peer_work_dest_route[j] = agents_[j]->GetWorkDestRoute();
+            cfg.peer_work_tokenid[j]    = agents_[j]->GetWorkTokenId();
+            cfg.peer_work_valid[j]      = agents_[j]->GetWorkValid();
+            cfg.peer_recv_released[j]   = agents_[j]->GetDeviceRecvReleased();
+            for (int k = 0; k < (int)N_RECV_SLABS; k++) {
+                cfg.peer_recv_block[j][k] =
+                    agents_[j]->GetWorkBlockDesc((uint32_t)(N_WORK_SLABS + k));
+            }
         }
         agents_[i]->UploadDeviceConfig(cfg);
         printf("[Scheduler] DeviceConfig uploaded to logical gpu %d (physical %d)\n",
@@ -427,6 +437,23 @@ void HostScheduler::ReadAgentProgramMeta(int logical_id, uint32_t* version,
     if (n_steps)  memcpy(n_steps,  hdr + offsetof(PipelineProgram, n_steps),  sizeof(uint32_t));
 }
 
+uint32_t HostScheduler::ReadAgentRecvReleased(int logical_id, int sender) const
+{
+    // Per-slot counters (issue #45): return the ring total for (receiver, sender).
+    cudaSetDevice(gpu_ids_[logical_id]);
+    uint32_t total = 0u;
+    for (int s = 0; s < (int)N_RECV_RING_DEPTH; s++) {
+        uint32_t v = 0u;
+        cudaMemcpy(&v,
+                   reinterpret_cast<const char*>(agents_[logical_id]->GetDeviceRecvReleased()) +
+                       ((size_t)sender * N_RECV_RING_DEPTH + s) *
+                           sizeof(cuda::atomic<uint32_t, cuda::thread_scope_system>),
+                   sizeof(uint32_t), cudaMemcpyDeviceToHost);
+        total += v;
+    }
+    return total;
+}
+
 uint32_t HostScheduler::ReadAgentWorkPoolFree(int logical_id) const
 {
     cudaSetDevice(gpu_ids_[logical_id]);
@@ -447,6 +474,25 @@ BufferStatus HostScheduler::ReadAgentWorkStatus(int logical_id, uint32_t slab) c
     BufferStatus st;
     memcpy(&st, raw + offsetof(DataBlock, status), sizeof(BufferStatus));
     return st;
+}
+
+HostScheduler::WorkBlockDebug
+HostScheduler::ReadAgentWorkDebug(int logical_id, uint32_t slab) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    DataBlock* d_blk = nullptr;
+    cudaMemcpy(&d_blk, agents_[logical_id]->GetDeviceWorkPool() + slab,
+               sizeof(DataBlock*), cudaMemcpyDeviceToHost);
+    DataBlock h{};
+    cudaMemcpy(&h, d_blk, sizeof(DataBlock), cudaMemcpyDeviceToHost);
+    WorkBlockDebug out{};
+    out.status = h.status.load(cuda::memory_order_relaxed);
+    out.pc = h.pc;
+    out.request_id = h.request_id;
+    out.epoch_id = h.epoch_id;
+    out.token_row_n = h.token_row_n;
+    out.bound = h.bound_sb != nullptr ? 1u : 0u;
+    return out;
 }
 
 #ifdef TAPID_TEST_PIPELINE_TRACE

@@ -150,6 +150,13 @@ __device__ void PersistentCore(uint32_t worker_id)
         }
         __syncthreads();
         if (t.linear_id == 0) {
+            // Step 4.5 (#30): a WriteRemote job's payload/sidecar stores went to PEER
+            // memory. Make them system-visible BEFORE completion accounting, so the SBW's
+            // acquire of n_jobs_finished + its own system fence orders the remote B_READY
+            // flip after every routed row has landed.
+            if (s_j.out_mode == OutMode::WriteRemote) {
+                __threadfence_system();
+            }
             (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
             s_j.sb->active_workers[worker_id] = 0;
             MarkJobFinished(s_j);

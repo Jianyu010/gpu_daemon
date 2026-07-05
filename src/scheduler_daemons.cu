@@ -16,7 +16,8 @@ __device__ void EmitPipelineTrace(
     TraceEvent ev, uint8_t source_pool, uint8_t sink_pool, uint8_t reserved_n,
     uint32_t source_dblock, uint32_t sink_dblock, uint32_t pc, uint32_t pc_out,
     uint32_t batch_id, uint32_t reserve_peak, uint32_t free_before, uint32_t free_after,
-    uint16_t node_kind = 0xFFFFu, uint16_t layer_idx = 0xFFFFu)
+    uint16_t node_kind = 0xFFFFu, uint16_t layer_idx = 0xFFFFu,
+    uint8_t src_device = 0xFFu, uint8_t dst_device = 0xFFu)
 {
     IssueTraceRing* tr = d_config.trace;
     if (tr == nullptr) return;
@@ -37,6 +38,8 @@ __device__ void EmitPipelineTrace(
     rec.free_after    = free_after;
     rec.node_kind     = node_kind;
     rec.layer_idx     = layer_idx;
+    rec.src_device    = src_device;   // Step 4.5 lineage (issue #32)
+    rec.dst_device    = dst_device;
     __threadfence();
 }
 #define TAPID_TRACE(...) EmitPipelineTrace(__VA_ARGS__)
@@ -91,6 +94,8 @@ __device__ uint32_t SopComputeTotalTile(
 {
     switch (hook) {
         case TileHookId::Single2D:
+        case TileHookId::BulkByDevice2D:
+        case TileHookId::GatherByKeyWindow2D:
             return ComputeTotalTile(n_row, n_col, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
         case TileHookId::Unavailable:
         default:
@@ -104,6 +109,8 @@ __device__ bool SopJobDecoder(
 {
     switch (hook) {
         case TileHookId::Single2D:
+        case TileHookId::BulkByDevice2D:
+        case TileHookId::GatherByKeyWindow2D:
             return JobDecoder(n_row, n_col, COL_DIM_PER_BLOCK, ROW_DIM_PER_BLOCK,
                               tile_idx, tile, n_tiles);
         case TileHookId::Unavailable:
@@ -337,6 +344,17 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     to->func_type      = ti->func_type;
     to->directive_type = ti->directive_type;
     to->request_id     = ti->request_id;
+    to->count.store(0u, cuda::memory_order_release);
+    if (to->valid != nullptr) {
+        const uint32_t n = min(to->token_row_n, to->n_rows_meta);
+        for (uint32_t r = 0; r < n; r++) to->valid[r] = 0u;
+    }
+    // Issue #38: TokenId TRAVELS with the row (D1.8). Row-preserving copy for the linear
+    // SingleSink advance; route/regroup permutations go through emit_row / MoveRow instead.
+    if (ti->token_id != nullptr && to->token_id != nullptr) {
+        const uint32_t n = min(min(ti->token_row_n, ti->n_rows_meta), to->n_rows_meta);
+        for (uint32_t r = 0; r < n; r++) to->token_id[r] = ti->token_id[r];
+    }
     __threadfence();
 
     return epoch_id;
@@ -471,6 +489,9 @@ __device__ bool TryClaimBlockOnce(
     for (size_t i = 0; i < pool_size; i++) {
         DataBlock* blk = pool[i];
         if (blk == nullptr) continue;
+        // Step 4.5 (#30/#31): reception-ring slots are sender-fed — never claimable as
+        // local sinks/spares. They re-enter circulation only via the READY-frontier scan.
+        if (blk->recv_src_device != 0xFFFFFFFFu) continue;
         BufferStatus expected = old_status;
         if (blk->status.compare_exchange_strong(
                 expected, new_status,
@@ -544,6 +565,161 @@ __device__ bool ReadProgramReservePeak(uint32_t pc, uint32_t& out)
     return false;
 }
 
+__device__ uint32_t SopFanoutCount(const SOP* sop)
+{
+    if (sop == nullptr || sop->fanout != FanoutRule::BulkByDevice) return 1u;
+    uint32_t n = (sop->combine_rule.expected_static != 0u)
+                     ? (uint32_t)sop->combine_rule.expected_static
+                     : (uint32_t)N_DEVICES;
+    return (n > (uint32_t)N_DEVICES) ? (uint32_t)N_DEVICES : n;
+}
+
+__device__ uint32_t SopGatherSourceCount(const SOP* sop)
+{
+    if (sop == nullptr || sop->fetch != FetchRule::GatherByKeyWindow) return 1u;
+    uint32_t n = (sop->combine_rule.expected_static != 0u)
+                     ? (uint32_t)sop->combine_rule.expected_static
+                     : 1u;
+    return (n > (uint32_t)MAX_JOB_INPUTS) ? (uint32_t)MAX_JOB_INPUTS : n;
+}
+
+// ---- Step 4.5 cross-device reception rings (issues #30/#31) ----
+// Destination mask convention for BulkByDevice SOPs: stage[0].params.gemm.split_k is a
+// logical-device bitmask (bit d => device d is a fan-out destination). 0 = Tier-1 local
+// fan-out (recv table = local reserved slabs, slot-indexed) — unchanged behavior.
+__device__ uint32_t SopFanoutDeviceMask(const SOP* sop)
+{
+    if (sop == nullptr || sop->fanout != FanoutRule::BulkByDevice) return 0u;
+    return sop->stage[0].params.gemm.split_k;
+}
+
+// Sender-local ring mirror: claims issued to each destination device's ring (this device's
+// dedicated ring ON the receiver). Single writer = JobIssuer thread 0. Credit = ring depth
+// minus (claimed - receiver's release count, read over P2P — plain load, zero remote RMW).
+__device__ uint32_t g_recv_claimed[N_DEVICES];
+
+__device__ bool PeerRingHasCredit(uint32_t dst)
+{
+    auto* released_arr = d_config.peer_recv_released[dst];
+    if (released_arr == nullptr) return false;
+    // Issue #45: PER-SLOT credit. Claim i lands in slot i%depth; that exact slot must
+    // have been released i/depth times (its epoch fully recycled) — a ring-wide count
+    // can be satisfied by a DIFFERENT slot when consumption is out of order.
+    const uint32_t i = g_recv_claimed[dst];
+    const uint32_t slot = i % (uint32_t)N_RECV_RING_DEPTH;
+    const uint32_t cell = d_config.self_device_id * (uint32_t)N_RECV_RING_DEPTH + slot;
+    const uint32_t released = released_arr[cell].load(cuda::memory_order_acquire);
+    // Slot i%depth has been used floor(i/depth) times before this claim; every prior
+    // use must have completed its release for the slot to be free.
+    return released >= i / (uint32_t)N_RECV_RING_DEPTH;
+}
+
+// Commit one ring claim on device dst: returns the peer descriptor (P2P pointer, metadata
+// writes only) and the logical ref the workers use for single-shot payload/sidecar decode.
+// slot_epoch is sender-computable: each slot's epoch bumps exactly once per release, and
+// claims round-robin the ring, so claim i carries epoch floor(i / depth).
+__device__ DataBlock* ClaimPeerRecvSlot(uint32_t dst, BlockRef* ref_out)
+{
+    const uint32_t self = d_config.self_device_id;
+    const uint32_t i = g_recv_claimed[dst]++;
+    const uint32_t slot = i % (uint32_t)N_RECV_RING_DEPTH;
+    const uint32_t ring_idx = self * (uint32_t)N_RECV_RING_DEPTH + slot;
+    DataBlock* peer = d_config.peer_recv_block[dst][ring_idx];
+    ref_out->device_id  = dst;
+    ref_out->pool_id    = POOL_WORK;
+    ref_out->dblock_id  = (uint32_t)N_WORK_SLABS + ring_idx;
+    ref_out->row_id     = 0u;
+    ref_out->slot_epoch = i / (uint32_t)N_RECV_RING_DEPTH;
+    return peer;
+}
+
+// Sender-side peer descriptor publication (#31): plain P2P field writes; NO remote atomics
+// beyond the final system-scope status stores. The receiver-side count/valid state was
+// reset by the receiver at release, so this writes only what travels with the batch.
+__device__ void InitRemoteOutBuffer(DataBlock* ti, DataBlock* to, uint32_t pc_out)
+{
+    to->epoch_id       = ti->epoch_id;
+    to->expert_id      = ti->expert_id;
+    to->token_col_n    = EXPERT_DIM_1;
+    to->token_row_n    = ti->token_row_n;
+    to->func_type      = ti->func_type;
+    to->directive_type = ti->directive_type;
+    to->request_id     = ti->request_id;
+    to->bound_sb       = nullptr;             // receiver owns it via land-!=-run admission
+    to->pc             = pc_out;
+    Step s;
+    if (ReadProgramStep(pc_out, s)) {         // same program on every device (SetProgram)
+        to->block_class = s.node_kind;
+        to->layer_idx   = s.layer_idx;
+    }
+    to->status.store(B_FILLING, cuda::memory_order_release);
+    __threadfence_system();
+}
+
+// Receiver-side ring release: zero the consumed occupancy prefix, recycle the descriptor,
+// and bump the per-sender release counter so the sender's local mirror regains credit.
+__device__ void RecvReleaseSlab(DataBlock* blk)
+{
+    if (blk == nullptr || blk->recv_src_device == 0xFFFFFFFFu) return;
+    if (blk->valid != nullptr) {
+        const uint32_t n = min(blk->token_row_n, blk->n_rows_meta);
+        for (uint32_t r = 0; r < n; r++) blk->valid[r] = 0u;
+    }
+    blk->count.store(0u, cuda::memory_order_release);
+    const uint32_t cell = blk->dblock_id - (uint32_t)N_WORK_SLABS;  // == src*depth + slot
+    SubstrateReleaseToCleaned(blk);
+    if (d_config.recv_released != nullptr && cell < (uint32_t)N_RECV_SLABS) {
+        d_config.recv_released[cell].fetch_add(1u, cuda::memory_order_release);
+    }
+}
+
+__device__ bool SameGatherKey(const DataBlock* a, const DataBlock* b)
+{
+    return a != nullptr && b != nullptr &&
+           a->pc == b->pc &&
+           a->request_id == b->request_id;
+}
+
+__device__ uint32_t CountReadySameGatherKey(
+    const DataBlock* key,
+    DataBlock** pool_a, size_t n_a,
+    DataBlock** pool_b, size_t n_b)
+{
+    uint32_t n = 0u;
+    for (size_t i = 0; i < n_a; i++) {
+        DataBlock* blk = pool_a[i];
+        if (blk != nullptr &&
+            blk->status.load(cuda::memory_order_acquire) == B_READY &&
+            SameGatherKey(key, blk)) {
+            n++;
+        }
+    }
+    for (size_t i = 0; i < n_b; i++) {
+        DataBlock* blk = pool_b[i];
+        if (blk != nullptr &&
+            blk->status.load(cuda::memory_order_acquire) == B_READY &&
+            SameGatherKey(key, blk)) {
+            n++;
+        }
+    }
+    return n;
+}
+
+__device__ bool FetchCandidateReady(
+    DataBlock* blk,
+    DataBlock** pool_a, size_t n_a,
+    DataBlock** pool_b, size_t n_b)
+{
+    if (blk == nullptr) return false;
+    Step step;
+    if (!ReadProgramStep(blk->pc, step)) return true;
+    SopLookup lk = SopFor(step.node_kind);
+    if (!lk.available) return true;
+    const uint32_t need = SopGatherSourceCount(lk.sop);
+    if (need <= 1u) return true;
+    return CountReadySameGatherKey(blk, pool_a, n_a, pool_b, n_b) >= need;
+}
+
 __device__ void ResetReservedSet(ReservedSet& rs)
 {
     for (uint32_t i = 0; i < M_MAX; i++) {
@@ -604,6 +780,7 @@ __device__ DataBlock* FetchHighestPcReady(
             if (blk == nullptr) continue;
             if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
             if (blk->pc == INVALID_PC) continue;
+            if (!FetchCandidateReady(blk, pool_a, n_a, pool_b, n_b)) continue;
             if (best == nullptr || blk->pc > best_pc) {
                 best = blk;
                 best_pc = blk->pc;
@@ -615,6 +792,7 @@ __device__ DataBlock* FetchHighestPcReady(
             if (blk == nullptr) continue;
             if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
             if (blk->pc == INVALID_PC) continue;
+            if (!FetchCandidateReady(blk, pool_a, n_a, pool_b, n_b)) continue;
             if (best == nullptr || blk->pc > best_pc) {
                 best = blk;
                 best_pc = blk->pc;
@@ -634,7 +812,21 @@ __device__ bool PopulateProgramFrontier(PipelineFrontier& frontier, DataBlock* s
     frontier.block = src;
     frontier.ref = MakeBlockRef(src);
     frontier.program_path = true;
-    frontier.entry_source = (src->pool_id == POOL_TERMINAL);
+    // Step 4.5 (#31, land != run): a landed cross-device block (work pool, no bound
+    // ledger) admits like a terminal entry — budget charge + fresh scoreboard +
+    // BindEntryReservedSet — it never inherits a sender-local bound_sb.
+    frontier.entry_source = (src->pool_id == POOL_TERMINAL) || (src->bound_sb == nullptr);
+
+    if (src->pool_id == POOL_WORK && src->recv_src_device != 0xFFFFFFFFu) {
+        // Issue #32: boundary-arrive lineage — the receiver JobIssuer claimed a landed
+        // reception block as its frontier source.
+        TAPID_TRACE(TraceEvent::BoundaryArrive,
+                    (uint8_t)src->pool_id, 0xFFu, 0u,
+                    src->dblock_id, 0xFFFFFFFFu, src->pc, INVALID_PC,
+                    (uint32_t)src->request_id, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                    0xFFFFu, 0xFFFFu,
+                    (uint8_t)src->recv_src_device, (uint8_t)d_config.self_device_id);
+    }
 
     if (!ReadProgramStep(src->pc, frontier.step)) {
         src->status.store(B_ERROR, cuda::memory_order_release);
@@ -647,22 +839,31 @@ __device__ bool PopulateProgramFrontier(PipelineFrontier& frontier, DataBlock* s
     return true;
 }
 
-// ---- Mode L (traced single-batch follow, D2.11 / DESIGN §5.3) ----
+// ---- Mode L / Mode P (traced follow, D2.11 / DESIGN §5.3; Step 4.5 #35/#36) ----
 // JobIssuer holds the block it just stamped and polls THAT block instead of scanning; it
-// admits no other batch until the traced one terminates. State is written only by the
-// JobIssuer block's thread 0 (one JobIssuer per device), so plain __device__ globals suffice.
-// The trace is DEVICE-LOCAL by design — cross-device continuation needs a traveling batch
-// label + remote-terminal signal (DESIGN §5.3 "Mode L caveat 2", 5b scope).
-enum : uint32_t { MODE_L_IDLE = 0, MODE_L_TRACING = 1, MODE_L_AWAIT_TERMINAL = 2 };
+// admits no other batch until the traced one releases the gate. State is written only by
+// the JobIssuer block's thread 0 (one JobIssuer per device), so plain __device__ globals
+// suffice. Step 4.5 extends the device-local trace across a device boundary:
+//  - Mode L (#36): when the traced batch leaves THIS device and this device is the batch's
+//    ORIGIN (admitted here from a terminal source), the gate holds in AWAIT_RETURN keyed by
+//    the traveling label (request_id == TokenId.seq_id) until the batch lands back or its
+//    remote terminal releases the recv ring; a non-origin device drops the trace on leave.
+//  - Mode P (#35): the gate releases at the DEVICE-BOUNDARY (or terminal) issue — admit
+//    the next batch at the leaving boundary, never wait for physical departure/return.
+enum : uint32_t {
+    MODE_L_IDLE = 0, MODE_L_TRACING = 1, MODE_L_AWAIT_TERMINAL = 2, MODE_L_AWAIT_RETURN = 3
+};
 __device__ uint32_t   g_mode_l_state = MODE_L_IDLE;
 __device__ DataBlock* g_mode_l_block = nullptr;
 __device__ uint32_t   g_mode_l_epoch = 0u;
+__device__ uint64_t   g_mode_l_seq = 0u;      // traveling label while AWAIT_RETURN (#36)
+__device__ bool       g_mode_l_origin = false; // traced batch was admitted here from terminal
 
 __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
 {
     // A recycled slot (slot_epoch moved on) means the traced batch was released
     // (terminal consumed, or error cleanup) — drop the stale trace.
-    if (g_mode_l_state != MODE_L_IDLE &&
+    if ((g_mode_l_state == MODE_L_TRACING || g_mode_l_state == MODE_L_AWAIT_TERMINAL) &&
         (g_mode_l_block == nullptr || g_mode_l_block->slot_epoch != g_mode_l_epoch)) {
         g_mode_l_state = MODE_L_IDLE;
     }
@@ -675,6 +876,25 @@ __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
             return false;
         }
         g_mode_l_state = MODE_L_IDLE;
+    }
+
+    if (g_mode_l_state == MODE_L_AWAIT_RETURN) {
+        // #36: the traced batch is on a peer. Admit NOTHING until its traveling label
+        // lands back on a reception slot here (zig-zag return / remote-terminal re-entry).
+        for (size_t i = 0; i < d_config.work_pool_size; i++) {
+            DataBlock* blk = d_config.work_pool[i];
+            if (blk == nullptr || blk->recv_src_device == 0xFFFFFFFFu) continue;
+            if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
+            if (blk->request_id != g_mode_l_seq) continue;
+            if (TryClaimReadyBlock(blk)) {
+                g_mode_l_state = MODE_L_TRACING;   // re-lock; issue path re-stamps the sink
+                g_mode_l_block = blk;
+                g_mode_l_epoch = blk->slot_epoch;
+                return PopulateProgramFrontier(frontier, blk);
+            }
+        }
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        return false;
     }
 
     if (g_mode_l_state == MODE_L_TRACING) {
@@ -734,11 +954,11 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
     }
 
     SchedMode mode = d_config.rt_cfg->sched_mode;
-    if (mode == SchedMode::L) {
+    if (mode == SchedMode::L || mode == SchedMode::P) {
+        // Step 4.5 (#35): Mode P shares the traced-follow machinery; the difference is
+        // WHERE the admission gate releases (leaving boundary vs terminal) — set at issue.
         return ClaimPipelineSourceTraced(frontier);
     }
-    // Mode P is reserved for 5b DeviceScatter boundaries (spec-only in Step 2, DESIGN §5.3);
-    // it uses Mode T behavior until the leaving-boundary detector exists.
 
     DataBlock* src = FetchHighestPcReady(
         d_config.term_in, d_config.term_in_size,
@@ -767,6 +987,139 @@ __device__ bool ClaimReservedSink(ScoreBoard* sb, DataBlock* source, DataBlock**
             return true;
         }
     }
+    return false;
+}
+
+__device__ bool ClaimFanoutSinkFromReserved(
+    ScoreBoard* sb, DataBlock* source, DataBlock* primary_sink, DataBlock** sink_out)
+{
+    *sink_out = nullptr;
+    if (sb == nullptr) return false;
+    ReservedSet& rs = sb->reserved_set;
+    for (uint32_t i = 0; i < rs.n; i++) {
+        DataBlock* blk = BlockFromRef(rs.slab[i]);
+        if (blk == nullptr || blk == source || blk == primary_sink) continue;
+        if ((ReservedRole)rs.role[i] != ReservedRole::Spare || rs.active[i] != 0u) continue;
+
+        BufferStatus expected = B_INUSE;
+        if (blk->status.compare_exchange_strong(
+                expected, B_FILLING,
+                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+            rs.role[i] = (uint8_t)ReservedRole::Sink;
+            rs.active[i] = 1u;
+            *sink_out = blk;
+            return true;
+        }
+    }
+    return false;
+}
+
+__device__ void StampOutputPc(DataBlock* sink, uint32_t pc_out);
+
+__device__ bool ClaimFanoutOutputs(
+    ScoreBoard* sb, DataBlock* source, DataBlock* primary_sink,
+    uint32_t pc_out, uint32_t n_outputs, DataBlock** outputs, BlockRef* refs)
+{
+    if (n_outputs == 0u || n_outputs > (uint32_t)N_DEVICES) return false;
+    outputs[0] = primary_sink;
+    refs[0] = MakeBlockRef(primary_sink);
+    for (uint32_t i = 1u; i < (uint32_t)N_DEVICES; i++) {
+        outputs[i] = nullptr;
+        refs[i] = BlockRef{};
+    }
+    for (uint32_t i = 1u; i < n_outputs; i++) {
+        DataBlock* dst = nullptr;
+        if (!ClaimFanoutSinkFromReserved(sb, source, primary_sink, &dst)) return false;
+        InitOutBuffer(source, dst);
+        StampOutputPc(dst, pc_out);
+        outputs[i] = dst;
+        refs[i] = MakeBlockRef(dst);
+    }
+    return true;
+}
+
+// Step 4.5 (#30/#31): masked BulkByDevice fan-out — DEVICE-INDEXED destination table.
+// EVERY masked device (self included) gets a pre-claimed reception-ring slot on that
+// device: destinations are uniformly ring capacity, the emitting batch fully LEAVES its
+// sender ledger, and each landed branch re-admits via land-!=-run — so a later gather
+// (combine) never joins blocks from two different bound ledgers. Unmasked devices get an
+// EXPLICIT null ref (T3.3: never expected==finished==0 cleanup). All-or-nothing: commits
+// only after every destination ring has credit.
+__device__ bool ClaimMaskedFanoutOutputs(
+    ScoreBoard* sb, DataBlock* source, DataBlock* primary_sink,
+    uint32_t pc_out, uint32_t mask, DataBlock** outputs, BlockRef* refs)
+{
+    for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
+        outputs[d] = nullptr;
+        refs[d] = BlockRef{};
+    }
+    // Pass 1 — no side effects: every masked destination must have ring credit.
+    for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
+        if (!((mask >> d) & 1u)) continue;
+        if (!PeerRingHasCredit(d)) {
+#ifdef TAPID_TEST_PIPELINE_TRACE
+            static __device__ uint32_t s_credit_warn = 0u;
+            if ((s_credit_warn++ % 200000u) == 0u) {
+                auto* rel = d_config.peer_recv_released[d];
+                const uint32_t i = g_recv_claimed[d];
+                const uint32_t cell = d_config.self_device_id * (uint32_t)N_RECV_RING_DEPTH +
+                                      i % (uint32_t)N_RECV_RING_DEPTH;
+                printf("[gpu%u] masked fanout: no ring credit dst=%u claimed=%u "
+                       "slot_released=%u want=%u\n",
+                       d_config.self_device_id, d, i,
+                       rel ? rel[cell].load(cuda::memory_order_acquire) : 0xFFFFFFFFu,
+                       i / (uint32_t)N_RECV_RING_DEPTH);
+            }
+#endif
+            return false;
+        }
+    }
+    // Pass 2 — commit.
+    for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
+        if (!((mask >> d) & 1u)) continue;
+        DataBlock* peer = ClaimPeerRecvSlot(d, &refs[d]);
+        if (peer == nullptr) {
+            printf("[gpu%u] masked fanout: null peer recv slot dst=%u\n",
+                   d_config.self_device_id, d);
+            return false;
+        }
+        InitRemoteOutBuffer(source, peer, pc_out);
+        outputs[d] = peer;   // descriptor pointer (P2P for peers) — SBW flips it last
+    }
+    (void)sb;
+    (void)primary_sink;
+    return true;
+}
+
+__device__ void ReleaseClaimedGatherInputs(DataBlock** inputs, uint32_t n_inputs)
+{
+    for (uint32_t i = 1u; i < n_inputs && i < (uint32_t)MAX_JOB_INPUTS; i++) {
+        if (inputs[i] != nullptr) {
+            inputs[i]->status.store(B_READY, cuda::memory_order_release);
+            inputs[i] = nullptr;
+        }
+    }
+}
+
+__device__ bool ClaimGatherInputs(DataBlock* first, uint32_t expected, DataBlock** inputs)
+{
+    if (first == nullptr || expected == 0u || expected > (uint32_t)MAX_JOB_INPUTS) return false;
+    inputs[0] = first;
+    for (uint32_t i = 1u; i < (uint32_t)MAX_JOB_INPUTS; i++) inputs[i] = nullptr;
+
+    uint32_t got = 1u;
+    for (size_t i = 0; i < d_config.work_pool_size && got < expected; i++) {
+        DataBlock* blk = d_config.work_pool[i];
+        if (blk == nullptr || blk == first) continue;
+        if (!SameGatherKey(first, blk)) continue;
+        BufferStatus st = blk->status.load(cuda::memory_order_acquire);
+        if (st != B_READY) continue;
+        if (TryClaimReadyBlock(blk)) {
+            inputs[got++] = blk;
+        }
+    }
+    if (got == expected) return true;
+    ReleaseClaimedGatherInputs(inputs, got);
     return false;
 }
 
@@ -871,7 +1224,11 @@ __device__ bool BindEntryReservedSet(
     ResetReservedSet(rs);
     rs.reserve_peak = reserve_peak;
 
-    if (source->pool_id == POOL_WORK && !AddReservedBlock(rs, source, ReservedRole::Source, 1u)) {
+    // Step 4.5 (#31): a landed reception slot behaves like a terminal source — it is ring
+    // capacity, not local work budget, and never enters the batch's linear ledger (its
+    // release path is RecvReleaseSlab, not the ledger walk).
+    if (source->pool_id == POOL_WORK && source->recv_src_device == 0xFFFFFFFFu &&
+        !AddReservedBlock(rs, source, ReservedRole::Source, 1u)) {
         return false;
     }
     if (sink->pool_id == POOL_WORK && !AddReservedBlock(rs, sink, ReservedRole::Sink, 1u)) {
@@ -1004,6 +1361,36 @@ __device__ void ReleaseIssueClaims(
     DataBlock* sink,
     ScoreBoard* sb)
 {
+    // Issue #44: a MID-PIPELINE transient failure (bound batch, parked scoreboard) must
+    // NOT tear down the bound ledger — that releases the frontier source to B_CLEANED
+    // (pc=INVALID, epoch bumped) and then re-publishes it B_READY: an unclaimable orphan
+    // that deadlocks the batch. Revert ONLY this issue's claims and let the retry re-run.
+    if (frontier.program_path && !frontier.entry_source &&
+        frontier.block != nullptr && frontier.block->bound_sb != nullptr) {
+        ScoreBoard* bsb = frontier.block->bound_sb;
+        if (sink != nullptr) {
+            if (ReservedSetContains(bsb, sink)) {
+                sink->status.store(B_INUSE, cuda::memory_order_release);
+                MarkReservedRole(bsb, sink, ReservedRole::Spare, 0u);
+            } else {
+                SubstrateReleaseToCleaned(sink);   // e.g. terminal-pool sink
+            }
+        }
+        TAPID_TRACE(TraceEvent::IssueFail, 1u, 0xFFu, 0u,
+                    frontier.block->dblock_id, sink ? sink->dblock_id : 0xFFFFFFFFu,
+                    frontier.block->pc, INVALID_PC,
+                    (uint32_t)frontier.block->request_id, 0u,
+                    0xFFFFFFFFu, 0xFFFFFFFFu);
+        frontier.block->status.store(B_READY, cuda::memory_order_release);
+        return;
+    }
+
+    TAPID_TRACE(TraceEvent::IssueFail, 0u, 0xFFu, 0u,
+                frontier.block ? frontier.block->dblock_id : 0xFFFFFFFFu,
+                sink ? sink->dblock_id : 0xFFFFFFFFu,
+                frontier.block ? frontier.block->pc : INVALID_PC, INVALID_PC,
+                frontier.block ? (uint32_t)frontier.block->request_id : 0u, 0u,
+                0xFFFFFFFFu, 0xFFFFFFFFu);
     bool sink_in_reserved_set = ReservedSetContains(sb, sink);
     if (sb != nullptr) {
         ReleaseReservedSetToCleaned(sb, !frontier.budget_admitted);
@@ -1030,6 +1417,14 @@ __device__ void InitScoreboard(
     sb->in_use.store(1, cuda::memory_order_release);
     sb->input = input;
     sb->output = output;
+    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
+    sb->input_blocks[0] = input;
+    sb->n_input_blocks = 1u;
+    for (uint32_t i = 0; i < N_DEVICES; i++) {
+        sb->recv_blocks[i] = nullptr;
+        sb->recv_refs[i] = BlockRef{};
+    }
+    sb->n_recv = 0u;
     sb->current_stage = 0u;
     sb->n_stages = n_stages;
     sb->waiting_list.capacity = JOBQUEUE_CAPACITY;
@@ -1098,6 +1493,12 @@ __device__ void JobIssuer()
     __shared__ TileHookId sop_hook;
     __shared__ float*     sop_scratch_mat[M_MAX];
     __shared__ uint32_t   sop_n_scratch;
+    __shared__ DataBlock* gather_inputs[MAX_JOB_INPUTS];
+    __shared__ uint32_t   gather_n_inputs;
+    __shared__ DataBlock* fanout_outputs[N_DEVICES];
+    __shared__ BlockRef   fanout_refs[N_DEVICES];      // Step 4.5 (#30/#31)
+    __shared__ uint32_t   fanout_n_outputs;
+    __shared__ uint32_t   fanout_mask;                 // 0 = Tier-1 local fan-out
 
     if (t.linear_id == 0) {
         d_config.ds->status.store(D_INITIALIZED, cuda::memory_order_release);
@@ -1112,6 +1513,14 @@ __device__ void JobIssuer()
             b_exit = false;
             this_buffer_out = nullptr;
             this_sb = nullptr;
+            gather_n_inputs = 1u;
+            for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) gather_inputs[i] = nullptr;
+            fanout_n_outputs = 1u;
+            fanout_mask = 0u;
+            for (uint32_t i = 0; i < N_DEVICES; i++) {
+                fanout_outputs[i] = nullptr;
+                fanout_refs[i] = BlockRef{};
+            }
             d_config.ds->status.store(D_FETCHING_INPUT_DATA, cuda::memory_order_release);
             bool got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
             this_buffer_in = frontier.block;
@@ -1155,7 +1564,21 @@ __device__ void JobIssuer()
                             Termination(nullptr, D_ERROR, D_SOP_UNSUPPORTED);
                             b_exit = true;
                         }
+	                    }
+	                }
+
+                if (!b_exit && frontier.program_path && sop != nullptr &&
+                    sop->fetch == FetchRule::GatherByKeyWindow) {
+                    gather_n_inputs = SopGatherSourceCount(sop);
+                    if (gather_n_inputs == 0u || gather_n_inputs > (uint32_t)MAX_JOB_INPUTS ||
+                        !ClaimGatherInputs(this_buffer_in, gather_n_inputs, gather_inputs)) {
+                        this_buffer_in->status.store(B_READY, cuda::memory_order_release);
+                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                        b_exit = true;
                     }
+                } else {
+                    gather_n_inputs = 1u;
+                    gather_inputs[0] = this_buffer_in;
                 }
 
                 if (!b_exit && frontier.program_path && frontier.entry_source) {
@@ -1182,6 +1605,7 @@ __device__ void JobIssuer()
                 if (!b_exit) {
                     bool got_sink = ClaimPipelineSink(frontier, pc_out, &this_buffer_out);
                     if (!got_sink || this_buffer_out == nullptr) {
+                        ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, nullptr);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
@@ -1252,6 +1676,7 @@ __device__ void JobIssuer()
                     sop_n_scratch = (frontier.program_path && sop != nullptr)
                                         ? (uint32_t)sop->n_pingpong : 0u;
                     if (this_sb == nullptr || n_jobs_total == 0u) {
+                        ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, nullptr);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
@@ -1259,6 +1684,7 @@ __device__ void JobIssuer()
                                !(frontier.entry_source
                                    ? BindEntryReservedSet(this_sb, this_buffer_in, this_buffer_out, frontier.reserve_peak)
                                    : BindMidReservedSet(this_sb, this_buffer_in, this_buffer_out))) {
+                        ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
@@ -1268,10 +1694,38 @@ __device__ void JobIssuer()
                         // Block pressure: the bound ledger cannot cover the SOP's declared
                         // ping-pong set — release every claim and retry; never publish a
                         // partially initialized ScoreBoard (IMPLEMENT_step3 Gate D).
+                        ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
+                        ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
+                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                        b_exit = true;
+                    } else if (frontier.program_path && sop != nullptr &&
+                               sop->fanout == FanoutRule::BulkByDevice &&
+                               ((fanout_mask = SopFanoutDeviceMask(sop)),
+                                (fanout_mask == 0u
+                                     ? !ClaimFanoutOutputs(this_sb, this_buffer_in,
+                                                           this_buffer_out, pc_out,
+                                                           SopFanoutCount(sop),
+                                                           fanout_outputs, fanout_refs)
+                                     : !ClaimMaskedFanoutOutputs(this_sb, this_buffer_in,
+                                                                 this_buffer_out, pc_out,
+                                                                 fanout_mask,
+                                                                 fanout_outputs,
+                                                                 fanout_refs)))) {
+                        ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
                     } else {
+                        if (frontier.program_path && sop != nullptr &&
+                            sop->fanout == FanoutRule::BulkByDevice) {
+                            // Masked (remote) fan-out is DEVICE-indexed: the table spans
+                            // all devices with explicit null refs on unused slots (T3.3).
+                            fanout_n_outputs = (fanout_mask != 0u)
+                                                   ? (uint32_t)N_DEVICES
+                                                   : SopFanoutCount(sop);
+                        } else {
+                            fanout_n_outputs = 0u;
+                        }
                         if (frontier.program_path) {
                             if (frontier.entry_source) {
                                 TAPID_TRACE(TraceEvent::ReservedSetClaim,
@@ -1297,21 +1751,75 @@ __device__ void JobIssuer()
                                         frontier.reserve_peak, 0xFFFFFFFFu, 0xFFFFFFFFu,
                                         (uint16_t)frontier.step.node_kind,
                                         frontier.step.layer_idx);
-                            if (d_config.rt_cfg->sched_mode == SchedMode::L) {
-                                // Lock the trace onto the block just stamped: poll it next
-                                // iteration instead of scanning (D2.11). A terminal sink is
-                                // awaited (published B_READY at completion), never re-claimed.
-                                g_mode_l_block = this_buffer_out;
-                                g_mode_l_epoch = this_buffer_out->slot_epoch;
-                                g_mode_l_state = (frontier.step.flags & STEP_FLAG_TERMINAL)
-                                                     ? MODE_L_AWAIT_TERMINAL
-                                                     : MODE_L_TRACING;
+                            const SchedMode sched_m = d_config.rt_cfg->sched_mode;
+                            if (sched_m == SchedMode::L || sched_m == SchedMode::P) {
+                                // Traced follow (D2.11) + Step 4.5 cross-device semantics.
+                                const bool step_terminal =
+                                    (frontier.step.flags & STEP_FLAG_TERMINAL) != 0u;
+                                const bool step_boundary =
+                                    (frontier.step.flags & STEP_FLAG_DEVICE_BOUNDARY) != 0u;
+                                // Masked fan-out claims ring slots on every destination
+                                // (self included) — the batch always leaves its sender
+                                // ledger, so the traced local BlockRef dies here.
+                                const bool leaves_device = (fanout_mask != 0u);
+                                // Origin = the traced batch entered THIS device's program
+                                // from a terminal source (not a landed reception block).
+                                if (this_buffer_in->pool_id == POOL_TERMINAL) {
+                                    g_mode_l_origin = true;
+                                } else if (this_buffer_in->recv_src_device != 0xFFFFFFFFu) {
+                                    g_mode_l_origin = false;
+                                }
+                                if (sched_m == SchedMode::P) {
+                                    // #35: the gate releases AT the leaving boundary (or
+                                    // terminal) — admit the next batch now; the outgoing
+                                    // batch re-enters via drain-priority on return.
+                                    if (step_terminal || step_boundary || leaves_device) {
+                                        g_mode_l_state = MODE_L_IDLE;
+                                    } else {
+                                        g_mode_l_block = this_buffer_out;
+                                        g_mode_l_epoch = this_buffer_out->slot_epoch;
+                                        g_mode_l_state = MODE_L_TRACING;
+                                    }
+                                } else if (step_terminal) {
+                                    g_mode_l_block = this_buffer_out;
+                                    g_mode_l_epoch = this_buffer_out->slot_epoch;
+                                    g_mode_l_state = MODE_L_AWAIT_TERMINAL;
+                                } else if (leaves_device) {
+                                    // #36: the local BlockRef dies at the boundary. The
+                                    // ORIGIN keeps the gate closed on the traveling label
+                                    // until the batch lands back; a transit device drops
+                                    // the trace (the batch is no longer its concern).
+                                    if (g_mode_l_origin) {
+                                        g_mode_l_seq = this_buffer_in->request_id;
+                                        g_mode_l_state = MODE_L_AWAIT_RETURN;
+                                    } else {
+                                        g_mode_l_state = MODE_L_IDLE;
+                                    }
+                                } else {
+                                    g_mode_l_block = this_buffer_out;
+                                    g_mode_l_epoch = this_buffer_out->slot_epoch;
+                                    g_mode_l_state = MODE_L_TRACING;
+                                }
                             }
                         }
                         InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
                                        pipeline_snapshot.stages, n_pipeline_stages,
                                        stage_n_tiles, stage_tile_rows_by_stage,
                                        stage_tile_cols_by_stage, n_jobs_total);
+                        if (frontier.program_path) {
+                            this_sb->n_input_blocks = (uint8_t)gather_n_inputs;
+                            for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
+                                this_sb->input_blocks[i] =
+                                    (i < gather_n_inputs) ? gather_inputs[i] : nullptr;
+                            }
+                            this_sb->n_recv = fanout_n_outputs;
+                            for (uint32_t i = 0; i < N_DEVICES; i++) {
+                                this_sb->recv_blocks[i] =
+                                    (i < fanout_n_outputs) ? fanout_outputs[i] : nullptr;
+                                this_sb->recv_refs[i] =
+                                    (i < fanout_n_outputs) ? fanout_refs[i] : BlockRef{};
+                            }
+                        }
                     }
                 }
             }
@@ -1382,21 +1890,46 @@ __device__ void JobIssuer()
 	                    // Pre-stamped operand ABI: JobIssuer resolves all knowable operand
 	                    // pointers and weights; the worker only materializes TileCtx.
 	                    // Single-sink stages use the direct output pointer.
-	                    j.in[0]          = j.input;
+		                    for (uint32_t ii = 0; ii < MAX_JOB_INPUTS; ii++) j.in[ii] = nullptr;
+		                    j.in[0]          = j.input;
 	                    j.n_in           = 1u;
 	                    j.n_wt           = 0u;
-	                    j.out_mode       = OutMode::WriteLocal;
-	                    j.locality       = LocalityTag::Local;
+	                    // Step 4.5 (#30): masked BulkByDevice with any peer bit → the wrapper
+	                    // publishes through the WriteRemote transport branch (system fence
+	                    // before completion accounting).
+	                    j.out_mode       = (fanout_mask != 0u &&
+	                                        (fanout_mask & ~(1u << d_config.self_device_id)) != 0u)
+	                                           ? OutMode::WriteRemote
+	                                           : OutMode::WriteLocal;
+	                    j.locality       = (j.out_mode == OutMode::WriteRemote)
+	                                           ? LocalityTag::IntraNode
+	                                           : LocalityTag::Local;
 	                    j.transpose_b    = 0u;
 	                    j.out_target_idx = JOB_OUT_DIRECT;
 	                    j.weight_swap_slot = JOB_WEIGHT_SWAP_NONE;
 
 	                    WorkerDescLookup wdl = WorkerDescFor(j.func_type);
 	                    const tapid::KernelDescriptor* wdesc = wdl.available ? wdl.desc : nullptr;
-	                    const uint8_t needed_weights = wdl.available ? wdesc->n_weights : 1u;
-	                    j.n_in = (wdl.available && wdesc->n_inputs > 0u) ? wdesc->n_inputs : 1u;
-	                    j.n_wt = needed_weights;
-	                    if (needed_weights > MAX_JOB_WEIGHTS) {
+		                    const uint8_t needed_weights = wdl.available ? wdesc->n_weights : 1u;
+		                    j.n_in = (wdl.available && wdesc->n_inputs > 0u) ? wdesc->n_inputs : 1u;
+		                    j.n_wt = needed_weights;
+		                    if (stage == 0 && frontier.program_path) {
+		                        for (uint32_t ii = 0; ii < j.n_in; ii++) {
+		                            DataBlock* src_blk = (ii < this_sb->n_input_blocks)
+		                                                     ? this_sb->input_blocks[ii]
+		                                                     : nullptr;
+		                            if (src_blk == nullptr || src_blk->matrix == nullptr) {
+		                                printf("[gpu%u] WorkerOP %u missing input %u/%u for pc %u\n",
+		                                       d_config.self_device_id, (uint32_t)j.func_type,
+		                                       ii, (uint32_t)j.n_in, this_buffer_in->pc);
+		                                failed = 1;
+		                                break;
+		                            }
+		                            j.in[ii] = src_blk->matrix;
+		                        }
+		                        j.input = j.in[0];
+		                    }
+		                    if (needed_weights > MAX_JOB_WEIGHTS) {
 	                        printf("[gpu%u] WorkerOP %u requests %u weights > MAX_JOB_WEIGHTS %zu\n",
 	                               d_config.self_device_id, (uint32_t)j.func_type,
 	                               (uint32_t)needed_weights, MAX_JOB_WEIGHTS);
@@ -1455,7 +1988,6 @@ __device__ void JobIssuer()
             }
             if (__syncthreads_or(failed)) {
                 if (t.linear_id == 0) {
-	                    printf("n jobs expected: %u\n", n_jobs_total);
                     Termination(this_sb, D_ERROR, D_FAILED_TO_ENQUEUE_JOB);
                     b_exit = true;
                 }
@@ -1479,7 +2011,6 @@ __device__ void JobIssuer()
         if (t.linear_id == 0) {
             this_buffer_in->status.store(B_STALED, cuda::memory_order_release);
             d_config.ds->heartbeat.fetch_add(1u, cuda::memory_order_relaxed);
-                printf("n jobs expected: %u\n", n_jobs_total);
         }
     }
 
@@ -1516,6 +2047,13 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     }
     sb->input = nullptr;
     sb->output = nullptr;
+    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
+    sb->n_input_blocks = 0u;
+    for (uint32_t i = 0; i < N_DEVICES; i++) {
+        sb->recv_blocks[i] = nullptr;
+        sb->recv_refs[i] = BlockRef{};
+    }
+    sb->n_recv = 0u;
     ResetReservedSet(sb->reserved_set);
     sb->in_use.store(0, cuda::memory_order_release);
 }
@@ -1531,6 +2069,13 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
     sb->n_stages = 0u;
     sb->input = nullptr;
     sb->output = nullptr;
+    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
+    sb->n_input_blocks = 0u;
+    for (uint32_t i = 0; i < N_DEVICES; i++) {
+        sb->recv_blocks[i] = nullptr;
+        sb->recv_refs[i] = BlockRef{};
+    }
+    sb->n_recv = 0u;
     sb->in_use.store(1u, cuda::memory_order_release);
 }
 
@@ -1655,6 +2200,19 @@ __device__ void ScoreBoardWatcher()
     const ThreadLayout t = LinearThreadLayout();
     __shared__ bool do_cleaning;
     __shared__ ScoreBoard* this_sb;
+    __shared__ bool cleaning_program_path;
+    __shared__ bool cleaning_terminal_output;
+    __shared__ DataBlock* cleaning_output;
+    __shared__ DataBlock* ready_blocks[N_DEVICES];
+    __shared__ uint32_t ready_n;
+    // Step 4.5 (#30/#31): remote reception blocks published this cleanup — flipped LAST
+    // (after all local cleanup/park/reset, the #41 publication-order rule), via a system
+    // fence + a remote B_READY store per destination (sender-local flip realization).
+    __shared__ DataBlock* remote_blocks[N_DEVICES];
+    __shared__ uint8_t   remote_dst[N_DEVICES];
+    __shared__ uint32_t  remote_pc[N_DEVICES];
+    __shared__ uint32_t  remote_batch[N_DEVICES];
+    __shared__ uint32_t  remote_n;
 
     if (t.linear_id == 0) {
         d_config.sbws->status.store(SB_INITIATED, cuda::memory_order_release);
@@ -1683,21 +2241,54 @@ __device__ void ScoreBoardWatcher()
 
             if (do_cleaning) {
                 if (t.linear_id == 0) {
-                    bool program_path = (this_sb->output != nullptr &&
-                                         this_sb->output->pc != INVALID_PC);
-                    bool terminal_output = program_path &&
-                                           this_sb->output->pool_id == POOL_TERMINAL;
-                    this_sb->output->status.store(B_READY, cuda::memory_order_release);
-                    if (program_path && this_sb->output->pool_id == POOL_WORK) {
-                        this_sb->output->bound_sb = this_sb;
+                    cleaning_output = this_sb->output;
+                    cleaning_program_path = (cleaning_output != nullptr &&
+                                             cleaning_output->pc != INVALID_PC);
+                    cleaning_terminal_output =
+                        cleaning_program_path && cleaning_output->pool_id == POOL_TERMINAL;
+                    ready_n = 0u;
+                    remote_n = 0u;
+                    for (uint32_t r = 0; r < (uint32_t)N_DEVICES; r++) {
+                        ready_blocks[r] = nullptr;
+                        remote_blocks[r] = nullptr;
+                    }
+
+                    if (cleaning_program_path && !cleaning_terminal_output) {
+                        if (this_sb->n_recv > 0u) {
+                            for (uint32_t r = 0;
+                                 r < this_sb->n_recv && r < (uint32_t)N_DEVICES;
+                                 r++) {
+                                DataBlock* recv = this_sb->recv_blocks[r];
+                                if (recv == nullptr) continue;
+                                if (this_sb->recv_refs[r].dblock_id >= (uint32_t)N_WORK_SLABS &&
+                                    this_sb->recv_refs[r].pool_id == POOL_WORK) {
+                                    // Reception-ring destination (#31), self OR peer: the
+                                    // receiver owns it via land-!=-run — NEVER leak a
+                                    // sender-local bound_sb; flip happens last, below.
+                                    remote_blocks[remote_n] = recv;
+                                    remote_dst[remote_n]    = (uint8_t)this_sb->recv_refs[r].device_id;
+                                    remote_pc[remote_n]     = this_sb->recv_refs[r].dblock_id;
+                                    remote_batch[remote_n]  =
+                                        (this_sb->input != nullptr)
+                                            ? (uint32_t)this_sb->input->request_id : 0u;
+                                    remote_n++;
+                                    continue;
+                                }
+                                recv->bound_sb = this_sb;
+                                ready_blocks[ready_n++] = recv;
+                            }
+                        } else if (cleaning_output->pool_id == POOL_WORK) {
+                            cleaning_output->bound_sb = this_sb;
+                            ready_blocks[ready_n++] = cleaning_output;
+                        }
                     }
                     d_config.sbws->status.store(SB_WORKING, cuda::memory_order_release);
-                    if (program_path) {
+                    if (cleaning_program_path) {
                         // Producer completion finalizes the §5.6.6 drop handshake: every
                         // B_DROPPED slab goes B_CLEANED, leaves the ledger, returns budget.
                         FinalizeDroppedReserved(this_sb);
                     }
-                    if (program_path && terminal_output) {
+                    if (cleaning_program_path && cleaning_terminal_output) {
                         ReleaseReservedSetToCleaned(this_sb, true);
                     }
                 }
@@ -1707,31 +2298,127 @@ __device__ void ScoreBoardWatcher()
                 }
                 __syncthreads();
                 if (t.linear_id == 0) {
-                    bool program_path = (this_sb->output != nullptr &&
-                                         this_sb->output->pc != INVALID_PC);
-                    bool terminal_output = program_path &&
-                                           this_sb->output->pool_id == POOL_TERMINAL;
-                    if (!program_path) {
+                    if (!cleaning_program_path) {
                         SubstrateReleaseToCleaned(this_sb->input);
                         ScoreBoardResetter(this_sb);
-                    } else if (terminal_output) {
+                        if (cleaning_output != nullptr) {
+                            __threadfence();
+                            cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                        }
+                    } else if (cleaning_terminal_output) {
                         if (this_sb->input != nullptr && this_sb->input->pool_id == POOL_TERMINAL) {
                             SubstrateReleaseToCleaned(this_sb->input);
+                        } else if (this_sb->input != nullptr &&
+                                   this_sb->input->recv_src_device != 0xFFFFFFFFu) {
+                            // Step 4.5 (#31): a landed reception block consumed directly by
+                            // the terminal step returns to its ring (credit restored).
+                            TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
+                                        (uint8_t)cleaning_output->pool_id, 0u,
+                                        this_sb->input->dblock_id,
+                                        cleaning_output->dblock_id,
+                                        this_sb->input->pc, INVALID_PC,
+                                        (uint32_t)cleaning_output->request_id, 0u,
+                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
+                                        (uint8_t)this_sb->input->recv_src_device,
+                                        (uint8_t)d_config.self_device_id);
+                            RecvReleaseSlab(this_sb->input);
+                        }
+                        if (cleaning_output != nullptr) {
+                            TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
+                                        (uint8_t)cleaning_output->pool_id, 0u,
+                                        0xFFFFFFFFu, cleaning_output->dblock_id,
+                                        cleaning_output->pc, INVALID_PC,
+                                        (uint32_t)cleaning_output->request_id, 0u,
+                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
+                                        (uint8_t)d_config.self_device_id,
+                                        (uint8_t)d_config.self_device_id);
                         }
                         ScoreBoardResetter(this_sb);
+                        if (cleaning_output != nullptr) {
+                            __threadfence();
+                            cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                        }
                     } else {
-                        if (this_sb->input != nullptr && this_sb->input->pool_id == POOL_TERMINAL) {
-                            SubstrateReleaseToCleaned(this_sb->input);
-                        } else if (this_sb->input != nullptr) {
-                            this_sb->input->pc = INVALID_PC;
-                            this_sb->input->status.store(B_INUSE, cuda::memory_order_release);
-                            MarkReservedRole(this_sb, this_sb->input, ReservedRole::Spare, 0u);
+                        // Local continuation exists only if a LOCAL ready block survives
+                        // this cleanup; a batch whose every output went remote has LEFT the
+                        // device — release everything (the receiver re-admits, land != run).
+                        const bool batch_left_device = (ready_n == 0u);
+                        for (uint32_t ii = 0;
+                             ii < this_sb->n_input_blocks && ii < (uint32_t)MAX_JOB_INPUTS;
+                             ii++) {
+                            DataBlock* in = this_sb->input_blocks[ii];
+                            if (in == nullptr) continue;
+                            bool seen = false;
+                            for (uint32_t jj = 0; jj < ii; jj++) {
+                                if (this_sb->input_blocks[jj] == in) seen = true;
+                            }
+                            if (seen) continue;
+                            if (in->pool_id == POOL_TERMINAL) {
+                                SubstrateReleaseToCleaned(in);
+                            } else if (in->recv_src_device != 0xFFFFFFFFu) {
+                                // Step 4.5 (#31): consumed reception block → back to ring.
+                                RecvReleaseSlab(in);
+                            } else if (!batch_left_device) {
+                                in->pc = INVALID_PC;
+                                in->status.store(B_INUSE, cuda::memory_order_release);
+                                MarkReservedRole(this_sb, in, ReservedRole::Spare, 0u);
+                            }
+                            // batch_left_device: ledger inputs are released below with the
+                            // whole ReservedSet — no spare-ify needed.
                         }
                         // Step 3: the batch's ping-pong scratch is consumed — return every
                         // Scratch slab to an idle Spare for the next node / suffix drop.
                         ReleaseScratchToSpare(this_sb);
-                        MarkReservedRole(this_sb, this_sb->output, ReservedRole::Source, 1u);
-                        ScoreBoardParkBound(this_sb);
+                        if (batch_left_device) {
+                            ReleaseReservedSetToCleaned(this_sb, true);
+                            ScoreBoardResetter(this_sb);
+                        } else {
+                            if (this_sb->n_recv > 0u) {
+                                for (uint32_t r = 0;
+                                     r < this_sb->n_recv && r < (uint32_t)N_DEVICES;
+                                     r++) {
+                                    if (this_sb->recv_blocks[r] == nullptr) continue;
+                                    if (this_sb->recv_refs[r].device_id !=
+                                        d_config.self_device_id) continue;
+                                    MarkReservedRole(this_sb, this_sb->recv_blocks[r],
+                                                     ReservedRole::Source, 1u);
+                                }
+                            } else {
+                                MarkReservedRole(this_sb, this_sb->output, ReservedRole::Source, 1u);
+                            }
+                            ScoreBoardParkBound(this_sb);
+                            __threadfence();
+                            for (uint32_t r = 0; r < ready_n; r++) {
+                                if (ready_blocks[r] != nullptr) {
+                                    TAPID_TRACE(TraceEvent::ParkPublish, 0xFFu, 0xFFu, 0u,
+                                                0xFFFFFFFFu, ready_blocks[r]->dblock_id,
+                                                0xFFFFFFFFu, ready_blocks[r]->pc,
+                                                (uint32_t)ready_blocks[r]->request_id, 0u,
+                                                0xFFFFFFFFu, 0xFFFFFFFFu);
+                                    ready_blocks[r]->status.store(B_READY, cuda::memory_order_release);
+                                }
+                            }
+                        }
+                        // Step 4.5 (#30/#31/#41): remote publication is the FINAL cleanup
+                        // step — after every local release/park/reset — one system fence,
+                        // then a remote B_READY store per destination. BoundaryLeave (#32)
+                        // is emitted with the flip.
+                        if (remote_n > 0u) {
+                            __threadfence_system();
+                            for (uint32_t r = 0; r < remote_n; r++) {
+                                if (remote_blocks[r] == nullptr) continue;
+                                TAPID_TRACE(TraceEvent::BoundaryLeave, 0xFFu,
+                                            (uint8_t)POOL_WORK, 0u,
+                                            0xFFFFFFFFu, remote_pc[r],
+                                            0xFFFFFFFFu, INVALID_PC,
+                                            remote_batch[r], 0u,
+                                            0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
+                                            (uint8_t)d_config.self_device_id,
+                                            remote_dst[r]);
+                                remote_blocks[r]->status.store(B_READY,
+                                                               cuda::memory_order_release);
+                            }
+                        }
                     }
                     do_cleaning = false;
                     __threadfence();

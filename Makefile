@@ -81,7 +81,11 @@ WORKEROP_TEST_TARGET := $(BUILD_DIR)/workerop_test
 # the trace flag + the multi-frontier N_WORK_SLABS test knob (issue #37).
 WHEEL_E2E_TARGET := $(BUILD_DIR)/wheel_e2e_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
+# Phase 5a Step 4.5 Tier-2/3 movement E2E gate. Starts with the T2.0 P2P
+# transport-branch probe; payload movement cases land behind the same binary.
+MOVEMENT_E2E_TARGET := $(BUILD_DIR)/movement_e2e_test
+
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -95,6 +99,7 @@ pipeline-test: $(PIPELINE_TEST_TARGET)
 sop-test: $(SOP_TEST_TARGET)
 workerop-test: $(WORKEROP_TEST_TARGET)
 wheel-e2e-test: $(WHEEL_E2E_TARGET)
+movement-e2e-test: $(MOVEMENT_E2E_TARGET)
 
 test-phase5a-step4p5-source-contracts:
 	bash tests/phase5a_step4p5_source_contracts.sh
@@ -132,6 +137,11 @@ $(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/registries.cu $(SRC_D
 # supplies all SOPs/WorkerOPs) + N_WORK_SLABS=9 so >= 2 batches can hold reservations.
 WHEEL_E2E_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
 $(WHEEL_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/wheel_e2e_test.cu tests/wheel_e2e_sops.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 $^ -o $@
+
+# Step 4.5 Tiers 2/3: full runtime + the SDK-pure movement vocabulary (same pattern as
+# wheel-e2e-test). Trace flag for the boundary-lineage asserts; slab knob for concurrency.
+$(MOVEMENT_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/movement_e2e_test.cu tests/wheel_e2e_sops.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 $^ -o $@
 
 $(BUILD_DIR):

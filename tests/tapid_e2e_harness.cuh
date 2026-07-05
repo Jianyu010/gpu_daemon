@@ -89,6 +89,11 @@ inline float expected_affine_chain(float f, uint32_t n_cols,
     return y;
 }
 
+inline float expected_local_dispatch_combine(float f, uint32_t n_cols, uint32_t k) {
+    const float branch = expected_affine_chain(f, n_cols, {0u});
+    return expected_affine_chain(float(k) * branch, n_cols, {0u});
+}
+
 // ---------- reporting ----------
 
 struct Score {
@@ -119,6 +124,30 @@ inline bool expect_exact_rows(const char* name, const std::vector<float>& got,
             const float want =
                 expected_affine_chain(payload(p.request_tag, s.seq_id, r, c),
                                       p.n_cols, stage_idxs);
+            const float have = got[(size_t)r * p.n_cols + c];
+            if (have != want) {
+                std::printf("    (%s: seq %llu row %u col %u got %f want %f)\n",
+                            name, (unsigned long long)s.seq_id, r, c, have, want);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+inline bool expect_local_dispatch_combine_rows(const char* name, const std::vector<float>& got,
+                                               const BatchPlan& p, const SeqSpec& s,
+                                               uint32_t k) {
+    if (got.empty()) {
+        std::printf("    (%s: seq %llu no result / timeout)\n", name,
+                    (unsigned long long)s.seq_id);
+        return false;
+    }
+    for (uint32_t r = 0; r < s.n_rows; r++) {
+        for (uint32_t c = 0; c < p.n_cols; c++) {
+            const float want =
+                expected_local_dispatch_combine(payload(p.request_tag, s.seq_id, r, c),
+                                                p.n_cols, k);
             const float have = got[(size_t)r * p.n_cols + c];
             if (have != want) {
                 std::printf("    (%s: seq %llu row %u col %u got %f want %f)\n",

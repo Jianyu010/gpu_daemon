@@ -162,6 +162,10 @@ public:
     ContribCount*      GetWorkContrib()     const { return d_work_contrib_; }
     uint8_t*           GetWorkValid()       const { return d_work_valid_; }
     cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceWorkPoolFree() const { return d_work_pool_free_; }
+    // Step 4.5 cross-device reception substrate (issues #30/#31) + TokenId readback (#29).
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* GetDeviceRecvReleased() const { return d_recv_released_; }
+    DataBlock*         GetWorkBlockDesc(uint32_t i) const { return d_work_container_[i]; }
+    TokenId*           GetTermOutTokenId() const { return d_term_out_tokenid_; }
 #ifdef TAPID_TEST_PIPELINE_TRACE
     // Gate-B trace ring (test-only; IMPLEMENT_step2 §25). HBM alloc; host reads back via cudaMemcpy.
     IssueTraceRing*    GetDeviceTraceRing() const { return d_trace_; }
@@ -177,7 +181,8 @@ private:
     void CreateExperts();
     void DrainTokenQueue();
     void MonitorAndMoveDataToHost();
-    void MoveDataToHost(float* src, size_t buf_size, uint64_t request_id);
+    void MoveDataToHost(float* src, size_t buf_size, uint64_t request_id,
+                        std::vector<TokenId> token_ids = {});
 
     // Token batch request for the internal producer-consumer queue.
     // Owns a copy of the data so the caller's buffer is free after FeedToken returns.
@@ -202,8 +207,10 @@ private:
     DataBlock** d_tob_ = nullptr;                  // device array → term_out
 
     // Work regime: DataBlock meta in HBM (cudaMalloc). Replaces the ibuf scratch ring.
-    DataBlock* d_work_container_[N_WORK_SLABS];    // device descriptor pointers
-    DataBlock** d_work_ = nullptr;                 // device array → work_pool
+    // Step 4.5: ids [N_WORK_SLABS, N_WORK_POOL_TOTAL) are the carved reception rings
+    // (issues #30/#31) — scanned by the READY-frontier walk, excluded from local budget.
+    DataBlock* d_work_container_[N_WORK_POOL_TOTAL];  // device descriptor pointers
+    DataBlock** d_work_ = nullptr;                    // device array → work_pool
 
     // Contiguous HBM matrix arenas (one per pool, D1.13).
     float* d_term_in_arena_{nullptr};
@@ -221,6 +228,13 @@ private:
 
     // Exact Step-2 work-pool free counter (replaces scalar credits).
     cuda::atomic<uint32_t, cuda::thread_scope_device>* d_work_pool_free_{nullptr};
+
+    // Step 4.5 (issues #30/#31): receiver-owned per-sender recv-ring release counters
+    // (HBM array[N_DEVICES]; senders read their cell over P2P to restore ring credit).
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* d_recv_released_{nullptr};
+
+    // Step 4.5 (issue #29): term_out per-row TokenId arena for the terminal readback witness.
+    TokenId* d_term_out_tokenid_{nullptr};
 
 #ifdef TAPID_TEST_PIPELINE_TRACE
     // Gate-B per-issue-round trace ring (test-only; compiled only under the flag).

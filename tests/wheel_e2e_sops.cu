@@ -20,6 +20,12 @@ constexpr BlockClass Regroup       = (BlockClass)23;  // LocalScatter exemplar
 constexpr BlockClass Combine       = (BlockClass)24;  // Recombine (SeqKey, Sum)
 constexpr BlockClass Output        = (BlockClass)25;  // single-stage terminal
 constexpr BlockClass SlowStage     = (BlockClass)26;  // SlowIdentity churn stage
+// Tier 2/3 movement vocabulary (issues #30/#31): masked BulkByDevice routes. The
+// destination mask rides stage[0].params.gemm.split_k (bit d => logical device d).
+constexpr BlockClass RouteToDev1   = (BlockClass)27;  // zig-zag leave:  all rows -> dev1
+constexpr BlockClass RouteToDev0   = (BlockClass)28;  // zig-zag return: all rows -> dev0
+constexpr BlockClass RouteFan01    = (BlockClass)29;  // T3 fan-out k=2: dev0 + dev1
+constexpr BlockClass DevTag        = (BlockClass)30;  // device-distinct path tag stage
 
 constexpr FuncType StageAffine     = (FuncType)10;
 constexpr FuncType SlowIdentity    = (FuncType)11;
@@ -27,6 +33,7 @@ constexpr FuncType RouteByRule     = (FuncType)12;
 constexpr FuncType RegroupLocal    = (FuncType)13;
 constexpr FuncType DeviceTag       = (FuncType)14;
 constexpr FuncType SumCombineBySeq = (FuncType)15;
+constexpr FuncType RouteByMask     = (FuncType)16;
 }  // namespace step45_ids
 
 // ---------------- WorkerOP bodies ----------------
@@ -75,11 +82,14 @@ __device__ bool RouteByRuleBody(tapid::TileCtx& ctx) {
     const uint32_t nr = ctx.row_end - ctx.row_beg;
     for (uint32_t k = ctx.tl.linear_id; k < nr; k += ctx.tl.stride) {
         const uint32_t row = ctx.row_beg + k;
-        DestRoute route{};
-        route.batch_id       = row;                             // receiver regroup key
-        route.dest.device_id = row % (uint32_t)N_DEVICES;
-        const BlockRef dst = ctx.out_ref_for_device(route.dest.device_id);
-        ctx.emit_row(dst, row, route);   // transport port owns WriteLocal/WriteRemote (issue #30)
+        for (uint32_t branch = 0; branch < 2u; branch++) {
+            DestRoute route{};
+            route.batch_id       = row;                         // receiver regroup key
+            route.expert_id      = branch;                      // branch/contribution tag
+            route.dest.device_id = branch;
+            const BlockRef dst = ctx.out_ref_for_device(branch);
+            ctx.emit_row(dst, row, route);   // transport port owns WriteLocal/WriteRemote (issue #30)
+        }
     }
     return true;
 }
@@ -97,8 +107,29 @@ __device__ bool RegroupLocalBody(tapid::TileCtx& ctx) {
     return true;
 }
 
+// Route each row of this tile's column slice to EVERY masked destination device.
+// Deterministic ⇒ the host computes the exact landing table (DESIGN §2.4).
+__device__ bool RouteByMaskBody(tapid::TileCtx& ctx) {
+    const uint32_t mask = ctx.params.gemm.split_k;
+    const uint32_t nr = ctx.row_end - ctx.row_beg;
+    for (uint32_t k = ctx.tl.linear_id; k < nr; k += ctx.tl.stride) {
+        const uint32_t row = ctx.row_beg + k;
+        for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
+            if (!((mask >> d) & 1u)) continue;
+            DestRoute route{};
+            route.batch_id       = row;    // receiver regroup key (row-preserving)
+            route.expert_id      = d;      // branch/contribution tag
+            route.dest.device_id = d;
+            ctx.emit_row(ctx.out_ref_for_device(d), row, route);
+        }
+    }
+    return true;
+}
+
+// Device-distinct path tag: out = in + 1000*(device_id+1). A misrouted row produces a
+// wrong tag, never a silently-correct answer (DESIGN §2.4 movement op #3).
 __device__ bool DeviceTagBody(tapid::TileCtx& ctx) {
-    const float tag = 1000.0f * float(ctx.stage_idx + 1u);
+    const float tag = 1000.0f * float(ctx.device_id + 1u);
     const uint32_t nr = ctx.row_end - ctx.row_beg;
     const uint32_t nc = ctx.col_end - ctx.col_beg;
     for (uint32_t k = ctx.tl.linear_id; k < nr * nc; k += ctx.tl.stride) {
@@ -179,13 +210,24 @@ SOP RowThenBarrier() {
 SOP SlowStageSop() {
     SOP s = Single(step45_ids::SlowIdentity, StageDependency::RowStripe);
     s.stage[0].params.gemm.tile_n  = 128u | (2u << 16);  // threshold | axis=row
-    s.stage[0].params.gemm.split_k = 150000u;            // slow branch: 150 ms per tile
+    s.stage[0].params.gemm.split_k = 400000u;            // slow branch: 400 ms per tile
     return s;
 }
 
 SOP BulkRoute(FuncType f) {
     SOP s = Single(f, StageDependency::RowStripe);
     s.fanout = FanoutRule::BulkByDevice;   // issue #31: JobIssuer path lands with Step 4.5
+    s.combine_rule.expected_static = 2;    // fixed local k for the Step-4.5 movement gate
+    return s;
+}
+
+// Masked cross-device route (Tier 2/3): destinations = device bitmask in split_k.
+// expected_static = 1 — remote sinks are RECEIVER ring capacity, not local work demand.
+SOP BulkRouteMask(uint32_t device_mask) {
+    SOP s = Single(step45_ids::RouteByMask, StageDependency::RowStripe);
+    s.fanout = FanoutRule::BulkByDevice;
+    s.combine_rule.expected_static = 1;
+    s.stage[0].params.gemm.split_k = device_mask;
     return s;
 }
 
@@ -207,6 +249,10 @@ const SOP SOP_ROUTE_REMOTE   = BulkRoute(step45_ids::RouteByRule);
 const SOP SOP_REGROUP        = Single(step45_ids::RegroupLocal, StageDependency::RowStripe);
 const SOP SOP_COMBINE        = Recombine();
 const SOP SOP_OUTPUT         = Single(step45_ids::StageAffine, StageDependency::RowStripe);
+const SOP SOP_ROUTE_TO_DEV1  = BulkRouteMask(1u << 1);
+const SOP SOP_ROUTE_TO_DEV0  = BulkRouteMask(1u << 0);
+const SOP SOP_ROUTE_FAN01    = BulkRouteMask((1u << 0) | (1u << 1));
+const SOP SOP_DEV_TAG        = Single(step45_ids::DeviceTag, StageDependency::RowStripe);
 
 }  // namespace
 
@@ -217,6 +263,10 @@ REGISTER_SOP(step45_route_remote,   step45_ids::RouteRemote,   SOP_ROUTE_REMOTE)
 REGISTER_SOP(step45_regroup,        step45_ids::Regroup,       SOP_REGROUP);
 REGISTER_SOP(step45_combine,        step45_ids::Combine,       SOP_COMBINE);
 REGISTER_SOP(step45_output,         step45_ids::Output,        SOP_OUTPUT);
+REGISTER_SOP(step45_route_to_dev1,  step45_ids::RouteToDev1,   SOP_ROUTE_TO_DEV1);
+REGISTER_SOP(step45_route_to_dev0,  step45_ids::RouteToDev0,   SOP_ROUTE_TO_DEV0);
+REGISTER_SOP(step45_route_fan01,    step45_ids::RouteFan01,    SOP_ROUTE_FAN01);
+REGISTER_SOP(step45_dev_tag,        step45_ids::DevTag,        SOP_DEV_TAG);
 
 REGISTER_WORKER_OP(step45_stage_affine,   step45_ids::StageAffine,     StageAffineTagBody,  UNARY_ROW);
 REGISTER_WORKER_OP(step45_slow_identity,  step45_ids::SlowIdentity,    SlowIdentityBody,    UNARY_ROW);
@@ -224,3 +274,4 @@ REGISTER_WORKER_OP(step45_route_by_rule,  step45_ids::RouteByRule,     RouteByRu
 REGISTER_WORKER_OP(step45_regroup_local,  step45_ids::RegroupLocal,    RegroupLocalBody,    UNARY_ROW);
 REGISTER_WORKER_OP(step45_device_tag,     step45_ids::DeviceTag,       DeviceTagBody,       UNARY_ROW);
 REGISTER_WORKER_OP(step45_sum_combine,    step45_ids::SumCombineBySeq, SumCombineBySeqBody, BINARY_ROW);
+REGISTER_WORKER_OP(step45_route_by_mask,  step45_ids::RouteByMask,     RouteByMaskBody,     UNARY_ROW);

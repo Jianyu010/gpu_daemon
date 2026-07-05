@@ -44,6 +44,14 @@ public:
                                    std::chrono::milliseconds timeout =
                                        std::chrono::milliseconds(5000));
 
+    // Step 4.5 (issue #29): two-witness fetch — payload + terminal TokenId sidecar.
+    // Returns false on timeout. One-shot like FetchResult.
+    bool FetchResultWithTokenIds(uint64_t request_id,
+                                 std::vector<float>& payload,
+                                 std::vector<TokenId>& token_ids,
+                                 std::chrono::milliseconds timeout =
+                                     std::chrono::milliseconds(5000));
+
     // Activate self-test mode: generates synthetic SubmitToken calls with
     // TEST_INPUT_VALUE data and auto-incrementing request_ids.
     void StartSelfTest();
@@ -83,11 +91,24 @@ public:
     // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
     RuntimeConfig ReadAgentRtCfg(int logical_id) const;
 
+    // Step 4.5 test/debug readback (#30/#31): receiver-owned recv-ring release counter
+    // for (receiver=logical_id, sender). Untouched rings stay 0 (T3.3 null-ref assert).
+    uint32_t ReadAgentRecvReleased(int logical_id, int sender) const;
+
     // Step 2 test/debug readbacks (HBM → host; no daemon interaction).
     void ReadAgentProgramMeta(int logical_id, uint32_t* version,
                               uint32_t* entry_pc, uint32_t* n_steps) const;
     uint32_t ReadAgentWorkPoolFree(int logical_id) const;
     BufferStatus ReadAgentWorkStatus(int logical_id, uint32_t slab) const;
+    struct WorkBlockDebug {
+        BufferStatus status;
+        uint32_t pc;
+        uint64_t request_id;
+        int32_t epoch_id;
+        uint32_t token_row_n;
+        uint32_t bound;
+    };
+    WorkBlockDebug ReadAgentWorkDebug(int logical_id, uint32_t slab) const;
 
 #ifdef TAPID_TEST_PIPELINE_TRACE
     // Gate-B trace ring readback (test builds only). Returns the record count copied

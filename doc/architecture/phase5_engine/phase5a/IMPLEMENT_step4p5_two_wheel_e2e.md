@@ -3,8 +3,13 @@
 **Design:** [DESIGN_step4p5_two_wheel_e2e.md](DESIGN_step4p5_two_wheel_e2e.md).
 **Progress:** [PROGRESS_step4p5_two_wheel_e2e.md](PROGRESS_step4p5_two_wheel_e2e.md).
 
-**Status (2026-07-04): design consolidated; build tiered 1 → 2 → 3, blocked on Step 4 close**
-(TileCtx emit helpers, `MoveRow` worker path, `workerop_test` green are hard prerequisites).
+**Status (2026-07-05): Tiers 1+2+3(phase a) implemented and GPU-stable (movement gate 19/0/2,
+10/10 on L20X-4).** The movement substrate is real: reception rings with per-slot credit
+(#31/#45), `emit_row` WriteRemote inline P2P (#30 inline arm), land≠run receiver admission,
+boundary lineage trace (#32 minus ReadyEmit), Mode-P detector (#35), cross-device Mode-L
+traveling-label gate (#36), TokenId travel+readback (#29/#38). Remaining: #34
+(ReadyEmitSelector / re-gather — T3.2, dynamic zero-row, ring-freeing-at-arrival) and the
+staged-DMA transport arm of #30. Core bugs #44/#45 were found by the T3 schedule and fixed.
 
 ## Architectural Correspondence
 
@@ -28,7 +33,7 @@ Step 4.5 must dogfood what exists and name the missing hooks honestly.
 
 | Surface | Current symbol | Step 4.5 use | Required delta |
 |---|---|---|---|
-| WorkerOP SDK | `include/tapid/worker_op.cuh`: `TileCtx`, `KernelDescriptor`, `REGISTER_WORKER_OP` | `StageAffineTag`, `SlowIdentity`, `RouteByRule`, `RegroupLocal`, `DeviceTag`, `SumCombineBySeq` bodies | Extend `emit_row` from sidecar mark to transport-port dispatch (`WriteLocal`, `WriteRemote`, staged DMA) |
+| WorkerOP SDK | `include/tapid/worker_op.cuh`: `TileCtx`, `KernelDescriptor`, `REGISTER_WORKER_OP` | `StageAffineTag`, `SlowIdentity`, `RouteByRule`, `RegroupLocal`, `DeviceTag`, `SumCombineBySeq` bodies | `emit_row` now materializes local WriteLocal rows; WriteRemote inline/staged branches remain Tier-2 work |
 | SOP SDK | `include/tapid/sop.cuh`: `REGISTER_SOP` with `SOP` POD from `buffer_types.cuh` | all test node kinds registered from `tests/wheel_e2e_sops.cu` | Add stable test `BlockClass` ids or local cast constants guarded by source contracts |
 | Pipeline helper | `include/tapid/pipeline.cuh`: `tapid::PipelineBuilder` | test programs built with `set_entry_pc().add_flat_tail()` | No new builder name; do not write `PipelineProgramBuilder` |
 | Existing trace | `TraceEvent` behind `TAPID_TEST_PIPELINE_TRACE` | issue/admit/release ordering | Add boundary events and lineage fields for Step 4.5 |
@@ -51,6 +56,25 @@ new Step-4.5 hooks with `STEP45_EXPECTED_API`. Before compiling, assign stable e
 | `src/scheduler_daemons.cu` / `include/buffer_types.cuh` | Trace-lineage events, Mode-P detector, cross-device Mode-L gate, ReadyEmitSelector hook, boundary budget mirror. |
 | `src/device_agent.cu` | Peer-access probe and staged-DMA fallback inside the transport port. |
 | `Makefile` | `wheel-e2e-test`, `movement-e2e-test`, `test-phase5a-step4p5-source-contracts`. |
+
+## Current Blocking Boundary (updated 2026-07-05)
+
+The remote destination substrate from the old boundary is LANDED and GPU-verified (see PROGRESS
+record): peer sidecar bases + `peer_recv_block` descriptor table in `DeviceConfig`,
+`ResolvePeerWorkRowPtr` on the actual allocated stride (#43 sized the sidecar arenas to match),
+reception rings with per-slot sender-local credit (#31/#45), land≠run receiver admission
+(`entry_source := terminal || bound_sb == nullptr`), sender-SBW-last remote flip, Mode-P/L
+detectors (#35/#36), TokenId travel + terminal readback (#29/#38).
+
+The remaining honest boundary is **row-granular re-gather (#34)**:
+
+- `ReadyEmitSelector` hook — per-sequence readiness over `ContribCount`/`valid` sidecars at the
+  combine window (T3.2 mixed-sequence discriminant, D3.6 hazard).
+- Dynamic per-destination row counts — declared destination receiving ZERO rows must release
+  without landing (T3.3b); this slice's masked fan-out is static full-row.
+- Receiver-side regroup freeing reception slots AT ARRIVAL — removes the ring-depth ≥
+  concurrent-fan-out-batches invariant (see PROGRESS "known limitation").
+- Plus the staged-DMA transport arm of #30 (P2P-absent portability; L20X-4 is all-pairs P2P).
 
 ## Harness Mock (`tests/tapid_e2e_harness.cuh`)
 
@@ -708,19 +732,23 @@ grep -q '^movement-e2e-test:' Makefile
 2. Tier 1:
    `make wheel-e2e-test ARCH=sm_89 && ./build/wheel_e2e_test`
 3. Tier 2/3:
-   `make movement-e2e-test ARCH=sm_89 && ./build/movement_e2e_test --all`
+   `make movement-e2e-test ARCH=sm_89 && ./build/movement_e2e_test 0 1 2`
 4. Record in PROGRESS:
    P2P matrix, transport branch, PASS line, GPU model, commit id.
 
 ## Execution Checklist
 
-- [ ] Add stable Step-4.5 test ids or guarded local casts for `BlockClass` and `FuncType`.
-- [ ] Extend trace ABI with boundary leave/arrive/remote-terminal/ready-emit events and lineage fields.
-- [ ] Add `DelayConfig` plumbing through stage params or runtime config; no hidden scheduler-only delay state.
-- [ ] Add `ReadyEmitSelector` hook point for Recombine/Combine SOPs; default remains counters==K.
-- [ ] Implement `tests/tapid_e2e_harness.cuh`.
-- [ ] Implement `tests/wheel_e2e_sops.cu` with public SDK includes only.
-- [ ] Implement `tests/wheel_e2e_test.cu` T1.1–T1.4.
-- [ ] Implement `tests/movement_e2e_test.cu` T2.0–T3.3.
-- [ ] Add source-contract and Makefile targets.
-- [ ] Verify tier-by-tier on L20X-4 before marking PROGRESS items complete.
+- [x] Add stable Step-4.5 test ids or guarded local casts for `BlockClass` and `FuncType`
+      (movement vocabulary raised `MAX_WORKER_OP` 16→32).
+- [x] Extend trace ABI with boundary leave/arrive/terminal events + `src_device/dst_device`
+      lineage (ReadyEmit event rides #34).
+- [x] Add `DelayConfig` plumbing through stage params (issue #33; SlowIdentity row-threshold axis).
+- [ ] Add `ReadyEmitSelector` hook point for Recombine/Combine SOPs; default remains counters==K
+      — issue #34 (the one open Step-4.5 substrate item).
+- [x] Implement `tests/tapid_e2e_harness.cuh`.
+- [x] Implement `tests/wheel_e2e_sops.cu` with public SDK includes only.
+- [x] Implement `tests/wheel_e2e_test.cu` T1.1–T1.4.
+- [x] Implement `tests/movement_e2e_test.cu` T2.0 P2P probe.
+- [x] Implement `tests/movement_e2e_test.cu` T2.1/T2.2/T3.1/T3.3 (T3.2 + T3.3b blocked on #34).
+- [x] Add source-contract and Makefile targets.
+- [x] Verify tier-by-tier on L20X-4 before marking PROGRESS items complete (records in PROGRESS).

@@ -91,8 +91,19 @@ bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose)
         if (verbose) printf("[tapid] REGISTER_SOP %s: multi-stage SOP needs n_pingpong >= 1 scratch\n", name);
         return false;
     }
-    // src + sink + declared scratch must fit the linear ledger cap.
-    if (2u + (uint32_t)s.n_pingpong + (uint32_t)s.n_pinned > (uint32_t)M_MAX) {
+    const uint32_t fanout_sinks =
+        (s.fanout == FanoutRule::BulkByDevice)
+            ? ((s.combine_rule.expected_static != 0u)
+                   ? (uint32_t)s.combine_rule.expected_static
+                   : (uint32_t)N_DEVICES)
+            : 1u;
+    const uint32_t fetch_sources =
+        (s.fetch == FetchRule::GatherByKeyWindow && s.combine_rule.expected_static != 0u)
+            ? (uint32_t)s.combine_rule.expected_static
+            : 1u;
+    // Declared source + sink + scratch must fit the linear ledger cap.
+    if (fetch_sources + fanout_sinks + (uint32_t)s.n_pingpong +
+            (uint32_t)s.n_pinned > (uint32_t)M_MAX) {
         if (verbose) printf("[tapid] REGISTER_SOP %s: block-set exceeds M_MAX=%zu\n", name, M_MAX);
         return false;
     }
@@ -227,9 +238,19 @@ __host__ __device__ uint32_t SopWorkDemand(BlockClass kind, uint8_t step_flags)
         // binary; runtime SopFor stays the availability authority.
         return terminal_meta ? 1u : 2u;
     }
-    // Declared block-set: source(1, work-pool conservative) + sink(1 unless
-    // terminal-meta) + n_pingpong scratch + n_pinned held.
-    uint32_t d = 1u + (terminal_meta ? 0u : 1u) +
+    const uint32_t fanout_sinks =
+        (s->fanout == FanoutRule::BulkByDevice)
+            ? ((s->combine_rule.expected_static != 0u)
+                   ? (uint32_t)s->combine_rule.expected_static
+                   : (uint32_t)N_DEVICES)
+            : 1u;
+    const uint32_t fetch_sources =
+        (s->fetch == FetchRule::GatherByKeyWindow && s->combine_rule.expected_static != 0u)
+            ? (uint32_t)s->combine_rule.expected_static
+            : 1u;
+    // Declared block-set: source set + sink set (unless terminal-meta) +
+    // n_pingpong scratch + n_pinned held.
+    uint32_t d = fetch_sources + (terminal_meta ? 0u : fanout_sinks) +
                  (uint32_t)s->n_pingpong + (uint32_t)s->n_pinned;
     return (d == 0u) ? 1u : d;
 }
