@@ -6,9 +6,9 @@
 **Status (2026-07-05): Tiers 1+2+3(phase a) implemented and GPU-stable (movement gate 25/0/1,
 10/10 on L20X-4).** The movement substrate is real: reception rings with per-slot credit
 (#31/#45), `emit_row` WriteRemote inline P2P (#30 inline arm), land≠run receiver admission,
-boundary lineage trace (#32), Mode-P detector (#35), cross-device Mode-L traveling-label gate
+current boundary lineage trace ABI (#32 narrowed), Mode-P detector (#35), cross-device Mode-L traveling-label gate
 (#36), TokenId travel+readback (#29/#38), and row-granular ReadyEmitSelector (#34).
-Remaining: dynamic zero-row destinations (M3 dynamic counts) and the staged-DMA transport arm
+Remaining: dynamic zero-row destinations (#46 / M3 dynamic counts) and the staged-DMA transport arm
 of #30. Core bugs #44/#45 and the #34 retained-window budget overcharge were found by the
 T3 schedule and fixed.
 
@@ -37,8 +37,8 @@ Step 4.5 must dogfood what exists and name the missing hooks honestly.
 | WorkerOP SDK | `include/tapid/worker_op.cuh`: `TileCtx`, `KernelDescriptor`, `REGISTER_WORKER_OP` | `StageAffineTag`, `SlowIdentity`, `RouteByRule`, `RegroupLocal`, `DeviceTag`, `SumCombineBySeq` bodies | `emit_row` now materializes local WriteLocal rows; WriteRemote inline/staged branches remain Tier-2 work |
 | SOP SDK | `include/tapid/sop.cuh`: `REGISTER_SOP` with `SOP` POD from `buffer_types.cuh` | all test node kinds registered from `tests/wheel_e2e_sops.cu` | Add stable test `BlockClass` ids or local cast constants guarded by source contracts |
 | Pipeline helper | `include/tapid/pipeline.cuh`: `tapid::PipelineBuilder` | test programs built with `set_entry_pc().add_flat_tail()` | No new builder name; do not write `PipelineProgramBuilder` |
-| Existing trace | `TraceEvent` behind `TAPID_TEST_PIPELINE_TRACE` | issue/admit/release ordering, boundary lineage, `ReadyEmit` cohorts | Keep new trace events test-only |
-| Ready emit | `EmitRule::EmitPerSequence`, `TokenId.seq_rows`, retained window sink, `TraceEvent::ReadyEmit` | Tier-3 re-batch early per-sequence movement | M3 dynamic counts remain future work |
+| Existing trace | `TraceEvent` behind `TAPID_TEST_PIPELINE_TRACE` | issue/admit/release ordering, boundary lineage, `ReadyEmit` cohorts | Current ABI is enough for Step 4.5; #32 remains strict schema cleanup |
+| Ready emit | `EmitRule::EmitPerSequence`, `TokenId.seq_rows`, retained window sink, `TraceEvent::ReadyEmit` | Tier-3 re-batch early per-sequence movement | #34 closed; #46 owns M3 dynamic counts |
 | Public runtime feed/fetch | current `HostScheduler::SubmitToken` / `FetchResult`; Step 6 facade later | host harness feeder/fetcher | Harness wraps current methods; 5b/Step 6 swaps to `feed`/`gather` |
 
 The mock code below is intentionally **almost-runnable**: it uses live SDK names where they exist, and marks
@@ -65,9 +65,10 @@ record): peer sidecar bases + `peer_recv_block` descriptor table in `DeviceConfi
 `ResolvePeerWorkRowPtr` on the actual allocated stride (#43 sized the sidecar arenas to match),
 reception rings with per-slot sender-local credit (#31/#45), land≠run receiver admission
 (`entry_source := terminal || bound_sb == nullptr`), sender-SBW-last remote flip, Mode-P/L
-detectors (#35/#36), TokenId travel + terminal readback (#29/#38).
+detectors (#35/#36), TokenId travel + terminal readback (#29/#38), and the current trace ABI
+(#32 narrowed to strict observability cleanup).
 
-The #34 row-granular re-gather boundary is LANDED for the static k=2 Step-4.5 slice:
+The #34 row-granular re-gather boundary is LANDED and closed for the static k=2 Step-4.5 slice:
 
 - `ReadyEmitSelector` realization via `EmitRule::EmitPerSequence`: consume-on-arrival into a
   retained window sink, per-sequence readiness over `ContribCount` + `TokenId.seq_rows`, and
@@ -76,9 +77,10 @@ The #34 row-granular re-gather boundary is LANDED for the static k=2 Step-4.5 sl
 - Consume firings use zero work-pool budget; the retained sink is the pinned window slot already
   charged at open. Emit firings charge the successor `pc_out` suffix peak.
 
-The remaining honest boundaries are dynamic per-destination row counts (T3.3b zero-row
+The remaining honest boundaries are dynamic per-destination row counts (#46: T3.3b zero-row
 destination; M3 dynamic counts) and the staged-DMA transport arm of #30 (P2P-absent portability;
-L20X-4 is all-pairs P2P).
+L20X-4 is all-pairs P2P). `OutputPcPolicy::RecirculateCurrent` partial-source rollback is
+fault-hardening, not a Step-4.5 demo-core blocker.
 
 ## Harness Mock (`tests/tapid_e2e_harness.cuh`)
 

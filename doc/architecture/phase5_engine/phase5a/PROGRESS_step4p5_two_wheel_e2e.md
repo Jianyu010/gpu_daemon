@@ -3,9 +3,9 @@
 **Status (2026-07-05): TIERS 1+2+3(phase a) GPU-VERIFIED on L20X-4 —
 `movement_e2e_test 0 1 2` → 25 passed, 0 failed, 1 blocked, stable 10/10 consecutive runs;
 `wheel_e2e_test 0 1 2` → 22 passed, 0 failed, 0 blocked, 5/5. The cross-device movement
-substrate landed (#30 inline branch/#31/#32 partial/#35/#36/#29/#38/#43 closed; two new core
+substrate landed (#30 inline branch/#31/#32 current trace ABI/#35/#36/#29/#38/#43 closed; two new core
 bugs #44/#45 found by the T3 schedule and fixed). #34 per-sequence ReadyEmit is landed for the
-static k=2 slice. Remaining blocked: T3.3b dynamic zero-row destination (M3 dynamic counts) and
+static k=2 slice and closed; #46 tracks T3.3b dynamic zero-row destination (M3 dynamic counts) and
 the staged-DMA transport branch (#30 portability arm).**
 
 ## Tier-2/3 verification record (2026-07-05, L20X-4, sm_89)
@@ -42,8 +42,10 @@ the staged-DMA transport branch (#30 portability arm).**
   worker fences `__threadfence_system()` before completion accounting; sender SBW publishes
   the remote `B_READY` flip LAST (post cleanup/park/reset — the #41 rule). Staged-DMA branch
   still pending on #30.
-- **Trace (#32 partial + #34)**: `BoundaryLeave/BoundaryArrive/Terminal/ReadyEmit`
-  (+ debug `IssueFail`/`ParkPublish`) with `src_device/dst_device` lineage.
+- **Trace (#32 current ABI + #34)**: `BoundaryLeave/BoundaryArrive/Terminal/ReadyEmit`
+  (+ debug `IssueFail`/`ParkPublish`) with `src_device/dst_device` lineage. Strict
+  trace-schema cleanup (#32) remains non-blocking observability work: dedicated `seq_id`,
+  `slot_epoch`, `boundary_id`, `mode`, and `RemoteTerminal` naming.
 - **Mode-P (#35)**: `STEP_FLAG_DEVICE_BOUNDARY` + detector in the traced-follow machinery —
   gate releases at the leaving-boundary issue (D2.14), trace-asserted before the return.
 - **Cross-device Mode-L (#36)**: `AWAIT_RETURN` keyed on the traveling label
@@ -118,8 +120,10 @@ by 5b.
 - [x] Ragged/tile-boundary batch corpus: singleton, `tile-1`, `tile`, `tile+1`, multi-tile+1;
       OOO fetch. (Max-admitted-rows soak + shuffled admission + failure artifact bundle: Tier-1
       follow-up, non-gating.)
-- [ ] Cross-boundary frontier-lineage trace schema (`pc`, `seq_id`, `slot_epoch`, boundary, src/dst,
-      event, budget snapshot) and host predicates — issue #32, Tier 2.
+- [x] Cross-boundary frontier-lineage trace predicates needed by Step 4.5: boundary leave/arrive,
+      terminal, ReadyEmit, src/dst, and traveling-label correlation.
+- [ ] Strict host-visible trace ABI cleanup (`seq_id`, `slot_epoch`, boundary id, explicit mode,
+      `RemoteTerminal` naming) — issue #32, observability follow-up.
 - [x] SDK-pure TU: stress SOPs, `StageAffineTag`, `SlowIdentity`, four movement ops (bodies in;
       the WriteLocal transport port for T1.2 is issue #30).
 - [x] T1.1 straight pipeline · T1.2 local dispatch/combine · T1.3 multi-frontier (Mode-T
@@ -161,7 +165,7 @@ by 5b.
 - [x] T3.2 mixed-sequence recombine-block: per-sequence fire, no per-`DataBlock` fire — #34.
 - [x] T3.3 explicit-null-ref flavor: unmasked destination = explicit null `BlockRef`; dev2
       rings + budget untouched; no `expected == finished == 0` path exists.
-- [ ] T3.3b declared destination receiving ZERO rows (dynamic per-destination counts) — M3.
+- [ ] T3.3b declared destination receiving ZERO rows (dynamic per-destination counts) — #46 / M3.
 - [x] Verify on node; record commit + output (2026-07-05 record above).
 
 ### Source / build gates
