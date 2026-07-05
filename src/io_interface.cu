@@ -173,8 +173,11 @@ void DeviceAgent::DrainTokenQueue()
                     if (ti->token_id) {
                         std::vector<TokenId> stage(ti->token_row_n);
                         for (uint32_t r = 0; r < ti->token_row_n; ++r) {
-                            stage[r].seq_id = (uint64_t)req.request_id;
-                            stage[r].pos    = r;
+                            stage[r].seq_id   = (uint64_t)req.request_id;
+                            stage[r].pos      = r;
+                            // D1.8/#34: rows this sequence contributes in this window —
+                            // the per-sequence re-gather gate unit.
+                            stage[r].seq_rows = ti->token_row_n;
                         }
                         cudaMemcpy(ti->token_id, stage.data(),
                                    (size_t)ti->token_row_n * sizeof(TokenId), cudaMemcpyHostToDevice);

@@ -3,13 +3,14 @@
 **Design:** [DESIGN_step4p5_two_wheel_e2e.md](DESIGN_step4p5_two_wheel_e2e.md).
 **Progress:** [PROGRESS_step4p5_two_wheel_e2e.md](PROGRESS_step4p5_two_wheel_e2e.md).
 
-**Status (2026-07-05): Tiers 1+2+3(phase a) implemented and GPU-stable (movement gate 19/0/2,
+**Status (2026-07-05): Tiers 1+2+3(phase a) implemented and GPU-stable (movement gate 25/0/1,
 10/10 on L20X-4).** The movement substrate is real: reception rings with per-slot credit
 (#31/#45), `emit_row` WriteRemote inline P2P (#30 inline arm), land≠run receiver admission,
-boundary lineage trace (#32 minus ReadyEmit), Mode-P detector (#35), cross-device Mode-L
-traveling-label gate (#36), TokenId travel+readback (#29/#38). Remaining: #34
-(ReadyEmitSelector / re-gather — T3.2, dynamic zero-row, ring-freeing-at-arrival) and the
-staged-DMA transport arm of #30. Core bugs #44/#45 were found by the T3 schedule and fixed.
+boundary lineage trace (#32), Mode-P detector (#35), cross-device Mode-L traveling-label gate
+(#36), TokenId travel+readback (#29/#38), and row-granular ReadyEmitSelector (#34).
+Remaining: dynamic zero-row destinations (M3 dynamic counts) and the staged-DMA transport arm
+of #30. Core bugs #44/#45 and the #34 retained-window budget overcharge were found by the
+T3 schedule and fixed.
 
 ## Architectural Correspondence
 
@@ -36,8 +37,8 @@ Step 4.5 must dogfood what exists and name the missing hooks honestly.
 | WorkerOP SDK | `include/tapid/worker_op.cuh`: `TileCtx`, `KernelDescriptor`, `REGISTER_WORKER_OP` | `StageAffineTag`, `SlowIdentity`, `RouteByRule`, `RegroupLocal`, `DeviceTag`, `SumCombineBySeq` bodies | `emit_row` now materializes local WriteLocal rows; WriteRemote inline/staged branches remain Tier-2 work |
 | SOP SDK | `include/tapid/sop.cuh`: `REGISTER_SOP` with `SOP` POD from `buffer_types.cuh` | all test node kinds registered from `tests/wheel_e2e_sops.cu` | Add stable test `BlockClass` ids or local cast constants guarded by source contracts |
 | Pipeline helper | `include/tapid/pipeline.cuh`: `tapid::PipelineBuilder` | test programs built with `set_entry_pc().add_flat_tail()` | No new builder name; do not write `PipelineProgramBuilder` |
-| Existing trace | `TraceEvent` behind `TAPID_TEST_PIPELINE_TRACE` | issue/admit/release ordering | Add boundary events and lineage fields for Step 4.5 |
-| Ready emit | design-only `ReadyEmitSelector` hook in Step 3 | Tier-3 re-batch early row/token movement | Add Step 4.5 expected API: `ReadyEmitSelector(ctx, claimed_blocks) -> ready cohorts + OutputPcPolicy` |
+| Existing trace | `TraceEvent` behind `TAPID_TEST_PIPELINE_TRACE` | issue/admit/release ordering, boundary lineage, `ReadyEmit` cohorts | Keep new trace events test-only |
+| Ready emit | `EmitRule::EmitPerSequence`, `TokenId.seq_rows`, retained window sink, `TraceEvent::ReadyEmit` | Tier-3 re-batch early per-sequence movement | M3 dynamic counts remain future work |
 | Public runtime feed/fetch | current `HostScheduler::SubmitToken` / `FetchResult`; Step 6 facade later | host harness feeder/fetcher | Harness wraps current methods; 5b/Step 6 swaps to `feed`/`gather` |
 
 The mock code below is intentionally **almost-runnable**: it uses live SDK names where they exist, and marks
@@ -52,7 +53,7 @@ new Step-4.5 hooks with `STEP45_EXPECTED_API`. Before compiling, assign stable e
 | `tests/wheel_e2e_sops.cu` | SDK-pure developer TU. Includes only `tapid/sop.cuh`, `tapid/worker_op.cuh`, and optionally `tapid/pipeline.cuh`; registers all Step-4.5 SOPs and WorkerOPs. |
 | `tests/wheel_e2e_test.cu` | Single-GPU Tier-1 binary: straight pipeline, local dispatch/combine, multi-frontier T/L probes, bound-scoreboard concurrency. |
 | `tests/movement_e2e_test.cu` | Multi-GPU Tier-2/3 binary: P2P probe, AFD zig-zag, cross-device L/P frontier probes, re-batch with slow token/row delays. |
-| `tests/phase5a_step4p5_source_contracts.sh` | Source-contract gate: SDK-pure TU includes only public `tapid/*.cuh`, no scheduler/private registry headers; expected hook markers are present until implemented. |
+| `tests/phase5a_step4p5_source_contracts.sh` | Source-contract gate: SDK-pure TU includes only public `tapid/*.cuh`, no scheduler/private registry headers. |
 | `src/scheduler_daemons.cu` / `include/buffer_types.cuh` | Trace-lineage events, Mode-P detector, cross-device Mode-L gate, ReadyEmitSelector hook, boundary budget mirror. |
 | `src/device_agent.cu` | Peer-access probe and staged-DMA fallback inside the transport port. |
 | `Makefile` | `wheel-e2e-test`, `movement-e2e-test`, `test-phase5a-step4p5-source-contracts`. |
@@ -66,15 +67,18 @@ reception rings with per-slot sender-local credit (#31/#45), land≠run receiver
 (`entry_source := terminal || bound_sb == nullptr`), sender-SBW-last remote flip, Mode-P/L
 detectors (#35/#36), TokenId travel + terminal readback (#29/#38).
 
-The remaining honest boundary is **row-granular re-gather (#34)**:
+The #34 row-granular re-gather boundary is LANDED for the static k=2 Step-4.5 slice:
 
-- `ReadyEmitSelector` hook — per-sequence readiness over `ContribCount`/`valid` sidecars at the
-  combine window (T3.2 mixed-sequence discriminant, D3.6 hazard).
-- Dynamic per-destination row counts — declared destination receiving ZERO rows must release
-  without landing (T3.3b); this slice's masked fan-out is static full-row.
-- Receiver-side regroup freeing reception slots AT ARRIVAL — removes the ring-depth ≥
-  concurrent-fan-out-batches invariant (see PROGRESS "known limitation").
-- Plus the staged-DMA transport arm of #30 (P2P-absent portability; L20X-4 is all-pairs P2P).
+- `ReadyEmitSelector` realization via `EmitRule::EmitPerSequence`: consume-on-arrival into a
+  retained window sink, per-sequence readiness over `ContribCount` + `TokenId.seq_rows`, and
+  `TraceEvent::ReadyEmit` for cohort emission.
+- Reception slots are released after the consume firing, not parked until whole-window gather.
+- Consume firings use zero work-pool budget; the retained sink is the pinned window slot already
+  charged at open. Emit firings charge the successor `pc_out` suffix peak.
+
+The remaining honest boundaries are dynamic per-destination row counts (T3.3b zero-row
+destination; M3 dynamic counts) and the staged-DMA transport arm of #30 (P2P-absent portability;
+L20X-4 is all-pairs P2P).
 
 ## Harness Mock (`tests/tapid_e2e_harness.cuh`)
 
@@ -740,15 +744,16 @@ grep -q '^movement-e2e-test:' Makefile
 
 - [x] Add stable Step-4.5 test ids or guarded local casts for `BlockClass` and `FuncType`
       (movement vocabulary raised `MAX_WORKER_OP` 16→32).
-- [x] Extend trace ABI with boundary leave/arrive/terminal events + `src_device/dst_device`
-      lineage (ReadyEmit event rides #34).
+- [x] Extend trace ABI with boundary leave/arrive/terminal/ReadyEmit events +
+      `src_device/dst_device` lineage.
 - [x] Add `DelayConfig` plumbing through stage params (issue #33; SlowIdentity row-threshold axis).
-- [ ] Add `ReadyEmitSelector` hook point for Recombine/Combine SOPs; default remains counters==K
-      — issue #34 (the one open Step-4.5 substrate item).
+- [x] Add `ReadyEmitSelector` hook point for Recombine/Combine SOPs; default remains counters==K
+      for non-`EmitPerSequence` SOPs — issue #34 static k=2 slice.
 - [x] Implement `tests/tapid_e2e_harness.cuh`.
 - [x] Implement `tests/wheel_e2e_sops.cu` with public SDK includes only.
 - [x] Implement `tests/wheel_e2e_test.cu` T1.1–T1.4.
 - [x] Implement `tests/movement_e2e_test.cu` T2.0 P2P probe.
-- [x] Implement `tests/movement_e2e_test.cu` T2.1/T2.2/T3.1/T3.3 (T3.2 + T3.3b blocked on #34).
+- [x] Implement `tests/movement_e2e_test.cu` T2.1/T2.2/T3.1/T3.2/T3.3
+      (T3.3b blocked on M3 dynamic counts).
 - [x] Add source-contract and Makefile targets.
 - [x] Verify tier-by-tier on L20X-4 before marking PROGRESS items complete (records in PROGRESS).

@@ -577,6 +577,11 @@ __device__ uint32_t SopFanoutCount(const SOP* sop)
 __device__ uint32_t SopGatherSourceCount(const SOP* sop)
 {
     if (sop == nullptr || sop->fetch != FetchRule::GatherByKeyWindow) return 1u;
+    // #34: the per-sequence window recipe consumes contributions ON ARRIVAL — one source
+    // per issue, no K-whole-block barrier (that barrier is exactly what parked ring slots).
+    if (sop->has_combine != 0u && sop->combine_rule.emit == EmitRule::EmitPerSequence) {
+        return 1u;
+    }
     uint32_t n = (sop->combine_rule.expected_static != 0u)
                      ? (uint32_t)sop->combine_rule.expected_static
                      : 1u;
@@ -671,6 +676,211 @@ __device__ void RecvReleaseSlab(DataBlock* blk)
     if (d_config.recv_released != nullptr && cell < (uint32_t)N_RECV_SLABS) {
         d_config.recv_released[cell].fetch_add(1u, cuda::memory_order_release);
     }
+}
+
+// ---- Step 4.5 #34: combine-window substrate (ReadyEmitSelector realization) ----
+// One active window per combine pc per device. The window sink is a RETAINED work slab
+// (Step-2 §5.9 retained sink): consume-on-arrival accumulates each landed contribution
+// block into it (arrival released to its reception ring immediately — rings free early),
+// and per-sequence cohorts emit the moment ready_rows == TokenId.seq_rows — never a
+// whole-block fire (D3.6 discriminant). Bookkeeping is JobIssuer-thread-0-owned; SBW only
+// clears the in-flight flag at batch completion (single-writer split, #41 discipline).
+
+static const uint32_t MAX_COMBINE_WINDOWS = 2;
+static const uint32_t MAX_WINDOW_SEQS     = 8;
+enum : uint32_t { WIN_FREE = 0, WIN_CONSUME = 1, WIN_EMIT = 2 };
+
+struct CombineWindow {
+    uint32_t   pc;                       // INVALID_PC = closed
+    DataBlock* sink;                     // retained window sink (work slab, off-ledger)
+    uint32_t   cursor;                   // rows placed (seq bases allocated from here)
+    uint32_t   n_seqs;
+    uint32_t   n_emitted;
+    uint32_t   emit_seq;                 // seq slot being emitted while WIN_EMIT
+    // in_flight: WIN_CONSUME/WIN_EMIT set by JobIssuer at issue; cleared to WIN_FREE by
+    // SBW when the corresponding batch completes (device-scope handshake).
+    cuda::atomic<uint32_t, cuda::thread_scope_device> in_flight;
+    uint64_t   seq_ids[MAX_WINDOW_SEQS];
+    uint32_t   seq_base[MAX_WINDOW_SEQS];
+    uint32_t   seq_rows[MAX_WINDOW_SEQS];
+    uint32_t   seq_ready[MAX_WINDOW_SEQS];   // rows with arrived == expected
+    uint8_t    seq_emitted[MAX_WINDOW_SEQS];
+};
+
+__device__ CombineWindow g_windows[MAX_COMBINE_WINDOWS];
+__device__ uint32_t g_windows_init = 0u;   // zero-init'd module load; pc 0 is a valid pc!
+
+__device__ void InitCombineWindowsOnce()
+{
+    if (g_windows_init != 0u) return;
+    for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS; w++) {
+        g_windows[w].pc = INVALID_PC;
+        g_windows[w].sink = nullptr;
+        g_windows[w].in_flight.store(WIN_FREE, cuda::memory_order_relaxed);
+    }
+    g_windows_init = 1u;
+}
+
+__device__ CombineWindow* FindWindow(uint32_t pc)
+{
+    for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS; w++) {
+        if (g_windows[w].pc == pc) return &g_windows[w];
+    }
+    return nullptr;
+}
+
+// Open (or find) the window for a combine pc. Charges 1 work-budget unit and claims a
+// clean local slab as the retained sink. nullptr = no slot/budget/slab right now (retry).
+__device__ CombineWindow* OpenCombineWindow(uint32_t pc)
+{
+    CombineWindow* win = FindWindow(pc);
+    if (win != nullptr) return win;
+    CombineWindow* free_slot = nullptr;
+    for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS; w++) {
+        if (g_windows[w].pc == INVALID_PC) { free_slot = &g_windows[w]; break; }
+    }
+    if (free_slot == nullptr) return nullptr;
+    if (!TryReserveWorkBudget(1u)) return nullptr;
+    DataBlock* sink = nullptr;
+    if (!TryClaimCleanBlock(d_config.work_pool, d_config.work_pool_size, B_FILLING, &sink)) {
+        ReturnWorkBudget(1u);
+        return nullptr;
+    }
+    sink->retained_sink = 1u;
+    sink->bound_sb = nullptr;
+    sink->token_col_n = EXPERT_DIM_1;
+    sink->token_row_n = 0u;
+    sink->pc = pc;                 // the window LIVES at the combine pc (emit re-resolves it)
+    sink->request_id = 0u;
+    free_slot->pc = pc;
+    free_slot->sink = sink;
+    free_slot->cursor = 0u;
+    free_slot->n_seqs = 0u;
+    free_slot->n_emitted = 0u;
+    free_slot->emit_seq = 0u;
+    free_slot->in_flight.store(WIN_FREE, cuda::memory_order_release);
+    return free_slot;
+}
+
+__device__ void CloseCombineWindow(CombineWindow* win)
+{
+    if (win == nullptr || win->sink == nullptr) return;
+    win->sink->retained_sink = 0u;
+    SubstrateReleaseToCleaned(win->sink);
+    ReturnWorkBudget(1u);
+    win->pc = INVALID_PC;
+    win->sink = nullptr;
+}
+
+// Consume-time placement (JobIssuer thread 0; serialized by in_flight). Stamps the
+// arrival's DestRoute with the window destination (batch_id = seq_base + pos; kv_loc:
+// 0 = first branch STOREs, 1 = later branches ACCUMULATE) and updates the window's
+// per-row ContribCount + per-seq ready counters. Returns false on window overflow.
+__device__ bool PlaceArrivalRows(CombineWindow* win, DataBlock* arrival, uint16_t k_static)
+{
+    const uint32_t n = min(arrival->token_row_n, arrival->n_rows_meta);
+    for (uint32_t r = 0; r < n; r++) {
+        const TokenId tok = arrival->token_id[r];
+        int s = -1;
+        for (uint32_t i = 0; i < win->n_seqs; i++) {
+            if (win->seq_ids[i] == tok.seq_id) { s = (int)i; break; }
+        }
+        if (s < 0) {
+            if (win->n_seqs >= MAX_WINDOW_SEQS) return false;
+            const uint32_t rows = (tok.seq_rows != 0u) ? tok.seq_rows : arrival->token_row_n;
+            if (win->cursor + rows > win->sink->n_rows_meta) return false;
+            s = (int)win->n_seqs;
+            win->seq_ids[s]     = tok.seq_id;
+            win->seq_base[s]    = win->cursor;
+            win->seq_rows[s]    = rows;
+            win->seq_ready[s]   = 0u;
+            win->seq_emitted[s] = 0u;
+            // The window sink is a recycled work slab — scrub the sequence's row range
+            // (stale ContribCount from a previous life would corrupt the arrival math).
+            for (uint32_t z = win->cursor; z < win->cursor + rows; z++) {
+                win->sink->contrib_count[z] = ContribCount{0u, 0u};
+            }
+            win->cursor += rows;
+            win->n_seqs++;
+        }
+        const uint32_t dest = win->seq_base[s] + tok.pos;
+        ContribCount cc = win->sink->contrib_count[dest];
+        if (cc.expected == 0u) {
+            // First contribution for this row. The combine's DECLARED static k is the
+            // authority in this slice: the travelling contrib stamp reflects the LAST
+            // hop's fan-out (a k=1 return leg would understate the join width). The
+            // travelling value becomes authoritative with M3 dynamic counts (5b).
+            const uint16_t exp = (k_static != 0u)
+                                     ? k_static
+                                     : ((arrival->contrib_count != nullptr)
+                                            ? arrival->contrib_count[r].expected
+                                            : 1u);
+            cc.expected = (exp != 0u) ? exp : 1u;
+            cc.arrived  = 0u;
+            win->sink->token_id[dest] = tok;
+        }
+        DestRoute route{};
+        route.batch_id = dest;
+        route.kv_loc   = (cc.arrived == 0u) ? 0u : 1u;   // store vs accumulate
+        arrival->dest_route[r] = route;
+        cc.arrived++;
+        win->sink->contrib_count[dest] = cc;
+        if (cc.arrived == cc.expected) win->seq_ready[s]++;
+    }
+    if (win->cursor > win->sink->token_row_n) win->sink->token_row_n = win->cursor;
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    printf("[gpu%u] win pc=%u consumed req=%llu rows=%u -> nseqs=%u",
+           d_config.self_device_id, win->pc,
+           (unsigned long long)arrival->request_id, n, win->n_seqs);
+    for (uint32_t i = 0; i < win->n_seqs; i++) {
+        printf(" [seq %llu ready %u/%u%s]", (unsigned long long)win->seq_ids[i],
+               win->seq_ready[i], win->seq_rows[i], win->seq_emitted[i] ? " EMITTED" : "");
+    }
+    printf("\n");
+#endif
+    return true;
+}
+
+// Emit-time cohort stamping (JobIssuer thread 0). The cohort is contiguous
+// [base, base+rows) by pos-placement; window DestRoute maps it to a dense emit block
+// (kv_loc = 1 marks cohort rows for the EmitCohort body; everything else 0).
+__device__ void StampEmitCohort(CombineWindow* win, uint32_t s)
+{
+    const uint32_t base = win->seq_base[s];
+    const uint32_t rows = win->seq_rows[s];
+    for (uint32_t r = 0; r < win->cursor; r++) {
+        DestRoute route{};
+        const bool cohort = (r >= base) && (r < base + rows);
+        route.batch_id = cohort ? (r - base) : 0u;
+        route.kv_loc   = cohort ? 1u : 0u;
+        win->sink->dest_route[r] = route;
+    }
+}
+
+// Selector scan: first ready-and-unemitted sequence, or -1.
+__device__ int FindReadyCohort(const CombineWindow* win)
+{
+    for (uint32_t s = 0; s < win->n_seqs; s++) {
+        if (!win->seq_emitted[s] && win->seq_ready[s] == win->seq_rows[s]) return (int)s;
+    }
+    return -1;
+}
+
+// True when the JobIssuer's window pre-scan has work (a cohort to emit, or a drained
+// window to close). The BLOCKING frontier scan must bail out on this — otherwise the
+// issuer sits inside FetchHighestPcReady with nothing READY while a ready cohort
+// starves (the pre-scan only runs between claim attempts).
+__device__ bool CombineWindowHasWork()
+{
+    if (g_windows_init == 0u) return false;
+    for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS; w++) {
+        const CombineWindow* win = &g_windows[w];
+        if (win->pc == INVALID_PC) continue;
+        if (win->in_flight.load(cuda::memory_order_acquire) != WIN_FREE) continue;
+        if (win->n_seqs > 0u && win->n_emitted == win->n_seqs) return true;   // close
+        if (FindReadyCohort(win) >= 0) return true;                           // emit
+    }
+    return false;
 }
 
 __device__ bool SameGatherKey(const DataBlock* a, const DataBlock* b)
@@ -801,6 +1011,11 @@ __device__ DataBlock* FetchHighestPcReady(
 
         if (best != nullptr && TryClaimReadyBlock(best)) {
             return best;
+        }
+        // #34: a ready cohort / drained window outranks waiting for a new frontier —
+        // return to the JobIssuer loop so its window pre-scan can fire.
+        if (CombineWindowHasWork()) {
+            return nullptr;
         }
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
@@ -1224,14 +1439,16 @@ __device__ bool BindEntryReservedSet(
     ResetReservedSet(rs);
     rs.reserve_peak = reserve_peak;
 
-    // Step 4.5 (#31): a landed reception slot behaves like a terminal source — it is ring
-    // capacity, not local work budget, and never enters the batch's linear ledger (its
-    // release path is RecvReleaseSlab, not the ledger walk).
+    // Step 4.5 (#31/#34): a landed reception slot behaves like a terminal source, and a
+    // retained combine-window sink is window-owned — neither is local ledger capacity;
+    // their release paths are RecvReleaseSlab / CloseCombineWindow, never the ledger walk.
     if (source->pool_id == POOL_WORK && source->recv_src_device == 0xFFFFFFFFu &&
+        source->retained_sink == 0u &&
         !AddReservedBlock(rs, source, ReservedRole::Source, 1u)) {
         return false;
     }
-    if (sink->pool_id == POOL_WORK && !AddReservedBlock(rs, sink, ReservedRole::Sink, 1u)) {
+    if (sink->pool_id == POOL_WORK && sink->retained_sink == 0u &&
+        !AddReservedBlock(rs, sink, ReservedRole::Sink, 1u)) {
         return false;
     }
 
@@ -1246,8 +1463,10 @@ __device__ bool BindEntryReservedSet(
         }
     }
 
-    source->bound_sb = sb;
-    if (sink->pool_id == POOL_WORK) sink->bound_sb = sb;
+    // #34: retained window sinks stay unbound — bound_sb == nullptr is the land!=run /
+    // window-ownership discriminant, and the window outlives any one batch's scoreboard.
+    if (source->retained_sink == 0u) source->bound_sb = sb;
+    if (sink->pool_id == POOL_WORK && sink->retained_sink == 0u) sink->bound_sb = sb;
     for (uint32_t i = 0; i < rs.n; i++) {
         DataBlock* blk = BlockFromRef(rs.slab[i]);
         if (blk != nullptr) blk->bound_sb = sb;
@@ -1334,8 +1553,9 @@ __device__ void ReleaseReservedSetToCleaned(ScoreBoard* sb, bool return_budget)
     if (sb == nullptr) return;
     ReservedSet& rs = sb->reserved_set;
     uint32_t released_budget = rs.reserve_peak;
+#ifdef TAPID_TEST_PIPELINE_TRACE
     uint8_t  n_before = rs.n;
-    (void)n_before;   // trace-only (referenced by TAPID_TRACE under the test flag)
+#endif
     for (uint32_t i = 0; i < rs.n; i++) {
         DataBlock* blk = BlockFromRef(rs.slab[i]);
         if (blk != nullptr) {
@@ -1350,9 +1570,11 @@ __device__ void ReleaseReservedSetToCleaned(ScoreBoard* sb, bool return_budget)
     ResetReservedSet(rs);
     if (return_budget && released_budget > 0u) {
         uint32_t before = ReturnWorkBudget(released_budget);
+#ifdef TAPID_TEST_PIPELINE_TRACE
         TAPID_TRACE(TraceEvent::BudgetRelease, 0xFFu, 0xFFu, n_before,
                     0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, INVALID_PC,
                     0u, released_budget, before, before + released_budget);
+#endif
     }
 }
 
@@ -1369,7 +1591,11 @@ __device__ void ReleaseIssueClaims(
         frontier.block != nullptr && frontier.block->bound_sb != nullptr) {
         ScoreBoard* bsb = frontier.block->bound_sb;
         if (sink != nullptr) {
-            if (ReservedSetContains(bsb, sink)) {
+            if (sink->retained_sink != 0u) {
+                // #34: a retained window sink survives a failed issue untouched —
+                // back to accepting; the window bookkeeping was not yet mutated.
+                sink->status.store(B_FILLING, cuda::memory_order_release);
+            } else if (ReservedSetContains(bsb, sink)) {
                 sink->status.store(B_INUSE, cuda::memory_order_release);
                 MarkReservedRole(bsb, sink, ReservedRole::Spare, 0u);
             } else {
@@ -1397,10 +1623,18 @@ __device__ void ReleaseIssueClaims(
         ScoreBoardResetter(sb);
     }
     if (sink != nullptr && !sink_in_reserved_set) {
-        SubstrateReleaseToCleaned(sink);
+        if (sink->retained_sink != 0u) {
+            sink->status.store(B_FILLING, cuda::memory_order_release);   // #34: window survives
+        } else {
+            SubstrateReleaseToCleaned(sink);
+        }
     }
     if (frontier.block != nullptr) {
-        frontier.block->status.store(B_READY, cuda::memory_order_release);
+        // #34: a retained window sink used as an EMIT source goes back to ACCEPTING —
+        // B_READY would let the frontier scan mistake the window for an arrival.
+        frontier.block->status.store(
+            frontier.block->retained_sink != 0u ? B_FILLING : B_READY,
+            cuda::memory_order_release);
     }
     if (frontier.budget_admitted) {
         ReturnWorkBudget(frontier.reserve_peak);
@@ -1499,6 +1733,11 @@ __device__ void JobIssuer()
     __shared__ BlockRef   fanout_refs[N_DEVICES];      // Step 4.5 (#30/#31)
     __shared__ uint32_t   fanout_n_outputs;
     __shared__ uint32_t   fanout_mask;                 // 0 = Tier-1 local fan-out
+    // Step 4.5 #34: combine-window recipe state for this issue.
+    __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
+    __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
+    __shared__ CombineWindow* win_ptr;
+    __shared__ int            win_fire_seq;
 
     if (t.linear_id == 0) {
         d_config.ds->status.store(D_INITIALIZED, cuda::memory_order_release);
@@ -1522,7 +1761,45 @@ __device__ void JobIssuer()
                 fanout_refs[i] = BlockRef{};
             }
             d_config.ds->status.store(D_FETCHING_INPUT_DATA, cuda::memory_order_release);
-            bool got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
+            // ---- #34 window pre-scan: close drained windows, fire ready cohorts. ----
+            // Emit has priority over new source claims so a full window can always drain.
+            InitCombineWindowsOnce();
+            win_recipe = false;
+            win_emit_phase = false;
+            win_ptr = nullptr;
+            win_fire_seq = -1;
+            bool got_source = false;
+            frontier = PipelineFrontier{};
+            for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS && !got_source; w++) {
+                CombineWindow* win = &g_windows[w];
+                if (win->pc == INVALID_PC ||
+                    win->in_flight.load(cuda::memory_order_acquire) != WIN_FREE) {
+                    continue;
+                }
+                if (win->n_seqs > 0u && win->n_emitted == win->n_seqs) {
+                    CloseCombineWindow(win);   // drained; a later arrival reopens fresh
+                    continue;
+                }
+                const int s = FindReadyCohort(win);
+                if (s < 0) continue;
+                // Synthetic frontier: the window sink is the emit source. Only this
+                // thread touches a WIN_FREE window, so a plain claim store suffices.
+                win->sink->status.store(B_INUSE, cuda::memory_order_release);
+                if (!PopulateProgramFrontier(frontier, win->sink)) {
+                    // Program torn/swapped mid-fire: hand the sink back to the window
+                    // (a stuck B_INUSE would spin the fire scan forever) and retry later.
+                    win->sink->status.store(B_FILLING, cuda::memory_order_release);
+                    frontier = PipelineFrontier{};
+                    break;
+                }
+                win_ptr = win;
+                win_fire_seq = s;
+                win_emit_phase = true;
+                got_source = true;
+            }
+            if (!got_source) {
+                got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
+            }
             this_buffer_in = frontier.block;
             d_config.ds->status.store(D_FETCHING_OUTPUT_BUFFER, cuda::memory_order_release);
             pc_out = INVALID_PC;
@@ -1581,13 +1858,102 @@ __device__ void JobIssuer()
                     gather_inputs[0] = this_buffer_in;
                 }
 
+                // ---- #34: combine-window recipe detection + consume binding. ----
+                if (!b_exit && frontier.program_path && sop != nullptr &&
+                    sop->has_combine != 0u &&
+                    sop->combine_rule.emit == EmitRule::EmitPerSequence) {
+                    win_recipe = true;
+                    if (!win_emit_phase) {
+                        CombineWindow* win = OpenCombineWindow(this_buffer_in->pc);
+#ifdef TAPID_TEST_PIPELINE_TRACE
+                        {
+                            static __device__ uint32_t s_gate_warn = 0u;
+                            if ((win == nullptr ||
+                                 win->in_flight.load(cuda::memory_order_acquire) != WIN_FREE) &&
+                                (s_gate_warn++ % 500000u) == 0u) {
+                                printf("[gpu%u] win gate: pc=%u win=%p inflight=%u nseq=%u "
+                                       "emitted=%u free=%u\n",
+                                       d_config.self_device_id, this_buffer_in->pc,
+                                       (void*)win,
+                                       win ? win->in_flight.load(cuda::memory_order_acquire)
+                                           : 0xFFFFFFFFu,
+                                       win ? win->n_seqs : 0u,
+                                       win ? win->n_emitted : 0u,
+                                       d_config.work_pool_free
+                                           ? d_config.work_pool_free->load(
+                                                 cuda::memory_order_acquire)
+                                           : 0xFFFFFFFFu);
+                            }
+                        }
+#endif
+                        if (win == nullptr ||
+                            win->in_flight.load(cuda::memory_order_acquire) != WIN_FREE) {
+                            // No window slot/budget, or a consume/emit is in flight —
+                            // release the arrival and retry (serialized bookkeeping).
+                            this_buffer_in->status.store(B_READY, cuda::memory_order_release);
+                            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                            b_exit = true;
+                        } else {
+                            win_ptr = win;
+                        }
+                    }
+                    if (!b_exit) {
+                        if (!win_emit_phase) {
+                            // #34 consume-on-arrival mutates only the retained window sink.
+                            // The sink's pinned capacity was charged by OpenCombineWindow();
+                            // the reception source is ring capacity. Do not require the
+                            // fixed-count combine suffix peak for each arrival.
+                            frontier.reserve_peak = 0u;
+                        } else {
+                            // #34 emit turns one ready cohort into a normal carrier at pc_out.
+                            // Budget from the successor's suffix peak: the retained window
+                            // source is already pinned and excluded from the batch ledger.
+                            uint32_t emit_peak = 0u;
+                            if (!ReadProgramReservePeak(pc_out, emit_peak)) {
+                                printf("[gpu%u] ReadyEmit pc_out %u has no reserve peak\n",
+                                       d_config.self_device_id, pc_out);
+                                this_buffer_in->status.store(B_FILLING,
+                                                             cuda::memory_order_release);
+                                b_exit = true;
+                            } else {
+                                frontier.reserve_peak = emit_peak;
+                            }
+                        }
+                    }
+                }
+
                 if (!b_exit && frontier.program_path && frontier.entry_source) {
                     uint32_t free_before = 0xFFFFFFFFu;
-                    frontier.budget_admitted = TryReserveWorkBudget(frontier.reserve_peak, &free_before);
+                    frontier.budget_admitted =
+                        (frontier.reserve_peak == 0u)
+                            ? false
+                            : TryReserveWorkBudget(frontier.reserve_peak, &free_before);
                     if (!frontier.budget_admitted) {
-                        this_buffer_in->status.store(B_READY, cuda::memory_order_release);
-                        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-                        b_exit = true;
+                        if (frontier.reserve_peak == 0u) {
+                            // Zero-budget side-effect issue (retained-sink consume). It still
+                            // binds a scoreboard, but does not touch the work-pool counter.
+                        } else {
+#ifdef TAPID_TEST_PIPELINE_TRACE
+                            static __device__ uint32_t s_budget_warn = 0u;
+                            if ((s_budget_warn++ % 500000u) == 0u) {
+                                printf("[gpu%u] budget starve: pc=%u req=%llu want=%u free=%u\n",
+                                       d_config.self_device_id, this_buffer_in->pc,
+                                       (unsigned long long)this_buffer_in->request_id,
+                                       frontier.reserve_peak,
+                                       d_config.work_pool_free
+                                           ? d_config.work_pool_free->load(
+                                                 cuda::memory_order_acquire)
+                                           : 0xFFFFFFFFu);
+                            }
+#endif
+                            // #34: an EMIT source is the retained window sink — back to
+                            // ACCEPTING (B_FILLING), never B_READY (not an arrival).
+                            this_buffer_in->status.store(
+                                this_buffer_in->retained_sink != 0u ? B_FILLING : B_READY,
+                                cuda::memory_order_release);
+                            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                            b_exit = true;
+                        }
                     } else {
                         TAPID_TRACE(TraceEvent::BudgetAdmit,
                                     (uint8_t)this_buffer_in->pool_id, 0xFFu, 0u,
@@ -1603,7 +1969,15 @@ __device__ void JobIssuer()
                 }
 
                 if (!b_exit) {
-                    bool got_sink = ClaimPipelineSink(frontier, pc_out, &this_buffer_out);
+                    bool got_sink;
+                    if (win_recipe && !win_emit_phase) {
+                        // #34 consume: the retained window sink IS the output — no claim,
+                        // no ledger entry, stays B_FILLING across firings.
+                        this_buffer_out = win_ptr->sink;
+                        got_sink = true;
+                    } else {
+                        got_sink = ClaimPipelineSink(frontier, pc_out, &this_buffer_out);
+                    }
                     if (!got_sink || this_buffer_out == nullptr) {
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, nullptr);
@@ -1614,7 +1988,11 @@ __device__ void JobIssuer()
 
                 if (!b_exit) {
                     d_config.ds->status.store(D_READY_TO_ISSUE_JOBS, cuda::memory_order_release);
-                    epoch_id = InitOutBuffer(this_buffer_in, this_buffer_out);
+                    // #34 consume: the window sink's meta is window-owned — never reset it
+                    // per arrival (placement stamping happens in the success branch).
+                    epoch_id = (win_recipe && !win_emit_phase)
+                                   ? this_buffer_in->epoch_id
+                                   : InitOutBuffer(this_buffer_in, this_buffer_out);
                     if (frontier.program_path) {
                         // Step 3: the stage list comes from the registered SOP descriptor —
                         // SopFor(node_kind) resolved above. JobIssuer is a generic driver:
@@ -1623,6 +2001,13 @@ __device__ void JobIssuer()
                         pipeline_snapshot.n_stages = sop->n_stages;
                         for (uint32_t s = 0; s < sop->n_stages; s++) {
                             pipeline_snapshot.stages[s] = sop->stage[s];
+                        }
+                        if (win_emit_phase) {
+                            // #34 convention: an EmitPerSequence SOP declares its consume
+                            // op in stage[0] and its cohort-emit op in stage[1]; the emit
+                            // firing runs single-stage with the stage[1] directive.
+                            pipeline_snapshot.n_stages = 1u;
+                            pipeline_snapshot.stages[0] = sop->stage[1];
                         }
                         has_pipeline_snapshot = false;
                     } else {
@@ -1639,7 +2024,9 @@ __device__ void JobIssuer()
                         }
                     }
                     n_pipeline_stages = pipeline_snapshot.n_stages;
-                    if (frontier.program_path) {
+                    if (frontier.program_path && !(win_recipe && !win_emit_phase)) {
+                        // #34 consume: NEVER re-stamp the retained window sink — it lives
+                        // at the combine pc so the emit firing re-resolves the same SOP.
                         StampOutputPc(this_buffer_out, pc_out);
                     }
                     d_config.ds->status.store(D_FETCHING_SCOREBOARD, cuda::memory_order_release);
@@ -1659,10 +2046,15 @@ __device__ void JobIssuer()
                         stage_rows_logical[s] = 0u;
                         stage_cols_logical[s] = 0u;
                     }
+                    // #34 consume: the job grid covers the ARRIVAL's rows (the window sink
+                    // holds every sequence; only the landed rows are being accumulated).
+                    const uint32_t grid_rows = (win_recipe && !win_emit_phase)
+                                                   ? this_buffer_in->token_row_n
+                                                   : this_buffer_out->token_row_n;
                     for (uint32_t s = 0; s < n_pipeline_stages; s++) {
                         tapid::KernelExtent ext = ComputeStageExtent(
                             pipeline_snapshot.stages[s],
-                            this_buffer_out->token_row_n,
+                            grid_rows,
                             this_buffer_out->token_col_n);
                         stage_rows_logical[s] = ext.rows;
                         stage_cols_logical[s] = ext.cols;
@@ -1726,7 +2118,46 @@ __device__ void JobIssuer()
                         } else {
                             fanout_n_outputs = 0u;
                         }
-                        if (frontier.program_path) {
+                        // ---- #34 window bookkeeping (thread-0 serialized; placement and
+                        // cohort stamping happen ONLY once every claim has succeeded, so a
+                        // transient failure can never leave phantom arrivals/cohorts). ----
+                        if (win_recipe && win_ptr != nullptr) {
+                            if (win_emit_phase) {
+                                StampEmitCohort(win_ptr, (uint32_t)win_fire_seq);
+                                this_buffer_out->request_id =
+                                    win_ptr->seq_ids[win_fire_seq];
+                                this_buffer_out->token_row_n =
+                                    win_ptr->seq_rows[win_fire_seq];
+                                win_ptr->seq_emitted[win_fire_seq] = 1u;
+                                win_ptr->n_emitted++;
+                                win_ptr->in_flight.store(WIN_EMIT,
+                                                         cuda::memory_order_release);
+                                TAPID_TRACE(TraceEvent::ReadyEmit,
+                                            (uint8_t)POOL_WORK,
+                                            (uint8_t)this_buffer_out->pool_id, 0u,
+                                            win_ptr->sink->dblock_id,
+                                            this_buffer_out->dblock_id,
+                                            win_ptr->pc, pc_out,
+                                            (uint32_t)win_ptr->seq_ids[win_fire_seq],
+                                            win_ptr->seq_rows[win_fire_seq],
+                                            0xFFFFFFFFu, 0xFFFFFFFFu);
+                            } else {
+                                if (!PlaceArrivalRows(win_ptr, this_buffer_in,
+                                                      sop->combine_rule.expected_static)) {
+                                    printf("[gpu%u] combine window overflow (pc %u): "
+                                           "MAX_WINDOW_SEQS/rows exceeded\n",
+                                           d_config.self_device_id, win_ptr->pc);
+                                    this_buffer_in->status.store(B_ERROR,
+                                                                 cuda::memory_order_release);
+                                    Termination(nullptr, D_ERROR, D_FAILED_TO_ENQUEUE_JOB);
+                                    b_exit = true;
+                                } else {
+                                    win_ptr->in_flight.store(WIN_CONSUME,
+                                                             cuda::memory_order_release);
+                                }
+                            }
+                        }
+                        if (frontier.program_path && !b_exit) {
                             if (frontier.entry_source) {
                                 TAPID_TRACE(TraceEvent::ReservedSetClaim,
                                             (uint8_t)this_buffer_in->pool_id,
@@ -1752,7 +2183,13 @@ __device__ void JobIssuer()
                                         (uint16_t)frontier.step.node_kind,
                                         frontier.step.layer_idx);
                             const SchedMode sched_m = d_config.rt_cfg->sched_mode;
-                            if (sched_m == SchedMode::L || sched_m == SchedMode::P) {
+                            if ((sched_m == SchedMode::L || sched_m == SchedMode::P) &&
+                                this_buffer_out->retained_sink != 0u) {
+                                // #34: a retained window sink is never published — the
+                                // traced-follow gate has nothing local to poll. 5a slice:
+                                // release the gate (window batches run under Mode T).
+                                g_mode_l_state = MODE_L_IDLE;
+                            } else if (sched_m == SchedMode::L || sched_m == SchedMode::P) {
                                 // Traced follow (D2.11) + Step 4.5 cross-device semantics.
                                 const bool step_terminal =
                                     (frontier.step.flags & STEP_FLAG_TERMINAL) != 0u;
@@ -2209,10 +2646,15 @@ __device__ void ScoreBoardWatcher()
     // (after all local cleanup/park/reset, the #41 publication-order rule), via a system
     // fence + a remote B_READY store per destination (sender-local flip realization).
     __shared__ DataBlock* remote_blocks[N_DEVICES];
+#ifdef TAPID_TEST_PIPELINE_TRACE
     __shared__ uint8_t   remote_dst[N_DEVICES];
     __shared__ uint32_t  remote_pc[N_DEVICES];
     __shared__ uint32_t  remote_batch[N_DEVICES];
+#endif
     __shared__ uint32_t  remote_n;
+    // #34: the completed batch's retained window sink (consume output or emit input);
+    // its window's in_flight flag is cleared LAST, after all cleanup (the #41 rule).
+    __shared__ DataBlock* window_sink;
 
     if (t.linear_id == 0) {
         d_config.sbws->status.store(SB_INITIATED, cuda::memory_order_release);
@@ -2248,12 +2690,19 @@ __device__ void ScoreBoardWatcher()
                         cleaning_program_path && cleaning_output->pool_id == POOL_TERMINAL;
                     ready_n = 0u;
                     remote_n = 0u;
+                    window_sink = nullptr;
                     for (uint32_t r = 0; r < (uint32_t)N_DEVICES; r++) {
                         ready_blocks[r] = nullptr;
                         remote_blocks[r] = nullptr;
                     }
+                    // #34: consume batch — the retained window sink is the output; it is
+                    // never published or ledgered, only its in-flight flag clears at the end.
+                    if (cleaning_output != nullptr && cleaning_output->retained_sink != 0u) {
+                        window_sink = cleaning_output;
+                    }
 
-                    if (cleaning_program_path && !cleaning_terminal_output) {
+                    if (cleaning_program_path && !cleaning_terminal_output &&
+                        window_sink == nullptr) {
                         if (this_sb->n_recv > 0u) {
                             for (uint32_t r = 0;
                                  r < this_sb->n_recv && r < (uint32_t)N_DEVICES;
@@ -2266,11 +2715,13 @@ __device__ void ScoreBoardWatcher()
                                     // receiver owns it via land-!=-run — NEVER leak a
                                     // sender-local bound_sb; flip happens last, below.
                                     remote_blocks[remote_n] = recv;
+#ifdef TAPID_TEST_PIPELINE_TRACE
                                     remote_dst[remote_n]    = (uint8_t)this_sb->recv_refs[r].device_id;
                                     remote_pc[remote_n]     = this_sb->recv_refs[r].dblock_id;
                                     remote_batch[remote_n]  =
                                         (this_sb->input != nullptr)
                                             ? (uint32_t)this_sb->input->request_id : 0u;
+#endif
                                     remote_n++;
                                     continue;
                                 }
@@ -2353,7 +2804,13 @@ __device__ void ScoreBoardWatcher()
                                 if (this_sb->input_blocks[jj] == in) seen = true;
                             }
                             if (seen) continue;
-                            if (in->pool_id == POOL_TERMINAL) {
+                            if (in->retained_sink != 0u) {
+                                // #34 emit batch: the window sink was the SOURCE — hand it
+                                // back to the window (accepting again); in-flight clears
+                                // at the end of this cleanup.
+                                window_sink = in;
+                                in->status.store(B_FILLING, cuda::memory_order_release);
+                            } else if (in->pool_id == POOL_TERMINAL) {
                                 SubstrateReleaseToCleaned(in);
                             } else if (in->recv_src_device != 0xFFFFFFFFu) {
                                 // Step 4.5 (#31): consumed reception block → back to ring.
@@ -2407,6 +2864,7 @@ __device__ void ScoreBoardWatcher()
                             __threadfence_system();
                             for (uint32_t r = 0; r < remote_n; r++) {
                                 if (remote_blocks[r] == nullptr) continue;
+#ifdef TAPID_TEST_PIPELINE_TRACE
                                 TAPID_TRACE(TraceEvent::BoundaryLeave, 0xFFu,
                                             (uint8_t)POOL_WORK, 0u,
                                             0xFFFFFFFFu, remote_pc[r],
@@ -2415,8 +2873,21 @@ __device__ void ScoreBoardWatcher()
                                             0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
                                             (uint8_t)d_config.self_device_id,
                                             remote_dst[r]);
+#endif
                                 remote_blocks[r]->status.store(B_READY,
                                                                cuda::memory_order_release);
+                            }
+                        }
+                    }
+                    // #34: window handshake — release the in-flight flag LAST, after every
+                    // local release/park/reset and remote flip (the #41 ordering rule).
+                    if (window_sink != nullptr) {
+                        __threadfence();
+                        for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS; w++) {
+                            if (g_windows[w].sink == window_sink &&
+                                g_windows[w].pc != INVALID_PC) {
+                                g_windows[w].in_flight.store(WIN_FREE,
+                                                             cuda::memory_order_release);
                             }
                         }
                     }

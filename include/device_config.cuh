@@ -100,6 +100,7 @@ struct DeviceConfig {
     DestRoute*         peer_work_dest_route[N_DEVICES];
     TokenId*           peer_work_tokenid[N_DEVICES];
     uint8_t*           peer_work_valid[N_DEVICES];
+    ContribCount*      peer_work_contrib[N_DEVICES];   // #34: emit-side expected stamping
     // Peer recv-ring descriptor table: peer_recv_block[d][s*N_RECV_RING_DEPTH + k] is the
     // k-th ring slot ON device d FED BY sender s (host-wired DataBlock* on device d, P2P-
     // dereferenceable). Sender writes descriptor metadata + the final B_READY flip here.

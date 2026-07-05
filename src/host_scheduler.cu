@@ -111,6 +111,7 @@ void HostScheduler::WireUpCrossDevicePointers()
             cfg.peer_work_dest_route[j] = agents_[j]->GetWorkDestRoute();
             cfg.peer_work_tokenid[j]    = agents_[j]->GetWorkTokenId();
             cfg.peer_work_valid[j]      = agents_[j]->GetWorkValid();
+            cfg.peer_work_contrib[j]    = agents_[j]->GetWorkContrib();   // #34
             cfg.peer_recv_released[j]   = agents_[j]->GetDeviceRecvReleased();
             for (int k = 0; k < (int)N_RECV_SLABS; k++) {
                 cfg.peer_recv_block[j][k] =

@@ -191,6 +191,14 @@ __device__ inline uint8_t* ResolvePeerWorkValid(BlockRef ref)
     return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
 }
 
+__device__ inline ContribCount* ResolvePeerWorkContrib(BlockRef ref)
+{
+    if (ref.device_id >= N_DEVICES) return nullptr;
+    ContribCount* base = d_config.peer_work_contrib[ref.device_id];
+    if (base == nullptr) return nullptr;
+    return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
+}
+
 // Weight resolver contract (§3e, D1.9). Stub in Step 1 — the loader/manifest fills the real
 // WeightPool + TensorDesc map in Phase 5.2. Returns a zeroed desc until then.
 __device__ inline TensorDesc ResolveWeight(WeightRef /*ref*/)

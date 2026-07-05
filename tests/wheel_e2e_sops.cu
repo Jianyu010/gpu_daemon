@@ -26,6 +26,7 @@ constexpr BlockClass RouteToDev1   = (BlockClass)27;  // zig-zag leave:  all row
 constexpr BlockClass RouteToDev0   = (BlockClass)28;  // zig-zag return: all rows -> dev0
 constexpr BlockClass RouteFan01    = (BlockClass)29;  // T3 fan-out k=2: dev0 + dev1
 constexpr BlockClass DevTag        = (BlockClass)30;  // device-distinct path tag stage
+constexpr BlockClass CombineSeq    = (BlockClass)31;  // #34 per-sequence ReadyEmit combine
 
 constexpr FuncType StageAffine     = (FuncType)10;
 constexpr FuncType SlowIdentity    = (FuncType)11;
@@ -34,6 +35,8 @@ constexpr FuncType RegroupLocal    = (FuncType)13;
 constexpr FuncType DeviceTag       = (FuncType)14;
 constexpr FuncType SumCombineBySeq = (FuncType)15;
 constexpr FuncType RouteByMask     = (FuncType)16;
+constexpr FuncType AccumulateByRoute = (FuncType)17;  // #34 window-consume body
+constexpr FuncType EmitCohort        = (FuncType)18;  // #34 cohort-emit body
 }  // namespace step45_ids
 
 // ---------------- WorkerOP bodies ----------------
@@ -62,8 +65,13 @@ __device__ bool StageAffineTagBody(tapid::TileCtx& ctx) {
 __device__ bool SlowIdentityBody(tapid::TileCtx& ctx) {
     const uint32_t axis      = ctx.params.gemm.tile_n >> 16;
     const uint32_t threshold = ctx.params.gemm.tile_n & 0xFFFFu;
-    const uint32_t slow_us   = ctx.params.gemm.split_k;
-    const bool slow = (axis == 2u) && (ctx.row_end > threshold);
+    // axis 2: row-threshold. axis 4 (#34 T3.2): row-threshold AND device-selective —
+    // split_k packs {device << 24 | microseconds}; only that device's arm is slow.
+    const uint32_t slow_us   = (axis == 4u) ? (ctx.params.gemm.split_k & 0xFFFFFFu)
+                                            : ctx.params.gemm.split_k;
+    const uint32_t slow_dev  = ctx.params.gemm.split_k >> 24;
+    const bool slow = (axis == 2u && ctx.row_end > threshold) ||
+                      (axis == 4u && ctx.row_end > threshold && ctx.device_id == slow_dev);
     const uint32_t us = slow ? slow_us : 0u;
     for (uint32_t i = 0; i < us; i++) __nanosleep(1000u);
     const uint32_t nr = ctx.row_end - ctx.row_beg;
@@ -112,6 +120,8 @@ __device__ bool RegroupLocalBody(tapid::TileCtx& ctx) {
 __device__ bool RouteByMaskBody(tapid::TileCtx& ctx) {
     const uint32_t mask = ctx.params.gemm.split_k;
     const uint32_t nr = ctx.row_end - ctx.row_beg;
+    uint16_t k_branches = 0u;
+    for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) k_branches += (mask >> d) & 1u;
     for (uint32_t k = ctx.tl.linear_id; k < nr; k += ctx.tl.stride) {
         const uint32_t row = ctx.row_beg + k;
         for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
@@ -120,7 +130,48 @@ __device__ bool RouteByMaskBody(tapid::TileCtx& ctx) {
             route.batch_id       = row;    // receiver regroup key (row-preserving)
             route.expert_id      = d;      // branch/contribution tag
             route.dest.device_id = d;
-            ctx.emit_row(ctx.out_ref_for_device(d), row, route);
+            // #34: stamp the row's contribution expectation with the payload.
+            ctx.emit_row(ctx.out_ref_for_device(d), row, route, k_branches);
+        }
+    }
+    return true;
+}
+
+// #34 window-consume body: mechanical row landing. The core pre-stamped the arrival's
+// DestRoute at placement (batch_id = window dest row; kv_loc 0 = first branch STOREs,
+// 1 = later branches ACCUMULATE). All readiness bookkeeping is core-side sidecar math.
+__device__ bool AccumulateByRouteBody(tapid::TileCtx& ctx) {
+    const uint32_t nr = ctx.row_end - ctx.row_beg;
+    const uint32_t nc = ctx.col_end - ctx.col_beg;
+    for (uint32_t k = ctx.tl.linear_id; k < nr * nc; k += ctx.tl.stride) {
+        const uint32_t r = ctx.row_beg + k / nc;
+        const uint32_t c = ctx.col_beg + k % nc;
+        const DestRoute route = ctx.route(0, r);
+        const uint32_t dest = (uint32_t)route.batch_id;
+        const float v = ctx.in(0)[r * ctx.in_stride + c];
+        if (route.kv_loc == 0u) {
+            ctx.out()[dest * ctx.out_stride + c] = v;
+        } else {
+            ctx.out()[dest * ctx.out_stride + c] += v;
+        }
+    }
+    return true;
+}
+
+// #34 cohort-emit body: copy the ready sequence's rows (kv_loc == 1 marks the cohort in
+// the window's DestRoute) densely into the emit block, TokenId travelling with each row.
+__device__ bool EmitCohortBody(tapid::TileCtx& ctx) {
+    const uint32_t nr = ctx.row_end - ctx.row_beg;
+    const uint32_t nc = ctx.col_end - ctx.col_beg;
+    for (uint32_t k = ctx.tl.linear_id; k < nr * nc; k += ctx.tl.stride) {
+        const uint32_t r = ctx.row_beg + k / nc;
+        const uint32_t c = ctx.col_beg + k % nc;
+        const DestRoute route = ctx.route(0, r);
+        if (route.kv_loc != 1u) continue;   // not part of this cohort
+        const uint32_t dest = (uint32_t)route.batch_id;
+        ctx.out()[dest * ctx.out_stride + c] = ctx.in(0)[r * ctx.in_stride + c];
+        if (c == ctx.col_beg && ctx.token_out_ != nullptr && ctx.token_in_[0] != nullptr) {
+            ctx.token_out_[dest] = ctx.token_in_[0][r];
         }
     }
     return true;
@@ -214,6 +265,15 @@ SOP SlowStageSop() {
     return s;
 }
 
+// #34 T3.2 skew: only DEV1's arm of a multi-stripe sequence is slow (axis 4), so the
+// slow sequence's fast arm lands in the combine window while its sibling still travels.
+SOP SlowDev1StageSop() {
+    SOP s = Single(step45_ids::SlowIdentity, StageDependency::RowStripe);
+    s.stage[0].params.gemm.tile_n  = 128u | (4u << 16);            // threshold | axis=dev+row
+    s.stage[0].params.gemm.split_k = 2000000u | (1u << 24);        // dev1, long slow tile
+    return s;
+}
+
 SOP BulkRoute(FuncType f) {
     SOP s = Single(f, StageDependency::RowStripe);
     s.fanout = FanoutRule::BulkByDevice;   // issue #31: JobIssuer path lands with Step 4.5
@@ -233,12 +293,28 @@ SOP BulkRouteMask(uint32_t device_mask) {
 
 SOP Recombine() {
     SOP s = Single(step45_ids::SumCombineBySeq, StageDependency::RowStripe);
-    s.fetch = FetchRule::GatherByKeyWindow;      // issue #34: ReadyEmitSelector hook
+    s.fetch = FetchRule::GatherByKeyWindow;      // whole-window fixed-count (5a default)
     s.has_combine = 1;
     s.combine_rule.key_rule        = CombineKeyRule::SeqKey;
     s.combine_rule.op              = CombineOp::Sum;
     s.combine_rule.emit            = EmitRule::EmitForwardBlock;
     s.combine_rule.expected_static = 2;
+    return s;
+}
+
+// #34 per-sequence ReadyEmit combine: consume-on-arrival window + per-seq cohort emit.
+// Convention: stage[0] = consume op (AccumulateByRoute), stage[1] = cohort-emit op
+// (EmitCohort) — the core's emit firing runs single-stage with stage[1]'s directive.
+SOP RecombinePerSeq() {
+    SOP s = Single(step45_ids::AccumulateByRoute, StageDependency::RowStripe);
+    s.fetch = FetchRule::GatherByKeyWindow;
+    s.has_combine = 1;
+    s.combine_rule.key_rule        = CombineKeyRule::SeqKey;
+    s.combine_rule.op              = CombineOp::Sum;
+    s.combine_rule.emit            = EmitRule::EmitPerSequence;   // #34 selector
+    s.combine_rule.expected_static = 2;                           // fallback per-row k
+    s.stage[1] = s.stage[0];
+    s.stage[1].func = step45_ids::EmitCohort;
     return s;
 }
 
@@ -253,6 +329,8 @@ const SOP SOP_ROUTE_TO_DEV1  = BulkRouteMask(1u << 1);
 const SOP SOP_ROUTE_TO_DEV0  = BulkRouteMask(1u << 0);
 const SOP SOP_ROUTE_FAN01    = BulkRouteMask((1u << 0) | (1u << 1));
 const SOP SOP_DEV_TAG        = Single(step45_ids::DeviceTag, StageDependency::RowStripe);
+const SOP SOP_COMBINE_SEQ    = RecombinePerSeq();
+const SOP SOP_SLOW_DEV1      = SlowDev1StageSop();
 
 }  // namespace
 
@@ -267,6 +345,8 @@ REGISTER_SOP(step45_route_to_dev1,  step45_ids::RouteToDev1,   SOP_ROUTE_TO_DEV1
 REGISTER_SOP(step45_route_to_dev0,  step45_ids::RouteToDev0,   SOP_ROUTE_TO_DEV0);
 REGISTER_SOP(step45_route_fan01,    step45_ids::RouteFan01,    SOP_ROUTE_FAN01);
 REGISTER_SOP(step45_dev_tag,        step45_ids::DevTag,        SOP_DEV_TAG);
+REGISTER_SOP(step45_combine_seq,    step45_ids::CombineSeq,    SOP_COMBINE_SEQ);
+REGISTER_SOP(step45_slow_dev1,      (BlockClass)32,            SOP_SLOW_DEV1);
 
 REGISTER_WORKER_OP(step45_stage_affine,   step45_ids::StageAffine,     StageAffineTagBody,  UNARY_ROW);
 REGISTER_WORKER_OP(step45_slow_identity,  step45_ids::SlowIdentity,    SlowIdentityBody,    UNARY_ROW);
@@ -275,3 +355,5 @@ REGISTER_WORKER_OP(step45_regroup_local,  step45_ids::RegroupLocal,    RegroupLo
 REGISTER_WORKER_OP(step45_device_tag,     step45_ids::DeviceTag,       DeviceTagBody,       UNARY_ROW);
 REGISTER_WORKER_OP(step45_sum_combine,    step45_ids::SumCombineBySeq, SumCombineBySeqBody, BINARY_ROW);
 REGISTER_WORKER_OP(step45_route_by_mask,  step45_ids::RouteByMask,     RouteByMaskBody,     UNARY_ROW);
+REGISTER_WORKER_OP(step45_accum_by_route, step45_ids::AccumulateByRoute, AccumulateByRouteBody, UNARY_ROW);
+REGISTER_WORKER_OP(step45_emit_cohort,    step45_ids::EmitCohort,      EmitCohortBody,      UNARY_ROW);

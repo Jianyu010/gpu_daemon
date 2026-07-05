@@ -173,7 +173,11 @@ enum class OutputPcPolicy : uint8_t {
 // Recombine rule (Combine-like SOPs; 5b wires first clients). Reserved-inert in 5a.
 enum class CombineKeyRule : uint8_t { SeqKey = 0, TileKey = 1 };
 enum class CombineOp      : uint8_t { Sum = 0, WeightedSum = 1, SliceAssembleThenSum = 2 };
-enum class EmitRule       : uint8_t { EmitForwardBlock = 0 };  // dest addressing is DestRoute, not an emit kind
+enum class EmitRule       : uint8_t {
+    EmitForwardBlock = 0,   // whole-window fire: counters==K over whole blocks (5a default)
+    EmitPerSequence  = 1,   // Step 4.5 #34: ReadyEmitSelector — consume-on-arrival window sink,
+                            //   per-sequence cohort emit (ContribCount + TokenId.seq_rows gates)
+};
 
 struct CombineRule {
     CombineKeyRule key_rule;
@@ -240,7 +244,9 @@ enum class TraceEvent : uint8_t {
     BoundaryArrive,     // receiver JobIssuer claimed a landed reception block as a source
     Terminal,           // SBW published a terminal output (RemoteTerminal when the batch landed here)
     IssueFail,          // debug: an issue attempt released its claims and will retry
-    ParkPublish         // debug: SBW park/flip published a block (sink_dblock, pc_out = its pc)
+    ParkPublish,        // debug: SBW park/flip published a block (sink_dblock, pc_out = its pc)
+    ReadyEmit           // #34: per-sequence cohort emitted from a combine window
+                        //   (batch_id = seq_id, source_dblock = window sink, sink_dblock = emit block)
 };
 
 struct IssueTraceRecord {
@@ -454,7 +460,13 @@ struct DestRoute {
 struct TokenId {                     // per-row logical identity — TRAVELS with the row (disaggregation/AFD; D1.8)
     uint64_t seq_id;                 // globally unique sequence id
     uint32_t pos;                    // position within the sequence (RoPE / mask / reassembly)
+    uint32_t seq_rows;               // D1.8 amendment (#34): rows this sequence contributes in THIS
+                                     //   submission window — the per-sequence re-gather gate unit
+                                     //   (seq ready <=> ready_rows == seq_rows). NOT the logical
+                                     //   conversation length (pos serves that axis). Fills the old
+                                     //   align-8 pad: sizeof stays 16, arenas/strides unchanged.
 };
+static_assert(sizeof(TokenId) == 16, "TokenId ABI: seq_rows fills the align-8 pad (D1.8/#34)");
 
 struct ContribCount {                // per-row (per-token) Recombine completion counter (D1.15). NOT a retained
     uint16_t expected;               //   anchor — just a counter: token done <=> arrived == expected.
@@ -500,6 +512,11 @@ struct DataBlock {
     // local clean-claim paths skip it; release returns it to the ring (release-counter bump),
     // never to the local work budget. Functions like a terminal block, just on HBM.
     uint32_t   recv_src_device{0xFFFFFFFFu};
+
+    // Step 4.5 (#34): combine-window RETAINED sink (Step-2 §5.9 retained-sink realization).
+    // Never enters a batch ledger, never published by SBW, survives across consume/emit
+    // firings; owned by the JobIssuer's window bookkeeping until the window closes.
+    uint8_t    retained_sink{0u};
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};

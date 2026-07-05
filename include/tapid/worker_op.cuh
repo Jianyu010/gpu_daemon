@@ -82,7 +82,10 @@ struct TileCtx {
                    ? route_in[in_idx][row]
                    : DestRoute{};
     }
-    __device__ void emit_row(BlockRef dst_ref, uint32_t row, DestRoute r) const
+    // expected (#34): fan-out contribution count stamped onto the destination row's
+    // ContribCount ({expected, arrived=0}); 0 = leave the sidecar untouched (pre-#34 SOPs).
+    __device__ void emit_row(BlockRef dst_ref, uint32_t row, DestRoute r,
+                             uint16_t expected = 0u) const
     {
         bool emitted = false;
         if (dst_ref.pool_id == POOL_WORK &&
@@ -97,6 +100,8 @@ struct TileCtx {
                 if (dst->dest_route != nullptr && row < dst->n_rows_meta) dst->dest_route[row] = r;
                 if (dst->token_id != nullptr && token_in_[0] != nullptr && row < dst->n_rows_meta)
                     dst->token_id[row] = token_in_[0][row];   // #38: identity travels the hop
+                if (expected != 0u && dst->contrib_count != nullptr && row < dst->n_rows_meta)
+                    dst->contrib_count[row] = ContribCount{expected, 0u};   // #34
                 if (dst->valid != nullptr && row < dst->n_rows_meta) dst->valid[row] = 1u;
                 emitted = true;
             }
@@ -123,6 +128,10 @@ struct TileCtx {
                 if (pr != nullptr) *pr = r;
                 TokenId* pt = ResolvePeerWorkTokenId(row_ref);
                 if (pt != nullptr && token_in_[0] != nullptr) *pt = token_in_[0][row];
+                if (expected != 0u) {
+                    ContribCount* pcc = ResolvePeerWorkContrib(row_ref);
+                    if (pcc != nullptr) *pcc = ContribCount{expected, 0u};   // #34
+                }
                 uint8_t* pv = ResolvePeerWorkValid(row_ref);
                 if (pv != nullptr) *pv = 1u;
                 emitted = true;

@@ -3,7 +3,7 @@
 // T2.0 P2P probe + transport branch; T2.1 AFD zig-zag payload/TokenId oracle with
 // Mode-P leave-before-return assert; T2.2 cross-device Mode-L traveling-label gate;
 // T3.1 cross-device fan-out k=2 re-batch oracle; T3.3 explicit-null-ref empty
-// destination. T3.2 row-granular ReadyEmitSelector stays blocked on #34.
+// destination. T3.2 covers row-granular ReadyEmitSelector (#34).
 //
 // Movement substrate under test (issues #30/#31/#32/#35/#36): reception rings +
 // sender-local credit mirror, WriteRemote inline-P2P transport, land-!=-run receiver
@@ -38,6 +38,8 @@ static constexpr BlockClass kRouteToDev1 = (BlockClass)27;
 static constexpr BlockClass kRouteToDev0 = (BlockClass)28;
 static constexpr BlockClass kRouteFan01  = (BlockClass)29;
 static constexpr BlockClass kDevTag      = (BlockClass)30;
+static constexpr BlockClass kCombineSeq  = (BlockClass)31;   // #34 per-sequence ReadyEmit
+static constexpr BlockClass kSlowDev1    = (BlockClass)32;   // dev1-arm-only SlowIdentity
 
 static constexpr uint32_t kExpertHint = 1u;   // routes every batch to logical dev0
 static const std::chrono::milliseconds kFetchTimeout(30000);
@@ -73,6 +75,24 @@ static SetProgramPayload rebatch_program() {
     s[5].node_kind = kOutput;      s[5].next_pc = 5;
     s[5].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
     return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 6).build();
+}
+
+// T3.2 (#34): same shape as rebatch but with a SlowIdentity stage skewing the long
+// sequence and the per-sequence ReadyEmit combine at the re-gather boundary.
+// out = 3*(2f + 3000) + 10064 = 6f + 19064 (SlowIdentity is value-preserving).
+static SetProgramPayload rebatch_perseq_program() {
+    Step s[7] = {};
+    s[0].node_kind = kRouteFan01;  s[0].next_pc = 1;
+    s[0].flags = STEP_FLAG_DEVICE_BOUNDARY;
+    s[1].node_kind = kRegroup;     s[1].next_pc = 2;
+    s[2].node_kind = kSlowDev1;    s[2].next_pc = 3;   // only DEV1's arm of rows>=128 is slow
+    s[3].node_kind = kDevTag;      s[3].next_pc = 4;
+    s[4].node_kind = kRouteToDev0; s[4].next_pc = 5;
+    s[4].flags = STEP_FLAG_DEVICE_BOUNDARY;
+    s[5].node_kind = kCombineSeq;  s[5].next_pc = 6;
+    s[6].node_kind = kOutput;      s[6].next_pc = 6;
+    s[6].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 7).build();
 }
 
 // ---------------- oracles ----------------
@@ -366,14 +386,111 @@ static void t3_rebatch(HostScheduler& rt) {
     g_score.report("T3.3 unmasked destination is an explicit null ref; dev2 untouched",
                    dev2_untouched);
 
-    // T3.2 row-granular per-sequence ReadyEmit needs the ReadyEmitSelector hook.
-    g_score.report_blocked(
-        "T3.2 mixed-sequence per-sequence ReadyEmit (fast seq advances, slow seq waits)",
-        "#34 ReadyEmitSelector hook (counters==K whole-window remains the default)");
-    // Declared-destination-with-zero-rows (dynamic zero-row) also rides #34's re-gather work.
+    // Declared-destination-with-zero-rows (dynamic zero-row) rides M3 dynamic counts (5b).
     g_score.report_blocked(
         "T3.3b declared destination receiving zero rows releases without landing",
-        "#34/#31 dynamic per-destination row counts (static full-row fan-out in this slice)");
+        "M3 dynamic per-destination row counts (static full-row fan-out in this slice)");
+}
+
+// ---------------- T3.2 per-sequence ReadyEmit (#34) ----------------
+
+static int find_last_round(const std::vector<IssueTraceRecord>& tr, TraceEvent ev,
+                           uint32_t batch_id) {
+    int best = -1;
+    for (const auto& r : tr) {
+        if (r.event == ev && r.batch_id == batch_id && (int)r.round > best)
+            best = (int)r.round;
+    }
+    return best;
+}
+
+static void t32_perseq_ready_emit(HostScheduler& rt) {
+    std::printf("-- T3.2 mixed-sequence per-sequence ReadyEmit (#34) --\n");
+    g_score.report("T3.2a install per-seq re-batch program",
+                   rt.set_program(rebatch_perseq_program(), std::chrono::milliseconds(10000)) ==
+                       HostCommandResult::Ok);
+    step45::reset_trace_all(rt);
+
+    // A short+fast, B long (rows >= 128 hit the 400 ms SlowIdentity branch on BOTH of
+    // its fan-out arms) — both pour into the SAME combine window on dev0.
+    step45::BatchPlan a{6u, {step45::SeqSpec{3201u, 8u}}};
+    step45::BatchPlan b{7u, {step45::SeqSpec{3202u, (uint32_t)ROW_DIM_PER_BLOCK + 72u}}};
+    // B first, with narrow headroom: B's FAST (dev0) arm must be placed in the combine
+    // window before A drains, while B's DEV1 slow tile is still travelling. The sleep
+    // only CONSTRUCTS the scenario — every assertion below reads trace order (§2.3 rule).
+    step45::submit_plan(rt, b, kExpertHint);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    step45::submit_plan(rt, a, kExpertHint);
+
+    std::vector<float> got_a;
+    std::vector<TokenId> ids_a;
+    const bool fetched_a = rt.FetchResultWithTokenIds(3201u, got_a, ids_a, kFetchTimeout);
+    std::vector<float> got_b = rt.FetchResult(3202u, kFetchTimeout);
+    g_score.report("T3.2b per-seq combine values exact (6f+19064, both sequences)",
+                   fetched_a &&
+                   check_rows("T3.2", got_a, a, a.seqs[0], expected_rebatch) &&
+                   check_rows("T3.2", got_b, b, b.seqs[0], expected_rebatch));
+
+    bool ids_ok = fetched_a && ids_a.size() >= a.seqs[0].n_rows;
+    if (ids_ok) {
+        for (uint32_t r = 0; r < a.seqs[0].n_rows; r++) {
+            if (ids_a[r].seq_id != 3201u || ids_a[r].pos != r ||
+                ids_a[r].seq_rows != a.seqs[0].n_rows) {
+                std::printf("    (witness: row %u got {%llu,%u,%u})\n", r,
+                            (unsigned long long)ids_a[r].seq_id, ids_a[r].pos,
+                            ids_a[r].seq_rows);
+                ids_ok = false;
+                break;
+            }
+        }
+    }
+    g_score.report("T3.2c TokenId witness incl. seq_rows through the emit permutation", ids_ok);
+
+    const auto tr0 = read_dev_trace(rt, 0);
+    const int a_emit = find_round(tr0, TraceEvent::ReadyEmit, 3201u);
+    const int b_emit = find_round(tr0, TraceEvent::ReadyEmit, 3202u);
+    const int b_first_arrive = find_round(tr0, TraceEvent::BoundaryArrive, 3202u);
+    const int b_last_arrive = find_last_round(tr0, TraceEvent::BoundaryArrive, 3202u);
+    g_score.report("T3.2d fast sequence's cohort emits before the slow sequence's (per-seq fire)",
+                   a_emit >= 0 && b_emit >= 0 && a_emit < b_emit);
+    // The D3.6 discriminant: A leaves the SHARED window while B's rows are still
+    // travelling — never a whole-block fire on the mixed sink.
+    bool same_window = false;
+    for (const auto& r : tr0) {
+        if (r.event == TraceEvent::ReadyEmit && r.batch_id == 3202u) {
+            for (const auto& q : tr0) {
+                if (q.event == TraceEvent::ReadyEmit && q.batch_id == 3201u &&
+                    q.source_dblock == r.source_dblock) {
+                    same_window = true;
+                }
+            }
+        }
+    }
+    g_score.report("T3.2e mixed sink: same combine window, fast emit precedes slow arrival",
+                   same_window && b_first_arrive >= 0 && b_first_arrive < a_emit &&
+                   b_last_arrive >= 0 && a_emit < b_last_arrive);
+
+    g_score.report("T3.2f budgets restored (window closed) on dev0+dev1",
+                   step45::assert_budget_restored(rt, 0) &&
+                   step45::assert_budget_restored(rt, 1));
+    if (a_emit < 0 || b_emit < 0) {
+        size_t n_print = tr0.size() < 80 ? tr0.size() : 80;
+        for (size_t i = 0; i < n_print; i++) {
+            const auto& r = tr0[i];
+            std::printf("    round=%u ev=%u pc=%u pc_out=%u batch=%u src=%u sink=%u\n",
+                        r.round, (unsigned)r.event, r.pc, r.pc_out, r.batch_id,
+                        r.source_dblock, r.sink_dblock);
+        }
+        for (int d = 0; d < 2; d++) {
+            std::printf("    dev%d work blocks (free=%u):\n", d, rt.ReadAgentWorkPoolFree(d));
+            for (uint32_t slab = 0; slab < (uint32_t)N_WORK_POOL_TOTAL; slab++) {
+                const auto wb = rt.ReadAgentWorkDebug(d, slab);
+                std::printf("      work[%u] st=%u pc=%u req=%llu rows=%u bound=%u\n",
+                            slab, (unsigned)wb.status, wb.pc,
+                            (unsigned long long)wb.request_id, wb.token_row_n, wb.bound);
+            }
+        }
+    }
 }
 
 // ---------------- main ----------------
@@ -421,6 +538,7 @@ int main(int argc, char** argv)
     t21_zigzag_mode_p(rt);
     t22_cross_device_mode_l(rt);
     t3_rebatch(rt);
+    t32_perseq_ready_emit(rt);
 
     rt.Shutdown();
     std::printf("=== movement e2e gate: %d passed, %d failed, %d blocked ===\n",

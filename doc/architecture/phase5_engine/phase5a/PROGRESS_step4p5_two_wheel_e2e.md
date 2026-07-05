@@ -1,27 +1,27 @@
 # Phase 5a · Step 4.5 — Two-Wheel E2E Harness (progress)
 
 **Status (2026-07-05): TIERS 1+2+3(phase a) GPU-VERIFIED on L20X-4 —
-`movement_e2e_test 0 1 2` → 19 passed, 0 failed, 2 blocked, stable 10/10 consecutive runs;
+`movement_e2e_test 0 1 2` → 25 passed, 0 failed, 1 blocked, stable 10/10 consecutive runs;
 `wheel_e2e_test 0 1 2` → 22 passed, 0 failed, 0 blocked, 5/5. The cross-device movement
 substrate landed (#30 inline branch/#31/#32 partial/#35/#36/#29/#38/#43 closed; two new core
-bugs #44/#45 found by the T3 schedule and fixed). Remaining blocked: T3.2 per-sequence
-ReadyEmit + dynamic zero-row destination (#34) and the staged-DMA transport branch (#30
-portability arm).**
+bugs #44/#45 found by the T3 schedule and fixed). #34 per-sequence ReadyEmit is landed for the
+static k=2 slice. Remaining blocked: T3.3b dynamic zero-row destination (M3 dynamic counts) and
+the staged-DMA transport branch (#30 portability arm).**
 
 ## Tier-2/3 verification record (2026-07-05, L20X-4, sm_89)
 
 - Build: `make movement-e2e-test ARCH=sm_89` (single-shot, `-DTAPID_TEST_PIPELINE_TRACE
   -DTAPID_TEST_WORK_SLABS=9`); run `timeout 240s ./build/movement_e2e_test 0 1 2`.
-- Green (19 checks, 10/10 stable): T2.0 P2P probe (all pairs inline) · T2.1 AFD zig-zag
+- Green (25 checks, 10/10 stable): T2.0 P2P probe (all pairs inline) · T2.1 AFD zig-zag
   dev0→dev1→dev0 exact payload oracle (3(f+2000)+10064) + **TokenId two-witness at the
   terminal** (#29/#38) + boundary chain leave(d0)→arrive(d1)→leave(d1)→arrive(d0)→terminal
   (#32) + **Mode-P leave-before-return admission** (#35) · T2.2 **cross-device Mode-L
   traveling-label gate** (#36: no foreign admission until the traced batch's terminal) ·
   T3.1 fan-out k=2 dispatch→regroup→tag→return→combine exact (6f+19064, ragged corpus, OOO
-  fetch) + per-sequence boundary lineage + budgets restored both devices · T3.3
-  explicit-null-ref empty destination (dev2 rings untouched).
-- Blocked (expected): T3.2 per-sequence row-granular ReadyEmit and T3.3b dynamic zero-row
-  destination — both #34 (ReadyEmitSelector / re-gather substrate).
+  fetch) + per-sequence boundary lineage + budgets restored both devices · **T3.2 per-sequence
+  ReadyEmit** (mixed sink, fast sequence emits before slow sequence completes, TokenId.seq_rows
+  witness, budgets restored) · T3.3 explicit-null-ref empty destination (dev2 rings untouched).
+- Blocked (expected): T3.3b dynamic zero-row destination — M3 dynamic per-destination row counts.
 - Regression-clean after the core deltas: wheel_e2e_test 22/22 ×5, sop_test 27/27 both
   modes, datablock_test 12/12, pipeline_test 32/32, workerop_test 4/4.
 
@@ -42,24 +42,27 @@ portability arm).**
   worker fences `__threadfence_system()` before completion accounting; sender SBW publishes
   the remote `B_READY` flip LAST (post cleanup/park/reset — the #41 rule). Staged-DMA branch
   still pending on #30.
-- **Trace (#32 partial)**: `BoundaryLeave/BoundaryArrive/Terminal` (+ debug `IssueFail`/
-  `ParkPublish`) with `src_device/dst_device` lineage; `ReadyEmit` event rides #34.
+- **Trace (#32 partial + #34)**: `BoundaryLeave/BoundaryArrive/Terminal/ReadyEmit`
+  (+ debug `IssueFail`/`ParkPublish`) with `src_device/dst_device` lineage.
 - **Mode-P (#35)**: `STEP_FLAG_DEVICE_BOUNDARY` + detector in the traced-follow machinery —
   gate releases at the leaving-boundary issue (D2.14), trace-asserted before the return.
 - **Cross-device Mode-L (#36)**: `AWAIT_RETURN` keyed on the traveling label
   (`request_id == TokenId.seq_id`) at the ORIGIN; transit devices drop the trace on leave.
 - **TokenId (#29/#38)**: ingest→InitOutBuffer row-copy→emit_row hop-copy→term_out arena→
   `FetchResultWithTokenIds` readback; two-witness oracle green in T2.1d.
+- **ReadyEmitSelector (#34)**: `TokenId.seq_rows` fills the existing `TokenId` pad; fan-out
+  stamps `ContribCount.expected`; JobIssuer opens a retained window sink, consumes arrivals
+  one block at a time, releases reception rings after consume, emits ready sequence cohorts via
+  `EmitRule::EmitPerSequence`, and charges only the successor suffix peak for emit.
 - **#43 fixed**: work sidecar arenas sized to the allocated row capacity.
 - **Bug #44 (new, fixed)**: mid-pipeline transient issue failure tore down the bound ledger
   (READY+INVALID-pc orphan → batch deadlock); now reverts only the failed issue's claims.
 - **Bug #45 (new, fixed)**: ring credit was count-based while consumption is drain-priority
   (out-of-order) — sender could overwrite an unconsumed slot; per-slot release counters now
   enforce slot identity.
-- **Known limitation (on #31/#34)**: a combine-gather parks landed ring slots until all
-  siblings arrive ⇒ `N_RECV_RING_DEPTH` must cover the budget-admitted concurrent fan-out
-  batches (depth 4 for the 9-slab test knob). Structural fix = #34 re-gather freeing
-  reception slots at arrival.
+- **#34 flake fixed**: retained-window consume initially charged the whole fixed-count combine
+  suffix peak (`want=3` with `free=2`), stranding arrivals. Consume now uses zero work-pool
+  budget because the retained sink is already pinned; emit charges `reserve_peak[pc_out]`.
 
 **Status history: 2026-07-04 — TIER 1 GPU-VERIFIED on L20X-4 — `wheel_e2e_test 0 1 2` → 22
 passed, 0 failed, 0 blocked, stable 5/5 after the #41 SBW publication-order fix. Tier 2 T2.0
@@ -74,8 +77,8 @@ P2P probe verified; T2.1+ was blocked on #30/#31/#32/#35/#36/#34.**
   dispatch/regroup/combine exact via `BulkByDevice` WriteLocal + `GatherByKeyWindow` · T1.3 modes
   T/L (fill + no-starvation + L-contiguity, trace-based; SlowIdentity 400 ms/tile row-threshold
   skew) · T1.4 concurrency (admission peak 2-3 ≤ budget cap 3; quiesced swap).
-- No Tier-1 blocked checks remain. #30/#31/#34 stay open for remote/Tier-3 semantics; #42 is closed
-  for the local k=2 fan-out cardinality slice.
+- No Tier-1 blocked checks remain. At this 2026-07-04 checkpoint, #30/#31/#34 stayed open for
+  remote/Tier-3 semantics; #42 was closed for the local k=2 fan-out cardinality slice.
 - Pending witnesses: TokenId sidecar (T1.1c) — #29 readback + #38 propagation.
 - **Bug found + fixed: issue #39** — hold-and-wait deadlock (multi-stage SOP scoreboard fetch
   required AllScoreBoardsIdle + sb[0], a Phase-3C relic; two queued multi-stage batches froze the
@@ -107,7 +110,7 @@ by 5b.
 ### Tier 1 — single device (`wheel_e2e_test`)
 - [x] SDK audit is satisfied in implementation plan: current `REGISTER_SOP`, `REGISTER_WORKER_OP`,
       `PipelineBuilder`, `HostScheduler::{set_program,update_config,SubmitToken,FetchResult}` are used by name;
-      `ReadyEmitSelector` and boundary trace events are explicitly Step-4.5 expected APIs.
+      boundary trace and #34 ReadyEmit events are exercised through the Step-4.5 trace ring.
 - [x] Framework header `tests/tapid_e2e_harness.cuh` (BatchPlan, feeder, identity oracle,
       comparators, trace/budget asserts).
 - [x] Delay profile (row-threshold axis via `SlowIdentity` stage params; the by-seq/by-token axes
@@ -153,17 +156,17 @@ by 5b.
 ### Tier 3 — cross-device re-batch
 - [x] Fan-out k=2 slice, phase (a) static full-row fan-out (dev0+dev1 masks); exact oracle
       `6f+19064`, ragged corpus (1 / tile-1 / 2·tile+1), OOO fetch, budgets restored.
-- [ ] ReadyEmitSelector row-level early advance + SlowIdentity skew — blocked on #34.
-- [ ] Two-level re-batch gate (fast rows early, sequence output waits) — blocked on #34.
-- [ ] T3.2 mixed-sequence recombine-block: per-sequence fire, no per-`DataBlock` fire — #34.
+- [x] ReadyEmitSelector row-level early advance + SlowIdentity skew — #34.
+- [x] Two-level re-batch gate (fast sequence early, slow sequence output waits) — #34.
+- [x] T3.2 mixed-sequence recombine-block: per-sequence fire, no per-`DataBlock` fire — #34.
 - [x] T3.3 explicit-null-ref flavor: unmasked destination = explicit null `BlockRef`; dev2
       rings + budget untouched; no `expected == finished == 0` path exists.
-- [ ] T3.3b declared destination receiving ZERO rows (dynamic per-destination counts) — #34/#31.
+- [ ] T3.3b declared destination receiving ZERO rows (dynamic per-destination counts) — M3.
 - [x] Verify on node; record commit + output (2026-07-05 record above).
 
 ### Source / build gates
 - [x] `tests/phase5a_step4p5_source_contracts.sh`: SDK-pure developer TU includes only public
-      `tapid/*.cuh`, Makefile targets exist, and `STEP45_EXPECTED_API` markers remain until the hooks land.
+      `tapid/*.cuh`, and Makefile targets exist.
 - [x] `Makefile`: `wheel-e2e-test`, `movement-e2e-test`, `test-phase5a-step4p5-source-contracts`.
 - [x] Run order recorded: source contract -> Tier 1 -> Tier 2/3, each verified before the next.
 
