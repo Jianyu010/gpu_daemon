@@ -8,6 +8,20 @@ This note is the **concrete** developer-facing side: full leaf mocks for the pro
 and the rule for *which* KV movements are even coordination vs data-plane. Step 5 ships only the substrate
 + `ExpertShare`/`TestEcho`; the realizations here are 5b.
 
+> **Mock-drift warning (2026-07-06).** The registration mocks below predate two rounds of Step-5/6
+> freezes and are illustrative only — reconcile against the substrate docs before 5b coding:
+> (a) there is **no bundled `REGISTER_COORD_TYPE` macro** — registration is the four separate macros
+> (+ optional `REGISTER_HOST_SIGNAL`) per DESIGN_step6 §2.4/D6.2 and DESIGN_step5 §7;
+> (b) segment policy is `{run_mode, CoordSegmentStop{cr,cg}, max_steps, timeout_ns}` — the per-segment
+> `Low`/`High` urgency literal and the `CoordMilestone` names (`HelpInPlace`, `EffectPublished`, ...) are
+> gone (DESIGN_step5 §2/D5.8 amendment): scheduling priority is the enabled entry's **layer**; burst stop
+> points are **target `CR_*`/`CG_*` states**. The "urgent vs bulk = two `CoordType`s" pattern (§2) stands —
+> the fast/slow split now lands in the enabled entries' layers + the two protocols' segment budgets;
+> (c) protocol payload fields (`req.kv`, `g.expert_id`, ...) ride typed views over wildcard `user[]` words
+> (DESIGN_step5 §5B/D5.14), not named union arms on `CoordRequest`/`CoordGrant`;
+> (d) host-mediated transports (host-staged KV, ExpertShare DMA) execute through registered host signals
+> (DESIGN_step5 §5A/D5.13).
+
 ## 0. First: is this movement coordination at all?
 
 KV data moves constantly in PD-disaggregated / multi-turn serving (prefill→decode handoff, decode

@@ -44,7 +44,10 @@ Step-4 companion scope:
   into Step 3; full shared registrar integration remains Step 6).
 - [x] `include/tapid/worker_op.cuh` — `TileCtx`, `KernelDescriptor`, `WorkerBody`, `REGISTER_WORKER_OP`.
 - [ ] `include/tapid/coordination.cuh` — `CoordTrigger`, `RequestOP`, `GrantOP`, `CoordProtocol`,
-  `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`, `REGISTER_GRANT_OP`, `REGISTER_COORD_PROTOCOL`.
+  `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`, `REGISTER_GRANT_OP`, `REGISTER_COORD_PROTOCOL`;
+  `REGISTER_HOST_SIGNAL` (2026-07-06, DESIGN_step5 §5A/D5.13 — host handler + completion mode, no device
+  symbol) and `CoordUserView<T>`/`HostSignalView<T>` typed payload views + shipped family views
+  (`KvEvictEvent`, `ExpertHotspotEvent`, `FaultEvent`) (§5B/D5.14).
 - [x] `include/tapid/pipeline.cuh` — minimal runtime-data-construction helper for Pipeline builder /
   folded-section helpers for `SetProgram` payloads. **Not a public per-model API surface (2026-07-01,
   DESIGN D6.7)** — called only by layer-shape templates and test gates.
@@ -84,10 +87,13 @@ Step-4 companion scope:
 ### D. Coordination SDK dogfood
 
 - [ ] Replace stale single-`CoordOp` model with `CoordTrigger` + `RequestOP` + `GrantOP` + `CoordProtocol`.
-- [ ] Register `ExpertShare` trigger/request/grant/protocol through public macros.
+- [ ] Register `ExpertShare` trigger/request/grant/protocol through public macros, including its DMA host
+  signal via `REGISTER_HOST_SIGNAL` (2026-07-06).
 - [ ] Four daemons remain Trigger / Request / Provider / Grant; no per-protocol daemon added.
 - [ ] Registered coordination leaves are inert until `enable_coord` arms a trigger-control entry.
 - [ ] Boundary guard rejects unregistered condition/type pairs and invalid protocol metadata.
+- [ ] Protocol-private payload fields ride `CoordUserView<T>` over wildcard `user[]` words; editing
+  `buffer_types.cuh` from a protocol TU fails the boundary lint (2026-07-06, §5B).
 
 ### E. Compile-time config surface
 
@@ -118,6 +124,8 @@ Step-4 companion scope:
 - [ ] Deployment layout is load-time declared in program/SOP/deployment metadata, not auto-detected.
 - [ ] `enable_coord`, `disable_coord`, and `update_coord_params` update the enabled-coordination table.
 - [x] `update_config` remains distinct from compile-time config and updates live `RuntimeConfig` fields.
+- [ ] `dump_config` read-only introspection (2026-07-06, DESIGN §3.6/D6.13): compile-time caps + registered
+  vocabulary by name + live enabled slots/params/generations + `RuntimeConfig` values + version stamp.
 - [~] `feed` and `gather` wrap terminal-pool feeder/drain behavior without exposing `DataBlock`: substrate and
   `HostScheduler::SubmitToken`/`FetchResult` exist; public runtime facade remains.
 
@@ -139,7 +147,8 @@ Step-4 companion scope:
 - [ ] `tests/sdk_dropin_sop_test.cu` — brand-new SOP TU includes only `tapid/sop.cuh`; Pipeline step resolves
   without `JobIssuer` edits.
 - [ ] `tests/sdk_dropin_coord_test.cu` — trigger + RequestOP + GrantOP + protocol register through SDK headers;
-  `enable_coord` drives the expected request/grant lifecycle.
+  `enable_coord` drives the expected request/grant lifecycle; registered host signal reaches its handler and
+  flips done (both completion modes) without host-monitor edits (2026-07-06).
 - [ ] `tests/sdk_dropin_layer_shape_test.cu` (new, 2026-07-01) — brand-new layer-shape template TU includes
   only `tapid/layer_shape.cuh`; a manifest naming it by id produces a valid `steps[]` fragment + budget
   derivation without editing `load_model`.
@@ -147,7 +156,7 @@ Step-4 companion scope:
       after concatenation, not inside a fragment callback.
 - [ ] `tests/sdk_boundary_lint.sh` — private core header include fails.
 - [ ] Runtime API smoke test covers `load_model` (including derived program install), `update_config`,
-  coordination enable/disable/retune, feed, and gather. No standalone `set_program` call.
+  coordination enable/disable/retune, `dump_config`, feed, and gather. No standalone `set_program` call.
 - [ ] Negative load tests fail explicitly for missing layer-shape template and illegal derived budget.
 - [ ] Dogfood regression: identity SOP, FFN WorkerOPs, `ExpertShare`, and at least one layer-shape template
   pass Step-3/4/5/6 gates through the SDK path.
@@ -186,3 +195,8 @@ Step-4 companion scope:
 - D6.10 **decided: layer-shape template returns per-fragment demand; `load_model` owns global
   `reserve_peak[]` suffix-max** — fragments cannot compute suffix-max because entry reservation spans the
   remaining full program across fragment boundaries.
+- D6.12 **decided 2026-07-06: `REGISTER_HOST_SIGNAL` joins the Coordination SDK** — host-compiled plain
+  C++ handlers, no device symbol (the `REGISTER_LAYER_SHAPE` pattern); completion mode
+  (`Immediate|StreamOrdered`) part of registration. Substrate scope in DESIGN_step5 §5A/D5.13.
+- D6.13 **decided 2026-07-06: `dump_config` introspection API** — registrar name strings; reads host
+  mirrors/snapshots + device readback of the enabled table; read-only, never a control path.

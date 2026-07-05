@@ -56,7 +56,8 @@ The SDK set is:
 ```
 Job Handling SDK:    REGISTER_SOP
 Computation SDK:     REGISTER_WORKER_OP ; TileCtx / KernelDescriptor helpers
-Coordination SDK:    REGISTER_COORD_TRIGGER ; REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; REGISTER_COORD_PROTOCOL
+Coordination SDK:    REGISTER_COORD_TRIGGER ; REGISTER_REQUEST_OP ; REGISTER_GRANT_OP ; REGISTER_COORD_PROTOCOL ;
+                     REGISTER_HOST_SIGNAL (§2.4, added 2026-07-06) ; CoordUserView<T> typed payload views
 Layer-shape SDK:     REGISTER_LAYER_SHAPE (§2.6) -- host-side only, no device symbol required
 Config SDK surface:  compile-time capacity constants and namespace caps
 Shared plumbing:     hook macros -> device fn symbol + host registrar; protocol/config metadata -> descriptor registrar
@@ -254,14 +255,45 @@ REGISTER_GRANT_OP(CoordType::ExpertShare, CanServeExpert, ClaimExpertSlot,
                   DrainExpertShare);
 REGISTER_COORD_PROTOCOL(CoordType::ExpertShare, CoordProtocol{
     .lifecycle = CoordLifecycle::Persistent,
-    .establish = CoordSegmentPolicy::HighBurstTo(CoordMilestone::HelpInPlace),
-    .steady_or_retract = CoordSegmentPolicy::LowOneReadyStep(),
+    // Milestone = target record state (DESIGN_step5 §2, amended 2026-07-06):
+    .establish = CoordSegmentPolicy::BurstTo(/*cr=*/CR_FULFILLED, /*cg=*/CG_ACTIVE,
+                                             /*max_steps=*/64, /*timeout_ns=*/2'000'000),
+    .steady_or_retract = CoordSegmentPolicy::OneStep(/*budget=*/4),
 });
 ```
 
 **How to use.** Register a trigger only for conditions the runtime may enable. Register request/grant leaves
 for each `CoordType` the trigger can raise. Runtime users still must enable the coordination API before any
 trigger is evaluated.
+
+**Host-signal SDK (added 2026-07-06, DESIGN_step5 §5A / D5.13).** A protocol that needs the host to
+perform work the device cannot — bulk-chunk DMA via `cudaMemcpyPeerAsync`, an RDMA post, escalation —
+registers a **host signal** instead of editing the host monitor thread. The substrate owns the signal-cell
+pool, flag-byte assignment, the `0→1→2→0` publish/done discipline, dispatch, and the batched
+stream-sync; the developer owns the emit site, the handler body (plain host C++), and the completion-mode
+choice:
+
+```cpp
+// Host handler TU (host-compiled; no device symbol):
+void KvBulkDmaHandler(const HostSignalCell& cell, cudaStream_t coord_stream) {
+    const auto& x = HostSignalView<CoordXferBlock>(cell);
+    CUDA_CHECK(cudaMemcpyPeerAsync(x.dst, x.dst_dev, x.src, x.src_dev, x.bytes, coord_stream));
+}
+REGISTER_HOST_SIGNAL(SignalId::KvBulkDma, KvBulkDmaHandler, HostSignalCompletion::StreamOrdered);
+
+// Device side, inside a daemon leaf:
+HostSignalRef ref = EmitHostSignal(SignalId::KvBulkDma, payload);
+// ... later steps poll HostSignalDone(ref) under the segment policy.
+```
+
+Handlers never touch `CR_*`/`CG_*` state or ready bits; the done flag is external input readiness the
+emitting daemon polls (DESIGN_step5 D5.11 amendment).
+
+**Typed payload views (added 2026-07-06, DESIGN_step5 §5B / D5.14).** Protocol-specific fields ride the
+wildcard word region of `CoordRequest`/`CoordGrant`/`CoordTriggerEvent`/host-signal cells; the SDK exposes
+`CoordUserView<T>` / `HostSignalView<T>` (a `static_assert`-bounded reinterpret) plus shipped views for the
+known families (`KvEvictEvent`, `ExpertHotspotEvent`, `FaultEvent`). The substrate never interprets these
+words; adding a protocol never edits `buffer_types.cuh`.
 
 ### 2.5 Compile-time config SDK surface
 
@@ -398,6 +430,7 @@ load_model(manifest)
 enable_coord(entry) / disable_coord(slot) / update_coord_params(slot, params)
 update_config(field, value)
 feed(input_batch) / gather(output_handle)
+dump_config()                              // read-only introspection (§3.6, added 2026-07-06)
 ```
 
 ### 3.1 Model loading API (revised 2026-07-01 — folds in Pipeline derivation)
@@ -544,6 +577,31 @@ RequestHandle h = rt.feed(InputBatch{
 OutputBatch y = rt.gather(h);
 ```
 
+### 3.6 Introspection API (added 2026-07-06)
+
+**Designed for.** `dump_config` answers "what is this binary + what is it running" in one call: the
+discovery half of the coordination-control and runtime-config surfaces (DESIGN_step5 §5 "Inspect" axis /
+D5.15).
+
+**Why this shape.** A user cannot retune what they cannot see. Enabled slots, live parameter values, and
+compile-time capacities otherwise require reading source at the matching commit.
+
+**Core wiring.** Registrars carry a host-side name string (free — host registrar structs already exist).
+The dump reads host-side registry mirrors, the accepted host snapshot of the enabled-coordination table
+(plus a device readback for generations/live params), and `RuntimeConfig`; it never touches device state
+machines.
+
+Mock usage:
+
+```cpp
+TapidConfigDump d = rt.dump_config();
+// d.compile_time: MAX_ENABLED_COORDS, COORD_URGENCY_LEVELS, COORD_USER_WORDS,
+//                 HOST_SIGNAL_PAYLOAD_WORDS, payload byte budgets, arch, version/commit stamp
+// d.registered:   SOPs, WorkerOPs, CoordTypes, ConditionTypes, host signals — by name + id
+// d.enabled:      live enabled-coordination slots {condition, raises, layer, generation, params}
+// d.runtime:      current RuntimeConfig field values
+```
+
 ## 4. Boundary rules
 
 - Public SDK headers expose opaque contexts, descriptors, enums, and registration macros only.
@@ -572,6 +630,9 @@ OutputBatch y = rt.gather(h);
   and runs through `PersistentCore`.
 - **Drop-in coordination:** new trigger + RequestOP + GrantOP + protocol register through public headers;
   `enable_coord` activates the trigger; request/grant lifecycle reaches the expected published effect.
+- **Drop-in host signal (added 2026-07-06):** a protocol TU registers a host signal through
+  `REGISTER_HOST_SIGNAL` only; a device emit reaches the registered handler and the done flag flips without
+  editing the host monitor thread; both completion modes exercised.
 - **Config surface:** Step-2/5 capacity constants live in the chosen config surface and are not duplicated in
   private daemon headers.
 - **Drop-in layer-shape template (added 2026-07-01):** a new `.cu` includes only `tapid/layer_shape.cuh`,
@@ -580,8 +641,8 @@ OutputBatch y = rt.gather(h);
   `PipelineProgramBuilder`/`SetProgram` are exercised only as the template's and the test gate's internal
   mechanism, never called directly from model-authoring code in this test.
 - **Runtime APIs:** `load_model` (including derived-program installation), `enable_coord`/
-  `disable_coord`/`update_coord_params`, `update_config`, `feed`, and `gather` each have host-side smoke
-  coverage.
+  `disable_coord`/`update_coord_params`, `update_config`, `dump_config`, `feed`, and `gather` each have
+  host-side smoke coverage.
 - **Boundary lint:** a developer TU including private core headers fails CI.
 - **Dogfood regression:** in-tree identity SOP, FFN WorkerOPs, `ExpertShare` coordination, and at least one
   layer-shape template use the public macros and pass their Step-3/4/5/6 gates.
@@ -628,3 +689,13 @@ OutputBatch y = rt.gather(h);
   dispatch) are performance guidance; split variants are legal SDK compositions paying their declared cost
   under their own template id (body+budget pair atomic per id makes invalid pairings inexpressible). See
   §2.7, §4, DESIGN_step3 §9.
+- **D6.12 — `REGISTER_HOST_SIGNAL` joins the Coordination SDK (decided 2026-07-06).** Host-signal handlers
+  are host-compiled plain C++ functions — the same registrar list as other planes but with no device
+  symbol to resolve (like `REGISTER_LAYER_SHAPE`); the device side only needs the id→cell-pool mapping.
+  Two completion modes (`Immediate`, `StreamOrdered`) are part of the registration, not the emit. Substrate
+  scope, boundary, and rationale live in DESIGN_step5 §5A / D5.13; Step 6 owns only the macro + header
+  surface.
+- **D6.13 — introspection API (decided 2026-07-06).** Add `dump_config` (§3.6) as a runtime API; registrar
+  entries carry a host-side name string so registered vocabulary dumps human-readable. Read-only: reads
+  host mirrors + accepted snapshots + a device readback of the enabled table; never a control path. Design
+  motivation in DESIGN_step5 §5 ("Inspect") / D5.15.

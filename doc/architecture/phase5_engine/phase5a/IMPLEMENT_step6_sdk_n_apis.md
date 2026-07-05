@@ -58,7 +58,9 @@ Already landed before Step 6:
 Not landed yet:
 - `include/tapid/coordination.cuh` as a public SDK header.
 - `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`,
-  `REGISTER_GRANT_OP`, and `REGISTER_COORD_PROTOCOL` in code.
+  `REGISTER_GRANT_OP`, `REGISTER_COORD_PROTOCOL`, and `REGISTER_HOST_SIGNAL` (2026-07-06, DESIGN_step5
+  §5A/D5.13) in code, plus the `CoordUserView<T>`/`HostSignalView<T>` typed payload views (§5B/D5.14).
+- `dump_config` introspection API (2026-07-06, DESIGN §3.6/D6.13) and registrar name strings.
 - Full shared registrar collection/upload for all planes, coord tables, registry completeness validation,
   `sdk-test`, and public runtime API facade headers. The Step-3 slice currently covers SOP and WorkerOP
   planes only and lives in `src/registries.cu` rather than a final `src/tapid/registry.cu` location.
@@ -77,7 +79,7 @@ Not landed yet:
 | `src/registries.cu` (exists; Step-3 slice) | Host registry collection, `cudaMemcpyFromSymbol`, SOP host mirror, descriptor upload, and per-device table upload for SOP/WorkerOP planes. Full Step 6 may move this to `src/tapid/registry.cu` and add coord/layer-shape planes. |
 | `include/tapid/sop.cuh` (exists; pulled forward by Step 3) | Public SOP descriptor types, `REGISTER_SOP`. Step 3 owns the minimal dogfood subset; Step 6 completes shared registrar integration. |
 | `include/tapid/worker_op.cuh` (exists; Step-4 skeleton pulled forward by Step 3) | `TileCtx`, `KernelDescriptor`, `WorkerBody`, `REGISTER_WORKER_OP`. |
-| `include/tapid/coordination.cuh` (new) | `CoordTrigger`, `RequestOP`, `GrantOP`, `CoordProtocol`, registration macros. |
+| `include/tapid/coordination.cuh` (new) | `CoordTrigger`, `RequestOP`, `GrantOP`, `CoordProtocol`, registration macros incl. `REGISTER_HOST_SIGNAL` (host handler + completion mode, no device symbol — DESIGN_step5 §5A) and `CoordUserView<T>`/`HostSignalView<T>` typed payload views + shipped family views (`KvEvictEvent`, `ExpertHotspotEvent`, `FaultEvent`) (DESIGN_step5 §5B). |
 | `include/tapid/pipeline.cuh` (exists, Step 2 minimal) | Runtime-data-construction helper: host-side `PipelineBuilder`, folded-section helpers, `SetProgram` payload builders. **Not a public per-model API surface (2026-07-01, DESIGN §3.2/D6.7)** — called only by layer-shape templates and test gates. |
 | `include/tapid/layer_shape.cuh` (new, 2026-07-01) | `REGISTER_LAYER_SHAPE`, `LayerShapeId`, per-template body/budget function signatures (DESIGN §2.6). Host-side only; templates call `tapid/pipeline.cuh` internally. |
 | `include/tapid/runtime_api.cuh` (new or host header) | Native host API declarations: model load (derives Pipeline via layer-shape templates), coordination control, config update, feed/gather. No standalone `set_program` entry point. |
@@ -178,9 +180,12 @@ bool InitRegistries(int device) {
   - `RequestOP` for requester payload/retract/finalize hooks;
   - `GrantOP` for provider can-take/claim/transport/finalize/drain hooks;
   - `CoordProtocol` for lifecycle and urgency policy.
-- Populate `ExpertShare` through those public macros.
+- Populate `ExpertShare` through those public macros, including its DMA host signal through
+  `REGISTER_HOST_SIGNAL` (the Step-5 internal registration re-expressed via the public macro).
 - Keep four daemons: Trigger, Request, Provider, Grant. Do not add per-protocol daemons.
 - Validate that registered protocol existence does not imply enablement; only `enable_coord` arms a trigger.
+- Protocol-private payload fields ride typed views over the wildcard `user[]` words (DESIGN_step5 §5B);
+  a protocol TU that edits `buffer_types.cuh` fails the boundary lint.
 
 ### M5 — Runtime APIs
 
@@ -194,6 +199,7 @@ public:
     Status disable_coord(CoordSlot);
     Status update_coord_params(CoordSlot, CoordParamPayload);
     Status update_config(ConfigField, ConfigValue);
+    TapidConfigDump dump_config() const;   // read-only introspection (DESIGN §3.6, 2026-07-06)
     RequestHandle feed(const InputBatch&);
     OutputBatch gather(RequestHandle);
 };
@@ -216,6 +222,8 @@ Implementation routing:
 - `enable_coord` / `disable_coord` / `update_coord_params` write the enabled-coordination control table
   through host commands.
 - `update_config` reuses the existing `UpdateConfig` command and validates fields.
+- `dump_config` reads host-side registry mirrors + name strings, the accepted enabled-table snapshot (plus
+  a device readback for generations/live params), and `RuntimeConfig`; it issues no control command.
 - `feed` and `gather` wrap terminal-pool feeder/drain logic without exposing `DataBlock`.
 
 ### M2.5 — Layer-shape template registry (added 2026-07-01)
@@ -276,10 +284,10 @@ If `include/tapid/config.cuh` is carved, it should forward/include the canonical
 | `tests/sdk_dropin_workerop_test.cu` | New WorkerOP TU includes only `tapid/worker_op.cuh`; runs through registry table. |
 | `tests/workerop_test.cu` / `tests/phase5a_step4_source_contracts.sh` | Step-4 companion gates: FFN bodies dogfood `REGISTER_WORKER_OP`, run through `TileCtx`, and stay off private core headers. Landed in Step 4 as the focused Computation SDK slice before full `sdk-test`. |
 | `tests/sdk_dropin_sop_test.cu` | New SOP TU includes only `tapid/sop.cuh`; Pipeline step resolves without `JobIssuer` edit. |
-| `tests/sdk_dropin_coord_test.cu` | Trigger + RequestOP + GrantOP + protocol register; enablement drives request/grant lifecycle. |
+| `tests/sdk_dropin_coord_test.cu` | Trigger + RequestOP + GrantOP + protocol register; enablement drives request/grant lifecycle; a protocol-registered host signal reaches its handler and flips done (both completion modes) without host-monitor edits; payload fields ride `CoordUserView<T>` only. |
 | `tests/sdk_dropin_layer_shape_test.cu` | New layer-shape template TU includes only `tapid/layer_shape.cuh`; a manifest referencing it by id produces a valid `steps[]` fragment + per-fragment demand. |
 | `tests/sdk_boundary_lint.sh` | Developer TU including private core headers fails. |
-| `tests/runtime_api_test.cu` | `load_model` (including derived whole-program suffix-max + program install), `update_config`, enable/disable coord, feed/gather smoke. No standalone `set_program` call. |
+| `tests/runtime_api_test.cu` | `load_model` (including derived whole-program suffix-max + program install), `update_config`, enable/disable coord, `dump_config` (compile-time caps + registered names + enabled slots + runtime values present and current), feed/gather smoke. No standalone `set_program` call. |
 | Existing Step-3/4/5 tests | In-tree dogfood keeps behavior unchanged after registry conversion. |
 
 ### Manual/node checks
