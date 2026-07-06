@@ -736,6 +736,69 @@ bool RunDirectWriteTransport(HostScheduler& scheduler) {
     return pass;
 }
 
+// -----------------------------------------------------------------------
+// Case: granter-urgency-serving
+// Post three LayerEcho requests in one pass in REVERSE priority order (slot order = layer 2,1,0),
+// so slot order is the inverse of layer priority. All three are pending before any provider
+// claims. Assert the provider's per-layer seeker claims by urgency layer, not slot order: layer 0
+// (posted LAST, highest slot) is claimed before layer 2, and layer 2 (Background) is claimed last.
+// Without per-layer serving the naive first-by-slot seeker would claim layer 2 first — so this
+// distinguishes the fix.
+// -----------------------------------------------------------------------
+bool RunGranterUrgencyServing(HostScheduler& scheduler) {
+    scheduler.update_config(ConfigField::NanosleepPollDelayNs, 5'000'000u,
+                            std::chrono::milliseconds(2000));
+
+    CoordRequestQueue pre{};
+    scheduler.ReadAgentCRQ(0, pre);
+    uint32_t base = pre.tail.load(cuda::memory_order_relaxed);
+    // Post order (slots): base -> layer2, base+1 -> layer1, base+2 -> layer0.
+    uint32_t slot_of_layer[3];
+    slot_of_layer[2] = (base + 0u) % CR_QUEUE_CAPACITY;
+    slot_of_layer[1] = (base + 1u) % CR_QUEUE_CAPACITY;
+    slot_of_layer[0] = (base + 2u) % CR_QUEUE_CAPACITY;
+
+    std::cout << "[CoordRegistry] Posting 3 layer requests reverse-order (slots layer2,1,0)...\n";
+    scheduler.TriggerGranterTest(0);
+
+    // For each layer, the observation step at which it first reached CR_CLAIMED+.
+    int claim_step[3] = {-1, -1, -1};
+    int step = 0;
+    CoordRequestQueue q{};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (std::chrono::steady_clock::now() < deadline) {
+        scheduler.ReadAgentCRQ(0, q);
+        for (int layer = 0; layer < 3; layer++) {
+            if (claim_step[layer] >= 0) continue;
+            const CoordRequest& r = q.slots[slot_of_layer[layer]];
+            CoordStatus st = r.status.load(cuda::memory_order_relaxed);
+            if (st >= CR_CLAIMED && st <= CR_CANCELED) claim_step[layer] = step;
+        }
+        if (claim_step[0] >= 0 && claim_step[1] >= 0 && claim_step[2] >= 0) break;
+        step++;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    std::cout << "[CoordRegistry] claim steps: layer0=" << claim_step[0]
+              << " layer1=" << claim_step[1] << " layer2=" << claim_step[2] << "\n";
+
+    bool pass = true;
+    auto check = [&](const char* what, bool ok) {
+        std::cout << "[CoordRegistry] " << what << " " << (ok ? "PASS" : "FAIL") << "\n";
+        pass = pass && ok;
+    };
+
+    bool all_claimed = claim_step[0] >= 0 && claim_step[1] >= 0 && claim_step[2] >= 0;
+    check("all three layer requests were claimed", all_claimed);
+    // The distinguishing assertion: layer 0 (highest slot / posted last) is served before layer 2.
+    check("layer 0 (FaultControl) claimed before layer 2 (Background) despite higher slot",
+          all_claimed && claim_step[0] < claim_step[2]);
+    check("layer 2 (Background) is claimed last",
+          all_claimed && claim_step[2] >= claim_step[0] && claim_step[2] >= claim_step[1]);
+
+    return pass;
+}
+
 bool RunMixedRuntimeControl(HostScheduler& scheduler) {
     bool pass = true;
     auto check = [&](const char* what, bool ok) {
@@ -785,6 +848,7 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
     if (name == "segment-stop-and-unready-rearm") return RunSegmentStopAndUnreadyRearm(scheduler);
     if (name == "expertshare-full-house") return RunExpertShareFullHouse(scheduler);
     if (name == "direct-write-transport") return RunDirectWriteTransport(scheduler);
+    if (name == "granter-urgency-serving") return RunGranterUrgencyServing(scheduler);
     if (name == "mixed-runtime-control") return RunMixedRuntimeControl(scheduler);
     std::cerr << "[coord-e2e] Unknown case: " << name << std::endl;
     return false;
@@ -794,7 +858,7 @@ constexpr const char* kAllCases[] = {
     "testecho-persistent-lifecycle", "oneshot-echo-reclaim",
     "same-type-contention", "host-signal-and-aba", "layer-arbitration",
     "segment-stop-and-unready-rearm", "expertshare-full-house",
-    "direct-write-transport", "mixed-runtime-control" };
+    "direct-write-transport", "granter-urgency-serving", "mixed-runtime-control" };
 
 }  // namespace
 

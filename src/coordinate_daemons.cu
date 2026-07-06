@@ -574,6 +574,22 @@ __device__ void CoordSegmentProbe()
     d_config.rt_cfg->test_seg_go = 0u;
     __threadfence_system();
 }
+
+// Granter-urgency probe: post three LayerEcho requests in one pass in REVERSE priority order
+// (slot order = layer 2, then 1, then 0). Because the requests are all pending before any
+// provider claims, the per-layer seeker must claim layer 0 (posted LAST, highest slot) first —
+// distinguishing layer-priority serving from naive first-by-slot selection.
+__device__ void CoordGranterInject()
+{
+    if (d_config.rt_cfg->test_granter_go != 1u) return;
+    PostTestLayerRequest(CoordType::LayerEcho, 2u, TEST_ECHO_EXPERT_ID - 2u);
+    PostTestLayerRequest(CoordType::LayerEcho, 1u, TEST_ECHO_EXPERT_ID - 1u);
+    PostTestLayerRequest(CoordType::LayerEcho, 0u, TEST_ECHO_EXPERT_ID - 0u);
+    d_config.rt_cfg->test_granter_go = 0u;
+    __threadfence_system();
+    printf("[CoordRequester gpu%u] granter probe posted 3 layer requests (slots 2,1,0)\n",
+        d_config.self_device_id);
+}
 #endif
 
 
@@ -765,13 +781,14 @@ __device__ bool SelfIdleChecker()
 __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot,
                                    bool* s_request_found)
 {
-    // seek for available help requests from other devices' CoordRequestQueue.
-    // since it would be multi-thread by device nature, use each thread to keep track of a device
-    // there will be a minimum of 32 threads (GPU warp), and a maximum of 8 devices per node,
-    // this would be sufficient.
+    // Seek an open peer help request to claim. Per-layer serving (D5.12): among all peers'
+    // CR_PENDING requests, select the HIGHEST priority (lowest urgency_layer) first, ties broken
+    // by scan order — so fault/control coordination preempts background at the SERVING stage, not
+    // only at posting. Production ExpertShare requests all share one layer, so this degenerates to
+    // the previous first-found scan (no behavior change for the single-layer workload).
     //
-    // Thread (linear_id % N_DEVICES) scans that device's peer_crq for CR_PENDING (skip self).
-    // First found is written to shared vars owned by the caller; thread 0 reads after __syncthreads().
+    // Thread 0 does the selection (N_DEVICES * CR_QUEUE_CAPACITY slots); the subsequent claim
+    // (CoordGrantPoster) is thread-0-only anyway. All threads sync at the end.
 
     const ThreadLayout t = LinearThreadLayout();
 
@@ -779,23 +796,22 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
         *s_found_dev     = UINT32_MAX;
         *s_found_slot    = UINT32_MAX;
         *s_request_found = false;
-    }
-    __syncthreads();
-
-    uint32_t target_dev = (uint32_t)(t.linear_id % N_DEVICES);
-    if (target_dev != d_config.self_device_id) {
-        CoordRequestQueue* crq = d_config.peer_crq[target_dev];
-        uint32_t head = crq->head.load(cuda::memory_order_acquire);
-        uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
-        for (uint32_t s = head; s != tail; s++) {
-            uint32_t slot = s % CR_QUEUE_CAPACITY;
-            if (crq->slots[slot].status.load(cuda::memory_order_acquire) == CR_PENDING) {
-                // Use atomicCAS to ensure only one thread wins the write
-                if (atomicCAS((unsigned int*)s_found_dev, UINT32_MAX, target_dev) == UINT32_MAX) {
+        uint32_t best_layer = 0xFFFFFFFFu;
+        for (uint32_t dev = 0; dev < (uint32_t)N_DEVICES; dev++) {
+            if (dev == d_config.self_device_id) continue;
+            CoordRequestQueue* crq = d_config.peer_crq[dev];
+            uint32_t head = crq->head.load(cuda::memory_order_acquire);
+            uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
+            for (uint32_t s = head; s != tail; s++) {
+                uint32_t slot = s % CR_QUEUE_CAPACITY;
+                if (crq->slots[slot].status.load(cuda::memory_order_acquire) != CR_PENDING) continue;
+                uint32_t layer = crq->slots[slot].urgency_layer;
+                if (layer < best_layer) {
+                    best_layer       = layer;
+                    *s_found_dev     = dev;
                     *s_found_slot    = slot;
                     *s_request_found = true;
                 }
-                break;
             }
         }
     }
@@ -934,6 +950,7 @@ __device__ void ExpertShareCondition(const RequesterCooldownState& st)
         CoordHostSignalProbe();   // test-only: exercise the host-signal substrate directly
         CoordEnabledTableScan();  // trigger daemon: scan enabled_by_layer under per-pass budget
         CoordSegmentProbe();      // test-only: exercise segment-burst stop/rearm semantics
+        CoordGranterInject();     // test-only: post reverse-order layer requests for serving test
 #endif
         // Step A — unconditional every iteration: advance the batch-completion
         // counter by detecting in_use 1→0 transitions across all scoreboards.

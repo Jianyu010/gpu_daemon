@@ -604,6 +604,11 @@ void HostScheduler::SetXportDirect(uint32_t val)
 {
     for (int i = 0; i < (int)N_DEVICES; i++) agents_[i]->SetXportDirect(val);
 }
+
+void HostScheduler::TriggerGranterTest(int logical_id)
+{
+    agents_[logical_id]->TriggerGranterTest();
+}
 #endif
 
 void HostScheduler::ReadAgentPipeline(int logical_id, uint32_t* version,

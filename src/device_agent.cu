@@ -269,6 +269,14 @@ void DeviceAgent::SetXportDirect(uint32_t val)
                           sizeof(uint32_t), cudaMemcpyHostToDevice));
 }
 
+void DeviceAgent::TriggerGranterTest()
+{
+    cudaSetDevice(gpu_);
+    uint32_t one = 1u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_granter_go, &one,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
+
 void DeviceAgent::RunSegmentProbe(uint32_t max_steps, uint32_t target,
                                  uint32_t input_ready, bool reset_progress)
 {
@@ -847,6 +855,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.test_seg_result_ready       = 0u;
         h_rt.test_xport_direct           = 0u;
         h_rt.test_xport_direct_count     = 0u;
+        h_rt.test_granter_go             = 0u;
 #endif
         CUDA_CHECK(cudaMemcpy(d_rt_cfg_, &h_rt, sizeof(RuntimeConfig), cudaMemcpyHostToDevice));
     }

@@ -337,6 +337,10 @@ struct RuntimeConfig {
     // system fence) instead of the host-signal DMA, and increments the direct-transport counter.
     uint32_t test_xport_direct;        // 1 = test protocols propose DirectWriteIntent
     uint32_t test_xport_direct_count;  // device increments when the DirectWrite path runs
+    // Granter-urgency probe: host writes 1 to post three LayerEcho requests in REVERSE priority
+    // order (slot order = layer 2,1,0) in one pass, so slot order contradicts layer priority. The
+    // provider's per-layer seeker must still claim layer 0 first — proving serving-side priority.
+    uint32_t test_granter_go;
 #endif
 };
 
