@@ -25,7 +25,15 @@
 
 namespace tapid {
 
-enum class Plane : uint8_t { Sop = 0, WorkerOp = 1 };
+enum class Plane : uint8_t {
+    Sop = 0,
+    WorkerOp = 1,
+    CoordTrigger = 2,
+    RequestOp = 3,
+    GrantOp = 4,
+    CoordProtocol = 5,
+    HostSignal = 6,
+};
 
 // One registered leaf. `payload` points at the author's static descriptor
 // (SOP or KernelDescriptor). `fetch_dev_fn` (code leaves only) copies the

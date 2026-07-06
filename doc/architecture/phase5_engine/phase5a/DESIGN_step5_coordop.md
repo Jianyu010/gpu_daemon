@@ -1,7 +1,7 @@
 # Phase 5a · Step 5 — RequestOP + GrantOP (control-plane registries)
 
 **Depends on:** Step 4 (the paired-registry pattern + two-contract split — same shape, applied to the
-control plane). **Status:** not started.
+control plane). **Status:** initial source slice landed 2026-07-06; full eight-case Step-5 gate remains open.
 **Implementation notes:** [IMPLEMENT_step5_coordop.md](IMPLEMENT_step5_coordop.md).
 **Progress:** [PROGRESS_step5_coordop.md](PROGRESS_step5_coordop.md).
 **Sibling of:** the data-plane registry family `{Pipeline (2), SOP (3), WorkerOP (4)}`. These are the

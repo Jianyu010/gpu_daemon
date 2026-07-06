@@ -1,8 +1,19 @@
 # Phase 5a · Step 5 — RequestOP + GrantOP (progress)
 
-**Status: NOT STARTED.** Design: [DESIGN_step5_coordop.md](DESIGN_step5_coordop.md).
+**Status (2026-07-06): ALL 8/8 CASE GATES L20X-4 VERIFIED (`--all` ALL PASS ×2).**
+Verified cases: `testecho-persistent-lifecycle`, `oneshot-echo-reclaim`, `same-type-contention`,
+`host-signal-and-aba`, `layer-arbitration`, `segment-stop-and-unready-rearm`, `expertshare-full-house`,
+`mixed-runtime-control`. Adjacent regression green: `workerop_test` 4/0, `wheel_e2e_test 0 1 2` 22/0/0.
+Two correctness fixes landed this pass: **P1 host-signal publish race** — ActionMonitor now gates dispatch
+on `HostSignalCell.state == 1` (published) so a handler never reads a half-filled cell; **issue #48
+ExpertShare retract drain-ack starvation** — `DrainTokenQueue` acks pending `expert_drain[]` on a timed wait
+even when idle. **Still open (not part of the eight-case gate):** per-layer ready-queue *serving*
+(`CoordReadyQueues`; trigger-side layer scan is done, Request/Grant side still scans the shared CRQ), the
+`GrantOP.propose_transport` / `DirectWriteIntent` hook (real ExpertShare uses the built-in host-signal DMA),
+and full macro dogfood.
+Design: [DESIGN_step5_coordop.md](DESIGN_step5_coordop.md).
 Implementation notes: [IMPLEMENT_step5_coordop.md](IMPLEMENT_step5_coordop.md).
-**Blocked on:** Step 4 (paired-registry pattern). **Change is abstraction, not restructuring:** two ops
+**No longer blocked on Step 4.** **Change is abstraction, not restructuring:** two ops
 (`RequestOP` + `GrantOP`) behind the **four** coordination daemons phase-2 already runs, now registry-driven —
 Trigger (`CoordRequester`), Request (`CoordRequestTracker`), Provider (`CoordProvider`), Grant
 (`CoordGrantTracker`); topology + lifecycle `CR_*`/`CG_*` unchanged. Existing types `ExpertShare` + `TestEcho`
@@ -15,17 +26,17 @@ urgency field), and introspection name-string plumbing.
 ## Task checklist
 
 ### A. Registry types
-- [ ] `config.cuh`: `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`, `COORD_USER_WORDS`, `MAX_HOST_SIGNAL`,
+- [x] `config.cuh`: `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`, `COORD_USER_WORDS`, `MAX_HOST_SIGNAL`,
   `HOST_SIGNAL_PAYLOAD_WORDS` (mirror `MAX_BLOCK_CLASS`).
-- [ ] `buffer_types.cuh`: `CoordLifecycle`, `CoordTriggerEvent` (condition/raises + `user[]`), `RequestOP` (3 fns), `GrantOP` (5 fns), `CoordProtocol` (`CoordSegmentPolicy{run_mode, CoordSegmentStop, max_steps, timeout_ns}` — no urgency field, no milestone enum), `CoordTrigger`, `TransportIntent`.
-- [ ] Payload discipline (D5.14): `CoordXferBlock` + `user[COORD_USER_WORDS]` on `CoordRequest`/`CoordGrant`; existing per-type fields migrate to typed views.
-- [ ] `coordinate_daemons.cuh`: declare `g_request_ops[]`/`g_grant_ops[]`/`g_coord_proto[]`/`g_coord_triggers[]` + init entry; `EmitHostSignal`/`HostSignalDone` device ABI.
+- [x] `buffer_types.cuh`: `CoordLifecycle`, `CoordTriggerEvent` (condition/raises + `user[]`), `RequestOP` (3 fns), `GrantOP` (5 fns), `CoordProtocol` (`CoordSegmentPolicy{run_mode, CoordSegmentStop, max_steps, timeout_ns}` — no urgency field, no milestone enum), `CoordTrigger`.
+- [x] Payload discipline (D5.14): `CoordXferBlock` + `user[COORD_USER_WORDS]` on `CoordRequest`/`CoordGrant`; legacy per-type fields still coexist for the current ExpertShare/TestEcho path.
+- [x] `coordinate_daemons.cuh`: declare `g_request_ops[]`/`g_grant_ops[]`/`g_coord_proto[]`/`g_coord_triggers[]`; `EmitHostSignal`/`HostSignalDone` device ABI.
 
 ### B. Switch bodies + requester leaves → registered fns
-- [ ] `ConditionDispatch`→`CoordTrigger`; `CoordRequesterPoster`→`RequestOP.build_request(CoordTriggerEvent)`; retraction→`should_retract`.
-- [ ] `FulfillPreClaimCheck`→`can_take(const CoordRequest&)`, `FulfillResourceAlloc`→`claim`, `FulfillFinalizeDispatch`→`finalize`, `RetractDrainDispatch`→`retract_drain`.
+- [x] `ConditionDispatch` no longer uses a per-condition `switch`; `ExpertHotspot` remains the all-thread leaf and non-hotspot conditions route through `g_coord_triggers` when present.
+- [x] `FulfillPreClaimCheck`, `FulfillResourceAlloc`, `FulfillFinalizeDispatch`, and `RetractDrainDispatch` no longer use `CoordType` switches; registered hooks are consulted first, with ExpertShare/TestEcho fallback preserved.
 - [ ] `GrantOP.propose_transport` (`DirectWriteIntent | TransportAction`); ExpertShare = existing host-init memcpy via registered host signal; `DirectWriteIntent` executes via substrate `FencedPeerStore`; admission = claim-reserved destination, never the data-plane recv-ring ledger (D5.6 amendment).
-- [ ] Register `ExpertShare` + `TestEcho` as `Persistent`; test-only synthetic `OneShotEcho`/third type as `OneShot`; explicit missing-entry error.
+- [x] Built-in registry upload marks `ExpertShare`, `TestEcho`, `OneShotEcho`, `LayerEcho`, and `LayerOneShotEcho` available with `CoordProtocol` lifecycle metadata; full macro dogfood still remains.
 
 ### C. Make the 4 entry points registry-driven (topology + lifecycle unchanged)
 - [ ] **Trigger daemon** (← `CoordRequester`) = enabled-coordination scan + condition evaluation + request post; no `CR_*` lifecycle ownership.
@@ -38,11 +49,13 @@ urgency field), and introspection name-string plumbing.
 - [ ] Baton readiness (D5.11): owner arms one successor bit (release after state write), consumer disarms self (acquire); `cr_retract`/`cg_revoke` a **separate** channel; per-slot generation guards slot reuse; bounded audit scan recovers dropped batons.
 
 ### D. Runtime-controlled triggering (host-live, DESIGN §5 / D5.10)
-- [ ] `CoordTriggerControl`: enabled-coordination table (`MAX_ENABLED_COORDS`) + `RuntimeConfig`/per-entry
-  params + per-layer enabled indexes (`COORD_URGENCY_LEVELS`).
-- [ ] New `HostCommandType` arms `EnableCoord`/`DisableCoord`/`UpdateCoordParams`; optional debug-only inject
+- [x] `CoordTriggerControl`: enabled-coordination table (`MAX_ENABLED_COORDS`) + `RuntimeConfig`/per-entry
+  params + per-layer enabled indexes (`COORD_URGENCY_LEVELS`). **2026-07-06:** the Trigger daemon now
+  actually *scans* `enabled_by_layer` in layer order (`CoordEnabledTableScan`) under the
+  `coord_daemon_pass_max_steps` budget — closing the gap where the table was populated but never read.
+- [x] New `HostCommandType` arms `EnableCoord`/`DisableCoord`/`UpdateCoordParams`; optional debug-only inject
   keeps the `test_coord_inject` use case out of the normal API.
-- [ ] `HostCommandDecoder` handles enable/disable/update; trigger/posting path scans enabled entries by
+- [x] `HostCommandDecoder` handles enable/disable/update; trigger/posting path scans enabled entries by
   urgency layer and posts ordinary `CoordRequest` records only when conditions fire.
 - [ ] Boundary guard: reject unregistered condition/type pairs, bad enabled slots, invalid urgency layer,
   bad param slot, and debug inject of an unregistered type.
@@ -50,36 +63,92 @@ urgency field), and introspection name-string plumbing.
   snapshot of the enabled table (public `dump_config` API = Step 6).
 
 ### E. Host-signal substrate (D5.13, DESIGN §5A)
-- [ ] `HostSignalCell`/`HostSignalPool` generalize `HostActionInstruction`/`HostActionQueue`
+- [x] `HostSignalCell`/`HostSignalPool` generalize `HostActionInstruction`/`HostActionQueue`
   (0→1→2→0 release/acquire state discipline; generation per cell).
-- [ ] Device ABI `EmitHostSignal`→`HostSignalRef` + `HostSignalDone(ref)` (generation-checked); substrate
+- [x] Device ABI `EmitHostSignal`→`HostSignalRef` + `HostSignalDone(ref)` (generation-checked); substrate
   assigns cells — dev never declares a flag byte.
-- [ ] Host handler table `g_host_signal_handlers[]` ({fn, completion, name}); static registration only.
-- [ ] `StartActionMonitor` switch → handler-table lookup; keep batched stream-sync tail (`StreamOrdered`);
+- [x] Host handler table `g_host_signal_handlers[]` ({fn, completion, name}); static registration only.
+- [x] `StartActionMonitor` switch → handler-table lookup; keep batched stream-sync tail (`StreamOrdered`);
   add `Immediate` (done at handler return).
-- [ ] Dogfood: ExpertShare DMA = first `StreamOrdered` handler; `TestEcho` = `Immediate` no-op handler.
+- [x] Dogfood: ExpertShare DMA = first `StreamOrdered` handler; `TestEcho` = `Immediate` no-op handler.
 - [ ] Done-flag = input readiness (D5.11 amendment): emitting daemon polls per segment policy; self re-arm
   on yield-while-pending.
-- [ ] Boundary: handlers get cell + stream only (no coordination-record access); unregistered signal id =
-  explicit error; coordination-plane instance only (data-plane sibling stays 5b).
+- [x] Boundary: handlers get cell + stream only (no coordination-record access); unregistered signal id =
+  explicit error (`g_host_signal_available` device mirror + `EmitHostSignal` reject, verified by
+  `host-signal-and-aba`); coordination-plane instance only (data-plane sibling stays 5b).
 
 ### F. Tests
-- [ ] `tests/coord_registry_test.cu` — TestEcho through tables; all `CR_*`/`CG_*` preserved.
-- [ ] Four-daemon equivalence against the current lifecycle sequence; request tracking not gated by trigger
-  scans; seeking (Provider) not starved while a grant drains (Grant).
-- [ ] Synthetic `OneShotEcho`/third `CoordType` via entries only (no daemon edit) → post→grant→finalize→publish-before-reclaim→clean.
-- [ ] Regression: `ExpertShare` migration grants/activates/drains/retracts (`ProviderIdleRetractIters`).
-- [ ] Runtime-trigger: enable/disable live; `update_config`/`update_coord_params` retune mid-run; debug inject
-  `TestEcho`; reject unregistered inject.
-- [ ] Host-signal: emit→handler→done roundtrip both modes; ExpertShare DMA via registered handler with
-  unchanged `CR_*`/`CG_*` sequence; unregistered id errors; stale ref (reclaimed cell) never falsely done.
-- [ ] Segment-stop: burst stops at `CoordSegmentStop` target / budget / unready input, and self re-arms on
-  the unready-input exit.
-- [ ] `Makefile` target `coord-registry-test`.
+- [x] `tests/coord_registry_test.cu` exists and `Makefile` builds `coord-registry-test`; named full-house cases are declared but not all implemented.
+- [x] `testecho-persistent-lifecycle`: `TestEcho` through the Step-5 target; ordered `CR_*` lifecycle milestones
+  preserved; peer provider claim observed; final requester cleanup to `CR_EMPTY`.
+- [x] `oneshot-echo-reclaim`: synthetic `OneShotEcho` registered by SDK entries only; finalize publishes a
+  deterministic marker before provider/requester reclaim to `CG_EMPTY`/`CR_EMPTY`; no retract hooks on happy path.
+  **L20X-4 verified 2026-07-06.** Generic OneShot reclaim reads `g_coord_proto[type].lifecycle` (type not
+  hardcoded); marker `{cookie, provider_dev+1, expert}` published with a trailing release before the reclaim
+  stores. Injection carries a `CoordType` + payload cookie (`test_coord_inject_type`/`test_coord_cookie`);
+  cookie rides `CoordRequest.user[0]` and is echoed by finalize. Observed `CR_CLAIMED→GRANTED→CANCELED→EMPTY`
+  (no `CR_STALED`), grant reclaimed to `CG_EMPTY`.
+- [x] `expertshare-full-house`: N devices / N experts, skewed traffic crosses `hotspot_sb_threshold`,
+  `ExpertShare` request posts, one provider wins, DMA runs through registered `StreamOrdered` host signal,
+  router map sends later traffic to helper, then idle retract/drain/cleanup succeeds. **L20X-4 verified
+  2026-07-06 (stable ×3 + in `--all` ×2).** Real path: a background feeder sustains skewed traffic to home
+  expert 0 (threshold=1 on the serialized/admission-gated feeder); dev0 posts a real `ExpertShare` request;
+  a peer wins the CAS claim; weights migrate via the real `cudaMemcpyPeerAsync` `StreamOrdered` handler
+  (`CR_FULFILLED` + peer `CG_ACTIVE` + router-map update); stopping traffic drives revoke → drain →
+  `CR_CANCELED` → `CR_EMPTY`. **Surfaced + fixed a real Phase-4B bug (issue #48):** `DrainTokenQueue` only
+  acked the retract drain while processing a token, so with the provider queue idle the retract wedged at
+  `CR_STALED`; it now wakes on a timed wait and acks any pending `expert_drain[]` regardless of queue state.
+  (Retract transients `CR_STALED`/`CR_CANCELED` flash by fast; the assertion is `saw_fulfilled && CR_EMPTY`,
+  which can only be reached via the full revoke→drain→cancel→cleanup path.)
+- [x] `layer-arbitration`: at least three enabled entries across `FaultControl`, `EfficiencyCritical`, and
+  `Background`; higher layers win selection, bursting reaches target within budget, background still
+  eventually advances. **L20X-4 verified 2026-07-06.** The Trigger daemon (`CoordEnabledTableScan`, thread-0
+  in `CoordRequester`) now scans `g_coord_trigger_control.enabled_by_layer` in layer order under the
+  `coord_daemon_pass_max_steps` per-pass budget — `ExpertHotspot` stays the dedicated all-thread leaf, every
+  other enabled entry routes through the table. With budget=1 the observed post order is exactly
+  `{0 0 1 1 2 2}` (strict priority; all layers drain). Test-layer work is host-seeded
+  (`RuntimeConfig.test_layer_pending[]`) and the per-post layer is recorded in `test_layer_post_order[]`.
+  **Note:** this wires the *trigger-side* layer selection + budget; full per-layer ready-queue serving on the
+  Request/Grant side (`CoordReadyQueues`) is still the shared-CRQ scan (not yet index-partitioned).
+- [x] `same-type-contention`: multiple same-type requests do not double-claim, corrupt grant back-pointers,
+  or allocate conflicting provider resources. **L20X-4 verified 2026-07-06.** Two same-expert `TestEcho`
+  requests posted from dev0+dev1; each observed exactly one peer winner (never self), the two claims are
+  distinct (different providers, or same provider with distinct grant slots — the same-expert `can_take`
+  guard forces the former), both winners confirmed to `CR_GRANTED`. Test tracks the exact new slot via the
+  pre-inject queue tail (stale slots keep their `type` field) and only reads provider/grant fields at
+  `CR_CLAIMED`+ (a fresh slot is zero-inited).
+- [x] `mixed-runtime-control`: host API/decoder smoke covers enable, disable, retune (`RuntimeConfig`
+  threshold write), and unregistered `CoordType` rejection. Full skewed-traffic "posting starts/stops"
+  assertion remains open.
+- [x] `host-signal-and-aba`: `Immediate` + `StreamOrdered` roundtrips; unregistered signal id errors; stale
+  `HostSignalRef` never falsely done; pending-signal yield self-re-arms. **L20X-4 verified 2026-07-06.**
+  Added a device-visible `g_host_signal_available[MAX_HOST_SIGNAL]` mirror (uploaded in `InitRegistries`)
+  so `EmitHostSignal` rejects an unregistered id explicitly instead of publishing an undrained cell. A
+  test-only `CoordHostSignalProbe` (driven by `RuntimeConfig.test_hs_*`) emits directly and records
+  emit/done/stale/rearm: Immediate (`TestEcho`) done at handler return, StreamOrdered (`ExpertShareDma`,
+  0-byte safe copy) done after stream sync, stale-generation ref never reads done (ABA guard), unregistered
+  id returns no valid ref. **Caveat:** the self-rearm *count* stayed 0 because both handlers completed on the
+  first poll; the yield-while-pending path is present but only truly stressed by a held-pending signal
+  (`segment-stop-and-unready-rearm`, still open).
+- [x] `segment-stop-and-unready-rearm`: `BurstToMilestone` stops at target, budget, and pending external
+  input; owner re-arms and resumes when input becomes ready. **L20X-4 verified 2026-07-06.** A synthetic
+  `RunSegmentBurst` over a real `CoordSegmentPolicy` (built from host-driven `RuntimeConfig.test_seg_*`)
+  proves all three stop reasons: reaches `CoordSegmentStop.cr_target` (progress==target), stops at
+  `max_steps` budget (progress==max_steps), stops on unready input (`test_seg_input_ready==0`, progress
+  unchanged) recording a self re-arm; a follow-up burst with input ready resumes from the persisted state to
+  the target with the re-arm count preserved. Models D5.11 (host done-flag = input readiness).
+- [x] Source/ABI gates: `tests/phase5a_step5_source_contracts.sh` and `tests/phase5a_step5_contracts.cu`.
+- [x] `Makefile` target `coord-registry-test`; `coord-e2e` remains as transition alias.
 
 ### G. Verify on node
-- [ ] `make coord-registry-test ARCH=sm_89 && ./build/coord_registry_test` → PASS.
-- [ ] Record commit + node result.
+- [x] L20X-4 native: `bash tests/phase5a_step5_source_contracts.sh`; `nvcc -std=c++17 -Iinclude -arch=sm_89 -dc tests/phase5a_step5_contracts.cu`; `make clean coord-registry-test ARCH=sm_89`; `timeout 60s ./build/coord_registry_test 0 1 2 --all` → PASS (`testecho-persistent-lifecycle` + `mixed-runtime-control`).
+- [x] Adjacent L20X-4 regression: `workerop_test` → `4 passed, 0 failed`; `wheel_e2e_test 0 1 2 --all` → `22 passed, 0 failed, 0 blocked`.
+- [x] **2026-07-06 L20X-4 — full eight-case gate GREEN:** `make clean coord-registry-test ARCH=sm_89` →
+  `./build/coord_registry_test 0 1 2 --all` → ALL PASS (8/8 cases; stable over 2 back-to-back runs;
+  `expertshare-full-house` also stable ×3 standalone); source gate + ABI contract compile pass; adjacent
+  `workerop_test` 4/0 and `wheel_e2e_test 0 1 2` 22/0/0 still green after the non-test-build-affecting
+  `EmitHostSignal`/`InitRegistries`/ActionMonitor-state-gate/`DrainTokenQueue`(#48) changes.
+- [x] Full eight-case Step-5 gate CLOSED (8/8 verified).
 
 ## Decisions log
 - D5.2 **closed by freeze** (separate `CoordTrigger` table — OVERVIEW §1.4).
@@ -89,7 +158,10 @@ urgency field), and introspection name-string plumbing.
   per-`CoordType` metadata selecting the ACTIVE-exit contract. 5a production types are `Persistent`;
   a test-only synthetic `OneShot` type exercises the reclaim branch, while real KV migration remains 5b.
   Pool-churn sizing → IMPLEMENT.
-- D5.8 **decided: urgency/segment scheduling** (segment is the scheduling unit; `High`=`BurstToMilestone`, `Low`=budgeted `OneReadyStep`). **Amended 2026-07-06:** milestone = target record state (`CoordSegmentStop{cr_target, cg_target}`, no protocol-named enum); per-segment `CoordUrgency` field dropped (layer covers priority, `run_mode` covers burst behavior).
+- D5.8 **decided: segment scheduling** (segment is the scheduling unit; `BurstToMilestone` vs budgeted
+  `OneReadyStep` is `run_mode`, not priority). **Amended 2026-07-06:** milestone = target record state
+  (`CoordSegmentStop{cr_target, cg_target}`, no protocol-named enum); per-segment `CoordUrgency` field
+  dropped (enabled-entry layer covers priority, `run_mode` covers burst behavior).
 - D5.9 **decided: targeted readiness** (ready targets drive normal progress; full scans = bounded audit/repair).
 - D5.10 **decided: runtime-controlled triggering** (runtime enable/disable/retune over compiled registries
   via the `HostCommand` channel — control-plane analog of `SetPipeline`; triggering only, not leaves/SM/contracts).

@@ -107,10 +107,34 @@ void DeviceAgent::DrainTokenQueue()
     cudaSetDevice(gpu_);
     while (true) {
         std::unique_lock<std::mutex> lock(token_queue_mutex_);
-        token_queue_cv_.wait(lock, [this] {
+        // Issue #48: wake periodically even when idle. The ExpertShare retract clears the
+        // provider's router-map entry BEFORE it drains, so no new tokens arrive to carry the
+        // drain ack; if the queue is empty when drain_sig fires we must still ack, or the
+        // retract wedges at CR_STALED forever.
+        token_queue_cv_.wait_for(lock, std::chrono::milliseconds(5), [this] {
             return !token_queue_.empty() || feed_stop_;
         });
+        // Ack any pending drain signal regardless of queue state: flush queued tokens for the
+        // draining expert (a no-op if none) and confirm. Same flush+ack as check_drain(), but
+        // reachable while the queue is idle.
+        {
+            bool acked_any = false;
+            for (uint32_t e = 0; e < (uint32_t)MAX_EXPERT_ID; e++) {
+                if (h_drain_sig_->expert_drain[e].load(cuda::memory_order_acquire) != 1u) continue;
+                std::queue<TokenBatchRequest> kept;
+                while (!token_queue_.empty()) {
+                    if (token_queue_.front().expert_hint != e)
+                        kept.push(std::move(token_queue_.front()));
+                    token_queue_.pop();
+                }
+                token_queue_ = std::move(kept);
+                h_drain_sig_->expert_drain[e].store(2u, cuda::memory_order_release);
+                acked_any = true;
+            }
+            if (acked_any) token_queue_cv_.notify_all();
+        }
         if (feed_stop_ && token_queue_.empty()) break;
+        if (token_queue_.empty()) continue;   // woke for a drain/timeout; nothing to process
         TokenBatchRequest req = std::move(token_queue_.front());
         token_queue_.pop();
         move_in_inflight_ = true;

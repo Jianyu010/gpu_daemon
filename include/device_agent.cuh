@@ -132,10 +132,16 @@ public:
     SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
 
 #ifdef TAPID_TEST_COORD
-    // Test-only (coord-registry E2E): trigger one TestEcho coordination request, and read
-    // back this device's CoordRequestQueue snapshot for status-transition observation.
-    void InjectTestCoord();
+    // Test-only (coord-registry E2E): trigger one coordination request of the given CoordType
+    // (default TestEcho) with a payload cookie, and read back this device's CoordRequestQueue /
+    // CoordGrantList snapshots for status-transition observation.
+    void InjectTestCoord(CoordType type = CoordType::TestEcho, uint32_t cookie = 0u);
     void ReadCRQ(CoordRequestQueue& out) const;   // out-param: queue is non-copyable (atomics)
+    void ReadCGL(CoordGrantList& out) const;       // out-param: list is non-copyable (atomics)
+    void TriggerHostSignalProbe(uint32_t signal_id);  // host-signal substrate probe (Case 7)
+    void SeedLayerTest(const uint32_t pending[COORD_URGENCY_LEVELS]);  // layer-arbitration probe (Case 4)
+    void RunSegmentProbe(uint32_t max_steps, uint32_t target,
+                         uint32_t input_ready, bool reset_progress);  // segment-burst probe (Case 8)
 #endif
     ExpertMapLocal*   GetDeviceEML()          const { return d_expMapLocal_; }
     float*            GetExpertMatricesBase() const { return d_matrices_; }

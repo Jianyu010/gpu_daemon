@@ -114,10 +114,69 @@ __device__ HostCommandResult ApplyUpdateConfig(const UpdateConfigPayload& payloa
         case ConfigField::SchedMode:
             if (payload.value > 2u) return HostCommandResult::InvalidPayload;  // {0=T,1=L,2=P}
             rc->sched_mode = (SchedMode)payload.value; break;
+        case ConfigField::CoordDaemonPassMaxSteps:
+            rc->coord_daemon_pass_max_steps = payload.value; break;
         default:
             return HostCommandResult::InvalidPayload;
     }
     __threadfence();
+    return HostCommandResult::Ok;
+}
+
+__device__ HostCommandResult ApplyEnableCoord(const EnableCoordPayload& payload)
+{
+    if (payload.slot >= MAX_ENABLED_COORDS) return HostCommandResult::InvalidPayload;
+    if (payload.urgency_layer >= COORD_URGENCY_LEVELS) return HostCommandResult::InvalidPayload;
+    uint32_t cond = (uint32_t)payload.condition;
+    uint32_t type = (uint32_t)payload.raises;
+    if (cond >= MAX_CONDITION_TYPE || type >= MAX_COORD_TYPE) return HostCommandResult::InvalidPayload;
+    if (g_coord_trigger_available[cond] == 0u ||
+        g_request_op_available[type] == 0u ||
+        g_grant_op_available[type] == 0u ||
+        g_coord_proto_available[type] == 0u) {
+        return HostCommandResult::InvalidPayload;
+    }
+
+    EnabledCoordEntry& e = g_coord_trigger_control.entries[payload.slot];
+    e.condition = payload.condition;
+    e.raises = payload.raises;
+    e.urgency_layer = payload.urgency_layer;
+    e.param_slot = payload.param_slot;
+    e.generation++;
+    __threadfence_system();
+    e.enabled = 1u;
+
+    CoordLayerIndex& idx = g_coord_trigger_control.enabled_by_layer[payload.urgency_layer];
+    bool present = false;
+    for (uint16_t i = 0; i < idx.count && i < MAX_ENABLED_COORDS; i++) {
+        if (idx.entries[i] == payload.slot) present = true;
+    }
+    if (!present && idx.count < MAX_ENABLED_COORDS) {
+        idx.entries[idx.count++] = payload.slot;
+    }
+    return HostCommandResult::Ok;
+}
+
+__device__ HostCommandResult ApplyDisableCoord(const DisableCoordPayload& payload)
+{
+    if (payload.slot >= MAX_ENABLED_COORDS) return HostCommandResult::InvalidPayload;
+    EnabledCoordEntry& e = g_coord_trigger_control.entries[payload.slot];
+    e.enabled = 0u;
+    e.generation++;
+    __threadfence_system();
+    return HostCommandResult::Ok;
+}
+
+__device__ HostCommandResult ApplyUpdateCoordParams(const UpdateCoordParamsPayload& payload)
+{
+    if (payload.slot >= MAX_ENABLED_COORDS) return HostCommandResult::InvalidPayload;
+    EnabledCoordEntry& e = g_coord_trigger_control.entries[payload.slot];
+    e.param_slot = payload.param_slot;
+    e.generation++;
+    if (payload.value != 0u && d_config.rt_cfg != nullptr) {
+        d_config.rt_cfg->hotspot_sb_threshold = payload.value;
+    }
+    __threadfence_system();
     return HostCommandResult::Ok;
 }
 
@@ -173,6 +232,12 @@ __device__ HostCommandResult DecodeHostCommand(HostCommand& cmd)
         return ApplyUpdateConfig(*reinterpret_cast<const UpdateConfigPayload*>(cmd.payload));
     case HostCommandType::SetProgram:
         return ApplySetProgram(*reinterpret_cast<const SetProgramPayload*>(cmd.payload));
+    case HostCommandType::EnableCoord:
+        return ApplyEnableCoord(*reinterpret_cast<const EnableCoordPayload*>(cmd.payload));
+    case HostCommandType::DisableCoord:
+        return ApplyDisableCoord(*reinterpret_cast<const DisableCoordPayload*>(cmd.payload));
+    case HostCommandType::UpdateCoordParams:
+        return ApplyUpdateCoordParams(*reinterpret_cast<const UpdateCoordParamsPayload*>(cmd.payload));
     default:
         return HostCommandResult::InvalidType;
     }
@@ -326,21 +391,187 @@ __device__ void CoordTestInject()
     }
     uint32_t slot = reserved % CR_QUEUE_CAPACITY;
     CoordRequest& req = crq->slots[slot];
-    req.payload.expert_share.matrix        = nullptr;   // TestEcho host action is a no-op; never dereferenced
+    // The injected CoordType selects which SDK-authored test protocol drives the lifecycle
+    // (TestEcho persistent, OneShotEcho one-shot, ...). All ride the same generic CAS path.
+    uint32_t type_val = d_config.rt_cfg->test_coord_inject_type;
+    CoordType inject_type = (type_val < MAX_COORD_TYPE) ? (CoordType)type_val : CoordType::TestEcho;
+    req.payload.expert_share.matrix        = nullptr;   // test host action is a no-op; never dereferenced
     req.expert_id           = TEST_ECHO_EXPERT_ID;
     req.requester_device_id = d_config.self_device_id;
     req.provider_device_id  = UINT32_MAX;
     req.grant_slot_idx      = UINT32_MAX;
     req.payload.expert_share.swap_slot_idx = UINT32_MAX;
-    req.type                = CoordType::TestEcho;
+    req.type                = inject_type;
+    req.user[0]             = d_config.rt_cfg->test_coord_cookie;   // deterministic payload cookie
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
     crq->count.fetch_add(1u, cuda::memory_order_release);
 
     d_config.rt_cfg->test_coord_inject = 0u;   // post exactly one
     __threadfence_system();
-    printf("[CoordRequester gpu%u] TestEcho injected CR_PENDING in slot %u\n",
-        d_config.self_device_id, slot);
+    printf("[CoordRequester gpu%u] test coord type %u injected CR_PENDING in slot %u\n",
+        d_config.self_device_id, (uint32_t)inject_type, slot);
+}
+
+// Test-only host-signal substrate probe (Case host-signal-and-aba). Thread-0; driven by
+// rt_cfg->test_hs_go. Emits one signal via the substrate ABI, polls for done, checks the
+// stale-generation guard, and writes results back. Exercises the D5.13 device→host path
+// directly (both completion modes selectable by the emitted SignalId) without a coord request.
+__device__ void CoordHostSignalProbe()
+{
+    if (d_config.rt_cfg->test_hs_go != 1u) return;
+    uint32_t sid = d_config.rt_cfg->test_hs_signal_id;
+
+    HostSignalRef ref = EmitHostSignal(sid, nullptr, 0u);
+    bool emit_ok = (ref.cell != 0xFFFFu);
+    uint32_t done = 0u, rearm = 0u, stale_done = 0u;
+
+    if (emit_ok) {
+        // Neutralize the cell's transport fields so a StreamOrdered DMA handler performs a safe
+        // 0-byte peer copy — this probe tests the substrate handshake, not a real migration.
+        HostSignalCell& cell = d_config.local_haq->slots[ref.cell];
+        cell.src = nullptr; cell.dst = nullptr; cell.size = 0u;
+        cell.src_gpu = d_config.self_physical_gpu_id;
+        cell.dst_gpu = d_config.self_physical_gpu_id;
+        cell.state.store(1u, cuda::memory_order_release);
+        __threadfence_system();
+
+        // Bounded poll; done = external input readiness (D5.11 amendment). Each yield-while-pending
+        // is where the owner re-arms its own bit — counted here to prove the pending path runs.
+        for (uint32_t i = 0; i < 2000u && ShouldRun(); i++) {
+            if (HostSignalDone(ref)) { done = 1u; break; }
+            rearm++;
+            __nanosleep(100000u);   // 100us; independent of the slow test poll delay
+        }
+        // ABA guard: a ref with a mismatched generation must never read done, even though the
+        // live cell reached state==2. Proves the per-cell generation check in HostSignalDone.
+        HostSignalRef stale{ref.cell, ref.generation + 0x1000u};
+        if (HostSignalDone(stale)) stale_done = 1u;
+
+        // Reclaim the cell (mirror TriggerHostAction bookkeeping) so repeated probes don't leak.
+        if (done) {
+            d_config.local_haq->head.fetch_add(1u, cuda::memory_order_release);
+            d_config.local_haq->count.fetch_sub(1u, cuda::memory_order_release);
+        }
+    }
+
+    d_config.rt_cfg->test_hs_emit_ok    = emit_ok ? 1u : 0u;
+    d_config.rt_cfg->test_hs_done       = done;
+    d_config.rt_cfg->test_hs_stale_done = stale_done;
+    d_config.rt_cfg->test_hs_rearm      = rearm;
+    __threadfence_system();
+    d_config.rt_cfg->test_hs_result_ready = 1u;   // publish results before clearing the go flag
+    d_config.rt_cfg->test_hs_go = 0u;
+    __threadfence_system();
+    printf("[CoordRequester gpu%u] host-signal probe sid=%u emit_ok=%u done=%u stale=%u rearm=%u\n",
+        d_config.self_device_id, sid, emit_ok ? 1u : 0u, done, stale_done, rearm);
+}
+
+// Test-only: post one request of `type` at urgency `layer` onto own CRQ. Returns false if the
+// queue is full (caller retries next pass — its pending count is not consumed). Mirrors the
+// generic CAS post path; the per-layer synthetic expert id keeps distinct layers from colliding
+// on the same swap resource.
+__device__ bool PostTestLayerRequest(CoordType type, uint32_t layer, uint32_t expert_id)
+{
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    uint32_t head = crq->head.load(cuda::memory_order_acquire);
+    uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
+    if (tail - head >= CR_QUEUE_CAPACITY) return false;
+    uint32_t reserved = tail;
+    if (!crq->tail.compare_exchange_strong(reserved, tail + 1,
+            cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+        return false;
+    }
+    uint32_t slot = reserved % CR_QUEUE_CAPACITY;
+    CoordRequest& req = crq->slots[slot];
+    req.payload.expert_share.matrix        = nullptr;
+    req.expert_id           = expert_id;
+    req.requester_device_id = d_config.self_device_id;
+    req.provider_device_id  = UINT32_MAX;
+    req.grant_slot_idx      = UINT32_MAX;
+    req.payload.expert_share.swap_slot_idx = UINT32_MAX;
+    req.type                = type;
+    req.urgency_layer       = (uint8_t)layer;
+    req.user[0]             = 0u;
+    __threadfence_system();
+    req.status.store(CR_PENDING, cuda::memory_order_release);
+    crq->count.fetch_add(1u, cuda::memory_order_release);
+    return true;
+}
+
+// Trigger daemon enabled-table scan (D5.10/D5.12). Walk g_coord_trigger_control.enabled_by_layer
+// in urgency-layer order (0 = highest priority) under the coord_daemon_pass_max_steps per-pass
+// budget. ExpertHotspot is handled by the dedicated all-thread leaf; every other enabled entry
+// routes through here. The test-layer condition fires while host-seeded pending work remains, and
+// records the layer of each post so layer-priority selection is observable. Thread-0 only.
+__device__ void CoordEnabledTableScan()
+{
+    uint32_t budget = d_config.rt_cfg->coord_daemon_pass_max_steps;   // 0 = unlimited
+    uint32_t posted = 0u;
+    for (uint32_t layer = 0; layer < COORD_URGENCY_LEVELS; layer++) {
+        CoordLayerIndex& idx = g_coord_trigger_control.enabled_by_layer[layer];
+        for (uint16_t i = 0; i < idx.count && i < MAX_ENABLED_COORDS; i++) {
+            EnabledCoordEntry& e = g_coord_trigger_control.entries[idx.entries[i]];
+            if (e.enabled == 0u) continue;
+            if (e.condition == ConditionType::ExpertHotspot) continue;  // all-thread leaf owns it
+            uint32_t elayer = e.urgency_layer;
+            if (elayer >= COORD_URGENCY_LEVELS) continue;
+            if (d_config.rt_cfg->test_layer_pending[elayer] == 0u) continue;
+            if (budget != 0u && posted >= budget) return;   // budget: higher layers post first
+            uint32_t expert = TEST_ECHO_EXPERT_ID - elayer;
+            if (PostTestLayerRequest(e.raises, elayer, expert)) {
+                d_config.rt_cfg->test_layer_pending[elayer]--;
+                uint32_t n = d_config.rt_cfg->test_layer_post_n;
+                if (n < 16u) d_config.rt_cfg->test_layer_post_order[n] = elayer;
+                d_config.rt_cfg->test_layer_post_n = n + 1u;
+                __threadfence_system();
+                posted++;
+            }
+        }
+    }
+}
+
+// Synthetic segment-burst runner (Case segment-stop-and-unready-rearm). Exercises the real
+// CoordSegmentPolicy ABI: advance a record's state toward the CoordSegmentStop target, stopping
+// at the target, at the max_steps budget, or when external input is unready (D5.11: the host
+// done-flag IS input readiness). Returns the stop reason.
+__device__ uint32_t RunSegmentBurst(const CoordSegmentPolicy& pol, uint32_t& progress,
+                                    bool input_ready)
+{
+    uint32_t target = pol.stop_at.cr_target;
+    uint32_t steps_this_burst = 0u;
+    while (true) {
+        if (target != COORD_STOP_NONE && progress >= target) return COORD_SEG_STOP_TARGET;
+        if (steps_this_burst >= pol.max_steps)                 return COORD_SEG_STOP_BUDGET;
+        if (!input_ready)                                       return COORD_SEG_STOP_UNREADY;
+        progress++;
+        steps_this_burst++;
+    }
+}
+
+// Thread-0 probe driving one burst per host trigger. On an unready-input exit the owner re-arms
+// (records the yield); a later burst with input ready resumes from the persisted progress.
+__device__ void CoordSegmentProbe()
+{
+    if (d_config.rt_cfg->test_seg_go != 1u) return;
+    CoordSegmentPolicy pol{};
+    pol.run_mode          = CoordRunMode::BurstToMilestone;
+    pol.stop_at.cr_target = (uint8_t)d_config.rt_cfg->test_seg_target;
+    pol.stop_at.cg_target = COORD_STOP_NONE;
+    pol.max_steps         = d_config.rt_cfg->test_seg_max_steps;
+    pol.timeout_ns        = 0ull;
+
+    uint32_t progress = d_config.rt_cfg->test_seg_progress;
+    bool     ready    = (d_config.rt_cfg->test_seg_input_ready != 0u);
+    uint32_t reason   = RunSegmentBurst(pol, progress, ready);
+
+    d_config.rt_cfg->test_seg_progress = progress;
+    if (reason == COORD_SEG_STOP_UNREADY) d_config.rt_cfg->test_seg_rearm++;  // self re-arm on yield
+    d_config.rt_cfg->test_seg_stop_reason = reason;
+    __threadfence_system();
+    d_config.rt_cfg->test_seg_result_ready = 1u;
+    d_config.rt_cfg->test_seg_go = 0u;
+    __threadfence_system();
 }
 #endif
 
@@ -576,25 +807,31 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
 // type with no swap region returns true (default). Moved verbatim from CoordGrantPoster.
 __device__ bool FulfillPreClaimCheck(CoordType t, uint32_t expert_id)
 {
-    switch (t) {
-        case CoordType::ExpertShare:
-#ifdef TAPID_TEST_COORD
-        case CoordType::TestEcho:
-#endif
-        {
-            for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
-                SwapExpertStatus ss = d_config.local_sem->slots[i].status
-                                          .load(cuda::memory_order_acquire);
-                if ((ss == SE_MIGRATING || ss == SE_ACTIVE)
-                        && d_config.local_sem->slots[i].id == expert_id) {
-                    return false;  // already providing this expert; reject duplicate
-                }
-            }
-            return true;
-        }
-        default:
-            return true;
+    uint32_t idx = (uint32_t)t;
+    if (idx < MAX_COORD_TYPE && g_grant_op_available[idx] != 0u &&
+        g_grant_ops[idx].can_take != nullptr) {
+        CoordRequest tmp{};
+        tmp.type = t;
+        tmp.expert_id = expert_id;
+        return g_grant_ops[idx].can_take(&tmp);
     }
+    if (t == CoordType::ExpertShare
+#ifdef TAPID_TEST_COORD
+        || t == CoordType::TestEcho || t == CoordType::OneShotEcho ||
+           t == CoordType::LayerEcho || t == CoordType::LayerOneShotEcho
+#endif
+    ) {
+        for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
+            SwapExpertStatus ss = d_config.local_sem->slots[i].status
+                                      .load(cuda::memory_order_acquire);
+            if ((ss == SE_MIGRATING || ss == SE_ACTIVE)
+                    && d_config.local_sem->slots[i].id == expert_id) {
+                return false;  // already providing this expert; reject duplicate
+            }
+        }
+        return true;
+    }
+    return true;
 }
 
 // Type-specific resource allocation, run AFTER the generic CAS claim. ExpertShare (and TestEcho)
@@ -604,29 +841,32 @@ __device__ bool FulfillPreClaimCheck(CoordType t, uint32_t expert_id)
 __device__ uint32_t FulfillResourceAlloc(CoordType t, CoordRequest& req,
                                          uint32_t req_dev, uint32_t req_slot)
 {
-    switch (t) {
-        case CoordType::ExpertShare:
-#ifdef TAPID_TEST_COORD
-        case CoordType::TestEcho:
-#endif
-        {
-            for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
-                SwapExpertStatus se_expected = SE_EMPTY;
-                if (d_config.local_sem->slots[i].status.compare_exchange_strong(
-                        se_expected, SE_MIGRATING,
-                        cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-                    d_config.local_sem->slots[i].id                  = req.expert_id;
-                    d_config.local_sem->slots[i].requester_device_id = req_dev;
-                    d_config.local_sem->slots[i].cr_slot_idx         = req_slot;
-                    d_config.local_sem->slots[i].offset              = (uint64_t)i * MATRIX_BYTES;
-                    return i;
-                }
-            }
-            return UINT32_MAX;
-        }
-        default:
-            return UINT32_MAX;
+    uint32_t idx = (uint32_t)t;
+    if (idx < MAX_COORD_TYPE && g_grant_op_available[idx] != 0u &&
+        g_grant_ops[idx].claim != nullptr) {
+        return g_grant_ops[idx].claim(&req, req_dev, req_slot);
     }
+    if (t == CoordType::ExpertShare
+#ifdef TAPID_TEST_COORD
+        || t == CoordType::TestEcho || t == CoordType::OneShotEcho ||
+           t == CoordType::LayerEcho || t == CoordType::LayerOneShotEcho
+#endif
+    ) {
+        for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
+            SwapExpertStatus se_expected = SE_EMPTY;
+            if (d_config.local_sem->slots[i].status.compare_exchange_strong(
+                    se_expected, SE_MIGRATING,
+                    cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+                d_config.local_sem->slots[i].id                  = req.expert_id;
+                d_config.local_sem->slots[i].requester_device_id = req_dev;
+                d_config.local_sem->slots[i].cr_slot_idx         = req_slot;
+                d_config.local_sem->slots[i].offset              = (uint64_t)i * MATRIX_BYTES;
+                return i;
+            }
+        }
+        return UINT32_MAX;
+    }
+    return UINT32_MAX;
 }
 
 __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool request_found)
@@ -718,7 +958,10 @@ __device__ void ExpertShareCondition(const RequesterCooldownState& st)
 
     if (t.linear_id == 0) {
 #ifdef TAPID_TEST_COORD
-        CoordTestInject();   // test-only: post one TestEcho request when host triggers
+        CoordTestInject();        // test-only: post one request when host triggers
+        CoordHostSignalProbe();   // test-only: exercise the host-signal substrate directly
+        CoordEnabledTableScan();  // trigger daemon: scan enabled_by_layer under per-pass budget
+        CoordSegmentProbe();      // test-only: exercise segment-burst stop/rearm semantics
 #endif
         // Step A — unconditional every iteration: advance the batch-completion
         // counter by detecting in_use 1→0 transitions across all scoreboards.
@@ -790,18 +1033,19 @@ __device__ void ExpertShareCondition(const RequesterCooldownState& st)
     __syncthreads();
 }
 
-// Phase 4B requester-condition dispatch. One case per in-tree ConditionType, mirroring
-// FulfillFinalizeDispatch. New triggers add a case; the requester loop body stays generic.
+// Registry-shaped requester-condition dispatch. The ExpertHotspot leaf still owns its
+// all-thread shared-memory protocol; other conditions may route through g_coord_triggers.
 __device__ void ConditionDispatch(ConditionType ct, const RequesterCooldownState& st)
 {
-    switch (ct) {
-        case ConditionType::ExpertHotspot:
-            ExpertShareCondition(st);
-            break;
-        default:
-            // Unknown ConditionType — no-op. Safe because ct is block-uniform (every thread
-            // passes the same value), so no thread diverges past a leaf __syncthreads().
-            break;
+    if (ct == ConditionType::ExpertHotspot) {
+        ExpertShareCondition(st);
+        return;
+    }
+    uint32_t idx = (uint32_t)ct;
+    if (idx < MAX_CONDITION_TYPE && g_coord_trigger_available[idx] != 0u &&
+        g_coord_triggers[idx].condition != nullptr) {
+        CoordTriggerEvent ev{};
+        (void)g_coord_triggers[idx].condition((void*)&st, &ev);
     }
 }
 
@@ -945,55 +1189,117 @@ __device__ void TestEchoFinalize(CoordGrant& grant, CoordRequest& req, uint32_t 
 // transition stays provider-owned; only the published side effects vary by CoordType.
 __device__ void FulfillFinalizeDispatch(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
 {
-    switch (grant.type) {
-        case CoordType::ExpertShare:
-            SwapStateActivator(grant, req, swap_slot);
-            break;
-#ifdef TAPID_TEST_COORD
-        case CoordType::TestEcho:
-            TestEchoFinalize(grant, req, swap_slot);
-            break;
-#endif
-        default:
-            // Unknown type: still advance the state machine so the slot is not wedged.
-            req.status.store(CR_FULFILLED, cuda::memory_order_release);
-            grant.status.store(CG_ACTIVE, cuda::memory_order_release);
-            break;
+    uint32_t idx = (uint32_t)grant.type;
+    if (idx < MAX_COORD_TYPE && g_grant_op_available[idx] != 0u &&
+        g_grant_ops[idx].finalize != nullptr) {
+        g_grant_ops[idx].finalize(&grant, &req, swap_slot);
+        return;
     }
+    if (grant.type == CoordType::ExpertShare) {
+        SwapStateActivator(grant, req, swap_slot);
+        return;
+    }
+#ifdef TAPID_TEST_COORD
+    if (grant.type == CoordType::TestEcho || grant.type == CoordType::OneShotEcho ||
+        grant.type == CoordType::LayerEcho || grant.type == CoordType::LayerOneShotEcho) {
+        TestEchoFinalize(grant, req, swap_slot);   // SE_ACTIVE -> CR_FULFILLED -> CG_ACTIVE
+        // OneShot lifecycle (D5.7): the runtime reads g_coord_proto[type].lifecycle — the
+        // test type is NOT hardcoded here. finalize publishes a deterministic marker BEFORE
+        // the provider self-reclaims, so a consumer that observes the reclaim is guaranteed to
+        // see the published marker (publish-before-reclaim; mirrors the SBW ready-flip discipline).
+        if (idx < MAX_COORD_TYPE && g_coord_proto_available[idx] != 0u &&
+            g_coord_proto[idx].lifecycle == CoordLifecycle::OneShot) {
+            if (d_config.rt_cfg != nullptr) {
+                d_config.rt_cfg->test_coord_marker[0] = req.user[0];        // echoed cookie
+                d_config.rt_cfg->test_coord_marker[2] = grant.expert_id;
+                d_config.rt_cfg->test_coord_marker[3] += 1u;                // reclaim count
+                __threadfence_system();
+                // publish flag last (release): consumer keys on marker[1] != 0
+                d_config.rt_cfg->test_coord_marker[1] = d_config.self_device_id + 1u;
+                __threadfence_system();
+            }
+            // Reclaim only AFTER the marker is published: free the resource slot, cancel the
+            // requester slot, then empty the grant slot (provider owns CG_* cleanup).
+            d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY, cuda::memory_order_release);
+            req.status.store(CR_CANCELED, cuda::memory_order_release);
+            __threadfence_system();
+            grant.status.store(CG_EMPTY, cuda::memory_order_release);
+            d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
+            printf("[CoordGrantTracker gpu%u] OneShot finalize published marker + reclaimed grant\n",
+                d_config.self_device_id);
+        }
+        return;
+    }
+#endif
+    printf("[CoordGrantTracker gpu%u] missing GrantOP.finalize for coord type %u\n",
+           d_config.self_device_id, (uint32_t)grant.type);
+    req.status.store(CR_FULFILLED, cuda::memory_order_release);
+    grant.status.store(CG_ACTIVE, cuda::memory_order_release);
+}
+
+__device__ HostSignalRef EmitHostSignal(uint32_t signal_id, const void*, uint32_t)
+{
+    HostSignalRef bad{0xFFFFu, 0u};
+    if (signal_id >= MAX_HOST_SIGNAL || d_config.local_haq == nullptr) return bad;
+    // Reject an unregistered signal id explicitly (D5.13 boundary): publishing a cell no handler
+    // will ever drain would wedge the emitter forever. Same error surface as a missing-entry lookup.
+    if (g_host_signal_available[signal_id] == 0u) return bad;
+    uint32_t tail = d_config.local_haq->tail.load(cuda::memory_order_acquire);
+    uint32_t head = d_config.local_haq->head.load(cuda::memory_order_acquire);
+    if (tail - head >= HOST_SIGNAL_QUEUE_CAPACITY) return bad;
+    uint32_t reserved = tail;
+    if (!d_config.local_haq->tail.compare_exchange_strong(reserved, tail + 1,
+            cuda::memory_order_acq_rel, cuda::memory_order_acquire)) return bad;
+    uint32_t slot = reserved % HOST_SIGNAL_QUEUE_CAPACITY;
+    HostSignalCell& cell = d_config.local_haq->slots[slot];
+    cell.signal_id = signal_id;
+    cell.generation++;
+    cell.state.store(0u, cuda::memory_order_relaxed);
+    __threadfence_system();
+    d_config.local_haq->count.fetch_add(1u, cuda::memory_order_release);
+    return HostSignalRef{(uint16_t)slot, cell.generation};
+}
+
+__device__ bool HostSignalDone(HostSignalRef ref)
+{
+    if (ref.cell >= HOST_SIGNAL_QUEUE_CAPACITY || d_config.local_haq == nullptr) return false;
+    HostSignalCell& cell = d_config.local_haq->slots[ref.cell];
+    if (cell.generation != ref.generation) return false;
+    return cell.state.load(cuda::memory_order_acquire) == 2u;
 }
 
 __device__ void TriggerHostAction(CoordGrant& grant, CoordRequest& req,
                                    uint32_t req_dev, uint32_t swap_slot)
 {
+    uint32_t signal_id = (uint32_t)SignalId::ExpertShareDma;
+#ifdef TAPID_TEST_COORD
+    if (grant.type == CoordType::TestEcho || grant.type == CoordType::OneShotEcho ||
+        grant.type == CoordType::LayerEcho || grant.type == CoordType::LayerOneShotEcho) {
+        signal_id = (uint32_t)SignalId::TestEcho;
+    }
+#endif
+    HostSignalRef ref = EmitHostSignal(signal_id, nullptr, 0u);
+    if (ref.cell == 0xFFFFu) return;
+
     float* src_ptr = req.payload.expert_share.matrix;
     float* dst_ptr = (float*)((char*)d_config.local_sem->matrices
                               + swap_slot * MATRIX_BYTES);
 
-    uint32_t haq_tail = d_config.local_haq->tail.load(cuda::memory_order_acquire);
-    uint32_t haq_head = d_config.local_haq->head.load(cuda::memory_order_acquire);
-    if (haq_tail - haq_head >= HOST_ACTION_QUEUE_CAPACITY) return;
-
-    uint32_t reserved = haq_tail;
-    if (!d_config.local_haq->tail.compare_exchange_strong(reserved, haq_tail + 1,
-            cuda::memory_order_acq_rel, cuda::memory_order_acquire)) return;
-
-    uint32_t haq_slot = reserved % HOST_ACTION_QUEUE_CAPACITY;
-    HostActionInstruction& instr = d_config.local_haq->slots[haq_slot];
-    instr.type          = grant.type;   // keys host-side ActionMonitor dispatch
+    HostSignalCell& instr = d_config.local_haq->slots[ref.cell];
+    instr.type          = grant.type;
     instr.src           = src_ptr;
     instr.dst           = dst_ptr;
     instr.size          = MATRIX_BYTES;
     instr.src_gpu       = d_config.peer_gpu_ids[req_dev];
     instr.dst_gpu       = d_config.self_physical_gpu_id;
     instr.swap_slot_idx = swap_slot;
-    instr.done.store(0u, cuda::memory_order_relaxed);
+    instr.state.store(1u, cuda::memory_order_release);
     __threadfence_system();
-    d_config.local_haq->count.fetch_add(1u, cuda::memory_order_release);
 
     // Blocking wait: host signals done after cudaStreamSynchronize.
     // Check ShouldRun() so shutdown doesn't leave this block stuck when the
     // ActionMonitor host thread has already exited.
-    while (ShouldRun() && instr.done.load(cuda::memory_order_acquire) == 0) {
+    while (ShouldRun() && !HostSignalDone(ref)) {
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
     if (!ShouldRun()) return;  // early exit: skip HMQ bookkeeping and state advance
@@ -1038,8 +1344,12 @@ __device__ bool IsProviderBusy()
 // Returns true on completion, false if shutdown began during the (ExpertShare) wait.
 __device__ bool RetractDrainDispatch(CoordGrant& grant)
 {
-    switch (grant.type) {
-        case CoordType::ExpertShare: {
+    uint32_t idx = (uint32_t)grant.type;
+    if (idx < MAX_COORD_TYPE && g_grant_op_available[idx] != 0u &&
+        g_grant_ops[idx].retract_drain != nullptr) {
+        return g_grant_ops[idx].retract_drain(&grant);
+    }
+    if (grant.type == CoordType::ExpertShare) {
             // Signal host DrainTokenQueue to flush queued tokens for this expert, then wait
             // for the ACK so no further tokens reach TokenInBuffer before swap weights free.
             d_config.drain_sig->expert_drain[grant.expert_id]
@@ -1051,15 +1361,14 @@ __device__ bool RetractDrainDispatch(CoordGrant& grant)
                 __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             }
             return ShouldRun();
-        }
-#ifdef TAPID_TEST_COORD
-        case CoordType::TestEcho:
-            // No token stream; nothing to drain. Retraction proceeds immediately.
-            return true;
-#endif
-        default:
-            return true;
     }
+#ifdef TAPID_TEST_COORD
+    if (grant.type == CoordType::TestEcho || grant.type == CoordType::OneShotEcho ||
+        grant.type == CoordType::LayerEcho || grant.type == CoordType::LayerOneShotEcho) {
+        return true;
+    }
+#endif
+    return true;
 }
 
 

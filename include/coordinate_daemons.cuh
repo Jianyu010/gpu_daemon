@@ -7,6 +7,20 @@
 #include "device_config.cuh"
 #include "pipeline_validate.cuh"   // Step 2: ValidateAndUnrollProgram (shared host/device)
 
+extern __device__ CoordTrigger  g_coord_triggers[MAX_CONDITION_TYPE];
+extern __device__ RequestOP     g_request_ops[MAX_COORD_TYPE];
+extern __device__ GrantOP       g_grant_ops[MAX_COORD_TYPE];
+extern __device__ CoordProtocol g_coord_proto[MAX_COORD_TYPE];
+extern __device__ uint8_t       g_coord_trigger_available[MAX_CONDITION_TYPE];
+extern __device__ uint8_t       g_request_op_available[MAX_COORD_TYPE];
+extern __device__ uint8_t       g_grant_op_available[MAX_COORD_TYPE];
+extern __device__ uint8_t       g_coord_proto_available[MAX_COORD_TYPE];
+extern __device__ CoordTriggerControl g_coord_trigger_control;
+extern __device__ uint8_t       g_host_signal_available[MAX_HOST_SIGNAL];
+
+__device__ HostSignalRef EmitHostSignal(uint32_t signal_id, const void* payload, uint32_t words);
+__device__ bool HostSignalDone(HostSignalRef ref);
+
 // ======================================
 // Requester-side device functions
 // ======================================

@@ -6,17 +6,18 @@
 Step 6 turns the Step-3/4/5 Tier-1 tables and host-command surfaces into public TAPID SDK/API boundaries.
 This document is intentionally mutable: it names files, migration order, tests, and current-code cleanup.
 
-> **Status (2026-07-04): registrar/header slice + Step-4 Computation SDK slice source-landed and L20X-4
-> verified as Step-4 companion scope; full Step 6 not started.**
+> **Status (2026-07-06): registrar/header slice + Step-4 Computation SDK slice + Step-5 coordination
+> SDK/control slice source-landed and L20X-4 verified in their companion scopes; full Step 6 not started.**
 > Step 1 provides the terminal/work-pool substrate and the host feeder/drain path that future
 > `feed`/`gather` wrappers will hide. Step 2 pulled forward runtime API/helper substrate:
 > `include/tapid/pipeline.cuh` `PipelineBuilder`, `SetProgramPayload`, `HostScheduler::set_program`,
 > IPC `SetProgram`, `RuntimeConfig` / `UpdateConfig`, and feeder `entry_pc` stamping. Step 3 then pulled
 > forward only the registration slice needed by SOP/WorkerOP dogfood:
 > `include/tapid/registry.cuh`, `include/tapid/sop.cuh`, `include/tapid/worker_op.cuh`, `src/registries.cu`,
-> `REGISTER_SOP`, `REGISTER_WORKER_OP`, and per-device `InitRegistries()` upload. Coordination SDK
-> registration, layer-shape templates, `load_model`, public `feed`/`gather`, and `sdk-test` remain Step-6
-> work.
+> `REGISTER_SOP`, `REGISTER_WORKER_OP`, and per-device `InitRegistries()` upload. Step 5 then pulled
+> forward `include/tapid/coordination.cuh`, coordination registration macros, `REGISTER_HOST_SIGNAL`,
+> coordination registrar planes, and host coord-control APIs needed by its tests. Layer-shape templates,
+> `load_model`, public `feed`/`gather`, `dump_config`, and `sdk-test` remain Step-6 work.
 >
 > **Step-4 companion scope (2026-07-04):** Step 4 pulled forward the Step-6 **Computation SDK** pieces needed
 > to finish WorkerOP: public `tapid/worker_op.cuh`, real `REGISTER_WORKER_OP` dogfood by FFN bodies,
@@ -56,14 +57,11 @@ Already landed before Step 6:
   layer-shape templates, not freehand model-author program assembly.
 
 Not landed yet:
-- `include/tapid/coordination.cuh` as a public SDK header.
-- `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`,
-  `REGISTER_GRANT_OP`, `REGISTER_COORD_PROTOCOL`, and `REGISTER_HOST_SIGNAL` (2026-07-06, DESIGN_step5
-  §5A/D5.13) in code, plus the `CoordUserView<T>`/`HostSignalView<T>` typed payload views (§5B/D5.14).
-- `dump_config` introspection API (2026-07-06, DESIGN §3.6/D6.13) and registrar name strings.
-- Full shared registrar collection/upload for all planes, coord tables, registry completeness validation,
-  `sdk-test`, and public runtime API facade headers. The Step-3 slice currently covers SOP and WorkerOP
-  planes only and lives in `src/registries.cu` rather than a final `src/tapid/registry.cu` location.
+- Full `dump_config` introspection API (2026-07-06, DESIGN §3.6/D6.13) and complete host accepted-table
+  snapshot/readback.
+- Full shared registrar completeness validation, `sdk-test`, and public runtime API facade headers. The
+  current slice covers SOP/WorkerOP plus Step-5 coordination planes and lives in `src/registries.cu` rather
+  than a final `src/tapid/registry.cu` location.
 - `include/tapid/layer_shape.cuh`, `REGISTER_LAYER_SHAPE`, host `g_layer_shapes[]`, tensor-naming adapter
   registry, `TapidRuntime`, `load_model`, `feed`/`gather` facade, and `runtime_api_test`.
 - Root `examples/` contains non-runnable Qwen MoE placement mocks for the intended SDK/API ecosystem. These
@@ -179,13 +177,20 @@ bool InitRegistries(int device) {
   - `CoordTrigger` for condition evaluation and raised `CoordType`;
   - `RequestOP` for requester payload/retract/finalize hooks;
   - `GrantOP` for provider can-take/claim/transport/finalize/drain hooks;
-  - `CoordProtocol` for lifecycle and urgency policy.
+  - `CoordProtocol` for lifecycle and segment policy.
 - Populate `ExpertShare` through those public macros, including its DMA host signal through
   `REGISTER_HOST_SIGNAL` (the Step-5 internal registration re-expressed via the public macro).
+- Populate the synthetic coordination test OPs through the same public macros: `TestEcho` (`Persistent`),
+  `OneShotEcho` (`OneShot`), and layer/scheduler echo protocols used by the Step-5 `layer-arbitration`,
+  `same-type-contention`, and `segment-stop-and-unready-rearm` cases.
 - Keep four daemons: Trigger, Request, Provider, Grant. Do not add per-protocol daemons.
 - Validate that registered protocol existence does not imply enablement; only `enable_coord` arms a trigger.
 - Protocol-private payload fields ride typed views over the wildcard `user[]` words (DESIGN_step5 §5B);
   a protocol TU that edits `buffer_types.cuh` fails the boundary lint.
+- `sdk_dropin_coord_test.cu` should call into the same named coordination test cases as Step 5 where
+  practical, but compiled from public TAPID headers only. The key SDK assertions are: no daemon edit for new
+  types, public macro registration creates the host-side registry names used by `dump_config`, and
+  `enable_coord` / `disable_coord` / `update_coord_params` can operate on the registered vocabulary.
 
 ### M5 — Runtime APIs
 

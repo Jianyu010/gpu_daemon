@@ -58,6 +58,8 @@ PHASE4_E2E_TARGET := $(BUILD_DIR)/phase4_e2e_runner
 # with the flagless production targets above.
 COORD_E2E_SRC     := tests/coord_registry_runner.cu
 COORD_E2E_TARGET  := $(BUILD_DIR)/coord_registry_runner
+COORD_REGISTRY_TEST_SRC := tests/coord_registry_test.cu
+COORD_REGISTRY_TEST_TARGET := $(BUILD_DIR)/coord_registry_test
 COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
 
 # Standalone expert-FFN kernel correctness test (no daemon objects; single-shot compile).
@@ -85,12 +87,13 @@ WHEEL_E2E_TARGET := $(BUILD_DIR)/wheel_e2e_test
 # transport-branch probe; payload movement cases land behind the same binary.
 MOVEMENT_E2E_TARGET := $(BUILD_DIR)/movement_e2e_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
 phase4-e2e: $(PHASE4_E2E_TARGET)
 coord-e2e: $(COORD_E2E_TARGET)
+coord-registry-test: $(COORD_REGISTRY_TEST_TARGET)
 tapid: $(TAPID_TARGET)
 ipc-e2e: $(IPC_E2E_TARGET)
 expert-ffn-test: $(EXPERT_FFN_TEST_TARGET)
@@ -104,9 +107,15 @@ movement-e2e-test: $(MOVEMENT_E2E_TARGET)
 test-phase5a-step4p5-source-contracts:
 	bash tests/phase5a_step4p5_source_contracts.sh
 
+test-phase5a-step5-source-contracts:
+	bash tests/phase5a_step5_source_contracts.sh
+
 # Single-shot build with the test flag: nvcc compiles + device-links all sources in one
 # invocation (-rdc=true), keeping flagged objects out of build/ so other targets are unaffected.
 $(COORD_E2E_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_E2E_SRC) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_COORD $^ -o $@
+
+$(COORD_REGISTRY_TEST_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_REGISTRY_TEST_SRC) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_COORD $^ -o $@
 
 # Expert-FFN kernel test: compile the test + the kernel core together in one nvcc

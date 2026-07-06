@@ -289,12 +289,57 @@ struct RuntimeConfig {
     uint32_t provider_idle_retract_iters; // default: PROVIDER_IDLE_RETRACT_ITERS
     uint32_t omni_retry_limit;            // default: OMNI_RETRY_LIMIT
     SchedMode sched_mode;                 // Step 2: T (default) / L / P; runtime-switchable via UpdateConfig
+    uint32_t coord_daemon_pass_max_steps; // Step 5 test/debug: cap per selected coord pass; 0 = default
 #ifdef TAPID_TEST_COORD
-    // Test-only: host writes 1 to ask the CoordRequester to post one TestEcho request.
+    // Test-only: host writes 1 to ask the CoordRequester to post one request.
     // The requester resets it to 0 after posting. Compiled out of production builds.
     uint32_t test_coord_inject;
+    // Which CoordType the next inject posts (default TestEcho). Lets one binary drive
+    // TestEcho / OneShotEcho / LayerEcho probes over the same generic post path.
+    uint32_t test_coord_inject_type;
+    // Deterministic payload cookie carried into the posted request's user[0], echoed back
+    // by a OneShot finalize so the test can prove publish-before-reclaim ordering.
+    uint32_t test_coord_cookie;
+    // OneShot finalize publish marker (written on the provider before the slot is reclaimed):
+    //   [0] = echoed cookie, [1] = provider_device_id + 1 (0 = unpublished / publish flag),
+    //   [2] = expert_id, [3] = reclaim count (monotone).
+    uint32_t test_coord_marker[4];
+    // Host-signal substrate probe (Case host-signal-and-aba): host writes test_hs_signal_id then
+    // flips test_hs_go=1; a coordination daemon emits that signal via EmitHostSignal, polls
+    // HostSignalDone, tries a stale-generation ref, and writes results back (result_ready=1 last).
+    uint32_t test_hs_go;            // 1 = run one probe pass; device resets to 0
+    uint32_t test_hs_signal_id;     // SignalId to emit
+    uint32_t test_hs_emit_ok;       // 1 = EmitHostSignal returned a valid ref
+    uint32_t test_hs_done;          // 1 = HostSignalDone(ref) observed true (registered path)
+    uint32_t test_hs_stale_done;    // 1 = a stale-generation ref falsely read done (must stay 0)
+    uint32_t test_hs_rearm;         // count of self-rearm poll yields while the signal was pending
+    uint32_t test_hs_result_ready;  // 1 = probe pass complete (host waits on this)
+    // Layer-arbitration probe (Case layer-arbitration): host seeds per-layer pending work; the
+    // Trigger daemon scans g_coord_trigger_control.enabled_by_layer in layer order under the
+    // coord_daemon_pass_max_steps budget and posts one request per fire, recording the layer of
+    // each post so the test can assert higher-priority layers are selected first.
+    uint32_t test_layer_pending[COORD_URGENCY_LEVELS];  // remaining posts to generate per layer
+    uint32_t test_layer_post_order[16];                 // layer of each posted request, in order
+    uint32_t test_layer_post_n;                         // total posts recorded
+    // Segment-policy burst probe (Case segment-stop-and-unready-rearm): drives one burst over a
+    // synthetic record's state (test_seg_progress) using a real CoordSegmentPolicy built from
+    // these fields, and reports which stop condition fired.
+    uint32_t test_seg_go;           // 1 = run one burst; device resets to 0
+    uint32_t test_seg_max_steps;    // CoordSegmentPolicy.max_steps (budget)
+    uint32_t test_seg_target;       // CoordSegmentStop.cr_target (target state index)
+    uint32_t test_seg_input_ready;  // 0 = external input unready (models the host done-flag, D5.11)
+    uint32_t test_seg_progress;     // synthetic record state; persists across bursts (resume test)
+    uint32_t test_seg_stop_reason;  // 0 none, 1 target, 2 budget, 3 unready
+    uint32_t test_seg_rearm;        // incremented on an unready-input exit (self re-arm)
+    uint32_t test_seg_result_ready; // 1 = burst complete (host waits on this)
 #endif
 };
+
+// Segment-burst stop reasons (Case segment-stop-and-unready-rearm).
+static constexpr uint32_t COORD_SEG_STOP_NONE   = 0u;
+static constexpr uint32_t COORD_SEG_STOP_TARGET = 1u;
+static constexpr uint32_t COORD_SEG_STOP_BUDGET = 2u;
+static constexpr uint32_t COORD_SEG_STOP_UNREADY = 3u;
 
 #ifdef TAPID_TEST_COORD
 // Test-only sentinel expert id for TestEcho coordination requests. A valid router-map
@@ -309,6 +354,7 @@ enum class ConfigField : uint32_t {
     ProviderIdleRetractIters = 3,
     OmniRetryLimit          = 4,
     SchedMode               = 5,   // Step 2: select RuntimeConfig.sched_mode (value ∈ {0=T,1=L,2=P})
+    CoordDaemonPassMaxSteps  = 6,
 };
 
 struct UpdateConfigPayload {
@@ -319,12 +365,21 @@ struct UpdateConfigPayload {
 static_assert(sizeof(UpdateConfigPayload) <= CMD_PAYLOAD_BYTES,
               "UPDATE_CONFIG payload must fit in HostCommand payload");
 
+enum class CoordType : uint8_t;
+enum class ConditionType : uint8_t;
+
 enum class HostCommandType : uint32_t {
     None = 0,
     SetPipeline = 1,
     UpdateDirective = 2,
     UpdateConfig = 3,
     SetProgram = 4,   // Step 2: install a flat pc-program (folded section list)
+    EnableCoord = 5,
+    DisableCoord = 6,
+    UpdateCoordParams = 7,
+#ifdef TAPID_TEST_COORD
+    DebugInjectCoord = 8,
+#endif
 };
 
 enum class HostCommandResult : uint32_t {
@@ -344,6 +399,37 @@ struct UpdateDirectivePayload {
     uint32_t stage_idx;
     StageDirective directive;
 };
+
+enum class CoordUrgencyLayer : uint8_t {
+    FaultControl = 0,
+    EfficiencyCritical = 1,
+    Background = 2,
+};
+
+struct EnableCoordPayload {
+    uint16_t slot;
+    ConditionType condition;
+    CoordType raises;
+    uint8_t urgency_layer;
+    uint16_t param_slot;
+};
+
+struct DisableCoordPayload {
+    uint16_t slot;
+};
+
+struct UpdateCoordParamsPayload {
+    uint16_t slot;
+    uint16_t param_slot;
+    uint32_t value;
+};
+
+static_assert(sizeof(EnableCoordPayload) <= CMD_PAYLOAD_BYTES,
+              "ENABLE_COORD payload must fit in HostCommand payload");
+static_assert(sizeof(DisableCoordPayload) <= CMD_PAYLOAD_BYTES,
+              "DISABLE_COORD payload must fit in HostCommand payload");
+static_assert(sizeof(UpdateCoordParamsPayload) <= CMD_PAYLOAD_BYTES,
+              "UPDATE_COORD_PARAMS payload must fit in HostCommand payload");
 
 static_assert(sizeof(SetPipelinePayload) == 324,
               "D8 expects 4 + 16 * sizeof(StageDirective) bytes");
@@ -773,6 +859,9 @@ enum class CoordType : uint8_t {
     ExpertShare = 0,    // MoE expert weight migration (the original HelpSystem behavior)
 #ifdef TAPID_TEST_COORD
     TestEcho    = 1,    // test-only: predictable no-op action exercising every state transition
+    OneShotEcho = 2,
+    LayerEcho = 3,
+    LayerOneShotEcho = 4,
 #endif
 };
 
@@ -780,14 +869,126 @@ enum class CoordType : uint8_t {
 // request of some CoordType. New triggers (KV pressure, token reroute) add an enum value + leaf.
 enum class ConditionType : uint8_t {
     ExpertHotspot = 0,   // scoreboard hotspot -> produces CoordType::ExpertShare
+#ifdef TAPID_TEST_COORD
+    TestInject = 1,
+    LayerInject = 2,
+#endif
+};
+
+enum class CoordLifecycle : uint8_t { Persistent = 0, OneShot = 1 };
+enum class CoordRunMode : uint8_t { OneReadyStep = 0, BurstToMilestone = 1 };
+static constexpr uint8_t COORD_STOP_NONE = 0xFFu;
+
+struct CoordSegmentStop {
+    uint8_t cr_target;
+    uint8_t cg_target;
+};
+
+struct CoordSegmentPolicy {
+    CoordRunMode run_mode;
+    CoordSegmentStop stop_at;
+    uint32_t max_steps;
+    uint64_t timeout_ns;
+};
+
+struct CoordProtocol {
+    CoordLifecycle lifecycle;
+    CoordSegmentPolicy establish;
+    CoordSegmentPolicy steady_or_retract;
+};
+
+struct CoordXferBlock {
+    void* src;
+    void* dst;
+    uint64_t bytes;
+    uint32_t src_dev;
+    uint32_t dst_dev;
+};
+
+struct CoordTriggerEvent {
+    ConditionType condition;
+    CoordType raises;
+    uint32_t user[COORD_USER_WORDS];
+};
+
+struct CoordRequest;
+struct CoordGrant;
+
+using CoordTriggerFn = bool (*)(void* context, CoordTriggerEvent* out);
+using RequestBuildFn = void (*)(CoordRequest* out, const CoordTriggerEvent* ev);
+using RequestShouldRetractFn = bool (*)(const CoordRequest* req);
+using RequestFinalizeFn = void (*)(CoordRequest* req);
+using GrantCanTakeFn = bool (*)(const CoordRequest* req);
+using GrantClaimFn = uint32_t (*)(CoordRequest* req, uint32_t req_dev, uint32_t req_slot);
+using GrantProposeTransportFn = bool (*)(CoordGrant* grant, CoordRequest* req);
+using GrantFinalizeFn = void (*)(CoordGrant* grant, CoordRequest* req, uint32_t resource_slot);
+using GrantRetractDrainFn = bool (*)(CoordGrant* grant);
+
+struct CoordTrigger {
+    CoordTriggerFn condition;
+    CoordType raises;
+};
+
+struct RequestOP {
+    RequestBuildFn build_request;
+    RequestShouldRetractFn should_retract;
+    RequestFinalizeFn req_finalize;
+    uint8_t non_retractable;
+};
+
+struct GrantOP {
+    GrantCanTakeFn can_take;
+    GrantClaimFn claim;
+    GrantProposeTransportFn propose_transport;
+    GrantFinalizeFn finalize;
+    GrantRetractDrainFn retract_drain;
+};
+
+struct EnabledCoordEntry {
+    uint32_t enabled;
+    ConditionType condition;
+    CoordType raises;
+    uint8_t urgency_layer;
+    uint16_t param_slot;
+    uint32_t generation;
+};
+
+struct CoordLayerIndex {
+    uint16_t entries[MAX_ENABLED_COORDS];
+    uint16_t count;
+};
+
+struct CoordTriggerControl {
+    EnabledCoordEntry entries[MAX_ENABLED_COORDS];
+    CoordLayerIndex enabled_by_layer[COORD_URGENCY_LEVELS];
+};
+
+struct CoordReadyRef {
+    uint16_t slot;
+    uint32_t generation;
+};
+
+struct CoordReadyLayer {
+    CoordReadyRef request_ready[CR_QUEUE_CAPACITY];
+    CoordReadyRef grant_ready[GRANT_LIST_CAPACITY];
+    uint16_t request_head, request_tail;
+    uint16_t grant_head, grant_tail;
+};
+
+struct CoordReadyQueues {
+    CoordReadyLayer layer[COORD_URGENCY_LEVELS];
 };
 
 struct CoordRequest {
+    uint32_t generation{0};
     uint32_t expert_id;             // protocol-level: grant tracking keys on it
     uint32_t requester_device_id;
     uint32_t provider_device_id;    // filled by Provider after CAS
     uint32_t grant_slot_idx;        // protocol-level resource handle into Provider's grant list
     CoordType type{CoordType::ExpertShare};  // keys per-leaf dispatch
+    uint8_t urgency_layer{(uint8_t)CoordUrgencyLayer::EfficiencyCritical};
+    CoordXferBlock xfer{};
+    uint32_t user[COORD_USER_WORDS]{};
     union CoordPayload {
         // ExpertShare (and the TestEcho dummy that mirrors it): weight pointer + swap-region slot
         struct { float* matrix; uint32_t swap_slot_idx; } expert_share;
@@ -816,6 +1017,7 @@ enum CoordGrantStatus {
 };
 
 struct CoordGrant {
+    uint32_t generation{0};
     uint32_t expert_id;             // copied from request
     uint32_t provider_device_id;    // copied from request, double checked with iterator
     uint32_t cr_slot_idx;           // index to the original help request
@@ -823,6 +1025,11 @@ struct CoordGrant {
     uint32_t swap_slot_idx;         // index into local_sem; cached here so CoordGrantTracker
                                     // reads it locally instead of via P2P through the request
     CoordType type{CoordType::ExpertShare};  // copied from request; keys provider-side dispatch
+    uint8_t urgency_layer{(uint8_t)CoordUrgencyLayer::EfficiencyCritical};
+    CoordXferBlock xfer{};
+    uint32_t user[COORD_USER_WORDS]{};
+    uint16_t host_signal_cell{0xFFFFu};
+    uint32_t host_signal_generation{0};
     cuda::atomic<CoordGrantStatus, cuda::thread_scope_system> status{CG_EMPTY};
 };
 
@@ -832,25 +1039,45 @@ struct CoordGrantList {
     cuda::atomic<uint32_t, cuda::thread_scope_system> count{0};
 };
 
-// instruction to trigger Host cudaMemcpyPeerAsync
+enum class HostSignalCompletion : uint8_t { Immediate = 0, StreamOrdered = 1 };
 
-struct HostActionInstruction {
-    CoordType type{CoordType::ExpertShare};  // keys host-side ActionMonitor dispatch
-    float*   src;
-    float*   dst;
-    uint64_t size;           // in bytes
-    uint32_t src_gpu;        // physical GPU id for cudaMemcpyPeerAsync
-    uint32_t dst_gpu;
-    uint32_t swap_slot_idx;  // back-pointer so device can advance state after host signals done
-    cuda::atomic<uint32_t, cuda::thread_scope_system> done{0};  // host writes 1 after stream sync
+enum class SignalId : uint32_t {
+    ExpertShareDma = 0,
+#ifdef TAPID_TEST_COORD
+    TestEcho = 1,
+#endif
 };
 
-struct HostActionQueue {
-    HostActionInstruction slots[HOST_ACTION_QUEUE_CAPACITY];
+struct HostSignalRef {
+    uint16_t cell;
+    uint32_t generation;
+};
+
+struct HostSignalCell {
+    uint32_t signal_id{UINT32_MAX};
+    uint32_t generation{0};
+    uint32_t payload[HOST_SIGNAL_PAYLOAD_WORDS]{};
+    // Compatibility fields for the current ExpertShare DMA path. They are a typed view
+    // over the signal payload in spirit; kept as fields to avoid a large unrelated DMA rewrite.
+    CoordType type{CoordType::ExpertShare};
+    float*   src{nullptr};
+    float*   dst{nullptr};
+    uint64_t size{0};
+    uint32_t src_gpu{0};
+    uint32_t dst_gpu{0};
+    uint32_t swap_slot_idx{UINT32_MAX};
+    cuda::atomic<uint32_t, cuda::thread_scope_system> state{0};  // 0 empty, 1 published, 2 done
+};
+
+struct HostSignalPool {
+    HostSignalCell slots[HOST_SIGNAL_QUEUE_CAPACITY];
     cuda::atomic<uint32_t, cuda::thread_scope_system> count{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> head{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> tail{0};
 };
+
+using HostActionInstruction = HostSignalCell;
+using HostActionQueue = HostSignalPool;
 
 // Drain handshake — pinned-mapped; device writes 1 to request drain,
 // host DrainTokenQueue writes 2 to ack after flushing pending tokens for that expert.

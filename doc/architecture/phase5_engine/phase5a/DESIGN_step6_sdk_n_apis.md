@@ -207,7 +207,7 @@ registration:
 - `REGISTER_REQUEST_OP`: requester-side payload and interpretation hooks.
 - `REGISTER_GRANT_OP`: provider-side eligibility, claim, transport-intent, finalize, and drain hooks.
 
-`REGISTER_COORD_PROTOCOL` registers the `CoordProtocol` metadata (lifecycle + urgency segments) for the
+`REGISTER_COORD_PROTOCOL` registers the `CoordProtocol` metadata (lifecycle + segment policy) for the
 paired RequestOP/GrantOP — metadata, not a hook leaf.
 
 **Why this shape.** Coordination changes cross-device resource ownership, so the runtime must own the
@@ -629,10 +629,14 @@ TapidConfigDump d = rt.dump_config();
 - **Drop-in WorkerOP:** a new `.cu` includes only `tapid/worker_op.cuh`, registers a body/descriptor, links,
   and runs through `PersistentCore`.
 - **Drop-in coordination:** new trigger + RequestOP + GrantOP + protocol register through public headers;
-  `enable_coord` activates the trigger; request/grant lifecycle reaches the expected published effect.
+  `enable_coord` activates the trigger; request/grant lifecycle reaches the expected published effect. The
+  gate uses the Step-5 named cases: `testecho-persistent-lifecycle`, `oneshot-echo-reclaim`,
+  `layer-arbitration`, `same-type-contention`, `mixed-runtime-control`, and
+  `segment-stop-and-unready-rearm`.
 - **Drop-in host signal (added 2026-07-06):** a protocol TU registers a host signal through
   `REGISTER_HOST_SIGNAL` only; a device emit reaches the registered handler and the done flag flips without
-  editing the host monitor thread; both completion modes exercised.
+  editing the host monitor thread; both completion modes exercised by `host-signal-and-aba`, with
+  `ExpertShare` DMA covered again by the full-house regression.
 - **Config surface:** Step-2/5 capacity constants live in the chosen config surface and are not duplicated in
   private daemon headers.
 - **Drop-in layer-shape template (added 2026-07-01):** a new `.cu` includes only `tapid/layer_shape.cuh`,
@@ -644,7 +648,7 @@ TapidConfigDump d = rt.dump_config();
   `disable_coord`/`update_coord_params`, `update_config`, `dump_config`, `feed`, and `gather` each have
   host-side smoke coverage.
 - **Boundary lint:** a developer TU including private core headers fails CI.
-- **Dogfood regression:** in-tree identity SOP, FFN WorkerOPs, `ExpertShare` coordination, and at least one
+- **Dogfood regression:** in-tree identity SOP, FFN WorkerOPs, `expertshare-full-house`, and at least one
   layer-shape template use the public macros and pass their Step-3/4/5/6 gates.
 
 ## 6. Decisions log
