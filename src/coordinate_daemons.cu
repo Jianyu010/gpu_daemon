@@ -1,4 +1,5 @@
 #include "coordinate_daemons.cuh"
+#include "tapid/coordination.cuh"   // REGISTER_COORD_* macros (SDK dogfood registration below)
 
 extern __constant__ DeviceConfig d_config;
 
@@ -815,23 +816,11 @@ __device__ bool FulfillPreClaimCheck(CoordType t, uint32_t expert_id)
         tmp.expert_id = expert_id;
         return g_grant_ops[idx].can_take(&tmp);
     }
-    if (t == CoordType::ExpertShare
-#ifdef TAPID_TEST_COORD
-        || t == CoordType::TestEcho || t == CoordType::OneShotEcho ||
-           t == CoordType::LayerEcho || t == CoordType::LayerOneShotEcho
-#endif
-    ) {
-        for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
-            SwapExpertStatus ss = d_config.local_sem->slots[i].status
-                                      .load(cuda::memory_order_acquire);
-            if ((ss == SE_MIGRATING || ss == SE_ACTIVE)
-                    && d_config.local_sem->slots[i].id == expert_id) {
-                return false;  // already providing this expert; reject duplicate
-            }
-        }
-        return true;
-    }
-    return true;
+    // No registered GrantOP.can_take: implementation error. Reject the claim (do not silently
+    // proceed) — the request stays PENDING and the missing-entry surfaces in the log.
+    printf("[CoordProvider gpu%u] missing GrantOP.can_take for coord type %u\n",
+           d_config.self_device_id, idx);
+    return false;
 }
 
 // Type-specific resource allocation, run AFTER the generic CAS claim. ExpertShare (and TestEcho)
@@ -846,26 +835,9 @@ __device__ uint32_t FulfillResourceAlloc(CoordType t, CoordRequest& req,
         g_grant_ops[idx].claim != nullptr) {
         return g_grant_ops[idx].claim(&req, req_dev, req_slot);
     }
-    if (t == CoordType::ExpertShare
-#ifdef TAPID_TEST_COORD
-        || t == CoordType::TestEcho || t == CoordType::OneShotEcho ||
-           t == CoordType::LayerEcho || t == CoordType::LayerOneShotEcho
-#endif
-    ) {
-        for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
-            SwapExpertStatus se_expected = SE_EMPTY;
-            if (d_config.local_sem->slots[i].status.compare_exchange_strong(
-                    se_expected, SE_MIGRATING,
-                    cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-                d_config.local_sem->slots[i].id                  = req.expert_id;
-                d_config.local_sem->slots[i].requester_device_id = req_dev;
-                d_config.local_sem->slots[i].cr_slot_idx         = req_slot;
-                d_config.local_sem->slots[i].offset              = (uint64_t)i * MATRIX_BYTES;
-                return i;
-            }
-        }
-        return UINT32_MAX;
-    }
+    // No registered GrantOP.claim: implementation error. Fail the allocation (caller reverts).
+    printf("[CoordProvider gpu%u] missing GrantOP.claim for coord type %u\n",
+           d_config.self_device_id, idx);
     return UINT32_MAX;
 }
 
@@ -1192,49 +1164,29 @@ __device__ void FulfillFinalizeDispatch(CoordGrant& grant, CoordRequest& req, ui
     uint32_t idx = (uint32_t)grant.type;
     if (idx < MAX_COORD_TYPE && g_grant_op_available[idx] != 0u &&
         g_grant_ops[idx].finalize != nullptr) {
+        // Registered leaf publishes the type-specific side effects (router map / test marker)
+        // and advances the state machine to CR_FULFILLED / CG_ACTIVE.
         g_grant_ops[idx].finalize(&grant, &req, swap_slot);
+    } else {
+        printf("[CoordGrantTracker gpu%u] missing GrantOP.finalize for coord type %u\n",
+               d_config.self_device_id, idx);
+        req.status.store(CR_FULFILLED, cuda::memory_order_release);
+        grant.status.store(CG_ACTIVE, cuda::memory_order_release);
         return;
     }
-    if (grant.type == CoordType::ExpertShare) {
-        SwapStateActivator(grant, req, swap_slot);
-        return;
+    // Generic OneShot lifecycle reclaim (D5.7): the substrate reads g_coord_proto[type].lifecycle;
+    // the type is NOT hardcoded. finalize has already published its side effects (incl. any
+    // publish-before-reclaim marker) BEFORE this reclaim runs. Persistent types skip it.
+    if (idx < MAX_COORD_TYPE && g_coord_proto_available[idx] != 0u &&
+        g_coord_proto[idx].lifecycle == CoordLifecycle::OneShot) {
+        d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY, cuda::memory_order_release);
+        req.status.store(CR_CANCELED, cuda::memory_order_release);
+        __threadfence_system();
+        grant.status.store(CG_EMPTY, cuda::memory_order_release);
+        d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
+        printf("[CoordGrantTracker gpu%u] OneShot lifecycle reclaimed grant (type %u)\n",
+            d_config.self_device_id, idx);
     }
-#ifdef TAPID_TEST_COORD
-    if (grant.type == CoordType::TestEcho || grant.type == CoordType::OneShotEcho ||
-        grant.type == CoordType::LayerEcho || grant.type == CoordType::LayerOneShotEcho) {
-        TestEchoFinalize(grant, req, swap_slot);   // SE_ACTIVE -> CR_FULFILLED -> CG_ACTIVE
-        // OneShot lifecycle (D5.7): the runtime reads g_coord_proto[type].lifecycle — the
-        // test type is NOT hardcoded here. finalize publishes a deterministic marker BEFORE
-        // the provider self-reclaims, so a consumer that observes the reclaim is guaranteed to
-        // see the published marker (publish-before-reclaim; mirrors the SBW ready-flip discipline).
-        if (idx < MAX_COORD_TYPE && g_coord_proto_available[idx] != 0u &&
-            g_coord_proto[idx].lifecycle == CoordLifecycle::OneShot) {
-            if (d_config.rt_cfg != nullptr) {
-                d_config.rt_cfg->test_coord_marker[0] = req.user[0];        // echoed cookie
-                d_config.rt_cfg->test_coord_marker[2] = grant.expert_id;
-                d_config.rt_cfg->test_coord_marker[3] += 1u;                // reclaim count
-                __threadfence_system();
-                // publish flag last (release): consumer keys on marker[1] != 0
-                d_config.rt_cfg->test_coord_marker[1] = d_config.self_device_id + 1u;
-                __threadfence_system();
-            }
-            // Reclaim only AFTER the marker is published: free the resource slot, cancel the
-            // requester slot, then empty the grant slot (provider owns CG_* cleanup).
-            d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY, cuda::memory_order_release);
-            req.status.store(CR_CANCELED, cuda::memory_order_release);
-            __threadfence_system();
-            grant.status.store(CG_EMPTY, cuda::memory_order_release);
-            d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
-            printf("[CoordGrantTracker gpu%u] OneShot finalize published marker + reclaimed grant\n",
-                d_config.self_device_id);
-        }
-        return;
-    }
-#endif
-    printf("[CoordGrantTracker gpu%u] missing GrantOP.finalize for coord type %u\n",
-           d_config.self_device_id, (uint32_t)grant.type);
-    req.status.store(CR_FULFILLED, cuda::memory_order_release);
-    grant.status.store(CG_ACTIVE, cuda::memory_order_release);
 }
 
 __device__ HostSignalRef EmitHostSignal(uint32_t signal_id, const void*, uint32_t)
@@ -1349,25 +1301,9 @@ __device__ bool RetractDrainDispatch(CoordGrant& grant)
         g_grant_ops[idx].retract_drain != nullptr) {
         return g_grant_ops[idx].retract_drain(&grant);
     }
-    if (grant.type == CoordType::ExpertShare) {
-            // Signal host DrainTokenQueue to flush queued tokens for this expert, then wait
-            // for the ACK so no further tokens reach TokenInBuffer before swap weights free.
-            d_config.drain_sig->expert_drain[grant.expert_id]
-                .store(1u, cuda::memory_order_release);
-            __threadfence_system();
-            while (ShouldRun() &&
-                   d_config.drain_sig->expert_drain[grant.expert_id]
-                       .load(cuda::memory_order_acquire) != 2u) {
-                __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-            }
-            return ShouldRun();
-    }
-#ifdef TAPID_TEST_COORD
-    if (grant.type == CoordType::TestEcho || grant.type == CoordType::OneShotEcho ||
-        grant.type == CoordType::LayerEcho || grant.type == CoordType::LayerOneShotEcho) {
-        return true;
-    }
-#endif
+    // No registered retract_drain: nothing to drain — proceed with reclaim.
+    printf("[CoordGrantTracker gpu%u] missing GrantOP.retract_drain for coord type %u\n",
+           d_config.self_device_id, idx);
     return true;
 }
 
@@ -1480,3 +1416,115 @@ __device__ void CoordGrantTracker()
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }
+
+
+// ======================================
+// SDK-authored coordination protocols (dogfood, D6.2)
+//
+// ExpertShare (and the test protocols) register their leaves + descriptor through the same
+// REGISTER_COORD_* macros a developer would use — no daemon edits, no `grant.type ==` fallback.
+// The four coordination daemons dispatch purely through g_request_ops / g_grant_ops /
+// g_coord_proto. Leaves are plain __device__ functions matching the ABI in buffer_types.cuh.
+// ======================================
+
+// Shared swap-region leaves: ExpertShare and every test protocol migrate an expert into the
+// SwapExpertMap, so they share can_take (reject a duplicate in-flight expert) and claim
+// (reserve SE_EMPTY -> SE_MIGRATING). A protocol with no swap region would ship different leaves.
+__device__ bool CoordSwapCanTake(const CoordRequest* req)
+{
+    uint32_t expert_id = req->expert_id;
+    for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
+        SwapExpertStatus ss = d_config.local_sem->slots[i].status
+                                  .load(cuda::memory_order_acquire);
+        if ((ss == SE_MIGRATING || ss == SE_ACTIVE)
+                && d_config.local_sem->slots[i].id == expert_id) {
+            return false;  // already providing this expert; reject duplicate
+        }
+    }
+    return true;
+}
+
+__device__ uint32_t CoordSwapClaim(CoordRequest* req, uint32_t req_dev, uint32_t req_slot)
+{
+    for (uint32_t i = 0; i < N_MAX_SWAP_EXPERT; i++) {
+        SwapExpertStatus se_expected = SE_EMPTY;
+        if (d_config.local_sem->slots[i].status.compare_exchange_strong(
+                se_expected, SE_MIGRATING,
+                cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+            d_config.local_sem->slots[i].id                  = req->expert_id;
+            d_config.local_sem->slots[i].requester_device_id = req_dev;
+            d_config.local_sem->slots[i].cr_slot_idx         = req_slot;
+            d_config.local_sem->slots[i].offset              = (uint64_t)i * MATRIX_BYTES;
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+// ExpertShare finalize = the real router-map publish (SwapStateActivator); retract_drain = the
+// token-stream drain handshake (issue #48: DrainTokenQueue acks even when idle).
+__device__ void ExpertShareFinalizeLeaf(CoordGrant* grant, CoordRequest* req, uint32_t swap_slot)
+{
+    SwapStateActivator(*grant, *req, swap_slot);
+}
+
+__device__ bool ExpertShareRetractDrainLeaf(CoordGrant* grant)
+{
+    d_config.drain_sig->expert_drain[grant->expert_id]
+        .store(1u, cuda::memory_order_release);
+    __threadfence_system();
+    while (ShouldRun() &&
+           d_config.drain_sig->expert_drain[grant->expert_id]
+               .load(cuda::memory_order_acquire) != 2u) {
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+    }
+    return ShouldRun();
+}
+
+REGISTER_REQUEST_OP(ExpertShareReq, CoordType::ExpertShare, nullptr, nullptr, nullptr);
+REGISTER_GRANT_OP(ExpertShareGrant, CoordType::ExpertShare,
+                  CoordSwapCanTake, CoordSwapClaim, nullptr,
+                  ExpertShareFinalizeLeaf, ExpertShareRetractDrainLeaf);
+REGISTER_COORD_PROTOCOL(ExpertShareProto, CoordType::ExpertShare, (CoordProtocol{
+    CoordLifecycle::Persistent,
+    CoordSegmentPolicy{CoordRunMode::BurstToMilestone,
+                       CoordSegmentStop{(uint8_t)CR_FULFILLED, (uint8_t)CG_ACTIVE}, 64u, 2000000ull},
+    CoordSegmentPolicy{CoordRunMode::OneReadyStep,
+                       CoordSegmentStop{COORD_STOP_NONE, COORD_STOP_NONE}, 1u, 0ull}}));
+
+#ifdef TAPID_TEST_COORD
+// Test protocols share swap leaves; finalize advances the state machine and (for OneShot) writes
+// the publish-before-reclaim marker; the substrate does the generic OneShot reclaim afterward.
+__device__ void TestEchoFinalizeLeaf(CoordGrant* grant, CoordRequest* req, uint32_t swap_slot)
+{
+    TestEchoFinalize(*grant, *req, swap_slot);   // SE_ACTIVE -> CR_FULFILLED -> CG_ACTIVE
+    uint32_t idx = (uint32_t)grant->type;
+    if (idx < MAX_COORD_TYPE && g_coord_proto_available[idx] != 0u &&
+        g_coord_proto[idx].lifecycle == CoordLifecycle::OneShot && d_config.rt_cfg != nullptr) {
+        d_config.rt_cfg->test_coord_marker[0] = req->user[0];   // echoed cookie
+        d_config.rt_cfg->test_coord_marker[2] = grant->expert_id;
+        d_config.rt_cfg->test_coord_marker[3] += 1u;            // reclaim count
+        __threadfence_system();
+        d_config.rt_cfg->test_coord_marker[1] = d_config.self_device_id + 1u;  // publish flag last
+        __threadfence_system();
+    }
+}
+
+__device__ bool TestEchoRetractDrainLeaf(CoordGrant*) { return true; }
+
+#define TAPID_REGISTER_TEST_COORD(tag, type, lifecycle_val)                                  \
+    REGISTER_REQUEST_OP(tag##Req, type, nullptr, nullptr, nullptr);                          \
+    REGISTER_GRANT_OP(tag##Grant, type, CoordSwapCanTake, CoordSwapClaim, nullptr,           \
+                      TestEchoFinalizeLeaf, TestEchoRetractDrainLeaf);                       \
+    REGISTER_COORD_PROTOCOL(tag##Proto, type, (CoordProtocol{                                \
+        lifecycle_val,                                                                       \
+        CoordSegmentPolicy{CoordRunMode::BurstToMilestone,                                   \
+            CoordSegmentStop{(uint8_t)CR_FULFILLED, (uint8_t)CG_ACTIVE}, 64u, 2000000ull},   \
+        CoordSegmentPolicy{CoordRunMode::OneReadyStep,                                       \
+            CoordSegmentStop{COORD_STOP_NONE, COORD_STOP_NONE}, 1u, 0ull}}))
+
+TAPID_REGISTER_TEST_COORD(TestEcho,         CoordType::TestEcho,         CoordLifecycle::Persistent);
+TAPID_REGISTER_TEST_COORD(OneShotEcho,      CoordType::OneShotEcho,      CoordLifecycle::OneShot);
+TAPID_REGISTER_TEST_COORD(LayerEcho,        CoordType::LayerEcho,        CoordLifecycle::Persistent);
+TAPID_REGISTER_TEST_COORD(LayerOneShotEcho, CoordType::LayerOneShotEcho, CoordLifecycle::OneShot);
+#endif

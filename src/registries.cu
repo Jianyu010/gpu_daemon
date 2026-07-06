@@ -331,32 +331,11 @@ bool InitRegistries()
         }
     }
 
-    auto upload_builtin_coord = [](uint16_t id, CoordLifecycle lifecycle) -> bool {
-        CoordProtocol proto{};
-        proto.lifecycle = lifecycle;
-        proto.establish = CoordSegmentPolicy{
-            CoordRunMode::BurstToMilestone,
-            CoordSegmentStop{(uint8_t)CR_FULFILLED, (uint8_t)CG_ACTIVE},
-            64u,
-            2000000ull};
-        proto.steady_or_retract = CoordSegmentPolicy{
-            CoordRunMode::OneReadyStep,
-            CoordSegmentStop{COORD_STOP_NONE, COORD_STOP_NONE},
-            1u,
-            0ull};
-        uint8_t one = 1u;
-        cudaError_t e1 = cudaMemcpyToSymbol(g_request_op_available, &one, sizeof(one),
-                                            (size_t)id * sizeof(one));
-        cudaError_t e2 = cudaMemcpyToSymbol(g_grant_op_available, &one, sizeof(one),
-                                            (size_t)id * sizeof(one));
-        cudaError_t e3 = cudaMemcpyToSymbol(g_coord_proto, &proto, sizeof(proto),
-                                            (size_t)id * sizeof(proto));
-        cudaError_t e4 = cudaMemcpyToSymbol(g_coord_proto_available, &one, sizeof(one),
-                                            (size_t)id * sizeof(one));
-        return e1 == cudaSuccess && e2 == cudaSuccess &&
-               e3 == cudaSuccess && e4 == cudaSuccess;
-    };
-
+    // The RequestOP / GrantOP / CoordProtocol planes are now SDK-registered through the
+    // REGISTER_COORD_* macros (see src/coordinate_daemons.cu) and uploaded by the list loop above.
+    // Here we only seed the requester-condition triggers, whose ExpertHotspot leaf is the special
+    // all-thread condition kept in ConditionDispatch (condition fn stays null; raises + availability
+    // are what the daemon reads).
     {
         uint8_t one = 1u;
         CoordTrigger trigger{};
@@ -367,9 +346,6 @@ bool InitRegistries()
                                             (size_t)ConditionType::ExpertHotspot * sizeof(one));
         if (e1 != cudaSuccess || e2 != cudaSuccess) return false;
     }
-    if (!upload_builtin_coord((uint16_t)CoordType::ExpertShare, CoordLifecycle::Persistent)) {
-        return false;
-    }
 #ifdef TAPID_TEST_COORD
     {
         uint8_t one = 1u;
@@ -379,10 +355,6 @@ bool InitRegistries()
                                             (size_t)ConditionType::LayerInject * sizeof(one));
         if (e != cudaSuccess || e2 != cudaSuccess) return false;
     }
-    if (!upload_builtin_coord((uint16_t)CoordType::TestEcho, CoordLifecycle::Persistent)) return false;
-    if (!upload_builtin_coord((uint16_t)CoordType::OneShotEcho, CoordLifecycle::OneShot)) return false;
-    if (!upload_builtin_coord((uint16_t)CoordType::LayerEcho, CoordLifecycle::Persistent)) return false;
-    if (!upload_builtin_coord((uint16_t)CoordType::LayerOneShotEcho, CoordLifecycle::OneShot)) return false;
 #endif
     return true;
 }
