@@ -1,16 +1,22 @@
 # Phase 5a · Step 5 — RequestOP + GrantOP (progress)
 
-**Status (2026-07-06): ALL 8/8 CASE GATES L20X-4 VERIFIED (`--all` ALL PASS ×2).**
-Verified cases: `testecho-persistent-lifecycle`, `oneshot-echo-reclaim`, `same-type-contention`,
+**Status (2026-07-06): 10/10 CASE GATES L20X-4 VERIFIED (`--all` ALL PASS ×2); STEP 5 SUBSTRATE COMPLETE.**
+Gate cases: `testecho-persistent-lifecycle`, `oneshot-echo-reclaim`, `same-type-contention`,
 `host-signal-and-aba`, `layer-arbitration`, `segment-stop-and-unready-rearm`, `expertshare-full-house`,
-`mixed-runtime-control`. Adjacent regression green: `workerop_test` 4/0, `wheel_e2e_test 0 1 2` 22/0/0.
-Two correctness fixes landed this pass: **P1 host-signal publish race** — ActionMonitor now gates dispatch
-on `HostSignalCell.state == 1` (published) so a handler never reads a half-filled cell; **issue #48
-ExpertShare retract drain-ack starvation** — `DrainTokenQueue` acks pending `expert_drain[]` on a timed wait
-even when idle. **Still open (not part of the eight-case gate):** per-layer ready-queue *serving*
-(`CoordReadyQueues`; trigger-side layer scan is done, Request/Grant side still scans the shared CRQ), the
-`GrantOP.propose_transport` / `DirectWriteIntent` hook (real ExpertShare uses the built-in host-signal DMA),
-and full macro dogfood.
+`direct-write-transport`, `granter-urgency-serving`, `mixed-runtime-control`. Adjacent regression green:
+`workerop_test` 4/0, `wheel_e2e_test 0 1 2` 22/0/0.
+Correctness fixes: **P1 host-signal publish race** (ActionMonitor gates dispatch on
+`HostSignalCell.state == 1`); **issue #48 ExpertShare retract drain-ack starvation** (`DrainTokenQueue` acks
+pending `expert_drain[]` on a timed wait even when idle).
+**Beyond the eight-case gate — now landed too:** (a) **full macro dogfood** — ExpertShare + test protocols
+register can_take/claim/propose_transport/finalize/retract_drain + descriptor through the `REGISTER_*`
+macros; the `grant.type ==` fallbacks are gone (the macros were fixed to fetch a whole `__device__`
+descriptor struct, not just the primary fn); (b) **`GrantOP.propose_transport` + `DirectWriteIntent`** wired
+into the Grant daemon (device `FencedPeerStore` peer store + system fence vs host-signal DMA); (c)
+**per-layer serving** — the provider seeker claims the lowest-`urgency_layer` pending request first.
+**Still open (5b):** device-direct transport of large expert weights (parallel copy kernel), a per-layer
+ready-index/baton on the Request/Grant *lifecycle* march (serving-side selection is done; the durable pools
+are still scanned linearly).
 Design: [DESIGN_step5_coordop.md](DESIGN_step5_coordop.md).
 Implementation notes: [IMPLEMENT_step5_coordop.md](IMPLEMENT_step5_coordop.md).
 **No longer blocked on Step 4.** **Change is abstraction, not restructuring:** two ops

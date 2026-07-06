@@ -33,10 +33,14 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > `g_host_signal_available[MAX_HOST_SIGNAL]` mirror (uploaded in `InitRegistries`) lets `EmitHostSignal`
 > reject an unregistered id explicitly; a `CoordHostSignalProbe` (RuntimeConfig `test_hs_*`) drives the
 > direct emit/done/stale probe.
-> The eight-case gate is **complete**. Still open beyond the gate: per-layer ready-queue *serving*
-> (`CoordReadyQueues`; trigger-side layer scan is done, Request/Grant side still scans the shared CRQ), the
-> `GrantOP.propose_transport` / `DirectWriteIntent` hook (real ExpertShare rides the built-in host-signal DMA
-> path), and full macro dogfood.
+> The eight-case gate is **complete**, and the three beyond-gate items landed too (2026-07-06, `--all`
+> 10/10): **full macro dogfood** (ExpertShare + test protocols register their leaves + descriptor through
+> `REGISTER_REQUEST_OP`/`GRANT_OP`/`COORD_PROTOCOL`; fallbacks removed; the macros were fixed to fetch a
+> whole `__device__` descriptor struct), **`GrantOP.propose_transport` + `DirectWriteIntent`** (Grant daemon
+> consults it; `DirectWriteIntent` executes via `FencedPeerStore`; `direct-write-transport` gate), and
+> **per-layer serving** (provider seeker claims lowest-`urgency_layer` first; `granter-urgency-serving`
+> gate). Still open for 5b: device-direct transport of the 256 MB weight matrix (parallel copy kernel), and
+> a per-layer ready-index/baton on the Request/Grant lifecycle march (durable pools still scanned linearly).
 >
 > **Amended 2026-07-06 (DESIGN D5.13–D5.15 + amendments to D5.6/D5.8/D5.11/D5.12).** Scope additions:
 > (a) the **host-signal substrate** (DESIGN §5A) — generalize `HostActionInstruction`/`ActionMonitor` into
