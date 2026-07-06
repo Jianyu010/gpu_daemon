@@ -66,10 +66,14 @@ extern HostSignalEntry g_host_signal_handlers[MAX_HOST_SIGNAL];
 
 }  // namespace tapid
 
+// The coordination ops carry MULTIPLE __device__ leaf fn pointers, so the registrar captures a
+// whole descriptor struct initialized in device context (`_tapid_*_dev_##tag`) and copies it back
+// with a single cudaMemcpyFromSymbol — taking each __device__ fn's address individually on the
+// host is invalid. The host `_desc_` mirror exists only for the payload-size check.
 #define REGISTER_COORD_TRIGGER(tag, condition_id, coord_type_id, fn)                    \
-    __device__ CoordTriggerFn _tapid_ctrigger_fn_##tag = (fn);                          \
-    static bool _tapid_ctrigger_fetch_##tag(void** out) {                               \
-        return cudaMemcpyFromSymbol(out, _tapid_ctrigger_fn_##tag, sizeof(void*)) ==     \
+    __device__ CoordTrigger _tapid_ctrigger_dev_##tag{(fn), (coord_type_id)};            \
+    static bool _tapid_ctrigger_fetch_##tag(void* out, size_t bytes) {                  \
+        return cudaMemcpyFromSymbol(out, _tapid_ctrigger_dev_##tag, bytes) ==            \
                cudaSuccess;                                                            \
     }                                                                                   \
     static const CoordTrigger _tapid_ctrigger_desc_##tag{nullptr, (coord_type_id)};      \
@@ -79,26 +83,24 @@ extern HostSignalEntry g_host_signal_handlers[MAX_HOST_SIGNAL];
         &_tapid_ctrigger_fetch_##tag, #tag}
 
 #define REGISTER_REQUEST_OP(tag, coord_type_id, build_fn, retract_fn, finalize_fn)       \
-    __device__ RequestBuildFn _tapid_req_build_##tag = (build_fn);                      \
-    static bool _tapid_req_fetch_##tag(void** out) {                                    \
-        return cudaMemcpyFromSymbol(out, _tapid_req_build_##tag, sizeof(void*)) ==       \
-               cudaSuccess;                                                            \
+    __device__ RequestOP _tapid_req_dev_##tag{(build_fn), (retract_fn), (finalize_fn), 0u};\
+    static bool _tapid_req_fetch_##tag(void* out, size_t bytes) {                       \
+        return cudaMemcpyFromSymbol(out, _tapid_req_dev_##tag, bytes) == cudaSuccess;    \
     }                                                                                   \
-    static const RequestOP _tapid_req_desc_##tag{                                       \
-        nullptr, (retract_fn), (finalize_fn), 0u};                                      \
+    static const RequestOP _tapid_req_desc_##tag{nullptr, nullptr, nullptr, 0u};         \
     static ::tapid::Registrar _tapid_req_reg_##tag{                                     \
         ::tapid::Plane::RequestOp, (uint16_t)(coord_type_id),                           \
         &_tapid_req_desc_##tag, sizeof(RequestOP), &_tapid_req_fetch_##tag, #tag}
 
 #define REGISTER_GRANT_OP(tag, coord_type_id, can_take_fn, claim_fn, transport_fn,       \
                           finalize_fn, drain_fn)                                        \
-    __device__ GrantCanTakeFn _tapid_grant_can_##tag = (can_take_fn);                   \
-    static bool _tapid_grant_fetch_##tag(void** out) {                                  \
-        return cudaMemcpyFromSymbol(out, _tapid_grant_can_##tag, sizeof(void*)) ==       \
-               cudaSuccess;                                                            \
+    __device__ GrantOP _tapid_grant_dev_##tag{                                          \
+        (can_take_fn), (claim_fn), (transport_fn), (finalize_fn), (drain_fn)};           \
+    static bool _tapid_grant_fetch_##tag(void* out, size_t bytes) {                     \
+        return cudaMemcpyFromSymbol(out, _tapid_grant_dev_##tag, bytes) == cudaSuccess;  \
     }                                                                                   \
     static const GrantOP _tapid_grant_desc_##tag{                                       \
-        nullptr, (claim_fn), (transport_fn), (finalize_fn), (drain_fn)};                 \
+        nullptr, nullptr, nullptr, nullptr, nullptr};                                    \
     static ::tapid::Registrar _tapid_grant_reg_##tag{                                   \
         ::tapid::Plane::GrantOp, (uint16_t)(coord_type_id),                             \
         &_tapid_grant_desc_##tag, sizeof(GrantOP), &_tapid_grant_fetch_##tag, #tag}

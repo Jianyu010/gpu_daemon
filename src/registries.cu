@@ -81,7 +81,7 @@ const SOP* HostSopFor(uint16_t node_kind)
 }
 
 Registrar::Registrar(Plane plane, uint16_t id, const void* payload, size_t payload_bytes,
-                     bool (*fetch_dev_fn)(void**), const char* name)
+                     bool (*fetch_dev_fn)(void* out, size_t bytes), const char* name)
 {
     RegistrationList& l = RegistryList();
     if (l.n >= RegistrationList::CAP) {
@@ -236,7 +236,7 @@ bool InitRegistries()
 
             if (r.fetch_dev_fn != nullptr) {
                 void* dev_fn = nullptr;
-                if (!r.fetch_dev_fn(&dev_fn)) {
+                if (!r.fetch_dev_fn(&dev_fn, sizeof(void*))) {
                     printf("[tapid] REGISTER_WORKER_OP %s: device body symbol resolve failed\n", r.name);
                     return false;
                 }
@@ -259,9 +259,8 @@ bool InitRegistries()
             }
             CoordTrigger entry = *(const CoordTrigger*)r.payload;
             if (r.fetch_dev_fn != nullptr) {
-                void* dev_fn = nullptr;
-                if (!r.fetch_dev_fn(&dev_fn)) return false;
-                entry.condition = (CoordTriggerFn)dev_fn;
+                // Whole-struct fetch: device fn pointers come from the __device__ descriptor.
+                if (!r.fetch_dev_fn(&entry, sizeof(entry))) return false;
             }
             uint8_t one = 1u;
             cudaError_t e = cudaMemcpyToSymbol(g_coord_triggers, &entry, sizeof(entry),
@@ -278,9 +277,7 @@ bool InitRegistries()
             }
             RequestOP entry = *(const RequestOP*)r.payload;
             if (r.fetch_dev_fn != nullptr) {
-                void* dev_fn = nullptr;
-                if (!r.fetch_dev_fn(&dev_fn)) return false;
-                entry.build_request = (RequestBuildFn)dev_fn;
+                if (!r.fetch_dev_fn(&entry, sizeof(entry))) return false;
             }
             uint8_t one = 1u;
             cudaError_t e = cudaMemcpyToSymbol(g_request_ops, &entry, sizeof(entry),
@@ -297,9 +294,7 @@ bool InitRegistries()
             }
             GrantOP entry = *(const GrantOP*)r.payload;
             if (r.fetch_dev_fn != nullptr) {
-                void* dev_fn = nullptr;
-                if (!r.fetch_dev_fn(&dev_fn)) return false;
-                entry.can_take = (GrantCanTakeFn)dev_fn;
+                if (!r.fetch_dev_fn(&entry, sizeof(entry))) return false;
             }
             uint8_t one = 1u;
             cudaError_t e = cudaMemcpyToSymbol(g_grant_ops, &entry, sizeof(entry),

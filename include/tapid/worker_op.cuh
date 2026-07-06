@@ -277,8 +277,8 @@ __device__ inline tapid::TileCtx BuildTileCtx(
 // without editing any core file.
 #define REGISTER_WORKER_OP(tag, op_id, body, desc)                                \
     __device__ ::tapid::WorkerBodyFn _tapid_wfn_##tag = (body);                   \
-    static bool _tapid_wfetch_##tag(void** out) {                                 \
-        return cudaMemcpyFromSymbol(out, _tapid_wfn_##tag, sizeof(void*)) ==      \
+    static bool _tapid_wfetch_##tag(void* out, size_t bytes) {                    \
+        return cudaMemcpyFromSymbol(out, _tapid_wfn_##tag, bytes) ==              \
                cudaSuccess;                                                       \
     }                                                                             \
     static ::tapid::Registrar _tapid_wop_reg_##tag{                              \

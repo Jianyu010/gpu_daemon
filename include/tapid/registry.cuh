@@ -37,14 +37,17 @@ enum class Plane : uint8_t {
 
 // One registered leaf. `payload` points at the author's static descriptor
 // (SOP or KernelDescriptor). `fetch_dev_fn` (code leaves only) copies the
-// registering TU's __device__ body fn-pointer symbol back to the host for
-// the device fn-table upload; nullptr for data-only planes.
+// registering TU's __device__ symbol back to the host (`bytes` wide) for the
+// device table upload — a single fn pointer for WorkerOp, or a whole
+// descriptor struct of device fn pointers for a multi-leaf coordination op
+// (a struct initialized in device context is the only way to capture more
+// than one __device__ fn pointer). nullptr for data-only planes.
 struct Registration {
     Plane       plane;
     uint16_t    id;
     const void* payload;
     size_t      payload_bytes;
-    bool (*fetch_dev_fn)(void** out);
+    bool (*fetch_dev_fn)(void* out, size_t bytes);
     const char* name;
 };
 
@@ -67,7 +70,7 @@ const SOP* HostSopFor(uint16_t node_kind);
 
 struct Registrar {
     Registrar(Plane plane, uint16_t id, const void* payload, size_t payload_bytes,
-              bool (*fetch_dev_fn)(void**), const char* name);
+              bool (*fetch_dev_fn)(void* out, size_t bytes), const char* name);
 };
 
 // 5a-slice envelope check for one SOP descriptor (the validation InitRegistries
