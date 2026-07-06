@@ -17,7 +17,7 @@ that freeze.
 > claim-as-admission), D5.8 (milestone = target state; per-segment urgency field dropped), D5.11 (host
 > done-flag is input readiness, not a baton), D5.12 (layer = queue selection only).
 
-## 0. Two axes: lifecycle and urgency
+## 0. Two axes: lifecycle and scheduling
 
 Coordination is a **substrate**: it must support more than the MoE expert-sharing demo that produced the
 first request/grant state machine. A developer-provided `RequestOP`/`GrantOP` pair therefore declares two
@@ -26,16 +26,18 @@ orthogonal runtime dimensions through `CoordProtocol`:
 | Dimension | Developer declares | Runtime uses it to decide |
 |---|---|---|
 | **Lifecycle** | `Persistent` vs `OneShot` | what `ACTIVE` means, whether teardown states are legal, and who reclaims request/grant slots |
-| **Urgency / segment pacing** | urgency **layer** per enabled entry (D5.12) + `CoordRunMode` per segment (D5.8) | which per-layer ready queue serves the record, and whether a selected record bursts toward a target state or yields after bounded ready-step progress |
+| **Layer / segment pacing** | urgency **layer** per enabled entry (D5.12) + `CoordRunMode` per segment (D5.8) | which per-layer ready queue serves the record, and whether a selected record bursts toward a target state or yields after bounded ready-step progress |
 
 These dimensions answer different questions. Lifecycle defines the **shape** of the protocol: does it
-establish a retained relationship, or does it perform a bounded command and disappear? Urgency defines the
-**scheduling pressure**: should the runtime stick with this coordination briefly because delay directly
-hurts the running workload, or should it interleave it with other background work?
+establish a retained relationship, or does it perform a bounded command and disappear? Layer defines
+**queue priority**: which enabled entry and ready queue is served first. Segment policy defines
+**selected-record pacing**: once a record is served, should the runtime stick with it briefly because delay
+directly hurts the running workload, or should it yield after bounded ready-step progress?
 
-They compose. `ExpertShare` is persistent, but only its establishment path is high urgency; its steady and
-retraction path can be low urgency. A future KV migration may be one-shot and high urgency when it gates
-decode issue, or one-shot and low urgency when it is background relocation.
+They compose. `ExpertShare` is persistent, but its establishment path can use a bursting segment while
+steady/retraction work uses one-ready-step pacing. A future KV migration may be one-shot and enabled in a
+high-priority layer when it gates decode issue, or one-shot and enabled in a background layer when it is
+background relocation.
 
 Conceptually:
 
@@ -49,20 +51,20 @@ request -> transfer -> ACTIVE            request -> transfer -> ACTIVE
               serve until retract                       publish + reclaim
 
 
-URGENCY AXIS
+SCHEDULING AXIS
 
-High emergency                           Low emergency
+Burst segment                            One-ready-step segment
 selected record gets bounded             selected record gets one/few ready
-burst toward a declared milestone         steps, then yields by budget
+burst toward a target state               steps, then yields by budget
 
-stop when: milestone reached,             stop when: ready-step budget used,
+stop when: target state reached,          stop when: ready-step budget used,
 external input unready, timeout,          unready input, or ordinary turn end
 or fault exit
 ```
 
 The reason for making both axes explicit is to keep scheduling policy inside the coordination substrate,
 not hidden inside user op code. `RequestOP` and `GrantOP` provide type-specific leaves; the substrate owns
-state-machine legality, lifecycle interpretation, urgency handling, and fairness.
+state-machine legality, lifecycle interpretation, layer scheduling, segment pacing, and fairness.
 
 ## 1. Lifecycle: persistent vs one-shot
 
@@ -116,10 +118,11 @@ requester-side fields that may disappear after the requester observes completion
 protocols leave those hooks null or ignored on the happy path. `finalize` and `propose_transport` remain
 part of the shared spine unless a protocol explicitly declares a no-op transport.
 
-## 2. Urgency: high vs low emergency
+## 2. Scheduling: layer priority + segment policy
 
-Urgency is the second axis. It does not change which state transitions are legal; it changes how
-aggressively the substrate runs a selected record through legal transitions.
+Scheduling is the second axis. It does not change which state transitions are legal. It first chooses a
+ready record from a runtime-enabled layer, then uses the protocol's segment policy to decide how
+aggressively that selected record advances through legal transitions.
 
 The design distinction is:
 
@@ -168,39 +171,39 @@ struct CoordProtocol {
 > with the D5.12 urgency *layer*. The two urgency notions are now cleanly separated — scheduling priority
 > (which per-layer ready queue serves the record) is the **layer**, set per enabled entry (D5.12); burst
 > aggressiveness once selected is **`run_mode` + budgets**, set per protocol segment. In this document's
-> prose, "high urgency/emergency" reads as `BurstToMilestone` within budgets and "low urgency" as budgeted
-> `OneReadyStep`. A `Background`-layer entry with a bursting establish segment is legal and unambiguous:
+> prose, "aggressive/critical progress" means `BurstToMilestone` within budgets and "background progress"
+> means budgeted `OneReadyStep`. A `Background`-layer entry with a bursting establish segment is legal and unambiguous:
 > it is selected late, but bursts when selected.
 
-**High emergency.** High urgency means bounded `BurstToMilestone`: once a high-urgency record is selected,
-the daemon should keep progressing same-owner legal actions until one of these boundaries appears:
+**Burst segment.** `BurstToMilestone` means that once the record is selected, the daemon should keep
+progressing same-owner legal actions until one of these boundaries appears:
 
-- the declared milestone is reached;
+- the declared target state is reached;
 - the next input is owned by a peer or transport and is not ready;
 - the segment exceeds its step or time budget;
 - the record enters a fault-suspect or invalid state.
 
 This is allowed to be briefly blocking in the practical sense: for example, the provider can poll a
-DMA-completion signal for a bounded emergency window when that transfer is expected to finish quickly. It
-is **not** indefinite blocking. A missed deadline exits the segment and allows other urgent work to run.
+DMA-completion signal for a bounded window when that transfer is expected to finish quickly. It is **not**
+indefinite blocking. A missed deadline exits the segment and allows other work to run.
 
 **Legal action.** "Legal" is not a fixed synonym for "one enum transition." It means the runtime-owned
 state machine says the next action is enabled for the current record state, owner, generation, readiness
-bit, lifecycle class, and segment policy. Urgency then decides how many legal same-owner actions the daemon
-may take after selecting the record: `High` may run a bounded `BurstToMilestone`; `Low` normally takes
-`OneReadyStep` or a small fixed budget.
+bit, lifecycle class, and segment policy. Segment policy then decides how many legal same-owner actions the
+daemon may take after selecting the record: `BurstToMilestone` may run a bounded burst; `OneReadyStep`
+normally takes one ready legal action or a small fixed budget.
 
-**Low emergency.** Low urgency means budgeted `OneReadyStep`: the daemon advances one ready legal action
-or a small fixed budget of actions and yields. This is appropriate for background migration, health
-maintenance, steady ACTIVE monitoring, and ordinary retraction/drain work unless a protocol declares a
-stronger reason.
+**One-ready-step segment.** `OneReadyStep` means the daemon advances one ready legal action or a small fixed
+budget of actions and yields. This is appropriate for background migration, health maintenance, steady
+ACTIVE monitoring, and ordinary retraction/drain work unless a protocol declares a stronger reason.
 
-**Fairness consequence.** High urgency may preempt low urgency, but only within a segment budget. Multiple
-high-urgency records compete at segment boundaries, not inside an indefinite wait. Low-urgency records are
-not promised immediate service, but the audit/ready mechanism must prevent starvation.
+**Fairness consequence.** Higher-priority layers may preempt lower-priority layers, but only within segment
+budgets. Multiple bursting records compete at segment boundaries, not inside an indefinite wait.
+Lower-priority records are not promised immediate service, but the audit/ready mechanism must prevent
+starvation.
 
 **Fault consequence.** Timeouts are part of the segment contract. They are not full recovery policy. A
-timeout exits the urgent burst as waiting/fault-suspect; later health or abort machinery decides whether
+timeout exits the bounded burst as waiting/fault-suspect; later health or abort machinery decides whether
 to retry, retract, abort the run, or escalate.
 
 ## 3. Targeted readiness substrate
@@ -272,8 +275,8 @@ Trigger daemon:
   post ordinary CoordRequest records when conditions fire
 
 Request daemon:
-  consume high-urgency ready request records by segment policy
-  consume low-urgency ready request records by budget
+  choose request-ready records by urgency layer
+  advance selected records by segment policy
   permit grants, observe completion, request retraction, clean local request records
   audit a bounded request-list slice if budget remains
 
@@ -282,8 +285,8 @@ Provider daemon:
   post grants and arm grant readiness
 
 Grant daemon:
-  consume high-urgency ready grant records by segment policy
-  consume low-urgency ready grant records by budget
+  choose grant-ready records by urgency layer
+  advance selected records by segment policy
   conduct transport, publish effects, drain/reclaim local grant records
   audit bounded local-grant slices if budget remains
 ```
@@ -310,30 +313,35 @@ support debugging. It is not the primary progress mechanism for hot coordination
 
 ## 4. Conceptual example: ExpertShare
 
-`ExpertShare` is persistent: it establishes a temporary serving lease. Its two natural segments have
-different urgency:
+`ExpertShare` is persistent: it establishes a temporary serving lease. It is enabled in **one** layer
+(`EfficiencyCritical`), and its two natural segments differ only in **pacing**:
 
-| Segment | Path | Policy | Boundary |
+| Segment | Path | Segment policy | Boundary |
 |---|---|---|---|
-| **establish-help** | hotspot request -> provider claim -> grant permit -> transfer -> router-map publish | `BurstToMilestone`, layer `EfficiencyCritical` | stop at target `CR_FULFILLED` + `CG_ACTIVE` ("help in place") or fault/budget exit |
-| **steady-or-retract** | active serving -> revoke -> drain pending jobs -> requester canceled/clean | budgeted `OneReadyStep`, layer `Background` by default | bounded eventual progress |
+| **establish-help** | hotspot request -> provider claim -> grant permit -> transfer -> router-map publish | `BurstToMilestone` | stop at target `CR_FULFILLED` + `CG_ACTIVE` ("help in place") or fault/budget exit |
+| **steady-or-retract** | active serving -> revoke -> drain pending jobs -> requester canceled/clean | budgeted `OneReadyStep` | bounded eventual progress |
 
-The establish segment is high urgency because delay directly harms traffic balance. Once a device commits
-to the provider-side help path, the coordination substrate should not claim the request, publish only half
-the grant path, and then wander into unrelated low-priority work while the next same-owner legal actions
-are ready. Provider-side progress may hand off between the Provider daemon (seek/claim/post grant) and the
-Grant daemon (`CG_*` transport/publish), but each daemon follows the same segment policy when it owns a
-ready step. The burst stops when help is in place, the next owner/input is unready, or the segment hits its
-budget/fault boundary.
+**Layer is per enabled entry, not per segment (D5.12).** A single `EnabledCoordEntry`
+(`ExpertHotspot -> ExpertShare`) carries one `urgency_layer`, so both segments of one running record ride
+the same layer's ready queues; the segments differ by their `CoordProtocol` **run mode**, not by layer. The
+establish segment uses `BurstToMilestone` because delay directly harms traffic balance: once a device
+commits to the provider-side help path, the substrate should not claim the request, publish only half the
+grant path, then wander into unrelated work while the next same-owner legal actions are ready. Provider-side
+progress may hand off between the Provider daemon (seek/claim/post grant) and the Grant daemon (`CG_*`
+transport/publish), but each daemon follows the same segment policy when it owns a ready step. The burst
+stops when help is in place, the next owner/input is unready, or the segment hits its budget/fault boundary.
 
 The steady/retract segment is different. Once help is active, occasional monitoring and eventual retraction
-matter, but they usually do not need a one-go burst. Retraction can run as low urgency unless a future
-policy declares high-urgency teardown.
+usually do not need a one-go burst, so it uses budgeted `OneReadyStep` — cheap per pass without leaving the
+`EfficiencyCritical` layer. `OneReadyStep` pacing (not a layer demotion) is what keeps a parked-but-serving
+record from starving fresh establish bursts. A protocol that genuinely wants teardown in a *different*
+priority class registers it as a separate `CoordType`/entry enabled in that layer (the KVMigrate fast/bulk
+pattern, §5b realizations), rather than mutating one record's layer mid-life.
 
-This example also shows why lifecycle and urgency must be separate. `ExpertShare` is persistent for the
-whole protocol, but its urgency changes across segments. A one-shot protocol can make the opposite choice:
-low-urgency setup for background relocation, or high-urgency setup when a stalled decode step depends on
-the move.
+This example also shows why lifecycle and scheduling must be separate. `ExpertShare` is persistent for the
+whole protocol, but its pacing differs by segment while its layer is fixed. A one-shot protocol can make the
+opposite choice: enabled in a background layer for relocation, or a fault/critical layer when a stalled
+decode step depends on the move.
 
 ## 5. Runtime-controlled triggering
 
@@ -593,16 +601,16 @@ chosen answer; it does **not** mean the current code has already implemented tha
   effect is published and records can reclaim. This decision determines the `ACTIVE` exit behavior of TAPID
   coordination records and solves the hidden caveat that a one-shot movement should not park in retained
   `CG_ACTIVE` state forever.
-- **D5.8 — urgency / segment scheduling.**
+- **D5.8 — segment scheduling.**
   **Question.** Should scheduling advance one raw state transition at a time, or can a selected record run a
   bounded segment of same-owner work?
-  **Decision.** Closed: adopt protocol-defined segment policy. `High` uses bounded `BurstToMilestone`;
-  `Low` uses budgeted `OneReadyStep`.
+  **Decision.** Closed: adopt protocol-defined segment policy. `BurstToMilestone` runs a bounded burst;
+  `OneReadyStep` takes budgeted ready-step progress.
   **Reasoning / implication.** Raw `CR_*` / `CG_*` transitions are often too small to express useful
   scheduling pressure. A provider may legally own several consecutive actions before waiting on a peer or
   transport; yielding after every tiny transition would add avoidable latency. Segment policy determines
-  observable runtime behavior: high-urgency records can progress aggressively but only within max-step /
-  timeout bounds, so performance-critical work is fast without becoming an infinite blocker.
+  observable runtime behavior: performance-critical records can progress aggressively but only within
+  max-step / timeout bounds, so fast work does not become an infinite blocker.
   **Amended 2026-07-06.** Two shape changes (§2). (a) *Milestone = target state:* the former
   `CoordMilestone` enum carried protocol-specific vocabulary (`HelpInPlace` is ExpertShare language) in a
   shared enum. Replaced by `CoordSegmentStop{cr_target, cg_target}` — a burst stops when the record
@@ -768,7 +776,7 @@ The final extension contract for adding a coordination protocol is therefore:
 CoordTrigger     : when to ask, and which CoordType to raise
 RequestOP        : how to build/request-side interpret that protocol
 GrantOP          : how a provider checks, claims, proposes movement, finalizes, and drains
-CoordProtocol    : lifecycle + urgency segment metadata consumed by the substrate
+CoordProtocol    : lifecycle + segment metadata consumed by the substrate
 HostSignal       : optional device→host command(s) the protocol needs; host handler + completion mode (§5A)
 ```
 
