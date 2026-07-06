@@ -332,6 +332,11 @@ struct RuntimeConfig {
     uint32_t test_seg_stop_reason;  // 0 none, 1 target, 2 budget, 3 unready
     uint32_t test_seg_rearm;        // incremented on an unready-input exit (self re-arm)
     uint32_t test_seg_result_ready; // 1 = burst complete (host waits on this)
+    // Transport-intent probe (propose_transport / DirectWriteIntent). When set, test protocols
+    // propose DirectWriteIntent; the Grant daemon then transports via FencedPeerStore (device P2P +
+    // system fence) instead of the host-signal DMA, and increments the direct-transport counter.
+    uint32_t test_xport_direct;        // 1 = test protocols propose DirectWriteIntent
+    uint32_t test_xport_direct_count;  // device increments when the DirectWrite path runs
 #endif
 };
 

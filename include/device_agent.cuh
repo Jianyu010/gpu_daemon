@@ -142,6 +142,7 @@ public:
     void SeedLayerTest(const uint32_t pending[COORD_URGENCY_LEVELS]);  // layer-arbitration probe (Case 4)
     void RunSegmentProbe(uint32_t max_steps, uint32_t target,
                          uint32_t input_ready, bool reset_progress);  // segment-burst probe (Case 8)
+    void SetXportDirect(uint32_t val);   // arm test DirectWriteIntent proposal (propose_transport)
 #endif
     ExpertMapLocal*   GetDeviceEML()          const { return d_expMapLocal_; }
     float*            GetExpertMatricesBase() const { return d_matrices_; }

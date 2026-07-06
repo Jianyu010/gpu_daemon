@@ -137,6 +137,7 @@ public:
     void SeedLayerTest(int logical_id, const uint32_t pending[COORD_URGENCY_LEVELS]);
     void RunSegmentProbe(int logical_id, uint32_t max_steps, uint32_t target,
                          uint32_t input_ready, bool reset_progress);
+    void SetXportDirect(uint32_t val);   // broadcast: arm/disarm test DirectWriteIntent proposal
 #endif
 
     // Read back PipelineDescriptor fields (pinned-mapped, host-readable) for a

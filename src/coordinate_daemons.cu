@@ -1189,6 +1189,42 @@ __device__ void FulfillFinalizeDispatch(CoordGrant& grant, CoordRequest& req, ui
     }
 }
 
+// Substrate transport primitive (D5.6): a device-side peer store followed by a system-scope
+// fence — the DirectWriteIntent execution path (no host round-trip). dst may be peer memory
+// (P2P). Word-granular for the small coordination payloads exercised here; large expert-weight
+// transport needs a parallel copy kernel (5b).
+__device__ void FencedPeerStore(void* dst, const void* src, uint64_t bytes)
+{
+    uint64_t words = bytes / sizeof(uint32_t);
+    uint32_t* d = reinterpret_cast<uint32_t*>(dst);
+    const uint32_t* s = reinterpret_cast<const uint32_t*>(src);
+    for (uint64_t i = 0; i < words; i++) d[i] = s[i];
+    __threadfence_system();
+}
+
+// DirectWriteIntent transport: the provider writes straight into the claim-reserved destination
+// via FencedPeerStore, then advances the state machine. Transport admission is the claim-reserved
+// swap slot (never a data-plane ledger). For the synthetic test protocols the xfer block is empty
+// (0 bytes); a small P2P cookie into the requester's record proves the peer store + fence landed.
+__device__ void CoordDirectTransport(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
+{
+    if (grant.xfer.bytes > 0u && grant.xfer.dst != nullptr && grant.xfer.src != nullptr) {
+        FencedPeerStore(grant.xfer.dst, grant.xfer.src, grant.xfer.bytes);
+    }
+#ifdef TAPID_TEST_COORD
+    uint32_t cookie  = 0x00D12EC7u;   // "direct" marker
+    uint32_t req_dev = grant.requester_device_id;
+    if (req_dev < (uint32_t)N_DEVICES && grant.cr_slot_idx < CR_QUEUE_CAPACITY) {
+        CoordRequest& peer_req = d_config.peer_crq[req_dev]->slots[grant.cr_slot_idx];
+        FencedPeerStore(&peer_req.user[1], &cookie, sizeof(uint32_t));  // P2P store into requester
+    }
+    if (d_config.rt_cfg != nullptr) d_config.rt_cfg->test_xport_direct_count++;
+#endif
+    printf("[CoordGrantTracker gpu%u] DirectWriteIntent transport (type %u)\n",
+        d_config.self_device_id, (uint32_t)grant.type);
+    FulfillFinalizeDispatch(grant, req, swap_slot);
+}
+
 __device__ HostSignalRef EmitHostSignal(uint32_t signal_id, const void*, uint32_t)
 {
     HostSignalRef bad{0xFFFFu, 0u};
@@ -1370,13 +1406,26 @@ __device__ void CoordGrantTracker()
                     }
                     // else: still idle — wait for requester to confirm
                 } else if (gs == CG_GRANTED) {
-                    // Gate memcpy on idle check; abort before the blocking wait if busy.
+                    // Gate transport on idle check; abort before the blocking wait if busy.
                     if (IsProviderBusy()) {
                         CoordGrantStatus expected = CG_GRANTED;
                         grant.status.compare_exchange_strong(expected, CG_ABORTED,
                             cuda::memory_order_acq_rel, cuda::memory_order_acquire);
                     } else {
-                        TriggerHostAction(grant, req, req_dev, swap_slot);
+                        // Consult GrantOP.propose_transport (D5.6): DirectWriteIntent executes via
+                        // the device peer store (FencedPeerStore); TransportAction goes through the
+                        // registered host-signal DMA. ExpertShare proposes host-action.
+                        uint32_t gidx = (uint32_t)grant.type;
+                        bool direct = false;
+                        if (gidx < MAX_COORD_TYPE && g_grant_op_available[gidx] != 0u &&
+                            g_grant_ops[gidx].propose_transport != nullptr) {
+                            direct = g_grant_ops[gidx].propose_transport(&grant, &req);
+                        }
+                        if (direct) {
+                            CoordDirectTransport(grant, req, swap_slot);
+                        } else {
+                            TriggerHostAction(grant, req, req_dev, swap_slot);
+                        }
                     }
                 } else if (gs == CG_ABORTED) {
                     CoordAbortHandler(grant, req, swap_slot);
@@ -1481,9 +1530,13 @@ __device__ bool ExpertShareRetractDrainLeaf(CoordGrant* grant)
     return ShouldRun();
 }
 
+// ExpertShare proposes the host-mediated TransportAction (cudaMemcpyPeerAsync of the weight
+// matrix): device-direct writes of 256 MB need a parallel copy kernel (5b), not a daemon leaf.
+__device__ bool ProposeTransportHostAction(CoordGrant*, CoordRequest*) { return false; }
+
 REGISTER_REQUEST_OP(ExpertShareReq, CoordType::ExpertShare, nullptr, nullptr, nullptr);
 REGISTER_GRANT_OP(ExpertShareGrant, CoordType::ExpertShare,
-                  CoordSwapCanTake, CoordSwapClaim, nullptr,
+                  CoordSwapCanTake, CoordSwapClaim, ProposeTransportHostAction,
                   ExpertShareFinalizeLeaf, ExpertShareRetractDrainLeaf);
 REGISTER_COORD_PROTOCOL(ExpertShareProto, CoordType::ExpertShare, (CoordProtocol{
     CoordLifecycle::Persistent,
@@ -1512,9 +1565,16 @@ __device__ void TestEchoFinalizeLeaf(CoordGrant* grant, CoordRequest* req, uint3
 
 __device__ bool TestEchoRetractDrainLeaf(CoordGrant*) { return true; }
 
+// Test protocols propose DirectWriteIntent when the host arms test_xport_direct, so the probe can
+// exercise the device peer-store transport path (their synthetic xfer is empty, so it's cheap).
+__device__ bool TestProposeTransport(CoordGrant*, CoordRequest*)
+{
+    return d_config.rt_cfg != nullptr && d_config.rt_cfg->test_xport_direct != 0u;
+}
+
 #define TAPID_REGISTER_TEST_COORD(tag, type, lifecycle_val)                                  \
     REGISTER_REQUEST_OP(tag##Req, type, nullptr, nullptr, nullptr);                          \
-    REGISTER_GRANT_OP(tag##Grant, type, CoordSwapCanTake, CoordSwapClaim, nullptr,           \
+    REGISTER_GRANT_OP(tag##Grant, type, CoordSwapCanTake, CoordSwapClaim, TestProposeTransport, \
                       TestEchoFinalizeLeaf, TestEchoRetractDrainLeaf);                       \
     REGISTER_COORD_PROTOCOL(tag##Proto, type, (CoordProtocol{                                \
         lifecycle_val,                                                                       \

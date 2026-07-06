@@ -3,7 +3,7 @@
 // Usage: ./coord_registry_runner <gpu0> ... <gpuN> [--all | --case <name>]
 // Cases: testecho-persistent-lifecycle, oneshot-echo-reclaim, same-type-contention,
 //        host-signal-and-aba, layer-arbitration, segment-stop-and-unready-rearm,
-//        mixed-runtime-control  (aliases: testecho-lifecycle -> testecho-persistent-lifecycle)
+//        expertshare-full-house, direct-write-transport, mixed-runtime-control  (aliases: testecho-lifecycle -> testecho-persistent-lifecycle)
 //
 // What it proves (the multi-party, multi-stage state machine):
 //   EMPTY --requester--> PENDING --provider(peer)--> CLAIMED --requester--> GRANTED
@@ -677,6 +677,65 @@ bool RunExpertShareFullHouse(HostScheduler& scheduler) {
     return pass;
 }
 
+// -----------------------------------------------------------------------
+// Case: direct-write-transport
+// Exercise GrantOP.propose_transport + the DirectWriteIntent path. Arm test protocols to propose
+// DirectWriteIntent, inject a TestEcho, and assert the migration goes through CoordDirectTransport
+// (device FencedPeerStore + system fence) instead of the host-signal DMA: the direct-transport
+// counter advances and the provider's P2P cookie lands in the requester's record.
+// -----------------------------------------------------------------------
+bool RunDirectWriteTransport(HostScheduler& scheduler) {
+    constexpr uint32_t kSlowPollNs = 5'000'000u;
+    scheduler.update_config(ConfigField::NanosleepPollDelayNs, kSlowPollNs,
+                            std::chrono::milliseconds(2000));
+    scheduler.SetXportDirect(1u);   // test protocols now propose DirectWriteIntent
+
+    constexpr uint32_t kDirectCookie = 0x00D12EC7u;   // written by CoordDirectTransport into user[1]
+    CoordRequestQueue pre{};
+    scheduler.ReadAgentCRQ(0, pre);
+    uint32_t slot = pre.tail.load(cuda::memory_order_relaxed) % CR_QUEUE_CAPACITY;
+    std::cout << "[CoordRegistry] Injecting TestEcho with DirectWriteIntent armed...\n";
+    scheduler.InjectTestCoord(0, CoordType::TestEcho, 0u);
+
+    bool saw_fulfilled = false;
+    uint32_t provider = UINT32_MAX, user1 = 0;
+    CoordRequestQueue q{};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+        scheduler.ReadAgentCRQ(0, q);
+        const CoordRequest& r = q.slots[slot];
+        CoordStatus st = r.status.load(cuda::memory_order_relaxed);
+        if (st >= CR_FULFILLED && st <= CR_STALED) saw_fulfilled = true;
+        if (r.provider_device_id < N_DEVICES && r.provider_device_id != 0u && provider == UINT32_MAX)
+            provider = r.provider_device_id;
+        if (r.user[1] != 0u) user1 = r.user[1];
+        if (saw_fulfilled && user1 != 0u && provider != UINT32_MAX) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::cout << "[CoordRegistry] provider=" << provider << " user1=0x" << std::hex << user1
+              << std::dec << " direct_count(read below)\n";
+
+    uint32_t total_direct = 0;
+    for (int d = 0; d < (int)N_DEVICES; d++)
+        total_direct += scheduler.ReadAgentRtCfg(d).test_xport_direct_count;
+
+    scheduler.SetXportDirect(0u);   // restore host-action transport for following cases
+
+    bool pass = true;
+    auto check = [&](const char* what, bool ok) {
+        std::cout << "[CoordRegistry] " << what << " " << (ok ? "PASS" : "FAIL") << "\n";
+        pass = pass && ok;
+    };
+
+    check("a peer provider migrated it", provider != UINT32_MAX && provider != 0);
+    check("request reached CR_FULFILLED via DirectWriteIntent", saw_fulfilled);
+    check("propose_transport routed to DirectWrite (direct-transport counter advanced)",
+          total_direct > 0u);
+    check("FencedPeerStore P2P cookie landed in the requester record", user1 == kDirectCookie);
+
+    return pass;
+}
+
 bool RunMixedRuntimeControl(HostScheduler& scheduler) {
     bool pass = true;
     auto check = [&](const char* what, bool ok) {
@@ -725,6 +784,7 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
     if (name == "layer-arbitration") return RunLayerArbitration(scheduler);
     if (name == "segment-stop-and-unready-rearm") return RunSegmentStopAndUnreadyRearm(scheduler);
     if (name == "expertshare-full-house") return RunExpertShareFullHouse(scheduler);
+    if (name == "direct-write-transport") return RunDirectWriteTransport(scheduler);
     if (name == "mixed-runtime-control") return RunMixedRuntimeControl(scheduler);
     std::cerr << "[coord-e2e] Unknown case: " << name << std::endl;
     return false;
@@ -734,7 +794,7 @@ constexpr const char* kAllCases[] = {
     "testecho-persistent-lifecycle", "oneshot-echo-reclaim",
     "same-type-contention", "host-signal-and-aba", "layer-arbitration",
     "segment-stop-and-unready-rearm", "expertshare-full-house",
-    "mixed-runtime-control" };
+    "direct-write-transport", "mixed-runtime-control" };
 
 }  // namespace
 

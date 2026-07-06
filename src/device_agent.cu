@@ -262,6 +262,13 @@ void DeviceAgent::SeedLayerTest(const uint32_t pending[COORD_URGENCY_LEVELS])
                           COORD_URGENCY_LEVELS * sizeof(uint32_t), cudaMemcpyHostToDevice));
 }
 
+void DeviceAgent::SetXportDirect(uint32_t val)
+{
+    cudaSetDevice(gpu_);
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_xport_direct, &val,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
+
 void DeviceAgent::RunSegmentProbe(uint32_t max_steps, uint32_t target,
                                  uint32_t input_ready, bool reset_progress)
 {
@@ -838,6 +845,8 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.test_seg_stop_reason        = 0u;
         h_rt.test_seg_rearm              = 0u;
         h_rt.test_seg_result_ready       = 0u;
+        h_rt.test_xport_direct           = 0u;
+        h_rt.test_xport_direct_count     = 0u;
 #endif
         CUDA_CHECK(cudaMemcpy(d_rt_cfg_, &h_rt, sizeof(RuntimeConfig), cudaMemcpyHostToDevice));
     }

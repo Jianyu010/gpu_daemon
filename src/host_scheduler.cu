@@ -599,6 +599,11 @@ void HostScheduler::RunSegmentProbe(int logical_id, uint32_t max_steps, uint32_t
 {
     agents_[logical_id]->RunSegmentProbe(max_steps, target, input_ready, reset_progress);
 }
+
+void HostScheduler::SetXportDirect(uint32_t val)
+{
+    for (int i = 0; i < (int)N_DEVICES; i++) agents_[i]->SetXportDirect(val);
+}
 #endif
 
 void HostScheduler::ReadAgentPipeline(int logical_id, uint32_t* version,
