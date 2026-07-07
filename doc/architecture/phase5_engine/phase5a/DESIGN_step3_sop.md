@@ -358,10 +358,10 @@ File-level edits, test commands, and implementation-only error behavior live in
   tokens** have completed Recombine (a per-`DataBlock` "all rows `B_READY`" fire is *wrong* — a recombine
   output block holds partial/mixed sequences). The MoE returns are token-shuffled, so restoring
   per-sequence order is an **attention-layer concern**. Split by the substrate-vs-realization rule:
-  - **5a prepares the substrate + SOP capability (inert):** the per-token `ContribCount{expected, arrived}`
-    sidecar (Step 1), and the SOP hooks `CombineRule` / `ReadyEmitSelector` / gather-scatter +
-    `OutputPcPolicy {DefaultNext, RecirculateCurrent}` (this step). These freeze so 5b adds no core
-    fields.
+  - **5a prepares the substrate + SOP capability:** the per-token `ContribCount{expected, arrived}`
+    sidecar plus reset/arrive/ready primitive (Step 1), and the SOP hooks `CombineRule` /
+    `ReadyEmitSelector` / gather-scatter + `OutputPcPolicy {DefaultNext, RecirculateCurrent}` (this step).
+    These freeze so 5b adds no core fields; 5b still sets `expected` and supplies the running client.
   - **5b writes the running Attention re-batch SOP** (regroup-recirculate; design in
     [../phase5b/README.md](../phase5b/README.md)).
   **5a does not run it:** the MoE layer is verified by **injecting independent post-attention token

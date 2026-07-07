@@ -1939,9 +1939,9 @@ __device__ void JobIssuer()
                         sop_hook = SelectTileHook(sop->fetch, sop->fanout);
                         if (sop_hook == TileHookId::Unavailable ||
                             sop->handler != JobHandlerMode::WORKER) {
-                            // Reserved capability (GatherByKeyWindow / BulkByDevice /
-                            // LocalScatter / HOST executor): explicit deferred result,
-                            // never silent success (D3.4 / D3.7; bodies land in 5b).
+                            // Reserved capability (unavailable hook pair such as
+                            // GatherByKeyWindow+LocalScatter, or HOST executor): explicit
+                            // deferred result, never silent success (D3.4 / D3.7).
                             printf("[gpu%u] SOP for node_kind %u uses a reserved 5a capability "
                                    "(fetch/fanout/handler) — not runnable in this slice\n",
                                    d_config.self_device_id, (uint32_t)frontier.step.node_kind);

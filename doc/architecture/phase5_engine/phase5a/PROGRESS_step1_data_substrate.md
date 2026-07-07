@@ -69,9 +69,10 @@ D1.15 reshaped (2026-06-25): the combine mechanism is **Recombine**. Two parts:
 - **retention machinery NOT added** (dropped): `BlockRole::Join`, `RetainPolicy`,
   `JoinMeta`-as-retained-accumulator, `join_meta`/`n_join_meta`/`retain_policy`, join-meta arenas,
   `B_RESERVED`/`B_JOINING`, `join_epoch`;
-- **per-token counter RESERVED (Step-1 ABI, inert):** `ContribCount{expected, arrived}`
-  struct + `DataBlock.contrib_count` field + per-pool arena, row-parallel (length = `n_rows_meta`); wired+run
-  by the phase-5b Attention re-batch SOP. This was absent from shipped v1 and is now present as R2.
+- **per-token counter RESERVED (Step-1 ABI):** `ContribCount{expected, arrived}`
+  struct + `DataBlock.contrib_count` field + per-pool arena, row-parallel (length = `n_rows_meta`).
+  The 5a reset/arrive/ready primitive is live; `expected` population and the phase-5b Attention re-batch
+  consumer remain client work. This was absent from shipped v1 and is now present as R2.
 - `n_rows_meta` covers `DestRoute`/`TokenId`/`ContribCount` (all row-parallel);
 - Recombine (Step 3/8) sums contributions into an ordinary `B_FILLING` accumulator published `B_READY` on
   scoreboard completion (`finished == expected`, M3). Per-sequence re-batch is phase 5b (D3.6).
@@ -107,10 +108,10 @@ was publickey-denied).
 - [x] **D1.15 — retention dropped:** `BlockRole` stays `{Source, Sink, Scratch, Pinned}` — no `Join`, no `RetainPolicy`.
 - [x] Add `BlockRef` (`device_id, pool_id, dblock_id, row_id, slot_epoch`) + `DestRoute` (`batch_id, dest: BlockRef, expert_id, kv_loc`) — travelling logical slot sidecar resolved by substrate.
 - [x] Add `TokenId` struct (`seq_id, pos`) — logical identity side array; `seq_id` is globally unique.
-- [x] **D1.15 — reserve `ContribCount{expected, arrived}` struct (inert)** — per-token Recombine counter. **Reclassified 2026-07-07:** the arena + atomic-arrive + threshold-read is a **5a substrate** mechanism (pull-forward below); only `expected`-population + the Recombine SOP that consumes it are **5b**.
+- [x] **D1.15 — reserve `ContribCount{expected, arrived}` struct** — per-token Recombine counter. **Reclassified 2026-07-07:** the arena + atomic-arrive + threshold-read is a **5a substrate** mechanism (pull-forward below); only `expected`-population + the Recombine SOP that consumes it are **5b**.
 - [x] **(5a substrate, LANDED 2026-07-07)** `ContribCount` runtime **arrive/read primitive** + synthetic gate: per-row atomic `arrived++` (4-byte packed-CAS, preserves `expected`), threshold-vs-`expected` read (atomic acquire), arena zero-init at claim (`SubstrateContribReset`/`SubstrateContribArrive`/`SubstrateContribReady` in [data_substrate.cuh](../../../../include/data_substrate.cuh); gate in [datablock_test.cu](../../../../tests/datablock_test.cu), GPU-verified L20X-4 16/16). Protocol-agnostic; no routing knowledge. (`expected`-population + Recombine consumer stay 5b — see phase5b §0.)
 - [x] Define `DataBlock` (fields per design §2); add arena descriptor fields (`pool_id`, `dblock_id`, `matrix_offset_bytes`, `token_col_cap`, `slot_epoch`), `token_id` ptr, and `n_rows_meta`; keep legacy `func_type`/`directive_type`/`request_id`.
-- [x] **D1.15 — add `DataBlock.contrib_count` (`ContribCount*`, `nullptr` until 5b)**, row-parallel; `n_rows_meta` covers it. No `join_meta`/`n_join_meta`/`retain_policy` (retention dropped).
+- [x] **D1.15 — add `DataBlock.contrib_count` (`ContribCount*`)**, row-parallel; `n_rows_meta` covers it. No `join_meta`/`n_join_meta`/`retain_policy` (retention dropped). 5a owns reset/arrive/ready; 5b owns `expected` and the consumer.
 - [x] Add substrate address resolver helpers: `ResolveBlockMeta(BlockRef)`, `ResolveBlockMatrix(BlockRef)`, `ResolveRowPtr(BlockRef, col)`.
 - [x] Remove `TokenInBuffer` / `TokenOutBuffer`; update `ScoreBoard.input/output` → `DataBlock*`.
 - [x] Reserve substrate ABI structs in `buffer_types.cuh`: `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`, `ExpertLocationEntry` / `ExpertLocationMap` (no loader or migration behavior in this step).
@@ -225,9 +226,10 @@ Source-complete; Gate 0/1/2/3 live verification green on 2026-06-29.
 - [x] **R1 — `BackRoute`→`DestRoute` rename** (`back_route`→`dest_route`, field `home`→`dest`). All sites:
       buffer_types, device_config, device_agent.cuh/.cu, host_scheduler, datablock_test. Pure rename, layout
       unchanged. Verification recorded by Gate 0/1/2 below.
-- [x] **R2 — `ContribCount{expected,arrived}` ABI** (D1.15, inert): struct + `DataBlock.contrib_count` +
+- [x] **R2 — `ContribCount{expected,arrived}` ABI** (D1.15): struct + `DataBlock.contrib_count` +
       per-pool arenas (`term_in_contrib`/`work_contrib`) alloc/zero/wired; members+getters on DeviceAgent;
-      cfg wiring. No retained join-meta.
+      cfg wiring; reset/arrive/ready primitive landed. No retained join-meta. `expected` population and
+      Recombine consumption remain 5b.
 - [x] **R3 — `valid` occupancy sidecar** (inert): `DataBlock.valid` (`uint8_t*`) + `work_valid` arena
       (work pool only, byte-per-row) alloc/zero/wired.
 - [x] **R4 — `MoveRow` + sidecar registry** (core): `SubstrateMoveRow` in
@@ -266,7 +268,8 @@ Architectural decisions and D-numbered rationale live only in
   claim mechanism only. If a change here needs JobIssuer logic edits beyond field renames, stop and
   re-scope.
 - D1.15 reshaped (2026-06-25): retention machinery is dropped (no Join/RetainPolicy/B_RESERVED), but the
-  per-token `ContribCount` counter is **reserved** Step-1 ABI (inert); the phase-5b re-batch SOP wires+runs it.
+  per-token `ContribCount` counter is **reserved** Step-1 ABI. 5a owns the arena plus reset/arrive/ready;
+  phase-5b sets `expected` and runs the re-batch consumer.
 - Weight/map additions in this doc are substrate ABI reservations unless the checklist says otherwise.
   Loader, adapter manifest, real expert migration rewiring, and dispatch-plan population land in their
   later phase/step gates.

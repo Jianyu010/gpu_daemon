@@ -576,7 +576,7 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemset(d_term_in_dest_route_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(DestRoute)));
     CUDA_CHECK(cudaMalloc(&d_term_in_tokenid_,  N_TERMINAL * N_BATCH_ROW * sizeof(TokenId)));
     CUDA_CHECK(cudaMemset(d_term_in_tokenid_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(TokenId)));
-    CUDA_CHECK(cudaMalloc(&d_term_in_contrib_, N_TERMINAL * N_BATCH_ROW * sizeof(ContribCount)));   // R2 (inert)
+    CUDA_CHECK(cudaMalloc(&d_term_in_contrib_, N_TERMINAL * N_BATCH_ROW * sizeof(ContribCount)));   // R2 arena
     CUDA_CHECK(cudaMemset(d_term_in_contrib_, 0, N_TERMINAL * N_BATCH_ROW * sizeof(ContribCount)));
     // R5: point each term_in descriptor at its slice of the terminal sidecar arenas (was unwired in v1).
     for (int i = 0; i < (int)N_TERMINAL; i++) {
@@ -766,7 +766,7 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemset(d_work_dest_route_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(DestRoute)));
     CUDA_CHECK(cudaMalloc(&d_work_tokenid_,  N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(TokenId)));
     CUDA_CHECK(cudaMemset(d_work_tokenid_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(TokenId)));
-    CUDA_CHECK(cudaMalloc(&d_work_contrib_, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(ContribCount)));   // R2 (inert)
+    CUDA_CHECK(cudaMalloc(&d_work_contrib_, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(ContribCount)));   // R2 arena
     CUDA_CHECK(cudaMemset(d_work_contrib_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(ContribCount)));
     CUDA_CHECK(cudaMalloc(&d_work_valid_, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(uint8_t)));           // R3
     CUDA_CHECK(cudaMemset(d_work_valid_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(uint8_t)));

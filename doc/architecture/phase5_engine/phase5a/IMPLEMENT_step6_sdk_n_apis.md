@@ -23,7 +23,7 @@ This document is intentionally mutable: it names files, migration order, tests, 
 > to finish WorkerOP: public `tapid/worker_op.cuh`, real `REGISTER_WORKER_OP` dogfood by FFN bodies,
 > WorkerOP author-boundary lint, and a focused WorkerOP SDK test. These passed Docker compile/source gates
 > and L20X-4 GPU verification through Step 4. This does **not** complete full Step 6: model loading,
-> layer-shape templates, coordination SDK, runtime API facade, and `sdk-test` remain unchecked.
+> layer-shape templates, public runtime API facade, `dump_config`, and `sdk-test` remain unchecked.
 >
 > **Step 4.5 inserted before this step (2026-07-04):** the two-wheel E2E harness + 5b gate-zero movement
 > slice ([DESIGN_step4p5_two_wheel_e2e.md](DESIGN_step4p5_two_wheel_e2e.md)) runs between Step 4 and

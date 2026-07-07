@@ -120,10 +120,10 @@ struct DeviceConfig {
     // Sidecar arenas (per pool) — row-parallel to matrix; reserved Step 1, populated Step 8.
     DestRoute*         term_in_dest_route;
     TokenId*           term_in_tokenid;
-    ContribCount*      term_in_contrib;     // R2: per-row Recombine counter arena (terminal pool); inert until 5b
+    ContribCount*      term_in_contrib;     // R2: per-row Recombine counter arena; 5a primitive live, 5b owns expected/consumer
     DestRoute*         work_dest_route;
     TokenId*           work_tokenid;
-    ContribCount*      work_contrib;        // R2: per-row Recombine counter arena (work pool); inert until 5b
+    ContribCount*      work_contrib;        // R2: per-row Recombine counter arena; 5a primitive live, 5b owns expected/consumer
     uint8_t*           work_valid;          // R3: per-row occupancy arena (work pool only); byte-per-row; inert until 5b
 
     // Phase 5a Step 2 exact work-pool budget. Counts claimable work slabs not held

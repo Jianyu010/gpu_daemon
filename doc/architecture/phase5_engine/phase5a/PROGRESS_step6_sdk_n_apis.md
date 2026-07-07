@@ -140,7 +140,9 @@ Step-4 companion scope:
 - [ ] Split-decomposition guard: a split `Router -> Dispatch` layer-shape template has its own
       body+demand pair; it cannot reuse a fused route-then-write template budget.
 - [ ] Deployment layout is load-time declared in program/SOP/deployment metadata, not auto-detected.
-- [ ] `enable_coord`, `disable_coord`, and `update_coord_params` update the enabled-coordination table.
+- [x] `HostScheduler::enable_coord`, `disable_coord`, and `update_coord_params` update the
+  enabled-coordination table as the Step-5 control slice. The public `TapidRuntime` facade that exposes this
+  to users remains Step-6 work.
 - [x] `update_config` remains distinct from compile-time config and updates live `RuntimeConfig` fields.
 - [ ] `dump_config` read-only introspection (2026-07-06, DESIGN §3.6/D6.13): compile-time caps + registered
   vocabulary by name + live enabled slots/params/generations + `RuntimeConfig` values + version stamp.
@@ -152,8 +154,9 @@ Step-4 companion scope:
 - [x] Step-3 source gate rejects the new developer SOP TUs if they include private core headers
   (`scheduler_daemons.cuh`,
   `coordinate_daemons.cuh`, queue/scoreboard/pool internals).
-- [x] SDK headers expose opaque contexts, descriptors, enums, helpers, and macros only for the Step-4
-      Computation SDK slice (`tapid/worker_op.cuh`); full Step-6 coordination/layer-shape/API headers remain.
+- [x] SDK headers expose opaque contexts, descriptors, enums, helpers, and macros for the landed
+      registration slices (`tapid/sop.cuh`, `tapid/worker_op.cuh`, `tapid/coordination.cuh`). Layer-shape
+      headers and the public runtime API facade remain Step 6.
 - [ ] Runtime APIs cannot create new device leaves; they can only select compiled vocabulary.
 
 ### H. Tests
