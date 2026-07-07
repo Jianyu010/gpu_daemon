@@ -70,6 +70,80 @@ __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
     blk->status.store(B_CLEANED, cuda::memory_order_release);
 }
 
+// ---- Step 1 substrate pull-forward (2026-07-07): ContribCount arrive/read primitive ----
+//
+// `ContribCount{expected, arrived}` is a Step-1 ABI reservation (R2/D1.15): a per-row
+// (per-token) Recombine completion counter — token done <=> arrived == expected. The
+// ARENA + per-pool wiring already landed (R2); what was missing is the protocol-agnostic
+// ATOMIC ARRIVE + THRESHOLD READ primitive so a 5b client (Recombine SOP) can drop in
+// without touching Step-1 fields. Pure substrate: no routing knowledge, no kernel.
+//
+// Split (DESIGN_step1 §"Substrate seam reclassified into 5a scope"):
+//   * 5a substrate (this): arena + atomic arrive + threshold read + zero-init at claim.
+//   * 5b client: setting `expected` = routing fan-in count; the Recombine SOP consumer.
+//
+// Atomicity note: ContribCount is a 4-byte struct {uint16_t expected; uint16_t arrived;}.
+// libcu++ in CUDA 12.3 rejects cuda::atomic_ref on 1/2-byte types, so the atomic arrive
+// bumps just the `arrived` field via a 4-byte CAS on the packed word (preserves `expected`).
+// Multiple producers may arrive concurrently; exactly the producer that observes
+// arrived == expected is the "last writer" responsible for any downstream emit
+// (last-writer-wins, no remote RMW). `expected`-population stays 5b.
+static_assert(sizeof(ContribCount) == 4u, "ContribCount must be 4 bytes for the packed CAS");
+
+// Zero-init the per-row ContribCount arena for the live row range. Call at claim time
+// (single-writer; no atomic) so a stale counter from a prior slab life cannot corrupt
+// the arrival math. Idempotent over null/inert blocks; bounds n_rows to n_rows_meta.
+__host__ __device__ inline void SubstrateContribReset(DataBlock* blk, uint32_t n_rows)
+{
+    if (blk == nullptr || blk->contrib_count == nullptr) return;
+    const uint32_t n = (n_rows <= blk->n_rows_meta) ? n_rows : blk->n_rows_meta;
+    for (uint32_t r = 0; r < n; r++) {
+        blk->contrib_count[r] = ContribCount{0u, 0u};
+    }
+}
+
+// Atomic arrive: increment the per-row `arrived` counter, return the POST-increment value.
+// Device-only (host has no concurrent producers in the 5a slice). Bounded by n_rows_meta.
+__device__ inline uint16_t SubstrateContribArrive(DataBlock* blk, uint32_t row)
+{
+    if (blk == nullptr || blk->contrib_count == nullptr || row >= blk->n_rows_meta) return 0u;
+    uint32_t* packed_ptr = reinterpret_cast<uint32_t*>(&blk->contrib_count[row]);
+    cuda::atomic_ref<uint32_t, cuda::thread_scope_device> packed(*packed_ptr);
+    union Pack { uint32_t w; ContribCount cc; };
+    uint32_t prev = packed.load(cuda::memory_order_acquire);
+    uint16_t new_arrived;
+    do {
+        Pack p; p.w = prev;
+        p.cc.arrived = (uint16_t)(p.cc.arrived + 1u);
+        new_arrived = p.cc.arrived;
+        if (packed.compare_exchange_weak(prev, p.w,
+                cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+            break;
+        }
+        // prev refreshed by the CAS failure; retry.
+    } while (true);
+    return new_arrived;
+}
+
+// Threshold read: token ready <=> expected != 0 && arrived >= expected. Atomic acquire
+// on the 4-byte packed word so a concurrent producer's release-store is observed before
+// the read; the load returns a consistent {expected, arrived} snapshot. `expected` is a
+// single-writer field (5b client).
+__host__ __device__ inline bool SubstrateContribReady(DataBlock* blk, uint32_t row)
+{
+    if (blk == nullptr || blk->contrib_count == nullptr || row >= blk->n_rows_meta) return false;
+#ifdef __CUDA_ARCH__
+    uint32_t* packed_ptr = reinterpret_cast<uint32_t*>(&blk->contrib_count[row]);
+    cuda::atomic_ref<uint32_t, cuda::thread_scope_device> packed(*packed_ptr);
+    union Pack { uint32_t w; ContribCount cc; };
+    Pack p; p.w = packed.load(cuda::memory_order_acquire);
+    return p.cc.expected != 0u && p.cc.arrived >= p.cc.expected;
+#else
+    ContribCount cc = blk->contrib_count[row];
+    return cc.expected != 0u && cc.arrived >= cc.expected;
+#endif
+}
+
 // Copy matrix row spos->dpos (stride token_col_cap) + each registered sidecar under one index. Null
 // sidecar bases are skipped (Legacy/inert blocks). Caller owns dense-prefix bookkeeping after a pack
 // (dst.token_row_n = dst.count = popcount(src.valid)).
