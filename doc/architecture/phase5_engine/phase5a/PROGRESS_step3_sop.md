@@ -66,14 +66,14 @@ probes) and is pulled into 5a scope; only the client/kernel half stays 5b.
 
 | Seam | 5a substrate (pull-forward) | 5b client (stays) |
 |---|---|---|
-| **`PINNED` held-source lifetime** | **entire item** — work-pool block **lease held across firings** is a pure buffer-substrate primitive (no kernel), gated by `ValidateSopEnvelope`. Lands in 5a with a synthetic lease/lifetime/release gate (today `n_pinned>0` is rejected). | *(none)* |
+| **`PINNED` held-source lifetime** | **LANDED (2026-07-07)** — work-pool block **lease held across firings** is a pure buffer-substrate primitive (no kernel). `SubstrateClaimPinned`/`SubstrateReleasePinned` in [data_substrate.cuh](../../../../include/data_substrate.cuh); per-pc registry `g_pinned_sources` + `OpenPinnedSource` (idempotent — same pc → reuse, no re-claim) / `ClosePinnedSource` / `FindPinnedSource` in [scheduler_daemons.cu](../../../../src/scheduler_daemons.cu); JobIssuer wired to open at SOP issue with `n_pinned>0`. `ValidateSopEnvelope` no longer rejects `n_pinned>0`. Synthetic gate `PinnedLeaseUnit` (sop_test B8/B9/B10): claim 2 slabs → 2nd Open reuses same slot+slabs (no re-charge) → Close releases slabs + returns budget. GPU-verified on L20X-4 (30/30). | *(none)* |
 | **`ReadyEmitSelector`** | the selector **hook machinery** + per-seq cohort tracking (`TokenId.seq_rows`) — **mostly landed via the movement gate (#34, 2026-07-05)**; this is a **doc-reconcile**, not a new build. | a real per-sequence combine client that needs partial/per-sequence emit |
 | **Fan-out** | **`out_mode` wrapper stamping + `LocalScatter` local per-key scatter** — uses the existing `FencedPeerStore` movement primitive; 5a-testable locally. | **`BulkByDevice` cross-device dispatch + destination-claim protocol** (pre-claim reception blocks, per-device bulk send) — the MoE dispatch client |
 
-5a pull-forward items (pending):
-- [ ] **(5a substrate, 2026-07-07)** `PINNED` held-source lease lifetime + synthetic gate (claim → hold across ≥2 firings → release), replacing the current `n_pinned>0` rejection.
-- [ ] **(5a substrate, 2026-07-07)** `LocalScatter` local per-key scatter path + `out_mode` wrapper stamping over `FencedPeerStore` (local destinations only; cross-device `BulkByDevice` stays 5b).
-- [ ] **(doc-reconcile, 2026-07-07)** `ReadyEmitSelector` — reconcile this doc against #34 (movement-gate per-seq cohort emit already landed); mark the hook machinery 5a-present, leave only the combine client 5b.
+5a pull-forward items:
+- [x] **(5a substrate, LANDED 2026-07-07)** `PINNED` held-source lease lifetime + synthetic gate (claim → hold across ≥2 firings → release), replacing the former `n_pinned>0` rejection. Substrate primitive + per-pc registry + JobIssuer open/reuse + `ValidateSopEnvelope` acceptance. Gate: sop_test B8/B9/B10 (L20X-4 30/30).
+- [ ] **(5a substrate, pending)** `LocalScatter` local per-key scatter path + `out_mode` wrapper stamping over `FencedPeerStore` (local destinations only; cross-device `BulkByDevice` stays 5b).
+- [ ] **(doc-reconcile, pending)** `ReadyEmitSelector` — reconcile this doc against #34 (movement-gate per-seq cohort emit already landed); mark the hook machinery 5a-present, leave only the combine client 5b.
 
 The 5b client halves are tracked in phase5b [PROGRESS_moe_dispatch_combine.md](../phase5b/PROGRESS_moe_dispatch_combine.md) §0.
 

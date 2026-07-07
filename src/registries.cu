@@ -117,10 +117,12 @@ bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose)
         if (verbose) printf("[tapid] REGISTER_SOP %s: JobHandlerMode::HOST is reserved (D3.7; 5a runs WORKER only)\n", name);
         return false;
     }
-    if (s.n_pinned != 0u) {
-        if (verbose) printf("[tapid] REGISTER_SOP %s: n_pinned>0 is reserved in the 5a slice (held-source lifetime lands with the residual client)\n", name);
-        return false;
-    }
+    // n_pinned: was reserved (rejected) in the 5a slice before the PINNED held-source
+    // lease substrate landed (2026-07-07). The substrate primitive
+    // (SubstrateClaimPinned/SubstrateReleasePinned in data_substrate.cuh) + the per-pc
+    // registry (OpenPinnedSource/ClosePinnedSource in scheduler_daemons.cu) now support
+    // it; n_pinned>0 is accepted here and counted in the block-set cap below. Runtime
+    // JobIssuer open/reuse is wired; the explicit close is the client's contract.
     if (s.n_stages > 1u && s.n_pingpong == 0u) {
         if (verbose) printf("[tapid] REGISTER_SOP %s: multi-stage SOP needs n_pingpong >= 1 scratch\n", name);
         return false;

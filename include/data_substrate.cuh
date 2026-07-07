@@ -70,6 +70,49 @@ __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
     blk->status.store(B_CLEANED, cuda::memory_order_release);
 }
 
+// ---- Step 3 substrate pull-forward (2026-07-07): PINNED held-source lease primitive ----
+//
+// A Pinned source is a work-pool block claimed as B_INUSE and held across multiple SOP
+// firings — the lease outlives any single batch's scoreboard (the per-batch SBW cleanup
+// MUST NOT release it; the caller owns the lifetime via SubstrateReleasePinned). Pure
+// buffer-substrate primitive: no kernel, no routing knowledge, no d_config. The per-pc
+// registry that tracks "held across firings" lives in scheduler_daemons.cu (it needs the
+// work-pool); these two helpers are the protocol-agnostic claim/release half.
+//
+// Split (DESIGN_step3 §"Substrate seams reclassified into 5a scope"):
+//   * 5a substrate (this + the registry): the entire lease mechanism. No 5b client.
+//   * 5b client: *(none)* — PINNED is entirely 5a substrate (no kernel).
+
+// Claim one work-pool block for a held Pinned source lease (B_CLEANED → B_INUSE via CAS).
+// The block is now held — it will NOT be re-claimed by the normal work-pool scan (which
+// looks for B_CLEANED) until SubstrateReleasePinned is called. Scans the pool from index 0;
+// caller loops for an N-block claim. Returns the claimed block or false on shortfall.
+__host__ __device__ inline bool SubstrateClaimPinned(DataBlock** pool, size_t pool_size,
+                                                     DataBlock** out)
+{
+    if (pool == nullptr || out == nullptr) return false;
+    for (size_t i = 0; i < pool_size; i++) {
+        DataBlock* blk = pool[i];
+        if (blk == nullptr) continue;
+        BufferStatus expected = B_CLEANED;
+        if (blk->status.compare_exchange_strong(
+                expected, B_INUSE,
+                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+            *out = blk;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Release a held Pinned source lease (B_INUSE → B_CLEANED with slot_epoch bump). The block
+// re-enters the normal work-pool claim path. Idempotent over nullptr.
+__host__ __device__ inline void SubstrateReleasePinned(DataBlock* blk)
+{
+    if (blk == nullptr) return;
+    SubstrateReleaseToCleaned(blk);
+}
+
 // ---- Step 1 substrate pull-forward (2026-07-07): ContribCount arrive/read primitive ----
 //
 // `ContribCount{expected, arrived}` is a Step-1 ABI reservation (R2/D1.15): a per-row
