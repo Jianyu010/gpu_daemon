@@ -15,8 +15,9 @@ stays here. 5a owns the primitive; 5b owns the routing-dependent half below.
       fan-in count; the Recombine SOP consumes `{expected, arrived}` for per-token re-batch. *(5a owns the
       arena + atomic-arrive + threshold-read primitive — Step 1 [PROGRESS_step1_data_substrate.md](../phase5a/PROGRESS_step1_data_substrate.md).)*
 - [ ] **Per-sequence `ReadyEmit` combine client** — the client that actually needs partial / per-sequence
-      emit. *(5a owns the selector hook + `TokenId.seq_rows` cohort tracking, landed via #34 — Step 3
-      [PROGRESS_step3_sop.md](../phase5a/PROGRESS_step3_sop.md).)*
+      emit. *(5a owns the selector hook + `TokenId.seq_rows` cohort tracking, landed via #34 —
+      doc-reconciled 2026-07-07 in Step 3 [PROGRESS_step3_sop.md](../phase5a/PROGRESS_step3_sop.md).
+      Only this per-sequence combine client stays 5b.)*
 - [ ] **Cross-device dispatch: `BulkByDevice` transport + destination-claim protocol** — pre-claim peer
       `Reception` blocks, per-device bulk send, `dispatch_remaining` accounting (detailed in §A–B below).
       *(5a owns `out_mode` wrapper stamping + the `LocalScatter` local per-key path over `FencedPeerStore`
