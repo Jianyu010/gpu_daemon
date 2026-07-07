@@ -436,8 +436,9 @@ spine + xfer + wildcard words = the payload ABI.
 > types + payload discipline (§A), all four `switch`→registered-leaf conversions + `propose_transport` (§B,
 > now fully dogfooded — no `grant.type ==` fallbacks), the four registry-driven daemons + ACTIVE-exit/OneShot
 > reclaim + per-layer serving (§C), runtime enable/disable/update + boundary guard (§D), and the full
-> host-signal substrate (§E). **Deferred to 5b** (per PROGRESS §C/§E): convert the real Grant-daemon blocking
-> waits → one-step-per-scan, the D5.11 baton readiness + audit scan on the lifecycle march, registration-time
+> host-signal substrate (§E). **Nonblocking-daemon hardening — the Grant-daemon blocking-wait → segment
+> one-step-per-scan conversion — also landed (2026-07-07); see PROGRESS §C.** **Still deferred to 5b**
+> (per PROGRESS §C/§E): the D5.11 baton readiness + audit scan on the lifecycle march, registration-time
 > hook validation, and device-direct transport of the 256 MB weight matrix. **Deferred to Step 6:**
 > `dump_config` introspection (§D). Do not re-check boxes here — update PROGRESS instead.
 

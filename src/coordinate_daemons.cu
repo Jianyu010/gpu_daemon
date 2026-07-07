@@ -449,11 +449,9 @@ __device__ void CoordHostSignalProbe()
         HostSignalRef stale{ref.cell, ref.generation + 0x1000u};
         if (HostSignalDone(stale)) stale_done = 1u;
 
-        // Reclaim the cell (mirror TriggerHostAction bookkeeping) so repeated probes don't leak.
-        if (done) {
-            d_config.local_haq->head.fetch_add(1u, cuda::memory_order_release);
-            d_config.local_haq->count.fetch_sub(1u, cuda::memory_order_release);
-        }
+        // Reclaim the cell (same FIFO-safe discipline as the Grant daemon) so repeated probes
+        // don't leak.
+        if (done) ReclaimHostSignal(ref.cell);
     }
 
     d_config.rt_cfg->test_hs_emit_ok    = emit_ok ? 1u : 0u;
@@ -1127,13 +1125,48 @@ __device__ void CoordProvider()
 // CoordGrantTracker helpers
 // ======================================
 
-__device__ void JobDrainer(uint32_t swap_slot)
+// ---- Segment-policy accessors (D5.8/D5.11): a type's establish / steady_or_retract policy
+// drives how many external-readiness polls the Grant daemon runs per scan before yielding.
+// Non-test types with no registered protocol fall back to sane defaults (burst establish,
+// one-step retract) so the real ExpertShare path is covered even before a protocol lands.
+__device__ CoordSegmentPolicy SegmentEstablish(CoordType type)
 {
-    while (ShouldRun() &&
-           d_config.local_sem->slots[swap_slot].n_act_job
-               .load(cuda::memory_order_acquire) > 0) {
+    uint32_t idx = (uint32_t)type;
+    if (idx < MAX_COORD_TYPE && g_coord_proto_available[idx] != 0u)
+        return g_coord_proto[idx].establish;
+    return CoordSegmentPolicy{CoordRunMode::BurstToMilestone,
+        CoordSegmentStop{(uint8_t)CR_FULFILLED, (uint8_t)CG_ACTIVE}, 64u, 0ull};
+}
+
+__device__ CoordSegmentPolicy SegmentSteadyOrRetract(CoordType type)
+{
+    uint32_t idx = (uint32_t)type;
+    if (idx < MAX_COORD_TYPE && g_coord_proto_available[idx] != 0u)
+        return g_coord_proto[idx].steady_or_retract;
+    return CoordSegmentPolicy{CoordRunMode::OneReadyStep,
+        CoordSegmentStop{COORD_STOP_NONE, COORD_STOP_NONE}, 1u, 0ull};
+}
+
+// Per-scan poll budget: OneReadyStep yields after a single readiness poll; BurstToMilestone
+// polls up to max_steps toward the milestone before yielding (bounded, never a wedged block).
+__device__ uint32_t SegmentPollBudget(const CoordSegmentPolicy& pol)
+{
+    if (pol.run_mode == CoordRunMode::OneReadyStep) return 1u;
+    return pol.max_steps > 0u ? pol.max_steps : 1u;
+}
+
+// One-step-per-scan job drain (was a blocking while-loop): polls active jobs on the swap slot
+// up to `budget` times, yielding to the tracker scan when not yet drained. Returns true when the
+// swap slot has no active jobs, false to resume next scan (self re-arm).
+__device__ bool JobDrainStep(uint32_t swap_slot, uint32_t budget)
+{
+    for (uint32_t k = 0; k < budget && ShouldRun(); k++) {
+        if (d_config.local_sem->slots[swap_slot].n_act_job
+                .load(cuda::memory_order_acquire) == 0) return true;
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
+    return d_config.local_sem->slots[swap_slot].n_act_job
+               .load(cuda::memory_order_acquire) == 0;
 }
 
 __device__ void SwapStateActivator(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
@@ -1273,8 +1306,37 @@ __device__ bool HostSignalDone(HostSignalRef ref)
     return cell.state.load(cuda::memory_order_acquire) == 2u;
 }
 
-__device__ void TriggerHostAction(CoordGrant& grant, CoordRequest& req,
-                                   uint32_t req_dev, uint32_t swap_slot)
+// Reclaim a drained host-signal cell. The nonblocking Grant daemon completes grant slots in
+// grant-list order, NOT in HMQ FIFO order, so advancing `head` per completion would jump it past
+// an older still-pending cell — that cell then falls outside [head, tail), the emit capacity
+// guard (count == tail - head) under-counts, and a later emit can wrap and reuse the pending
+// slot, bumping its generation so the owner's HostSignalDone() never returns true (hang).
+// Instead: mark this cell device-consumed (state=3) and advance head only over the contiguous
+// run of consumed cells starting at head. count is decremented in lockstep so head+count==tail
+// (the value the host ActionMonitor reads as `committed`) is preserved. Single device writer
+// (grant-tracker / probe thread-0), so no head CAS is needed.
+__device__ void ReclaimHostSignal(uint16_t cell)
+{
+    if (d_config.local_haq == nullptr || cell >= HOST_SIGNAL_QUEUE_CAPACITY) return;
+    d_config.local_haq->slots[cell].state.store(3u, cuda::memory_order_release);
+    __threadfence_system();
+    uint32_t h = d_config.local_haq->head.load(cuda::memory_order_acquire);
+    uint32_t t = d_config.local_haq->tail.load(cuda::memory_order_acquire);
+    while (h != t) {
+        HostSignalCell& c = d_config.local_haq->slots[h % HOST_SIGNAL_QUEUE_CAPACITY];
+        if (c.state.load(cuda::memory_order_acquire) != 3u) break;   // older cell still in flight
+        h++;
+        d_config.local_haq->count.fetch_sub(1u, cuda::memory_order_release);
+    }
+    d_config.local_haq->head.store(h, cuda::memory_order_release);
+}
+
+// Emit-only transport step (D5.11): fills and publishes the host-signal DMA cell and returns the
+// ref, WITHOUT blocking on completion. The Grant daemon persists the ref in the grant slot and
+// polls HostSignalDone() one segment-burst per scan (nonblocking one-step-per-scan), so a DMA in
+// flight on one grant slot no longer stalls the tracker's service of the other slots.
+__device__ HostSignalRef EmitTransportSignal(CoordGrant& grant, CoordRequest& req,
+                                             uint32_t req_dev, uint32_t swap_slot)
 {
     uint32_t signal_id = (uint32_t)SignalId::ExpertShareDma;
 #ifdef TAPID_TEST_COORD
@@ -1284,7 +1346,7 @@ __device__ void TriggerHostAction(CoordGrant& grant, CoordRequest& req,
     }
 #endif
     HostSignalRef ref = EmitHostSignal(signal_id, nullptr, 0u);
-    if (ref.cell == 0xFFFFu) return;
+    if (ref.cell == 0xFFFFu) return ref;   // queue full / unregistered: caller retries next scan
 
     float* src_ptr = req.payload.expert_share.matrix;
     float* dst_ptr = (float*)((char*)d_config.local_sem->matrices
@@ -1300,18 +1362,14 @@ __device__ void TriggerHostAction(CoordGrant& grant, CoordRequest& req,
     instr.swap_slot_idx = swap_slot;
     instr.state.store(1u, cuda::memory_order_release);
     __threadfence_system();
+    return ref;
+}
 
-    // Blocking wait: host signals done after cudaStreamSynchronize.
-    // Check ShouldRun() so shutdown doesn't leave this block stuck when the
-    // ActionMonitor host thread has already exited.
-    while (ShouldRun() && !HostSignalDone(ref)) {
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-    }
-    if (!ShouldRun()) return;  // early exit: skip HMQ bookkeeping and state advance
-
-    d_config.local_haq->head.fetch_add(1u, cuda::memory_order_release);
-    d_config.local_haq->count.fetch_sub(1u, cuda::memory_order_release);
-
+// Completion tail (runs once HostSignalDone): reclaim the HMQ cell (FIFO-safe even out of ring
+// order — see ReclaimHostSignal) and advance the state machine.
+__device__ void CompleteTransportSignal(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
+{
+    ReclaimHostSignal(grant.host_signal_cell);
     FulfillFinalizeDispatch(grant, req, swap_slot);
 }
 
@@ -1361,16 +1419,27 @@ __device__ bool RetractDrainDispatch(CoordGrant& grant)
 }
 
 
+// Per-slot transport/retract sub-phase (D5.5/D5.11): the Grant daemon no longer blocks inside a
+// single scan on host-DMA completion or drain/job readiness. Each grant slot carries a resumable
+// sub-phase so an in-flight transport on one slot yields to the scan of the others (one-step-per-
+// scan), re-arming on the next pass until its segment milestone is reached.
+static constexpr uint32_t TXN_IDLE      = 0u;  // no in-flight transport/retract for this slot
+static constexpr uint32_t TXN_HOSTWAIT  = 1u;  // host-signal DMA emitted; polling HostSignalDone
+static constexpr uint32_t TXN_DRAINWAIT = 2u;  // retract: drain armed; polling the drain ack
+static constexpr uint32_t TXN_JOBWAIT   = 3u;  // retract: polling active-job drain on the swap slot
+
 // Block 5: scans ALL local grant slots each iteration and handles confirmations / cleanup.
-// Blocking waits (host memcpy done, active-job drain) are safe here because this block
-// is dedicated to tracking and does not hold back the provider seeker.
+// Transport (host memcpy done) and retract (drain ack, active-job drain) are polled one segment-
+// burst per scan under the type's establish / steady_or_retract policy — never a wedged block —
+// so servicing one grant slot no longer stalls the others.
 __device__ void CoordGrantTracker()
 {
     const ThreadLayout t = LinearThreadLayout();
 
     __shared__ uint32_t s_idle_iters[GRANT_LIST_CAPACITY];
+    __shared__ uint32_t s_txn_phase[GRANT_LIST_CAPACITY];
     if (t.linear_id == 0) {
-        for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) s_idle_iters[i] = 0;
+        for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) { s_idle_iters[i] = 0; s_txn_phase[i] = TXN_IDLE; }
     }
     __syncthreads();
 
@@ -1380,7 +1449,7 @@ __device__ void CoordGrantTracker()
             for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
                 CoordGrant& grant = d_config.local_cgl->slots[i];
                 CoordGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
-                if (gs == CG_EMPTY) continue;
+                if (gs == CG_EMPTY) { s_txn_phase[i] = TXN_IDLE; continue; }
 
                 uint32_t req_dev   = grant.requester_device_id;
                 uint32_t req_slot  = grant.cr_slot_idx;
@@ -1423,57 +1492,105 @@ __device__ void CoordGrantTracker()
                     }
                     // else: still idle — wait for requester to confirm
                 } else if (gs == CG_GRANTED) {
-                    // Gate transport on idle check; abort before the blocking wait if busy.
-                    if (IsProviderBusy()) {
-                        CoordGrantStatus expected = CG_GRANTED;
-                        grant.status.compare_exchange_strong(expected, CG_ABORTED,
-                            cuda::memory_order_acq_rel, cuda::memory_order_acquire);
-                    } else {
-                        // Consult GrantOP.propose_transport (D5.6): DirectWriteIntent executes via
-                        // the device peer store (FencedPeerStore); TransportAction goes through the
-                        // registered host-signal DMA. ExpertShare proposes host-action.
-                        uint32_t gidx = (uint32_t)grant.type;
-                        bool direct = false;
-                        if (gidx < MAX_COORD_TYPE && g_grant_op_available[gidx] != 0u &&
-                            g_grant_ops[gidx].propose_transport != nullptr) {
-                            direct = g_grant_ops[gidx].propose_transport(&grant, &req);
-                        }
-                        if (direct) {
-                            CoordDirectTransport(grant, req, swap_slot);
+                    if (s_txn_phase[i] == TXN_IDLE) {
+                        // Gate transport start on idle check; abort before starting if busy.
+                        if (IsProviderBusy()) {
+                            CoordGrantStatus expected = CG_GRANTED;
+                            grant.status.compare_exchange_strong(expected, CG_ABORTED,
+                                cuda::memory_order_acq_rel, cuda::memory_order_acquire);
                         } else {
-                            TriggerHostAction(grant, req, req_dev, swap_slot);
+                            // Consult GrantOP.propose_transport (D5.6): DirectWriteIntent executes
+                            // via the device peer store (FencedPeerStore, synchronous); a host-signal
+                            // TransportAction is emitted now and polled one-step-per-scan below.
+                            uint32_t gidx = (uint32_t)grant.type;
+                            bool direct = false;
+                            if (gidx < MAX_COORD_TYPE && g_grant_op_available[gidx] != 0u &&
+                                g_grant_ops[gidx].propose_transport != nullptr) {
+                                direct = g_grant_ops[gidx].propose_transport(&grant, &req);
+                            }
+                            if (direct) {
+                                CoordDirectTransport(grant, req, swap_slot);   // advances past CG_GRANTED
+                            } else {
+                                HostSignalRef ref = EmitTransportSignal(grant, req, req_dev, swap_slot);
+                                if (ref.cell != 0xFFFFu) {
+                                    grant.host_signal_cell       = ref.cell;
+                                    grant.host_signal_generation = ref.generation;
+                                    s_txn_phase[i] = TXN_HOSTWAIT;
+                                }
+                                // else queue full: stay TXN_IDLE, retry emit next scan
+                            }
                         }
+                    } else if (s_txn_phase[i] == TXN_HOSTWAIT) {
+                        // Poll host-DMA completion one establish-burst per scan; yield (self re-arm)
+                        // when not yet done — the DMA in flight no longer stalls the other slots.
+                        CoordSegmentPolicy est = SegmentEstablish(grant.type);
+                        uint32_t budget = SegmentPollBudget(est);
+                        HostSignalRef ref{(uint16_t)grant.host_signal_cell, grant.host_signal_generation};
+                        bool done = false;
+                        for (uint32_t k = 0; k < budget && ShouldRun(); k++) {
+                            if (HostSignalDone(ref)) { done = true; break; }
+                            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                        }
+                        if (done) {
+                            CompleteTransportSignal(grant, req, swap_slot);
+                            s_txn_phase[i] = TXN_IDLE;
+                        }
+                        // else: not done — resume TXN_HOSTWAIT next scan
                     }
                 } else if (gs == CG_ABORTED) {
                     CoordAbortHandler(grant, req, swap_slot);
+                    s_txn_phase[i] = TXN_IDLE;
                 } else if (gs == CG_REVOKED) {
-                    // Step 1: clear router map — DataFeeder stops routing new tokens here.
-                    d_config.router_map->expert_to_devices[grant.expert_id]
-                                                          [d_config.self_device_id] = 0u;
-                    __threadfence_system();
-                    // Step 2-3: per-type pre-release drain. The token-queue drain handshake is
-                    // ExpertShare-specific (only it has a token stream); dispatch by CoordType so
-                    // a type with no token stream does not block on a drain ACK that never comes.
-                    // Returns false if shutdown began mid-wait — skip remaining retraction steps.
-                    if (!RetractDrainDispatch(grant)) break;
-                    // Step 4: drain active GPU jobs (safe: map cleared + host acked).
-                    JobDrainer(swap_slot);
-                    // Step 5: notify requester — P2P write CR_CANCELED so TrackCoordRequest
-                    // can clean the HRQ slot. Must happen before grant slot is torn down.
-                    req.status.store(CR_CANCELED, cuda::memory_order_release);
-                    __threadfence_system();
-                    // Step 6: free swap slot and clean grant.
-                    d_config.local_sem->slots[swap_slot].status.store(SE_STALE,
-                        cuda::memory_order_release);
-                    d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY,
-                        cuda::memory_order_release);
-                    // Step 7: reset drain signal before releasing the grant, so a future
-                    // swap of the same expert sees a clean state.
-                    d_config.drain_sig->expert_drain[grant.expert_id]
-                        .store(0u, cuda::memory_order_release);
-                    __threadfence_system();
-                    grant.status.store(CG_EMPTY, cuda::memory_order_release);
-                    d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
+                    // Retraction as a resumable segment (steady_or_retract policy), one step per
+                    // scan across three sub-phases; chained ifs let a fast drain flow through in a
+                    // single scan while a slow one yields and re-arms.
+                    if (s_txn_phase[i] == TXN_IDLE) {
+                        // Step 1: clear router map — DataFeeder stops routing new tokens here.
+                        d_config.router_map->expert_to_devices[grant.expert_id]
+                                                              [d_config.self_device_id] = 0u;
+                        __threadfence_system();
+                        s_txn_phase[i] = TXN_DRAINWAIT;
+                    }
+                    if (s_txn_phase[i] == TXN_DRAINWAIT) {
+                        // Step 2-3: per-type pre-release drain, one segment-step per scan. The
+                        // resumable leaf arms the drain then reports the ack; false = resume later
+                        // (NOT shutdown — ShouldRun() below owns teardown). A type with no token
+                        // stream (missing/TestEcho hook) completes immediately.
+                        CoordSegmentPolicy pol = SegmentSteadyOrRetract(grant.type);
+                        uint32_t budget = SegmentPollBudget(pol);
+                        bool drained = false;
+                        for (uint32_t k = 0; k < budget && ShouldRun(); k++) {
+                            if (RetractDrainDispatch(grant)) { drained = true; break; }
+                            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                        }
+                        if (drained) s_txn_phase[i] = TXN_JOBWAIT;
+                        // else: resume TXN_DRAINWAIT next scan
+                    }
+                    if (s_txn_phase[i] == TXN_JOBWAIT) {
+                        // Step 4: drain active GPU jobs (safe: map cleared + host acked), one
+                        // segment-step per scan.
+                        CoordSegmentPolicy pol = SegmentSteadyOrRetract(grant.type);
+                        if (JobDrainStep(swap_slot, SegmentPollBudget(pol))) {
+                            // Step 5: notify requester — P2P write CR_CANCELED so TrackCoordRequest
+                            // can clean the HRQ slot. Must happen before grant slot is torn down.
+                            req.status.store(CR_CANCELED, cuda::memory_order_release);
+                            __threadfence_system();
+                            // Step 6: free swap slot and clean grant.
+                            d_config.local_sem->slots[swap_slot].status.store(SE_STALE,
+                                cuda::memory_order_release);
+                            d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY,
+                                cuda::memory_order_release);
+                            // Step 7: reset drain signal before releasing the grant, so a future
+                            // swap of the same expert sees a clean state.
+                            d_config.drain_sig->expert_drain[grant.expert_id]
+                                .store(0u, cuda::memory_order_release);
+                            __threadfence_system();
+                            grant.status.store(CG_EMPTY, cuda::memory_order_release);
+                            d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
+                            s_txn_phase[i] = TXN_IDLE;
+                        }
+                        // else: resume TXN_JOBWAIT next scan
+                    }
                 }
             }
         }
@@ -1534,17 +1651,21 @@ __device__ void ExpertShareFinalizeLeaf(CoordGrant* grant, CoordRequest* req, ui
     SwapStateActivator(*grant, *req, swap_slot);
 }
 
+// Resumable one-step-per-scan drain (D5.5/D5.11): no longer a blocking while-loop. The leaf is
+// idempotent across scans — it arms the drain on the first call (expert_drain 0 -> 1), then on
+// each later call reports whether DrainTokenQueue has acked (2). Returns true only when acked;
+// false means "still draining, resume next scan" (NOT shutdown — the caller owns ShouldRun()).
+// Issue #48 still holds: DrainTokenQueue acks pending expert_drain[] even when its queue is idle.
 __device__ bool ExpertShareRetractDrainLeaf(CoordGrant* grant)
 {
-    d_config.drain_sig->expert_drain[grant->expert_id]
-        .store(1u, cuda::memory_order_release);
-    __threadfence_system();
-    while (ShouldRun() &&
-           d_config.drain_sig->expert_drain[grant->expert_id]
-               .load(cuda::memory_order_acquire) != 2u) {
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+    auto& d = d_config.drain_sig->expert_drain[grant->expert_id];
+    uint32_t v = d.load(cuda::memory_order_acquire);
+    if (v == 2u) return true;            // acked: drain complete
+    if (v == 0u) {                       // not yet armed: arm this scan, then yield
+        d.store(1u, cuda::memory_order_release);
+        __threadfence_system();
     }
-    return ShouldRun();
+    return false;                        // armed / draining: resume next scan
 }
 
 // ExpertShare proposes the host-mediated TransportAction (cudaMemcpyPeerAsync of the weight

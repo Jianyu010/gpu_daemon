@@ -14,11 +14,14 @@ macros; the `grant.type ==` fallbacks are gone (the macros were fixed to fetch a
 descriptor struct, not just the primary fn); (b) **`GrantOP.propose_transport` + `DirectWriteIntent`** wired
 into the Grant daemon (device `FencedPeerStore` peer store + system fence vs host-signal DMA); (c)
 **per-layer serving** — the provider seeker claims the lowest-`urgency_layer` pending request first.
-**Deferred to 5b (nonblocking-daemon hardening — NOT a correctness gate; the 10 gates pass as-is):**
-convert the real Grant-daemon blocking waits (`TriggerHostAction` host-signal poll, `ExpertShareRetractDrainLeaf`
-drain poll) to segment-policy one-step-per-scan (the segment substrate itself is landed); the D5.11 baton
+**Landed 2026-07-07 (nonblocking-daemon hardening):** the real Grant-daemon blocking waits
+(`TriggerHostAction` host-signal poll, `ExpertShareRetractDrainLeaf` drain poll, `JobDrainer`) are now
+segment-policy one-step-per-scan (`CoordGrantTracker` per-slot `TXN_*` sub-phase driven by
+`g_coord_proto[type].establish/steady_or_retract`). 10/10 gates + adjacent regression re-verified L20X-4.
+**Still deferred to 5b (NOT a correctness gate; the 10 gates pass as-is):** the D5.11 baton
 readiness (generation-qualified successor bit + separate retract channel + audit scan) on the `CR_*`/`CG_*`
-*lifecycle* march (serving-side layer selection is done; durable pools still scanned linearly); registration-time
+*lifecycle* march (serving-side layer selection is done; durable pools still scanned linearly, `CoordReadyQueues`
+struct exists but unwired); registration-time
 lifecycle-hook validation; and device-direct transport of the 256 MB weight matrix (parallel copy kernel).
 **Deferred to Step 6:** `dump_config` introspection API.
 Design: [DESIGN_step5_coordop.md](DESIGN_step5_coordop.md).
@@ -64,8 +67,27 @@ urgency field), and introspection name-string plumbing.
 - [x] **Grant daemon** (← `CoordGrantTracker`) = `CG_*` lifecycle: transport (registered `propose_transport`), finalize, drain/reclaim; memcpy→router-map order kept. Launches the 4 coordination blocks, same count as phase-2.
 - [x] ACTIVE-exit branch reads `g_coord_proto[type].lifecycle`: `Persistent` parks; `OneShot` publish-before-reclaim cleans local `CR_*`/`CG_*` slots by owner (generic substrate reclaim after the registered finalize; verified by `oneshot-echo-reclaim`).
 
-**Deferred — nonblocking-daemon hardening (5b; not a correctness gate — the 10 gates pass with the dedicated grant block's blocking waits):**
-- [ ] *(5b)* Convert blocking waits (drain, memcpy) → polled one-step-per-scan (D5.5). Today the real transport (`TriggerHostAction` host-signal poll) and retract (`ExpertShareRetractDrainLeaf` drain poll) block inside the dedicated Grant-daemon block. The **segment-policy substrate** (`CoordSegmentPolicy` + `RunSegmentBurst`: stop-at-target/budget/unready-rearm) is 5a and landed (gated by `segment-stop-and-unready-rearm`); wiring the *real* daemon march onto it is the deferred part.
+**Nonblocking-daemon hardening (5b):**
+- [x] *(5b, landed 2026-07-07)* Convert the Grant-daemon blocking waits → polled one-step-per-scan
+  (D5.5/D5.8/D5.11). The three blocking `while` loops in `CoordGrantTracker` are gone: transport
+  (`EmitTransportSignal` + a per-slot `TXN_HOSTWAIT` phase polling `HostSignalDone` one `establish`
+  burst per scan), retract drain (`ExpertShareRetractDrainLeaf` is now a resumable arm-then-ack
+  one-step under `steady_or_retract`), and job drain (`JobDrainStep`, one poll per scan). Each grant
+  slot carries a resumable sub-phase (`TXN_IDLE/HOSTWAIT/DRAINWAIT/JOBWAIT`, shared array beside
+  `s_idle_iters`); an in-flight DMA on one slot no longer stalls the tracker's service of the others.
+  Because grant slots now complete out of HMQ ring order, cell reclaim goes through `ReclaimHostSignal`
+  (mark cell device-consumed `state=3`, then advance `head` only over the contiguous consumed run) — a
+  bare per-completion `head++` would jump `head` past an older still-pending cell, under-count the emit
+  capacity guard, and let a later emit wrap/reuse the pending slot (generation bump → owner hang). The
+  `head+count==tail` invariant the host ActionMonitor reads as `committed` is preserved; the test probe
+  uses the same discipline.
+  Segment budget comes from `g_coord_proto[type].establish/steady_or_retract` via `SegmentEstablish`/
+  `SegmentSteadyOrRetract`/`SegmentPollBudget` (fallback: burst establish / one-step retract for
+  types with no registered protocol). **L20X-4 verified 2026-07-07:** `coord_registry_test 0 1 2 --all`
+  10/10 ALL PASS (incl. `expertshare-full-house` real StreamOrdered DMA + retract/drain teardown);
+  adjacent `workerop_test` 4/0, `wheel_e2e_test 0 1 2` 22/0/0; source + ABI gates green. Issue #48
+  drain-ack (DrainTokenQueue acks pending `expert_drain[]` when idle) still holds — the resumable leaf
+  arms once (`0->1`) and polls the ack (`==2`) idempotently across scans.
 - [ ] *(5b)* Registration-time lifecycle-hook validation (reject a `Persistent` type with no retract/drain hook). Runtime behavior is already correct — `OneShot` never calls retract on the happy path (verified: `oneshot-echo-reclaim` sees no `CR_STALED`); only the static registration check is deferred.
 - [ ] *(5b)* Baton readiness (D5.11): per-slot generation-qualified successor bit + separate `cr_retract`/`cg_revoke` channel + bounded audit scan. Serving-side layer *selection* is done; the durable `CR_*`/`CG_*` pools are still scanned linearly each pass.
 

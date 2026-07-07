@@ -99,13 +99,19 @@ Step-4 companion scope:
 
 - [x] Replace stale single-`CoordOp` model with `CoordTrigger` + `RequestOP` + `GrantOP` + `CoordProtocol`
   in public header/ABI/registrar planes.
-- [ ] Register `ExpertShare` trigger/request/grant/protocol through public macros, including its DMA host
-  signal via `REGISTER_HOST_SIGNAL` (2026-07-06).
-- [ ] Four daemons remain Trigger / Request / Provider / Grant; no per-protocol daemon added.
-- [ ] Registered coordination leaves are inert until `enable_coord` arms a trigger-control entry.
-- [ ] Boundary guard rejects unregistered condition/type pairs and invalid protocol metadata.
-- [ ] Protocol-private payload fields ride `CoordUserView<T>` over wildcard `user[]` words; editing
-  `buffer_types.cuh` from a protocol TU fails the boundary lint (2026-07-06, §5B).
+- [x] Register `ExpertShare` trigger/request/grant/protocol through public macros, including its DMA host
+  signal via `REGISTER_HOST_SIGNAL`. **Landed in Step 5 (2026-07-06):** ExpertShare + the test protocols
+  register through `REGISTER_REQUEST_OP`/`GRANT_OP`/`COORD_PROTOCOL`/`COORD_TRIGGER`/`HOST_SIGNAL`; the
+  `grant.type ==` fallbacks and `upload_builtin_coord` are gone.
+- [x] Four daemons remain Trigger / Request / Provider / Grant; no per-protocol daemon added. **(Step 5.)**
+- [x] Registered coordination leaves are inert until `enable_coord` arms a trigger-control entry. **(Step 5,
+  verified by `mixed-runtime-control`.)**
+- [x] Boundary guard rejects unregistered condition/type pairs and invalid protocol metadata. **(Step 5
+  `ApplyEnableCoord`, verified by `mixed-runtime-control`.)**
+- [ ] *(remaining Step-6 SDK surface)* Protocol-private payload fields ride `CoordUserView<T>` over wildcard
+  `user[]` words; editing `buffer_types.cuh` from a protocol TU fails the boundary lint (§5B). The raw
+  `user[COORD_USER_WORDS]` ABI + `CoordXferBlock` landed in Step 5; the typed SDK view + boundary lint +
+  `sdk_dropin_coord_test` are the outstanding work here.
 
 ### E. Compile-time config surface
 

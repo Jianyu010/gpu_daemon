@@ -20,6 +20,9 @@ extern __device__ uint8_t       g_host_signal_available[MAX_HOST_SIGNAL];
 
 __device__ HostSignalRef EmitHostSignal(uint32_t signal_id, const void* payload, uint32_t words);
 __device__ bool HostSignalDone(HostSignalRef ref);
+// Mark a drained cell device-consumed (state=3), then advance the FIFO head over contiguous
+// consumed cells. Keeps head strictly FIFO even when cells are consumed out of ring order.
+__device__ void ReclaimHostSignal(uint16_t cell);
 
 // ======================================
 // Requester-side device functions
