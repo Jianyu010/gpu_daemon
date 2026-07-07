@@ -327,6 +327,14 @@ __device__ bool try_enqueue_waiting(const Job& j, ScoreBoard* sb, uint64_t retry
     return false;
 }
 
+// D2.10a: target rotation is issue-scoped, not tile-identity scoped. The
+// ScoreBoard snapshot keeps stage-1+ promotion aligned with stage-0 enqueue.
+__device__ uint32_t WorkerQueueTarget(const Job& job)
+{
+    const uint32_t base = (job.sb != nullptr) ? job.sb->worker_base_ind : 0u;
+    return (job.job_id + base) % N_WORKERS_PER_DEVICE;
+}
+
 // Token metadata compatibility policy (Task 14):
 // func_type and directive_type on the DataBlock (BlockClass::Legacy) are debug/compatibility
 // fallback fields. Priority rule: pipeline descriptor wins when pipeline != nullptr
@@ -1079,6 +1087,7 @@ __device__ DataBlock* g_mode_l_block = nullptr;
 __device__ uint32_t   g_mode_l_epoch = 0u;
 __device__ uint64_t   g_mode_l_seq = 0u;      // traveling label while AWAIT_RETURN (#36)
 __device__ bool       g_mode_l_origin = false; // traced batch was admitted here from terminal
+__device__ uint32_t   worker_base_cursor = 0u; // D2.10a, written only by JobIssuer thread 0
 
 __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
 {
@@ -1674,6 +1683,7 @@ __device__ void InitScoreboard(
     sb->n_jobs_expected.store(n_jobs_total, cuda::memory_order_release);
     sb->n_jobs_published.store(0u, cuda::memory_order_release);
     sb->n_jobs_finished.store(0u, cuda::memory_order_release);
+    sb->worker_base_ind = 0u;
     for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
         sb->stage_snapshot[stage] = (stage < n_stages) ? stages[stage] : StageDirective{};
         sb->stage_tile_rows[stage] = (stage < n_stages) ? stage_tile_rows[stage] : 0u;
@@ -2250,6 +2260,12 @@ __device__ void JobIssuer()
                                        stage_n_tiles, stage_tile_rows_by_stage,
                                        stage_tile_cols_by_stage, n_jobs_total);
                         if (frontier.program_path) {
+                            this_sb->worker_base_ind =
+                                worker_base_cursor % N_WORKERS_PER_DEVICE;
+                            worker_base_cursor =
+                                (this_sb->worker_base_ind + 1u) % N_WORKERS_PER_DEVICE;
+                        }
+                        if (frontier.program_path) {
                             this_sb->n_input_blocks = (uint8_t)gather_n_inputs;
                             for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
                                 this_sb->input_blocks[i] =
@@ -2399,7 +2415,7 @@ __device__ void JobIssuer()
 	                    }
 	                    ControlDispatch(j.directive_type, tile, j);
 
-	                    uint32_t tgt = idx % N_WORKERS_PER_DEVICE;
+	                    uint32_t tgt = WorkerQueueTarget(j);
 	                    if (!failed) {
 	                        failed = (stage == 0)
 	                            ? !try_enqueue(j, this_sb, d_config.rt_cfg->omni_retry_limit, d_config.jq[tgt])
@@ -2498,6 +2514,7 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     }
     sb->n_recv = 0u;
     ResetReservedSet(sb->reserved_set);
+    sb->worker_base_ind = 0u;
     sb->in_use.store(0, cuda::memory_order_release);
 }
 
@@ -2519,6 +2536,7 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
         sb->recv_refs[i] = BlockRef{};
     }
     sb->n_recv = 0u;
+    sb->worker_base_ind = 0u;
     sb->in_use.store(1u, cuda::memory_order_release);
 }
 
@@ -2621,7 +2639,7 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb)
             continue;
         }
 
-        uint32_t target = job.job_id % N_WORKERS_PER_DEVICE;
+        uint32_t target = WorkerQueueTarget(job);
         // Short retry limit: if pq[target] is transiently full, back off and
         // continue scanning other slots rather than blocking the entire watcher.
         // Using OMNI_RETRY_LIMIT here would spin ~90 s on a single slot and

@@ -1,13 +1,15 @@
 # Phase 5a · Step 2 — Pipeline (flat program) (progress)
 
-**Status: UPDATES PENDING (updated 2026-07-07):** Step 2's prior Gate A/Gate B evidence remains valid, but
-the scheduling contract now has a small pending update: issue-time worker-queue rotation (D2.10a). The
-last completed gate snapshot was 2026-07-03 on branch `tapid_core_abstraction`: Gate A 10/10 + Gate B
-22/22 device asserts PASS on L20X-4 (3× L20X, `sm_89`). Landed since 2026-07-01: trace ring
+**Status: CURRENT (updated 2026-07-07):** Step 2's small scheduling update D2.10a (issue-time
+worker-queue rotation) is landed and L20X-4 verified. The current full device gate snapshot is the
+2026-07-07 run under `/home/jylong/GPU_Daemon_d2_10a_verify_*`: Gate A 10/10 + Gate B 22/22 device asserts
+PASS on L20X-4 (3× L20X used, `sm_89`), plus Step-1 `datablock_test` 12/12 PASS. Landed since 2026-07-01:
+trace ring
 (`TAPID_TEST_PIPELINE_TRACE`), Mode L traced fetch (replaces `STEP2_MODE_L_STUB`), the `B_DROPPED`
-producer (mark + SBW finalize + budget shrink), and the B1–B8 device harness. Remaining Step-2 stubs are
-only the Step-3 seams (`STEP3_WORKEROP_STUB`, real `SopFor`/WorkerOp ABI). Gate-B handoffs and external
-bookkeeping are listed once in **Deferred / Not In The Step-2 Gate**.
+producer (mark + SBW finalize + budget shrink), the B1–B8 device harness, and D2.10a's
+`worker_base_cursor` / `ScoreBoard::worker_base_ind` routing helper. Remaining Step-2 stubs are only the
+Step-3 seams (`STEP3_WORKEROP_STUB`, real `SopFor`/WorkerOp ABI). Gate-B handoffs and external bookkeeping
+are listed once in **Deferred / Not In The Step-2 Gate**.
 Design: [DESIGN_step2_pipeline.md](DESIGN_step2_pipeline.md) · Impl notes:
 [IMPLEMENT_step2_pipeline.md](IMPLEMENT_step2_pipeline.md).
 **Step 1 R1–R7 is fully landed + GPU-verified on L20X-4** (`datablock_test` 12/12 PASS). The 2026-06-29
@@ -322,10 +324,10 @@ linear+boundary design layer, ready to implement.
 ### F. Scheduling modes + admission
 - [x] Two-level unblock (D2.10): unchanged — cross-node advancement rides `B_READY` + JobIssuer pull;
   waitlist stays intra-ScoreBoard. No new cross-ScoreBoard dep structure added.
-- [ ] **Issue-time worker-queue rotation (D2.10a) — UPDATES PENDING:** add persistent
-  `worker_base_cursor`, snapshot it into the SOP ScoreBoard, use the snapshot in both initial enqueue and
-  SBW promotion target selection, and add a source-contract guard for raw `job_id % N_WORKERS_PER_DEVICE`
-  target sites. No source code has been changed yet.
+- [x] **Issue-time worker-queue rotation (D2.10a):** landed persistent `worker_base_cursor`,
+  `ScoreBoard::worker_base_ind`, shared `WorkerQueueTarget`, and a source-contract guard that rejects raw
+  `job_id % N_WORKERS_PER_DEVICE` / `idx % N_WORKERS_PER_DEVICE` target sites in JobIssuer/SBW promotion.
+  L20X-4 verification on 2026-07-07: `./build/pipeline_test 0 1 2` → 32 passed, 0 failed.
 - [x] `sched_mode ∈ {T, L, P}` in `RuntimeConfig`, default `T` + `ConfigField::SchedMode`; `ApplyUpdateConfig`
   per-field validation (blanket `value==0` reject removed; `SchedMode::T==0` accepted, mode `>2` rejected).
 - [x] **Budget/ledger admission path** — GPU-proven 2026-07-03 (Gate B4/B8 trace asserts): term-in

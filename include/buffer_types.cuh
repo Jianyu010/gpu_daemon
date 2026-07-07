@@ -827,6 +827,7 @@ struct ScoreBoard {
     DataBlock* input;  // to be cleaned when jobs are all finished
     DataBlock* output; // to be used in ScoreBoardWatcher
     ReservedSet reserved_set{}; // Step 2: linear work-pool ownership ledger for a bound pipeline
+    uint32_t worker_base_ind{0}; // D2.10a: per-SOP issue-time worker queue rotation snapshot
     DataBlock* input_blocks[MAX_JOB_INPUTS]{}; // GatherByKeyWindow source set; input is slot 0
     uint8_t n_input_blocks{0};
     DataBlock* recv_blocks[N_DEVICES]{};       // BulkByDevice destination table; output is slot 0
