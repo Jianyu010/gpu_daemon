@@ -44,8 +44,11 @@ check "harness declares BatchPlan/SeqSpec"            grep -q 'struct BatchPlan'
 check "harness has the exact-payload generator"       grep -q 'inline float payload' "$harness"
 check "harness has ExpectClose-style tolerance hook"  grep -q 'expect_close' "$harness"
 check "harness asserts are trace-based"               grep -q 'IssueTraceRecord' "$harness"
+check "harness has TokenId witness checker"           grep -q 'expect_token_ids' "$harness"
 
 # Test binary: T1.2 is an exact local dispatch/regroup/combine oracle, no blocked path.
+check "T1.1 fetches terminal TokenId sidecars"        grep -q 'fetch_and_check_reverse_with_token_ids' "$test_tu"
+check_not "T1.1 has no pending TokenId witness marker" grep -q 'PENDING.*TokenId sidecar witness' "$test_tu"
 check "T1.2 has exact local dispatch-combine oracle"  grep -q 'expect_local_dispatch_combine_rows' "$test_tu"
 check "movement T2.0 probes P2P matrix"               grep -q 'cudaDeviceCanAccessPeer' "$movement_tu"
 check "movement T2.0 selects transport branch"        grep -q 'transport_branch' "$movement_tu"

@@ -159,6 +159,26 @@ inline bool expect_local_dispatch_combine_rows(const char* name, const std::vect
     return true;
 }
 
+inline bool expect_token_ids(const char* name, const std::vector<TokenId>& ids,
+                             const SeqSpec& s, bool check_seq_rows = true) {
+    if (ids.size() < s.n_rows) {
+        std::printf("    (%s: seq %llu token ids=%zu want >= %u)\n",
+                    name, (unsigned long long)s.seq_id, ids.size(), s.n_rows);
+        return false;
+    }
+    for (uint32_t r = 0; r < s.n_rows; r++) {
+        const TokenId id = ids[r];
+        const bool rows_ok = !check_seq_rows || id.seq_rows == s.n_rows;
+        if (id.seq_id != s.seq_id || id.pos != r || !rows_ok) {
+            std::printf("    (%s: seq %llu row %u token_id={%llu,%u,%u})\n",
+                        name, (unsigned long long)s.seq_id, r,
+                        (unsigned long long)id.seq_id, id.pos, id.seq_rows);
+            return false;
+        }
+    }
+    return true;
+}
+
 // Tolerance comparison — the 5b hook for real-kernel precision comparison.
 inline bool expect_close(const std::vector<float>& got, const std::vector<float>& want,
                          double tol, size_t* first_bad = nullptr) {
@@ -194,6 +214,30 @@ inline bool fetch_and_check_reverse(const char* name, HostScheduler& rt,
         ok = expect_exact_rows(name, got, p, *it, stage_idxs) && ok;
     }
     return ok;
+}
+
+struct FetchCheckResult {
+    bool payload_ok{true};
+    bool token_ids_ok{true};
+};
+
+inline FetchCheckResult fetch_and_check_reverse_with_token_ids(
+    const char* name, HostScheduler& rt, const BatchPlan& p,
+    const std::vector<uint32_t>& stage_idxs, std::chrono::milliseconds timeout) {
+    FetchCheckResult out{};
+    for (auto it = p.seqs.rbegin(); it != p.seqs.rend(); ++it) {
+        std::vector<float> got;
+        std::vector<TokenId> ids;
+        const bool fetched = rt.FetchResultWithTokenIds(it->seq_id, got, ids, timeout);
+        if (!fetched) {
+            std::printf("    (%s: seq %llu no result / timeout)\n",
+                        name, (unsigned long long)it->seq_id);
+        }
+        out.payload_ok = (fetched && expect_exact_rows(name, got, p, *it, stage_idxs)) &&
+                         out.payload_ok;
+        out.token_ids_ok = (fetched && expect_token_ids(name, ids, *it)) && out.token_ids_ok;
+    }
+    return out;
 }
 
 // ---------- trace + budget asserts (DESIGN §2.2 item 5; trace-based, never wall-clock) ----------

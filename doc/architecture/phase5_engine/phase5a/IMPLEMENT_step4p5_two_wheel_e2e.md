@@ -39,7 +39,7 @@ Step 4.5 must dogfood what exists and name the missing hooks honestly.
 | Pipeline helper | `include/tapid/pipeline.cuh`: `tapid::PipelineBuilder` | test programs built with `set_entry_pc().add_flat_tail()` | No new builder name; do not write `PipelineProgramBuilder` |
 | Existing trace | `TraceEvent` behind `TAPID_TEST_PIPELINE_TRACE` | issue/admit/release ordering, boundary lineage, `ReadyEmit` cohorts | Current ABI is enough for Step 4.5; #32 remains strict schema cleanup |
 | Ready emit | `EmitRule::EmitPerSequence`, `TokenId.seq_rows`, retained window sink, `TraceEvent::ReadyEmit` | Tier-3 re-batch early per-sequence movement | #34 closed; #46 owns M3 dynamic counts |
-| Public runtime feed/fetch | current `HostScheduler::SubmitToken` / `FetchResult`; Step 6 facade later | host harness feeder/fetcher | Harness wraps current methods; 5b/Step 6 swaps to `feed`/`gather` |
+| Public runtime feed/fetch | current `HostScheduler::SubmitToken` / `FetchResultWithTokenIds`; Step 6 facade later | host harness feeder/fetcher + terminal TokenId witness | Harness wraps current methods; 5b/Step 6 swaps to `feed`/`gather` |
 
 The mock code below is intentionally **almost-runnable**: it uses live SDK names where they exist, and marks
 new Step-4.5 hooks with `STEP45_EXPECTED_API`. Before compiling, assign stable enum values for the mock
@@ -483,7 +483,7 @@ static void t11_straight_pipeline(HostScheduler& rt) {
     auto plans = step45::ragged_corpus((uint32_t)ROW_DIM_PER_BLOCK);
     for (const auto& p : plans) submit_plan(rt, p, step45::make_payload_matrix(p));
 
-    auto got = fetch_all_rows_out_of_order(rt, plans);
+    auto got = fetch_all_rows_out_of_order_with_token_ids(rt, plans);
     auto want = expected_stage_affine(plans, /*n_stages=*/3);
     step45::FailureArtifact artifact{plans[0], "straight_program", "WriteLocal"};
     step45::expect_exact("T1.1 straight pipeline pairing+computation", got, want, &artifact);
