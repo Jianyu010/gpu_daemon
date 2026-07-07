@@ -134,6 +134,7 @@ public:
     void ReadAgentCRQ(int logical_id, CoordRequestQueue& out) const;
     void ReadAgentCGL(int logical_id, CoordGrantList& out) const;
     void TriggerHostSignalProbe(int logical_id, uint32_t signal_id);
+    void TriggerHostSignalOrderProbe(int logical_id);
     void SeedLayerTest(int logical_id, const uint32_t pending[COORD_URGENCY_LEVELS]);
     void RunSegmentProbe(int logical_id, uint32_t max_steps, uint32_t target,
                          uint32_t input_ready, bool reset_progress);

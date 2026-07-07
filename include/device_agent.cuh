@@ -139,6 +139,7 @@ public:
     void ReadCRQ(CoordRequestQueue& out) const;   // out-param: queue is non-copyable (atomics)
     void ReadCGL(CoordGrantList& out) const;       // out-param: list is non-copyable (atomics)
     void TriggerHostSignalProbe(uint32_t signal_id);  // host-signal substrate probe (Case 7)
+    void TriggerHostSignalOrderProbe();  // out-of-ring-order HMQ reclaim probe (FIFO head safety)
     void SeedLayerTest(const uint32_t pending[COORD_URGENCY_LEVELS]);  // layer-arbitration probe (Case 4)
     void RunSegmentProbe(uint32_t max_steps, uint32_t target,
                          uint32_t input_ready, bool reset_progress);  // segment-burst probe (Case 8)

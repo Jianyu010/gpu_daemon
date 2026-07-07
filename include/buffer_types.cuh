@@ -341,6 +341,22 @@ struct RuntimeConfig {
     // order (slot order = layer 2,1,0) in one pass, so slot order contradicts layer priority. The
     // provider's per-layer seeker must still claim layer 0 first — proving serving-side priority.
     uint32_t test_granter_go;
+    // Host-signal FIFO-reclaim order probe (Case host-signal-order-reclaim): emit TWO cells on the
+    // same local HMQ, wait both done, then reclaim OUT of ring order (younger cell first). Proves
+    // ReclaimHostSignal advances head only over the contiguous consumed run — reclaiming the younger
+    // cell must NOT advance head (older still pending), so the emit capacity guard (count==tail-head)
+    // keeps the older slot reserved. A bare per-completion head++ would free it early and let a later
+    // emit wrap/reuse it (generation bump -> owner HostSignalDone hang). Device reports deltas.
+    uint32_t test_hso_go;                 // 1 = run one order-probe pass; device resets to 0
+    uint32_t test_hso_emit_ok;            // 1 = both emits returned valid refs
+    uint32_t test_hso_both_done;          // 1 = both cells observed done
+    uint32_t test_hso_count0;             // count with both outstanding (expect 2)
+    uint32_t test_hso_head_adv_young;     // head advance after reclaiming the YOUNGER cell (expect 0)
+    uint32_t test_hso_count_after_young;  // count after younger reclaim (expect 2 — older still held)
+    uint32_t test_hso_head_adv_old;       // head advance after reclaiming the OLDER cell (expect 2)
+    uint32_t test_hso_count_after_old;    // count after both reclaimed (expect 0)
+    uint32_t test_hso_reuse_ok;           // 1 = a third emit after both reclaims got a fresh ref+done
+    uint32_t test_hso_result_ready;       // 1 = probe pass complete (host waits on this)
 #endif
 };
 

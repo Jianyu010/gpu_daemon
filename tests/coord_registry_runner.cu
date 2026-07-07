@@ -408,6 +408,50 @@ bool RunHostSignalAndAba(HostScheduler& scheduler) {
 }
 
 // -----------------------------------------------------------------------
+// Case: host-signal-order-reclaim
+// Regression for the nonblocking Grant daemon's out-of-ring-order HMQ reclaim. A device probe
+// emits TWO host-signal cells on one local HMQ (A older, B younger), waits both done, then
+// reclaims the YOUNGER cell first (as the grant tracker would when a higher grant slot completes
+// first). Assert ReclaimHostSignal advances head only over the contiguous consumed run: the
+// younger reclaim must NOT move head (older still at head) and must NOT drop the older cell's
+// capacity accounting; only reclaiming the older cell then advances head over both. A bare
+// per-completion head++/count-- (the pre-fix code) would free the older slot early — capacity
+// under-count -> a later emit wraps/reuses the pending slot -> generation-bump owner hang. A
+// third emit after both reclaims proves the ring recovers cleanly.
+// -----------------------------------------------------------------------
+bool RunHostSignalOrderReclaim(HostScheduler& scheduler) {
+    scheduler.update_config(ConfigField::NanosleepPollDelayNs, 100'000u,
+                            std::chrono::milliseconds(2000));
+
+    scheduler.TriggerHostSignalOrderProbe(0);
+    RuntimeConfig r{};
+    bool got = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (std::chrono::steady_clock::now() < deadline) {
+        RuntimeConfig cfg = scheduler.ReadAgentRtCfg(0);
+        if (cfg.test_hso_result_ready == 1u) { r = cfg; got = true; break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    bool pass = true;
+    auto check = [&](const char* what, bool ok) {
+        std::cout << "[CoordRegistry] " << what << " " << (ok ? "PASS" : "FAIL") << "\n";
+        pass = pass && ok;
+    };
+
+    check("order probe completed", got);
+    check("both cells emitted + observed done", r.test_hso_emit_ok == 1u && r.test_hso_both_done == 1u);
+    check("two cells outstanding before reclaim (count==2)", r.test_hso_count0 == 2u);
+    check("younger reclaim does NOT advance head (older still at head)", r.test_hso_head_adv_young == 0u);
+    check("younger reclaim keeps older cell's capacity slot (count==2)", r.test_hso_count_after_young == 2u);
+    check("older reclaim advances head over both consumed cells (adv==2)", r.test_hso_head_adv_old == 2u);
+    check("both reclaimed -> queue empty (count==0)", r.test_hso_count_after_old == 0u);
+    check("ring recovers: a third emit drains + reclaims cleanly", r.test_hso_reuse_ok == 1u);
+
+    return pass;
+}
+
+// -----------------------------------------------------------------------
 // Case: layer-arbitration
 // Enable three coordination entries across FaultControl(0) / EfficiencyCritical(1) /
 // Background(2) urgency layers, all raising LayerEcho. Seed deterministic per-layer pending
@@ -844,6 +888,7 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
     if (name == "oneshot-echo-reclaim") return RunOneShotEchoReclaim(scheduler);
     if (name == "same-type-contention") return RunSameTypeContention(scheduler);
     if (name == "host-signal-and-aba") return RunHostSignalAndAba(scheduler);
+    if (name == "host-signal-order-reclaim") return RunHostSignalOrderReclaim(scheduler);
     if (name == "layer-arbitration") return RunLayerArbitration(scheduler);
     if (name == "segment-stop-and-unready-rearm") return RunSegmentStopAndUnreadyRearm(scheduler);
     if (name == "expertshare-full-house") return RunExpertShareFullHouse(scheduler);
@@ -856,8 +901,8 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
 
 constexpr const char* kAllCases[] = {
     "testecho-persistent-lifecycle", "oneshot-echo-reclaim",
-    "same-type-contention", "host-signal-and-aba", "layer-arbitration",
-    "segment-stop-and-unready-rearm", "expertshare-full-house",
+    "same-type-contention", "host-signal-and-aba", "host-signal-order-reclaim",
+    "layer-arbitration", "segment-stop-and-unready-rearm", "expertshare-full-house",
     "direct-write-transport", "granter-urgency-serving", "mixed-runtime-control" };
 
 }  // namespace
@@ -867,7 +912,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
             "Usage: %s <gpu0> ... <gpuN> [--all | --case <name>]\n"
             "Cases: testecho-persistent-lifecycle, oneshot-echo-reclaim, "
-            "same-type-contention, host-signal-and-aba, layer-arbitration, "
+            "same-type-contention, host-signal-and-aba, host-signal-order-reclaim, "
+            "layer-arbitration, "
             "segment-stop-and-unready-rearm, mixed-runtime-control\n", argv[0]);
         return 1;
     }

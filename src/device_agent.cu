@@ -315,6 +315,18 @@ void DeviceAgent::TriggerHostSignalProbe(uint32_t signal_id)
     CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_hs_go, &one,
                           sizeof(uint32_t), cudaMemcpyHostToDevice));
 }
+
+void DeviceAgent::TriggerHostSignalOrderProbe()
+{
+    cudaSetDevice(gpu_);
+    uint32_t zero = 0u;
+    // Clear the result gate BEFORE arming, so the host never reads a stale result_ready.
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_hso_result_ready, &zero,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    uint32_t one = 1u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_hso_go, &one,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
 #endif
 
 void DeviceAgent::CheckCoordRequestStatus()
@@ -856,6 +868,16 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.test_xport_direct           = 0u;
         h_rt.test_xport_direct_count     = 0u;
         h_rt.test_granter_go             = 0u;
+        h_rt.test_hso_go                 = 0u;
+        h_rt.test_hso_emit_ok            = 0u;
+        h_rt.test_hso_both_done          = 0u;
+        h_rt.test_hso_count0             = 0u;
+        h_rt.test_hso_head_adv_young     = 0u;
+        h_rt.test_hso_count_after_young  = 0u;
+        h_rt.test_hso_head_adv_old       = 0u;
+        h_rt.test_hso_count_after_old    = 0u;
+        h_rt.test_hso_reuse_ok           = 0u;
+        h_rt.test_hso_result_ready       = 0u;
 #endif
         CUDA_CHECK(cudaMemcpy(d_rt_cfg_, &h_rt, sizeof(RuntimeConfig), cudaMemcpyHostToDevice));
     }

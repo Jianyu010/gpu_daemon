@@ -466,6 +466,89 @@ __device__ void CoordHostSignalProbe()
         d_config.self_device_id, sid, emit_ok ? 1u : 0u, done, stale_done, rearm);
 }
 
+// Test-only host-signal FIFO-reclaim order probe (Case host-signal-order-reclaim). Thread-0;
+// driven by rt_cfg->test_hso_go. Emits TWO cells on the same local HMQ (A older, B younger),
+// waits both done, then reclaims OUT of ring order (B first) and records the head advance + count
+// at each step. Directly exercises ReclaimHostSignal's contiguous-advance: reclaiming the younger
+// cell must not move head while the older cell is still in flight, so the older slot stays reserved
+// and a later emit cannot wrap/reuse it. A final third emit proves the ring recovers cleanly.
+// Publish a probe cell (neutral 0-byte transport fields) so the ActionMonitor dispatches it.
+__device__ void HsoPublishCell(uint16_t cell)
+{
+    HostSignalCell& c = d_config.local_haq->slots[cell];
+    c.src = nullptr; c.dst = nullptr; c.size = 0u;
+    c.src_gpu = d_config.self_physical_gpu_id; c.dst_gpu = d_config.self_physical_gpu_id;
+    c.state.store(1u, cuda::memory_order_release);
+}
+
+// Bounded poll for a probe cell's completion.
+__device__ bool HsoWaitDone(HostSignalRef r)
+{
+    for (uint32_t i = 0; i < 4000u && ShouldRun(); i++) {
+        if (HostSignalDone(r)) return true;
+        __nanosleep(100000u);
+    }
+    return false;
+}
+
+__device__ void CoordHostSignalOrderProbe()
+{
+    if (d_config.rt_cfg->test_hso_go != 1u) return;
+    uint32_t sid = (uint32_t)SignalId::TestEcho;   // Immediate handler: done at handler return
+
+    HostSignalRef a = EmitHostSignal(sid, nullptr, 0u);
+    HostSignalRef b = EmitHostSignal(sid, nullptr, 0u);
+    bool emit_ok = (a.cell != 0xFFFFu && b.cell != 0xFFFFu);
+    uint32_t both_done = 0u, count0 = 0u, adv_young = 0u, cnt_young = 0u,
+             adv_old = 0u, cnt_old = 0u, reuse_ok = 0u;
+
+    if (emit_ok) {
+        HsoPublishCell(a.cell); HsoPublishCell(b.cell);
+        __threadfence_system();
+        bool ad = HsoWaitDone(a);
+        bool bd = HsoWaitDone(b);
+        both_done = (ad && bd) ? 1u : 0u;
+
+        uint32_t head0 = d_config.local_haq->head.load(cuda::memory_order_acquire);
+        count0         = d_config.local_haq->count.load(cuda::memory_order_acquire);
+
+        // Reclaim YOUNGER (b) first — out of ring order. head must stay put (a still at head).
+        ReclaimHostSignal(b.cell);
+        adv_young = d_config.local_haq->head.load(cuda::memory_order_acquire) - head0;
+        cnt_young = d_config.local_haq->count.load(cuda::memory_order_acquire);
+
+        // Reclaim OLDER (a) — head now jumps over both consumed cells.
+        ReclaimHostSignal(a.cell);
+        adv_old = d_config.local_haq->head.load(cuda::memory_order_acquire) - head0;
+        cnt_old = d_config.local_haq->count.load(cuda::memory_order_acquire);
+
+        // Ring must recover: a third emit gets a fresh ref, drains, reclaims.
+        HostSignalRef c = EmitHostSignal(sid, nullptr, 0u);
+        if (c.cell != 0xFFFFu) {
+            HsoPublishCell(c.cell);
+            __threadfence_system();
+            if (HsoWaitDone(c)) { ReclaimHostSignal(c.cell); reuse_ok = 1u; }
+        }
+    }
+
+    d_config.rt_cfg->test_hso_emit_ok           = emit_ok ? 1u : 0u;
+    d_config.rt_cfg->test_hso_both_done         = both_done;
+    d_config.rt_cfg->test_hso_count0            = count0;
+    d_config.rt_cfg->test_hso_head_adv_young    = adv_young;
+    d_config.rt_cfg->test_hso_count_after_young = cnt_young;
+    d_config.rt_cfg->test_hso_head_adv_old      = adv_old;
+    d_config.rt_cfg->test_hso_count_after_old   = cnt_old;
+    d_config.rt_cfg->test_hso_reuse_ok          = reuse_ok;
+    __threadfence_system();
+    d_config.rt_cfg->test_hso_result_ready = 1u;
+    d_config.rt_cfg->test_hso_go = 0u;
+    __threadfence_system();
+    printf("[CoordRequester gpu%u] hso probe emit_ok=%u both_done=%u count0=%u "
+           "adv_young=%u cnt_young=%u adv_old=%u cnt_old=%u reuse_ok=%u\n",
+        d_config.self_device_id, emit_ok ? 1u : 0u, both_done, count0,
+        adv_young, cnt_young, adv_old, cnt_old, reuse_ok);
+}
+
 // Test-only: post one request of `type` at urgency `layer` onto own CRQ. Returns false if the
 // queue is full (caller retries next pass — its pending count is not consumed). Mirrors the
 // generic CAS post path; the per-layer synthetic expert id keeps distinct layers from colliding
@@ -946,6 +1029,7 @@ __device__ void ExpertShareCondition(const RequesterCooldownState& st)
 #ifdef TAPID_TEST_COORD
         CoordTestInject();        // test-only: post one request when host triggers
         CoordHostSignalProbe();   // test-only: exercise the host-signal substrate directly
+        CoordHostSignalOrderProbe(); // test-only: out-of-ring-order HMQ reclaim (FIFO head safety)
         CoordEnabledTableScan();  // trigger daemon: scan enabled_by_layer under per-pass budget
         CoordSegmentProbe();      // test-only: exercise segment-burst stop/rearm semantics
         CoordGranterInject();     // test-only: post reverse-order layer requests for serving test

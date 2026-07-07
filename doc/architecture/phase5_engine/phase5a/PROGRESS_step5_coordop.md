@@ -1,10 +1,11 @@
 # Phase 5a · Step 5 — RequestOP + GrantOP (progress)
 
-**Status (2026-07-06): 10/10 CASE GATES L20X-4 VERIFIED (`--all` ALL PASS ×2); STEP 5 SUBSTRATE COMPLETE.**
+**Status (2026-07-07): 11/11 CASE GATES L20X-4 VERIFIED (`--all` ALL PASS); STEP 5 SUBSTRATE COMPLETE +
+nonblocking Grant-daemon hardening landed.**
 Gate cases: `testecho-persistent-lifecycle`, `oneshot-echo-reclaim`, `same-type-contention`,
-`host-signal-and-aba`, `layer-arbitration`, `segment-stop-and-unready-rearm`, `expertshare-full-house`,
-`direct-write-transport`, `granter-urgency-serving`, `mixed-runtime-control`. Adjacent regression green:
-`workerop_test` 4/0, `wheel_e2e_test 0 1 2` 22/0/0.
+`host-signal-and-aba`, `host-signal-order-reclaim`, `layer-arbitration`, `segment-stop-and-unready-rearm`,
+`expertshare-full-house`, `direct-write-transport`, `granter-urgency-serving`, `mixed-runtime-control`.
+Adjacent regression green: `workerop_test` 4/0, `wheel_e2e_test 0 1 2` 22/0/0.
 Correctness fixes: **P1 host-signal publish race** (ActionMonitor gates dispatch on
 `HostSignalCell.state == 1`); **issue #48 ExpertShare retract drain-ack starvation** (`DrainTokenQueue` acks
 pending `expert_drain[]` on a timed wait even when idle).
@@ -80,7 +81,9 @@ urgency field), and introspection name-string plumbing.
   bare per-completion `head++` would jump `head` past an older still-pending cell, under-count the emit
   capacity guard, and let a later emit wrap/reuse the pending slot (generation bump → owner hang). The
   `head+count==tail` invariant the host ActionMonitor reads as `committed` is preserved; the test probe
-  uses the same discipline.
+  uses the same discipline. Regression-gated by the new `host-signal-order-reclaim` case (below): it emits
+  two cells, reclaims the younger first, and asserts head does NOT advance until the older cell is also
+  consumed (the pre-fix bare `head++` would have advanced it and failed the assertion).
   Segment budget comes from `g_coord_proto[type].establish/steady_or_retract` via `SegmentEstablish`/
   `SegmentSteadyOrRetract`/`SegmentPollBudget` (fallback: burst establish / one-step retract for
   types with no registered protocol). **L20X-4 verified 2026-07-07:** `coord_registry_test 0 1 2 --all`
@@ -169,6 +172,13 @@ urgency field), and introspection name-string plumbing.
 - [x] `mixed-runtime-control`: host API/decoder smoke covers enable, disable, retune (`RuntimeConfig`
   threshold write), and unregistered `CoordType` rejection. Full skewed-traffic "posting starts/stops"
   assertion remains open.
+- [x] `host-signal-order-reclaim`: regression for the nonblocking Grant daemon's out-of-ring-order HMQ
+  reclaim. A device probe emits two host-signal cells on one local HMQ, waits both done, reclaims the
+  YOUNGER first, and asserts `ReclaimHostSignal` advances `head` only over the contiguous consumed run —
+  younger reclaim leaves `head` put and keeps the older cell's capacity slot (`count==2`), only the older
+  reclaim advances `head` by 2 to empty; a third emit then drains cleanly. **L20X-4 verified 2026-07-07**
+  (`adv_young=0 cnt_young=2 adv_old=2 cnt_old=0 reuse_ok=1`). The pre-fix bare per-completion `head++`
+  would give `adv_young=1 cnt_young=1` and fail — proving the case discriminates the fix.
 - [x] `host-signal-and-aba`: `Immediate` + `StreamOrdered` roundtrips; unregistered signal id errors; stale
   `HostSignalRef` never falsely done; pending-signal yield self-re-arms. **L20X-4 verified 2026-07-06.**
   Added a device-visible `g_host_signal_available[MAX_HOST_SIGNAL]` mirror (uploaded in `InitRegistries`)

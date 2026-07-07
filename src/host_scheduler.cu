@@ -589,6 +589,11 @@ void HostScheduler::TriggerHostSignalProbe(int logical_id, uint32_t signal_id)
     agents_[logical_id]->TriggerHostSignalProbe(signal_id);
 }
 
+void HostScheduler::TriggerHostSignalOrderProbe(int logical_id)
+{
+    agents_[logical_id]->TriggerHostSignalOrderProbe();
+}
+
 void HostScheduler::SeedLayerTest(int logical_id, const uint32_t pending[COORD_URGENCY_LEVELS])
 {
     agents_[logical_id]->SeedLayerTest(pending);
