@@ -22,10 +22,13 @@ segment-policy one-step-per-scan (`CoordGrantTracker` per-slot `TXN_*` sub-phase
 `g_coord_proto[type].establish/steady_or_retract`). 10/10 gates + adjacent regression re-verified L20X-4.
 **Registration-time lifecycle-hook validation also landed 2026-07-07** (`InitRegistries` rejects a
 `Persistent` type with no `GrantOP.retract_drain`; gated by `lifecycle-hook-validation`).
-**Still deferred to 5b (NOT a correctness gate; the gates pass as-is):** the D5.11 baton
-readiness (generation-qualified successor bit + separate retract channel + audit scan) on the `CR_*`/`CG_*`
-*lifecycle* march (serving-side layer selection is done; durable pools still scanned linearly, `CoordReadyQueues`
-struct exists but unwired); and device-direct transport of the 256 MB weight matrix (parallel copy kernel).
+**D5.11 baton substrate landed 2026-07-07** (`CoordReadyQueues` now allocated + P2P-wired; generation-
+qualified forward/revoke channels; producers arm at all grant-transition sites incl. cross-device; the Grant
+daemon consumes — verified via `expertshare-full-house` baton counters). **Still deferred to 5b (NOT a
+correctness gate; the gates pass as-is):** making the baton *authoritative* (bound the audit scan so the
+durable `CG_*` pool is no longer fully scanned each pass — today the scan stays authoritative + audit
+backstop) and the requester `CR_*` side (`request_ready` channel unarmed); and device-direct transport of the
+256 MB weight matrix (parallel copy kernel).
 **Deferred to Step 6:** `dump_config` introspection API.
 Design: [DESIGN_step5_coordop.md](DESIGN_step5_coordop.md).
 Implementation notes: [IMPLEMENT_step5_coordop.md](IMPLEMENT_step5_coordop.md).
@@ -99,7 +102,21 @@ urgency field), and introspection name-string plumbing.
   `InitRegistries` and the daemon never launches. `OneShot` types may omit it. Gated by the
   `lifecycle-hook-validation` case (exercises the predicate: Persistent+hook accepted, Persistent-without-hook
   and Persistent-without-GrantOP rejected, OneShot omit accepted); the live registrations still pass at boot.
-- [ ] *(5b)* Baton readiness (D5.11): per-slot generation-qualified successor bit + separate `cr_retract`/`cg_revoke` channel + bounded audit scan. Serving-side layer *selection* is done; the durable `CR_*`/`CG_*` pools are still scanned linearly each pass.
+- [~] *(substrate landed 2026-07-07; authoritative switch-over remains)* Baton readiness (D5.11). **Landed:**
+  `CoordReadyQueues` is now allocated + P2P-wired (`d_config.local_ready` / `peer_ready[]`, zero-init; was
+  unwired). It is the bitmap form of §3 — per-slot generation-qualified `grant_ready`/`grant_revoke` refs +
+  armed flags, with **forward and retract on SEPARATE channels** (§3 commitment 1) and **generation
+  qualification** against slot reuse (commitment 2). Producers arm at every grant-transition site:
+  `CoordGrantPoster` (local create → forward), `CoordGrantPermitter` (cross-device requester confirm →
+  forward into the *provider's* ready queue over P2P), requester revoke and provider self-revoke (→ the
+  revoke channel). The Grant daemon drains its ready set each pass (`ConsumeGrantBatons`, clear-before-read,
+  generation-validated). **L20X-4 verified 2026-07-07** via `expertshare-full-house` baton counters
+  (`ready_consumed=3` forward = create + permit, `revoke_consumed=2`), proving producers hand off readiness
+  incl. cross-device. **Remaining:** make the baton *authoritative* — bound the audit scan (round-robin
+  cursor + budget) so the durable `CG_*` pool is no longer *fully* scanned each pass (today the full scan
+  stays authoritative + is the audit backstop, so the ready set is proven-additive, not yet replacing it);
+  and the requester `CR_*` side (`request_ready` channel declared but not yet armed/consumed by the Request
+  daemon). Serving-side layer *selection* was already done.
 
 ### D. Runtime-controlled triggering (host-live, DESIGN §5 / D5.10)
 - [x] `CoordTriggerControl`: enabled-coordination table (`MAX_ENABLED_COORDS`) + `RuntimeConfig`/per-entry

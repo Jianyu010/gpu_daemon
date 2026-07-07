@@ -707,6 +707,10 @@ __device__ void CoordGrantPermitter()
             if (grant.status.compare_exchange_strong(expected, CG_GRANTED,
                     cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
                 req.status.store(CR_GRANTED, cuda::memory_order_release);
+                // D5.11 baton: hand the provider's Grant daemon the forward readiness (cross-device
+                // into the provider's ready queue) so it starts transport without re-deriving by scan.
+                ArmGrantBaton(d_config.peer_ready[prov_dev], grant.urgency_layer,
+                              (uint16_t)grant_slot, grant.generation, /*revoke=*/false);
             }
         }
         // CG_ABORTED is handled by the provider's CoordGrantTracker, which will
@@ -810,8 +814,12 @@ __device__ void TrackCoordRequest()
                 if (prov_dev >= (uint32_t)N_DEVICES || grant_slot >= GRANT_LIST_CAPACITY) break;
                 CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
                 CoordGrantStatus expected = CG_ACTIVE;
-                grant.status.compare_exchange_strong(expected, CG_REVOKED,
-                    cuda::memory_order_acq_rel, cuda::memory_order_acquire);
+                if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
+                    cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+                    // D5.11 baton: retract is a SEPARATE channel — arm the provider's revoke baton.
+                    ArmGrantBaton(d_config.peer_ready[prov_dev], grant.urgency_layer,
+                                  (uint16_t)grant_slot, grant.generation, /*revoke=*/true);
+                }
                 req.status.store(CR_STALED, cuda::memory_order_release);
             }
             // else: hotspot still active — provider keeps helping, do nothing
@@ -1000,10 +1008,15 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     grant.requester_device_id  = req_dev;
     grant.swap_slot_idx        = swap_slot;
     grant.type                 = req.type;   // carry coord type to provider-side dispatch
+    grant.urgency_layer        = req.urgency_layer;  // carry layer for baton/queue selection
     __threadfence_system();
     // Publish: CG_PENDING visible only after all fields are written.
     grant.status.store(CG_PENDING, cuda::memory_order_release);
     d_config.local_cgl->count.fetch_add(1u, cuda::memory_order_release);
+    // D5.11 baton: arm this local grant's forward readiness so the Grant daemon picks it up as a
+    // targeted hand-off (creation arms the first bit, §3).
+    ArmGrantBaton(d_config.local_ready, grant.urgency_layer, (uint16_t)grant_slot,
+                  grant.generation, /*revoke=*/false);
     printf("[CoordProvider gpu%u] claimed expert %u from dev%u, grant_slot=%u swap_slot=%u\n",
         d_config.self_device_id, req.expert_id, req_dev, grant_slot, swap_slot);
     // NOTE: ExpertRouterMap is updated by CoordGrantTracker after the P2P memcpy confirms
@@ -1415,6 +1428,55 @@ __device__ void ReclaimHostSignal(uint16_t cell)
     d_config.local_haq->head.store(h, cuda::memory_order_release);
 }
 
+// D5.11 baton arm (bitmap form): publish the generation epoch, then set the per-slot armed flag with
+// release so the Grant daemon observing the flag also sees the ref. Forward and retract use separate
+// channels. Idempotent (a re-arm just re-sets the flag); safe for cross-device P2P (system atomics).
+__device__ void ArmGrantBaton(CoordReadyQueues* rq, uint32_t layer, uint16_t slot,
+                              uint32_t generation, bool revoke)
+{
+    if (rq == nullptr || layer >= COORD_URGENCY_LEVELS || slot >= GRANT_LIST_CAPACITY) return;
+    CoordReadyLayer& L = rq->layer[layer];
+    if (revoke) {
+        L.grant_revoke[slot] = CoordReadyRef{slot, generation};
+        __threadfence_system();
+        L.revoke_armed[slot].store(1u, cuda::memory_order_release);
+    } else {
+        L.grant_ready[slot] = CoordReadyRef{slot, generation};
+        __threadfence_system();
+        L.grant_armed[slot].store(1u, cuda::memory_order_release);
+    }
+    __threadfence_system();
+}
+
+// D5.11 baton consume: the Grant daemon drains its own ready set — clear each armed flag (release)
+// BEFORE reading record state, validate the slot's generation against the armed epoch (drop a stale
+// baton left by a prior occupant), and count a valid hand-off. Forward and retract counted apart.
+// The scan below remains the authoritative advance + bounded-audit backstop for any dropped baton;
+// this pass proves producers hand off readiness (incl. cross-device) rather than the daemon
+// re-deriving every transition by scan alone.
+__device__ void ConsumeGrantBatons(uint32_t& ready_n, uint32_t& revoke_n)
+{
+    CoordReadyQueues* rq = d_config.local_ready;
+    if (rq == nullptr) return;
+    for (uint32_t layer = 0; layer < COORD_URGENCY_LEVELS; layer++) {
+        CoordReadyLayer& L = rq->layer[layer];
+        for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
+            if (L.revoke_armed[i].load(cuda::memory_order_acquire) != 0u) {
+                CoordReadyRef ref = L.grant_revoke[i];
+                L.revoke_armed[i].store(0u, cuda::memory_order_release);
+                if (ref.slot < GRANT_LIST_CAPACITY &&
+                    d_config.local_cgl->slots[ref.slot].generation == ref.generation) revoke_n++;
+            }
+            if (L.grant_armed[i].load(cuda::memory_order_acquire) != 0u) {
+                CoordReadyRef ref = L.grant_ready[i];
+                L.grant_armed[i].store(0u, cuda::memory_order_release);
+                if (ref.slot < GRANT_LIST_CAPACITY &&
+                    d_config.local_cgl->slots[ref.slot].generation == ref.generation) ready_n++;
+            }
+        }
+    }
+}
+
 // Emit-only transport step (D5.11): fills and publishes the host-signal DMA cell and returns the
 // ref, WITHOUT blocking on completion. The Grant daemon persists the ref in the grant slot and
 // polls HostSignalDone() one segment-burst per scan (nonblocking one-step-per-scan), so a DMA in
@@ -1530,6 +1592,18 @@ __device__ void CoordGrantTracker()
     while (ShouldRun()) {
 
         if (t.linear_id == 0) {
+            // D5.11 baton: drain the ready set first (targeted hand-offs from producers, incl.
+            // cross-device requesters). The full scan below stays authoritative + is the bounded-
+            // audit backstop for any dropped baton; consumption here proves the hand-off fires.
+            uint32_t baton_ready = 0u, baton_revoke = 0u;
+            ConsumeGrantBatons(baton_ready, baton_revoke);
+#ifdef TAPID_TEST_COORD
+            if (d_config.rt_cfg != nullptr && (baton_ready || baton_revoke)) {
+                d_config.rt_cfg->test_baton_ready_consumed  += baton_ready;
+                d_config.rt_cfg->test_baton_revoke_consumed += baton_revoke;
+                __threadfence_system();
+            }
+#endif
             for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
                 CoordGrant& grant = d_config.local_cgl->slots[i];
                 CoordGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
@@ -1561,6 +1635,9 @@ __device__ void CoordGrantTracker()
                         CoordGrantStatus expected = CG_ACTIVE;
                         if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
                                 cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+                            // D5.11 baton: provider self-revoke arms the local revoke channel.
+                            ArmGrantBaton(d_config.local_ready, grant.urgency_layer, (uint16_t)i,
+                                          grant.generation, /*revoke=*/true);
                             s_idle_iters[i] = 0;
                         }
                     }

@@ -28,9 +28,13 @@ struct DeviceConfig {
     // Accessible cross-device via P2P after cudaEnablePeerAccess.
     CoordRequestQueue* peer_crq[N_DEVICES];
     CoordGrantList*    peer_hgl[N_DEVICES];
+    // Baton ready rings (D5.11). P2P-accessible: a requester arms a peer provider's grant readiness
+    // / revoke channel across devices. peer_ready[self] == local_ready.
+    CoordReadyQueues*  peer_ready[N_DEVICES];
 
     // Local device state — device-only, no P2P needed
     CoordGrantList*    local_cgl;            // == peer_hgl[self_device_id], kept explicit
+    CoordReadyQueues*  local_ready;          // == peer_ready[self_device_id], kept explicit
     SwapExpertMap*    local_sem;
     ExpertMapLocal*   local_eml;
     float*            local_expert_matrices; // == local_eml->matrices

@@ -357,6 +357,11 @@ struct RuntimeConfig {
     uint32_t test_hso_count_after_old;    // count after both reclaimed (expect 0)
     uint32_t test_hso_reuse_ok;           // 1 = a third emit after both reclaims got a fresh ref+done
     uint32_t test_hso_result_ready;       // 1 = probe pass complete (host waits on this)
+    // D5.11 baton counters (Case baton-readiness): the Grant daemon increments these when it
+    // consumes a generation-valid forward / revoke baton, proving producers (incl. cross-device
+    // requesters) hand off readiness rather than the daemon re-deriving it by scan alone.
+    uint32_t test_baton_ready_consumed;
+    uint32_t test_baton_revoke_consumed;
 #endif
 };
 
@@ -1003,11 +1008,21 @@ struct CoordReadyRef {
     uint32_t generation;
 };
 
+// Baton ready set (D5.11 §3), bitmap form. Indexed by slot: `*_armed[slot]` is membership in the
+// ready set and the paired `*_ready[slot]`/`*_revoke[slot]` ref carries the generation epoch the
+// producer armed at. The producer arms via CAS(0->1) after its record write (release); the single
+// consumer daemon clears the flag (release) BEFORE reading the record state, then validates state +
+// generation and drops a stale baton (a slot reused by a new occupant). Forward progress and
+// retraction are SEPARATE channels (grant_ready vs grant_revoke) so neither overwrites the other
+// (§3 commitment 1); refs are generation-qualified against slot reuse (commitment 2). Cross-device
+// producers (a requester arming a peer provider) touch these over P2P, hence system-scope atomics.
 struct CoordReadyLayer {
     CoordReadyRef request_ready[CR_QUEUE_CAPACITY];
     CoordReadyRef grant_ready[GRANT_LIST_CAPACITY];
-    uint16_t request_head, request_tail;
-    uint16_t grant_head, grant_tail;
+    CoordReadyRef grant_revoke[GRANT_LIST_CAPACITY];
+    cuda::atomic<uint32_t, cuda::thread_scope_system> request_armed[CR_QUEUE_CAPACITY];
+    cuda::atomic<uint32_t, cuda::thread_scope_system> grant_armed[GRANT_LIST_CAPACITY];
+    cuda::atomic<uint32_t, cuda::thread_scope_system> revoke_armed[GRANT_LIST_CAPACITY];
 };
 
 struct CoordReadyQueues {

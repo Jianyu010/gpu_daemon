@@ -117,6 +117,7 @@ public:
     // so HostScheduler can build DeviceConfig and upload it via cudaMemcpyToSymbol.
     CoordRequestQueue* GetDeviceHRQ()          const { return d_hrq_; }
     CoordGrantList*    GetDeviceHGL()          const { return d_hgl_; }
+    CoordReadyQueues*  GetDeviceReady()        const { return d_ready_; }
     HostActionQueue*  GetDeviceHMQ()          const { return d_hmq_; }
     HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
     PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
@@ -274,6 +275,7 @@ private:
     // Coordination structures — device-only (cudaMalloc), cross-device via P2P
     CoordRequestQueue* d_hrq_{nullptr};
     CoordGrantList*    d_hgl_{nullptr};
+    CoordReadyQueues*  d_ready_{nullptr};
     SwapExpertMap*    d_sem_{nullptr};
     float*            d_swapBuf_{nullptr};  // backing weight memory for d_sem_->matrices
 

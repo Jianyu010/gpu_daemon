@@ -749,6 +749,22 @@ bool RunExpertShareFullHouse(HostScheduler& scheduler) {
               << (saw_staled ? "yes" : "no") << " CANCELED=" << (saw_canceled ? "yes" : "no")
               << "\n";
 
+    // D5.11 baton readiness: the full migration + teardown exercised every arm site — local create
+    // (forward), cross-device requester confirm (forward, into the provider's ready queue), and the
+    // revoke channel (requester or provider self-revoke). Assert the PROVIDER's Grant daemon consumed
+    // generation-valid hand-offs on both channels, proving producers hand off readiness rather than
+    // the daemon re-deriving every transition by scan alone. (The scan stays authoritative + audit.)
+    if (provider_dev != UINT32_MAX && provider_dev != (uint32_t)kHomeDev) {
+        RuntimeConfig pcfg = scheduler.ReadAgentRtCfg((int)provider_dev);
+        std::cout << "[CoordRegistry] (info) baton ready_consumed="
+                  << pcfg.test_baton_ready_consumed << " revoke_consumed="
+                  << pcfg.test_baton_revoke_consumed << "\n";
+        check("D5.11 baton: provider consumed forward readiness hand-offs",
+              pcfg.test_baton_ready_consumed > 0u);
+        check("D5.11 baton: provider consumed a revoke readiness hand-off",
+              pcfg.test_baton_revoke_consumed > 0u);
+    }
+
     return pass;
 }
 

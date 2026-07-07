@@ -23,6 +23,11 @@ __device__ bool HostSignalDone(HostSignalRef ref);
 // Mark a drained cell device-consumed (state=3), then advance the FIFO head over contiguous
 // consumed cells. Keeps head strictly FIFO even when cells are consumed out of ring order.
 __device__ void ReclaimHostSignal(uint16_t cell);
+// D5.11 baton (§3): a producer of a grant transition arms the provider's grant slot ready for the
+// Grant daemon on the forward (revoke=false) or retract (revoke=true) channel; generation-qualified.
+// `rq` is the PROVIDER's ready queue — local_ready locally, peer_ready[provider] cross-device.
+__device__ void ArmGrantBaton(CoordReadyQueues* rq, uint32_t layer, uint16_t slot,
+                              uint32_t generation, bool revoke);
 
 // ======================================
 // Requester-side device functions

@@ -61,6 +61,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.local_haq             = agents_[i]->GetDeviceHMQ();
         cfg.drain_sig             = agents_[i]->GetDeviceDrainSig();
         cfg.local_cgl             = agents_[i]->GetDeviceHGL();
+        cfg.local_ready           = agents_[i]->GetDeviceReady();
         cfg.local_eml             = agents_[i]->GetDeviceEML();
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
@@ -101,6 +102,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         for (int j = 0; j < N_DEVICES; j++) {
             cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
+            cfg.peer_ready[j]   = agents_[j]->GetDeviceReady();
             cfg.peer_sb[j]      = agents_[j]->GetDeviceSBArray();
             cfg.peer_gpu_ids[j] = (uint32_t)gpu_ids_[j];
             // Per-(dev,pool) arena-base table for single-shot P2P decode (deref is Step 7).

@@ -145,6 +145,7 @@ DeviceAgent::~DeviceAgent()
 
     CUDA_CHECK(cudaFree(d_hrq_));
     CUDA_CHECK(cudaFree(d_hgl_));
+    CUDA_CHECK(cudaFree(d_ready_));
     CUDA_CHECK(cudaFree(d_swapBuf_));
     CUDA_CHECK(cudaFree(d_sem_));
     CUDA_CHECK(cudaFreeHost(h_hmq_));
@@ -689,6 +690,12 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemset(d_hgl_, 0, sizeof(CoordGrantList)));
     printf("[DeviceMemAlloc] CoordGrantList set\n");
 
+    // Coordination: CoordReadyQueues (D5.11 baton) — device-only, cross-device via P2P (a requester
+    // arms this provider's grant readiness). Zero-init: atomics + armed flags + heads/tails all 0.
+    CUDA_CHECK(cudaMalloc(&d_ready_, sizeof(CoordReadyQueues)));
+    CUDA_CHECK(cudaMemset(d_ready_, 0, sizeof(CoordReadyQueues)));
+    printf("[DeviceMemAlloc] CoordReadyQueues set\n");
+
     // Coordination: SwapExpertMap + backing weight buffer — device-only
     CUDA_CHECK(cudaMalloc(&d_swapBuf_, MATRIX_BYTES * N_MAX_SWAP_EXPERT));
     CUDA_CHECK(cudaMalloc(&d_sem_, sizeof(SwapExpertMap)));
@@ -878,6 +885,8 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.test_hso_count_after_old    = 0u;
         h_rt.test_hso_reuse_ok           = 0u;
         h_rt.test_hso_result_ready       = 0u;
+        h_rt.test_baton_ready_consumed   = 0u;
+        h_rt.test_baton_revoke_consumed  = 0u;
 #endif
         CUDA_CHECK(cudaMemcpy(d_rt_cfg_, &h_rt, sizeof(RuntimeConfig), cudaMemcpyHostToDevice));
     }
