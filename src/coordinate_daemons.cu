@@ -117,6 +117,10 @@ __device__ HostCommandResult ApplyUpdateConfig(const UpdateConfigPayload& payloa
             rc->sched_mode = (SchedMode)payload.value; break;
         case ConfigField::CoordDaemonPassMaxSteps:
             rc->coord_daemon_pass_max_steps = payload.value; break;
+        case ConfigField::CoordGrantAuditBudget:
+            rc->coord_grant_audit_budget = payload.value; break;
+        case ConfigField::CoordRequestAuditBudget:
+            rc->coord_request_audit_budget = payload.value; break;
         default:
             return HostCommandResult::InvalidPayload;
     }
@@ -362,6 +366,7 @@ __device__ void CoordRequesterPoster(uint32_t hot_expert)
     req.grant_slot_idx      = UINT32_MAX;
     req.payload.expert_share.swap_slot_idx = UINT32_MAX;
     req.type                = CoordType::ExpertShare;
+    req.generation++;
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
 
@@ -404,6 +409,7 @@ __device__ void CoordTestInject()
     req.payload.expert_share.swap_slot_idx = UINT32_MAX;
     req.type                = inject_type;
     req.user[0]             = d_config.rt_cfg->test_coord_cookie;   // deterministic payload cookie
+    req.generation++;
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
     crq->count.fetch_add(1u, cuda::memory_order_release);
@@ -575,6 +581,7 @@ __device__ bool PostTestLayerRequest(CoordType type, uint32_t layer, uint32_t ex
     req.type                = type;
     req.urgency_layer       = (uint8_t)layer;
     req.user[0]             = 0u;
+    req.generation++;
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
     crq->count.fetch_add(1u, cuda::memory_order_release);
@@ -738,107 +745,111 @@ __device__ void CoordRequestCleaner(uint32_t slot)
     crq->head.fetch_add(1u, cuda::memory_order_release);
 }
 
-
-__device__ void TrackCoordRequest()
+__device__ uint32_t RequestRawIndexForSlot(CoordRequestQueue* crq, uint32_t slot)
 {
-    // Full requester-side state machine for all HRQ slots.
-    // Runs thread-0 only; cannot call HotSpotIdentifier (uses __syncthreads).
-    // Hotspot check in CR_FULFILLED is inlined as a thread-0-only scoreboard scan.
-    //
-    // CR_CANCELED is always written by the provider via P2P — covers both retraction
-    // (CG_REVOKED) and abort (CG_ABORTED) paths. Requester only reads and cleans on it.
-
-    const ThreadLayout t = LinearThreadLayout();
-    if (t.linear_id != 0) return;
-
-    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
     uint32_t head = crq->head.load(cuda::memory_order_acquire);
     uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
-
-    // Pre-pass: count active providers per expert so the revocation threshold
-    // can scale down proportionally, preventing oscillation when multiple helpers
-    // are simultaneously active for the same expert.
-    uint32_t n_active_providers[MAX_EXPERT_ID] = {};
-    for (uint32_t s2 = head; s2 != tail; s2++) {
-        CoordRequest& r2 = crq->slots[s2 % CR_QUEUE_CAPACITY];
-        if (r2.status.load(cuda::memory_order_acquire) == CR_FULFILLED
-                && r2.expert_id < (uint32_t)MAX_EXPERT_ID) {
-            n_active_providers[r2.expert_id]++;
-        }
-    }
-
     for (uint32_t s = head; s != tail; s++) {
-        uint32_t slot = s % CR_QUEUE_CAPACITY;
-        CoordRequest& req = crq->slots[slot];
-        CoordStatus status = req.status.load(cuda::memory_order_acquire);
-
-        switch (status) {
-        case CR_PENDING:
-            // Nothing to do yet; provider will CAS to CR_CLAIMED
-            break;
-
-        case CR_CLAIMED:
-            // Provider filled provider_device_id and grant_slot_idx; permit the grant
-            CoordGrantPermitter();
-            break;
-
-        case CR_GRANTED:
-            // Provider is transferring weights; wait for CR_FULFILLED (set by provider)
-            break;
-
-        case CR_FULFILLED: {
-            // Provider is actively sharing workload.
-            // Thread-0-only scoreboard scan (no __syncthreads) to check if hotspot persists.
-            uint32_t pending[MAX_EXPERT_ID] = {};
-            for (size_t i = 0; i < d_config.term_in_size; i++) {
-                DataBlock* ti = d_config.term_in[i];
-                BufferStatus st = ti->status.load(cuda::memory_order_acquire);
-                if (st != B_READY && st != B_INUSE) continue;
-                uint32_t exp = ti->expert_id;
-                if (exp < MAX_EXPERT_ID) pending[exp] += 1;
-            }
-            uint32_t np  = n_active_providers[req.expert_id];
-            if (np == 0) np = 1;
-            uint32_t raw = d_config.rt_cfg->hotspot_sb_threshold / (np + 1);
-            // Clamp to minimum 1: pending < 1 fires only when pending == 0
-            // (truly idle), so no provider can stay permanently sticky.
-            uint32_t revoke_threshold = (raw > 0u) ? raw - 1u : 0u;
-            if (revoke_threshold < 1u) revoke_threshold = 1u;
-            if (pending[req.expert_id] < revoke_threshold) {
-                // Hotspot gone: flip provider's grant CG_ACTIVE -> CG_REVOKED.
-                // CoordGrantTracker will clear router map, drain jobs,
-                // P2P-write CR_CANCELED here, then clean its grant slot.
-                uint32_t prov_dev   = req.provider_device_id;
-                uint32_t grant_slot = req.grant_slot_idx;
-                // Guard: provider hasn't written back-pointers yet (or stale sentinel); retry next cycle.
-                if (prov_dev >= (uint32_t)N_DEVICES || grant_slot >= GRANT_LIST_CAPACITY) break;
-                CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
-                CoordGrantStatus expected = CG_ACTIVE;
-                if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
-                    cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-                    // D5.11 baton: retract is a SEPARATE channel — arm the provider's revoke baton.
-                    ArmGrantBaton(d_config.peer_ready[prov_dev], grant.urgency_layer,
-                                  (uint16_t)grant_slot, grant.generation, /*revoke=*/true);
-                }
-                req.status.store(CR_STALED, cuda::memory_order_release);
-            }
-            // else: hotspot still active — provider keeps helping, do nothing
-            break;
-        }
-
-        case CR_STALED:
-            // Retraction signaled. Wait for provider to P2P-write CR_CANCELED after draining.
-            break;
-
-        case CR_CANCELED:
-            // Provider confirmed full retraction (covers both CG_REVOKED and CG_ABORTED paths).
-            CoordRequestCleaner(s);
-            break;
-
-        default:
-            break;
-        }
+        if ((s % CR_QUEUE_CAPACITY) == slot) return s;
     }
+    return UINT32_MAX;
+}
+
+__device__ bool ProcessRequestSlot(uint32_t slot)
+{
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    CoordRequest& req = crq->slots[slot];
+    CoordStatus status = req.status.load(cuda::memory_order_acquire);
+
+    switch (status) {
+    case CR_PENDING:
+        // Provider daemon owns pending peer-request discovery/claim. No requester re-arm needed.
+        return false;
+
+    case CR_CLAIMED: {
+        uint32_t prov_dev   = req.provider_device_id;
+        uint32_t grant_slot = req.grant_slot_idx;
+        if (prov_dev >= (uint32_t)N_DEVICES || grant_slot >= GRANT_LIST_CAPACITY) return true;
+
+        CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
+        CoordGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
+        if (gs == CG_PENDING) {
+            CoordGrantStatus expected = CG_PENDING;
+            if (grant.status.compare_exchange_strong(expected, CG_GRANTED,
+                    cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+                req.status.store(CR_GRANTED, cuda::memory_order_release);
+                ArmGrantBaton(d_config.peer_ready[prov_dev], grant.urgency_layer,
+                              (uint16_t)grant_slot, grant.generation, /*revoke=*/false);
+                return false;
+            }
+        }
+        return true;   // claimed but provider grant not yet permit-ready; self-rearm
+    }
+
+    case CR_GRANTED:
+        // Provider owns transport/finalize and will arm request_ready on CR_FULFILLED.
+        return false;
+
+    case CR_FULFILLED: {
+        uint32_t pending[MAX_EXPERT_ID] = {};
+        for (size_t i = 0; i < d_config.term_in_size; i++) {
+            DataBlock* ti = d_config.term_in[i];
+            BufferStatus st = ti->status.load(cuda::memory_order_acquire);
+            if (st != B_READY && st != B_INUSE) continue;
+            uint32_t exp = ti->expert_id;
+            if (exp < MAX_EXPERT_ID) pending[exp] += 1;
+        }
+
+        uint32_t active_same_expert = 0u;
+        uint32_t head = crq->head.load(cuda::memory_order_acquire);
+        uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
+        for (uint32_t s = head; s != tail; s++) {
+            CoordRequest& r2 = crq->slots[s % CR_QUEUE_CAPACITY];
+            if (r2.expert_id == req.expert_id &&
+                r2.status.load(cuda::memory_order_acquire) == CR_FULFILLED) {
+                active_same_expert++;
+            }
+        }
+        if (active_same_expert == 0u) active_same_expert = 1u;
+        uint32_t raw = d_config.rt_cfg->hotspot_sb_threshold / (active_same_expert + 1u);
+        uint32_t revoke_threshold = (raw > 0u) ? raw - 1u : 0u;
+        if (revoke_threshold < 1u) revoke_threshold = 1u;
+        if (pending[req.expert_id] < revoke_threshold) {
+            uint32_t prov_dev   = req.provider_device_id;
+            uint32_t grant_slot = req.grant_slot_idx;
+            if (prov_dev >= (uint32_t)N_DEVICES || grant_slot >= GRANT_LIST_CAPACITY) return true;
+            CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
+            CoordGrantStatus expected = CG_ACTIVE;
+            if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
+                cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+                ArmGrantBaton(d_config.peer_ready[prov_dev], grant.urgency_layer,
+                              (uint16_t)grant_slot, grant.generation, /*revoke=*/true);
+            }
+            req.status.store(CR_STALED, cuda::memory_order_release);
+            return false;
+        }
+        return true;   // still fulfilled/active; self-rearm to keep monitoring retract condition
+    }
+
+    case CR_STALED:
+        // Provider will arm request_ready when drain reaches CR_CANCELED.
+        return false;
+
+    case CR_CANCELED: {
+        uint32_t raw = RequestRawIndexForSlot(crq, slot);
+        if (raw != UINT32_MAX) CoordRequestCleaner(raw);
+        return false;
+    }
+
+    default:
+        return false;
+    }
+}
+
+__device__ void ReArmRequestForward(uint32_t i)
+{
+    CoordRequest& r = d_config.peer_crq[d_config.self_device_id]->slots[i];
+    ArmRequestBaton(d_config.local_ready, r.urgency_layer, (uint16_t)i, r.generation);
 }
 
 
@@ -1009,6 +1020,13 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     grant.swap_slot_idx        = swap_slot;
     grant.type                 = req.type;   // carry coord type to provider-side dispatch
     grant.urgency_layer        = req.urgency_layer;  // carry layer for baton/queue selection
+    grant.generation++;
+    grant.xfer.src             = req.payload.expert_share.matrix;
+    grant.xfer.dst             = (float*)((char*)d_config.local_sem->matrices
+                                          + swap_slot * MATRIX_BYTES);
+    grant.xfer.bytes           = MATRIX_BYTES;
+    grant.xfer.src_dev         = d_config.peer_gpu_ids[req_dev];
+    grant.xfer.dst_dev         = d_config.self_physical_gpu_id;
     __threadfence_system();
     // Publish: CG_PENDING visible only after all fields are written.
     grant.status.store(CG_PENDING, cuda::memory_order_release);
@@ -1017,6 +1035,10 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     // targeted hand-off (creation arms the first bit, §3).
     ArmGrantBaton(d_config.local_ready, grant.urgency_layer, (uint16_t)grant_slot,
                   grant.generation, /*revoke=*/false);
+    // D5.11 request baton: hand the requester its CR_CLAIMED record after back-pointers and the
+    // provider grant are published.
+    ArmRequestBaton(d_config.peer_ready[req_dev], req.urgency_layer, (uint16_t)req_slot,
+                    req.generation);
     printf("[CoordProvider gpu%u] claimed expert %u from dev%u, grant_slot=%u swap_slot=%u\n",
         d_config.self_device_id, req.expert_id, req_dev, grant_slot, swap_slot);
     // NOTE: ExpertRouterMap is updated by CoordGrantTracker after the P2P memcpy confirms
@@ -1176,9 +1198,46 @@ __device__ void CoordRequestTracker()
 {
     const ThreadLayout t = LinearThreadLayout();
 
+    __shared__ uint8_t  s_need[CR_QUEUE_CAPACITY];
+    __shared__ uint8_t  s_done[CR_QUEUE_CAPACITY];
+    __shared__ uint32_t s_audit_cursor;
+    if (t.linear_id == 0) s_audit_cursor = 0u;
+    __syncthreads();
+
     while (ShouldRun()) {
         if (t.linear_id == 0) {
-            TrackCoordRequest();  // non-blocking single-pass scan
+            for (uint32_t i = 0; i < CR_QUEUE_CAPACITY; i++) { s_need[i] = 0u; s_done[i] = 0u; }
+
+            uint32_t request_ready = 0u;
+            ConsumeRequestBatons(s_need, request_ready);
+#ifdef TAPID_TEST_COORD
+            if (d_config.rt_cfg != nullptr && request_ready != 0u) {
+                d_config.rt_cfg->test_request_baton_consumed += request_ready;
+            }
+#endif
+            for (uint32_t i = 0; i < CR_QUEUE_CAPACITY; i++) {
+                if (!s_need[i]) continue;
+                bool in_progress = ProcessRequestSlot(i);
+                s_done[i] = 1u;
+                if (in_progress) ReArmRequestForward(i);
+            }
+
+            uint32_t raw = d_config.rt_cfg->coord_request_audit_budget;
+            uint32_t budget;
+            if (raw == UINT32_MAX)                         budget = 0u;
+            else if (raw == 0u || raw > CR_QUEUE_CAPACITY) budget = CR_QUEUE_CAPACITY;
+            else                                           budget = raw;
+            for (uint32_t k = 0; k < budget; k++) {
+                uint32_t i = (s_audit_cursor + k) % CR_QUEUE_CAPACITY;
+                if (s_done[i]) continue;
+                CoordStatus st = d_config.peer_crq[d_config.self_device_id]->slots[i]
+                                     .status.load(cuda::memory_order_acquire);
+                if (st == CR_EMPTY) continue;
+                bool in_progress = ProcessRequestSlot(i);
+                s_done[i] = 1u;
+                if (in_progress) ReArmRequestForward(i);
+            }
+            s_audit_cursor = (s_audit_cursor + budget) % CR_QUEUE_CAPACITY;
         }
         __syncthreads();
 
@@ -1280,6 +1339,8 @@ __device__ void SwapStateActivator(CoordGrant& grant, CoordRequest& req, uint32_
         " router map updated, setting CR_FULFILLED\n",
         d_config.self_device_id, grant.expert_id);
     req.status.store(CR_FULFILLED, cuda::memory_order_release);
+    ArmRequestBaton(d_config.peer_ready[grant.requester_device_id], req.urgency_layer,
+                    (uint16_t)grant.cr_slot_idx, req.generation);
     // Transition grant to CG_ACTIVE: slot stays alive until the requester signals
     // retraction (CG_ACTIVE -> CG_REVOKED CAS). Do NOT clean or decrement count yet.
     grant.status.store(CG_ACTIVE, cuda::memory_order_release);
@@ -1298,6 +1359,8 @@ __device__ void TestEchoFinalize(CoordGrant& grant, CoordRequest& req, uint32_t 
     printf("[CoordGrantTracker gpu%u] TestEcho finalize, setting CR_FULFILLED\n",
         d_config.self_device_id);
     req.status.store(CR_FULFILLED, cuda::memory_order_release);
+    ArmRequestBaton(d_config.peer_ready[grant.requester_device_id], req.urgency_layer,
+                    (uint16_t)grant.cr_slot_idx, req.generation);
     grant.status.store(CG_ACTIVE, cuda::memory_order_release);
 }
 #endif
@@ -1328,6 +1391,8 @@ __device__ void FulfillFinalizeDispatch(CoordGrant& grant, CoordRequest& req, ui
         g_coord_proto[idx].lifecycle == CoordLifecycle::OneShot) {
         d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY, cuda::memory_order_release);
         req.status.store(CR_CANCELED, cuda::memory_order_release);
+        ArmRequestBaton(d_config.peer_ready[grant.requester_device_id], req.urgency_layer,
+                        (uint16_t)grant.cr_slot_idx, req.generation);
         __threadfence_system();
         grant.status.store(CG_EMPTY, cuda::memory_order_release);
         d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
@@ -1349,15 +1414,26 @@ __device__ void FencedPeerStore(void* dst, const void* src, uint64_t bytes)
     __threadfence_system();
 }
 
-// DirectWriteIntent transport: the provider writes straight into the claim-reserved destination
-// via FencedPeerStore, then advances the state machine. Transport admission is the claim-reserved
-// swap slot (never a data-plane ledger). For the synthetic test protocols the xfer block is empty
-// (0 bytes); a small P2P cookie into the requester's record proves the peer store + fence landed.
-__device__ void CoordDirectTransport(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
+__device__ void FencedPeerCopyBlock(void* dst, const void* src, uint64_t bytes,
+                                    const ThreadLayout& t, uint32_t* mismatch_counter)
 {
-    if (grant.xfer.bytes > 0u && grant.xfer.dst != nullptr && grant.xfer.src != nullptr) {
-        FencedPeerStore(grant.xfer.dst, grant.xfer.src, grant.xfer.bytes);
+    uint64_t words = bytes / sizeof(uint32_t);
+    uint32_t* d = reinterpret_cast<uint32_t*>(dst);
+    const uint32_t* s = reinterpret_cast<const uint32_t*>(src);
+    uint32_t local_mismatch = 0u;
+    for (uint64_t i = t.linear_id; i < words; i += t.stride) {
+        uint32_t v = s[i];
+        d[i] = v;
+        if (mismatch_counter != nullptr && d[i] != v) local_mismatch++;
     }
+    if (mismatch_counter != nullptr && local_mismatch != 0u) {
+        atomicAdd(mismatch_counter, local_mismatch);
+    }
+    __threadfence_system();
+}
+
+__device__ void CompleteDirectTransport(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
+{
 #ifdef TAPID_TEST_COORD
     uint32_t cookie  = 0x00D12EC7u;   // "direct" marker
     uint32_t req_dev = grant.requester_device_id;
@@ -1370,6 +1446,18 @@ __device__ void CoordDirectTransport(CoordGrant& grant, CoordRequest& req, uint3
     printf("[CoordGrantTracker gpu%u] DirectWriteIntent transport (type %u)\n",
         d_config.self_device_id, (uint32_t)grant.type);
     FulfillFinalizeDispatch(grant, req, swap_slot);
+}
+
+// DirectWriteIntent transport: the provider writes straight into the claim-reserved destination
+// via FencedPeerStore, then advances the state machine. Transport admission is the claim-reserved
+// swap slot (never a data-plane ledger). For the synthetic test protocols the xfer block is empty
+// (0 bytes); a small P2P cookie into the requester's record proves the peer store + fence landed.
+__device__ void CoordDirectTransport(CoordGrant& grant, CoordRequest& req, uint32_t swap_slot)
+{
+    if (grant.xfer.bytes > 0u && grant.xfer.dst != nullptr && grant.xfer.src != nullptr) {
+        FencedPeerStore(grant.xfer.dst, grant.xfer.src, grant.xfer.bytes);
+    }
+    CompleteDirectTransport(grant, req, swap_slot);
 }
 
 __device__ HostSignalRef EmitHostSignal(uint32_t signal_id, const void*, uint32_t)
@@ -1428,6 +1516,20 @@ __device__ void ReclaimHostSignal(uint16_t cell)
     d_config.local_haq->head.store(h, cuda::memory_order_release);
 }
 
+// D5.11 request baton arm (bitmap form): publish the generation epoch, then set the per-slot armed
+// flag with release so the Request daemon observing the flag also sees the ref. Idempotent (a re-arm
+// just re-sets the flag); safe for cross-device P2P (system atomics).
+__device__ void ArmRequestBaton(CoordReadyQueues* rq, uint32_t layer, uint16_t slot,
+                                uint32_t generation)
+{
+    if (rq == nullptr || layer >= COORD_URGENCY_LEVELS || slot >= CR_QUEUE_CAPACITY) return;
+    CoordReadyLayer& L = rq->layer[layer];
+    L.request_ready[slot] = CoordReadyRef{slot, generation};
+    __threadfence_system();
+    L.request_armed[slot].store(1u, cuda::memory_order_release);
+    __threadfence_system();
+}
+
 // D5.11 baton arm (bitmap form): publish the generation epoch, then set the per-slot armed flag with
 // release so the Grant daemon observing the flag also sees the ref. Forward and retract use separate
 // channels. Idempotent (a re-arm just re-sets the flag); safe for cross-device P2P (system atomics).
@@ -1448,13 +1550,34 @@ __device__ void ArmGrantBaton(CoordReadyQueues* rq, uint32_t layer, uint16_t slo
     __threadfence_system();
 }
 
+// D5.11 request baton consume: the Request daemon drains its own ready set, clears before
+// reading, validates generation against the local CRQ slot, and marks selected slots for this pass.
+__device__ void ConsumeRequestBatons(uint8_t* s_need, uint32_t& ready_n)
+{
+    CoordReadyQueues* rq = d_config.local_ready;
+    if (rq == nullptr) return;
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    for (uint32_t layer = 0; layer < COORD_URGENCY_LEVELS; layer++) {
+        CoordReadyLayer& L = rq->layer[layer];
+        for (uint32_t i = 0; i < CR_QUEUE_CAPACITY; i++) {
+            if (L.request_armed[i].load(cuda::memory_order_acquire) == 0u) continue;
+            CoordReadyRef ref = L.request_ready[i];
+            L.request_armed[i].store(0u, cuda::memory_order_release);
+            if (ref.slot < CR_QUEUE_CAPACITY &&
+                crq->slots[ref.slot].generation == ref.generation) {
+                s_need[ref.slot] = 1u;
+                ready_n++;
+            }
+        }
+    }
+}
+
 // D5.11 baton consume: the Grant daemon drains its own ready set — clear each armed flag (release)
 // BEFORE reading record state, validate the slot's generation against the armed epoch (drop a stale
-// baton left by a prior occupant), and count a valid hand-off. Forward and retract counted apart.
-// The scan below remains the authoritative advance + bounded-audit backstop for any dropped baton;
-// this pass proves producers hand off readiness (incl. cross-device) rather than the daemon
-// re-deriving every transition by scan alone.
-__device__ void ConsumeGrantBatons(uint32_t& ready_n, uint32_t& revoke_n)
+// baton left by a prior occupant), and mark the slot needing processing this pass. Forward and
+// retract are counted apart. `s_need[slot]` is the per-pass set the daemon processes as the fast
+// lane (targeted); the bounded audit slice is the backstop for any dropped baton.
+__device__ void ConsumeGrantBatons(uint8_t* s_need, uint32_t& ready_n, uint32_t& revoke_n)
 {
     CoordReadyQueues* rq = d_config.local_ready;
     if (rq == nullptr) return;
@@ -1465,16 +1588,28 @@ __device__ void ConsumeGrantBatons(uint32_t& ready_n, uint32_t& revoke_n)
                 CoordReadyRef ref = L.grant_revoke[i];
                 L.revoke_armed[i].store(0u, cuda::memory_order_release);
                 if (ref.slot < GRANT_LIST_CAPACITY &&
-                    d_config.local_cgl->slots[ref.slot].generation == ref.generation) revoke_n++;
+                    d_config.local_cgl->slots[ref.slot].generation == ref.generation) {
+                    s_need[ref.slot] = 1u; revoke_n++;
+                }
             }
             if (L.grant_armed[i].load(cuda::memory_order_acquire) != 0u) {
                 CoordReadyRef ref = L.grant_ready[i];
                 L.grant_armed[i].store(0u, cuda::memory_order_release);
                 if (ref.slot < GRANT_LIST_CAPACITY &&
-                    d_config.local_cgl->slots[ref.slot].generation == ref.generation) ready_n++;
+                    d_config.local_cgl->slots[ref.slot].generation == ref.generation) {
+                    s_need[ref.slot] = 1u; ready_n++;
+                }
             }
         }
     }
+}
+
+// D5.11 self-baton: re-arm a slot the daemon left in-progress (arm-exactly-one-successor = self, §3
+// amendment) so it stays in the fast lane next pass instead of waiting on the bounded audit.
+__device__ void ReArmGrantForward(uint32_t i)
+{
+    CoordGrant& g = d_config.local_cgl->slots[i];
+    ArmGrantBaton(d_config.local_ready, g.urgency_layer, (uint16_t)i, g.generation, /*revoke=*/false);
 }
 
 // Emit-only transport step (D5.11): fills and publishes the host-signal DMA cell and returns the
@@ -1526,6 +1661,8 @@ __device__ void CoordAbortHandler(CoordGrant& grant, CoordRequest& req, uint32_t
     d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY,
         cuda::memory_order_release);
     req.status.store(CR_CANCELED, cuda::memory_order_release);
+    ArmRequestBaton(d_config.peer_ready[grant.requester_device_id], req.urgency_layer,
+                    (uint16_t)grant.cr_slot_idx, req.generation);
     __threadfence_system();
     grant.status.store(CG_EMPTY, cuda::memory_order_release);
     d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
@@ -1574,29 +1711,176 @@ static constexpr uint32_t TXN_HOSTWAIT  = 1u;  // host-signal DMA emitted; polli
 static constexpr uint32_t TXN_DRAINWAIT = 2u;  // retract: drain armed; polling the drain ack
 static constexpr uint32_t TXN_JOBWAIT   = 3u;  // retract: polling active-job drain on the swap slot
 
-// Block 5: scans ALL local grant slots each iteration and handles confirmations / cleanup.
-// Transport (host memcpy done) and retract (drain ack, active-job drain) are polled one segment-
-// burst per scan under the type's establish / steady_or_retract policy — never a wedged block —
-// so servicing one grant slot no longer stalls the others.
+// Advance one grant slot through its CG_* lifecycle (transport / finalize / drain / reclaim), one
+// segment-step per pass. Returns true if the slot is still in-progress and needs revisiting (so the
+// caller self-re-arms its baton), false if it is terminal (CG_EMPTY) or not yet visible this pass.
+__device__ bool ProcessGrantSlot(uint32_t i, uint32_t* s_txn_phase, uint32_t* s_idle_iters,
+                                 uint32_t* s_direct_slot)
+{
+    CoordGrant& grant = d_config.local_cgl->slots[i];
+    CoordGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
+    if (gs == CG_EMPTY) { s_txn_phase[i] = TXN_IDLE; return false; }
+
+    uint32_t req_dev   = grant.requester_device_id;
+    uint32_t req_slot  = grant.cr_slot_idx;
+    uint32_t swap_slot = grant.swap_slot_idx;
+
+    // Guard: fields not yet visible (stale from prior slot reuse or cross-device coherence lag).
+    // Revisit next pass — return in-progress so the baton keeps it in the fast lane.
+    if (req_dev  >= (uint32_t)N_DEVICES
+            || req_slot  >= CR_QUEUE_CAPACITY
+            || swap_slot >= N_MAX_SWAP_EXPERT) return true;
+
+    CoordRequest& req = d_config.peer_crq[req_dev]->slots[req_slot];
+
+    if (gs == CG_ACTIVE) {
+        // Provider-initiated idle retraction: if no job has landed on this swap slot for
+        // PROVIDER_IDLE_RETRACT_ITERS cycles, self-revoke so the requester is not the only path.
+        SwapExpertSlot& slot = d_config.local_sem->slots[swap_slot];
+        if (slot.n_act_job.load(cuda::memory_order_acquire) == 0) s_idle_iters[i]++;
+        else                                                      s_idle_iters[i] = 0;
+        if (s_idle_iters[i] >= d_config.rt_cfg->provider_idle_retract_iters) {
+            CoordGrantStatus expected = CG_ACTIVE;
+            if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
+                    cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+                ArmGrantBaton(d_config.local_ready, grant.urgency_layer, (uint16_t)i,
+                              grant.generation, /*revoke=*/true);
+                s_idle_iters[i] = 0;
+            }
+        }
+        return true;   // ACTIVE keeps being watched for idle-retract
+    } else if (gs == CG_PENDING) {
+        // Requester hasn't confirmed yet; abort if we're no longer idle. Race with the requester's
+        // CAS(CG_PENDING→CG_GRANTED) is safe: only one wins.
+        if (IsProviderBusy()) {
+            CoordGrantStatus expected = CG_PENDING;
+            grant.status.compare_exchange_strong(expected, CG_ABORTED,
+                cuda::memory_order_acq_rel, cuda::memory_order_acquire);
+        }
+        return true;   // waiting for confirm / may abort — revisit
+    } else if (gs == CG_GRANTED) {
+        if (s_txn_phase[i] == TXN_IDLE) {
+            if (IsProviderBusy()) {
+                CoordGrantStatus expected = CG_GRANTED;
+                grant.status.compare_exchange_strong(expected, CG_ABORTED,
+                    cuda::memory_order_acq_rel, cuda::memory_order_acquire);
+            } else {
+                // GrantOP.propose_transport (D5.6): DirectWriteIntent executes synchronously via the
+                // device peer store; a host-signal TransportAction is emitted and polled per pass.
+                uint32_t gidx = (uint32_t)grant.type;
+                bool direct = false;
+                if (gidx < MAX_COORD_TYPE && g_grant_op_available[gidx] != 0u &&
+                    g_grant_ops[gidx].propose_transport != nullptr) {
+                    direct = g_grant_ops[gidx].propose_transport(&grant, &req);
+                }
+                if (direct) {
+                    if (grant.xfer.bytes >= (1u << 20) && grant.xfer.dst != nullptr &&
+                        grant.xfer.src != nullptr && s_direct_slot != nullptr) {
+                        if (*s_direct_slot == UINT32_MAX) {
+                            *s_direct_slot = i;   // whole Grant-daemon block performs the large copy
+                        }
+                    } else {
+                        CoordDirectTransport(grant, req, swap_slot);   // advances past CG_GRANTED
+                    }
+                } else {
+                    HostSignalRef ref = EmitTransportSignal(grant, req, req_dev, swap_slot);
+                    if (ref.cell != 0xFFFFu) {
+                        grant.host_signal_cell       = ref.cell;
+                        grant.host_signal_generation = ref.generation;
+                        s_txn_phase[i] = TXN_HOSTWAIT;
+                    }
+                    // else queue full: stay TXN_IDLE, retry emit next pass
+                }
+            }
+        } else if (s_txn_phase[i] == TXN_HOSTWAIT) {
+            // Poll host-DMA completion one establish-burst per pass; yield when not yet done.
+            CoordSegmentPolicy est = SegmentEstablish(grant.type);
+            uint32_t budget = SegmentPollBudget(est);
+            HostSignalRef ref{(uint16_t)grant.host_signal_cell, grant.host_signal_generation};
+            bool done = false;
+            for (uint32_t k = 0; k < budget && ShouldRun(); k++) {
+                if (HostSignalDone(ref)) { done = true; break; }
+                __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+            }
+            if (done) { CompleteTransportSignal(grant, req, swap_slot); s_txn_phase[i] = TXN_IDLE; }
+        }
+        return true;   // transport in progress — revisit
+    } else if (gs == CG_ABORTED) {
+        CoordAbortHandler(grant, req, swap_slot);   // -> CG_EMPTY
+        s_txn_phase[i] = TXN_IDLE;
+        return false;
+    } else if (gs == CG_REVOKED) {
+        // Retraction as a resumable segment (steady_or_retract), one step per pass across three
+        // sub-phases; chained ifs let a fast drain flow through in one pass while a slow one yields.
+        if (s_txn_phase[i] == TXN_IDLE) {
+            d_config.router_map->expert_to_devices[grant.expert_id][d_config.self_device_id] = 0u;
+            __threadfence_system();
+            s_txn_phase[i] = TXN_DRAINWAIT;
+        }
+        if (s_txn_phase[i] == TXN_DRAINWAIT) {
+            CoordSegmentPolicy pol = SegmentSteadyOrRetract(grant.type);
+            uint32_t budget = SegmentPollBudget(pol);
+            bool drained = false;
+            for (uint32_t k = 0; k < budget && ShouldRun(); k++) {
+                if (RetractDrainDispatch(grant)) { drained = true; break; }
+                __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+            }
+            if (drained) s_txn_phase[i] = TXN_JOBWAIT;
+        }
+        if (s_txn_phase[i] == TXN_JOBWAIT) {
+            CoordSegmentPolicy pol = SegmentSteadyOrRetract(grant.type);
+            if (JobDrainStep(swap_slot, SegmentPollBudget(pol))) {
+                req.status.store(CR_CANCELED, cuda::memory_order_release);
+                ArmRequestBaton(d_config.peer_ready[grant.requester_device_id], req.urgency_layer,
+                                (uint16_t)grant.cr_slot_idx, req.generation);
+                __threadfence_system();
+                d_config.local_sem->slots[swap_slot].status.store(SE_STALE, cuda::memory_order_release);
+                d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY, cuda::memory_order_release);
+                d_config.drain_sig->expert_drain[grant.expert_id].store(0u, cuda::memory_order_release);
+                __threadfence_system();
+                grant.status.store(CG_EMPTY, cuda::memory_order_release);
+                d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
+                s_txn_phase[i] = TXN_IDLE;
+                return false;   // reclaimed — terminal
+            }
+        }
+        return true;   // drain in progress — revisit
+    }
+    return true;
+}
+
+// Block 5 (D5.11 authoritative baton). Normal progress is baton-driven: the daemon processes the
+// slots handed to it (producers + self-re-arm), then a BOUNDED audit slice (round-robin cursor,
+// `coord_grant_audit_budget` slots/pass; 0 = full pool) as the backstop for any dropped baton — so
+// the durable pool is no longer FULLY scanned each pass when the budget is set below the pool size.
+// A slot left in-progress is self-re-armed to stay in the fast lane. Transport (host memcpy done)
+// and retract (drain ack, active-job drain) are polled one segment-burst per pass — never a wedged
+// block — so servicing one slot no longer stalls the others.
 __device__ void CoordGrantTracker()
 {
     const ThreadLayout t = LinearThreadLayout();
 
     __shared__ uint32_t s_idle_iters[GRANT_LIST_CAPACITY];
     __shared__ uint32_t s_txn_phase[GRANT_LIST_CAPACITY];
+    __shared__ uint8_t  s_need[GRANT_LIST_CAPACITY];
+    __shared__ uint8_t  s_done[GRANT_LIST_CAPACITY];
+    __shared__ uint32_t s_audit_cursor;
+    __shared__ uint32_t s_direct_slot;
     if (t.linear_id == 0) {
         for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) { s_idle_iters[i] = 0; s_txn_phase[i] = TXN_IDLE; }
+        s_audit_cursor = 0u;
     }
     __syncthreads();
 
     while (ShouldRun()) {
 
         if (t.linear_id == 0) {
-            // D5.11 baton: drain the ready set first (targeted hand-offs from producers, incl.
-            // cross-device requesters). The full scan below stays authoritative + is the bounded-
-            // audit backstop for any dropped baton; consumption here proves the hand-off fires.
+            for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) { s_need[i] = 0u; s_done[i] = 0u; }
+            s_direct_slot = UINT32_MAX;
+
+            // Fast lane: consume the baton ready set (producers incl. cross-device requesters).
             uint32_t baton_ready = 0u, baton_revoke = 0u;
-            ConsumeGrantBatons(baton_ready, baton_revoke);
+            ConsumeGrantBatons(s_need, baton_ready, baton_revoke);
 #ifdef TAPID_TEST_COORD
             if (d_config.rt_cfg != nullptr && (baton_ready || baton_revoke)) {
                 d_config.rt_cfg->test_baton_ready_consumed  += baton_ready;
@@ -1605,154 +1889,54 @@ __device__ void CoordGrantTracker()
             }
 #endif
             for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
-                CoordGrant& grant = d_config.local_cgl->slots[i];
-                CoordGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
-                if (gs == CG_EMPTY) { s_txn_phase[i] = TXN_IDLE; continue; }
+                if (!s_need[i]) continue;
+                bool in_progress = ProcessGrantSlot(i, s_txn_phase, s_idle_iters, &s_direct_slot);
+                s_done[i] = 1u;
+                if (in_progress) ReArmGrantForward(i);   // self-baton: stay in the fast lane
+            }
 
-                uint32_t req_dev   = grant.requester_device_id;
-                uint32_t req_slot  = grant.cr_slot_idx;
-                uint32_t swap_slot = grant.swap_slot_idx;
-
-                // Guard: skip if grant fields are not yet visible (stale from prior slot
-                // reuse or cross-device coherence lag). Will be valid next scan iteration.
-                if (req_dev  >= (uint32_t)N_DEVICES
-                        || req_slot  >= CR_QUEUE_CAPACITY
-                        || swap_slot >= N_MAX_SWAP_EXPERT) continue;
-
-                CoordRequest& req = d_config.peer_crq[req_dev]->slots[req_slot];
-
-                if (gs == CG_ACTIVE) {
-                    // Provider-initiated idle retraction: if no job has landed on this
-                    // swap slot for PROVIDER_IDLE_RETRACT_ITERS cycles, self-revoke so
-                    // the requester is not the only retraction path.
-                    SwapExpertSlot& slot = d_config.local_sem->slots[swap_slot];
-                    if (slot.n_act_job.load(cuda::memory_order_acquire) == 0) {
-                        s_idle_iters[i]++;
-                    } else {
-                        s_idle_iters[i] = 0;
-                    }
-                    if (s_idle_iters[i] >= d_config.rt_cfg->provider_idle_retract_iters) {
-                        CoordGrantStatus expected = CG_ACTIVE;
-                        if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
-                                cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-                            // D5.11 baton: provider self-revoke arms the local revoke channel.
-                            ArmGrantBaton(d_config.local_ready, grant.urgency_layer, (uint16_t)i,
-                                          grant.generation, /*revoke=*/true);
-                            s_idle_iters[i] = 0;
-                        }
-                    }
-                    continue;
-                } else if (gs == CG_PENDING) {
-                    // Requester hasn't confirmed yet; abort if we're no longer idle.
-                    // Race with requester's CAS(CG_PENDING→CG_GRANTED) is safe: only one wins.
-                    if (IsProviderBusy()) {
-                        CoordGrantStatus expected = CG_PENDING;
-                        grant.status.compare_exchange_strong(expected, CG_ABORTED,
-                            cuda::memory_order_acq_rel, cuda::memory_order_acquire);
-                        // CoordAbortHandler will run on the next iteration when gs == CG_ABORTED
-                    }
-                    // else: still idle — wait for requester to confirm
-                } else if (gs == CG_GRANTED) {
-                    if (s_txn_phase[i] == TXN_IDLE) {
-                        // Gate transport start on idle check; abort before starting if busy.
-                        if (IsProviderBusy()) {
-                            CoordGrantStatus expected = CG_GRANTED;
-                            grant.status.compare_exchange_strong(expected, CG_ABORTED,
-                                cuda::memory_order_acq_rel, cuda::memory_order_acquire);
-                        } else {
-                            // Consult GrantOP.propose_transport (D5.6): DirectWriteIntent executes
-                            // via the device peer store (FencedPeerStore, synchronous); a host-signal
-                            // TransportAction is emitted now and polled one-step-per-scan below.
-                            uint32_t gidx = (uint32_t)grant.type;
-                            bool direct = false;
-                            if (gidx < MAX_COORD_TYPE && g_grant_op_available[gidx] != 0u &&
-                                g_grant_ops[gidx].propose_transport != nullptr) {
-                                direct = g_grant_ops[gidx].propose_transport(&grant, &req);
-                            }
-                            if (direct) {
-                                CoordDirectTransport(grant, req, swap_slot);   // advances past CG_GRANTED
-                            } else {
-                                HostSignalRef ref = EmitTransportSignal(grant, req, req_dev, swap_slot);
-                                if (ref.cell != 0xFFFFu) {
-                                    grant.host_signal_cell       = ref.cell;
-                                    grant.host_signal_generation = ref.generation;
-                                    s_txn_phase[i] = TXN_HOSTWAIT;
-                                }
-                                // else queue full: stay TXN_IDLE, retry emit next scan
-                            }
-                        }
-                    } else if (s_txn_phase[i] == TXN_HOSTWAIT) {
-                        // Poll host-DMA completion one establish-burst per scan; yield (self re-arm)
-                        // when not yet done — the DMA in flight no longer stalls the other slots.
-                        CoordSegmentPolicy est = SegmentEstablish(grant.type);
-                        uint32_t budget = SegmentPollBudget(est);
-                        HostSignalRef ref{(uint16_t)grant.host_signal_cell, grant.host_signal_generation};
-                        bool done = false;
-                        for (uint32_t k = 0; k < budget && ShouldRun(); k++) {
-                            if (HostSignalDone(ref)) { done = true; break; }
-                            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-                        }
-                        if (done) {
-                            CompleteTransportSignal(grant, req, swap_slot);
-                            s_txn_phase[i] = TXN_IDLE;
-                        }
-                        // else: not done — resume TXN_HOSTWAIT next scan
-                    }
-                } else if (gs == CG_ABORTED) {
-                    CoordAbortHandler(grant, req, swap_slot);
-                    s_txn_phase[i] = TXN_IDLE;
-                } else if (gs == CG_REVOKED) {
-                    // Retraction as a resumable segment (steady_or_retract policy), one step per
-                    // scan across three sub-phases; chained ifs let a fast drain flow through in a
-                    // single scan while a slow one yields and re-arms.
-                    if (s_txn_phase[i] == TXN_IDLE) {
-                        // Step 1: clear router map — DataFeeder stops routing new tokens here.
-                        d_config.router_map->expert_to_devices[grant.expert_id]
-                                                              [d_config.self_device_id] = 0u;
-                        __threadfence_system();
-                        s_txn_phase[i] = TXN_DRAINWAIT;
-                    }
-                    if (s_txn_phase[i] == TXN_DRAINWAIT) {
-                        // Step 2-3: per-type pre-release drain, one segment-step per scan. The
-                        // resumable leaf arms the drain then reports the ack; false = resume later
-                        // (NOT shutdown — ShouldRun() below owns teardown). A type with no token
-                        // stream (missing/TestEcho hook) completes immediately.
-                        CoordSegmentPolicy pol = SegmentSteadyOrRetract(grant.type);
-                        uint32_t budget = SegmentPollBudget(pol);
-                        bool drained = false;
-                        for (uint32_t k = 0; k < budget && ShouldRun(); k++) {
-                            if (RetractDrainDispatch(grant)) { drained = true; break; }
-                            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-                        }
-                        if (drained) s_txn_phase[i] = TXN_JOBWAIT;
-                        // else: resume TXN_DRAINWAIT next scan
-                    }
-                    if (s_txn_phase[i] == TXN_JOBWAIT) {
-                        // Step 4: drain active GPU jobs (safe: map cleared + host acked), one
-                        // segment-step per scan.
-                        CoordSegmentPolicy pol = SegmentSteadyOrRetract(grant.type);
-                        if (JobDrainStep(swap_slot, SegmentPollBudget(pol))) {
-                            // Step 5: notify requester — P2P write CR_CANCELED so TrackCoordRequest
-                            // can clean the HRQ slot. Must happen before grant slot is torn down.
-                            req.status.store(CR_CANCELED, cuda::memory_order_release);
-                            __threadfence_system();
-                            // Step 6: free swap slot and clean grant.
-                            d_config.local_sem->slots[swap_slot].status.store(SE_STALE,
-                                cuda::memory_order_release);
-                            d_config.local_sem->slots[swap_slot].status.store(SE_EMPTY,
-                                cuda::memory_order_release);
-                            // Step 7: reset drain signal before releasing the grant, so a future
-                            // swap of the same expert sees a clean state.
-                            d_config.drain_sig->expert_drain[grant.expert_id]
-                                .store(0u, cuda::memory_order_release);
-                            __threadfence_system();
-                            grant.status.store(CG_EMPTY, cuda::memory_order_release);
-                            d_config.local_cgl->count.fetch_sub(1u, cuda::memory_order_release);
-                            s_txn_phase[i] = TXN_IDLE;
-                        }
-                        // else: resume TXN_JOBWAIT next scan
-                    }
+            // Bounded audit slice: backstop for any dropped baton. Round-robin cursor. Config: 0 (or
+            // >= pool) = full coverage every pass (safe default, identical to the old scan); UINT32_MAX
+            // = audit OFF (baton-only, exercised by the baton-authoritative test); else that many slots.
+            uint32_t raw = d_config.rt_cfg->coord_grant_audit_budget;
+            uint32_t budget;
+            if (raw == UINT32_MAX)                         budget = 0u;                     // audit off
+            else if (raw == 0u || raw > GRANT_LIST_CAPACITY) budget = GRANT_LIST_CAPACITY;  // full
+            else                                          budget = raw;                     // bounded slice
+            for (uint32_t k = 0; k < budget; k++) {
+                uint32_t i = (s_audit_cursor + k) % GRANT_LIST_CAPACITY;
+                if (s_done[i]) continue;
+                if (d_config.local_cgl->slots[i].status.load(cuda::memory_order_acquire) == CG_EMPTY) {
+                    s_txn_phase[i] = TXN_IDLE; continue;
                 }
+                bool in_progress = ProcessGrantSlot(i, s_txn_phase, s_idle_iters, &s_direct_slot);
+                s_done[i] = 1u;
+                if (in_progress) ReArmGrantForward(i);   // pull a baton-less in-progress slot into the fast lane
+            }
+            s_audit_cursor = (s_audit_cursor + budget) % GRANT_LIST_CAPACITY;
+        }
+        __syncthreads();
+
+        if (s_direct_slot != UINT32_MAX) {
+            CoordGrant& grant = d_config.local_cgl->slots[s_direct_slot];
+            CoordRequest& req = d_config.peer_crq[grant.requester_device_id]->slots[grant.cr_slot_idx];
+#ifdef TAPID_TEST_COORD
+            uint32_t* mismatch_counter = nullptr;
+            if (d_config.rt_cfg != nullptr) {
+                if (t.linear_id == 0) {
+                    d_config.rt_cfg->test_xport_large_bytes = (uint32_t)grant.xfer.bytes;
+                    d_config.rt_cfg->test_xport_large_mismatches = 0u;
+                }
+                mismatch_counter = &d_config.rt_cfg->test_xport_large_mismatches;
+            }
+#else
+            uint32_t* mismatch_counter = nullptr;
+#endif
+            __syncthreads();
+            FencedPeerCopyBlock(grant.xfer.dst, grant.xfer.src, grant.xfer.bytes, t, mismatch_counter);
+            __syncthreads();
+            if (t.linear_id == 0) {
+                CompleteDirectTransport(grant, req, grant.swap_slot_idx);
             }
         }
         __syncthreads();
@@ -1829,9 +2013,17 @@ __device__ bool ExpertShareRetractDrainLeaf(CoordGrant* grant)
     return false;                        // armed / draining: resume next scan
 }
 
-// ExpertShare proposes the host-mediated TransportAction (cudaMemcpyPeerAsync of the weight
-// matrix): device-direct writes of 256 MB need a parallel copy kernel (5b), not a daemon leaf.
-__device__ bool ProposeTransportHostAction(CoordGrant*, CoordRequest*) { return false; }
+// ExpertShare proposes the host-mediated TransportAction by default (cudaMemcpyPeerAsync of the
+// weight matrix). Test mode can force DirectWriteIntent to exercise the 256 MiB-scale device-side
+// parallel copy path without changing production transport selection.
+__device__ bool ProposeTransportHostAction(CoordGrant*, CoordRequest*)
+{
+#ifdef TAPID_TEST_COORD
+    return d_config.rt_cfg != nullptr && d_config.rt_cfg->test_xport_direct == 2u;
+#else
+    return false;
+#endif
+}
 
 REGISTER_REQUEST_OP(ExpertShareReq, CoordType::ExpertShare, nullptr, nullptr, nullptr);
 REGISTER_GRANT_OP(ExpertShareGrant, CoordType::ExpertShare,

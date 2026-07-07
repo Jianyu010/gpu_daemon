@@ -1,11 +1,11 @@
 # Phase 5a · Step 5 — RequestOP + GrantOP (progress)
 
-**Status (2026-07-07): 12/12 CASE GATES L20X-4 VERIFIED (`--all` ALL PASS); STEP 5 SUBSTRATE COMPLETE +
-nonblocking Grant-daemon hardening + registration-time lifecycle validation landed.**
+**Status (2026-07-07): 15/15 CASE GATES L20X-4 VERIFIED (`--all` ALL PASS); STEP 5 SUBSTRATE COMPLETE.**
 Gate cases: `testecho-persistent-lifecycle`, `oneshot-echo-reclaim`, `same-type-contention`,
 `host-signal-and-aba`, `host-signal-order-reclaim`, `lifecycle-hook-validation`, `layer-arbitration`,
 `segment-stop-and-unready-rearm`, `expertshare-full-house`, `direct-write-transport`,
-`granter-urgency-serving`, `mixed-runtime-control`.
+`granter-urgency-serving`, `mixed-runtime-control`, `baton-authoritative`,
+`request-baton-authoritative`, `direct-write-large-copy`.
 Adjacent regression green: `workerop_test` 4/0, `wheel_e2e_test 0 1 2` 22/0/0.
 Correctness fixes: **P1 host-signal publish race** (ActionMonitor gates dispatch on
 `HostSignalCell.state == 1`); **issue #48 ExpertShare retract drain-ack starvation** (`DrainTokenQueue` acks
@@ -22,13 +22,15 @@ segment-policy one-step-per-scan (`CoordGrantTracker` per-slot `TXN_*` sub-phase
 `g_coord_proto[type].establish/steady_or_retract`). 10/10 gates + adjacent regression re-verified L20X-4.
 **Registration-time lifecycle-hook validation also landed 2026-07-07** (`InitRegistries` rejects a
 `Persistent` type with no `GrantOP.retract_drain`; gated by `lifecycle-hook-validation`).
-**D5.11 baton substrate landed 2026-07-07** (`CoordReadyQueues` now allocated + P2P-wired; generation-
-qualified forward/revoke channels; producers arm at all grant-transition sites incl. cross-device; the Grant
-daemon consumes — verified via `expertshare-full-house` baton counters). **Still deferred to 5b (NOT a
-correctness gate; the gates pass as-is):** making the baton *authoritative* (bound the audit scan so the
-durable `CG_*` pool is no longer fully scanned each pass — today the scan stays authoritative + audit
-backstop) and the requester `CR_*` side (`request_ready` channel unarmed); and device-direct transport of the
-256 MB weight matrix (parallel copy kernel).
+**D5.11 baton readiness is now authoritative on both Grant and Request sides (2026-07-07):**
+`CoordReadyQueues` is allocated + P2P-wired; request/grant refs are generation-qualified; forward/revoke
+grant channels stay separate; `CoordGrantTracker` and `CoordRequestTracker` run baton fast lanes plus
+bounded round-robin audit slices (`coord_grant_audit_budget`, `coord_request_audit_budget`; 0 = full audit,
+`UINT32_MAX` = audit OFF). Verified with `baton-authoritative` and `request-baton-authoritative`, both with
+audit OFF.
+**256 MiB device-direct copy also landed 2026-07-07:** ExpertShare can test-force DirectWriteIntent and the
+Grant daemon copies `MATRIX_BYTES` by block-parallel device P2P copy, validates all copied words, and
+publishes via the normal finalize path (`direct-write-large-copy`).
 **Deferred to Step 6:** `dump_config` introspection API.
 Design: [DESIGN_step5_coordop.md](DESIGN_step5_coordop.md).
 Implementation notes: [IMPLEMENT_step5_coordop.md](IMPLEMENT_step5_coordop.md).
@@ -54,12 +56,13 @@ urgency field), and introspection name-string plumbing.
 ### B. Switch bodies + requester leaves → registered fns
 - [x] `ConditionDispatch` no longer uses a per-condition `switch`; `ExpertHotspot` remains the all-thread leaf and non-hotspot conditions route through `g_coord_triggers` when present.
 - [x] `FulfillPreClaimCheck`, `FulfillResourceAlloc`, `FulfillFinalizeDispatch`, and `RetractDrainDispatch` no longer use `CoordType` switches; registered hooks are consulted first, with ExpertShare/TestEcho fallback preserved.
-- [x] `GrantOP.propose_transport` (`DirectWriteIntent | TransportAction`) — **done 2026-07-06 (`d8ce10e`).**
+- [x] `GrantOP.propose_transport` (`DirectWriteIntent | TransportAction`) — **done 2026-07-06 (`d8ce10e`);
+  256 MiB device-direct ExpertShare copy landed 2026-07-07.**
   The Grant daemon consults `propose_transport` at CG_GRANTED; ExpertShare proposes host-init memcpy via the
   registered host signal; `DirectWriteIntent` executes via substrate `FencedPeerStore` (device peer store +
   system fence); admission = claim-reserved destination, never the data-plane recv-ring ledger (D5.6
-  amendment). Gated by `direct-write-transport`. (Device-direct transport of the 256 MB weight matrix needs
-  a parallel copy kernel — deferred to 5b; the synthetic protocols exercise the 0-byte path.)
+  amendment). Gated by `direct-write-transport`; full-size ExpertShare direct copy is gated by
+  `direct-write-large-copy` (`MATRIX_BYTES` = 268,435,456 bytes copied, zero mismatches).
 - [x] **Full macro dogfood done 2026-07-06 (`73d063d`/`9cbb882`).** ExpertShare + `TestEcho`/`OneShotEcho`/
   `LayerEcho`/`LayerOneShotEcho` register can_take/claim/propose_transport/finalize/retract_drain + the
   `CoordProtocol` descriptor through `REGISTER_REQUEST_OP`/`GRANT_OP`/`COORD_PROTOCOL`; `upload_builtin_coord`
@@ -102,7 +105,7 @@ urgency field), and introspection name-string plumbing.
   `InitRegistries` and the daemon never launches. `OneShot` types may omit it. Gated by the
   `lifecycle-hook-validation` case (exercises the predicate: Persistent+hook accepted, Persistent-without-hook
   and Persistent-without-GrantOP rejected, OneShot omit accepted); the live registrations still pass at boot.
-- [~] *(substrate landed 2026-07-07; authoritative switch-over remains)* Baton readiness (D5.11). **Landed:**
+- [x] *(landed 2026-07-07)* Baton readiness (D5.11). **Landed:**
   `CoordReadyQueues` is now allocated + P2P-wired (`d_config.local_ready` / `peer_ready[]`, zero-init; was
   unwired). It is the bitmap form of §3 — per-slot generation-qualified `grant_ready`/`grant_revoke` refs +
   armed flags, with **forward and retract on SEPARATE channels** (§3 commitment 1) and **generation
@@ -112,11 +115,20 @@ urgency field), and introspection name-string plumbing.
   revoke channel). The Grant daemon drains its ready set each pass (`ConsumeGrantBatons`, clear-before-read,
   generation-validated). **L20X-4 verified 2026-07-07** via `expertshare-full-house` baton counters
   (`ready_consumed=3` forward = create + permit, `revoke_consumed=2`), proving producers hand off readiness
-  incl. cross-device. **Remaining:** make the baton *authoritative* — bound the audit scan (round-robin
-  cursor + budget) so the durable `CG_*` pool is no longer *fully* scanned each pass (today the full scan
-  stays authoritative + is the audit backstop, so the ready set is proven-additive, not yet replacing it);
-  and the requester `CR_*` side (`request_ready` channel declared but not yet armed/consumed by the Request
-  daemon). Serving-side layer *selection* was already done.
+  incl. cross-device. **Grant side now AUTHORITATIVE (2026-07-07):** `CoordGrantTracker` no longer scans the
+  whole pool each pass — the per-slot body is factored into `ProcessGrantSlot` and driven by (a) the baton
+  fast lane (`ConsumeGrantBatons` → the armed set) with **self-re-arm** of any in-progress slot (arm-exactly-
+  one-successor = self, §3 amendment), then (b) a **bounded round-robin audit slice** of
+  `coord_grant_audit_budget` slots/pass (0 = full pool = safe default; `UINT32_MAX` = audit OFF) as the
+  dropped-baton backstop. Proven by the `baton-authoritative` case: with the audit scan **fully OFF**, the
+  full ExpertShare migration + teardown still completes to `CR_EMPTY` (ready_consumed=20, revoke_consumed=1) —
+  targeted readiness alone drives normal progress. **Request side now AUTHORITATIVE too (2026-07-07):**
+  provider-owned `CR_CLAIMED`/`CR_FULFILLED`/`CR_CANCELED` transitions arm the requester's `request_ready`
+  channel; `CoordRequestTracker` consumes that fast lane, self-re-arms active `CR_FULFILLED` monitoring, and
+  uses `coord_request_audit_budget` as the bounded dropped-baton backstop. Proven by
+  `request-baton-authoritative`: with Request audit **fully OFF**, the real ExpertShare lifecycle still
+  completes and consumes request batons (`request_baton_consumed_delta > 0`). Serving-side layer *selection*
+  was already done.
 
 ### D. Runtime-controlled triggering (host-live, DESIGN §5 / D5.10)
 - [x] `CoordTriggerControl`: enabled-coordination table (`MAX_ENABLED_COORDS`) + `RuntimeConfig`/per-entry
@@ -248,7 +260,14 @@ urgency field), and introspection name-string plumbing.
   `./build/coord_registry_test 0 1 2 --all` → ALL PASS (10/10, stable ×2; adds `direct-write-transport` +
   `granter-urgency-serving`); source + ABI contract gates pass; adjacent `workerop_test` 4/0 and
   `wheel_e2e_test 0 1 2` 22/0/0 still green (macro/registry/seeker changes affect non-test builds).
-- [x] Step-5 substrate CLOSED (10/10 verified); remaining bullets classified deferred (5b / Step 6) above.
+- [x] **2026-07-07 L20X-4 — 15/15 gate GREEN after D5.11 authoritative baton + 256 MiB direct copy:**
+  `make coord-registry-test ARCH=sm_89 NVCC=/usr/local/cuda/bin/nvcc` →
+  `timeout 360s ./build/coord_registry_test 0 1 2 --all` → ALL PASS (15/15; adds
+  `baton-authoritative`, `request-baton-authoritative`, `direct-write-large-copy`). Source + ABI gates pass
+  (`phase5a_step5_source_contracts.sh`; `nvcc -std=c++17 -Iinclude -arch=sm_89 -dc
+  tests/phase5a_step5_contracts.cu`); adjacent `workerop_test` 4/0 and `wheel_e2e_test 0 1 2 --all` 22/0/0
+  still green.
+- [x] Step-5 substrate CLOSED (15/15 verified); only Step 6 `dump_config` introspection remains deferred.
 
 ## Decisions log
 - D5.2 **closed by freeze** (separate `CoordTrigger` table — OVERVIEW §1.4).

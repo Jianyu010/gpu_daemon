@@ -290,6 +290,8 @@ struct RuntimeConfig {
     uint32_t omni_retry_limit;            // default: OMNI_RETRY_LIMIT
     SchedMode sched_mode;                 // Step 2: T (default) / L / P; runtime-switchable via UpdateConfig
     uint32_t coord_daemon_pass_max_steps; // Step 5 test/debug: cap per selected coord pass; 0 = default
+    uint32_t coord_grant_audit_budget;    // D5.11: Grant-daemon audit-scan slots per pass; 0 = full pool
+    uint32_t coord_request_audit_budget;  // D5.11: Request-daemon audit-scan slots per pass; 0 = full pool
 #ifdef TAPID_TEST_COORD
     // Test-only: host writes 1 to ask the CoordRequester to post one request.
     // The requester resets it to 0 after posting. Compiled out of production builds.
@@ -362,6 +364,9 @@ struct RuntimeConfig {
     // requesters) hand off readiness rather than the daemon re-deriving it by scan alone.
     uint32_t test_baton_ready_consumed;
     uint32_t test_baton_revoke_consumed;
+    uint32_t test_request_baton_consumed;
+    uint32_t test_xport_large_bytes;
+    uint32_t test_xport_large_mismatches;
 #endif
 };
 
@@ -385,6 +390,8 @@ enum class ConfigField : uint32_t {
     OmniRetryLimit          = 4,
     SchedMode               = 5,   // Step 2: select RuntimeConfig.sched_mode (value ∈ {0=T,1=L,2=P})
     CoordDaemonPassMaxSteps  = 6,
+    CoordGrantAuditBudget    = 7,  // D5.11: Grant-daemon audit-scan slice per pass; 0 = full pool
+    CoordRequestAuditBudget  = 8,  // D5.11: Request-daemon audit-scan slice per pass; 0 = full pool
 };
 
 struct UpdateConfigPayload {

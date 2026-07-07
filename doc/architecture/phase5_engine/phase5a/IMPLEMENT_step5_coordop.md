@@ -39,8 +39,8 @@ reality update *these step docs*; reconciling OVERVIEW itself is a separate late
 > whole `__device__` descriptor struct), **`GrantOP.propose_transport` + `DirectWriteIntent`** (Grant daemon
 > consults it; `DirectWriteIntent` executes via `FencedPeerStore`; `direct-write-transport` gate), and
 > **per-layer serving** (provider seeker claims lowest-`urgency_layer` first; `granter-urgency-serving`
-> gate). Still open for 5b: device-direct transport of the 256 MB weight matrix (parallel copy kernel), and
-> a per-layer ready-index/baton on the Request/Grant lifecycle march (durable pools still scanned linearly).
+> gate). The 2026-07-07 close-out also landed D5.11 authoritative baton readiness on both Grant and Request
+> lifecycle marches plus the 256 MiB ExpertShare device-direct copy proof; see PROGRESS §C/§G.
 >
 > **Amended 2026-07-06 (DESIGN D5.13–D5.15 + amendments to D5.6/D5.8/D5.11/D5.12).** Scope additions:
 > (a) the **host-signal substrate** (DESIGN §5A) — generalize `HostActionInstruction`/`ActionMonitor` into
@@ -432,14 +432,13 @@ spine + xfer + wildcard words = the payload ABI.
 
 > **STATUS — SUPERSEDED (2026-07-06).** This checklist duplicated the PROGRESS checklist and was not kept in
 > sync; **[PROGRESS_step5_coordop.md](PROGRESS_step5_coordop.md) is now the authoritative per-item status.**
-> Nearly all items below **landed and are L20X-4-verified** (`coord_registry_test --all` 10/10): registry
+> Items below **landed and are L20X-4-verified** (`coord_registry_test --all` 15/15): registry
 > types + payload discipline (§A), all four `switch`→registered-leaf conversions + `propose_transport` (§B,
 > now fully dogfooded — no `grant.type ==` fallbacks), the four registry-driven daemons + ACTIVE-exit/OneShot
 > reclaim + per-layer serving (§C), runtime enable/disable/update + boundary guard (§D), and the full
-> host-signal substrate (§E). **Nonblocking-daemon hardening — the Grant-daemon blocking-wait → segment
-> one-step-per-scan conversion — also landed (2026-07-07); see PROGRESS §C.** **Still deferred to 5b**
-> (per PROGRESS §C/§E): the D5.11 baton readiness + audit scan on the lifecycle march, registration-time
-> hook validation, and device-direct transport of the 256 MB weight matrix. **Deferred to Step 6:**
+> host-signal substrate (§E). **Nonblocking-daemon hardening, registration-time lifecycle-hook validation,
+> D5.11 authoritative baton readiness (Grant + Request), and the 256 MiB device-direct copy proof also
+> landed (2026-07-07); see PROGRESS §C/§G.** **Deferred to Step 6:**
 > `dump_config` introspection (§D). Do not re-check boxes here — update PROGRESS instead.
 
 ### A. Registry types
@@ -505,12 +504,12 @@ spine + xfer + wildcard words = the payload ABI.
 - [ ] **Lifecycle hook validation.** Persistent entries must provide `should_retract`/`retract_drain` unless
   explicitly non-retractable; OneShot entries must leave those hooks null/ignored and runtime must not call
   them on the happy path.
-- [ ] **Targeted readiness / baton (D5.11).** Ready-bits are a baton: the transition owner arms exactly one
+- [x] **Targeted readiness / baton (D5.11).** Ready-bits are a baton: the transition owner arms exactly one
   successor bit (**release**, after the state write); the consumer disarms itself on acting. Keep
   `cr_retract`/`cg_revoke` a **separate** channel from the forward bits. **Generation-qualify** each slot
   (per-`CoordRequest`/`CoordGrant` epoch); the consumer validates state **and** generation (**acquire**)
   and drops mismatches, so slot reuse cannot resurrect a stale baton.
-- [ ] **Audit-scan backstop.** A bounded full-list slice each pass re-derives ready targets for any wedged
+- [x] **Audit-scan backstop.** A bounded full-list slice each pass re-derives ready targets for any wedged
   record (dropped baton) and flags stuck records — the correctness net, not the hot path.
 - [ ] Host launch: 4 resident coordination blocks/warps (Trigger, Request, Provider, Grant) — the same count
   as the phase-2 entry points, now registry-driven.

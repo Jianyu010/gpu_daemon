@@ -849,6 +849,8 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.omni_retry_limit            = (uint32_t)OMNI_RETRY_LIMIT;
         h_rt.sched_mode                  = SchedMode::T;   // Step 2 default: throughput
         h_rt.coord_daemon_pass_max_steps = 0u;
+        h_rt.coord_grant_audit_budget    = 0u;   // 0 = full pool (D5.11 audit default)
+        h_rt.coord_request_audit_budget  = 0u;   // 0 = full pool (D5.11 audit default)
 #ifdef TAPID_TEST_COORD
         h_rt.test_coord_inject           = 0u;
         h_rt.test_coord_inject_type      = (uint32_t)CoordType::TestEcho;
@@ -887,6 +889,9 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.test_hso_result_ready       = 0u;
         h_rt.test_baton_ready_consumed   = 0u;
         h_rt.test_baton_revoke_consumed  = 0u;
+        h_rt.test_request_baton_consumed = 0u;
+        h_rt.test_xport_large_bytes      = 0u;
+        h_rt.test_xport_large_mismatches = 0u;
 #endif
         CUDA_CHECK(cudaMemcpy(d_rt_cfg_, &h_rt, sizeof(RuntimeConfig), cudaMemcpyHostToDevice));
     }
