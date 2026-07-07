@@ -534,6 +534,14 @@ determine whether this constant must be raised for real MoE/TP pressure.
 ### F. Advancement & scheduling modes (DESIGN §5.2–§5.4)
 - **[Step-2]** **Two-level unblock (D2.10).** Confirm cross-node advancement rides `B_READY` + JobIssuer
   pull; the waitlist stays intra-ScoreBoard only. No new cross-ScoreBoard dep structure.
+- **[Step-2 update pending 2026-07-07]** **Issue-time worker-queue rotation (D2.10a).** Add a per-device
+  persistent `worker_base_cursor` in pipeline/runtime substrate state, modulo `effective_n_workers`. After
+  JobIssuer has successfully claimed one input DataBlock's SOP firing and is about to initialize/publish
+  that issue's jobs, snapshot the cursor into the SOP ScoreBoard as `worker_base_ind`, then advance the
+  persistent cursor by one. Initial stage-0 enqueue and SBW promotion both target
+  `(job.job_id + job.sb->worker_base_ind) % effective_n_workers`. Do not advance on failed/retried issue
+  attempts, worker completion, or SBW completion. This is a scheduling-fairness tweak only; it must not
+  change `job_id` semantics used by tile readiness, row/col counters, or stage dependency checks.
 - **[Step-2]** **`sched_mode ∈ {T, L, P}`** in `RuntimeConfig`, **default `T`** (the norm, D2.11) + a
   `ConfigField::SchedMode` entry (runtime-switchable via the existing `UpdateConfig` path,
   [coordinate_daemons.cu:51](../../../../src/coordinate_daemons.cu)).
@@ -729,6 +737,12 @@ delta. Do them in order — later items depend on earlier naming/fields.
     `free`. **Landed 2026-07-03:** the `B_DROPPED` suffix-drop handshake (`DropSurplusReserved` mark at
     the mid-pipeline suffix-max shrink + `FinalizeDroppedReserved` at SBW producer completion, §5.6.6/§5.6.7)
     and its trace events (`BudgetShrink`/`ReservedSetDrop`) are wired and asserted by Gate B8.
+16a. **Pending 2026-07-07 (D2.10a):** add issue-time worker-base rotation. Concrete edit surface:
+    persistent per-device cursor field; `ScoreBoard::worker_base_ind` snapshot; a small target helper
+    shared by initial enqueue and `PromoteReadyWaitingJobs`; source-contract checks that no raw
+    `job_id % N_WORKERS_PER_DEVICE` target remains in JobIssuer/SBW promotion paths. Keep `job_id`
+    unchanged because it remains the tile identity for `TileLocal`, row/col completion counters, and
+    `stage_tile_done`.
 17. **`src/coordinate_daemons.cu`** `ApplyUpdateConfig` (line 51): replace the current blanket
     `if (payload.value == 0u) return InvalidPayload;` with per-field validation, then add
     `case ConfigField::SchedMode: if (payload.value > 2u) return InvalidPayload; rc->sched_mode = (SchedMode)payload.value; break;`.
