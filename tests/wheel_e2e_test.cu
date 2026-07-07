@@ -98,15 +98,17 @@ static void t11_straight(HostScheduler& rt) {
     const auto plans = step45::ragged_corpus((uint32_t)ROW_DIM_PER_BLOCK, /*seq_base=*/1100u);
     for (const auto& p : plans) step45::submit_plan(rt, p, kExpertHint);
 
-    bool ok = true;
+    bool payload_ok = true;
+    bool token_ids_ok = true;
     for (auto it = plans.rbegin(); it != plans.rend(); ++it) {   // out-of-order across plans too
-        ok = step45::fetch_and_check_reverse("T1.1", rt, *it, kStraightStages, kFetchTimeout) && ok;
+        const auto res = step45::fetch_and_check_reverse_with_token_ids(
+            "T1.1", rt, *it, kStraightStages, kFetchTimeout);
+        payload_ok = res.payload_ok && payload_ok;
+        token_ids_ok = res.token_ids_ok && token_ids_ok;
     }
-    g_score.report("T1.1b ragged corpus pairing + computation (27f+160832, exact, OOO fetch)", ok);
-
-    // TokenId witness (second witness of the identity oracle) is pending issues #29
-    // (readback) + #38 (propagation). Payload witness above is authoritative today.
-    std::printf("  [PENDING] T1.1c TokenId sidecar witness — issues #29/#38\n");
+    g_score.report("T1.1b ragged corpus pairing + computation (27f+160832, exact, OOO fetch)",
+                   payload_ok);
+    g_score.report("T1.1c TokenId sidecar witness at terminal (#29/#38)", token_ids_ok);
 
     g_score.report("T1.1d budget restored after drain", step45::assert_budget_restored(rt));
 }

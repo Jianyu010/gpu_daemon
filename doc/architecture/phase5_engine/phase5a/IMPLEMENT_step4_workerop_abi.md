@@ -106,11 +106,11 @@ falsifiable with the slice's elementwise test bodies; each unlocks with a Step-4
   the Step-3 harness (the expert exists, so a broken guard changes nothing observable). When weight
   resolve moves into `JobDecoder` (§D below), assert a `n_weights==0` job completes with NO expert-map
   access on a block whose `expert_id` is invalid — that submission would hang today.
-- [ ] **TokenId label landing (D2.16, carried from Step 2 → Step 3 → here).** Requires `MoveRow`/sidecar
-  propagation in the worker data path — a Step-4 wrapper deliverable. Once rows travel with sidecars,
-  assert `seq_id`/`pos` land at the right terminal output slot (sop_test Gate C is the natural home).
-  The *basic* landing assert stays HERE; the full sequence-identity oracle (per-row-unique payloads,
-  interleaved multi-sequence batches, misroute/loss/dup/reorder discrimination) is Step 4.5 §2.2.
+- [x] **TokenId label landing (D2.16, carried from Step 2 → Step 3 → Step 4.5).** The worker wrapper now
+  exposes TokenId through `TileCtx`, `InitOutBuffer` performs row-preserving copies, `emit_row` carries
+  the sidecar on local and inline-P2P remote hops, and terminal fetch uses `FetchResultWithTokenIds`.
+  The basic landing assert is now covered by Step 4.5 T1.1c; the broader sequence-identity oracle
+  remains Step 4.5 §2.2 / movement T2-T3.
 
 ### A. ABI header
 - [x] Land public `include/tapid/worker_op.cuh` with `TileCtx`, `KernelDescriptor`, Worker body signature, and

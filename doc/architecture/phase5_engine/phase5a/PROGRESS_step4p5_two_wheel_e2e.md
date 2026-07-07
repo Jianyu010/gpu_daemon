@@ -2,7 +2,7 @@
 
 **Status (2026-07-05): TIERS 1+2+3(phase a) GPU-VERIFIED on L20X-4 —
 `movement_e2e_test 0 1 2` → 25 passed, 0 failed, 1 blocked, stable 10/10 consecutive runs;
-`wheel_e2e_test 0 1 2` → 22 passed, 0 failed, 0 blocked, 5/5. The cross-device movement
+`wheel_e2e_test 0 1 2` → 23 passed, 0 failed, 0 blocked. The cross-device movement
 substrate landed (#30 inline branch/#31/#32 current trace ABI/#35/#36/#29/#38/#43 closed; two new core
 bugs #44/#45 found by the T3 schedule and fixed). #34 per-sequence ReadyEmit is landed for the
 static k=2 slice and closed; #46 tracks T3.3b dynamic zero-row destination (M3 dynamic counts) and
@@ -22,7 +22,7 @@ the staged-DMA transport branch (#30 portability arm).**
   ReadyEmit** (mixed sink, fast sequence emits before slow sequence completes, TokenId.seq_rows
   witness, budgets restored) · T3.3 explicit-null-ref empty destination (dev2 rings untouched).
 - Blocked (expected): T3.3b dynamic zero-row destination — M3 dynamic per-destination row counts.
-- Regression-clean after the core deltas: wheel_e2e_test 22/22 ×5, sop_test 27/27 both
+- Regression-clean after the core deltas: wheel_e2e_test 23/23, sop_test 27/27 both
   modes, datablock_test 12/12, pipeline_test 32/32, workerop_test 4/4.
 
 ### Movement substrate landed (issue-tracked core deltas)
@@ -75,13 +75,14 @@ P2P probe verified; T2.1+ was blocked on #30/#31/#32/#35/#36/#34.**
 - Build: `make wheel-e2e-test ARCH=sm_89` (single-shot, `-DTAPID_TEST_PIPELINE_TRACE
   -DTAPID_TEST_WORK_SLABS=9`); run `timeout 300s ./build/wheel_e2e_test 0 1 2` (exit code
   unreliable until #40 — parse the gate line).
-- Green: T1.1 ragged corpus exact (27f+160832, OOO fetch, budgets restored) · T1.2 k=2 local
+- Green: T1.1 ragged corpus exact (27f+160832, OOO fetch, terminal TokenId witness, budgets restored) · T1.2 k=2 local
   dispatch/regroup/combine exact via `BulkByDevice` WriteLocal + `GatherByKeyWindow` · T1.3 modes
   T/L (fill + no-starvation + L-contiguity, trace-based; SlowIdentity 400 ms/tile row-threshold
   skew) · T1.4 concurrency (admission peak 2-3 ≤ budget cap 3; quiesced swap).
 - No Tier-1 blocked checks remain. At this 2026-07-04 checkpoint, #30/#31/#34 stayed open for
   remote/Tier-3 semantics; #42 was closed for the local k=2 fan-out cardinality slice.
-- Pending witnesses: TokenId sidecar (T1.1c) — #29 readback + #38 propagation.
+- TokenId sidecar witness: #29 readback + #38 propagation landed after this Tier-1 checkpoint and
+  are asserted by T1.1c plus the Tier-2/3 movement witnesses above.
 - **Bug found + fixed: issue #39** — hold-and-wait deadlock (multi-stage SOP scoreboard fetch
   required AllScoreBoardsIdle + sb[0], a Phase-3C relic; two queued multi-stage batches froze the
   JobIssuer after budget admission). Fix: program-path entry issue uses any-idle `FetchScoreBoard()`.

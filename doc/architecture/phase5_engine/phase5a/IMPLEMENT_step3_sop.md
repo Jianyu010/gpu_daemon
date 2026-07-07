@@ -269,7 +269,7 @@ checklist below.
 | M2 multi-frontier pressure and Mode-T highest-`pc` order | The current 3-slab budget serializes the needed concurrently-ready frontiers. The order/collision test needs a later multi-frontier pressure harness. |
 | M3 data-dependent `stage_jobs_expected` | The landed SOPs have static expected counts. Dynamic counts wait for gather/regroup/Recombine clients that derive counts from `BatchContext` or routing metadata. |
 | Host-loadable SOP/model descriptors | Step 3 uses compiled `REGISTER_SOP` registrations. Runtime host-loadable manifests/descriptors remain Step 6. |
-| TokenId sidecar landing | Requires real `MoveRow`/sidecar propagation in the worker data path, so this is carried to Step 4 instead of being faked in the Step-3 scheduling slice. |
+| TokenId sidecar landing | Requires real `MoveRow`/sidecar propagation in the worker data path, so this was carried out of the Step-3 scheduling slice; successor status: landed in Step 4.5 via #29/#38. |
 | Split `Router -> Dispatch` budget templates | Budget-honest split templates require the later layer-shape SDK/template system. The Step-3 slice does not introduce model decomposition templates. |
 | Recombine no-Join runtime proof | The no-Join rule is the live design contract, but there is no Recombine client to execute yet. Runtime proof lands with the first Recombine implementation. |
 | Phase-4 clean process exit | Phase-4 bounded cases print PASS, but Shutdown/MoveOut teardown exits 124 under watchdog. This is pre-existing and tracked outside Step 3; Step 3 only records it as a regression-gate caveat. |
