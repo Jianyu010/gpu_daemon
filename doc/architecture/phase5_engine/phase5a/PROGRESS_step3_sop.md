@@ -50,16 +50,32 @@ completed checklist so the Step-3 landed slice is readable.
 
 | Deferred item | Why deferred |
 |---|---|
-| `ReadyEmitSelector` runtime execution | Descriptor fields and hook names exist, but there is no Recombine/regroup client in 5a. Execution waits for the first 5b client with per-sequence ready semantics. |
-| `PINNED` held-source lifetime | `n_pinned > 0` is rejected by `ValidateSopEnvelope` in this slice and unit-tested as a rejection. The lifetime/release test lands with the residual client that enables pinned work-pool blocks. |
-| `BulkByDevice` / `LocalScatter` / fan-out destination refs | Step 3 reserves the topology enums. Real remote/local destination claiming, null destination refs, and transport-tier behavior require Step 4 WorkerOP wrappers plus Step 5/5b channel/dispatch work. |
 | M2 multi-frontier pressure and Mode-T highest-`pc` order | The current 3-slab budget serializes the concurrently-ready frontiers needed to test this. It needs a later multi-frontier pressure harness. |
 | M3 data-dependent `stage_jobs_expected` | The landed SOPs have static expected counts. Dynamic counts wait for gather/regroup/Recombine clients that derive counts from `BatchContext` or routing metadata. |
 | Host-loadable SOP/model descriptors | Step 3 uses compiled `REGISTER_SOP` registrations. Runtime host-loadable manifests/descriptors remain Step 6. |
-| TokenId sidecar landing | Requires real `MoveRow`/sidecar propagation in the worker data path, so it is carried to Step 4 rather than faked in this scheduling slice. |
+| TokenId sidecar landing | Requires real `MoveRow`/sidecar propagation in the worker data path, so it was carried out of this scheduling slice; successor status: landed in Step 4.5 via #29/#38. |
 | Split `Router -> Dispatch` budget templates | Budget-honest split templates require the later layer-shape SDK/template system. Step 3 does not introduce model decomposition templates. |
 | Recombine no-Join runtime proof | The no-Join rule is the live design contract, but there is no Recombine client to execute yet. Runtime proof lands with the first Recombine implementation. |
 | Phase-4 clean process exit | Phase-4 bounded cases print PASS, but Shutdown/MoveOut teardown exits 124 under watchdog. This is pre-existing and tracked outside Step 3; Step 3 records it only as a regression-gate caveat. |
+
+## Substrate seams reclassified into 5a scope (2026-07-07)
+
+Three items previously filed "deferred to 5b" are really **substrate mechanism (5a) + client policy (5b)**.
+The mechanism half is a 5a substrate capability (synthetic-gated, same pattern as the segment/baton
+probes) and is pulled into 5a scope; only the client/kernel half stays 5b.
+
+| Seam | 5a substrate (pull-forward) | 5b client (stays) |
+|---|---|---|
+| **`PINNED` held-source lifetime** | **entire item** — work-pool block **lease held across firings** is a pure buffer-substrate primitive (no kernel), gated by `ValidateSopEnvelope`. Lands in 5a with a synthetic lease/lifetime/release gate (today `n_pinned>0` is rejected). | *(none)* |
+| **`ReadyEmitSelector`** | the selector **hook machinery** + per-seq cohort tracking (`TokenId.seq_rows`) — **mostly landed via the movement gate (#34, 2026-07-05)**; this is a **doc-reconcile**, not a new build. | a real per-sequence combine client that needs partial/per-sequence emit |
+| **Fan-out** | **`out_mode` wrapper stamping + `LocalScatter` local per-key scatter** — uses the existing `FencedPeerStore` movement primitive; 5a-testable locally. | **`BulkByDevice` cross-device dispatch + destination-claim protocol** (pre-claim reception blocks, per-device bulk send) — the MoE dispatch client |
+
+5a pull-forward items (pending):
+- [ ] **(5a substrate, 2026-07-07)** `PINNED` held-source lease lifetime + synthetic gate (claim → hold across ≥2 firings → release), replacing the current `n_pinned>0` rejection.
+- [ ] **(5a substrate, 2026-07-07)** `LocalScatter` local per-key scatter path + `out_mode` wrapper stamping over `FencedPeerStore` (local destinations only; cross-device `BulkByDevice` stays 5b).
+- [ ] **(doc-reconcile, 2026-07-07)** `ReadyEmitSelector` — reconcile this doc against #34 (movement-gate per-seq cohort emit already landed); mark the hook machinery 5a-present, leave only the combine client 5b.
+
+The 5b client halves are tracked in phase5b [PROGRESS_moe_dispatch_combine.md](../phase5b/PROGRESS_moe_dispatch_combine.md) §0.
 
 ## Task checklist
 

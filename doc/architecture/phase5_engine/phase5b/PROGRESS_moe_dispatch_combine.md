@@ -6,6 +6,22 @@
 
 ## Task checklist
 
+### 0. Client halves of 5a substrate seams (reclassified 2026-07-07)
+
+Three substrate seams were split so the **mechanism** lands in 5a and only the **client policy/kernel**
+stays here. 5a owns the primitive; 5b owns the routing-dependent half below.
+
+- [ ] **`ContribCount.expected` population + Recombine consumer** — set per-token `expected` = routing
+      fan-in count; the Recombine SOP consumes `{expected, arrived}` for per-token re-batch. *(5a owns the
+      arena + atomic-arrive + threshold-read primitive — Step 1 [PROGRESS_step1_data_substrate.md](../phase5a/PROGRESS_step1_data_substrate.md).)*
+- [ ] **Per-sequence `ReadyEmit` combine client** — the client that actually needs partial / per-sequence
+      emit. *(5a owns the selector hook + `TokenId.seq_rows` cohort tracking, landed via #34 — Step 3
+      [PROGRESS_step3_sop.md](../phase5a/PROGRESS_step3_sop.md).)*
+- [ ] **Cross-device dispatch: `BulkByDevice` transport + destination-claim protocol** — pre-claim peer
+      `Reception` blocks, per-device bulk send, `dispatch_remaining` accounting (detailed in §A–B below).
+      *(5a owns `out_mode` wrapper stamping + the `LocalScatter` local per-key path over `FencedPeerStore`
+      — Step 3.)*
+
 ### A. Routing+dispatch fused job (no second issue round — D4)
 - [ ] Routing compute body (trace-fed `expert_ids`/`gate_weights` until 5b on-device router).
 - [ ] Logical barrier resolved by JobIssuer-stamped destination refs plus worker-direct writes (NOT a
