@@ -430,6 +430,17 @@ spine + xfer + wildcard words = the payload ABI.
 
 ## Implementation Tasks
 
+> **STATUS — SUPERSEDED (2026-07-06).** This checklist duplicated the PROGRESS checklist and was not kept in
+> sync; **[PROGRESS_step5_coordop.md](PROGRESS_step5_coordop.md) is now the authoritative per-item status.**
+> Nearly all items below **landed and are L20X-4-verified** (`coord_registry_test --all` 10/10): registry
+> types + payload discipline (§A), all four `switch`→registered-leaf conversions + `propose_transport` (§B,
+> now fully dogfooded — no `grant.type ==` fallbacks), the four registry-driven daemons + ACTIVE-exit/OneShot
+> reclaim + per-layer serving (§C), runtime enable/disable/update + boundary guard (§D), and the full
+> host-signal substrate (§E). **Deferred to 5b** (per PROGRESS §C/§E): convert the real Grant-daemon blocking
+> waits → one-step-per-scan, the D5.11 baton readiness + audit scan on the lifecycle march, registration-time
+> hook validation, and device-direct transport of the 256 MB weight matrix. **Deferred to Step 6:**
+> `dump_config` introspection (§D). Do not re-check boxes here — update PROGRESS instead.
+
 ### A. Registry types
 - [ ] `include/config.cuh`: `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`, `COORD_USER_WORDS`, `MAX_HOST_SIGNAL`,
   `HOST_SIGNAL_PAYLOAD_WORDS`.

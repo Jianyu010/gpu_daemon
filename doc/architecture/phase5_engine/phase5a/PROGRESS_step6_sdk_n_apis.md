@@ -16,11 +16,13 @@ Current code-backed partials:
 - `REGISTER_SOP`, `REGISTER_WORKER_OP`, and shared registrar plumbing are source-landed as the minimal
   Step-3 slice (`include/tapid/registry.cuh`, `include/tapid/sop.cuh`, `include/tapid/worker_op.cuh`,
   `src/registries.cu`).
-- Step 5 pulled forward the coordination SDK/control slice: `include/tapid/coordination.cuh`,
+- Step 5 landed AND dogfooded the coordination SDK/control slice (2026-07-06): `include/tapid/coordination.cuh`,
   `REGISTER_COORD_TRIGGER`, `REGISTER_REQUEST_OP`, `REGISTER_GRANT_OP`, `REGISTER_COORD_PROTOCOL`,
   `REGISTER_HOST_SIGNAL`, typed payload views, coordination planes in `src/registries.cu`,
-  `HostScheduler::{enable_coord,disable_coord,update_coord_params}`, and host-signal handler dispatch.
-  Full `sdk-test`, `dump_config`, layer-shape templates, model loading, and feed/gather remain Step 6.
+  `HostScheduler::{enable_coord,disable_coord,update_coord_params}`, and host-signal handler dispatch. The
+  macros are the **live registration path** — ExpertShare + the test protocols register through them with no
+  daemon fallbacks (the macro fetch was fixed to capture a whole `__device__` descriptor struct). Full
+  `sdk-test`, `dump_config`, layer-shape templates, model loading, and feed/gather remain Step 6.
 - `include/tapid/pipeline.cuh` still carries an older comment that describes model building as authoring a
   program and calling `set_program`; implementation must treat that as stale wording. Current DESIGN:
   production model loading goes through `load_model` + registered layer-shape templates; the builder and
@@ -37,8 +39,11 @@ Step-4 companion scope:
   `workerop_test` → `4 passed, 0 failed` (adds BuildTileCtx/emission-ABI probes + dim-rule table),
   `expert_ffn_test` → PASS, and `sop_test 0 1 2` → `27 passed, 0 failed` (adds Gate F, the
   daemon-level kind-6 FFN SOP with differing per-stage extents).
-- Full Step 6 remains blocked on coordination SDK, layer-shape templates, `load_model`, public
-  `feed`/`gather`, runtime facade, and `sdk-test`.
+- The coordination SDK is **no longer a Step-6 blocker**: Step 5 landed and dogfooded it end-to-end
+  (2026-07-06) — ExpertShare + the test protocols register their leaves + descriptor through
+  `REGISTER_REQUEST_OP`/`GRANT_OP`/`COORD_PROTOCOL`/`COORD_TRIGGER`/`HOST_SIGNAL` with no daemon fallbacks
+  (`coord_registry_test --all` 10/10 on L20X-4). Full Step 6 remains blocked on layer-shape templates,
+  `load_model`, public `feed`/`gather`, the runtime facade, `dump_config`, and `sdk-test`.
 
 ## Task checklist
 

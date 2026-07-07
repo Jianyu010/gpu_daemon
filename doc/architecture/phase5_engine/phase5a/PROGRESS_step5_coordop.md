@@ -14,9 +14,13 @@ macros; the `grant.type ==` fallbacks are gone (the macros were fixed to fetch a
 descriptor struct, not just the primary fn); (b) **`GrantOP.propose_transport` + `DirectWriteIntent`** wired
 into the Grant daemon (device `FencedPeerStore` peer store + system fence vs host-signal DMA); (c)
 **per-layer serving** — the provider seeker claims the lowest-`urgency_layer` pending request first.
-**Still open (5b):** device-direct transport of large expert weights (parallel copy kernel), a per-layer
-ready-index/baton on the Request/Grant *lifecycle* march (serving-side selection is done; the durable pools
-are still scanned linearly).
+**Deferred to 5b (nonblocking-daemon hardening — NOT a correctness gate; the 10 gates pass as-is):**
+convert the real Grant-daemon blocking waits (`TriggerHostAction` host-signal poll, `ExpertShareRetractDrainLeaf`
+drain poll) to segment-policy one-step-per-scan (the segment substrate itself is landed); the D5.11 baton
+readiness (generation-qualified successor bit + separate retract channel + audit scan) on the `CR_*`/`CG_*`
+*lifecycle* march (serving-side layer selection is done; durable pools still scanned linearly); registration-time
+lifecycle-hook validation; and device-direct transport of the 256 MB weight matrix (parallel copy kernel).
+**Deferred to Step 6:** `dump_config` introspection API.
 Design: [DESIGN_step5_coordop.md](DESIGN_step5_coordop.md).
 Implementation notes: [IMPLEMENT_step5_coordop.md](IMPLEMENT_step5_coordop.md).
 **No longer blocked on Step 4.** **Change is abstraction, not restructuring:** two ops
@@ -41,18 +45,29 @@ urgency field), and introspection name-string plumbing.
 ### B. Switch bodies + requester leaves → registered fns
 - [x] `ConditionDispatch` no longer uses a per-condition `switch`; `ExpertHotspot` remains the all-thread leaf and non-hotspot conditions route through `g_coord_triggers` when present.
 - [x] `FulfillPreClaimCheck`, `FulfillResourceAlloc`, `FulfillFinalizeDispatch`, and `RetractDrainDispatch` no longer use `CoordType` switches; registered hooks are consulted first, with ExpertShare/TestEcho fallback preserved.
-- [ ] `GrantOP.propose_transport` (`DirectWriteIntent | TransportAction`); ExpertShare = existing host-init memcpy via registered host signal; `DirectWriteIntent` executes via substrate `FencedPeerStore`; admission = claim-reserved destination, never the data-plane recv-ring ledger (D5.6 amendment).
-- [x] Built-in registry upload marks `ExpertShare`, `TestEcho`, `OneShotEcho`, `LayerEcho`, and `LayerOneShotEcho` available with `CoordProtocol` lifecycle metadata; full macro dogfood still remains.
+- [x] `GrantOP.propose_transport` (`DirectWriteIntent | TransportAction`) — **done 2026-07-06 (`d8ce10e`).**
+  The Grant daemon consults `propose_transport` at CG_GRANTED; ExpertShare proposes host-init memcpy via the
+  registered host signal; `DirectWriteIntent` executes via substrate `FencedPeerStore` (device peer store +
+  system fence); admission = claim-reserved destination, never the data-plane recv-ring ledger (D5.6
+  amendment). Gated by `direct-write-transport`. (Device-direct transport of the 256 MB weight matrix needs
+  a parallel copy kernel — deferred to 5b; the synthetic protocols exercise the 0-byte path.)
+- [x] **Full macro dogfood done 2026-07-06 (`73d063d`/`9cbb882`).** ExpertShare + `TestEcho`/`OneShotEcho`/
+  `LayerEcho`/`LayerOneShotEcho` register can_take/claim/propose_transport/finalize/retract_drain + the
+  `CoordProtocol` descriptor through `REGISTER_REQUEST_OP`/`GRANT_OP`/`COORD_PROTOCOL`; `upload_builtin_coord`
+  and the `grant.type ==` fallbacks are gone. (Fixed the macro to fetch a whole `__device__` descriptor
+  struct — the old macro only fetched the primary fn.)
 
 ### C. Make the 4 entry points registry-driven (topology + lifecycle unchanged)
-- [ ] **Trigger daemon** (← `CoordRequester`) = enabled-coordination scan + condition evaluation + request post; no `CR_*` lifecycle ownership.
-- [ ] **Request daemon** (← `CoordRequestTracker`) = `CR_*` lifecycle: permit grants, observe fulfillment/cancel, initiate retraction, clean requester-owned slots.
-- [ ] **Provider daemon** (← `CoordProvider`) = seek/claim peer requests + post `CoordGrant`; no `CG_*` march past creation.
-- [ ] **Grant daemon** (← `CoordGrantTracker`) = `CG_*` lifecycle: transport, finalize, drain/reclaim; memcpy→router-map order kept.
-- [ ] Convert blocking waits (drain, memcpy) → polled one-step-per-scan (D5.5 precondition); launch the 4 coordination blocks, same count as phase-2.
-- [ ] ACTIVE-exit branch reads `g_coord_proto[type].lifecycle`: `Persistent` parks; `OneShot` publish-before-reclaim cleans local `CR_*`/`CG_*` slots by owner.
-- [ ] Lifecycle hook validation: `Persistent` supplies retract/drain hooks; `OneShot` leaves them null/ignored on the happy path.
-- [ ] Baton readiness (D5.11): owner arms one successor bit (release after state write), consumer disarms self (acquire); `cr_retract`/`cg_revoke` a **separate** channel; per-slot generation guards slot reuse; bounded audit scan recovers dropped batons.
+- [x] **Trigger daemon** (← `CoordRequester`) = enabled-coordination scan (`CoordEnabledTableScan`) + condition evaluation + request post; no `CR_*` lifecycle ownership.
+- [x] **Request daemon** (← `CoordRequestTracker`) = `CR_*` lifecycle: permit grants, observe fulfillment/cancel, initiate retraction, clean requester-owned slots.
+- [x] **Provider daemon** (← `CoordProvider`) = seek/claim peer requests (per-layer, lowest `urgency_layer` first) + post `CoordGrant`; no `CG_*` march past creation.
+- [x] **Grant daemon** (← `CoordGrantTracker`) = `CG_*` lifecycle: transport (registered `propose_transport`), finalize, drain/reclaim; memcpy→router-map order kept. Launches the 4 coordination blocks, same count as phase-2.
+- [x] ACTIVE-exit branch reads `g_coord_proto[type].lifecycle`: `Persistent` parks; `OneShot` publish-before-reclaim cleans local `CR_*`/`CG_*` slots by owner (generic substrate reclaim after the registered finalize; verified by `oneshot-echo-reclaim`).
+
+**Deferred — nonblocking-daemon hardening (5b; not a correctness gate — the 10 gates pass with the dedicated grant block's blocking waits):**
+- [ ] *(5b)* Convert blocking waits (drain, memcpy) → polled one-step-per-scan (D5.5). Today the real transport (`TriggerHostAction` host-signal poll) and retract (`ExpertShareRetractDrainLeaf` drain poll) block inside the dedicated Grant-daemon block. The **segment-policy substrate** (`CoordSegmentPolicy` + `RunSegmentBurst`: stop-at-target/budget/unready-rearm) is 5a and landed (gated by `segment-stop-and-unready-rearm`); wiring the *real* daemon march onto it is the deferred part.
+- [ ] *(5b)* Registration-time lifecycle-hook validation (reject a `Persistent` type with no retract/drain hook). Runtime behavior is already correct — `OneShot` never calls retract on the happy path (verified: `oneshot-echo-reclaim` sees no `CR_STALED`); only the static registration check is deferred.
+- [ ] *(5b)* Baton readiness (D5.11): per-slot generation-qualified successor bit + separate `cr_retract`/`cg_revoke` channel + bounded audit scan. Serving-side layer *selection* is done; the durable `CR_*`/`CG_*` pools are still scanned linearly each pass.
 
 ### D. Runtime-controlled triggering (host-live, DESIGN §5 / D5.10)
 - [x] `CoordTriggerControl`: enabled-coordination table (`MAX_ENABLED_COORDS`) + `RuntimeConfig`/per-entry
@@ -63,10 +78,12 @@ urgency field), and introspection name-string plumbing.
   keeps the `test_coord_inject` use case out of the normal API.
 - [x] `HostCommandDecoder` handles enable/disable/update; trigger/posting path scans enabled entries by
   urgency layer and posts ordinary `CoordRequest` records only when conditions fire.
-- [ ] Boundary guard: reject unregistered condition/type pairs, bad enabled slots, invalid urgency layer,
-  bad param slot, and debug inject of an unregistered type.
-- [ ] Introspection plumbing (D5.15): name strings on coordination-plane registrars + host-side accepted
-  snapshot of the enabled table (public `dump_config` API = Step 6).
+- [x] Boundary guard: `ApplyEnableCoord` rejects unregistered condition/type pairs (checks
+  `g_coord_trigger_available`/`g_request_op_available`/`g_grant_op_available`/`g_coord_proto_available`),
+  out-of-range enabled slots, and invalid urgency layer (verified by `mixed-runtime-control`'s
+  "rejects unregistered CoordType"); debug inject clamps an out-of-range `CoordType` to `TestEcho`.
+- [ ] *(Step 6)* Introspection plumbing (D5.15): name strings on coordination-plane registrars carry the
+  `#tag` today; the host-side accepted enabled-table snapshot + public `dump_config` API is Step 6.
 
 ### E. Host-signal substrate (D5.13, DESIGN §5A)
 - [x] `HostSignalCell`/`HostSignalPool` generalize `HostActionInstruction`/`HostActionQueue`
@@ -77,8 +94,11 @@ urgency field), and introspection name-string plumbing.
 - [x] `StartActionMonitor` switch → handler-table lookup; keep batched stream-sync tail (`StreamOrdered`);
   add `Immediate` (done at handler return).
 - [x] Dogfood: ExpertShare DMA = first `StreamOrdered` handler; `TestEcho` = `Immediate` no-op handler.
-- [ ] Done-flag = input readiness (D5.11 amendment): emitting daemon polls per segment policy; self re-arm
-  on yield-while-pending.
+- [x] Done-flag = input readiness (D5.11 amendment) — **substrate + probe done**: `HostSignalDone` is an
+  acquire-poll with a generation check, and the `RunSegmentBurst` unready-input exit records a self re-arm
+  (verified by `host-signal-and-aba` rearm accounting + `segment-stop-and-unready-rearm`). *(5b)* wiring the
+  *real* emitting daemon (`TriggerHostAction`) onto segment-policy polling + self-rearm rides the same
+  blocking-wait conversion deferred in §C.
 - [x] Boundary: handlers get cell + stream only (no coordination-record access); unregistered signal id =
   explicit error (`g_host_signal_available` device mirror + `EmitHostSignal` reject, verified by
   `host-signal-and-aba`); coordination-plane instance only (data-plane sibling stays 5b).
@@ -114,8 +134,9 @@ urgency field), and introspection name-string plumbing.
   other enabled entry routes through the table. With budget=1 the observed post order is exactly
   `{0 0 1 1 2 2}` (strict priority; all layers drain). Test-layer work is host-seeded
   (`RuntimeConfig.test_layer_pending[]`) and the per-post layer is recorded in `test_layer_post_order[]`.
-  **Note:** this wires the *trigger-side* layer selection + budget; full per-layer ready-queue serving on the
-  Request/Grant side (`CoordReadyQueues`) is still the shared-CRQ scan (not yet index-partitioned).
+  **Note:** this wires the *trigger-side* layer selection + budget. Serving-side layer selection also landed
+  (see `granter-urgency-serving`); a per-slot ready-index/baton (`CoordReadyQueues`) over the durable pools
+  is the remaining 5b optimization (pools still scanned linearly, not index-partitioned).
 - [x] `same-type-contention`: multiple same-type requests do not double-claim, corrupt grant back-pointers,
   or allocate conflicting provider resources. **L20X-4 verified 2026-07-06.** Two same-expert `TestEcho`
   requests posted from dev0+dev1; each observed exactly one peer winner (never self), the two claims are
@@ -135,7 +156,7 @@ urgency field), and introspection name-string plumbing.
   0-byte safe copy) done after stream sync, stale-generation ref never reads done (ABA guard), unregistered
   id returns no valid ref. **Caveat:** the self-rearm *count* stayed 0 because both handlers completed on the
   first poll; the yield-while-pending path is present but only truly stressed by a held-pending signal
-  (`segment-stop-and-unready-rearm`, still open).
+  (`segment-stop-and-unready-rearm`, also landed).
 - [x] `segment-stop-and-unready-rearm`: `BurstToMilestone` stops at target, budget, and pending external
   input; owner re-arms and resumes when input becomes ready. **L20X-4 verified 2026-07-06.** A synthetic
   `RunSegmentBurst` over a real `CoordSegmentPolicy` (built from host-driven `RuntimeConfig.test_seg_*`)
@@ -143,6 +164,14 @@ urgency field), and introspection name-string plumbing.
   `max_steps` budget (progress==max_steps), stops on unready input (`test_seg_input_ready==0`, progress
   unchanged) recording a self re-arm; a follow-up burst with input ready resumes from the persisted state to
   the target with the re-arm count preserved. Models D5.11 (host done-flag = input readiness).
+- [x] `direct-write-transport`: arms test protocols to propose `DirectWriteIntent`, injects `TestEcho`, and
+  asserts the migration reaches `CR_FULFILLED` via `CoordDirectTransport` (device `FencedPeerStore` + system
+  fence) — the direct-transport counter advances and the provider's P2P cookie lands in the requester record.
+  **L20X-4 verified 2026-07-06.**
+- [x] `granter-urgency-serving`: posts three `LayerEcho` requests in one pass in REVERSE priority slot order
+  (slot order = layer 2,1,0), asserts the provider seeker claims layer 0 (highest slot, posted last) before
+  layer 2 and layer 2 last — distinguishing per-layer serving from naive first-by-slot. **L20X-4 verified
+  2026-07-06.**
 - [x] Source/ABI gates: `tests/phase5a_step5_source_contracts.sh` and `tests/phase5a_step5_contracts.cu`.
 - [x] `Makefile` target `coord-registry-test`; `coord-e2e` remains as transition alias.
 
@@ -154,7 +183,12 @@ urgency field), and introspection name-string plumbing.
   `expertshare-full-house` also stable ×3 standalone); source gate + ABI contract compile pass; adjacent
   `workerop_test` 4/0 and `wheel_e2e_test 0 1 2` 22/0/0 still green after the non-test-build-affecting
   `EmitHostSignal`/`InitRegistries`/ActionMonitor-state-gate/`DrainTokenQueue`(#48) changes.
-- [x] Full eight-case Step-5 gate CLOSED (8/8 verified).
+- [x] **2026-07-06 L20X-4 — 10/10 gate GREEN after the three beyond-gate items** (macro dogfood,
+  `propose_transport`/`DirectWriteIntent`, per-layer serving): `make clean coord-registry-test ARCH=sm_89` →
+  `./build/coord_registry_test 0 1 2 --all` → ALL PASS (10/10, stable ×2; adds `direct-write-transport` +
+  `granter-urgency-serving`); source + ABI contract gates pass; adjacent `workerop_test` 4/0 and
+  `wheel_e2e_test 0 1 2` 22/0/0 still green (macro/registry/seeker changes affect non-test builds).
+- [x] Step-5 substrate CLOSED (10/10 verified); remaining bullets classified deferred (5b / Step 6) above.
 
 ## Decisions log
 - D5.2 **closed by freeze** (separate `CoordTrigger` table — OVERVIEW §1.4).
@@ -202,6 +236,9 @@ urgency field), and introspection name-string plumbing.
   entry points stay in place and become registry-driven (Trigger, Request, Provider, Grant) — 1:1, no merge.
 - The daemon topology is structural (separation of access patterns: originate vs track on each side), **not**
   an ownership change — trigger/post, request lifecycle, provider/seek, and grant lifecycle stay runtime-owned.
-- Drop-in macro/SDK mechanism = **Step 6**; full `CoordTransportService` is its own scope — Step 5 ships
-  the GrantOP proposal hook shape **plus the host-signal substrate (D5.13)**, which is the mechanism under
-  the service's host-mediated arms. File edits + test commands: see IMPLEMENT.
+- Drop-in macro/SDK mechanism: **landed and dogfooded in Step 5 (2026-07-06)** — ExpertShare + the test
+  protocols register through `REGISTER_REQUEST_OP`/`GRANT_OP`/`COORD_PROTOCOL`/`COORD_TRIGGER`/`HOST_SIGNAL`
+  with no daemon fallbacks. What stays **Step 6** is the higher-level SDK surface (`load_model`, layer-shape
+  templates, `feed`/`gather`, `dump_config`, `sdk-test`), not the coordination registration mechanism. The
+  GrantOP `propose_transport` hook + host-signal substrate (D5.13) are the mechanism under a future
+  `CoordTransportService`'s host-mediated arms. File edits + test commands: see IMPLEMENT.
