@@ -53,8 +53,9 @@ Implementation notes: [IMPLEMENT_step4_workerop_abi.md](IMPLEMENT_step4_workerop
       `PersistentCore` reports `W_FAILED_TO_FINISH_A_JOB`. A dedicated WorkerOP-not-available status remains.
 - [x] **Remove worker-side `resolve_in` entirely:** input/weight resolution and output-target selection are
       Step-3 `JobDecoder` work; `FindExpertById` moves there.
-- [x] `out_mode` writer port: `WriteLocal` (this step); `WriteRemote`/`LocalScatter` transport stubs
-      deferred to Step-5 channel + 5b dispatch work.
+- [x] `out_mode` writer port: `WriteLocal` landed in Step 4; Step 4.5/5a pull-forward exercises
+      `WriteRemote` and `Single`/`LocalScatter` with store+fence discipline. RDMA/message-fabric transports
+      and full cross-device destination-claim protocol remain Step 5/5b.
 - [x] Wrapper skeleton is same-CTA ABI code, not a post-body copy phase: `BuildTileCtx` resolves pre-stamped refs
       before body; body performs all payload stores through TileCtx pointers/helpers; worker only records
       completion afterward.

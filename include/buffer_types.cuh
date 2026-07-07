@@ -595,7 +595,7 @@ static_assert(sizeof(TokenId) == 16, "TokenId ABI: seq_rows fills the align-8 pa
 struct ContribCount {                // per-row (per-token) Recombine completion counter (D1.15). NOT a retained
     uint16_t expected;               //   anchor — just a counter: token done <=> arrived == expected.
     uint16_t arrived;                //   (no join_epoch — slot_epoch suffices; no B_RESERVED lifecycle.)
-};                                   //   RESERVED inert in 5a; the phase-5b re-batch SOP wires + runs it.
+};                                   //   5a owns arena + reset/arrive/ready; 5b sets expected + consumes it.
 
 struct DataBlock {
     float*   matrix;                 // optional local cached pointer; NOT the wire/meta authority
@@ -619,7 +619,7 @@ struct DataBlock {
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};  // local bump cursor (ExpertGrouped fill; Step 8)
     DestRoute*    dest_route{nullptr};   // per-row TRAVELLING route; into the dest-route arena; nullptr in Legacy
     TokenId*      token_id{nullptr};     // per-row logical identity; into the token-id arena; nullptr in Legacy (D1.8)
-    ContribCount* contrib_count{nullptr};// per-row Recombine counter (R2/D1.15); into the contrib arena; inert until 5b
+    ContribCount* contrib_count{nullptr};// per-row Recombine counter (R2/D1.15); 5a primitive live, 5b owns expected/consumer
     uint8_t*      valid{nullptr};        // per-row OCCUPANCY marker (R3); byte-per-row, NOT packed bits, so static-offset
                                          //   dispatch writers never CAS-contend. Reception-class only; nullptr elsewhere;
                                          //   zero-init at claim; CONSUMED by the GatherGroup regroup (does NOT travel).

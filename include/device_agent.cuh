@@ -230,10 +230,10 @@ private:
     // Sidecar arenas (per pool) — reserved Step 1, populated Step 8.
     DestRoute*    d_term_in_dest_route_{nullptr};
     TokenId*      d_term_in_tokenid_{nullptr};
-    ContribCount* d_term_in_contrib_{nullptr};   // R2: terminal Recombine-counter arena (inert until 5b)
+    ContribCount* d_term_in_contrib_{nullptr};   // R2: terminal Recombine-counter arena; 5a primitive live
     DestRoute*    d_work_dest_route_{nullptr};
     TokenId*      d_work_tokenid_{nullptr};
-    ContribCount* d_work_contrib_{nullptr};       // R2: work Recombine-counter arena (inert until 5b)
+    ContribCount* d_work_contrib_{nullptr};       // R2: work Recombine-counter arena; 5a primitive live
     uint8_t*      d_work_valid_{nullptr};          // R3: work occupancy arena (inert until 5b)
 
     // Exact Step-2 work-pool free counter (replaces scalar credits).

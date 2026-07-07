@@ -23,9 +23,12 @@ doc-sync pass, never a Step-1 coding blocker.
 > **retention machinery dropped** — `BlockRole::Join`, `RetainPolicy`, `JoinMeta`-as-retained-accumulator,
 > `join_epoch`, `B_RESERVED`/`B_JOINING` are **not** added. But the per-token **`ContribCount{expected,
 > arrived}` counter is RESERVED** as Step-1 substrate ABI (struct + `DataBlock.contrib_count` field +
-> per-pool arena, inert/`nullptr`) so the phase-5b Attention re-batch SOP adds no Step-1 fields. The shipped
-> v1 code did **not** carry `ContribCount`; current Step-1 source now reserves it as task **R2**. It stays
-> inert until 5b wires+runs it. 5a combine itself is batch-cohesive (scoreboard `expected`).
+> per-pool arena) so the phase-5b Attention re-batch SOP adds no Step-1 fields. The shipped v1 code did
+> **not** carry `ContribCount`; current Step-1 source now reserves it as task **R2**. The
+> protocol-agnostic substrate primitive is also live: `SubstrateContribReset`,
+> `SubstrateContribArrive`, and `SubstrateContribReady` provide zero-init, atomic arrive, and threshold-read.
+> What stays deferred to 5b is setting `expected` from routing fan-in and running the Recombine consumer.
+> 5a combine itself is batch-cohesive (scoreboard `expected`).
 > Per-item state + verification log live in [PROGRESS_step1_data_substrate.md](PROGRESS_step1_data_substrate.md).
 >
 > **Implementation-reality reconciliation — terminal pool stays in/out-split.** The "two pools" in the
@@ -100,7 +103,7 @@ has been renamed across all sites:
 - **Accept:** clean compile; `sizeof(DestRoute)==sizeof(BackRoute)` (layout unchanged) so ABI
   `static_assert`s are untouched; `datablock_test` still 8/8.
 
-### R2 — Reserve `ContribCount` ABI (D1.15; inert until 5b)
+### R2 — Reserve `ContribCount` ABI + arrive/read primitive (D1.15; 5b owns `expected` population)
 - [include/buffer_types.cuh](../../../../include/buffer_types.cuh): add
   `struct ContribCount { uint16_t expected; uint16_t arrived; };` and the field
   `ContribCount* contrib_count{nullptr};` to `DataBlock` (row-parallel, after `token_id`; covered by
@@ -112,7 +115,13 @@ has been renamed across all sites:
 - [src/device_agent.cu](../../../../src/device_agent.cu): `cudaMalloc`+`cudaMemset(0)` a
   `ContribCount[N_blocks * rows_cap]` arena per pool; set each descriptor's `contrib_count`
   (`arena + dblock_id*rows_cap`). Inert/`nullptr`-tolerant in 5a; arena exists for the frozen ABI.
-- **Accept:** struct + field + per-pool arena present; descriptors wired; nothing reads it in 5a.
+- [include/data_substrate.cuh](../../../../include/data_substrate.cuh): add
+  `SubstrateContribReset`, `SubstrateContribArrive`, and `SubstrateContribReady`. These are 5a substrate
+  primitives only: zero-init at claim, atomic packed-CAS increment of `arrived`, and acquire threshold read.
+  No routing knowledge is embedded here.
+- **Accept:** struct + field + per-pool arena present; descriptors wired; primitive covered by
+  `datablock_test`. No 5a production caller sets `expected`; `expected` population and Recombine consumption
+  remain 5b client work.
 
 ### R3 — Add `valid` occupancy sidecar (inert until 5b)
 - [include/buffer_types.cuh](../../../../include/buffer_types.cuh): add `uint8_t* valid{nullptr};` to
@@ -194,7 +203,8 @@ Step 1 implements the activation half of the data substrate first:
   `TokenInBuffer`, `TokenOutBuffer`, and the global `ibuf` scratch ring. HBM is globally P2P-enabled,
   so `Reception` lives in the HBM work pool with no separate P2P meta regime;
 - sidecar arenas hold `DestRoute` and `TokenId` row metadata + a **reserved** per-token `ContribCount`
-  counter arena (inert; wired+run by the 5b re-batch SOP). No retained `JoinMeta` (D1.15 — retention dropped);
+  counter arena. The reset/arrive/ready primitive is live in 5a; `expected` population and the Recombine
+  consumer remain 5b client work. No retained `JoinMeta` (D1.15 — retention dropped);
 - `FetchBuffer` becomes a CAS claim surface;
 - the `credits` field reserves the admission-credit hook; Step 2/3 wires the actual admit/release budget
   that prevents pool-exhaustion deadlock;
@@ -208,14 +218,14 @@ DeviceSubstrate
   │   ├─ matrix_arena: one big HBM allocation
   │   ├─ DestRoute sidecar arena
   │   ├─ TokenId sidecar arena
-  │   └─ ContribCount sidecar arena    (reserved inert; 5b wires+runs)
+  │   └─ ContribCount sidecar arena    (arena + reset/arrive/ready live; 5b sets expected/runs consumer)
   │
   └─ Pool[work]
       ├─ DataBlock descriptors[N_WORK_SLABS]
       ├─ matrix_arena: one big HBM allocation
       ├─ DestRoute sidecar arena
       ├─ TokenId sidecar arena
-      ├─ ContribCount sidecar arena    (reserved inert; 5b wires+runs)
+      ├─ ContribCount sidecar arena    (arena + reset/arrive/ready live; 5b sets expected/runs consumer)
       └─ valid (occupancy) arena       (uint8_t, work-pool only; reserved inert; 5b wires+runs)
 ```
 
@@ -288,7 +298,7 @@ Slot independence rule:
 | `ti[] / to[] / ti_size / to_size` | Replace with **two pools**: small pinned-mapped-DRAM-meta terminal pool + one HBM-meta work pool (internal + reception) |
 | `ibuf[MAX_BARRIER_FREE_DEPTH+1]` | Remove; scratch is claimed from HBM work pool |
 | new `credits` | **Reserve** the inert atomic field only. Admit/release + `K_max` compute + load-assert wire with the Pipeline/bootstrap (Step 2/3, OVERVIEW §1.5) — not Step 1 |
-| new sidecar arenas | Add dest-route + token-id + **`ContribCount`** arena pointers (ContribCount reserved inert; no retained join-meta arena — D1.15) |
+| new sidecar arenas | Add dest-route + token-id + **`ContribCount`** arena pointers (ContribCount reserved ABI + 5a reset/arrive/ready primitive; no retained join-meta arena — D1.15) |
 | `sb[] / sb_size / peer_sb[]` | Keep unchanged |
 | `batch_ctx` | Keep unchanged |
 | `pipeline` | Keep unchanged in Step 1; Step 2/3 split Pipeline + SOP |
@@ -325,13 +335,13 @@ from the routing histogram at issue (Step 3 M3).
 
 | File | Change |
 |------|--------|
-| `include/buffer_types.cuh` | Replace `TokenInBuffer`/`TokenOutBuffer` with `DataBlock`; add descriptor fields `pool_id`, `dblock_id`, `matrix_offset_bytes`; add `BlockClass`, `BlockRole` (`Source/Sink/Scratch/Pinned` — **no** `Join`), `BlockRef`, `DestRoute`, `TokenId`, **`ContribCount{expected,arrived}`** + `DataBlock.contrib_count` (reserved inert); reserve `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`, `ExpertLocationEntry` / `ExpertLocationMap`; update `ScoreBoard.input/output` to `DataBlock*`. **No** `RetainPolicy`/retained-`JoinMeta`/`join_epoch`/`retain_policy` (D1.15 — retention dropped) |
-| `include/device_config.cuh` | Drop `ti/to/ti_size/to_size/ibuf`; add **terminal + work pools** (counts `N_TERMINAL`/`N_WORK_SLABS`), HBM matrix arena bases/sizes, sidecar arena pointers, per-`(dev,pool)` peer arena-base table, and **reserve** the inert `credits` field + the `ContribCount` arena pointer; reserve pointers for weight/map substrate if harmless (no retained join-meta arena — D1.15) |
+| `include/buffer_types.cuh` | Replace `TokenInBuffer`/`TokenOutBuffer` with `DataBlock`; add descriptor fields `pool_id`, `dblock_id`, `matrix_offset_bytes`; add `BlockClass`, `BlockRole` (`Source/Sink/Scratch/Pinned` — **no** `Join`), `BlockRef`, `DestRoute`, `TokenId`, **`ContribCount{expected,arrived}`** + `DataBlock.contrib_count` (reserved ABI; reset/arrive/ready primitive live in 5a); reserve `WeightRef`, `TensorDesc`, `WeightPool`, `ResourceSlot`, `ExpertLocationEntry` / `ExpertLocationMap`; update `ScoreBoard.input/output` to `DataBlock*`. **No** `RetainPolicy`/retained-`JoinMeta`/`join_epoch`/`retain_policy` (D1.15 — retention dropped) |
+| `include/device_config.cuh` | Drop `ti/to/ti_size/to_size/ibuf`; add **terminal + work pools** (counts `N_TERMINAL`/`N_WORK_SLABS`), HBM matrix arena bases/sizes, sidecar arena pointers, per-`(dev,pool)` peer arena-base table, the `ContribCount` arena pointer, and the admission-credit placeholder field; reserve pointers for weight/map substrate if harmless (no retained join-meta arena — D1.15; `ContribCount` reset/arrive/ready lives in `data_substrate.cuh`) |
 | `include/data_substrate.cuh` (new) | Resolver helpers `ResolveBlockMeta/ResolveBlockMatrix/ResolveRowPtr(BlockRef)`; single-shot peer decode (arena-base table + arithmetic, no remote descriptor read) |
 | `include/scheduler_daemons.cuh` | Keep `FetchBuffer` signature if possible; implementation becomes CAS |
 | `src/scheduler_daemons.cu` | Convert `FetchBuffer` to CAS; update `JobIssuer`/`SBW` field names; carve legacy scratch from HBM work pool until Step 3 (admission-credit wiring is Step 2/3) |
 | `src/io_interface.cu` | `DataFeeder` / `MonitorAndMoveData*` write `DataBlock` fields and claim by CAS |
-| `src/device_agent.cu` | Allocate two pools (terminal + work); terminal metadata via `cudaHostAllocMapped`, work metadata via `cudaMalloc`; allocate one HBM matrix arena per pool (terminal batch-sized slices, work slab-sized slices); hand-initialize each DataBlock descriptor with arena offsets/pointers; allocate dest-route + token-id + **`ContribCount`** sidecar arenas (ContribCount inert); populate `d_config` (no retained join-meta arena — D1.15) |
+| `src/device_agent.cu` | Allocate two pools (terminal + work); terminal metadata via `cudaHostAllocMapped`, work metadata via `cudaMalloc`; allocate one HBM matrix arena per pool (terminal batch-sized slices, work slab-sized slices); hand-initialize each DataBlock descriptor with arena offsets/pointers; allocate dest-route + token-id + **`ContribCount`** sidecar arenas; populate `d_config` (no retained join-meta arena — D1.15; 5b still sets `expected` and runs the consumer) |
 | `tests/datablock_test.cu` | Add Step-1 unit tests |
 | `Makefile` | Add `datablock-test` target, single-call nvcc style like `expert-ffn-test` |
 
@@ -350,7 +360,8 @@ from the routing histogram at issue (Step 3 M3).
 - [x] **D1.15 — retention dropped:** `BlockRole` stays `{Source, Sink, Scratch, Pinned}` — no `Join`; no
   `RetainPolicy` (Recombine uses an ordinary `B_FILLING` accumulator, not a retained anchor).
 - [x] **D1.15 — reserve `ContribCount {uint16_t expected; uint16_t arrived;}`** (per-token Recombine
-  counter). Inert in 5a; the phase-5b re-batch SOP wires+runs it.
+  counter). 5a owns the arena plus reset/arrive/ready primitive; the phase-5b re-batch SOP sets `expected`
+  and consumes readiness.
 - [x] Add `BlockRef {device_id, pool_id, dblock_id, row_id, slot_epoch}`.
 - [x] Add `DestRoute {batch_id, dest: BlockRef, expert_id, kv_loc}`.
 - [x] Add `TokenId {seq_id, pos}`; `seq_id` is globally unique.
@@ -384,8 +395,12 @@ from the routing histogram at issue (Step 3 M3).
   **Current policy:** work-pool arenas and terminal `term_in` arenas are allocated/wired; `term_out`
   sidecars intentionally remain null until Step 2 stamps a consuming output edge.
 - [x] **D1.15 — allocate `ContribCount` arena** (per pool) `cudaMalloc(ContribCount[N_blocks * rows_cap])`,
-  row-parallel like dest-route/token-id; wire `block.contrib_count` (inert/`nullptr` until 5b). No retained
-  join-meta arena (retention dropped); the Recombine accumulator is an ordinary `B_FILLING` sink.
+  row-parallel like dest-route/token-id; wire `block.contrib_count`. No retained join-meta arena
+  (retention dropped); the Recombine accumulator is an ordinary `B_FILLING` sink.
+- [x] **ContribCount arrive/read substrate primitive** — `SubstrateContribReset` zero-inits the live row range
+  at claim; `SubstrateContribArrive` atomically increments `arrived` with a packed 4-byte CAS; and
+  `SubstrateContribReady` reads `arrived >= expected` with acquire ordering. 5b still owns `expected`
+  population and the Recombine SOP consumer.
 - [x] **allocate `valid` (occupancy) arena** (per pool) `cudaMalloc(uint8_t[N_blocks * rows_cap])`,
   row-parallel like contrib-count; wire `block.valid` (inert/`nullptr` until 5b); zero-init at claim.
 - [x] **`MoveRow` + sidecar registry (core primitive)** — `MoveRow(dst,dpos,src,spos)` copies `matrix` row

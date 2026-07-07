@@ -78,7 +78,7 @@ an inferred status from older progress docs.
 
 - Full Step-4 WorkerOP migration: legacy Tier-1 kernels still use `WorkerDispatch` and expert lookup in the
   worker; the descriptor guard only skips lookup for `n_weights == 0` drop-in Tier-2 bodies.
-- Full Step-6 SDK/API suite: coordination registrars, model manifest load, layer-shape templates, and
+- Full Step-6 SDK/API suite: model manifest load, layer-shape templates, public runtime facade, and
   `sdk-test` are not part of this slice.
 - CUDA device/runtime verification on L20X-4 is complete for the Step-3 slice after the scrutiny patch:
   `datablock_test` 12/12, `pipeline_test 0 1 2` 32/32, `sop_test 0 1 2` 24/24,
@@ -87,7 +87,9 @@ an inferred status from older progress docs.
   pre-scrutiny binary, so it is tracked outside Step 3.
 - `n_pinned` held-source lifetime is descriptor-reserved in 5a (`InitRegistries()` rejects `n_pinned > 0`);
   the residual client and release test remain future work.
-- `ReadyEmitSelector`, `GatherByKeyWindow`, `BulkByDevice`, `LocalScatter`, and `HOST` handler mechanics
+- The closed hook table has grown since the original Step-3 slice: `Single`/`SingleSink`,
+  `Single`/`BulkByDevice`, `GatherByKeyWindow`/`SingleSink`, and `Single`/`LocalScatter` now select
+  concrete 2D hooks. The mixed `GatherByKeyWindow` + `LocalScatter` path and `HOST` handler mechanics
   remain explicit unavailable/deferred capabilities.
 
 ## Architectural Correspondence
@@ -196,10 +198,11 @@ the implementation tasks.
   `LegacyJobDecoder(tile_idx, BatchContext, claimed_blocks, Job*)`.
 - Add hook ids or a closed switch selected by `FetchRule`/`FanoutRule` for 5a. Do not add model-specific
   branches for MoE, attention, or TP inside JobIssuer.
-- First implemented hook pair: `Single` + `SingleSink` for `Legacy`/`TestA`/`TestB`.
-- Stub hook pairs must return explicit unavailable/deferred results. `GatherByKeyWindow`, `BulkByDevice`,
-  `LocalScatter`, `ReadyEmitSelector`, and `HOST` handler are reserved capability unless their gate is added
-  in this step.
+- First implemented hook pair: `Single` + `SingleSink` for `Legacy`/`TestA`/`TestB`; later 5a pulls added
+  `Single` + `BulkByDevice`, `GatherByKeyWindow` + `SingleSink`, and `Single` + `LocalScatter` to the same
+  closed 2D hook table.
+- Unsupported hook pairs must return explicit unavailable/deferred results. The remaining reserved mixed
+  pair is `GatherByKeyWindow` + `LocalScatter`; `HOST` handler remains reserved until its gate lands.
 
 ### 5. Replace the program-path stub in JobIssuer
 
@@ -265,7 +268,7 @@ checklist below.
 |---|---|
 | `ReadyEmitSelector` runtime execution | Descriptor fields and hook names exist, but there is no Recombine/regroup client in 5a. Executing this honestly waits for the first 5b client with per-sequence ready semantics. |
 | `PINNED` held-source lifetime | `n_pinned > 0` is rejected by `ValidateSopEnvelope` in this slice. The lifetime/release test belongs with the residual client that actually uses pinned work-pool blocks. |
-| `BulkByDevice` / `LocalScatter` / fan-out destination refs | Step 3 reserves topology enums only. Real destination claiming, null destination refs, and transport-tier realization need Step 4 WorkerOP wrappers plus Step 5/5b channel/dispatch work. |
+| Mixed gather+scatter and full destination-claim protocol | `Single`+`LocalScatter` is live for local per-key scatter, and closed 2D hooks exist for `Single`+`BulkByDevice` and `GatherByKeyWindow`+`SingleSink`. The mixed `GatherByKeyWindow`+`LocalScatter` receiver path, null destination refs, and full cross-device destination-claim protocol still need Step 4/5/5b clients. |
 | M2 multi-frontier pressure and Mode-T highest-`pc` order | The current 3-slab budget serializes the needed concurrently-ready frontiers. The order/collision test needs a later multi-frontier pressure harness. |
 | M3 data-dependent `stage_jobs_expected` | The landed SOPs have static expected counts. Dynamic counts wait for gather/regroup/Recombine clients that derive counts from `BatchContext` or routing metadata. |
 | Host-loadable SOP/model descriptors | Step 3 uses compiled `REGISTER_SOP` registrations. Runtime host-loadable manifests/descriptors remain Step 6. |
@@ -307,8 +310,10 @@ checklist below.
 
 - [x] Program path is now `SopFor(node_kind) -> stage snapshot -> bound ReservedSet scratch claim ->
   SOP-selected tile hooks -> StampOutputPc`.
-- [x] JobIssuer remains model-agnostic for the landed slice. The only live hook is `Single`/`SingleSink`;
-  `GatherByKeyWindow`, `BulkByDevice`, `LocalScatter`, and `HOST` return explicit unsupported errors.
+- [x] JobIssuer remains model-agnostic for the landed slice. Live closed hooks are
+  `Single`/`SingleSink`, `Single`/`BulkByDevice`, `GatherByKeyWindow`/`SingleSink`, and
+  `Single`/`LocalScatter`; mixed `GatherByKeyWindow`/`LocalScatter` and `HOST` return explicit
+  unsupported errors.
 - [x] SOP selection comes from `frontier.step.node_kind`; `DataBlock.block_class` and `layer_idx` are caches
   stamped from the flat program.
 - [x] Missing SOP reports `D_SOP_NOT_AVAILABLE`, marks the source `B_ERROR`, enqueues no jobs, and publishes

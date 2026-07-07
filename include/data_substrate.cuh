@@ -79,7 +79,7 @@ __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
 // registry that tracks "held across firings" lives in scheduler_daemons.cu (it needs the
 // work-pool); these two helpers are the protocol-agnostic claim/release half.
 //
-// Split (DESIGN_step3 §"Substrate seams reclassified into 5a scope"):
+// Split (PROGRESS_step3 §"Substrate seams reclassified into 5a scope"):
 //   * 5a substrate (this + the registry): the entire lease mechanism. No 5b client.
 //   * 5b client: *(none)* — PINNED is entirely 5a substrate (no kernel).
 
@@ -121,7 +121,7 @@ __host__ __device__ inline void SubstrateReleasePinned(DataBlock* blk)
 // ATOMIC ARRIVE + THRESHOLD READ primitive so a 5b client (Recombine SOP) can drop in
 // without touching Step-1 fields. Pure substrate: no routing knowledge, no kernel.
 //
-// Split (DESIGN_step1 §"Substrate seam reclassified into 5a scope"):
+// Split (PROGRESS_step1 §"Substrate seam reclassified into 5a scope"):
 //   * 5a substrate (this): arena + atomic arrive + threshold read + zero-init at claim.
 //   * 5b client: setting `expected` = routing fan-in count; the Recombine SOP consumer.
 //

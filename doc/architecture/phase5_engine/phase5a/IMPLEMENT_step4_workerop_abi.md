@@ -82,7 +82,7 @@ Failure boundary:
 | `include/func_registry.cuh` | Keep the existing Tier-1 switch as a coexistence branch, but route the Step-4 client path through `TileCtx`/WorkerOP bodies and keep unavailable-WorkerOP detection explicit. |
 | `src/kernels/expert_ffn.cu` | Add `GateUpSwiGLUBody` / `DownBody` wrappers around existing tile cores plus descriptors. |
 | `src/scheduler_daemons.cu` | Compute per-stage used extents from `dim_rule` during ScoreBoard initialization. |
-| `src/workers.cu` | Build `TileCtx` from JobDecoder-stamped pointers/target (no input/weight/output-target resolution in the worker), report unavailable WorkerOp, call the body, route output through `WriteLocal`; leave `WriteRemote` / `LocalScatter` transport stubs for Step-5 channel + 5b dispatch work. |
+| `src/workers.cu` | Build `TileCtx` from JobDecoder-stamped pointers/target (no input/weight/output-target resolution in the worker), report unavailable WorkerOp, call the body, and route output through the out-mode wrapper. `Single`/`LocalScatter` is live for local per-key scatter; the full cross-device destination-claim/channel path remains Step 5/5b work. |
 | `include/buffer_types.cuh` | Keep ScoreBoard arrays upper-bound-sized; add only fields required to carry out-mode / descriptor-derived extents if not already present. |
 | `tests/workerop_test.cu` (new) | FFN-via-ABI, dim-agnostic shape, weight selection, unavailable-WorkerOp error path, and single-weight regression. |
 | `tests/phase5a_step4_source_contracts.sh` (new) | Source gate for the Step-4/Step-6 Computation SDK boundary: WorkerOP author TUs include only public `tapid/worker_op.cuh`, FFN bodies register via `REGISTER_WORKER_OP`, worker-side `FindExpertById` is no longer on the full Step-4 path, and dedicated `workerop-test` exists. |
@@ -159,10 +159,9 @@ falsifiable with the slice's elementwise test bodies; each unlocks with a Step-4
 - [x] **(Removed — input resolution moved to Step-3 `JobDecoder`, 2026-06-25.)** The old worker-side
   `resolve_in` / `FindExpertById` resolution is gone; `JobDecoder` stamps pre-resolved input/weight pointers
   and output targets. The worker only reads/materializes them and invokes the writer/transport.
-- [x] Route `WriteLocal` through the wrapper in Step 4; leave `WriteRemote` and `LocalScatter` as stubs.
-  Their first real exerciser is now the **Step-4.5 movement slice** (P2P branch, `recv_blocks[]`
-  pre-claim, sender-local flip — 2026-07-04); RDMA/message-fabric transports remain Step-5 channel +
-  5b work.
+- [x] Route writes through the out-mode wrapper. `WriteLocal` landed in Step 4; Step 4.5/5a pull-forward
+  exercises `WriteRemote` and `Single`/`LocalScatter` with the store+fence discipline. RDMA/message-fabric
+  transports and the full cross-device destination-claim protocol remain Step-5 channel + 5b work.
 - [x] Confirm static local/remote writes are direct body writes; `LocalScatter`/`BulkByDevice` row fanouts
   call the in-body TileCtx emission helpers. There is no "body writes SMEM, wrapper copies HBM later" phase.
 - [x] Keep reservation strategy out of WorkerOp: SOP/JobIssuer/JobDecoder own destination block claims

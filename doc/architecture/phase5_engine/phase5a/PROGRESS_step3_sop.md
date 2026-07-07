@@ -139,7 +139,9 @@ The 5b client halves are tracked in phase5b [PROGRESS_moe_dispatch_combine.md](.
 - [x] Ping-pong = modulo over **claimed scratch** (`claimed_scratch[stage % n_pingpong]`, replaces `ibuf[stage%3]`).
 - [x] Delete program-path scratch fallback to `d_config.work_pool[stage % d_config.work_pool_size]`.
 - [x] `fetch(SOP.fetch)` hook — `Single` impl now; `GatherByKeyWindow` stub → 5b.
-- [x] `fanout(SOP.fanout)` → stamps job `out_mode` — `SingleSink`/`WriteLocal` impl now; `BulkByDevice`/`LocalScatter` stub → Step 4 + 5b.
+- [x] `fanout(SOP.fanout)` → stamps job `out_mode` — `SingleSink`/`WriteLocal` plus
+      `Single`/`LocalScatter` are live; `BulkByDevice` has the closed 2D hook/out-mode path, while the full
+      cross-device destination-claim protocol remains Step 5/5b.
 - [x] `InitScoreboard` driven by the selected SOP on the loaded-program path.
 - [x] M1 — **DECIDED: eager + tile-gated, WaitList key = (stage, row|col)**; implement the issue + waitlist parking.
 - [x] M4: implement predicates for the live `StageDependency {TileLocal, RowStripe, CrossStripe, FullBarrier}` (pure `ColStripe` deferred — col-only half of `CrossStripe`).
