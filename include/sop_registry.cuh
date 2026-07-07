@@ -82,8 +82,13 @@ __host__ __device__ inline TileHookId SelectTileHook(FetchRule fetch, FanoutRule
     if (fetch == FetchRule::GatherByKeyWindow && fanout == FanoutRule::SingleSink) {
         return TileHookId::GatherByKeyWindow2D;
     }
-    // LocalScatter and mixed gather/fanout forms remain explicit unavailable
-    // until their Step 5 / 5b clients land.
+    // 5a substrate pull-forward (2026-07-07): Single + LocalScatter is the local per-key
+    // scatter path (receiver-side regroup into a local slab; FencedPeerStore store+fence
+    // pattern). Cross-device BulkByDevice dispatch + GatherByKeyWindow+LocalScatter (mixed)
+    // remain explicit unavailable until their 5b clients land.
+    if (fetch == FetchRule::Single && fanout == FanoutRule::LocalScatter) {
+        return TileHookId::LocalScatter2D;
+    }
     return TileHookId::Unavailable;
 }
 

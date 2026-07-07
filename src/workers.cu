@@ -154,7 +154,13 @@ __device__ void PersistentCore(uint32_t worker_id)
             // memory. Make them system-visible BEFORE completion accounting, so the SBW's
             // acquire of n_jobs_finished + its own system fence orders the remote B_READY
             // flip after every routed row has landed.
-            if (s_j.out_mode == OutMode::WriteRemote) {
+            // 5a substrate pull-forward (2026-07-07): a LocalScatter job's per-key stores
+            // went to a LOCAL slab at per-key offsets (the regroup). Same store+fence
+            // discipline as FencedPeerStore — system-fence before completion so the
+            // scattered rows are visible before the SBW B_READY flip (a later remote
+            // reader via P2P, or a local next stage, sees a consistent scatter).
+            if (s_j.out_mode == OutMode::WriteRemote ||
+                s_j.out_mode == OutMode::LocalScatter) {
                 __threadfence_system();
             }
             (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);

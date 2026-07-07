@@ -96,6 +96,7 @@ __device__ uint32_t SopComputeTotalTile(
         case TileHookId::Single2D:
         case TileHookId::BulkByDevice2D:
         case TileHookId::GatherByKeyWindow2D:
+        case TileHookId::LocalScatter2D:
             return ComputeTotalTile(n_row, n_col, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
         case TileHookId::Unavailable:
         default:
@@ -111,6 +112,7 @@ __device__ bool SopJobDecoder(
         case TileHookId::Single2D:
         case TileHookId::BulkByDevice2D:
         case TileHookId::GatherByKeyWindow2D:
+        case TileHookId::LocalScatter2D:
             return JobDecoder(n_row, n_col, COL_DIM_PER_BLOCK, ROW_DIM_PER_BLOCK,
                               tile_idx, tile, n_tiles);
         case TileHookId::Unavailable:
@@ -1836,6 +1838,7 @@ __device__ void JobIssuer()
     __shared__ BlockRef   fanout_refs[N_DEVICES];      // Step 4.5 (#30/#31)
     __shared__ uint32_t   fanout_n_outputs;
     __shared__ uint32_t   fanout_mask;                 // 0 = Tier-1 local fan-out
+    __shared__ FanoutRule sop_fanout;                  // captured SOP.fanout for the tile loop
     // Step 4.5 #34: combine-window recipe state for this issue.
     __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
@@ -1859,6 +1862,7 @@ __device__ void JobIssuer()
             for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) gather_inputs[i] = nullptr;
             fanout_n_outputs = 1u;
             fanout_mask = 0u;
+            sop_fanout = FanoutRule::SingleSink;   // default; overwritten on the program path
             for (uint32_t i = 0; i < N_DEVICES; i++) {
                 fanout_outputs[i] = nullptr;
                 fanout_refs[i] = BlockRef{};
@@ -1931,6 +1935,7 @@ __device__ void JobIssuer()
                         b_exit = true;
                     } else {
                         sop = lk.sop;
+                        sop_fanout = sop->fanout;
                         sop_hook = SelectTileHook(sop->fetch, sop->fanout);
                         if (sop_hook == TileHookId::Unavailable ||
                             sop->handler != JobHandlerMode::WORKER) {
@@ -2457,20 +2462,29 @@ __device__ void JobIssuer()
 	                    // Pre-stamped operand ABI: JobIssuer resolves all knowable operand
 	                    // pointers and weights; the worker only materializes TileCtx.
 	                    // Single-sink stages use the direct output pointer.
-		                    for (uint32_t ii = 0; ii < MAX_JOB_INPUTS; ii++) j.in[ii] = nullptr;
-		                    j.in[0]          = j.input;
+	                    for (uint32_t ii = 0; ii < MAX_JOB_INPUTS; ii++) j.in[ii] = nullptr;
+	                    j.in[0]          = j.input;
 	                    j.n_in           = 1u;
 	                    j.n_wt           = 0u;
-	                    // Step 4.5 (#30): masked BulkByDevice with any peer bit → the wrapper
-	                    // publishes through the WriteRemote transport branch (system fence
-	                    // before completion accounting).
-	                    j.out_mode       = (fanout_mask != 0u &&
+	                    // 5a substrate pull-forward (2026-07-07): out_mode stamping from
+	                    // SOP.fanout. BulkByDevice masked with any peer bit → WriteRemote
+	                    // (system fence before completion). LocalScatter → LocalScatter (local
+	                    // per-key scatter into a local slab; same store+fence discipline as
+	                    // FencedPeerStore — the worker system-fences before completion so the
+	                    // scattered rows are visible before the SBW B_READY flip). Otherwise
+	                    // WriteLocal. Cross-device BulkByDevice dispatch stays 5b.
+	                    if (frontier.program_path && sop_fanout == FanoutRule::LocalScatter) {
+	                        j.out_mode   = OutMode::LocalScatter;
+	                        j.locality   = LocalityTag::Local;
+	                    } else {
+	                        j.out_mode   = (fanout_mask != 0u &&
 	                                        (fanout_mask & ~(1u << d_config.self_device_id)) != 0u)
 	                                           ? OutMode::WriteRemote
 	                                           : OutMode::WriteLocal;
-	                    j.locality       = (j.out_mode == OutMode::WriteRemote)
+	                        j.locality   = (j.out_mode == OutMode::WriteRemote)
 	                                           ? LocalityTag::IntraNode
 	                                           : LocalityTag::Local;
+	                    }
 	                    j.transpose_b    = 0u;
 	                    j.out_target_idx = JOB_OUT_DIRECT;
 	                    j.weight_swap_slot = JOB_WEIGHT_SWAP_NONE;

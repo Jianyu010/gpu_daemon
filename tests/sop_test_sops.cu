@@ -13,9 +13,10 @@
 //           the Tier-2 fallback table (drop-in op, no core edit)  [Gate C]
 //   FatDemand (BlockClass 3) — 2-stage, n_pingpong=2 → declared demand 4 >
 //           N_WORK_SLABS: loads must reject at the entry budget floor  [Gate D]
-//   Reserved (BlockClass 4) — GatherByKeyWindow + LocalScatter remains a
-//           declaration-tag-only capability; registration accepts it, RUNTIME must hit the explicit
-//           D_SOP_UNSUPPORTED path (never silent success)  [Gate D --unsupported]
+//   Reserved (BlockClass 4) — GatherByKeyWindow + LocalScatter (MIXED gather/scatter)
+//           remains a declaration-tag-only capability; registration accepts it, RUNTIME must hit
+//           the explicit D_SOP_UNSUPPORTED path (never silent success)  [Gate D --unsupported]
+//           (Single+LocalScatter is now live — 5a substrate pull-forward 2026-07-07)
 //   FullBarrier (BlockClass 5) — 2-stage StageTag behind a FullBarrier edge:
 //           exercises the M4 whole-stage predicate through the real WaitList  [Gate C]
 //   FFN (BlockClass 6) — GateUpSwiGLU→Down with non-square per-stage descriptor
@@ -98,7 +99,8 @@ SOP MakeReservedFetchSop()
 {
     SOP s = MakeSopA();
     s.fetch = FetchRule::GatherByKeyWindow;
-    s.fanout = FanoutRule::LocalScatter;      // still unsupported — registration accepts;
+    s.fanout = FanoutRule::LocalScatter;      // MIXED gather/scatter — still unsupported
+                                              // (Single+LocalScatter is live; this mix is not)
                                               // JobIssuer must refuse to RUN it
     return s;
 }

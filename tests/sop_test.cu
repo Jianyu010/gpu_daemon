@@ -75,8 +75,8 @@ static SetProgramPayload make_program_step3() {
 }
 
 // Gate D --unsupported: entry at an unsupported mixed gather/scatter shape. The
-// narrow Step-4.5 BulkByDevice and fixed-count GatherByKeyWindow hooks are live;
-// LocalScatter remains a declaration tag here.
+// narrow Step-4.5 BulkByDevice, fixed-count GatherByKeyWindow, and Single+LocalScatter
+// hooks are live; GatherByKeyWindow+LocalScatter (mixed) remains a declaration tag.
 static SetProgramPayload make_program_reserved_entry() {
     Step steps[2] = {};
     steps[0].node_kind = (BlockClass)4;     steps[0].layer_idx = 0; steps[0].next_pc = 1;
@@ -154,14 +154,16 @@ static void gate_h() {
     }
 
     // H6: closed hook-id selection (host-callable half of the device dispatch).
-    report("H6 SelectTileHook: Step-4.5 hooks live; LocalScatter remains unavailable",
+    // 5a substrate pull-forward (2026-07-07): Single+LocalScatter is now live
+    // (LocalScatter2D); GatherByKeyWindow+LocalScatter (mixed) stays unavailable.
+    report("H6 SelectTileHook: Step-4.5 + LocalScatter hooks live; mixed gather/scatter unavailable",
            SelectTileHook(FetchRule::Single, FanoutRule::SingleSink) == TileHookId::Single2D &&
            SelectTileHook(FetchRule::Single, FanoutRule::BulkByDevice) ==
                TileHookId::BulkByDevice2D &&
            SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::SingleSink) ==
                TileHookId::GatherByKeyWindow2D &&
-           SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::LocalScatter) == TileHookId::Unavailable &&
-           SelectTileHook(FetchRule::Single, FanoutRule::LocalScatter) == TileHookId::Unavailable);
+           SelectTileHook(FetchRule::Single, FanoutRule::LocalScatter) == TileHookId::LocalScatter2D &&
+           SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::LocalScatter) == TileHookId::Unavailable);
 
     // H7: descriptor ABI stays POD / static-table friendly.
     report("H7 SOP/Job ABI static bounds",

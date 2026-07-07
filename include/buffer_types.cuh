@@ -225,6 +225,7 @@ enum class TileHookId : uint8_t {
     Single2D          = 1,   // Single fetch + SingleSink: the lifted legacy 2-D tiler
     BulkByDevice2D    = 2,   // Single fetch + BulkByDevice: static row fanout
     GatherByKeyWindow2D = 3, // GatherByKeyWindow + SingleSink: fixed-count combine
+    LocalScatter2D    = 4,   // Single fetch + LocalScatter: local per-key scatter (5a substrate 2026-07-07)
 };
 
 #ifdef TAPID_TEST_PIPELINE_TRACE

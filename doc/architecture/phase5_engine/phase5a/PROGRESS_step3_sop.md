@@ -68,12 +68,21 @@ probes) and is pulled into 5a scope; only the client/kernel half stays 5b.
 |---|---|---|
 | **`PINNED` held-source lifetime** | **LANDED (2026-07-07)** — work-pool block **lease held across firings** is a pure buffer-substrate primitive (no kernel). `SubstrateClaimPinned`/`SubstrateReleasePinned` in [data_substrate.cuh](../../../../include/data_substrate.cuh); per-pc registry `g_pinned_sources` + `OpenPinnedSource` (idempotent — same pc → reuse, no re-claim) / `ClosePinnedSource` / `FindPinnedSource` in [scheduler_daemons.cu](../../../../src/scheduler_daemons.cu); JobIssuer wired to open at SOP issue with `n_pinned>0`. `ValidateSopEnvelope` no longer rejects `n_pinned>0`. Synthetic gate `PinnedLeaseUnit` (sop_test B8/B9/B10): claim 2 slabs → 2nd Open reuses same slot+slabs (no re-charge) → Close releases slabs + returns budget. GPU-verified on L20X-4 (30/30). | *(none)* |
 | **`ReadyEmitSelector`** | the selector **hook machinery** + per-seq cohort tracking (`TokenId.seq_rows`) — **mostly landed via the movement gate (#34, 2026-07-05)**; this is a **doc-reconcile**, not a new build. | a real per-sequence combine client that needs partial/per-sequence emit |
-| **Fan-out** | **`out_mode` wrapper stamping + `LocalScatter` local per-key scatter** — uses the existing `FencedPeerStore` movement primitive; 5a-testable locally. | **`BulkByDevice` cross-device dispatch + destination-claim protocol** (pre-claim reception blocks, per-device bulk send) — the MoE dispatch client |
+| **Fan-out** | **LANDED (2026-07-07)** — `out_mode` wrapper stamping + `LocalScatter` local per-key scatter over the FencedPeerStore store+fence discipline. `TileHookId::LocalScatter2D` + `SelectTileHook(Single, LocalScatter)` in [sop_registry.cuh](../../../../include/sop_registry.cuh); `SopComputeTotalTile`/`SopJobDecoder` handle it; JobIssuer stamps `out_mode=LocalScatter` from a captured `sop_fanout` ([scheduler_daemons.cu](../../../../src/scheduler_daemons.cu)); worker system-fences before completion for `LocalScatter` ([workers.cu](../../../../src/workers.cu)). `SOP_REGROUP` (wheel_e2e_sops) switched to `FanoutRule::LocalScatter` — T1.2 (LocalDispatch→Regroup→Output→Combine→Output) exercises the local per-key scatter path end-to-end. GPU-verified on L20X-4: T1.2a/b/c PASS. | **`BulkByDevice` cross-device dispatch + destination-claim protocol** (pre-claim reception blocks, per-device bulk send) — the MoE dispatch client |
 
 5a pull-forward items:
 - [x] **(5a substrate, LANDED 2026-07-07)** `PINNED` held-source lease lifetime + synthetic gate (claim → hold across ≥2 firings → release), replacing the former `n_pinned>0` rejection. Substrate primitive + per-pc registry + JobIssuer open/reuse + `ValidateSopEnvelope` acceptance. Gate: sop_test B8/B9/B10 (L20X-4 30/30).
-- [ ] **(5a substrate, pending)** `LocalScatter` local per-key scatter path + `out_mode` wrapper stamping over `FencedPeerStore` (local destinations only; cross-device `BulkByDevice` stays 5b).
+- [x] **(5a substrate, LANDED 2026-07-07)** `LocalScatter` local per-key scatter path + `out_mode` wrapper stamping over the FencedPeerStore store+fence discipline (local destinations only; cross-device `BulkByDevice` stays 5b). `LocalScatter2D` hook + JobIssuer `out_mode=LocalScatter` stamping + worker system-fence. Gate: wheel_e2e_test T1.2 (Regroup=LocalScatter) PASS on L20X-4.
 - [ ] **(doc-reconcile, pending)** `ReadyEmitSelector` — reconcile this doc against #34 (movement-gate per-seq cohort emit already landed); mark the hook machinery 5a-present, leave only the combine client 5b.
+
+## Known timing-sensitive pre-existing failures (not substrate-correctness)
+
+The following wheel/movement E2E gates are timing-sensitive (slow-branch `__nanosleep` jitter
+on the shared L20X-4 node) and fail identically on the base commit (8885c16, pre-pull-forward):
+- `wheel_e2e_test T1.3d` — Mode T auto-adaptive fill (fast batch reaches terminal while slow stalls).
+- `movement_e2e_test T3.2d` / `T3.2e` — per-seq fire ordering (fast cohort emits before slow).
+These are NOT caused by the substrate pull-forward (verified by base-commit re-run); the
+LocalScatter path (T1.2) and all substrate gates PASS. Tracked as a separate timing-fix item.
 
 The 5b client halves are tracked in phase5b [PROGRESS_moe_dispatch_combine.md](../phase5b/PROGRESS_moe_dispatch_combine.md) §0.
 
