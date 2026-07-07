@@ -14,6 +14,7 @@
 #include "buffer_types.cuh"
 #include "sop_registry.cuh"
 #include "tapid/registry.cuh"
+#include "tapid/coordination.cuh"
 #include "tapid/worker_op.cuh"
 
 // ---- device registry tables (declared extern in sop_registry.cuh) ----
@@ -24,6 +25,20 @@ __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];
 __device__ tapid::KernelDescriptor g_worker_desc_table[MAX_WORKER_OP];
 __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP];
 __device__ tapid::WorkerBodyFn     g_worker_fn_table[MAX_WORKER_OP];
+
+__device__ CoordTrigger  g_coord_triggers[MAX_CONDITION_TYPE];
+__device__ RequestOP     g_request_ops[MAX_COORD_TYPE];
+__device__ GrantOP       g_grant_ops[MAX_COORD_TYPE];
+__device__ CoordProtocol g_coord_proto[MAX_COORD_TYPE];
+__device__ uint8_t       g_coord_trigger_available[MAX_CONDITION_TYPE];
+__device__ uint8_t       g_request_op_available[MAX_COORD_TYPE];
+__device__ uint8_t       g_grant_op_available[MAX_COORD_TYPE];
+__device__ uint8_t       g_coord_proto_available[MAX_COORD_TYPE];
+__device__ CoordTriggerControl g_coord_trigger_control;
+// Device-visible host-signal availability (the host handler table g_host_signal_handlers lives on
+// the host, driving ActionMonitor; the device needs its own availability mirror so EmitHostSignal
+// can reject an unregistered signal id explicitly instead of publishing a cell nobody handles).
+__device__ uint8_t       g_host_signal_available[MAX_HOST_SIGNAL];
 
 namespace tapid {
 
@@ -44,7 +59,20 @@ HostSopMirror& SopMirror()
     static HostSopMirror m{};
     return m;
 }
+
+struct HostSignalMirror {
+    HostSignalEntry entry[MAX_HOST_SIGNAL];
+    uint8_t available[MAX_HOST_SIGNAL];
+};
+
+HostSignalMirror& HostSignals()
+{
+    static HostSignalMirror h{};
+    return h;
+}
 }  // namespace
+
+HostSignalEntry g_host_signal_handlers[MAX_HOST_SIGNAL];
 
 const SOP* HostSopFor(uint16_t node_kind)
 {
@@ -53,7 +81,7 @@ const SOP* HostSopFor(uint16_t node_kind)
 }
 
 Registrar::Registrar(Plane plane, uint16_t id, const void* payload, size_t payload_bytes,
-                     bool (*fetch_dev_fn)(void**), const char* name)
+                     bool (*fetch_dev_fn)(void* out, size_t bytes), const char* name)
 {
     RegistrationList& l = RegistryList();
     if (l.n >= RegistrationList::CAP) {
@@ -66,6 +94,12 @@ Registrar::Registrar(Plane plane, uint16_t id, const void* payload, size_t paylo
     if (plane == Plane::Sop && id < (uint16_t)MAX_BLOCK_CLASS &&
         SopMirror().sop[id] == nullptr) {
         SopMirror().sop[id] = (const SOP*)payload;
+    }
+    if (plane == Plane::HostSignal && id < (uint16_t)MAX_HOST_SIGNAL &&
+        payload_bytes == sizeof(HostSignalEntry)) {
+        HostSignals().entry[id] = *(const HostSignalEntry*)payload;
+        HostSignals().available[id] = 1u;
+        g_host_signal_handlers[id] = *(const HostSignalEntry*)payload;
     }
 }
 
@@ -139,8 +173,22 @@ bool InitRegistries()
     // Host-side staging so each plane uploads in one memcpy per entry.
     static bool seen_sop[MAX_BLOCK_CLASS];
     static bool seen_wop[MAX_WORKER_OP];
+    static bool seen_ctrigger[MAX_CONDITION_TYPE];
+    static bool seen_req[MAX_COORD_TYPE];
+    static bool seen_grant[MAX_COORD_TYPE];
+    static bool seen_proto[MAX_COORD_TYPE];
+    // Captured for the cross-plane lifecycle-hook validation after all planes upload: a Persistent
+    // CoordProtocol requires a GrantOP with a non-null retract_drain (see CoordLifecycleHookOk).
+    static const void*   grant_retract[MAX_COORD_TYPE];
+    static CoordLifecycle proto_lifecycle[MAX_COORD_TYPE];
     memset(seen_sop, 0, sizeof(seen_sop));
     memset(seen_wop, 0, sizeof(seen_wop));
+    memset(seen_ctrigger, 0, sizeof(seen_ctrigger));
+    memset(seen_req, 0, sizeof(seen_req));
+    memset(seen_grant, 0, sizeof(seen_grant));
+    memset(seen_proto, 0, sizeof(seen_proto));
+    memset(grant_retract, 0, sizeof(grant_retract));
+    memset(proto_lifecycle, 0, sizeof(proto_lifecycle));
 
     for (uint32_t i = 0; i < l.n; i++) {
         const Registration& r = l.items[i];
@@ -194,7 +242,7 @@ bool InitRegistries()
 
             if (r.fetch_dev_fn != nullptr) {
                 void* dev_fn = nullptr;
-                if (!r.fetch_dev_fn(&dev_fn)) {
+                if (!r.fetch_dev_fn(&dev_fn, sizeof(void*))) {
                     printf("[tapid] REGISTER_WORKER_OP %s: device body symbol resolve failed\n", r.name);
                     return false;
                 }
@@ -209,8 +257,125 @@ bool InitRegistries()
                     }
                 }
             }
+        } else if (r.plane == Plane::CoordTrigger) {
+            if (r.id >= (uint16_t)MAX_CONDITION_TYPE || seen_ctrigger[r.id] ||
+                r.payload_bytes != sizeof(CoordTrigger)) {
+                printf("[tapid] REGISTER_COORD_TRIGGER %s: invalid id/duplicate/payload\n", r.name);
+                return false;
+            }
+            CoordTrigger entry = *(const CoordTrigger*)r.payload;
+            if (r.fetch_dev_fn != nullptr) {
+                // Whole-struct fetch: device fn pointers come from the __device__ descriptor.
+                if (!r.fetch_dev_fn(&entry, sizeof(entry))) return false;
+            }
+            uint8_t one = 1u;
+            cudaError_t e = cudaMemcpyToSymbol(g_coord_triggers, &entry, sizeof(entry),
+                                               (size_t)r.id * sizeof(entry));
+            cudaError_t e2 = cudaMemcpyToSymbol(g_coord_trigger_available, &one, sizeof(one),
+                                                (size_t)r.id * sizeof(one));
+            if (e != cudaSuccess || e2 != cudaSuccess) return false;
+            seen_ctrigger[r.id] = true;
+        } else if (r.plane == Plane::RequestOp) {
+            if (r.id >= (uint16_t)MAX_COORD_TYPE || seen_req[r.id] ||
+                r.payload_bytes != sizeof(RequestOP)) {
+                printf("[tapid] REGISTER_REQUEST_OP %s: invalid id/duplicate/payload\n", r.name);
+                return false;
+            }
+            RequestOP entry = *(const RequestOP*)r.payload;
+            if (r.fetch_dev_fn != nullptr) {
+                if (!r.fetch_dev_fn(&entry, sizeof(entry))) return false;
+            }
+            uint8_t one = 1u;
+            cudaError_t e = cudaMemcpyToSymbol(g_request_ops, &entry, sizeof(entry),
+                                               (size_t)r.id * sizeof(entry));
+            cudaError_t e2 = cudaMemcpyToSymbol(g_request_op_available, &one, sizeof(one),
+                                                (size_t)r.id * sizeof(one));
+            if (e != cudaSuccess || e2 != cudaSuccess) return false;
+            seen_req[r.id] = true;
+        } else if (r.plane == Plane::GrantOp) {
+            if (r.id >= (uint16_t)MAX_COORD_TYPE || seen_grant[r.id] ||
+                r.payload_bytes != sizeof(GrantOP)) {
+                printf("[tapid] REGISTER_GRANT_OP %s: invalid id/duplicate/payload\n", r.name);
+                return false;
+            }
+            GrantOP entry = *(const GrantOP*)r.payload;
+            if (r.fetch_dev_fn != nullptr) {
+                if (!r.fetch_dev_fn(&entry, sizeof(entry))) return false;
+            }
+            uint8_t one = 1u;
+            cudaError_t e = cudaMemcpyToSymbol(g_grant_ops, &entry, sizeof(entry),
+                                               (size_t)r.id * sizeof(entry));
+            cudaError_t e2 = cudaMemcpyToSymbol(g_grant_op_available, &one, sizeof(one),
+                                                (size_t)r.id * sizeof(one));
+            if (e != cudaSuccess || e2 != cudaSuccess) return false;
+            seen_grant[r.id] = true;
+            grant_retract[r.id] = (const void*)entry.retract_drain;
+        } else if (r.plane == Plane::CoordProtocol) {
+            if (r.id >= (uint16_t)MAX_COORD_TYPE || seen_proto[r.id] ||
+                r.payload_bytes != sizeof(CoordProtocol)) {
+                printf("[tapid] REGISTER_COORD_PROTOCOL %s: invalid id/duplicate/payload\n", r.name);
+                return false;
+            }
+            uint8_t one = 1u;
+            cudaError_t e = cudaMemcpyToSymbol(g_coord_proto, r.payload, sizeof(CoordProtocol),
+                                               (size_t)r.id * sizeof(CoordProtocol));
+            cudaError_t e2 = cudaMemcpyToSymbol(g_coord_proto_available, &one, sizeof(one),
+                                                (size_t)r.id * sizeof(one));
+            if (e != cudaSuccess || e2 != cudaSuccess) return false;
+            seen_proto[r.id] = true;
+            proto_lifecycle[r.id] = ((const CoordProtocol*)r.payload)->lifecycle;
+        } else if (r.plane == Plane::HostSignal) {
+            if (r.id >= (uint16_t)MAX_HOST_SIGNAL || r.payload_bytes != sizeof(HostSignalEntry)) {
+                printf("[tapid] REGISTER_HOST_SIGNAL %s: invalid id/payload\n", r.name);
+                return false;
+            }
+            uint8_t one = 1u;
+            cudaError_t e = cudaMemcpyToSymbol(g_host_signal_available, &one, sizeof(one),
+                                               (size_t)r.id * sizeof(one));
+            if (e != cudaSuccess) {
+                printf("[tapid] REGISTER_HOST_SIGNAL %s: device availability upload failed\n", r.name);
+                return false;
+            }
         }
     }
+
+    // Registration-time lifecycle-hook validation (D5.7/D5.11): a Persistent coordination type can be
+    // revoked and must drain before reclaim, so it must register a GrantOP with a retract_drain hook.
+    // Cross-plane, so it runs after all planes have uploaded. OneShot types may omit the hook.
+    for (uint32_t id = 0; id < (uint32_t)MAX_COORD_TYPE; id++) {
+        if (!seen_proto[id]) continue;
+        if (!CoordLifecycleHookOk(proto_lifecycle[id], seen_grant[id], grant_retract[id])) {
+            printf("[tapid] InitRegistries: coord type %u is Persistent but registers no "
+                   "GrantOP.retract_drain hook (required to drain before reclaim)\n", id);
+            return false;
+        }
+    }
+
+    // The RequestOP / GrantOP / CoordProtocol planes are now SDK-registered through the
+    // REGISTER_COORD_* macros (see src/coordinate_daemons.cu) and uploaded by the list loop above.
+    // Here we only seed the requester-condition triggers, whose ExpertHotspot leaf is the special
+    // all-thread condition kept in ConditionDispatch (condition fn stays null; raises + availability
+    // are what the daemon reads).
+    {
+        uint8_t one = 1u;
+        CoordTrigger trigger{};
+        trigger.raises = CoordType::ExpertShare;
+        cudaError_t e1 = cudaMemcpyToSymbol(g_coord_triggers, &trigger, sizeof(trigger),
+                                            (size_t)ConditionType::ExpertHotspot * sizeof(trigger));
+        cudaError_t e2 = cudaMemcpyToSymbol(g_coord_trigger_available, &one, sizeof(one),
+                                            (size_t)ConditionType::ExpertHotspot * sizeof(one));
+        if (e1 != cudaSuccess || e2 != cudaSuccess) return false;
+    }
+#ifdef TAPID_TEST_COORD
+    {
+        uint8_t one = 1u;
+        cudaError_t e = cudaMemcpyToSymbol(g_coord_trigger_available, &one, sizeof(one),
+                                           (size_t)ConditionType::TestInject * sizeof(one));
+        cudaError_t e2 = cudaMemcpyToSymbol(g_coord_trigger_available, &one, sizeof(one),
+                                            (size_t)ConditionType::LayerInject * sizeof(one));
+        if (e != cudaSuccess || e2 != cudaSuccess) return false;
+    }
+#endif
     return true;
 }
 

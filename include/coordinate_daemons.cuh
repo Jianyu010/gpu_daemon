@@ -7,6 +7,33 @@
 #include "device_config.cuh"
 #include "pipeline_validate.cuh"   // Step 2: ValidateAndUnrollProgram (shared host/device)
 
+extern __device__ CoordTrigger  g_coord_triggers[MAX_CONDITION_TYPE];
+extern __device__ RequestOP     g_request_ops[MAX_COORD_TYPE];
+extern __device__ GrantOP       g_grant_ops[MAX_COORD_TYPE];
+extern __device__ CoordProtocol g_coord_proto[MAX_COORD_TYPE];
+extern __device__ uint8_t       g_coord_trigger_available[MAX_CONDITION_TYPE];
+extern __device__ uint8_t       g_request_op_available[MAX_COORD_TYPE];
+extern __device__ uint8_t       g_grant_op_available[MAX_COORD_TYPE];
+extern __device__ uint8_t       g_coord_proto_available[MAX_COORD_TYPE];
+extern __device__ CoordTriggerControl g_coord_trigger_control;
+extern __device__ uint8_t       g_host_signal_available[MAX_HOST_SIGNAL];
+
+__device__ HostSignalRef EmitHostSignal(uint32_t signal_id, const void* payload, uint32_t words);
+__device__ bool HostSignalDone(HostSignalRef ref);
+// Mark a drained cell device-consumed (state=3), then advance the FIFO head over contiguous
+// consumed cells. Keeps head strictly FIFO even when cells are consumed out of ring order.
+__device__ void ReclaimHostSignal(uint16_t cell);
+// D5.11 baton (§3): a producer of a request transition arms the requester's CR slot ready for the
+// Request daemon; generation-qualified. `rq` is the REQUESTER's ready queue.
+__device__ void ArmRequestBaton(CoordReadyQueues* rq, uint32_t layer, uint16_t slot,
+                                uint32_t generation);
+__device__ void ConsumeRequestBatons(uint8_t* s_need, uint32_t& ready_n);
+// D5.11 baton (§3): a producer of a grant transition arms the provider's grant slot ready for the
+// Grant daemon on the forward (revoke=false) or retract (revoke=true) channel; generation-qualified.
+// `rq` is the PROVIDER's ready queue — local_ready locally, peer_ready[provider] cross-device.
+__device__ void ArmGrantBaton(CoordReadyQueues* rq, uint32_t layer, uint16_t slot,
+                              uint32_t generation, bool revoke);
+
 // ======================================
 // Requester-side device functions
 // ======================================

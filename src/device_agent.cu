@@ -14,6 +14,7 @@
 #include "coordinate_daemons.cuh"
 #include "device_agent.cuh"
 #include "kernels/expert_ffn.cuh"
+#include "tapid/coordination.cuh"
 
 // One __constant__ symbol per device; each device's copy is populated independently
 // by HostScheduler via cudaMemcpyToSymbol after all agents are initialized.
@@ -32,6 +33,27 @@ static constexpr size_t N_DAEMON_BLOCKS = 7;
             exit(1); \
         } \
     } while(0)
+
+namespace {
+void ExpertShareDmaHandler(const HostSignalCell& cell, cudaStream_t stream)
+{
+    CUDA_CHECK(cudaMemcpyPeerAsync(
+        cell.dst, cell.dst_gpu,
+        cell.src, cell.src_gpu,
+        cell.size, stream));
+}
+
+#ifdef TAPID_TEST_COORD
+void TestEchoSignalHandler(const HostSignalCell&, cudaStream_t) {}
+#endif
+}  // namespace
+
+REGISTER_HOST_SIGNAL(ExpertShareDma, SignalId::ExpertShareDma,
+                     ExpertShareDmaHandler, HostSignalCompletion::StreamOrdered);
+#ifdef TAPID_TEST_COORD
+REGISTER_HOST_SIGNAL(TestEchoSignal, SignalId::TestEcho,
+                     TestEchoSignalHandler, HostSignalCompletion::Immediate);
+#endif
 
 DeviceAgent::DeviceAgent(int physical_gpu, int logical_id)
     : gpu_(physical_gpu), logical_id_(logical_id)
@@ -123,6 +145,7 @@ DeviceAgent::~DeviceAgent()
 
     CUDA_CHECK(cudaFree(d_hrq_));
     CUDA_CHECK(cudaFree(d_hgl_));
+    CUDA_CHECK(cudaFree(d_ready_));
     CUDA_CHECK(cudaFree(d_swapBuf_));
     CUDA_CHECK(cudaFree(d_sem_));
     CUDA_CHECK(cudaFreeHost(h_hmq_));
@@ -198,9 +221,16 @@ void DeviceAgent::CheckTokenQueueStatus()
 }
 
 #ifdef TAPID_TEST_COORD
-void DeviceAgent::InjectTestCoord()
+void DeviceAgent::InjectTestCoord(CoordType type, uint32_t cookie)
 {
     cudaSetDevice(gpu_);
+    // Publish type + cookie BEFORE the inject flag so the requester never reads a stale
+    // type when it observes test_coord_inject == 1.
+    uint32_t type_val = (uint32_t)type;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_coord_inject_type, &type_val,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_coord_cookie, &cookie,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
     uint32_t one = 1u;
     CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_coord_inject, &one,
                           sizeof(uint32_t), cudaMemcpyHostToDevice));
@@ -210,6 +240,93 @@ void DeviceAgent::ReadCRQ(CoordRequestQueue& out) const
 {
     cudaSetDevice(gpu_);
     CUDA_CHECK(cudaMemcpy(&out, d_hrq_, sizeof(CoordRequestQueue), cudaMemcpyDeviceToHost));
+}
+
+void DeviceAgent::ReadCGL(CoordGrantList& out) const
+{
+    cudaSetDevice(gpu_);
+    CUDA_CHECK(cudaMemcpy(&out, d_hgl_, sizeof(CoordGrantList), cudaMemcpyDeviceToHost));
+}
+
+void DeviceAgent::SeedLayerTest(const uint32_t pending[COORD_URGENCY_LEVELS])
+{
+    cudaSetDevice(gpu_);
+    // Reset the post-order record first, then seed pending last, so the Trigger daemon never
+    // observes seeded work before the record is clear.
+    uint32_t zero = 0u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_layer_post_n, &zero,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    uint32_t zeros[16] = {};
+    CUDA_CHECK(cudaMemcpy(d_rt_cfg_->test_layer_post_order, zeros,
+                          sizeof(zeros), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_rt_cfg_->test_layer_pending, pending,
+                          COORD_URGENCY_LEVELS * sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
+
+void DeviceAgent::SetXportDirect(uint32_t val)
+{
+    cudaSetDevice(gpu_);
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_xport_direct, &val,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
+
+void DeviceAgent::TriggerGranterTest()
+{
+    cudaSetDevice(gpu_);
+    uint32_t one = 1u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_granter_go, &one,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
+
+void DeviceAgent::RunSegmentProbe(uint32_t max_steps, uint32_t target,
+                                 uint32_t input_ready, bool reset_progress)
+{
+    cudaSetDevice(gpu_);
+    uint32_t zero = 0u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_seg_result_ready, &zero,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    if (reset_progress) {
+        // Fresh scenario: clear the persisted record state and the self-rearm counter.
+        CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_seg_progress, &zero,
+                              sizeof(uint32_t), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_seg_rearm, &zero,
+                              sizeof(uint32_t), cudaMemcpyHostToDevice));
+    }
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_seg_max_steps, &max_steps,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_seg_target, &target,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_seg_input_ready, &input_ready,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    uint32_t one = 1u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_seg_go, &one,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
+
+void DeviceAgent::TriggerHostSignalProbe(uint32_t signal_id)
+{
+    cudaSetDevice(gpu_);
+    uint32_t zero = 0u;
+    // Clear the result gate BEFORE arming, so the host never reads a stale result_ready.
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_hs_result_ready, &zero,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_hs_signal_id, &signal_id,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    uint32_t one = 1u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_hs_go, &one,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
+
+void DeviceAgent::TriggerHostSignalOrderProbe()
+{
+    cudaSetDevice(gpu_);
+    uint32_t zero = 0u;
+    // Clear the result gate BEFORE arming, so the host never reads a stale result_ready.
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_hso_result_ready, &zero,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    uint32_t one = 1u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_hso_go, &one,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
 }
 #endif
 
@@ -573,6 +690,12 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemset(d_hgl_, 0, sizeof(CoordGrantList)));
     printf("[DeviceMemAlloc] CoordGrantList set\n");
 
+    // Coordination: CoordReadyQueues (D5.11 baton) — device-only, cross-device via P2P (a requester
+    // arms this provider's grant readiness). Zero-init: atomics + armed flags + heads/tails all 0.
+    CUDA_CHECK(cudaMalloc(&d_ready_, sizeof(CoordReadyQueues)));
+    CUDA_CHECK(cudaMemset(d_ready_, 0, sizeof(CoordReadyQueues)));
+    printf("[DeviceMemAlloc] CoordReadyQueues set\n");
+
     // Coordination: SwapExpertMap + backing weight buffer — device-only
     CUDA_CHECK(cudaMalloc(&d_swapBuf_, MATRIX_BYTES * N_MAX_SWAP_EXPERT));
     CUDA_CHECK(cudaMalloc(&d_sem_, sizeof(SwapExpertMap)));
@@ -725,8 +848,50 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.provider_idle_retract_iters = PROVIDER_IDLE_RETRACT_ITERS;
         h_rt.omni_retry_limit            = (uint32_t)OMNI_RETRY_LIMIT;
         h_rt.sched_mode                  = SchedMode::T;   // Step 2 default: throughput
+        h_rt.coord_daemon_pass_max_steps = 0u;
+        h_rt.coord_grant_audit_budget    = 0u;   // 0 = full pool (D5.11 audit default)
+        h_rt.coord_request_audit_budget  = 0u;   // 0 = full pool (D5.11 audit default)
 #ifdef TAPID_TEST_COORD
         h_rt.test_coord_inject           = 0u;
+        h_rt.test_coord_inject_type      = (uint32_t)CoordType::TestEcho;
+        h_rt.test_coord_cookie           = 0u;
+        for (uint32_t i = 0; i < 4u; i++) h_rt.test_coord_marker[i] = 0u;
+        h_rt.test_hs_go                  = 0u;
+        h_rt.test_hs_signal_id           = 0u;
+        h_rt.test_hs_emit_ok             = 0u;
+        h_rt.test_hs_done                = 0u;
+        h_rt.test_hs_stale_done          = 0u;
+        h_rt.test_hs_rearm               = 0u;
+        h_rt.test_hs_result_ready        = 0u;
+        for (uint32_t i = 0; i < COORD_URGENCY_LEVELS; i++) h_rt.test_layer_pending[i] = 0u;
+        for (uint32_t i = 0; i < 16u; i++) h_rt.test_layer_post_order[i] = 0u;
+        h_rt.test_layer_post_n           = 0u;
+        h_rt.test_seg_go                 = 0u;
+        h_rt.test_seg_max_steps          = 0u;
+        h_rt.test_seg_target             = 0u;
+        h_rt.test_seg_input_ready        = 0u;
+        h_rt.test_seg_progress           = 0u;
+        h_rt.test_seg_stop_reason        = 0u;
+        h_rt.test_seg_rearm              = 0u;
+        h_rt.test_seg_result_ready       = 0u;
+        h_rt.test_xport_direct           = 0u;
+        h_rt.test_xport_direct_count     = 0u;
+        h_rt.test_granter_go             = 0u;
+        h_rt.test_hso_go                 = 0u;
+        h_rt.test_hso_emit_ok            = 0u;
+        h_rt.test_hso_both_done          = 0u;
+        h_rt.test_hso_count0             = 0u;
+        h_rt.test_hso_head_adv_young     = 0u;
+        h_rt.test_hso_count_after_young  = 0u;
+        h_rt.test_hso_head_adv_old       = 0u;
+        h_rt.test_hso_count_after_old    = 0u;
+        h_rt.test_hso_reuse_ok           = 0u;
+        h_rt.test_hso_result_ready       = 0u;
+        h_rt.test_baton_ready_consumed   = 0u;
+        h_rt.test_baton_revoke_consumed  = 0u;
+        h_rt.test_request_baton_consumed = 0u;
+        h_rt.test_xport_large_bytes      = 0u;
+        h_rt.test_xport_large_mismatches = 0u;
 #endif
         CUDA_CHECK(cudaMemcpy(d_rt_cfg_, &h_rt, sizeof(RuntimeConfig), cudaMemcpyHostToDevice));
     }
@@ -846,26 +1011,23 @@ void DeviceAgent::StartActionMonitor(cudaStream_t stream)
                                + h_hmq_->count.load(cuda::memory_order_acquire);
             uint32_t batch_start = drain_head;
             while (drain_head != committed) {
-                HostActionInstruction& instr =
-                    h_hmq_->slots[drain_head % HOST_ACTION_QUEUE_CAPACITY];
-                // Phase 4B host-action dispatch (Design Decision 2): the host performs only
-                // its sub-action (enqueue the type-specific async op); the batched stream sync
-                // + `done` handshake below is generic. The provider daemon owns the state-machine
-                // advance after `done`.
-                switch (instr.type) {
-                    case CoordType::ExpertShare:
-                        CUDA_CHECK(cudaMemcpyPeerAsync(
-                            instr.dst, instr.dst_gpu,
-                            instr.src, instr.src_gpu,
-                            instr.size, action_stream_));
-                        break;
-#ifdef TAPID_TEST_COORD
-                    case CoordType::TestEcho:
-                        // No device work; completion is the `done` handshake only.
-                        break;
-#endif
-                    default:
-                        break;
+                HostSignalCell& instr =
+                    h_hmq_->slots[drain_head % HOST_SIGNAL_QUEUE_CAPACITY];
+                // P1 race guard: EmitHostSignal commits the cell (count++) BEFORE the emitting
+                // daemon fills src/dst/size and release-stores state=1. Dispatching on count alone
+                // could hand the handler a half-filled cell (a real cudaMemcpyPeerAsync would read
+                // stale src/size). Wait in FIFO order for the publish flag; the cell is imminent.
+                if (instr.state.load(cuda::memory_order_acquire) != 1u) {
+                    break;
+                }
+                uint32_t sid = instr.signal_id;
+                if (sid < MAX_HOST_SIGNAL &&
+                    tapid::g_host_signal_handlers[sid].fn != nullptr) {
+                    tapid::HostSignalEntry entry = tapid::g_host_signal_handlers[sid];
+                    entry.fn(instr, action_stream_);
+                    if (entry.completion == HostSignalCompletion::Immediate) {
+                        instr.state.store(2u, cuda::memory_order_release);
+                    }
                 }
                 drain_head++;
             }
@@ -874,8 +1036,14 @@ void DeviceAgent::StartActionMonitor(cudaStream_t stream)
                     cudaError_t q = cudaStreamQuery(action_stream_);
                     if (q == cudaSuccess) {
                         for (uint32_t i = batch_start; i != drain_head; i++) {
-                            h_hmq_->slots[i % HOST_ACTION_QUEUE_CAPACITY]
-                                .done.store(1u, cuda::memory_order_release);
+                            HostSignalCell& cell =
+                                h_hmq_->slots[i % HOST_SIGNAL_QUEUE_CAPACITY];
+                            uint32_t sid = cell.signal_id;
+                            if (sid < MAX_HOST_SIGNAL &&
+                                tapid::g_host_signal_handlers[sid].completion ==
+                                    HostSignalCompletion::StreamOrdered) {
+                                cell.state.store(2u, cuda::memory_order_release);
+                            }
                         }
                         break;
                     }

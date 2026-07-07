@@ -108,9 +108,17 @@ static const size_t WEIGHT_POOL_CAP_BYTES = MATRIX_BYTES * N_LOCAL_EXPERT_PER_DE
 
 // --- Coordination ---
 static const size_t MAX_EXPERT_ID             = TOTAL_NUM_EXPERT;
+static const size_t MAX_COORD_TYPE            = 32;
+static const size_t MAX_CONDITION_TYPE        = 32;
+static const size_t MAX_ENABLED_COORDS        = 16;
+static const size_t COORD_URGENCY_LEVELS      = 3;
+static const size_t COORD_USER_WORDS          = 8;
+static const size_t MAX_HOST_SIGNAL           = 16;
+static const size_t HOST_SIGNAL_PAYLOAD_WORDS = 24;
 static const size_t CR_QUEUE_CAPACITY         = N_LOCAL_EXPERT_PER_DEVICE;
 static const size_t GRANT_LIST_CAPACITY       = N_MAX_SWAP_EXPERT;
 static const size_t HOST_ACTION_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * N_DEVICES;  // =16
+static const size_t HOST_SIGNAL_QUEUE_CAPACITY = HOST_ACTION_QUEUE_CAPACITY;
 static const uint32_t HOTSPOT_SB_THRESHOLD    = 3;  // occupied input buffers per expert to declare hotspot
 
 

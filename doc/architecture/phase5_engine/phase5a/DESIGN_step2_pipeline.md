@@ -482,6 +482,40 @@ fetch loop and pulls **whichever `B_READY` block its fetch policy selects** (§5
 **never** used for cross-node deps. The next step is unblocked by **status visibility**, not by the
 dependency mechanism.
 
+### 5.2.1 Worker-queue rotation at issue time
+
+The cross-node pull model improves which frontier JobIssuer selects next, but it does not by itself
+balance **which worker queues receive the straggler tiles**. If every SOP firing maps `job_id = 0, 1, 2,
+...` to workers with `target = job_id % n_workers`, then tile-front stragglers repeatedly pile onto the
+same first workers across different DataBlocks. READY-frontier motion can overlap batches, but the local
+worker-queue skew remains.
+
+Step 2 therefore owns a small scheduling substrate field: a per-device **`worker_base_cursor`**. The cursor
+is persistent pipeline/runtime state, stored modulo the current effective worker count so it never grows
+unbounded. It is **not** a ScoreBoard-lifetime counter and it is **not** advanced on worker/SBW completion.
+
+On each **successful JobIssuer SOP firing for one input DataBlock**, after source/SOP/sink/scoreboard and
+required reservation claims have succeeded and immediately before publishing/enqueuing jobs, JobIssuer:
+
+1. snapshots `base = worker_base_cursor`;
+2. advances `worker_base_cursor = (worker_base_cursor + 1) % effective_n_workers`;
+3. stores the snapshot on the SOP's ScoreBoard as `worker_base_ind`.
+
+All jobs for that SOP firing target workers by:
+
+```c++
+target = (job.job_id + sb->worker_base_ind) % effective_n_workers;
+```
+
+The ScoreBoard field is a **snapshot only**. It exists because stage-1+ jobs can be parked in the
+ScoreBoard waitlist and later promoted by SBW, after JobIssuer has advanced the persistent cursor for other
+SOP firings. Promotion must use the same base snapshot as the initial stage-0 enqueue; otherwise one SOP's
+internal stages would not share a stable target mapping.
+
+Failed or retried issue attempts do not advance the cursor. Worker completion, SBW terminal release, and
+SOP completion bookkeeping do not advance it either. The rotation point is issuance, where the worker-queue
+pile-up is created.
+
 ### 5.3 Scheduling modes — `rt_cfg.sched_mode ∈ {T, L, P}`
 
 The mode defines **which batch JobIssuer issues for next** (runtime enum, switchable via `UpdateConfig`;
@@ -1349,6 +1383,14 @@ IMPLEMENT file.
   span ScoreBoards. Intra-SOP deps use the waitlist + scoreboard counters; inter-SOP (Pipeline)
   advancement uses **`B_READY` flip + JobIssuer pull** of the stamped PC. The waitlist is **never** a
   cross-node mechanism. JobIssuer is a pull-loop, not a "continue this buffer" loop (§5.2).
+- **D2.10a — issue-time worker-queue rotation (decided 2026-07-07).** READY-frontier selection alone does
+  not prevent fixed ordinal straggler tiles from piling onto the same first workers. Add a per-device
+  persistent `worker_base_cursor` in the pipeline/runtime substrate. Each successful JobIssuer SOP firing
+  for one input DataBlock snapshots the cursor into the SOP ScoreBoard as `worker_base_ind`, advances the
+  persistent cursor by one modulo `effective_n_workers`, and enqueues/promotes jobs with
+  `(job_id + worker_base_ind) % effective_n_workers`. Failed issue attempts, worker completion, and SBW
+  completion do not advance the cursor. The ScoreBoard value is only a per-SOP snapshot for stage-1+
+  promotion consistency; persistence lives outside the ScoreBoard. (§5.2.1)
 - **D2.11 — scheduling modes, drain-priority default (decided 2026-06-20).** `rt_cfg.sched_mode`:
   **T** = anonymous **drain-priority** scan (highest-`pc` `B_READY`), inflight ≤ `K_max`, the norm;
   **L** = **traced** single-batch follow (poll the stamped successor's `BlockRef`, no scan, admit no other

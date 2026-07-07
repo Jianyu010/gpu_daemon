@@ -11,12 +11,44 @@ design.
 **OVERVIEW.md is the architectural source of truth.** Naming/structure changes forced by implementation
 reality update *these step docs*; reconciling OVERVIEW itself is a separate later doc-sync pass.
 
-> **Status (2026-06-27): DESIGN captured, implementation not started.** Behavior-preserving abstraction of
-> `src/coordinate_daemons.cu`: pull five `switch` bodies + the requester poster/retraction into
-> `RequestOP`/`GrantOP` tables, leaving the existing **four** coordination daemon entry points in place but
-> registry-driven — Trigger (`CoordRequester`), Request (`CoordRequestTracker`), Provider (`CoordProvider`),
-> Grant (`CoordGrantTracker`). The topology is inherited, not changed. The two existing types `ExpertShare`
-> (real expert migration) and `TestEcho` (test-only) re-express through the tables with no transition change.
+> **Status (2026-07-06): initial source slice landed and L20X-4 verified.** ABI/cap constants,
+> `include/tapid/coordination.cuh`, coordination registrar planes, built-in coordination vocabulary upload,
+> host `enable_coord`/`disable_coord`/`update_coord_params`, host-signal handler dispatch, source gates, and
+> the `coord-registry-test` build target are source-landed. L20X-4 verified `testecho-persistent-lifecycle`
+> and `mixed-runtime-control` through `./build/coord_registry_test 0 1 2 --all`; adjacent `workerop_test`
+> and `wheel_e2e_test` still pass.
+> **All 8 case gates GREEN 2026-07-06 (L20X-4, `--all` ALL PASS ×2):** `testecho-persistent-lifecycle`,
+> `oneshot-echo-reclaim`, `same-type-contention`, `host-signal-and-aba`, `layer-arbitration`,
+> `segment-stop-and-unready-rearm`, `expertshare-full-house`, `mixed-runtime-control`. The `expertshare-full-house`
+> real-MoE gate surfaced and fixed a Phase-4B bug (issue #48): `DrainTokenQueue` acked the ExpertShare retract
+> drain only while processing a token, so an idle provider queue wedged the retract at `CR_STALED`; it now acks
+> pending `expert_drain[]` on a timed wait. Also fixed the P1
+> host-signal publish race (ActionMonitor gates dispatch on `HostSignalCell.state == 1`). The Trigger daemon
+> now scans `g_coord_trigger_control.enabled_by_layer` in layer order (`CoordEnabledTableScan`) under the
+> `coord_daemon_pass_max_steps` budget — `ExpertHotspot` stays the all-thread leaf; layer priority verified
+> as post order `{0 0 1 1 2 2}`. OneShot injection carries a `CoordType` + payload cookie
+> (`RuntimeConfig.test_coord_inject_type` / `test_coord_cookie`, TAPID_TEST_COORD-guarded) and the OneShot
+> self-reclaim reads `g_coord_proto[type].lifecycle` (type not hardcoded), publishing a
+> `test_coord_marker[4]` before reclaim. Host-signal boundary hardened: a device-visible
+> `g_host_signal_available[MAX_HOST_SIGNAL]` mirror (uploaded in `InitRegistries`) lets `EmitHostSignal`
+> reject an unregistered id explicitly; a `CoordHostSignalProbe` (RuntimeConfig `test_hs_*`) drives the
+> direct emit/done/stale probe.
+> The eight-case gate is **complete**, and the three beyond-gate items landed too (2026-07-06, `--all`
+> 10/10): **full macro dogfood** (ExpertShare + test protocols register their leaves + descriptor through
+> `REGISTER_REQUEST_OP`/`GRANT_OP`/`COORD_PROTOCOL`; fallbacks removed; the macros were fixed to fetch a
+> whole `__device__` descriptor struct), **`GrantOP.propose_transport` + `DirectWriteIntent`** (Grant daemon
+> consults it; `DirectWriteIntent` executes via `FencedPeerStore`; `direct-write-transport` gate), and
+> **per-layer serving** (provider seeker claims lowest-`urgency_layer` first; `granter-urgency-serving`
+> gate). The 2026-07-07 close-out also landed D5.11 authoritative baton readiness on both Grant and Request
+> lifecycle marches plus the 256 MiB ExpertShare device-direct copy proof; see PROGRESS §C/§G.
+>
+> **Amended 2026-07-06 (DESIGN D5.13–D5.15 + amendments to D5.6/D5.8/D5.11/D5.12).** Scope additions:
+> (a) the **host-signal substrate** (DESIGN §5A) — generalize `HostActionInstruction`/`ActionMonitor` into
+> registered host handlers, dissolving a **sixth** dispatch site (host-side `switch (instr.type)` in
+> `src/device_agent.cu`) the original plan missed; (b) **payload discipline** (DESIGN §5B) — spine +
+> `CoordXferBlock` + wildcard user words on all coordination-plane carriers; (c) `CoordSegmentPolicy`
+> loses its `urgency` field and `CoordMilestone` becomes `CoordSegmentStop` target states; (d) host-side
+> introspection dump (D5.15; API surface Step 6, name-string plumbing starts here).
 
 ## Architectural Correspondence
 
@@ -36,10 +68,10 @@ the topology is inherited 1:1, not restructured):
   - **Trigger daemon** (← `CoordRequester`) scans runtime-enabled coordinations, evaluates conditions, and
     posts ordinary `CoordRequest` records when conditions fire.
   - **Request daemon** (← `CoordRequestTracker`) advances `CR_*` by its segment policy (DESIGN §2/§legal-action:
-    one ready step for `Low`, a bounded burst for `High`).
+    queue layer chooses which ready record is served; segment policy chooses one ready step vs bounded burst).
   - **Provider daemon** (← `CoordProvider`) seeks/claims legal peer requests and posts `CoordGrant`.
-  - **Grant daemon** (← `CoordGrantTracker`) advances `CG_*` by its segment policy (same `Low`/`High` rule) and
-    owns transport completion / drain / reclaim.
+  - **Grant daemon** (← `CoordGrantTracker`) advances `CG_*` by the same layer + segment-policy split and owns
+    transport completion / drain / reclaim.
   None of the four daemons performs indefinite waits — bursts are step/time-bounded.
 
 Failure boundary:
@@ -57,13 +89,16 @@ one descriptor, and never touches the daemons, the state machines, or the schedu
 |---|---|
 | the four daemon loops; `CR_*`/`CG_*` state machines | `CoordTrigger.condition` — *when* to ask (detection) |
 | CAS claim, permission handshake, slot pools | `RequestOP.build_request` — *what* to ask |
-| readiness, urgency/segment scheduling, fairness | `RequestOP.should_retract` (Persistent) |
-| transport execution (`PeerWrite` / `CoordTransportService`) | `GrantOP.{can_take,claim,propose_transport,finalize,retract_drain}` |
+| readiness, layer/segment scheduling, fairness | `RequestOP.should_retract` (Persistent) |
+| transport execution (`FencedPeerStore` / `CoordTransportService`) | `GrantOP.{can_take,claim,propose_transport,finalize,retract_drain}` |
 | ACTIVE-exit per `lifecycle`; publish-before-reclaim | the `CoordProtocol` literal: `lifecycle` + 2 segment policies |
-| runtime trigger control (enable / retune / debug inject) | — (the host *uses* it; nothing to author) |
+| runtime trigger control (enable / retune / debug inject / inspect) | — (the host *uses* it; nothing to author) |
+| host-signal plumbing (§5A): cell pool, flag assignment, 0→1→2→0 discipline, monitor dispatch, stream-sync + done flip | the host handler body + completion mode (`REGISTER_HOST_SIGNAL`); the device emit site in a leaf |
+| payload spine + `CoordXferBlock` validation (§5B) | typed views over `user[COORD_USER_WORDS]` wildcard words |
 
-Registration — **four macros per `CoordType`** (the Step 6 SDK surface; no single bundled macro — see
-DESIGN_step6 §2.4 / D6.2). Per-segment urgency is two literals (DESIGN §2/§4):
+Registration — **four macros per `CoordType`**, plus one optional per host signal (the Step 6 SDK
+surface; no single bundled macro — see DESIGN_step6 §2.4 / D6.2). Segment policy carries no urgency field
+(dropped 2026-07-06, D5.8 amendment); milestones are target states:
 
 ```cpp
 REGISTER_COORD_TRIGGER(ConditionType::<Cond>, CoordType::<Name>, <condition_fn>);
@@ -72,13 +107,15 @@ REGISTER_GRANT_OP(CoordType::<Name>, <can_take_fn>, <claim_fn>, <propose_transpo
                   <finalize_fn>, <retract_drain_fn-or-null>);
 REGISTER_COORD_PROTOCOL(CoordType::<Name>, {
   .lifecycle         = CoordLifecycle::<Persistent|OneShot>,
-  .establish         = { <urgency>, <run_mode>, <stop_milestone>, <max_steps>, <timeout_ns> },
-  .steady_or_retract = { <urgency>, <run_mode>, <stop_milestone>, <max_steps>, <timeout_ns> },
+  .establish         = { <run_mode>, {<cr_target>, <cg_target>}, <max_steps>, <timeout_ns> },
+  .steady_or_retract = { <run_mode>, {<cr_target>, <cg_target>}, <max_steps>, <timeout_ns> },
 });
+// Optional, if the protocol needs the host (DESIGN §5A / D5.13):
+REGISTER_HOST_SIGNAL(SignalId::<Name>, <host_handler_fn>, HostSignalCompletion::<Immediate|StreamOrdered>);
 ```
 
 The developer fills leaves (pure functions) + the descriptor. `Persistent`/`OneShot` and the two segment
-policies are the **only** lifecycle/urgency knobs; the substrate enforces them. The fully worked, concrete
+policies are the **only** lifecycle/pacing knobs; the substrate enforces them. The fully worked, concrete
 realizations (ExpertShare persistent migration; KVMigrate one-shot, urgent-vs-bulk as two `CoordType`s over
 one leaf set) live in
 [../phase5b/DESIGN_coord_realizations.md](../phase5b/DESIGN_coord_realizations.md) — this step ships only
@@ -98,7 +135,8 @@ Enums (verify before coding — do not rename):
 - `CoordRequest` (`status` is `cuda::atomic<CoordStatus, thread_scope_system>`), `CoordGrant`
   (`cr_slot_idx` back-pointer, `type` copied from request), `CoordRequestQueue.slots[CR_QUEUE_CAPACITY]`.
 
-The five `switch` sites to dissolve (`src/coordinate_daemons.cu`):
+The five device-side `switch` sites to dissolve (`src/coordinate_daemons.cu`), plus the host-side sixth
+(added 2026-07-06, D5.13):
 | Switch site | line | → target |
 |---|---|---|
 | `ConditionDispatch(ConditionType, ...)` | [:742](../../../../src/coordinate_daemons.cu) | `CoordTrigger.condition` + `raises` |
@@ -106,6 +144,22 @@ The five `switch` sites to dissolve (`src/coordinate_daemons.cu`):
 | `FulfillResourceAlloc(CoordType, CoordRequest&, ...)` | [:551](../../../../src/coordinate_daemons.cu) | `GrantOP.claim` |
 | `FulfillFinalizeDispatch(grant.type, ...)` | [:893](../../../../src/coordinate_daemons.cu) | `GrantOP.finalize` |
 | `RetractDrainDispatch(grant.type)` | [:986](../../../../src/coordinate_daemons.cu) | `GrantOP.retract_drain` |
+| **host** `ActionMonitor` `switch (instr.type)` (`ExpertShare` → `cudaMemcpyPeerAsync`; `TestEcho` → no-op) | [device_agent.cu:~845](../../../../src/device_agent.cu) | registered host-signal handler table (§5A); the generic tail (batched `cudaStreamQuery` sync + `done.store(1, release)`) stays substrate code |
+
+Host-signal substrate facts to generalize (not invent — DESIGN §5A):
+- `HostActionInstruction` ([buffer_types.cuh:837](../../../../include/buffer_types.cuh)) is
+  ExpertShare-shaped (`float* src/dst`, `swap_slot_idx`, `CoordType type`, `done` atomic) → becomes the
+  generic `HostSignalCell` (signal id + generation + `CoordXferBlock`-compatible payload words + state).
+- `HostActionQueue` ([buffer_types.cuh:848](../../../../include/buffer_types.cuh)),
+  `HOST_ACTION_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * N_DEVICES = 16`
+  ([config.cuh:113](../../../../include/config.cuh)) → `HostSignalPool` (same ring shape; capacity
+  constant renamed/kept).
+- `DeviceAgent::StartActionMonitor` ([device_agent.cu:839](../../../../src/device_agent.cu)) already
+  implements the generic tail correctly (host performs only its sub-action; batched stream sync + `done`
+  handshake is generic; provider daemon owns the state advance after `done`) — the Phase-4B Design
+  Decision 2 comment says exactly this. Only the `switch` body becomes a table lookup.
+- `HostDrainSignal` ([buffer_types.cuh:858](../../../../include/buffer_types.cuh)) stays as-is (it is an
+  ExpertShare-drain handshake, not a general signal; migrating it is optional cleanup, not Step-5 scope).
 
 Requester-side per-type leaves (not `switch` today, still type-specific):
 - `CoordRequesterPoster(hot_expert)` ([:202](../../../../src/coordinate_daemons.cu)) → `RequestOP.build_request`
@@ -297,30 +351,109 @@ __device__ bool PopNextReadyRequest(CoordReadyRef& out)
 }
 ```
 
+D5.13 host-signal ABI mock (generalizes `HostActionInstruction`/`HostActionQueue`; names may move to SDK
+headers in Step 6):
+
+```cpp
+static constexpr uint32_t MAX_HOST_SIGNAL = 16;             // registered signal ids
+static constexpr uint32_t HOST_SIGNAL_PAYLOAD_WORDS = 24;   // > COORD_USER_WORDS: DMA wants page lists
+                                                            // (24*4 = 96 B/cell payload)
+
+enum class HostSignalCompletion : uint8_t { Immediate, StreamOrdered };
+
+struct HostSignalCell {
+    uint32_t signal_id;                          // registered SignalId
+    uint32_t generation;                         // bumps on reclaim; guards stale refs
+    uint32_t payload[HOST_SIGNAL_PAYLOAD_WORDS]; // §5B wildcard discipline; CoordXferBlock view fits here
+    cuda::atomic<uint32_t, cuda::thread_scope_system> state{0}; // 0 empty, 1 device-published, 2 host-done
+};
+
+struct HostSignalPool {   // same ring shape as today's HostActionQueue
+    HostSignalCell cells[HOST_SIGNAL_QUEUE_CAPACITY];
+    cuda::atomic<uint32_t, cuda::thread_scope_system> head{0}, tail{0};
+};
+
+struct HostSignalRef { uint16_t cell; uint32_t generation; };
+
+// Device ABI (substrate; callable from any daemon leaf):
+__device__ HostSignalRef EmitHostSignal(uint32_t signal_id, const void* payload, uint32_t words);
+__device__ bool          HostSignalDone(HostSignalRef ref);   // acquire; generation-checked
+
+// Host side (plain C++; no device symbol — like REGISTER_LAYER_SHAPE):
+using HostSignalHandler = void(*)(const HostSignalCell&, cudaStream_t coord_stream);
+struct HostSignalEntry { HostSignalHandler fn; HostSignalCompletion completion; const char* name; };
+// g_host_signal_handlers[MAX_HOST_SIGNAL] filled by REGISTER_HOST_SIGNAL registrars.
+// ActionMonitor loop: drain published cells → handler(cell, stream) → Immediate: flip done now;
+// StreamOrdered: after batched cudaStreamQuery sync (existing tail), flip done for the batch.
+```
+
+D5.14 payload discipline mock (spine unchanged fields elided):
+
+```cpp
+static constexpr uint32_t COORD_USER_WORDS = 8;   // config.cuh
+
+struct CoordXferBlock {          // p2p convention: requester fills src, provider fills dst
+    void*    src;
+    void*    dst;
+    uint64_t bytes;
+    uint32_t src_dev, dst_dev;
+};
+
+// CoordRequest / CoordGrant each gain:  CoordXferBlock xfer;  uint32_t user[COORD_USER_WORDS];
+// CoordTriggerEvent = { ConditionType condition; CoordType raises; uint32_t user[COORD_USER_WORDS]; }
+// SDK typed view (Step 6 header; the static_assert IS the contract):
+template <typename T> __device__ T& CoordUserView(uint32_t (&user)[COORD_USER_WORDS]) {
+    static_assert(sizeof(T) <= COORD_USER_WORDS * sizeof(uint32_t));
+    return *reinterpret_cast<T*>(user);
+}
+```
+
 In short: compiled registry = available mechanism; `CoordTriggerControl` = runtime-enabled coordinations;
 `CoordRequestQueue` / `CoordGrantList` = canonical durable lifecycle storage; per-layer ready queues =
-urgency/fairness scheduling.
+layer/fairness scheduling; `HostSignalPool` + registered handlers = the device→host command substrate;
+spine + xfer + wildcard words = the payload ABI.
 
 ## File-Level Edit Plan
 
 | File | Change |
 |------|--------|
-| `include/config.cuh` | add `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`, `MAX_ENABLED_COORDS`, `COORD_URGENCY_LEVELS` (mirror `MAX_BLOCK_CLASS` style). |
-| `include/buffer_types.cuh` | add `CoordLifecycle` enum, `CoordTriggerEvent`, `RequestOP`, `GrantOP`, `CoordProtocol`, `CoordTrigger`, `TransportIntent` structs; `CoordReadyBits` (forward bits + **separate** `cr_retract`/`cg_revoke` channel) + a per-slot **generation/epoch** on `CoordRequest`/`CoordGrant`; add `CoordTriggerControl` (enabled-coordination table + per-layer enabled indexes), `CoordReadyQueues` (per-layer ready refs into shared request/grant pools), and new `HostCommandType` arms (`EnableCoord`/`DisableCoord`/`UpdateCoordParams`, plus debug-only inject if kept) + payloads (`static_assert` ≤ `CMD_PAYLOAD_BYTES`). |
-| `include/coordinate_daemons.cuh` | declare `g_request_ops[]`, `g_grant_ops[]`, `g_coord_proto[]`, `g_coord_triggers[]`; add the init/registration entry point. |
+| `include/config.cuh` | add `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`, `MAX_ENABLED_COORDS`, `COORD_URGENCY_LEVELS`, `COORD_USER_WORDS`, `MAX_HOST_SIGNAL`, `HOST_SIGNAL_PAYLOAD_WORDS` (mirror `MAX_BLOCK_CLASS` style); keep/rename `HOST_ACTION_QUEUE_CAPACITY` → `HOST_SIGNAL_QUEUE_CAPACITY`. |
+| `include/buffer_types.cuh` | add `CoordLifecycle` enum, `CoordTriggerEvent` (condition/raises + `user[]` words, §5B), `RequestOP`, `GrantOP`, `CoordProtocol` (segment policy = `{run_mode, CoordSegmentStop, max_steps, timeout_ns}` — **no urgency field, no milestone enum**), `CoordTrigger`, `TransportIntent` structs; `CoordXferBlock` + `user[COORD_USER_WORDS]` on `CoordRequest`/`CoordGrant` (§5B); `CoordReadyBits` (forward bits + **separate** `cr_retract`/`cg_revoke` channel) + a per-slot **generation/epoch** on `CoordRequest`/`CoordGrant`; `CoordTriggerControl` (enabled-coordination table + per-layer enabled indexes), `CoordReadyQueues` (per-layer ready refs into shared request/grant pools); generalize `HostActionInstruction`/`HostActionQueue` → `HostSignalCell`/`HostSignalPool` (§5A); new `HostCommandType` arms (`EnableCoord`/`DisableCoord`/`UpdateCoordParams`, plus debug-only inject if kept) + payloads (`static_assert` ≤ `CMD_PAYLOAD_BYTES`). |
+| `include/coordinate_daemons.cuh` | declare `g_request_ops[]`, `g_grant_ops[]`, `g_coord_proto[]`, `g_coord_triggers[]`; add the init/registration entry point; device emit/poll ABI (`EmitHostSignal`/`HostSignalDone`). |
 | `src/coordinate_daemons.cu` | delete the 5 `switch` bodies (→ registered fns); make the existing `CoordRequester` / `CoordRequestTracker` / `CoordProvider` / `CoordGrantTracker` entry points registry-driven as the Trigger / Request / Provider / Grant daemons (1:1, no merge); convert blocking drains/waits → one-step-per-scan; register `ExpertShare` + `TestEcho` entries; add `HostCommandDecoder` arms for enable/disable/update params; Trigger daemon scans enabled coordinations by urgency layer and posts into the shared `CoordRequestQueue`. |
-| `include/device_config.cuh` | tables live in `__device__` globals (D5.3); add accessors if needed. |
+| `src/device_agent.cu` | `StartActionMonitor`: replace the `switch (instr.type)` body with a lookup into the host-signal handler table (registered `HostSignalEntry`); keep the generic tail (batched `cudaStreamQuery` sync + `done` release-store) for `StreamOrdered`; flip `done` at handler return for `Immediate`; register the ExpertShare DMA arm as the first handler (dogfood) and the `TAPID_TEST_COORD` no-op as an `Immediate` handler. |
+| `include/device_config.cuh` | tables live in `__device__` globals (D5.3); add accessors if needed; host-signal pool pointer rides `d_config` like `hcq`. |
+| host registrar path (`src/registries.cu` slice) | host-side `g_host_signal_handlers[MAX_HOST_SIGNAL]` table + name strings on coordination-plane registrar entries (D5.15 plumbing; the public `dump_config` API itself is Step 6). |
 | host launch path | launch the **4** coordination blocks/warps (Trigger, Request, Provider, Grant) — same count as the phase-2 entry points, now registry-driven. |
-| `tests/coord_registry_test.cu` (new) | TestEcho-through-tables, four-daemon equivalence against the current lifecycle sequence, synthetic OneShot stub, ExpertShare regression. |
+| `tests/coord_registry_test.cu` (new) | TestEcho-through-tables, four-daemon equivalence against the current lifecycle sequence, synthetic OneShot stub, ExpertShare regression, host-signal roundtrip. |
 | `Makefile` | add `coord-registry-test` target (single-call nvcc style, like existing phase tests). |
 
 ## Implementation Tasks
 
+> **STATUS — SUPERSEDED (2026-07-06).** This checklist duplicated the PROGRESS checklist and was not kept in
+> sync; **[PROGRESS_step5_coordop.md](PROGRESS_step5_coordop.md) is now the authoritative per-item status.**
+> Items below **landed and are L20X-4-verified** (`coord_registry_test --all` 15/15): registry
+> types + payload discipline (§A), all four `switch`→registered-leaf conversions + `propose_transport` (§B,
+> now fully dogfooded — no `grant.type ==` fallbacks), the four registry-driven daemons + ACTIVE-exit/OneShot
+> reclaim + per-layer serving (§C), runtime enable/disable/update + boundary guard (§D), and the full
+> host-signal substrate (§E). **Nonblocking-daemon hardening, registration-time lifecycle-hook validation,
+> D5.11 authoritative baton readiness (Grant + Request), and the 256 MiB device-direct copy proof also
+> landed (2026-07-07); see PROGRESS §C/§G.** **Deferred to Step 6:**
+> `dump_config` introspection (§D). Do not re-check boxes here — update PROGRESS instead.
+
 ### A. Registry types
-- [ ] `include/config.cuh`: `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`.
-- [ ] `include/buffer_types.cuh`: `CoordLifecycle{Persistent,OneShot}`, `CoordTriggerEvent`,
-  `RequestOP` (3 fns), `GrantOP` (5 fns), `CoordProtocol{lifecycle}`, `CoordTrigger`,
+- [ ] `include/config.cuh`: `MAX_COORD_TYPE`, `MAX_CONDITION_TYPE`, `COORD_USER_WORDS`, `MAX_HOST_SIGNAL`,
+  `HOST_SIGNAL_PAYLOAD_WORDS`.
+- [ ] `include/buffer_types.cuh`: `CoordLifecycle{Persistent,OneShot}`, `CoordTriggerEvent`
+  (condition/raises + wildcard words, §5B), `RequestOP` (3 fns), `GrantOP` (5 fns),
+  `CoordProtocol{lifecycle, establish, steady_or_retract}` with
+  `CoordSegmentPolicy{run_mode, CoordSegmentStop, max_steps, timeout_ns}` (D5.8 amendment: no urgency
+  field; `CoordSegmentStop{cr_target, cg_target}` replaces the milestone enum), `CoordTrigger`,
   `TransportIntent` union (`DirectWriteIntent | TransportAction`).
+- [ ] Payload discipline (D5.14): `CoordXferBlock` + `uint32_t user[COORD_USER_WORDS]` on
+  `CoordRequest`/`CoordGrant`; keep the existing spine fields (`status`, back-pointers, `swap_slot_idx` →
+  `resource_slot` naming pass optional); migrate today's `expert_id`-style fields of the two existing types
+  into typed views over `user[]`.
 - [ ] `include/coordinate_daemons.cuh`: declare the four tables (`g_request_ops`/`g_grant_ops`/
   `g_coord_proto`/`g_coord_triggers`) + registration entry; use device-global table storage per D5.3 before
   the daemon edits spread.
@@ -334,7 +467,10 @@ urgency/fairness scheduling.
 - [ ] `FulfillPreClaimCheck`→`can_take`, `FulfillResourceAlloc`→`claim`,
   `FulfillFinalizeDispatch`→`finalize`, `RetractDrainDispatch`→`retract_drain`.
 - [ ] Add `GrantOP.propose_transport` emitting `DirectWriteIntent | TransportAction`; `ExpertShare`
-  proposes the existing host-init memcpy path (D5.6).
+  proposes the existing host-init memcpy path (D5.6), which the runtime executes via the registered
+  host signal (§E). Per the D5.6 amendment: `DirectWriteIntent` execution goes through the substrate
+  `FencedPeerStore`; transport admission = the claim-reserved destination (never the data-plane
+  recv-ring/DataBlock ledger).
 - [ ] Register `ExpertShare` + `TestEcho` `RequestOP`/`GrantOP` entries at init.
 - [ ] Missing-entry lookup is explicit (reports the error; does not silently advance lifecycle).
 
@@ -343,14 +479,14 @@ urgency/fairness scheduling.
   by urgency layer, evaluate enabled conditions, call `RequestOP.build_request` on fire, post into the shared
   `CoordRequestQueue`, and arm the proper request-ready ref.
 - [ ] **Request daemon** (← `CoordRequestTracker`) = request lifecycle executor: scan/consume ready active
-  `CoordRequest`s; advance `CR_*` per the record's segment policy (one ready step, or a bounded `High` burst);
+  `CoordRequest`s; advance `CR_*` per the record's segment policy (one ready step or a bounded burst);
   permit grants, observe fulfillment/cancel, initiate retraction, and clean requester-owned request slots. It
   does not evaluate hotspot/trigger conditions.
 - [ ] **Provider daemon** (← `CoordProvider`) = grant originator: seek/claim open peer requests across devices,
   build the grant via `GrantOP.can_take`/`claim`, post the `CoordGrant`, and arm grant readiness. It does not
   march `CG_*` past creation.
 - [ ] **Grant daemon** (← `CoordGrantTracker`) = grant lifecycle executor: scan/consume ready local
-  `CoordGrant`s; advance `CG_*` per the record's segment policy (one ready step, or a bounded `High` burst);
+  `CoordGrant`s; advance `CG_*` per the record's segment policy (one ready step or a bounded burst);
   conduct transport, finalize, drain/reclaim; preserve memcpy→router-map order.
 - [ ] Convert every blocking wait (drain, memcpy completion) to a polled one-step-per-scan advance so neither
   seeking (Provider) nor `CG_*` marching (Grant) stalls the other (D5.5 precondition). The seek/track boundary
@@ -368,12 +504,12 @@ urgency/fairness scheduling.
 - [ ] **Lifecycle hook validation.** Persistent entries must provide `should_retract`/`retract_drain` unless
   explicitly non-retractable; OneShot entries must leave those hooks null/ignored and runtime must not call
   them on the happy path.
-- [ ] **Targeted readiness / baton (D5.11).** Ready-bits are a baton: the transition owner arms exactly one
+- [x] **Targeted readiness / baton (D5.11).** Ready-bits are a baton: the transition owner arms exactly one
   successor bit (**release**, after the state write); the consumer disarms itself on acting. Keep
   `cr_retract`/`cg_revoke` a **separate** channel from the forward bits. **Generation-qualify** each slot
   (per-`CoordRequest`/`CoordGrant` epoch); the consumer validates state **and** generation (**acquire**)
   and drops mismatches, so slot reuse cannot resurrect a stale baton.
-- [ ] **Audit-scan backstop.** A bounded full-list slice each pass re-derives ready targets for any wedged
+- [x] **Audit-scan backstop.** A bounded full-list slice each pass re-derives ready targets for any wedged
   record (dropped baton) and flags stuck records — the correctness net, not the hot path.
 - [ ] Host launch: 4 resident coordination blocks/warps (Trigger, Request, Provider, Grant) — the same count
   as the phase-2 entry points, now registry-driven.
@@ -405,27 +541,138 @@ urgency/fairness scheduling.
   protocol.
 - [ ] Arm granularity is per-`ConditionType` (D5.10a); primary control surface is the enabled-coordination
   table (D5.10b), with one-off injection kept outside the normal coordination API.
+- [ ] Introspection plumbing (D5.15): coordination-plane registrar entries carry a host-side name string;
+  keep a host-side accepted snapshot of the enabled table so Step 6's `dump_config` reads mirrors, not
+  device state. The public API surface itself is Step 6.
 
-### E. Tests
-- [ ] `tests/coord_registry_test.cu` — `TestEcho` flow (`TAPID_TEST_COORD`) through the tables; assert every
-  `CR_*`/`CG_*` transition matches the pre-refactor `switch` path.
-- [ ] Four-daemon equivalence: Trigger + Request + Provider + Grant produce the same `CR_*`/`CG_*` transition
-  sequence as the current phase-2 realization; assert request tracking is not gated by trigger scans and
-  seeking (Provider) is not starved while a grant drains (Grant).
-- [ ] Synthetic `OneShotEcho`/third `CoordType` registered via `RequestOP`+`GrantOP` entries only (no daemon
-  edit) → post→grant→finalize→publish-before-reclaim→clean. Proves both "register, don't edit" and the
-  lifecycle branch, without implementing real KV migration.
-- [ ] Regression: `ExpertShare` migration grants, activates the router map, drains, retracts on idle
-  (`ProviderIdleRetractIters`).
-- [ ] Baton/ABA test: a reclaimed-then-refilled slot carrying a stale ready-bit is **not** falsely
-  actionable (generation check); a dropped-baton record is recovered by the audit scan; retraction asserted
-  mid-transport is not lost (separate `cr_retract`/`cg_revoke` channel).
-- [ ] Runtime-trigger test: `enable_coord`/`disable_coord` silences/re-enables `ExpertShare` live;
-  `update_config` or `update_coord_params` retunes `hotspot_sb_threshold`/coord params mid-run; debug-only
-  injection posts a `TestEcho` with no autonomous condition; injection of an unregistered type is rejected.
-- [ ] `Makefile` target `coord-registry-test`.
+### E. Host-signal substrate (D5.13, DESIGN §5A)
+- [ ] `HostSignalCell`/`HostSignalPool` replace `HostActionInstruction`/`HostActionQueue`
+  ([buffer_types.cuh:837/848](../../../../include/buffer_types.cuh)): signal id + generation + payload
+  words + `state` (0 empty → 1 device-published → 2 host-done → 0 reclaimed, release/acquire — the
+  `HostCommand` `ready` discipline mirrored device→host).
+- [ ] Device ABI: `EmitHostSignal(signal_id, payload)` → `HostSignalRef{cell, generation}` (substrate
+  picks + stamps the cell; the dev never declares a flag byte); `HostSignalDone(ref)` acquire-poll with
+  generation check.
+- [ ] Host side: `g_host_signal_handlers[MAX_HOST_SIGNAL]` (`{fn, completion, name}`), filled by
+  registrars (plain host C++, no device symbol — the `REGISTER_LAYER_SHAPE` pattern). Registration is
+  static/registration-time; no dynamic device-side flag creation.
+- [ ] `StartActionMonitor` ([device_agent.cu:839](../../../../src/device_agent.cu)): `switch (instr.type)`
+  → handler-table lookup. Keep the existing generic tail verbatim (drain published cells → handler
+  enqueues sub-action → batched `cudaStreamQuery` sync → `done` release-store); add the `Immediate` mode
+  (flip done at handler return, no stream sync).
+- [ ] Dogfood: the `ExpertShare` `cudaMemcpyPeerAsync` arm becomes the first registered `StreamOrdered`
+  handler; `TAPID_TEST_COORD` `TestEcho` becomes an `Immediate` no-op handler. Grant-daemon call sites
+  switch from hand-rolled queue pushes to `EmitHostSignal`.
+- [ ] Completion is input readiness, not a baton (D5.11 amendment): the emitting daemon polls `done` under
+  its segment policy — bounded poll inside a `BurstToMilestone` window, once per selected step otherwise.
+  On yield-while-pending, the owner re-arms its **own** ready bit before yielding (self-arm = the "exactly
+  one successor" arm), so pending records never drop to the audit scan.
+- [x] Boundary guard: handlers receive only the cell + stream; no coordination-record access. Emitting an
+  unregistered signal id is an explicit error (same surface as missing-entry lookup) — **done 2026-07-06**
+  via device-visible `g_host_signal_available[MAX_HOST_SIGNAL]` (uploaded in `InitRegistries`, checked in
+  `EmitHostSignal` before slot reservation), verified by `host-signal-and-aba`. Coordination-plane instance
+  only; the data-plane sibling (`JobHandlerMode::HOST`) stays reserved for 5b with its own pool/thread.
 
-### F. Verify on node
+### F. Tests
+
+Step 5 should land one coordination test binary with named cases, not a pile of unrelated probes. The
+binary can start from the existing `tests/coord_registry_runner.cu` shape, but the Step-5 target should be
+renamed/extended to `tests/coord_registry_test.cu` and built as `make coord-registry-test`. Cases should be
+selectable by `--case <name>` and `--all`, because the real `ExpertShare` case is heavier than the
+synthetic substrate cases.
+
+**Test OP vocabulary.** Use three simple SDK-authored protocols:
+
+- `TestEcho` (`Persistent`, `Immediate` host signal or no-op finalize): deterministic lifecycle probe. It
+  has no autonomous detector except debug injection, so tests can create exactly one request.
+- `OneShotEcho` (`OneShot`, no real KV): deterministic one-shot publish/reclaim probe. Its `finalize`
+  writes a small marker (for example `{coord_req_id, provider_device_id, payload_cookie}`) into a test
+  buffer, then records reclaim. This mimics KV eviction semantics without implementing KV movement.
+- `LayerEcho` / `LayerOneShotEcho` (same leaves, distinct `CoordType`s): scheduler probes. Register at
+  least three enabled entries with different `CoordUrgencyLayer` values and segment policies, so the test
+  can create queue pressure without relying on nondeterministic MoE traffic.
+
+**Case 1 — `testecho-persistent-lifecycle`.**
+Inject one `TestEcho` request on device 0. Assert the request rides the registry path (`CoordTrigger` /
+`RequestOP` / `GrantOP` / `CoordProtocol` entries, no switch fallback), a peer provider claims it, and the
+requester observes the ordered lifecycle:
+`CR_PENDING -> CR_CLAIMED -> CR_GRANTED -> CR_FULFILLED -> CR_STALED/CR_CANCELED -> CR_EMPTY`. Host polling
+may miss a transient state, so the assertion should accept an ordered subsequence but require these
+milestones: peer claim, `CR_GRANTED`, `CR_FULFILLED`, teardown observed, final `CR_EMPTY`. This is the
+continuation of today's `coord-e2e` proof, but through Step-5 tables.
+
+**Case 2 — `oneshot-echo-reclaim`.**
+Register `OneShotEcho` only through SDK tables; do not edit daemon code for the type. Inject one request
+with a deterministic payload cookie. Assert `finalize` publishes the marker before either side reclaims,
+provider-side grant reaches the one-shot completion target (`CG_ACTIVE` or configured target) and then
+cleans to `CG_EMPTY`, requester observes completion and cleans to `CR_EMPTY`, and `should_retract` /
+`retract_drain` are never called on the happy path. This is the cheap stand-in for future KV eviction.
+
+**Case 3 — `expertshare-full-house`.**
+Run the real MoE coordination path as the full-house regression: N devices, N experts, one initially local
+expert per device, predictable input skew asks repeatedly for one expert until that device's ScoreBoard
+occupancy crosses `hotspot_sb_threshold`. Assert the enabled `ExpertHotspot -> ExpertShare` entry posts a
+request, providers compete and exactly one wins the CAS claim, host DMA runs through the registered
+`StreamOrdered` host-signal handler, `CR_FULFILLED + CG_ACTIVE` is reached, the router map points traffic
+to the helper, and subsequent requests for the hot expert are served by both original/home and helper path
+according to the router-map policy. Then reduce pressure or wait for `ProviderIdleRetractIters`; assert
+router-map revoke, drain, `CR_CANCELED`, and slot cleanup. This is the robust real-protocol proof inherited
+from the phase-1/phase-2 migration mechanism.
+
+**Case 4 — `layer-arbitration`.**
+Create pending work in at least three enabled entries: `FaultControl` / bursting one-shot, `EfficiencyCritical`
+/ `ExpertShare` or echo, and `Background` / one-ready-step maintenance. Use deterministic counters in each
+OP's `finalize` or state-step hook. Constrain daemon per-pass budget so ordering is observable. Assert
+higher-priority layer records are selected first, `BurstToMilestone` reaches its `CoordSegmentStop` within
+budget before background work consumes the turn, and background still eventually advances through fairness
+/ audit. This proves the layer split; multiple requests of the same type are not enough by themselves.
+
+**Case 5 — `same-type-contention`.**
+Post multiple same-type requests (either several `TestEcho` / `LayerEcho` requests or several hot-expert
+requests if the real path is stable enough). Assert each request has at most one winning provider, grant
+slots are distinct, losing CAS attempts do not corrupt back-pointers, and no provider holds two incompatible
+claims for the same resource. This isolates the provider-fight / claim discipline from cross-type
+scheduling.
+
+**Case 6 — `mixed-runtime-control`.**
+Exercise the user-facing coordination controls. Start with `ExpertShare` disabled or with
+`hotspot_sb_threshold` too high; skewed input must not post a request. Enable the entry and/or lower the
+threshold through `enable_coord` / `update_coord_params` / `update_config`; the same traffic should post.
+Disable the entry while traffic remains skewed; new requests stop, but already-owned `CR_*`/`CG_*` records
+finish or clean by lifecycle rules. Debug injection remains separate: injecting `TestEcho` can post one
+request without enabling autonomous detection, and injection of an unregistered type is rejected.
+
+**Case 7 — `host-signal-and-aba`.**
+Exercise `Immediate` and `StreamOrdered` host-signal handlers directly. Assert device emit -> handler ->
+done flip works for both modes, unregistered signal ids return the explicit error path, a stale
+`HostSignalRef` from a reclaimed/refilled cell never reads as done, and a daemon that yields while a signal
+is pending self-re-arms before yielding. The `ExpertShare` DMA path should be one of the `StreamOrdered`
+assertions, so this case and `expertshare-full-house` share coverage but fail at different boundaries.
+
+**Case 8 — `segment-stop-and-unready-rearm`.**
+Use a synthetic bursting protocol with configurable stop target, max step budget, and a host signal that can
+be held pending. Assert a burst stops when it reaches `CoordSegmentStop`, stops at max-step/timeout budget,
+and stops on unready external input. On the unready-input exit, assert the owner re-arms its own ready ref so
+progress resumes when `HostSignalDone(ref)` becomes true.
+
+**Shared negative/source gates.**
+- Missing `RequestOP` / `GrantOP` / `CoordProtocol` entries report the explicit coordination error and do
+  not silently advance lifecycle.
+- `Persistent` entries without legal retract/drain hooks fail registration unless explicitly declared
+  non-retractable; `OneShot` entries with retract hooks are ignored on the happy path.
+- SDK-authored coordination TUs include public `tapid/coordination.cuh` only; including private daemon,
+  queue, scheduler, or `buffer_types.cuh` mutation paths fails boundary lint.
+- `dump_config` (Step 6) exposes registered names, enabled slots, layers, params/generations, and
+  compile-time caps for the test protocols so failures can be diagnosed without inspecting device memory.
+
+**Makefile / runner shape.**
+- [ ] Add `tests/coord_registry_test.cu` (or rename the current runner) with `--all` and the named cases
+  above.
+- [ ] Add `make coord-registry-test`; keep `coord-e2e` as an alias only if useful during transition.
+- [ ] Preserve the existing slow-poll mode for lifecycle observability, but make it a test knob rather than
+  a semantic dependency.
+
+### G. Verify on node
 - [ ] `make coord-registry-test ARCH=sm_89 && ./build/coord_registry_test` → PASS.
 - [ ] Record GPU model/topology, node name, commit, and command output in
   [PROGRESS_step5_coordop.md](PROGRESS_step5_coordop.md).

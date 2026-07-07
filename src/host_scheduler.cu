@@ -61,6 +61,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.local_haq             = agents_[i]->GetDeviceHMQ();
         cfg.drain_sig             = agents_[i]->GetDeviceDrainSig();
         cfg.local_cgl             = agents_[i]->GetDeviceHGL();
+        cfg.local_ready           = agents_[i]->GetDeviceReady();
         cfg.local_eml             = agents_[i]->GetDeviceEML();
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
@@ -101,6 +102,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         for (int j = 0; j < N_DEVICES; j++) {
             cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
+            cfg.peer_ready[j]   = agents_[j]->GetDeviceReady();
             cfg.peer_sb[j]      = agents_[j]->GetDeviceSBArray();
             cfg.peer_gpu_ids[j] = (uint32_t)gpu_ids_[j];
             // Per-(dev,pool) arena-base table for single-shot P2P decode (deref is Step 7).
@@ -416,6 +418,52 @@ HostCommandResult HostScheduler::update_config(
     return final_result;
 }
 
+HostCommandResult HostScheduler::enable_coord(
+    const EnableCoordPayload& payload,
+    std::chrono::milliseconds timeout)
+{
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < (int)N_DEVICES; i++) {
+        HostCommandResult r = agents_[i]->SendCommand(
+            HostCommandType::EnableCoord, &payload, sizeof(payload), timeout);
+        if (r != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = r;
+        }
+    }
+    return final_result;
+}
+
+HostCommandResult HostScheduler::disable_coord(
+    uint16_t slot,
+    std::chrono::milliseconds timeout)
+{
+    DisableCoordPayload payload{slot};
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < (int)N_DEVICES; i++) {
+        HostCommandResult r = agents_[i]->SendCommand(
+            HostCommandType::DisableCoord, &payload, sizeof(payload), timeout);
+        if (r != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = r;
+        }
+    }
+    return final_result;
+}
+
+HostCommandResult HostScheduler::update_coord_params(
+    const UpdateCoordParamsPayload& payload,
+    std::chrono::milliseconds timeout)
+{
+    HostCommandResult final_result = HostCommandResult::Ok;
+    for (int i = 0; i < (int)N_DEVICES; i++) {
+        HostCommandResult r = agents_[i]->SendCommand(
+            HostCommandType::UpdateCoordParams, &payload, sizeof(payload), timeout);
+        if (r != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
+            final_result = r;
+        }
+    }
+    return final_result;
+}
+
 RuntimeConfig HostScheduler::ReadAgentRtCfg(int logical_id) const
 {
     cudaSetDevice(gpu_ids_[logical_id]);
@@ -523,14 +571,50 @@ void HostScheduler::ResetAgentTrace(int logical_id)
 #endif
 
 #ifdef TAPID_TEST_COORD
-void HostScheduler::InjectTestCoord(int logical_id)
+void HostScheduler::InjectTestCoord(int logical_id, CoordType type, uint32_t cookie)
 {
-    agents_[logical_id]->InjectTestCoord();
+    agents_[logical_id]->InjectTestCoord(type, cookie);
 }
 
 void HostScheduler::ReadAgentCRQ(int logical_id, CoordRequestQueue& out) const
 {
     agents_[logical_id]->ReadCRQ(out);
+}
+
+void HostScheduler::ReadAgentCGL(int logical_id, CoordGrantList& out) const
+{
+    agents_[logical_id]->ReadCGL(out);
+}
+
+void HostScheduler::TriggerHostSignalProbe(int logical_id, uint32_t signal_id)
+{
+    agents_[logical_id]->TriggerHostSignalProbe(signal_id);
+}
+
+void HostScheduler::TriggerHostSignalOrderProbe(int logical_id)
+{
+    agents_[logical_id]->TriggerHostSignalOrderProbe();
+}
+
+void HostScheduler::SeedLayerTest(int logical_id, const uint32_t pending[COORD_URGENCY_LEVELS])
+{
+    agents_[logical_id]->SeedLayerTest(pending);
+}
+
+void HostScheduler::RunSegmentProbe(int logical_id, uint32_t max_steps, uint32_t target,
+                                    uint32_t input_ready, bool reset_progress)
+{
+    agents_[logical_id]->RunSegmentProbe(max_steps, target, input_ready, reset_progress);
+}
+
+void HostScheduler::SetXportDirect(uint32_t val)
+{
+    for (int i = 0; i < (int)N_DEVICES; i++) agents_[i]->SetXportDirect(val);
+}
+
+void HostScheduler::TriggerGranterTest(int logical_id)
+{
+    agents_[logical_id]->TriggerGranterTest();
 }
 #endif
 

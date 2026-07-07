@@ -1,7 +1,7 @@
 # Phase 5a · Step 5 — RequestOP + GrantOP (control-plane registries)
 
 **Depends on:** Step 4 (the paired-registry pattern + two-contract split — same shape, applied to the
-control plane). **Status:** not started.
+control plane). **Status:** initial source slice landed 2026-07-06; full eight-case Step-5 gate remains open.
 **Implementation notes:** [IMPLEMENT_step5_coordop.md](IMPLEMENT_step5_coordop.md).
 **Progress:** [PROGRESS_step5_coordop.md](PROGRESS_step5_coordop.md).
 **Sibling of:** the data-plane registry family `{Pipeline (2), SOP (3), WorkerOP (4)}`. These are the
@@ -12,7 +12,12 @@ tables and state-machine contract behind that future SDK boundary.
 **OVERVIEW.md is the architectural source of truth** (§1.4, §2, §3, §4). This step is the design *under*
 that freeze.
 
-## 0. Two axes: lifecycle and urgency
+> **Amended 2026-07-06** (post-Step-4.5 review): added §5A host-signal substrate (device→host commands,
+> D5.13), §5B payload discipline (D5.14), the introspection axis (D5.15); amended D5.6 (FencedPeerStore +
+> claim-as-admission), D5.8 (milestone = target state; per-segment urgency field dropped), D5.11 (host
+> done-flag is input readiness, not a baton), D5.12 (layer = queue selection only).
+
+## 0. Two axes: lifecycle and scheduling
 
 Coordination is a **substrate**: it must support more than the MoE expert-sharing demo that produced the
 first request/grant state machine. A developer-provided `RequestOP`/`GrantOP` pair therefore declares two
@@ -21,16 +26,18 @@ orthogonal runtime dimensions through `CoordProtocol`:
 | Dimension | Developer declares | Runtime uses it to decide |
 |---|---|---|
 | **Lifecycle** | `Persistent` vs `OneShot` | what `ACTIVE` means, whether teardown states are legal, and who reclaims request/grant slots |
-| **Urgency / emergency level** | `High` vs `Low`, per segment | whether progress bursts toward a milestone or yields after bounded ready-step progress |
+| **Layer / segment pacing** | urgency **layer** per enabled entry (D5.12) + `CoordRunMode` per segment (D5.8) | which per-layer ready queue serves the record, and whether a selected record bursts toward a target state or yields after bounded ready-step progress |
 
 These dimensions answer different questions. Lifecycle defines the **shape** of the protocol: does it
-establish a retained relationship, or does it perform a bounded command and disappear? Urgency defines the
-**scheduling pressure**: should the runtime stick with this coordination briefly because delay directly
-hurts the running workload, or should it interleave it with other background work?
+establish a retained relationship, or does it perform a bounded command and disappear? Layer defines
+**queue priority**: which enabled entry and ready queue is served first. Segment policy defines
+**selected-record pacing**: once a record is served, should the runtime stick with it briefly because delay
+directly hurts the running workload, or should it yield after bounded ready-step progress?
 
-They compose. `ExpertShare` is persistent, but only its establishment path is high urgency; its steady and
-retraction path can be low urgency. A future KV migration may be one-shot and high urgency when it gates
-decode issue, or one-shot and low urgency when it is background relocation.
+They compose. `ExpertShare` is persistent, but its establishment path can use a bursting segment while
+steady/retraction work uses one-ready-step pacing. A future KV migration may be one-shot and enabled in a
+high-priority layer when it gates decode issue, or one-shot and enabled in a background layer when it is
+background relocation.
 
 Conceptually:
 
@@ -44,20 +51,20 @@ request -> transfer -> ACTIVE            request -> transfer -> ACTIVE
               serve until retract                       publish + reclaim
 
 
-URGENCY AXIS
+SCHEDULING AXIS
 
-High emergency                           Low emergency
+Burst segment                            One-ready-step segment
 selected record gets bounded             selected record gets one/few ready
-burst toward a declared milestone         steps, then yields by budget
+burst toward a target state               steps, then yields by budget
 
-stop when: milestone reached,             stop when: ready-step budget used,
+stop when: target state reached,          stop when: ready-step budget used,
 external input unready, timeout,          unready input, or ordinary turn end
 or fault exit
 ```
 
 The reason for making both axes explicit is to keep scheduling policy inside the coordination substrate,
 not hidden inside user op code. `RequestOP` and `GrantOP` provide type-specific leaves; the substrate owns
-state-machine legality, lifecycle interpretation, urgency handling, and fairness.
+state-machine legality, lifecycle interpretation, layer scheduling, segment pacing, and fairness.
 
 ## 1. Lifecycle: persistent vs one-shot
 
@@ -111,10 +118,11 @@ requester-side fields that may disappear after the requester observes completion
 protocols leave those hooks null or ignored on the happy path. `finalize` and `propose_transport` remain
 part of the shared spine unless a protocol explicitly declares a no-op transport.
 
-## 2. Urgency: high vs low emergency
+## 2. Scheduling: layer priority + segment policy
 
-Urgency is the second axis. It does not change which state transitions are legal; it changes how
-aggressively the substrate runs a selected record through legal transitions.
+Scheduling is the second axis. It does not change which state transitions are legal. It first chooses a
+ready record from a runtime-enabled layer, then uses the protocol's segment policy to decide how
+aggressively that selected record advances through legal transitions.
 
 The design distinction is:
 
@@ -131,16 +139,24 @@ one status changed would add artificial latency. The natural unit is a **protoco
 segment**.
 
 ```cpp
-enum class CoordUrgency : uint8_t { Low, High };
 enum class CoordRunMode : uint8_t { OneReadyStep, BurstToMilestone };
-enum class CoordMilestone : uint8_t { None, HelpInPlace, EffectPublished, ReclaimDone };
+
+// Milestone = a TARGET RECORD STATE (amended 2026-07-06, D5.8). A burst stops when the
+// record reaches the named CR_*/CG_* status — no protocol-named milestone enum. The
+// former enum members map as: "help in place" = CR_FULFILLED + CG_ACTIVE; "effect
+// published" = CG_ACTIVE under OneShot; "reclaim done" = *_EMPTY. New protocols name
+// their stop point in the universal runtime-owned state vocabulary; no enum edits.
+static constexpr uint8_t COORD_STOP_NONE = 0xFF;
+struct CoordSegmentStop {
+    uint8_t cr_target;   // CR_* status value, or COORD_STOP_NONE
+    uint8_t cg_target;   // CG_* status value, or COORD_STOP_NONE
+};
 
 struct CoordSegmentPolicy {
-    CoordUrgency urgency;
-    CoordRunMode run_mode;
-    CoordMilestone stop_at;
-    uint32_t max_steps;
-    uint64_t timeout_ns;
+    CoordRunMode     run_mode;
+    CoordSegmentStop stop_at;    // ignored for OneReadyStep
+    uint32_t         max_steps;
+    uint64_t         timeout_ns;
 };
 
 struct CoordProtocol {
@@ -150,35 +166,44 @@ struct CoordProtocol {
 };
 ```
 
-**High emergency.** High urgency means bounded `BurstToMilestone`: once a high-urgency record is selected,
-the daemon should keep progressing same-owner legal actions until one of these boundaries appears:
+> **Amended 2026-07-06 (D5.8/D5.12 reconciliation).** The earlier draft carried a per-segment
+> `CoordUrgency{Low, High}` field. Dropped: it duplicated what `run_mode` already expresses and collided
+> with the D5.12 urgency *layer*. The two urgency notions are now cleanly separated — scheduling priority
+> (which per-layer ready queue serves the record) is the **layer**, set per enabled entry (D5.12); burst
+> aggressiveness once selected is **`run_mode` + budgets**, set per protocol segment. In this document's
+> prose, "aggressive/critical progress" means `BurstToMilestone` within budgets and "background progress"
+> means budgeted `OneReadyStep`. A `Background`-layer entry with a bursting establish segment is legal and unambiguous:
+> it is selected late, but bursts when selected.
 
-- the declared milestone is reached;
+**Burst segment.** `BurstToMilestone` means that once the record is selected, the daemon should keep
+progressing same-owner legal actions until one of these boundaries appears:
+
+- the declared target state is reached;
 - the next input is owned by a peer or transport and is not ready;
 - the segment exceeds its step or time budget;
 - the record enters a fault-suspect or invalid state.
 
 This is allowed to be briefly blocking in the practical sense: for example, the provider can poll a
-DMA-completion signal for a bounded emergency window when that transfer is expected to finish quickly. It
-is **not** indefinite blocking. A missed deadline exits the segment and allows other urgent work to run.
+DMA-completion signal for a bounded window when that transfer is expected to finish quickly. It is **not**
+indefinite blocking. A missed deadline exits the segment and allows other work to run.
 
 **Legal action.** "Legal" is not a fixed synonym for "one enum transition." It means the runtime-owned
 state machine says the next action is enabled for the current record state, owner, generation, readiness
-bit, lifecycle class, and segment policy. Urgency then decides how many legal same-owner actions the daemon
-may take after selecting the record: `High` may run a bounded `BurstToMilestone`; `Low` normally takes
-`OneReadyStep` or a small fixed budget.
+bit, lifecycle class, and segment policy. Segment policy then decides how many legal same-owner actions the
+daemon may take after selecting the record: `BurstToMilestone` may run a bounded burst; `OneReadyStep`
+normally takes one ready legal action or a small fixed budget.
 
-**Low emergency.** Low urgency means budgeted `OneReadyStep`: the daemon advances one ready legal action
-or a small fixed budget of actions and yields. This is appropriate for background migration, health
-maintenance, steady ACTIVE monitoring, and ordinary retraction/drain work unless a protocol declares a
-stronger reason.
+**One-ready-step segment.** `OneReadyStep` means the daemon advances one ready legal action or a small fixed
+budget of actions and yields. This is appropriate for background migration, health maintenance, steady
+ACTIVE monitoring, and ordinary retraction/drain work unless a protocol declares a stronger reason.
 
-**Fairness consequence.** High urgency may preempt low urgency, but only within a segment budget. Multiple
-high-urgency records compete at segment boundaries, not inside an indefinite wait. Low-urgency records are
-not promised immediate service, but the audit/ready mechanism must prevent starvation.
+**Fairness consequence.** Higher-priority layers may preempt lower-priority layers, but only within segment
+budgets. Multiple bursting records compete at segment boundaries, not inside an indefinite wait.
+Lower-priority records are not promised immediate service, but the audit/ready mechanism must prevent
+starvation.
 
 **Fault consequence.** Timeouts are part of the segment contract. They are not full recovery policy. A
-timeout exits the urgent burst as waiting/fault-suspect; later health or abort machinery decides whether
+timeout exits the bounded burst as waiting/fault-suspect; later health or abort machinery decides whether
 to retry, retract, abort the run, or escalate.
 
 ## 3. Targeted readiness substrate
@@ -250,8 +275,8 @@ Trigger daemon:
   post ordinary CoordRequest records when conditions fire
 
 Request daemon:
-  consume high-urgency ready request records by segment policy
-  consume low-urgency ready request records by budget
+  choose request-ready records by urgency layer
+  advance selected records by segment policy
   permit grants, observe completion, request retraction, clean local request records
   audit a bounded request-list slice if budget remains
 
@@ -260,8 +285,8 @@ Provider daemon:
   post grants and arm grant readiness
 
 Grant daemon:
-  consume high-urgency ready grant records by segment policy
-  consume low-urgency ready grant records by budget
+  choose grant-ready records by urgency layer
+  advance selected records by segment policy
   conduct transport, publish effects, drain/reclaim local grant records
   audit bounded local-grant slices if budget remains
 ```
@@ -288,30 +313,35 @@ support debugging. It is not the primary progress mechanism for hot coordination
 
 ## 4. Conceptual example: ExpertShare
 
-`ExpertShare` is persistent: it establishes a temporary serving lease. Its two natural segments have
-different urgency:
+`ExpertShare` is persistent: it establishes a temporary serving lease. It is enabled in **one** layer
+(`EfficiencyCritical`), and its two natural segments differ only in **pacing**:
 
-| Segment | Path | Policy | Boundary |
+| Segment | Path | Segment policy | Boundary |
 |---|---|---|---|
-| **establish-help** | hotspot request -> provider claim -> grant permit -> transfer -> router-map publish | `High` / `BurstToMilestone` | stop at `HelpInPlace` (`CR_FULFILLED` + `CG_ACTIVE`) or fault/budget exit |
-| **steady-or-retract** | active serving -> revoke -> drain pending jobs -> requester canceled/clean | `Low` / `OneReadyStep` by default | bounded eventual progress |
+| **establish-help** | hotspot request -> provider claim -> grant permit -> transfer -> router-map publish | `BurstToMilestone` | stop at target `CR_FULFILLED` + `CG_ACTIVE` ("help in place") or fault/budget exit |
+| **steady-or-retract** | active serving -> revoke -> drain pending jobs -> requester canceled/clean | budgeted `OneReadyStep` | bounded eventual progress |
 
-The establish segment is high urgency because delay directly harms traffic balance. Once a device commits
-to the provider-side help path, the coordination substrate should not claim the request, publish only half
-the grant path, and then wander into unrelated low-priority work while the next same-owner legal actions
-are ready. Provider-side progress may hand off between the Provider daemon (seek/claim/post grant) and the
-Grant daemon (`CG_*` transport/publish), but each daemon follows the same segment policy when it owns a
-ready step. The burst stops when help is in place, the next owner/input is unready, or the segment hits its
-budget/fault boundary.
+**Layer is per enabled entry, not per segment (D5.12).** A single `EnabledCoordEntry`
+(`ExpertHotspot -> ExpertShare`) carries one `urgency_layer`, so both segments of one running record ride
+the same layer's ready queues; the segments differ by their `CoordProtocol` **run mode**, not by layer. The
+establish segment uses `BurstToMilestone` because delay directly harms traffic balance: once a device
+commits to the provider-side help path, the substrate should not claim the request, publish only half the
+grant path, then wander into unrelated work while the next same-owner legal actions are ready. Provider-side
+progress may hand off between the Provider daemon (seek/claim/post grant) and the Grant daemon (`CG_*`
+transport/publish), but each daemon follows the same segment policy when it owns a ready step. The burst
+stops when help is in place, the next owner/input is unready, or the segment hits its budget/fault boundary.
 
 The steady/retract segment is different. Once help is active, occasional monitoring and eventual retraction
-matter, but they usually do not need a one-go burst. Retraction can run as low urgency unless a future
-policy declares high-urgency teardown.
+usually do not need a one-go burst, so it uses budgeted `OneReadyStep` — cheap per pass without leaving the
+`EfficiencyCritical` layer. `OneReadyStep` pacing (not a layer demotion) is what keeps a parked-but-serving
+record from starving fresh establish bursts. A protocol that genuinely wants teardown in a *different*
+priority class registers it as a separate `CoordType`/entry enabled in that layer (the KVMigrate fast/bulk
+pattern, §5b realizations), rather than mutating one record's layer mid-life.
 
-This example also shows why lifecycle and urgency must be separate. `ExpertShare` is persistent for the
-whole protocol, but its urgency changes across segments. A one-shot protocol can make the opposite choice:
-low-urgency setup for background relocation, or high-urgency setup when a stalled decode step depends on
-the move.
+This example also shows why lifecycle and scheduling must be separate. `ExpertShare` is persistent for the
+whole protocol, but its pacing differs by segment while its layer is fixed. A one-shot protocol can make the
+opposite choice: enabled in a background layer for relocation, or a fault/critical layer when a stalled
+decode step depends on the move.
 
 ## 5. Runtime-controlled triggering
 
@@ -340,6 +370,12 @@ Three runtime control axes over the already-registered triggers:
   typed operator/debug command shape for force-migrate, scripted tests, or a future external scheduler; it
   generalizes the existing test-only `test_coord_inject` flag, but it is not the normal user model for
   running TAPID coordinations.
+- **Inspect** (added 2026-07-06, D5.15) — a read-only dump of the whole control surface: compile-time caps
+  and their values (`MAX_ENABLED_COORDS`, `COORD_URGENCY_LEVELS`, payload word budgets, arch), the
+  registered vocabulary by name (`CoordType`s, `ConditionType`s, host signals), the live enabled-coordination
+  table with generations and current per-entry parameters, current `RuntimeConfig` values, and a
+  version/commit stamp. A user cannot retune what they cannot see; this is the discovery half of the
+  arm/retune surface. Exact API shape lands in Step 6.
 
 The substrate holds a small **device-resident, host-writable trigger-control block** (enabled coordination
 entries + the `RuntimeConfig` / per-entry parameter surface + optional debug injection). The Trigger daemon
@@ -354,6 +390,122 @@ effect on the next evaluation; debug injection, if present, is consumed once and
 advance. It cannot inject an illegal transition or a `CoordType` that was never registered; it can only
 arm/retune/inject within the compiled vocabulary. The registered leaves, the `CR_*`/`CG_*` state machines,
 and the urgency/lifecycle contracts stay runtime-owned (OVERVIEW §3).
+
+## 5A. Host-signal substrate — device→host commands (added 2026-07-06)
+
+§5 covers host→device control. The reverse direction — a daemon leaf asking the host to perform work the
+device cannot (a `cudaMemcpyPeerAsync` DMA for a bulk chunk, an RDMA post, a future service call) — is
+today an ad-hoc pair: `HostActionInstruction`/`HostActionQueue` plus a host `ActionMonitor` thread whose
+body is a hard `switch (instr.type)`. That switch is a per-protocol core edit, which violates the SDK
+boundary (OVERVIEW §5: no core file is edited to add a protocol). Step 5 promotes the mechanism to a
+substrate primitive with registered handlers.
+
+**The separable structure.** The capability decomposes cleanly into substrate mechanism and developer
+policy:
+
+| Owned by the **substrate** (never edited per protocol) | Authored by the **developer** (per signal) |
+|---|---|
+| signal-cell pool (slot ring + generation), **flag-byte assignment** | *what triggers the emit* — device code in a daemon leaf calls `EmitHostSignal` |
+| the state discipline: `0 empty → 1 device-published → 2 host-done → 0 reclaimed` (release/acquire, the `HostCommand` `ready` discipline mirrored in the other direction) | *what the host does* — the registered host handler body (plain C++ fn) |
+| host monitor thread; dispatch to the registered handler | *when done is written* — by choosing the completion mode |
+| done-writeback + batched stream sync for `StreamOrdered` handlers | — |
+
+The developer never declares or passes around a flag byte: registration assigns the signal id and the
+substrate picks the cell per emit. Registration is **static** (a `REGISTER_HOST_SIGNAL` line, Step-6 macro
+surface) — not dynamic device-side creation, which would need device-side allocation plus host discovery of
+new flags mid-run for no known use case.
+
+```cpp
+// Registration (one line; substrate assigns/validates the id, host registrar records the handler):
+REGISTER_HOST_SIGNAL(SignalId::KvBulkDma, kv_bulk_dma_handler, HostSignalCompletion::StreamOrdered);
+
+// Device side, inside any daemon leaf (GrantOP.finalize, a burst step, ...):
+HostSignalRef ref = EmitHostSignal(SignalId::KvBulkDma, payload);   // substrate picks + stamps the cell
+...
+bool done = HostSignalDone(ref);   // acquire-poll; generation-checked against cell reuse
+```
+
+**Completion modes.** A handler that launches async work cannot write done at return. Two modes cover the
+known space without arbitrary callback machinery:
+
+- `Immediate` — the handler completes synchronously; the substrate flips done on handler return
+  (config queries, notifications, bookkeeping).
+- `StreamOrdered` — the handler enqueues async work onto the coordination stream; the substrate performs
+  the batched stream-sync + done flip generically (exactly what `ActionMonitor` already does today for the
+  ExpertShare DMA).
+
+**Completion is input readiness, not a baton (D5.11 amendment).** The host only ever writes `done`; it
+never arms ready bits. The daemon that emitted the signal owns polling it, under its segment policy: a
+`BurstToMilestone` segment may poll `done` inside its bounded window (the "briefly blocking" case §2 already
+allows); a `OneReadyStep` segment checks once per selected step. When the owner yields with the signal still
+pending, it **re-arms its own ready bit before yielding** — the self-arm counts as the baton contract's
+"exactly one successor," so a pending record never leaves the actionable set and never waits on the audit
+scan for rediscovery.
+
+**Boundary.** A host handler executes its sub-action only. It cannot read or write `CR_*`/`CG_*` state,
+ready bits, or coordination records; its whole interface is the signal cell (payload in, done out). State
+machines stay device-owned; the host stays a dumb executor — the same boundary §5 draws for triggering.
+
+**Per-plane instancing (OVERVIEW §4).** This is the substrate primitive OVERVIEW §4 already names
+("device→host queue + host worker thread + async DMA + status flip … instanced per plane"). Step 5 builds
+the coordination-plane instance and registry-izes its dispatch; the data-plane sibling
+(`JobHandlerMode::HOST`, scheduled migrations) stays reserved for 5b and gets its own pool + thread so
+negotiated and scheduled transports never share a FIFO.
+
+**Relation to `CoordTransportService`.** The host-signal substrate is the *mechanism* under the service's
+host-mediated arms (host-init P2P, host-staged copy, and the queue half of RDMA). A `GrantOP` that proposes
+`TransportAction` never emits the signal itself — the runtime executor does, using the registered signal for
+that transport kind. Protocol leaves *may* also emit protocol-private signals directly (a fault leaf asking
+the host to log/escalate); both paths ride the same cells and discipline.
+
+## 5B. Payload discipline — fixed spine, wildcard leaves (added 2026-07-06)
+
+Coordination is p2p by design — one requester, one provider — not all-to-all. Every coordination-plane
+record therefore carries three regions, and the substrate interprets only the first two:
+
+```cpp
+// 1. Daemon-owned spine (substrate reads/writes; developer never touches):
+//    type, status (CR_*/CG_*), generation, requester_device_id, provider_device_id,
+//    cr_slot_idx / grant back-pointers, resource_slot, ready/retract batons.
+
+// 2. Transfer block — daemon work conventions over movement (validated by the runtime):
+struct CoordXferBlock {
+    void*    src;                // REQUESTER fills (build_request / permit handshake)
+    void*    dst;                // PROVIDER fills (claim)
+    uint64_t bytes;
+    uint32_t src_dev, dst_dev;
+};
+
+// 3. Wildcard region — substrate NEVER interprets these:
+static constexpr uint32_t COORD_USER_WORDS = 8;          // config.cuh, compile-time
+uint32_t user[COORD_USER_WORDS];
+```
+
+The same discipline applies to all four coordination-plane payload carriers: `CoordRequest`, `CoordGrant`,
+`CoordTriggerEvent` (spine shrinks to `{condition, raises}` + wildcard words), and the host-signal cell
+(§5A; its wildcard budget `HOST_SIGNAL_PAYLOAD_WORDS` is larger, since a DMA instruction wants page lists).
+
+**Raw ABI, typed SDK.** The ABI freezes as raw words — that is what makes the substrate
+interpretation-free and the maximum number of free arguments a single compile-time constant. The SDK layers
+typed access on top:
+
+```cpp
+template <typename T> __device__ T& CoordUserView(CoordRequest& r) {
+    static_assert(sizeof(T) <= COORD_USER_WORDS * sizeof(uint32_t));
+    return *reinterpret_cast<T*>(r.user);
+}
+```
+
+A developer who wants named fields defines a view struct; the `static_assert` is the whole contract. No
+per-protocol edits to core headers, ever.
+
+**Bounded union, shipped views.** The realization space is not an infinite ocean: KV eviction/migration,
+MoE expert rebalancing, and a small fault family (dead-peer job recovery, slow-peer escalation). The SDK
+ships typed views for these families (`KvEvictEvent`, `ExpertHotspotEvent`, `FaultEvent`) as first-class
+examples; a genuinely new protocol brings its own view over the same words. `CoordXferBlock` earns its
+place *outside* the wildcard region because daemons do have conventions over it: `propose_transport` reads
+it to build the intent, the host DMA handler consumes it verbatim, and the runtime validates it (peer
+reachability, bounds) before executing any movement.
 
 ## 6. Decisions log
 
@@ -428,6 +580,17 @@ chosen answer; it does **not** mean the current code has already implemented tha
   transport execution. Direct writes are validated and executed by the runtime/provider path; managed
   transports go through `CoordTransportService` (OVERVIEW §4). This directly prevents user protocol code
   from owning P2P fences, host/RDMA queues, completion publication, or transport failure interaction.
+  **Amended 2026-07-06 (Step-4.5 reconciliation).** Two clarifications now that the movement substrate has
+  landed. (a) *Execution primitive:* `DirectWriteIntent` executes through the substrate `FencedPeerStore`
+  (the single fenced P2P store primitive Step 4.5 verified) with a coordination-scoped fence — the store
+  primitive is single, only the caller differs (OVERVIEW §1.1/§4). Coordination may later need richer P2P
+  protocols; until a concrete case appears, `FencedPeerStore` is the only door. (b) *Admission/budget:*
+  coordination transfers land in **claim-reserved destinations** (`GrantOP.claim` reserved them: MoE swap
+  slots the provider judges grantable; KV recv regions against that realization's own HBM availability —
+  paged pool or otherwise). Admission control for a coordination transfer therefore *is* the claim step.
+  Coordination transfers never touch the data plane's recv-ring/DataBlock budget ledger (DESIGN_step2
+  §5.7–§5.9); each realization brings its own resource budget judged in `can_take`/`claim`. Cross-plane
+  P2P *bandwidth* contention is a throttle-#5 concern (OVERVIEW §1.5), not a ledger interaction.
 - **D5.7 — lifecycle class.**
   **Question.** Is every coordination a retained serving lease, or does the substrate need one-shot commands
   too?
@@ -438,16 +601,22 @@ chosen answer; it does **not** mean the current code has already implemented tha
   effect is published and records can reclaim. This decision determines the `ACTIVE` exit behavior of TAPID
   coordination records and solves the hidden caveat that a one-shot movement should not park in retained
   `CG_ACTIVE` state forever.
-- **D5.8 — urgency / segment scheduling.**
+- **D5.8 — segment scheduling.**
   **Question.** Should scheduling advance one raw state transition at a time, or can a selected record run a
   bounded segment of same-owner work?
-  **Decision.** Closed: adopt protocol-defined segment policy. `High` uses bounded `BurstToMilestone`;
-  `Low` uses budgeted `OneReadyStep`.
+  **Decision.** Closed: adopt protocol-defined segment policy. `BurstToMilestone` runs a bounded burst;
+  `OneReadyStep` takes budgeted ready-step progress.
   **Reasoning / implication.** Raw `CR_*` / `CG_*` transitions are often too small to express useful
   scheduling pressure. A provider may legally own several consecutive actions before waiting on a peer or
   transport; yielding after every tiny transition would add avoidable latency. Segment policy determines
-  observable runtime behavior: high-urgency records can progress aggressively but only within max-step /
-  timeout bounds, so performance-critical work is fast without becoming an infinite blocker.
+  observable runtime behavior: performance-critical records can progress aggressively but only within
+  max-step / timeout bounds, so fast work does not become an infinite blocker.
+  **Amended 2026-07-06.** Two shape changes (§2). (a) *Milestone = target state:* the former
+  `CoordMilestone` enum carried protocol-specific vocabulary (`HelpInPlace` is ExpertShare language) in a
+  shared enum. Replaced by `CoordSegmentStop{cr_target, cg_target}` — a burst stops when the record
+  reaches the named `CR_*`/`CG_*` status. The state machine is runtime-owned and universal, so every
+  protocol names its stop point without enum edits. (b) *Per-segment `CoordUrgency` field dropped:* it
+  duplicated `run_mode` and collided with the D5.12 layer; see the D5.12 amendment for the clean split.
 - **D5.9 — targeted readiness.**
   **Question.** Should normal progress be discovered by full-list scans, or by explicit ready targets?
   **Decision.** Closed: ready targets drive normal progress; whole-list scans are bounded audit/repair only.
@@ -497,6 +666,12 @@ chosen answer; it does **not** mean the current code has already implemented tha
   generation-qualified against slot reuse, and bounded audit scans recover dropped batons. This decision
   handles the hidden ABA/lost-wakeup caveat and defines the memory-ordering contract: release after state
   write, acquire before consuming state.
+  **Amended 2026-07-06 (host-signal completion, §5A).** The host is never a baton owner. A host-signal
+  `done` flag is **external input readiness** — the same class as "transport not ready" in §2's burst-exit
+  list — not a ready-bit. The daemon that emitted the signal owns polling it under its segment policy
+  (bounded poll inside a burst window; once per selected step otherwise). Yield-while-pending rule: the
+  owner re-arms its **own** ready bit before yielding; the self-arm satisfies "arm exactly one successor,"
+  so a pending record stays in the actionable set instead of waiting on the audit scan.
 - **D5.12 — urgency-layer count and queue partitioning.**
   **Question.** How many urgency classes should coordination scheduling expose, and should urgency be
   represented by multiple durable request/grant lists or by scheduler indexes?
@@ -514,10 +689,57 @@ chosen answer; it does **not** mean the current code has already implemented tha
   ready refs from the chosen layer, then applies segment policy (`OneReadyStep`, `BurstToMilestone`,
   budgets, timeout). This makes urgency/fairness generic over the compile-time layer count while preserving
   one canonical lifecycle store.
+  **Amended 2026-07-06.** The layer is **queue selection only**: it decides which per-layer ready queue a
+  record's refs ride and in what priority order the scheduler visits them. It is set per **enabled entry**
+  (host-writable, D5.10b). What happens once a record is popped — one step vs bounded burst, stop target,
+  budgets — is the protocol's **segment policy** (D5.8), set per `CoordType`. The two compose freely; the
+  per-segment `CoordUrgency` field that blurred this line is dropped (see D5.8 amendment).
+- **D5.13 — host-signal substrate (§5A, decided 2026-07-06).**
+  **Question.** Device→host commands (host DMA for bulk migration, RDMA posts, escalation) exist today as
+  `HostActionQueue` + a hard `switch (instr.type)` in the host `ActionMonitor` thread — a per-protocol core
+  edit. What is the substrate/developer split, and who owns the flag bytes?
+  **Decision.** Closed: promote the mechanism to a registered host-signal substrate. Substrate owns the
+  signal-cell pool, flag-byte assignment, the `0→1→2→0` release/acquire state discipline, the monitor
+  thread, handler dispatch, and done-writeback (including generic batched stream-sync). Developer registers
+  `REGISTER_HOST_SIGNAL(id, handler, completion_mode)` (static, registration-time id — not dynamic
+  device-side flag creation) and calls `EmitHostSignal`/`HostSignalDone` from daemon leaves. Two completion
+  modes: `Immediate` and `StreamOrdered`.
+  **Reasoning / implication.** The trigger (device code), the host behavior (handler body), and the
+  completion condition (mode choice) are exactly the three developer-owned dimensions; everything else is
+  invariant plumbing that must not be re-authored per protocol. Registration-time ids keep host discovery
+  trivial and avoid device-side allocation for no known use case. The existing ExpertShare DMA arm becomes
+  the first registered handler (dogfood). D5.4 stands: the host→device `HostCommandDecoder` stays a
+  deferred cleanup; this decision covers only the device→host direction. Host handlers never touch
+  `CR_*`/`CG_*` (§5A boundary); completion is input readiness per the D5.11 amendment.
+- **D5.14 — payload discipline: fixed spine + wildcard words (§5B, decided 2026-07-06).**
+  **Question.** How do protocol-specific fields ride `CoordRequest`/`CoordGrant`/`CoordTriggerEvent`/
+  host-signal cells without per-protocol edits to core headers?
+  **Decision.** Closed: every coordination-plane carrier is `daemon-owned spine + CoordXferBlock (p2p src
+  filled by requester / dst filled by provider, bytes, devs) + uint32_t user[COORD_USER_WORDS]` wildcard
+  region the substrate never interprets. Raw words are the frozen ABI; the SDK layers typed views
+  (`CoordUserView<T>` with a `static_assert` size bound). SDK ships views for the known families
+  (KV evict/migrate, expert hotspot, fault) as first-class examples.
+  **Reasoning / implication.** The realization space is a bounded union (KV, MoE rebalance, small fault
+  family), so a fixed word budget plus typed views covers it with one compile-time constant of freedom
+  (`COORD_USER_WORDS`; host-signal cells get a larger `HOST_SIGNAL_PAYLOAD_WORDS`). `CoordXferBlock` sits
+  outside the wildcard region because daemons hold conventions over it (propose_transport reads it, the DMA
+  handler consumes it, the runtime validates it). This replaces the earlier implicit "union arms in
+  `buffer_types.cuh`" shape, which would have made every new protocol a core edit.
+- **D5.15 — introspection surface (§5, decided 2026-07-06).**
+  **Question.** Can a user discover what is tunable — and what the instance is currently running — without
+  reading source?
+  **Decision.** Closed: add a read-only dump API (fourth control axis, "Inspect"): compile-time constants
+  and values, registered vocabulary by name (`CoordType`/`ConditionType`/host signals), the live
+  enabled-coordination table (slots, generations, per-entry params), current `RuntimeConfig`, and a
+  version/commit stamp. Registrars carry a host-side name string to make the dump human-readable (free —
+  host registrar structs already exist). Exact API name/shape lands in Step 6 with the other runtime APIs.
+  **Reasoning / implication.** The arm/retune surface (D5.10b) is only usable if its vocabulary and current
+  state are discoverable at runtime; this also gives tests and operators one canonical "what is this binary
+  + what is it running" answer.
 
 ## 6.1 Open decisions
 
-No open decisions remain in this section after D5.10b and D5.12.
+No open decisions remain in this section after D5.13–D5.15 (2026-07-06).
 
 ## 7. Two-plane symmetry
 
@@ -536,7 +758,7 @@ The symmetry is structural:
 | Plane | Runtime owns | Developer registers | Runtime consumes |
 |---|---|---|---|
 | Data | Pipeline advancement, block claims, scoreboard completion, worker scheduling | `Pipeline`, `SOP`, `WorkerOP` | data-ready blocks and issued jobs |
-| Control | request/grant records, legal `CR_*`/`CG_*` transitions, readiness, urgency/fairness, transport execution | `CoordTrigger`, `RequestOP`, `GrantOP`, `CoordProtocol` | condition events and ready coordination records |
+| Control | request/grant records, legal `CR_*`/`CG_*` transitions, readiness, urgency/fairness, transport execution, host-signal plumbing (§5A) | `CoordTrigger`, `RequestOP`, `GrantOP`, `CoordProtocol`, host-signal handlers | condition events and ready coordination records |
 
 The asymmetry is deliberate. Data-plane ops can be relatively local: a bad `WorkerOP` usually corrupts one
 stage or one block-set. Coordination changes cross-device resource ownership and routing maps, so the
@@ -554,7 +776,8 @@ The final extension contract for adding a coordination protocol is therefore:
 CoordTrigger     : when to ask, and which CoordType to raise
 RequestOP        : how to build/request-side interpret that protocol
 GrantOP          : how a provider checks, claims, proposes movement, finalizes, and drains
-CoordProtocol    : lifecycle + urgency segment metadata consumed by the substrate
+CoordProtocol    : lifecycle + segment metadata consumed by the substrate
+HostSignal       : optional device→host command(s) the protocol needs; host handler + completion mode (§5A)
 ```
 
 Contract sketch:
@@ -581,9 +804,14 @@ struct GrantOP {
 
 struct CoordProtocol {
     CoordLifecycle lifecycle;
-    CoordSegmentPolicy establish;
+    CoordSegmentPolicy establish;         // §2: run_mode + stop_at target state + budgets
     CoordSegmentPolicy steady_or_retract;
 };
+
+// Optional, per protocol-needed device→host command (§5A / D5.13):
+// REGISTER_HOST_SIGNAL(SignalId::<Name>, <host_handler_fn>,
+//                      HostSignalCompletion::<Immediate|StreamOrdered>);
 ```
 
-Adding a `CoordType` should mean registering those pieces, not editing daemon loops.
+Adding a `CoordType` should mean registering those pieces, not editing daemon loops — and if the protocol
+needs the host (bulk DMA, escalation), registering a host signal, not editing the host monitor thread.

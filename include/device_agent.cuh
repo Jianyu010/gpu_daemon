@@ -117,6 +117,7 @@ public:
     // so HostScheduler can build DeviceConfig and upload it via cudaMemcpyToSymbol.
     CoordRequestQueue* GetDeviceHRQ()          const { return d_hrq_; }
     CoordGrantList*    GetDeviceHGL()          const { return d_hgl_; }
+    CoordReadyQueues*  GetDeviceReady()        const { return d_ready_; }
     HostActionQueue*  GetDeviceHMQ()          const { return d_hmq_; }
     HostDrainSignal*  GetDeviceDrainSig()     const { return d_drain_sig_; }
     PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
@@ -132,10 +133,19 @@ public:
     SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
 
 #ifdef TAPID_TEST_COORD
-    // Test-only (coord-registry E2E): trigger one TestEcho coordination request, and read
-    // back this device's CoordRequestQueue snapshot for status-transition observation.
-    void InjectTestCoord();
+    // Test-only (coord-registry E2E): trigger one coordination request of the given CoordType
+    // (default TestEcho) with a payload cookie, and read back this device's CoordRequestQueue /
+    // CoordGrantList snapshots for status-transition observation.
+    void InjectTestCoord(CoordType type = CoordType::TestEcho, uint32_t cookie = 0u);
     void ReadCRQ(CoordRequestQueue& out) const;   // out-param: queue is non-copyable (atomics)
+    void ReadCGL(CoordGrantList& out) const;       // out-param: list is non-copyable (atomics)
+    void TriggerHostSignalProbe(uint32_t signal_id);  // host-signal substrate probe (Case 7)
+    void TriggerHostSignalOrderProbe();  // out-of-ring-order HMQ reclaim probe (FIFO head safety)
+    void SeedLayerTest(const uint32_t pending[COORD_URGENCY_LEVELS]);  // layer-arbitration probe (Case 4)
+    void RunSegmentProbe(uint32_t max_steps, uint32_t target,
+                         uint32_t input_ready, bool reset_progress);  // segment-burst probe (Case 8)
+    void SetXportDirect(uint32_t val);   // arm test DirectWriteIntent proposal (propose_transport)
+    void TriggerGranterTest();           // post reverse-order layer requests (per-layer serving)
 #endif
     ExpertMapLocal*   GetDeviceEML()          const { return d_expMapLocal_; }
     float*            GetExpertMatricesBase() const { return d_matrices_; }
@@ -265,6 +275,7 @@ private:
     // Coordination structures — device-only (cudaMalloc), cross-device via P2P
     CoordRequestQueue* d_hrq_{nullptr};
     CoordGrantList*    d_hgl_{nullptr};
+    CoordReadyQueues*  d_ready_{nullptr};
     SwapExpertMap*    d_sem_{nullptr};
     float*            d_swapBuf_{nullptr};  // backing weight memory for d_sem_->matrices
 

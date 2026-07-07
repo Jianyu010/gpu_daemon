@@ -87,6 +87,15 @@ public:
         ConfigField field,
         uint32_t value,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+    HostCommandResult enable_coord(
+        const EnableCoordPayload& payload,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+    HostCommandResult disable_coord(
+        uint16_t slot,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+    HostCommandResult update_coord_params(
+        const UpdateCoordParamsPayload& payload,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
 
     // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
     RuntimeConfig ReadAgentRtCfg(int logical_id) const;
@@ -118,10 +127,19 @@ public:
 #endif
 
 #ifdef TAPID_TEST_COORD
-    // Test-only (coord-registry E2E): inject one TestEcho coordination request on a device,
-    // and snapshot a device's CoordRequestQueue for status-transition observation.
-    void InjectTestCoord(int logical_id);
+    // Test-only (coord-registry E2E): inject one coordination request of the given CoordType
+    // (default TestEcho) with a payload cookie on a device, and snapshot a device's
+    // CoordRequestQueue / CoordGrantList for status-transition observation.
+    void InjectTestCoord(int logical_id, CoordType type = CoordType::TestEcho, uint32_t cookie = 0u);
     void ReadAgentCRQ(int logical_id, CoordRequestQueue& out) const;
+    void ReadAgentCGL(int logical_id, CoordGrantList& out) const;
+    void TriggerHostSignalProbe(int logical_id, uint32_t signal_id);
+    void TriggerHostSignalOrderProbe(int logical_id);
+    void SeedLayerTest(int logical_id, const uint32_t pending[COORD_URGENCY_LEVELS]);
+    void RunSegmentProbe(int logical_id, uint32_t max_steps, uint32_t target,
+                         uint32_t input_ready, bool reset_progress);
+    void SetXportDirect(uint32_t val);   // broadcast: arm/disarm test DirectWriteIntent proposal
+    void TriggerGranterTest(int logical_id);   // per-layer serving probe
 #endif
 
     // Read back PipelineDescriptor fields (pinned-mapped, host-readable) for a
