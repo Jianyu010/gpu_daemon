@@ -32,6 +32,18 @@ completed checklist so the Step-1 landed slice is readable.
 | Production `N_WORK_SLABS` retune to the real `K_max * per_batch_demand` MoE/TP value | Step 1 keeps the legacy `MAX_BARRIER_FREE_DEPTH + 1` floor so existing multi-stage paths remain runnable. The real demand value comes from Step 2/3 block-set claims and SOP demand computation. |
 | Admit/release wiring (`fetch_sub`/`fetch_add`), `K_max` compute, load-time assert | Step 1 reserves the inert `credits` field and sizes pools so `K_max >= 1` is satisfiable. Runtime admission is a Pipeline/SOP budget phenomenon owned by Step 2/3, not the buffer substrate. |
 
+## Substrate seam reclassified into 5a scope (2026-07-07)
+
+`ContribCount` was previously lumped "5b". It splits into a **substrate mechanism (5a)** and a **client
+policy (5b)** — only the latter is genuinely 5b:
+
+| Part | Scope | Note |
+|---|---|---|
+| `ContribCount{expected, arrived}` arena + per-row atomic **arrive** + threshold **read** | **5a substrate — pull-forward** (pending; synthetic-gated, same pattern as the segment/baton probes) | protocol-agnostic per-token arrival counter; needs no routing knowledge. Reserved-inert today. |
+| Setting `expected` = routing fan-in count; the Recombine SOP that **consumes** the counter | **5b client** | data-dependent; needs the dispatch / attention-re-batch client that knows the fan-in split |
+
+The client half is tracked in phase5b [PROGRESS_moe_dispatch_combine.md](../phase5b/PROGRESS_moe_dispatch_combine.md) §0.
+
 ## Implementation status (2026-06-19, branch `phase5a_step1`)
 
 Done for the 2026-06-19 v1 substrate (all of A–J except explicitly unchecked items and Step-2/3-deferred
@@ -95,7 +107,8 @@ was publickey-denied).
 - [x] **D1.15 — retention dropped:** `BlockRole` stays `{Source, Sink, Scratch, Pinned}` — no `Join`, no `RetainPolicy`.
 - [x] Add `BlockRef` (`device_id, pool_id, dblock_id, row_id, slot_epoch`) + `DestRoute` (`batch_id, dest: BlockRef, expert_id, kv_loc`) — travelling logical slot sidecar resolved by substrate.
 - [x] Add `TokenId` struct (`seq_id, pos`) — logical identity side array; `seq_id` is globally unique.
-- [x] **D1.15 — reserve `ContribCount{expected, arrived}` struct (inert)** — per-token Recombine counter; wired+run by phase-5b re-batch SOP.
+- [x] **D1.15 — reserve `ContribCount{expected, arrived}` struct (inert)** — per-token Recombine counter. **Reclassified 2026-07-07:** the arena + atomic-arrive + threshold-read is a **5a substrate** mechanism (pull-forward below); only `expected`-population + the Recombine SOP that consumes it are **5b**.
+- [ ] **(5a substrate, pull-forward 2026-07-07)** `ContribCount` runtime **arrive/read primitive** + synthetic gate: per-row atomic `arrived++`, threshold-vs-`expected` read, arena zero-init at claim. Protocol-agnostic; no routing knowledge. (`expected`-population + Recombine consumer stay 5b — see phase5b §0.)
 - [x] Define `DataBlock` (fields per design §2); add arena descriptor fields (`pool_id`, `dblock_id`, `matrix_offset_bytes`, `token_col_cap`, `slot_epoch`), `token_id` ptr, and `n_rows_meta`; keep legacy `func_type`/`directive_type`/`request_id`.
 - [x] **D1.15 — add `DataBlock.contrib_count` (`ContribCount*`, `nullptr` until 5b)**, row-parallel; `n_rows_meta` covers it. No `join_meta`/`n_join_meta`/`retain_policy` (retention dropped).
 - [x] Add substrate address resolver helpers: `ResolveBlockMeta(BlockRef)`, `ResolveBlockMatrix(BlockRef)`, `ResolveRowPtr(BlockRef, col)`.
