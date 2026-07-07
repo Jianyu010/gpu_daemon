@@ -96,6 +96,7 @@ __device__ uint32_t SopComputeTotalTile(
         case TileHookId::Single2D:
         case TileHookId::BulkByDevice2D:
         case TileHookId::GatherByKeyWindow2D:
+        case TileHookId::LocalScatter2D:
             return ComputeTotalTile(n_row, n_col, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
         case TileHookId::Unavailable:
         default:
@@ -111,6 +112,7 @@ __device__ bool SopJobDecoder(
         case TileHookId::Single2D:
         case TileHookId::BulkByDevice2D:
         case TileHookId::GatherByKeyWindow2D:
+        case TileHookId::LocalScatter2D:
             return JobDecoder(n_row, n_col, COL_DIM_PER_BLOCK, ROW_DIM_PER_BLOCK,
                               tile_idx, tile, n_tiles);
         case TileHookId::Unavailable:
@@ -776,6 +778,93 @@ __device__ void CloseCombineWindow(CombineWindow* win)
     ReturnWorkBudget(1u);
     win->pc = INVALID_PC;
     win->sink = nullptr;
+}
+
+// ---- Step 3 substrate pull-forward (2026-07-07): PINNED held-source lease registry ----
+//
+// A Pinned source is a work-pool block claimed as B_INUSE and held across multiple SOP
+// firings (the lease outlives any single batch's scoreboard, like the #34 retained window
+// sink). The substrate primitive (SubstrateClaimPinned/SubstrateReleasePinned) lives in
+// data_substrate.cuh; THIS registry is the per-pc "held across firings" tracking + the
+// budget-charged open/close. OpenPinnedSource is idempotent — a second issue of the same
+// pc returns the existing slot (the lease is held, slabs reused, no re-claim) — which is
+// exactly the "across firings" semantic. ClosePinnedSource is the explicit release (a
+// real residual client would call it at the data-dependent close; the 5a synthetic gate
+// drives it directly). No kernel, no routing knowledge. PINNED is entirely 5a substrate.
+// The struct + MAX_PINNED_SLOTS live in scheduler_daemons.cuh so tests can inspect slots.
+
+__device__ PinnedSourceSlot g_pinned_sources[MAX_PINNED_SLOTS];
+__device__ uint32_t g_pinned_init = 0u;   // zero-init'd module load; pc 0 is a valid pc!
+
+__device__ void InitPinnedSourcesOnce()
+{
+    if (g_pinned_init != 0u) return;
+    for (uint32_t i = 0; i < MAX_PINNED_SLOTS; i++) {
+        g_pinned_sources[i].pc = INVALID_PC;
+        g_pinned_sources[i].n_pinned = 0u;
+    }
+    g_pinned_init = 1u;
+}
+
+__device__ PinnedSourceSlot* FindPinnedSource(uint32_t pc)
+{
+    for (uint32_t i = 0; i < MAX_PINNED_SLOTS; i++) {
+        if (g_pinned_sources[i].pc == pc) return &g_pinned_sources[i];
+    }
+    return nullptr;
+}
+
+// Open (or find) the pinned source set for a pc. Idempotent: a second call for the same
+// pc returns the existing slot (the lease is held across firings — no re-claim). Charges
+// n_pinned work-budget units on the FIRST open only. Returns nullptr on no free slot,
+// budget shortfall, or pool shortfall (caller retries). All-or-nothing slab claim: on a
+// partial claim, releases the partial set and returns the budget.
+__device__ PinnedSourceSlot* OpenPinnedSource(uint32_t pc, uint32_t n_pinned)
+{
+    InitPinnedSourcesOnce();
+    PinnedSourceSlot* existing = FindPinnedSource(pc);
+    if (existing != nullptr) return existing;   // idempotent reuse — the "across firings" gate
+    if (n_pinned == 0u) return nullptr;
+    PinnedSourceSlot* free_slot = nullptr;
+    for (uint32_t i = 0; i < MAX_PINNED_SLOTS; i++) {
+        if (g_pinned_sources[i].pc == INVALID_PC) { free_slot = &g_pinned_sources[i]; break; }
+    }
+    if (free_slot == nullptr) return nullptr;
+    if (!TryReserveWorkBudget(n_pinned)) return nullptr;
+    for (uint32_t i = 0; i < n_pinned; i++) free_slot->slabs[i] = nullptr;
+    uint32_t claimed = 0u;
+    for (size_t i = 0; i < d_config.work_pool_size && claimed < n_pinned; i++) {
+        DataBlock* blk = nullptr;
+        if (SubstrateClaimPinned(d_config.work_pool, d_config.work_pool_size, &blk)) {
+            free_slot->slabs[claimed++] = blk;
+        } else {
+            break;   // pool exhausted before satisfying n_pinned
+        }
+    }
+    if (claimed < n_pinned) {
+        for (uint32_t i = 0; i < claimed; i++) SubstrateReleasePinned(free_slot->slabs[i]);
+        ReturnWorkBudget(n_pinned);
+        return nullptr;
+    }
+    free_slot->pc = pc;
+    free_slot->n_pinned = n_pinned;
+    return free_slot;
+}
+
+// Release a pinned source set (the explicit close). Releases every held slab and returns
+// the n_pinned budget units. Idempotent over a pc with no open slot.
+__device__ void ClosePinnedSource(uint32_t pc)
+{
+    PinnedSourceSlot* slot = FindPinnedSource(pc);
+    if (slot == nullptr) return;
+    const uint32_t n = slot->n_pinned;
+    for (uint32_t i = 0; i < n; i++) {
+        SubstrateReleasePinned(slot->slabs[i]);
+        slot->slabs[i] = nullptr;
+    }
+    slot->pc = INVALID_PC;
+    slot->n_pinned = 0u;
+    if (n > 0u) ReturnWorkBudget(n);
 }
 
 // Consume-time placement (JobIssuer thread 0; serialized by in_flight). Stamps the
@@ -1749,6 +1838,7 @@ __device__ void JobIssuer()
     __shared__ BlockRef   fanout_refs[N_DEVICES];      // Step 4.5 (#30/#31)
     __shared__ uint32_t   fanout_n_outputs;
     __shared__ uint32_t   fanout_mask;                 // 0 = Tier-1 local fan-out
+    __shared__ FanoutRule sop_fanout;                  // captured SOP.fanout for the tile loop
     // Step 4.5 #34: combine-window recipe state for this issue.
     __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
@@ -1772,6 +1862,7 @@ __device__ void JobIssuer()
             for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) gather_inputs[i] = nullptr;
             fanout_n_outputs = 1u;
             fanout_mask = 0u;
+            sop_fanout = FanoutRule::SingleSink;   // default; overwritten on the program path
             for (uint32_t i = 0; i < N_DEVICES; i++) {
                 fanout_outputs[i] = nullptr;
                 fanout_refs[i] = BlockRef{};
@@ -1844,6 +1935,7 @@ __device__ void JobIssuer()
                         b_exit = true;
                     } else {
                         sop = lk.sop;
+                        sop_fanout = sop->fanout;
                         sop_hook = SelectTileHook(sop->fetch, sop->fanout);
                         if (sop_hook == TileHookId::Unavailable ||
                             sop->handler != JobHandlerMode::WORKER) {
@@ -1872,6 +1964,27 @@ __device__ void JobIssuer()
                 } else {
                     gather_n_inputs = 1u;
                     gather_inputs[0] = this_buffer_in;
+                }
+
+                // ---- 5a substrate pull-forward (2026-07-07): PINNED held-source lease.
+                // A SOP with n_pinned>0 claims work-pool slabs as B_INUSE and HOLDS them
+                // across firings (the lease outlives this batch's scoreboard). OpenPinnedSource
+                // is idempotent — the first issue claims, subsequent issues reuse the same
+                // slabs (the "across firings" gate). nullptr = no slot/budget/slabs right now
+                // → release the source and retry. The explicit close (ClosePinnedSource) is the
+                // client's contract; the 5a slice has no built-in n_pinned>0 SOP, so this path
+                // is dormant unless a test/residual client registers one. The pinned slabs are
+                // charged n_pinned budget units here (one-time, first issue); the per-batch
+                // admission below charges reserve_peak, which SopWorkDemand sizes to include
+                // n_pinned — a real client landing the residual SOP must reconcile the two
+                // (subtract n_pinned from frontier.reserve_peak to avoid double-charge). ----
+                if (!b_exit && frontier.program_path && sop != nullptr &&
+                    sop->n_pinned != 0u &&
+                    OpenPinnedSource(this_buffer_in->pc, sop->n_pinned) == nullptr) {
+                    ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
+                    this_buffer_in->status.store(B_READY, cuda::memory_order_release);
+                    __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                    b_exit = true;
                 }
 
                 // ---- #34: combine-window recipe detection + consume binding. ----
@@ -2349,20 +2462,29 @@ __device__ void JobIssuer()
 	                    // Pre-stamped operand ABI: JobIssuer resolves all knowable operand
 	                    // pointers and weights; the worker only materializes TileCtx.
 	                    // Single-sink stages use the direct output pointer.
-		                    for (uint32_t ii = 0; ii < MAX_JOB_INPUTS; ii++) j.in[ii] = nullptr;
-		                    j.in[0]          = j.input;
+	                    for (uint32_t ii = 0; ii < MAX_JOB_INPUTS; ii++) j.in[ii] = nullptr;
+	                    j.in[0]          = j.input;
 	                    j.n_in           = 1u;
 	                    j.n_wt           = 0u;
-	                    // Step 4.5 (#30): masked BulkByDevice with any peer bit → the wrapper
-	                    // publishes through the WriteRemote transport branch (system fence
-	                    // before completion accounting).
-	                    j.out_mode       = (fanout_mask != 0u &&
+	                    // 5a substrate pull-forward (2026-07-07): out_mode stamping from
+	                    // SOP.fanout. BulkByDevice masked with any peer bit → WriteRemote
+	                    // (system fence before completion). LocalScatter → LocalScatter (local
+	                    // per-key scatter into a local slab; same store+fence discipline as
+	                    // FencedPeerStore — the worker system-fences before completion so the
+	                    // scattered rows are visible before the SBW B_READY flip). Otherwise
+	                    // WriteLocal. Cross-device BulkByDevice dispatch stays 5b.
+	                    if (frontier.program_path && sop_fanout == FanoutRule::LocalScatter) {
+	                        j.out_mode   = OutMode::LocalScatter;
+	                        j.locality   = LocalityTag::Local;
+	                    } else {
+	                        j.out_mode   = (fanout_mask != 0u &&
 	                                        (fanout_mask & ~(1u << d_config.self_device_id)) != 0u)
 	                                           ? OutMode::WriteRemote
 	                                           : OutMode::WriteLocal;
-	                    j.locality       = (j.out_mode == OutMode::WriteRemote)
+	                        j.locality   = (j.out_mode == OutMode::WriteRemote)
 	                                           ? LocalityTag::IntraNode
 	                                           : LocalityTag::Local;
+	                    }
 	                    j.transpose_b    = 0u;
 	                    j.out_target_idx = JOB_OUT_DIRECT;
 	                    j.weight_swap_slot = JOB_WEIGHT_SWAP_NONE;

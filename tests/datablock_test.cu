@@ -464,6 +464,111 @@ static bool test_moverow_registry() {
     return true;
 }
 
+// ============================================================
+// 8. ContribCount atomic arrive + threshold read (5a substrate pull-forward 2026-07-07).
+//    K producers per row atomically arrive; exactly K arrivals land (no over/under-count);
+//    threshold read returns ready iff arrived >= expected. One short row (expected = K+1,
+//    only K arrivals) stays not-ready. SubstrateContribReset then scrubs the arena to {0,0}.
+// ============================================================
+__global__ void contrib_arrive_kernel(DataBlock* blk, uint32_t n_rows, uint16_t k) {
+    uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    uint32_t total = n_rows * (uint32_t)k;
+    if (tid >= total) return;
+    uint32_t row = tid / (uint32_t)k;       // K producers per row, all rows (incl. short row)
+    SubstrateContribArrive(blk, row);
+}
+
+__global__ void contrib_ready_check_kernel(DataBlock* blk, uint32_t n_rows,
+                                            uint32_t short_row, uint32_t* ok_out) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        uint32_t ok = 1u;
+        for (uint32_t r = 0; r < n_rows; r++) {
+            const bool want = (r != short_row);
+            if (SubstrateContribReady(blk, r) != want) { ok = 0u; break; }
+        }
+        *ok_out = ok;
+    }
+}
+
+__global__ void contrib_reset_kernel(DataBlock* blk, uint32_t n_rows) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        SubstrateContribReset(blk, n_rows);
+    }
+}
+
+static bool test_contrib_count_arrive() {
+    const uint32_t N = 64;                  // rows
+    const uint16_t K = 7;                   // producers per row (prime, < 256)
+    const uint32_t SHORT_ROW = 13;          // one row with expected = K+1 (stays not-ready)
+
+    std::vector<ContribCount> h_cc(N);
+    for (uint32_t r = 0; r < N; r++) {
+        h_cc[r] = ContribCount{0u, 0u};
+        // Synthetic expected population (5a test only; 5b client owns this in production).
+        h_cc[r].expected = (r == SHORT_ROW) ? (uint16_t)(K + 1u) : K;
+    }
+    ContribCount* d_cc = nullptr;
+    CK(cudaMalloc(&d_cc, N * sizeof(ContribCount)));
+    CK(cudaMemcpy(d_cc, h_cc.data(), N * sizeof(ContribCount), cudaMemcpyHostToDevice));
+
+    DataBlock h_blk{};
+    h_blk.contrib_count = d_cc;
+    h_blk.n_rows_meta = N;
+    DataBlock* d_blk = nullptr;
+    CK(cudaMalloc(&d_blk, sizeof(DataBlock)));
+    CK(cudaMemcpy(d_blk, &h_blk, sizeof(DataBlock), cudaMemcpyHostToDevice));
+
+    // K producers per row across all N rows; the short row also gets exactly K arrivals
+    // (one short of its expected = K+1) → stays not-ready.
+    uint32_t total = N * (uint32_t)K;
+    contrib_arrive_kernel<<<(total + 255) / 256, 256>>>(d_blk, N, K);
+    CK(cudaDeviceSynchronize());
+
+    std::vector<ContribCount> o_cc(N);
+    CK(cudaMemcpy(o_cc.data(), d_cc, N * sizeof(ContribCount), cudaMemcpyDeviceToHost));
+
+    bool arrive_ok = true;
+    for (uint32_t r = 0; r < N; r++) {
+        if (o_cc[r].arrived != K) arrive_ok = false;          // exactly K arrivals (no over/under-count)
+    }
+    report("ContribCount atomic arrive: exactly K arrivals per row (no over-count)", arrive_ok);
+
+    // Device-side threshold read: ready iff arrived >= expected (short row stays not-ready).
+    uint32_t* d_ready = nullptr;
+    CK(cudaMalloc(&d_ready, sizeof(uint32_t)));
+    CK(cudaMemset(d_ready, 0, sizeof(uint32_t)));
+    contrib_ready_check_kernel<<<1, 1>>>(d_blk, N, SHORT_ROW, d_ready);
+    CK(cudaDeviceSynchronize());
+    uint32_t ready_ok_dev = 0;
+    CK(cudaMemcpy(&ready_ok_dev, d_ready, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+
+    // Host-side threshold read mirrors the device path (plain load on host). Uses the
+    // host-copy arena (o_cc) so the host never dereferences a device pointer.
+    DataBlock h_blk_host{};
+    h_blk_host.contrib_count = o_cc.data();
+    h_blk_host.n_rows_meta = N;
+    bool ready_ok_host = true;
+    for (uint32_t r = 0; r < N; r++) {
+        const bool want = (r != SHORT_ROW);
+        if (SubstrateContribReady(&h_blk_host, r) != want) ready_ok_host = false;
+    }
+    report("ContribCount threshold read (device): ready iff arrived >= expected", ready_ok_dev == 1u);
+    report("ContribCount threshold read (host):   ready iff arrived >= expected", ready_ok_host);
+
+    // Reset scrubs the arena to {0,0}: a stale counter from a prior slab life is gone.
+    contrib_reset_kernel<<<1, 1>>>(d_blk, N);
+    CK(cudaDeviceSynchronize());
+    CK(cudaMemcpy(o_cc.data(), d_cc, N * sizeof(ContribCount), cudaMemcpyDeviceToHost));
+    bool reset_ok = true;
+    for (uint32_t r = 0; r < N; r++) {
+        if (o_cc[r].expected != 0u || o_cc[r].arrived != 0u) reset_ok = false;
+    }
+    report("ContribCount zero-init at claim (SubstrateContribReset): arena scrubbed to {0,0}", reset_ok);
+
+    cudaFree(d_cc); cudaFree(d_blk); cudaFree(d_ready);
+    return true;
+}
+
 int main() {
     printf("=== Phase 5a Step 1 — DataBlock substrate gate ===\n");
     int dev_count = 0;
@@ -481,7 +586,8 @@ int main() {
         test_sidecar_preservation() &&
         test_release_epoch_bump() &&
         test_moverow_registry() &&
-        test_peer_decode();
+        test_peer_decode() &&
+        test_contrib_count_arrive();
 
     if (!launched) { printf("\nHARNESS ERROR (CUDA failure during setup)\n"); return 3; }
     printf("\n%d passed, %d failed\n", g_pass, g_fail);

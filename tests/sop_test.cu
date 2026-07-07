@@ -75,8 +75,8 @@ static SetProgramPayload make_program_step3() {
 }
 
 // Gate D --unsupported: entry at an unsupported mixed gather/scatter shape. The
-// narrow Step-4.5 BulkByDevice and fixed-count GatherByKeyWindow hooks are live;
-// LocalScatter remains a declaration tag here.
+// narrow Step-4.5 BulkByDevice, fixed-count GatherByKeyWindow, and Single+LocalScatter
+// hooks are live; GatherByKeyWindow+LocalScatter (mixed) remains a declaration tag.
 static SetProgramPayload make_program_reserved_entry() {
     Step steps[2] = {};
     steps[0].node_kind = (BlockClass)4;     steps[0].layer_idx = 0; steps[0].next_pc = 1;
@@ -154,14 +154,16 @@ static void gate_h() {
     }
 
     // H6: closed hook-id selection (host-callable half of the device dispatch).
-    report("H6 SelectTileHook: Step-4.5 hooks live; LocalScatter remains unavailable",
+    // 5a substrate pull-forward (2026-07-07): Single+LocalScatter is now live
+    // (LocalScatter2D); GatherByKeyWindow+LocalScatter (mixed) stays unavailable.
+    report("H6 SelectTileHook: Step-4.5 + LocalScatter hooks live; mixed gather/scatter unavailable",
            SelectTileHook(FetchRule::Single, FanoutRule::SingleSink) == TileHookId::Single2D &&
            SelectTileHook(FetchRule::Single, FanoutRule::BulkByDevice) ==
                TileHookId::BulkByDevice2D &&
            SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::SingleSink) ==
                TileHookId::GatherByKeyWindow2D &&
-           SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::LocalScatter) == TileHookId::Unavailable &&
-           SelectTileHook(FetchRule::Single, FanoutRule::LocalScatter) == TileHookId::Unavailable);
+           SelectTileHook(FetchRule::Single, FanoutRule::LocalScatter) == TileHookId::LocalScatter2D &&
+           SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::LocalScatter) == TileHookId::Unavailable);
 
     // H7: descriptor ABI stays POD / static-table friendly.
     report("H7 SOP/Job ABI static bounds",
@@ -187,8 +189,8 @@ static void gate_h() {
         ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-host-handler", false);
 
         bad = *base;
-        bad.n_pinned = 1u;                    // reserved in the slice
-        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-pinned", false);
+        bad.n_pinned = 1u;                    // PINNED lease substrate landed (2026-07-07): accepted
+        ok = ok && tapid::ValidateSopEnvelope(bad, "h8-pinned-accept", false);
 
         bad = *base;
         bad.n_stages = 2u; bad.n_pingpong = 0u;   // multi-stage needs scratch
@@ -198,7 +200,7 @@ static void gate_h() {
         bad.n_pingpong = (uint8_t)(M_MAX);        // 2 + M_MAX > M_MAX ledger cap
         ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-over-mmax", false);
 
-        report("H8 registration envelope: accept + 6 rejection rules (n_stages/HOST/pinned/scratch/M_MAX)", ok);
+        report("H8 registration envelope: accept + pinned-accept + 5 rejection rules (n_stages/HOST/scratch/M_MAX)", ok);
     }
 }
 
@@ -276,6 +278,79 @@ __global__ void ScratchClaimUnit(uint32_t* out) {
         d_config.work_pool[i]->status.store(B_CLEANED, cuda::memory_order_release);
     }
     rs.n = 0u;
+}
+
+// Gate B unit — PINNED held-source lease over the REAL work pool (d_config-configured,
+// daemons NOT yet launched). Proves the 5a substrate pull-forward (2026-07-07): claim →
+// hold across firings → release. OpenPinnedSource is idempotent (same pc → reuse, no
+// re-claim, no budget re-charge); ClosePinnedSource releases the slabs (B_CLEANED +
+// slot_epoch bump) and returns the budget.
+__global__ void PinnedLeaseUnit(uint32_t* out) {
+    InitPinnedSourcesOnce();
+    // Quiesce a few blocks to B_CLEANED so SubstrateClaimPinned has free slabs to claim.
+    for (int i = 0; i < 4; i++) {
+        d_config.work_pool[i]->status.store(B_CLEANED, cuda::memory_order_release);
+    }
+    const uint32_t free_before = (d_config.work_pool_free != nullptr)
+        ? d_config.work_pool_free->load(cuda::memory_order_acquire) : 0xFFFFFFFFu;
+
+    // (1) Open: claim 2 pinned slabs for pc 42 (the lease). They become B_INUSE + held.
+    PinnedSourceSlot* slot = OpenPinnedSource(42u, 2u);
+    out[0] = (slot != nullptr) ? 1u : 0u;
+    out[1] = (slot != nullptr && slot->n_pinned == 2u) ? 1u : 0u;
+    out[2] = (slot != nullptr &&
+              slot->slabs[0]->status.load(cuda::memory_order_acquire) == B_INUSE &&
+              slot->slabs[1]->status.load(cuda::memory_order_acquire) == B_INUSE) ? 1u : 0u;
+    const uint32_t free_after_open = (d_config.work_pool_free != nullptr)
+        ? d_config.work_pool_free->load(cuda::memory_order_acquire) : 0xFFFFFFFFu;
+    out[3] = (free_before != 0xFFFFFFFFu && free_after_open == free_before - 2u) ? 1u : 0u;
+    DataBlock* slab0 = (slot != nullptr) ? slot->slabs[0] : nullptr;
+    DataBlock* slab1 = (slot != nullptr) ? slot->slabs[1] : nullptr;
+
+    // (2) Held across firings: a second Open for the same pc returns the SAME slot
+    // (idempotent reuse — no re-claim, no budget re-charge). This is the "across firings"
+    // gate: the lease survives between the two issue attempts.
+    PinnedSourceSlot* slot2 = OpenPinnedSource(42u, 2u);
+    out[4] = (slot2 == slot) ? 1u : 0u;
+    out[5] = (slot2 != nullptr && slot2->slabs[0] == slab0 && slot2->slabs[1] == slab1) ? 1u : 0u;
+    const uint32_t free_after_reuse = (d_config.work_pool_free != nullptr)
+        ? d_config.work_pool_free->load(cuda::memory_order_acquire) : 0xFFFFFFFFu;
+    out[6] = (free_after_reuse == free_after_open) ? 1u : 0u;
+
+    // (3) Release: ClosePinnedSource frees both slabs (B_CLEANED + slot_epoch bump) and
+    // returns the 2 budget units. After close, FindPinnedSource(42) is nullptr.
+    ClosePinnedSource(42u);
+    out[7] = (FindPinnedSource(42u) == nullptr) ? 1u : 0u;
+    out[8] = (slab0 != nullptr && slab1 != nullptr &&
+              slab0->status.load(cuda::memory_order_acquire) == B_CLEANED &&
+              slab1->status.load(cuda::memory_order_acquire) == B_CLEANED) ? 1u : 0u;
+    const uint32_t free_after_close = (d_config.work_pool_free != nullptr)
+        ? d_config.work_pool_free->load(cuda::memory_order_acquire) : 0xFFFFFFFFu;
+    out[9] = (free_after_close == free_before) ? 1u : 0u;
+
+    // Cleanup: leave the pool as daemon launch expects it.
+    for (int i = 0; i < 4; i++) {
+        d_config.work_pool[i]->status.store(B_CLEANED, cuda::memory_order_release);
+    }
+}
+
+static void gate_b_pinned_unit(int gpu0) {
+    cudaSetDevice(gpu0);
+    uint32_t* d_out = nullptr;
+    uint32_t h_out[10] = {};
+    cudaMalloc(&d_out, sizeof(h_out));
+    cudaMemset(d_out, 0xEE, sizeof(h_out));
+    PinnedLeaseUnit<<<1, 1>>>(d_out);
+    cudaError_t e = cudaDeviceSynchronize();
+    cudaMemcpy(h_out, d_out, sizeof(h_out), cudaMemcpyDeviceToHost);
+    cudaFree(d_out);
+
+    report("B8 pinned open: 2 slabs claimed B_INUSE, budget charged 2",
+           e == cudaSuccess && h_out[0] == 1u && h_out[1] == 1u && h_out[2] == 1u && h_out[3] == 1u);
+    report("B9 pinned reuse: 2nd Open(same pc) returns same slot + same slabs, no re-charge",
+           h_out[4] == 1u && h_out[5] == 1u && h_out[6] == 1u);
+    report("B10 pinned release: Close → slabs B_CLEANED, budget returned, slot freed",
+           h_out[7] == 1u && h_out[8] == 1u && h_out[9] == 1u);
 }
 
 static void gate_b_scratch_unit(int gpu0) {
@@ -574,6 +649,7 @@ int main(int argc, char** argv) {
             report("B0 HostScheduler::Initialize (+ InitRegistries per device)", true);
             gate_b_probe(gpu_ids[0]);
             gate_b_scratch_unit(gpu_ids[0]);   // before LaunchAll: pool/ledger quiescent
+            gate_b_pinned_unit(gpu_ids[0]);    // before LaunchAll: pool/pinned-registry quiescent
             scheduler.LaunchAll();
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             gate_c(scheduler);

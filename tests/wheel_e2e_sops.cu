@@ -244,6 +244,16 @@ SOP Single(FuncType f, StageDependency dep = StageDependency::TileLocal) {
     return s;
 }
 
+// 5a substrate pull-forward (2026-07-07): Single fetch + LocalScatter fanout — the
+// local per-key scatter path (receiver-side regroup into a local slab). The wrapper
+// stamps out_mode=LocalScatter + the worker system-fences before completion
+// (FencedPeerStore store+fence discipline). Cross-device BulkByDevice stays 5b.
+SOP LocalScatterSingle(FuncType f, StageDependency dep = StageDependency::RowStripe) {
+    SOP s = Single(f, dep);
+    s.fanout = FanoutRule::LocalScatter;
+    return s;
+}
+
 // Multi-stage stress SOP: RowStripe stage then FullBarrier stage (SBW WaitList mix).
 SOP RowThenBarrier() {
     SOP s = Single(step45_ids::StageAffine, StageDependency::RowStripe);
@@ -322,7 +332,7 @@ const SOP SOP_STRAIGHT       = RowThenBarrier();
 const SOP SOP_SLOW           = SlowStageSop();
 const SOP SOP_LOCAL_DISPATCH = BulkRoute(step45_ids::RouteByRule);
 const SOP SOP_ROUTE_REMOTE   = BulkRoute(step45_ids::RouteByRule);
-const SOP SOP_REGROUP        = Single(step45_ids::RegroupLocal, StageDependency::RowStripe);
+const SOP SOP_REGROUP        = LocalScatterSingle(step45_ids::RegroupLocal, StageDependency::RowStripe);
 const SOP SOP_COMBINE        = Recombine();
 const SOP SOP_OUTPUT         = Single(step45_ids::StageAffine, StageDependency::RowStripe);
 const SOP SOP_ROUTE_TO_DEV1  = BulkRouteMask(1u << 1);

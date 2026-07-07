@@ -33,6 +33,21 @@ __device__ bool ClaimScratchFromReserved(ScoreBoard* sb, DataBlock* source, Data
     uint32_t n_scratch, float** scratch_mats);
 __device__ void ReleaseScratchToSpare(ScoreBoard* sb);
 
+// Step 3 substrate pull-forward (2026-07-07) — PINNED held-source lease registry. The
+// substrate primitive (SubstrateClaimPinned/SubstrateReleasePinned) lives in
+// data_substrate.cuh; these are the per-pc "held across firings" open/close/find over
+// the real work pool. OpenPinnedSource is idempotent (same pc → reuse, no re-claim).
+static const uint32_t MAX_PINNED_SLOTS = 2;
+struct PinnedSourceSlot {
+    uint32_t   pc;                       // INVALID_PC = free slot
+    DataBlock* slabs[M_MAX];
+    uint32_t   n_pinned;
+};
+__device__ void InitPinnedSourcesOnce();
+__device__ PinnedSourceSlot* FindPinnedSource(uint32_t pc);
+__device__ PinnedSourceSlot* OpenPinnedSource(uint32_t pc, uint32_t n_pinned);
+__device__ void ClosePinnedSource(uint32_t pc);
+
 template<typename T>
 __device__ T* FetchBuffer(T* buf[], size_t buf_size,
                           BufferStatus old_status, BufferStatus new_status,
