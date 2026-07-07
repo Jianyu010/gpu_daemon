@@ -177,12 +177,18 @@ bool InitRegistries()
     static bool seen_req[MAX_COORD_TYPE];
     static bool seen_grant[MAX_COORD_TYPE];
     static bool seen_proto[MAX_COORD_TYPE];
+    // Captured for the cross-plane lifecycle-hook validation after all planes upload: a Persistent
+    // CoordProtocol requires a GrantOP with a non-null retract_drain (see CoordLifecycleHookOk).
+    static const void*   grant_retract[MAX_COORD_TYPE];
+    static CoordLifecycle proto_lifecycle[MAX_COORD_TYPE];
     memset(seen_sop, 0, sizeof(seen_sop));
     memset(seen_wop, 0, sizeof(seen_wop));
     memset(seen_ctrigger, 0, sizeof(seen_ctrigger));
     memset(seen_req, 0, sizeof(seen_req));
     memset(seen_grant, 0, sizeof(seen_grant));
     memset(seen_proto, 0, sizeof(seen_proto));
+    memset(grant_retract, 0, sizeof(grant_retract));
+    memset(proto_lifecycle, 0, sizeof(proto_lifecycle));
 
     for (uint32_t i = 0; i < l.n; i++) {
         const Registration& r = l.items[i];
@@ -303,6 +309,7 @@ bool InitRegistries()
                                                 (size_t)r.id * sizeof(one));
             if (e != cudaSuccess || e2 != cudaSuccess) return false;
             seen_grant[r.id] = true;
+            grant_retract[r.id] = (const void*)entry.retract_drain;
         } else if (r.plane == Plane::CoordProtocol) {
             if (r.id >= (uint16_t)MAX_COORD_TYPE || seen_proto[r.id] ||
                 r.payload_bytes != sizeof(CoordProtocol)) {
@@ -316,6 +323,7 @@ bool InitRegistries()
                                                 (size_t)r.id * sizeof(one));
             if (e != cudaSuccess || e2 != cudaSuccess) return false;
             seen_proto[r.id] = true;
+            proto_lifecycle[r.id] = ((const CoordProtocol*)r.payload)->lifecycle;
         } else if (r.plane == Plane::HostSignal) {
             if (r.id >= (uint16_t)MAX_HOST_SIGNAL || r.payload_bytes != sizeof(HostSignalEntry)) {
                 printf("[tapid] REGISTER_HOST_SIGNAL %s: invalid id/payload\n", r.name);
@@ -328,6 +336,18 @@ bool InitRegistries()
                 printf("[tapid] REGISTER_HOST_SIGNAL %s: device availability upload failed\n", r.name);
                 return false;
             }
+        }
+    }
+
+    // Registration-time lifecycle-hook validation (D5.7/D5.11): a Persistent coordination type can be
+    // revoked and must drain before reclaim, so it must register a GrantOP with a retract_drain hook.
+    // Cross-plane, so it runs after all planes have uploaded. OneShot types may omit the hook.
+    for (uint32_t id = 0; id < (uint32_t)MAX_COORD_TYPE; id++) {
+        if (!seen_proto[id]) continue;
+        if (!CoordLifecycleHookOk(proto_lifecycle[id], seen_grant[id], grant_retract[id])) {
+            printf("[tapid] InitRegistries: coord type %u is Persistent but registers no "
+                   "GrantOP.retract_drain hook (required to drain before reclaim)\n", id);
+            return false;
         }
     }
 

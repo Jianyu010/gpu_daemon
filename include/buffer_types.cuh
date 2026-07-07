@@ -922,6 +922,16 @@ struct CoordProtocol {
     CoordSegmentPolicy steady_or_retract;
 };
 
+// Registration-time lifecycle rule (D5.7/D5.11): a Persistent coordination type can be revoked and
+// MUST drain before reclaim, so it must register a GrantOP.retract_drain hook. A OneShot type never
+// retracts on the happy path and may omit it. Pure + host-callable; enforced in InitRegistries.
+__host__ __device__ inline bool CoordLifecycleHookOk(CoordLifecycle lc, bool has_grant_op,
+                                                     const void* retract_drain_fn)
+{
+    if (lc != CoordLifecycle::Persistent) return true;
+    return has_grant_op && retract_drain_fn != nullptr;
+}
+
 struct CoordXferBlock {
     void* src;
     void* dst;

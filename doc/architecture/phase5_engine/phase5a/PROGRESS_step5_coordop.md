@@ -1,10 +1,11 @@
 # Phase 5a · Step 5 — RequestOP + GrantOP (progress)
 
-**Status (2026-07-07): 11/11 CASE GATES L20X-4 VERIFIED (`--all` ALL PASS); STEP 5 SUBSTRATE COMPLETE +
-nonblocking Grant-daemon hardening landed.**
+**Status (2026-07-07): 12/12 CASE GATES L20X-4 VERIFIED (`--all` ALL PASS); STEP 5 SUBSTRATE COMPLETE +
+nonblocking Grant-daemon hardening + registration-time lifecycle validation landed.**
 Gate cases: `testecho-persistent-lifecycle`, `oneshot-echo-reclaim`, `same-type-contention`,
-`host-signal-and-aba`, `host-signal-order-reclaim`, `layer-arbitration`, `segment-stop-and-unready-rearm`,
-`expertshare-full-house`, `direct-write-transport`, `granter-urgency-serving`, `mixed-runtime-control`.
+`host-signal-and-aba`, `host-signal-order-reclaim`, `lifecycle-hook-validation`, `layer-arbitration`,
+`segment-stop-and-unready-rearm`, `expertshare-full-house`, `direct-write-transport`,
+`granter-urgency-serving`, `mixed-runtime-control`.
 Adjacent regression green: `workerop_test` 4/0, `wheel_e2e_test 0 1 2` 22/0/0.
 Correctness fixes: **P1 host-signal publish race** (ActionMonitor gates dispatch on
 `HostSignalCell.state == 1`); **issue #48 ExpertShare retract drain-ack starvation** (`DrainTokenQueue` acks
@@ -19,11 +20,12 @@ into the Grant daemon (device `FencedPeerStore` peer store + system fence vs hos
 (`TriggerHostAction` host-signal poll, `ExpertShareRetractDrainLeaf` drain poll, `JobDrainer`) are now
 segment-policy one-step-per-scan (`CoordGrantTracker` per-slot `TXN_*` sub-phase driven by
 `g_coord_proto[type].establish/steady_or_retract`). 10/10 gates + adjacent regression re-verified L20X-4.
-**Still deferred to 5b (NOT a correctness gate; the 10 gates pass as-is):** the D5.11 baton
+**Registration-time lifecycle-hook validation also landed 2026-07-07** (`InitRegistries` rejects a
+`Persistent` type with no `GrantOP.retract_drain`; gated by `lifecycle-hook-validation`).
+**Still deferred to 5b (NOT a correctness gate; the gates pass as-is):** the D5.11 baton
 readiness (generation-qualified successor bit + separate retract channel + audit scan) on the `CR_*`/`CG_*`
 *lifecycle* march (serving-side layer selection is done; durable pools still scanned linearly, `CoordReadyQueues`
-struct exists but unwired); registration-time
-lifecycle-hook validation; and device-direct transport of the 256 MB weight matrix (parallel copy kernel).
+struct exists but unwired); and device-direct transport of the 256 MB weight matrix (parallel copy kernel).
 **Deferred to Step 6:** `dump_config` introspection API.
 Design: [DESIGN_step5_coordop.md](DESIGN_step5_coordop.md).
 Implementation notes: [IMPLEMENT_step5_coordop.md](IMPLEMENT_step5_coordop.md).
@@ -91,7 +93,12 @@ urgency field), and introspection name-string plumbing.
   adjacent `workerop_test` 4/0, `wheel_e2e_test 0 1 2` 22/0/0; source + ABI gates green. Issue #48
   drain-ack (DrainTokenQueue acks pending `expert_drain[]` when idle) still holds — the resumable leaf
   arms once (`0->1`) and polls the ack (`==2`) idempotently across scans.
-- [ ] *(5b)* Registration-time lifecycle-hook validation (reject a `Persistent` type with no retract/drain hook). Runtime behavior is already correct — `OneShot` never calls retract on the happy path (verified: `oneshot-echo-reclaim` sees no `CR_STALED`); only the static registration check is deferred.
+- [x] *(landed 2026-07-07)* Registration-time lifecycle-hook validation. `InitRegistries` now runs a
+  cross-plane pass rejecting a `Persistent` type that registers no `GrantOP.retract_drain` hook (via the pure
+  `CoordLifecycleHookOk` predicate in `buffer_types.cuh`); a `Persistent`-without-hook registration fails
+  `InitRegistries` and the daemon never launches. `OneShot` types may omit it. Gated by the
+  `lifecycle-hook-validation` case (exercises the predicate: Persistent+hook accepted, Persistent-without-hook
+  and Persistent-without-GrantOP rejected, OneShot omit accepted); the live registrations still pass at boot.
 - [ ] *(5b)* Baton readiness (D5.11): per-slot generation-qualified successor bit + separate `cr_retract`/`cg_revoke` channel + bounded audit scan. Serving-side layer *selection* is done; the durable `CR_*`/`CG_*` pools are still scanned linearly each pass.
 
 ### D. Runtime-controlled triggering (host-live, DESIGN §5 / D5.10)
@@ -172,6 +179,10 @@ urgency field), and introspection name-string plumbing.
 - [x] `mixed-runtime-control`: host API/decoder smoke covers enable, disable, retune (`RuntimeConfig`
   threshold write), and unregistered `CoordType` rejection. Full skewed-traffic "posting starts/stops"
   assertion remains open.
+- [x] `lifecycle-hook-validation`: host-only case exercising the pure `CoordLifecycleHookOk` predicate that
+  `InitRegistries` enforces — Persistent+hook accepted; Persistent-without-hook and Persistent-without-GrantOP
+  rejected; OneShot may omit. **L20X-4 verified 2026-07-07.** The live daemon booting proves the real
+  ExpertShare/TestEcho/LayerEcho (Persistent) registrations pass the rule.
 - [x] `host-signal-order-reclaim`: regression for the nonblocking Grant daemon's out-of-ring-order HMQ
   reclaim. A device probe emits two host-signal cells on one local HMQ, waits both done, reclaims the
   YOUNGER first, and asserts `ReclaimHostSignal` advances `head` only over the contiguous consumed run —

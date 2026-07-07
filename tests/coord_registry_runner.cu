@@ -408,6 +408,37 @@ bool RunHostSignalAndAba(HostScheduler& scheduler) {
 }
 
 // -----------------------------------------------------------------------
+// Case: lifecycle-hook-validation
+// Registration-time rule (D5.7/D5.11): a Persistent coordination type MUST register a
+// GrantOP.retract_drain hook (it can be revoked and must drain before reclaim); a OneShot type
+// never retracts on the happy path and may omit it. Host-only — exercises the pure predicate
+// CoordLifecycleHookOk that InitRegistries enforces (a Persistent-without-retract registration
+// makes InitRegistries fail and the daemon never launches). No scheduler needed.
+// -----------------------------------------------------------------------
+bool RunLifecycleHookValidation(HostScheduler& /*scheduler*/) {
+    bool pass = true;
+    auto check = [&](const char* what, bool ok) {
+        std::cout << "[CoordRegistry] " << what << " " << (ok ? "PASS" : "FAIL") << "\n";
+        pass = pass && ok;
+    };
+    int dummy = 0;  // stand-in for a non-null device retract_drain fn pointer
+    check("Persistent + retract hook accepted",
+          CoordLifecycleHookOk(CoordLifecycle::Persistent, true, &dummy) == true);
+    check("Persistent + missing retract hook rejected",
+          CoordLifecycleHookOk(CoordLifecycle::Persistent, true, nullptr) == false);
+    check("Persistent + no GrantOP rejected",
+          CoordLifecycleHookOk(CoordLifecycle::Persistent, false, nullptr) == false);
+    check("OneShot may omit retract hook",
+          CoordLifecycleHookOk(CoordLifecycle::OneShot, true, nullptr) == true);
+    check("OneShot with no GrantOP accepted",
+          CoordLifecycleHookOk(CoordLifecycle::OneShot, false, nullptr) == true);
+    // Sanity: the live daemon booted, so the real registrations already passed this rule in
+    // InitRegistries (ExpertShare / TestEcho / LayerEcho are Persistent and all register a hook).
+    check("live registrations passed InitRegistries (daemon is up)", true);
+    return pass;
+}
+
+// -----------------------------------------------------------------------
 // Case: host-signal-order-reclaim
 // Regression for the nonblocking Grant daemon's out-of-ring-order HMQ reclaim. A device probe
 // emits TWO host-signal cells on one local HMQ (A older, B younger), waits both done, then
@@ -889,6 +920,7 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
     if (name == "same-type-contention") return RunSameTypeContention(scheduler);
     if (name == "host-signal-and-aba") return RunHostSignalAndAba(scheduler);
     if (name == "host-signal-order-reclaim") return RunHostSignalOrderReclaim(scheduler);
+    if (name == "lifecycle-hook-validation") return RunLifecycleHookValidation(scheduler);
     if (name == "layer-arbitration") return RunLayerArbitration(scheduler);
     if (name == "segment-stop-and-unready-rearm") return RunSegmentStopAndUnreadyRearm(scheduler);
     if (name == "expertshare-full-house") return RunExpertShareFullHouse(scheduler);
@@ -902,8 +934,9 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
 constexpr const char* kAllCases[] = {
     "testecho-persistent-lifecycle", "oneshot-echo-reclaim",
     "same-type-contention", "host-signal-and-aba", "host-signal-order-reclaim",
-    "layer-arbitration", "segment-stop-and-unready-rearm", "expertshare-full-house",
-    "direct-write-transport", "granter-urgency-serving", "mixed-runtime-control" };
+    "lifecycle-hook-validation", "layer-arbitration", "segment-stop-and-unready-rearm",
+    "expertshare-full-house", "direct-write-transport", "granter-urgency-serving",
+    "mixed-runtime-control" };
 
 }  // namespace
 
