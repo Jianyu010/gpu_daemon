@@ -121,29 +121,38 @@ static void test_validation() {
 
 // A2 — folded RepeatBlock unrolls to the same flat steps[] an explicit program would.
 static void test_unroll() {
-    // folded: body {TestA} × 3, stride 1, then flat tail {Legacy TERMINAL}
+    // folded: body {TestA, TestB} × 3, stride 1, then flat tail {Legacy TERMINAL}.
+    // The REPEAT body carries placeholder next_pc values: the validator owns
+    // absolute fallthrough patching across repeats and into the following tail.
     Step tail[1] = {};
-    tail[0].node_kind = BlockClass::Legacy; tail[0].flags = STEP_FLAG_TERMINAL; tail[0].next_pc = 3;
-    // make body steps terminal-safe: set their next_pc to point forward so reachability holds.
-    // We instead use distinct next_pc via a flat reference program for the comparison.
+    tail[0].node_kind = BlockClass::Legacy; tail[0].flags = STEP_FLAG_TERMINAL; tail[0].next_pc = 6;
     SetProgramPayload folded{};
     folded.entry_pc = 0; folded.n_sections = 2;
-    folded.sections[0].tag = SECTION_REPEAT; folded.sections[0].n_steps = 1;
+    folded.sections[0].tag = SECTION_REPEAT; folded.sections[0].n_steps = 2;
     folded.sections[0].base_layer = 5; folded.sections[0].layer_stride = 1; folded.sections[0].count = 3;
     folded.sections[0].steps[0].node_kind = BlockClass::TestA;
-    folded.sections[0].steps[0].next_pc = 3;   // every body instance points to the terminal tail (pc 3)
+    folded.sections[0].steps[0].next_pc = 0;   // placeholder, ignored by REPEAT unroll
+    folded.sections[0].steps[1].node_kind = BlockClass::TestB;
+    folded.sections[0].steps[1].next_pc = 0;   // placeholder, ignored by REPEAT unroll
     folded.sections[1].tag = SECTION_FLAT; folded.sections[1].n_steps = 1; folded.sections[1].count = 1;
     folded.sections[1].steps[0] = tail[0];
 
     ProgramUnroll u;
-    bool ok = ValidateAndUnrollProgram(folded, u) == HostCommandResult::Ok && u.n_steps == 4;
-    // expected explicit: pc0 TestA L5, pc1 TestA L6, pc2 TestA L7, pc3 Legacy TERMINAL
+    bool ok = ValidateAndUnrollProgram(folded, u) == HostCommandResult::Ok && u.n_steps == 7;
+    // expected explicit: pc0/1 L5, pc2/3 L6, pc4/5 L7, pc6 Legacy TERMINAL
     ok = ok && u.staging[0].node_kind == BlockClass::TestA && u.staging[0].layer_idx == 5;
-    ok = ok && u.staging[1].node_kind == BlockClass::TestA && u.staging[1].layer_idx == 6;
-    ok = ok && u.staging[2].node_kind == BlockClass::TestA && u.staging[2].layer_idx == 7;
-    ok = ok && u.staging[3].node_kind == BlockClass::Legacy &&
-               (u.staging[3].flags & STEP_FLAG_TERMINAL);
+    ok = ok && u.staging[1].node_kind == BlockClass::TestB && u.staging[1].layer_idx == 5;
+    ok = ok && u.staging[2].node_kind == BlockClass::TestA && u.staging[2].layer_idx == 6;
+    ok = ok && u.staging[3].node_kind == BlockClass::TestB && u.staging[3].layer_idx == 6;
+    ok = ok && u.staging[4].node_kind == BlockClass::TestA && u.staging[4].layer_idx == 7;
+    ok = ok && u.staging[5].node_kind == BlockClass::TestB && u.staging[5].layer_idx == 7;
+    ok = ok && u.staging[6].node_kind == BlockClass::Legacy &&
+               (u.staging[6].flags & STEP_FLAG_TERMINAL);
+    bool chain_ok = ok;
+    for (uint32_t i = 0u; i < 6u; i++) chain_ok = chain_ok && u.staging[i].next_pc == i + 1u;
+    chain_ok = chain_ok && u.staging[6].next_pc == 6u;
     report("A2 folded-replay unroll == explicit", ok);
+    report("A2 REPEAT next_pc falls through body/repeats/tail", chain_ok);
 }
 
 // A3 — payload/builder ABI.
