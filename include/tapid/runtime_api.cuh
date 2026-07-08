@@ -105,6 +105,17 @@ struct RegisteredVocabItem {
     const char* name;
 };
 
+struct EnabledCoordSnapshotItem {
+    uint16_t      slot;
+    bool          configured;      // generation-bearing slot; false means never accepted
+    bool          enabled;
+    ConditionType condition;
+    CoordType     raises;
+    uint8_t       urgency_layer;
+    uint16_t      param_slot;
+    uint32_t      generation;
+};
+
 struct TapidConfigDump {
     // compile-time caps (from config.cuh)
     size_t max_block_class;
@@ -126,13 +137,12 @@ struct TapidConfigDump {
     RuntimeConfig runtime;
     bool          runtime_read_ok;
 
-    // enabled-coordination accepted snapshot: 5a-slice gap. HostScheduler does
-    // not yet expose a public readback of the accepted enabled-coord table
-    // (only TAPID_TEST_COORD accessors exist). Adding one requires extending
-    // host_scheduler.cuh (a previous-step core header) — deferred per the
-    // "raise an issue before modifying previous-step core" rule. dump_config
-    // still reports registered vocabulary + runtime values; the live enabled
-    // slots readback is the remaining piece of D6.13.
+    // enabled-coordination accepted snapshot. Backed by HostScheduler's
+    // host-side accepted mirror, not HBM: successful enable/disable/update
+    // calls update the mirror only after all devices ack Ok, and readback holds
+    // the same host mutex. Empty slots have configured=false; disabled but
+    // previously accepted slots have configured=true, enabled=false.
+    std::vector<EnabledCoordSnapshotItem> enabled_coords;
     bool enabled_snapshot_available;
 };
 
@@ -174,8 +184,8 @@ public:
 
     // Read-only introspection (D6.13). Reads host registry mirrors + the
     // RegistryList for registered names/planes/ids, g_layer_shapes[] for
-    // template names, and RuntimeConfig via ReadAgentRtCfg. Issues no control
-    // command. See TapidConfigDump.enabled_snapshot_available for the gap.
+    // template names, RuntimeConfig via ReadAgentRtCfg, and the host-side
+    // accepted enabled-coord mirror. Issues no control command.
     TapidConfigDump dump_config() const;
 
     // feed — copy host input into terminal pools. Wraps SubmitToken with an

@@ -238,14 +238,35 @@ TapidConfigDump TapidRuntime::dump_config() const
         }
     }
 
+    // Enabled-coordination accepted snapshot. This is a host-side mirror, not a
+    // device/HBM read: HostScheduler updates it after all devices ack a coord
+    // control command, under the same mutex used by readback.
+    EnabledCoordEntry enabled_entries[MAX_ENABLED_COORDS]{};
+    bool configured[MAX_ENABLED_COORDS]{};
+    sched_.ReadEnabledCoordSnapshot(enabled_entries, configured, (uint32_t)MAX_ENABLED_COORDS);
+    d.enabled_snapshot_available = true;
+    d.enabled_coords.reserve(MAX_ENABLED_COORDS);
+    for (uint16_t slot = 0u; slot < (uint16_t)MAX_ENABLED_COORDS; slot++) {
+        const EnabledCoordEntry& e = enabled_entries[slot];
+        EnabledCoordSnapshotItem item{};
+        item.slot          = slot;
+        item.configured    = configured[slot];
+        item.enabled       = e.enabled != 0u;
+        item.condition     = e.condition;
+        item.raises        = e.raises;
+        item.urgency_layer = e.urgency_layer;
+        item.param_slot    = e.param_slot;
+        item.generation    = e.generation;
+        d.enabled_coords.push_back(item);
+    }
+
     // Runtime config snapshot. ReadAgentRtCfg dereferences agents_[0], which is
     // nullptr before HostScheduler::Initialize — so only read once the scheduler
     // is known-running (load_model/feed imply that). Pre-launch dumps report
     // runtime_read_ok=false; a safe init-state accessor on HostScheduler would
     // remove this guard (deferred — adding one modifies a previous-step core
     // header, per the modify-core rule).
-    d.runtime_read_ok            = false;
-    d.enabled_snapshot_available = false;
+    d.runtime_read_ok = false;
     if (runtime_ready_) {
         d.runtime        = sched_.ReadAgentRtCfg(0);
         d.runtime_read_ok = true;

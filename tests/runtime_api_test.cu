@@ -84,6 +84,15 @@ static void report(const char* name, bool ok) {
     if (ok) g_pass++; else g_fail++;
 }
 
+static const tapid::EnabledCoordSnapshotItem*
+find_enabled_slot(const tapid::TapidConfigDump& d, uint16_t slot)
+{
+    for (const auto& item : d.enabled_coords) {
+        if (item.slot == slot) return &item;
+    }
+    return nullptr;
+}
+
 int main(int argc, char** argv)
 {
     std::printf("runtime_api_test:\n");
@@ -140,6 +149,19 @@ int main(int argc, char** argv)
     ec.param_slot    = 0u;
     HostCommandResult enc = rt.enable_coord(ec, std::chrono::milliseconds(5000));
     report("R3 enable_coord(ExpertHotspot/ExpertShare) ack Ok", enc == HostCommandResult::Ok);
+    tapid::TapidConfigDump d_after_enable = rt.dump_config();
+    const tapid::EnabledCoordSnapshotItem* en_slot = find_enabled_slot(d_after_enable, 0u);
+    const uint32_t gen_after_enable = en_slot != nullptr ? en_slot->generation : 0u;
+    report("R3 dump_config shows enabled coord slot after enable",
+           d_after_enable.enabled_snapshot_available &&
+           en_slot != nullptr &&
+           en_slot->configured &&
+           en_slot->enabled &&
+           en_slot->condition == ConditionType::ExpertHotspot &&
+           en_slot->raises == CoordType::ExpertShare &&
+           en_slot->urgency_layer == (uint8_t)CoordUrgencyLayer::EfficiencyCritical &&
+           en_slot->param_slot == 0u &&
+           gen_after_enable != 0u);
 
     UpdateCoordParamsPayload ucp{};
     ucp.slot       = 0u;
@@ -147,9 +169,25 @@ int main(int argc, char** argv)
     ucp.value      = 5u;
     HostCommandResult ucc = rt.update_coord_params(ucp, std::chrono::milliseconds(5000));
     report("R3 update_coord_params ack Ok", ucc == HostCommandResult::Ok);
+    tapid::TapidConfigDump d_after_update = rt.dump_config();
+    const tapid::EnabledCoordSnapshotItem* up_slot = find_enabled_slot(d_after_update, 0u);
+    report("R3 dump_config generation advances after coord param update",
+           d_after_update.enabled_snapshot_available &&
+           up_slot != nullptr &&
+           up_slot->enabled &&
+           up_slot->param_slot == 0u &&
+           up_slot->generation > gen_after_enable);
 
     HostCommandResult dic = rt.disable_coord(0u, std::chrono::milliseconds(5000));
     report("R3 disable_coord ack Ok", dic == HostCommandResult::Ok);
+    tapid::TapidConfigDump d_after_disable = rt.dump_config();
+    const tapid::EnabledCoordSnapshotItem* dis_slot = find_enabled_slot(d_after_disable, 0u);
+    report("R3 dump_config keeps configured slot but marks it disabled",
+           d_after_disable.enabled_snapshot_available &&
+           dis_slot != nullptr &&
+           dis_slot->configured &&
+           !dis_slot->enabled &&
+           dis_slot->generation > (up_slot != nullptr ? up_slot->generation : 0u));
 
     // ---- dump_config (introspection, D6.13) ----
     tapid::TapidConfigDump d = rt.dump_config();
