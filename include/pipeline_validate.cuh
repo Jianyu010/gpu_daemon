@@ -68,14 +68,28 @@ ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out)
             uint32_t max_layer = (uint32_t)sec.base_layer +
                                  (sec.count - 1u) * (uint32_t)sec.layer_stride;
             if (max_layer > 0xFFFFu) return HostCommandResult::InvalidPayload;
+            const uint32_t section_start = n;
+            const uint32_t section_total = (uint32_t)sec.count * (uint32_t)sec.n_steps;
+            if (section_total == 0u ||
+                section_total / (uint32_t)sec.n_steps != (uint32_t)sec.count)
+                return HostCommandResult::InvalidPayload;
             for (uint32_t r = 0u; r < sec.count; r++) {
                 uint16_t layer = (uint16_t)((uint32_t)sec.base_layer + r * (uint32_t)sec.layer_stride);
                 for (uint32_t i = 0u; i < sec.n_steps; i++) {
                     if (n >= (uint32_t)MAX_PROGRAM_STEPS) return HostCommandResult::InvalidPayload;
                     if (!IsRegisteredNodeKind(sec.steps[i].node_kind))
                         return HostCommandResult::InvalidPayload;
-                    Step st       = sec.steps[i];
-                    st.layer_idx  = layer;
+                    Step st      = sec.steps[i];
+                    st.layer_idx = layer;
+                    // A REPEAT section is a folded linear body. Body-authored
+                    // next_pc is section-local placeholder data; load-time
+                    // unroll owns absolute pc fallthrough across body steps,
+                    // repeats, and the following section/tail.
+                    if (st.flags & STEP_FLAG_TERMINAL) {
+                        st.next_pc = n;
+                    } else {
+                        st.next_pc = section_start + r * (uint32_t)sec.n_steps + i + 1u;
+                    }
                     out.staging[n] = st;
                     n++;
                 }

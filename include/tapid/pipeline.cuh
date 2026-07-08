@@ -12,7 +12,18 @@
 // Pulled forward from Step 6 (OVERVIEW §5 "Runtime API helper → SetProgram payload"):
 // pure host DATA construction, no __device__ fn-ptr, no megakernel link, no recompile.
 // This is NOT the REGISTER_SOP / REGISTER_WORKER_OP SDK (those are compiled device
-// symbols — Step 3/4). Building a model = author the program + load it via set_program.
+// symbols — Step 3/4).
+//
+// INTERNAL MECHANISM (DESIGN_step6 §3.2 / D6.7, aligned 2026-07-08): this builder and
+// the SetProgram host-command path are NOT a public per-model API surface. Production
+// model loading goes through tapid::TapidRuntime::load_model, which resolves registered
+// layer-shape templates (tapid/layer_shape.cuh), concatenates their steps[] fragments via
+// this builder, and installs the result through HostScheduler::set_program. The global
+// reserve_peak[] suffix-max is computed inside ValidateAndUnrollProgram during that
+// set_program call (D6.10: one pass over the whole concatenated program). Direct callers
+// of PipelineBuilder are therefore limited to (a) load_model's layer-shape resolution and
+// (b) Step 2/3 test gates that hand-build dummy programs. A model author never calls this
+// builder directly — they write a manifest or, for a new topology, a layer-shape template.
 // ====================================================================
 
 namespace tapid {

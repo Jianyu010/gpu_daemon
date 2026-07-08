@@ -97,6 +97,13 @@ public:
         const UpdateCoordParamsPayload& payload,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
 
+    // Step 6 dump_config readback (#56): host-side mirror of the accepted
+    // enabled-coordination table. Updated only after all devices ack a coord
+    // control command; read under the same host mutex, so a caller that reads
+    // after a successful enable/disable/update return observes that write.
+    void ReadEnabledCoordSnapshot(EnabledCoordEntry* entries, bool* configured,
+                                  uint32_t max_n) const;
+
     // Read back RuntimeConfig from HBM for a single logical device (test/debug use).
     RuntimeConfig ReadAgentRtCfg(int logical_id) const;
 
@@ -196,6 +203,10 @@ private:
     std::mutex               admission_mutex_;
     std::condition_variable  admission_cv_;
     bool                     input_admission_blocked_{false};
+
+    mutable std::mutex       enabled_coord_mutex_;
+    EnabledCoordEntry        enabled_coord_mirror_[MAX_ENABLED_COORDS]{};
+    bool                     enabled_coord_configured_[MAX_ENABLED_COORDS]{};
 
     std::thread  feeder_thread_;
     std::thread  self_test_thread_;

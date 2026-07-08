@@ -87,7 +87,16 @@ WHEEL_E2E_TARGET := $(BUILD_DIR)/wheel_e2e_test
 # transport-branch probe; payload movement cases land behind the same binary.
 MOVEMENT_E2E_TARGET := $(BUILD_DIR)/movement_e2e_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
+# Phase 5a Step 6 — SDK drop-in + runtime facade gates. The drop-in TUs prove a
+# brand-new developer TU compiles public-header-only and registers into the
+# shared lists; runtime_api_test exercises the TapidRuntime facade end-to-end.
+SDK_DROPIN_LAYER_SHAPE_TEST_TARGET := $(BUILD_DIR)/sdk_dropin_layer_shape_test
+SDK_DROPIN_WORKEROP_TEST_TARGET    := $(BUILD_DIR)/sdk_dropin_workerop_test
+SDK_DROPIN_SOP_TEST_TARGET         := $(BUILD_DIR)/sdk_dropin_sop_test
+SDK_DROPIN_COORD_TEST_TARGET       := $(BUILD_DIR)/sdk_dropin_coord_test
+RUNTIME_API_TEST_TARGET            := $(BUILD_DIR)/runtime_api_test
+
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -103,6 +112,11 @@ sop-test: $(SOP_TEST_TARGET)
 workerop-test: $(WORKEROP_TEST_TARGET)
 wheel-e2e-test: $(WHEEL_E2E_TARGET)
 movement-e2e-test: $(MOVEMENT_E2E_TARGET)
+
+sdk-test: $(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET) $(SDK_DROPIN_WORKEROP_TEST_TARGET) $(SDK_DROPIN_SOP_TEST_TARGET) $(SDK_DROPIN_COORD_TEST_TARGET) $(RUNTIME_API_TEST_TARGET)
+
+sdk-boundary-lint:
+	bash tests/sdk_boundary_lint.sh
 
 test-phase5a-step4p5-source-contracts:
 	bash tests/phase5a_step4p5_source_contracts.sh
@@ -152,6 +166,31 @@ $(WHEEL_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/wheel_e2e_test.c
 # wheel-e2e-test). Trace flag for the boundary-lineage asserts; slab knob for concurrency.
 $(MOVEMENT_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/movement_e2e_test.cu tests/wheel_e2e_sops.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 $^ -o $@
+
+# Phase 5a Step 6 — layer-shape template SDK drop-in (host-only registry; no
+# daemon objects, no GPU launch). Single-shot with the g_layer_shapes[] table
+# owner in src/tapid/. The drop-in TU includes only tapid/layer_shape.cuh.
+$(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET): tests/sdk_dropin_layer_shape_test.cu src/tapid/tapid_layer_shape.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+
+# Phase 5a Step 6 — WorkerOP/SOP/coord drop-in registration smokes. Single-shot
+# with src/registries.cu (Registrar ctor + RegistryList + HostSopFor). No GPU
+# launch; the drop-in TU includes only the matching tapid/*.cuh public header.
+$(SDK_DROPIN_WORKEROP_TEST_TARGET): tests/sdk_dropin_workerop_test.cu src/registries.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+
+$(SDK_DROPIN_SOP_TEST_TARGET): tests/sdk_dropin_sop_test.cu src/registries.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+
+$(SDK_DROPIN_COORD_TEST_TARGET): tests/sdk_dropin_coord_test.cu src/registries.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+
+# Phase 5a Step 6 — runtime facade smoke (full lib + the new facade/table TUs
+# under src/tapid/; excludes main.cu/tapid_main.cu). GPU test: load_model,
+# coord control, dump_config, feed/gather. No public set_program call (D6.7).
+RUNTIME_API_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS) $(SRC_DIR)/tapid/tapid_runtime.cu $(SRC_DIR)/tapid/tapid_layer_shape.cu
+$(RUNTIME_API_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) tests/runtime_api_test.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $^ -o $@
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)

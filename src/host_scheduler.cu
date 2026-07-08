@@ -430,6 +430,17 @@ HostCommandResult HostScheduler::enable_coord(
             final_result = r;
         }
     }
+    if (final_result == HostCommandResult::Ok && payload.slot < MAX_ENABLED_COORDS) {
+        std::lock_guard<std::mutex> lk(enabled_coord_mutex_);
+        EnabledCoordEntry& e = enabled_coord_mirror_[payload.slot];
+        e.condition     = payload.condition;
+        e.raises        = payload.raises;
+        e.urgency_layer = payload.urgency_layer;
+        e.param_slot    = payload.param_slot;
+        e.generation++;
+        e.enabled       = 1u;
+        enabled_coord_configured_[payload.slot] = true;
+    }
     return final_result;
 }
 
@@ -446,6 +457,13 @@ HostCommandResult HostScheduler::disable_coord(
             final_result = r;
         }
     }
+    if (final_result == HostCommandResult::Ok && slot < MAX_ENABLED_COORDS) {
+        std::lock_guard<std::mutex> lk(enabled_coord_mutex_);
+        EnabledCoordEntry& e = enabled_coord_mirror_[slot];
+        e.enabled = 0u;
+        e.generation++;
+        enabled_coord_configured_[slot] = true;
+    }
     return final_result;
 }
 
@@ -461,7 +479,27 @@ HostCommandResult HostScheduler::update_coord_params(
             final_result = r;
         }
     }
+    if (final_result == HostCommandResult::Ok && payload.slot < MAX_ENABLED_COORDS) {
+        std::lock_guard<std::mutex> lk(enabled_coord_mutex_);
+        EnabledCoordEntry& e = enabled_coord_mirror_[payload.slot];
+        e.param_slot = payload.param_slot;
+        e.generation++;
+        enabled_coord_configured_[payload.slot] = true;
+    }
     return final_result;
+}
+
+void HostScheduler::ReadEnabledCoordSnapshot(EnabledCoordEntry* entries, bool* configured,
+                                             uint32_t max_n) const
+{
+    if (entries == nullptr || configured == nullptr) return;
+    const uint32_t n = max_n < (uint32_t)MAX_ENABLED_COORDS
+                           ? max_n : (uint32_t)MAX_ENABLED_COORDS;
+    std::lock_guard<std::mutex> lk(enabled_coord_mutex_);
+    for (uint32_t i = 0u; i < n; i++) {
+        entries[i] = enabled_coord_mirror_[i];
+        configured[i] = enabled_coord_configured_[i];
+    }
 }
 
 RuntimeConfig HostScheduler::ReadAgentRtCfg(int logical_id) const
