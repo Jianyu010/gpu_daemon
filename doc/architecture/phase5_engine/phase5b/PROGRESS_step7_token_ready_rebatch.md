@@ -1,6 +1,7 @@
 # Phase 5b Step 7 PROGRESS - Token-Level Ready Fire and Pre-FFN Re-Batching
 
 **Status:** not started.
+**Primary milestone:** 2026-09-15 GPU N-layer loop.
 
 ## Checklist
 
@@ -23,4 +24,3 @@
 - `include/data_substrate.cuh`
 - `src/scheduler_daemons.cu`
 - `tests/movement_e2e_test.cu`
-

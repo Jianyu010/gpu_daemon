@@ -1,6 +1,7 @@
 # Phase 5b Step 3 PROGRESS - Token Mixer + Dispatch, Simple Path
 
 **Status:** not started.
+**Primary milestone:** 2026-08-31 Qwen3.6 MoE layer GPU correctness.
 
 ## Checklist
 
@@ -24,4 +25,3 @@
 - `include/buffer_types.cuh`
 - `src/scheduler_daemons.cu`
 - `src/kernels/`
-

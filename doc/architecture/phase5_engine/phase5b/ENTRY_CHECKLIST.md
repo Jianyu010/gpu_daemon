@@ -28,23 +28,25 @@ Read [OVERVIEW.md](OVERVIEW.md) first. Step-local `DESIGN`, `IMPLEMENT`, and
 
 ## Milestone Alignment
 
-| Date | Gate |
-| --- | --- |
-| 2026-08-10 | Inference ABI freeze: model manifest, Hugging Face adapter, weight placement, Qwen layer-shape loading, and unsupported-format errors are stable. |
-| 2026-08-31 | Qwen3.6 MoE layer GPU correctness: routed experts, shared expert, regroup, FFN, and recombine match a reference for the prefill text path. |
-| 2026-09-15 | GPU N-layer loop: per-layer dump covers norm, token mixer, MoE, residual, and head under `load_model`/`feed`/`gather`. |
+| Date | Gate | Primary steps |
+| --- | --- | --- |
+| 2026-08-10 | Inference ABI freeze: model manifest, Hugging Face adapter, weight placement, Qwen layer-shape loading, and unsupported-format errors are stable. | Steps 1-2 |
+| 2026-08-31 | Qwen3.6 MoE layer GPU correctness: routed experts, shared expert, regroup, FFN, and recombine match a reference for the prefill text path. | Steps 3-5 |
+| 2026-09-15 | GPU N-layer loop: per-layer dump covers norm, token mixer, MoE, residual, and head under `load_model`/`feed`/`gather`. | Steps 6-9 |
 
-## Step Order
+## Step Order and Milestone Binding
 
-1. [Weight loading and placement](DESIGN_step1_weights_placement.md)
-2. [Pipeline loading](DESIGN_step2_pipeline_loading.md)
-3. [Token mixer plus dispatch, simple conserved-batch path](DESIGN_step3_token_mixer_dispatch_simple.md)
-4. [Expert regroup plus FFN plus contribution dispatch, simple path](DESIGN_step4_expert_regroup_ffn_simple.md)
-5. [Recombine plus regroup before the next token mixer, simple path](DESIGN_step5_recombine_next_mixer_simple.md)
-6. [Coordination OPs and hot-expert help](DESIGN_step6_coord_hot_expert.md)
-7. [Token-level ready fire and pre-FFN re-batching](DESIGN_step7_token_ready_rebatch.md)
-8. [Sequence-level ready fire and pre-attention re-batching](DESIGN_step8_sequence_ready_rebatch.md)
-9. [Final runtime-switch E2E](DESIGN_step9_runtime_switch_e2e.md)
+| Step | Primary milestone | Task |
+| --- | --- | --- |
+| 1 | 2026-08-10 | [Weight loading and placement](DESIGN_step1_weights_placement.md) |
+| 2 | 2026-08-10 | [Pipeline loading](DESIGN_step2_pipeline_loading.md) |
+| 3 | 2026-08-31 | [Token mixer plus dispatch, simple conserved-batch path](DESIGN_step3_token_mixer_dispatch_simple.md) |
+| 4 | 2026-08-31 | [Expert regroup plus FFN plus contribution dispatch, simple path](DESIGN_step4_expert_regroup_ffn_simple.md) |
+| 5 | 2026-08-31 | [Recombine plus regroup before the next token mixer, simple path](DESIGN_step5_recombine_next_mixer_simple.md) |
+| 6 | 2026-09-15 | [Coordination OPs and hot-expert help](DESIGN_step6_coord_hot_expert.md) |
+| 7 | 2026-09-15 | [Token-level ready fire and pre-FFN re-batching](DESIGN_step7_token_ready_rebatch.md) |
+| 8 | 2026-09-15 | [Sequence-level ready fire and pre-attention re-batching](DESIGN_step8_sequence_ready_rebatch.md) |
+| 9 | 2026-09-15 | [Final runtime-switch E2E](DESIGN_step9_runtime_switch_e2e.md) |
 
 ## Carry-Forwards From 5a
 

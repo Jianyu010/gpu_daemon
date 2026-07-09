@@ -1,6 +1,7 @@
 # Phase 5b Step 4 PROGRESS - Expert Regroup + FFN + Contribution Dispatch, Simple Path
 
 **Status:** not started.
+**Primary milestone:** 2026-08-31 Qwen3.6 MoE layer GPU correctness.
 
 ## Checklist
 
@@ -24,4 +25,3 @@
 - `include/buffer_types.cuh`
 - `src/device_agent.cu`
 - `src/kernels/expert_ffn.cu`
-

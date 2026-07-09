@@ -1,6 +1,7 @@
 # Phase 5b Step 9 PROGRESS - Final Runtime-Switch E2E
 
 **Status:** not started.
+**Primary milestone:** 2026-09-15 GPU N-layer loop.
 
 ## Checklist
 
@@ -24,4 +25,3 @@
 - `src/tapid/tapid_runtime.cu`
 - `tests/phase5a_step6p5_full_procedure_test.cu`
 - `tests/movement_e2e_test.cu`
-

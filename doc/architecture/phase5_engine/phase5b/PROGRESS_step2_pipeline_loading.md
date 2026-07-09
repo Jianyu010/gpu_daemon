@@ -1,6 +1,7 @@
 # Phase 5b Step 2 PROGRESS - Pipeline Loading
 
 **Status:** not started.
+**Primary milestone:** 2026-08-10 Inference ABI freeze.
 
 ## Checklist
 
@@ -25,4 +26,3 @@
 - `include/tapid/pipeline.cuh`
 - `include/pipeline_validate.cuh`
 - `include/config.cuh`
-

@@ -1,6 +1,7 @@
 # Phase 5b Step 1 PROGRESS - Weight Loading and Placement
 
 **Status:** not started.
+**Primary milestone:** 2026-08-10 Inference ABI freeze.
 
 ## Checklist
 
@@ -28,4 +29,3 @@
 - `include/buffer_types.cuh` contains the weight and placement substrate types.
 - `include/data_substrate.cuh::ResolveWeight` is the current zero-descriptor
   stub to replace or route through.
-

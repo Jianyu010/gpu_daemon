@@ -1,6 +1,7 @@
 # Phase 5b Step 8 PROGRESS - Sequence-Level Ready Fire and Pre-Attention Re-Batching
 
 **Status:** not started.
+**Primary milestone:** 2026-09-15 GPU N-layer loop.
 
 ## Checklist
 
@@ -23,4 +24,3 @@
 - `include/data_substrate.cuh`
 - `src/scheduler_daemons.cu`
 - `tests/wheel_e2e_test.cu`
-

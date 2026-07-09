@@ -70,17 +70,17 @@ the existing facade real for Qwen.
 
 ## 4. Step Map
 
-| Step | Purpose | Exit gate |
-| --- | --- | --- |
-| 1 | Weight loading and placement | Qwen Hugging Face tensors load into TAPID descriptors; DP/EP and AFD placement manifests validate or fail explicitly. |
-| 2 | Pipeline loading | Qwen text-prefill layer-shape program loads via `load_model`; layer-type pattern is represented without recompilation. |
-| 3 | Token mixer + dispatch, simple path | Norm + token mixer + router/dispatch produce conserved rows and stamped destinations. |
-| 4 | Expert regroup + FFN + contribution dispatch, simple path | Sparse reception rows regroup into dense expert slabs, run FFN, and emit contribution carriers. |
-| 5 | Recombine + next-mixer regroup, simple path | Top-k/shared/residual contributions combine and advance to the next mixer with conserved batch rows. |
-| 6 | Coordination OPs | Hot-expert help is expressed through TAPID coordination SDK and can be enabled/disabled at runtime. |
-| 7 | Token-level re-batching | Pre-FFN token-ready regrouping replaces static conserved-batch assumptions where needed. |
-| 8 | Sequence-level re-batching | Pre-attention sequence-ready fire uses `TokenId.seq_rows` and `ContribCount` to avoid firing partial sequences. |
-| 9 | Runtime-switch E2E | DP/EP and AFD reloads both produce correct output under one running TAPID service. |
+| Step | Primary milestone | Purpose | Exit gate |
+| --- | --- | --- | --- |
+| 1 | 2026-08-10 Inference ABI freeze | Weight loading and placement | Qwen Hugging Face tensors load into TAPID descriptors; DP/EP and AFD placement manifests validate or fail explicitly. |
+| 2 | 2026-08-10 Inference ABI freeze | Pipeline loading | Qwen text-prefill layer-shape program loads via `load_model`; layer-type pattern is represented without recompilation. |
+| 3 | 2026-08-31 Qwen3.6 MoE layer GPU correctness | Token mixer + dispatch, simple path | Norm + token mixer + router/dispatch produce conserved rows and stamped destinations. |
+| 4 | 2026-08-31 Qwen3.6 MoE layer GPU correctness | Expert regroup + FFN + contribution dispatch, simple path | Sparse reception rows regroup into dense expert slabs, run FFN, and emit contribution carriers. |
+| 5 | 2026-08-31 Qwen3.6 MoE layer GPU correctness | Recombine + next-mixer regroup, simple path | Top-k/shared/residual contributions combine and advance to the next mixer with conserved batch rows. |
+| 6 | 2026-09-15 GPU N-layer loop | Coordination OPs | Hot-expert help is expressed through TAPID coordination SDK and can be enabled/disabled at runtime. |
+| 7 | 2026-09-15 GPU N-layer loop | Token-level re-batching | Pre-FFN token-ready regrouping replaces static conserved-batch assumptions where needed. |
+| 8 | 2026-09-15 GPU N-layer loop | Sequence-level re-batching | Pre-attention sequence-ready fire uses `TokenId.seq_rows` and `ContribCount` to avoid firing partial sequences. |
+| 9 | 2026-09-15 GPU N-layer loop | Runtime-switch E2E | DP/EP and AFD reloads both produce correct output under one running TAPID service. |
 
 ## 5. Deployment Profiles
 
@@ -117,4 +117,3 @@ new `feed` calls use the new deployment.
 - Repository files include `model.safetensors.index.json` plus 26 sharded
   safetensors files; Phase 5b loader must use the index rather than assuming
   one monolithic tensor file.
-

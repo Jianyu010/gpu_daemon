@@ -1,6 +1,7 @@
 # Phase 5b Step 6 PROGRESS - Coordination OPs and Hot-Expert Help
 
 **Status:** not started.
+**Primary milestone:** 2026-09-15 GPU N-layer loop.
 
 ## Checklist
 
@@ -24,4 +25,3 @@
 - `src/coordinate_daemons.cu`
 - `tests/coord_registry_test.cu`
 - `tests/sdk_dropin_coord_test.cu`
-

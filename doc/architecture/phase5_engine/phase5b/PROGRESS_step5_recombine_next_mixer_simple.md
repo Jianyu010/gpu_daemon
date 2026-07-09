@@ -1,6 +1,7 @@
 # Phase 5b Step 5 PROGRESS - Recombine + Next-Mixer Regroup, Simple Path
 
 **Status:** not started.
+**Primary milestone:** 2026-08-31 Qwen3.6 MoE layer GPU correctness.
 
 ## Checklist
 
@@ -23,4 +24,3 @@
 - `include/data_substrate.cuh`
 - `include/buffer_types.cuh`
 - `src/scheduler_daemons.cu`
-
