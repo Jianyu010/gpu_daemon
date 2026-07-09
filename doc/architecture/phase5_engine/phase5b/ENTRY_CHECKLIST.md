@@ -60,3 +60,17 @@ Read [OVERVIEW.md](OVERVIEW.md) first. Step-local `DESIGN`, `IMPLEMENT`, and
 - Client seams now belong to Phase 5b: `ContribCount.expected` population,
   Recombine consumers, `valid`-driven sparse reception writers, and ready-fire
   policies. The substrate fields and helper primitives already exist in 5a.
+
+## Open Issue Map
+
+Open GitHub issues carried into Phase 5b, bound to the step that owns them.
+Issues tagged `[core]` are TAPID-core work: land them by the formal
+issue/branch/PR path before the dependent client step claims status.
+
+| Issue | Summary | Owning step | Kind | Notes |
+| --- | --- | --- | --- | --- |
+| #30 | `emit_row` transport port: WriteLocal materialization + WriteRemote inline/staged branches | Step 3 (feeds 4, 9) | core, blocking | Gate-zero prerequisite. `emit_row` is sidecar-mark only today; no payload row is written. Step 3 dispatch cannot fill reception blocks without WriteLocal; the WriteRemote branches enable cross-device dispatch (Step 4) and the fence stress (Step 9). |
+| #46 | Dynamic per-destination row counts + declared zero-row destinations (M3) | Step 7 (zero-row → Step 8) | core, enhancement | The dynamic-count behavior Steps 3-5 intentionally avoid with the simple conserved-batch path. Zero-row/declared-destination support is the Step 8 sequence-ready case. |
+| #32 | Trace ABI: boundary/ready-emit lineage events + cross-device fields | Steps 7-8 (aids 9) | core, test-infra | Adds BoundaryLeave/BoundaryArrive/RemoteTerminal/ReadyEmit events + lineage fields. Backs the Mode T/P and ReadyEmit trace checks in Steps 7-8 and boundary diffing in Step 9. |
+| #57 | Coord-control facade should allocate `CoordSlot` at runtime | Step 6 | facade | Runtime-owned coord-slot allocator over the working caller-supplied-slot path. Ergonomic follow-up, not a correctness blocker. |
+| #40 | Shutdown hangs joining idle-device threads (ActionMonitor never exits) | Watch-only | core, latent | Teardown-robustness fix merged (two-phase Stop-before-join fan-out + MoveIn CV wake, locked by `tests/phase4b_shutdown_contracts.sh`). Kept on watch, NOT closed: the intermittent hang was never reproduced RED on old code, so causation is inferred, not confirmed. Keep wrapping multi-device runs in a `timeout` + log-parse; if a hang recurs under Step 9 multi-device traffic, reopen with the live repro. Do not gate a correctness step on it. |

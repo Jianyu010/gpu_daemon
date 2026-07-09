@@ -9,6 +9,13 @@
   Qwen token-ready regroup is not implemented.
 - `RuntimeConfig::SchedMode` supports T/L/P modes; Mode P is intended for
   pipelined boundary behavior.
+- Issue #46 (core, enhancement) owns the dynamic-count substrate this step
+  needs: dynamic per-destination row counts and the retained-window semantics
+  under variable fan-out. Steps 3-5 deliberately used the static conserved-batch
+  path to avoid it. Land #46 before the dynamic windowed SOP claims status; the
+  declared zero-row-destination half of #46 is a Step 8 dependency, not Step 7.
+- Issue #32 (core, test-infra) adds the Mode T/P and ReadyEmit trace events the
+  step's trace check depends on.
 
 ## Coding Strategy
 

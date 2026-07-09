@@ -4,6 +4,12 @@
 
 - `include/tapid/worker_op.cuh::TileCtx` already exposes inputs, weights,
   output refs, route sidecars, token sidecars, `valid`, and `emit_row`.
+- Issue #30 (core, blocking) is a gate-zero prerequisite: `emit_row(dst_ref,
+  row, route)` currently marks `DestRoute` + `valid[]` only and never writes the
+  payload row into the pre-claimed reception block. The WriteLocal branch must
+  land before single-device dispatch is verifiable; the WriteRemote
+  inline/staged branches gate cross-device dispatch (Step 4) and fence stress
+  (Step 9). Land #30 by PR before claiming Step 3 status.
 - `ScoreBoard.recv_refs[]` and `recv_blocks[]` exist in `include/buffer_types.cuh`.
 - `src/scheduler_daemons.cu` contains destination-table and receive-ring logic
   used by the current movement tests.
@@ -50,7 +56,7 @@
   decision or a core PR rather than casting arbitrary integers to `FuncType`.
 - If `BulkByDevice` transport lacks a production path for this SOP, keep the
   client branch blocked and issue a core transport bug rather than embedding
-  dispatch into a Qwen kernel.
+  dispatch into a Qwen kernel. Issue #30 is the known transport-port gap here.
 - If Qwen linear attention is too large for the first slice, the step may
   initially gate `full_attention` layers only, but `linear_attention` must fail
   as unsupported rather than run the wrong node.

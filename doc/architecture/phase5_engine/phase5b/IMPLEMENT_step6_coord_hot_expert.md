@@ -10,6 +10,11 @@
   policy, and direct transport paths.
 - `ExpertLocationMap`, `ResourceSlot`, and swap-expert structures exist in
   substrate vocabulary.
+- The coord-control facade is caller-supplied-slot today: `enable_coord`
+  consumes `EnableCoordPayload::slot`, and `disable_coord`/`update_coord_params`
+  reuse it. Issue #57 tracks promoting this to a runtime-allocated `CoordSlot`
+  handle. Not a correctness blocker; the caller-supplied path works for the Step
+  6 gate, so #57 is a facade follow-up, not a Step 6 exit dependency.
 
 ## Coding Strategy
 

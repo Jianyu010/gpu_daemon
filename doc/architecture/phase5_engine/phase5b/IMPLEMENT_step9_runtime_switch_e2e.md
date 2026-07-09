@@ -8,6 +8,14 @@
 - Cross-device movement has raw tests; Phase 5b must prove it through the
   runtime facade and Qwen vocabulary.
 - Fence stress under real MoE traffic is not yet a closed gate.
+- Issue #40 (core, latent) is a watch-only hazard, not a Step 9 deliverable.
+  A teardown-robustness fix merged (two-phase Stop-before-join fan-out + MoveIn
+  CV wake, regression-guarded by `tests/phase4b_shutdown_contracts.sh`), but the
+  original intermittent hang was never reproduced RED on old code, so the fix is
+  plausible-cause, not confirmed-root-cause. Keep wrapping every multi-device
+  E2E run in a `timeout` and parse logs rather than trusting exit codes. If a
+  shutdown hang recurs under real multi-device MoE traffic here, capture the live
+  repro and reopen #40; do not gate Step 9 closure on it.
 
 ## Coding Strategy
 

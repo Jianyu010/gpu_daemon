@@ -8,6 +8,13 @@
 - `SubstrateContribReady` provides per-row readiness.
 - Test-oriented combine-window code exists in `src/scheduler_daemons.cu`; the
   Qwen path must turn the behavior into registered SOP policy.
+- Issue #46 (core, enhancement): the declared zero-row-destination half of #46
+  belongs here. A sequence that routes nothing to a destination must be
+  representable as `expected == finished == 0` without a physical landed block,
+  so sequence-ready gating does not wait on a destination that will never land.
+- Issue #32 (core, test-infra) provides the BoundaryLeave/BoundaryArrive/
+  RemoteTerminal/ReadyEmit lineage events backing this step's `ReadyEmit` trace
+  check.
 
 ## Coding Strategy
 
