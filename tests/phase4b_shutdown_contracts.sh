@@ -24,6 +24,24 @@ awk '
   }
 ' src/host_scheduler.cu
 
+awk '
+  /void DeviceAgent::StopAllThreads\(\)/ { in_stop_all = 1 }
+  /void DeviceAgent::CreateExperts\(\)/ { in_stop_all = 0 }
+  in_stop_all && /feed_stop_ = true/ && !feed_stop { feed_stop = NR }
+  in_stop_all && /token_queue_cv_\.notify_all\(\)/ && !wake { wake = NR }
+  in_stop_all && /\.join\(\)/ && !join { join = NR }
+  END {
+    if (!feed_stop || !wake || !join) {
+      print "StopAllThreads must publish MoveIn stop state, wake it, then join threads" > "/dev/stderr"
+      exit 1
+    }
+    if (!(feed_stop < wake && wake < join)) {
+      print "StopAllThreads must wake MoveIn before joining any thread" > "/dev/stderr"
+      exit 1
+    }
+  }
+' src/device_agent.cu
+
 if ! grep -qF 'while (ShouldRun() && n_retry <= retry_limit)' src/workers.cu; then
     echo "worker queue retry waits must observe ShouldRun() before shutdown" >&2
     exit 1
