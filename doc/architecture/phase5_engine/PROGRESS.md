@@ -7,7 +7,7 @@ Qwen3.5-122B-A10B (main). Block-by-block; each block testable before the next.
 
 | Sub-phase | Scope | State |
 |-----------|-------|-------|
-| 5a | Runtime spine (DataBlock, Pipeline, SOP, WorkerOp ABI, RequestOP/GrantOP, SDK/API) plus close-out test/docs | **runtime spine complete; Step 6.5 thorough-test docs in prep** |
+| 5a | Runtime spine (DataBlock, Pipeline, SOP, WorkerOp ABI, RequestOP/GrantOP, SDK/API) plus close-out test/docs | **runtime spine complete; Step 6.5 local-flavor source/build verified; GPU run pending a free L20X-4 window** |
 | 5b | Attention / MoE realization work on top of the 5a substrate | not started |
 | 5c | Precision (FP32→BF16/FP16) | not started |
 
@@ -25,7 +25,7 @@ Detail per step in `phase5a/PROGRESS_step<N>_*.md`.
 | 4.5 | Two-wheel E2E + movement gate-zero | 4 | GPU-verified; see `phase5a/PROGRESS_step4p5_two_wheel_e2e.md` |
 | 5 | RequestOP + GrantOP (control-plane registries) | 4 | landed; see `phase5a/PROGRESS_step5_coordop.md` |
 | 6 | SDKs and APIs | 3, 4, 5 | source-landed in current checkout; see `phase5a/PROGRESS_step6_sdk_n_apis.md` |
-| 6.5 | Thorough SDK + runtime test procedure | 1-6 | docs in prep; implementation not started |
+| 6.5 | Thorough SDK + runtime test procedure | 1-6 | implementation landed for local-flavor first slice; source/docker/remote build verified; GPU T3/T5/T6 pending L20X-4 memory window |
 | ~~7~~ | ~~Channel~~ → **dissolved** (2026-06-26) | — | `PeerWrite` primitive → Step-5 revision (substrate-owned); demo → 5a freeze gate. See [phase5a/DESIGN_step7_channel.md](phase5a/DESIGN_step7_channel.md) |
 | ~~8~~ | ~~Dispatch / Aggregate / Combine~~ → **moved to 5b** (2026-06-26) | frozen 5a | [phase5b/DESIGN_moe_dispatch_combine.md](phase5b/DESIGN_moe_dispatch_combine.md) |
 
@@ -45,11 +45,9 @@ status index only.)
 
 ## Next action
 
-Finish Step 6.5 doc prep and then implement the thorough-test procedure:
+Run the Step 6.5 GPU procedure when L20X-4 has a free 3-GPU memory window, then close the remaining follow-up slices:
 
-- developer SDK-only kernel directory;
-- integrated model-like pipeline test;
-- runtime-user `load_model` / `feed` / `gather` flow;
-- harness-only trace/coordination diagnostics;
-- deterministic weight test-path exemption recorded explicitly;
-- official TAPID tutorial/reference backlog fed by Step-6.5 firsthand evidence.
+- T3 local inference, T5 coordination+inference, and T6 stream/perf GPU assertions;
+- T4 cross-device `load_model` / `feed` / `gather` flavor;
+- deferred `WeightedProject` / `WeightPool` and `SOP_PINNED_MULTI_FIRING` coverage;
+- official TAPID tutorial/reference backlog fed by verified Step-6.5 workflow evidence.

@@ -95,8 +95,15 @@ SDK_DROPIN_WORKEROP_TEST_TARGET    := $(BUILD_DIR)/sdk_dropin_workerop_test
 SDK_DROPIN_SOP_TEST_TARGET         := $(BUILD_DIR)/sdk_dropin_sop_test
 SDK_DROPIN_COORD_TEST_TARGET       := $(BUILD_DIR)/sdk_dropin_coord_test
 RUNTIME_API_TEST_TARGET            := $(BUILD_DIR)/runtime_api_test
+# Step 6.5 target + developer-TU list (defined early so the phony alias below
+# resolves; the build rule lives further down with the other single-shot rules).
+STEP6P5_KERNEL_SRCS := tests/phase5a_step6p5_kernels/step6p5_workerops.cu \
+                       tests/phase5a_step6p5_kernels/step6p5_sops.cu \
+                       tests/phase5a_step6p5_kernels/step6p5_coord.cu \
+                       tests/phase5a_step6p5_kernels/step6p5_layer_shape.cu
+STEP6P5_TEST_TARGET := $(BUILD_DIR)/phase5a_step6p5_full_procedure_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test test-phase5a-step6p5-source-contracts
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -115,6 +122,8 @@ movement-e2e-test: $(MOVEMENT_E2E_TARGET)
 
 sdk-test: $(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET) $(SDK_DROPIN_WORKEROP_TEST_TARGET) $(SDK_DROPIN_SOP_TEST_TARGET) $(SDK_DROPIN_COORD_TEST_TARGET) $(RUNTIME_API_TEST_TARGET)
 
+phase5a-step6p5-test: $(STEP6P5_TEST_TARGET)
+
 sdk-boundary-lint:
 	bash tests/sdk_boundary_lint.sh
 
@@ -123,6 +132,9 @@ test-phase5a-step4p5-source-contracts:
 
 test-phase5a-step5-source-contracts:
 	bash tests/phase5a_step5_source_contracts.sh
+
+test-phase5a-step6p5-source-contracts:
+	bash tests/phase5a_step6p5_source_contracts.sh
 
 # Single-shot build with the test flag: nvcc compiles + device-links all sources in one
 # invocation (-rdc=true), keeping flagged objects out of build/ so other targets are unaffected.
@@ -191,6 +203,17 @@ $(SDK_DROPIN_COORD_TEST_TARGET): tests/sdk_dropin_coord_test.cu src/registries.c
 RUNTIME_API_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS) $(SRC_DIR)/tapid/tapid_runtime.cu $(SRC_DIR)/tapid/tapid_layer_shape.cu
 $(RUNTIME_API_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) tests/runtime_api_test.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+
+# Phase 5a Step 6.5 — thorough SDK + runtime procedure (DESIGN_step6p5). Single-shot
+# with the full lib (excludes main.cu/tapid_main.cu) + the tapid facade/table TUs
+# + the SDK-only developer directory (workerops/sops/coord/layer_shape). Built with
+# the trace flag (harness-only boundary/coord diagnostics), the work-slab knob
+# (>= 2 concurrent batch reservations), and the test-coord flag (DirectWriteIntent
+# cookie/counter witness + the test injection path that fires the developer
+# protocols). GPU test: load_model, feed/gather with CPU oracle, coordination
+# control + injection, perf guard.
+$(STEP6P5_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(STEP6P5_KERNEL_SRCS) tests/phase5a_step6p5_full_procedure_test.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 -DTAPID_TEST_COORD $^ -o $@
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
