@@ -75,12 +75,11 @@ __device__ bool DeviceTagBody(tapid::TileCtx& ctx) {
     return true;
 }
 
-// CombineBySeq: out = in0 + in1. Binary sum of two arriving contributions over
-// the GatherByKeyWindow source set (DESIGN_step6p5 §2 D2 "CombineBySeq"). The
-// local flavor has k=1 contributor; the core's window-consume path stores the
-// single arrival (kv_loc==0) and this body adds the second (kv_loc==1) — for k=1
-// the second never arrives, so this body's branch reduces to a store. The
-// runtime guarantees in0/in1 are valid for the SOP's declared expected_static.
+// CombineBySeq: out = in0 + in1 (binary sum when 2 contributors arrive; falls
+// back to out = in0 when n_in < 2). The local flavor registers this body with
+// UNARY_ROW + expected_static=1, so the gather gathers one source and the body
+// reduces to a passthrough (out = in0). The cross-device follow-up slice will
+// register a separate BINARY_ROW combine op with expected_static = N_DEVICES.
 __device__ bool CombineBySeqBody(tapid::TileCtx& ctx) {
     const uint32_t nr = ctx.row_end - ctx.row_beg;
     const uint32_t nc = ctx.col_end - ctx.col_beg;
@@ -123,6 +122,6 @@ REGISTER_WORKER_OP(step6p5_route_by_seq, step6p5_ids::FnRouteBySeq,
 REGISTER_WORKER_OP(step6p5_device_tag, step6p5_ids::FnDeviceTag,
                    DeviceTagBody, step6p5_params::UNARY_ROW);
 REGISTER_WORKER_OP(step6p5_combine_by_seq, step6p5_ids::FnCombineBySeq,
-                   CombineBySeqBody, step6p5_params::BINARY_ROW);
+                   CombineBySeqBody, step6p5_params::UNARY_ROW);
 REGISTER_WORKER_OP(step6p5_terminal_pass, step6p5_ids::FnTerminalPass,
                    TerminalPassBody, step6p5_params::UNARY_TILELOCAL);

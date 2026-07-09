@@ -136,7 +136,10 @@ int main(int argc, char** argv)
            find_vocab(d0, "HostSignal", SignalStep6p5, "step6p5_hsig"));
     report("T1 layer-shape template 'step6p5_pipeline' present",
            find_template(d0, "step6p5_pipeline"));
-    report("T1 dump_config runtime config read (scheduler launched)", d0.runtime_read_ok);
+    // dump_config's runtime-read guard is off until load_model/feed sets
+    // runtime_ready_ (TapidRuntime cannot know Initialize happened otherwise).
+    // T2 asserts the post-load read; T1 only asserts the pre-load guard holds.
+    report("T1 dump_config runtime-read guard holds pre-load", !d0.runtime_read_ok);
 
     // ---- T2: runtime load (layer-shape-derived chain; no set_program call) ----
     Step6p5Params params{1u << 0, 1u};   // local flavor: mask = dev0, 1 contributor
@@ -201,6 +204,11 @@ int main(int argc, char** argv)
 
         // Inject one persistent request on dev0; the provider (a peer device)
         // claims it and the direct-transport seam runs.
+        constexpr uint32_t kDirectCookie = 0x00D12EC7u;
+        CoordRequestQueue pre_persistent{};
+        scheduler.ReadAgentCRQ(0, pre_persistent);
+        const uint32_t persistent_slot =
+            pre_persistent.tail.load(cuda::memory_order_relaxed) % CR_QUEUE_CAPACITY;
         const uint32_t dc_before = direct_count_sum(scheduler);
         scheduler.InjectTestCoord(0, CoordPersistent, 0xAAu);
         bool dc_advanced = false;
@@ -210,10 +218,14 @@ int main(int argc, char** argv)
         }
         report("T5 persistent DirectWriteIntent counter advanced (FencedPeerStore seam)", dc_advanced);
 
-        // The request reaches CR_FULFILLED (persistent end state; harness-only).
-        int32_t slot = step6p5::wait_crq_status(scheduler, 0, CoordPersistent,
-                                                CR_FULFILLED, std::chrono::milliseconds(5000));
-        report("T5 persistent request reached CR_FULFILLED", slot >= 0);
+        // Terminal CRQ status is intentionally not the witness here: the request
+        // can be fulfilled, idle-retracted, then cleaned before a host poll sees
+        // CR_FULFILLED/CR_CANCELED. The stable requester-side proof is the
+        // DirectWriteIntent cookie written into the captured injection slot.
+        const bool cookie_ok = step6p5::wait_crq_user_word(
+            scheduler, 0, persistent_slot, /*word=*/1u, kDirectCookie,
+            std::chrono::milliseconds(5000));
+        report("T5 persistent DirectWriteIntent cookie landed in requester CRQ", cookie_ok);
 
         // Inference still completes beside coordination.
         std::vector<float> in(step6p5_params::kCols, 1.0f);

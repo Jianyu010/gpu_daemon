@@ -220,6 +220,47 @@ inline int32_t wait_crq_status(HostScheduler& sched, int dev, CoordType type,
     return -1;
 }
 
+// Poll one known CRQ slot until a user[] word matches. The direct-transport
+// marker is more stable than terminal status: CoordRequestCleaner may clear
+// CR_FULFILLED/CR_CANCELED before the host poll observes it, but it does not
+// clear the DirectWriteIntent cookie written into user[1].
+inline bool wait_crq_user_word(HostScheduler& sched, int dev, uint32_t slot,
+                               uint32_t word, uint32_t want,
+                               std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        CoordRequestQueue crq{};
+        sched.ReadAgentCRQ(dev, crq);
+        const CoordRequest& r = crq.slots[slot % CR_QUEUE_CAPACITY];
+        if (word < COORD_USER_WORDS && r.user[word] == want) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    CoordRequestQueue crq{};
+    sched.ReadAgentCRQ(dev, crq);
+    const uint32_t slot_idx = (uint32_t)(slot % CR_QUEUE_CAPACITY);
+    const CoordRequest& r = crq.slots[slot_idx];
+    const CoordStatus st = r.status.load(cuda::memory_order_acquire);
+    std::printf("    [debug] wait_crq_user_word timeout "
+                "(dev=%d slot=%u word=%u want=0x%08x) "
+                "status=%u type=%u gen=%u req_dev=%u provider=%u grant_slot=%u "
+                "user0=0x%08x user1=0x%08x head=%u tail=%u count=%u\n",
+                dev, slot_idx, word, want,
+                (uint32_t)st, (uint32_t)r.type, r.generation,
+                r.requester_device_id, r.provider_device_id, r.grant_slot_idx,
+                r.user[0], r.user[1],
+                crq.head.load(cuda::memory_order_relaxed),
+                crq.tail.load(cuda::memory_order_relaxed),
+                crq.count.load(cuda::memory_order_relaxed));
+    if (word >= COORD_USER_WORDS) {
+        std::printf("    [debug] requested user word %u >= COORD_USER_WORDS %u\n",
+                    word, (uint32_t)COORD_USER_WORDS);
+    }
+    return false;
+}
+
 inline bool coord_direct_count_advanced(HostScheduler& sched, int dev,
                                         uint32_t baseline) {
     const RuntimeConfig rtc = sched.ReadAgentRtCfg(dev);

@@ -19,9 +19,9 @@
 // BlockClass 0-2 / FuncType 0-9) and the production coordination vocabulary
 // (CoordType::ExpertShare=0, ConditionType::ExpertHotspot=0,
 // SignalId::ExpertShareDma=0). The Step-6.5 range starts at 0x28 (40) for node
-// kinds, 30 for WorkerOPs, and 21 for coordination — all below their config
-// caps (MAX_BLOCK_CLASS=64, FuncType uint8, MAX_COORD_TYPE=32,
-// MAX_CONDITION_TYPE=32, MAX_HOST_SIGNAL=16).
+// kinds, 20 for WorkerOPs (bounded by MAX_WORKER_OP=32), and 21 for
+// coordination — all below their config caps (MAX_BLOCK_CLASS=64,
+// MAX_WORKER_OP=32, MAX_COORD_TYPE=32, MAX_CONDITION_TYPE=32, MAX_HOST_SIGNAL=16).
 //
 // Bring-up scoping (recorded in PROGRESS_step6p5):
 //  - The first landing ships a LOCAL pipeline flavor (route mask = 1<<0; one
@@ -94,11 +94,14 @@ constexpr BlockClass Combine      = (BlockClass)44;  // per-sequence sum combine
 constexpr BlockClass Terminal     = (BlockClass)45;  // terminal pass-through (load_model appends)
 
 // ---- WorkerOP ids (FuncType) ----
-constexpr FuncType FnAffineExact  = (FuncType)30;    // out = 3*in + (stage_idx+1)
-constexpr FuncType FnRouteBySeq   = (FuncType)31;    // masked BulkByDevice row emit
-constexpr FuncType FnDeviceTag    = (FuncType)32;    // out = in + 1000*(device_id+1)
-constexpr FuncType FnCombineBySeq = (FuncType)33;    // out = in0 + in1 (binary sum)
-constexpr FuncType FnTerminalPass = (FuncType)34;    // out = in + 1
+// Bounded by MAX_WORKER_OP = 32 (config.cuh), so the Step-6.5 range stays in
+// 20-29: clear of the in-tree builtins (0-9) and the Step-4.5 wheel_e2e
+// vocabulary (10-18, not linked into this binary but reserved for safety).
+constexpr FuncType FnAffineExact  = (FuncType)20;    // out = 3*in + (stage_idx+1)
+constexpr FuncType FnRouteBySeq   = (FuncType)21;    // masked BulkByDevice row emit
+constexpr FuncType FnDeviceTag    = (FuncType)22;    // out = in + 1000*(device_id+1)
+constexpr FuncType FnCombineBySeq = (FuncType)23;    // out = in0 + in1 (binary sum)
+constexpr FuncType FnTerminalPass = (FuncType)24;    // out = in + 1
 
 // ---- Coordination vocabulary ----
 constexpr ConditionType CondPersistent = (ConditionType)21;  // persistent DirectWriteIntent protocol

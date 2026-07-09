@@ -66,15 +66,16 @@ subtest.
 The current implementation is a local-flavor first slice, not the final Step-6.5 closure. It landed the
 developer SDK directory, the integrated `phase5a_step6p5_full_procedure_test` binary, the Makefile/source
 targets, and the `TapidRuntime` operator path for `load_model` / `feed` / `gather` / coordination control.
-Source contracts, Docker CUDA 12.3 full-binary compilation, and the remote L20X-4 CUDA 13.0 build pass. The
-GPU run is blocked by tenant memory pressure on L20X-4.
+Source contracts, Docker CUDA 12.3 full-binary compilation, the remote L20X-4 CUDA 13.0 build, and the
+L20X-4 3-GPU run pass. The GPU run reports 30 passed, 0 failed for the local-flavor slice.
 
 This slice intentionally records these gaps instead of weakening DESIGN:
 
 - `WeightedProject` / `WeightSource::DenseWeight` is deferred to Phase 5.2 with checkpoint/tensor loading.
 - `SOP_PINNED_MULTI_FIRING` is deferred with existing Step-3 `sop_test` coverage cited.
-- Cross-device Step-6.5 T4 remains a follow-up flavor; the landed flavor uses route mask `1<<0` and one
-  contributing device while existing `movement_e2e_test` remains the current cross-device evidence.
+- Cross-device Step-6.5 T4 remains a follow-up flavor; the landed flavor uses route mask `1<<0`, one
+  contributing device, and `UNARY_ROW` local combine while existing `movement_e2e_test` remains the current
+  cross-device evidence.
 - The one-shot host-signal DMA path is not driven by this slice; the registered Immediate handler is probed
   through `HostScheduler::TriggerHostSignalProbe`, while `coord_registry_test` remains the DMA-path evidence.
 
