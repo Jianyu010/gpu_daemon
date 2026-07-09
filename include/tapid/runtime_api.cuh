@@ -52,13 +52,13 @@ struct LayerShapeRef {
 };
 
 // ModelManifest — load_model input. 5a-slice fields: layer_shapes + placement
-// + terminal_kind. checkpoint / tensor_map are reserved for the 5.2
+// + terminal_kind. checkpoint / tensor_map are reserved for the Phase 5b
 // tensor-naming adapter + weight loader (DESIGN §3.1); they are accepted but
 // unused in this slice (weight loading is not yet wired). A model with a
 // genuinely new per-layer topology needs a new registered layer-shape template
 // (§2.6), not a manifest field.
 struct ModelManifest {
-    const char*     checkpoint;       // 5a: unused (weight loader lands in Phase 5.2)
+    const char*     checkpoint;       // 5a: unused (weight loader lands in Phase 5b)
     const char*     tensor_map;       // 5a: unused (tensor-naming adapter, §3.1/D6.9)
     LayerShapeRef*  layer_shapes;     // array of n_layer_shapes entries
     uint32_t        n_layer_shapes;

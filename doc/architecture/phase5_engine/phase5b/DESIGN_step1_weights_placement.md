@@ -15,7 +15,10 @@ In scope:
   metadata;
 - map tensor names into typed `WeightRef` and `TensorDesc` entries;
 - allocate/copy weights into per-device `WeightPool` storage;
-- represent dense, routed expert, and shared expert placement;
+- represent embedding, dense, routed expert, shared expert, final norm, and
+  `lm_head` placement;
+- validate `tie_word_embeddings`; when false, `lm_head` is a separate required
+  tensor rather than an alias of `embed_tokens`;
 - report unsupported model-format, dtype, tensor, layer type, and placement
   choices explicitly;
 - provide a small real-weight correctness gate before any large layer is run.
@@ -64,7 +67,9 @@ Placement is input data to `load_model`, not kernel code:
 - AFD: token-mixer devices and FFN devices are distinct groups; boundary refs
   and weight ownership change, but WorkerOP bodies do not.
 - Placement validation must check device count, expert coverage, tensor
-  coverage, and capacity before any program install.
+  coverage, endpoint tensor coverage, and capacity before any program install.
+  Full-checkpoint capacity is part of the exit gate; tiny fixture success does
+  not prove that Qwen3.6 placement is viable.
 
 ## Verification
 
@@ -72,9 +77,10 @@ The exit proof is deliberately narrow:
 
 - load a tiny subset of real Qwen tensors from the real safetensors index;
 - verify dtype, shape, byte size, and tensor-name mapping against `config.json`;
+- verify `embed_tokens`, final norm, and `lm_head` coverage from the real index
+  or from a fixture that preserves those names;
 - copy one dense or expert matrix into `WeightPool`;
 - resolve it through `WeightRef -> TensorDesc`;
 - run a single GEMM/FFN WorkerOP against a CPU/Hugging Face reference using the
   loaded tensor;
 - assert unsupported paths fail explicitly.
-

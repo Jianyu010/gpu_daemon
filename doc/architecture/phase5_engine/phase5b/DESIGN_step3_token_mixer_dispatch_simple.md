@@ -17,7 +17,8 @@ In scope:
   `full_attention` layers;
 - Qwen linear-attention mixer path as a sibling WorkerOP/SOP for
   `linear_attention` layers;
-- router/top-k output for MoE;
+- router/top-k output for MoE, including Qwen selection and weighting
+  semantics;
 - `BulkByDevice` dispatch into JobIssuer-stamped `ScoreBoard.recv_refs[]`;
 - `DestRoute`, `TokenId`, `ContribCount.expected`, and `valid` sidecar writes
   where needed by downstream steps.
@@ -51,6 +52,23 @@ For Qwen3.6, "token mixer" is deliberately broader than "FlashAttn":
 layers use a separate Gated-DeltaNet/linear-attention path. The layer-shape
 template from Step 2 chooses the node kind per layer.
 
+Correctness cautions:
+
+- Full attention must include QK-norm: apply RMSNorm to query and key per head
+  before RoPE.
+- Full attention must consume `position_ids`, apply RoPE with the config
+  parameters, and use a causal prefill mask. If a full-attention layer declares
+  sliding-window behavior, that mask variant must be represented explicitly.
+- Linear attention has its own positional/state handling. Do not route it
+  through the full-attention RoPE path just to reuse a kernel.
+- Router selection and weights must follow Qwen semantics: `norm_topk_prob`
+  renormalizes selected weights when enabled; `routed_scaling_factor` applies to
+  routed expert weights; and `e_score_correction_bias` participates in expert
+  selection but must not be treated as the gate weight itself.
+- Gated-DeltaNet/linear-attention prefill is the top Step 3 kernel risk. A
+  materialized or chunked reference implementation is acceptable for the first
+  correctness gate before a fused production WorkerOP lands.
+
 ## Verification
 
 Exit proof:
@@ -59,8 +77,9 @@ Exit proof:
   tolerance for small prefill batches;
 - router/top-k ids and weights match reference output for the same hidden
   states;
+- per-layer and cumulative tolerance budgets are recorded for bf16 TAPID output
+  compared against fp32-aware reference accumulation;
 - dispatch writes every routed row exactly once per selected expert;
 - `valid` marks only occupied reception rows;
 - `DestRoute` and `TokenId` survive the hop;
 - no worker claims output blocks dynamically.
-

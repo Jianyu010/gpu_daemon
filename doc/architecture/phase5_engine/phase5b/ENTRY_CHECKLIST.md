@@ -30,7 +30,7 @@ Read [OVERVIEW.md](OVERVIEW.md) first. Step-local `DESIGN`, `IMPLEMENT`, and
 
 | Date | Gate | Primary steps |
 | --- | --- | --- |
-| 2026-08-10 | Inference ABI freeze: model manifest, Hugging Face adapter, weight placement, Qwen layer-shape loading, and unsupported-format errors are stable. | Steps 1-2 |
+| 2026-08-10 | Inference ABI freeze: model manifest, Hugging Face adapter, weight placement, Qwen layer-shape loading, and unsupported-format errors are stable. | Steps 0-2 |
 | 2026-08-31 | Qwen3.6 MoE layer GPU correctness: routed experts, shared expert, regroup, FFN, and recombine match a reference for the prefill text path. | Steps 3-5 |
 | 2026-09-15 | GPU N-layer loop: per-layer dump covers norm, token mixer, MoE, residual, and head under `load_model`/`feed`/`gather`. | Steps 6-9 |
 
@@ -38,6 +38,7 @@ Read [OVERVIEW.md](OVERVIEW.md) first. Step-local `DESIGN`, `IMPLEMENT`, and
 
 | Step | Primary milestone | Task |
 | --- | --- | --- |
+| 0 | 2026-08-10 | Reference harness and dump schema, defined in [OVERVIEW.md](OVERVIEW.md#4-step-0-reference-harness) |
 | 1 | 2026-08-10 | [Weight loading and placement](DESIGN_step1_weights_placement.md) |
 | 2 | 2026-08-10 | [Pipeline loading](DESIGN_step2_pipeline_loading.md) |
 | 3 | 2026-08-31 | [Token mixer plus dispatch, simple conserved-batch path](DESIGN_step3_token_mixer_dispatch_simple.md) |

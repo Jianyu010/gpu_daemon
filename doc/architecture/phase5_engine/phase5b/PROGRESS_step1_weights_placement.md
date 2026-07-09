@@ -8,12 +8,16 @@
 - [ ] Add model-format tag and explicit unsupported-format result.
 - [ ] Parse Hugging Face Qwen3.6 `config.json` into text-prefill topology
       params.
+- [ ] Validate `tie_word_embeddings` and require separate `lm_head` tensors
+      when the config is untied.
 - [ ] Parse `model.safetensors.index.json` and tensor headers.
 - [ ] Map Qwen tensor names to `WeightRef` roles for dense, expert, shared
-      expert, norm, and head tensors.
+      expert, norm, `embed_tokens`, and head tensors.
 - [ ] Validate dtype, shape, tensor coverage, and layer coverage.
 - [ ] Define DP-attn+EP-FFN placement data and capacity checks.
 - [ ] Define AFD placement data and capacity checks.
+- [ ] Validate full-checkpoint placement capacity, not only tiny fixture
+      capacity.
 - [ ] Allocate/fill per-device `WeightPool` and descriptor tables.
 - [ ] Implement real `ResolveWeight(WeightRef)` descriptor lookup.
 - [ ] Keep synthetic expert weights visibly test-only.

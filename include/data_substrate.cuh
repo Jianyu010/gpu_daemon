@@ -317,11 +317,11 @@ __device__ inline ContribCount* ResolvePeerWorkContrib(BlockRef ref)
 }
 
 // Weight resolver contract (§3e, D1.9). Stub in Step 1 — the loader/manifest fills the real
-// WeightPool + TensorDesc map in Phase 5.2. Returns a zeroed desc until then.
+// WeightPool + TensorDesc map in Phase 5b. Returns a zeroed desc until then.
 __device__ inline TensorDesc ResolveWeight(WeightRef /*ref*/)
 {
     TensorDesc d{};
-    return d;   // Phase 5.2: manifest-backed WeightRef -> TensorDesc resolution.
+    return d;   // Phase 5b: manifest-backed WeightRef -> TensorDesc resolution.
 }
 #endif // __CUDACC__
 

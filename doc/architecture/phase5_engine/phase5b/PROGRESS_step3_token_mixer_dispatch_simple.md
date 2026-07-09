@@ -10,6 +10,10 @@
 - [ ] Register RouterTopK WorkerOP.
 - [ ] Register FullAttentionPrefill WorkerOP.
 - [ ] Register LinearAttentionPrefill WorkerOP or explicit unsupported gate.
+- [ ] Implement full-attention QK-norm, RoPE/`position_ids`, and causal or
+      sliding-window mask semantics.
+- [ ] Implement router `norm_topk_prob`, `routed_scaling_factor`, and
+      `e_score_correction_bias` semantics.
 - [ ] Add SOP for full-attention layer mixer + dispatch.
 - [ ] Add SOP for linear-attention layer mixer + dispatch.
 - [ ] Stamp `DestRoute`, `TokenId`, `valid`, and contribution expectation data.

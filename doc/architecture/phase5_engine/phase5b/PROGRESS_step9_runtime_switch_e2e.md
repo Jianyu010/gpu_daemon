@@ -13,6 +13,7 @@
 - [ ] Prove DP/EP -> AFD reload without service restart.
 - [ ] Prove AFD -> DP/EP reload without service restart.
 - [ ] Add per-layer dump artifacts.
+- [ ] Gather all-position hidden states/logits and last-token logits.
 - [ ] Compare final logits/head output against reference.
 - [ ] Run real MoE all-to-all fence stress.
 - [ ] Add source-contract check forbidding raw `set_program` in Qwen E2E.

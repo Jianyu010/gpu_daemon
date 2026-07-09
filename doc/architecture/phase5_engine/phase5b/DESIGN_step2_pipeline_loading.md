@@ -32,10 +32,11 @@ The pipeline loader has two responsibilities:
 2. install an executable TAPID program through the existing load path.
 
 The current `LayerShapeRef {shape, count, params}` model handles repeated
-identical fragments. Qwen3.6 needs a pattern: its text config alternates three
-linear-attention layers followed by one full-attention layer over 40 layers.
-Step 2 must therefore support a general config-driven sequence without
-hardcoding Qwen into the core daemon.
+identical fragments. Qwen3.6 exposes its per-layer mixer kind through
+`layer_types[]`. Step 2 must drive the program entirely from that config array,
+not from an assumed periodicity. A known checkpoint may contain mostly
+linear-attention layers with periodic full-attention layers, but the loader must
+validate and emit the actual array supplied by the model artifacts.
 
 Acceptable approaches:
 
@@ -49,6 +50,10 @@ Unacceptable approaches:
 - compile a separate binary for DP/EP versus AFD;
 - silently coerce `linear_attention` into `full_attention`;
 - ignore layer types and emit one repeated layer body for all 40 layers;
+- hardcode a 3:1 or any other periodic layer pattern instead of reading
+  `layer_types[]`;
+- assume `MAX_PROGRAM_STEPS` headroom. The loader must compute the unrolled
+  step count, including embedding and final norm/head endpoints, before install;
 - make scheduler daemons branch on Qwen node names.
 
 ## Verification
@@ -62,4 +67,3 @@ Step 2 exits when:
   to the existing Step 6 boundary;
 - `dump_config` shows the loaded model format, placement profile, layer-shape
   template, and registered Qwen vocabulary.
-

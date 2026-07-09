@@ -45,7 +45,7 @@ static const size_t MAX_BARRIER_FREE_DEPTH = 2;
 
 // --- Phase 5a Step 1: data substrate (DataBlock pools) ---
 // Exact values are model-dependent; these are bring-up defaults (tune with the Qwen3.6
-// manifest in Phase 5.2). See DESIGN_step1_data_substrate.md §3/§3b and IMPLEMENT §"New Constants".
+// manifest in Phase 5b). See DESIGN_step1_data_substrate.md §3/§3b and IMPLEMENT §"New Constants".
 static const size_t N_BATCH_ROW           = N_ROWS_BUFFER;                 // rows in a full terminal batch
 static const size_t N_EXPERTS             = N_LOCAL_EXPERT_PER_DEVICE;     // local experts per card (slab division)
 static const size_t SLAB_ROWS             = N_BATCH_ROW / N_EXPERTS;       // balanced per-expert rows (intentionally small, D1.6)
@@ -103,7 +103,7 @@ static const size_t   MAX_PROGRAM_SECTIONS = 3;            // sections per SetPr
 // Linear single-device reserved-set cap: source + sink + scratch + reversal spare.
 // Cross-device and Reduction SOP budgets use their own ledgers.
 static const size_t   M_MAX                = 4;
-// WeightPool HBM capacity cap (ABI reservation; real value from the loader in Phase 5.2).
+// WeightPool HBM capacity cap (ABI reservation; real value from the loader in Phase 5b).
 static const size_t WEIGHT_POOL_CAP_BYTES = MATRIX_BYTES * N_LOCAL_EXPERT_PER_DEVICE;
 
 // --- Coordination ---

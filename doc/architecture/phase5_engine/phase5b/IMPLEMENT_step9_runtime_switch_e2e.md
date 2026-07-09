@@ -13,11 +13,12 @@
 
 1. Add a Qwen E2E test runner that starts one `HostScheduler`, constructs one
    `TapidRuntime`, and does not relaunch between placements.
-2. Load DP-attn+EP-FFN manifest; run small text-prefill prompt batch; gather
-   output and per-layer dumps.
+2. Load DP-attn+EP-FFN manifest; run a small pre-tokenized text-prefill prompt
+   batch; gather all-position logits, last-token logits, and per-layer dumps.
 3. Reload AFD manifest through `load_model`; assert the reload drains/quiesces
    before accepting the next feed.
-4. Run the same prompt batch; gather output and per-layer dumps.
+4. Run the same token-id batch; gather all-position logits, last-token logits,
+   and per-layer dumps.
 5. Compare outputs and dumps to reference with stage-specific tolerances.
 6. Run the final fence stress profile using the real dispatch/recombine path.
 7. Record GPU model, commit, model snapshot, placement config, and tolerance
@@ -43,4 +44,3 @@
 - AFD -> DP/EP reload in one runtime lifetime.
 - Real all-to-all fence stress.
 - Source-contract test forbidding raw `set_program` in Qwen E2E code.
-

@@ -10,10 +10,14 @@ phase: each remaining core seam is exercised by a real inference client.
 
 Build a full, accurate, TAPID-native prefill path:
 
+- accept pre-tokenized token ids at `feed` time; Phase 5b does not own a C++
+  tokenizer;
 - load Hugging Face model artifacts and place weights into TAPID `WeightPool`
   and `TensorDesc` metadata;
 - derive a TAPID `PipelineProgram` through `TapidRuntime::load_model`, not raw
   `set_program`;
+- own the full text-prefill endpoint sequence: embedding lookup, per-layer
+  body, final norm, and `lm_head`;
 - run Qwen text-prefill layers through registered SOPs, WorkerOPs, layer-shape
   templates, and coordination protocols;
 - support two deployment profiles from the same compiled vocabulary:
@@ -29,6 +33,11 @@ layers, hidden size 2048, 256 experts, 8 routed experts plus 1 shared expert,
 and a repeating text layer pattern of linear-attention layers plus periodic
 full-attention layers. Phase 5b starts text-only and prefill-only. Vision
 encoder execution, decode KV-cache, and MTP are explicit follow-ons.
+
+`gather` must expose enough data for both serving and verification. The minimum
+contract is all-position hidden states and logits for correctness tests, plus a
+last-token logits view for serving-oriented smoke tests. The exact buffer shape
+is part of the Step 1/2 ABI freeze.
 
 ## 2. Non-Negotiable Rules
 
@@ -66,12 +75,52 @@ The 5a code already exposes the right boundary for Phase 5b:
   layer-shape templates, but `checkpoint` and `tensor_map` are still unused.
 
 These facts mean Phase 5b should not invent a parallel runtime. It should make
-the existing facade real for Qwen.
+the existing facade real for Qwen and owns the unfinished weight/tensor-map
+surface.
 
-## 4. Step Map
+## 4. Step 0 Reference Harness
+
+Before Step 1 claims model correctness, add a small reference harness owned by
+Phase 5b tooling. It captures golden vectors from a Hugging Face/PyTorch run
+with forward hooks and freezes the dump-name schema used by every later step.
+
+Required dump names:
+
+- `embed_out`
+- `layer.N.pre_norm_out`
+- `layer.N.mixer_out`
+- `layer.N.router_logits`
+- `layer.N.router_topk_ids`
+- `layer.N.router_topk_weights`
+- `layer.N.expert_out`
+- `layer.N.recombine_out`
+- `layer.N.residual_out`
+- `final_norm_out`
+- `head_logits`
+
+The reference accumulation path should keep fp32 intermediates where the
+framework does, while TAPID may run bf16 kernels. Each step must state both
+per-layer tolerance and cumulative N-layer tolerance so a sequence of passing
+local comparisons cannot drift silently by Step 9.
+
+## 5. Endpoint Ownership
+
+Embedding and head are Phase 5b work, not optional test wrappers:
+
+- Step 1 loads and validates `embed_tokens`, final norm, and `lm_head` weights.
+  It must validate `tie_word_embeddings`; if the config is untied, `lm_head` is
+  a separate required tensor.
+- Step 2 places embedding as the program input endpoint and final norm/head as
+  terminal output endpoints under `load_model`.
+- Step 3 starts after embedding, at the first per-layer normalization and token
+  mixer.
+- Step 9 proves all-position logits and last-token logits after the head.
+
+## 6. Step Map
 
 | Step | Primary milestone | Purpose | Exit gate |
 | --- | --- | --- | --- |
+| 0 | 2026-08-10 Inference ABI freeze | Reference harness and dump schema | Hugging Face/PyTorch hooks emit stable named tensors for embedding, layer internals, final norm, and head. |
 | 1 | 2026-08-10 Inference ABI freeze | Weight loading and placement | Qwen Hugging Face tensors load into TAPID descriptors; DP/EP and AFD placement manifests validate or fail explicitly. |
 | 2 | 2026-08-10 Inference ABI freeze | Pipeline loading | Qwen text-prefill layer-shape program loads via `load_model`; layer-type pattern is represented without recompilation. |
 | 3 | 2026-08-31 Qwen3.6 MoE layer GPU correctness | Token mixer + dispatch, simple path | Norm + token mixer + router/dispatch produce conserved rows and stamped destinations. |
@@ -82,7 +131,7 @@ the existing facade real for Qwen.
 | 8 | 2026-09-15 GPU N-layer loop | Sequence-level re-batching | Pre-attention sequence-ready fire uses `TokenId.seq_rows` and `ContribCount` to avoid firing partial sequences. |
 | 9 | 2026-09-15 GPU N-layer loop | Runtime-switch E2E | DP/EP and AFD reloads both produce correct output under one running TAPID service. |
 
-## 5. Deployment Profiles
+## 7. Deployment Profiles
 
 **DP-attn + EP-FFN** keeps the token mixer data-parallel and shards MoE experts
 by expert owner. Route dispatch writes per-device reception blocks; receiver
@@ -96,7 +145,7 @@ The runtime switch is a controlled model reload boundary. Old work drains, the
 new manifest and placement install, `dump_config` reflects the new program, and
 new `feed` calls use the new deployment.
 
-## 6. Verification Principles
+## 8. Verification Principles
 
 - Every step has a local GPU test or source-contract gate before it claims
   status.
@@ -108,7 +157,23 @@ new `feed` calls use the new deployment.
   mixer output, router logits/top-k, expert output, recombine output, residual,
   and head logits.
 
-## 7. Source Snapshot
+## 9. Risk Notes
+
+- Step 1 is shallow but capacity-sensitive. A 35B-class bf16 checkpoint is
+  about 70 GB before runtime buffers, so placement capacity validation is a
+  hard Step 1 exit gate even when early tests use tiny tensor fixtures.
+- Step 3 linear attention is the deepest kernel in the simple path. A
+  materialized or chunked reference implementation is acceptable before a fused
+  Gated-DeltaNet WorkerOP.
+- Steps 7 and 8 are architectural, not polish. They exercise ReadyEmit,
+  `ContribCount`, sidecar preservation, and combine-window behavior under real
+  skewed MoE traffic. If that reopens a TAPID-core issue, use the formal
+  issue/branch/PR path before resuming the Phase 5b client.
+- Step 6 hot-expert coordination is lower risk than Steps 7/8 because most of
+  the ExpertShare substrate landed in 5a; it can move earlier if the re-batch
+  path slips.
+
+## 10. Source Snapshot
 
 - Hugging Face model page checked 2026-07-09:
   <https://huggingface.co/Qwen/Qwen3.6-35B-A3B>

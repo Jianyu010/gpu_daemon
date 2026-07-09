@@ -31,13 +31,14 @@
 
 3. Parse `config.json` into a Qwen text-prefill params struct. Validate:
    `model_type`, `text_config`, `num_hidden_layers`, `layer_types`,
-   `hidden_size`, expert counts, activated expert count, dtype, and required
-   tensor-name families.
+   `hidden_size`, expert counts, activated expert count, dtype,
+   `tie_word_embeddings`, and required tensor-name families.
 4. Parse `model.safetensors.index.json` to resolve tensor name to shard file.
    Read tensor headers before allocating full payloads.
 5. Build a tensor-name map from Hugging Face names to
-   `{layer_idx, WeightRole, expert_id, shard_id}`. Missing and extra tensors
-   are reported with a typed error list.
+   `{layer_idx, WeightRole, expert_id, shard_id}`. This includes
+   `embed_tokens`, per-layer dense/expert/shared-expert weights, final norm, and
+   `lm_head`. Missing and extra tensors are reported with a typed error list.
 6. Allocate `WeightPool` capacity per device from the placement plan, then copy
    only tensors assigned to that device. Keep a CPU metadata mirror for
    `dump_config`.
@@ -52,6 +53,8 @@
 - Supported format but unsupported feature, such as vision path execution:
   `UnsupportedModelFeature`.
 - Missing tensor: name, expected role, layer, and expert id are reported.
+- Untied embedding/head without an `lm_head` tensor: report the missing head
+  role explicitly.
 - Shape mismatch: expected config-derived shape and actual safetensors shape are
   reported.
 - Capacity failure: report target device, required bytes, and configured
@@ -70,4 +73,3 @@ GitHub issue and land that core fix separately.
   reference.
 - Negative tests for unknown format, missing index, missing tensor, unsupported
   dtype, and incompatible placement.
-
