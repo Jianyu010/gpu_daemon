@@ -1,7 +1,10 @@
 # Phase 5b — Attention layer (placeholder)
 
-Not started. Scope: RMSNorm, RoPE, attention, KV (prefill), built as SOPs + WorkerOps on the
-phase 5a spine. Design docs land here after 5a is testable.
+**Entry sequencing:** [ENTRY_CHECKLIST.md](ENTRY_CHECKLIST.md) — real-model-first execution order
+(5b.0 weights → 5b.1 attention → 5b.2 cross-device facade → 5b.3 MoE → 5b.4 fence stress → 5b.5 block/stack)
+plus the three Step-6.5 carry-forwards front-loaded.
+
+Scope: RMSNorm, RoPE, attention, KV (prefill), built as SOPs + WorkerOps on the phase 5a spine.
 
 **Coordination realizations:** [DESIGN_coord_realizations.md](DESIGN_coord_realizations.md) — concrete
 dev-authored protocols (ExpertShare persistent; KVMigrate one-shot, urgent-vs-bulk) over the Step-5

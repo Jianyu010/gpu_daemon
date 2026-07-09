@@ -6,6 +6,15 @@
 # (scheduler/coordination daemon/agent/pool/queue/scoreboard/registry-storage
 # internals) must fail CI. The runtime_api_test.cu harness is NOT a drop-in TU
 # (it legitimately drives HostScheduler) and is excluded from this lint.
+#
+# Step 6.5 additive extension (IMPLEMENT_step6p5 §2 D1): the gate accepts
+# --extra-dropin-dir <dir> to extend the SAME reject surface (PRIVATE_CORE +
+# tapid/runtime_api.cuh|tapid/pipeline.cuh) over every *.cu / *.cuh under <dir>,
+# so the dedicated developer directory (tests/phase5a_step6p5_kernels/) inherits
+# the Step-6 boundary without restating a weaker regex. The per-file search()
+# checks (which public header each Step-6 drop-in includes) stay scoped to the
+# hardcoded DROPIN_TUS; only the reject() gates extend. This is a gate-script
+# edit, not a TAPID core edit.
 set -euo pipefail
 
 # search PATTERN FILE... — assert PATTERN is present (fail if missing).
@@ -37,6 +46,36 @@ DROPIN_TUS=(
   tests/sdk_dropin_coord_test.cu
 )
 
+# Optional --extra-dropin-dir <dir>: append <dir>/*.cu and <dir>/*.cuh to the
+# reject-scanned set. Step 6.5's dedicated developer directory inherits the
+# same PRIVATE_CORE reject + the tapid/runtime_api.cuh|tapid/pipeline.cuh reject
+# as the Step-6 drop-ins. The per-file search() checks below are NOT extended —
+# they pin which public header each Step-6 drop-in includes, and that contract
+# belongs to the hardcoded DROPIN_TUS only.
+EXTRA_TUS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --extra-dropin-dir)
+      [ $# -ge 2 ] || { echo "--extra-dropin-dir needs a dir argument" >&2; exit 1; }
+      edir="$2"; shift 2
+      [ -d "$edir" ] || { echo "--extra-dropin-dir: not a directory: $edir" >&2; exit 1; }
+      _found=0
+      for f in "$edir"/*.cu "$edir"/*.cuh; do
+        [ -f "$f" ] || continue          # no-match: literal glob fails -f, skipped
+        EXTRA_TUS+=("$f")
+        _found=1
+      done
+      [ "$_found" -eq 1 ] || { echo "--extra-dropin-dir: no .cu/.cuh files under $edir" >&2; exit 1; }
+      ;;
+    --)
+      shift; break
+      ;;
+    *)
+      echo "unknown argument: $1" >&2; exit 1
+      ;;
+  esac
+done
+
 # Private core headers a developer drop-in TU must never include directly. The
 # public tapid/*.cuh headers re-export the shared ABI (buffer_types.cuh /
 # config.cuh) transitively, so a drop-in TU never needs to name a private core
@@ -48,8 +87,9 @@ for f in "${DROPIN_TUS[@]}"; do
   test -f "$f" || { echo "missing drop-in TU: $f" >&2; exit 1; }
 done
 
-# 2. No drop-in TU includes any private core header.
-reject "$PRIVATE_CORE" "${DROPIN_TUS[@]}"
+# 2. No drop-in TU (Step-6 set + any --extra-dropin-dir) includes a private core header.
+#    ${EXTRA_TUS[@]+"..."} is the bash-3.2-safe empty-array idiom (set -u nounset).
+reject "$PRIVATE_CORE" "${DROPIN_TUS[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"}
 
 # 3. Each drop-in TU includes its expected public tapid/*.cuh surface.
 search '#include "tapid/layer_shape\.cuh"'    tests/sdk_dropin_layer_shape_test.cu
@@ -59,7 +99,8 @@ search '#include "tapid/coordination\.cuh"'   tests/sdk_dropin_coord_test.cu
 
 # 4. The drop-in TUs must NOT include tapid/runtime_api.cuh or tapid/pipeline.cuh
 #    (those are runtime-mechanism / facade surfaces, not op-authoring surfaces).
-reject 'tapid/runtime_api\.cuh|tapid/pipeline\.cuh' "${DROPIN_TUS[@]}"
+#    Applies to the Step-6 drop-ins AND any --extra-dropin-dir developer TUs.
+reject 'tapid/runtime_api\.cuh|tapid/pipeline\.cuh' "${DROPIN_TUS[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"}
 
 # 5. The runtime_api_test harness exists and exercises the facade without a
 #    public set_program call (D6.7 — no standalone set_program on TapidRuntime).

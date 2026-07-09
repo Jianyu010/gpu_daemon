@@ -61,6 +61,24 @@ The existing tests are strong but still split by surface:
 Step 6.5 should reuse those gates, then add one larger integrated binary instead of duplicating every
 subtest.
 
+### Landed first-slice status (2026-07-09)
+
+The current implementation is a local-flavor first slice, not the final Step-6.5 closure. It landed the
+developer SDK directory, the integrated `phase5a_step6p5_full_procedure_test` binary, the Makefile/source
+targets, and the `TapidRuntime` operator path for `load_model` / `feed` / `gather` / coordination control.
+Source contracts, Docker CUDA 12.3 full-binary compilation, the remote L20X-4 CUDA 13.0 build, and the
+L20X-4 3-GPU run pass. The GPU run reports 30 passed, 0 failed for the local-flavor slice.
+
+This slice intentionally records these gaps instead of weakening DESIGN:
+
+- `WeightedProject` / `WeightSource::DenseWeight` is deferred to Phase 5.2 with checkpoint/tensor loading.
+- `SOP_PINNED_MULTI_FIRING` is deferred with existing Step-3 `sop_test` coverage cited.
+- Cross-device Step-6.5 T4 remains a follow-up flavor; the landed flavor uses route mask `1<<0`, one
+  contributing device, and `UNARY_ROW` local combine while existing `movement_e2e_test` remains the current
+  cross-device evidence.
+- The one-shot host-signal DMA path is not driven by this slice; the registered Immediate handler is probed
+  through `HostScheduler::TriggerHostSignalProbe`, while `coord_registry_test` remains the DMA-path evidence.
+
 ## 1. Files
 
 ### New files
@@ -68,7 +86,7 @@ subtest.
 | File | Responsibility |
 |---|---|
 | `tests/phase5a_step6p5_kernels/README.md` | Short developer-facing map: what each SDK-only TU provides and which public headers are legal. |
-| `tests/phase5a_step6p5_kernels/step6p5_workerops.cu` | SDK-only WorkerOPs: `AffineExact`, `WeightedProject`, `RouteBySeq`, `DeviceWeightedTag`, `CombineBySeq`. |
+| `tests/phase5a_step6p5_kernels/step6p5_workerops.cu` | SDK-only WorkerOPs: landed local-flavor `AffineExact`, `RouteBySeq`, `DeviceWeightedTag`, `CombineBySeq`, and `TerminalPass`; `WeightedProject` is deferred to Phase 5.2. |
 | `tests/phase5a_step6p5_kernels/step6p5_sops.cu` | SDK-only SOP descriptors: straight affine, multi-stage affine, route/dispatch, regroup, weighted device work, combine, terminal. |
 | `tests/phase5a_step6p5_kernels/step6p5_coord.cu` | SDK-only coordination leaves: one persistent protocol and one one-shot protocol, plus optional host signal. |
 | `tests/phase5a_step6p5_kernels/step6p5_layer_shape.cu` | SDK-only layer-shape template that emits the full test pipeline fragment. |
@@ -95,10 +113,10 @@ whether the work is 5a or 5.2 before editing core.
 `tests/phase5a_step6p5_source_contracts.sh` should extend the existing Step-6 lint rather than restating a
 weaker regex. The current `tests/sdk_boundary_lint.sh` hardcodes its `DROPIN_TUS` array and `PRIVATE_CORE`
 regex (lines 33-44) with no flag parsing, so Step 6.5 extends it additively to accept
-`--extra-dropin-dir <dir>`: the flag appends `<dir>/*.cu` to the scanned set and applies the same
-`PRIVATE_CORE` reject plus the `tapid/runtime_api.cuh|tapid/pipeline.cuh` reject (line 62) to those files.
-This is a small additive change to the Step-6 gate script, not a TAPID core edit. The current Step-6 reject
-surface includes private scheduler/coordination/device-agent headers, registry-storage internals,
+`--extra-dropin-dir <dir>`: the flag appends `<dir>/*.cu` and `<dir>/*.cuh` to the reject-scanned set and
+applies the same `PRIVATE_CORE` reject plus the `tapid/runtime_api.cuh|tapid/pipeline.cuh` reject to those
+files. This is a small additive change to the Step-6 gate script, not a TAPID core edit. The current Step-6
+reject surface includes private scheduler/coordination/device-agent headers, registry-storage internals,
 `tapid/runtime_api.cuh`, `tapid/pipeline.cuh`, IPC/result-store/control headers, `auxiliary.cuh`, and
 `kernels/`.
 
@@ -122,7 +140,9 @@ Use exact arithmetic where possible:
 
 - `AffineExact`: `out = 3 * in + stage_tag`. Catches skipped, duplicated, or reordered stages.
 - `WeightedProject`: small matrix/vector transform with deterministic test weights. Use bounded integer
-  values so the CPU oracle is exact or near-exact.
+  values so the CPU oracle is exact or near-exact. **Current status:** deferred to Phase 5.2 because
+  `WeightSource::DenseWeight` binding and production checkpoint/tensor loading are not yet part of the 5a
+  source-landed slice.
 - `RouteBySeq`: emits route sidecars by `(seq_id % n_devices)` and/or an explicit manifest route table.
 - `DeviceWeightedTag`: applies per-device weight and tag so misrouting changes the payload.
 - `CombineBySeq`: combines k copies by sequence and restores terminal row order.
@@ -143,8 +163,9 @@ Provide at least:
    `ReadyEmit` substrate.
 7. `SOP_TERMINAL`: final terminal output.
 
-The layer-shape template chains these SOPs into one program. The test may have a local-only flavor and a
-cross-device flavor, but both must be emitted by `load_model`, not by direct `set_program`.
+The layer-shape template chains these SOPs into one program. The landed first slice is local-only. The
+cross-device flavor remains a follow-up, and when it lands it must be emitted by `load_model`, not by direct
+`set_program`.
 
 ### D4. Coordination set
 
@@ -336,6 +357,11 @@ Assert:
 ### T4. Cross-device model inference
 
 Use cross-device route flavor.
+
+Current status: deferred from the landed local-flavor first slice. The follow-up should switch the
+Step-6.5 route mask to all devices, require multi-contributor combine / route-back behavior, and keep the
+operator path on `load_model` / `feed` / `gather`. Until then, `movement_e2e_test` remains the current
+cross-device boundary evidence.
 
 Assert:
 
