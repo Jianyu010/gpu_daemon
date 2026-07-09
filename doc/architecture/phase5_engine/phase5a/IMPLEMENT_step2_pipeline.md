@@ -584,7 +584,7 @@ determine whether this constant must be raised for real MoE/TP pressure.
 - **[pre-landed]** **No retained-lifecycle dependency (D1.15 dropped).** Step 1 ships **no**
   `JoinMeta`/`RetainPolicy`/`B_RESERVED` — none are needed. The `B_READY`-pull model applies unchanged;
   the per-sequence ready signal (Attention re-batch SOP) is a **phase-5b** concern (D3.6 →
-  ../phase5b/README.md), not a 5a substrate field.
+  ../phase5b/DESIGN_step8_sequence_ready_rebatch.md), not a 5a substrate field.
 
 ## Step 2 Delta — Exact Work List (the precise "what we need to do")
 

@@ -84,7 +84,10 @@ on the shared L20X-4 node) and fail identically on the base commit (8885c16, pre
 These are NOT caused by the substrate pull-forward (verified by base-commit re-run); the
 LocalScatter path (T1.2) and all substrate gates PASS. Tracked as a separate timing-fix item.
 
-The 5b client halves are tracked in phase5b [PROGRESS_moe_dispatch_combine.md](../phase5b/PROGRESS_moe_dispatch_combine.md) §0.
+The 5b client halves are tracked in phase5b
+[PROGRESS_step3_token_mixer_dispatch_simple.md](../phase5b/PROGRESS_step3_token_mixer_dispatch_simple.md),
+[PROGRESS_step5_recombine_next_mixer_simple.md](../phase5b/PROGRESS_step5_recombine_next_mixer_simple.md),
+and [PROGRESS_step8_sequence_ready_rebatch.md](../phase5b/PROGRESS_step8_sequence_ready_rebatch.md).
 
 ## Task checklist
 

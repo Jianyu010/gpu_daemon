@@ -201,7 +201,9 @@ struct DataBlock {
 > It is **batch-scoped (on `ScoreBoard`), not a per-`Job` field** — a per-`Job` table would duplicate
 > `|dests|` refs across every JobQueue slot; workers reach it via `j.sb`. Inert (`nullptr`/`0`)
 > until **5b** wires the dispatch SOP — see
-> [../phase5b/DESIGN_moe_dispatch_combine.md](../phase5b/DESIGN_moe_dispatch_combine.md) §1–§3. This is the
+> [../phase5b/DESIGN_step3_token_mixer_dispatch_simple.md](../phase5b/DESIGN_step3_token_mixer_dispatch_simple.md)
+> and [../phase5b/DESIGN_step4_expert_regroup_ffn_simple.md](../phase5b/DESIGN_step4_expert_regroup_ffn_simple.md).
+> This is the
 > **only** dispatch-driven addition to the frozen Step-1/3 ABI; everything else is 5b SOP logic or the
 > freeze-gate `FencedPeerStore` comms primitive.
 

@@ -1,0 +1,65 @@
+# Phase 5b Step 2 DESIGN - Pipeline Loading
+
+## Goal
+
+Load the Qwen text-prefill program through `TapidRuntime::load_model` so the
+model topology, layer-type pattern, and deployment placement become runtime
+data. No caller may hand-build a Qwen program through raw `set_program`.
+
+## Scope
+
+In scope:
+
+- Qwen3.6 text-prefill layer-shape template registration;
+- layer-type pattern support for `linear_attention` and `full_attention`;
+- placement-derived boundary flags and budgets for DP-attn+EP-FFN and AFD;
+- validation that all required SOPs, WorkerOPs, and layer-shape templates are
+  registered or explicitly reported unavailable;
+- `dump_config` visibility for model format, placement profile, and registered
+  Qwen vocabulary.
+
+Out of scope:
+
+- implementing the WorkerOP math bodies; later steps do that;
+- decode/KV-cache pipeline;
+- vision encoder pipeline.
+
+## Architecture
+
+The pipeline loader has two responsibilities:
+
+1. convert the parsed Qwen config into layer-shape params;
+2. install an executable TAPID program through the existing load path.
+
+The current `LayerShapeRef {shape, count, params}` model handles repeated
+identical fragments. Qwen3.6 needs a pattern: its text config alternates three
+linear-attention layers followed by one full-attention layer over 40 layers.
+Step 2 must therefore support a general config-driven sequence without
+hardcoding Qwen into the core daemon.
+
+Acceptable approaches:
+
+- extend the host-side layer-shape API so one registered topology template can
+  emit a flat sequence up to `MAX_PROGRAM_STEPS`;
+- or add generic section-list chunking so a format adapter can emit multiple
+  flat sections without exceeding current section limits.
+
+Unacceptable approaches:
+
+- compile a separate binary for DP/EP versus AFD;
+- silently coerce `linear_attention` into `full_attention`;
+- ignore layer types and emit one repeated layer body for all 40 layers;
+- make scheduler daemons branch on Qwen node names.
+
+## Verification
+
+Step 2 exits when:
+
+- `load_model` accepts a Qwen text-prefill manifest and installs a program;
+- the unrolled program preserves the Qwen layer-type pattern;
+- both DP-attn+EP-FFN and AFD placements install without recompilation;
+- missing vocabulary produces a clear load-time or issue-time error, according
+  to the existing Step 6 boundary;
+- `dump_config` shows the loaded model format, placement profile, layer-shape
+  template, and registered Qwen vocabulary.
+
