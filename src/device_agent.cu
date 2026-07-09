@@ -931,6 +931,11 @@ void DeviceAgent::Stop() {
     if (h_stopFlag_) {
         h_stopFlag_->store(1u, cuda::memory_order_release);
     }
+    {
+        std::lock_guard<std::mutex> lock(token_queue_mutex_);
+        feed_stop_ = true;
+    }
+    token_queue_cv_.notify_all();
 }
 
 void DeviceAgent::UploadDeviceConfig(const DeviceConfig& cfg)
@@ -1063,17 +1068,18 @@ void DeviceAgent::StartActionMonitor(cudaStream_t stream)
 
 void DeviceAgent::StopAllThreads() {
 
+    {
+        std::lock_guard<std::mutex> lock(token_queue_mutex_);
+        feed_stop_ = true;
+    }
+    token_queue_cv_.notify_all();
+
     if (action_thread_.joinable()) {
         action_thread_.join();
         std::cout << "ActionMonitor thread joined" << std::endl;
     }
 
     if (move_in_thread_.joinable()) {
-        {
-            std::lock_guard<std::mutex> lock(token_queue_mutex_);
-            feed_stop_ = true;
-        }
-        token_queue_cv_.notify_all();
         move_in_thread_.join();
         std::cout << "MoveIn thread joined" << std::endl;
     }
