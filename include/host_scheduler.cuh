@@ -22,8 +22,24 @@ public:
     HostScheduler() = default;
     ~HostScheduler();
 
-    // gpu_ids: array of N_DEVICES physical GPU indices, mapping logical 0..N_DEVICES-1
-    bool Initialize(const int* gpu_ids);
+    // gpu_ids: n_devices physical GPU indices (1 <= n_devices <= MAX_DEVICES),
+    // mapping logical ids 0..n_devices-1 in order (issue #63). The count defines
+    // the service's active device pool, immutable for its lifetime. Validation:
+    // count in range, ids unique and valid CUDA devices. Returns false (and
+    // tears down any partially created prefix) on any failure.
+    bool Initialize(const int* gpu_ids, uint32_t n_devices);
+    bool Initialize(const std::vector<int>& gpu_ids)
+    {
+        return Initialize(gpu_ids.data(), (uint32_t)gpu_ids.size());
+    }
+
+    // Launch-time realized topology (issue #63): 0 before Initialize succeeds.
+    uint32_t active_device_count() const { return active_device_count_; }
+    // Logical -> physical GPU id for the active prefix; -1 out of range.
+    int physical_gpu_id(uint32_t logical_id) const
+    {
+        return logical_id < active_device_count_ ? gpu_ids_[logical_id] : -1;
+    }
     void LaunchAll();
     void WaitForStop();
     void Shutdown();
@@ -178,12 +194,15 @@ private:
     void RouteToDevice(uint64_t request_id, const float* data,
                        size_t n_elements, uint32_t expert_hint, uint32_t n_rows);
 
-    int                          gpu_ids_[N_DEVICES]{};
-    std::unique_ptr<DeviceAgent> agents_[N_DEVICES];
-    cudaStream_t                 streams_[N_DEVICES]{};
+    // Fixed-capacity slots; only [0, active_device_count_) are populated.
+    // Inactive tail entries stay default/null (issue #63).
+    int                          gpu_ids_[MAX_DEVICES]{};
+    std::unique_ptr<DeviceAgent> agents_[MAX_DEVICES];
+    cudaStream_t                 streams_[MAX_DEVICES]{};
+    uint32_t                     active_device_count_{0};
 
     ExpertRouterMap*             h_router_map_{nullptr};
-    cudaStream_t                 memcpy_streams_[N_DEVICES]{};
+    cudaStream_t                 memcpy_streams_[MAX_DEVICES]{};
 
     // Shared result store — all DeviceAgents write here; callers FetchResult from here
     ResultStore                  result_store_;

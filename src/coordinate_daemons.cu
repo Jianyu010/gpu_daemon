@@ -704,7 +704,7 @@ __device__ void CoordGrantPermitter()
 
         uint32_t prov_dev   = req.provider_device_id;
         uint32_t grant_slot = req.grant_slot_idx;
-        if (prov_dev >= (uint32_t)N_DEVICES || grant_slot >= GRANT_LIST_CAPACITY) continue;
+        if (prov_dev >= d_config.active_device_count || grant_slot >= GRANT_LIST_CAPACITY) continue;
 
         CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
         CoordGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
@@ -769,7 +769,7 @@ __device__ bool ProcessRequestSlot(uint32_t slot)
     case CR_CLAIMED: {
         uint32_t prov_dev   = req.provider_device_id;
         uint32_t grant_slot = req.grant_slot_idx;
-        if (prov_dev >= (uint32_t)N_DEVICES || grant_slot >= GRANT_LIST_CAPACITY) return true;
+        if (prov_dev >= d_config.active_device_count || grant_slot >= GRANT_LIST_CAPACITY) return true;
 
         CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
         CoordGrantStatus gs = grant.status.load(cuda::memory_order_acquire);
@@ -817,7 +817,7 @@ __device__ bool ProcessRequestSlot(uint32_t slot)
         if (pending[req.expert_id] < revoke_threshold) {
             uint32_t prov_dev   = req.provider_device_id;
             uint32_t grant_slot = req.grant_slot_idx;
-            if (prov_dev >= (uint32_t)N_DEVICES || grant_slot >= GRANT_LIST_CAPACITY) return true;
+            if (prov_dev >= d_config.active_device_count || grant_slot >= GRANT_LIST_CAPACITY) return true;
             CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
             CoordGrantStatus expected = CG_ACTIVE;
             if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
@@ -887,7 +887,7 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
     // only at posting. Production ExpertShare requests all share one layer, so this degenerates to
     // the previous first-found scan (no behavior change for the single-layer workload).
     //
-    // Thread 0 does the selection (N_DEVICES * CR_QUEUE_CAPACITY slots); the subsequent claim
+    // Thread 0 does the selection (active_device_count * CR_QUEUE_CAPACITY slots); the subsequent claim
     // (CoordGrantPoster) is thread-0-only anyway. All threads sync at the end.
 
     const ThreadLayout t = LinearThreadLayout();
@@ -897,7 +897,7 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
         *s_found_slot    = UINT32_MAX;
         *s_request_found = false;
         uint32_t best_layer = 0xFFFFFFFFu;
-        for (uint32_t dev = 0; dev < (uint32_t)N_DEVICES; dev++) {
+        for (uint32_t dev = 0; dev < d_config.active_device_count; dev++) {
             if (dev == d_config.self_device_id) continue;
             CoordRequestQueue* crq = d_config.peer_crq[dev];
             uint32_t head = crq->head.load(cuda::memory_order_acquire);
@@ -1437,7 +1437,7 @@ __device__ void CompleteDirectTransport(CoordGrant& grant, CoordRequest& req, ui
 #ifdef TAPID_TEST_COORD
     uint32_t cookie  = 0x00D12EC7u;   // "direct" marker
     uint32_t req_dev = grant.requester_device_id;
-    if (req_dev < (uint32_t)N_DEVICES && grant.cr_slot_idx < CR_QUEUE_CAPACITY) {
+    if (req_dev < d_config.active_device_count && grant.cr_slot_idx < CR_QUEUE_CAPACITY) {
         CoordRequest& peer_req = d_config.peer_crq[req_dev]->slots[grant.cr_slot_idx];
         FencedPeerStore(&peer_req.user[1], &cookie, sizeof(uint32_t));  // P2P store into requester
     }
@@ -1727,7 +1727,7 @@ __device__ bool ProcessGrantSlot(uint32_t i, uint32_t* s_txn_phase, uint32_t* s_
 
     // Guard: fields not yet visible (stale from prior slot reuse or cross-device coherence lag).
     // Revisit next pass — return in-progress so the baton keeps it in the fast lane.
-    if (req_dev  >= (uint32_t)N_DEVICES
+    if (req_dev  >= d_config.active_device_count
             || req_slot  >= CR_QUEUE_CAPACITY
             || swap_slot >= N_MAX_SWAP_EXPERT) return true;
 

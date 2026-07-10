@@ -61,10 +61,12 @@ Correctness cautions:
   sliding-window behavior, that mask variant must be represented explicitly.
 - Linear attention has its own positional/state handling. Do not route it
   through the full-attention RoPE path just to reuse a kernel.
-- Router selection and weights must follow Qwen semantics: `norm_topk_prob`
-  renormalizes selected weights when enabled; `routed_scaling_factor` applies to
-  routed expert weights; and `e_score_correction_bias` participates in expert
-  selection but must not be treated as the gate weight itself.
+- Router selection and weights must follow the inspected Qwen3.6 semantics:
+  `[tokens,2048] @ [256,2048]^T`, fp32 softmax over all 256 experts, top-8
+  selection, then renormalize the selected probabilities to sum to one and
+  cast them back to the router-logit dtype. This checkpoint has no
+  `routed_scaling_factor` or `e_score_correction_bias`; adding semantics from a
+  different model family would be a correctness bug.
 - Gated-DeltaNet/linear-attention prefill is the top Step 3 kernel risk. A
   materialized or chunked reference implementation is acceptable for the first
   correctness gate before a fused production WorkerOP lands.

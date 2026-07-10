@@ -247,7 +247,7 @@ inline FetchCheckResult fetch_and_check_reverse_with_token_ids(
 inline std::vector<IssueTraceRecord> read_trace_all(HostScheduler& rt) {
     std::vector<IssueTraceRecord> out;
     std::vector<IssueTraceRecord> buf(N_TRACE);
-    for (int d = 0; d < (int)N_DEVICES; d++) {
+    for (int d = 0; d < (int)MAX_DEVICES; d++) {
         uint32_t n = rt.ReadAgentTrace(d, buf.data(), N_TRACE);
         for (uint32_t i = 0; i < n; i++) out.push_back(buf[i]);
     }
@@ -261,7 +261,7 @@ inline std::vector<IssueTraceRecord> read_trace_all(HostScheduler& rt) {
 }
 
 inline void reset_trace_all(HostScheduler& rt) {
-    for (int d = 0; d < (int)N_DEVICES; d++) rt.ResetAgentTrace(d);
+    for (int d = 0; d < (int)MAX_DEVICES; d++) rt.ResetAgentTrace(d);
 }
 
 // Mode L: the traced batch admits no foreign issue until its terminal —

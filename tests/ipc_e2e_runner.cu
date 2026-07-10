@@ -248,7 +248,7 @@ bool CaseSetPipeline(int fd, HostScheduler& sched) {
 
     // Readback on every device — confirms the descriptor was applied, not just acked.
     bool readback_ok = true;
-    for (int dev = 0; dev < (int)N_DEVICES; dev++) {
+    for (int dev = 0; dev < (int)MAX_DEVICES; dev++) {
         uint32_t ver = 0, n = 0; FuncType first = FuncType::MatrixSum;
         sched.ReadAgentPipeline(dev, &ver, &n, &first);
         bool dev_ok = (n == 3) && (first == FuncType::Gemm) && (ver > ver_before);
@@ -398,16 +398,16 @@ bool RunCase(int fd, const std::string& path, HostScheduler& sched, const std::s
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < (int)(N_DEVICES + 2)) { PrintUsage(argv[0]); return 1; }
+    if (argc < (int)(MAX_DEVICES + 2)) { PrintUsage(argv[0]); return 1; }
 
-    int gpu_ids[N_DEVICES];
-    for (int i = 0; i < (int)N_DEVICES; i++) {
+    int gpu_ids[MAX_DEVICES];
+    for (int i = 0; i < (int)MAX_DEVICES; i++) {
         gpu_ids[i] = std::atoi(argv[i + 1]);
         if (gpu_ids[i] < 0) { PrintUsage(argv[0]); return 1; }
     }
 
     std::vector<std::string> cases;
-    for (int i = (int)N_DEVICES + 1; i < argc; i++) {
+    for (int i = (int)MAX_DEVICES + 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "--all") { for (const char* c : kAllCases) cases.emplace_back(c); }
         else if (arg == "--case" && i + 1 < argc) { cases.emplace_back(argv[++i]); }
@@ -416,7 +416,7 @@ int main(int argc, char** argv) {
     if (cases.empty()) { for (const char* c : kAllCases) cases.emplace_back(c); }
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
         std::cerr << "[ipc-e2e] Failed to initialize" << std::endl;
         return 1;
     }

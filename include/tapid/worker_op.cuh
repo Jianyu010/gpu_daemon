@@ -44,7 +44,7 @@ struct TileCtx {
     const float* in_[MAX_JOB_INPUTS];
     const float* wt_[MAX_JOB_WEIGHTS];
     float*   out_;
-    BlockRef out_refs[N_DEVICES];
+    BlockRef out_refs[MAX_DEVICES];
     DestRoute* route_out;
     const DestRoute* route_in[MAX_JOB_INPUTS];
     // Step 4.5 (#38): travelling TokenId sidecars — sources in, primary sink out.
@@ -70,7 +70,11 @@ struct TileCtx {
     __device__ float* out() const { return out_; }
     __device__ BlockRef out_ref_for_device(uint32_t dev) const
     {
-        return (dev < (uint32_t)N_DEVICES) ? out_refs[dev] : BlockRef{};
+        // Capacity bound (not active count): the table is capacity-sized with null
+        // refs beyond n_recv, and inactive destinations are rejected at claim time
+        // (issue #63). Keeps this accessor usable in raw-kernel ABI probes that run
+        // without an uploaded DeviceConfig.
+        return (dev < (uint32_t)MAX_DEVICES) ? out_refs[dev] : BlockRef{};
     }
     __device__ void set_route(uint32_t row, DestRoute r) const
     {
@@ -106,7 +110,7 @@ struct TileCtx {
                 emitted = true;
             }
         } else if (dst_ref.pool_id == POOL_WORK &&
-                   dst_ref.device_id < (uint32_t)N_DEVICES) {
+                   dst_ref.device_id < d_config.active_device_count) {   // #63: active prefix only
             // WriteRemote inline-P2P branch (issue #30, DESIGN_step4p5 §2.7): a peer
             // address is just an address — pure arena arithmetic, no remote descriptor
             // read. Publication ordering is owned by the sender SBW (system fence +
@@ -136,6 +140,14 @@ struct TileCtx {
                 if (pv != nullptr) *pv = 1u;
                 emitted = true;
             }
+        } else if (dst_ref.pool_id == POOL_WORK) {
+            // Issue #63: a WORK-pool destination outside the active device pool is
+            // a routing error — fail explicitly instead of degrading to the
+            // sidecar-mark fallback (which exists for legacy null/terminal refs).
+            printf("[gpu%u] emit_row: dst device %u outside active pool (%u)\n",
+                   d_config.self_device_id, (unsigned)dst_ref.device_id,
+                   d_config.active_device_count);
+            return;
         }
         if (!emitted) {
             set_route(row, r);
@@ -235,7 +247,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.weight_stride = ext.cols;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++)  ctx.in_[i] = j.in[i];
     for (uint32_t i = 0; i < MAX_JOB_WEIGHTS; i++) ctx.wt_[i] = j.wt[i];
-    for (uint32_t i = 0; i < N_DEVICES; i++) {
+    for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         // Step 4.5 (#30/#31): destination refs come from the issue-time recv_refs table
         // (JobIssuer resolved local slots AND remote ring slots there) — the worker never
         // dereferences a remote descriptor. Local Tier-1 entries carry device_id == self.

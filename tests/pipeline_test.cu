@@ -9,7 +9,7 @@
 //       PipelineBuilder::build() round-trips a hand-constructed payload.
 //   A4. Seqlock odd/even logic — the writer/reader version protocol (host simulation).
 //
-// Gate B (device, needs N_DEVICES GPUs): B1 pc-stamp/advance/TERMINAL (MatSum oracle),
+// Gate B (device, needs MAX_DEVICES GPUs): B1 pc-stamp/advance/TERMINAL (MatSum oracle),
 // B2 meta-pool, B3 seqlock install/read, B4 Mode T/L + budget/ledger (issue-trace, not
 // wall-clock), B5 block-conflict, B6 bounded Legacy regression, B7 release-before-cleaner
 // stress, B8 B_DROPPED suffix-drop. Runs the real daemons via HostScheduler and reads the
@@ -252,7 +252,7 @@ static bool run_batch(HostScheduler& s, uint64_t req_id, float expected,
 static uint32_t read_active_trace(HostScheduler& s, std::vector<IssueTraceRecord>& out,
                                   int* active_dev = nullptr) {
     out.assign(N_TRACE, IssueTraceRecord{});
-    for (int d = 0; d < (int)N_DEVICES; d++) {
+    for (int d = 0; d < (int)MAX_DEVICES; d++) {
         uint32_t n = s.ReadAgentTrace(d, out.data(), N_TRACE);
         if (n > 0) {
             out.resize(n);
@@ -265,7 +265,7 @@ static uint32_t read_active_trace(HostScheduler& s, std::vector<IssueTraceRecord
 }
 
 static void reset_traces(HostScheduler& s) {
-    for (int d = 0; d < (int)N_DEVICES; d++) s.ResetAgentTrace(d);
+    for (int d = 0; d < (int)MAX_DEVICES; d++) s.ResetAgentTrace(d);
 }
 
 template <typename Pred>
@@ -331,7 +331,7 @@ static void gate_b(HostScheduler& scheduler) {
         HostCommandResult r = scheduler.set_program(make_program_4step(),
                                                     std::chrono::milliseconds(10000));
         bool ok = (r == HostCommandResult::Ok);
-        for (int d = 0; ok && d < (int)N_DEVICES; d++) {
+        for (int d = 0; ok && d < (int)MAX_DEVICES; d++) {
             uint32_t ver = 1u, entry = 123u, n = 0u;
             scheduler.ReadAgentProgramMeta(d, &ver, &entry, &n);
             ok = ok && ((ver & 1u) == 0u) && ver > 0u && entry == 0u && n == 4u;
@@ -505,17 +505,17 @@ int main(int argc, char** argv) {
     printf("-- Gate B (device) --\n");
     int ndev = 0;
     cudaError_t e = cudaGetDeviceCount(&ndev);
-    if (e != cudaSuccess || ndev < (int)N_DEVICES) {
+    if (e != cudaSuccess || ndev < (int)MAX_DEVICES) {
         printf("  [SKIP] Gate B requires %d CUDA devices (found %d) — run on L20X-4.\n",
-               (int)N_DEVICES, ndev);
+               (int)MAX_DEVICES, ndev);
     } else {
 #ifdef TAPID_TEST_PIPELINE_TRACE
-        int gpu_ids[N_DEVICES];
-        for (int i = 0; i < (int)N_DEVICES; i++) {
+        int gpu_ids[MAX_DEVICES];
+        for (int i = 0; i < (int)MAX_DEVICES; i++) {
             gpu_ids[i] = (argc > i + 1) ? std::atoi(argv[i + 1]) : i;
         }
         HostScheduler scheduler;
-        if (!scheduler.Initialize(gpu_ids)) {
+        if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
             report("B0 HostScheduler::Initialize", false);
         } else {
             scheduler.LaunchAll();

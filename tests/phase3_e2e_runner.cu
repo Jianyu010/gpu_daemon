@@ -505,13 +505,13 @@ void AddLegacyEnvCases(std::vector<std::string>& cases) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < N_DEVICES + 2) {
+    if (argc < MAX_DEVICES + 2) {
         PrintUsage(argv[0]);
         return 1;
     }
 
-    int gpu_ids[N_DEVICES];
-    for (int i = 0; i < N_DEVICES; i++) {
+    int gpu_ids[MAX_DEVICES];
+    for (int i = 0; i < MAX_DEVICES; i++) {
         gpu_ids[i] = std::atoi(argv[i + 1]);
         if (gpu_ids[i] < 0) {
             std::fprintf(stderr, "[phase3-e2e] gpu%d index must be non-negative\n", i);
@@ -520,7 +520,7 @@ int main(int argc, char** argv) {
     }
 
     std::vector<std::string> cases;
-    for (int i = N_DEVICES + 1; i < argc; i++) {
+    for (int i = MAX_DEVICES + 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "--all") {
             for (const char* c : kAllCases) cases.emplace_back(c);
@@ -538,7 +538,7 @@ int main(int argc, char** argv) {
     }
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
         std::cerr << "[phase3-e2e] Failed to initialize" << std::endl;
         return 1;
     }

@@ -18,6 +18,7 @@ RUN make clean && make ARCH=${ARCH} all \
         test-jobissuer-pipeline-source \
         test-command-exercise-source \
         test-phase3c-source-contracts \
+        phase5b-step1-model-format-test \
         test-phase4b-shutdown-contracts \
     2>&1 | tee /build.log \
     && echo "=== docker compile+contracts: OK ==="

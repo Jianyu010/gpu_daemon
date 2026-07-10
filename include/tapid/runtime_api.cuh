@@ -127,7 +127,12 @@ struct TapidConfigDump {
     size_t coord_urgency_levels;
     size_t coord_user_words;
     size_t host_signal_payload_words;
-    size_t n_devices;
+    // Issue #63: compiled capacity vs launch-time realized topology, reported
+    // separately. logical_to_physical_gpu covers the active prefix only;
+    // inactive capacity is NOT deployed hardware.
+    size_t max_devices;
+    uint32_t active_device_count;
+    std::vector<int> logical_to_physical_gpu;
 
     // registered vocabulary (from tapid::RegistryList() + g_layer_shapes[])
     std::vector<RegisteredVocabItem> registered;

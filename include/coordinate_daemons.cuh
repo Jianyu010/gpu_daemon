@@ -84,7 +84,7 @@ __device__ void TrackCoordRequest();
 // Returns true if all active scoreboards show no pending jobs (device is idle).
 __device__ bool SelfIdleChecker();
 
-// All-thread scan: thread (linear_id % N_DEVICES) scans that device's peer_crq for CR_PENDING.
+// All-thread scan: thread (linear_id % active_device_count) scans that device's peer_crq for CR_PENDING.
 // Writes result through caller-owned shared memory pointers; ends with __syncthreads().
 __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot,
                                    bool* s_request_found);
