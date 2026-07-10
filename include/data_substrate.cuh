@@ -274,7 +274,7 @@ __device__ inline float* ResolveRowPtr(BlockRef ref, uint32_t col = 0)
 // SLAB_ROWS (that stride returns when true small slabs land; issues #30/#31, #43).
 __device__ inline float* ResolvePeerWorkRowPtr(BlockRef ref, uint32_t col = 0)
 {
-    if (ref.device_id >= N_DEVICES) return nullptr;
+    if (ref.device_id >= d_config.active_device_count) return nullptr;  // #63: active prefix only
     float* peer_base = d_config.peer_work_arena[ref.device_id];
     if (peer_base == nullptr) return nullptr;
     return SubstratePeerRowPtr(peer_base, ref.dblock_id, ref.row_id,
@@ -286,7 +286,7 @@ __device__ inline float* ResolvePeerWorkRowPtr(BlockRef ref, uint32_t col = 0)
 
 __device__ inline DestRoute* ResolvePeerWorkDestRoute(BlockRef ref)
 {
-    if (ref.device_id >= N_DEVICES) return nullptr;
+    if (ref.device_id >= d_config.active_device_count) return nullptr;  // #63: active prefix only
     DestRoute* base = d_config.peer_work_dest_route[ref.device_id];
     if (base == nullptr) return nullptr;
     return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
@@ -294,7 +294,7 @@ __device__ inline DestRoute* ResolvePeerWorkDestRoute(BlockRef ref)
 
 __device__ inline TokenId* ResolvePeerWorkTokenId(BlockRef ref)
 {
-    if (ref.device_id >= N_DEVICES) return nullptr;
+    if (ref.device_id >= d_config.active_device_count) return nullptr;  // #63: active prefix only
     TokenId* base = d_config.peer_work_tokenid[ref.device_id];
     if (base == nullptr) return nullptr;
     return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
@@ -302,7 +302,7 @@ __device__ inline TokenId* ResolvePeerWorkTokenId(BlockRef ref)
 
 __device__ inline uint8_t* ResolvePeerWorkValid(BlockRef ref)
 {
-    if (ref.device_id >= N_DEVICES) return nullptr;
+    if (ref.device_id >= d_config.active_device_count) return nullptr;  // #63: active prefix only
     uint8_t* base = d_config.peer_work_valid[ref.device_id];
     if (base == nullptr) return nullptr;
     return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
@@ -310,7 +310,7 @@ __device__ inline uint8_t* ResolvePeerWorkValid(BlockRef ref)
 
 __device__ inline ContribCount* ResolvePeerWorkContrib(BlockRef ref)
 {
-    if (ref.device_id >= N_DEVICES) return nullptr;
+    if (ref.device_id >= d_config.active_device_count) return nullptr;  // #63: active prefix only
     ContribCount* base = d_config.peer_work_contrib[ref.device_id];
     if (base == nullptr) return nullptr;
     return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;

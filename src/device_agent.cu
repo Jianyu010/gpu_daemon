@@ -55,8 +55,12 @@ REGISTER_HOST_SIGNAL(TestEchoSignal, SignalId::TestEcho,
                      TestEchoSignalHandler, HostSignalCompletion::Immediate);
 #endif
 
-DeviceAgent::DeviceAgent(int physical_gpu, int logical_id)
-    : gpu_(physical_gpu), logical_id_(logical_id)
+DeviceAgent::DeviceAgent(int physical_gpu, int logical_id, uint32_t active_device_count)
+    : gpu_(physical_gpu), logical_id_(logical_id),
+      active_device_count_(active_device_count),
+      active_recv_slabs_(active_device_count * (uint32_t)N_RECV_RING_DEPTH),
+      active_work_pool_total_((uint32_t)N_WORK_SLABS +
+                              active_device_count * (uint32_t)N_RECV_RING_DEPTH)
 {
     CUDA_CHECK(cudaSetDevice(gpu_));
 }
@@ -119,7 +123,7 @@ DeviceAgent::~DeviceAgent()
     cudaFree(d_term_in_arena_);
     cudaFree(d_term_out_arena_);
     cudaFree(d_work_arena_);
-    for (int i = 0; i < (int)N_WORK_POOL_TOTAL; i++) {
+    for (int i = 0; i < (int)MAX_WORK_POOL_TOTAL; i++) {
         cudaFree(d_work_container_[i]);
     }
     cudaFree(d_work_);
@@ -754,25 +758,28 @@ bool DeviceAgent::DeviceMemAlloc()
     // One contiguous HBM matrix arena; each work DataBlock is a logical slice. Step-1 keeps
     // slabs batch-sized (BUFFER_SIZE) so existing multi-stage pipelines keep full intermediates;
     // real small-slab (SLAB_ROWS) MoE sizing lands with the per-SOP block-set claim (Step 2/3).
-    // Step 4.5: pool = N_WORK_SLABS locally claimable slabs + N_RECV_SLABS carved
-    // reception-ring slots (issues #30/#31). Recv slots are appended AFTER the local
-    // slabs so every existing local-budget invariant (free == N_WORK_SLABS) holds.
-    CUDA_CHECK(cudaMalloc(&d_work_arena_, N_WORK_POOL_TOTAL * BUFFER_SIZE));
-    CUDA_CHECK(cudaMemset(d_work_arena_, 0, N_WORK_POOL_TOTAL * BUFFER_SIZE));
+    // Step 4.5: pool = N_WORK_SLABS locally claimable slabs + carved reception-ring
+    // slots (issues #30/#31). Recv slots are appended AFTER the local slabs so every
+    // existing local-budget invariant (free == N_WORK_SLABS) holds.
+    // Issue #63: HBM is allocated for the ACTIVE pool only (rings exist per active
+    // sender); descriptor-table capacity stays MAX_WORK_POOL_TOTAL with a null tail.
+    const size_t work_total = (size_t)active_work_pool_total_;
+    CUDA_CHECK(cudaMalloc(&d_work_arena_, work_total * BUFFER_SIZE));
+    CUDA_CHECK(cudaMemset(d_work_arena_, 0, work_total * BUFFER_SIZE));
 
     // Work sidecar arenas — sized to the ALLOCATED per-slab row capacity (issue #43:
     // SLAB_ROWS sidecars under BUFFER_SIZE slabs capped routed rows at 256/block).
-    CUDA_CHECK(cudaMalloc(&d_work_dest_route_, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(DestRoute)));
-    CUDA_CHECK(cudaMemset(d_work_dest_route_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(DestRoute)));
-    CUDA_CHECK(cudaMalloc(&d_work_tokenid_,  N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(TokenId)));
-    CUDA_CHECK(cudaMemset(d_work_tokenid_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(TokenId)));
-    CUDA_CHECK(cudaMalloc(&d_work_contrib_, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(ContribCount)));   // R2 arena
-    CUDA_CHECK(cudaMemset(d_work_contrib_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(ContribCount)));
-    CUDA_CHECK(cudaMalloc(&d_work_valid_, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(uint8_t)));           // R3
-    CUDA_CHECK(cudaMemset(d_work_valid_, 0, N_WORK_POOL_TOTAL * N_BATCH_ROW * sizeof(uint8_t)));
+    CUDA_CHECK(cudaMalloc(&d_work_dest_route_, work_total * N_BATCH_ROW * sizeof(DestRoute)));
+    CUDA_CHECK(cudaMemset(d_work_dest_route_, 0, work_total * N_BATCH_ROW * sizeof(DestRoute)));
+    CUDA_CHECK(cudaMalloc(&d_work_tokenid_,  work_total * N_BATCH_ROW * sizeof(TokenId)));
+    CUDA_CHECK(cudaMemset(d_work_tokenid_, 0, work_total * N_BATCH_ROW * sizeof(TokenId)));
+    CUDA_CHECK(cudaMalloc(&d_work_contrib_, work_total * N_BATCH_ROW * sizeof(ContribCount)));   // R2 arena
+    CUDA_CHECK(cudaMemset(d_work_contrib_, 0, work_total * N_BATCH_ROW * sizeof(ContribCount)));
+    CUDA_CHECK(cudaMalloc(&d_work_valid_, work_total * N_BATCH_ROW * sizeof(uint8_t)));           // R3
+    CUDA_CHECK(cudaMemset(d_work_valid_, 0, work_total * N_BATCH_ROW * sizeof(uint8_t)));
 
     // Work DataBlock descriptors live in HBM (cudaMalloc); hand-initialize via host staging.
-    for (int i = 0; i < (int)N_WORK_POOL_TOTAL; i++) {
+    for (int i = 0; i < (int)work_total; i++) {
         DataBlock h_wb{};
         uint64_t off = (uint64_t)i * BUFFER_SIZE;
         h_wb.pool_id            = POOL_WORK;
@@ -795,18 +802,24 @@ bool DeviceAgent::DeviceMemAlloc()
         CUDA_CHECK(cudaMalloc(&d_work_container_[i], sizeof(DataBlock)));
         CUDA_CHECK(cudaMemcpy(d_work_container_[i], &h_wb, sizeof(DataBlock), cudaMemcpyHostToDevice));
     }
-    CUDA_CHECK(cudaMalloc(&d_work_, N_WORK_POOL_TOTAL * sizeof(DataBlock*)));
-    CUDA_CHECK(cudaMemcpy(d_work_, d_work_container_, N_WORK_POOL_TOTAL * sizeof(DataBlock*), cudaMemcpyHostToDevice));
-    printf("[DeviceMemAlloc] work pool set (%d local slabs + %d recv-ring slots, %zu MB each)\n",
-           (int)N_WORK_SLABS, (int)N_RECV_SLABS, BUFFER_SIZE / (1024 * 1024));
+    // Pointer table at full capacity — the [work_total, MAX_WORK_POOL_TOTAL) tail is
+    // null (d_work_container_ is zero-initialized) and never scanned (runtime
+    // work_pool_size stops at work_total).
+    CUDA_CHECK(cudaMalloc(&d_work_, MAX_WORK_POOL_TOTAL * sizeof(DataBlock*)));
+    CUDA_CHECK(cudaMemcpy(d_work_, d_work_container_, MAX_WORK_POOL_TOTAL * sizeof(DataBlock*), cudaMemcpyHostToDevice));
+    printf("[DeviceMemAlloc] work pool set (%d local slabs + %u active recv-ring slots"
+           " of %d capacity, %zu MB each)\n",
+           (int)N_WORK_SLABS, active_recv_slabs_, (int)MAX_RECV_SLABS,
+           BUFFER_SIZE / (1024 * 1024));
 
     // Step 4.5: receiver-owned PER-SLOT release counters (P2P-readable by senders).
     // One cell per ring slot (sender*depth + slot) — issue #45: consumption is
     // drain-priority, not FIFO, so credit must be per slot identity.
+    // Kept at MAX_RECV_SLABS capacity (tiny) so sender-indexed cells stay stable.
     CUDA_CHECK(cudaMalloc(&d_recv_released_,
-                          N_RECV_SLABS * sizeof(cuda::atomic<uint32_t, cuda::thread_scope_system>)));
+                          MAX_RECV_SLABS * sizeof(cuda::atomic<uint32_t, cuda::thread_scope_system>)));
     CUDA_CHECK(cudaMemset(d_recv_released_, 0,
-                          N_RECV_SLABS * sizeof(cuda::atomic<uint32_t, cuda::thread_scope_system>)));
+                          MAX_RECV_SLABS * sizeof(cuda::atomic<uint32_t, cuda::thread_scope_system>)));
 
     // Step 2 exact work-pool budget. Counts currently unreserved work slabs;
     // ApplySetProgram resets it after a validated install.

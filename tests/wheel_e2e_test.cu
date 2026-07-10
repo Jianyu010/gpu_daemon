@@ -1,7 +1,7 @@
 // tests/wheel_e2e_test.cu — Phase 5a · Step 4.5 Tier-1 two-wheel E2E gate
 // (DESIGN_step4p5 §2.4 Tier 1; IMPLEMENT "Tier 1 Test Cases").
 //
-// Single-GPU-set binary (uses N_DEVICES logical devices like all phase gates, but
+// Single-GPU-set binary (uses MAX_DEVICES logical devices like all phase gates, but
 // all Tier-1 activity is single-device: expert_hint routes every batch to one card).
 //
 //   T1.1 straight pipeline — variable-size sequences (ragged corpus), per-row-unique
@@ -337,7 +337,7 @@ static void corpus_only(HostScheduler& rt, uint32_t n_seqs) {
                                        ? "exact" : "WRONG"));
     }
     std::vector<IssueTraceRecord> buf(N_TRACE);
-    for (int d = 0; d < (int)N_DEVICES; d++) {
+    for (int d = 0; d < (int)MAX_DEVICES; d++) {
         const uint32_t n = rt.ReadAgentTrace(d, buf.data(), N_TRACE);
         std::printf("  device %d: %u trace records, free=%u/%u\n", d, n,
                     rt.ReadAgentWorkPoolFree(d), (unsigned)N_WORK_SLABS);
@@ -363,13 +363,13 @@ int main(int argc, char** argv) {
     );
 
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < (int)N_DEVICES) {
+    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < (int)MAX_DEVICES) {
         std::printf("[SKIP] needs %d CUDA devices (found %d) — run on the GPU node.\n",
-                    (int)N_DEVICES, ndev);
+                    (int)MAX_DEVICES, ndev);
         return 0;
     }
 
-    int gpu_ids[N_DEVICES];
+    int gpu_ids[MAX_DEVICES];
     int gi = 0;
     uint32_t probe = 0, corpus = 0;
     for (int a = 1; a < argc; a++) {
@@ -381,12 +381,12 @@ int main(int argc, char** argv) {
             corpus = (uint32_t)std::atoi(argv[++a]);
             continue;
         }
-        if (gi < (int)N_DEVICES) gpu_ids[gi++] = std::atoi(argv[a]);
+        if (gi < (int)MAX_DEVICES) gpu_ids[gi++] = std::atoi(argv[a]);
     }
-    for (; gi < (int)N_DEVICES; gi++) gpu_ids[gi] = gi;
+    for (; gi < (int)MAX_DEVICES; gi++) gpu_ids[gi] = gi;
 
     HostScheduler rt;
-    if (!rt.Initialize(gpu_ids)) {
+    if (!rt.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
         std::printf("[FAIL] HostScheduler::Initialize\n");
         return 1;
     }

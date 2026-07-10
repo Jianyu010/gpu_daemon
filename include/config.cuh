@@ -10,12 +10,17 @@
 // ====================================================================
 
 // --- Model / Expert ---
-static const size_t N_DEVICES                 = 3;
+// MAX_DEVICES is compile-time ABI/storage CAPACITY only (issue #63). The
+// realized topology is the launch-time active device count (1..MAX_DEVICES),
+// carried by HostScheduler::active_device_count() on the host and
+// d_config.active_device_count on the device. Semantic loops/bounds must use
+// the active count; MAX_DEVICES is only for array extents and clearing.
+static const size_t MAX_DEVICES                 = 3;
 static const size_t EXPERT_DIM_0              = 8192;
 static const size_t EXPERT_DIM_1              = EXPERT_DIM_0;
 static const size_t N_LOCAL_EXPERT_PER_DEVICE = 32;
 static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * EXPERT_DIM_1;
-static const size_t TOTAL_NUM_EXPERT          = N_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
+static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
 
 // --- Worker / Thread layout ---
 static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
@@ -74,8 +79,12 @@ static const size_t TOKEN_COL_CAP         = EXPERT_DIM_1;                  // fi
 // a cross-ring cycle. The structural fix — receiver-side re-gather freeing reception
 // slots at arrival — is the #34 ReadyEmitSelector substrate; until then depth covers it.
 static const size_t N_RECV_RING_DEPTH     = 4;                              // per (receiver, sender) ring depth
-static const size_t N_RECV_SLABS          = N_DEVICES * N_RECV_RING_DEPTH;  // ring slots appended per device
-static const size_t N_WORK_POOL_TOTAL     = N_WORK_SLABS + N_RECV_SLABS;    // full work-pool descriptor count
+// CAPACITY forms (issue #63): pointer/descriptor tables are laid out at these
+// extents. The ALLOCATED/ACTIVE counts are runtime-derived from the launch
+// device count: active_recv_slabs = active_device_count * N_RECV_RING_DEPTH,
+// runtime work_pool_size = N_WORK_SLABS + active_recv_slabs (DeviceConfig).
+static const size_t MAX_RECV_SLABS          = MAX_DEVICES * N_RECV_RING_DEPTH;  // ring-slot table capacity per device
+static const size_t MAX_WORK_POOL_TOTAL     = N_WORK_SLABS + MAX_RECV_SLABS;    // work-pool descriptor-table capacity
 
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
@@ -117,7 +126,7 @@ static const size_t MAX_HOST_SIGNAL           = 16;
 static const size_t HOST_SIGNAL_PAYLOAD_WORDS = 24;
 static const size_t CR_QUEUE_CAPACITY         = N_LOCAL_EXPERT_PER_DEVICE;
 static const size_t GRANT_LIST_CAPACITY       = N_MAX_SWAP_EXPERT;
-static const size_t HOST_ACTION_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * N_DEVICES;  // =16
+static const size_t HOST_ACTION_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * MAX_DEVICES;  // =16
 static const size_t HOST_SIGNAL_QUEUE_CAPACITY = HOST_ACTION_QUEUE_CAPACITY;
 static const uint32_t HOTSPOT_SB_THRESHOLD    = 3;  // occupied input buffers per expert to declare hotspot
 

@@ -121,10 +121,10 @@ __device__ bool RouteByMaskBody(tapid::TileCtx& ctx) {
     const uint32_t mask = ctx.params.gemm.split_k;
     const uint32_t nr = ctx.row_end - ctx.row_beg;
     uint16_t k_branches = 0u;
-    for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) k_branches += (mask >> d) & 1u;
+    for (uint32_t d = 0; d < (uint32_t)MAX_DEVICES; d++) k_branches += (mask >> d) & 1u;
     for (uint32_t k = ctx.tl.linear_id; k < nr; k += ctx.tl.stride) {
         const uint32_t row = ctx.row_beg + k;
-        for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
+        for (uint32_t d = 0; d < (uint32_t)MAX_DEVICES; d++) {
             if (!((mask >> d) & 1u)) continue;
             DestRoute route{};
             route.batch_id       = row;    // receiver regroup key (row-preserving)

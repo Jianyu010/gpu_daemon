@@ -327,9 +327,9 @@ void HostScheduler::StartFeederThread()
 void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
                                   size_t n_elements, uint32_t expert_hint, uint32_t n_rows)
 {
-    int eligible[N_DEVICES];
+    int eligible[MAX_DEVICES];
     int n_eligible = 0;
-    for (int d = 0; d < (int)N_DEVICES; d++) {
+    for (int d = 0; d < (int)active_device_count_; d++) {
         if (h_router_map_->expert_to_devices[expert_hint][d])
             eligible[n_eligible++] = d;
     }

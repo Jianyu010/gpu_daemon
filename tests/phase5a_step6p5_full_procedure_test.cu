@@ -85,7 +85,7 @@ find_enabled_slot(const tapid::TapidConfigDump& d, uint16_t slot) {
 // the injected request may be any peer device, not the requester).
 uint32_t direct_count_sum(HostScheduler& sched) {
     uint32_t s = 0u;
-    for (int d = 0; d < (int)N_DEVICES; d++) s += sched.ReadAgentRtCfg(d).test_xport_direct_count;
+    for (int d = 0; d < (int)MAX_DEVICES; d++) s += sched.ReadAgentRtCfg(d).test_xport_direct_count;
     return s;
 }
 
@@ -96,17 +96,17 @@ int main(int argc, char** argv)
     std::printf("phase5a_step6p5_full_procedure_test:\n");
 
     // ---- node setup (scheduler-owner sub-persona) ----
-    int gpu_ids[N_DEVICES];
+    int gpu_ids[MAX_DEVICES];
     int gi = 0;
-    for (int a = 1; a < argc && gi < (int)N_DEVICES; a++) gpu_ids[gi++] = std::atoi(argv[a]);
-    for (; gi < (int)N_DEVICES; gi++) gpu_ids[gi] = gi;
+    for (int a = 1; a < argc && gi < (int)MAX_DEVICES; a++) gpu_ids[gi++] = std::atoi(argv[a]);
+    for (; gi < (int)MAX_DEVICES; gi++) gpu_ids[gi] = gi;
     g_perf.commit   = step6p5::git_commit();
     g_perf.gpu_name = step6p5::gpu_name_of(gpu_ids[0]);
-    for (int d = 0; d < (int)N_DEVICES; d++) g_perf.gpu_ids.push_back(gpu_ids[d]);
+    for (int d = 0; d < (int)MAX_DEVICES; d++) g_perf.gpu_ids.push_back(gpu_ids[d]);
     g_perf.p2p_summary = step6p5::p2p_summary_of(g_perf.gpu_ids);
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
         report("S0 HostScheduler::Initialize", false);
         std::printf("  %d passed, %d failed\n", g_pass, g_fail);
         return 1;
@@ -120,7 +120,7 @@ int main(int argc, char** argv)
     tapid::TapidConfigDump d0 = rt.dump_config();
     report("T1 dump_config compile-time caps set",
            d0.max_block_class == MAX_BLOCK_CLASS && d0.max_program_steps == MAX_PROGRAM_STEPS &&
-           d0.n_devices == N_DEVICES);
+           d0.max_devices == MAX_DEVICES && d0.active_device_count == (uint32_t)MAX_DEVICES);
     report("T1 registered vocabulary non-empty", !d0.registered.empty());
     report("T1 SOP 'step6p5_straight_affine' registered",
            find_vocab(d0, "Sop", (uint16_t)Affine, "step6p5_straight_affine"));
@@ -143,7 +143,7 @@ int main(int argc, char** argv)
 
     // ---- T2: runtime load (layer-shape-derived chain; no set_program call) ----
     Step6p5Params params{1u << 0, 1u};   // local flavor: mask = dev0, 1 contributor
-    tapid::Placement placement{(uint32_t)N_DEVICES, (uint32_t)N_LOCAL_EXPERT_PER_DEVICE};
+    tapid::Placement placement{(uint32_t)MAX_DEVICES, (uint32_t)N_LOCAL_EXPERT_PER_DEVICE};
     tapid::LayerShapeRef ref{ShapeStep6p5Pipeline, /*count=*/1u, (const void*)&params};
     tapid::ModelManifest manifest{
         /*checkpoint=*/"/dev/null",   // 5a-unused (weight loader is Phase 5.2)

@@ -71,7 +71,7 @@ enum class LayerShapeId : uint16_t {
 // only the device/expert counts real templates read for fan-out sizing; 5b
 // extends with owner-group / TP / EP layout tables.
 struct Placement {
-    uint32_t n_devices;          // deployment device count (5a: = N_DEVICES)
+    uint32_t n_devices;          // deployment device count (5a: = MAX_DEVICES)
     uint32_t n_local_experts;    // per-device expert count (5a: N_LOCAL_EXPERT_PER_DEVICE)
 };
 

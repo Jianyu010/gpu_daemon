@@ -22,15 +22,19 @@
 struct DeviceConfig {
     uint32_t          self_device_id;
     uint32_t          self_physical_gpu_id;
-    uint32_t          peer_gpu_ids[N_DEVICES];  // physical GPU ids; used in HostActionInstruction
+    // Launch-time realized topology (issue #63): logical devices [0, active_device_count)
+    // are live; [active_device_count, MAX_DEVICES) are inactive — peer pointers null,
+    // never iterated as peers, rejected by routing validation.
+    uint32_t          active_device_count;
+    uint32_t          peer_gpu_ids[MAX_DEVICES];  // physical GPU ids; used in HostActionInstruction
 
     // Per-device peer pointers — device-only (cudaMalloc).
     // Accessible cross-device via P2P after cudaEnablePeerAccess.
-    CoordRequestQueue* peer_crq[N_DEVICES];
-    CoordGrantList*    peer_hgl[N_DEVICES];
+    CoordRequestQueue* peer_crq[MAX_DEVICES];
+    CoordGrantList*    peer_hgl[MAX_DEVICES];
     // Baton ready rings (D5.11). P2P-accessible: a requester arms a peer provider's grant readiness
     // / revoke channel across devices. peer_ready[self] == local_ready.
-    CoordReadyQueues*  peer_ready[N_DEVICES];
+    CoordReadyQueues*  peer_ready[MAX_DEVICES];
 
     // Local device state — device-only, no P2P needed
     CoordGrantList*    local_cgl;            // == peer_hgl[self_device_id], kept explicit
@@ -45,7 +49,7 @@ struct DeviceConfig {
     // Scoreboard access — device-local pointers, needed by zero-arg HotSpotIdentifier/SelfIdleChecker
     ScoreBoard**      sb;       // d_sb_ from DeviceAgent (device pointer array)
     size_t            sb_size;  // = N_SCORE_BOARD
-    ScoreBoard**      peer_sb[N_DEVICES];  // Phase 4 cross-device scoreboard routing, null until populated
+    ScoreBoard**      peer_sb[MAX_DEVICES];  // Phase 4 cross-device scoreboard routing, null until populated
 
     // Phase 3 runtime pipeline state — pinned-mapped host/device shared control plane
     PipelineDescriptor* pipeline;
@@ -93,29 +97,29 @@ struct DeviceConfig {
 
     // Per-(dev,pool) peer arena-base table for single-shot P2P address decode (Step 7).
     // Indexed by logical device id; self entry == local arena base. Null until P2P wired.
-    float*             peer_term_in_arena[N_DEVICES];
-    float*             peer_term_out_arena[N_DEVICES];
-    float*             peer_work_arena[N_DEVICES];
+    float*             peer_term_in_arena[MAX_DEVICES];
+    float*             peer_term_out_arena[MAX_DEVICES];
+    float*             peer_work_arena[MAX_DEVICES];
 
     // ---- Phase 5a Step 4.5: cross-device reception substrate (issues #30/#31) ----
     // Peer work sidecar bases — same single-shot decode as peer_work_arena (row-parallel
     // arenas, stride = per-slab n_rows_meta). Sender-side emit_row WriteRemote publishes
     // DestRoute/TokenId/valid through these; never reads the remote descriptor per row.
-    DestRoute*         peer_work_dest_route[N_DEVICES];
-    TokenId*           peer_work_tokenid[N_DEVICES];
-    uint8_t*           peer_work_valid[N_DEVICES];
-    ContribCount*      peer_work_contrib[N_DEVICES];   // #34: emit-side expected stamping
+    DestRoute*         peer_work_dest_route[MAX_DEVICES];
+    TokenId*           peer_work_tokenid[MAX_DEVICES];
+    uint8_t*           peer_work_valid[MAX_DEVICES];
+    ContribCount*      peer_work_contrib[MAX_DEVICES];   // #34: emit-side expected stamping
     // Peer recv-ring descriptor table: peer_recv_block[d][s*N_RECV_RING_DEPTH + k] is the
     // k-th ring slot ON device d FED BY sender s (host-wired DataBlock* on device d, P2P-
     // dereferenceable). Sender writes descriptor metadata + the final B_READY flip here.
-    DataBlock*         peer_recv_block[N_DEVICES][N_RECV_SLABS];
+    DataBlock*         peer_recv_block[MAX_DEVICES][MAX_RECV_SLABS];
     // Receiver-owned PER-SLOT release counters (LOCAL memory, indexed
     // sender*N_RECV_RING_DEPTH + slot). Receiver bumps on recv-slab release; a sender
     // READS its slot cell over P2P (plain load, zero remote atomic RMW). Per-slot (not
     // per-ring count) because receiver consumption is drain-priority, NOT FIFO — a count
     // credit can point the round-robin cursor at a still-occupied slot (issue #45).
     cuda::atomic<uint32_t, cuda::thread_scope_system>* recv_released;
-    cuda::atomic<uint32_t, cuda::thread_scope_system>* peer_recv_released[N_DEVICES];
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* peer_recv_released[MAX_DEVICES];
 
     // Sidecar arenas (per pool) — row-parallel to matrix; reserved Step 1, populated Step 8.
     DestRoute*         term_in_dest_route;

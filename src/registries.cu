@@ -140,7 +140,7 @@ bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose)
         (s.fanout == FanoutRule::BulkByDevice)
             ? ((s.combine_rule.expected_static != 0u)
                    ? (uint32_t)s.combine_rule.expected_static
-                   : (uint32_t)N_DEVICES)
+                   : (uint32_t)MAX_DEVICES)   // #63: capacity-conservative demand check
             : 1u;
     const uint32_t fetch_sources =
         (s.fetch == FetchRule::GatherByKeyWindow && s.combine_rule.expected_static != 0u)
@@ -418,7 +418,7 @@ __host__ __device__ uint32_t SopWorkDemand(BlockClass kind, uint8_t step_flags)
         (s->fanout == FanoutRule::BulkByDevice)
             ? ((s->combine_rule.expected_static != 0u)
                    ? (uint32_t)s->combine_rule.expected_static
-                   : (uint32_t)N_DEVICES)
+                   : (uint32_t)MAX_DEVICES)   // #63: capacity-conservative demand check
             : 1u;
     const uint32_t fetch_sources =
         (s->fetch == FetchRule::GatherByKeyWindow && s->combine_rule.expected_static != 0u)

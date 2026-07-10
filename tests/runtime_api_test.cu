@@ -98,13 +98,13 @@ int main(int argc, char** argv)
     std::printf("runtime_api_test:\n");
 
     // ---- node setup ----
-    int gpu_ids[N_DEVICES];
+    int gpu_ids[MAX_DEVICES];
     int gi = 0;
-    for (int a = 1; a < argc && gi < (int)N_DEVICES; a++) gpu_ids[gi++] = std::atoi(argv[a]);
-    for (; gi < (int)N_DEVICES; gi++) gpu_ids[gi] = gi;
+    for (int a = 1; a < argc && gi < (int)MAX_DEVICES; a++) gpu_ids[gi++] = std::atoi(argv[a]);
+    for (; gi < (int)MAX_DEVICES; gi++) gpu_ids[gi] = gi;
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
         report("R0 HostScheduler::Initialize", false);
         std::printf("  %d passed, %d failed\n", g_pass, g_fail);
         return 1;
@@ -116,7 +116,7 @@ int main(int argc, char** argv)
 
     // ---- load_model ----
     RtTestParams params{(uint16_t)BlockClass::TestA};
-    tapid::Placement placement{(uint32_t)N_DEVICES, (uint32_t)N_LOCAL_EXPERT_PER_DEVICE};
+    tapid::Placement placement{(uint32_t)MAX_DEVICES, (uint32_t)N_LOCAL_EXPERT_PER_DEVICE};
     constexpr uint32_t kRepeatedLayers = 24u;
     tapid::LayerShapeRef ref{tapid::LayerShapeId::TestLinearLayer, kRepeatedLayers, (const void*)&params};
     tapid::ModelManifest manifest{
@@ -194,7 +194,7 @@ int main(int argc, char** argv)
     report("R4 dump_config compile-time caps set",
            d.max_block_class == MAX_BLOCK_CLASS &&
            d.max_program_steps == MAX_PROGRAM_STEPS &&
-           d.n_devices == N_DEVICES);
+           d.max_devices == MAX_DEVICES && d.active_device_count == (uint32_t)MAX_DEVICES);
     report("R4 dump_config registered vocabulary non-empty",
            !d.registered.empty());
     bool has_rt_template = false;

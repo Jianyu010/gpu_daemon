@@ -152,7 +152,7 @@ enum class FetchRule : uint8_t {
 // Transport (P2P/RDMA/UB) is never in the SOP or JobIssuer (§9 fan-out tiering).
 enum class FanoutRule : uint8_t {
     SingleSink = 0,     // 1 dst (local or single-remote) → WriteLocal/WriteRemote
-    BulkByDevice = 1,   // remote: ≤N_DEVICES bulk sends into pre-claimed reception blocks (5b body)
+    BulkByDevice = 1,   // remote: ≤MAX_DEVICES bulk sends into pre-claimed reception blocks (5b body)
     LocalScatter = 2,   // local: per-row scatter into per-key slabs (5b body)
 };
 
@@ -773,7 +773,7 @@ struct Job {
     // the bring-up slice; weights migrate here from worker-side FindExpertById in Step 4.
     // Per-device output refs for BulkByDevice live in batch-scoped ScoreBoard state
     // (reserved recv_blocks[] ABI), NOT here — Job carries only out_target_idx into that
-    // table (A0 decision 2026-07-03: keep Job compact, no ≤N_DEVICES refs per queue slot).
+    // table (A0 decision 2026-07-03: keep Job compact, no ≤MAX_DEVICES refs per queue slot).
     const float* in[MAX_JOB_INPUTS];
     const float* wt[MAX_JOB_WEIGHTS];
     uint8_t n_in;
@@ -831,11 +831,11 @@ struct ScoreBoard {
     uint32_t worker_base_ind{0}; // D2.10a: per-SOP issue-time worker queue rotation snapshot
     DataBlock* input_blocks[MAX_JOB_INPUTS]{}; // GatherByKeyWindow source set; input is slot 0
     uint8_t n_input_blocks{0};
-    DataBlock* recv_blocks[N_DEVICES]{};       // BulkByDevice destination table; output is slot 0
+    DataBlock* recv_blocks[MAX_DEVICES]{};       // BulkByDevice destination table; output is slot 0
     // Step 4.5 (issues #30/#31): logical refs for the destination table so workers build
     // out_refs without dereferencing a remote descriptor (single-shot peer decode rule).
     // Local Tier-1 fanout keeps device_id == self; remote entries carry the peer id.
-    BlockRef recv_refs[N_DEVICES]{};
+    BlockRef recv_refs[MAX_DEVICES]{};
     uint32_t n_recv{0};
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
@@ -869,7 +869,7 @@ struct SwapExpertMap {
 struct ExpertRouterMap {
     // should be a 2D map. For demo purpose, I just did arrays of uint32_t for expert availability on each device
     // no lock design -- only providers would modify the (transposed) array of their corresponding gpu
-    uint32_t expert_to_devices[MAX_EXPERT_ID][N_DEVICES];
+    uint32_t expert_to_devices[MAX_EXPERT_ID][MAX_DEVICES];
 };
 
 struct BatchContext {
