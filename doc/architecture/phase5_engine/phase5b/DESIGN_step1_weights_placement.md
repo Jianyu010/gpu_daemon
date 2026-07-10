@@ -61,6 +61,11 @@ config keys and tensor-name rules.
 
 Placement is input data to `load_model`, not kernel code:
 
+- the TAPID launch command fixes the active device pool. Placement policy may
+  assign roles and weights only among logical ids
+  `[0, active_device_count)`; a model manifest does not declare allowed
+  devices or activate inactive `MAX_DEVICES` capacity;
+
 - DP-attn+EP-FFN: dense/token-mixer weights are replicated or placed on the
   attention device group; expert weights are sharded by expert owner; shared
   expert placement is declared, not inferred.

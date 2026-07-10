@@ -25,6 +25,14 @@ Read [OVERVIEW.md](OVERVIEW.md) first. Step-local `DESIGN`, `IMPLEMENT`, and
 - Runtime deployment switch must be a `load_model`/manifest/placement reload.
   Restarting the TAPID service is undesirable; recompiling for DP-attn+EP-FFN
   versus AFD is not acceptable once the required vocabulary is linked.
+- The launch command selects an immutable active device pool. The binary owns
+  compile-time `MAX_DEVICES` capacity; launch supplies
+  `active_device_count <= MAX_DEVICES`. Model manifests assign roles inside
+  that pool and do not select or activate devices.
+- Pipeline arrangement is runtime data over compiler-baked OP registries. The
+  compiler owns executable vocabulary and ABI capacities, not a model's SOP
+  ordering, repetition, dimensions, row-availability semantics, or live
+  constants.
 
 ## Milestone Alignment
 
@@ -38,7 +46,7 @@ Read [OVERVIEW.md](OVERVIEW.md) first. Step-local `DESIGN`, `IMPLEMENT`, and
 
 | Step | Primary milestone | Task |
 | --- | --- | --- |
-| 0 | 2026-08-10 | Reference harness and dump schema, defined in [OVERVIEW.md](OVERVIEW.md#4-step-0-reference-harness) |
+| 0 | 2026-08-10 | [Preflight contracts: launch-time device pool plus reference harness](DESIGN_step0_preflight_contracts.md), tracked in [PROGRESS](PROGRESS_step0_reference_harness.md) |
 | 1 | 2026-08-10 | [Weight loading and placement](DESIGN_step1_weights_placement.md) |
 | 2 | 2026-08-10 | [Pipeline loading](DESIGN_step2_pipeline_loading.md) |
 | 3 | 2026-08-31 | [Token mixer plus dispatch, simple conserved-batch path](DESIGN_step3_token_mixer_dispatch_simple.md) |
@@ -69,6 +77,7 @@ issue/branch/PR path before the dependent client step claims status.
 
 | Issue | Summary | Owning step | Kind | Notes |
 | --- | --- | --- | --- | --- |
+| #63 | Separate compile-time `MAX_DEVICES` capacity from launch-time `active_device_count` | Step 0 (blocks 1-2) | core, blocking | Fixed ABI tables keep `MAX_DEVICES` capacity; only `[0, active_device_count)` is initialized and usable. Model load/reload cannot change the launch-fixed pool. |
 | #30 | `emit_row` transport port: WriteLocal materialization + WriteRemote inline/staged branches | Step 3 (feeds 4, 9) | core, blocking | Gate-zero prerequisite. `emit_row` is sidecar-mark only today; no payload row is written. Step 3 dispatch cannot fill reception blocks without WriteLocal; the WriteRemote branches enable cross-device dispatch (Step 4) and the fence stress (Step 9). |
 | #46 | Dynamic per-destination row counts + declared zero-row destinations (M3) | Step 7 (zero-row → Step 8) | core, enhancement | The dynamic-count behavior Steps 3-5 intentionally avoid with the simple conserved-batch path. Zero-row/declared-destination support is the Step 8 sequence-ready case. |
 | #32 | Trace ABI: boundary/ready-emit lineage events + cross-device fields | Steps 7-8 (aids 9) | core, test-infra | Adds BoundaryLeave/BoundaryArrive/RemoteTerminal/ReadyEmit events + lineage fields. Backs the Mode T/P and ReadyEmit trace checks in Steps 7-8 and boundary diffing in Step 9. |

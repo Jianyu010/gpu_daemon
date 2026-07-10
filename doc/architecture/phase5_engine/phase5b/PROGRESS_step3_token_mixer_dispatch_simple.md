@@ -12,8 +12,11 @@
 - [ ] Register LinearAttentionPrefill WorkerOP or explicit unsupported gate.
 - [ ] Implement full-attention QK-norm, RoPE/`position_ids`, and causal or
       sliding-window mask semantics.
-- [ ] Implement router `norm_topk_prob`, `routed_scaling_factor`, and
-      `e_score_correction_bias` semantics.
+- [ ] Implement inspected Qwen3.6 router semantics: `[tokens,2048]` to 256
+      logits, fp32 softmax, top-8 selection, selected-probability
+      renormalization, and cast back to router-logit dtype. Do not add
+      `routed_scaling_factor` or `e_score_correction_bias`; this checkpoint
+      does not define them.
 - [ ] Add SOP for full-attention layer mixer + dispatch.
 - [ ] Add SOP for linear-attention layer mixer + dispatch.
 - [ ] Stamp `DestRoute`, `TokenId`, `valid`, and contribution expectation data.

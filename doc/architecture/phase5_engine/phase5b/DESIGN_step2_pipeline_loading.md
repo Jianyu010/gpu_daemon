@@ -6,6 +6,11 @@ Load the Qwen text-prefill program through `TapidRuntime::load_model` so the
 model topology, layer-type pattern, and deployment placement become runtime
 data. No caller may hand-build a Qwen program through raw `set_program`.
 
+The pipeline itself is runtime-owned pure data: an arrangement of registered
+SOPs and their parameters, repetition, dimensions, row-availability semantics,
+and live constants. The compiler owns the OP implementations and registries
+needed to execute those ids; it does not own the pipeline arrangement.
+
 ## Scope
 
 In scope:
