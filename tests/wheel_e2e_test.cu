@@ -125,8 +125,17 @@ static void t13_frontier_modes(HostScheduler& rt) {
                        HostCommandResult::Ok);
     step45::reset_trace_all(rt);
 
-    // Slow batch: 3 stripes (rows >= 128 hit the slow branch). Fast batches: 8 rows.
-    step45::BatchPlan slow_plan{3u, {step45::SeqSpec{1301u, 3u * (uint32_t)ROW_DIM_PER_BLOCK}}};
+    // Slow batch: 2 stripes — only the second (row_end > 128) hits the 400 ms
+    // slow branch. Fast batches: 8 rows each.
+    // D2.10a rotation-aware geometry (issue #64): worker targets are
+    // (job_id + per-issue base) with the base advancing +1 per issue, and each
+    // worker drains only its own FIFO queue — so the issue right after the slow
+    // batch's lands its job_id-0 exactly behind the sleeping stripe at base+1.
+    // With ONE sleeping stripe and TWO fast batches, at least one fast batch
+    // reaches an idle worker in EVERY issue order, inside the 3-batch budget
+    // (TAPID_TEST_WORK_SLABS=9 admits 3 at reserve_peak 3); T1.3d needs only
+    // one fast batch to drain to terminal while the slow batch stalls pre-pc1.
+    step45::BatchPlan slow_plan{3u, {step45::SeqSpec{1301u, 2u * (uint32_t)ROW_DIM_PER_BLOCK}}};
     step45::BatchPlan fast_plan{4u, {step45::SeqSpec{1302u, 8u}, step45::SeqSpec{1303u, 8u}}};
     step45::submit_plan(rt, slow_plan, kExpertHint);
     step45::submit_plan(rt, fast_plan, kExpertHint);

@@ -415,12 +415,23 @@ static void t32_perseq_ready_emit(HostScheduler& rt) {
     // its fan-out arms) — both pour into the SAME combine window on dev0.
     step45::BatchPlan a{6u, {step45::SeqSpec{3201u, 8u}}};
     step45::BatchPlan b{7u, {step45::SeqSpec{3202u, (uint32_t)ROW_DIM_PER_BLOCK + 72u}}};
+    // D2.10a rotation-aware geometry (issue #64): with per-issue +1 worker-base
+    // rotation and FIFO per-worker queues, the issue AFTER B's would place its
+    // job_id-0 exactly behind B's sleeping stripe (B's tile1). Lead with a
+    // sacrificial fast sequence S so, on each device, S takes base b, B's tiles
+    // take b+1/b+2 (sleeper at b+2), and A lands at b+3 on an idle worker. S is
+    // not asserted; it only absorbs the colliding rotation slot.
+    step45::BatchPlan s{5u, {step45::SeqSpec{3200u, 8u}}};
     // B first, with narrow headroom: B's FAST (dev0) arm must be placed in the combine
     // window before A drains, while B's DEV1 slow tile is still travelling. The sleep
     // only CONSTRUCTS the scenario — every assertion below reads trace order (§2.3 rule).
+    step45::submit_plan(rt, s, kExpertHint);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     step45::submit_plan(rt, b, kExpertHint);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     step45::submit_plan(rt, a, kExpertHint);
+    // Drain the sacrificial sequence so its terminal block is released.
+    (void)rt.FetchResult(3200u, kFetchTimeout);
 
     std::vector<float> got_a;
     std::vector<TokenId> ids_a;
