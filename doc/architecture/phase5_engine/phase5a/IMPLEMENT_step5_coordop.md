@@ -118,8 +118,8 @@ The developer fills leaves (pure functions) + the descriptor. `Persistent`/`OneS
 policies are the **only** lifecycle/pacing knobs; the substrate enforces them. The fully worked, concrete
 realizations (ExpertShare persistent migration; KVMigrate one-shot, urgent-vs-bulk as two `CoordType`s over
 one leaf set) live in
-[../phase5b/DESIGN_coord_realizations.md](../phase5b/DESIGN_coord_realizations.md) — this step ships only
-the substrate + `ExpertShare`/`TestEcho`.
+[../phase5b/DESIGN_step6_coord_hot_expert.md](../phase5b/DESIGN_step6_coord_hot_expert.md) — this step
+ships only the substrate + `ExpertShare`/`TestEcho`.
 
 ## Existing Code Facts To Preserve
 

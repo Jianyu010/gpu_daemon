@@ -139,7 +139,7 @@ bool RunTestEchoLifecycle(HostScheduler& scheduler) {
     };
 
     check("a peer device claimed it (prov_dev != 0, valid)",
-          provider_dev != UINT32_MAX && provider_dev != 0 && provider_dev < N_DEVICES);
+          provider_dev != UINT32_MAX && provider_dev != 0 && provider_dev < MAX_DEVICES);
     check("observed GRANTED (requester-owned permit)", saw(CR_GRANTED));
     check("reached FULFILLED (provider+host finalize completed)", max_st >= CR_FULFILLED);
     // Retraction transients (STALED/CANCELED) flash by fast under cudaMemcpy host polling and get
@@ -205,7 +205,7 @@ bool RunOneShotEchoReclaim(HostScheduler& scheduler) {
     // Locate the published marker: the provider writes it into its own RuntimeConfig with the
     // publish flag (marker[1] != 0) flipped last, BEFORE reclaiming the slot.
     uint32_t marker_cookie = 0, marker_provider = 0, marker_expert = 0, marker_count = 0;
-    for (int d = 0; d < (int)N_DEVICES; d++) {
+    for (int d = 0; d < (int)MAX_DEVICES; d++) {
         RuntimeConfig cfg = scheduler.ReadAgentRtCfg(d);
         if (cfg.test_coord_marker[1] != 0u) {
             marker_cookie   = cfg.test_coord_marker[0];
@@ -218,7 +218,7 @@ bool RunOneShotEchoReclaim(HostScheduler& scheduler) {
 
     // Provider grant slots must all be reclaimed to CG_EMPTY (one-shot self-clean).
     bool provider_grants_clean = true;
-    if (provider_dev != UINT32_MAX && provider_dev < N_DEVICES) {
+    if (provider_dev != UINT32_MAX && provider_dev < MAX_DEVICES) {
         CoordGrantList gl{};
         scheduler.ReadAgentCGL((int)provider_dev, gl);
         for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
@@ -236,7 +236,7 @@ bool RunOneShotEchoReclaim(HostScheduler& scheduler) {
     };
 
     check("a peer device claimed it (prov_dev != 0, valid)",
-          provider_dev != UINT32_MAX && provider_dev != 0 && provider_dev < N_DEVICES);
+          provider_dev != UINT32_MAX && provider_dev != 0 && provider_dev < MAX_DEVICES);
     check("finalize published the marker (publish-before-reclaim)", marker_provider != 0u || marker_count > 0u);
     check("marker cookie echoes the injected payload cookie", marker_cookie == kCookie);
     check("marker carries the request expert id", marker_expert == TEST_ECHO_EXPERT_ID);
@@ -289,7 +289,7 @@ bool RunSameTypeContention(HostScheduler& scheduler) {
     }
 
     auto note_provider = [](Track& t, uint32_t p) {
-        if (p == UINT32_MAX || p >= (uint32_t)N_DEVICES) return;
+        if (p == UINT32_MAX || p >= (uint32_t)MAX_DEVICES) return;
         for (uint32_t e : t.providers) if (e == p) return;
         t.providers.push_back(p);
     };
@@ -676,13 +676,13 @@ bool RunExpertShareFullHouse(HostScheduler& scheduler) {
             if (st >= CR_PENDING && st <= CR_CANCELED) saw_pending = true;
             if (st >= CR_CLAIMED && st <= CR_CANCELED) {
                 saw_claimed = true;
-                if (r.provider_device_id < N_DEVICES && provider_dev == UINT32_MAX)
+                if (r.provider_device_id < MAX_DEVICES && provider_dev == UINT32_MAX)
                     provider_dev = r.provider_device_id;
             }
             if (st >= CR_FULFILLED && st <= CR_STALED) saw_fulfilled = true;
         }
         // Scan every peer's grant list — with sustained pressure more than one helper can win.
-        for (int d = 0; d < (int)N_DEVICES && !cg_active; d++) {
+        for (int d = 0; d < (int)MAX_DEVICES && !cg_active; d++) {
             if (d == kHomeDev) continue;
             CoordGrantList gl{};
             scheduler.ReadAgentCGL(d, gl);
@@ -828,7 +828,7 @@ bool RunDirectWriteTransport(HostScheduler& scheduler) {
                             std::chrono::milliseconds(2000));
     scheduler.SetXportDirect(1u);   // test protocols now propose DirectWriteIntent
     uint32_t direct_before = 0u;
-    for (int d = 0; d < (int)N_DEVICES; d++)
+    for (int d = 0; d < (int)MAX_DEVICES; d++)
         direct_before += scheduler.ReadAgentRtCfg(d).test_xport_direct_count;
 
     constexpr uint32_t kDirectCookie = 0x00D12EC7u;   // written by CoordDirectTransport into user[1]
@@ -847,7 +847,7 @@ bool RunDirectWriteTransport(HostScheduler& scheduler) {
         const CoordRequest& r = q.slots[slot];
         CoordStatus st = r.status.load(cuda::memory_order_relaxed);
         if (st >= CR_FULFILLED && st <= CR_STALED) saw_fulfilled = true;
-        if (r.provider_device_id < N_DEVICES && r.provider_device_id != 0u && provider == UINT32_MAX)
+        if (r.provider_device_id < MAX_DEVICES && r.provider_device_id != 0u && provider == UINT32_MAX)
             provider = r.provider_device_id;
         if (r.user[1] != 0u) user1 = r.user[1];
         if (saw_fulfilled && user1 != 0u && provider != UINT32_MAX) break;
@@ -857,7 +857,7 @@ bool RunDirectWriteTransport(HostScheduler& scheduler) {
               << std::dec << " direct_count(read below)\n";
 
     uint32_t total_direct = 0;
-    for (int d = 0; d < (int)N_DEVICES; d++)
+    for (int d = 0; d < (int)MAX_DEVICES; d++)
         total_direct += scheduler.ReadAgentRtCfg(d).test_xport_direct_count;
     uint32_t direct_delta = total_direct - direct_before;
 
@@ -894,7 +894,7 @@ bool RunDirectWriteLargeCopy(HostScheduler& scheduler) {
                             std::chrono::milliseconds(2000));
     scheduler.SetXportDirect(2u);   // test-only: ExpertShare proposes DirectWriteIntent
     uint32_t direct_before = 0u;
-    for (int d = 0; d < (int)N_DEVICES; d++)
+    for (int d = 0; d < (int)MAX_DEVICES; d++)
         direct_before += scheduler.ReadAgentRtCfg(d).test_xport_direct_count;
 
     const uint32_t kHotExpert = 1;   // nonzero matrix contents (expert_id value) strengthen copy proof
@@ -922,7 +922,7 @@ bool RunDirectWriteLargeCopy(HostScheduler& scheduler) {
             if (r.type == CoordType::ExpertShare && r.expert_id == kHotExpert &&
                 r.status.load(cuda::memory_order_relaxed) >= CR_PENDING) {
                 posted = true;
-                if (r.provider_device_id < N_DEVICES && r.provider_device_id != 0u)
+                if (r.provider_device_id < MAX_DEVICES && r.provider_device_id != 0u)
                     provider_dev = r.provider_device_id;
             }
         }
@@ -938,11 +938,11 @@ bool RunDirectWriteLargeCopy(HostScheduler& scheduler) {
         for (uint32_t i = 0; i < CR_QUEUE_CAPACITY; i++) {
             const CoordRequest& r = q.slots[i];
             if (r.type != CoordType::ExpertShare || r.expert_id != kHotExpert) continue;
-            if (r.provider_device_id < N_DEVICES && r.provider_device_id != 0u)
+            if (r.provider_device_id < MAX_DEVICES && r.provider_device_id != 0u)
                 provider_dev = r.provider_device_id;
         }
         uint32_t total_direct = 0u;
-        for (int d = 0; d < (int)N_DEVICES; d++) {
+        for (int d = 0; d < (int)MAX_DEVICES; d++) {
             RuntimeConfig cfg = scheduler.ReadAgentRtCfg(d);
             total_direct += cfg.test_xport_direct_count;
             if (cfg.test_xport_large_bytes == (uint32_t)MATRIX_BYTES) {
@@ -960,7 +960,7 @@ bool RunDirectWriteLargeCopy(HostScheduler& scheduler) {
     scheduler.update_config(ConfigField::ProviderIdleRetractIters, PROVIDER_IDLE_RETRACT_ITERS,
                             std::chrono::milliseconds(2000));
 
-    if (provider_dev < N_DEVICES) pcfg = scheduler.ReadAgentRtCfg((int)provider_dev);
+    if (provider_dev < MAX_DEVICES) pcfg = scheduler.ReadAgentRtCfg((int)provider_dev);
 
     bool pass = true;
     auto check = [&](const char* what, bool ok) {
@@ -1120,7 +1120,7 @@ constexpr const char* kAllCases[] = {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < (int)(N_DEVICES + 2)) {
+    if (argc < (int)(MAX_DEVICES + 2)) {
         std::fprintf(stderr,
             "Usage: %s <gpu0> ... <gpuN> [--all | --case <name>]\n"
             "Cases: testecho-persistent-lifecycle, oneshot-echo-reclaim, "
@@ -1130,11 +1130,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    int gpu_ids[N_DEVICES];
-    for (int i = 0; i < (int)N_DEVICES; i++) gpu_ids[i] = std::atoi(argv[i + 1]);
+    int gpu_ids[MAX_DEVICES];
+    for (int i = 0; i < (int)MAX_DEVICES; i++) gpu_ids[i] = std::atoi(argv[i + 1]);
 
     std::vector<std::string> cases;
-    for (int i = (int)N_DEVICES + 1; i < argc; i++) {
+    for (int i = (int)MAX_DEVICES + 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "--all") { for (const char* c : kAllCases) cases.emplace_back(c); }
         else if (arg == "--case" && i + 1 < argc) cases.emplace_back(argv[++i]);
@@ -1142,7 +1142,7 @@ int main(int argc, char** argv) {
     if (cases.empty()) for (const char* c : kAllCases) cases.emplace_back(c);
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
         std::cerr << "[coord-e2e] Failed to initialize" << std::endl;
         return 1;
     }

@@ -9,14 +9,50 @@ HostScheduler::~HostScheduler()
     Shutdown();
 }
 
-bool HostScheduler::Initialize(const int* gpu_ids)
+bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices)
 {
-    for (int i = 0; i < N_DEVICES; i++) {
+    // Issue #63 launch validation — all checks BEFORE any DeviceAgent is created.
+    if (gpu_ids == nullptr || n_devices == 0u) {
+        fprintf(stderr, "[Scheduler] Initialize: no GPU ids supplied\n");
+        return false;
+    }
+    if (n_devices > (uint32_t)MAX_DEVICES) {
+        fprintf(stderr, "[Scheduler] Initialize: %u GPU ids exceed compiled capacity MAX_DEVICES=%zu\n",
+                n_devices, MAX_DEVICES);
+        return false;
+    }
+    int cuda_count = 0;
+    cudaError_t cerr = cudaGetDeviceCount(&cuda_count);
+    if (cerr != cudaSuccess) {
+        fprintf(stderr, "[Scheduler] Initialize: cudaGetDeviceCount failed: %s\n",
+                cudaGetErrorString(cerr));
+        return false;
+    }
+    for (uint32_t i = 0; i < n_devices; i++) {
+        if (gpu_ids[i] < 0 || gpu_ids[i] >= cuda_count) {
+            fprintf(stderr, "[Scheduler] Initialize: physical gpu id %d out of range [0,%d)\n",
+                    gpu_ids[i], cuda_count);
+            return false;
+        }
+        for (uint32_t j = 0; j < i; j++) {
+            if (gpu_ids[j] == gpu_ids[i]) {
+                fprintf(stderr, "[Scheduler] Initialize: duplicate physical gpu id %d\n",
+                        gpu_ids[i]);
+                return false;
+            }
+        }
+    }
+    active_device_count_ = n_devices;
+
+    for (uint32_t i = 0; i < active_device_count_; i++) {
         gpu_ids_[i] = gpu_ids[i];
-        agents_[i] = std::make_unique<DeviceAgent>(gpu_ids_[i], i);
+        agents_[i] = std::make_unique<DeviceAgent>(gpu_ids_[i], (int)i, active_device_count_);
         if (!agents_[i]->Initialize()) {
-            fprintf(stderr, "[Scheduler] Failed to initialize DeviceAgent for physical gpu %d (logical %d)\n",
+            fprintf(stderr, "[Scheduler] Failed to initialize DeviceAgent for physical gpu %d (logical %u)\n",
                 gpu_ids_[i], i);
+            // Failure atomicity: tear down only the created prefix; no daemons started yet.
+            for (uint32_t k = 0; k <= i; k++) agents_[k].reset();
+            active_device_count_ = 0u;
             return false;
         }
         // Step 3 (Step-6 §2.1 registrar slice): upload every REGISTER_SOP /
@@ -24,7 +60,9 @@ bool HostScheduler::Initialize(const int* gpu_ids)
         // after pool/weight allocation, before daemon launch.
         cudaSetDevice(gpu_ids_[i]);
         if (!tapid::InitRegistries()) {
-            fprintf(stderr, "[Scheduler] tapid::InitRegistries failed on logical device %d\n", i);
+            fprintf(stderr, "[Scheduler] tapid::InitRegistries failed on logical device %u\n", i);
+            for (uint32_t k = 0; k <= i; k++) agents_[k].reset();
+            active_device_count_ = 0u;
             return false;
         }
     }
@@ -38,9 +76,14 @@ void HostScheduler::AllocateSharedRouterMap()
 {
     cudaHostAlloc(&h_router_map_, sizeof(ExpertRouterMap), cudaHostAllocMapped);
     memset(h_router_map_, 0, sizeof(ExpertRouterMap));
-    // Initialize home-device entries: expert e lives on device (e / N_LOCAL_EXPERT_PER_DEVICE)
+    // Initialize home-device entries: expert e lives on device (e / N_LOCAL_EXPERT_PER_DEVICE).
+    // Issue #63: experts whose home device is outside the active pool stay unmapped —
+    // MAX_EXPERT_ID is capacity, not realized topology.
     for (int e = 0; e < (int)MAX_EXPERT_ID; e++) {
-        h_router_map_->expert_to_devices[e][e / N_LOCAL_EXPERT_PER_DEVICE] = 1u;
+        const int home = e / (int)N_LOCAL_EXPERT_PER_DEVICE;
+        if (home < (int)active_device_count_) {
+            h_router_map_->expert_to_devices[e][home] = 1u;
+        }
     }
     printf("[Scheduler] shared ExpertRouterMap allocated and initialized\n");
 }
@@ -52,10 +95,15 @@ void HostScheduler::WireUpCrossDevicePointers()
     ExpertRouterMap* d_erm = nullptr;
     cudaHostGetDevicePointer(&d_erm, h_router_map_, 0);
 
-    for (int i = 0; i < N_DEVICES; i++) {
-        DeviceConfig cfg{};
+    // Runtime-derived active sizes (issue #63): reception rings exist only for
+    // active senders; the descriptor TABLE capacity stays MAX_WORK_POOL_TOTAL.
+    const uint32_t active_recv_slabs = active_device_count_ * (uint32_t)N_RECV_RING_DEPTH;
+
+    for (int i = 0; i < (int)active_device_count_; i++) {
+        DeviceConfig cfg{};   // zero-init: inactive peer-table tails stay null/zero
         cfg.self_device_id        = (uint32_t)i;
         cfg.self_physical_gpu_id  = (uint32_t)gpu_ids_[i];
+        cfg.active_device_count   = active_device_count_;
         cfg.router_map            = d_erm;
         cfg.local_sem             = agents_[i]->GetDeviceSEM();
         cfg.local_haq             = agents_[i]->GetDeviceHMQ();
@@ -83,7 +131,9 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.term_in_size          = N_TERMINAL;
         cfg.term_out_size         = N_TERMINAL;
         cfg.work_pool             = agents_[i]->GetDeviceWorkPool();
-        cfg.work_pool_size        = N_WORK_POOL_TOTAL;   // Step 4.5: local slabs + recv rings
+        // Runtime pool size = local slabs + ACTIVE recv rings (issue #63); the
+        // trailing [active, MAX] ring-table cells exist but are never scanned.
+        cfg.work_pool_size        = N_WORK_SLABS + active_recv_slabs;
         cfg.term_in_arena         = agents_[i]->GetTermInArena();
         cfg.term_out_arena        = agents_[i]->GetTermOutArena();
         cfg.work_arena            = agents_[i]->GetWorkArena();
@@ -99,7 +149,7 @@ void HostScheduler::WireUpCrossDevicePointers()
 #ifdef TAPID_TEST_PIPELINE_TRACE
         cfg.trace                 = agents_[i]->GetDeviceTraceRing();
 #endif
-        for (int j = 0; j < N_DEVICES; j++) {
+        for (int j = 0; j < (int)active_device_count_; j++) {
             cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
             cfg.peer_ready[j]   = agents_[j]->GetDeviceReady();
@@ -115,7 +165,9 @@ void HostScheduler::WireUpCrossDevicePointers()
             cfg.peer_work_valid[j]      = agents_[j]->GetWorkValid();
             cfg.peer_work_contrib[j]    = agents_[j]->GetWorkContrib();   // #34
             cfg.peer_recv_released[j]   = agents_[j]->GetDeviceRecvReleased();
-            for (int k = 0; k < (int)N_RECV_SLABS; k++) {
+            // Only ACTIVE ring slots are allocated on device j (issue #63);
+            // table cells [active_recv_slabs, MAX_RECV_SLABS) stay null.
+            for (uint32_t k = 0; k < active_recv_slabs; k++) {
                 cfg.peer_recv_block[j][k] =
                     agents_[j]->GetWorkBlockDesc((uint32_t)(N_WORK_SLABS + k));
             }
@@ -128,7 +180,7 @@ void HostScheduler::WireUpCrossDevicePointers()
 
 void HostScheduler::StartActionMonitors()
 {
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         cudaSetDevice(gpu_ids_[i]);
         cudaStreamCreateWithFlags(&memcpy_streams_[i], cudaStreamNonBlocking);
         agents_[i]->StartActionMonitor(memcpy_streams_[i]);
@@ -138,9 +190,9 @@ void HostScheduler::StartActionMonitors()
 
 void HostScheduler::EnablePeerAccess()
 {
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         cudaSetDevice(gpu_ids_[i]);
-        for (int j = 0; j < N_DEVICES; j++) {
+        for (int j = 0; j < (int)active_device_count_; j++) {
             if (i == j) continue;
             int can_access = 0;
             cudaDeviceCanAccessPeer(&can_access, gpu_ids_[i], gpu_ids_[j]);
@@ -162,7 +214,7 @@ void HostScheduler::EnablePeerAccess()
 void HostScheduler::LaunchAll()
 {
     StartActionMonitors();
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         cudaSetDevice(gpu_ids_[i]);
         cudaStreamCreateWithFlags(&streams_[i], cudaStreamNonBlocking);
         agents_[i]->SetResultStore(&result_store_);
@@ -178,12 +230,12 @@ void HostScheduler::WaitForStop()
 {
     while (true) {
         bool all_stopped = true;
-        for (int i = 0; i < N_DEVICES; i++) {
+        for (int i = 0; i < (int)active_device_count_; i++) {
             if (agents_[i]->IsStopped() == 0) {
                 all_stopped = false;
             } else {
                 // This device stopped — warn if any peer is still running
-                for (int j = 0; j < N_DEVICES; j++) {
+                for (int j = 0; j < (int)active_device_count_; j++) {
                     if (j != i && agents_[j]->IsStopped() == 0) {
                         printf("[Scheduler] WARNING: gpu %d stopped while gpu %d still running"
                                " -- recovery not yet implemented\n", i, j);
@@ -209,17 +261,17 @@ void HostScheduler::Shutdown()
     if (feeder_thread_.joinable())    feeder_thread_.join();
     if (self_test_thread_.joinable()) self_test_thread_.join();
 
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         if (agents_[i]) agents_[i]->Stop();
     }
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         if (agents_[i]) agents_[i]->StopAllThreads();
     }
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         agents_[i].reset();
     }
 
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         if (streams_[i]) {
             cudaSetDevice(gpu_ids_[i]);
             cudaStreamDestroy(streams_[i]);
@@ -239,7 +291,7 @@ void HostScheduler::Shutdown()
 
 bool HostScheduler::IsAllStopped() const
 {
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         if (agents_[i]->IsStopped() == 0) return false;
     }
     return true;
@@ -247,7 +299,7 @@ bool HostScheduler::IsAllStopped() const
 
 void HostScheduler::CheckInputBufferStatus()
 {
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         printf("[Scheduler] gpu %d:\n", i);
         agents_[i]->CheckInputBufferStatus();
     }
@@ -255,7 +307,7 @@ void HostScheduler::CheckInputBufferStatus()
 
 void HostScheduler::CheckOutputBufferStatus()
 {
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         printf("[Scheduler] gpu %d:\n", i);
         agents_[i]->CheckOutputBufferStatus();
     }
@@ -263,13 +315,13 @@ void HostScheduler::CheckOutputBufferStatus()
 
 void HostScheduler::CheckTokenQueueStatus()
 {
-    for (int i = 0; i < N_DEVICES; i++)
+    for (int i = 0; i < (int)active_device_count_; i++)
         agents_[i]->CheckTokenQueueStatus();
 }
 
 void HostScheduler::CheckCoordRequestStatus()
 {
-    for (int i = 0; i < N_DEVICES; i++)
+    for (int i = 0; i < (int)active_device_count_; i++)
         agents_[i]->CheckCoordRequestStatus();
 }
 
@@ -277,22 +329,22 @@ void HostScheduler::CheckRouterMapStatus()
 {
     if (!h_router_map_) return;
     printf("[RouterMap] expert 1:");
-    for (int d = 0; d < (int)N_DEVICES; d++)
+    for (int d = 0; d < (int)active_device_count_; d++)
         printf("  dev%d=%u", d, h_router_map_->expert_to_devices[1][d]);
     printf("\n");
     printf("[RouterMap] expert 33:");
-    for (int d = 0; d < (int)N_DEVICES; d++)
+    for (int d = 0; d < (int)active_device_count_; d++)
         printf("  dev%d=%u", d, h_router_map_->expert_to_devices[33][d]);
     printf("\n");
     printf("[RouterMap] expert 65:");
-    for (int d = 0; d < (int)N_DEVICES; d++)
+    for (int d = 0; d < (int)active_device_count_; d++)
         printf("  dev%d=%u", d, h_router_map_->expert_to_devices[65][d]);
     printf("\n");
 }
 
 void HostScheduler::PrintFinalStatus()
 {
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         agents_[i]->PrintFinalStatus(streams_[i]);
     }
 }
@@ -319,7 +371,7 @@ HostCommandResult HostScheduler::set_pipeline(
     }
 
     HostCommandResult final_result = HostCommandResult::Ok;
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         std::chrono::milliseconds remaining = RemainingUntil(deadline);
         if (remaining.count() <= 0) {
             final_result = HostCommandResult::Timeout;
@@ -358,7 +410,7 @@ HostCommandResult HostScheduler::set_program(
 
     // (2) Install on every device, collect acks.
     HostCommandResult final_result = HostCommandResult::Ok;
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         std::chrono::milliseconds remaining = RemainingUntil(deadline);
         if (remaining.count() <= 0) {
             final_result = HostCommandResult::Timeout;
@@ -375,7 +427,7 @@ HostCommandResult HostScheduler::set_program(
     //     ORDER IS LOAD-BEARING — entry publish (3) must precede UnblockInputAdmission (4), else
     //     the feeder could resume and stamp blocks with the stale/INVALID_PC entry.
     if (final_result == HostCommandResult::Ok) {
-        for (int i = 0; i < N_DEVICES; i++) {
+        for (int i = 0; i < (int)active_device_count_; i++) {
             agents_[i]->SetActiveProgramEntryPc(payload.entry_pc);
             if (agents_[i]->GetHostProgram() != nullptr) {
                 agents_[i]->GetHostProgram()->entry_pc = payload.entry_pc;
@@ -401,7 +453,7 @@ HostCommandResult HostScheduler::update_config(
     payload.value = value;
 
     HostCommandResult final_result = HostCommandResult::Ok;
-    for (int i = 0; i < (int)N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         HostCommandResult r = HostCommandResult::Timeout;
         for (int attempt = 0; attempt < MAX_UPDATE_CONFIG_RETRIES; attempt++) {
             r = agents_[i]->SendCommand(
@@ -423,7 +475,7 @@ HostCommandResult HostScheduler::enable_coord(
     std::chrono::milliseconds timeout)
 {
     HostCommandResult final_result = HostCommandResult::Ok;
-    for (int i = 0; i < (int)N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         HostCommandResult r = agents_[i]->SendCommand(
             HostCommandType::EnableCoord, &payload, sizeof(payload), timeout);
         if (r != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
@@ -450,7 +502,7 @@ HostCommandResult HostScheduler::disable_coord(
 {
     DisableCoordPayload payload{slot};
     HostCommandResult final_result = HostCommandResult::Ok;
-    for (int i = 0; i < (int)N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         HostCommandResult r = agents_[i]->SendCommand(
             HostCommandType::DisableCoord, &payload, sizeof(payload), timeout);
         if (r != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
@@ -472,7 +524,7 @@ HostCommandResult HostScheduler::update_coord_params(
     std::chrono::milliseconds timeout)
 {
     HostCommandResult final_result = HostCommandResult::Ok;
-    for (int i = 0; i < (int)N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         HostCommandResult r = agents_[i]->SendCommand(
             HostCommandType::UpdateCoordParams, &payload, sizeof(payload), timeout);
         if (r != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
@@ -647,7 +699,7 @@ void HostScheduler::RunSegmentProbe(int logical_id, uint32_t max_steps, uint32_t
 
 void HostScheduler::SetXportDirect(uint32_t val)
 {
-    for (int i = 0; i < (int)N_DEVICES; i++) agents_[i]->SetXportDirect(val);
+    for (int i = 0; i < (int)active_device_count_; i++) agents_[i]->SetXportDirect(val);
 }
 
 void HostScheduler::TriggerGranterTest(int logical_id)
@@ -706,7 +758,7 @@ HostCommandResult HostScheduler::update_directive(
     }
 
     HostCommandResult final_result = HostCommandResult::Ok;
-    for (int i = 0; i < N_DEVICES; i++) {
+    for (int i = 0; i < (int)active_device_count_; i++) {
         std::chrono::milliseconds remaining = RemainingUntil(deadline);
         if (remaining.count() <= 0) {
             final_result = HostCommandResult::Timeout;
@@ -761,7 +813,7 @@ bool HostScheduler::WaitAcceptedInputDrained(
         }
 
         bool devices_drained = true;
-        for (int i = 0; i < N_DEVICES; i++) {
+        for (int i = 0; i < (int)active_device_count_; i++) {
             if (agents_[i]->HasUnissuedInput()) {
                 devices_drained = false;
                 break;

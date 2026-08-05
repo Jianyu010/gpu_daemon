@@ -59,7 +59,9 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
 class DeviceAgent {
 public:
-    DeviceAgent(int physical_gpu, int logical_id);
+    // active_device_count (issue #63): launch-time realized topology; sizes the
+    // reception-ring allocation (active senders only). Capacity tables stay MAX_DEVICES.
+    DeviceAgent(int physical_gpu, int logical_id, uint32_t active_device_count);
     ~DeviceAgent();
 
     bool Initialize();
@@ -205,6 +207,10 @@ private:
 
     int gpu_;
     int logical_id_;
+    // Issue #63 launch-time realized topology + derived active allocation sizes.
+    uint32_t active_device_count_{0};
+    uint32_t active_recv_slabs_{0};      // = active_device_count_ * N_RECV_RING_DEPTH
+    uint32_t active_work_pool_total_{0}; // = N_WORK_SLABS + active_recv_slabs_
 
     // ---- Phase 5a Step 1 data substrate (replaces ti/to/ibuf) ----
     // Terminal regime: DataBlock meta in pinned-mapped DRAM (host participates in handshake).
@@ -217,9 +223,10 @@ private:
     DataBlock** d_tob_ = nullptr;                  // device array → term_out
 
     // Work regime: DataBlock meta in HBM (cudaMalloc). Replaces the ibuf scratch ring.
-    // Step 4.5: ids [N_WORK_SLABS, N_WORK_POOL_TOTAL) are the carved reception rings
+    // Step 4.5: ids [N_WORK_SLABS, work_pool_size) are the carved reception rings
     // (issues #30/#31) — scanned by the READY-frontier walk, excluded from local budget.
-    DataBlock* d_work_container_[N_WORK_POOL_TOTAL];  // device descriptor pointers
+    // Issue #63: only [0, active_work_pool_total_) are allocated; the tail stays null.
+    DataBlock* d_work_container_[MAX_WORK_POOL_TOTAL]{};  // device descriptor pointers
     DataBlock** d_work_ = nullptr;                    // device array → work_pool
 
     // Contiguous HBM matrix arenas (one per pool, D1.13).
@@ -240,7 +247,7 @@ private:
     cuda::atomic<uint32_t, cuda::thread_scope_device>* d_work_pool_free_{nullptr};
 
     // Step 4.5 (issues #30/#31): receiver-owned per-sender recv-ring release counters
-    // (HBM array[N_DEVICES]; senders read their cell over P2P to restore ring credit).
+    // (HBM array[MAX_DEVICES]; senders read their cell over P2P to restore ring credit).
     cuda::atomic<uint32_t, cuda::thread_scope_system>* d_recv_released_{nullptr};
 
     // Step 4.5 (issue #29): term_out per-row TokenId arena for the terminal readback witness.

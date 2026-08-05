@@ -52,13 +52,13 @@ struct LayerShapeRef {
 };
 
 // ModelManifest — load_model input. 5a-slice fields: layer_shapes + placement
-// + terminal_kind. checkpoint / tensor_map are reserved for the 5.2
+// + terminal_kind. checkpoint / tensor_map are reserved for the Phase 5b
 // tensor-naming adapter + weight loader (DESIGN §3.1); they are accepted but
 // unused in this slice (weight loading is not yet wired). A model with a
 // genuinely new per-layer topology needs a new registered layer-shape template
 // (§2.6), not a manifest field.
 struct ModelManifest {
-    const char*     checkpoint;       // 5a: unused (weight loader lands in Phase 5.2)
+    const char*     checkpoint;       // 5a: unused (weight loader lands in Phase 5b)
     const char*     tensor_map;       // 5a: unused (tensor-naming adapter, §3.1/D6.9)
     LayerShapeRef*  layer_shapes;     // array of n_layer_shapes entries
     uint32_t        n_layer_shapes;
@@ -127,7 +127,12 @@ struct TapidConfigDump {
     size_t coord_urgency_levels;
     size_t coord_user_words;
     size_t host_signal_payload_words;
-    size_t n_devices;
+    // Issue #63: compiled capacity vs launch-time realized topology, reported
+    // separately. logical_to_physical_gpu covers the active prefix only;
+    // inactive capacity is NOT deployed hardware.
+    size_t max_devices;
+    uint32_t active_device_count;
+    std::vector<int> logical_to_physical_gpu;
 
     // registered vocabulary (from tapid::RegistryList() + g_layer_shapes[])
     std::vector<RegisteredVocabItem> registered;

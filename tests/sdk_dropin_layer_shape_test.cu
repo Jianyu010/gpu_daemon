@@ -99,7 +99,7 @@ int main()
     // L3: body emits the declared fragment shape with NO terminal flag (load_model
     // owns the terminal). The body must not self-mark terminal.
     TestLinearParams params{3u, (uint16_t)BlockClass::TestA, (uint16_t)BlockClass::TestB};
-    tapid::Placement placement{(uint32_t)N_DEVICES, (uint32_t)N_LOCAL_EXPERT_PER_DEVICE};
+    tapid::Placement placement{(uint32_t)MAX_DEVICES, (uint32_t)N_LOCAL_EXPERT_PER_DEVICE};
     Step steps[7] = {};
     uint8_t n = 0u;
     if (e != nullptr) n = e->body(&params, placement, steps, 7u);

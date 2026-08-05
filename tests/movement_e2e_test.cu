@@ -164,9 +164,9 @@ static int find_issue_round(const std::vector<IssueTraceRecord>& tr,
 static bool t20_probe_p2p(const int* gpu_ids) {
     std::printf("-- T2.0 P2P matrix + transport branch probe --\n");
     bool any_p2p = false, all_pairs = true, ok = true;
-    for (int i = 0; i < (int)N_DEVICES; i++) {
+    for (int i = 0; i < (int)MAX_DEVICES; i++) {
         if (cudaSetDevice(gpu_ids[i]) != cudaSuccess) { ok = false; all_pairs = false; continue; }
-        for (int j = 0; j < (int)N_DEVICES; j++) {
+        for (int j = 0; j < (int)MAX_DEVICES; j++) {
             if (i == j) continue;
             int can = 0;
             if (cudaDeviceCanAccessPeer(&can, gpu_ids[i], gpu_ids[j]) != cudaSuccess) {
@@ -230,7 +230,7 @@ static void t21_zigzag_mode_p(HostScheduler& rt) {
                             r.free_before, r.free_after, r.src_device, r.dst_device);
             }
             std::printf("    dev%d work blocks:\n", d);
-            for (uint32_t slab = 0; slab < (uint32_t)N_WORK_POOL_TOTAL; slab++) {
+            for (uint32_t slab = 0; slab < (uint32_t)MAX_WORK_POOL_TOTAL; slab++) {
                 const auto wb = rt.ReadAgentWorkDebug(d, slab);
                 std::printf("      work[%u] st=%u pc=%u req=%llu rows=%u bound=%u\n",
                             slab, (unsigned)wb.status, wb.pc,
@@ -351,7 +351,7 @@ static void t3_rebatch(HostScheduler& rt) {
                             r.free_before, r.free_after, r.src_device, r.dst_device);
             }
             std::printf("    dev%d work blocks (free=%u):\n", d, rt.ReadAgentWorkPoolFree(d));
-            for (uint32_t slab = 0; slab < (uint32_t)N_WORK_POOL_TOTAL; slab++) {
+            for (uint32_t slab = 0; slab < (uint32_t)MAX_WORK_POOL_TOTAL; slab++) {
                 const auto wb = rt.ReadAgentWorkDebug(d, slab);
                 std::printf("      work[%u] st=%u pc=%u req=%llu rows=%u bound=%u\n",
                             slab, (unsigned)wb.status, wb.pc,
@@ -415,12 +415,23 @@ static void t32_perseq_ready_emit(HostScheduler& rt) {
     // its fan-out arms) — both pour into the SAME combine window on dev0.
     step45::BatchPlan a{6u, {step45::SeqSpec{3201u, 8u}}};
     step45::BatchPlan b{7u, {step45::SeqSpec{3202u, (uint32_t)ROW_DIM_PER_BLOCK + 72u}}};
+    // D2.10a rotation-aware geometry (issue #64): with per-issue +1 worker-base
+    // rotation and FIFO per-worker queues, the issue AFTER B's would place its
+    // job_id-0 exactly behind B's sleeping stripe (B's tile1). Lead with a
+    // sacrificial fast sequence S so, on each device, S takes base b, B's tiles
+    // take b+1/b+2 (sleeper at b+2), and A lands at b+3 on an idle worker. S is
+    // not asserted; it only absorbs the colliding rotation slot.
+    step45::BatchPlan s{5u, {step45::SeqSpec{3200u, 8u}}};
     // B first, with narrow headroom: B's FAST (dev0) arm must be placed in the combine
     // window before A drains, while B's DEV1 slow tile is still travelling. The sleep
     // only CONSTRUCTS the scenario — every assertion below reads trace order (§2.3 rule).
+    step45::submit_plan(rt, s, kExpertHint);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     step45::submit_plan(rt, b, kExpertHint);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     step45::submit_plan(rt, a, kExpertHint);
+    // Drain the sacrificial sequence so its terminal block is released.
+    (void)rt.FetchResult(3200u, kFetchTimeout);
 
     std::vector<float> got_a;
     std::vector<TokenId> ids_a;
@@ -483,7 +494,7 @@ static void t32_perseq_ready_emit(HostScheduler& rt) {
         }
         for (int d = 0; d < 2; d++) {
             std::printf("    dev%d work blocks (free=%u):\n", d, rt.ReadAgentWorkPoolFree(d));
-            for (uint32_t slab = 0; slab < (uint32_t)N_WORK_POOL_TOTAL; slab++) {
+            for (uint32_t slab = 0; slab < (uint32_t)MAX_WORK_POOL_TOTAL; slab++) {
                 const auto wb = rt.ReadAgentWorkDebug(d, slab);
                 std::printf("      work[%u] st=%u pc=%u req=%llu rows=%u bound=%u\n",
                             slab, (unsigned)wb.status, wb.pc,
@@ -499,20 +510,20 @@ int main(int argc, char** argv)
 {
     std::printf("=== Phase 5a Step 4.5 - Tier 2/3 movement E2E gate ===\n");
     std::printf("    (N_WORK_SLABS=%u + %u recv-ring slots, ring depth %u)\n",
-                (unsigned)N_WORK_SLABS, (unsigned)N_RECV_SLABS, (unsigned)N_RECV_RING_DEPTH);
+                (unsigned)N_WORK_SLABS, (unsigned)MAX_RECV_SLABS, (unsigned)N_RECV_RING_DEPTH);
 
     int ndev = 0;
     cudaError_t count_err = cudaGetDeviceCount(&ndev);
-    if (count_err != cudaSuccess || ndev < (int)N_DEVICES) {
+    if (count_err != cudaSuccess || ndev < (int)MAX_DEVICES) {
         std::printf("[SKIP] needs %d CUDA devices (found %d, err=%s) - run on GPU node.\n",
-                    (int)N_DEVICES, ndev, cudaGetErrorString(count_err));
+                    (int)MAX_DEVICES, ndev, cudaGetErrorString(count_err));
         return 0;
     }
 
-    int gpu_ids[N_DEVICES];
+    int gpu_ids[MAX_DEVICES];
     int gi = 0;
-    for (int a = 1; a < argc && gi < (int)N_DEVICES; a++) gpu_ids[gi++] = std::atoi(argv[a]);
-    for (; gi < (int)N_DEVICES; gi++) gpu_ids[gi] = gi;
+    for (int a = 1; a < argc && gi < (int)MAX_DEVICES; a++) gpu_ids[gi++] = std::atoi(argv[a]);
+    for (; gi < (int)MAX_DEVICES; gi++) gpu_ids[gi] = gi;
 
     const bool inline_p2p = t20_probe_p2p(gpu_ids);
     if (!inline_p2p) {
@@ -525,7 +536,7 @@ int main(int argc, char** argv)
     }
 
     HostScheduler rt;
-    if (!rt.Initialize(gpu_ids)) {
+    if (!rt.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
         std::printf("[FAIL] HostScheduler::Initialize\n");
         return 1;
     }

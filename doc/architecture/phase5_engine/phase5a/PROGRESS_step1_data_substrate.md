@@ -42,7 +42,9 @@ policy (5b)** — only the latter is genuinely 5b:
 | `ContribCount{expected, arrived}` arena + per-row atomic **arrive** + threshold **read** | **5a substrate — LANDED (2026-07-07)** | protocol-agnostic per-token arrival counter; needs no routing knowledge. `SubstrateContribReset` (zero-init at claim) + `SubstrateContribArrive` (4-byte packed-CAS atomic increment of `arrived`, preserves `expected`) + `SubstrateContribReady` (atomic acquire threshold read) in [data_substrate.cuh](../../../../include/data_substrate.cuh). Synthetic gate in [datablock_test.cu](../../../../tests/datablock_test.cu): K producers/row atomically arrive → exactly K land; threshold read ready iff arrived≥expected; one short row stays not-ready; reset scrubs arena. GPU-verified on L20X-4 (16/16 PASS). |
 | Setting `expected` = routing fan-in count; the Recombine SOP that **consumes** the counter | **5b client** | data-dependent; needs the dispatch / attention-re-batch client that knows the fan-in split |
 
-The client half is tracked in phase5b [PROGRESS_moe_dispatch_combine.md](../phase5b/PROGRESS_moe_dispatch_combine.md) §0.
+The client half is tracked in phase5b
+[PROGRESS_step5_recombine_next_mixer_simple.md](../phase5b/PROGRESS_step5_recombine_next_mixer_simple.md)
+and [PROGRESS_step8_sequence_ready_rebatch.md](../phase5b/PROGRESS_step8_sequence_ready_rebatch.md).
 
 ## Implementation status (2026-06-19, branch `phase5a_step1`)
 

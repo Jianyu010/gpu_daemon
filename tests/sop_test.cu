@@ -419,7 +419,7 @@ static bool run_batch(HostScheduler& s, uint64_t req_id, float expected,
 
 static uint32_t read_active_trace(HostScheduler& s, std::vector<IssueTraceRecord>& out) {
     out.assign(N_TRACE, IssueTraceRecord{});
-    for (int d = 0; d < (int)N_DEVICES; d++) {
+    for (int d = 0; d < (int)MAX_DEVICES; d++) {
         uint32_t n = s.ReadAgentTrace(d, out.data(), N_TRACE);
         if (n > 0) { out.resize(n); return n; }
     }
@@ -434,7 +434,7 @@ static void gate_c(HostScheduler& scheduler) {
            r == HostCommandResult::Ok);
     if (r != HostCommandResult::Ok) return;
 
-    for (int d = 0; d < (int)N_DEVICES; d++) scheduler.ResetAgentTrace(d);
+    for (int d = 0; d < (int)MAX_DEVICES; d++) scheduler.ResetAgentTrace(d);
 
     // Value oracle: +1 (TestA MatSum expert) +110 (TestB, RowStripe edge) +110
     // (kind 5, FullBarrier edge) +1 (terminal TestA) = in + 222. The old Step-2
@@ -629,21 +629,21 @@ int main(int argc, char** argv) {
     printf("-- Gates B/C/D (device) --\n");
     int ndev = 0;
     cudaError_t e = cudaGetDeviceCount(&ndev);
-    if (e != cudaSuccess || ndev < (int)N_DEVICES) {
+    if (e != cudaSuccess || ndev < (int)MAX_DEVICES) {
         printf("  [SKIP] Gates B/C/D require %d CUDA devices (found %d) — run on L20X-4.\n",
-               (int)N_DEVICES, ndev);
+               (int)MAX_DEVICES, ndev);
     } else {
 #ifdef TAPID_TEST_PIPELINE_TRACE
         bool unsupported_mode = false;
-        int gpu_ids[N_DEVICES];
+        int gpu_ids[MAX_DEVICES];
         int gi = 0;
         for (int a = 1; a < argc; a++) {
             if (std::strcmp(argv[a], "--unsupported") == 0) { unsupported_mode = true; continue; }
-            if (gi < (int)N_DEVICES) gpu_ids[gi++] = std::atoi(argv[a]);
+            if (gi < (int)MAX_DEVICES) gpu_ids[gi++] = std::atoi(argv[a]);
         }
-        for (; gi < (int)N_DEVICES; gi++) gpu_ids[gi] = gi;
+        for (; gi < (int)MAX_DEVICES; gi++) gpu_ids[gi] = gi;
         HostScheduler scheduler;
-        if (!scheduler.Initialize(gpu_ids)) {
+        if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
             report("B0 HostScheduler::Initialize (+ InitRegistries per device)", false);
         } else {
             report("B0 HostScheduler::Initialize (+ InitRegistries per device)", true);

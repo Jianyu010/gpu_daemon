@@ -1,7 +1,7 @@
 // tests/wheel_e2e_test.cu — Phase 5a · Step 4.5 Tier-1 two-wheel E2E gate
 // (DESIGN_step4p5 §2.4 Tier 1; IMPLEMENT "Tier 1 Test Cases").
 //
-// Single-GPU-set binary (uses N_DEVICES logical devices like all phase gates, but
+// Single-GPU-set binary (uses MAX_DEVICES logical devices like all phase gates, but
 // all Tier-1 activity is single-device: expert_hint routes every batch to one card).
 //
 //   T1.1 straight pipeline — variable-size sequences (ragged corpus), per-row-unique
@@ -125,8 +125,17 @@ static void t13_frontier_modes(HostScheduler& rt) {
                        HostCommandResult::Ok);
     step45::reset_trace_all(rt);
 
-    // Slow batch: 3 stripes (rows >= 128 hit the slow branch). Fast batches: 8 rows.
-    step45::BatchPlan slow_plan{3u, {step45::SeqSpec{1301u, 3u * (uint32_t)ROW_DIM_PER_BLOCK}}};
+    // Slow batch: 2 stripes — only the second (row_end > 128) hits the 400 ms
+    // slow branch. Fast batches: 8 rows each.
+    // D2.10a rotation-aware geometry (issue #64): worker targets are
+    // (job_id + per-issue base) with the base advancing +1 per issue, and each
+    // worker drains only its own FIFO queue — so the issue right after the slow
+    // batch's lands its job_id-0 exactly behind the sleeping stripe at base+1.
+    // With ONE sleeping stripe and TWO fast batches, at least one fast batch
+    // reaches an idle worker in EVERY issue order, inside the 3-batch budget
+    // (TAPID_TEST_WORK_SLABS=9 admits 3 at reserve_peak 3); T1.3d needs only
+    // one fast batch to drain to terminal while the slow batch stalls pre-pc1.
+    step45::BatchPlan slow_plan{3u, {step45::SeqSpec{1301u, 2u * (uint32_t)ROW_DIM_PER_BLOCK}}};
     step45::BatchPlan fast_plan{4u, {step45::SeqSpec{1302u, 8u}, step45::SeqSpec{1303u, 8u}}};
     step45::submit_plan(rt, slow_plan, kExpertHint);
     step45::submit_plan(rt, fast_plan, kExpertHint);
@@ -337,7 +346,7 @@ static void corpus_only(HostScheduler& rt, uint32_t n_seqs) {
                                        ? "exact" : "WRONG"));
     }
     std::vector<IssueTraceRecord> buf(N_TRACE);
-    for (int d = 0; d < (int)N_DEVICES; d++) {
+    for (int d = 0; d < (int)MAX_DEVICES; d++) {
         const uint32_t n = rt.ReadAgentTrace(d, buf.data(), N_TRACE);
         std::printf("  device %d: %u trace records, free=%u/%u\n", d, n,
                     rt.ReadAgentWorkPoolFree(d), (unsigned)N_WORK_SLABS);
@@ -363,13 +372,13 @@ int main(int argc, char** argv) {
     );
 
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < (int)N_DEVICES) {
+    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < (int)MAX_DEVICES) {
         std::printf("[SKIP] needs %d CUDA devices (found %d) — run on the GPU node.\n",
-                    (int)N_DEVICES, ndev);
+                    (int)MAX_DEVICES, ndev);
         return 0;
     }
 
-    int gpu_ids[N_DEVICES];
+    int gpu_ids[MAX_DEVICES];
     int gi = 0;
     uint32_t probe = 0, corpus = 0;
     for (int a = 1; a < argc; a++) {
@@ -381,12 +390,12 @@ int main(int argc, char** argv) {
             corpus = (uint32_t)std::atoi(argv[++a]);
             continue;
         }
-        if (gi < (int)N_DEVICES) gpu_ids[gi++] = std::atoi(argv[a]);
+        if (gi < (int)MAX_DEVICES) gpu_ids[gi++] = std::atoi(argv[a]);
     }
-    for (; gi < (int)N_DEVICES; gi++) gpu_ids[gi] = gi;
+    for (; gi < (int)MAX_DEVICES; gi++) gpu_ids[gi] = gi;
 
     HostScheduler rt;
-    if (!rt.Initialize(gpu_ids)) {
+    if (!rt.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
         std::printf("[FAIL] HostScheduler::Initialize\n");
         return 1;
     }

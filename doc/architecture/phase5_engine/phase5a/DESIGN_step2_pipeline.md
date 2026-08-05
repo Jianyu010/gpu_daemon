@@ -661,7 +661,9 @@ gating below whole-block granularity — and must not bake in any particular pre
 **Recombine clients (realized in 5b, NOT here):** MoE TopK — `expected = top_k (+ shared/residual)`,
 `op = weighted_sum`, `key = seq_id`/`DestRoute`; TP — `expected = tp_degree`, `branch_id = partition id`,
 `op = sum`/slice-assemble+sum. Full mechanics + correctness-first contribution transport live in
-**phase5b/DESIGN_moe_dispatch_combine.md §2c / D8.2** and **D2.12**. This section only fixes the *capability* the Pipeline layer owes.
+**phase5b/DESIGN_step5_recombine_next_mixer_simple.md** and the re-batching follow-ups
+**phase5b/DESIGN_step7_token_ready_rebatch.md** / **phase5b/DESIGN_step8_sequence_ready_rebatch.md**.
+This section only fixes the *capability* the Pipeline layer owes.
 
 ### 5.5 Mode P layout sensitivity & device statefulness
 
@@ -1419,7 +1421,9 @@ IMPLEMENT file.
   sum/slice assemble) via **ordinary contribution `DataBlock`s + a `B_FILLING` accumulator** (no retained
   anchor — D1.15) and correctness-first `ContribBlock` transport. The attention fire signal is
   **per-sequence**; its mechanism (Attention re-batch SOP) is **phase 5b**, not 5a — 5a verifies MoE with
-  injected independent post-attention vectors. (§5.4, ../phase5b/DESIGN_moe_dispatch_combine.md §2c / D8.2, ../phase5b/README.md)
+  injected independent post-attention vectors. (§5.4,
+  ../phase5b/DESIGN_step5_recombine_next_mixer_simple.md,
+  ../phase5b/DESIGN_step8_sequence_ready_rebatch.md)
 - **D2.13 — SOP keyed by `node_kind`; `pc` is the advancement authority; `layer_idx` = weights (decided
   2026-06-20; restated for flat-`pc`).** `SopFor` takes `node_kind = program[pc].node_kind` alone;
   `program[pc].layer_idx` selects `WeightRef.layer_idx` in the WorkerOP wrapper. No layer-loop, no

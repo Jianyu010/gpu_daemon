@@ -542,6 +542,13 @@ determine whether this constant must be raised for real MoE/TP pressure.
   `(job.job_id + job.sb->worker_base_ind) % effective_n_workers`. Do not advance on failed/retried issue
   attempts, worker completion, or SBW completion. This is a scheduling-fairness tweak only; it must not
   change `job_id` semantics used by tile readiness, row/col counters, or stage dependency checks.
+  **Scheduling-order note (2026-07-10, issue #64):** workers drain only their own FIFO queue, so under
+  rotation a later small issue can land behind an earlier issue's long-running tile (one-tile head-of-line
+  wait) even while other workers idle. Correctness/combination is unaffected; issue-ORDER properties
+  (Mode-T fill, per-seq ReadyEmit precedence) are statistical, not guaranteed, for adversarial tile
+  geometries. Rotation actually de-correlates the old systematic pileup of every 1-tile issue onto
+  worker 0. Tests asserting inter-batch order must use rotation-aware geometry (wheel T1.3 /
+  movement T3.2 do, since #64); revisit only if per-job latency SLOs (decode) ever demand work stealing.
 - **[Step-2]** **`sched_mode ∈ {T, L, P}`** in `RuntimeConfig`, **default `T`** (the norm, D2.11) + a
   `ConfigField::SchedMode` entry (runtime-switchable via the existing `UpdateConfig` path,
   [coordinate_daemons.cu:51](../../../../src/coordinate_daemons.cu)).
@@ -584,7 +591,7 @@ determine whether this constant must be raised for real MoE/TP pressure.
 - **[pre-landed]** **No retained-lifecycle dependency (D1.15 dropped).** Step 1 ships **no**
   `JoinMeta`/`RetainPolicy`/`B_RESERVED` — none are needed. The `B_READY`-pull model applies unchanged;
   the per-sequence ready signal (Attention re-batch SOP) is a **phase-5b** concern (D3.6 →
-  ../phase5b/README.md), not a 5a substrate field.
+  ../phase5b/DESIGN_step8_sequence_ready_rebatch.md), not a 5a substrate field.
 
 ## Step 2 Delta — Exact Work List (the precise "what we need to do")
 

@@ -40,7 +40,7 @@ void PrintUsage(const char* argv0) {
 bool RunDefaults(HostScheduler& scheduler) {
     std::cout << "[Phase4 Defaults] Reading HBM RuntimeConfig from each device...\n";
     bool pass = true;
-    for (int dev = 0; dev < (int)N_DEVICES; dev++) {
+    for (int dev = 0; dev < (int)MAX_DEVICES; dev++) {
         RuntimeConfig h = scheduler.ReadAgentRtCfg(dev);
         auto check = [&](const char* name, uint32_t got, uint32_t expected) {
             bool ok = (got == expected);
@@ -78,7 +78,7 @@ bool RunRoundTrip(HostScheduler& scheduler) {
     pass = pass && cmd_ok;
 
     // Step 2: read back HBM on each device, verify field == kTestVal
-    for (int dev = 0; dev < (int)N_DEVICES; dev++) {
+    for (int dev = 0; dev < (int)MAX_DEVICES; dev++) {
         RuntimeConfig h = scheduler.ReadAgentRtCfg(dev);
         bool ok = (h.nanosleep_poll_delay_ns == kTestVal);
         std::cout << "[Phase4 RoundTrip] dev" << dev
@@ -98,7 +98,7 @@ bool RunRoundTrip(HostScheduler& scheduler) {
     pass = pass && restore_ok;
 
     // Step 4: read back again, verify restored
-    for (int dev = 0; dev < (int)N_DEVICES; dev++) {
+    for (int dev = 0; dev < (int)MAX_DEVICES; dev++) {
         RuntimeConfig h = scheduler.ReadAgentRtCfg(dev);
         bool ok = (h.nanosleep_poll_delay_ns == NANOSLEEP_POLL_DELAY_NS);
         std::cout << "[Phase4 RoundTrip] dev" << dev
@@ -196,13 +196,13 @@ void AddLegacyEnvCases(std::vector<std::string>& cases) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < (int)(N_DEVICES + 2)) {
+    if (argc < (int)(MAX_DEVICES + 2)) {
         PrintUsage(argv[0]);
         return 1;
     }
 
-    int gpu_ids[N_DEVICES];
-    for (int i = 0; i < (int)N_DEVICES; i++) {
+    int gpu_ids[MAX_DEVICES];
+    for (int i = 0; i < (int)MAX_DEVICES; i++) {
         gpu_ids[i] = std::atoi(argv[i + 1]);
         if (gpu_ids[i] < 0) {
             std::fprintf(stderr, "[phase4-e2e] gpu%d index must be non-negative\n", i);
@@ -211,7 +211,7 @@ int main(int argc, char** argv) {
     }
 
     std::vector<std::string> cases;
-    for (int i = (int)N_DEVICES + 1; i < argc; i++) {
+    for (int i = (int)MAX_DEVICES + 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "--all") {
             for (const char* c : kAllCases) cases.emplace_back(c);
@@ -229,7 +229,7 @@ int main(int argc, char** argv) {
     }
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
         std::cerr << "[phase4-e2e] Failed to initialize" << std::endl;
         return 1;
     }

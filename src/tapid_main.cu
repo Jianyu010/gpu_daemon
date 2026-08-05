@@ -128,17 +128,20 @@ int CmdStop() {
 }
 
 int CmdStart(int argc, char** argv) {
-    // Parse exactly N_DEVICES gpu indices (positional, before any --flag).
-    int gpu_ids[N_DEVICES];
+    // Issue #63: parse 1..MAX_DEVICES gpu indices (positional, before any --flag).
+    // Their count defines the service's active device pool.
+    int gpu_ids[MAX_DEVICES];
     int parsed = 0;
-    for (int i = 2; i < argc && parsed < (int)N_DEVICES; i++) {
+    bool excess = false;
+    for (int i = 2; i < argc; i++) {
         if (argv[i][0] == '-') break;
+        if (parsed >= (int)MAX_DEVICES) { excess = true; break; }
         gpu_ids[parsed++] = std::atoi(argv[i]);
     }
-    if (parsed != (int)N_DEVICES) {
-        std::fprintf(stderr, "Usage: %s start", argv[0]);
-        for (int i = 0; i < (int)N_DEVICES; i++) std::fprintf(stderr, " <gpu%d>", i);
-        std::fprintf(stderr, " [--socket PATH]\n");
+    if (parsed < 1 || excess) {
+        std::fprintf(stderr, "Usage: %s start <gpu0> [gpu1 ...] [--socket PATH]\n"
+                     "  Provide 1..%zu physical GPU device index(es); the count sets"
+                     " the active device pool.\n", argv[0], MAX_DEVICES);
         return 1;
     }
     std::string socket_path = ArgSocket(argc, argv);
@@ -147,7 +150,7 @@ int CmdStart(int argc, char** argv) {
     std::signal(SIGTERM, OnSignal);
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)parsed)) {
         std::fprintf(stderr, "tapid: failed to initialize scheduler\n");
         return 1;
     }

@@ -578,10 +578,13 @@ __device__ bool ReadProgramReservePeak(uint32_t pc, uint32_t& out)
 __device__ uint32_t SopFanoutCount(const SOP* sop)
 {
     if (sop == nullptr || sop->fanout != FanoutRule::BulkByDevice) return 1u;
+    // Issue #63: BulkByDevice fan-out spans the LAUNCHED topology, not the
+    // compiled capacity.
+    const uint32_t active = d_config.active_device_count;
     uint32_t n = (sop->combine_rule.expected_static != 0u)
                      ? (uint32_t)sop->combine_rule.expected_static
-                     : (uint32_t)N_DEVICES;
-    return (n > (uint32_t)N_DEVICES) ? (uint32_t)N_DEVICES : n;
+                     : active;
+    return (n > active) ? active : n;
 }
 
 __device__ uint32_t SopGatherSourceCount(const SOP* sop)
@@ -611,7 +614,7 @@ __device__ uint32_t SopFanoutDeviceMask(const SOP* sop)
 // Sender-local ring mirror: claims issued to each destination device's ring (this device's
 // dedicated ring ON the receiver). Single writer = JobIssuer thread 0. Credit = ring depth
 // minus (claimed - receiver's release count, read over P2P — plain load, zero remote RMW).
-__device__ uint32_t g_recv_claimed[N_DEVICES];
+__device__ uint32_t g_recv_claimed[MAX_DEVICES];
 
 __device__ bool PeerRingHasCredit(uint32_t dst)
 {
@@ -683,7 +686,7 @@ __device__ void RecvReleaseSlab(DataBlock* blk)
     blk->count.store(0u, cuda::memory_order_release);
     const uint32_t cell = blk->dblock_id - (uint32_t)N_WORK_SLABS;  // == src*depth + slot
     SubstrateReleaseToCleaned(blk);
-    if (d_config.recv_released != nullptr && cell < (uint32_t)N_RECV_SLABS) {
+    if (d_config.recv_released != nullptr && cell < (uint32_t)MAX_RECV_SLABS) {
         d_config.recv_released[cell].fetch_add(1u, cuda::memory_order_release);
     }
 }
@@ -1339,10 +1342,11 @@ __device__ bool ClaimFanoutOutputs(
     ScoreBoard* sb, DataBlock* source, DataBlock* primary_sink,
     uint32_t pc_out, uint32_t n_outputs, DataBlock** outputs, BlockRef* refs)
 {
-    if (n_outputs == 0u || n_outputs > (uint32_t)N_DEVICES) return false;
+    // Issue #63: fan-out cardinality is bounded by the launched topology.
+    if (n_outputs == 0u || n_outputs > d_config.active_device_count) return false;
     outputs[0] = primary_sink;
     refs[0] = MakeBlockRef(primary_sink);
-    for (uint32_t i = 1u; i < (uint32_t)N_DEVICES; i++) {
+    for (uint32_t i = 1u; i < (uint32_t)MAX_DEVICES; i++) {
         outputs[i] = nullptr;
         refs[i] = BlockRef{};
     }
@@ -1368,12 +1372,20 @@ __device__ bool ClaimMaskedFanoutOutputs(
     ScoreBoard* sb, DataBlock* source, DataBlock* primary_sink,
     uint32_t pc_out, uint32_t mask, DataBlock** outputs, BlockRef* refs)
 {
-    for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
+    for (uint32_t d = 0; d < (uint32_t)MAX_DEVICES; d++) {
         outputs[d] = nullptr;
         refs[d] = BlockRef{};
     }
+    // Issue #63: reject mask bits outside the active prefix — an inactive
+    // destination is a routing error, not an empty branch.
+    const uint32_t active = d_config.active_device_count;
+    if (active < 32u && (mask >> active) != 0u) {
+        printf("[gpu%u] masked fanout: mask 0x%x targets inactive device (active=%u)\n",
+               d_config.self_device_id, mask, active);
+        return false;
+    }
     // Pass 1 — no side effects: every masked destination must have ring credit.
-    for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
+    for (uint32_t d = 0; d < active; d++) {
         if (!((mask >> d) & 1u)) continue;
         if (!PeerRingHasCredit(d)) {
 #ifdef TAPID_TEST_PIPELINE_TRACE
@@ -1394,7 +1406,7 @@ __device__ bool ClaimMaskedFanoutOutputs(
         }
     }
     // Pass 2 — commit.
-    for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
+    for (uint32_t d = 0; d < active; d++) {
         if (!((mask >> d) & 1u)) continue;
         DataBlock* peer = ClaimPeerRecvSlot(d, &refs[d]);
         if (peer == nullptr) {
@@ -1758,7 +1770,7 @@ __device__ void InitScoreboard(
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
     sb->input_blocks[0] = input;
     sb->n_input_blocks = 1u;
-    for (uint32_t i = 0; i < N_DEVICES; i++) {
+    for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         sb->recv_blocks[i] = nullptr;
         sb->recv_refs[i] = BlockRef{};
     }
@@ -1834,8 +1846,8 @@ __device__ void JobIssuer()
     __shared__ uint32_t   sop_n_scratch;
     __shared__ DataBlock* gather_inputs[MAX_JOB_INPUTS];
     __shared__ uint32_t   gather_n_inputs;
-    __shared__ DataBlock* fanout_outputs[N_DEVICES];
-    __shared__ BlockRef   fanout_refs[N_DEVICES];      // Step 4.5 (#30/#31)
+    __shared__ DataBlock* fanout_outputs[MAX_DEVICES];
+    __shared__ BlockRef   fanout_refs[MAX_DEVICES];      // Step 4.5 (#30/#31)
     __shared__ uint32_t   fanout_n_outputs;
     __shared__ uint32_t   fanout_mask;                 // 0 = Tier-1 local fan-out
     __shared__ FanoutRule sop_fanout;                  // captured SOP.fanout for the tile loop
@@ -1863,7 +1875,7 @@ __device__ void JobIssuer()
             fanout_n_outputs = 1u;
             fanout_mask = 0u;
             sop_fanout = FanoutRule::SingleSink;   // default; overwritten on the program path
-            for (uint32_t i = 0; i < N_DEVICES; i++) {
+            for (uint32_t i = 0; i < MAX_DEVICES; i++) {
                 fanout_outputs[i] = nullptr;
                 fanout_refs[i] = BlockRef{};
             }
@@ -2240,9 +2252,10 @@ __device__ void JobIssuer()
                         if (frontier.program_path && sop != nullptr &&
                             sop->fanout == FanoutRule::BulkByDevice) {
                             // Masked (remote) fan-out is DEVICE-indexed: the table spans
-                            // all devices with explicit null refs on unused slots (T3.3).
+                            // the ACTIVE devices with explicit null refs on unused slots
+                            // (T3.3; issue #63 — inactive tail is never table-indexed).
                             fanout_n_outputs = (fanout_mask != 0u)
-                                                   ? (uint32_t)N_DEVICES
+                                                   ? d_config.active_device_count
                                                    : SopFanoutCount(sop);
                         } else {
                             fanout_n_outputs = 0u;
@@ -2385,7 +2398,7 @@ __device__ void JobIssuer()
                                     (i < gather_n_inputs) ? gather_inputs[i] : nullptr;
                             }
                             this_sb->n_recv = fanout_n_outputs;
-                            for (uint32_t i = 0; i < N_DEVICES; i++) {
+                            for (uint32_t i = 0; i < MAX_DEVICES; i++) {
                                 this_sb->recv_blocks[i] =
                                     (i < fanout_n_outputs) ? fanout_outputs[i] : nullptr;
                                 this_sb->recv_refs[i] =
@@ -2630,7 +2643,7 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     sb->output = nullptr;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
     sb->n_input_blocks = 0u;
-    for (uint32_t i = 0; i < N_DEVICES; i++) {
+    for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         sb->recv_blocks[i] = nullptr;
         sb->recv_refs[i] = BlockRef{};
     }
@@ -2653,7 +2666,7 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
     sb->output = nullptr;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
     sb->n_input_blocks = 0u;
-    for (uint32_t i = 0; i < N_DEVICES; i++) {
+    for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         sb->recv_blocks[i] = nullptr;
         sb->recv_refs[i] = BlockRef{};
     }
@@ -2786,16 +2799,16 @@ __device__ void ScoreBoardWatcher()
     __shared__ bool cleaning_program_path;
     __shared__ bool cleaning_terminal_output;
     __shared__ DataBlock* cleaning_output;
-    __shared__ DataBlock* ready_blocks[N_DEVICES];
+    __shared__ DataBlock* ready_blocks[MAX_DEVICES];
     __shared__ uint32_t ready_n;
     // Step 4.5 (#30/#31): remote reception blocks published this cleanup — flipped LAST
     // (after all local cleanup/park/reset, the #41 publication-order rule), via a system
     // fence + a remote B_READY store per destination (sender-local flip realization).
-    __shared__ DataBlock* remote_blocks[N_DEVICES];
+    __shared__ DataBlock* remote_blocks[MAX_DEVICES];
 #ifdef TAPID_TEST_PIPELINE_TRACE
-    __shared__ uint8_t   remote_dst[N_DEVICES];
-    __shared__ uint32_t  remote_pc[N_DEVICES];
-    __shared__ uint32_t  remote_batch[N_DEVICES];
+    __shared__ uint8_t   remote_dst[MAX_DEVICES];
+    __shared__ uint32_t  remote_pc[MAX_DEVICES];
+    __shared__ uint32_t  remote_batch[MAX_DEVICES];
 #endif
     __shared__ uint32_t  remote_n;
     // #34: the completed batch's retained window sink (consume output or emit input);
@@ -2837,7 +2850,7 @@ __device__ void ScoreBoardWatcher()
                     ready_n = 0u;
                     remote_n = 0u;
                     window_sink = nullptr;
-                    for (uint32_t r = 0; r < (uint32_t)N_DEVICES; r++) {
+                    for (uint32_t r = 0; r < (uint32_t)MAX_DEVICES; r++) {
                         ready_blocks[r] = nullptr;
                         remote_blocks[r] = nullptr;
                     }
@@ -2851,7 +2864,7 @@ __device__ void ScoreBoardWatcher()
                         window_sink == nullptr) {
                         if (this_sb->n_recv > 0u) {
                             for (uint32_t r = 0;
-                                 r < this_sb->n_recv && r < (uint32_t)N_DEVICES;
+                                 r < this_sb->n_recv && r < (uint32_t)MAX_DEVICES;
                                  r++) {
                                 DataBlock* recv = this_sb->recv_blocks[r];
                                 if (recv == nullptr) continue;
@@ -2978,7 +2991,7 @@ __device__ void ScoreBoardWatcher()
                         } else {
                             if (this_sb->n_recv > 0u) {
                                 for (uint32_t r = 0;
-                                     r < this_sb->n_recv && r < (uint32_t)N_DEVICES;
+                                     r < this_sb->n_recv && r < (uint32_t)MAX_DEVICES;
                                      r++) {
                                     if (this_sb->recv_blocks[r] == nullptr) continue;
                                     if (this_sb->recv_refs[r].device_id !=

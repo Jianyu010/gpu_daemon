@@ -27,7 +27,7 @@ Detail per step in `phase5a/PROGRESS_step<N>_*.md`.
 | 6 | SDKs and APIs | 3, 4, 5 | source-landed in current checkout; see `phase5a/PROGRESS_step6_sdk_n_apis.md` |
 | 6.5 | Thorough SDK + runtime test procedure | 1-6 | local-flavor first slice landed and GPU-verified (30/30 PASS); T4 cross-device flavor remains deferred follow-up |
 | ~~7~~ | ~~Channel~~ → **dissolved** (2026-06-26) | — | `PeerWrite` primitive → Step-5 revision (substrate-owned); demo → 5a freeze gate. See [phase5a/DESIGN_step7_channel.md](phase5a/DESIGN_step7_channel.md) |
-| ~~8~~ | ~~Dispatch / Aggregate / Combine~~ → **moved to 5b** (2026-06-26) | frozen 5a | [phase5b/DESIGN_moe_dispatch_combine.md](phase5b/DESIGN_moe_dispatch_combine.md) |
+| ~~8~~ | ~~Dispatch / Aggregate / Combine~~ → **moved to 5b** (2026-06-26) | frozen 5a | [phase5b/OVERVIEW.md](phase5b/OVERVIEW.md) and the Step 3-5 doc trios |
 
 (**Reorg 2026-06-26:** phase 5a = core substrate only = **Steps 1–6** (three wheels + SDK/API). The old
 channel branch dissolved — its `PeerWrite` substrate primitive folds into the Step-5 coordination

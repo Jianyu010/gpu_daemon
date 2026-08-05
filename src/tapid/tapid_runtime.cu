@@ -216,7 +216,13 @@ TapidConfigDump TapidRuntime::dump_config() const
     d.coord_urgency_levels       = COORD_URGENCY_LEVELS;
     d.coord_user_words           = COORD_USER_WORDS;
     d.host_signal_payload_words  = HOST_SIGNAL_PAYLOAD_WORDS;
-    d.n_devices                  = N_DEVICES;
+    // Issue #63: capacity vs realized topology, reported separately. The
+    // logical->physical map covers only the active prefix.
+    d.max_devices                = MAX_DEVICES;
+    d.active_device_count        = sched_.active_device_count();
+    for (uint32_t i = 0u; i < d.active_device_count; i++) {
+        d.logical_to_physical_gpu.push_back(sched_.physical_gpu_id(i));
+    }
 
     // Registered vocabulary: iterate the shared registrar list (SOP/WorkerOp/
     // CoordTrigger/RequestOp/GrantOp/CoordProtocol/HostSignal). Registrar entries

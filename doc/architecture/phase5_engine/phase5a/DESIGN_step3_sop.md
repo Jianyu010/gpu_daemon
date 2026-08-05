@@ -363,7 +363,7 @@ File-level edits, test commands, and implementation-only error behavior live in
     `ReadyEmitSelector` / gather-scatter + `OutputPcPolicy {DefaultNext, RecirculateCurrent}` (this step).
     These freeze so 5b adds no core fields; 5b still sets `expected` and supplies the running client.
   - **5b writes the running Attention re-batch SOP** (regroup-recirculate; design in
-    [../phase5b/README.md](../phase5b/README.md)).
+    [../phase5b/DESIGN_step8_sequence_ready_rebatch.md](../phase5b/DESIGN_step8_sequence_ready_rebatch.md)).
   **5a does not run it:** the MoE layer is verified by **injecting independent post-attention token
   vectors** (raw matrices, e.g. from `transformers`) and checking the **per-token** combined output, so
   there is no sequence to reassemble. 5a's combine publishes on plain scoreboard completion
@@ -438,7 +438,7 @@ File-level edits, test commands, and implementation-only error behavior live in
   - **5a reserves the capability (inert):** the `JobHandlerMode` field, the JobIssuer `HOST` branch, and the
     isolated host-action queue instance are designed-in; 5a runs only `WORKER` SOPs.
   - **5b writes the running migration SOP** (PD KV handoff / offload-reload; realization in
-    [../phase5b/DESIGN_coord_realizations.md](../phase5b/DESIGN_coord_realizations.md)).
+    [../phase5b/OVERVIEW.md](../phase5b/OVERVIEW.md)).
 
 ## 8. Marks — scoreboard stage-tracking (DESIGN CLEARED 2026-06-25; wiring pending)
 

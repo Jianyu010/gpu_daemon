@@ -16,29 +16,32 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 
-    if (argc != N_DEVICES + 1) {
-        fprintf(stderr, "Usage: %s", argv[0]);
-        for (int i = 0; i < N_DEVICES; i++) fprintf(stderr, " <gpu%d>", i);
-        fprintf(stderr, "\n  Provide exactly %zu physical GPU device index(es).\n", N_DEVICES);
+    // Issue #63: 1..MAX_DEVICES physical GPU ids; the count defines the
+    // service's active device pool (immutable for its lifetime).
+    const int n_devices = argc - 1;
+    if (n_devices < 1 || n_devices > (int)MAX_DEVICES) {
+        fprintf(stderr, "Usage: %s <gpu0> [gpu1 ...]\n"
+                "  Provide 1..%zu physical GPU device index(es); the count sets the"
+                " active device pool.\n", argv[0], MAX_DEVICES);
         return 1;
     }
 
-    int gpu_ids[N_DEVICES];
-    for (int i = 0; i < N_DEVICES; i++) {
+    int gpu_ids[MAX_DEVICES];
+    for (int i = 0; i < n_devices; i++) {
         gpu_ids[i] = std::atoi(argv[i + 1]);
         if (gpu_ids[i] < 0) {
             fprintf(stderr, "[Host] Error: gpu%d index must be non-negative (got %d)\n", i, gpu_ids[i]);
             return 1;
         }
     }
-    printf("[Host] Logical->Physical GPU mapping:");
-    for (int i = 0; i < N_DEVICES; i++) printf("  %d->%d", i, gpu_ids[i]);
+    printf("[Host] Logical->Physical GPU mapping (%d active):", n_devices);
+    for (int i = 0; i < n_devices; i++) printf("  %d->%d", i, gpu_ids[i]);
     printf("\n");
 
     try {
         HostScheduler scheduler;
 
-        if (!scheduler.Initialize(gpu_ids)) {
+        if (!scheduler.Initialize(gpu_ids, (uint32_t)n_devices)) {
             std::cerr << "[Host] Failed to initialize" << std::endl;
             return 1;
         }

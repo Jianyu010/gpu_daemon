@@ -140,7 +140,7 @@ __global__ void EmitHelperProbe(DestRoute* routes, uint8_t* valid, uint32_t* out
     e.out_refs[1].device_id = 2u;
     e.out_refs[1].dblock_id = 42u;
     BlockRef br = e.out_ref_for_device(1u);
-    BlockRef bo = e.out_ref_for_device((uint32_t)N_DEVICES);
+    BlockRef bo = e.out_ref_for_device((uint32_t)MAX_DEVICES);
     out[4] = (br.device_id == 2u && br.dblock_id == 42u &&
               bo.device_id == 0u && bo.dblock_id == 0u) ? 1u : 0u;
 

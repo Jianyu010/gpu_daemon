@@ -45,10 +45,10 @@ __device__ bool RouteBySeqBody(tapid::TileCtx& ctx) {
     const uint32_t mask = ctx.params.gemm.split_k;
     const uint32_t nr = ctx.row_end - ctx.row_beg;
     uint16_t k_branches = 0u;
-    for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) k_branches += (mask >> d) & 1u;
+    for (uint32_t d = 0; d < (uint32_t)MAX_DEVICES; d++) k_branches += (mask >> d) & 1u;
     for (uint32_t k = ctx.tl.linear_id; k < nr; k += ctx.tl.stride) {
         const uint32_t row = ctx.row_beg + k;
-        for (uint32_t d = 0; d < (uint32_t)N_DEVICES; d++) {
+        for (uint32_t d = 0; d < (uint32_t)MAX_DEVICES; d++) {
             if (!((mask >> d) & 1u)) continue;
             DestRoute route{};
             route.batch_id       = row;          // receiver regroup key (row-preserving)
@@ -79,7 +79,7 @@ __device__ bool DeviceTagBody(tapid::TileCtx& ctx) {
 // back to out = in0 when n_in < 2). The local flavor registers this body with
 // UNARY_ROW + expected_static=1, so the gather gathers one source and the body
 // reduces to a passthrough (out = in0). The cross-device follow-up slice will
-// register a separate BINARY_ROW combine op with expected_static = N_DEVICES.
+// register a separate BINARY_ROW combine op with expected_static = MAX_DEVICES.
 __device__ bool CombineBySeqBody(tapid::TileCtx& ctx) {
     const uint32_t nr = ctx.row_end - ctx.row_beg;
     const uint32_t nc = ctx.col_end - ctx.col_beg;
