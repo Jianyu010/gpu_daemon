@@ -71,10 +71,25 @@ static constexpr uint32_t BK = EXPERT_FFN_BK;
 // accumulator is the standard pairing, and accumulating in BF16 would lose the
 // inner product long before the epilogue.
 //
-// Shared memory stays FP32 on purpose. Narrowing it would halve the staging cost
-// but changes EXPERT_FFN_*_SMEM_BYTES and the occupancy those constants were tuned
-// against, and it would put a conversion inside the MMA loop instead of once per
-// element at load time. That is a separate perf change, not part of correctness.
+// Shared memory stays FP32, and the reason is structural rather than a judgement
+// call: omni_entry is ONE persistent launch that reserves EXPERT_FFN_MAX_SMEM_BYTES
+// of dynamic shared memory up front (device_agent.cu), and every worker running any
+// body shares that single reservation. Narrowing the BF16 layout to 2 bytes would not
+// shrink the reservation and would not change occupancy -- it would buy nothing.
+// Lowering the launch constant instead would starve the FP32 path in the same kernel.
+//
+// Memory is saved where it is actually spent: BF16 operands in HBM. That is the
+// 100 GiB -> 50 GiB, and it is already the case here -- addresses are computed at the
+// operand's own element size and loads read 2 bytes.
+//
+// The accumulator is float because that is what a BF16 GEMM IS, not a compromise:
+// tensor-core mma with BF16 inputs has an FP32 accumulator by hardware definition,
+// and cuBLAS/CUTLASS/PyTorch all accumulate BF16 products in FP32. Accumulating in
+// BF16 would lose the dot product long before the epilogue.
+//
+// The real performance step from here is tensor cores (bf16 mma fragments straight
+// out of shared memory), which is a kernel rewrite -- this kernel is plain SIMT FMA
+// and does not use tensor cores even for FP32.
 // ---------------------------------------------------------------------------
 template <typename TA, typename TB, typename TC>
 __device__ void GateUpSwiGLUTileT(
