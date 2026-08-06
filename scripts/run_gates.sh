@@ -29,7 +29,9 @@ REPO="$PWD"
 
 ARCH="${ARCH:-sm_80}"           # A100 = sm_80; L20X-4 = sm_89
 GPUS="${GPUS:-}"                # e.g. "0 1 2"; default = every visible GPU
-JOBS="${JOBS:-4}"
+# -j defaults to every core: the object sets are per-file now, so make can actually
+# use them (one nvcc invocation compiles its inputs serially — that was the old cap).
+JOBS="${JOBS:-$( (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4) )}"
 LOG_DIR="build/gate_logs"
 DO_BUILD=1
 DO_RUN=1
@@ -167,10 +169,9 @@ if [ "$DO_BUILD" = 1 ]; then
     done
     N_TARGETS=$(printf '%s\n' $TARGETS | grep -c .)
     echo ">>> building:$TARGETS (arch=$ARCH, -j$JOBS)"
-    echo "    A COLD BUILD IS SLOW AND THAT IS NORMAL: the single-shot gate targets"
-    echo "    (sop, wheel, movement, coord, step6p5, runtime_api, pipeline) each recompile"
-    echo "    the WHOLE lib source list in one nvcc call, with -rdc=true. Budget 10-25 min"
-    echo "    cold, seconds incremental. Progress below; full log: $LOG_DIR/build.log"
+    echo "    Cold builds compile one object per source per FLAG SET (none/coord/trace/"
+    echo "    wheel/full) — a few minutes on a many-core box, seconds once warm."
+    echo "    Progress below; full log: $LOG_DIR/build.log"
 
     # Backgrounded so the wait loop can show a heartbeat. NOT piped into tee/grep: the
     # pipeline status would be the last command's, and a silent build is exactly what

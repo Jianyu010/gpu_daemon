@@ -57,6 +57,54 @@ LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
 # `-MP` adds phony targets for each header so deleting or renaming a header does
 # not wedge make with "No rule to make target".
 -include $(wildcard $(BUILD_DIR)/*.d)
+-include $(wildcard $(BUILD_DIR)/o-*/*.d)
+
+# ---- Flag-set object sets ----------------------------------------------------
+# The heavy test targets differ ONLY by -D flags, and objects from different flag
+# sets can never be linked together: TAPID_TEST_PIPELINE_TRACE adds a field to
+# DeviceConfig, so a mixed link is the nvlink "Size doesn't match for 'd_config'"
+# failure. That is why these were single-shot compiles of the whole source list.
+#
+# But the sharing unit is the FLAG SET, not the TARGET. Nine targets collapse to
+# five sets, and -- the bigger win -- one nvcc invocation compiles its input files
+# STRICTLY SERIALLY, so `make -j` could never touch the inner loop. Per-file objects
+# hand that work back to make: measured 68s -> 11s at -j8 for one 15-file set.
+#
+# Each set gets its own object directory. Nothing links across directories.
+SETS := coord trace wheel full
+SETFLAGS_coord := -DTAPID_TEST_COORD
+SETFLAGS_trace := -DTAPID_TEST_PIPELINE_TRACE
+SETFLAGS_wheel := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9
+SETFLAGS_full  := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 -DTAPID_TEST_COORD
+SETFLAGS_none  :=
+# The flagless set is build/ itself, already built for the production targets --
+# runtime_api and qwen27b_kernel_test link those objects instead of recompiling them.
+
+# vpath lets one pattern rule per set cover every source directory. Basenames are
+# unique across these directories; a collision would silently build the wrong file.
+vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid tests tests/phase5a_step6p5_kernels tests/qwen27b_ops
+vpath %.cpp $(SRC_DIR)
+
+# setobj: source list -> object paths inside a set's directory.
+setobj = $(patsubst %,$(BUILD_DIR)/o-$(1)/%.o,$(basename $(notdir $(2))))
+
+define OBJSET_RULES
+$$(BUILD_DIR)/o-$(1):
+	mkdir -p $$@
+$$(BUILD_DIR)/o-$(1)/%.o: %.cu | $$(BUILD_DIR)/o-$(1)
+	$$(NVCC) $$(NVCC_FLAGS) $$(SETFLAGS_$(1)) $$(DEPFLAGS) -c $$< -o $$@
+$$(BUILD_DIR)/o-$(1)/%.o: %.cpp | $$(BUILD_DIR)/o-$(1)
+	$$(NVCC) $$(NVCC_FLAGS) $$(SETFLAGS_$(1)) $$(DEPFLAGS) -x c++ -c $$< -o $$@
+endef
+$(foreach s,$(SETS),$(eval $(call OBJSET_RULES,$(s))))
+
+# -rdc=true needs a device link before the host link, per executable.
+# $(1)=set  $(2)=target path  $(3)=objects
+define LINK_SET
+$(2): $(3) | $$(BUILD_DIR)
+	$$(NVCC) $$(NVCC_FLAGS) $$(SETFLAGS_$(1)) -dlink $(3) -o $(2)_dlink.o
+	$$(NVCC) $$(NVCC_FLAGS) $$(SETFLAGS_$(1)) $(3) $(2)_dlink.o -o $(2)
+endef
 
 DLINK_OBJ := $(BUILD_DIR)/dlink.o
 TARGET    := $(BUILD_DIR)/tapid_test
@@ -175,11 +223,10 @@ test-phase5a-step6p5-source-contracts:
 
 # Single-shot build with the test flag: nvcc compiles + device-links all sources in one
 # invocation (-rdc=true), keeping flagged objects out of build/ so other targets are unaffected.
-$(COORD_E2E_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_E2E_SRC) $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_COORD $(NVCC_INPUTS) -o $@
-
-$(COORD_REGISTRY_TEST_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_REGISTRY_TEST_SRC) $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_COORD $(NVCC_INPUTS) -o $@
+$(eval $(call LINK_SET,coord,$(COORD_E2E_TARGET),\
+    $(call setobj,coord,$(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_E2E_SRC))))
+$(eval $(call LINK_SET,coord,$(COORD_REGISTRY_TEST_TARGET),\
+    $(call setobj,coord,$(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_REGISTRY_TEST_SRC))))
 
 # Expert-FFN kernel test: compile the test + the kernel core together in one nvcc
 # invocation (-rdc device-link is automatic for a single-call executable build).
@@ -195,12 +242,12 @@ $(DATABLOCK_TEST_TARGET): tests/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
 # all lib sources single-shot with -DTAPID_TEST_PIPELINE_TRACE (coord-e2e pattern: flagged
 # objects never land in build/, production targets unaffected). Gate B is runtime-gated on GPUs.
 PIPELINE_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
-$(PIPELINE_TEST_TARGET): $(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/pipeline_test.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE $(NVCC_INPUTS) -o $@
+$(eval $(call LINK_SET,trace,$(PIPELINE_TEST_TARGET),\
+    $(call setobj,trace,$(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/pipeline_test.cu)))
 
 SOP_TEST_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
-$(SOP_TEST_TARGET): $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test.cu tests/sop_test_sops.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE $(NVCC_INPUTS) -o $@
+$(eval $(call LINK_SET,trace,$(SOP_TEST_TARGET),\
+    $(call setobj,trace,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test.cu tests/sop_test_sops.cu)))
 
 $(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/registries.cu $(SRC_DIR)/kernels/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
@@ -208,13 +255,13 @@ $(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/registries.cu $(SRC_D
 # Step 4.5 Tier 1: sop-test pattern (no production builtins — the SDK-pure developer TU
 # supplies all SOPs/WorkerOPs) + N_WORK_SLABS=9 so >= 2 batches can hold reservations.
 WHEEL_E2E_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
-$(WHEEL_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/wheel_e2e_test.cu tests/wheel_e2e_sops.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 $(NVCC_INPUTS) -o $@
+$(eval $(call LINK_SET,wheel,$(WHEEL_E2E_TARGET),\
+    $(call setobj,wheel,$(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/wheel_e2e_test.cu tests/wheel_e2e_sops.cu)))
 
 # Step 4.5 Tiers 2/3: full runtime + the SDK-pure movement vocabulary (same pattern as
 # wheel-e2e-test). Trace flag for the boundary-lineage asserts; slab knob for concurrency.
-$(MOVEMENT_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/movement_e2e_test.cu tests/wheel_e2e_sops.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 $(NVCC_INPUTS) -o $@
+$(eval $(call LINK_SET,wheel,$(MOVEMENT_E2E_TARGET),\
+    $(call setobj,wheel,$(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/movement_e2e_test.cu tests/wheel_e2e_sops.cu)))
 
 # Phase 5a Step 6 — layer-shape template SDK drop-in (host-only registry; no
 # daemon objects, no GPU launch). Single-shot with the g_layer_shapes[] table
@@ -238,8 +285,10 @@ $(SDK_DROPIN_COORD_TEST_TARGET): tests/sdk_dropin_coord_test.cu src/registries.c
 # under src/tapid/; excludes main.cu/tapid_main.cu). GPU test: load_model,
 # coord control, dump_config, feed/gather. No public set_program call (D6.7).
 RUNTIME_API_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS) $(SRC_DIR)/tapid/tapid_runtime.cu $(SRC_DIR)/tapid/tapid_layer_shape.cu
-$(RUNTIME_API_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) tests/runtime_api_test.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+# Flagless: reuse the production objects in build/ rather than a private copy.
+NONE_LIB_OBJS := $(LIB_CU_OBJS) $(CPP_OBJS) $(BUILD_DIR)/tapid_runtime.o $(BUILD_DIR)/tapid_layer_shape.o
+$(eval $(call LINK_SET,none,$(RUNTIME_API_TEST_TARGET),\
+    $(NONE_LIB_OBJS) $(BUILD_DIR)/runtime_api_test.o))
 
 # Phase 5a Step 6.5 — thorough SDK + runtime procedure (DESIGN_step6p5). Single-shot
 # with the full lib (excludes main.cu/tapid_main.cu) + the tapid facade/table TUs
@@ -249,8 +298,8 @@ $(RUNTIME_API_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) tests/runtime
 # cookie/counter witness + the test injection path that fires the developer
 # protocols). GPU test: load_model, feed/gather with CPU oracle, coordination
 # control + injection, perf guard.
-$(STEP6P5_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(STEP6P5_KERNEL_SRCS) tests/phase5a_step6p5_full_procedure_test.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 -DTAPID_TEST_COORD $(NVCC_INPUTS) -o $@
+$(eval $(call LINK_SET,full,$(STEP6P5_TEST_TARGET),\
+    $(call setobj,full,$(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(STEP6P5_KERNEL_SRCS) tests/phase5a_step6p5_full_procedure_test.cu)))
 
 $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/phase5b_step1_model_format_test.cu src/tapid/model_format_hf_qwen.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
@@ -258,8 +307,9 @@ $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/phase5b_step1_model_format_test
 # Phase 5b — Qwen3.6-27B golden-driven kernel gate. Single-shot compile of the
 # developer kernel TUs plus the runner. This is the binary interns iterate on;
 # see doc/.../HOWTO_run_kernels.md.
-$(QWEN27B_KERNEL_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(QWEN27B_KERNEL_SRCS) tests/qwen27b_kernel_test.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+$(eval $(call LINK_SET,none,$(QWEN27B_KERNEL_TEST_TARGET),\
+    $(NONE_LIB_OBJS) $(patsubst %,$(BUILD_DIR)/%.o,$(basename $(notdir $(QWEN27B_KERNEL_SRCS)))) \
+    $(BUILD_DIR)/qwen27b_kernel_test.o))
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -277,6 +327,14 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/kernels/%.cu | $(BUILD_DIR)
 
 # compile CUDA integration runners from tests/
 $(BUILD_DIR)/%.o: tests/%.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+# compile the tapid facade/table TUs into the flagless set
+$(BUILD_DIR)/%.o: $(SRC_DIR)/tapid/%.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+# compile the Qwen kernel-developer TUs into the flagless set
+$(BUILD_DIR)/%.o: tests/qwen27b_ops/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 # compile C++ files
