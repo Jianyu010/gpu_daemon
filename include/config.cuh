@@ -15,10 +15,10 @@
 // carried by HostScheduler::active_device_count() on the host and
 // d_config.active_device_count on the device. Semantic loops/bounds must use
 // the active count; MAX_DEVICES is only for array extents and clearing.
-static const size_t MAX_DEVICES                 = 3;
+static const size_t MAX_DEVICES                 = 4;   // L20X-4 node: 4 GPUs (4-way EP, AFD 1+3)
 static const size_t EXPERT_DIM_0              = 8192;
 static const size_t EXPERT_DIM_1              = EXPERT_DIM_0;
-static const size_t N_LOCAL_EXPERT_PER_DEVICE = 32;
+static const size_t N_LOCAL_EXPERT_PER_DEVICE = 64;    // Qwen3.6: 256 routed experts / 4-way EP shard
 static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * EXPERT_DIM_1;
 static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
 
@@ -88,7 +88,7 @@ static const size_t MAX_WORK_POOL_TOTAL     = N_WORK_SLABS + MAX_RECV_SLABS;    
 
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
-static const size_t MAX_EXPERTS_PER_LAYER = 128;
+static const size_t MAX_EXPERTS_PER_LAYER = 256;  // Qwen3.6: 256 routed experts per layer
 // BlockClass (node-kind) registry cap — sizes the Step-3 SopFor table (distinct *kinds*).
 // Step 2 raises the Step-1 placeholder (16) to the design registry cap (64). DESIGN_step2 §4.
 static const size_t MAX_BLOCK_CLASS       = 64;
@@ -113,7 +113,11 @@ static const size_t   MAX_PROGRAM_SECTIONS = 3;            // sections per SetPr
 // Cross-device and Reduction SOP budgets use their own ledgers.
 static const size_t   M_MAX                = 4;
 // WeightPool HBM capacity cap (ABI reservation; real value from the loader in Phase 5b).
-static const size_t WEIGHT_POOL_CAP_BYTES = MATRIX_BYTES * N_LOCAL_EXPERT_PER_DEVICE;
+// Decoupled from the legacy MATRIX_BYTES*N_LOCAL derivation: must admit the largest
+// useful single-device placement (whole Qwen3.6 text model = 64.56 GiB BF16) with
+// margin, while staying under L20X usable HBM (~140.4 GiB minus pools/rings/workspace/
+// reserve). The loader validates the realized placement against discovered capacity.
+static const size_t WEIGHT_POOL_CAP_BYTES = 96ull << 30;  // 96 GiB
 
 // --- Coordination ---
 static const size_t MAX_EXPERT_ID             = TOTAL_NUM_EXPERT;
@@ -126,7 +130,7 @@ static const size_t MAX_HOST_SIGNAL           = 16;
 static const size_t HOST_SIGNAL_PAYLOAD_WORDS = 24;
 static const size_t CR_QUEUE_CAPACITY         = N_LOCAL_EXPERT_PER_DEVICE;
 static const size_t GRANT_LIST_CAPACITY       = N_MAX_SWAP_EXPERT;
-static const size_t HOST_ACTION_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * MAX_DEVICES;  // =16
+static const size_t HOST_ACTION_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * MAX_DEVICES;  // =32
 static const size_t HOST_SIGNAL_QUEUE_CAPACITY = HOST_ACTION_QUEUE_CAPACITY;
 static const uint32_t HOTSPOT_SB_THRESHOLD    = 3;  // occupied input buffers per expert to declare hotspot
 

@@ -293,7 +293,7 @@ __device__ bool HotSpotIdentifier(uint32_t* s_hot_expert)
     // "inter-device" imbalance -- we should not trigger on this.
     //
     // Scan all active scoreboards. Sum (n_jobs_expected - n_jobs_finished) per expert.
-    // MAX_EXPERT_ID = 64, so a 256-byte stack array is fine.
+    // MAX_EXPERT_ID = 256 (Qwen3.6), so a 1 KiB stack array is fine.
 
     __shared__ bool s_found;
     const ThreadLayout t = LinearThreadLayout();
