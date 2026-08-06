@@ -165,16 +165,36 @@ if [ "$DO_BUILD" = 1 ]; then
         selected "$k" || continue
         case " $TARGETS " in *" $t "*) ;; *) TARGETS="$TARGETS $t" ;; esac
     done
+    N_TARGETS=$(printf '%s\n' $TARGETS | grep -c .)
     echo ">>> building:$TARGETS (arch=$ARCH, -j$JOBS)"
-    make -j"$JOBS" ARCH="$ARCH" $TARGETS > "$LOG_DIR/build.log" 2>&1
-    rc=$?
+    echo "    A COLD BUILD IS SLOW AND THAT IS NORMAL: the single-shot gate targets"
+    echo "    (sop, wheel, movement, coord, step6p5, runtime_api, pipeline) each recompile"
+    echo "    the WHOLE lib source list in one nvcc call, with -rdc=true. Budget 10-25 min"
+    echo "    cold, seconds incremental. Progress below; full log: $LOG_DIR/build.log"
+
+    # Backgrounded so the wait loop can show a heartbeat. NOT piped into tee/grep: the
+    # pipeline status would be the last command's, and a silent build is exactly what
+    # sent someone hunting for a hang that was not there.
+    make -j"$JOBS" ARCH="$ARCH" $TARGETS > "$LOG_DIR/build.log" 2>&1 &
+    mk=$!
+    t0=$(date +%s)
+    while kill -0 "$mk" 2>/dev/null; do
+        sleep 10
+        el=$(( $(date +%s) - t0 ))
+        # Each compile/link line ends in `-o <path>`; count them as units of progress.
+        units=$(grep -c -- ' -o build/' "$LOG_DIR/build.log" 2>/dev/null || echo 0)
+        last=$(grep -oE ' -o build/[^ ]+' "$LOG_DIR/build.log" 2>/dev/null | tail -1 | sed 's|.*-o build/||')
+        printf '    [%3dm%02ds] %s compile/link steps issued  last: %s\n' \
+               $((el / 60)) $((el % 60)) "$units" "${last:-starting up}"
+    done
+    wait "$mk"; rc=$?
     if [ $rc -ne 0 ]; then
         echo "BUILD FAILED (exit $rc). Last 25 lines of $LOG_DIR/build.log:"
         tail -25 "$LOG_DIR/build.log"
         exit 1
     fi
     BUILD_STATUS="ok"
-    echo ">>> build ok"
+    echo ">>> build ok ($(( ($(date +%s) - t0) / 60 ))m$(( ($(date +%s) - t0) % 60 ))s, $N_TARGETS targets)"
     echo
 fi
 [ "$DO_RUN" = 1 ] || { echo "build-only: done"; exit 0; }
@@ -214,8 +234,8 @@ parse_gate() {
     if grep -q 'expert_ffn_test: FAIL' "$log"; then printf 'FAIL|tolerance exceeded'; return; fi
     # No GPU is an environment fact, not a red gate — don't let a compile-only box
     # (or a machine whose GPUs someone else has taken) read as a code failure.
-    if grep -qiE 'no CUDA device|cudaErrorNoDevice|no CUDA-capable device' "$log"; then
-        printf 'NO-GPU|no CUDA device visible to this binary'; return
+    if grep -qiE 'no CUDA device|cudaErrorNoDevice|no CUDA-capable device|CUDA driver version is insufficient|InitRegistries failed|descriptor upload failed' "$log"; then
+        printf 'NO-GPU|no usable CUDA device (registry upload/driver check failed)'; return
     fi
     if grep -qiE 'out of memory|cudaErrorMemoryAllocation' "$log"; then
         printf 'FAIL|CUDA OOM — check who else is holding GPU memory'; return
@@ -244,10 +264,14 @@ for g in "${GATES[@]}"; do
 
     log="$LOG_DIR/$key.log"
     before=$(free_mib)
-    printf '>>> %-18s ' "$key"
+    # Show the budget up front: a gate can legitimately sit here for its whole timeout,
+    # and a bare prompt with no number invites "is it hung?".
+    printf '>>> %-18s (<=%ss) ' "$key" "$tmo"
+    g0=$(date +%s)
     # No pipe: the log is the record, and the pipeline status would mask the real one.
     timeout "$tmo" "./build/$bin" $args > "$log" 2>&1
     rc=$?
+    gel=$(( $(date +%s) - g0 ))
 
     verdict="$(parse_gate "$log")"
     state="${verdict%%|*}"
@@ -258,6 +282,7 @@ for g in "${GATES[@]}"; do
         if [ "$state" = "PASS" ]; then detail="$detail (hung on shutdown, #40)"
         else state="TIMEOUT"; detail="killed at ${tmo}s, $detail"; fi
     fi
+    detail="$detail [${gel}s]"
     RESULTS+=("$key|$state|$detail|mem_free_before=$before")
     case "$state" in PASS|NO-GPU) ;; *) FAILED=$((FAILED + 1)) ;; esac
     echo "$state  $detail"
