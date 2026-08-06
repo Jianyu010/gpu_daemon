@@ -271,12 +271,17 @@ int main()
 
         cudaMemset(dH, 0, (size_t)M * d_ffn * sizeof(float));
         cudaMemset(dY, 0, (size_t)M * d_model * sizeof(float));
-        RunGateUpT<float, __nv_bfloat16, float><<<NTiles(M, d_ffn), block,
-                                                  EXPERT_FFN_GATEUP_SMEM_BYTES>>>(
-            dX, dWgb, dWub, dH, M, d_model, d_ffn);
-        RunDownT<float, __nv_bfloat16, float><<<NTiles(M, d_model), block,
-                                                EXPERT_FFN_DOWN_SMEM_BYTES>>>(
-            dH, dWdb, dY, M, d_ffn, d_model);
+        // Reserve only what the instantiation stages, not the FP32 max: if the tile
+        // were secretly widened to FP32 in shared memory, this launch would be short
+        // and the case would fault or corrupt rather than quietly pass.
+        RunGateUpT<float, __nv_bfloat16, float>
+            <<<NTiles(M, d_ffn), block,
+               ExpertFfnGateUpSmemBytes<float, __nv_bfloat16>()>>>(
+                dX, dWgb, dWub, dH, M, d_model, d_ffn);
+        RunDownT<float, __nv_bfloat16, float>
+            <<<NTiles(M, d_model), block,
+               ExpertFfnDownSmemBytes<float, __nv_bfloat16>()>>>(
+                dH, dWdb, dY, M, d_ffn, d_model);
         if (cudaDeviceSynchronize() != cudaSuccess) {
             printf("CUDA error (bf16 weights): %s\n", cudaGetErrorString(cudaGetLastError()));
             return 2;
@@ -306,11 +311,21 @@ int main()
         cudaMemset(dHb, 0, (size_t)M * d_ffn * sizeof(__nv_bfloat16));
         cudaMemset(dYb, 0, (size_t)M * d_model * sizeof(__nv_bfloat16));
         RunGateUpT<__nv_bfloat16, __nv_bfloat16, __nv_bfloat16>
-            <<<NTiles(M, d_ffn), block, EXPERT_FFN_GATEUP_SMEM_BYTES>>>(
+            <<<NTiles(M, d_ffn), block,
+               ExpertFfnGateUpSmemBytes<__nv_bfloat16, __nv_bfloat16>()>>>(
                 dXb, dWgb, dWub, dHb, M, d_model, d_ffn);
         RunDownT<__nv_bfloat16, __nv_bfloat16, __nv_bfloat16>
-            <<<NTiles(M, d_model), block, EXPERT_FFN_DOWN_SMEM_BYTES>>>(
+            <<<NTiles(M, d_model), block,
+               ExpertFfnDownSmemBytes<__nv_bfloat16, __nv_bfloat16>()>>>(
                 dHb, dWdb, dYb, M, d_ffn, d_model);
+        // All-BF16 stages exactly half the FP32 tile. Asserted, not assumed: this is
+        // the claim that separates "BF16 in HBM" from "BF16 through the hierarchy".
+        static_assert(ExpertFfnGateUpSmemBytes<__nv_bfloat16, __nv_bfloat16>() * 2 ==
+                          ExpertFfnGateUpSmemBytes<float, float>(),
+                      "BF16 staging must be half the FP32 staging");
+        static_assert(ExpertFfnGateUpSmemBytes<float, float>() ==
+                          EXPERT_FFN_GATEUP_SMEM_BYTES,
+                      "FP32 instantiation must match the legacy sizing constant");
         if (cudaDeviceSynchronize() != cudaSuccess) {
             printf("CUDA error (all bf16): %s\n", cudaGetErrorString(cudaGetLastError()));
             return 2;

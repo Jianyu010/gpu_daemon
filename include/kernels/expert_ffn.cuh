@@ -34,6 +34,23 @@ static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES =
     (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = EXPERT_FFN_GATEUP_SMEM_BYTES;
 
+// Actual staging bytes for one instantiation. The FP32 case equals the constants
+// above; a BF16 tile is half. Callers may reserve the max and use less -- the
+// persistent worker launch does exactly that, because one reservation has to cover
+// every body it might run, FP32 included.
+template <typename TA, typename TB>
+__host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
+{
+    return sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
+           2u * sizeof(TB) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+}
+template <typename TA, typename TB>
+__host__ __device__ constexpr size_t ExpertFfnDownSmemBytes()
+{
+    return sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
+           sizeof(TB) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+}
+
 // ============================================================================
 // Expert FFN — the two fused stages of a DeepSeek-style SwiGLU MoE expert.
 //
@@ -71,25 +88,32 @@ static constexpr uint32_t BK = EXPERT_FFN_BK;
 // accumulator is the standard pairing, and accumulating in BF16 would lose the
 // inner product long before the epilogue.
 //
-// Shared memory stays FP32, and the reason is structural rather than a judgement
-// call: omni_entry is ONE persistent launch that reserves EXPERT_FFN_MAX_SMEM_BYTES
-// of dynamic shared memory up front (device_agent.cu), and every worker running any
-// body shares that single reservation. Narrowing the BF16 layout to 2 bytes would not
-// shrink the reservation and would not change occupancy -- it would buy nothing.
-// Lowering the launch constant instead would starve the FP32 path in the same kernel.
+// SHARED MEMORY HOLDS THE STORAGE TYPE, NOT FP32. The staged tile stays BF16 all the
+// way from HBM to the point of use:
 //
-// Memory is saved where it is actually spent: BF16 operands in HBM. That is the
-// 100 GiB -> 50 GiB, and it is already the case here -- addresses are computed at the
-// operand's own element size and loads read 2 bytes.
+//     HBM (BF16) -> L2 (BF16) -> SMEM (BF16) -> register operand -> FP32 accumulator
+//
+// Widening at the SMEM store would keep the HBM and L2 win (that is where the
+// 100 GiB -> 50 GiB lives) but throw away the SMEM half of it: twice the staging
+// bytes and twice the LDS/STS traffic for the same tile. It would also foreclose the
+// tensor-core path, because a bf16 mma instruction takes BF16 operands -- you cannot
+// feed it an FP32 tile. Converting on the way in would have to be undone first.
 //
 // The accumulator is float because that is what a BF16 GEMM IS, not a compromise:
 // tensor-core mma with BF16 inputs has an FP32 accumulator by hardware definition,
 // and cuBLAS/CUTLASS/PyTorch all accumulate BF16 products in FP32. Accumulating in
 // BF16 would lose the dot product long before the epilogue.
 //
-// The real performance step from here is tensor cores (bf16 mma fragments straight
-// out of shared memory), which is a kernel rewrite -- this kernel is plain SIMT FMA
-// and does not use tensor cores even for FP32.
+// What is still missing versus a production BF16 GEMM is the tensor core itself:
+// this is plain SIMT FMA (it does not use tensor cores for FP32 either), so the
+// register operands are FP32 scalars widened one element at a time rather than
+// packed BF16 mma fragments. Closing that needs ldmatrix + fragment layouts, i.e.
+// a kernel rewrite -- but the data path above is now the one that rewrite wants.
+//
+// The dynamic SMEM RESERVATION does not shrink: omni_entry is one persistent launch
+// that reserves EXPERT_FFN_MAX_SMEM_BYTES for every body it may run, and the FP32
+// path still needs the full amount. So this buys traffic, not occupancy, until the
+// launch stops having to cover FP32 too.
 // ---------------------------------------------------------------------------
 template <typename TA, typename TB, typename TC>
 __device__ void GateUpSwiGLUTileT(
@@ -106,10 +130,13 @@ __device__ void GateUpSwiGLUTileT(
     float accg[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
     float accu[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
-    extern __shared__ float smem[];
-    float* sA  = smem;
-    float* sBg = sA  + BK * ROW_DIM_PER_BLOCK;
-    float* sBu = sBg + BK * COL_DIM_PER_BLOCK;
+    // One raw byte region carved into typed spans: TA and TB can differ (FP32
+    // activations with BF16 weights is a supported pairing), so the offsets are byte
+    // offsets. The FP32 layout is the largest, and the launch reserves that much.
+    extern __shared__ char ffn_smem[];
+    TA* sA  = reinterpret_cast<TA*>(ffn_smem);
+    TB* sBg = reinterpret_cast<TB*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
+    TB* sBu = sBg + BK * COL_DIM_PER_BLOCK;
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
@@ -119,8 +146,9 @@ __device__ void GateUpSwiGLUTileT(
             uint32_t k = i % BK;   // k within this BK block
             uint32_t global_row = tile_row + m;
             uint32_t global_k   = k_base  + k;
-            sA[k * ROW_DIM_PER_BLOCK + m] =
-                (m < tile_height && global_k < K) ? ElemLoad(X, (uint64_t)global_row * K + global_k) : 0.f;
+            ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
+                      (m < tile_height && global_k < K)
+                          ? ElemLoad(X, (uint64_t)global_row * K + global_k) : 0.f);
         }
 
         // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width).
@@ -130,8 +158,10 @@ __device__ void GateUpSwiGLUTileT(
             uint32_t global_k   = k_base   + k;
             uint32_t global_col = tile_col + n;
             bool ok = (global_k < K && n < tile_width);
-            sBg[k * COL_DIM_PER_BLOCK + n] = ok ? ElemLoad(Wg, (uint64_t)global_k * N + global_col) : 0.f;
-            sBu[k * COL_DIM_PER_BLOCK + n] = ok ? ElemLoad(Wu, (uint64_t)global_k * N + global_col) : 0.f;
+            ElemStore(sBg, k * COL_DIM_PER_BLOCK + n,
+                      ok ? ElemLoad(Wg, (uint64_t)global_k * N + global_col) : 0.f);
+            ElemStore(sBu, k * COL_DIM_PER_BLOCK + n,
+                      ok ? ElemLoad(Wu, (uint64_t)global_k * N + global_col) : 0.f);
         }
 
         __syncthreads();
@@ -140,11 +170,13 @@ __device__ void GateUpSwiGLUTileT(
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                // Widened one element at a time, at the point of use -- the SIMT FMA
+                // wants FP32 scalars. A tensor-core rewrite consumes sA/sBg directly.
+                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    accg[r][c] += a * sBg[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
-                    accu[r][c] += a * sBu[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    accg[r][c] += a * ElemLoad(sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                    accu[r][c] += a * ElemLoad(sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
                 }
             }
         }
@@ -183,9 +215,9 @@ __device__ void DownTileT(
 
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
-    extern __shared__ float smem[];
-    float* sA = smem;
-    float* sB = sA + BK * ROW_DIM_PER_BLOCK;
+    extern __shared__ char ffn_smem[];
+    TA* sA = reinterpret_cast<TA*>(ffn_smem);
+    TB* sB = reinterpret_cast<TB*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
@@ -194,8 +226,9 @@ __device__ void DownTileT(
             uint32_t k = i % BK;
             uint32_t global_row = tile_row + m;
             uint32_t global_k   = k_base  + k;
-            sA[k * ROW_DIM_PER_BLOCK + m] =
-                (m < tile_height && global_k < K) ? ElemLoad(Hin, (uint64_t)global_row * K + global_k) : 0.f;
+            ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
+                      (m < tile_height && global_k < K)
+                          ? ElemLoad(Hin, (uint64_t)global_row * K + global_k) : 0.f);
         }
 
         for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
@@ -203,8 +236,9 @@ __device__ void DownTileT(
             uint32_t n = i % COL_DIM_PER_BLOCK;
             uint32_t global_k   = k_base   + k;
             uint32_t global_col = tile_col + n;
-            sB[k * COL_DIM_PER_BLOCK + n] =
-                (global_k < K && n < tile_width) ? ElemLoad(Wd, (uint64_t)global_k * N + global_col) : 0.f;
+            ElemStore(sB, k * COL_DIM_PER_BLOCK + n,
+                      (global_k < K && n < tile_width)
+                          ? ElemLoad(Wd, (uint64_t)global_k * N + global_col) : 0.f);
         }
 
         __syncthreads();
@@ -213,10 +247,10 @@ __device__ void DownTileT(
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    acc[r][c] += a * ElemLoad(sB, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
                 }
             }
         }
