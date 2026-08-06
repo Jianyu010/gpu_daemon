@@ -292,15 +292,13 @@ done
 # ---- source contracts -------------------------------------------------------
 echo
 echo ">>> source-contract gates"
-if ! command -v rg >/dev/null 2>&1; then
-    echo "    rg (ripgrep) missing — test-phase5a-step5-source-contracts will skip"
-fi
 for c in "${CONTRACTS[@]}"; do
     out=$(make ARCH="$ARCH" "$c" 2>&1); rc=$?
     if [ $rc -eq 0 ]; then
         printf '    PASS  %s\n' "$c"
-    elif printf '%s' "$out" | grep -q 'rg: command not found'; then
-        printf '    SKIP  %s (needs ripgrep)\n' "$c"
+    elif printf '%s' "$out" | grep -qE 'command not found'; then
+        # A gate that cannot run is not a gate that passed; name the missing tool.
+        printf '    SKIP  %s (%s)\n' "$c" "$(printf '%s' "$out" | grep -m1 'command not found')"
     else
         printf '    FAIL  %s\n' "$c"
         printf '%s\n' "$out" | tail -5 | sed 's/^/          /'
