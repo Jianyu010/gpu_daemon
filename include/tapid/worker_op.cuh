@@ -18,6 +18,7 @@
 // in-body emission helper front doors live here.
 // ====================================================================
 
+#include <cstdio>          // printf in emit_row's routing-error branch (issue #70)
 #include <cuda_runtime.h>
 
 #include "config.cuh"

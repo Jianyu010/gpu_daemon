@@ -125,4 +125,28 @@ reject 'Building a model = author the program \+ load it via set_program' includ
 search 'INTERNAL MECHANISM'   include/tapid/pipeline.cuh
 search 'load_model'           include/tapid/pipeline.cuh
 
+# 8. Public-header self-containment (issue #70): every public tapid/*.cuh must
+#    compile as a LONE TU — a developer includes one header and nothing else,
+#    so a header that silently leans on the includer's <cstdio> (or any other
+#    accidental prior include) breaks the SDK contract at first contact.
+#    Reject-lint (steps 2/4) covers what drop-ins must not include; this covers
+#    the other half: what the public headers must provide for themselves.
+#    Needs nvcc — skipped (with a notice) on hosts without it; CI/docker has it.
+if command -v nvcc >/dev/null 2>&1; then
+  _sc_tmp="$(mktemp -d)"
+  trap 'rm -rf "$_sc_tmp"' EXIT
+  for h in include/tapid/*.cuh; do
+    hn="$(basename "$h")"
+    printf '#include "tapid/%s"\n' "$hn" > "$_sc_tmp/lone.cu"
+    if ! nvcc -Iinclude -std=c++17 -arch="${ARCH:-sm_80}" -rdc=true -c "$_sc_tmp/lone.cu" \
+         -o "$_sc_tmp/lone.o" > "$_sc_tmp/lone.log" 2>&1; then
+      echo "public header not self-contained: $h" >&2
+      cat "$_sc_tmp/lone.log" >&2
+      exit 1
+    fi
+  done
+else
+  echo "sdk boundary lint: nvcc not found — self-containment check (step 8) skipped"
+fi
+
 echo "sdk boundary lint: OK"
