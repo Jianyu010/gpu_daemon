@@ -200,6 +200,54 @@ void IpcServer::HandleClient(int fd) {
             break;
         }
 
+        // #71: same as SubmitToken, but the client states the element dtype.
+        //
+        // The bytes are widened to FP32 HERE, at the boundary, because the terminal
+        // input arenas and the feeder are still FP32 -- activation dtype does not reach
+        // the device yet (that is a later step: arenas + feeder + DataBlock.dtype). So
+        // this frame is real and the conversion is real, but the win it eventually buys
+        // is wire bandwidth, not device memory. Saying that plainly beats shipping a
+        // path that looks end-to-end and is not.
+        case IpcRequestType::SubmitTokenTyped: {
+            if (payload.size() < sizeof(IpcSubmitTokenTypedPayload)) {
+                WriteError(fd, "SubmitTokenTyped payload too small");
+                break;
+            }
+            auto* p = reinterpret_cast<IpcSubmitTokenTypedPayload*>(payload.data());
+            const DType dt = (p->dtype <= (uint32_t)DType::U8) ? (DType)p->dtype : DType::F32;
+            if (p->element_size != DTypeBytes(dt)) {
+                WriteError(fd, "SubmitTokenTyped element_size disagrees with dtype");
+                break;
+            }
+            const size_t need = sizeof(IpcSubmitTokenTypedPayload) +
+                                static_cast<size_t>(p->n_elems) * p->element_size;
+            if (payload.size() < need) {
+                WriteError(fd, "SubmitTokenTyped element data truncated");
+                break;
+            }
+            const uint8_t* raw = payload.data() + sizeof(IpcSubmitTokenTypedPayload);
+            std::vector<float> widened;
+            const float* data = nullptr;
+            if (dt == DType::F32) {
+                data = reinterpret_cast<const float*>(raw);
+            } else if (dt == DType::BF16) {
+                widened.resize(p->n_elems);
+                for (uint32_t i = 0; i < p->n_elems; i++) {
+                    uint16_t bits;
+                    std::memcpy(&bits, raw + (size_t)i * 2u, 2u);
+                    uint32_t x = (uint32_t)bits << 16;   // bf16 -> f32 is a shift; exact
+                    std::memcpy(&widened[i], &x, 4u);
+                }
+                data = widened.data();
+            } else {
+                WriteError(fd, "SubmitTokenTyped: only F32 and BF16 are accepted today");
+                break;
+            }
+            sched_->SubmitToken(p->request_id, data, p->n_elems, p->expert_hint);
+            WriteFrame(fd, static_cast<uint8_t>(IpcStatus::Ok), nullptr, 0);
+            break;
+        }
+
         case IpcRequestType::FetchResult: {
             if (payload.size() < sizeof(IpcFetchResultRequest)) {
                 WriteError(fd, "FetchResult payload too small");
