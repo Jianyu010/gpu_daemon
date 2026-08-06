@@ -327,11 +327,19 @@ header. Its `README.md` documents the same persona boundary this doc describes.
 
 ## 10. Status of this document
 
-`scripts/kdev.sh`, `tests/qwen27b_kernel_test.cu`, and
-`tests/qwen27b_ops/example_workerop.cu` were written on a machine **without
-CUDA** and have not been compiled or run on a GPU. The golden generation path IS
-verified (goldens generate; the C++ loader parses them; a C++ RMSNorm matches the
-PyTorch golden to 4.8e-7 — checked with g++).
+**Compilation is verified** (nvcc 12.3, `-arch=sm_80 -rdc=true`, in
+`nvidia/cuda:12.3.1-devel-ubuntu22.04`): both kernel TUs compile, the full
+`qwen27b-kernel-test` target builds and links, `--list` works without a GPU, and
+a GPU-less run exits 2 with a clean FATAL rather than crashing. Golden generation
+is verified too — the C++ loader parses what Python writes, and a C++ RMSNorm
+matches the PyTorch golden to 4.8e-7.
+
+**Nothing has run on a GPU.** That is still the open item.
+
+Note issue [#70](https://github.com/Jianyu010/gpu_daemon/issues/70): a minimal
+SDK-only TU currently fails to compile because `tapid/worker_op.cuh` uses
+`printf` without including `<cstdio>`. Until that lands, add `#include <cstdio>`
+at the top of your kernel TU.
 
 **First task on the node: run `./scripts/kdev.sh example_scale` and fix whatever
 breaks.** Until that is green, this doc is a proposal, not a procedure.

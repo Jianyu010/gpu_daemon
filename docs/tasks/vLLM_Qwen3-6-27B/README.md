@@ -29,6 +29,27 @@ which is the substrate's own design record — this directory is delivery work.
 
 ## Status
 
-Nothing here has been compiled or run on a GPU. The Python side (49 tests) and
-the golden format round-trip are verified on CPU. First task on the node is
-`./scripts/kdev.sh example_scale`.
+**Compilation verified** 2026-08-06 with nvcc 12.3 in
+`nvidia/cuda:12.3.1-devel-ubuntu22.04` (linux/amd64 under emulation on macOS):
+
+- `tests/qwen27b_ops/example_workerop.cu` and `tests/qwen27b_kernel_test.cu`
+  compile clean (`-arch=sm_80 -rdc=true`).
+- `make qwen27b-kernel-test` builds and links the full target.
+- `./build/qwen27b_kernel_test --list` works without a GPU; running without one
+  exits 2 with `FATAL: tapid::InitRegistries() failed (no GPU?)` rather than
+  crashing.
+- The contract header's `static_assert` tripwire fires with the exact intended
+  message while `TOKEN_COL_CAP` is still 8192.
+
+Both required preconditions were applied temporarily for that build and are
+**not** committed: the `config.cuh` change (task L1) and the one-line fix for
+[#70](https://github.com/Jianyu010/gpu_daemon/issues/70).
+
+Still unverified: **nothing has run on a GPU.** Python side is 49 tests green.
+First task on the node is `./scripts/kdev.sh example_scale`.
+
+Pull the CUDA image via a mirror if Docker Hub times out:
+
+```bash
+docker pull --platform linux/amd64 docker.m.daocloud.io/nvidia/cuda:12.3.1-devel-ubuntu22.04
+```
