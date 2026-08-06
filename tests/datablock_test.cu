@@ -344,18 +344,50 @@ static bool test_peer_decode() {
                 float* expect = reinterpret_cast<float*>(
                     reinterpret_cast<char*>(fake_peer_base) + (uint64_t)dblk * slab_bytes)
                     + (uint64_t)row * col_cap + col;
-                float* got = SubstratePeerRowPtr(fake_peer_base, dblk, row, slab_rows, col_cap, col);
-                if (got != expect) ok = false;
+                void* got = SubstratePeerRowPtr(fake_peer_base, dblk, row, slab_rows, col_cap, col);
+                if (got != (void*)expect) ok = false;
             }
         }
     }
     // Local resolver arithmetic agrees with the offset form.
     float* base = reinterpret_cast<float*>(0x20000000ull);
     uint64_t off = 3ull * slab_rows * col_cap * sizeof(float);
-    float* lr = SubstrateRowPtr(base, off, 2u, col_cap, 4u);
+    void* lr = SubstrateRowPtr(base, off, 2u, col_cap, 4u);
     float* le = reinterpret_cast<float*>(reinterpret_cast<char*>(base) + off) + 2ull * col_cap + 4u;
-    if (lr != le) ok = false;
+    if (lr != (void*)le) ok = false;
     report("Single-shot peer decode: address from arena-base + arithmetic (no remote read)", ok);
+
+    // Issue #71 step 0: element size scales BOTH the slab stride and the in-slab offset. A
+    // 2-byte dtype must land at exactly half the FP32 displacement from the arena base —
+    // a slab stride left at sizeof(float) would put a peer write inside another DataBlock.
+    bool eb_ok = true;
+    for (uint32_t elem_bytes : {1u, 2u, 4u}) {
+        for (uint32_t dblk : {0u, 1u, 5u}) {
+            for (uint32_t row : {0u, 3u}) {
+                for (uint32_t col : {0u, 7u}) {
+                    uint64_t disp = (uint64_t)dblk * slab_rows * col_cap * elem_bytes +
+                                    ((uint64_t)row * col_cap + col) * elem_bytes;
+                    char* expect = reinterpret_cast<char*>(fake_peer_base) + disp;
+                    void* got = SubstratePeerRowPtr(fake_peer_base, dblk, row, slab_rows,
+                                                    col_cap, col, elem_bytes);
+                    if (got != (void*)expect) eb_ok = false;
+
+                    uint64_t loff = 3ull * slab_rows * col_cap * elem_bytes;
+                    char* lexp = reinterpret_cast<char*>(base) + loff +
+                                 ((uint64_t)row * col_cap + col) * elem_bytes;
+                    void* lgot = SubstrateRowPtr(base, loff, row, col_cap, col, elem_bytes);
+                    if (lgot != (void*)lexp) eb_ok = false;
+                }
+            }
+        }
+    }
+    // The default argument must stay byte-identical to the explicit FP32 form, or every
+    // pre-dtype call site silently shifts.
+    if (SubstratePeerRowPtr(fake_peer_base, 2u, 1u, slab_rows, col_cap, 3u) !=
+        SubstratePeerRowPtr(fake_peer_base, 2u, 1u, slab_rows, col_cap, 3u, 4u)) eb_ok = false;
+    if (SubstrateRowPtr(base, 64u, 1u, col_cap, 3u) !=
+        SubstrateRowPtr(base, 64u, 1u, col_cap, 3u, 4u)) eb_ok = false;
+    report("Element size scales slab stride + in-slab offset (#71 step 0)", eb_ok);
     return true;
 }
 

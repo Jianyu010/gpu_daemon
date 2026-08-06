@@ -123,7 +123,9 @@ struct TileCtx {
             // not at token_col_cap, on every hop (local/remote must agree).
             BlockRef base_ref = dst_ref;
             base_ref.row_id = 0u;
-            float* dst_base = ResolvePeerWorkRowPtr(base_ref, 0);
+            // Step 0 of #71: the resolver hands back an untyped address; the FP32 view is the
+            // body's, not the substrate's. Becomes a dtype-driven cast when TileCtx carries one.
+            float* dst_base = static_cast<float*>(ResolvePeerWorkRowPtr(base_ref, 0));
             if (dst_base != nullptr && in_[0] != nullptr) {
                 for (uint32_t c = col_beg; c < col_end; c++) {
                     dst_base[(uint64_t)row * out_stride + c] =

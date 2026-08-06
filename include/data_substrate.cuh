@@ -24,26 +24,61 @@
 
 // ---- Pure arithmetic core (host+device; no d_config, no descriptor read) ----
 
-// Local row address: arena_base + matrix_offset_bytes + row*stride + col. Stride = token_col_cap.
-__host__ __device__ inline float* SubstrateRowPtr(
-    float* arena_base, uint64_t matrix_offset_bytes,
-    uint32_t row_id, uint32_t token_col_cap, uint32_t col = 0)
+// Element size is an EXPLICIT parameter on every byte-scaled expression below (issue #71).
+// `token_col_cap` and `col` stay in ELEMENTS — the element/byte conversion happens here and
+// nowhere else, so a body or a caller never has to know which unit it is holding. The default
+// keeps every pre-dtype call site (FP32) byte-identical.
+static const uint32_t SUBSTRATE_DEFAULT_ELEM_BYTES = (uint32_t)sizeof(float);
+
+// Local row address: arena_base + matrix_offset_bytes + (row*token_col_cap + col)*elem_bytes.
+__host__ __device__ inline void* SubstrateRowPtr(
+    void* arena_base, uint64_t matrix_offset_bytes,
+    uint32_t row_id, uint32_t token_col_cap, uint32_t col = 0,
+    uint32_t elem_bytes = SUBSTRATE_DEFAULT_ELEM_BYTES)
 {
-    float* slice = reinterpret_cast<float*>(
-        reinterpret_cast<char*>(arena_base) + matrix_offset_bytes);
-    return slice + static_cast<uint64_t>(row_id) * token_col_cap + col;
+    char* slice = reinterpret_cast<char*>(arena_base) + matrix_offset_bytes;
+    return slice + (static_cast<uint64_t>(row_id) * token_col_cap + col) * elem_bytes;
 }
 
 // Single-shot peer decode: uniform compile-time slab size makes a peer address pure arithmetic
 // from the BlockRef alone — peer_arena_base + dblock_id*SLAB_BYTES + row*stride + col.
-__host__ __device__ inline float* SubstratePeerRowPtr(
-    float* peer_arena_base, uint32_t dblock_id, uint32_t row_id,
-    uint32_t slab_rows, uint32_t token_col_cap, uint32_t col = 0)
+//
+// The slab stride scales with elem_bytes too: get this wrong and every peer slab base lands at
+// the wrong multiple, so a cross-card write silently targets a DIFFERENT DataBlock (issue #71
+// T1). It is the one place where a dtype mistake corrupts a whole peer pool rather than one
+// operand, which is why elem_bytes is threaded through here before any non-FP32 dtype exists.
+__host__ __device__ inline void* SubstratePeerRowPtr(
+    void* peer_arena_base, uint32_t dblock_id, uint32_t row_id,
+    uint32_t slab_rows, uint32_t token_col_cap, uint32_t col = 0,
+    uint32_t elem_bytes = SUBSTRATE_DEFAULT_ELEM_BYTES)
 {
-    uint64_t slab_bytes = static_cast<uint64_t>(slab_rows) * token_col_cap * sizeof(float);
-    float* slice = reinterpret_cast<float*>(
-        reinterpret_cast<char*>(peer_arena_base) + static_cast<uint64_t>(dblock_id) * slab_bytes);
-    return slice + static_cast<uint64_t>(row_id) * token_col_cap + col;
+    uint64_t slab_bytes = static_cast<uint64_t>(slab_rows) * token_col_cap * elem_bytes;
+    char* slice = reinterpret_cast<char*>(peer_arena_base) +
+                  static_cast<uint64_t>(dblock_id) * slab_bytes;
+    return slice + (static_cast<uint64_t>(row_id) * token_col_cap + col) * elem_bytes;
+}
+
+// Element-granular copy — the single payload-mover shared by MoveRow and (Step 2) emit_row.
+// Copies PER ELEMENT, never per byte: the peer branch of emit_row runs this over P2P, where a
+// byte loop would quadruple the store count and lose coalescing against the current 4B stores
+// (issue #71 T6). Widths outside {1,2,4} fall back to bytes; nothing in the system emits one.
+__host__ __device__ inline void SubstrateCopyElems(
+    void* dst, const void* src, uint32_t n_elems, uint32_t elem_bytes)
+{
+    if (elem_bytes == 4u) {
+        uint32_t* d = reinterpret_cast<uint32_t*>(dst);
+        const uint32_t* s = reinterpret_cast<const uint32_t*>(src);
+        for (uint32_t i = 0; i < n_elems; ++i) d[i] = s[i];
+    } else if (elem_bytes == 2u) {
+        uint16_t* d = reinterpret_cast<uint16_t*>(dst);
+        const uint16_t* s = reinterpret_cast<const uint16_t*>(src);
+        for (uint32_t i = 0; i < n_elems; ++i) d[i] = s[i];
+    } else {
+        char* d = reinterpret_cast<char*>(dst);
+        const char* s = reinterpret_cast<const char*>(src);
+        const uint64_t nb = (uint64_t)n_elems * elem_bytes;
+        for (uint64_t b = 0; b < nb; ++b) d[b] = s[b];
+    }
 }
 
 // ---- Sidecar registry + MoveRow (R4) — the core sidecar-complete row permutation ----
@@ -190,13 +225,20 @@ __host__ __device__ inline bool SubstrateContribReady(DataBlock* blk, uint32_t r
 // Copy matrix row spos->dpos (stride token_col_cap) + each registered sidecar under one index. Null
 // sidecar bases are skipped (Legacy/inert blocks). Caller owns dense-prefix bookkeeping after a pack
 // (dst.token_row_n = dst.count = popcount(src.valid)).
+// `elem_bytes` is a parameter rather than a read of the block because DataBlock is still
+// dtype-less at this step; it becomes DTypeBytes(src->dtype) once the field lands (issue #71).
+// The sidecar half below was always elem_size-driven — this makes the payload half agree,
+// instead of only looking dtype-generic (issue #71 T3).
 __host__ __device__ inline void SubstrateMoveRow(DataBlock* dst, uint32_t dpos,
-                                                 const DataBlock* src, uint32_t spos) {
+                                                 const DataBlock* src, uint32_t spos,
+                                                 uint32_t elem_bytes = SUBSTRATE_DEFAULT_ELEM_BYTES) {
     if (src->matrix && dst->matrix) {
-        const float* s = src->matrix + (uint64_t)spos * src->token_col_cap;
-        float*       d = dst->matrix + (uint64_t)dpos * dst->token_col_cap;
+        const char* s = reinterpret_cast<const char*>(src->matrix) +
+                        (uint64_t)spos * src->token_col_cap * elem_bytes;
+        char*       d = reinterpret_cast<char*>(dst->matrix) +
+                        (uint64_t)dpos * dst->token_col_cap * elem_bytes;
         uint32_t w = src->token_col_n ? src->token_col_n : src->token_col_cap;
-        for (uint32_t c = 0; c < w; ++c) d[c] = s[c];
+        SubstrateCopyElems(d, s, w, elem_bytes);
     }
     const SidecarDesc reg[] = {
         { (uint32_t)offsetof(DataBlock, dest_route),    (uint32_t)sizeof(DestRoute) },
@@ -252,33 +294,41 @@ __device__ inline DataBlock* ResolveBlockMeta(BlockRef ref)
     return blk;
 }
 
-__device__ inline void* ResolveBlockMatrix(BlockRef ref)
+__device__ inline void* ResolveBlockMatrix(BlockRef ref, uint32_t elem_bytes = SUBSTRATE_DEFAULT_ELEM_BYTES)
 {
     DataBlock* blk = ResolveBlockMeta(ref);
     if (blk == nullptr) return nullptr;
     return SubstrateRowPtr(SubstrateLocalArena(ref.pool_id), blk->matrix_offset_bytes, 0,
-                           blk->token_col_cap, 0);
+                           blk->token_col_cap, 0, elem_bytes);
 }
 
-__device__ inline float* ResolveRowPtr(BlockRef ref, uint32_t col = 0)
+// Returns void*: the caller knows the dtype, the resolver only knows the address (issue #71).
+__device__ inline void* ResolveRowPtr(BlockRef ref, uint32_t col = 0,
+                                      uint32_t elem_bytes = SUBSTRATE_DEFAULT_ELEM_BYTES)
 {
     DataBlock* blk = ResolveBlockMeta(ref);
     if (blk == nullptr) return nullptr;
     return SubstrateRowPtr(SubstrateLocalArena(ref.pool_id), blk->matrix_offset_bytes,
-                           ref.row_id, blk->token_col_cap, col);
+                           ref.row_id, blk->token_col_cap, col, elem_bytes);
 }
 
 // Peer row pointer — single-shot decode via the per-(dev,pool) arena-base table; never
 // reads the remote descriptor. This 5a slice allocates work slabs as full BUFFER_SIZE
 // (N_ROWS_BUFFER-row) slices, so the peer stride is N_ROWS_BUFFER — NOT the design-target
 // SLAB_ROWS (that stride returns when true small slabs land; issues #30/#31, #43).
-__device__ inline float* ResolvePeerWorkRowPtr(BlockRef ref, uint32_t col = 0)
+//
+// elem_bytes is the SENDER's element size. That is only the right answer under the invariant
+// "every device runs a given stage at the same dtype" — the peer's own descriptor is out of
+// reach by design, so there is no second source to cross-check against (issue #71 T4). The
+// invariant holds today (one pipeline, uploaded to every device); it is load-bearing here.
+__device__ inline void* ResolvePeerWorkRowPtr(BlockRef ref, uint32_t col = 0,
+                                              uint32_t elem_bytes = SUBSTRATE_DEFAULT_ELEM_BYTES)
 {
     if (ref.device_id >= d_config.active_device_count) return nullptr;  // #63: active prefix only
     float* peer_base = d_config.peer_work_arena[ref.device_id];
     if (peer_base == nullptr) return nullptr;
     return SubstratePeerRowPtr(peer_base, ref.dblock_id, ref.row_id,
-                               (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, col);
+                               (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, col, elem_bytes);
 }
 
 // ---- Step 4.5 peer work sidecar decode (issues #30/#31) — same single-shot rule. ----

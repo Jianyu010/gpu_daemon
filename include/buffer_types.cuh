@@ -667,6 +667,16 @@ enum class WeightRole : uint16_t {
 
 enum class DType : uint16_t { F32 = 0, F16, BF16, F8E4M3, F8E5M2, I32, U8 };
 
+// Bytes per element — the ONE place a DType becomes a stride multiplier (issue #71).
+// Every byte-scaled address computation in the substrate takes its element size from
+// here, so adding a dtype is one line rather than an audit of every pointer expression.
+__host__ __device__ inline constexpr uint32_t DTypeBytes(DType d)
+{
+    return (d == DType::F32 || d == DType::I32)                      ? 4u
+         : (d == DType::F16 || d == DType::BF16)                     ? 2u
+                                                                     : 1u;  // F8E4M3/F8E5M2/U8
+}
+
 struct Shape  { uint32_t dim[4]; uint32_t rank; };   // up to 4-D tensor extents
 struct Stride { uint64_t dim[4]; };                  // element strides (bytes resolved by dtype)
 
