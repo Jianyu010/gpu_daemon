@@ -9,7 +9,7 @@
 #   ./scripts/kdev.sh --real rmsnorm     # run against real 27B-width goldens
 #
 # Env:
-#   ARCH=sm_89     GPU arch (default sm_89 for L20X)
+#   ARCH=sm_80     GPU arch (default sm_80 = A100; L20X/Ada is sm_89)
 #   GPU=0          CUDA_VISIBLE_DEVICES
 #   TIMEOUT=300    seconds before the run is killed
 #
@@ -18,7 +18,7 @@
 
 set -u -o pipefail
 
-ARCH="${ARCH:-sm_89}"
+ARCH="${ARCH:-sm_80}"
 GPU="${GPU:-0}"
 TIMEOUT="${TIMEOUT:-300}"
 

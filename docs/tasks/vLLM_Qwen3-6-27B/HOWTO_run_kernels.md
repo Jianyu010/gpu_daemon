@@ -30,7 +30,7 @@ Expected output:
 
 ```
 == generating goldens (tiny)
-== building qwen27b-kernel-test (ARCH=sm_89)
+== building qwen27b-kernel-test (ARCH=sm_80)
 == running (GPU=0, timeout=300s)
 qwen27b_kernel_test  (goldens: golden/tiny)
   [PASS] example_scale      [golden] max_abs=0.000e+00 max_rel=0.000e+00 ...
@@ -270,33 +270,7 @@ and ignored by the FFN bodies — do not rely on it.
 
 ---
 
-## 8. Running on the node
-
-The build machine has no GPU; L20X-4 does. Node facts (from the project memory
-note, confirmed 2026-07-10):
-
-- Path: `/home/jylong/GPU_Daemon`
-- `nvcc` lives in `/tmp/rtp_cuda_wrap/bin` — put it on `PATH` first
-- `ARCH=sm_89`
-- **`make clean` first** when a `.cuh` changed: header deps are not tracked
-- **One GPU test at a time.** Concurrent runs produce confusing failures.
-- **Never trust a piped exit code.** `kdev.sh` deliberately never pipes the
-  test's exit status.
-- Sync is tar-based; there is no rsync or docker on the node.
-
-```bash
-export PATH=/tmp/rtp_cuda_wrap/bin:$PATH
-cd /home/jylong/GPU_Daemon
-./scripts/kdev.sh --clean rmsnorm
-```
-
-If a GPU test times out, check `/proc/loadavg` before debugging your kernel —
-this is a shared node, and tenant CPU load has produced spurious timeouts before
-(issue #65).
-
----
-
-## 9. Beyond one kernel — running a whole layer
+## 8. Beyond one kernel — running a whole layer
 
 Kernel-level goldens are the day-to-day loop. Once your kernels are green, the
 layer gets assembled through the TAPID facade. That path is Intern A's A6–A8 and
@@ -325,7 +299,7 @@ header. Its `README.md` documents the same persona boundary this doc describes.
 
 ---
 
-## 10. Status of this document
+## 9. Status of this document
 
 **Compilation is verified** (nvcc 12.3, `-arch=sm_80 -rdc=true`, in
 `nvidia/cuda:12.3.1-devel-ubuntu22.04`): both kernel TUs compile, the full

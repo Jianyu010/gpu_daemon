@@ -45,7 +45,7 @@ daemon's Unix Domain Socket protocol. **Python never touches GPU memory.**
 ### 1. Start the service (terminal, once)
 
 ```bash
-make tapid ARCH=sm_89                              # build the daemon (build/tapid)
+make tapid ARCH=sm_80                              # build the daemon (build/tapid)
 ./build/tapid start 0 1 2 --socket /tmp/tapid.sock  # launch on N_DEVICES GPUs (config.cuh)
 ```
 
@@ -300,17 +300,17 @@ TokenOutBuffer
 ## Build
 
 ```bash
-make            ARCH=sm_89      # default test binary  → build/tapid_test
-make tapid      ARCH=sm_89      # service daemon CLI    → build/tapid
-make ipc-e2e    ARCH=sm_89      # IPC end-to-end runner → build/ipc_e2e_runner
-make phase4-e2e ARCH=sm_89      # RuntimeConfig E2E     → build/phase4_e2e_runner
+make            ARCH=sm_80      # default test binary  → build/tapid_test
+make tapid      ARCH=sm_80      # service daemon CLI    → build/tapid
+make ipc-e2e    ARCH=sm_80      # IPC end-to-end runner → build/ipc_e2e_runner
+make phase4-e2e ARCH=sm_80      # RuntimeConfig E2E     → build/phase4_e2e_runner
 
 ./build/tapid_test <gpu0> <gpu1> <gpu2>          # standalone self-test (no socket)
 ./build/tapid start <gpu0> <gpu1> <gpu2>          # the service (see Usage above)
 ```
 
-`ARCH` defaults to `sm_80`; set it to your GPU (verified on Node_H200 / L20X = `sm_89`,
-CUDA 13.0). All binaries take exactly `N_DEVICES` (config.cuh, default 3) physical GPU
+`ARCH` defaults to `sm_80` (A100); set it to your GPU (Ada / L20X = `sm_89`, Hopper =
+`sm_90`). All binaries take exactly `N_DEVICES` (config.cuh, default 3) physical GPU
 indices. Run `make clean && make` when switching build environments (e.g., macOS → Docker).
 
 ### Tests
