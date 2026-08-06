@@ -592,6 +592,38 @@ static void gate_f(HostScheduler& scheduler, int gpu0)
     report("F2 FFN oracle: per-stage extents + cross-extent RowStripe + Wg/Wu/Wd stamping", ok);
 }
 
+// ---- Gate R — issue #68 residual carrier ----
+//
+// A transformer layer is a fork-join: h = x + Mixer(RMSNorm(x)). The SOP source
+// x is held B_INUSE for the SOP's whole duration, but before #68 no pointer to
+// it reached a stage>0 body — ctx.in(1) was nullptr there. Gate R installs a
+// 2-stage SOP (kind 7) whose stage-1 body declares n_inputs=2 and computes
+// out = f(scratch) + source. Oracle: stage 0 StageTag adds 10 into scratch,
+// stage 1 adds the source back → out = 2*in + 10. Pre-#68 the body reads a
+// null ctx.in(1) and no correct result can land.
+
+static SetProgramPayload make_program_residual() {
+    Step steps[1] = {};
+    steps[0].node_kind = (BlockClass)7;
+    steps[0].layer_idx = 0;
+    steps[0].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    steps[0].next_pc = 0;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 1);
+    return bld.build();
+}
+
+static void gate_r(HostScheduler& scheduler) {
+    HostCommandResult r = scheduler.set_program(make_program_residual(),
+                                                std::chrono::milliseconds(10000));
+    report("R0 install Residual(kind 7) 2-stage TERMINAL program", r == HostCommandResult::Ok);
+    if (r != HostCommandResult::Ok) return;
+
+    // out = (in + 10) + in — the stage-1 body reads the SOP source via ctx.in(1).
+    report("R1 residual carrier: out == 2*in + 10 (stage-1 body reads source via ctx.in(1))",
+           run_batch(scheduler, 0xE100u, 2.0f * TEST_INPUT_VALUE + 10.0f));
+}
+
 // Gate D — one daemon-stopping error case per PROCESS (Termination sets the stop
 // flag), so the two runtime failure modes are selected by invocation:
 //   default        → D1: node_kind with NO registered SOP (D_SOP_NOT_AVAILABLE)
@@ -654,6 +686,7 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             gate_c(scheduler);
             gate_f(scheduler, gpu_ids[0]);         // Step-4 FFN client (differing extents)
+            gate_r(scheduler);                     // issue #68 residual carrier (ctx.in(1))
             gate_d(scheduler, unsupported_mode);   // stops the daemons — keep last
             scheduler.Shutdown();
         }

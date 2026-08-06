@@ -2507,6 +2507,14 @@ __device__ void JobIssuer()
 		                    const uint8_t needed_weights = wdl.available ? wdesc->n_weights : 1u;
 		                    j.n_in = (wdl.available && wdesc->n_inputs > 0u) ? wdesc->n_inputs : 1u;
 		                    j.n_wt = needed_weights;
+		                    // Residual carrier (issue #68): a multi-stage SOP's source block is
+		                    // held B_INUSE for the SOP's whole duration, but stages > 0 receive
+		                    // only the previous scratch. A body that declares n_inputs >= 2 gets
+		                    // the SOP source as in[1], so a fork-join (x -> branch -> x + branch)
+		                    // needs no passenger column and no combine window.
+		                    if (frontier.program_path && stage > 0u && j.n_in >= 2u) {
+		                        j.in[1] = this_buffer_in->matrix;
+		                    }
 		                    if (stage == 0 && frontier.program_path) {
 		                        for (uint32_t ii = 0; ii < j.n_in; ii++) {
 		                            DataBlock* src_blk = (ii < this_sb->n_input_blocks)

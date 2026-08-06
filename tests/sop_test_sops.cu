@@ -22,6 +22,10 @@
 //   FFN (BlockClass 6) — GateUpSwiGLU→Down with non-square per-stage descriptor
 //           extents: the Step-4 daemon-level WorkerOP client (per-stage grids,
 //           cross-extent RowStripe promotion, issuer weight stamping)  [Gate F]
+//   Residual (BlockClass 7) — StageTag→ResidualAdd: the stage-1 body declares
+//           n_inputs=2 and reads the SOP SOURCE through ctx.in(1) (issue #68
+//           residual carrier: fork-join inside one SOP, no passenger column,
+//           no combine window)  [Gate R]
 //   Legacy — deliberately NOT registered: a vocabulary-valid program step whose
 //           SOP is absent → runtime "SOP not available" error  [Gate D]
 //
@@ -46,10 +50,32 @@ __device__ bool StageTagBody(tapid::TileCtx& ctx)
     return true;
 }
 
+// Issue #68 residual carrier: a stage>0 body that declares n_inputs=2 receives
+// the SOP SOURCE block as ctx.in(1) (the source is held B_INUSE for the SOP's
+// whole duration; the issuer stamps it for opted-in bodies). out = f(scratch) +
+// source is the transformer fork-join h = x + Mixer(RMSNorm(x)) in miniature.
+__device__ bool ResidualAddBody(tapid::TileCtx& ctx)
+{
+    const uint32_t n_rows = ctx.row_end - ctx.row_beg;
+    const uint32_t n_cols = ctx.col_end - ctx.col_beg;
+    const uint32_t total  = n_rows * n_cols;
+    for (uint32_t k = ctx.tl.linear_id; k < total; k += ctx.tl.stride) {
+        const uint32_t r = ctx.row_beg + k / n_cols;
+        const uint32_t c = ctx.col_beg + k % n_cols;
+        ctx.out()[r * ctx.out_stride + c] =
+            ctx.in(0)[r * ctx.in_stride + c] +      // prev-stage scratch
+            ctx.in(1)[r * ctx.in_stride + c];       // SOP source (the residual x)
+    }
+    return true;
+}
+
 namespace {
 
 constexpr tapid::KernelDescriptor STAGE_TAG_DESC{
     /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
+
+constexpr tapid::KernelDescriptor RESIDUAL_ADD_DESC{
+    /*n_inputs=*/2u, /*n_weights=*/0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
 
 SOP MakeSopA()
 {
@@ -144,12 +170,24 @@ SOP MakeFfnSop()
     return s;
 }
 
+// Residual (BlockClass 7) — issue #68 acceptance: 2-stage fork-join whose
+// stage-1 body opts into the source via n_inputs=2. Stage 0 is the proven
+// StageTag (+10 into scratch); stage 1 adds the SOP source back:
+// out = (in + 10) + in = 2*in + 10.
+SOP MakeResidualSop()
+{
+    SOP s = MakeSopB();
+    s.stage[1].func = (FuncType)24;   // ResidualAdd (Tier-2 drop-in, free id < MAX_WORKER_OP)
+    return s;
+}
+
 const SOP SOP_A        = MakeSopA();
 const SOP SOP_B        = MakeSopB();
 const SOP SOP_FAT      = MakeFatDemandSop();
 const SOP SOP_RESERVED = MakeReservedFetchSop();
 const SOP SOP_FULLBAR  = MakeFullBarrierSop();
 const SOP SOP_FFN      = MakeFfnSop();
+const SOP SOP_RESIDUAL = MakeResidualSop();
 
 }  // namespace
 
@@ -159,5 +197,7 @@ REGISTER_SOP(sop_fat, (BlockClass)3, SOP_FAT);
 REGISTER_SOP(sop_reserved, (BlockClass)4, SOP_RESERVED);
 REGISTER_SOP(sop_fullbar, (BlockClass)5, SOP_FULLBAR);
 REGISTER_SOP(sop_ffn, (BlockClass)6, SOP_FFN);
+REGISTER_SOP(sop_residual, (BlockClass)7, SOP_RESIDUAL);
 
 REGISTER_WORKER_OP(stage_tag, FuncType::StageTag, StageTagBody, STAGE_TAG_DESC);
+REGISTER_WORKER_OP(residual_add, (FuncType)24, ResidualAddBody, RESIDUAL_ADD_DESC);
