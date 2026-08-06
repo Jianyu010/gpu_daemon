@@ -41,18 +41,21 @@ __host__ __device__ inline void* SubstrateRowPtr(
 }
 
 // Single-shot peer decode: uniform compile-time slab size makes a peer address pure arithmetic
-// from the BlockRef alone — peer_arena_base + dblock_id*SLAB_BYTES + row*stride + col.
+// from the BlockRef alone — peer_arena_base + dblock_id*slab_bytes + (row*stride + col)*elem_bytes.
 //
-// The slab stride scales with elem_bytes too: get this wrong and every peer slab base lands at
-// the wrong multiple, so a cross-card write silently targets a DIFFERENT DataBlock (issue #71
-// T1). It is the one place where a dtype mistake corrupts a whole peer pool rather than one
-// operand, which is why elem_bytes is threaded through here before any non-FP32 dtype exists.
+// TWO DIFFERENT SIZES, deliberately not one (issue #71):
+//   * slab_bytes is an ALLOCATION property. Slabs are cut at BUFFER_SIZE regardless of what
+//     dtype the payload happens to be, so the slab stride must not follow the payload dtype.
+//   * elem_bytes is a PAYLOAD property and scales only the row/col offset INSIDE the slab.
+// Collapsing them into one multiplier is the mistake this signature exists to prevent: a BF16
+// payload in an FP32-sized arena would put every slab base at half its true offset, so a
+// cross-card write lands inside a DIFFERENT DataBlock. That is the one dtype error that
+// corrupts a whole peer pool instead of one operand, and it is silent.
 __host__ __device__ inline void* SubstratePeerRowPtr(
-    void* peer_arena_base, uint32_t dblock_id, uint32_t row_id,
-    uint32_t slab_rows, uint32_t token_col_cap, uint32_t col = 0,
+    void* peer_arena_base, uint32_t dblock_id, uint64_t slab_bytes, uint32_t row_id,
+    uint32_t token_col_cap, uint32_t col = 0,
     uint32_t elem_bytes = SUBSTRATE_DEFAULT_ELEM_BYTES)
 {
-    uint64_t slab_bytes = static_cast<uint64_t>(slab_rows) * token_col_cap * elem_bytes;
     char* slice = reinterpret_cast<char*>(peer_arena_base) +
                   static_cast<uint64_t>(dblock_id) * slab_bytes;
     return slice + (static_cast<uint64_t>(row_id) * token_col_cap + col) * elem_bytes;
@@ -312,6 +315,13 @@ __device__ inline void* ResolveRowPtr(BlockRef ref, uint32_t col = 0,
                            ref.row_id, blk->token_col_cap, col, elem_bytes);
 }
 
+// A BUFFER_SIZE slab must hold exactly N_ROWS_BUFFER rows of TOKEN_COL_CAP FP32 elements, or
+// the peer decode below (slab stride BUFFER_SIZE, row stride TOKEN_COL_CAP) walks off the row
+// grid the allocator laid down. Tripwire for anyone retuning these constants independently.
+static_assert((uint64_t)BUFFER_SIZE ==
+                  (uint64_t)N_ROWS_BUFFER * (uint64_t)TOKEN_COL_CAP * sizeof(float),
+              "peer decode assumes a BUFFER_SIZE slab == N_ROWS_BUFFER x TOKEN_COL_CAP FP32 rows");
+
 // Peer row pointer — single-shot decode via the per-(dev,pool) arena-base table; never
 // reads the remote descriptor. This 5a slice allocates work slabs as full BUFFER_SIZE
 // (N_ROWS_BUFFER-row) slices, so the peer stride is N_ROWS_BUFFER — NOT the design-target
@@ -327,8 +337,11 @@ __device__ inline void* ResolvePeerWorkRowPtr(BlockRef ref, uint32_t col = 0,
     if (ref.device_id >= d_config.active_device_count) return nullptr;  // #63: active prefix only
     float* peer_base = d_config.peer_work_arena[ref.device_id];
     if (peer_base == nullptr) return nullptr;
-    return SubstratePeerRowPtr(peer_base, ref.dblock_id, ref.row_id,
-                               (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, col, elem_bytes);
+    // Slab stride comes from BUFFER_SIZE — literally the constant device_agent cuts the arena
+    // with (`cudaMalloc(work_total * BUFFER_SIZE)`, `off = i * BUFFER_SIZE`) — so the decode
+    // cannot drift from the allocation. elem_bytes scales only the offset within the slab.
+    return SubstratePeerRowPtr(peer_base, ref.dblock_id, (uint64_t)BUFFER_SIZE, ref.row_id,
+                               (uint32_t)TOKEN_COL_CAP, col, elem_bytes);
 }
 
 // ---- Step 4.5 peer work sidecar decode (issues #30/#31) — same single-shot rule. ----

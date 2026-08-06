@@ -344,7 +344,7 @@ static bool test_peer_decode() {
                 float* expect = reinterpret_cast<float*>(
                     reinterpret_cast<char*>(fake_peer_base) + (uint64_t)dblk * slab_bytes)
                     + (uint64_t)row * col_cap + col;
-                void* got = SubstratePeerRowPtr(fake_peer_base, dblk, row, slab_rows, col_cap, col);
+                void* got = SubstratePeerRowPtr(fake_peer_base, dblk, slab_bytes, row, col_cap, col);
                 if (got != (void*)expect) ok = false;
             }
         }
@@ -357,22 +357,24 @@ static bool test_peer_decode() {
     if (lr != (void*)le) ok = false;
     report("Single-shot peer decode: address from arena-base + arithmetic (no remote read)", ok);
 
-    // Issue #71 step 0: element size scales BOTH the slab stride and the in-slab offset. A
-    // 2-byte dtype must land at exactly half the FP32 displacement from the arena base —
-    // a slab stride left at sizeof(float) would put a peer write inside another DataBlock.
+    // Issue #71: the two sizes must stay SEPARATE. slab_bytes is what the allocator cut
+    // (BUFFER_SIZE, always FP32-shaped); elem_bytes scales only the offset INSIDE the slab.
+    // If a 2-byte payload also halved the slab stride, a peer write would land inside a
+    // different DataBlock — the one dtype error that corrupts a whole pool, silently.
+    const uint64_t alloc_slab = (uint64_t)slab_rows * col_cap * sizeof(float);
     bool eb_ok = true;
     for (uint32_t elem_bytes : {1u, 2u, 4u}) {
         for (uint32_t dblk : {0u, 1u, 5u}) {
             for (uint32_t row : {0u, 3u}) {
                 for (uint32_t col : {0u, 7u}) {
-                    uint64_t disp = (uint64_t)dblk * slab_rows * col_cap * elem_bytes +
-                                    ((uint64_t)row * col_cap + col) * elem_bytes;
+                    uint64_t disp = (uint64_t)dblk * alloc_slab +      // allocation, dtype-blind
+                                    ((uint64_t)row * col_cap + col) * elem_bytes;  // payload
                     char* expect = reinterpret_cast<char*>(fake_peer_base) + disp;
-                    void* got = SubstratePeerRowPtr(fake_peer_base, dblk, row, slab_rows,
+                    void* got = SubstratePeerRowPtr(fake_peer_base, dblk, alloc_slab, row,
                                                     col_cap, col, elem_bytes);
                     if (got != (void*)expect) eb_ok = false;
 
-                    uint64_t loff = 3ull * slab_rows * col_cap * elem_bytes;
+                    uint64_t loff = 3ull * alloc_slab;
                     char* lexp = reinterpret_cast<char*>(base) + loff +
                                  ((uint64_t)row * col_cap + col) * elem_bytes;
                     void* lgot = SubstrateRowPtr(base, loff, row, col_cap, col, elem_bytes);
@@ -381,13 +383,18 @@ static bool test_peer_decode() {
             }
         }
     }
+    // Slab base is INVARIANT under the payload dtype: same block id, same address, whatever
+    // the elements are. This is the assertion that pins the two sizes apart.
+    if (SubstratePeerRowPtr(fake_peer_base, 5u, alloc_slab, 0u, col_cap, 0u, 2u) !=
+        SubstratePeerRowPtr(fake_peer_base, 5u, alloc_slab, 0u, col_cap, 0u, 4u)) eb_ok = false;
     // The default argument must stay byte-identical to the explicit FP32 form, or every
     // pre-dtype call site silently shifts.
-    if (SubstratePeerRowPtr(fake_peer_base, 2u, 1u, slab_rows, col_cap, 3u) !=
-        SubstratePeerRowPtr(fake_peer_base, 2u, 1u, slab_rows, col_cap, 3u, 4u)) eb_ok = false;
+    if (SubstratePeerRowPtr(fake_peer_base, 2u, alloc_slab, 1u, col_cap, 3u) !=
+        SubstratePeerRowPtr(fake_peer_base, 2u, alloc_slab, 1u, col_cap, 3u, 4u)) eb_ok = false;
     if (SubstrateRowPtr(base, 64u, 1u, col_cap, 3u) !=
         SubstrateRowPtr(base, 64u, 1u, col_cap, 3u, 4u)) eb_ok = false;
-    report("Element size scales slab stride + in-slab offset (#71 step 0)", eb_ok);
+    report("Peer slab stride is allocation-sized; elem size scales only the in-slab offset (#71)",
+           eb_ok);
     return true;
 }
 
