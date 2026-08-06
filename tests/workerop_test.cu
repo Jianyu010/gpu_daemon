@@ -134,6 +134,26 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
               g.out_as<float>() == fbuf + 7) ? 1u : 0u;
     out[9] = (g.in_elem_bytes() == 2u && g.wt_elem_bytes() == 2u &&
               g.out_elem_bytes() == 2u && ctx.out_elem_bytes() == 4u) ? 1u : 0u;
+
+    // ---- Issue #71 step 4: the tags travel Job -> TileCtx ----
+    // Before step 4 BuildTileCtx stamped a hardcoded F32, so this probe could not tell a
+    // wired dtype from a defaulted one. Stamping a Job with a non-F32 mix and reading it back
+    // is what distinguishes "the wrapper propagates" from "the wrapper always says F32".
+    Job jd = j;
+    jd.in_dtype  = DType::BF16;
+    jd.out_dtype = DType::BF16;
+    jd.wt_dtype  = DType::F32;      // BF16 activations + FP32 weights: the mix must survive
+    tapid::TileCtx dc = BuildTileCtx(jd, t, gate.available ? gate.desc : nullptr);
+    out[10] = (dc.in_dtype == DType::BF16 && dc.out_dtype == DType::BF16 &&
+               dc.wt_dtype == DType::F32) ? 1u : 0u;
+    out[11] = (dc.in_elem_bytes() == 2u && dc.out_elem_bytes() == 2u &&
+               dc.wt_elem_bytes() == 4u) ? 1u : 0u;
+    // A zero-initialised Job must still read F32 everywhere -- the raw-ABI probes build one.
+    Job jz{};
+    jz.sb = j.sb;
+    tapid::TileCtx zc = BuildTileCtx(jz, t, nullptr);
+    out[12] = (zc.in_dtype == DType::F32 && zc.wt_dtype == DType::F32 &&
+               zc.out_dtype == DType::F32) ? 1u : 0u;
 }
 
 // Emission/sidecar ABI probe (DESIGN_step4 §3 named TileCtx emission ABI —
@@ -385,23 +405,23 @@ static bool run_wrapper_probe()
     cudaMalloc(&d_routes, 8u * sizeof(DestRoute));
     cudaMalloc(&d_valid, 8u);
     cudaMalloc(&d_fbuf, 16u * sizeof(float));
-    cudaMalloc(&d_out, 10u * sizeof(uint32_t));
+    cudaMalloc(&d_out, 13u * sizeof(uint32_t));
     cudaMemset(d_sb, 0, sizeof(ScoreBoard));
     cudaMemset(d_blk, 0, sizeof(DataBlock));
     cudaMemset(d_routes, 0, 8u * sizeof(DestRoute));
     cudaMemset(d_valid, 0, 8u);
-    cudaMemset(d_out, 0, 10u * sizeof(uint32_t));
+    cudaMemset(d_out, 0, 13u * sizeof(uint32_t));
 
     WrapperBuildProbe<<<1, 1>>>(d_sb, d_blk, d_routes, d_valid, d_fbuf, d_out);
     cudaError_t err = cudaDeviceSynchronize();
-    uint32_t h[10] = {};
+    uint32_t h[13] = {};
     cudaMemcpy(h, d_out, sizeof(h), cudaMemcpyDeviceToHost);
 
     bool ok = (err == cudaSuccess);
-    for (uint32_t i = 0; ok && i < 10u; i++) ok = (h[i] == 1u);
+    for (uint32_t i = 0; ok && i < 13u; i++) ok = (h[i] == 1u);
     if (!ok) {
         printf("WrapperBuildProbe err=%s bits:", cudaGetErrorString(err));
-        for (uint32_t i = 0; i < 10u; i++) printf(" %u", h[i]);
+        for (uint32_t i = 0; i < 13u; i++) printf(" %u", h[i]);
         printf("\n");
     }
 

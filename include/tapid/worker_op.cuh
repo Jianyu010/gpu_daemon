@@ -308,12 +308,12 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.weight_stride = ext.cols;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++)  ctx.in_[i] = j.in[i];
     for (uint32_t i = 0; i < MAX_JOB_WEIGHTS; i++) ctx.wt_[i] = j.wt[i];
-    // Issue #71 step 1: the tags exist and every body reads them, but Job is still an FP32
-    // ABI, so F32 is the honest answer here. Step 4 replaces these three with j.in_dtype /
-    // j.wt_dtype / j.out_dtype once the loader's TensorDesc.dtype is wired through the SOP.
-    ctx.in_dtype  = DType::F32;
-    ctx.wt_dtype  = DType::F32;
-    ctx.out_dtype = DType::F32;
+    // Issue #71 step 4: the tags now come from the Job, which JobDecoder stamped from the
+    // stage (activations) and the weight pool (weights). A zero-initialised Job -- what the
+    // raw-ABI probes build -- still reads F32 on all three, so those keep working unchanged.
+    ctx.in_dtype  = j.in_dtype;
+    ctx.wt_dtype  = j.wt_dtype;
+    ctx.out_dtype = j.out_dtype;
     for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         // Step 4.5 (#30/#31): destination refs come from the issue-time recv_refs table
         // (JobIssuer resolved local slots AND remote ring slots there) — the worker never

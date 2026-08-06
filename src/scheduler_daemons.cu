@@ -121,13 +121,18 @@ __device__ bool SopJobDecoder(
     }
 }
 
-// Weight element size (issue #71 step 3). The weight pool is FP32 until step 4 wires
-// TensorDesc.dtype (already parsed by the HF loader) through to ExpertMapLocal; this named
-// constant is the single place that swap becomes a lookup rather than an audit of every
-// pointer expression below.
+// Weight element size (issue #71). Now a lookup: the local expert map carries the dtype its
+// matrices are stored in. One call site for the size means adding a dtype is a loader change,
+// not an audit of every pointer expression below. The swap pool shares the local pool's dtype
+// -- a migrated expert is a copy of a peer's matrix, so a divergence there would mean the two
+// devices disagree about the weight format, which the deployment does not allow.
+__device__ __forceinline__ DType WeightDType()
+{
+    return (d_config.local_eml != nullptr) ? d_config.local_eml->dtype : DType::F32;
+}
 __device__ __forceinline__ uint32_t WeightElemBytes()
 {
-    return DTypeBytes(DType::F32);
+    return DTypeBytes(WeightDType());
 }
 
 // Returns an UNTYPED weight head (#71): the two maps below store their offsets in DIFFERENT
@@ -2465,6 +2470,13 @@ __device__ void JobIssuer()
                     j.expert        = this_buffer_out->expert_id;
                     j.func_type     = pipeline_snapshot.stages[stage].func;
                     j.directive_type = pipeline_snapshot.stages[stage].directive;
+                    // Issue #71 step 4: dtype reaches the body from here. Activations take the
+                    // stage's code (one width for in and out -- emit_row refuses a converting
+                    // hop); weights take the pool's, so BF16 weights with FP32 activations is
+                    // expressible, which is the pairing the Qwen port actually wants.
+                    j.in_dtype      = StageDType(pipeline_snapshot.stages[stage]);
+                    j.out_dtype     = j.in_dtype;
+                    j.wt_dtype      = WeightDType();
                     j.accumulate    = 0u;
                     j.stage_idx     = (uint8_t)stage;
 
