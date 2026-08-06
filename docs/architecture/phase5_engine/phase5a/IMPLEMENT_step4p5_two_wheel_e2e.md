@@ -718,7 +718,7 @@ set -euo pipefail
 
 sdk_tu=tests/wheel_e2e_sops.cu
 harness=tests/tapid_e2e_harness.cuh
-impl=doc/architecture/phase5_engine/phase5a/IMPLEMENT_step4p5_two_wheel_e2e.md
+impl=docs/architecture/phase5_engine/phase5a/IMPLEMENT_step4p5_two_wheel_e2e.md
 
 grep -q '#include "tapid/sop.cuh"' "$sdk_tu"
 grep -q '#include "tapid/worker_op.cuh"' "$sdk_tu"

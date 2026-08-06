@@ -144,12 +144,13 @@ Size summary:
 | MTP (excluded) | 19 | 1,689,281,536 | 1.573 |
 | Whole checkpoint | 1,045 | 71,903,645,408 | 66.965 |
 
-The loader sees 693 physical text tensors. If `WeightRef{layer, role,
-expert_id}` expands each stacked expert tensor into per-expert slices, the
-device resolver needs up to 21,093 logical descriptors: 528 per linear layer,
-525 per full-attention layer, plus 3 endpoints. Keeping 693 whole-tensor
-descriptors and resolving the expert slice arithmetically is the alternative;
-the descriptor-table decision must be explicit before Step 1 B3.
+The loader sees 693 physical text tensors. Step 1 freezes a two-tier catalog:
+693 physical storage descriptors plus 31,333 logical weight views. Each routed
+expert contributes separate gate, up, and down views, but gate/up share the
+same physical stacked storage. The logical count is 784 per linear layer, 781
+per full-attention layer, plus 3 endpoints. This supplies explicit
+`WeightRef{layer, role, expert_id, shard}` metadata without duplicating the
+60 GiB routed-expert payload.
 
 ### 1.4 Model-implied SOP and WorkerOP scale
 
@@ -313,10 +314,10 @@ used as the final deployment memory calculator.
 | Current TAPID cap/contract | Qwen requirement | Verdict |
 | --- | --- | --- |
 | `MAX_LAYERS=64` | 40 text layers | fits |
-| `MAX_EXPERTS_PER_LAYER=128` | 256 | blocking |
-| `MAX_EXPERT_ID=MAX_DEVICES×32` (96 at current cap) | expert ids 0-255 | blocking |
-| `N_LOCAL_EXPERT_PER_DEVICE=32` | 64/device for even 4-way EP | blocking synthetic assumption |
-| `WEIGHT_POOL_CAP_BYTES=8 GiB` | 19.560 GiB/GPU even for 4-way DP/EP; 64.560 GiB single-GPU | blocking |
+| `MAX_EXPERTS_PER_LAYER=256` | 256 | fits |
+| `MAX_EXPERT_ID=MAX_DEVICES×64` with `MAX_DEVICES=4` | expert ids 0-255 | fits capacity; runtime ownership still comes from placement |
+| `N_LOCAL_EXPERT_PER_DEVICE=64` | 64/device for even 4-way EP | fits synthetic 4-way tests; production must not infer placement from it |
+| `WEIGHT_POOL_CAP_BYTES=96 GiB` ABI cap | 19.560 GiB/GPU for 4-way DP/EP; 64.560 GiB single-GPU | weight bytes fit; startup allocation and reserve-aware validation still missing |
 | current loader `QwenTensorKind` | 20 of 27 text roles; misses 7 linear-attention roles | blocking |
 | `DataBlock.matrix` is `float*`, uniform 8192-wide allocation | BF16 and multiple logical widths | blocking/over-allocation |
 | `N_WORK_SLABS=3`, `M_MAX=4` | literal scalar demand up to 10 | blocking until ledgers/decomposition freeze |
@@ -331,8 +332,8 @@ Before deployment intent can become an algorithm, freeze these missing inputs:
 2. activation dtype/layout and typed `DataBlock` classes;
 3. WorkerOP fusion/chunking plus byte-level workspace declarations;
 4. exact SOP boundaries, residual lifetime, and resource-ledger ownership;
-5. expert descriptor strategy: stacked tensor + slice arithmetic versus
-   expanded per-expert descriptors;
+5. physical-storage and logical-view catalog caps/layout, including the frozen
+   693-storage / 31,333-view Qwen baseline;
 6. per-device runtime/CUDA reserve and safety-margin policy;
 7. measured communication bandwidth/latency and intended throughput/SLO—not
    merely P2P availability;

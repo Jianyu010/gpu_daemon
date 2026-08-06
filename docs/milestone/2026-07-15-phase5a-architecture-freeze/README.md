@@ -10,7 +10,7 @@ daemons and registered policy leaves.
 
 ## Success Criteria
 
-- `doc/architecture/phase5_engine/phase5a/OVERVIEW.md` is the source of truth for runtime ownership.
+- `docs/architecture/phase5_engine/phase5a/OVERVIEW.md` is the source of truth for runtime ownership.
 - DataBlock/Pipeline/SOP/WorkerOP/RequestOP/GrantOP/SDK boundaries are fixed.
 - The four coordination daemons continue to own all `CR_*`/`CG_*` lifecycle.
 - RequestOP/GrantOP hooks are state-aware but not state-owning.
@@ -32,8 +32,8 @@ contracts and ownership boundaries are fixed and enforced by lints. Merged to `m
 ### Success criteria — evidence
 
 - **OVERVIEW.md is the source of truth for runtime ownership.**
-  `doc/architecture/phase5_engine/phase5a/OVERVIEW.md` + per-step `PROGRESS_step*.md` reconciled;
-  parent `doc/architecture/phase5_engine/PROGRESS.md` marks Steps 1–6 landed.
+  `docs/architecture/phase5_engine/phase5a/OVERVIEW.md` + per-step `PROGRESS_step*.md` reconciled;
+  parent `docs/architecture/phase5_engine/PROGRESS.md` marks Steps 1–6 landed.
 - **DataBlock/Pipeline/SOP/WorkerOP/RequestOP/GrantOP/SDK boundaries fixed.**
   All six extension contracts implemented, registered, and exercised:
   - Step 1 DataBlock substrate (incl. `ContribCount` atomic-arrive/threshold-read primitive `228dc14`,

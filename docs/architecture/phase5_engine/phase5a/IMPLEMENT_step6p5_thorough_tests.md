@@ -99,7 +99,7 @@ This slice intentionally records these gaps instead of weakening DESIGN:
 | File | Change |
 |---|---|
 | `Makefile` | Add `phase5a-step6p5-test` and `test-phase5a-step6p5-source-contracts`; link the new developer TUs into the integrated binary. |
-| `doc/architecture/phase5_engine/phase5a/PROGRESS_step6p5_thorough_tests.md` | Record implementation and verification output. |
+| `docs/architecture/phase5_engine/phase5a/PROGRESS_step6p5_thorough_tests.md` | Record implementation and verification output. |
 
 No daemon source file should be modified for a new Step-6.5 kernel/protocol. If a core bug appears, fix it
 in the relevant core file and record the failure class first. If implementation appears to require a new

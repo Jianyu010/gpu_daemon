@@ -48,7 +48,7 @@ TAPID as both a kernel-developer SDK and a runtime-user facade.
 - [x] Reconcile `PROGRESS_step6_sdk_n_apis.md` — refreshed 2026-07-08 to treat the Step-6 facade,
       layer-shape SDK, drop-in SDK tests, runtime API smoke, and `sdk-test` as source-landed while leaving
       the thorough GPU workflow exercise to Step 6.5.
-- [x] Update parent `doc/architecture/phase5_engine/PROGRESS.md` — refreshed 2026-07-08 (Steps 1-6 marked
+- [x] Update parent `docs/architecture/phase5_engine/PROGRESS.md` — refreshed 2026-07-08 (Steps 1-6 marked
       landed, Step 6.5 row added, "no step is coded yet" removed, Next action rewritten to point at Step 6.5).
 
 ### B. Developer SDK directory

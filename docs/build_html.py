@@ -2,7 +2,7 @@
 """
 Convert every .md file in the doc/ tree to a styled .html counterpart.
 Run from the repo root or from doc/:
-    python3 doc/build_html.py
+    python3 docs/build_html.py
 """
 
 import os

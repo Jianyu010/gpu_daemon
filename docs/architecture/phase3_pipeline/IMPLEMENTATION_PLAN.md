@@ -942,7 +942,7 @@ place.
 - Modify: `include/config.cuh`
 - Modify: `include/device_agent.cuh`
 - Modify: `src/device_agent.cu`
-- Review: comments in `doc/architecture.md`
+- Review: comments in `docs/architecture.md`
 
 **Work:**
 - Introduce a named daemon-block count constant if one is not present.
@@ -1344,18 +1344,18 @@ update boundary gaps close.
 - Modify: `doc/phase3_pipeline/PROGRESS.md`
 - Modify: `doc/phase3_pipeline/OVERVIEW.md`
 - Modify: `doc/phase3_pipeline/IMPLEMENTATION_PLAN.md`
-- Optionally modify: `doc/architecture.md` only if a foundational decision changes.
+- Optionally modify: `docs/architecture.md` only if a foundational decision changes.
 
 **Work:**
 - Mark completed tasks only after verification evidence exists.
 - Move decisions from unresolved to resolved only when an explicit decision exists.
-- Keep `doc/architecture.md` immutable unless Phase 3 changes a permanent design
+- Keep `docs/architecture.md` immutable unless Phase 3 changes a permanent design
   principle.
 
 **Decision gates:** D12.
 
 **Validation:**
-- Run `python3 doc/build_html.py` only if docs HTML regeneration is part of the current
+- Run `python3 docs/build_html.py` only if docs HTML regeneration is part of the current
   documentation workflow.
 - Confirm generated HTML, if any, is intentional.
 
