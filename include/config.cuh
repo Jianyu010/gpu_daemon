@@ -41,11 +41,18 @@ static const size_t JOBQUEUE_CAPACITY = 128;  // per-worker queue depth
 static const size_t TOKEN_COL_CAP     = 17408;   // >= qwen27b::kIntermediate
 // Rows per buffer. Lowered from 8192 in the same change that widened TOKEN_COL_CAP:
 // a block is rows x cols x 4B, and 8192 x 17408 x 4 would be 544 MiB per block --
-// ~37 blocks of that is 20 GiB of pools before a single weight is loaded. 3840 keeps
-// a block at 255 MiB (just under the 256 MiB ceiling the contract asserts) so the
-// TOTAL pool footprint is unchanged from the 8192 x 8192 layout it replaces. It is a
-// multiple of ROW_DIM_PER_BLOCK, so tiling stays exact.
-static const size_t N_ROWS_BUFFER     = 3840;
+// ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
+//
+// 1024 is the value docs/tasks/vLLM_Qwen3-6-27B/WORKPACKAGE_week1_qwen27b.md §6.1
+// specifies. A block becomes 68 MiB and the whole pool set ~2.2 GiB, against ~7.5 GiB
+// today -- headroom that matters when the model beside it is 50 GiB of BF16 weights
+// plus KV and workspace. It is a multiple of ROW_DIM_PER_BLOCK, so tiling stays exact.
+//
+// The trade is batch depth: max rows per batch drops 8192 -> 1024 and SLAB_ROWS
+// 128 -> 16. If a workload needs deeper batches, 3840 also satisfies the contract
+// (255 MiB per block, pool footprint unchanged from today) -- that is the only knob
+// here, and it is rows, not width.
+static const size_t N_ROWS_BUFFER     = 1024;
 // Both dimensions now come from the same two constants the substrate decodes with --
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
 // (data_substrate.cuh static_asserts the equality this restores).
