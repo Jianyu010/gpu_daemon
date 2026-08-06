@@ -21,16 +21,22 @@
 #include "kernels/activations.cuh"
 
 __device__ __forceinline__ bool WorkerDispatch(
-    FuncType ft, Job* job, float* expert_head, const ThreadLayout& t)
+    FuncType ft, Job* job, void* expert_head, const ThreadLayout& t)
 {
+    // Tier-1 kernels stay FP32-ONLY (#71). They bypass TileCtx entirely — raw Job* plus a
+    // weight head — and read job->input/output as float* too, so migrating them buys nothing
+    // until a non-FP32 caller exists. New dtypes go through the Tier-2 REGISTER_WORKER_OP
+    // path below, which has the tags. The cast is confined to this one switch; when Job
+    // carries a dtype (step 4) this is where the FP32 guard goes.
+    float* wt_f32 = static_cast<float*>(expert_head);
     switch (ft) {
-        case FuncType::MatrixSum: return MatrixSum(job, expert_head, t);
-        case FuncType::ElemMul:   return ElemMul(job, expert_head, t);
-        case FuncType::Gemm:      return Gemm(job, expert_head, t);
-        case FuncType::Softmax:   return Softmax(job, expert_head, t);
-        case FuncType::ReLU:      return ReLU(job, expert_head, t);
-        case FuncType::GELU:      return GELU(job, expert_head, t);
-        case FuncType::SiLU:      return SiLU(job, expert_head, t);
+        case FuncType::MatrixSum: return MatrixSum(job, wt_f32, t);
+        case FuncType::ElemMul:   return ElemMul(job, wt_f32, t);
+        case FuncType::Gemm:      return Gemm(job, wt_f32, t);
+        case FuncType::Softmax:   return Softmax(job, wt_f32, t);
+        case FuncType::ReLU:      return ReLU(job, wt_f32, t);
+        case FuncType::GELU:      return GELU(job, wt_f32, t);
+        case FuncType::SiLU:      return SiLU(job, wt_f32, t);
         default: {
             // Step-4 ABI path: Tier-2 fallback for REGISTER_WORKER_OP bodies not in
             // the Tier-1 switch above. A drop-in op runs through PersistentCore without

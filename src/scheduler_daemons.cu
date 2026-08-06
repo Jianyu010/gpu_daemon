@@ -121,14 +121,30 @@ __device__ bool SopJobDecoder(
     }
 }
 
-__device__ float* ResolveExpertWeightById(const uint32_t expert_id, uint16_t* out_swap_slot)
+// Weight element size (issue #71 step 3). The weight pool is FP32 until step 4 wires
+// TensorDesc.dtype (already parsed by the HF loader) through to ExpertMapLocal; this named
+// constant is the single place that swap becomes a lookup rather than an audit of every
+// pointer expression below.
+__device__ __forceinline__ uint32_t WeightElemBytes()
+{
+    return DTypeBytes(DType::F32);
+}
+
+// Returns an UNTYPED weight head (#71): the two maps below store their offsets in DIFFERENT
+// units, and that difference is invisible once both are float* arithmetic.
+//   ExpertMapLocal.offsets[]  -- ELEMENTS (was `em->matrices + offsets[i]`, float* arithmetic)
+//   SwapExpertMap.slot.offset -- BYTES    (was already an explicit char* cast)
+// Only the element-unit one scales with the weight dtype. Getting this wrong is quieter than
+// the peer-slab case: a BF16 expert head lands at twice its true offset and the job computes
+// on another expert's weights, with no fault anywhere.
+__device__ void* ResolveExpertWeightById(const uint32_t expert_id, uint16_t* out_swap_slot)
 {
     *out_swap_slot = JOB_WEIGHT_SWAP_NONE;
     ExpertMapLocal* em = d_config.local_eml;
     #pragma unroll
     for (int i = 0; i < N_LOCAL_EXPERT_PER_DEVICE; i++) {
         if (em->ids[i] == expert_id) {
-            return em->matrices + em->offsets[i];
+            return (char*)em->matrices + (uint64_t)em->offsets[i] * WeightElemBytes();
         }
     }
 
@@ -138,7 +154,7 @@ __device__ float* ResolveExpertWeightById(const uint32_t expert_id, uint16_t* ou
             sem->slots[i].id == expert_id) {
             sem->slots[i].n_act_job.fetch_add(1u, cuda::memory_order_relaxed);
             *out_swap_slot = (uint16_t)i;
-            return (float*)((char*)sem->matrices + sem->slots[i].offset);
+            return (char*)sem->matrices + sem->slots[i].offset;   // already a byte offset
         }
     }
     return nullptr;
@@ -2538,7 +2554,7 @@ __device__ void JobIssuer()
 	                        failed = 1;
 	                    } else if (needed_weights > 0u) {
 	                        uint16_t swap_slot = JOB_WEIGHT_SWAP_NONE;
-	                        float* expert_head = ResolveExpertWeightById(j.expert, &swap_slot);
+	                        void* expert_head = ResolveExpertWeightById(j.expert, &swap_slot);
 	                        if (expert_head == nullptr) {
 	                            printf("[gpu%u] expert %u not found while stamping WorkerOP %u weights\n",
 	                                   d_config.self_device_id, j.expert, (uint32_t)j.func_type);
@@ -2548,11 +2564,16 @@ __device__ void JobIssuer()
 	                                wdesc, pipeline_snapshot.stages[stage],
 	                                this_buffer_out->token_row_n);
 	                            j.weight_swap_slot = swap_slot;
+	                            // stride_elems is in ELEMENTS (WorkerWeightStrideElements), so the
+	                            // byte scale is explicit here (#71 T2). As float* arithmetic this
+	                            // read correctly only because the scale happened to match.
+	                            const uint64_t stride_bytes =
+	                                stride_elems * (uint64_t)WeightElemBytes();
 	                            for (uint32_t wi = 0; wi < needed_weights; wi++) {
-	                                j.wt[wi] = expert_head + wi * stride_elems;
+	                                j.wt[wi] = (const float*)((char*)expert_head + wi * stride_bytes);
 	                            }
 	                            if (j.func_type == FuncType::Down) {
-	                                j.wt[0] = expert_head + 2u * stride_elems;
+	                                j.wt[0] = (const float*)((char*)expert_head + 2u * stride_bytes);
 	                            }
 	                        }
 	                    }
