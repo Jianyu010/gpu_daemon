@@ -20,6 +20,27 @@ endif
 WARN_FLAGS :=
 NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS)
 
+# Header dependency tracking. Without it a header-only change (config.cuh caps,
+# a struct field) rebuilds NOTHING, so the next `make` links objects that disagree
+# about a shared type — with -rdc=true that surfaces as
+#   nvlink error : Size doesn't match for 'd_config' in 'build/<x>.o'
+# because every .cu sees a different sizeof(DeviceConfig). Applied to the -c rules
+# only: the single-shot flagged targets (-DTAPID_TEST_*) compile whole source lists
+# in one invocation and produce no .o to attach a .d to.
+DEPFLAGS := -MMD -MP
+
+# Header list for the single-shot targets. Those rules compile a whole source list
+# in ONE nvcc invocation, so there is no .o to hang a .d off — and without this a
+# header-only change leaves the previous binary in place. That failure is quieter
+# than the nvlink one: the gate runs, passes, and reports on code you did not build.
+# Coarse on purpose (any header rebuilds every single-shot binary): these are gate
+# binaries built rarely, and the alternative is trusting a stale pass.
+HEADERS := $(shell find $(INC_DIR) -name '*.cuh' -o -name '*.h')
+# Recipes below pass $(NVCC_INPUTS) instead of $^: the header prerequisites exist to
+# trigger a rebuild, and nvcc must not be handed a .cuh ("nvcc fatal: Don't know what
+# to do with 'include/func_registry.cuh'"). Recursive '=' so it expands per recipe.
+NVCC_INPUTS = $(filter-out $(HEADERS),$^)
+
 CU_SRCS      := $(wildcard $(SRC_DIR)/*.cu)
 KERNEL_SRCS  := $(wildcard $(SRC_DIR)/kernels/*.cu)
 CPP_SRCS     := $(wildcard $(SRC_DIR)/*.cpp)
@@ -30,6 +51,12 @@ ALL_CU_OBJS  := $(CU_OBJS) $(KERNEL_OBJS)
 # Entrypoint objects each define main(); never link more than one into a binary.
 ENTRY_OBJS   := $(BUILD_DIR)/main.o $(BUILD_DIR)/tapid_main.o
 LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
+
+# Consume the .d files DEPFLAGS emits. Wildcard rather than a derived list: only
+# objects that have actually been built have one, and a fresh tree has none.
+# `-MP` adds phony targets for each header so deleting or renaming a header does
+# not wedge make with "No rule to make target".
+-include $(wildcard $(BUILD_DIR)/*.d)
 
 DLINK_OBJ := $(BUILD_DIR)/dlink.o
 TARGET    := $(BUILD_DIR)/tapid_test
@@ -148,19 +175,19 @@ test-phase5a-step6p5-source-contracts:
 
 # Single-shot build with the test flag: nvcc compiles + device-links all sources in one
 # invocation (-rdc=true), keeping flagged objects out of build/ so other targets are unaffected.
-$(COORD_E2E_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_E2E_SRC) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_COORD $^ -o $@
+$(COORD_E2E_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_E2E_SRC) $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_COORD $(NVCC_INPUTS) -o $@
 
-$(COORD_REGISTRY_TEST_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_REGISTRY_TEST_SRC) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_COORD $^ -o $@
+$(COORD_REGISTRY_TEST_TARGET): $(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_REGISTRY_TEST_SRC) $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_COORD $(NVCC_INPUTS) -o $@
 
 # Expert-FFN kernel test: compile the test + the kernel core together in one nvcc
 # invocation (-rdc device-link is automatic for a single-call executable build).
-$(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(SRC_DIR)/kernels/expert_ffn.cu $(SRC_DIR)/registries.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+$(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(SRC_DIR)/kernels/expert_ffn.cu $(SRC_DIR)/registries.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # DataBlock substrate gate: test only (headers are self-contained; no daemon objects).
-$(DATABLOCK_TEST_TARGET): tests/datablock_test.cu | $(BUILD_DIR)
+$(DATABLOCK_TEST_TARGET): tests/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
 # Pipeline gate (Step 2). Gate A is host-only (validator/builder/unroll/ABI). Gate B runs the
@@ -168,51 +195,51 @@ $(DATABLOCK_TEST_TARGET): tests/datablock_test.cu | $(BUILD_DIR)
 # all lib sources single-shot with -DTAPID_TEST_PIPELINE_TRACE (coord-e2e pattern: flagged
 # objects never land in build/, production targets unaffected). Gate B is runtime-gated on GPUs.
 PIPELINE_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
-$(PIPELINE_TEST_TARGET): $(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/pipeline_test.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE $^ -o $@
+$(PIPELINE_TEST_TARGET): $(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/pipeline_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE $(NVCC_INPUTS) -o $@
 
 SOP_TEST_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
-$(SOP_TEST_TARGET): $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test.cu tests/sop_test_sops.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE $^ -o $@
+$(SOP_TEST_TARGET): $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test.cu tests/sop_test_sops.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE $(NVCC_INPUTS) -o $@
 
-$(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/registries.cu $(SRC_DIR)/kernels/expert_ffn.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+$(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/registries.cu $(SRC_DIR)/kernels/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Step 4.5 Tier 1: sop-test pattern (no production builtins — the SDK-pure developer TU
 # supplies all SOPs/WorkerOPs) + N_WORK_SLABS=9 so >= 2 batches can hold reservations.
 WHEEL_E2E_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
-$(WHEEL_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/wheel_e2e_test.cu tests/wheel_e2e_sops.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 $^ -o $@
+$(WHEEL_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/wheel_e2e_test.cu tests/wheel_e2e_sops.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 $(NVCC_INPUTS) -o $@
 
 # Step 4.5 Tiers 2/3: full runtime + the SDK-pure movement vocabulary (same pattern as
 # wheel-e2e-test). Trace flag for the boundary-lineage asserts; slab knob for concurrency.
-$(MOVEMENT_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/movement_e2e_test.cu tests/wheel_e2e_sops.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 $^ -o $@
+$(MOVEMENT_E2E_TARGET): $(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/movement_e2e_test.cu tests/wheel_e2e_sops.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 $(NVCC_INPUTS) -o $@
 
 # Phase 5a Step 6 — layer-shape template SDK drop-in (host-only registry; no
 # daemon objects, no GPU launch). Single-shot with the g_layer_shapes[] table
 # owner in src/tapid/. The drop-in TU includes only tapid/layer_shape.cuh.
-$(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET): tests/sdk_dropin_layer_shape_test.cu src/tapid/tapid_layer_shape.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+$(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET): tests/sdk_dropin_layer_shape_test.cu src/tapid/tapid_layer_shape.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Phase 5a Step 6 — WorkerOP/SOP/coord drop-in registration smokes. Single-shot
 # with src/registries.cu (Registrar ctor + RegistryList + HostSopFor). No GPU
 # launch; the drop-in TU includes only the matching tapid/*.cuh public header.
-$(SDK_DROPIN_WORKEROP_TEST_TARGET): tests/sdk_dropin_workerop_test.cu src/registries.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+$(SDK_DROPIN_WORKEROP_TEST_TARGET): tests/sdk_dropin_workerop_test.cu src/registries.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
-$(SDK_DROPIN_SOP_TEST_TARGET): tests/sdk_dropin_sop_test.cu src/registries.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+$(SDK_DROPIN_SOP_TEST_TARGET): tests/sdk_dropin_sop_test.cu src/registries.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
-$(SDK_DROPIN_COORD_TEST_TARGET): tests/sdk_dropin_coord_test.cu src/registries.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+$(SDK_DROPIN_COORD_TEST_TARGET): tests/sdk_dropin_coord_test.cu src/registries.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Phase 5a Step 6 — runtime facade smoke (full lib + the new facade/table TUs
 # under src/tapid/; excludes main.cu/tapid_main.cu). GPU test: load_model,
 # coord control, dump_config, feed/gather. No public set_program call (D6.7).
 RUNTIME_API_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS) $(SRC_DIR)/tapid/tapid_runtime.cu $(SRC_DIR)/tapid/tapid_layer_shape.cu
-$(RUNTIME_API_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) tests/runtime_api_test.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+$(RUNTIME_API_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) tests/runtime_api_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Phase 5a Step 6.5 — thorough SDK + runtime procedure (DESIGN_step6p5). Single-shot
 # with the full lib (excludes main.cu/tapid_main.cu) + the tapid facade/table TUs
@@ -222,70 +249,70 @@ $(RUNTIME_API_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) tests/runtime
 # cookie/counter witness + the test injection path that fires the developer
 # protocols). GPU test: load_model, feed/gather with CPU oracle, coordination
 # control + injection, perf guard.
-$(STEP6P5_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(STEP6P5_KERNEL_SRCS) tests/phase5a_step6p5_full_procedure_test.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 -DTAPID_TEST_COORD $^ -o $@
+$(STEP6P5_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(STEP6P5_KERNEL_SRCS) tests/phase5a_step6p5_full_procedure_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 -DTAPID_TEST_COORD $(NVCC_INPUTS) -o $@
 
-$(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/phase5b_step1_model_format_test.cu src/tapid/model_format_hf_qwen.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+$(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/phase5b_step1_model_format_test.cu src/tapid/model_format_hf_qwen.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Phase 5b — Qwen3.6-27B golden-driven kernel gate. Single-shot compile of the
 # developer kernel TUs plus the runner. This is the binary interns iterate on;
 # see doc/.../HOWTO_run_kernels.md.
-$(QWEN27B_KERNEL_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(QWEN27B_KERNEL_SRCS) tests/qwen27b_kernel_test.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+$(QWEN27B_KERNEL_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(QWEN27B_KERNEL_SRCS) tests/qwen27b_kernel_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
 $(TARGET): $(LIB_CU_OBJS) $(BUILD_DIR)/main.o $(CPP_OBJS) $(DLINK_OBJ)
-	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+	$(NVCC) $(NVCC_FLAGS) -o $@ $(NVCC_INPUTS)
 
 # compile CUDA files from src/
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
+	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 # compile CUDA files from src/kernels/
 $(BUILD_DIR)/%.o: $(SRC_DIR)/kernels/%.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
+	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 # compile CUDA integration runners from tests/
 $(BUILD_DIR)/%.o: tests/%.cu | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
+	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 # compile C++ files
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -x c++ -c $< -o $@
+	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -x c++ -c $< -o $@
 
 # device link step (required with -rdc=true across multiple .cu files)
 # Only the default-app entrypoint (main.o); excludes tapid_main.o.
-$(DLINK_OBJ): $(LIB_CU_OBJS) $(BUILD_DIR)/main.o | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+$(DLINK_OBJ): $(LIB_CU_OBJS) $(BUILD_DIR)/main.o $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $(NVCC_INPUTS) -o $@
 
 # tapid service daemon — links the tapid_main entrypoint, not main.o
-$(TAPID_DLINK): $(LIB_CU_OBJS) $(TAPID_MAIN_OBJ) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+$(TAPID_DLINK): $(LIB_CU_OBJS) $(TAPID_MAIN_OBJ) $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $(NVCC_INPUTS) -o $@
 
 $(TAPID_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(TAPID_MAIN_OBJ) $(TAPID_DLINK)
-	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+	$(NVCC) $(NVCC_FLAGS) -o $@ $(NVCC_INPUTS)
 
 # IPC end-to-end runner (in-process server + raw-socket client)
-$(IPC_E2E_DLINK): $(LIB_CU_OBJS) $(IPC_E2E_OBJ) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+$(IPC_E2E_DLINK): $(LIB_CU_OBJS) $(IPC_E2E_OBJ) $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $(NVCC_INPUTS) -o $@
 
 $(IPC_E2E_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(IPC_E2E_OBJ) $(IPC_E2E_DLINK)
-	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+	$(NVCC) $(NVCC_FLAGS) -o $@ $(NVCC_INPUTS)
 
-$(PHASE3_E2E_DLINK): $(LIB_CU_OBJS) $(PHASE3_E2E_OBJ) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+$(PHASE3_E2E_DLINK): $(LIB_CU_OBJS) $(PHASE3_E2E_OBJ) $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $(NVCC_INPUTS) -o $@
 
 $(PHASE3_E2E_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(PHASE3_E2E_OBJ) $(PHASE3_E2E_DLINK)
-	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+	$(NVCC) $(NVCC_FLAGS) -o $@ $(NVCC_INPUTS)
 
-$(PHASE4_E2E_DLINK): $(LIB_CU_OBJS) $(PHASE4_E2E_OBJ) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) -dlink $^ -o $@
+$(PHASE4_E2E_DLINK): $(LIB_CU_OBJS) $(PHASE4_E2E_OBJ) $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) -dlink $(NVCC_INPUTS) -o $@
 
 $(PHASE4_E2E_TARGET): $(LIB_CU_OBJS) $(CPP_OBJS) $(PHASE4_E2E_OBJ) $(PHASE4_E2E_DLINK)
-	$(NVCC) $(NVCC_FLAGS) -o $@ $^
+	$(NVCC) $(NVCC_FLAGS) -o $@ $(NVCC_INPUTS)
 
 DOCKER_IMAGE := tapid-build
 DOCKER_ARCH  ?= sm_80
