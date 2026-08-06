@@ -42,9 +42,18 @@ struct TileCtx {
     uint32_t out_stride;   // physical cols-per-row of the output
     uint32_t in_stride;    // physical cols-per-row of the inputs
     uint32_t weight_stride;// physical cols-per-row of each weight matrix
-    const float* in_[MAX_JOB_INPUTS];
-    const float* wt_[MAX_JOB_WEIGHTS];
-    float*   out_;
+    // Operand addresses are UNTYPED (issue #71). The body decides how to read them via the
+    // typed accessors below; the wrapper only knows where the bytes are and what tag they
+    // carry. Strides above stay in ELEMENTS — element/byte conversion lives in the substrate.
+    const void* in_[MAX_JOB_INPUTS];
+    const void* wt_[MAX_JOB_WEIGHTS];
+    void*    out_;
+    // Zero-initialised TileCtx (`TileCtx ctx{}`, as the ABI probes build it) lands on F32 == 0,
+    // which is why these are tags rather than cached byte counts: a cached size would zero-init
+    // to 0 and silently collapse every address computation to the base pointer.
+    DType in_dtype;
+    DType wt_dtype;
+    DType out_dtype;
     BlockRef out_refs[MAX_DEVICES];
     DestRoute* route_out;
     const DestRoute* route_in[MAX_JOB_INPUTS];
@@ -66,9 +75,39 @@ struct TileCtx {
     KernelParams params;
     ThreadLayout tl;       // block-parallel iteration coordinates for the body
 
-    __device__ const float* in(uint32_t i) const { return in_[i]; }
-    __device__ const float* weight(uint32_t i) const { return wt_[i]; }
-    __device__ float* out() const { return out_; }
+    // Typed front door: the body names the storage type it wants to load, the accumulator type
+    // is the body's own business (BF16 storage / FP32 accumulate is the normal pairing).
+    template <typename T> __device__ const T* in_as(uint32_t i) const
+    {
+        return static_cast<const T*>(in_[i]);
+    }
+    template <typename T> __device__ const T* wt_as(uint32_t i) const
+    {
+        return static_cast<const T*>(wt_[i]);
+    }
+    template <typename T> __device__ T* out_as() const { return static_cast<T*>(out_); }
+
+    __device__ uint32_t in_elem_bytes() const { return DTypeBytes(in_dtype); }
+    __device__ uint32_t wt_elem_bytes() const { return DTypeBytes(wt_dtype); }
+    __device__ uint32_t out_elem_bytes() const { return DTypeBytes(out_dtype); }
+
+    // FP32 accessors, kept for every body not yet migrated — but GUARDED. Handing back a
+    // float* for a non-F32 operand would let all of those bodies compile, run, and read
+    // garbage with no signal at all (issue #71 T7). nullptr instead of a device assert:
+    // bodies already null-check their operands, so the failure surfaces through the path
+    // they have, at no cost on the hot path.
+    __device__ const float* in(uint32_t i) const
+    {
+        return (in_dtype == DType::F32) ? static_cast<const float*>(in_[i]) : nullptr;
+    }
+    __device__ const float* weight(uint32_t i) const
+    {
+        return (wt_dtype == DType::F32) ? static_cast<const float*>(wt_[i]) : nullptr;
+    }
+    __device__ float* out() const
+    {
+        return (out_dtype == DType::F32) ? static_cast<float*>(out_) : nullptr;
+    }
     __device__ BlockRef out_ref_for_device(uint32_t dev) const
     {
         // Capacity bound (not active count): the table is capacity-sized with null
@@ -98,9 +137,12 @@ struct TileCtx {
             // WriteLocal branch (Tier 1): destination descriptor is local.
             DataBlock* dst = ResolveBlockMeta(dst_ref);
             if (dst != nullptr && dst->matrix != nullptr && in_[0] != nullptr) {
+                // Transport keeps its pre-dtype FP32 view for now; step 2 of #71 swaps both
+                // branches onto one dtype-sized element copy so local and remote cannot drift.
+                const float* src = static_cast<const float*>(in_[0]);
                 for (uint32_t c = col_beg; c < col_end; c++) {
                     dst->matrix[(uint64_t)row * out_stride + c] =
-                        in_[0][(uint64_t)row * in_stride + c];
+                        src[(uint64_t)row * in_stride + c];
                 }
                 if (dst->dest_route != nullptr && row < dst->n_rows_meta) dst->dest_route[row] = r;
                 if (dst->token_id != nullptr && token_in_[0] != nullptr && row < dst->n_rows_meta)
@@ -127,9 +169,10 @@ struct TileCtx {
             // body's, not the substrate's. Becomes a dtype-driven cast when TileCtx carries one.
             float* dst_base = static_cast<float*>(ResolvePeerWorkRowPtr(base_ref, 0));
             if (dst_base != nullptr && in_[0] != nullptr) {
+                const float* src = static_cast<const float*>(in_[0]);
                 for (uint32_t c = col_beg; c < col_end; c++) {
                     dst_base[(uint64_t)row * out_stride + c] =
-                        in_[0][(uint64_t)row * in_stride + c];
+                        src[(uint64_t)row * in_stride + c];
                 }
                 DestRoute* pr = ResolvePeerWorkDestRoute(row_ref);
                 if (pr != nullptr) *pr = r;
@@ -250,6 +293,12 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.weight_stride = ext.cols;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++)  ctx.in_[i] = j.in[i];
     for (uint32_t i = 0; i < MAX_JOB_WEIGHTS; i++) ctx.wt_[i] = j.wt[i];
+    // Issue #71 step 1: the tags exist and every body reads them, but Job is still an FP32
+    // ABI, so F32 is the honest answer here. Step 4 replaces these three with j.in_dtype /
+    // j.wt_dtype / j.out_dtype once the loader's TensorDesc.dtype is wired through the SOP.
+    ctx.in_dtype  = DType::F32;
+    ctx.wt_dtype  = DType::F32;
+    ctx.out_dtype = DType::F32;
     for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         // Step 4.5 (#30/#31): destination refs come from the issue-time recv_refs table
         // (JobIssuer resolved local slots AND remote ring slots there) — the worker never

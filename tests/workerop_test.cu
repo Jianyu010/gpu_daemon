@@ -109,6 +109,31 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
     // inner K still honors the stage's tile_k.
     tapid::TileCtx lc = BuildTileCtx(j, t, nullptr);
     out[5] = (lc.N == (uint32_t)EXPERT_DIM_1 && lc.K == 96u) ? 1u : 0u;
+
+    // ---- Issue #71 step 1: dtype tags + guarded FP32 accessors ----
+    // The wrapper stamps a tag on every operand class; Job is still FP32, so F32 is it.
+    out[6] = (ctx.in_dtype == DType::F32 && ctx.wt_dtype == DType::F32 &&
+              ctx.out_dtype == DType::F32 && ctx.in_elem_bytes() == 4u) ? 1u : 0u;
+
+    tapid::TileCtx g = ctx;
+    g.wt_[0] = fbuf;                       // give weight() something non-null to hand back
+    bool f32_visible = (g.in(0) == fbuf && g.weight(0) == fbuf && g.out() == fbuf + 7);
+
+    // Flip the tags: the FP32 accessors must REFUSE rather than reinterpret. Without this,
+    // an unmigrated body reads a BF16 buffer as float and returns garbage silently (T7).
+    g.in_dtype = DType::BF16;
+    g.wt_dtype = DType::BF16;
+    g.out_dtype = DType::BF16;
+    bool bf16_refused = (g.in(0) == nullptr && g.weight(0) == nullptr && g.out() == nullptr);
+    out[7] = (f32_visible && bf16_refused) ? 1u : 0u;
+
+    // Typed accessors are tag-independent: they hand back the address the body asked for.
+    // The tag drives element SIZE, which is what the address math downstream consumes.
+    out[8] = (g.in_as<float>(0) == (const float*)fbuf &&
+              g.wt_as<float>(0) == (const float*)fbuf &&
+              g.out_as<float>() == fbuf + 7) ? 1u : 0u;
+    out[9] = (g.in_elem_bytes() == 2u && g.wt_elem_bytes() == 2u &&
+              g.out_elem_bytes() == 2u && ctx.out_elem_bytes() == 4u) ? 1u : 0u;
 }
 
 // Emission/sidecar ABI probe (DESIGN_step4 §3 named TileCtx emission ABI —
@@ -360,23 +385,23 @@ static bool run_wrapper_probe()
     cudaMalloc(&d_routes, 8u * sizeof(DestRoute));
     cudaMalloc(&d_valid, 8u);
     cudaMalloc(&d_fbuf, 16u * sizeof(float));
-    cudaMalloc(&d_out, 6u * sizeof(uint32_t));
+    cudaMalloc(&d_out, 10u * sizeof(uint32_t));
     cudaMemset(d_sb, 0, sizeof(ScoreBoard));
     cudaMemset(d_blk, 0, sizeof(DataBlock));
     cudaMemset(d_routes, 0, 8u * sizeof(DestRoute));
     cudaMemset(d_valid, 0, 8u);
-    cudaMemset(d_out, 0, 6u * sizeof(uint32_t));
+    cudaMemset(d_out, 0, 10u * sizeof(uint32_t));
 
     WrapperBuildProbe<<<1, 1>>>(d_sb, d_blk, d_routes, d_valid, d_fbuf, d_out);
     cudaError_t err = cudaDeviceSynchronize();
-    uint32_t h[6] = {};
+    uint32_t h[10] = {};
     cudaMemcpy(h, d_out, sizeof(h), cudaMemcpyDeviceToHost);
 
     bool ok = (err == cudaSuccess);
-    for (uint32_t i = 0; ok && i < 6u; i++) ok = (h[i] == 1u);
+    for (uint32_t i = 0; ok && i < 10u; i++) ok = (h[i] == 1u);
     if (!ok) {
         printf("WrapperBuildProbe err=%s bits:", cudaGetErrorString(err));
-        for (uint32_t i = 0; i < 6u; i++) printf(" %u", h[i]);
+        for (uint32_t i = 0; i < 10u; i++) printf(" %u", h[i]);
         printf("\n");
     }
 
