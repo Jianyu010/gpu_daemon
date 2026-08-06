@@ -131,19 +131,34 @@ struct TileCtx {
     __device__ void emit_row(BlockRef dst_ref, uint32_t row, DestRoute r,
                              uint16_t expected = 0u) const
     {
+        // emit_row is TRANSPORT, not conversion (issue #71 T5). A converting hop would need
+        // two element sizes for one row and would have to agree bit-for-bit between the local
+        // and the peer branch; the place that owns dtype conversion is the body's epilogue,
+        // where the accumulator already lives. Refuse instead of guessing: the row stays
+        // invalid, so the consumer stalls visibly rather than reading half-converted payload.
+        if (in_dtype != out_dtype) {
+            printf("[gpu%u] emit_row: dtype mismatch in=%u out=%u (transport cannot convert)\n",
+                   d_config.self_device_id, (unsigned)in_dtype, (unsigned)out_dtype);
+            return;
+        }
+        const uint32_t elem_bytes = DTypeBytes(out_dtype);
+        const uint32_t span = (col_end > col_beg) ? (col_end - col_beg) : 0u;
         bool emitted = false;
         if (dst_ref.pool_id == POOL_WORK &&
             dst_ref.device_id == d_config.self_device_id) {
             // WriteLocal branch (Tier 1): destination descriptor is local.
             DataBlock* dst = ResolveBlockMeta(dst_ref);
             if (dst != nullptr && dst->matrix != nullptr && in_[0] != nullptr) {
-                // Transport keeps its pre-dtype FP32 view for now; step 2 of #71 swaps both
-                // branches onto one dtype-sized element copy so local and remote cannot drift.
-                const float* src = static_cast<const float*>(in_[0]);
-                for (uint32_t c = col_beg; c < col_end; c++) {
-                    dst->matrix[(uint64_t)row * out_stride + c] =
-                        src[(uint64_t)row * in_stride + c];
-                }
+                // Both branches move payload through the SAME helper (#71 step 2). They must
+                // agree byte-for-byte: a row that takes the local path on one device and the
+                // peer path on another has to land identically, or a combine reads two
+                // encodings of the same token.
+                SubstrateCopyElems(
+                    reinterpret_cast<char*>(dst->matrix) +
+                        ((uint64_t)row * out_stride + col_beg) * elem_bytes,
+                    reinterpret_cast<const char*>(in_[0]) +
+                        ((uint64_t)row * in_stride + col_beg) * elem_bytes,
+                    span, elem_bytes);
                 if (dst->dest_route != nullptr && row < dst->n_rows_meta) dst->dest_route[row] = r;
                 if (dst->token_id != nullptr && token_in_[0] != nullptr && row < dst->n_rows_meta)
                     dst->token_id[row] = token_in_[0][row];   // #38: identity travels the hop
@@ -165,15 +180,15 @@ struct TileCtx {
             // not at token_col_cap, on every hop (local/remote must agree).
             BlockRef base_ref = dst_ref;
             base_ref.row_id = 0u;
-            // Step 0 of #71: the resolver hands back an untyped address; the FP32 view is the
-            // body's, not the substrate's. Becomes a dtype-driven cast when TileCtx carries one.
-            float* dst_base = static_cast<float*>(ResolvePeerWorkRowPtr(base_ref, 0));
+            // Untyped slab base: the resolver scales the slab stride by the ALLOCATION size and
+            // leaves the payload element size to us (#71). Same elem_bytes the local branch uses.
+            char* dst_base = static_cast<char*>(ResolvePeerWorkRowPtr(base_ref, 0, elem_bytes));
             if (dst_base != nullptr && in_[0] != nullptr) {
-                const float* src = static_cast<const float*>(in_[0]);
-                for (uint32_t c = col_beg; c < col_end; c++) {
-                    dst_base[(uint64_t)row * out_stride + c] =
-                        src[(uint64_t)row * in_stride + c];
-                }
+                SubstrateCopyElems(
+                    dst_base + ((uint64_t)row * out_stride + col_beg) * elem_bytes,
+                    reinterpret_cast<const char*>(in_[0]) +
+                        ((uint64_t)row * in_stride + col_beg) * elem_bytes,
+                    span, elem_bytes);
                 DestRoute* pr = ResolvePeerWorkDestRoute(row_ref);
                 if (pr != nullptr) *pr = r;
                 TokenId* pt = ResolvePeerWorkTokenId(row_ref);
