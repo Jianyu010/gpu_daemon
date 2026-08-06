@@ -789,7 +789,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_wb.pool_id            = POOL_WORK;
         h_wb.dblock_id          = (uint32_t)i;
         h_wb.matrix_offset_bytes = off;
-        h_wb.matrix             = (float*)((char*)d_work_arena_ + off);
+        h_wb.matrix             = (char*)d_work_arena_ + off;
         h_wb.token_col_cap      = (uint32_t)TOKEN_COL_CAP;
         h_wb.slot_epoch         = 0;
         h_wb.epoch_id           = -1;

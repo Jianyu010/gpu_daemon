@@ -412,6 +412,64 @@ __global__ void moverow_kernel(DataBlock* dst, const DataBlock* src, const uint3
     SubstrateMoveRow(dst, i, src, perm[i]);
 }
 
+// Issue #71: MoveRow must take its element size from the SOURCE BLOCK's dtype, not from a
+// hardcoded 4. A permutation that moved FP32-sized rows out of a BF16 block was the last
+// place in this migration that could silently lie about a width -- it would read at twice
+// the stride, so row r would land carrying row 2r's bytes, and nothing would fault.
+//
+// Payload is compared as raw 16-bit patterns rather than as bf16 values: this asserts the
+// MOVE, not the arithmetic, and a bit pattern makes a half-stride read visibly wrong.
+__global__ void moverow_dtype_kernel(DataBlock* dst, const DataBlock* src,
+                                     const uint32_t* perm, uint32_t n) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    SubstrateMoveRow(dst, i, src, perm[i]);   // no elem_bytes: it must come from src->dtype
+}
+
+static bool test_moverow_dtype() {
+    const uint32_t n = 64, C = 8;              // 8 bf16 elements per row
+    std::vector<uint16_t> h_src(n * C), h_dst(n * C, 0xFFFFu);
+    std::vector<uint32_t> h_perm(n);
+    for (uint32_t r = 0; r < n; r++) {
+        for (uint32_t c = 0; c < C; c++) h_src[r * C + c] = (uint16_t)((r << 4) | c);
+        h_perm[r] = (n - 1) - r;               // reverse, so a stride bug cannot alias to identity
+    }
+    uint16_t *d_s = nullptr, *d_d = nullptr;
+    uint32_t *d_perm = nullptr;
+    CK(cudaMalloc(&d_s, n * C * sizeof(uint16_t)));
+    CK(cudaMalloc(&d_d, n * C * sizeof(uint16_t)));
+    CK(cudaMalloc(&d_perm, n * sizeof(uint32_t)));
+    CK(cudaMemcpy(d_s, h_src.data(), n * C * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_d, h_dst.data(), n * C * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_perm, h_perm.data(), n * sizeof(uint32_t), cudaMemcpyHostToDevice));
+
+    DataBlock hs{}, hd{};
+    hs.matrix = d_s; hs.token_col_cap = C; hs.token_col_n = C; hs.token_row_n = n;
+    hd.matrix = d_d; hd.token_col_cap = C; hd.token_col_n = C; hd.token_row_n = n;
+    hs.dtype = DType::BF16;                    // the whole point: 2 bytes per element
+    hd.dtype = DType::BF16;
+    DataBlock *ds = nullptr, *dd = nullptr;
+    CK(cudaMalloc(&ds, sizeof(DataBlock))); CK(cudaMalloc(&dd, sizeof(DataBlock)));
+    CK(cudaMemcpy(ds, &hs, sizeof(DataBlock), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(dd, &hd, sizeof(DataBlock), cudaMemcpyHostToDevice));
+
+    moverow_dtype_kernel<<<1, n>>>(dd, ds, d_perm, n);
+    bool ok = (cudaDeviceSynchronize() == cudaSuccess);
+    CK(cudaMemcpy(h_dst.data(), d_d, n * C * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+    for (uint32_t r = 0; ok && r < n; r++)
+        for (uint32_t c = 0; c < C; c++)
+            if (h_dst[r * C + c] != h_src[h_perm[r] * C + c]) ok = false;
+
+    // A default-constructed block is F32, so the same call moves 4-byte elements. Checked
+    // rather than commented: it is what keeps every pre-dtype caller byte-identical.
+    DataBlock probe{};
+    if (probe.dtype != DType::F32 || DTypeBytes(probe.dtype) != 4u) ok = false;
+
+    report("MoveRow takes its element size from the source block's dtype (#71)", ok);
+    cudaFree(d_s); cudaFree(d_d); cudaFree(d_perm); cudaFree(ds); cudaFree(dd);
+    return true;
+}
+
 static bool test_moverow_registry() {
     const uint32_t n = 256;
     const uint32_t C = 4;                       // small matrix width for the test
@@ -625,6 +683,7 @@ int main() {
         test_sidecar_preservation() &&
         test_release_epoch_bump() &&
         test_moverow_registry() &&
+        test_moverow_dtype() &&
         test_peer_decode() &&
         test_contrib_count_arrive();
 

@@ -13,8 +13,8 @@ __device__ bool Softmax(Job* job, float* /*expert_head*/, const ThreadLayout& t)
     if (t.linear_id >= tile_height) return true;
 
     const uint32_t global_row = job->output_row_beg + t.linear_id;
-    const float* in_row  = job->input  + global_row * EXPERT_DIM_1;
-    float*       out_row = job->output + global_row * EXPERT_DIM_1;
+    const float* in_row  = JobInF32(job)  + global_row * EXPERT_DIM_1;
+    float*       out_row = JobOutF32(job) + global_row * EXPERT_DIM_1;
 
     // Pass 1: row maximum for numerical stability
     float max_val = -FLT_MAX;

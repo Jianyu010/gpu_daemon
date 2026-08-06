@@ -23,7 +23,7 @@ __device__ bool ElemMul(Job* job, float* expert_head, const ThreadLayout& t)
             const uint32_t global_col = tile_col_offset + local_col;
 
             const size_t idx = global_row * EXPERT_DIM_1 + global_col;
-            job->output[idx] = job->input[idx] * expert_head[idx];
+            JobOutF32(job)[idx] = JobInF32(job)[idx] * expert_head[idx];
         }
     }
 

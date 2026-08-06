@@ -372,6 +372,7 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     to->expert_id      = ti->expert_id;
     to->token_col_n    = EXPERT_DIM_1;
     to->token_row_n    = ti->token_row_n;
+    to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->func_type      = ti->func_type;
     to->directive_type = ti->directive_type;
     to->request_id     = ti->request_id;
@@ -681,6 +682,7 @@ __device__ void InitRemoteOutBuffer(DataBlock* ti, DataBlock* to, uint32_t pc_ou
     to->expert_id      = ti->expert_id;
     to->token_col_n    = EXPERT_DIM_1;
     to->token_row_n    = ti->token_row_n;
+    to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->func_type      = ti->func_type;
     to->directive_type = ti->directive_type;
     to->request_id     = ti->request_id;
@@ -1497,7 +1499,7 @@ __device__ bool ClaimScratchFromReserved(
         if (blk == nullptr || blk == source || blk == sink) continue;
         rs.role[i]   = (uint8_t)ReservedRole::Scratch;
         rs.active[i] = 1u;
-        scratch_mats[found++] = blk->matrix;
+        scratch_mats[found++] = static_cast<float*>(blk->matrix);
     }
     if (found < n_scratch) {
         for (uint32_t i = 0; i < rs.n; i++) {
@@ -2474,9 +2476,25 @@ __device__ void JobIssuer()
                     // stage's code (one width for in and out -- emit_row refuses a converting
                     // hop); weights take the pool's, so BF16 weights with FP32 activations is
                     // expressible, which is the pairing the Qwen port actually wants.
-                    j.in_dtype      = StageDType(pipeline_snapshot.stages[stage]);
-                    j.out_dtype     = j.in_dtype;
+                    // Issue #71: the INPUT BLOCK is the authority for what it holds; the
+                    // stage only declares what it wants. They must agree -- a stage declared
+                    // BF16 over a block written FP32 would otherwise read every row at half
+                    // stride and produce plausible garbage. The sink is stamped below with
+                    // what this stage produces, so the next stage inherits a true dtype
+                    // rather than a declared one.
+                    const DType stage_dt = StageDType(pipeline_snapshot.stages[stage]);
+                    const DType src_dt   = (this_buffer_in != nullptr)
+                                               ? this_buffer_in->dtype : stage_dt;
+                    if (src_dt != stage_dt) {
+                        printf("[gpu%u] stage %u declares dtype %u but its source block holds %u\n",
+                               d_config.self_device_id, (uint32_t)stage,
+                               (unsigned)stage_dt, (unsigned)src_dt);
+                        failed = 1;
+                    }
+                    j.in_dtype      = src_dt;
+                    j.out_dtype     = stage_dt;
                     j.wt_dtype      = WeightDType();
+                    if (this_buffer_out != nullptr) this_buffer_out->dtype = stage_dt;
                     j.accumulate    = 0u;
                     j.stage_idx     = (uint8_t)stage;
 
@@ -2582,10 +2600,10 @@ __device__ void JobIssuer()
 	                            const uint64_t stride_bytes =
 	                                stride_elems * (uint64_t)WeightElemBytes();
 	                            for (uint32_t wi = 0; wi < needed_weights; wi++) {
-	                                j.wt[wi] = (const float*)((char*)expert_head + wi * stride_bytes);
+	                                j.wt[wi] = (char*)expert_head + wi * stride_bytes;
 	                            }
 	                            if (j.func_type == FuncType::Down) {
-	                                j.wt[0] = (const float*)((char*)expert_head + 2u * stride_bytes);
+	                                j.wt[0] = (char*)expert_head + 2u * stride_bytes;
 	                            }
 	                        }
 	                    }
@@ -2945,7 +2963,8 @@ __device__ void ScoreBoardWatcher()
                 }
                 __syncthreads();
                 if (ShouldZeroCompletedInput(this_sb)) {
-                    BufferCleaner(this_sb->input->matrix, t);
+                    // Zeroing is dtype-agnostic (zero bits are zero at any width).
+                    BufferCleaner(static_cast<float*>(this_sb->input->matrix), t);
                 }
                 __syncthreads();
                 if (t.linear_id == 0) {

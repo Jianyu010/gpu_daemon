@@ -228,13 +228,15 @@ __host__ __device__ inline bool SubstrateContribReady(DataBlock* blk, uint32_t r
 // Copy matrix row spos->dpos (stride token_col_cap) + each registered sidecar under one index. Null
 // sidecar bases are skipped (Legacy/inert blocks). Caller owns dense-prefix bookkeeping after a pack
 // (dst.token_row_n = dst.count = popcount(src.valid)).
-// `elem_bytes` is a parameter rather than a read of the block because DataBlock is still
-// dtype-less at this step; it becomes DTypeBytes(src->dtype) once the field lands (issue #71).
-// The sidecar half below was always elem_size-driven — this makes the payload half agree,
-// instead of only looking dtype-generic (issue #71 T3).
+// Element size comes from the SOURCE BLOCK now that DataBlock carries a dtype (issue #71).
+// The explicit parameter stays for callers staging rows outside a block pair, but the default
+// is no longer a hardcoded 4 -- a permutation that silently moved FP32-sized rows out of a
+// BF16 block was the last place in this migration that could lie about a width.
+// The sidecar half below was always elem_size-driven; this makes the payload half agree.
 __host__ __device__ inline void SubstrateMoveRow(DataBlock* dst, uint32_t dpos,
                                                  const DataBlock* src, uint32_t spos,
-                                                 uint32_t elem_bytes = SUBSTRATE_DEFAULT_ELEM_BYTES) {
+                                                 uint32_t elem_bytes = 0u) {
+    if (elem_bytes == 0u) elem_bytes = DTypeBytes(src->dtype);
     if (src->matrix && dst->matrix) {
         const char* s = reinterpret_cast<const char*>(src->matrix) +
                         (uint64_t)spos * src->token_col_cap * elem_bytes;

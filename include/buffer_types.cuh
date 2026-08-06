@@ -629,7 +629,13 @@ struct ContribCount {                // per-row (per-token) Recombine completion
 };                                   //   5a owns arena + reset/arrive/ready; 5b sets expected + consumes it.
 
 struct DataBlock {
-    float*   matrix;                 // optional local cached pointer; NOT the wire/meta authority
+    void*    matrix;                 // optional local cached pointer; NOT the wire/meta authority
+    // Storage dtype of the rows in `matrix` (issue #71). THE BLOCK IS THE AUTHORITY for what
+    // it holds; a StageDirective only DECLARES what a stage wants. JobDecoder compares the
+    // two and refuses the job when they disagree -- the only thing that can catch a pipeline
+    // declared for a width its input was never written at. Zero-init is F32, matching the
+    // FP32 arenas the pools are cut from.
+    DType    dtype{DType::F32};
     uint32_t pool_id;                // terminal / work pool; matches BlockRef.pool_id
     uint32_t dblock_id;              // descriptor index inside that pool
     uint64_t matrix_offset_bytes;    // offset from the pool's HBM arena base
@@ -798,8 +804,8 @@ struct Job {
     DirectiveType directive_type;  // set by JobIssuer from TokenOutBuffer before enqueue
     uint8_t accumulate;            // 0 = plain store, 1 = atomicAdd (TP/EP cross-worker, Phase 4+)
     uint8_t stage_idx;             // pipeline stage this job belongs to (0 = first stage)
-    const float* input;   // matrix head pointer (legacy alias of in[0])
-    float*       output;  // matrix head pointer
+    const void*  input;   // matrix head pointer (legacy alias of in[0])
+    void*        output;  // matrix head pointer
     ScoreBoard*  sb;      // scoreboard for this job's batch
 
     // ---- Phase 5a Step 3 — pre-stamped operand ABI (DESIGN_step3 §5, A0 pin-down).
@@ -809,8 +815,8 @@ struct Job {
     // Per-device output refs for BulkByDevice live in batch-scoped ScoreBoard state
     // (reserved recv_blocks[] ABI), NOT here — Job carries only out_target_idx into that
     // table (A0 decision 2026-07-03: keep Job compact, no ≤MAX_DEVICES refs per queue slot).
-    const float* in[MAX_JOB_INPUTS];
-    const float* wt[MAX_JOB_WEIGHTS];
+    const void*  in[MAX_JOB_INPUTS];
+    const void*  wt[MAX_JOB_WEIGHTS];
     uint8_t n_in;
     uint8_t n_wt;
     OutMode     out_mode;        // from SOP.fanout (WriteLocal in the 5a slice)
@@ -830,6 +836,19 @@ struct Job {
 // Job rides device-resident JobQueue/PromotionQueue slots (JOBQUEUE_CAPACITY per worker),
 // never a host-command payload — the bound here is queue memory, not CMD_PAYLOAD_BYTES.
 static_assert(sizeof(Job) <= 128, "Job must stay queue-slot compact (A0 pin-down)");
+
+// FP32 views of the untyped operands, for the Tier-1 kernels (issue #71). They are
+// FP32-only by contract -- WorkerDispatch refuses a non-F32 job before reaching them --
+// so this is a named reinterpretation at one place rather than a cast per index
+// expression. Anything that needs to READ the dtype uses Job.in_dtype/out_dtype.
+__host__ __device__ inline const float* JobInF32(const Job* j)
+{
+    return static_cast<const float*>(j->input);
+}
+__host__ __device__ inline float* JobOutF32(const Job* j)
+{
+    return static_cast<float*>(j->output);
+}
 
 struct Slot {
     Job job;
