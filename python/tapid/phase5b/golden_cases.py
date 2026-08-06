@@ -1,0 +1,393 @@
+"""Per-kernel golden cases for the Qwen3.6-27B TAPID port.
+
+Each entry produces one `.tapidgold` file holding the kernel's inputs, its
+weights, and the PyTorch-computed expected output. A CUDA unit test loads the
+file, runs the WorkerOP body, and compares against `expected`.
+
+The reference functions below are the EXECUTABLE SPEC of each kernel. If a TAPID
+body disagrees with one of these, one of the two is wrong and the argument is
+settled by reading this file, not by reading the kernel.
+
+Two size tiers:
+  tiny — small enough to commit; shapes chosen to exercise tiling edges
+         (non-multiple-of-block dims, odd row counts).
+  real — true Qwen3.6-27B widths. NOT committed: a single gate weight at real
+         size is 5120*17408*4 = 356 MiB. Generate on the node with
+         `python scripts/gen_golden.py --tier real`.
+
+WEIGHT LAYOUT. Hugging Face stores projections as [out_features, in_features].
+TAPID's GEMM bodies index B as K-major, i.e. [in, out] (see
+`Wg[global_k * N + global_col]` in src/kernels/expert_ffn.cu). Every weight in a
+golden case is stored ALREADY TRANSPOSED into TAPID's k-major layout under a
+`*_kmajor` name, and the original HF-layout tensor is stored beside it as
+`*_hf`. The transpose is therefore explicit, inspectable, and independently
+testable rather than an unwritten assumption in the loader.
+"""
+
+from __future__ import annotations
+
+from typing import Callable, Dict, Mapping, Sequence
+
+import torch
+
+from .golden import randn, seeded, write_case
+
+
+# ---------------------------------------------------------------------------
+# Reference implementations — fp32 throughout, matching the reference's own
+# accumulation policy. `mamba_ssm_dtype: float32` in the config makes fp32
+# mandatory for the GDN path specifically.
+# ---------------------------------------------------------------------------
+
+
+def ref_rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    v = x.float()
+    var = v.pow(2).mean(-1, keepdim=True)
+    return v * torch.rsqrt(var + eps) * weight.float()
+
+
+def ref_linear_kmajor(x: torch.Tensor, w_kmajor: torch.Tensor) -> torch.Tensor:
+    """y = x @ W, with W already in TAPID k-major [in, out] layout."""
+    return x.float() @ w_kmajor.float()
+
+
+def ref_silu(x: torch.Tensor) -> torch.Tensor:
+    return x.float() * torch.sigmoid(x.float())
+
+
+def ref_gate_up_swiglu(x, wg_kmajor, wu_kmajor) -> torch.Tensor:
+    return ref_silu(ref_linear_kmajor(x, wg_kmajor)) * ref_linear_kmajor(x, wu_kmajor)
+
+
+def ref_down_accum(h, wd_kmajor, residual) -> torch.Tensor:
+    """MLP down projection FUSED with the residual add (contract section 5).
+
+    The body reads the residual as ctx.in(1) (the SOP source) and ADDS it. A body
+    that forgets the add produces plausible-but-wrong output, so this case exists
+    specifically to catch a dropped residual.
+    """
+    return residual.float() + ref_linear_kmajor(h, wd_kmajor)
+
+
+def ref_embed_lookup(table: torch.Tensor, token_ids: torch.Tensor) -> torch.Tensor:
+    return table.float()[token_ids.long()]
+
+
+def ref_partial_rope(
+    x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, rotary_dim: int
+) -> torch.Tensor:
+    """RoPE applied to only the FIRST `rotary_dim` of each head's channels.
+
+    Qwen3.6-27B sets partial_rotary_factor=0.25 with head_dim=256, so only 64
+    channels rotate and the remaining 192 pass through untouched. Rotating the
+    full head is the classic silent error here.
+    """
+    x = x.float()
+    x_rot, x_pass = x[..., :rotary_dim], x[..., rotary_dim:]
+    x1, x2 = x_rot.chunk(2, dim=-1)
+    rotated = torch.cat((-x2, x1), dim=-1)
+    out_rot = x_rot * cos + rotated * sin
+    return torch.cat((out_rot, x_pass), dim=-1)
+
+
+def ref_qk_norm_rope(q, k, q_w, k_w, cos, sin, eps, rotary_dim):
+    q = ref_rms_norm(q, q_w, eps)
+    k = ref_rms_norm(k, k_w, eps)
+    return ref_partial_rope(q, cos, sin, rotary_dim), ref_partial_rope(k, cos, sin, rotary_dim)
+
+
+def ref_causal_gqa(q, k, v, n_q_heads: int, n_kv_heads: int) -> torch.Tensor:
+    """Causal grouped-query attention prefill. q/k/v are [rows, heads*dim].
+
+    Softmax in fp32. Returns [rows, n_q_heads*head_dim].
+    """
+    rows = q.shape[0]
+    head_dim = q.shape[1] // n_q_heads
+    qh = q.float().view(rows, n_q_heads, head_dim).transpose(0, 1)      # [H, R, D]
+    kh = k.float().view(rows, n_kv_heads, head_dim).transpose(0, 1)     # [Hkv, R, D]
+    vh = v.float().view(rows, n_kv_heads, head_dim).transpose(0, 1)
+
+    repeat = n_q_heads // n_kv_heads
+    kh = kh.repeat_interleave(repeat, dim=0)
+    vh = vh.repeat_interleave(repeat, dim=0)
+
+    scores = (qh @ kh.transpose(-1, -2)) / (head_dim ** 0.5)
+    mask = torch.triu(torch.full((rows, rows), float("-inf")), diagonal=1)
+    scores = scores + mask
+    probs = torch.softmax(scores, dim=-1)
+    out = probs @ vh                                                     # [H, R, D]
+    return out.transpose(0, 1).reshape(rows, n_q_heads * head_dim)
+
+
+def ref_swish_gate(x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
+    """output_gate_type: "swish" — x * silu(gate)."""
+    return x.float() * ref_silu(gate)
+
+
+def ref_causal_depthwise_conv_silu(x: torch.Tensor, w: torch.Tensor, width: int):
+    """Causal depthwise conv1d over the sequence axis, then SiLU.
+
+    x is [rows, channels]; w is [channels, width]. Position t sees only
+    t-width+1 .. t, zero-padded at the start. Getting the causality direction
+    backwards is invisible in aggregate statistics but destroys the model.
+    """
+    rows, channels = x.shape
+    xf = x.float()
+    out = torch.zeros(rows, channels, dtype=torch.float32)
+    for tap in range(width):
+        shift = width - 1 - tap
+        if shift == 0:
+            contrib = xf
+        else:
+            contrib = torch.cat((torch.zeros(shift, channels), xf[:-shift]), dim=0)
+        out += contrib * w.float()[:, tap]
+    return ref_silu(out)
+
+
+def ref_gdn_gate_norm(scan_out, z, weight, eps: float) -> torch.Tensor:
+    """RMSNorm-gated linear-attention output."""
+    return ref_rms_norm(scan_out, weight, eps) * ref_silu(z)
+
+
+# ---------------------------------------------------------------------------
+# Case registry
+# ---------------------------------------------------------------------------
+
+TINY = dict(
+    rows=37,            # deliberately not a multiple of any block dim
+    hidden=128,
+    intermediate=256,
+    vocab=512,
+    n_q_heads=6,
+    n_kv_heads=2,
+    head_dim=32,
+    rotary_dim=8,       # head_dim // 4, mirroring partial_rotary_factor=0.25
+    lin_channels=160,
+    conv_width=4,
+    eps=1e-6,
+)
+
+REAL = dict(
+    rows=256,
+    hidden=5120,
+    intermediate=17408,
+    vocab=248320,
+    n_q_heads=24,
+    n_kv_heads=4,
+    head_dim=256,
+    rotary_dim=64,
+    lin_channels=10240,
+    conv_width=4,
+    eps=1e-6,
+)
+
+
+def _rope_tables(rows: int, rotary_dim: int, seed: int):
+    """cos/sin for the rotated half. Shapes broadcast against [rows, rotary_dim]."""
+    pos = torch.arange(rows, dtype=torch.float32).unsqueeze(1)
+    inv = 1.0 / (10_000_000.0 ** (torch.arange(0, rotary_dim, 2).float() / rotary_dim))
+    ang = pos * inv.unsqueeze(0)
+    return torch.cat((ang.cos(), ang.cos()), dim=-1), torch.cat((ang.sin(), ang.sin()), dim=-1)
+
+
+def case_rmsnorm(d) -> Dict[str, torch.Tensor]:
+    x = randn((d["rows"], d["hidden"]), seed=101)
+    w = randn((d["hidden"],), seed=102, scale=0.5) + 1.0
+    eps = torch.tensor(d["eps"], dtype=torch.float32)
+    return {"x": x, "weight": w, "eps": eps, "expected": ref_rms_norm(x, w, d["eps"])}
+
+
+def case_dense_gemm(d) -> Dict[str, torch.Tensor]:
+    k, n = d["hidden"], d["hidden"]
+    x = randn((d["rows"], k), seed=201, scale=0.1)
+    w_hf = randn((n, k), seed=202, scale=0.05)
+    w_km = w_hf.t().contiguous()
+    return {"x": x, "w_hf": w_hf, "w_kmajor": w_km, "expected": ref_linear_kmajor(x, w_km)}
+
+
+def case_gateup_swiglu(d) -> Dict[str, torch.Tensor]:
+    k, n = d["hidden"], d["intermediate"]
+    x = randn((d["rows"], k), seed=301, scale=0.1)
+    wg_hf = randn((n, k), seed=302, scale=0.05)
+    wu_hf = randn((n, k), seed=303, scale=0.05)
+    wg, wu = wg_hf.t().contiguous(), wu_hf.t().contiguous()
+    return {
+        "x": x, "wg_hf": wg_hf, "wu_hf": wu_hf,
+        "wg_kmajor": wg, "wu_kmajor": wu,
+        "expected": ref_gate_up_swiglu(x, wg, wu),
+    }
+
+
+def case_down_accum(d) -> Dict[str, torch.Tensor]:
+    """The residual-fusion case. `sink_initial` is what the block already holds."""
+    k, n = d["intermediate"], d["hidden"]
+    h = randn((d["rows"], k), seed=401, scale=0.1)
+    wd_hf = randn((n, k), seed=402, scale=0.05)
+    wd = wd_hf.t().contiguous()
+    residual = randn((d["rows"], n), seed=403, scale=1.0)
+    return {
+        "h": h, "wd_hf": wd_hf, "wd_kmajor": wd,
+        # `residual` is what the body reads as ctx.in(1) (the SOP source).
+        # `sink_initial` is the same tensor under the pre-2026-08-05 name, kept
+        # so the runner can bind either convention while the core change lands.
+        "residual": residual,
+        "sink_initial": residual,
+        # A body that DROPS the residual add produces this instead:
+        "expected_if_overwrite_bug": ref_linear_kmajor(h, wd),
+        "expected": ref_down_accum(h, wd, residual),
+    }
+
+
+def case_embed_lookup(d) -> Dict[str, torch.Tensor]:
+    table = randn((d["vocab"], d["hidden"]), seed=501, scale=0.02)
+    ids = torch.randint(0, d["vocab"], (d["rows"],), generator=seeded(502), dtype=torch.int32)
+    return {"table": table, "token_ids": ids, "expected": ref_embed_lookup(table, ids)}
+
+
+def case_qk_norm_rope(d) -> Dict[str, torch.Tensor]:
+    qd = d["n_q_heads"] * d["head_dim"]
+    kd = d["n_kv_heads"] * d["head_dim"]
+    q = randn((d["rows"], qd), seed=601, scale=0.5)
+    k = randn((d["rows"], kd), seed=602, scale=0.5)
+    q_w = randn((d["head_dim"],), seed=603, scale=0.1) + 1.0
+    k_w = randn((d["head_dim"],), seed=604, scale=0.1) + 1.0
+    cos, sin = _rope_tables(d["rows"], d["rotary_dim"], seed=605)
+
+    qv = q.view(d["rows"], d["n_q_heads"], d["head_dim"])
+    kv = k.view(d["rows"], d["n_kv_heads"], d["head_dim"])
+    cos_b, sin_b = cos.unsqueeze(1), sin.unsqueeze(1)
+    q_out, k_out = ref_qk_norm_rope(qv, kv, q_w, k_w, cos_b, sin_b, d["eps"], d["rotary_dim"])
+    return {
+        "q": q, "k": k, "q_norm_weight": q_w, "k_norm_weight": k_w,
+        "cos": cos, "sin": sin,
+        "rotary_dim": torch.tensor(d["rotary_dim"], dtype=torch.int32),
+        "eps": torch.tensor(d["eps"], dtype=torch.float32),
+        "expected_q": q_out.reshape(d["rows"], qd),
+        "expected_k": k_out.reshape(d["rows"], kd),
+    }
+
+
+def case_full_attn_prefill(d) -> Dict[str, torch.Tensor]:
+    qd = d["n_q_heads"] * d["head_dim"]
+    kd = d["n_kv_heads"] * d["head_dim"]
+    q = randn((d["rows"], qd), seed=701, scale=0.3)
+    k = randn((d["rows"], kd), seed=702, scale=0.3)
+    v = randn((d["rows"], kd), seed=703, scale=0.3)
+    return {
+        "q": q, "k": k, "v": v,
+        "n_q_heads": torch.tensor(d["n_q_heads"], dtype=torch.int32),
+        "n_kv_heads": torch.tensor(d["n_kv_heads"], dtype=torch.int32),
+        "expected": ref_causal_gqa(q, k, v, d["n_q_heads"], d["n_kv_heads"]),
+    }
+
+
+def case_attn_out_gate(d) -> Dict[str, torch.Tensor]:
+    qd = d["n_q_heads"] * d["head_dim"]
+    x = randn((d["rows"], qd), seed=801, scale=0.5)
+    gate = randn((d["rows"], qd), seed=802, scale=0.5)
+    return {"x": x, "gate": gate, "expected": ref_swish_gate(x, gate)}
+
+
+def case_gdn_conv_silu(d) -> Dict[str, torch.Tensor]:
+    x = randn((d["rows"], d["lin_channels"]), seed=901, scale=0.3)
+    w = randn((d["lin_channels"], d["conv_width"]), seed=902, scale=0.3)
+    return {
+        "x": x, "conv_weight": w,
+        "width": torch.tensor(d["conv_width"], dtype=torch.int32),
+        "expected": ref_causal_depthwise_conv_silu(x, w, d["conv_width"]),
+    }
+
+
+def case_gdn_gate_norm(d) -> Dict[str, torch.Tensor]:
+    ch = d["lin_channels"] // 2
+    scan_out = randn((d["rows"], ch), seed=1001, scale=0.4)
+    z = randn((d["rows"], ch), seed=1002, scale=0.4)
+    w = randn((ch,), seed=1003, scale=0.1) + 1.0
+    return {
+        "scan_out": scan_out, "z": z, "weight": w,
+        "eps": torch.tensor(d["eps"], dtype=torch.float32),
+        "expected": ref_gdn_gate_norm(scan_out, z, w, d["eps"]),
+    }
+
+
+def case_lm_head(d) -> Dict[str, torch.Tensor]:
+    x = randn((d["rows"], d["hidden"]), seed=1101, scale=0.1)
+    w_hf = randn((d["vocab"], d["hidden"]), seed=1102, scale=0.02)
+    w_km = w_hf.t().contiguous()
+    return {"x": x, "w_hf": w_hf, "w_kmajor": w_km, "expected": ref_linear_kmajor(x, w_km)}
+
+
+def case_gdn_scan(d) -> Dict[str, torch.Tensor]:
+    """Gated DeltaNet recurrent scan — HF-MODULE-BACKED, NOT REIMPLEMENTED HERE.
+
+    Every other case in this file is an analytic reference I can state exactly.
+    The GDN recurrence is not: its precise formulation (decay parameterization,
+    beta/delta-rule form, chunking boundaries, where fp32 is mandatory) is
+    specific to this Qwen release, and a plausible-looking reimplementation that
+    is subtly wrong is worse than no golden at all — it would certify a wrong
+    kernel.
+
+    Generate this case from the pinned Transformers module instead:
+
+        python scripts/gen_golden.py --tier tiny --gdn-from-transformers
+
+    which instantiates the real linear-attention module at fixture widths,
+    drives it with a seeded input, and captures (input, weights, output). See
+    `scripts/gen_golden.py::build_gdn_scan_case`.
+    """
+    raise NotImplementedError(
+        "gdn_scan has no analytic reference; generate it from the pinned "
+        "Transformers module (see this function's docstring)."
+    )
+
+
+def case_example_scale(d) -> Dict[str, torch.Tensor]:
+    """Template case for the kernel-dev harness — NOT part of the model.
+
+    Exists so `scripts/kdev.sh example_scale` works end-to-end on a fresh
+    checkout and an intern can see the whole loop green before writing a real
+    kernel. y = x * weight, broadcast over columns.
+    """
+    x = randn((d["rows"], d["hidden"]), seed=9001)
+    w = randn((d["hidden"],), seed=9002, scale=0.5) + 1.0
+    return {"x": x, "weight": w, "expected": x.float() * w.float()}
+
+
+CASES: "Dict[str, Callable[[Mapping], Dict[str, torch.Tensor]]]" = {
+    "example_scale": case_example_scale,
+    "rmsnorm": case_rmsnorm,
+    "dense_gemm": case_dense_gemm,
+    "gateup_swiglu": case_gateup_swiglu,
+    "down_accum": case_down_accum,
+    "embed_lookup": case_embed_lookup,
+    "qk_norm_rope": case_qk_norm_rope,
+    "full_attn_prefill": case_full_attn_prefill,
+    "attn_out_gate": case_attn_out_gate,
+    "gdn_conv_silu": case_gdn_conv_silu,
+    "gdn_gate_norm": case_gdn_gate_norm,
+    "lm_head": case_lm_head,
+    "gdn_scan": case_gdn_scan,
+}
+
+# Cases that cannot be produced analytically; excluded from the default sweep.
+HF_BACKED = frozenset({"gdn_scan"})
+
+TIERS = {"tiny": TINY, "real": REAL}
+
+
+def generate(out_dir: str, tier: str = "tiny", names: Sequence[str] = ()) -> Sequence[str]:
+    """Write the requested cases; returns the paths written."""
+
+    if tier not in TIERS:
+        raise ValueError(f"unknown tier {tier!r}; expected one of {sorted(TIERS)}")
+    dims = TIERS[tier]
+    selected = list(names) if names else [n for n in CASES if n not in HF_BACKED]
+
+    written = []
+    for name in selected:
+        if name not in CASES:
+            raise ValueError(f"unknown case {name!r}; expected one of {sorted(CASES)}")
+        path = f"{out_dir}/{tier}/{name}.tapidgold"
+        write_case(path, CASES[name](dims))
+        written.append(path)
+    return written

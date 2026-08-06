@@ -106,7 +106,12 @@ STEP6P5_TEST_TARGET := $(BUILD_DIR)/phase5a_step6p5_full_procedure_test
 # Phase 5b Step 1 — host-side Hugging Face Qwen model-format adapter gate.
 PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET := $(BUILD_DIR)/phase5b_step1_model_format_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test test-phase5a-step6p5-source-contracts
+# Phase 5b — Qwen3.6-27B kernel-developer TUs + golden-driven runner.
+# Add new kernel TUs to QWEN27B_KERNEL_SRCS; nothing else in the Makefile changes.
+QWEN27B_KERNEL_SRCS := $(wildcard tests/qwen27b_ops/*.cu)
+QWEN27B_KERNEL_TEST_TARGET := $(BUILD_DIR)/qwen27b_kernel_test
+
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test test-phase5a-step6p5-source-contracts
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -127,6 +132,7 @@ sdk-test: $(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET) $(SDK_DROPIN_WORKEROP_TEST_TARGE
 
 phase5a-step6p5-test: $(STEP6P5_TEST_TARGET)
 phase5b-step1-model-format-test: $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET)
+qwen27b-kernel-test: $(QWEN27B_KERNEL_TEST_TARGET)
 
 sdk-boundary-lint:
 	bash tests/sdk_boundary_lint.sh
@@ -220,6 +226,12 @@ $(STEP6P5_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(STEP6P5_KERNEL_
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 -DTAPID_TEST_COORD $^ -o $@
 
 $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/phase5b_step1_model_format_test.cu src/tapid/model_format_hf_qwen.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $^ -o $@
+
+# Phase 5b — Qwen3.6-27B golden-driven kernel gate. Single-shot compile of the
+# developer kernel TUs plus the runner. This is the binary interns iterate on;
+# see doc/.../HOWTO_run_kernels.md.
+$(QWEN27B_KERNEL_TEST_TARGET): $(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(QWEN27B_KERNEL_SRCS) tests/qwen27b_kernel_test.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $^ -o $@
 
 $(BUILD_DIR):
