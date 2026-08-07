@@ -426,16 +426,6 @@ static void t3_rebatch(HostScheduler& rt) {
 
 // ---------------- T3.2 per-sequence ReadyEmit (#34) ----------------
 
-static int find_last_round(const std::vector<IssueTraceRecord>& tr, TraceEvent ev,
-                           uint32_t batch_id) {
-    int best = -1;
-    for (const auto& r : tr) {
-        if (r.event == ev && r.batch_id == batch_id && (int)r.round > best)
-            best = (int)r.round;
-    }
-    return best;
-}
-
 static void t32_perseq_ready_emit(HostScheduler& rt) {
     std::printf("-- T3.2 mixed-sequence per-sequence ReadyEmit (#34) --\n");
     g_score.report("T3.2a install per-seq re-batch program",

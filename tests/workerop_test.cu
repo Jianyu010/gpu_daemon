@@ -15,10 +15,19 @@
 
 #include "config.cuh"
 #include "buffer_types.cuh"
+#include "device_config.cuh"
 #include "kernels/expert_ffn.cuh"
 #include "sop_registry.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
+
+// emit_row reads d_config on its transport branches (self device id, active device
+// count). This gate links neither device_agent.cu nor host_scheduler, so it owns a
+// zero-initialised definition. Previously the reference was constant-folded away
+// because every emit_row call here took a branch the compiler could prove dead; the
+// dtype-refusal path below is live, so the symbol has to exist. Zero-init is right:
+// no work pool and no peer arenas here, and the refusal only reads the id to print it.
+__constant__ DeviceConfig d_config;
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -194,6 +203,72 @@ __global__ void EmitHelperProbe(DestRoute* routes, uint8_t* valid, uint32_t* out
     z.set_route(0u, r);
     z.emit_row(BlockRef{}, 0u, r);
     out[5] = 1u;
+}
+
+// ---------------------------------------------------------------------------
+// Negative paths (issue #71). Every dtype refusal in this migration is a REFUSAL --
+// the code declines to move or compute rather than reinterpreting bytes. A test that
+// only exercises the accepted combinations proves none of that: the failure mode being
+// guarded against is precisely the one where the wrong width still "works" and returns
+// plausible numbers. So these assert what does NOT happen.
+// ---------------------------------------------------------------------------
+__global__ void DTypeRefusalProbe(DataBlock* dst_blk, float* payload, DestRoute* routes,
+                                  uint8_t* valid, const float* Wg, const float* Wu,
+                                  float* H, uint32_t* out)
+{
+    // --- emit_row must refuse a converting hop (in_dtype != out_dtype) ---
+    // It is TRANSPORT, not conversion: a converting hop needs two element sizes for one
+    // row and would have to agree bit-for-bit between the local and the peer branch.
+    tapid::TileCtx e{};
+    e.route_out = routes;
+    e.valid     = valid;
+    e.in_[0]    = payload;
+    e.out_      = payload;
+    e.col_beg = 0u; e.col_end = 4u;
+    e.in_stride = 4u; e.out_stride = 4u;
+    e.in_dtype = DType::F32;
+    e.out_dtype = DType::BF16;          // the mismatch
+    e.wt_dtype = DType::F32;
+
+    BlockRef dst{};                      // pool 0 / id 0; the sidecar-mark fallback path
+    e.emit_row(dst, 1u, DestRoute{});
+    // A refused hop must not mark the row valid -- a consumer that sees valid=1 over
+    // half-converted payload is exactly the silent corruption this guard exists for.
+    out[0] = (valid[1] == 0u) ? 1u : 0u;
+
+    // The same ctx with matching dtypes DOES emit, so bit 0 above is a refusal and not
+    // an unrelated null-guard swallowing the call.
+    e.out_dtype = DType::F32;
+    e.emit_row(dst, 2u, DestRoute{});
+    out[1] = (valid[2] == 1u) ? 1u : 0u;
+
+    // --- the FFN body must refuse an unsupported storage combination ---
+    // BF16 activations with FP32 weights is representable but not instantiated; the body
+    // has to say no rather than pick the nearest template.
+    tapid::TileCtx c{};
+    c.row_beg = 0u; c.row_end = 8u; c.col_beg = 0u; c.col_end = 8u;
+    c.K = 8u; c.N = 8u; c.in_stride = 8u; c.out_stride = 8u; c.weight_stride = 8u;
+    c.in_[0] = payload; c.wt_[0] = Wg; c.wt_[1] = Wu; c.out_ = H;
+    c.n_in = 1u; c.n_wt = 2u;
+    c.in_dtype = DType::BF16; c.out_dtype = DType::BF16;
+    c.wt_dtype = DType::F32;             // unsupported pairing
+    out[2] = (GateUpSwiGLUBody(c) == false) ? 1u : 0u;
+
+    // Activations that disagree with each other are refused too (emit_row could never
+    // move the result, so computing it would be pointless as well as wrong).
+    c.in_dtype = DType::F32; c.out_dtype = DType::BF16; c.wt_dtype = DType::F32;
+    out[3] = (GateUpSwiGLUBody(c) == false) ? 1u : 0u;
+
+    // And an unknown width is refused rather than defaulted to something plausible.
+    c.in_dtype = DType::I32; c.out_dtype = DType::I32; c.wt_dtype = DType::I32;
+    out[4] = (GateUpSwiGLUBody(c) == false) ? 1u : 0u;
+
+    // Supported combination still runs -- otherwise the four refusals above would be
+    // satisfied by a body that simply always returns false.
+    c.in_dtype = DType::F32; c.out_dtype = DType::F32; c.wt_dtype = DType::F32;
+    out[5] = (GateUpSwiGLUBody(c) == true) ? 1u : 0u;
+
+    (void)dst_blk;
 }
 
 __global__ void RunGateUpViaWorkerOp(const float* X, const float* Wg, const float* Wu,
@@ -451,6 +526,51 @@ static bool run_wrapper_probe()
     return ok && ok2;
 }
 
+// Negative-path gate (issue #71): every dtype guard REFUSES rather than reinterpreting.
+// The last two bits exist so the refusals cannot be satisfied by a body that always says
+// no -- a supported combination still has to run.
+static bool run_dtype_refusal_probe()
+{
+    DataBlock* d_blk = nullptr;
+    float *d_payload = nullptr, *d_wg = nullptr, *d_wu = nullptr, *d_h = nullptr;
+    DestRoute* d_routes = nullptr;
+    uint8_t* d_valid = nullptr;
+    uint32_t* d_out = nullptr;
+    cudaMalloc(&d_blk, sizeof(DataBlock));
+    cudaMalloc(&d_payload, 64u * sizeof(float));
+    cudaMalloc(&d_wg, 64u * sizeof(float));
+    cudaMalloc(&d_wu, 64u * sizeof(float));
+    cudaMalloc(&d_h, 64u * sizeof(float));
+    cudaMalloc(&d_routes, 8u * sizeof(DestRoute));
+    cudaMalloc(&d_valid, 8u);
+    cudaMalloc(&d_out, 6u * sizeof(uint32_t));
+    cudaMemset(d_blk, 0, sizeof(DataBlock));
+    cudaMemset(d_payload, 0, 64u * sizeof(float));
+    cudaMemset(d_wg, 0, 64u * sizeof(float));
+    cudaMemset(d_wu, 0, 64u * sizeof(float));
+    cudaMemset(d_h, 0, 64u * sizeof(float));
+    cudaMemset(d_routes, 0, 8u * sizeof(DestRoute));
+    cudaMemset(d_valid, 0, 8u);
+    cudaMemset(d_out, 0, 6u * sizeof(uint32_t));
+
+    DTypeRefusalProbe<<<1, 256>>>(d_blk, d_payload, d_routes, d_valid, d_wg, d_wu, d_h, d_out);
+    cudaError_t err = cudaDeviceSynchronize();
+    uint32_t h[6] = {};
+    cudaMemcpy(h, d_out, sizeof(h), cudaMemcpyDeviceToHost);
+
+    bool ok = (err == cudaSuccess);
+    for (uint32_t i = 0; ok && i < 6u; i++) ok = (h[i] == 1u);
+    if (!ok) {
+        printf("DTypeRefusalProbe err=%s bits:", cudaGetErrorString(err));
+        for (uint32_t i = 0; i < 6u; i++) printf(" %u", h[i]);
+        printf("\n");
+    }
+
+    cudaFree(d_blk); cudaFree(d_payload); cudaFree(d_wg); cudaFree(d_wu);
+    cudaFree(d_h); cudaFree(d_routes); cudaFree(d_valid); cudaFree(d_out);
+    return ok;
+}
+
 static bool run_ffn_workerop()
 {
     const uint32_t M = 130u;
@@ -520,6 +640,8 @@ int main()
     report("KernelDimRule table: LegacySquare/Identity/GemmLike + zero-param fallbacks",
            run_dim_rule_table());
     report("BuildTileCtx wrapper half + TileCtx emission/sidecar ABI", run_wrapper_probe());
+    report("dtype guards refuse (emit_row conversion, unsupported FFN storage combos)",
+           run_dtype_refusal_probe());
     report("FFN GateUp/Down through TileCtx + REGISTER_WORKER_OP", run_ffn_workerop());
 
     printf("workerop_test: %d passed, %d failed\n", g_pass, g_fail);
