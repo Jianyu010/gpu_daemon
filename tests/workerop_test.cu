@@ -246,6 +246,12 @@ __global__ void DTypeRefusalProbe(DataBlock* dst_blk, float* payload, DestRoute*
     // BF16 activations with FP32 weights is representable but not instantiated; the body
     // has to say no rather than pick the nearest template.
     tapid::TileCtx c{};
+    // The tile core iterates `for (i = tl.linear_id; i < N; i += tl.stride)`. A
+    // zero-initialised TileCtx has stride 0, so that loop never advances -- the positive
+    // control below hangs the kernel instead of failing it, and the gate times out with no
+    // line at all. The refusal bits never reach the loop, which is exactly why a negative
+    // test needs its positive control to actually execute.
+    c.tl = MakeLayout();
     c.row_beg = 0u; c.row_end = 8u; c.col_beg = 0u; c.col_end = 8u;
     c.K = 8u; c.N = 8u; c.in_stride = 8u; c.out_stride = 8u; c.weight_stride = 8u;
     c.in_[0] = payload; c.wt_[0] = Wg; c.wt_[1] = Wu; c.out_ = H;
@@ -553,8 +559,13 @@ static bool run_dtype_refusal_probe()
     cudaMemset(d_valid, 0, 8u);
     cudaMemset(d_out, 0, 6u * sizeof(uint32_t));
 
-    DTypeRefusalProbe<<<1, 256>>>(d_blk, d_payload, d_routes, d_valid, d_wg, d_wu, d_h, d_out);
-    cudaError_t err = cudaDeviceSynchronize();
+    // 16x16 and the real staging size: the supported-combination bit runs the FFN body,
+    // which indexes by tl.x/tl.y and stages through extern __shared__. A 1-D block or a
+    // zero-byte dynamic allocation corrupts or hangs rather than failing.
+    DTypeRefusalProbe<<<1, dim3(16, 16), EXPERT_FFN_GATEUP_SMEM_BYTES>>>(
+        d_blk, d_payload, d_routes, d_valid, d_wg, d_wu, d_h, d_out);
+    cudaError_t launch_err = cudaGetLastError();   // launch-config errors surface ONLY here
+    cudaError_t err = (launch_err != cudaSuccess) ? launch_err : cudaDeviceSynchronize();
     uint32_t h[6] = {};
     cudaMemcpy(h, d_out, sizeof(h), cudaMemcpyDeviceToHost);
 

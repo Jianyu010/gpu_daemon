@@ -24,6 +24,20 @@
 #   scripts/run_gates.sh --list
 set -u -o pipefail
 
+# Ctrl-C must actually stop the run. Without a trap, SIGINT goes to the foreground
+# process group, `timeout` (or make) dies, and the surrounding loop calmly proceeds to
+# the next gate -- so interrupting looked like it did nothing. The handler kills whatever
+# child is running and leaves immediately with 130; a gate that returns 130 or 143 on its
+# own also aborts the sweep rather than being scored as a failure.
+CHILD_PID=""
+on_interrupt() {
+    echo
+    echo ">>> interrupted — stopping (child ${CHILD_PID:-none})"
+    [ -n "$CHILD_PID" ] && kill -TERM "$CHILD_PID" 2>/dev/null
+    exit 130
+}
+trap on_interrupt INT TERM
+
 cd "$(dirname "$0")/.."
 REPO="$PWD"
 
@@ -178,6 +192,7 @@ if [ "$DO_BUILD" = 1 ]; then
     # sent someone hunting for a hang that was not there.
     make -j"$JOBS" ARCH="$ARCH" $TARGETS > "$LOG_DIR/build.log" 2>&1 &
     mk=$!
+    CHILD_PID=$mk
     t0=$(date +%s)
     while kill -0 "$mk" 2>/dev/null; do
         sleep 10
@@ -189,6 +204,11 @@ if [ "$DO_BUILD" = 1 ]; then
                $((el / 60)) $((el % 60)) "$units" "${last:-starting up}"
     done
     wait "$mk"; rc=$?
+    CHILD_PID=""
+    if [ $rc -ge 128 ]; then
+        echo "BUILD INTERRUPTED (signal $((rc - 128)))"
+        exit 130
+    fi
     if [ $rc -ne 0 ]; then
         echo "BUILD FAILED (exit $rc). Last 25 lines of $LOG_DIR/build.log:"
         tail -25 "$LOG_DIR/build.log"
@@ -270,9 +290,17 @@ for g in "${GATES[@]}"; do
     printf '>>> %-18s (<=%ss) ' "$key" "$tmo"
     g0=$(date +%s)
     # No pipe: the log is the record, and the pipeline status would mask the real one.
-    timeout "$tmo" "./build/$bin" $args > "$log" 2>&1
-    rc=$?
+    # Backgrounded + wait so the interrupt handler has a pid to kill.
+    timeout "$tmo" "./build/$bin" $args > "$log" 2>&1 &
+    CHILD_PID=$!
+    wait "$CHILD_PID"; rc=$?
+    CHILD_PID=""
     gel=$(( $(date +%s) - g0 ))
+    # 130 = SIGINT, 143 = SIGTERM. Neither is a gate verdict; stop the sweep.
+    if [ $rc -eq 130 ] || [ $rc -eq 143 ]; then
+        echo "INTERRUPTED after ${gel}s"
+        exit 130
+    fi
 
     verdict="$(parse_gate "$log")"
     state="${verdict%%|*}"
