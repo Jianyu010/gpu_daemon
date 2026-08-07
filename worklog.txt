@@ -192,3 +192,16 @@ gpu-daemon Qwen3.6-27B Phase 5 开发交接日志
 1. B3/B4/B5/B6 仍未开始（B5 依赖 Lead 的 issue #68）；B1/B4 GPU [PASS] 待 server。
 2. fork HEAD 4b929e2c 领先 upstream ccdcfe7（含核心 DenseWeight 修改 + 报告）；按 kernel-first 策略，核心修改不随 kernel PR 走。
 3. 离线包 v3 尚未重打（含 MAX_WORKER_OP=256 + 新报告）；如需更新可重打。
+
+[2026-08-07 18:00:00 +08:00] 成功动作（PR #77 同步到 fork + B5 解锁）
+1. 检查 upstream vllm_qwen3-6-27B_dev 新增 commit（f5f1d5fd = PR #77）：修复 kdev.sh all-zeros bug（48KB dynamic smem 超过 sm_80 49152B/block 限制 → launch 失败 → memset-zero 输出 → 假 FAIL；改为 kDefaultSmemBytes = EXPERT_FFN_MAX_SMEM_BYTES + 编译期 preflight + witness blocks_ran 机制）、issue #68 FIXED（348e688：JobIssuer 对声明 n_inputs=2 的 body 把 SOP source 盖章为 in[1]）、新增 sdev.sh + tests/sop_gate_test.cu（SOP 接受 runner）、goldens drop-in 机制（resolve_cases + cases_dev/ 覆盖层）。
+2. 用户决策：同步 PR #77 到 fork。
+3. 合并 18 个文件到 fork workspace：scripts/kdev.sh（upstream PR#77 版 + fork preflight 块：nvcc/python3/torch checks，prefail() exit 3）；tests/qwen27b_kernel_test.cu（PR#77 版：kDefaultSmemBytes/smem preflight/witness + 恢复 rmsnorm kKernels 行）；Makefile（PR#77 版 qwen27b_sops vpath + SOP_GATE_TEST_TARGET + sop-gate-test target + 本地 qwen36 client block 保留）；scripts/sdev.sh、tests/qwen27b_sops/example_sop.{cu,cuh}、tests/sop_gate_test.cu、python/tapid/phase5b/cases_dev/{__init__.py,example_dev_case.py}、python/tapid/phase5b/golden_gdn.py、python/tests/{fixtures_shadow_case.py,test_phase5b_golden.py}、python/tapid/phase5b/golden_cases.py（upstream 覆盖）、scripts/gen_golden.py（upstream 覆盖）、golden/tiny/{down_accum,example_dev_scale,gdn_scan}.tapidgold、docs/tasks/vLLM_Qwen3-6-27B/HOWTO_run_kernels.md。
+4. 本地验证全绿：python 46/46（含 phase5b golden drop-in 新测试）+ 6/6 ABI contracts + boundary lint OK。
+5. TASK_TRACKER.md：§3 residual convention 更新为 "#68 FIXED (348e688, PR #77)"；B5 行 🟥 且依赖列标注 "golden path: — (#68 FIXED in PR #77)"；L0 表格行 🟩 landed (PR #77)；§5 progress 块 Gating 行更新；B5 bullet 解除阻塞；mermaid L0 节点 DONE；§0 加 changelog（3rd）。
+6. 后续：推送 TASK_TRACKER.md + worklog 到 fork（B5 解锁记录）。
+
+[2026-08-07 18:00:00 +08:00] 阻塞/未完成
+1. B3/B4/B5 仍未开始（现不阻塞于 #68，纯待开发）；B1/B4 GPU [PASS] 待 server。
+2. fork HEAD 待更新（TASK_TRACKER.md + worklog 待推送，当前 4b929e2c）。
+3. 离线包 v3 未重打。

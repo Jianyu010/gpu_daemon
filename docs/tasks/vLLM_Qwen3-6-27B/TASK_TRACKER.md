@@ -10,6 +10,14 @@
 
 ## 0. Change log
 
+- **2026-08-07 (3rd)** — synced **PR #77** (upstream `f5f1d5fd`) into the fork: kdev.sh
+  all-zeros-bug fix (dynamic smem > sm_80 49152B limit → launch fail → memset-zero
+  output → false FAIL; now `kDefaultSmemBytes = EXPERT_FFN_MAX_SMEM_BYTES` + preflight +
+  witness `blocks_ran`), **issue #68 FIXED** (`348e688` — JobIssuer stamps the SOP source
+  as `in[1]` for bodies declaring `n_inputs=2`, unblocking B5's golden path), `sdev.sh` +
+  `sop_gate_test.cu` (SOP acceptance runner), and the goldens drop-in mechanism
+  (`resolve_cases` + `cases_dev/`). Fork now carries B1's `kKernels` rmsnorm row (restored)
+  and the qwen36 client Makefile block; 46/46 python + 6/6 ABI contracts verified locally.
 - **2026-08-07 (2nd)** — merged the **DenseWeight v1 vertical slice** (local main-branch
   work) into this fork branch. New in-tree: `WeightRef` → direct-indexed
   `DenseWeightSlotIndex` slot table → `BuildDenseWeightPlan` (256B-aligned, F32
@@ -69,9 +77,10 @@ y = h + MLP(RMSNorm(h))       # I own the whole MLP branch
 **Residual convention (contract §5):** the SOP source `x` is read via
 `ctx.in(1)` at the LAST stage of a multi-stage SOP and ADDED — bodies do
 `out[i] = computed + ctx.in(1)[i]`, they do NOT accumulate into `ctx.out()`.
-This is **blocked on issue #68** (core: expose SOP source as `in[1]` at
-stage > 0). Until #68 lands, `DownAccum` (B5) cannot work — do not build a
-workaround.
+**Issue #68 is FIXED** (upstream `348e688`, landed in PR #77: JobIssuer stamps
+the SOP source as `in[1]` for bodies declaring `n_inputs=2`) — B5 is no longer
+blocked on it. The golden harness row for `down_accum` binds `{"h", "residual"}`
+and the golden carries the `residual` tensor.
 
 ## 4. Task table — Intern B + gating dependencies
 
@@ -82,7 +91,7 @@ Status legend: 🟥 not started · 🟧 dev-done untested · 🟩 done · ⏸️
 | **B1** | `RmsNorm` body + golden diff vs PyTorch | 🟧 | — (day 1, blocks A) | `rmsnorm.tapidgold` passes on GPU at atol=rtol=1e-4 |
 | **B3** | `DenseGemm` — descriptor-driven, generalize `expert_ffn.cu` | 🟥 | **golden path: — (independent of B2)**; real-model path: B2 | `dense_gemm.tapidgold` passes |
 | **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | **golden path: — (independent of B2)**; real-model path: B2 | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
-| **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | ⏸️ | **golden path: issue #68 (Lead L0) only**; real-model path: B2 | `down_accum.tapidgold` passes, incl. overwrite-bug case |
+| **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | 🟥 | **golden path: — (#68 FIXED in PR #77)**; real-model path: B2 | `down_accum.tapidgold` passes, incl. overwrite-bug case |
 | **B6** | `Mlp` branch SOP (norm + gate/up + down, one SOP) | ⏸️ | B3,B4,B5; **B2 validation rides here** | registers; `dump_config` lists it; hand to A for A8 |
 | **B2** | **DenseWeight v1** — real tensor upload path (supersedes "hard-coded stub"): WeightRef → slot table → plan (256B-align/F32 checks) → HBM arena → Job stamp | 🟧 | **B6** (golden path: independent; real-model path: B2) | `ctx.weight(0)` returns a real tensor on device (CPU reg/plan gate green; GPU upload unverified) |
 
@@ -90,7 +99,7 @@ Gating dependencies I do NOT own but must track:
 
 | ID | Owner | Task | Status | Gates |
 | --- | --- | --- | :---: | --- |
-| **L0** | Lead | issue #68 — SOP source as `ctx.in(1)` at stage>0 (~3-line core PR) | ⏸️ | B5, A5 |
+| **L0** | Lead | issue #68 — SOP source as `ctx.in(1)` at stage>0 (~3-line core PR) | 🟩 **landed (PR #77)** | B5, A5 |
 | **L1** | Lead | `config.cuh`: `TOKEN_COL_CAP` 8192→17408, `N_ROWS_BUFFER` 8192→1024 | 🟩 **landed (PR #75)** | contract `static_assert`s now pass |
 | **L2** | Lead | GDN scan golden from pinned Transformers | ⏸️ | A4 (not mine, but A8 integration needs A) |
 | **#70** | Lead | `tapid/worker_op.cuh` missing `<cstdio>` (compile fix) | 🟩 **landed (PR #75)** | every kernel TU compiles |
@@ -100,12 +109,12 @@ Gating dependencies I do NOT own but must track:
 ## 5. Overall progress
 
 ```
-Intern B (mine):   B1 ▓▓▓▓▓▓░░░░  ~45%  (B1/B2/B4 dev-done-untested; B3/B6 pending; B5 blocked)
+Intern B (mine):   B1 ▓▓▓▓▓▓░░░░  ~45%  (B1/B2/B4 dev-done-untested; B3/B6 pending; B5 unblocked)
                    Kernel-first strategy: B1/B3/B4/B5 golden PASS are INDEPENDENT of B2
                    (kernel TUs compile on upstream core only; verified 2026-08-07).
                    B2 GPU validation is deferred to ride with B6 (scheduler integration).
-Gating (Lead/upstream):  L1/#70/PR75  100% landed  (L0 + #68 still open)
-Week-1 goal:       1 layer E2E    ~10%  (needs B2/B3/B5/B6 + A6-A8 + L0)
+Gating (Lead/upstream):  L0/L1/#70/PR75  100% landed  (#68 FIXED in PR #77)
+Week-1 goal:       1 layer E2E    ~10%  (needs B2/B3/B5/B6 + A6-A8)
 ```
 
 **My-track status after DenseWeight v1 merge + kernel-first strategy (2026-08-07):**
@@ -113,7 +122,7 @@ Week-1 goal:       1 layer E2E    ~10%  (needs B2/B3/B5/B6 + A6-A8 + L0)
 - **B2** (DenseWeight v1): vertical slice merged into fork — `WeightRef`→`DenseWeightSlotIndex`→`BuildDenseWeightPlan`→HBM arena→Job stamp; role rides `KernelParams::norm.reserved0` (byte 4 stays `dtype_code`). CPU registration/plan gate + python ABI tests green; **GPU upload/launch unverified — validation deferred to ride with B6 (scheduler integration)**. Kernel TUs (B1/B3/B4/B5) do NOT depend on it (verified against upstream core 2026-08-07).
 - **B4** (GateUpSwiGLU): **PR #75 already wired the golden** to the shipped `GateUpSwiGLUBody` (now BF16-capable). Just run `./scripts/kdev.sh gateup_swiglu` on the node. Body exists, golden exists — dev-done-untested.
 - **B3**: not started. `DenseGemm` may be partly covered by reusing the expert FFN's descriptor-driven GEMM, but the op id (65) golden is still unwired. Golden path independent of B2.
-- **B5**: golden path blocked only on issue #68 (Lead L0); real-model path additionally on B2.
+- **B5**: golden path no longer blocked — issue #68 is FIXED (upstream `348e688`, in PR #77; JobIssuer stamps the SOP source as `in[1]` for bodies declaring `n_inputs=2`). Real-model path still on B2.
 - **B6**: blocked on B3/B4/B5; **B2 GPU validation rides here** (first scheduler-integrated path that exercises the upload stream / slot table / job stamp).
 
 **PR strategy (kernel-first):** I will PR the kernels (B1 → B3 → B4 → B5) to `Jianyu010/gpu_daemon` **without any core-header changes** — each kernel TU compiles on the upstream core only (`tapid/worker_op.cuh` + `models/qwen27b_contract.cuh`, both present upstream). The core DenseWeight modifications stay on my fork and are PRed **separately, only after all kernels land** — keeping the kernel PRs clean of ABI/dependency churn for reviewers (Lead / Track A). The golden harness `tests/qwen27b_kernel_test.cu` + `scripts/kdev.sh` + golden files ride with the kernel PRs (they are fork-new, upstream does not have them, and they depend only on the public SDK surface).
@@ -136,7 +145,7 @@ flowchart LR
     classDef todo fill:#ffcdd2,stroke:#c62828,color:#b71c1c
     classDef lead fill:#fff59d,stroke:#f9a825,color:#e65100
 
-    L0["L0 issue #68<br/>ctx.in(1) at stage>0<br/>(Lead, OPEN)"]:::lead
+    L0["L0 issue #68<br/>ctx.in(1) at stage>0<br/>DONE (PR#77)"]:::done
     L1["L1 config.cuh<br/>TOKEN_COL_CAP→17408 etc<br/>DONE (PR#75)"]:::done
     I70["#70 worker_op.cuh<br/>+&lt;cstdio&gt;<br/>DONE (PR#75)"]:::done
     PR75["PR#75 multi-dtype<br/>void* TileCtx + BF16 FFN<br/>+ gateup golden DONE"]:::done
@@ -166,7 +175,7 @@ flowchart LR
 ```
 
 Legend: solid arrow = hard data/compile dependency; dashed = compile-time gate (now satisfied);
-`==>` = hard block (B5 cannot work without L0). **Kernel-first strategy (2026-08-07): B3/B4/B5
+`==>` = hard block (now satisfied — L0 landed in PR #77). **Kernel-first strategy (2026-08-07): B3/B4/B5
 golden paths are independent of B2 — kernel TUs compile on upstream core only. B2's GPU
 validation is deferred to ride with B6 (first scheduler-integrated path).** Green = done; orange = dev-done-untested; grey = waiting-on-prereq; red = not started.
 
