@@ -57,8 +57,10 @@ fi
 [[ $ONLY_GOLDENS -eq 1 ]] && exit 0
 
 # ---- 2. build --------------------------------------------------------------
-# Header changes are not tracked as dependencies in this Makefile, so a header
-# edit needs --clean. If you changed a .cuh and see stale behavior, that is why.
+# Header dependencies ARE tracked (the Makefile compiles with -MMD -MP and consumes
+# the .d files), so a .cuh edit rebuilds what depends on it. --clean is still the
+# answer for a build/ directory created before that landed: those objects have no
+# .d beside them, so nothing knows they are stale.
 if [[ $DO_CLEAN -eq 1 ]]; then
   say "make clean"
   make clean
@@ -72,7 +74,8 @@ if [[ $rc -ne 0 ]]; then
   echo "BUILD FAILED (exit $rc)."
   echo "  - static_assert on TOKEN_COL_CAP/N_ROWS_BUFFER? config.cuh change has not landed;"
   echo "    that is the intended tripwire. Ask the Lead."
-  echo "  - changed a .cuh and it did not take effect? re-run with --clean."
+  echo "  - changed a .cuh and it did not take effect? build/ predates header-dep"
+  echo "    tracking (no .d files beside the objects). Re-run with --clean once."
   exit $rc
 fi
 
