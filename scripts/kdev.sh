@@ -9,7 +9,7 @@
 #   ./scripts/kdev.sh --real rmsnorm     # run against real 27B-width goldens
 #
 # Env:
-#   ARCH=sm_80     GPU arch (default sm_80 for A100; sm_89 for the older L20X node)
+#   ARCH=sm_80     GPU arch (default sm_80 = A100; L20X/Ada is sm_89)
 #   GPU=0          CUDA_VISIBLE_DEVICES
 #   TIMEOUT=300    seconds before the run is killed
 #
