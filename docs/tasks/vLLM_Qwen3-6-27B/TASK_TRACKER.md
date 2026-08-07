@@ -4,8 +4,22 @@
 > **Upstream contract:** [`WORKPACKAGE_week1_qwen27b.md`](WORKPACKAGE_week1_qwen27b.md) is the
 > authority for who-does-what; this file tracks *my* progress against it and the
 > Lead/Track-A dependencies that gate me.
-> **Branch:** `vllm_qwen3-6-27B_dev` @ `df2d82e` (synced to fork `BESTTOOLBOX/gpu_daemon`)
+> **Branch:** fork `BESTTOOLBOX/gpu_daemon` `vllm_qwen3-6-27B_dev` @ `12ea44b`
+> (synced from upstream `ccdcfe7` = PR #75 multi-dtype merged + fork's B1 rmsnorm work preserved)
 > **Window:** 2026-08-06 → 2026-08-12
+
+## 0. Change log
+
+- **2026-08-07** — synced **PR #75** (multi-dtype: runtime `DType` tag replaces the FP32
+  assumption in `TileCtx`) into the fork. `TileCtx` operands are now `void*` + dtype tags
+  + guarded FP32 accessors (`in()/weight()/out()` return `float*` only when dtype==F32,
+  else `nullptr`). The runner's `TileCtx{}` zero-inits to F32, so the B1 rmsnorm body
+  (which uses those accessors) works unchanged under the new ABI. PR #75 **also landed**:
+  the L1 config change, `#70` (`<cstdio>`), WorkerOP table cap 32→128, Makefile header-dep
+  tracking, per-flag-set shared objects (build 142s→76s), and the BF16 expert FFN
+  (`F32/F32`, `FP32-act/BF16-wt`, all-BF16). Critically, PR #75 **already wired the
+  `gateup_swiglu` golden** to the shipped `GateUpSwiGLUBody` — so **B4 is essentially
+  free** (just run `./scripts/kdev.sh gateup_swiglu`).
 
 ## 1. Goal
 
@@ -57,7 +71,7 @@ Status legend: 🟥 not started · 🟧 dev-done untested · 🟩 done · ⏸️
 | **B1** | `RmsNorm` body + golden diff vs PyTorch | 🟧 | — (day 1, blocks A) | `rmsnorm.tapidgold` passes on GPU at atol=rtol=1e-4 |
 | **B2** | Hard-coded FP32 weight stub (test-only, ~100 lines) | 🟥 | — | `ctx.weight(0)` returns a real tensor on device |
 | **B3** | `DenseGemm` — descriptor-driven, generalize `expert_ffn.cu` | 🟥 | B2 | `dense_gemm.tapidgold` passes |
-| **B4** | dense SwiGLU — reuse existing `GateUpSwiGLUBody` (id 8) | 🟥 | B2 | `gateup_swiglu.tapidgold` passes |
+| **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | B2 | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
 | **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | ⏸️ | B2, **issue #68 (Lead L0)** | `down_accum.tapidgold` passes, incl. overwrite-bug case |
 | **B6** | `Mlp` branch SOP (norm + gate/up + down, one SOP) | ⏸️ | B3,B4,B5 | registers; `dump_config` lists it; hand to A for A8 |
 
@@ -66,30 +80,33 @@ Gating dependencies I do NOT own but must track:
 | ID | Owner | Task | Status | Gates |
 | --- | --- | --- | :---: | --- |
 | **L0** | Lead | issue #68 — SOP source as `ctx.in(1)` at stage>0 (~3-line core PR) | ⏸️ | B5, A5 |
-| **L1** | Lead | `config.cuh`: `TOKEN_COL_CAP` 8192→17408, `N_ROWS_BUFFER` 8192→1024, `MAX_PROGRAM_SECTIONS` 3→68 | ⏸️ | contract `static_assert`s (hence B1-B6 compile) |
+| **L1** | Lead | `config.cuh`: `TOKEN_COL_CAP` 8192→17408, `N_ROWS_BUFFER` 8192→1024 | 🟩 **landed (PR #75)** | contract `static_assert`s now pass |
 | **L2** | Lead | GDN scan golden from pinned Transformers | ⏸️ | A4 (not mine, but A8 integration needs A) |
-| **#70** | Lead | `tapid/worker_op.cuh` missing `<cstdio>` (compile fix) | ⏸️ | every kernel TU compiling |
+| **#70** | Lead | `tapid/worker_op.cuh` missing `<cstdio>` (compile fix) | 🟩 **landed (PR #75)** | every kernel TU compiles |
+| **PR75** | upstream | multi-dtype: `TileCtx` void* + DType tags + BF16 FFN + gateup golden | 🟩 **merged into fork** | unblocks B4; B1 body compatible (uses guarded accessors) |
 | **A*** | Track A | GDN mixer kernels + layer-shape + integration (A1-A8) | ⏸️ | A8 needs B6 |
 
 ## 5. Overall progress
 
 ```
-Intern B (mine):   B1 ▓▓▓▓▓░░░░░  50%  (B1 dev-done-untested; B2-B6 pending/blocked)
-Gating (Lead/A):   L0/L1/#70      0%   (none landed yet)
-Week-1 goal:       1 layer E2E    0%   (needs B1-B6 + A6-A8 + L0/L1)
+Intern B (mine):   B1 ▓▓▓▓▓▓░░░░  ~35%  (B1 dev-done-untested; B4 dev-done-untested; B2/B3/B6 pending; B5 blocked)
+Gating (Lead/upstream):  L1/#70/PR75  100% landed  (L0 + #68 still open)
+Week-1 goal:       1 layer E2E    ~10%  (needs B2/B3/B5/B6 + A6-A8 + L0)
 ```
 
-**My-track estimate: ~20% of my week-1 scope is demonstrably done (B1 body +
-PyTorch golden verified numerically); ~80% is blocked on Lead's L1/#70 (so my
-code can compile) and L0 (so B5 works) and on Track-A integration.**
+**My-track status after PR #75 sync:**
+- **B1** (RmsNorm): body written + fork-synced; PyTorch golden cross-checked (max_abs 4.768e-7); **GPU run blocked** (no nvcc/GPU locally).
+- **B4** (GateUpSwiGLU): **PR #75 already wired the golden** to the shipped `GateUpSwiGLUBody` (now BF16-capable). Just run `./scripts/kdev.sh gateup_swiglu` on the node. Body exists, golden exists — dev-done-untested.
+- **B2/B3**: not started. B3 (`DenseGemm`) may be partly covered by reusing the expert FFN's descriptor-driven GEMM, but the `DenseGemm` op id (65) golden is still unwired.
+- **B5**: blocked on issue #68 (unchanged).
+- **B6**: blocked on B3/B4/B5.
 
 Caveat — honest boundary:
-- B1's GPU golden PASS is **not** verified on this machine (no nvcc, no GPU).
-- What IS verified: the PyTorch reference (`ref_rms_norm`) matches the
-  hand-written F32 warp RMSNorm body to ~5e-7 in CPU/oracle cross-checks done
-  in the earlier RMSNorm slice (main branch `clients/qwen36/`).
-- The C++ `.tapidgold` runner (`tests/qwen27b_kernel_test.cu`) is reported
-  compile-verified by the upstream README (nvcc 12.3 in Docker), but I have not
+- B1/B4 GPU golden PASS are **not** verified on this machine (no nvcc, no GPU).
+- What IS verified locally: PyTorch golden generation works; `ref_rms_norm` ==
+  `torch.nn.functional.rms_norm` (max_abs 0) and == main CPU oracle (max_abs 4.768e-7).
+- PR #75's changes (including the L1 config, WorkerOP table cap, BF16 FFN) are
+  reported GPU-verified green on an A100 by the upstream PR, but I have not
   reproduced that here.
 
 ## 6. Dependency graph (mermaid) with status
@@ -102,27 +119,24 @@ flowchart LR
     classDef todo fill:#ffcdd2,stroke:#c62828,color:#b71c1c
     classDef lead fill:#fff59d,stroke:#f9a825,color:#e65100
 
-    L0["L0 issue #68<br/>ctx.in(1) at stage>0<br/>(Lead)"]:::lead
-    L1["L1 config.cuh<br/>TOKEN_COL_CAP→17408 etc<br/>(Lead)"]:::lead
-    I70["#70 worker_op.cuh<br/>+&lt;cstdio&gt;<br/>(Lead)"]:::lead
+    L0["L0 issue #68<br/>ctx.in(1) at stage>0<br/>(Lead, OPEN)"]:::lead
+    L1["L1 config.cuh<br/>TOKEN_COL_CAP→17408 etc<br/>DONE (PR#75)"]:::done
+    I70["#70 worker_op.cuh<br/>+&lt;cstdio&gt;<br/>DONE (PR#75)"]:::done
+    PR75["PR#75 multi-dtype<br/>void* TileCtx + BF16 FFN<br/>+ gateup golden DONE"]:::done
 
-    B1["B1 RmsNorm<br/>body + golden diff"]:::dev
+    B1["B1 RmsNorm<br/>body+golden, GPU-blocked"]:::dev
     B2["B2 weight stub<br/>~100 lines test-only"]:::todo
     B3["B3 DenseGemm<br/>descriptor-driven"]:::todo
-    B4["B4 GateUpSwiGLU<br/>reuse expert_ffn body"]:::todo
-    B5["B5 DownAccum<br/>down + residual"]:::wait
+    B4["B4 GateUpSwiGLU<br/>golden wired by PR#75<br/>run kdev.sh"]:::dev
+    B5["B5 DownAccum<br/>down+residual"]:::wait
     B6["B6 Mlp SOP<br/>norm+gate/up+down"]:::wait
 
     A8["A8 layer integration<br/>feed→run→gather<br/>(Track A)"]:::wait
     GOAL["Week-1 goal<br/>1 layer matches PyTorch"]:::todo
 
     L1 -.compiles.-> B1
-    L1 -.compiles.-> B2
-    L1 -.compiles.-> B3
-    L1 -.compiles.-> B4
-    L1 -.compiles.-> B5
-    L1 -.compiles.-> B6
     I70 -.compiles.-> B1
+    PR75 -.unblocks.-> B4
 
     B1 --> B6
     B2 --> B3
@@ -135,8 +149,8 @@ flowchart LR
     A8 --> GOAL
 ```
 
-Legend: solid arrow = hard data/compile dependency; dashed = compile-time gate;
-`==>` = hard block (B5 cannot work without L0).
+Legend: solid arrow = hard data/compile dependency; dashed = compile-time gate (now satisfied);
+`==>` = hard block (B5 cannot work without L0). Green = done; orange = dev-done-untested; grey = waiting-on-prereq; red = not started.
 
 ## 7. Honest local execution boundary (this machine)
 
