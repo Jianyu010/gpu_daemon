@@ -82,7 +82,7 @@ SETFLAGS_none  :=
 
 # vpath lets one pattern rule per set cover every source directory. Basenames are
 # unique across these directories; a collision would silently build the wrong file.
-vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid tests tests/phase5a_step6p5_kernels tests/qwen27b_ops
+vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid tests tests/phase5a_step6p5_kernels tests/qwen27b_ops tests/qwen27b_sops
 vpath %.cpp $(SRC_DIR)
 
 # setobj: source list -> object paths inside a set's directory.
@@ -186,7 +186,12 @@ PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET := $(BUILD_DIR)/phase5b_step1_model_forma
 QWEN27B_KERNEL_SRCS := $(wildcard tests/qwen27b_ops/*.cu)
 QWEN27B_KERNEL_TEST_TARGET := $(BUILD_DIR)/qwen27b_kernel_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test test-phase5a-step6p5-source-contracts
+# Registered-SOP acceptance runner (./scripts/sdev.sh). Drop a SOP TU into
+# tests/qwen27b_sops/ and it is picked up by this wildcard — no Makefile edit.
+QWEN27B_SOP_SRCS := $(wildcard tests/qwen27b_sops/*.cu)
+SOP_GATE_TEST_TARGET := $(BUILD_DIR)/sop_gate_test
+
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test test-phase5a-step6p5-source-contracts
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -208,9 +213,13 @@ sdk-test: $(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET) $(SDK_DROPIN_WORKEROP_TEST_TARGE
 phase5a-step6p5-test: $(STEP6P5_TEST_TARGET)
 phase5b-step1-model-format-test: $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET)
 qwen27b-kernel-test: $(QWEN27B_KERNEL_TEST_TARGET)
+sop-gate-test: $(SOP_GATE_TEST_TARGET)
 
+# The developer SOP directory inherits the same public-header-only boundary as
+# every other drop-in surface: a SOP TU that reaches into the scheduler is a
+# gate failure, not a review comment.
 sdk-boundary-lint:
-	bash tests/sdk_boundary_lint.sh
+	bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_sops
 
 test-phase5a-step4p5-source-contracts:
 	bash tests/phase5a_step4p5_source_contracts.sh
@@ -248,6 +257,12 @@ $(eval $(call LINK_SET,trace,$(PIPELINE_TEST_TARGET),\
 SOP_TEST_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
 $(eval $(call LINK_SET,trace,$(SOP_TEST_TARGET),\
     $(call setobj,trace,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test.cu tests/sop_test_sops.cu)))
+
+# Registered-SOP acceptance runner. Same lib/flag set as sop_test (no builtins, so
+# the registrar path is the only source of SOPs) plus the Step-3 gate SOPs — which
+# is what lets a case row reuse an existing gate — plus every developer SOP TU.
+$(eval $(call LINK_SET,trace,$(SOP_GATE_TEST_TARGET),\
+    $(call setobj,trace,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(QWEN27B_SOP_SRCS))))
 
 $(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/registries.cu $(SRC_DIR)/kernels/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@

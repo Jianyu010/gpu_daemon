@@ -23,12 +23,31 @@
 #include "buffer_types.cuh"
 #include "auxiliary.cuh"
 #include "func_registry.cuh"
+#include "kernels/expert_ffn.cuh"   // EXPERT_FFN_MAX_SMEM_BYTES — the production reservation
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/golden_loader.cuh"
 
 using namespace tapid_golden;
+
+// Dynamic shared memory reserved for a body under test.
+//
+// This MUST be what omni_entry reserves (src/device_agent.cu), not the device
+// maximum. Two reasons, and the second one cost an afternoon:
+//
+//   1. Faithfulness. A body that fits the bench but not the persistent launch
+//      passes here and fails in the engine. Reserving the same amount means
+//      "passes kdev.sh" implies "has the shared memory it will actually get".
+//   2. The cap is not free space. The default per-block limit on sm_80 is 49152
+//      bytes and it covers static + dynamic. Requesting `48 * 1024` dynamic — as
+//      this file used to — leaves ZERO room for static __shared__, and this
+//      binary links kernels that have some (src/kernels/gemm.cu holds 16 KB in
+//      sA/sB, reachable from the indirect call through g_worker_fn_table under
+//      -rdc=true). The launch then fails with cudaErrorInvalidValue, the kernel
+//      never runs, and the memset-zero output is compared against the golden:
+//      every case reports "got 0, want <golden>" with no other diagnostic.
+static constexpr uint32_t kDefaultSmemBytes = (uint32_t)EXPERT_FFN_MAX_SMEM_BYTES;
 
 // ---------------------------------------------------------------------
 // Kernel table — the ONLY thing you edit to add a kernel.
@@ -53,6 +72,11 @@ struct KernelSpec {
     const char* out_name;
     float       atol;
     float       rtol;
+    // Dynamic shared memory this body needs. LEAVE IT OFF unless your body needs
+    // more than the persistent launch reserves — 0 means kDefaultSmemBytes, which
+    // is exactly what omni_entry gives you at runtime. A value above the device
+    // limit is refused before the launch instead of silently producing zeros.
+    uint32_t    smem_bytes;
 };
 
 static const KernelSpec kKernels[] = {
@@ -71,8 +95,12 @@ static const KernelSpec kKernels[] = {
     // [K,N] row-major, which is the layout the body indexes. No dev kernel needed.
     {"gateup_swiglu", FuncType::GateUpSwiGLU, 1, 2,
      {"x", nullptr}, {"wg_kmajor", "wu_kmajor", nullptr}, "expected", 1e-4f, 1e-4f},
-    // Residual carrier: in(1) is the SOP source. BLOCKED on
-    // issue #68 (https://github.com/Jianyu010/gpu_daemon/issues/68) -- do not uncomment until that lands.
+    // Residual carrier: in(1) is the SOP source. Issue #68 is FIXED (348e688 --
+    // JobIssuer stamps the SOP source as in[1] for bodies declaring n_inputs=2),
+    // and the golden now carries the `residual` tensor this row binds. Still
+    // commented only because no DownAccum body is registered yet: uncomment it
+    // together with the TU that implements qwen27b::op::DownAccum, or this row
+    // reports NOT REGISTERED.
     // {"down_accum", qwen27b::op::DownAccum, 2, 1,
     //  {"h", "residual"}, {"wd_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
 
@@ -91,13 +119,19 @@ static constexpr int kNumKernels = (int)(sizeof(kKernels) / sizeof(kKernels[0]))
 // kernel test must fail for kernel reasons only.
 // ---------------------------------------------------------------------
 
+// `witness` is a 2-slot device array: [0] = body-ok flag (seeded to 1 on the
+// host), [1] = blocks that actually reached the body. Slot 1 exists because slot
+// 0 alone cannot tell "every body returned true" from "no thread ever ran" — the
+// host seeds it to 1, so a kernel that never launches leaves it looking healthy.
+enum : int { WITNESS_OK = 0, WITNESS_BLOCKS_RAN = 1, WITNESS_SLOTS = 2 };
+
 __global__ void RunBodyKernel(FuncType op,
                               const float* in0, const float* in1,
                               const float* wt0, const float* wt1, const float* wt2,
                               float* out,
                               uint32_t M, uint32_t K, uint32_t N,
                               uint8_t n_in, uint8_t n_wt,
-                              uint32_t* ok_flag)
+                              uint32_t* witness)
 {
     const ThreadLayout t = LinearThreadLayout();
 
@@ -107,6 +141,7 @@ __global__ void RunBodyKernel(FuncType op,
     const uint32_t row_beg = rt * (uint32_t)ROW_DIM_PER_BLOCK;
     const uint32_t col_beg = ct * (uint32_t)COL_DIM_PER_BLOCK;
     if (row_beg >= M || col_beg >= N) return;
+    if (t.linear_id == 0u) atomicAdd(&witness[WITNESS_BLOCKS_RAN], 1u);
 
     tapid::TileCtx ctx{};
     ctx.row_beg = row_beg;
@@ -131,10 +166,10 @@ __global__ void RunBodyKernel(FuncType op,
 
     tapid::WorkerBodyFn body = WorkerBodyFor(op);
     if (body == nullptr) {
-        if (t.linear_id == 0u && blockIdx.x == 0u) *ok_flag = 0u;
+        if (t.linear_id == 0u && blockIdx.x == 0u) witness[WITNESS_OK] = 0u;
         return;
     }
-    if (!body(ctx) && t.linear_id == 0u) *ok_flag = 0u;
+    if (!body(ctx) && t.linear_id == 0u) witness[WITNESS_OK] = 0u;
 }
 
 // ---------------------------------------------------------------------
@@ -186,30 +221,77 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
         cudaMemset(d_out, 0, expected.numel() * sizeof(float));
     }
 
-    uint32_t* d_ok = nullptr;
-    cudaMalloc(&d_ok, sizeof(uint32_t));
-    const uint32_t one = 1u;
-    cudaMemcpy(d_ok, &one, sizeof(uint32_t), cudaMemcpyHostToDevice);
+    uint32_t* d_witness = nullptr;
+    cudaMalloc(&d_witness, WITNESS_SLOTS * sizeof(uint32_t));
+    const uint32_t witness_seed[WITNESS_SLOTS] = {1u, 0u};   // ok=1 (bodies clear it), blocks_ran=0
+    cudaMemcpy(d_witness, witness_seed, sizeof(witness_seed), cudaMemcpyHostToDevice);
 
     const uint32_t tiles_per_row = (N + COL_DIM_PER_BLOCK - 1u) / COL_DIM_PER_BLOCK;
     const uint32_t tiles_per_col = (M + ROW_DIM_PER_BLOCK - 1u) / ROW_DIM_PER_BLOCK;
     const dim3 grid(tiles_per_row * tiles_per_col);
     const dim3 block(ROW_DIM_PER_BLOCK / ROW_DIM_PER_THREAD,
                      COL_DIM_PER_BLOCK / COL_DIM_PER_THREAD);
+    const uint32_t smem = (spec.smem_bytes != 0u) ? spec.smem_bytes : kDefaultSmemBytes;
 
-    RunBodyKernel<<<grid, block, 48 * 1024>>>(
+    // Preflight the reservation against the device. The per-block limit covers
+    // static + dynamic, so this is a lower bound on what will be accepted, not an
+    // exact predicate — but it catches the "asked for the whole cap" mistake with
+    // a message instead of a wrong answer.
+    int smem_limit = 0;
+    cudaDeviceGetAttribute(&smem_limit, cudaDevAttrMaxSharedMemoryPerBlock, 0);
+    if (smem_limit > 0 && (int)smem > smem_limit) {
+        std::printf("  [FAIL] %-18s needs %u B dynamic shared memory; device allows %d B "
+                    "per block (static + dynamic).\n"
+                    "         The persistent launch reserves %u B — a body that needs more\n"
+                    "         than that cannot run in the engine either.\n",
+                    spec.golden, smem, smem_limit, kDefaultSmemBytes);
+        for (float* p : to_free) cudaFree(p);
+        cudaFree(d_out);
+        cudaFree(d_witness);
+        return false;
+    }
+
+    RunBodyKernel<<<grid, block, smem>>>(
         spec.op, d_in[0], d_in[1], d_wt[0], d_wt[1], d_wt[2], d_out,
-        M, K, N, spec.n_in, spec.n_wt, d_ok);
+        M, K, N, spec.n_in, spec.n_wt, d_witness);
+
+    // MUST come before the sync. A launch-CONFIGURATION error (shared memory over
+    // the limit, bad block dim, no kernel image for this arch) is returned by the
+    // launch itself and is NOT reported by cudaDeviceSynchronize — that call only
+    // surfaces errors from kernels that actually started. Without this check the
+    // kernel silently never runs and the memset-zero output goes straight to the
+    // golden diff as "got 0, want <golden>".
+    cudaError_t launch_err = cudaGetLastError();
+    if (launch_err != cudaSuccess) {
+        std::printf("  [FAIL] %-18s LAUNCH FAILED: %s\n"
+                    "         grid=%u block=%ux%u smem=%u B — the kernel never ran, so any\n"
+                    "         value comparison below would just be reading the zeroed output.\n",
+                    spec.golden, cudaGetErrorString(launch_err),
+                    grid.x, block.x, block.y, smem);
+        for (float* p : to_free) cudaFree(p);
+        cudaFree(d_out);
+        cudaFree(d_witness);
+        return false;
+    }
 
     cudaError_t err = cudaDeviceSynchronize();
     bool pass = true;
+    uint32_t witness[WITNESS_SLOTS] = {0u, 0u};
+    if (err == cudaSuccess) {
+        cudaMemcpy(witness, d_witness, sizeof(witness), cudaMemcpyDeviceToHost);
+    }
     if (err != cudaSuccess) {
         std::printf("  [FAIL] %-18s CUDA error: %s\n", spec.golden, cudaGetErrorString(err));
         pass = false;
+    } else if (witness[WITNESS_BLOCKS_RAN] != grid.x) {
+        // Launched, returned clean, but not every tile reached the body. Naming this
+        // separately keeps a coverage hole from arriving as a value mismatch.
+        std::printf("  [FAIL] %-18s only %u of %u blocks reached the body "
+                    "(tile guard rejected the rest; M=%u N=%u)\n",
+                    spec.golden, witness[WITNESS_BLOCKS_RAN], grid.x, M, N);
+        pass = false;
     } else {
-        uint32_t ok = 0;
-        cudaMemcpy(&ok, d_ok, sizeof(uint32_t), cudaMemcpyDeviceToHost);
-        if (ok == 0u) {
+        if (witness[WITNESS_OK] == 0u) {
             std::printf("  [FAIL] %-18s body returned false or is NOT REGISTERED "
                         "(check REGISTER_WORKER_OP and the op id)\n", spec.golden);
             pass = false;
@@ -235,7 +317,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
 
     for (float* p : to_free) cudaFree(p);
     cudaFree(d_out);
-    cudaFree(d_ok);
+    cudaFree(d_witness);
     return pass;
 }
 

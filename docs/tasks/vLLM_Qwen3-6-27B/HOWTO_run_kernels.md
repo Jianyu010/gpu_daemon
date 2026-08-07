@@ -1,17 +1,23 @@
 # HOW-TO — write a kernel, run it, compare it to PyTorch
 
-Audience: kernel developers on the Qwen3.6-27B port.
+Audience: kernel and SOP developers on the Qwen3.6-27B port.
 Companion to `WORKPACKAGE_week1_qwen27b.md` (who does what) — this doc is *how*.
 
-**The whole loop is one command:**
+**Two commands. That is the whole scaffold.**
 
 ```bash
-./scripts/kdev.sh rmsnorm
+./scripts/kdev.sh rmsnorm      # does ONE WorkerOP body's math match PyTorch?
+./scripts/sdev.sh gdn          # does my SOP actually run through TAPID?
 ```
 
-That generates goldens if missing, builds, runs on the GPU, diffs your kernel
-against PyTorch, and prints a per-kernel PASS/FAIL with the max absolute and
-relative error. Nothing else to remember.
+Each generates what it needs, builds, runs on the GPU, and prints PASS/FAIL.
+They answer different questions and neither substitutes for the other — see
+[§10](#10-which-test-answers-which-question) if you only read one section.
+
+Everything you add is a **drop-in**. A kernel is a new `.cu` in
+`tests/qwen27b_ops/`; a SOP is a new `.cu` in `tests/qwen27b_sops/`; a golden is
+a new `.py` in `python/tapid/phase5b/cases_dev/`. All three are picked up by
+glob. You never edit a shared registry, and you never edit TAPID core.
 
 ---
 
@@ -37,6 +43,16 @@ qwen27b_kernel_test  (goldens: golden/tiny)
 
 ALL PASS  1 passed, 0 failed, 0 skipped
 ```
+
+If you will be writing SOPs too, do the same for the other loop (needs 4 GPUs):
+
+```bash
+./scripts/sdev.sh example
+```
+
+Both templates are deliberately trivial and already green. Getting them green
+first means every later failure is yours, which is the whole point of having
+them.
 
 ---
 
@@ -135,17 +151,77 @@ derived from the golden — nothing to keep in sync by hand.
 
 ## 3. Where the goldens come from
 
-`python/tapid/phase5b/golden_cases.py` holds a PyTorch reference implementation
-for every kernel. **Those functions are the executable spec.** If your kernel
-disagrees with one, one of the two is wrong, and the argument is settled by
-reading that file — not by reading your kernel.
+A golden is a fixed dataset: **seeded random inputs + weights, and the output
+PyTorch computed from them**, all in one self-describing binary. The GPU never
+computes the expected value — it only runs your kernel over the stored inputs,
+and the runner diffs the result against the stored `expected`. That is why a
+golden diff is a real result and "it looks right" is not.
+
+```
+golden_cases.py            .tapidgold                    kdev.sh
+  ref_rmsnorm(x, w)   ->   x, weight, expected      ->   upload x/weight
+  (the executable spec)    (seeded, committed)           run YOUR body
+                                                         download, diff expected
+```
+
+`python/tapid/phase5b/golden_cases.py` holds the PyTorch reference for every
+kernel the model port needs. **Those functions are the executable spec.** If
+your kernel disagrees with one, one of the two is wrong, and the argument is
+settled by reading that file — not by reading your kernel.
+
+Every draw is seeded, so regenerating on any machine must produce byte-identical
+files. If it does not, the goldens have stopped being a fixed dataset and any
+pass is meaningless. `test_generation_is_deterministic` guards this.
 
 Regenerate any time:
 
 ```bash
 python scripts/gen_golden.py --out golden          # tiny tier
 python scripts/gen_golden.py --tier real --out golden   # real 27B widths
+python scripts/gen_golden.py --list                # what exists
 ```
+
+### 3.1 Adding a golden for YOUR kernel
+
+You do **not** edit `golden_cases.py`. That file is the model port's own set,
+not a registry everyone touches. Drop a module in
+`python/tapid/phase5b/cases_dev/` and it is discovered:
+
+```python
+# python/tapid/phase5b/cases_dev/my_kernel.py
+import torch
+from ..golden import randn
+
+def ref_my_kernel(x, weight):
+    """THE EXECUTABLE SPEC. Clearest, not fastest."""
+    return x.float() * weight.float()
+
+def case_my_kernel(d):
+    x = randn((d["rows"], d["hidden"]), seed=4242)   # seeded, ALWAYS
+    w = randn((d["hidden"],), seed=4243)
+    return {"x": x, "weight": w, "expected": ref_my_kernel(x, w)}
+
+CASES = {"my_kernel": case_my_kernel}
+```
+
+```bash
+python scripts/gen_golden.py --case my_kernel
+./scripts/kdev.sh my_kernel
+```
+
+Copy `cases_dev/example_dev_case.py` — it documents the full module contract.
+Three rules the discovery enforces for you, loudly:
+
+- **Derive every shape from `d`.** Hardcode a size and your case only works on
+  one tier. Need a dimension the tiers do not carry? Declare `EXTRA_DIMS`.
+  *Adding* a dim is supported; *changing* one is an error — other cases depend
+  on it.
+- **Seed every draw** via `golden.randn` / `golden.seeded`.
+- **Names are owned.** A dev case that collides with a shipped case, or with
+  another dev module, is a hard error naming both sides. Nobody silently
+  shadows `rmsnorm`.
+
+An out-of-tree module works too: `--module my.dotted.path`.
 
 Two tiers:
 
@@ -196,9 +272,11 @@ produces plausible-but-wrong output. The golden carries the dropped-residual
 result as a separate tensor so the runner names this failure directly instead of
 leaving it to review.
 
-**These two kernels are BLOCKED** until the core change in
-issue #68 (https://github.com/Jianyu010/gpu_daemon/issues/68) lands: today `ctx.in(1)` is `nullptr` at any
-stage > 0. Every other kernel is unblocked. Do not build a workaround.
+These two were blocked on issue
+[#68](https://github.com/Jianyu010/gpu_daemon/issues/68) — `ctx.in(1)` used to
+be `nullptr` at any stage > 0. **That landed** (348e688): `JobIssuer` stamps the
+SOP source as `in[1]` for any body declaring `n_inputs = 2`, and `sop_test`
+Gate R covers it. Both kernels are unblocked; they just need bodies written.
 
 ---
 
@@ -256,10 +334,13 @@ and ignored by the FFN bodies — do not rely on it.
 
 ## 7. Rules that will get your PR bounced
 
-1. **Public headers only.** Kernel TUs include `tapid/*.cuh` and
-   `models/qwen27b_contract.cuh`. Never `host_scheduler.cuh`,
+1. **Public headers only.** Kernel TUs (`tests/qwen27b_ops/`) and SOP TUs
+   (`tests/qwen27b_sops/`) include `tapid/*.cuh`, `models/qwen27b_contract.cuh`,
+   and their own companion header. Never `host_scheduler.cuh`,
    `scheduler_daemons.cuh`, `device_agent.cuh`, `workers.cuh`,
-   `data_substrate.cuh`, or `kernels/...`. Check with `make sdk-boundary-lint`.
+   `data_substrate.cuh`, or `kernels/...`. Check with `make sdk-boundary-lint`
+   (`sdev.sh` runs it for you before every build). The lint greps raw file
+   content, so naming a private header **in a comment** trips it too.
 2. **Do not edit TAPID core.** Anything in `src/` or the non-`tapid/` headers is
    off limits. Blocked? Tell the Lead; core goes issue → branch → PR.
 3. **Do not edit the contract header.** Op ids and descriptors are frozen and
@@ -270,12 +351,113 @@ and ignored by the FFN bodies — do not rely on it.
 
 ---
 
-## 8. Beyond one kernel — running a whole layer
+## 8. SOPs — `./scripts/sdev.sh`
 
-Kernel-level goldens are the day-to-day loop. Once your kernels are green, the
-layer gets assembled through the TAPID facade. That path is Intern A's A6–A8 and
-follows `tests/phase5a_step6p5_full_procedure_test.cu`, which is the worked
-example of the full sequence:
+A WorkerOP is one tile of math. A **SOP is the stage plan** that gets tiles of
+math executed in the right order against the right buffers: how many stages,
+what each runs, what the next stage waits for, how much scratch the whole thing
+needs. `JobIssuer` reads it. You never edit `JobIssuer`.
+
+`kdev.sh` cannot test any of that. It hand-builds a `TileCtx` and calls your body
+directly — deliberately, so a kernel test fails for kernel reasons only. `sdev.sh`
+is the other half: **real daemons, real scheduler, real scratch**.
+
+### 8.1 Add a SOP — three edits
+
+**Edit 1** — copy `tests/qwen27b_sops/example_sop.cu` and its `.cuh`. Glob-built,
+no Makefile change. Public `tapid/*.cuh` headers only; the boundary lint enforces
+it and `sdev.sh` runs the lint before it builds.
+
+```cpp
+SOP MakeGdnSop()
+{
+    SOP s{};
+    s.n_stages   = 3u;
+    s.n_pingpong = 1u;                      // scratch between stages
+    s.n_pinned   = 0u;                      // reserved in 5a; must stay 0
+    s.fetch      = FetchRule::Single;
+    s.fanout     = FanoutRule::SingleSink;
+    s.weight_src = WeightSource::RoutedExpert;
+    s.handler    = JobHandlerMode::WORKER;
+    s.out_pc     = OutputPcPolicy::DefaultNext;
+
+    s.stage[0].func = qwen27b::op::GdnConvSiLU;
+    s.stage[0].dep  = StageDependency::FullBarrier;   // the scan needs ALL rows
+    s.stage[1].func = qwen27b::op::GdnScan;
+    s.stage[1].dep  = StageDependency::RowStripe;
+    s.stage[2].func = qwen27b::op::GdnGateNorm;
+    s.stage[2].dep  = StageDependency::TileLocal;
+    return s;
+}
+```
+
+The five fields that decide behaviour:
+
+| Field | Gets wrong how |
+| --- | --- |
+| `n_stages` | live entries of `stage[]` |
+| `n_pingpong` | scratch blocks claimed. Declared demand is charged against `N_WORK_SLABS` at load; over-declare and `set_program` **rejects the program** — that is the intended failure, not a bug |
+| `stage[i].dep` | what the NEXT stage waits for. Weakest legal value (§5 table). Too strong serializes; too weak races silently |
+| `fetch` / `fanout` | `Single` / `SingleSink` for a plain local chain |
+| `weight_src` | `RoutedExpert` if any stage reads expert weights, else `None` |
+
+**Edit 2** — one row in `kCases[]`, `tests/sop_gate_test.cu`:
+
+```cpp
+SopCase{
+    "gdn", "GDN layer: conv+SiLU -> scan -> gated norm",
+    {qwen27b_sopdev::kGdnNodeKind},          // the pc-program
+    rows, cols, /*expert_hint=*/1u, /*n_rows_submit=*/0u, /*tol=*/1e-4,
+    /*setup=*/nullptr,                        // or a weight-staging lambda
+    UniformInput(TEST_INPUT_VALUE),
+    ElementwiseOracle([](double x){ return /* closed form */; }),
+},
+```
+
+`UniformInput` / `ElementwiseOracle` cover the common shape in one line. A case
+that needs more — row-varying input, a column-reducing oracle — writes its own
+lambdas; see the shipped `ffn` row.
+
+**Edit 3** — `./scripts/sdev.sh gdn`
+
+### 8.2 Testing a SEQUENCE of kernels
+
+Two ways to compose, and they are not the same thing:
+
+**Stages inside one SOP** (`s.n_stages = 3`, one node kind). One scratch set, one
+block claim, stages gated by `stage[i].dep`. **This is what a GDN layer should
+be.**
+
+**SOPs chained in a program** — the case's step list takes several node kinds:
+
+```cpp
+{kGdnConvNode, kGdnScanNode, kGdnGateNode},   // three SOPs, one program
+```
+
+Each publishes a block the next re-fetches. Heavier: use it when the boundary is
+a genuine pipeline stage, not just a stage edge. The shipped `chain` case
+demonstrates this over three SOPs including a `FullBarrier` edge.
+
+### 8.3 First run
+
+```bash
+./scripts/sdev.sh example
+```
+
+`example` is a template SOP that already passes: two stages over a ping-pong
+scratch, `out = 2*in + 5`. Green means daemons, registration, scratch and
+oracle plumbing all work, and any later failure is yours. To watch it catch a
+real error, change the `5.0f` in `example_sop.cu` and re-run.
+
+`sdev.sh` needs `MAX_DEVICES` (4) GPUs — it brings up the real scheduler.
+
+---
+
+## 9. Running a whole layer
+
+Once your SOPs are green, the layer gets assembled through the TAPID facade.
+That path is Intern A's A6–A8 and follows
+`tests/phase5a_step6p5_full_procedure_test.cu`, the worked example:
 
 ```cpp
 HostScheduler scheduler;
@@ -299,25 +481,98 @@ header. Its `README.md` documents the same persona boundary this doc describes.
 
 ---
 
-## 9. Status of this document
+## 10. Which test answers which question
 
-**Compilation is verified** (nvcc 12.3, `-arch=sm_80 -rdc=true`, in
-`nvidia/cuda:12.3.1-devel-ubuntu22.04`): both kernel TUs compile, the full
-`qwen27b-kernel-test` target builds and links, `--list` works without a GPU, and
-a GPU-less run exits 2 with a clean FATAL rather than crashing. Golden generation
-is verified too — the C++ loader parses what Python writes, and a C++ RMSNorm
-matches the PyTorch golden to 4.8e-7.
+Four levels. Each catches what the one below cannot. Green at one level says
+nothing about the level above it.
 
-**Nothing has run on a GPU.** That is still the open item.
+| Level | Command | Proves | Blind to |
+| --- | --- | --- | --- |
+| Body math | `kdev.sh <kernel>` | your tile math vs PyTorch | everything scheduler-side |
+| One SOP | `sdev.sh <case>` | `SopFor`, per-stage extents, scratch claim/release, stage dep edges, weight stamping, terminal publish | multi-SOP handoff |
+| SOP sequence | `sdev.sh <case>`, multi-kind step list | pc-program advance, block handoff between SOPs | model assembly |
+| Whole layer | `phase5a_step6p5_full_procedure_test` | `load_model` / `feed` / `gather` through the facade | — |
 
-Note issue [#70](https://github.com/Jianyu010/gpu_daemon/issues/70): a minimal
-SDK-only TU currently fails to compile because `tapid/worker_op.cuh` uses
-`printf` without including `<cstdio>`. Until that lands, add `#include <cstdio>`
-at the top of your kernel TU.
+**What `kdev.sh` does NOT cover, concretely.** It crosses exactly one real seam —
+the `WorkerBodyFor` registry lookup — and hand-builds everything else. So it
+never exercises `WorkerDescFor` (**your `KernelDescriptor` is never read**),
+`BuildTileCtx`, `ApplyDimRule` (K/N come from the golden's shapes, not from your
+`dim_rule`), the dtype tags, or `emit_row`. A kernel can be green in `kdev.sh`
+and wrong in the engine because its `dim_rule` is wrong. `sdev.sh` is what
+catches that.
 
-**First task on the node: run `./scripts/kdev.sh example_scale` and fix whatever
-breaks.** Until that is green, this doc is a proposal, not a procedure.
+---
 
-Also note: the contract header's `static_assert`s fail until the Lead's
-`config.cuh` change lands (`TOKEN_COL_CAP` 8192 → 17408, `N_ROWS_BUFFER` 8192 →
-1024). That is an intentional tripwire, not breakage.
+## 11. GDN — known gaps
+
+`gdn_conv_silu` and `gdn_gate_norm` have working analytic goldens. The scan is
+the one with history:
+
+**`gdn_scan` has no analytic reference and never will.** The recurrence's decay
+parameterization, beta/delta-rule form, and chunking boundaries are specific to
+this Qwen release; a plausible-but-wrong reimplementation would *certify a wrong
+kernel*. The golden is therefore **captured** from the real
+`Qwen3_5GatedDeltaNet` — `python/tapid/phase5b/golden_gdn.py` constructs the
+module at fixture widths, drives it with a seeded input, and records what the
+module's own scan function was handed and what it returned.
+
+```bash
+python scripts/gen_golden.py --tier tiny --gdn-from-transformers
+```
+
+It is opt-in (`HF_BACKED`) so the default sweep still runs with only torch
+installed. The emitted case carries `transformers_version` so a golden whose
+reference moved is identifiable without re-running the capture. The capture
+refuses to run through flash-linear-attention's fused kernel — that path is
+GPU-only and not byte-reproducible.
+
+Two things to know before writing the scan body:
+
+- **Arity.** The scan consumes five operands (q, k, v, g, beta) but
+  `MAX_JOB_INPUTS` is **2**. The golden ships both raw tensors and packed forms
+  (`qkv_packed`, `g_beta`) so the kernel is writable today; a cleaner binding is
+  a core ABI question for the Lead, not a workaround to invent.
+- **q/k are captured post-`repeat_interleave`**, so all of q/k/v are `v_heads`
+  wide. That is what the scan actually consumes, and it is *not* the conv
+  stage's narrower `mixed_qkv`.
+
+- **`GdnConvSiLU` declares `FullBarrier`** and that is not conservatism: the scan
+  is sequential over sequence positions and `StageDependency` has no "all
+  previous rows" value. `RowStripe` only gates on all *columns* of the consumer's
+  own row.
+
+---
+
+## 12. Status of this document
+
+**Verified:** golden generation and the full Python suite (55 tests) pass
+locally, including byte-reproducibility of every case and of the GDN capture.
+Both CUDA targets compile clean in `nvidia/cuda:12.3.1-devel-ubuntu22.04`
+(nvcc 12.3, `-arch=sm_80 -rdc=true`); `--list` and the no-GPU skip paths run.
+
+**Not verified: nothing in §8 has run on a GPU.** The four `sdev.sh` cases need
+4 GPUs. Same for the `kdev.sh` fix described below.
+
+Resolved since the first draft:
+
+- The `config.cuh` tripwire has **landed** (`TOKEN_COL_CAP` 17408,
+  `N_ROWS_BUFFER` 1024). The contract header's `static_assert`s pass.
+- Issue [#70](https://github.com/Jianyu010/gpu_daemon/issues/70) (missing
+  `<cstdio>` in `tapid/worker_op.cuh`) is **fixed**. No workaround needed.
+- `kdev.sh` used to report **every** kernel as `got 0, want <golden>`. It
+  reserved the whole 48 KB shared-memory cap, so the launch was rejected and the
+  kernel never ran — and nothing checked `cudaGetLastError()`, so the zeroed
+  output went straight to the diff. Fixed: the runner now reserves what the
+  persistent launch reserves, checks the launch, and counts blocks that reached
+  the body. If you see all-zero output again, it will now say why.
+- `down_accum`'s committed golden was missing the `residual` tensor its own
+  `kKernels[]` row binds. Regenerated. (`GoldenCase::at` **aborts** on a missing
+  tensor, so that would have been a hard crash the day #68 landed.)
+
+- Issue [#68](https://github.com/Jianyu010/gpu_daemon/issues/68) (the residual
+  carrier — `ctx.in(1)` was `nullptr` at any stage > 0) is **fixed** (348e688):
+  `JobIssuer` now stamps the SOP source as `in[1]` for bodies that declare
+  `n_inputs = 2`. `sop_test` Gate R covers it. `DownAccum` / `OutProjAccum` are
+  unblocked — they are waiting on a body being written, not on core.
+
+Still open: nothing in the scaffold. The remaining work is kernels and SOPs.
