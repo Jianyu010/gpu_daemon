@@ -121,14 +121,35 @@ __device__ bool SopJobDecoder(
     }
 }
 
-__device__ float* ResolveExpertWeightById(const uint32_t expert_id, uint16_t* out_swap_slot)
+// Weight element size (issue #71). Now a lookup: the local expert map carries the dtype its
+// matrices are stored in. One call site for the size means adding a dtype is a loader change,
+// not an audit of every pointer expression below. The swap pool shares the local pool's dtype
+// -- a migrated expert is a copy of a peer's matrix, so a divergence there would mean the two
+// devices disagree about the weight format, which the deployment does not allow.
+__device__ __forceinline__ DType WeightDType()
+{
+    return (d_config.local_eml != nullptr) ? d_config.local_eml->dtype : DType::F32;
+}
+__device__ __forceinline__ uint32_t WeightElemBytes()
+{
+    return DTypeBytes(WeightDType());
+}
+
+// Returns an UNTYPED weight head (#71): the two maps below store their offsets in DIFFERENT
+// units, and that difference is invisible once both are float* arithmetic.
+//   ExpertMapLocal.offsets[]  -- ELEMENTS (was `em->matrices + offsets[i]`, float* arithmetic)
+//   SwapExpertMap.slot.offset -- BYTES    (was already an explicit char* cast)
+// Only the element-unit one scales with the weight dtype. Getting this wrong is quieter than
+// the peer-slab case: a BF16 expert head lands at twice its true offset and the job computes
+// on another expert's weights, with no fault anywhere.
+__device__ void* ResolveExpertWeightById(const uint32_t expert_id, uint16_t* out_swap_slot)
 {
     *out_swap_slot = JOB_WEIGHT_SWAP_NONE;
     ExpertMapLocal* em = d_config.local_eml;
     #pragma unroll
     for (int i = 0; i < N_LOCAL_EXPERT_PER_DEVICE; i++) {
         if (em->ids[i] == expert_id) {
-            return em->matrices + em->offsets[i];
+            return (char*)em->matrices + (uint64_t)em->offsets[i] * WeightElemBytes();
         }
     }
 
@@ -138,7 +159,7 @@ __device__ float* ResolveExpertWeightById(const uint32_t expert_id, uint16_t* ou
             sem->slots[i].id == expert_id) {
             sem->slots[i].n_act_job.fetch_add(1u, cuda::memory_order_relaxed);
             *out_swap_slot = (uint16_t)i;
-            return (float*)((char*)sem->matrices + sem->slots[i].offset);
+            return (char*)sem->matrices + sem->slots[i].offset;   // already a byte offset
         }
     }
     return nullptr;
@@ -351,6 +372,7 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     to->expert_id      = ti->expert_id;
     to->token_col_n    = EXPERT_DIM_1;
     to->token_row_n    = ti->token_row_n;
+    to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->func_type      = ti->func_type;
     to->directive_type = ti->directive_type;
     to->request_id     = ti->request_id;
@@ -660,6 +682,7 @@ __device__ void InitRemoteOutBuffer(DataBlock* ti, DataBlock* to, uint32_t pc_ou
     to->expert_id      = ti->expert_id;
     to->token_col_n    = EXPERT_DIM_1;
     to->token_row_n    = ti->token_row_n;
+    to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->func_type      = ti->func_type;
     to->directive_type = ti->directive_type;
     to->request_id     = ti->request_id;
@@ -1476,7 +1499,7 @@ __device__ bool ClaimScratchFromReserved(
         if (blk == nullptr || blk == source || blk == sink) continue;
         rs.role[i]   = (uint8_t)ReservedRole::Scratch;
         rs.active[i] = 1u;
-        scratch_mats[found++] = blk->matrix;
+        scratch_mats[found++] = static_cast<float*>(blk->matrix);
     }
     if (found < n_scratch) {
         for (uint32_t i = 0; i < rs.n; i++) {
@@ -2449,6 +2472,29 @@ __device__ void JobIssuer()
                     j.expert        = this_buffer_out->expert_id;
                     j.func_type     = pipeline_snapshot.stages[stage].func;
                     j.directive_type = pipeline_snapshot.stages[stage].directive;
+                    // Issue #71 step 4: dtype reaches the body from here. Activations take the
+                    // stage's code (one width for in and out -- emit_row refuses a converting
+                    // hop); weights take the pool's, so BF16 weights with FP32 activations is
+                    // expressible, which is the pairing the Qwen port actually wants.
+                    // Issue #71: the INPUT BLOCK is the authority for what it holds; the
+                    // stage only declares what it wants. They must agree -- a stage declared
+                    // BF16 over a block written FP32 would otherwise read every row at half
+                    // stride and produce plausible garbage. The sink is stamped below with
+                    // what this stage produces, so the next stage inherits a true dtype
+                    // rather than a declared one.
+                    const DType stage_dt = StageDType(pipeline_snapshot.stages[stage]);
+                    const DType src_dt   = (this_buffer_in != nullptr)
+                                               ? this_buffer_in->dtype : stage_dt;
+                    if (src_dt != stage_dt) {
+                        printf("[gpu%u] stage %u declares dtype %u but its source block holds %u\n",
+                               d_config.self_device_id, (uint32_t)stage,
+                               (unsigned)stage_dt, (unsigned)src_dt);
+                        failed = 1;
+                    }
+                    j.in_dtype      = src_dt;
+                    j.out_dtype     = stage_dt;
+                    j.wt_dtype      = WeightDType();
+                    if (this_buffer_out != nullptr) this_buffer_out->dtype = stage_dt;
                     j.accumulate    = 0u;
                     j.stage_idx     = (uint8_t)stage;
 
@@ -2538,7 +2584,7 @@ __device__ void JobIssuer()
 	                        failed = 1;
 	                    } else if (needed_weights > 0u) {
 	                        uint16_t swap_slot = JOB_WEIGHT_SWAP_NONE;
-	                        float* expert_head = ResolveExpertWeightById(j.expert, &swap_slot);
+	                        void* expert_head = ResolveExpertWeightById(j.expert, &swap_slot);
 	                        if (expert_head == nullptr) {
 	                            printf("[gpu%u] expert %u not found while stamping WorkerOP %u weights\n",
 	                                   d_config.self_device_id, j.expert, (uint32_t)j.func_type);
@@ -2548,11 +2594,16 @@ __device__ void JobIssuer()
 	                                wdesc, pipeline_snapshot.stages[stage],
 	                                this_buffer_out->token_row_n);
 	                            j.weight_swap_slot = swap_slot;
+	                            // stride_elems is in ELEMENTS (WorkerWeightStrideElements), so the
+	                            // byte scale is explicit here (#71 T2). As float* arithmetic this
+	                            // read correctly only because the scale happened to match.
+	                            const uint64_t stride_bytes =
+	                                stride_elems * (uint64_t)WeightElemBytes();
 	                            for (uint32_t wi = 0; wi < needed_weights; wi++) {
-	                                j.wt[wi] = expert_head + wi * stride_elems;
+	                                j.wt[wi] = (char*)expert_head + wi * stride_bytes;
 	                            }
 	                            if (j.func_type == FuncType::Down) {
-	                                j.wt[0] = expert_head + 2u * stride_elems;
+	                                j.wt[0] = (char*)expert_head + 2u * stride_bytes;
 	                            }
 	                        }
 	                    }
@@ -2912,7 +2963,8 @@ __device__ void ScoreBoardWatcher()
                 }
                 __syncthreads();
                 if (ShouldZeroCompletedInput(this_sb)) {
-                    BufferCleaner(this_sb->input->matrix, t);
+                    // Zeroing is dtype-agnostic (zero bits are zero at any width).
+                    BufferCleaner(static_cast<float*>(this_sb->input->matrix), t);
                 }
                 __syncthreads();
                 if (t.linear_id == 0) {

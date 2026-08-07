@@ -1,29 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# grep -E, not ripgrep: rg is not installed on every GPU box, and a contract gate that
+# silently skips is a coverage hole that looks like a pass.
+
 test -f include/tapid/coordination.cuh
 
-rg -q "REGISTER_COORD_TRIGGER" include/tapid/coordination.cuh
-rg -q "REGISTER_REQUEST_OP" include/tapid/coordination.cuh
-rg -q "REGISTER_GRANT_OP" include/tapid/coordination.cuh
-rg -q "REGISTER_COORD_PROTOCOL" include/tapid/coordination.cuh
-rg -q "REGISTER_HOST_SIGNAL" include/tapid/coordination.cuh
-rg -q "CoordUserView" include/tapid/coordination.cuh
-rg -q "HostSignalView" include/tapid/coordination.cuh
+grep -qE "REGISTER_COORD_TRIGGER" include/tapid/coordination.cuh
+grep -qE "REGISTER_REQUEST_OP" include/tapid/coordination.cuh
+grep -qE "REGISTER_GRANT_OP" include/tapid/coordination.cuh
+grep -qE "REGISTER_COORD_PROTOCOL" include/tapid/coordination.cuh
+grep -qE "REGISTER_HOST_SIGNAL" include/tapid/coordination.cuh
+grep -qE "CoordUserView" include/tapid/coordination.cuh
+grep -qE "HostSignalView" include/tapid/coordination.cuh
 
-if rg -n "switch \\(t\\)|switch \\(grant\\.type\\)|switch \\(instr\\.type\\)" src/coordinate_daemons.cu src/device_agent.cu; then
+if grep -nE "switch \\(t\\)|switch \\(grant\\.type\\)|switch \\(instr\\.type\\)" src/coordinate_daemons.cu src/device_agent.cu; then
   echo "Step 5 must dissolve CoordType/host-signal switch dispatch sites" >&2
   exit 1
 fi
 
-rg -q "g_request_ops" src/registries.cu include/coordinate_daemons.cuh
-rg -q "g_grant_ops" src/registries.cu include/coordinate_daemons.cuh
-rg -q "g_coord_proto" src/registries.cu include/coordinate_daemons.cuh
-rg -q "g_coord_triggers" src/registries.cu include/coordinate_daemons.cuh
-rg -q "g_host_signal_handlers" src/registries.cu
+grep -qE "g_request_ops" src/registries.cu include/coordinate_daemons.cuh
+grep -qE "g_grant_ops" src/registries.cu include/coordinate_daemons.cuh
+grep -qE "g_coord_proto" src/registries.cu include/coordinate_daemons.cuh
+grep -qE "g_coord_triggers" src/registries.cu include/coordinate_daemons.cuh
+grep -qE "g_host_signal_handlers" src/registries.cu
 
-rg -q "coord-registry-test" Makefile
-rg -q -- "--case" tests/coord_registry_test.cu
-rg -q "testecho-persistent-lifecycle" tests/coord_registry_test.cu
-rg -q "oneshot-echo-reclaim" tests/coord_registry_test.cu
-rg -q "mixed-runtime-control" tests/coord_registry_test.cu
+grep -qE "coord-registry-test" Makefile
+grep -qE -- "--case" tests/coord_registry_test.cu
+grep -qE "testecho-persistent-lifecycle" tests/coord_registry_test.cu
+grep -qE "oneshot-echo-reclaim" tests/coord_registry_test.cu
+grep -qE "mixed-runtime-control" tests/coord_registry_test.cu

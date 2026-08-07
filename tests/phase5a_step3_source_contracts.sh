@@ -80,8 +80,15 @@ for tu in tests/sop_test_sops.cu src/sops_builtin.cu; do
 done
 
 # --- Job operand ABI + descriptor types landed; ABI stays static-table friendly. ---
-search 'const float\* in\[MAX_JOB_INPUTS\]' include/buffer_types.cuh
-search 'const float\* wt\[MAX_JOB_WEIGHTS\]' include/buffer_types.cuh
+# Operands are UNTYPED as of issue #71: the element type is carried by Job.in_dtype /
+# wt_dtype / out_dtype, not by the pointer. This gate previously pinned `const float*`
+# and correctly failed the change that erased it -- re-pinned here, deliberately, so
+# the next silent retyping still trips.
+search 'const void\*  in\[MAX_JOB_INPUTS\]' include/buffer_types.cuh
+search 'const void\*  wt\[MAX_JOB_WEIGHTS\]' include/buffer_types.cuh
+search 'DType in_dtype' include/buffer_types.cuh
+search 'DType wt_dtype' include/buffer_types.cuh
+search 'DType out_dtype' include/buffer_types.cuh
 search 'transpose_b' include/buffer_types.cuh
 search 'sizeof\(Job\) <= 128' include/buffer_types.cuh
 search 'struct SOP' include/buffer_types.cuh

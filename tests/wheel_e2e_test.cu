@@ -392,7 +392,15 @@ int main(int argc, char** argv) {
         }
         if (gi < (int)MAX_DEVICES) gpu_ids[gi++] = std::atoi(argv[a]);
     }
-    for (; gi < (int)MAX_DEVICES; gi++) gpu_ids[gi] = gi;
+    // Fill unspecified slots with device ids NOT already chosen. `gpu_ids[gi] = gi` looks
+    // equivalent and is, only while the caller passes 0..n-1: `1 2 3` yielded {1,2,3,3}, and
+    // a device cannot peer with itself, so cudaDeviceCanAccessPeer(3,3) returned 0 and the
+    // P2P probe blocked every case behind it while printing perfectly healthy pairs first.
+    for (int next = 0; gi < (int)MAX_DEVICES && next < 4096; next++) {
+        bool used = false;
+        for (int k = 0; k < gi; k++) used = used || (gpu_ids[k] == next);
+        if (!used) gpu_ids[gi++] = next;
+    }
 
     HostScheduler rt;
     if (!rt.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {

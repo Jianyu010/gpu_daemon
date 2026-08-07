@@ -344,18 +344,57 @@ static bool test_peer_decode() {
                 float* expect = reinterpret_cast<float*>(
                     reinterpret_cast<char*>(fake_peer_base) + (uint64_t)dblk * slab_bytes)
                     + (uint64_t)row * col_cap + col;
-                float* got = SubstratePeerRowPtr(fake_peer_base, dblk, row, slab_rows, col_cap, col);
-                if (got != expect) ok = false;
+                void* got = SubstratePeerRowPtr(fake_peer_base, dblk, slab_bytes, row, col_cap, col);
+                if (got != (void*)expect) ok = false;
             }
         }
     }
     // Local resolver arithmetic agrees with the offset form.
     float* base = reinterpret_cast<float*>(0x20000000ull);
     uint64_t off = 3ull * slab_rows * col_cap * sizeof(float);
-    float* lr = SubstrateRowPtr(base, off, 2u, col_cap, 4u);
+    void* lr = SubstrateRowPtr(base, off, 2u, col_cap, 4u);
     float* le = reinterpret_cast<float*>(reinterpret_cast<char*>(base) + off) + 2ull * col_cap + 4u;
-    if (lr != le) ok = false;
+    if (lr != (void*)le) ok = false;
     report("Single-shot peer decode: address from arena-base + arithmetic (no remote read)", ok);
+
+    // Issue #71: the two sizes must stay SEPARATE. slab_bytes is what the allocator cut
+    // (BUFFER_SIZE, always FP32-shaped); elem_bytes scales only the offset INSIDE the slab.
+    // If a 2-byte payload also halved the slab stride, a peer write would land inside a
+    // different DataBlock — the one dtype error that corrupts a whole pool, silently.
+    const uint64_t alloc_slab = (uint64_t)slab_rows * col_cap * sizeof(float);
+    bool eb_ok = true;
+    for (uint32_t elem_bytes : {1u, 2u, 4u}) {
+        for (uint32_t dblk : {0u, 1u, 5u}) {
+            for (uint32_t row : {0u, 3u}) {
+                for (uint32_t col : {0u, 7u}) {
+                    uint64_t disp = (uint64_t)dblk * alloc_slab +      // allocation, dtype-blind
+                                    ((uint64_t)row * col_cap + col) * elem_bytes;  // payload
+                    char* expect = reinterpret_cast<char*>(fake_peer_base) + disp;
+                    void* got = SubstratePeerRowPtr(fake_peer_base, dblk, alloc_slab, row,
+                                                    col_cap, col, elem_bytes);
+                    if (got != (void*)expect) eb_ok = false;
+
+                    uint64_t loff = 3ull * alloc_slab;
+                    char* lexp = reinterpret_cast<char*>(base) + loff +
+                                 ((uint64_t)row * col_cap + col) * elem_bytes;
+                    void* lgot = SubstrateRowPtr(base, loff, row, col_cap, col, elem_bytes);
+                    if (lgot != (void*)lexp) eb_ok = false;
+                }
+            }
+        }
+    }
+    // Slab base is INVARIANT under the payload dtype: same block id, same address, whatever
+    // the elements are. This is the assertion that pins the two sizes apart.
+    if (SubstratePeerRowPtr(fake_peer_base, 5u, alloc_slab, 0u, col_cap, 0u, 2u) !=
+        SubstratePeerRowPtr(fake_peer_base, 5u, alloc_slab, 0u, col_cap, 0u, 4u)) eb_ok = false;
+    // The default argument must stay byte-identical to the explicit FP32 form, or every
+    // pre-dtype call site silently shifts.
+    if (SubstratePeerRowPtr(fake_peer_base, 2u, alloc_slab, 1u, col_cap, 3u) !=
+        SubstratePeerRowPtr(fake_peer_base, 2u, alloc_slab, 1u, col_cap, 3u, 4u)) eb_ok = false;
+    if (SubstrateRowPtr(base, 64u, 1u, col_cap, 3u) !=
+        SubstrateRowPtr(base, 64u, 1u, col_cap, 3u, 4u)) eb_ok = false;
+    report("Peer slab stride is allocation-sized; elem size scales only the in-slab offset (#71)",
+           eb_ok);
     return true;
 }
 
@@ -371,6 +410,64 @@ __global__ void moverow_kernel(DataBlock* dst, const DataBlock* src, const uint3
     }
     if (i >= n) return;
     SubstrateMoveRow(dst, i, src, perm[i]);
+}
+
+// Issue #71: MoveRow must take its element size from the SOURCE BLOCK's dtype, not from a
+// hardcoded 4. A permutation that moved FP32-sized rows out of a BF16 block was the last
+// place in this migration that could silently lie about a width -- it would read at twice
+// the stride, so row r would land carrying row 2r's bytes, and nothing would fault.
+//
+// Payload is compared as raw 16-bit patterns rather than as bf16 values: this asserts the
+// MOVE, not the arithmetic, and a bit pattern makes a half-stride read visibly wrong.
+__global__ void moverow_dtype_kernel(DataBlock* dst, const DataBlock* src,
+                                     const uint32_t* perm, uint32_t n) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    SubstrateMoveRow(dst, i, src, perm[i]);   // no elem_bytes: it must come from src->dtype
+}
+
+static bool test_moverow_dtype() {
+    const uint32_t n = 64, C = 8;              // 8 bf16 elements per row
+    std::vector<uint16_t> h_src(n * C), h_dst(n * C, 0xFFFFu);
+    std::vector<uint32_t> h_perm(n);
+    for (uint32_t r = 0; r < n; r++) {
+        for (uint32_t c = 0; c < C; c++) h_src[r * C + c] = (uint16_t)((r << 4) | c);
+        h_perm[r] = (n - 1) - r;               // reverse, so a stride bug cannot alias to identity
+    }
+    uint16_t *d_s = nullptr, *d_d = nullptr;
+    uint32_t *d_perm = nullptr;
+    CK(cudaMalloc(&d_s, n * C * sizeof(uint16_t)));
+    CK(cudaMalloc(&d_d, n * C * sizeof(uint16_t)));
+    CK(cudaMalloc(&d_perm, n * sizeof(uint32_t)));
+    CK(cudaMemcpy(d_s, h_src.data(), n * C * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_d, h_dst.data(), n * C * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_perm, h_perm.data(), n * sizeof(uint32_t), cudaMemcpyHostToDevice));
+
+    DataBlock hs{}, hd{};
+    hs.matrix = d_s; hs.token_col_cap = C; hs.token_col_n = C; hs.token_row_n = n;
+    hd.matrix = d_d; hd.token_col_cap = C; hd.token_col_n = C; hd.token_row_n = n;
+    hs.dtype = DType::BF16;                    // the whole point: 2 bytes per element
+    hd.dtype = DType::BF16;
+    DataBlock *ds = nullptr, *dd = nullptr;
+    CK(cudaMalloc(&ds, sizeof(DataBlock))); CK(cudaMalloc(&dd, sizeof(DataBlock)));
+    CK(cudaMemcpy(ds, &hs, sizeof(DataBlock), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(dd, &hd, sizeof(DataBlock), cudaMemcpyHostToDevice));
+
+    moverow_dtype_kernel<<<1, n>>>(dd, ds, d_perm, n);
+    bool ok = (cudaDeviceSynchronize() == cudaSuccess);
+    CK(cudaMemcpy(h_dst.data(), d_d, n * C * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+    for (uint32_t r = 0; ok && r < n; r++)
+        for (uint32_t c = 0; c < C; c++)
+            if (h_dst[r * C + c] != h_src[h_perm[r] * C + c]) ok = false;
+
+    // A default-constructed block is F32, so the same call moves 4-byte elements. Checked
+    // rather than commented: it is what keeps every pre-dtype caller byte-identical.
+    DataBlock probe{};
+    if (probe.dtype != DType::F32 || DTypeBytes(probe.dtype) != 4u) ok = false;
+
+    report("MoveRow takes its element size from the source block's dtype (#71)", ok);
+    cudaFree(d_s); cudaFree(d_d); cudaFree(d_perm); cudaFree(ds); cudaFree(dd);
+    return true;
 }
 
 static bool test_moverow_registry() {
@@ -586,6 +683,7 @@ int main() {
         test_sidecar_preservation() &&
         test_release_epoch_bump() &&
         test_moverow_registry() &&
+        test_moverow_dtype() &&
         test_peer_decode() &&
         test_contrib_count_arrive();
 

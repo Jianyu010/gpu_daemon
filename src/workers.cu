@@ -98,7 +98,8 @@ __device__ void PersistentCore(uint32_t worker_id)
     const ThreadLayout t = LinearThreadLayout();
     __shared__ Job s_j;
     __shared__ bool s_dequeued;
-    __shared__ float* expert_head;
+    // Untyped: the wrapper carries a weight ADDRESS, it does not read weights (#71).
+    __shared__ void* expert_head;
     __shared__ uint32_t s_swap_slot;
 
     while (ShouldRun()) {
@@ -121,7 +122,9 @@ __device__ void PersistentCore(uint32_t worker_id)
                 // Step 4: operands are pre-stamped by JobIssuer/JobDecoder. The
                 // worker wrapper materializes TileCtx and invokes bodies; it never
                 // performs semantic expert-map lookup.
-                expert_head = (s_j.n_wt > 0u) ? const_cast<float*>(s_j.wt[0]) : nullptr;
+                expert_head = (s_j.n_wt > 0u)
+                                  ? const_cast<void*>(static_cast<const void*>(s_j.wt[0]))
+                                  : nullptr;
                 s_swap_slot = s_j.weight_swap_slot;
                 if (s_j.n_wt > 0u && expert_head == nullptr) {
                     printf("[gpu%u worker%u] WorkerOP weight not available for func %u expert %u\n",

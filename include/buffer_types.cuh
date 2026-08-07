@@ -6,6 +6,24 @@
 #include "config.cuh"
 
 // ====================================================================
+// Element type vocabulary (issue #71). Declared FIRST: StageDirective, Job,
+// ExpertMapLocal and the substrate address helpers all take their element size
+// from here, so it has to precede every one of them.
+// ====================================================================
+
+enum class DType : uint16_t { F32 = 0, F16, BF16, F8E4M3, F8E5M2, I32, U8 };
+
+// Bytes per element — the ONE place a DType becomes a stride multiplier (issue #71).
+// Every byte-scaled address computation in the substrate takes its element size from
+// here, so adding a dtype is one line rather than an audit of every pointer expression.
+__host__ __device__ inline constexpr uint32_t DTypeBytes(DType d)
+{
+    return (d == DType::F32 || d == DType::I32)                      ? 4u
+         : (d == DType::F16 || d == DType::BF16)                     ? 2u
+                                                                     : 1u;  // F8E4M3/F8E5M2/U8
+}
+
+// ====================================================================
 // Kernel dispatch enums
 // Defined here so Job, TokenInBuffer, and TokenOutBuffer can carry them
 // without introducing a circular include through func_registry.cuh.
@@ -77,9 +95,22 @@ struct StageDirective {
     FuncType func;
     DirectiveType directive;
     StageDependency dep;
-    uint8_t reserved0;
+    // Activation dtype for this stage, as a DType code (issue #71). Rides the byte that was
+    // `reserved0`, so sizeof(StageDirective) stays 20, the SOP/D8 size asserts hold, and the
+    // UDS wire format is untouched -- python/tapid/protocol.py already packs this position
+    // (as `_reserved`) and sends 0, which is DType::F32. Old senders therefore keep working.
+    //
+    // ONE code covers both the stage's input and its output: a stage reads and writes its
+    // activations at the same width. Weight dtype is separate and comes from the weight pool
+    // (ExpertMapLocal.dtype) -- BF16 weights with FP32 activations is the normal pairing.
+    uint8_t dtype_code;
     KernelParams params;
 };
+
+__host__ __device__ inline DType StageDType(const StageDirective& s)
+{
+    return (s.dtype_code <= (uint8_t)DType::U8) ? (DType)s.dtype_code : DType::F32;
+}
 
 static_assert(sizeof(StageDirective) == 20,
               "StageDirective size is part of the fixed host-command payload ABI");
@@ -598,7 +629,13 @@ struct ContribCount {                // per-row (per-token) Recombine completion
 };                                   //   5a owns arena + reset/arrive/ready; 5b sets expected + consumes it.
 
 struct DataBlock {
-    float*   matrix;                 // optional local cached pointer; NOT the wire/meta authority
+    void*    matrix;                 // optional local cached pointer; NOT the wire/meta authority
+    // Storage dtype of the rows in `matrix` (issue #71). THE BLOCK IS THE AUTHORITY for what
+    // it holds; a StageDirective only DECLARES what a stage wants. JobDecoder compares the
+    // two and refuses the job when they disagree -- the only thing that can catch a pipeline
+    // declared for a width its input was never written at. Zero-init is F32, matching the
+    // FP32 arenas the pools are cut from.
+    DType    dtype{DType::F32};
     uint32_t pool_id;                // terminal / work pool; matches BlockRef.pool_id
     uint32_t dblock_id;              // descriptor index inside that pool
     uint64_t matrix_offset_bytes;    // offset from the pool's HBM arena base
@@ -665,8 +702,6 @@ enum class WeightRole : uint16_t {
     NormScale,
 };
 
-enum class DType : uint16_t { F32 = 0, F16, BF16, F8E4M3, F8E5M2, I32, U8 };
-
 struct Shape  { uint32_t dim[4]; uint32_t rank; };   // up to 4-D tensor extents
 struct Stride { uint64_t dim[4]; };                  // element strides (bytes resolved by dtype)
 
@@ -721,7 +756,13 @@ struct ExpertLocationMap {
 struct ExpertMapLocal {
     float* matrices;
     uint32_t ids[N_LOCAL_EXPERT_PER_DEVICE];
+    // ELEMENTS, not bytes -- scaled by DTypeBytes(dtype) at every use (issue #71). The swap
+    // map's offsets are BYTES; the two conventions live one function apart in
+    // ResolveExpertWeightById, which is why that function hands back void*.
     uint32_t offsets[N_LOCAL_EXPERT_PER_DEVICE];
+    // Storage dtype of every matrix in this pool. The HF loader already parses it into
+    // TensorDesc.dtype; this is where it reaches the device. Zero-init == F32.
+    DType dtype;
 };
 
 // enum ExpertStatusSwap {
@@ -763,8 +804,8 @@ struct Job {
     DirectiveType directive_type;  // set by JobIssuer from TokenOutBuffer before enqueue
     uint8_t accumulate;            // 0 = plain store, 1 = atomicAdd (TP/EP cross-worker, Phase 4+)
     uint8_t stage_idx;             // pipeline stage this job belongs to (0 = first stage)
-    const float* input;   // matrix head pointer (legacy alias of in[0])
-    float*       output;  // matrix head pointer
+    const void*  input;   // matrix head pointer (legacy alias of in[0])
+    void*        output;  // matrix head pointer
     ScoreBoard*  sb;      // scoreboard for this job's batch
 
     // ---- Phase 5a Step 3 — pre-stamped operand ABI (DESIGN_step3 §5, A0 pin-down).
@@ -774,8 +815,8 @@ struct Job {
     // Per-device output refs for BulkByDevice live in batch-scoped ScoreBoard state
     // (reserved recv_blocks[] ABI), NOT here — Job carries only out_target_idx into that
     // table (A0 decision 2026-07-03: keep Job compact, no ≤MAX_DEVICES refs per queue slot).
-    const float* in[MAX_JOB_INPUTS];
-    const float* wt[MAX_JOB_WEIGHTS];
+    const void*  in[MAX_JOB_INPUTS];
+    const void*  wt[MAX_JOB_WEIGHTS];
     uint8_t n_in;
     uint8_t n_wt;
     OutMode     out_mode;        // from SOP.fanout (WriteLocal in the 5a slice)
@@ -783,11 +824,31 @@ struct Job {
     uint8_t transpose_b;         // set by JobDecoder for Qᵀ/Kᵀ-style stages (generic GEMM body reads)
     uint8_t out_target_idx;      // index into the batch-scoped target table; JOB_OUT_DIRECT = use `output`
     uint16_t weight_swap_slot;   // JOB_WEIGHT_SWAP_NONE unless stamped weight came from SwapExpertMap
+    // Issue #71: operand dtypes, stamped by JobDecoder and copied verbatim into TileCtx.
+    // Activation dtypes come from the stage (StageDirective.dtype_code); the weight dtype
+    // comes from the pool the head was resolved out of. Zero-init == F32 for all three,
+    // which is what a Job built by a pre-dtype path (or a raw-ABI probe) needs.
+    DType in_dtype;
+    DType wt_dtype;
+    DType out_dtype;
 };
 
 // Job rides device-resident JobQueue/PromotionQueue slots (JOBQUEUE_CAPACITY per worker),
 // never a host-command payload — the bound here is queue memory, not CMD_PAYLOAD_BYTES.
 static_assert(sizeof(Job) <= 128, "Job must stay queue-slot compact (A0 pin-down)");
+
+// FP32 views of the untyped operands, for the Tier-1 kernels (issue #71). They are
+// FP32-only by contract -- WorkerDispatch refuses a non-F32 job before reaching them --
+// so this is a named reinterpretation at one place rather than a cast per index
+// expression. Anything that needs to READ the dtype uses Job.in_dtype/out_dtype.
+__host__ __device__ inline const float* JobInF32(const Job* j)
+{
+    return static_cast<const float*>(j->input);
+}
+__host__ __device__ inline float* JobOutF32(const Job* j)
+{
+    return static_cast<float*>(j->output);
+}
 
 struct Slot {
     Job job;
@@ -1050,7 +1111,10 @@ struct CoordRequest {
     uint32_t user[COORD_USER_WORDS]{};
     union CoordPayload {
         // ExpertShare (and the TestEcho dummy that mirrors it): weight pointer + swap-region slot
-        struct { float* matrix; uint32_t swap_slot_idx; } expert_share;
+        // matrix is UNTYPED and carries its element size alongside (issue #71): the host
+        // memcpy this feeds was always byte-sized, and the provider must not have to guess
+        // the requester's weight format. Free to widen -- the union is sized by kv_xfer (36B).
+        struct { void* matrix; uint32_t swap_slot_idx; uint32_t element_size; } expert_share;
         // KvPageTransfer demonstrator arm — no consumer yet; proves the union is real
         struct { uint32_t page_ids[8]; uint32_t n_pages; } kv_xfer;
     } payload;
@@ -1119,8 +1183,11 @@ struct HostSignalCell {
     // Compatibility fields for the current ExpertShare DMA path. They are a typed view
     // over the signal payload in spirit; kept as fields to avoid a large unrelated DMA rewrite.
     CoordType type{CoordType::ExpertShare};
-    float*   src{nullptr};
-    float*   dst{nullptr};
+    // Untyped, like CoordXferBlock beside it (issue #71): this is a cudaMemcpyPeer address
+    // pair with a byte count. The host DMA never interpreted the elements, and typing it
+    // float* only invited a cast at every producer.
+    void*    src{nullptr};
+    void*    dst{nullptr};
     uint64_t size{0};
     uint32_t src_gpu{0};
     uint32_t dst_gpu{0};

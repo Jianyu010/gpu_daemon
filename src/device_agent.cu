@@ -614,6 +614,10 @@ bool DeviceAgent::DeviceMemAlloc()
     // copy expert map info to device
     ExpertMapLocal h_expMapLocal{};
     h_expMapLocal.matrices = d_matrices_;
+    // Issue #71: the weight pool's storage dtype, stated rather than assumed. CreateExperts()
+    // synthesises FP32 matrices; when the HF loader owns this pool it passes TensorDesc.dtype
+    // through here and every weight address computation downstream follows automatically.
+    h_expMapLocal.dtype = DType::F32;
     for (int i = 0; i < N_LOCAL_EXPERT_PER_DEVICE; i++) {
         h_expMapLocal.ids[i] = h_expert_ids_[i];
         h_expMapLocal.offsets[i] = h_expert_offsets_[i];
@@ -785,7 +789,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_wb.pool_id            = POOL_WORK;
         h_wb.dblock_id          = (uint32_t)i;
         h_wb.matrix_offset_bytes = off;
-        h_wb.matrix             = (float*)((char*)d_work_arena_ + off);
+        h_wb.matrix             = (char*)d_work_arena_ + off;
         h_wb.token_col_cap      = (uint32_t)TOKEN_COL_CAP;
         h_wb.slot_epoch         = 0;
         h_wb.epoch_id           = -1;

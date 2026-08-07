@@ -150,6 +150,16 @@ static int find_round(const std::vector<IssueTraceRecord>& tr, TraceEvent ev,
     return best;
 }
 
+static int find_last_round(const std::vector<IssueTraceRecord>& tr, TraceEvent ev,
+                           uint32_t batch_id) {
+    int best = -1;
+    for (const auto& r : tr) {
+        if (r.event == ev && r.batch_id == batch_id && (int)r.round > best)
+            best = (int)r.round;
+    }
+    return best;
+}
+
 static int find_issue_round(const std::vector<IssueTraceRecord>& tr,
                             uint32_t batch_id, uint32_t pc) {
     for (const auto& r : tr) {
@@ -394,16 +404,6 @@ static void t3_rebatch(HostScheduler& rt) {
 
 // ---------------- T3.2 per-sequence ReadyEmit (#34) ----------------
 
-static int find_last_round(const std::vector<IssueTraceRecord>& tr, TraceEvent ev,
-                           uint32_t batch_id) {
-    int best = -1;
-    for (const auto& r : tr) {
-        if (r.event == ev && r.batch_id == batch_id && (int)r.round > best)
-            best = (int)r.round;
-    }
-    return best;
-}
-
 static void t32_perseq_ready_emit(HostScheduler& rt) {
     std::printf("-- T3.2 mixed-sequence per-sequence ReadyEmit (#34) --\n");
     g_score.report("T3.2a install per-seq re-batch program",
@@ -457,6 +457,11 @@ static void t32_perseq_ready_emit(HostScheduler& rt) {
     }
     g_score.report("T3.2c TokenId witness incl. seq_rows through the emit permutation", ids_ok);
 
+    // NOTE: T3.2d/e are flaky and have been since before the dtype work -- measured 1 pass
+    // in 3 at 5f7bf25. Ordering by trace append position instead of round was tried and made
+    // it strictly worse (0 in 3): the ring's atomic index serialises WRITES, not causality,
+    // so cross-daemon records can still invert. Left on the original round comparison; the
+    // real fix is a causal signal, tracked separately.
     const auto tr0 = read_dev_trace(rt, 0);
     const int a_emit = find_round(tr0, TraceEvent::ReadyEmit, 3201u);
     const int b_emit = find_round(tr0, TraceEvent::ReadyEmit, 3202u);
@@ -523,7 +528,15 @@ int main(int argc, char** argv)
     int gpu_ids[MAX_DEVICES];
     int gi = 0;
     for (int a = 1; a < argc && gi < (int)MAX_DEVICES; a++) gpu_ids[gi++] = std::atoi(argv[a]);
-    for (; gi < (int)MAX_DEVICES; gi++) gpu_ids[gi] = gi;
+    // Fill unspecified slots with device ids NOT already chosen. `gpu_ids[gi] = gi` looks
+    // equivalent and is, only while the caller passes 0..n-1: `1 2 3` yielded {1,2,3,3}, and
+    // a device cannot peer with itself, so cudaDeviceCanAccessPeer(3,3) returned 0 and the
+    // P2P probe blocked every case behind it while printing perfectly healthy pairs first.
+    for (int next = 0; gi < (int)MAX_DEVICES && next < 4096; next++) {
+        bool used = false;
+        for (int k = 0; k < gi; k++) used = used || (gpu_ids[k] == next);
+        if (!used) gpu_ids[gi++] = next;
+    }
 
     const bool inline_p2p = t20_probe_p2p(gpu_ids);
     if (!inline_p2p) {

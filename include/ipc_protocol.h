@@ -26,6 +26,7 @@ enum class IpcRequestType : uint8_t {
     Ping            = 0x06,
     Shutdown        = 0x07,
     SetProgram      = 0x08,   // Step 2: install a flat pc-program (SetProgramPayload)
+    SubmitTokenTyped = 0x09,  // #71: SubmitToken carrying an explicit element dtype
 };
 
 enum class IpcStatus : uint8_t {
@@ -65,6 +66,24 @@ struct IpcSubmitTokenPayload {
     uint32_t n_floats;     // number of float32 that follow
 };
 static_assert(sizeof(IpcSubmitTokenPayload) == 16, "IpcSubmitTokenPayload must be 16 bytes");
+
+// SUBMIT_TOKEN_TYPED payload: this header, then n_elems * element_size bytes.
+//
+// A SEPARATE request type rather than a widened SubmitToken. Extending the 16-byte
+// payload in place would make the frame length ambiguous -- 16 + n*4 and 24 + n*es
+// can coincide -- so a server would have to guess which layout it received. A new
+// type costs one enum value and leaves the FP32 path untouched, which matters
+// because every existing client and test uses it.
+struct IpcSubmitTokenTypedPayload {
+    uint64_t request_id;
+    uint32_t expert_hint;
+    uint32_t n_elems;       // element COUNT, not bytes
+    uint32_t dtype;         // DType code; 0 == F32
+    uint32_t element_size;  // bytes per element; sent explicitly so the server never
+                            // has to agree with the client about a table
+};
+static_assert(sizeof(IpcSubmitTokenTypedPayload) == 24,
+              "IpcSubmitTokenTypedPayload must be 24 bytes");
 
 // FETCH_RESULT request payload.
 struct IpcFetchResultRequest {

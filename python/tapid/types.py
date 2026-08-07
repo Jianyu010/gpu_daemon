@@ -53,3 +53,7 @@ class StageDirective:
     directive: DirectiveType = DirectiveType.Standard2D
     dep: StageDependency = StageDependency.TileLocal
     params: tuple = field(default_factory=lambda: (0, 0, 0, 0))
+    # Activation dtype for this stage (issue #71). Rides the byte that used to be
+    # reserved0, so the 20-byte ABI is unchanged and 0 (== F32) is what every
+    # existing caller already sends. Accepts a code or a name like "bf16".
+    dtype: object = 0
