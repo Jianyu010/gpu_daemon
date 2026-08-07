@@ -61,8 +61,8 @@ static const KernelSpec kKernels[] = {
      {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
 
     // -------- Intern B --------
-    // {"rmsnorm", qwen27b::op::RmsNorm, 1, 1,
-    //  {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    {"rmsnorm", qwen27b::op::RmsNorm, 1, 1,
+     {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
     // {"dense_gemm", qwen27b::op::DenseGemm, 1, 1,
     //  {"x", nullptr}, {"w_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
     // Live: FuncType::GateUpSwiGLU is already implemented and registered in tapid

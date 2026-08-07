@@ -22,6 +22,19 @@ ARCH="${ARCH:-sm_80}"
 GPU="${GPU:-0}"
 TIMEOUT="${TIMEOUT:-300}"
 
+# ---- 0. environment preflight (Bug 5: fail loudly with a usable message) ----
+prefail() {
+  local msg="$1"
+  echo "PREFLIGHT FAIL: $msg" >&2
+  echo "  kdev.sh needs: nvcc (CUDA 12.3+), python3 with torch, and a GPU." >&2
+  echo "  On the offline node: confirm 'nvcc --version', 'python3 -c \"import torch\"'," >&2
+  echo "  and 'nvidia-smi' all work before re-running." >&2
+  exit 3
+}
+command -v nvcc    >/dev/null 2>&1 || prefail "nvcc not found on PATH"
+command -v python3 >/dev/null 2>&1 || prefail "python3 not found on PATH"
+python3 -c 'import torch' 2>/dev/null || prefail "python3 torch not importable"
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
@@ -29,6 +42,7 @@ BIN="build/qwen27b_kernel_test"
 GOLDEN_TIER="tiny"
 DO_CLEAN=0
 ONLY_GOLDENS=0
+DO_LIST=0
 KERNELS=()
 
 for arg in "$@"; do
@@ -36,8 +50,9 @@ for arg in "$@"; do
     --clean)    DO_CLEAN=1 ;;
     --goldens)  ONLY_GOLDENS=1 ;;
     --real)     GOLDEN_TIER="real" ;;
-    --list)     [[ -x "$BIN" ]] && exec "$BIN" --list
-                echo "not built yet; run ./scripts/kdev.sh first" >&2; exit 1 ;;
+    --list)     if [[ -x "$BIN" ]]; then exec "$BIN" --list; fi
+                echo "not built yet; building first..." >&2
+                DO_LIST=1 ;;
     -h|--help)  sed -n '2,20p' "$0"; exit 0 ;;
     -*)         echo "unknown flag: $arg" >&2; exit 2 ;;
     *)          KERNELS+=("$arg") ;;
@@ -77,6 +92,11 @@ if [[ $rc -ne 0 ]]; then
 fi
 
 # ---- 3. run ----------------------------------------------------------------
+# --list after a build: emit the wired kernel list and stop (no GPU needed).
+if [[ $DO_LIST -eq 1 ]]; then
+  exec "$BIN" --list
+fi
+
 say "running (GPU=$GPU, timeout=${TIMEOUT}s)"
 CUDA_VISIBLE_DEVICES="$GPU" timeout "$TIMEOUT" \
   "./$BIN" --golden-dir "$GOLDEN_DIR" "${KERNELS[@]+"${KERNELS[@]}"}"
