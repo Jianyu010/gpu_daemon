@@ -121,8 +121,8 @@ static const size_t DENSE_WEIGHT_ALIGNMENT = 256;
 static const size_t MAX_BLOCK_CLASS       = 64;
 // Public WorkerOP id-space cap. Client TUs allocate ids by casting to FuncType,
 // so the same bound must be visible at authoring time and in the core registry.
-// FuncType is uint8_t; 128 leaves a second half of the wire space for growth.
-static const size_t MAX_WORKER_OP          = 128;
+// FuncType is uint8_t: the entire keyspace (upstream-aligned).
+static const size_t MAX_WORKER_OP          = 256;
 
 // --- Phase 5a Step 3: SOP / Job operand ABI (A0 pin-downs, IMPLEMENT_step3) ---
 // Fixed-cap pre-stamped operand arities on Job. 2 inputs covers activation@activation
