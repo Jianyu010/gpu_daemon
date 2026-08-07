@@ -139,6 +139,38 @@ static std::vector<IssueTraceRecord> read_dev_trace(HostScheduler& rt, int dev) 
     return buf;
 }
 
+// Position-based finders (issue #71 follow-up). `round` is a coarse cross-daemon counter:
+// several events routinely share one, and a strict `a_round < b_round` then reads as a
+// violation when it is really a tie the counter cannot resolve. That is why T3.2d/e were
+// flaky -- measured 1 pass in 3 at 5f7bf25, i.e. BEFORE any of the dtype work, so it was
+// never a regression.
+//
+// The trace ring assigns slots through a cuda::atomic idx and ReadAgentTrace copies them in
+// slot order, so the VECTOR POSITION is the serialized append order across daemons. Two
+// events in the same round still have distinct positions. It is still an observation of
+// when the daemons recorded things rather than a proof of causality, but it cannot collapse
+// into a tie, which is the specific way the round form produced false failures.
+static int find_pos(const std::vector<IssueTraceRecord>& tr, TraceEvent ev,
+                    uint32_t batch_id) {
+    for (size_t i = 0; i < tr.size(); i++)
+        if (tr[i].event == ev && tr[i].batch_id == batch_id) return (int)i;
+    return -1;
+}
+
+static int find_last_pos(const std::vector<IssueTraceRecord>& tr, TraceEvent ev,
+                         uint32_t batch_id) {
+    int best = -1;
+    for (size_t i = 0; i < tr.size(); i++)
+        if (tr[i].event == ev && tr[i].batch_id == batch_id) best = (int)i;
+    return best;
+}
+
+// Position order is only meaningful while the ring has NOT wrapped; past N_TRACE the oldest
+// records are gone and slot order no longer reflects append order.
+static bool trace_unwrapped(const std::vector<IssueTraceRecord>& tr) {
+    return tr.size() < (size_t)N_TRACE;
+}
+
 static int find_round(const std::vector<IssueTraceRecord>& tr, TraceEvent ev,
                       uint32_t batch_id, int after_round = -1) {
     int best = -1;
@@ -458,12 +490,16 @@ static void t32_perseq_ready_emit(HostScheduler& rt) {
     g_score.report("T3.2c TokenId witness incl. seq_rows through the emit permutation", ids_ok);
 
     const auto tr0 = read_dev_trace(rt, 0);
-    const int a_emit = find_round(tr0, TraceEvent::ReadyEmit, 3201u);
-    const int b_emit = find_round(tr0, TraceEvent::ReadyEmit, 3202u);
-    const int b_first_arrive = find_round(tr0, TraceEvent::BoundaryArrive, 3202u);
-    const int b_last_arrive = find_last_round(tr0, TraceEvent::BoundaryArrive, 3202u);
+    const bool ordered = trace_unwrapped(tr0);
+    if (!ordered)
+        std::printf("    [WARN] trace ring wrapped (%zu records); order asserts unreliable\n",
+                    tr0.size());
+    const int a_emit = find_pos(tr0, TraceEvent::ReadyEmit, 3201u);
+    const int b_emit = find_pos(tr0, TraceEvent::ReadyEmit, 3202u);
+    const int b_first_arrive = find_pos(tr0, TraceEvent::BoundaryArrive, 3202u);
+    const int b_last_arrive = find_last_pos(tr0, TraceEvent::BoundaryArrive, 3202u);
     g_score.report("T3.2d fast sequence's cohort emits before the slow sequence's (per-seq fire)",
-                   a_emit >= 0 && b_emit >= 0 && a_emit < b_emit);
+                   ordered && a_emit >= 0 && b_emit >= 0 && a_emit < b_emit);
     // The D3.6 discriminant: A leaves the SHARED window while B's rows are still
     // travelling — never a whole-block fire on the mixed sink.
     bool same_window = false;
@@ -478,7 +514,7 @@ static void t32_perseq_ready_emit(HostScheduler& rt) {
         }
     }
     g_score.report("T3.2e mixed sink: same combine window, fast emit precedes slow arrival",
-                   same_window && b_first_arrive >= 0 && b_first_arrive < a_emit &&
+                   ordered && same_window && b_first_arrive >= 0 && b_first_arrive < a_emit &&
                    b_last_arrive >= 0 && a_emit < b_last_arrive);
 
     g_score.report("T3.2f budgets restored (window closed) on dev0+dev1",
