@@ -174,3 +174,21 @@ gpu-daemon Qwen3.6-27B Phase 5 开发交接日志
 7. TASK_TRACKER.md：B2 🟥→🟧（DenseWeight v1 已合并，CPU 注册/规划 gate 绿，GPU 未验证）；§0 加 changelog；mermaid B2 节点更新。
 8. 推送 fork：base_tree=170e44c（d4dbe6b tree）+ 40 个 entry（23 M 文件合并结果 + qwen36 客户端/测试/weights.cuh/更新版 TASK_TRACKER/worklog），commit → update-ref vllm_qwen3-6-27B_dev（force=false 快速前进）。
 9. 本地工作区同步为合并版（23 个 M 文件覆盖 + untracked 保持）。
+
+[2026-08-07 17:30:00 +08:00] 成功动作（fork 对齐 upstream + DenseWeight 核心改动报告 + kernel-first 策略）
+1. 对比本地 include/ vs upstream vllm_qwen3-6-27B_dev @ ccdcfe76（blob sha 逐文件）：
+   - 15 文件 DIFF：10 个为 DenseWeight 合并内容（buffer_types/config/data_substrate/device_agent/device_config/host_scheduler/scheduler_daemons/sop_registry/runtime_api/worker_op），5 个为漏同步（func_registry/ipc_protocol/expert_ffn/coordinate_daemons/layer_shape —— 本地工作区漏 sync 的 PR75/#63 内容，fork 上本就是正确 upstream 版）。
+   - 1 个 LOCAL_ONLY：include/tapid/weights.cuh（新文件，upstream 无）。
+2. 补同步 5 个漏同步文件（从 fork/upstream 版复制回本地工作区）；复验本地 include/ 34 文件与 fork tree 0 差异。
+3. 分歧处理：MAX_WORKER_OP 合并后为 128，upstream 为 256 —— 按用户决策改为 256（config.cuh，注释更新）；python 测试 7/7 + 20/20 全绿。
+4. 推送到 fork（commit 4b929e2c）：config.cuh（256）+ docs/tasks/vLLM_Qwen3-6-27B/DenseWeight_MERGE_NOTES.md（新增英文报告）。blob 明文验证通过（避免双编码）。
+5. 编写 DenseWeight_MERGE_NOTES.md：why（MoE-only 缺口 + B1 真实 scale 触发）、when（冷加载/发 job/执行三时刻）、RMSNorm 耦合（5 个 WeightRole + NormLike + RowStripe1D + issue 时 shape 校验）、端到端 mermaid 流程图、14 文件逐条改动、ABI（dtype_code vs reserved0 不冲突）、backend 视角。
+6. 澄清：B1 golden 测试绕过 DenseWeight（scale 从 .tapidgold 直接 UploadF32 喂 harness），B1 不依赖 B2；B2 是真实模型（checkpoint）scale 到达 ctx.weight(0) 的正当路径。
+7. 用户决策：kernel-first PR 策略 —— B1/B3/B4/B5 kernel 先提 PR（仅依赖 upstream 核心：tapid/worker_op.cuh + models/qwen27b_contract.cuh，已验证），核心 DenseWeight 修改保留在 fork，kernel 全部完成后再单独提 PR。
+8. 修正 TASK_TRACKER.md：B3/B4/B5 依赖改 "golden path: —（独立于 B2）; real-model path: B2"；B2 验证随 B6（scheduler 集成）；§5 加 kernel-first 策略；mermaid 图 B2→B3/B4 边移除、加 B6-.validates.->B2；§8 加 PR 注。
+9. DenseWeight_MERGE_NOTES.md 补 §7b（kernel-first 策略）+ §9（backend/vLLM 视角）。
+
+[2026-08-07 17:30:00 +08:00] 阻塞/未完成
+1. B3/B4/B5/B6 仍未开始（B5 依赖 Lead 的 issue #68）；B1/B4 GPU [PASS] 待 server。
+2. fork HEAD 4b929e2c 领先 upstream ccdcfe7（含核心 DenseWeight 修改 + 报告）；按 kernel-first 策略，核心修改不随 kernel PR 走。
+3. 离线包 v3 尚未重打（含 MAX_WORKER_OP=256 + 新报告）；如需更新可重打。

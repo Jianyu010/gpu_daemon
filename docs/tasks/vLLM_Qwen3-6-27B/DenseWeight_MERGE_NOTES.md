@@ -531,11 +531,29 @@ errors, if any, are isolated to the few new call sites (§5.9/§5.10).
 
 ---
 
+## 7b. Kernel-first strategy (2026-08-07)
+
+Intern B's PR plan: **the kernels (B1 → B3 → B4 → B5) are PRed to upstream
+`Jianyu010/gpu_daemon` first, without any core-header change.** Verified: the
+kernel TUs compile on the **upstream core only** — `tests/qwen27b_ops/*.cu`
+include exactly `tapid/worker_op.cuh` + `models/qwen27b_contract.cuh`, both
+present upstream, and they use only PR #75's public surface (TileCtx guarded
+accessors, `REGISTER_WORKER_OP`). They never reference `NormLike`,
+`RowStripe1D`, or any DenseWeight symbol. The golden harness
+(`tests/qwen27b_kernel_test.cu` + `scripts/kdev.sh` + golden files) rides with
+the kernel PRs; it bypasses the scheduler entirely, so B2's GPU path is not
+exercised there. **The core DenseWeight modifications stay on the fork and are
+PRed separately, only after all kernels land** — keeping kernel PRs free of
+ABI/dependency churn for reviewers, and deferring B2's GPU validation to ride
+with B6 (the first scheduler-integrated path that exercises the upload stream /
+slot table / job stamp).
+
 ## 8. Known limits of v1 (honest boundary)
 
 1. **F32 only** — `BuildDenseWeightPlan` rejects any non-F32 tensor with an
    explicit message. BF16 dense weights are future work (the ABI already has
-   `DType` tags).
+   `DType` tags). This is the real integration point for a vLLM backend
+   (vLLM defaults to BF16 weights).
 2. **One logical role per dense stage** — a fused stage needing multiple dense
    weights would need stage metadata, not the current
    `needed_weights == 1` rule.
@@ -543,9 +561,35 @@ errors, if any, are isolated to the few new call sites (§5.9/§5.10).
    `Installed` scheduler with "restart required" (CODEX-P1-003). Hot-swap of
    models is explicitly out of scope.
 4. **Single device slice** — `device_mask` exists and is validated, but the
-   v1 deployment is one GPU; TP sharding is future work.
+   v1 deployment is one GPU; TP sharding (`WeightRef.shard_id`) is future work.
 5. **96 GiB pool cap** — `WEIGHT_POOL_CAP_BYTES` bounds the arena; a bigger
    model needs the constant raised.
+
+## 9. Backend view (vLLM)
+
+TAPID is the **backend**, not a model parser. In the vLLM-as-backend scenario:
+
+- **vLLM** parses safetensors (its own job) and ends up with **in-memory
+  tensors**. It also knows each tensor's name, so a thin adapter maps
+  `"model.layers.0.input_layernorm.weight"` → `WeightRef{layer=0, role=InputNorm}`
+  using the frozen contract in `models/qwen27b_contract.cuh`.
+- **TAPID's input is pure binary + logical roles**: `DenseWeightHostTensor`
+  carries `data`/`nbytes`/`dtype`/`shape` + a `WeightRef` label — **no names,
+  no paths, no format parsing** ever reaches core. Checkpoint name→role
+  translation is the adapter's job and happens before `load_model`.
+- **`load_model` is the atomic install transaction**: it unrolls the layer
+  templates into the pc-program, validates, uploads the weight arena, publishes
+  the slot table, and publishes the program — one gate (CODEX-P1-003) covers
+  all of it, so a program-only or empty-weight manifest cannot race an in-flight
+  dense load. This is why TAPID has `load_model` at all: it is a daemon that
+  installs a model, not a library that accepts tensors.
+- **Post-load, per-inference cost is zero**: job issue resolves the weight via
+  the O(1) slot table and stamps `j.wt[0] = pool.base + offset`; no lookup at
+  kernel time.
+
+So: name/format parsing is vLLM's, name→role mapping is the adapter's,
+validate+stage+install is DenseWeight's, and runtime addressing is the slot
+table's — TAPID stays a binary-in, logical-role backend.
 
 ---
 

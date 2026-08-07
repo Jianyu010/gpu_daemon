@@ -80,11 +80,11 @@ Status legend: 🟥 not started · 🟧 dev-done untested · 🟩 done · ⏸️
 | ID | Task | Status | Depends on | Done when |
 | --- | --- | :---: | --- | --- |
 | **B1** | `RmsNorm` body + golden diff vs PyTorch | 🟧 | — (day 1, blocks A) | `rmsnorm.tapidgold` passes on GPU at atol=rtol=1e-4 |
-| **B2** | **DenseWeight v1** — real tensor upload path (supersedes "hard-coded stub"): WeightRef → slot table → plan (256B-align/F32 checks) → HBM arena → Job stamp | 🟧 | — | `ctx.weight(0)` returns a real tensor on device (CPU reg/plan gate green; GPU upload unverified) |
-| **B3** | `DenseGemm` — descriptor-driven, generalize `expert_ffn.cu` | 🟥 | B2 | `dense_gemm.tapidgold` passes |
-| **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | B2 | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
-| **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | ⏸️ | B2, **issue #68 (Lead L0)** | `down_accum.tapidgold` passes, incl. overwrite-bug case |
-| **B6** | `Mlp` branch SOP (norm + gate/up + down, one SOP) | ⏸️ | B3,B4,B5 | registers; `dump_config` lists it; hand to A for A8 |
+| **B2** | **DenseWeight v1** — real tensor upload path (supersedes "hard-coded stub"): WeightRef → slot table → plan (256B-align/F32 checks) → HBM arena → Job stamp | 🟧 | **B6** (golden path: independent; real-model path: B2) | `ctx.weight(0)` returns a real tensor on device (CPU reg/plan gate green; GPU upload unverified) |
+| **B3** | `DenseGemm` — descriptor-driven, generalize `expert_ffn.cu` | 🟥 | **golden path: — (independent of B2)**; real-model path: B2 | `dense_gemm.tapidgold` passes |
+| **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | **golden path: — (independent of B2)**; real-model path: B2 | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
+| **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | ⏸️ | **golden path: issue #68 (Lead L0) only**; real-model path: B2 | `down_accum.tapidgold` passes, incl. overwrite-bug case |
+| **B6** | `Mlp` branch SOP (norm + gate/up + down, one SOP) | ⏸️ | B3,B4,B5; **B2 validation rides here** | registers; `dump_config` lists it; hand to A for A8 |
 
 Gating dependencies I do NOT own but must track:
 
@@ -101,17 +101,22 @@ Gating dependencies I do NOT own but must track:
 
 ```
 Intern B (mine):   B1 ▓▓▓▓▓▓░░░░  ~45%  (B1/B2/B4 dev-done-untested; B3/B6 pending; B5 blocked)
+                   Kernel-first strategy: B1/B3/B4/B5 golden PASS are INDEPENDENT of B2
+                   (kernel TUs compile on upstream core only; verified 2026-08-07).
+                   B2 GPU validation is deferred to ride with B6 (scheduler integration).
 Gating (Lead/upstream):  L1/#70/PR75  100% landed  (L0 + #68 still open)
 Week-1 goal:       1 layer E2E    ~10%  (needs B2/B3/B5/B6 + A6-A8 + L0)
 ```
 
-**My-track status after DenseWeight v1 merge (2026-08-07):**
+**My-track status after DenseWeight v1 merge + kernel-first strategy (2026-08-07):**
 - **B1** (RmsNorm): body written + fork-synced; PyTorch golden cross-checked (max_abs 4.768e-7); **GPU run blocked** (no nvcc/GPU locally).
-- **B2** (DenseWeight v1): vertical slice merged into fork — `WeightRef`→`DenseWeightSlotIndex`→`BuildDenseWeightPlan`→HBM arena→Job stamp; role rides `KernelParams::norm.reserved0` (byte 4 stays `dtype_code`). CPU registration/plan gate + python ABI tests green; **GPU upload/launch unverified**.
+- **B2** (DenseWeight v1): vertical slice merged into fork — `WeightRef`→`DenseWeightSlotIndex`→`BuildDenseWeightPlan`→HBM arena→Job stamp; role rides `KernelParams::norm.reserved0` (byte 4 stays `dtype_code`). CPU registration/plan gate + python ABI tests green; **GPU upload/launch unverified — validation deferred to ride with B6 (scheduler integration)**. Kernel TUs (B1/B3/B4/B5) do NOT depend on it (verified against upstream core 2026-08-07).
 - **B4** (GateUpSwiGLU): **PR #75 already wired the golden** to the shipped `GateUpSwiGLUBody` (now BF16-capable). Just run `./scripts/kdev.sh gateup_swiglu` on the node. Body exists, golden exists — dev-done-untested.
-- **B3**: not started. `DenseGemm` may be partly covered by reusing the expert FFN's descriptor-driven GEMM, but the op id (65) golden is still unwired.
-- **B5**: blocked on issue #68 (unchanged).
-- **B6**: blocked on B3/B4/B5.
+- **B3**: not started. `DenseGemm` may be partly covered by reusing the expert FFN's descriptor-driven GEMM, but the op id (65) golden is still unwired. Golden path independent of B2.
+- **B5**: golden path blocked only on issue #68 (Lead L0); real-model path additionally on B2.
+- **B6**: blocked on B3/B4/B5; **B2 GPU validation rides here** (first scheduler-integrated path that exercises the upload stream / slot table / job stamp).
+
+**PR strategy (kernel-first):** I will PR the kernels (B1 → B3 → B4 → B5) to `Jianyu010/gpu_daemon` **without any core-header changes** — each kernel TU compiles on the upstream core only (`tapid/worker_op.cuh` + `models/qwen27b_contract.cuh`, both present upstream). The core DenseWeight modifications stay on my fork and are PRed **separately, only after all kernels land** — keeping the kernel PRs clean of ABI/dependency churn for reviewers (Lead / Track A). The golden harness `tests/qwen27b_kernel_test.cu` + `scripts/kdev.sh` + golden files ride with the kernel PRs (they are fork-new, upstream does not have them, and they depend only on the public SDK surface).
 
 Caveat — honest boundary:
 - B1/B4 GPU golden PASS are **not** verified on this machine (no nvcc, no GPU).
@@ -151,18 +156,19 @@ flowchart LR
     PR75 -.unblocks.-> B4
 
     B1 --> B6
-    B2 --> B3
-    B2 --> B4
     L0 ==> B5
     B3 --> B6
     B4 --> B6
     B5 --> B6
+    B6 -.validates.-> B2
     B6 --> A8
     A8 --> GOAL
 ```
 
 Legend: solid arrow = hard data/compile dependency; dashed = compile-time gate (now satisfied);
-`==>` = hard block (B5 cannot work without L0). Green = done; orange = dev-done-untested; grey = waiting-on-prereq; red = not started.
+`==>` = hard block (B5 cannot work without L0). **Kernel-first strategy (2026-08-07): B3/B4/B5
+golden paths are independent of B2 — kernel TUs compile on upstream core only. B2's GPU
+validation is deferred to ride with B6 (first scheduler-integrated path).** Green = done; orange = dev-done-untested; grey = waiting-on-prereq; red = not started.
 
 ## 7. Honest local execution boundary (this machine)
 
@@ -189,6 +195,12 @@ python scripts/gen_golden.py --out golden          # tiny tier
 ```
 
 Expected (per upstream HOWTO §9): `[PASS] rmsnorm [golden] max_abs~4.8e-7`.
+
+> **Kernel-first PR note:** these commands run the **golden harness**
+> (`tests/qwen27b_kernel_test.cu` + `scripts/kdev.sh`), which bypasses the
+> scheduler and the DenseWeight path entirely — inputs/weights come straight
+> from the `.tapidgold` files. B2's GPU path (upload stream / slot table / job
+> stamp) is exercised only from B6 onward (scheduler integration).
 
 ## 9. Pointer to detailed RMSNorm write-up
 
