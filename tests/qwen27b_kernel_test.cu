@@ -95,8 +95,12 @@ static const KernelSpec kKernels[] = {
     // [K,N] row-major, which is the layout the body indexes. No dev kernel needed.
     {"gateup_swiglu", FuncType::GateUpSwiGLU, 1, 2,
      {"x", nullptr}, {"wg_kmajor", "wu_kmajor", nullptr}, "expected", 1e-4f, 1e-4f},
-    // Residual carrier: in(1) is the SOP source. BLOCKED on
-    // issue #68 (https://github.com/Jianyu010/gpu_daemon/issues/68) -- do not uncomment until that lands.
+    // Residual carrier: in(1) is the SOP source. Issue #68 is FIXED (348e688 --
+    // JobIssuer stamps the SOP source as in[1] for bodies declaring n_inputs=2),
+    // and the golden now carries the `residual` tensor this row binds. Still
+    // commented only because no DownAccum body is registered yet: uncomment it
+    // together with the TU that implements qwen27b::op::DownAccum, or this row
+    // reports NOT REGISTERED.
     // {"down_accum", qwen27b::op::DownAccum, 2, 1,
     //  {"h", "residual"}, {"wd_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
 
