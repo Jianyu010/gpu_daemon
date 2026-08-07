@@ -89,11 +89,11 @@ Status legend: 🟥 not started · 🟧 dev-done untested · 🟩 done · ⏸️
 | ID | Task | Status | Depends on | Done when |
 | --- | --- | :---: | --- | --- |
 | **B1** | `RmsNorm` body + golden diff vs PyTorch | 🟧 | — (day 1, blocks A) | `rmsnorm.tapidgold` passes on GPU at atol=rtol=1e-4 |
-| **B3** | `DenseGemm` — descriptor-driven, generalize `expert_ffn.cu` | 🟥 | **golden path: — (independent of B2)**; real-model path: B2 | `dense_gemm.tapidgold` passes |
-| **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | **golden path: — (independent of B2)**; real-model path: B2 | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
-| **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | 🟥 | **golden path: — (#68 FIXED in PR #77)**; real-model path: B2 | `down_accum.tapidgold` passes, incl. overwrite-bug case |
+| **B3** | `DenseGemm` — descriptor-driven, generalize `expert_ffn.cu` | 🟥 | — (golden harness only) | `dense_gemm.tapidgold` passes |
+| **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | — (golden harness only) | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
+| **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | 🟥 | — (golden harness only; #68 FIXED in PR #77) | `down_accum.tapidgold` passes, incl. overwrite-bug case |
 | **B6** | `Mlp` branch SOP (norm + gate/up + down, one SOP) | ⏸️ | B3,B4,B5; **B2 validation rides here** | registers; `dump_config` lists it; hand to A for A8 |
-| **B2** | **DenseWeight v1** — real tensor upload path (supersedes "hard-coded stub"): WeightRef → slot table → plan (256B-align/F32 checks) → HBM arena → Job stamp | 🟧 | **B6** (golden path: independent; real-model path: B2) | `ctx.weight(0)` returns a real tensor on device (CPU reg/plan gate green; GPU upload unverified) |
+| **B2** | **DenseWeight v1** — real tensor upload path (supersedes "hard-coded stub"): WeightRef → slot table → plan (256B-align/F32 checks) → HBM arena → Job stamp | 🟧 | **B6** (validation rides here; golden path independent) | `ctx.weight(0)` returns a real tensor on device (CPU reg/plan gate green; GPU upload unverified) |
 
 Gating dependencies I do NOT own but must track:
 
@@ -122,7 +122,7 @@ Week-1 goal:       1 layer E2E    ~10%  (needs B2/B3/B5/B6 + A6-A8)
 - **B2** (DenseWeight v1): vertical slice merged into fork — `WeightRef`→`DenseWeightSlotIndex`→`BuildDenseWeightPlan`→HBM arena→Job stamp; role rides `KernelParams::norm.reserved0` (byte 4 stays `dtype_code`). CPU registration/plan gate + python ABI tests green; **GPU upload/launch unverified — validation deferred to ride with B6 (scheduler integration)**. Kernel TUs (B1/B3/B4/B5) do NOT depend on it (verified against upstream core 2026-08-07).
 - **B4** (GateUpSwiGLU): **PR #75 already wired the golden** to the shipped `GateUpSwiGLUBody` (now BF16-capable). Just run `./scripts/kdev.sh gateup_swiglu` on the node. Body exists, golden exists — dev-done-untested.
 - **B3**: not started. `DenseGemm` may be partly covered by reusing the expert FFN's descriptor-driven GEMM, but the op id (65) golden is still unwired. Golden path independent of B2.
-- **B5**: golden path no longer blocked — issue #68 is FIXED (upstream `348e688`, in PR #77; JobIssuer stamps the SOP source as `in[1]` for bodies declaring `n_inputs=2`). Real-model path still on B2.
+- **B5**: golden path no longer blocked — issue #68 is FIXED (upstream `348e688`, in PR #77; JobIssuer stamps the SOP source as `in[1]` for bodies declaring `n_inputs=2`). Golden harness only; real-model integration rides B6 (no separate B2 dependency).
 - **B6**: blocked on B3/B4/B5; **B2 GPU validation rides here** (first scheduler-integrated path that exercises the upload stream / slot table / job stamp).
 
 **PR strategy (kernel-first):** I will PR the kernels (B1 → B3 → B4 → B5) to `Jianyu010/gpu_daemon` **without any core-header changes** — each kernel TU compiles on the upstream core only (`tapid/worker_op.cuh` + `models/qwen27b_contract.cuh`, both present upstream). The core DenseWeight modifications stay on my fork and are PRed **separately, only after all kernels land** — keeping the kernel PRs clean of ABI/dependency churn for reviewers (Lead / Track A). The golden harness `tests/qwen27b_kernel_test.cu` + `scripts/kdev.sh` + golden files ride with the kernel PRs (they are fork-new, upstream does not have them, and they depend only on the public SDK surface).
