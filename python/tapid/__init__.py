@@ -1,1 +1,21 @@
-IiIidGFwaWQg4oCUIFB5dGhvbiBjbGllbnQgZm9yIHRoZSB0YXBpZCBHUFUgZGFlbW9uIElQQyBzZXJ2aWNlLiIiIgoKZnJvbSAuY2xpZW50IGltcG9ydCBEYWVtb25DbGllbnQKZnJvbSAudHlwZXMgaW1wb3J0ICgKICAgIENvbmZpZ0ZpZWxkLAogICAgRGlyZWN0aXZlVHlwZSwKICAgIEZ1bmNUeXBlLAogICAgU3RhZ2VEZXBlbmRlbmN5LAogICAgU3RhZ2VEaXJlY3RpdmUsCiAgICBXZWlnaHRSb2xlLAopCgpfX2FsbF9fID0gWwogICAgIkRhZW1vbkNsaWVudCIsCiAgICAiQ29uZmlnRmllbGQiLAogICAgIkRpcmVjdGl2ZVR5cGUiLAogICAgIkZ1bmNUeXBlIiwKICAgICJTdGFnZURlcGVuZGVuY3kiLAogICAgIlN0YWdlRGlyZWN0aXZlIiwKICAgICJXZWlnaHRSb2xlIiwKXQo=
+"""tapid — Python client for the tapid GPU daemon IPC service."""
+
+from .client import DaemonClient
+from .types import (
+    ConfigField,
+    DirectiveType,
+    FuncType,
+    StageDependency,
+    StageDirective,
+    WeightRole,
+)
+
+__all__ = [
+    "DaemonClient",
+    "ConfigField",
+    "DirectiveType",
+    "FuncType",
+    "StageDependency",
+    "StageDirective",
+    "WeightRole",
+]

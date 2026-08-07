@@ -1,1 +1,40 @@
-Ly8gUXdlbjMuNiBSTVNOb3JtIFNPUHM6IHB1cmUtZGF0YSByZWNpcGVzIHJlZ2lzdGVyZWQgdGhyb3VnaCB0aGUgcHVibGljIFNESy4KCiNpbmNsdWRlICJ0YXBpZC9zb3AuY3VoIgoKI2luY2x1ZGUgInF3ZW4zNl9pZHMuY3VoIgojaW5jbHVkZSAicXdlbjM2X3Byb2ZpbGUuY3VoIgoKbmFtZXNwYWNlIHsKClNPUCBNYWtlUm1zTm9ybVNvcChXZWlnaHRSb2xlIHJvbGUpCnsKICAgIFNPUCBze307CiAgICBzLm5fc3RhZ2VzID0gMXU7CiAgICBzLm5fcGluZ3BvbmcgPSAwdTsKICAgIHMubl9waW5uZWQgPSAwdTsKICAgIHMuZmV0Y2ggPSBGZXRjaFJ1bGU6OlNpbmdsZTsKICAgIHMuZmFub3V0ID0gRmFub3V0UnVsZTo6U2luZ2xlU2luazsKICAgIHMud2VpZ2h0X3NyYyA9IFdlaWdodFNvdXJjZTo6RGVuc2VXZWlnaHQ7CiAgICBzLmhhbmRsZXIgPSBKb2JIYW5kbGVyTW9kZTo6V09SS0VSOwogICAgcy5vdXRfcGMgPSBPdXRwdXRQY1BvbGljeTo6RGVmYXVsdE5leHQ7CiAgICBzLmhhc19jb21iaW5lID0gMHU7CiAgICBzLnN0YWdlWzBdLmZ1bmMgPSBxd2VuMzY6OlJtc05vcm07CiAgICBzLnN0YWdlWzBdLmRpcmVjdGl2ZSA9IERpcmVjdGl2ZVR5cGU6OlJvd1N0cmlwZTFEOwogICAgcy5zdGFnZVswXS5kZXAgPSBTdGFnZURlcGVuZGVuY3k6OlJvd1N0cmlwZTsKICAgIHMuc3RhZ2VbMF0ucGFyYW1zLm5vcm0ucmVzZXJ2ZWQwID0gc3RhdGljX2Nhc3Q8dWludDMyX3Q+KHJvbGUpOwogICAgcy5zdGFnZVswXS5wYXJhbXMubm9ybSA9IE5vcm1QYXJhbXN7CiAgICAgICAgcXdlbjM2OjprSGlkZGVuU2l6ZSwgcXdlbjM2OjprUm1zTm9ybUVwc2lsb24sIDB1LCAwdX07CiAgICByZXR1cm4gczsKfQoKY29uc3QgU09QIFFXRU4zNl9JTlBVVF9OT1JNID0gTWFrZVJtc05vcm1Tb3AoV2VpZ2h0Um9sZTo6SW5wdXROb3JtKTsKY29uc3QgU09QIFFXRU4zNl9QT1NUX0FUVE5fTk9STSA9IE1ha2VSbXNOb3JtU29wKFdlaWdodFJvbGU6OlBvc3RBdHRlbnRpb25Ob3JtKTsKY29uc3QgU09QIFFXRU4zNl9GSU5BTF9OT1JNID0gTWFrZVJtc05vcm1Tb3AoV2VpZ2h0Um9sZTo6RmluYWxOb3JtKTsKCn0gIC8vIG5hbWVzcGFjZQoKUkVHSVNURVJfU09QKHF3ZW4zNl9pbnB1dF9ub3JtLCBxd2VuMzY6OklucHV0Tm9ybU5vZGUsIFFXRU4zNl9JTlBVVF9OT1JNKTsKUkVHSVNURVJfU09QKHF3ZW4zNl9wb3N0X2F0dGVudGlvbl9ub3JtLCBxd2VuMzY6OlBvc3RBdHRlbnRpb25Ob3JtTm9kZSwKICAgICAgICAgICAgIFFXRU4zNl9QT1NUX0FUVE5fTk9STSk7ClJFR0lTVEVSX1NPUChxd2VuMzZfZmluYWxfbm9ybSwgcXdlbjM2OjpGaW5hbE5vcm1Ob2RlLCBRV0VOMzZfRklOQUxfTk9STSk7Cg==
+// Qwen3.6 RMSNorm SOPs: pure-data recipes registered through the public SDK.
+
+#include "tapid/sop.cuh"
+
+#include "qwen36_ids.cuh"
+#include "qwen36_profile.cuh"
+
+namespace {
+
+SOP MakeRmsNormSop(WeightRole role)
+{
+    SOP s{};
+    s.n_stages = 1u;
+    s.n_pingpong = 0u;
+    s.n_pinned = 0u;
+    s.fetch = FetchRule::Single;
+    s.fanout = FanoutRule::SingleSink;
+    s.weight_src = WeightSource::DenseWeight;
+    s.handler = JobHandlerMode::WORKER;
+    s.out_pc = OutputPcPolicy::DefaultNext;
+    s.has_combine = 0u;
+    s.stage[0].func = qwen36::RmsNorm;
+    s.stage[0].directive = DirectiveType::RowStripe1D;
+    s.stage[0].dep = StageDependency::RowStripe;
+    s.stage[0].params.norm.reserved0 = static_cast<uint32_t>(role);
+    s.stage[0].params.norm = NormParams{
+        qwen36::kHiddenSize, qwen36::kRmsNormEpsilon, 0u, 0u};
+    return s;
+}
+
+const SOP QWEN36_INPUT_NORM = MakeRmsNormSop(WeightRole::InputNorm);
+const SOP QWEN36_POST_ATTN_NORM = MakeRmsNormSop(WeightRole::PostAttentionNorm);
+const SOP QWEN36_FINAL_NORM = MakeRmsNormSop(WeightRole::FinalNorm);
+
+}  // namespace
+
+REGISTER_SOP(qwen36_input_norm, qwen36::InputNormNode, QWEN36_INPUT_NORM);
+REGISTER_SOP(qwen36_post_attention_norm, qwen36::PostAttentionNormNode,
+             QWEN36_POST_ATTN_NORM);
+REGISTER_SOP(qwen36_final_norm, qwen36::FinalNormNode, QWEN36_FINAL_NORM);

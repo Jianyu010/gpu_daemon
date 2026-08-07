@@ -1,1 +1,196 @@
-IyBUYXNrIFRyYWNrZXIg4oCUIFF3ZW4zLjYtMjdCIFdlZWsgMSAoZGVuc2UsIG9uZSBsaW5lYXItYXR0ZW50aW9uIGxheWVyKQoKPiAqKk93bmVyOioqIEludGVybiBCIChSTVNOb3JtICsgZGVuc2UgTUxQKSDigJQgdGhpcyB0cmFja2VyIGlzIG15IG93biB2aWV3Lgo+ICoqVXBzdHJlYW0gY29udHJhY3Q6KiogW2BXT1JLUEFDS0FHRV93ZWVrMV9xd2VuMjdiLm1kYF0oV09SS1BBQ0tBR0Vfd2VlazFfcXdlbjI3Yi5tZCkgaXMgdGhlCj4gYXV0aG9yaXR5IGZvciB3aG8tZG9lcy13aGF0OyB0aGlzIGZpbGUgdHJhY2tzICpteSogcHJvZ3Jlc3MgYWdhaW5zdCBpdCBhbmQgdGhlCj4gTGVhZC9UcmFjay1BIGRlcGVuZGVuY2llcyB0aGF0IGdhdGUgbWUuCj4gKipCcmFuY2g6KiogZm9yayBgQkVTVFRPT0xCT1gvZ3B1X2RhZW1vbmAgYHZsbG1fcXdlbjMtNi0yN0JfZGV2YCBAIGAxMmVhNDRiYAo+IChzeW5jZWQgZnJvbSB1cHN0cmVhbSBgY2NkY2ZlN2AgPSBQUiAjNzUgbXVsdGktZHR5cGUgbWVyZ2VkICsgZm9yaydzIEIxIHJtc25vcm0gd29yayBwcmVzZXJ2ZWQpCj4gKipXaW5kb3c6KiogMjAyNi0wOC0wNiDihpIgMjAyNi0wOC0xMgoKIyMgMC4gQ2hhbmdlIGxvZwoKLSAqKjIwMjYtMDgtMDcgKDJuZCkqKiDigJQgbWVyZ2VkIHRoZSAqKkRlbnNlV2VpZ2h0IHYxIHZlcnRpY2FsIHNsaWNlKiogKGxvY2FsIG1haW4tYnJhbmNoCiAgd29yaykgaW50byB0aGlzIGZvcmsgYnJhbmNoLiBOZXcgaW4tdHJlZTogYFdlaWdodFJlZmAg4oaSIGRpcmVjdC1pbmRleGVkCiAgYERlbnNlV2VpZ2h0U2xvdEluZGV4YCBzbG90IHRhYmxlIOKGkiBgQnVpbGREZW5zZVdlaWdodFBsYW5gICgyNTZCLWFsaWduZWQsIEYzMgogIHNoYXBlL25ieXRlcy9kdXBsaWNhdGUgY2hlY2tzLCBzbG90LWNvbmZsaWN0IGRldGVjdGlvbikg4oaSIEhCTSBhcmVuYSB1cGxvYWQgb24gYQogIGRlZGljYXRlZCBzdHJlYW0g4oaSIHBlci1Kb2Igd2VpZ2h0LXBvaW50ZXIgc3RhbXBpbmcgKGBqLnd0WzBdID0gcG9vbC5iYXNlICsgb2Zmc2V0YCkuCiAgYFN0YWdlRGlyZWN0aXZlYCBieXRlIDQgc3RheXMgKipgZHR5cGVfY29kZWAqKiAoUFIgIzc1KTsgdGhlIGRlbnNlIHdlaWdodCByb2xlIHJpZGVzCiAgaW4gYEtlcm5lbFBhcmFtczo6bm9ybS5yZXNlcnZlZDBgIChOb3JtTGlrZSBwYXRoKS4gYE5vcm1MaWtlYCBkaW1lbnNpb24gcnVsZSBwb3J0ZWQKICBvbnRvIFBSICM3NSdzIHZvaWQqL0RUeXBlIGBUaWxlQ3R4YC4gTmV3OiBgY2xpZW50cy9xd2VuMzYvKmAsIGBpbmNsdWRlL3RhcGlkL3dlaWdodHMuY3VoYCwKICBgcHl0aG9uL3RhcGlkL3F3ZW4zNi5weWAsIHF3ZW4zNiBjbGllbnQvZ3B1IHRlc3RzLCBwaGFzZTViIHB5dGhvbi4gUFIgIzc1IGNvbnRlbnQKICAobXVsdGktZHR5cGUsIEJGMTYgRkZOLCBMMSBjb25maWcsIGdhdGV1cCBnb2xkZW4gd2lyaW5nKSBmdWxseSBwcmVzZXJ2ZWQuICoqQjIgaXMKICBub3cgZGV2LWRvbmUtdW50ZXN0ZWQqKiAoQ1BVIHJlZ2lzdHJhdGlvbi9wbGFuIGdhdGUgcGFzc2VkOyBHUFUgcGF0aCB1bnZlcmlmaWVkKS4KLSAqKjIwMjYtMDgtMDcqKiDigJQgc3luY2VkICoqUFIgIzc1KiogKG11bHRpLWR0eXBlOiBydW50aW1lIGBEVHlwZWAgdGFnIHJlcGxhY2VzIHRoZSBGUDMyCiAgYXNzdW1wdGlvbiBpbiBgVGlsZUN0eGApIGludG8gdGhlIGZvcmsuIGBUaWxlQ3R4YCBvcGVyYW5kcyBhcmUgbm93IGB2b2lkKmAgKyBkdHlwZSB0YWdzCiAgKyBndWFyZGVkIEZQMzIgYWNjZXNzb3JzIChgaW4oKS93ZWlnaHQoKS9vdXQoKWAgcmV0dXJuIGBmbG9hdCpgIG9ubHkgd2hlbiBkdHlwZT09RjMyLAogIGVsc2UgYG51bGxwdHJgKS4gVGhlIHJ1bm5lcidzIGBUaWxlQ3R4e31gIHplcm8taW5pdHMgdG8gRjMyLCBzbyB0aGUgQjEgcm1zbm9ybSBib2R5CiAgKHdoaWNoIHVzZXMgdGhvc2UgYWNjZXNzb3JzKSB3b3JrcyB1bmNoYW5nZWQgdW5kZXIgdGhlIG5ldyBBQkkuIFBSICM3NSAqKmFsc28gbGFuZGVkKio6CiAgdGhlIEwxIGNvbmZpZyBjaGFuZ2UsIGAjNzBgIChgPGNzdGRpbz5gKSwgV29ya2VyT1AgdGFibGUgY2FwIDMy4oaSMTI4LCBNYWtlZmlsZSBoZWFkZXItZGVwCiAgdHJhY2tpbmcsIHBlci1mbGFnLXNldCBzaGFyZWQgb2JqZWN0cyAoYnVpbGQgMTQyc+KGkjc2cyksIGFuZCB0aGUgQkYxNiBleHBlcnQgRkZOCiAgKGBGMzIvRjMyYCwgYEZQMzItYWN0L0JGMTYtd3RgLCBhbGwtQkYxNikuIENyaXRpY2FsbHksIFBSICM3NSAqKmFscmVhZHkgd2lyZWQgdGhlCiAgYGdhdGV1cF9zd2lnbHVgIGdvbGRlbioqIHRvIHRoZSBzaGlwcGVkIGBHYXRlVXBTd2lHTFVCb2R5YCDigJQgc28gKipCNCBpcyBlc3NlbnRpYWxseQogIGZyZWUqKiAoanVzdCBydW4gYC4vc2NyaXB0cy9rZGV2LnNoIGdhdGV1cF9zd2lnbHVgKS4KCiMjIDEuIEdvYWwKCj4gT25lICoqbGluZWFyLWF0dGVudGlvbiAoR2F0ZWQgRGVsdGFOZXQpIGxheWVyKiogb2YgUXdlbjMuNi0yN0IgcnVucwo+IGVuZC10by1lbmQgb24gb25lIEdQVSBhbmQgbWF0Y2hlcyBhIFB5VG9yY2ggZ29sZGVuLiBRd2VuMy42LTI3QiBpcyAqKmRlbnNlKioKPiAoYG1vZGVsX3R5cGU6IHF3ZW4zXzVgLCBOT1QgbW9lKTogbm8gcm91dGVyLCBubyBleHBlcnRzLgoKRG9uZSA9IGFsbCBmb3VyOiBldmVyeSBrZXJuZWwgcGFzc2VzIGl0cyBgLnRhcGlkZ29sZGAgdW5pdCB0ZXN0IChhdG9sPXJ0b2w9MWUtNCk7CnRoZSBsYXllciBydW5zIGFzIGEgcmVnaXN0ZXJlZCBTT1AgdGhyb3VnaCBgbG9hZF9tb2RlbGAvYGZlZWRgL2BnYXRoZXJgOyBsYXllcgpvdXRwdXQgbWF0Y2hlcyB0aGUgUHlUb3JjaCBnb2xkZW4gZm9yIHRoZSBzYW1lIGlucHV0OyBldmVyeSBudW1iZXIgaXMKcmVwcm9kdWNpYmxlIGJ5IGEgY29tbWFuZCBzb21lb25lIGVsc2UgY2FuIHJlLXJ1bi4KCioqT3V0IG9mIHdlZWsgMToqKiBmdWxsIGF0dGVudGlvbiwgTE0gaGVhZCwgZW1iZWRkaW5nLCA2NC1sYXllciByZXBlYXRlciwKbXVsdGktR1BVLCBCRjE2LCBkZWNvZGUvS1YgY2FjaGUsIHZMTE0gaW50ZWdyYXRpb24uCgojIyAyLiBNb2RlbCBmYWN0cyAoZnJvemVuKQoKfCBQcm9wZXJ0eSB8IFZhbHVlIHwgU291cmNlIHwKfCAtLS0gfCAtLS0gfCAtLS0gfAp8IExheWVycyB8IDY0ID0gYCgzIGxpbmVhciArIDEgZnVsbCkgw5cgMTZgIHwgY29uZmlnIHwKfCBIaWRkZW4gfCA1MTIwIHwgYHF3ZW4yN2JfY29udHJhY3QuY3VoYCB8CnwgTUxQIGludGVybWVkaWF0ZSB8IDE3NDA4IChkZW5zZSkgfCBgcXdlbjI3Yl9jb250cmFjdC5jdWhgIHwKfCBMaW5lYXIgYXR0biB8IDE2IGtleSDDlyAxMjgsIDQ4IHZhbHVlIMOXIDEyOCwgY29udiB3PTQgfCBjb250cmFjdCB8CnwgRnVzZWQgYGluX3Byb2pfcWt2YCB8IDEwMjQwICgyMDQ4KzIwNDgrNjE0NCkgfCBjb250cmFjdCB8CnwgU2NhbiBkdHlwZSB8ICoqZnAzMiBtYW5kYXRvcnkqKiB8IGBtYW1iYV9zc21fZHR5cGU6IGZsb2F0MzJgIHwKfCBXZWVrLTEgd2VpZ2h0cyB8IEZQMzIsIG9uZSBjYXJkIHwgd29ya3BhY2thZ2UgfAoKIyMgMy4gTXkgc2NvcGUgKEludGVybiBCKSBhbmQgdGhlIHJlc2lkdWFsIGNvbnZlbnRpb24KClF3ZW4gbGF5ZXIgZGF0YWZsb3c6CmBgYApoID0geCArIE1peGVyKFJNU05vcm0oeCkpICAgICAjIFRyYWNrIEEgb3ducyB0aGUgbWl4ZXI7IEkgb3duIFJNU05vcm0gaGVyZQp5ID0gaCArIE1MUChSTVNOb3JtKGgpKSAgICAgICAjIEkgb3duIHRoZSB3aG9sZSBNTFAgYnJhbmNoCmBgYAoKKipSZXNpZHVhbCBjb252ZW50aW9uIChjb250cmFjdCDCpzUpOioqIHRoZSBTT1Agc291cmNlIGB4YCBpcyByZWFkIHZpYQpgY3R4LmluKDEpYCBhdCB0aGUgTEFTVCBzdGFnZSBvZiBhIG11bHRpLXN0YWdlIFNPUCBhbmQgQURERUQg4oCUIGJvZGllcyBkbwpgb3V0W2ldID0gY29tcHV0ZWQgKyBjdHguaW4oMSlbaV1gLCB0aGV5IGRvIE5PVCBhY2N1bXVsYXRlIGludG8gYGN0eC5vdXQoKWAuClRoaXMgaXMgKipibG9ja2VkIG9uIGlzc3VlICM2OCoqIChjb3JlOiBleHBvc2UgU09QIHNvdXJjZSBhcyBgaW5bMV1gIGF0CnN0YWdlID4gMCkuIFVudGlsICM2OCBsYW5kcywgYERvd25BY2N1bWAgKEI1KSBjYW5ub3Qgd29yayDigJQgZG8gbm90IGJ1aWxkIGEKd29ya2Fyb3VuZC4KCiMjIDQuIFRhc2sgdGFibGUg4oCUIEludGVybiBCICsgZ2F0aW5nIGRlcGVuZGVuY2llcwoKU3RhdHVzIGxlZ2VuZDog8J+fpSBub3Qgc3RhcnRlZCDCtyDwn5+nIGRldi1kb25lIHVudGVzdGVkIMK3IPCfn6kgZG9uZSDCtyDij7jvuI8gd2FpdGluZy1vbi1wcmVyZXEKCnwgSUQgfCBUYXNrIHwgU3RhdHVzIHwgRGVwZW5kcyBvbiB8IERvbmUgd2hlbiB8CnwgLS0tIHwgLS0tIHwgOi0tLTogfCAtLS0gfCAtLS0gfAp8ICoqQjEqKiB8IGBSbXNOb3JtYCBib2R5ICsgZ29sZGVuIGRpZmYgdnMgUHlUb3JjaCB8IPCfn6cgfCDigJQgKGRheSAxLCBibG9ja3MgQSkgfCBgcm1zbm9ybS50YXBpZGdvbGRgIHBhc3NlcyBvbiBHUFUgYXQgYXRvbD1ydG9sPTFlLTQgfAp8ICoqQjIqKiB8ICoqRGVuc2VXZWlnaHQgdjEqKiDigJQgcmVhbCB0ZW5zb3IgdXBsb2FkIHBhdGggKHN1cGVyc2VkZXMgImhhcmQtY29kZWQgc3R1YiIpOiBXZWlnaHRSZWYg4oaSIHNsb3QgdGFibGUg4oaSIHBsYW4gKDI1NkItYWxpZ24vRjMyIGNoZWNrcykg4oaSIEhCTSBhcmVuYSDihpIgSm9iIHN0YW1wIHwg8J+fpyB8IOKAlCB8IGBjdHgud2VpZ2h0KDApYCByZXR1cm5zIGEgcmVhbCB0ZW5zb3Igb24gZGV2aWNlIChDUFUgcmVnL3BsYW4gZ2F0ZSBncmVlbjsgR1BVIHVwbG9hZCB1bnZlcmlmaWVkKSB8CnwgKipCMyoqIHwgYERlbnNlR2VtbWAg4oCUIGRlc2NyaXB0b3ItZHJpdmVuLCBnZW5lcmFsaXplIGBleHBlcnRfZmZuLmN1YCB8IPCfn6UgfCBCMiB8IGBkZW5zZV9nZW1tLnRhcGlkZ29sZGAgcGFzc2VzIHwKfCAqKkI0KiogfCBkZW5zZSBTd2lHTFUg4oCUIHJldXNlIGBHYXRlVXBTd2lHTFVCb2R5YDsgKipQUiAjNzUgd2lyZWQgdGhlIGdvbGRlbioqIHwg8J+fpyB8IEIyIHwgYGdhdGV1cF9zd2lnbHUudGFwaWRnb2xkYCBwYXNzZXMgKGdvbGRlbiBhbHJlYWR5IHdpcmVkOyBqdXN0IHJ1biBga2Rldi5zaCBnYXRldXBfc3dpZ2x1YCkgfAp8ICoqQjUqKiB8IGBEb3duQWNjdW1gIOKAlCBkb3duX3Byb2ogKyByZXNpZHVhbCAoYGN0eC5pbigxKWAgYWRkKSB8IOKPuO+4jyB8IEIyLCAqKmlzc3VlICM2OCAoTGVhZCBMMCkqKiB8IGBkb3duX2FjY3VtLnRhcGlkZ29sZGAgcGFzc2VzLCBpbmNsLiBvdmVyd3JpdGUtYnVnIGNhc2UgfAp8ICoqQjYqKiB8IGBNbHBgIGJyYW5jaCBTT1AgKG5vcm0gKyBnYXRlL3VwICsgZG93biwgb25lIFNPUCkgfCDij7jvuI8gfCBCMyxCNCxCNSB8IHJlZ2lzdGVyczsgYGR1bXBfY29uZmlnYCBsaXN0cyBpdDsgaGFuZCB0byBBIGZvciBBOCB8CgpHYXRpbmcgZGVwZW5kZW5jaWVzIEkgZG8gTk9UIG93biBidXQgbXVzdCB0cmFjazoKCnwgSUQgfCBPd25lciB8IFRhc2sgfCBTdGF0dXMgfCBHYXRlcyB8CnwgLS0tIHwgLS0tIHwgLS0tIHwgOi0tLTogfCAtLS0gfAp8ICoqTDAqKiB8IExlYWQgfCBpc3N1ZSAjNjgg4oCUIFNPUCBzb3VyY2UgYXMgYGN0eC5pbigxKWAgYXQgc3RhZ2U+MCAofjMtbGluZSBjb3JlIFBSKSB8IOKPuO+4jyB8IEI1LCBBNSB8CnwgKipMMSoqIHwgTGVhZCB8IGBjb25maWcuY3VoYDogYFRPS0VOX0NPTF9DQVBgIDgxOTLihpIxNzQwOCwgYE5fUk9XU19CVUZGRVJgIDgxOTLihpIxMDI0IHwg8J+fqSAqKmxhbmRlZCAoUFIgIzc1KSoqIHwgY29udHJhY3QgYHN0YXRpY19hc3NlcnRgcyBub3cgcGFzcyB8CnwgKipMMioqIHwgTGVhZCB8IEdETiBzY2FuIGdvbGRlbiBmcm9tIHBpbm5lZCBUcmFuc2Zvcm1lcnMgfCDij7jvuI8gfCBBNCAobm90IG1pbmUsIGJ1dCBBOCBpbnRlZ3JhdGlvbiBuZWVkcyBBKSB8CnwgKiojNzAqKiB8IExlYWQgfCBgdGFwaWQvd29ya2VyX29wLmN1aGAgbWlzc2luZyBgPGNzdGRpbz5gIChjb21waWxlIGZpeCkgfCDwn5+pICoqbGFuZGVkIChQUiAjNzUpKiogfCBldmVyeSBrZXJuZWwgVFUgY29tcGlsZXMgfAp8ICoqUFI3NSoqIHwgdXBzdHJlYW0gfCBtdWx0aS1kdHlwZTogYFRpbGVDdHhgIHZvaWQqICsgRFR5cGUgdGFncyArIEJGMTYgRkZOICsgZ2F0ZXVwIGdvbGRlbiB8IPCfn6kgKiptZXJnZWQgaW50byBmb3JrKiogfCB1bmJsb2NrcyBCNDsgQjEgYm9keSBjb21wYXRpYmxlICh1c2VzIGd1YXJkZWQgYWNjZXNzb3JzKSB8CnwgKipBKioqIHwgVHJhY2sgQSB8IEdETiBtaXhlciBrZXJuZWxzICsgbGF5ZXItc2hhcGUgKyBpbnRlZ3JhdGlvbiAoQTEtQTgpIHwg4o+477iPIHwgQTggbmVlZHMgQjYgfAoKIyMgNS4gT3ZlcmFsbCBwcm9ncmVzcwoKYGBgCkludGVybiBCIChtaW5lKTogICBCMSDilpPilpPilpPilpPilpPilpPilpHilpHilpHilpEgIH40NSUgIChCMS9CMi9CNCBkZXYtZG9uZS11bnRlc3RlZDsgQjMvQjYgcGVuZGluZzsgQjUgYmxvY2tlZCkKR2F0aW5nIChMZWFkL3Vwc3RyZWFtKTogIEwxLyM3MC9QUjc1ICAxMDAlIGxhbmRlZCAgKEwwICsgIzY4IHN0aWxsIG9wZW4pCldlZWstMSBnb2FsOiAgICAgICAxIGxheWVyIEUyRSAgICB+MTAlICAobmVlZHMgQjIvQjMvQjUvQjYgKyBBNi1BOCArIEwwKQpgYGAKCioqTXktdHJhY2sgc3RhdHVzIGFmdGVyIERlbnNlV2VpZ2h0IHYxIG1lcmdlICgyMDI2LTA4LTA3KToqKgotICoqQjEqKiAoUm1zTm9ybSk6IGJvZHkgd3JpdHRlbiArIGZvcmstc3luY2VkOyBQeVRvcmNoIGdvbGRlbiBjcm9zcy1jaGVja2VkIChtYXhfYWJzIDQuNzY4ZS03KTsgKipHUFUgcnVuIGJsb2NrZWQqKiAobm8gbnZjYy9HUFUgbG9jYWxseSkuCi0gKipCMioqIChEZW5zZVdlaWdodCB2MSk6IHZlcnRpY2FsIHNsaWNlIG1lcmdlZCBpbnRvIGZvcmsg4oCUIGBXZWlnaHRSZWZg4oaSYERlbnNlV2VpZ2h0U2xvdEluZGV4YOKGkmBCdWlsZERlbnNlV2VpZ2h0UGxhbmDihpJIQk0gYXJlbmHihpJKb2Igc3RhbXA7IHJvbGUgcmlkZXMgYEtlcm5lbFBhcmFtczo6bm9ybS5yZXNlcnZlZDBgIChieXRlIDQgc3RheXMgYGR0eXBlX2NvZGVgKS4gQ1BVIHJlZ2lzdHJhdGlvbi9wbGFuIGdhdGUgKyBweXRob24gQUJJIHRlc3RzIGdyZWVuOyAqKkdQVSB1cGxvYWQvbGF1bmNoIHVudmVyaWZpZWQqKi4KLSAqKkI0KiogKEdhdGVVcFN3aUdMVSk6ICoqUFIgIzc1IGFscmVhZHkgd2lyZWQgdGhlIGdvbGRlbioqIHRvIHRoZSBzaGlwcGVkIGBHYXRlVXBTd2lHTFVCb2R5YCAobm93IEJGMTYtY2FwYWJsZSkuIEp1c3QgcnVuIGAuL3NjcmlwdHMva2Rldi5zaCBnYXRldXBfc3dpZ2x1YCBvbiB0aGUgbm9kZS4gQm9keSBleGlzdHMsIGdvbGRlbiBleGlzdHMg4oCUIGRldi1kb25lLXVudGVzdGVkLgotICoqQjMqKjogbm90IHN0YXJ0ZWQuIGBEZW5zZUdlbW1gIG1heSBiZSBwYXJ0bHkgY292ZXJlZCBieSByZXVzaW5nIHRoZSBleHBlcnQgRkZOJ3MgZGVzY3JpcHRvci1kcml2ZW4gR0VNTSwgYnV0IHRoZSBvcCBpZCAoNjUpIGdvbGRlbiBpcyBzdGlsbCB1bndpcmVkLgotICoqQjUqKjogYmxvY2tlZCBvbiBpc3N1ZSAjNjggKHVuY2hhbmdlZCkuCi0gKipCNioqOiBibG9ja2VkIG9uIEIzL0I0L0I1LgoKQ2F2ZWF0IOKAlCBob25lc3QgYm91bmRhcnk6Ci0gQjEvQjQgR1BVIGdvbGRlbiBQQVNTIGFyZSAqKm5vdCoqIHZlcmlmaWVkIG9uIHRoaXMgbWFjaGluZSAobm8gbnZjYywgbm8gR1BVKS4KLSBXaGF0IElTIHZlcmlmaWVkIGxvY2FsbHk6IFB5VG9yY2ggZ29sZGVuIGdlbmVyYXRpb24gd29ya3M7IGByZWZfcm1zX25vcm1gID09CiAgYHRvcmNoLm5uLmZ1bmN0aW9uYWwucm1zX25vcm1gIChtYXhfYWJzIDApIGFuZCA9PSBtYWluIENQVSBvcmFjbGUgKG1heF9hYnMgNC43NjhlLTcpLgotIFBSICM3NSdzIGNoYW5nZXMgKGluY2x1ZGluZyB0aGUgTDEgY29uZmlnLCBXb3JrZXJPUCB0YWJsZSBjYXAsIEJGMTYgRkZOKSBhcmUKICByZXBvcnRlZCBHUFUtdmVyaWZpZWQgZ3JlZW4gb24gYW4gQTEwMCBieSB0aGUgdXBzdHJlYW0gUFIsIGJ1dCBJIGhhdmUgbm90CiAgcmVwcm9kdWNlZCB0aGF0IGhlcmUuCgojIyA2LiBEZXBlbmRlbmN5IGdyYXBoIChtZXJtYWlkKSB3aXRoIHN0YXR1cwoKYGBgbWVybWFpZApmbG93Y2hhcnQgTFIKICAgIGNsYXNzRGVmIGRvbmUgZmlsbDojYjZlM2I2LHN0cm9rZTojMmU3ZDMyLGNvbG9yOiMxYjVlMjAKICAgIGNsYXNzRGVmIGRldiBmaWxsOiNmZmQ2YTUsc3Ryb2tlOiNlNjUxMDAsY29sb3I6I2JmMzYwYwogICAgY2xhc3NEZWYgd2FpdCBmaWxsOiNjZmQ4ZGMsc3Ryb2tlOiM1NDZlN2EsY29sb3I6IzM3NDc0ZgogICAgY2xhc3NEZWYgdG9kbyBmaWxsOiNmZmNkZDIsc3Ryb2tlOiNjNjI4MjgsY29sb3I6I2I3MWMxYwogICAgY2xhc3NEZWYgbGVhZCBmaWxsOiNmZmY1OWQsc3Ryb2tlOiNmOWE4MjUsY29sb3I6I2U2NTEwMAoKICAgIEwwWyJMMCBpc3N1ZSAjNjg8YnIvPmN0eC5pbigxKSBhdCBzdGFnZT4wPGJyLz4oTGVhZCwgT1BFTikiXTo6OmxlYWQKICAgIEwxWyJMMSBjb25maWcuY3VoPGJyLz5UT0tFTl9DT0xfQ0FQ4oaSMTc0MDggZXRjPGJyLz5ET05FIChQUiM3NSkiXTo6OmRvbmUKICAgIEk3MFsiIzcwIHdvcmtlcl9vcC5jdWg8YnIvPismbHQ7Y3N0ZGlvJmd0Ozxici8+RE9ORSAoUFIjNzUpIl06Ojpkb25lCiAgICBQUjc1WyJQUiM3NSBtdWx0aS1kdHlwZTxici8+dm9pZCogVGlsZUN0eCArIEJGMTYgRkZOPGJyLz4rIGdhdGV1cCBnb2xkZW4gRE9ORSJdOjo6ZG9uZQoKICAgIEIxWyJCMSBSbXNOb3JtPGJyLz5ib2R5K2dvbGRlbiwgR1BVLWJsb2NrZWQiXTo6OmRldgogICAgQjJbIkIyIERlbnNlV2VpZ2h0IHYxPGJyLz5zbG90IHRhYmxlICsgSEJNIGFyZW5hPGJyLz5tZXJnZWQsIEdQVS11bnZlcmlmaWVkIl06OjpkZXYKICAgIEIzWyJCMyBEZW5zZUdlbW08YnIvPmRlc2NyaXB0b3ItZHJpdmVuIl06Ojp0b2RvCiAgICBCNFsiQjQgR2F0ZVVwU3dpR0xVPGJyLz5nb2xkZW4gd2lyZWQgYnkgUFIjNzU8YnIvPnJ1biBrZGV2LnNoIl06OjpkZXYKICAgIEI1WyJCNSBEb3duQWNjdW08YnIvPmRvd24rcmVzaWR1YWwiXTo6OndhaXQKICAgIEI2WyJCNiBNbHAgU09QPGJyLz5ub3JtK2dhdGUvdXArZG93biJdOjo6d2FpdAoKICAgIEE4WyJBOCBsYXllciBpbnRlZ3JhdGlvbjxici8+ZmVlZOKGknJ1buKGkmdhdGhlcjxici8+KFRyYWNrIEEpIl06Ojp3YWl0CiAgICBHT0FMWyJXZWVrLTEgZ29hbDxici8+MSBsYXllciBtYXRjaGVzIFB5VG9yY2giXTo6OnRvZG8KCiAgICBMMSAtLmNvbXBpbGVzLi0+IEIxCiAgICBJNzAgLS5jb21waWxlcy4tPiBCMQogICAgUFI3NSAtLnVuYmxvY2tzLi0+IEI0CgogICAgQjEgLS0+IEI2CiAgICBCMiAtLT4gQjMKICAgIEIyIC0tPiBCNAogICAgTDAgPT0+IEI1CiAgICBCMyAtLT4gQjYKICAgIEI0IC0tPiBCNgogICAgQjUgLS0+IEI2CiAgICBCNiAtLT4gQTgKICAgIEE4IC0tPiBHT0FMCmBgYAoKTGVnZW5kOiBzb2xpZCBhcnJvdyA9IGhhcmQgZGF0YS9jb21waWxlIGRlcGVuZGVuY3k7IGRhc2hlZCA9IGNvbXBpbGUtdGltZSBnYXRlIChub3cgc2F0aXNmaWVkKTsKYD09PmAgPSBoYXJkIGJsb2NrIChCNSBjYW5ub3Qgd29yayB3aXRob3V0IEwwKS4gR3JlZW4gPSBkb25lOyBvcmFuZ2UgPSBkZXYtZG9uZS11bnRlc3RlZDsgZ3JleSA9IHdhaXRpbmctb24tcHJlcmVxOyByZWQgPSBub3Qgc3RhcnRlZC4KCiMjIDcuIEhvbmVzdCBsb2NhbCBleGVjdXRpb24gYm91bmRhcnkgKHRoaXMgbWFjaGluZSkKCnwgR2F0ZSB8IFJlc3VsdCBoZXJlIHwgV2h5IHwKfCAtLS0gfCAtLS0gfCAtLS0gfAp8IFB5VG9yY2ggZ29sZGVuICoqZ2VuZXJhdGlvbioqIGZvciBgcm1zbm9ybWAgfCDinIUgY2FuIHJ1biAodG9yY2ggMi4xMiBjcHUpIHwgcHVyZSBweXRob24gfAp8IEMrKyBrZXJuZWwgYC50YXBpZGdvbGRgICoqcnVuIG9uIEdQVSoqIHwg4puUIEJMT0NLRUQgfCBubyBudmNjLCBubyBHUFUgfAp8IGBnaXQgcHVzaGAgdG8gZm9yayB8IOKblCBCTE9DS0VEIHwgZ2l0aHViLmNvbTo0NDMgdW5yZWFjaGFibGUgZnJvbSB0aGlzIHNhbmRib3g7IHVzZSBgZ2ggYXBpYCB8CnwgYGdoIGFwaWAgdG8gZm9yayAoQkVTVFRPT0xCT1gpIHwg4pyFIHdvcmtzIHwgZGlmZmVyZW50IGVuZHBvaW50IHwKClNvOiBJIGNhbiBnZW5lcmF0ZSBhbmQgaW5zcGVjdCB0aGUgUHlUb3JjaCBnb2xkZW4sIGFuZCBJIGNhbiB3cml0ZSB0aGUgQysrCmJvZHksIGJ1dCB0aGUgYXV0aG9yaXRhdGl2ZSAiUk1TTm9ybSBwYXNzZXMgaXRzIGdvbGRlbiBvbiBHUFUiIGNoZWNrIG11c3QgcnVuCm9uIHRoZSBMMjBYIG5vZGUgdmlhIGAuL3NjcmlwdHMva2Rldi5zaCBybXNub3JtYC4gSSB3aWxsIG5vdCB3cml0ZSBHUFUgUEFTUwp3aXRob3V0IEdQVSBldmlkZW5jZS4KCiMjIDguIFJlcHJvZHVjdGlvbiBjb21tYW5kcyAoZm9yIHdob2V2ZXIgcmUtcnVucykKCk9uIGEgbm9kZSB3aXRoIG52Y2MgMTIuMysgYW5kIGEgR1BVIChhZnRlciBMZWFkJ3MgTDEgKyAjNzAgbGFuZCk6CmBgYGJhc2gKZ2l0IGNoZWNrb3V0IHZsbG1fcXdlbjMtNi0yN0JfZGV2CnB5dGhvbiBzY3JpcHRzL2dlbl9nb2xkZW4ucHkgLS1vdXQgZ29sZGVuICAgICAgICAgICMgdGlueSB0aWVyCi4vc2NyaXB0cy9rZGV2LnNoIGV4YW1wbGVfc2NhbGUgICAgICAgICAgICAgICAgICAgICMgc2FuaXR5OiB0b29sY2hhaW4gZ3JlZW4KLi9zY3JpcHRzL2tkZXYuc2ggcm1zbm9ybSAgICAgICAgICAgICAgICAgICAgICAgICAgIyBCMQpgYGAKCkV4cGVjdGVkIChwZXIgdXBzdHJlYW0gSE9XVE8gwqc5KTogYFtQQVNTXSBybXNub3JtIFtnb2xkZW5dIG1heF9hYnN+NC44ZS03YC4KCiMjIDkuIFBvaW50ZXIgdG8gZGV0YWlsZWQgUk1TTm9ybSB3cml0ZS11cAoKU2VlIFtgUk1TTm9ybV9SRUFETUUubWRgXShSTVNOb3JtX1JFQURNRS5tZCkgZm9yIHdoYXQgQjEgYWN0dWFsbHkgaXMsIHRoZQptYXRoLCB0aGUgZGVzY3JpcHRvciwgdGhlIGdvbGRlbiBjb21wYXJpc29uLCBhbmQgdGhlIGN1cnJlbnQgdmVyaWZpY2F0aW9uIHN0YXRlLgo=
+# Task Tracker — Qwen3.6-27B Week 1 (dense, one linear-attention layer)
+
+> **Owner:** Intern B (RMSNorm + dense MLP) — this tracker is my own view.
+> **Upstream contract:** [`WORKPACKAGE_week1_qwen27b.md`](WORKPACKAGE_week1_qwen27b.md) is the
+> authority for who-does-what; this file tracks *my* progress against it and the
+> Lead/Track-A dependencies that gate me.
+> **Branch:** fork `BESTTOOLBOX/gpu_daemon` `vllm_qwen3-6-27B_dev` @ `12ea44b`
+> (synced from upstream `ccdcfe7` = PR #75 multi-dtype merged + fork's B1 rmsnorm work preserved)
+> **Window:** 2026-08-06 → 2026-08-12
+
+## 0. Change log
+
+- **2026-08-07 (2nd)** — merged the **DenseWeight v1 vertical slice** (local main-branch
+  work) into this fork branch. New in-tree: `WeightRef` → direct-indexed
+  `DenseWeightSlotIndex` slot table → `BuildDenseWeightPlan` (256B-aligned, F32
+  shape/nbytes/duplicate checks, slot-conflict detection) → HBM arena upload on a
+  dedicated stream → per-Job weight-pointer stamping (`j.wt[0] = pool.base + offset`).
+  `StageDirective` byte 4 stays **`dtype_code`** (PR #75); the dense weight role rides
+  in `KernelParams::norm.reserved0` (NormLike path). `NormLike` dimension rule ported
+  onto PR #75's void*/DType `TileCtx`. New: `clients/qwen36/*`, `include/tapid/weights.cuh`,
+  `python/tapid/qwen36.py`, qwen36 client/gpu tests, phase5b python. PR #75 content
+  (multi-dtype, BF16 FFN, L1 config, gateup golden wiring) fully preserved. **B2 is
+  now dev-done-untested** (CPU registration/plan gate passed; GPU path unverified).
+- **2026-08-07** — synced **PR #75** (multi-dtype: runtime `DType` tag replaces the FP32
+  assumption in `TileCtx`) into the fork. `TileCtx` operands are now `void*` + dtype tags
+  + guarded FP32 accessors (`in()/weight()/out()` return `float*` only when dtype==F32,
+  else `nullptr`). The runner's `TileCtx{}` zero-inits to F32, so the B1 rmsnorm body
+  (which uses those accessors) works unchanged under the new ABI. PR #75 **also landed**:
+  the L1 config change, `#70` (`<cstdio>`), WorkerOP table cap 32→128, Makefile header-dep
+  tracking, per-flag-set shared objects (build 142s→76s), and the BF16 expert FFN
+  (`F32/F32`, `FP32-act/BF16-wt`, all-BF16). Critically, PR #75 **already wired the
+  `gateup_swiglu` golden** to the shipped `GateUpSwiGLUBody` — so **B4 is essentially
+  free** (just run `./scripts/kdev.sh gateup_swiglu`).
+
+## 1. Goal
+
+> One **linear-attention (Gated DeltaNet) layer** of Qwen3.6-27B runs
+> end-to-end on one GPU and matches a PyTorch golden. Qwen3.6-27B is **dense**
+> (`model_type: qwen3_5`, NOT moe): no router, no experts.
+
+Done = all four: every kernel passes its `.tapidgold` unit test (atol=rtol=1e-4);
+the layer runs as a registered SOP through `load_model`/`feed`/`gather`; layer
+output matches the PyTorch golden for the same input; every number is
+reproducible by a command someone else can re-run.
+
+**Out of week 1:** full attention, LM head, embedding, 64-layer repeater,
+multi-GPU, BF16, decode/KV cache, vLLM integration.
+
+## 2. Model facts (frozen)
+
+| Property | Value | Source |
+| --- | --- | --- |
+| Layers | 64 = `(3 linear + 1 full) × 16` | config |
+| Hidden | 5120 | `qwen27b_contract.cuh` |
+| MLP intermediate | 17408 (dense) | `qwen27b_contract.cuh` |
+| Linear attn | 16 key × 128, 48 value × 128, conv w=4 | contract |
+| Fused `in_proj_qkv` | 10240 (2048+2048+6144) | contract |
+| Scan dtype | **fp32 mandatory** | `mamba_ssm_dtype: float32` |
+| Week-1 weights | FP32, one card | workpackage |
+
+## 3. My scope (Intern B) and the residual convention
+
+Qwen layer dataflow:
+```
+h = x + Mixer(RMSNorm(x))     # Track A owns the mixer; I own RMSNorm here
+y = h + MLP(RMSNorm(h))       # I own the whole MLP branch
+```
+
+**Residual convention (contract §5):** the SOP source `x` is read via
+`ctx.in(1)` at the LAST stage of a multi-stage SOP and ADDED — bodies do
+`out[i] = computed + ctx.in(1)[i]`, they do NOT accumulate into `ctx.out()`.
+This is **blocked on issue #68** (core: expose SOP source as `in[1]` at
+stage > 0). Until #68 lands, `DownAccum` (B5) cannot work — do not build a
+workaround.
+
+## 4. Task table — Intern B + gating dependencies
+
+Status legend: 🟥 not started · 🟧 dev-done untested · 🟩 done · ⏸️ waiting-on-prereq
+
+| ID | Task | Status | Depends on | Done when |
+| --- | --- | :---: | --- | --- |
+| **B1** | `RmsNorm` body + golden diff vs PyTorch | 🟧 | — (day 1, blocks A) | `rmsnorm.tapidgold` passes on GPU at atol=rtol=1e-4 |
+| **B2** | **DenseWeight v1** — real tensor upload path (supersedes "hard-coded stub"): WeightRef → slot table → plan (256B-align/F32 checks) → HBM arena → Job stamp | 🟧 | — | `ctx.weight(0)` returns a real tensor on device (CPU reg/plan gate green; GPU upload unverified) |
+| **B3** | `DenseGemm` — descriptor-driven, generalize `expert_ffn.cu` | 🟥 | B2 | `dense_gemm.tapidgold` passes |
+| **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | B2 | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
+| **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | ⏸️ | B2, **issue #68 (Lead L0)** | `down_accum.tapidgold` passes, incl. overwrite-bug case |
+| **B6** | `Mlp` branch SOP (norm + gate/up + down, one SOP) | ⏸️ | B3,B4,B5 | registers; `dump_config` lists it; hand to A for A8 |
+
+Gating dependencies I do NOT own but must track:
+
+| ID | Owner | Task | Status | Gates |
+| --- | --- | --- | :---: | --- |
+| **L0** | Lead | issue #68 — SOP source as `ctx.in(1)` at stage>0 (~3-line core PR) | ⏸️ | B5, A5 |
+| **L1** | Lead | `config.cuh`: `TOKEN_COL_CAP` 8192→17408, `N_ROWS_BUFFER` 8192→1024 | 🟩 **landed (PR #75)** | contract `static_assert`s now pass |
+| **L2** | Lead | GDN scan golden from pinned Transformers | ⏸️ | A4 (not mine, but A8 integration needs A) |
+| **#70** | Lead | `tapid/worker_op.cuh` missing `<cstdio>` (compile fix) | 🟩 **landed (PR #75)** | every kernel TU compiles |
+| **PR75** | upstream | multi-dtype: `TileCtx` void* + DType tags + BF16 FFN + gateup golden | 🟩 **merged into fork** | unblocks B4; B1 body compatible (uses guarded accessors) |
+| **A*** | Track A | GDN mixer kernels + layer-shape + integration (A1-A8) | ⏸️ | A8 needs B6 |
+
+## 5. Overall progress
+
+```
+Intern B (mine):   B1 ▓▓▓▓▓▓░░░░  ~45%  (B1/B2/B4 dev-done-untested; B3/B6 pending; B5 blocked)
+Gating (Lead/upstream):  L1/#70/PR75  100% landed  (L0 + #68 still open)
+Week-1 goal:       1 layer E2E    ~10%  (needs B2/B3/B5/B6 + A6-A8 + L0)
+```
+
+**My-track status after DenseWeight v1 merge (2026-08-07):**
+- **B1** (RmsNorm): body written + fork-synced; PyTorch golden cross-checked (max_abs 4.768e-7); **GPU run blocked** (no nvcc/GPU locally).
+- **B2** (DenseWeight v1): vertical slice merged into fork — `WeightRef`→`DenseWeightSlotIndex`→`BuildDenseWeightPlan`→HBM arena→Job stamp; role rides `KernelParams::norm.reserved0` (byte 4 stays `dtype_code`). CPU registration/plan gate + python ABI tests green; **GPU upload/launch unverified**.
+- **B4** (GateUpSwiGLU): **PR #75 already wired the golden** to the shipped `GateUpSwiGLUBody` (now BF16-capable). Just run `./scripts/kdev.sh gateup_swiglu` on the node. Body exists, golden exists — dev-done-untested.
+- **B3**: not started. `DenseGemm` may be partly covered by reusing the expert FFN's descriptor-driven GEMM, but the op id (65) golden is still unwired.
+- **B5**: blocked on issue #68 (unchanged).
+- **B6**: blocked on B3/B4/B5.
+
+Caveat — honest boundary:
+- B1/B4 GPU golden PASS are **not** verified on this machine (no nvcc, no GPU).
+- What IS verified locally: PyTorch golden generation works; `ref_rms_norm` ==
+  `torch.nn.functional.rms_norm` (max_abs 0) and == main CPU oracle (max_abs 4.768e-7).
+- PR #75's changes (including the L1 config, WorkerOP table cap, BF16 FFN) are
+  reported GPU-verified green on an A100 by the upstream PR, but I have not
+  reproduced that here.
+
+## 6. Dependency graph (mermaid) with status
+
+```mermaid
+flowchart LR
+    classDef done fill:#b6e3b6,stroke:#2e7d32,color:#1b5e20
+    classDef dev fill:#ffd6a5,stroke:#e65100,color:#bf360c
+    classDef wait fill:#cfd8dc,stroke:#546e7a,color:#37474f
+    classDef todo fill:#ffcdd2,stroke:#c62828,color:#b71c1c
+    classDef lead fill:#fff59d,stroke:#f9a825,color:#e65100
+
+    L0["L0 issue #68<br/>ctx.in(1) at stage>0<br/>(Lead, OPEN)"]:::lead
+    L1["L1 config.cuh<br/>TOKEN_COL_CAP→17408 etc<br/>DONE (PR#75)"]:::done
+    I70["#70 worker_op.cuh<br/>+&lt;cstdio&gt;<br/>DONE (PR#75)"]:::done
+    PR75["PR#75 multi-dtype<br/>void* TileCtx + BF16 FFN<br/>+ gateup golden DONE"]:::done
+
+    B1["B1 RmsNorm<br/>body+golden, GPU-blocked"]:::dev
+    B2["B2 DenseWeight v1<br/>slot table + HBM arena<br/>merged, GPU-unverified"]:::dev
+    B3["B3 DenseGemm<br/>descriptor-driven"]:::todo
+    B4["B4 GateUpSwiGLU<br/>golden wired by PR#75<br/>run kdev.sh"]:::dev
+    B5["B5 DownAccum<br/>down+residual"]:::wait
+    B6["B6 Mlp SOP<br/>norm+gate/up+down"]:::wait
+
+    A8["A8 layer integration<br/>feed→run→gather<br/>(Track A)"]:::wait
+    GOAL["Week-1 goal<br/>1 layer matches PyTorch"]:::todo
+
+    L1 -.compiles.-> B1
+    I70 -.compiles.-> B1
+    PR75 -.unblocks.-> B4
+
+    B1 --> B6
+    B2 --> B3
+    B2 --> B4
+    L0 ==> B5
+    B3 --> B6
+    B4 --> B6
+    B5 --> B6
+    B6 --> A8
+    A8 --> GOAL
+```
+
+Legend: solid arrow = hard data/compile dependency; dashed = compile-time gate (now satisfied);
+`==>` = hard block (B5 cannot work without L0). Green = done; orange = dev-done-untested; grey = waiting-on-prereq; red = not started.
+
+## 7. Honest local execution boundary (this machine)
+
+| Gate | Result here | Why |
+| --- | --- | --- |
+| PyTorch golden **generation** for `rmsnorm` | ✅ can run (torch 2.12 cpu) | pure python |
+| C++ kernel `.tapidgold` **run on GPU** | ⛔ BLOCKED | no nvcc, no GPU |
+| `git push` to fork | ⛔ BLOCKED | github.com:443 unreachable from this sandbox; use `gh api` |
+| `gh api` to fork (BESTTOOLBOX) | ✅ works | different endpoint |
+
+So: I can generate and inspect the PyTorch golden, and I can write the C++
+body, but the authoritative "RMSNorm passes its golden on GPU" check must run
+on the L20X node via `./scripts/kdev.sh rmsnorm`. I will not write GPU PASS
+without GPU evidence.
+
+## 8. Reproduction commands (for whoever re-runs)
+
+On a node with nvcc 12.3+ and a GPU (after Lead's L1 + #70 land):
+```bash
+git checkout vllm_qwen3-6-27B_dev
+python scripts/gen_golden.py --out golden          # tiny tier
+./scripts/kdev.sh example_scale                    # sanity: toolchain green
+./scripts/kdev.sh rmsnorm                          # B1
+```
+
+Expected (per upstream HOWTO §9): `[PASS] rmsnorm [golden] max_abs~4.8e-7`.
+
+## 9. Pointer to detailed RMSNorm write-up
+
+See [`RMSNorm_README.md`](RMSNorm_README.md) for what B1 actually is, the
+math, the descriptor, the golden comparison, and the current verification state.

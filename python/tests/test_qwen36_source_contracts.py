@@ -1,1 +1,217 @@
-IiIiU291cmNlLW9ubHkgYXJjaGl0ZWN0dXJlIGdhdGVzIGZvciB0aGUgUXdlbjMuNiBmaXJzdC1rZXJuZWwgc2xpY2UuIiIiCgpmcm9tIF9fZnV0dXJlX18gaW1wb3J0IGFubm90YXRpb25zCgpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKaW1wb3J0IHJlCgoKUk9PVCA9IFBhdGgoX19maWxlX18pLnJlc29sdmUoKS5wYXJlbnRzWzJdCkNMSUVOVCA9IFJPT1QgLyAiY2xpZW50cyIgLyAicXdlbjM2IgoKCmRlZiByZWFkKHJlbGF0aXZlOiBzdHIpIC0+IHN0cjoKICAgIHJldHVybiAoUk9PVCAvIHJlbGF0aXZlKS5yZWFkX3RleHQoZW5jb2Rpbmc9InV0Zi04IikKCgpkZWYgZnVuY3Rpb25fYm9keShyZWxhdGl2ZTogc3RyLCBtYXJrZXI6IHN0cikgLT4gc3RyOgogICAgIiIiUmV0dXJuIG9uZSBDL0MrKyBmdW5jdGlvbiBib2R5IHVzaW5nIGJhbGFuY2VkIGJyYWNlcy4KCiAgICBTb3VyY2UgY29udHJhY3RzIGludGVudGlvbmFsbHkgaW5zcGVjdCBvbmx5IHRoZSBwb3N0LWxhdW5jaCBpbnN0YWxsCiAgICBmdW5jdGlvbiwgbm90IHNodXRkb3duL2luaXRpYWxpemF0aW9uIGNvZGUgZWxzZXdoZXJlIGluIHRoZSBzYW1lIGZpbGUuCiAgICAiIiIKICAgIHRleHQgPSByZWFkKHJlbGF0aXZlKQogICAgc3RhcnQgPSB0ZXh0LmluZGV4KG1hcmtlcikKICAgIGJyYWNlID0gdGV4dC5pbmRleCgieyIsIHN0YXJ0KQogICAgZGVwdGggPSAwCiAgICBmb3IgaW5kZXggaW4gcmFuZ2UoYnJhY2UsIGxlbih0ZXh0KSk6CiAgICAgICAgaWYgdGV4dFtpbmRleF0gPT0gInsiOgogICAgICAgICAgICBkZXB0aCArPSAxCiAgICAgICAgZWxpZiB0ZXh0W2luZGV4XSA9PSAifSI6CiAgICAgICAgICAgIGRlcHRoIC09IDEKICAgICAgICAgICAgaWYgZGVwdGggPT0gMDoKICAgICAgICAgICAgICAgIHJldHVybiB0ZXh0W2JyYWNlOmluZGV4ICsgMV0KICAgIHJhaXNlIEFzc2VydGlvbkVycm9yKGYidW50ZXJtaW5hdGVkIGZ1bmN0aW9uIGFmdGVyIHttYXJrZXIhcn0gaW4ge3JlbGF0aXZlfSIpCgoKZGVmIHRlc3RfY2xpZW50X3RyYW5zbGF0aW9uX3VuaXRzX3N0YXlfb25fcHVibGljX3NkaygpOgogICAgZm9yYmlkZGVuID0gcmUuY29tcGlsZSgKICAgICAgICByInNjaGVkdWxlcl9kYWVtb25zXC5jdWh8c29wX3JlZ2lzdHJ5XC5jdWh8ZnVuY19yZWdpc3RyeVwuY3VofCIKICAgICAgICByImRldmljZV9jb25maWdcLmN1aHxkYXRhX3N1YnN0cmF0ZVwuY3VofGtlcm5lbHMvIgogICAgKQogICAgZm9yIHBhdGggaW4gQ0xJRU5ULmdsb2IoIiouW2NoXXUiKToKICAgICAgICB0ZXh0ID0gcGF0aC5yZWFkX3RleHQoZW5jb2Rpbmc9InV0Zi04IikKICAgICAgICBhc3NlcnQgbm90IGZvcmJpZGRlbi5zZWFyY2godGV4dCksIHBhdGgKICAgIHdvcmtlciA9IHJlYWQoImNsaWVudHMvcXdlbjM2L3Jtc25vcm1fd29ya2Vyb3AuY3UiKQogICAgc29wcyA9IHJlYWQoImNsaWVudHMvcXdlbjM2L3Jtc25vcm1fc29wcy5jdSIpCiAgICBhc3NlcnQgJyNpbmNsdWRlICJ0YXBpZC93b3JrZXJfb3AuY3VoIicgaW4gd29ya2VyCiAgICBhc3NlcnQgJyNpbmNsdWRlICJ0YXBpZC9zb3AuY3VoIicgaW4gc29wcwoKCmRlZiB0ZXN0X2Zyb3plbl9pZHNfYW5kX2Rlc2NyaXB0b3JfY29udHJhY3QoKToKICAgIGlkcyA9IHJlYWQoImNsaWVudHMvcXdlbjM2L3F3ZW4zNl9pZHMuY3VoIikKICAgIHdvcmtlciA9IHJlYWQoImNsaWVudHMvcXdlbjM2L3Jtc25vcm1fd29ya2Vyb3AuY3UiKQogICAgYXNzZXJ0ICJrV29ya2VyT3BCZWdpbiA9IDY0dSIgaW4gaWRzCiAgICBhc3NlcnQgImtXb3JrZXJPcEVuZCA9IDk1dSIgaW4gaWRzCiAgICBhc3NlcnQgIk1BWF9XT1JLRVJfT1AiIGluIGlkcwogICAgYXNzZXJ0ICJLZXJuZWxEaW1SdWxlOjpOb3JtTGlrZSIgaW4gd29ya2VyCiAgICBhc3NlcnQgIlN0YWdlRGVwZW5kZW5jeTo6Um93U3RyaXBlIiBpbiB3b3JrZXIKICAgIGFzc2VydCAiUkVHSVNURVJfV09SS0VSX09QKHF3ZW4zNl9ybXNub3JtIiBpbiB3b3JrZXIKCgpkZWYgdGVzdF9mdWxsX3dpZHRoX3JlZHVjdGlvbl9pc19nZW5lcmljX25vdF9tb2RlbF9icmFuY2goKToKICAgIHNjaGVkdWxlciA9IHJlYWQoInNyYy9zY2hlZHVsZXJfZGFlbW9ucy5jdSIpCiAgICBzY2hlZHVsZXJfaGVhZGVyID0gcmVhZCgiaW5jbHVkZS9zY2hlZHVsZXJfZGFlbW9ucy5jdWgiKQogICAgdHlwZXMgPSByZWFkKCJpbmNsdWRlL2J1ZmZlcl90eXBlcy5jdWgiKQogICAgYXNzZXJ0ICJSb3dTdHJpcGUxRCIgaW4gdHlwZXMKICAgIGFzc2VydCAiRGlyZWN0aXZlVGlsZUNvbERpbSIgaW4gc2NoZWR1bGVyX2hlYWRlcgogICAgYXNzZXJ0ICJEaXJlY3RpdmVUaWxlQ29sQ291bnQiIGluIHNjaGVkdWxlcl9oZWFkZXIKICAgIGFzc2VydCAiRGlyZWN0aXZlVGlsZUNvbERpbShzdGFnZV9kaXJlY3RpdmUiIGluIHNjaGVkdWxlcgogICAgYXNzZXJ0ICJxd2VuIiBub3QgaW4gc2NoZWR1bGVyLmxvd2VyKCkKCgpkZWYgdGVzdF9kZW5zZV93ZWlnaHRfcGF0aF9pc19saXZlX2FuZF9yb2xlX2RyaXZlbigpOgogICAgc3Vic3RyYXRlID0gcmVhZCgiaW5jbHVkZS9kYXRhX3N1YnN0cmF0ZS5jdWgiKQogICAgc2NoZWR1bGVyID0gcmVhZCgic3JjL3NjaGVkdWxlcl9kYWVtb25zLmN1IikKICAgIHJ1bnRpbWUgPSByZWFkKCJzcmMvdGFwaWQvdGFwaWRfcnVudGltZS5jdSIpCiAgICBhc3NlcnQgIkRlbnNlV2VpZ2h0U2xvdEluZGV4KHJlZikiIGluIHN1YnN0cmF0ZQogICAgYXNzZXJ0ICJyZXR1cm4gZDsgICAvLyBQaGFzZSA1LjIiIG5vdCBpbiBzdWJzdHJhdGUKICAgIGFzc2VydCAic29wX3dlaWdodF9zcmMgPT0gV2VpZ2h0U291cmNlOjpEZW5zZVdlaWdodCIgaW4gc2NoZWR1bGVyCiAgICBhc3NlcnQgInNkLnBhcmFtcy5ub3JtLnJlc2VydmVkMCIgaW4gc2NoZWR1bGVyCiAgICBhc3NlcnQgInNjaGVkXy5JbnN0YWxsRGVuc2VXZWlnaHRzIiBpbiBydW50aW1lCiAgICBhc3NlcnQgIkRlbnNlV2VpZ2h0IGlzIGNvbGQtbG9hZC1vbmx5IiBpbiBydW50aW1lCgoKZGVmIHRlc3RfZGVuc2Vfd2VpZ2h0X3Bvc3RfbGF1bmNoX3BhdGhfZG9lc19ub3RfdXNlX2Jsb2NraW5nX2N1ZGFtYWxsb2MoKToKICAgICIiIkNPREVYLVAxLTAwMSAvIFAxLTAwMiBjb250cmFjdDogYWZ0ZXIgTGF1bmNoQWxsIHRoZSBpbnN0YWxsIHBhdGggdXNlcwogICAgY3VkYU1hbGxvY0FzeW5jICsgY3VkYU1lbWNweUFzeW5jICsgY3VkYUV2ZW50UmVjb3JkIG9uIGEgZGVkaWNhdGVkCiAgICBub24tYmxvY2tpbmcgdXBsb2FkIHN0cmVhbS4gVGhlIGJsb2NraW5nIGN1ZGFNYWxsb2MgLyBjdWRhTWVtY3B5IGxlZ2FjeQogICAgY2FsbHMgKG5vIEFzeW5jIHN1ZmZpeCkgb24gdGhlIGluc3RhbGwgcGF0aCBtdXN0IGJlIGdvbmUsIGFuZCBhCiAgICBkZXZpY2Utd2lkZSBjdWRhRGV2aWNlU3luY2hyb25pemUgbXVzdCBub3QgYXBwZWFyIGluIHRoZSBpbnN0YWxsIHBhdGguCiAgICAiIiIKICAgIGluc3RhbGwgPSBmdW5jdGlvbl9ib2R5KAogICAgICAgICJzcmMvZGV2aWNlX2FnZW50LmN1IiwgImJvb2wgRGV2aWNlQWdlbnQ6Okluc3RhbGxEZW5zZVdlaWdodHMiKQogICAgcnVudGltZSA9IHJlYWQoInNyYy90YXBpZC90YXBpZF9ydW50aW1lLmN1IikKICAgIHNjaGVkdWxlcl9pbnN0YWxsID0gZnVuY3Rpb25fYm9keSgKICAgICAgICAic3JjL2hvc3Rfc2NoZWR1bGVyLmN1IiwgImJvb2wgSG9zdFNjaGVkdWxlcjo6SW5zdGFsbERlbnNlV2VpZ2h0cyIpCiAgICAjIFRoZSBpbnN0YWxsIGJvZHkgdXNlcyBzdHJlYW0tb3JkZXJlZCBhbGxvY2F0aW9uIG9uIHRoZSB1cGxvYWQgc3RyZWFtLgogICAgYXNzZXJ0IHJlLnNlYXJjaChyIlxiY3VkYU1hbGxvY0FzeW5jXHMqXCgiLCBpbnN0YWxsKQogICAgYXNzZXJ0IHJlLnNlYXJjaChyIlxiY3VkYU1lbWNweUFzeW5jXHMqXCgiLCBpbnN0YWxsKQogICAgYXNzZXJ0IHJlLnNlYXJjaChyIlxiY3VkYUV2ZW50UmVjb3JkXHMqXCgiLCBpbnN0YWxsKQogICAgIyBUaGUgbGVnYWN5IGJsb2NraW5nIGluc3RhbGwgY2FsbHMgb24gdGhlIHBvc3QtTGF1bmNoQWxsIHBhdGggYXJlIGdvbmUuCiAgICBhc3NlcnQgbm90IHJlLnNlYXJjaChyIlxiY3VkYU1hbGxvY1xzKlwoIiwgaW5zdGFsbCkKICAgIGFzc2VydCBub3QgcmUuc2VhcmNoKHIiXGJjdWRhTWVtY3B5XHMqXCgiLCBpbnN0YWxsKQogICAgYXNzZXJ0IG5vdCByZS5zZWFyY2gociJcYmN1ZGFEZXZpY2VTeW5jaHJvbml6ZVxzKlwoIiwgaW5zdGFsbCkKICAgICMgRXZlcnkgY2xlYW51cCBjYWxsIGNhcHR1cmVzIGl0cyByZXR1cm4gaW5zdGVhZCBvZiBzaWxlbnRseSBkaXNjYXJkaW5nIGl0LgogICAgZm9yIGxpbmUgaW4gaW5zdGFsbC5zcGxpdGxpbmVzKCk6CiAgICAgICAgaWYgImN1ZGFGcmVlQXN5bmMoIiBpbiBsaW5lOgogICAgICAgICAgICBhc3NlcnQgIj0iIGluIGxpbmUsIGxpbmUKICAgICMgSG9zdFNjaGVkdWxlciBjaGVja3MgdGhlIHBlci1kZXZpY2UgY29tcGxldGlvbiBldmVudCBhbmQgcG9pc29ucyBvbiBlcnJvci4KICAgIGFzc2VydCAic3RhdHVzID0gY3VkYUV2ZW50U3luY2hyb25pemUiIGluIHNjaGVkdWxlcl9pbnN0YWxsCiAgICBhc3NlcnQgInN0YXR1cyAhPSBjdWRhU3VjY2VzcyIgaW4gc2NoZWR1bGVyX2luc3RhbGwKICAgIGFzc2VydCAia0RlbnNlTG9hZFN0YXRlUG9pc29uZWQiIGluIHNjaGVkdWxlcl9pbnN0YWxsCiAgICAjIFRoZSBydW50aW1lIGRlbGVnYXRlcyB0byBIb3N0U2NoZWR1bGVyIGFuZCB1c2VzIHRoZSBuZXcgc3RhdGUgYWNjZXNzb3JzLgogICAgYXNzZXJ0ICJJc0RlbnNlTG9hZEluc3RhbGxlZCIgaW4gcnVudGltZQogICAgYXNzZXJ0ICJJc0RlbnNlTG9hZFBvaXNvbmVkIiBpbiBydW50aW1lCiAgICAjIFBlci1mYWNhZGUgZ2F0ZSBtdXN0IGJlIGdvbmUgKENPREVYLVAxLTAwMyk6IHRoZSBmaWVsZCBjYXJyaWVkIGJ5IHRoZQogICAgIyBmYWNhZGUgaXMgbm8gbG9uZ2VyIHRoZSBzb3VyY2Ugb2YgdHJ1dGguCiAgICBhc3NlcnQgImRlbnNlX3dlaWdodF9sb2FkX2F0dGVtcHRlZF8iIG5vdCBpbiBydW50aW1lCgoKZGVmIHRlc3RfZGVuc2Vfd2VpZ2h0X2NvbGRfbG9hZF9zdGF0ZV9saXZlc19vbl9ob3N0X3NjaGVkdWxlcigpOgogICAgIiIiQ09ERVgtUDEtMDAzIGNvbnRyYWN0OiB0aGUgY29sZC1sb2FkIHN0YXRlIGlzIG93bmVkIGJ5IEhvc3RTY2hlZHVsZXIsCiAgICBub3QgdGhlIFRhcGlkUnVudGltZSBmYWNhZGUuIFRoZSBzdGF0ZSBtYWNoaW5lIG11c3QgcmVqZWN0IGVtcHR5IGZvbGxvdy11cAogICAgbWFuaWZlc3RzIGFuZCBjb25jdXJyZW50IGxvYWRzIGF0b21pY2FsbHksIGFuZCBvbiBhIENVREEtc2lkZSBmYWlsdXJlIG1hcmsKICAgIHRoZSBzY2hlZHVsZXIgUG9pc29uZWQuCiAgICAiIiIKICAgIHNjaGVkdWxlcl9oZWFkZXIgPSByZWFkKCJpbmNsdWRlL2hvc3Rfc2NoZWR1bGVyLmN1aCIpCiAgICBzY2hlZHVsZXIgPSByZWFkKCJzcmMvaG9zdF9zY2hlZHVsZXIuY3UiKQogICAgcnVudGltZSA9IHJlYWQoInNyYy90YXBpZC90YXBpZF9ydW50aW1lLmN1IikKICAgIGFzc2VydCAiZW51bSBjbGFzcyBEZW5zZUxvYWRTdGF0ZSIgaW4gc2NoZWR1bGVyX2hlYWRlcgogICAgYXNzZXJ0ICJrRGVuc2VMb2FkU3RhdGVQb2lzb25lZCIgaW4gc2NoZWR1bGVyX2hlYWRlcgogICAgYXNzZXJ0ICJkZW5zZV9sb2FkX3N0YXRlXyIgaW4gc2NoZWR1bGVyX2hlYWRlcgogICAgYXNzZXJ0ICJJc0RlbnNlTG9hZEluc3RhbGxlZCIgaW4gc2NoZWR1bGVyX2hlYWRlcgogICAgYXNzZXJ0ICJJc0RlbnNlTG9hZFBvaXNvbmVkIiBpbiBzY2hlZHVsZXJfaGVhZGVyCiAgICAjIEV2ZXJ5IG1hbmlmZXN0IHBhcnRpY2lwYXRlcyBpbiBvbmUgc2NoZWR1bGVyLW93bmVkIENBUyBnYXRlOyB0aGUgZGVuc2UKICAgICMgc3RhdGUgc2VwYXJhdGVseSBwZXJmb3JtcyBJZGxlIC0+IExvYWRpbmcgYmVmb3JlIGRldmljZSBtdXRhdGlvbi4KICAgIGFzc2VydCAibW9kZWxfbG9hZF9pbl9wcm9ncmVzc18iIGluIHNjaGVkdWxlcl9oZWFkZXIKICAgIGFzc2VydCAiVHJ5QmVnaW5Nb2RlbExvYWQiIGluIHNjaGVkdWxlcl9oZWFkZXIKICAgIGFzc2VydCAiRW5kTW9kZWxMb2FkIiBpbiBzY2hlZHVsZXJfaGVhZGVyCiAgICBiZWdpbiA9IGZ1bmN0aW9uX2JvZHkoInNyYy9ob3N0X3NjaGVkdWxlci5jdSIsCiAgICAgICAgICAgICAgICAgICAgICAgICAgImJvb2wgSG9zdFNjaGVkdWxlcjo6VHJ5QmVnaW5Nb2RlbExvYWQiKQogICAgYXNzZXJ0ICJjb21wYXJlX2V4Y2hhbmdlX3N0cm9uZyIgaW4gYmVnaW4KICAgIGFzc2VydCAibW9kZWxfbG9hZF9pbl9wcm9ncmVzc18uc3RvcmUoZmFsc2UiIGluIGJlZ2luCiAgICBhc3NlcnQgIlRyeUJlZ2luTW9kZWxMb2FkIiBpbiBydW50aW1lCiAgICBhc3NlcnQgcnVudGltZS5pbmRleCgiVHJ5QmVnaW5Nb2RlbExvYWQiKSA8IHJ1bnRpbWUuaW5kZXgoIkluc3RhbGxEZW5zZVdlaWdodHMiKQogICAgYXNzZXJ0IHJ1bnRpbWUuY291bnQoIkVuZE1vZGVsTG9hZCIpID49IDMKICAgIGFzc2VydCAiaWYgKGRlbnNlX2RldmljZV9tdXRhdGVkKSBzY2hlZF8uTWFya0RlbnNlTG9hZFBvaXNvbmVkKCkiIGluIHJ1bnRpbWUKICAgICMgRW1wdHkgZm9sbG93LXVwIG1hbmlmZXN0IHJlamVjdGVkOiBzY2hlZHVsZXIgb2JzZXJ2ZXMgSW5zdGFsbGVkIGFuZCB0aGUKICAgICMgcnVudGltZSBhbHNvIHJlamVjdHMgdGhlIHByb2dyYW0tb25seSBtYW5pZmVzdCBwYXRoLgogICAgYXNzZXJ0ICJrRGVuc2VMb2FkU3RhdGVJbnN0YWxsZWQiIGluIHNjaGVkdWxlcgogICAgYXNzZXJ0ICJwcm9ncmFtLW9ubHkgbWFuaWZlc3QgYWZ0ZXIgYSBkZW5zZSAiIGluIHJ1bnRpbWUKICAgIGFzc2VydCAiaW5zdGFsbCBpcyByZWplY3RlZCB1bmRlciBjb2xkLWxvYWQiIGluIHJ1bnRpbWUKICAgICMgR3VhcmQgYWdhaW5zdCB0aGUgaW5jb21wbGV0ZSBHTE0gZWRpdCB0aGF0IGRyb3BwZWQgdGhlIGNsYXNzIHRlcm1pbmF0b3IuCiAgICBhc3NlcnQgIn07XG5cbiNlbmRpZiAvLyBIT1NUX1NDSEVEVUxFUl9DVUgiIGluIHNjaGVkdWxlcl9oZWFkZXIKCgpkZWYgdGVzdF9ybXNub3JtX2xhbmVfY292ZXJhZ2VfZG9lc19ub3RfcmVxdWlyZV93YXJwX2FsaWduZWRfd2lkdGgoKToKICAgICIiIkNvZGV4IGNvcnJlY3Rpb24gb2YgR0xNLUZJTkRJTkctUDItMDAxOiB0aGUgY29sICs9IHdhcnBTaXplIHN0cmlkZQogICAgY292ZXJzIFswLCBOKSBleGFjdGx5IGZvciBhbnkgcG9zaXRpdmUgaW50ZWdlciBOLiBUaGUgY29udHJhY3QgdGVzdCBwaW5zCiAgICB0aGUgYWJzZW5jZSBvZiBhbiBpbmNvcnJlY3QgTiAlIHdhcnBTaXplID09IDAgZ3VhcmQgaW4gdGhlIHdvcmtlcm9wLgogICAgIiIiCiAgICB3b3JrZXIgPSByZWFkKCJjbGllbnRzL3F3ZW4zNi9ybXNub3JtX3dvcmtlcm9wLmN1IikKICAgIGFzc2VydCAiY29sICs9IHdhcnBTaXplIiBpbiB3b3JrZXIKICAgICMgQW4gaW5jb3JyZWN0IGd1YXJkIHRoYXQgcmVqZWN0cyBub24tMzItbXVsdGlwbGUgd2lkdGhzIHdvdWxkIHJlLWludHJvZHVjZQogICAgIyB0aGUgYnVnIENvZGV4IGNvcnJlY3RlZDsgbWFrZSBzdXJlIGl0IGlzIG5vdCBwcmVzZW50LgogICAgYXNzZXJ0ICJOICUgd2FycFNpemUiIG5vdCBpbiB3b3JrZXIKICAgIGFzc2VydCAiY3R4Lk4gJSB3YXJwU2l6ZSIgbm90IGluIHdvcmtlcgoKCmRlZiB0ZXN0X2Z1bGxfcGF0aF93YXRjaGRvZ190YXJnZXRfZXhpc3RzKCk6CiAgICAiIiJDT0RFWC1QMi0wMDE6IGEgc2Vjb25kIEdQVSB0ZXN0IGZpbGUgZGlzdGluY3QgZnJvbSB0aGUgV29ya2VyQm9keSBtaWNybwogICAga2VybmVsIHRlc3QsIGRyaXZpbmcgVGFwaWRSdW50aW1lICsgRGVuc2VXZWlnaHQgaW5zdGFsbCArIHNldF9wcm9ncmFtLgogICAgIiIiCiAgICB3YXRjaGRvZyA9IHJlYWQoInRlc3RzL3F3ZW4zNl9mdWxscGF0aF93YXRjaGRvZ19ncHVfdGVzdC5jdSIpCiAgICBtYWtlZmlsZSA9IHJlYWQoIk1ha2VmaWxlIikKICAgIGRvY2tlcmZpbGUgPSByZWFkKCJEb2NrZXJmaWxlIikKICAgIGFzc2VydCAiVGFwaWRSdW50aW1lIiBpbiB3YXRjaGRvZwogICAgYXNzZXJ0ICJIb3N0U2NoZWR1bGVyIiBpbiB3YXRjaGRvZwogICAgYXNzZXJ0ICJydW50aW1lLmZlZWQoIiBpbiB3YXRjaGRvZwogICAgYXNzZXJ0ICJydW50aW1lLmdhdGhlcigiIGluIHdhdGNoZG9nCiAgICBhc3NlcnQgIkFwcGx5Um1zTm9ybU9yYWNsZSIgaW4gd2F0Y2hkb2cKICAgIGFzc2VydCAiZmxvYXQ2NCB0d28tUk1TTm9ybSBvcmFjbGUiIGluIHdhdGNoZG9nCiAgICBhc3NlcnQgIlJtc05vcm1TbGljZVNoYXBlIiBpbiB3YXRjaGRvZwogICAgYXNzZXJ0ICJhbGxfZGV2aWNlX21hc2siIGluIHdhdGNoZG9nCiAgICBhc3NlcnQgImZyZXNoX2ZhY2FkZSIgaW4gd2F0Y2hkb2cKICAgIGFzc2VydCAidmlzaWJsZV9kZXZpY2VzIDwgc3RhdGljX2Nhc3Q8aW50PihOX0RFVklDRVMpIiBpbiB3YXRjaGRvZwogICAgYXNzZXJ0ICJzY2hlZHVsZXIuSXNEZW5zZUxvYWRJbnN0YWxsZWQiIGluIHdhdGNoZG9nCiAgICBhc3NlcnQgInNjaGVkdWxlci5Jc0RlbnNlTG9hZFBvaXNvbmVkIiBpbiB3YXRjaGRvZwogICAgYXNzZXJ0ICJRV0VOMzZfRlVMTFBBVEhfR1BVX1RFU1RfVEFSR0VUIiBpbiBtYWtlZmlsZQogICAgYXNzZXJ0ICJxd2VuMzYtZnVsbHBhdGgtd2F0Y2hkb2ctZ3B1LXRlc3QiIGluIG1ha2VmaWxlCiAgICBwaG9ueSA9IG5leHQobGluZSBmb3IgbGluZSBpbiBtYWtlZmlsZS5zcGxpdGxpbmVzKCkgaWYgbGluZS5zdGFydHN3aXRoKCIuUEhPTlk6IikpCiAgICBhc3NlcnQgInF3ZW4zNi1mdWxscGF0aC13YXRjaGRvZy1ncHUtdGVzdCIgaW4gcGhvbnkKICAgIGFzc2VydCAicXdlbjM2LWZ1bGxwYXRoLXdhdGNoZG9nLWdwdS10ZXN0IiBpbiBkb2NrZXJmaWxlCgoKZGVmIHRlc3RfcWtfbm9ybV9pc19ub3RfbWlzcmVnaXN0ZXJlZF9hdF9oaWRkZW5fd2lkdGgoKToKICAgIHNvcHMgPSByZWFkKCJjbGllbnRzL3F3ZW4zNi9ybXNub3JtX3NvcHMuY3UiKQogICAgcHJvZmlsZSA9IHJlYWQoImNsaWVudHMvcXdlbjM2L3F3ZW4zNl9wcm9maWxlLmN1aCIpCiAgICBhc3NlcnQgImtIaWRkZW5TaXplID0gNTEyMHUiIGluIHByb2ZpbGUKICAgIGFzc2VydCAia0hlYWREaW0gPSAyNTZ1IiBpbiBwcm9maWxlCiAgICBhc3NlcnQgIlJFR0lTVEVSX1NPUChxd2VuMzZfcXVlcnlfbm9ybSIgbm90IGluIHNvcHMKICAgIGFzc2VydCAiUkVHSVNURVJfU09QKHF3ZW4zNl9rZXlfbm9ybSIgbm90IGluIHNvcHMKCgppZiBfX25hbWVfXyA9PSAiX19tYWluX18iOgogICAgdGVzdHMgPSBbdmFsdWUgZm9yIG5hbWUsIHZhbHVlIGluIHNvcnRlZChnbG9iYWxzKCkuaXRlbXMoKSkKICAgICAgICAgICAgIGlmIG5hbWUuc3RhcnRzd2l0aCgidGVzdF8iKV0KICAgIGZhaWx1cmVzID0gMAogICAgZm9yIHRlc3QgaW4gdGVzdHM6CiAgICAgICAgdHJ5OgogICAgICAgICAgICB0ZXN0KCkKICAgICAgICAgICAgcHJpbnQoZiJQQVNTIHt0ZXN0Ll9fbmFtZV9ffSIpCiAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbiBhcyBleGM6ICAjIG5vcWE6IEJMRTAwMQogICAgICAgICAgICBmYWlsdXJlcyArPSAxCiAgICAgICAgICAgIHByaW50KGYiRkFJTCB7dGVzdC5fX25hbWVfX306IHtleGN9IikKICAgIHByaW50KGYiXG57bGVuKHRlc3RzKSAtIGZhaWx1cmVzfS97bGVuKHRlc3RzKX0gcGFzc2VkIikKICAgIHJhaXNlIFN5c3RlbUV4aXQoMSBpZiBmYWlsdXJlcyBlbHNlIDApCg==
+"""Source-only architecture gates for the Qwen3.6 first-kernel slice."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CLIENT = ROOT / "clients" / "qwen36"
+
+
+def read(relative: str) -> str:
+    return (ROOT / relative).read_text(encoding="utf-8")
+
+
+def function_body(relative: str, marker: str) -> str:
+    """Return one C/C++ function body using balanced braces.
+
+    Source contracts intentionally inspect only the post-launch install
+    function, not shutdown/initialization code elsewhere in the same file.
+    """
+    text = read(relative)
+    start = text.index(marker)
+    brace = text.index("{", start)
+    depth = 0
+    for index in range(brace, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace:index + 1]
+    raise AssertionError(f"unterminated function after {marker!r} in {relative}")
+
+
+def test_client_translation_units_stay_on_public_sdk():
+    forbidden = re.compile(
+        r"scheduler_daemons\.cuh|sop_registry\.cuh|func_registry\.cuh|"
+        r"device_config\.cuh|data_substrate\.cuh|kernels/"
+    )
+    for path in CLIENT.glob("*.[ch]u"):
+        text = path.read_text(encoding="utf-8")
+        assert not forbidden.search(text), path
+    worker = read("clients/qwen36/rmsnorm_workerop.cu")
+    sops = read("clients/qwen36/rmsnorm_sops.cu")
+    assert '#include "tapid/worker_op.cuh"' in worker
+    assert '#include "tapid/sop.cuh"' in sops
+
+
+def test_frozen_ids_and_descriptor_contract():
+    ids = read("clients/qwen36/qwen36_ids.cuh")
+    worker = read("clients/qwen36/rmsnorm_workerop.cu")
+    assert "kWorkerOpBegin = 64u" in ids
+    assert "kWorkerOpEnd = 95u" in ids
+    assert "MAX_WORKER_OP" in ids
+    assert "KernelDimRule::NormLike" in worker
+    assert "StageDependency::RowStripe" in worker
+    assert "REGISTER_WORKER_OP(qwen36_rmsnorm" in worker
+
+
+def test_full_width_reduction_is_generic_not_model_branch():
+    scheduler = read("src/scheduler_daemons.cu")
+    scheduler_header = read("include/scheduler_daemons.cuh")
+    types = read("include/buffer_types.cuh")
+    assert "RowStripe1D" in types
+    assert "DirectiveTileColDim" in scheduler_header
+    assert "DirectiveTileColCount" in scheduler_header
+    assert "DirectiveTileColDim(stage_directive" in scheduler
+    assert "qwen" not in scheduler.lower()
+
+
+def test_dense_weight_path_is_live_and_role_driven():
+    substrate = read("include/data_substrate.cuh")
+    scheduler = read("src/scheduler_daemons.cu")
+    runtime = read("src/tapid/tapid_runtime.cu")
+    assert "DenseWeightSlotIndex(ref)" in substrate
+    assert "return d;   // Phase 5.2" not in substrate
+    assert "sop_weight_src == WeightSource::DenseWeight" in scheduler
+    assert "sd.params.norm.reserved0" in scheduler
+    assert "sched_.InstallDenseWeights" in runtime
+    assert "DenseWeight is cold-load-only" in runtime
+
+
+def test_dense_weight_post_launch_path_does_not_use_blocking_cudamalloc():
+    """CODEX-P1-001 / P1-002 contract: after LaunchAll the install path uses
+    cudaMallocAsync + cudaMemcpyAsync + cudaEventRecord on a dedicated
+    non-blocking upload stream. The blocking cudaMalloc / cudaMemcpy legacy
+    calls (no Async suffix) on the install path must be gone, and a
+    device-wide cudaDeviceSynchronize must not appear in the install path.
+    """
+    install = function_body(
+        "src/device_agent.cu", "bool DeviceAgent::InstallDenseWeights")
+    runtime = read("src/tapid/tapid_runtime.cu")
+    scheduler_install = function_body(
+        "src/host_scheduler.cu", "bool HostScheduler::InstallDenseWeights")
+    # The install body uses stream-ordered allocation on the upload stream.
+    assert re.search(r"\bcudaMallocAsync\s*\(", install)
+    assert re.search(r"\bcudaMemcpyAsync\s*\(", install)
+    assert re.search(r"\bcudaEventRecord\s*\(", install)
+    # The legacy blocking install calls on the post-LaunchAll path are gone.
+    assert not re.search(r"\bcudaMalloc\s*\(", install)
+    assert not re.search(r"\bcudaMemcpy\s*\(", install)
+    assert not re.search(r"\bcudaDeviceSynchronize\s*\(", install)
+    # Every cleanup call captures its return instead of silently discarding it.
+    for line in install.splitlines():
+        if "cudaFreeAsync(" in line:
+            assert "=" in line, line
+    # HostScheduler checks the per-device completion event and poisons on error.
+    assert "status = cudaEventSynchronize" in scheduler_install
+    assert "status != cudaSuccess" in scheduler_install
+    assert "kDenseLoadStatePoisoned" in scheduler_install
+    # The runtime delegates to HostScheduler and uses the new state accessors.
+    assert "IsDenseLoadInstalled" in runtime
+    assert "IsDenseLoadPoisoned" in runtime
+    # Per-facade gate must be gone (CODEX-P1-003): the field carried by the
+    # facade is no longer the source of truth.
+    assert "dense_weight_load_attempted_" not in runtime
+
+
+def test_dense_weight_cold_load_state_lives_on_host_scheduler():
+    """CODEX-P1-003 contract: the cold-load state is owned by HostScheduler,
+    not the TapidRuntime facade. The state machine must reject empty follow-up
+    manifests and concurrent loads atomically, and on a CUDA-side failure mark
+    the scheduler Poisoned.
+    """
+    scheduler_header = read("include/host_scheduler.cuh")
+    scheduler = read("src/host_scheduler.cu")
+    runtime = read("src/tapid/tapid_runtime.cu")
+    assert "enum class DenseLoadState" in scheduler_header
+    assert "kDenseLoadStatePoisoned" in scheduler_header
+    assert "dense_load_state_" in scheduler_header
+    assert "IsDenseLoadInstalled" in scheduler_header
+    assert "IsDenseLoadPoisoned" in scheduler_header
+    # Every manifest participates in one scheduler-owned CAS gate; the dense
+    # state separately performs Idle -> Loading before device mutation.
+    assert "model_load_in_progress_" in scheduler_header
+    assert "TryBeginModelLoad" in scheduler_header
+    assert "EndModelLoad" in scheduler_header
+    begin = function_body("src/host_scheduler.cu",
+                          "bool HostScheduler::TryBeginModelLoad")
+    assert "compare_exchange_strong" in begin
+    assert "model_load_in_progress_.store(false" in begin
+    assert "TryBeginModelLoad" in runtime
+    assert runtime.index("TryBeginModelLoad") < runtime.index("InstallDenseWeights")
+    assert runtime.count("EndModelLoad") >= 3
+    assert "if (dense_device_mutated) sched_.MarkDenseLoadPoisoned()" in runtime
+    # Empty follow-up manifest rejected: scheduler observes Installed and the
+    # runtime also rejects the program-only manifest path.
+    assert "kDenseLoadStateInstalled" in scheduler
+    assert "program-only manifest after a dense " in runtime
+    assert "install is rejected under cold-load" in runtime
+    # Guard against the incomplete GLM edit that dropped the class terminator.
+    assert "};\n\n#endif // HOST_SCHEDULER_CUH" in scheduler_header
+
+
+def test_rmsnorm_lane_coverage_does_not_require_warp_aligned_width():
+    """Codex correction of GLM-FINDING-P2-001: the col += warpSize stride
+    covers [0, N) exactly for any positive integer N. The contract test pins
+    the absence of an incorrect N % warpSize == 0 guard in the workerop.
+    """
+    worker = read("clients/qwen36/rmsnorm_workerop.cu")
+    assert "col += warpSize" in worker
+    # An incorrect guard that rejects non-32-multiple widths would re-introduce
+    # the bug Codex corrected; make sure it is not present.
+    assert "N % warpSize" not in worker
+    assert "ctx.N % warpSize" not in worker
+
+
+def test_full_path_watchdog_target_exists():
+    """CODEX-P2-001: a second GPU test file distinct from the WorkerBody micro
+    kernel test, driving TapidRuntime + DenseWeight install + set_program.
+    """
+    watchdog = read("tests/qwen36_fullpath_watchdog_gpu_test.cu")
+    makefile = read("Makefile")
+    dockerfile = read("Dockerfile")
+    assert "TapidRuntime" in watchdog
+    assert "HostScheduler" in watchdog
+    assert "runtime.feed(" in watchdog
+    assert "runtime.gather(" in watchdog
+    assert "ApplyRmsNormOracle" in watchdog
+    assert "float64 two-RMSNorm oracle" in watchdog
+    assert "RmsNormSliceShape" in watchdog
+    assert "all_device_mask" in watchdog
+    assert "fresh_facade" in watchdog
+    assert "visible_devices < static_cast<int>(N_DEVICES)" in watchdog
+    assert "scheduler.IsDenseLoadInstalled" in watchdog
+    assert "scheduler.IsDenseLoadPoisoned" in watchdog
+    assert "QWEN36_FULLPATH_GPU_TEST_TARGET" in makefile
+    assert "qwen36-fullpath-watchdog-gpu-test" in makefile
+    phony = next(line for line in makefile.splitlines() if line.startswith(".PHONY:"))
+    assert "qwen36-fullpath-watchdog-gpu-test" in phony
+    assert "qwen36-fullpath-watchdog-gpu-test" in dockerfile
+
+
+def test_qk_norm_is_not_misregistered_at_hidden_width():
+    sops = read("clients/qwen36/rmsnorm_sops.cu")
+    profile = read("clients/qwen36/qwen36_profile.cuh")
+    assert "kHiddenSize = 5120u" in profile
+    assert "kHeadDim = 256u" in profile
+    assert "REGISTER_SOP(qwen36_query_norm" not in sops
+    assert "REGISTER_SOP(qwen36_key_norm" not in sops
+
+
+if __name__ == "__main__":
+    tests = [value for name, value in sorted(globals().items())
+             if name.startswith("test_")]
+    failures = 0
+    for test in tests:
+        try:
+            test()
+            print(f"PASS {test.__name__}")
+        except Exception as exc:  # noqa: BLE001
+            failures += 1
+            print(f"FAIL {test.__name__}: {exc}")
+    print(f"\n{len(tests) - failures}/{len(tests)} passed")
+    raise SystemExit(1 if failures else 0)

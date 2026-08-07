@@ -1,1 +1,79 @@
-Ly8gc2RrX2Ryb3Bpbl93b3JrZXJvcF90ZXN0LmN1IOKAlCBQaGFzZSA1YSBTdGVwIDYgU0RLIGRyb3AtaW4gZ2F0ZSAoREVTSUdOIMKnNSkuCi8vCi8vIEEgQlJBTkQtTkVXIGRldmVsb3BlciBUVSBpbmNsdWRlcyBPTkxZIHRhcGlkL3dvcmtlcl9vcC5jdWggKHBsdXMgc3RhbmRhcmQKLy8gaGVhZGVycyksIGRlZmluZXMgYSBwdXJlIFdvcmtlck9QIGJvZHkgKyBLZXJuZWxEZXNjcmlwdG9yLCBhbmQgcmVnaXN0ZXJzIGl0Ci8vIHdpdGggUkVHSVNURVJfV09SS0VSX09QLiBUaGUgU3RlcC00IGNvbXBhbmlvbiAod29ya2Vyb3BfdGVzdC5jdSArIHRoZSBGRk4KLy8gZG9nZm9vZCkgYWxyZWFkeSBwcm92ZXMgZGlzcGF0Y2ggdGhyb3VnaCBQZXJzaXN0ZW50Q29yZSBvbiBhIEdQVTsgdGhpcyBkcm9wLWluCi8vIHRlc3QgcHJvdmVzIHRoZSBuYXJyb3dlciBTdGVwLTYgYm91bmRhcnkgY29udHJhY3Q6IGEgZnJlc2ggVFUgY29tcGlsZXMKLy8gcHVibGljLWhlYWRlci1vbmx5LCB0aGUgcmVnaXN0cmFyIGVudHJ5IGxhbmRzIGluIHRoZSBzaGFyZWQgUmVnaXN0cnlMaXN0IHdpdGgKLy8gdGhlIHJpZ2h0IHBsYW5lL2lkL25hbWUgKyBkZXNjcmlwdG9yIHBheWxvYWQsIGFuZCB0aGUgYm9keSBzeW1ib2wgbGlua3MuIE5vCi8vIEdQVSBsYXVuY2gsIG5vIEluaXRSZWdpc3RyaWVzIGNhbGwg4oCUIHJlZ2lzdHJhdGlvbiBzbW9rZSBvbmx5LgovLwovLyBCdWlsZDogc2luZ2xlLXNob3QgbnZjYyB3aXRoIHNyYy9yZWdpc3RyaWVzLmN1IChSZWdpc3RyYXIgY3RvciArIFJlZ2lzdHJ5TGlzdCkuCgojaW5jbHVkZSA8Y3N0ZGludD4KI2luY2x1ZGUgPGNzdGRpbz4KI2luY2x1ZGUgPGNzdHJpbmc+CgojaW5jbHVkZSAidGFwaWQvd29ya2VyX29wLmN1aCIgICAvLyB0aGUgT05MWSB0YXBpZCBoZWFkZXIgdGhpcyBUVSBpbmNsdWRlcwoKbmFtZXNwYWNlIHsKZW51bSA6IHVpbnQ4X3QgeyBTREtfRFJPUElOX1dPUktFUl9PUCA9IDEwMCB9OyAgIC8vIHRlc3Qgb3AgaWQgKG5vIGNvbGxpc2lvbiB3aXRoIGJ1aWx0aW5zKQpzdGF0aWNfYXNzZXJ0KFNES19EUk9QSU5fV09SS0VSX09QIDwgTUFYX1dPUktFUl9PUCwKICAgICAgICAgICAgICAiU0RLIGRyb3AtaW4gb3AgaWQgbXVzdCBmaXQgdGhlIHB1YmxpYyBXb3JrZXJPUCByZWdpc3RyeSIpOwoKX19kZXZpY2VfXyBib29sIFNka0Ryb3BpbkJvZHkodGFwaWQ6OlRpbGVDdHgmIGN0eCkKewogICAgLy8gVHJpdmlhbCBib2R5OiBjb3B5IGNvbCAwIG9mIHRoZSBmaXJzdCBpbnB1dCB0byB0aGUgb3V0cHV0LiBQcm92ZXMgdGhlIGJvZHkKICAgIC8vIGNvbXBpbGVzIGFnYWluc3QgdGhlIHB1YmxpYyBUaWxlQ3R4IHN1cmZhY2UgKGN0eC5pbigpL2N0eC5vdXQoKS9jdHgucm93XyopLgogICAgZm9yICh1aW50MzJfdCByID0gY3R4LnJvd19iZWc7IHIgPCBjdHgucm93X2VuZDsgKytyKSB7CiAgICAgICAgY3R4Lm91dCgpW3IgKiBjdHgub3V0X3N0cmlkZSArIGN0eC5jb2xfYmVnXSA9IGN0eC5pbigwKVtyICogY3R4LmluX3N0cmlkZSArIGN0eC5jb2xfYmVnXTsKICAgIH0KICAgIHJldHVybiB0cnVlOwp9Cgpjb25zdGV4cHIgdGFwaWQ6Oktlcm5lbERlc2NyaXB0b3IgU0RLX0RST1BJTl9ERVNDewogICAgLypuX2lucHV0cz0qLzF1LCAvKm5fd2VpZ2h0cz0qLzB1LCBTdGFnZURlcGVuZGVuY3k6OlRpbGVMb2NhbCwgdGFwaWQ6Oktlcm5lbERpbVJ1bGU6OklkZW50aXR5fTsKfSAgLy8gbmFtZXNwYWNlCgpSRUdJU1RFUl9XT1JLRVJfT1Aoc2RrX2Ryb3Bpbl93b3AsIChGdW5jVHlwZSlTREtfRFJPUElOX1dPUktFUl9PUCwgU2RrRHJvcGluQm9keSwgU0RLX0RST1BJTl9ERVNDKTsKCnN0YXRpYyBpbnQgZ19wYXNzID0gMCwgZ19mYWlsID0gMDsKc3RhdGljIHZvaWQgcmVwb3J0KGNvbnN0IGNoYXIqIG5hbWUsIGJvb2wgb2spIHsKICAgIHN0ZDo6cHJpbnRmKCIgICVzICVzXG4iLCBvayA/ICJbUEFTU10iIDogIltGQUlMXSIsIG5hbWUpOwogICAgaWYgKG9rKSBnX3Bhc3MrKzsgZWxzZSBnX2ZhaWwrKzsKfQoKaW50IG1haW4oKQp7CiAgICBzdGQ6OnByaW50Zigic2RrX2Ryb3Bpbl93b3JrZXJvcF90ZXN0OlxuIik7CgogICAgLy8gU2NhbiB0aGUgc2hhcmVkIHJlZ2lzdHJhciBsaXN0IGZvciB0aGlzIFRVJ3MgV29ya2VyT3AgZW50cnkuCiAgICBjb25zdCB0YXBpZDo6UmVnaXN0cmF0aW9uTGlzdCYgcmVnID0gdGFwaWQ6OlJlZ2lzdHJ5TGlzdCgpOwogICAgY29uc3QgdGFwaWQ6OlJlZ2lzdHJhdGlvbiogZm91bmQgPSBudWxscHRyOwogICAgZm9yICh1aW50MzJfdCBpID0gMHU7IGkgPCByZWcubjsgaSsrKSB7CiAgICAgICAgaWYgKHJlZy5pdGVtc1tpXS5wbGFuZSA9PSB0YXBpZDo6UGxhbmU6Oldvcmtlck9wICYmCiAgICAgICAgICAgIHJlZy5pdGVtc1tpXS5pZCA9PSAodWludDE2X3QpU0RLX0RST1BJTl9XT1JLRVJfT1ApIHsKICAgICAgICAgICAgZm91bmQgPSAmcmVnLml0ZW1zW2ldOwogICAgICAgICAgICBicmVhazsKICAgICAgICB9CiAgICB9CiAgICByZXBvcnQoIlcxIFdvcmtlck9wIGVudHJ5IGluIFJlZ2lzdHJ5TGlzdCIsIGZvdW5kICE9IG51bGxwdHIpOwogICAgcmVwb3J0KCJXMSBlbnRyeS5uYW1lID09ICdzZGtfZHJvcGluX3dvcCciLAogICAgICAgICAgIGZvdW5kICE9IG51bGxwdHIgJiYgZm91bmQtPm5hbWUgIT0gbnVsbHB0ciAmJgogICAgICAgICAgIHN0ZDo6c3RyY21wKGZvdW5kLT5uYW1lLCAic2RrX2Ryb3Bpbl93b3AiKSA9PSAwKTsKICAgIHJlcG9ydCgiVzEgZW50cnkucGF5bG9hZF9ieXRlcyA9PSBzaXplb2YoS2VybmVsRGVzY3JpcHRvcikiLAogICAgICAgICAgIGZvdW5kICE9IG51bGxwdHIgJiYgZm91bmQtPnBheWxvYWRfYnl0ZXMgPT0gc2l6ZW9mKHRhcGlkOjpLZXJuZWxEZXNjcmlwdG9yKSk7CiAgICByZXBvcnQoIlcxIGVudHJ5LmZldGNoX2Rldl9mbiBub24tbnVsbCAoZGV2aWNlIHN5bWJvbCBwYXRoIHdpcmVkKSIsCiAgICAgICAgICAgZm91bmQgIT0gbnVsbHB0ciAmJiBmb3VuZC0+ZmV0Y2hfZGV2X2ZuICE9IG51bGxwdHIpOwogICAgcmVwb3J0KCJXMSBlbnRyeS5wYXlsb2FkIHBvaW50cyBhdCB0aGUgYXV0aG9yJ3MgZGVzY3JpcHRvciIsCiAgICAgICAgICAgZm91bmQgIT0gbnVsbHB0ciAmJiBmb3VuZC0+cGF5bG9hZCA9PSAoY29uc3Qgdm9pZCopJlNES19EUk9QSU5fREVTQyk7CgogICAgLy8gVGhlIGRlc2NyaXB0b3IncyBkZWNsYXJlZCBhcml0eSBpcyB3aGF0IEpvYkRlY29kZXIgd2lsbCByZWFkIGF0IHJ1bnRpbWUuCiAgICBib29sIGRlc2Nfb2sgPSAoU0RLX0RST1BJTl9ERVNDLm5faW5wdXRzID09IDF1KSAmJgogICAgICAgICAgICAgICAgICAgKFNES19EUk9QSU5fREVTQy5kaW1fcnVsZSA9PSB0YXBpZDo6S2VybmVsRGltUnVsZTo6SWRlbnRpdHkpOwogICAgcmVwb3J0KCJXMSBkZXNjcmlwdG9yIGFyaXR5L2RpbV9ydWxlIHByZXNlcnZlZCIsIGRlc2Nfb2spOwoKICAgIHN0ZDo6cHJpbnRmKCIgICVkIHBhc3NlZCwgJWQgZmFpbGVkXG4iLCBnX3Bhc3MsIGdfZmFpbCk7CiAgICByZXR1cm4gZ19mYWlsID09IDAgPyAwIDogMTsKfQo=
+// sdk_dropin_workerop_test.cu — Phase 5a Step 6 SDK drop-in gate (DESIGN §5).
+//
+// A BRAND-NEW developer TU includes ONLY tapid/worker_op.cuh (plus standard
+// headers), defines a pure WorkerOP body + KernelDescriptor, and registers it
+// with REGISTER_WORKER_OP. The Step-4 companion (workerop_test.cu + the FFN
+// dogfood) already proves dispatch through PersistentCore on a GPU; this drop-in
+// test proves the narrower Step-6 boundary contract: a fresh TU compiles
+// public-header-only, the registrar entry lands in the shared RegistryList with
+// the right plane/id/name + descriptor payload, and the body symbol links. No
+// GPU launch, no InitRegistries call — registration smoke only.
+//
+// Build: single-shot nvcc with src/registries.cu (Registrar ctor + RegistryList).
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "tapid/worker_op.cuh"   // the ONLY tapid header this TU includes
+
+namespace {
+enum : uint8_t { SDK_DROPIN_WORKER_OP = 100 };   // test op id (no collision with builtins)
+static_assert(SDK_DROPIN_WORKER_OP < MAX_WORKER_OP,
+              "SDK drop-in op id must fit the public WorkerOP registry");
+
+__device__ bool SdkDropinBody(tapid::TileCtx& ctx)
+{
+    // Trivial body: copy col 0 of the first input to the output. Proves the body
+    // compiles against the public TileCtx surface (ctx.in()/ctx.out()/ctx.row_*).
+    for (uint32_t r = ctx.row_beg; r < ctx.row_end; ++r) {
+        ctx.out()[r * ctx.out_stride + ctx.col_beg] = ctx.in(0)[r * ctx.in_stride + ctx.col_beg];
+    }
+    return true;
+}
+
+constexpr tapid::KernelDescriptor SDK_DROPIN_DESC{
+    /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
+}  // namespace
+
+REGISTER_WORKER_OP(sdk_dropin_wop, (FuncType)SDK_DROPIN_WORKER_OP, SdkDropinBody, SDK_DROPIN_DESC);
+
+static int g_pass = 0, g_fail = 0;
+static void report(const char* name, bool ok) {
+    std::printf("  %s %s\n", ok ? "[PASS]" : "[FAIL]", name);
+    if (ok) g_pass++; else g_fail++;
+}
+
+int main()
+{
+    std::printf("sdk_dropin_workerop_test:\n");
+
+    // Scan the shared registrar list for this TU's WorkerOp entry.
+    const tapid::RegistrationList& reg = tapid::RegistryList();
+    const tapid::Registration* found = nullptr;
+    for (uint32_t i = 0u; i < reg.n; i++) {
+        if (reg.items[i].plane == tapid::Plane::WorkerOp &&
+            reg.items[i].id == (uint16_t)SDK_DROPIN_WORKER_OP) {
+            found = &reg.items[i];
+            break;
+        }
+    }
+    report("W1 WorkerOp entry in RegistryList", found != nullptr);
+    report("W1 entry.name == 'sdk_dropin_wop'",
+           found != nullptr && found->name != nullptr &&
+           std::strcmp(found->name, "sdk_dropin_wop") == 0);
+    report("W1 entry.payload_bytes == sizeof(KernelDescriptor)",
+           found != nullptr && found->payload_bytes == sizeof(tapid::KernelDescriptor));
+    report("W1 entry.fetch_dev_fn non-null (device symbol path wired)",
+           found != nullptr && found->fetch_dev_fn != nullptr);
+    report("W1 entry.payload points at the author's descriptor",
+           found != nullptr && found->payload == (const void*)&SDK_DROPIN_DESC);
+
+    // The descriptor's declared arity is what JobDecoder will read at runtime.
+    bool desc_ok = (SDK_DROPIN_DESC.n_inputs == 1u) &&
+                   (SDK_DROPIN_DESC.dim_rule == tapid::KernelDimRule::Identity);
+    report("W1 descriptor arity/dim_rule preserved", desc_ok);
+
+    std::printf("  %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

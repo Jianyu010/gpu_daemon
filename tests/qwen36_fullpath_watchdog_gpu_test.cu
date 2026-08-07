@@ -1,1 +1,239 @@
-Ly8gRnVsbC1wYXRoIEdQVSB3YXRjaGRvZyBmb3IgdGhlIFF3ZW4zLjYgUk1TTm9ybSB2ZXJ0aWNhbCBzbGljZS4KLy8KLy8gVW5saWtlIHF3ZW4zNl9ybXNub3JtX2dwdV90ZXN0IChhIFdvcmtlckJvZHkgbWljcm8gdGVzdCksIHRoaXMgYmluYXJ5IGRyaXZlczoKLy8gICBJbml0aWFsaXplIC0+IExhdW5jaEFsbCAtPiBsb2FkX21vZGVsKERlbnNlV2VpZ2h0ICsgc2V0X3Byb2dyYW0pCi8vICAgLT4gZmVlZCAtPiBSb3dTdHJpcGUxRC9STVNOb3JtIHR3aWNlIC0+IGdhdGhlciAtPiBDUFUgb3JhY2xlCi8vIGFuZCB0aGVuIHZlcmlmaWVzIHRoZSBzY2hlZHVsZXItbGlmZXRpbWUgY29sZC1sb2FkIGd1YXJkIGZyb20gdHdvIGZhY2FkZXMuCgojaW5jbHVkZSA8YWxnb3JpdGhtPgojaW5jbHVkZSA8Y2hyb25vPgojaW5jbHVkZSA8Y21hdGg+CiNpbmNsdWRlIDxjc3RkaW50PgojaW5jbHVkZSA8Y3N0ZGlvPgojaW5jbHVkZSA8Y3N0ZGxpYj4KI2luY2x1ZGUgPGNzdHJpbmc+CiNpbmNsdWRlIDxsaW1pdHM+CiNpbmNsdWRlIDx2ZWN0b3I+CgojaW5jbHVkZSA8Y3VkYV9ydW50aW1lLmg+CgojaW5jbHVkZSAiY29uZmlnLmN1aCIKI2luY2x1ZGUgImJ1ZmZlcl90eXBlcy5jdWgiCiNpbmNsdWRlICJob3N0X3NjaGVkdWxlci5jdWgiCiNpbmNsdWRlICJ0YXBpZC9sYXllcl9zaGFwZS5jdWgiCiNpbmNsdWRlICJ0YXBpZC9ydW50aW1lX2FwaS5jdWgiCiNpbmNsdWRlICJ0YXBpZC93ZWlnaHRzLmN1aCIKCiNpbmNsdWRlICJxd2VuMzZfaWRzLmN1aCIKI2luY2x1ZGUgInF3ZW4zNl9wcm9maWxlLmN1aCIKCm5hbWVzcGFjZSB7CgpzdHJ1Y3QgUXdlblNsaWNlUGFyYW1zIHsKICAgIHVpbnQxNl90IG5vZGVfa2luZDsKfTsKCnVpbnQ4X3QgUXdlblNsaWNlQm9keShjb25zdCB2b2lkKiBwYXJhbXMsIGNvbnN0IHRhcGlkOjpQbGFjZW1lbnQmIC8qcGxhY2VtZW50Ki8sCiAgICAgICAgICAgICAgICAgICAgICBTdGVwKiBvdXRfc3RlcHMsIHVpbnQ4X3QgY2FwKQp7CiAgICBjb25zdCBRd2VuU2xpY2VQYXJhbXMqIHAgPSBzdGF0aWNfY2FzdDxjb25zdCBRd2VuU2xpY2VQYXJhbXMqPihwYXJhbXMpOwogICAgaWYgKHAgPT0gbnVsbHB0ciB8fCBjYXAgPCAxdSkgcmV0dXJuIDB1OwogICAgU3RlcCBzdHt9OwogICAgc3Qubm9kZV9raW5kID0gc3RhdGljX2Nhc3Q8QmxvY2tDbGFzcz4ocC0+bm9kZV9raW5kKTsKICAgIHN0LmxheWVyX2lkeCA9IDB1OwogICAgc3QubmV4dF9wYyA9IDB1OyAgLy8gbG9hZF9tb2RlbCBwYXRjaGVzIHRoZSByZXBlYXRlZCBib2R5LgogICAgc3QuZmxhZ3MgPSAwdTsKICAgIG91dF9zdGVwc1swXSA9IHN0OwogICAgcmV0dXJuIDF1Owp9Cgp0YXBpZDo6Qm91bmRhcnlCdWRnZXQgUXdlblNsaWNlQnVkZ2V0KGNvbnN0IHZvaWQqIC8qcGFyYW1zKi8sCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgY29uc3QgdGFwaWQ6OlBsYWNlbWVudCYgLypwbGFjZW1lbnQqLykKewogICAgdGFwaWQ6OkJvdW5kYXJ5QnVkZ2V0IGJ7fTsKICAgIGIuZGlzcGF0Y2hfcmVjdl9yaW5nX2RlcHRoID0gMXU7CiAgICBiLmNvbWJpbmVfcmVjdl9yaW5nX2RlcHRoID0gMXU7CiAgICBiLmNhcnZlX291dF9zbGFicyA9IDB1OwogICAgYi5kZWNsYXJlZF9yZXNlcnZlX3BlYWtfaGludCA9IDJ1OwogICAgcmV0dXJuIGI7Cn0KCmludCBnX3Bhc3MgPSAwOwppbnQgZ19mYWlsID0gMDsKCnZvaWQgUmVwb3J0KGNvbnN0IGNoYXIqIG5hbWUsIGJvb2wgb2spCnsKICAgIHN0ZDo6cHJpbnRmKCIgICVzICVzXG4iLCBvayA/ICJbUEFTU10iIDogIltGQUlMXSIsIG5hbWUpOwogICAgaWYgKG9rKSArK2dfcGFzczsKICAgIGVsc2UgKytnX2ZhaWw7Cn0KCnZvaWQgQXBwbHlSbXNOb3JtT3JhY2xlKHN0ZDo6dmVjdG9yPGRvdWJsZT4mIHZhbHVlcywKICAgICAgICAgICAgICAgICAgICAgICAgY29uc3Qgc3RkOjp2ZWN0b3I8ZmxvYXQ+JiBzY2FsZSkKewogICAgZG91YmxlIHNxdWFyZV9zdW0gPSAwLjA7CiAgICBmb3IgKGRvdWJsZSB2YWx1ZSA6IHZhbHVlcykgc3F1YXJlX3N1bSArPSB2YWx1ZSAqIHZhbHVlOwogICAgY29uc3QgZG91YmxlIGludl9ybXMgPSAxLjAgLyBzdGQ6OnNxcnQoCiAgICAgICAgc3F1YXJlX3N1bSAvIHN0YXRpY19jYXN0PGRvdWJsZT4odmFsdWVzLnNpemUoKSkgKwogICAgICAgIHN0YXRpY19jYXN0PGRvdWJsZT4ocXdlbjM2OjprUm1zTm9ybUVwc2lsb24pKTsKICAgIGZvciAoc2l6ZV90IGkgPSAwdTsgaSA8IHZhbHVlcy5zaXplKCk7ICsraSkgewogICAgICAgIHZhbHVlc1tpXSA9IHZhbHVlc1tpXSAqIGludl9ybXMgKiBzdGF0aWNfY2FzdDxkb3VibGU+KHNjYWxlW2ldKTsKICAgIH0KfQoKfSAgLy8gbmFtZXNwYWNlCgpSRUdJU1RFUl9MQVlFUl9TSEFQRShxd2VuMzZfc2xpY2VfaW5wdXRfbm9ybSwgcXdlbjM2OjpSbXNOb3JtU2xpY2VTaGFwZSwKICAgICAgICAgICAgICAgICAgICAgUXdlblNsaWNlQm9keSwgUXdlblNsaWNlQnVkZ2V0KTsKCmludCBtYWluKGludCBhcmdjLCBjaGFyKiogYXJndikKewogICAgc3RkOjpwcmludGYoInF3ZW4zNl9mdWxscGF0aF93YXRjaGRvZ19ncHVfdGVzdDpcbiIpOwoKICAgIGludCB2aXNpYmxlX2RldmljZXMgPSAwOwogICAgY29uc3QgY3VkYUVycm9yX3QgY291bnRfc3RhdHVzID0gY3VkYUdldERldmljZUNvdW50KCZ2aXNpYmxlX2RldmljZXMpOwogICAgaWYgKGNvdW50X3N0YXR1cyAhPSBjdWRhU3VjY2VzcyB8fCB2aXNpYmxlX2RldmljZXMgPCBzdGF0aWNfY2FzdDxpbnQ+KE5fREVWSUNFUykpIHsKICAgICAgICBzdGQ6OnByaW50ZigicXdlbjM2X2Z1bGxwYXRoX3dhdGNoZG9nX2dwdV90ZXN0OiBTS0lQICIKICAgICAgICAgICAgICAgICAgICAiKG5lZWRzICV6dSBkaXN0aW5jdCBDVURBIGRldmljZXMsIHZpc2libGU9JWQsIHN0YXR1cz0lcylcbiIsCiAgICAgICAgICAgICAgICAgICAgTl9ERVZJQ0VTLCB2aXNpYmxlX2RldmljZXMsIGN1ZGFHZXRFcnJvclN0cmluZyhjb3VudF9zdGF0dXMpKTsKICAgICAgICByZXR1cm4gMDsKICAgIH0KCiAgICBpbnQgZ3B1X2lkc1tOX0RFVklDRVNdOwogICAgZm9yIChpbnQgaSA9IDA7IGkgPCBzdGF0aWNfY2FzdDxpbnQ+KE5fREVWSUNFUyk7ICsraSkgZ3B1X2lkc1tpXSA9IGk7CiAgICBjb25zdCBpbnQgc3VwcGxpZWQgPSBzdGQ6Om1pbihhcmdjIC0gMSwgc3RhdGljX2Nhc3Q8aW50PihOX0RFVklDRVMpKTsKICAgIGZvciAoaW50IGkgPSAwOyBpIDwgc3VwcGxpZWQ7ICsraSkgZ3B1X2lkc1tpXSA9IHN0ZDo6YXRvaShhcmd2W2kgKyAxXSk7CiAgICBib29sIGlkc192YWxpZCA9IHRydWU7CiAgICBmb3IgKGludCBpID0gMDsgaSA8IHN0YXRpY19jYXN0PGludD4oTl9ERVZJQ0VTKTsgKytpKSB7CiAgICAgICAgaWRzX3ZhbGlkID0gaWRzX3ZhbGlkICYmIGdwdV9pZHNbaV0gPj0gMCAmJiBncHVfaWRzW2ldIDwgdmlzaWJsZV9kZXZpY2VzOwogICAgICAgIGZvciAoaW50IGogPSAwOyBqIDwgaTsgKytqKSBpZHNfdmFsaWQgPSBpZHNfdmFsaWQgJiYgZ3B1X2lkc1tpXSAhPSBncHVfaWRzW2pdOwogICAgfQogICAgaWYgKCFpZHNfdmFsaWQpIHsKICAgICAgICBzdGQ6OmZwcmludGYoc3RkZXJyLCAicXdlbjM2X2Z1bGxwYXRoX3dhdGNoZG9nX2dwdV90ZXN0OiBHUFUgaWRzIG11c3QgYmUgIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgICJ2YWxpZCBhbmQgZGlzdGluY3RcbiIpOwogICAgICAgIHJldHVybiAxOwogICAgfQoKICAgIEhvc3RTY2hlZHVsZXIgc2NoZWR1bGVyOwogICAgaWYgKCFzY2hlZHVsZXIuSW5pdGlhbGl6ZShncHVfaWRzKSkgewogICAgICAgIFJlcG9ydCgiVzAgSG9zdFNjaGVkdWxlcjo6SW5pdGlhbGl6ZSIsIGZhbHNlKTsKICAgICAgICByZXR1cm4gMTsKICAgIH0KICAgIHNjaGVkdWxlci5MYXVuY2hBbGwoKTsKICAgIFJlcG9ydCgiVzAgSG9zdFNjaGVkdWxlcjo6SW5pdGlhbGl6ZSArIExhdW5jaEFsbCIsIHRydWUpOwoKICAgIHRhcGlkOjpUYXBpZFJ1bnRpbWUgcnVudGltZShzY2hlZHVsZXIpOwoKICAgIGNvbnN0ZXhwciB1aW50MzJfdCBrV2lkdGggPSBxd2VuMzY6OmtIaWRkZW5TaXplOwogICAgc3RhdGljX2Fzc2VydChOX0RFVklDRVMgPj0gMXUgJiYgTl9ERVZJQ0VTIDw9IDY0dSwKICAgICAgICAgICAgICAgICAgIkRlbnNlV2VpZ2h0IGRldmljZV9tYXNrIHN1cHBvcnRzIDEuLjY0IGxvZ2ljYWwgZGV2aWNlcyIpOwogICAgY29uc3QgdWludDY0X3QgYWxsX2RldmljZV9tYXNrID0KICAgICAgICBzdGQ6Om51bWVyaWNfbGltaXRzPHVpbnQ2NF90Pjo6bWF4KCkgPj4gKDY0dSAtIE5fREVWSUNFUyk7CgogICAgc3RkOjp2ZWN0b3I8ZmxvYXQ+IGlucHV0X3NjYWxlKGtXaWR0aCk7CiAgICBzdGQ6OnZlY3RvcjxmbG9hdD4gZmluYWxfc2NhbGUoa1dpZHRoKTsKICAgIGZvciAodWludDMyX3QgYyA9IDB1OyBjIDwga1dpZHRoOyArK2MpIHsKICAgICAgICBpbnB1dF9zY2FsZVtjXSA9IDAuODBmICsgMC4zMGYgKiBzdGF0aWNfY2FzdDxmbG9hdD4oYykgLyBrV2lkdGg7CiAgICAgICAgZmluYWxfc2NhbGVbY10gPSAwLjkwZiArIDAuMjBmICogc3RhdGljX2Nhc3Q8ZmxvYXQ+KChjICogMTd1KSAlIGtXaWR0aCkgLyBrV2lkdGg7CiAgICB9CgogICAgdGFwaWQ6OkRlbnNlV2VpZ2h0SG9zdFRlbnNvciB0ZW5zb3JzWzJde307CiAgICB0ZW5zb3JzWzBdLnJlZi5sYXllcl9pZHggPSAwdTsKICAgIHRlbnNvcnNbMF0ucmVmLnJvbGUgPSBXZWlnaHRSb2xlOjpJbnB1dE5vcm07CiAgICB0ZW5zb3JzWzBdLnJlZi5leHBlcnRfaWQgPSBXRUlHSFRfRVhQRVJUX05PTkU7CiAgICB0ZW5zb3JzWzBdLmRhdGEgPSBpbnB1dF9zY2FsZS5kYXRhKCk7CiAgICB0ZW5zb3JzWzBdLm5ieXRlcyA9IHN0YXRpY19jYXN0PHVpbnQ2NF90PihrV2lkdGgpICogc2l6ZW9mKGZsb2F0KTsKICAgIHRlbnNvcnNbMF0uZHR5cGUgPSBEVHlwZTo6RjMyOwogICAgdGVuc29yc1swXS5zaGFwZS5yYW5rID0gMXU7CiAgICB0ZW5zb3JzWzBdLnNoYXBlLmRpbVswXSA9IGtXaWR0aDsKICAgIHRlbnNvcnNbMF0uZGV2aWNlX21hc2sgPSBhbGxfZGV2aWNlX21hc2s7CgogICAgdGVuc29yc1sxXS5yZWYubGF5ZXJfaWR4ID0gV0VJR0hUX0xBWUVSX0dMT0JBTDsKICAgIHRlbnNvcnNbMV0ucmVmLnJvbGUgPSBXZWlnaHRSb2xlOjpGaW5hbE5vcm07CiAgICB0ZW5zb3JzWzFdLnJlZi5leHBlcnRfaWQgPSBXRUlHSFRfRVhQRVJUX05PTkU7CiAgICB0ZW5zb3JzWzFdLmRhdGEgPSBmaW5hbF9zY2FsZS5kYXRhKCk7CiAgICB0ZW5zb3JzWzFdLm5ieXRlcyA9IHN0YXRpY19jYXN0PHVpbnQ2NF90PihrV2lkdGgpICogc2l6ZW9mKGZsb2F0KTsKICAgIHRlbnNvcnNbMV0uZHR5cGUgPSBEVHlwZTo6RjMyOwogICAgdGVuc29yc1sxXS5zaGFwZS5yYW5rID0gMXU7CiAgICB0ZW5zb3JzWzFdLnNoYXBlLmRpbVswXSA9IGtXaWR0aDsKICAgIHRlbnNvcnNbMV0uZGV2aWNlX21hc2sgPSBhbGxfZGV2aWNlX21hc2s7CgogICAgUXdlblNsaWNlUGFyYW1zIHBhcmFtc3tzdGF0aWNfY2FzdDx1aW50MTZfdD4ocXdlbjM2OjpJbnB1dE5vcm1Ob2RlKX07CiAgICB0YXBpZDo6TGF5ZXJTaGFwZVJlZiBsYXllcl9yZWZ7CiAgICAgICAgcXdlbjM2OjpSbXNOb3JtU2xpY2VTaGFwZSwgMXUsIHN0YXRpY19jYXN0PGNvbnN0IHZvaWQqPigmcGFyYW1zKX07CiAgICB0YXBpZDo6UGxhY2VtZW50IHBsYWNlbWVudHsKICAgICAgICBzdGF0aWNfY2FzdDx1aW50MzJfdD4oTl9ERVZJQ0VTKSwKICAgICAgICBzdGF0aWNfY2FzdDx1aW50MzJfdD4oTl9MT0NBTF9FWFBFUlRfUEVSX0RFVklDRSl9OwogICAgdGFwaWQ6OkRlbnNlV2VpZ2h0U2V0IGRlbnNlX3dlaWdodHN7dGVuc29ycywgMnV9OwogICAgdGFwaWQ6Ok1vZGVsTWFuaWZlc3QgbWFuaWZlc3R7CiAgICAgICAgIi9kZXYvbnVsbCIsICJxd2VuMzZfcm1zbm9ybV9zbGljZSIsICZsYXllcl9yZWYsIDF1LCBwbGFjZW1lbnQsCiAgICAgICAgcXdlbjM2OjpGaW5hbE5vcm1Ob2RlLCBkZW5zZV93ZWlnaHRzfTsKCiAgICBjb25zdCB0YXBpZDo6TW9kZWxIYW5kbGUgbW9kZWwgPSBydW50aW1lLmxvYWRfbW9kZWwoCiAgICAgICAgbWFuaWZlc3QsIHN0ZDo6Y2hyb25vOjptaWxsaXNlY29uZHMoMzAwMDApKTsKICAgIFJlcG9ydCgiVzEgbG9hZF9tb2RlbCBpbnN0YWxscyB0d28gRGVuc2VXZWlnaHRzICsgcHJvZ3JhbSIsIG1vZGVsLnZhbGlkKTsKICAgIFJlcG9ydCgiVzIgc2NoZWR1bGVyIHN0YXRlIGlzIEluc3RhbGxlZCIsIHNjaGVkdWxlci5Jc0RlbnNlTG9hZEluc3RhbGxlZCgpKTsKICAgIGlmICghbW9kZWwudmFsaWQpIHsKICAgICAgICBzY2hlZHVsZXIuU2h1dGRvd24oKTsKICAgICAgICBzdGQ6OnByaW50ZigiICAlZCBwYXNzZWQsICVkIGZhaWxlZFxuIiwgZ19wYXNzLCBnX2ZhaWwpOwogICAgICAgIHJldHVybiAxOwogICAgfQoKICAgIHN0ZDo6dmVjdG9yPGZsb2F0PiBpbnB1dChrV2lkdGgpOwogICAgc3RkOjp2ZWN0b3I8ZG91YmxlPiBleHBlY3RlZChrV2lkdGgpOwogICAgZm9yICh1aW50MzJfdCBjID0gMHU7IGMgPCBrV2lkdGg7ICsrYykgewogICAgICAgIGlucHV0W2NdID0gc3RkOjpzaW4oMC4wMDE5ZiAqIHN0YXRpY19jYXN0PGZsb2F0PihjICsgMXUpKSArCiAgICAgICAgICAgICAgICAgICBzdGQ6OmNvcygwLjAwMDdmICogc3RhdGljX2Nhc3Q8ZmxvYXQ+KGMgKyAzdSkpOwogICAgICAgIGV4cGVjdGVkW2NdID0gc3RhdGljX2Nhc3Q8ZG91YmxlPihpbnB1dFtjXSk7CiAgICB9CiAgICBBcHBseVJtc05vcm1PcmFjbGUoZXhwZWN0ZWQsIGlucHV0X3NjYWxlKTsKICAgIEFwcGx5Um1zTm9ybU9yYWNsZShleHBlY3RlZCwgZmluYWxfc2NhbGUpOwoKICAgIHRhcGlkOjpJbnB1dEJhdGNoIGJhdGNoe2lucHV0LmRhdGEoKSwgaW5wdXQuc2l6ZSgpLCAwdSwgMXV9OwogICAgY29uc3QgdGFwaWQ6OlJlcXVlc3RIYW5kbGUgcmVxdWVzdCA9IHJ1bnRpbWUuZmVlZChiYXRjaCk7CiAgICBSZXBvcnQoIlczIGZlZWQgcmV0dXJucyBhIHZhbGlkIGhhbmRsZSIsIHJlcXVlc3QudmFsaWQpOwogICAgY29uc3QgdGFwaWQ6Ok91dHB1dEJhdGNoIG91dHB1dCA9IHJ1bnRpbWUuZ2F0aGVyKAogICAgICAgIHJlcXVlc3QsIHN0ZDo6Y2hyb25vOjptaWxsaXNlY29uZHMoMzAwMDApKTsKICAgIFJlcG9ydCgiVzMgZ2F0aGVyIGNvbXBsZXRlcyIsIG91dHB1dC5vayk7CgogICAgZG91YmxlIG1heF9hYnMgPSAwLjA7CiAgICBkb3VibGUgbWF4X3JlbCA9IDAuMDsKICAgIGJvb2wgbnVtZXJpY19vayA9IG91dHB1dC5vayAmJiBvdXRwdXQucGF5bG9hZC5zaXplKCkgPj0ga1dpZHRoOwogICAgZm9yICh1aW50MzJfdCBjID0gMHU7IG51bWVyaWNfb2sgJiYgYyA8IGtXaWR0aDsgKytjKSB7CiAgICAgICAgY29uc3QgZG91YmxlIGdvdCA9IHN0YXRpY19jYXN0PGRvdWJsZT4ob3V0cHV0LnBheWxvYWRbY10pOwogICAgICAgIGNvbnN0IGRvdWJsZSBhYnNfZXJyID0gc3RkOjphYnMoZ290IC0gZXhwZWN0ZWRbY10pOwogICAgICAgIGNvbnN0IGRvdWJsZSByZWxfZXJyID0gYWJzX2VyciAvIHN0ZDo6bWF4KDEuMGUtOCwgc3RkOjphYnMoZXhwZWN0ZWRbY10pKTsKICAgICAgICBtYXhfYWJzID0gc3RkOjptYXgobWF4X2FicywgYWJzX2Vycik7CiAgICAgICAgbWF4X3JlbCA9IHN0ZDo6bWF4KG1heF9yZWwsIHJlbF9lcnIpOwogICAgfQogICAgbnVtZXJpY19vayA9IG51bWVyaWNfb2sgJiYgbWF4X2FicyA8PSA1LjBlLTQgJiYgbWF4X3JlbCA8PSA1LjBlLTQ7CiAgICBzdGQ6OnByaW50ZigiICAgIHR3by1STVNOb3JtIG9yYWNsZSBtYXhfYWJzPSUuOGcgbWF4X3JlbD0lLjhnXG4iLAogICAgICAgICAgICAgICAgbWF4X2FicywgbWF4X3JlbCk7CiAgICBSZXBvcnQoIlc0IGZ1bGwtcGF0aCBwYXlsb2FkIG1hdGNoZXMgZmxvYXQ2NCB0d28tUk1TTm9ybSBvcmFjbGUiLCBudW1lcmljX29rKTsKCiAgICBjb25zdCBib29sIHRva2VuX29rID0gb3V0cHV0Lm9rICYmIG91dHB1dC50b2tlbl9pZHMuc2l6ZSgpID09IDF1ICYmCiAgICAgICAgb3V0cHV0LnRva2VuX2lkc1swXS5zZXFfaWQgPT0gcmVxdWVzdC5yZXF1ZXN0X2lkICYmCiAgICAgICAgb3V0cHV0LnRva2VuX2lkc1swXS5wb3MgPT0gMHUgJiYgb3V0cHV0LnRva2VuX2lkc1swXS5zZXFfcm93cyA9PSAxdTsKICAgIFJlcG9ydCgiVzQgVG9rZW5JZCBzaWRlY2FyIHByZXNlcnZlcyByZXF1ZXN0IGlkZW50aXR5IiwgdG9rZW5fb2spOwoKICAgIHRhcGlkOjpEZW5zZVdlaWdodFNldCBlbXB0eV9kZW5zZXtudWxscHRyLCAwdX07CiAgICB0YXBpZDo6TW9kZWxNYW5pZmVzdCBmb2xsb3d1cHsKICAgICAgICAiL2Rldi9udWxsIiwgInF3ZW4zNl9wcm9ncmFtX29ubHlfZm9sbG93dXAiLCAmbGF5ZXJfcmVmLCAxdSwgcGxhY2VtZW50LAogICAgICAgIHF3ZW4zNjo6RmluYWxOb3JtTm9kZSwgZW1wdHlfZGVuc2V9OwogICAgY29uc3QgdGFwaWQ6Ok1vZGVsSGFuZGxlIHNhbWVfZmFjYWRlID0gcnVudGltZS5sb2FkX21vZGVsKAogICAgICAgIGZvbGxvd3VwLCBzdGQ6OmNocm9ubzo6bWlsbGlzZWNvbmRzKDMwMDAwKSk7CiAgICBSZXBvcnQoIlc1IHNhbWUtZmFjYWRlIHByb2dyYW0tb25seSBmb2xsb3ctdXAgaXMgcmVqZWN0ZWQiLCAhc2FtZV9mYWNhZGUudmFsaWQpOwoKICAgIHRhcGlkOjpUYXBpZFJ1bnRpbWUgZnJlc2hfZmFjYWRlKHNjaGVkdWxlcik7CiAgICBjb25zdCB0YXBpZDo6TW9kZWxIYW5kbGUgbmV3X2ZhY2FkZSA9IGZyZXNoX2ZhY2FkZS5sb2FkX21vZGVsKAogICAgICAgIGZvbGxvd3VwLCBzdGQ6OmNocm9ubzo6bWlsbGlzZWNvbmRzKDMwMDAwKSk7CiAgICBSZXBvcnQoIlc1IGZyZXNoIGZhY2FkZSBjYW5ub3QgYnlwYXNzIEluc3RhbGxlZCBzdGF0ZSIsICFuZXdfZmFjYWRlLnZhbGlkKTsKICAgIFJlcG9ydCgiVzYgY29udHJhY3QgcmVqZWN0cyBsZWF2ZSBJbnN0YWxsZWQsIG5vdCBQb2lzb25lZCIsCiAgICAgICAgICAgc2NoZWR1bGVyLklzRGVuc2VMb2FkSW5zdGFsbGVkKCkgJiYgIXNjaGVkdWxlci5Jc0RlbnNlTG9hZFBvaXNvbmVkKCkpOwoKICAgIHNjaGVkdWxlci5TaHV0ZG93bigpOwogICAgUmVwb3J0KCJXNyBIb3N0U2NoZWR1bGVyOjpTaHV0ZG93biIsIHRydWUpOwoKICAgIHN0ZDo6cHJpbnRmKCIgICVkIHBhc3NlZCwgJWQgZmFpbGVkXG4iLCBnX3Bhc3MsIGdfZmFpbCk7CiAgICByZXR1cm4gZ19mYWlsID09IDAgPyAwIDogMTsKfQo=
+// Full-path GPU watchdog for the Qwen3.6 RMSNorm vertical slice.
+//
+// Unlike qwen36_rmsnorm_gpu_test (a WorkerBody micro test), this binary drives:
+//   Initialize -> LaunchAll -> load_model(DenseWeight + set_program)
+//   -> feed -> RowStripe1D/RMSNorm twice -> gather -> CPU oracle
+// and then verifies the scheduler-lifetime cold-load guard from two facades.
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+#include <cuda_runtime.h>
+
+#include "config.cuh"
+#include "buffer_types.cuh"
+#include "host_scheduler.cuh"
+#include "tapid/layer_shape.cuh"
+#include "tapid/runtime_api.cuh"
+#include "tapid/weights.cuh"
+
+#include "qwen36_ids.cuh"
+#include "qwen36_profile.cuh"
+
+namespace {
+
+struct QwenSliceParams {
+    uint16_t node_kind;
+};
+
+uint8_t QwenSliceBody(const void* params, const tapid::Placement& /*placement*/,
+                      Step* out_steps, uint8_t cap)
+{
+    const QwenSliceParams* p = static_cast<const QwenSliceParams*>(params);
+    if (p == nullptr || cap < 1u) return 0u;
+    Step st{};
+    st.node_kind = static_cast<BlockClass>(p->node_kind);
+    st.layer_idx = 0u;
+    st.next_pc = 0u;  // load_model patches the repeated body.
+    st.flags = 0u;
+    out_steps[0] = st;
+    return 1u;
+}
+
+tapid::BoundaryBudget QwenSliceBudget(const void* /*params*/,
+                                      const tapid::Placement& /*placement*/)
+{
+    tapid::BoundaryBudget b{};
+    b.dispatch_recv_ring_depth = 1u;
+    b.combine_recv_ring_depth = 1u;
+    b.carve_out_slabs = 0u;
+    b.declared_reserve_peak_hint = 2u;
+    return b;
+}
+
+int g_pass = 0;
+int g_fail = 0;
+
+void Report(const char* name, bool ok)
+{
+    std::printf("  %s %s\n", ok ? "[PASS]" : "[FAIL]", name);
+    if (ok) ++g_pass;
+    else ++g_fail;
+}
+
+void ApplyRmsNormOracle(std::vector<double>& values,
+                        const std::vector<float>& scale)
+{
+    double square_sum = 0.0;
+    for (double value : values) square_sum += value * value;
+    const double inv_rms = 1.0 / std::sqrt(
+        square_sum / static_cast<double>(values.size()) +
+        static_cast<double>(qwen36::kRmsNormEpsilon));
+    for (size_t i = 0u; i < values.size(); ++i) {
+        values[i] = values[i] * inv_rms * static_cast<double>(scale[i]);
+    }
+}
+
+}  // namespace
+
+REGISTER_LAYER_SHAPE(qwen36_slice_input_norm, qwen36::RmsNormSliceShape,
+                     QwenSliceBody, QwenSliceBudget);
+
+int main(int argc, char** argv)
+{
+    std::printf("qwen36_fullpath_watchdog_gpu_test:\n");
+
+    int visible_devices = 0;
+    const cudaError_t count_status = cudaGetDeviceCount(&visible_devices);
+    if (count_status != cudaSuccess || visible_devices < static_cast<int>(N_DEVICES)) {
+        std::printf("qwen36_fullpath_watchdog_gpu_test: SKIP "
+                    "(needs %zu distinct CUDA devices, visible=%d, status=%s)\n",
+                    N_DEVICES, visible_devices, cudaGetErrorString(count_status));
+        return 0;
+    }
+
+    int gpu_ids[N_DEVICES];
+    for (int i = 0; i < static_cast<int>(N_DEVICES); ++i) gpu_ids[i] = i;
+    const int supplied = std::min(argc - 1, static_cast<int>(N_DEVICES));
+    for (int i = 0; i < supplied; ++i) gpu_ids[i] = std::atoi(argv[i + 1]);
+    bool ids_valid = true;
+    for (int i = 0; i < static_cast<int>(N_DEVICES); ++i) {
+        ids_valid = ids_valid && gpu_ids[i] >= 0 && gpu_ids[i] < visible_devices;
+        for (int j = 0; j < i; ++j) ids_valid = ids_valid && gpu_ids[i] != gpu_ids[j];
+    }
+    if (!ids_valid) {
+        std::fprintf(stderr, "qwen36_fullpath_watchdog_gpu_test: GPU ids must be "
+                             "valid and distinct\n");
+        return 1;
+    }
+
+    HostScheduler scheduler;
+    if (!scheduler.Initialize(gpu_ids)) {
+        Report("W0 HostScheduler::Initialize", false);
+        return 1;
+    }
+    scheduler.LaunchAll();
+    Report("W0 HostScheduler::Initialize + LaunchAll", true);
+
+    tapid::TapidRuntime runtime(scheduler);
+
+    constexpr uint32_t kWidth = qwen36::kHiddenSize;
+    static_assert(N_DEVICES >= 1u && N_DEVICES <= 64u,
+                  "DenseWeight device_mask supports 1..64 logical devices");
+    const uint64_t all_device_mask =
+        std::numeric_limits<uint64_t>::max() >> (64u - N_DEVICES);
+
+    std::vector<float> input_scale(kWidth);
+    std::vector<float> final_scale(kWidth);
+    for (uint32_t c = 0u; c < kWidth; ++c) {
+        input_scale[c] = 0.80f + 0.30f * static_cast<float>(c) / kWidth;
+        final_scale[c] = 0.90f + 0.20f * static_cast<float>((c * 17u) % kWidth) / kWidth;
+    }
+
+    tapid::DenseWeightHostTensor tensors[2]{};
+    tensors[0].ref.layer_idx = 0u;
+    tensors[0].ref.role = WeightRole::InputNorm;
+    tensors[0].ref.expert_id = WEIGHT_EXPERT_NONE;
+    tensors[0].data = input_scale.data();
+    tensors[0].nbytes = static_cast<uint64_t>(kWidth) * sizeof(float);
+    tensors[0].dtype = DType::F32;
+    tensors[0].shape.rank = 1u;
+    tensors[0].shape.dim[0] = kWidth;
+    tensors[0].device_mask = all_device_mask;
+
+    tensors[1].ref.layer_idx = WEIGHT_LAYER_GLOBAL;
+    tensors[1].ref.role = WeightRole::FinalNorm;
+    tensors[1].ref.expert_id = WEIGHT_EXPERT_NONE;
+    tensors[1].data = final_scale.data();
+    tensors[1].nbytes = static_cast<uint64_t>(kWidth) * sizeof(float);
+    tensors[1].dtype = DType::F32;
+    tensors[1].shape.rank = 1u;
+    tensors[1].shape.dim[0] = kWidth;
+    tensors[1].device_mask = all_device_mask;
+
+    QwenSliceParams params{static_cast<uint16_t>(qwen36::InputNormNode)};
+    tapid::LayerShapeRef layer_ref{
+        qwen36::RmsNormSliceShape, 1u, static_cast<const void*>(&params)};
+    tapid::Placement placement{
+        static_cast<uint32_t>(N_DEVICES),
+        static_cast<uint32_t>(N_LOCAL_EXPERT_PER_DEVICE)};
+    tapid::DenseWeightSet dense_weights{tensors, 2u};
+    tapid::ModelManifest manifest{
+        "/dev/null", "qwen36_rmsnorm_slice", &layer_ref, 1u, placement,
+        qwen36::FinalNormNode, dense_weights};
+
+    const tapid::ModelHandle model = runtime.load_model(
+        manifest, std::chrono::milliseconds(30000));
+    Report("W1 load_model installs two DenseWeights + program", model.valid);
+    Report("W2 scheduler state is Installed", scheduler.IsDenseLoadInstalled());
+    if (!model.valid) {
+        scheduler.Shutdown();
+        std::printf("  %d passed, %d failed\n", g_pass, g_fail);
+        return 1;
+    }
+
+    std::vector<float> input(kWidth);
+    std::vector<double> expected(kWidth);
+    for (uint32_t c = 0u; c < kWidth; ++c) {
+        input[c] = std::sin(0.0019f * static_cast<float>(c + 1u)) +
+                   std::cos(0.0007f * static_cast<float>(c + 3u));
+        expected[c] = static_cast<double>(input[c]);
+    }
+    ApplyRmsNormOracle(expected, input_scale);
+    ApplyRmsNormOracle(expected, final_scale);
+
+    tapid::InputBatch batch{input.data(), input.size(), 0u, 1u};
+    const tapid::RequestHandle request = runtime.feed(batch);
+    Report("W3 feed returns a valid handle", request.valid);
+    const tapid::OutputBatch output = runtime.gather(
+        request, std::chrono::milliseconds(30000));
+    Report("W3 gather completes", output.ok);
+
+    double max_abs = 0.0;
+    double max_rel = 0.0;
+    bool numeric_ok = output.ok && output.payload.size() >= kWidth;
+    for (uint32_t c = 0u; numeric_ok && c < kWidth; ++c) {
+        const double got = static_cast<double>(output.payload[c]);
+        const double abs_err = std::abs(got - expected[c]);
+        const double rel_err = abs_err / std::max(1.0e-8, std::abs(expected[c]));
+        max_abs = std::max(max_abs, abs_err);
+        max_rel = std::max(max_rel, rel_err);
+    }
+    numeric_ok = numeric_ok && max_abs <= 5.0e-4 && max_rel <= 5.0e-4;
+    std::printf("    two-RMSNorm oracle max_abs=%.8g max_rel=%.8g\n",
+                max_abs, max_rel);
+    Report("W4 full-path payload matches float64 two-RMSNorm oracle", numeric_ok);
+
+    const bool token_ok = output.ok && output.token_ids.size() == 1u &&
+        output.token_ids[0].seq_id == request.request_id &&
+        output.token_ids[0].pos == 0u && output.token_ids[0].seq_rows == 1u;
+    Report("W4 TokenId sidecar preserves request identity", token_ok);
+
+    tapid::DenseWeightSet empty_dense{nullptr, 0u};
+    tapid::ModelManifest followup{
+        "/dev/null", "qwen36_program_only_followup", &layer_ref, 1u, placement,
+        qwen36::FinalNormNode, empty_dense};
+    const tapid::ModelHandle same_facade = runtime.load_model(
+        followup, std::chrono::milliseconds(30000));
+    Report("W5 same-facade program-only follow-up is rejected", !same_facade.valid);
+
+    tapid::TapidRuntime fresh_facade(scheduler);
+    const tapid::ModelHandle new_facade = fresh_facade.load_model(
+        followup, std::chrono::milliseconds(30000));
+    Report("W5 fresh facade cannot bypass Installed state", !new_facade.valid);
+    Report("W6 contract rejects leave Installed, not Poisoned",
+           scheduler.IsDenseLoadInstalled() && !scheduler.IsDenseLoadPoisoned());
+
+    scheduler.Shutdown();
+    Report("W7 HostScheduler::Shutdown", true);
+
+    std::printf("  %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

@@ -1,1 +1,31 @@
-RlJPTSBudmlkaWEvY3VkYToxMi4zLjEtZGV2ZWwtdWJ1bnR1MjIuMDQKClNIRUxMIFsiL2Jpbi9iYXNoIiwgIi1vIiwgInBpcGVmYWlsIiwgIi1jIl0KCldPUktESVIgL3dvcmsKQ09QWSAuIC4KCiMgQ29tcGlsZS1vbmx5OiBubyBHUFUgbmVlZGVkLiBzbV84MCBpcyBzdWZmaWNpZW50IGZvciBzeW50YXggKyBzdGF0aWMtYXNzZXJ0IGNoZWNrcy4KQVJHIEFSQ0g9c21fODAKUlVOIG1ha2UgY2xlYW4gJiYgbWFrZSBBUkNIPSR7QVJDSH0gYWxsIFwKICAgICAgICBkYXRhYmxvY2stdGVzdCBcCiAgICAgICAgcXdlbjM2LWNsaWVudC10ZXN0IFwKICAgICAgICBxd2VuMzYtcm1zbm9ybS1ncHUtdGVzdCBcCiAgICAgICAgcXdlbjM2LWZ1bGxwYXRoLXdhdGNoZG9nLWdwdS10ZXN0IFwKICAgICAgICB0ZXN0LWNvbnRyYWN0cyBcCiAgICAgICAgdGVzdC1kZXZpY2UtYWdlbnQtY29udHJhY3RzIFwKICAgICAgICB0ZXN0LWRlY29kZXItY29udHJhY3RzIFwKICAgICAgICB0ZXN0LWhvc3QtY29tbWFuZC1jb250cmFjdHMgXAogICAgICAgIHRlc3QtcGhhc2U0LWNvbnRyYWN0cyBcCiAgICAgICAgdGVzdC1kYWVtb24tbGF5b3V0IFwKICAgICAgICB0ZXN0LWpvYmlzc3Vlci1waXBlbGluZS1zb3VyY2UgXAogICAgICAgIHRlc3QtY29tbWFuZC1leGVyY2lzZS1zb3VyY2UgXAogICAgICAgIHRlc3QtcGhhc2UzYy1zb3VyY2UtY29udHJhY3RzIFwKICAgICAgICBwaGFzZTViLXN0ZXAxLW1vZGVsLWZvcm1hdC10ZXN0IFwKICAgICAgICB0ZXN0LXBoYXNlNGItc2h1dGRvd24tY29udHJhY3RzIFwKICAgIDI+JjEgfCB0ZWUgL2J1aWxkLmxvZyBcCiAgICAmJiAuL2J1aWxkL3F3ZW4zNl9jbGllbnRfdGVzdCBcCiAgICAmJiBlY2hvICI9PT0gZG9ja2VyIGNvbXBpbGUrY29udHJhY3RzOiBPSyA9PT0iCgpDTUQgWyIvYmluL3NoIiwgIi1jIiwgXAogICAgICJlY2hvICc9PT0gQnVpbGQgT0suIFJ1biBFMkUgb24gTm9kZV9IMjAwLiA9PT0nICYmIGVjaG8gJ3BoYXNlM19lMmVfcnVubmVyOicgJiYgbHMgLWxoIC93b3JrL2J1aWxkL3BoYXNlM19lMmVfcnVubmVyIl0K
+FROM nvidia/cuda:12.3.1-devel-ubuntu22.04
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+WORKDIR /work
+COPY . .
+
+# Compile-only: no GPU needed. sm_80 is sufficient for syntax + static-assert checks.
+ARG ARCH=sm_80
+RUN make clean && make ARCH=${ARCH} all \
+        datablock-test \
+        qwen36-client-test \
+        qwen36-rmsnorm-gpu-test \
+        qwen36-fullpath-watchdog-gpu-test \
+        test-contracts \
+        test-device-agent-contracts \
+        test-decoder-contracts \
+        test-host-command-contracts \
+        test-phase4-contracts \
+        test-daemon-layout \
+        test-jobissuer-pipeline-source \
+        test-command-exercise-source \
+        test-phase3c-source-contracts \
+        phase5b-step1-model-format-test \
+        test-phase4b-shutdown-contracts \
+    2>&1 | tee /build.log \
+    && ./build/qwen36_client_test \
+    && echo "=== docker compile+contracts: OK ==="
+
+CMD ["/bin/sh", "-c", \
+     "echo '=== Build OK. Run E2E on Node_H200. ===' && echo 'phase3_e2e_runner:' && ls -lh /work/build/phase3_e2e_runner"]

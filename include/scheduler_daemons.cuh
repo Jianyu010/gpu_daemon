@@ -1,1 +1,114 @@
-I2lmbmRlZiBTQ0hFRFVMRVJfREFFTU9OU19DVUgKI2RlZmluZSBTQ0hFRFVMRVJfREFFTU9OU19DVUgKCiNpbmNsdWRlIDxjdWRhX3J1bnRpbWUuaD4KI2luY2x1ZGUgPGN1ZGEvYXRvbWljPgojaW5jbHVkZSA8Y3N0ZGlvPgojaW5jbHVkZSA8Y3N0ZGxpYj4KI2luY2x1ZGUgPGNzdGRpbnQ+CiNpbmNsdWRlIDxjc3RyaW5nPgojaW5jbHVkZSA8aW9zdHJlYW0+CiNpbmNsdWRlIDxzdGRleGNlcHQ+CiNpbmNsdWRlIDx0aHJlYWQ+CgojaW5jbHVkZSAiYnVmZmVyX3R5cGVzLmN1aCIKI2luY2x1ZGUgImF1eGlsaWFyeS5jdWgiCiNpbmNsdWRlICJkZXZpY2VfY29uZmlnLmN1aCIKCi8vIFB1cmUtY29tcHV0YXRpb24gaGVscGVycyDigJQgdGFrZSBvbmx5IGxvY2FsL21hdGhlbWF0aWNhbCBhcmdzLCBubyBkZXZpY2Utc3RhdGUuCi8vIFJvd1N0cmlwZTFEIGtlZXBzIHRoZSBleGlzdGluZyByb3cgY2h1bmsgd2hpbGUgbWFraW5nIHRoZSBjb2x1bW4gdGlsZSBzcGFuCi8vIHRoZSBjb21wbGV0ZSBsb2dpY2FsIHdpZHRoLCBzbyBhIHJlZHVjdGlvbiBoYXMgZXhhY3RseSBvbmUgY29sdW1uIG93bmVyLgpfX2hvc3RfXyBfX2RldmljZV9fIGlubGluZSB1aW50MzJfdCBEaXJlY3RpdmVUaWxlQ29sRGltKAogICAgRGlyZWN0aXZlVHlwZSBkaXJlY3RpdmUsIHVpbnQzMl90IG5fY29sKQp7CiAgICByZXR1cm4gKGRpcmVjdGl2ZSA9PSBEaXJlY3RpdmVUeXBlOjpSb3dTdHJpcGUxRCAmJiBuX2NvbCAhPSAwdSkKICAgICAgICAgICAgICAgPyBuX2NvbAogICAgICAgICAgICAgICA6ICh1aW50MzJfdClDT0xfRElNX1BFUl9CTE9DSzsKfQoKX19ob3N0X18gX19kZXZpY2VfXyBpbmxpbmUgdWludDMyX3QgRGlyZWN0aXZlVGlsZUNvbENvdW50KAogICAgRGlyZWN0aXZlVHlwZSBkaXJlY3RpdmUsIHVpbnQzMl90IG5fY29sKQp7CiAgICBpZiAobl9jb2wgPT0gMHUpIHJldHVybiAwdTsKICAgIGNvbnN0IHVpbnQzMl90IHRpbGVfY29sX2RpbSA9IERpcmVjdGl2ZVRpbGVDb2xEaW0oZGlyZWN0aXZlLCBuX2NvbCk7CiAgICByZXR1cm4gKG5fY29sICsgdGlsZV9jb2xfZGltIC0gMXUpIC8gdGlsZV9jb2xfZGltOwp9CgpfX2RldmljZV9fIGJvb2wgSm9iRGVjb2Rlcih1aW50MzJfdCBuX3JvdywgdWludDMyX3Qgbl9jb2wsIHVpbnQzMl90IHRpbGVfY29sX2RpbSwgdWludDMyX3QgdGlsZV9yb3dfZGltLAogICAgdWludDMyX3QgdGlsZV9pZHgsIFRpbGUmIHRpbGUsIGNvbnN0IHVpbnQzMl90IG5fdGlsZXMpOwoKLy8gU3RlcCAzIOKAlCBjbG9zZWQgNWEgdGlsZS1zdHJhdGVneSBob29rIGRpc3BhdGNoIChob29rIGlkIHNlbGVjdGVkIGZyb20gdGhlIFNPUAovLyBkZXNjcmlwdG9yIHZpYSBTZWxlY3RUaWxlSG9vazsgREVTSUdOX3N0ZXAzIMKnOUIgLyBEMy40KS4gQmF0Y2hDb250ZXh0IHBpbnMgdGhlCi8vIEEwIGhvb2sgQUJJIGZvciB0aGUgNWIgZGF0YS1kZXBlbmRlbnQgaG9va3M7IFNpbmdsZTJEIGlnbm9yZXMgaXQuCl9fZGV2aWNlX18gdWludDMyX3QgU29wQ29tcHV0ZVRvdGFsVGlsZShUaWxlSG9va0lkIGhvb2ssIGNvbnN0IEJhdGNoQ29udGV4dCogYmF0Y2hfY3R4LAogICAgRGlyZWN0aXZlVHlwZSBkaXJlY3RpdmUsIHVpbnQzMl90IG5fcm93LCB1aW50MzJfdCBuX2NvbCk7Cl9fZGV2aWNlX18gYm9vbCBTb3BKb2JEZWNvZGVyKFRpbGVIb29rSWQgaG9vaywgY29uc3QgQmF0Y2hDb250ZXh0KiBiYXRjaF9jdHgsCiAgICBEaXJlY3RpdmVUeXBlIGRpcmVjdGl2ZSwgdWludDMyX3Qgbl9yb3csIHVpbnQzMl90IG5fY29sLAogICAgdWludDMyX3QgdGlsZV9pZHgsIHVpbnQzMl90IG5fdGlsZXMsIFRpbGUmIHRpbGUpOwoKLy8gU3RlcCAzIOKAlCBTT1AgcGluZy1wb25nIHNjcmF0Y2ggbGlmZXRpbWUgb3ZlciB0aGUgYm91bmQgUmVzZXJ2ZWRTZXQgKGlzc3VlIGhhbGYgLwovLyBTQlcgY29tcGxldGlvbiBoYWxmKS4gTmV2ZXIgdG91Y2hlcyB0aGUgZ2xvYmFsIHdvcmstcG9vbCByaW5nLgpfX2RldmljZV9fIGJvb2wgQ2xhaW1TY3JhdGNoRnJvbVJlc2VydmVkKFNjb3JlQm9hcmQqIHNiLCBEYXRhQmxvY2sqIHNvdXJjZSwgRGF0YUJsb2NrKiBzaW5rLAogICAgdWludDMyX3Qgbl9zY3JhdGNoLCBmbG9hdCoqIHNjcmF0Y2hfbWF0cyk7Cl9fZGV2aWNlX18gdm9pZCBSZWxlYXNlU2NyYXRjaFRvU3BhcmUoU2NvcmVCb2FyZCogc2IpOwoKLy8gU3RlcCAzIHN1YnN0cmF0ZSBwdWxsLWZvcndhcmQgKDIwMjYtMDctMDcpIOKAlCBQSU5ORUQgaGVsZC1zb3VyY2UgbGVhc2UgcmVnaXN0cnkuIFRoZQovLyBzdWJzdHJhdGUgcHJpbWl0aXZlIChTdWJzdHJhdGVDbGFpbVBpbm5lZC9TdWJzdHJhdGVSZWxlYXNlUGlubmVkKSBsaXZlcyBpbgovLyBkYXRhX3N1YnN0cmF0ZS5jdWg7IHRoZXNlIGFyZSB0aGUgcGVyLXBjICJoZWxkIGFjcm9zcyBmaXJpbmdzIiBvcGVuL2Nsb3NlL2ZpbmQgb3ZlcgovLyB0aGUgcmVhbCB3b3JrIHBvb2wuIE9wZW5QaW5uZWRTb3VyY2UgaXMgaWRlbXBvdGVudCAoc2FtZSBwYyDihpIgcmV1c2UsIG5vIHJlLWNsYWltKS4Kc3RhdGljIGNvbnN0IHVpbnQzMl90IE1BWF9QSU5ORURfU0xPVFMgPSAyOwpzdHJ1Y3QgUGlubmVkU291cmNlU2xvdCB7CiAgICB1aW50MzJfdCAgIHBjOyAgICAgICAgICAgICAgICAgICAgICAgLy8gSU5WQUxJRF9QQyA9IGZyZWUgc2xvdAogICAgRGF0YUJsb2NrKiBzbGFic1tNX01BWF07CiAgICB1aW50MzJfdCAgIG5fcGlubmVkOwp9OwpfX2RldmljZV9fIHZvaWQgSW5pdFBpbm5lZFNvdXJjZXNPbmNlKCk7Cl9fZGV2aWNlX18gUGlubmVkU291cmNlU2xvdCogRmluZFBpbm5lZFNvdXJjZSh1aW50MzJfdCBwYyk7Cl9fZGV2aWNlX18gUGlubmVkU291cmNlU2xvdCogT3BlblBpbm5lZFNvdXJjZSh1aW50MzJfdCBwYywgdWludDMyX3Qgbl9waW5uZWQpOwpfX2RldmljZV9fIHZvaWQgQ2xvc2VQaW5uZWRTb3VyY2UodWludDMyX3QgcGMpOwoKdGVtcGxhdGU8dHlwZW5hbWUgVD4KX19kZXZpY2VfXyBUKiBGZXRjaEJ1ZmZlcihUKiBidWZbXSwgc2l6ZV90IGJ1Zl9zaXplLAogICAgICAgICAgICAgICAgICAgICAgICAgIEJ1ZmZlclN0YXR1cyBvbGRfc3RhdHVzLCBCdWZmZXJTdGF0dXMgbmV3X3N0YXR1cywKICAgICAgICAgICAgICAgICAgICAgICAgICB1aW50MzJfdCogY3Vyc29yKTsKCl9fZGV2aWNlX18gdm9pZCBCdWZmZXJDbGVhbmVyKGZsb2F0KiByZWYsIFRocmVhZExheW91dCB0KTsKX19kZXZpY2VfXyB2b2lkIFNjb3JlQm9hcmRSZXNldHRlcihTY29yZUJvYXJkKiBzYik7Cl9fZGV2aWNlX18gYm9vbCBjaGVja19hbGxfemVybyh2b2xhdGlsZSB1aW50MzJfdCogYWN0aXZlX3dvcmtlcnMsIGludCBuKTsKX19kZXZpY2VfXyBib29sIENoZWNrSm9iRG9uZShTY29yZUJvYXJkKiBzYik7Cl9fZGV2aWNlX18gdWludDMyX3QgSW5pdE91dEJ1ZmZlcihEYXRhQmxvY2sqIHRpLCBEYXRhQmxvY2sqIHRvKTsKX19kZXZpY2VfXyB2b2lkIEluaXRTY29yZWJvYXJkKFNjb3JlQm9hcmQqIHNiLCBpbnQzMl90IGVwb2NoX2lkLCBEYXRhQmxvY2sqIGlucHV0LAogICAgRGF0YUJsb2NrKiBvdXRwdXQsIGNvbnN0IFN0YWdlRGlyZWN0aXZlKiBzdGFnZXMsIHVpbnQzMl90IG5fc3RhZ2VzLAogICAgY29uc3QgdWludDMyX3QqIHN0YWdlX25fdGlsZXMsIGNvbnN0IHVpbnQzMl90KiBzdGFnZV90aWxlX3Jvd3MsCiAgICBjb25zdCB1aW50MzJfdCogc3RhZ2VfdGlsZV9jb2xzLCB1aW50MzJfdCBuX2pvYnNfdG90YWwpOwoKLy8gRGV2aWNlLXN0YXRlIGhlbHBlcnMg4oCUIGFsbCBkZXZpY2Ugc3RhdGUgYWNjZXNzZWQgdmlhIGRfY29uZmlnCl9fZGV2aWNlX18gU2NvcmVCb2FyZCogRmV0Y2hTY29yZUJvYXJkKCk7Cl9fZGV2aWNlX18gU2NvcmVCb2FyZCogRmV0Y2hTY29yZUJvYXJkRm9yUGlwZWxpbmUodWludDMyX3Qgbl9zdGFnZXMpOwpfX2RldmljZV9fIGJvb2wgdHJ5X2VucXVldWUoY29uc3QgSm9iJiBqLCBTY29yZUJvYXJkKiBzYiwgdWludDY0X3QgcmV0cnlfbGltaXQsIEpvYlF1ZXVlKiBqcSk7Cl9fZGV2aWNlX18gYm9vbCB0cnlfZW5xdWV1ZV93aXRob3V0X3B1Ymxpc2goY29uc3QgSm9iJiBqLCB1aW50NjRfdCByZXRyeV9saW1pdCwgSm9iUXVldWUqIGpxKTsKX19kZXZpY2VfXyB2b2lkIFRlcm1pbmF0aW9uKFNjb3JlQm9hcmQqIHNiLCBEYWVtb25TdGF0dXNGbGFncyBzdGF0dXMsIERhZW1vblJldHVybkNvZGUgY29kZSk7Cl9fZGV2aWNlX18gYm9vbCBDaGVja0pvYkRvbmVXaXRoRGVidWcoU2NvcmVCb2FyZCogc2IpOwoKLy8gWmVyby1hcmcgZGFlbW9uIGVudHJ5IHBvaW50cyDigJQgYWxsIHN0YXRlIHZpYSBkX2NvbmZpZwpfX2RldmljZV9fIHZvaWQgSm9iSXNzdWVyKCk7Cl9fZGV2aWNlX18gdm9pZCBTY29yZUJvYXJkV2F0Y2hlcigpOwoKCgoKCgoKCgoKCgoKCgoKCgojZW5kaWYK
+#ifndef SCHEDULER_DAEMONS_CUH
+#define SCHEDULER_DAEMONS_CUH
+
+#include <cuda_runtime.h>
+#include <cuda/atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+#include "buffer_types.cuh"
+#include "auxiliary.cuh"
+#include "device_config.cuh"
+
+// Pure-computation helpers — take only local/mathematical args, no device-state.
+// RowStripe1D keeps the existing row chunk while making the column tile span
+// the complete logical width, so a reduction has exactly one column owner.
+__host__ __device__ inline uint32_t DirectiveTileColDim(
+    DirectiveType directive, uint32_t n_col)
+{
+    return (directive == DirectiveType::RowStripe1D && n_col != 0u)
+               ? n_col
+               : (uint32_t)COL_DIM_PER_BLOCK;
+}
+
+__host__ __device__ inline uint32_t DirectiveTileColCount(
+    DirectiveType directive, uint32_t n_col)
+{
+    if (n_col == 0u) return 0u;
+    const uint32_t tile_col_dim = DirectiveTileColDim(directive, n_col);
+    return (n_col + tile_col_dim - 1u) / tile_col_dim;
+}
+
+__device__ bool JobDecoder(uint32_t n_row, uint32_t n_col, uint32_t tile_col_dim, uint32_t tile_row_dim,
+    uint32_t tile_idx, Tile& tile, const uint32_t n_tiles);
+
+// Step 3 — closed 5a tile-strategy hook dispatch (hook id selected from the SOP
+// descriptor via SelectTileHook; DESIGN_step3 §9B / D3.4). BatchContext pins the
+// A0 hook ABI for the 5b data-dependent hooks; Single2D ignores it.
+__device__ uint32_t SopComputeTotalTile(TileHookId hook, const BatchContext* batch_ctx,
+    DirectiveType directive, uint32_t n_row, uint32_t n_col);
+__device__ bool SopJobDecoder(TileHookId hook, const BatchContext* batch_ctx,
+    DirectiveType directive, uint32_t n_row, uint32_t n_col,
+    uint32_t tile_idx, uint32_t n_tiles, Tile& tile);
+
+// Step 3 — SOP ping-pong scratch lifetime over the bound ReservedSet (issue half /
+// SBW completion half). Never touches the global work-pool ring.
+__device__ bool ClaimScratchFromReserved(ScoreBoard* sb, DataBlock* source, DataBlock* sink,
+    uint32_t n_scratch, float** scratch_mats);
+__device__ void ReleaseScratchToSpare(ScoreBoard* sb);
+
+// Step 3 substrate pull-forward (2026-07-07) — PINNED held-source lease registry. The
+// substrate primitive (SubstrateClaimPinned/SubstrateReleasePinned) lives in
+// data_substrate.cuh; these are the per-pc "held across firings" open/close/find over
+// the real work pool. OpenPinnedSource is idempotent (same pc → reuse, no re-claim).
+static const uint32_t MAX_PINNED_SLOTS = 2;
+struct PinnedSourceSlot {
+    uint32_t   pc;                       // INVALID_PC = free slot
+    DataBlock* slabs[M_MAX];
+    uint32_t   n_pinned;
+};
+__device__ void InitPinnedSourcesOnce();
+__device__ PinnedSourceSlot* FindPinnedSource(uint32_t pc);
+__device__ PinnedSourceSlot* OpenPinnedSource(uint32_t pc, uint32_t n_pinned);
+__device__ void ClosePinnedSource(uint32_t pc);
+
+template<typename T>
+__device__ T* FetchBuffer(T* buf[], size_t buf_size,
+                          BufferStatus old_status, BufferStatus new_status,
+                          uint32_t* cursor);
+
+__device__ void BufferCleaner(float* ref, ThreadLayout t);
+__device__ void ScoreBoardResetter(ScoreBoard* sb);
+__device__ bool check_all_zero(volatile uint32_t* active_workers, int n);
+__device__ bool CheckJobDone(ScoreBoard* sb);
+__device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to);
+__device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, DataBlock* input,
+    DataBlock* output, const StageDirective* stages, uint32_t n_stages,
+    const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
+    const uint32_t* stage_tile_cols, uint32_t n_jobs_total);
+
+// Device-state helpers — all device state accessed via d_config
+__device__ ScoreBoard* FetchScoreBoard();
+__device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages);
+__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq);
+__device__ bool try_enqueue_without_publish(const Job& j, uint64_t retry_limit, JobQueue* jq);
+__device__ void Termination(ScoreBoard* sb, DaemonStatusFlags status, DaemonReturnCode code);
+__device__ bool CheckJobDoneWithDebug(ScoreBoard* sb);
+
+// Zero-arg daemon entry points — all state via d_config
+__device__ void JobIssuer();
+__device__ void ScoreBoardWatcher();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#endif

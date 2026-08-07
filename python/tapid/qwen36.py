@@ -1,1 +1,182 @@
-IiIiVmFsaWRhdGVkIFF3ZW4vUXdlbjMuNi0yN0IgcHJvZmlsZSBhbmQgZGVuc2Ugbm9ybS13ZWlnaHQgbWFwcGluZy4KClRoZSBvdXRlciBtdWx0aW1vZGFsIGNvbmZpZyByZXBvcnRzIGBgbW9kZWxfdHlwZT1xd2VuM181YGAgd2hpbGUgaXRzIHRleHQKc3ViLWNvbmZpZyByZXBvcnRzIGBgcXdlbjNfNV90ZXh0YGAuIFNlbGVjdGlvbiB0aGVyZWZvcmUgdXNlcyB0aGUgY29tcGxldGUKc2hhcGUvbGF5ZXIgZmluZ2VycHJpbnQsIG5vdCB0aGUgbWFya2V0aW5nIG5hbWUgYWxvbmUuIE5vIGNoZWNrcG9pbnQgdGVuc29yIGlzCmxvYWRlZCBoZXJlOyB0aGlzIG1vZHVsZSBwcm9kdWNlcyBkZXRlcm1pbmlzdGljIGxvZ2ljYWwga2V5cyBmb3IgdGhlIEMrKwpEZW5zZVdlaWdodCBsb2FkZXIgdGhhdCBmb2xsb3dzLgoiIiIKCmZyb20gX19mdXR1cmVfXyBpbXBvcnQgYW5ub3RhdGlvbnMKCmZyb20gZGF0YWNsYXNzZXMgaW1wb3J0IGRhdGFjbGFzcwppbXBvcnQganNvbgpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKZnJvbSB0eXBpbmcgaW1wb3J0IEFueSwgTWFwcGluZwoKZnJvbSAudHlwZXMgaW1wb3J0IFdlaWdodFJvbGUKCgpISURERU5fU0laRSA9IDUxMjAKSU5URVJNRURJQVRFX1NJWkUgPSAxNzQwOApOVU1fSElEREVOX0xBWUVSUyA9IDY0CkhFQURfRElNID0gMjU2ClJNU19OT1JNX0VQUyA9IDEuMGUtNgpGVUxMX0FUVEVOVElPTiA9ICJmdWxsX2F0dGVudGlvbiIKCgpAZGF0YWNsYXNzKGZyb3plbj1UcnVlKQpjbGFzcyBEZW5zZVRlbnNvckJpbmRpbmc6CiAgICB0ZW5zb3Jfa2V5OiBzdHIKICAgIHNoYXJkX2ZpbGU6IHN0cgoKCkBkYXRhY2xhc3MoZnJvemVuPVRydWUpCmNsYXNzIFF3ZW4zNlByb2ZpbGU6CiAgICBoaWRkZW5fc2l6ZTogaW50CiAgICBpbnRlcm1lZGlhdGVfc2l6ZTogaW50CiAgICBudW1faGlkZGVuX2xheWVyczogaW50CiAgICBoZWFkX2RpbTogaW50CiAgICBybXNfbm9ybV9lcHM6IGZsb2F0CiAgICBsYXllcl90eXBlczogdHVwbGVbc3RyLCAuLi5dCiAgICBtb2RlbF90eXBlOiBzdHIKICAgIHRvcmNoX2R0eXBlOiBzdHIKCiAgICBAY2xhc3NtZXRob2QKICAgIGRlZiBmcm9tX2NvbmZpZyhjbHMsIGNvbmZpZzogTWFwcGluZ1tzdHIsIEFueV0pIC0+ICJRd2VuMzZQcm9maWxlIjoKICAgICAgICB0ZXh0ID0gY29uZmlnLmdldCgidGV4dF9jb25maWciLCBjb25maWcpCiAgICAgICAgaWYgbm90IGlzaW5zdGFuY2UodGV4dCwgTWFwcGluZyk6CiAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoImNvbmZpZy50ZXh0X2NvbmZpZyBtdXN0IGJlIGFuIG9iamVjdCIpCgogICAgICAgIGxheWVyX3R5cGVzID0gdHVwbGUoc3RyKHYpIGZvciB2IGluIHRleHQuZ2V0KCJsYXllcl90eXBlcyIsICgpKSkKICAgICAgICBwcm9maWxlID0gY2xzKAogICAgICAgICAgICBoaWRkZW5fc2l6ZT1pbnQodGV4dC5nZXQoImhpZGRlbl9zaXplIiwgMCkpLAogICAgICAgICAgICBpbnRlcm1lZGlhdGVfc2l6ZT1pbnQodGV4dC5nZXQoImludGVybWVkaWF0ZV9zaXplIiwgMCkpLAogICAgICAgICAgICBudW1faGlkZGVuX2xheWVycz1pbnQodGV4dC5nZXQoIm51bV9oaWRkZW5fbGF5ZXJzIiwgMCkpLAogICAgICAgICAgICBoZWFkX2RpbT1pbnQodGV4dC5nZXQoImhlYWRfZGltIiwgMCkpLAogICAgICAgICAgICBybXNfbm9ybV9lcHM9ZmxvYXQodGV4dC5nZXQoInJtc19ub3JtX2VwcyIsIDAuMCkpLAogICAgICAgICAgICBsYXllcl90eXBlcz1sYXllcl90eXBlcywKICAgICAgICAgICAgbW9kZWxfdHlwZT1zdHIodGV4dC5nZXQoIm1vZGVsX3R5cGUiLCAiIikpLAogICAgICAgICAgICB0b3JjaF9kdHlwZT1zdHIoCiAgICAgICAgICAgICAgICB0ZXh0LmdldCgiZHR5cGUiLCB0ZXh0LmdldCgidG9yY2hfZHR5cGUiLCBjb25maWcuZ2V0KCJ0b3JjaF9kdHlwZSIsICIiKSkpCiAgICAgICAgICAgICksCiAgICAgICAgKQogICAgICAgIHByb2ZpbGUuX3ZhbGlkYXRlX3RhcmdldCgpCiAgICAgICAgcmV0dXJuIHByb2ZpbGUKCiAgICBkZWYgX3ZhbGlkYXRlX3RhcmdldChzZWxmKSAtPiBOb25lOgogICAgICAgIGV4cGVjdGVkID0gewogICAgICAgICAgICAiaGlkZGVuX3NpemUiOiBISURERU5fU0laRSwKICAgICAgICAgICAgImludGVybWVkaWF0ZV9zaXplIjogSU5URVJNRURJQVRFX1NJWkUsCiAgICAgICAgICAgICJudW1faGlkZGVuX2xheWVycyI6IE5VTV9ISURERU5fTEFZRVJTLAogICAgICAgICAgICAiaGVhZF9kaW0iOiBIRUFEX0RJTSwKICAgICAgICAgICAgIm1vZGVsX3R5cGUiOiAicXdlbjNfNV90ZXh0IiwKICAgICAgICB9CiAgICAgICAgYWN0dWFsID0gewogICAgICAgICAgICAiaGlkZGVuX3NpemUiOiBzZWxmLmhpZGRlbl9zaXplLAogICAgICAgICAgICAiaW50ZXJtZWRpYXRlX3NpemUiOiBzZWxmLmludGVybWVkaWF0ZV9zaXplLAogICAgICAgICAgICAibnVtX2hpZGRlbl9sYXllcnMiOiBzZWxmLm51bV9oaWRkZW5fbGF5ZXJzLAogICAgICAgICAgICAiaGVhZF9kaW0iOiBzZWxmLmhlYWRfZGltLAogICAgICAgICAgICAibW9kZWxfdHlwZSI6IHNlbGYubW9kZWxfdHlwZSwKICAgICAgICB9CiAgICAgICAgbWlzbWF0Y2hlcyA9IFsKICAgICAgICAgICAgZiJ7bmFtZX09e2FjdHVhbFtuYW1lXSFyfSAoZXhwZWN0ZWQge3ZhbHVlIXJ9KSIKICAgICAgICAgICAgZm9yIG5hbWUsIHZhbHVlIGluIGV4cGVjdGVkLml0ZW1zKCkKICAgICAgICAgICAgaWYgYWN0dWFsW25hbWVdICE9IHZhbHVlCiAgICAgICAgXQogICAgICAgIGlmIGFicyhzZWxmLnJtc19ub3JtX2VwcyAtIFJNU19OT1JNX0VQUykgPiAxLjBlLTEyOgogICAgICAgICAgICBtaXNtYXRjaGVzLmFwcGVuZCgKICAgICAgICAgICAgICAgIGYicm1zX25vcm1fZXBzPXtzZWxmLnJtc19ub3JtX2VwcyFyfSAoZXhwZWN0ZWQge1JNU19OT1JNX0VQUyFyfSkiCiAgICAgICAgICAgICkKICAgICAgICBpZiBzZWxmLnRvcmNoX2R0eXBlICE9ICJiZmxvYXQxNiI6CiAgICAgICAgICAgIG1pc21hdGNoZXMuYXBwZW5kKAogICAgICAgICAgICAgICAgZiJ0b3JjaF9kdHlwZT17c2VsZi50b3JjaF9kdHlwZSFyfSAoZXhwZWN0ZWQgJ2JmbG9hdDE2JykiCiAgICAgICAgICAgICkKICAgICAgICBpZiBsZW4oc2VsZi5sYXllcl90eXBlcykgIT0gTlVNX0hJRERFTl9MQVlFUlM6CiAgICAgICAgICAgIG1pc21hdGNoZXMuYXBwZW5kKAogICAgICAgICAgICAgICAgZiJsZW4obGF5ZXJfdHlwZXMpPXtsZW4oc2VsZi5sYXllcl90eXBlcyl9ICIKICAgICAgICAgICAgICAgIGYiKGV4cGVjdGVkIHtOVU1fSElEREVOX0xBWUVSU30pIgogICAgICAgICAgICApCiAgICAgICAgZWxzZToKICAgICAgICAgICAgZXhwZWN0ZWRfcGF0dGVybiA9IHR1cGxlKAogICAgICAgICAgICAgICAgRlVMTF9BVFRFTlRJT04gaWYgaSAlIDQgPT0gMyBlbHNlICJsaW5lYXJfYXR0ZW50aW9uIgogICAgICAgICAgICAgICAgZm9yIGkgaW4gcmFuZ2UoTlVNX0hJRERFTl9MQVlFUlMpCiAgICAgICAgICAgICkKICAgICAgICAgICAgdW5leHBlY3RlZF9sYXllcnMgPSBbCiAgICAgICAgICAgICAgICBzdHIoaSkgZm9yIGksIChraW5kLCBleHApIGluIGVudW1lcmF0ZSh6aXAoc2VsZi5sYXllcl90eXBlcywgZXhwZWN0ZWRfcGF0dGVybikpCiAgICAgICAgICAgICAgICBpZiBraW5kICE9IGV4cAogICAgICAgICAgICBdCiAgICAgICAgICAgIGlmIHVuZXhwZWN0ZWRfbGF5ZXJzOgogICAgICAgICAgICAgICAgbWlzbWF0Y2hlcy5hcHBlbmQoCiAgICAgICAgICAgICAgICAgICAgZiJsYXllcl90eXBlcyBhdCBpbmRpY2VzIHsnLCcuam9pbih1bmV4cGVjdGVkX2xheWVycyl9ICIKICAgICAgICAgICAgICAgICAgICBmImRvIG5vdCBtYXRjaCB0aGUgcGlubmVkIFF3ZW4zLjYgcGF0dGVybiAiCiAgICAgICAgICAgICAgICAgICAgZiIoaSU0PT0zIC0+IGZ1bGxfYXR0ZW50aW9uIGVsc2UgbGluZWFyX2F0dGVudGlvbikiCiAgICAgICAgICAgICAgICApCiAgICAgICAgZXhwZWN0ZWRfZnVsbCA9IHR1cGxlKHJhbmdlKDMsIE5VTV9ISURERU5fTEFZRVJTLCA0KSkKICAgICAgICBpZiBzZWxmLmZ1bGxfYXR0ZW50aW9uX2xheWVycyAhPSBleHBlY3RlZF9mdWxsOgogICAgICAgICAgICBtaXNtYXRjaGVzLmFwcGVuZCgKICAgICAgICAgICAgICAgIGYiZnVsbF9hdHRlbnRpb25fbGF5ZXJzPXtzZWxmLmZ1bGxfYXR0ZW50aW9uX2xheWVycyFyfSAiCiAgICAgICAgICAgICAgICBmIihleHBlY3RlZCB7ZXhwZWN0ZWRfZnVsbCFyfSkiCiAgICAgICAgICAgICkKICAgICAgICBpZiBtaXNtYXRjaGVzOgogICAgICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCJub3QgdGhlIHBpbm5lZCBRd2VuMy42LTI3QiBwcm9maWxlOiAiICsgIjsgIi5qb2luKG1pc21hdGNoZXMpKQoKICAgIEBwcm9wZXJ0eQogICAgZGVmIGZ1bGxfYXR0ZW50aW9uX2xheWVycyhzZWxmKSAtPiB0dXBsZVtpbnQsIC4uLl06CiAgICAgICAgcmV0dXJuIHR1cGxlKGkgZm9yIGksIGtpbmQgaW4gZW51bWVyYXRlKHNlbGYubGF5ZXJfdHlwZXMpIGlmIGtpbmQgPT0gRlVMTF9BVFRFTlRJT04pCgogICAgZGVmIG5vcm1fdGVuc29yX2tleShzZWxmLCByb2xlOiBXZWlnaHRSb2xlLCBsYXllcl9pZHg6IGludCB8IE5vbmUgPSBOb25lKSAtPiBzdHI6CiAgICAgICAgaWYgcm9sZSA9PSBXZWlnaHRSb2xlLkZpbmFsTm9ybToKICAgICAgICAgICAgaWYgbGF5ZXJfaWR4IGlzIG5vdCBOb25lOgogICAgICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigiRmluYWxOb3JtIGlzIG1vZGVsLWdsb2JhbCBhbmQgbXVzdCBub3QgY2FycnkgbGF5ZXJfaWR4IikKICAgICAgICAgICAgcmV0dXJuICJtb2RlbC5sYW5ndWFnZV9tb2RlbC5ub3JtLndlaWdodCIKCiAgICAgICAgaWYgbGF5ZXJfaWR4IGlzIE5vbmUgb3Igbm90IDAgPD0gbGF5ZXJfaWR4IDwgc2VsZi5udW1faGlkZGVuX2xheWVyczoKICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcihmImludmFsaWQgbGF5ZXJfaWR4IGZvciB7cm9sZS5uYW1lfToge2xheWVyX2lkeH0iKQogICAgICAgIHByZWZpeCA9IGYibW9kZWwubGFuZ3VhZ2VfbW9kZWwubGF5ZXJzLntsYXllcl9pZHh9IgogICAgICAgIGlmIHJvbGUgPT0gV2VpZ2h0Um9sZS5JbnB1dE5vcm06CiAgICAgICAgICAgIHJldHVybiBmIntwcmVmaXh9LmlucHV0X2xheWVybm9ybS53ZWlnaHQiCiAgICAgICAgaWYgcm9sZSA9PSBXZWlnaHRSb2xlLlBvc3RBdHRlbnRpb25Ob3JtOgogICAgICAgICAgICByZXR1cm4gZiJ7cHJlZml4fS5wb3N0X2F0dGVudGlvbl9sYXllcm5vcm0ud2VpZ2h0IgogICAgICAgIGlmIHJvbGUgaW4gKFdlaWdodFJvbGUuUXVlcnlOb3JtLCBXZWlnaHRSb2xlLktleU5vcm0pOgogICAgICAgICAgICBpZiBsYXllcl9pZHggbm90IGluIHNlbGYuZnVsbF9hdHRlbnRpb25fbGF5ZXJzOgogICAgICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigKICAgICAgICAgICAgICAgICAgICBmIntyb2xlLm5hbWV9IGV4aXN0cyBvbmx5IG9uIGZ1bGwtYXR0ZW50aW9uIGxheWVyczsgZ290IGxheWVyIHtsYXllcl9pZHh9IgogICAgICAgICAgICAgICAgKQogICAgICAgICAgICBsZWFmID0gInFfbm9ybSIgaWYgcm9sZSA9PSBXZWlnaHRSb2xlLlF1ZXJ5Tm9ybSBlbHNlICJrX25vcm0iCiAgICAgICAgICAgIHJldHVybiBmIntwcmVmaXh9LnNlbGZfYXR0bi57bGVhZn0ud2VpZ2h0IgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoZiJyb2xlIGlzIG5vdCBhIFF3ZW4zLjYgUk1TTm9ybSBzY2FsZToge3JvbGUhcn0iKQoKICAgIGRlZiBiaW5kX25vcm1fd2VpZ2h0KAogICAgICAgIHNlbGYsCiAgICAgICAgd2VpZ2h0X2luZGV4OiBNYXBwaW5nW3N0ciwgQW55XSwKICAgICAgICByb2xlOiBXZWlnaHRSb2xlLAogICAgICAgIGxheWVyX2lkeDogaW50IHwgTm9uZSA9IE5vbmUsCiAgICApIC0+IERlbnNlVGVuc29yQmluZGluZzoKICAgICAgICB3ZWlnaHRfbWFwID0gd2VpZ2h0X2luZGV4LmdldCgid2VpZ2h0X21hcCIsIHdlaWdodF9pbmRleCkKICAgICAgICBpZiBub3QgaXNpbnN0YW5jZSh3ZWlnaHRfbWFwLCBNYXBwaW5nKToKICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigid2VpZ2h0IGluZGV4IG11c3QgY29udGFpbiBhbiBvYmplY3QgbmFtZWQgd2VpZ2h0X21hcCIpCiAgICAgICAga2V5ID0gc2VsZi5ub3JtX3RlbnNvcl9rZXkocm9sZSwgbGF5ZXJfaWR4KQogICAgICAgIHNoYXJkID0gd2VpZ2h0X21hcC5nZXQoa2V5KQogICAgICAgIGlmIG5vdCBpc2luc3RhbmNlKHNoYXJkLCBzdHIpIG9yIG5vdCBzaGFyZDoKICAgICAgICAgICAgcmFpc2UgS2V5RXJyb3IoZiJjaGVja3BvaW50IGluZGV4IGlzIG1pc3NpbmcgZGVuc2UgdGVuc29yIHtrZXkhcn0iKQogICAgICAgIHJldHVybiBEZW5zZVRlbnNvckJpbmRpbmcoa2V5LCBzaGFyZCkKCgpkZWYgbG9hZF9xd2VuMzZfcHJvZmlsZShwYXRoOiBzdHIgfCBQYXRoKSAtPiBRd2VuMzZQcm9maWxlOgogICAgd2l0aCBQYXRoKHBhdGgpLm9wZW4oInIiLCBlbmNvZGluZz0idXRmLTgiKSBhcyBzdHJlYW06CiAgICAgICAgcmV0dXJuIFF3ZW4zNlByb2ZpbGUuZnJvbV9jb25maWcoanNvbi5sb2FkKHN0cmVhbSkpCgoKZGVmIGxvYWRfd2VpZ2h0X2luZGV4KHBhdGg6IHN0ciB8IFBhdGgpIC0+IE1hcHBpbmdbc3RyLCBBbnldOgogICAgd2l0aCBQYXRoKHBhdGgpLm9wZW4oInIiLCBlbmNvZGluZz0idXRmLTgiKSBhcyBzdHJlYW06CiAgICAgICAgdmFsdWUgPSBqc29uLmxvYWQoc3RyZWFtKQogICAgaWYgbm90IGlzaW5zdGFuY2UodmFsdWUsIE1hcHBpbmcpOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoIndlaWdodCBpbmRleCByb290IG11c3QgYmUgYW4gb2JqZWN0IikKICAgIHJldHVybiB2YWx1ZQoKCmRlZiBwcmVfbm9ybV9kdW1wX25hbWUobGF5ZXJfaWR4OiBpbnQpIC0+IHN0cjoKICAgIGlmIGxheWVyX2lkeCA8IDA6CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigibGF5ZXJfaWR4IG11c3QgYmUgbm9uLW5lZ2F0aXZlIikKICAgIHJldHVybiBmImxheWVyLntsYXllcl9pZHh9LnByZV9ub3JtX291dCIK
+"""Validated Qwen/Qwen3.6-27B profile and dense norm-weight mapping.
+
+The outer multimodal config reports ``model_type=qwen3_5`` while its text
+sub-config reports ``qwen3_5_text``. Selection therefore uses the complete
+shape/layer fingerprint, not the marketing name alone. No checkpoint tensor is
+loaded here; this module produces deterministic logical keys for the C++
+DenseWeight loader that follows.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from typing import Any, Mapping
+
+from .types import WeightRole
+
+
+HIDDEN_SIZE = 5120
+INTERMEDIATE_SIZE = 17408
+NUM_HIDDEN_LAYERS = 64
+HEAD_DIM = 256
+RMS_NORM_EPS = 1.0e-6
+FULL_ATTENTION = "full_attention"
+
+
+@dataclass(frozen=True)
+class DenseTensorBinding:
+    tensor_key: str
+    shard_file: str
+
+
+@dataclass(frozen=True)
+class Qwen36Profile:
+    hidden_size: int
+    intermediate_size: int
+    num_hidden_layers: int
+    head_dim: int
+    rms_norm_eps: float
+    layer_types: tuple[str, ...]
+    model_type: str
+    torch_dtype: str
+
+    @classmethod
+    def from_config(cls, config: Mapping[str, Any]) -> "Qwen36Profile":
+        text = config.get("text_config", config)
+        if not isinstance(text, Mapping):
+            raise ValueError("config.text_config must be an object")
+
+        layer_types = tuple(str(v) for v in text.get("layer_types", ()))
+        profile = cls(
+            hidden_size=int(text.get("hidden_size", 0)),
+            intermediate_size=int(text.get("intermediate_size", 0)),
+            num_hidden_layers=int(text.get("num_hidden_layers", 0)),
+            head_dim=int(text.get("head_dim", 0)),
+            rms_norm_eps=float(text.get("rms_norm_eps", 0.0)),
+            layer_types=layer_types,
+            model_type=str(text.get("model_type", "")),
+            torch_dtype=str(
+                text.get("dtype", text.get("torch_dtype", config.get("torch_dtype", "")))
+            ),
+        )
+        profile._validate_target()
+        return profile
+
+    def _validate_target(self) -> None:
+        expected = {
+            "hidden_size": HIDDEN_SIZE,
+            "intermediate_size": INTERMEDIATE_SIZE,
+            "num_hidden_layers": NUM_HIDDEN_LAYERS,
+            "head_dim": HEAD_DIM,
+            "model_type": "qwen3_5_text",
+        }
+        actual = {
+            "hidden_size": self.hidden_size,
+            "intermediate_size": self.intermediate_size,
+            "num_hidden_layers": self.num_hidden_layers,
+            "head_dim": self.head_dim,
+            "model_type": self.model_type,
+        }
+        mismatches = [
+            f"{name}={actual[name]!r} (expected {value!r})"
+            for name, value in expected.items()
+            if actual[name] != value
+        ]
+        if abs(self.rms_norm_eps - RMS_NORM_EPS) > 1.0e-12:
+            mismatches.append(
+                f"rms_norm_eps={self.rms_norm_eps!r} (expected {RMS_NORM_EPS!r})"
+            )
+        if self.torch_dtype != "bfloat16":
+            mismatches.append(
+                f"torch_dtype={self.torch_dtype!r} (expected 'bfloat16')"
+            )
+        if len(self.layer_types) != NUM_HIDDEN_LAYERS:
+            mismatches.append(
+                f"len(layer_types)={len(self.layer_types)} "
+                f"(expected {NUM_HIDDEN_LAYERS})"
+            )
+        else:
+            expected_pattern = tuple(
+                FULL_ATTENTION if i % 4 == 3 else "linear_attention"
+                for i in range(NUM_HIDDEN_LAYERS)
+            )
+            unexpected_layers = [
+                str(i) for i, (kind, exp) in enumerate(zip(self.layer_types, expected_pattern))
+                if kind != exp
+            ]
+            if unexpected_layers:
+                mismatches.append(
+                    f"layer_types at indices {','.join(unexpected_layers)} "
+                    f"do not match the pinned Qwen3.6 pattern "
+                    f"(i%4==3 -> full_attention else linear_attention)"
+                )
+        expected_full = tuple(range(3, NUM_HIDDEN_LAYERS, 4))
+        if self.full_attention_layers != expected_full:
+            mismatches.append(
+                f"full_attention_layers={self.full_attention_layers!r} "
+                f"(expected {expected_full!r})"
+            )
+        if mismatches:
+            raise ValueError("not the pinned Qwen3.6-27B profile: " + "; ".join(mismatches))
+
+    @property
+    def full_attention_layers(self) -> tuple[int, ...]:
+        return tuple(i for i, kind in enumerate(self.layer_types) if kind == FULL_ATTENTION)
+
+    def norm_tensor_key(self, role: WeightRole, layer_idx: int | None = None) -> str:
+        if role == WeightRole.FinalNorm:
+            if layer_idx is not None:
+                raise ValueError("FinalNorm is model-global and must not carry layer_idx")
+            return "model.language_model.norm.weight"
+
+        if layer_idx is None or not 0 <= layer_idx < self.num_hidden_layers:
+            raise ValueError(f"invalid layer_idx for {role.name}: {layer_idx}")
+        prefix = f"model.language_model.layers.{layer_idx}"
+        if role == WeightRole.InputNorm:
+            return f"{prefix}.input_layernorm.weight"
+        if role == WeightRole.PostAttentionNorm:
+            return f"{prefix}.post_attention_layernorm.weight"
+        if role in (WeightRole.QueryNorm, WeightRole.KeyNorm):
+            if layer_idx not in self.full_attention_layers:
+                raise ValueError(
+                    f"{role.name} exists only on full-attention layers; got layer {layer_idx}"
+                )
+            leaf = "q_norm" if role == WeightRole.QueryNorm else "k_norm"
+            return f"{prefix}.self_attn.{leaf}.weight"
+        raise ValueError(f"role is not a Qwen3.6 RMSNorm scale: {role!r}")
+
+    def bind_norm_weight(
+        self,
+        weight_index: Mapping[str, Any],
+        role: WeightRole,
+        layer_idx: int | None = None,
+    ) -> DenseTensorBinding:
+        weight_map = weight_index.get("weight_map", weight_index)
+        if not isinstance(weight_map, Mapping):
+            raise ValueError("weight index must contain an object named weight_map")
+        key = self.norm_tensor_key(role, layer_idx)
+        shard = weight_map.get(key)
+        if not isinstance(shard, str) or not shard:
+            raise KeyError(f"checkpoint index is missing dense tensor {key!r}")
+        return DenseTensorBinding(key, shard)
+
+
+def load_qwen36_profile(path: str | Path) -> Qwen36Profile:
+    with Path(path).open("r", encoding="utf-8") as stream:
+        return Qwen36Profile.from_config(json.load(stream))
+
+
+def load_weight_index(path: str | Path) -> Mapping[str, Any]:
+    with Path(path).open("r", encoding="utf-8") as stream:
+        value = json.load(stream)
+    if not isinstance(value, Mapping):
+        raise ValueError("weight index root must be an object")
+    return value
+
+
+def pre_norm_dump_name(layer_idx: int) -> str:
+    if layer_idx < 0:
+        raise ValueError("layer_idx must be non-negative")
+    return f"layer.{layer_idx}.pre_norm_out"

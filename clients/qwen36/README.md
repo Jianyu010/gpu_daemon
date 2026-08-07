@@ -1,1 +1,96 @@
-IyBRd2VuMy42LTI3QiBjbGllbnQ6IGZpcnN0IHJlYWwga2VybmVsIHNsaWNlCgpUaGlzIGRpcmVjdG9yeSBpcyB0aGUgbW9kZWwtb3duZWQgc2lkZSBvZiB0aGUgVEFQSUQgU0RLIGJvdW5kYXJ5LiBJdHMgQ1VEQQp0cmFuc2xhdGlvbiB1bml0cyBpbmNsdWRlIG9ubHkgcHVibGljIGB0YXBpZC8qLmN1aGAgYXV0aG9yaW5nIGhlYWRlcnM7IHRoZQpzY2hlZHVsZXIgY29udGFpbnMgbm8gUXdlbi1zcGVjaWZpYyBicmFuY2guCgojIyBQaW5uZWQgdGFyZ2V0CgotIE1vZGVsOiBgUXdlbi9Rd2VuMy42LTI3QmAKLSBUZXh0IGltcGxlbWVudGF0aW9uIGZpbmdlcnByaW50OiBgcXdlbjNfNV90ZXh0YAotIEhpZGRlbiB3aWR0aDogNTEyMAotIEludGVybWVkaWF0ZSB3aWR0aDogMTc0MDgKLSBMYXllcnM6IDY0Ci0gQXR0ZW50aW9uIGhlYWQgZGltZW5zaW9uOiAyNTYKLSBSTVNOb3JtIGVwc2lsb246IGAxZS02YAotIENoZWNrcG9pbnQgZHR5cGU6IEJGMTYKCmBweXRob24vdGFwaWQvcXdlbjM2LnB5YCB2YWxpZGF0ZXMgdGhlIGNvbXBsZXRlIGZpbmdlcnByaW50IGFuZCBtYXBzIHRoZQpvZmZpY2lhbCBjaGVja3BvaW50IGtleXMuIERvIG5vdCBzZWxlY3QgdGhpcyBhZGFwdGVyIGZyb20gdGhlIG1hcmtldGluZyBuYW1lCmFsb25lLgoKIyMgSW1wbGVtZW50ZWQgaW4gdGhpcyBzbGljZQoKMS4gRnJvemVuIGNsaWVudC1vd25lZCByZWdpc3RyeSByYW5nZXMgaW4gYHF3ZW4zNl9pZHMuY3VoYC4KMi4gT25lIEYzMiBSTVNOb3JtIFdvcmtlck9QIGF0IG9wIGlkIDY0IHdpdGggZGVzY3JpcHRvcgogICBgezEgaW5wdXQsIDEgd2VpZ2h0LCBSb3dTdHJpcGUsIE5vcm1MaWtlfWAuCjMuIElucHV0LCBwb3N0LWF0dGVudGlvbiwgYW5kIGZpbmFsIFJNU05vcm0gU09QcyB1c2luZyBgRGVuc2VXZWlnaHRgIGFuZAogICBgUm93U3RyaXBlMURgLgo0LiBBIGNvcmUtZ2VuZXJpYyBmdWxsLXJvdyB0aWxpbmcgcnVsZSwgc28gYSByZWR1Y3Rpb24gbmV2ZXIgc2VlcyBhIHBhcnRpYWwKICAgMTI4LWNvbHVtbiB0aWxlLgo1LiBBIGxvZ2ljYWwgZGVuc2Utd2VpZ2h0IGxvYWRlciBib3VuZGFyeS4gVGhlIGFkYXB0ZXIgcmVzb2x2ZXMgY2hlY2twb2ludAogICBuYW1lcyB0byBgV2VpZ2h0UmVmYDsgVEFQSUQgdmFsaWRhdGVzLCBhbGlnbnMsIHVwbG9hZHMsIGFuZCBzdGFtcHMgdGhlIHdlaWdodAogICBwb2ludGVyIHdpdGhvdXQgZXhwb3NpbmcgdGVuc29yIG5hbWVzIHRvIGRldmljZSBjb2RlLgo2LiBDUFUgcHJvZmlsZS9vcmFjbGUgdGVzdHMsIGEgR1BVIFdvcmtlckJvZHkgbWljcm8gdGVzdCwgYW5kIGEgc2VwYXJhdGUKICAgZnVsbC1wYXRoIEdQVSB3YXRjaGRvZyB0aGF0IGxvYWRzIHR3byBub3JtIHdlaWdodHMgdGhyb3VnaCBgVGFwaWRSdW50aW1lYCwKICAgZmVlZHMgb25lIDUxMjAtd2lkZSByb3csIGdhdGhlcnMgaXQsIGFuZCBjaGVja3MgYSB0d28tUk1TTm9ybSBDUFUgb3JhY2xlLgo3LiBQZXJzaXN0ZW50LWtlcm5lbC1zYWZlIGNvbGQgbG9hZGluZzogYSBkZWRpY2F0ZWQgbm9uLWJsb2NraW5nIHN0cmVhbSB1c2VzCiAgIGBjdWRhTWFsbG9jQXN5bmNgLCBvcmRlcmVkIEgyRC90YWJsZS9wb29sIGNvcGllcywgYW5kIGEgY2hlY2tlZCBjb21wbGV0aW9uCiAgIGV2ZW50IGJlZm9yZSBwcm9ncmFtIHB1YmxpY2F0aW9uLiBUaGUgc2NoZWR1bGVyIG93bnMgYm90aCB0aGUgcGVyc2lzdGVudAogICBEZW5zZVdlaWdodCBzdGF0ZSBhbmQgdGhlIGFsbC1tYW5pZmVzdCBjb25jdXJyZW50IG1vZGVsLWxvYWQgZ2F0ZS4KClF1ZXJ5L2tleSBub3JtIGlkcyBhbmQgd2VpZ2h0IHJvbGVzIGFyZSByZXNlcnZlZCwgYnV0IHRoZWlyIFNPUHMgYXJlIG5vdApyZWdpc3RlcmVkIHlldC4gSW4gdGhlIG9mZmljaWFsIG1vZGVsIHRoZXkgbm9ybWFsaXplIHBlci1oZWFkIHZlY3RvcnMgb2Ygd2lkdGgKMjU2IGFuZCByZXF1aXJlIHRoZSBhdHRlbnRpb24gcmVzaGFwZS9sYXlvdXQgcGF0aDsgcmVnaXN0ZXJpbmcgdGhlbSBhcyB3aWR0aAo1MTIwIHdvdWxkIGJlIGluY29ycmVjdC4KCiMjIExvY2FsIGdhdGVzIChubyBHUFUgcmVxdWlyZWQpCgpgYGBiYXNoCnB5dGhvbiBweXRob24vdGVzdHMvdGVzdF9wcm90b2NvbF9hYmkucHkKcHl0aG9uIHB5dGhvbi90ZXN0cy90ZXN0X3F3ZW4zNl9wcm9maWxlLnB5CnB5dGhvbiBweXRob24vdGVzdHMvdGVzdF9xd2VuMzZfc291cmNlX2NvbnRyYWN0cy5weQpiYXNoIHRlc3RzL3Nka19ib3VuZGFyeV9saW50LnNoIC0tZXh0cmEtZHJvcGluLWRpciBjbGllbnRzL3F3ZW4zNgpgYGAKClRoZSBDVURBIGNsaWVudC1yZWdpc3RyYXRpb24gYmluYXJ5IGlzIGFsc28gQ1BVLW9ubHkgYXQgcnVudGltZSwgYnV0IGJ1aWxkaW5nCml0IHN0aWxsIHJlcXVpcmVzIGBudmNjYDoKCmBgYGJhc2gKbWFrZSBxd2VuMzYtY2xpZW50LXRlc3QKLi9idWlsZC9xd2VuMzZfY2xpZW50X3Rlc3QKYGBgCgojIyBHUFUgZ2F0ZSB0byBydW4gbGF0ZXIKCmBgYGJhc2gKbWFrZSBBUkNIPXNtXzgwIHF3ZW4zNi1ybXNub3JtLWdwdS10ZXN0IHF3ZW4zNi1mdWxscGF0aC13YXRjaGRvZy1ncHUtdGVzdAouL2J1aWxkL3F3ZW4zNl9ybXNub3JtX2dwdV90ZXN0Ci4vYnVpbGQvcXdlbjM2X2Z1bGxwYXRoX3dhdGNoZG9nX2dwdV90ZXN0IDAgMSAyCmBgYAoKVGhlIGZpcnN0IGhhcm5lc3MgZXhlY3V0ZXMgdGhlIHJlZ2lzdGVyZWQgV29ya2VyQm9keSBvbiBgMzcgeCA1MTIwYCBGMzIgaW5wdXQuClRoZSBmdWxsLXBhdGggd2F0Y2hkb2cgaXMgaW50ZW50aW9uYWxseSBzdHJpY3RlcjogaXQgcmVxdWlyZXMgYE5fREVWSUNFU2AKZGlzdGluY3QgdmlzaWJsZSBHUFVzLCByZXBsaWNhdGVzIElucHV0Tm9ybS9GaW5hbE5vcm0gd2VpZ2h0cyB0byBldmVyeSBsb2dpY2FsCmRldmljZSwgZHJpdmVzIGBsb2FkX21vZGVsIC0+IGZlZWQgLT4gZ2F0aGVyYCwgY2hlY2tzIHBheWxvYWQgcGx1cyBUb2tlbklkLCBhbmQKcHJvdmVzIHRoYXQgbmVpdGhlciB0aGUgc2FtZSBmYWNhZGUgbm9yIGEgZnJlc2ggZmFjYWRlIGNhbiBieXBhc3MgY29sZC1sb2FkLgpCb3RoIG51bWVyaWNhbCBjaGVja3MgdXNlIGV4cGxpY2l0IGFic29sdXRlIGFuZCByZWxhdGl2ZSB0b2xlcmFuY2VzLgoKIyMgRGVsaWJlcmF0ZSBsaW1pdHMKCi0gVGhpcyBpcyBhbiBGMzIga2VybmVsL2xvYWRlciBzbGljZS4gVGhlIHJlYWwgY2hlY2twb2ludCBpcyBCRjE2OyBuYXRpdmUgQkYxNgogIGFjdGl2YXRpb24gYW5kIHdlaWdodCBoYW5kbGluZyBpcyBzdGlsbCByZXF1aXJlZCBiZWZvcmUgcHJvZHVjdGlvbiB1c2UuCi0gRGVuc2VXZWlnaHQgbG9hZGluZyBpcyBjb2xkLWxvYWQtb25seSBwZXIgYEhvc3RTY2hlZHVsZXJgLiBIb3N0LW9ubHkKICB2YWxpZGF0aW9uIGZhaWx1cmUgcmVtYWlucyByZXRyeWFibGU7IG9uY2UgZGV2aWNlIG11dGF0aW9uIGJlZ2lucywgYW55IENVREEKICBvciBwcm9ncmFtLXB1YmxpY2F0aW9uIGZhaWx1cmUgbWFya3MgdGhlIHNjaGVkdWxlciBQb2lzb25lZCBhbmQgcmVxdWlyZXMKICByZXN0YXJ0LiBFbXB0eS9ub24tZW1wdHkgY29uY3VycmVudCBtYW5pZmVzdHMgYW5kIGZyZXNoIGZhY2FkZSBvYmplY3RzIHNoYXJlCiAgb25lIHNjaGVkdWxlci1vd25lZCBnYXRlLiBMaXZlIG1vZGVsIHJlcGxhY2VtZW50IHN0aWxsIG5lZWRzIGEgbGF0ZXIKICBjcm9zcy1kZXZpY2UgdHJhbnNhY3Rpb24gdGhhdCBjb21taXRzIHdlaWdodHMgYW5kIHByb2dyYW0gdG9nZXRoZXIuCi0gU2FmZXRlbnNvcnMgYnl0ZXMgYXJlIG5vdCBwYXJzZWQgYnkgdGhlIGNvcmUuIEEgbW9kZWwvdkxMTSBhZGFwdGVyIG11c3Qga2VlcAogIG93bmVyc2hpcCBvZiB0ZW5zb3IgbmFtZXMgYW5kIGZpbGUgZm9ybWF0LCB0aGVuIHN1Ym1pdCB2YWxpZGF0ZWQgaG9zdCB0ZW5zb3JzLgotIE5vIGNvbXBsZXRlIDY0LWxheWVyIFF3ZW4gZ3JhcGgsIGF0dGVudGlvbi9saW5lYXItYXR0ZW50aW9uIGltcGxlbWVudGF0aW9uLAogIEtWIGNhY2hlLCBkZW5zZSBHRU1NLCBzYW1wbGVyLCBvciB2TExNIGJyaWRnZSBpcyBjbGFpbWVkIGhlcmUuCi0gUmF5IGJlbG9uZ3MgYWJvdmUgdGhpcyBsYXllciBhcyB2TExNJ3MgcHJvY2Vzcy9wbGFjZW1lbnQgY29udHJvbCBwbGFuZSB3aGVuCiAgbXVsdGktbm9kZSBleGVjdXRpb24gbmVlZHMgaXQ7IGl0IGlzIG5vdCBhIGRlcGVuZGVuY3kgb2YgdGhlIFJNU05vcm0gVFUuCgpUaGUgaGFuZG9mZiBsZWRnZXIgaXMga2VwdCBpbiB0aGUgcmVwb3NpdG9yeS1yb290IGB3b3JrbG9nLnR4dGAuCg==
+# Qwen3.6-27B client: first real kernel slice
+
+This directory is the model-owned side of the TAPID SDK boundary. Its CUDA
+translation units include only public `tapid/*.cuh` authoring headers; the
+scheduler contains no Qwen-specific branch.
+
+## Pinned target
+
+- Model: `Qwen/Qwen3.6-27B`
+- Text implementation fingerprint: `qwen3_5_text`
+- Hidden width: 5120
+- Intermediate width: 17408
+- Layers: 64
+- Attention head dimension: 256
+- RMSNorm epsilon: `1e-6`
+- Checkpoint dtype: BF16
+
+`python/tapid/qwen36.py` validates the complete fingerprint and maps the
+official checkpoint keys. Do not select this adapter from the marketing name
+alone.
+
+## Implemented in this slice
+
+1. Frozen client-owned registry ranges in `qwen36_ids.cuh`.
+2. One F32 RMSNorm WorkerOP at op id 64 with descriptor
+   `{1 input, 1 weight, RowStripe, NormLike}`.
+3. Input, post-attention, and final RMSNorm SOPs using `DenseWeight` and
+   `RowStripe1D`.
+4. A core-generic full-row tiling rule, so a reduction never sees a partial
+   128-column tile.
+5. A logical dense-weight loader boundary. The adapter resolves checkpoint
+   names to `WeightRef`; TAPID validates, aligns, uploads, and stamps the weight
+   pointer without exposing tensor names to device code.
+6. CPU profile/oracle tests, a GPU WorkerBody micro test, and a separate
+   full-path GPU watchdog that loads two norm weights through `TapidRuntime`,
+   feeds one 5120-wide row, gathers it, and checks a two-RMSNorm CPU oracle.
+7. Persistent-kernel-safe cold loading: a dedicated non-blocking stream uses
+   `cudaMallocAsync`, ordered H2D/table/pool copies, and a checked completion
+   event before program publication. The scheduler owns both the persistent
+   DenseWeight state and the all-manifest concurrent model-load gate.
+
+Query/key norm ids and weight roles are reserved, but their SOPs are not
+registered yet. In the official model they normalize per-head vectors of width
+256 and require the attention reshape/layout path; registering them as width
+5120 would be incorrect.
+
+## Local gates (no GPU required)
+
+```bash
+python python/tests/test_protocol_abi.py
+python python/tests/test_qwen36_profile.py
+python python/tests/test_qwen36_source_contracts.py
+bash tests/sdk_boundary_lint.sh --extra-dropin-dir clients/qwen36
+```
+
+The CUDA client-registration binary is also CPU-only at runtime, but building
+it still requires `nvcc`:
+
+```bash
+make qwen36-client-test
+./build/qwen36_client_test
+```
+
+## GPU gate to run later
+
+```bash
+make ARCH=sm_80 qwen36-rmsnorm-gpu-test qwen36-fullpath-watchdog-gpu-test
+./build/qwen36_rmsnorm_gpu_test
+./build/qwen36_fullpath_watchdog_gpu_test 0 1 2
+```
+
+The first harness executes the registered WorkerBody on `37 x 5120` F32 input.
+The full-path watchdog is intentionally stricter: it requires `N_DEVICES`
+distinct visible GPUs, replicates InputNorm/FinalNorm weights to every logical
+device, drives `load_model -> feed -> gather`, checks payload plus TokenId, and
+proves that neither the same facade nor a fresh facade can bypass cold-load.
+Both numerical checks use explicit absolute and relative tolerances.
+
+## Deliberate limits
+
+- This is an F32 kernel/loader slice. The real checkpoint is BF16; native BF16
+  activation and weight handling is still required before production use.
+- DenseWeight loading is cold-load-only per `HostScheduler`. Host-only
+  validation failure remains retryable; once device mutation begins, any CUDA
+  or program-publication failure marks the scheduler Poisoned and requires
+  restart. Empty/non-empty concurrent manifests and fresh facade objects share
+  one scheduler-owned gate. Live model replacement still needs a later
+  cross-device transaction that commits weights and program together.
+- Safetensors bytes are not parsed by the core. A model/vLLM adapter must keep
+  ownership of tensor names and file format, then submit validated host tensors.
+- No complete 64-layer Qwen graph, attention/linear-attention implementation,
+  KV cache, dense GEMM, sampler, or vLLM bridge is claimed here.
+- Ray belongs above this layer as vLLM's process/placement control plane when
+  multi-node execution needs it; it is not a dependency of the RMSNorm TU.
+
+The handoff ledger is kept in the repository-root `worklog.txt`.

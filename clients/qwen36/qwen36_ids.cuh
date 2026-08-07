@@ -1,1 +1,44 @@
-I2lmbmRlZiBUQVBJRF9DTElFTlRTX1FXRU4zNl9JRFNfQ1VICiNkZWZpbmUgVEFQSURfQ0xJRU5UU19RV0VOMzZfSURTX0NVSAoKI2luY2x1ZGUgPGNzdGRpbnQ+CgojaW5jbHVkZSAidGFwaWQvbGF5ZXJfc2hhcGUuY3VoIgojaW5jbHVkZSAidGFwaWQvd29ya2VyX29wLmN1aCIKCi8vIFN0YWJsZSBjbGllbnQtb3duZWQgcmVnaXN0cnkgcmFuZ2VzIGZvciB0aGUgUXdlbjMuNiBkZW5zZS1tb2RlbCBwaXBlbGluZS4KLy8gVGhlc2UgdmFsdWVzIGFyZSB3aXJlLXZpc2libGUgQUJJOiBhZGQgbmV3IGVudHJpZXMgaW5zaWRlIHRoZSByYW5nZXM7IG5ldmVyCi8vIHJlbnVtYmVyIGFuIGV4aXN0aW5nIGVudHJ5IGFmdGVyIGl0IHNoaXBzIGluIGEgcHJvZ3JhbS9tYW5pZmVzdC4KbmFtZXNwYWNlIHF3ZW4zNiB7Cgpjb25zdGV4cHIgdWludDE2X3Qga1dvcmtlck9wQmVnaW4gPSA2NHU7CmNvbnN0ZXhwciB1aW50MTZfdCBrV29ya2VyT3BFbmQgPSA5NXU7Cgpjb25zdGV4cHIgRnVuY1R5cGUgUm1zTm9ybSA9IHN0YXRpY19jYXN0PEZ1bmNUeXBlPihrV29ya2VyT3BCZWdpbiArIDB1KTsKY29uc3RleHByIEZ1bmNUeXBlIERlbnNlR2VtbSA9IHN0YXRpY19jYXN0PEZ1bmNUeXBlPihrV29ya2VyT3BCZWdpbiArIDF1KTsKCmNvbnN0ZXhwciB1aW50MTZfdCBrQmxvY2tDbGFzc0JlZ2luID0gNDh1Owpjb25zdGV4cHIgdWludDE2X3Qga0Jsb2NrQ2xhc3NFbmQgPSA1NXU7Cgpjb25zdGV4cHIgQmxvY2tDbGFzcyBJbnB1dE5vcm1Ob2RlID0gc3RhdGljX2Nhc3Q8QmxvY2tDbGFzcz4oa0Jsb2NrQ2xhc3NCZWdpbiArIDB1KTsKY29uc3RleHByIEJsb2NrQ2xhc3MgUG9zdEF0dGVudGlvbk5vcm1Ob2RlID0gc3RhdGljX2Nhc3Q8QmxvY2tDbGFzcz4oa0Jsb2NrQ2xhc3NCZWdpbiArIDF1KTsKY29uc3RleHByIEJsb2NrQ2xhc3MgUXVlcnlOb3JtTm9kZSA9IHN0YXRpY19jYXN0PEJsb2NrQ2xhc3M+KGtCbG9ja0NsYXNzQmVnaW4gKyAydSk7CmNvbnN0ZXhwciBCbG9ja0NsYXNzIEtleU5vcm1Ob2RlID0gc3RhdGljX2Nhc3Q8QmxvY2tDbGFzcz4oa0Jsb2NrQ2xhc3NCZWdpbiArIDN1KTsKY29uc3RleHByIEJsb2NrQ2xhc3MgRmluYWxOb3JtTm9kZSA9IHN0YXRpY19jYXN0PEJsb2NrQ2xhc3M+KGtCbG9ja0NsYXNzQmVnaW4gKyA0dSk7CgovLyBQcm9qZWN0IGxheWVyLXNoYXBlIGlkcyBhcmUgc3BhcnNlIHVpbnQxNiB2YWx1ZXMuIDB4MDEwMCBpcyB0aGUgZ2VuZXJpYwovLyBydW50aW1lIHRlc3QgYW5kIDB4MDEwMSBpcyB0aGUgUGhhc2UtNWEgU3RlcC02LjUgcGlwZWxpbmU7IGZyZWV6ZSAweDAxMDIgZm9yCi8vIHRoZSBRd2VuIFJNU05vcm0gdmVydGljYWwtc2xpY2Ugd2F0Y2hkb2cgYW5kIGZ1dHVyZSBmaXJzdC1zbGljZSBtYW5pZmVzdHMuCmNvbnN0ZXhwciB0YXBpZDo6TGF5ZXJTaGFwZUlkIFJtc05vcm1TbGljZVNoYXBlID0KICAgIHN0YXRpY19jYXN0PHRhcGlkOjpMYXllclNoYXBlSWQ+KDB4MDEwMnUpOwoKc3RhdGljX2Fzc2VydChrV29ya2VyT3BFbmQgPCBNQVhfV09SS0VSX09QLAogICAgICAgICAgICAgICJRd2VuMy42IFdvcmtlck9QIHJhbmdlIGV4Y2VlZHMgdGhlIHB1YmxpYyByZWdpc3RyeSBjYXAiKTsKc3RhdGljX2Fzc2VydChrV29ya2VyT3BFbmQgPD0gMHhGRnUsCiAgICAgICAgICAgICAgIlF3ZW4zLjYgV29ya2VyT1AgaWRzIG11c3QgZml0IEZ1bmNUeXBlJ3MgdWludDhfdCB3aXJlIEFCSSIpOwpzdGF0aWNfYXNzZXJ0KGtCbG9ja0NsYXNzRW5kIDwgTUFYX0JMT0NLX0NMQVNTLAogICAgICAgICAgICAgICJRd2VuMy42IEJsb2NrQ2xhc3MgcmFuZ2UgZXhjZWVkcyB0aGUgcHVibGljIFNPUCByZWdpc3RyeSBjYXAiKTsKCn0gIC8vIG5hbWVzcGFjZSBxd2VuMzYKCiNlbmRpZiAgLy8gVEFQSURfQ0xJRU5UU19RV0VOMzZfSURTX0NVSAo=
+#ifndef TAPID_CLIENTS_QWEN36_IDS_CUH
+#define TAPID_CLIENTS_QWEN36_IDS_CUH
+
+#include <cstdint>
+
+#include "tapid/layer_shape.cuh"
+#include "tapid/worker_op.cuh"
+
+// Stable client-owned registry ranges for the Qwen3.6 dense-model pipeline.
+// These values are wire-visible ABI: add new entries inside the ranges; never
+// renumber an existing entry after it ships in a program/manifest.
+namespace qwen36 {
+
+constexpr uint16_t kWorkerOpBegin = 64u;
+constexpr uint16_t kWorkerOpEnd = 95u;
+
+constexpr FuncType RmsNorm = static_cast<FuncType>(kWorkerOpBegin + 0u);
+constexpr FuncType DenseGemm = static_cast<FuncType>(kWorkerOpBegin + 1u);
+
+constexpr uint16_t kBlockClassBegin = 48u;
+constexpr uint16_t kBlockClassEnd = 55u;
+
+constexpr BlockClass InputNormNode = static_cast<BlockClass>(kBlockClassBegin + 0u);
+constexpr BlockClass PostAttentionNormNode = static_cast<BlockClass>(kBlockClassBegin + 1u);
+constexpr BlockClass QueryNormNode = static_cast<BlockClass>(kBlockClassBegin + 2u);
+constexpr BlockClass KeyNormNode = static_cast<BlockClass>(kBlockClassBegin + 3u);
+constexpr BlockClass FinalNormNode = static_cast<BlockClass>(kBlockClassBegin + 4u);
+
+// Project layer-shape ids are sparse uint16 values. 0x0100 is the generic
+// runtime test and 0x0101 is the Phase-5a Step-6.5 pipeline; freeze 0x0102 for
+// the Qwen RMSNorm vertical-slice watchdog and future first-slice manifests.
+constexpr tapid::LayerShapeId RmsNormSliceShape =
+    static_cast<tapid::LayerShapeId>(0x0102u);
+
+static_assert(kWorkerOpEnd < MAX_WORKER_OP,
+              "Qwen3.6 WorkerOP range exceeds the public registry cap");
+static_assert(kWorkerOpEnd <= 0xFFu,
+              "Qwen3.6 WorkerOP ids must fit FuncType's uint8_t wire ABI");
+static_assert(kBlockClassEnd < MAX_BLOCK_CLASS,
+              "Qwen3.6 BlockClass range exceeds the public SOP registry cap");
+
+}  // namespace qwen36
+
+#endif  // TAPID_CLIENTS_QWEN36_IDS_CUH

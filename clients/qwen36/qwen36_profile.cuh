@@ -1,1 +1,18 @@
-I2lmbmRlZiBUQVBJRF9DTElFTlRTX1FXRU4zNl9QUk9GSUxFX0NVSAojZGVmaW5lIFRBUElEX0NMSUVOVFNfUVdFTjM2X1BST0ZJTEVfQ1VICgojaW5jbHVkZSA8Y3N0ZGludD4KCi8vIENvbXBpbGUtdGltZSBjbGllbnQgcHJvZmlsZSBmb3IgUXdlbi9Rd2VuMy42LTI3Qi4gVGhlIFB5dGhvbiBtYW5pZmVzdAovLyBhZGFwdGVyIHZhbGlkYXRlcyB0aGVzZSBjb25zdGFudHMgYWdhaW5zdCBjb25maWcuanNvbiBiZWZvcmUgbW9kZWwgbG9hZC4KbmFtZXNwYWNlIHF3ZW4zNiB7Cgpjb25zdGV4cHIgdWludDMyX3Qga0hpZGRlblNpemUgPSA1MTIwdTsKY29uc3RleHByIHVpbnQzMl90IGtJbnRlcm1lZGlhdGVTaXplID0gMTc0MDh1Owpjb25zdGV4cHIgdWludDMyX3Qga051bUhpZGRlbkxheWVycyA9IDY0dTsKY29uc3RleHByIHVpbnQzMl90IGtIZWFkRGltID0gMjU2dTsKY29uc3RleHByIGZsb2F0IGtSbXNOb3JtRXBzaWxvbiA9IDEuMGUtNmY7Cgp9ICAvLyBuYW1lc3BhY2UgcXdlbjM2CgojZW5kaWYgIC8vIFRBUElEX0NMSUVOVFNfUVdFTjM2X1BST0ZJTEVfQ1VICg==
+#ifndef TAPID_CLIENTS_QWEN36_PROFILE_CUH
+#define TAPID_CLIENTS_QWEN36_PROFILE_CUH
+
+#include <cstdint>
+
+// Compile-time client profile for Qwen/Qwen3.6-27B. The Python manifest
+// adapter validates these constants against config.json before model load.
+namespace qwen36 {
+
+constexpr uint32_t kHiddenSize = 5120u;
+constexpr uint32_t kIntermediateSize = 17408u;
+constexpr uint32_t kNumHiddenLayers = 64u;
+constexpr uint32_t kHeadDim = 256u;
+constexpr float kRmsNormEpsilon = 1.0e-6f;
+
+}  // namespace qwen36
+
+#endif  // TAPID_CLIENTS_QWEN36_PROFILE_CUH

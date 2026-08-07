@@ -1,1 +1,157 @@
-I2lmbmRlZiBERVZJQ0VfQ09ORklHX0NVSAojZGVmaW5lIERFVklDRV9DT05GSUdfQ1VICgojaW5jbHVkZSAiYnVmZmVyX3R5cGVzLmN1aCIKI2luY2x1ZGUgImF1eGlsaWFyeS5jdWgiCgovLyA9PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0KLy8gRGV2aWNlQ29uZmlnIOKAlCBwZXItZGV2aWNlIF9fY29uc3RhbnRfXyBjb29yZGluYXRpb24gYnVuZGxlCi8vCi8vIE9uZSBpbmRlcGVuZGVudCBjb3B5IGxpdmVzIGluIGVhY2ggR1BVJ3MgY29uc3RhbnQgbWVtb3J5Ci8vIChmYXN0IDY0IEtCIHJlYWQtb25seSBvbi1jaGlwIGNhY2hlKS4gSG9zdFNjaGVkdWxlciB1cGxvYWRzCi8vIGEgZGlmZmVyZW50IGNmZ19pIHRvIGVhY2ggZGV2aWNlIHZpYToKLy8gICBjdWRhU2V0RGV2aWNlKGkpOwovLyAgIGN1ZGFNZW1jcHlUb1N5bWJvbChkX2NvbmZpZywgJmNmZ19pLCBzaXplb2YoRGV2aWNlQ29uZmlnKSk7Ci8vCi8vIFdpdGggLXJkYz10cnVlIChyZWxvY2F0YWJsZSBkZXZpY2UgY29kZSksIGFueSAuY3UgZmlsZSBjYW4KLy8gZGVjbGFyZToKLy8gICBleHRlcm4gX19jb25zdGFudF9fIERldmljZUNvbmZpZyBkX2NvbmZpZzsKLy8gYW5kIGxpbmsgYWdhaW5zdCB0aGUgZGVmaW5pdGlvbiBpbiBkZXZpY2VfYWdlbnQuY3UuCi8vID09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PQoKc3RydWN0IERldmljZUNvbmZpZyB7CiAgICB1aW50MzJfdCAgICAgICAgICBzZWxmX2RldmljZV9pZDsKICAgIHVpbnQzMl90ICAgICAgICAgIHNlbGZfcGh5c2ljYWxfZ3B1X2lkOwogICAgLy8gTGF1bmNoLXRpbWUgcmVhbGl6ZWQgdG9wb2xvZ3kgKGlzc3VlICM2Myk6IGxvZ2ljYWwgZGV2aWNlcyBbMCwgYWN0aXZlX2RldmljZV9jb3VudCkKICAgIC8vIGFyZSBsaXZlOyBbYWN0aXZlX2RldmljZV9jb3VudCwgTUFYX0RFVklDRVMpIGFyZSBpbmFjdGl2ZSDigJQgcGVlciBwb2ludGVycyBudWxsLAogICAgLy8gbmV2ZXIgaXRlcmF0ZWQgYXMgcGVlcnMsIHJlamVjdGVkIGJ5IHJvdXRpbmcgdmFsaWRhdGlvbi4KICAgIHVpbnQzMl90ICAgICAgICAgIGFjdGl2ZV9kZXZpY2VfY291bnQ7CiAgICB1aW50MzJfdCAgICAgICAgICBwZWVyX2dwdV9pZHNbTUFYX0RFVklDRVNdOyAgLy8gcGh5c2ljYWwgR1BVIGlkczsgdXNlZCBpbiBIb3N0QWN0aW9uSW5zdHJ1Y3Rpb24KCiAgICAvLyBQZXItZGV2aWNlIHBlZXIgcG9pbnRlcnMg4oCUIGRldmljZS1vbmx5IChjdWRhTWFsbG9jKS4KICAgIC8vIEFjY2Vzc2libGUgY3Jvc3MtZGV2aWNlIHZpYSBQMlAgYWZ0ZXIgY3VkYUVuYWJsZVBlZXJBY2Nlc3MuCiAgICBDb29yZFJlcXVlc3RRdWV1ZSogcGVlcl9jcnFbTUFYX0RFVklDRVNdOwogICAgQ29vcmRHcmFudExpc3QqICAgIHBlZXJfaGdsW01BWF9ERVZJQ0VTXTsKICAgIC8vIEJhdG9uIHJlYWR5IHJpbmdzIChENS4xMSkuIFAyUC1hY2Nlc3NpYmxlOiBhIHJlcXVlc3RlciBhcm1zIGEgcGVlciBwcm92aWRlcidzIGdyYW50IHJlYWRpbmVzcwogICAgLy8gLyByZXZva2UgY2hhbm5lbCBhY3Jvc3MgZGV2aWNlcy4gcGVlcl9yZWFkeVtzZWxmXSA9PSBsb2NhbF9yZWFkeS4KICAgIENvb3JkUmVhZHlRdWV1ZXMqICBwZWVyX3JlYWR5W01BWF9ERVZJQ0VTXTsKCiAgICAvLyBMb2NhbCBkZXZpY2Ugc3RhdGUg4oCUIGRldmljZS1vbmx5LCBubyBQMlAgbmVlZGVkCiAgICBDb29yZEdyYW50TGlzdCogICAgbG9jYWxfY2dsOyAgICAgICAgICAgIC8vID09IHBlZXJfaGdsW3NlbGZfZGV2aWNlX2lkXSwga2VwdCBleHBsaWNpdAogICAgQ29vcmRSZWFkeVF1ZXVlcyogIGxvY2FsX3JlYWR5OyAgICAgICAgICAvLyA9PSBwZWVyX3JlYWR5W3NlbGZfZGV2aWNlX2lkXSwga2VwdCBleHBsaWNpdAogICAgU3dhcEV4cGVydE1hcCogICAgbG9jYWxfc2VtOwogICAgRXhwZXJ0TWFwTG9jYWwqICAgbG9jYWxfZW1sOwogICAgZmxvYXQqICAgICAgICAgICAgbG9jYWxfZXhwZXJ0X21hdHJpY2VzOyAvLyA9PSBsb2NhbF9lbWwtPm1hdHJpY2VzCgogICAgLy8gRGVuc2UgbW9kZWwgd2VpZ2h0cy4gQm90aCBkZXNjcmlwdG9yIHBvaW50ZXJzIGFyZSBzdGFibGUgZm9yIHRoZSBkYWVtb24KICAgIC8vIGxpZmV0aW1lOyBsb2FkX21vZGVsIG1heSByZXBsYWNlIFdlaWdodFBvb2w6OmJhc2UgYmVmb3JlIHByb2dyYW0gaW5zdGFsbC4KICAgIFdlaWdodFBvb2wqICAgICAgIHdlaWdodF9wb29sOwogICAgRGVuc2VXZWlnaHRUYWJsZSogZGVuc2Vfd2VpZ2h0czsKCiAgICAvLyBIb3N0LXNpZ25hbGluZyBxdWV1ZSDigJQgcGlubmVkLW1hcHBlZDsgZGV2aWNlIHdyaXRlcyBpbnN0cnVjdGlvbnMsIGhvc3QgcmVhZHMgYW5kIGRpc3BhdGNoZXMKICAgIEhvc3RBY3Rpb25RdWV1ZSogIGxvY2FsX2hhcTsKCiAgICAvLyBTY29yZWJvYXJkIGFjY2VzcyDigJQgZGV2aWNlLWxvY2FsIHBvaW50ZXJzLCBuZWVkZWQgYnkgemVyby1hcmcgSG90U3BvdElkZW50aWZpZXIvU2VsZklkbGVDaGVja2VyCiAgICBTY29yZUJvYXJkKiogICAgICBzYjsgICAgICAgLy8gZF9zYl8gZnJvbSBEZXZpY2VBZ2VudCAoZGV2aWNlIHBvaW50ZXIgYXJyYXkpCiAgICBzaXplX3QgICAgICAgICAgICBzYl9zaXplOyAgLy8gPSBOX1NDT1JFX0JPQVJECiAgICBTY29yZUJvYXJkKiogICAgICBwZWVyX3NiW01BWF9ERVZJQ0VTXTsgIC8vIFBoYXNlIDQgY3Jvc3MtZGV2aWNlIHNjb3JlYm9hcmQgcm91dGluZywgbnVsbCB1bnRpbCBwb3B1bGF0ZWQKCiAgICAvLyBQaGFzZSAzIHJ1bnRpbWUgcGlwZWxpbmUgc3RhdGUg4oCUIHBpbm5lZC1tYXBwZWQgaG9zdC9kZXZpY2Ugc2hhcmVkIGNvbnRyb2wgcGxhbmUKICAgIFBpcGVsaW5lRGVzY3JpcHRvciogcGlwZWxpbmU7CiAgICAvLyBQaGFzZSA1YSBTdGVwIDI6IGZsYXQgcGMtcHJvZ3JhbSAoSEJNLCB2ZXJzaW9uZWQg4oCUIEQyLjIpLiBDb2V4aXN0cyB3aXRoIGBwaXBlbGluZWA7CiAgICAvLyBKb2JJc3N1ZXIgcGlja3MgZXhhY3RseSBvbmUgYnkgcHJlY2VkZW5jZSAocHJvZ3JhbSDihpIgcGlwZWxpbmUg4oaSIExlZ2FjeSkuIG51bGxwdHIgdW50aWwgU2V0UHJvZ3JhbS4KICAgIFBpcGVsaW5lUHJvZ3JhbSogICAgcHJvZ3JhbTsKICAgIEhvc3RDb21tYW5kUXVldWUqICAgaGNxOwogICAgQmF0Y2hDb250ZXh0KiAgICAgICBiYXRjaF9jdHg7ICAvLyBkZWZpbmVkIG5vdyBmb3IgUGhhc2UgNCBkeW5hbWljIHJvdXRpbmcKCiAgICAvLyBQaGFzZSA0IHJ1bnRpbWUtdHVuYWJsZSBwYXJhbWV0ZXJzIOKAlCBIQk0tcmVzaWRlbnQgKGN1ZGFNYWxsb2MsIE5PVCBwaW5uZWQtbWFwcGVkKS4KICAgIC8vIEhvc3RDb21tYW5kRGVjb2RlciB3cml0ZXMgZmllbGRzOyBhbGwgb3RoZXIgR1BVIGNvZGUgcmVhZHMgYXQgSEJNIGJhbmR3aWR0aC4KICAgIFJ1bnRpbWVDb25maWcqIHJ0X2NmZzsKCiAgICAvLyBTY2hlZHVsaW5nIHN0YXRlIOKAlCBkZXZpY2UtYWxsb2NhdGVkIHN0cnVjdCBwb2ludGVycwogICAgSm9iUXVldWUqKiAgICAgICAgIGpxOyAgIC8vIGFycmF5IG9mIE5fV09SS0VSU19QRVJfREVWSUNFIHBlci13b3JrZXIgcXVldWVzCiAgICBQcm9tb3Rpb25RdWV1ZSoqICAgcHE7ICAgLy8gYXJyYXkgb2YgTl9XT1JLRVJTX1BFUl9ERVZJQ0UgcGVyLXdvcmtlciBwcm9tb3Rpb24gcXVldWVzCiAgICBEYWVtb25TdGF0dXMqICAgICAgZHM7CiAgICBTY29yZUJvYXJkV2F0Y2hlclN0YXR1cyogc2J3czsKICAgIFdvcmtlclN0YXR1c0JvYXJkKiB3c2I7CgogICAgLy8gU3RvcCBzaWduYWwg4oCUIHBpbm5lZC1tYXBwZWQ7IGRldmljZSByZWFkcywgaG9zdCB3cml0ZXMKICAgIGN1ZGE6OmF0b21pYzx1aW50MzJfdCwgY3VkYTo6dGhyZWFkX3Njb3BlX3N5c3RlbT4qIHN0b3BfZmxhZzsKCiAgICAvLyAtLS0tIFBoYXNlIDVhIFN0ZXAgMTogZGF0YSBzdWJzdHJhdGUgKHJlcGxhY2VzIHRpL3RvL2lidWYpIC0tLS0KICAgIC8vIFRlcm1pbmFsIHJlZ2ltZSA9IHBpbm5lZC1tYXBwZWQtRFJBTSBtZXRhIChob3N0IHBhcnRpY2lwYXRlcyBpbiB0aGUgc3RhdHVzIGhhbmRzaGFrZSkuCiAgICAvLyBTdGVwLTEga2VlcHMgaW5wdXQvb3V0cHV0IGFzIHR3byBjbGFpbWFibGUgRGF0YUJsb2NrIHNldHMgdG8gcHJlc2VydmUgTGVnYWN5CiAgICAvLyBjb250cm9sIGZsb3c7IHRoZSBzaW5nbGUtcG9vbCBtZXJnZSByaWRlcyBCbG9ja0NsYXNzIG9uY2UgU3RlcCAyIHN0YW1wcyByb2xlcy4KICAgIC8vIChTZWUgSU1QTEVNRU5UX3N0ZXAxX2RhdGFfc3Vic3RyYXRlLm1kICJEZXZpY2VDb25maWcgTWlncmF0aW9uIi4pCiAgICBEYXRhQmxvY2sqKiAgICAgICAgdGVybV9pbjsgICAgICAgIC8vIG1vZGVsLWVudHJ5IGJsb2NrcyAgKHdhcyB0aSkKICAgIERhdGFCbG9jayoqICAgICAgICB0ZXJtX291dDsgICAgICAgLy8gbW9kZWwtZXhpdCBibG9ja3MgICAod2FzIHRvKQogICAgc2l6ZV90ICAgICAgICAgICAgIHRlcm1faW5fc2l6ZTsgICAvLyA9IE5fVEVSTUlOQUwKICAgIHNpemVfdCAgICAgICAgICAgICB0ZXJtX291dF9zaXplOyAgLy8gPSBOX1RFUk1JTkFMCgogICAgLy8gV29yayByZWdpbWUgPSBIQk0gbWV0YSAoaW50ZXJuYWwgaW50ZXJtZWRpYXRlcyArIFJlY2VwdGlvbikuIEdsb2JhbGx5IFAyUC1lbmFibGVkLAogICAgLy8gc28gYSBwZWVyIGZsaXBzIGEgd29yayBibG9jaydzIHRocmVhZF9zY29wZV9zeXN0ZW0gc3RhdHVzIG92ZXIgTlZMaW5rIGxpa2UgYSBsb2NhbAogICAgLy8gd3JpdGVyIOKAlCBubyBzZXBhcmF0ZSBQMlAgcmVnaW1lLiBTdGVwLTEgY2FydmVzIGxlZ2FjeSBzY3JhdGNoIGZyb20gaGVyZSAod2FzIGlidWYpLgogICAgRGF0YUJsb2NrKiogICAgICAgIHdvcmtfcG9vbDsgICAgICAvLyBIQk0tbWV0YSBpbnRlcm1lZGlhdGVzIC8gc2NyYXRjaAogICAgc2l6ZV90ICAgICAgICAgICAgIHdvcmtfcG9vbF9zaXplOyAvLyA9IE5fV09SS19TTEFCUwoKICAgIC8vIENvbnRpZ3VvdXMgSEJNIG1hdHJpeCBhcmVuYSBiYXNlIHBlciBwb29sIChEMS4xMykuIEVhY2ggRGF0YUJsb2NrIGlzIGEgbG9naWNhbCBzbGljZQogICAgLy8gb3ZlciBpdHMgcG9vbCdzIGFyZW5hOyBtYXRyaXhfb2Zmc2V0X2J5dGVzICsgdGhpcyBiYXNlID0gdGhlIHNsaWNlIGFkZHJlc3MuCiAgICBmbG9hdCogICAgICAgICAgICAgdGVybV9pbl9hcmVuYTsKICAgIGZsb2F0KiAgICAgICAgICAgICB0ZXJtX291dF9hcmVuYTsKICAgIGZsb2F0KiAgICAgICAgICAgICB3b3JrX2FyZW5hOwoKICAgIC8vIFBlci0oZGV2LHBvb2wpIHBlZXIgYXJlbmEtYmFzZSB0YWJsZSBmb3Igc2luZ2xlLXNob3QgUDJQIGFkZHJlc3MgZGVjb2RlIChTdGVwIDcpLgogICAgLy8gSW5kZXhlZCBieSBsb2dpY2FsIGRldmljZSBpZDsgc2VsZiBlbnRyeSA9PSBsb2NhbCBhcmVuYSBiYXNlLiBOdWxsIHVudGlsIFAyUCB3aXJlZC4KICAgIGZsb2F0KiAgICAgICAgICAgICBwZWVyX3Rlcm1faW5fYXJlbmFbTUFYX0RFVklDRVNdOwogICAgZmxvYXQqICAgICAgICAgICAgIHBlZXJfdGVybV9vdXRfYXJlbmFbTUFYX0RFVklDRVNdOwogICAgZmxvYXQqICAgICAgICAgICAgIHBlZXJfd29ya19hcmVuYVtNQVhfREVWSUNFU107CgogICAgLy8gLS0tLSBQaGFzZSA1YSBTdGVwIDQuNTogY3Jvc3MtZGV2aWNlIHJlY2VwdGlvbiBzdWJzdHJhdGUgKGlzc3VlcyAjMzAvIzMxKSAtLS0tCiAgICAvLyBQZWVyIHdvcmsgc2lkZWNhciBiYXNlcyDigJQgc2FtZSBzaW5nbGUtc2hvdCBkZWNvZGUgYXMgcGVlcl93b3JrX2FyZW5hIChyb3ctcGFyYWxsZWwKICAgIC8vIGFyZW5hcywgc3RyaWRlID0gcGVyLXNsYWIgbl9yb3dzX21ldGEpLiBTZW5kZXItc2lkZSBlbWl0X3JvdyBXcml0ZVJlbW90ZSBwdWJsaXNoZXMKICAgIC8vIERlc3RSb3V0ZS9Ub2tlbklkL3ZhbGlkIHRocm91Z2ggdGhlc2U7IG5ldmVyIHJlYWRzIHRoZSByZW1vdGUgZGVzY3JpcHRvciBwZXIgcm93LgogICAgRGVzdFJvdXRlKiAgICAgICAgIHBlZXJfd29ya19kZXN0X3JvdXRlW01BWF9ERVZJQ0VTXTsKICAgIFRva2VuSWQqICAgICAgICAgICBwZWVyX3dvcmtfdG9rZW5pZFtNQVhfREVWSUNFU107CiAgICB1aW50OF90KiAgICAgICAgICAgcGVlcl93b3JrX3ZhbGlkW01BWF9ERVZJQ0VTXTsKICAgIENvbnRyaWJDb3VudCogICAgICBwZWVyX3dvcmtfY29udHJpYltNQVhfREVWSUNFU107ICAgLy8gIzM0OiBlbWl0LXNpZGUgZXhwZWN0ZWQgc3RhbXBpbmcKICAgIC8vIFBlZXIgcmVjdi1yaW5nIGRlc2NyaXB0b3IgdGFibGU6IHBlZXJfcmVjdl9ibG9ja1tkXVtzKk5fUkVDVl9SSU5HX0RFUFRIICsga10gaXMgdGhlCiAgICAvLyBrLXRoIHJpbmcgc2xvdCBPTiBkZXZpY2UgZCBGRUQgQlkgc2VuZGVyIHMgKGhvc3Qtd2lyZWQgRGF0YUJsb2NrKiBvbiBkZXZpY2UgZCwgUDJQLQogICAgLy8gZGVyZWZlcmVuY2VhYmxlKS4gU2VuZGVyIHdyaXRlcyBkZXNjcmlwdG9yIG1ldGFkYXRhICsgdGhlIGZpbmFsIEJfUkVBRFkgZmxpcCBoZXJlLgogICAgRGF0YUJsb2NrKiAgICAgICAgIHBlZXJfcmVjdl9ibG9ja1tNQVhfREVWSUNFU11bTUFYX1JFQ1ZfU0xBQlNdOwogICAgLy8gUmVjZWl2ZXItb3duZWQgUEVSLVNMT1QgcmVsZWFzZSBjb3VudGVycyAoTE9DQUwgbWVtb3J5LCBpbmRleGVkCiAgICAvLyBzZW5kZXIqTl9SRUNWX1JJTkdfREVQVEggKyBzbG90KS4gUmVjZWl2ZXIgYnVtcHMgb24gcmVjdi1zbGFiIHJlbGVhc2U7IGEgc2VuZGVyCiAgICAvLyBSRUFEUyBpdHMgc2xvdCBjZWxsIG92ZXIgUDJQIChwbGFpbiBsb2FkLCB6ZXJvIHJlbW90ZSBhdG9taWMgUk1XKS4gUGVyLXNsb3QgKG5vdAogICAgLy8gcGVyLXJpbmcgY291bnQpIGJlY2F1c2UgcmVjZWl2ZXIgY29uc3VtcHRpb24gaXMgZHJhaW4tcHJpb3JpdHksIE5PVCBGSUZPIOKAlCBhIGNvdW50CiAgICAvLyBjcmVkaXQgY2FuIHBvaW50IHRoZSByb3VuZC1yb2JpbiBjdXJzb3IgYXQgYSBzdGlsbC1vY2N1cGllZCBzbG90IChpc3N1ZSAjNDUpLgogICAgY3VkYTo6YXRvbWljPHVpbnQzMl90LCBjdWRhOjp0aHJlYWRfc2NvcGVfc3lzdGVtPiogcmVjdl9yZWxlYXNlZDsKICAgIGN1ZGE6OmF0b21pYzx1aW50MzJfdCwgY3VkYTo6dGhyZWFkX3Njb3BlX3N5c3RlbT4qIHBlZXJfcmVjdl9yZWxlYXNlZFtNQVhfREVWSUNFU107CgogICAgLy8gU2lkZWNhciBhcmVuYXMgKHBlciBwb29sKSDigJQgcm93LXBhcmFsbGVsIHRvIG1hdHJpeDsgcmVzZXJ2ZWQgU3RlcCAxLCBwb3B1bGF0ZWQgU3RlcCA4LgogICAgRGVzdFJvdXRlKiAgICAgICAgIHRlcm1faW5fZGVzdF9yb3V0ZTsKICAgIFRva2VuSWQqICAgICAgICAgICB0ZXJtX2luX3Rva2VuaWQ7CiAgICBDb250cmliQ291bnQqICAgICAgdGVybV9pbl9jb250cmliOyAgICAgLy8gUjI6IHBlci1yb3cgUmVjb21iaW5lIGNvdW50ZXIgYXJlbmE7IDVhIHByaW1pdGl2ZSBsaXZlLCA1YiBvd25zIGV4cGVjdGVkL2NvbnN1bWVyCiAgICBEZXN0Um91dGUqICAgICAgICAgd29ya19kZXN0X3JvdXRlOwogICAgVG9rZW5JZCogICAgICAgICAgIHdvcmtfdG9rZW5pZDsKICAgIENvbnRyaWJDb3VudCogICAgICB3b3JrX2NvbnRyaWI7ICAgICAgICAvLyBSMjogcGVyLXJvdyBSZWNvbWJpbmUgY291bnRlciBhcmVuYTsgNWEgcHJpbWl0aXZlIGxpdmUsIDViIG93bnMgZXhwZWN0ZWQvY29uc3VtZXIKICAgIHVpbnQ4X3QqICAgICAgICAgICB3b3JrX3ZhbGlkOyAgICAgICAgICAvLyBSMzogcGVyLXJvdyBvY2N1cGFuY3kgYXJlbmEgKHdvcmsgcG9vbCBvbmx5KTsgYnl0ZS1wZXItcm93OyBpbmVydCB1bnRpbCA1YgoKICAgIC8vIFBoYXNlIDVhIFN0ZXAgMiBleGFjdCB3b3JrLXBvb2wgYnVkZ2V0LiBDb3VudHMgY2xhaW1hYmxlIHdvcmsgc2xhYnMgbm90IGhlbGQKICAgIC8vIGJ5IGEgYm91bmQgUmVzZXJ2ZWRTZXQgb3IgYSBsYXRlciBjYXJ2ZS1vdXQuIFJlcGxhY2VzIHRoZSBvbGQgc2NhbGFyIHBlcm1pdCBwYXRoLgogICAgY3VkYTo6YXRvbWljPHVpbnQzMl90LCBjdWRhOjp0aHJlYWRfc2NvcGVfZGV2aWNlPiogd29ya19wb29sX2ZyZWU7CgojaWZkZWYgVEFQSURfVEVTVF9QSVBFTElORV9UUkFDRQogICAgLy8gU3RlcCAyIEdhdGUtQiBwZXItaXNzdWUtcm91bmQgdHJhY2UgcmluZyAodGVzdC1vbmx5OyBJTVBMRU1FTlRfc3RlcDIgwqcyNSkuCiAgICBJc3N1ZVRyYWNlUmluZyogICB0cmFjZTsKI2VuZGlmCgogICAgLy8gU2hhcmVkIHJvdXRpbmcgbWFwIOKAlCBvbmUgcGlubmVkLW1hcHBlZCBjb3B5OyBhbGwgZGV2aWNlcyB3cml0ZSBvd24gY29sdW1uLCBob3N0IHJlYWRzCiAgICBFeHBlcnRSb3V0ZXJNYXAqICByb3V0ZXJfbWFwOwoKICAgIC8vIERyYWluIGhhbmRzaGFrZSDigJQgcGlubmVkLW1hcHBlZDsgZGV2aWNlIHdyaXRlcyBzaWduYWwsIGhvc3QgRHJhaW5Ub2tlblF1ZXVlIHdyaXRlcyBhY2sKICAgIEhvc3REcmFpblNpZ25hbCogIGRyYWluX3NpZzsKfTsKCi8vIERlZmluaXRpb24gbGl2ZXMgaW4gZGV2aWNlX2FnZW50LmN1OyBhbGwgb3RoZXIgLmN1IGZpbGVzIHVzZSBleHRlcm4uCmV4dGVybiBfX2NvbnN0YW50X18gRGV2aWNlQ29uZmlnIGRfY29uZmlnOwoKI2VuZGlmIC8vIERFVklDRV9DT05GSUdfQ1VICg==
+#ifndef DEVICE_CONFIG_CUH
+#define DEVICE_CONFIG_CUH
+
+#include "buffer_types.cuh"
+#include "auxiliary.cuh"
+
+// ============================================================
+// DeviceConfig — per-device __constant__ coordination bundle
+//
+// One independent copy lives in each GPU's constant memory
+// (fast 64 KB read-only on-chip cache). HostScheduler uploads
+// a different cfg_i to each device via:
+//   cudaSetDevice(i);
+//   cudaMemcpyToSymbol(d_config, &cfg_i, sizeof(DeviceConfig));
+//
+// With -rdc=true (relocatable device code), any .cu file can
+// declare:
+//   extern __constant__ DeviceConfig d_config;
+// and link against the definition in device_agent.cu.
+// ============================================================
+
+struct DeviceConfig {
+    uint32_t          self_device_id;
+    uint32_t          self_physical_gpu_id;
+    // Launch-time realized topology (issue #63): logical devices [0, active_device_count)
+    // are live; [active_device_count, MAX_DEVICES) are inactive — peer pointers null,
+    // never iterated as peers, rejected by routing validation.
+    uint32_t          active_device_count;
+    uint32_t          peer_gpu_ids[MAX_DEVICES];  // physical GPU ids; used in HostActionInstruction
+
+    // Per-device peer pointers — device-only (cudaMalloc).
+    // Accessible cross-device via P2P after cudaEnablePeerAccess.
+    CoordRequestQueue* peer_crq[MAX_DEVICES];
+    CoordGrantList*    peer_hgl[MAX_DEVICES];
+    // Baton ready rings (D5.11). P2P-accessible: a requester arms a peer provider's grant readiness
+    // / revoke channel across devices. peer_ready[self] == local_ready.
+    CoordReadyQueues*  peer_ready[MAX_DEVICES];
+
+    // Local device state — device-only, no P2P needed
+    CoordGrantList*    local_cgl;            // == peer_hgl[self_device_id], kept explicit
+    CoordReadyQueues*  local_ready;          // == peer_ready[self_device_id], kept explicit
+    SwapExpertMap*    local_sem;
+    ExpertMapLocal*   local_eml;
+    float*            local_expert_matrices; // == local_eml->matrices
+
+    // Dense model weights. Both descriptor pointers are stable for the daemon
+    // lifetime; load_model may replace WeightPool::base before program install.
+    WeightPool*       weight_pool;
+    DenseWeightTable* dense_weights;
+
+    // Host-signaling queue — pinned-mapped; device writes instructions, host reads and dispatches
+    HostActionQueue*  local_haq;
+
+    // Scoreboard access — device-local pointers, needed by zero-arg HotSpotIdentifier/SelfIdleChecker
+    ScoreBoard**      sb;       // d_sb_ from DeviceAgent (device pointer array)
+    size_t            sb_size;  // = N_SCORE_BOARD
+    ScoreBoard**      peer_sb[MAX_DEVICES];  // Phase 4 cross-device scoreboard routing, null until populated
+
+    // Phase 3 runtime pipeline state — pinned-mapped host/device shared control plane
+    PipelineDescriptor* pipeline;
+    // Phase 5a Step 2: flat pc-program (HBM, versioned — D2.2). Coexists with `pipeline`;
+    // JobIssuer picks exactly one by precedence (program → pipeline → Legacy). nullptr until SetProgram.
+    PipelineProgram*    program;
+    HostCommandQueue*   hcq;
+    BatchContext*       batch_ctx;  // defined now for Phase 4 dynamic routing
+
+    // Phase 4 runtime-tunable parameters — HBM-resident (cudaMalloc, NOT pinned-mapped).
+    // HostCommandDecoder writes fields; all other GPU code reads at HBM bandwidth.
+    RuntimeConfig* rt_cfg;
+
+    // Scheduling state — device-allocated struct pointers
+    JobQueue**         jq;   // array of N_WORKERS_PER_DEVICE per-worker queues
+    PromotionQueue**   pq;   // array of N_WORKERS_PER_DEVICE per-worker promotion queues
+    DaemonStatus*      ds;
+    ScoreBoardWatcherStatus* sbws;
+    WorkerStatusBoard* wsb;
+
+    // Stop signal — pinned-mapped; device reads, host writes
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag;
+
+    // ---- Phase 5a Step 1: data substrate (replaces ti/to/ibuf) ----
+    // Terminal regime = pinned-mapped-DRAM meta (host participates in the status handshake).
+    // Step-1 keeps input/output as two claimable DataBlock sets to preserve Legacy
+    // control flow; the single-pool merge rides BlockClass once Step 2 stamps roles.
+    // (See IMPLEMENT_step1_data_substrate.md "DeviceConfig Migration".)
+    DataBlock**        term_in;        // model-entry blocks  (was ti)
+    DataBlock**        term_out;       // model-exit blocks   (was to)
+    size_t             term_in_size;   // = N_TERMINAL
+    size_t             term_out_size;  // = N_TERMINAL
+
+    // Work regime = HBM meta (internal intermediates + Reception). Globally P2P-enabled,
+    // so a peer flips a work block's thread_scope_system status over NVLink like a local
+    // writer — no separate P2P regime. Step-1 carves legacy scratch from here (was ibuf).
+    DataBlock**        work_pool;      // HBM-meta intermediates / scratch
+    size_t             work_pool_size; // = N_WORK_SLABS
+
+    // Contiguous HBM matrix arena base per pool (D1.13). Each DataBlock is a logical slice
+    // over its pool's arena; matrix_offset_bytes + this base = the slice address.
+    float*             term_in_arena;
+    float*             term_out_arena;
+    float*             work_arena;
+
+    // Per-(dev,pool) peer arena-base table for single-shot P2P address decode (Step 7).
+    // Indexed by logical device id; self entry == local arena base. Null until P2P wired.
+    float*             peer_term_in_arena[MAX_DEVICES];
+    float*             peer_term_out_arena[MAX_DEVICES];
+    float*             peer_work_arena[MAX_DEVICES];
+
+    // ---- Phase 5a Step 4.5: cross-device reception substrate (issues #30/#31) ----
+    // Peer work sidecar bases — same single-shot decode as peer_work_arena (row-parallel
+    // arenas, stride = per-slab n_rows_meta). Sender-side emit_row WriteRemote publishes
+    // DestRoute/TokenId/valid through these; never reads the remote descriptor per row.
+    DestRoute*         peer_work_dest_route[MAX_DEVICES];
+    TokenId*           peer_work_tokenid[MAX_DEVICES];
+    uint8_t*           peer_work_valid[MAX_DEVICES];
+    ContribCount*      peer_work_contrib[MAX_DEVICES];   // #34: emit-side expected stamping
+    // Peer recv-ring descriptor table: peer_recv_block[d][s*N_RECV_RING_DEPTH + k] is the
+    // k-th ring slot ON device d FED BY sender s (host-wired DataBlock* on device d, P2P-
+    // dereferenceable). Sender writes descriptor metadata + the final B_READY flip here.
+    DataBlock*         peer_recv_block[MAX_DEVICES][MAX_RECV_SLABS];
+    // Receiver-owned PER-SLOT release counters (LOCAL memory, indexed
+    // sender*N_RECV_RING_DEPTH + slot). Receiver bumps on recv-slab release; a sender
+    // READS its slot cell over P2P (plain load, zero remote atomic RMW). Per-slot (not
+    // per-ring count) because receiver consumption is drain-priority, NOT FIFO — a count
+    // credit can point the round-robin cursor at a still-occupied slot (issue #45).
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* recv_released;
+    cuda::atomic<uint32_t, cuda::thread_scope_system>* peer_recv_released[MAX_DEVICES];
+
+    // Sidecar arenas (per pool) — row-parallel to matrix; reserved Step 1, populated Step 8.
+    DestRoute*         term_in_dest_route;
+    TokenId*           term_in_tokenid;
+    ContribCount*      term_in_contrib;     // R2: per-row Recombine counter arena; 5a primitive live, 5b owns expected/consumer
+    DestRoute*         work_dest_route;
+    TokenId*           work_tokenid;
+    ContribCount*      work_contrib;        // R2: per-row Recombine counter arena; 5a primitive live, 5b owns expected/consumer
+    uint8_t*           work_valid;          // R3: per-row occupancy arena (work pool only); byte-per-row; inert until 5b
+
+    // Phase 5a Step 2 exact work-pool budget. Counts claimable work slabs not held
+    // by a bound ReservedSet or a later carve-out. Replaces the old scalar permit path.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* work_pool_free;
+
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Step 2 Gate-B per-issue-round trace ring (test-only; IMPLEMENT_step2 §25).
+    IssueTraceRing*   trace;
+#endif
+
+    // Shared routing map — one pinned-mapped copy; all devices write own column, host reads
+    ExpertRouterMap*  router_map;
+
+    // Drain handshake — pinned-mapped; device writes signal, host DrainTokenQueue writes ack
+    HostDrainSignal*  drain_sig;
+};
+
+// Definition lives in device_agent.cu; all other .cu files use extern.
+extern __constant__ DeviceConfig d_config;
+
+#endif // DEVICE_CONFIG_CUH

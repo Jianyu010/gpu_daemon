@@ -1,1 +1,68 @@
-Ly8gUXdlbjMuNiBSTVNOb3JtOiBhIHNlbGYtY29udGFpbmVkIGNsaWVudCBXb3JrZXJPUCB0cmFuc2xhdGlvbiB1bml0LgovLyBJdCBpbnRlbnRpb25hbGx5IHN0YXlzIGJlaGluZCB0aGUgcHVibGljIFNESyBib3VuZGFyeSAodGFwaWQvKi5jdWggb25seSkuCgojaW5jbHVkZSAidGFwaWQvd29ya2VyX29wLmN1aCIKCiNpbmNsdWRlICJxd2VuMzZfaWRzLmN1aCIKCm5hbWVzcGFjZSB7CgpfX2RldmljZV9fIF9fZm9yY2VpbmxpbmVfXyBmbG9hdCBXYXJwU3VtKGZsb2F0IHZhbHVlKQp7CiAgICBjb25zdGV4cHIgdW5zaWduZWQga0Z1bGxXYXJwID0gMHhGRkZGRkZGRnU7CiAgICBmb3IgKGludCBvZmZzZXQgPSB3YXJwU2l6ZSAvIDI7IG9mZnNldCA+IDA7IG9mZnNldCAvPSAyKSB7CiAgICAgICAgdmFsdWUgKz0gX19zaGZsX2Rvd25fc3luYyhrRnVsbFdhcnAsIHZhbHVlLCBvZmZzZXQpOwogICAgfQogICAgcmV0dXJuIHZhbHVlOwp9CgpfX2RldmljZV9fIGJvb2wgUXdlbjM2Um1zTm9ybUJvZHkodGFwaWQ6OlRpbGVDdHgmIGN0eCkKewogICAgLy8gUm93U3RyaXBlMUQgaXMgYSBjb3JyZWN0bmVzcyBjb250cmFjdCwgbm90IGEgcGVyZm9ybWFuY2UgaGludDogZXZlcnkKICAgIC8vIHBhcnRpY2lwYXRpbmcgd2FycCBtdXN0IHNlZSB0aGUgY29tcGxldGUgdmVjdG9yIHdob3NlIG1lYW4gc3F1YXJlIGl0CiAgICAvLyByZWR1Y2VzLiBSZWZ1c2UgYSBwYXJ0aWFsLWNvbHVtbiBqb2IgaW5zdGVhZCBvZiBzaWxlbnRseSBub3JtYWxpemluZyBpdC4KICAgIGlmIChjdHgubl9pbiA8IDF1IHx8IGN0eC5uX3d0IDwgMXUgfHwgY3R4LmluKDApID09IG51bGxwdHIgfHwKICAgICAgICBjdHgud2VpZ2h0KDApID09IG51bGxwdHIgfHwgY3R4Lm91dCgpID09IG51bGxwdHIgfHwgY3R4Lk4gPT0gMHUgfHwKICAgICAgICBjdHgudGwuc3RyaWRlID09IDB1IHx8IGN0eC50bC5zdHJpZGUgJSB3YXJwU2l6ZSAhPSAwdSB8fAogICAgICAgIGN0eC5LICE9IGN0eC5OIHx8IGN0eC5jb2xfYmVnICE9IDB1IHx8IGN0eC5jb2xfZW5kICE9IGN0eC5OKSB7CiAgICAgICAgcmV0dXJuIGZhbHNlOwogICAgfQoKICAgIGNvbnN0ZXhwciB1bnNpZ25lZCBrRnVsbFdhcnAgPSAweEZGRkZGRkZGdTsKICAgIGNvbnN0IHVpbnQzMl90IGxhbmUgPSBjdHgudGwubGluZWFyX2lkICYgKHdhcnBTaXplIC0gMXUpOwogICAgY29uc3QgdWludDMyX3Qgd2FycCA9IGN0eC50bC5saW5lYXJfaWQgLyB3YXJwU2l6ZTsKICAgIGNvbnN0IHVpbnQzMl90IG5fd2FycHMgPSBjdHgudGwuc3RyaWRlIC8gd2FycFNpemU7CiAgICBjb25zdCBmbG9hdCBlcHNpbG9uID0gY3R4LnBhcmFtcy5ub3JtLmVwc2lsb247CiAgICBjb25zdCBmbG9hdCogaW5wdXQgPSBjdHguaW4oMCk7CiAgICBjb25zdCBmbG9hdCogc2NhbGUgPSBjdHgud2VpZ2h0KDApOwogICAgZmxvYXQqIG91dHB1dCA9IGN0eC5vdXQoKTsKCiAgICBmb3IgKHVpbnQzMl90IHJvdyA9IGN0eC5yb3dfYmVnICsgd2FycDsgcm93IDwgY3R4LnJvd19lbmQ7IHJvdyArPSBuX3dhcnBzKSB7CiAgICAgICAgZmxvYXQgc3F1YXJlX3N1bSA9IDAuMGY7CiAgICAgICAgZm9yICh1aW50MzJfdCBjb2wgPSBsYW5lOyBjb2wgPCBjdHguTjsgY29sICs9IHdhcnBTaXplKSB7CiAgICAgICAgICAgIGNvbnN0IGZsb2F0IHggPSBpbnB1dFsodWludDY0X3Qpcm93ICogY3R4LmluX3N0cmlkZSArIGNvbF07CiAgICAgICAgICAgIHNxdWFyZV9zdW0gKz0geCAqIHg7CiAgICAgICAgfQogICAgICAgIHNxdWFyZV9zdW0gPSBXYXJwU3VtKHNxdWFyZV9zdW0pOwogICAgICAgIGNvbnN0IGZsb2F0IGludl9ybXMgPSBfX3NoZmxfc3luYygKICAgICAgICAgICAga0Z1bGxXYXJwLCByc3FydGYoc3F1YXJlX3N1bSAvIChmbG9hdCljdHguTiArIGVwc2lsb24pLCAwKTsKCiAgICAgICAgZm9yICh1aW50MzJfdCBjb2wgPSBsYW5lOyBjb2wgPCBjdHguTjsgY29sICs9IHdhcnBTaXplKSB7CiAgICAgICAgICAgIGNvbnN0IGZsb2F0IHggPSBpbnB1dFsodWludDY0X3Qpcm93ICogY3R4LmluX3N0cmlkZSArIGNvbF07CiAgICAgICAgICAgIG91dHB1dFsodWludDY0X3Qpcm93ICogY3R4Lm91dF9zdHJpZGUgKyBjb2xdID0geCAqIGludl9ybXMgKiBzY2FsZVtjb2xdOwogICAgICAgIH0KICAgIH0KICAgIHJldHVybiB0cnVlOwp9Cgpjb25zdGV4cHIgdGFwaWQ6Oktlcm5lbERlc2NyaXB0b3IgUVdFTjM2X1JNU05PUk1fREVTQ3sKICAgIC8qbl9pbnB1dHM9Ki8xdSwKICAgIC8qbl93ZWlnaHRzPSovMXUsCiAgICBTdGFnZURlcGVuZGVuY3k6OlJvd1N0cmlwZSwKICAgIHRhcGlkOjpLZXJuZWxEaW1SdWxlOjpOb3JtTGlrZSwKfTsKCn0gIC8vIG5hbWVzcGFjZQoKUkVHSVNURVJfV09SS0VSX09QKHF3ZW4zNl9ybXNub3JtLCBxd2VuMzY6OlJtc05vcm0sCiAgICAgICAgICAgICAgICAgICBRd2VuMzZSbXNOb3JtQm9keSwgUVdFTjM2X1JNU05PUk1fREVTQyk7Cg==
+// Qwen3.6 RMSNorm: a self-contained client WorkerOP translation unit.
+// It intentionally stays behind the public SDK boundary (tapid/*.cuh only).
+
+#include "tapid/worker_op.cuh"
+
+#include "qwen36_ids.cuh"
+
+namespace {
+
+__device__ __forceinline__ float WarpSum(float value)
+{
+    constexpr unsigned kFullWarp = 0xFFFFFFFFu;
+    for (int offset = warpSize / 2; offset > 0; offset /= 2) {
+        value += __shfl_down_sync(kFullWarp, value, offset);
+    }
+    return value;
+}
+
+__device__ bool Qwen36RmsNormBody(tapid::TileCtx& ctx)
+{
+    // RowStripe1D is a correctness contract, not a performance hint: every
+    // participating warp must see the complete vector whose mean square it
+    // reduces. Refuse a partial-column job instead of silently normalizing it.
+    if (ctx.n_in < 1u || ctx.n_wt < 1u || ctx.in(0) == nullptr ||
+        ctx.weight(0) == nullptr || ctx.out() == nullptr || ctx.N == 0u ||
+        ctx.tl.stride == 0u || ctx.tl.stride % warpSize != 0u ||
+        ctx.K != ctx.N || ctx.col_beg != 0u || ctx.col_end != ctx.N) {
+        return false;
+    }
+
+    constexpr unsigned kFullWarp = 0xFFFFFFFFu;
+    const uint32_t lane = ctx.tl.linear_id & (warpSize - 1u);
+    const uint32_t warp = ctx.tl.linear_id / warpSize;
+    const uint32_t n_warps = ctx.tl.stride / warpSize;
+    const float epsilon = ctx.params.norm.epsilon;
+    const float* input = ctx.in(0);
+    const float* scale = ctx.weight(0);
+    float* output = ctx.out();
+
+    for (uint32_t row = ctx.row_beg + warp; row < ctx.row_end; row += n_warps) {
+        float square_sum = 0.0f;
+        for (uint32_t col = lane; col < ctx.N; col += warpSize) {
+            const float x = input[(uint64_t)row * ctx.in_stride + col];
+            square_sum += x * x;
+        }
+        square_sum = WarpSum(square_sum);
+        const float inv_rms = __shfl_sync(
+            kFullWarp, rsqrtf(square_sum / (float)ctx.N + epsilon), 0);
+
+        for (uint32_t col = lane; col < ctx.N; col += warpSize) {
+            const float x = input[(uint64_t)row * ctx.in_stride + col];
+            output[(uint64_t)row * ctx.out_stride + col] = x * inv_rms * scale[col];
+        }
+    }
+    return true;
+}
+
+constexpr tapid::KernelDescriptor QWEN36_RMSNORM_DESC{
+    /*n_inputs=*/1u,
+    /*n_weights=*/1u,
+    StageDependency::RowStripe,
+    tapid::KernelDimRule::NormLike,
+};
+
+}  // namespace
+
+REGISTER_WORKER_OP(qwen36_rmsnorm, qwen36::RmsNorm,
+                   Qwen36RmsNormBody, QWEN36_RMSNORM_DESC);

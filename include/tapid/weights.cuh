@@ -1,1 +1,126 @@
-I2lmbmRlZiBUQVBJRF9XRUlHSFRTX0NVSAojZGVmaW5lIFRBUElEX1dFSUdIVFNfQ1VICgovLyBQdWJsaWMgaG9zdC1zaWRlIERlbnNlV2VpZ2h0IGxvYWRpbmcgc3VyZmFjZS4gTW9kZWwgYWRhcHRlcnMgb3duIGNoZWNrcG9pbnQKLy8gbmFtZXMgYW5kIHByb2R1Y2UgbG9naWNhbCBXZWlnaHRSZWZzOyBUQVBJRCB2YWxpZGF0ZXMgYW5kIHBhY2tzIHRoZSByZXN1bHRpbmcKLy8gdGVuc29ycyBpbnRvIGEgZGV2aWNlLWxvY2FsIFdlaWdodFBvb2wgYmVmb3JlIGluc3RhbGxpbmcgdGhlIG1vZGVsIHByb2dyYW0uCgojaW5jbHVkZSA8Y3N0ZGludD4KI2luY2x1ZGUgPGxpbWl0cz4KI2luY2x1ZGUgPHN0cmluZz4KI2luY2x1ZGUgPHZlY3Rvcj4KCiNpbmNsdWRlICJidWZmZXJfdHlwZXMuY3VoIgoKbmFtZXNwYWNlIHRhcGlkIHsKCnN0cnVjdCBEZW5zZVdlaWdodEhvc3RUZW5zb3IgewogICAgV2VpZ2h0UmVmICAgcmVme307CiAgICBjb25zdCB2b2lkKiBkYXRhe251bGxwdHJ9OwogICAgdWludDY0X3QgICAgbmJ5dGVzezB1fTsKICAgIERUeXBlICAgICAgIGR0eXBle0RUeXBlOjpGMzJ9OwogICAgU2hhcGUgICAgICAgc2hhcGV7fTsKICAgIC8vIExvZ2ljYWwtZGV2aWNlIGJpdG1hc2suIFRoZSBkZWZhdWx0IHJlcGxpY2F0ZXMgdGhlIHRlbnNvciBldmVyeXdoZXJlOwogICAgLy8gcGlwZWxpbmUvVFAgYWRhcHRlcnMgbWF5IHNlbGVjdCBvbmx5IHRoZSBkZXZpY2VzIHRoYXQgZXhlY3V0ZSB0aGUgc3RhZ2UuCiAgICB1aW50NjRfdCAgICBkZXZpY2VfbWFza3t+MHVsbH07Cn07CgpzdHJ1Y3QgRGVuc2VXZWlnaHRTZXQgewogICAgY29uc3QgRGVuc2VXZWlnaHRIb3N0VGVuc29yKiB0ZW5zb3Jze251bGxwdHJ9OwogICAgdWludDMyX3Qgbl90ZW5zb3JzezB1fTsKfTsKCnN0cnVjdCBEZW5zZVdlaWdodFBsYW5uZWRUZW5zb3IgewogICAgY29uc3QgRGVuc2VXZWlnaHRIb3N0VGVuc29yKiBzb3VyY2V7bnVsbHB0cn07CiAgICB1aW50MzJfdCBzbG90e0RFTlNFX1dFSUdIVF9TTE9UX0lOVkFMSUR9OwogICAgdWludDY0X3Qgb2Zmc2V0X2J5dGVzezB1fTsKICAgIFN0cmlkZSBzdHJpZGV7fTsKfTsKCnN0cnVjdCBEZW5zZVdlaWdodFBsYW4gewogICAgc3RkOjp2ZWN0b3I8RGVuc2VXZWlnaHRQbGFubmVkVGVuc29yPiB0ZW5zb3JzOwogICAgdWludDY0X3QgdG90YWxfYnl0ZXN7MHV9Owp9OwoKaW5saW5lIHVpbnQ2NF90IEFsaWduRGVuc2VXZWlnaHRPZmZzZXQodWludDY0X3QgdmFsdWUpCnsKICAgIGNvbnN0IHVpbnQ2NF90IGFsaWdubWVudCA9ICh1aW50NjRfdClERU5TRV9XRUlHSFRfQUxJR05NRU5UOwogICAgcmV0dXJuICh2YWx1ZSArIGFsaWdubWVudCAtIDF1KSAvIGFsaWdubWVudCAqIGFsaWdubWVudDsKfQoKaW5saW5lIGJvb2wgQnVpbGREZW5zZVdlaWdodFBsYW4oCiAgICBjb25zdCBEZW5zZVdlaWdodFNldCYgc2V0LAogICAgdWludDMyX3QgbG9naWNhbF9kZXZpY2UsCiAgICBEZW5zZVdlaWdodFBsYW4mIG91dCwKICAgIHN0ZDo6c3RyaW5nKiBlcnJvciA9IG51bGxwdHIpCnsKICAgIG91dCA9IERlbnNlV2VpZ2h0UGxhbnt9OwogICAgYXV0byBmYWlsID0gWyZdKGNvbnN0IHN0ZDo6c3RyaW5nJiBtZXNzYWdlKSB7CiAgICAgICAgaWYgKGVycm9yICE9IG51bGxwdHIpICplcnJvciA9IG1lc3NhZ2U7CiAgICAgICAgb3V0ID0gRGVuc2VXZWlnaHRQbGFue307CiAgICAgICAgcmV0dXJuIGZhbHNlOwogICAgfTsKCiAgICBpZiAobG9naWNhbF9kZXZpY2UgPj0gNjR1KSByZXR1cm4gZmFpbCgibG9naWNhbCBkZXZpY2UgaWQgZXhjZWVkcyBkZXZpY2VfbWFzayB3aWR0aCIpOwogICAgaWYgKHNldC5uX3RlbnNvcnMgIT0gMHUgJiYgc2V0LnRlbnNvcnMgPT0gbnVsbHB0cikgewogICAgICAgIHJldHVybiBmYWlsKCJub24tZW1wdHkgRGVuc2VXZWlnaHRTZXQgaGFzIGEgbnVsbCB0ZW5zb3IgYXJyYXkiKTsKICAgIH0KCiAgICBzdGQ6OnZlY3Rvcjx1aW50OF90PiBvY2N1cGllZChNQVhfREVOU0VfV0VJR0hUX1NMT1RTLCAwdSk7CiAgICB1aW50NjRfdCBjdXJzb3IgPSAwdTsKICAgIGZvciAodWludDMyX3QgaSA9IDB1OyBpIDwgc2V0Lm5fdGVuc29yczsgaSsrKSB7CiAgICAgICAgY29uc3QgRGVuc2VXZWlnaHRIb3N0VGVuc29yJiB0ZW5zb3IgPSBzZXQudGVuc29yc1tpXTsKICAgICAgICBpZiAoKHRlbnNvci5kZXZpY2VfbWFzayAmICgxdWxsIDw8IGxvZ2ljYWxfZGV2aWNlKSkgPT0gMHUpIGNvbnRpbnVlOwogICAgICAgIGlmICh0ZW5zb3IuZGF0YSA9PSBudWxscHRyKSByZXR1cm4gZmFpbCgiZGVuc2UgdGVuc29yIGhhcyBudWxsIGhvc3QgZGF0YSIpOwogICAgICAgIGlmICh0ZW5zb3IuZHR5cGUgIT0gRFR5cGU6OkYzMikgewogICAgICAgICAgICByZXR1cm4gZmFpbCgiZmlyc3QgRGVuc2VXZWlnaHQgdmVydGljYWwgc2xpY2UgYWNjZXB0cyBGMzIgdGVuc29ycyBvbmx5Iik7CiAgICAgICAgfQogICAgICAgIGlmICh0ZW5zb3Iuc2hhcGUucmFuayA9PSAwdSB8fCB0ZW5zb3Iuc2hhcGUucmFuayA+IDR1KSB7CiAgICAgICAgICAgIHJldHVybiBmYWlsKCJkZW5zZSB0ZW5zb3IgcmFuayBtdXN0IGJlIGluIFsxLDRdIik7CiAgICAgICAgfQoKICAgICAgICB1aW50NjRfdCBlbGVtZW50cyA9IDF1OwogICAgICAgIGZvciAodWludDMyX3QgZCA9IDB1OyBkIDwgdGVuc29yLnNoYXBlLnJhbms7IGQrKykgewogICAgICAgICAgICBjb25zdCB1aW50MzJfdCBkaW0gPSB0ZW5zb3Iuc2hhcGUuZGltW2RdOwogICAgICAgICAgICBpZiAoZGltID09IDB1IHx8IGVsZW1lbnRzID4gc3RkOjpudW1lcmljX2xpbWl0czx1aW50NjRfdD46Om1heCgpIC8gZGltKSB7CiAgICAgICAgICAgICAgICByZXR1cm4gZmFpbCgiZGVuc2UgdGVuc29yIHNoYXBlIGlzIGVtcHR5IG9yIG92ZXJmbG93cyB1aW50NjQiKTsKICAgICAgICAgICAgfQogICAgICAgICAgICBlbGVtZW50cyAqPSBkaW07CiAgICAgICAgfQogICAgICAgIGlmIChlbGVtZW50cyA+IHN0ZDo6bnVtZXJpY19saW1pdHM8dWludDY0X3Q+OjptYXgoKSAvIHNpemVvZihmbG9hdCkgfHwKICAgICAgICAgICAgdGVuc29yLm5ieXRlcyAhPSBlbGVtZW50cyAqIHNpemVvZihmbG9hdCkpIHsKICAgICAgICAgICAgcmV0dXJuIGZhaWwoImRlbnNlIHRlbnNvciBuYnl0ZXMgZG9lcyBub3QgbWF0Y2ggaXRzIEYzMiBzaGFwZSIpOwogICAgICAgIH0KCiAgICAgICAgY29uc3QgdWludDMyX3Qgc2xvdCA9IERlbnNlV2VpZ2h0U2xvdEluZGV4KHRlbnNvci5yZWYpOwogICAgICAgIGlmIChzbG90ID09IERFTlNFX1dFSUdIVF9TTE9UX0lOVkFMSUQpIHsKICAgICAgICAgICAgcmV0dXJuIGZhaWwoImRlbnNlIHRlbnNvciBXZWlnaHRSZWYgaXMgbm90IGRpcmVjdGx5IGFkZHJlc3NhYmxlIik7CiAgICAgICAgfQogICAgICAgIGlmIChvY2N1cGllZFtzbG90XSAhPSAwdSkgcmV0dXJuIGZhaWwoImR1cGxpY2F0ZSBkZW5zZSB0ZW5zb3IgV2VpZ2h0UmVmIik7CiAgICAgICAgb2NjdXBpZWRbc2xvdF0gPSAxdTsKCiAgICAgICAgY3Vyc29yID0gQWxpZ25EZW5zZVdlaWdodE9mZnNldChjdXJzb3IpOwogICAgICAgIGlmIChjdXJzb3IgPiAodWludDY0X3QpV0VJR0hUX1BPT0xfQ0FQX0JZVEVTIHx8CiAgICAgICAgICAgIHRlbnNvci5uYnl0ZXMgPiAodWludDY0X3QpV0VJR0hUX1BPT0xfQ0FQX0JZVEVTIC0gY3Vyc29yKSB7CiAgICAgICAgICAgIHJldHVybiBmYWlsKCJEZW5zZVdlaWdodFNldCBleGNlZWRzIFdFSUdIVF9QT09MX0NBUF9CWVRFUyIpOwogICAgICAgIH0KCiAgICAgICAgRGVuc2VXZWlnaHRQbGFubmVkVGVuc29yIHBsYW5uZWR7fTsKICAgICAgICBwbGFubmVkLnNvdXJjZSA9ICZ0ZW5zb3I7CiAgICAgICAgcGxhbm5lZC5zbG90ID0gc2xvdDsKICAgICAgICBwbGFubmVkLm9mZnNldF9ieXRlcyA9IGN1cnNvcjsKICAgICAgICB1aW50NjRfdCBzdHJpZGUgPSAxdTsKICAgICAgICBmb3IgKGludCBkID0gKGludCl0ZW5zb3Iuc2hhcGUucmFuayAtIDE7IGQgPj0gMDsgZC0tKSB7CiAgICAgICAgICAgIHBsYW5uZWQuc3RyaWRlLmRpbVtkXSA9IHN0cmlkZTsKICAgICAgICAgICAgc3RyaWRlICo9IHRlbnNvci5zaGFwZS5kaW1bZF07CiAgICAgICAgfQogICAgICAgIG91dC50ZW5zb3JzLnB1c2hfYmFjayhwbGFubmVkKTsKICAgICAgICBjdXJzb3IgKz0gdGVuc29yLm5ieXRlczsKICAgIH0KICAgIG91dC50b3RhbF9ieXRlcyA9IEFsaWduRGVuc2VXZWlnaHRPZmZzZXQoY3Vyc29yKTsKICAgIHJldHVybiB0cnVlOwp9Cgp9ICAvLyBuYW1lc3BhY2UgdGFwaWQKCiNlbmRpZiAgLy8gVEFQSURfV0VJR0hUU19DVUgK
+#ifndef TAPID_WEIGHTS_CUH
+#define TAPID_WEIGHTS_CUH
+
+// Public host-side DenseWeight loading surface. Model adapters own checkpoint
+// names and produce logical WeightRefs; TAPID validates and packs the resulting
+// tensors into a device-local WeightPool before installing the model program.
+
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "buffer_types.cuh"
+
+namespace tapid {
+
+struct DenseWeightHostTensor {
+    WeightRef   ref{};
+    const void* data{nullptr};
+    uint64_t    nbytes{0u};
+    DType       dtype{DType::F32};
+    Shape       shape{};
+    // Logical-device bitmask. The default replicates the tensor everywhere;
+    // pipeline/TP adapters may select only the devices that execute the stage.
+    uint64_t    device_mask{~0ull};
+};
+
+struct DenseWeightSet {
+    const DenseWeightHostTensor* tensors{nullptr};
+    uint32_t n_tensors{0u};
+};
+
+struct DenseWeightPlannedTensor {
+    const DenseWeightHostTensor* source{nullptr};
+    uint32_t slot{DENSE_WEIGHT_SLOT_INVALID};
+    uint64_t offset_bytes{0u};
+    Stride stride{};
+};
+
+struct DenseWeightPlan {
+    std::vector<DenseWeightPlannedTensor> tensors;
+    uint64_t total_bytes{0u};
+};
+
+inline uint64_t AlignDenseWeightOffset(uint64_t value)
+{
+    const uint64_t alignment = (uint64_t)DENSE_WEIGHT_ALIGNMENT;
+    return (value + alignment - 1u) / alignment * alignment;
+}
+
+inline bool BuildDenseWeightPlan(
+    const DenseWeightSet& set,
+    uint32_t logical_device,
+    DenseWeightPlan& out,
+    std::string* error = nullptr)
+{
+    out = DenseWeightPlan{};
+    auto fail = [&](const std::string& message) {
+        if (error != nullptr) *error = message;
+        out = DenseWeightPlan{};
+        return false;
+    };
+
+    if (logical_device >= 64u) return fail("logical device id exceeds device_mask width");
+    if (set.n_tensors != 0u && set.tensors == nullptr) {
+        return fail("non-empty DenseWeightSet has a null tensor array");
+    }
+
+    std::vector<uint8_t> occupied(MAX_DENSE_WEIGHT_SLOTS, 0u);
+    uint64_t cursor = 0u;
+    for (uint32_t i = 0u; i < set.n_tensors; i++) {
+        const DenseWeightHostTensor& tensor = set.tensors[i];
+        if ((tensor.device_mask & (1ull << logical_device)) == 0u) continue;
+        if (tensor.data == nullptr) return fail("dense tensor has null host data");
+        if (tensor.dtype != DType::F32) {
+            return fail("first DenseWeight vertical slice accepts F32 tensors only");
+        }
+        if (tensor.shape.rank == 0u || tensor.shape.rank > 4u) {
+            return fail("dense tensor rank must be in [1,4]");
+        }
+
+        uint64_t elements = 1u;
+        for (uint32_t d = 0u; d < tensor.shape.rank; d++) {
+            const uint32_t dim = tensor.shape.dim[d];
+            if (dim == 0u || elements > std::numeric_limits<uint64_t>::max() / dim) {
+                return fail("dense tensor shape is empty or overflows uint64");
+            }
+            elements *= dim;
+        }
+        if (elements > std::numeric_limits<uint64_t>::max() / sizeof(float) ||
+            tensor.nbytes != elements * sizeof(float)) {
+            return fail("dense tensor nbytes does not match its F32 shape");
+        }
+
+        const uint32_t slot = DenseWeightSlotIndex(tensor.ref);
+        if (slot == DENSE_WEIGHT_SLOT_INVALID) {
+            return fail("dense tensor WeightRef is not directly addressable");
+        }
+        if (occupied[slot] != 0u) return fail("duplicate dense tensor WeightRef");
+        occupied[slot] = 1u;
+
+        cursor = AlignDenseWeightOffset(cursor);
+        if (cursor > (uint64_t)WEIGHT_POOL_CAP_BYTES ||
+            tensor.nbytes > (uint64_t)WEIGHT_POOL_CAP_BYTES - cursor) {
+            return fail("DenseWeightSet exceeds WEIGHT_POOL_CAP_BYTES");
+        }
+
+        DenseWeightPlannedTensor planned{};
+        planned.source = &tensor;
+        planned.slot = slot;
+        planned.offset_bytes = cursor;
+        uint64_t stride = 1u;
+        for (int d = (int)tensor.shape.rank - 1; d >= 0; d--) {
+            planned.stride.dim[d] = stride;
+            stride *= tensor.shape.dim[d];
+        }
+        out.tensors.push_back(planned);
+        cursor += tensor.nbytes;
+    }
+    out.total_bytes = AlignDenseWeightOffset(cursor);
+    return true;
+}
+
+}  // namespace tapid
+
+#endif  // TAPID_WEIGHTS_CUH

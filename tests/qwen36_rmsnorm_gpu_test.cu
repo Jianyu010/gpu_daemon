@@ -1,1 +1,121 @@
-Ly8gR1BVIGdhdGUgcHJlcGFyZWQgZm9yIHRoZSBRd2VuMy42IFJNU05vcm0gY2xpZW50LiBJdCBieXBhc3NlcyB0aGUgZnVsbAovLyBkYWVtb24gYWxsb2NhdGlvbiBmb290cHJpbnQgYnV0IHVzZXMgdGhlIHJlYWwgcmVnaXN0ZXJlZCBXb3JrZXJCb2R5IHRhYmxlLgoKI2luY2x1ZGUgPGFsZ29yaXRobT4KI2luY2x1ZGUgPGNtYXRoPgojaW5jbHVkZSA8Y3N0ZGlvPgojaW5jbHVkZSA8dmVjdG9yPgoKI2luY2x1ZGUgPGN1ZGFfcnVudGltZS5oPgoKI2luY2x1ZGUgInNvcF9yZWdpc3RyeS5jdWgiICAgICAgIC8vIHRlc3QgaGFybmVzcyBtYXkgaW5zcGVjdCBwcml2YXRlIHJlZ2lzdHJ5IHN0b3JhZ2UKI2luY2x1ZGUgInRhcGlkL3JlZ2lzdHJ5LmN1aCIKI2luY2x1ZGUgInRhcGlkL3dvcmtlcl9vcC5jdWgiCgojaW5jbHVkZSAicXdlbjM2X2lkcy5jdWgiCiNpbmNsdWRlICJxd2VuMzZfcHJvZmlsZS5jdWgiCgpfX2dsb2JhbF9fIHZvaWQgUnVuUm1zTm9ybSgKICAgIGNvbnN0IGZsb2F0KiBpbnB1dCwgY29uc3QgZmxvYXQqIHNjYWxlLCBmbG9hdCogb3V0cHV0LAogICAgdWludDMyX3Qgcm93cywgdWludDMyX3Qgd2lkdGgsIHVpbnQzMl90KiBib2R5X29rKQp7CiAgICB0YXBpZDo6V29ya2VyQm9keUZuIGJvZHkgPSBXb3JrZXJCb2R5Rm9yKHF3ZW4zNjo6Um1zTm9ybSk7CiAgICBpZiAoYm9keSA9PSBudWxscHRyKSB7CiAgICAgICAgaWYgKHRocmVhZElkeC54ID09IDApICpib2R5X29rID0gMHU7CiAgICAgICAgcmV0dXJuOwogICAgfQogICAgdGFwaWQ6OlRpbGVDdHggY3R4e307CiAgICBjdHgucm93X2JlZyA9IDB1OwogICAgY3R4LnJvd19lbmQgPSByb3dzOwogICAgY3R4LmNvbF9iZWcgPSAwdTsKICAgIGN0eC5jb2xfZW5kID0gd2lkdGg7CiAgICBjdHguSyA9IHdpZHRoOwogICAgY3R4Lk4gPSB3aWR0aDsKICAgIGN0eC5pbl9zdHJpZGUgPSB3aWR0aDsKICAgIGN0eC5vdXRfc3RyaWRlID0gd2lkdGg7CiAgICBjdHgud2VpZ2h0X3N0cmlkZSA9IHdpZHRoOwogICAgY3R4LmluX1swXSA9IGlucHV0OwogICAgY3R4Lnd0X1swXSA9IHNjYWxlOwogICAgY3R4Lm91dF8gPSBvdXRwdXQ7CiAgICBjdHgubl9pbiA9IDF1OwogICAgY3R4Lm5fd3QgPSAxdTsKICAgIGN0eC5wYXJhbXMubm9ybSA9IE5vcm1QYXJhbXN7d2lkdGgsIHF3ZW4zNjo6a1Jtc05vcm1FcHNpbG9uLCAwdSwgMHV9OwogICAgY3R4LnRsLmxpbmVhcl9pZCA9IHRocmVhZElkeC54OwogICAgY3R4LnRsLnggPSB0aHJlYWRJZHgueDsKICAgIGN0eC50bC55ID0gMHU7CiAgICBjdHgudGwuc3RyaWRlID0gYmxvY2tEaW0ueDsKICAgIGNvbnN0IGJvb2wgb2sgPSBib2R5KGN0eCk7CiAgICBpZiAodGhyZWFkSWR4LnggPT0gMCkgKmJvZHlfb2sgPSBvayA/IDF1IDogMHU7Cn0KCmludCBtYWluKCkKewogICAgaW50IG5fZGV2aWNlcyA9IDA7CiAgICBpZiAoY3VkYUdldERldmljZUNvdW50KCZuX2RldmljZXMpICE9IGN1ZGFTdWNjZXNzIHx8IG5fZGV2aWNlcyA9PSAwKSB7CiAgICAgICAgc3RkOjpwcmludGYoInF3ZW4zNl9ybXNub3JtX2dwdV90ZXN0OiBTS0lQIChubyBDVURBIGRldmljZSlcbiIpOwogICAgICAgIHJldHVybiAwOwogICAgfQogICAgY3VkYVNldERldmljZSgwKTsKICAgIGlmICghdGFwaWQ6OkluaXRSZWdpc3RyaWVzKCkpIHsKICAgICAgICBzdGQ6OmZwcmludGYoc3RkZXJyLCAiSW5pdFJlZ2lzdHJpZXMgZmFpbGVkXG4iKTsKICAgICAgICByZXR1cm4gMTsKICAgIH0KCiAgICBjb25zdGV4cHIgdWludDMyX3Qga1Jvd3MgPSAzN3U7CiAgICBjb25zdGV4cHIgdWludDMyX3Qga1dpZHRoID0gcXdlbjM2OjprSGlkZGVuU2l6ZTsKICAgIGNvbnN0IHNpemVfdCBuID0gKHNpemVfdClrUm93cyAqIGtXaWR0aDsKICAgIHN0ZDo6dmVjdG9yPGZsb2F0PiBpbnB1dChuKSwgc2NhbGUoa1dpZHRoKSwgZXhwZWN0ZWQobiksIGFjdHVhbChuKTsKICAgIGZvciAodWludDMyX3QgYyA9IDB1OyBjIDwga1dpZHRoOyBjKyspIHNjYWxlW2NdID0gMC43NWYgKyAwLjVmICogKGZsb2F0KWMgLyBrV2lkdGg7CiAgICBmb3IgKHVpbnQzMl90IHIgPSAwdTsgciA8IGtSb3dzOyByKyspIHsKICAgICAgICBkb3VibGUgc3F1YXJlX3N1bSA9IDAuMDsKICAgICAgICBmb3IgKHVpbnQzMl90IGMgPSAwdTsgYyA8IGtXaWR0aDsgYysrKSB7CiAgICAgICAgICAgIGNvbnN0IGZsb2F0IHZhbHVlID0gc3RkOjpzaW4oMC4wMTNmICogKGZsb2F0KShyICsgMXUpKSArCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgc3RkOjpjb3MoMC4wMDE3ZiAqIChmbG9hdCkoYyArIDN1KSk7CiAgICAgICAgICAgIGlucHV0WyhzaXplX3QpciAqIGtXaWR0aCArIGNdID0gdmFsdWU7CiAgICAgICAgICAgIHNxdWFyZV9zdW0gKz0gKGRvdWJsZSl2YWx1ZSAqIHZhbHVlOwogICAgICAgIH0KICAgICAgICBjb25zdCBkb3VibGUgaW52X3JtcyA9IDEuMCAvIHN0ZDo6c3FydChzcXVhcmVfc3VtIC8ga1dpZHRoICsgcXdlbjM2OjprUm1zTm9ybUVwc2lsb24pOwogICAgICAgIGZvciAodWludDMyX3QgYyA9IDB1OyBjIDwga1dpZHRoOyBjKyspIHsKICAgICAgICAgICAgZXhwZWN0ZWRbKHNpemVfdClyICoga1dpZHRoICsgY10gPQogICAgICAgICAgICAgICAgKGZsb2F0KShpbnB1dFsoc2l6ZV90KXIgKiBrV2lkdGggKyBjXSAqIGludl9ybXMgKiBzY2FsZVtjXSk7CiAgICAgICAgfQogICAgfQoKICAgIGZsb2F0ICpkX2lucHV0ID0gbnVsbHB0ciwgKmRfc2NhbGUgPSBudWxscHRyLCAqZF9vdXRwdXQgPSBudWxscHRyOwogICAgdWludDMyX3QqIGRfb2sgPSBudWxscHRyOwogICAgY3VkYU1hbGxvYygmZF9pbnB1dCwgbiAqIHNpemVvZihmbG9hdCkpOwogICAgY3VkYU1hbGxvYygmZF9zY2FsZSwga1dpZHRoICogc2l6ZW9mKGZsb2F0KSk7CiAgICBjdWRhTWFsbG9jKCZkX291dHB1dCwgbiAqIHNpemVvZihmbG9hdCkpOwogICAgY3VkYU1hbGxvYygmZF9vaywgc2l6ZW9mKHVpbnQzMl90KSk7CiAgICBjdWRhTWVtY3B5KGRfaW5wdXQsIGlucHV0LmRhdGEoKSwgbiAqIHNpemVvZihmbG9hdCksIGN1ZGFNZW1jcHlIb3N0VG9EZXZpY2UpOwogICAgY3VkYU1lbWNweShkX3NjYWxlLCBzY2FsZS5kYXRhKCksIGtXaWR0aCAqIHNpemVvZihmbG9hdCksIGN1ZGFNZW1jcHlIb3N0VG9EZXZpY2UpOwogICAgY3VkYU1lbXNldChkX291dHB1dCwgMCwgbiAqIHNpemVvZihmbG9hdCkpOwogICAgY3VkYU1lbXNldChkX29rLCAwLCBzaXplb2YodWludDMyX3QpKTsKCiAgICBSdW5SbXNOb3JtPDw8MSwgTl9USFJFQURTX1BFUl9XT1JLRVI+Pj4oCiAgICAgICAgZF9pbnB1dCwgZF9zY2FsZSwgZF9vdXRwdXQsIGtSb3dzLCBrV2lkdGgsIGRfb2spOwogICAgY29uc3QgY3VkYUVycm9yX3QgbGF1bmNoX3N0YXR1cyA9IGN1ZGFEZXZpY2VTeW5jaHJvbml6ZSgpOwogICAgdWludDMyX3QgYm9keV9vayA9IDB1OwogICAgY3VkYU1lbWNweSgmYm9keV9vaywgZF9vaywgc2l6ZW9mKHVpbnQzMl90KSwgY3VkYU1lbWNweURldmljZVRvSG9zdCk7CiAgICBjdWRhTWVtY3B5KGFjdHVhbC5kYXRhKCksIGRfb3V0cHV0LCBuICogc2l6ZW9mKGZsb2F0KSwgY3VkYU1lbWNweURldmljZVRvSG9zdCk7CgogICAgZG91YmxlIG1heF9hYnMgPSAwLjA7CiAgICBkb3VibGUgbWF4X3JlbCA9IDAuMDsKICAgIGZvciAoc2l6ZV90IGkgPSAwdTsgaSA8IG47IGkrKykgewogICAgICAgIGNvbnN0IGRvdWJsZSBhYnNfZXJyID0gc3RkOjphYnMoKGRvdWJsZSlhY3R1YWxbaV0gLSBleHBlY3RlZFtpXSk7CiAgICAgICAgY29uc3QgZG91YmxlIHJlbF9lcnIgPSBhYnNfZXJyIC8gc3RkOjptYXgoMS4wZS04LCBzdGQ6OmFicygoZG91YmxlKWV4cGVjdGVkW2ldKSk7CiAgICAgICAgbWF4X2FicyA9IHN0ZDo6bWF4KG1heF9hYnMsIGFic19lcnIpOwogICAgICAgIG1heF9yZWwgPSBzdGQ6Om1heChtYXhfcmVsLCByZWxfZXJyKTsKICAgIH0KCiAgICBjdWRhRnJlZShkX29rKTsKICAgIGN1ZGFGcmVlKGRfb3V0cHV0KTsKICAgIGN1ZGFGcmVlKGRfc2NhbGUpOwogICAgY3VkYUZyZWUoZF9pbnB1dCk7CgogICAgY29uc3QgYm9vbCBwYXNzID0gbGF1bmNoX3N0YXR1cyA9PSBjdWRhU3VjY2VzcyAmJiBib2R5X29rID09IDF1ICYmCiAgICAgICAgICAgICAgICAgICAgICBtYXhfYWJzIDw9IDIuMGUtNCAmJiBtYXhfcmVsIDw9IDIuMGUtNDsKICAgIHN0ZDo6cHJpbnRmKCJxd2VuMzZfcm1zbm9ybV9ncHVfdGVzdDogJXMgbWF4X2Ficz0lLjhnIG1heF9yZWw9JS44Z1xuIiwKICAgICAgICAgICAgICAgIHBhc3MgPyAiUEFTUyIgOiAiRkFJTCIsIG1heF9hYnMsIG1heF9yZWwpOwogICAgcmV0dXJuIHBhc3MgPyAwIDogMTsKfQo=
+// GPU gate prepared for the Qwen3.6 RMSNorm client. It bypasses the full
+// daemon allocation footprint but uses the real registered WorkerBody table.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#include <cuda_runtime.h>
+
+#include "sop_registry.cuh"       // test harness may inspect private registry storage
+#include "tapid/registry.cuh"
+#include "tapid/worker_op.cuh"
+
+#include "qwen36_ids.cuh"
+#include "qwen36_profile.cuh"
+
+__global__ void RunRmsNorm(
+    const float* input, const float* scale, float* output,
+    uint32_t rows, uint32_t width, uint32_t* body_ok)
+{
+    tapid::WorkerBodyFn body = WorkerBodyFor(qwen36::RmsNorm);
+    if (body == nullptr) {
+        if (threadIdx.x == 0) *body_ok = 0u;
+        return;
+    }
+    tapid::TileCtx ctx{};
+    ctx.row_beg = 0u;
+    ctx.row_end = rows;
+    ctx.col_beg = 0u;
+    ctx.col_end = width;
+    ctx.K = width;
+    ctx.N = width;
+    ctx.in_stride = width;
+    ctx.out_stride = width;
+    ctx.weight_stride = width;
+    ctx.in_[0] = input;
+    ctx.wt_[0] = scale;
+    ctx.out_ = output;
+    ctx.n_in = 1u;
+    ctx.n_wt = 1u;
+    ctx.params.norm = NormParams{width, qwen36::kRmsNormEpsilon, 0u, 0u};
+    ctx.tl.linear_id = threadIdx.x;
+    ctx.tl.x = threadIdx.x;
+    ctx.tl.y = 0u;
+    ctx.tl.stride = blockDim.x;
+    const bool ok = body(ctx);
+    if (threadIdx.x == 0) *body_ok = ok ? 1u : 0u;
+}
+
+int main()
+{
+    int n_devices = 0;
+    if (cudaGetDeviceCount(&n_devices) != cudaSuccess || n_devices == 0) {
+        std::printf("qwen36_rmsnorm_gpu_test: SKIP (no CUDA device)\n");
+        return 0;
+    }
+    cudaSetDevice(0);
+    if (!tapid::InitRegistries()) {
+        std::fprintf(stderr, "InitRegistries failed\n");
+        return 1;
+    }
+
+    constexpr uint32_t kRows = 37u;
+    constexpr uint32_t kWidth = qwen36::kHiddenSize;
+    const size_t n = (size_t)kRows * kWidth;
+    std::vector<float> input(n), scale(kWidth), expected(n), actual(n);
+    for (uint32_t c = 0u; c < kWidth; c++) scale[c] = 0.75f + 0.5f * (float)c / kWidth;
+    for (uint32_t r = 0u; r < kRows; r++) {
+        double square_sum = 0.0;
+        for (uint32_t c = 0u; c < kWidth; c++) {
+            const float value = std::sin(0.013f * (float)(r + 1u)) +
+                                std::cos(0.0017f * (float)(c + 3u));
+            input[(size_t)r * kWidth + c] = value;
+            square_sum += (double)value * value;
+        }
+        const double inv_rms = 1.0 / std::sqrt(square_sum / kWidth + qwen36::kRmsNormEpsilon);
+        for (uint32_t c = 0u; c < kWidth; c++) {
+            expected[(size_t)r * kWidth + c] =
+                (float)(input[(size_t)r * kWidth + c] * inv_rms * scale[c]);
+        }
+    }
+
+    float *d_input = nullptr, *d_scale = nullptr, *d_output = nullptr;
+    uint32_t* d_ok = nullptr;
+    cudaMalloc(&d_input, n * sizeof(float));
+    cudaMalloc(&d_scale, kWidth * sizeof(float));
+    cudaMalloc(&d_output, n * sizeof(float));
+    cudaMalloc(&d_ok, sizeof(uint32_t));
+    cudaMemcpy(d_input, input.data(), n * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_scale, scale.data(), kWidth * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemset(d_output, 0, n * sizeof(float));
+    cudaMemset(d_ok, 0, sizeof(uint32_t));
+
+    RunRmsNorm<<<1, N_THREADS_PER_WORKER>>>(
+        d_input, d_scale, d_output, kRows, kWidth, d_ok);
+    const cudaError_t launch_status = cudaDeviceSynchronize();
+    uint32_t body_ok = 0u;
+    cudaMemcpy(&body_ok, d_ok, sizeof(uint32_t), cudaMemcpyDeviceToHost);
+    cudaMemcpy(actual.data(), d_output, n * sizeof(float), cudaMemcpyDeviceToHost);
+
+    double max_abs = 0.0;
+    double max_rel = 0.0;
+    for (size_t i = 0u; i < n; i++) {
+        const double abs_err = std::abs((double)actual[i] - expected[i]);
+        const double rel_err = abs_err / std::max(1.0e-8, std::abs((double)expected[i]));
+        max_abs = std::max(max_abs, abs_err);
+        max_rel = std::max(max_rel, rel_err);
+    }
+
+    cudaFree(d_ok);
+    cudaFree(d_output);
+    cudaFree(d_scale);
+    cudaFree(d_input);
+
+    const bool pass = launch_status == cudaSuccess && body_ok == 1u &&
+                      max_abs <= 2.0e-4 && max_rel <= 2.0e-4;
+    std::printf("qwen36_rmsnorm_gpu_test: %s max_abs=%.8g max_rel=%.8g\n",
+                pass ? "PASS" : "FAIL", max_abs, max_rel);
+    return pass ? 0 : 1;
+}

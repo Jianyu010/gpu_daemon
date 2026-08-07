@@ -1,1 +1,196 @@
-IiIiQ1BVLW9ubHkgZ2F0ZXMgZm9yIHRoZSBwaW5uZWQgUXdlbjMuNi0yN0IgcHJvZmlsZSBhbmQgUk1TTm9ybSBvcmFjbGUuIiIiCgpmcm9tIF9fZnV0dXJlX18gaW1wb3J0IGFubm90YXRpb25zCgppbXBvcnQgb3MKaW1wb3J0IHN5cwoKaW1wb3J0IG51bXB5IGFzIG5wCgpURVNUX0RJUiA9IG9zLnBhdGguZGlybmFtZShfX2ZpbGVfXykKc3lzLnBhdGguaW5zZXJ0KDAsIG9zLnBhdGguam9pbihURVNUX0RJUiwgIi4uIikpCnN5cy5wYXRoLmluc2VydCgwLCBvcy5wYXRoLmpvaW4oVEVTVF9ESVIsICIuLiIsICIuLiIsICJzY3JpcHRzIiwgInF3ZW4zNiIpKQoKZnJvbSBybXNub3JtX3JlZmVyZW5jZSBpbXBvcnQgcm1zbm9ybSAgIyBub3FhOiBFNDAyCmZyb20gdGFwaWQucXdlbjM2IGltcG9ydCBRd2VuMzZQcm9maWxlLCBwcmVfbm9ybV9kdW1wX25hbWUgICMgbm9xYTogRTQwMgpmcm9tIHRhcGlkLnR5cGVzIGltcG9ydCBXZWlnaHRSb2xlICAjIG5vcWE6IEU0MDIKCgpkZWYgcGlubmVkX2NvbmZpZygpIC0+IGRpY3Q6CiAgICBsYXllcl90eXBlcyA9IFsKICAgICAgICAiZnVsbF9hdHRlbnRpb24iIGlmIGkgJSA0ID09IDMgZWxzZSAibGluZWFyX2F0dGVudGlvbiIKICAgICAgICBmb3IgaSBpbiByYW5nZSg2NCkKICAgIF0KICAgIHJldHVybiB7CiAgICAgICAgImFyY2hpdGVjdHVyZXMiOiBbIlF3ZW4zXzVGb3JDb25kaXRpb25hbEdlbmVyYXRpb24iXSwKICAgICAgICAidGV4dF9jb25maWciOiB7CiAgICAgICAgICAgICJtb2RlbF90eXBlIjogInF3ZW4zXzVfdGV4dCIsCiAgICAgICAgICAgICJoaWRkZW5fc2l6ZSI6IDUxMjAsCiAgICAgICAgICAgICJpbnRlcm1lZGlhdGVfc2l6ZSI6IDE3NDA4LAogICAgICAgICAgICAibnVtX2hpZGRlbl9sYXllcnMiOiA2NCwKICAgICAgICAgICAgImhlYWRfZGltIjogMjU2LAogICAgICAgICAgICAicm1zX25vcm1fZXBzIjogMS4wZS02LAogICAgICAgICAgICAiZHR5cGUiOiAiYmZsb2F0MTYiLAogICAgICAgICAgICAibGF5ZXJfdHlwZXMiOiBsYXllcl90eXBlcywKICAgICAgICB9LAogICAgfQoKCmRlZiB0ZXN0X3Byb2ZpbGVfZmluZ2VycHJpbnQoKToKICAgIHByb2ZpbGUgPSBRd2VuMzZQcm9maWxlLmZyb21fY29uZmlnKHBpbm5lZF9jb25maWcoKSkKICAgIGFzc2VydCBwcm9maWxlLmhpZGRlbl9zaXplID09IDUxMjAKICAgIGFzc2VydCBwcm9maWxlLmludGVybWVkaWF0ZV9zaXplID09IDE3NDA4CiAgICBhc3NlcnQgcHJvZmlsZS5udW1faGlkZGVuX2xheWVycyA9PSA2NAogICAgYXNzZXJ0IHByb2ZpbGUuaGVhZF9kaW0gPT0gMjU2CiAgICBhc3NlcnQgcHJvZmlsZS50b3JjaF9kdHlwZSA9PSAiYmZsb2F0MTYiCiAgICBhc3NlcnQgcHJvZmlsZS5mdWxsX2F0dGVudGlvbl9sYXllcnMgPT0gdHVwbGUocmFuZ2UoMywgNjQsIDQpKQoKCmRlZiB0ZXN0X3Byb2ZpbGVfcmVqZWN0c193cm9uZ19tb2RlbF9zaGFwZSgpOgogICAgY29uZmlnID0gcGlubmVkX2NvbmZpZygpCiAgICBjb25maWdbInRleHRfY29uZmlnIl1bImhpZGRlbl9zaXplIl0gPSAyMDQ4CiAgICB0cnk6CiAgICAgICAgUXdlbjM2UHJvZmlsZS5mcm9tX2NvbmZpZyhjb25maWcpCiAgICBleGNlcHQgVmFsdWVFcnJvciBhcyBleGM6CiAgICAgICAgYXNzZXJ0ICJoaWRkZW5fc2l6ZT0yMDQ4IiBpbiBzdHIoZXhjKQogICAgZWxzZToKICAgICAgICByYWlzZSBBc3NlcnRpb25FcnJvcigid3JvbmcgaGlkZGVuIHNpemUgd2FzIGFjY2VwdGVkIikKCgpkZWYgdGVzdF9ub3JtX3RlbnNvcl9rZXlzX2FuZF9pbmRleF9iaW5kaW5nKCk6CiAgICBwcm9maWxlID0gUXdlbjM2UHJvZmlsZS5mcm9tX2NvbmZpZyhwaW5uZWRfY29uZmlnKCkpCiAgICBleHBlY3RlZCA9IHsKICAgICAgICAoV2VpZ2h0Um9sZS5JbnB1dE5vcm0sIDApOgogICAgICAgICAgICAibW9kZWwubGFuZ3VhZ2VfbW9kZWwubGF5ZXJzLjAuaW5wdXRfbGF5ZXJub3JtLndlaWdodCIsCiAgICAgICAgKFdlaWdodFJvbGUuUG9zdEF0dGVudGlvbk5vcm0sIDEyKToKICAgICAgICAgICAgIm1vZGVsLmxhbmd1YWdlX21vZGVsLmxheWVycy4xMi5wb3N0X2F0dGVudGlvbl9sYXllcm5vcm0ud2VpZ2h0IiwKICAgICAgICAoV2VpZ2h0Um9sZS5RdWVyeU5vcm0sIDMpOgogICAgICAgICAgICAibW9kZWwubGFuZ3VhZ2VfbW9kZWwubGF5ZXJzLjMuc2VsZl9hdHRuLnFfbm9ybS53ZWlnaHQiLAogICAgICAgIChXZWlnaHRSb2xlLktleU5vcm0sIDYzKToKICAgICAgICAgICAgIm1vZGVsLmxhbmd1YWdlX21vZGVsLmxheWVycy42My5zZWxmX2F0dG4ua19ub3JtLndlaWdodCIsCiAgICAgICAgKFdlaWdodFJvbGUuRmluYWxOb3JtLCBOb25lKTogIm1vZGVsLmxhbmd1YWdlX21vZGVsLm5vcm0ud2VpZ2h0IiwKICAgIH0KICAgIGluZGV4ID0geyJ3ZWlnaHRfbWFwIjoge2tleTogZiJzaGFyZC17aX0uc2FmZXRlbnNvcnMiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBmb3IgaSwga2V5IGluIGVudW1lcmF0ZShleHBlY3RlZC52YWx1ZXMoKSl9fQogICAgZm9yIChyb2xlLCBsYXllcl9pZHgpLCBrZXkgaW4gZXhwZWN0ZWQuaXRlbXMoKToKICAgICAgICBhc3NlcnQgcHJvZmlsZS5ub3JtX3RlbnNvcl9rZXkocm9sZSwgbGF5ZXJfaWR4KSA9PSBrZXkKICAgICAgICBiaW5kaW5nID0gcHJvZmlsZS5iaW5kX25vcm1fd2VpZ2h0KGluZGV4LCByb2xlLCBsYXllcl9pZHgpCiAgICAgICAgYXNzZXJ0IGJpbmRpbmcudGVuc29yX2tleSA9PSBrZXkKICAgICAgICBhc3NlcnQgYmluZGluZy5zaGFyZF9maWxlID09IGluZGV4WyJ3ZWlnaHRfbWFwIl1ba2V5XQoKCmRlZiB0ZXN0X3FrX25vcm1fcmVqZWN0c19saW5lYXJfYXR0ZW50aW9uX2xheWVyKCk6CiAgICBwcm9maWxlID0gUXdlbjM2UHJvZmlsZS5mcm9tX2NvbmZpZyhwaW5uZWRfY29uZmlnKCkpCiAgICB0cnk6CiAgICAgICAgcHJvZmlsZS5ub3JtX3RlbnNvcl9rZXkoV2VpZ2h0Um9sZS5RdWVyeU5vcm0sIDApCiAgICBleGNlcHQgVmFsdWVFcnJvciBhcyBleGM6CiAgICAgICAgYXNzZXJ0ICJmdWxsLWF0dGVudGlvbiIgaW4gc3RyKGV4YykKICAgIGVsc2U6CiAgICAgICAgcmFpc2UgQXNzZXJ0aW9uRXJyb3IoInFfbm9ybSB3YXMgYWNjZXB0ZWQgb24gYSBsaW5lYXItYXR0ZW50aW9uIGxheWVyIikKCgpkZWYgdGVzdF9mcm96ZW5fZHVtcF9uYW1lKCk6CiAgICBhc3NlcnQgcHJlX25vcm1fZHVtcF9uYW1lKDcpID09ICJsYXllci43LnByZV9ub3JtX291dCIKCgpkZWYgdGVzdF9ybXNub3JtX29yYWNsZV81MTIwX3dpZHRoKCk6CiAgICBybmcgPSBucC5yYW5kb20uZGVmYXVsdF9ybmcoMjAyNjA4MDUpCiAgICB2YWx1ZXMgPSBybmcubm9ybWFsKDAuMCwgMC41LCBzaXplPSgzLCA1MTIwKSkuYXN0eXBlKG5wLmZsb2F0MzIpCiAgICBzY2FsZSA9IG5wLmxpbnNwYWNlKDAuNSwgMS41LCA1MTIwLCBkdHlwZT1ucC5mbG9hdDMyKQogICAgb3V0cHV0ID0gcm1zbm9ybSh2YWx1ZXMsIHNjYWxlLCBlcHNpbG9uPTEuMGUtNikKICAgIGV4cGVjdGVkID0gKAogICAgICAgIHZhbHVlcwogICAgICAgIC8gbnAuc3FydChucC5tZWFuKHZhbHVlcy5hc3R5cGUobnAuZmxvYXQ2NCkgKiogMiwgYXhpcz0tMSwga2VlcGRpbXM9VHJ1ZSkgKyAxLjBlLTYpCiAgICAgICAgKiBzY2FsZQogICAgKS5hc3R5cGUobnAuZmxvYXQzMikKICAgIGFzc2VydCBvdXRwdXQuc2hhcGUgPT0gKDMsIDUxMjApCiAgICBhc3NlcnQgb3V0cHV0LmR0eXBlID09IG5wLmZsb2F0MzIKICAgIGFzc2VydCBucC5hcnJheV9lcXVhbChvdXRwdXQsIGV4cGVjdGVkKQoKCmRlZiB0ZXN0X3Byb2ZpbGVfcmVqZWN0c193cm9uZ19kdHlwZSgpOgogICAgY29uZmlnID0gcGlubmVkX2NvbmZpZygpCiAgICBjb25maWdbInRleHRfY29uZmlnIl1bImR0eXBlIl0gPSAiZmxvYXQzMiIKICAgIHRyeToKICAgICAgICBRd2VuMzZQcm9maWxlLmZyb21fY29uZmlnKGNvbmZpZykKICAgIGV4Y2VwdCBWYWx1ZUVycm9yIGFzIGV4YzoKICAgICAgICBhc3NlcnQgInRvcmNoX2R0eXBlIiBpbiBzdHIoZXhjKQogICAgZWxzZToKICAgICAgICByYWlzZSBBc3NlcnRpb25FcnJvcigiZmxvYXQzMiBkdHlwZSB3YXMgYWNjZXB0ZWQiKQoKCmRlZiB0ZXN0X3Byb2ZpbGVfcmVqZWN0c191bmtub3duX2xheWVyX3R5cGUoKToKICAgIGNvbmZpZyA9IHBpbm5lZF9jb25maWcoKQogICAgY29uZmlnWyJ0ZXh0X2NvbmZpZyJdWyJsYXllcl90eXBlcyJdWzBdID0gInVuc3VwcG9ydGVkX2F0dGVudGlvbiIKICAgIHRyeToKICAgICAgICBRd2VuMzZQcm9maWxlLmZyb21fY29uZmlnKGNvbmZpZykKICAgIGV4Y2VwdCBWYWx1ZUVycm9yIGFzIGV4YzoKICAgICAgICBhc3NlcnQgImxheWVyX3R5cGVzIiBpbiBzdHIoZXhjKQogICAgZWxzZToKICAgICAgICByYWlzZSBBc3NlcnRpb25FcnJvcigidW5zdXBwb3J0ZWQgbGF5ZXIgdHlwZSB3YXMgYWNjZXB0ZWQiKQoKCmRlZiB0ZXN0X3Byb2ZpbGVfcmVqZWN0c193cm9uZ19mdWxsX2F0dGVudGlvbl9wb3NpdGlvbigpOgogICAgY29uZmlnID0gcGlubmVkX2NvbmZpZygpCiAgICAjIE1vdmUgdGhlIGZ1bGwtYXR0ZW50aW9uIG1hcmtlciBhdCBpbmRleCAzIHRvIGluZGV4IDA7IHRoaXMgYnJlYWtzIHRoZQogICAgIyBpICUgNCA9PSAzIHBhdHRlcm4gdGhhdCBpcyBwYXJ0IG9mIHRoZSBwaW5uZWQgZmluZ2VycHJpbnQuCiAgICBjb25maWdbInRleHRfY29uZmlnIl1bImxheWVyX3R5cGVzIl1bM10gPSAibGluZWFyX2F0dGVudGlvbiIKICAgIGNvbmZpZ1sidGV4dF9jb25maWciXVsibGF5ZXJfdHlwZXMiXVswXSA9ICJmdWxsX2F0dGVudGlvbiIKICAgIHRyeToKICAgICAgICBRd2VuMzZQcm9maWxlLmZyb21fY29uZmlnKGNvbmZpZykKICAgIGV4Y2VwdCBWYWx1ZUVycm9yIGFzIGV4YzoKICAgICAgICBhc3NlcnQgImxheWVyX3R5cGVzIiBpbiBzdHIoZXhjKSBvciAiZnVsbF9hdHRlbnRpb25fbGF5ZXJzIiBpbiBzdHIoZXhjKQogICAgZWxzZToKICAgICAgICByYWlzZSBBc3NlcnRpb25FcnJvcigid3JvbmcgZnVsbC1hdHRlbnRpb24gcG9zaXRpb24gd2FzIGFjY2VwdGVkIikKCgpkZWYgdGVzdF9ybXNub3JtX29yYWNsZV9tYXRjaGVzX3B5dG9yY2hfY3B1KCk6CiAgICBpbXBvcnQgdG9yY2gKCiAgICBybmcgPSBucC5yYW5kb20uZGVmYXVsdF9ybmcoMzYxMjcpCiAgICB2YWx1ZXMgPSBybmcubm9ybWFsKDAuMCwgMC43NSwgc2l6ZT0oNSwgNTEyMCkpLmFzdHlwZShucC5mbG9hdDMyKQogICAgc2NhbGUgPSBybmcudW5pZm9ybSgwLjUsIDEuNSwgc2l6ZT0oNTEyMCwpKS5hc3R5cGUobnAuZmxvYXQzMikKICAgIGFjdHVhbCA9IHJtc25vcm0odmFsdWVzLCBzY2FsZSwgZXBzaWxvbj0xLjBlLTYpCiAgICBleHBlY3RlZCA9IHRvcmNoLm5uLmZ1bmN0aW9uYWwucm1zX25vcm0oCiAgICAgICAgdG9yY2guZnJvbV9udW1weSh2YWx1ZXMpLAogICAgICAgICg1MTIwLCksCiAgICAgICAgdG9yY2guZnJvbV9udW1weShzY2FsZSksCiAgICAgICAgMS4wZS02LAogICAgKS5udW1weSgpCiAgICBucC50ZXN0aW5nLmFzc2VydF9hbGxjbG9zZShhY3R1YWwsIGV4cGVjdGVkLCBydG9sPTIuMGUtNiwgYXRvbD01LjBlLTcpCgoKZGVmIHRlc3Rfcm1zbm9ybV93YXJwX2xhbmVfY292ZXJhZ2VfZm9yX25vbl8zMl9tdWx0aXBsZV93aWR0aCgpOgogICAgIiIiQ29kZXggY29ycmVjdGlvbiBvZiBHTE0tRklORElORy1QMi0wMDEuCgogICAgRm9yIGVhY2ggd2lkdGggTiBpbiAxLi4yNTcsIHNpbXVsYXRlIHRoZSBsYW5lIHN0cmlkZSBwYXR0ZXJuCiAgICBgY29sID0gbGFuZTsgY29sIDwgTjsgY29sICs9IDMyYCBmb3IgbGFuZXMgMC4uMzEgYW5kIGNvbmZpcm0gZXZlcnkgaW5kZXgKICAgIGluIFswLCBOKSBpcyBjb3ZlcmVkIGV4YWN0bHkgb25jZS4gVGhpcyBwcm92ZXMgdGhlIGFic2VuY2Ugb2YgYW4KICAgIGluY29ycmVjdCBOICUgd2FycFNpemUgPT0gMCBndWFyZCBpcyBzYWZlIGZvciBhbnkgcG9zaXRpdmUgd2lkdGguCiAgICAiIiIKICAgIGZvciB3aWR0aCBpbiByYW5nZSgxLCAyNTgpOgogICAgICAgIGNvdmVyZWQgPSBzZXQoKQogICAgICAgIGZvciBsYW5lIGluIHJhbmdlKDMyKToKICAgICAgICAgICAgY29sID0gbGFuZQogICAgICAgICAgICB3aGlsZSBjb2wgPCB3aWR0aDoKICAgICAgICAgICAgICAgIGFzc2VydCBjb2wgbm90IGluIGNvdmVyZWQsIGYid2lkdGg9e3dpZHRofTogY29sPXtjb2x9IGNvdmVyZWQgdHdpY2UiCiAgICAgICAgICAgICAgICBjb3ZlcmVkLmFkZChjb2wpCiAgICAgICAgICAgICAgICBjb2wgKz0gMzIKICAgICAgICBhc3NlcnQgbGVuKGNvdmVyZWQpID09IHdpZHRoLCAoCiAgICAgICAgICAgIGYid2lkdGg9e3dpZHRofTogY292ZXJlZCB7bGVuKGNvdmVyZWQpfSAhPSB7d2lkdGh9IgogICAgICAgICkKCgppZiBfX25hbWVfXyA9PSAiX19tYWluX18iOgogICAgdGVzdHMgPSBbdmFsdWUgZm9yIG5hbWUsIHZhbHVlIGluIHNvcnRlZChnbG9iYWxzKCkuaXRlbXMoKSkKICAgICAgICAgICAgIGlmIG5hbWUuc3RhcnRzd2l0aCgidGVzdF8iKV0KICAgIGZhaWx1cmVzID0gMAogICAgZm9yIHRlc3QgaW4gdGVzdHM6CiAgICAgICAgdHJ5OgogICAgICAgICAgICB0ZXN0KCkKICAgICAgICAgICAgcHJpbnQoZiJQQVNTIHt0ZXN0Ll9fbmFtZV9ffSIpCiAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbiBhcyBleGM6ICAjIG5vcWE6IEJMRTAwMQogICAgICAgICAgICBmYWlsdXJlcyArPSAxCiAgICAgICAgICAgIHByaW50KGYiRkFJTCB7dGVzdC5fX25hbWVfX306IHtleGN9IikKICAgIHByaW50KGYiXG57bGVuKHRlc3RzKSAtIGZhaWx1cmVzfS97bGVuKHRlc3RzKX0gcGFzc2VkIikKICAgIHJhaXNlIFN5c3RlbUV4aXQoMSBpZiBmYWlsdXJlcyBlbHNlIDApCg==
+"""CPU-only gates for the pinned Qwen3.6-27B profile and RMSNorm oracle."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import numpy as np
+
+TEST_DIR = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(TEST_DIR, ".."))
+sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "scripts", "qwen36"))
+
+from rmsnorm_reference import rmsnorm  # noqa: E402
+from tapid.qwen36 import Qwen36Profile, pre_norm_dump_name  # noqa: E402
+from tapid.types import WeightRole  # noqa: E402
+
+
+def pinned_config() -> dict:
+    layer_types = [
+        "full_attention" if i % 4 == 3 else "linear_attention"
+        for i in range(64)
+    ]
+    return {
+        "architectures": ["Qwen3_5ForConditionalGeneration"],
+        "text_config": {
+            "model_type": "qwen3_5_text",
+            "hidden_size": 5120,
+            "intermediate_size": 17408,
+            "num_hidden_layers": 64,
+            "head_dim": 256,
+            "rms_norm_eps": 1.0e-6,
+            "dtype": "bfloat16",
+            "layer_types": layer_types,
+        },
+    }
+
+
+def test_profile_fingerprint():
+    profile = Qwen36Profile.from_config(pinned_config())
+    assert profile.hidden_size == 5120
+    assert profile.intermediate_size == 17408
+    assert profile.num_hidden_layers == 64
+    assert profile.head_dim == 256
+    assert profile.torch_dtype == "bfloat16"
+    assert profile.full_attention_layers == tuple(range(3, 64, 4))
+
+
+def test_profile_rejects_wrong_model_shape():
+    config = pinned_config()
+    config["text_config"]["hidden_size"] = 2048
+    try:
+        Qwen36Profile.from_config(config)
+    except ValueError as exc:
+        assert "hidden_size=2048" in str(exc)
+    else:
+        raise AssertionError("wrong hidden size was accepted")
+
+
+def test_norm_tensor_keys_and_index_binding():
+    profile = Qwen36Profile.from_config(pinned_config())
+    expected = {
+        (WeightRole.InputNorm, 0):
+            "model.language_model.layers.0.input_layernorm.weight",
+        (WeightRole.PostAttentionNorm, 12):
+            "model.language_model.layers.12.post_attention_layernorm.weight",
+        (WeightRole.QueryNorm, 3):
+            "model.language_model.layers.3.self_attn.q_norm.weight",
+        (WeightRole.KeyNorm, 63):
+            "model.language_model.layers.63.self_attn.k_norm.weight",
+        (WeightRole.FinalNorm, None): "model.language_model.norm.weight",
+    }
+    index = {"weight_map": {key: f"shard-{i}.safetensors"
+                            for i, key in enumerate(expected.values())}}
+    for (role, layer_idx), key in expected.items():
+        assert profile.norm_tensor_key(role, layer_idx) == key
+        binding = profile.bind_norm_weight(index, role, layer_idx)
+        assert binding.tensor_key == key
+        assert binding.shard_file == index["weight_map"][key]
+
+
+def test_qk_norm_rejects_linear_attention_layer():
+    profile = Qwen36Profile.from_config(pinned_config())
+    try:
+        profile.norm_tensor_key(WeightRole.QueryNorm, 0)
+    except ValueError as exc:
+        assert "full-attention" in str(exc)
+    else:
+        raise AssertionError("q_norm was accepted on a linear-attention layer")
+
+
+def test_frozen_dump_name():
+    assert pre_norm_dump_name(7) == "layer.7.pre_norm_out"
+
+
+def test_rmsnorm_oracle_5120_width():
+    rng = np.random.default_rng(20260805)
+    values = rng.normal(0.0, 0.5, size=(3, 5120)).astype(np.float32)
+    scale = np.linspace(0.5, 1.5, 5120, dtype=np.float32)
+    output = rmsnorm(values, scale, epsilon=1.0e-6)
+    expected = (
+        values
+        / np.sqrt(np.mean(values.astype(np.float64) ** 2, axis=-1, keepdims=True) + 1.0e-6)
+        * scale
+    ).astype(np.float32)
+    assert output.shape == (3, 5120)
+    assert output.dtype == np.float32
+    assert np.array_equal(output, expected)
+
+
+def test_profile_rejects_wrong_dtype():
+    config = pinned_config()
+    config["text_config"]["dtype"] = "float32"
+    try:
+        Qwen36Profile.from_config(config)
+    except ValueError as exc:
+        assert "torch_dtype" in str(exc)
+    else:
+        raise AssertionError("float32 dtype was accepted")
+
+
+def test_profile_rejects_unknown_layer_type():
+    config = pinned_config()
+    config["text_config"]["layer_types"][0] = "unsupported_attention"
+    try:
+        Qwen36Profile.from_config(config)
+    except ValueError as exc:
+        assert "layer_types" in str(exc)
+    else:
+        raise AssertionError("unsupported layer type was accepted")
+
+
+def test_profile_rejects_wrong_full_attention_position():
+    config = pinned_config()
+    # Move the full-attention marker at index 3 to index 0; this breaks the
+    # i % 4 == 3 pattern that is part of the pinned fingerprint.
+    config["text_config"]["layer_types"][3] = "linear_attention"
+    config["text_config"]["layer_types"][0] = "full_attention"
+    try:
+        Qwen36Profile.from_config(config)
+    except ValueError as exc:
+        assert "layer_types" in str(exc) or "full_attention_layers" in str(exc)
+    else:
+        raise AssertionError("wrong full-attention position was accepted")
+
+
+def test_rmsnorm_oracle_matches_pytorch_cpu():
+    import torch
+
+    rng = np.random.default_rng(36127)
+    values = rng.normal(0.0, 0.75, size=(5, 5120)).astype(np.float32)
+    scale = rng.uniform(0.5, 1.5, size=(5120,)).astype(np.float32)
+    actual = rmsnorm(values, scale, epsilon=1.0e-6)
+    expected = torch.nn.functional.rms_norm(
+        torch.from_numpy(values),
+        (5120,),
+        torch.from_numpy(scale),
+        1.0e-6,
+    ).numpy()
+    np.testing.assert_allclose(actual, expected, rtol=2.0e-6, atol=5.0e-7)
+
+
+def test_rmsnorm_warp_lane_coverage_for_non_32_multiple_width():
+    """Codex correction of GLM-FINDING-P2-001.
+
+    For each width N in 1..257, simulate the lane stride pattern
+    `col = lane; col < N; col += 32` for lanes 0..31 and confirm every index
+    in [0, N) is covered exactly once. This proves the absence of an
+    incorrect N % warpSize == 0 guard is safe for any positive width.
+    """
+    for width in range(1, 258):
+        covered = set()
+        for lane in range(32):
+            col = lane
+            while col < width:
+                assert col not in covered, f"width={width}: col={col} covered twice"
+                covered.add(col)
+                col += 32
+        assert len(covered) == width, (
+            f"width={width}: covered {len(covered)} != {width}"
+        )
+
+
+if __name__ == "__main__":
+    tests = [value for name, value in sorted(globals().items())
+             if name.startswith("test_")]
+    failures = 0
+    for test in tests:
+        try:
+            test()
+            print(f"PASS {test.__name__}")
+        except Exception as exc:  # noqa: BLE001
+            failures += 1
+            print(f"FAIL {test.__name__}: {exc}")
+    print(f"\n{len(tests) - failures}/{len(tests)} passed")
+    raise SystemExit(1 if failures else 0)
