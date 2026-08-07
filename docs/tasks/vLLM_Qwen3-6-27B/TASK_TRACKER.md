@@ -80,11 +80,11 @@ Status legend: 🟥 not started · 🟧 dev-done untested · 🟩 done · ⏸️
 | ID | Task | Status | Depends on | Done when |
 | --- | --- | :---: | --- | --- |
 | **B1** | `RmsNorm` body + golden diff vs PyTorch | 🟧 | — (day 1, blocks A) | `rmsnorm.tapidgold` passes on GPU at atol=rtol=1e-4 |
-| **B2** | **DenseWeight v1** — real tensor upload path (supersedes "hard-coded stub"): WeightRef → slot table → plan (256B-align/F32 checks) → HBM arena → Job stamp | 🟧 | **B6** (golden path: independent; real-model path: B2) | `ctx.weight(0)` returns a real tensor on device (CPU reg/plan gate green; GPU upload unverified) |
 | **B3** | `DenseGemm` — descriptor-driven, generalize `expert_ffn.cu` | 🟥 | **golden path: — (independent of B2)**; real-model path: B2 | `dense_gemm.tapidgold` passes |
 | **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | **golden path: — (independent of B2)**; real-model path: B2 | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
 | **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | ⏸️ | **golden path: issue #68 (Lead L0) only**; real-model path: B2 | `down_accum.tapidgold` passes, incl. overwrite-bug case |
 | **B6** | `Mlp` branch SOP (norm + gate/up + down, one SOP) | ⏸️ | B3,B4,B5; **B2 validation rides here** | registers; `dump_config` lists it; hand to A for A8 |
+| **B2** | **DenseWeight v1** — real tensor upload path (supersedes "hard-coded stub"): WeightRef → slot table → plan (256B-align/F32 checks) → HBM arena → Job stamp | 🟧 | **B6** (golden path: independent; real-model path: B2) | `ctx.weight(0)` returns a real tensor on device (CPU reg/plan gate green; GPU upload unverified) |
 
 Gating dependencies I do NOT own but must track:
 
