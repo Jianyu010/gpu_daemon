@@ -545,13 +545,14 @@ Two things to know before writing the scan body:
 
 ## 12. Status of this document
 
-**Verified:** golden generation and the full Python suite (55 tests) pass
-locally, including byte-reproducibility of every case and of the GDN capture.
-Both CUDA targets compile clean in `nvidia/cuda:12.3.1-devel-ubuntu22.04`
-(nvcc 12.3, `-arch=sm_80 -rdc=true`); `--list` and the no-GPU skip paths run.
+**Verified on the node.** Both loops are green on GPU: `kdev.sh` passes every
+wired kernel, `sdev.sh` passes all four SOP cases. This doc is a procedure, not
+a proposal.
 
-**Not verified: nothing in §8 has run on a GPU.** The four `sdev.sh` cases need
-4 GPUs. Same for the `kdev.sh` fix described below.
+Also verified off-node: golden generation and the full Python suite (55 tests),
+including byte-reproducibility of every case and of the GDN capture; both CUDA
+targets compile clean in `nvidia/cuda:12.3.1-devel-ubuntu22.04` (nvcc 12.3,
+`-arch=sm_80 -rdc=true`).
 
 Resolved since the first draft:
 
@@ -562,9 +563,10 @@ Resolved since the first draft:
 - `kdev.sh` used to report **every** kernel as `got 0, want <golden>`. It
   reserved the whole 48 KB shared-memory cap, so the launch was rejected and the
   kernel never ran — and nothing checked `cudaGetLastError()`, so the zeroed
-  output went straight to the diff. Fixed: the runner now reserves what the
-  persistent launch reserves, checks the launch, and counts blocks that reached
-  the body. If you see all-zero output again, it will now say why.
+  output went straight to the diff. Fixed and **confirmed green on GPU**: the
+  runner now reserves what the persistent launch reserves, checks the launch,
+  and counts blocks that reached the body. If you see all-zero output again, it
+  will say why.
 - `down_accum`'s committed golden was missing the `residual` tensor its own
   `kKernels[]` row binds. Regenerated. (`GoldenCase::at` **aborts** on a missing
   tensor, so that would have been a hard crash the day #68 landed.)
