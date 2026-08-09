@@ -104,18 +104,13 @@ DeviceAgent::~DeviceAgent()
     CUDA_CHECK(cudaFree(d_wsb_));
     CUDA_CHECK(cudaFree(d_sbws_));
 
-    cudaPointerAttributes attr;
-    err = cudaPointerGetAttributes(&attr, d_matrices_);
-    printf("[Host] d_matrices_=%p attributes: type=%d device=%d (error: %s)\n",
-           d_matrices_, attr.type, attr.device, cudaGetErrorString(err));
-    cudaGetLastError();
-
-    printf("[Host] attempting cudaFree...\n");
-    cudaFree(d_matrices_);
-    printf("[Host] d_matrices_ freed\n");
-    free(h_matrices_);
-
-    printf("[Host] h_matrices_ freed\n");
+    // Free the weight pool ONLY if we own it. A pool bound in from vLLM or a
+    // user PyTorch script belongs to that client and outlives this agent.
+    if (owns_matrices_ && d_matrices_ != nullptr) {
+        cudaFree(d_matrices_);
+        printf("[Host] owned expert pool freed\n");
+    }
+    d_matrices_ = nullptr;
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {
         CUDA_CHECK(cudaFree(d_sb_container_[i]));
     }
@@ -599,32 +594,27 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] terminal sidecar arenas set\n");
 
-    // create expert map
+    // Create the expert map and publish it UNBOUND. The daemon does not own or
+    // synthesize weight contents: the pool arrives from whoever really owns it
+    // (vLLM, a user PyTorch script, an HF loader, SyntheticExpertPool in tests)
+    // via BindExpertPool, which may be called before or after LaunchAll.
+    //
+    // ids[] must be poisoned rather than left zero — a zeroed map matches
+    // expert_id 0 and ResolveExpertWeightById would return a head into a null
+    // base.
     cudaMalloc(&d_expMapLocal_, sizeof(ExpertMapLocal));
-    printf("[DeviceMemAlloc] expert map set\n");
-
-    // create huge expert buffer. 
-    CreateExperts();
-    printf("[DeviceMemAlloc] host expert matrices generated\n");
-    CUDA_CHECK(cudaMalloc(&d_matrices_, MATRIX_BYTES * N_LOCAL_EXPERT_PER_DEVICE));
-    printf("[DeviceMemAlloc] device matrices pointer allocated on GPU\n");
-    CUDA_CHECK(cudaMemcpy(d_matrices_, h_matrices_, N_LOCAL_EXPERT_PER_DEVICE * MATRIX_BYTES, cudaMemcpyHostToDevice));
-    printf("[DeviceMemAlloc] matrices moved to GPU\n");
-    
-    // copy expert map info to device
-    ExpertMapLocal h_expMapLocal{};
-    h_expMapLocal.matrices = d_matrices_;
-    // Issue #71: the weight pool's storage dtype, stated rather than assumed. CreateExperts()
-    // synthesises FP32 matrices; when the HF loader owns this pool it passes TensorDesc.dtype
-    // through here and every weight address computation downstream follows automatically.
-    h_expMapLocal.dtype = DType::F32;
-    for (int i = 0; i < N_LOCAL_EXPERT_PER_DEVICE; i++) {
-        h_expMapLocal.ids[i] = h_expert_ids_[i];
-        h_expMapLocal.offsets[i] = h_expert_offsets_[i];
+    {
+        ExpertMapLocal h_unbound{};
+        h_unbound.matrices = nullptr;
+        h_unbound.dtype    = DType::F32;
+        for (int i = 0; i < (int)N_LOCAL_EXPERT_PER_DEVICE; i++) {
+            h_unbound.ids[i]     = EXPERT_ID_UNBOUND;
+            h_unbound.offsets[i] = 0u;
+        }
+        CUDA_CHECK(cudaMemcpy(d_expMapLocal_, &h_unbound, sizeof(ExpertMapLocal),
+                              cudaMemcpyHostToDevice));
     }
-    
-    CUDA_CHECK(cudaMemcpy(d_expMapLocal_, &h_expMapLocal, sizeof(ExpertMapLocal), cudaMemcpyHostToDevice));
-    printf("[DeviceMemAlloc] expert map copied to device\n");
+    printf("[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)\n");
 
     // create per-worker job queues
     {
@@ -1107,20 +1097,56 @@ void DeviceAgent::StopAllThreads() {
     }
 }
 
-void DeviceAgent::CreateExperts()
+bool DeviceAgent::BindExpertPool(void* base, const uint32_t* ids,
+                                 const uint32_t* offsets_elems, uint32_t n,
+                                 DType dtype, bool take_ownership)
 {
-    h_matrices_ =  new float[N_LOCAL_EXPERT_PER_DEVICE * EXPERT_DIM_0 * EXPERT_DIM_1]();
-    fprintf(stderr, "Generating dummy expert contents on Host...\n");
-    for (size_t i = 0; i < N_LOCAL_EXPERT_PER_DEVICE; i++) {
-        size_t matrix_offset = i * EXPERT_DIM_0 * EXPERT_DIM_1;
-        uint32_t expert_id = logical_id_ * N_LOCAL_EXPERT_PER_DEVICE + i;
-        float expert_value = static_cast<float>(expert_id);
-        for (size_t j = 0; j < EXPERT_DIM_0 * EXPERT_DIM_1; j++) {
-            h_matrices_[matrix_offset + j] = expert_value;
-        }
-        h_expert_ids_[i] = expert_id;
-        h_expert_offsets_[i] = matrix_offset;
+    if (base == nullptr || ids == nullptr || offsets_elems == nullptr) {
+        fprintf(stderr, "[gpu%d] BindExpertPool: null base/ids/offsets\n", gpu_);
+        return false;
     }
+    if (n == 0u || n > (uint32_t)N_LOCAL_EXPERT_PER_DEVICE) {
+        fprintf(stderr, "[gpu%d] BindExpertPool: %u experts out of range (1..%zu)\n",
+                gpu_, n, N_LOCAL_EXPERT_PER_DEVICE);
+        return false;
+    }
+    if (d_expMapLocal_ == nullptr) {
+        fprintf(stderr, "[gpu%d] BindExpertPool: called before device memory allocation\n", gpu_);
+        return false;
+    }
+
+    ExpertMapLocal h_eml{};
+    h_eml.matrices = static_cast<float*>(base);
+    h_eml.dtype    = dtype;
+    for (uint32_t i = 0; i < n; i++) {
+        h_eml.ids[i]     = ids[i];
+        h_eml.offsets[i] = offsets_elems[i];
+    }
+    // Tail slots stay poisoned so a short bind cannot alias expert 0.
+    for (uint32_t i = n; i < (uint32_t)N_LOCAL_EXPERT_PER_DEVICE; i++) {
+        h_eml.ids[i]     = EXPERT_ID_UNBOUND;
+        h_eml.offsets[i] = 0u;
+    }
+
+    // One memcpy into device GLOBAL memory. ResolveExpertWeightById dereferences
+    // d_config.local_eml on every job, so a live daemon picks this up on the next
+    // job with no relaunch. Callers rebinding a running daemon must quiesce first
+    // (HostScheduler::BindExpertPool does).
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    CUDA_CHECK(cudaMemcpy(d_expMapLocal_, &h_eml, sizeof(ExpertMapLocal),
+                          cudaMemcpyHostToDevice));
+
+    // Release a pool we previously owned; never free a client's memory.
+    if (owns_matrices_ && d_matrices_ != nullptr && d_matrices_ != h_eml.matrices) {
+        cudaFree(d_matrices_);
+    }
+    d_matrices_        = h_eml.matrices;
+    owns_matrices_     = take_ownership;
+    expert_pool_bound_ = true;
+
+    printf("[gpu%d] expert pool bound: base=%p n=%u dtype=%u owned=%d\n",
+           gpu_, base, n, (unsigned)dtype, (int)take_ownership);
+    return true;
 }
 
 

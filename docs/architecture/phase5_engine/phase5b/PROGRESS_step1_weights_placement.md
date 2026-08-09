@@ -69,6 +69,19 @@ work into frontend items F1-F8 and core items B1-B11; none of those are landed.
       roles replace expert-base plus fixed-stride pointer manufacture.
 - [ ] B10: isolate `CreateExperts`/`ExpertMapLocal` as an explicit synthetic
       compatibility store; production manifest mode never consults it.
+  - 2026-08-09, branch `dummy_components_removal`: **first half landed.**
+    `CreateExperts()` is gone from `DeviceAgent`; the generator now lives in
+    `SyntheticExpertPool` (`include/synthetic_expert_pool.cuh`) and enters
+    through `DeviceAgent::BindExpertPool` — the same door a real client uses.
+    `HostScheduler::Initialize(..., synthetic_experts=false)` is the default, so
+    production no longer allocates the legacy 16 GiB/GPU arena (§10's
+    "avoid allocating both" constraint is satisfied for the legacy side).
+    `ExpertMapLocal` publishes UNBOUND with `ids[]=EXPERT_ID_UNBOUND`.
+    Contents are bit-identical to the old generator, so existing oracles hold.
+  - Still open for B10: the `WeightStoreKind` split itself (`Manifest` store,
+    `dump_config` naming the active store) and making production paths stop
+    reading `ExpertMapLocal`. `ResolveWeight(WeightRef)` remains the stub at
+    `data_substrate.cuh:386` — the dense path has no resolver yet.
 - [ ] B11: preserve checkpoint-native BF16/output-major/stacked layouts;
       prohibit implicit loader-wide FP32 conversion or transpose.
 

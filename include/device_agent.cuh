@@ -149,6 +149,26 @@ public:
     void SetXportDirect(uint32_t val);   // arm test DirectWriteIntent proposal (propose_transport)
     void TriggerGranterTest();           // post reverse-order layer requests (per-layer serving)
 #endif
+    // Bind an externally-produced expert weight pool (vLLM, a user PyTorch
+    // script, an HF loader, or SyntheticExpertPool in tests). This is the ONLY
+    // way weights enter the daemon — TAPID never synthesizes contents.
+    //
+    // Callable before OR after LaunchAll(): ResolveExpertWeightById re-reads
+    // ExpertMapLocal from global memory on every job, so a rebind is one
+    // cudaMemcpy and needs no kernel relaunch. Callers that rebind a LIVE
+    // daemon should go through HostScheduler::BindExpertPool, which quiesces
+    // admission first so no in-flight job reads a half-swapped map.
+    //
+    //   base           device pointer to the weight pool
+    //   ids            n expert ids owned by this device
+    //   offsets_elems  per-expert offset from base, in ELEMENTS (not bytes)
+    //   dtype          storage dtype of the pool
+    //   take_ownership true only if TAPID should cudaFree(base) at teardown.
+    //                  Leave false for client-owned memory.
+    bool BindExpertPool(void* base, const uint32_t* ids, const uint32_t* offsets_elems,
+                        uint32_t n, DType dtype, bool take_ownership = false);
+    bool IsExpertPoolBound() const { return expert_pool_bound_; }
+
     ExpertMapLocal*   GetDeviceEML()          const { return d_expMapLocal_; }
     float*            GetExpertMatricesBase() const { return d_matrices_; }
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
@@ -190,7 +210,6 @@ private:
 
     bool DeviceMemAlloc();
 
-    void CreateExperts();
     void DrainTokenQueue();
     void MonitorAndMoveDataToHost();
     void MoveDataToHost(float* src, size_t buf_size, uint64_t request_id,
@@ -260,13 +279,13 @@ private:
 
     ExpertMapLocal* d_expMapLocal_;
 
-    float* d_matrices_;
+    // Currently bound weight-pool base. Freed at teardown ONLY when
+    // owns_matrices_ — a client-supplied pool belongs to the client.
+    float* d_matrices_{nullptr};
+    bool   owns_matrices_{false};
+    bool   expert_pool_bound_{false};
     float* d_inBuf_[N_TERMINAL];                   // cached slice ptrs into d_term_in_arena_  (debug)
     float* d_outBuf_[N_TERMINAL];                  // cached slice ptrs into d_term_out_arena_ (debug)
-
-    int32_t h_expert_ids_[N_LOCAL_EXPERT_PER_DEVICE];
-    size_t h_expert_offsets_[N_LOCAL_EXPERT_PER_DEVICE];
-    float* h_matrices_;
 
     JobQueue** d_jq_;
     PromotionQueue** d_pq_;

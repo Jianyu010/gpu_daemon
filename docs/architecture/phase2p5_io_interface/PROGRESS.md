@@ -73,6 +73,11 @@ and moving self-test/probe behavior out of the production entry point.
   - Activates legacy loop: auto-incrementing `request_id`, `TEST_INPUT_VALUE` data, `expert_hint=1`
   - Calls `SubmitToken` internally (exercises full new path)
 - [ ] Gate `StartSelfTest()` behind an explicit env flag or move it to a dedicated harness
+  - 2026-08-09: still open by decision. `build/tapid_test` is now explicitly the
+    self-test binary (`Initialize(..., synthetic_experts=true)` + `StartSelfTest()`);
+    `build/tapid` is the production daemon and starts neither. The synthetic
+    *weight* generator did move off the production path — see the OVERVIEW
+    addendum on `BindExpertPool` / `SyntheticExpertPool`.
 - [ ] Self-test should fetch generated request IDs or avoid storing unconsumed results
 
 ### Wiring in `main.cu`

@@ -7,6 +7,7 @@
 // Self-test path: StartSelfTest() spawns a producer thread that calls SubmitToken with
 // TEST_INPUT_VALUE data, exercising the full new path. CompareResults is a test utility.
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -361,6 +362,21 @@ void HostScheduler::SubmitToken(uint64_t request_id, const float* data,
                                 size_t n_elements, uint32_t expert_hint,
                                 uint32_t n_rows)
 {
+    // Warn ONCE if work arrives before anyone bound a weight pool. Without this
+    // the only signal is the device-side "expert %u not found" printf, which
+    // JobDecoder emits per job — a firehose that buries the actual cause.
+    // Deliberately not a rejection: an unfed daemon stays runnable.
+    // The relaxed load short-circuits before IsExpertPoolBound() walks the agent
+    // array, so the steady-state cost is one atomic read.
+    static std::atomic<bool> unbound_warned{false};
+    if (!unbound_warned.load(std::memory_order_relaxed) && !IsExpertPoolBound() &&
+        !unbound_warned.exchange(true, std::memory_order_relaxed)) {
+        fprintf(stderr,
+                "[Scheduler] WARNING: token submitted while the expert weight pool is "
+                "UNBOUND. Jobs will fail weight resolution until a client calls "
+                "BindExpertPool (or set TAPID_SYNTHETIC_EXPERTS=1 for a synthetic pool).\n");
+    }
+
     {
         std::unique_lock<std::mutex> admission_lock(admission_mutex_);
         admission_cv_.wait(admission_lock, [this] {

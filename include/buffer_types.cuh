@@ -753,6 +753,12 @@ struct ExpertLocationMap {
     ExpertLocationEntry entries[MAX_LAYERS * MAX_EXPERTS_PER_LAYER];
 };
 
+// Poison value for ExpertMapLocal.ids[] on an UNBOUND pool. Zero-init is NOT
+// safe here: a zeroed map matches expert_id 0 and ResolveExpertWeightById hands
+// back a head into whatever `matrices` points at. Every id slot must hold this
+// until a client binds a real pool through DeviceAgent::BindExpertPool.
+static const uint32_t EXPERT_ID_UNBOUND = 0xFFFFFFFFu;
+
 struct ExpertMapLocal {
     float* matrices;
     uint32_t ids[N_LOCAL_EXPERT_PER_DEVICE];
