@@ -82,4 +82,4 @@ __device__ bool RmsNormBody(tapid::TileCtx& ctx)
 REGISTER_WORKER_OP(qwen27b_rmsnorm,
                    qwen27b::op::RmsNorm,
                    RmsNormBody,
-                   qwen27b::RmsNorm);
+                   qwen27b::desc::RmsNorm);
