@@ -202,11 +202,21 @@ def build_gdn_scan_case(d: Mapping) -> Dict[str, torch.Tensor]:
     def i32(x: int) -> torch.Tensor:
         return torch.tensor(int(x), dtype=torch.int32)
 
+    nk = int(gdn.num_k_heads)
+    nv = int(gdn.num_v_heads)
+    dk = int(gdn.head_k_dim)
+    dv = int(gdn.head_v_dim)
+    dim_tail = torch.tensor([float(nk), float(dk), float(nv), float(dv)],
+                            dtype=torch.float32).unsqueeze(0).expand(rows, 4)
+
     return {
         # raw operands, as the module's own scan received them
         "q": q, "k": k, "v": v, "g": g, "beta": beta,
-        # packed forms that fit MAX_JOB_INPUTS = 2
-        "qkv_packed": torch.cat([q, k, v], dim=-1).contiguous(),
+        # Packed form for the GdnScan pipeline body:
+        #   in(0) = [q | k | v | g | beta | NK | DK | NV | DV]
+        # The tail carries all dimensions so the kernel works with any tier.
+        "qkv_packed": torch.cat([q, k, v, g, beta, dim_tail], dim=-1).contiguous(),
+        # g_beta kept as separate raw operands for debugging
         "g_beta": torch.cat([g, beta], dim=-1).contiguous(),
         # the scan output, pre-norm
         "expected": expected,

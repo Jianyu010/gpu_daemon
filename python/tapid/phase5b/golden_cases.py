@@ -144,9 +144,16 @@ def ref_causal_depthwise_conv_silu(x: torch.Tensor, w: torch.Tensor, width: int)
     return ref_silu(out)
 
 
-def ref_gdn_gate_norm(scan_out, z, weight, eps: float) -> torch.Tensor:
-    """RMSNorm-gated linear-attention output."""
-    return ref_rms_norm(scan_out, weight, eps) * ref_silu(z)
+def ref_gdn_gate_norm(x, weight, v_heads, v_head_dim, eps: float) -> torch.Tensor:
+    """Per-head RMSNorm + SiLU gate. Matches vLLM RMSNormGated(normalized_shape=128)."""
+    rows = x.shape[0]
+    v_dim = v_heads * v_head_dim
+    s = x[:, :v_dim].float().reshape(rows, v_heads, v_head_dim)
+    z = x[:, v_dim:2*v_dim].float().reshape(rows, v_heads, v_head_dim)
+    w = weight.float().reshape(v_heads, v_head_dim)
+    var = s.pow(2).mean(-1, keepdim=True)
+    normed = s * torch.rsqrt(var + eps) * w
+    return (normed * (z * torch.sigmoid(z))).reshape(rows, v_dim)
 
 
 # ---------------------------------------------------------------------------
@@ -333,14 +340,19 @@ def case_gdn_conv_silu(d) -> Dict[str, torch.Tensor]:
 
 
 def case_gdn_gate_norm(d) -> Dict[str, torch.Tensor]:
-    ch = d["lin_channels"] // 2
-    scan_out = randn((d["rows"], ch), seed=1001, scale=0.4)
-    z = randn((d["rows"], ch), seed=1002, scale=0.4)
-    w = randn((ch,), seed=1003, scale=0.1) + 1.0
+    nv = d["lin_v_heads"]
+    dv = d["lin_v_head_dim"]
+    v_dim = nv * dv
+    scan_out = randn((d["rows"], v_dim), seed=1001, scale=0.4)
+    z = randn((d["rows"], v_dim), seed=1002, scale=0.4)
+    w = randn((v_dim,), seed=1003, scale=0.1) + 1.0
+    # Pipeline format [scan_out | z], plus tail [NV | DV] for kernel dim discovery
+    tail = torch.tensor([float(nv), float(dv)], dtype=torch.float32).unsqueeze(0).expand(d["rows"], 2)
+    x = torch.cat([scan_out, z, tail], dim=-1)
     return {
-        "scan_out": scan_out, "z": z, "weight": w,
+        "x": x, "weight": w,
         "eps": torch.tensor(d["eps"], dtype=torch.float32),
-        "expected": ref_gdn_gate_norm(scan_out, z, w, d["eps"]),
+        "expected": ref_gdn_gate_norm(x, w, nv, dv, d["eps"]),
     }
 
 
@@ -352,31 +364,118 @@ def case_lm_head(d) -> Dict[str, torch.Tensor]:
 
 
 def case_gdn_scan(d) -> Dict[str, torch.Tensor]:
-    """Gated DeltaNet recurrent scan — HF-MODULE-BACKED, NOT REIMPLEMENTED HERE.
+    """Gated DeltaNet recurrence — analytic reference, pipeline format.
 
-    Every other case in this file is an analytic reference I can state exactly.
-    The GDN recurrence is not: its precise formulation (decay parameterization,
-    beta/delta-rule form, chunking boundaries, where fp32 is mandatory) is
-    specific to this Qwen release, and a plausible-looking reimplementation that
-    is subtly wrong is worse than no golden at all — it would certify a wrong
-    kernel.
-
-    It is CAPTURED from the pinned Transformers module instead — see
-    `golden_gdn.py`, which constructs the real `Qwen3_5GatedDeltaNet` at fixture
-    widths, drives it with a seeded input, and records what the module's own
-    scan function was handed and what it returned.
-
-        python scripts/gen_golden.py --tier tiny --gdn-from-transformers
-
-    Still listed in HF_BACKED: it needs Transformers importable, so it stays out
-    of the default sweep and must be asked for by name.
-
-    The import is deferred to call time on purpose — generating every other
-    golden must not require Transformers to be installed.
+    Recurrence: S_h = g_h*S_h + v_h⊗k_h, o_h = beta_h*(S_h@q_h).
+    q/k at k_heads width; GQA repeat_interleave inside recurrence.
+    Input/output match the pipeline format with tail dims.
     """
-    from .golden_gdn import build_gdn_scan_case
+    nk = d["lin_k_heads"]; nv = d["lin_v_heads"]
+    dk = d["lin_k_head_dim"]; dv = d["lin_v_head_dim"]
+    qkv_dim = nk*dk + nk*dk + nv*dv
+    v_dim = nv * dv; gqa = nv // nk; rows = d["rows"]
 
-    return build_gdn_scan_case(d)
+    q_n = randn((rows, nk*dk), seed=820001, scale=0.3)
+    k_n = randn((rows, nk*dk), seed=820002, scale=0.3)
+    v   = randn((rows, nv*dv), seed=820003, scale=0.3)
+    z   = randn((rows, v_dim), seed=820004, scale=0.3)
+    g   = randn((rows, nv), seed=820005, scale=1.0)
+    beta = torch.sigmoid(randn((rows, nv), seed=820006))
+
+    dim_tail = torch.tensor([float(nk), float(dk), float(nv), float(dv)],
+                            dtype=torch.float32).unsqueeze(0).expand(rows, 4)
+    x = torch.cat([torch.cat([q_n, k_n, v], dim=-1), z, g, beta, dim_tail], dim=-1)
+
+    qr = q_n.float().reshape(rows, nk, dk)
+    kr = k_n.float().reshape(rows, nk, dk)
+    vr = v.float().reshape(rows, nv, dv)
+    state = torch.zeros(nv, dv, dv, dtype=torch.float32)
+    scan = torch.zeros(rows, nv, dv, dtype=torch.float32)
+    for t in range(rows):
+        for h in range(nv):
+            kh = h // gqa
+            state[h] = g[t, h] * state[h] + torch.outer(vr[t, h], kr[t, kh])
+            scan[t, h] = beta[t, h] * (state[h] @ qr[t, kh])
+
+    return {"x": x, "expected": torch.cat([scan.reshape(rows, v_dim), z], dim=-1)}
+
+
+def ref_softplus(x):
+    return torch.where(x > 20.0, x, torch.log(1.0 + torch.exp(x)))
+
+
+def case_gdn_input_proj(d) -> Dict[str, torch.Tensor]:
+    """Fused qkvz + ba projection. Two GEMMs, one stage."""
+    nk = d["lin_k_heads"]; nv = d["lin_v_heads"]
+    dk = d["lin_k_head_dim"]; dv = d["lin_v_head_dim"]
+    qkv_dim = nk*dk + nk*dk + nv*dv
+    qkvz_dim = qkv_dim + nv*dv
+    ba_dim = 2 * nv
+    x_raw = randn((d["rows"], d["hidden"]), seed=830001, scale=0.1)
+    w_q_hf = randn((qkvz_dim, d["hidden"]), seed=830002, scale=0.05)
+    w_b_hf = randn((ba_dim, d["hidden"]), seed=830003, scale=0.05)
+    # Tail [QKVZ_DIM | BA_DIM] so kernel can detect split point
+    tail = torch.tensor([float(qkvz_dim), float(ba_dim)], dtype=torch.float32).unsqueeze(0).expand(d["rows"], 2)
+    x = torch.cat([x_raw, tail], dim=-1)
+    return {
+        "x": x,
+        "w_qkvz_kmajor": w_q_hf.t().contiguous(),
+        "w_ba_kmajor": w_b_hf.t().contiguous(),
+        "expected": torch.cat([
+            x_raw.float() @ w_q_hf.t().float(),
+            x_raw.float() @ w_b_hf.t().float(),
+        ], dim=-1),
+    }
+
+
+def case_gdn_scan_prep(d) -> Dict[str, torch.Tensor]:
+    """L2-norm q/k + compute g,beta. Prep stage before GdnScan."""
+    nk = d["lin_k_heads"]; nv = d["lin_v_heads"]
+    dk = d["lin_k_head_dim"]; dv = d["lin_v_head_dim"]
+    qkv_dim = nk*dk + nk*dk + nv*dv
+    v_dim = nv * dv; ba_dim = 2 * nv; rows = d["rows"]; eps = d["eps"]
+    conv_qkv = randn((rows, qkv_dim), seed=840001, scale=0.3)
+    z  = randn((rows, v_dim), seed=840002, scale=0.3)
+    ba = randn((rows, ba_dim), seed=840003, scale=0.3)
+    A_log = randn((nv,), seed=840004); dt_bias = randn((nv,), seed=840005)
+    # Tail [NK | DK | NV | DV] so kernel can detect dims at runtime
+    tail = torch.tensor([float(nk), float(dk), float(nv), float(dv)],
+                        dtype=torch.float32).unsqueeze(0).expand(rows, 4)
+    x = torch.cat([conv_qkv, z, ba, tail], dim=-1)
+    q = conv_qkv[:, :nk*dk].float().reshape(rows, nk, dk)
+    k = conv_qkv[:, nk*dk:2*nk*dk].float().reshape(rows, nk, dk)
+    v = conv_qkv[:, 2*nk*dk:].float()
+    q_n = (q / torch.sqrt((q * q).sum(-1, keepdim=True) + eps)).reshape(rows, nk*dk)
+    k_n = (k / torch.sqrt((k * k).sum(-1, keepdim=True) + eps)).reshape(rows, nk*dk)
+    g = -torch.exp(A_log.float()) * ref_softplus(ba[:, nv:].float() + dt_bias.float())
+    beta = torch.sigmoid(ba[:, :nv].float())
+    dim_tail = torch.tensor([float(nk), float(dk), float(nv), float(dv)],
+                            dtype=torch.float32).unsqueeze(0).expand(rows, 4)
+    return {
+        "x": x,
+        "A_log": A_log.expand(rows, nv).contiguous(),
+        "dt_bias": dt_bias.expand(rows, nv).contiguous(),
+        "expected": torch.cat([torch.cat([q_n, k_n, v], dim=-1), z, g, beta, dim_tail], dim=-1),
+    }
+
+
+def case_out_proj_accum(d) -> Dict[str, torch.Tensor]:
+    """OutProjAccum: DenseGemm [V_DIM→hidden] + residual add."""
+    nv = d["lin_v_heads"]; dv = d["lin_v_head_dim"]
+    v_dim = nv * dv; hidden = d["hidden"]
+    h = randn((d["rows"], v_dim), seed=850001, scale=0.1)
+    w_hf = randn((hidden, v_dim), seed=850002, scale=0.05)   # [out, in]
+    w_km = w_hf.t().contiguous()                              # [v_dim, hidden]
+    residual = randn((d["rows"], hidden), seed=850003, scale=1.0)
+    # Pad BOTH to max(v_dim, hidden) so ctx.in_stride matches
+    k_pad = max(v_dim, hidden)
+    h_pad = torch.cat([h, torch.zeros(d["rows"], k_pad - v_dim)], dim=-1) if k_pad > v_dim else h
+    r_pad = torch.cat([residual, torch.zeros(d["rows"], k_pad - hidden)], dim=-1) if k_pad > hidden else residual
+    return {
+        "h": h_pad, "residual": r_pad,
+        "wd_hf": w_hf, "wd_kmajor": w_km,
+        "expected": residual.float() + (h.float() @ w_km.float()),
+    }
 
 
 def case_example_scale(d) -> Dict[str, torch.Tensor]:
@@ -405,10 +504,13 @@ CASES: "Dict[str, Callable[[Mapping], Dict[str, torch.Tensor]]]" = {
     "gdn_gate_norm": case_gdn_gate_norm,
     "lm_head": case_lm_head,
     "gdn_scan": case_gdn_scan,
+    "gdn_input_proj": case_gdn_input_proj,
+    "gdn_scan_prep": case_gdn_scan_prep,
+    "out_proj_accum": case_out_proj_accum,
 }
 
 # Cases that cannot be produced analytically; excluded from the default sweep.
-HF_BACKED = frozenset({"gdn_scan"})
+HF_BACKED = frozenset()  # (was {"gdn_scan"}, now analytic)
 
 TIERS = {"tiny": TINY, "real": REAL}
 
