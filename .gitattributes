@@ -1,0 +1,15 @@
+# Line-ending policy. A Windows checkout was silently converting shell scripts
+# to CRLF, which broke the #!/usr/bin/env bash shebang inside Linux containers
+# (the kernel saw `bash\r` and could not find it). These rules pin LF for the
+# file types that matter for the build/run path, and mark golden vectors as
+# binary so they are never normalized (normalization would corrupt them).
+
+*.sh         text eol=lf
+*.py         text eol=lf
+*.cu         text eol=lf
+*.cuh        text eol=lf
+*.cpp        text eol=lf
+*.h          text eol=lf
+*.hpp        text eol=lf
+Makefile     text eol=lf
+*.tapidgold  binary

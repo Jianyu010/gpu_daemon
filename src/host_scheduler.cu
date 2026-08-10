@@ -238,7 +238,7 @@ bool HostScheduler::InstallDenseWeights(
 
     // Host-only validation remains retryable: no persistent state transition
     // occurs until every logical-device projection has validated.
-    for (uint32_t i = 0u; i < (uint32_t)N_DEVICES; i++) {
+    for (uint32_t i = 0u; i < (uint32_t)MAX_DEVICES; i++) {
         tapid::DenseWeightPlan plan;
         std::string local_error;
         if (!tapid::BuildDenseWeightPlan(set, i, plan, &local_error)) {
@@ -260,7 +260,7 @@ bool HostScheduler::InstallDenseWeights(
     // Once device mutation begins, a CUDA failure may leave some devices
     // half-installed. The runtime must restart; we record Poisoned so further
     // attempts on this scheduler are rejected.
-    for (uint32_t i = 0u; i < (uint32_t)N_DEVICES; i++) {
+    for (uint32_t i = 0u; i < (uint32_t)MAX_DEVICES; i++) {
         if (!agents_[i]) {
             dense_load_state_.store(kDenseLoadStatePoisoned,
                                     std::memory_order_release);
@@ -284,7 +284,7 @@ bool HostScheduler::InstallDenseWeights(
     // so set_program can safely publish a program that observes the new
     // arena/table/pool. Every CUDA return is checked; on failure the
     // scheduler is Poisoned before the gate releases.
-    for (uint32_t i = 0u; i < (uint32_t)N_DEVICES; i++) {
+    for (uint32_t i = 0u; i < (uint32_t)MAX_DEVICES; i++) {
         if (agents_[i]) {
             cudaError_t status = cudaSetDevice(gpu_ids_[i]);
             if (status != cudaSuccess) {

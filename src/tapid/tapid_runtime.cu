@@ -193,7 +193,7 @@ ModelHandle TapidRuntime::load_model(const ModelManifest& manifest, std::chrono:
     // may validate concurrently, but only one can win TryBeginModelLoad below.
     const bool has_dense_weights = manifest.dense_weights.n_tensors != 0u;
     if (has_dense_weights) {
-        for (uint32_t device = 0u; device < (uint32_t)N_DEVICES; device++) {
+        for (uint32_t device = 0u; device < (uint32_t)MAX_DEVICES; device++) {
             DenseWeightPlan plan;
             std::string validation_error;
             if (!BuildDenseWeightPlan(
