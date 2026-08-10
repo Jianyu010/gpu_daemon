@@ -10,6 +10,31 @@
 
 ## 0. Change log
 
+- **2026-08-10** — completed **B3 (`DenseGemm`)** and **B5 (`DownAccum`)** kernel bodies.
+  Both are drop-in TUs under `tests/qwen27b_ops/` (`dense_gemm_workerop.cu`,
+  `down_accum_workerop.cu`) that include only public `tapid/*.cuh` headers + the frozen
+  contract header — verified by `bash tests/sdk_boundary_lint.sh --extra-dropin-dir
+  tests/qwen27b_ops` (OK). The `qwen27b_kernel_test.cu` `kKernels[]` rows for both are
+  uncommented (binding `x`/`w_kmajor`/`expected` for B3; `h`/`residual`/`wd_kmajor`/
+  `expected` for B5). Both bodies are the standard 128×128-block / 8×8-per-thread /
+  BK=16 shared-memory K-blocking GEMM (mirroring the in-tree GEMM and the shipped FFN
+  Down body, which cannot be `#include`d from a drop-in TU).
+  **B5 residual stride subtlety:** the residual `ctx.in(1)` is indexed with stride
+  `ctx.N` (output width = residual's row width), **NOT** `ctx.in_stride` (which is `K`,
+  the inner dim of `in(0)=h`). This is the first 2-input body in the port, so it is the
+  first place the two strides diverge. Verified by a numpy tiling simulation: correct
+  stride → `max_abs 2.4e-7` vs golden (PASS); wrong stride (K) → `max_abs 5.1` (would
+  FAIL, and is a *distinct* failure from the overwrite-bug the runner diagnoses, so it
+  would be silent). B5 epilogue ASSIGNS `out = acc + in(1)` (never `+=`, per contract §5);
+  the runner's `sink_initial` preseed of `d_out` is a no-op under an assigning body.
+  **Goldens:** regenerated the stale `dense_gemm.tapidgold` (committed size 169693 vs
+  fresh 169137 — it was unreadable) and `down_accum.tapidgold`; both parse and the embedded
+  `expected` matches torch's `x@w_kmajor` (B3, 0e+0) and `residual + h@wd_kmajor` (B5, 0e+0).
+  **B3/B5 are dev-done-untested** — no nvcc/GPU locally; GPU verification deferred to the
+  server (`./scripts/kdev.sh dense_gemm` / `./scripts/kdev.sh down_accum`). Also noted:
+  `rmsnorm_workerop.cu` (B1) references `qwen27b::RmsNorm` in its `REGISTER_WORKER_OP` 4th
+  arg, but the contract header defines it as `qwen27b::desc::RmsNorm` — B1's TU will not
+  compile as-is (separate B1 fix needed before its GPU run).
 - **2026-08-07 (3rd)** — synced **PR #77** (upstream `f5f1d5fd`) into the fork: kdev.sh
   all-zeros-bug fix (dynamic smem > sm_80 49152B limit → launch fail → memset-zero
   output → false FAIL; now `kDefaultSmemBytes = EXPERT_FFN_MAX_SMEM_BYTES` + preflight +
@@ -89,9 +114,9 @@ Status legend: 🟥 not started · 🟧 dev-done untested · 🟩 done · ⏸️
 | ID | Task | Status | Depends on | Done when |
 | --- | --- | :---: | --- | --- |
 | **B1** | `RmsNorm` body + golden diff vs PyTorch | 🟧 | — (day 1, blocks A) | `rmsnorm.tapidgold` passes on GPU at atol=rtol=1e-4 |
-| **B3** | `DenseGemm` — descriptor-driven, generalize `expert_ffn.cu` | 🟥 | — (golden harness only) | `dense_gemm.tapidgold` passes |
+| **B3** | `DenseGemm` — descriptor-driven runtime-dim GEMM | 🟧 | — (golden harness only) | `dense_gemm.tapidgold` passes (body in `tests/qwen27b_ops/dense_gemm_workerop.cu`; kKernels row uncommented; GPU run pending) |
 | **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | — (golden harness only) | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
-| **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add) | 🟥 | — (golden harness only; #68 FIXED in PR #77) | `down_accum.tapidgold` passes, incl. overwrite-bug case |
+| **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add, stride `ctx.N`) | 🟧 | — (golden harness only; #68 FIXED in PR #77) | `down_accum.tapidgold` passes, incl. overwrite-bug case (body in `tests/qwen27b_ops/down_accum_workerop.cu`; kKernels row uncommented; GPU run pending) |
 | **B6** | `Mlp` branch SOP (norm + gate/up + down, one SOP) | ⏸️ | B3,B4,B5; **B2 validation rides here** | registers; `dump_config` lists it; hand to A for A8 |
 | **B2** | **DenseWeight v1** — real tensor upload path (supersedes "hard-coded stub"): WeightRef → slot table → plan (256B-align/F32 checks) → HBM arena → Job stamp | 🟧 | **B6** (validation rides here; golden path independent) | `ctx.weight(0)` returns a real tensor on device (CPU reg/plan gate green; GPU upload unverified) |
 
@@ -109,27 +134,39 @@ Gating dependencies I do NOT own but must track:
 ## 5. Overall progress
 
 ```
-Intern B (mine):   B1 ▓▓▓▓▓▓░░░░  ~45%  (B1/B2/B4 dev-done-untested; B3/B6 pending; B5 unblocked)
+Intern B (mine):   B1 ▓▓▓▓▓▓▓▓░░  ~65%  (B1/B2/B3/B4/B5 dev-done-untested; B6 pending; GPU runs pending)
                    Kernel-first strategy: B1/B3/B4/B5 golden PASS are INDEPENDENT of B2
                    (kernel TUs compile on upstream core only; verified 2026-08-07).
                    B2 GPU validation is deferred to ride with B6 (scheduler integration).
 Gating (Lead/upstream):  L0/L1/#70/PR75  100% landed  (#68 FIXED in PR #77)
-Week-1 goal:       1 layer E2E    ~10%  (needs B2/B3/B5/B6 + A6-A8)
+Week-1 goal:       1 layer E2E    ~15%  (needs B6 + A6-A8; all kernels now dev-done)
 ```
 
 **My-track status after DenseWeight v1 merge + kernel-first strategy (2026-08-07):**
 - **B1** (RmsNorm): body written + fork-synced; PyTorch golden cross-checked (max_abs 4.768e-7); **GPU run blocked** (no nvcc/GPU locally).
 - **B2** (DenseWeight v1): vertical slice merged into fork — `WeightRef`→`DenseWeightSlotIndex`→`BuildDenseWeightPlan`→HBM arena→Job stamp; role rides `KernelParams::norm.reserved0` (byte 4 stays `dtype_code`). CPU registration/plan gate + python ABI tests green; **GPU upload/launch unverified — validation deferred to ride with B6 (scheduler integration)**. Kernel TUs (B1/B3/B4/B5) do NOT depend on it (verified against upstream core 2026-08-07).
 - **B4** (GateUpSwiGLU): **PR #75 already wired the golden** to the shipped `GateUpSwiGLUBody` (now BF16-capable). Just run `./scripts/kdev.sh gateup_swiglu` on the node. Body exists, golden exists — dev-done-untested.
-- **B3**: not started. `DenseGemm` may be partly covered by reusing the expert FFN's descriptor-driven GEMM, but the op id (65) golden is still unwired. Golden path independent of B2.
-- **B5**: golden path no longer blocked — issue #68 is FIXED (upstream `348e688`, in PR #77; JobIssuer stamps the SOP source as `in[1]` for bodies declaring `n_inputs=2`). Golden harness only; real-model integration rides B6 (no separate B2 dependency).
+- **B3** (DenseGemm): **body written** (`tests/qwen27b_ops/dense_gemm_workerop.cu`) — 128×128/8×8/BK=16 shared-mem K-blocking GEMM, K-major weight, pure-assign epilogue. `kKernels` row uncommented. Boundary lint OK. Golden regenerated (was stale/unreadable). numpy tiling sim → `max_abs 4.5e-8` vs golden (PASS). **GPU run pending** (no nvcc locally).
+- **B5** (DownAccum): **body written** (`tests/qwen27b_ops/down_accum_workerop.cu`) — same GEMM + residual-add epilogue reading `ctx.in(1)` with stride `ctx.N` (NOT `ctx.in_stride=K` — the first 2-input body, so the first place the strides diverge; wrong stride → silent `max_abs 5.1` failure distinct from the overwrite-bug). `kKernels` row uncommented. Boundary lint OK. Golden current. numpy tiling sim → `max_abs 2.4e-7` vs golden (PASS). **GPU run pending**.
 - **B6**: blocked on B3/B4/B5; **B2 GPU validation rides here** (first scheduler-integrated path that exercises the upload stream / slot table / job stamp).
 
 **PR strategy (kernel-first):** I will PR the kernels (B1 → B3 → B4 → B5) to `Jianyu010/gpu_daemon` **without any core-header changes** — each kernel TU compiles on the upstream core only (`tapid/worker_op.cuh` + `models/qwen27b_contract.cuh`, both present upstream). The core DenseWeight modifications stay on my fork and are PRed **separately, only after all kernels land** — keeping the kernel PRs clean of ABI/dependency churn for reviewers (Lead / Track A). The golden harness `tests/qwen27b_kernel_test.cu` + `scripts/kdev.sh` + golden files ride with the kernel PRs (they are fork-new, upstream does not have them, and they depend only on the public SDK surface).
 
 Caveat — honest boundary:
-- B1/B4 GPU golden PASS are **not** verified on this machine (no nvcc, no GPU).
-- What IS verified locally: PyTorch golden generation works; `ref_rms_norm` ==
+- B1/B3/B4/B5 GPU golden PASS are **not** verified on this machine (no nvcc, no GPU).
+  All four are dev-done-untested locally and deferred to the GPU server.
+- What IS verified locally for B3/B5 (2026-08-10): goldens regenerate + parse;
+  embedded `expected` matches torch reference (`x@w_kmajor` B3, `residual+h@wd_kmajor`
+  B5, both max_abs 0); a numpy tiling simulation of the exact kernel logic (128×128
+  blocks, 8×8/thread, BK=16, K-major W, row/col guards, residual stride N) produces
+  `max_abs 4.5e-8` (B3) / `2.4e-7` (B5) vs the golden — both PASS at atol=1e-4; the
+  wrong-residual-stride variant produces `max_abs 5.1` (would FAIL, silently).
+  Boundary lint passes (TUs are public-header-only).
+- **B1 caveat (found 2026-08-10):** `rmsnorm_workerop.cu`'s `REGISTER_WORKER_OP` 4th
+  arg references `qwen27b::RmsNorm`, but the contract header defines the descriptor as
+  `qwen27b::desc::RmsNorm`. B1's TU will not compile until fixed (same one-line change
+  pattern B3/B5 use). Separate B1 fix needed before its GPU run.
+- What IS verified locally for B1: PyTorch golden generation works; `ref_rms_norm` ==
   `torch.nn.functional.rms_norm` (max_abs 0) and == main CPU oracle (max_abs 4.768e-7).
 - PR #75's changes (including the L1 config, WorkerOP table cap, BF16 FFN) are
   reported GPU-verified green on an A100 by the upstream PR, but I have not
@@ -150,11 +187,11 @@ flowchart LR
     I70["#70 worker_op.cuh<br/>+&lt;cstdio&gt;<br/>DONE (PR#75)"]:::done
     PR75["PR#75 multi-dtype<br/>void* TileCtx + BF16 FFN<br/>+ gateup golden DONE"]:::done
 
-    B1["B1 RmsNorm<br/>body+golden, GPU-blocked"]:::dev
+    B1["B1 RmsNorm<br/>body+golden, GPU-blocked<br/>(desc-ref fix needed)"]:::dev
     B2["B2 DenseWeight v1<br/>slot table + HBM arena<br/>merged, GPU-unverified"]:::dev
-    B3["B3 DenseGemm<br/>descriptor-driven"]:::todo
+    B3["B3 DenseGemm<br/>body+golden, GPU-pending"]:::dev
     B4["B4 GateUpSwiGLU<br/>golden wired by PR#75<br/>run kdev.sh"]:::dev
-    B5["B5 DownAccum<br/>down+residual"]:::wait
+    B5["B5 DownAccum<br/>body+golden, GPU-pending"]:::dev
     B6["B6 Mlp SOP<br/>norm+gate/up+down"]:::wait
 
     A8["A8 layer integration<br/>feed→run→gather<br/>(Track A)"]:::wait
