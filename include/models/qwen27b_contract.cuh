@@ -129,6 +129,8 @@ inline constexpr FuncType AttnOutGate     = (FuncType)72;  // swish output gate
 inline constexpr FuncType GdnConvSiLU     = (FuncType)73;  // causal depthwise conv1d w=4 + SiLU
 inline constexpr FuncType GdnScan         = (FuncType)74;  // chunked recurrent scan, fp32
 inline constexpr FuncType GdnGateNorm     = (FuncType)75;  // RMSNorm-gated output
+inline constexpr FuncType GdnInputProj    = (FuncType)76;  // fused qkvz+ba projection
+inline constexpr FuncType GdnScanPrep     = (FuncType)77;  // L2 norm + g/beta prep (runs before scan)
 
 // Harness template only — not part of the model. Keep it registered so
 // `kdev.sh example_scale` proves the toolchain on a fresh checkout.
@@ -246,14 +248,37 @@ inline constexpr tapid::KernelDescriptor AttnOutGate{
 inline constexpr tapid::KernelDescriptor GdnConvSiLU{
     1u, 1u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity};
 
-// Gated DeltaNet scan. Effectively single-tile; accumulates in fp32.
-// Weights: A_log [48], dt_bias [48].
-inline constexpr tapid::KernelDescriptor GdnScan{
-    1u, 2u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity};
+// Fused qkvz+ba projection (RMSNorm output → qkv+z+ba, one stage).
+// 1 input (RMSNorm output), 2 weights:
+//   weight(0): w_qkvz_kmajor [hidden, QKVZ_DIM]  (real: [5120,16384])
+//   weight(1): w_ba_kmajor   [hidden, BA_DIM]    (real: [5120,96])
+// Output: [qkv(QKV_DIM=10240) | z(V_DIM=6144) | ba(2*NV=96)] = 16480 cols.
+// QKVZ_DIM = kLinQkvDim + kLinVDim = 10240+6144 = 16384.
+inline constexpr tapid::KernelDescriptor GdnInputProj{
+    1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
 
-// RMSNorm-gated linear-attention output: (scan_out, z gate) -> RowStripe.
+// Scan preparation: L2-norm q/k (k_heads-wide) + compute g,beta from ba + A_log + dt_bias.
+// Input:  [conv_qkv(QKV_DIM) | z(V_DIM) | ba(2*NV)]  (16480 cols)
+// Weights: wt(0)=A_log[NV], wt(1)=dt_bias[NV]
+// Output: [qkv_normed(QKV_DIM) | z(V_DIM) | g(NV) | beta(NV) | NK | DK | NV | DV]
+//         real: 10240 + 6144 + 48 + 48 + 4 = 16484 < TOKEN_COL_CAP=17408
+// Tail dims let GdnScan read head dimensions at runtime (any tier).
+// FullBarrier: the scan that follows is sequential over all rows.
+inline constexpr tapid::KernelDescriptor GdnScanPrep{
+    1u, 2u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike};
+
+// Gated DeltaNet recurrence.  fp32 mandatory.  No weights — g,beta and dimensions
+// are embedded in the data by GdnScanPrep.
+// Input:  [qkv_normed(QKV_DIM) | z(V_DIM) | g(NV) | beta(NV) | NK | DK | NV | DV]
+//         reads NK,DK,NV,DV from tail cols K-4..K-1
+// Output: [scan_out(NV*DV) | z(NV*DV)] (passes z through)
+inline constexpr tapid::KernelDescriptor GdnScan{
+    1u, 0u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike};
+
+// RMSNorm-gated output. Single input [scan_out(V_DIM) | z(V_DIM)]; weight [V_DIM].
+// Per-head RMS over DV=128 elements matching vLLM RMSNormGated(normalized_shape=128).
 inline constexpr tapid::KernelDescriptor GdnGateNorm{
-    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
 
 }  // namespace desc
 
@@ -269,12 +294,20 @@ inline constexpr tapid::KernelDescriptor GdnGateNorm{
 // block is held B_INUSE for the SOP's whole duration, so the last stage can add
 // it back.
 //
-// GDN branch = one SOP, five stages:
-//     stage 0  RMSNorm          in: SOP source (x)  -> scratch
-//     stage 1  conv1d + SiLU                        -> scratch
-//     stage 2  GDN scan                             -> scratch
-//     stage 3  gate norm                            -> scratch
-//     stage 4  out_proj + residual                  -> SOP sink
+// GDN branch = one SOP (7 stages, well under MAX_PIPELINE_STAGES=16):
+//
+//   stage 0  RMSNorm        in: SOP source (x)    → [rows, 5120]
+//   stage 1  GdnInputProj   qkvz+ba projections    → [rows, 16480]  qkv|z|ba
+//   stage 2  GdnConvSiLU    conv on qkv prefix     → [rows, 16480]  conv_qkv|z|ba
+//   stage 3  GdnScanPrep    L2 norm + g/beta       → [rows, 16484]  qkv_normed|z|g|beta|tail
+//   stage 4  GdnScan        recurrence only        → [rows, 12288]  scan_out|z
+//   stage 5  GdnGateNorm    RMSNorm-gated output   → [rows, 6144]
+//   stage 6  OutProjAccum   out_proj + residual    → SOP sink [rows, 5120]
+//
+// Column layout (real): qkv=10240, z=6144, g=48, beta=48, tail(NK|DK|NV|DV)=4.
+// Total: 10240+6144+48+48+4 = 16484 < TOKEN_COL_CAP=17408.
+// GdnScanPrep L2-norms q/k, computes g/beta, appends tail dims so GdnScan
+// can read NK,DK,NV,DV at runtime. GdnScan expands q/k to v_heads during recurrence.
 //
 // A body reaches x by declaring n_inputs = 2 and reading ctx.in(1):
 //
