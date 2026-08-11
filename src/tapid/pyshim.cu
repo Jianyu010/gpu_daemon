@@ -94,6 +94,7 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)INVALID_PC,                   // 14
         (uint32_t)N_LOCAL_EXPERT_PER_DEVICE,    // 15
         (uint32_t)TOTAL_NUM_EXPERT,             // 16
+        (uint32_t)EXPERT_DIM_1,                 // 17
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer

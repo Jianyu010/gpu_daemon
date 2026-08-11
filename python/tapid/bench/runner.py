@@ -18,7 +18,7 @@ import pkgutil
 import sys
 import time
 
-from .abi import Abi, MAX_DEVICES, TapidError
+from .abi import Abi, EXPERT_DIM_0, MAX_DEVICES, N_TOKEN_BUFFER, TapidError
 from .case import Case, compare
 from .pipeline import Pipeline
 from .session import Session
@@ -64,7 +64,18 @@ def run_case(session: Session, case: Case, abi: Abi) -> "tuple[bool, str]":
     except TapidError as e:
         return False, str(e)
 
-    data = list(case.make_input(case))
+    # make_input fills the rows x cols PREFIX; what gets submitted is always the
+    # full terminal block, zero-padded. Same as sop_gate_test, which allocates
+    # `std::vector<float> in(kNElems, 0.0f)` and lets make_input write into it.
+    # Getting this wrong is invisible for a case whose rows*cols happens to equal
+    # the block (15x8192 does), and a short submit for every other case.
+    n_block = abi[N_TOKEN_BUFFER] * abi[EXPERT_DIM_0]
+    prefix = list(case.make_input(case))
+    if len(prefix) > n_block:
+        return False, (f"make_input produced {len(prefix)} elements, more than the "
+                       f"terminal block holds ({n_block})")
+    data = prefix + [0.0] * (n_block - len(prefix))
+
     request_id = run_case.next_id
     run_case.next_id += 1
 

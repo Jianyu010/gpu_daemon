@@ -38,7 +38,8 @@ from pathlib import Path
     INVALID_PC,
     N_LOCAL_EXPERT_PER_DEVICE,
     TOTAL_NUM_EXPERT,
-) = range(17)
+    EXPERT_DIM_1,
+) = range(18)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
