@@ -1,0 +1,350 @@
+// src/tapid/pyshim.cu — flat C ABI over HostScheduler, for the python pipeline
+// scaffold (docs/superpowers/specs/2026-08-11-python-pipeline-scaffold-design.md).
+//
+// WHY THIS EXISTS
+// ---------------
+// BindExpertPool takes a raw CUDA device pointer and BORROWS the caller's
+// allocation — the ownership model #81 built for vLLM / a user torch script. A
+// socket cannot carry a device pointer, so a scaffold that wants to hand real
+// weights to TAPID has to be IN the process. This file is that door, kept as
+// narrow as possible: opaque handle, no C++ type crosses it, nothing throws.
+//
+// It is a BOUNDARY, not a second runtime. Every entry forwards to HostScheduler
+// and adds only what ctypes cannot express: error strings instead of exceptions,
+// and integer status instead of bool/optional.
+//
+// This is NOT the tapid IPC service (src/ipc_server.cu) and does not replace it.
+// A python client that only needs submit/fetch over a socket should use
+// python/tapid/client.py against `tapid start`.
+
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <new>
+#include <string>
+#include <vector>
+
+#include "config.cuh"
+#include "buffer_types.cuh"
+#include "host_scheduler.cuh"
+#include "tapid/registry.cuh"
+
+namespace {
+
+// Errors are reported through a thread-local string rather than a return-by-
+// pointer: ctypes callers read it only after a non-zero status, and threading a
+// char** through every entry would double the surface for no gain.
+thread_local std::string g_last_error;
+
+void SetError(const char* msg) { g_last_error = msg ? msg : "(no detail)"; }
+void ClearError() { g_last_error.clear(); }
+
+// Status codes. Negative is reserved for entries that also return a count.
+enum : int {
+    TAPID_OK             =  0,
+    TAPID_ERR_ARG        = -1,
+    TAPID_ERR_STATE      = -2,
+    TAPID_ERR_REFUSED    = -3,   // the engine rejected it (set_program, bind)
+    TAPID_ERR_TIMEOUT    = -4,
+    TAPID_ERR_EXCEPTION  = -5,
+};
+
+}  // namespace
+
+// A session owns one HostScheduler. `launched` gates the calls that require the
+// persistent megakernel to be resident; `bound_slots` counts successful binds so
+// submit can refuse against an unbound pool with a useful message instead of
+// letting it surface as a silently wrong answer.
+struct TapidSession {
+    HostScheduler sched;
+    bool          launched{false};
+    uint32_t      n_devices{0};
+};
+
+extern "C" {
+
+const char* tapid_last_error(void)
+{
+    return g_last_error.empty() ? "" : g_last_error.c_str();
+}
+
+// ---------------------------------------------------------------------------
+// ABI introspection. Pure constants — touches no CUDA, so python can validate
+// its ctypes mirror at import time on a machine with no GPU, and a config.cuh
+// change fails loudly instead of quietly corrupting a SetProgram payload.
+// Index order is mirrored by python/tapid/bench/abi.py; APPEND ONLY.
+// ---------------------------------------------------------------------------
+int tapid_abi_sizes(uint32_t* out, size_t n)
+{
+    static const uint32_t kValues[] = {
+        (uint32_t)sizeof(Step),                 // 0
+        (uint32_t)sizeof(ProgramSection),       // 1
+        (uint32_t)sizeof(SetProgramPayload),    // 2
+        (uint32_t)MAX_PROGRAM_SECTIONS,         // 3
+        (uint32_t)MAX_SECTION_STEPS,            // 4
+        (uint32_t)MAX_PROGRAM_STEPS,            // 5
+        (uint32_t)MAX_DEVICES,                  // 6
+        (uint32_t)N_TOKEN_BUFFER,               // 7
+        (uint32_t)EXPERT_DIM_0,                 // 8
+        (uint32_t)MAX_PIPELINE_STAGES,          // 9
+        (uint32_t)N_WORK_SLABS,                 // 10
+        (uint32_t)MAX_BLOCK_CLASS,              // 11
+        (uint32_t)STEP_FLAG_TERMINAL,           // 12
+        (uint32_t)STEP_FLAG_TERMINAL_META,      // 13
+        (uint32_t)INVALID_PC,                   // 14
+        (uint32_t)N_LOCAL_EXPERT_PER_DEVICE,    // 15
+        (uint32_t)TOTAL_NUM_EXPERT,             // 16
+    };
+    const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
+    if (out == nullptr) return count;          // query the count with a null buffer
+    const size_t copy = (n < (size_t)count) ? n : (size_t)count;
+    std::memcpy(out, kValues, copy * sizeof(uint32_t));
+    return count;
+}
+
+// Every registration in this binary, one "plane\tid\tname\n" line per entry.
+// Reads the process-wide list filled by the REGISTER_* Registrar constructors at
+// STATIC INIT, so it needs neither a GPU nor InitRegistries(). This is what lets
+// a python case name a SOP by string instead of hardcoding a BlockClass number.
+//
+// Returns the number of bytes the full listing needs (excluding the terminator),
+// so a caller that under-sized its buffer can size it exactly and retry.
+int tapid_registry_list(char* buf, size_t cap)
+{
+    try {
+        static const char* kPlane[] = {"Sop", "WorkerOp", "CoordTrigger", "RequestOp",
+                                       "GrantOp", "CoordProtocol", "HostSignal"};
+        const tapid::RegistrationList& list = tapid::RegistryList();
+        std::string s;
+        for (uint32_t i = 0; i < list.n; i++) {
+            const tapid::Registration& r = list.items[i];
+            const uint8_t p = (uint8_t)r.plane;
+            s += (p < (uint8_t)(sizeof(kPlane) / sizeof(kPlane[0]))) ? kPlane[p] : "Unknown";
+            s += '\t';
+            s += std::to_string((unsigned)r.id);
+            s += '\t';
+            s += (r.name ? r.name : "(unnamed)");
+            s += '\n';
+        }
+        if (buf != nullptr && cap > 0) {
+            const size_t copy = (s.size() < cap - 1) ? s.size() : cap - 1;
+            std::memcpy(buf, s.data(), copy);
+            buf[copy] = '\0';
+        }
+        ClearError();
+        return (int)s.size();
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle
+// ---------------------------------------------------------------------------
+
+// gpu_ids: n physical device indices, 1..MAX_DEVICES. synthetic_experts stands
+// up a SyntheticExpertPool per device (constant float(expert_id)) bound through
+// the same door — pass 0 when the caller will bind real torch tensors.
+TapidSession* tapid_open(const int* gpu_ids, uint32_t n, int synthetic_experts)
+{
+    try {
+        if (gpu_ids == nullptr || n == 0 || n > (uint32_t)MAX_DEVICES) {
+            SetError("tapid_open: n must be 1..MAX_DEVICES and gpu_ids non-null");
+            return nullptr;
+        }
+        TapidSession* s = new TapidSession();
+        if (!s->sched.Initialize(gpu_ids, n, synthetic_experts != 0)) {
+            delete s;
+            SetError("HostScheduler::Initialize failed — a duplicate SOP id, an invalid "
+                     "descriptor, or an unusable device id; the registrar printed which");
+            return nullptr;
+        }
+        s->n_devices = n;
+        ClearError();
+        return s;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return nullptr;
+    }
+}
+
+int tapid_launch(TapidSession* s)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_launch: null session"); return TAPID_ERR_ARG; }
+        if (s->launched)  { ClearError(); return TAPID_OK; }   // idempotent
+        s->sched.LaunchAll();
+        s->launched = true;
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+void tapid_close(TapidSession* s)
+{
+    if (s == nullptr) return;
+    try {
+        if (s->launched) s->sched.Shutdown();
+    } catch (...) {
+        // Destructor path: a throw here would cross the C boundary into ctypes,
+        // which has no way to handle it. Losing the message beats terminating.
+    }
+    delete s;
+}
+
+int tapid_active_device_count(TapidSession* s)
+{
+    if (s == nullptr) { SetError("tapid_active_device_count: null session"); return TAPID_ERR_ARG; }
+    return (int)s->sched.active_device_count();
+}
+
+// ---------------------------------------------------------------------------
+// Weights — the caller owns the allocation and must keep it alive
+// ---------------------------------------------------------------------------
+
+// base is a DEVICE pointer in this process's context (torch: tensor.data_ptr()).
+// offsets_elems are ELEMENTS, not bytes — the unit ExpertMapLocal.offsets[] uses.
+// The caller keeps ownership; take_ownership is deliberately not exposed, because
+// a python caller handing over a torch allocation for cudaFree is a double-free
+// waiting to happen.
+int tapid_bind_expert_pool(TapidSession* s, int logical_id, void* base,
+                           const uint32_t* ids, const uint32_t* offsets_elems,
+                           uint32_t n, uint32_t dtype, uint32_t timeout_ms)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_bind_expert_pool: null session"); return TAPID_ERR_ARG; }
+        if (base == nullptr || ids == nullptr || offsets_elems == nullptr || n == 0) {
+            SetError("tapid_bind_expert_pool: null base/ids/offsets or n == 0");
+            return TAPID_ERR_ARG;
+        }
+        if (dtype > (uint32_t)DType::U8) {
+            SetError("tapid_bind_expert_pool: dtype code out of range");
+            return TAPID_ERR_ARG;
+        }
+        const bool ok = s->sched.BindExpertPool(logical_id, base, ids, offsets_elems, n,
+                                                (DType)dtype, /*take_ownership=*/false,
+                                                std::chrono::milliseconds(timeout_ms));
+        if (!ok) {
+            SetError("BindExpertPool refused: bad logical id, an expert id >= MAX_EXPERT_ID, "
+                     "or admission did not drain within the timeout — nothing was bound");
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int tapid_expert_pool_bound(TapidSession* s)
+{
+    if (s == nullptr) { SetError("tapid_expert_pool_bound: null session"); return TAPID_ERR_ARG; }
+    return s->sched.IsExpertPoolBound() ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Program
+// ---------------------------------------------------------------------------
+
+// payload is a byte-identical SetProgramPayload built by the caller (python packs
+// it from the same field layout; tapid_abi_sizes pins the sizes). Passing bytes
+// rather than a struct keeps the ABI in exactly one place on each side.
+int tapid_set_program(TapidSession* s, const void* payload, size_t nbytes,
+                      uint32_t timeout_ms)
+{
+    try {
+        if (s == nullptr || payload == nullptr) {
+            SetError("tapid_set_program: null session or payload");
+            return TAPID_ERR_ARG;
+        }
+        if (nbytes != sizeof(SetProgramPayload)) {
+            SetError("tapid_set_program: payload size disagrees with sizeof(SetProgramPayload) "
+                     "— python's ctypes mirror is stale, check tapid_abi_sizes");
+            return TAPID_ERR_ARG;
+        }
+        SetProgramPayload p{};
+        std::memcpy(&p, payload, sizeof(p));
+        const HostCommandResult r =
+            s->sched.set_program(p, std::chrono::milliseconds(timeout_ms));
+        if (r != HostCommandResult::Ok) {
+            SetError("set_program rejected the program — is every node kind REGISTER_SOP'd "
+                     "in this binary, and does its declared demand fit N_WORK_SLABS?");
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Data plane
+// ---------------------------------------------------------------------------
+
+// n_rows: logical row count; 0 = legacy full-block shape (EXPERT_DIM_0 rows).
+int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t n,
+                 uint32_t expert_hint, uint32_t n_rows)
+{
+    try {
+        if (s == nullptr || data == nullptr) {
+            SetError("tapid_submit: null session or data");
+            return TAPID_ERR_ARG;
+        }
+        if (!s->launched) {
+            SetError("tapid_submit: call tapid_launch() first — the persistent kernel "
+                     "is not resident, so nothing would ever drain this batch");
+            return TAPID_ERR_STATE;
+        }
+        if (!s->sched.IsExpertPoolBound()) {
+            SetError("tapid_submit: expert pool is UNBOUND. Bind real weights with "
+                     "tapid_bind_expert_pool, or open the session with synthetic_experts=1. "
+                     "Submitting now would compute against uninitialized weight memory");
+            return TAPID_ERR_STATE;
+        }
+        s->sched.SubmitToken(request_id, data, n, expert_hint, n_rows);
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Returns the number of elements the result HOLDS (which may exceed cap; the copy
+// is truncated to cap and the caller can resize and refetch only if it has not
+// consumed the one-shot entry — so callers should size from tapid_abi_sizes up
+// front). 0 with TAPID_ERR_TIMEOUT in the error string means the fetch timed out.
+int64_t tapid_fetch(TapidSession* s, uint64_t request_id, uint32_t timeout_ms,
+                    float* out, size_t cap)
+{
+    try {
+        if (s == nullptr || out == nullptr) {
+            SetError("tapid_fetch: null session or out buffer");
+            return TAPID_ERR_ARG;
+        }
+        std::vector<float> r =
+            s->sched.FetchResult(request_id, std::chrono::milliseconds(timeout_ms));
+        if (r.empty()) {
+            SetError("fetch timed out with no result. For a SOP this usually means a "
+                     "dependency edge that never clears: a stage dep too weak to gate the "
+                     "next stage leaves the WaitList holding tiles forever");
+            return TAPID_ERR_TIMEOUT;
+        }
+        const size_t copy = (r.size() < cap) ? r.size() : cap;
+        std::memcpy(out, r.data(), copy * sizeof(float));
+        ClearError();
+        return (int64_t)r.size();
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+}  // extern "C"
