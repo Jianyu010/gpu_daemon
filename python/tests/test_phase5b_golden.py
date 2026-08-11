@@ -1,5 +1,7 @@
 """Golden-vector format and reference-implementation tests."""
 
+import importlib.util
+import inspect
 import os
 import sys
 
@@ -12,8 +14,11 @@ from tapid.phase5b.golden import randn, read_case, write_case  # noqa: E402
 from tapid.phase5b.golden_cases import (  # noqa: E402
     CASES,
     HF_BACKED,
+    REAL,
     TINY,
     generate,
+    resolve_cases,
+    tier_dims,
     ref_causal_depthwise_conv_silu,
     ref_causal_gqa,
     ref_down_accum,
@@ -62,17 +67,87 @@ def test_generation_is_deterministic(tmp_path):
 
 
 def test_all_analytic_cases_generate(tmp_path):
+    """The default sweep covers every case discovery finds, minus the HF-backed ones.
+
+    Counted against `resolve_cases` rather than `CASES`, because drop-in modules
+    under `cases_dev/` are part of the sweep too.
+    """
+    cases, hf_backed, _ = resolve_cases()
     written = generate(str(tmp_path), tier="tiny")
-    assert len(written) == len(CASES) - len(HF_BACKED)
+    assert len(written) == len(cases) - len(hf_backed)
     for path in written:
         case = read_case(path)
         assert any(k.startswith("expected") for k in case), f"{path} has no expected tensor"
 
 
-def test_gdn_scan_refuses_to_fabricate_a_reference():
-    """The GDN recurrence must come from the pinned HF module, not a guess."""
-    with pytest.raises(NotImplementedError, match="no analytic reference"):
-        CASES["gdn_scan"](TINY)
+def test_gdn_scan_is_captured_not_reimplemented():
+    """The GDN recurrence must come from the pinned HF module, not a guess.
+
+    The guarantee is no longer "this raises" — the case now produces a real
+    golden. It is that the numbers come from Transformers' own scan function.
+    Two things pin that down: the module holds no scan implementation of its
+    own, and the emitted case carries the release it was captured from.
+    """
+    from tapid.phase5b import golden_gdn
+
+    src = inspect.getsource(golden_gdn)
+    assert "chunk_gated_delta_rule" in src, "no longer names the function it captures"
+    # A local reimplementation would need the recurrence's own vocabulary.
+    for tell in ("def torch_chunk", "cumsum", "delta_rule("):
+        assert tell not in src, f"golden_gdn appears to implement the scan itself ({tell})"
+
+    assert golden_gdn.transformers_version_triple()[0] >= 4
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("transformers") is None,
+    reason="gdn_scan is captured from the real module; no analytic fallback by design",
+)
+def test_gdn_scan_capture_is_reproducible(tmp_path):
+    a = generate(str(tmp_path / "a"), tier="tiny", names=["gdn_scan"])
+    b = generate(str(tmp_path / "b"), tier="tiny", names=["gdn_scan"])
+    with open(a[0], "rb") as fa, open(b[0], "rb") as fb:
+        assert fa.read() == fb.read(), "gdn_scan capture is not byte-reproducible"
+
+    case = read_case(a[0])
+    # Provenance is part of the artifact: a golden whose reference moved must be
+    # identifiable without re-running the capture.
+    assert "transformers_version" in case
+    assert case["expected"].shape == (TINY["rows"], TINY["lin_v_heads"] * TINY["lin_v_head_dim"])
+    assert case["g_beta"].shape == (TINY["rows"], 2 * TINY["lin_v_heads"])
+
+
+# --- drop-in case discovery ------------------------------------------------
+
+
+def test_dev_dropin_case_is_discovered():
+    """A module under cases_dev/ reaches the sweep with no shared file edited."""
+    cases, _, _ = resolve_cases()
+    assert "example_dev_scale" in cases
+    assert "example_dev_scale" not in CASES, "template leaked into the shipped set"
+
+
+def test_dev_case_may_not_shadow_a_shipped_case():
+    with pytest.raises(ValueError, match="collide with shipped cases"):
+        resolve_cases(["tests.fixtures_shadow_case"])
+
+
+def test_tier_dims_rejects_redefining_a_shipped_dim():
+    with pytest.raises(ValueError, match="redefines tiny dim"):
+        tier_dims("tiny", {"tiny": {"hidden": 999}})
+
+
+def test_tier_dims_accepts_a_new_dim():
+    dims = tier_dims("tiny", {"tiny": {"my_window": 8}})
+    assert dims["my_window"] == 8
+    assert dims["hidden"] == TINY["hidden"]
+
+
+def test_tiny_and_real_gdn_head_dims_match_lin_channels():
+    """lin_channels is stated flat AND structurally; they must agree."""
+    for name, d in (("TINY", TINY), ("REAL", REAL)):
+        want = 2 * d["lin_k_heads"] * d["lin_k_head_dim"] + d["lin_v_heads"] * d["lin_v_head_dim"]
+        assert d["lin_channels"] == want, name
 
 
 # --- reference implementations ---------------------------------------------

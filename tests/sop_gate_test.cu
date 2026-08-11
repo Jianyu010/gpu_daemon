@@ -1,0 +1,409 @@
+// tests/sop_gate_test.cu — table-driven acceptance runner for registered SOPs.
+//
+//   ./build/sop_gate_test 0 1 2 3            # every wired SOP case
+//   ./build/sop_gate_test 0 1 2 3 ffn        # one case
+//   ./build/sop_gate_test --list
+//
+// Or, the way you actually run it:  ./scripts/sdev.sh [case]
+//
+// WHAT THIS IS FOR
+// ----------------
+// kdev.sh (tests/qwen27b_kernel_test.cu) benches ONE WorkerOP body in isolation:
+// it hand-builds a TileCtx and calls the body directly. That is the right shape
+// for kernel math, and it deliberately never starts the scheduler — so it also
+// never proves your SOP. Everything between "a stage exists" and "a body runs"
+// is untested there: SopFor resolution, per-stage extents through ApplyDimRule,
+// scratch claim/release, the WaitList/PromotionQueue dependency edges, weight
+// stamping, terminal publication.
+//
+// This binary is the other half. It brings up the REAL daemons through
+// HostScheduler, installs a pc-program made of your node kinds, submits a batch,
+// and diffs the terminal output against your oracle. A row in kCases below is a
+// full acceptance test for one SOP.
+//
+// TO ADD YOUR SOP:
+//   1. Write the SOP + its WorkerOP bodies in a new TU under tests/qwen27b_sops/
+//      (copy example_sop.cu). Public tapid/*.cuh headers only — the boundary lint
+//      enforces it. The Makefile picks the file up by wildcard; no build edit.
+//   2. Append one row to kCases below.
+//   3. ./scripts/sdev.sh <your case name>
+//
+// Nothing else. You do not touch the scheduler, this runner's plumbing, or the
+// Makefile.
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <cuda_runtime.h>
+
+#include "config.cuh"
+#include "buffer_types.cuh"
+#include "device_config.cuh"
+#include "host_scheduler.cuh"
+#include "tapid/pipeline.cuh"
+#include "tapid/registry.cuh"
+
+// Developer SOP id headers. One line per TU under tests/qwen27b_sops/.
+#include "qwen27b_sops/example_sop.cuh"
+
+// Per-device __constant__ (src/device_agent.cu), populated by HostScheduler::Initialize.
+// Read back host-side so a case can stamp weights into the expert region before its run.
+extern __constant__ DeviceConfig d_config;
+
+// The terminal buffer is a fixed-size block; a case fills and checks a dense
+// rows x cols prefix of it. Same convention the Step-3 gates use.
+static const size_t kNElems = N_TOKEN_BUFFER * EXPERT_DIM_0;
+
+// ---------------------------------------------------------------------
+// Case description
+// ---------------------------------------------------------------------
+
+struct SopCase;
+
+// Optional pre-run hook: stamp weights, set device state. Return false to fail
+// the case before the program is installed. gpu0 is the first physical GPU id.
+using SetupFn = std::function<bool(int gpu0)>;
+// Fill the rows x cols prefix of `in` (already sized to kNElems and zeroed).
+using InputFn = std::function<void(const SopCase&, std::vector<float>& in)>;
+// Produce the expected rows x cols block from the submitted input.
+using ExpectFn = std::function<void(const SopCase&, const std::vector<float>& in,
+                                    std::vector<float>& want)>;
+
+struct SopCase {
+    const char* name;                    // CLI selector
+    const char* blurb;                   // what a pass actually proves
+    std::vector<BlockClass> steps;       // pc-program; the last step becomes TERMINAL
+    uint32_t    rows;                    // rows of the output block to check
+    uint32_t    cols;                    // cols per row to check
+    uint32_t    expert_hint;             // routing + (for RoutedExpert SOPs) weight selection
+    uint32_t    n_rows_submit;           // SubmitToken n_rows; 0 = legacy full-block shape
+    double      tol;
+    SetupFn     setup;                   // may be nullptr
+    InputFn     make_input;
+    ExpectFn    expect;
+};
+
+// ---------------------------------------------------------------------
+// Row helpers — so the common shapes are one-liners
+// ---------------------------------------------------------------------
+
+// Every element of the checked block gets the same value.
+static InputFn UniformInput(float v)
+{
+    return [v](const SopCase& c, std::vector<float>& in) {
+        for (uint32_t r = 0; r < c.rows; r++) {
+            for (uint32_t k = 0; k < c.cols; k++) in[(size_t)r * c.cols + k] = v;
+        }
+    };
+}
+
+// Elementwise oracle: want[i] = f(in[i]). Covers any SOP whose net effect on a
+// value does not depend on its neighbours (tags, residual adds, activations).
+static ExpectFn ElementwiseOracle(std::function<double(double)> f)
+{
+    return [f](const SopCase& c, const std::vector<float>& in, std::vector<float>& want) {
+        for (size_t i = 0; i < (size_t)c.rows * c.cols; i++) want[i] = (float)f((double)in[i]);
+    };
+}
+
+// ---------------------------------------------------------------------
+// Weight staging — for SOPs with weight_src = RoutedExpert
+// ---------------------------------------------------------------------
+
+// Overwrite the first `vals.size()` packed weight regions of `expert` with
+// distinct constants. Distinct is the point: a swapped or misoffset weight
+// pointer changes the result, so the oracle can falsify issuer stamping rather
+// than just "some weights were read".
+static bool PokePackedWeights(int gpu0, uint32_t expert, size_t stride_elems,
+                              const std::vector<float>& vals)
+{
+    if (cudaSetDevice(gpu0) != cudaSuccess) return false;
+    DeviceConfig h_cfg{};
+    if (cudaMemcpyFromSymbol(&h_cfg, d_config, sizeof(DeviceConfig)) != cudaSuccess ||
+        h_cfg.local_eml == nullptr) {
+        std::printf("    (weights: d_config.local_eml unavailable on gpu %d)\n", gpu0);
+        return false;
+    }
+    ExpertMapLocal h_eml{};
+    if (cudaMemcpy(&h_eml, h_cfg.local_eml, sizeof(ExpertMapLocal),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        return false;
+    }
+    float* w = nullptr;
+    for (int i = 0; i < (int)N_LOCAL_EXPERT_PER_DEVICE; i++) {
+        if (h_eml.ids[i] == expert) { w = h_eml.matrices + h_eml.offsets[i]; break; }
+    }
+    if (w == nullptr) {
+        std::printf("    (weights: expert %u not resident on gpu %d)\n", expert, gpu0);
+        return false;
+    }
+    std::vector<float> region(stride_elems);
+    for (size_t wi = 0; wi < vals.size(); wi++) {
+        std::fill(region.begin(), region.end(), vals[wi]);
+        if (cudaMemcpy(w + wi * stride_elems, region.data(), stride_elems * sizeof(float),
+                       cudaMemcpyHostToDevice) != cudaSuccess) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------
+// The case table — THE ONLY THING YOU EDIT TO ADD A SOP
+// ---------------------------------------------------------------------
+
+// FFN case constants (ported from the Step-3 Gate F oracle): non-square per-stage
+// extents, so a wrong stage grid or a premature RowStripe promotion fails loudly.
+static constexpr uint32_t kFfnM      = 130u;
+static constexpr uint32_t kFfnDModel = 80u;
+static constexpr uint32_t kFfnDFfn   = 140u;
+static constexpr uint32_t kFfnExpert = 2u;
+static constexpr float    kFfnWg     = 0.5f;
+static constexpr float    kFfnWu     = -0.25f;
+static constexpr float    kFfnWd     = 0.125f;
+
+static float ffn_row_x(uint32_t m) { return 0.002f * (float)(1u + (m % 5u)); }
+
+static const std::vector<SopCase>& AllCases()
+{
+    // Function-local static: the lambdas below run at first call, never at static
+    // init, so this cannot race the REGISTER_SOP registrars.
+    static const std::vector<SopCase> kCases = {
+
+        // -------- ported from the Step-3 gates --------
+
+        // Gate C's value oracle. Four stages over three registered SOPs, including
+        // a RowStripe edge and a FullBarrier edge: proves SopFor drives the stage
+        // lists, both M4 predicate shapes clear, and claimed scratch chains.
+        //   TestA(+1 expert) -> TestB(+10,+100) -> FullBarrier(+10,+100) -> TestA(+1)
+        SopCase{
+            "chain",
+            "multi-SOP program: RowStripe + FullBarrier edges, claimed-scratch chaining",
+            {BlockClass::TestA, BlockClass::TestB, (BlockClass)5, BlockClass::TestA},
+            (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+            /*expert_hint=*/1u, /*n_rows_submit=*/0u, /*tol=*/1e-5,
+            /*setup=*/nullptr,
+            UniformInput(TEST_INPUT_VALUE),
+            ElementwiseOracle([](double x) { return x + 222.0; }),
+        },
+
+        // Gate F. The one case with genuinely different per-stage extents
+        // (130x140 then 130x80) and three distinct weight regions.
+        SopCase{
+            "ffn",
+            "GateUpSwiGLU->Down: per-stage extents, cross-extent RowStripe, Wg/Wu/Wd stamping",
+            {(BlockClass)6},
+            kFfnM, kFfnDModel,
+            kFfnExpert, /*n_rows_submit=*/0u, /*tol=*/1e-4,
+            [](int gpu0) {
+                return PokePackedWeights(gpu0, kFfnExpert,
+                                         (size_t)kFfnDModel * kFfnDFfn,
+                                         {kFfnWg, kFfnWu, kFfnWd});
+            },
+            [](const SopCase& c, std::vector<float>& in) {
+                for (uint32_t m = 0; m < c.rows; m++) {
+                    for (uint32_t k = 0; k < c.cols; k++) {
+                        in[(size_t)m * c.cols + k] = ffn_row_x(m);
+                    }
+                }
+            },
+            [](const SopCase& c, const std::vector<float>& in, std::vector<float>& want) {
+                // Closed form: every row is constant, so both GEMMs collapse to a
+                // scalar multiply by the reduced dimension.
+                for (uint32_t m = 0; m < c.rows; m++) {
+                    const double x = (double)in[(size_t)m * c.cols];
+                    const double g = (double)kFfnDModel * x * (double)kFfnWg;
+                    const double u = (double)kFfnDModel * x * (double)kFfnWu;
+                    const double h = (g / (1.0 + std::exp(-g))) * u;   // SiLU(g) * u
+                    const double y = (double)kFfnDFfn * (double)kFfnWd * h;
+                    for (uint32_t n = 0; n < c.cols; n++) want[(size_t)m * c.cols + n] = (float)y;
+                }
+            },
+        },
+
+        // Gate R. The stage-1 body declares n_inputs=2 and reads the SOP SOURCE
+        // through ctx.in(1) — the transformer fork-join h = x + Mixer(x).
+        SopCase{
+            "residual",
+            "fork-join inside one SOP: stage-1 body reads the SOP source via ctx.in(1)",
+            {(BlockClass)7},
+            (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+            /*expert_hint=*/1u, /*n_rows_submit=*/0u, /*tol=*/1e-5,
+            /*setup=*/nullptr,
+            UniformInput(TEST_INPUT_VALUE),
+            ElementwiseOracle([](double x) { return 2.0 * x + 10.0; }),
+        },
+
+        // -------- developer SOPs (tests/qwen27b_sops/) --------
+
+        // The template. Copy tests/qwen27b_sops/example_sop.cu and this row.
+        SopCase{
+            "example",
+            "template: 2-stage SOP over a ping-pong scratch, out = 2*in + 5",
+            {qwen27b_sopdev::kExampleNodeKind},
+            (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+            /*expert_hint=*/1u, /*n_rows_submit=*/0u, /*tol=*/1e-5,
+            /*setup=*/nullptr,
+            UniformInput(TEST_INPUT_VALUE),
+            ElementwiseOracle([](double x) { return 2.0 * x + 5.0; }),
+        },
+    };
+    return kCases;
+}
+
+// ---------------------------------------------------------------------
+// Runner
+// ---------------------------------------------------------------------
+
+static int g_pass = 0, g_fail = 0;
+
+static void report(const char* name, const char* blurb, bool ok)
+{
+    std::printf("  [%s] %-12s %s\n", ok ? "PASS" : "FAIL", name, blurb);
+    if (ok) g_pass++; else g_fail++;
+}
+
+// One step per node kind, running straight through; the last step terminates and
+// claims its sink from the host-output pool so FetchResult sees it.
+static SetProgramPayload BuildProgram(const std::vector<BlockClass>& kinds)
+{
+    std::vector<Step> steps(kinds.size());
+    for (size_t i = 0; i < kinds.size(); i++) {
+        steps[i].node_kind = kinds[i];
+        steps[i].layer_idx = (uint16_t)i;
+        steps[i].next_pc   = (uint32_t)((i + 1u < kinds.size()) ? i + 1u : i);
+        steps[i].flags     = 0u;
+    }
+    steps.back().flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps.data(), (uint8_t)steps.size());
+    return bld.build();
+}
+
+static bool RunCase(HostScheduler& s, const SopCase& c, int gpu0, uint64_t req_id)
+{
+    if (c.setup && !c.setup(gpu0)) {
+        std::printf("    (%s: setup failed — weights not staged, oracle would be meaningless)\n",
+                    c.name);
+        return false;
+    }
+
+    const HostCommandResult r =
+        s.set_program(BuildProgram(c.steps), std::chrono::milliseconds(10000));
+    if (r != HostCommandResult::Ok) {
+        std::printf("    (%s: set_program rejected the program — is every node kind "
+                    "REGISTER_SOP'd, and does its declared demand fit N_WORK_SLABS=%u?)\n",
+                    c.name, (unsigned)N_WORK_SLABS);
+        return false;
+    }
+
+    std::vector<float> in(kNElems, 0.0f);
+    c.make_input(c, in);
+    s.SubmitToken(req_id, in.data(), in.size(), c.expert_hint, c.n_rows_submit);
+
+    std::vector<float> out = s.FetchResult(req_id, std::chrono::milliseconds(120000));
+    if (out.size() != kNElems) {
+        std::printf("    (%s: no result / timeout, size=%zu — the daemons printed the "
+                    "refusal reason above if there was one)\n", c.name, out.size());
+        return false;
+    }
+
+    std::vector<float> want((size_t)c.rows * c.cols, 0.0f);
+    c.expect(c, in, want);
+
+    double max_err = 0.0;
+    size_t worst = 0;
+    for (size_t i = 0; i < want.size(); i++) {
+        const double err = std::fabs((double)out[i] - (double)want[i]);
+        if (err > max_err) { max_err = err; worst = i; }
+    }
+    const bool ok = max_err <= c.tol;
+    if (!ok) {
+        std::printf("    (%s: row %zu col %zu got %f want %f; max|err| = %.3e > tol %.3e)\n",
+                    c.name, worst / c.cols, worst % c.cols,
+                    out[worst], want[worst], max_err, c.tol);
+    } else {
+        std::printf("    %s oracle max|err| = %.3e over %ux%u\n",
+                    c.name, max_err, c.rows, c.cols);
+    }
+    return ok;
+}
+
+int main(int argc, char** argv)
+{
+    std::vector<std::string> selected;
+    int gpu_ids[MAX_DEVICES];
+    int gi = 0;
+
+    for (int a = 1; a < argc; a++) {
+        const std::string arg = argv[a];
+        if (arg == "--list") {
+            for (const SopCase& c : AllCases()) {
+                std::printf("%-12s %s\n", c.name, c.blurb);
+            }
+            return 0;
+        }
+        // A bare integer is a GPU id; anything else is a case selector.
+        if (!arg.empty() && arg.find_first_not_of("0123456789") == std::string::npos) {
+            if (gi < (int)MAX_DEVICES) gpu_ids[gi++] = std::atoi(arg.c_str());
+        } else {
+            selected.push_back(arg);
+        }
+    }
+
+    // Fill unspecified slots with device ids NOT already chosen. `gpu_ids[gi] = gi`
+    // looks equivalent and is, only while the caller passes 0..n-1: `1 2 3` yielded
+    // {1,2,3,3}, and a device cannot peer with itself.
+    for (int next = 0; gi < (int)MAX_DEVICES && next < 4096; next++) {
+        bool used = false;
+        for (int k = 0; k < gi; k++) used = used || (gpu_ids[k] == next);
+        if (!used) gpu_ids[gi++] = next;
+    }
+
+    std::printf("=== sop_gate_test — registered-SOP acceptance ===\n");
+
+    int ndev = 0;
+    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < (int)MAX_DEVICES) {
+        std::printf("  [SKIP] needs %d CUDA devices (found %d).\n", (int)MAX_DEVICES, ndev);
+        return 0;
+    }
+
+    HostScheduler scheduler;
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
+        std::printf("  [FAIL] HostScheduler::Initialize (+ InitRegistries per device)\n");
+        std::printf("         A duplicate SOP id or an invalid descriptor fails here — the\n");
+        std::printf("         registrar prints which one above.\n");
+        return 1;
+    }
+    scheduler.LaunchAll();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    uint64_t req_id = 0x5090'0000ull;
+    for (const SopCase& c : AllCases()) {
+        if (!selected.empty()) {
+            bool want = false;
+            for (const std::string& s : selected) if (s == c.name) want = true;
+            if (!want) continue;
+        }
+        report(c.name, c.blurb, RunCase(scheduler, c, gpu_ids[0], req_id++));
+    }
+
+    scheduler.Shutdown();
+
+    if (g_pass + g_fail == 0) {
+        std::printf("\nNO CASES SELECTED — run --list to see the wired names.\n");
+        return 2;
+    }
+    std::printf("\n%s  %d passed, %d failed\n",
+                g_fail == 0 ? "ALL PASS" : "FAILED", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

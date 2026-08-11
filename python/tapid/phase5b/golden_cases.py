@@ -165,6 +165,15 @@ TINY = dict(
     lin_channels=160,
     conv_width=4,
     eps=1e-6,
+    # Gated DeltaNet head structure. `lin_channels` is the CONSEQUENCE of these,
+    # not an independent knob: the GDN conv runs over
+    #   conv_dim = 2*(k_heads*k_head_dim) + v_heads*v_head_dim
+    #            = 2*(2*16) + 6*16 = 160.
+    # The v:k head ratio is 3:1 here, matching the real model's 48:16.
+    lin_k_heads=2,
+    lin_v_heads=6,
+    lin_k_head_dim=16,
+    lin_v_head_dim=16,
 )
 
 REAL = dict(
@@ -179,7 +188,32 @@ REAL = dict(
     lin_channels=10240,
     conv_width=4,
     eps=1e-6,
+    # 2*(16*128) + 48*128 = 4096 + 6144 = 10240 == lin_channels above.
+    lin_k_heads=16,
+    lin_v_heads=48,
+    lin_k_head_dim=128,
+    lin_v_head_dim=128,
 )
+
+
+def _check_conv_dim(name: str, d: Mapping) -> None:
+    """`lin_channels` must equal the GDN conv width the head dims imply.
+
+    They are stated twice (once flat for the conv/gate cases, once structured for
+    the scan) and a silent disagreement would size the conv golden and the scan
+    golden differently for the same tier.
+    """
+    want = 2 * d["lin_k_heads"] * d["lin_k_head_dim"] + d["lin_v_heads"] * d["lin_v_head_dim"]
+    if d["lin_channels"] != want:
+        raise ValueError(
+            f"{name}: lin_channels={d['lin_channels']} but the GDN head dims imply "
+            f"2*({d['lin_k_heads']}*{d['lin_k_head_dim']}) + "
+            f"{d['lin_v_heads']}*{d['lin_v_head_dim']} = {want}"
+        )
+
+
+_check_conv_dim("TINY", TINY)
+_check_conv_dim("REAL", REAL)
 
 
 def _rope_tables(rows: int, rotary_dim: int, seed: int):
@@ -327,18 +361,22 @@ def case_gdn_scan(d) -> Dict[str, torch.Tensor]:
     is subtly wrong is worse than no golden at all — it would certify a wrong
     kernel.
 
-    Generate this case from the pinned Transformers module instead:
+    It is CAPTURED from the pinned Transformers module instead — see
+    `golden_gdn.py`, which constructs the real `Qwen3_5GatedDeltaNet` at fixture
+    widths, drives it with a seeded input, and records what the module's own
+    scan function was handed and what it returned.
 
         python scripts/gen_golden.py --tier tiny --gdn-from-transformers
 
-    which instantiates the real linear-attention module at fixture widths,
-    drives it with a seeded input, and captures (input, weights, output). See
-    `scripts/gen_golden.py::build_gdn_scan_case`.
+    Still listed in HF_BACKED: it needs Transformers importable, so it stays out
+    of the default sweep and must be asked for by name.
+
+    The import is deferred to call time on purpose — generating every other
+    golden must not require Transformers to be installed.
     """
-    raise NotImplementedError(
-        "gdn_scan has no analytic reference; generate it from the pinned "
-        "Transformers module (see this function's docstring)."
-    )
+    from .golden_gdn import build_gdn_scan_case
+
+    return build_gdn_scan_case(d)
 
 
 def case_example_scale(d) -> Dict[str, torch.Tensor]:
@@ -375,19 +413,64 @@ HF_BACKED = frozenset({"gdn_scan"})
 TIERS = {"tiny": TINY, "real": REAL}
 
 
-def generate(out_dir: str, tier: str = "tiny", names: Sequence[str] = ()) -> Sequence[str]:
-    """Write the requested cases; returns the paths written."""
+# ---------------------------------------------------------------------------
+# Case resolution — shipped cases plus whatever the developer dropped in
+#
+# CASES above is the model port's own set and is NOT a registry every kernel
+# author edits. A new kernel's golden goes in a module under
+# `cases_dev/` (or any importable module named with --module), and is merged
+# here. Same drop-in shape as tests/qwen27b_ops/*.cu on the C++ side.
+# ---------------------------------------------------------------------------
 
+def resolve_cases(extra_modules: Sequence[str] = ()):
+    """Return (cases, hf_backed) with dev modules merged over the shipped set.
+
+    A dev case whose name collides with a shipped one is a hard error: silently
+    shadowing `rmsnorm` would make `kdev.sh rmsnorm` green against the wrong
+    reference.
+    """
+    from .cases_dev import discover
+
+    dev_cases, dev_dims, dev_hf = discover(tuple(extra_modules))
+    clash = sorted(set(dev_cases) & set(CASES))
+    if clash:
+        raise ValueError(
+            f"dev case name(s) {clash} collide with shipped cases in golden_cases.py. "
+            "Rename yours — a dev module may not shadow a model case."
+        )
+    merged = dict(CASES)
+    merged.update(dev_cases)
+    return merged, (HF_BACKED | dev_hf), dev_dims
+
+
+def tier_dims(tier: str, extra_dims: Mapping = ()) -> Dict:
+    """Tier dims with any dev EXTRA_DIMS for that tier merged in."""
     if tier not in TIERS:
         raise ValueError(f"unknown tier {tier!r}; expected one of {sorted(TIERS)}")
-    dims = TIERS[tier]
-    selected = list(names) if names else [n for n in CASES if n not in HF_BACKED]
+    dims = dict(TIERS[tier])
+    for key, value in dict(extra_dims).get(tier, {}).items():
+        if key in dims:
+            raise ValueError(
+                f"dev EXTRA_DIMS redefines {tier} dim {key!r} (shipped value {dims[key]!r}). "
+                "Adding a dim is supported; changing one is not — other cases depend on it."
+            )
+        dims[key] = value
+    return dims
+
+
+def generate(out_dir: str, tier: str = "tiny", names: Sequence[str] = (),
+             extra_modules: Sequence[str] = ()) -> Sequence[str]:
+    """Write the requested cases; returns the paths written."""
+
+    cases, hf_backed, dev_dims = resolve_cases(extra_modules)
+    dims = tier_dims(tier, dev_dims)
+    selected = list(names) if names else [n for n in cases if n not in hf_backed]
 
     written = []
     for name in selected:
-        if name not in CASES:
-            raise ValueError(f"unknown case {name!r}; expected one of {sorted(CASES)}")
+        if name not in cases:
+            raise ValueError(f"unknown case {name!r}; expected one of {sorted(cases)}")
         path = f"{out_dir}/{tier}/{name}.tapidgold"
-        write_case(path, CASES[name](dims))
+        write_case(path, cases[name](dims))
         written.append(path)
     return written
