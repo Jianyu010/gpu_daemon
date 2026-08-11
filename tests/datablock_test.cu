@@ -202,8 +202,14 @@ static bool test_moe_fill() {
 // ============================================================
 // 4. Host-meta zero-copy — pinned-mapped DRAM status, HBM matrix.
 // ============================================================
-__global__ void flip_status_kernel(DataBlock* blk) {
-    if (threadIdx.x == 0) blk->status.store(B_READY, cuda::memory_order_release);
+__global__ void claim_mapped_terminal_kernel(DataBlock* blk, uint32_t* claimed) {
+    if (threadIdx.x != 0 || blockIdx.x != 0) return;
+
+    blk->status.store(B_READY, cuda::memory_order_release);
+    claimed[0] = SubstrateTryClaimStatus(blk, B_READY, B_INUSE) ? 1u : 0u;
+
+    blk->status.store(B_CLEANED, cuda::memory_order_release);
+    claimed[1] = SubstrateTryClaimStatus(blk, B_CLEANED, B_FILLING) ? 1u : 0u;
 }
 
 static bool test_host_meta_zerocopy() {
@@ -213,19 +219,28 @@ static bool test_host_meta_zerocopy() {
     memset(h_blk, 0, sizeof(DataBlock));
     h_blk->status.store(B_CLEANED, cuda::memory_order_release);
     CK(cudaHostGetDevicePointer((void**)&d_blk, (void*)h_blk, 0));
+    h_blk->pool_id = POOL_TERMINAL;
 
     float* d_matrix = nullptr;            // matrix stays HBM
     CK(cudaMalloc(&d_matrix, TOKEN_COL_CAP * sizeof(float)));
     h_blk->matrix = d_matrix;
 
-    flip_status_kernel<<<1, 32>>>(d_blk);
+    uint32_t* d_claimed = nullptr;
+    CK(cudaMalloc(&d_claimed, 2 * sizeof(uint32_t)));
+    CK(cudaMemset(d_claimed, 0, 2 * sizeof(uint32_t)));
+
+    claim_mapped_terminal_kernel<<<1, 1>>>(d_blk, d_claimed);
     CK(cudaDeviceSynchronize());
 
+    uint32_t claimed[2] = {0u, 0u};
+    CK(cudaMemcpy(claimed, d_claimed, sizeof(claimed), cudaMemcpyDeviceToHost));
     // Host reads status directly from the mapped struct — NO cudaMemcpy of status.
-    bool ok = (h_blk->status.load(cuda::memory_order_acquire) == B_READY);
+    bool ok = claimed[0] == 1u && claimed[1] == 1u &&
+              h_blk->status.load(cuda::memory_order_acquire) == B_FILLING;
+    cudaFree(d_claimed);
     cudaFree(d_matrix);
     cudaFreeHost(h_blk);
-    report("Host-meta zero-copy: device status flip visible to host, no status memcpy", ok);
+    report("Host-meta zero-copy: mapped terminal claims use legal single-writer transitions", ok);
     return true;
 }
 
