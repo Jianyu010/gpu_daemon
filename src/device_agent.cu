@@ -111,6 +111,10 @@ DeviceAgent::~DeviceAgent()
         printf("[Host] owned expert pool freed\n");
     }
     d_matrices_ = nullptr;
+    // Pools displaced by an earlier rebind; safe to release now that the kernels
+    // are stopped and no job can still reference them.
+    for (float* p : retired_pools_) cudaFree(p);
+    retired_pools_.clear();
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {
         CUDA_CHECK(cudaFree(d_sb_container_[i]));
     }
@@ -1136,9 +1140,12 @@ bool DeviceAgent::BindExpertPool(void* base, const uint32_t* ids,
     CUDA_CHECK(cudaMemcpy(d_expMapLocal_, &h_eml, sizeof(ExpertMapLocal),
                           cudaMemcpyHostToDevice));
 
-    // Release a pool we previously owned; never free a client's memory.
+    // Do NOT free a displaced owned pool here. JobDecoder stamps Job.wt[] at issue
+    // time, so a job already sitting in a JobQueue can still hold pointers into it;
+    // freeing now is a use-after-free the moment a worker picks that job up. Retire
+    // it instead and release at teardown, when the kernels are stopped.
     if (owns_matrices_ && d_matrices_ != nullptr && d_matrices_ != h_eml.matrices) {
-        cudaFree(d_matrices_);
+        retired_pools_.push_back(d_matrices_);
     }
     d_matrices_        = h_eml.matrices;
     owns_matrices_     = take_ownership;

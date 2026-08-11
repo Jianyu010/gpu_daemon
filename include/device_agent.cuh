@@ -155,9 +155,18 @@ public:
     //
     // Callable before OR after LaunchAll(): ResolveExpertWeightById re-reads
     // ExpertMapLocal from global memory on every job, so a rebind is one
-    // cudaMemcpy and needs no kernel relaunch. Callers that rebind a LIVE
-    // daemon should go through HostScheduler::BindExpertPool, which quiesces
-    // admission first so no in-flight job reads a half-swapped map.
+    // cudaMemcpy and needs no kernel relaunch.
+    //
+    // SAFE WINDOW: no work in flight — before LaunchAll, or on a running daemon
+    // that has not been given tokens yet. REBINDING UNDER LIVE TRAFFIC IS NOT
+    // YET SAFE: JobDecoder stamps Job.wt[] at issue time, so a batch already in
+    // a JobQueue holds pointers into the previous pool and a concurrent swap
+    // mixes old and new weights within one batch. HostScheduler::BindExpertPool
+    // quiesces ADMISSION, which does not drain already-issued jobs. See the
+    // follow-up issue on draining in-flight work before a weight swap.
+    //
+    // A pool previously bound with take_ownership is NEVER freed here — jobs may
+    // still hold stamped pointers into it. It is retired and freed at teardown.
     //
     //   base           device pointer to the weight pool
     //   ids            n expert ids owned by this device
@@ -284,6 +293,9 @@ private:
     float* d_matrices_{nullptr};
     bool   owns_matrices_{false};
     bool   expert_pool_bound_{false};
+    // Owned pools displaced by a later bind. Never freed at rebind time (issued
+    // jobs may still hold stamped Job.wt[] pointers into them); drained at teardown.
+    std::vector<float*> retired_pools_;
     float* d_inBuf_[N_TERMINAL];                   // cached slice ptrs into d_term_in_arena_  (debug)
     float* d_outBuf_[N_TERMINAL];                  // cached slice ptrs into d_term_out_arena_ (debug)
 

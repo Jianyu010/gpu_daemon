@@ -79,12 +79,24 @@ public:
     // Bind an externally-produced expert weight pool on ONE logical device.
     // This is the production ingest door: the client (vLLM, a user PyTorch
     // script, an HF loader) owns the HBM and hands over only {base, ids,
-    // offsets, dtype}. offsets are in ELEMENTS, not bytes.
+    // offsets, dtype}. offsets are in ELEMENTS, not bytes; every id must be
+    // < MAX_EXPERT_ID. A successful bind also rewrites this logical device's
+    // column of the shared ExpertRouterMap, so RouteToDevice agrees with the
+    // pool that was just installed — including non-contiguous id placements.
+    // That reset drops any ExpertShare replica routing this device was hosting,
+    // which is the correct reading of "its weight pool was replaced".
     //
-    // Safe on a LIVE daemon: admission is quiesced and accepted input drained
-    // before the map is swapped, so no in-flight job observes a torn binding.
-    // Returns false on a bad argument, an unknown device, or a drain timeout
-    // (in which case nothing was bound).
+    // SAFE WINDOW: call when no work is in flight — before LaunchAll, or on a
+    // running daemon that has not been given tokens yet. This quiesces
+    // ADMISSION (BlockInputAdmission + WaitAcceptedInputDrained), which does
+    // NOT drain already-issued jobs: WaitAcceptedInputDrained ignores B_INUSE
+    // blocks and never inspects job queues or scoreboards, while JobDecoder
+    // stamps Job.wt[] at issue time. Rebinding under live traffic can therefore
+    // mix old and new weight pointers inside one batch. See the follow-up issue
+    // on draining in-flight work before a weight swap.
+    //
+    // Returns false on a bad argument, an out-of-range id, an unknown device,
+    // or a drain timeout — in which case nothing was bound.
     bool BindExpertPool(int logical_id, void* base, const uint32_t* ids,
                         const uint32_t* offsets_elems, uint32_t n, DType dtype,
                         bool take_ownership = false,
@@ -215,6 +227,13 @@ private:
     void UnblockInputAdmission();
     bool WaitAcceptedInputDrained(std::chrono::steady_clock::time_point deadline);
     std::chrono::milliseconds RemainingUntil(std::chrono::steady_clock::time_point deadline) const;
+
+    // Validate ids, bind the pool on one device, and rewrite that device's
+    // ExpertRouterMap column. Shared by Initialize's synthetic path (pre-launch,
+    // no quiesce needed) and the public BindExpertPool (which quiesces first).
+    bool BindExpertPoolUnquiesced(int logical_id, void* base, const uint32_t* ids,
+                                  const uint32_t* offsets_elems, uint32_t n,
+                                  DType dtype, bool take_ownership);
 
     // Route data to shortest-queue eligible device. Called by DataFeeder thread.
     void RouteToDevice(uint64_t request_id, const float* data,
