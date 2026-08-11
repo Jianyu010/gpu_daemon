@@ -146,6 +146,10 @@ __device__ void* ResolveExpertWeightById(const uint32_t expert_id, uint16_t* out
 {
     *out_swap_slot = JOB_WEIGHT_SWAP_NONE;
     ExpertMapLocal* em = d_config.local_eml;
+    if (em == nullptr) return nullptr;
+    // An UNBOUND pool holds EXPERT_ID_UNBOUND in every id slot, so no real
+    // expert matches and this falls through to nullptr — the JobDecoder's
+    // existing "expert not found" stamp failure. Never a head into a null base.
     #pragma unroll
     for (int i = 0; i < N_LOCAL_EXPERT_PER_DEVICE; i++) {
         if (em->ids[i] == expert_id) {

@@ -16,6 +16,7 @@
 #include "coordinate_daemons.cuh"
 #include "result_store.cuh"
 #include "ipc_server.cuh"
+#include "synthetic_expert_pool.cuh"
 
 class HostScheduler {
 public:
@@ -27,10 +28,17 @@ public:
     // the service's active device pool, immutable for its lifetime. Validation:
     // count in range, ids unique and valid CUDA devices. Returns false (and
     // tears down any partially created prefix) on any failure.
-    bool Initialize(const int* gpu_ids, uint32_t n_devices);
-    bool Initialize(const std::vector<int>& gpu_ids)
+    //
+    // synthetic_experts: when true, stand up a SyntheticExpertPool per device
+    // and bind it through the same BindExpertPool door a real client uses.
+    // DEFAULT FALSE — a production daemon boots with an UNBOUND weight pool and
+    // waits for its owner (vLLM, a user PyTorch script, an HF loader) to bind
+    // one. Test harnesses and the tapid_test self-test binary pass true.
+    // TAPID_SYNTHETIC_EXPERTS=0|1 in the environment overrides this argument.
+    bool Initialize(const int* gpu_ids, uint32_t n_devices, bool synthetic_experts = false);
+    bool Initialize(const std::vector<int>& gpu_ids, bool synthetic_experts = false)
     {
-        return Initialize(gpu_ids.data(), (uint32_t)gpu_ids.size());
+        return Initialize(gpu_ids.data(), (uint32_t)gpu_ids.size(), synthetic_experts);
     }
 
     // Launch-time realized topology (issue #63): 0 before Initialize succeeds.
@@ -67,6 +75,36 @@ public:
                                  std::vector<TokenId>& token_ids,
                                  std::chrono::milliseconds timeout =
                                      std::chrono::milliseconds(5000));
+
+    // Bind an externally-produced expert weight pool on ONE logical device.
+    // This is the production ingest door: the client (vLLM, a user PyTorch
+    // script, an HF loader) owns the HBM and hands over only {base, ids,
+    // offsets, dtype}. offsets are in ELEMENTS, not bytes; every id must be
+    // < MAX_EXPERT_ID. A successful bind also rewrites this logical device's
+    // column of the shared ExpertRouterMap, so RouteToDevice agrees with the
+    // pool that was just installed — including non-contiguous id placements.
+    // That reset drops any ExpertShare replica routing this device was hosting,
+    // which is the correct reading of "its weight pool was replaced".
+    //
+    // SAFE WINDOW: call when no work is in flight — before LaunchAll, or on a
+    // running daemon that has not been given tokens yet. This quiesces
+    // ADMISSION (BlockInputAdmission + WaitAcceptedInputDrained), which does
+    // NOT drain already-issued jobs: WaitAcceptedInputDrained ignores B_INUSE
+    // blocks and never inspects job queues or scoreboards, while JobDecoder
+    // stamps Job.wt[] at issue time. Rebinding under live traffic can therefore
+    // mix old and new weight pointers inside one batch. See the follow-up issue
+    // on draining in-flight work before a weight swap.
+    //
+    // Returns false on a bad argument, an out-of-range id, an unknown device,
+    // or a drain timeout — in which case nothing was bound.
+    bool BindExpertPool(int logical_id, void* base, const uint32_t* ids,
+                        const uint32_t* offsets_elems, uint32_t n, DType dtype,
+                        bool take_ownership = false,
+                        std::chrono::milliseconds timeout =
+                            std::chrono::milliseconds(5000));
+
+    // True once every active device has a bound pool.
+    bool IsExpertPoolBound() const;
 
     // Activate self-test mode: generates synthetic SubmitToken calls with
     // TEST_INPUT_VALUE data and auto-incrementing request_ids.
@@ -190,6 +228,13 @@ private:
     bool WaitAcceptedInputDrained(std::chrono::steady_clock::time_point deadline);
     std::chrono::milliseconds RemainingUntil(std::chrono::steady_clock::time_point deadline) const;
 
+    // Validate ids, bind the pool on one device, and rewrite that device's
+    // ExpertRouterMap column. Shared by Initialize's synthetic path (pre-launch,
+    // no quiesce needed) and the public BindExpertPool (which quiesces first).
+    bool BindExpertPoolUnquiesced(int logical_id, void* base, const uint32_t* ids,
+                                  const uint32_t* offsets_elems, uint32_t n,
+                                  DType dtype, bool take_ownership);
+
     // Route data to shortest-queue eligible device. Called by DataFeeder thread.
     void RouteToDevice(uint64_t request_id, const float* data,
                        size_t n_elements, uint32_t expert_hint, uint32_t n_rows);
@@ -226,6 +271,10 @@ private:
     mutable std::mutex       enabled_coord_mutex_;
     EnabledCoordEntry        enabled_coord_mirror_[MAX_ENABLED_COORDS]{};
     bool                     enabled_coord_configured_[MAX_ENABLED_COORDS]{};
+
+    // Owned only in synthetic mode. In production these stay null and the
+    // weight pool belongs to whoever bound it.
+    std::unique_ptr<SyntheticExpertPool> synthetic_pools_[MAX_DEVICES];
 
     std::thread  feeder_thread_;
     std::thread  self_test_thread_;

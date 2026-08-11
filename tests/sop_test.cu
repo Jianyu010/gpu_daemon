@@ -683,7 +683,7 @@ int main(int argc, char** argv) {
             if (!used) gpu_ids[gi++] = next;
         }
         HostScheduler scheduler;
-        if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
+        if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES, /*synthetic_experts=*/true)) {
             report("B0 HostScheduler::Initialize (+ InitRegistries per device)", false);
         } else {
             report("B0 HostScheduler::Initialize (+ InitRegistries per device)", true);

@@ -1,15 +1,31 @@
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <cuda_runtime.h>
 
 #include "host_scheduler.cuh"
 #include "tapid/registry.cuh"   // Step 3: per-device registry upload at Initialize
+
+namespace {
+
+// TAPID_SYNTHETIC_EXPERTS overrides the Initialize argument when set, so a GPU
+// smoke run can flip synthetic weights on or off without a rebuild. Anything
+// other than "0" counts as on.
+bool SyntheticExpertsRequested(bool arg_value)
+{
+    const char* env = std::getenv("TAPID_SYNTHETIC_EXPERTS");
+    if (env == nullptr || env[0] == '\0') return arg_value;
+    return std::strcmp(env, "0") != 0;
+}
+
+}  // namespace
 
 HostScheduler::~HostScheduler()
 {
     Shutdown();
 }
 
-bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices)
+bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synthetic_experts)
 {
     // Issue #63 launch validation — all checks BEFORE any DeviceAgent is created.
     if (gpu_ids == nullptr || n_devices == 0u) {
@@ -67,8 +83,117 @@ bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices)
         }
     }
     EnablePeerAccess();
+    // Router map first: BindExpertPoolUnquiesced rewrites a device's column, and
+    // AllocateSharedRouterMap seeds the whole table with the legacy home layout.
+    // Seeding after a bind would silently discard the bind's routing.
     AllocateSharedRouterMap();
+
+    // Weight ingest. In production nothing happens here: the pool stays UNBOUND
+    // until its real owner calls BindExpertPool. Synthetic mode stands up the
+    // upstream stand-in and binds it through that same door, so tests exercise
+    // the production path rather than a backdoor.
+    if (SyntheticExpertsRequested(synthetic_experts)) {
+        for (uint32_t i = 0; i < active_device_count_; i++) {
+            synthetic_pools_[i] = std::make_unique<SyntheticExpertPool>();
+            const bool ok =
+                synthetic_pools_[i]->Create(gpu_ids_[i], i) &&
+                BindExpertPoolUnquiesced((int)i,
+                                         synthetic_pools_[i]->base(),
+                                         synthetic_pools_[i]->ids(),
+                                         synthetic_pools_[i]->offsets(),
+                                         synthetic_pools_[i]->count(),
+                                         synthetic_pools_[i]->dtype(),
+                                         /*take_ownership=*/false);
+            if (!ok) {
+                fprintf(stderr, "[Scheduler] synthetic expert pool failed on logical device %u\n", i);
+                for (uint32_t k = 0; k < active_device_count_; k++) {
+                    agents_[k].reset();
+                    synthetic_pools_[k].reset();
+                }
+                active_device_count_ = 0u;
+                return false;
+            }
+        }
+    } else {
+        printf("[Scheduler] expert weight pool UNBOUND on all %u device(s) — "
+               "waiting for a client to call BindExpertPool. Tokens submitted "
+               "before that will fail weight resolution.\n", active_device_count_);
+    }
+
     WireUpCrossDevicePointers();
+    return true;
+}
+
+bool HostScheduler::BindExpertPoolUnquiesced(int logical_id, void* base, const uint32_t* ids,
+                                             const uint32_t* offsets_elems, uint32_t n,
+                                             DType dtype, bool take_ownership)
+{
+    if (logical_id < 0 || logical_id >= (int)active_device_count_ || !agents_[logical_id]) {
+        fprintf(stderr, "[Scheduler] BindExpertPool: logical id %d outside active pool [0,%u)\n",
+                logical_id, active_device_count_);
+        return false;
+    }
+    if (ids == nullptr || n == 0u) {
+        fprintf(stderr, "[Scheduler] BindExpertPool: null or empty id list\n");
+        return false;
+    }
+    // Validate BEFORE touching anything: ids index ExpertRouterMap.expert_to_devices,
+    // so an out-of-range id is an out-of-bounds write, and EXPERT_ID_UNBOUND as a
+    // real id would be indistinguishable from an unbound slot.
+    for (uint32_t k = 0; k < n; k++) {
+        if (ids[k] >= (uint32_t)MAX_EXPERT_ID) {
+            fprintf(stderr, "[Scheduler] BindExpertPool: expert id %u >= MAX_EXPERT_ID %zu; "
+                            "nothing was bound\n", ids[k], MAX_EXPERT_ID);
+            return false;
+        }
+    }
+
+    if (!agents_[logical_id]->BindExpertPool(base, ids, offsets_elems, n, dtype,
+                                             take_ownership)) {
+        return false;
+    }
+
+    // Routing must agree with the pool that was just installed. Without this the
+    // map keeps the launch-time home layout (expert / N_LOCAL_EXPERT_PER_DEVICE),
+    // so any non-contiguous placement sends tokens to a device that does not hold
+    // the expert — or drops them while the owner sits idle.
+    if (h_router_map_ != nullptr) {
+        for (uint32_t e = 0; e < (uint32_t)MAX_EXPERT_ID; e++) {
+            h_router_map_->expert_to_devices[e][logical_id] = 0u;
+        }
+        for (uint32_t k = 0; k < n; k++) {
+            h_router_map_->expert_to_devices[ids[k]][logical_id] = 1u;
+        }
+    }
+    return true;
+}
+
+bool HostScheduler::BindExpertPool(int logical_id, void* base, const uint32_t* ids,
+                                   const uint32_t* offsets_elems, uint32_t n, DType dtype,
+                                   bool take_ownership, std::chrono::milliseconds timeout)
+{
+    // Quiesce admission so no NEW batch is admitted mid-swap. This does NOT drain
+    // already-issued jobs — see the header comment; the caller owns that window.
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        fprintf(stderr, "[Scheduler] BindExpertPool: input did not drain within timeout; "
+                        "nothing was bound\n");
+        return false;
+    }
+    const bool ok = BindExpertPoolUnquiesced(logical_id, base, ids, offsets_elems, n,
+                                             dtype, take_ownership);
+    UnblockInputAdmission();
+    return ok;
+}
+
+bool HostScheduler::IsExpertPoolBound() const
+{
+    if (active_device_count_ == 0u) return false;
+    for (uint32_t i = 0; i < active_device_count_; i++) {
+        if (!agents_[i] || !agents_[i]->IsExpertPoolBound()) return false;
+    }
     return true;
 }
 
@@ -269,6 +394,11 @@ void HostScheduler::Shutdown()
     }
     for (int i = 0; i < (int)active_device_count_; i++) {
         agents_[i].reset();
+    }
+    // After the agents: a synthetic pool is bound non-owning, so its memory must
+    // outlive the agent that referenced it.
+    for (int i = 0; i < (int)MAX_DEVICES; i++) {
+        synthetic_pools_[i].reset();
     }
 
     for (int i = 0; i < (int)active_device_count_; i++) {

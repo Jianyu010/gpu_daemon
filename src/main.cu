@@ -41,7 +41,11 @@ int main(int argc, char** argv) {
     try {
         HostScheduler scheduler;
 
-        if (!scheduler.Initialize(gpu_ids, (uint32_t)n_devices)) {
+        // tapid_test is the end-to-end self-test binary: it stands up the
+        // SyntheticExpertPool upstream stand-in and drives it through the real
+        // BindExpertPool bridge, then feeds itself via StartSelfTest below.
+        // The production daemon (build/tapid) leaves both off.
+        if (!scheduler.Initialize(gpu_ids, (uint32_t)n_devices, /*synthetic_experts=*/true)) {
             std::cerr << "[Host] Failed to initialize" << std::endl;
             return 1;
         }

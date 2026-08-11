@@ -1142,7 +1142,7 @@ int main(int argc, char** argv) {
     if (cases.empty()) for (const char* c : kAllCases) cases.emplace_back(c);
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES, /*synthetic_experts=*/true)) {
         std::cerr << "[coord-e2e] Failed to initialize" << std::endl;
         return 1;
     }

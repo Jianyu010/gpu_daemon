@@ -150,7 +150,10 @@ int CmdStart(int argc, char** argv) {
     std::signal(SIGTERM, OnSignal);
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids, (uint32_t)parsed)) {
+    // Production boot: no synthetic weights, no synthetic input. The daemon
+    // comes up armed with an UNBOUND weight pool and waits for its owner
+    // (vLLM, a user PyTorch script, an HF loader) to call BindExpertPool.
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)parsed, /*synthetic_experts=*/false)) {
         std::fprintf(stderr, "tapid: failed to initialize scheduler\n");
         return 1;
     }
