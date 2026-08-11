@@ -105,10 +105,20 @@ static const KernelSpec kKernels[] = {
     //  {"h", "residual"}, {"wd_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
 
     // -------- Intern A --------
-    // {"gdn_conv_silu", qwen27b::op::GdnConvSiLU, 1, 1,
-    //  {"x", nullptr}, {"conv_weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
-    // {"gdn_gate_norm", qwen27b::op::GdnGateNorm, 2, 1,
-    //  {"scan_out", "z"}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    {"gdn_conv_silu", qwen27b::op::GdnConvSiLU, 1, 1,
+     {"x", nullptr}, {"conv_weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    {"gdn_gate_norm", qwen27b::op::GdnGateNorm, 1, 1,
+     {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    {"gdn_scan", qwen27b::op::GdnScan, 1, 0,
+     {"x", nullptr}, {nullptr, nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    {"gdn_scan_decode", qwen27b::op::GdnScan, 2, 0,
+     {"x", "init_state"}, {nullptr, nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    {"gdn_input_proj", qwen27b::op::GdnInputProj, 1, 2,
+     {"x", nullptr}, {"w_qkvz_kmajor", "w_ba_kmajor", nullptr}, "expected", 1e-4f, 1e-4f},
+    {"gdn_scan_prep", qwen27b::op::GdnScanPrep, 1, 2,
+     {"x", nullptr}, {"A_log", "dt_bias", nullptr}, "expected", 1e-4f, 1e-4f},
+    {"out_proj_accum", qwen27b::op::OutProjAccum, 2, 1,
+     {"h", "residual"}, {"wd_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
 };
 
 static constexpr int kNumKernels = (int)(sizeof(kKernels) / sizeof(kKernels[0]));
