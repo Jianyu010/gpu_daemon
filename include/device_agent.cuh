@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -17,6 +18,8 @@
 #include "result_store.cuh"
 #include "scheduler_daemons.cuh"
 #include "workers.cuh"
+
+namespace tapid { struct DenseWeightSet; }
 
 #ifdef ScoreBoard
     #error "ScoreBoard is defined as a macro!"
@@ -133,6 +136,14 @@ public:
     HostCommandQueue*   GetDeviceHCQ()        const { return d_hcq_; }
     BatchContext*       GetDeviceBatchContext() const { return d_batch_ctx_; }
     SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
+    WeightPool*       GetDeviceWeightPool()   const { return d_weight_pool_; }
+    DenseWeightTable* GetDeviceDenseWeights() const { return d_dense_weights_; }
+    bool InstallDenseWeights(const tapid::DenseWeightSet& set, std::string& error);
+    // Dedicated non-blocking stream used by DenseWeight upload (CODEX-P1-001/P1-002).
+    // Persistent-kernel safe: allocation/copy/event on this stream do not perform a
+    // device-wide implicit synchronization against the daemon's resident kernels.
+    cudaStream_t GetDenseWeightUploadStream() const { return dense_weight_upload_stream_; }
+    cudaEvent_t  GetDenseWeightUploadDoneEvent() const { return dense_weight_upload_done_; }
 
 #ifdef TAPID_TEST_COORD
     // Test-only (coord-registry E2E): trigger one coordination request of the given CoordType
@@ -261,6 +272,12 @@ private:
     ExpertMapLocal* d_expMapLocal_;
 
     float* d_matrices_;
+    // DenseWeight metadata pointers stay stable for the daemon lifetime; only
+    // d_dense_weight_arena_ is transactionally replaced by model loading.
+    WeightPool*       d_weight_pool_{nullptr};
+    DenseWeightTable* d_dense_weights_{nullptr};
+    void*             d_dense_weight_arena_{nullptr};
+    uint32_t          dense_weight_epoch_{0u};
     float* d_inBuf_[N_TERMINAL];                   // cached slice ptrs into d_term_in_arena_  (debug)
     float* d_outBuf_[N_TERMINAL];                  // cached slice ptrs into d_term_out_arena_ (debug)
 
@@ -315,6 +332,13 @@ private:
     // Host memcpy monitor thread
     std::thread   action_thread_;
     cudaStream_t  action_stream_{nullptr};
+
+    // DenseWeight upload path (CODEX-P1-001 / P1-002): dedicated non-blocking stream +
+    // completion event. Both are created under Initialize (before LaunchAll) and torn
+    // down in Shutdown. InstallDenseWeights issues async memcpy + cudaEventRecord on
+    // this stream; the runtime waits on the event before publishing set_program.
+    cudaStream_t dense_weight_upload_stream_{nullptr};
+    cudaEvent_t  dense_weight_upload_done_{nullptr};
 
     // Producer-consumer queue for incoming token batches (host → device)
     std::queue<TokenBatchRequest> token_queue_;

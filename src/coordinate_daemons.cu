@@ -293,7 +293,7 @@ __device__ bool HotSpotIdentifier(uint32_t* s_hot_expert)
     // "inter-device" imbalance -- we should not trigger on this.
     //
     // Scan all active scoreboards. Sum (n_jobs_expected - n_jobs_finished) per expert.
-    // MAX_EXPERT_ID = 64, so a 256-byte stack array is fine.
+    // MAX_EXPERT_ID = 256 (Qwen3.6), so a 1 KiB stack array is fine.
 
     __shared__ bool s_found;
     const ThreadLayout t = LinearThreadLayout();
@@ -333,11 +333,14 @@ __device__ void CoordRequesterPoster(uint32_t hot_expert)
     if (t.linear_id != 0) return;
 
     // Find expert matrix pointer FIRST — bail if expert is not in local (home) map.
-    float* mat = nullptr;
+    // offsets[] are ELEMENTS, so the byte scale is explicit (issue #71). This site was missed
+    // in the step-3 sweep: as float* arithmetic it looked like the others and read correctly
+    // only because the scale happened to match the storage.
+    void* mat = nullptr;
     ExpertMapLocal* eml = d_config.local_eml;
     for (int i = 0; i < (int)N_LOCAL_EXPERT_PER_DEVICE; i++) {
         if (eml->ids[i] == hot_expert) {
-            mat = eml->matrices + eml->offsets[i];
+            mat = (char*)eml->matrices + (uint64_t)eml->offsets[i] * DTypeBytes(eml->dtype);
             break;
         }
     }
@@ -360,6 +363,7 @@ __device__ void CoordRequesterPoster(uint32_t hot_expert)
     CoordRequest& req = crq->slots[slot];
 
     req.payload.expert_share.matrix        = mat;
+    req.payload.expert_share.element_size  = DTypeBytes(eml->dtype);
     req.expert_id           = hot_expert;
     req.requester_device_id = d_config.self_device_id;
     req.provider_device_id  = UINT32_MAX;
@@ -1022,8 +1026,7 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     grant.urgency_layer        = req.urgency_layer;  // carry layer for baton/queue selection
     grant.generation++;
     grant.xfer.src             = req.payload.expert_share.matrix;
-    grant.xfer.dst             = (float*)((char*)d_config.local_sem->matrices
-                                          + swap_slot * MATRIX_BYTES);
+    grant.xfer.dst             = (char*)d_config.local_sem->matrices + swap_slot * MATRIX_BYTES;
     grant.xfer.bytes           = MATRIX_BYTES;
     grant.xfer.src_dev         = d_config.peer_gpu_ids[req_dev];
     grant.xfer.dst_dev         = d_config.self_physical_gpu_id;
@@ -1629,9 +1632,8 @@ __device__ HostSignalRef EmitTransportSignal(CoordGrant& grant, CoordRequest& re
     HostSignalRef ref = EmitHostSignal(signal_id, nullptr, 0u);
     if (ref.cell == 0xFFFFu) return ref;   // queue full / unregistered: caller retries next scan
 
-    float* src_ptr = req.payload.expert_share.matrix;
-    float* dst_ptr = (float*)((char*)d_config.local_sem->matrices
-                              + swap_slot * MATRIX_BYTES);
+    void* src_ptr = req.payload.expert_share.matrix;
+    void* dst_ptr = (char*)d_config.local_sem->matrices + swap_slot * MATRIX_BYTES;
 
     HostSignalCell& instr = d_config.local_haq->slots[ref.cell];
     instr.type          = grant.type;

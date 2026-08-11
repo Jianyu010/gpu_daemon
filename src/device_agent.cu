@@ -15,6 +15,7 @@
 #include "device_agent.cuh"
 #include "kernels/expert_ffn.cuh"
 #include "tapid/coordination.cuh"
+#include "tapid/weights.cuh"
 
 // One __constant__ symbol per device; each device's copy is populated independently
 // by HostScheduler via cudaMemcpyToSymbol after all agents are initialized.
@@ -113,6 +114,9 @@ DeviceAgent::~DeviceAgent()
     printf("[Host] attempting cudaFree...\n");
     cudaFree(d_matrices_);
     printf("[Host] d_matrices_ freed\n");
+    if (d_dense_weight_arena_) cudaFree(d_dense_weight_arena_);
+    if (d_dense_weights_) cudaFree(d_dense_weights_);
+    if (d_weight_pool_) cudaFree(d_weight_pool_);
     free(h_matrices_);
 
     printf("[Host] h_matrices_ freed\n");
@@ -159,6 +163,16 @@ DeviceAgent::~DeviceAgent()
     CUDA_CHECK(cudaFreeHost(h_batch_ctx_));
     if (d_rt_cfg_) CUDA_CHECK(cudaFree(d_rt_cfg_));
 
+    // CODEX-P1-001 / P1-002: release the dedicated upload stream + event after the
+    // device sync so any in-flight async copies have completed.
+    if (dense_weight_upload_done_) {
+        CUDA_CHECK(cudaEventDestroy(dense_weight_upload_done_));
+        dense_weight_upload_done_ = nullptr;
+    }
+    if (dense_weight_upload_stream_) {
+        CUDA_CHECK(cudaStreamDestroy(dense_weight_upload_stream_));
+        dense_weight_upload_stream_ = nullptr;
+    }
 }
 
 bool DeviceAgent::Initialize()
@@ -169,6 +183,16 @@ bool DeviceAgent::Initialize()
         std::cerr << "Failed to allocate device memory" << std::endl;
         return false;
     }
+
+    // CODEX-P1-001 / P1-002: dedicated non-blocking upload stream + completion event
+    // for DenseWeight installs. Created under Initialize (before LaunchAll) so the
+    // later post-launch install path never falls back to a device-wide cudaMalloc or
+    // cudaDeviceSynchronize against the resident daemon kernels.
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    CUDA_CHECK(cudaStreamCreateWithFlags(&dense_weight_upload_stream_,
+                                         cudaStreamNonBlocking));
+    CUDA_CHECK(cudaEventCreateWithFlags(&dense_weight_upload_done_,
+                                         cudaEventDisableTiming));
 
     std::cout << "Initialization complete" << std::endl;
     return true;
@@ -599,6 +623,18 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] terminal sidecar arenas set\n");
 
+    // DenseWeight control structures are stable daemon-lifetime pointers.
+    // The exact-size arena is installed later by TapidRuntime::load_model.
+    {
+        WeightPool empty_pool{};
+        CUDA_CHECK(cudaMalloc(&d_weight_pool_, sizeof(WeightPool)));
+        CUDA_CHECK(cudaMemcpy(d_weight_pool_, &empty_pool, sizeof(WeightPool),
+                              cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMalloc(&d_dense_weights_, sizeof(DenseWeightTable)));
+        CUDA_CHECK(cudaMemset(d_dense_weights_, 0, sizeof(DenseWeightTable)));
+    }
+    printf("[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)\n");
+
     // create expert map
     cudaMalloc(&d_expMapLocal_, sizeof(ExpertMapLocal));
     printf("[DeviceMemAlloc] expert map set\n");
@@ -614,6 +650,10 @@ bool DeviceAgent::DeviceMemAlloc()
     // copy expert map info to device
     ExpertMapLocal h_expMapLocal{};
     h_expMapLocal.matrices = d_matrices_;
+    // Issue #71: the weight pool's storage dtype, stated rather than assumed. CreateExperts()
+    // synthesises FP32 matrices; when the HF loader owns this pool it passes TensorDesc.dtype
+    // through here and every weight address computation downstream follows automatically.
+    h_expMapLocal.dtype = DType::F32;
     for (int i = 0; i < N_LOCAL_EXPERT_PER_DEVICE; i++) {
         h_expMapLocal.ids[i] = h_expert_ids_[i];
         h_expMapLocal.offsets[i] = h_expert_offsets_[i];
@@ -785,7 +825,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_wb.pool_id            = POOL_WORK;
         h_wb.dblock_id          = (uint32_t)i;
         h_wb.matrix_offset_bytes = off;
-        h_wb.matrix             = (float*)((char*)d_work_arena_ + off);
+        h_wb.matrix             = (char*)d_work_arena_ + off;
         h_wb.token_col_cap      = (uint32_t)TOKEN_COL_CAP;
         h_wb.slot_epoch         = 0;
         h_wb.epoch_id           = -1;
@@ -955,6 +995,172 @@ void DeviceAgent::UploadDeviceConfig(const DeviceConfig& cfg)
 {
     CUDA_CHECK(cudaSetDevice(gpu_));
     CUDA_CHECK(cudaMemcpyToSymbol(d_config, &cfg, sizeof(DeviceConfig)));
+}
+
+bool DeviceAgent::InstallDenseWeights(const tapid::DenseWeightSet& set, std::string& error)
+{
+    tapid::DenseWeightPlan plan;
+    if (!tapid::BuildDenseWeightPlan(set, (uint32_t)logical_id_, plan, &error)) {
+        return false;
+    }
+
+    cudaError_t status = cudaSetDevice(gpu_);
+    if (status != cudaSuccess) {
+        error = std::string("cudaSetDevice failed: ") + cudaGetErrorString(status);
+        return false;
+    }
+
+    // CODEX-P1-001: avoid traditional cudaMalloc after LaunchAll — it is an implicit
+    // device-wide synchronization against persistent kernels. Use a stream-ordered
+    // allocation on the dedicated non-blocking upload stream instead. cudaMallocAsync
+    // (CUDA 11.2+) is asynchronous w.r.t. other streams; only the upload stream
+    // sees the allocation, not the resident daemon stream.
+    void* new_arena = nullptr;
+    if (plan.total_bytes != 0u) {
+        status = cudaMallocAsync(&new_arena, (size_t)plan.total_bytes,
+                                 dense_weight_upload_stream_);
+        if (status != cudaSuccess) {
+            error = std::string("DenseWeight cudaMallocAsync failed: ")
+                    + cudaGetErrorString(status);
+            return false;
+        }
+    }
+
+    // Build the host-side descriptor table first; the H2D copies and the
+    // device-side table publish are all issued on the upload stream so the
+    // eventual cudaEventRecord proves completion of every DMA.
+    DenseWeightTable host_table{};
+    const uint32_t next_epoch = dense_weight_epoch_ + 1u;
+    for (const tapid::DenseWeightPlannedTensor& planned : plan.tensors) {
+        const tapid::DenseWeightHostTensor& source = *planned.source;
+        // CODEX-P1-002: async H2D on the upload stream. The host_table is filled
+        // in parallel; the table is published only via the same stream so the
+        // host-side writes are visible by the time the device-side table is
+        // observable.
+        status = cudaMemcpyAsync(
+            static_cast<char*>(new_arena) + planned.offset_bytes,
+            source.data, (size_t)source.nbytes, cudaMemcpyHostToDevice,
+            dense_weight_upload_stream_);
+        if (status != cudaSuccess) {
+            // LONG_RUN_2 §12.3.3: cleanup errors are appended to the original
+            // failure, never swallowed. The scheduler's caller (HostScheduler)
+            // transitions to Poisoned on any failure; we report the cleanup
+            // state but the device arena stays untouched (no host-side state
+            // mutation happened yet).
+            const char* primary = cudaGetErrorString(status);
+            if (new_arena != nullptr) {
+                cudaError_t cleanup = cudaFreeAsync(new_arena,
+                                                    dense_weight_upload_stream_);
+                if (cleanup != cudaSuccess) {
+                    error = std::string("DenseWeight cudaMemcpyAsync failed (")
+                            + primary + "); cleanup cudaFreeAsync also failed: "
+                            + cudaGetErrorString(cleanup);
+                } else {
+                    error = std::string("DenseWeight cudaMemcpyAsync failed: ")
+                            + primary;
+                }
+            } else {
+                error = std::string("DenseWeight cudaMemcpyAsync failed: ")
+                        + primary;
+            }
+            return false;
+        }
+
+        DenseWeightSlot& slot = host_table.slots[planned.slot];
+        slot.valid = 1u;
+        slot.desc.offset_bytes = planned.offset_bytes;
+        slot.desc.nbytes = source.nbytes;
+        slot.desc.dtype = source.dtype;
+        slot.desc.shape = source.shape;
+        slot.desc.stride = planned.stride;
+        slot.desc.owner_device = (uint32_t)logical_id_;
+        slot.desc.desc_epoch = next_epoch;
+    }
+
+    WeightPool host_pool{};
+    host_pool.base = new_arena;
+    host_pool.capacity_bytes = plan.total_bytes;
+    host_pool.used_bytes = plan.total_bytes;
+
+    // Publish the device-side descriptor table + WeightPool on the same upload
+    // stream. These H2D copies are stream-ordered after the tensor DMAs above,
+    // and the cudaEventRecord below proves all of them have completed.
+    status = cudaMemcpyAsync(d_dense_weights_, &host_table, sizeof(DenseWeightTable),
+                             cudaMemcpyHostToDevice, dense_weight_upload_stream_);
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(d_weight_pool_, &host_pool, sizeof(WeightPool),
+                                 cudaMemcpyHostToDevice, dense_weight_upload_stream_);
+    }
+    if (status != cudaSuccess) {
+        const char* primary = cudaGetErrorString(status);
+        if (new_arena != nullptr) {
+            cudaError_t cleanup = cudaFreeAsync(new_arena,
+                                                dense_weight_upload_stream_);
+            if (cleanup != cudaSuccess) {
+                error = std::string("DenseWeight metadata publish failed (")
+                        + primary + "); cleanup cudaFreeAsync also failed: "
+                        + cudaGetErrorString(cleanup);
+            } else {
+                error = std::string("DenseWeight metadata publish failed: ")
+                        + primary;
+            }
+        } else {
+            error = std::string("DenseWeight metadata publish failed: ") + primary;
+        }
+        return false;
+    }
+
+    // CODEX-P1-002: explicit completion record. The runtime must wait on this
+    // event before set_program publishes the new program (otherwise the device
+    // could observe a half-installed arena/table/pool). The wait is per-stream:
+    // set_program's HCQ write is on a different non-blocking stream, and the
+    // wait is implemented by the caller (TapidRuntime::load_model) so we do
+    // NOT call cudaDeviceSynchronize here.
+    status = cudaEventRecord(dense_weight_upload_done_,
+                             dense_weight_upload_stream_);
+    if (status != cudaSuccess) {
+        const char* primary = cudaGetErrorString(status);
+        if (new_arena != nullptr) {
+            cudaError_t cleanup = cudaFreeAsync(new_arena,
+                                                dense_weight_upload_stream_);
+            if (cleanup != cudaSuccess) {
+                error = std::string("DenseWeight cudaEventRecord failed (")
+                        + primary + "); cleanup cudaFreeAsync also failed: "
+                        + cudaGetErrorString(cleanup);
+            } else {
+                error = std::string("DenseWeight cudaEventRecord failed: ")
+                        + primary;
+            }
+        } else {
+            error = std::string("DenseWeight cudaEventRecord failed: ") + primary;
+        }
+        return false;
+    }
+
+    // Host-side state update happens AFTER the stream-ordered work is queued.
+    // If a host crash happens between here and the caller's wait, the device
+    // state was being updated from old->new via async work that is still
+    // in flight; the caller MUST wait on dense_weight_upload_done_ before
+    // assuming the new arena is visible.
+    void* old_arena = d_dense_weight_arena_;
+    d_dense_weight_arena_ = new_arena;
+    dense_weight_epoch_ = next_epoch;
+    if (old_arena != nullptr) {
+        // Old arena free is also stream-ordered on the upload stream — it
+        // cannot race ahead of the in-flight copies that read from it.
+        // LONG_RUN_2 §12.3.3: a cleanup-failure here is appended to error
+        // only if the install body succeeded; the install body has already
+        // published a new arena/table, so the scheduler will Poison and the
+        // caller can read the cleanup failure message.
+        cudaError_t cleanup = cudaFreeAsync(old_arena, dense_weight_upload_stream_);
+        if (cleanup != cudaSuccess) {
+            error = std::string("DenseWeight old-arena cudaFreeAsync failed: ")
+                    + cudaGetErrorString(cleanup)
+                    + " (new install completed; scheduler must Poison and restart)";
+            return false;
+        }
+    }
+    return true;
 }
 
 HostCommandResult DeviceAgent::SendCommand(

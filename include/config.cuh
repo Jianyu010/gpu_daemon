@@ -15,10 +15,10 @@
 // carried by HostScheduler::active_device_count() on the host and
 // d_config.active_device_count on the device. Semantic loops/bounds must use
 // the active count; MAX_DEVICES is only for array extents and clearing.
-static const size_t MAX_DEVICES                 = 3;
+static const size_t MAX_DEVICES                 = 4;   // L20X-4 node: 4 GPUs (4-way EP, AFD 1+3)
 static const size_t EXPERT_DIM_0              = 8192;
 static const size_t EXPERT_DIM_1              = EXPERT_DIM_0;
-static const size_t N_LOCAL_EXPERT_PER_DEVICE = 32;
+static const size_t N_LOCAL_EXPERT_PER_DEVICE = 64;    // Qwen3.6: 256 routed experts / 4-way EP shard
 static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * EXPERT_DIM_1;
 static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
 
@@ -33,9 +33,31 @@ static const size_t COL_DIM_PER_THREAD   = 8;
 // --- Buffer / Queue ---
 static const size_t N_MAX_SWAP_EXPERT = 8;
 static const size_t JOBQUEUE_CAPACITY = 128;  // per-worker queue depth
-static const size_t N_ROWS_BUFFER     = 8192;
-static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * EXPERT_DIM_0;
-static const size_t N_MAX_TILE        = N_ROWS_BUFFER / ROW_DIM_PER_BLOCK * EXPERT_DIM_0 / COL_DIM_PER_BLOCK;
+// TOKEN_COL_CAP is the allocated column width of a DataBlock row. It USED to be an
+// alias of EXPERT_DIM_1, which pinned it to the synthetic 8192-wide expert matrices.
+// Qwen3.6-27B is dense with a 17408-wide MLP intermediate, so an activation row did
+// not fit a block at all (models/qwen27b_contract.cuh tripped a static_assert on it).
+// Now it is stated independently, and the row budget below pays for the extra width.
+static const size_t TOKEN_COL_CAP     = 17408;   // >= qwen27b::kIntermediate
+// Rows per buffer. Lowered from 8192 in the same change that widened TOKEN_COL_CAP:
+// a block is rows x cols x 4B, and 8192 x 17408 x 4 would be 544 MiB per block --
+// ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
+//
+// 1024 is the value docs/tasks/vLLM_Qwen3-6-27B/WORKPACKAGE_week1_qwen27b.md §6.1
+// specifies. A block becomes 68 MiB and the whole pool set ~2.2 GiB, against ~7.5 GiB
+// today -- headroom that matters when the model beside it is 50 GiB of BF16 weights
+// plus KV and workspace. It is a multiple of ROW_DIM_PER_BLOCK, so tiling stays exact.
+//
+// The trade is batch depth: max rows per batch drops 8192 -> 1024 and SLAB_ROWS
+// 128 -> 16. If a workload needs deeper batches, 3840 also satisfies the contract
+// (255 MiB per block, pool footprint unchanged from today) -- that is the only knob
+// here, and it is rows, not width.
+static const size_t N_ROWS_BUFFER     = 1024;
+// Both dimensions now come from the same two constants the substrate decodes with --
+// EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
+// (data_substrate.cuh static_asserts the equality this restores).
+static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * TOKEN_COL_CAP;
+static const size_t N_MAX_TILE        = N_ROWS_BUFFER / ROW_DIM_PER_BLOCK * TOKEN_COL_CAP / COL_DIM_PER_BLOCK;
 static const size_t N_TOKEN_BUFFER    = 15;  // ring of input buffers; must be >= 2
 static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 
@@ -65,8 +87,6 @@ static const size_t N_WORK_SLABS          = TAPID_TEST_WORK_SLABS;
 #else
 static const size_t N_WORK_SLABS          = MAX_BARRIER_FREE_DEPTH + 1;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
 #endif
-static const size_t TOKEN_COL_CAP         = EXPERT_DIM_1;                  // fixed physical row stride (allocated col width)
-
 // --- Phase 5a Step 4.5: cross-device reception rings (issues #30/#31) ---
 // Each device carves N_RECV_RING_DEPTH reception blocks PER SENDER device, appended
 // AFTER the locally claimable work slabs (dblock ids >= N_WORK_SLABS). They are scanned
@@ -88,10 +108,21 @@ static const size_t MAX_WORK_POOL_TOTAL     = N_WORK_SLABS + MAX_RECV_SLABS;    
 
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
-static const size_t MAX_EXPERTS_PER_LAYER = 128;
+static const size_t MAX_EXPERTS_PER_LAYER = 256;  // Qwen3.6: 256 routed experts per layer
+// Direct-indexed DenseWeight descriptor table: one slot per (layer, role), plus
+// one model-global layer slot for tensors such as the final RMSNorm scale.
+static const size_t MAX_DENSE_WEIGHT_ROLES = 32;
+static const size_t DENSE_WEIGHT_LAYER_SLOTS = MAX_LAYERS + 1;
+static const size_t MAX_DENSE_WEIGHT_SLOTS =
+    DENSE_WEIGHT_LAYER_SLOTS * MAX_DENSE_WEIGHT_ROLES;
+static const size_t DENSE_WEIGHT_ALIGNMENT = 256;
 // BlockClass (node-kind) registry cap — sizes the Step-3 SopFor table (distinct *kinds*).
 // Step 2 raises the Step-1 placeholder (16) to the design registry cap (64). DESIGN_step2 §4.
 static const size_t MAX_BLOCK_CLASS       = 64;
+// Public WorkerOP id-space cap. Client TUs allocate ids by casting to FuncType,
+// so the same bound must be visible at authoring time and in the core registry.
+// FuncType is uint8_t: the entire keyspace (upstream-aligned).
+static const size_t MAX_WORKER_OP          = 256;
 
 // --- Phase 5a Step 3: SOP / Job operand ABI (A0 pin-downs, IMPLEMENT_step3) ---
 // Fixed-cap pre-stamped operand arities on Job. 2 inputs covers activation@activation
@@ -108,12 +139,21 @@ static const uint32_t INVALID_PC           = 0xFFFFFFFFu;  // unstamped DataBloc
 // SetProgramPayload folded section-list caps. Pinned so sizeof fits CMD_PAYLOAD_BYTES (328):
 // 8 (header) + MAX_PROGRAM_SECTIONS · 96 (each ProgramSection: 12B padded header + 7·12B Steps).
 static const size_t   MAX_SECTION_STEPS    = 7;            // steps in one section body
+// L1 note: WORKPACKAGE §6.1 says 3 -> 68 for the week-2 layer repeater. NOT
+// applied here: 68 would make SetProgramPayload (8+68*96=6536B) exceed
+// CMD_PAYLOAD_BYTES (328B) and trip the static_assert at buffer_types.cuh:508
+// until CMD_PAYLOAD_BYTES is raised too. That is a whole-system change the Lead
+// owns. Week-1 RMSNorm does not use the repeater, so stock 3 is fine here.
 static const size_t   MAX_PROGRAM_SECTIONS = 3;            // sections per SetProgramPayload
 // Linear single-device reserved-set cap: source + sink + scratch + reversal spare.
 // Cross-device and Reduction SOP budgets use their own ledgers.
 static const size_t   M_MAX                = 4;
 // WeightPool HBM capacity cap (ABI reservation; real value from the loader in Phase 5b).
-static const size_t WEIGHT_POOL_CAP_BYTES = MATRIX_BYTES * N_LOCAL_EXPERT_PER_DEVICE;
+// Decoupled from the legacy MATRIX_BYTES*N_LOCAL derivation: must admit the largest
+// useful single-device placement (whole Qwen3.6 text model = 64.56 GiB BF16) with
+// margin, while staying under L20X usable HBM (~140.4 GiB minus pools/rings/workspace/
+// reserve). The loader validates the realized placement against discovered capacity.
+static const size_t WEIGHT_POOL_CAP_BYTES = 96ull << 30;  // 96 GiB
 
 // --- Coordination ---
 static const size_t MAX_EXPERT_ID             = TOTAL_NUM_EXPERT;
@@ -126,7 +166,7 @@ static const size_t MAX_HOST_SIGNAL           = 16;
 static const size_t HOST_SIGNAL_PAYLOAD_WORDS = 24;
 static const size_t CR_QUEUE_CAPACITY         = N_LOCAL_EXPERT_PER_DEVICE;
 static const size_t GRANT_LIST_CAPACITY       = N_MAX_SWAP_EXPERT;
-static const size_t HOST_ACTION_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * MAX_DEVICES;  // =16
+static const size_t HOST_ACTION_QUEUE_CAPACITY = N_MAX_SWAP_EXPERT * MAX_DEVICES;  // =32
 static const size_t HOST_SIGNAL_QUEUE_CAPACITY = HOST_ACTION_QUEUE_CAPACITY;
 static const uint32_t HOTSPOT_SB_THRESHOLD    = 3;  // occupied input buffers per expert to declare hotspot
 

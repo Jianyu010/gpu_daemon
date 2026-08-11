@@ -18,6 +18,7 @@
 // in-body emission helper front doors live here.
 // ====================================================================
 
+#include <cstdio>          // printf in emit_row's routing-error branch (issue #70)
 #include <cuda_runtime.h>
 
 #include "config.cuh"
@@ -41,9 +42,18 @@ struct TileCtx {
     uint32_t out_stride;   // physical cols-per-row of the output
     uint32_t in_stride;    // physical cols-per-row of the inputs
     uint32_t weight_stride;// physical cols-per-row of each weight matrix
-    const float* in_[MAX_JOB_INPUTS];
-    const float* wt_[MAX_JOB_WEIGHTS];
-    float*   out_;
+    // Operand addresses are UNTYPED (issue #71). The body decides how to read them via the
+    // typed accessors below; the wrapper only knows where the bytes are and what tag they
+    // carry. Strides above stay in ELEMENTS — element/byte conversion lives in the substrate.
+    const void* in_[MAX_JOB_INPUTS];
+    const void* wt_[MAX_JOB_WEIGHTS];
+    void*    out_;
+    // Zero-initialised TileCtx (`TileCtx ctx{}`, as the ABI probes build it) lands on F32 == 0,
+    // which is why these are tags rather than cached byte counts: a cached size would zero-init
+    // to 0 and silently collapse every address computation to the base pointer.
+    DType in_dtype;
+    DType wt_dtype;
+    DType out_dtype;
     BlockRef out_refs[MAX_DEVICES];
     DestRoute* route_out;
     const DestRoute* route_in[MAX_JOB_INPUTS];
@@ -65,9 +75,39 @@ struct TileCtx {
     KernelParams params;
     ThreadLayout tl;       // block-parallel iteration coordinates for the body
 
-    __device__ const float* in(uint32_t i) const { return in_[i]; }
-    __device__ const float* weight(uint32_t i) const { return wt_[i]; }
-    __device__ float* out() const { return out_; }
+    // Typed front door: the body names the storage type it wants to load, the accumulator type
+    // is the body's own business (BF16 storage / FP32 accumulate is the normal pairing).
+    template <typename T> __device__ const T* in_as(uint32_t i) const
+    {
+        return static_cast<const T*>(in_[i]);
+    }
+    template <typename T> __device__ const T* wt_as(uint32_t i) const
+    {
+        return static_cast<const T*>(wt_[i]);
+    }
+    template <typename T> __device__ T* out_as() const { return static_cast<T*>(out_); }
+
+    __device__ uint32_t in_elem_bytes() const { return DTypeBytes(in_dtype); }
+    __device__ uint32_t wt_elem_bytes() const { return DTypeBytes(wt_dtype); }
+    __device__ uint32_t out_elem_bytes() const { return DTypeBytes(out_dtype); }
+
+    // FP32 accessors, kept for every body not yet migrated — but GUARDED. Handing back a
+    // float* for a non-F32 operand would let all of those bodies compile, run, and read
+    // garbage with no signal at all (issue #71 T7). nullptr instead of a device assert:
+    // bodies already null-check their operands, so the failure surfaces through the path
+    // they have, at no cost on the hot path.
+    __device__ const float* in(uint32_t i) const
+    {
+        return (in_dtype == DType::F32) ? static_cast<const float*>(in_[i]) : nullptr;
+    }
+    __device__ const float* weight(uint32_t i) const
+    {
+        return (wt_dtype == DType::F32) ? static_cast<const float*>(wt_[i]) : nullptr;
+    }
+    __device__ float* out() const
+    {
+        return (out_dtype == DType::F32) ? static_cast<float*>(out_) : nullptr;
+    }
     __device__ BlockRef out_ref_for_device(uint32_t dev) const
     {
         // Capacity bound (not active count): the table is capacity-sized with null
@@ -91,16 +131,34 @@ struct TileCtx {
     __device__ void emit_row(BlockRef dst_ref, uint32_t row, DestRoute r,
                              uint16_t expected = 0u) const
     {
+        // emit_row is TRANSPORT, not conversion (issue #71 T5). A converting hop would need
+        // two element sizes for one row and would have to agree bit-for-bit between the local
+        // and the peer branch; the place that owns dtype conversion is the body's epilogue,
+        // where the accumulator already lives. Refuse instead of guessing: the row stays
+        // invalid, so the consumer stalls visibly rather than reading half-converted payload.
+        if (in_dtype != out_dtype) {
+            printf("[gpu%u] emit_row: dtype mismatch in=%u out=%u (transport cannot convert)\n",
+                   d_config.self_device_id, (unsigned)in_dtype, (unsigned)out_dtype);
+            return;
+        }
+        const uint32_t elem_bytes = DTypeBytes(out_dtype);
+        const uint32_t span = (col_end > col_beg) ? (col_end - col_beg) : 0u;
         bool emitted = false;
         if (dst_ref.pool_id == POOL_WORK &&
             dst_ref.device_id == d_config.self_device_id) {
             // WriteLocal branch (Tier 1): destination descriptor is local.
             DataBlock* dst = ResolveBlockMeta(dst_ref);
             if (dst != nullptr && dst->matrix != nullptr && in_[0] != nullptr) {
-                for (uint32_t c = col_beg; c < col_end; c++) {
-                    dst->matrix[(uint64_t)row * out_stride + c] =
-                        in_[0][(uint64_t)row * in_stride + c];
-                }
+                // Both branches move payload through the SAME helper (#71 step 2). They must
+                // agree byte-for-byte: a row that takes the local path on one device and the
+                // peer path on another has to land identically, or a combine reads two
+                // encodings of the same token.
+                SubstrateCopyElems(
+                    reinterpret_cast<char*>(dst->matrix) +
+                        ((uint64_t)row * out_stride + col_beg) * elem_bytes,
+                    reinterpret_cast<const char*>(in_[0]) +
+                        ((uint64_t)row * in_stride + col_beg) * elem_bytes,
+                    span, elem_bytes);
                 if (dst->dest_route != nullptr && row < dst->n_rows_meta) dst->dest_route[row] = r;
                 if (dst->token_id != nullptr && token_in_[0] != nullptr && row < dst->n_rows_meta)
                     dst->token_id[row] = token_in_[0][row];   // #38: identity travels the hop
@@ -122,12 +180,15 @@ struct TileCtx {
             // not at token_col_cap, on every hop (local/remote must agree).
             BlockRef base_ref = dst_ref;
             base_ref.row_id = 0u;
-            float* dst_base = ResolvePeerWorkRowPtr(base_ref, 0);
+            // Untyped slab base: the resolver scales the slab stride by the ALLOCATION size and
+            // leaves the payload element size to us (#71). Same elem_bytes the local branch uses.
+            char* dst_base = static_cast<char*>(ResolvePeerWorkRowPtr(base_ref, 0, elem_bytes));
             if (dst_base != nullptr && in_[0] != nullptr) {
-                for (uint32_t c = col_beg; c < col_end; c++) {
-                    dst_base[(uint64_t)row * out_stride + c] =
-                        in_[0][(uint64_t)row * in_stride + c];
-                }
+                SubstrateCopyElems(
+                    dst_base + ((uint64_t)row * out_stride + col_beg) * elem_bytes,
+                    reinterpret_cast<const char*>(in_[0]) +
+                        ((uint64_t)row * in_stride + col_beg) * elem_bytes,
+                    span, elem_bytes);
                 DestRoute* pr = ResolvePeerWorkDestRoute(row_ref);
                 if (pr != nullptr) *pr = r;
                 TokenId* pt = ResolvePeerWorkTokenId(row_ref);
@@ -162,6 +223,9 @@ enum class KernelDimRule : uint8_t {
     LegacySquare = 0,
     Identity = 1,
     GemmLike = 2,
+    // Row-preserving normalization: width comes from NormParams rather than
+    // aliasing the GemmParams union fields.
+    NormLike = 3,
 };
 
 struct KernelExtent {
@@ -201,6 +265,14 @@ __host__ __device__ inline KernelExtent ApplyDimRule(
             e.cols = param_n;
             e.inner_K = param_k;
             break;
+        case KernelDimRule::NormLike: {
+            const uint32_t width =
+                (p.norm.vector_width != 0u) ? p.norm.vector_width : K_in;
+            e.rows = M;
+            e.cols = width;
+            e.inner_K = width;
+            break;
+        }
         case KernelDimRule::LegacySquare:
         default:
             e.rows = (M != 0u) ? M : (uint32_t)N_ROWS_BUFFER;
@@ -247,6 +319,12 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.weight_stride = ext.cols;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++)  ctx.in_[i] = j.in[i];
     for (uint32_t i = 0; i < MAX_JOB_WEIGHTS; i++) ctx.wt_[i] = j.wt[i];
+    // Issue #71 step 4: the tags now come from the Job, which JobDecoder stamped from the
+    // stage (activations) and the weight pool (weights). A zero-initialised Job -- what the
+    // raw-ABI probes build -- still reads F32 on all three, so those keep working unchanged.
+    ctx.in_dtype  = j.in_dtype;
+    ctx.wt_dtype  = j.wt_dtype;
+    ctx.out_dtype = j.out_dtype;
     for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         // Step 4.5 (#30/#31): destination refs come from the issue-time recv_refs table
         // (JobIssuer resolved local slots AND remote ring slots there) — the worker never

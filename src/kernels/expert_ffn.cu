@@ -1,88 +1,21 @@
 #include "kernels/expert_ffn.cuh"
 #include "tapid/worker_op.cuh"
 
-// K-tile size for dynamic shared-memory blocking (matches gemm.cu).
-// GateUp uses sA[BK][BM] + sBg[BK][BN] + sBu[BK][BN] = 24 KB per worker block.
-static constexpr uint32_t BK = EXPERT_FFN_BK;
-
 // ---------------------------------------------------------------------------
 // Stage 0: H = SiLU(X·Wg) ⊙ (X·Wu)
 // Two weight matrices accumulated in parallel, then a SwiGLU epilogue.
 // ---------------------------------------------------------------------------
+// FP32 entry points kept as thin wrappers: existing callers (worker bodies, the
+// standalone kernel test) are unchanged, and the FP32 path is the same code the
+// templates generate for <float,float,float>.
 __device__ void GateUpSwiGLUTile(
     const float* X, const float* Wg, const float* Wu, float* H,
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
     uint32_t K, uint32_t N, const ThreadLayout& t)
 {
-    const uint32_t tile_row    = row_beg;
-    const uint32_t tile_col    = col_beg;
-    const uint32_t tile_height = row_end - row_beg;
-    const uint32_t tile_width  = col_end - col_beg;
-
-    float accg[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
-    float accu[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
-
-    extern __shared__ float smem[];
-    float* sA  = smem;
-    float* sBg = sA  + BK * ROW_DIM_PER_BLOCK;
-    float* sBu = sBg + BK * COL_DIM_PER_BLOCK;
-
-    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
-
-        // Load sA: X rows [tile_row, +height), cols [k_base, +BK).
-        for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
-            uint32_t m = i / BK;   // row within tile
-            uint32_t k = i % BK;   // k within this BK block
-            uint32_t global_row = tile_row + m;
-            uint32_t global_k   = k_base  + k;
-            sA[k * ROW_DIM_PER_BLOCK + m] =
-                (m < tile_height && global_k < K) ? X[global_row * K + global_k] : 0.f;
-        }
-
-        // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width).
-        for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
-            uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this BK block
-            uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
-            uint32_t global_k   = k_base   + k;
-            uint32_t global_col = tile_col + n;
-            bool ok = (global_k < K && n < tile_width);
-            sBg[k * COL_DIM_PER_BLOCK + n] = ok ? Wg[global_k * N + global_col] : 0.f;
-            sBu[k * COL_DIM_PER_BLOCK + n] = ok ? Wu[global_k * N + global_col] : 0.f;
-        }
-
-        __syncthreads();
-
-        #pragma unroll
-        for (uint32_t k = 0; k < BK; k++) {
-            #pragma unroll
-            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
-                #pragma unroll
-                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    accg[r][c] += a * sBg[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
-                    accu[r][c] += a * sBu[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
-                }
-            }
-        }
-
-        __syncthreads();
-    }
-
-    // SwiGLU epilogue: H = SiLU(g) * u, with SiLU(g) = g / (1 + exp(-g)).
-    #pragma unroll
-    for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-        const uint32_t global_row = tile_row + t.y * ROW_DIM_PER_THREAD + r;
-        if (global_row >= row_end) continue;
-        #pragma unroll
-        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-            const uint32_t global_col = tile_col + t.x * COL_DIM_PER_THREAD + c;
-            if (global_col >= col_end) continue;
-            const float g    = accg[r][c];
-            const float silu = g / (1.f + expf(-g));
-            H[global_row * N + global_col] = silu * accu[r][c];
-        }
-    }
+    GateUpSwiGLUTileT<float, float, float>(X, Wg, Wu, H, row_beg, row_end,
+                                           col_beg, col_end, K, N, t);
 }
 
 // ---------------------------------------------------------------------------
@@ -94,88 +27,81 @@ __device__ void DownTile(
     uint32_t col_beg, uint32_t col_end,
     uint32_t K, uint32_t N, const ThreadLayout& t)
 {
-    const uint32_t tile_row    = row_beg;
-    const uint32_t tile_col    = col_beg;
-    const uint32_t tile_height = row_end - row_beg;
-    const uint32_t tile_width  = col_end - col_beg;
+    DownTileT<float, float, float>(Hin, Wd, Y, row_beg, row_end,
+                                   col_beg, col_end, K, N, t);
+}
 
-    float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
-
-    extern __shared__ float smem[];
-    float* sA = smem;
-    float* sB = sA + BK * ROW_DIM_PER_BLOCK;
-
-    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
-
-        for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
-            uint32_t m = i / BK;
-            uint32_t k = i % BK;
-            uint32_t global_row = tile_row + m;
-            uint32_t global_k   = k_base  + k;
-            sA[k * ROW_DIM_PER_BLOCK + m] =
-                (m < tile_height && global_k < K) ? Hin[global_row * K + global_k] : 0.f;
-        }
-
-        for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
-            uint32_t k = i / COL_DIM_PER_BLOCK;
-            uint32_t n = i % COL_DIM_PER_BLOCK;
-            uint32_t global_k   = k_base   + k;
-            uint32_t global_col = tile_col + n;
-            sB[k * COL_DIM_PER_BLOCK + n] =
-                (global_k < K && n < tile_width) ? Wd[global_k * N + global_col] : 0.f;
-        }
-
-        __syncthreads();
-
-        #pragma unroll
-        for (uint32_t k = 0; k < BK; k++) {
-            #pragma unroll
-            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
-                #pragma unroll
-                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
-                }
-            }
-        }
-
-        __syncthreads();
-    }
-
-    #pragma unroll
-    for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-        const uint32_t global_row = tile_row + t.y * ROW_DIM_PER_THREAD + r;
-        if (global_row >= row_end) continue;
-        #pragma unroll
-        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-            const uint32_t global_col = tile_col + t.x * COL_DIM_PER_THREAD + c;
-            if (global_col >= col_end) continue;
-            Y[global_row * N + global_col] = acc[r][c];
-        }
-    }
+// Supported storage combinations (issue #71 step 5). Three, not nine: activations
+// read and write at one width (emit_row refuses a converting hop), and the weight
+// pool has its own dtype. The mixed row is the one the Qwen port actually wants --
+// BF16 weights halve the resident 100 GiB while activations stay FP32.
+//
+//   activations   weights   note
+//   F32           F32       the shipped path, byte-identical to before
+//   F32           BF16      weight-memory win, full-precision activations
+//   BF16          BF16      full BF16 storage
+//
+// Anything else returns false rather than reinterpreting bytes. A body that
+// guesses is the failure mode this whole migration exists to remove.
+__device__ __forceinline__ bool FfnDTypeSupported(const tapid::TileCtx& ctx)
+{
+    const bool act_ok = (ctx.in_dtype == ctx.out_dtype) &&
+                        (ctx.in_dtype == DType::F32 || ctx.in_dtype == DType::BF16);
+    const bool wt_ok  = (ctx.wt_dtype == DType::F32 || ctx.wt_dtype == DType::BF16);
+    // BF16 activations with FP32 weights is legal but pointless (no memory saved on
+    // the big operand), and it doubles the instantiation count. Not offered.
+    const bool combo_ok = !(ctx.in_dtype == DType::BF16 && ctx.wt_dtype == DType::F32);
+    return act_ok && wt_ok && combo_ok;
 }
 
 __device__ bool GateUpSwiGLUBody(tapid::TileCtx& ctx)
 {
-    if (ctx.n_in < 1u || ctx.n_wt < 2u || ctx.in(0) == nullptr ||
-        ctx.weight(0) == nullptr || ctx.weight(1) == nullptr || ctx.out() == nullptr) {
+    if (ctx.n_in < 1u || ctx.n_wt < 2u || ctx.in_[0] == nullptr ||
+        ctx.wt_[0] == nullptr || ctx.wt_[1] == nullptr || ctx.out_ == nullptr) {
         return false;
     }
-    GateUpSwiGLUTile(ctx.in(0), ctx.weight(0), ctx.weight(1), ctx.out(),
-                     ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end,
-                     ctx.K, ctx.N, ctx.tl);
+    if (!FfnDTypeSupported(ctx)) return false;
+
+    if (ctx.in_dtype == DType::F32 && ctx.wt_dtype == DType::F32) {
+        GateUpSwiGLUTileT<float, float, float>(
+            ctx.in_as<float>(0), ctx.wt_as<float>(0), ctx.wt_as<float>(1), ctx.out_as<float>(),
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+    } else if (ctx.in_dtype == DType::F32) {          // BF16 weights, FP32 activations
+        GateUpSwiGLUTileT<float, __nv_bfloat16, float>(
+            ctx.in_as<float>(0), ctx.wt_as<__nv_bfloat16>(0), ctx.wt_as<__nv_bfloat16>(1),
+            ctx.out_as<float>(),
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+    } else {                                          // all BF16
+        GateUpSwiGLUTileT<__nv_bfloat16, __nv_bfloat16, __nv_bfloat16>(
+            ctx.in_as<__nv_bfloat16>(0), ctx.wt_as<__nv_bfloat16>(0),
+            ctx.wt_as<__nv_bfloat16>(1), ctx.out_as<__nv_bfloat16>(),
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+    }
     return true;
 }
 
 __device__ bool DownBody(tapid::TileCtx& ctx)
 {
-    if (ctx.n_in < 1u || ctx.n_wt < 1u || ctx.in(0) == nullptr ||
-        ctx.weight(0) == nullptr || ctx.out() == nullptr) {
+    if (ctx.n_in < 1u || ctx.n_wt < 1u || ctx.in_[0] == nullptr ||
+        ctx.wt_[0] == nullptr || ctx.out_ == nullptr) {
         return false;
     }
-    DownTile(ctx.in(0), ctx.weight(0), ctx.out(),
-             ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end,
-             ctx.K, ctx.N, ctx.tl);
+    if (!FfnDTypeSupported(ctx)) return false;
+
+    if (ctx.in_dtype == DType::F32 && ctx.wt_dtype == DType::F32) {
+        DownTileT<float, float, float>(
+            ctx.in_as<float>(0), ctx.wt_as<float>(0), ctx.out_as<float>(),
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+    } else if (ctx.in_dtype == DType::F32) {
+        DownTileT<float, __nv_bfloat16, float>(
+            ctx.in_as<float>(0), ctx.wt_as<__nv_bfloat16>(0), ctx.out_as<float>(),
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+    } else {
+        DownTileT<__nv_bfloat16, __nv_bfloat16, __nv_bfloat16>(
+            ctx.in_as<__nv_bfloat16>(0), ctx.wt_as<__nv_bfloat16>(0),
+            ctx.out_as<__nv_bfloat16>(),
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+    }
     return true;
 }
 

@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -16,6 +17,32 @@
 #include "coordinate_daemons.cuh"
 #include "result_store.cuh"
 #include "ipc_server.cuh"
+
+namespace tapid { struct DenseWeightSet; }
+
+// CODEX-P1-003 / LONG_RUN_2 §12.3: cold-load state for DenseWeight belongs to
+// HostScheduler, not the TapidRuntime facade. Idle -> Loading -> Installed on
+// success, or Idle -> Loading -> Poisoned on a CUDA-side failure (host-only
+// validation failures can still retry by transitioning back to Idle). A facade
+// built against a HostScheduler that has already entered
+// Loading/Installed/Poisoned observes the same state, so a new facade cannot
+// bypass the cold-load guarantee.
+//
+// The state machine is the persistent fact; model_load_in_progress_ is the
+// transient serialized fact. All host-only validation precedes the gate, then
+// one CAS winner owns device mutation + program publish. Empty and non-empty
+// manifests use the same gate, so concurrent loads fail without device changes.
+enum class DenseLoadState : uint8_t {
+    Idle     = 0u,
+    Loading  = 1u,
+    Installed= 2u,
+    Poisoned = 3u,
+};
+
+static constexpr DenseLoadState kDenseLoadStateIdle      = DenseLoadState::Idle;
+static constexpr DenseLoadState kDenseLoadStateLoading  = DenseLoadState::Loading;
+static constexpr DenseLoadState kDenseLoadStateInstalled= DenseLoadState::Installed;
+static constexpr DenseLoadState kDenseLoadStatePoisoned = DenseLoadState::Poisoned;
 
 class HostScheduler {
 public:
@@ -43,6 +70,35 @@ public:
     void LaunchAll();
     void WaitForStop();
     void Shutdown();
+
+    // Scheduler-lifetime model-load gate. TapidRuntime acquires it only after
+    // all host-only manifest/program/weight validation has passed, and holds it
+    // across optional DenseWeight mutation plus set_program publication. Every
+    // manifest participates, including a program-only manifest, so a second
+    // facade cannot race an in-flight dense load through the empty-weight path.
+    bool TryBeginModelLoad(std::string* error = nullptr);
+    void EndModelLoad();
+
+    // Install an adapter-resolved DenseWeight bundle on every selected device.
+    // Requires a successful TryBeginModelLoad owned by the caller. Host-only
+    // validation failure leaves the persistent state Idle; once device mutation
+    // starts, every failure transitions it to Poisoned. Success transitions it
+    // to Installed, while the model-load gate remains held until set_program.
+    bool InstallDenseWeights(const tapid::DenseWeightSet& set,
+                             std::string* error = nullptr);
+
+    // A set_program failure after DenseWeight device mutation must Poison the
+    // scheduler before EndModelLoad releases the gate. A program-only publish
+    // failure must not call this method because no dense state was mutated.
+    void MarkDenseLoadPoisoned();
+
+    // CODEX-P1-003: cold-load state lives on HostScheduler, not the facade.
+    // IsDenseLoadInstalled reports whether a dense bundle has been successfully
+    // installed on this scheduler; IsDenseLoadPoisoned reports whether a failed
+    // install requires a restart before any new attempt. The same HostScheduler
+    // shared by every TapidRuntime facade observes the same state.
+    bool IsDenseLoadInstalled() const;
+    bool IsDenseLoadPoisoned() const;
 
     bool IsAllStopped() const;
 
@@ -232,6 +288,16 @@ private:
     std::atomic<uint64_t> next_auto_id_{0};
 
     std::unique_ptr<IpcServer> ipc_server_;
+
+    // CODEX-P1-003 / LONG_RUN_2 §12.3.4: scheduler-lifetime DenseWeight load
+    // state. Shared by every TapidRuntime facade built against this
+    // HostScheduler, so a new facade cannot bypass the cold-load guarantee by
+    // carrying its own bool.
+    std::atomic<DenseLoadState> dense_load_state_{kDenseLoadStateIdle};
+    // Serialized half of the model-load contract. Unlike the persistent dense
+    // state, this flag covers both empty and non-empty manifests and is cleared
+    // after set_program succeeds/fails. CAS gives fail-fast concurrent reject.
+    std::atomic<bool> model_load_in_progress_{false};
 };
 
 #endif // HOST_SCHEDULER_CUH

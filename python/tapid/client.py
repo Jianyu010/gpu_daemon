@@ -67,6 +67,23 @@ class DaemonClient:
         self._send(P.RequestType.SubmitToken, hdr + floats)
         self._expect_ok()
 
+    def submit_typed(self, request_id: int, data, dtype="f32",
+                     expert_hint: int = 0) -> None:
+        """submit() with an explicit element dtype (issue #71).
+
+        `dtype` takes a name ("f32", "bf16") or a P.DType code. BF16 halves the
+        bytes on the wire; the server widens to FP32 at the boundary today,
+        because the terminal arenas and the feeder are still FP32 -- activation
+        dtype does not reach the device yet.
+
+        Kept separate from submit() rather than adding a keyword: the two use
+        different request types, and the untyped one is what every existing
+        caller and test speaks.
+        """
+        self._send(P.RequestType.SubmitTokenTyped,
+                   P.pack_submit_typed(request_id, expert_hint, data, dtype))
+        self._expect_ok()
+
     def fetch(self, request_id: int, timeout_ms: int = 5000) -> list:
         """Block until the GPU result is ready; return it as a list of floats."""
         payload = struct.pack("=QI", request_id, timeout_ms)

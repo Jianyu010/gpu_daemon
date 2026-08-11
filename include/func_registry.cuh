@@ -21,16 +21,28 @@
 #include "kernels/activations.cuh"
 
 __device__ __forceinline__ bool WorkerDispatch(
-    FuncType ft, Job* job, float* expert_head, const ThreadLayout& t)
+    FuncType ft, Job* job, void* expert_head, const ThreadLayout& t)
 {
+    // Tier-1 kernels stay FP32-ONLY (#71). They bypass TileCtx entirely — raw Job* plus a
+    // weight head — and read job->input/output as float* too, so migrating them buys nothing
+    // until a non-FP32 caller exists. New dtypes go through the Tier-2 REGISTER_WORKER_OP
+    // path below, which has the tags.
+    //
+    // Now that Job carries dtypes, refuse rather than reinterpret: a non-F32 operand reaching
+    // one of these would be read as float and produce silent garbage. Returning false leaves
+    // the job unfinished, which the scoreboard already surfaces.
+    const bool tier1_f32 = (job == nullptr) ||
+                           (job->in_dtype == DType::F32 && job->wt_dtype == DType::F32 &&
+                            job->out_dtype == DType::F32);
+    float* wt_f32 = static_cast<float*>(expert_head);
     switch (ft) {
-        case FuncType::MatrixSum: return MatrixSum(job, expert_head, t);
-        case FuncType::ElemMul:   return ElemMul(job, expert_head, t);
-        case FuncType::Gemm:      return Gemm(job, expert_head, t);
-        case FuncType::Softmax:   return Softmax(job, expert_head, t);
-        case FuncType::ReLU:      return ReLU(job, expert_head, t);
-        case FuncType::GELU:      return GELU(job, expert_head, t);
-        case FuncType::SiLU:      return SiLU(job, expert_head, t);
+        case FuncType::MatrixSum: return tier1_f32 && MatrixSum(job, wt_f32, t);
+        case FuncType::ElemMul:   return tier1_f32 && ElemMul(job, wt_f32, t);
+        case FuncType::Gemm:      return tier1_f32 && Gemm(job, wt_f32, t);
+        case FuncType::Softmax:   return tier1_f32 && Softmax(job, wt_f32, t);
+        case FuncType::ReLU:      return tier1_f32 && ReLU(job, wt_f32, t);
+        case FuncType::GELU:      return tier1_f32 && GELU(job, wt_f32, t);
+        case FuncType::SiLU:      return tier1_f32 && SiLU(job, wt_f32, t);
         default: {
             // Step-4 ABI path: Tier-2 fallback for REGISTER_WORKER_OP bodies not in
             // the Tier-1 switch above. A drop-in op runs through PersistentCore without

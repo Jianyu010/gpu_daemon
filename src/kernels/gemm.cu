@@ -32,7 +32,7 @@ __device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
             uint32_t global_row = tile_row + m;
             uint32_t global_k   = k_base  + k;
             sA[k][m] = (global_row < tile_row + tile_height && global_k < K)
-                       ? job->input[global_row * K + global_k]
+                       ? JobInF32(job)[global_row * K + global_k]
                        : 0.f;
         }
 
@@ -74,7 +74,7 @@ __device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
             const uint32_t global_col = tile_col + t.x * COL_DIM_PER_THREAD + c;
             if (global_col >= tile_col + tile_width) continue;
-            job->output[global_row * N + global_col] = acc[r][c];
+            JobOutF32(job)[global_row * N + global_col] = acc[r][c];
         }
     }
 

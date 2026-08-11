@@ -3,6 +3,7 @@
 
 #include "host_scheduler.cuh"
 #include "tapid/registry.cuh"   // Step 3: per-device registry upload at Initialize
+#include "tapid/weights.cuh"
 
 HostScheduler::~HostScheduler()
 {
@@ -112,6 +113,8 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.local_ready           = agents_[i]->GetDeviceReady();
         cfg.local_eml             = agents_[i]->GetDeviceEML();
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
+        cfg.weight_pool           = agents_[i]->GetDeviceWeightPool();
+        cfg.dense_weights         = agents_[i]->GetDeviceDenseWeights();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
         cfg.sb_size               = N_SCORE_BOARD;
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
@@ -176,6 +179,157 @@ void HostScheduler::WireUpCrossDevicePointers()
         printf("[Scheduler] DeviceConfig uploaded to logical gpu %d (physical %d)\n",
                i, gpu_ids_[i]);
     }
+}
+
+bool HostScheduler::TryBeginModelLoad(std::string* error)
+{
+    bool expected = false;
+    if (!model_load_in_progress_.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+        if (error != nullptr) *error = "concurrent model load rejected";
+        return false;
+    }
+
+    // Re-check the persistent dense state only after winning the scheduler-wide
+    // gate. The early checks in TapidRuntime are diagnostics; this is the
+    // race-free authority shared by all facades and by empty/non-empty loads.
+    const DenseLoadState state = dense_load_state_.load(std::memory_order_acquire);
+    if (state == kDenseLoadStateIdle) return true;
+
+    if (error != nullptr) {
+        if (state == kDenseLoadStateInstalled) {
+            *error = "DenseWeight is cold-load-only on a HostScheduler; restart "
+                     "the scheduler before loading another model";
+        } else if (state == kDenseLoadStatePoisoned) {
+            *error = "DenseWeight load is poisoned; restart the HostScheduler";
+        } else {
+            *error = "DenseWeight load state is still Loading; restart the HostScheduler";
+        }
+    }
+    model_load_in_progress_.store(false, std::memory_order_release);
+    return false;
+}
+
+void HostScheduler::EndModelLoad()
+{
+    model_load_in_progress_.store(false, std::memory_order_release);
+}
+
+bool HostScheduler::InstallDenseWeights(
+    const tapid::DenseWeightSet& set, std::string* error)
+{
+    if (!model_load_in_progress_.load(std::memory_order_acquire)) {
+        if (error != nullptr) {
+            *error = "DenseWeight install requires an active model-load gate";
+        }
+        return false;
+    }
+    if (set.n_tensors == 0u) {
+        if (error != nullptr) *error = "DenseWeight install received an empty set";
+        return false;
+    }
+    if (dense_load_state_.load(std::memory_order_acquire) != kDenseLoadStateIdle) {
+        if (error != nullptr) {
+            *error = "DenseWeight state is not Idle; restart the HostScheduler";
+        }
+        return false;
+    }
+
+    // Host-only validation remains retryable: no persistent state transition
+    // occurs until every logical-device projection has validated.
+    for (uint32_t i = 0u; i < (uint32_t)MAX_DEVICES; i++) {
+        tapid::DenseWeightPlan plan;
+        std::string local_error;
+        if (!tapid::BuildDenseWeightPlan(set, i, plan, &local_error)) {
+            if (error != nullptr) {
+                *error = "logical device " + std::to_string(i) + ": " + local_error;
+            }
+            return false;
+        }
+    }
+
+    DenseLoadState expected_state = kDenseLoadStateIdle;
+    if (!dense_load_state_.compare_exchange_strong(
+            expected_state, kDenseLoadStateLoading, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+        if (error != nullptr) *error = "DenseWeight state changed before device mutation";
+        return false;
+    }
+
+    // Once device mutation begins, a CUDA failure may leave some devices
+    // half-installed. The runtime must restart; we record Poisoned so further
+    // attempts on this scheduler are rejected.
+    for (uint32_t i = 0u; i < (uint32_t)MAX_DEVICES; i++) {
+        if (!agents_[i]) {
+            dense_load_state_.store(kDenseLoadStatePoisoned,
+                                    std::memory_order_release);
+            if (error != nullptr) *error = "scheduler is not initialized";
+            return false;
+        }
+        std::string local_error;
+        if (!agents_[i]->InstallDenseWeights(set, local_error)) {
+            dense_load_state_.store(kDenseLoadStatePoisoned,
+                                    std::memory_order_release);
+            if (error != nullptr) {
+                *error = "logical device " + std::to_string(i) + ": " + local_error;
+            }
+            return false;
+        }
+    }
+    // CODEX-P1-002 / LONG_RUN_2 §12.3.2: explicit upload completion. The
+    // DeviceAgent issued async H2D + table publish + cudaEventRecord on its
+    // dedicated upload stream. Wait on each device's completion event here
+    // (per-stream wait; no cudaDeviceSynchronize against persistent kernels)
+    // so set_program can safely publish a program that observes the new
+    // arena/table/pool. Every CUDA return is checked; on failure the
+    // scheduler is Poisoned before the gate releases.
+    for (uint32_t i = 0u; i < (uint32_t)MAX_DEVICES; i++) {
+        if (agents_[i]) {
+            cudaError_t status = cudaSetDevice(gpu_ids_[i]);
+            if (status != cudaSuccess) {
+                dense_load_state_.store(kDenseLoadStatePoisoned,
+                                        std::memory_order_release);
+                if (error != nullptr) {
+                    *error = "cudaSetDevice(gpu " + std::to_string(gpu_ids_[i])
+                             + ") failed: " + cudaGetErrorString(status);
+                }
+                return false;
+            }
+            status = cudaEventSynchronize(agents_[i]->GetDenseWeightUploadDoneEvent());
+            if (status != cudaSuccess) {
+                dense_load_state_.store(kDenseLoadStatePoisoned,
+                                        std::memory_order_release);
+                if (error != nullptr) {
+                    *error = "DenseWeight upload completion wait failed on "
+                             "logical device " + std::to_string(i) + ": "
+                             + cudaGetErrorString(status);
+                }
+                return false;
+            }
+        }
+    }
+    // The model-load gate remains held across the following set_program call.
+    // A publish failure changes this Installed state to Poisoned before release.
+    dense_load_state_.store(kDenseLoadStateInstalled, std::memory_order_release);
+    return true;
+}
+
+void HostScheduler::MarkDenseLoadPoisoned()
+{
+    // Caller still owns the model-load gate. Store Poisoned first; EndModelLoad
+    // publishes the gate release afterwards.
+    dense_load_state_.store(kDenseLoadStatePoisoned, std::memory_order_release);
+}
+
+bool HostScheduler::IsDenseLoadPoisoned() const
+{
+    return dense_load_state_.load(std::memory_order_acquire) == kDenseLoadStatePoisoned;
+}
+
+bool HostScheduler::IsDenseLoadInstalled() const
+{
+    return dense_load_state_.load(std::memory_order_acquire) == kDenseLoadStateInstalled;
 }
 
 void HostScheduler::StartActionMonitors()

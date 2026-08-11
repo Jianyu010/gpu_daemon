@@ -19,11 +19,9 @@
 #include "buffer_types.cuh"
 #include "tapid/worker_op.cuh"
 
-// Worker-descriptor table cap (FuncType id space). Distinct from
-// MAX_BLOCK_CLASS (node-kind space) — SOP and WorkerOP are related
-// registries, not the same keyspace (D1). Step 4.5 raises 16 -> 32:
-// the movement vocabulary (RouteByMask, id 16) overflowed the old cap.
-static const size_t MAX_WORKER_OP = 32;
+// MAX_WORKER_OP (FuncType id space) is public in config.cuh so an SDK client
+// can prove its frozen id block is in range. It remains distinct from
+// MAX_BLOCK_CLASS (node-kind space): SOP and WorkerOP use separate keyspaces.
 
 extern __device__ SOP     g_sop_table[MAX_BLOCK_CLASS];
 extern __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];

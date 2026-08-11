@@ -1,7 +1,7 @@
 #include "kernels/activations.cuh"
 
 // Shared tile-iteration macro — identical structure across all element-wise activations.
-// Calls APPLY(x) on each element and writes the result to job->output.
+// Calls APPLY(x) on each element and writes the result to JobOutF32(job).
 #define ACTIVATION_TILE_LOOP(APPLY)                                             \
     do {                                                                         \
         const uint32_t tile_row_offset = job->output_row_beg;                   \
@@ -19,8 +19,8 @@
                 if (local_col >= tile_width) continue;                           \
                 const uint32_t global_col = tile_col_offset + local_col;        \
                 const size_t idx = global_row * EXPERT_DIM_1 + global_col;      \
-                const float x = job->input[idx];                                 \
-                job->output[idx] = (APPLY);                                      \
+                const float x = JobInF32(job)[idx];                                 \
+                JobOutF32(job)[idx] = (APPLY);                                      \
             }                                                                    \
         }                                                                        \
     } while (0)

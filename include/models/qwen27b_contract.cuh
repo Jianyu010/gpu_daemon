@@ -1,0 +1,308 @@
+#ifndef MODELS_QWEN27B_CONTRACT_CUH
+#define MODELS_QWEN27B_CONTRACT_CUH
+
+// ====================================================================
+// qwen27b_contract.cuh — Day-0 frozen contract for the Qwen3.6-27B port.
+//
+// This is CLIENT code, not TAPID core. It includes only public SDK headers
+// and must keep passing tests/sdk_boundary_lint.sh.
+//
+// It exists so the two implementation tracks can proceed independently:
+//
+//   Track A (loader + weight-coupled kernels) fills the weight side.
+//   Track B (attention kernels)               writes bodies against these
+//                                             descriptors.
+//
+// Both include this file; neither may edit it without the other's agreement.
+// Changing an id or a descriptor after work starts invalidates the other
+// track's assumptions silently, so treat edits as a contract renegotiation.
+//
+// Model: Qwen/Qwen3.6-27B, DENSE (model_type "qwen3_5", NOT "qwen3_5_moe").
+// Config inspected 2026-08-05 from the HF repo; see python/tapid/phase5b/
+// qwen27b.py QWEN27B_TEXT_DEFAULTS for the same numbers on the host side.
+// ====================================================================
+
+#include "config.cuh"
+#include "buffer_types.cuh"
+#include "tapid/sop.cuh"
+#include "tapid/worker_op.cuh"
+
+namespace qwen27b {
+
+// ---------------------------------------------------------------------
+// 1. Model dimensions (frozen, from config.json text_config)
+// ---------------------------------------------------------------------
+
+inline constexpr uint32_t kHidden          = 5120;
+inline constexpr uint32_t kIntermediate    = 17408;   // dense MLP, no experts
+inline constexpr uint32_t kNumLayers       = 64;
+inline constexpr uint32_t kVocab           = 248320;
+
+// Full attention (16 of 64 layers)
+inline constexpr uint32_t kNumQHeads       = 24;
+inline constexpr uint32_t kNumKVHeads      = 4;
+inline constexpr uint32_t kHeadDim         = 256;
+inline constexpr uint32_t kQDim            = kNumQHeads  * kHeadDim;   // 6144
+inline constexpr uint32_t kKVDim           = kNumKVHeads * kHeadDim;   // 1024
+// partial_rotary_factor 0.25 -> RoPE touches only the first 64 of 256 dims.
+inline constexpr uint32_t kRotaryDim       = kHeadDim / 4;             // 64
+// attn_output_gate=true: q_proj emits q AND its gate, so its output is 2*kQDim.
+inline constexpr bool     kAttnOutputGate  = true;
+
+// Linear attention / Gated DeltaNet (48 of 64 layers)
+inline constexpr uint32_t kLinKeyHeads     = 16;
+inline constexpr uint32_t kLinValueHeads   = 48;
+inline constexpr uint32_t kLinKeyHeadDim   = 128;
+inline constexpr uint32_t kLinValueHeadDim = 128;
+inline constexpr uint32_t kLinQKDim        = kLinKeyHeads   * kLinKeyHeadDim;    // 2048
+inline constexpr uint32_t kLinVDim         = kLinValueHeads * kLinValueHeadDim;  // 6144
+inline constexpr uint32_t kLinConvWidth    = 4;
+// in_proj_qkv is fused: [q | k | v] = 2048 + 2048 + 6144.
+inline constexpr uint32_t kLinQkvDim       = kLinQKDim * 2 + kLinVDim;           // 10240
+// mamba_ssm_dtype = float32: the scan MUST accumulate in fp32.
+
+inline constexpr uint32_t kFullAttnInterval = 4;   // 3 linear then 1 full
+__host__ __device__ inline bool IsFullAttentionLayer(uint32_t layer_idx) {
+    return ((layer_idx + 1u) % kFullAttnInterval) == 0u;
+}
+
+// ---------------------------------------------------------------------
+// 2. Carrier sizing preconditions
+//
+// These are STATIC ASSERTS, not documentation. The stock 5a config cannot
+// carry this model: TOKEN_COL_CAP=8192 < kIntermediate=17408, so the MLP
+// intermediate activation does not fit a DataBlock. Raising TOKEN_COL_CAP
+// while N_ROWS_BUFFER stays 8192 makes every block 544 MiB, so N_ROWS_BUFFER
+// must come down in the same change. Owner: whoever holds config.cuh (NOT
+// the interns — whole-system blast radius).
+// ---------------------------------------------------------------------
+
+static_assert(TOKEN_COL_CAP >= qwen27b::kIntermediate,
+              "TOKEN_COL_CAP must be >= 17408: the dense MLP intermediate "
+              "activation [rows, 17408] must fit one DataBlock row stride. "
+              "Raise TOKEN_COL_CAP in config.cuh and lower N_ROWS_BUFFER in "
+              "the same change or every block becomes 544 MiB.");
+
+static_assert((uint64_t)N_ROWS_BUFFER * (uint64_t)TOKEN_COL_CAP * sizeof(float)
+                  <= (256ull << 20),
+              "One DataBlock exceeds 256 MiB. With ~37 blocks that is >9 GiB of "
+              "pools before a single weight is loaded. Lower N_ROWS_BUFFER.");
+
+// ---------------------------------------------------------------------
+// 3. Op-id allocation
+//
+// TWO SEPARATE ID SPACES. Do not confuse them.
+//
+//   BlockClass — SOP key, a POSITION KIND in the pipeline program.
+//                REGISTER_SOP(tag, node_kind, desc). Capped by
+//                MAX_BLOCK_CLASS (= 64). Test code holds 20..32.
+//   FuncType   — WorkerOP key, WHICH COMPUTE BODY runs.
+//                REGISTER_WORKER_OP(tag, op_id, body, desc). uint8_t.
+//                Built-ins hold 0..9; test code holds 10..18.
+//
+// One SOP holds up to MAX_PIPELINE_STAGES stages, each naming a FuncType.
+// Ids are allocated by plain cast, which is why a new kernel needs no core
+// edit.
+// ---------------------------------------------------------------------
+
+// --- FuncType: compute bodies. Client range starts at 64. ---
+namespace op {
+
+// Shared / weight-coupled (Track A)
+inline constexpr FuncType RmsNorm         = (FuncType)64;
+inline constexpr FuncType DenseGemm       = (FuncType)65;  // descriptor-driven; the workhorse
+inline constexpr FuncType EmbedLookup     = (FuncType)66;
+inline constexpr FuncType LmHead          = (FuncType)67;
+// Residual is FOLDED into these two: the branch's last op ADDS the SOP source,
+// read via ctx.in(1). There is deliberately no separate residual op — see §5.
+// (These keep the *Accum names for id stability; they ADD in(1), they do NOT
+// accumulate into out(). Blocked on issue #68 (https://github.com/Jianyu010/gpu_daemon/issues/68).)
+inline constexpr FuncType DownAccum       = (FuncType)68;  // MLP down  + residual
+inline constexpr FuncType OutProjAccum    = (FuncType)69;  // attn/GDN out + residual
+
+// Full attention (Track B)
+inline constexpr FuncType QkNormRope      = (FuncType)70;  // QK RMSNorm + PARTIAL RoPE
+inline constexpr FuncType FullAttnPrefill = (FuncType)71;  // causal, 24:4 GQA
+inline constexpr FuncType AttnOutGate     = (FuncType)72;  // swish output gate
+
+// Gated DeltaNet (Track B)
+inline constexpr FuncType GdnConvSiLU     = (FuncType)73;  // causal depthwise conv1d w=4 + SiLU
+inline constexpr FuncType GdnScan         = (FuncType)74;  // chunked recurrent scan, fp32
+inline constexpr FuncType GdnGateNorm     = (FuncType)75;  // RMSNorm-gated output
+
+// Harness template only — not part of the model. Keep it registered so
+// `kdev.sh example_scale` proves the toolchain on a fresh checkout.
+inline constexpr FuncType ExampleScale     = (FuncType)127;
+
+// GateUpSwiGLU (FuncType::GateUpSwiGLU) and Down (FuncType::Down) are ALREADY
+// registered by the in-tree expert-FFN body TU and are reused verbatim for the dense
+// MLP: gate [17408,5120], up [17408,5120], down [5120,17408] each hold exactly
+// 17408*5120 = 89,128,960 elements, so the existing uniform weight stride
+// addresses all three and MAX_JOB_WEIGHTS=3 fits exactly.
+
+}  // namespace op
+
+// --- BlockClass: pipeline position kinds. Client range 33..63. ---
+namespace node {
+
+inline constexpr BlockClass Embed          = (BlockClass)33;
+inline constexpr BlockClass InputNorm      = (BlockClass)34;
+inline constexpr BlockClass LinearMixer    = (BlockClass)35;  // GDN, 48 layers
+inline constexpr BlockClass FullMixer      = (BlockClass)36;  // attention, 16 layers
+inline constexpr BlockClass PostAttnNorm   = (BlockClass)37;
+inline constexpr BlockClass Mlp            = (BlockClass)38;
+inline constexpr BlockClass FinalNorm      = (BlockClass)39;
+inline constexpr BlockClass Head           = (BlockClass)40;
+
+}  // namespace node
+
+// Guard the allocation against the caps and against the test id ranges.
+static_assert((uint16_t)node::Head < MAX_BLOCK_CLASS,
+              "Qwen node kinds must stay under MAX_BLOCK_CLASS");
+static_assert((uint16_t)node::Embed > 32u,
+              "BlockClass 20..32 belong to the Step 4.5 test vocabulary");
+
+// ---------------------------------------------------------------------
+// 4. KernelDescriptors
+//
+// KernelDescriptor{ n_inputs, n_weights, produces_dep, dim_rule }.
+//
+// produces_dep — the synchronization the NEXT stage must observe before it may
+//   start, read by IsWaitingJobReady(). Pick the WEAKEST legal value:
+//     TileLocal   next stage's tile waits only for MY same tile   (elementwise)
+//     RowStripe   next stage waits for ALL COLUMNS of its row     (row reductions, GEMM)
+//     CrossStripe row AND column
+//     FullBarrier next stage waits for ALL of my jobs
+//   Too strong serializes; too weak races silently.
+//
+// dim_rule — how params.gemm.{tile_m,tile_n,tile_k} become ctx.K / ctx.N and
+//   the in/out/weight strides, AND how consecutive j.wt[] entries are spaced
+//   (WorkerWeightStrideElements = inner_K * cols).
+//     Identity  rows=tile_m, cols=inner_K=tile_k   (same in/out width)
+//     GemmLike  rows=tile_m, cols=tile_n, K=tile_k (distinct in/out width)
+// ---------------------------------------------------------------------
+
+namespace desc {
+
+// RMSNorm: output row r reads ALL of row r (sum of squares) -> RowStripe.
+// One weight: the [5120] scale vector.
+inline constexpr tapid::KernelDescriptor RmsNorm{
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
+
+// Generic projection. Every QKV / o_proj / in_proj_* / out_proj instance uses
+// this one descriptor with different tile_k/tile_n.
+inline constexpr tapid::KernelDescriptor DenseGemm{
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+
+// Embedding: gather row `token_id` from [248320, 5120]. Output tile depends
+// only on its own rows -> TileLocal.
+inline constexpr tapid::KernelDescriptor EmbedLookup{
+    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
+
+// LM head: [rows, 5120] x [5120, 248320]. N is huge; the body must chunk the
+// vocab or serve last-token-only. At 1024 rows an fp32 logits carrier is
+// 1024*248320*4 = 971 MiB, which must NOT become a single block.
+inline constexpr tapid::KernelDescriptor LmHead{
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+
+// Residual-accumulating projections (option C). Same arity/rules as DenseGemm;
+// the difference is entirely in the body epilogue (+= instead of =).
+// n_inputs = 2 is the OPT-IN for the residual carrier: a body declaring 2 inputs
+// at stage > 0 receives the SOP source as in(1). See section 5.
+inline constexpr tapid::KernelDescriptor DownAccum{
+    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+inline constexpr tapid::KernelDescriptor OutProjAccum{
+    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+
+// QK RMSNorm + partial RoPE. Per-head row reduction over head_dim -> RowStripe.
+// Two weights: q_norm [256], k_norm [256].
+inline constexpr tapid::KernelDescriptor QkNormRope{
+    1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
+
+// Causal full attention. Softmax is a row reduction -> RowStripe.
+//
+// Q/K/V arrive as ONE packed carrier, not three. The preceding stage is a single
+// QkvProj body holding three weights (Wq, Wk, Wv) -- MAX_JOB_WEIGHTS is 3, which
+// fits exactly -- and writing [q_and_gate | k | v] = 12288 + 1024 + 1024 = 14336
+// columns, under TOKEN_COL_CAP. This body slices that buffer by known offsets.
+// (GDN is simpler still: in_proj_qkv is already ONE fused [10240, 5120] weight.)
+// in(1) is the residual carrier (section 5), not a second activation.
+inline constexpr tapid::KernelDescriptor FullAttnPrefill{
+    2u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+
+// Swish output gate: elementwise over (attn_out, gate) -> TileLocal.
+inline constexpr tapid::KernelDescriptor AttnOutGate{
+    2u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
+
+// GDN causal depthwise conv1d (width 4) + SiLU.
+//
+// produces_dep = FullBarrier, and this is NOT conservatism. The scan that
+// follows is sequential over sequence positions, and StageDependency has no
+// "all previous rows" value — RowStripe only gates on all COLUMNS of the
+// consumer's own row. FullBarrier is the only value that makes the scan see a
+// fully materialized input. This is a correctness constraint and a throughput
+// ceiling on 48 of 64 layers; it is the price of the simple scan and should be
+// revisited only with a chunked formulation that declares its own carry.
+inline constexpr tapid::KernelDescriptor GdnConvSiLU{
+    1u, 1u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity};
+
+// Gated DeltaNet scan. Effectively single-tile; accumulates in fp32.
+// Weights: A_log [48], dt_bias [48].
+inline constexpr tapid::KernelDescriptor GdnScan{
+    1u, 2u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity};
+
+// RMSNorm-gated linear-attention output: (scan_out, z gate) -> RowStripe.
+inline constexpr tapid::KernelDescriptor GdnGateNorm{
+    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
+
+}  // namespace desc
+
+// ---------------------------------------------------------------------
+// 5. Residual convention — reads the SOP source via ctx.in(1)
+//
+// Qwen layer dataflow:
+//     h = x + Mixer(RMSNorm(x))
+//     y = h + MLP(RMSNorm(h))
+//
+// `x` must be readable when the branch's last op runs. TAPID expresses this by
+// keeping the ENTIRE fork-join inside ONE multi-stage SOP: the SOP's source
+// block is held B_INUSE for the SOP's whole duration, so the last stage can add
+// it back.
+//
+// GDN branch = one SOP, five stages:
+//     stage 0  RMSNorm          in: SOP source (x)  -> scratch
+//     stage 1  conv1d + SiLU                        -> scratch
+//     stage 2  GDN scan                             -> scratch
+//     stage 3  gate norm                            -> scratch
+//     stage 4  out_proj + residual                  -> SOP sink
+//
+// A body reaches x by declaring n_inputs = 2 and reading ctx.in(1):
+//
+//     out[i] = computed + ctx.in(1)[i];      // ctx.in(1) == x, every stage > 0
+//
+// >>> BLOCKED until issue #68 (https://github.com/Jianyu010/gpu_daemon/issues/68) lands. <<<
+// Today stages > 0 receive ONLY the previous scratch as in[0]; in[1] is nullptr
+// (multi-input operands are stamped only at stage 0). The fix is ~3 lines in
+// src/scheduler_daemons.cu. Do not write OutProjAccum / DownAccum against a
+// workaround — wait for the core change.
+//
+// What this convention is NOT:
+//   * NOT accumulate-into-a-preseeded-sink. An earlier draft of this header said
+//     the sink arrives holding x and bodies should do `+=`. That was wrong:
+//     ClaimReservedSink picks the first eligible block, so a later step's sink
+//     cannot be pinned to the block holding x. Bodies ADD ctx.in(1); they do not
+//     accumulate into ctx.out().
+//   * NOT SOP.n_pinned. That holds a block ACROSS SOPs and is a different
+//     (already-landed) mechanism. The Qwen residual does not need it.
+//   * NOT a combine window. A retained sink silently degrades Mode L to Mode T
+//     on every layer.
+//
+// Other constraints that still hold:
+//   * The whole fork-join must be ONE SOP. Split it across two program steps and
+//     x is unreachable again.
+//   * MAX_PIPELINE_STAGES is 16; the GDN branch needs 5.
+// ---------------------------------------------------------------------
+
+}  // namespace qwen27b
+
+#endif  // MODELS_QWEN27B_CONTRACT_CUH

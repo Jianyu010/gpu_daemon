@@ -244,8 +244,17 @@ void DeviceAgent::MonitorAndMoveDataToHost()
                         cudaMemset(this_to->token_id, 0, (size_t)n * sizeof(TokenId));
                     }
                 }
-                MoveDataToHost(this_to->matrix, BUFFER_SIZE, this_to->request_id,
-                               std::move(ids));
+                // Host results are FP32 (issue #71): the fetch path hands back
+                // std::vector<float>. Checked rather than assumed -- a terminal block
+                // that somehow held BF16 would otherwise be reinterpreted as float
+                // and returned to the client as noise.
+                if (this_to->dtype != DType::F32) {
+                    printf("[gpu%d] terminal-out block holds dtype %u; host results are FP32\n",
+                           gpu_, (unsigned)this_to->dtype);
+                } else {
+                    MoveDataToHost(static_cast<float*>(this_to->matrix), BUFFER_SIZE,
+                                   this_to->request_id, std::move(ids));
+                }
                 SubstrateReleaseToCleaned(this_to);
             }
         }
