@@ -90,14 +90,16 @@ __device__ bool JobDecoder(
 // JobIssuer never branches on a model; it only invokes the selected hook.
 
 __device__ uint32_t SopComputeTotalTile(
-    TileHookId hook, const BatchContext* /*batch_ctx*/, uint32_t n_row, uint32_t n_col)
+    TileHookId hook, const BatchContext* /*batch_ctx*/, DirectiveType directive,
+    uint32_t n_row, uint32_t n_col)
 {
+    const uint32_t tile_col_dim = DirectiveTileColDim(directive, n_col);
     switch (hook) {
         case TileHookId::Single2D:
         case TileHookId::BulkByDevice2D:
         case TileHookId::GatherByKeyWindow2D:
         case TileHookId::LocalScatter2D:
-            return ComputeTotalTile(n_row, n_col, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
+            return ComputeTotalTile(n_row, n_col, ROW_DIM_PER_BLOCK, tile_col_dim);
         case TileHookId::Unavailable:
         default:
             return 0u;   // explicit deferred/unavailable — caller must not issue
@@ -106,14 +108,16 @@ __device__ uint32_t SopComputeTotalTile(
 
 __device__ bool SopJobDecoder(
     TileHookId hook, const BatchContext* /*batch_ctx*/,
-    uint32_t n_row, uint32_t n_col, uint32_t tile_idx, uint32_t n_tiles, Tile& tile)
+    DirectiveType directive, uint32_t n_row, uint32_t n_col,
+    uint32_t tile_idx, uint32_t n_tiles, Tile& tile)
 {
+    const uint32_t tile_col_dim = DirectiveTileColDim(directive, n_col);
     switch (hook) {
         case TileHookId::Single2D:
         case TileHookId::BulkByDevice2D:
         case TileHookId::GatherByKeyWindow2D:
         case TileHookId::LocalScatter2D:
-            return JobDecoder(n_row, n_col, COL_DIM_PER_BLOCK, ROW_DIM_PER_BLOCK,
+            return JobDecoder(n_row, n_col, tile_col_dim, ROW_DIM_PER_BLOCK,
                               tile_idx, tile, n_tiles);
         case TileHookId::Unavailable:
         default:
@@ -182,8 +186,8 @@ __device__ tapid::KernelExtent ComputeStageExtent(
     WorkerDescLookup dl = WorkerDescFor(stage.func);
     // LegacySquare descriptors describe the op's compile-time K/N assumption for
     // TileCtx, NOT a job grid: the legacy issue grid stays the block's used token
-    // extent (pre-Step-4 ComputeTotalTile behavior). Only Identity/GemmLike rules
-    // let the descriptor reshape the per-stage grid.
+    // extent (pre-Step-4 ComputeTotalTile behavior). Non-legacy rules may
+    // reshape the per-stage grid from their typed parameter view.
     if (!dl.available || dl.desc->dim_rule == tapid::KernelDimRule::LegacySquare) {
         return tapid::KernelExtent{default_rows, default_cols, default_cols};
     }
@@ -1874,6 +1878,7 @@ __device__ void JobIssuer()
     __shared__ uint32_t   fanout_n_outputs;
     __shared__ uint32_t   fanout_mask;                 // 0 = Tier-1 local fan-out
     __shared__ FanoutRule sop_fanout;                  // captured SOP.fanout for the tile loop
+    __shared__ WeightSource sop_weight_src;            // captured SOP.weight_src for operand binding
     // Step 4.5 #34: combine-window recipe state for this issue.
     __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
@@ -1898,6 +1903,7 @@ __device__ void JobIssuer()
             fanout_n_outputs = 1u;
             fanout_mask = 0u;
             sop_fanout = FanoutRule::SingleSink;   // default; overwritten on the program path
+            sop_weight_src = WeightSource::RoutedExpert;  // legacy path keeps expert binding
             for (uint32_t i = 0; i < MAX_DEVICES; i++) {
                 fanout_outputs[i] = nullptr;
                 fanout_refs[i] = BlockRef{};
@@ -1971,6 +1977,7 @@ __device__ void JobIssuer()
                     } else {
                         sop = lk.sop;
                         sop_fanout = sop->fanout;
+                        sop_weight_src = sop->weight_src;
                         sop_hook = SelectTileHook(sop->fetch, sop->fanout);
                         if (sop_hook == TileHookId::Unavailable ||
                             sop->handler != JobHandlerMode::WORKER) {
@@ -2224,9 +2231,15 @@ __device__ void JobIssuer()
                         stage_cols_logical[s] = ext.cols;
                         stage_tile_rows_by_stage[s] =
                             (ext.rows + ROW_DIM_PER_BLOCK - 1u) / ROW_DIM_PER_BLOCK;
+                        const DirectiveType stage_directive =
+                            pipeline_snapshot.stages[s].directive;
                         stage_tile_cols_by_stage[s] =
-                            (ext.cols + COL_DIM_PER_BLOCK - 1u) / COL_DIM_PER_BLOCK;
-                        stage_n_tiles[s] = stage_tile_rows_by_stage[s] * stage_tile_cols_by_stage[s];
+                            DirectiveTileColCount(stage_directive, ext.cols);
+                        stage_n_tiles[s] = frontier.program_path
+                            ? SopComputeTotalTile(sop_hook, d_config.batch_ctx,
+                                                  stage_directive, ext.rows, ext.cols)
+                            : ComputeTotalTile(ext.rows, ext.cols, ROW_DIM_PER_BLOCK,
+                                               DirectiveTileColDim(stage_directive, ext.cols));
                         n_jobs_total += stage_n_tiles[s];
                     }
                     sop_n_scratch = (frontier.program_path && sop != nullptr)
@@ -2453,13 +2466,16 @@ __device__ void JobIssuer()
                         // SOP-selected strategy hook (closed 5a library) — JobIssuer never
                         // knows the op's shape; the hook id came from the descriptor.
                         (void) SopJobDecoder(sop_hook, d_config.batch_ctx,
+                                             pipeline_snapshot.stages[stage].directive,
                                              stage_rows_logical[stage],
                                              stage_cols_logical[stage],
                                              idx, stage_tiles, tile);
                     } else {
                         (void) JobDecoder(stage_rows_logical[stage],
                                             stage_cols_logical[stage],
-                                            COL_DIM_PER_BLOCK,
+                                            DirectiveTileColDim(
+                                                pipeline_snapshot.stages[stage].directive,
+                                                stage_cols_logical[stage]),
                                             ROW_DIM_PER_BLOCK,
                                             idx,
                                             tile,
@@ -2475,7 +2491,7 @@ __device__ void JobIssuer()
                     // Issue #71 step 4: dtype reaches the body from here. Activations take the
                     // stage's code (one width for in and out -- emit_row refuses a converting
                     // hop); weights take the pool's, so BF16 weights with FP32 activations is
-                    // expressible, which is the pairing the Qwen port actually wants.
+                    // expressible, which is the pairing the dense port actually wants.
                     // Issue #71: the INPUT BLOCK is the authority for what it holds; the
                     // stage only declares what it wants. They must agree -- a stage declared
                     // BF16 over a block written FP32 would otherwise read every row at half
@@ -2582,7 +2598,51 @@ __device__ void JobIssuer()
 	                               d_config.self_device_id, (uint32_t)j.func_type,
 	                               (uint32_t)needed_weights, MAX_JOB_WEIGHTS);
 	                        failed = 1;
-	                    } else if (needed_weights > 0u) {
+	                    } else if (needed_weights > 0u &&
+	                               sop_weight_src == WeightSource::DenseWeight) {
+	                        // One logical role per dense stage in the first vertical slice.
+	                        // Multi-weight fused stages will extend the stage metadata rather
+	                        // than guessing checkpoint-contiguous offsets here.
+	                        if (needed_weights != 1u || d_config.weight_pool == nullptr) {
+	                            printf("[gpu%u] DenseWeight WorkerOP %u has unsupported weight count %u\n",
+	                                   d_config.self_device_id, (uint32_t)j.func_type,
+	                                   (uint32_t)needed_weights);
+	                            failed = 1;
+	                        } else {
+	                            const StageDirective& sd = pipeline_snapshot.stages[stage];
+	                            const WeightRole role = (WeightRole)sd.params.norm.reserved0;
+	                            WeightRef ref{};
+	                            ref.layer_idx = WeightRoleIsModelGlobal(role)
+	                                                ? WEIGHT_LAYER_GLOBAL
+	                                                : frontier.step.layer_idx;
+	                            ref.role = role;
+	                            ref.expert_id = WEIGHT_EXPERT_NONE;
+	                            ref.shard_id = 0u;
+	                            const TensorDesc td = ResolveWeight(ref);
+	                            const WeightPool pool = *d_config.weight_pool;
+	                            const bool in_bounds = td.nbytes != 0u && pool.base != nullptr &&
+	                                td.offset_bytes <= pool.capacity_bytes &&
+	                                td.nbytes <= pool.capacity_bytes - td.offset_bytes;
+	                            bool shape_ok = true;
+	                            if (wdesc != nullptr &&
+	                                wdesc->dim_rule == tapid::KernelDimRule::NormLike) {
+	                                const uint32_t width = sd.params.norm.vector_width;
+	                                shape_ok = td.shape.rank == 1u && td.shape.dim[0] == width;
+	                            }
+	                            if (!in_bounds || td.dtype != DType::F32 || !shape_ok) {
+	                                printf("[gpu%u] DenseWeight miss/incompatible: layer=%u role=%u "
+	                                       "op=%u bytes=%llu dtype=%u\n",
+	                                       d_config.self_device_id, (uint32_t)ref.layer_idx,
+	                                       (uint32_t)ref.role, (uint32_t)j.func_type,
+	                                       (unsigned long long)td.nbytes, (uint32_t)td.dtype);
+	                                failed = 1;
+	                            } else {
+	                                j.wt[0] = reinterpret_cast<const float*>(
+	                                    reinterpret_cast<const char*>(pool.base) + td.offset_bytes);
+	                            }
+	                        }
+	                    } else if (needed_weights > 0u &&
+	                               sop_weight_src != WeightSource::None) {
 	                        uint16_t swap_slot = JOB_WEIGHT_SWAP_NONE;
 	                        void* expert_head = ResolveExpertWeightById(j.expert, &swap_slot);
 	                        if (expert_head == nullptr) {
@@ -2606,6 +2666,10 @@ __device__ void JobIssuer()
 	                                j.wt[0] = (char*)expert_head + 2u * stride_bytes;
 	                            }
 	                        }
+	                    } else if (needed_weights > 0u) {
+	                        printf("[gpu%u] WorkerOP %u requests weights from WeightSource::None\n",
+	                               d_config.self_device_id, (uint32_t)j.func_type);
+	                        failed = 1;
 	                    }
 	                    ControlDispatch(j.directive_type, tile, j);
 

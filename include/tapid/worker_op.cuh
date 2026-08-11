@@ -223,6 +223,9 @@ enum class KernelDimRule : uint8_t {
     LegacySquare = 0,
     Identity = 1,
     GemmLike = 2,
+    // Row-preserving normalization: width comes from NormParams rather than
+    // aliasing the GemmParams union fields.
+    NormLike = 3,
 };
 
 struct KernelExtent {
@@ -262,6 +265,14 @@ __host__ __device__ inline KernelExtent ApplyDimRule(
             e.cols = param_n;
             e.inner_K = param_k;
             break;
+        case KernelDimRule::NormLike: {
+            const uint32_t width =
+                (p.norm.vector_width != 0u) ? p.norm.vector_width : K_in;
+            e.rows = M;
+            e.cols = width;
+            e.inner_K = width;
+            break;
+        }
         case KernelDimRule::LegacySquare:
         default:
             e.rows = (M != 0u) ? M : (uint32_t)N_ROWS_BUFFER;

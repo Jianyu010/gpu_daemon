@@ -22,7 +22,8 @@ MAX_PIPELINE_STAGES = 16
 HDR = struct.Struct("=IB3xI")
 assert HDR.size == 12, "header must be 12 bytes"
 
-# StageDirective: func u8, directive u8, dep u8, reserved u8, params 4× u32 = 20 bytes.
+# StageDirective: func u8, directive u8, dep u8, dtype_code u8 (0 = F32),
+# params 4× u32 = 20 bytes.
 STAGE = struct.Struct("=BBBB4I")
 STAGE_SIZE = STAGE.size
 assert STAGE_SIZE == 20, "StageDirective must be 20 bytes to match C++ ABI"

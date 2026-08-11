@@ -19,23 +19,9 @@
 #include "buffer_types.cuh"
 #include "tapid/worker_op.cuh"
 
-// Worker-descriptor table cap (FuncType id space). Distinct from
-// MAX_BLOCK_CLASS (node-kind space) — SOP and WorkerOP are related
-// registries, not the same keyspace (D1). Step 4.5 raised 16 -> 32:
-// the movement vocabulary (RouteByMask, id 16) overflowed the old cap.
-//
-// Now the WHOLE uint8_t id space, because that is what FuncType is. Raising it
-// by another notch would just move the next collision: models/qwen27b_contract.cuh
-// documents "client range starts at 64" and allocates 64..75 plus 127, so a cap of
-// 32 contradicted the contract outright (`REGISTER_WORKER_OP qwen27b_example_scale:
-// id 127 >= MAX_WORKER_OP 32`). The tables are indexed by id, so covering the full
-// range is what makes a plain-cast id allocation safe -- which is the property that
-// lets a new kernel register without a core edit.
-//
-// Cost is 3.3 KB of __device__ globals (4B descriptor + 1B available + 8B fn per
-// id) against 416 B before. Lookups are indexed, not scanned, so nothing gets
-// slower; only the cold init loops grow.
-static const size_t MAX_WORKER_OP = 256;   // FuncType is uint8_t: the entire keyspace
+// MAX_WORKER_OP (FuncType id space) is public in config.cuh so an SDK client
+// can prove its frozen id block is in range. It remains distinct from
+// MAX_BLOCK_CLASS (node-kind space): SOP and WorkerOP use separate keyspaces.
 
 extern __device__ SOP     g_sop_table[MAX_BLOCK_CLASS];
 extern __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];

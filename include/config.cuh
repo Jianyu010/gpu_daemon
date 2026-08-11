@@ -109,9 +109,20 @@ static const size_t MAX_WORK_POOL_TOTAL     = N_WORK_SLABS + MAX_RECV_SLABS;    
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
 static const size_t MAX_EXPERTS_PER_LAYER = 256;  // Qwen3.6: 256 routed experts per layer
+// Direct-indexed DenseWeight descriptor table: one slot per (layer, role), plus
+// one model-global layer slot for tensors such as the final RMSNorm scale.
+static const size_t MAX_DENSE_WEIGHT_ROLES = 32;
+static const size_t DENSE_WEIGHT_LAYER_SLOTS = MAX_LAYERS + 1;
+static const size_t MAX_DENSE_WEIGHT_SLOTS =
+    DENSE_WEIGHT_LAYER_SLOTS * MAX_DENSE_WEIGHT_ROLES;
+static const size_t DENSE_WEIGHT_ALIGNMENT = 256;
 // BlockClass (node-kind) registry cap — sizes the Step-3 SopFor table (distinct *kinds*).
 // Step 2 raises the Step-1 placeholder (16) to the design registry cap (64). DESIGN_step2 §4.
 static const size_t MAX_BLOCK_CLASS       = 64;
+// Public WorkerOP id-space cap. Client TUs allocate ids by casting to FuncType,
+// so the same bound must be visible at authoring time and in the core registry.
+// FuncType is uint8_t: the entire keyspace (upstream-aligned).
+static const size_t MAX_WORKER_OP          = 256;
 
 // --- Phase 5a Step 3: SOP / Job operand ABI (A0 pin-downs, IMPLEMENT_step3) ---
 // Fixed-cap pre-stamped operand arities on Job. 2 inputs covers activation@activation
@@ -128,6 +139,11 @@ static const uint32_t INVALID_PC           = 0xFFFFFFFFu;  // unstamped DataBloc
 // SetProgramPayload folded section-list caps. Pinned so sizeof fits CMD_PAYLOAD_BYTES (328):
 // 8 (header) + MAX_PROGRAM_SECTIONS · 96 (each ProgramSection: 12B padded header + 7·12B Steps).
 static const size_t   MAX_SECTION_STEPS    = 7;            // steps in one section body
+// L1 note: WORKPACKAGE §6.1 says 3 -> 68 for the week-2 layer repeater. NOT
+// applied here: 68 would make SetProgramPayload (8+68*96=6536B) exceed
+// CMD_PAYLOAD_BYTES (328B) and trip the static_assert at buffer_types.cuh:508
+// until CMD_PAYLOAD_BYTES is raised too. That is a whole-system change the Lead
+// owns. Week-1 RMSNorm does not use the repeater, so stock 3 is fine here.
 static const size_t   MAX_PROGRAM_SECTIONS = 3;            // sections per SetProgramPayload
 // Linear single-device reserved-set cap: source + sink + scratch + reversal spare.
 // Cross-device and Reduction SOP budgets use their own ledgers.

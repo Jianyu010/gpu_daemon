@@ -35,6 +35,7 @@
 #include "config.cuh"
 #include "buffer_types.cuh"        // shared ABI: HostCommandResult, ConfigField, payloads, RuntimeConfig, TokenId, Step, BlockClass
 #include "tapid/layer_shape.cuh"   // LayerShapeId, Placement, BoundaryBudget
+#include "tapid/weights.cuh"       // adapter-resolved DenseWeightSet
 
 class HostScheduler;   // forward-declaration — defined in host_scheduler.cuh (private core)
 
@@ -51,19 +52,20 @@ struct LayerShapeRef {
     const void*  params;       // topology-specific param struct (const void*; like registrar payload)
 };
 
-// ModelManifest — load_model input. 5a-slice fields: layer_shapes + placement
-// + terminal_kind. checkpoint / tensor_map are reserved for the Phase 5b
-// tensor-naming adapter + weight loader (DESIGN §3.1); they are accepted but
-// unused in this slice (weight loading is not yet wired). A model with a
+// ModelManifest — load_model input. checkpoint/tensor_map identify the external
+// adapter source; dense_weights is the first real loader boundary: adapters
+// resolve names and provide logical WeightRefs, then core validates/packs them
+// into WeightPool. Direct safetensors parsing remains adapter work. A model with a
 // genuinely new per-layer topology needs a new registered layer-shape template
 // (§2.6), not a manifest field.
 struct ModelManifest {
-    const char*     checkpoint;       // 5a: unused (weight loader lands in Phase 5b)
-    const char*     tensor_map;       // 5a: unused (tensor-naming adapter, §3.1/D6.9)
+    const char*     checkpoint;       // adapter-owned source path (core never parses tensor names)
+    const char*     tensor_map;       // adapter identity / mapping path
     LayerShapeRef*  layer_shapes;     // array of n_layer_shapes entries
     uint32_t        n_layer_shapes;
     Placement       placement;
     BlockClass      terminal_kind;    // terminal step's node_kind (load_model appends the tail)
+    DenseWeightSet  dense_weights{};  // optional prepared host tensors; installed before program publish
 };
 
 struct ModelHandle {
@@ -212,6 +214,10 @@ private:
     // True once load_model/feed has been called (both imply the scheduler is
     // launched). Guards dump_config's ReadAgentRtCfg against a pre-Initialize
     // nullptr deref (agents_[0] is null until HostScheduler::Initialize).
+    // The DenseWeight cold-load state (CODEX-P1-003) is owned by
+    // HostScheduler (HostScheduler::IsDenseLoadInstalled / IsDenseLoadPoisoned),
+    // NOT by this facade — so a new facade built against the same scheduler
+    // cannot bypass the cold-load guarantee.
     bool           runtime_ready_{false};
 };
 

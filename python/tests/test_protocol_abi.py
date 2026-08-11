@@ -17,6 +17,7 @@ from tapid.types import (  # noqa: E402
     FuncType,
     StageDependency,
     StageDirective,
+    WeightRole,
 )
 
 
@@ -40,6 +41,19 @@ def test_stage_roundtrip():
     assert back.directive == s.directive
     assert back.dep == s.dep
     assert back.params == s.params
+    assert back.dtype == s.dtype
+
+
+def test_stage_dense_weight_role_in_params():
+    # DenseWeight role rides KernelParams::norm.reserved0 = params tuple index 2
+    # (vector_width, epsilon, reserved0, reserved1). Byte 4 of the wire stage
+    # stays the PR-75 dtype_code; the role is a params word, not a flag byte.
+    s = StageDirective(FuncType.Qwen36RmsNorm, DirectiveType.RowStripe1D,
+                       StageDependency.RowStripe,
+                       (5120, 0, int(WeightRole.InputNorm), 0))
+    back = P.unpack_stage(P.pack_stage(s))
+    assert back.params[0] == 5120
+    assert back.params[2] == int(WeightRole.InputNorm) == 11
 
 
 def test_enum_values():
@@ -51,8 +65,12 @@ def test_enum_values():
     assert FuncType.ReLU == 4
     assert FuncType.GELU == 5
     assert FuncType.SiLU == 6
+    assert FuncType.Qwen36RmsNorm == 64
     assert DirectiveType.Standard2D == 0
     assert DirectiveType.SplitK == 1
+    assert DirectiveType.RowStripe1D == 2
+    assert WeightRole.InputNorm == 11
+    assert WeightRole.FinalNorm == 15
     assert StageDependency.TileLocal == 0
     assert StageDependency.FullBarrier == 3
     assert ConfigField.HotspotSbThreshold == 0

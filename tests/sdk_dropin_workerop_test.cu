@@ -19,6 +19,8 @@
 
 namespace {
 enum : uint8_t { SDK_DROPIN_WORKER_OP = 100 };   // test op id (no collision with builtins)
+static_assert(SDK_DROPIN_WORKER_OP < MAX_WORKER_OP,
+              "SDK drop-in op id must fit the public WorkerOP registry");
 
 __device__ bool SdkDropinBody(tapid::TileCtx& ctx)
 {

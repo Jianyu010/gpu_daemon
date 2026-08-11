@@ -202,6 +202,14 @@ static void gate_h() {
 
         report("H8 registration envelope: accept + pinned-accept + 5 rejection rules (n_stages/HOST/scratch/M_MAX)", ok);
     }
+
+    // H9: a reduction directive owns the complete vector width. Qwen3.6-27B's
+    // 5120-wide row is one column job, while Standard2D remains 40 jobs.
+    report("H9 RowStripe1D owns one full-width column tile",
+           DirectiveTileColDim(DirectiveType::RowStripe1D, 5120u) == 5120u &&
+           DirectiveTileColCount(DirectiveType::RowStripe1D, 5120u) == 1u &&
+           DirectiveTileColCount(DirectiveType::Standard2D, 5120u) == 40u &&
+           DirectiveTileColCount(DirectiveType::RowStripe1D, 0u) == 0u);
 }
 
 // ---- Gate B — device registry probe ----

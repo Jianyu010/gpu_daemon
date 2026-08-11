@@ -15,7 +15,25 @@
 #include "auxiliary.cuh"
 #include "device_config.cuh"
 
-// Pure-computation helpers — take only local/mathematical args, no device-state
+// Pure-computation helpers — take only local/mathematical args, no device-state.
+// RowStripe1D keeps the existing row chunk while making the column tile span
+// the complete logical width, so a reduction has exactly one column owner.
+__host__ __device__ inline uint32_t DirectiveTileColDim(
+    DirectiveType directive, uint32_t n_col)
+{
+    return (directive == DirectiveType::RowStripe1D && n_col != 0u)
+               ? n_col
+               : (uint32_t)COL_DIM_PER_BLOCK;
+}
+
+__host__ __device__ inline uint32_t DirectiveTileColCount(
+    DirectiveType directive, uint32_t n_col)
+{
+    if (n_col == 0u) return 0u;
+    const uint32_t tile_col_dim = DirectiveTileColDim(directive, n_col);
+    return (n_col + tile_col_dim - 1u) / tile_col_dim;
+}
+
 __device__ bool JobDecoder(uint32_t n_row, uint32_t n_col, uint32_t tile_col_dim, uint32_t tile_row_dim,
     uint32_t tile_idx, Tile& tile, const uint32_t n_tiles);
 
@@ -23,9 +41,10 @@ __device__ bool JobDecoder(uint32_t n_row, uint32_t n_col, uint32_t tile_col_dim
 // descriptor via SelectTileHook; DESIGN_step3 §9B / D3.4). BatchContext pins the
 // A0 hook ABI for the 5b data-dependent hooks; Single2D ignores it.
 __device__ uint32_t SopComputeTotalTile(TileHookId hook, const BatchContext* batch_ctx,
-    uint32_t n_row, uint32_t n_col);
+    DirectiveType directive, uint32_t n_row, uint32_t n_col);
 __device__ bool SopJobDecoder(TileHookId hook, const BatchContext* batch_ctx,
-    uint32_t n_row, uint32_t n_col, uint32_t tile_idx, uint32_t n_tiles, Tile& tile);
+    DirectiveType directive, uint32_t n_row, uint32_t n_col,
+    uint32_t tile_idx, uint32_t n_tiles, Tile& tile);
 
 // Step 3 — SOP ping-pong scratch lifetime over the bound ReservedSet (issue half /
 // SBW completion half). Never touches the global work-pool ring.

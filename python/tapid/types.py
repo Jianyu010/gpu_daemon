@@ -20,11 +20,36 @@ class FuncType(IntEnum):       # uint8
     ReLU = 4
     GELU = 5
     SiLU = 6
+    StageTag = 7
+    GateUpSwiGLU = 8
+    Down = 9
+    # Frozen Qwen3.6 client range starts at 64.
+    Qwen36RmsNorm = 64
 
 
 class DirectiveType(IntEnum):  # uint8
     Standard2D = 0
     SplitK = 1
+    RowStripe1D = 2
+
+
+class WeightRole(IntEnum):     # encoded into KernelParams::norm.reserved0 (DenseWeight)
+    AttnQ = 0
+    AttnK = 1
+    AttnV = 2
+    AttnO = 3
+    MlpGate = 4
+    MlpUp = 5
+    MlpDown = 6
+    ExpertGate = 7
+    ExpertUp = 8
+    ExpertDown = 9
+    NormScale = 10
+    InputNorm = 11
+    PostAttentionNorm = 12
+    QueryNorm = 13
+    KeyNorm = 14
+    FinalNorm = 15
 
 
 class StageDependency(IntEnum):  # uint8

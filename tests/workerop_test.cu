@@ -445,6 +445,7 @@ static bool run_dim_rule_table()
     const KernelDescriptor lsq{1u, 1u, StageDependency::TileLocal, KernelDimRule::LegacySquare};
     const KernelDescriptor idd{1u, 0u, StageDependency::RowStripe, KernelDimRule::Identity};
     const KernelDescriptor gml{1u, 2u, StageDependency::RowStripe, KernelDimRule::GemmLike};
+    const KernelDescriptor nrm{1u, 1u, StageDependency::RowStripe, KernelDimRule::NormLike};
 
     KernelParams zp{};
     bool ok = true;
@@ -469,6 +470,17 @@ static bool run_dim_rule_table()
     gp.gemm.tile_k = 21u;
     KernelExtent e = ApplyDimRule(gml, gp, 61u, 13u);
     ok = ok && e.rows == 61u && e.cols == 13u && e.inner_K == 21u;
+
+    // NormLike: vector_width owns the full normalization width; a zero value
+    // falls back to the incoming activation width, never to GEMM union fields.
+    KernelParams np{};
+    np.norm.vector_width = 5120u;
+    np.norm.epsilon = 1.0e-6f;
+    KernelExtent f = ApplyDimRule(nrm, np, 37u, 999u);
+    ok = ok && f.rows == 37u && f.cols == 5120u && f.inner_K == 5120u;
+    KernelParams nz{};
+    KernelExtent g = ApplyDimRule(nrm, nz, 37u, 257u);
+    ok = ok && g.rows == 37u && g.cols == 257u && g.inner_K == 257u;
 
     return ok;
 }

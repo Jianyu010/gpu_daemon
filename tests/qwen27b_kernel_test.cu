@@ -85,10 +85,12 @@ static const KernelSpec kKernels[] = {
      {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
 
     // -------- Intern B --------
-    // {"rmsnorm", qwen27b::op::RmsNorm, 1, 1,
-    //  {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
-    // {"dense_gemm", qwen27b::op::DenseGemm, 1, 1,
-    //  {"x", nullptr}, {"w_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    {"rmsnorm", qwen27b::op::RmsNorm, 1, 1,
+     {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    // Descriptor-driven runtime-dim GEMM (Y = X·W, W k-major). Body in
+    // tests/qwen27b_ops/dense_gemm_workerop.cu.
+    {"dense_gemm", qwen27b::op::DenseGemm, 1, 1,
+     {"x", nullptr}, {"w_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
     // Live: FuncType::GateUpSwiGLU is already implemented and registered in tapid
     // (src/kernels/expert_ffn.cu), and this golden was generated for exactly it --
     // ref_gate_up_swiglu is SiLU(x @ wg_kmajor) * (x @ wu_kmajor), and wg_kmajor is
@@ -97,12 +99,13 @@ static const KernelSpec kKernels[] = {
      {"x", nullptr}, {"wg_kmajor", "wu_kmajor", nullptr}, "expected", 1e-4f, 1e-4f},
     // Residual carrier: in(1) is the SOP source. Issue #68 is FIXED (348e688 --
     // JobIssuer stamps the SOP source as in[1] for bodies declaring n_inputs=2),
-    // and the golden now carries the `residual` tensor this row binds. Still
-    // commented only because no DownAccum body is registered yet: uncomment it
-    // together with the TU that implements qwen27b::op::DownAccum, or this row
-    // reports NOT REGISTERED.
-    // {"down_accum", qwen27b::op::DownAccum, 2, 1,
-    //  {"h", "residual"}, {"wd_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    // and the golden carries the `residual` tensor this row binds. Body in
+    // tests/qwen27b_ops/down_accum_workerop.cu: epilogue ADDS ctx.in(1) (indexed
+    // with stride ctx.N, NOT ctx.in_stride which is K for in(0)=h) — the first
+    // 2-input body, so the first place the two strides diverge. The runner
+    // seeds d_out with `sink_initial`; an assigning body overwrites it (no-op).
+    {"down_accum", qwen27b::op::DownAccum, 2, 1,
+     {"h", "residual"}, {"wd_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
 
     // -------- Intern A --------
     // {"gdn_conv_silu", qwen27b::op::GdnConvSiLU, 1, 1,

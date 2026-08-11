@@ -7,6 +7,7 @@ from .types import (
     FuncType,
     StageDependency,
     StageDirective,
+    WeightRole,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "FuncType",
     "StageDependency",
     "StageDirective",
+    "WeightRole",
 ]

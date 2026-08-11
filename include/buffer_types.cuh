@@ -46,6 +46,10 @@ enum class FuncType : uint8_t {
 enum class DirectiveType : uint8_t {
     Standard2D,  // current 2-D ROW×COL tiling (all Phase 1 ops)
     SplitK,      // K-dimension tiling — reserved for Phase 2
+    // One job owns a complete logical row width (possibly several rows).
+    // Required by reductions such as RMSNorm/Softmax: column tiles cannot
+    // independently compute a statistic over only part of the vector.
+    RowStripe1D,
 };
 
 enum class StageDependency : uint8_t {
@@ -700,8 +704,15 @@ enum class WeightRole : uint16_t {
     MlpGate, MlpUp, MlpDown,
     ExpertGate, ExpertUp, ExpertDown,
     NormScale,
+    InputNorm,
+    PostAttentionNorm,
+    QueryNorm,
+    KeyNorm,
+    FinalNorm,
 };
 
+static_assert((uint16_t)WeightRole::FinalNorm <= 0xFFu,
+              "KernelParams::norm.reserved0 must encode every dense weight role");
 struct Shape  { uint32_t dim[4]; uint32_t rank; };   // up to 4-D tensor extents
 struct Stride { uint64_t dim[4]; };                  // element strides (bytes resolved by dtype)
 
@@ -711,6 +722,10 @@ struct WeightRef {
     uint16_t   expert_id;     // INVALID for dense tensors
     uint16_t   shard_id;      // 0 in 5a; reserves TP / sharded dense weights
 };
+
+static const uint16_t WEIGHT_LAYER_GLOBAL = 0xFFFFu;
+static const uint16_t WEIGHT_EXPERT_NONE = 0xFFFFu;
+static const uint32_t DENSE_WEIGHT_SLOT_INVALID = 0xFFFFFFFFu;
 
 struct TensorDesc {
     uint64_t offset_bytes;    // from WeightPool base
@@ -727,6 +742,38 @@ struct WeightPool {
     uint64_t capacity_bytes;
     uint64_t used_bytes;      // bump allocator in v1
 };
+
+struct DenseWeightSlot {
+    TensorDesc desc;
+    uint8_t    valid;
+    uint8_t    _pad[3];
+};
+
+// HBM-resident, direct-indexed descriptor table. The host loader publishes the
+// table before installing the program; device-side resolution is O(1) and
+// never sees checkpoint tensor names.
+struct DenseWeightTable {
+    DenseWeightSlot slots[MAX_DENSE_WEIGHT_SLOTS];
+};
+
+__host__ __device__ inline uint32_t DenseWeightSlotIndex(WeightRef ref)
+{
+    const uint32_t role = (uint32_t)ref.role;
+    if (role >= (uint32_t)MAX_DENSE_WEIGHT_ROLES ||
+        ref.expert_id != WEIGHT_EXPERT_NONE || ref.shard_id != 0u) {
+        return DENSE_WEIGHT_SLOT_INVALID;
+    }
+    const uint32_t layer = (ref.layer_idx == WEIGHT_LAYER_GLOBAL)
+                               ? (uint32_t)MAX_LAYERS
+                               : (uint32_t)ref.layer_idx;
+    if (layer > (uint32_t)MAX_LAYERS) return DENSE_WEIGHT_SLOT_INVALID;
+    return layer * (uint32_t)MAX_DENSE_WEIGHT_ROLES + role;
+}
+
+__host__ __device__ inline bool WeightRoleIsModelGlobal(WeightRole role)
+{
+    return role == WeightRole::FinalNorm;
+}
 
 // --- Resource slots (§3e, D1.10) — expert-migration receive space ---
 enum class ResourceType  : uint16_t { ExpertWeight, DenseWeightShard, KVBlock };

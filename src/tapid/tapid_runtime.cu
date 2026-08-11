@@ -49,6 +49,36 @@ TapidRuntime::TapidRuntime(HostScheduler& sched) : sched_(sched) {}
 
 ModelHandle TapidRuntime::load_model(const ModelManifest& manifest, std::chrono::milliseconds timeout)
 {
+    // CODEX-P1-003: the cold-load gate is owned by HostScheduler (lifetime
+    // state), not by this facade. An empty DenseWeightSet on a scheduler that
+    // already has a dense bundle installed is rejected as a follow-up that
+    // would otherwise reuse the previous arena; a non-empty manifest on a
+    // Poisoned scheduler (a previous install's CUDA side failed) is also
+    // rejected — the caller must restart the HostScheduler.
+    if (sched_.IsDenseLoadPoisoned()) {
+        fprintf(stderr,
+                "[tapid] load_model: HostScheduler is poisoned from a prior "
+                "DenseWeight install; restart the scheduler before retrying\n");
+        return ModelHandle{0, false};
+    }
+    if (manifest.dense_weights.n_tensors != 0u && sched_.IsDenseLoadInstalled()) {
+        fprintf(stderr,
+                "[tapid] load_model: DenseWeight is cold-load-only on a "
+                "HostScheduler; restart the scheduler before replacing the "
+                "dense model\n");
+        return ModelHandle{0, false};
+    }
+    if (manifest.dense_weights.n_tensors == 0u && sched_.IsDenseLoadInstalled()) {
+        // A follow-up program-only manifest cannot reuse the prior arena —
+        // the cold-load contract requires a fresh scheduler. The tapid runtime
+        // does not run two programs against the same dense bundle on the same
+        // scheduler lifetime (P3-001).
+        fprintf(stderr,
+                "[tapid] load_model: a program-only manifest after a dense "
+                "install is rejected under cold-load; restart the scheduler\n");
+        return ModelHandle{0, false};
+    }
+
     current_model_ = ModelHandle{0, false};
 
     if (manifest.n_layer_shapes == 0u || manifest.layer_shapes == nullptr) {
@@ -158,6 +188,47 @@ ModelHandle TapidRuntime::load_model(const ModelManifest& manifest, std::chrono:
         return current_model_;
     }
 
+    // Validate every device projection before acquiring the model-load gate.
+    // These checks are host-only and therefore remain retryable. Two facades
+    // may validate concurrently, but only one can win TryBeginModelLoad below.
+    const bool has_dense_weights = manifest.dense_weights.n_tensors != 0u;
+    if (has_dense_weights) {
+        for (uint32_t device = 0u; device < (uint32_t)MAX_DEVICES; device++) {
+            DenseWeightPlan plan;
+            std::string validation_error;
+            if (!BuildDenseWeightPlan(
+                    manifest.dense_weights, device, plan, &validation_error)) {
+                fprintf(stderr,
+                        "[tapid] load_model: DenseWeight validation failed on "
+                        "logical device %u: %s\n",
+                        device, validation_error.c_str());
+                return current_model_;
+            }
+        }
+    }
+
+    // All manifests participate in the scheduler-owned gate, including an
+    // empty DenseWeightSet. This closes the empty-manifest/new-facade race while
+    // preserving retry after validation errors (which returned before here).
+    std::string gate_error;
+    if (!sched_.TryBeginModelLoad(&gate_error)) {
+        fprintf(stderr, "[tapid] load_model: model-load gate rejected request: %s\n",
+                gate_error.c_str());
+        return current_model_;
+    }
+
+    bool dense_device_mutated = false;
+    if (has_dense_weights) {
+        std::string weight_error;
+        if (!sched_.InstallDenseWeights(manifest.dense_weights, &weight_error)) {
+            fprintf(stderr, "[tapid] load_model: DenseWeight install failed: %s\n",
+                    weight_error.c_str());
+            sched_.EndModelLoad();
+            return current_model_;
+        }
+        dense_device_mutated = true;
+    }
+
     // Install through the existing SetProgram host-command path. This quiesces
     // admission, validates + unrolls on every device, publishes the feeder
     // entry_pc only after all-device ack, then resumes admission. No public
@@ -166,8 +237,15 @@ ModelHandle TapidRuntime::load_model(const ModelManifest& manifest, std::chrono:
     HostCommandResult r = sched_.set_program(payload, timeout);
     if (r != HostCommandResult::Ok) {
         fprintf(stderr, "[tapid] load_model: set_program ack failed (result=%u)\n", (unsigned)r);
+        // Only a publish failure after dense device mutation poisons the dense
+        // state. A program-only failure releases the transient gate and leaves
+        // Idle so an ordinary corrected manifest can retry.
+        if (dense_device_mutated) sched_.MarkDenseLoadPoisoned();
+        sched_.EndModelLoad();
         return current_model_;
     }
+
+    sched_.EndModelLoad();
 
     current_model_ = ModelHandle{next_model_id_++, true};
     runtime_ready_ = true;   // a loaded model implies the scheduler is launched
