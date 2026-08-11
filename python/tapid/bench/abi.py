@@ -1,0 +1,238 @@
+"""ctypes mirror of the pc-program ABI, checked against the compiled binary.
+
+`protocol.py` mirrors the same structs for the socket path and pins them with
+hardcoded sizes. That works there because the wire format is frozen by
+`ipc_protocol.h`. It does NOT work here: `Step`, `ProgramSection` and
+`SetProgramPayload` are shaped by `config.cuh` caps (MAX_PROGRAM_SECTIONS,
+MAX_SECTION_STEPS), and those are tuning knobs that have moved before. A
+hardcoded 296 would keep passing while the .so grew a 392-byte payload, and the
+resulting `set_program` would be garbage past the first section.
+
+So the source of truth is `tapid_abi_sizes()` in the loaded library, and
+`validate()` runs at import. That call touches no CUDA, so it works on a machine
+with no GPU.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+
+# --- index order of tapid_abi_sizes(); mirrors src/tapid/pyshim.cu. APPEND ONLY.
+(
+    SZ_STEP,
+    SZ_SECTION,
+    SZ_PAYLOAD,
+    MAX_PROGRAM_SECTIONS,
+    MAX_SECTION_STEPS,
+    MAX_PROGRAM_STEPS,
+    MAX_DEVICES,
+    N_TOKEN_BUFFER,
+    EXPERT_DIM_0,
+    MAX_PIPELINE_STAGES,
+    N_WORK_SLABS,
+    MAX_BLOCK_CLASS,
+    STEP_FLAG_TERMINAL,
+    STEP_FLAG_TERMINAL_META,
+    INVALID_PC,
+    N_LOCAL_EXPERT_PER_DEVICE,
+    TOTAL_NUM_EXPERT,
+) = range(17)
+
+SECTION_REPEAT = 1
+SECTION_FLAT = 2
+
+# Element dtype codes; mirrors `enum class DType` in buffer_types.cuh.
+DTYPE_F32 = 0
+DTYPE_BF16 = 2
+
+
+class TapidError(RuntimeError):
+    """Raised when a shim entry returns non-zero. Carries tapid_last_error()."""
+
+
+# --- struct mirrors -------------------------------------------------------
+# No _pack_: the C++ side is naturally aligned by construction (buffer_types.cuh
+# spells out the padding fields precisely so there is no implicit padding), and
+# forcing pack=1 here would silently disagree with it. validate() proves it.
+
+
+class Step(ctypes.Structure):
+    _fields_ = [
+        ("node_kind", ctypes.c_uint16),   # BlockClass is uint16_t, NOT 1 byte
+        ("layer_idx", ctypes.c_uint16),
+        ("next_pc", ctypes.c_uint32),
+        ("flags", ctypes.c_uint8),
+        ("_rsvd", ctypes.c_uint8 * 3),
+    ]
+
+
+def _section_type(max_section_steps: int):
+    class ProgramSection(ctypes.Structure):
+        _fields_ = [
+            ("tag", ctypes.c_uint8),
+            ("n_steps", ctypes.c_uint8),
+            ("base_layer", ctypes.c_uint16),
+            ("layer_stride", ctypes.c_uint16),
+            ("_pad", ctypes.c_uint16),
+            ("count", ctypes.c_uint32),
+            ("steps", Step * max_section_steps),
+        ]
+
+    return ProgramSection
+
+
+def _payload_type(section_type, max_program_sections: int):
+    class SetProgramPayload(ctypes.Structure):
+        _fields_ = [
+            ("entry_pc", ctypes.c_uint32),
+            ("n_sections", ctypes.c_uint8),
+            ("_pad", ctypes.c_uint8 * 3),
+            ("sections", section_type * max_program_sections),
+        ]
+
+    return SetProgramPayload
+
+
+# --- library loading ------------------------------------------------------
+
+_LIB_NAME = "libtapid_py.so"
+
+
+def _repo_root() -> Path:
+    # python/tapid/bench/abi.py -> repo root is three levels up from `tapid`.
+    return Path(__file__).resolve().parents[3]
+
+
+def find_library() -> Path:
+    """Locate libtapid_py.so. TAPID_PY_LIB overrides the search."""
+    override = os.environ.get("TAPID_PY_LIB")
+    if override:
+        p = Path(override)
+        if not p.is_file():
+            raise FileNotFoundError(f"TAPID_PY_LIB={override} is not a file")
+        return p
+    candidate = _repo_root() / "build" / _LIB_NAME
+    if candidate.is_file():
+        return candidate
+    raise FileNotFoundError(
+        f"{_LIB_NAME} not found at {candidate}.\n"
+        f"  Build it:  make tapid-pyshim ARCH=sm_89   (sm_89 = L20X; sm_80 = A100)\n"
+        f"  Or point TAPID_PY_LIB at an existing one."
+    )
+
+
+def _declare(lib: ctypes.CDLL) -> None:
+    """Set argtypes/restype. Without this ctypes truncates 64-bit pointers and
+    returns int, which turns a valid session handle into a garbage address."""
+    lib.tapid_last_error.argtypes = []
+    lib.tapid_last_error.restype = ctypes.c_char_p
+
+    lib.tapid_abi_sizes.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t]
+    lib.tapid_abi_sizes.restype = ctypes.c_int
+
+    lib.tapid_registry_list.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    lib.tapid_registry_list.restype = ctypes.c_int
+
+    lib.tapid_open.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint32, ctypes.c_int]
+    lib.tapid_open.restype = ctypes.c_void_p
+
+    lib.tapid_launch.argtypes = [ctypes.c_void_p]
+    lib.tapid_launch.restype = ctypes.c_int
+
+    lib.tapid_close.argtypes = [ctypes.c_void_p]
+    lib.tapid_close.restype = None
+
+    lib.tapid_active_device_count.argtypes = [ctypes.c_void_p]
+    lib.tapid_active_device_count.restype = ctypes.c_int
+
+    lib.tapid_bind_expert_pool.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.tapid_bind_expert_pool.restype = ctypes.c_int
+
+    lib.tapid_expert_pool_bound.argtypes = [ctypes.c_void_p]
+    lib.tapid_expert_pool_bound.restype = ctypes.c_int
+
+    lib.tapid_set_program.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
+    ]
+    lib.tapid_set_program.restype = ctypes.c_int
+
+    lib.tapid_submit.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_float),
+        ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.tapid_submit.restype = ctypes.c_int
+
+    lib.tapid_fetch.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
+    ]
+    lib.tapid_fetch.restype = ctypes.c_int64
+
+
+class Abi:
+    """Loaded library plus the struct types shaped by its compiled caps."""
+
+    def __init__(self, lib_path: Path | None = None):
+        self.path = Path(lib_path) if lib_path else find_library()
+        self.lib = ctypes.CDLL(str(self.path))
+        _declare(self.lib)
+
+        n = self.lib.tapid_abi_sizes(None, 0)
+        if n <= 0:
+            raise TapidError(f"tapid_abi_sizes reported {n} values")
+        buf = (ctypes.c_uint32 * n)()
+        self.lib.tapid_abi_sizes(buf, n)
+        self.values = list(buf)
+
+        self.ProgramSection = _section_type(self.values[MAX_SECTION_STEPS])
+        self.SetProgramPayload = _payload_type(
+            self.ProgramSection, self.values[MAX_PROGRAM_SECTIONS]
+        )
+        self.validate()
+
+    def __getitem__(self, index: int) -> int:
+        return self.values[index]
+
+    def validate(self) -> None:
+        """Fail at import, loudly, if the mirror disagrees with the binary."""
+        for name, got, want_idx in (
+            ("Step", ctypes.sizeof(Step), SZ_STEP),
+            ("ProgramSection", ctypes.sizeof(self.ProgramSection), SZ_SECTION),
+            ("SetProgramPayload", ctypes.sizeof(self.SetProgramPayload), SZ_PAYLOAD),
+        ):
+            want = self.values[want_idx]
+            if got != want:
+                raise TapidError(
+                    f"ABI mismatch on {name}: python ctypes says {got} bytes, "
+                    f"{self.path.name} was compiled with {want}. "
+                    f"config.cuh changed under this mirror — update abi.py."
+                )
+
+    def registry(self) -> "list[tuple[str, int, str]]":
+        """Every registration in the binary as (plane, id, name).
+
+        Two calls: the first sizes the buffer exactly, so a growing SOP set never
+        silently truncates the listing a Pipeline resolves names against.
+        """
+        need = self.lib.tapid_registry_list(None, 0)
+        if need < 0:
+            raise TapidError(self.last_error())
+        buf = ctypes.create_string_buffer(need + 1)
+        self.lib.tapid_registry_list(buf, need + 1)
+        out = []
+        for line in buf.value.decode().splitlines():
+            if not line:
+                continue
+            plane, rid, name = line.split("\t", 2)
+            out.append((plane, int(rid), name))
+        return out
+
+    def last_error(self) -> str:
+        raw = self.lib.tapid_last_error()
+        return raw.decode(errors="replace") if raw else "(no detail)"
