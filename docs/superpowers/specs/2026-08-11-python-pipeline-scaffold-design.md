@@ -80,6 +80,16 @@ hand-mirrored ABI structs (`python/tapid/protocol.py` guarded by
 4. **Program caps are small.** `MAX_PROGRAM_SECTIONS=3`, `MAX_SECTION_STEPS=7` →
    `sizeof(SetProgramPayload)` = 296 B, at most 21 literal steps per install. Ample for
    1–2 layer tests; repeats multiply layers, not distinct kinds.
+5. **A resident `omni_entry` blocks every later kernel launch on that device.** Found on
+   hardware, not by reading: the `ffn` case wedged for 600 s with no error from either
+   side. `omni_entry` is a persistent grid that holds the device and never yields, so a
+   CUDA kernel launched after `LaunchAll` is never scheduled —
+   `torch.zeros(..., device='cuda')` is a fill *kernel*, so it hangs forever.
+   `sop_gate_test` stages weights after launch and is fine only because its poke is a
+   `cudaMemcpy`: a copy-engine DMA proceeds alongside a resident kernel; a kernel does
+   not. Any staging that runs torch ops must therefore happen **before** `LaunchAll`,
+   which is also the first of the two safe windows `BindExpertPool` documents. This is
+   why the runner opens one session per case (§5.3) rather than sharing one.
 
 ## 5. Architecture
 
@@ -225,13 +235,22 @@ an allocation the engine is still reading.
 
 Each step ends compiled and GPU-verified on `gpu_node` before the next begins.
 
-1. Shim + Makefile target + `abi.py` + a smoke case doing only open/launch/close. Proves
-   the `-fPIC` device-link into a `.so` works — the highest-risk build step.
-2. `set_program` + `submit` + `fetch`; port `example`; compare against `sdev.sh example`.
-3. `bind_expert_pool` from torch; port `ffn` (constant weights, closed-form oracle);
-   compare against `sdev.sh ffn`.
-4. Layer goldens from HF; `gdn` case.
-5. `pdev.sh` + docs.
+1. **DONE** — shim + Makefile target + `abi.py`. `-fPIC` device-link into a `.so` works;
+   7/7 ABI tests pass without a GPU.
+2. **DONE** — `set_program` + `submit` + `fetch`; ported `example`, `chain`, `residual`.
+   All three PASS at max|err| = 0.000e+00, and `sdev.sh` gives the identical result on
+   the same four GPUs. The scaffold is faithful to the C++ gate.
+3. **DONE** — `bind_expert_pool` from torch; ported `ffn`. PASS at max|err| = 1.077e-06
+   (tol 1e-4) over a 16 GiB pool this python process allocated and owns. Full suite
+   4/4 in 49.7 s.
+4. **TODO** — layer goldens from HF (`case_gdn_layer`, `case_ffn_layer`); `gdn` case.
+   Blocked on nothing in this repo; wants PR #84/#87 merged so the GDN SOP and its
+   bodies are in the tree.
+5. **TODO** — `pdev.sh` docs pass, and a `--compare-sdev` mode that runs both runners
+   and diffs, so the faithfulness check is one command rather than two.
+
+Verified on `gpu_node` (8× L20X, CUDA 13.0, `ARCH=sm_89`), GPUs 1/2/5/7 reserved
+through `canhazgpu`.
 
 ## 10. Operating notes for `gpu_node`
 
