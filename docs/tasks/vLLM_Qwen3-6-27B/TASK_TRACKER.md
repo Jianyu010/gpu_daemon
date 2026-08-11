@@ -4,8 +4,9 @@
 > **Upstream contract:** [`WORKPACKAGE_week1_qwen27b.md`](WORKPACKAGE_week1_qwen27b.md) is the
 > authority for who-does-what; this file tracks *my* progress against it and the
 > Lead/Track-A dependencies that gate me.
-> **Branch:** fork `BESTTOOLBOX/gpu_daemon` `vllm_qwen3-6-27B_dev` @ `12ea44b`
-> (synced from upstream `ccdcfe7` = PR #75 multi-dtype merged + fork's B1 rmsnorm work preserved)
+> **Branch:** fork `BESTTOOLBOX/gpu_daemon` `vllm_qwen3-6-27B_dev` @ `776a264`
+> (B1 GPU-PASS on A100 + upstream PR #83 opened; synced from upstream `cc72351` = PR #67 +
+> fork's rmsnorm/dense_gemm/down_accum + DenseWeight v1 + N_DEVICES fix + .gitattributes)
 > **Window:** 2026-08-06 → 2026-08-12
 
 ## 0. Change log
@@ -174,11 +175,26 @@ Week-1 goal:       1 layer E2E    ~15%  (needs B6 + A6-A8; all kernels now dev-d
 - **B5** (DownAccum): **body written** (`tests/qwen27b_ops/down_accum_workerop.cu`) — same GEMM + residual-add epilogue reading `ctx.in(1)` with stride `ctx.N` (NOT `ctx.in_stride=K` — the first 2-input body, so the first place the strides diverge; wrong stride → silent `max_abs 5.1` failure distinct from the overwrite-bug). `kKernels` row uncommented. Boundary lint OK. Golden current. numpy tiling sim → `max_abs 2.4e-7` vs golden (PASS). **GPU run pending**.
 - **B6**: blocked on B3/B4/B5; **B2 GPU validation rides here** (first scheduler-integrated path that exercises the upload stream / slot table / job stamp).
 
-**PR strategy (kernel-first):** I will PR the kernels (B1 → B3 → B4 → B5) to `Jianyu010/gpu_daemon` **without any core-header changes** — each kernel TU compiles on the upstream core only (`tapid/worker_op.cuh` + `models/qwen27b_contract.cuh`, both present upstream). The core DenseWeight modifications stay on my fork and are PRed **separately, only after all kernels land** — keeping the kernel PRs clean of ABI/dependency churn for reviewers (Lead / Track A). The golden harness `tests/qwen27b_kernel_test.cu` + `scripts/kdev.sh` + golden files ride with the kernel PRs (they are fork-new, upstream does not have them, and they depend only on the public SDK surface).
+**PR strategy (revised 2026-08-10):** The original "kernel-first, no core-header
+changes" plan assumed each kernel TU would compile against the upstream core alone.
+The dependency-closure analysis for the rmsnorm golden-gate **disproved this**: the
+`qwen27b-kernel-test` target links `NONE_LIB_OBJS` (every `src/*.cu` as one `-rdc=true`
+relocatable group), so the kernel TUs + runner inherit the phase5 `TileCtx`/`DType`
+ABI, which is **tightly coupled** to matching changes in 16 headers + 14 `src/*.cu`
++ the `Makefile` `LINK_SET` framework — these cannot be split off without breaking
+compilation. **PR #83** (`Jianyu010/gpu_daemon#83`, `BESTTOOLBOX:rmsnorm-gpu-validation`
+→ `main`, 61 files, +4419/-330) is therefore the self-contained phase5 ABI slice
+needed to build+run the rmsnorm (+ `dense_gemm`/`down_accum`/`example_scale`) golden
+gate: it carries the void*/DType `TileCtx` + `DenseWeightTable` + `config` cap raise
++ `LINK_SET` Makefile + 4 kernel TUs + runner + 12 goldens + golden-gen python.
+Excluded from PR #83 (deferred): qwen36 client + tests, phase5b model-format test,
+qwen36 python, docs, `Dockerfile`, and the other phase5 Makefile targets.
 
 Caveat — honest boundary:
-- B1/B3/B4/B5 GPU golden PASS are **not** verified on this machine (no nvcc, no GPU).
-  All four are dev-done-untested locally and deferred to the GPU server.
+- **B1 is GPU-verified** on A100 (2026-08-10, `max_abs=7.15e-7`, exit 0).
+- B3/B4/B5 GPU golden PASS are **not** verified on this machine (no nvcc, no GPU).
+  They are wired into PR #83 but their GPU run is **deferred** — PR #83 carries
+  them as dev-done-untested. B3/B5 are numpy-simulated PASS (see below).
 - What IS verified locally for B3/B5 (2026-08-10): goldens regenerate + parse;
   embedded `expected` matches torch reference (`x@w_kmajor` B3, `residual+h@wd_kmajor`
   B5, both max_abs 0); a numpy tiling simulation of the exact kernel logic (128×128
@@ -211,7 +227,7 @@ flowchart LR
     I70["#70 worker_op.cuh<br/>+&lt;cstdio&gt;<br/>DONE (PR#75)"]:::done
     PR75["PR#75 multi-dtype<br/>void* TileCtx + BF16 FFN<br/>+ gateup golden DONE"]:::done
 
-    B1["B1 RmsNorm<br/>body+golden, GPU-blocked<br/>(desc-ref fix needed)"]:::dev
+    B1["B1 RmsNorm<br/>GPU PASS A100 2026-08-10<br/>max_abs=7.15e-7 (PR#83)"]:::done
     B2["B2 DenseWeight v1<br/>slot table + HBM arena<br/>merged, GPU-unverified"]:::dev
     B3["B3 DenseGemm<br/>body+golden, GPU-pending"]:::dev
     B4["B4 GateUpSwiGLU<br/>golden wired by PR#75<br/>run kdev.sh"]:::dev
@@ -236,23 +252,25 @@ flowchart LR
 ```
 
 Legend: solid arrow = hard data/compile dependency; dashed = compile-time gate (now satisfied);
-`==>` = hard block (now satisfied — L0 landed in PR #77). **Kernel-first strategy (2026-08-07): B3/B4/B5
-golden paths are independent of B2 — kernel TUs compile on upstream core only. B2's GPU
-validation is deferred to ride with B6 (first scheduler-integrated path).** Green = done; orange = dev-done-untested; grey = waiting-on-prereq; red = not started.
+`==>` = hard block (now satisfied — L0 landed in PR #77). **Revised 2026-08-10: B1 is GPU-PASS
+(A100, max_abs=7.15e-7) and landed in PR #83. B3/B4/B5 golden paths are independent of B2 (kernel
+TUs compile on the core only), but the golden-gate harness itself is NOT header-clean — PR #83
+carries the phase5 void*/DType ABI slice (16 headers + 14 src + Makefile) because qwen27b-kernel-test
+links NONE_LIB_OBJS under -rdc=true. B2's GPU validation is deferred to ride with B6.** Green = done;
+orange = dev-done-untested; grey = waiting-on-prereq; red = not started.
 
 ## 7. Honest local execution boundary (this machine)
 
 | Gate | Result here | Why |
 | --- | --- | --- |
 | PyTorch golden **generation** for `rmsnorm` | ✅ can run (torch 2.12 cpu) | pure python |
-| C++ kernel `.tapidgold` **run on GPU** | ⛔ BLOCKED | no nvcc, no GPU |
-| `git push` to fork | ⛔ BLOCKED | github.com:443 unreachable from this sandbox; use `gh api` |
+| C++ kernel `.tapidgold` **run on GPU** | ✅ **B1 PASS on A100** (2026-08-10, `max_abs=7.15e-7`) | jumpbox run on server `10.90.67.82` / container `g50056859` |
+| `git push` to fork | ✅ works now (was intermittently blocked) | github.com:443 reachable from this sandbox |
 | `gh api` to fork (BESTTOOLBOX) | ✅ works | different endpoint |
 
-So: I can generate and inspect the PyTorch golden, and I can write the C++
-body, but the authoritative "RMSNorm passes its golden on GPU" check must run
-on the L20X node via `./scripts/kdev.sh rmsnorm`. I will not write GPU PASS
-without GPU evidence.
+So: B1 RMSNorm is GPU-verified PASS on A100 (via jumpbox). B3/B5 are
+numpy-simulated PASS and wired into PR #83 but their GPU run is still
+deferred to the server (`./scripts/kdev.sh dense_gemm` / `down_accum`).
 
 ## 8. Reproduction commands (for whoever re-runs)
 
