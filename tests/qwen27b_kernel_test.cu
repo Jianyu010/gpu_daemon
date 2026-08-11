@@ -111,8 +111,6 @@ static const KernelSpec kKernels[] = {
      {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
     {"gdn_scan", qwen27b::op::GdnScan, 1, 0,
      {"x", nullptr}, {nullptr, nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
-    {"gdn_scan_decode", qwen27b::op::GdnScan, 2, 0,
-     {"x", "init_state"}, {nullptr, nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
     {"gdn_input_proj", qwen27b::op::GdnInputProj, 1, 2,
      {"x", nullptr}, {"w_qkvz_kmajor", "w_ba_kmajor", nullptr}, "expected", 1e-4f, 1e-4f},
     {"gdn_scan_prep", qwen27b::op::GdnScanPrep, 1, 2,

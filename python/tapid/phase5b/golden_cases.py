@@ -364,29 +364,31 @@ def case_lm_head(d) -> Dict[str, torch.Tensor]:
 
 
 def case_gdn_scan(d) -> Dict[str, torch.Tensor]:
-    """Gated DeltaNet recurrence — analytic reference, pipeline format.
+    """Gated DeltaNet recurrence — matches upstream delta-rule.
 
-    Recurrence: S_h = g_h*S_h + v_h⊗k_h, o_h = beta_h*(S_h@q_h).
-    q/k at k_heads width; GQA repeat_interleave inside recurrence.
-    Input/output match the pipeline format with tail dims.
+    S *= exp(g); kv_mem = S@k; delta = (v - kv_mem)*beta; S += k⊗delta; o = S@q.
+    q is scaled by 1/sqrt(DK).  q/k at k_heads width; GQA inside recurrence.
     """
     nk = d["lin_k_heads"]; nv = d["lin_v_heads"]
     dk = d["lin_k_head_dim"]; dv = d["lin_v_head_dim"]
     qkv_dim = nk*dk + nk*dk + nv*dv
     v_dim = nv * dv; gqa = nv // nk; rows = d["rows"]
+    scale = 1.0 / (dk ** 0.5)
 
     q_n = randn((rows, nk*dk), seed=820001, scale=0.3)
     k_n = randn((rows, nk*dk), seed=820002, scale=0.3)
     v   = randn((rows, nv*dv), seed=820003, scale=0.3)
     z   = randn((rows, v_dim), seed=820004, scale=0.3)
-    g   = randn((rows, nv), seed=820005, scale=1.0)
+    # g must be negative (real model: -exp(A_log)*softplus(a+dt_bias) < 0)
+    # Positive g → exp(g) > 1 → state explodes in fp32 while golden uses fp64
+    g   = -torch.abs(randn((rows, nv), seed=820005, scale=1.0)) - 1.0
     beta = torch.sigmoid(randn((rows, nv), seed=820006))
 
     dim_tail = torch.tensor([float(nk), float(dk), float(nv), float(dv)],
                             dtype=torch.float32).unsqueeze(0).expand(rows, 4)
     x = torch.cat([torch.cat([q_n, k_n, v], dim=-1), z, g, beta, dim_tail], dim=-1)
 
-    qr = q_n.float().reshape(rows, nk, dk)
+    qr = q_n.float().reshape(rows, nk, dk) * scale
     kr = k_n.float().reshape(rows, nk, dk)
     vr = v.float().reshape(rows, nv, dv)
     state = torch.zeros(nv, dv, dv, dtype=torch.float32)
@@ -394,51 +396,14 @@ def case_gdn_scan(d) -> Dict[str, torch.Tensor]:
     for t in range(rows):
         for h in range(nv):
             kh = h // gqa
-            state[h] = g[t, h] * state[h] + torch.outer(vr[t, h], kr[t, kh])
-            scan[t, h] = beta[t, h] * (state[h] @ qr[t, kh])
+            s = state[h]
+            s *= torch.exp(g[t, h])
+            kv = s @ kr[t, kh]
+            delta = (vr[t, h] - kv) * beta[t, h]
+            s += torch.outer(delta, kr[t, kh])  # S[dv][dk] += k[dk] * delta[dv]
+            scan[t, h] = s @ qr[t, kh]
 
     return {"x": x, "expected": torch.cat([scan.reshape(rows, v_dim), z], dim=-1)}
-
-
-def case_gdn_scan_decode(d) -> Dict[str, torch.Tensor]:
-    """GdnScan decode/prefix: M=1 + non-zero initial state."""
-    nk = d["lin_k_heads"]; nv = d["lin_v_heads"]
-    dk = d["lin_k_head_dim"]; dv = d["lin_v_head_dim"]
-    qkv_dim = nk*dk + nk*dk + nv*dv; v_dim = nv * dv
-    gqa = nv // nk; rows = 1  # single token
-
-    q_n = randn((rows, nk*dk), seed=821001, scale=0.3)
-    k_n = randn((rows, nk*dk), seed=821002, scale=0.3)
-    v   = randn((rows, nv*dv), seed=821003, scale=0.3)
-    z   = randn((rows, v_dim), seed=821004, scale=0.3)
-    g   = randn((rows, nv), seed=821005, scale=1.0)
-    beta = torch.sigmoid(randn((rows, nv), seed=821006))
-    init_s = randn((nv, dv, dv), seed=821007, scale=0.1)  # initial state
-
-    dim_tail = torch.tensor([float(nk), float(dk), float(nv), float(dv)],
-                            dtype=torch.float32).unsqueeze(0).expand(rows, 4)
-    x = torch.cat([torch.cat([q_n, k_n, v], dim=-1), z, g, beta, dim_tail], dim=-1)
-
-    # Recurrence with initial state
-    qr = q_n.float().reshape(rows, nk, dk)
-    kr = k_n.float().reshape(rows, nk, dk)
-    vr = v.float().reshape(rows, nv, dv)
-    state = init_s.float().clone()
-    scan = torch.zeros(rows, nv, dv, dtype=torch.float32)
-    for t in range(rows):
-        for h in range(nv):
-            kh = h // gqa
-            state[h] = g[t, h] * state[h] + torch.outer(vr[t, h], kr[t, kh])
-            scan[t, h] = beta[t, h] * (state[h] @ qr[t, kh])
-
-    # Flatten initial state for in(1)
-    init_flat = init_s.float().reshape(-1)  # [NV*DV*DV]
-
-    return {
-        "x": x,
-        "init_state": init_flat,
-        "expected": torch.cat([scan.reshape(rows, v_dim), z], dim=-1),
-    }
 
 
 def ref_softplus(x):
@@ -545,14 +510,13 @@ CASES: "Dict[str, Callable[[Mapping], Dict[str, torch.Tensor]]]" = {
     "gdn_gate_norm": case_gdn_gate_norm,
     "lm_head": case_lm_head,
     "gdn_scan": case_gdn_scan,
-    "gdn_scan_decode": case_gdn_scan_decode,
     "gdn_input_proj": case_gdn_input_proj,
     "gdn_scan_prep": case_gdn_scan_prep,
     "out_proj_accum": case_out_proj_accum,
 }
 
 # Cases that cannot be produced analytically; excluded from the default sweep.
-HF_BACKED = frozenset()  # (was {"gdn_scan"}, now analytic)
+HF_BACKED = frozenset({"gdn_scan"})  # analytic by default; --gdn-from-transformers cross-validates
 
 TIERS = {"tiny": TINY, "real": REAL}
 

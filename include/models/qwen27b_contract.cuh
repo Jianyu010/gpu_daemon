@@ -268,12 +268,12 @@ inline constexpr tapid::KernelDescriptor GdnScanPrep{
     1u, 2u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike};
 
 // Gated DeltaNet recurrence.  fp32 mandatory.  No weights.
-// in(0): [qkv_normed(QKV_DIM) | z(V_DIM) | g(NV) | beta(NV) | NK | DK | NV | DV]
-//        reads NK,DK,NV,DV from tail cols K-4..K-1
-// in(1): optional initial state [NV][DV][DV] (nullptr = zero-init → pure prefill)
-// Output: [scan_out(NV*DV) | z(NV*DV)] (passes z through)
+// Input:  [qkv_normed(QKV_DIM) | z(V_DIM) | g(NV) | beta(NV) | NK | DK | NV | DV]
+//         dims from tail K-4..K-1.  SIMT: 128 threads/DV, one head per tile.
+//         Matches upstream delta-rule: S*=exp(g), delta=(v-S@k)*beta, S+=k⊗delta.
+// Output: [scan_out(NV*DV) | z(NV*DV)]
 inline constexpr tapid::KernelDescriptor GdnScan{
-    2u, 0u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike};
+    1u, 0u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike};
 
 // RMSNorm-gated output. Single input [scan_out(V_DIM) | z(V_DIM)]; weight [V_DIM].
 // Per-head RMS over DV=128 elements matching vLLM RMSNormGated(normalized_shape=128).

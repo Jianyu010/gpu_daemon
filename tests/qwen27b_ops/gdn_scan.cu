@@ -1,91 +1,130 @@
 // tests/qwen27b_ops/gdn_scan.cu
 //
-// Stage 4 of the GDN LinearMixer SOP: gated delta recurrence.
+// Stage 4: gated delta recurrence.  128 threads per v_head, SIMT cooperative over
+// DV dimension.  Matches upstream HuggingFace torch_chunk_gated_delta_rule:
+//   S *= exp(g)
+//   kv_mem = S @ k
+//   delta  = (v - kv_mem) * beta
+//   S += k ⊗ delta
+//   o = (S @ q) / sqrt(DK)
 //
 // Input:  [qkv_normed(QKV_DIM) | z(V_DIM) | g(NV) | beta(NV) | NK | DK | NV | DV]
-//         tail: cols K-4=NK, K-3=DK, K-2=NV, K-1=DV  (all float32)
 // Output: [scan_out(NV*DV) | z(NV*DV)]
-//
-// All dimensions are read from the tail at runtime — no tier dependency.
 
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
 
 namespace {
 
-static constexpr uint32_t MAX_DV = 128;
-
 __device__ bool GdnScanBody(tapid::TileCtx& ctx)
 {
     if (ctx.in(0) == nullptr || ctx.out() == nullptr) return false;
 
-    const uint32_t M     = ctx.row_end - ctx.row_beg;
-    const uint32_t K     = ctx.K;
-    const uint32_t N_OUT = ctx.N;
-    const uint32_t tid   = ctx.tl.linear_id;
-    const uint32_t n_thr = ctx.tl.stride;
+    const uint32_t M       = ctx.row_end - ctx.row_beg;
+    const uint32_t row_beg = ctx.row_beg;
+    const uint32_t K       = ctx.K;
+    const uint32_t N_OUT   = ctx.N;
+    const uint32_t col_beg = ctx.col_beg;
+    const uint32_t col_end = ctx.col_end;
+    const uint32_t tid     = ctx.tl.linear_id;
+    const uint32_t n_thr   = ctx.tl.stride;
 
-    // Read dimensions from tail: [NK | DK | NV | DV] at last 4 columns
+    // Dims from tail: [NK | DK | NV | DV] at K-4..K-1
     const uint32_t NK = (uint32_t)ctx.in(0)[K - 4u];
     const uint32_t DK = (uint32_t)ctx.in(0)[K - 3u];
     const uint32_t NV = (uint32_t)ctx.in(0)[K - 2u];
     const uint32_t DV = (uint32_t)ctx.in(0)[K - 1u];
     const uint32_t GQA = NV / NK;
+    const uint32_t QKV_DIM = NK*DK + NK*DK + NV*DV;
 
-    // Compute offsets
-    const uint32_t QKV_DIM = NK*DK + NK*DK + NV*DV;  // q+k+v
-    const uint32_t V_DIM   = NV * DV;                 // z / scan_out
-    const uint32_t GB_OFF  = QKV_DIM + V_DIM;         // g starts here
+    const uint32_t hv_beg = col_beg / DV;
+    const uint32_t hv_end = min((col_end + DV - 1u) / DV, NV);
 
-    const bool has_init_state = (ctx.n_in >= 2u && ctx.in(1) != nullptr);
+    // q scale: upstream applies 1/sqrt(DK) to query
+    const float q_scale = rsqrtf((float)DK);
 
-    // ---- recurrence ----
-    for (uint32_t hv = tid; hv < NV; hv += n_thr) {
+    // Shared memory for k[DK] and kv_mem[DV] per head iteration
+    extern __shared__ float smem[];
+    float* k_smem    = smem;
+    float* q_smem    = k_smem + DK;
+    float* kv_smem   = q_smem + DK;
+
+    // ---- recurrence: one v_head per tile, SIMT over DV ----
+    for (uint32_t hv = hv_beg; hv < hv_end; hv++) {
         const uint32_t kh = hv / GQA;
-        float state[MAX_DV][MAX_DV] = {};
-        // Load initial state if provided (prefill with prefix, or decode)
-        if (has_init_state) {
-            const float* src = ctx.in(1) + (uint64_t)hv * DV * DV;
-            for (uint32_t i = 0; i < DV; i++)
-                for (uint32_t j = 0; j < DV; j++)
-                    state[i][j] = src[i * DV + j];
-        }
+
+        const uint32_t V_DIM = NV * DV;
+        const uint32_t GB_OFF = QKV_DIM + V_DIM;
+
+        const uint32_t q_off = kh * DK;
+        const uint32_t k_off = NK * DK + kh * DK;
+        const uint32_t v_off = 2u * NK * DK + hv * DV;
+
+        // Thread tid owns state row: state[idx] for idx ∈ [0, DK)
+        // Only threads 0..DV-1 are active (DV=128 ≤ n_thr=256)
+        float state[128] = {};  // DK=128 fixed
 
         for (uint32_t t = 0; t < M; t++) {
-            const float* in_row = ctx.in(0) + (uint64_t)t * K;
+            const float* in_row = ctx.in(0) + (uint64_t)(row_beg + t) * K;
+            const float g_raw = in_row[GB_OFF + hv];
+            const float beta  = in_row[GB_OFF + NV + hv];
 
-            const float g_t   = in_row[GB_OFF + hv];
-            const float beta_t = in_row[GB_OFF + NV + hv];
-
-            const uint32_t q_off = kh * DK;
-            const uint32_t k_off = NK * DK + kh * DK;
-            const uint32_t v_off = 2u * NK * DK + hv * DV;
-
-            // S = g*S + v⊗k
-            for (uint32_t i = 0; i < DV; i++) {
-                const float vi = in_row[v_off + i];
-                for (uint32_t j = 0; j < DV; j++) {
-                    state[i][j] = g_t * state[i][j] + vi * in_row[k_off + j];
-                }
+            // Threads 0..DK-1 load k, q into smem
+            if (tid < DK) {
+                k_smem[tid] = in_row[k_off + tid];
+                q_smem[tid] = in_row[q_off + tid] * q_scale;
             }
-            // o = beta * (S@q)
-            const uint32_t out_off = (uint64_t)t * N_OUT + hv * DV;
-            for (uint32_t i = 0; i < DV; i++) {
+
+            // Step 1: decay S (all active threads, 0..DV-1)
+            if (tid < DV) {
+                const float g_decay = expf(g_raw);
+                for (uint32_t j = 0; j < DK; j++)
+                    state[j] *= g_decay;
+            }
+            __syncthreads();
+
+            // Step 2: kv_mem = S @ k
+            if (tid < DV) {
+                float kv = 0.0f;
+                for (uint32_t j = 0; j < DK; j++)
+                    kv += state[j] * k_smem[j];
+                kv_smem[tid] = kv;
+            }
+            __syncthreads();
+
+            // Step 3: delta = (v - kv_mem) * beta
+            // Step 4: S += k ⊗ delta
+            if (tid < DV) {
+                const float vi  = in_row[v_off + tid];
+                const float kv  = kv_smem[tid];
+                const float dlt = (vi - kv) * beta;
+                for (uint32_t j = 0; j < DK; j++)
+                    state[j] += k_smem[j] * dlt;
+            }
+            __syncthreads();
+
+            // Step 5: output o = S @ q
+            if (tid < DV) {
                 float acc = 0.0f;
-                for (uint32_t j = 0; j < DV; j++) {
-                    acc += state[i][j] * in_row[q_off + j];
-                }
-                ctx.out()[out_off + i] = acc * beta_t;
+                for (uint32_t j = 0; j < DK; j++)
+                    acc += state[j] * q_smem[j];
+                const uint32_t out_col = hv * DV + tid;
+                ctx.out()[(uint64_t)(row_beg + t) * N_OUT + out_col] = acc;
             }
+            __syncthreads();
         }
     }
 
     // ---- pass through z ----
-    for (uint32_t i = tid; i < M * V_DIM; i += n_thr) {
-        const uint32_t t = i / V_DIM;
-        const uint32_t c = i % V_DIM;
-        ctx.out()[(uint64_t)t * N_OUT + V_DIM + c] =
-            ctx.in(0)[(uint64_t)t * K + QKV_DIM + c];
+    const uint32_t V_DIM = NV * DV;
+    const uint32_t z_beg = (col_beg > V_DIM) ? col_beg : V_DIM;
+    const uint32_t z_end = min(col_end, V_DIM + V_DIM);
+    for (uint32_t i = tid; i < M * (z_end - z_beg); i += n_thr) {
+        if (z_end <= z_beg) break;
+        const uint32_t t = i / (z_end - z_beg);
+        const uint32_t c = z_beg + i % (z_end - z_beg);
+        ctx.out()[(uint64_t)(row_beg + t) * N_OUT + c] =
+            ctx.in(0)[(uint64_t)(row_beg + t) * K + QKV_DIM + (c - V_DIM)];
     }
 
     return true;

@@ -106,4 +106,4 @@ const SOP GDN_SOP = MakeGdnSop();
 
 }  // namespace
 
-REGISTER_SOP(qwen27b_gdn, qwen27b_sopdev::kGdnNodeKind, GDN_SOP);
+REGISTER_SOP(qwen27b_gdn, qwen27b::node::LinearMixer, GDN_SOP);

@@ -216,6 +216,7 @@ def build_gdn_scan_case(d: Mapping) -> Dict[str, torch.Tensor]:
         #   in(0) = [q | k | v | g | beta | NK | DK | NV | DV]
         # The tail carries all dimensions so the kernel works with any tier.
         "qkv_packed": torch.cat([q, k, v, g, beta, dim_tail], dim=-1).contiguous(),
+        "x": torch.cat([q, k, v, g, beta, dim_tail], dim=-1).contiguous(),  // alias for test
         # g_beta kept as separate raw operands for debugging
         "g_beta": torch.cat([g, beta], dim=-1).contiguous(),
         # the scan output, pre-norm

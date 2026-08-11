@@ -53,7 +53,9 @@
 #include "tapid/registry.cuh"
 
 // Developer SOP id headers. One line per TU under tests/qwen27b_sops/.
+#include "models/qwen27b_contract.cuh"
 #include "qwen27b_sops/example_sop.cuh"
+#include "qwen27b_sops/gdn_sop.cuh"
 
 // Per-device __constant__ (src/device_agent.cu), populated by HostScheduler::Initialize.
 // Read back host-side so a case can stamp weights into the expert region before its run.
@@ -255,6 +257,21 @@ static const std::vector<SopCase>& AllCases()
             /*setup=*/nullptr,
             UniformInput(TEST_INPUT_VALUE),
             ElementwiseOracle([](double x) { return 2.0 * x + 5.0; }),
+        },
+
+        // GDN LinearMixer SOP — proves SopFor resolves, the 7-stage descriptor is
+        // valid, and claimed scratch fits.  Full numerical validation needs weight
+        // staging + 4 GPUs (pending Intern B's weight stub and the real loader).
+        SopCase{
+            "gdn",
+            "GDN 7-stage LinearMixer: SopFor + descriptor validity + scratch claim",
+            {qwen27b::node::LinearMixer},
+            (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+            /*expert_hint=*/1u, /*n_rows_submit=*/0u, /*tol=*/1e-4,
+            /*setup=*/nullptr,
+            UniformInput(0.0f),
+            // Placeholder oracle: expected to fail numerically until weights staged
+            ElementwiseOracle([](double x) { return x; }),
         },
     };
     return kCases;
