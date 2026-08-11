@@ -233,7 +233,7 @@ an allocation the engine is still reading.
 
 ## 9. Landing order
 
-Each step ends compiled and GPU-verified on `gpu_node` before the next begins.
+Each step ends compiled and GPU-verified before the next begins.
 
 1. **DONE** — shim + Makefile target + `abi.py`. `-fPIC` device-link into a `.so` works;
    7/7 ABI tests pass without a GPU.
@@ -249,21 +249,10 @@ Each step ends compiled and GPU-verified on `gpu_node` before the next begins.
 5. **TODO** — `pdev.sh` docs pass, and a `--compare-sdev` mode that runs both runners
    and diffs, so the faithfulness check is one command rather than two.
 
-Verified on `gpu_node` (8× L20X, CUDA 13.0, `ARCH=sm_89`), GPUs 1/2/5/7 reserved
-through `canhazgpu`.
+Verified on 4× L20X, CUDA 13.0, `ARCH=sm_89`.
 
-## 10. Operating notes for `gpu_node`
+## 10. Device-count note
 
-- Host `gpu_node`, user `ljy`, home `/data/ljy`, repo `/data/ljy/software/gpu_daemon`,
-  git remote already configured — clone/pull, never rsync.
-- 8× **L20X**, 143771 MiB each. `ARCH=sm_89` (not `sm_80`; that was the A100 node).
-  `nvcc` is CUDA 13.0.88 at `/usr/local/cuda/bin/nvcc`, **not on the non-interactive ssh
-  PATH** — export it. 224 cores, so `make -j32` is comfortable.
-- Reservation via `canhazgpu`: `gpu reserve -g <n> -d <duration>`, `gpu status`,
-  `gpu release`. Compilation needs no GPU — build unreserved, reserve only for runs.
-  Never kill processes on unclaimed devices; on claimed devices we have priority. If a
-  claim fails, stop and report.
-- Models live under `/data/models`, never in `$HOME`. A Qwen3.6-27B pull goes there.
-- `MAX_DEVICES` is 4 but `HostScheduler::Initialize` accepts 1..`MAX_DEVICES`, so the
-  scaffold runs on a 3-GPU reservation. `sop_gate_test` hard-requires exactly
-  `MAX_DEVICES` devices and will SKIP on 3 — reserve 4 when cross-checking against it.
+`MAX_DEVICES` is 4, but `HostScheduler::Initialize` accepts 1..`MAX_DEVICES`, so the
+scaffold runs on fewer. `sop_gate_test` hard-requires exactly `MAX_DEVICES` devices and
+SKIPs below that — use 4 when cross-checking the two runners against each other.
