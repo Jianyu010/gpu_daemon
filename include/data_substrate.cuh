@@ -108,6 +108,24 @@ __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
     blk->status.store(B_CLEANED, cuda::memory_order_release);
 }
 
+// Terminal metadata is mapped pinned host memory. JobIssuer is its sole device-side
+// claimant, so preserve the Phase-1 load/store handoff; system-scope atomic RMW is not
+// supported on that memory. Work-pool metadata lives in HBM and retains CAS.
+__device__ inline bool SubstrateTryClaimStatus(
+    DataBlock* blk, BufferStatus old_status, BufferStatus new_status)
+{
+    if (blk == nullptr) return false;
+    if (blk->pool_id == POOL_TERMINAL) {
+        if (blk->status.load(cuda::memory_order_acquire) != old_status) return false;
+        blk->status.store(new_status, cuda::memory_order_release);
+        return true;
+    }
+    BufferStatus expected = old_status;
+    return blk->status.compare_exchange_strong(
+        expected, new_status,
+        cuda::memory_order_acq_rel, cuda::memory_order_relaxed);
+}
+
 // ---- Step 3 substrate pull-forward (2026-07-07): PINNED held-source lease primitive ----
 //
 // A Pinned source is a work-pool block claimed as B_INUSE and held across multiple SOP
