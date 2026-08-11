@@ -10,6 +10,30 @@
 
 ## 0. Change log
 
+- **2026-08-10 (2nd)** — **B1 RMSNorm GPU-validated PASS on A100** + opened upstream PR.
+  Jumpbox run (server `10.90.67.82`, container `g50056859`, A100-SXM4-80GB ×8,
+  CUDA 13.1 / torch 2.10.0a0 nv, `sm_80`, GPU 0):
+  `[PASS] rmsnorm  max_abs=7.152557e-07 max_rel=2.782866e-07` (tol 1e-4), exit 0.
+  The jumpbox run surfaced **four fork-branch defects** (none were B1 kernel-logic
+  bugs); all fixed and pushed to fork `6d85d1c`:
+  (1) `N_DEVICES` undefined — `src/host_scheduler.cu` (3 sites) + `src/tapid/
+  tapid_runtime.cu` (1 site) referenced `N_DEVICES` but `config.cuh` only
+  defines `MAX_DEVICES` (issue #63 migration left these behind) → replaced with
+  `MAX_DEVICES`; (2) `golden/tiny/rmsnorm.tapidgold` byte-corrupted (desync at
+  tensor[1] under `read_case`) → regenerated via `gen_golden.py --case rmsnorm`
+  (38552→38554 B, `x/weight/eps/expected` parse clean); (3) `.sh` CRLF on Windows
+  checkout broke `#!/usr/bin/env bash` in-container → added `.gitattributes`
+  pinning LF for `.sh/.py/.cu/.cuh/.cpp/.h/.hpp/Makefile` + `*.tapidgold binary`;
+  (4) the B1 TU `qwen27b::RmsNorm` (bare, undefined) → `qwen27b::desc::RmsNorm`
+  was already fixed in `63c2029`. Upstream **PR #83** opened
+  (`Jianyu010/gpu_daemon#83`, `BESTTOOLBOX:rmsnorm-gpu-validation` → `main`,
+  61 files / +4419/-330): the self-contained compilable slice of the phase5 ABI
+  migration needed to build+run `qwen27b-kernel-test` — 16 headers (worker_op
+  TileCtx `void*`+DType, buffer_types DType/DenseWeightTable, config TOKEN_COL_CAP
+  raise), 14 src/*.cu (matching void*/DType casts), Makefile `LINK_SET` macro,
+  4 kernel TUs + runner, 12 goldens, golden-gen python. Scope note: B3/B5 GPU
+  validation deferred — PR #83 carries them as wired-but-not-yet-A100-verified.
+
 - **2026-08-10** — completed **B3 (`DenseGemm`)** and **B5 (`DownAccum`)** kernel bodies.
   Both are drop-in TUs under `tests/qwen27b_ops/` (`dense_gemm_workerop.cu`,
   `down_accum_workerop.cu`) that include only public `tapid/*.cuh` headers + the frozen
@@ -113,7 +137,7 @@ Status legend: 🟥 not started · 🟧 dev-done untested · 🟩 done · ⏸️
 
 | ID | Task | Status | Depends on | Done when |
 | --- | --- | :---: | --- | --- |
-| **B1** | `RmsNorm` body + golden diff vs PyTorch | 🟧 | — (day 1, blocks A) | `rmsnorm.tapidgold` passes on GPU at atol=rtol=1e-4 |
+| **B1** | `RmsNorm` body + golden diff vs PyTorch | 🟩 **GPU PASS 2026-08-10** | — (day 1, blocks A) | `rmsnorm.tapidgold` passes on GPU at atol=rtol=1e-4 — **A100 `max_abs=7.15e-7`, exit 0** (PR #83) |
 | **B3** | `DenseGemm` — descriptor-driven runtime-dim GEMM | 🟧 | — (golden harness only) | `dense_gemm.tapidgold` passes (body in `tests/qwen27b_ops/dense_gemm_workerop.cu`; kKernels row uncommented; GPU run pending) |
 | **B4** | dense SwiGLU — reuse `GateUpSwiGLUBody`; **PR #75 wired the golden** | 🟧 | — (golden harness only) | `gateup_swiglu.tapidgold` passes (golden already wired; just run `kdev.sh gateup_swiglu`) |
 | **B5** | `DownAccum` — down_proj + residual (`ctx.in(1)` add, stride `ctx.N`) | 🟧 | — (golden harness only; #68 FIXED in PR #77) | `down_accum.tapidgold` passes, incl. overwrite-bug case (body in `tests/qwen27b_ops/down_accum_workerop.cu`; kKernels row uncommented; GPU run pending) |
@@ -134,7 +158,7 @@ Gating dependencies I do NOT own but must track:
 ## 5. Overall progress
 
 ```
-Intern B (mine):   B1 ▓▓▓▓▓▓▓▓░░  ~65%  (B1/B2/B3/B4/B5 dev-done-untested; B6 pending; GPU runs pending)
+Intern B (mine):   B1 ▓▓▓▓▓▓▓▓▓░  ~72%  (B1 GPU-PASS on A100 2026-08-10; B3/B5 wired in PR #83 but GPU run deferred; B2/B6 pending)
                    Kernel-first strategy: B1/B3/B4/B5 golden PASS are INDEPENDENT of B2
                    (kernel TUs compile on upstream core only; verified 2026-08-07).
                    B2 GPU validation is deferred to ride with B6 (scheduler integration).
