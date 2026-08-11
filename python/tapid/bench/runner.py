@@ -51,9 +51,11 @@ def discover(abi: Abi) -> "list[Case]":
 
 
 def run_case(session: Session, case: Case, abi: Abi) -> "tuple[bool, str]":
-    if case.setup is not None and case.setup(session) is False:
-        return False, "setup failed — weights not staged, the oracle would be meaningless"
+    """Run one case in an ALREADY-SET-UP, ALREADY-LAUNCHED session.
 
+    setup() deliberately does NOT run here — see open_session_for(), which runs it
+    before LaunchAll.
+    """
     try:
         pipeline = Pipeline(case.nodes, abi)
     except TapidError as e:
@@ -99,6 +101,38 @@ def run_case(session: Session, case: Case, abi: Abi) -> "tuple[bool, str]":
 run_case.next_id = 0x7000_0000
 
 
+def open_session_for(case: Case, gpus, abi: Abi, synthetic: bool):
+    """Open a session, run the case's weight staging, THEN launch.
+
+    The ordering is not stylistic. omni_entry is a PERSISTENT grid: once it is
+    resident it occupies the device and never yields, so a CUDA kernel launched
+    afterwards is never scheduled. `torch.zeros(..., device='cuda')` is a fill
+    KERNEL, so staging weights with torch after LaunchAll hangs forever -- no
+    error, no timeout from the engine, just a wedged process.
+
+    sop_gate_test stages after launch and is fine only because its poke is a
+    cudaMemcpy: a copy-engine DMA proceeds alongside a resident kernel, a kernel
+    does not. Any staging that runs torch ops has to happen here, before launch,
+    which is also the first of the two safe windows BindExpertPool documents.
+
+    Consequence: one session per case. Each costs ~20s of pool allocation, which
+    is the price of letting a case own its weights.
+    """
+    session = Session(gpus, synthetic_experts=synthetic, abi=abi)
+    try:
+        if case.setup is not None and case.setup(session) is False:
+            session.close()
+            return None
+        session.launch()
+        # LaunchAll returns once the kernels are submitted; the daemons need a
+        # moment to reach their first poll. sop_gate_test sleeps 300ms here too.
+        time.sleep(0.3)
+        return session
+    except Exception:
+        session.close()
+        raise
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m tapid.bench")
     ap.add_argument("cases", nargs="*", help="case names; default all")
@@ -141,23 +175,24 @@ def main(argv=None) -> int:
 
     n_pass = n_fail = 0
     t0 = time.monotonic()
-    with Session(gpus, synthetic_experts=not args.no_synthetic, abi=abi) as s:
-        s.launch()
-        # LaunchAll returns as soon as the kernels are submitted; the daemons need
-        # a moment to reach their first poll. sop_gate_test sleeps 300ms here for
-        # the same reason.
-        time.sleep(0.3)
-        for c in selected:
-            ok, detail = run_case(s, c, abi)
-            print(f"  [{'PASS' if ok else 'FAIL'}] {c.name:<12} {c.blurb}")
-            print(f"    {detail}")
-            if ok:
-                n_pass += 1
-            else:
-                n_fail += 1
-                if c.ports_from:
-                    print(f"    (ported from sop_gate_test '{c.ports_from}' — "
-                          f"compare with ./scripts/sdev.sh {c.ports_from})")
+    for c in selected:
+        session = open_session_for(c, gpus, abi, not args.no_synthetic)
+        if session is None:
+            ok, detail = False, "setup failed — weights not staged, the oracle would be meaningless"
+        else:
+            try:
+                ok, detail = run_case(session, c, abi)
+            finally:
+                session.close()
+        print(f"  [{'PASS' if ok else 'FAIL'}] {c.name:<12} {c.blurb}")
+        print(f"    {detail}")
+        if ok:
+            n_pass += 1
+        else:
+            n_fail += 1
+            if c.ports_from:
+                print(f"    (ported from sop_gate_test '{c.ports_from}' — "
+                      f"compare with ./scripts/sdev.sh {c.ports_from})")
 
     print(f"\n{'ALL PASS' if n_fail == 0 else 'FAILED'}  "
           f"{n_pass} passed, {n_fail} failed  ({time.monotonic() - t0:.1f}s)")

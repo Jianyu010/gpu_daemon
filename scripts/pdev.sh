@@ -91,7 +91,7 @@ GPU_CSV="$(echo "$GPUS" | tr ' ' ',' | sed 's/,,*/,/g; s/^,//; s/,$//')"
 say "running (GPUS=$GPU_CSV, timeout=${TIMEOUT}s)"
 cd python
 PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" \
-  timeout "$TIMEOUT" python3 -m tapid.bench --gpus "$GPU_CSV" "${PASSTHRU[@]+"${PASSTHRU[@]}"}"
+  timeout "$TIMEOUT" python3 -u -m tapid.bench --gpus "$GPU_CSV" "${PASSTHRU[@]+"${PASSTHRU[@]}"}"
 rc=$?
 
 if [[ $rc -eq 124 ]]; then
