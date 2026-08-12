@@ -77,9 +77,12 @@ def run_case(session: Session, case: Case, abi: Abi) -> "tuple[bool, str]":
 
     session.submit(request_id, data, case.rows, case.cols, case.expert_hint)
     try:
-        got = session.fetch(request_id, n_active)
+        got, got_rows, got_cols = session.fetch(request_id, n_active)
     except TapidError as e:
         return False, str(e)
+    if (got_rows, got_cols) != (case.rows, case.cols):
+        return False, (f"result shape {got_rows}x{got_cols}, "
+                       f"expected {case.rows}x{case.cols}")
 
     result = compare(case, got, list(case.expect(case, data)))
     if result.detail:

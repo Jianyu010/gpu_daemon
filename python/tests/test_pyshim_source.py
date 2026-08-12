@@ -33,7 +33,10 @@ def test_tapid_fetch_consumes_the_shaped_result_payload():
     source = _shim_source()
     fetch = source.split("int64_t tapid_fetch(", 1)[1].split("}  // extern \"C\"", 1)[0]
 
+    assert "uint32_t* out_rows, uint32_t* out_cols" in fetch
     assert "TensorResult r" in fetch
     assert "if (!r.ok)" in fetch
     assert "r.payload.size()" in fetch
     assert "r.payload.data()" in fetch
+    assert "*out_rows = r.rows" in fetch
+    assert "*out_cols = r.cols" in fetch

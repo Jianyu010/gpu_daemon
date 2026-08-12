@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import ctypes
 
 from tapid.bench.case import Case
 from tapid.bench import runner
@@ -16,6 +17,31 @@ def test_session_submit_requires_both_runtime_dimensions():
 
 def test_case_has_no_legacy_submit_shape_override():
     assert "n_rows_submit" not in Case.__dataclass_fields__
+
+
+def test_session_fetch_returns_runtime_shape_metadata():
+    class FakeLib:
+        def tapid_fetch(self, _handle, _request_id, _timeout_ms,
+                        out, cap, out_rows, out_cols):
+            assert cap == 6
+            for i in range(6):
+                out[i] = float(i)
+            ctypes.cast(out_rows, ctypes.POINTER(ctypes.c_uint32))[0] = 2
+            ctypes.cast(out_cols, ctypes.POINTER(ctypes.c_uint32))[0] = 3
+            return 6
+
+        def tapid_last_error(self):
+            return b""
+
+    session = Session.__new__(Session)
+    session._handle = object()
+    session._lib = FakeLib()
+    session.abi = None
+
+    payload, rows, cols = session.fetch(9, 6)
+
+    assert payload == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    assert (rows, cols) == (2, 3)
 
 
 def test_runner_submits_only_the_active_rectangle(monkeypatch):
@@ -38,7 +64,7 @@ def test_runner_submits_only_the_active_rectangle(monkeypatch):
 
         def fetch(self, _request_id, n_expect, timeout_ms=120000):
             assert n_expect == 6
-            return [float(i) for i in range(6)]
+            return [float(i) for i in range(6)], 2, 3
 
     monkeypatch.setattr(runner, "Pipeline", FakePipeline)
     case = Case(
@@ -57,3 +83,39 @@ def test_runner_submits_only_the_active_rectangle(monkeypatch):
 
     assert ok
     assert session.submitted[1:] == ([0, 1, 2, 3, 4, 5], 2, 3, 7)
+
+
+def test_runner_rejects_result_metadata_with_the_same_element_count(monkeypatch):
+    class FakePipeline:
+        def __init__(self, _nodes, _abi):
+            pass
+
+        def payload(self):
+            return object()
+
+    class FakeSession:
+        def set_program(self, _payload):
+            pass
+
+        def submit(self, *_args, **_kwargs):
+            pass
+
+        def fetch(self, _request_id, _n_expect, timeout_ms=120000):
+            return [0.0] * 6, 1, 6
+
+    monkeypatch.setattr(runner, "Pipeline", FakePipeline)
+    case = Case(
+        name="shape-mismatch",
+        blurb="metadata matters",
+        nodes=[],
+        rows=2,
+        cols=3,
+        make_input=lambda _case: [0.0] * 6,
+        expect=lambda _case, submitted: submitted,
+    )
+
+    ok, detail = runner.run_case(FakeSession(), case, abi={})
+
+    assert not ok
+    assert "result shape 1x6" in detail
+    assert "expected 2x3" in detail

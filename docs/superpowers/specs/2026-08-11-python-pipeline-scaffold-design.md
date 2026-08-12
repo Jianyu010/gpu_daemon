@@ -122,7 +122,8 @@ int tapid_set_program(TapidSession*, const void* payload, size_t nbytes,
 int     tapid_submit(TapidSession*, uint64_t rid, const float* data, size_t n,
                      uint32_t n_rows, uint32_t n_cols, uint32_t expert_hint);
 int64_t tapid_fetch(TapidSession*, uint64_t rid, uint32_t timeout_ms,
-                    float* out, size_t cap);   /* elements written, <0 on error */
+                    float* out, size_t cap, uint32_t* out_rows,
+                    uint32_t* out_cols);       /* active elements, <0 on error */
 
 /* introspection */
 int         tapid_registry_list(char* buf, size_t cap);  /* "plane\tid\tname\n" lines */

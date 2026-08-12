@@ -331,11 +331,12 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
 // consumed the one-shot entry — so callers should size from tapid_abi_sizes up
 // front). 0 with TAPID_ERR_TIMEOUT in the error string means the fetch timed out.
 int64_t tapid_fetch(TapidSession* s, uint64_t request_id, uint32_t timeout_ms,
-                    float* out, size_t cap)
+                    float* out, size_t cap,
+                    uint32_t* out_rows, uint32_t* out_cols)
 {
     try {
-        if (s == nullptr || out == nullptr) {
-            SetError("tapid_fetch: null session or out buffer");
+        if (s == nullptr || out == nullptr || out_rows == nullptr || out_cols == nullptr) {
+            SetError("tapid_fetch: null session, output buffer, or shape pointer");
             return TAPID_ERR_ARG;
         }
         TensorResult r =
@@ -348,6 +349,8 @@ int64_t tapid_fetch(TapidSession* s, uint64_t request_id, uint32_t timeout_ms,
         }
         const size_t copy = (r.payload.size() < cap) ? r.payload.size() : cap;
         std::memcpy(out, r.payload.data(), copy * sizeof(float));
+        *out_rows = r.rows;
+        *out_cols = r.cols;
         ClearError();
         return (int64_t)r.payload.size();
     } catch (const std::exception& e) {

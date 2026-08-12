@@ -161,8 +161,11 @@ class Session:
         """Block for exactly one active terminal result rectangle."""
         self._require_open()
         out = (ctypes.c_float * n_expect)()
+        out_rows = ctypes.c_uint32()
+        out_cols = ctypes.c_uint32()
         got = self._lib.tapid_fetch(self._handle, request_id, timeout_ms,
-                                    out, n_expect)
+                                    out, n_expect,
+                                    ctypes.byref(out_rows), ctypes.byref(out_cols))
         if got < 0:
             raise TapidError(self.abi.last_error())
         if got > n_expect:
@@ -171,7 +174,7 @@ class Session:
                 f"the fetch is one-shot, so the entry is now gone — size from "
                 f"abi[N_TOKEN_BUFFER] * abi[EXPERT_DIM_0] up front"
             )
-        return list(out[:got])
+        return list(out[:got]), out_rows.value, out_cols.value
 
     # ---- introspection ----
 
