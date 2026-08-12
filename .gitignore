@@ -27,6 +27,8 @@ scripts/eplb_sim/**/*.pyc
 
 python/**/__pycache__/
 .superpowers/
+.worktrees/
+.pytest_cache/
 
 # Golden vectors: tiny tier is committed; real tier is large and node-generated.
 golden/real/
