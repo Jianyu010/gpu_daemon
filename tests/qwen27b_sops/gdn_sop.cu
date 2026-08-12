@@ -1,109 +1,155 @@
-// tests/qwen27b_sops/gdn_sop.cu
-//
-// GDN LinearMixer SOP — 7 stages from RMSNorm through out_proj+residual.
-// Intern A owns stages 1..6 (GdnInputProj through OutProjAccum); Intern B owns
-// stage 0 (RMSNorm). This file registers only the stages we own, using the
-// contract op ids from models/qwen27b_contract.cuh.
-//
-// Run: ./scripts/sdev.sh gdn
+// GDN LinearMixer SOP: seven production WorkerOP stages plus a reduced-width
+// numerical acceptance registration that reuses those same op ids.
 
 #include "tapid/sop.cuh"
 #include "models/qwen27b_contract.cuh"
+#include "models/gdn_prefill_e2e.cuh"
 
 #include "gdn_sop.cuh"
 
 namespace {
 
-using qwen27b::op::RmsNorm;
-using qwen27b::op::GdnInputProj;
 using qwen27b::op::GdnConvSiLU;
-using qwen27b::op::GdnScanPrep;
-using qwen27b::op::GdnScan;
 using qwen27b::op::GdnGateNorm;
+using qwen27b::op::GdnInputProj;
+using qwen27b::op::GdnScan;
+using qwen27b::op::GdnScanPrep;
 using qwen27b::op::OutProjAccum;
+using qwen27b::op::RmsNorm;
 
-inline KernelParams gemm_p(uint32_t k, uint32_t n) {
-    KernelParams p{};
-    p.gemm.tile_m = 0u;
-    p.gemm.tile_n = n;
-    p.gemm.tile_k = k;
-    return p;
-}
-inline KernelParams ident_p(uint32_t cols) {
-    KernelParams p{};
-    p.gemm.tile_k = cols;
-    return p;
-}
-
-// Real Qwen3.6-27B widths
-constexpr uint32_t HIDDEN   = qwen27b::kHidden;       // 5120
-constexpr uint32_t QKV      = qwen27b::kLinQkvDim;     // 10240 (q+k+v)
-constexpr uint32_t VDIM     = qwen27b::kLinVDim;       // 6144
-constexpr uint32_t BA       = qwen27b::kLinValueHeads * 2u; // 96
-constexpr uint32_t QKVZ     = QKV + VDIM;               // 16384
-constexpr uint32_t S1_OUT   = QKVZ + BA;                // 16480
-constexpr uint32_t S3_OUT   = QKV + VDIM + BA + 4u;     // 16484  (+4 tail: NK,DK,NV,DV)
-constexpr uint32_t S4_OUT   = VDIM + VDIM;              // 12288
-
-SOP MakeGdnSop()
+inline KernelParams GemmParamsFor(
+    uint32_t k, uint32_t n, qwen27b::gdn_e2e::Dims dims, bool packed)
 {
+    KernelParams params{};
+    params.gemm.tile_n = n;
+    params.gemm.tile_k = k;
+    params.gemm.split_k = qwen27b::gdn_e2e::EncodeParams(dims, packed);
+    return params;
+}
+
+__device__ bool FullRowPlan(
+    const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
+{
+    out = tapid::PlanRect2D(
+        input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK, input.cols);
+    return out.job_count != 0u;
+}
+
+__device__ bool FullRowDecode(
+    const tapid::TileStrategyInput& input,
+    const tapid::StageTilePlan& plan,
+    uint32_t tile_idx,
+    tapid::DecodedTile& out)
+{
+    return tapid::DecodeRect2D(
+               input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK,
+               input.cols, plan, tile_idx, &out) &&
+           tapid::ResolveRectDependencies(
+               input.previous_plan, input.previous_stage, &out);
+}
+
+__device__ bool SequenceScanPlan(
+    const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
+{
+    qwen27b::gdn_e2e::Dims dims{};
+    if (!qwen27b::gdn_e2e::DecodeParams(
+            input.stage->params.gemm.split_k, &dims)) return false;
+    out = tapid::PlanRect2D(input.rows, input.cols, input.rows, dims.dv);
+    return out.job_count != 0u;
+}
+
+__device__ bool SequenceScanDecode(
+    const tapid::TileStrategyInput& input,
+    const tapid::StageTilePlan& plan,
+    uint32_t tile_idx,
+    tapid::DecodedTile& out)
+{
+    qwen27b::gdn_e2e::Dims dims{};
+    if (!qwen27b::gdn_e2e::DecodeParams(
+            input.stage->params.gemm.split_k, &dims)) return false;
+    return tapid::DecodeRect2D(
+               input.rows, input.cols, input.rows, dims.dv,
+               plan, tile_idx, &out) &&
+           tapid::ResolveRectDependencies(
+               input.previous_plan, input.previous_stage, &out);
+}
+
+SOP MakeGdnSop(
+    uint32_t hidden, qwen27b::gdn_e2e::Dims dims, bool packed)
+{
+    const uint32_t qkv = 2u * dims.nk * dims.dk + dims.nv * dims.dv;
+    const uint32_t value = dims.nv * dims.dv;
+    const uint32_t data_projection = qkv + value + 2u * dims.nv;
+    const uint32_t projected = data_projection + (packed ? 4u : 0u);
+    const uint32_t prepared = data_projection + 4u;
+
     SOP s{};
-    s.n_stages   = 7u;
-    s.n_pingpong = 1u;
-    s.n_pinned   = 0u;
-    s.fetch      = FetchRule::Single;
-    s.fanout     = FanoutRule::SingleSink;
-    s.weight_src = WeightSource::None;
-    s.handler    = JobHandlerMode::WORKER;
-    s.out_pc     = OutputPcPolicy::DefaultNext;
+    s.n_stages = 7u;
+    s.n_pingpong = 2u;
+    s.n_pinned = 0u;
+    s.fetch = FetchRule::Single;
+    s.fanout = FanoutRule::SingleSink;
+    s.weight_src = WeightSource::RoutedExpert;
+    s.handler = JobHandlerMode::WORKER;
+    s.out_pc = OutputPcPolicy::DefaultNext;
 
-    // Stage 0: RMSNorm  (Intern B)
-    s.stage[0].func      = RmsNorm;
-    s.stage[0].directive = DirectiveType::Standard2D;
-    s.stage[0].dep       = StageDependency::RowStripe;
-    s.stage[0].params    = ident_p(HIDDEN);
+    s.stage[0].func = RmsNorm;
+    s.stage[0].directive = qwen27b::gdn_e2e::kFullRowDirective;
+    s.stage[0].dep = StageDependency::RowStripe;
+    s.stage[0].params = GemmParamsFor(hidden, hidden, dims, packed);
 
-    // Stage 1: GdnInputProj  [5120] → [16480]
-    s.stage[1].func      = GdnInputProj;
+    s.stage[1].func = GdnInputProj;
     s.stage[1].directive = DirectiveType::Standard2D;
-    s.stage[1].dep       = StageDependency::RowStripe;
-    s.stage[1].params    = gemm_p(HIDDEN, S1_OUT);
+    s.stage[1].dep = StageDependency::FullBarrier;
+    s.stage[1].params = GemmParamsFor(hidden, projected, dims, packed);
 
-    // Stage 2: GdnConvSiLU  [16480] → [16480]  (conv first QKV, pass rest)
-    s.stage[2].func      = GdnConvSiLU;
+    s.stage[2].func = GdnConvSiLU;
     s.stage[2].directive = DirectiveType::Standard2D;
-    s.stage[2].dep       = StageDependency::FullBarrier;
-    s.stage[2].params    = ident_p(S1_OUT);
+    s.stage[2].dep = StageDependency::FullBarrier;
+    s.stage[2].params = GemmParamsFor(projected, projected, dims, packed);
 
-    // Stage 3: GdnScanPrep  [16480] → [16484]  (L2 norm + g/beta + tail)
-    s.stage[3].func      = GdnScanPrep;
+    s.stage[3].func = GdnScanPrep;
     s.stage[3].directive = DirectiveType::Standard2D;
-    s.stage[3].dep       = StageDependency::FullBarrier;
-    s.stage[3].params    = gemm_p(S1_OUT, S3_OUT);
+    s.stage[3].dep = StageDependency::FullBarrier;
+    s.stage[3].params = GemmParamsFor(projected, prepared, dims, packed);
 
-    // Stage 4: GdnScan  [16484] → [12288]  (recurrence + pass z)
-    s.stage[4].func      = GdnScan;
-    s.stage[4].directive = DirectiveType::Standard2D;
-    s.stage[4].dep       = StageDependency::FullBarrier;
-    s.stage[4].params    = gemm_p(S3_OUT, S4_OUT);
+    s.stage[4].func = GdnScan;
+    s.stage[4].directive = qwen27b::gdn_e2e::kSequenceScanDirective;
+    s.stage[4].dep = StageDependency::FullBarrier;
+    s.stage[4].params = GemmParamsFor(prepared, 2u * value, dims, packed);
 
-    // Stage 5: GdnGateNorm  [12288] → [6144]
-    s.stage[5].func      = GdnGateNorm;
+    s.stage[5].func = GdnGateNorm;
     s.stage[5].directive = DirectiveType::Standard2D;
-    s.stage[5].dep       = StageDependency::RowStripe;
-    s.stage[5].params    = gemm_p(S4_OUT, VDIM);
+    s.stage[5].dep = StageDependency::RowStripe;
+    s.stage[5].params = GemmParamsFor(2u * value, value, dims, packed);
 
-    // Stage 6: OutProjAccum  [6144] → [5120]  (out_proj + residual)
-    s.stage[6].func      = OutProjAccum;
+    s.stage[6].func = OutProjAccum;
     s.stage[6].directive = DirectiveType::Standard2D;
-    s.stage[6].dep       = StageDependency::RowStripe;
-    s.stage[6].params    = gemm_p(VDIM, HIDDEN);
-
+    s.stage[6].dep = StageDependency::RowStripe;
+    s.stage[6].params = GemmParamsFor(value, hidden, dims, packed);
     return s;
 }
 
-const SOP GDN_SOP = MakeGdnSop();
+constexpr qwen27b::gdn_e2e::Dims kProductionDims{
+    qwen27b::kLinKeyHeads,
+    qwen27b::kLinKeyHeadDim,
+    qwen27b::kLinValueHeads,
+    qwen27b::kLinValueHeadDim,
+};
+
+const SOP GDN_SOP = MakeGdnSop(qwen27b::kHidden, kProductionDims, false);
+const SOP GDN_E2E_SOP = MakeGdnSop(qwen27b::gdn_e2e::kHidden,
+                                   qwen27b::gdn_e2e::kDims, true);
 
 }  // namespace
 
+REGISTER_TILE_STRATEGY(qwen27b_gdn_full_row,
+                       qwen27b::gdn_e2e::kFullRowDirective,
+                       FullRowPlan,
+                       FullRowDecode);
+REGISTER_TILE_STRATEGY(qwen27b_gdn_sequence_scan,
+                       qwen27b::gdn_e2e::kSequenceScanDirective,
+                       SequenceScanPlan,
+                       SequenceScanDecode);
 REGISTER_SOP(qwen27b_gdn, qwen27b::node::LinearMixer, GDN_SOP);
+REGISTER_SOP(qwen27b_gdn_e2e, qwen27b::gdn_e2e::kNodeKind, GDN_E2E_SOP);
