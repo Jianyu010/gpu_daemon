@@ -120,7 +120,7 @@ int tapid_set_program(TapidSession*, const void* payload, size_t nbytes,
 
 /* data */
 int     tapid_submit(TapidSession*, uint64_t rid, const float* data, size_t n,
-                     uint32_t expert_hint, uint32_t n_rows);
+                     uint32_t n_rows, uint32_t n_cols, uint32_t expert_hint);
 int64_t tapid_fetch(TapidSession*, uint64_t rid, uint32_t timeout_ms,
                     float* out, size_t cap);   /* elements written, <0 on error */
 

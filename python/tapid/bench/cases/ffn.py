@@ -128,7 +128,7 @@ def build(abi):
             blurb="GateUpSwiGLU->Down over a TORCH-OWNED expert pool bound through BindExpertPool",
             nodes=["sop_ffn"],
             rows=M, cols=D_MODEL,
-            expert_hint=EXPERT, n_rows_submit=0, tol=1e-4,
+            expert_hint=EXPERT, tol=1e-4,
             setup=_stage_weights,
             make_input=_make_input,
             expect=_expect,
