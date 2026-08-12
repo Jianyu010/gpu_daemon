@@ -538,7 +538,7 @@ int main(int argc, char** argv) {
     }
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES, /*synthetic_experts=*/true)) {
         std::cerr << "[phase3-e2e] Failed to initialize" << std::endl;
         return 1;
     }

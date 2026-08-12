@@ -30,3 +30,11 @@ grep -qE -- "--case" tests/coord_registry_test.cu
 grep -qE "testecho-persistent-lifecycle" tests/coord_registry_test.cu
 grep -qE "oneshot-echo-reclaim" tests/coord_registry_test.cu
 grep -qE "mixed-runtime-control" tests/coord_registry_test.cu
+
+# HostActionQueue is cudaHostAllocMapped. Device-side atomic RMW instructions are
+# invalid on platforms without native host atomics (issue #88); its SPSC metadata
+# must use acquire-load/release-store publication instead.
+if grep -nE 'local_haq->(tail|count)\.(compare_exchange|fetch_)' src/coordinate_daemons.cu; then
+  echo "mapped HostActionQueue metadata must not use device atomic RMW" >&2
+  exit 1
+fi

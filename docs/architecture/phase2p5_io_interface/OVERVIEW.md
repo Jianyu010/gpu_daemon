@@ -171,6 +171,51 @@ production move-out path no longer calls it.
 
 ---
 
+## Addendum — 2026-08-09: weight pool moved behind a client bridge
+
+Phase 2.5 retired the synthetic *input* generator. It left the synthetic
+*weight* generator in place, and that one sat on the production path:
+`DeviceAgent::CreateExperts()` ran inside device-memory allocation on every
+boot, including `tapid start`, costing per GPU 16 GiB of host RAM, 16 GiB of
+HBM, and a 16 GiB H2D copy to write `float(expert_id)` everywhere.
+
+That is now gone. Weights enter through one door:
+
+```cpp
+DeviceAgent::BindExpertPool(base, ids, offsets_elems, n, dtype, take_ownership);
+HostScheduler::BindExpertPool(logical_id, ...);   // quiesces admission first
+```
+
+- The pool is **client-owned by default** (`take_ownership=false`); TAPID never
+  frees memory handed to it by vLLM or a user PyTorch script.
+- `ExpertMapLocal` is published **unbound** at allocation, with every
+  `ids[i] = EXPERT_ID_UNBOUND`. A zeroed map would have matched `expert_id 0`.
+- Binding is legal **after** `LaunchAll()`. `ResolveExpertWeightById` re-reads
+  `ExpertMapLocal` from global memory on every job, so a rebind is one
+  `cudaMemcpy` — no pipeline rebuild, no kernel relaunch.
+- `SyntheticExpertPool` (`include/synthetic_expert_pool.cuh`) is the upstream
+  stand-in for tests and self-test runs. It owns its own buffer, fills on the
+  device, and enters through the same bridge. Contents are bit-identical to the
+  old `CreateExperts()`, so existing oracles are unchanged.
+
+`HostScheduler::Initialize(gpu_ids, n, synthetic_experts = false)` selects the
+mode; `TAPID_SYNTHETIC_EXPERTS=0|1` overrides it. `build/tapid` passes false and
+boots armed with an unbound pool. `build/tapid_test` passes true and keeps
+`StartSelfTest()`.
+
+Two things worth stating precisely:
+
+- **An empty pipeline does not idle JobIssuer.** At `scheduler_daemons.cu:2184`,
+  with neither a program nor a pipeline loaded, the legacy path forces
+  `n_stages = 1` and issues from the block's own stamped `func_type`. What keeps
+  an armed daemon idle is the absence of a `B_READY` datablock.
+- **The dense weight path is still unresolved.** `ResolveWeight(WeightRef)`
+  remains a stub returning a zeroed desc (`data_substrate.cuh:386`). Only the
+  MoE-shaped `ExpertMapLocal` path resolves; a dense model has no weight
+  resolution yet.
+
+---
+
 ## What Does Not Change
 
 - `FeedToken`, `DrainTokenQueue` — unchanged; DataFeeder calls them as before.

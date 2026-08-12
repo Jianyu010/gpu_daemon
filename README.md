@@ -51,7 +51,19 @@ make tapid ARCH=sm_80                              # build the daemon (build/tap
 
 `tapid start` initializes the GPUs, launches the persistent kernels, binds the socket, and
 **runs in the foreground** until stopped (use `nohup … &` or systemd to background it).
-Startup takes a few seconds (weight generation). Other subcommands:
+
+It comes up **armed with an unbound weight pool**: the daemon never synthesizes weights.
+The owner of the HBM — vLLM, a user PyTorch script, an HF loader — supplies them via
+`HostScheduler::BindExpertPool(logical_id, base, ids, offsets_elems, n, dtype)`, where
+`offsets_elems` is in *elements*, not bytes. Binding is legal after launch and costs one
+`cudaMemcpy`; the pool stays client-owned unless `take_ownership=true`. Until something
+binds, jobs fail weight resolution.
+
+For a run with no model, `build/tapid_test 0 1 2` is the self-test binary: it stands up a
+`SyntheticExpertPool` and feeds itself. `TAPID_SYNTHETIC_EXPERTS=1` forces synthetic
+weights on any entrypoint without a rebuild.
+
+Other subcommands:
 
 ```bash
 ./build/tapid status     # PONG + round-trip latency (readiness check)

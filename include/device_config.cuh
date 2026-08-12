@@ -41,7 +41,11 @@ struct DeviceConfig {
     CoordReadyQueues*  local_ready;          // == peer_ready[self_device_id], kept explicit
     SwapExpertMap*    local_sem;
     ExpertMapLocal*   local_eml;
-    float*            local_expert_matrices; // == local_eml->matrices
+    // Launch-time SNAPSHOT of local_eml->matrices, not an authority. BindExpertPool
+    // can rebind the pool after this __constant__ struct is uploaded, so a later
+    // binding is visible through local_eml (device global memory) but NOT here.
+    // Read local_eml->matrices; nothing currently reads this field.
+    float*            local_expert_matrices;
 
     // Host-signaling queue — pinned-mapped; device writes instructions, host reads and dispatches
     HostActionQueue*  local_haq;

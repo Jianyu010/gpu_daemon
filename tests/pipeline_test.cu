@@ -515,7 +515,7 @@ int main(int argc, char** argv) {
             gpu_ids[i] = (argc > i + 1) ? std::atoi(argv[i + 1]) : i;
         }
         HostScheduler scheduler;
-        if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
+        if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES, /*synthetic_experts=*/true)) {
             report("B0 HostScheduler::Initialize", false);
         } else {
             scheduler.LaunchAll();

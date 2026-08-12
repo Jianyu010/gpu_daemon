@@ -1473,16 +1473,20 @@ __device__ HostSignalRef EmitHostSignal(uint32_t signal_id, const void*, uint32_
     uint32_t tail = d_config.local_haq->tail.load(cuda::memory_order_acquire);
     uint32_t head = d_config.local_haq->head.load(cuda::memory_order_acquire);
     if (tail - head >= HOST_SIGNAL_QUEUE_CAPACITY) return bad;
+    // HostActionQueue is cudaHostAllocMapped, so device atomic RMW is not legal on
+    // systems without native host atomics (issue #88). This is an SPSC queue: the
+    // Grant tracker thread-0 is the sole production producer, while the host only
+    // observes metadata and publishes per-cell completion. Reserve by publication.
     uint32_t reserved = tail;
-    if (!d_config.local_haq->tail.compare_exchange_strong(reserved, tail + 1,
-            cuda::memory_order_acq_rel, cuda::memory_order_acquire)) return bad;
+    d_config.local_haq->tail.store(tail + 1u, cuda::memory_order_release);
     uint32_t slot = reserved % HOST_SIGNAL_QUEUE_CAPACITY;
     HostSignalCell& cell = d_config.local_haq->slots[slot];
     cell.signal_id = signal_id;
     cell.generation++;
     cell.state.store(0u, cuda::memory_order_relaxed);
     __threadfence_system();
-    d_config.local_haq->count.fetch_add(1u, cuda::memory_order_release);
+    uint32_t count = d_config.local_haq->count.load(cuda::memory_order_acquire);
+    d_config.local_haq->count.store(count + 1u, cuda::memory_order_release);
     return HostSignalRef{(uint16_t)slot, cell.generation};
 }
 
@@ -1500,9 +1504,10 @@ __device__ bool HostSignalDone(HostSignalRef ref)
 // guard (count == tail - head) under-counts, and a later emit can wrap and reuse the pending
 // slot, bumping its generation so the owner's HostSignalDone() never returns true (hang).
 // Instead: mark this cell device-consumed (state=3) and advance head only over the contiguous
-// run of consumed cells starting at head. count is decremented in lockstep so head+count==tail
-// (the value the host ActionMonitor reads as `committed`) is preserved. Single device writer
-// (grant-tracker / probe thread-0), so no head CAS is needed.
+// run of consumed cells starting at head. HostActionQueue is mapped host memory, so update its
+// SPSC metadata with load/store publication rather than device atomic RMW (issue #88). Publish
+// count before head: a transient under-count only delays the host, whereas publishing head first
+// could transiently make head+count exceed tail and expose an uncommitted cell.
 __device__ void ReclaimHostSignal(uint16_t cell)
 {
     if (d_config.local_haq == nullptr || cell >= HOST_SIGNAL_QUEUE_CAPACITY) return;
@@ -1514,8 +1519,8 @@ __device__ void ReclaimHostSignal(uint16_t cell)
         HostSignalCell& c = d_config.local_haq->slots[h % HOST_SIGNAL_QUEUE_CAPACITY];
         if (c.state.load(cuda::memory_order_acquire) != 3u) break;   // older cell still in flight
         h++;
-        d_config.local_haq->count.fetch_sub(1u, cuda::memory_order_release);
     }
+    d_config.local_haq->count.store(t - h, cuda::memory_order_release);
     d_config.local_haq->head.store(h, cuda::memory_order_release);
 }
 

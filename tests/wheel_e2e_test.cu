@@ -403,7 +403,7 @@ int main(int argc, char** argv) {
     }
 
     HostScheduler rt;
-    if (!rt.Initialize(gpu_ids, (uint32_t)MAX_DEVICES)) {
+    if (!rt.Initialize(gpu_ids, (uint32_t)MAX_DEVICES, /*synthetic_experts=*/true)) {
         std::printf("[FAIL] HostScheduler::Initialize\n");
         return 1;
     }

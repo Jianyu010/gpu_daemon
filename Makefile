@@ -71,11 +71,16 @@ LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
 # hand that work back to make: measured 68s -> 11s at -j8 for one 15-file set.
 #
 # Each set gets its own object directory. Nothing links across directories.
-SETS := coord trace wheel full
+SETS := coord trace wheel full pyshim
 SETFLAGS_coord := -DTAPID_TEST_COORD
 SETFLAGS_trace := -DTAPID_TEST_PIPELINE_TRACE
 SETFLAGS_wheel := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9
 SETFLAGS_full  := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 -DTAPID_TEST_COORD
+# Same -D set as `trace` (so libtapid_py.so and sop_gate_test agree on every ABI
+# struct) plus -fPIC, which a shared library needs on every object AND on the
+# device-link object. It rides in SETFLAGS rather than in a new rule because
+# OBJSET_RULES already threads SETFLAGS through both compile patterns.
+SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -Xcompiler -fPIC
 SETFLAGS_none  :=
 # The flagless set is build/ itself, already built for the production targets --
 # runtime_api and qwen27b_kernel_test link those objects instead of recompiling them.
@@ -104,6 +109,16 @@ define LINK_SET
 $(2): $(3) | $$(BUILD_DIR)
 	$$(NVCC) $$(NVCC_FLAGS) $$(SETFLAGS_$(1)) -dlink $(3) -o $(2)_dlink.o
 	$$(NVCC) $$(NVCC_FLAGS) $$(SETFLAGS_$(1)) $(3) $(2)_dlink.o -o $(2)
+endef
+
+# Same two steps for a shared library. The -dlink step is NOT optional under
+# -rdc=true: without it every cross-TU __device__ reference in the .so is
+# unresolved at dlopen time, which ctypes reports as a bare OSError with no hint.
+# $(1)=set  $(2)=target path  $(3)=objects
+define LINK_SHARED
+$(2): $(3) | $$(BUILD_DIR)
+	$$(NVCC) $$(NVCC_FLAGS) $$(SETFLAGS_$(1)) -dlink $(3) -o $(2)_dlink.o
+	$$(NVCC) $$(NVCC_FLAGS) $$(SETFLAGS_$(1)) -shared $(3) $(2)_dlink.o -o $(2)
 endef
 
 DLINK_OBJ := $(BUILD_DIR)/dlink.o
@@ -191,7 +206,13 @@ QWEN27B_KERNEL_TEST_TARGET := $(BUILD_DIR)/qwen27b_kernel_test
 QWEN27B_SOP_SRCS := $(wildcard tests/qwen27b_sops/*.cu)
 SOP_GATE_TEST_TARGET := $(BUILD_DIR)/sop_gate_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test test-phase5a-step6p5-source-contracts
+# Python pipeline scaffold shared library (./scripts/pdev.sh). Declared HERE, not
+# beside its link rule below: make expands a prerequisite when it parses the rule,
+# so the `tapid-pyshim:` phony a few lines down would take an empty prerequisite
+# and silently "succeed" without building anything.
+PYSHIM_TARGET := $(BUILD_DIR)/libtapid_py.so
+
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim test-phase5a-step6p5-source-contracts
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -214,6 +235,7 @@ phase5a-step6p5-test: $(STEP6P5_TEST_TARGET)
 phase5b-step1-model-format-test: $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET)
 qwen27b-kernel-test: $(QWEN27B_KERNEL_TEST_TARGET)
 sop-gate-test: $(SOP_GATE_TEST_TARGET)
+tapid-pyshim: $(PYSHIM_TARGET)
 
 # The developer SOP directory inherits the same public-header-only boundary as
 # every other drop-in surface: a SOP TU that reaches into the scheduler is a
@@ -263,6 +285,21 @@ $(eval $(call LINK_SET,trace,$(SOP_TEST_TARGET),\
 # is what lets a case row reuse an existing gate — plus every developer SOP TU.
 $(eval $(call LINK_SET,trace,$(SOP_GATE_TEST_TARGET),\
     $(call setobj,trace,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(QWEN27B_SOP_SRCS))))
+
+# Python pipeline scaffold (./scripts/pdev.sh). Shared library over the flat C ABI
+# in src/tapid/pyshim.cu; python drives it with ctypes and owns the weights.
+#
+# TU set = sop_gate_test's, plus TWO additions:
+#   $(QWEN27B_KERNEL_SRCS) — the WorkerOP bodies under tests/qwen27b_ops/. Those are
+#     linked ONLY into qwen27b_kernel_test today, so a SOP in tests/qwen27b_sops/
+#     whose stages name a body from there resolves it to nothing under sdev.sh.
+#     A pipeline test cannot run a SOP whose bodies are absent, so this target
+#     links both directories.
+#   src/tapid/pyshim.cu — the boundary itself. It lives under src/tapid/, which
+#     CU_SRCS does not wildcard, so it cannot leak into any other target.
+PYSHIM_SRCS   := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test_sops.cu \
+                 $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS) $(SRC_DIR)/tapid/pyshim.cu
+$(eval $(call LINK_SHARED,pyshim,$(PYSHIM_TARGET),$(call setobj,pyshim,$(PYSHIM_SRCS))))
 
 $(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/registries.cu $(SRC_DIR)/kernels/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
