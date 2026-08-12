@@ -108,7 +108,7 @@ handed. `vpath` (Makefile line 91) lets a single pattern rule reach into
 | &nbsp;&nbsp;↳ `src/main.cu`, `src/tapid_main.cu` | ❌ | ❌ | ❌ |
 | &nbsp;&nbsp;↳ `src/sops_builtin.cu` | ✅ | ❌ | ❌ |
 | `src/kernels/*.cu` | ✅ | ✅ | ✅ |
-| `src/*.cpp` | ✅ | ✅ | ✅ |
+| `src/*.cpp` (`CPP_SRCS`) | ✅ | ✅ | ✅ |
 | `src/tapid/tapid_runtime.cu`, `tapid_layer_shape.cu` | ✅ | ❌ | ❌ |
 | `src/tapid/pyshim.cu` | ❌ | ❌ | ✅ |
 | `tests/qwen27b_ops/*.cu` (WorkerOP bodies) | ✅ | ✅ *(since `9937076`)* | ✅ |
@@ -116,6 +116,10 @@ handed. `vpath` (Makefile line 91) lets a single pattern rule reach into
 | `tests/sop_test_sops.cu` (Step-3 gate SOPs) | ❌ | ✅ | ✅ |
 | `tests/qwen27b_kernel_test.cu` (runner + `kKernels[]`) | ✅ | ❌ | ❌ |
 | `tests/sop_gate_test.cu` (runner + `kCases[]`) | ❌ | ✅ | ❌ |
+
+`CPP_SRCS` is in all three lists but **currently expands to nothing** — there are no
+`src/*.cpp` files today. It is carried so a future host-only C++ TU is picked up
+without a rule change.
 
 Read the last three rows together: **`sop_gate_test` and `libtapid_py.so` now
 differ by exactly one translation unit and one compiler flag.** The `.so` swaps
