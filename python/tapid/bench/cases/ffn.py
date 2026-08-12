@@ -75,14 +75,19 @@ def _stage_weights(session) -> bool:
     # Zeroed, not empty(): a body that reads past its declared region gets a
     # deterministic 0 instead of whatever torch's caching allocator last held,
     # which would make this case flaky rather than failing.
-    pool = torch.zeros(n_local * expert_elems, dtype=torch.float32, device="cuda:0")
+    physical_gpu = session.gpu_ids[0]
+    pool = torch.zeros(
+        n_local * expert_elems,
+        dtype=torch.float32,
+        device=f"cuda:{physical_gpu}",
+    )
 
     stride = D_MODEL * D_FFN
     base = EXPERT * expert_elems
     for i, value in enumerate((W_GATE, W_UP, W_DOWN)):
         beg = base + i * stride
         pool[beg:beg + stride] = value
-    torch.cuda.synchronize()
+    torch.cuda.synchronize(device=physical_gpu)
 
     ids = list(range(n_local))
     offsets = [i * expert_elems for i in range(n_local)]

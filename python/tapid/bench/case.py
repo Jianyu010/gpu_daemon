@@ -8,6 +8,7 @@ be compiled in.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Sequence
 
@@ -56,7 +57,21 @@ def compare(case: Case, got: Sequence[float], want: Sequence[float]) -> Result:
     max_err = 0.0
     worst = 0
     for i in range(n):
-        err = abs(float(got[i]) - float(want[i]))
+        got_i = float(got[i])
+        want_i = float(want[i])
+        if not math.isfinite(got_i) or not math.isfinite(want_i):
+            return Result(
+                case.name, False, math.inf, i, got_i, want_i,
+                detail=f"non-finite comparison at index {i}: "
+                       f"got {got_i}, want {want_i}",
+            )
+        err = abs(got_i - want_i)
+        if not math.isfinite(err):
+            return Result(
+                case.name, False, math.inf, i, got_i, want_i,
+                detail=f"non-finite error at index {i}: "
+                       f"got {got_i}, want {want_i}",
+            )
         if err > max_err:
             max_err = err
             worst = i

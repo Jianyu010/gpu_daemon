@@ -309,6 +309,10 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
                      "Submitting now would compute against uninitialized weight memory");
             return TAPID_ERR_STATE;
         }
+        if (expert_hint >= (uint32_t)MAX_EXPERT_ID) {
+            SetError("tapid_submit: expert_hint must be less than MAX_EXPERT_ID");
+            return TAPID_ERR_ARG;
+        }
         s->sched.SubmitToken(request_id, data, n, expert_hint, n_rows);
         ClearError();
         return TAPID_OK;
