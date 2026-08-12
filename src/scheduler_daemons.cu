@@ -212,16 +212,12 @@ __device__ T* FetchBuffer(
 {
     uint32_t buffer_idx = (cursor != nullptr) ? *cursor : 0;
 
-    // Phase 5a Step 1: claim via compare_exchange so multiple writers (later: remote senders,
-    // Step 7) are race-free. Exactly one claimant wins each slot; existing single-writer call
-    // sites keep the same fast path. (DESIGN §4 / IMPLEMENT §C.)
+    // The substrate selects the claim protocol by memory domain: terminal metadata uses
+    // its single-writer mapped-host handoff; HBM work blocks retain multi-writer CAS.
     while (ShouldRun()) {
         T* this_buffer = buf[buffer_idx];
 
-        BufferStatus expected = old_status;
-        if (this_buffer->status.compare_exchange_strong(
-                expected, new_status,
-                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+        if (SubstrateTryClaimStatus(this_buffer, old_status, new_status)) {
             if (cursor != nullptr) {
                 *cursor = (buffer_idx + 1) % buf_size;
             }
@@ -496,11 +492,7 @@ __device__ bool ProgramLoaded()
 
 __device__ bool TryClaimReadyBlock(DataBlock* blk)
 {
-    if (blk == nullptr) return false;
-    BufferStatus expected = B_READY;
-    return blk->status.compare_exchange_strong(
-        expected, B_INUSE,
-        cuda::memory_order_acq_rel, cuda::memory_order_relaxed);
+    return SubstrateTryClaimStatus(blk, B_READY, B_INUSE);
 }
 
 __device__ DataBlock* BlockFromRef(const BlockRef& ref)
@@ -528,10 +520,7 @@ __device__ bool TryClaimBlockOnce(
         // Step 4.5 (#30/#31): reception-ring slots are sender-fed — never claimable as
         // local sinks/spares. They re-enter circulation only via the READY-frontier scan.
         if (blk->recv_src_device != 0xFFFFFFFFu) continue;
-        BufferStatus expected = old_status;
-        if (blk->status.compare_exchange_strong(
-                expected, new_status,
-                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+        if (SubstrateTryClaimStatus(blk, old_status, new_status)) {
             *out = blk;
             return true;
         }
@@ -1283,10 +1272,7 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
             uint32_t idx = (uint32_t)((*legacy_cursor + i) % d_config.term_in_size);
             DataBlock* blk = d_config.term_in[idx];
             if (blk == nullptr) continue;
-            BufferStatus expected = B_READY;
-            if (blk->status.compare_exchange_strong(
-                    expected, B_INUSE,
-                    cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+            if (SubstrateTryClaimStatus(blk, B_READY, B_INUSE)) {
                 *legacy_cursor = (idx + 1u) % (uint32_t)d_config.term_in_size;
                 src = blk;
             }
