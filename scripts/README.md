@@ -24,6 +24,54 @@ notes and PR text still say otherwise:
 * The stale comment above `PYSHIM_SRCS` in the `Makefile` still claims those bodies
   are "linked ONLY into `qwen27b_kernel_test` today". That is no longer true.
 
+### Currency audit
+
+Verified 2026-08-12 across **every** local and remote-tracking ref (after
+`git fetch --all`). For each file this document describes, the newest commit
+touching it anywhere, and whether the base contains it:
+
+| File | Newest commit anywhere | In this base? |
+|---|---|:--:|
+| `scripts/kdev.sh` | `f97c180` (2026-08-11, `origin/pr-86`) | ❌ **no — see below** |
+| `scripts/sdev.sh` | `f5f1d5f` (2026-08-07) | ✅ |
+| `scripts/pdev.sh` | `6327ccf` (2026-08-12, PR #90) | ✅ |
+| `tests/sop_gate_test.cu` | `d8b71e0` (2026-08-12) | ✅ |
+| `tests/qwen27b_kernel_test.cu` | `d4cac9d` (2026-08-12) | ✅ |
+| `src/tapid/pyshim.cu` | `7c668c3` (2026-08-12, PR #93) | ✅ |
+| `Makefile` | `9937076` (2026-08-12) | ✅ |
+
+Two things this rules out, because both come up:
+
+* **The `sdev.sh` wrapper has not changed since 2026-08-07.** What *was* debugged
+  recently is the binary it runs: `tests/sop_gate_test.cu` moved twice on
+  2026-08-12 — `7c668c3` (runtime shape consistency + SOP-owned tiling, PR #93)
+  and `d8b71e0` (the golden-driven `gdn` case, `FindResidentExpert` extracted from
+  `PokePackedWeights`, `StageGdnWeights`). Both are in this base and are what §6.2
+  and §9.4 describe.
+* **`pipeline_scaffold` (`81d0231`) and `codex/issue-91-runtime-shapes`
+  (`5a8b0d2`) are behind, not ahead.** `codex/issue-91-runtime-shapes` has
+  byte-identical `src/tapid/pyshim.cu` and `python/tapid/bench/session.py` (its
+  work landed as PR #93); `pipeline_scaffold` still carries the *pre*-#93 shim —
+  `tapid_submit(..., expert_hint, n_rows)` with a `Case.n_rows_submit` legacy flag
+  and a `tapid_fetch` with no `out_rows`/`out_cols`. §8 documents the post-#93 API.
+  `pr87-source/gdn-prefill-fixes` (`4bb572a`) adds only `rmsnorm_workerop.cu`,
+  which this base already has.
+
+**The one real gap: `origin/pr-86` carries unmerged `kdev.sh` changes.** Not in
+this base, not in any other branch, and §5.1 does not describe them:
+
+* an environment preflight before anything else — `nvcc`, `python3`, and
+  `python3 -c 'import torch'` must all resolve, else it prints
+  `PREFLIGHT FAIL: …` and exits **3** (a new exit code; today the script has only
+  0 / 2 / 124 / the test's own status);
+* `--list` no longer fails when the binary is missing — it sets `DO_LIST=1`,
+  builds, then `exec "$BIN" --list` after the build step and stops before the run,
+  so listing needs no GPU.
+
+If PR #86 lands, update §5.1's trace and the `--list` row in §3.3.
+`multi-dtype-support` also holds a different `kdev.sh`, but that one is *older*
+(`49e82a1`, 2026-08-06) — pre-`f5f1d5f`, not a divergence to track.
+
 ---
 
 ## 1. The three loops at a glance
