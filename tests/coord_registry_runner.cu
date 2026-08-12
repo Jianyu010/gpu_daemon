@@ -651,12 +651,14 @@ bool RunExpertShareFullHouse(HostScheduler& scheduler) {
     // loop so occupancy persists long enough for the full claim -> DMA -> fulfill cycle.
     std::cout << "[CoordRegistry] Sustaining skewed traffic to home expert " << kHotExpert
               << " on dev0 (threshold=1)...\n";
-    std::vector<float> data(EXPERT_DIM_0 * EXPERT_DIM_0, TEST_INPUT_VALUE);
+    std::vector<float> data(N_TOKEN_BUFFER * EXPERT_DIM_0, TEST_INPUT_VALUE);
     std::atomic<bool> feed_stop{false};
     std::thread feeder([&]() {
         uint64_t id = 0xF5F5'0000ULL;
         while (!feed_stop.load(std::memory_order_relaxed)) {
-            scheduler.SubmitToken(id, data.data(), data.size(), kHotExpert);
+            scheduler.SubmitToken(id, data.data(), data.size(),
+                                  (uint32_t)N_TOKEN_BUFFER,
+                                  (uint32_t)EXPERT_DIM_0, kHotExpert);
             scheduler.FetchResult(id, std::chrono::milliseconds(500));
             id++;
         }
@@ -898,12 +900,14 @@ bool RunDirectWriteLargeCopy(HostScheduler& scheduler) {
         direct_before += scheduler.ReadAgentRtCfg(d).test_xport_direct_count;
 
     const uint32_t kHotExpert = 1;   // nonzero matrix contents (expert_id value) strengthen copy proof
-    std::vector<float> data(EXPERT_DIM_0 * EXPERT_DIM_0, TEST_INPUT_VALUE);
+    std::vector<float> data(N_TOKEN_BUFFER * EXPERT_DIM_0, TEST_INPUT_VALUE);
     std::atomic<bool> feed_stop{false};
     std::thread feeder([&]() {
         uint64_t id = 0xD1EC'0000ULL;
         while (!feed_stop.load(std::memory_order_relaxed)) {
-            scheduler.SubmitToken(id, data.data(), data.size(), kHotExpert);
+            scheduler.SubmitToken(id, data.data(), data.size(),
+                                  (uint32_t)N_TOKEN_BUFFER,
+                                  (uint32_t)EXPERT_DIM_0, kHotExpert);
             scheduler.FetchResult(id, std::chrono::milliseconds(500));
             id++;
         }

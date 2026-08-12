@@ -23,7 +23,6 @@ class Case:
     make_input: Callable            # (case) -> flat sequence, len == full block
     expect: Callable                # (case, submitted_input) -> flat expected, rows*cols
     expert_hint: int = 1            # routing + (RoutedExpert SOPs) weight selection
-    n_rows_submit: int = 0          # 0 = legacy full-block shape
     tol: float = 1e-5
     # Runs after launch, before set_program. Stage weights here: bind a torch
     # tensor through session.bind_expert_pool, or poke a region. Return False to

@@ -161,9 +161,10 @@ bool RunHotspotThreshold(HostScheduler& scheduler) {
 
     // Send one token batch and wait for result within deadline.
     std::cout << "[Phase4 HotspotThreshold] Submitting token batch (expert 1)...\n";
-    std::vector<float> data(EXPERT_DIM_0 * EXPERT_DIM_0, TEST_INPUT_VALUE);
+    std::vector<float> data(N_TOKEN_BUFFER * EXPERT_DIM_0, TEST_INPUT_VALUE);
     constexpr uint64_t req_id = 0xF4F4'0001ULL;
-    scheduler.SubmitToken(req_id, data.data(), data.size(), 1u);
+    scheduler.SubmitToken(req_id, data.data(), data.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0, 1u);
 
     auto result = scheduler.FetchResult(req_id, std::chrono::milliseconds(10000));
     bool ok = !result.empty();

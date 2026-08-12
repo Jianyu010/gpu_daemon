@@ -20,7 +20,22 @@ namespace {
 // A test node kind outside the canonical Legacy/TestA/TestB range but inside
 // MAX_BLOCK_CLASS (64). Distinct from the wheel_e2e/sop_test kinds so this
 // drop-in TU's SOP never collides with a built-in in the same binary.
-enum : uint16_t { SDK_DROPIN_NODE_KIND = 40 };
+enum : uint16_t { SDK_DROPIN_NODE_KIND = 40, SDK_WIDE_TILE_STRATEGY = 200 };
+
+__device__ bool WidePlan(const tapid::TileStrategyInput& input,
+                         tapid::StageTilePlan& out)
+{
+    out = tapid::PlanRect2D(input.rows, input.cols, 64u, 256u);
+    return out.job_count != 0u;
+}
+
+__device__ bool WideDecode(const tapid::TileStrategyInput& input,
+                           const tapid::StageTilePlan& plan,
+                           uint32_t tile_idx, tapid::DecodedTile& out)
+{
+    return tapid::DecodeRect2D(input.rows, input.cols, 64u, 256u,
+                               plan, tile_idx, &out);
+}
 
 SOP MakeSdkDropinSop()
 {
@@ -37,7 +52,7 @@ SOP MakeSdkDropinSop()
     s.combine_rule = CombineRule{CombineKeyRule::SeqKey, CombineOp::Sum,
                                   EmitRule::EmitForwardBlock, 0, 0, 0};
     s.stage[0].func = FuncType::MatrixSum;
-    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].directive = (DirectiveType)SDK_WIDE_TILE_STRATEGY;
     s.stage[0].dep = StageDependency::FullBarrier;
     return s;
 }
@@ -45,6 +60,8 @@ SOP MakeSdkDropinSop()
 const SOP SDK_DROPIN_SOP = MakeSdkDropinSop();
 }  // namespace
 
+REGISTER_TILE_STRATEGY(sdk_wide_64x256, SDK_WIDE_TILE_STRATEGY,
+                       WidePlan, WideDecode);
 REGISTER_SOP(sdk_dropin_sop, (BlockClass)SDK_DROPIN_NODE_KIND, SDK_DROPIN_SOP);
 
 static int g_pass = 0, g_fail = 0;
@@ -84,6 +101,19 @@ int main()
     // authority; the mirror honestly reports absence).
     report("S3 HostSopFor(unregistered kind) is null",
            tapid::HostSopFor(63u) == nullptr);
+
+    bool strategy_registered = false;
+    const tapid::RegistrationList& registrations = tapid::RegistryList();
+    for (uint32_t i = 0; i < registrations.n; ++i) {
+        if (registrations.items[i].plane == tapid::Plane::TileStrategy &&
+            registrations.items[i].id == SDK_WIDE_TILE_STRATEGY) {
+            strategy_registered = true;
+        }
+    }
+    const tapid::StageTilePlan custom = tapid::PlanRect2D(129u, 257u, 64u, 256u);
+    report("S4 drop-in compiled tile strategy is registered independently",
+           strategy_registered && custom.completion_rows == 3u &&
+               custom.completion_cols == 2u);
 
     std::printf("  %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

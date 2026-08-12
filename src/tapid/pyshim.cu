@@ -289,9 +289,8 @@ int tapid_set_program(TapidSession* s, const void* payload, size_t nbytes,
 // Data plane
 // ---------------------------------------------------------------------------
 
-// n_rows: logical row count; 0 = legacy full-block shape (EXPERT_DIM_0 rows).
 int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t n,
-                 uint32_t expert_hint, uint32_t n_rows)
+                 uint32_t n_rows, uint32_t n_cols, uint32_t expert_hint)
 {
     try {
         if (s == nullptr || data == nullptr) {
@@ -313,7 +312,12 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
             SetError("tapid_submit: expert_hint must be less than MAX_EXPERT_ID");
             return TAPID_ERR_ARG;
         }
-        s->sched.SubmitToken(request_id, data, n, expert_hint, n_rows);
+        const TensorShapeStatus shape =
+            s->sched.SubmitToken(request_id, data, n, n_rows, n_cols, expert_hint);
+        if (shape != TensorShapeStatus::Ok) {
+            SetError("tapid_submit: invalid runtime tensor shape");
+            return TAPID_ERR_ARG;
+        }
         ClearError();
         return TAPID_OK;
     } catch (const std::exception& e) {
@@ -327,25 +331,28 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
 // consumed the one-shot entry — so callers should size from tapid_abi_sizes up
 // front). 0 with TAPID_ERR_TIMEOUT in the error string means the fetch timed out.
 int64_t tapid_fetch(TapidSession* s, uint64_t request_id, uint32_t timeout_ms,
-                    float* out, size_t cap)
+                    float* out, size_t cap,
+                    uint32_t* out_rows, uint32_t* out_cols)
 {
     try {
-        if (s == nullptr || out == nullptr) {
-            SetError("tapid_fetch: null session or out buffer");
+        if (s == nullptr || out == nullptr || out_rows == nullptr || out_cols == nullptr) {
+            SetError("tapid_fetch: null session, output buffer, or shape pointer");
             return TAPID_ERR_ARG;
         }
-        std::vector<float> r =
+        TensorResult r =
             s->sched.FetchResult(request_id, std::chrono::milliseconds(timeout_ms));
-        if (r.empty()) {
+        if (!r.ok) {
             SetError("fetch timed out with no result. For a SOP this usually means a "
                      "dependency edge that never clears: a stage dep too weak to gate the "
                      "next stage leaves the WaitList holding tiles forever");
             return TAPID_ERR_TIMEOUT;
         }
-        const size_t copy = (r.size() < cap) ? r.size() : cap;
-        std::memcpy(out, r.data(), copy * sizeof(float));
+        const size_t copy = (r.payload.size() < cap) ? r.payload.size() : cap;
+        std::memcpy(out, r.payload.data(), copy * sizeof(float));
+        *out_rows = r.rows;
+        *out_cols = r.cols;
         ClearError();
-        return (int64_t)r.size();
+        return (int64_t)r.payload.size();
     } catch (const std::exception& e) {
         SetError(e.what());
         return TAPID_ERR_EXCEPTION;

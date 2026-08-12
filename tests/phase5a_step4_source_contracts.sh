@@ -54,9 +54,11 @@ reject 'scheduler_daemons\.cuh|device_config\.cuh|sop_registry\.cuh|workers\.cuh
 reject 'FindExpertById' src/workers.cu include/workers.cuh
 search 'ResolveExpertWeightById' src/scheduler_daemons.cu
 
-# LegacySquare descriptors must never reshape the issue grid (grid = token extent);
-# only Identity/GemmLike descriptor rules may. Guards the 4096-vs-64-tiles regression.
-search 'LegacySquare' src/scheduler_daemons.cu
+# No fixed-square descriptor mode: stage extents are runtime-derived once by
+# JobIssuer, then BuildTileCtx copies the stamped layout.
+reject 'LegacySquare' include/tapid/worker_op.cuh src/scheduler_daemons.cu src/sops_builtin.cu
+search 'ctx\.K = j\.inner_dim' include/tapid/worker_op.cuh
+search 'ctx\.in_stride  = j\.input_stride' include/tapid/worker_op.cuh
 
 # Scheduler uses per-stage descriptor extents, not one hardcoded square tile count.
 search 'ComputeStageExtent' src/scheduler_daemons.cu

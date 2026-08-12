@@ -54,25 +54,27 @@ public:
 
     bool IsAllStopped() const;
 
-    // Submit a token batch for inference. Copies data, returns immediately.
-    // expert_hint routes to an eligible device; ignored if expert has no device mapping.
-    // n_rows (issue #28): logical row count of the submitted batch; 0 = legacy
-    // full-block shape (EXPERT_DIM_0 rows). Stamped onto token_row_n + TokenId rows.
-    void SubmitToken(uint64_t request_id, const float* data,
-                     size_t n_elements, uint32_t expert_hint,
-                     uint32_t n_rows = 0);
+    // Submit an explicit runtime-active tensor rectangle. The compile-time
+    // DataBlock dimensions are allocation caps, never inferred active extents.
+    // Invalid shapes are rejected before admission or copying.
+    TensorShapeStatus SubmitToken(uint64_t request_id, const float* data,
+                                  size_t n_elements, uint32_t rows,
+                                  uint32_t cols, uint32_t expert_hint);
 
-    // Block until request_id result is ready or timeout fires.
-    // Returns empty vector on timeout. One-shot: entry removed on success.
-    std::vector<float> FetchResult(uint64_t request_id,
-                                   std::chrono::milliseconds timeout =
-                                       std::chrono::milliseconds(5000));
+    // Block until request_id result is ready or timeout fires. The returned
+    // payload is tightly packed and always carries its runtime-active shape.
+    // One-shot: entry removed on success.
+    TensorResult FetchResult(uint64_t request_id,
+                             std::chrono::milliseconds timeout =
+                                 std::chrono::milliseconds(5000));
 
     // Step 4.5 (issue #29): two-witness fetch — payload + terminal TokenId sidecar.
     // Returns false on timeout. One-shot like FetchResult.
     bool FetchResultWithTokenIds(uint64_t request_id,
                                  std::vector<float>& payload,
                                  std::vector<TokenId>& token_ids,
+                                 uint32_t& rows,
+                                 uint32_t& cols,
                                  std::chrono::milliseconds timeout =
                                      std::chrono::milliseconds(5000));
 
@@ -237,7 +239,8 @@ private:
 
     // Route data to shortest-queue eligible device. Called by DataFeeder thread.
     void RouteToDevice(uint64_t request_id, const float* data,
-                       size_t n_elements, uint32_t expert_hint, uint32_t n_rows);
+                       size_t n_elements, uint32_t rows, uint32_t cols,
+                       uint32_t expert_hint);
 
     // Fixed-capacity slots; only [0, active_device_count_) are populated.
     // Inactive tail entries stay default/null (issue #63).
@@ -256,8 +259,9 @@ private:
     struct FeedRequest {
         uint64_t          request_id;
         std::vector<float> data;
+        uint32_t          rows;
+        uint32_t          cols;
         uint32_t          expert_hint;
-        uint32_t          n_rows;      // issue #28: 0 = legacy full-block shape
     };
     std::queue<FeedRequest>  feeder_queue_;
     std::mutex               feeder_mutex_;

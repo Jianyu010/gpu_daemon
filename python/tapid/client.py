@@ -7,8 +7,9 @@ Example:
     from tapid import DaemonClient
     with DaemonClient() as rt:
         print("rtt", rt.ping(), "ms")
-        rt.submit(request_id=1, data=[1.0] * (8192 * 8192), expert_hint=1)
-        result = rt.fetch(request_id=1, timeout_ms=15000)
+        rt.submit(request_id=1, data=[1.0] * (15 * 8192),
+                  rows=15, cols=8192, expert_hint=1)
+        result, rows, cols = rt.fetch(request_id=1, timeout_ms=15000)
 """
 
 from __future__ import annotations
@@ -56,18 +57,20 @@ class DaemonClient:
             raise RuntimeError(f"unexpected ping status {status}")
         return (time.monotonic() - t0) * 1000.0
 
-    def submit(self, request_id: int, data, expert_hint: int = 0) -> None:
+    def submit(self, request_id: int, data, rows: int, cols: int,
+               expert_hint: int = 0) -> None:
         """Send a float array tagged with caller-chosen request_id.
 
         Fire-and-forget: the server acks immediately; retrieve the result later
         via fetch(request_id).
         """
         floats = struct.pack(f"={len(data)}f", *data)
-        hdr = struct.pack("=QII", request_id, expert_hint, len(data))
+        hdr = struct.pack("=QIIII", request_id, rows, cols, expert_hint, len(data))
         self._send(P.RequestType.SubmitToken, hdr + floats)
         self._expect_ok()
 
-    def submit_typed(self, request_id: int, data, dtype="f32",
+    def submit_typed(self, request_id: int, data, rows: int, cols: int,
+                     dtype="f32",
                      expert_hint: int = 0) -> None:
         """submit() with an explicit element dtype (issue #71).
 
@@ -81,11 +84,11 @@ class DaemonClient:
         caller and test speaks.
         """
         self._send(P.RequestType.SubmitTokenTyped,
-                   P.pack_submit_typed(request_id, expert_hint, data, dtype))
+                   P.pack_submit_typed(request_id, rows, cols, expert_hint, data, dtype))
         self._expect_ok()
 
-    def fetch(self, request_id: int, timeout_ms: int = 5000) -> list:
-        """Block until the GPU result is ready; return it as a list of floats."""
+    def fetch(self, request_id: int, timeout_ms: int = 5000) -> tuple[list, int, int]:
+        """Return the tightly packed payload and its runtime-active shape."""
         payload = struct.pack("=QI", request_id, timeout_ms)
         self._send(P.RequestType.FetchResult, payload)
         status, data = self._recv()
@@ -93,9 +96,11 @@ class DaemonClient:
             raise TimeoutError(f"request {request_id} timed out after {timeout_ms} ms")
         if status != P.Status.Ok:
             raise RuntimeError(f"fetch failed: {self._err(data)}")
-        rid, n = struct.unpack_from("=QI", data, 0)
-        floats = struct.unpack_from(f"={n}f", data, 12)
-        return list(floats)
+        rid, rows, cols, n = struct.unpack_from("=QIII", data, 0)
+        if rid != request_id or n != rows * cols:
+            raise RuntimeError("fetch response has inconsistent identity or shape")
+        floats = struct.unpack_from(f"={n}f", data, 20)
+        return list(floats), rows, cols
 
     def update_config(self, field: ConfigField, value: int) -> None:
         self._send(P.RequestType.UpdateConfig, struct.pack("=II", int(field), value))

@@ -39,12 +39,7 @@ StageDirective MatrixSumStage(StageDependency dep = StageDependency::TileLocal) 
     stage.func = FuncType::MatrixSum;
     stage.directive = DirectiveType::Standard2D;
     stage.dep = dep;
-    stage.params.gemm = {
-        (uint32_t)ROW_DIM_PER_BLOCK,
-        (uint32_t)COL_DIM_PER_BLOCK,
-        (uint32_t)ROW_DIM_PER_BLOCK,
-        1u
-    };
+    stage.params.gemm = {0u, 0u, 0u, 1u};
     return stage;
 }
 
@@ -78,7 +73,9 @@ bool RunTwoPipeline(HostScheduler& scheduler) {
     HostCommandResult ra = scheduler.set_pipeline({sd}, std::chrono::milliseconds(2000));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const uint64_t id_a = 0xFFFF'0001ULL;
-    scheduler.SubmitToken(id_a, input.data(), input.size(), expert_hint);
+    scheduler.SubmitToken(id_a, input.data(), input.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                          expert_hint);
     auto res_a = scheduler.FetchResult(id_a, std::chrono::milliseconds(15000));
     float sample_a = res_a.empty() ? std::numeric_limits<float>::quiet_NaN() : res_a[0];
 
@@ -86,7 +83,9 @@ bool RunTwoPipeline(HostScheduler& scheduler) {
     HostCommandResult rb = scheduler.set_pipeline({sd}, std::chrono::milliseconds(2000));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     const uint64_t id_b = 0xFFFF'0002ULL;
-    scheduler.SubmitToken(id_b, input.data(), input.size(), expert_hint);
+    scheduler.SubmitToken(id_b, input.data(), input.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                          expert_hint);
     auto res_b = scheduler.FetchResult(id_b, std::chrono::milliseconds(15000));
     float sample_b = res_b.empty() ? std::numeric_limits<float>::quiet_NaN() : res_b[0];
 
@@ -126,7 +125,8 @@ bool RunMultistage(HostScheduler& scheduler) {
 
     std::vector<float> input = TestInput();
     const uint64_t id_ms = 0xFFFF'0010ULL;
-    scheduler.SubmitToken(id_ms, input.data(), input.size(), 1u);
+    scheduler.SubmitToken(id_ms, input.data(), input.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0, 1u);
     auto res_ms = scheduler.FetchResult(id_ms, std::chrono::milliseconds(20000));
     float sample = res_ms.empty() ? std::numeric_limits<float>::quiet_NaN() : res_ms[0];
     bool match = !res_ms.empty() && std::fabs(sample - expected_final) < tol;
@@ -189,7 +189,8 @@ bool RunDescriptorStress(HostScheduler& scheduler) {
     const float expected = 2.0f / (1.0f + std::exp(-2.0f));
     std::vector<float> input = TestInput();
     const uint64_t id_stress = 0xFFFF'0020ULL;
-    scheduler.SubmitToken(id_stress, input.data(), input.size(), 1u);
+    scheduler.SubmitToken(id_stress, input.data(), input.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0, 1u);
     auto res = scheduler.FetchResult(id_stress, std::chrono::milliseconds(5000));
     float sample = res.empty() ? std::numeric_limits<float>::quiet_NaN() : res[0];
     bool pass = init_r == HostCommandResult::Ok && ms_timeout == 0 &&
@@ -216,7 +217,8 @@ bool RunDepSmoke(HostScheduler& scheduler, StageDependency dep, const char* labe
     HostCommandResult r = scheduler.set_pipeline({s0, s1}, std::chrono::milliseconds(2000));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     std::vector<float> input = TestInput();
-    scheduler.SubmitToken(sentinel_id, input.data(), input.size(), 1u);
+    scheduler.SubmitToken(sentinel_id, input.data(), input.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0, 1u);
     auto res = scheduler.FetchResult(sentinel_id, std::chrono::milliseconds(20000));
     float sample = res.empty() ? std::numeric_limits<float>::quiet_NaN() : res[0];
     bool match = !res.empty() && std::fabs(sample - expected) < tol;
@@ -245,7 +247,8 @@ bool RunUpdateTwoStage(HostScheduler& scheduler) {
     HostCommandResult ra = scheduler.set_pipeline({s0a, s1a}, std::chrono::milliseconds(2000));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const uint64_t id_a = 0xFFFF'0040ULL;
-    scheduler.SubmitToken(id_a, input.data(), input.size(), 1u);
+    scheduler.SubmitToken(id_a, input.data(), input.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0, 1u);
     auto res_a = scheduler.FetchResult(id_a, std::chrono::milliseconds(20000));
     float sample_a = res_a.empty() ? std::numeric_limits<float>::quiet_NaN() : res_a[0];
 
@@ -254,7 +257,8 @@ bool RunUpdateTwoStage(HostScheduler& scheduler) {
     HostCommandResult rb = scheduler.set_pipeline({s0b, s1b}, std::chrono::milliseconds(2000));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const uint64_t id_b = 0xFFFF'0041ULL;
-    scheduler.SubmitToken(id_b, input.data(), input.size(), 1u);
+    scheduler.SubmitToken(id_b, input.data(), input.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0, 1u);
     auto res_b = scheduler.FetchResult(id_b, std::chrono::milliseconds(20000));
     float sample_b = res_b.empty() ? std::numeric_limits<float>::quiet_NaN() : res_b[0];
 
@@ -304,12 +308,7 @@ StageDirective ElemMulStage() {
     stage.func = FuncType::ElemMul;
     stage.directive = DirectiveType::Standard2D;
     stage.dep = StageDependency::TileLocal;
-    stage.params.gemm = {
-        (uint32_t)ROW_DIM_PER_BLOCK,
-        (uint32_t)COL_DIM_PER_BLOCK,
-        (uint32_t)ROW_DIM_PER_BLOCK,
-        1u
-    };
+    stage.params.gemm = {0u, 0u, 0u, 1u};
     return stage;
 }
 
@@ -337,7 +336,9 @@ bool RunPipelineSwitchDrain(HostScheduler& scheduler) {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const uint64_t id_p1_sanity = 0xFFFF'0200ULL;
-    scheduler.SubmitToken(id_p1_sanity, input.data(), input.size(), expert_hint);
+    scheduler.SubmitToken(id_p1_sanity, input.data(), input.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                          expert_hint);
     auto res_p1_sanity = scheduler.FetchResult(id_p1_sanity, std::chrono::milliseconds(15000));
     float s_p1 = res_p1_sanity.empty() ? std::numeric_limits<float>::quiet_NaN() : res_p1_sanity[0];
     bool p1_sanity_ok = !res_p1_sanity.empty() && std::fabs(s_p1 - P1_EXPECTED) < tol;
@@ -360,7 +361,9 @@ bool RunPipelineSwitchDrain(HostScheduler& scheduler) {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const uint64_t id_p2_sanity = 0xFFFF'0201ULL;
-    scheduler.SubmitToken(id_p2_sanity, input.data(), input.size(), expert_hint);
+    scheduler.SubmitToken(id_p2_sanity, input.data(), input.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                          expert_hint);
     auto res_p2_sanity = scheduler.FetchResult(id_p2_sanity, std::chrono::milliseconds(15000));
     float s_p2 = res_p2_sanity.empty() ? std::numeric_limits<float>::quiet_NaN() : res_p2_sanity[0];
     bool p2_sanity_ok = !res_p2_sanity.empty() && std::fabs(s_p2 - P2_EXPECTED) < tol;
@@ -394,7 +397,9 @@ bool RunPipelineSwitchDrain(HostScheduler& scheduler) {
     uint64_t pre_ids[N_PRE];
     for (int i = 0; i < N_PRE; i++) {
         pre_ids[i] = 0xFFFF'0210ULL + (uint64_t)i;
-        scheduler.SubmitToken(pre_ids[i], input.data(), input.size(), expert_hint);
+        scheduler.SubmitToken(pre_ids[i], input.data(), input.size(),
+                              (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                              expert_hint);
     }
 
     // Call set_pipeline(P2) — this blocks host admission until accepted but
@@ -425,7 +430,9 @@ bool RunPipelineSwitchDrain(HostScheduler& scheduler) {
     uint64_t post_ids[M_POST];
     for (int i = 0; i < M_POST; i++) {
         post_ids[i] = 0xFFFF'0220ULL + (uint64_t)i;
-        scheduler.SubmitToken(post_ids[i], input.data(), input.size(), expert_hint);
+        scheduler.SubmitToken(post_ids[i], input.data(), input.size(),
+                              (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                              expert_hint);
     }
 
     int post_ok = 0;

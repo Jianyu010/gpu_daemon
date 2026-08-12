@@ -4,12 +4,13 @@
 // sA[BK][BM] + sB[BK][BN] = 2 * 16 * 128 * 4 B = 16 KB per block.
 static constexpr uint32_t BK = 16;
 
-__device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
+__device__ void GemmMicroTile(
+    Job* job, float* expert_head, const ThreadLayout& t,
+    uint32_t tile_row, uint32_t row_end,
+    uint32_t tile_col, uint32_t col_end)
 {
-    const uint32_t tile_row = job->output_row_beg;
-    const uint32_t tile_col = job->output_col_beg;
-    const uint32_t tile_height = job->output_row_end - tile_row;
-    const uint32_t tile_width  = job->output_col_end - tile_col;
+    const uint32_t tile_height = row_end - tile_row;
+    const uint32_t tile_width  = col_end - tile_col;
 
     // Per-thread output accumulator (8 x 8)
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
@@ -20,8 +21,7 @@ __device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
     __shared__ float sA[BK][ROW_DIM_PER_BLOCK];
     __shared__ float sB[BK][COL_DIM_PER_BLOCK];
 
-    const uint32_t K = EXPERT_DIM_0;
-    const uint32_t N = EXPERT_DIM_1;
+    const uint32_t K = job->inner_dim;
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
@@ -32,7 +32,7 @@ __device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
             uint32_t global_row = tile_row + m;
             uint32_t global_k   = k_base  + k;
             sA[k][m] = (global_row < tile_row + tile_height && global_k < K)
-                       ? JobInF32(job)[global_row * K + global_k]
+                       ? JobInF32(job)[(uint64_t)global_row * job->input_stride + global_k]
                        : 0.f;
         }
 
@@ -43,7 +43,7 @@ __device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
             uint32_t global_k   = k_base   + k;
             uint32_t global_col = tile_col + n;
             sB[k][n] = (global_k < K && global_col < tile_col + tile_width)
-                       ? expert_head[global_k * N + global_col]
+                       ? expert_head[(uint64_t)global_k * job->weight_stride + global_col]
                        : 0.f;
         }
 
@@ -74,9 +74,27 @@ __device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
             const uint32_t global_col = tile_col + t.x * COL_DIM_PER_THREAD + c;
             if (global_col >= tile_col + tile_width) continue;
-            JobOutF32(job)[global_row * N + global_col] = acc[r][c];
+            JobOutF32(job)[(uint64_t)global_row * job->output_stride + global_col] = acc[r][c];
         }
     }
 
+}
+
+__device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
+{
+    // The SOP owns the Job rectangle; this WorkerOP owns subdivision into the
+    // compile-time shared-memory/SIMT micro-tile.
+    for (uint32_t rb = job->output_row_beg; rb < job->output_row_end;
+         rb += ROW_DIM_PER_BLOCK) {
+        const uint32_t re = min(rb + (uint32_t)ROW_DIM_PER_BLOCK,
+                                job->output_row_end);
+        for (uint32_t cb = job->output_col_beg; cb < job->output_col_end;
+             cb += COL_DIM_PER_BLOCK) {
+            const uint32_t ce = min(cb + (uint32_t)COL_DIM_PER_BLOCK,
+                                    job->output_col_end);
+            GemmMicroTile(job, expert_head, t, rb, re, cb, ce);
+            __syncthreads();
+        }
+    }
     return true;
 }

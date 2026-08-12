@@ -7,6 +7,9 @@
 //
 // Registered here (this binary does NOT link src/sops_builtin.cu):
 //   TestA — SOP_A: 1 stage, MatrixSum (Single/SingleSink, no scratch)  [Gate B]
+//   MatrixSum WorkerOP — descriptor-only registration for the core Tier-1 body;
+//           this binary deliberately excludes sops_builtin.cu, so the external
+//           vocabulary must declare the WorkerOP dependency its SOP references
 //   TestB — SOP_B: 2 stages, StageTag with a RowStripe edge, 1 ping-pong scratch
 //           [Gate B/C: exercises WaitList/PromotionQueue + claimed-scratch path]
 //   StageTag WorkerOP — TileCtx body via REGISTER_WORKER_OP, dispatched through
@@ -26,6 +29,8 @@
 //           n_inputs=2 and reads the SOP SOURCE through ctx.in(1) (issue #68
 //           residual carrier: fork-join inside one SOP, no passenger column,
 //           no combine window)  [Gate R]
+//   GateExpand (BlockClass 8) — one-stage GateUpSwiGLU 80→140, proving the
+//           terminal DataBlock is stamped from the final stage rather than the source
 //   Legacy — deliberately NOT registered: a vocabulary-valid program step whose
 //           SOP is absent → runtime "SOP not available" error  [Gate D]
 //
@@ -71,11 +76,34 @@ __device__ bool ResidualAddBody(tapid::TileCtx& ctx)
 
 namespace {
 
+constexpr uint16_t TEST_WIDE_TILE_STRATEGY = 201u;
+
+__device__ bool TestWidePlan(const tapid::TileStrategyInput& input,
+                             tapid::StageTilePlan& out)
+{
+    out = tapid::PlanRect2D(input.rows, input.cols, 64u, 256u);
+    return out.job_count != 0u;
+}
+
+__device__ bool TestWideDecode(const tapid::TileStrategyInput& input,
+                               const tapid::StageTilePlan& plan,
+                               uint32_t tile_idx, tapid::DecodedTile& out)
+{
+    return tapid::DecodeRect2D(input.rows, input.cols, 64u, 256u,
+                               plan, tile_idx, &out) &&
+           tapid::ResolveRectDependencies(
+               input.previous_plan, input.previous_stage, &out);
+}
+
 constexpr tapid::KernelDescriptor STAGE_TAG_DESC{
     /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
 
 constexpr tapid::KernelDescriptor RESIDUAL_ADD_DESC{
     /*n_inputs=*/2u, /*n_weights=*/0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
+
+constexpr tapid::KernelDescriptor MATRIX_SUM_DESC{
+    /*n_inputs=*/1u, /*n_weights=*/1u, StageDependency::TileLocal,
+    tapid::KernelDimRule::Identity, tapid::WeightLayoutRule::ExpertMatrix};
 
 SOP MakeSopA()
 {
@@ -170,6 +198,25 @@ SOP MakeFfnSop()
     return s;
 }
 
+SOP MakeGateExpandSop()
+{
+    SOP s{};
+    s.n_stages   = 1u;
+    s.n_pingpong = 0u;
+    s.fetch      = FetchRule::Single;
+    s.fanout     = FanoutRule::SingleSink;
+    s.weight_src = WeightSource::RoutedExpert;
+    s.handler    = JobHandlerMode::WORKER;
+    s.out_pc     = OutputPcPolicy::DefaultNext;
+    s.stage[0].func      = FuncType::GateUpSwiGLU;
+    s.stage[0].directive = (DirectiveType)TEST_WIDE_TILE_STRATEGY;
+    s.stage[0].dep       = StageDependency::TileLocal;
+    s.stage[0].params.gemm.tile_m = 130u;
+    s.stage[0].params.gemm.tile_k = 80u;
+    s.stage[0].params.gemm.tile_n = 140u;
+    return s;
+}
+
 // Residual (BlockClass 7) — issue #68 acceptance: 2-stage fork-join whose
 // stage-1 body opts into the source via n_inputs=2. Stage 0 is the proven
 // StageTag (+10 into scratch); stage 1 adds the SOP source back:
@@ -188,6 +235,7 @@ const SOP SOP_RESERVED = MakeReservedFetchSop();
 const SOP SOP_FULLBAR  = MakeFullBarrierSop();
 const SOP SOP_FFN      = MakeFfnSop();
 const SOP SOP_RESIDUAL = MakeResidualSop();
+const SOP SOP_GATE_EXPAND = MakeGateExpandSop();
 
 }  // namespace
 
@@ -198,6 +246,11 @@ REGISTER_SOP(sop_reserved, (BlockClass)4, SOP_RESERVED);
 REGISTER_SOP(sop_fullbar, (BlockClass)5, SOP_FULLBAR);
 REGISTER_SOP(sop_ffn, (BlockClass)6, SOP_FFN);
 REGISTER_SOP(sop_residual, (BlockClass)7, SOP_RESIDUAL);
+REGISTER_SOP(sop_gate_expand, (BlockClass)8, SOP_GATE_EXPAND);
+
+REGISTER_TILE_STRATEGY(test_wide_64x256, TEST_WIDE_TILE_STRATEGY,
+                       TestWidePlan, TestWideDecode);
 
 REGISTER_WORKER_OP(stage_tag, FuncType::StageTag, StageTagBody, STAGE_TAG_DESC);
 REGISTER_WORKER_OP(residual_add, (FuncType)24, ResidualAddBody, RESIDUAL_ADD_DESC);
+REGISTER_WORKER_OP(matrix_sum_dependency, FuncType::MatrixSum, nullptr, MATRIX_SUM_DESC);

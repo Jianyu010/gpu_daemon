@@ -38,12 +38,15 @@ const SOP LEGACY_SOP = MakeSingleStageMatSum();
 const SOP TESTA_SOP  = MakeSingleStageMatSum();
 const SOP TESTB_SOP  = MakeSingleStageMatSum();
 
-// Legacy FuncType descriptors. Arities are CONSERVATIVE for the bring-up slice:
-// n_weights=1 keeps the worker-side expert-map resolve exactly where Phase 3/4
-// behavior expects it. Honest per-op arities (and the worker-side resolve
-// removal) land with Step-4 full migration.
-constexpr tapid::KernelDescriptor LEGACY_UNARY_DESC{
-    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::LegacySquare};
+constexpr tapid::KernelDescriptor EXPERT_ELEMENTWISE_DESC{
+    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::ExpertMatrix};
+constexpr tapid::KernelDescriptor EXPERT_GEMM_DESC{
+    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::ExpertMatrix};
+constexpr tapid::KernelDescriptor ACTIVE_UNARY_DESC{
+    1u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked};
 
 }  // namespace
 
@@ -51,10 +54,10 @@ REGISTER_SOP(legacy, BlockClass::Legacy, LEGACY_SOP);
 REGISTER_SOP(test_a, BlockClass::TestA, TESTA_SOP);
 REGISTER_SOP(test_b, BlockClass::TestB, TESTB_SOP);
 
-REGISTER_WORKER_OP(matrix_sum, FuncType::MatrixSum, nullptr, LEGACY_UNARY_DESC);
-REGISTER_WORKER_OP(elem_mul,   FuncType::ElemMul,   nullptr, LEGACY_UNARY_DESC);
-REGISTER_WORKER_OP(gemm,       FuncType::Gemm,      nullptr, LEGACY_UNARY_DESC);
-REGISTER_WORKER_OP(softmax,    FuncType::Softmax,   nullptr, LEGACY_UNARY_DESC);
-REGISTER_WORKER_OP(relu,       FuncType::ReLU,      nullptr, LEGACY_UNARY_DESC);
-REGISTER_WORKER_OP(gelu,       FuncType::GELU,      nullptr, LEGACY_UNARY_DESC);
-REGISTER_WORKER_OP(silu,       FuncType::SiLU,      nullptr, LEGACY_UNARY_DESC);
+REGISTER_WORKER_OP(matrix_sum, FuncType::MatrixSum, nullptr, EXPERT_ELEMENTWISE_DESC);
+REGISTER_WORKER_OP(elem_mul,   FuncType::ElemMul,   nullptr, EXPERT_ELEMENTWISE_DESC);
+REGISTER_WORKER_OP(gemm,       FuncType::Gemm,      nullptr, EXPERT_GEMM_DESC);
+REGISTER_WORKER_OP(softmax,    FuncType::Softmax,   nullptr, ACTIVE_UNARY_DESC);
+REGISTER_WORKER_OP(relu,       FuncType::ReLU,      nullptr, ACTIVE_UNARY_DESC);
+REGISTER_WORKER_OP(gelu,       FuncType::GELU,      nullptr, ACTIVE_UNARY_DESC);
+REGISTER_WORKER_OP(silu,       FuncType::SiLU,      nullptr, ACTIVE_UNARY_DESC);

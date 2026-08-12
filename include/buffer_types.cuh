@@ -13,6 +13,32 @@
 
 enum class DType : uint16_t { F32 = 0, F16, BF16, F8E4M3, F8E5M2, I32, U8 };
 
+// Compile-time dimensions describe a DataBlock's allocation. These statuses
+// validate the runtime-active rectangle before any host queue or device copy
+// observes it.
+enum class TensorShapeStatus : uint8_t {
+    Ok = 0,
+    NullData,
+    ZeroExtent,
+    ElementCountMismatch,
+    RowCapacityExceeded,
+    ColumnCapacityExceeded,
+};
+
+__host__ inline TensorShapeStatus ValidateTensorShape(
+    const void* data, size_t n_elements, uint32_t rows, uint32_t cols)
+{
+    if (data == nullptr) return TensorShapeStatus::NullData;
+    if (rows == 0u || cols == 0u) return TensorShapeStatus::ZeroExtent;
+    if ((uint64_t)rows * (uint64_t)cols != (uint64_t)n_elements)
+        return TensorShapeStatus::ElementCountMismatch;
+    if (rows > (uint32_t)N_ROWS_BUFFER)
+        return TensorShapeStatus::RowCapacityExceeded;
+    if (cols > (uint32_t)TOKEN_COL_CAP)
+        return TensorShapeStatus::ColumnCapacityExceeded;
+    return TensorShapeStatus::Ok;
+}
+
 // Bytes per element — the ONE place a DType becomes a stride multiplier (issue #71).
 // Every byte-scaled address computation in the substrate takes its element size from
 // here, so adding a dtype is one line rather than an audit of every pointer expression.
@@ -169,8 +195,8 @@ enum class SchedMode : uint8_t { T = 0, L = 1, P = 2 };   // T=throughput(defaul
 // Phase 5a · Step 3 — SOP descriptor (DESIGN_step3_sop.md §2).
 //
 // The SOP is the DATA half (D3.1): a POD descriptor the SopFor registry
-// stores. The strategy hooks (ComputeTotalTile/JobDecoder) are compiled
-// code selected by the descriptor's enums (closed 5a library, D3.4).
+// stores. Each stage's DirectiveType selects separately registered compiled
+// plan/decode code; fetch/fanout remain movement topology only.
 // ====================================================================
 
 // FetchRule — fan-in topology (cardinality × selection), KEY-GENERIC.
@@ -246,17 +272,6 @@ static_assert(sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * si
 struct SopLookup {
     const SOP* sop;
     bool available;
-};
-
-// Closed 5a tile-strategy hook ids (D3.4). The SOP's {fetch × fanout} enums SELECT a
-// prebuilt hook via SelectTileHook (sop_registry.cuh); 5b promotes this id space to a
-// registered callback table with the generic driver loop unchanged.
-enum class TileHookId : uint8_t {
-    Unavailable       = 0,   // explicit deferred/unavailable result — never silent success
-    Single2D          = 1,   // Single fetch + SingleSink: the lifted legacy 2-D tiler
-    BulkByDevice2D    = 2,   // Single fetch + BulkByDevice: static row fanout
-    GatherByKeyWindow2D = 3, // GatherByKeyWindow + SingleSink: fixed-count combine
-    LocalScatter2D    = 4,   // Single fetch + LocalScatter: local per-key scatter (5a substrate 2026-07-07)
 };
 
 #ifdef TAPID_TEST_PIPELINE_TRACE
@@ -787,30 +802,35 @@ struct ExpertMapLocal {
 // Job out_mode — mechanical output-writer selection (Step-4 wrapper tier). Stamped by
 // JobDecoder from SOP.fanout; the wrapper picks the transport from the locality tag.
 enum class OutMode : uint8_t { WriteLocal = 0, WriteRemote = 1, LocalScatter = 2 };
-enum class LocalityTag : uint8_t { Local = 0, IntraNode = 1, InterNode = 2 };
-
-// Sentinel for Job.out_target_idx: output goes through the direct pre-stamped `output`
-// pointer, not a batch-scoped target table entry.
-static const uint8_t JOB_OUT_DIRECT = 0xFFu;
 static const uint16_t JOB_WEIGHT_SWAP_NONE = 0xFFFFu;
 
 struct Job {
     uint32_t job_id;
-    int32_t epoch_id;
 
     // Tile bounds in logical output-matrix coordinates.
-    // Workers convert to flat indices via (row * EXPERT_DIM_1 + col).
     uint32_t output_row_beg;
     uint32_t output_col_beg;
     uint32_t output_row_end;
     uint32_t output_col_end;
 
-    uint32_t expert;
+    // Fully derived execution layout. Compile-time dimensions are allocation
+    // caps only; workers copy these values and never re-derive active strides.
+    uint32_t input_stride;
+    uint32_t output_stride;
+    uint32_t weight_stride;
+    uint32_t inner_dim;
+
+    // Strategy-decoded completion and previous-stage dependency keys.
+    uint16_t active_cols;
+    uint16_t dependency_tile;
+    uint16_t completion_row;
+    uint16_t completion_col;
+    uint16_t dependency_row;
+    uint16_t dependency_col;
+
     FuncType      func_type;       // set by JobIssuer from TokenOutBuffer before enqueue
-    DirectiveType directive_type;  // set by JobIssuer from TokenOutBuffer before enqueue
     uint8_t accumulate;            // 0 = plain store, 1 = atomicAdd (TP/EP cross-worker, Phase 4+)
     uint8_t stage_idx;             // pipeline stage this job belongs to (0 = first stage)
-    const void*  input;   // matrix head pointer (legacy alias of in[0])
     void*        output;  // matrix head pointer
     ScoreBoard*  sb;      // scoreboard for this job's batch
 
@@ -819,16 +839,14 @@ struct Job {
     // CONSUMES (address-decode vs mechanical-execute split). in[0] mirrors `input` during
     // the bring-up slice; weights migrate here from worker-side FindExpertById in Step 4.
     // Per-device output refs for BulkByDevice live in batch-scoped ScoreBoard state
-    // (reserved recv_blocks[] ABI), NOT here — Job carries only out_target_idx into that
-    // table (A0 decision 2026-07-03: keep Job compact, no ≤MAX_DEVICES refs per queue slot).
+    // (reserved recv_blocks[] ABI), NOT here (A0 decision 2026-07-03: keep Job
+    // compact, no <=MAX_DEVICES refs per queue slot).
     const void*  in[MAX_JOB_INPUTS];
     const void*  wt[MAX_JOB_WEIGHTS];
     uint8_t n_in;
     uint8_t n_wt;
     OutMode     out_mode;        // from SOP.fanout (WriteLocal in the 5a slice)
-    LocalityTag locality;        // resolved by JobDecoder; wrapper picks transport from it
     uint8_t transpose_b;         // set by JobDecoder for Qᵀ/Kᵀ-style stages (generic GEMM body reads)
-    uint8_t out_target_idx;      // index into the batch-scoped target table; JOB_OUT_DIRECT = use `output`
     uint16_t weight_swap_slot;   // JOB_WEIGHT_SWAP_NONE unless stamped weight came from SwapExpertMap
     // Issue #71: operand dtypes, stamped by JobDecoder and copied verbatim into TileCtx.
     // Activation dtypes come from the stage (StageDirective.dtype_code); the weight dtype
@@ -842,6 +860,10 @@ struct Job {
 // Job rides device-resident JobQueue/PromotionQueue slots (JOBQUEUE_CAPACITY per worker),
 // never a host-command payload — the bound here is queue memory, not CMD_PAYLOAD_BYTES.
 static_assert(sizeof(Job) <= 128, "Job must stay queue-slot compact (A0 pin-down)");
+static_assert(MAX_JOBS_PER_STAGE <= UINT16_MAX,
+              "Job dependency_tile must represent every bounded stage job");
+static_assert(TOKEN_COL_CAP <= UINT16_MAX,
+              "Job active_cols must represent every DataBlock active width");
 
 // FP32 views of the untyped operands, for the Tier-1 kernels (issue #71). They are
 // FP32-only by contract -- WorkerDispatch refuses a non-F32 job before reaching them --
@@ -849,7 +871,7 @@ static_assert(sizeof(Job) <= 128, "Job must stay queue-slot compact (A0 pin-down
 // expression. Anything that needs to READ the dtype uses Job.in_dtype/out_dtype.
 __host__ __device__ inline const float* JobInF32(const Job* j)
 {
-    return static_cast<const float*>(j->input);
+    return static_cast<const float*>(j->in[0]);
 }
 __host__ __device__ inline float* JobOutF32(const Job* j)
 {
@@ -887,9 +909,9 @@ struct ScoreBoard {
     uint32_t stage_tile_cols[MAX_PIPELINE_STAGES]{};
     cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_expected[MAX_PIPELINE_STAGES];
     cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_finished[MAX_PIPELINE_STAGES];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_row_finished[MAX_PIPELINE_STAGES][N_ROWS_BUFFER / ROW_DIM_PER_BLOCK];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_col_finished[MAX_PIPELINE_STAGES][EXPERT_DIM_1 / COL_DIM_PER_BLOCK];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_tile_done[MAX_PIPELINE_STAGES][(N_MAX_TILE + 31) / 32];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_row_finished[MAX_PIPELINE_STAGES][MAX_COMPLETION_ROW_GROUPS];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_col_finished[MAX_PIPELINE_STAGES][MAX_COMPLETION_COL_GROUPS];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_tile_done[MAX_PIPELINE_STAGES][(MAX_JOBS_PER_STAGE + 31) / 32];
     StageDirective stage_snapshot[MAX_PIPELINE_STAGES]{};
     JobWaitingList waiting_list;
     DataBlock* input;  // to be cleaned when jobs are all finished

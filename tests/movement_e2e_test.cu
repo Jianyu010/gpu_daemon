@@ -221,12 +221,15 @@ static void t21_zigzag_mode_p(HostScheduler& rt) {
     // Two-witness fetch (#29): payload identity AND terminal TokenId sidecar.
     std::vector<float> got_a;
     std::vector<TokenId> ids_a;
-    const bool fetched_a = rt.FetchResultWithTokenIds(2101u, got_a, ids_a, kFetchTimeout);
-    std::vector<float> got_b = rt.FetchResult(2102u, kFetchTimeout);
+    uint32_t rows_a = 0;
+    uint32_t cols_a = 0;
+    const bool fetched_a = rt.FetchResultWithTokenIds(
+        2101u, got_a, ids_a, rows_a, cols_a, kFetchTimeout);
+    TensorResult got_b = rt.FetchResult(2102u, kFetchTimeout);
 
     const bool t21c_ok = fetched_a &&
                          check_rows("T2.1", got_a, a, a.seqs[0], expected_zigzag) &&
-                         check_rows("T2.1", got_b, b, b.seqs[0], expected_zigzag);
+                         check_rows("T2.1", got_b.payload, b, b.seqs[0], expected_zigzag);
     g_score.report("T2.1c zig-zag payload exact (3(f+2000)+10064, cross-device path tag)", t21c_ok);
     if (!t21c_ok) {
         for (int d = 0; d < 2; d++) {
@@ -304,11 +307,11 @@ static void t22_cross_device_mode_l(HostScheduler& rt) {
     step45::submit_plan(rt, a, kExpertHint);
     step45::submit_plan(rt, b, kExpertHint);
 
-    std::vector<float> got_a = rt.FetchResult(2201u, kFetchTimeout);
-    std::vector<float> got_b = rt.FetchResult(2202u, kFetchTimeout);
+    TensorResult got_a = rt.FetchResult(2201u, kFetchTimeout);
+    TensorResult got_b = rt.FetchResult(2202u, kFetchTimeout);
     g_score.report("T2.2b Mode L values exact across the boundary",
-                   check_rows("T2.2", got_a, a, a.seqs[0], expected_zigzag) &&
-                   check_rows("T2.2", got_b, b, b.seqs[0], expected_zigzag));
+                   check_rows("T2.2", got_a.payload, a, a.seqs[0], expected_zigzag) &&
+                   check_rows("T2.2", got_b.payload, b, b.seqs[0], expected_zigzag));
 
     // #36: origin gate holds through the remote leg — B's admission on dev0 comes only
     // after A's terminal there (traveling label = request_id/TokenId.seq_id).
@@ -343,8 +346,8 @@ static void t3_rebatch(HostScheduler& rt) {
 
     bool ok = true;
     for (auto it = p.seqs.rbegin(); it != p.seqs.rend(); ++it) {   // OOO fetch
-        std::vector<float> got = rt.FetchResult(it->seq_id, kFetchTimeout);
-        ok = check_rows("T3.1", got, p, *it, expected_rebatch) && ok;
+        TensorResult got = rt.FetchResult(it->seq_id, kFetchTimeout);
+        ok = check_rows("T3.1", got.payload, p, *it, expected_rebatch) && ok;
     }
     g_score.report("T3.1b k=2 dispatch/regroup/tag/return/combine exact (6f+19064, OOO fetch)", ok);
     if (!ok) {
@@ -435,12 +438,15 @@ static void t32_perseq_ready_emit(HostScheduler& rt) {
 
     std::vector<float> got_a;
     std::vector<TokenId> ids_a;
-    const bool fetched_a = rt.FetchResultWithTokenIds(3201u, got_a, ids_a, kFetchTimeout);
-    std::vector<float> got_b = rt.FetchResult(3202u, kFetchTimeout);
+    uint32_t rows_a = 0;
+    uint32_t cols_a = 0;
+    const bool fetched_a = rt.FetchResultWithTokenIds(
+        3201u, got_a, ids_a, rows_a, cols_a, kFetchTimeout);
+    TensorResult got_b = rt.FetchResult(3202u, kFetchTimeout);
     g_score.report("T3.2b per-seq combine values exact (6f+19064, both sequences)",
                    fetched_a &&
                    check_rows("T3.2", got_a, a, a.seqs[0], expected_rebatch) &&
-                   check_rows("T3.2", got_b, b, b.seqs[0], expected_rebatch));
+                   check_rows("T3.2", got_b.payload, b, b.seqs[0], expected_rebatch));
 
     bool ids_ok = fetched_a && ids_a.size() >= a.seqs[0].n_rows;
     if (ids_ok) {
