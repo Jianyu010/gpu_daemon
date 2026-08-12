@@ -103,8 +103,10 @@ def ref_gdn_prefill(x: torch.Tensor, packed: torch.Tensor) -> torch.Tensor:
     conv = F.silu(conv)
 
     q, k, v = torch.split(conv, [NK * DK, NK * DK, NV * DV], dim=-1)
-    q = F.normalize(q.reshape(ROWS, NK, DK), dim=-1, eps=1e-6)
-    k = F.normalize(k.reshape(ROWS, NK, DK), dim=-1, eps=1e-6)
+    q = q.reshape(ROWS, NK, DK)
+    k = k.reshape(ROWS, NK, DK)
+    q = q * torch.rsqrt(q.square().sum(dim=-1, keepdim=True) + 1e-6)
+    k = k * torch.rsqrt(k.square().sum(dim=-1, keepdim=True) + 1e-6)
     v = v.reshape(ROWS, NV, DV)
 
     b, a = ba.chunk(2, dim=-1)
