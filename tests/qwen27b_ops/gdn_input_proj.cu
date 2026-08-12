@@ -114,7 +114,6 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
     if (col_end > QKVZ_DIM) {
         uint32_t out_beg = (col_beg > QKVZ_DIM) ? col_beg : QKVZ_DIM;
         uint32_t wt_beg  = (col_beg > QKVZ_DIM) ? (col_beg - QKVZ_DIM) : 0u;
-        uint32_t wt_end  = col_end - QKVZ_DIM;
         GemmTile(ctx.in(0), ctx.weight(1), ctx.out(),
                  row_beg, row_end, out_beg, col_end, wt_beg,
                  K, ctx.in_stride, BA_DIM, N, ctx.tl);
