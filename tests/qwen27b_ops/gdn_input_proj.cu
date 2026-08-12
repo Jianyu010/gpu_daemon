@@ -133,7 +133,7 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
         if (w0_end > QKVZ_DIM) w0_end = QKVZ_DIM;
         GemmTile(ctx.in(0), w_qkvz, ctx.out(),
                  row_beg, row_end, col_beg, w0_end, col_beg,
-                 K, ctx.in_stride, QKVZ_DIM, N, ctx.tl);
+                 K, ctx.in_stride, QKVZ_DIM, ctx.out_stride, ctx.tl);
     }
     if (col_end > QKVZ_DIM && col_beg < DATA_DIM) {
         uint32_t out_beg = (col_beg > QKVZ_DIM) ? col_beg : QKVZ_DIM;
@@ -141,7 +141,7 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
         uint32_t wt_beg  = (col_beg > QKVZ_DIM) ? (col_beg - QKVZ_DIM) : 0u;
         GemmTile(ctx.in(0), w_ba, ctx.out(),
                  row_beg, row_end, out_beg, out_end, wt_beg,
-                 K, ctx.in_stride, BA_DIM, N, ctx.tl);
+                 K, ctx.in_stride, BA_DIM, ctx.out_stride, ctx.tl);
     }
     if (packed && col_end > DATA_DIM) {
         const uint32_t meta_beg = col_beg > DATA_DIM ? col_beg : DATA_DIM;
@@ -153,7 +153,7 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
              i += ctx.tl.stride) {
             const uint32_t r = row_beg + i / (meta_end - meta_beg);
             const uint32_t c = meta_beg + i % (meta_end - meta_beg);
-            ctx.out()[(uint64_t)r * N + c] = meta[c - DATA_DIM];
+            ctx.out()[(uint64_t)r * ctx.out_stride + c] = meta[c - DATA_DIM];
         }
     }
     return true;

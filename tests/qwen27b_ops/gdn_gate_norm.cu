@@ -51,13 +51,13 @@ __device__ bool GdnGateNormBody(tapid::TileCtx& ctx)
         float sum_sq = 0.0f;
         const uint32_t head_beg = h * DV;
         for (uint32_t d = 0; d < DV; d++) {
-            const float v = ctx.in(0)[(uint64_t)r * K + head_beg + d];
+            const float v = ctx.in(0)[(uint64_t)r * ctx.in_stride + head_beg + d];
             sum_sq += v * v;
         }
         const float rms = sqrtf(sum_sq / (float)DV + EPS);
 
-        const float s = ctx.in(0)[(uint64_t)r * K + c];
-        const float z = ctx.in(0)[(uint64_t)r * K + V_DIM + c];
+        const float s = ctx.in(0)[(uint64_t)r * ctx.in_stride + c];
+        const float z = ctx.in(0)[(uint64_t)r * ctx.in_stride + V_DIM + c];
         const float w = scale[c];
 
         ctx.out()[(uint64_t)r * ctx.out_stride + c] =

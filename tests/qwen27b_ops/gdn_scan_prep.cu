@@ -31,7 +31,6 @@ __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
     const uint32_t n_cols  = ctx.col_end - ctx.col_beg;
     const uint32_t row_beg = ctx.row_beg;
     const uint32_t K       = ctx.K;
-    const uint32_t N       = ctx.N;
 
     const bool has_tail = (K != BARE_K);
     const uint32_t NK = has_tail ? (uint32_t)ctx.in(0)[K - 4u] : qwen27b::kLinKeyHeads;
@@ -62,10 +61,10 @@ __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
         const uint32_t gr      = row_beg + local_r;    // global row
         float sq_q = 0.0f, sq_k = 0.0f;
         for (uint32_t d = 0; d < DK; d++) {
-            sq_q += ctx.in(0)[(uint64_t)gr * K + hk * DK + d] *
-                    ctx.in(0)[(uint64_t)gr * K + hk * DK + d];
-            sq_k += ctx.in(0)[(uint64_t)gr * K + NK * DK + hk * DK + d] *
-                    ctx.in(0)[(uint64_t)gr * K + NK * DK + hk * DK + d];
+            sq_q += ctx.in(0)[(uint64_t)gr * ctx.in_stride + hk * DK + d] *
+                    ctx.in(0)[(uint64_t)gr * ctx.in_stride + hk * DK + d];
+            sq_k += ctx.in(0)[(uint64_t)gr * ctx.in_stride + NK * DK + hk * DK + d] *
+                    ctx.in(0)[(uint64_t)gr * ctx.in_stride + NK * DK + hk * DK + d];
         }
         q_norm_inv[i] = rsqrtf(sq_q + EPS);
         k_norm_inv[i] = rsqrtf(sq_k + EPS);
@@ -81,22 +80,22 @@ __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
 
         float val;
         if (c < QKV_DIM) {
-            val = ctx.in(0)[(uint64_t)gr * K + c];
+            val = ctx.in(0)[(uint64_t)gr * ctx.in_stride + c];
             if (c < NK * DK) {
                 val *= q_norm_inv[local_r * NK + c / DK];
             } else if (c < 2u * NK * DK) {
                 val *= k_norm_inv[local_r * NK + (c - NK * DK) / DK];
             }
         } else if (c < QKV_DIM + V_DIM) {
-            val = ctx.in(0)[(uint64_t)gr * K + c];          // z: copy
+            val = ctx.in(0)[(uint64_t)gr * ctx.in_stride + c];  // z: copy
         } else if (c < QKV_DIM + V_DIM + 2u * NV) {
             const uint32_t off = c - (QKV_DIM + V_DIM);
             if (off < NV) {
                 val = -expf(a_log[off]) *
-                      softplus(ctx.in(0)[(uint64_t)gr * K + ba_col + NV + off] +
+                      softplus(ctx.in(0)[(uint64_t)gr * ctx.in_stride + ba_col + NV + off] +
                                dt_bias[off]);
             } else {
-                val = sigmoid(ctx.in(0)[(uint64_t)gr * K + ba_col + (off - NV)]);
+                val = sigmoid(ctx.in(0)[(uint64_t)gr * ctx.in_stride + ba_col + (off - NV)]);
             }
         } else {
             // tail dims: [NK | DK | NV | DV]
@@ -107,7 +106,7 @@ __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
                 default: val = (float)DV; break;
             }
         }
-        ctx.out()[(uint64_t)gr * N + c] = val;
+        ctx.out()[(uint64_t)gr * ctx.out_stride + c] = val;
     }
     return true;
 }

@@ -30,6 +30,7 @@ __device__ bool GdnOutProjAccumBody(tapid::TileCtx& ctx)
                    N != qwen27b::gdn_e2e::kHidden)) return false;
     const auto layout = qwen27b::gdn_e2e::MakeWeightLayout(N, dims);
     const float* w_out = packed ? ctx.weight(0) + layout.out_proj : ctx.weight(0);
+    const uint32_t residual_stride = packed ? (uint32_t)TOKEN_COL_CAP : ctx.in_stride;
     const ThreadLayout& t = ctx.tl;
     const uint32_t tile_h = row_end - row_beg, tile_w = col_end - col_beg;
 
@@ -76,7 +77,7 @@ __device__ bool GdnOutProjAccumBody(tapid::TileCtx& ctx)
             uint32_t gc = col_beg + t.x * COL_DIM_PER_THREAD + c;
             if (gc >= col_end) continue;
             ctx.out()[(uint64_t)gr * ctx.out_stride + gc] =
-                acc[r][c] + ctx.in(1)[(uint64_t)gr * N + gc];
+                acc[r][c] + ctx.in(1)[(uint64_t)gr * residual_stride + gc];
         }
     }
     return true;
