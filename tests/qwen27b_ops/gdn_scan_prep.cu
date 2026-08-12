@@ -7,6 +7,7 @@
 
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
+#include "models/gdn_prefill_e2e.cuh"
 
 namespace {
 
@@ -18,8 +19,13 @@ __device__ float softplus(float x)      { return (x > 20.0f) ? x : logf(1.0f + e
 
 __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
 {
+    const bool packed =
+        qwen27b::gdn_e2e::IsPacked(ctx.params.gemm.split_k);
+    qwen27b::gdn_e2e::Dims packed_dims{};
     if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr ||
-        ctx.weight(1) == nullptr || ctx.out() == nullptr) return false;
+        (!packed && ctx.weight(1) == nullptr) || ctx.out() == nullptr ||
+        (packed && !qwen27b::gdn_e2e::DecodeParams(
+                       ctx.params.gemm.split_k, &packed_dims))) return false;
 
     const uint32_t n_rows  = ctx.row_end - ctx.row_beg;
     const uint32_t n_cols  = ctx.col_end - ctx.col_beg;
@@ -32,8 +38,14 @@ __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
     const uint32_t DK = has_tail ? (uint32_t)ctx.in(0)[K - 3u] : qwen27b::kLinKeyHeadDim;
     const uint32_t NV = has_tail ? (uint32_t)ctx.in(0)[K - 2u] : qwen27b::kLinValueHeads;
     const uint32_t DV = has_tail ? (uint32_t)ctx.in(0)[K - 1u] : qwen27b::kLinValueHeadDim;
+    if (packed && (NK != packed_dims.nk || DK != packed_dims.dk ||
+                   NV != packed_dims.nv || DV != packed_dims.dv)) return false;
     const uint32_t QKV_DIM = NK*DK + NK*DK + NV*DV;
     const uint32_t V_DIM   = NV * DV;
+    const auto layout = qwen27b::gdn_e2e::MakeWeightLayout(
+        qwen27b::gdn_e2e::kHidden, packed_dims);
+    const float* a_log = packed ? ctx.weight(0) + layout.a_log : ctx.weight(0);
+    const float* dt_bias = packed ? ctx.weight(0) + layout.dt_bias : ctx.weight(1);
 
     // L2 norm: shared memory [n_rows*NK] each
     extern __shared__ float smem[];
@@ -64,7 +76,7 @@ __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
     const uint32_t ba_col = QKV_DIM + V_DIM;
     for (uint32_t k = tid; k < n_rows * n_cols; k += n_thr) {
         const uint32_t local_r = k / n_cols;         // 0..n_rows-1
-        const uint32_t c       = k % n_cols;
+        const uint32_t c       = ctx.col_beg + k % n_cols;
         const uint32_t gr      = row_beg + local_r;  // global row
 
         float val;
@@ -80,9 +92,9 @@ __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
         } else if (c < QKV_DIM + V_DIM + 2u * NV) {
             const uint32_t off = c - (QKV_DIM + V_DIM);
             if (off < NV) {
-                val = -expf(ctx.weight(0)[off]) *
+                val = -expf(a_log[off]) *
                       softplus(ctx.in(0)[(uint64_t)gr * K + ba_col + NV + off] +
-                               ctx.weight(1)[off]);
+                               dt_bias[off]);
             } else {
                 val = sigmoid(ctx.in(0)[(uint64_t)gr * K + ba_col + (off - NV)]);
             }

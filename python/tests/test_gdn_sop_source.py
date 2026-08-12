@@ -19,3 +19,19 @@ def test_gdn_fixture_contract_is_public_and_core_free():
     assert "WeightLayout" in contract
     assert "kPaddedWeightElements = 131072u" in contract
     assert "include/tapid/" not in contract
+
+
+def test_every_weighted_gdn_body_supports_the_packed_fixture():
+    files = [
+        "gdn_input_proj.cu",
+        "gdn_conv_silu.cu",
+        "gdn_scan_prep.cu",
+        "gdn_gate_norm.cu",
+        "gdn_out_proj_accum.cu",
+    ]
+
+    for name in files:
+        source = (ROOT / "tests/qwen27b_ops" / name).read_text()
+        assert 'models/gdn_prefill_e2e.cuh' in source
+        assert "IsPacked(ctx.params.gemm.split_k)" in source
+        assert "MakeWeightLayout" in source

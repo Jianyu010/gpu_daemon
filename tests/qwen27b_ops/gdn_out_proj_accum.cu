@@ -6,6 +6,7 @@
 
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
+#include "models/gdn_prefill_e2e.cuh"
 
 namespace {
 
@@ -13,13 +14,22 @@ static constexpr uint32_t BK = 16u;
 
 __device__ bool GdnOutProjAccumBody(tapid::TileCtx& ctx)
 {
+    const bool packed =
+        qwen27b::gdn_e2e::IsPacked(ctx.params.gemm.split_k);
+    qwen27b::gdn_e2e::Dims dims{};
     if (ctx.in(0) == nullptr || ctx.in(1) == nullptr ||
         ctx.weight(0) == nullptr || ctx.out() == nullptr) return false;
+    if (packed && !qwen27b::gdn_e2e::DecodeParams(
+                      ctx.params.gemm.split_k, &dims)) return false;
 
     const uint32_t row_beg = ctx.row_beg, row_end = ctx.row_end;
     const uint32_t col_beg = ctx.col_beg, col_end = ctx.col_end;
     const uint32_t K = ctx.K;  // V_DIM
     const uint32_t N = ctx.N;  // hidden
+    if (packed && (K != dims.nv * dims.dv ||
+                   N != qwen27b::gdn_e2e::kHidden)) return false;
+    const auto layout = qwen27b::gdn_e2e::MakeWeightLayout(N, dims);
+    const float* w_out = packed ? ctx.weight(0) + layout.out_proj : ctx.weight(0);
     const ThreadLayout& t = ctx.tl;
     const uint32_t tile_h = row_end - row_beg, tile_w = col_end - col_beg;
 
@@ -40,7 +50,7 @@ __device__ bool GdnOutProjAccumBody(tapid::TileCtx& ctx)
             uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
             uint32_t gk = k_base + k, gc = col_beg + n;
             sB[k * COL_DIM_PER_BLOCK + n] =
-                (gk < K && n < tile_w) ? ctx.weight(0)[(uint64_t)gk * N + gc] : 0.f;
+                (gk < K && n < tile_w) ? w_out[(uint64_t)gk * N + gc] : 0.f;
         }
         __syncthreads();
         #pragma unroll
@@ -66,7 +76,7 @@ __device__ bool GdnOutProjAccumBody(tapid::TileCtx& ctx)
             uint32_t gc = col_beg + t.x * COL_DIM_PER_THREAD + c;
             if (gc >= col_end) continue;
             ctx.out()[(uint64_t)gr * ctx.out_stride + gc] =
-                acc[r][c] + ctx.in(1)[(uint64_t)gr * ctx.in_stride + gc];
+                acc[r][c] + ctx.in(1)[(uint64_t)gr * N + gc];
         }
     }
     return true;

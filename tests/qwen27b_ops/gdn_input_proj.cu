@@ -15,6 +15,7 @@
 
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
+#include "models/gdn_prefill_e2e.cuh"
 
 namespace {
 
@@ -81,8 +82,13 @@ __device__ void GemmTile(
 
 __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
 {
+    const bool packed =
+        qwen27b::gdn_e2e::IsPacked(ctx.params.gemm.split_k);
+    qwen27b::gdn_e2e::Dims dims{};
     if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr ||
-        ctx.weight(1) == nullptr || ctx.out() == nullptr) {
+        (!packed && ctx.weight(1) == nullptr) || ctx.out() == nullptr ||
+        (packed && !qwen27b::gdn_e2e::DecodeParams(
+                       ctx.params.gemm.split_k, &dims))) {
         return false;
     }
 
@@ -92,31 +98,63 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
     const uint32_t col_end  = ctx.col_end;
     const uint32_t K_raw    = ctx.K;           // input width (may include tail)
     const uint32_t N        = ctx.N;           // total output width
-    const bool has_tail = (K_raw != qwen27b::kHidden);
-    const uint32_t K        = has_tail ? (K_raw - 2u) : K_raw;  // GEMM inner dim (exclude tail)
+    const bool has_tail = !packed && (K_raw != qwen27b::kHidden);
+    const uint32_t K = has_tail ? (K_raw - 2u) : K_raw;
 
     // weight(0): qkvz_proj [K, QKVZ_DIM]. We derive QKVZ_DIM from N and BA_DIM.
     // BA_DIM = 2 * num_v_heads, which for real model is 96.
     // For robustness we read BA_DIM from the golden's weight shape via N.
     // Actually, the contract defines: N = qkv_dim + value_dim + 2*num_v_heads.
     // For testing, we let the caller supply the split via the descriptor.
-    const uint32_t QKVZ_DIM = has_tail ? (uint32_t)ctx.in(0)[K_raw - 2u] : (qwen27b::kLinQkvDim + qwen27b::kLinVDim);
-    const uint32_t BA_DIM   = has_tail ? (uint32_t)ctx.in(0)[K_raw - 1u] : (qwen27b::kLinValueHeads * 2u);
+    const uint32_t QKV_DIM = packed
+        ? 2u * dims.nk * dims.dk + dims.nv * dims.dv
+        : qwen27b::kLinQkvDim;
+    const uint32_t V_DIM = packed
+        ? dims.nv * dims.dv
+        : qwen27b::kLinVDim;
+    const uint32_t QKVZ_DIM = has_tail
+        ? (uint32_t)ctx.in(0)[K_raw - 2u]
+        : QKV_DIM + V_DIM;
+    const uint32_t BA_DIM = has_tail
+        ? (uint32_t)ctx.in(0)[K_raw - 1u]
+        : (packed ? 2u * dims.nv : qwen27b::kLinValueHeads * 2u);
+    const uint32_t DATA_DIM = QKVZ_DIM + BA_DIM;
+    if (packed && (K != qwen27b::gdn_e2e::kHidden || N != DATA_DIM + 4u)) {
+        return false;
+    }
+
+    const auto layout = qwen27b::gdn_e2e::MakeWeightLayout(K, dims);
+    const float* w_qkvz = packed ? ctx.weight(0) + layout.qkvz : ctx.weight(0);
+    const float* w_ba = packed ? ctx.weight(0) + layout.ba : ctx.weight(1);
 
     // Dispatch to the correct weight based on column range.
     if (col_beg < QKVZ_DIM) {
         uint32_t w0_end = col_end;
         if (w0_end > QKVZ_DIM) w0_end = QKVZ_DIM;
-        GemmTile(ctx.in(0), ctx.weight(0), ctx.out(),
+        GemmTile(ctx.in(0), w_qkvz, ctx.out(),
                  row_beg, row_end, col_beg, w0_end, col_beg,
                  K, ctx.in_stride, QKVZ_DIM, N, ctx.tl);
     }
-    if (col_end > QKVZ_DIM) {
+    if (col_end > QKVZ_DIM && col_beg < DATA_DIM) {
         uint32_t out_beg = (col_beg > QKVZ_DIM) ? col_beg : QKVZ_DIM;
+        uint32_t out_end = (col_end < DATA_DIM) ? col_end : DATA_DIM;
         uint32_t wt_beg  = (col_beg > QKVZ_DIM) ? (col_beg - QKVZ_DIM) : 0u;
-        GemmTile(ctx.in(0), ctx.weight(1), ctx.out(),
-                 row_beg, row_end, out_beg, col_end, wt_beg,
+        GemmTile(ctx.in(0), w_ba, ctx.out(),
+                 row_beg, row_end, out_beg, out_end, wt_beg,
                  K, ctx.in_stride, BA_DIM, N, ctx.tl);
+    }
+    if (packed && col_end > DATA_DIM) {
+        const uint32_t meta_beg = col_beg > DATA_DIM ? col_beg : DATA_DIM;
+        const uint32_t meta_end = col_end < DATA_DIM + 4u ? col_end : DATA_DIM + 4u;
+        const float meta[4] = {
+            (float)dims.nk, (float)dims.dk, (float)dims.nv, (float)dims.dv};
+        for (uint32_t i = ctx.tl.linear_id;
+             i < (row_end - row_beg) * (meta_end - meta_beg);
+             i += ctx.tl.stride) {
+            const uint32_t r = row_beg + i / (meta_end - meta_beg);
+            const uint32_t c = meta_beg + i % (meta_end - meta_beg);
+            ctx.out()[(uint64_t)r * N + c] = meta[c - DATA_DIM];
+        }
     }
     return true;
 }

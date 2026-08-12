@@ -10,6 +10,7 @@
 
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
+#include "models/gdn_prefill_e2e.cuh"
 
 namespace {
 
@@ -17,9 +18,14 @@ constexpr float EPS = 1e-6f;
 
 __device__ bool GdnGateNormBody(tapid::TileCtx& ctx)
 {
+    const bool packed =
+        qwen27b::gdn_e2e::IsPacked(ctx.params.gemm.split_k);
+    qwen27b::gdn_e2e::Dims dims{};
     if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr || ctx.out() == nullptr) {
         return false;
     }
+    if (packed && !qwen27b::gdn_e2e::DecodeParams(
+                      ctx.params.gemm.split_k, &dims)) return false;
 
     const uint32_t n_rows = ctx.row_end - ctx.row_beg;
     const uint32_t n_cols = ctx.col_end - ctx.col_beg;
@@ -27,8 +33,14 @@ __device__ bool GdnGateNormBody(tapid::TileCtx& ctx)
     const uint32_t K      = ctx.K;
     // Detect tail: pipeline K==2*V_DIM; golden K==2*V_DIM+2 with [NV|DV] tail
     const bool has_tail = (K != 2u * V_DIM);
-    const uint32_t NV = has_tail ? (uint32_t)ctx.in(0)[K - 2u] : qwen27b::kLinValueHeads;
-    const uint32_t DV = has_tail ? (uint32_t)ctx.in(0)[K - 1u] : qwen27b::kLinValueHeadDim;
+    const uint32_t NV = packed ? dims.nv :
+        (has_tail ? (uint32_t)ctx.in(0)[K - 2u] : qwen27b::kLinValueHeads);
+    const uint32_t DV = packed ? dims.dv :
+        (has_tail ? (uint32_t)ctx.in(0)[K - 1u] : qwen27b::kLinValueHeadDim);
+    if (V_DIM != NV * DV || K < 2u * V_DIM) return false;
+    const auto layout = qwen27b::gdn_e2e::MakeWeightLayout(
+        qwen27b::gdn_e2e::kHidden, dims);
+    const float* scale = packed ? ctx.weight(0) + layout.gate_norm : ctx.weight(0);
 
     for (uint32_t k = ctx.tl.linear_id; k < n_rows * n_cols; k += ctx.tl.stride) {
         const uint32_t r = ctx.row_beg + k / n_cols;
@@ -46,7 +58,7 @@ __device__ bool GdnGateNormBody(tapid::TileCtx& ctx)
 
         const float s = ctx.in(0)[(uint64_t)r * K + c];
         const float z = ctx.in(0)[(uint64_t)r * K + V_DIM + c];
-        const float w = ctx.weight(0)[c];
+        const float w = scale[c];
 
         ctx.out()[(uint64_t)r * ctx.out_stride + c] =
             (s / rms) * w * z * (1.0f / (1.0f + expf(-z)));

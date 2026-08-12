@@ -13,12 +13,19 @@
 
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
+#include "models/gdn_prefill_e2e.cuh"
 
 namespace {
 
 __device__ bool GdnScanBody(tapid::TileCtx& ctx)
 {
     if (ctx.in(0) == nullptr || ctx.out() == nullptr) return false;
+
+    const bool packed =
+        qwen27b::gdn_e2e::IsPacked(ctx.params.gemm.split_k);
+    qwen27b::gdn_e2e::Dims packed_dims{};
+    if (packed && !qwen27b::gdn_e2e::DecodeParams(
+                      ctx.params.gemm.split_k, &packed_dims)) return false;
 
     const uint32_t M       = ctx.row_end - ctx.row_beg;
     const uint32_t row_beg = ctx.row_beg;
@@ -34,6 +41,10 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
     const uint32_t DK = (uint32_t)ctx.in(0)[K - 3u];
     const uint32_t NV = (uint32_t)ctx.in(0)[K - 2u];
     const uint32_t DV = (uint32_t)ctx.in(0)[K - 1u];
+    if (ctx.row_beg != 0u || DK > 128u || DV > ctx.tl.stride ||
+        NK == 0u || NV % NK != 0u ||
+        (packed && (NK != packed_dims.nk || DK != packed_dims.dk ||
+                    NV != packed_dims.nv || DV != packed_dims.dv))) return false;
     const uint32_t GQA = NV / NK;
     const uint32_t QKV_DIM = NK*DK + NK*DK + NV*DV;
 
