@@ -256,3 +256,22 @@ Verified on 4× L20X, CUDA 13.0, `ARCH=sm_89`.
 `MAX_DEVICES` is 4, but `HostScheduler::Initialize` accepts 1..`MAX_DEVICES`, so the
 scaffold runs on fewer. `sop_gate_test` hard-requires exactly `MAX_DEVICES` devices and
 SKIPs below that — use 4 when cross-checking the two runners against each other.
+
+## 11. Review hardening
+
+The initial scaffold is hardened at the three boundaries identified during PR review:
+
+1. FFN weight staging allocates and synchronizes torch tensors on the physical GPU mapped
+   to logical device 0 (`session.gpu_ids[0]`), so `--gpus 1` never binds a `cuda:0`
+   allocation to the worker running on physical GPU 1.
+2. Oracle comparison rejects non-finite results, expected values, and derived errors at
+   the first affected index. A NaN can therefore never leave `max_err` at zero and report
+   `PASS`.
+3. `tapid_submit` rejects `expert_hint >= MAX_EXPERT_ID` before forwarding to
+   `HostScheduler::SubmitToken`, preventing `RouteToDevice` from indexing the routing map
+   out of bounds. This validation remains in the C boundary because ctypes converts
+   negative Python integers to `uint32_t` before the call.
+
+Each rule receives a focused regression test. The FFN and comparison tests exercise
+Python behavior without a GPU; the shim rule is pinned by a source-boundary contract and
+the rebuilt shared library.
