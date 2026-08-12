@@ -3,21 +3,23 @@
 Audience: kernel and SOP developers on the Qwen3.6-27B port.
 Companion to `WORKPACKAGE_week1_qwen27b.md` (who does what) — this doc is *how*.
 
-**Two commands. That is the whole scaffold.**
+**Three commands. That is the whole scaffold.**
 
 ```bash
 ./scripts/kdev.sh rmsnorm      # does ONE WorkerOP body's math match PyTorch?
 ./scripts/sdev.sh gdn          # does my SOP actually run through TAPID?
+./scripts/pdev.sh gdn          # same, with weights and oracle owned by Python
 ```
 
 Each generates what it needs, builds, runs on the GPU, and prints PASS/FAIL.
-They answer different questions and neither substitutes for the other — see
+They answer different questions and none substitutes for another — see
 [§10](#10-which-test-answers-which-question) if you only read one section.
 
 Everything you add is a **drop-in**. A kernel is a new `.cu` in
 `tests/qwen27b_ops/`; a SOP is a new `.cu` in `tests/qwen27b_sops/`; a golden is
-a new `.py` in `python/tapid/phase5b/cases_dev/`. All three are picked up by
-glob. You never edit a shared registry, and you never edit TAPID core.
+a new `.py` in `python/tapid/phase5b/cases_dev/`; a Python pipeline case is a new
+`.py` in `python/tapid/bench/cases/`. All four are picked up by glob. You never
+edit a shared registry, and you never edit TAPID core.
 
 ---
 
@@ -407,12 +409,17 @@ The five fields that decide behaviour:
 SopCase{
     "gdn", "GDN layer: conv+SiLU -> scan -> gated norm",
     {qwen27b_sopdev::kGdnNodeKind},          // the pc-program
-    rows, cols, /*expert_hint=*/1u, /*n_rows_submit=*/0u, /*tol=*/1e-4,
+    rows, cols, /*expert_hint=*/1u, /*tol=*/1e-4,
     /*setup=*/nullptr,                        // or a weight-staging lambda
     UniformInput(TEST_INPUT_VALUE),
     ElementwiseOracle([](double x){ return /* closed form */; }),
 },
 ```
+
+> The field order above is the current `SopCase`. An earlier draft of this doc
+> showed an `/*n_rows_submit=*/0u` argument between `expert_hint` and `tol`; that
+> field was removed by PR #93 (runtime shape consistency — rows/cols are now
+> explicit end to end) and a row copied from the old example will not compile.
 
 `UniformInput` / `ElementwiseOracle` cover the common shape in one line. A case
 that needs more — row-varying input, a column-reducing oracle — writes its own
@@ -449,7 +456,68 @@ scratch, `out = 2*in + 5`. Green means daemons, registration, scratch and
 oracle plumbing all work, and any later failure is yours. To watch it catch a
 real error, change the `5.0f` in `example_sop.cu` and re-run.
 
-`sdev.sh` needs `MAX_DEVICES` (4) GPUs — it brings up the real scheduler.
+`sdev.sh` needs `MAX_DEVICES` (4) GPUs — it brings up the real scheduler. Fewer and
+it prints `[SKIP]` and **exits 0**, so check the output, not just `$?`.
+
+---
+
+## 8.5 The third loop — `./scripts/pdev.sh`
+
+`sdev.sh` costs you a C++ case row and a C++ oracle lambda, both compiled in. When
+your oracle wants torch — a captured golden, a reference module, anything you would
+rather write in Python — use `pdev.sh` instead.
+
+```bash
+./scripts/pdev.sh              # every wired case
+./scripts/pdev.sh gdn          # one case
+./scripts/pdev.sh --registry   # every REGISTER_* in the .so
+```
+
+**Same daemons.** `pdev.sh` builds `build/libtapid_py.so` from the same sources as
+`build/sop_gate_test`, differing by one translation unit (`src/tapid/pyshim.cu`
+instead of `tests/sop_gate_test.cu`) and `-fPIC`. Python drives it with ctypes.
+`Pipeline` builds byte-identical programs to `BuildProgram()`, which is why the
+ported cases must agree with `sdev.sh` — divergence means the scaffold is wrong,
+not your SOP.
+
+**A case is one file**, `python/tapid/bench/cases/<your>.py`, exporting
+`build(abi) -> [Case(...)]`. No Makefile edit and **no recompile** — as long as your
+SOP TU is already in `tests/qwen27b_sops/` and its bodies in `tests/qwen27b_ops/`,
+both of which the shim links.
+
+```python
+def _setup(session) -> bool:
+    import torch                      # import INSIDE setup, so --list works without torch
+    pool = torch.zeros(n, dtype=torch.float32, device=f"cuda:{session.gpu_ids[0]}")
+    pool[...] = ...
+    torch.cuda.synchronize(device=session.gpu_ids[0])
+    session.bind_expert_pool(0, pool, slot_ids, offsets_elems, dtype=DTYPE_F32)
+    return True
+```
+
+Three rules that are not style:
+
+1. **Stage weights in `setup`, which runs BEFORE launch.** `omni_entry` is a
+   persistent grid: once resident it holds the device and never yields, so a CUDA
+   kernel launched afterwards is never scheduled. `torch.zeros(..., device='cuda')`
+   is a fill **kernel** — staging with torch after launch hangs forever with no
+   error from either side. (`sop_gate_test` stages after launch and gets away with
+   it only because its poke is a `cudaMemcpy`: a copy-engine DMA runs alongside a
+   resident kernel; a kernel does not.)
+2. **`offsets_elems` are ELEMENTS, not bytes.** Bytes give you addresses 4× too far
+   out, silently.
+3. **Activations are CPU float32.** `submit` rejects a CUDA tensor
+   (`"submit takes HOST data; move the tensor to CPU first"`) and refuses a
+   non-float32 dtype rather than casting. Weights get a device-pointer door;
+   activations do not.
+
+`pdev.sh` runs on **one** GPU (`--gpus 0`), unlike `sdev.sh`. Set `ports_from="<case>"`
+when your case mirrors an `sdev` row — on failure the runner tells you which
+`sdev.sh` case to compare against, which is the fastest way to separate a scaffold
+bug from a SOP bug.
+
+Full mechanism — what gets linked where, what the registration does at startup, the
+whole Python API — is in [`scripts/README.md`](../../../scripts/README.md).
 
 ---
 
@@ -461,7 +529,7 @@ That path is Intern A's A6–A8 and follows
 
 ```cpp
 HostScheduler scheduler;
-scheduler.Initialize(gpu_ids, n);
+scheduler.Initialize(gpu_ids, n, /*synthetic_experts=*/true);   // see note below
 scheduler.LaunchAll();
 
 tapid::TapidRuntime rt(scheduler);
@@ -475,6 +543,16 @@ auto out = rt.gather(h, timeout);     // pull rows out
 SOP or WorkerOP is not in `registered`, it never got linked in, and nothing
 downstream will make sense.
 
+**The third `Initialize` argument is not optional in practice.** Since PR #81 a
+scheduler boots with an **unbound** weight pool by design — the daemon no longer
+synthesizes weights, and their real owner is expected to bind them. `synthetic_experts`
+defaults to `false`, so `Initialize(gpu_ids, n)` followed by `feed` gives you a batch
+that fails weight resolution. Either pass `true` (test stand-in, what every gate does),
+set `TAPID_SYNTHETIC_EXPERTS=1`, or bind a real pool with `HostScheduler::BindExpertPool`
+before feeding. See the weight row of the API matrix in the root
+[`README.md`](../../../README.md#3-control-api--the-capability-matrix) — that entry
+point is slated to be renamed `bind_weights` and lifted onto `TapidRuntime`.
+
 The developer-TU layout to copy is `tests/phase5a_step6p5_kernels/` — separate
 TUs for WorkerOPs, SOPs, and the layer-shape template, plus a shared vocabulary
 header. Its `README.md` documents the same persona boundary this doc describes.
@@ -483,14 +561,15 @@ header. Its `README.md` documents the same persona boundary this doc describes.
 
 ## 10. Which test answers which question
 
-Four levels. Each catches what the one below cannot. Green at one level says
+Five levels. Each catches what the one below cannot. Green at one level says
 nothing about the level above it.
 
 | Level | Command | Proves | Blind to |
 | --- | --- | --- | --- |
 | Body math | `kdev.sh <kernel>` | your tile math vs PyTorch | everything scheduler-side |
-| One SOP | `sdev.sh <case>` | `SopFor`, per-stage extents, scratch claim/release, stage dep edges, weight stamping, terminal publish | multi-SOP handoff |
+| One SOP | `sdev.sh <case>` | `SopFor`, per-stage extents, scratch claim/release, stage dep edges, weight stamping, terminal publish | multi-SOP handoff; the real weight-ingest door |
 | SOP sequence | `sdev.sh <case>`, multi-kind step list | pc-program advance, block handoff between SOPs | model assembly |
+| Same, torch-owned weights + torch oracle | `pdev.sh <case>` | everything `sdev` proves, **plus** `BindExpertPool` with a caller-owned allocation — the door vLLM will use | model assembly |
 | Whole layer | `phase5a_step6p5_full_procedure_test` | `load_model` / `feed` / `gather` through the facade | — |
 
 **What `kdev.sh` does NOT cover, concretely.** It crosses exactly one real seam —
@@ -504,6 +583,17 @@ catches that.
 ---
 
 ## 11. GDN — known gaps
+
+**Status update (2026-08-12).** This section was written when the GDN bodies were
+unwritten. They now exist. `tests/qwen27b_ops/` carries `gdn_input_proj`,
+`gdn_conv_silu`, `gdn_scan_prep`, `gdn_scan`, `gdn_gate_norm` and
+`gdn_out_proj_accum`, all wired into `kKernels[]`; `tests/qwen27b_sops/gdn_sop.cu`
+registers them as a **seven-stage** SOP twice — once at production width
+(`qwen27b::node::LinearMixer`) and once at reduced width
+(`qwen27b::gdn_e2e::kNodeKind`) for numerical acceptance. Both `sdev.sh gdn` and
+`pdev.sh gdn` run that reduced-width SOP against one shared PyTorch golden
+(`golden/tiny/gdn_prefill_e2e.tapidgold`) at `tol=3e-4`. The arity and capture
+notes below still apply and are why the golden is shaped the way it is.
 
 `gdn_conv_silu` and `gdn_gate_norm` have working analytic goldens. The scan is
 the one with history:
@@ -545,9 +635,15 @@ Two things to know before writing the scan body:
 
 ## 12. Status of this document
 
-**Verified on the node.** Both loops are green on GPU: `kdev.sh` passes every
-wired kernel, `sdev.sh` passes all four SOP cases. This doc is a procedure, not
-a proposal.
+**Verified on the node.** `kdev.sh` passes every wired kernel and `sdev.sh` passes
+its SOP cases. This doc is a procedure, not a proposal.
+
+**Refreshed 2026-08-12** against `gdn_prefill_e2e` (`b132dbb`). What changed since
+the "both loops are green" run: a **third** loop (`pdev.sh`, §8.5) landed; the
+`SopCase` field list lost `n_rows_submit` (PR #93); `sdev.sh` now has **five** cases
+(`chain`, `ffn`, `residual`, `example`, `gdn`); `sop_gate_test` now links
+`tests/qwen27b_ops/*.cu` as well, which is what lets a SOP name a body that lives
+there; and a scheduler now boots with an **unbound** weight pool (§9).
 
 Also verified off-node: golden generation and the full Python suite (55 tests),
 including byte-reproducibility of every case and of the GDN capture; both CUDA

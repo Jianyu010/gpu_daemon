@@ -124,6 +124,188 @@ and design, and [`doc/grand_roadmap.html`](doc/grand_roadmap.html) for the phase
 
 ---
 
+## Public API and SDK surface
+
+Everything TAPID exposes, in one place, across all four channels. Two audiences and
+two very different stability stories:
+
+* **The registration SDK** — what an *op developer* writes. Compile-time, device-side,
+  linked into the binary. Nine macros, no more.
+* **The control API** — what a *client* calls. In-process C++, in-process Python, or
+  out-of-process over a Unix socket.
+
+> **Naming status.** §5 is the freeze table. Entries marked **KEEP** are final.
+> Entries marked **RENAME** and **NEW** are proposals awaiting sign-off — nothing has
+> been renamed in code yet.
+
+### 1. Registration SDK — the nine `REGISTER_*` macros
+
+These are the complete set. A developer TU includes the listed public header, writes
+bodies/descriptors, and emits one macro line. `tapid::InitRegistries()` uploads
+everything to the device tables at startup. No core file is edited, ever.
+
+| Macro | Public header | Plane | You register | Id keyspace |
+|---|---|---|---|---|
+| `REGISTER_WORKER_OP` | `tapid/worker_op.cuh` | `WorkerOp` | a `__device__ bool Body(TileCtx&)` + `KernelDescriptor` | `FuncType`, `< MAX_WORKER_OP` (256) |
+| `REGISTER_SOP` | `tapid/sop.cuh` | `Sop` | a `SOP` stage-plan descriptor (pure data) | `BlockClass`, `< MAX_BLOCK_CLASS` (64) |
+| `REGISTER_TILE_STRATEGY` | `tapid/sop.cuh` | `TileStrategy` | a `PlanTilesFn` + `DecodeTileFn` pair for a non-`Standard2D` tiling | `DirectiveType` |
+| `REGISTER_LAYER_SHAPE` | `tapid/layer_shape.cuh` | `LayerShape` | host-only composition logic: hyperparameters → one layer's `steps[]` + boundary demand | `LayerShapeId`, `< MAX_LAYER_SHAPE` (32) |
+| `REGISTER_COORD_TRIGGER` | `tapid/coordination.cuh` | `CoordTrigger` | the condition that raises a coordination type | `ConditionType` |
+| `REGISTER_REQUEST_OP` | `tapid/coordination.cuh` | `RequestOp` | requester-side leaves: `build` / `retract` / `finalize` | `CoordType`, `< MAX_COORD_TYPE` |
+| `REGISTER_GRANT_OP` | `tapid/coordination.cuh` | `GrantOp` | provider-side leaves: `can_take` / `claim` / `propose_transport` / `finalize` / `retract_drain` | `CoordType` |
+| `REGISTER_COORD_PROTOCOL` | `tapid/coordination.cuh` | `CoordProtocol` | the state machine + lifecycle + segment budgets tying a `CoordType` together | `CoordType` |
+| `REGISTER_HOST_SIGNAL` | `tapid/coordination.cuh` | `HostSignal` | a host-side handler the device can raise (managed transport actions) | `< MAX_HOST_SIGNAL` |
+
+**Registration-time validation is part of the contract.** `InitRegistries()` rejects a
+duplicate id, an out-of-range id, a wrong payload size, an SOP failing the descriptor
+envelope, and a `Persistent` `CoordProtocol` that registers no `GrantOP.retract_drain`.
+Failures name the registration and abort startup rather than surfacing at run time.
+
+### 2. Supporting SDK surface (not macros, but part of the boundary)
+
+An op developer legitimately uses these. Everything else in `include/` is private core
+and is rejected by `tests/sdk_boundary_lint.sh`.
+
+| Surface | Header | For |
+|---|---|---|
+| `TileCtx` + `.in(i)` / `.weight(i)` / `.out()` / `.tl` | `tapid/worker_op.cuh` | the operands a body reads; nothing is resolved by hand |
+| `KernelDescriptor`, `KernelDimRule`, `WeightLayoutRule`, `KernelExtent` | `tapid/worker_op.cuh` | declaring arity, dependency and dim rule |
+| `ApplyDimRule`, `StageExtentFits`, `BuildTileCtx` | `tapid/worker_op.cuh` | the extent contract (host-testable) |
+| `emit_row` | `tapid/worker_op.cuh` | in-body row emission (`WriteLocal` / `WriteRemote`) |
+| `SOP`, `StageDependency`, `FetchRule`, `FanoutRule`, `WeightSource`, `OutputPcPolicy` | `tapid/sop.cuh` | the stage plan |
+| `StageTilePlan`, `DecodedTile`, `TileStrategyInput` | `tapid/sop.cuh` | tile-strategy inputs/outputs |
+| `PlanRect2D`, `DecodeRect2D`, `ResolveRectDependencies`, `DependencyKeysInPlan` | `tapid/sop.cuh` | rectangular tiling, the common case |
+| `BeginRectTopologyValidation` / `AddRectTopologyTile` / `FinishRectTopologyValidation` | `tapid/sop.cuh` | proving a custom strategy covers its extent exactly once |
+| `CoordUserView<T>`, `HostSignalView<T>` | `tapid/coordination.cuh` | typed views over the raw ABI user words |
+| `LayerShapeId`, `Placement`, `BoundaryBudget` | `tapid/layer_shape.cuh` | layer-shape template authoring |
+| `tapid::InitRegistries()`, `tapid::RegistryList()` | `tapid/registry.cuh` | startup upload; introspection |
+| `tapid::PipelineBuilder` | `tapid/pipeline.cuh` | **internal mechanism.** `load_model` uses it. Not an op-authoring surface — the boundary lint rejects it in a drop-in TU |
+
+### 3. Control API — the capability matrix
+
+Columns: the public C++ facade (`tapid::TapidRuntime`), the private-core host wrapper
+it delegates to (`HostScheduler`), the in-process Python shim
+(`libtapid_py.so` + `tapid.bench.Session`), the socket client
+(`tapid.client.DaemonClient`), and the wire verb (`IpcRequestType`).
+
+| Capability | `TapidRuntime` | `HostScheduler` | Python in-process | Python socket | IPC verb |
+|---|---|---|---|---|---|
+| **1. Token batch in** | `feed(InputBatch)` → `RequestHandle` | `SubmitToken(id, data, n, rows, cols, expert_hint)` | `Session.submit(...)` / `tapid_submit` | `DaemonClient.submit(...)` | `SubmitToken` `0x01` |
+| &nbsp;&nbsp;↳ typed elements | ❌ | ❌ (F32 host path) | ❌ | `submit_typed(..., dtype)` | `SubmitTokenTyped` `0x09` |
+| &nbsp;&nbsp;↳ device pointer in | ❌ **#69** | ❌ | ❌ (CPU f32 only) | ❌ | ❌ |
+| **2. Compute result out** | `gather(handle)` → `OutputBatch` | `FetchResult(id, timeout)` | `Session.fetch(...)` / `tapid_fetch` | `DaemonClient.fetch(...)` | `FetchResult` `0x05` |
+| &nbsp;&nbsp;↳ + TokenId sidecar | ✅ (in `OutputBatch`) | `FetchResultWithTokenIds(...)` | ❌ | ❌ (server-side only) | ❌ |
+| &nbsp;&nbsp;↳ device pointer out | ❌ **#69** | ❌ | ❌ | ❌ | ❌ |
+| **3. Coordination wheels** | `enable_coord` / `disable_coord` / `update_coord_params` | same three | ❌ | ❌ | ❌ |
+| **4. Weights** | ❌ **gap** | `BindExpertPool(...)`, `IsExpertPoolBound()` | `Session.bind_expert_pool(...)` / `tapid_bind_expert_pool`, `expert_pool_bound` | ❌ **#89** | ❌ **#89** |
+| **Program / model** | `load_model(ModelManifest)` | `set_program(SetProgramPayload)` | `Session.set_program(payload)` (+ `Pipeline`) | `set_pipeline(stages)` | `SetProgram` `0x08`, `SetPipeline` `0x02` |
+| **Runtime config** | `update_config(field, value)` | `update_config(...)`, `update_directive(...)` | ❌ | `update_config(...)`, `update_directive(...)` | `UpdateConfig` `0x04`, `UpdateDirective` `0x03` |
+| **Introspection** | `dump_config()` → `TapidConfigDump` | `ReadEnabledCoordSnapshot`, `ReadAgentRtCfg`, `ReadAgent*` debug readbacks | `Abi.registry()` / `tapid_registry_list`, `tapid_abi_sizes`, `active_device_count` | `ping()` | `Ping` `0x06` |
+| **Lifecycle** | — (takes a launched `HostScheduler`) | `Initialize`, `LaunchAll`, `Shutdown`, `WaitForStop`, `IsAllStopped` | `tapid_open` / `tapid_launch` / `tapid_close` | `shutdown()` | `Shutdown` `0x07` |
+| **Errors** | `HostCommandResult`, `ok` flags | `HostCommandResult`, `TensorShapeStatus`, `bool` | int status + `tapid_last_error()` → `TapidError` | `IpcStatus` + error string | `IpcStatus` |
+
+CLI (`build/tapid`): `start`, `ping`, `status`, `stop`. That is the whole verb set.
+
+### 4. What the matrix makes visible
+
+Four holes, all real, three already tracked:
+
+1. **The weight door is missing from the public facade** —
+   [#95](https://github.com/Jianyu010/gpu_daemon/issues/95). `TapidRuntime` — the
+   surface this README calls the runtime-facing control plane — has no weight entry
+   point at all. A client must reach past it to `HostScheduler::BindExpertPool`, which
+   `sdk_boundary_lint.sh` lists in `PRIVATE_CORE`. The supported path for the one
+   action a real integration cannot skip is therefore "include a header the boundary
+   lint forbids".
+2. **The weight door is missing from IPC** — [#89](https://github.com/Jianyu010/gpu_daemon/issues/89).
+   A device pointer is meaningless across processes, so this needs `cudaIpcGetMemHandle`
+   on the exporter and `cudaIpcOpenMemHandle` on the server. Service mode therefore
+   cannot be fed real weights today.
+3. **Coordination is in-process only** —
+   [#96](https://github.com/Jianyu010/gpu_daemon/issues/96). No socket verb, no Python
+   binding. One of the three headline runtime wheels is reachable from C++ and nowhere
+   else, so a `tapid start` daemon keeps whatever coordination state it booted with for
+   its entire lifetime. Unlike #89 nothing here is a device pointer — these payloads are
+   plain integer PODs, so it is framing plus a dispatch arm, not new mechanism.
+4. **Every datapath copies through host memory** —
+   [#69](https://github.com/Jianyu010/gpu_daemon/issues/69). Both `feed`/`gather` and
+   the socket take host `const float*`. Weights get a device-pointer door; activations
+   do not.
+
+There is also a **cosmetic inconsistency worth fixing while names are being frozen**:
+`HostScheduler` mixes `PascalCase` (`SubmitToken`, `FetchResult`, `BindExpertPool`,
+`LaunchAll`) with `snake_case` (`set_program`, `update_config`, `enable_coord`) on the
+same class. `TapidRuntime` is uniformly `snake_case`.
+
+### 5. Frozen names
+
+**Convention, frozen:** `TapidRuntime` and every Python surface are `snake_case`.
+`HostScheduler` is private core and keeps its historical spelling — it is not a public
+API and does not need to churn.
+
+| Concept | Current | Frozen name | Status |
+|---|---|---|---|
+| Token batch in | `feed` / `SubmitToken` / `submit` | **`feed`** (facade), `submit` (Python/IPC) | KEEP |
+| Result out | `gather` / `FetchResult` / `fetch` | **`gather`** (facade), `fetch` (Python/IPC) | KEEP |
+| Install a model | `load_model` | **`load_model`** | KEEP |
+| Install a raw program | `set_program` | **`set_program`** — internal mechanism, stays off the facade (D6.7) | KEEP |
+| Arm a coordination policy | `enable_coord` / `disable_coord` / `update_coord_params` | **unchanged** | KEEP |
+| Tune a live field | `update_config` | **`update_config`** | KEEP |
+| Introspect | `dump_config` | **`dump_config`** | KEEP |
+| **Bind model weights** | `BindExpertPool` / `bind_expert_pool` | **`bind_weights`** / `BindWeights` | **RENAME** |
+| Weight-bound predicate | `IsExpertPoolBound` / `expert_pool_bound` | **`weights_bound`** / `WeightsBound` | **RENAME** |
+| Weight argument struct | *(6 loose args)* | **`WeightPoolDesc { base, slot_ids, offsets_elems, n, dtype }`** | **NEW** |
+| Weight verb on the facade | *(absent, #95)* | **`TapidRuntime::bind_weights(logical_id, WeightPoolDesc)`** | **NEW** |
+| Weight verb over IPC | *(absent, #89)* | **`IpcRequestType::BindWeights = 0x0A`** | **NEW** |
+| Coordination over IPC | *(absent, #96)* | **`EnableCoord` / `DisableCoord` / `UpdateCoordParams`** | **NEW** |
+| Device-pointer datapath | *(absent, #69)* | **`feed_device` / `gather_device`** | **NEW** |
+
+**Why `bind_weights`, not `BindExpertPool`.** Three problems with the current name, and
+the first is the one that forces the change:
+
+* **"Expert" is MoE-specific.** Qwen3.6-27B is *dense*. A dense model still needs to
+  hand TAPID a weight allocation, and calling that entry point `BindExpertPool` makes
+  the API read as unavailable to exactly the model currently being ported. The
+  mechanism is not expert-specific: it is *one allocation plus a table mapping region
+  ids to element offsets*. MoE keys those regions by expert id; a dense model keys them
+  by layer or tensor slot. Nothing in the transport, the router-map rewrite, or the
+  lifetime rules depends on which.
+* **"Pool" is an implementation detail** of `ExpertMapLocal`, not a client concept.
+  The client's mental model is "here are my weights, borrow them".
+* **"Bind" is right and should stay.** It carries the ownership semantics exactly:
+  TAPID *borrows*, `take_ownership` is not exposed, and the caller must keep the
+  allocation alive. `load`, `upload`, or `set` would all imply a copy or a transfer of
+  ownership that does not happen.
+
+Correspondingly, the argument currently called `ids` is frozen as **`slot_ids`** —
+region keys, of which "expert id" is the MoE reading. `offsets_elems` keeps its name and
+its unit: **ELEMENTS, never bytes.**
+
+**Reserved IPC verb ids** (so the next verb is not invented ad hoc):
+
+| Id | Verb | Status |
+|---|---|---|
+| `0x01`–`0x09` | `SubmitToken` … `SubmitTokenTyped` | in use |
+| `0x0A` | `BindWeights` | reserved — #89 |
+| `0x0B` | `WeightsBound` | reserved — query |
+| `0x0C` | `EnableCoord` | reserved |
+| `0x0D` | `DisableCoord` | reserved |
+| `0x0E` | `UpdateCoordParams` | reserved |
+| `0x0F` | `DumpConfig` | reserved |
+
+Whoever implements #89 takes `0x0A`/`0x0B` and nothing else.
+
+### 6. Where to read further
+
+* [`scripts/README.md`](scripts/README.md) — how the three development loops build and
+  run what you register, and which mechanism each one exercises.
+* [`docs/tasks/vLLM_Qwen3-6-27B/HOWTO_run_kernels.md`](docs/tasks/vLLM_Qwen3-6-27B/HOWTO_run_kernels.md)
+  — the task-oriented guide to writing a WorkerOP or SOP.
+* `include/tapid/*.cuh` — the eight public headers. If it is not in one of them, it is
+  not API.
+
+---
+
 ## File Structure
 
 ```text
