@@ -33,6 +33,7 @@ enum class Plane : uint8_t {
     GrantOp = 4,
     CoordProtocol = 5,
     HostSignal = 6,
+    TileStrategy = 7,
 };
 
 // One registered leaf. `payload` points at the author's static descriptor

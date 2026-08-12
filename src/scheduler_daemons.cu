@@ -2,7 +2,6 @@
 #include "scheduler_daemons.cuh"
 #include "device_config.cuh"
 #include "data_substrate.cuh"
-#include "control_registry.cuh"
 #include "sop_registry.cuh"    // Step 3: SopFor + closed tile-strategy hook ids
 
 extern __constant__ DeviceConfig d_config;
@@ -46,80 +45,6 @@ __device__ void EmitPipelineTrace(
 #else
 #define TAPID_TRACE(...) ((void)0)
 #endif
-
-__device__ uint32_t ComputeTotalTile(uint32_t n_row, uint32_t n_col, uint32_t tile_row_dim, uint32_t tile_col_dim)
-{
-    uint32_t tiles_per_col = (n_row + tile_row_dim - 1) / tile_row_dim;
-    uint32_t tiles_per_row = (n_col + tile_col_dim - 1) / tile_col_dim;
-
-    return tiles_per_row * tiles_per_col;
-}
-
-__device__ bool JobDecoder(
-    uint32_t n_row,
-    uint32_t n_col,
-    uint32_t tile_col_dim,
-    uint32_t tile_row_dim,
-    uint32_t tile_idx,
-    Tile& tile,
-    const uint32_t n_tiles
-)
-{
-    if (tile_idx >= n_tiles) {
-        return false;
-    }
-
-    uint32_t tiles_per_row = (n_col + tile_col_dim - 1) / tile_col_dim;
-
-    uint32_t row_idx = tile_idx / tiles_per_row;
-    uint32_t col_idx = tile_idx % tiles_per_row;
-
-    tile.row_start = row_idx * tile_row_dim;
-    tile.col_start = col_idx * tile_col_dim;
-    tile.row_end = min(tile.row_start + tile_row_dim, n_row);
-    tile.col_end = min(tile.col_start + tile_col_dim, n_col);
-
-    return true;
-}
-
-// ---- Step 3: closed 5a tile-strategy hook dispatch (DESIGN_step3 §9B, D3.4) ----
-// The SOP's {fetch × fanout} enums select a hook id (SelectTileHook); these
-// dispatchers are the closed library. Signatures pin the A0 hook ABI: the
-// BatchContext parameter is how data-dependent hooks (GatherByKeyWindow /
-// BulkByDevice, 5b) will read n_tokens_per_expert — Single2D ignores it.
-// JobIssuer never branches on a model; it only invokes the selected hook.
-
-__device__ uint32_t SopComputeTotalTile(
-    TileHookId hook, const BatchContext* /*batch_ctx*/, uint32_t n_row, uint32_t n_col)
-{
-    switch (hook) {
-        case TileHookId::Single2D:
-        case TileHookId::BulkByDevice2D:
-        case TileHookId::GatherByKeyWindow2D:
-        case TileHookId::LocalScatter2D:
-            return ComputeTotalTile(n_row, n_col, ROW_DIM_PER_BLOCK, COL_DIM_PER_BLOCK);
-        case TileHookId::Unavailable:
-        default:
-            return 0u;   // explicit deferred/unavailable — caller must not issue
-    }
-}
-
-__device__ bool SopJobDecoder(
-    TileHookId hook, const BatchContext* /*batch_ctx*/,
-    uint32_t n_row, uint32_t n_col, uint32_t tile_idx, uint32_t n_tiles, Tile& tile)
-{
-    switch (hook) {
-        case TileHookId::Single2D:
-        case TileHookId::BulkByDevice2D:
-        case TileHookId::GatherByKeyWindow2D:
-        case TileHookId::LocalScatter2D:
-            return JobDecoder(n_row, n_col, COL_DIM_PER_BLOCK, ROW_DIM_PER_BLOCK,
-                              tile_idx, tile, n_tiles);
-        case TileHookId::Unavailable:
-        default:
-            return false;
-    }
-}
 
 // Weight element size (issue #71). Now a lookup: the local expert map carries the dtype its
 // matrices are stored in. One call site for the size means adding a dtype is a loader change,
@@ -172,7 +97,10 @@ __device__ void* ResolveExpertWeightById(const uint32_t expert_id, uint16_t* out
 __device__ uint64_t WorkerWeightStrideElements(
     const tapid::KernelDescriptor* desc, const StageDirective& stage, uint32_t rows)
 {
-    if (desc == nullptr) return (uint64_t)EXPERT_DIM_0 * (uint64_t)EXPERT_DIM_1;
+    if (desc == nullptr) return 0u;
+    if (desc->weight_layout == tapid::WeightLayoutRule::ExpertMatrix) {
+        return (uint64_t)EXPERT_DIM_0 * (uint64_t)EXPERT_DIM_1;
+    }
     const uint32_t k_in = (stage.params.gemm.tile_k != 0u)
                               ? stage.params.gemm.tile_k
                               : (uint32_t)EXPERT_DIM_0;
@@ -184,11 +112,7 @@ __device__ tapid::KernelExtent ComputeStageExtent(
     const StageDirective& stage, uint32_t default_rows, uint32_t default_cols)
 {
     WorkerDescLookup dl = WorkerDescFor(stage.func);
-    // LegacySquare descriptors describe the op's compile-time K/N assumption for
-    // TileCtx, NOT a job grid: the legacy issue grid stays the block's used token
-    // extent (pre-Step-4 ComputeTotalTile behavior). Only Identity/GemmLike rules
-    // let the descriptor reshape the per-stage grid.
-    if (!dl.available || dl.desc->dim_rule == tapid::KernelDimRule::LegacySquare) {
+    if (!dl.available) {
         return tapid::KernelExtent{default_rows, default_cols, default_cols};
     }
     const uint32_t k_in = (stage.params.gemm.tile_k != 0u)
@@ -199,6 +123,22 @@ __device__ tapid::KernelExtent ComputeStageExtent(
     if (ext.cols == 0u) ext.cols = default_cols;
     if (ext.inner_K == 0u) ext.inner_K = default_cols;
     return ext;
+}
+
+__device__ bool DecodedTileFitsPlan(
+    const tapid::DecodedTile& tile, uint32_t rows, uint32_t cols,
+    const tapid::StageTilePlan& plan,
+    const tapid::StageTilePlan* previous,
+    const StageDirective* previous_stage)
+{
+    if (tile.row_beg >= tile.row_end || tile.col_beg >= tile.col_end ||
+        tile.row_end > rows || tile.col_end > cols ||
+        tile.completion_row >= plan.completion_rows ||
+        tile.completion_col >= plan.completion_cols) {
+        return false;
+    }
+    return previous == nullptr || previous_stage == nullptr ||
+           tapid::DependencyKeysInPlan(previous_stage->dep, *previous, tile);
 }
 
 template<typename T>
@@ -370,7 +310,7 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     int32_t epoch_id = ti->epoch_id;
     to->epoch_id       = epoch_id;
     to->expert_id      = ti->expert_id;
-    to->token_col_n    = EXPERT_DIM_1;
+    to->token_col_n    = ti->token_col_n;
     to->token_row_n    = ti->token_row_n;
     to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->func_type      = ti->func_type;
@@ -673,7 +613,7 @@ __device__ void InitRemoteOutBuffer(DataBlock* ti, DataBlock* to, uint32_t pc_ou
 {
     to->epoch_id       = ti->epoch_id;
     to->expert_id      = ti->expert_id;
-    to->token_col_n    = EXPERT_DIM_1;
+    to->token_col_n    = ti->token_col_n;
     to->token_row_n    = ti->token_row_n;
     to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->func_type      = ti->func_type;
@@ -776,7 +716,7 @@ __device__ CombineWindow* OpenCombineWindow(uint32_t pc)
     }
     sink->retained_sink = 1u;
     sink->bound_sb = nullptr;
-    sink->token_col_n = EXPERT_DIM_1;
+    sink->token_col_n = 0u;
     sink->token_row_n = 0u;
     sink->pc = pc;                 // the window LIVES at the combine pc (emit re-resolves it)
     sink->request_id = 0u;
@@ -890,8 +830,14 @@ __device__ void ClosePinnedSource(uint32_t pc)
 // arrival's DestRoute with the window destination (batch_id = seq_base + pos; kv_loc:
 // 0 = first branch STOREs, 1 = later branches ACCUMULATE) and updates the window's
 // per-row ContribCount + per-seq ready counters. Returns false on window overflow.
-__device__ bool PlaceArrivalRows(CombineWindow* win, DataBlock* arrival, uint16_t k_static)
+__device__ bool PlaceArrivalRows(
+    CombineWindow* win, DataBlock* arrival, uint32_t output_cols, uint16_t k_static)
 {
+    if (win->sink->token_col_n == 0u) {
+        win->sink->token_col_n = output_cols;
+    } else if (win->sink->token_col_n != output_cols) {
+        return false;
+    }
     const uint32_t n = min(arrival->token_row_n, arrival->n_rows_meta);
     for (uint32_t r = 0; r < n; r++) {
         const TokenId tok = arrival->token_id[r];
@@ -901,7 +847,8 @@ __device__ bool PlaceArrivalRows(CombineWindow* win, DataBlock* arrival, uint16_
         }
         if (s < 0) {
             if (win->n_seqs >= MAX_WINDOW_SEQS) return false;
-            const uint32_t rows = (tok.seq_rows != 0u) ? tok.seq_rows : arrival->token_row_n;
+            if (tok.seq_rows == 0u) return false;
+            const uint32_t rows = tok.seq_rows;
             if (win->cursor + rows > win->sink->n_rows_meta) return false;
             s = (int)win->n_seqs;
             win->seq_ids[s]     = tok.seq_id;
@@ -1804,13 +1751,13 @@ __device__ void InitScoreboard(
         sb->stage_tile_cols[stage] = (stage < n_stages) ? stage_tile_cols[stage] : 0u;
         sb->stage_jobs_expected[stage].store((stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
-        for (uint32_t row = 0; row < N_ROWS_BUFFER / ROW_DIM_PER_BLOCK; row++) {
+        for (uint32_t row = 0; row < MAX_COMPLETION_ROW_GROUPS; row++) {
             sb->stage_row_finished[stage][row].store(0u, cuda::memory_order_release);
         }
-        for (uint32_t col = 0; col < EXPERT_DIM_1 / COL_DIM_PER_BLOCK; col++) {
+        for (uint32_t col = 0; col < MAX_COMPLETION_COL_GROUPS; col++) {
             sb->stage_col_finished[stage][col].store(0u, cuda::memory_order_release);
         }
-        for (uint32_t word = 0; word < (N_MAX_TILE + 31) / 32; word++) {
+        for (uint32_t word = 0; word < (MAX_JOBS_PER_STAGE + 31) / 32; word++) {
             sb->stage_tile_done[stage][word].store(0u, cuda::memory_order_release);
         }
     }
@@ -1848,13 +1795,16 @@ __device__ void JobIssuer()
     __shared__ uint32_t stage_tile_cols_by_stage[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_rows_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_cols_logical[MAX_PIPELINE_STAGES];
+    __shared__ uint32_t stage_inner_dim[MAX_PIPELINE_STAGES];
+    __shared__ tapid::StageTilePlan stage_tile_plan[MAX_PIPELINE_STAGES];
+    __shared__ tapid::TileStrategy stage_tile_strategy[MAX_PIPELINE_STAGES];
+    __shared__ tapid::RectTopologyValidator stage_topology_validator;
     __shared__ uint32_t input_buf_cursor;
     __shared__ PipelineSnapshot pipeline_snapshot;
     __shared__ bool has_pipeline_snapshot;
     __shared__ PipelineFrontier frontier;
     __shared__ uint32_t pc_out;
     // Step 3: SOP-selected issue state for the parallel stamp loop.
-    __shared__ TileHookId sop_hook;
     __shared__ float*     sop_scratch_mat[M_MAX];
     __shared__ uint32_t   sop_n_scratch;
     __shared__ DataBlock* gather_inputs[MAX_JOB_INPUTS];
@@ -1948,7 +1898,6 @@ __device__ void JobIssuer()
                 // never a Legacy fallback (DESIGN_step3 failure boundary): report, mark
                 // the source B_ERROR (not retryable — registry/program mismatch), stop.
                 const SOP* sop = nullptr;
-                sop_hook = TileHookId::Unavailable;
                 if (frontier.program_path) {
                     SopLookup lk = SopFor(frontier.step.node_kind);
                     if (!lk.available) {
@@ -1961,12 +1910,11 @@ __device__ void JobIssuer()
                     } else {
                         sop = lk.sop;
                         sop_fanout = sop->fanout;
-                        sop_hook = SelectTileHook(sop->fetch, sop->fanout);
-                        if (sop_hook == TileHookId::Unavailable ||
+                        if (!SopTopologySupported(sop->fetch, sop->fanout) ||
                             sop->handler != JobHandlerMode::WORKER) {
-                            // Reserved capability (unavailable hook pair such as
+                            // Reserved topology combination (such as
                             // GatherByKeyWindow+LocalScatter, or HOST executor): explicit
-                            // deferred result, never silent success (D3.4 / D3.7).
+                            // deferred result, never silent success.
                             printf("[gpu%u] SOP for node_kind %u uses a reserved 5a capability "
                                    "(fetch/fanout/handler) — not runnable in this slice\n",
                                    d_config.self_device_id, (uint32_t)frontier.step.node_kind);
@@ -2199,29 +2147,124 @@ __device__ void JobIssuer()
                         stage_tile_cols_by_stage[s] = 0u;
                         stage_rows_logical[s] = 0u;
                         stage_cols_logical[s] = 0u;
+                        stage_inner_dim[s] = 0u;
+                        stage_tile_plan[s] = tapid::StageTilePlan{};
+                        stage_tile_strategy[s] = tapid::TileStrategy{};
                     }
                     // #34 consume: the job grid covers the ARRIVAL's rows (the window sink
                     // holds every sequence; only the landed rows are being accumulated).
                     const uint32_t grid_rows = (win_recipe && !win_emit_phase)
                                                    ? this_buffer_in->token_row_n
                                                    : this_buffer_out->token_row_n;
+                    bool tile_plan_ok = true;
                     for (uint32_t s = 0; s < n_pipeline_stages; s++) {
+                        const uint32_t stage_input_rows =
+                            (s == 0u) ? grid_rows : stage_rows_logical[s - 1u];
+                        const uint32_t stage_input_cols =
+                            (s == 0u) ? this_buffer_in->token_col_n
+                                      : stage_cols_logical[s - 1u];
+                        WorkerDescLookup worker_lookup = WorkerDescFor(
+                            pipeline_snapshot.stages[s].func);
                         tapid::KernelExtent ext = ComputeStageExtent(
                             pipeline_snapshot.stages[s],
-                            grid_rows,
-                            this_buffer_out->token_col_n);
+                            stage_input_rows,
+                            stage_input_cols);
                         stage_rows_logical[s] = ext.rows;
                         stage_cols_logical[s] = ext.cols;
+                        stage_inner_dim[s] = ext.inner_K;
+
+                        TileStrategyLookup lookup = TileStrategyFor(
+                            pipeline_snapshot.stages[s].directive);
+                        tapid::TileStrategyInput input{
+                            d_config.batch_ctx, &pipeline_snapshot.stages[s],
+                            ext.rows, ext.cols,
+                            s == 0u ? nullptr : &stage_tile_plan[s - 1u],
+                            s == 0u ? nullptr : &pipeline_snapshot.stages[s - 1u]};
+                        if (!worker_lookup.available ||
+                            !tapid::StageExtentFits(
+                                *worker_lookup.desc, ext,
+                                stage_input_rows, stage_input_cols,
+                                this_buffer_out->n_rows_meta,
+                                this_buffer_out->token_col_cap) ||
+                            !lookup.available || lookup.strategy.plan == nullptr ||
+                            lookup.strategy.decode == nullptr ||
+                            !lookup.strategy.plan(input, stage_tile_plan[s]) ||
+                            stage_tile_plan[s].job_count == 0u ||
+                            stage_tile_plan[s].job_count > MAX_JOBS_PER_STAGE ||
+                            stage_tile_plan[s].completion_rows == 0u ||
+                            stage_tile_plan[s].completion_rows > MAX_COMPLETION_ROW_GROUPS ||
+                            stage_tile_plan[s].completion_cols == 0u ||
+                            stage_tile_plan[s].completion_cols > MAX_COMPLETION_COL_GROUPS) {
+                            printf("[gpu%u] tile strategy %u rejected stage %u shape %ux%u\n",
+                                   d_config.self_device_id,
+                                   (uint32_t)pipeline_snapshot.stages[s].directive,
+                                   s, ext.rows, ext.cols);
+                            tile_plan_ok = false;
+                            break;
+                        }
+                        if (!tapid::BeginRectTopologyValidation(
+                                stage_topology_validator, stage_tile_plan[s])) {
+                            printf("[gpu%u] tile strategy %u advertised an invalid "
+                                   "completion topology for stage %u\n",
+                                   d_config.self_device_id,
+                                   (uint32_t)pipeline_snapshot.stages[s].directive, s);
+                            tile_plan_ok = false;
+                            break;
+                        }
+                        for (uint32_t idx = 0u;
+                             idx < stage_tile_plan[s].job_count; idx++) {
+                            tapid::DecodedTile decoded{};
+                            if (!lookup.strategy.decode(
+                                    input, stage_tile_plan[s], idx, decoded) ||
+                                !DecodedTileFitsPlan(
+                                    decoded, ext.rows, ext.cols,
+                                    stage_tile_plan[s],
+                                    s == 0u ? nullptr : &stage_tile_plan[s - 1u],
+                                    s == 0u ? nullptr
+                                            : &pipeline_snapshot.stages[s - 1u]) ||
+                                !tapid::AddRectTopologyTile(
+                                    stage_topology_validator,
+                                    stage_tile_plan[s], decoded)) {
+                                printf("[gpu%u] tile strategy %u produced invalid tile %u "
+                                       "for stage %u shape %ux%u\n",
+                                       d_config.self_device_id,
+                                       (uint32_t)pipeline_snapshot.stages[s].directive,
+                                       idx, s, ext.rows, ext.cols);
+                                tile_plan_ok = false;
+                                break;
+                            }
+                        }
+                        if (!tile_plan_ok) break;
+                        if (!tapid::FinishRectTopologyValidation(
+                                stage_topology_validator, stage_tile_plan[s],
+                                ext.rows, ext.cols)) {
+                            printf("[gpu%u] tile strategy %u left gaps/overlaps in "
+                                   "stage %u shape %ux%u\n",
+                                   d_config.self_device_id,
+                                   (uint32_t)pipeline_snapshot.stages[s].directive,
+                                   s, ext.rows, ext.cols);
+                            tile_plan_ok = false;
+                            break;
+                        }
+                        stage_tile_strategy[s] = lookup.strategy;
                         stage_tile_rows_by_stage[s] =
-                            (ext.rows + ROW_DIM_PER_BLOCK - 1u) / ROW_DIM_PER_BLOCK;
+                            stage_tile_plan[s].completion_rows;
                         stage_tile_cols_by_stage[s] =
-                            (ext.cols + COL_DIM_PER_BLOCK - 1u) / COL_DIM_PER_BLOCK;
-                        stage_n_tiles[s] = stage_tile_rows_by_stage[s] * stage_tile_cols_by_stage[s];
+                            stage_tile_plan[s].completion_cols;
+                        stage_n_tiles[s] = stage_tile_plan[s].job_count;
                         n_jobs_total += stage_n_tiles[s];
                     }
                     sop_n_scratch = (frontier.program_path && sop != nullptr)
                                         ? (uint32_t)sop->n_pingpong : 0u;
-                    if (this_sb == nullptr || n_jobs_total == 0u) {
+                    if (!tile_plan_ok) {
+                        ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
+                        ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
+                        if (this_buffer_in != nullptr) {
+                            this_buffer_in->status.store(B_ERROR, cuda::memory_order_release);
+                        }
+                        Termination(nullptr, D_ERROR, D_SOP_UNSUPPORTED);
+                        b_exit = true;
+                    } else if (this_sb == nullptr || n_jobs_total == 0u) {
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, nullptr);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
@@ -2298,6 +2341,7 @@ __device__ void JobIssuer()
                                             0xFFFFFFFFu, 0xFFFFFFFFu);
                             } else {
                                 if (!PlaceArrivalRows(win_ptr, this_buffer_in,
+                                                      stage_cols_logical[n_pipeline_stages - 1u],
                                                       sop->combine_rule.expected_static)) {
                                     printf("[gpu%u] combine window overflow (pc %u): "
                                            "MAX_WINDOW_SEQS/rows exceeded\n",
@@ -2394,17 +2438,43 @@ __device__ void JobIssuer()
                                 }
                             }
                         }
-                        InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
-                                       pipeline_snapshot.stages, n_pipeline_stages,
-                                       stage_n_tiles, stage_tile_rows_by_stage,
-                                       stage_tile_cols_by_stage, n_jobs_total);
-                        if (frontier.program_path) {
+                        if (!b_exit) {
+                            // EmitPerSequence scans the retained window's full active
+                            // range but compacts one selected cohort into the sink, so
+                            // its job-grid rows and output rows intentionally differ.
+                            const uint32_t final_rows =
+                                (win_recipe && win_emit_phase && win_ptr != nullptr)
+                                    ? win_ptr->seq_rows[win_fire_seq]
+                                    : stage_rows_logical[n_pipeline_stages - 1u];
+                            const uint32_t final_cols =
+                                stage_cols_logical[n_pipeline_stages - 1u];
+                            // The allocation pitch is fixed; these fields are the exact
+                            // active rectangle produced by the final stage.
+                            if (!(win_recipe && !win_emit_phase)) {
+                                this_buffer_out->token_row_n = final_rows;
+                                this_buffer_out->token_col_n = final_cols;
+                            }
+                            for (uint32_t i = 0u; i < fanout_n_outputs; i++) {
+                                if (fanout_outputs[i] != nullptr) {
+                                    fanout_outputs[i]->token_row_n = final_rows;
+                                    fanout_outputs[i]->token_col_n = final_cols;
+                                }
+                            }
+                            __threadfence_system();
+                        }
+                        if (!b_exit) {
+                            InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
+                                           pipeline_snapshot.stages, n_pipeline_stages,
+                                           stage_n_tiles, stage_tile_rows_by_stage,
+                                           stage_tile_cols_by_stage, n_jobs_total);
+                        }
+                        if (frontier.program_path && !b_exit) {
                             this_sb->worker_base_ind =
                                 worker_base_cursor % N_WORKERS_PER_DEVICE;
                             worker_base_cursor =
                                 (this_sb->worker_base_ind + 1u) % N_WORKERS_PER_DEVICE;
                         }
-                        if (frontier.program_path) {
+                        if (frontier.program_path && !b_exit) {
                             this_sb->n_input_blocks = (uint8_t)gather_n_inputs;
                             for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
                                 this_sb->input_blocks[i] =
@@ -2432,36 +2502,44 @@ __device__ void JobIssuer()
         if (t.linear_id == 0) {
             d_config.ds->status.store(D_ISSUING_JOBS, cuda::memory_order_release);
         }
-        Tile tile;
         for (uint32_t stage = 0; stage < n_pipeline_stages; stage++) {
             const uint32_t stage_tiles = stage_n_tiles[stage];
             for (int base = 0; base < stage_tiles; base += t.stride) {
                 uint32_t idx = t.linear_id + base;
                 int failed = 0;
                 if (idx < stage_tiles) {
-                    if (frontier.program_path) {
-                        // SOP-selected strategy hook (closed 5a library) — JobIssuer never
-                        // knows the op's shape; the hook id came from the descriptor.
-                        (void) SopJobDecoder(sop_hook, d_config.batch_ctx,
-                                             stage_rows_logical[stage],
-                                             stage_cols_logical[stage],
-                                             idx, stage_tiles, tile);
-                    } else {
-                        (void) JobDecoder(stage_rows_logical[stage],
-                                            stage_cols_logical[stage],
-                                            COL_DIM_PER_BLOCK,
-                                            ROW_DIM_PER_BLOCK,
-                                            idx,
-                                            tile,
-                                            stage_tiles);
+                    tapid::TileStrategyInput tile_input{
+                        d_config.batch_ctx, &pipeline_snapshot.stages[stage],
+                        stage_rows_logical[stage], stage_cols_logical[stage],
+                        stage == 0u ? nullptr : &stage_tile_plan[stage - 1u],
+                        stage == 0u ? nullptr
+                                    : &pipeline_snapshot.stages[stage - 1u]};
+                    tapid::DecodedTile decoded{};
+                    if (stage_tile_strategy[stage].decode == nullptr ||
+                        !stage_tile_strategy[stage].decode(
+                            tile_input, stage_tile_plan[stage], idx, decoded) ||
+                        !DecodedTileFitsPlan(
+                            decoded, stage_rows_logical[stage], stage_cols_logical[stage],
+                            stage_tile_plan[stage],
+                            stage == 0u ? nullptr : &stage_tile_plan[stage - 1u],
+                            stage == 0u ? nullptr
+                                        : &pipeline_snapshot.stages[stage - 1u])) {
+                        failed = 1;
                     }
                     Job j{};
                     j.job_id        = idx;
-                    j.epoch_id      = epoch_id;
                     j.sb            = this_sb;
-                    j.expert        = this_buffer_out->expert_id;
                     j.func_type     = pipeline_snapshot.stages[stage].func;
-                    j.directive_type = pipeline_snapshot.stages[stage].directive;
+                    j.input_stride  = this_buffer_in->token_col_cap;
+                    j.output_stride = this_buffer_out->token_col_cap;
+                    j.weight_stride = stage_cols_logical[stage];
+                    j.inner_dim     = stage_inner_dim[stage];
+                    j.active_cols   = (uint16_t)stage_cols_logical[stage];
+                    j.completion_row = decoded.completion_row;
+                    j.completion_col = decoded.completion_col;
+                    j.dependency_tile = decoded.dependency_tile;
+                    j.dependency_row = decoded.dependency_row;
+                    j.dependency_col = decoded.dependency_col;
                     // Issue #71 step 4: dtype reaches the body from here. Activations take the
                     // stage's code (one width for in and out -- emit_row refuses a converting
                     // hop); weights take the pool's, so BF16 weights with FP32 activations is
@@ -2494,11 +2572,11 @@ __device__ void JobIssuer()
                     // (claimed_scratch[stage % n_pingpong]) — never the global work-pool
                     // ring. The Legacy no-program path keeps the Step-1 ring behavior.
                     if (stage == 0) {
-                        j.input = this_buffer_in->matrix;
+                        j.in[0] = this_buffer_in->matrix;
                     } else if (frontier.program_path) {
-                        j.input = sop_scratch_mat[(stage - 1u) % sop_n_scratch];
+                        j.in[0] = sop_scratch_mat[(stage - 1u) % sop_n_scratch];
                     } else {
-                        j.input = d_config.work_pool[(stage - 1u) % d_config.work_pool_size]->matrix;
+                        j.in[0] = d_config.work_pool[(stage - 1u) % d_config.work_pool_size]->matrix;
                     }
                     if (stage + 1u == n_pipeline_stages) {
                         j.output = this_buffer_out->matrix;
@@ -2511,8 +2589,7 @@ __device__ void JobIssuer()
 	                    // Pre-stamped operand ABI: JobIssuer resolves all knowable operand
 	                    // pointers and weights; the worker only materializes TileCtx.
 	                    // Single-sink stages use the direct output pointer.
-	                    for (uint32_t ii = 0; ii < MAX_JOB_INPUTS; ii++) j.in[ii] = nullptr;
-	                    j.in[0]          = j.input;
+	                    for (uint32_t ii = 1; ii < MAX_JOB_INPUTS; ii++) j.in[ii] = nullptr;
 	                    j.n_in           = 1u;
 	                    j.n_wt           = 0u;
 	                    // 5a substrate pull-forward (2026-07-07): out_mode stamping from
@@ -2524,24 +2601,28 @@ __device__ void JobIssuer()
 	                    // WriteLocal. Cross-device BulkByDevice dispatch stays 5b.
 	                    if (frontier.program_path && sop_fanout == FanoutRule::LocalScatter) {
 	                        j.out_mode   = OutMode::LocalScatter;
-	                        j.locality   = LocalityTag::Local;
 	                    } else {
 	                        j.out_mode   = (fanout_mask != 0u &&
 	                                        (fanout_mask & ~(1u << d_config.self_device_id)) != 0u)
 	                                           ? OutMode::WriteRemote
 	                                           : OutMode::WriteLocal;
-	                        j.locality   = (j.out_mode == OutMode::WriteRemote)
-	                                           ? LocalityTag::IntraNode
-	                                           : LocalityTag::Local;
 	                    }
 	                    j.transpose_b    = 0u;
-	                    j.out_target_idx = JOB_OUT_DIRECT;
 	                    j.weight_swap_slot = JOB_WEIGHT_SWAP_NONE;
 
 	                    WorkerDescLookup wdl = WorkerDescFor(j.func_type);
 	                    const tapid::KernelDescriptor* wdesc = wdl.available ? wdl.desc : nullptr;
-		                    const uint8_t needed_weights = wdl.available ? wdesc->n_weights : 1u;
-		                    j.n_in = (wdl.available && wdesc->n_inputs > 0u) ? wdesc->n_inputs : 1u;
+	                    if (!wdl.available) {
+	                        printf("[gpu%u] WorkerOP descriptor unavailable for func %u\n",
+	                               d_config.self_device_id, (uint32_t)j.func_type);
+	                        failed = 1;
+	                    }
+	                    if (wdl.available &&
+	                        wdesc->weight_layout == tapid::WeightLayoutRule::ExpertMatrix) {
+	                        j.weight_stride = (uint32_t)EXPERT_DIM_1;
+	                    }
+		                    const uint8_t needed_weights = wdl.available ? wdesc->n_weights : 0u;
+		                    j.n_in = (wdl.available && wdesc->n_inputs > 0u) ? wdesc->n_inputs : 0u;
 		                    j.n_wt = needed_weights;
 		                    // Residual carrier (issue #68): a multi-stage SOP's source block is
 		                    // held B_INUSE for the SOP's whole duration, but stages > 0 receive
@@ -2565,8 +2646,7 @@ __device__ void JobIssuer()
 		                            }
 		                            j.in[ii] = src_blk->matrix;
 		                        }
-		                        j.input = j.in[0];
-		                    }
+	                    }
 		                    if (needed_weights > MAX_JOB_WEIGHTS) {
 	                        printf("[gpu%u] WorkerOP %u requests %u weights > MAX_JOB_WEIGHTS %zu\n",
 	                               d_config.self_device_id, (uint32_t)j.func_type,
@@ -2574,10 +2654,11 @@ __device__ void JobIssuer()
 	                        failed = 1;
 	                    } else if (needed_weights > 0u) {
 	                        uint16_t swap_slot = JOB_WEIGHT_SWAP_NONE;
-	                        void* expert_head = ResolveExpertWeightById(j.expert, &swap_slot);
+	                        const uint32_t expert_id = this_buffer_out->expert_id;
+	                        void* expert_head = ResolveExpertWeightById(expert_id, &swap_slot);
 	                        if (expert_head == nullptr) {
 	                            printf("[gpu%u] expert %u not found while stamping WorkerOP %u weights\n",
-	                                   d_config.self_device_id, j.expert, (uint32_t)j.func_type);
+	                                   d_config.self_device_id, expert_id, (uint32_t)j.func_type);
 	                            failed = 1;
 	                        } else {
 	                            const uint64_t stride_elems = WorkerWeightStrideElements(
@@ -2597,7 +2678,10 @@ __device__ void JobIssuer()
 	                            }
 	                        }
 	                    }
-	                    ControlDispatch(j.directive_type, tile, j);
+	                    j.output_row_beg = decoded.row_beg;
+	                    j.output_row_end = decoded.row_end;
+	                    j.output_col_beg = decoded.col_beg;
+	                    j.output_col_end = decoded.col_end;
 
 	                    uint32_t tgt = WorkerQueueTarget(j);
 	                    if (!failed) {
@@ -2619,11 +2703,10 @@ __device__ void JobIssuer()
                         this_buffer_out->token_col_n);
                     printf("Failed Job Details:\n");
                     printf("  job_id: %u\n", j.job_id);
-                    printf("  epoch_id: %d\n", j.epoch_id);
-                    printf("  expert: %u\n", j.expert);
+                    printf("  scoreboard epoch_id: %d\n", this_sb->epoch_id);
                     printf("  output_row: [%u, %u)\n", j.output_row_beg, j.output_row_end);
                     printf("  output_col: [%u, %u)\n", j.output_col_beg, j.output_col_end);
-                    printf("  input ptr: %p\n", (void*)j.input);
+                    printf("  input ptr: %p\n", (void*)j.in[0]);
                     printf("  output ptr: %p\n", (void*)j.output);
                     printf("  sb ptr: %p\n", (void*)j.sb);
                     printf("==============================\n");
@@ -2631,7 +2714,14 @@ __device__ void JobIssuer()
             }
             if (__syncthreads_or(failed)) {
                 if (t.linear_id == 0) {
-                    Termination(this_sb, D_ERROR, D_FAILED_TO_ENQUEUE_JOB);
+                    const uint32_t published = this_sb->n_jobs_published.load(
+                        cuda::memory_order_acquire);
+                    // If publication partially succeeded, the queue still contains Jobs
+                    // that reference this scoreboard and its claimed buffers. Stop the
+                    // daemon, but retain those objects until host teardown instead of
+                    // creating a use-after-release window.
+                    Termination(published == 0u ? this_sb : nullptr,
+                                D_ERROR, D_FAILED_TO_ENQUEUE_JOB);
                     b_exit = true;
                 }
                 break;
@@ -2646,7 +2736,17 @@ __device__ void JobIssuer()
                 if (this_buffer_out != nullptr) {
                     this_buffer_out->status.store(B_ERROR, cuda::memory_order_release);
                 }
-                ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
+                const uint32_t published = this_sb == nullptr
+                                               ? 0u
+                                               : this_sb->n_jobs_published.load(
+                                                     cuda::memory_order_acquire);
+                if (published == 0u) {
+                    ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
+                } else {
+                    printf("[gpu%u] retaining issue claims after partial publication "
+                           "(%u jobs) until daemon teardown\n",
+                           d_config.self_device_id, published);
+                }
             }
             continue;
         }
@@ -2664,12 +2764,14 @@ __device__ void JobIssuer()
     }
 }
 
-__device__ void BufferCleaner(float* ref, ThreadLayout t)
+__device__ void BufferCleaner(DataBlock* block, ThreadLayout t)
 {
-    uint32_t stride = t.stride;
-    uint32_t idx = t.linear_id;
-    for (uint32_t i = idx; i < N_ROWS_BUFFER * EXPERT_DIM_0; i += stride) {
-        ref[i] = 0.f;
+    float* ref = static_cast<float*>(block->matrix);
+    const uint64_t active = (uint64_t)block->token_row_n * block->token_col_n;
+    for (uint64_t i = t.linear_id; i < active; i += t.stride) {
+        const uint32_t row = (uint32_t)(i / block->token_col_n);
+        const uint32_t col = (uint32_t)(i % block->token_col_n);
+        ref[(uint64_t)row * block->token_col_cap + col] = 0.f;
     }
 }
 
@@ -2780,12 +2882,12 @@ __device__ bool IsWaitingJobReady(ScoreBoard* sb, const Job& job)
 
     const uint32_t prev_stage = (uint32_t)job.stage_idx - 1u;
     const StageDependency dep = sb->stage_snapshot[prev_stage].dep;
-    const uint32_t row = job.output_row_beg / ROW_DIM_PER_BLOCK;
-    const uint32_t col = job.output_col_beg / COL_DIM_PER_BLOCK;
+    const uint32_t row = job.dependency_row;
+    const uint32_t col = job.dependency_col;
 
     switch (dep) {
         case StageDependency::TileLocal:
-            return IsStageTileDone(sb, prev_stage, job.job_id);
+            return IsStageTileDone(sb, prev_stage, job.dependency_tile);
         case StageDependency::RowStripe:
             return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
                    sb->stage_tile_cols[prev_stage];
@@ -2954,7 +3056,7 @@ __device__ void ScoreBoardWatcher()
                 __syncthreads();
                 if (ShouldZeroCompletedInput(this_sb)) {
                     // Zeroing is dtype-agnostic (zero bits are zero at any width).
-                    BufferCleaner(static_cast<float*>(this_sb->input->matrix), t);
+                    BufferCleaner(this_sb->input, t);
                 }
                 __syncthreads();
                 if (t.linear_id == 0) {

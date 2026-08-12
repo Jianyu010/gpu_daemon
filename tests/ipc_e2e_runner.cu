@@ -124,13 +124,17 @@ bool CasePing(int fd) {
 
 bool CaseSubmitFetch(int fd) {
     // Match the phase4 hotspot shape so the GPU pipeline produces a result.
-    const uint32_t n = static_cast<uint32_t>(EXPERT_DIM_0 * EXPERT_DIM_0);
+    const uint32_t rows = (uint32_t)N_TOKEN_BUFFER;
+    const uint32_t cols = (uint32_t)EXPERT_DIM_0;
+    const uint32_t n = rows * cols;
     const uint64_t req_id = 0x4950'0001ULL;  // "IP..1"
     std::vector<float> data(n, TEST_INPUT_VALUE);
 
     std::vector<uint8_t> buf(sizeof(IpcSubmitTokenPayload) + (size_t)n * sizeof(float));
     auto* p = reinterpret_cast<IpcSubmitTokenPayload*>(buf.data());
     p->request_id = req_id;
+    p->rows = rows;
+    p->cols = cols;
     p->expert_hint = 1u;
     p->n_floats = n;
     std::memcpy(buf.data() + sizeof(IpcSubmitTokenPayload), data.data(),
@@ -162,7 +166,9 @@ bool CaseSubmitFetch(int fd) {
     const float* result = reinterpret_cast<const float*>(
         payload.data() + sizeof(IpcFetchResultResponse));
     size_t got = payload.size() - sizeof(IpcFetchResultResponse);
-    bool size_ok = (got == (size_t)rh->n_floats * sizeof(float)) && rh->n_floats > 0;
+    bool size_ok = (got == (size_t)rh->n_floats * sizeof(float)) &&
+                   rh->n_floats == rh->rows * rh->cols &&
+                   rh->rows == rows && rh->cols == cols;
     bool id_ok = (rh->request_id == req_id);
     std::printf("[ipc fetch] request_id=%llu n_floats=%u first=%.3f %s\n",
                 (unsigned long long)rh->request_id, rh->n_floats,
@@ -317,7 +323,9 @@ bool CaseBadFrame(const std::string& path) {
 // Two concurrent clients each submit a distinct request_id and fetch their own
 // result. Verifies ResultStore isolation (request_id keying) under concurrency.
 bool CaseConcurrent(const std::string& path) {
-    const uint32_t n = static_cast<uint32_t>(EXPERT_DIM_0 * EXPERT_DIM_0);
+    const uint32_t rows = (uint32_t)N_TOKEN_BUFFER;
+    const uint32_t cols = (uint32_t)EXPERT_DIM_0;
+    const uint32_t n = rows * cols;
     std::atomic<int> ok_count{0};
 
     auto worker = [&](uint64_t req_id, uint32_t expert) {
@@ -330,7 +338,8 @@ bool CaseConcurrent(const std::string& path) {
 
         std::vector<uint8_t> buf(sizeof(IpcSubmitTokenPayload) + (size_t)n * sizeof(float));
         auto* p = reinterpret_cast<IpcSubmitTokenPayload*>(buf.data());
-        p->request_id = req_id; p->expert_hint = expert; p->n_floats = n;
+        p->request_id = req_id; p->rows = rows; p->cols = cols;
+        p->expert_hint = expert; p->n_floats = n;
         std::vector<float> data(n, TEST_INPUT_VALUE);
         std::memcpy(buf.data() + sizeof(IpcSubmitTokenPayload), data.data(),
                     (size_t)n * sizeof(float));

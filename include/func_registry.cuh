@@ -24,7 +24,7 @@ __device__ __forceinline__ bool WorkerDispatch(
     FuncType ft, Job* job, void* expert_head, const ThreadLayout& t)
 {
     // Tier-1 kernels stay FP32-ONLY (#71). They bypass TileCtx entirely — raw Job* plus a
-    // weight head — and read job->input/output as float* too, so migrating them buys nothing
+    // weight head — and read job->in[0]/output as float* too, so migrating them buys nothing
     // until a non-FP32 caller exists. New dtypes go through the Tier-2 REGISTER_WORKER_OP
     // path below, which has the tags.
     //

@@ -6,7 +6,8 @@
 
 // Row-wise softmax: output[r][c] = exp(input[r][c] - max_r) / sum_r(exp(input[r][*] - max_r))
 // Each thread independently processes one row of the tile (linear_id -> row).
-// Operates over all EXPERT_DIM_1 columns regardless of tile col bounds.
+// Operates over job->active_cols. Its SOP tile strategy emits one full-width
+// column tile per row group, preventing duplicate whole-row work.
 // expert_head is unused.
 __device__ bool Softmax(Job* job, float* expert_head, const ThreadLayout& t);
 

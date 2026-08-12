@@ -78,8 +78,8 @@ __device__ void MarkJobFinished(const Job& job)
     ScoreBoard* sb = job.sb;
     const uint32_t stage = job.stage_idx;
     const uint32_t tile_id = job.job_id;
-    const uint32_t row = job.output_row_beg / ROW_DIM_PER_BLOCK;
-    const uint32_t col = job.output_col_beg / COL_DIM_PER_BLOCK;
+    const uint32_t row = job.completion_row;
+    const uint32_t col = job.completion_col;
     const uint32_t word = tile_id / 32u;
     const uint32_t mask = 1u << (tile_id % 32u);
 
@@ -127,8 +127,8 @@ __device__ void PersistentCore(uint32_t worker_id)
                                   : nullptr;
                 s_swap_slot = s_j.weight_swap_slot;
                 if (s_j.n_wt > 0u && expert_head == nullptr) {
-                    printf("[gpu%u worker%u] WorkerOP weight not available for func %u expert %u\n",
-                        d_config.self_device_id, worker_id, (uint32_t)s_j.func_type, s_j.expert);
+                    printf("[gpu%u worker%u] WorkerOP weight not available for func %u\n",
+                        d_config.self_device_id, worker_id, (uint32_t)s_j.func_type);
                     s_dequeued = false;
                 }
             }

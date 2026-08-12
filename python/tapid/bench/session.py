@@ -150,28 +150,22 @@ class Session:
 
     # ---- data ----
 
-    def submit(self, request_id: int, data, expert_hint: int = 0,
-               n_rows: int = 0) -> None:
+    def submit(self, request_id: int, data, n_rows: int, n_cols: int,
+               expert_hint: int = 0) -> None:
         self._require_open()
         ptr, n = _as_float_ptr(data)
         self._check(self._lib.tapid_submit(
-            self._handle, request_id, ptr, n, expert_hint, n_rows))
+            self._handle, request_id, ptr, n, n_rows, n_cols, expert_hint))
 
-    def fetch(self, request_id: int, timeout_ms: int = 120000,
-              n_expect: int | None = None):
-        """Block for the terminal result. Returns a list of floats.
-
-        n_expect defaults to the full terminal block (N_TOKEN_BUFFER *
-        EXPERT_DIM_0), the shape sop_gate_test also fetches.
-        """
-        from .abi import EXPERT_DIM_0, N_TOKEN_BUFFER
-
+    def fetch(self, request_id: int, n_expect: int, timeout_ms: int = 120000):
+        """Block for exactly one active terminal result rectangle."""
         self._require_open()
-        if n_expect is None:
-            n_expect = self.abi[N_TOKEN_BUFFER] * self.abi[EXPERT_DIM_0]
         out = (ctypes.c_float * n_expect)()
+        out_rows = ctypes.c_uint32()
+        out_cols = ctypes.c_uint32()
         got = self._lib.tapid_fetch(self._handle, request_id, timeout_ms,
-                                    out, n_expect)
+                                    out, n_expect,
+                                    ctypes.byref(out_rows), ctypes.byref(out_cols))
         if got < 0:
             raise TapidError(self.abi.last_error())
         if got > n_expect:
@@ -180,7 +174,7 @@ class Session:
                 f"the fetch is one-shot, so the entry is now gone — size from "
                 f"abi[N_TOKEN_BUFFER] * abi[EXPERT_DIM_0] up front"
             )
-        return list(out[:got])
+        return list(out[:got]), out_rows.value, out_cols.value
 
     # ---- introspection ----
 

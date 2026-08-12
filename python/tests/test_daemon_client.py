@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from tapid import ConfigField, DaemonClient  # noqa: E402
 
 SOCKET = os.environ.get("TAPID_SOCKET", "/tmp/tapid.sock")
-# EXPERT_DIM_0 = 8192 in config.cuh; a full token batch is 8192*8192 floats.
+# EXPERT_DIM_0 = 8192 in config.cuh; this live test uses 15 active rows.
 EXPERT_DIM_0 = int(os.environ.get("TAPID_EXPERT_DIM_0", "8192"))
 
 
@@ -39,12 +39,18 @@ def main() -> int:
         print("PASS update_config round-trip")
 
         # Submit + fetch a full token batch (expert 1), matching the C++ E2E shape.
-        n = EXPERT_DIM_0 * EXPERT_DIM_0
+        rows = 15
+        cols = EXPERT_DIM_0
+        n = rows * cols
         req_id = 0x49500002
         print(f"submitting {n} floats (this is ~{n*4/1e6:.0f} MB)...")
-        client.submit(request_id=req_id, data=[1.0] * n, expert_hint=1)
+        client.submit(request_id=req_id, data=[1.0] * n,
+                      rows=rows, cols=cols, expert_hint=1)
         try:
-            result = client.fetch(req_id, timeout_ms=15000)
+            result, out_rows, out_cols = client.fetch(req_id, timeout_ms=15000)
+            if (out_rows, out_cols) != (rows, cols):
+                raise RuntimeError(
+                    f"shape changed unexpectedly: {(out_rows, out_cols)}")
             print(f"PASS submit+fetch: got {len(result)} floats, first={result[0]:.3f}")
         except TimeoutError as e:
             print(f"FAIL submit+fetch: {e}")

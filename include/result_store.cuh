@@ -9,30 +9,56 @@
 
 #include "buffer_types.cuh"   // TokenId (issue #29 terminal sidecar witness)
 
+// A completed runtime-active tensor. The payload is tightly packed in row-major
+// order; rows and cols are part of the value, so no result API can silently
+// reconstruct active extents from compile-time allocation caps.
+struct TensorResult {
+    bool               ok = false;
+    std::vector<float> payload;
+    uint32_t           rows = 0u;
+    uint32_t           cols = 0u;
+
+    bool empty() const { return payload.empty(); }
+    size_t size() const { return payload.size(); }
+    float* data() { return payload.data(); }
+    const float* data() const { return payload.data(); }
+    float& operator[](size_t i) { return payload[i]; }
+    const float& operator[](size_t i) const { return payload[i]; }
+    std::vector<float>::iterator begin() { return payload.begin(); }
+    std::vector<float>::iterator end() { return payload.end(); }
+    std::vector<float>::const_iterator begin() const { return payload.begin(); }
+    std::vector<float>::const_iterator end() const { return payload.end(); }
+};
+
 // Thread-safe store for completed inference results, keyed by caller-assigned request_id.
 // MoveOut thread calls Put(); caller thread calls Fetch().
 // Each result is consumed once — Fetch removes the entry on success.
 class ResultStore {
 public:
     void Put(uint64_t request_id, std::vector<float> result,
+             uint32_t rows, uint32_t cols,
              std::vector<TokenId> token_ids = {});
 
     // Blocks until request_id is ready or timeout elapses.
-    // Returns empty vector on timeout.
-    std::vector<float> Fetch(uint64_t request_id,
-                             std::chrono::milliseconds timeout);
+    // On timeout returns {ok=false, empty payload, 0, 0}.
+    TensorResult Fetch(uint64_t request_id,
+                       std::chrono::milliseconds timeout);
 
     // Step 4.5 (issue #29): two-witness identity oracle — fetch payload AND the
     // terminal TokenId sidecar in one shot. One-shot semantics unchanged.
     bool FetchWithTokenIds(uint64_t request_id,
                            std::chrono::milliseconds timeout,
                            std::vector<float>& payload,
-                           std::vector<TokenId>& token_ids);
+                           std::vector<TokenId>& token_ids,
+                           uint32_t& rows,
+                           uint32_t& cols);
 
 private:
     struct Entry {
         std::vector<float>   payload;
-        std::vector<TokenId> token_ids;   // may be empty on legacy paths
+        std::vector<TokenId> token_ids;   // empty when no identity witness was requested
+        uint32_t             rows;
+        uint32_t             cols;
     };
     std::mutex              mu_;
     std::condition_variable cv_;

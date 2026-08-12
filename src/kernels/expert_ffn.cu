@@ -63,19 +63,22 @@ __device__ bool GateUpSwiGLUBody(tapid::TileCtx& ctx)
     if (!FfnDTypeSupported(ctx)) return false;
 
     if (ctx.in_dtype == DType::F32 && ctx.wt_dtype == DType::F32) {
-        GateUpSwiGLUTileT<float, float, float>(
+        GateUpSwiGLUTileStridedT<float, float, float>(
             ctx.in_as<float>(0), ctx.wt_as<float>(0), ctx.wt_as<float>(1), ctx.out_as<float>(),
-            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N,
+            ctx.in_stride, ctx.out_stride, ctx.weight_stride, ctx.tl);
     } else if (ctx.in_dtype == DType::F32) {          // BF16 weights, FP32 activations
-        GateUpSwiGLUTileT<float, __nv_bfloat16, float>(
+        GateUpSwiGLUTileStridedT<float, __nv_bfloat16, float>(
             ctx.in_as<float>(0), ctx.wt_as<__nv_bfloat16>(0), ctx.wt_as<__nv_bfloat16>(1),
             ctx.out_as<float>(),
-            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N,
+            ctx.in_stride, ctx.out_stride, ctx.weight_stride, ctx.tl);
     } else {                                          // all BF16
-        GateUpSwiGLUTileT<__nv_bfloat16, __nv_bfloat16, __nv_bfloat16>(
+        GateUpSwiGLUTileStridedT<__nv_bfloat16, __nv_bfloat16, __nv_bfloat16>(
             ctx.in_as<__nv_bfloat16>(0), ctx.wt_as<__nv_bfloat16>(0),
             ctx.wt_as<__nv_bfloat16>(1), ctx.out_as<__nv_bfloat16>(),
-            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N,
+            ctx.in_stride, ctx.out_stride, ctx.weight_stride, ctx.tl);
     }
     return true;
 }
@@ -89,18 +92,21 @@ __device__ bool DownBody(tapid::TileCtx& ctx)
     if (!FfnDTypeSupported(ctx)) return false;
 
     if (ctx.in_dtype == DType::F32 && ctx.wt_dtype == DType::F32) {
-        DownTileT<float, float, float>(
+        DownTileStridedT<float, float, float>(
             ctx.in_as<float>(0), ctx.wt_as<float>(0), ctx.out_as<float>(),
-            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N,
+            ctx.in_stride, ctx.out_stride, ctx.weight_stride, ctx.tl);
     } else if (ctx.in_dtype == DType::F32) {
-        DownTileT<float, __nv_bfloat16, float>(
+        DownTileStridedT<float, __nv_bfloat16, float>(
             ctx.in_as<float>(0), ctx.wt_as<__nv_bfloat16>(0), ctx.out_as<float>(),
-            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N,
+            ctx.in_stride, ctx.out_stride, ctx.weight_stride, ctx.tl);
     } else {
-        DownTileT<__nv_bfloat16, __nv_bfloat16, __nv_bfloat16>(
+        DownTileStridedT<__nv_bfloat16, __nv_bfloat16, __nv_bfloat16>(
             ctx.in_as<__nv_bfloat16>(0), ctx.wt_as<__nv_bfloat16>(0),
             ctx.out_as<__nv_bfloat16>(),
-            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N, ctx.tl);
+            ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end, ctx.K, ctx.N,
+            ctx.in_stride, ctx.out_stride, ctx.weight_stride, ctx.tl);
     }
     return true;
 }

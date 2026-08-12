@@ -143,11 +143,13 @@ def pack_elements(data, code: int) -> bytes:
     raise ValueError(f"no packer for dtype code {code}")
 
 
-def pack_submit_typed(request_id: int, expert_hint: int, data, dtype) -> bytes:
-    """SUBMIT_TOKEN_TYPED payload: 24-byte header + n_elems * element_size bytes."""
+def pack_submit_typed(request_id: int, rows: int, cols: int,
+                      expert_hint: int, data, dtype) -> bytes:
+    """SUBMIT_TOKEN_TYPED payload: explicit shape + typed element bytes."""
     code = dtype_code(dtype)
     esz = dtype_bytes(code)
     body = pack_elements(data, code)
     if len(body) != len(data) * esz:
         raise AssertionError("packed length disagrees with element_size")
-    return struct.pack("=QIIII", request_id, expert_hint, len(data), code, esz) + body
+    return struct.pack("=QIIIIII", request_id, rows, cols, expert_hint,
+                       len(data), code, esz) + body

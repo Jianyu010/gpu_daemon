@@ -219,18 +219,30 @@ int main(int argc, char** argv)
 
     // ---- feed / gather ----
     constexpr size_t kRowElems = EXPERT_DIM_0;
-    constexpr size_t kResultElems = N_TOKEN_BUFFER * EXPERT_DIM_0;
     constexpr uint32_t kExpertHint = 1u;
     std::vector<float> in(kRowElems, TEST_INPUT_VALUE);
-    tapid::InputBatch batch{in.data(), in.size(), kExpertHint, /*n_rows=*/1u};
+
+    tapid::InputBatch zero_rows{
+        in.data(), in.size(), /*rows=*/0u, /*cols=*/(uint32_t)kRowElems, kExpertHint};
+    tapid::InputBatch zero_cols{
+        in.data(), in.size(), /*rows=*/1u, /*cols=*/0u, kExpertHint};
+    tapid::InputBatch mismatched{
+        in.data(), in.size() - 1u, /*rows=*/1u, /*cols=*/(uint32_t)kRowElems, kExpertHint};
+    report("R5 feed rejects zero rows", !rt.feed(zero_rows).valid);
+    report("R5 feed rejects zero cols", !rt.feed(zero_cols).valid);
+    report("R5 feed rejects rows*cols != n_elements", !rt.feed(mismatched).valid);
+
+    tapid::InputBatch batch{
+        in.data(), in.size(), /*rows=*/1u, /*cols=*/(uint32_t)kRowElems, kExpertHint};
     tapid::RequestHandle h = rt.feed(batch);
     report("R5 feed returns valid handle", h.valid);
 
     tapid::OutputBatch out = rt.gather(h, std::chrono::milliseconds(30000));
     report("R5 gather ok (no timeout)", out.ok);
-    report("R5 gather payload non-empty", !out.payload.empty());
+    report("R5 gather carries the active output shape",
+           out.rows == 1u && out.cols == (uint32_t)kRowElems);
     const float expected = TEST_INPUT_VALUE + (float)(kRepeatedLayers + 1u) * (float)kExpertHint;
-    bool exact = out.ok && out.payload.size() == kResultElems;
+    bool exact = out.ok && out.payload.size() == kRowElems;
     for (size_t i = 0; exact && i < kRowElems; i++) {
         if (std::fabs(out.payload[i] - expected) >= FLOAT_CMP_EPSILON) {
             std::printf("    out[%zu]=%f expected %f\n", i, out.payload[i], expected);
@@ -238,6 +250,62 @@ int main(int argc, char** argv)
         }
     }
     report("R5 pipeline exact first-row oracle: repeated TestA + terminal TestA", exact);
+
+    // Issue #91 regression: exercise the original 15x8192 active rectangle for
+    // more than one terminal-ring revolution. The allocation pitch/caps stay
+    // compile-time; every request stamps and returns only its active rectangle.
+    constexpr uint32_t kIssueRows = (uint32_t)N_TOKEN_BUFFER;
+    constexpr uint32_t kIssueCols = (uint32_t)EXPERT_DIM_0;
+    constexpr uint32_t kRingRounds = (uint32_t)N_TOKEN_BUFFER + 2u;
+    std::vector<float> issue_input((size_t)kIssueRows * kIssueCols);
+    for (uint32_t r = 0; r < kIssueRows; r++) {
+        for (uint32_t c = 0; c < kIssueCols; c++) {
+            issue_input[(size_t)r * kIssueCols + c] =
+                0.25f + (float)r * 0.5f + (float)(c % 29u) * 0.03125f;
+        }
+    }
+    bool ring_ok = true;
+    for (uint32_t round = 0; round < kRingRounds && ring_ok; round++) {
+        tapid::InputBatch issue_batch{issue_input.data(), issue_input.size(),
+                                      kIssueRows, kIssueCols, kExpertHint};
+        tapid::RequestHandle issue_h = rt.feed(issue_batch);
+        tapid::OutputBatch issue_out =
+            rt.gather(issue_h, std::chrono::milliseconds(30000));
+        ring_ok = issue_h.valid && issue_out.ok &&
+                  issue_out.rows == kIssueRows && issue_out.cols == kIssueCols &&
+                  issue_out.payload.size() == issue_input.size();
+        for (size_t i = 0; ring_ok && i < issue_input.size(); i++) {
+            ring_ok = std::fabs(issue_out.payload[i] -
+                                (issue_input[i] +
+                                 (float)(kRepeatedLayers + 1u) * (float)kExpertHint)) <
+                      FLOAT_CMP_EPSILON;
+        }
+    }
+    report("R5 issue #91: 15x8192 survives a complete terminal-ring wrap", ring_ok);
+
+    // A shape that matches neither a cap nor the default 128x128 tile proves
+    // that partial rows, columns, tiles, and worker-loop remainders agree.
+    constexpr uint32_t kRaggedRows = 7u;
+    constexpr uint32_t kRaggedCols = 133u;
+    std::vector<float> ragged_input((size_t)kRaggedRows * kRaggedCols);
+    for (size_t i = 0; i < ragged_input.size(); i++) {
+        ragged_input[i] = -1.0f + (float)(i % 41u) * 0.0625f;
+    }
+    tapid::InputBatch ragged_batch{ragged_input.data(), ragged_input.size(),
+                                   kRaggedRows, kRaggedCols, kExpertHint};
+    tapid::RequestHandle ragged_h = rt.feed(ragged_batch);
+    tapid::OutputBatch ragged_out =
+        rt.gather(ragged_h, std::chrono::milliseconds(30000));
+    bool ragged_ok = ragged_h.valid && ragged_out.ok &&
+                     ragged_out.rows == kRaggedRows && ragged_out.cols == kRaggedCols &&
+                     ragged_out.payload.size() == ragged_input.size();
+    for (size_t i = 0; ragged_ok && i < ragged_input.size(); i++) {
+        ragged_ok = std::fabs(ragged_out.payload[i] -
+                              (ragged_input[i] +
+                               (float)(kRepeatedLayers + 1u) * (float)kExpertHint)) <
+                    FLOAT_CMP_EPSILON;
+    }
+    report("R5 ragged 7x133 shape, tile edge, and SIMT remainder are exact", ragged_ok);
 
     // ---- shutdown ----
     scheduler.Shutdown();

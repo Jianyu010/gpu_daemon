@@ -17,6 +17,7 @@
 
 #include "config.cuh"
 #include "buffer_types.cuh"
+#include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
 
 // Worker-descriptor table cap (FuncType id space). Distinct from
@@ -46,6 +47,8 @@ extern __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP]
 // through here (drop-in WorkerOP without a core edit). Tier-1 ops keep the
 // switch — no indirect call on the existing hot path (D4.1).
 extern __device__ tapid::WorkerBodyFn     g_worker_fn_table[MAX_WORKER_OP];
+extern __device__ tapid::TileStrategy     g_tile_strategy_table[MAX_TILE_STRATEGY];
+extern __device__ uint8_t                 g_tile_strategy_available[MAX_TILE_STRATEGY];
 
 // Table lookup, not switch(FuncType). A missing entry is an explicit
 // unavailable result — never a Legacy fallback (DESIGN_step3 failure boundary).
@@ -79,29 +82,42 @@ __device__ inline tapid::WorkerBodyFn WorkerBodyFor(FuncType ft)
     return g_worker_fn_table[id];
 }
 
-// Closed 5a hook-id selection (D3.4): the descriptor's {fetch × fanout} enums
-// SELECT a prebuilt tile-strategy hook by id. The id table is the closed
-// instantiation of the 5b registered-callback contract — promotion to a
-// callback table changes this mapping's storage, not the driver loop.
-__host__ __device__ inline TileHookId SelectTileHook(FetchRule fetch, FanoutRule fanout)
+struct TileStrategyLookup {
+    tapid::TileStrategy strategy;
+    bool available;
+};
+
+__device__ inline TileStrategyLookup TileStrategyFor(DirectiveType directive)
+{
+    const uint16_t id = (uint16_t)directive;
+    if (id >= (uint16_t)MAX_TILE_STRATEGY ||
+        g_tile_strategy_available[id] == 0u) {
+        return TileStrategyLookup{tapid::TileStrategy{}, false};
+    }
+    return TileStrategyLookup{g_tile_strategy_table[id], true};
+}
+
+// Topology support is independent of tiling. Fetch/fanout controls block
+// movement; StageDirective.directive selects the registered tiling strategy.
+__host__ __device__ inline bool SopTopologySupported(FetchRule fetch, FanoutRule fanout)
 {
     if (fetch == FetchRule::Single && fanout == FanoutRule::SingleSink) {
-        return TileHookId::Single2D;
+        return true;
     }
     if (fetch == FetchRule::Single && fanout == FanoutRule::BulkByDevice) {
-        return TileHookId::BulkByDevice2D;
+        return true;
     }
     if (fetch == FetchRule::GatherByKeyWindow && fanout == FanoutRule::SingleSink) {
-        return TileHookId::GatherByKeyWindow2D;
+        return true;
     }
     // 5a substrate pull-forward (2026-07-07): Single + LocalScatter is the local per-key
     // scatter path (receiver-side regroup into a local slab; FencedPeerStore store+fence
     // pattern). Cross-device BulkByDevice dispatch + GatherByKeyWindow+LocalScatter (mixed)
     // remain explicit unavailable until their 5b clients land.
     if (fetch == FetchRule::Single && fanout == FanoutRule::LocalScatter) {
-        return TileHookId::LocalScatter2D;
+        return true;
     }
-    return TileHookId::Unavailable;
+    return false;
 }
 
 // Load-time work-slab demand of one program step, from the node kind's DECLARED

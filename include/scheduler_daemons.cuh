@@ -15,18 +15,6 @@
 #include "auxiliary.cuh"
 #include "device_config.cuh"
 
-// Pure-computation helpers — take only local/mathematical args, no device-state
-__device__ bool JobDecoder(uint32_t n_row, uint32_t n_col, uint32_t tile_col_dim, uint32_t tile_row_dim,
-    uint32_t tile_idx, Tile& tile, const uint32_t n_tiles);
-
-// Step 3 — closed 5a tile-strategy hook dispatch (hook id selected from the SOP
-// descriptor via SelectTileHook; DESIGN_step3 §9B / D3.4). BatchContext pins the
-// A0 hook ABI for the 5b data-dependent hooks; Single2D ignores it.
-__device__ uint32_t SopComputeTotalTile(TileHookId hook, const BatchContext* batch_ctx,
-    uint32_t n_row, uint32_t n_col);
-__device__ bool SopJobDecoder(TileHookId hook, const BatchContext* batch_ctx,
-    uint32_t n_row, uint32_t n_col, uint32_t tile_idx, uint32_t n_tiles, Tile& tile);
-
 // Step 3 — SOP ping-pong scratch lifetime over the bound ReservedSet (issue half /
 // SBW completion half). Never touches the global work-pool ring.
 __device__ bool ClaimScratchFromReserved(ScoreBoard* sb, DataBlock* source, DataBlock* sink,

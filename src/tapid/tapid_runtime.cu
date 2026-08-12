@@ -37,6 +37,7 @@ const char* PlaneName(Plane p)
         case Plane::GrantOp:       return "GrantOp";
         case Plane::CoordProtocol: return "CoordProtocol";
         case Plane::HostSignal:    return "HostSignal";
+        case Plane::TileStrategy:  return "TileStrategy";
     }
     return "?";
 }
@@ -285,8 +286,16 @@ TapidConfigDump TapidRuntime::dump_config() const
 
 RequestHandle TapidRuntime::feed(const InputBatch& batch)
 {
+    const TensorShapeStatus shape = ValidateTensorShape(
+        batch.data, batch.n_elements, batch.rows, batch.cols);
+    if (shape != TensorShapeStatus::Ok) return RequestHandle{0u, false};
+
     const uint64_t rid = next_request_id_++;
-    sched_.SubmitToken(rid, batch.data, batch.n_elements, batch.expert_hint, batch.n_rows);
+    if (sched_.SubmitToken(rid, batch.data, batch.n_elements,
+                           batch.rows, batch.cols, batch.expert_hint) !=
+        TensorShapeStatus::Ok) {
+        return RequestHandle{0u, false};
+    }
     runtime_ready_ = true;   // feed implies the scheduler is launched
     return RequestHandle{rid, true};
 }
@@ -296,7 +305,9 @@ OutputBatch TapidRuntime::gather(RequestHandle handle, std::chrono::milliseconds
     OutputBatch out{};
     out.ok = false;
     if (!handle.valid) return out;
-    out.ok = sched_.FetchResultWithTokenIds(handle.request_id, out.payload, out.token_ids, timeout);
+    out.ok = sched_.FetchResultWithTokenIds(handle.request_id, out.payload,
+                                            out.token_ids, out.rows, out.cols,
+                                            timeout);
     return out;
 }
 

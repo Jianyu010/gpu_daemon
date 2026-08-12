@@ -220,9 +220,13 @@ struct TileCtx {
 using WorkerBodyFn = bool (*)(TileCtx&);
 
 enum class KernelDimRule : uint8_t {
-    LegacySquare = 0,
-    Identity = 1,
-    GemmLike = 2,
+    Identity = 0,
+    GemmLike = 1,
+};
+
+enum class WeightLayoutRule : uint8_t {
+    StagePacked = 0,
+    ExpertMatrix = 1,
 };
 
 struct KernelExtent {
@@ -241,6 +245,7 @@ struct KernelDescriptor {
     uint8_t n_weights;
     StageDependency produces_dep;
     KernelDimRule dim_rule;
+    WeightLayoutRule weight_layout;
 };
 
 __host__ __device__ inline KernelExtent ApplyDimRule(
@@ -262,14 +267,34 @@ __host__ __device__ inline KernelExtent ApplyDimRule(
             e.cols = param_n;
             e.inner_K = param_k;
             break;
-        case KernelDimRule::LegacySquare:
         default:
-            e.rows = (M != 0u) ? M : (uint32_t)N_ROWS_BUFFER;
-            e.cols = (uint32_t)EXPERT_DIM_1;
-            e.inner_K = (K_in != 0u) ? K_in : (uint32_t)EXPERT_DIM_0;
+            e.rows = param_rows;
+            e.cols = param_k;
+            e.inner_K = param_k;
             break;
     }
     return e;
+}
+
+// Active extents are runtime values, but they must fit the compile-time storage
+// envelope and describe an operation that can read the preceding stage safely.
+// The current WorkerOP ABI is row preserving; a future row-expanding operation
+// needs an explicit dimension rule instead of silently reading beyond its input.
+__host__ __device__ inline bool StageExtentFits(
+    const KernelDescriptor& desc, const KernelExtent& e,
+    uint32_t input_rows, uint32_t input_cols,
+    uint32_t output_row_cap, uint32_t output_col_cap)
+{
+    if (e.rows == 0u || e.cols == 0u || e.inner_K == 0u) return false;
+    if (e.rows != input_rows || e.inner_K > input_cols) return false;
+    if (e.rows > output_row_cap || e.cols > output_col_cap) return false;
+    if (e.cols > 0xFFFFu) return false;  // Job::active_cols ABI
+    if (desc.weight_layout == WeightLayoutRule::ExpertMatrix &&
+        (e.inner_K > (uint32_t)EXPERT_DIM_0 ||
+         e.cols > (uint32_t)EXPERT_DIM_1)) {
+        return false;
+    }
+    return true;
 }
 
 }  // namespace tapid
@@ -277,11 +302,12 @@ __host__ __device__ inline KernelExtent ApplyDimRule(
 // Core-owned wrapper half, pre-body: materialize the body's view from the
 // pre-stamped Job. Runs in the worker, same threads, immediately before the
 // body call — the wrapper is resolution + publication, not a separate
-// payload-movement phase. Descriptor rules derive runtime K/N and physical
-// strides; bodies see only TileCtx.
+// payload-movement phase. Runtime layout is copied verbatim from Job; descriptor
+// rules were already applied once by JobIssuer while stamping the job.
 __device__ inline tapid::TileCtx BuildTileCtx(
     const Job& j, const ThreadLayout& t, const tapid::KernelDescriptor* desc = nullptr)
 {
+    (void)desc;
     tapid::TileCtx ctx;
     ctx.row_beg    = j.output_row_beg;
     ctx.row_end    = j.output_row_end;
@@ -292,20 +318,11 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     if (j.sb != nullptr && j.stage_idx < j.sb->n_stages) {
         params = j.sb->stage_snapshot[j.stage_idx].params;
     }
-    const tapid::KernelDescriptor fallback_desc{
-        1u, j.n_wt, StageDependency::TileLocal, tapid::KernelDimRule::LegacySquare};
-    const tapid::KernelDescriptor& d = (desc != nullptr) ? *desc : fallback_desc;
-    const uint32_t rows = (j.sb != nullptr && j.sb->output != nullptr)
-                              ? j.sb->output->token_row_n
-                              : j.output_row_end;
-    const uint32_t k_in = (params.gemm.tile_k != 0u) ? params.gemm.tile_k : (uint32_t)EXPERT_DIM_0;
-    const tapid::KernelExtent ext = tapid::ApplyDimRule(d, params, rows, k_in);
-
-    ctx.K = ext.inner_K;
-    ctx.N = ext.cols;
-    ctx.out_stride = ext.cols;
-    ctx.in_stride  = ext.inner_K;
-    ctx.weight_stride = ext.cols;
+    ctx.K = j.inner_dim;
+    ctx.N = j.active_cols;
+    ctx.out_stride = j.output_stride;
+    ctx.in_stride  = j.input_stride;
+    ctx.weight_stride = j.weight_stride;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++)  ctx.in_[i] = j.in[i];
     for (uint32_t i = 0; i < MAX_JOB_WEIGHTS; i++) ctx.wt_[i] = j.wt[i];
     // Issue #71 step 4: the tags now come from the Job, which JobDecoder stamped from the
@@ -327,13 +344,12 @@ __device__ inline tapid::TileCtx BuildTileCtx(
         ctx.route_in[i] = (in_blk != nullptr) ? in_blk->dest_route : nullptr;
         ctx.token_in_[i] = (in_blk != nullptr) ? in_blk->token_id : nullptr;   // #38
     }
-    if (ctx.in_[0] == nullptr) ctx.in_[0] = j.input;   // legacy single-input alias
     ctx.out_        = j.output;
     ctx.route_out   = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->dest_route : nullptr;
     ctx.token_out_  = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->token_id : nullptr;
     ctx.valid       = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->valid : nullptr;
-    ctx.n_in        = (j.n_in > 0u) ? j.n_in : 1u;
-    ctx.n_wt        = (j.n_wt > 0u) ? j.n_wt : d.n_weights;
+    ctx.n_in        = j.n_in;
+    ctx.n_wt        = j.n_wt;
     ctx.transpose_b = j.transpose_b;
     ctx.stage_idx   = j.stage_idx;
     ctx.device_id   = d_config.self_device_id;
