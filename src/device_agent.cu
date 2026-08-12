@@ -189,7 +189,7 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     //     d_jq_, d_wsb_, d_expMapLocal_, d_stopFlag_
     // );
 
-    dim3 worker_block(16, 16);
+    dim3 worker_block(WORKER_BLOCK_X, WORKER_BLOCK_Y);
     // Block layout: 0=JobIssuer, 1=ScoreBoardWatcher,
     //               2=CoordRequester, 3=CoordRequestTracker,
     //               4=CoordProvider,  5=CoordGrantTracker,
@@ -538,8 +538,8 @@ bool DeviceAgent::DeviceMemAlloc()
         h_tib_[i]->slot_epoch         = 0;
         h_tib_[i]->epoch_id           = -1;
         h_tib_[i]->expert_id          = (uint32_t)N_LOCAL_EXPERT_PER_DEVICE + 1;
-        h_tib_[i]->token_col_n        = (uint32_t)EXPERT_DIM_1;
-        h_tib_[i]->token_row_n        = (uint32_t)EXPERT_DIM_0;
+        h_tib_[i]->token_col_n        = 0;
+        h_tib_[i]->token_row_n        = 0;
         h_tib_[i]->recv_src_device    = 0xFFFFFFFFu;   // memset(0) above; not a recv-ring slot
         h_tib_[i]->status.store(B_CLEANED, cuda::memory_order_release);
     }
@@ -725,12 +725,10 @@ bool DeviceAgent::DeviceMemAlloc()
     h_pipeline_->stages[0].func = FuncType::MatrixSum;
     h_pipeline_->stages[0].directive = DirectiveType::Standard2D;
     h_pipeline_->stages[0].dep = StageDependency::TileLocal;
-    h_pipeline_->stages[0].params.gemm = {
-        (uint32_t)ROW_DIM_PER_BLOCK,
-        (uint32_t)COL_DIM_PER_BLOCK,
-        (uint32_t)ROW_DIM_PER_BLOCK,
-        1u
-    };
+    // Zero logical extents mean "preserve the admitted active rectangle" for
+    // the Identity MatrixSum descriptor. Tiling comes from Standard2D; it is
+    // not encoded in these model-shape parameters.
+    h_pipeline_->stages[0].params.gemm = {0u, 0u, 0u, 1u};
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_pipeline_, (void*)h_pipeline_, 0));
     printf("[DeviceMemAlloc] PipelineDescriptor set\n");
 

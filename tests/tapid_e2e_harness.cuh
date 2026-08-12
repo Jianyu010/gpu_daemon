@@ -199,7 +199,8 @@ inline bool expect_close(const std::vector<float>& got, const std::vector<float>
 inline void submit_plan(HostScheduler& rt, const BatchPlan& p, uint32_t expert_hint = 1u) {
     for (const SeqSpec& s : p.seqs) {
         std::vector<float> m = make_seq_matrix(p, s);
-        rt.SubmitToken(s.seq_id, m.data(), m.size(), expert_hint, s.n_rows);
+        rt.SubmitToken(s.seq_id, m.data(), m.size(), s.n_rows, p.n_cols,
+                       expert_hint);
     }
 }
 
@@ -210,8 +211,8 @@ inline bool fetch_and_check_reverse(const char* name, HostScheduler& rt,
                                     std::chrono::milliseconds timeout) {
     bool ok = true;
     for (auto it = p.seqs.rbegin(); it != p.seqs.rend(); ++it) {
-        std::vector<float> got = rt.FetchResult(it->seq_id, timeout);
-        ok = expect_exact_rows(name, got, p, *it, stage_idxs) && ok;
+        TensorResult got = rt.FetchResult(it->seq_id, timeout);
+        ok = expect_exact_rows(name, got.payload, p, *it, stage_idxs) && ok;
     }
     return ok;
 }
@@ -228,12 +229,16 @@ inline FetchCheckResult fetch_and_check_reverse_with_token_ids(
     for (auto it = p.seqs.rbegin(); it != p.seqs.rend(); ++it) {
         std::vector<float> got;
         std::vector<TokenId> ids;
-        const bool fetched = rt.FetchResultWithTokenIds(it->seq_id, got, ids, timeout);
+        uint32_t rows = 0;
+        uint32_t cols = 0;
+        const bool fetched = rt.FetchResultWithTokenIds(
+            it->seq_id, got, ids, rows, cols, timeout);
         if (!fetched) {
             std::printf("    (%s: seq %llu no result / timeout)\n",
                         name, (unsigned long long)it->seq_id);
         }
-        out.payload_ok = (fetched && expect_exact_rows(name, got, p, *it, stage_idxs)) &&
+        out.payload_ok = (fetched && rows == it->n_rows && cols == p.n_cols &&
+                          expect_exact_rows(name, got, p, *it, stage_idxs)) &&
                          out.payload_ok;
         out.token_ids_ok = (fetched && expect_token_ids(name, ids, *it)) && out.token_ids_ok;
     }

@@ -25,6 +25,8 @@ __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];
 __device__ tapid::KernelDescriptor g_worker_desc_table[MAX_WORKER_OP];
 __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP];
 __device__ tapid::WorkerBodyFn     g_worker_fn_table[MAX_WORKER_OP];
+__device__ tapid::TileStrategy     g_tile_strategy_table[MAX_TILE_STRATEGY];
+__device__ uint8_t                 g_tile_strategy_available[MAX_TILE_STRATEGY];
 
 __device__ CoordTrigger  g_coord_triggers[MAX_CONDITION_TYPE];
 __device__ RequestOP     g_request_ops[MAX_COORD_TYPE];
@@ -39,6 +41,38 @@ __device__ CoordTriggerControl g_coord_trigger_control;
 // the host, driving ActionMonitor; the device needs its own availability mirror so EmitHostSignal
 // can reject an unregistered signal id explicitly instead of publishing a cell nobody handles).
 __device__ uint8_t       g_host_signal_available[MAX_HOST_SIGNAL];
+
+namespace {
+
+__device__ bool Standard2DPlan(const tapid::TileStrategyInput& input,
+                               tapid::StageTilePlan& out)
+{
+    const uint32_t tile_cols =
+        (input.stage != nullptr && input.stage->func == FuncType::Softmax)
+            ? input.cols
+            : (uint32_t)COL_DIM_PER_BLOCK;
+    out = tapid::PlanRect2D(input.rows, input.cols,
+                            (uint32_t)ROW_DIM_PER_BLOCK,
+                            tile_cols);
+    return out.job_count != 0u;
+}
+
+__device__ bool Standard2DDecode(const tapid::TileStrategyInput& input,
+                                 const tapid::StageTilePlan& plan,
+                                 uint32_t tile_idx,
+                                 tapid::DecodedTile& out)
+{
+    return tapid::DecodeRect2D(input.rows, input.cols,
+                               plan.tile_rows, plan.tile_cols,
+                               plan, tile_idx, &out) &&
+           tapid::ResolveRectDependencies(input.previous_plan,
+                                           input.previous_stage, &out);
+}
+
+}  // namespace
+
+REGISTER_TILE_STRATEGY(standard_2d, DirectiveType::Standard2D,
+                       Standard2DPlan, Standard2DDecode);
 
 namespace tapid {
 
@@ -175,6 +209,7 @@ bool InitRegistries()
     // Host-side staging so each plane uploads in one memcpy per entry.
     static bool seen_sop[MAX_BLOCK_CLASS];
     static bool seen_wop[MAX_WORKER_OP];
+    static bool seen_tile[MAX_TILE_STRATEGY];
     static bool seen_ctrigger[MAX_CONDITION_TYPE];
     static bool seen_req[MAX_COORD_TYPE];
     static bool seen_grant[MAX_COORD_TYPE];
@@ -185,6 +220,7 @@ bool InitRegistries()
     static CoordLifecycle proto_lifecycle[MAX_COORD_TYPE];
     memset(seen_sop, 0, sizeof(seen_sop));
     memset(seen_wop, 0, sizeof(seen_wop));
+    memset(seen_tile, 0, sizeof(seen_tile));
     memset(seen_ctrigger, 0, sizeof(seen_ctrigger));
     memset(seen_req, 0, sizeof(seen_req));
     memset(seen_grant, 0, sizeof(seen_grant));
@@ -259,6 +295,34 @@ bool InitRegistries()
                     }
                 }
             }
+        } else if (r.plane == Plane::TileStrategy) {
+            if (r.id >= (uint16_t)MAX_TILE_STRATEGY || seen_tile[r.id] ||
+                r.payload_bytes != sizeof(TileStrategy) ||
+                r.fetch_dev_fn == nullptr) {
+                printf("[tapid] REGISTER_TILE_STRATEGY %s: invalid id/duplicate/payload\n",
+                       r.name);
+                return false;
+            }
+            TileStrategy entry{};
+            if (!r.fetch_dev_fn(&entry, sizeof(entry)) ||
+                entry.plan == nullptr || entry.decode == nullptr) {
+                printf("[tapid] REGISTER_TILE_STRATEGY %s: device hooks unavailable\n",
+                       r.name);
+                return false;
+            }
+            uint8_t one = 1u;
+            cudaError_t e = cudaMemcpyToSymbol(
+                g_tile_strategy_table, &entry, sizeof(entry),
+                (size_t)r.id * sizeof(entry));
+            cudaError_t e2 = cudaMemcpyToSymbol(
+                g_tile_strategy_available, &one, sizeof(one),
+                (size_t)r.id * sizeof(one));
+            if (e != cudaSuccess || e2 != cudaSuccess) {
+                printf("[tapid] REGISTER_TILE_STRATEGY %s: device upload failed\n",
+                       r.name);
+                return false;
+            }
+            seen_tile[r.id] = true;
         } else if (r.plane == Plane::CoordTrigger) {
             if (r.id >= (uint16_t)MAX_CONDITION_TYPE || seen_ctrigger[r.id] ||
                 r.payload_bytes != sizeof(CoordTrigger)) {

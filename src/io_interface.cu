@@ -27,32 +27,36 @@
 // ============================================================
 
 void ResultStore::Put(uint64_t request_id, std::vector<float> result,
+                      uint32_t rows, uint32_t cols,
                       std::vector<TokenId> token_ids)
 {
     {
         std::lock_guard<std::mutex> lk(mu_);
-        store_[request_id] = Entry{std::move(result), std::move(token_ids)};
+        store_[request_id] = Entry{
+            std::move(result), std::move(token_ids), rows, cols};
     }
     cv_.notify_all();
 }
 
-std::vector<float> ResultStore::Fetch(uint64_t request_id,
-                                      std::chrono::milliseconds timeout)
+TensorResult ResultStore::Fetch(uint64_t request_id,
+                                std::chrono::milliseconds timeout)
 {
     std::unique_lock<std::mutex> lk(mu_);
     bool ok = cv_.wait_for(lk, timeout, [&] {
         return store_.count(request_id) != 0;
     });
     if (!ok) return {};
-    std::vector<float> result = std::move(store_.at(request_id).payload);
+    Entry e = std::move(store_.at(request_id));
     store_.erase(request_id);
-    return result;
+    return TensorResult{true, std::move(e.payload), e.rows, e.cols};
 }
 
 bool ResultStore::FetchWithTokenIds(uint64_t request_id,
                                     std::chrono::milliseconds timeout,
                                     std::vector<float>& payload,
-                                    std::vector<TokenId>& token_ids)
+                                    std::vector<TokenId>& token_ids,
+                                    uint32_t& rows,
+                                    uint32_t& cols)
 {
     std::unique_lock<std::mutex> lk(mu_);
     bool ok = cv_.wait_for(lk, timeout, [&] {
@@ -63,6 +67,8 @@ bool ResultStore::FetchWithTokenIds(uint64_t request_id,
     store_.erase(request_id);
     payload   = std::move(e.payload);
     token_ids = std::move(e.token_ids);
+    rows      = e.rows;
+    cols      = e.cols;
     return true;
 }
 
@@ -71,7 +77,8 @@ bool ResultStore::FetchWithTokenIds(uint64_t request_id,
 // ============================================================
 
 void DeviceAgent::FeedToken(uint64_t request_id, const float* h_data,
-                            size_t n_elements, uint32_t expert_hint, uint32_t n_rows)
+                            size_t n_elements, uint32_t rows, uint32_t cols,
+                            uint32_t expert_hint)
 {
     std::unique_lock<std::mutex> lock(token_queue_mutex_);
     token_queue_cv_.wait(lock, [this] {
@@ -80,8 +87,9 @@ void DeviceAgent::FeedToken(uint64_t request_id, const float* h_data,
     if (feed_stop_) return;
     token_queue_.push({request_id,
                        std::vector<float>(h_data, h_data + n_elements),
-                       expert_hint,
-                       n_rows});
+                       rows,
+                       cols,
+                       expert_hint});
     token_queue_cv_.notify_one();
 }
 
@@ -177,15 +185,26 @@ void DeviceAgent::DrainTokenQueue()
                 BufferStatus expected = B_CLEANED;
                 if (ti->status.compare_exchange_strong(expected, B_FILLING,   // R7: CAS claim (was load+store)
                         cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
-                    cudaMemcpy(ti->matrix, req.data.data(),
-                               req.data.size() * sizeof(float),
-                               cudaMemcpyHostToDevice);
+                    // Host batches are tightly packed; DataBlock rows use the
+                    // compile-time physical pitch. Preserve that distinction.
+                    const cudaError_t matrix_copy = cudaMemcpy2D(
+                        ti->matrix, (size_t)ti->token_col_cap * sizeof(float),
+                        req.data.data(), (size_t)req.cols * sizeof(float),
+                        (size_t)req.cols * sizeof(float), req.rows,
+                        cudaMemcpyHostToDevice);
+                    if (matrix_copy != cudaSuccess) {
+                        std::fprintf(stderr,
+                                     "[gpu%d] active input copy failed for request %llu: %s\n",
+                                     gpu_, (unsigned long long)req.request_id,
+                                     cudaGetErrorString(matrix_copy));
+                        SubstrateReleaseToCleaned(ti);
+                        discarded = true;
+                        found = true;
+                        break;
+                    }
                     ti->epoch_id    = 0;
-                    // Issue #28: honor the submitted logical row count (variable-size
-                    // sequences); 0 keeps the legacy full-block shape.
-                    ti->token_row_n = (req.n_rows != 0u && req.n_rows <= (uint32_t)EXPERT_DIM_0)
-                                          ? req.n_rows : (uint32_t)EXPERT_DIM_0;
-                    ti->token_col_n = N_TOKEN_BUFFER;
+                    ti->token_row_n = req.rows;
+                    ti->token_col_n = req.cols;
                     ti->expert_id   = req.expert_hint;
                     ti->request_id  = req.request_id;
                     // Step 2: stamp the program entry pc onto the admitted terminal-input block.
@@ -204,8 +223,21 @@ void DeviceAgent::DrainTokenQueue()
                             // the per-sequence re-gather gate unit.
                             stage[r].seq_rows = ti->token_row_n;
                         }
-                        cudaMemcpy(ti->token_id, stage.data(),
-                                   (size_t)ti->token_row_n * sizeof(TokenId), cudaMemcpyHostToDevice);
+                        const cudaError_t token_copy = cudaMemcpy(
+                            ti->token_id, stage.data(),
+                            (size_t)ti->token_row_n * sizeof(TokenId),
+                            cudaMemcpyHostToDevice);
+                        if (token_copy != cudaSuccess) {
+                            std::fprintf(
+                                stderr,
+                                "[gpu%d] token-id input copy failed for request %llu: %s\n",
+                                gpu_, (unsigned long long)req.request_id,
+                                cudaGetErrorString(token_copy));
+                            SubstrateReleaseToCleaned(ti);
+                            discarded = true;
+                            found = true;
+                            break;
+                        }
                     }
                     ti->status.store(B_READY, cuda::memory_order_release);
                     found = true;
@@ -236,25 +268,63 @@ void DeviceAgent::MonitorAndMoveDataToHost()
                 // Issue #29: read the terminal TokenId sidecar FIRST so the single Put
                 // publishes payload + witness atomically (no fetcher wake-up window).
                 std::vector<TokenId> ids;
+                bool token_sidecar_ok = true;
                 if (this_to->token_id != nullptr) {
                     const uint32_t n = std::min(this_to->token_row_n, this_to->n_rows_meta);
                     if (n > 0u) {
                         ids.resize(n);
-                        cudaMemcpy(ids.data(), this_to->token_id, (size_t)n * sizeof(TokenId),
-                                   cudaMemcpyDeviceToHost);
-                        cudaMemset(this_to->token_id, 0, (size_t)n * sizeof(TokenId));
+                        const cudaError_t token_copy = cudaMemcpy(
+                            ids.data(), this_to->token_id,
+                            (size_t)n * sizeof(TokenId), cudaMemcpyDeviceToHost);
+                        if (token_copy != cudaSuccess) {
+                            std::fprintf(
+                                stderr,
+                                "[gpu%d] token-id output copy failed for request %llu: %s\n",
+                                gpu_, (unsigned long long)this_to->request_id,
+                                cudaGetErrorString(token_copy));
+                            token_sidecar_ok = false;
+                            ids.clear();
+                        }
+                        const cudaError_t token_clear = cudaMemset(
+                            this_to->token_id, 0, (size_t)n * sizeof(TokenId));
+                        if (token_clear != cudaSuccess) {
+                            std::fprintf(
+                                stderr,
+                                "[gpu%d] token-id output clear failed for request %llu: %s\n",
+                                gpu_, (unsigned long long)this_to->request_id,
+                                cudaGetErrorString(token_clear));
+                            token_sidecar_ok = false;
+                        }
                     }
                 }
                 // Host results are FP32 (issue #71): the fetch path hands back
                 // std::vector<float>. Checked rather than assumed -- a terminal block
                 // that somehow held BF16 would otherwise be reinterpreted as float
                 // and returned to the client as noise.
-                if (this_to->dtype != DType::F32) {
+                if (!token_sidecar_ok) {
+                    std::fprintf(stderr,
+                                 "[gpu%d] suppressing request %llu after token sidecar failure\n",
+                                 gpu_, (unsigned long long)this_to->request_id);
+                } else if (this_to->dtype != DType::F32) {
                     printf("[gpu%d] terminal-out block holds dtype %u; host results are FP32\n",
                            gpu_, (unsigned)this_to->dtype);
                 } else {
-                    MoveDataToHost(static_cast<float*>(this_to->matrix), BUFFER_SIZE,
-                                   this_to->request_id, std::move(ids));
+                    const TensorShapeStatus shape = ValidateTensorShape(
+                        this_to->matrix,
+                        (size_t)this_to->token_row_n * this_to->token_col_n,
+                        this_to->token_row_n,
+                        this_to->token_col_n);
+                    if (shape != TensorShapeStatus::Ok ||
+                        this_to->token_col_n > this_to->token_col_cap) {
+                        printf("[gpu%d] invalid terminal-out shape rows=%u cols=%u cap=%u\n",
+                               gpu_, this_to->token_row_n, this_to->token_col_n,
+                               this_to->token_col_cap);
+                    } else {
+                        MoveDataToHost(static_cast<float*>(this_to->matrix),
+                                       this_to->request_id,
+                                       this_to->token_row_n, this_to->token_col_n,
+                                       this_to->token_col_cap, std::move(ids));
+                    }
                 }
                 SubstrateReleaseToCleaned(this_to);
             }
@@ -263,17 +333,38 @@ void DeviceAgent::MonitorAndMoveDataToHost()
     }
 }
 
-void DeviceAgent::MoveDataToHost(float* src, size_t buf_size, uint64_t request_id,
+bool DeviceAgent::MoveDataToHost(float* src, uint64_t request_id,
+                                 uint32_t rows, uint32_t cols, uint32_t row_stride,
                                  std::vector<TokenId> token_ids)
 {
-    const size_t n_elements = N_TOKEN_BUFFER * EXPERT_DIM_0;
+    const size_t n_elements = (size_t)rows * cols;
     std::vector<float> result(n_elements);
-    cudaMemcpy(result.data(), src, n_elements * sizeof(float), cudaMemcpyDeviceToHost);
-    cudaMemset(src, 0, buf_size);   // recycle before Put — buffer safe to reuse
+    const cudaError_t copy_status = cudaMemcpy2D(
+        result.data(), (size_t)cols * sizeof(float),
+        src, (size_t)row_stride * sizeof(float),
+        (size_t)cols * sizeof(float), rows, cudaMemcpyDeviceToHost);
+    if (copy_status != cudaSuccess) {
+        std::fprintf(stderr,
+                     "[gpu%d] active output copy failed for request %llu: %s\n",
+                     gpu_, (unsigned long long)request_id,
+                     cudaGetErrorString(copy_status));
+        return false;
+    }
+    const cudaError_t clear_status = cudaMemset2D(
+        src, (size_t)row_stride * sizeof(float), 0,
+        (size_t)cols * sizeof(float), rows);
+    if (clear_status != cudaSuccess) {
+        std::fprintf(stderr,
+                     "[gpu%d] active output clear failed for request %llu: %s\n",
+                     gpu_, (unsigned long long)request_id,
+                     cudaGetErrorString(clear_status));
+    }
 
     if (result_store_) {
-        result_store_->Put(request_id, std::move(result), std::move(token_ids));
+        result_store_->Put(request_id, std::move(result), rows, cols,
+                           std::move(token_ids));
     }
+    return true;
 }
 
 // ============================================================
@@ -324,8 +415,8 @@ void HostScheduler::StartFeederThread()
             feeder_queue_.pop();
             feeder_inflight_ = true;
             lk.unlock();
-            RouteToDevice(req.request_id, req.data.data(), req.data.size(), req.expert_hint,
-                          req.n_rows);
+            RouteToDevice(req.request_id, req.data.data(), req.data.size(),
+                          req.rows, req.cols, req.expert_hint);
             lk.lock();
             feeder_inflight_ = false;
             lk.unlock();
@@ -335,7 +426,8 @@ void HostScheduler::StartFeederThread()
 }
 
 void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
-                                  size_t n_elements, uint32_t expert_hint, uint32_t n_rows)
+                                  size_t n_elements, uint32_t rows, uint32_t cols,
+                                  uint32_t expert_hint)
 {
     int eligible[MAX_DEVICES];
     int n_eligible = 0;
@@ -351,17 +443,20 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
         size_t q = agents_[eligible[j]]->TokenQueueSize();
         if (q < min_q) { min_q = q; target = eligible[j]; }
     }
-    agents_[target]->FeedToken(request_id, data, n_elements, expert_hint, n_rows);
+    agents_[target]->FeedToken(request_id, data, n_elements, rows, cols, expert_hint);
 }
 
 // ============================================================
 // HostScheduler — public I/O API
 // ============================================================
 
-void HostScheduler::SubmitToken(uint64_t request_id, const float* data,
-                                size_t n_elements, uint32_t expert_hint,
-                                uint32_t n_rows)
+TensorShapeStatus HostScheduler::SubmitToken(uint64_t request_id, const float* data,
+                                             size_t n_elements, uint32_t rows,
+                                             uint32_t cols, uint32_t expert_hint)
 {
+    const TensorShapeStatus shape = ValidateTensorShape(data, n_elements, rows, cols);
+    if (shape != TensorShapeStatus::Ok) return shape;
+
     // Warn ONCE if work arrives before anyone bound a weight pool. Without this
     // the only signal is the device-side "expert %u not found" printf, which
     // JobDecoder emits per job — a firehose that buries the actual cause.
@@ -386,17 +481,19 @@ void HostScheduler::SubmitToken(uint64_t request_id, const float* data,
 
     FeedRequest req{request_id,
                     std::vector<float>(data, data + n_elements),
-                    expert_hint,
-                    n_rows};
+                    rows,
+                    cols,
+                    expert_hint};
     {
         std::lock_guard<std::mutex> lk(feeder_mutex_);
         feeder_queue_.push(std::move(req));
     }
     feeder_cv_.notify_one();
+    return TensorShapeStatus::Ok;
 }
 
-std::vector<float> HostScheduler::FetchResult(uint64_t request_id,
-                                               std::chrono::milliseconds timeout)
+TensorResult HostScheduler::FetchResult(uint64_t request_id,
+                                        std::chrono::milliseconds timeout)
 {
     return result_store_.Fetch(request_id, timeout);
 }
@@ -404,9 +501,12 @@ std::vector<float> HostScheduler::FetchResult(uint64_t request_id,
 bool HostScheduler::FetchResultWithTokenIds(uint64_t request_id,
                                             std::vector<float>& payload,
                                             std::vector<TokenId>& token_ids,
+                                            uint32_t& rows,
+                                            uint32_t& cols,
                                             std::chrono::milliseconds timeout)
 {
-    return result_store_.FetchWithTokenIds(request_id, timeout, payload, token_ids);
+    return result_store_.FetchWithTokenIds(request_id, timeout, payload, token_ids,
+                                           rows, cols);
 }
 
 // ============================================================
@@ -415,7 +515,13 @@ bool HostScheduler::FetchResultWithTokenIds(uint64_t request_id,
 
 void HostScheduler::StartSelfTest()
 {
-    const size_t n_elements = N_TOKEN_BUFFER * EXPERT_DIM_0;
+    // Fixture shape, deliberately independent of ring depth, expert shape, and
+    // DataBlock capacity. Those constants are allocation caps, not active dims.
+    static constexpr uint32_t kSelfTestRows = 15u;
+    static constexpr uint32_t kSelfTestCols = 257u;
+    static_assert(kSelfTestRows <= N_ROWS_BUFFER && kSelfTestCols <= TOKEN_COL_CAP,
+                  "self-test active shape must fit the DataBlock envelope");
+    const size_t n_elements = (size_t)kSelfTestRows * kSelfTestCols;
     constexpr uint32_t hot_expert = 1u;
 
     static constexpr int FEED_BATCH_SIZE       = 3;
@@ -432,7 +538,9 @@ void HostScheduler::StartSelfTest()
         while (!IsAllStopped()) {
             for (int i = 0; i < FEED_BATCH_SIZE && !IsAllStopped(); i++) {
                 uint64_t id = next_auto_id_.fetch_add(1, std::memory_order_relaxed);
-                SubmitToken(id, feed_data.data(), n_elements, hot_expert);
+                SubmitToken(id, feed_data.data(), n_elements,
+                            kSelfTestRows, kSelfTestCols,
+                            hot_expert);
             }
             batch_count++;
             if (batch_count % FEED_LONG_PAUSE_EVERY == 0)

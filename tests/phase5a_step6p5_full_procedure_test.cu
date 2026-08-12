@@ -167,6 +167,13 @@ int main(int argc, char** argv)
     tapid::TapidConfigDump d_after_load = rt.dump_config();
     report("T2 dump_config still reads runtime after load", d_after_load.runtime_read_ok);
 
+    // This procedure exercises its registered coordination vocabulary through
+    // explicit injections below. Keep unrelated production ExpertShare hotspot
+    // migration from retaining/moving resources while T6 measures concurrency.
+    report("T2 disable unrelated production hotspot migration for scoped gates",
+           rt.update_config(ConfigField::HotspotSbThreshold, 0xFFFFFFFFu,
+                            std::chrono::milliseconds(5000)) == HostCommandResult::Ok);
+
     // ---- T3: local model inference (CPU oracle + TokenId witness) ----
     {
         const uint32_t tile = (uint32_t)ROW_DIM_PER_BLOCK;   // 128
@@ -237,7 +244,8 @@ int main(int argc, char** argv)
 
         // Inference still completes beside coordination.
         std::vector<float> in(step6p5_params::kCols, 1.0f);
-        tapid::InputBatch batch{in.data(), in.size(), 1u, 1u};
+        tapid::InputBatch batch{
+            in.data(), in.size(), 1u, (uint32_t)step6p5_params::kCols, 1u};
         tapid::RequestHandle h = rt.feed(batch);
         tapid::OutputBatch out = rt.gather(h, std::chrono::milliseconds(30000));
         bool inf_ok = out.ok && out.payload.size() >= step6p5_params::kCols;

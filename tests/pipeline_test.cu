@@ -231,8 +231,9 @@ static const size_t       kNElems       = N_TOKEN_BUFFER * EXPERT_DIM_0;
 static bool run_batch(HostScheduler& s, uint64_t req_id, float expected,
                       std::chrono::milliseconds timeout = std::chrono::milliseconds(120000)) {
     std::vector<float> in(kNElems, TEST_INPUT_VALUE);
-    s.SubmitToken(req_id, in.data(), in.size(), kExpertHint);
-    std::vector<float> out = s.FetchResult(req_id, timeout);
+    s.SubmitToken(req_id, in.data(), in.size(), (uint32_t)N_TOKEN_BUFFER,
+                  (uint32_t)EXPERT_DIM_0, kExpertHint);
+    TensorResult out = s.FetchResult(req_id, timeout);
     if (out.size() != kNElems) {
         printf("    (batch %llx: no result / timeout, size=%zu)\n",
                (unsigned long long)req_id, out.size());
@@ -394,10 +395,14 @@ static void gate_b(HostScheduler& scheduler) {
     reset_traces(scheduler);
     {
         std::vector<float> in(kNElems, TEST_INPUT_VALUE);
-        scheduler.SubmitToken(0xB4A0u, in.data(), in.size(), kExpertHint);
-        scheduler.SubmitToken(0xB4A1u, in.data(), in.size(), kExpertHint);
-        std::vector<float> r0 = scheduler.FetchResult(0xB4A0u, std::chrono::milliseconds(180000));
-        std::vector<float> r1 = scheduler.FetchResult(0xB4A1u, std::chrono::milliseconds(180000));
+        scheduler.SubmitToken(0xB4A0u, in.data(), in.size(),
+                              (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                              kExpertHint);
+        scheduler.SubmitToken(0xB4A1u, in.data(), in.size(),
+                              (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                              kExpertHint);
+        TensorResult r0 = scheduler.FetchResult(0xB4A0u, std::chrono::milliseconds(180000));
+        TensorResult r1 = scheduler.FetchResult(0xB4A1u, std::chrono::milliseconds(180000));
         bool vals_ok = r0.size() == kNElems && r1.size() == kNElems;
         for (size_t i = 0; vals_ok && i < kNElems; i++) {
             vals_ok = std::fabs(r0[i] - 5.0f) < FLOAT_CMP_EPSILON &&
@@ -430,10 +435,14 @@ static void gate_b(HostScheduler& scheduler) {
         reset_traces(scheduler);
 
         std::vector<float> in(kNElems, TEST_INPUT_VALUE);
-        scheduler.SubmitToken(0xB4B0u, in.data(), in.size(), kExpertHint);
-        scheduler.SubmitToken(0xB4B1u, in.data(), in.size(), kExpertHint);
-        std::vector<float> r0 = scheduler.FetchResult(0xB4B0u, std::chrono::milliseconds(180000));
-        std::vector<float> r1 = scheduler.FetchResult(0xB4B1u, std::chrono::milliseconds(180000));
+        scheduler.SubmitToken(0xB4B0u, in.data(), in.size(),
+                              (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                              kExpertHint);
+        scheduler.SubmitToken(0xB4B1u, in.data(), in.size(),
+                              (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                              kExpertHint);
+        TensorResult r0 = scheduler.FetchResult(0xB4B0u, std::chrono::milliseconds(180000));
+        TensorResult r1 = scheduler.FetchResult(0xB4B1u, std::chrono::milliseconds(180000));
         bool vals_ok = r0.size() == kNElems && r1.size() == kNElems;
         report("B4-L two batches complete under Mode L", vals_ok);
 

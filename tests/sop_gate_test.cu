@@ -59,10 +59,6 @@
 // Read back host-side so a case can stamp weights into the expert region before its run.
 extern __constant__ DeviceConfig d_config;
 
-// The terminal buffer is a fixed-size block; a case fills and checks a dense
-// rows x cols prefix of it. Same convention the Step-3 gates use.
-static const size_t kNElems = N_TOKEN_BUFFER * EXPERT_DIM_0;
-
 // ---------------------------------------------------------------------
 // Case description
 // ---------------------------------------------------------------------
@@ -85,7 +81,6 @@ struct SopCase {
     uint32_t    rows;                    // rows of the output block to check
     uint32_t    cols;                    // cols per row to check
     uint32_t    expert_hint;             // routing + (for RoutedExpert SOPs) weight selection
-    uint32_t    n_rows_submit;           // SubmitToken n_rows; 0 = legacy full-block shape
     double      tol;
     SetupFn     setup;                   // may be nullptr
     InputFn     make_input;
@@ -190,7 +185,7 @@ static const std::vector<SopCase>& AllCases()
             "multi-SOP program: RowStripe + FullBarrier edges, claimed-scratch chaining",
             {BlockClass::TestA, BlockClass::TestB, (BlockClass)5, BlockClass::TestA},
             (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
-            /*expert_hint=*/1u, /*n_rows_submit=*/0u, /*tol=*/1e-5,
+            /*expert_hint=*/1u, /*tol=*/1e-5,
             /*setup=*/nullptr,
             UniformInput(TEST_INPUT_VALUE),
             ElementwiseOracle([](double x) { return x + 222.0; }),
@@ -203,7 +198,7 @@ static const std::vector<SopCase>& AllCases()
             "GateUpSwiGLU->Down: per-stage extents, cross-extent RowStripe, Wg/Wu/Wd stamping",
             {(BlockClass)6},
             kFfnM, kFfnDModel,
-            kFfnExpert, /*n_rows_submit=*/0u, /*tol=*/1e-4,
+            kFfnExpert, /*tol=*/1e-4,
             [](int gpu0) {
                 return PokePackedWeights(gpu0, kFfnExpert,
                                          (size_t)kFfnDModel * kFfnDFfn,
@@ -237,7 +232,7 @@ static const std::vector<SopCase>& AllCases()
             "fork-join inside one SOP: stage-1 body reads the SOP source via ctx.in(1)",
             {(BlockClass)7},
             (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
-            /*expert_hint=*/1u, /*n_rows_submit=*/0u, /*tol=*/1e-5,
+            /*expert_hint=*/1u, /*tol=*/1e-5,
             /*setup=*/nullptr,
             UniformInput(TEST_INPUT_VALUE),
             ElementwiseOracle([](double x) { return 2.0 * x + 10.0; }),
@@ -251,7 +246,7 @@ static const std::vector<SopCase>& AllCases()
             "template: 2-stage SOP over a ping-pong scratch, out = 2*in + 5",
             {qwen27b_sopdev::kExampleNodeKind},
             (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
-            /*expert_hint=*/1u, /*n_rows_submit=*/0u, /*tol=*/1e-5,
+            /*expert_hint=*/1u, /*tol=*/1e-5,
             /*setup=*/nullptr,
             UniformInput(TEST_INPUT_VALUE),
             ElementwiseOracle([](double x) { return 2.0 * x + 5.0; }),
@@ -306,12 +301,13 @@ static bool RunCase(HostScheduler& s, const SopCase& c, int gpu0, uint64_t req_i
         return false;
     }
 
-    std::vector<float> in(kNElems, 0.0f);
+    const size_t n_elements = (size_t)c.rows * c.cols;
+    std::vector<float> in(n_elements, 0.0f);
     c.make_input(c, in);
-    s.SubmitToken(req_id, in.data(), in.size(), c.expert_hint, c.n_rows_submit);
+    s.SubmitToken(req_id, in.data(), in.size(), c.rows, c.cols, c.expert_hint);
 
-    std::vector<float> out = s.FetchResult(req_id, std::chrono::milliseconds(120000));
-    if (out.size() != kNElems) {
+    TensorResult out = s.FetchResult(req_id, std::chrono::milliseconds(120000));
+    if (out.size() != n_elements) {
         std::printf("    (%s: no result / timeout, size=%zu — the daemons printed the "
                     "refusal reason above if there was one)\n", c.name, out.size());
         return false;

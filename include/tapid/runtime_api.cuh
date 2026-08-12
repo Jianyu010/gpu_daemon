@@ -79,14 +79,14 @@ struct RequestHandle {
     bool     valid;
 };
 
-// InputBatch — host input rows. Mirrors HostScheduler::SubmitToken's signature
-// (data + n_elements + expert_hint + n_rows) without exposing DataBlock/pc.
-// n_rows == 0 means legacy full-block shape (EXPERT_DIM_0 rows).
+// InputBatch — explicit runtime-active rectangle. Compile-time DataBlock
+// dimensions remain allocation caps and are never substituted for zero extents.
 struct InputBatch {
     const float* data;
     size_t       n_elements;
+    uint32_t     rows;
+    uint32_t     cols;
     uint32_t     expert_hint;
-    uint32_t     n_rows;
 };
 
 // OutputBatch — gather result. ok=false on timeout. payload + token-id sidecar
@@ -95,6 +95,8 @@ struct OutputBatch {
     bool                 ok;
     std::vector<float>   payload;
     std::vector<TokenId> token_ids;
+    uint32_t             rows;
+    uint32_t             cols;
 };
 
 // ---- Introspection (D6.13) ----------------------------------------------

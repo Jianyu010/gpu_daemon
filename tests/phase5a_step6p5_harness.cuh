@@ -69,7 +69,8 @@ inline std::vector<SubmittedSeq> submit_plan_rt(tapid::TapidRuntime& rt,
         SubmittedSeq ss;
         ss.spec = s;
         ss.matrix = step45::make_seq_matrix(p, s);
-        tapid::InputBatch b{ss.matrix.data(), ss.matrix.size(), expert_hint, s.n_rows};
+        tapid::InputBatch b{
+            ss.matrix.data(), ss.matrix.size(), s.n_rows, p.n_cols, expert_hint};
         ss.handle = rt.feed(b);
         out.push_back(std::move(ss));
     }

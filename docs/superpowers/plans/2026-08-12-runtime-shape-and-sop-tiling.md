@@ -23,16 +23,15 @@
 - `tests/runtime_shape_test.cu`: pure shape, plan, and decoder contract gate.
 - Existing pipeline/SOP/WorkerOP/IPC/E2E tests: updated explicit shapes and regressions.
 
-### Task 1: Capacity and explicit host-shape contract
+### Task 1: Capacity and explicit host-shape contract — complete
 
-- [ ] Add `runtime-shape-test` to `Makefile` and write failing host tests for zero extents, element mismatch, overflow, exact capacity, ragged shapes, and active result sizing.
-- [ ] Run the new test on `gpu_node`; confirm the missing validation API fails the build.
-- [ ] Add checked `TensorLayout`/validation status helpers and replace active descriptor defaults with zero.
-- [ ] Change submission APIs and IPC frames to require rows and columns; return validation failure before queueing.
-- [ ] Carry output rows/columns through ResultStore and copy only `rows * cols` elements.
-- [ ] Update every caller to pass an explicit shape; remove all `n_rows == 0` behavior.
-- [ ] Run `runtime-shape-test`, `ipc-e2e`, and runtime API tests.
-- [ ] Commit: `fix: require explicit active tensor shapes`.
+- [x] Add `runtime-shape-test` to `Makefile` and write tests for zero extents, element mismatch, overflow, exact capacity, ragged shapes, and active result sizing.
+- [x] Run the new test on `gpu_node`.
+- [x] Add checked shape validation and replace active descriptor defaults with zero.
+- [x] Change submission APIs and IPC frames to require rows and columns; return validation failure before queueing.
+- [x] Carry output rows/columns through ResultStore and copy only the active rectangle.
+- [x] Update every caller to pass an explicit shape; remove all `n_rows == 0` behavior.
+- [x] Run `runtime-shape-test`, `ipc-e2e`, and runtime API tests.
 
 Core test shape:
 
@@ -42,17 +41,15 @@ CHECK(ValidateTensorLayout(data, 15u * 8192u, 15u, 8192u, DType::F32) == ShapeSt
 CHECK(ValidateTensorLayout(data, 15u * 8192u, 8192u, 15u, DType::F32) == ShapeStatus::RowCapacityExceeded);
 ```
 
-### Task 2: Registered SOP tile strategies
+### Task 2: Registered SOP tile strategies — complete
 
-- [ ] Extend `runtime-shape-test` with two strategies over the same `129x257` tensor (for example `128x128` and `64x256`) and assert different job counts and decoded bounds.
-- [ ] Run it and confirm tile-strategy lookup/registration is missing.
-- [ ] Add a `TileStrategy` registry plane keyed by `DirectiveType`, containing device-callable plan and decode hooks.
-- [ ] Define public `StageTilePlan` and `DecodedTile` values; plans report bounded job/completion counts and decoders report bounds plus completion/dependency keys.
-- [ ] Register the built-in Standard2D strategy outside JobIssuer; remove `SelectTileHook` and fetch/fanout-derived tiling.
-- [ ] Update JobIssuer to call the per-stage strategy and reject plans beyond `MAX_JOBS_PER_STAGE` or completion-group caps before claims/enqueues.
-- [ ] Update SDK SOP/source gates to prove a drop-in strategy changes tiling without editing core files.
-- [ ] Run `runtime-shape-test`, `sop-test`, `sdk-test`, and source contracts.
-- [ ] Commit: `refactor: restore SOP-owned tile strategies`.
+- [x] Cover `128x128` and `64x256` strategies over the same `129x257` tensor.
+- [x] Add a `TileStrategy` registry plane keyed by `DirectiveType`, containing device-callable plan and decode hooks.
+- [x] Define public bounded `StageTilePlan` and `DecodedTile` contracts.
+- [x] Register Standard2D outside JobIssuer; remove fetch/fanout-derived tiling.
+- [x] Make JobIssuer plan, prevalidate every decode, validate dependency-mode keys, and reject over-cap plans before publication.
+- [x] Execute a drop-in `64x256` strategy through JobIssuer in the SOP end-to-end gate.
+- [x] Run `runtime-shape-test`, `sop-test`, SDK tests, and source contracts.
 
 Expected strategy contract:
 
@@ -71,17 +68,15 @@ struct DecodedTile {
 };
 ```
 
-### Task 3: Job-stamped layout and bounded completion
+### Task 3: Job-stamped layout and bounded completion — complete
 
-- [ ] Add failing tests for Job-stamped input/output/weight strides, inner dimension, ragged Tier-1 indexing, and dependency keys across differing stage plans.
-- [ ] Run `workerop-test`/`sop-test` and confirm existing workers re-derive fixed dimensions.
-- [ ] Add the four layout fields and compact completion/dependency keys to Job; remove the duplicate `input` alias and per-job epoch copy to preserve the 128-byte cap.
-- [ ] Make BuildTileCtx copy Job layout without calling `ApplyDimRule` again.
-- [ ] Size scoreboard storage from independent `MAX_JOBS_PER_STAGE`, `MAX_COMPLETION_ROW_GROUPS`, and `MAX_COMPLETION_COL_GROUPS`; use active counts from `StageTilePlan`.
-- [ ] Make Tier-1 kernels index activations with Job strides/dimensions. Keep their current microtile implementation local to the built-in WorkerOP implementation.
-- [ ] Make completion and readiness use decoder-stamped keys; remove division by global tile dimensions.
-- [ ] Run worker, expert-FFN, SOP, pipeline, wheel, and movement gates.
-- [ ] Commit: `fix: execute jobs with decoded runtime layouts`.
+- [x] Cover Job-stamped strides/dimensions, ragged indexing, and cross-plan dependency keys.
+- [x] Add compact layout/completion/dependency fields to Job and preserve the 128-byte cap.
+- [x] Make BuildTileCtx copy Job layout without re-deriving dimensions.
+- [x] Size scoreboard storage from independent caps and use active plan counts.
+- [x] Make Tier-1 kernels use Job strides/dimensions; FFN and GEMM subdivide arbitrary Job rectangles into compiled SIMT micro-tiles.
+- [x] Make completion/readiness use decoder-stamped keys.
+- [x] Run worker, expert-FFN, SOP, pipeline, wheel, and movement gates.
 
 Required ABI checks:
 
@@ -90,16 +85,15 @@ static_assert(sizeof(Job) <= 128);
 static_assert(MAX_JOBS_PER_STAGE <= UINT32_MAX);
 ```
 
-### Task 4: Issue #91 regression and full verification
+### Task 4: Issue #91 regression and full verification — complete except unavailable sanitizer
 
-- [ ] Add a repeated terminal-ring MatrixSum regression using explicit `15x8192` input and active-size output.
-- [ ] Run all local source contracts and `git diff --check`.
-- [ ] Sync the committed branch to `gpu_node`, clean-build for `sm_89`, and reserve only the GPUs required by each gate.
-- [ ] Run the single-GPU shape/worker/datablock gates and three-GPU pipeline/SOP/wheel/movement gates.
-- [ ] Run `tapid_test` normally for at least 30 seconds.
-- [ ] Run `tapid_test` under Compute Sanitizer memcheck and require `ERROR SUMMARY: 0 errors`.
-- [ ] Record exact reservation, build, test, and sanitizer results in the issue and the implementation summary.
-- [ ] Commit any final test/docs updates: `test: cover dynamic runtime shapes end to end`.
+- [x] Add a repeated terminal-ring MatrixSum regression using explicit `15x8192` input and active-size output.
+- [x] Run all local source contracts and `git diff --check`.
+- [x] Sync to `gpu_node`, build all affected variants with the project-default `sm_80`, and reserve GPUs per gate.
+- [x] Run the single-GPU shape/worker/datablock gates and four-GPU pipeline/SOP/wheel/movement gates.
+- [x] Run `tapid_test` normally for 30 seconds.
+- [ ] Run Compute Sanitizer memcheck. Blocked: `compute-sanitizer` is not installed in the CUDA 13.0 environment on `gpu_node`.
+- [x] Record build/test results in the implementation summary and issue update.
 
 Remote reservation pattern:
 

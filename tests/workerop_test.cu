@@ -101,23 +101,29 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
     Job j{};
     j.sb = sb;
     j.stage_idx = 0u;
-    j.input = fbuf;                  // legacy alias source; j.in[0] stays null
+    j.in[0] = fbuf;
     j.output = fbuf + 7;
-    j.n_in = 0u;                     // wrapper must fall back to 1
-    j.n_wt = 0u;                     // wrapper must fall back to desc n_weights (2)
+    j.n_in = 1u;
+    j.n_wt = 2u;
+    j.inner_dim = 96u;
+    j.input_stride = 193u;
+    j.output_stride = 211u;
+    j.weight_stride = 176u;
+    j.active_cols = 176u;
 
     WorkerDescLookup gate = WorkerDescFor(FuncType::GateUpSwiGLU);
     tapid::TileCtx ctx = BuildTileCtx(j, t, gate.available ? gate.desc : nullptr);
     out[0] = (ctx.K == 96u && ctx.N == 176u) ? 1u : 0u;
-    out[1] = (ctx.in_stride == 96u && ctx.out_stride == 176u && ctx.weight_stride == 176u) ? 1u : 0u;
+    out[1] = (ctx.in_stride == 193u && ctx.out_stride == 211u &&
+              ctx.weight_stride == 176u) ? 1u : 0u;
     out[2] = (ctx.in(0) == fbuf && ctx.out() == fbuf + 7) ? 1u : 0u;
     out[3] = (ctx.n_in == 1u && ctx.n_wt == 2u) ? 1u : 0u;
     out[4] = (ctx.route_out == routes && ctx.valid == valid) ? 1u : 0u;
 
-    // Null-descriptor fallback = LegacySquare view: cols pinned to EXPERT_DIM_1,
-    // inner K still honors the stage's tile_k.
+    // Descriptor choice cannot change issuer-stamped execution layout.
     tapid::TileCtx lc = BuildTileCtx(j, t, nullptr);
-    out[5] = (lc.N == (uint32_t)EXPERT_DIM_1 && lc.K == 96u) ? 1u : 0u;
+    out[5] = (lc.N == 176u && lc.K == 96u && lc.in_stride == 193u &&
+              lc.out_stride == 211u) ? 1u : 0u;
 
     // ---- Issue #71 step 1: dtype tags + guarded FP32 accessors ----
     // The wrapper stamps a tag on every operand class; Job is still FP32, so F32 is it.
@@ -432,9 +438,8 @@ static bool run_descriptor_probe()
     return ok;
 }
 
-// Host-side rule-table asserts: each KernelDimRule's documented output shape and
-// zero-param fallbacks (ApplyDimRule is __host__ __device__; same code the
-// scheduler's ComputeStageExtent and the worker's BuildTileCtx consume).
+// Host-side rule-table asserts: dimension rules derive active stage extents;
+// BuildTileCtx later consumes only the stamped Job layout.
 static bool run_dim_rule_table()
 {
     using tapid::ApplyDimRule;
@@ -442,19 +447,11 @@ static bool run_dim_rule_table()
     using tapid::KernelDimRule;
     using tapid::KernelExtent;
 
-    const KernelDescriptor lsq{1u, 1u, StageDependency::TileLocal, KernelDimRule::LegacySquare};
     const KernelDescriptor idd{1u, 0u, StageDependency::RowStripe, KernelDimRule::Identity};
     const KernelDescriptor gml{1u, 2u, StageDependency::RowStripe, KernelDimRule::GemmLike};
 
     KernelParams zp{};
     bool ok = true;
-
-    // LegacySquare: compile-time square view; zero M/K fall back to buffer dims.
-    KernelExtent a = ApplyDimRule(lsq, zp, 0u, 0u);
-    ok = ok && a.rows == (uint32_t)N_ROWS_BUFFER && a.cols == (uint32_t)EXPERT_DIM_1 &&
-         a.inner_K == (uint32_t)EXPERT_DIM_0;
-    KernelExtent b = ApplyDimRule(lsq, zp, 61u, 13u);
-    ok = ok && b.rows == 61u && b.cols == (uint32_t)EXPERT_DIM_1 && b.inner_K == 13u;
 
     // Identity: cols track the inner dimension (elementwise shape).
     KernelExtent c = ApplyDimRule(idd, zp, 61u, 13u);
@@ -648,7 +645,7 @@ int main()
     }
 
     report("descriptor table + body table + runtime dim rules", run_descriptor_probe());
-    report("KernelDimRule table: LegacySquare/Identity/GemmLike + zero-param fallbacks",
+    report("KernelDimRule table: Identity/GemmLike derive active extents",
            run_dim_rule_table());
     report("BuildTileCtx wrapper half + TileCtx emission/sidecar ABI", run_wrapper_probe());
     report("dtype guards refuse (emit_row conversion, unsupported FFN storage combos)",

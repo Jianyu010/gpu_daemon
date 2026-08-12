@@ -46,7 +46,9 @@ active payload rather than a fixed `N_TOKEN_BUFFER * EXPERT_DIM_0` count.
 ## DataBlock Contract
 
 `token_col_cap` and `n_rows_meta` are capacities. `token_row_n` and `token_col_n` are the authoritative
-active shape. Active tensors are packed, so an active activation row has stride `token_col_n`.
+active shape. Host payloads and returned results are tightly packed; resident DataBlock rows retain
+the allocation pitch `token_col_cap`. JobIssuer stamps that physical pitch into every Job so kernels
+never confuse logical width with resident row stride.
 Descriptors initialize with zero active extents, admission stamps validated input extents, JobIssuer
 stamps derived output extents, and release clears active extents.
 
@@ -60,8 +62,9 @@ to device-callable planning and decoding hooks through the existing registrar/up
 
 The planning hook receives active tensor layouts, stage parameters, BatchContext, and the stage index.
 It returns a bounded `StageTilePlan` containing the active job count and completion topology. The decode
-hook maps one tile index to a complete Job: logical bounds, tensor strides/dimensions, completion and
-dependency keys, resolved operands, and output targets.
+hook maps one tile index to logical bounds and completion/dependency keys. JobIssuer combines that
+strategy result with common runtime state—physical tensor strides, dimensions, resolved operands,
+and output targets—to stamp a complete Job.
 
 JobIssuer performs no tile arithmetic. Its uniform flow is:
 
@@ -93,17 +96,20 @@ The persistent CTA dimensions remain core compile-time constants. WorkerOP recei
 runtime tensor layout, and `ThreadLayout`, then chooses how those threads cover the tile. TAPID defines
 no universal rows-per-thread, columns-per-thread, or tile shape.
 
-Tier-1 bodies are not migrated to TileCtx in this issue. Their existing 8x8 microtile becomes an
-explicit built-in implementation detail, and the built-in SOP strategy emits tiles that those bodies
-cover. Their address arithmetic changes to use Job-stamped strides and dimensions. New registered
+Tier-1 bodies are not migrated to TileCtx in this issue. Their existing 8x8 thread microtile becomes an
+explicit built-in implementation detail. A body with fixed shared-memory microtile caps subdivides an
+arbitrary SOP-issued Job rectangle internally; the SOP strategy does not have to mirror those caps.
+Their address arithmetic changes to use Job-stamped strides and dimensions. New registered
 WorkerOP bodies remain free to use linear grid-stride, microtile, warp-specialized, or reduction-specific
 SIMT strategies.
 
 ## Failure Semantics
 
-Host shape failures are synchronous. Device planning/decoding failures enqueue no partial stage,
-publish no partial scoreboard, release every claim, and set an explicit daemon error. CUDA matrix and
-sidecar copies are checked before `B_READY` publication.
+Host shape failures are synchronous. Device planning validates all stage shapes, plans, and decoded
+tiles before any Job is published; failures release every claim and set an explicit daemon error. A
+queue failure after publication stops the daemon but retains the scoreboard and claimed buffers until
+host teardown, so already-visible Jobs can never dereference recycled state. CUDA matrix and sidecar
+copies are checked before `B_READY` publication.
 
 ## Verification
 

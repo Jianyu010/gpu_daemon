@@ -116,11 +116,13 @@ static constexpr uint32_t BK = EXPERT_FFN_BK;
 // launch stops having to cover FP32 too.
 // ---------------------------------------------------------------------------
 template <typename TA, typename TB, typename TC>
-__device__ void GateUpSwiGLUTileT(
+__device__ void GateUpSwiGLUMicroTileStridedT(
     const TA* X, const TB* Wg, const TB* Wu, TC* H,
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
-    uint32_t K, uint32_t N, const ThreadLayout& t)
+    uint32_t K, uint32_t N,
+    uint32_t input_stride, uint32_t output_stride, uint32_t weight_stride,
+    const ThreadLayout& t)
 {
     const uint32_t tile_row    = row_beg;
     const uint32_t tile_col    = col_beg;
@@ -148,7 +150,7 @@ __device__ void GateUpSwiGLUTileT(
             uint32_t global_k   = k_base  + k;
             ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
                       (m < tile_height && global_k < K)
-                          ? ElemLoad(X, (uint64_t)global_row * K + global_k) : 0.f);
+                          ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f);
         }
 
         // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width).
@@ -159,9 +161,9 @@ __device__ void GateUpSwiGLUTileT(
             uint32_t global_col = tile_col + n;
             bool ok = (global_k < K && n < tile_width);
             ElemStore(sBg, k * COL_DIM_PER_BLOCK + n,
-                      ok ? ElemLoad(Wg, (uint64_t)global_k * N + global_col) : 0.f);
+                      ok ? ElemLoad(Wg, (uint64_t)global_k * weight_stride + global_col) : 0.f);
             ElemStore(sBu, k * COL_DIM_PER_BLOCK + n,
-                      ok ? ElemLoad(Wu, (uint64_t)global_k * N + global_col) : 0.f);
+                      ok ? ElemLoad(Wu, (uint64_t)global_k * weight_stride + global_col) : 0.f);
         }
 
         __syncthreads();
@@ -195,18 +197,56 @@ __device__ void GateUpSwiGLUTileT(
             if (global_col >= col_end) continue;
             const float g    = accg[r][c];
             const float silu = g / (1.f + expf(-g));
-            ElemStore(H, (uint64_t)global_row * N + global_col, silu * accu[r][c]);
+            ElemStore(H, (uint64_t)global_row * output_stride + global_col,
+                      silu * accu[r][c]);
+        }
+    }
+}
+
+// A Job rectangle is chosen by the SOP strategy and may be wider/taller than
+// the compiled shared-memory micro-tile. WorkerOP owns that SIMT subdivision.
+template <typename TA, typename TB, typename TC>
+__device__ void GateUpSwiGLUTileStridedT(
+    const TA* X, const TB* Wg, const TB* Wu, TC* H,
+    uint32_t row_beg, uint32_t row_end,
+    uint32_t col_beg, uint32_t col_end,
+    uint32_t K, uint32_t N,
+    uint32_t input_stride, uint32_t output_stride, uint32_t weight_stride,
+    const ThreadLayout& t)
+{
+    for (uint32_t rb = row_beg; rb < row_end; rb += ROW_DIM_PER_BLOCK) {
+        const uint32_t re = min(rb + (uint32_t)ROW_DIM_PER_BLOCK, row_end);
+        for (uint32_t cb = col_beg; cb < col_end; cb += COL_DIM_PER_BLOCK) {
+            const uint32_t ce = min(cb + (uint32_t)COL_DIM_PER_BLOCK, col_end);
+            GateUpSwiGLUMicroTileStridedT(
+                X, Wg, Wu, H, rb, re, cb, ce, K, N,
+                input_stride, output_stride, weight_stride, t);
+            __syncthreads();
         }
     }
 }
 
 
 template <typename TA, typename TB, typename TC>
-__device__ void DownTileT(
-    const TA* Hin, const TB* Wd, TC* Y,
+__device__ void GateUpSwiGLUTileT(
+    const TA* X, const TB* Wg, const TB* Wu, TC* H,
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
     uint32_t K, uint32_t N, const ThreadLayout& t)
+{
+    GateUpSwiGLUTileStridedT(
+        X, Wg, Wu, H, row_beg, row_end, col_beg, col_end,
+        K, N, K, N, N, t);
+}
+
+template <typename TA, typename TB, typename TC>
+__device__ void DownMicroTileStridedT(
+    const TA* Hin, const TB* Wd, TC* Y,
+    uint32_t row_beg, uint32_t row_end,
+    uint32_t col_beg, uint32_t col_end,
+    uint32_t K, uint32_t N,
+    uint32_t input_stride, uint32_t output_stride, uint32_t weight_stride,
+    const ThreadLayout& t)
 {
     const uint32_t tile_row    = row_beg;
     const uint32_t tile_col    = col_beg;
@@ -228,7 +268,7 @@ __device__ void DownTileT(
             uint32_t global_k   = k_base  + k;
             ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
                       (m < tile_height && global_k < K)
-                          ? ElemLoad(Hin, (uint64_t)global_row * K + global_k) : 0.f);
+                          ? ElemLoad(Hin, (uint64_t)global_row * input_stride + global_k) : 0.f);
         }
 
         for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
@@ -238,7 +278,7 @@ __device__ void DownTileT(
             uint32_t global_col = tile_col + n;
             ElemStore(sB, k * COL_DIM_PER_BLOCK + n,
                       (global_k < K && n < tile_width)
-                          ? ElemLoad(Wd, (uint64_t)global_k * N + global_col) : 0.f);
+                          ? ElemLoad(Wd, (uint64_t)global_k * weight_stride + global_col) : 0.f);
         }
 
         __syncthreads();
@@ -266,9 +306,42 @@ __device__ void DownTileT(
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
             const uint32_t global_col = tile_col + t.x * COL_DIM_PER_THREAD + c;
             if (global_col >= col_end) continue;
-            ElemStore(Y, (uint64_t)global_row * N + global_col, acc[r][c]);
+            ElemStore(Y, (uint64_t)global_row * output_stride + global_col, acc[r][c]);
         }
     }
+}
+
+template <typename TA, typename TB, typename TC>
+__device__ void DownTileStridedT(
+    const TA* Hin, const TB* Wd, TC* Y,
+    uint32_t row_beg, uint32_t row_end,
+    uint32_t col_beg, uint32_t col_end,
+    uint32_t K, uint32_t N,
+    uint32_t input_stride, uint32_t output_stride, uint32_t weight_stride,
+    const ThreadLayout& t)
+{
+    for (uint32_t rb = row_beg; rb < row_end; rb += ROW_DIM_PER_BLOCK) {
+        const uint32_t re = min(rb + (uint32_t)ROW_DIM_PER_BLOCK, row_end);
+        for (uint32_t cb = col_beg; cb < col_end; cb += COL_DIM_PER_BLOCK) {
+            const uint32_t ce = min(cb + (uint32_t)COL_DIM_PER_BLOCK, col_end);
+            DownMicroTileStridedT(
+                Hin, Wd, Y, rb, re, cb, ce, K, N,
+                input_stride, output_stride, weight_stride, t);
+            __syncthreads();
+        }
+    }
+}
+
+template <typename TA, typename TB, typename TC>
+__device__ void DownTileT(
+    const TA* Hin, const TB* Wd, TC* Y,
+    uint32_t row_beg, uint32_t row_end,
+    uint32_t col_beg, uint32_t col_end,
+    uint32_t K, uint32_t N, const ThreadLayout& t)
+{
+    DownTileStridedT(
+        Hin, Wd, Y, row_beg, row_end, col_beg, col_end,
+        K, N, K, N, N, t);
 }
 
 

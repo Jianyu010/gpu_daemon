@@ -105,6 +105,9 @@ __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
     blk->slot_epoch++;
     blk->pc = INVALID_PC;
     blk->bound_sb = nullptr;
+    blk->token_row_n = 0u;
+    blk->token_col_n = 0u;
+    blk->count.store(0u, cuda::memory_order_release);
     blk->status.store(B_CLEANED, cuda::memory_order_release);
 }
 
@@ -260,8 +263,7 @@ __host__ __device__ inline void SubstrateMoveRow(DataBlock* dst, uint32_t dpos,
                         (uint64_t)spos * src->token_col_cap * elem_bytes;
         char*       d = reinterpret_cast<char*>(dst->matrix) +
                         (uint64_t)dpos * dst->token_col_cap * elem_bytes;
-        uint32_t w = src->token_col_n ? src->token_col_n : src->token_col_cap;
-        SubstrateCopyElems(d, s, w, elem_bytes);
+        SubstrateCopyElems(d, s, src->token_col_n, elem_bytes);
     }
     const SidecarDesc reg[] = {
         { (uint32_t)offsetof(DataBlock, dest_route),    (uint32_t)sizeof(DestRoute) },

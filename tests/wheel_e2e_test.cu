@@ -264,10 +264,11 @@ static void t12_local_dispatch(HostScheduler& rt) {
     step45::BatchPlan p{9u, {step45::SeqSpec{1201u, 1u}, step45::SeqSpec{1202u, 5u},
                              step45::SeqSpec{1203u, 130u}}};
     step45::submit_plan(rt, p, kExpertHint);
-    std::vector<float> got = rt.FetchResult(1203u, std::chrono::milliseconds(30000));
+    TensorResult got = rt.FetchResult(1203u, std::chrono::milliseconds(30000));
 
     g_score.report("T1.2b k=2 local dispatch/regroup/combine exact",
-                   step45::expect_local_dispatch_combine_rows("T1.2", got, p, p.seqs.back(), 2u));
+                   step45::expect_local_dispatch_combine_rows(
+                       "T1.2", got.payload, p, p.seqs.back(), 2u));
     const bool budget_ok = step45::assert_budget_restored(rt);
     g_score.report("T1.2c budget restored", budget_ok);
     if (!budget_ok) {
@@ -300,11 +301,12 @@ static void probe_rows(HostScheduler& rt, uint32_t rows) {
     step45::reset_trace_all(rt);
     step45::BatchPlan p{1u, {step45::SeqSpec{9001u, rows}}};
     step45::submit_plan(rt, p, kExpertHint);
-    std::vector<float> got = rt.FetchResult(9001u, std::chrono::milliseconds(20000));
+    TensorResult got = rt.FetchResult(9001u, std::chrono::milliseconds(20000));
     std::printf("  probe fetch: %s (size=%zu)\n", got.empty() ? "TIMEOUT" : "ok", got.size());
     if (!got.empty()) {
         g_score.report("probe values exact",
-                       step45::expect_exact_rows("probe", got, p, p.seqs[0], kStraightStages));
+                       step45::expect_exact_rows(
+                           "probe", got.payload, p, p.seqs[0], kStraightStages));
     }
     const auto tr = step45::read_trace_all(rt);
     std::printf("  trace: %zu records\n", tr.size());
@@ -333,16 +335,18 @@ static void corpus_only(HostScheduler& rt, uint32_t n_seqs) {
         for (const auto& s : p.seqs) {
             if (submitted >= n_seqs) break;
             std::vector<float> m = step45::make_seq_matrix(p, s);
-            rt.SubmitToken(s.seq_id, m.data(), m.size(), kExpertHint, s.n_rows);
+            rt.SubmitToken(s.seq_id, m.data(), m.size(), s.n_rows, p.n_cols,
+                           kExpertHint);
             subs.push_back({p, s});
             submitted++;
         }
     }
     for (const auto& [p, s] : subs) {
-        std::vector<float> got = rt.FetchResult(s.seq_id, std::chrono::milliseconds(30000));
+        TensorResult got = rt.FetchResult(s.seq_id, std::chrono::milliseconds(30000));
         std::printf("  seq %llu (%u rows): %s\n", (unsigned long long)s.seq_id, s.n_rows,
                     got.empty() ? "TIMEOUT"
-                                : (step45::expect_exact_rows("corpus", got, p, s, kStraightStages)
+                                : (step45::expect_exact_rows(
+                                       "corpus", got.payload, p, s, kStraightStages)
                                        ? "exact" : "WRONG"));
     }
     std::vector<IssueTraceRecord> buf(N_TRACE);

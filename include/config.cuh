@@ -25,6 +25,10 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // --- Worker / Thread layout ---
 static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
+static constexpr int WORKER_BLOCK_X = 16;
+static constexpr int WORKER_BLOCK_Y = N_THREADS_PER_WORKER / WORKER_BLOCK_X;
+static_assert(WORKER_BLOCK_X * WORKER_BLOCK_Y == N_THREADS_PER_WORKER,
+              "worker CTA shape must cover N_THREADS_PER_WORKER exactly");
 static const size_t ROW_DIM_PER_BLOCK    = 128;
 static const size_t COL_DIM_PER_BLOCK    = 128;
 static const size_t ROW_DIM_PER_THREAD   = 8;
@@ -57,7 +61,6 @@ static const size_t N_ROWS_BUFFER     = 1024;
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
 // (data_substrate.cuh static_asserts the equality this restores).
 static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * TOKEN_COL_CAP;
-static const size_t N_MAX_TILE        = N_ROWS_BUFFER / ROW_DIM_PER_BLOCK * TOKEN_COL_CAP / COL_DIM_PER_BLOCK;
 static const size_t N_TOKEN_BUFFER    = 15;  // ring of input buffers; must be >= 2
 static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 
@@ -119,6 +122,14 @@ static const size_t MAX_BLOCK_CLASS       = 64;
 // changes JobQueue slot layout → full rebuild.
 static const size_t MAX_JOB_INPUTS  = 2;
 static const size_t MAX_JOB_WEIGHTS = 3;
+// DirectiveType is uint8_t; tiling strategies cover that entire compiled
+// vocabulary. Availability is runtime-initialized from linked registrations.
+static const size_t MAX_TILE_STRATEGY = 256;
+// Scoreboard storage caps are independent ABI capacities. Active completion
+// groups come from each strategy's StageTilePlan and are validated before use.
+static const size_t MAX_JOBS_PER_STAGE = 2048;
+static const size_t MAX_COMPLETION_ROW_GROUPS = 64;
+static const size_t MAX_COMPLETION_COL_GROUPS = 256;
 
 // --- Phase 5a Step 2: Pipeline (flat pc-program) ---
 // Different axis from MAX_BLOCK_CLASS: this bounds the unrolled program *positions*

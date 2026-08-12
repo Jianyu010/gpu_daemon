@@ -53,13 +53,6 @@ struct WorkerStatusBoard {
     }
 };
 
-struct Tile {
-    uint32_t row_start;
-    uint32_t col_start;
-    uint32_t row_end;
-    uint32_t col_end;
-};
-
 enum DaemonStatusFlags {
     D_NOT_INITIATED,
     D_INITIALIZED,

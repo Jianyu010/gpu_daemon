@@ -153,17 +153,14 @@ static void gate_h() {
                ValidateAndUnrollProgram(make_program_sop_absent(), u) == HostCommandResult::Ok);
     }
 
-    // H6: closed hook-id selection (host-callable half of the device dispatch).
-    // 5a substrate pull-forward (2026-07-07): Single+LocalScatter is now live
-    // (LocalScatter2D); GatherByKeyWindow+LocalScatter (mixed) stays unavailable.
-    report("H6 SelectTileHook: Step-4.5 + LocalScatter hooks live; mixed gather/scatter unavailable",
-           SelectTileHook(FetchRule::Single, FanoutRule::SingleSink) == TileHookId::Single2D &&
-           SelectTileHook(FetchRule::Single, FanoutRule::BulkByDevice) ==
-               TileHookId::BulkByDevice2D &&
-           SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::SingleSink) ==
-               TileHookId::GatherByKeyWindow2D &&
-           SelectTileHook(FetchRule::Single, FanoutRule::LocalScatter) == TileHookId::LocalScatter2D &&
-           SelectTileHook(FetchRule::GatherByKeyWindow, FanoutRule::LocalScatter) == TileHookId::Unavailable);
+    // H6: movement topology and compute tiling are separate axes.
+    report("H6 supported topology combinations are independent of tiling",
+           SopTopologySupported(FetchRule::Single, FanoutRule::SingleSink) &&
+           SopTopologySupported(FetchRule::Single, FanoutRule::BulkByDevice) &&
+           SopTopologySupported(FetchRule::GatherByKeyWindow, FanoutRule::SingleSink) &&
+           SopTopologySupported(FetchRule::Single, FanoutRule::LocalScatter) &&
+           !SopTopologySupported(FetchRule::GatherByKeyWindow,
+                                 FanoutRule::LocalScatter));
 
     // H7: descriptor ABI stays POD / static-table friendly.
     report("H7 SOP/Job ABI static bounds",
@@ -215,7 +212,7 @@ __global__ void SopRegistryProbe(uint32_t* out) {
     out[4] = b.available ? (uint32_t)b.sop->n_stages : 0u;            // 2
     out[5] = b.available ? (uint32_t)b.sop->stage[0].dep : 99u;       // RowStripe
     out[6] = b.available ? (uint32_t)b.sop->n_pingpong : 99u;         // 1
-    out[7] = (uint32_t)SelectTileHook(FetchRule::Single, FanoutRule::SingleSink);
+    out[7] = TileStrategyFor(DirectiveType::Standard2D).available ? 1u : 0u;
     WorkerDescLookup dl = WorkerDescFor(FuncType::StageTag);
     out[8] = (dl.available && dl.desc->n_weights == 0u) ? 1u : 0u;
     out[9] = (WorkerBodyFor(FuncType::StageTag) != nullptr) ? 1u : 0u;
@@ -386,8 +383,8 @@ static void gate_b_probe(int gpu0) {
            e == cudaSuccess && h_out[0] == 1u && h_out[1] == 1u && h_out[2] == 0u && h_out[3] == 0u);
     report("B2 device SOP contents: TestB n_stages=2, stage0 dep=RowStripe, n_pingpong=1",
            h_out[4] == 2u && h_out[5] == (uint32_t)StageDependency::RowStripe && h_out[6] == 1u);
-    report("B3 device hook + worker tables: Single2D selected; StageTag desc(nw=0) + Tier-2 body",
-           h_out[7] == (uint32_t)TileHookId::Single2D && h_out[8] == 1u && h_out[9] == 1u);
+    report("B3 device strategy + worker tables: Standard2D available; StageTag desc(nw=0) + Tier-2 body",
+           h_out[7] == 1u && h_out[8] == 1u && h_out[9] == 1u);
     report("B4 device SopWorkDemand(TestB)=3 (matches host mirror)", h_out[10] == 3u);
 }
 
@@ -400,8 +397,9 @@ static const size_t       kNElems      = N_TOKEN_BUFFER * EXPERT_DIM_0;
 static bool run_batch(HostScheduler& s, uint64_t req_id, float expected,
                       std::chrono::milliseconds timeout = std::chrono::milliseconds(120000)) {
     std::vector<float> in(kNElems, TEST_INPUT_VALUE);
-    s.SubmitToken(req_id, in.data(), in.size(), kExpertHint);
-    std::vector<float> out = s.FetchResult(req_id, timeout);
+    s.SubmitToken(req_id, in.data(), in.size(), (uint32_t)N_TOKEN_BUFFER,
+                  (uint32_t)EXPERT_DIM_0, kExpertHint);
+    TensorResult out = s.FetchResult(req_id, timeout);
     if (out.size() != kNElems) {
         printf("    (batch %llx: no result / timeout, size=%zu)\n",
                (unsigned long long)req_id, out.size());
@@ -513,6 +511,17 @@ static SetProgramPayload make_program_ffn() {
     return bld.build();
 }
 
+static SetProgramPayload make_program_gate_expand() {
+    Step steps[1] = {};
+    steps[0].node_kind = (BlockClass)8;
+    steps[0].layer_idx = 0;
+    steps[0].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    steps[0].next_pc = 0;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(steps, 1);
+    return bld.build();
+}
+
 static float ffn_row_x(uint32_t m) { return 0.002f * (float)(1u + (m % 5u)); }
 
 static bool poke_ffn_weights(int gpu0)
@@ -559,16 +568,20 @@ static void gate_f(HostScheduler& scheduler, int gpu0)
     report("F1 install FFN(kind 6) non-square 2-stage TERMINAL program", r == HostCommandResult::Ok);
     if (r != HostCommandResult::Ok) return;
 
-    std::vector<float> in(kNElems, 0.0f);
+    const size_t ffn_input_elems = (size_t)kFfnM * kFfnDModel;
+    std::vector<float> in(ffn_input_elems, 0.0f);
     for (uint32_t m = 0; m < kFfnM; m++) {
         for (uint32_t k = 0; k < kFfnDModel; k++) {
             in[(size_t)m * kFfnDModel + k] = ffn_row_x(m);
         }
     }
-    scheduler.SubmitToken(0xF100u, in.data(), in.size(), kFfnExpert);
-    std::vector<float> out = scheduler.FetchResult(0xF100u, std::chrono::milliseconds(120000));
+    scheduler.SubmitToken(0xF100u, in.data(), in.size(),
+                          kFfnM, kFfnDModel,
+                          kFfnExpert);
+    TensorResult out = scheduler.FetchResult(0xF100u, std::chrono::milliseconds(120000));
 
-    bool ok = out.size() == kNElems;
+    bool ok = out.ok && out.rows == kFfnM && out.cols == kFfnDModel &&
+              out.size() == ffn_input_elems;
     if (!ok) printf("    (ffn batch: no result / timeout, size=%zu)\n", out.size());
     double max_err = 0.0;
     for (uint32_t m = 0; ok && m < kFfnM; m++) {
@@ -590,6 +603,40 @@ static void gate_f(HostScheduler& scheduler, int gpu0)
     }
     if (ok) printf("    ffn oracle max|err| = %.3e\n", max_err);
     report("F2 FFN oracle: per-stage extents + cross-extent RowStripe + Wg/Wu/Wd stamping", ok);
+
+    r = scheduler.set_program(make_program_gate_expand(),
+                              std::chrono::milliseconds(10000));
+    report("F3 install one-stage 80->140 program with drop-in 64x256 tiling",
+           r == HostCommandResult::Ok);
+    if (r != HostCommandResult::Ok) return;
+    scheduler.SubmitToken(0xF101u, in.data(), in.size(),
+                          kFfnM, kFfnDModel, kFfnExpert);
+    TensorResult expanded = scheduler.FetchResult(
+        0xF101u, std::chrono::milliseconds(120000));
+    bool expanded_ok = expanded.ok && expanded.rows == kFfnM &&
+                       expanded.cols == kFfnDFfn &&
+                       expanded.size() == (size_t)kFfnM * kFfnDFfn;
+    double expanded_max_err = 0.0;
+    for (uint32_t m = 0; expanded_ok && m < kFfnM; m++) {
+        const double x = (double)ffn_row_x(m);
+        const double g = (double)kFfnDModel * x * (double)kFfnWg;
+        const double u = (double)kFfnDModel * x * (double)kFfnWu;
+        const double h = (g / (1.0 + std::exp(-g))) * u;
+        for (uint32_t n = 0; n < kFfnDFfn; n++) {
+            const double err = std::fabs(
+                (double)expanded[(size_t)m * kFfnDFfn + n] - h);
+            expanded_max_err = std::max(expanded_max_err, err);
+            if (err >= 1e-4) {
+                expanded_ok = false;
+                break;
+            }
+        }
+    }
+    if (expanded_ok) {
+        printf("    width-expand oracle max|err| = %.3e\n", expanded_max_err);
+    }
+    report("F4 JobIssuer executes drop-in tiling and stamps 130x140 output",
+           expanded_ok);
 }
 
 // ---- Gate R — issue #68 residual carrier ----
@@ -642,8 +689,10 @@ static void gate_d(HostScheduler& scheduler, bool unsupported_mode) {
     if (r != HostCommandResult::Ok) return;
 
     std::vector<float> in(kNElems, TEST_INPUT_VALUE);
-    scheduler.SubmitToken(0xD100u, in.data(), in.size(), kExpertHint);
-    std::vector<float> out = scheduler.FetchResult(0xD100u, std::chrono::milliseconds(30000));
+    scheduler.SubmitToken(0xD100u, in.data(), in.size(),
+                          (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
+                          kExpertHint);
+    TensorResult out = scheduler.FetchResult(0xD100u, std::chrono::milliseconds(30000));
     // No sink published, no legacy fallback, no silent success ⇒ no result ever
     // lands. Expect the daemon's explicit error line in stdout above.
     report(unsupported_mode

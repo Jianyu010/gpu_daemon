@@ -194,8 +194,13 @@ void IpcServer::HandleClient(int fd) {
             }
             const float* data = reinterpret_cast<const float*>(
                 payload.data() + sizeof(IpcSubmitTokenPayload));
-            // SubmitToken copies data and returns immediately (void).
-            sched_->SubmitToken(p->request_id, data, p->n_floats, p->expert_hint);
+            const TensorShapeStatus shape = sched_->SubmitToken(
+                p->request_id, data, p->n_floats, p->rows, p->cols,
+                p->expert_hint);
+            if (shape != TensorShapeStatus::Ok) {
+                WriteError(fd, "SubmitToken invalid runtime shape");
+                break;
+            }
             WriteFrame(fd, static_cast<uint8_t>(IpcStatus::Ok), nullptr, 0);  // ack
             break;
         }
@@ -243,7 +248,13 @@ void IpcServer::HandleClient(int fd) {
                 WriteError(fd, "SubmitTokenTyped: only F32 and BF16 are accepted today");
                 break;
             }
-            sched_->SubmitToken(p->request_id, data, p->n_elems, p->expert_hint);
+            const TensorShapeStatus shape = sched_->SubmitToken(
+                p->request_id, data, p->n_elems, p->rows, p->cols,
+                p->expert_hint);
+            if (shape != TensorShapeStatus::Ok) {
+                WriteError(fd, "SubmitTokenTyped invalid runtime shape");
+                break;
+            }
             WriteFrame(fd, static_cast<uint8_t>(IpcStatus::Ok), nullptr, 0);
             break;
         }
@@ -254,13 +265,18 @@ void IpcServer::HandleClient(int fd) {
                 break;
             }
             auto* p = reinterpret_cast<IpcFetchResultRequest*>(payload.data());
-            std::vector<float> result = sched_->FetchResult(
-                p->request_id, std::chrono::milliseconds(p->timeout_ms));
-            if (result.empty()) {
+            std::vector<float> result;
+            std::vector<TokenId> token_ids;
+            uint32_t rows = 0;
+            uint32_t cols = 0;
+            const bool fetched = sched_->FetchResultWithTokenIds(
+                p->request_id, result, token_ids, rows, cols,
+                std::chrono::milliseconds(p->timeout_ms));
+            if (!fetched) {
                 WriteFrame(fd, static_cast<uint8_t>(IpcStatus::Timeout), nullptr, 0);
                 break;
             }
-            IpcFetchResultResponse rh{p->request_id,
+            IpcFetchResultResponse rh{p->request_id, rows, cols,
                                       static_cast<uint32_t>(result.size())};
             std::vector<uint8_t> out(sizeof(rh) + result.size() * sizeof(float));
             std::memcpy(out.data(), &rh, sizeof(rh));
