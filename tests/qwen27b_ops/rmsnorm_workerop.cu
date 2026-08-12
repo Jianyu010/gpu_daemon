@@ -5,11 +5,6 @@
 // Kernel-developer surface: this TU includes ONLY public `tapid/*.cuh` headers
 // plus the frozen contract header `models/qwen27b_contract.cuh`. It must keep
 // passing `bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_ops`.
-//
-// NOTE: issue #70 — `tapid/worker_op.cuh` uses `printf` without `<cstdio>`, so a
-// minimal SDK-only TU fails to compile until that core fix lands. The include
-// below is the documented workaround; remove it once #70 is merged.
-#include <cstdio>
 
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
