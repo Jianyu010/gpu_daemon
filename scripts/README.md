@@ -232,7 +232,6 @@ tests/qwen27b_ops/dummy_workerop.cu
 ```
 
 ```cuda
-#include <cstdio>                       // issue #70 workaround; see §11
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
 
@@ -944,9 +943,12 @@ Some failures are not localizations at all:
   ```
 * **The lint greps raw content**, not `#include` lines. Spelling a private header's
   filename inside a comment fails the gate.
-* **Issue #70.** `tapid/worker_op.cuh` uses `printf` without `<cstdio>`, so a
-  minimal SDK-only TU needs `#include <cstdio>` first. Remove it once the fix
-  lands.
+* **Issue #70 is CLOSED — do not copy the `<cstdio>` workaround.**
+  `tapid/worker_op.cuh` now includes `<cstdio>` itself (line 21), and the lint's
+  step-8 self-containment check compiles every public header as a lone TU to keep
+  it that way. `tests/qwen27b_ops/rmsnorm_workerop.cu` still carries the stale
+  `#include <cstdio>` and a comment telling you to remove it "once #70 is merged";
+  that comment is the thing that is stale, not the header.
 * **`kdev` shared memory.** The default reservation is
   `EXPERT_FFN_MAX_SMEM_BYTES` — what `omni_entry` reserves, not the device maximum.
   Asking for the whole per-block cap leaves zero room for the static `__shared__`
