@@ -950,9 +950,9 @@ Some failures are not localizations at all:
 * **Issue #70 is CLOSED — do not copy the `<cstdio>` workaround.**
   `tapid/worker_op.cuh` now includes `<cstdio>` itself (line 21), and the lint's
   step-8 self-containment check compiles every public header as a lone TU to keep
-  it that way. `tests/qwen27b_ops/rmsnorm_workerop.cu` still carries the stale
-  `#include <cstdio>` and a comment telling you to remove it "once #70 is merged";
-  that comment is the thing that is stale, not the header.
+  it that way. The stale `#include <cstdio>` and its "remove it once #70 is
+  merged" comment have been deleted from `tests/qwen27b_ops/rmsnorm_workerop.cu`,
+  so a copied WorkerOP TU needs no `<cstdio>` of its own.
 * **`kdev` shared memory.** The default reservation is
   `EXPERT_FFN_MAX_SMEM_BYTES` — what `omni_entry` reserves, not the device maximum.
   Asking for the whole per-block cap leaves zero room for the static `__shared__`
