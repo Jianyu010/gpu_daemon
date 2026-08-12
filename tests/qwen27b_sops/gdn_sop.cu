@@ -35,6 +35,39 @@ inline KernelParams ident_p(uint32_t cols) {
     return p;
 }
 
+// GDN stages need FULL-ROW tiles. Standard2D cuts columns at
+// COL_DIM_PER_BLOCK=128, but several GDN bodies reduce over a whole row or a
+// whole head: RmsNormBody REFUSES a partial-column job, ScanPrep L2-norms each
+// complete q/k head, GateNorm RMS-reduces each whole head, and the recurrent
+// scan is sequential over rows. One tile per (ROW_DIM_PER_BLOCK x full width)
+// gives every body a complete row; the wider tiles cost nothing extra because
+// the bodies are grid-strided or micro-tiled internally.
+__device__ bool GdnFullRowPlan(const tapid::TileStrategyInput& input,
+                               tapid::StageTilePlan& out)
+{
+    out = tapid::PlanRect2D(input.rows, input.cols,
+                            (uint32_t)ROW_DIM_PER_BLOCK,
+                            input.cols);
+    return out.job_count != 0u;
+}
+
+__device__ bool GdnFullRowDecode(const tapid::TileStrategyInput& input,
+                                 const tapid::StageTilePlan& plan,
+                                 uint32_t tile_idx,
+                                 tapid::DecodedTile& out)
+{
+    return tapid::DecodeRect2D(input.rows, input.cols,
+                               plan.tile_rows, plan.tile_cols,
+                               plan, tile_idx, &out) &&
+           tapid::ResolveRectDependencies(input.previous_plan,
+                                          input.previous_stage, &out);
+}
+
+// The StageDirective directive id for the full-row strategy above. It rides a
+// DirectiveType value beyond the built-in Standard2D/SplitK so no core table
+// needs editing; TileStrategyFor indexes the registered strategy by this id.
+constexpr DirectiveType kGdnFullRow2D = (DirectiveType)2;
+
 // Real Qwen3.6-27B widths
 constexpr uint32_t HIDDEN   = qwen27b::kHidden;       // 5120
 constexpr uint32_t QKV      = qwen27b::kLinQkvDim;     // 10240 (q+k+v)
@@ -59,43 +92,43 @@ SOP MakeGdnSop()
 
     // Stage 0: RMSNorm  (Intern B)
     s.stage[0].func      = RmsNorm;
-    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].directive = kGdnFullRow2D;
     s.stage[0].dep       = StageDependency::RowStripe;
     s.stage[0].params    = ident_p(HIDDEN);
 
     // Stage 1: GdnInputProj  [5120] → [16480]
     s.stage[1].func      = GdnInputProj;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].directive = kGdnFullRow2D;
     s.stage[1].dep       = StageDependency::RowStripe;
     s.stage[1].params    = gemm_p(HIDDEN, S1_OUT);
 
     // Stage 2: GdnConvSiLU  [16480] → [16480]  (conv first QKV, pass rest)
     s.stage[2].func      = GdnConvSiLU;
-    s.stage[2].directive = DirectiveType::Standard2D;
+    s.stage[2].directive = kGdnFullRow2D;
     s.stage[2].dep       = StageDependency::FullBarrier;
     s.stage[2].params    = ident_p(S1_OUT);
 
     // Stage 3: GdnScanPrep  [16480] → [16484]  (L2 norm + g/beta + tail)
     s.stage[3].func      = GdnScanPrep;
-    s.stage[3].directive = DirectiveType::Standard2D;
+    s.stage[3].directive = kGdnFullRow2D;
     s.stage[3].dep       = StageDependency::FullBarrier;
     s.stage[3].params    = gemm_p(S1_OUT, S3_OUT);
 
     // Stage 4: GdnScan  [16484] → [12288]  (recurrence + pass z)
     s.stage[4].func      = GdnScan;
-    s.stage[4].directive = DirectiveType::Standard2D;
+    s.stage[4].directive = kGdnFullRow2D;
     s.stage[4].dep       = StageDependency::FullBarrier;
     s.stage[4].params    = gemm_p(S3_OUT, S4_OUT);
 
     // Stage 5: GdnGateNorm  [12288] → [6144]
     s.stage[5].func      = GdnGateNorm;
-    s.stage[5].directive = DirectiveType::Standard2D;
+    s.stage[5].directive = kGdnFullRow2D;
     s.stage[5].dep       = StageDependency::RowStripe;
     s.stage[5].params    = gemm_p(S4_OUT, VDIM);
 
     // Stage 6: OutProjAccum  [6144] → [5120]  (out_proj + residual)
     s.stage[6].func      = OutProjAccum;
-    s.stage[6].directive = DirectiveType::Standard2D;
+    s.stage[6].directive = kGdnFullRow2D;
     s.stage[6].dep       = StageDependency::RowStripe;
     s.stage[6].params    = gemm_p(VDIM, HIDDEN);
 
@@ -105,5 +138,8 @@ SOP MakeGdnSop()
 const SOP GDN_SOP = MakeGdnSop();
 
 }  // namespace
+
+REGISTER_TILE_STRATEGY(qwen27b_gdn_fullrow, kGdnFullRow2D,
+                       GdnFullRowPlan, GdnFullRowDecode);
 
 REGISTER_SOP(qwen27b_gdn, qwen27b::node::LinearMixer, GDN_SOP);
