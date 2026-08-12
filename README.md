@@ -210,16 +210,23 @@ CLI (`build/tapid`): `start`, `ping`, `status`, `stop`. That is the whole verb s
 
 Four holes, all real, three already tracked:
 
-1. **The weight door is missing from the public facade.** `TapidRuntime` — the surface
-   the README calls the runtime-facing control plane — has no weight entry point at all.
-   A client must reach past it to `HostScheduler::BindExpertPool`, which is private core.
-   The facade is the one place a weight verb belongs. *(Untracked; raise it.)*
+1. **The weight door is missing from the public facade** —
+   [#95](https://github.com/Jianyu010/gpu_daemon/issues/95). `TapidRuntime` — the
+   surface this README calls the runtime-facing control plane — has no weight entry
+   point at all. A client must reach past it to `HostScheduler::BindExpertPool`, which
+   `sdk_boundary_lint.sh` lists in `PRIVATE_CORE`. The supported path for the one
+   action a real integration cannot skip is therefore "include a header the boundary
+   lint forbids".
 2. **The weight door is missing from IPC** — [#89](https://github.com/Jianyu010/gpu_daemon/issues/89).
    A device pointer is meaningless across processes, so this needs `cudaIpcGetMemHandle`
    on the exporter and `cudaIpcOpenMemHandle` on the server. Service mode therefore
    cannot be fed real weights today.
-3. **Coordination is in-process only.** No socket verb, no Python binding. The
-   coordination wheels are reachable from C++ and nowhere else.
+3. **Coordination is in-process only** —
+   [#96](https://github.com/Jianyu010/gpu_daemon/issues/96). No socket verb, no Python
+   binding. One of the three headline runtime wheels is reachable from C++ and nowhere
+   else, so a `tapid start` daemon keeps whatever coordination state it booted with for
+   its entire lifetime. Unlike #89 nothing here is a device pointer — these payloads are
+   plain integer PODs, so it is framing plus a dispatch arm, not new mechanism.
 4. **Every datapath copies through host memory** —
    [#69](https://github.com/Jianyu010/gpu_daemon/issues/69). Both `feed`/`gather` and
    the socket take host `const float*`. Weights get a device-pointer door; activations
@@ -248,8 +255,9 @@ API and does not need to churn.
 | **Bind model weights** | `BindExpertPool` / `bind_expert_pool` | **`bind_weights`** / `BindWeights` | **RENAME** |
 | Weight-bound predicate | `IsExpertPoolBound` / `expert_pool_bound` | **`weights_bound`** / `WeightsBound` | **RENAME** |
 | Weight argument struct | *(6 loose args)* | **`WeightPoolDesc { base, slot_ids, offsets_elems, n, dtype }`** | **NEW** |
-| Weight verb on the facade | *(absent)* | **`TapidRuntime::bind_weights(logical_id, WeightPoolDesc)`** | **NEW** |
+| Weight verb on the facade | *(absent, #95)* | **`TapidRuntime::bind_weights(logical_id, WeightPoolDesc)`** | **NEW** |
 | Weight verb over IPC | *(absent, #89)* | **`IpcRequestType::BindWeights = 0x0A`** | **NEW** |
+| Coordination over IPC | *(absent, #96)* | **`EnableCoord` / `DisableCoord` / `UpdateCoordParams`** | **NEW** |
 | Device-pointer datapath | *(absent, #69)* | **`feed_device` / `gather_device`** | **NEW** |
 
 **Why `bind_weights`, not `BindExpertPool`.** Three problems with the current name, and
