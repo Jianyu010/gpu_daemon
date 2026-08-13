@@ -5,6 +5,7 @@
 
 #include "host_scheduler.cuh"
 #include "tapid/registry.cuh"   // Step 3: per-device registry upload at Initialize
+#include "tapid/weights.cuh"
 
 namespace {
 
@@ -237,6 +238,8 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.local_ready           = agents_[i]->GetDeviceReady();
         cfg.local_eml             = agents_[i]->GetDeviceEML();
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
+        cfg.weight_pool           = agents_[i]->GetDeviceWeightPool();
+        cfg.dense_weights         = agents_[i]->GetDeviceDenseWeights();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
         cfg.sb_size               = N_SCORE_BOARD;
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
@@ -301,6 +304,90 @@ void HostScheduler::WireUpCrossDevicePointers()
         printf("[Scheduler] DeviceConfig uploaded to logical gpu %d (physical %d)\n",
                i, gpu_ids_[i]);
     }
+}
+
+namespace {
+bool WaitDenseWeightPublish(DeviceAgent* agent, int physical_gpu,
+                            std::string* error)
+{
+    cudaError_t status = cudaSetDevice(physical_gpu);
+    if (status == cudaSuccess) {
+        status = cudaEventSynchronize(agent->GetDenseWeightUploadDoneEvent());
+    }
+    if (status == cudaSuccess) return true;
+    if (error != nullptr) {
+        *error = std::string("DenseWeight publication wait failed: ") +
+                 cudaGetErrorString(status);
+    }
+    return false;
+}
+}  // namespace
+
+bool HostScheduler::BindDenseWeights(int logical_id,
+                                     const tapid::WeightPoolDesc& desc,
+                                     std::chrono::milliseconds timeout,
+                                     std::string* error)
+{
+    std::lock_guard<std::mutex> serial(weight_bind_mutex_);
+    if (logical_id < 0 || logical_id >= (int)active_device_count_ ||
+        !agents_[logical_id]) {
+        if (error != nullptr) *error = "logical device is outside the active pool";
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        if (error != nullptr) *error = "input did not drain before DenseWeight bind";
+        return false;
+    }
+    std::string local_error;
+    bool ok = agents_[logical_id]->BindDenseWeights(desc, local_error);
+    if (ok) ok = WaitDenseWeightPublish(agents_[logical_id].get(),
+                                        gpu_ids_[logical_id], &local_error);
+    UnblockInputAdmission();
+    if (!ok && error != nullptr) *error = local_error;
+    return ok;
+}
+
+bool HostScheduler::BindDenseWeightsFromHost(
+    int logical_id, const tapid::HostWeightPoolDesc& desc,
+    std::chrono::milliseconds timeout, std::string* error)
+{
+    std::lock_guard<std::mutex> serial(weight_bind_mutex_);
+    if (logical_id < 0 || logical_id >= (int)active_device_count_ ||
+        !agents_[logical_id]) {
+        if (error != nullptr) *error = "logical device is outside the active pool";
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        if (error != nullptr) *error = "input did not drain before DenseWeight bind";
+        return false;
+    }
+    std::string local_error;
+    bool ok = agents_[logical_id]->BindDenseWeightsFromHost(desc, local_error);
+    if (ok) ok = WaitDenseWeightPublish(agents_[logical_id].get(),
+                                        gpu_ids_[logical_id], &local_error);
+    UnblockInputAdmission();
+    if (!ok && error != nullptr) *error = local_error;
+    return ok;
+}
+
+bool HostScheduler::IsDenseWeightBound(int logical_id) const
+{
+    return logical_id >= 0 && logical_id < (int)active_device_count_ &&
+           agents_[logical_id] && agents_[logical_id]->IsDenseWeightBound();
+}
+
+bool HostScheduler::IsWeightBound(int logical_id) const
+{
+    return logical_id >= 0 && logical_id < (int)active_device_count_ &&
+           agents_[logical_id] &&
+           (agents_[logical_id]->IsDenseWeightBound() ||
+            agents_[logical_id]->IsExpertPoolBound());
 }
 
 void HostScheduler::StartActionMonitors()

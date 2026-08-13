@@ -27,6 +27,10 @@ enum class IpcRequestType : uint8_t {
     Shutdown        = 0x07,
     SetProgram      = 0x08,   // Step 2: install a flat pc-program (SetProgramPayload)
     SubmitTokenTyped = 0x09,  // #71: SubmitToken carrying an explicit element dtype
+    // Reserved ABI ids (#89). Handlers are intentionally not implemented in
+    // this PR; future IPC binding must define pointer ownership/transport.
+    BindWeights      = 0x0A,
+    WeightsBound     = 0x0B,
 };
 
 enum class IpcStatus : uint8_t {

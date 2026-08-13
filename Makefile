@@ -186,6 +186,7 @@ SDK_DROPIN_WORKEROP_TEST_TARGET    := $(BUILD_DIR)/sdk_dropin_workerop_test
 SDK_DROPIN_SOP_TEST_TARGET         := $(BUILD_DIR)/sdk_dropin_sop_test
 SDK_DROPIN_COORD_TEST_TARGET       := $(BUILD_DIR)/sdk_dropin_coord_test
 RUNTIME_API_TEST_TARGET            := $(BUILD_DIR)/runtime_api_test
+DENSEWEIGHT_GPU_TEST_TARGET        := $(BUILD_DIR)/denseweight_gpu_test
 RUNTIME_SHAPE_TEST_TARGET          := $(BUILD_DIR)/runtime_shape_test
 # Step 6.5 target + developer-TU list (defined early so the phony alias below
 # resolves; the build rule lives further down with the other single-shot rules).
@@ -214,7 +215,7 @@ SOP_GATE_TEST_TARGET := $(BUILD_DIR)/sop_gate_test
 # and silently "succeed" without building anything.
 PYSHIM_TARGET := $(BUILD_DIR)/libtapid_py.so
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim test-phase5a-step6p5-source-contracts
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim test-phase5a-step6p5-source-contracts
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -234,6 +235,7 @@ wheel-e2e-test: $(WHEEL_E2E_TARGET)
 movement-e2e-test: $(MOVEMENT_E2E_TARGET)
 
 sdk-test: $(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET) $(SDK_DROPIN_WORKEROP_TEST_TARGET) $(SDK_DROPIN_SOP_TEST_TARGET) $(SDK_DROPIN_COORD_TEST_TARGET) $(RUNTIME_API_TEST_TARGET)
+denseweight-gpu-test: $(DENSEWEIGHT_GPU_TEST_TARGET)
 
 phase5a-step6p5-test: $(STEP6P5_TEST_TARGET)
 phase5b-step1-model-format-test: $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET)
@@ -358,6 +360,9 @@ RUNTIME_API_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main
 NONE_LIB_OBJS := $(LIB_CU_OBJS) $(CPP_OBJS) $(BUILD_DIR)/tapid_runtime.o $(BUILD_DIR)/tapid_layer_shape.o
 $(eval $(call LINK_SET,none,$(RUNTIME_API_TEST_TARGET),\
     $(NONE_LIB_OBJS) $(BUILD_DIR)/runtime_api_test.o))
+
+$(eval $(call LINK_SET,none,$(DENSEWEIGHT_GPU_TEST_TARGET),\
+    $(NONE_LIB_OBJS) $(BUILD_DIR)/denseweight_gpu_test.o))
 
 # Phase 5a Step 6.5 — thorough SDK + runtime procedure (DESIGN_step6p5). Single-shot
 # with the full lib (excludes main.cu/tapid_main.cu) + the tapid facade/table TUs

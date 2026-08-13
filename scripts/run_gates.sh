@@ -82,6 +82,8 @@ GATES=(
   "sop|sop-test|sop_test|gpus|300"
   "sop_unsupported|sop-test|sop_test|gpus+--unsupported|300"
   "runtime_api|sdk-test|runtime_api_test|gpus|300"
+  "denseweight|denseweight-gpu-test|denseweight_gpu_test|none|180"
+  "sop_gate|sop-gate-test|sop_gate_test|gpus|300"
   "wheel|wheel-e2e-test|wheel_e2e_test|gpus|300"
   "movement|movement-e2e-test|movement_e2e_test|gpus|300"
   "step6p5|phase5a-step6p5-test|phase5a_step6p5_full_procedure_test|gpus|600"

@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -17,6 +18,11 @@
 #include "result_store.cuh"
 #include "ipc_server.cuh"
 #include "synthetic_expert_pool.cuh"
+
+namespace tapid {
+struct HostWeightPoolDesc;
+struct WeightPoolDesc;
+}
 
 class HostScheduler {
 public:
@@ -51,6 +57,18 @@ public:
     void LaunchAll();
     void WaitForStop();
     void Shutdown();
+
+    // Independent DenseWeight binding; program publication remains load_model's
+    // concern. Calls serialize and quiesce admission around metadata publish.
+    bool BindDenseWeights(int logical_id, const tapid::WeightPoolDesc& desc,
+                          std::chrono::milliseconds timeout,
+                          std::string* error = nullptr);
+    bool BindDenseWeightsFromHost(int logical_id,
+                                  const tapid::HostWeightPoolDesc& desc,
+                                  std::chrono::milliseconds timeout,
+                                  std::string* error = nullptr);
+    bool IsDenseWeightBound(int logical_id) const;
+    bool IsWeightBound(int logical_id) const;
 
     bool IsAllStopped() const;
 
@@ -285,6 +303,8 @@ private:
     std::atomic<uint64_t> next_auto_id_{0};
 
     std::unique_ptr<IpcServer> ipc_server_;
+
+    std::mutex weight_bind_mutex_;
 };
 
 #endif // HOST_SCHEDULER_CUH

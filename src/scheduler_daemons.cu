@@ -2,6 +2,7 @@
 #include "scheduler_daemons.cuh"
 #include "device_config.cuh"
 #include "data_substrate.cuh"
+#include "tapid/weights.cuh"  // DenseWeightStageRoleSlot — union-safe role read
 #include "sop_registry.cuh"    // Step 3: SopFor + closed tile-strategy hook ids
 
 extern __constant__ DeviceConfig d_config;
@@ -1814,6 +1815,7 @@ __device__ void JobIssuer()
     __shared__ uint32_t   fanout_n_outputs;
     __shared__ uint32_t   fanout_mask;                 // 0 = Tier-1 local fan-out
     __shared__ FanoutRule sop_fanout;                  // captured SOP.fanout for the tile loop
+    __shared__ WeightSource sop_weight_src;            // captured SOP.weight_src for operand binding
     // Step 4.5 #34: combine-window recipe state for this issue.
     __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
@@ -1838,6 +1840,7 @@ __device__ void JobIssuer()
             fanout_n_outputs = 1u;
             fanout_mask = 0u;
             sop_fanout = FanoutRule::SingleSink;   // default; overwritten on the program path
+            sop_weight_src = WeightSource::RoutedExpert;  // legacy path keeps expert binding
             for (uint32_t i = 0; i < MAX_DEVICES; i++) {
                 fanout_outputs[i] = nullptr;
                 fanout_refs[i] = BlockRef{};
@@ -1910,6 +1913,7 @@ __device__ void JobIssuer()
                     } else {
                         sop = lk.sop;
                         sop_fanout = sop->fanout;
+                        sop_weight_src = sop->weight_src;
                         if (!SopTopologySupported(sop->fetch, sop->fanout) ||
                             sop->handler != JobHandlerMode::WORKER) {
                             // Reserved topology combination (such as
@@ -2652,7 +2656,66 @@ __device__ void JobIssuer()
 	                               d_config.self_device_id, (uint32_t)j.func_type,
 	                               (uint32_t)needed_weights, MAX_JOB_WEIGHTS);
 	                        failed = 1;
-	                    } else if (needed_weights > 0u) {
+	                    } else if (needed_weights > 0u &&
+	                               sop_weight_src == WeightSource::DenseWeight) {
+	                        // DenseWeight roles are packed in the directive's final
+	                        // union word, one byte per descriptor-declared weight.
+                        if (d_config.weight_pool == nullptr ||
+                            d_config.dense_weights == nullptr) {
+                            printf("[gpu%u] DenseWeight WorkerOP %u has no bound weight table\n",
+                                   d_config.self_device_id, (uint32_t)j.func_type);
+	                            failed = 1;
+	                        } else {
+	                            const StageDirective& sd = pipeline_snapshot.stages[stage];
+	                            const WeightPool pool = *d_config.weight_pool;
+	                            uint32_t stage_weight_stride = 0u;
+	                            for (uint32_t wi = 0u; wi < needed_weights; wi++) {
+	                                const WeightRole role = (WeightRole)
+	                                    tapid::DenseWeightStageRoleSlot(sd, wi);
+	                                WeightRef ref{};
+                                ref.layer_idx = frontier.step.layer_idx;
+	                                ref.role = role;
+	                                ref.expert_id = WEIGHT_EXPERT_NONE;
+	                                ref.shard_id = 0u;
+	                                const TensorDesc td = ResolveWeight(ref);
+	                                const bool in_bounds = td.nbytes != 0u &&
+	                                    pool.base != nullptr &&
+	                                    td.offset_bytes <= pool.capacity_bytes &&
+	                                    td.nbytes <= pool.capacity_bytes - td.offset_bytes;
+                                // Descriptor extents describe activations, not a
+                                // universal weight orientation (QKV/O/embed/LM
+                                // head use different conventions). Binding has
+                                // already validated rank, byte size and dense
+                                // contiguous layout; the v1 Job ABI only carries
+                                // one common leading stride for all stage weights.
+                                bool shape_ok = wdesc != nullptr &&
+                                    td.shape.rank > 0u && td.shape.rank <= 4u &&
+                                    td.stride.dim[0] != 0u &&
+                                    td.stride.dim[0] <= UINT32_MAX &&
+	                                    (stage_weight_stride == 0u ||
+	                                     stage_weight_stride == td.stride.dim[0]);
+	                                if (!in_bounds || td.dtype != DType::F32 || !shape_ok) {
+	                                    printf("[gpu%u] DenseWeight miss/incompatible: layer=%u role=%u "
+	                                           "weight=%u op=%u bytes=%llu dtype=%u\n",
+	                                           d_config.self_device_id, (uint32_t)ref.layer_idx,
+	                                           (uint32_t)ref.role, wi, (uint32_t)j.func_type,
+	                                           (unsigned long long)td.nbytes, (uint32_t)td.dtype);
+	                                    failed = 1;
+	                                    break;
+	                                }
+	                                stage_weight_stride = (uint32_t)td.stride.dim[0];
+	                                j.wt[wi] = reinterpret_cast<const float*>(
+	                                    reinterpret_cast<const char*>(pool.base) + td.offset_bytes);
+	                            }
+	                            if (!failed) {
+	                                j.weight_stride = stage_weight_stride;
+	                                // DenseWeight v1 accepts F32 tensors only; do
+	                                // not inherit an unrelated expert-pool dtype.
+	                                j.wt_dtype = DType::F32;
+	                            }
+	                        }
+	                    } else if (needed_weights > 0u &&
+	                               sop_weight_src != WeightSource::None) {
 	                        uint16_t swap_slot = JOB_WEIGHT_SWAP_NONE;
 	                        const uint32_t expert_id = this_buffer_out->expert_id;
 	                        void* expert_head = ResolveExpertWeightById(expert_id, &swap_slot);
@@ -2677,6 +2740,10 @@ __device__ void JobIssuer()
 	                                j.wt[0] = (char*)expert_head + 2u * stride_bytes;
 	                            }
 	                        }
+	                    } else if (needed_weights > 0u) {
+	                        printf("[gpu%u] WorkerOP %u requests weights from WeightSource::None\n",
+	                               d_config.self_device_id, (uint32_t)j.func_type);
+	                        failed = 1;
 	                    }
 	                    j.output_row_beg = decoded.row_beg;
 	                    j.output_row_end = decoded.row_end;

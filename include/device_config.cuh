@@ -47,6 +47,11 @@ struct DeviceConfig {
     // Read local_eml->matrices; nothing currently reads this field.
     float*            local_expert_matrices;
 
+    // Dense model weights. Both descriptor pointers are stable for the daemon
+    // lifetime; load_model may replace WeightPool::base before program install.
+    WeightPool*       weight_pool;
+    DenseWeightTable* dense_weights;
+
     // Host-signaling queue — pinned-mapped; device writes instructions, host reads and dispatches
     HostActionQueue*  local_haq;
 

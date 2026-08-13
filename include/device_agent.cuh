@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -17,6 +18,12 @@
 #include "result_store.cuh"
 #include "scheduler_daemons.cuh"
 #include "workers.cuh"
+
+namespace tapid {
+struct HostWeightPoolDesc;
+struct WeightPoolDesc;
+struct WeightPoolPlan;
+}
 
 #ifdef ScoreBoard
     #error "ScoreBoard is defined as a macro!"
@@ -134,6 +141,20 @@ public:
     HostCommandQueue*   GetDeviceHCQ()        const { return d_hcq_; }
     BatchContext*       GetDeviceBatchContext() const { return d_batch_ctx_; }
     SwapExpertMap*    GetDeviceSEM()          const { return d_sem_; }
+    WeightPool*       GetDeviceWeightPool()   const { return d_weight_pool_; }
+    DenseWeightTable* GetDeviceDenseWeights() const { return d_dense_weights_; }
+    // DenseWeight binding is independent of program publication. The primary
+    // door borrows an existing device allocation; the explicitly named host
+    // convenience allocates an arena owned by this agent.
+    bool BindDenseWeights(const tapid::WeightPoolDesc& desc, std::string& error);
+    bool BindDenseWeightsFromHost(const tapid::HostWeightPoolDesc& desc,
+                                  std::string& error);
+    bool IsDenseWeightBound() const { return dense_weight_bound_; }
+    // Dedicated non-blocking stream used by DenseWeight upload (CODEX-P1-001/P1-002).
+    // Persistent-kernel safe: allocation/copy/event on this stream do not perform a
+    // device-wide implicit synchronization against the daemon's resident kernels.
+    cudaStream_t GetDenseWeightUploadStream() const { return dense_weight_upload_stream_; }
+    cudaEvent_t  GetDenseWeightUploadDoneEvent() const { return dense_weight_upload_done_; }
 
 #ifdef TAPID_TEST_COORD
     // Test-only (coord-registry E2E): trigger one coordination request of the given CoordType
@@ -299,6 +320,17 @@ private:
     // Owned pools displaced by a later bind. Never freed at rebind time (issued
     // jobs may still hold stamped Job.wt[] pointers into them); drained at teardown.
     std::vector<float*> retired_pools_;
+    // DenseWeight metadata pointers stay stable for the daemon lifetime. The
+    // active arena is normally client-owned; only the explicit host-copy path
+    // transfers ownership to TAPID. Displaced owned arenas are retired until
+    // teardown because already-issued jobs can retain stamped pointers.
+    WeightPool*       d_weight_pool_{nullptr};
+    DenseWeightTable* d_dense_weights_{nullptr};
+    void*             d_dense_weight_arena_{nullptr};
+    bool              owns_dense_weight_arena_{false};
+    bool              dense_weight_bound_{false};
+    std::vector<void*> retired_dense_weight_arenas_;
+    uint32_t          dense_weight_epoch_{0u};
     float* d_inBuf_[N_TERMINAL];                   // cached slice ptrs into d_term_in_arena_  (debug)
     float* d_outBuf_[N_TERMINAL];                  // cached slice ptrs into d_term_out_arena_ (debug)
 
@@ -349,6 +381,18 @@ private:
     // Host memcpy monitor thread
     std::thread   action_thread_;
     cudaStream_t  action_stream_{nullptr};
+
+    // DenseWeight publication path: pinned metadata staging avoids enqueueing
+    // async copies from a ~180 KiB stack object. The dedicated non-blocking
+    // stream/event work before or after LaunchAll without a device-wide sync.
+    cudaStream_t dense_weight_upload_stream_{nullptr};
+    cudaEvent_t  dense_weight_upload_done_{nullptr};
+    DenseWeightTable* h_dense_weights_staging_{nullptr};
+    WeightPool*       h_weight_pool_staging_{nullptr};
+
+    bool PublishDenseWeights(const tapid::WeightPoolPlan& plan, void* arena,
+                             uint64_t capacity_bytes, bool take_ownership,
+                             std::string& error);
 
     // Producer-consumer queue for incoming token batches (host → device)
     std::queue<TokenBatchRequest> token_queue_;

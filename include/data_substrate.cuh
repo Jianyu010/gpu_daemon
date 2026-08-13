@@ -401,12 +401,20 @@ __device__ inline ContribCount* ResolvePeerWorkContrib(BlockRef ref)
     return base + (uint64_t)ref.dblock_id * N_BATCH_ROW + ref.row_id;
 }
 
-// Weight resolver contract (§3e, D1.9). Stub in Step 1 — the loader/manifest fills the real
-// WeightPool + TensorDesc map in Phase 5b. Returns a zeroed desc until then.
-__device__ inline TensorDesc ResolveWeight(WeightRef /*ref*/)
+// Dense WeightRef -> TensorDesc resolution. Checkpoint names are consumed by
+// the host adapter/loader; the device sees only the fixed logical role table.
+__device__ inline TensorDesc ResolveWeight(WeightRef ref)
 {
-    TensorDesc d{};
-    return d;   // Phase 5b: manifest-backed WeightRef -> TensorDesc resolution.
+    TensorDesc missing{};
+    if (d_config.dense_weights == nullptr) return missing;
+    const uint32_t slot = DenseWeightSlotIndex(ref);
+    if (slot == DENSE_WEIGHT_SLOT_INVALID) return missing;
+    const DenseWeightSlot& entry = d_config.dense_weights->slots[slot];
+    if (entry.valid == 0u || d_config.weight_pool == nullptr ||
+        entry.desc.desc_epoch != d_config.weight_pool->desc_epoch) {
+        return missing;
+    }
+    return entry.desc;
 }
 #endif // __CUDACC__
 

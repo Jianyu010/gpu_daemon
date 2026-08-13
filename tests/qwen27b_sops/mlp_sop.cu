@@ -2,22 +2,13 @@
 //   RmsNorm(x) -> GateUpSwiGLU(Wg, Wu) -> DownAccum(Wd, residual=x)
 
 #include "mlp_sop.cuh"
+#include "tapid/weights.cuh"
 
 namespace {
 
 constexpr uint32_t kMlpM = 8u;
 constexpr uint32_t kMlpDModel = 16u;
 constexpr uint32_t kMlpDFfn = 32u;
-
-constexpr uint32_t PackMlpRoles(WeightRole role0, WeightRole role1)
-{
-    // DenseWeight PR #100 decodes the final union word one 8-bit role at a
-    // time, in WorkerOp descriptor order. Keep this SOP a two-file drop-in:
-    // it must still compile on the pre-#100 base where tapid/weights.cuh does
-    // not exist yet.
-    return static_cast<uint32_t>(role0) |
-           (static_cast<uint32_t>(role1) << 8u);
-}
 
 __device__ bool MlpFullRowPlan(
     const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
@@ -63,8 +54,8 @@ SOP MakeMlpSop()
     s.stage[0].params.gemm.tile_m = kMlpM;
     s.stage[0].params.gemm.tile_n = kMlpDModel;
     s.stage[0].params.gemm.tile_k = kMlpDModel;
-    s.stage[0].params.gemm.split_k =
-        static_cast<uint32_t>(WeightRole::NormScale);
+    s.stage[0].params.weights.weight_roles =
+        tapid::PackDenseWeightRoles(WeightRole::NormScale);
 
     s.stage[1].func = FuncType::GateUpSwiGLU;
     s.stage[1].directive = DirectiveType::Standard2D;
@@ -72,8 +63,8 @@ SOP MakeMlpSop()
     s.stage[1].params.gemm.tile_m = kMlpM;
     s.stage[1].params.gemm.tile_n = kMlpDFfn;
     s.stage[1].params.gemm.tile_k = kMlpDModel;
-    s.stage[1].params.gemm.split_k =
-        PackMlpRoles(WeightRole::MlpGate, WeightRole::MlpUp);
+    s.stage[1].params.weights.weight_roles = tapid::PackDenseWeightRoles(
+        WeightRole::MlpGate, WeightRole::MlpUp);
 
     // DownAccum declares two inputs: the previous scratch in(0) and the
     // original SOP source in(1), which supplies the residual.
@@ -83,8 +74,8 @@ SOP MakeMlpSop()
     s.stage[2].params.gemm.tile_m = kMlpM;
     s.stage[2].params.gemm.tile_n = kMlpDModel;
     s.stage[2].params.gemm.tile_k = kMlpDFfn;
-    s.stage[2].params.gemm.split_k =
-        static_cast<uint32_t>(WeightRole::MlpDown);
+    s.stage[2].params.weights.weight_roles =
+        tapid::PackDenseWeightRoles(WeightRole::MlpDown);
 
     return s;
 }

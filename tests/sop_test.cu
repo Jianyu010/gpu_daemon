@@ -199,6 +199,23 @@ static void gate_h() {
 
         report("H8 registration envelope: accept + pinned-accept + 5 rejection rules (n_stages/HOST/scratch/M_MAX)", ok);
     }
+
+    // H9: a registered WorkerOP that declares weights cannot hide behind
+    // WeightSource::None; reject the vocabulary before daemon launch.
+    {
+        const SOP* base = tapid::HostSopFor((uint16_t)BlockClass::TestA);
+        tapid::KernelDescriptor descs[MAX_WORKER_OP]{};
+        uint8_t available[MAX_WORKER_OP]{};
+        SOP bad = *base;
+        bad.stage[0].func = FuncType::Gemm;
+        bad.weight_src = WeightSource::None;
+        const uint32_t id = (uint32_t)FuncType::Gemm;
+        descs[id].n_weights = 1u;
+        available[id] = 1u;
+        report("H9 registration rejects n_weights>0 with WeightSource::None",
+               !tapid::ValidateSopWeightContract(
+                   bad, descs, available, "h9-none-with-weights", false));
+    }
 }
 
 // ---- Gate B — device registry probe ----

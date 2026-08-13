@@ -189,6 +189,36 @@ bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose)
     return true;
 }
 
+bool ValidateSopWeightContract(const SOP& s,
+                               const KernelDescriptor* worker_descs,
+                               const uint8_t* worker_available,
+                               const char* name, bool verbose)
+{
+    if (worker_descs == nullptr || worker_available == nullptr) return false;
+    for (uint32_t stage = 0u; stage < s.n_stages; stage++) {
+        const uint32_t id = (uint32_t)s.stage[stage].func;
+        if (id >= (uint32_t)MAX_WORKER_OP || worker_available[id] == 0u) continue;
+        const KernelDescriptor& desc = worker_descs[id];
+        if (desc.n_weights > MAX_JOB_WEIGHTS) {
+            if (verbose) printf("[tapid] REGISTER_SOP %s: stage %u requests %u weights > cap %zu\n",
+                                name, stage, desc.n_weights, MAX_JOB_WEIGHTS);
+            return false;
+        }
+        if (desc.n_weights != 0u && s.weight_src == WeightSource::None) {
+            if (verbose) printf("[tapid] REGISTER_SOP %s: stage %u WorkerOP requires weights but WeightSource::None\n",
+                                name, stage);
+            return false;
+        }
+        if (desc.n_weights != 0u && s.weight_src == WeightSource::DenseWeight &&
+            s.stage[stage].directive == DirectiveType::SplitK) {
+            if (verbose) printf("[tapid] REGISTER_SOP %s: DenseWeight role word conflicts with SplitK stage %u\n",
+                                name, stage);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool ValidateSopDescriptor(const Registration& r)
 {
     if (r.payload_bytes != sizeof(SOP)) {
@@ -209,6 +239,8 @@ bool InitRegistries()
     // Host-side staging so each plane uploads in one memcpy per entry.
     static bool seen_sop[MAX_BLOCK_CLASS];
     static bool seen_wop[MAX_WORKER_OP];
+    static KernelDescriptor host_wop[MAX_WORKER_OP];
+    static uint8_t host_wop_available[MAX_WORKER_OP];
     static bool seen_tile[MAX_TILE_STRATEGY];
     static bool seen_ctrigger[MAX_CONDITION_TYPE];
     static bool seen_req[MAX_COORD_TYPE];
@@ -220,6 +252,8 @@ bool InitRegistries()
     static CoordLifecycle proto_lifecycle[MAX_COORD_TYPE];
     memset(seen_sop, 0, sizeof(seen_sop));
     memset(seen_wop, 0, sizeof(seen_wop));
+    memset(host_wop, 0, sizeof(host_wop));
+    memset(host_wop_available, 0, sizeof(host_wop_available));
     memset(seen_tile, 0, sizeof(seen_tile));
     memset(seen_ctrigger, 0, sizeof(seen_ctrigger));
     memset(seen_req, 0, sizeof(seen_req));
@@ -266,6 +300,8 @@ bool InitRegistries()
                 return false;
             }
             seen_wop[r.id] = true;
+            host_wop[r.id] = *(const KernelDescriptor*)r.payload;
+            host_wop_available[r.id] = 1u;
 
             cudaError_t e = cudaMemcpyToSymbol(g_worker_desc_table, r.payload,
                                                sizeof(KernelDescriptor),
@@ -402,6 +438,19 @@ bool InitRegistries()
                 printf("[tapid] REGISTER_HOST_SIGNAL %s: device availability upload failed\n", r.name);
                 return false;
             }
+        }
+    }
+
+    // Cross-plane SOP/WorkerOP validation runs after registration order is
+    // irrelevant. Runtime keeps a defensive refusal, but malformed registered
+    // vocabulary is rejected here before daemons launch.
+    for (uint32_t i = 0u; i < l.n; i++) {
+        const Registration& r = l.items[i];
+        if (r.plane == Plane::Sop &&
+            !ValidateSopWeightContract(*(const SOP*)r.payload, host_wop,
+                                       host_wop_available,
+                                       r.name, true)) {
+            return false;
         }
     }
 

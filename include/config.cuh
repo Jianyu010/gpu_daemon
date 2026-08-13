@@ -112,6 +112,14 @@ static const size_t MAX_WORK_POOL_TOTAL     = N_WORK_SLABS + MAX_RECV_SLABS;    
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
 static const size_t MAX_EXPERTS_PER_LAYER = 256;  // Qwen3.6: 256 routed experts per layer
+// Direct-indexed DenseWeight descriptor table: one slot per (layer, role).
+// Step.layer_idx==0xFFFF already means "n/a", so V1 deliberately has no
+// model-global alias row. A real global consumer needs a distinct key type.
+static const size_t MAX_DENSE_WEIGHT_ROLES = 32;
+static const size_t DENSE_WEIGHT_LAYER_SLOTS = MAX_LAYERS;
+static const size_t MAX_DENSE_WEIGHT_SLOTS =
+    DENSE_WEIGHT_LAYER_SLOTS * MAX_DENSE_WEIGHT_ROLES;
+static const size_t DENSE_WEIGHT_ALIGNMENT = 256;
 // BlockClass (node-kind) registry cap — sizes the Step-3 SopFor table (distinct *kinds*).
 // Step 2 raises the Step-1 placeholder (16) to the design registry cap (64). DESIGN_step2 §4.
 static const size_t MAX_BLOCK_CLASS       = 64;
