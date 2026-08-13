@@ -1,0 +1,114 @@
+// FA FullMixer SOP: 4 production WorkerOP stages plus a reduced-width numerical
+// acceptance registration that reuses those same op ids.
+
+#include "tapid/sop.cuh"
+#include "models/qwen27b_contract.cuh"
+#include "models/fa_prefill_e2e.cuh"
+
+#include "fa_sop.cuh"
+
+namespace {
+
+using qwen27b::op::FaOutProjAccum;
+using qwen27b::op::FullAttnPrefill;
+using qwen27b::op::QkNormRope;
+using qwen27b::op::QkvProj;
+using qwen27b::op::RmsNorm;
+
+inline KernelParams GemmParamsFor(uint32_t k, uint32_t n, qwen27b::fa_e2e::Dims dims, bool packed)
+{
+    KernelParams params{};
+    params.gemm.tile_n = n;
+    params.gemm.tile_k = k;
+    params.gemm.split_k = qwen27b::fa_e2e::EncodeParams(dims, packed);
+    return params;
+}
+
+// QkNormRope needs the whole row (per-head RMSNorm over full head_dim).
+__device__ bool FullRowPlan(
+    const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
+{
+    out = tapid::PlanRect2D(input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK, input.cols);
+    return out.job_count != 0u;
+}
+
+__device__ bool FullRowDecode(
+    const tapid::TileStrategyInput& input,
+    const tapid::StageTilePlan& plan,
+    uint32_t tile_idx,
+    tapid::DecodedTile& out)
+{
+    return tapid::DecodeRect2D(
+               input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK,
+               input.cols, plan, tile_idx, &out) &&
+           tapid::ResolveRectDependencies(
+               input.previous_plan, input.previous_stage, &out);
+}
+
+SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, bool packed)
+{
+    const uint32_t q_dim  = dims.nq * dims.hd;
+    const uint32_t gate_dim = q_dim;
+    const uint32_t k_dim  = dims.nkv * dims.hd;
+    const uint32_t v_dim  = k_dim;
+    const uint32_t packed_qkv = q_dim + gate_dim + k_dim + v_dim;
+
+    SOP s{};
+    s.n_stages   = 5u;
+    s.n_pingpong = 2u;
+    s.n_pinned   = 0u;
+    s.fetch      = FetchRule::Single;
+    s.fanout     = FanoutRule::SingleSink;
+    s.weight_src = WeightSource::RoutedExpert;
+    s.handler    = JobHandlerMode::WORKER;
+    s.out_pc     = OutputPcPolicy::DefaultNext;
+
+    // input RMSNorm. Reuses the shared RmsNorm body; rms weight is at offset 0
+    // of the packed buffer, so the body's ctx.weight(0) reads it directly.
+    s.stage[0].func      = RmsNorm;
+    s.stage[0].directive = qwen27b::fa_e2e::kFullRowDirective;
+    s.stage[0].dep       = StageDependency::RowStripe;
+    s.stage[0].params    = GemmParamsFor(hidden, hidden, dims, packed);
+
+    // FullBarrier: stage2 (QkNormRope) writes scratch[0], reusing the buffer
+    // stage1 just read. RowStripe would only gate stage2's own row stripe, so
+    // stage2 could overwrite rows stage1 has not read yet — a scratch-ring race.
+    s.stage[1].func      = QkvProj;
+    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].dep       = StageDependency::FullBarrier;
+    s.stage[1].params    = GemmParamsFor(hidden, packed_qkv, dims, packed);
+
+    // FullBarrier for two reasons: (a) stage3 writes scratch[1], reusing the
+    // buffer stage2 just read; (b) causal attention reads K/V from rows 0..i.
+    s.stage[2].func      = QkNormRope;
+    s.stage[2].directive = qwen27b::fa_e2e::kFullRowDirective;
+    s.stage[2].dep       = StageDependency::FullBarrier;
+    s.stage[2].params    = GemmParamsFor(packed_qkv, packed_qkv, dims, packed);
+
+    s.stage[3].func      = FullAttnPrefill;
+    s.stage[3].directive = DirectiveType::Standard2D;
+    s.stage[3].dep       = StageDependency::RowStripe;
+    s.stage[3].params    = GemmParamsFor(packed_qkv, q_dim, dims, packed);
+
+    s.stage[4].func      = FaOutProjAccum;
+    s.stage[4].directive = DirectiveType::Standard2D;
+    s.stage[4].dep       = StageDependency::RowStripe;
+    s.stage[4].params    = GemmParamsFor(q_dim, hidden, dims, packed);
+    return s;
+}
+
+constexpr qwen27b::fa_e2e::Dims kProductionDims{
+    qwen27b::kNumQHeads, qwen27b::kNumKVHeads, qwen27b::kHeadDim};
+
+const SOP FA_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims, false);
+const SOP FA_E2E_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
+                                 qwen27b::fa_e2e::kDims, true);
+
+}  // namespace
+
+REGISTER_TILE_STRATEGY(qwen27b_fa_full_row,
+                       qwen27b::fa_e2e::kFullRowDirective,
+                       FullRowPlan,
+                       FullRowDecode);
+REGISTER_SOP(qwen27b_fa, qwen27b::node::FullMixer, FA_SOP);
+REGISTER_SOP(qwen27b_fa_e2e, qwen27b::fa_e2e::kNodeKind, FA_E2E_SOP);

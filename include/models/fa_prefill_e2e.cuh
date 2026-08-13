@@ -1,0 +1,109 @@
+#ifndef QWEN27B_SOPS_FA_PREFILL_E2E_CUH
+#define QWEN27B_SOPS_FA_PREFILL_E2E_CUH
+
+// Reduced-width numerical acceptance dims for the FullAttention (FA) prefill SOP.
+// Mirrors the GDN e2e helper (include/models/gdn_prefill_e2e.cuh).
+
+#include <cstddef>
+#include <cstdint>
+
+#include "buffer_types.cuh"
+
+namespace qwen27b::fa_e2e {
+
+// Toy widths. Awkward row count (257) so tiling edges surface; head structure
+// matches the golden TINY tier (n_q_heads=6, n_kv_heads=2, head_dim=32).
+inline constexpr uint32_t kRows       = 257u;
+inline constexpr uint32_t kHidden     = 128u;
+inline constexpr uint32_t kNq         = 6u;    // n_q_heads
+inline constexpr uint32_t kNkv        = 2u;    // n_kv_heads
+inline constexpr uint32_t kHeadDim    = 32u;
+inline constexpr uint32_t kRotaryDim  = kHeadDim / 4u;  // 8 (partial_rotary_factor 0.25)
+
+inline constexpr uint32_t kQDim       = kNq * kHeadDim;             // 192
+inline constexpr uint32_t kGateDim    = kQDim;                      // 192
+inline constexpr uint32_t kKvDim      = kNkv * kHeadDim;            // 64
+inline constexpr uint32_t kPackedQkv  = kQDim + kGateDim + kKvDim + kKvDim;  // 512
+inline constexpr uint32_t kAttnOutDim = kQDim;                      // 192 (gated attn out)
+
+inline constexpr uint32_t kPaddedWeightElements = 131072u;
+inline constexpr BlockClass kNodeKind = (BlockClass)42;
+inline constexpr DirectiveType kFullRowDirective = (DirectiveType)204;
+inline constexpr uint32_t kPackedFlag = 0x80000000u;
+
+struct Dims {
+    uint32_t nq;    // n_q_heads
+    uint32_t nkv;   // n_kv_heads
+    uint32_t hd;    // head_dim
+};
+
+__host__ __device__ constexpr bool ValidDims(Dims d)
+{
+    return d.nq != 0u && d.nq <= 0x3fu &&
+           d.nkv != 0u && d.nkv <= 0x3fu &&
+           d.hd != 0u && d.hd <= 0xffu && d.nq % d.nkv == 0u;
+}
+
+__host__ __device__ constexpr uint32_t EncodeParams(Dims d, bool packed)
+{
+    return ValidDims(d)
+        ? ((packed ? kPackedFlag : 0u) | d.nq | (d.nkv << 6u) | (d.hd << 12u))
+        : 0u;
+}
+
+__host__ __device__ constexpr bool DecodeParams(uint32_t word, Dims* d)
+{
+    if (d == nullptr) return false;
+    *d = Dims{word & 0x3fu, (word >> 6u) & 0x3fu, (word >> 12u) & 0xffu};
+    return ValidDims(*d);
+}
+
+__host__ __device__ constexpr bool IsPacked(uint32_t word)
+{
+    return (word & kPackedFlag) != 0u;
+}
+
+// Packed weight layout — all FA weights in ONE flat expert region.
+//   rms     [hidden]                    (input RMSNorm, offset 0)
+//   wq      [hidden, q_dim + gate_dim]  (q + gate from one q_proj GEMM)
+//   wk      [hidden, k_dim]
+//   wv      [hidden, v_dim]
+//   q_norm  [head_dim]
+//   k_norm  [head_dim]
+//   wo      [q_dim, hidden]
+struct WeightLayout {
+    size_t rms;
+    size_t wq;
+    size_t wk;
+    size_t wv;
+    size_t q_norm;
+    size_t k_norm;
+    size_t wo;
+    size_t used;
+};
+
+__host__ __device__ constexpr WeightLayout MakeWeightLayout(uint32_t hidden, Dims d)
+{
+    const size_t q_dim  = (size_t)d.nq * d.hd;
+    const size_t k_dim  = (size_t)d.nkv * d.hd;
+    WeightLayout out{};
+    out.rms = 0u;
+    out.wq = out.rms + hidden;
+    out.wk = out.wq + (size_t)hidden * (q_dim + q_dim);
+    out.wv = out.wk + (size_t)hidden * k_dim;
+    out.q_norm = out.wv + (size_t)hidden * k_dim;
+    out.k_norm = out.q_norm + d.hd;
+    out.wo = out.k_norm + d.hd;
+    out.used = out.wo + q_dim * (size_t)hidden;
+    return out;
+}
+
+inline constexpr Dims kDims{kNq, kNkv, kHeadDim};
+
+static_assert(EncodeParams(kDims, true) != 0u);
+static_assert(MakeWeightLayout(kHidden, kDims).used == 90304u);
+static_assert(MakeWeightLayout(kHidden, kDims).used < kPaddedWeightElements);
+
+}  // namespace qwen27b::fa_e2e
+
+#endif  // QWEN27B_SOPS_FA_PREFILL_E2E_CUH

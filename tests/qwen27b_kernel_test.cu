@@ -28,6 +28,7 @@
 #include "tapid/worker_op.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/golden_loader.cuh"
+#include "models/fa_prefill_e2e.cuh"
 
 using namespace tapid_golden;
 
@@ -77,6 +78,10 @@ struct KernelSpec {
     // is exactly what omni_entry gives you at runtime. A value above the device
     // limit is refused before the launch instead of silently producing zeros.
     uint32_t    smem_bytes;
+    // Packed dims word stamped into ctx.params.gemm.split_k. 0 = leave zero (the
+    // body falls back to its production constants). The FA packed-carrier kernels
+    // encode their reduced dims here so kdev can test them at tiny width.
+    uint32_t    split_k;
 };
 
 static const KernelSpec kKernels[] = {
@@ -117,6 +122,29 @@ static const KernelSpec kKernels[] = {
      {"x", nullptr}, {"A_log", "dt_bias", nullptr}, "expected", 1e-4f, 1e-4f},
     {"out_proj_accum", qwen27b::op::OutProjAccum, 2, 1,
      {"h", "residual"}, {"wd_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    // Swish output gate: in(0)=attn_out, in(1)=gate. Matches the shipped golden
+    // (2 separate inputs). The packed-carrier FA kernels (qkv_proj / qk_norm_rope
+    // / full_attn_prefill) are verified end-to-end by sdev/pdev `fa` instead —
+    // they need the packed carrier, which the shipped per-op goldens do not ship.
+    {"attn_out_gate", qwen27b::op::AttnOutGate, 2, 0,
+     {"x", "gate"}, {nullptr, nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+
+    // -------- FullAttention (FA) packed-carrier kernels --------
+    // split_k carries the reduced dims (nq/nkv/hd) so the body can parse the
+    // packed carrier at tiny width. Weights are individual k-major tensors
+    // (non-packed path). See python/tapid/phase5b/cases_dev/fa_single_ops.py.
+    {"fa_qkv_proj", qwen27b::op::QkvProj, 1, 3,
+     {"x", nullptr}, {"wq_kmajor", "wk_kmajor", "wv_kmajor"}, "expected", 1e-4f, 1e-4f,
+     0u, qwen27b::fa_e2e::EncodeParams(qwen27b::fa_e2e::kDims, false)},
+    {"fa_qk_norm_rope", qwen27b::op::QkNormRope, 1, 2,
+     {"x", nullptr}, {"q_norm", "k_norm", nullptr}, "expected", 1e-4f, 1e-4f,
+     0u, qwen27b::fa_e2e::EncodeParams(qwen27b::fa_e2e::kDims, false)},
+    {"fa_full_attn", qwen27b::op::FullAttnPrefill, 1, 0,
+     {"x", nullptr}, {nullptr, nullptr, nullptr}, "expected", 1e-4f, 1e-4f,
+     0u, qwen27b::fa_e2e::EncodeParams(qwen27b::fa_e2e::kDims, false)},
+    // FaOutProjAccum reads K/N from ctx, no dims needed (split_k stays 0).
+    {"fa_out_proj_accum", qwen27b::op::FaOutProjAccum, 2, 1,
+     {"x", "residual"}, {"wo_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
 };
 
 static constexpr int kNumKernels = (int)(sizeof(kKernels) / sizeof(kKernels[0]));
@@ -139,6 +167,7 @@ __global__ void RunBodyKernel(FuncType op,
                               float* out,
                               uint32_t M, uint32_t K, uint32_t N,
                               uint8_t n_in, uint8_t n_wt,
+                              uint32_t split_k,
                               uint32_t* witness)
 {
     const ThreadLayout t = LinearThreadLayout();
@@ -170,6 +199,7 @@ __global__ void RunBodyKernel(FuncType op,
     ctx.n_in   = n_in;
     ctx.n_wt   = n_wt;
     ctx.stage_idx = 0u;
+    ctx.params.gemm.split_k = split_k;
     ctx.tl = t;
 
     tapid::WorkerBodyFn body = WorkerBodyFor(op);
@@ -261,7 +291,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
 
     RunBodyKernel<<<grid, block, smem>>>(
         spec.op, d_in[0], d_in[1], d_wt[0], d_wt[1], d_wt[2], d_out,
-        M, K, N, spec.n_in, spec.n_wt, d_witness);
+        M, K, N, spec.n_in, spec.n_wt, spec.split_k, d_witness);
 
     // MUST come before the sync. A launch-CONFIGURATION error (shared memory over
     // the limit, bad block dim, no kernel image for this arch) is returned by the

@@ -62,6 +62,7 @@
 #include "qwen27b_sops/example_sop.cuh"
 #include "qwen27b_sops/gdn_sop.cuh"
 #include "qwen27b_sops/mlp_sop.cuh"
+#include "qwen27b_sops/fa_sop.cuh"
 
 // Per-device __constant__ (src/device_agent.cu), populated by HostScheduler::Initialize.
 // Read back host-side so a case can stamp weights into the expert region before its run.
@@ -186,6 +187,29 @@ static bool StageGdnWeights(int gpu0, uint32_t expert)
     if (packed.dtype != tapid_golden::GoldenDType::F32 ||
         packed.numel() != qwen27b::gdn_e2e::kPaddedWeightElements) {
         std::printf("    (gdn: packed weight golden has wrong dtype/size)\n");
+        return false;
+    }
+    float* destination = FindResidentExpert(gpu0, expert);
+    return destination != nullptr &&
+           cudaMemcpy(destination, packed.f32(), packed.numel() * sizeof(float),
+                      cudaMemcpyHostToDevice) == cudaSuccess;
+}
+
+static const tapid_golden::GoldenCase& LoadFaGolden()
+{
+    static const tapid_golden::GoldenCase golden =
+        tapid_golden::LoadGoldenCase("golden/tiny/fa_prefill_e2e.tapidgold");
+    return golden;
+}
+
+static bool StageFaWeights(int gpu0, uint32_t expert)
+{
+    const auto& golden = LoadFaGolden();
+    if (!golden.has("packed_weights")) return false;
+    const auto& packed = golden.at("packed_weights");
+    if (packed.dtype != tapid_golden::GoldenDType::F32 ||
+        packed.numel() != qwen27b::fa_e2e::kPaddedWeightElements) {
+        std::printf("    (fa: packed weight golden has wrong dtype/size)\n");
         return false;
     }
     float* destination = FindResidentExpert(gpu0, expert);
@@ -364,6 +388,23 @@ static const std::vector<SopCase>& AllCases()
             },
             [](const SopCase&, const std::vector<float>&, std::vector<float>& want) {
                 const auto& expected = LoadGdnGolden().at("expected");
+                std::copy(expected.f32(), expected.f32() + expected.numel(), want.begin());
+            },
+        },
+
+        SopCase{
+            "fa",
+            "FA 5-stage reduced-width prefill against shared PyTorch golden",
+            {qwen27b::fa_e2e::kNodeKind},
+            qwen27b::fa_e2e::kRows, qwen27b::fa_e2e::kHidden,
+            /*expert_hint=*/1u, /*tol=*/3e-4,
+            [](int gpu0) { return StageFaWeights(gpu0, 1u); },
+            [](const SopCase&, std::vector<float>& in) {
+                const auto& x = LoadFaGolden().at("x");
+                std::copy(x.f32(), x.f32() + x.numel(), in.begin());
+            },
+            [](const SopCase&, const std::vector<float>&, std::vector<float>& want) {
+                const auto& expected = LoadFaGolden().at("expected");
                 std::copy(expected.f32(), expected.f32() + expected.numel(), want.begin());
             },
         },
