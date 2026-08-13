@@ -1,0 +1,21 @@
+#ifndef QWEN27B_SOPS_MLP_SOP_CUH
+#define QWEN27B_SOPS_MLP_SOP_CUH
+
+// Qwen3.6-27B dense MLP SOP ids. This header intentionally uses only the
+// public TAPID SDK plus the frozen Qwen27B contract.
+
+#include "tapid/sop.cuh"
+#include "models/qwen27b_contract.cuh"
+
+namespace qwen27b_sopdev {
+
+inline constexpr BlockClass kMlpNodeKind = qwen27b::node::Mlp;
+
+// GDN owns 202 and 203. The MLP registers 204 as a private full-row strategy
+// so RMSNorm never observes a partial column tile. Keeping this id with the
+// SOP makes the two-file drop-in independent of core directive enums.
+inline constexpr DirectiveType kMlpFullRowDirective = (DirectiveType)204;
+
+}  // namespace qwen27b_sopdev
+
+#endif  // QWEN27B_SOPS_MLP_SOP_CUH
