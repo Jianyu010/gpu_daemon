@@ -15,7 +15,11 @@
 # checks (which public header each Step-6 drop-in includes) stay scoped to the
 # hardcoded DROPIN_TUS; only the reject() gates extend. This is a gate-script
 # edit, not a TAPID core edit.
-set -euo pipefail
+set -eu
+set -o pipefail 2>/dev/null || true   # bash≥3.0; older bash lacks pipefail and the
+                                     # set -e above would make a hard -o pipefail
+                                     # fatal — split out so it degrades gracefully.
+                                     # This script has no pipelines anyway.
 
 # search PATTERN FILE... — assert PATTERN is present (fail if missing).
 search() {
