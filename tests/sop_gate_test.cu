@@ -53,7 +53,11 @@
 #include "tapid/registry.cuh"
 
 // Developer SOP id headers. One line per TU under tests/qwen27b_sops/.
+#include "models/qwen27b_contract.cuh"
+#include "models/gdn_prefill_e2e.cuh"
+#include "models/golden_loader.cuh"
 #include "qwen27b_sops/example_sop.cuh"
+#include "qwen27b_sops/gdn_sop.cuh"
 
 // Per-device __constant__ (src/device_agent.cu), populated by HostScheduler::Initialize.
 // Read back host-side so a case can stamp weights into the expert region before its run.
@@ -118,29 +122,34 @@ static ExpectFn ElementwiseOracle(std::function<double(double)> f)
 // distinct constants. Distinct is the point: a swapped or misoffset weight
 // pointer changes the result, so the oracle can falsify issuer stamping rather
 // than just "some weights were read".
-static bool PokePackedWeights(int gpu0, uint32_t expert, size_t stride_elems,
-                              const std::vector<float>& vals)
+static float* FindResidentExpert(int gpu0, uint32_t expert)
 {
-    if (cudaSetDevice(gpu0) != cudaSuccess) return false;
+    if (cudaSetDevice(gpu0) != cudaSuccess) return nullptr;
     DeviceConfig h_cfg{};
     if (cudaMemcpyFromSymbol(&h_cfg, d_config, sizeof(DeviceConfig)) != cudaSuccess ||
         h_cfg.local_eml == nullptr) {
         std::printf("    (weights: d_config.local_eml unavailable on gpu %d)\n", gpu0);
-        return false;
+        return nullptr;
     }
     ExpertMapLocal h_eml{};
     if (cudaMemcpy(&h_eml, h_cfg.local_eml, sizeof(ExpertMapLocal),
                    cudaMemcpyDeviceToHost) != cudaSuccess) {
-        return false;
+        return nullptr;
     }
-    float* w = nullptr;
     for (int i = 0; i < (int)N_LOCAL_EXPERT_PER_DEVICE; i++) {
-        if (h_eml.ids[i] == expert) { w = h_eml.matrices + h_eml.offsets[i]; break; }
+        if (h_eml.ids[i] == expert) {
+            return h_eml.matrices + h_eml.offsets[i];
+        }
     }
-    if (w == nullptr) {
-        std::printf("    (weights: expert %u not resident on gpu %d)\n", expert, gpu0);
-        return false;
-    }
+    std::printf("    (weights: expert %u not resident on gpu %d)\n", expert, gpu0);
+    return nullptr;
+}
+
+static bool PokePackedWeights(int gpu0, uint32_t expert, size_t stride_elems,
+                              const std::vector<float>& vals)
+{
+    float* w = FindResidentExpert(gpu0, expert);
+    if (w == nullptr) return false;
     std::vector<float> region(stride_elems);
     for (size_t wi = 0; wi < vals.size(); wi++) {
         std::fill(region.begin(), region.end(), vals[wi]);
@@ -150,6 +159,29 @@ static bool PokePackedWeights(int gpu0, uint32_t expert, size_t stride_elems,
         }
     }
     return true;
+}
+
+static const tapid_golden::GoldenCase& LoadGdnGolden()
+{
+    static const tapid_golden::GoldenCase golden =
+        tapid_golden::LoadGoldenCase("golden/tiny/gdn_prefill_e2e.tapidgold");
+    return golden;
+}
+
+static bool StageGdnWeights(int gpu0, uint32_t expert)
+{
+    const auto& golden = LoadGdnGolden();
+    if (!golden.has("packed_weights")) return false;
+    const auto& packed = golden.at("packed_weights");
+    if (packed.dtype != tapid_golden::GoldenDType::F32 ||
+        packed.numel() != qwen27b::gdn_e2e::kPaddedWeightElements) {
+        std::printf("    (gdn: packed weight golden has wrong dtype/size)\n");
+        return false;
+    }
+    float* destination = FindResidentExpert(gpu0, expert);
+    return destination != nullptr &&
+           cudaMemcpy(destination, packed.f32(), packed.numel() * sizeof(float),
+                      cudaMemcpyHostToDevice) == cudaSuccess;
 }
 
 // ---------------------------------------------------------------------
@@ -250,6 +282,23 @@ static const std::vector<SopCase>& AllCases()
             /*setup=*/nullptr,
             UniformInput(TEST_INPUT_VALUE),
             ElementwiseOracle([](double x) { return 2.0 * x + 5.0; }),
+        },
+
+        SopCase{
+            "gdn",
+            "GDN 7-stage reduced-width prefill against shared PyTorch golden",
+            {qwen27b::gdn_e2e::kNodeKind},
+            qwen27b::gdn_e2e::kRows, qwen27b::gdn_e2e::kHidden,
+            /*expert_hint=*/1u, /*tol=*/3e-4,
+            [](int gpu0) { return StageGdnWeights(gpu0, 1u); },
+            [](const SopCase&, std::vector<float>& in) {
+                const auto& x = LoadGdnGolden().at("x");
+                std::copy(x.f32(), x.f32() + x.numel(), in.begin());
+            },
+            [](const SopCase&, const std::vector<float>&, std::vector<float>& want) {
+                const auto& expected = LoadGdnGolden().at("expected");
+                std::copy(expected.f32(), expected.f32() + expected.numel(), want.begin());
+            },
         },
     };
     return kCases;

@@ -25,7 +25,11 @@
 # Exit code is the test's. It is NEVER taken through a pipe — piped exit codes
 # have burned this project before (see the node memory note).
 
-set -u -o pipefail
+set -u
+set -o pipefail 2>/dev/null || true   # bash≥3.0; older bash lacks pipefail and
+                                      # would warn. Split out so it degrades
+                                      # gracefully (no -e here, so non-fatal either
+                                      # way, but this keeps stderr quiet).
 
 ARCH="${ARCH:-sm_80}"
 GPUS="${GPUS:-0 1 2 3}"

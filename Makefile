@@ -71,16 +71,17 @@ LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
 # hand that work back to make: measured 68s -> 11s at -j8 for one 15-file set.
 #
 # Each set gets its own object directory. Nothing links across directories.
-SETS := coord trace wheel full pyshim
+SETS := coord trace wheel full sopdev pyshim
 SETFLAGS_coord := -DTAPID_TEST_COORD
 SETFLAGS_trace := -DTAPID_TEST_PIPELINE_TRACE
 SETFLAGS_wheel := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9
 SETFLAGS_full  := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9 -DTAPID_TEST_COORD
+SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4
 # Same -D set as `trace` (so libtapid_py.so and sop_gate_test agree on every ABI
 # struct) plus -fPIC, which a shared library needs on every object AND on the
 # device-link object. It rides in SETFLAGS rather than in a new rule because
 # OBJSET_RULES already threads SETFLAGS through both compile patterns.
-SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -Xcompiler -fPIC
+SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -Xcompiler -fPIC
 SETFLAGS_none  :=
 # The flagless set is build/ itself, already built for the production targets --
 # runtime_api and qwen27b_kernel_test link those objects instead of recompiling them.
@@ -286,20 +287,30 @@ $(eval $(call LINK_SET,trace,$(SOP_TEST_TARGET),\
 # Registered-SOP acceptance runner. Same lib/flag set as sop_test (no builtins, so
 # the registrar path is the only source of SOPs) plus the Step-3 gate SOPs — which
 # is what lets a case row reuse an existing gate — plus every developer SOP TU.
-$(eval $(call LINK_SET,trace,$(SOP_GATE_TEST_TARGET),\
-    $(call setobj,trace,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(QWEN27B_SOP_SRCS))))
+$(eval $(call LINK_SET,sopdev,$(SOP_GATE_TEST_TARGET),\
+    $(call setobj,sopdev,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS))))
 
 # Python pipeline scaffold (./scripts/pdev.sh). Shared library over the flat C ABI
 # in src/tapid/pyshim.cu; python drives it with ctypes and owns the weights.
 #
-# TU set = sop_gate_test's, plus TWO additions:
-#   $(QWEN27B_KERNEL_SRCS) — the WorkerOP bodies under tests/qwen27b_ops/. Those are
-#     linked ONLY into qwen27b_kernel_test today, so a SOP in tests/qwen27b_sops/
-#     whose stages name a body from there resolves it to nothing under sdev.sh.
-#     A pipeline test cannot run a SOP whose bodies are absent, so this target
-#     links both directories.
-#   src/tapid/pyshim.cu — the boundary itself. It lives under src/tapid/, which
-#     CU_SRCS does not wildcard, so it cannot leak into any other target.
+# TU set = sop_gate_test's, with the entrypoint TU swapped:
+#   tests/sop_gate_test.cu is OUT (it owns main() and a C++ case table), and
+#   src/tapid/pyshim.cu is IN — the boundary itself. pyshim.cu lives under
+#   src/tapid/, which CU_SRCS does not wildcard, so it cannot leak into any
+#   other target.
+#
+# That is the WHOLE difference. Since the sopdev rule above grew
+# $(QWEN27B_KERNEL_SRCS), sop_gate_test and libtapid_py.so link an otherwise
+# identical set — same daemons, same -D flags, same developer SOP and WorkerOP
+# TUs — and differ only by that one file plus the -fPIC in SETFLAGS_pyshim.
+# Keep it that way: the equivalence is what makes "pdev.sh <case> agrees with
+# sdev.sh <case>" a real check rather than two runners that both emit numbers.
+#
+# (Both targets link tests/qwen27b_ops/*.cu because a SOP's stages routinely name
+# bodies that live there — the GDN SOP's stage 0 is qwen27b::op::RmsNorm from
+# tests/qwen27b_ops/rmsnorm_workerop.cu. Before that landed, such a SOP resolved
+# its stages to nothing under sdev.sh. See scripts/README.md §2 for the full
+# source-to-binary matrix.)
 PYSHIM_SRCS   := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test_sops.cu \
                  $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS) $(SRC_DIR)/tapid/pyshim.cu
 $(eval $(call LINK_SHARED,pyshim,$(PYSHIM_TARGET),$(call setobj,pyshim,$(PYSHIM_SRCS))))
