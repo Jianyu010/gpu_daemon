@@ -208,7 +208,7 @@ CLI (`build/tapid`): `start`, `ping`, `status`, `stop`. That is the whole verb s
 
 ### 4. What the matrix makes visible
 
-Four holes, all real, three already tracked:
+Five holes, all real, four already tracked:
 
 1. **The weight door is missing from the public facade** —
    [#95](https://github.com/Jianyu010/gpu_daemon/issues/95). `TapidRuntime` — the
@@ -231,6 +231,25 @@ Four holes, all real, three already tracked:
    [#69](https://github.com/Jianyu010/gpu_daemon/issues/69). Both `feed`/`gather` and
    the socket take host `const float*`. Weights get a device-pointer door; activations
    do not.
+5. **The weight *payload* cannot describe a dense model, and the device half of the
+   contract is missing entirely.** Holes 1–4 are about *reachability* — which surface
+   can call the verb. This one is about *expressiveness*, and it was invisible until a
+   dense model showed up. `ExpertMapLocal` (and the first cut of `WeightPoolDesc`
+   below) is one allocation plus a flat `slot_id → element offset` table with **one
+   dtype for the whole pool and no shape or stride**. That is sufficient for MoE only
+   because experts are **uniform-shaped**: every expert's gate/up/down is the same
+   size, which is exactly why the legacy uniform-stride addressing works and why the
+   `ffn` gate case can pack three matrices into a single expert slot. Dense tensors are
+   **not** uniform — `q_norm[256]`, `Wg[5120, 17408]`, `embed[248320, 5120]`,
+   `lm_head[5120, 248320]` differ in rank, shape, stride and (in a real checkpoint)
+   dtype. No flat offset table can address them.
+   Symmetrically, the matrix above describes only the *host-side door*. The device-side
+   half of the same contract — `WeightRef` → `TensorDesc` via
+   `data_substrate.cuh::ResolveWeight` — is specified in
+   `docs/architecture/phase5_engine/phase5b/IMPLEMENT_step1_weights_placement.md` §B3
+   and is nowhere in this README. Binding and resolution are one contract and must be
+   frozen together; freezing only the door is how two parallel weight paths get built.
+   §5 below is amended accordingly.
 
 There is also a **cosmetic inconsistency worth fixing while names are being frozen**:
 `HostScheduler` mixes `PascalCase` (`SubmitToken`, `FetchResult`, `BindExpertPool`,
@@ -254,9 +273,11 @@ API and does not need to churn.
 | Introspect | `dump_config` | **`dump_config`** | KEEP |
 | **Bind model weights** | `BindExpertPool` / `bind_expert_pool` | **`bind_weights`** / `BindWeights` | **RENAME** |
 | Weight-bound predicate | `IsExpertPoolBound` / `expert_pool_bound` | **`weights_bound`** / `WeightsBound` | **RENAME** |
-| Weight argument struct | *(6 loose args)* | **`WeightPoolDesc { base, slot_ids, offsets_elems, n, dtype }`** | **NEW** |
+| Weight argument struct | *(6 loose args)* | **`WeightPoolDesc { base, capacity_bytes, bindings, n, device_mask }`** over **`WeightBinding { WeightRef ref; TensorDesc desc; }`** — see "Why the payload is a descriptor table" | **NEW** *(amended)* |
 | Weight verb on the facade | *(absent, #95)* | **`TapidRuntime::bind_weights(logical_id, WeightPoolDesc)`** | **NEW** |
 | Weight verb over IPC | *(absent, #89)* | **`IpcRequestType::BindWeights = 0x0A`** | **NEW** |
+| Release a binding | *(absent)* | **`unbind_weights(logical_id)`** / `UnbindWeights` — same safe window as bind | **NEW** |
+| Device-side resolution | `ResolveWeight(WeightRef) -> TensorDesc` (zero stub), `ResolveExpertWeightById` | **`ResolveWeight(WeightRef) -> TensorDesc`, one table, expert lookup is a keyed fast path over it** | **NEW** |
 | Coordination over IPC | *(absent, #96)* | **`EnableCoord` / `DisableCoord` / `UpdateCoordParams`** | **NEW** |
 | Device-pointer datapath | *(absent, #69)* | **`feed_device` / `gather_device`** | **NEW** |
 
@@ -266,10 +287,13 @@ the first is the one that forces the change:
 * **"Expert" is MoE-specific.** Qwen3.6-27B is *dense*. A dense model still needs to
   hand TAPID a weight allocation, and calling that entry point `BindExpertPool` makes
   the API read as unavailable to exactly the model currently being ported. The
-  mechanism is not expert-specific: it is *one allocation plus a table mapping region
-  ids to element offsets*. MoE keys those regions by expert id; a dense model keys them
-  by layer or tensor slot. Nothing in the transport, the router-map rewrite, or the
-  lifetime rules depends on which.
+  mechanism is not expert-specific: it is *one allocation plus a table describing the
+  regions inside it*. MoE keys those regions by expert id; a dense model keys them by
+  layer and role. Nothing in the transport, the router-map rewrite, or the lifetime
+  rules depends on which.
+  *(Amended: the first cut of this section said the region **description** was also
+  shared. It is not — see "Why the payload is a descriptor table" below. The keying is
+  interchangeable; the per-region shape is not.)*
 * **"Pool" is an implementation detail** of `ExpertMapLocal`, not a client concept.
   The client's mental model is "here are my weights, borrow them".
 * **"Bind" is right and should stay.** It carries the ownership semantics exactly:
@@ -277,9 +301,56 @@ the first is the one that forces the change:
   allocation alive. `load`, `upload`, or `set` would all imply a copy or a transfer of
   ownership that does not happen.
 
-Correspondingly, the argument currently called `ids` is frozen as **`slot_ids`** —
-region keys, of which "expert id" is the MoE reading. `offsets_elems` keeps its name and
-its unit: **ELEMENTS, never bytes.**
+**Why the payload is a descriptor table, not a flat offset list.** The first cut of this
+section froze `WeightPoolDesc { base, slot_ids, offsets_elems, n, dtype }` — a rename of
+`ExpertMapLocal`. Hole 5 in §4 is why that shape does not survive contact with a dense
+model. The frozen payload is therefore:
+
+```cpp
+// One logical tensor inside the bound allocation.
+struct WeightBinding {
+    WeightRef  ref;     // (layer_idx, role, expert_id, shard_id)
+                        //   dense: expert_id == WEIGHT_EXPERT_NONE
+                        //   MoE:   expert_id is the routed id — the "slot_id" reading
+    TensorDesc desc;    // offset_bytes (FROM base), nbytes, dtype, shape, stride
+};
+
+struct WeightPoolDesc {
+    void*                base;            // CALLER-OWNED device pointer — TAPID borrows
+    uint64_t             capacity_bytes;  // extent of `base`; every binding must fit
+    const WeightBinding* bindings;
+    uint32_t             n;
+    uint64_t             device_mask;     // logical devices this description applies to
+};
+```
+
+Four consequences, each of which fixes something the flat form got wrong:
+
+* **`dtype` moves from the pool to the tensor.** Real checkpoints are mixed — BF16
+  projections beside FP32 norm scales. One pool-wide dtype cannot express that, and
+  `ExpertMapLocal.dtype` is already in tension with the multi-dtype work (#71).
+* **The offset unit becomes BYTES, not ELEMENTS.** The old freeze said "ELEMENTS, never
+  bytes", which was right *while* one dtype covered the pool; once dtype is per tensor,
+  "elements" is ambiguous about which one. `TensorDesc::offset_bytes` is already the ABI
+  spelling, and it is `uint64_t` — which also retires the `uint32_t` element-offset
+  overflow trap (a 96 GiB pool wraps a 32-bit element count).
+* **Ownership becomes a documented property of `base`, not only prose.** `base` is a
+  *caller-owned device pointer*. TAPID never allocates it, never frees it, and never
+  copies through it. A convenience path that *does* allocate and copy from host memory
+  is a separate, explicitly-named verb (`bind_weights_from_host`) for tests and the CLI
+  — it is not the default and must not be the only path, because both real weight
+  producers (vLLM and the in-process Python loop) already hold their tensors **on the
+  device**.
+* **MoE and dense stop being two mechanisms.** MoE = every binding carries a real
+  `expert_id` and the shapes happen to be uniform; dense = `expert_id ==
+  WEIGHT_EXPERT_NONE` and the shapes differ per role. One `ResolveWeight` serves both;
+  `ResolveExpertWeightById` becomes a keyed fast path over the same table rather than a
+  parallel universe. Any new `WeightSource` that needs its own loader, its own resolver
+  and its own ownership rule is a sign this contract was bypassed, not extended.
+
+`WeightRef.shard_id` stays reserved for TP; `device_mask` is what a pipeline/TP adapter
+uses to say "this tensor only exists on these logical devices", so the caller does not
+have to loop `bind_weights` per device with hand-sliced arguments.
 
 **Reserved IPC verb ids** (so the next verb is not invented ad hoc):
 
