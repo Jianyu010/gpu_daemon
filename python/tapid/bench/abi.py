@@ -59,7 +59,8 @@ from pathlib import Path
     WEIGHT_ROLE_ATTN_O,
     WEIGHT_ROLE_ATTN_Q_NORM,
     WEIGHT_ROLE_ATTN_K_NORM,
-) = range(38)
+    SZ_DENSE_WEIGHT_SPEC_V2,
+) = range(39)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
@@ -98,6 +99,14 @@ class DenseWeightSpec(ctypes.Structure):
         ("dims", ctypes.c_uint32 * 4),
         ("data", ctypes.c_void_p),
         ("nbytes", ctypes.c_uint64),
+    ]
+
+
+class DenseWeightSpecV2(ctypes.Structure):
+    _fields_ = DenseWeightSpec._fields_ + [
+        ("dtype", ctypes.c_uint16),
+        ("reserved0", ctypes.c_uint16),
+        ("reserved1", ctypes.c_uint32),
     ]
 
 
@@ -196,6 +205,12 @@ def _declare(lib: ctypes.CDLL) -> None:
     ]
     lib.tapid_bind_weights_from_host.restype = ctypes.c_int
 
+    lib.tapid_bind_weights_from_host_v2.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(DenseWeightSpecV2),
+        ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.tapid_bind_weights_from_host_v2.restype = ctypes.c_int
+
     lib.tapid_set_program.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
     ]
@@ -246,6 +261,8 @@ class Abi:
             ("ProgramSection", ctypes.sizeof(self.ProgramSection), SZ_SECTION),
             ("SetProgramPayload", ctypes.sizeof(self.SetProgramPayload), SZ_PAYLOAD),
             ("DenseWeightSpec", ctypes.sizeof(DenseWeightSpec), SZ_DENSE_WEIGHT_SPEC),
+            ("DenseWeightSpecV2", ctypes.sizeof(DenseWeightSpecV2),
+             SZ_DENSE_WEIGHT_SPEC_V2),
         ):
             want = self.values[want_idx]
             if got != want:

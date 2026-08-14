@@ -127,7 +127,8 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
 
     // ---- Issue #71 step 1: dtype tags + guarded FP32 accessors ----
     // The wrapper stamps a tag on every operand class; Job is still FP32, so F32 is it.
-    out[6] = (ctx.in_dtype == DType::F32 && ctx.wt_dtype == DType::F32 &&
+    out[6] = (ctx.in_dtype == DType::F32 &&
+              ctx.wt_dtype[0] == DType::F32 && ctx.wt_dtype[1] == DType::F32 &&
               ctx.out_dtype == DType::F32 && ctx.in_elem_bytes() == 4u) ? 1u : 0u;
 
     tapid::TileCtx g = ctx;
@@ -137,7 +138,7 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
     // Flip the tags: the FP32 accessors must REFUSE rather than reinterpret. Without this,
     // an unmigrated body reads a BF16 buffer as float and returns garbage silently (T7).
     g.in_dtype = DType::BF16;
-    g.wt_dtype = DType::BF16;
+    g.wt_dtype[0] = DType::BF16;
     g.out_dtype = DType::BF16;
     bool bf16_refused = (g.in(0) == nullptr && g.weight(0) == nullptr && g.out() == nullptr);
     out[7] = (f32_visible && bf16_refused) ? 1u : 0u;
@@ -147,7 +148,7 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
     out[8] = (g.in_as<float>(0) == (const float*)fbuf &&
               g.wt_as<float>(0) == (const float*)fbuf &&
               g.out_as<float>() == fbuf + 7) ? 1u : 0u;
-    out[9] = (g.in_elem_bytes() == 2u && g.wt_elem_bytes() == 2u &&
+    out[9] = (g.in_elem_bytes() == 2u && g.wt_elem_bytes(0) == 2u &&
               g.out_elem_bytes() == 2u && ctx.out_elem_bytes() == 4u) ? 1u : 0u;
 
     // ---- Issue #71 step 4: the tags travel Job -> TileCtx ----
@@ -157,17 +158,18 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
     Job jd = j;
     jd.in_dtype  = DType::BF16;
     jd.out_dtype = DType::BF16;
-    jd.wt_dtype  = DType::F32;      // BF16 activations + FP32 weights: the mix must survive
+    jd.wt_dtype[0] = DType::F32;
+    jd.wt_dtype[1] = DType::BF16;   // independently typed weights must survive
     tapid::TileCtx dc = BuildTileCtx(jd, t, gate.available ? gate.desc : nullptr);
     out[10] = (dc.in_dtype == DType::BF16 && dc.out_dtype == DType::BF16 &&
-               dc.wt_dtype == DType::F32) ? 1u : 0u;
+               dc.wt_dtype[0] == DType::F32 && dc.wt_dtype[1] == DType::BF16) ? 1u : 0u;
     out[11] = (dc.in_elem_bytes() == 2u && dc.out_elem_bytes() == 2u &&
-               dc.wt_elem_bytes() == 4u) ? 1u : 0u;
+               dc.wt_elem_bytes(0) == 4u && dc.wt_elem_bytes(1) == 2u) ? 1u : 0u;
     // A zero-initialised Job must still read F32 everywhere -- the raw-ABI probes build one.
     Job jz{};
     jz.sb = j.sb;
     tapid::TileCtx zc = BuildTileCtx(jz, t, nullptr);
-    out[12] = (zc.in_dtype == DType::F32 && zc.wt_dtype == DType::F32 &&
+    out[12] = (zc.in_dtype == DType::F32 && zc.wt_dtype[0] == DType::F32 &&
                zc.out_dtype == DType::F32) ? 1u : 0u;
 }
 
@@ -234,23 +236,23 @@ __global__ void DTypeRefusalProbe(DataBlock* dst_blk, float* payload, DestRoute*
     e.in_stride = 4u; e.out_stride = 4u;
     e.in_dtype = DType::F32;
     e.out_dtype = DType::BF16;          // the mismatch
-    e.wt_dtype = DType::F32;
+    e.wt_dtype[0] = DType::F32;
 
-    BlockRef dst{};                      // pool 0 / id 0; the sidecar-mark fallback path
-    e.emit_row(dst, 1u, DestRoute{});
-    // A refused hop must not mark the row valid -- a consumer that sees valid=1 over
-    // half-converted payload is exactly the silent corruption this guard exists for.
-    out[0] = (valid[1] == 0u) ? 1u : 0u;
+    if (threadIdx.x == 0u && threadIdx.y == 0u) {
+        BlockRef dst{};                  // pool 0 / id 0; sidecar-mark fallback path
+        e.emit_row(dst, 1u, DestRoute{});
+        // A refused hop must not mark the row valid -- a consumer that sees valid=1 over
+        // half-converted payload is exactly the silent corruption this guard exists for.
+        out[0] = (valid[1] == 0u) ? 1u : 0u;
 
-    // The same ctx with matching dtypes DOES emit, so bit 0 above is a refusal and not
-    // an unrelated null-guard swallowing the call.
-    e.out_dtype = DType::F32;
-    e.emit_row(dst, 2u, DestRoute{});
-    out[1] = (valid[2] == 1u) ? 1u : 0u;
+        // The same ctx with matching dtypes DOES emit, so bit 0 above is a refusal and not
+        // an unrelated null-guard swallowing the call.
+        e.out_dtype = DType::F32;
+        e.emit_row(dst, 2u, DestRoute{});
+        out[1] = (valid[2] == 1u) ? 1u : 0u;
+    }
 
-    // --- the FFN body must refuse an unsupported storage combination ---
-    // BF16 activations with FP32 weights is representable but not instantiated; the body
-    // has to say no rather than pick the nearest template.
+    // --- the FFN body supports every F32/BF16 activation/weight combination ---
     tapid::TileCtx c{};
     // The tile core iterates `for (i = tl.linear_id; i < N; i += tl.stride)`. A
     // zero-initialised TileCtx has stride 0, so that loop never advances -- the positive
@@ -263,21 +265,25 @@ __global__ void DTypeRefusalProbe(DataBlock* dst_blk, float* payload, DestRoute*
     c.in_[0] = payload; c.wt_[0] = Wg; c.wt_[1] = Wu; c.out_ = H;
     c.n_in = 1u; c.n_wt = 2u;
     c.in_dtype = DType::BF16; c.out_dtype = DType::BF16;
-    c.wt_dtype = DType::F32;             // unsupported pairing
-    out[2] = (GateUpSwiGLUBody(c) == false) ? 1u : 0u;
+    c.wt_dtype[0] = DType::F32;
+    c.wt_dtype[1] = DType::BF16;
+    out[2] = (GateUpSwiGLUBody(c) == true) ? 1u : 0u;
 
     // Activations that disagree with each other are refused too (emit_row could never
     // move the result, so computing it would be pointless as well as wrong).
-    c.in_dtype = DType::F32; c.out_dtype = DType::BF16; c.wt_dtype = DType::F32;
+    c.in_dtype = DType::F32; c.out_dtype = DType::BF16;
+    c.wt_dtype[0] = DType::F32; c.wt_dtype[1] = DType::F32;
     out[3] = (GateUpSwiGLUBody(c) == false) ? 1u : 0u;
 
     // And an unknown width is refused rather than defaulted to something plausible.
-    c.in_dtype = DType::I32; c.out_dtype = DType::I32; c.wt_dtype = DType::I32;
+    c.in_dtype = DType::I32; c.out_dtype = DType::I32;
+    c.wt_dtype[0] = DType::I32; c.wt_dtype[1] = DType::I32;
     out[4] = (GateUpSwiGLUBody(c) == false) ? 1u : 0u;
 
     // Supported combination still runs -- otherwise the four refusals above would be
     // satisfied by a body that simply always returns false.
-    c.in_dtype = DType::F32; c.out_dtype = DType::F32; c.wt_dtype = DType::F32;
+    c.in_dtype = DType::F32; c.out_dtype = DType::F32;
+    c.wt_dtype[0] = DType::F32; c.wt_dtype[1] = DType::F32;
     out[5] = (GateUpSwiGLUBody(c) == true) ? 1u : 0u;
 
     (void)dst_blk;
@@ -655,7 +661,7 @@ int main()
     report("KernelDimRule table: Identity/GemmLike derive active extents",
            run_dim_rule_table());
     report("BuildTileCtx wrapper half + TileCtx emission/sidecar ABI", run_wrapper_probe());
-    report("dtype guards refuse (emit_row conversion, unsupported FFN storage combos)",
+    report("dtype guards + independent F32/BF16 FFN weight dispatch",
            run_dtype_refusal_probe());
     report("FFN GateUp/Down through TileCtx + REGISTER_WORKER_OP", run_ffn_workerop());
 

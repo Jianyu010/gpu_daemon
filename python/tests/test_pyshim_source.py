@@ -35,6 +35,7 @@ def test_python_denseweight_door_uses_current_bind_vocabulary_and_runtime_path()
     source = _shim_source()
 
     assert "int tapid_bind_weights_from_host(" in source
+    assert "int tapid_bind_weights_from_host_v2(" in source
     assert "BindDenseWeightsFromHost(" in source
     assert "tapid_install_dense_weights" not in source
     assert "tapid_upload_expert_pool" not in source

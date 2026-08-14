@@ -90,7 +90,7 @@ done
 search 'const void\*  in\[MAX_JOB_INPUTS\]' include/buffer_types.cuh
 search 'const void\*  wt\[MAX_JOB_WEIGHTS\]' include/buffer_types.cuh
 search 'DType in_dtype' include/buffer_types.cuh
-search 'DType wt_dtype' include/buffer_types.cuh
+search 'DType wt_dtype\[MAX_JOB_WEIGHTS\]' include/buffer_types.cuh
 search 'DType out_dtype' include/buffer_types.cuh
 search 'transpose_b' include/buffer_types.cuh
 search 'sizeof\(Job\) <= 128' include/buffer_types.cuh

@@ -38,11 +38,16 @@ static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = EXPERT_FFN_GATEUP_SMEM_BYTES
 // above; a BF16 tile is half. Callers may reserve the max and use less -- the
 // persistent worker launch does exactly that, because one reservation has to cover
 // every body it might run, FP32 included.
-template <typename TA, typename TB>
+template <typename TA, typename TG, typename TU>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
 {
     return sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-           2u * sizeof(TB) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+           (sizeof(TG) + sizeof(TU)) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+}
+template <typename TA, typename TB>
+__host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
+{
+    return ExpertFfnGateUpSmemBytes<TA, TB, TB>();
 }
 template <typename TA, typename TB>
 __host__ __device__ constexpr size_t ExpertFfnDownSmemBytes()
@@ -115,9 +120,9 @@ static constexpr uint32_t BK = EXPERT_FFN_BK;
 // path still needs the full amount. So this buys traffic, not occupancy, until the
 // launch stops having to cover FP32 too.
 // ---------------------------------------------------------------------------
-template <typename TA, typename TB, typename TC>
+template <typename TA, typename TG, typename TU, typename TC>
 __device__ void GateUpSwiGLUMicroTileStridedT(
-    const TA* X, const TB* Wg, const TB* Wu, TC* H,
+    const TA* X, const TG* Wg, const TU* Wu, TC* H,
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
     uint32_t K, uint32_t N,
@@ -132,13 +137,14 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
     float accg[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
     float accu[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
-    // One raw byte region carved into typed spans: TA and TB can differ (FP32
-    // activations with BF16 weights is a supported pairing), so the offsets are byte
-    // offsets. The FP32 layout is the largest, and the launch reserves that much.
+    // One raw byte region carved into independently typed spans: activations, gate
+    // weights and up weights may all have different storage dtypes.
     extern __shared__ char ffn_smem[];
     TA* sA  = reinterpret_cast<TA*>(ffn_smem);
-    TB* sBg = reinterpret_cast<TB*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
-    TB* sBu = sBg + BK * COL_DIM_PER_BLOCK;
+    TG* sBg = reinterpret_cast<TG*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
+    TU* sBu = reinterpret_cast<TU*>(
+        ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK +
+        sizeof(TG) * BK * COL_DIM_PER_BLOCK);
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
@@ -205,9 +211,9 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
 
 // A Job rectangle is chosen by the SOP strategy and may be wider/taller than
 // the compiled shared-memory micro-tile. WorkerOP owns that SIMT subdivision.
-template <typename TA, typename TB, typename TC>
+template <typename TA, typename TG, typename TU, typename TC>
 __device__ void GateUpSwiGLUTileStridedT(
-    const TA* X, const TB* Wg, const TB* Wu, TC* H,
+    const TA* X, const TG* Wg, const TU* Wu, TC* H,
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
     uint32_t K, uint32_t N,
@@ -226,6 +232,32 @@ __device__ void GateUpSwiGLUTileStridedT(
     }
 }
 
+// Source-compatible convenience for expert pools, whose Wg and Wu share one dtype.
+template <typename TA, typename TB, typename TC>
+__device__ void GateUpSwiGLUTileStridedT(
+    const TA* X, const TB* Wg, const TB* Wu, TC* H,
+    uint32_t row_beg, uint32_t row_end,
+    uint32_t col_beg, uint32_t col_end,
+    uint32_t K, uint32_t N,
+    uint32_t input_stride, uint32_t output_stride, uint32_t weight_stride,
+    const ThreadLayout& t)
+{
+    GateUpSwiGLUTileStridedT<TA, TB, TB, TC>(
+        X, Wg, Wu, H, row_beg, row_end, col_beg, col_end, K, N,
+        input_stride, output_stride, weight_stride, t);
+}
+
+template <typename TA, typename TG, typename TU, typename TC>
+__device__ void GateUpSwiGLUTileT(
+    const TA* X, const TG* Wg, const TU* Wu, TC* H,
+    uint32_t row_beg, uint32_t row_end,
+    uint32_t col_beg, uint32_t col_end,
+    uint32_t K, uint32_t N, const ThreadLayout& t)
+{
+    GateUpSwiGLUTileStridedT(
+        X, Wg, Wu, H, row_beg, row_end, col_beg, col_end,
+        K, N, K, N, N, t);
+}
 
 template <typename TA, typename TB, typename TC>
 __device__ void GateUpSwiGLUTileT(
@@ -234,9 +266,8 @@ __device__ void GateUpSwiGLUTileT(
     uint32_t col_beg, uint32_t col_end,
     uint32_t K, uint32_t N, const ThreadLayout& t)
 {
-    GateUpSwiGLUTileStridedT(
-        X, Wg, Wu, H, row_beg, row_end, col_beg, col_end,
-        K, N, K, N, N, t);
+    GateUpSwiGLUTileT<TA, TB, TB, TC>(
+        X, Wg, Wu, H, row_beg, row_end, col_beg, col_end, K, N, t);
 }
 
 template <typename TA, typename TB, typename TC>
