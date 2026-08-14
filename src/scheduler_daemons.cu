@@ -2677,7 +2677,10 @@ __device__ void JobIssuer()
 	                                ref.role = role;
 	                                ref.expert_id = WEIGHT_EXPERT_NONE;
 	                                ref.shard_id = 0u;
-	                                const TensorDesc td = ResolveWeight(ref);
+	                                const TensorDesc td =
+	                                    ResolveWeight(ref, pool.desc_epoch);
+	                                const bool epoch_ok = td.desc_epoch != 0u &&
+	                                    td.desc_epoch == pool.desc_epoch;
 	                                const bool in_bounds = td.nbytes != 0u &&
 	                                    pool.base != nullptr &&
 	                                    td.offset_bytes <= pool.capacity_bytes &&
@@ -2691,10 +2694,24 @@ __device__ void JobIssuer()
                                 bool shape_ok = wdesc != nullptr &&
                                     td.shape.rank > 0u && td.shape.rank <= 4u &&
                                     td.stride.dim[0] != 0u &&
-                                    td.stride.dim[0] <= UINT32_MAX &&
+	                                    td.stride.dim[0] <= UINT32_MAX &&
 	                                    (stage_weight_stride == 0u ||
 	                                     stage_weight_stride == td.stride.dim[0]);
-	                                if (!in_bounds || td.dtype != DType::F32 || !shape_ok) {
+	                                if (shape_ok &&
+	                                    wdesc->dim_rule == tapid::KernelDimRule::GemmLike) {
+	                                    shape_ok = j.inner_dim != 0u;
+	                                    if (shape_ok) {
+	                                        const uint64_t need_elems =
+	                                            (uint64_t)(j.inner_dim - 1u) *
+	                                                td.stride.dim[0] +
+	                                            (uint64_t)j.active_cols;
+	                                        shape_ok = td.nbytes >=
+	                                            need_elems *
+	                                                (uint64_t)DTypeBytes(td.dtype);
+	                                    }
+	                                }
+	                                if (!epoch_ok || !in_bounds ||
+	                                    td.dtype != DType::F32 || !shape_ok) {
 	                                    printf("[gpu%u] DenseWeight miss/incompatible: layer=%u role=%u "
 	                                           "weight=%u op=%u bytes=%llu dtype=%u\n",
 	                                           d_config.self_device_id, (uint32_t)ref.layer_idx,
@@ -2703,6 +2720,9 @@ __device__ void JobIssuer()
 	                                    failed = 1;
 	                                    break;
 	                                }
+	                                // The frozen v1 Job ABI carries one scalar
+	                                // weight stride, so every weight in a stage
+	                                // must share its leading stride.
 	                                stage_weight_stride = (uint32_t)td.stride.dim[0];
 	                                j.wt[wi] = reinterpret_cast<const float*>(
 	                                    reinterpret_cast<const char*>(pool.base) + td.offset_bytes);

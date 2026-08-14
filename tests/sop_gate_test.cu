@@ -413,14 +413,25 @@ static bool RunCase(HostScheduler& s, const SopCase& c, int gpu0, uint64_t req_i
     std::shared_ptr<DenseBundle> dense;
     if (c.dense_setup) {
         dense = c.dense_setup();
-        const tapid::HostWeightPoolDesc desc{
-            dense->tensors.data(), (uint32_t)dense->tensors.size(), 1ull};
-        std::string error;
-        if (!s.BindDenseWeightsFromHost(0, desc, std::chrono::milliseconds(10000),
-                                        &error)) {
-            std::printf("    (%s: bind_weights_from_host failed: %s)\n",
-                        c.name, error.c_str());
+        if (!dense || dense->tensors.empty()) {
+            std::printf("    (%s: dense weight fixture is missing/invalid)\n",
+                        c.name);
             return false;
+        }
+        for (uint32_t logical_id = 0u;
+             logical_id < s.active_device_count(); logical_id++) {
+            const tapid::HostWeightPoolDesc desc{
+                dense->tensors.data(), (uint32_t)dense->tensors.size(),
+                1ull << logical_id};
+            std::string error;
+            if (!s.BindDenseWeightsFromHost(
+                    (int)logical_id, desc, std::chrono::milliseconds(10000),
+                    &error)) {
+                std::printf("    (%s: bind_weights_from_host failed on logical "
+                            "gpu %u: %s)\n",
+                            c.name, logical_id, error.c_str());
+                return false;
+            }
         }
     }
 
@@ -488,10 +499,14 @@ int main(int argc, char** argv)
         }
     }
 
-    // Explicit ids are the active topology; a one-GPU acceptance run is valid.
-    if (gi == 0) gpu_ids[gi++] = 0;
+    // Preserve the historical no-argument four-GPU gate. Explicit ids remain
+    // the supported way to request a smaller active topology.
+    if (gi == 0) {
+        for (int id = 0; id < (int)MAX_DEVICES; id++) gpu_ids[gi++] = id;
+    }
 
-    std::printf("=== sop_gate_test — registered-SOP acceptance ===\n");
+    std::printf("=== sop_gate_test — registered-SOP acceptance "
+                "(%d active device%s) ===\n", gi, gi == 1 ? "" : "s");
 
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < gi) {

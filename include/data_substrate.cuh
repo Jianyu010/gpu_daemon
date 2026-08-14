@@ -403,18 +403,25 @@ __device__ inline ContribCount* ResolvePeerWorkContrib(BlockRef ref)
 
 // Dense WeightRef -> TensorDesc resolution. Checkpoint names are consumed by
 // the host adapter/loader; the device sees only the fixed logical role table.
-__device__ inline TensorDesc ResolveWeight(WeightRef ref)
+__device__ inline TensorDesc ResolveWeight(WeightRef ref, uint32_t expected_epoch)
 {
     TensorDesc missing{};
     if (d_config.dense_weights == nullptr) return missing;
     const uint32_t slot = DenseWeightSlotIndex(ref);
     if (slot == DENSE_WEIGHT_SLOT_INVALID) return missing;
     const DenseWeightSlot& entry = d_config.dense_weights->slots[slot];
-    if (entry.valid == 0u || d_config.weight_pool == nullptr ||
-        entry.desc.desc_epoch != d_config.weight_pool->desc_epoch) {
+    if (entry.valid == 0u || expected_epoch == 0u ||
+        entry.desc.desc_epoch != expected_epoch) {
         return missing;
     }
     return entry.desc;
+}
+
+__device__ inline TensorDesc ResolveWeight(WeightRef ref)
+{
+    TensorDesc missing{};
+    if (d_config.weight_pool == nullptr) return missing;
+    return ResolveWeight(ref, d_config.weight_pool->desc_epoch);
 }
 #endif // __CUDACC__
 
