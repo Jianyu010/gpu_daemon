@@ -753,12 +753,13 @@ enum class WeightRole : uint16_t {
     MlpNormScale, GdnNormScale,
     GdnInputQkvz, GdnInputBa, GdnConv,
     GdnALog, GdnDtBias, GdnGateNorm, GdnOut,
+    AttnQNorm, AttnKNorm,
     Invalid = UINT16_MAX,
 };
 
 static_assert((uint32_t)MAX_DENSE_WEIGHT_ROLES <= 0x100u,
               "packed DenseWeight role ids must fit in one byte");
-static_assert((uint32_t)WeightRole::GdnOut <
+static_assert((uint32_t)WeightRole::AttnKNorm <
                   (uint32_t)MAX_DENSE_WEIGHT_ROLES,
               "every declared DenseWeight role must fit in the role table");
 struct Shape  { uint32_t dim[4]; uint32_t rank; };   // up to 4-D tensor extents

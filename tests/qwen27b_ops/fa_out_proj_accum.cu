@@ -1,0 +1,86 @@
+// tests/qwen27b_ops/fa_out_proj_accum.cu
+//
+// Stage 3 of the FullMixer (FA) SOP: o_proj [q_dim→hidden] + residual add.
+// Same math as the GDN OutProjAccum, with a layer-scoped AttnO DenseWeight.
+//
+// n_in=2: in(0)=gated_attn_out [rows, q_dim], in(1)=residual (SOP source)
+// n_wt=1: wo_kmajor [q_dim, hidden]
+
+#include "tapid/worker_op.cuh"
+#include "models/qwen27b_contract.cuh"
+#include "models/fa_prefill_e2e.cuh"
+
+namespace {
+
+static constexpr uint32_t BK = 16u;
+
+__device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
+{
+    if (ctx.in(0) == nullptr || ctx.in(1) == nullptr ||
+        ctx.weight(0) == nullptr || ctx.out() == nullptr) return false;
+
+    const uint32_t row_beg = ctx.row_beg, row_end = ctx.row_end;
+    const uint32_t col_beg = ctx.col_beg, col_end = ctx.col_end;
+    const uint32_t K = ctx.K;   // q_dim
+    const uint32_t N = ctx.N;   // hidden
+    const float* w_out = ctx.weight(0);
+    const uint32_t residual_stride = ctx.in_stride;
+    const ThreadLayout& t = ctx.tl;
+    const uint32_t tile_h = row_end - row_beg, tile_w = col_end - col_beg;
+
+    float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
+
+    extern __shared__ float smem[];
+    float* sA = smem;
+    float* sB = sA + BK * ROW_DIM_PER_BLOCK;
+
+    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
+        for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
+            uint32_t m = i / BK, k = i % BK;
+            uint32_t gr = row_beg + m, gk = k_base + k;
+            sA[k * ROW_DIM_PER_BLOCK + m] =
+                (m < tile_h && gk < K) ? ctx.in(0)[(uint64_t)gr * ctx.in_stride + gk] : 0.f;
+        }
+        for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
+            uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+            uint32_t gk = k_base + k, gc = col_beg + n;
+            sB[k * COL_DIM_PER_BLOCK + n] =
+                (gk < K && n < tile_w) ? w_out[(uint64_t)gk * N + gc] : 0.f;
+        }
+        __syncthreads();
+        #pragma unroll
+        for (uint32_t k = 0; k < BK; k++) {
+            #pragma unroll
+            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                #pragma unroll
+                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
+                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+            }
+        }
+        __syncthreads();
+    }
+
+    #pragma unroll
+    for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+        uint32_t gr = row_beg + t.y * ROW_DIM_PER_THREAD + r;
+        if (gr >= row_end) continue;
+        #pragma unroll
+        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+            uint32_t gc = col_beg + t.x * COL_DIM_PER_THREAD + c;
+            if (gc >= col_end) continue;
+            ctx.out()[(uint64_t)gr * ctx.out_stride + gc] =
+                acc[r][c] + ctx.in(1)[(uint64_t)gr * residual_stride + gc];
+        }
+    }
+    return true;
+}
+
+constexpr tapid::KernelDescriptor FA_OUT_PROJ_ACCUM_DESC = qwen27b::desc::FaOutProjAccum;
+
+}  // namespace
+
+REGISTER_WORKER_OP(qwen27b_fa_out_proj_accum,
+                   qwen27b::op::FaOutProjAccum,
+                   FaOutProjAccumBody,
+                   FA_OUT_PROJ_ACCUM_DESC);

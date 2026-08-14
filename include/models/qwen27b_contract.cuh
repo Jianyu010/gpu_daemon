@@ -121,9 +121,11 @@ inline constexpr FuncType DownAccum       = (FuncType)68;  // MLP down  + residu
 inline constexpr FuncType OutProjAccum    = (FuncType)69;  // attn/GDN out + residual
 
 // Full attention (Track B)
+inline constexpr FuncType QkvProj         = (FuncType)78;  // fused QKV projection (q+gate|k|v), 3 weights
 inline constexpr FuncType QkNormRope      = (FuncType)70;  // QK RMSNorm + PARTIAL RoPE
-inline constexpr FuncType FullAttnPrefill = (FuncType)71;  // causal, 24:4 GQA
-inline constexpr FuncType AttnOutGate     = (FuncType)72;  // swish output gate
+inline constexpr FuncType FullAttnPrefill = (FuncType)71;  // causal, 24:4 GQA + swish gate
+inline constexpr FuncType AttnOutGate     = (FuncType)72;  // swish output gate (kdev only)
+inline constexpr FuncType FaOutProjAccum  = (FuncType)79;  // attn o_proj + residual (fa_e2e packed layout)
 
 // Gated DeltaNet (Track B)
 inline constexpr FuncType GdnConvSiLU     = (FuncType)73;  // causal depthwise conv1d w=4 + SiLU
@@ -220,7 +222,16 @@ inline constexpr tapid::KernelDescriptor OutProjAccum{
 // QK RMSNorm + partial RoPE. Per-head row reduction over head_dim -> RowStripe.
 // Two weights: q_norm [256], k_norm [256].
 inline constexpr tapid::KernelDescriptor QkNormRope{
-    1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
+    1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
+
+// Fused QKV projection: hidden_states → [q+gate | k | v] = [rows, 14336].
+// Three weights: Wq [5120,12288], Wk [5120,1024], Wv [5120,1024].
+// QkvProj is the ONLY stage a FullMixer SOP adds; QkNormRope / FullAttnPrefill /
+// OutProjAccum are already allocated and reuse the same packed carrier.
+inline constexpr tapid::KernelDescriptor QkvProj{
+    1u, 3u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
 
 // Causal full attention. Softmax is a row reduction -> RowStripe.
 //
@@ -236,6 +247,11 @@ inline constexpr tapid::KernelDescriptor FullAttnPrefill{
 // Swish output gate: elementwise over (attn_out, gate) -> TileLocal.
 inline constexpr tapid::KernelDescriptor AttnOutGate{
     2u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
+
+// FA attention output projection + residual. Same math as OutProjAccum, but the
+// FA e2e packed weight layout differs from GDN's, so it has its own body.
+inline constexpr tapid::KernelDescriptor FaOutProjAccum{
+    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
 
 // GDN causal depthwise conv1d (width 4) + SiLU.
 //

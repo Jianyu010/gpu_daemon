@@ -62,6 +62,7 @@
 #include "qwen27b_sops/example_sop.cuh"
 #include "qwen27b_sops/gdn_sop.cuh"
 #include "qwen27b_sops/mlp_sop.cuh"
+#include "qwen27b_sops/fa_sop.cuh"
 
 // Per-device __constant__ (src/device_agent.cu), populated by HostScheduler::Initialize.
 // Read back host-side so a case can stamp weights into the expert region before its run.
@@ -232,6 +233,57 @@ static std::shared_ptr<DenseBundle> BuildGdnDenseWeights()
         {qkv, qwen27b::gdn_e2e::kConvWidth}, {1u, nv}, {1u, nv},
         {1u, value}, {value, hidden}};
     for (uint32_t i = 0u; i < 8u; i++) {
+        bundle->tensors[i] = MakeDenseBinding(
+            bundle->values[i], 0u, roles[i], dims[i][0], dims[i][1]);
+    }
+    return bundle;
+}
+
+static const tapid_golden::GoldenCase& LoadFaGolden()
+{
+    static const tapid_golden::GoldenCase golden =
+        tapid_golden::LoadGoldenCase("golden/tiny/fa_prefill_e2e.tapidgold");
+    return golden;
+}
+
+static std::shared_ptr<DenseBundle> BuildFaDenseWeights()
+{
+    const auto& golden = LoadFaGolden();
+    if (!golden.has("packed_weights")) return {};
+    const auto& packed = golden.at("packed_weights");
+    if (packed.dtype != tapid_golden::GoldenDType::F32 ||
+        packed.numel() != qwen27b::fa_e2e::kPaddedWeightElements) {
+        std::printf("    (fa: packed weight golden has wrong dtype/size)\n");
+        return {};
+    }
+    const auto layout = qwen27b::fa_e2e::MakeWeightLayout(
+        qwen27b::fa_e2e::kHidden, qwen27b::fa_e2e::kDims);
+    if (packed.numel() < layout.used) return {};
+
+    const size_t offsets[] = {
+        layout.rms, layout.wq, layout.wk, layout.wv, layout.q_norm,
+        layout.k_norm, layout.wo, layout.used};
+    auto bundle = std::make_shared<DenseBundle>();
+    bundle->values.resize(7u);
+    bundle->tensors.resize(7u);
+    for (uint32_t i = 0u; i < 7u; i++) {
+        bundle->values[i].assign(packed.f32() + offsets[i],
+                                 packed.f32() + offsets[i + 1u]);
+    }
+
+    const uint32_t hidden = qwen27b::fa_e2e::kHidden;
+    const uint32_t q_dim = qwen27b::fa_e2e::kQDim;
+    const uint32_t kv_dim = qwen27b::fa_e2e::kKvDim;
+    const uint32_t head_dim = qwen27b::fa_e2e::kHeadDim;
+    const WeightRole roles[] = {
+        WeightRole::NormScale, WeightRole::AttnQ, WeightRole::AttnK,
+        WeightRole::AttnV, WeightRole::AttnQNorm, WeightRole::AttnKNorm,
+        WeightRole::AttnO};
+    const uint32_t dims[][2] = {
+        {1u, hidden}, {hidden, 2u * q_dim}, {hidden, kv_dim},
+        {hidden, kv_dim}, {1u, head_dim}, {1u, head_dim},
+        {q_dim, hidden}};
+    for (uint32_t i = 0u; i < 7u; i++) {
         bundle->tensors[i] = MakeDenseBinding(
             bundle->values[i], 0u, roles[i], dims[i][0], dims[i][1]);
     }
@@ -413,6 +465,24 @@ static const std::vector<SopCase>& AllCases()
                 std::copy(expected.f32(), expected.f32() + expected.numel(), want.begin());
             },
             []() { return BuildGdnDenseWeights(); },
+        },
+
+        SopCase{
+            "fa",
+            "DenseWeight FA 5-stage reduced-width prefill against shared PyTorch golden",
+            {qwen27b::fa_e2e::kNodeKind},
+            qwen27b::fa_e2e::kRows, qwen27b::fa_e2e::kHidden,
+            /*expert_hint=*/1u, /*tol=*/3e-4,
+            /*setup=*/nullptr,
+            [](const SopCase&, std::vector<float>& in) {
+                const auto& x = LoadFaGolden().at("x");
+                std::copy(x.f32(), x.f32() + x.numel(), in.begin());
+            },
+            [](const SopCase&, const std::vector<float>&, std::vector<float>& want) {
+                const auto& expected = LoadFaGolden().at("expected");
+                std::copy(expected.f32(), expected.f32() + expected.numel(), want.begin());
+            },
+            []() { return BuildFaDenseWeights(); },
         },
     };
     return kCases;
