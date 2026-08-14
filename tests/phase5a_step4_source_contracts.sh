@@ -32,6 +32,9 @@ reject() {
 # Public Computation SDK ABI.
 search 'enum class KernelDimRule' include/tapid/worker_op.cuh
 search 'KernelDimRule[[:space:]]+dim_rule' include/tapid/worker_op.cuh
+search 'enum class WeightExtentRule' include/tapid/worker_op.cuh
+search 'WeightExtentRule[[:space:]]+weight_extent' include/tapid/worker_op.cuh
+search 'UsesStandardGemmWeightExtent' include/tapid/worker_op.cuh src/scheduler_daemons.cu
 search 'struct KernelExtent' include/tapid/worker_op.cuh
 search 'ApplyDimRule' include/tapid/worker_op.cuh
 search 'uint32_t[[:space:]]+K' include/tapid/worker_op.cuh

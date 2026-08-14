@@ -14,23 +14,21 @@ static constexpr uint32_t BK = 16u;
 
 __device__ bool GdnOutProjAccumBody(tapid::TileCtx& ctx)
 {
-    const bool packed =
-        qwen27b::gdn_e2e::IsPacked(ctx.params.gemm.split_k);
+    const bool encoded =
+        qwen27b::gdn_e2e::HasEncodedDims(ctx.params.extended.metadata);
     qwen27b::gdn_e2e::Dims dims{};
     if (ctx.in(0) == nullptr || ctx.in(1) == nullptr ||
         ctx.weight(0) == nullptr || ctx.out() == nullptr) return false;
-    if (packed && !qwen27b::gdn_e2e::DecodeParams(
-                      ctx.params.gemm.split_k, &dims)) return false;
+    if (encoded && !qwen27b::gdn_e2e::DecodeParams(
+                       ctx.params.extended.metadata, &dims)) return false;
 
     const uint32_t row_beg = ctx.row_beg, row_end = ctx.row_end;
     const uint32_t col_beg = ctx.col_beg, col_end = ctx.col_end;
     const uint32_t K = ctx.K;  // V_DIM
     const uint32_t N = ctx.N;  // hidden
-    if (packed && (K != dims.nv * dims.dv ||
-                   N != qwen27b::gdn_e2e::kHidden)) return false;
-    const auto layout = qwen27b::gdn_e2e::MakeWeightLayout(N, dims);
-    const float* w_out = packed ? ctx.weight(0) + layout.out_proj : ctx.weight(0);
-    const uint32_t residual_stride = packed ? (uint32_t)TOKEN_COL_CAP : ctx.in_stride;
+    if (encoded && (K != dims.nv * dims.dv || N == 0u)) return false;
+    const float* w_out = ctx.weight(0);
+    const uint32_t residual_stride = encoded ? (uint32_t)TOKEN_COL_CAP : ctx.in_stride;
     const ThreadLayout& t = ctx.tl;
     const uint32_t tile_h = row_end - row_beg, tile_w = col_end - col_beg;
 

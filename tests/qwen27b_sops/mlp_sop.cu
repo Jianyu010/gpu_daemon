@@ -55,7 +55,7 @@ SOP MakeMlpSop()
     s.stage[0].params.gemm.tile_n = kMlpDModel;
     s.stage[0].params.gemm.tile_k = kMlpDModel;
     s.stage[0].params.weights.weight_roles =
-        tapid::PackDenseWeightRoles(WeightRole::NormScale);
+        tapid::PackDenseWeightRoles(WeightRole::MlpNormScale);
 
     s.stage[1].func = FuncType::GateUpSwiGLU;
     s.stage[1].directive = DirectiveType::Standard2D;

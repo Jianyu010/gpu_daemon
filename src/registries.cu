@@ -215,6 +215,17 @@ bool ValidateSopWeightContract(const SOP& s,
                                 name, stage);
             return false;
         }
+        if (desc.n_weights != 0u && s.weight_src == WeightSource::DenseWeight) {
+            for (uint32_t wi = 0u; wi < desc.n_weights; wi++) {
+                const uint32_t role =
+                    (s.stage[stage].params.weights.weight_roles >> (8u * wi)) & 0xffu;
+                if (role == 0xffu || role >= (uint32_t)MAX_DENSE_WEIGHT_ROLES) {
+                    if (verbose) printf("[tapid] REGISTER_SOP %s: stage %u weight %u role %u is outside cap %zu\n",
+                                        name, stage, wi, role, MAX_DENSE_WEIGHT_ROLES);
+                    return false;
+                }
+            }
+        }
     }
     return true;
 }

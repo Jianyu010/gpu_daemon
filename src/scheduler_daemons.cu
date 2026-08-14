@@ -2668,7 +2668,7 @@ __device__ void JobIssuer()
 	                        } else {
 	                            const StageDirective& sd = pipeline_snapshot.stages[stage];
 	                            const WeightPool pool = *d_config.weight_pool;
-	                            uint32_t stage_weight_stride = 0u;
+	                            uint32_t primary_weight_stride = 0u;
 	                            for (uint32_t wi = 0u; wi < needed_weights; wi++) {
 	                                const WeightRole role = (WeightRole)
 	                                    tapid::DenseWeightStageRoleSlot(sd, wi);
@@ -2689,16 +2689,16 @@ __device__ void JobIssuer()
                                 // universal weight orientation (QKV/O/embed/LM
                                 // head use different conventions). Binding has
                                 // already validated rank, byte size and dense
-                                // contiguous layout; the v1 Job ABI only carries
-                                // one common leading stride for all stage weights.
+                                // contiguous layout. The v1 Job ABI exposes the
+                                // first tensor's leading stride for compatibility;
+                                // multi-weight ops derive any non-primary shapes
+                                // from their op contract.
                                 bool shape_ok = wdesc != nullptr &&
                                     td.shape.rank > 0u && td.shape.rank <= 4u &&
                                     td.stride.dim[0] != 0u &&
-	                                    td.stride.dim[0] <= UINT32_MAX &&
-	                                    (stage_weight_stride == 0u ||
-	                                     stage_weight_stride == td.stride.dim[0]);
+	                                    td.stride.dim[0] <= UINT32_MAX;
 	                                if (shape_ok &&
-	                                    wdesc->dim_rule == tapid::KernelDimRule::GemmLike) {
+	                                    tapid::UsesStandardGemmWeightExtent(*wdesc)) {
 	                                    shape_ok = j.inner_dim != 0u;
 	                                    if (shape_ok) {
 	                                        const uint64_t need_elems =
@@ -2720,15 +2720,15 @@ __device__ void JobIssuer()
 	                                    failed = 1;
 	                                    break;
 	                                }
-	                                // The frozen v1 Job ABI carries one scalar
-	                                // weight stride, so every weight in a stage
-	                                // must share its leading stride.
-	                                stage_weight_stride = (uint32_t)td.stride.dim[0];
+	                                if (wi == 0u) {
+	                                    primary_weight_stride =
+	                                        (uint32_t)td.stride.dim[0];
+	                                }
 	                                j.wt[wi] = reinterpret_cast<const float*>(
 	                                    reinterpret_cast<const char*>(pool.base) + td.offset_bytes);
 	                            }
 	                            if (!failed) {
-	                                j.weight_stride = stage_weight_stride;
+	                                j.weight_stride = primary_weight_stride;
 	                                // DenseWeight v1 accepts F32 tensors only; do
 	                                // not inherit an unrelated expert-pool dtype.
 	                                j.wt_dtype = DType::F32;

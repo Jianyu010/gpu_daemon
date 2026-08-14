@@ -114,11 +114,24 @@ struct WeightRoleParams {
     uint32_t weight_roles;
 };
 
+// Model-specific ops can carry encoded metadata and DenseWeight roles in the
+// fixed 16-byte KernelParams ABI. The first word's high bit marks metadata
+// rather than a tile_m row override; weight_roles remains the shared final word
+// consumed by the DenseWeight issuer.
+static constexpr uint32_t KERNEL_PARAM_METADATA_FLAG = 0x80000000u;
+struct ExtendedGemmParams {
+    uint32_t metadata;
+    uint32_t tile_n;
+    uint32_t tile_k;
+    uint32_t weight_roles;
+};
+
 union KernelParams {
     GemmParams gemm;
     NormParams norm;
     ActParams act;
     CommParams comm;
+    ExtendedGemmParams extended;
     // Explicit name for the final ABI word when a stage carries packed
     // DenseWeight roles.  It intentionally aliases the reserved final word of
     // every parameter view; producers and consumers must use this name rather
@@ -130,9 +143,13 @@ union KernelParams {
 static_assert(offsetof(WeightRoleParams, weight_roles) + sizeof(uint32_t) ==
                   sizeof(WeightRoleParams),
               "weight_roles must remain the final KernelParams ABI word");
+static_assert(sizeof(ExtendedGemmParams) == sizeof(KernelParams),
+              "extended params must preserve the frozen KernelParams ABI");
 static_assert(offsetof(GemmParams, split_k) == offsetof(NormParams, reserved1) &&
                   offsetof(ActParams, reserved1) == offsetof(NormParams, reserved1) &&
-                  offsetof(CommParams, flags) == offsetof(NormParams, reserved1),
+                  offsetof(CommParams, flags) == offsetof(NormParams, reserved1) &&
+                  offsetof(ExtendedGemmParams, weight_roles) ==
+                      offsetof(NormParams, reserved1),
               "packed weight roles require every KernelParams view to share its final word");
 
 struct StageDirective {
@@ -733,11 +750,15 @@ enum class WeightRole : uint16_t {
     MlpGate, MlpUp, MlpDown,
     ExpertGate, ExpertUp, ExpertDown,
     NormScale,
+    MlpNormScale, GdnNormScale,
+    GdnInputQkvz, GdnInputBa, GdnConv,
+    GdnALog, GdnDtBias, GdnGateNorm, GdnOut,
+    Invalid = UINT16_MAX,
 };
 
 static_assert((uint32_t)MAX_DENSE_WEIGHT_ROLES <= 0x100u,
               "packed DenseWeight role ids must fit in one byte");
-static_assert((uint32_t)WeightRole::NormScale <
+static_assert((uint32_t)WeightRole::GdnOut <
                   (uint32_t)MAX_DENSE_WEIGHT_ROLES,
               "every declared DenseWeight role must fit in the role table");
 struct Shape  { uint32_t dim[4]; uint32_t rank; };   // up to 4-D tensor extents

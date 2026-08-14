@@ -18,8 +18,8 @@ namespace tapid {
 // validates the current DenseWeight SOP/WorkerOP combinations.
 __host__ __device__ inline uint32_t PackDenseWeightRoles(
     WeightRole role0,
-    WeightRole role1 = WeightRole::AttnQ,
-    WeightRole role2 = WeightRole::AttnQ)
+    WeightRole role1 = WeightRole::Invalid,
+    WeightRole role2 = WeightRole::Invalid)
 {
     return ((uint32_t)role0) |
            ((uint32_t)role1 << 8u) |
