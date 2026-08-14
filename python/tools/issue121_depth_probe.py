@@ -251,6 +251,11 @@ def main(argv=None) -> int:
     ap.add_argument("--weights", default="f32", choices=("f32", "bf16"),
                     help="DenseWeight storage; bf16 halves weight memory and is "
                          "independent of the activation dtype")
+    ap.add_argument("--oracle-weights", default="match", choices=("match", "f32"),
+                    help="'match' rounds the oracle's weights to --weights and so "
+                         "measures KERNEL fidelity; 'f32' keeps the oracle on the "
+                         "unquantized weights and so measures the MODEL cost of "
+                         "the weight dtype")
     args = ap.parse_args(argv)
 
     abi = Abi()
@@ -261,10 +266,12 @@ def main(argv=None) -> int:
     x0 = np.asarray(gdn._golden()["x"], dtype=np.float32).reshape(ROWS, HIDDEN)
 
     print(f"lib {abi.path}   gpus {gpus}   depths {depths}   "
-          f"activations {dtypes}   weights {args.weights}")
+          f"activations {dtypes}   weights {args.weights}   "
+          f"oracle-weights {args.oracle_weights}")
     print(f"input |x0|max = {float(np.max(np.abs(x0))):.4g}\n")
 
-    ref_weights = model_weights(args.weights)
+    ref_weights = model_weights(
+        args.weights if args.oracle_weights == "match" else "f32")
 
     def setup(session):
         """Stage all 64 layers, converting to BF16 storage when asked."""
