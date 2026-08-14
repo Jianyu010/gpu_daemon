@@ -38,6 +38,7 @@ def test_struct_sizes_match_compiled_binary(abi):
     assert ctypes.sizeof(A.Step) == abi[A.SZ_STEP]
     assert ctypes.sizeof(abi.ProgramSection) == abi[A.SZ_SECTION]
     assert ctypes.sizeof(abi.SetProgramPayload) == abi[A.SZ_PAYLOAD]
+    assert ctypes.sizeof(A.DenseWeightSpec) == abi[A.SZ_DENSE_WEIGHT_SPEC]
 
 
 def test_step_is_twelve_bytes(abi):
@@ -84,4 +85,4 @@ def test_registry_lists_bodies_from_both_developer_dirs(abi):
 def test_abi_sizes_reports_count_with_null_buffer(abi):
     n = abi.lib.tapid_abi_sizes(None, 0)
     assert n == len(abi.values)
-    assert n >= 17
+    assert n >= 31

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <new>
 #include <string>
 #include <vector>
@@ -28,6 +29,7 @@
 #include "buffer_types.cuh"
 #include "host_scheduler.cuh"
 #include "tapid/registry.cuh"
+#include "tapid/weights.cuh"
 
 namespace {
 
@@ -59,6 +61,19 @@ struct TapidSession {
     HostScheduler sched;
     bool          launched{false};
     uint32_t      n_devices{0};
+};
+
+// ctypes-safe host binding record. The pointed-to F32 data only has to remain
+// alive for tapid_bind_weights_from_host(): the scheduler waits for every H2D
+// completion event before returning.
+struct TapidDenseWeightSpec {
+    uint16_t    layer_idx;
+    uint16_t    role;
+    uint16_t    shard_id;
+    uint16_t    rank;
+    uint32_t    dims[4];
+    const void* data;
+    uint64_t    nbytes;
 };
 
 extern "C" {
@@ -95,6 +110,19 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)N_LOCAL_EXPERT_PER_DEVICE,    // 15
         (uint32_t)TOTAL_NUM_EXPERT,             // 16
         (uint32_t)EXPERT_DIM_1,                 // 17
+        (uint32_t)sizeof(TapidDenseWeightSpec), // 18
+        (uint32_t)WeightRole::MlpGate,          // 19
+        (uint32_t)WeightRole::MlpUp,            // 20
+        (uint32_t)WeightRole::MlpDown,          // 21
+        (uint32_t)WeightRole::MlpNormScale,     // 22
+        (uint32_t)WeightRole::GdnNormScale,     // 23
+        (uint32_t)WeightRole::GdnInputQkvz,     // 24
+        (uint32_t)WeightRole::GdnInputBa,       // 25
+        (uint32_t)WeightRole::GdnConv,          // 26
+        (uint32_t)WeightRole::GdnALog,          // 27
+        (uint32_t)WeightRole::GdnDtBias,        // 28
+        (uint32_t)WeightRole::GdnGateNorm,      // 29
+        (uint32_t)WeightRole::GdnOut,           // 30
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer
@@ -248,6 +276,67 @@ int tapid_expert_pool_bound(TapidSession* s)
     return s->sched.IsExpertPoolBound() ? 1 : 0;
 }
 
+// Explicit host-resident convenience matching PR #100. It allocates an owned
+// device arena and publishes a complete per-device DenseWeight table; callers
+// with an existing CUDA allocation should continue to use the borrowed door.
+int tapid_bind_weights_from_host(TapidSession* s, int logical_id,
+                                 const TapidDenseWeightSpec* specs,
+                                 uint32_t n, uint32_t timeout_ms)
+{
+    try {
+        if (s == nullptr || specs == nullptr || n == 0u || logical_id < 0 ||
+            logical_id >= (int)s->n_devices) {
+            SetError("tapid_bind_weights_from_host: invalid session/specs/count/device");
+            return TAPID_ERR_ARG;
+        }
+        std::vector<tapid::HostWeightBinding> tensors(n);
+        for (uint32_t i = 0u; i < n; i++) {
+            const TapidDenseWeightSpec& in = specs[i];
+            if (in.data == nullptr || in.rank == 0u || in.rank > 4u ||
+                in.role >= (uint16_t)MAX_DENSE_WEIGHT_ROLES ||
+                in.layer_idx >= (uint16_t)MAX_LAYERS || in.shard_id != 0u) {
+                SetError("tapid_bind_weights_from_host: invalid data/rank/ref");
+                return TAPID_ERR_ARG;
+            }
+            tapid::HostWeightBinding& out = tensors[i];
+            out.data = in.data;
+            out.binding.ref.layer_idx = in.layer_idx;
+            out.binding.ref.role = (WeightRole)in.role;
+            out.binding.ref.expert_id = WEIGHT_EXPERT_NONE;
+            out.binding.ref.shard_id = in.shard_id;
+            TensorDesc& td = out.binding.desc;
+            td.dtype = DType::F32;
+            td.shape.rank = in.rank;
+            td.nbytes = in.nbytes;
+            uint64_t stride = 1u;
+            for (int d = (int)in.rank - 1; d >= 0; d--) {
+                if (in.dims[d] == 0u ||
+                    stride > std::numeric_limits<uint64_t>::max() / in.dims[d]) {
+                    SetError("tapid_bind_weights_from_host: empty/overflowing shape");
+                    return TAPID_ERR_ARG;
+                }
+                td.shape.dim[d] = in.dims[d];
+                td.stride.dim[d] = stride;
+                stride *= in.dims[d];
+            }
+        }
+        std::string bind_error;
+        const tapid::HostWeightPoolDesc desc{
+            tensors.data(), n, 1ull << (uint32_t)logical_id};
+        const bool ok = s->sched.BindDenseWeightsFromHost(
+            logical_id, desc, std::chrono::milliseconds(timeout_ms), &bind_error);
+        if (!ok) {
+            SetError(bind_error.c_str());
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Program
 // ---------------------------------------------------------------------------
@@ -302,11 +391,12 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
                      "is not resident, so nothing would ever drain this batch");
             return TAPID_ERR_STATE;
         }
-        if (!s->sched.IsExpertPoolBound()) {
-            SetError("tapid_submit: expert pool is UNBOUND. Bind real weights with "
-                     "tapid_bind_expert_pool, or open the session with synthetic_experts=1. "
-                     "Submitting now would compute against uninitialized weight memory");
-            return TAPID_ERR_STATE;
+        for (uint32_t logical_id = 0u; logical_id < s->n_devices; logical_id++) {
+            if (!s->sched.IsWeightBound((int)logical_id)) {
+                SetError("tapid_submit: a logical device has neither DenseWeight nor "
+                         "ExpertPool bound; bind the program's weight source before submit");
+                return TAPID_ERR_STATE;
+            }
         }
         if (expert_hint >= (uint32_t)MAX_EXPERT_ID) {
             SetError("tapid_submit: expert_hint must be less than MAX_EXPERT_ID");

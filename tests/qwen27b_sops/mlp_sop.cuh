@@ -11,6 +11,11 @@ namespace qwen27b_sopdev {
 
 inline constexpr BlockClass kMlpNodeKind = qwen27b::node::Mlp;
 
+// Reduced-width acceptance node used to compose the seven-stage GDN output
+// directly into the dense MLP in one pc-program.  It intentionally has its own
+// node id because SOP registration is one descriptor per BlockClass.
+inline constexpr BlockClass kMlpGdnE2eNodeKind = (BlockClass)42;
+
 // GDN owns 202 and 203. The MLP registers 204 as a private full-row strategy
 // so RMSNorm never observes a partial column tile. Keeping this id with the
 // SOP makes the two-file drop-in independent of core directive enums.

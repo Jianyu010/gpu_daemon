@@ -2,7 +2,9 @@ from pathlib import Path
 
 
 def _shim_source() -> str:
-    return (Path(__file__).resolve().parents[2] / "src/tapid/pyshim.cu").read_text()
+    return (Path(__file__).resolve().parents[2] / "src/tapid/pyshim.cu").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_tapid_submit_rejects_out_of_range_expert_before_forwarding():
@@ -27,6 +29,15 @@ def test_tapid_submit_forwards_and_validates_the_explicit_runtime_shape():
     )
     assert "const TensorShapeStatus shape" in submit
     assert "shape != TensorShapeStatus::Ok" in submit
+
+
+def test_python_denseweight_door_uses_current_bind_vocabulary_and_runtime_path():
+    source = _shim_source()
+
+    assert "int tapid_bind_weights_from_host(" in source
+    assert "BindDenseWeightsFromHost(" in source
+    assert "tapid_install_dense_weights" not in source
+    assert "tapid_upload_expert_pool" not in source
 
 
 def test_tapid_fetch_consumes_the_shaped_result_payload():

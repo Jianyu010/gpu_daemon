@@ -7,14 +7,29 @@ from pathlib import Path
 
 from tapid.phase5b.golden import read_case
 
-from ..abi import DTYPE_F32
+from ..abi import (
+    WEIGHT_ROLE_GDN_A_LOG,
+    WEIGHT_ROLE_GDN_CONV,
+    WEIGHT_ROLE_GDN_DT_BIAS,
+    WEIGHT_ROLE_GDN_GATE_NORM,
+    WEIGHT_ROLE_GDN_INPUT_BA,
+    WEIGHT_ROLE_GDN_INPUT_QKVZ,
+    WEIGHT_ROLE_GDN_NORM_SCALE,
+    WEIGHT_ROLE_GDN_OUT,
+)
 from ..case import Case
+from ..session import DenseWeight
 
 
 ROWS = 257
 HIDDEN = 128
 EXPERT = 1
 PACKED_ELEMENTS = 131072
+KEY_HEADS, KEY_HEAD_DIM = 2, 16
+VALUE_HEADS, VALUE_HEAD_DIM = 6, 16
+CONV_WIDTH = 4
+QKV = 2 * KEY_HEADS * KEY_HEAD_DIM + VALUE_HEADS * VALUE_HEAD_DIM
+VALUE = VALUE_HEADS * VALUE_HEAD_DIM
 GOLDEN_PATH = (
     Path(__file__).resolve().parents[4]
     / "golden/tiny/gdn_prefill_e2e.tapidgold"
@@ -30,19 +45,67 @@ def _golden():
         raise ValueError(
             f"gdn golden expected has shape {tuple(case['expected'].shape)}"
         )
-    if case["packed_weights"].numel() != PACKED_ELEMENTS:
+    packed_count = (case["packed_weights"].numel()
+                    if hasattr(case["packed_weights"], "numel")
+                    else case["packed_weights"].size)
+    if packed_count != PACKED_ELEMENTS:
         raise ValueError("gdn golden packed weight allocation has the wrong size")
     return case
 
 
-def _setup(session) -> bool:
-    import torch
+def _dense_weights(abi, layer_idx: int = 0):
+    import numpy as np
 
-    physical_gpu = session.gpu_ids[0]
-    packed = _golden()["packed_weights"].to(
-        device=f"cuda:{physical_gpu}", dtype=torch.float32
-    )
-    session.bind_expert_pool(0, packed, [EXPERT], [0], dtype=DTYPE_F32)
+    packed = _golden()["packed_weights"]
+    if hasattr(packed, "detach"):
+        packed = packed.detach().cpu().numpy()
+    flat = np.asarray(packed, dtype=np.float32).reshape(-1)
+
+    sizes = [
+        HIDDEN,
+        HIDDEN * (QKV + VALUE),
+        HIDDEN * (2 * VALUE_HEADS),
+        QKV * CONV_WIDTH,
+        VALUE_HEADS,
+        VALUE_HEADS,
+        VALUE,
+        VALUE * HIDDEN,
+    ]
+    shapes = [
+        (HIDDEN,),
+        (HIDDEN, QKV + VALUE),
+        (HIDDEN, 2 * VALUE_HEADS),
+        (QKV, CONV_WIDTH),
+        (VALUE_HEADS,),
+        (VALUE_HEADS,),
+        (VALUE,),
+        (VALUE, HIDDEN),
+    ]
+    role_indices = [
+        WEIGHT_ROLE_GDN_NORM_SCALE,
+        WEIGHT_ROLE_GDN_INPUT_QKVZ,
+        WEIGHT_ROLE_GDN_INPUT_BA,
+        WEIGHT_ROLE_GDN_CONV,
+        WEIGHT_ROLE_GDN_A_LOG,
+        WEIGHT_ROLE_GDN_DT_BIAS,
+        WEIGHT_ROLE_GDN_GATE_NORM,
+        WEIGHT_ROLE_GDN_OUT,
+    ]
+    out = []
+    offset = 0
+    for size, shape, role_index in zip(sizes, shapes, role_indices):
+        tensor = flat[offset:offset + size].reshape(shape)
+        out.append(DenseWeight(layer_idx, abi[role_index], tensor))
+        offset += size
+    if offset != 47468:
+        raise ValueError(f"GDN DenseWeight layout used {offset}, expected 47468")
+    return out
+
+
+def _setup(session) -> bool:
+    weights = _dense_weights(session.abi)
+    for logical_id in range(session.active_device_count):
+        session.bind_weights_from_host(logical_id, weights)
     return True
 
 

@@ -39,7 +39,20 @@ from pathlib import Path
     N_LOCAL_EXPERT_PER_DEVICE,
     TOTAL_NUM_EXPERT,
     EXPERT_DIM_1,
-) = range(18)
+    SZ_DENSE_WEIGHT_SPEC,
+    WEIGHT_ROLE_MLP_GATE,
+    WEIGHT_ROLE_MLP_UP,
+    WEIGHT_ROLE_MLP_DOWN,
+    WEIGHT_ROLE_MLP_NORM_SCALE,
+    WEIGHT_ROLE_GDN_NORM_SCALE,
+    WEIGHT_ROLE_GDN_INPUT_QKVZ,
+    WEIGHT_ROLE_GDN_INPUT_BA,
+    WEIGHT_ROLE_GDN_CONV,
+    WEIGHT_ROLE_GDN_A_LOG,
+    WEIGHT_ROLE_GDN_DT_BIAS,
+    WEIGHT_ROLE_GDN_GATE_NORM,
+    WEIGHT_ROLE_GDN_OUT,
+) = range(31)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
@@ -66,6 +79,18 @@ class Step(ctypes.Structure):
         ("next_pc", ctypes.c_uint32),
         ("flags", ctypes.c_uint8),
         ("_rsvd", ctypes.c_uint8 * 3),
+    ]
+
+
+class DenseWeightSpec(ctypes.Structure):
+    _fields_ = [
+        ("layer_idx", ctypes.c_uint16),
+        ("role", ctypes.c_uint16),
+        ("shard_id", ctypes.c_uint16),
+        ("rank", ctypes.c_uint16),
+        ("dims", ctypes.c_uint32 * 4),
+        ("data", ctypes.c_void_p),
+        ("nbytes", ctypes.c_uint64),
     ]
 
 
@@ -158,6 +183,12 @@ def _declare(lib: ctypes.CDLL) -> None:
     lib.tapid_expert_pool_bound.argtypes = [ctypes.c_void_p]
     lib.tapid_expert_pool_bound.restype = ctypes.c_int
 
+    lib.tapid_bind_weights_from_host.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(DenseWeightSpec),
+        ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.tapid_bind_weights_from_host.restype = ctypes.c_int
+
     lib.tapid_set_program.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
     ]
@@ -207,6 +238,7 @@ class Abi:
             ("Step", ctypes.sizeof(Step), SZ_STEP),
             ("ProgramSection", ctypes.sizeof(self.ProgramSection), SZ_SECTION),
             ("SetProgramPayload", ctypes.sizeof(self.SetProgramPayload), SZ_PAYLOAD),
+            ("DenseWeightSpec", ctypes.sizeof(DenseWeightSpec), SZ_DENSE_WEIGHT_SPEC),
         ):
             want = self.values[want_idx]
             if got != want:

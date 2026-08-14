@@ -24,9 +24,9 @@ class Case:
     expect: Callable                # (case, submitted_input) -> flat expected, rows*cols
     expert_hint: int = 1            # routing + (RoutedExpert SOPs) weight selection
     tol: float = 1e-5
-    # Runs after launch, before set_program. Stage weights here: bind a torch
-    # tensor through session.bind_expert_pool, or poke a region. Return False to
-    # fail the case before the program is installed.
+    # Runs before launch and set_program. Stage weights here: bind an
+    # ExpertPool and/or DenseWeight tensors. Return False to fail the
+    # case before the persistent kernel is launched.
     setup: Optional[Callable] = None
     # Cross-check reference: the sop_gate_test case this was ported from, if any.
     # Reported by the runner so a divergence names the C++ case to compare with.
