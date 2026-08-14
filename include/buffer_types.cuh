@@ -927,11 +927,11 @@ struct Job {
     uint8_t transpose_b;         // set by JobDecoder for Qᵀ/Kᵀ-style stages (generic GEMM body reads)
     uint16_t weight_swap_slot;   // JOB_WEIGHT_SWAP_NONE unless stamped weight came from SwapExpertMap
     // Issue #71: operand dtypes, stamped by JobDecoder and copied verbatim into TileCtx.
-    // Activation dtypes come from the stage (StageDirective.dtype_code); the weight dtype
-    // comes from the pool the head was resolved out of. Zero-init == F32 for all three,
+    // Activation dtypes come from the stage (StageDirective.dtype_code); each weight dtype
+    // comes from the pool the corresponding head was resolved out of. Zero-init == F32,
     // which is what a Job built by a pre-dtype path (or a raw-ABI probe) needs.
     DType in_dtype;
-    DType wt_dtype;
+    DType wt_dtype[MAX_JOB_WEIGHTS];
     DType out_dtype;
 };
 

@@ -40,8 +40,8 @@ inline bool ValidateWeightBinding(const WeightBinding& binding,
         return false;
     };
     const TensorDesc& tensor = binding.desc;
-    if (tensor.dtype != DType::F32) {
-        return fail("first DenseWeight vertical slice accepts F32 tensors only");
+    if (tensor.dtype != DType::F32 && tensor.dtype != DType::BF16) {
+        return fail("DenseWeight accepts F32 and BF16 tensors only");
     }
     if (tensor.shape.rank == 0u || tensor.shape.rank > 4u) {
         return fail("dense tensor rank must be in [1,4]");
@@ -54,9 +54,11 @@ inline bool ValidateWeightBinding(const WeightBinding& binding,
         }
         elements *= dim;
     }
-    if (elements > std::numeric_limits<uint64_t>::max() / sizeof(float) ||
-        tensor.nbytes != elements * sizeof(float)) {
-        return fail("dense tensor nbytes does not match its F32 shape");
+    const uint32_t element_bytes = DTypeBytes(tensor.dtype);
+    if (element_bytes == 0u ||
+        elements > std::numeric_limits<uint64_t>::max() / element_bytes ||
+        tensor.nbytes != elements * element_bytes) {
+        return fail("dense tensor nbytes does not match its dtype and shape");
     }
     if (tensor.offset_bytes > capacity_bytes ||
         tensor.nbytes > capacity_bytes - tensor.offset_bytes) {

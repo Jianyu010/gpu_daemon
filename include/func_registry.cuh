@@ -31,8 +31,14 @@ __device__ __forceinline__ bool WorkerDispatch(
     // Now that Job carries dtypes, refuse rather than reinterpret: a non-F32 operand reaching
     // one of these would be read as float and produce silent garbage. Returning false leaves
     // the job unfinished, which the scoreboard already surfaces.
+    bool tier1_weights_f32 = true;
+    if (job != nullptr) {
+        for (uint32_t i = 0; i < job->n_wt; i++) {
+            tier1_weights_f32 = tier1_weights_f32 && job->wt_dtype[i] == DType::F32;
+        }
+    }
     const bool tier1_f32 = (job == nullptr) ||
-                           (job->in_dtype == DType::F32 && job->wt_dtype == DType::F32 &&
+                           (job->in_dtype == DType::F32 && tier1_weights_f32 &&
                             job->out_dtype == DType::F32);
     float* wt_f32 = static_cast<float*>(expert_head);
     switch (ft) {

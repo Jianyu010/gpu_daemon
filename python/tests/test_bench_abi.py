@@ -39,6 +39,7 @@ def test_struct_sizes_match_compiled_binary(abi):
     assert ctypes.sizeof(abi.ProgramSection) == abi[A.SZ_SECTION]
     assert ctypes.sizeof(abi.SetProgramPayload) == abi[A.SZ_PAYLOAD]
     assert ctypes.sizeof(A.DenseWeightSpec) == abi[A.SZ_DENSE_WEIGHT_SPEC]
+    assert ctypes.sizeof(A.DenseWeightSpecV2) == abi[A.SZ_DENSE_WEIGHT_SPEC_V2]
 
 
 def test_step_is_twelve_bytes(abi):

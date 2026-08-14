@@ -144,6 +144,22 @@ int main()
     Report("P8 device_mask exclusion is rejected",
            !tapid::BuildHostWeightPlan({host_tensors, 3u, 2ull}, 0u, plan, &error));
 
+    uint16_t bf16_bits[6]{};
+    tapid::HostWeightBinding bf16_tensor = host_tensors[0];
+    bf16_tensor.data = bf16_bits;
+    bf16_tensor.binding.desc.dtype = DType::BF16;
+    bf16_tensor.binding.desc.nbytes = sizeof(bf16_bits);
+    Report("P9 BF16 tensor bytes are validated from dtype and shape",
+           tapid::BuildHostWeightPlan({&bf16_tensor, 1u, 1ull}, 0u, plan, &error) &&
+               plan.tensors[0].binding.desc.dtype == DType::BF16);
+    bf16_tensor.binding.desc.nbytes = sizeof(matrix);
+    Report("P10 BF16 tensor with F32-sized storage is rejected",
+           !tapid::BuildHostWeightPlan({&bf16_tensor, 1u, 1ull}, 0u, plan, &error));
+    bf16_tensor.binding.desc.dtype = DType::F16;
+    bf16_tensor.binding.desc.nbytes = sizeof(bf16_bits);
+    Report("P11 unsupported DenseWeight dtype is rejected",
+           !tapid::BuildHostWeightPlan({&bf16_tensor, 1u, 1ull}, 0u, plan, &error));
+
     const int gpu_id = 0;
     HostScheduler scheduler;
     if (!scheduler.Initialize(&gpu_id, 1u, false)) {

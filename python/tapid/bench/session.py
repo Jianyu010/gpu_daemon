@@ -15,7 +15,7 @@ import ctypes
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
-from .abi import Abi, DenseWeightSpec, TapidError, DTYPE_F32
+from .abi import Abi, DenseWeightSpecV2, TapidError, DTYPE_F32, DTYPE_BF16
 
 
 def _as_float_ptr(data) -> "tuple[ctypes.POINTER(ctypes.c_float), int]":
@@ -47,12 +47,18 @@ def _u32_array(values: Sequence[int]):
 
 @dataclass(frozen=True)
 class DenseWeight:
-    """One host F32 tensor to bind into a logical device's DenseWeight table."""
+    """One contiguous host tensor to bind into a DenseWeight table.
+
+    dtype defaults to inference from the tensor. Set it explicitly only to make
+    a model manifest's policy visible; an explicit value must still match the
+    tensor storage.
+    """
 
     layer_idx: int
     role: int
     data: object
     shard_id: int = 0
+    dtype: int | None = None
 
 
 class Session:
@@ -154,28 +160,37 @@ class Session:
     def bind_weights_from_host(self, logical_id: int,
                                weights: Sequence[DenseWeight],
                                timeout_ms: int = 10000) -> "Session":
-        """Bind a complete DenseWeight bundle from contiguous host F32 arrays."""
+        """Bind a complete DenseWeight bundle from contiguous F32/BF16 host arrays."""
         self._require_open()
         if not weights:
             raise TapidError("bind_weights_from_host needs at least one tensor")
 
-        specs = (DenseWeightSpec * len(weights))()
+        specs = (DenseWeightSpecV2 * len(weights))()
         for i, weight in enumerate(weights):
             data = weight.data
             if hasattr(data, "is_cuda"):
                 if data.is_cuda:
                     raise TapidError("DenseWeight upload takes a CPU tensor")
-                if str(data.dtype) != "torch.float32" or not data.is_contiguous():
-                    raise TapidError("DenseWeight torch tensor must be contiguous float32")
+                torch_dtype = str(data.dtype)
+                dtype = {"torch.float32": DTYPE_F32,
+                         "torch.bfloat16": DTYPE_BF16}.get(torch_dtype)
+                if dtype is None or not data.is_contiguous():
+                    raise TapidError(
+                        "DenseWeight torch tensor must be contiguous float32 or bfloat16"
+                    )
                 shape = tuple(int(d) for d in data.shape)
                 addr = int(data.data_ptr())
-                nbytes = int(data.numel()) * 4
+                nbytes = int(data.numel()) * int(data.element_size())
             elif hasattr(data, "dtype") and hasattr(data, "ctypes"):
-                if data.dtype.name != "float32" or not data.flags["C_CONTIGUOUS"]:
-                    raise TapidError("DenseWeight numpy array must be contiguous float32")
+                dtype_name = data.dtype.name
+                dtype = {"float32": DTYPE_F32, "bfloat16": DTYPE_BF16}.get(dtype_name)
+                if dtype is None or not data.flags["C_CONTIGUOUS"]:
+                    raise TapidError(
+                        "DenseWeight numpy array must be contiguous float32 or bfloat16"
+                    )
                 shape = tuple(int(d) for d in data.shape)
                 addr = int(data.ctypes.data)
-                nbytes = int(data.size) * 4
+                nbytes = int(data.size) * int(data.dtype.itemsize)
             else:
                 raise TapidError("DenseWeight data must be a numpy array or CPU torch tensor")
             if not 1 <= len(shape) <= 4 or any(d <= 0 for d in shape):
@@ -186,6 +201,10 @@ class Session:
                 raise TapidError(f"DenseWeight role out of range: {weight.role}")
             if not 0 <= weight.shard_id <= 0xFFFF:
                 raise TapidError(f"DenseWeight shard_id out of range: {weight.shard_id}")
+            if weight.dtype is not None and weight.dtype != dtype:
+                raise TapidError(
+                    f"DenseWeight dtype {weight.dtype} disagrees with tensor storage {dtype}"
+                )
             spec = specs[i]
             spec.layer_idx = weight.layer_idx
             spec.role = weight.role
@@ -195,7 +214,10 @@ class Session:
                 spec.dims[d] = extent
             spec.data = ctypes.c_void_p(addr)
             spec.nbytes = nbytes
-        self._check(self._lib.tapid_bind_weights_from_host(
+            spec.dtype = dtype
+            spec.reserved0 = 0
+            spec.reserved1 = 0
+        self._check(self._lib.tapid_bind_weights_from_host_v2(
             self._handle, logical_id, specs, len(weights), timeout_ms))
         return self
 
