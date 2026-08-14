@@ -41,6 +41,40 @@ def _as_float_ptr(data) -> "tuple[ctypes.POINTER(ctypes.c_float), int]":
     return ctypes.cast(buf, ctypes.POINTER(ctypes.c_float)), len(seq)
 
 
+def _as_storage_ptr(data, explicit_dtype=None):
+    """Return (void*, count, dtype), preserving F32/BF16 host storage."""
+    if hasattr(data, "is_cuda"):
+        if data.is_cuda:
+            raise TapidError("submit takes HOST data; move the tensor to CPU first")
+        inferred = {"torch.float32": DTYPE_F32,
+                    "torch.bfloat16": DTYPE_BF16}.get(str(data.dtype))
+        if inferred is None or not data.is_contiguous():
+            raise TapidError("submit tensor must be contiguous float32 or bfloat16")
+        if explicit_dtype is not None and explicit_dtype != inferred:
+            raise TapidError("submit dtype disagrees with tensor storage")
+        return ctypes.c_void_p(int(data.data_ptr())), int(data.numel()), inferred
+    if hasattr(data, "dtype") and hasattr(data, "ctypes"):
+        inferred = {"float32": DTYPE_F32, "bfloat16": DTYPE_BF16}.get(data.dtype.name)
+        # NumPy has no portable native bfloat16 dtype. A contiguous uint16
+        # array is accepted only when the caller explicitly identifies those
+        # words as BF16 storage; it is never inferred from arbitrary uint16s.
+        if data.dtype.name == "uint16" and explicit_dtype == DTYPE_BF16:
+            inferred = DTYPE_BF16
+        if inferred is None or not data.flags["C_CONTIGUOUS"]:
+            raise TapidError(
+                "submit array must be contiguous float32, native bfloat16, or "
+                "explicit BF16 uint16 storage"
+            )
+        if explicit_dtype is not None and explicit_dtype != inferred:
+            raise TapidError("submit dtype disagrees with array storage")
+        return ctypes.c_void_p(int(data.ctypes.data)), int(data.size), inferred
+    if explicit_dtype not in (None, DTYPE_F32):
+        raise TapidError("a Python sequence has no BF16 storage; pass a torch BF16 tensor")
+    seq = list(data)
+    buf = (ctypes.c_float * len(seq))(*seq)
+    return ctypes.cast(buf, ctypes.c_void_p), len(seq), DTYPE_F32
+
+
 def _u32_array(values: Sequence[int]):
     return (ctypes.c_uint32 * len(values))(*values)
 
@@ -232,11 +266,12 @@ class Session:
     # ---- data ----
 
     def submit(self, request_id: int, data, n_rows: int, n_cols: int,
-               expert_hint: int = 0) -> None:
+               expert_hint: int = 0, dtype: int | None = None) -> None:
         self._require_open()
-        ptr, n = _as_float_ptr(data)
-        self._check(self._lib.tapid_submit(
-            self._handle, request_id, ptr, n, n_rows, n_cols, expert_hint))
+        ptr, n, storage_dtype = _as_storage_ptr(data, dtype)
+        self._check(self._lib.tapid_submit_v2(
+            self._handle, request_id, ptr, n, storage_dtype,
+            n_rows, n_cols, expert_hint))
 
     def fetch(self, request_id: int, n_expect: int, timeout_ms: int = 120000):
         """Block for exactly one active terminal result rectangle."""

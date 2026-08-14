@@ -76,20 +76,19 @@ bool ResultStore::FetchWithTokenIds(uint64_t request_id,
 // DeviceAgent — input path
 // ============================================================
 
-void DeviceAgent::FeedToken(uint64_t request_id, const float* h_data,
-                            size_t n_elements, uint32_t rows, uint32_t cols,
-                            uint32_t expert_hint)
+void DeviceAgent::FeedToken(uint64_t request_id, const void* h_data,
+                            size_t n_elements, DType dtype, uint32_t rows,
+                            uint32_t cols, uint32_t expert_hint)
 {
     std::unique_lock<std::mutex> lock(token_queue_mutex_);
     token_queue_cv_.wait(lock, [this] {
         return token_queue_.size() < N_TOKEN_BUFFER || feed_stop_;
     });
     if (feed_stop_) return;
-    token_queue_.push({request_id,
-                       std::vector<float>(h_data, h_data + n_elements),
-                       rows,
-                       cols,
-                       expert_hint});
+    const size_t nbytes = n_elements * DTypeBytes(dtype);
+    const uint8_t* bytes = static_cast<const uint8_t*>(h_data);
+    token_queue_.push({request_id, std::vector<uint8_t>(bytes, bytes + nbytes),
+                       dtype, rows, cols, expert_hint});
     token_queue_cv_.notify_one();
 }
 
@@ -187,10 +186,11 @@ void DeviceAgent::DrainTokenQueue()
                         cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
                     // Host batches are tightly packed; DataBlock rows use the
                     // compile-time physical pitch. Preserve that distinction.
+                    const size_t elem_bytes = DTypeBytes(req.dtype);
                     const cudaError_t matrix_copy = cudaMemcpy2D(
-                        ti->matrix, (size_t)ti->token_col_cap * sizeof(float),
-                        req.data.data(), (size_t)req.cols * sizeof(float),
-                        (size_t)req.cols * sizeof(float), req.rows,
+                        ti->matrix, (size_t)ti->token_col_cap * elem_bytes,
+                        req.data.data(), (size_t)req.cols * elem_bytes,
+                        (size_t)req.cols * elem_bytes, req.rows,
                         cudaMemcpyHostToDevice);
                     if (matrix_copy != cudaSuccess) {
                         std::fprintf(stderr,
@@ -207,6 +207,7 @@ void DeviceAgent::DrainTokenQueue()
                     ti->token_col_n = req.cols;
                     ti->expert_id   = req.expert_hint;
                     ti->request_id  = req.request_id;
+                    ti->dtype       = req.dtype;
                     // Step 2: stamp the program entry pc onto the admitted terminal-input block.
                     // Reads the host-side active-entry cache (set by set_program after all-device ack).
                     // INVALID_PC (no program loaded) → block stays on the pipeline/Legacy path.
@@ -297,16 +298,14 @@ void DeviceAgent::MonitorAndMoveDataToHost()
                         }
                     }
                 }
-                // Host results are FP32 (issue #71): the fetch path hands back
-                // std::vector<float>. Checked rather than assumed -- a terminal block
-                // that somehow held BF16 would otherwise be reinterpreted as float
-                // and returned to the client as noise.
+                // Host fetch stays FP32 for API compatibility; BF16 terminal storage
+                // is widened explicitly in MoveDataToHost.
                 if (!token_sidecar_ok) {
                     std::fprintf(stderr,
                                  "[gpu%d] suppressing request %llu after token sidecar failure\n",
                                  gpu_, (unsigned long long)this_to->request_id);
-                } else if (this_to->dtype != DType::F32) {
-                    printf("[gpu%d] terminal-out block holds dtype %u; host results are FP32\n",
+                } else if (this_to->dtype != DType::F32 && this_to->dtype != DType::BF16) {
+                    printf("[gpu%d] terminal-out block holds unsupported dtype %u\n",
                            gpu_, (unsigned)this_to->dtype);
                 } else {
                     const TensorShapeStatus shape = ValidateTensorShape(
@@ -320,7 +319,7 @@ void DeviceAgent::MonitorAndMoveDataToHost()
                                gpu_, this_to->token_row_n, this_to->token_col_n,
                                this_to->token_col_cap);
                     } else {
-                        MoveDataToHost(static_cast<float*>(this_to->matrix),
+                        MoveDataToHost(this_to->matrix, this_to->dtype,
                                        this_to->request_id,
                                        this_to->token_row_n, this_to->token_col_n,
                                        this_to->token_col_cap, std::move(ids));
@@ -333,16 +332,32 @@ void DeviceAgent::MonitorAndMoveDataToHost()
     }
 }
 
-bool DeviceAgent::MoveDataToHost(float* src, uint64_t request_id,
+bool DeviceAgent::MoveDataToHost(void* src, DType dtype, uint64_t request_id,
                                  uint32_t rows, uint32_t cols, uint32_t row_stride,
                                  std::vector<TokenId> token_ids)
 {
     const size_t n_elements = (size_t)rows * cols;
     std::vector<float> result(n_elements);
-    const cudaError_t copy_status = cudaMemcpy2D(
-        result.data(), (size_t)cols * sizeof(float),
-        src, (size_t)row_stride * sizeof(float),
-        (size_t)cols * sizeof(float), rows, cudaMemcpyDeviceToHost);
+    const size_t elem_bytes = DTypeBytes(dtype);
+    cudaError_t copy_status = cudaSuccess;
+    if (dtype == DType::F32) {
+        copy_status = cudaMemcpy2D(
+            result.data(), (size_t)cols * sizeof(float),
+            src, (size_t)row_stride * sizeof(float),
+            (size_t)cols * sizeof(float), rows, cudaMemcpyDeviceToHost);
+    } else {
+        std::vector<uint16_t> bf16(n_elements);
+        copy_status = cudaMemcpy2D(
+            bf16.data(), (size_t)cols * sizeof(uint16_t),
+            src, (size_t)row_stride * sizeof(uint16_t),
+            (size_t)cols * sizeof(uint16_t), rows, cudaMemcpyDeviceToHost);
+        if (copy_status == cudaSuccess) {
+            for (size_t i = 0u; i < n_elements; i++) {
+                const uint32_t bits = (uint32_t)bf16[i] << 16u;
+                std::memcpy(&result[i], &bits, sizeof(float));
+            }
+        }
+    }
     if (copy_status != cudaSuccess) {
         std::fprintf(stderr,
                      "[gpu%d] active output copy failed for request %llu: %s\n",
@@ -351,8 +366,8 @@ bool DeviceAgent::MoveDataToHost(float* src, uint64_t request_id,
         return false;
     }
     const cudaError_t clear_status = cudaMemset2D(
-        src, (size_t)row_stride * sizeof(float), 0,
-        (size_t)cols * sizeof(float), rows);
+        src, (size_t)row_stride * elem_bytes, 0,
+        (size_t)cols * elem_bytes, rows);
     if (clear_status != cudaSuccess) {
         std::fprintf(stderr,
                      "[gpu%d] active output clear failed for request %llu: %s\n",
@@ -415,7 +430,8 @@ void HostScheduler::StartFeederThread()
             feeder_queue_.pop();
             feeder_inflight_ = true;
             lk.unlock();
-            RouteToDevice(req.request_id, req.data.data(), req.data.size(),
+            RouteToDevice(req.request_id, req.data.data(),
+                          req.data.size() / DTypeBytes(req.dtype), req.dtype,
                           req.rows, req.cols, req.expert_hint);
             lk.lock();
             feeder_inflight_ = false;
@@ -425,9 +441,9 @@ void HostScheduler::StartFeederThread()
     });
 }
 
-void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
-                                  size_t n_elements, uint32_t rows, uint32_t cols,
-                                  uint32_t expert_hint)
+void HostScheduler::RouteToDevice(uint64_t request_id, const void* data,
+                                  size_t n_elements, DType dtype, uint32_t rows,
+                                  uint32_t cols, uint32_t expert_hint)
 {
     int eligible[MAX_DEVICES];
     int n_eligible = 0;
@@ -443,7 +459,8 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const float* data,
         size_t q = agents_[eligible[j]]->TokenQueueSize();
         if (q < min_q) { min_q = q; target = eligible[j]; }
     }
-    agents_[target]->FeedToken(request_id, data, n_elements, rows, cols, expert_hint);
+    agents_[target]->FeedToken(request_id, data, n_elements, dtype,
+                               rows, cols, expert_hint);
 }
 
 // ============================================================
@@ -454,22 +471,40 @@ TensorShapeStatus HostScheduler::SubmitToken(uint64_t request_id, const float* d
                                              size_t n_elements, uint32_t rows,
                                              uint32_t cols, uint32_t expert_hint)
 {
+    return SubmitTokenTyped(request_id, data, n_elements, DType::F32,
+                            rows, cols, expert_hint);
+}
+
+TensorShapeStatus HostScheduler::SubmitTokenTyped(
+    uint64_t request_id, const void* data, size_t n_elements, DType dtype,
+    uint32_t rows, uint32_t cols, uint32_t expert_hint)
+{
     const TensorShapeStatus shape = ValidateTensorShape(data, n_elements, rows, cols);
     if (shape != TensorShapeStatus::Ok) return shape;
+    if (dtype != DType::F32 && dtype != DType::BF16) {
+        return TensorShapeStatus::ElementCountMismatch;
+    }
 
-    // Warn ONCE if work arrives before anyone bound a weight pool. Without this
+    // Warn ONCE if work arrives before every active device has any weight source.
+    // DenseWeight-only pipelines are fully bound and must not receive the older
+    // ExpertPool-specific warning.
     // the only signal is the device-side "expert %u not found" printf, which
     // JobDecoder emits per job — a firehose that buries the actual cause.
     // Deliberately not a rejection: an unfed daemon stays runnable.
-    // The relaxed load short-circuits before IsExpertPoolBound() walks the agent
-    // array, so the steady-state cost is one atomic read.
+    // The relaxed load short-circuits before walking the active agent array, so
+    // the steady-state cost is one atomic read.
     static std::atomic<bool> unbound_warned{false};
-    if (!unbound_warned.load(std::memory_order_relaxed) && !IsExpertPoolBound() &&
+    bool all_weight_bound = true;
+    if (!unbound_warned.load(std::memory_order_relaxed)) {
+        for (uint32_t i = 0u; i < active_device_count_; i++) {
+            if (!IsWeightBound((int)i)) { all_weight_bound = false; break; }
+        }
+    }
+    if (!unbound_warned.load(std::memory_order_relaxed) && !all_weight_bound &&
         !unbound_warned.exchange(true, std::memory_order_relaxed)) {
         fprintf(stderr,
-                "[Scheduler] WARNING: token submitted while the expert weight pool is "
-                "UNBOUND. Jobs will fail weight resolution until a client calls "
-                "BindExpertPool (or set TAPID_SYNTHETIC_EXPERTS=1 for a synthetic pool).\n");
+                "[Scheduler] WARNING: token submitted before every active device has "
+                "DenseWeight or ExpertPool bound; weighted jobs may fail resolution.\n");
     }
 
     {
@@ -479,11 +514,11 @@ TensorShapeStatus HostScheduler::SubmitToken(uint64_t request_id, const float* d
         });
     }
 
+    const size_t nbytes = n_elements * DTypeBytes(dtype);
+    const uint8_t* bytes = static_cast<const uint8_t*>(data);
     FeedRequest req{request_id,
-                    std::vector<float>(data, data + n_elements),
-                    rows,
-                    cols,
-                    expert_hint};
+                    std::vector<uint8_t>(bytes, bytes + nbytes),
+                    dtype, rows, cols, expert_hint};
     {
         std::lock_guard<std::mutex> lk(feeder_mutex_);
         feeder_queue_.push(std::move(req));

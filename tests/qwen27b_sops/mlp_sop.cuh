@@ -15,6 +15,9 @@ inline constexpr BlockClass kMlpNodeKind = qwen27b::node::Mlp;
 // directly into the dense MLP in one pc-program.  It intentionally has its own
 // node id because SOP registration is one descriptor per BlockClass.
 inline constexpr BlockClass kMlpGdnE2eNodeKind = (BlockClass)42;
+inline constexpr BlockClass kMlpBf16NodeKind = (BlockClass)46;
+inline constexpr BlockClass kMlpGdnE2eBf16NodeKind = (BlockClass)49;
+inline constexpr BlockClass kMlpGateTestNodeKind = (BlockClass)51;
 
 // GDN owns 202 and 203. The MLP registers 204 as a private full-row strategy
 // so RMSNorm never observes a partial column tile. Keeping this id with the

@@ -78,6 +78,10 @@ public:
     TensorShapeStatus SubmitToken(uint64_t request_id, const float* data,
                                   size_t n_elements, uint32_t rows,
                                   uint32_t cols, uint32_t expert_hint);
+    TensorShapeStatus SubmitTokenTyped(uint64_t request_id, const void* data,
+                                       size_t n_elements, DType dtype,
+                                       uint32_t rows, uint32_t cols,
+                                       uint32_t expert_hint);
 
     // Block until request_id result is ready or timeout fires. The returned
     // payload is tightly packed and always carries its runtime-active shape.
@@ -256,9 +260,9 @@ private:
                                   DType dtype, bool take_ownership);
 
     // Route data to shortest-queue eligible device. Called by DataFeeder thread.
-    void RouteToDevice(uint64_t request_id, const float* data,
-                       size_t n_elements, uint32_t rows, uint32_t cols,
-                       uint32_t expert_hint);
+    void RouteToDevice(uint64_t request_id, const void* data,
+                       size_t n_elements, DType dtype, uint32_t rows,
+                       uint32_t cols, uint32_t expert_hint);
 
     // Fixed-capacity slots; only [0, active_device_count_) are populated.
     // Inactive tail entries stay default/null (issue #63).
@@ -276,7 +280,8 @@ private:
     // Feeder queue: SubmitToken pushes here; DataFeeder thread drains
     struct FeedRequest {
         uint64_t          request_id;
-        std::vector<float> data;
+        std::vector<uint8_t> data;
+        DType                dtype;
         uint32_t          rows;
         uint32_t          cols;
         uint32_t          expert_hint;

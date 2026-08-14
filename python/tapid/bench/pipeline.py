@@ -20,6 +20,8 @@ from typing import Sequence
 
 from .abi import (
     Abi,
+    DTYPE_BF16,
+    DTYPE_F32,
     MAX_PROGRAM_SECTIONS,
     MAX_SECTION_STEPS,
     SECTION_FLAT,
@@ -51,10 +53,16 @@ class Pipeline:
     raw id while checking the two agree.
     """
 
-    def __init__(self, nodes: Sequence, abi: Abi):
+    def __init__(self, nodes: Sequence, abi: Abi,
+                 activation_dtype: int = DTYPE_F32):
         if not nodes:
             raise TapidError("Pipeline needs at least one node")
+        if activation_dtype not in (DTYPE_F32, DTYPE_BF16):
+            raise TapidError(
+                f"unsupported pipeline activation dtype {activation_dtype}"
+            )
         self.abi = abi
+        self.activation_dtype = activation_dtype
         self.nodes = [n if isinstance(n, Node) else Node(n, i)
                       for i, n in enumerate(nodes)]
         for node in self.nodes:
@@ -62,8 +70,8 @@ class Pipeline:
                 raise TapidError(
                     f"layer_idx must fit uint16_t, got {node.layer_idx}"
                 )
-        self.names = [n.kind for n in self.nodes]
-        self.kinds = [self._resolve(n.kind) for n in self.nodes]
+        self.names = [self._dtype_name(n.kind) for n in self.nodes]
+        self.kinds = [self._resolve(n) for n in self.names]
         self.layer_indices = [n.layer_idx for n in self.nodes]
 
         cap = abi[MAX_PROGRAM_SECTIONS] * abi[MAX_SECTION_STEPS]
@@ -74,6 +82,15 @@ class Pipeline:
                 f"steps = {cap}). Raise MAX_PROGRAM_SECTIONS/MAX_SECTION_STEPS in "
                 f"config.cuh, or fold repeated layers into a REPEAT section."
             )
+
+    def _dtype_name(self, node):
+        if self.activation_dtype == DTYPE_F32:
+            return node
+        if isinstance(node, int):
+            raise TapidError(
+                "BF16 pipelines require registered SOP names, not raw BlockClass ids"
+            )
+        return node if node.endswith("_bf16") else f"{node}_bf16"
 
     def _resolve(self, node) -> int:
         if isinstance(node, int):

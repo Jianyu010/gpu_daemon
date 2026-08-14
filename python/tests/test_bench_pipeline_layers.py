@@ -17,7 +17,9 @@ class FakeAbi:
 
     def registry(self):
         return [("Sop", 41, "qwen27b_gdn_e2e"),
-                ("Sop", 42, "qwen27b_mlp_gdn_e2e")]
+                ("Sop", 42, "qwen27b_mlp_gdn_e2e"),
+                ("Sop", 47, "qwen27b_gdn_e2e_bf16"),
+                ("Sop", 49, "qwen27b_mlp_gdn_e2e_bf16")]
 
 
 def test_explicit_nodes_can_share_one_transformer_layer():
@@ -34,3 +36,13 @@ def test_bare_nodes_keep_position_as_legacy_layer_idx():
                        FakeAbi()).payload()
     assert payload.sections[0].steps[0].layer_idx == 0
     assert payload.sections[0].steps[1].layer_idx == 1
+
+
+def test_bf16_pipeline_selects_dtype_specific_sops():
+    pipeline = Pipeline([Node("qwen27b_gdn_e2e", 7),
+                         Node("qwen27b_mlp_gdn_e2e", 7)],
+                        FakeAbi(), A.DTYPE_BF16)
+
+    assert pipeline.names == ["qwen27b_gdn_e2e_bf16",
+                              "qwen27b_mlp_gdn_e2e_bf16"]
+    assert pipeline.kinds == [47, 49]

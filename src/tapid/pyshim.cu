@@ -483,6 +483,47 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
     }
 }
 
+int tapid_submit_v2(TapidSession* s, uint64_t request_id, const void* data, size_t n,
+                    uint16_t dtype, uint32_t n_rows, uint32_t n_cols,
+                    uint32_t expert_hint)
+{
+    if (dtype == (uint16_t)DType::F32) {
+        return tapid_submit(s, request_id, static_cast<const float*>(data), n,
+                            n_rows, n_cols, expert_hint);
+    }
+    try {
+        if (s == nullptr || data == nullptr || dtype != (uint16_t)DType::BF16) {
+            SetError("tapid_submit_v2: invalid session/data or unsupported dtype");
+            return TAPID_ERR_ARG;
+        }
+        if (!s->launched) {
+            SetError("tapid_submit_v2: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        for (uint32_t logical_id = 0u; logical_id < s->n_devices; logical_id++) {
+            if (!s->sched.IsWeightBound((int)logical_id)) {
+                SetError("tapid_submit_v2: a logical device has no bound weight source");
+                return TAPID_ERR_STATE;
+            }
+        }
+        if (expert_hint >= (uint32_t)MAX_EXPERT_ID) {
+            SetError("tapid_submit_v2: expert_hint must be less than MAX_EXPERT_ID");
+            return TAPID_ERR_ARG;
+        }
+        const TensorShapeStatus shape = s->sched.SubmitTokenTyped(
+            request_id, data, n, (DType)dtype, n_rows, n_cols, expert_hint);
+        if (shape != TensorShapeStatus::Ok) {
+            SetError("tapid_submit_v2: invalid runtime tensor shape");
+            return TAPID_ERR_ARG;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
 // Returns the number of elements the result HOLDS (which may exceed cap; the copy
 // is truncated to cap and the caller can resize and refetch only if it has not
 // consumed the one-shot entry — so callers should size from tapid_abi_sizes up

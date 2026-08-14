@@ -207,12 +207,7 @@ void IpcServer::HandleClient(int fd) {
 
         // #71: same as SubmitToken, but the client states the element dtype.
         //
-        // The bytes are widened to FP32 HERE, at the boundary, because the terminal
-        // input arenas and the feeder are still FP32 -- activation dtype does not reach
-        // the device yet (that is a later step: arenas + feeder + DataBlock.dtype). So
-        // this frame is real and the conversion is real, but the win it eventually buys
-        // is wire bandwidth, not device memory. Saying that plainly beats shipping a
-        // path that looks end-to-end and is not.
+        // The raw storage dtype now reaches the terminal DataBlock and every SOP stage.
         case IpcRequestType::SubmitTokenTyped: {
             if (payload.size() < sizeof(IpcSubmitTokenTypedPayload)) {
                 WriteError(fd, "SubmitTokenTyped payload too small");
@@ -230,27 +225,14 @@ void IpcServer::HandleClient(int fd) {
                 WriteError(fd, "SubmitTokenTyped element data truncated");
                 break;
             }
-            const uint8_t* raw = payload.data() + sizeof(IpcSubmitTokenTypedPayload);
-            std::vector<float> widened;
-            const float* data = nullptr;
-            if (dt == DType::F32) {
-                data = reinterpret_cast<const float*>(raw);
-            } else if (dt == DType::BF16) {
-                widened.resize(p->n_elems);
-                for (uint32_t i = 0; i < p->n_elems; i++) {
-                    uint16_t bits;
-                    std::memcpy(&bits, raw + (size_t)i * 2u, 2u);
-                    uint32_t x = (uint32_t)bits << 16;   // bf16 -> f32 is a shift; exact
-                    std::memcpy(&widened[i], &x, 4u);
-                }
-                data = widened.data();
-            } else {
+            if (dt != DType::F32 && dt != DType::BF16) {
                 WriteError(fd, "SubmitTokenTyped: only F32 and BF16 are accepted today");
                 break;
             }
-            const TensorShapeStatus shape = sched_->SubmitToken(
-                p->request_id, data, p->n_elems, p->rows, p->cols,
-                p->expert_hint);
+            const void* data = payload.data() + sizeof(IpcSubmitTokenTypedPayload);
+            const TensorShapeStatus shape = sched_->SubmitTokenTyped(
+                p->request_id, data, p->n_elems, dt, p->rows,
+                p->cols, p->expert_hint);
             if (shape != TensorShapeStatus::Ok) {
                 WriteError(fd, "SubmitTokenTyped invalid runtime shape");
                 break;

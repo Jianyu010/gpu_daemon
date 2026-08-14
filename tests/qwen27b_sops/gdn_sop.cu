@@ -76,7 +76,7 @@ __device__ bool SequenceScanDecode(
 }
 
 SOP MakeGdnSop(
-    uint32_t hidden, qwen27b::gdn_e2e::Dims dims)
+    uint32_t hidden, qwen27b::gdn_e2e::Dims dims, DType dtype)
 {
     const uint32_t qkv = 2u * dims.nk * dims.dk + dims.nv * dims.dv;
     const uint32_t value = dims.nv * dims.dv;
@@ -93,6 +93,7 @@ SOP MakeGdnSop(
     s.weight_src = WeightSource::DenseWeight;
     s.handler = JobHandlerMode::WORKER;
     s.out_pc = OutputPcPolicy::DefaultNext;
+    for (uint32_t i = 0u; i < 7u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     s.stage[0].func = RmsNorm;
     s.stage[0].directive = qwen27b::gdn_e2e::kFullRowDirective;
@@ -150,9 +151,12 @@ constexpr qwen27b::gdn_e2e::Dims kProductionDims{
     qwen27b::kLinValueHeadDim,
 };
 
-const SOP GDN_SOP = MakeGdnSop(qwen27b::kHidden, kProductionDims);
+const SOP GDN_SOP = MakeGdnSop(qwen27b::kHidden, kProductionDims, DType::F32);
+const SOP GDN_BF16_SOP = MakeGdnSop(qwen27b::kHidden, kProductionDims, DType::BF16);
 const SOP GDN_E2E_SOP = MakeGdnSop(qwen27b::gdn_e2e::kHidden,
-                                   qwen27b::gdn_e2e::kDims);
+                                   qwen27b::gdn_e2e::kDims, DType::F32);
+const SOP GDN_E2E_BF16_SOP = MakeGdnSop(qwen27b::gdn_e2e::kHidden,
+                                        qwen27b::gdn_e2e::kDims, DType::BF16);
 
 }  // namespace
 
@@ -165,4 +169,8 @@ REGISTER_TILE_STRATEGY(qwen27b_gdn_sequence_scan,
                        SequenceScanPlan,
                        SequenceScanDecode);
 REGISTER_SOP(qwen27b_gdn, qwen27b::node::LinearMixer, GDN_SOP);
+REGISTER_SOP(qwen27b_gdn_bf16, qwen27b_sopdev::kGdnBf16NodeKind, GDN_BF16_SOP);
 REGISTER_SOP(qwen27b_gdn_e2e, qwen27b::gdn_e2e::kNodeKind, GDN_E2E_SOP);
+REGISTER_SOP(qwen27b_gdn_e2e_bf16,
+             qwen27b_sopdev::kGdnE2eBf16NodeKind,
+             GDN_E2E_BF16_SOP);

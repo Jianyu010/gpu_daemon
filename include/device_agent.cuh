@@ -78,9 +78,9 @@ public:
 
     // Called by DataFeeder thread to enqueue a token batch for this device.
     // Copies data into an owned buffer. Blocks when queue is at capacity.
-    void FeedToken(uint64_t request_id, const float* h_data,
-                   size_t n_elements, uint32_t rows, uint32_t cols,
-                   uint32_t expert_hint);
+    void FeedToken(uint64_t request_id, const void* h_data,
+                   size_t n_elements, DType dtype, uint32_t rows,
+                   uint32_t cols, uint32_t expert_hint);
 
     // Wire the shared ResultStore (owned by HostScheduler). Must be called before StartMoveOut.
     void SetResultStore(ResultStore* rs) { result_store_ = rs; }
@@ -243,7 +243,7 @@ private:
 
     void DrainTokenQueue();
     void MonitorAndMoveDataToHost();
-    bool MoveDataToHost(float* src, uint64_t request_id,
+    bool MoveDataToHost(void* src, DType dtype, uint64_t request_id,
                         uint32_t rows, uint32_t cols, uint32_t row_stride,
                         std::vector<TokenId> token_ids = {});
 
@@ -251,7 +251,8 @@ private:
     // Owns a copy of the data so the caller's buffer is free after FeedToken returns.
     struct TokenBatchRequest {
         uint64_t          request_id;
-        std::vector<float> data;
+        std::vector<uint8_t> data;
+        DType             dtype;
         uint32_t          rows;
         uint32_t          cols;
         uint32_t          expert_hint;

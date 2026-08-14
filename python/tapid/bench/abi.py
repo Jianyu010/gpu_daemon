@@ -222,6 +222,12 @@ def _declare(lib: ctypes.CDLL) -> None:
     ]
     lib.tapid_submit.restype = ctypes.c_int
 
+    lib.tapid_submit_v2.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.tapid_submit_v2.restype = ctypes.c_int
+
     lib.tapid_fetch.argtypes = [
         ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint32,
         ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
