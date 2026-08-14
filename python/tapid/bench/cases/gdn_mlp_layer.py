@@ -28,13 +28,13 @@ def _mlp_weights():
     return scale, gate, up, down
 
 
-def _dense_weights(abi):
+def _dense_weights(abi, layer_idx=LAYER):
     scale, gate, up, down = _mlp_weights()
     return [
-        DenseWeight(LAYER, abi[WEIGHT_ROLE_MLP_NORM_SCALE], scale),
-        DenseWeight(LAYER, abi[WEIGHT_ROLE_MLP_GATE], gate),
-        DenseWeight(LAYER, abi[WEIGHT_ROLE_MLP_UP], up),
-        DenseWeight(LAYER, abi[WEIGHT_ROLE_MLP_DOWN], down),
+        DenseWeight(layer_idx, abi[WEIGHT_ROLE_MLP_NORM_SCALE], scale),
+        DenseWeight(layer_idx, abi[WEIGHT_ROLE_MLP_GATE], gate),
+        DenseWeight(layer_idx, abi[WEIGHT_ROLE_MLP_UP], up),
+        DenseWeight(layer_idx, abi[WEIGHT_ROLE_MLP_DOWN], down),
     ]
 
 
@@ -49,19 +49,23 @@ def _make_input(_case):
     return gdn._golden()["x"].reshape(-1).tolist()
 
 
-def _expect(_case, _submitted):
+def _apply_mlp(residual):
     import numpy as np
-    expected = gdn._golden()["expected"]
-    if hasattr(expected, "detach"):
-        expected = expected.detach().cpu().numpy()
-    residual = np.asarray(expected, dtype=np.float32)
+
+    if hasattr(residual, "detach"):
+        residual = residual.detach().cpu().numpy()
+    residual = np.asarray(residual, dtype=np.float32)
     scale, gate_w, up_w, down_w = _mlp_weights()
     mean_sq = np.mean(residual * residual, axis=1, keepdims=True, dtype=np.float32)
     norm = residual * (np.float32(1.0) /
                        np.sqrt(mean_sq + np.float32(1.0e-6))) * scale
     gate, up = norm @ gate_w, norm @ up_w
     hidden = (gate / (np.float32(1.0) + np.exp(-gate))) * up
-    return (hidden @ down_w + residual).astype(np.float32).reshape(-1).tolist()
+    return (hidden @ down_w + residual).astype(np.float32)
+
+
+def _expect(_case, _submitted):
+    return _apply_mlp(gdn._golden()["expected"]).reshape(-1).tolist()
 
 
 def build(_abi):
