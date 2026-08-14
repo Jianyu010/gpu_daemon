@@ -23,24 +23,21 @@ constexpr uint32_t CONV_WIDTH = qwen27b::kLinConvWidth;  // 4
 
 __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
 {
-    const bool packed =
-        qwen27b::gdn_e2e::IsPacked(ctx.params.gemm.split_k);
+    const bool encoded =
+        qwen27b::gdn_e2e::HasEncodedDims(ctx.params.extended.metadata);
     qwen27b::gdn_e2e::Dims dims{};
     if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr || ctx.out() == nullptr) {
         return false;
     }
-    if (packed && !qwen27b::gdn_e2e::DecodeParams(
-                      ctx.params.gemm.split_k, &dims)) return false;
+    if (encoded && !qwen27b::gdn_e2e::DecodeParams(
+                       ctx.params.extended.metadata, &dims)) return false;
 
     const uint32_t n_rows  = ctx.row_end - ctx.row_beg;
     const uint32_t n_cols  = ctx.col_end - ctx.col_beg;
-    const uint32_t QKV_DIM = packed
+    const uint32_t QKV_DIM = encoded
         ? 2u * dims.nk * dims.dk + dims.nv * dims.dv
         : qwen27b::kLinQkvDim;
-    const auto layout = qwen27b::gdn_e2e::MakeWeightLayout(
-        qwen27b::gdn_e2e::kHidden, dims);
-    const float* conv_weight =
-        packed ? ctx.weight(0) + layout.conv : ctx.weight(0);
+    const float* conv_weight = ctx.weight(0);
 
     for (uint32_t k = ctx.tl.linear_id; k < n_rows * n_cols; k += ctx.tl.stride) {
         const uint32_t r = ctx.row_beg + k / n_cols;

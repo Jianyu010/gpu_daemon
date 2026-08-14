@@ -167,7 +167,8 @@ static_assert((uint16_t)node::Embed > 32u,
 // ---------------------------------------------------------------------
 // 4. KernelDescriptors
 //
-// KernelDescriptor{ n_inputs, n_weights, produces_dep, dim_rule }.
+// KernelDescriptor{ n_inputs, n_weights, produces_dep, dim_rule,
+//                   weight_layout, weight_extent }.
 //
 // produces_dep — the synchronization the NEXT stage must observe before it may
 //   start, read by IsWaitingJobReady(). Pick the WEAKEST legal value:
@@ -255,7 +256,8 @@ inline constexpr tapid::KernelDescriptor GdnConvSiLU{
 // Output: [qkv(QKV_DIM=10240) | z(V_DIM=6144) | ba(2*NV=96)] = 16480 cols.
 // QKVZ_DIM = kLinQkvDim + kLinVDim = 10240+6144 = 16384.
 inline constexpr tapid::KernelDescriptor GdnInputProj{
-    1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+    1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
 
 // Scan preparation: L2-norm q/k (k_heads-wide) + compute g,beta from ba + A_log + dt_bias.
 // Input:  [conv_qkv(QKV_DIM) | z(V_DIM) | ba(2*NV)]  (16480 cols)
@@ -265,7 +267,8 @@ inline constexpr tapid::KernelDescriptor GdnInputProj{
 // Tail dims let GdnScan read head dimensions at runtime (any tier).
 // FullBarrier: the scan that follows is sequential over all rows.
 inline constexpr tapid::KernelDescriptor GdnScanPrep{
-    1u, 2u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike};
+    1u, 2u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
 
 // Gated DeltaNet recurrence.  fp32 mandatory.  No weights.
 // Input:  [qkv_normed(QKV_DIM) | z(V_DIM) | g(NV) | beta(NV) | NK | DK | NV | DV]
@@ -278,7 +281,8 @@ inline constexpr tapid::KernelDescriptor GdnScan{
 // RMSNorm-gated output. Single input [scan_out(V_DIM) | z(V_DIM)]; weight [V_DIM].
 // Per-head RMS over DV=128 elements matching vLLM RMSNormGated(normalized_shape=128).
 inline constexpr tapid::KernelDescriptor GdnGateNorm{
-    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
 
 }  // namespace desc
 

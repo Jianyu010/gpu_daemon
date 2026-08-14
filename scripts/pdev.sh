@@ -6,6 +6,7 @@
 #   ./scripts/pdev.sh --clean example  # force full rebuild first
 #   ./scripts/pdev.sh --list           # what is wired up
 #   ./scripts/pdev.sh --registry       # every REGISTER_* in the .so
+#   ./scripts/pdev.sh --no-synthetic gdn_mlp_layer  # DenseWeight only
 #
 # kdev.sh benches ONE WorkerOP body with a hand-built TileCtx and no scheduler.
 # sdev.sh runs ONE SOP through the real daemons, but a case costs a C++ row and a
@@ -48,7 +49,7 @@ PASSTHRU=()
 for arg in "$@"; do
   case "$arg" in
     --clean)     DO_CLEAN=1 ;;
-    --list|--registry) PASSTHRU+=("$arg") ;;
+    --list|--registry|--no-synthetic) PASSTHRU+=("$arg") ;;
     -h|--help)   sed -n '2,36p' "$0"; exit 0 ;;
     -*)          echo "unknown flag: $arg" >&2; exit 2 ;;
     *)           PASSTHRU+=("$arg") ;;

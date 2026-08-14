@@ -32,7 +32,12 @@ import os
 import struct
 from typing import Dict, Mapping
 
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
+
+import numpy as np
 
 
 MAGIC = b"TPGD"
@@ -42,17 +47,24 @@ DTYPE_F32 = 0
 DTYPE_I32 = 1
 DTYPE_I64 = 2
 
-_TORCH_TO_CODE = {
+_TORCH_TO_CODE = ({
     torch.float32: DTYPE_F32,
     torch.int32: DTYPE_I32,
     torch.int64: DTYPE_I64,
-}
+} if torch is not None else {})
 _CODE_TO_TORCH = {v: k for k, v in _TORCH_TO_CODE.items()}
+_CODE_TO_NUMPY = {
+    DTYPE_F32: np.dtype("<f4"),
+    DTYPE_I32: np.dtype("<i4"),
+    DTYPE_I64: np.dtype("<i8"),
+}
 
 
 def write_case(path: str, tensors: Mapping[str, torch.Tensor]) -> None:
     """Write one golden case. Tensors are stored C-contiguous on CPU."""
 
+    if torch is None:
+        raise RuntimeError("write_case requires torch; NumPy fallback is read-only")
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "wb") as fh:
         fh.write(MAGIC)
@@ -72,7 +84,7 @@ def write_case(path: str, tensors: Mapping[str, torch.Tensor]) -> None:
             fh.write(buf)
 
 
-def read_case(path: str) -> "Dict[str, torch.Tensor]":
+def read_case(path: str) -> Dict[str, object]:
     """Read a golden case back. Used by tests to verify the round trip."""
 
     with open(path, "rb") as fh:
@@ -92,8 +104,13 @@ def read_case(path: str) -> "Dict[str, torch.Tensor]":
             raw = fh.read(nbytes)
             if len(raw) != nbytes:
                 raise ValueError(f"{path}: truncated tensor {name}")
-            dtype = _CODE_TO_TORCH[dtype_code]
-            flat = torch.frombuffer(bytearray(raw), dtype=dtype)
+            if torch is not None:
+                dtype = _CODE_TO_TORCH[dtype_code]
+                flat = torch.frombuffer(bytearray(raw), dtype=dtype)
+            else:
+                if dtype_code not in _CODE_TO_NUMPY:
+                    raise ValueError(f"{path}: unsupported dtype code {dtype_code}")
+                flat = np.frombuffer(raw, dtype=_CODE_TO_NUMPY[dtype_code]).copy()
             out[name] = flat.reshape(dims) if dims else flat.reshape(())
         return out
 
@@ -101,6 +118,8 @@ def read_case(path: str) -> "Dict[str, torch.Tensor]":
 def seeded(seed: int) -> torch.Generator:
     """Deterministic CPU generator. Every case must draw from one of these."""
 
+    if torch is None:
+        raise RuntimeError("golden generation requires torch")
     g = torch.Generator(device="cpu")
     g.manual_seed(seed)
     return g

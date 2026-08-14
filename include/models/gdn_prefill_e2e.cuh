@@ -27,7 +27,7 @@ inline constexpr BlockClass kNodeKind = (BlockClass)41;
 inline constexpr DirectiveType kFullRowDirective = (DirectiveType)202;
 inline constexpr DirectiveType kSequenceScanDirective = (DirectiveType)203;
 
-inline constexpr uint32_t kPackedFlag = 0x80000000u;
+inline constexpr uint32_t kEncodedDimsFlag = KERNEL_PARAM_METADATA_FLAG;
 
 struct Dims {
     uint32_t nk;
@@ -44,10 +44,10 @@ __host__ __device__ constexpr bool ValidDims(Dims d)
            d.dv != 0u && d.dv <= 0xffu && d.nv % d.nk == 0u;
 }
 
-__host__ __device__ constexpr uint32_t EncodeParams(Dims d, bool packed)
+__host__ __device__ constexpr uint32_t EncodeParams(Dims d)
 {
     return ValidDims(d)
-        ? ((packed ? kPackedFlag : 0u) | d.nk | (d.dk << 6u) |
+        ? (kEncodedDimsFlag | d.nk | (d.dk << 6u) |
            (d.nv << 14u) | (d.dv << 20u))
         : 0u;
 }
@@ -60,9 +60,9 @@ __host__ __device__ constexpr bool DecodeParams(uint32_t word, Dims* d)
     return ValidDims(*d);
 }
 
-__host__ __device__ constexpr bool IsPacked(uint32_t word)
+__host__ __device__ constexpr bool HasEncodedDims(uint32_t word)
 {
-    return (word & kPackedFlag) != 0u;
+    return (word & kEncodedDimsFlag) != 0u;
 }
 
 struct WeightLayout {
@@ -97,7 +97,7 @@ __host__ __device__ constexpr WeightLayout MakeWeightLayout(uint32_t hidden, Dim
 inline constexpr Dims kDims{
     kKeyHeads, kKeyHeadDim, kValueHeads, kValueHeadDim};
 
-static_assert(EncodeParams(kDims, true) != 0u);
+static_assert(EncodeParams(kDims) != 0u);
 static_assert(MakeWeightLayout(kHidden, kDims).used == 47468u);
 static_assert(MakeWeightLayout(kHidden, kDims).used < kPaddedWeightElements);
 

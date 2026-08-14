@@ -47,6 +47,7 @@
 #include "device_config.cuh"
 #include "tapid/pipeline.cuh"
 #include "tapid/registry.cuh"
+#include "tapid/weights.cuh"
 #ifdef TAPID_TEST_PIPELINE_TRACE
 #include "host_scheduler.cuh"
 #endif
@@ -215,6 +216,26 @@ static void gate_h() {
         report("H9 registration rejects n_weights>0 with WeightSource::None",
                !tapid::ValidateSopWeightContract(
                    bad, descs, available, "h9-none-with-weights", false));
+    }
+
+    // H10: DenseWeight roles are explicit per declared tensor. The public
+    // packer leaves omitted slots at the invalid 0xff sentinel, so a two-weight
+    // WorkerOP cannot silently alias its second tensor to AttnQ.
+    {
+        const SOP* base = tapid::HostSopFor((uint16_t)BlockClass::TestA);
+        tapid::KernelDescriptor descs[MAX_WORKER_OP]{};
+        uint8_t available[MAX_WORKER_OP]{};
+        SOP bad = *base;
+        bad.stage[0].func = FuncType::Gemm;
+        bad.weight_src = WeightSource::DenseWeight;
+        bad.stage[0].params.weights.weight_roles =
+            tapid::PackDenseWeightRoles(WeightRole::MlpGate);
+        const uint32_t id = (uint32_t)FuncType::Gemm;
+        descs[id].n_weights = 2u;
+        available[id] = 1u;
+        report("H10 registration rejects a missing DenseWeight role",
+               !tapid::ValidateSopWeightContract(
+                   bad, descs, available, "h10-missing-role", false));
     }
 }
 

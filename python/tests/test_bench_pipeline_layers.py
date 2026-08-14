@@ -1,0 +1,36 @@
+from tapid.bench import abi as A
+from tapid.bench.pipeline import Node, Pipeline
+
+
+class FakeAbi:
+    def __init__(self):
+        self.values = [0] * 31
+        self.values[A.MAX_PROGRAM_SECTIONS] = 2
+        self.values[A.MAX_SECTION_STEPS] = 4
+        self.values[A.STEP_FLAG_TERMINAL] = 1
+        self.values[A.STEP_FLAG_TERMINAL_META] = 2
+        section = A._section_type(4)
+        self.SetProgramPayload = A._payload_type(section, 2)
+
+    def __getitem__(self, index):
+        return self.values[index]
+
+    def registry(self):
+        return [("Sop", 41, "qwen27b_gdn_e2e"),
+                ("Sop", 42, "qwen27b_mlp_gdn_e2e")]
+
+
+def test_explicit_nodes_can_share_one_transformer_layer():
+    payload = Pipeline([Node("qwen27b_gdn_e2e", 7),
+                        Node("qwen27b_mlp_gdn_e2e", 7)], FakeAbi()).payload()
+    assert payload.sections[0].steps[0].node_kind == 41
+    assert payload.sections[0].steps[1].node_kind == 42
+    assert payload.sections[0].steps[0].layer_idx == 7
+    assert payload.sections[0].steps[1].layer_idx == 7
+
+
+def test_bare_nodes_keep_position_as_legacy_layer_idx():
+    payload = Pipeline(["qwen27b_gdn_e2e", "qwen27b_mlp_gdn_e2e"],
+                       FakeAbi()).payload()
+    assert payload.sections[0].steps[0].layer_idx == 0
+    assert payload.sections[0].steps[1].layer_idx == 1

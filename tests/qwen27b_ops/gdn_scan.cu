@@ -21,11 +21,11 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
 {
     if (ctx.in(0) == nullptr || ctx.out() == nullptr) return false;
 
-    const bool packed =
-        qwen27b::gdn_e2e::IsPacked(ctx.params.gemm.split_k);
-    qwen27b::gdn_e2e::Dims packed_dims{};
-    if (packed && !qwen27b::gdn_e2e::DecodeParams(
-                      ctx.params.gemm.split_k, &packed_dims)) return false;
+    const bool encoded =
+        qwen27b::gdn_e2e::HasEncodedDims(ctx.params.extended.metadata);
+    qwen27b::gdn_e2e::Dims encoded_dims{};
+    if (encoded && !qwen27b::gdn_e2e::DecodeParams(
+                       ctx.params.extended.metadata, &encoded_dims)) return false;
 
     const uint32_t M       = ctx.row_end - ctx.row_beg;
     const uint32_t row_beg = ctx.row_beg;
@@ -42,8 +42,8 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
     const uint32_t DV = (uint32_t)ctx.in(0)[K - 1u];
     if (ctx.row_beg != 0u || DK > 128u || DV > ctx.tl.stride ||
         NK == 0u || NV % NK != 0u ||
-        (packed && (NK != packed_dims.nk || DK != packed_dims.dk ||
-                    NV != packed_dims.nv || DV != packed_dims.dv))) return false;
+        (encoded && (NK != encoded_dims.nk || DK != encoded_dims.dk ||
+                     NV != encoded_dims.nv || DV != encoded_dims.dv))) return false;
     const uint32_t GQA = NV / NK;
     const uint32_t QKV_DIM = NK*DK + NK*DK + NV*DV;
 

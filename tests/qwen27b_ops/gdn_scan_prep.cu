@@ -19,13 +19,13 @@ __device__ float softplus(float x)      { return (x > 20.0f) ? x : logf(1.0f + e
 
 __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
 {
-    const bool packed =
-        qwen27b::gdn_e2e::IsPacked(ctx.params.gemm.split_k);
-    qwen27b::gdn_e2e::Dims packed_dims{};
+    const bool encoded =
+        qwen27b::gdn_e2e::HasEncodedDims(ctx.params.extended.metadata);
+    qwen27b::gdn_e2e::Dims encoded_dims{};
     if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr ||
-        (!packed && ctx.weight(1) == nullptr) || ctx.out() == nullptr ||
-        (packed && !qwen27b::gdn_e2e::DecodeParams(
-                       ctx.params.gemm.split_k, &packed_dims))) return false;
+        ctx.weight(1) == nullptr || ctx.out() == nullptr ||
+        (encoded && !qwen27b::gdn_e2e::DecodeParams(
+                        ctx.params.extended.metadata, &encoded_dims))) return false;
 
     const uint32_t n_rows  = ctx.row_end - ctx.row_beg;
     const uint32_t n_cols  = ctx.col_end - ctx.col_beg;
@@ -37,14 +37,12 @@ __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
     const uint32_t DK = has_tail ? (uint32_t)ctx.in(0)[K - 3u] : qwen27b::kLinKeyHeadDim;
     const uint32_t NV = has_tail ? (uint32_t)ctx.in(0)[K - 2u] : qwen27b::kLinValueHeads;
     const uint32_t DV = has_tail ? (uint32_t)ctx.in(0)[K - 1u] : qwen27b::kLinValueHeadDim;
-    if (packed && (NK != packed_dims.nk || DK != packed_dims.dk ||
-                   NV != packed_dims.nv || DV != packed_dims.dv)) return false;
+    if (encoded && (NK != encoded_dims.nk || DK != encoded_dims.dk ||
+                    NV != encoded_dims.nv || DV != encoded_dims.dv)) return false;
     const uint32_t QKV_DIM = NK*DK + NK*DK + NV*DV;
     const uint32_t V_DIM   = NV * DV;
-    const auto layout = qwen27b::gdn_e2e::MakeWeightLayout(
-        qwen27b::gdn_e2e::kHidden, packed_dims);
-    const float* a_log = packed ? ctx.weight(0) + layout.a_log : ctx.weight(0);
-    const float* dt_bias = packed ? ctx.weight(0) + layout.dt_bias : ctx.weight(1);
+    const float* a_log = ctx.weight(0);
+    const float* dt_bias = ctx.weight(1);
 
     // L2 norm: shared memory [n_rows*NK] each
     extern __shared__ float smem[];

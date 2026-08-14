@@ -229,6 +229,15 @@ enum class WeightLayoutRule : uint8_t {
     ExpertMatrix = 1,
 };
 
+// DenseWeight safety policy. ByDimRule lets JobIssuer prove the exact matrix
+// lower bound for ordinary GemmLike bodies. Fused/specialized bodies whose
+// weights do not share the activation extent must opt out explicitly and own
+// their per-role indexing contract.
+enum class WeightExtentRule : uint8_t {
+    ByDimRule = 0,
+    OpDefined = 1,
+};
+
 struct KernelExtent {
     uint32_t rows;
     uint32_t cols;
@@ -246,13 +255,26 @@ struct KernelDescriptor {
     StageDependency produces_dep;
     KernelDimRule dim_rule;
     WeightLayoutRule weight_layout;
+    WeightExtentRule weight_extent;
 };
+
+__host__ __device__ inline bool UsesStandardGemmWeightExtent(
+    const KernelDescriptor& desc)
+{
+    return desc.dim_rule == KernelDimRule::GemmLike &&
+           desc.weight_extent == WeightExtentRule::ByDimRule;
+}
 
 __host__ __device__ inline KernelExtent ApplyDimRule(
     const KernelDescriptor& desc, const KernelParams& p, uint32_t M, uint32_t K_in)
 {
     KernelExtent e{};
-    const uint32_t param_rows = (p.gemm.tile_m != 0u) ? p.gemm.tile_m : M;
+    // A high-bit first word is op metadata, not a row override. GDN uses this
+    // to coexist with DenseWeight roles inside the fixed KernelParams ABI.
+    const uint32_t param_rows =
+        (p.gemm.tile_m != 0u &&
+         (p.gemm.tile_m & KERNEL_PARAM_METADATA_FLAG) == 0u)
+            ? p.gemm.tile_m : M;
     const uint32_t param_k = (p.gemm.tile_k != 0u) ? p.gemm.tile_k : K_in;
     const uint32_t param_n = (p.gemm.tile_n != 0u) ? p.gemm.tile_n : K_in;
 

@@ -82,8 +82,8 @@ using InputFn = std::function<void(const SopCase&, std::vector<float>& in)>;
 using ExpectFn = std::function<void(const SopCase&, const std::vector<float>& in,
                                     std::vector<float>& want)>;
 struct DenseBundle {
-    std::array<std::vector<float>, 4> values;
-    std::array<tapid::HostWeightBinding, 4> tensors{};
+    std::vector<std::vector<float>> values;
+    std::vector<tapid::HostWeightBinding> tensors;
 };
 using DenseSetupFn = std::function<std::shared_ptr<DenseBundle>()>;
 
@@ -178,20 +178,64 @@ static const tapid_golden::GoldenCase& LoadGdnGolden()
     return golden;
 }
 
-static bool StageGdnWeights(int gpu0, uint32_t expert)
+static tapid::HostWeightBinding MakeDenseBinding(
+    std::vector<float>& values, uint16_t layer, WeightRole role,
+    uint32_t rows, uint32_t cols)
+{
+    tapid::HostWeightBinding out{};
+    out.data = values.data();
+    out.binding.ref.layer_idx = layer;
+    out.binding.ref.role = role;
+    out.binding.ref.expert_id = WEIGHT_EXPERT_NONE;
+    TensorDesc& td = out.binding.desc;
+    td.dtype = DType::F32;
+    td.shape.rank = rows == 1u ? 1u : 2u;
+    td.shape.dim[0] = rows == 1u ? cols : rows;
+    if (rows != 1u) td.shape.dim[1] = cols;
+    td.stride.dim[0] = rows == 1u ? 1u : cols;
+    if (rows != 1u) td.stride.dim[1] = 1u;
+    td.nbytes = (uint64_t)values.size() * sizeof(float);
+    return out;
+}
+
+static std::shared_ptr<DenseBundle> BuildGdnDenseWeights()
 {
     const auto& golden = LoadGdnGolden();
-    if (!golden.has("packed_weights")) return false;
+    if (!golden.has("packed_weights")) return {};
     const auto& packed = golden.at("packed_weights");
-    if (packed.dtype != tapid_golden::GoldenDType::F32 ||
-        packed.numel() != qwen27b::gdn_e2e::kPaddedWeightElements) {
-        std::printf("    (gdn: packed weight golden has wrong dtype/size)\n");
-        return false;
+    if (packed.dtype != tapid_golden::GoldenDType::F32) return {};
+    const auto layout = qwen27b::gdn_e2e::MakeWeightLayout(
+        qwen27b::gdn_e2e::kHidden, qwen27b::gdn_e2e::kDims);
+    if (packed.numel() < layout.used) return {};
+
+    const size_t offsets[] = {
+        layout.rms, layout.qkvz, layout.ba, layout.conv, layout.a_log,
+        layout.dt_bias, layout.gate_norm, layout.out_proj, layout.used};
+    auto bundle = std::make_shared<DenseBundle>();
+    bundle->values.resize(8u);
+    bundle->tensors.resize(8u);
+    for (uint32_t i = 0u; i < 8u; i++) {
+        bundle->values[i].assign(packed.f32() + offsets[i],
+                                 packed.f32() + offsets[i + 1u]);
     }
-    float* destination = FindResidentExpert(gpu0, expert);
-    return destination != nullptr &&
-           cudaMemcpy(destination, packed.f32(), packed.numel() * sizeof(float),
-                      cudaMemcpyHostToDevice) == cudaSuccess;
+    const uint32_t hidden = qwen27b::gdn_e2e::kHidden;
+    const uint32_t qkv = qwen27b::gdn_e2e::kQkv;
+    const uint32_t value = qwen27b::gdn_e2e::kValue;
+    const uint32_t nv = qwen27b::gdn_e2e::kValueHeads;
+    const WeightRole roles[] = {
+        WeightRole::GdnNormScale, WeightRole::GdnInputQkvz,
+        WeightRole::GdnInputBa, WeightRole::GdnConv,
+        WeightRole::GdnALog, WeightRole::GdnDtBias,
+        WeightRole::GdnGateNorm, WeightRole::GdnOut};
+    const uint32_t dims[][2] = {
+        {1u, hidden}, {hidden, qkv + value}, {hidden, 2u * nv},
+        {qkv, qwen27b::gdn_e2e::kConvWidth}, {1u, nv}, {1u, nv},
+        {1u, value}, {value, hidden}};
+    for (uint32_t i = 0u; i < 8u; i++) {
+        bundle->tensors[i] = MakeDenseBinding(
+            bundle->values[i], 0u, roles[i], dims[i][0], dims[i][1]);
+    }
+    return bundle;
 }
 
 // ---------------------------------------------------------------------
@@ -322,11 +366,13 @@ static const std::vector<SopCase>& AllCases()
             },
             []() {
                 auto b = std::make_shared<DenseBundle>();
+                b->values.resize(4u);
+                b->tensors.resize(4u);
                 b->values[0].assign(kMlpDModel, kMlpScale);
                 b->values[1].assign((size_t)kMlpDModel * kMlpDFfn, kMlpWg);
                 b->values[2].assign((size_t)kMlpDModel * kMlpDFfn, kMlpWu);
                 b->values[3].assign((size_t)kMlpDFfn * kMlpDModel, kMlpWd);
-                const WeightRole roles[4] = {WeightRole::NormScale, WeightRole::MlpGate,
+                const WeightRole roles[4] = {WeightRole::MlpNormScale, WeightRole::MlpGate,
                                              WeightRole::MlpUp, WeightRole::MlpDown};
                 const uint32_t dims[4][2] = {{kMlpDModel, 0u},
                                              {kMlpDModel, kMlpDFfn},
@@ -357,7 +403,7 @@ static const std::vector<SopCase>& AllCases()
             {qwen27b::gdn_e2e::kNodeKind},
             qwen27b::gdn_e2e::kRows, qwen27b::gdn_e2e::kHidden,
             /*expert_hint=*/1u, /*tol=*/3e-4,
-            [](int gpu0) { return StageGdnWeights(gpu0, 1u); },
+            /*setup=*/nullptr,
             [](const SopCase&, std::vector<float>& in) {
                 const auto& x = LoadGdnGolden().at("x");
                 std::copy(x.f32(), x.f32() + x.numel(), in.begin());
@@ -366,6 +412,7 @@ static const std::vector<SopCase>& AllCases()
                 const auto& expected = LoadGdnGolden().at("expected");
                 std::copy(expected.f32(), expected.f32() + expected.numel(), want.begin());
             },
+            []() { return BuildGdnDenseWeights(); },
         },
     };
     return kCases;

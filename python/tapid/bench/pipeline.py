@@ -1,8 +1,9 @@
 """Pipeline — a list of SOP node kinds -> a SetProgramPayload.
 
 Deliberately identical in behaviour to BuildProgram() in tests/sop_gate_test.cu:
-one step per node kind, running straight through, layer_idx = position, the last
-step TERMINAL | TERMINAL_META so its sink comes from the host-output pool and
+one step per node kind, running straight through. Bare nodes use position as
+layer_idx; explicit Node objects let several SOPs share a transformer layer.
+The last step is TERMINAL | TERMINAL_META so its sink comes from the host-output pool and
 FetchResult can see it. That equivalence is the point -- it is what makes
 "pdev.sh <case> agrees with sdev.sh <case>" a meaningful check rather than two
 runners that merely both produce numbers.
@@ -14,6 +15,7 @@ binary's own registration list.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Sequence
 
 from .abi import (
@@ -25,6 +27,19 @@ from .abi import (
     STEP_FLAG_TERMINAL_META,
     TapidError,
 )
+
+
+@dataclass(frozen=True)
+class Node:
+    """One SOP invocation in a pipeline.
+
+    Bare strings/ids keep the historical behaviour (their position is also
+    their layer id).  Use Node when multiple SOPs belong to the same transformer
+    layer, for example GDN and the dense MLP at layer 0.
+    """
+
+    kind: object
+    layer_idx: int
 
 
 class Pipeline:
@@ -40,8 +55,16 @@ class Pipeline:
         if not nodes:
             raise TapidError("Pipeline needs at least one node")
         self.abi = abi
-        self.names = list(nodes)
-        self.kinds = [self._resolve(n) for n in nodes]
+        self.nodes = [n if isinstance(n, Node) else Node(n, i)
+                      for i, n in enumerate(nodes)]
+        for node in self.nodes:
+            if not 0 <= node.layer_idx <= 0xFFFF:
+                raise TapidError(
+                    f"layer_idx must fit uint16_t, got {node.layer_idx}"
+                )
+        self.names = [n.kind for n in self.nodes]
+        self.kinds = [self._resolve(n.kind) for n in self.nodes]
+        self.layer_indices = [n.layer_idx for n in self.nodes]
 
         cap = abi[MAX_PROGRAM_SECTIONS] * abi[MAX_SECTION_STEPS]
         if len(self.kinds) > cap:
@@ -91,7 +114,7 @@ class Pipeline:
             for i in range(beg, end):
                 st = sec.steps[i - beg]
                 st.node_kind = self.kinds[i]
-                st.layer_idx = i
+                st.layer_idx = self.layer_indices[i]
                 st.next_pc = i + 1 if i + 1 < n else i
                 st.flags = 0
         # Terminal flags land on the last step of the last section.
@@ -101,5 +124,8 @@ class Pipeline:
         return p
 
     def __repr__(self) -> str:
-        pairs = ", ".join(f"{n}={k}" for n, k in zip(self.names, self.kinds))
+        pairs = ", ".join(
+            f"{n}={k}@layer{layer}"
+            for n, k, layer in zip(self.names, self.kinds, self.layer_indices)
+        )
         return f"Pipeline({pairs})"

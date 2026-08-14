@@ -449,9 +449,16 @@ static bool run_dim_rule_table()
 
     const KernelDescriptor idd{1u, 0u, StageDependency::RowStripe, KernelDimRule::Identity};
     const KernelDescriptor gml{1u, 2u, StageDependency::RowStripe, KernelDimRule::GemmLike};
+    const KernelDescriptor fused{
+        1u, 2u, StageDependency::RowStripe, KernelDimRule::GemmLike,
+        tapid::WeightLayoutRule::StagePacked,
+        tapid::WeightExtentRule::OpDefined};
 
     KernelParams zp{};
     bool ok = true;
+    ok = ok && tapid::UsesStandardGemmWeightExtent(gml) &&
+         !tapid::UsesStandardGemmWeightExtent(idd) &&
+         !tapid::UsesStandardGemmWeightExtent(fused);
 
     // Identity: cols track the inner dimension (elementwise shape).
     KernelExtent c = ApplyDimRule(idd, zp, 61u, 13u);

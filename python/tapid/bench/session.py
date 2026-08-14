@@ -12,9 +12,10 @@ Thin over the shim. It adds three things the C boundary cannot:
 from __future__ import annotations
 
 import ctypes
+from dataclasses import dataclass
 from typing import Iterable, Sequence
 
-from .abi import Abi, TapidError, DTYPE_F32
+from .abi import Abi, DenseWeightSpec, TapidError, DTYPE_F32
 
 
 def _as_float_ptr(data) -> "tuple[ctypes.POINTER(ctypes.c_float), int]":
@@ -42,6 +43,16 @@ def _as_float_ptr(data) -> "tuple[ctypes.POINTER(ctypes.c_float), int]":
 
 def _u32_array(values: Sequence[int]):
     return (ctypes.c_uint32 * len(values))(*values)
+
+
+@dataclass(frozen=True)
+class DenseWeight:
+    """One host F32 tensor to bind into a logical device's DenseWeight table."""
+
+    layer_idx: int
+    role: int
+    data: object
+    shard_id: int = 0
 
 
 class Session:
@@ -139,6 +150,54 @@ class Session:
     def expert_pool_bound(self) -> bool:
         self._require_open()
         return self._lib.tapid_expert_pool_bound(self._handle) == 1
+
+    def bind_weights_from_host(self, logical_id: int,
+                               weights: Sequence[DenseWeight],
+                               timeout_ms: int = 10000) -> "Session":
+        """Bind a complete DenseWeight bundle from contiguous host F32 arrays."""
+        self._require_open()
+        if not weights:
+            raise TapidError("bind_weights_from_host needs at least one tensor")
+
+        specs = (DenseWeightSpec * len(weights))()
+        for i, weight in enumerate(weights):
+            data = weight.data
+            if hasattr(data, "is_cuda"):
+                if data.is_cuda:
+                    raise TapidError("DenseWeight upload takes a CPU tensor")
+                if str(data.dtype) != "torch.float32" or not data.is_contiguous():
+                    raise TapidError("DenseWeight torch tensor must be contiguous float32")
+                shape = tuple(int(d) for d in data.shape)
+                addr = int(data.data_ptr())
+                nbytes = int(data.numel()) * 4
+            elif hasattr(data, "dtype") and hasattr(data, "ctypes"):
+                if data.dtype.name != "float32" or not data.flags["C_CONTIGUOUS"]:
+                    raise TapidError("DenseWeight numpy array must be contiguous float32")
+                shape = tuple(int(d) for d in data.shape)
+                addr = int(data.ctypes.data)
+                nbytes = int(data.size) * 4
+            else:
+                raise TapidError("DenseWeight data must be a numpy array or CPU torch tensor")
+            if not 1 <= len(shape) <= 4 or any(d <= 0 for d in shape):
+                raise TapidError(f"DenseWeight shape must have 1..4 non-empty dims, got {shape}")
+            if not 0 <= weight.layer_idx <= 0xFFFF:
+                raise TapidError(f"DenseWeight layer_idx out of range: {weight.layer_idx}")
+            if not 0 <= weight.role <= 0xFFFF:
+                raise TapidError(f"DenseWeight role out of range: {weight.role}")
+            if not 0 <= weight.shard_id <= 0xFFFF:
+                raise TapidError(f"DenseWeight shard_id out of range: {weight.shard_id}")
+            spec = specs[i]
+            spec.layer_idx = weight.layer_idx
+            spec.role = weight.role
+            spec.shard_id = weight.shard_id
+            spec.rank = len(shape)
+            for d, extent in enumerate(shape):
+                spec.dims[d] = extent
+            spec.data = ctypes.c_void_p(addr)
+            spec.nbytes = nbytes
+        self._check(self._lib.tapid_bind_weights_from_host(
+            self._handle, logical_id, specs, len(weights), timeout_ms))
+        return self
 
     # ---- program ----
 
