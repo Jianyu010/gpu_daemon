@@ -67,7 +67,9 @@ static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 // --- Phase 3 runtime pipeline control ---
 static const size_t MAX_PIPELINE_STAGES  = 16;
 static const size_t CMD_QUEUE_DEPTH      = 8;
-static const size_t CMD_PAYLOAD_BYTES    = 328;
+// Phase 5b (#111 Direction 1): 328 -> 336 so a SetProgramPayload with
+// MAX_SECTION_STEPS=8 still fits 3 sections (8 + 3*108 = 332 <= 336).
+static const size_t CMD_PAYLOAD_BYTES    = 336;
 // Maximum contiguous run of non-FullBarrier stages in one pipeline definition.
 // Host validates SET_PIPELINE and rejects longer runs.
 // Pool size = MAX_BARRIER_FREE_DEPTH + 1 intermediate buffers per device.
@@ -144,9 +146,10 @@ static const size_t MAX_COMPLETION_COL_GROUPS = 256;
 // (Σ nodes over all layers), not distinct kinds. DESIGN_step2 §4.
 static const size_t   MAX_PROGRAM_STEPS    = 512;          // unrolled steps[] cap (MAX_LAYERS · nodes/layer)
 static const uint32_t INVALID_PC           = 0xFFFFFFFFu;  // unstamped DataBlock.pc sentinel (traps a bad fetch)
-// SetProgramPayload folded section-list caps. Pinned so sizeof fits CMD_PAYLOAD_BYTES (328):
-// 8 (header) + MAX_PROGRAM_SECTIONS · 96 (each ProgramSection: 12B padded header + 7·12B Steps).
-static const size_t   MAX_SECTION_STEPS    = 7;            // steps in one section body
+// SetProgramPayload folded section-list caps. Pinned so sizeof fits CMD_PAYLOAD_BYTES (336):
+// 8 (header) + MAX_PROGRAM_SECTIONS · 108 (each ProgramSection: 12B padded header + 8·12B Steps).
+// MAX_SECTION_STEPS=8 holds one Qwen 3 GDN : 1 FA cadence group as a single REPEAT body (#111).
+static const size_t   MAX_SECTION_STEPS    = 8;            // steps in one section body
 static const size_t   MAX_PROGRAM_SECTIONS = 3;            // sections per SetProgramPayload
 // Linear single-device reserved-set cap: source + sink + scratch + reversal spare.
 // Cross-device and Reduction SOP budgets use their own ledgers.

@@ -11,18 +11,27 @@ runners that merely both produce numbers.
 The one thing this adds is that a node may be named by STRING. sop_gate_test
 writes `(BlockClass)6`; here you write "sop_ffn" and the id is resolved from the
 binary's own registration list.
+
+A node list may also contain Repeat blocks: a Repeat folds a multi-layer body into
+one SECTION_REPEAT (Direction 1, issue #111). Each body step carries a per-step
+`layer_delta`, so the unroll stamps `layer_idx = base + r*stride + delta`, letting a
+3 GDN : 1 FA cadence group span four distinct layers. The terminal step must land in
+a FLAT section (a REPEAT body's flags are copied to every repeat, so a terminal body
+step would end execution after the first group).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Sequence, Tuple
 
 from .abi import (
     Abi,
     MAX_PROGRAM_SECTIONS,
+    MAX_PROGRAM_STEPS,
     MAX_SECTION_STEPS,
     SECTION_FLAT,
+    SECTION_REPEAT,
     STEP_FLAG_TERMINAL,
     STEP_FLAG_TERMINAL_META,
     TapidError,
@@ -36,48 +45,70 @@ class Node:
     Bare strings/ids keep the historical behaviour (their position is also
     their layer id).  Use Node when multiple SOPs belong to the same transformer
     layer, for example GDN and the dense MLP at layer 0.
+
+    `delta` is the per-step layer offset used ONLY inside a Repeat body (Direction 1):
+    the unroll computes layer_idx = base + r*stride + delta, so one repeat body can
+    span several consecutive layers.
     """
 
     kind: object
     layer_idx: int
+    delta: int = 0
+
+
+@dataclass(frozen=True)
+class Repeat:
+    """A folded layer body: `body` emitted `count` times, layer_idx = base + r*stride + delta.
+
+    body entries are Node objects; their `layer_idx` is ignored (the unroll owns it),
+    and their `delta` is the per-step offset within each repeat. `count` repeats advance
+    the base layer by `stride` each iteration, e.g. a Qwen group
+    [gdn@0, mlp@0, gdn@1, mlp@1, gdn@2, mlp@2, fa@3, mlp@3] becomes
+    Repeat(body, count=16, stride=4, base=0).
+    """
+
+    body: Tuple[Node, ...]
+    count: int
+    stride: int = 1
+    base: int = 0
 
 
 class Pipeline:
     """A straight-through pc-program.
 
-    nodes: SOP names (resolved via the registry) and/or raw BlockClass ints.
-    Mixing is allowed -- the Step-3 gate SOPs are registered under names like
-    "sop_ffn", but a case porting from sop_gate_test may still want to spell a
-    raw id while checking the two agree.
+    nodes: a mix of SOP names (resolved via the registry), raw BlockClass ints,
+    Node objects, and Repeat blocks. Mixing is allowed -- the Step-3 gate SOPs are
+    registered under names like "sop_ffn", but a case porting from sop_gate_test may
+    still want to spell a raw id while checking the two agree.
     """
 
     def __init__(self, nodes: Sequence, abi: Abi):
         if not nodes:
             raise TapidError("Pipeline needs at least one node")
         self.abi = abi
-        self.nodes = [n if isinstance(n, Node) else Node(n, i)
-                      for i, n in enumerate(nodes)]
-        for node in self.nodes:
-            if not 0 <= node.layer_idx <= 0xFFFF:
-                raise TapidError(
-                    f"layer_idx must fit uint16_t, got {node.layer_idx}"
+        self.nodes = []
+        for i, entry in enumerate(nodes):
+            if isinstance(entry, Repeat):
+                body = tuple(
+                    n if isinstance(n, Node) else Node(n, 0) for n in entry.body
                 )
-        self.names = [n.kind for n in self.nodes]
-        self.kinds = [self._resolve(n.kind) for n in self.nodes]
-        self.layer_indices = [n.layer_idx for n in self.nodes]
+                self.nodes.append(Repeat(body, entry.count, entry.stride, entry.base))
+            else:
+                # Bare entries keep the historical behaviour: position is layer id.
+                self.nodes.append(entry if isinstance(entry, Node) else Node(entry, i))
 
-        cap = abi[MAX_PROGRAM_SECTIONS] * abi[MAX_SECTION_STEPS]
-        if len(self.kinds) > cap:
-            raise TapidError(
-                f"{len(self.kinds)} steps exceeds what one SetProgramPayload holds "
-                f"({abi[MAX_PROGRAM_SECTIONS]} sections x {abi[MAX_SECTION_STEPS]} "
-                f"steps = {cap}). Raise MAX_PROGRAM_SECTIONS/MAX_SECTION_STEPS in "
-                f"config.cuh, or fold repeated layers into a REPEAT section."
-            )
+        self._kind_cache = {}
+        self._sections = self._build_sections()
+        self._n_steps = self._check_caps(self._sections)
+
+    # --- kind resolution ---------------------------------------------------
 
     def _resolve(self, node) -> int:
         if isinstance(node, int):
             return node
+        key = node
+        if key in self._kind_cache:
+            return self._kind_cache[key]
         sops = {n: i for plane, i, n in self.abi.registry() if plane == "Sop"}
         if node not in sops:
             raise TapidError(
@@ -85,47 +116,126 @@ class Pipeline:
                 f"{', '.join(sorted(sops)) or '(none)'}. A SOP is only present if "
                 f"its TU is linked into libtapid_py.so — check PYSHIM_SRCS."
             )
+        self._kind_cache[key] = sops[node]
         return sops[node]
+
+    # --- section folding ---------------------------------------------------
+
+    def _build_sections(self):
+        """Fold nodes into section specs: ("repeat", body, count, stride, base)
+        and ("flat", steps), where body/steps carry resolved (kind, ...) tuples."""
+        per = self.abi[MAX_SECTION_STEPS]
+        sections = []
+        flat_run = []
+
+        def flush_flat():
+            while flat_run:
+                sections.append(("flat", flat_run[:per]))
+                del flat_run[:per]
+
+        for entry in self.nodes:
+            if isinstance(entry, Repeat):
+                flush_flat()
+                n = len(entry.body)
+                if n == 0 or n > per:
+                    raise TapidError(
+                        f"Repeat body has {n} steps, must be 1..{per} "
+                        f"(MAX_SECTION_STEPS). The Qwen 3:1 cadence group is 8 steps."
+                    )
+                if entry.count <= 0:
+                    raise TapidError(f"Repeat count must be > 0, got {entry.count}")
+                body = [(self._resolve(n.kind), n.delta) for n in entry.body]
+                sections.append(("repeat", body, entry.count, entry.stride, entry.base))
+            else:
+                flat_run.append((self._resolve(entry.kind), entry.layer_idx))
+        flush_flat()
+
+        if not sections:
+            raise TapidError("Pipeline folded to zero sections")
+        if sections[-1][0] != "flat":
+            raise TapidError(
+                "the terminal step must live in a FLAT section (a REPEAT body's "
+                "flags are copied to every repeat). Append a flat tail for the last "
+                "layer(s) so the terminal lands on a single step."
+            )
+        return sections
+
+    def _check_caps(self, sections) -> int:
+        if len(sections) > self.abi[MAX_PROGRAM_SECTIONS]:
+            raise TapidError(
+                f"{len(sections)} sections exceeds MAX_PROGRAM_SECTIONS "
+                f"({self.abi[MAX_PROGRAM_SECTIONS]}). Fold more layers per REPEAT body."
+            )
+        total = 0
+        for sec in sections:
+            if sec[0] == "repeat":
+                total += sec[2] * len(sec[1])
+            else:
+                total += len(sec[1])
+        if total > self.abi[MAX_PROGRAM_STEPS]:
+            raise TapidError(
+                f"{total} unrolled steps exceeds MAX_PROGRAM_STEPS "
+                f"({self.abi[MAX_PROGRAM_STEPS]})."
+            )
+        return total
 
     def payload(self):
         """Build the SetProgramPayload.
 
-        Steps are laid out flat across as many FLAT sections as it takes, and
-        next_pc is the ABSOLUTE unrolled index, so splitting across sections is
-        invisible to the program: ValidateAndUnrollProgram concatenates them in
-        order. The final step points at itself, matching sop_gate_test.
+        REPEAT sections carry the folded body; their body-authored layer_idx/next_pc are
+        placeholders -- ValidateAndUnrollProgram owns absolute fallthrough and stamps
+        layer_idx = base + r*stride + layer_delta. FLAT sections carry explicit layer_idx
+        and absolute next_pc (patched here, since the FLAT unroll copies steps verbatim).
+        The terminal flag lands on the last step of the last (FLAT) section.
         """
         p = self.abi.SetProgramPayload()
         p.entry_pc = 0
-        n = len(self.kinds)
-        per = self.abi[MAX_SECTION_STEPS]
-        n_sections = (n + per - 1) // per
-        p.n_sections = n_sections
+        p.n_sections = len(self._sections)
+        n = self._n_steps
 
-        for s in range(n_sections):
-            beg = s * per
-            end = min(beg + per, n)
-            sec = p.sections[s]
-            sec.tag = SECTION_FLAT
-            sec.n_steps = end - beg
-            sec.base_layer = 0
-            sec.layer_stride = 0
-            sec.count = 1
-            for i in range(beg, end):
-                st = sec.steps[i - beg]
-                st.node_kind = self.kinds[i]
-                st.layer_idx = self.layer_indices[i]
-                st.next_pc = i + 1 if i + 1 < n else i
-                st.flags = 0
-        # Terminal flags land on the last step of the last section.
-        last = p.sections[n_sections - 1].steps[(n - 1) % per]
-        last.flags = (self.abi[STEP_FLAG_TERMINAL] |
-                      self.abi[STEP_FLAG_TERMINAL_META])
+        offset = 0  # absolute unrolled step index
+        for si, sec in enumerate(self._sections):
+            s = p.sections[si]
+            if sec[0] == "repeat":
+                _, body, count, stride, base = sec
+                s.tag = SECTION_REPEAT
+                s.n_steps = len(body)
+                s.base_layer = base
+                s.layer_stride = stride
+                s.count = count
+                for i, (kind, delta) in enumerate(body):
+                    st = s.steps[i]
+                    st.node_kind = kind
+                    st.layer_idx = 0       # placeholder; unroll stamps base+r*stride+delta
+                    st.layer_delta = delta
+                    st.next_pc = 0         # placeholder; unroll owns absolute fallthrough
+                    st.flags = 0
+                offset += count * len(body)
+            else:
+                _, steps = sec
+                s.tag = SECTION_FLAT
+                s.n_steps = len(steps)
+                s.base_layer = 0
+                s.layer_stride = 0
+                s.count = 1
+                for i, (kind, layer_idx) in enumerate(steps):
+                    st = s.steps[i]
+                    st.node_kind = kind
+                    st.layer_idx = layer_idx
+                    st.layer_delta = 0
+                    abs_i = offset + i
+                    st.next_pc = abs_i + 1 if abs_i + 1 < n else abs_i
+                    st.flags = 0
+                offset += len(steps)
+
+        # Terminal flags land on the last step of the last (FLAT) section.
+        last = p.sections[len(self._sections) - 1]
+        last_step = last.steps[last.n_steps - 1]
+        last_step.flags = (
+            self.abi[STEP_FLAG_TERMINAL] | self.abi[STEP_FLAG_TERMINAL_META]
+        )
+        last_step.next_pc = n - 1
         return p
 
     def __repr__(self) -> str:
-        pairs = ", ".join(
-            f"{n}={k}@layer{layer}"
-            for n, k, layer in zip(self.names, self.kinds, self.layer_indices)
-        )
-        return f"Pipeline({pairs})"
+        return f"Pipeline({len(self.nodes)} nodes, {len(self._sections)} sections)"

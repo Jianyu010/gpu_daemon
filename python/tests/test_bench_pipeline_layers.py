@@ -7,6 +7,7 @@ class FakeAbi:
         self.values = [0] * 31
         self.values[A.MAX_PROGRAM_SECTIONS] = 2
         self.values[A.MAX_SECTION_STEPS] = 4
+        self.values[A.MAX_PROGRAM_STEPS] = 512
         self.values[A.STEP_FLAG_TERMINAL] = 1
         self.values[A.STEP_FLAG_TERMINAL_META] = 2
         section = A._section_type(4)

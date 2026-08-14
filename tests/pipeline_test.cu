@@ -155,10 +155,50 @@ static void test_unroll() {
     report("A2 REPEAT next_pc falls through body/repeats/tail", chain_ok);
 }
 
+// A2b — per-step layer_delta folds a multi-layer cadence group into ONE REPEAT body.
+// Qwen 3 GDN : 1 FA -> 8-step body [mixer,mlp,mixer,mlp,mixer,mlp,mixer,mlp] with
+// layer_delta {0,0,1,1,2,2,3,3}, count 16, stride 4 -> 128 steps with layer_idx
+// 0..63 (each appearing twice, mixer + MLP), then a flat terminal tail. Direction 1
+// (issue #111): distinct, monotonically-increasing layer_idx per transformer layer.
+static void test_unroll_delta() {
+    Step body[8] = {};
+    for (int i = 0; i < 8; i++) {
+        body[i].node_kind   = (i & 1) ? BlockClass::TestB : BlockClass::TestA;
+        body[i].layer_delta = (uint8_t)(i / 2);   // {0,0,1,1,2,2,3,3}
+        body[i].next_pc     = 0;                   // placeholder; REPEAT unroll owns fallthrough
+    }
+    Step tail[1] = {};
+    tail[0].node_kind = BlockClass::Legacy; tail[0].flags = STEP_FLAG_TERMINAL; tail[0].next_pc = 128;
+
+    SetProgramPayload folded{};
+    folded.entry_pc = 0; folded.n_sections = 2;
+    folded.sections[0].tag = SECTION_REPEAT; folded.sections[0].n_steps = 8;
+    folded.sections[0].base_layer = 0; folded.sections[0].layer_stride = 4; folded.sections[0].count = 16;
+    for (int i = 0; i < 8; i++) folded.sections[0].steps[i] = body[i];
+    folded.sections[1].tag = SECTION_FLAT; folded.sections[1].n_steps = 1; folded.sections[1].count = 1;
+    folded.sections[1].steps[0] = tail[0];
+
+    ProgramUnroll u;
+    bool ok = ValidateAndUnrollProgram(folded, u) == HostCommandResult::Ok && u.n_steps == 129;
+
+    // expected explicit: layer_idx = group*4 + j/2 for body step j of group r; then terminal.
+    for (uint32_t r = 0u; ok && r < 16u; r++) {
+        for (uint32_t j = 0u; j < 8u; j++) {
+            ok = ok && u.staging[r * 8u + j].layer_idx == (r * 4u + j / 2u);
+        }
+    }
+    ok = ok && u.staging[128].node_kind == BlockClass::Legacy &&
+               (u.staging[128].flags & STEP_FLAG_TERMINAL);
+    for (uint32_t i = 1u; ok && i < 128u; i++) {
+        ok = ok && u.staging[i].layer_idx >= u.staging[i - 1].layer_idx;
+    }
+    report("A2b mixed-cadence delta unroll == explicit (layer 0..63)", ok);
+}
+
 // A3 — payload/builder ABI.
 static void test_abi() {
     bool ok = (sizeof(Step) == 12) && (sizeof(SetProgramPayload) <= CMD_PAYLOAD_BYTES) &&
-              (sizeof(ProgramSection) == 96);
+              (sizeof(ProgramSection) == 108);
     report("A3 sizeof(Step)==12 & payload fits CMD_PAYLOAD_BYTES", ok);
 
     // builder round-trip: build the same program two ways, compare bytes.
@@ -508,6 +548,7 @@ int main(int argc, char** argv) {
     printf("-- Gate A (host, no GPU) --\n");
     test_validation();
     test_unroll();
+    test_unroll_delta();
     test_abi();
     test_seqlock();
 

@@ -5,7 +5,7 @@
 #include "device_config.cuh"
 
 static_assert(MAX_PIPELINE_STAGES == 16, "Phase 3 D8 fixes MAX_PIPELINE_STAGES at 16");
-static_assert(CMD_PAYLOAD_BYTES == 328, "Phase 3 D8 fixes CMD_PAYLOAD_BYTES at 328");
+static_assert(CMD_PAYLOAD_BYTES == 336, "Phase 5b raises CMD_PAYLOAD_BYTES to 336 for MAX_SECTION_STEPS=8");
 static_assert(CMD_QUEUE_DEPTH > 0, "HostCommandQueue must have at least one slot");
 // N_DAEMON_BLOCKS == 7 (DataFeeder=0, ScoreBoardWatcher=1, CoordRequester=2,
 // CoordRequestTracker=3, CoordProvider=4, CoordGrantTracker=5, HostCommandDecoder=6).

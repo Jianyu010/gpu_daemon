@@ -80,7 +80,10 @@ ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out)
                     if (!IsRegisteredNodeKind(sec.steps[i].node_kind))
                         return HostCommandResult::InvalidPayload;
                     Step st      = sec.steps[i];
-                    st.layer_idx = layer;
+                    // Direction 1 (#111): multi-layer fold unit via per-step layer_delta.
+                    const uint32_t stamped_layer = (uint32_t)layer + (uint32_t)st.layer_delta;
+                    if (stamped_layer > 0xFFFFu) return HostCommandResult::InvalidPayload;
+                    st.layer_idx = (uint16_t)stamped_layer;
                     // A REPEAT section is a folded linear body. Body-authored
                     // next_pc is section-local placeholder data; load-time
                     // unroll owns absolute pc fallthrough across body steps,
