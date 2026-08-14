@@ -159,20 +159,47 @@ ModelHandle TapidRuntime::load_model(const ModelManifest& manifest, std::chrono:
         return current_model_;
     }
 
-    // Install through the existing SetProgram host-command path. This quiesces
-    // admission, validates + unrolls on every device, publishes the feeder
-    // entry_pc only after all-device ack, then resumes admission. No public
-    // set_program method exists on TapidRuntime (D6.7) — this is the ONLY
-    // program-install path for a model.
+    // Program publication is intentionally independent from weight binding:
+    // adapters may bind once and publish/reload compatible programs repeatedly.
     HostCommandResult r = sched_.set_program(payload, timeout);
     if (r != HostCommandResult::Ok) {
-        fprintf(stderr, "[tapid] load_model: set_program ack failed (result=%u)\n", (unsigned)r);
+        fprintf(stderr, "[tapid] load_model: set_program ack failed (result=%u)\n",
+                (unsigned)r);
         return current_model_;
     }
 
     current_model_ = ModelHandle{next_model_id_++, true};
     runtime_ready_ = true;   // a loaded model implies the scheduler is launched
     return current_model_;
+}
+
+bool TapidRuntime::bind_weights(int logical_id, const WeightPoolDesc& desc,
+                                std::chrono::milliseconds timeout)
+{
+    std::string error;
+    const bool ok = sched_.BindDenseWeights(logical_id, desc, timeout, &error);
+    if (!ok) fprintf(stderr, "[tapid] bind_weights: %s\n", error.c_str());
+    return ok;
+}
+
+bool TapidRuntime::bind_weights_from_host(int logical_id,
+                                          const HostWeightPoolDesc& desc,
+                                          std::chrono::milliseconds timeout)
+{
+    std::string error;
+    const bool ok = sched_.BindDenseWeightsFromHost(logical_id, desc, timeout, &error);
+    if (!ok) fprintf(stderr, "[tapid] bind_weights_from_host: %s\n", error.c_str());
+    return ok;
+}
+
+bool TapidRuntime::weights_bound() const
+{
+    const uint32_t n = sched_.active_device_count();
+    if (n == 0u) return false;
+    for (uint32_t i = 0u; i < n; i++) {
+        if (!sched_.IsWeightBound((int)i)) return false;
+    }
+    return true;
 }
 
 // ---- coordination control (delegate) ------------------------------------

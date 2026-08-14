@@ -32,6 +32,7 @@
 // Makefile.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -39,6 +40,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,6 +53,7 @@
 #include "host_scheduler.cuh"
 #include "tapid/pipeline.cuh"
 #include "tapid/registry.cuh"
+#include "tapid/weights.cuh"
 
 // Developer SOP id headers. One line per TU under tests/qwen27b_sops/.
 #include "models/qwen27b_contract.cuh"
@@ -58,6 +61,7 @@
 #include "models/golden_loader.cuh"
 #include "qwen27b_sops/example_sop.cuh"
 #include "qwen27b_sops/gdn_sop.cuh"
+#include "qwen27b_sops/mlp_sop.cuh"
 
 // Per-device __constant__ (src/device_agent.cu), populated by HostScheduler::Initialize.
 // Read back host-side so a case can stamp weights into the expert region before its run.
@@ -77,6 +81,11 @@ using InputFn = std::function<void(const SopCase&, std::vector<float>& in)>;
 // Produce the expected rows x cols block from the submitted input.
 using ExpectFn = std::function<void(const SopCase&, const std::vector<float>& in,
                                     std::vector<float>& want)>;
+struct DenseBundle {
+    std::array<std::vector<float>, 4> values;
+    std::array<tapid::HostWeightBinding, 4> tensors{};
+};
+using DenseSetupFn = std::function<std::shared_ptr<DenseBundle>()>;
 
 struct SopCase {
     const char* name;                    // CLI selector
@@ -89,6 +98,7 @@ struct SopCase {
     SetupFn     setup;                   // may be nullptr
     InputFn     make_input;
     ExpectFn    expect;
+    DenseSetupFn dense_setup;            // may be nullptr
 };
 
 // ---------------------------------------------------------------------
@@ -200,6 +210,15 @@ static constexpr float    kFfnWd     = 0.125f;
 
 static float ffn_row_x(uint32_t m) { return 0.002f * (float)(1u + (m % 5u)); }
 
+static constexpr uint32_t kMlpM      = 8u;
+static constexpr uint32_t kMlpDModel = 16u;
+static constexpr uint32_t kMlpDFfn   = 32u;
+static constexpr float    kMlpEps    = 1.0e-6f;
+static constexpr float    kMlpScale  = 1.0f;
+static constexpr float    kMlpWg     = 0.0625f;
+static constexpr float    kMlpWu     = -0.03125f;
+static constexpr float    kMlpWd     = 0.0625f;
+
 static const std::vector<SopCase>& AllCases()
 {
     // Function-local static: the lambdas below run at first call, never at static
@@ -285,6 +304,54 @@ static const std::vector<SopCase>& AllCases()
         },
 
         SopCase{
+            "mlp",
+            "DenseWeight MLP: RmsNorm->GateUpSwiGLU(Wg,Wu)->DownAccum(Wd,residual)",
+            {qwen27b_sopdev::kMlpNodeKind},
+            kMlpM, kMlpDModel,
+            /*expert_hint=*/1u, /*tol=*/1e-4,
+            /*setup=*/nullptr,
+            UniformInput(TEST_INPUT_VALUE),
+            [](const SopCase& c, const std::vector<float>&, std::vector<float>& want) {
+                const double v = (double)TEST_INPUT_VALUE;
+                const double norm = v / std::sqrt(v * v + (double)kMlpEps) * kMlpScale;
+                const double gate = (double)kMlpDModel * norm * kMlpWg;
+                const double up = (double)kMlpDModel * norm * kMlpWu;
+                const double hidden = (gate / (1.0 + std::exp(-gate))) * up;
+                const double y = (double)kMlpDFfn * hidden * kMlpWd + v;
+                std::fill(want.begin(), want.begin() + (size_t)c.rows * c.cols, (float)y);
+            },
+            []() {
+                auto b = std::make_shared<DenseBundle>();
+                b->values[0].assign(kMlpDModel, kMlpScale);
+                b->values[1].assign((size_t)kMlpDModel * kMlpDFfn, kMlpWg);
+                b->values[2].assign((size_t)kMlpDModel * kMlpDFfn, kMlpWu);
+                b->values[3].assign((size_t)kMlpDFfn * kMlpDModel, kMlpWd);
+                const WeightRole roles[4] = {WeightRole::NormScale, WeightRole::MlpGate,
+                                             WeightRole::MlpUp, WeightRole::MlpDown};
+                const uint32_t dims[4][2] = {{kMlpDModel, 0u},
+                                             {kMlpDModel, kMlpDFfn},
+                                             {kMlpDModel, kMlpDFfn},
+                                             {kMlpDFfn, kMlpDModel}};
+                for (uint32_t i = 0u; i < 4u; i++) {
+                    auto& t = b->tensors[i];
+                    t.data = b->values[i].data();
+                    t.binding.ref.layer_idx = 0u;
+                    t.binding.ref.role = roles[i];
+                    t.binding.ref.expert_id = WEIGHT_EXPERT_NONE;
+                    TensorDesc& td = t.binding.desc;
+                    td.dtype = DType::F32;
+                    td.shape.rank = i == 0u ? 1u : 2u;
+                    td.shape.dim[0] = dims[i][0];
+                    td.shape.dim[1] = dims[i][1];
+                    td.stride.dim[0] = i == 0u ? 1u : dims[i][1];
+                    td.stride.dim[1] = i == 0u ? 0u : 1u;
+                    td.nbytes = (uint64_t)b->values[i].size() * sizeof(float);
+                }
+                return b;
+            },
+        },
+
+        SopCase{
             "gdn",
             "GDN 7-stage reduced-width prefill against shared PyTorch golden",
             {qwen27b::gdn_e2e::kNodeKind},
@@ -339,6 +406,33 @@ static bool RunCase(HostScheduler& s, const SopCase& c, int gpu0, uint64_t req_i
         std::printf("    (%s: setup failed — weights not staged, oracle would be meaningless)\n",
                     c.name);
         return false;
+    }
+
+    // Keep host storage alive through FetchResult: the explicit convenience
+    // API enqueues H2D copies before returning from its event wait.
+    std::shared_ptr<DenseBundle> dense;
+    if (c.dense_setup) {
+        dense = c.dense_setup();
+        if (!dense || dense->tensors.empty()) {
+            std::printf("    (%s: dense weight fixture is missing/invalid)\n",
+                        c.name);
+            return false;
+        }
+        for (uint32_t logical_id = 0u;
+             logical_id < s.active_device_count(); logical_id++) {
+            const tapid::HostWeightPoolDesc desc{
+                dense->tensors.data(), (uint32_t)dense->tensors.size(),
+                1ull << logical_id};
+            std::string error;
+            if (!s.BindDenseWeightsFromHost(
+                    (int)logical_id, desc, std::chrono::milliseconds(10000),
+                    &error)) {
+                std::printf("    (%s: bind_weights_from_host failed on logical "
+                            "gpu %u: %s)\n",
+                            c.name, logical_id, error.c_str());
+                return false;
+            }
+        }
     }
 
     const HostCommandResult r =
@@ -405,25 +499,23 @@ int main(int argc, char** argv)
         }
     }
 
-    // Fill unspecified slots with device ids NOT already chosen. `gpu_ids[gi] = gi`
-    // looks equivalent and is, only while the caller passes 0..n-1: `1 2 3` yielded
-    // {1,2,3,3}, and a device cannot peer with itself.
-    for (int next = 0; gi < (int)MAX_DEVICES && next < 4096; next++) {
-        bool used = false;
-        for (int k = 0; k < gi; k++) used = used || (gpu_ids[k] == next);
-        if (!used) gpu_ids[gi++] = next;
+    // Preserve the historical no-argument four-GPU gate. Explicit ids remain
+    // the supported way to request a smaller active topology.
+    if (gi == 0) {
+        for (int id = 0; id < (int)MAX_DEVICES; id++) gpu_ids[gi++] = id;
     }
 
-    std::printf("=== sop_gate_test — registered-SOP acceptance ===\n");
+    std::printf("=== sop_gate_test — registered-SOP acceptance "
+                "(%d active device%s) ===\n", gi, gi == 1 ? "" : "s");
 
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < (int)MAX_DEVICES) {
-        std::printf("  [SKIP] needs %d CUDA devices (found %d).\n", (int)MAX_DEVICES, ndev);
+    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < gi) {
+        std::printf("  [SKIP] needs %d CUDA device(s) (found %d).\n", gi, ndev);
         return 0;
     }
 
     HostScheduler scheduler;
-    if (!scheduler.Initialize(gpu_ids, (uint32_t)MAX_DEVICES, /*synthetic_experts=*/true)) {
+    if (!scheduler.Initialize(gpu_ids, (uint32_t)gi, /*synthetic_experts=*/true)) {
         std::printf("  [FAIL] HostScheduler::Initialize (+ InitRegistries per device)\n");
         std::printf("         A duplicate SOP id or an invalid descriptor fails here — the\n");
         std::printf("         registrar prints which one above.\n");

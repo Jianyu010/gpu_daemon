@@ -35,6 +35,7 @@
 #include "config.cuh"
 #include "buffer_types.cuh"        // shared ABI: HostCommandResult, ConfigField, payloads, RuntimeConfig, TokenId, Step, BlockClass
 #include "tapid/layer_shape.cuh"   // LayerShapeId, Placement, BoundaryBudget
+#include "tapid/weights.cuh"
 
 class HostScheduler;   // forward-declaration — defined in host_scheduler.cuh (private core)
 
@@ -51,15 +52,11 @@ struct LayerShapeRef {
     const void*  params;       // topology-specific param struct (const void*; like registrar payload)
 };
 
-// ModelManifest — load_model input. 5a-slice fields: layer_shapes + placement
-// + terminal_kind. checkpoint / tensor_map are reserved for the Phase 5b
-// tensor-naming adapter + weight loader (DESIGN §3.1); they are accepted but
-// unused in this slice (weight loading is not yet wired). A model with a
-// genuinely new per-layer topology needs a new registered layer-shape template
-// (§2.6), not a manifest field.
+// ModelManifest is the program-topology input to load_model. Adapter metadata
+// remains reserved/unused; weights enter independently through bind_weights.
 struct ModelManifest {
-    const char*     checkpoint;       // 5a: unused (weight loader lands in Phase 5b)
-    const char*     tensor_map;       // 5a: unused (tensor-naming adapter, §3.1/D6.9)
+    const char*     checkpoint;       // reserved adapter metadata; core does not read it
+    const char*     tensor_map;       // reserved adapter metadata; core does not read it
     LayerShapeRef*  layer_shapes;     // array of n_layer_shapes entries
     uint32_t        n_layer_shapes;
     Placement       placement;
@@ -173,6 +170,13 @@ public:
     // expands them and patches absolute next_pc fallthrough at load time.
     ModelHandle load_model(const ModelManifest& manifest,
                            std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+
+    bool bind_weights(int logical_id, const WeightPoolDesc& desc,
+                      std::chrono::milliseconds timeout = std::chrono::milliseconds(5000));
+    bool bind_weights_from_host(
+        int logical_id, const HostWeightPoolDesc& desc,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(5000));
+    bool weights_bound() const;
 
     // Coordination control — delegate to HostScheduler. Caller supplies the
     // slot (the real HostScheduler API is caller-supplied-slot, not

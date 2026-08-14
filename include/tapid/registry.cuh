@@ -25,6 +25,8 @@
 
 namespace tapid {
 
+struct KernelDescriptor;
+
 enum class Plane : uint8_t {
     Sop = 0,
     WorkerOp = 1,
@@ -80,6 +82,10 @@ struct Registrar {
 // needs scratch, block-set within M_MAX. Host-callable so gates can unit-test
 // each rejection rule directly.
 bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose = true);
+bool ValidateSopWeightContract(const SOP& s,
+                               const KernelDescriptor* worker_descs,
+                               const uint8_t* worker_available,
+                               const char* name, bool verbose = true);
 
 // Upload every registration to the CURRENT device's registry tables (caller
 // selects the device with cudaSetDevice; call once per device, after pool /

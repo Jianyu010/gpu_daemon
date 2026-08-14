@@ -109,13 +109,31 @@ struct CommParams {
     uint32_t flags;
 };
 
+struct WeightRoleParams {
+    uint32_t reserved[3];
+    uint32_t weight_roles;
+};
+
 union KernelParams {
     GemmParams gemm;
     NormParams norm;
     ActParams act;
     CommParams comm;
+    // Explicit name for the final ABI word when a stage carries packed
+    // DenseWeight roles.  It intentionally aliases the reserved final word of
+    // every parameter view; producers and consumers must use this name rather
+    // than pretending the word is split_k, norm.reserved1, or comm.flags.
+    WeightRoleParams weights;
     uint32_t raw[4];
 };
+
+static_assert(offsetof(WeightRoleParams, weight_roles) + sizeof(uint32_t) ==
+                  sizeof(WeightRoleParams),
+              "weight_roles must remain the final KernelParams ABI word");
+static_assert(offsetof(GemmParams, split_k) == offsetof(NormParams, reserved1) &&
+                  offsetof(ActParams, reserved1) == offsetof(NormParams, reserved1) &&
+                  offsetof(CommParams, flags) == offsetof(NormParams, reserved1),
+              "packed weight roles require every KernelParams view to share its final word");
 
 struct StageDirective {
     FuncType func;
@@ -717,6 +735,11 @@ enum class WeightRole : uint16_t {
     NormScale,
 };
 
+static_assert((uint32_t)MAX_DENSE_WEIGHT_ROLES <= 0x100u,
+              "packed DenseWeight role ids must fit in one byte");
+static_assert((uint32_t)WeightRole::NormScale <
+                  (uint32_t)MAX_DENSE_WEIGHT_ROLES,
+              "every declared DenseWeight role must fit in the role table");
 struct Shape  { uint32_t dim[4]; uint32_t rank; };   // up to 4-D tensor extents
 struct Stride { uint64_t dim[4]; };                  // element strides (bytes resolved by dtype)
 
@@ -726,6 +749,9 @@ struct WeightRef {
     uint16_t   expert_id;     // INVALID for dense tensors
     uint16_t   shard_id;      // 0 in 5a; reserves TP / sharded dense weights
 };
+
+static const uint16_t WEIGHT_EXPERT_NONE = 0xFFFFu;
+static const uint32_t DENSE_WEIGHT_SLOT_INVALID = 0xFFFFFFFFu;
 
 struct TensorDesc {
     uint64_t offset_bytes;    // from WeightPool base
@@ -741,7 +767,37 @@ struct WeightPool {
     void*    base;
     uint64_t capacity_bytes;
     uint64_t used_bytes;      // bump allocator in v1
+    uint32_t desc_epoch;      // catalog epoch; ResolveWeight rejects torn publishes
+    uint32_t _pad;
 };
+
+struct DenseWeightSlot {
+    TensorDesc desc;
+    uint8_t    valid;
+    uint8_t    _pad[3];
+};
+
+// HBM-resident, direct-indexed descriptor table. The host loader publishes the
+// table before installing the program; device-side resolution is O(1) and
+// never sees checkpoint tensor names.
+struct DenseWeightTable {
+    DenseWeightSlot slots[MAX_DENSE_WEIGHT_SLOTS];
+};
+
+__host__ __device__ inline uint32_t DenseWeightSlotIndex(WeightRef ref)
+{
+    const uint32_t role = (uint32_t)ref.role;
+    if (role >= (uint32_t)MAX_DENSE_WEIGHT_ROLES ||
+        ref.expert_id != WEIGHT_EXPERT_NONE || ref.shard_id != 0u) {
+        return DENSE_WEIGHT_SLOT_INVALID;
+    }
+    // Step.layer_idx == 0xFFFF means "n/a".  Do not reinterpret that existing
+    // sentinel as a model-global tensor.  V1 exposes only per-layer weights;
+    // add a distinct key type when a real global consumer lands.
+    const uint32_t layer = (uint32_t)ref.layer_idx;
+    if (layer >= (uint32_t)MAX_LAYERS) return DENSE_WEIGHT_SLOT_INVALID;
+    return layer * (uint32_t)MAX_DENSE_WEIGHT_ROLES + role;
+}
 
 // --- Resource slots (§3e, D1.10) — expert-migration receive space ---
 enum class ResourceType  : uint16_t { ExpertWeight, DenseWeightShard, KVBlock };

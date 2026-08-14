@@ -15,6 +15,8 @@
 #include "device_agent.cuh"
 #include "kernels/expert_ffn.cuh"
 #include "tapid/coordination.cuh"
+#include "tapid/weights.cuh"
+#include "tapid/weights_host.cuh"
 
 // One __constant__ symbol per device; each device's copy is populated independently
 // by HostScheduler via cudaMemcpyToSymbol after all agents are initialized.
@@ -115,6 +117,23 @@ DeviceAgent::~DeviceAgent()
     // are stopped and no job can still reference them.
     for (float* p : retired_pools_) cudaFree(p);
     retired_pools_.clear();
+    // Borrowed DenseWeight memory remains client-owned. Arenas created by the
+    // explicit host-copy convenience are released with the same stream-ordered
+    // allocator that created them, after all kernels have stopped.
+    if (owns_dense_weight_arena_ && d_dense_weight_arena_) {
+        CUDA_CHECK(cudaFreeAsync(d_dense_weight_arena_, dense_weight_upload_stream_));
+    }
+    for (void* arena : retired_dense_weight_arenas_) {
+        CUDA_CHECK(cudaFreeAsync(arena, dense_weight_upload_stream_));
+    }
+    if ((owns_dense_weight_arena_ && d_dense_weight_arena_) ||
+        !retired_dense_weight_arenas_.empty()) {
+        CUDA_CHECK(cudaStreamSynchronize(dense_weight_upload_stream_));
+    }
+    d_dense_weight_arena_ = nullptr;
+    retired_dense_weight_arenas_.clear();
+    if (d_dense_weights_)     cudaFree(d_dense_weights_);
+    if (d_weight_pool_)       cudaFree(d_weight_pool_);
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {
         CUDA_CHECK(cudaFree(d_sb_container_[i]));
     }
@@ -157,7 +176,19 @@ DeviceAgent::~DeviceAgent()
     CUDA_CHECK(cudaFreeHost(h_hcq_));
     CUDA_CHECK(cudaFreeHost(h_batch_ctx_));
     if (d_rt_cfg_) CUDA_CHECK(cudaFree(d_rt_cfg_));
+    if (h_dense_weights_staging_) CUDA_CHECK(cudaFreeHost(h_dense_weights_staging_));
+    if (h_weight_pool_staging_) CUDA_CHECK(cudaFreeHost(h_weight_pool_staging_));
 
+    // CODEX-P1-001 / P1-002: release the dedicated upload stream + event after the
+    // device sync so any in-flight async copies have completed.
+    if (dense_weight_upload_done_) {
+        CUDA_CHECK(cudaEventDestroy(dense_weight_upload_done_));
+        dense_weight_upload_done_ = nullptr;
+    }
+    if (dense_weight_upload_stream_) {
+        CUDA_CHECK(cudaStreamDestroy(dense_weight_upload_stream_));
+        dense_weight_upload_stream_ = nullptr;
+    }
 }
 
 bool DeviceAgent::Initialize()
@@ -168,6 +199,20 @@ bool DeviceAgent::Initialize()
         std::cerr << "Failed to allocate device memory" << std::endl;
         return false;
     }
+
+    // CODEX-P1-001 / P1-002: dedicated non-blocking upload stream + completion event
+    // for DenseWeight installs. Created under Initialize (before LaunchAll) so the
+    // later post-launch install path never falls back to a device-wide cudaMalloc or
+    // cudaDeviceSynchronize against the resident daemon kernels.
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    CUDA_CHECK(cudaStreamCreateWithFlags(&dense_weight_upload_stream_,
+                                         cudaStreamNonBlocking));
+    CUDA_CHECK(cudaEventCreateWithFlags(&dense_weight_upload_done_,
+                                         cudaEventDisableTiming));
+    CUDA_CHECK(cudaHostAlloc(&h_dense_weights_staging_, sizeof(DenseWeightTable),
+                             cudaHostAllocPortable));
+    CUDA_CHECK(cudaHostAlloc(&h_weight_pool_staging_, sizeof(WeightPool),
+                             cudaHostAllocPortable));
 
     std::cout << "Initialization complete" << std::endl;
     return true;
@@ -598,6 +643,18 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] terminal sidecar arenas set\n");
 
+    // DenseWeight control structures are stable daemon-lifetime pointers.
+    // The exact-size arena is installed later by TapidRuntime::load_model.
+    {
+        WeightPool empty_pool{};
+        CUDA_CHECK(cudaMalloc(&d_weight_pool_, sizeof(WeightPool)));
+        CUDA_CHECK(cudaMemcpy(d_weight_pool_, &empty_pool, sizeof(WeightPool),
+                              cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMalloc(&d_dense_weights_, sizeof(DenseWeightTable)));
+        CUDA_CHECK(cudaMemset(d_dense_weights_, 0, sizeof(DenseWeightTable)));
+    }
+    printf("[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)\n");
+
     // Create the expert map and publish it UNBOUND. The daemon does not own or
     // synthesize weight contents: the pool arrives from whoever really owns it
     // (vLLM, a user PyTorch script, an HF loader, SyntheticExpertPool in tests)
@@ -951,6 +1008,127 @@ void DeviceAgent::UploadDeviceConfig(const DeviceConfig& cfg)
 {
     CUDA_CHECK(cudaSetDevice(gpu_));
     CUDA_CHECK(cudaMemcpyToSymbol(d_config, &cfg, sizeof(DeviceConfig)));
+}
+
+bool DeviceAgent::PublishDenseWeights(const tapid::WeightPoolPlan& plan,
+                                      void* arena, uint64_t capacity_bytes,
+                                      bool take_ownership, std::string& error)
+{
+    if (h_dense_weights_staging_ == nullptr || h_weight_pool_staging_ == nullptr) {
+        error = "DenseWeight metadata staging is not initialized";
+        return false;
+    }
+    memset(h_dense_weights_staging_, 0, sizeof(DenseWeightTable));
+    memset(h_weight_pool_staging_, 0, sizeof(WeightPool));
+    uint32_t next_epoch = dense_weight_epoch_ + 1u;
+    if (next_epoch == 0u) next_epoch = 1u;
+    for (const tapid::PlannedWeightTensor& planned : plan.tensors) {
+        DenseWeightSlot& slot = h_dense_weights_staging_->slots[planned.slot];
+        slot.valid = 1u;
+        slot.desc = planned.binding.desc;
+        slot.desc.owner_device = (uint32_t)logical_id_;
+        slot.desc.desc_epoch = next_epoch;
+    }
+    h_weight_pool_staging_->base = arena;
+    h_weight_pool_staging_->capacity_bytes = capacity_bytes;
+    h_weight_pool_staging_->used_bytes = plan.used_bytes;
+    h_weight_pool_staging_->desc_epoch = next_epoch;
+
+    cudaError_t status = cudaMemcpyAsync(
+        d_dense_weights_, h_dense_weights_staging_, sizeof(DenseWeightTable),
+        cudaMemcpyHostToDevice, dense_weight_upload_stream_);
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(d_weight_pool_, h_weight_pool_staging_,
+                                 sizeof(WeightPool), cudaMemcpyHostToDevice,
+                                 dense_weight_upload_stream_);
+    }
+    if (status == cudaSuccess) {
+        status = cudaEventRecord(dense_weight_upload_done_, dense_weight_upload_stream_);
+    }
+    if (status != cudaSuccess) {
+        error = std::string("DenseWeight metadata publish failed: ") +
+                cudaGetErrorString(status);
+        return false;
+    }
+    if (owns_dense_weight_arena_ && d_dense_weight_arena_ != nullptr) {
+        retired_dense_weight_arenas_.push_back(d_dense_weight_arena_);
+    }
+    d_dense_weight_arena_ = arena;
+    owns_dense_weight_arena_ = take_ownership;
+    dense_weight_epoch_ = next_epoch;
+    dense_weight_bound_ = true;
+    return true;
+}
+
+bool DeviceAgent::BindDenseWeights(const tapid::WeightPoolDesc& desc,
+                                   std::string& error)
+{
+    tapid::WeightPoolPlan plan;
+    if (!tapid::BuildWeightPoolPlan(desc, (uint32_t)logical_id_, plan, &error)) return false;
+    cudaError_t status = cudaSetDevice(gpu_);
+    if (status != cudaSuccess) {
+        error = std::string("cudaSetDevice failed: ") + cudaGetErrorString(status);
+        return false;
+    }
+    cudaPointerAttributes attr{};
+    status = cudaPointerGetAttributes(&attr, desc.base);
+    if (status != cudaSuccess ||
+        (attr.type != cudaMemoryTypeDevice && attr.type != cudaMemoryTypeManaged) ||
+        (attr.type == cudaMemoryTypeDevice && attr.device != gpu_)) {
+        error = "WeightPoolDesc base is not device-accessible on the selected GPU";
+        return false;
+    }
+    return PublishDenseWeights(plan, desc.base, desc.capacity_bytes, false, error);
+}
+
+bool DeviceAgent::BindDenseWeightsFromHost(const tapid::HostWeightPoolDesc& desc,
+                                           std::string& error)
+{
+    tapid::WeightPoolPlan plan;
+    if (!tapid::BuildHostWeightPlan(desc, (uint32_t)logical_id_, plan, &error)) return false;
+    cudaError_t status = cudaSetDevice(gpu_);
+    if (status != cudaSuccess) {
+        error = std::string("cudaSetDevice failed: ") + cudaGetErrorString(status);
+        return false;
+    }
+    size_t free_bytes = 0u;
+    size_t total_bytes = 0u;
+    status = cudaMemGetInfo(&free_bytes, &total_bytes);
+    if (status != cudaSuccess || plan.used_bytes > (uint64_t)free_bytes) {
+        error = status == cudaSuccess
+                    ? "DenseWeight arena exceeds currently free device memory"
+                    : std::string("cudaMemGetInfo failed: ") + cudaGetErrorString(status);
+        return false;
+    }
+    void* arena = nullptr;
+    status = cudaMallocAsync(&arena, (size_t)plan.used_bytes,
+                             dense_weight_upload_stream_);
+    if (status != cudaSuccess) {
+        error = std::string("DenseWeight cudaMallocAsync failed: ") +
+                cudaGetErrorString(status);
+        return false;
+    }
+    for (const tapid::PlannedWeightTensor& planned : plan.tensors) {
+        status = cudaMemcpyAsync(static_cast<char*>(arena) +
+                                     planned.binding.desc.offset_bytes,
+                                 planned.host_data,
+                                 (size_t)planned.binding.desc.nbytes,
+                                 cudaMemcpyHostToDevice, dense_weight_upload_stream_);
+        if (status != cudaSuccess) break;
+    }
+    if (status == cudaSuccess &&
+        PublishDenseWeights(plan, arena, plan.used_bytes, true, error)) {
+        return true;
+    }
+    if (status != cudaSuccess) {
+        error = std::string("DenseWeight cudaMemcpyAsync failed: ") +
+                cudaGetErrorString(status);
+    }
+    const cudaError_t cleanup = cudaFreeAsync(arena, dense_weight_upload_stream_);
+    if (cleanup != cudaSuccess) {
+        error += std::string("; cleanup failed: ") + cudaGetErrorString(cleanup);
+    }
+    return false;
 }
 
 HostCommandResult DeviceAgent::SendCommand(
