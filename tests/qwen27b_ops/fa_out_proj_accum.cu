@@ -7,6 +7,7 @@
 // n_wt=1: wo_kmajor [q_dim, hidden]
 
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/fa_prefill_e2e.cuh"
 
@@ -16,14 +17,18 @@ static constexpr uint32_t BK = 16u;
 
 __device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
 {
-    if (ctx.in(0) == nullptr || ctx.in(1) == nullptr ||
-        ctx.weight(0) == nullptr || ctx.out() == nullptr) return false;
+    if (ctx.in_[0] == nullptr || ctx.in_[1] == nullptr ||
+        ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 1u)) return false;
 
     const uint32_t row_beg = ctx.row_beg, row_end = ctx.row_end;
     const uint32_t col_beg = ctx.col_beg, col_end = ctx.col_end;
     const uint32_t K = ctx.K;   // q_dim
     const uint32_t N = ctx.N;   // hidden
-    const float* w_out = ctx.weight(0);
+    const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeInput residual(ctx.in_[1], ctx.in_dtype);
+    const tapid::RuntimeInput w_out(ctx.wt_[0], ctx.weight_dtype(0));
+    const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
     const uint32_t residual_stride = ctx.in_stride;
     const ThreadLayout& t = ctx.tl;
     const uint32_t tile_h = row_end - row_beg, tile_w = col_end - col_beg;
@@ -39,7 +44,7 @@ __device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
             uint32_t m = i / BK, k = i % BK;
             uint32_t gr = row_beg + m, gk = k_base + k;
             sA[k * ROW_DIM_PER_BLOCK + m] =
-                (m < tile_h && gk < K) ? ctx.in(0)[(uint64_t)gr * ctx.in_stride + gk] : 0.f;
+                (m < tile_h && gk < K) ? input[(uint64_t)gr * ctx.in_stride + gk] : 0.f;
         }
         for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
             uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
@@ -69,8 +74,8 @@ __device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
             uint32_t gc = col_beg + t.x * COL_DIM_PER_THREAD + c;
             if (gc >= col_end) continue;
-            ctx.out()[(uint64_t)gr * ctx.out_stride + gc] =
-                acc[r][c] + ctx.in(1)[(uint64_t)gr * residual_stride + gc];
+            output[(uint64_t)gr * ctx.out_stride + gc] =
+                acc[r][c] + residual[(uint64_t)gr * residual_stride + gc];
         }
     }
     return true;

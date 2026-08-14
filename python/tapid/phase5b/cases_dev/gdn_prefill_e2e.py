@@ -34,7 +34,7 @@ def layout_offsets() -> Tuple[int, ...]:
     a_log = conv + QKV * CONV_WIDTH
     dt_bias = a_log + NV
     gate_norm = dt_bias + NV
-    out_proj = gate_norm + VALUE
+    out_proj = gate_norm + DV
     used = out_proj + VALUE * HIDDEN
     return rms, qkvz, ba, conv, a_log, dt_bias, gate_norm, out_proj, used
 
@@ -59,7 +59,7 @@ def make_fixture() -> Tuple[torch.Tensor, torch.Tensor]:
 
     packed[a_log:dt_bias] = -2.0 + _wave(NV, 0.20, 19)
     packed[dt_bias:gate_norm] = -1.0 + _wave(NV, 0.20, 23)
-    packed[gate_norm:out_proj] = 1.0 + _wave(VALUE, 0.08, 29)
+    packed[gate_norm:out_proj] = 1.0 + _wave(DV, 0.08, 29)
     packed[out_proj:out_proj + VALUE * HIDDEN] = _wave(
         VALUE * HIDDEN, 0.04, 31
     )
@@ -128,7 +128,8 @@ def ref_gdn_prefill(x: torch.Tensor, packed: torch.Tensor) -> torch.Tensor:
 
     scan = scan.reshape(ROWS, NV, DV)
     scan = scan * torch.rsqrt(scan.square().mean(dim=-1, keepdim=True) + 1e-6)
-    gated = scan.reshape(ROWS, VALUE) * w["gate_norm"] * F.silu(z)
+    gated = (scan * w["gate_norm"].reshape(1, 1, DV)).reshape(ROWS, VALUE)
+    gated = gated * F.silu(z)
     return gated @ w["out_proj"] + x
 
 

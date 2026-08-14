@@ -7,6 +7,7 @@
 // passing `bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_ops`.
 
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 
 namespace {
@@ -35,7 +36,8 @@ __device__ bool RmsNormBody(tapid::TileCtx& ctx)
 {
     // A partial-column job would normalize over only part of the row — refuse
     // it instead of producing a plausible-but-wrong result.
-    if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr || ctx.out() == nullptr ||
+    if (ctx.in_[0] == nullptr || ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 1u) ||
         ctx.N == 0u || ctx.K != ctx.N || ctx.col_beg != 0u || ctx.col_end != ctx.N ||
         ctx.tl.stride == 0u || ctx.tl.stride % warpSize != 0u) {
         return false;
@@ -46,9 +48,9 @@ __device__ bool RmsNormBody(tapid::TileCtx& ctx)
     const uint32_t warp  = ctx.tl.linear_id / warpSize;
     const uint32_t n_warps = ctx.tl.stride / warpSize;
     const float    eps     = 1.0e-6f;                 // Qwen3.6 rms_norm_eps
-    const float*   x       = ctx.in(0);
-    const float*   scale   = ctx.weight(0);
-    float*         out     = ctx.out();
+    const tapid::RuntimeInput x(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeInput scale(ctx.wt_[0], ctx.weight_dtype(0));
+    const tapid::RuntimeOutput out(ctx.out_, ctx.out_dtype);
 
     for (uint32_t row = ctx.row_beg + warp; row < ctx.row_end; row += n_warps) {
         float sq = 0.0f;

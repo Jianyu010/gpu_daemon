@@ -14,6 +14,7 @@
 //   cols [QKVZ_DIM, N):      GEMM with weight(1)  — b+a
 
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/gdn_prefill_e2e.cuh"
 
@@ -24,7 +25,7 @@ static constexpr uint32_t BK = 16u;  // K-tile size for shared-memory GEMM block
 // Tiled GEMM with separate weight/output column offsets.
 // out_col: where the result goes in Y. wt_off: column offset within W.
 __device__ void GemmTile(
-    const float* __restrict__ X, const float* __restrict__ W, float* __restrict__ Y,
+    tapid::RuntimeInput X, tapid::RuntimeInput W, tapid::RuntimeOutput Y,
     uint32_t row_beg, uint32_t row_end,
     uint32_t out_col_beg, uint32_t out_col_end, uint32_t wt_col_off,
     uint32_t K, uint32_t in_stride, uint32_t weight_stride, uint32_t out_stride,
@@ -85,8 +86,9 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
     const bool encoded =
         qwen27b::gdn_e2e::HasEncodedDims(ctx.params.extended.metadata);
     qwen27b::gdn_e2e::Dims dims{};
-    if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr ||
-        ctx.weight(1) == nullptr || ctx.out() == nullptr ||
+    if (ctx.in_[0] == nullptr || ctx.wt_[0] == nullptr ||
+        ctx.wt_[1] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 2u) ||
         (encoded && !qwen27b::gdn_e2e::DecodeParams(
                        ctx.params.extended.metadata, &dims))) {
         return false;
@@ -100,6 +102,10 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
     const uint32_t N        = ctx.N;           // total output width
     const bool has_tail = !encoded && (K_raw != qwen27b::kHidden);
     const uint32_t K = has_tail ? (K_raw - 2u) : K_raw;
+    const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeInput w_qkvz(ctx.wt_[0], ctx.weight_dtype(0));
+    const tapid::RuntimeInput w_ba(ctx.wt_[1], ctx.weight_dtype(1));
+    const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
 
     // weight(0): qkvz_proj [K, QKVZ_DIM]. We derive QKVZ_DIM from N and BA_DIM.
     // BA_DIM = 2 * num_v_heads, which for real model is 96.
@@ -113,24 +119,21 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
         ? dims.nv * dims.dv
         : qwen27b::kLinVDim;
     const uint32_t QKVZ_DIM = has_tail
-        ? (uint32_t)ctx.in(0)[K_raw - 2u]
+        ? (uint32_t)input[K_raw - 2u]
         : QKV_DIM + V_DIM;
     const uint32_t BA_DIM = has_tail
-        ? (uint32_t)ctx.in(0)[K_raw - 1u]
+        ? (uint32_t)input[K_raw - 1u]
         : (encoded ? 2u * dims.nv : qwen27b::kLinValueHeads * 2u);
     const uint32_t DATA_DIM = QKVZ_DIM + BA_DIM;
     if (encoded && (K == 0u || N != DATA_DIM + 4u)) {
         return false;
     }
 
-    const float* w_qkvz = ctx.weight(0);
-    const float* w_ba = ctx.weight(1);
-
     // Dispatch to the correct weight based on column range.
     if (col_beg < QKVZ_DIM) {
         uint32_t w0_end = col_end;
         if (w0_end > QKVZ_DIM) w0_end = QKVZ_DIM;
-        GemmTile(ctx.in(0), w_qkvz, ctx.out(),
+        GemmTile(input, w_qkvz, output,
                  row_beg, row_end, col_beg, w0_end, col_beg,
                  K, ctx.in_stride, QKVZ_DIM, ctx.out_stride, ctx.tl);
     }
@@ -138,7 +141,7 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
         uint32_t out_beg = (col_beg > QKVZ_DIM) ? col_beg : QKVZ_DIM;
         uint32_t out_end = (col_end < DATA_DIM) ? col_end : DATA_DIM;
         uint32_t wt_beg  = (col_beg > QKVZ_DIM) ? (col_beg - QKVZ_DIM) : 0u;
-        GemmTile(ctx.in(0), w_ba, ctx.out(),
+        GemmTile(input, w_ba, output,
                  row_beg, row_end, out_beg, out_end, wt_beg,
                  K, ctx.in_stride, BA_DIM, ctx.out_stride, ctx.tl);
     }
@@ -152,7 +155,7 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
              i += ctx.tl.stride) {
             const uint32_t r = row_beg + i / (meta_end - meta_beg);
             const uint32_t c = meta_beg + i % (meta_end - meta_beg);
-            ctx.out()[(uint64_t)r * ctx.out_stride + c] = meta[c - DATA_DIM];
+            output[(uint64_t)r * ctx.out_stride + c] = meta[c - DATA_DIM];
         }
     }
     return true;
