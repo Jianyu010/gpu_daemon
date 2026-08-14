@@ -5,6 +5,7 @@
 //   ./build/qwen27b_kernel_test rmsnorm      # one kernel
 //   ./build/qwen27b_kernel_test --list
 //   ./build/qwen27b_kernel_test --golden-dir golden/real rmsnorm
+//   ./build/qwen27b_kernel_test --storage bf16       # rounded BF16 storage path
 //
 // For each kernel: load its `.tapidgold` case, upload the named tensors, launch
 // the registered body through a generic TileCtx, download, diff against the
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include <cuda_runtime.h>
+#include <cuda_bf16.h>
 
 #include "config.cuh"
 #include "buffer_types.cuh"
@@ -162,9 +164,9 @@ static constexpr int kNumKernels = (int)(sizeof(kKernels) / sizeof(kKernels[0]))
 enum : int { WITNESS_OK = 0, WITNESS_BLOCKS_RAN = 1, WITNESS_SLOTS = 2 };
 
 __global__ void RunBodyKernel(FuncType op,
-                              const float* in0, const float* in1,
-                              const float* wt0, const float* wt1, const float* wt2,
-                              float* out,
+                              const void* in0, const void* in1,
+                              const void* wt0, const void* wt1, const void* wt2,
+                              void* out, DType storage_dtype,
                               uint32_t M, uint32_t K, uint32_t N,
                               uint8_t n_in, uint8_t n_wt,
                               uint32_t metadata,
@@ -198,6 +200,11 @@ __global__ void RunBodyKernel(FuncType op,
     ctx.out_   = out;
     ctx.n_in   = n_in;
     ctx.n_wt   = n_wt;
+    ctx.in_dtype = storage_dtype;
+    ctx.out_dtype = storage_dtype;
+    for (uint32_t i = 0u; i < MAX_JOB_WEIGHTS; i++) {
+        ctx.wt_dtype[i] = storage_dtype;
+    }
     ctx.stage_idx = 0u;
     ctx.params.extended.metadata = metadata;
     ctx.tl = t;
@@ -212,14 +219,22 @@ __global__ void RunBodyKernel(FuncType op,
 
 // ---------------------------------------------------------------------
 
-static float* UploadF32(const GoldenTensor& t) {
-    float* d = nullptr;
-    if (cudaMalloc(&d, t.numel() * sizeof(float)) != cudaSuccess) return nullptr;
-    cudaMemcpy(d, t.f32(), t.numel() * sizeof(float), cudaMemcpyHostToDevice);
+static void* UploadStorage(const GoldenTensor& t, DType dtype) {
+    void* d = nullptr;
+    if (dtype == DType::F32) {
+        if (cudaMalloc(&d, t.numel() * sizeof(float)) != cudaSuccess) return nullptr;
+        cudaMemcpy(d, t.f32(), t.numel() * sizeof(float), cudaMemcpyHostToDevice);
+        return d;
+    }
+    std::vector<__nv_bfloat16> rounded(t.numel());
+    for (size_t i = 0u; i < rounded.size(); i++) rounded[i] = __float2bfloat16(t.f32()[i]);
+    if (cudaMalloc(&d, rounded.size() * sizeof(__nv_bfloat16)) != cudaSuccess) return nullptr;
+    cudaMemcpy(d, rounded.data(), rounded.size() * sizeof(__nv_bfloat16), cudaMemcpyHostToDevice);
     return d;
 }
 
-static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
+static bool RunOne(const KernelSpec& spec, const std::string& golden_dir,
+                   DType storage_dtype) {
     const std::string path = golden_dir + "/" + spec.golden + ".tapidgold";
     GoldenCase c = LoadGoldenCase(path);
     if (c.tensors.empty()) {
@@ -235,28 +250,31 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
     const uint32_t K = (uint32_t)in0t.cols();
     const uint32_t N = (uint32_t)expected.cols();
 
-    const float* d_in[MAX_JOB_INPUTS]  = {nullptr, nullptr};
-    const float* d_wt[MAX_JOB_WEIGHTS] = {nullptr, nullptr, nullptr};
-    std::vector<float*> to_free;
+    const void* d_in[MAX_JOB_INPUTS]  = {nullptr, nullptr};
+    const void* d_wt[MAX_JOB_WEIGHTS] = {nullptr, nullptr, nullptr};
+    std::vector<void*> to_free;
     for (uint8_t i = 0; i < spec.n_in; i++) {
-        float* p = UploadF32(c.at(spec.in_names[i]));
+        void* p = UploadStorage(c.at(spec.in_names[i]), storage_dtype);
         d_in[i] = p; to_free.push_back(p);
     }
     for (uint8_t i = 0; i < spec.n_wt; i++) {
-        float* p = UploadF32(c.at(spec.wt_names[i]));
+        void* p = UploadStorage(c.at(spec.wt_names[i]), storage_dtype);
         d_wt[i] = p; to_free.push_back(p);
     }
 
-    float* d_out = nullptr;
-    cudaMalloc(&d_out, expected.numel() * sizeof(float));
+    void* d_out = nullptr;
+    const size_t elem_bytes = DTypeBytes(storage_dtype);
+    cudaMalloc(&d_out, expected.numel() * elem_bytes);
     // Seed the output with the golden's `sink_initial` when the case has one:
     // residual-fusion kernels (DownAccum / OutProjAccum) ACCUMULATE into a sink
     // that already holds x. Zeroing here would hide an overwrite bug.
     if (c.has("sink_initial")) {
         const GoldenTensor& s = c.at("sink_initial");
-        cudaMemcpy(d_out, s.f32(), s.numel() * sizeof(float), cudaMemcpyHostToDevice);
+        void* seeded = UploadStorage(s, storage_dtype);
+        cudaMemcpy(d_out, seeded, s.numel() * elem_bytes, cudaMemcpyDeviceToDevice);
+        cudaFree(seeded);
     } else {
-        cudaMemset(d_out, 0, expected.numel() * sizeof(float));
+        cudaMemset(d_out, 0, expected.numel() * elem_bytes);
     }
 
     uint32_t* d_witness = nullptr;
@@ -283,7 +301,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
                     "         The persistent launch reserves %u B — a body that needs more\n"
                     "         than that cannot run in the engine either.\n",
                     spec.golden, smem, smem_limit, kDefaultSmemBytes);
-        for (float* p : to_free) cudaFree(p);
+        for (void* p : to_free) cudaFree(p);
         cudaFree(d_out);
         cudaFree(d_witness);
         return false;
@@ -291,7 +309,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
 
     RunBodyKernel<<<grid, block, smem>>>(
         spec.op, d_in[0], d_in[1], d_wt[0], d_wt[1], d_wt[2], d_out,
-        M, K, N, spec.n_in, spec.n_wt, spec.metadata, d_witness);
+        storage_dtype, M, K, N, spec.n_in, spec.n_wt, spec.metadata, d_witness);
 
     // MUST come before the sync. A launch-CONFIGURATION error (shared memory over
     // the limit, bad block dim, no kernel image for this arch) is returned by the
@@ -306,7 +324,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
                     "         value comparison below would just be reading the zeroed output.\n",
                     spec.golden, cudaGetErrorString(launch_err),
                     grid.x, block.x, block.y, smem);
-        for (float* p : to_free) cudaFree(p);
+        for (void* p : to_free) cudaFree(p);
         cudaFree(d_out);
         cudaFree(d_witness);
         return false;
@@ -335,16 +353,28 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
             pass = false;
         } else {
             std::vector<float> got(expected.numel());
-            cudaMemcpy(got.data(), d_out, got.size() * sizeof(float), cudaMemcpyDeviceToHost);
+            if (storage_dtype == DType::F32) {
+                cudaMemcpy(got.data(), d_out, got.size() * sizeof(float), cudaMemcpyDeviceToHost);
+            } else {
+                std::vector<__nv_bfloat16> rounded(got.size());
+                cudaMemcpy(rounded.data(), d_out, rounded.size() * sizeof(__nv_bfloat16),
+                           cudaMemcpyDeviceToHost);
+                for (size_t i = 0u; i < got.size(); i++) got[i] = __bfloat162float(rounded[i]);
+            }
             GoldenDiff d = CompareToGolden(got.data(), expected);
-            pass = d.Passes(spec.atol, spec.rtol);
+            // Compare against the original F32 oracle, so this bound includes input,
+            // weight, intermediate and output BF16 rounding. Keep relative error at 1%
+            // while allowing one larger absolute ulp for the ~4.5-valued scale case.
+            const float atol = storage_dtype == DType::BF16 ? 5.0e-2f : spec.atol;
+            const float rtol = storage_dtype == DType::BF16 ? 1.0e-2f : spec.rtol;
+            pass = d.Passes(atol, rtol);
             std::printf("  [%s] %-18s %s\n", pass ? "PASS" : "FAIL", spec.golden,
                         d.Describe().c_str());
             // A residual-fusion kernel that overwrites lands exactly on the
             // golden's `expected_if_overwrite_bug`. Name that failure directly.
             if (!pass && c.has("expected_if_overwrite_bug")) {
                 GoldenDiff bug = CompareToGolden(got.data(), c.at("expected_if_overwrite_bug"));
-                if (bug.Passes(spec.atol, spec.rtol)) {
+                if (bug.Passes(atol, rtol)) {
                     std::printf("         >>> DIAGNOSIS: output matches the OVERWRITE BUG. "
                                 "This body assigns where it must ACCUMULATE.\n"
                                 "         >>> See qwen27b_contract.cuh §5 (residual convention).\n");
@@ -353,7 +383,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
         }
     }
 
-    for (float* p : to_free) cudaFree(p);
+    for (void* p : to_free) cudaFree(p);
     cudaFree(d_out);
     cudaFree(d_witness);
     return pass;
@@ -361,6 +391,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir) {
 
 int main(int argc, char** argv) {
     std::string golden_dir = "golden/tiny";
+    DType storage_dtype = DType::F32;
     std::vector<std::string> selected;
 
     for (int i = 1; i < argc; i++) {
@@ -370,6 +401,13 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (a == "--golden-dir" && i + 1 < argc) { golden_dir = argv[++i]; continue; }
+        if (a == "--storage" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            if (value == "f32") storage_dtype = DType::F32;
+            else if (value == "bf16") storage_dtype = DType::BF16;
+            else { std::printf("--storage expects f32 or bf16\n"); return 2; }
+            continue;
+        }
         selected.push_back(a);
     }
 
@@ -378,7 +416,8 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    std::printf("qwen27b_kernel_test  (goldens: %s)\n", golden_dir.c_str());
+    std::printf("qwen27b_kernel_test  (goldens: %s, storage: %s)\n",
+                golden_dir.c_str(), storage_dtype == DType::BF16 ? "bf16" : "f32");
     int pass = 0, fail = 0, skip = 0;
     for (int k = 0; k < kNumKernels; k++) {
         const KernelSpec& spec = kKernels[k];
@@ -389,8 +428,8 @@ int main(int argc, char** argv) {
         }
         const std::string path = golden_dir + "/" + std::string(spec.golden) + ".tapidgold";
         GoldenCase probe = LoadGoldenCase(path);
-        if (probe.tensors.empty()) { RunOne(spec, golden_dir); skip++; continue; }
-        if (RunOne(spec, golden_dir)) pass++; else fail++;
+        if (probe.tensors.empty()) { RunOne(spec, golden_dir, storage_dtype); skip++; continue; }
+        if (RunOne(spec, golden_dir, storage_dtype)) pass++; else fail++;
     }
 
     std::printf("\n%s  %d passed, %d failed, %d skipped\n",

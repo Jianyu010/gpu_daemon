@@ -231,7 +231,7 @@ static std::shared_ptr<DenseBundle> BuildGdnDenseWeights()
     const uint32_t dims[][2] = {
         {1u, hidden}, {hidden, qkv + value}, {hidden, 2u * nv},
         {qkv, qwen27b::gdn_e2e::kConvWidth}, {1u, nv}, {1u, nv},
-        {1u, value}, {value, hidden}};
+        {1u, qwen27b::gdn_e2e::kValueHeadDim}, {value, hidden}};
     for (uint32_t i = 0u; i < 8u; i++) {
         bundle->tensors[i] = MakeDenseBinding(
             bundle->values[i], 0u, roles[i], dims[i][0], dims[i][1]);

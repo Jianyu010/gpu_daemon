@@ -51,7 +51,7 @@ def ref_gdn_prefill(x, packed):
     off += qkv * width
     a_log = packed[off:off + nv]; off += nv
     dt_bias = packed[off:off + nv]; off += nv
-    gate_norm = packed[off:off + value]; off += value
+    gate_norm = packed[off:off + dv]; off += dv
     out_w = packed[off:off + value * hidden].reshape(value, hidden)
 
     mean_sq = np.mean(x * x, axis=1, keepdims=True, dtype=np.float32)
@@ -104,7 +104,7 @@ def ref_gdn_prefill(x, packed):
         np.mean(scan * scan, axis=2, keepdims=True, dtype=np.float32) +
         np.float32(1.0e-6)
     )
-    gated = scan.reshape(rows, value) * gate_norm * _silu(z)
+    gated = (scan * gate_norm.reshape(1, 1, dv)).reshape(rows, value) * _silu(z)
     return (gated @ out_w + x).astype(np.float32)
 
 

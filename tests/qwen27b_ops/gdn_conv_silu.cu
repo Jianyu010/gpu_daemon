@@ -14,6 +14,7 @@
 // 4 columns. This body hardcodes CONV_WIDTH=4 for weight indexing.
 
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/gdn_prefill_e2e.cuh"
 
@@ -26,7 +27,8 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
     const bool encoded =
         qwen27b::gdn_e2e::HasEncodedDims(ctx.params.extended.metadata);
     qwen27b::gdn_e2e::Dims dims{};
-    if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr || ctx.out() == nullptr) {
+    if (ctx.in_[0] == nullptr || ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 1u)) {
         return false;
     }
     if (encoded && !qwen27b::gdn_e2e::DecodeParams(
@@ -37,7 +39,9 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
     const uint32_t QKV_DIM = encoded
         ? 2u * dims.nk * dims.dk + dims.nv * dims.dv
         : qwen27b::kLinQkvDim;
-    const float* conv_weight = ctx.weight(0);
+    const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeInput conv_weight(ctx.wt_[0], ctx.weight_dtype(0));
+    const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
 
     for (uint32_t k = ctx.tl.linear_id; k < n_rows * n_cols; k += ctx.tl.stride) {
         const uint32_t r = ctx.row_beg + k / n_cols;
@@ -49,17 +53,17 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
             for (uint32_t tap = 0; tap < CONV_WIDTH; tap++) {
                 const int src_row = (int)r - (int)(CONV_WIDTH - 1 - tap);
                 if (src_row >= 0) {
-                    acc += ctx.in(0)[(uint64_t)src_row * ctx.in_stride + c]
+                    acc += input[(uint64_t)src_row * ctx.in_stride + c]
                          * conv_weight[(uint64_t)c * CONV_WIDTH + tap];
                 }
             }
             // SiLU: x * sigmoid(x)
-            ctx.out()[(uint64_t)r * ctx.out_stride + c] =
+            output[(uint64_t)r * ctx.out_stride + c] =
                 acc * (1.0f / (1.0f + expf(-acc)));
         } else {
             // Pass through: z, ba
-            ctx.out()[(uint64_t)r * ctx.out_stride + c] =
-                ctx.in(0)[(uint64_t)r * ctx.in_stride + c];
+            output[(uint64_t)r * ctx.out_stride + c] =
+                input[(uint64_t)r * ctx.in_stride + c];
         }
     }
     return true;

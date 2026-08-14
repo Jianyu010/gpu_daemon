@@ -23,6 +23,7 @@
 // then all threads apply norm + RoPE to their output elements.
 
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/fa_prefill_e2e.cuh"
 
@@ -56,8 +57,13 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
     qwen27b::fa_e2e::Dims dims{};
     const bool has_dims = qwen27b::fa_e2e::DecodeParams(
         ctx.params.extended.metadata, &dims);
-    if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr ||
-        ctx.weight(1) == nullptr || ctx.out() == nullptr) return false;
+    if (ctx.in_[0] == nullptr || ctx.wt_[0] == nullptr ||
+        ctx.wt_[1] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 2u)) return false;
+    const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeInput q_scale(ctx.wt_[0], ctx.weight_dtype(0));
+    const tapid::RuntimeInput k_scale(ctx.wt_[1], ctx.weight_dtype(1));
+    const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
 
     const uint32_t NQ   = has_dims ? dims.nq  : qwen27b::kNumQHeads;
     const uint32_t NKV  = has_dims ? dims.nkv : qwen27b::kNumKVHeads;
@@ -79,15 +85,12 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
     const uint32_t warp  = tid >> 5u;
     const uint32_t n_warps = (n_thr + 31u) >> 5u;
 
-    const float* q_scale = ctx.weight(0);
-    const float* k_scale = ctx.weight(1);
-
     extern __shared__ float smem[];
     float* head_inv_rms = smem;   // [tile_h * N_HEADS]
 
     for (uint32_t ri = 0; ri < tile_h; ri++) {
         const uint32_t row = row_beg + ri;
-        const float* in_row = ctx.in(0) + (uint64_t)row * in_stride;
+        const auto in_row = input + (uint64_t)row * in_stride;
 
         // Pass 1: per-head RMSNorm via warp reduction
         for (uint32_t h = warp; h < N_HEADS; h += n_warps) {
@@ -107,7 +110,7 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
         __syncthreads();
 
         // Pass 2: apply norm + RoPE, write output (tile-aware: only this tile's columns)
-        float* out_row = ctx.out() + (uint64_t)row * out_stride;
+        const auto out_row = output + (uint64_t)row * out_stride;
         for (uint32_t c = col_beg + tid; c < col_end; c += n_thr) {
             float v = in_row[c];
             float result;

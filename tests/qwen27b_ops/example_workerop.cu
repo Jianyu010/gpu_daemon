@@ -19,6 +19,7 @@
 // scheduler, the queue, or any daemon.
 
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 
 namespace {
@@ -27,9 +28,9 @@ namespace {
 // The body.
 //
 // Everything you need arrives pre-stamped on TileCtx:
-//   ctx.in(i)      input i          (const float*)
-//   ctx.weight(i)  weight i         (const float*)
-//   ctx.out()      output           (float*)
+//   ctx.in_[i] / ctx.in_dtype       input address + storage dtype
+//   ctx.wt_[i] / ctx.weight_dtype   weight address + per-tensor storage dtype
+//   ctx.out_ / ctx.out_dtype        output address + storage dtype
 //   ctx.row_beg/row_end, col_beg/col_end   your tile
 //   ctx.K, ctx.N                    runtime inner/output dims
 //   ctx.in_stride, ctx.out_stride, ctx.weight_stride
@@ -42,9 +43,13 @@ namespace {
 
 __device__ bool ExampleScaleBody(tapid::TileCtx& ctx)
 {
-    if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr || ctx.out() == nullptr) {
+    if (ctx.in_[0] == nullptr || ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 1u)) {
         return false;
     }
+    const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeInput scale(ctx.wt_[0], ctx.weight_dtype(0));
+    const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
 
     const uint32_t n_rows = ctx.row_end - ctx.row_beg;
     const uint32_t n_cols = ctx.col_end - ctx.col_beg;
@@ -54,8 +59,8 @@ __device__ bool ExampleScaleBody(tapid::TileCtx& ctx)
     for (uint32_t k = ctx.tl.linear_id; k < n_rows * n_cols; k += ctx.tl.stride) {
         const uint32_t r = ctx.row_beg + k / n_cols;
         const uint32_t c = ctx.col_beg + k % n_cols;
-        ctx.out()[(uint64_t)r * ctx.out_stride + c] =
-            ctx.in(0)[(uint64_t)r * ctx.in_stride + c] * ctx.weight(0)[c];
+        output[(uint64_t)r * ctx.out_stride + c] =
+            input[(uint64_t)r * ctx.in_stride + c] * scale[c];
     }
     return true;
 }

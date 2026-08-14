@@ -17,6 +17,7 @@
 // passing `bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_ops`.
 //
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 
 namespace {
@@ -48,16 +49,17 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
     // n_in >= 2 is the body's own gate for the residual carrier: a caller that
     // forgets to declare 2 inputs would hand in(1)==nullptr, and reading it
     // below would crash. Fail explicitly instead.
-    if (ctx.n_in < 2u || ctx.in(0) == nullptr || ctx.in(1) == nullptr ||
-        ctx.weight(0) == nullptr || ctx.out() == nullptr ||
+    if (ctx.n_in < 2u || ctx.in_[0] == nullptr || ctx.in_[1] == nullptr ||
+        ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 1u) ||
         ctx.K == 0u || ctx.N == 0u) {
         return false;
     }
 
-    const float* H   = ctx.in(0);
-    const float* Wd  = ctx.weight(0);
-    const float* res = ctx.in(1);
-    float*       Y   = ctx.out();
+    const tapid::RuntimeInput H(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeInput Wd(ctx.wt_[0], ctx.weight_dtype(0));
+    const tapid::RuntimeInput res(ctx.in_[1], ctx.in_dtype);
+    const tapid::RuntimeOutput Y(ctx.out_, ctx.out_dtype);
     const uint32_t K = ctx.K;
     const ThreadLayout& t = ctx.tl;
 
