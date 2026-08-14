@@ -123,6 +123,13 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)WeightRole::GdnDtBias,        // 28
         (uint32_t)WeightRole::GdnGateNorm,      // 29
         (uint32_t)WeightRole::GdnOut,           // 30
+        (uint32_t)WeightRole::NormScale,        // 31
+        (uint32_t)WeightRole::AttnQ,             // 32
+        (uint32_t)WeightRole::AttnK,             // 33
+        (uint32_t)WeightRole::AttnV,             // 34
+        (uint32_t)WeightRole::AttnO,             // 35
+        (uint32_t)WeightRole::AttnQNorm,         // 36
+        (uint32_t)WeightRole::AttnKNorm,         // 37
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer
