@@ -46,7 +46,7 @@ __device__ bool FullRowDecode(
                input.previous_plan, input.previous_stage, &out);
 }
 
-SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims)
+SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
 {
     const uint32_t q_dim  = dims.nq * dims.hd;
     const uint32_t gate_dim = q_dim;
@@ -63,6 +63,7 @@ SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims)
     s.weight_src = WeightSource::DenseWeight;
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
+    for (uint32_t i = 0u; i < 5u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     // Input RMSNorm. Every stage resolves its own layer-scoped DenseWeight roles.
     s.stage[0].func      = RmsNorm;
@@ -108,9 +109,12 @@ SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims)
 constexpr qwen27b::fa_e2e::Dims kProductionDims{
     qwen27b::kNumQHeads, qwen27b::kNumKVHeads, qwen27b::kHeadDim};
 
-const SOP FA_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims);
+const SOP FA_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims, DType::F32);
+const SOP FA_BF16_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims, DType::BF16);
 const SOP FA_E2E_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
-                                 qwen27b::fa_e2e::kDims);
+                                 qwen27b::fa_e2e::kDims, DType::F32);
+const SOP FA_E2E_BF16_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
+                                      qwen27b::fa_e2e::kDims, DType::BF16);
 
 }  // namespace
 
@@ -119,4 +123,8 @@ REGISTER_TILE_STRATEGY(qwen27b_fa_full_row,
                        FullRowPlan,
                        FullRowDecode);
 REGISTER_SOP(qwen27b_fa, qwen27b::node::FullMixer, FA_SOP);
+REGISTER_SOP(qwen27b_fa_bf16, qwen27b_sopdev::kFaBf16NodeKind, FA_BF16_SOP);
 REGISTER_SOP(qwen27b_fa_e2e, qwen27b::fa_e2e::kNodeKind, FA_E2E_SOP);
+REGISTER_SOP(qwen27b_fa_e2e_bf16,
+             qwen27b_sopdev::kFaE2eBf16NodeKind,
+             FA_E2E_BF16_SOP);

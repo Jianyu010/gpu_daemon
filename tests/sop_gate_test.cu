@@ -402,7 +402,7 @@ static const std::vector<SopCase>& AllCases()
         SopCase{
             "mlp",
             "DenseWeight MLP: RmsNorm->GateUpSwiGLU(Wg,Wu)->DownAccum(Wd,residual)",
-            {qwen27b_sopdev::kMlpNodeKind},
+            {qwen27b_sopdev::kMlpGateTestNodeKind},
             kMlpM, kMlpDModel,
             /*expert_hint=*/1u, /*tol=*/1e-4,
             /*setup=*/nullptr,

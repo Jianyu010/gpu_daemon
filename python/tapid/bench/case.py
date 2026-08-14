@@ -12,6 +12,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Sequence
 
+from .abi import DTYPE_F32
+
 
 @dataclass
 class Case:
@@ -24,6 +26,9 @@ class Case:
     expect: Callable                # (case, submitted_input) -> flat expected, rows*cols
     expert_hint: int = 1            # routing + (RoutedExpert SOPs) weight selection
     tol: float = 1e-5
+    # Activation storage for the host input, SOP stages, and terminal output.
+    # DenseWeight tensors keep their own independently inferred dtype.
+    activation_dtype: int = DTYPE_F32
     # Runs before launch and set_program. Stage weights here: bind an
     # ExpertPool and/or DenseWeight tensors. Return False to fail the
     # case before the persistent kernel is launched.
