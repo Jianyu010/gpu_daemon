@@ -170,8 +170,8 @@ def ref_fa(x, packed, q):
     return q(out @ wo + x)
 
 
-def ref_mlp(x, q):
-    scale, gate_w, up_w, down_w = _mlp_weights()
+def ref_mlp(x, q, weights=None):
+    scale, gate_w, up_w, down_w = weights if weights is not None else _mlp_weights()
     x = np.asarray(x, dtype=np.float32)
     mean_sq = np.mean(x * x, axis=1, keepdims=True, dtype=np.float32)
     norm = q(x * (np.float32(1.0) / np.sqrt(mean_sq + np.float32(1.0e-6))) * scale)
@@ -180,17 +180,24 @@ def ref_mlp(x, q):
     return q(hidden @ down_w + x)
 
 
-def oracle(x0, depth, q):
+def model_weights(weight_dtype):
+    """(gdn_packed, fa_packed, mlp_tuple), rounded to the bound weight storage."""
+    r = bf16 if weight_dtype == "bf16" else ident
+    return (r(as_numpy(gdn._golden()["packed_weights"]).reshape(-1)),
+            r(as_numpy(fa._golden()["packed_weights"]).reshape(-1)),
+            tuple(r(w) for w in _mlp_weights()))
+
+
+def oracle(x0, depth, q, weights=None):
     """Apply `depth` layers of the cadence, returning every layer output."""
-    gdn_packed = gdn._golden()["packed_weights"]
-    fa_packed = fa._golden()["packed_weights"]
+    gdn_packed, fa_packed, mlp = weights if weights is not None else model_weights("f32")
     x = q(as_numpy(x0).reshape(ROWS, HIDDEN))
     trace = []
     for layer in range(depth):
         if sixty._is_full_attention(layer):
-            x = ref_mlp(ref_fa(x, fa_packed, q), q)
+            x = ref_mlp(ref_fa(x, fa_packed, q), q, mlp)
         else:
-            x = ref_mlp(ref_gdn(x, gdn_packed, q), q)
+            x = ref_mlp(ref_gdn(x, gdn_packed, q), q, mlp)
         trace.append(x.copy())
     return trace
 
@@ -239,7 +246,11 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="issue121_depth_probe")
     ap.add_argument("--gpus", default="0")
     ap.add_argument("--depths", default="1,2,4,8,16,32,64")
-    ap.add_argument("--dtypes", default="f32,bf16")
+    ap.add_argument("--dtypes", default="f32,bf16",
+                    help="ACTIVATION storage to sweep")
+    ap.add_argument("--weights", default="f32", choices=("f32", "bf16"),
+                    help="DenseWeight storage; bf16 halves weight memory and is "
+                         "independent of the activation dtype")
     args = ap.parse_args(argv)
 
     abi = Abi()
@@ -249,14 +260,33 @@ def main(argv=None) -> int:
 
     x0 = np.asarray(gdn._golden()["x"], dtype=np.float32).reshape(ROWS, HIDDEN)
 
-    print(f"lib {abi.path}   gpus {gpus}   depths {depths}   dtypes {dtypes}")
+    print(f"lib {abi.path}   gpus {gpus}   depths {depths}   "
+          f"activations {dtypes}   weights {args.weights}")
     print(f"input |x0|max = {float(np.max(np.abs(x0))):.4g}\n")
+
+    ref_weights = model_weights(args.weights)
+
+    def setup(session):
+        """Stage all 64 layers, converting to BF16 storage when asked."""
+        weights = sixty._all_weights(session.abi)
+        if args.weights == "bf16":
+            import torch
+            weights = [type(w)(w.layer_idx, w.role,
+                               torch.from_numpy(np.ascontiguousarray(
+                                   np.asarray(w.data, dtype=np.float32))
+                               ).to(torch.bfloat16).contiguous(),
+                               w.shard_id, DTYPE_BF16)
+                       for w in weights]
+            session._probe_keepalive = weights  # keep the tensors alive over bind
+        for logical_id in range(session.active_device_count):
+            session.bind_weights_from_host(logical_id, weights)
+        return True
 
     # A trivial Case shell so open_session_for() stages all 64 layers of weights.
     shell = Case(name="probe", blurb="issue121 depth probe",
                  nodes=nodes_for(4), rows=ROWS, cols=HIDDEN,
                  expert_hint=gdn.EXPERT, tol=1.0,
-                 setup=sixty._setup, make_input=lambda c: x0.reshape(-1).tolist(),
+                 setup=setup, make_input=lambda c: x0.reshape(-1).tolist(),
                  expect=lambda c, s: s)
 
     rid = 0x7100_0000
@@ -268,8 +298,9 @@ def main(argv=None) -> int:
             print("setup failed"); return 2
         try:
             print(f"=== dtype {dtype_name} ===")
-            print(f"{'depth':>5} {'|x|max':>10} {'maxerr(f32)':>12} "
-                  f"{'rel(f32)':>10} {'maxerr(bf16sim)':>16} {'rel(bf16sim)':>13}")
+            print(f"{'depth':>5} {'|x|max':>9} {'|x|rms':>9} | "
+                  f"{'maxerr':>10} {'relmax':>9} {'relrms':>9} (vs f32) | "
+                  f"{'maxerr':>10} {'relmax':>9} {'relrms':>9} (vs bf16sim)")
             for depth in depths:
                 pipeline = Pipeline(nodes_for(depth), abi, dtype)
                 session.set_program(pipeline.payload())
@@ -293,14 +324,16 @@ def main(argv=None) -> int:
                 dt = time.monotonic() - t0
                 got = np.asarray(got, dtype=np.float32)
 
-                want_f32 = oracle(oracle_in, depth, ident)[-1]
-                want_sim = oracle(oracle_in, depth, bf16)[-1]
+                want_f32 = oracle(oracle_in, depth, ident, ref_weights)[-1]
+                want_sim = oracle(oracle_in, depth, bf16, ref_weights)[-1]
                 s32 = stats(got, want_f32)
                 ssim = stats(got, want_sim)
-                print(f"{depth:>5} {s32['signal_max']:>10.4g} "
-                      f"{s32['max_err']:>12.3e} {s32['rel_max']:>10.3e} "
-                      f"{ssim['max_err']:>16.3e} {ssim['rel_max']:>13.3e}"
-                      f"   ({dt:.1f}s)")
+                print(f"{depth:>5} {s32['signal_max']:>9.4g} "
+                      f"{s32['signal_rms']:>9.4g} | "
+                      f"{s32['max_err']:>10.3e} {s32['rel_max']:>9.3e} "
+                      f"{s32['rel_rms']:>9.3e}          | "
+                      f"{ssim['max_err']:>10.3e} {ssim['rel_max']:>9.3e} "
+                      f"{ssim['rel_rms']:>9.3e}   ({dt:.1f}s)")
                 sys.stdout.flush()
             print()
         finally:
