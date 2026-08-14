@@ -28,7 +28,7 @@ inline constexpr uint32_t kAttnOutDim = kQDim;                      // 192 (gate
 
 inline constexpr uint32_t kPaddedWeightElements = 131072u;
 inline constexpr BlockClass kNodeKind = (BlockClass)42;
-inline constexpr DirectiveType kFullRowDirective = (DirectiveType)204;
+inline constexpr DirectiveType kFullRowDirective = (DirectiveType)205;
 inline constexpr uint32_t kPackedFlag = 0x80000000u;
 
 struct Dims {
