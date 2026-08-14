@@ -29,6 +29,25 @@ which is the substrate's own design record — this directory is delivery work.
 
 ## Status
 
+### Continuation status (2026-08-14)
+
+The week-1 snapshot below is historical. The current single-GPU path has moved
+past it:
+
+- DenseWeight runtime, GDN DenseWeight, and the one-layer `GDN -> MLP` Python
+  pipeline have landed through PRs #100, #103, and #101.
+- PR #105 supplies the reduced-width FullAttention WorkerOps/SOP baseline;
+  PR #106 adapts all seven FA weights to the layer-scoped DenseWeight path.
+- PR #107 composes `FullAttention -> MLP` as one transformer layer at the same
+  `layer_idx`.
+- This continuation adds the next acceptance gate as eight SOP steps:
+  `3 x (GDN -> MLP) -> 1 x (FullAttention -> MLP)`, with an independent final
+  output oracle and separate DenseWeight bindings for layers 0 through 3.
+
+This is still reduced-width FP32 prefill validation. Production 5120/17408
+widths, checkpoint loading, BF16, decode/KV cache, multi-GPU, and vLLM serving
+remain outside the evidence above.
+
 **Compilation verified** 2026-08-06 with nvcc 12.3 in
 `nvidia/cuda:12.3.1-devel-ubuntu22.04` (linux/amd64 under emulation on macOS):
 
