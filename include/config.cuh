@@ -23,7 +23,7 @@ static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * E
 static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
 
 // --- Worker / Thread layout ---
-static const size_t N_WORKERS_PER_DEVICE = 90;    // requested non-oversubscribed baseline
+static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 static constexpr int WORKER_BLOCK_X = 16;
 static constexpr int WORKER_BLOCK_Y = N_THREADS_PER_WORKER / WORKER_BLOCK_X;
