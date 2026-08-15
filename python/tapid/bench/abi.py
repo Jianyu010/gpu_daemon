@@ -158,6 +158,7 @@ TRACE_EVENT_NAMES = {
     11: "ReadyEmit",
     12: "StampComplete",
     13: "SbwDetect",
+    14: "StampStart",
 }
 
 

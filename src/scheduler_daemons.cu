@@ -2508,6 +2508,18 @@ __device__ void JobIssuer()
 
         if (t.linear_id == 0) {
             d_config.ds->status.store(D_ISSUING_JOBS, cuda::memory_order_release);
+            // Issue #122 probe: split pre-stamp (plan/decode/validate per stage,
+            // all thread-0 serial work above this __syncthreads) from the actual
+            // parallel stamp loop below. If pre-stamp dominates the Issue->
+            // StampComplete gap, the bottleneck is the planning/validation, not
+            // try_enqueue / try_enqueue_waiting.
+            TAPID_TRACE(TraceEvent::StampStart, 0xFFu, 0xFFu, 0u,
+                        this_buffer_in->dblock_id,
+                        this_buffer_out != nullptr ? this_buffer_out->dblock_id : 0xFFFFFFFFu,
+                        this_buffer_in->pc,
+                        this_buffer_out != nullptr ? this_buffer_out->pc : INVALID_PC,
+                        (uint32_t)this_buffer_in->request_id, 0u,
+                        0xFFFFFFFFu, 0xFFFFFFFFu);
         }
         for (uint32_t stage = 0; stage < n_pipeline_stages; stage++) {
             const uint32_t stage_tiles = stage_n_tiles[stage];

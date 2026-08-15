@@ -337,8 +337,12 @@ enum class TraceEvent : uint8_t {
     //   stage's tiles. Bounds the JobIssuer-side serial work + stamp phase.
     // SbwDetect    — SBW's CheckJobDoneWithDebug just returned true for one
     //   scoreboard; cleanup is about to run. Bounds worker compute + SBW poll gap.
+    // StampStart   — JobIssuer thread 0 finished the pre-stamp phase (plan/decode/
+    //   validate per stage) and is about to enter the parallel stamp loop. Splits
+    //   Issue->StampComplete into pre-stamp planning vs. actual enqueue work.
     StampComplete,
     SbwDetect,
+    StampStart,
 };
 
 struct IssueTraceRecord {

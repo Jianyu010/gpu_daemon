@@ -275,8 +275,10 @@ def analyze(records, *, total_wall_seconds: float, prompt_tokens: int):
     print()
     print("Cross-event gaps (per PC step / per stage):")
     gaps = [
-        ("Issue", "StampComplete",
-         "JobIssuer serial claim + operand resolve + stamp loop"),
+        ("Issue", "StampStart",
+         "pre-stamp phase (plan/decode/validate per stage)"),
+        ("StampStart", "StampComplete",
+         "parallel stamp loop (try_enqueue / try_enqueue_waiting per stage)"),
         ("StampComplete", "SbwDetect",
          "worker compute + SBW poll latency (per step end -> first detection)"),
         ("SbwDetect", "ParkPublish",
