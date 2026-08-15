@@ -101,7 +101,7 @@ Capture all ten Transformers references. This is a CUDA process and must use
 ```bash
 gpu run --gpus 2 --wait 60m --timeout 90m \
   --note "issue121 Qwen27B Transformers FP32 prefill" -- bash -lc '
-issue121_checkpoint=/data/models/hub/models--Qwen--Qwen3.6-27B/snapshots/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9
+issue121_checkpoint=/data/models/models--Qwen--Qwen3.6-27B/snapshots/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9
 cd "$HOME/software/gpu_daemon_issue121_prefill"
 PYTHONPATH=python:. python3 \
   tests/tools/qwen36_real_weights/qwen36_prefill_reference.py \
@@ -116,7 +116,7 @@ once and reused across all requests:
 ```bash
 gpu run --gpus 1 --wait 60m --timeout 120m \
   --note "issue121 Qwen27B TAPID mixed-dtype prefill" -- bash -lc '
-issue121_checkpoint=/data/models/hub/models--Qwen--Qwen3.6-27B/snapshots/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9
+issue121_checkpoint=/data/models/models--Qwen--Qwen3.6-27B/snapshots/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9
 cd "$HOME/software/gpu_daemon_issue121_prefill"
 TAPID_PY_LIB="$PWD/build/libtapid_py.so" PYTHONPATH=python:. python3 \
   tests/tools/qwen36_real_weights/qwen36_prefill_tapid.py \

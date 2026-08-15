@@ -2,12 +2,38 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[2]
+
+
+def test_repo_tests_package_wins_over_installed_shadow(tmp_path):
+    shadow = tmp_path / "tests"
+    shadow.mkdir()
+    (shadow / "__init__.py").write_text("SHADOW = True\n", encoding="utf-8")
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = os.pathsep.join((str(REPO_ROOT), str(tmp_path)))
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import tests.tools.qwen36_real_weights.prefill_common as m; print(m.MODEL_ID)",
+        ],
+        cwd=REPO_ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "Qwen/Qwen3.6-27B"
 REPO_ROOT = HERE.parents[2]
 PROMPTS_PATH = HERE / "prompts.json"
 FINAL_NORM_SOURCE = REPO_ROOT / "tests/qwen27b_sops/final_norm_sop.cu"
