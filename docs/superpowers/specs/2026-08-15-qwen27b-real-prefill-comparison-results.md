@@ -103,3 +103,38 @@ $HOME/software/gpu_daemon_issue121_prefill/golden/real/issue121-prefill/
 The reference prompt-0 artifact additionally contains selected decoder depth
 boundaries used for localization. Earlier deliberately incorrect diagnostic
 directories remain separate and are not inputs to `comparison.json`.
+
+## Warm steady-state latency follow-up
+
+The original per-prompt TAPID timer did not include checkpoint reading, host
+weight preparation, session startup, or weight upload. It started immediately
+before `submit` and ended after the blocking `fetch`, CPU tensor construction,
+and artifact write. Prompts 1–9 already shared one session and one weight bind.
+
+A follow-up benchmark narrowed the timed TAPID region to `submit` through the
+blocking `fetch`, with no tensor construction or artifact write. It used one
+unmeasured warmup followed by multiple requests in the same Python process,
+session, weight binding, and 129-step pipeline. Transformers similarly used one
+warmup, then synchronized all participating GPUs immediately before and after
+each decoder forward.
+
+On GPU 0, which is local to NUMA node 0, TAPID took `124.614 s` for warmup and
+`128.355 s` / `129.412 s` for warmed 4-token / 5-token requests. Weight
+preparation (`43.601 s`), session open (`0.981 s`), weight binding (`14.796 s`),
+and launch/program setup (`0.321 s`) were outside those request timings.
+`submit` itself took about `0.075 ms`; almost all request time was spent waiting
+for `fetch` to observe completion of the full pipeline.
+
+Transformers loaded the FP32-widened model across two L20X GPUs in `19.755 s`.
+Its first 4-token warmup took `0.645 s`; warmed 4-, 5-, 7-, and 6-token forwards
+took `0.2379 s`, `0.2366 s`, `0.2451 s`, and `0.2367 s`, respectively (mean
+`0.2391 s`). Against the two warmed GPU-0 TAPID requests, this is approximately
+a 543x latency difference. This small-sequence experiment is a latency check,
+not a throughput benchmark.
+
+TAPID was sensitive to NUMA placement. An unbound run on GPU 7 (NUMA node 1)
+measured `204.96–208.20 s` after warmup. Repeating on GPU 7 with both CPU and
+memory bound to NUMA node 1 reduced a warmed 4-token request to `142.278 s`.
+The production benchmark command should therefore bind host CPU and memory to
+the NUMA node local to the selected GPU; otherwise cross-run latency is not
+comparable.
