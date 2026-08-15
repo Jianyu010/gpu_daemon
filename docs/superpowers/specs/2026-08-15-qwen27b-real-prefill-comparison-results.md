@@ -23,7 +23,7 @@ was not modified; the experiment used
 
 ## Real-model contract findings
 
-The initial run exposed two assumptions that synthetic tests had not covered:
+The initial run exposed three assumptions that synthetic tests had not covered:
 
 1. Ordinary Qwen3.6 RMSNorm checkpoint parameters are zero-centered.
    Transformers multiplies by `1 + weight`, while the TAPID WorkerOP accepts a
@@ -32,7 +32,7 @@ The initial run exposed two assumptions that synthetic tests had not covered:
    direct scale and is not transformed.
 2. Full-attention `q_proj` stores per-head `[q_head, gate_head]` rows. The
    adapter now deinterleaves them into TAPID's `[all_q, all_gate]` layout.
-   Transformers applies `attention * sigmoid(gate)`; the earlier TAPID
+3. Transformers applies `attention * sigmoid(gate)`; the earlier TAPID
    synthetic contract used SiLU, so the FA WorkerOP and goldens were corrected
    to sigmoid.
 
@@ -72,9 +72,24 @@ Aggregate results across the ten prompts:
 
 The report's `rel_rms > 1e-3` diagnostic trigger fires for all ten prompts. It
 was deliberately defined as a localization trigger, not a pass/fail threshold.
-After correcting the two real-model contract mismatches, the remaining error is
+After correcting the three real-model contract mismatches, the remaining error is
 stable across prompts at roughly 0.26%–0.39% relative RMS and is consistent
 with BF16 weight storage plus FP32 activation and differing accumulation order.
+
+## Verification
+
+- The local Python suite, excluding the pre-existing environment-dependent
+  `test_gdn_scan_capture_is_reproducible`, passed with `127 passed`, `7 skipped`,
+  and `1 deselected`. The issue-specific suite passed `23/23`.
+- The SDK boundary lint passed. Its local NVCC self-containment portion was
+  skipped because NVCC is not installed on the Mac host.
+- On `gpu_node`, an incremental `sm_89` build of `qwen27b-kernel-test`,
+  `sop-gate-test`, and `tapid-pyshim` exited successfully.
+- Both CUDA gates ran through a one-GPU `gpu run` reservation: the Qwen kernel
+  gate passed `14/14`, and the registered-SOP gate passed `7/7`.
+- Regenerating the packed `fa_full_attn` golden was required after the sigmoid
+  correction. Its local and remote SHA-256 is
+  `79ea4c3fe6ba409491071211880f12abd8dcc23aa4102df3b374d0d94776cb67`.
 
 ## Artifacts on `gpu_node`
 
