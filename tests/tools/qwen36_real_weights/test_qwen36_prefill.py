@@ -173,12 +173,22 @@ def test_diagnostic_prefix_pipeline_stops_after_requested_node():
     common = _common()
     mixer = common.production_prefix_pipeline(_FakeAbi(), steps=1)
     layer = common.production_prefix_pipeline(_FakeAbi(), steps=2)
+    first_group = common.production_prefix_pipeline(_FakeAbi(), steps=8)
+    decoder = common.production_prefix_pipeline(_FakeAbi(), steps=128)
     assert mixer._n_steps == 1
     assert mixer.names == ["qwen27b_gdn"]
     assert mixer.layer_indices == [0]
     assert layer._n_steps == 2
     assert layer.names == ["qwen27b_gdn", "qwen27b_mlp"]
     assert layer.layer_indices == [0, 0]
+    assert first_group._n_steps == 8
+    assert first_group.names[-2:] == ["qwen27b_fa", "qwen27b_mlp"]
+    assert decoder._n_steps == 128
+    assert decoder._n_steps == 128
+    assert len(decoder._sections) == 2
+    assert decoder._sections[0][-3:] == (15, 4, 0)
+    assert decoder._sections[1][0] == "flat"
+    assert decoder.names[-2:] == ["qwen27b_fa", "qwen27b_mlp"]
 
 
 def test_artifact_round_trip_rejects_shape_mismatch(tmp_path):

@@ -178,15 +178,38 @@ def production_pipeline(abi, *, include_final_norm: bool = True):
 
 
 def production_prefix_pipeline(abi, *, steps: int):
-    """Build the layer-zero diagnostic prefix (mixer, then optional MLP)."""
+    """Build a folded diagnostic prefix of the 128 decoder nodes."""
 
-    from tapid.bench.pipeline import Node, Pipeline
+    from tapid.bench.pipeline import Node, Pipeline, Repeat
 
-    if steps not in (1, 2):
-        raise ValueError("diagnostic prefix steps must be 1 or 2")
-    nodes = [Node("qwen27b_gdn", 0)]
-    if steps == 2:
-        nodes.append(Node("qwen27b_mlp", 0))
+    if not 1 <= steps <= 128:
+        raise ValueError("diagnostic prefix steps must be in [1, 128]")
+    group = (
+        Node("qwen27b_gdn", 0, delta=0),
+        Node("qwen27b_mlp", 0, delta=0),
+        Node("qwen27b_gdn", 0, delta=1),
+        Node("qwen27b_mlp", 0, delta=1),
+        Node("qwen27b_gdn", 0, delta=2),
+        Node("qwen27b_mlp", 0, delta=2),
+        Node("qwen27b_fa", 0, delta=3),
+        Node("qwen27b_mlp", 0, delta=3),
+    )
+    complete_layers, mixer_tail = divmod(steps, 2)
+    complete_groups, layer_tail = divmod(complete_layers, 4)
+    if complete_groups and layer_tail == 0 and mixer_tail == 0:
+        complete_groups -= 1
+        layer_tail = 4
+    nodes = []
+    if complete_groups:
+        nodes.append(Repeat(group, count=complete_groups, stride=4, base=0))
+    first_tail_layer = complete_groups * 4
+    for layer in range(first_tail_layer, first_tail_layer + layer_tail):
+        mixer = "qwen27b_fa" if is_full_attention_layer(layer) else "qwen27b_gdn"
+        nodes.extend((Node(mixer, layer), Node("qwen27b_mlp", layer)))
+    if mixer_tail:
+        layer = complete_layers
+        mixer = "qwen27b_fa" if is_full_attention_layer(layer) else "qwen27b_gdn"
+        nodes.append(Node(mixer, layer))
     return Pipeline(nodes, abi)
 
 

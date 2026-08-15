@@ -420,8 +420,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--prefix-steps",
         type=int,
-        choices=(1, 2),
-        help="diagnostic: stop after layer-0 GDN (1) or layer-0 MLP (2)",
+        help="diagnostic: stop after N decoder nodes, where N is in [1, 128]",
     )
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--lib", type=Path)
@@ -429,6 +428,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.timeout_ms <= 0:
         parser.error("--timeout-ms must be positive")
+    if args.prefix_steps is not None and not 1 <= args.prefix_steps <= 128:
+        parser.error("--prefix-steps must be in [1, 128]")
     return args
 
 
