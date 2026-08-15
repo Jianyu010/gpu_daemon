@@ -61,13 +61,13 @@ def test_prompt_file_has_ten_independent_nonempty_prompts():
 
 def test_gdn_tensor_names_and_layout_concatenation_order():
     qkv = torch.tensor([[1, 2], [3, 4]], dtype=torch.bfloat16)
-    z = torch.tensor([[5], [6]], dtype=torch.bfloat16)
-    b = torch.tensor([[7], [8]], dtype=torch.bfloat16)
-    a = torch.tensor([[9], [10]], dtype=torch.bfloat16)
+    z = torch.tensor([[5, 6]], dtype=torch.bfloat16)
+    b = torch.tensor([[7, 8]], dtype=torch.bfloat16)
+    a = torch.tensor([[9, 10]], dtype=torch.bfloat16)
     conv = torch.arange(8, dtype=torch.bfloat16).reshape(2, 1, 4)
     laid_out = layout_gdn_projections(qkv, z, b, a, conv)
     assert laid_out["qkvz"].float().tolist() == [[1, 3, 5], [2, 4, 6]]
-    assert laid_out["ba"].float().tolist() == [[7, 8, 9, 10]]
+    assert laid_out["ba"].float().tolist() == [[7, 9], [8, 10]]
     assert laid_out["conv"].float().tolist() == [[0, 1, 2, 3], [4, 5, 6, 7]]
     assert all(tensor.is_contiguous() for tensor in laid_out.values())
 

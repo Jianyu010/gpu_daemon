@@ -2,3 +2,5 @@ huggingface_hub>=0.34
 numpy>=1.24
 safetensors>=0.5
 torch>=2.4
+transformers>=5.14,<6
+accelerate>=1.12

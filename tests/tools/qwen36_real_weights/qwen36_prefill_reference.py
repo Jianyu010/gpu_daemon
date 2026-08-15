@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Capture Qwen3.6-27B embedding and pre-LM-head matrices with Transformers."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import platform
+import sys
+import time
+from pathlib import Path
+
+from tests.tools.qwen36_real_weights import prefill_common as common
+
+
+DEFAULT_PROMPTS = Path(__file__).with_name("prompts.json")
+MANIFEST_SCHEMA = "tapid.qwen36.prefill.reference_manifest.v1"
+
+
+def resolve_text_decoder(model):
+    """Resolve the text stack without pinning one Transformers wrapper layout."""
+
+    candidates = (
+        "model.language_model",
+        "language_model.model",
+        "model",
+        "language_model",
+    )
+    for path in candidates:
+        try:
+            module = model.get_submodule(path)
+        except AttributeError:
+            continue
+        if all(hasattr(module, name) for name in ("embed_tokens", "layers", "norm")):
+            return module
+    children = sorted(name for name, _ in model.named_children())
+    raise LookupError(
+        f"could not resolve Qwen text decoder from {candidates}; "
+        f"top-level children: {children}"
+    )
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _matrix(value, name: str, tokens: int):
+    import torch
+
+    if isinstance(value, (tuple, list)):
+        value = value[0]
+    if value.ndim == 3 and value.shape[0] == 1:
+        value = value[0]
+    result = value.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    if tuple(result.shape) != (tokens, common.HIDDEN):
+        raise ValueError(
+            f"{name} has shape {tuple(result.shape)}, expected "
+            f"({tokens}, {common.HIDDEN})"
+        )
+    if not bool(torch.isfinite(result).all()):
+        raise ValueError(f"{name} contains non-finite values")
+    return result
+
+
+def _existing_manifest(path: Path, expected: dict) -> dict:
+    if not path.exists():
+        return {**expected, "prompts": {}}
+    current = json.loads(path.read_text(encoding="utf-8"))
+    for key, value in expected.items():
+        if current.get(key) != value:
+            raise ValueError(
+                f"existing reference manifest {key}={current.get(key)!r}, "
+                f"expected {value!r}"
+            )
+    if not isinstance(current.get("prompts"), dict):
+        raise ValueError("existing reference manifest has no prompts object")
+    return current
+
+
+def run(args) -> dict:
+    import torch
+    import transformers
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    checkpoint = args.checkpoint.resolve()
+    index_path = checkpoint / "model.safetensors.index.json"
+    if not index_path.is_file():
+        raise FileNotFoundError(f"checkpoint index is missing: {index_path}")
+    prompts = common.load_prompts(args.prompts)
+    selected = common.parse_prompt_indices(args.prompt_indices, len(prompts))
+    prompt_hash = common.prompts_sha256(prompts)
+    index_hash = _sha256(index_path)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+
+    expected_manifest = {
+        "schema": MANIFEST_SCHEMA,
+        "model_id": common.MODEL_ID,
+        "revision": common.REVISION,
+        "checkpoint": str(checkpoint),
+        "index_sha256": index_hash,
+        "prompts_sha256": prompt_hash,
+        "weights_dtype": "float32_exact_widening_of_bf16_checkpoint",
+        "activation_dtype": "float32",
+        "output_boundary": "final_rmsnorm_before_lm_head",
+    }
+    manifest_path = args.output_dir / "manifest.json"
+    manifest = _existing_manifest(manifest_path, expected_manifest)
+
+    load_started = time.monotonic()
+    tokenizer = AutoTokenizer.from_pretrained(
+        checkpoint, local_files_only=True, trust_remote_code=False
+    )
+    model = AutoModelForCausalLM.from_pretrained(
+        checkpoint,
+        dtype=torch.float32,
+        device_map="balanced",
+        attn_implementation="eager",
+        low_cpu_mem_usage=True,
+        local_files_only=True,
+        trust_remote_code=False,
+    )
+    model.eval()
+    text_decoder = resolve_text_decoder(model)
+    if len(text_decoder.layers) != common.NUM_LAYERS:
+        raise ValueError(
+            f"text decoder has {len(text_decoder.layers)} layers, "
+            f"expected {common.NUM_LAYERS}"
+        )
+
+    captured = {}
+
+    def embedding_hook(_module, _inputs, output):
+        captured["embedding"] = output
+
+    def final_layer_hook(_module, _inputs, output):
+        captured["decoder_output"] = output
+
+    handles = [
+        text_decoder.embed_tokens.register_forward_hook(embedding_hook),
+        text_decoder.layers[-1].register_forward_hook(final_layer_hook),
+    ]
+    load_seconds = time.monotonic() - load_started
+    try:
+        for index in selected:
+            captured.clear()
+            prompt = prompts[index]
+            encoded = tokenizer(
+                prompt,
+                add_special_tokens=True,
+                padding=False,
+                return_tensors="pt",
+            )
+            input_ids = encoded["input_ids"]
+            tokens = int(input_ids.shape[1])
+            embedding_device = text_decoder.embed_tokens.weight.device
+            request_started = time.monotonic()
+            with torch.inference_mode():
+                output = text_decoder(
+                    input_ids=input_ids.to(embedding_device),
+                    use_cache=False,
+                    return_dict=True,
+                )
+            if "embedding" not in captured or "decoder_output" not in captured:
+                raise RuntimeError("reference hooks did not observe both matrix boundaries")
+            final_value = (
+                output.last_hidden_state
+                if hasattr(output, "last_hidden_state") else output[0]
+            )
+            tensors = {
+                "input_ids": input_ids.to(device="cpu", dtype=torch.int64).contiguous(),
+                "embedding": _matrix(captured["embedding"], "embedding", tokens),
+                "decoder_output": _matrix(
+                    captured["decoder_output"], "decoder_output", tokens
+                ),
+                "lm_head_input": _matrix(final_value, "lm_head_input", tokens),
+            }
+            artifact_name = f"prompt-{index:02d}.safetensors"
+            common.save_tensor_artifact(
+                args.output_dir / artifact_name,
+                tensors,
+                schema=common.REFERENCE_ARTIFACT_SCHEMA,
+            )
+            token_ids = input_ids[0].tolist()
+            manifest["prompts"][str(index)] = {
+                "artifact": artifact_name,
+                "prompt": prompt,
+                "token_count": tokens,
+                "input_ids": token_ids,
+                "tokens": tokenizer.convert_ids_to_tokens(token_ids),
+                "shape": [tokens, common.HIDDEN],
+                "elapsed_seconds": time.monotonic() - request_started,
+            }
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
+                + "\n",
+                encoding="utf-8",
+            )
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    manifest.update({
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "transformers": transformers.__version__,
+        "cuda": torch.version.cuda,
+        "gpus": [
+            torch.cuda.get_device_name(device)
+            for device in range(torch.cuda.device_count())
+        ],
+        "hf_device_map": {
+            key: str(value) for key, value in getattr(model, "hf_device_map", {}).items()
+        },
+        "model_load_seconds": load_seconds,
+    })
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--prompts", type=Path, default=DEFAULT_PROMPTS)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--prompt-indices",
+        help="comma-separated prompt indices; default captures all ten",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    try:
+        manifest = run(parse_args(argv))
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
