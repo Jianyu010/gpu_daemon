@@ -167,6 +167,19 @@ def production_pipeline(abi, *, include_final_norm: bool = True):
     return Pipeline(nodes, abi)
 
 
+def production_prefix_pipeline(abi, *, steps: int):
+    """Build the layer-zero diagnostic prefix (mixer, then optional MLP)."""
+
+    from tapid.bench.pipeline import Node, Pipeline
+
+    if steps not in (1, 2):
+        raise ValueError("diagnostic prefix steps must be 1 or 2")
+    nodes = [Node("qwen27b_gdn", 0)]
+    if steps == 2:
+        nodes.append(Node("qwen27b_mlp", 0))
+    return Pipeline(nodes, abi)
+
+
 def save_tensor_artifact(path, tensors: dict[str, object], *, schema: str = REFERENCE_ARTIFACT_SCHEMA):
     """Save CPU contiguous tensors with a required artifact schema tag."""
 
@@ -205,17 +218,28 @@ def load_reference_artifact(path, *, expected_tokens: int) -> dict[str, object]:
 
     tensors = _load_schema_artifact(path, REFERENCE_ARTIFACT_SCHEMA)
     required = {"input_ids", "embedding", "decoder_output", "lm_head_input"}
-    if set(tensors) != required:
+    if not required.issubset(tensors):
         raise ValueError(
-            f"reference artifact keys {sorted(tensors)}, expected {sorted(required)}"
+            f"reference artifact keys {sorted(tensors)}, missing "
+            f"{sorted(required - set(tensors))}"
         )
+    import re
+
+    extras = set(tensors) - required
+    invalid = [
+        name for name in extras
+        if re.fullmatch(r"layer_(?:[0-5][0-9]|6[0-3])_(?:mixer_)?output", name)
+        is None
+    ]
+    if invalid:
+        raise ValueError(f"unexpected reference artifact keys: {sorted(invalid)}")
     ids = tensors["input_ids"]
     if ids.dtype != torch.int64 or tuple(ids.shape) != (1, expected_tokens):
         raise ValueError(
             f"input_ids token shape/dtype {tuple(ids.shape)}/{ids.dtype}, "
             f"expected (1, {expected_tokens})/int64"
         )
-    for name in ("embedding", "decoder_output", "lm_head_input"):
+    for name in sorted(set(tensors) - {"input_ids"}):
         tensor = tensors[name]
         if tensor.dtype != torch.float32 or tuple(tensor.shape) != (
             expected_tokens,

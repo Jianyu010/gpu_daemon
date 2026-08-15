@@ -132,6 +132,10 @@ def run(args) -> dict:
             f"expected {common.NUM_LAYERS}"
         )
 
+    capture_layers = (
+        common.parse_prompt_indices(args.capture_layers, common.NUM_LAYERS)
+        if args.capture_layers else []
+    )
     captured = {}
 
     def embedding_hook(_module, _inputs, output):
@@ -144,6 +148,25 @@ def run(args) -> dict:
         text_decoder.embed_tokens.register_forward_hook(embedding_hook),
         text_decoder.layers[-1].register_forward_hook(final_layer_hook),
     ]
+    for layer_index in capture_layers:
+        layer = text_decoder.layers[layer_index]
+        if not hasattr(layer, "post_attention_layernorm"):
+            raise AttributeError(
+                f"layer {layer_index} has no post_attention_layernorm boundary"
+            )
+
+        def mixer_boundary_hook(_module, inputs, index=layer_index):
+            captured[f"layer_{index:02d}_mixer_output"] = inputs[0]
+
+        def layer_output_hook(_module, _inputs, output, index=layer_index):
+            captured[f"layer_{index:02d}_output"] = output
+
+        handles.extend((
+            layer.post_attention_layernorm.register_forward_pre_hook(
+                mixer_boundary_hook
+            ),
+            layer.register_forward_hook(layer_output_hook),
+        ))
     load_seconds = time.monotonic() - load_started
     try:
         for index in selected:
@@ -179,6 +202,12 @@ def run(args) -> dict:
                 ),
                 "lm_head_input": _matrix(final_value, "lm_head_input", tokens),
             }
+            for layer_index in capture_layers:
+                for suffix in ("mixer_output", "output"):
+                    key = f"layer_{layer_index:02d}_{suffix}"
+                    if key not in captured:
+                        raise RuntimeError(f"reference hook did not observe {key}")
+                    tensors[key] = _matrix(captured[key], key, tokens)
             artifact_name = f"prompt-{index:02d}.safetensors"
             common.save_tensor_artifact(
                 args.output_dir / artifact_name,
@@ -233,6 +262,10 @@ def parse_args(argv=None):
     parser.add_argument(
         "--prompt-indices",
         help="comma-separated prompt indices; default captures all ten",
+    )
+    parser.add_argument(
+        "--capture-layers",
+        help="optional comma-separated decoder layers for diagnostic boundaries",
     )
     return parser.parse_args(argv)
 

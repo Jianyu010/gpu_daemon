@@ -294,15 +294,19 @@ def run(args) -> dict:
     weight_prepare_seconds = time.monotonic() - load_started
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    output_boundary = (
+        f"prefix_{args.prefix_steps}" if args.prefix_steps else args.boundary
+    )
     expected_manifest = {
         "schema": MANIFEST_SCHEMA,
         **expected_provenance,
         "checkpoint": str(checkpoint),
         "weight_storage_dtype": "bfloat16",
         "activation_dtype": "float32",
-        "boundary": args.boundary,
+        "boundary": output_boundary,
         "final_norm_alias": (
-            "layer=63,role=GdnNormScale" if args.boundary == "final" else None
+            "layer=63,role=GdnNormScale"
+            if output_boundary == "final" else None
         ),
         "weight_binding_count": len(weights),
     }
@@ -318,8 +322,11 @@ def run(args) -> dict:
         bind_seconds = time.monotonic() - bind_started
         session.launch()
         time.sleep(0.3)
-        pipeline = common.production_pipeline(
-            abi, include_final_norm=args.boundary == "final"
+        pipeline = (
+            common.production_prefix_pipeline(abi, steps=args.prefix_steps)
+            if args.prefix_steps else common.production_pipeline(
+                abi, include_final_norm=args.boundary == "final"
+            )
         )
         session.set_program(pipeline.payload(), timeout_ms=args.timeout_ms)
         for prompt_index in selected:
@@ -399,6 +406,12 @@ def parse_args(argv=None):
     )
     parser.add_argument("--prompt-indices")
     parser.add_argument("--boundary", choices=("final", "decoder"), default="final")
+    parser.add_argument(
+        "--prefix-steps",
+        type=int,
+        choices=(1, 2),
+        help="diagnostic: stop after layer-0 GDN (1) or layer-0 MLP (2)",
+    )
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--lib", type=Path)
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)

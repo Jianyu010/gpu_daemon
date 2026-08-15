@@ -34,7 +34,8 @@ def test_repo_tests_package_wins_over_installed_shadow(tmp_path):
     )
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "Qwen/Qwen3.6-27B"
-REPO_ROOT = HERE.parents[2]
+
+
 PROMPTS_PATH = HERE / "prompts.json"
 FINAL_NORM_SOURCE = REPO_ROOT / "tests/qwen27b_sops/final_norm_sop.cu"
 
@@ -158,6 +159,18 @@ def test_production_pipeline_has_129_steps_and_three_sections():
     assert pipeline.names[-1] == "qwen27b_final_norm"
 
 
+def test_diagnostic_prefix_pipeline_stops_after_requested_node():
+    common = _common()
+    mixer = common.production_prefix_pipeline(_FakeAbi(), steps=1)
+    layer = common.production_prefix_pipeline(_FakeAbi(), steps=2)
+    assert mixer._n_steps == 1
+    assert mixer.names == ["qwen27b_gdn"]
+    assert mixer.layer_indices == [0]
+    assert layer._n_steps == 2
+    assert layer.names == ["qwen27b_gdn", "qwen27b_mlp"]
+    assert layer.layer_indices == [0, 0]
+
+
 def test_artifact_round_trip_rejects_shape_mismatch(tmp_path):
     torch = pytest.importorskip("torch")
     common = _common()
@@ -168,6 +181,12 @@ def test_artifact_round_trip_rejects_shape_mismatch(tmp_path):
         "decoder_output": torch.ones((2, common.HIDDEN), dtype=torch.float32),
         "lm_head_input": torch.full(
             (2, common.HIDDEN), 2.0, dtype=torch.float32
+        ),
+        "layer_00_mixer_output": torch.full(
+            (2, common.HIDDEN), 3.0, dtype=torch.float32
+        ),
+        "layer_00_output": torch.full(
+            (2, common.HIDDEN), 4.0, dtype=torch.float32
         ),
     }
     common.save_tensor_artifact(path, tensors)
