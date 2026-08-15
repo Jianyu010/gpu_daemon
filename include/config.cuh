@@ -25,12 +25,21 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // --- Worker / Thread layout ---
 static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
-static constexpr int WORKER_BLOCK_X = 16;
+// Issue #122: widened COL_DIM_PER_BLOCK 128→256 by reshaping the block from
+// 16×16 to 32×8. Per-thread work stays 8×8 (GateUpSwiGLU has two acc[8][8]
+// accumulators = 128 floats; doubling per-thread to 8×16 = 256 floats would
+// exceed the 255-register limit). Tile shape goes 128×128 → 64×256: same area
+// (16384 elements), but col tiles per GEMM stage halve (e.g. MLP stage 1
+// 17408 cols: 136 tiles → 68 tiles; GDN stage 1 16480 cols: 129 → 65).
+// Fewer tiles = fewer JobIssuer stamps + fewer SBW promotions, directly
+// attacking the stage-inter-serialization that dominates worker+SBW time.
+// Row tile 128→64 has no effect on 4-token single-batch prefill (ceil(4/64)=1).
+static constexpr int WORKER_BLOCK_X = 32;
 static constexpr int WORKER_BLOCK_Y = N_THREADS_PER_WORKER / WORKER_BLOCK_X;
 static_assert(WORKER_BLOCK_X * WORKER_BLOCK_Y == N_THREADS_PER_WORKER,
               "worker CTA shape must cover N_THREADS_PER_WORKER exactly");
-static const size_t ROW_DIM_PER_BLOCK    = 128;
-static const size_t COL_DIM_PER_BLOCK    = 128;
+static const size_t ROW_DIM_PER_BLOCK    = 64;
+static const size_t COL_DIM_PER_BLOCK    = 256;
 static const size_t ROW_DIM_PER_THREAD   = 8;
 static const size_t COL_DIM_PER_THREAD   = 8;
 
