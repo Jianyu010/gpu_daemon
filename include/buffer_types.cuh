@@ -210,9 +210,12 @@ struct Step {
     uint16_t   layer_idx;   // weight binding (WeightRef.layer_idx); ≤65535 layers
     uint32_t   next_pc;     // successor index; default pc+1; non-linear branches allowed
     uint8_t    flags;       // STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; rest reserved
-    uint8_t    _rsvd[3];    // explicit pad → no implicit padding; documents the 12-byte ABI
+    // Direction 1 (#111): per-step layer offset inside a REPEAT body so a multi-layer
+    // fold unit spans distinct layer_idx. Unroll stamps base + r*stride + layer_delta.
+    uint8_t    layer_delta;
+    uint8_t    _rsvd[2];    // explicit pad → no implicit padding; documents the 12-byte ABI
 };
-// node_kind(2)+layer_idx(2)+next_pc(4)+flags(1)+pad(3) = 12. BlockClass is uint16_t (NOT 1B);
+// node_kind(2)+layer_idx(2)+next_pc(4)+flags(1)+layer_delta(1)+pad(2) = 12. BlockClass is uint16_t (NOT 1B);
 // do not #pragma pack — packing to 9 would misalign next_pc (bad for GPU loads). DESIGN_step2 §4.
 static_assert(sizeof(Step) == 12, "Step is the fixed pc-program ABI (12 bytes)");
 
@@ -569,8 +572,8 @@ struct ProgramSection {
     uint32_t count;          // RepeatBlock: number of repeats (FlatTail: 1)
     Step     steps[MAX_SECTION_STEPS];
 };
-// header 1+1+2+2+2+4 = 12 (Step is align-4) + 7·12 = 96 bytes/section.
-static_assert(sizeof(ProgramSection) == 96, "ProgramSection ABI (12 header + 7·12 steps)");
+// header 1+1+2+2+2+4 = 12 (Step is align-4) + 8·12 = 108 bytes/section.
+static_assert(sizeof(ProgramSection) == 108, "ProgramSection ABI (12 header + 8·12 steps)");
 
 struct SetProgramPayload {
     uint32_t       entry_pc;
@@ -578,8 +581,8 @@ struct SetProgramPayload {
     uint8_t        _pad[3];
     ProgramSection sections[MAX_PROGRAM_SECTIONS];
 };
-static_assert(sizeof(SetProgramPayload) == 8 + (int)MAX_PROGRAM_SECTIONS * 96,
-              "SetProgramPayload = 8 header + MAX_PROGRAM_SECTIONS·96");
+static_assert(sizeof(SetProgramPayload) == 8 + (int)MAX_PROGRAM_SECTIONS * 108,
+              "SetProgramPayload = 8 header + MAX_PROGRAM_SECTIONS·108");
 static_assert(sizeof(SetProgramPayload) <= CMD_PAYLOAD_BYTES,
               "SET_PROGRAM payload must fit in HostCommand payload");
 

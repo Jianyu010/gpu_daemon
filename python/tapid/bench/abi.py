@@ -86,7 +86,8 @@ class Step(ctypes.Structure):
         ("layer_idx", ctypes.c_uint16),
         ("next_pc", ctypes.c_uint32),
         ("flags", ctypes.c_uint8),
-        ("_rsvd", ctypes.c_uint8 * 3),
+        ("layer_delta", ctypes.c_uint8),   # Direction 1 (#111): per-step offset within a REPEAT body
+        ("_rsvd", ctypes.c_uint8 * 2),
     ]
 
 

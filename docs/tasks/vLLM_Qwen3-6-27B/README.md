@@ -43,6 +43,14 @@ past it:
 - This continuation adds the next acceptance gate as eight SOP steps:
   `3 x (GDN -> MLP) -> 1 x (FullAttention -> MLP)`, with an independent final
   output oracle and separate DenseWeight bindings for layers 0 through 3.
+- The full 64-layer gate folds that same cadence into ONE REPEAT section.
+  Direction 1 (issue #111) adds a per-step `layer_delta` to `Step` so an 8-step
+  body `[GDN, MLP, GDN, MLP, GDN, MLP, FA, MLP]` with delta `{0,0,1,1,2,2,3,3}`,
+  `count=16`, `stride=4` unrolls to all 128 steps with distinct `layer_idx` 0..63.
+  That required `MAX_SECTION_STEPS` 7->8 and `CMD_PAYLOAD_BYTES` 328->336 in
+  `include/config.cuh`. The case is `python/tapid/bench/cases/qwen27b_sixty_four_layer.py`
+  (15 folded groups + an explicit flat tail so the terminal lands on layer 63's
+  MLP); its test is `python/tests/test_qwen27b_sixty_four_layer_case.py`.
 
 This is still reduced-width FP32 prefill validation. Production 5120/17408
 widths, checkpoint loading, BF16, decode/KV cache, multi-GPU, and vLLM serving
