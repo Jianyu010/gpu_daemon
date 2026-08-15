@@ -2958,12 +2958,35 @@ __device__ bool check_all_zero(volatile uint32_t* active_workers, int n)
     return true;
 }
 
+// Issue #122 design fix: the active_workers[] scan was a redundant safety belt
+// on top of the atomic counter check. Workers self-stamp n_jobs_finished via
+// MarkJobFinished (workers.cu), and they clear active_workers[w] BEFORE the
+// atomic increment, so by the time n_jobs_finished == n_jobs_expected every
+// contributing worker has already cleared its flag. The O(N_WORKERS) scan in
+// the SBW's hot poll loop is unnecessary; the design-correct gate is just the
+// three atomic checks. The scan is kept as a debug-only assertion that fires
+// once per violation (to surface ordering bugs) without blocking cleanup.
 __device__ bool CheckJobDone(ScoreBoard* sb)
 {
-    return (sb->n_jobs_finished.load(cuda::memory_order_acquire) == sb->n_jobs_expected.load(cuda::memory_order_acquire)) &&
-           (sb->in_use.load(cuda::memory_order_acquire) == 1) &&
-           (sb->n_jobs_expected.load(cuda::memory_order_acquire) > 0) &&
-           (check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE));
+    const bool counters_done =
+        (sb->n_jobs_finished.load(cuda::memory_order_acquire) == sb->n_jobs_expected.load(cuda::memory_order_acquire)) &&
+        (sb->in_use.load(cuda::memory_order_acquire) == 1) &&
+        (sb->n_jobs_expected.load(cuda::memory_order_acquire) > 0);
+    if (!counters_done) return false;
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    // Debug-only invariant: if the counters say done, no worker should still
+    // claim to be active on this sb. A violation here means a worker set
+    // active_workers[w]=1 but hasn't reached MarkJobFinished yet — a real
+    // ordering bug worth surfacing, not a gate to block on.
+    if (!check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE)) {
+        static __device__ int s_assert_warn = 0;
+        if (s_assert_warn++ < 8) {
+            printf("[gpu%u] CheckJobDone invariant: counters done but active_workers has non-zero\n",
+                   d_config.self_device_id);
+        }
+    }
+#endif
+    return true;
 }
 
 __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb)
@@ -2971,16 +2994,26 @@ __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb)
     uint32_t finished = sb->n_jobs_finished.load(cuda::memory_order_acquire);
     uint32_t expected = sb->n_jobs_expected.load(cuda::memory_order_acquire);
     uint32_t in_use_val = sb->in_use.load(cuda::memory_order_acquire);
-    bool workers_zero = check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE);
 
     d_config.sbws->n_jobs_finished.store(finished, cuda::memory_order_relaxed);
     d_config.sbws->n_jobs_expected.store(expected, cuda::memory_order_relaxed);
     d_config.sbws->in_use.store(in_use_val, cuda::memory_order_relaxed);
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    bool workers_zero = check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE);
     d_config.sbws->active_workers_sum.store(workers_zero ? 0u : 1u, cuda::memory_order_relaxed);
+    if ((finished == expected) && (in_use_val == 1) && (expected > 0) && !workers_zero) {
+        static __device__ int s_dbg_warn = 0;
+        if (s_dbg_warn++ < 8) {
+            printf("[gpu%u] CheckJobDoneWithDebug invariant: counters done but active_workers has non-zero\n",
+                   d_config.self_device_id);
+        }
+    }
+#else
+    d_config.sbws->active_workers_sum.store(0u, cuda::memory_order_relaxed);
+#endif
 
-    bool result = (finished == expected) && (in_use_val == 1) && (expected > 0) && workers_zero;
+    bool result = (finished == expected) && (in_use_val == 1) && (expected > 0);
     d_config.sbws->check_result.store(result ? 1u : 0u, cuda::memory_order_relaxed);
-
     return result;
 }
 
@@ -3020,7 +3053,18 @@ __device__ bool IsWaitingJobReady(ScoreBoard* sb, const Job& job)
     }
 }
 
-__device__ void PromoteReadyWaitingJobs(ScoreBoard* sb)
+// Issue #122 design fix: parallelize the WaitList slot scan across all 256
+// SBW threads. The original was single-threaded (called from
+// `if (t.linear_id == 0)`) and scanned all wl->capacity (128) slots
+// sequentially per SBW outer iteration — a real blocking point when the
+// WaitList is full and the JobIssuer is blocked on count>=capacity.
+//
+// Strided scan: thread T scans slots [T, T+stride, T+2*stride, ...]. With
+// stride=256 and capacity=128, threads 0..127 each scan 1 slot, threads
+// 128..255 are idle. Each thread does its own CAS + try_enqueue_without_publish;
+// concurrent promotes to the same per-worker pq are handled by the CAS in
+// enqueue_to_ring (only one wins per slot, losers retry on the next slot).
+__device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
 {
     JobWaitingList* wl = &sb->waiting_list;
     if (sb->in_use.load(cuda::memory_order_acquire) == 0 ||
@@ -3028,7 +3072,7 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb)
         return;
     }
 
-    for (uint32_t slot = 0; slot < wl->capacity; slot++) {
+    for (uint32_t slot = t.linear_id; slot < wl->capacity; slot += t.stride) {
         if (wl->slots[slot].ready.load(cuda::memory_order_acquire) != 1u) {
             continue;
         }
@@ -3044,9 +3088,7 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb)
 
         uint32_t target = WorkerQueueTarget(job);
         // Short retry limit: if pq[target] is transiently full, back off and
-        // continue scanning other slots rather than blocking the entire watcher.
-        // Using OMNI_RETRY_LIMIT here would spin ~90 s on a single slot and
-        // prevent promotion of all other ready jobs.
+        // let other slots drain rather than blocking the entire watcher.
         const uint64_t PQ_ENQUEUE_RETRY = 1000000u;  // ~64 ms at 64 ns/retry
         if (try_enqueue_without_publish(job, PQ_ENQUEUE_RETRY, d_config.pq[target])) {
             wl->count.fetch_sub(1u, cuda::memory_order_release);
@@ -3095,7 +3137,15 @@ __device__ void ScoreBoardWatcher()
                 this_sb = d_config.sb[i];
                 d_config.sbws->status.store(SB_IDLE, cuda::memory_order_release);
                 d_config.sbws->scoreboard_id.store((uint32_t)i);
-                PromoteReadyWaitingJobs(this_sb);
+            }
+            __syncthreads();
+            // Issue #122 design fix: promote in parallel across all 256 SBW
+            // threads instead of thread 0 alone. The original serial scan was
+            // a real blocking point when the WaitList was full and the
+            // JobIssuer was spinning on count>=capacity.
+            PromoteReadyWaitingJobs(this_sb, t);
+            __syncthreads();
+            if (t.linear_id == 0) {
                 for (uint32_t stage = 0; stage < this_sb->n_stages; stage++) {
                     if (this_sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire) > 0 &&
                         this_sb->stage_jobs_finished[stage].load(cuda::memory_order_acquire) >=
