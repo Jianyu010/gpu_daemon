@@ -81,6 +81,156 @@ def _interval_records(records, from_event, to_event):
     return out
 
 
+def _step_breakdown(records):
+    """Per-step intervals grouped by the Issue event's node_kind.
+
+    For each Issue record, capture (node_kind, Issue->StampComplete,
+    StampComplete->next SbwDetect, SbwDetect->next ParkPublish/Terminal,
+    ParkPublish/Terminal->next Issue, total Issue->next Issue).
+    """
+    from collections import defaultdict
+    steps = []
+    pending_stamp = None
+    pending_sbw = None
+    pending_publish = None
+    last_issue_clock = None
+    last_issue_kind = None
+    by_kind = defaultdict(lambda: defaultdict(list))
+    for r in records:
+        name = TRACE_EVENT_NAMES.get(int(r.event))
+        clock = r.clock_ns
+        if name == "Issue":
+            if last_issue_clock is not None:
+                # close out the previous step
+                steps.append({
+                    "node_kind": last_issue_kind,
+                    "total_ns": last_total - last_issue_clock_start,
+                    "stamp_ns": last_stamp,
+                    "worker_sbw_ns": last_sbw,
+                    "sbw_cleanup_ns": last_publish,
+                    "frontier_ns": (clock - last_publish_clock) if last_publish_clock else None,
+                })
+            last_issue_clock_start = clock
+            last_issue_kind = int(r.node_kind)
+            last_stamp = None
+            last_sbw = None
+            last_publish = None
+            last_publish_clock = None
+            pending_stamp = clock
+        elif name == "StampComplete" and pending_stamp is not None:
+            last_stamp = clock - pending_stamp
+            pending_stamp = None
+            pending_sbw = clock
+        elif name == "SbwDetect" and pending_sbw is not None:
+            last_sbw = clock - pending_sbw
+            pending_sbw = None
+            pending_publish = clock
+        elif name in ("ParkPublish", "Terminal") and pending_publish is not None:
+            last_publish = clock - pending_publish
+            last_publish_clock = clock
+            pending_publish = None
+            last_total = clock - last_issue_clock_start
+            by_kind[last_issue_kind]["total"].append(last_total)
+            by_kind[last_issue_kind]["stamp"].append(last_stamp or 0)
+            by_kind[last_issue_kind]["worker_sbw"].append(last_sbw or 0)
+            by_kind[last_issue_kind]["sbw_cleanup"].append(last_publish or 0)
+    return by_kind
+
+
+def _print_per_kind(by_kind, kind_to_name):
+    if not by_kind:
+        return
+    print()
+    print("Per-step breakdown by Issue.node_kind (means, ms):")
+    print(f"  {'node_kind':<24}{'n':>5}{'total_ms':>12}{'stamp_ms':>12}"
+          f"{'worker+sbw_ms':>16}{'sbw_cleanup_ms':>16}{'frontier_ms':>12}")
+    for kind, fields in sorted(by_kind.items()):
+        name = kind_to_name.get(kind, f"id={kind}")
+        n = len(fields["total"])
+        total = statistics.fmean(fields["total"]) / 1e6
+        stamp = statistics.fmean(fields["stamp"]) / 1e6
+        worker_sbw = statistics.fmean(fields["worker_sbw"]) / 1e6
+        sbw_cleanup = statistics.fmean(fields["sbw_cleanup"]) / 1e6
+        # frontier = total - (stamp + worker_sbw + sbw_cleanup)
+        frontier = total - stamp - worker_sbw - sbw_cleanup
+        print(f"  {name:<24}{n:>5}{total:>12.2f}{stamp:>12.2f}"
+              f"{worker_sbw:>16.2f}{sbw_cleanup:>16.2f}{frontier:>12.2f}")
+
+
+def _print_step_timeline(records, n_head=15, n_tail=5):
+    """Print first n_head and last n_tail step intervals in time order."""
+    print()
+    print(f"Per-step timeline (first {n_head} + last {n_tail}; ns intervals):")
+    print(f"  {'#':>4}  {'node_kind':<22}{'total_ms':>12}{'stamp_ms':>12}"
+          f"{'worker+sbw_ms':>16}{'sbw_cleanup_ms':>16}{'frontier_ms':>12}")
+    # Walk records pairing Issue with following StampComplete / SbwDetect /
+    # ParkPublish / Terminal / next Issue.
+    pairs = []
+    pending = None
+    last_publish_clock = None
+    for r in records:
+        name = TRACE_EVENT_NAMES.get(int(r.event))
+        if name == "Issue":
+            if pending is not None:
+                pairs.append(pending)
+            pending = {"node_kind": int(r.node_kind), "issue_clock": r.clock_ns}
+            pending["stamp"] = pending["worker_sbw"] = pending["sbw_cleanup"] = None
+            last_publish_clock = None
+        elif name == "StampComplete" and pending is not None and pending.get("stamp") is None:
+            pending["stamp"] = r.clock_ns - pending["issue_clock"]
+            pending["stamp_clock"] = r.clock_ns
+        elif name == "SbwDetect" and pending is not None and pending.get("worker_sbw") is None and pending.get("stamp_clock") is not None:
+            pending["worker_sbw"] = r.clock_ns - pending["stamp_clock"]
+            pending["sbw_clock"] = r.clock_ns
+        elif name in ("ParkPublish", "Terminal") and pending is not None and pending.get("sbw_cleanup") is None and pending.get("sbw_clock") is not None:
+            pending["sbw_cleanup"] = r.clock_ns - pending["sbw_clock"]
+            last_publish_clock = r.clock_ns
+            pending["publish_clock"] = r.clock_ns
+    if pending is not None:
+        pairs.append(pending)
+
+    # Fill total + frontier for each step by finding the next Issue's clock.
+    # pairs[i].total = pairs[i+1].issue_clock - pairs[i].issue_clock (for i < n-1)
+    # For the last step, total = last_publish_clock - issue_clock (no next Issue).
+    for i, p in enumerate(pairs):
+        if i + 1 < len(pairs):
+            p["total"] = pairs[i + 1]["issue_clock"] - p["issue_clock"]
+            p["frontier"] = pairs[i + 1]["issue_clock"] - (p.get("publish_clock") or p["issue_clock"])
+        else:
+            p["total"] = (p.get("publish_clock") or p["issue_clock"]) - p["issue_clock"]
+            p["frontier"] = 0
+
+    kind_to_name = {v: k for k, v in TRACE_EVENT_NAMES.items()}  # not what we want
+    sop_names = _sop_names_from_registry()
+    head = pairs[:n_head]
+    tail = pairs[-n_tail:] if len(pairs) > n_head + n_tail else []
+    for i, p in enumerate(head + ([{"sep": True}] if tail else []) + tail):
+        if p.get("sep"):
+            print(f"  {'...':>4}")
+            continue
+        idx = i if i < len(head) else len(pairs) - len(tail) + (i - len(head) - 1)
+        name = sop_names.get(p["node_kind"], f"id={p['node_kind']}")
+        total_ms = (p.get("total") or 0) / 1e6
+        stamp_ms = (p.get("stamp") or 0) / 1e6
+        worker_sbw_ms = (p.get("worker_sbw") or 0) / 1e6
+        sbw_cleanup_ms = (p.get("sbw_cleanup") or 0) / 1e6
+        frontier_ms = (p.get("frontier") or 0) / 1e6
+        print(f"  {idx:>4}  {name:<22}{total_ms:>12.2f}{stamp_ms:>12.2f}"
+              f"{worker_sbw_ms:>16.2f}{sbw_cleanup_ms:>16.2f}{frontier_ms:>12.2f}")
+
+
+def _sop_names_from_registry():
+    """Best-effort: name -> id map is in registry; we need id -> name.
+    Returns {} if registry unavailable (analysis still works, just shows ids).
+    """
+    try:
+        from tapid.bench.abi import Abi
+        abi = Abi()
+        return {i: n for plane, i, n in abi.registry() if plane == "Sop"}
+    except Exception:
+        return {}
+
+
 def analyze(records, *, total_wall_seconds: float, prompt_tokens: int):
     """Print per-event interval breakdown."""
     if not records:
@@ -146,6 +296,12 @@ def analyze(records, *, total_wall_seconds: float, prompt_tokens: int):
               f"max={s['max_us']:>10.1f} us  "
               f"mean={s['mean_us']:>10.1f} us  "
               f"total={s['total_ms']:>10.1f} ms   ({label})")
+
+    # Per-step breakdown by Issue.node_kind and timeline.
+    sop_names = _sop_names_from_registry()
+    by_kind = _step_breakdown(records)
+    _print_per_kind(by_kind, sop_names)
+    _print_step_timeline(records)
 
     return 0
 
@@ -226,6 +382,36 @@ def run(args) -> int:
 
     print(f"\nmeasured prefill  : {measured_seconds:.3f} s ({tokens} tokens)")
     print(f"trace records     : {len(trace)}")
+
+    if args.dump_trace:
+        # Raw JSON dump for offline analysis. Each record is a dict; clock_ns is
+        # the device-global timestamp, round is the cross-daemon sequence number.
+        out_path = args.dump_trace
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for r in trace:
+            rows.append({
+                "round": int(r.round),
+                "event": TRACE_EVENT_NAMES.get(int(r.event), f"?{int(r.event)}"),
+                "source_pool": int(r.source_pool),
+                "sink_pool": int(r.sink_pool),
+                "reserved_n": int(r.reserved_n),
+                "node_kind": int(r.node_kind),
+                "layer_idx": int(r.layer_idx),
+                "source_dblock": int(r.source_dblock),
+                "sink_dblock": int(r.sink_dblock),
+                "pc": int(r.pc),
+                "pc_out": int(r.pc_out),
+                "batch_id": int(r.batch_id),
+                "clock_ns": int(r.clock_ns),
+            })
+        out_path.write_text(
+            json.dumps({"records": rows, "wall_seconds": measured_seconds,
+                        "tokens": tokens}, indent=2),
+            encoding="utf-8",
+        )
+        print(f"trace dumped to   : {out_path}")
+
     return analyze(trace, total_wall_seconds=measured_seconds, prompt_tokens=tokens)
 
 
@@ -243,6 +429,8 @@ def parse_args(argv=None):
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)
     parser.add_argument("--no-warmup", action="store_true",
                         help="skip the warmup prefill (first run pays setup + cold cost)")
+    parser.add_argument("--dump-trace", type=Path, default=None,
+                        help="write the raw trace records as JSON to this path")
     return parser.parse_args(argv)
 
 
