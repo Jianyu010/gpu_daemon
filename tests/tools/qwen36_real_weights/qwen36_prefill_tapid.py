@@ -200,7 +200,8 @@ def _fa_weights(raw, names, layer: int, abi):
     for role_index, key, shape, transpose, zero_centered_norm in specs:
         tensor = _checked(raw, names[key], shape)
         tensor = (
-            common.linear_kmajor(tensor) if transpose
+            common.layout_fa_q_gate(tensor) if key == "attn_q"
+            else common.linear_kmajor(tensor) if transpose
             else common.qwen_rms_scale(tensor) if zero_centered_norm
             else tensor.contiguous()
         )

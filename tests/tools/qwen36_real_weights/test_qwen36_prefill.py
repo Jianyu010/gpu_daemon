@@ -38,6 +38,7 @@ def test_repo_tests_package_wins_over_installed_shadow(tmp_path):
 
 PROMPTS_PATH = HERE / "prompts.json"
 FINAL_NORM_SOURCE = REPO_ROOT / "tests/qwen27b_sops/final_norm_sop.cu"
+FULL_ATTN_SOURCE = REPO_ROOT / "tests/qwen27b_ops/full_attn_prefill.cu"
 
 
 def _common():
@@ -151,6 +152,20 @@ def test_fa_and_mlp_linear_weights_are_transposed_contiguously():
     assert got.is_contiguous()
 
 
+def test_fa_q_projection_deinterleaves_per_head_q_and_gate():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    # HF rows: h0[q0,q1,g0,g1], h1[q0,q1,g0,g1].
+    weight = torch.arange(16, dtype=torch.bfloat16).reshape(8, 2)
+    got = common.layout_fa_q_gate(weight, num_heads=2, head_dim=2)
+    assert got.shape == (2, 8)
+    assert got.float().tolist() == [
+        [0, 2, 8, 10, 4, 6, 12, 14],
+        [1, 3, 9, 11, 5, 7, 13, 15],
+    ]
+    assert got.is_contiguous()
+
+
 def test_zero_centered_qwen_rmsnorm_is_materialized_as_bf16_scale():
     torch = pytest.importorskip("torch")
     common = _common()
@@ -234,6 +249,12 @@ def test_final_norm_source_uses_f32_rmsnorm_and_alias_role():
     assert "DType::F32" in source
     assert "WeightRole::GdnNormScale" in source
     assert "REGISTER_SOP(qwen27b_final_norm" in source
+
+
+def test_full_attention_uses_transformers_sigmoid_output_gate():
+    source = FULL_ATTN_SOURCE.read_text(encoding="utf-8")
+    assert "SigmoidGate" in source
+    assert "attn_out *= SigmoidGate(gate_val)" in source
 
 
 def test_required_tensor_names_cover_all_layers_and_final_norm():

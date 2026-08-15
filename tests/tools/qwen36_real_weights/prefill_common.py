@@ -131,6 +131,22 @@ def qwen_rms_scale(centered_weight):
     return (centered_weight.float() + 1.0).to(torch.bfloat16).contiguous()
 
 
+def layout_fa_q_gate(weight, *, num_heads: int = 24, head_dim: int = 256):
+    """Deinterleave HF per-head [q,gate] rows into TAPID [all-q,all-gate]."""
+
+    import torch
+
+    if weight.dtype != torch.bfloat16 or weight.ndim != 2:
+        raise ValueError("full-attention q_proj weight must be rank-2 BF16")
+    if tuple(weight.shape[:1]) != (num_heads * head_dim * 2,):
+        raise ValueError(
+            "full-attention q_proj output width does not match heads/head_dim"
+        )
+    heads = weight.reshape(num_heads, 2, head_dim, weight.shape[1])
+    q_then_gate = torch.cat((heads[:, 0], heads[:, 1]), dim=0)
+    return q_then_gate.reshape(num_heads * head_dim * 2, weight.shape[1]).t().contiguous()
+
+
 def layout_gdn_projections(qkv, z, b, a, conv) -> dict[str, object]:
     """Convert HF GDN projection/Conv1d layouts to TAPID K-major layouts."""
 

@@ -1,6 +1,6 @@
 // tests/qwen27b_ops/full_attn_prefill.cu
 //
-// Stage 2 of the FullMixer (FA) SOP: causal GQA attention + swish output gate.
+// Stage 2 of the FullMixer (FA) SOP: causal GQA attention + sigmoid output gate.
 //
 // Input (in(0)): packed QKV after QkNormRope [rows, PACKED]
 //   [0,           q_dim):  q     — n_q_heads  × head_dim (normed, RoPE'd)
@@ -10,8 +10,8 @@
 // in(1): residual (SOP source) — unused here; OutProjAccum adds it.
 // Output: gated attention output [rows, q_dim].
 //
-// GQA: n_q_heads / n_kv_heads ratio. output_gate_type="swish" →
-//   out = attn_out * silu(gate) = attn_out * gate * sigmoid(gate).
+// GQA: n_q_heads / n_kv_heads ratio. Transformers Qwen3.6 applies
+//   out = attn_out * sigmoid(gate).
 //
 // SIMT: online softmax per output element. Each thread computes its tile's
 // output elements independently; for each (row, col) it walks causal positions
@@ -24,9 +24,9 @@
 
 namespace {
 
-__device__ __forceinline__ float Silu(float x)
+__device__ __forceinline__ float SigmoidGate(float x)
 {
-    return x / (1.0f + expf(-x));
+    return 1.0f / (1.0f + expf(-x));
 }
 
 __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
@@ -93,9 +93,9 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
         }
         float attn_out = acc / sum_exp;
 
-        // swish gate: attn_out * silu(gate)
+        // Transformers Qwen3.6 output gate: attn_out * sigmoid(gate)
         float gate_val = input[(uint64_t)r * in_stride + Q_DIM + head_idx * HD + dim_idx];
-        attn_out *= Silu(gate_val);
+        attn_out *= SigmoidGate(gate_val);
 
         output[(uint64_t)r * out_stride + c] = attn_out;
     }
