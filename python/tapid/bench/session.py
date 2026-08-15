@@ -306,3 +306,26 @@ class Session:
                 f"{', '.join(sorted(sops)) or '(none)'}"
             )
         return sops[name]
+
+    # ---- issue #122 latency probe: device-side trace ring I/O ----
+    # The ring is a 4096-entry circular buffer written by the JobIssuer and SBW
+    # CTAs on the persistent kernel. Read non-blockingly; reset before a run to
+    # bound the snapshot to that run's events. Records carry a device-global
+    # %globaltimer clock_ns so cross-CTA intervals are directly comparable.
+
+    def reset_trace(self, logical_id: int = 0) -> None:
+        self._require_open()
+        rc = self._lib.tapid_reset_trace(self._handle, logical_id)
+        if rc != 0:
+            raise TapidError(self.abi.last_error())
+
+    def read_trace(self, logical_id: int = 0, max_n: int = 4096) -> "list":
+        """Snapshot the device trace ring as a list of IssueTraceRecord."""
+        from .abi import IssueTraceRecord
+        self._require_open()
+        cap = max_n if max_n > 0 else 1
+        buf = (IssueTraceRecord * cap)()
+        got = self._lib.tapid_read_trace(self._handle, logical_id, buf, cap)
+        if got < 0:
+            raise TapidError(self.abi.last_error())
+        return list(buf[:int(got)])

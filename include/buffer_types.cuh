@@ -330,8 +330,15 @@ enum class TraceEvent : uint8_t {
     Terminal,           // SBW published a terminal output (RemoteTerminal when the batch landed here)
     IssueFail,          // debug: an issue attempt released its claims and will retry
     ParkPublish,        // debug: SBW park/flip published a block (sink_dblock, pc_out = its pc)
-    ReadyEmit           // #34: per-sequence cohort emitted from a combine window
+    ReadyEmit,           // #34: per-sequence cohort emitted from a combine window
                         //   (batch_id = seq_id, source_dblock = window sink, sink_dblock = emit block)
+    // Issue #122 latency probes (test-only, no behaviour change):
+    // StampComplete — JobIssuer thread 0 finished the parallel stamp loop for one
+    //   stage's tiles. Bounds the JobIssuer-side serial work + stamp phase.
+    // SbwDetect    — SBW's CheckJobDoneWithDebug just returned true for one
+    //   scoreboard; cleanup is about to run. Bounds worker compute + SBW poll gap.
+    StampComplete,
+    SbwDetect,
 };
 
 struct IssueTraceRecord {
@@ -354,6 +361,12 @@ struct IssueTraceRecord {
     uint8_t  src_device;     // hop source (logical id)
     uint8_t  dst_device;     // hop destination (logical id)
     uint8_t  _lin_pad[2];
+    // Issue #122 latency probe: device-global monotonic timestamp captured at the
+    // emit site via %globaltimer PTX (one clock domain across all SMs, so a
+    // JobIssuer StampComplete and the SBW ParkPublish that follows are directly
+    // comparable). Test-only field; production builds compiled without
+    // TAPID_TEST_PIPELINE_TRACE do not carry this struct at all.
+    uint64_t clock_ns;
 };
 
 static const uint32_t N_TRACE = 4096;

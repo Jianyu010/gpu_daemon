@@ -111,6 +111,55 @@ class DenseWeightSpecV2(ctypes.Structure):
     ]
 
 
+# Issue #122 latency probe: device-side trace record mirror.
+# Layout MUST match `IssueTraceRecord` in include/buffer_types.cuh. The struct
+# is naturally aligned: every field is on its natural boundary, so no
+# ctypes._pack_ is needed (matches the buffer_types.cuh ABI which spells out
+# padding explicitly via _lin_pad[2]).
+class IssueTraceRecord(ctypes.Structure):
+    _fields_ = [
+        ("round", ctypes.c_uint32),
+        ("event", ctypes.c_uint8),
+        ("source_pool", ctypes.c_uint8),
+        ("sink_pool", ctypes.c_uint8),
+        ("reserved_n", ctypes.c_uint8),
+        ("node_kind", ctypes.c_uint16),
+        ("layer_idx", ctypes.c_uint16),
+        ("source_dblock", ctypes.c_uint32),
+        ("sink_dblock", ctypes.c_uint32),
+        ("pc", ctypes.c_uint32),
+        ("pc_out", ctypes.c_uint32),
+        ("batch_id", ctypes.c_uint32),
+        ("reserve_peak", ctypes.c_uint32),
+        ("free_before", ctypes.c_uint32),
+        ("free_after", ctypes.c_uint32),
+        ("src_device", ctypes.c_uint8),
+        ("dst_device", ctypes.c_uint8),
+        ("_lin_pad", ctypes.c_uint8 * 2),
+        ("clock_ns", ctypes.c_uint64),
+    ]
+
+
+# TraceEvent enum mirrors `enum class TraceEvent : uint8_t` in
+# include/buffer_types.cuh. Used by the issue #122 latency analysis tool.
+TRACE_EVENT_NAMES = {
+    0: "Issue",
+    1: "BudgetAdmit",
+    2: "BudgetShrink",
+    3: "BudgetRelease",
+    4: "ReservedSetClaim",
+    5: "ReservedSetDrop",
+    6: "BoundaryLeave",
+    7: "BoundaryArrive",
+    8: "Terminal",
+    9: "IssueFail",
+    10: "ParkPublish",
+    11: "ReadyEmit",
+    12: "StampComplete",
+    13: "SbwDetect",
+}
+
+
 def _section_type(max_section_steps: int):
     class ProgramSection(ctypes.Structure):
         _fields_ = [
@@ -235,6 +284,16 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
     ]
     lib.tapid_fetch.restype = ctypes.c_int64
+
+    # Issue #122 latency probe: device-side trace ring I/O.
+    lib.tapid_reset_trace.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.tapid_reset_trace.restype = ctypes.c_int
+
+    lib.tapid_read_trace.argtypes = [
+        ctypes.c_void_p, ctypes.c_int,
+        ctypes.POINTER(IssueTraceRecord), ctypes.c_uint32,
+    ]
+    lib.tapid_read_trace.restype = ctypes.c_int64
 
 
 class Abi:

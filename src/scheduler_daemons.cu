@@ -4,6 +4,7 @@
 #include "data_substrate.cuh"
 #include "tapid/weights.cuh"  // DenseWeightStageRoleSlot — union-safe role read
 #include "sop_registry.cuh"    // Step 3: SopFor + closed tile-strategy hook ids
+#include "auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
 
 extern __constant__ DeviceConfig d_config;
 
@@ -40,6 +41,7 @@ __device__ void EmitPipelineTrace(
     rec.layer_idx     = layer_idx;
     rec.src_device    = src_device;   // Step 4.5 lineage (issue #32)
     rec.dst_device    = dst_device;
+    rec.clock_ns      = TapidGlobalClockNs();   // issue #122 latency probe
     __threadfence();
 }
 #define TAPID_TRACE(...) EmitPipelineTrace(__VA_ARGS__)
@@ -2843,6 +2845,19 @@ __device__ void JobIssuer()
         if (t.linear_id == 0) {
             this_buffer_in->status.store(B_STALED, cuda::memory_order_release);
             d_config.ds->heartbeat.fetch_add(1u, cuda::memory_order_relaxed);
+            // Issue #122 latency probe: end-of-stamp marker for one PC step.
+            // Workers now hold every stage's jobs; the JobIssuer is about to
+            // loop back and block on ClaimPipelineSource, which waits for the
+            // SBW to publish the sink. The gap StampComplete -> next Issue
+            // therefore bounds the worker compute + SBW detect/publish +
+            // frontier-scan latency for this step.
+            TAPID_TRACE(TraceEvent::StampComplete, 0xFFu, 0xFFu, 0u,
+                        this_buffer_in->dblock_id,
+                        this_buffer_out != nullptr ? this_buffer_out->dblock_id : 0xFFFFFFFFu,
+                        this_buffer_in->pc,
+                        this_buffer_out != nullptr ? this_buffer_out->pc : INVALID_PC,
+                        (uint32_t)this_buffer_in->request_id, 0u,
+                        0xFFFFFFFFu, 0xFFFFFFFFu);
         }
     }
 
@@ -3076,6 +3091,22 @@ __device__ void ScoreBoardWatcher()
                     }
                 }
                 do_cleaning = CheckJobDoneWithDebug(this_sb);
+                // Issue #122 latency probe: snapshot the moment the SBW first
+                // observes a scoreboard complete, BEFORE any cleanup runs. The
+                // gap StampComplete -> SbwDetect bounds the worker compute +
+                // SBW poll latency for the step whose jobs this sb holds; the
+                // gap SbwDetect -> ParkPublish bounds the SBW cleanup.
+                if (do_cleaning) {
+                    DataBlock* in_blk = this_sb->input;
+                    DataBlock* out_blk = this_sb->output;
+                    TAPID_TRACE(TraceEvent::SbwDetect, 0xFFu, 0xFFu, 0u,
+                                in_blk != nullptr ? in_blk->dblock_id : 0xFFFFFFFFu,
+                                out_blk != nullptr ? out_blk->dblock_id : 0xFFFFFFFFu,
+                                in_blk != nullptr ? in_blk->pc : INVALID_PC,
+                                out_blk != nullptr ? out_blk->pc : INVALID_PC,
+                                in_blk != nullptr ? (uint32_t)in_blk->request_id : 0u,
+                                0u, 0xFFFFFFFFu, 0xFFFFFFFFu);
+                }
             }
 
             __syncthreads();

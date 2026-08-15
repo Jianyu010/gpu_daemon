@@ -121,4 +121,16 @@ __device__ ThreadLayout LinearThreadLayout();
 // in every daemon and worker loop.
 __device__ bool ShouldRun();
 
+// Issue #122 latency probe: device-global monotonic nanosecond clock.
+// %globaltimer is a single clock domain across all SMs on Ada/Hopper, so a
+// timestamp from the JobIssuer CTA is directly comparable to one from the
+// SBW CTA — unlike clock64(), which is per-SM and cannot cross CTAs.
+// Used only inside TAPID_TEST_PIPELINE_TRACE builds; emits no code otherwise.
+__device__ __forceinline__ uint64_t TapidGlobalClockNs()
+{
+    uint64_t t = 0;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    return t;
+}
+
 #endif

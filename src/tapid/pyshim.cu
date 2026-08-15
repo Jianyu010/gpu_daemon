@@ -557,4 +557,52 @@ int64_t tapid_fetch(TapidSession* s, uint64_t request_id, uint32_t timeout_ms,
     }
 }
 
+// Issue #122 latency probe: device-side trace ring I/O. The ring exists only in
+// TAPID_TEST_PIPELINE_TRACE builds (which tapid-pyshim is). Reads are
+// non-blocking snapshots of whatever the device has appended so far.
+// ReadAgentTrace caps the copy at min(ring_idx, N_TRACE, max_n) so a caller
+// passing a smaller buffer still gets a clean prefix.
+
+int tapid_reset_trace(TapidSession* s, int logical_id)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_reset_trace: null session"); return TAPID_ERR_ARG; }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices) {
+            SetError("tapid_reset_trace: logical_id out of range");
+            return TAPID_ERR_ARG;
+        }
+        s->sched.ResetAgentTrace(logical_id);
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Returns the number of IssueTraceRecord entries copied into out (<= max_n);
+// negative on error. Each record carries clock_ns from the device-global
+// %globaltimer, so events from the JobIssuer CTA and the SBW CTA are directly
+// comparable.
+int64_t tapid_read_trace(TapidSession* s, int logical_id,
+                         IssueTraceRecord* out, uint32_t max_n)
+{
+    try {
+        if (s == nullptr || out == nullptr) {
+            SetError("tapid_read_trace: null session or out buffer");
+            return TAPID_ERR_ARG;
+        }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices) {
+            SetError("tapid_read_trace: logical_id out of range");
+            return TAPID_ERR_ARG;
+        }
+        uint32_t got = s->sched.ReadAgentTrace(logical_id, out, max_n);
+        ClearError();
+        return (int64_t)got;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
 }  // extern "C"
