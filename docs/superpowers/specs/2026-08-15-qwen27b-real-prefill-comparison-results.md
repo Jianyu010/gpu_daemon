@@ -1,0 +1,90 @@
+# Qwen3.6-27B Real Prefill Comparison Results
+
+**Date:** 2026-08-15
+
+**Issue:** #121
+
+## Experiment
+
+The comparison ran `Qwen/Qwen3.6-27B` at immutable revision
+`6a9e13bd6fc8f0983b9b99948120bc37f49c13e9`. The checkpoint index SHA-256 was
+`a8ad2c26fb707ff8c245806315b03e3b4b74595528492423af5dae0ce39b4d9b`.
+
+Transformers 5.14.1 widened the official BF16 checkpoint values exactly to
+FP32 and ran FP32 activations across two NVIDIA L20X GPUs. TAPID used BF16
+weight storage and FP32 activation storage on one L20X. Ten prompts were run
+independently with 4–8 tokens each. Inputs were tokenizer embedding matrices;
+outputs were the matrices after the model-wide final RMSNorm and immediately
+before the LM head.
+
+All CUDA commands ran through `gpu run`. The dirty shared checkout on the node
+was not modified; the experiment used
+`$HOME/software/gpu_daemon_issue121_prefill`.
+
+## Real-model contract findings
+
+The initial run exposed two assumptions that synthetic tests had not covered:
+
+1. Ordinary Qwen3.6 RMSNorm checkpoint parameters are zero-centered.
+   Transformers multiplies by `1 + weight`, while the TAPID WorkerOP accepts a
+   direct multiplicative scale. The adapter now materializes `1 + weight` and
+   stores the resulting scale as BF16. The GDN gated RMSNorm already stores a
+   direct scale and is not transformed.
+2. Full-attention `q_proj` stores per-head `[q_head, gate_head]` rows. The
+   adapter now deinterleaves them into TAPID's `[all_q, all_gate]` layout.
+   Transformers applies `attention * sigmoid(gate)`; the earlier TAPID
+   synthetic contract used SiLU, so the FA WorkerOP and goldens were corrected
+   to sigmoid.
+
+Depth probes made both failures unambiguous. Before the norm fix, layer-0 GDN
+had relative RMS error `0.851`; after it, the error was `1.75e-4`. Before the FA
+fix, the first full-attention layer jumped from layer-2 error `3.62e-4` to
+layer-3 error `1.21`; after the fix, the layer-3 mixer error was `0.00184` with
+cosine similarity `0.99999968`.
+
+The FA gate correction is a small WorkerOP arithmetic change. Therefore the
+original hypothesis that only SOP dtype identifiers needed modification is not
+fully valid for the pinned real model.
+
+## Final matrix comparison
+
+| Prompt | Tokens | Relative RMS | Relative max | Max abs | Cosine |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 4 | 0.003184 | 0.003218 | 0.111660 | 0.999994975 |
+| 1 | 5 | 0.002723 | 0.002444 | 0.139149 | 0.999996319 |
+| 2 | 7 | 0.002831 | 0.003158 | 0.145363 | 0.999996033 |
+| 3 | 6 | 0.003739 | 0.003337 | 0.081778 | 0.999993025 |
+| 4 | 4 | 0.002595 | 0.001988 | 0.104193 | 0.999996640 |
+| 5 | 6 | 0.002594 | 0.002607 | 0.136253 | 0.999996634 |
+| 6 | 5 | 0.003501 | 0.003475 | 0.091549 | 0.999993872 |
+| 7 | 4 | 0.003674 | 0.003891 | 0.117374 | 0.999993293 |
+| 8 | 6 | 0.002702 | 0.003863 | 0.146198 | 0.999996371 |
+| 9 | 8 | 0.003940 | 0.003410 | 0.155777 | 0.999992276 |
+
+Aggregate results across the ten prompts:
+
+- relative RMS: mean `0.003148`, median `0.003008`, maximum `0.003940`;
+- relative max: mean `0.003139`, median `0.003278`, maximum `0.003891`;
+- RMSE: mean `0.006100`, median `0.005799`, maximum `0.007705`;
+- cosine similarity: mean `0.999994944`, median `0.999995504`, minimum
+  `0.999992276`;
+- maximum absolute error: mean `0.122929`, maximum `0.155777`.
+
+The report's `rel_rms > 1e-3` diagnostic trigger fires for all ten prompts. It
+was deliberately defined as a localization trigger, not a pass/fail threshold.
+After correcting the two real-model contract mismatches, the remaining error is
+stable across prompts at roughly 0.26%–0.39% relative RMS and is consistent
+with BF16 weight storage plus FP32 activation and differing accumulation order.
+
+## Artifacts on `gpu_node`
+
+```text
+$HOME/software/gpu_daemon_issue121_prefill/golden/real/issue121-prefill/
+  reference/               # 10 Transformers safetensors + manifest
+  tapid-fa-corrected/       # 10 TAPID safetensors + manifest
+  comparison.json          # strict per-prompt and aggregate report
+```
+
+The reference prompt-0 artifact additionally contains selected decoder depth
+boundaries used for localization. Earlier deliberately incorrect diagnostic
+directories remain separate and are not inputs to `comparison.json`.

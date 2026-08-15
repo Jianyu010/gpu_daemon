@@ -66,6 +66,10 @@ The full comparison uses the official BF16 checkpoint values on both sides:
   The adapter materializes `1 + weight` as a BF16 scale for the unchanged
   multiplicative RMSNorm WorkerOP; the GDN gated norm already stores its direct
   scale and is not transformed.
+- Full-attention `q_proj` is deinterleaved from per-head `[q, gate]` checkpoint
+  rows into TAPID's `[all_q, all_gate]` layout. The real model multiplies the
+  attention output by `sigmoid(gate)`, so the FA WorkerOP and goldens use that
+  semantics rather than the earlier synthetic SiLU assumption.
 - Inputs are tokenizer embedding matrices. Outputs are after the model-wide
   final RMSNorm and immediately before the untied LM head.
 

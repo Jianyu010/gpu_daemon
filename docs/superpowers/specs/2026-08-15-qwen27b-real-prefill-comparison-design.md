@@ -71,6 +71,9 @@ The adapter performs these explicit layout conversions:
 - GDN `in_proj_b` and `in_proj_a` become the column-concatenated
   `GdnInputBa` tensor in beta-then-alpha order.
 - Grouped Conv1d `[channels, 1, width]` becomes `[channels, width]`.
+- Full-attention `q_proj` rows are per-head `[q_head, gate_head]` in the
+  checkpoint. The adapter deinterleaves them into the Worker's
+  `[all_q, all_gate]` column layout.
 - All norm vectors and scalar-per-head vectors retain their checkpoint order.
   Qwen3.6 ordinary RMSNorm parameters (decoder input/post norms, full-attention
   q/k norms, and the model-wide final norm) are zero-centered in the checkpoint:
@@ -81,6 +84,11 @@ The adapter performs these explicit layout conversions:
 The adapter binds the resulting BF16 tensors once to one TAPID session, installs
 the folded 64-layer production pipeline, and replays the ten saved embedding
 matrices sequentially with F32 activation storage.
+
+The real Transformers implementation applies the full-attention output gate as
+`attention * sigmoid(gate)`. The earlier synthetic contract used SiLU. The FA
+WorkerOP and its tiny goldens are updated to the real-model sigmoid semantics;
+this is the only WorkerOP arithmetic change discovered by the experiment.
 
 ## Strict final-norm boundary
 
@@ -200,7 +208,8 @@ Remote verification proceeds in increasing cost order:
 
 ## Non-goals
 
-- No WorkerOP arithmetic changes.
+- No WorkerOP arithmetic changes beyond aligning the FA output gate with the
+  pinned Transformers implementation's sigmoid semantics.
 - No BF16 activation experiment.
 - No Tensor Parallel implementation or multi-device TAPID sharding.
 - No embedding or LM-head WorkerOP integration.
