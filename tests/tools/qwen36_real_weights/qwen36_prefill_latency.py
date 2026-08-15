@@ -467,22 +467,22 @@ def run(args) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         rows = []
         for r in trace:
-        rows.append({
-            "round": int(r.round),
-            "event": TRACE_EVENT_NAMES.get(int(r.event), f"?{int(r.event)}"),
-            "source_pool": int(r.source_pool),
-            "sink_pool": int(r.sink_pool),
-            "reserved_n": int(r.reserved_n),
-            "node_kind": int(r.node_kind),
-            "layer_idx": int(r.layer_idx),
-            "source_dblock": int(r.source_dblock),
-            "sink_dblock": int(r.sink_dblock),
-            "pc": int(r.pc),
-            "pc_out": int(r.pc_out),
-            "batch_id": int(r.batch_id),
-            "clock_ns": int(r.clock_ns),
-            "sm_clock": int(r.sm_clock),
-        })
+            rows.append({
+                "round": int(r.round),
+                "event": TRACE_EVENT_NAMES.get(int(r.event), f"?{int(r.event)}"),
+                "source_pool": int(r.source_pool),
+                "sink_pool": int(r.sink_pool),
+                "reserved_n": int(r.reserved_n),
+                "node_kind": int(r.node_kind),
+                "layer_idx": int(r.layer_idx),
+                "source_dblock": int(r.source_dblock),
+                "sink_dblock": int(r.sink_dblock),
+                "pc": int(r.pc),
+                "pc_out": int(r.pc_out),
+                "batch_id": int(r.batch_id),
+                "clock_ns": int(r.clock_ns),
+                "sm_clock": int(r.sm_clock),
+            })
         out_path.write_text(
             json.dumps({"records": rows, "wall_seconds": measured_seconds,
                         "tokens": tokens}, indent=2),
