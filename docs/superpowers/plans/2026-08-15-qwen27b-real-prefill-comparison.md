@@ -286,8 +286,11 @@ and final norm.
 
 - [ ] **Step 2: Construct all DenseWeights**
 
-Map layout outputs to ABI roles. Use checkpoint BF16 tensors directly; all
-transposes/concatenations remain BF16 and contiguous. Bind final norm at layer
+Map layout outputs to ABI roles. Use checkpoint BF16 tensors directly for
+linear, convolution, scalar-per-head, and gated-norm weights; all
+transposes/concatenations remain BF16 and contiguous. Qwen3.6 ordinary RMSNorm
+parameters are zero-centered, so materialize `(1 + checkpoint_weight)` as the
+BF16 multiplicative scale expected by the unchanged WorkerOP. Bind final norm at layer
 63 with `WEIGHT_ROLE_GDN_NORM_SCALE`. Require exactly 753 unique
 `(layer_idx, role)` pairs and reject collisions.
 

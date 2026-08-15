@@ -151,6 +151,16 @@ def test_fa_and_mlp_linear_weights_are_transposed_contiguously():
     assert got.is_contiguous()
 
 
+def test_zero_centered_qwen_rmsnorm_is_materialized_as_bf16_scale():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    centered = torch.tensor([0.0, 0.125, -0.25], dtype=torch.bfloat16)
+    scale = common.qwen_rms_scale(centered)
+    assert scale.dtype == torch.bfloat16
+    assert scale.is_contiguous()
+    assert scale.float().tolist() == [1.0, 1.125, 0.75]
+
+
 def test_production_pipeline_has_129_steps_and_three_sections():
     common = _common()
     pipeline = common.production_pipeline(_FakeAbi(), include_final_norm=True)

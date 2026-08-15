@@ -62,6 +62,10 @@ The full comparison uses the official BF16 checkpoint values on both sides:
   activations.
 - TAPID stores the checkpoint weights as BF16, widens each load in the existing
   WorkerOPs, and keeps activation storage F32.
+- Qwen3.6 ordinary RMSNorm tensors are zero-centered checkpoint parameters.
+  The adapter materializes `1 + weight` as a BF16 scale for the unchanged
+  multiplicative RMSNorm WorkerOP; the GDN gated norm already stores its direct
+  scale and is not transformed.
 - Inputs are tokenizer embedding matrices. Outputs are after the model-wide
   final RMSNorm and immediately before the untied LM head.
 

@@ -121,6 +121,16 @@ def linear_kmajor(weight):
     return weight.t().contiguous()
 
 
+def qwen_rms_scale(centered_weight):
+    """Materialize Qwen3.6's zero-centered RMSNorm parameter as a BF16 scale."""
+
+    import torch
+
+    if centered_weight.dtype != torch.bfloat16 or centered_weight.ndim != 1:
+        raise ValueError("Qwen RMSNorm checkpoint weight must be rank-1 BF16")
+    return (centered_weight.float() + 1.0).to(torch.bfloat16).contiguous()
+
+
 def layout_gdn_projections(qkv, z, b, a, conv) -> dict[str, object]:
     """Convert HF GDN projection/Conv1d layouts to TAPID K-major layouts."""
 

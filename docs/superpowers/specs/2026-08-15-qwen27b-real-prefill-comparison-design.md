@@ -72,6 +72,11 @@ The adapter performs these explicit layout conversions:
   `GdnInputBa` tensor in beta-then-alpha order.
 - Grouped Conv1d `[channels, 1, width]` becomes `[channels, width]`.
 - All norm vectors and scalar-per-head vectors retain their checkpoint order.
+  Qwen3.6 ordinary RMSNorm parameters (decoder input/post norms, full-attention
+  q/k norms, and the model-wide final norm) are zero-centered in the checkpoint:
+  Transformers applies `1 + weight`. The adapter materializes that effective
+  scale and rounds it to BF16 storage before binding. The GDN gated RMSNorm is
+  not zero-centered and remains unchanged.
 
 The adapter binds the resulting BF16 tensors once to one TAPID session, installs
 the folded 64-layer production pipeline, and replays the ten saved embedding
