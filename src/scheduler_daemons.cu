@@ -42,6 +42,7 @@ __device__ void EmitPipelineTrace(
     rec.src_device    = src_device;   // Step 4.5 lineage (issue #32)
     rec.dst_device    = dst_device;
     rec.clock_ns      = TapidGlobalClockNs();   // issue #122 latency probe
+    rec.sm_clock      = TapidSmClock();         // issue #122 CTA descheduling probe
     __threadfence();
 }
 #define TAPID_TRACE(...) EmitPipelineTrace(__VA_ARGS__)

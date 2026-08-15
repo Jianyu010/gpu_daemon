@@ -133,4 +133,17 @@ __device__ __forceinline__ uint64_t TapidGlobalClockNs()
     return t;
 }
 
+// Issue #122 latency probe: per-SM cycle counter.
+// clock64() is per-SM and only advances while THIS CTA's threads are actually
+// executing on the SM. Comparing its delta against TapidGlobalClockNs's delta
+// over the same interval tells us what fraction of wall time the CTA was
+// scheduled. If clock64 advances ~1.5 ticks per ns of wall (1.5 GHz SM clock),
+// the CTA was running flat-out; if it advances ~0 ticks, the CTA was
+// descheduled by the GPU's CTA scheduler (e.g., pushed out by 100 spinning
+// worker CTAs competing for the same SMs).
+__device__ __forceinline__ uint64_t TapidSmClock()
+{
+    return clock64();
+}
+
 #endif

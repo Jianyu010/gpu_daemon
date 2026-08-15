@@ -367,6 +367,12 @@ struct IssueTraceRecord {
     // comparable). Test-only field; production builds compiled without
     // TAPID_TEST_PIPELINE_TRACE do not carry this struct at all.
     uint64_t clock_ns;
+    // Per-SM cycle counter captured at the emit site via clock64(). Each CTA
+    // runs on one SM; clock64 only advances while THAT CTA's threads are
+    // actually executing. So clock64_delta / clock_ns_delta tells us what
+    // fraction of wall time the CTA was scheduled vs. descheduled by the GPU's
+    // CTA scheduler. 0 for events emitted from host-side trace dumps.
+    uint64_t sm_clock;
 };
 
 static const uint32_t N_TRACE = 4096;

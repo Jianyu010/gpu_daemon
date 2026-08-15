@@ -137,6 +137,7 @@ class IssueTraceRecord(ctypes.Structure):
         ("dst_device", ctypes.c_uint8),
         ("_lin_pad", ctypes.c_uint8 * 2),
         ("clock_ns", ctypes.c_uint64),
+        ("sm_clock", ctypes.c_uint64),
     ]
 
 

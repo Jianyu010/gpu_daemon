@@ -303,7 +303,84 @@ def analyze(records, *, total_wall_seconds: float, prompt_tokens: int):
     _print_per_kind(by_kind, sop_names)
     _print_step_timeline(records)
 
+    # CTA utilization (sm_clock_delta / wall_ns_delta). 1.5 = SM running flat-out
+    # at ~1.5 GHz; <<1.0 = CTA descheduled by the GPU scheduler (e.g., pushed out
+    # by 100 spinning worker CTAs competing for the same SMs).
+    _print_cta_utilization(records)
     return 0
+
+
+def _print_cta_utilization(records):
+    """Per-event-type mean sm_clock_delta / wall_ns_delta.
+
+    Issue and StampComplete are emitted from the JobIssuer CTA; SbwDetect and
+    ParkPublish from the SBW CTA. If the JobIssuer's ratio over Issue->StampComplete
+    is ~0 (vs ~1.5 expected if running flat-out), the JobIssuer CTA was
+    descheduled by the GPU's CTA scheduler during the stamp phase.
+    """
+    # Pair successive same-type events; compute clock64 delta / wall delta.
+    by_event = {}
+    for r in records:
+        name = TRACE_EVENT_NAMES.get(int(r.event))
+        if name is None or r.clock_ns == 0:
+            continue
+        by_event.setdefault(name, []).append((r.clock_ns, r.sm_clock))
+
+    print()
+    print("CTA utilization (sm_clock_delta / wall_ns_delta; ~1.5 = running flat-out, ~0 = descheduled):")
+    print(f"  {'event':<14}{'n':>5}{'mean_ratio':>14}{'min_ratio':>14}{'max_ratio':>14}  comment")
+    for ev in ("Issue", "StampComplete", "SbwDetect", "ParkPublish", "Terminal"):
+        if ev not in by_event or len(by_event[ev]) < 2:
+            continue
+        times = by_event[ev]
+        ratios = []
+        for i in range(1, len(times)):
+            wall = times[i][0] - times[i - 1][0]
+            sm = times[i][1] - times[i - 1][1]
+            if wall > 0:
+                ratios.append(sm / wall)
+        if not ratios:
+            continue
+        mean_r = statistics.fmean(ratios)
+        min_r = min(ratios)
+        max_r = max(ratios)
+        cta = {"Issue": "JobIssuer", "StampComplete": "JobIssuer",
+               "SbwDetect": "SBW", "ParkPublish": "SBW",
+               "Terminal": "SBW"}.get(ev, "?")
+        print(f"  {ev:<14}{len(ratios):>5}{mean_r:>14.4f}{min_r:>14.4f}{max_r:>14.4f}  {cta}")
+
+    # Cross-event gaps for the JobIssuer's stamp phase specifically: if the
+    # JobIssuer's sm_clock barely advances while globaltimer advances a lot,
+    # that's the smoking gun for CTA descheduling inside the stamp phase.
+    print()
+    print("JobIssuer stamp phase CTA activity (Issue -> StampComplete, per step):")
+    pairs = []
+    pending_issue = None
+    for r in records:
+        name = TRACE_EVENT_NAMES.get(int(r.event))
+        if name == "Issue":
+            pending_issue = (r.clock_ns, r.sm_clock, int(r.node_kind))
+        elif name == "StampComplete" and pending_issue is not None:
+            wall = r.clock_ns - pending_issue[0]
+            sm = r.sm_clock - pending_issue[1]
+            ratio = sm / wall if wall > 0 else 0
+            pairs.append((pending_issue[2], wall, sm, ratio))
+            pending_issue = None
+    if pairs:
+        kind_names = _sop_names_from_registry()
+        by_kind = {}
+        for kind, wall, sm, ratio in pairs:
+            by_kind.setdefault(kind, []).append((wall, sm, ratio))
+        for kind, vals in sorted(by_kind.items()):
+            name = kind_names.get(kind, f"id={kind}")
+            walls = [v[0] / 1e6 for v in vals]  # ms
+            sms = [v[1] / 1e6 for v in vals]    # millions of ticks
+            ratios = [v[2] for v in vals]
+            print(f"  {name:<22} n={len(vals):>3}  "
+                  f"wall_mean={statistics.fmean(walls):>9.1f} ms  "
+                  f"sm_clock_mean={statistics.fmean(sms):>9.1f} M ticks  "
+                  f"ratio_mean={statistics.fmean(ratios):>7.4f}  "
+                  f"ratio_min={min(ratios):>7.4f}")
 
 
 def run(args) -> int:
@@ -390,21 +467,22 @@ def run(args) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         rows = []
         for r in trace:
-            rows.append({
-                "round": int(r.round),
-                "event": TRACE_EVENT_NAMES.get(int(r.event), f"?{int(r.event)}"),
-                "source_pool": int(r.source_pool),
-                "sink_pool": int(r.sink_pool),
-                "reserved_n": int(r.reserved_n),
-                "node_kind": int(r.node_kind),
-                "layer_idx": int(r.layer_idx),
-                "source_dblock": int(r.source_dblock),
-                "sink_dblock": int(r.sink_dblock),
-                "pc": int(r.pc),
-                "pc_out": int(r.pc_out),
-                "batch_id": int(r.batch_id),
-                "clock_ns": int(r.clock_ns),
-            })
+        rows.append({
+            "round": int(r.round),
+            "event": TRACE_EVENT_NAMES.get(int(r.event), f"?{int(r.event)}"),
+            "source_pool": int(r.source_pool),
+            "sink_pool": int(r.sink_pool),
+            "reserved_n": int(r.reserved_n),
+            "node_kind": int(r.node_kind),
+            "layer_idx": int(r.layer_idx),
+            "source_dblock": int(r.source_dblock),
+            "sink_dblock": int(r.sink_dblock),
+            "pc": int(r.pc),
+            "pc_out": int(r.pc_out),
+            "batch_id": int(r.batch_id),
+            "clock_ns": int(r.clock_ns),
+            "sm_clock": int(r.sm_clock),
+        })
         out_path.write_text(
             json.dumps({"records": rows, "wall_seconds": measured_seconds,
                         "tokens": tokens}, indent=2),
