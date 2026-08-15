@@ -23,7 +23,12 @@ static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * E
 static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
 
 // --- Worker / Thread layout ---
-static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
+static const size_t N_WORKERS_PER_DEVICE = 90;   // each worker occupies one block
+// Issue #122 diagnostic: lowered from 100 to 90 so the persistent kernel's
+// total CTA count (90 workers + JobIssuer + SBW + coord daemons) fits the
+// L20X's 96 SMs without oversubscription. If the per-stamp latency drops
+// measurably, CTA oversubscription was pushing the JobIssuer/SBW CTAs off
+// their SMs. Revert before merging — this is a probe, not a tuning knob.
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 static constexpr int WORKER_BLOCK_X = 16;
 static constexpr int WORKER_BLOCK_Y = N_THREADS_PER_WORKER / WORKER_BLOCK_X;
