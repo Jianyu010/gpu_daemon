@@ -27,6 +27,8 @@ from typing import Sequence, Tuple
 
 from .abi import (
     Abi,
+    DTYPE_BF16,
+    DTYPE_F32,
     MAX_PROGRAM_SECTIONS,
     MAX_PROGRAM_STEPS,
     MAX_SECTION_STEPS,
@@ -82,10 +84,16 @@ class Pipeline:
     still want to spell a raw id while checking the two agree.
     """
 
-    def __init__(self, nodes: Sequence, abi: Abi):
+    def __init__(self, nodes: Sequence, abi: Abi,
+                 activation_dtype: int = DTYPE_F32):
         if not nodes:
             raise TapidError("Pipeline needs at least one node")
+        if activation_dtype not in (DTYPE_F32, DTYPE_BF16):
+            raise TapidError(
+                f"unsupported pipeline activation dtype {activation_dtype}"
+            )
         self.abi = abi
+        self.activation_dtype = activation_dtype
         self.nodes = []
         for i, entry in enumerate(nodes):
             if isinstance(entry, Repeat):
@@ -97,13 +105,45 @@ class Pipeline:
                 # Bare entries keep the historical behaviour: position is layer id.
                 self.nodes.append(entry if isinstance(entry, Node) else Node(entry, i))
 
+        for node in self._flat_nodes():
+            if not 0 <= node.layer_idx <= 0xFFFF:
+                raise TapidError(
+                    f"layer_idx must fit uint16_t, got {node.layer_idx}"
+                )
+
         self._kind_cache = {}
+        self.names = [self._dtype_name(n.kind) for n in self._flat_nodes()]
+        self.kinds = [self._resolve(n.kind) for n in self._flat_nodes()]
+        self.layer_indices = [n.layer_idx for n in self._flat_nodes()]
         self._sections = self._build_sections()
         self._n_steps = self._check_caps(self._sections)
 
     # --- kind resolution ---------------------------------------------------
 
-    def _resolve(self, node) -> int:
+    def _flat_nodes(self):
+        """Every Node in program order; a Repeat contributes its body ONCE.
+
+        Used for the descriptive `names`/`kinds`/`layer_indices` views and for the
+        layer_idx range check. The unrolled per-repeat layer ids are stamped by
+        ValidateAndUnrollProgram, not here.
+        """
+        out = []
+        for entry in self.nodes:
+            out.extend(entry.body if isinstance(entry, Repeat) else (entry,))
+        return out
+
+    def _dtype_name(self, node):
+        if self.activation_dtype == DTYPE_F32:
+            return node
+        if isinstance(node, int):
+            raise TapidError(
+                "BF16 pipelines require registered SOP names, not raw BlockClass ids"
+            )
+        return node if node.endswith("_bf16") else f"{node}_bf16"
+
+    def _resolve(self, kind) -> int:
+        """Resolve a raw node kind (name or BlockClass id) for this pipeline dtype."""
+        node = self._dtype_name(kind)
         if isinstance(node, int):
             return node
         key = node

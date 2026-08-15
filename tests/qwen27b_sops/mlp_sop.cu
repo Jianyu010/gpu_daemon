@@ -6,9 +6,9 @@
 
 namespace {
 
-constexpr uint32_t kMlpM = 8u;
-constexpr uint32_t kMlpDModel = 16u;
-constexpr uint32_t kMlpDFfn = 32u;
+constexpr uint32_t kGateTestM = 8u;
+constexpr uint32_t kGateTestDModel = 16u;
+constexpr uint32_t kGateTestDFfn = 32u;
 constexpr uint32_t kGdnE2eM = 257u;
 constexpr uint32_t kGdnE2eDModel = 128u;
 constexpr uint32_t kGdnE2eDFfn = 256u;
@@ -34,7 +34,7 @@ __device__ bool MlpFullRowDecode(
                input.previous_plan, input.previous_stage, &out);
 }
 
-SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn)
+SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType dtype)
 {
     SOP s{};
     s.n_stages = 3u;
@@ -46,6 +46,7 @@ SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn)
     s.handler = JobHandlerMode::WORKER;
     s.out_pc = OutputPcPolicy::DefaultNext;
     s.has_combine = 0u;
+    for (uint32_t i = 0u; i < 3u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     // The upstream qwen27b RMSNorm descriptor is Identity. Encode M and the
     // full hidden width in GemmParams, as the upstream GDN SOP does. The body
@@ -83,9 +84,16 @@ SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn)
     return s;
 }
 
-const SOP QWEN27B_MLP_SOP = MakeMlpSop(kMlpM, kMlpDModel, kMlpDFfn);
+const SOP QWEN27B_MLP_SOP =
+    MakeMlpSop(0u, qwen27b::kHidden, qwen27b::kIntermediate, DType::F32);
+const SOP QWEN27B_MLP_BF16_SOP =
+    MakeMlpSop(0u, qwen27b::kHidden, qwen27b::kIntermediate, DType::BF16);
 const SOP QWEN27B_MLP_GDN_E2E_SOP =
-    MakeMlpSop(kGdnE2eM, kGdnE2eDModel, kGdnE2eDFfn);
+    MakeMlpSop(kGdnE2eM, kGdnE2eDModel, kGdnE2eDFfn, DType::F32);
+const SOP QWEN27B_MLP_GDN_E2E_BF16_SOP =
+    MakeMlpSop(kGdnE2eM, kGdnE2eDModel, kGdnE2eDFfn, DType::BF16);
+const SOP QWEN27B_MLP_GATE_TEST_SOP =
+    MakeMlpSop(kGateTestM, kGateTestDModel, kGateTestDFfn, DType::F32);
 
 }  // namespace
 
@@ -94,6 +102,15 @@ REGISTER_TILE_STRATEGY(qwen27b_mlp_full_row,
                        MlpFullRowPlan,
                        MlpFullRowDecode);
 REGISTER_SOP(qwen27b_mlp, qwen27b_sopdev::kMlpNodeKind, QWEN27B_MLP_SOP);
+REGISTER_SOP(qwen27b_mlp_bf16,
+             qwen27b_sopdev::kMlpBf16NodeKind,
+             QWEN27B_MLP_BF16_SOP);
 REGISTER_SOP(qwen27b_mlp_gdn_e2e,
              qwen27b_sopdev::kMlpGdnE2eNodeKind,
              QWEN27B_MLP_GDN_E2E_SOP);
+REGISTER_SOP(qwen27b_mlp_gdn_e2e_bf16,
+             qwen27b_sopdev::kMlpGdnE2eBf16NodeKind,
+             QWEN27B_MLP_GDN_E2E_BF16_SOP);
+REGISTER_SOP(qwen27b_mlp_gate_test,
+             qwen27b_sopdev::kMlpGateTestNodeKind,
+             QWEN27B_MLP_GATE_TEST_SOP);

@@ -15,7 +15,7 @@ import ctypes
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
-from .abi import Abi, DenseWeightSpec, TapidError, DTYPE_F32
+from .abi import Abi, DenseWeightSpecV2, TapidError, DTYPE_F32, DTYPE_BF16
 
 
 def _as_float_ptr(data) -> "tuple[ctypes.POINTER(ctypes.c_float), int]":
@@ -41,18 +41,58 @@ def _as_float_ptr(data) -> "tuple[ctypes.POINTER(ctypes.c_float), int]":
     return ctypes.cast(buf, ctypes.POINTER(ctypes.c_float)), len(seq)
 
 
+def _as_storage_ptr(data, explicit_dtype=None):
+    """Return (void*, count, dtype), preserving F32/BF16 host storage."""
+    if hasattr(data, "is_cuda"):
+        if data.is_cuda:
+            raise TapidError("submit takes HOST data; move the tensor to CPU first")
+        inferred = {"torch.float32": DTYPE_F32,
+                    "torch.bfloat16": DTYPE_BF16}.get(str(data.dtype))
+        if inferred is None or not data.is_contiguous():
+            raise TapidError("submit tensor must be contiguous float32 or bfloat16")
+        if explicit_dtype is not None and explicit_dtype != inferred:
+            raise TapidError("submit dtype disagrees with tensor storage")
+        return ctypes.c_void_p(int(data.data_ptr())), int(data.numel()), inferred
+    if hasattr(data, "dtype") and hasattr(data, "ctypes"):
+        inferred = {"float32": DTYPE_F32, "bfloat16": DTYPE_BF16}.get(data.dtype.name)
+        # NumPy has no portable native bfloat16 dtype. A contiguous uint16
+        # array is accepted only when the caller explicitly identifies those
+        # words as BF16 storage; it is never inferred from arbitrary uint16s.
+        if data.dtype.name == "uint16" and explicit_dtype == DTYPE_BF16:
+            inferred = DTYPE_BF16
+        if inferred is None or not data.flags["C_CONTIGUOUS"]:
+            raise TapidError(
+                "submit array must be contiguous float32, native bfloat16, or "
+                "explicit BF16 uint16 storage"
+            )
+        if explicit_dtype is not None and explicit_dtype != inferred:
+            raise TapidError("submit dtype disagrees with array storage")
+        return ctypes.c_void_p(int(data.ctypes.data)), int(data.size), inferred
+    if explicit_dtype not in (None, DTYPE_F32):
+        raise TapidError("a Python sequence has no BF16 storage; pass a torch BF16 tensor")
+    seq = list(data)
+    buf = (ctypes.c_float * len(seq))(*seq)
+    return ctypes.cast(buf, ctypes.c_void_p), len(seq), DTYPE_F32
+
+
 def _u32_array(values: Sequence[int]):
     return (ctypes.c_uint32 * len(values))(*values)
 
 
 @dataclass(frozen=True)
 class DenseWeight:
-    """One host F32 tensor to bind into a logical device's DenseWeight table."""
+    """One contiguous host tensor to bind into a DenseWeight table.
+
+    dtype defaults to inference from the tensor. Set it explicitly only to make
+    a model manifest's policy visible; an explicit value must still match the
+    tensor storage.
+    """
 
     layer_idx: int
     role: int
     data: object
     shard_id: int = 0
+    dtype: int | None = None
 
 
 class Session:
@@ -154,28 +194,37 @@ class Session:
     def bind_weights_from_host(self, logical_id: int,
                                weights: Sequence[DenseWeight],
                                timeout_ms: int = 10000) -> "Session":
-        """Bind a complete DenseWeight bundle from contiguous host F32 arrays."""
+        """Bind a complete DenseWeight bundle from contiguous F32/BF16 host arrays."""
         self._require_open()
         if not weights:
             raise TapidError("bind_weights_from_host needs at least one tensor")
 
-        specs = (DenseWeightSpec * len(weights))()
+        specs = (DenseWeightSpecV2 * len(weights))()
         for i, weight in enumerate(weights):
             data = weight.data
             if hasattr(data, "is_cuda"):
                 if data.is_cuda:
                     raise TapidError("DenseWeight upload takes a CPU tensor")
-                if str(data.dtype) != "torch.float32" or not data.is_contiguous():
-                    raise TapidError("DenseWeight torch tensor must be contiguous float32")
+                torch_dtype = str(data.dtype)
+                dtype = {"torch.float32": DTYPE_F32,
+                         "torch.bfloat16": DTYPE_BF16}.get(torch_dtype)
+                if dtype is None or not data.is_contiguous():
+                    raise TapidError(
+                        "DenseWeight torch tensor must be contiguous float32 or bfloat16"
+                    )
                 shape = tuple(int(d) for d in data.shape)
                 addr = int(data.data_ptr())
-                nbytes = int(data.numel()) * 4
+                nbytes = int(data.numel()) * int(data.element_size())
             elif hasattr(data, "dtype") and hasattr(data, "ctypes"):
-                if data.dtype.name != "float32" or not data.flags["C_CONTIGUOUS"]:
-                    raise TapidError("DenseWeight numpy array must be contiguous float32")
+                dtype_name = data.dtype.name
+                dtype = {"float32": DTYPE_F32, "bfloat16": DTYPE_BF16}.get(dtype_name)
+                if dtype is None or not data.flags["C_CONTIGUOUS"]:
+                    raise TapidError(
+                        "DenseWeight numpy array must be contiguous float32 or bfloat16"
+                    )
                 shape = tuple(int(d) for d in data.shape)
                 addr = int(data.ctypes.data)
-                nbytes = int(data.size) * 4
+                nbytes = int(data.size) * int(data.dtype.itemsize)
             else:
                 raise TapidError("DenseWeight data must be a numpy array or CPU torch tensor")
             if not 1 <= len(shape) <= 4 or any(d <= 0 for d in shape):
@@ -186,6 +235,10 @@ class Session:
                 raise TapidError(f"DenseWeight role out of range: {weight.role}")
             if not 0 <= weight.shard_id <= 0xFFFF:
                 raise TapidError(f"DenseWeight shard_id out of range: {weight.shard_id}")
+            if weight.dtype is not None and weight.dtype != dtype:
+                raise TapidError(
+                    f"DenseWeight dtype {weight.dtype} disagrees with tensor storage {dtype}"
+                )
             spec = specs[i]
             spec.layer_idx = weight.layer_idx
             spec.role = weight.role
@@ -195,7 +248,10 @@ class Session:
                 spec.dims[d] = extent
             spec.data = ctypes.c_void_p(addr)
             spec.nbytes = nbytes
-        self._check(self._lib.tapid_bind_weights_from_host(
+            spec.dtype = dtype
+            spec.reserved0 = 0
+            spec.reserved1 = 0
+        self._check(self._lib.tapid_bind_weights_from_host_v2(
             self._handle, logical_id, specs, len(weights), timeout_ms))
         return self
 
@@ -210,11 +266,12 @@ class Session:
     # ---- data ----
 
     def submit(self, request_id: int, data, n_rows: int, n_cols: int,
-               expert_hint: int = 0) -> None:
+               expert_hint: int = 0, dtype: int | None = None) -> None:
         self._require_open()
-        ptr, n = _as_float_ptr(data)
-        self._check(self._lib.tapid_submit(
-            self._handle, request_id, ptr, n, n_rows, n_cols, expert_hint))
+        ptr, n, storage_dtype = _as_storage_ptr(data, dtype)
+        self._check(self._lib.tapid_submit_v2(
+            self._handle, request_id, ptr, n, storage_dtype,
+            n_rows, n_cols, expert_hint))
 
     def fetch(self, request_id: int, n_expect: int, timeout_ms: int = 120000):
         """Block for exactly one active terminal result rectangle."""

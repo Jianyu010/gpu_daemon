@@ -12,6 +12,7 @@
 // passing `bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_ops`.
 //
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 
 namespace {
@@ -37,14 +38,15 @@ constexpr uint32_t kBK = 16u;
 // store — out-of-range rows/cols read 0 and are never written.
 __device__ bool DenseGemmBody(tapid::TileCtx& ctx)
 {
-    if (ctx.in(0) == nullptr || ctx.weight(0) == nullptr || ctx.out() == nullptr ||
+    if (ctx.in_[0] == nullptr || ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 1u) ||
         ctx.K == 0u || ctx.N == 0u) {
         return false;
     }
 
-    const float* X   = ctx.in(0);
-    const float* W   = ctx.weight(0);
-    float*       Y   = ctx.out();
+    const tapid::RuntimeInput X(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeInput W(ctx.wt_[0], ctx.weight_dtype(0));
+    const tapid::RuntimeOutput Y(ctx.out_, ctx.out_dtype);
     const uint32_t K = ctx.K;
     const ThreadLayout& t = ctx.tl;
 

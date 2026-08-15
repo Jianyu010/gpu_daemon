@@ -18,7 +18,7 @@ import pkgutil
 import sys
 import time
 
-from .abi import Abi, MAX_DEVICES, TapidError
+from .abi import Abi, DTYPE_BF16, DTYPE_F32, MAX_DEVICES, TapidError
 from .case import Case, compare
 from .pipeline import Pipeline
 from .session import Session
@@ -50,14 +50,17 @@ def discover(abi: Abi) -> "list[Case]":
     return cases
 
 
-def run_case(session: Session, case: Case, abi: Abi) -> "tuple[bool, str]":
+def run_case(session: Session, case: Case, abi: Abi,
+             activation_dtype: int | None = None) -> "tuple[bool, str]":
     """Run one case in an ALREADY-SET-UP, ALREADY-LAUNCHED session.
 
     setup() deliberately does NOT run here — see open_session_for(), which runs it
     before LaunchAll.
     """
     try:
-        pipeline = Pipeline(case.nodes, abi)
+        storage_dtype = (case.activation_dtype if activation_dtype is None
+                         else activation_dtype)
+        pipeline = Pipeline(case.nodes, abi, storage_dtype)
     except TapidError as e:
         return False, str(e)
 
@@ -75,7 +78,23 @@ def run_case(session: Session, case: Case, abi: Abi) -> "tuple[bool, str]":
     request_id = run_case.next_id
     run_case.next_id += 1
 
-    session.submit(request_id, data, case.rows, case.cols, case.expert_hint)
+    submitted = data
+    if storage_dtype == DTYPE_BF16:
+        import numpy as np
+
+        f32 = np.asarray(data, dtype=np.float32)
+        bits = f32.view(np.uint32)
+        # Round-to-nearest-even before keeping the high BF16 word.
+        rounded = bits + np.uint32(0x7FFF) + ((bits >> 16) & np.uint32(1))
+        submitted = (rounded >> 16).astype(np.uint16)
+        oracle_input = (submitted.astype(np.uint32) << 16).view(np.float32).tolist()
+    elif storage_dtype == DTYPE_F32:
+        oracle_input = data
+    else:
+        return False, f"unsupported activation dtype {storage_dtype}"
+
+    session.submit(request_id, submitted, case.rows, case.cols,
+                   case.expert_hint, dtype=storage_dtype)
     try:
         got, got_rows, got_cols = session.fetch(request_id, n_active)
     except TapidError as e:
@@ -84,14 +103,17 @@ def run_case(session: Session, case: Case, abi: Abi) -> "tuple[bool, str]":
         return False, (f"result shape {got_rows}x{got_cols}, "
                        f"expected {case.rows}x{case.cols}")
 
-    result = compare(case, got, list(case.expect(case, data)))
+    result = compare(case, got, list(case.expect(case, oracle_input)))
+    effective_tol = max(case.tol, 5e-2) if storage_dtype == DTYPE_BF16 else case.tol
+    if storage_dtype == DTYPE_BF16 and result.max_err <= effective_tol:
+        result.ok = True
     if result.detail:
         return False, result.detail
     if not result.ok:
         return False, (f"row {result.worst_index // case.cols} "
                        f"col {result.worst_index % case.cols} "
                        f"got {result.got:f} want {result.want:f}; "
-                       f"max|err| = {result.max_err:.3e} > tol {case.tol:.3e}")
+                       f"max|err| = {result.max_err:.3e} > tol {effective_tol:.3e}")
     return True, f"oracle max|err| = {result.max_err:.3e} over {case.rows}x{case.cols}"
 
 
@@ -140,6 +162,8 @@ def main(argv=None) -> int:
                     help="show every registration in the .so and exit")
     ap.add_argument("--no-synthetic", action="store_true",
                     help="boot with an UNBOUND expert pool; a case must bind real weights")
+    ap.add_argument("--dtype", choices=("case", "f32", "bf16"), default="case",
+                    help="activation storage; default uses each Case declaration")
     args = ap.parse_args(argv)
 
     abi = Abi()
@@ -169,6 +193,9 @@ def main(argv=None) -> int:
     print(f"=== tapid.bench — python pipeline scaffold ===")
     print(f"    lib   {abi.path}")
     print(f"    gpus  {gpus}")
+    dtype_override = {"case": None, "f32": DTYPE_F32,
+                      "bf16": DTYPE_BF16}[args.dtype]
+    print(f"    dtype {args.dtype}")
 
     n_pass = n_fail = 0
     t0 = time.monotonic()
@@ -178,7 +205,7 @@ def main(argv=None) -> int:
             ok, detail = False, "setup failed — weights not staged, the oracle would be meaningless"
         else:
             try:
-                ok, detail = run_case(session, c, abi)
+                ok, detail = run_case(session, c, abi, dtype_override)
             finally:
                 session.close()
         print(f"  [{'PASS' if ok else 'FAIL'}] {c.name:<12} {c.blurb}")

@@ -68,7 +68,7 @@ def _dense_weights(abi, layer_idx: int = 0):
         QKV * CONV_WIDTH,
         VALUE_HEADS,
         VALUE_HEADS,
-        VALUE,
+        VALUE_HEAD_DIM,
         VALUE * HIDDEN,
     ]
     shapes = [
@@ -78,7 +78,7 @@ def _dense_weights(abi, layer_idx: int = 0):
         (QKV, CONV_WIDTH),
         (VALUE_HEADS,),
         (VALUE_HEADS,),
-        (VALUE,),
+        (VALUE_HEAD_DIM,),
         (VALUE, HIDDEN),
     ]
     role_indices = [
@@ -97,8 +97,8 @@ def _dense_weights(abi, layer_idx: int = 0):
         tensor = flat[offset:offset + size].reshape(shape)
         out.append(DenseWeight(layer_idx, abi[role_index], tensor))
         offset += size
-    if offset != 47468:
-        raise ValueError(f"GDN DenseWeight layout used {offset}, expected 47468")
+    if offset != 47388:
+        raise ValueError(f"GDN DenseWeight layout used {offset}, expected 47388")
     return out
 
 

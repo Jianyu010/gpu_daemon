@@ -150,7 +150,7 @@ def ref_gdn_gate_norm(x, weight, v_heads, v_head_dim, eps: float) -> torch.Tenso
     v_dim = v_heads * v_head_dim
     s = x[:, :v_dim].float().reshape(rows, v_heads, v_head_dim)
     z = x[:, v_dim:2*v_dim].float().reshape(rows, v_heads, v_head_dim)
-    w = weight.float().reshape(v_heads, v_head_dim)
+    w = weight.float().reshape(1, v_head_dim)
     var = s.pow(2).mean(-1, keepdim=True)
     normed = s * torch.rsqrt(var + eps) * w
     return (normed * (z * torch.sigmoid(z))).reshape(rows, v_dim)
@@ -345,7 +345,7 @@ def case_gdn_gate_norm(d) -> Dict[str, torch.Tensor]:
     v_dim = nv * dv
     scan_out = randn((d["rows"], v_dim), seed=1001, scale=0.4)
     z = randn((d["rows"], v_dim), seed=1002, scale=0.4)
-    w = randn((v_dim,), seed=1003, scale=0.1) + 1.0
+    w = randn((dv,), seed=1003, scale=0.1) + 1.0
     # Pipeline format [scan_out | z], plus tail [NV | DV] for kernel dim discovery
     tail = torch.tensor([float(nv), float(dv)], dtype=torch.float32).unsqueeze(0).expand(d["rows"], 2)
     x = torch.cat([scan_out, z, tail], dim=-1)

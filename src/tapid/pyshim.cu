@@ -18,6 +18,7 @@
 // python/tapid/client.py against `tapid start`.
 
 #include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <exception>
 #include <limits>
@@ -63,7 +64,7 @@ struct TapidSession {
     uint32_t      n_devices{0};
 };
 
-// ctypes-safe host binding record. The pointed-to F32 data only has to remain
+// ctypes-safe v1 host binding record. The pointed-to F32 data only has to remain
 // alive for tapid_bind_weights_from_host(): the scheduler waits for every H2D
 // completion event before returning.
 struct TapidDenseWeightSpec {
@@ -75,6 +76,98 @@ struct TapidDenseWeightSpec {
     const void* data;
     uint64_t    nbytes;
 };
+
+// Append-only v2. Its first 40 bytes are byte-identical to v1; dtype is explicit
+// instead of inferred. v1 remains available and means F32 forever.
+struct TapidDenseWeightSpecV2 {
+    uint16_t    layer_idx;
+    uint16_t    role;
+    uint16_t    shard_id;
+    uint16_t    rank;
+    uint32_t    dims[4];
+    const void* data;
+    uint64_t    nbytes;
+    uint16_t    dtype;
+    uint16_t    reserved0;
+    uint32_t    reserved1;
+};
+
+static_assert(sizeof(TapidDenseWeightSpec) == 40u, "DenseWeight v1 ABI changed");
+static_assert(sizeof(TapidDenseWeightSpecV2) == 48u, "DenseWeight v2 ABI changed");
+static_assert(offsetof(TapidDenseWeightSpecV2, dtype) == sizeof(TapidDenseWeightSpec),
+              "DenseWeight v2 must append to the v1 prefix");
+
+inline bool DenseSpecDType(const TapidDenseWeightSpec&, DType& out)
+{
+    out = DType::F32;
+    return true;
+}
+
+inline bool DenseSpecDType(const TapidDenseWeightSpecV2& spec, DType& out)
+{
+    if (spec.reserved0 != 0u || spec.reserved1 != 0u ||
+        (spec.dtype != (uint16_t)DType::F32 &&
+         spec.dtype != (uint16_t)DType::BF16)) {
+        return false;
+    }
+    out = (DType)spec.dtype;
+    return true;
+}
+
+template <typename Spec>
+int BindWeightsFromHostImpl(TapidSession* s, int logical_id, const Spec* specs,
+                            uint32_t n, uint32_t timeout_ms)
+{
+    if (s == nullptr || specs == nullptr || n == 0u || logical_id < 0 ||
+        logical_id >= (int)s->n_devices) {
+        SetError("tapid_bind_weights_from_host: invalid session/specs/count/device");
+        return TAPID_ERR_ARG;
+    }
+    std::vector<tapid::HostWeightBinding> tensors(n);
+    for (uint32_t i = 0u; i < n; i++) {
+        const Spec& in = specs[i];
+        DType dtype{};
+        if (in.data == nullptr || in.rank == 0u || in.rank > 4u ||
+            in.role >= (uint16_t)MAX_DENSE_WEIGHT_ROLES ||
+            in.layer_idx >= (uint16_t)MAX_LAYERS || in.shard_id != 0u ||
+            !DenseSpecDType(in, dtype)) {
+            SetError("tapid_bind_weights_from_host: invalid data/rank/ref/dtype/reserved");
+            return TAPID_ERR_ARG;
+        }
+        tapid::HostWeightBinding& out = tensors[i];
+        out.data = in.data;
+        out.binding.ref.layer_idx = in.layer_idx;
+        out.binding.ref.role = (WeightRole)in.role;
+        out.binding.ref.expert_id = WEIGHT_EXPERT_NONE;
+        out.binding.ref.shard_id = in.shard_id;
+        TensorDesc& td = out.binding.desc;
+        td.dtype = dtype;
+        td.shape.rank = in.rank;
+        td.nbytes = in.nbytes;
+        uint64_t stride = 1u;
+        for (int d = (int)in.rank - 1; d >= 0; d--) {
+            if (in.dims[d] == 0u ||
+                stride > std::numeric_limits<uint64_t>::max() / in.dims[d]) {
+                SetError("tapid_bind_weights_from_host: empty/overflowing shape");
+                return TAPID_ERR_ARG;
+            }
+            td.shape.dim[d] = in.dims[d];
+            td.stride.dim[d] = stride;
+            stride *= in.dims[d];
+        }
+    }
+    std::string bind_error;
+    const tapid::HostWeightPoolDesc desc{
+        tensors.data(), n, 1ull << (uint32_t)logical_id};
+    const bool ok = s->sched.BindDenseWeightsFromHost(
+        logical_id, desc, std::chrono::milliseconds(timeout_ms), &bind_error);
+    if (!ok) {
+        SetError(bind_error.c_str());
+        return TAPID_ERR_REFUSED;
+    }
+    ClearError();
+    return TAPID_OK;
+}
 
 extern "C" {
 
@@ -130,6 +223,7 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)WeightRole::AttnO,             // 35
         (uint32_t)WeightRole::AttnQNorm,         // 36
         (uint32_t)WeightRole::AttnKNorm,         // 37
+        (uint32_t)sizeof(TapidDenseWeightSpecV2),// 38
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer
@@ -291,53 +385,19 @@ int tapid_bind_weights_from_host(TapidSession* s, int logical_id,
                                  uint32_t n, uint32_t timeout_ms)
 {
     try {
-        if (s == nullptr || specs == nullptr || n == 0u || logical_id < 0 ||
-            logical_id >= (int)s->n_devices) {
-            SetError("tapid_bind_weights_from_host: invalid session/specs/count/device");
-            return TAPID_ERR_ARG;
-        }
-        std::vector<tapid::HostWeightBinding> tensors(n);
-        for (uint32_t i = 0u; i < n; i++) {
-            const TapidDenseWeightSpec& in = specs[i];
-            if (in.data == nullptr || in.rank == 0u || in.rank > 4u ||
-                in.role >= (uint16_t)MAX_DENSE_WEIGHT_ROLES ||
-                in.layer_idx >= (uint16_t)MAX_LAYERS || in.shard_id != 0u) {
-                SetError("tapid_bind_weights_from_host: invalid data/rank/ref");
-                return TAPID_ERR_ARG;
-            }
-            tapid::HostWeightBinding& out = tensors[i];
-            out.data = in.data;
-            out.binding.ref.layer_idx = in.layer_idx;
-            out.binding.ref.role = (WeightRole)in.role;
-            out.binding.ref.expert_id = WEIGHT_EXPERT_NONE;
-            out.binding.ref.shard_id = in.shard_id;
-            TensorDesc& td = out.binding.desc;
-            td.dtype = DType::F32;
-            td.shape.rank = in.rank;
-            td.nbytes = in.nbytes;
-            uint64_t stride = 1u;
-            for (int d = (int)in.rank - 1; d >= 0; d--) {
-                if (in.dims[d] == 0u ||
-                    stride > std::numeric_limits<uint64_t>::max() / in.dims[d]) {
-                    SetError("tapid_bind_weights_from_host: empty/overflowing shape");
-                    return TAPID_ERR_ARG;
-                }
-                td.shape.dim[d] = in.dims[d];
-                td.stride.dim[d] = stride;
-                stride *= in.dims[d];
-            }
-        }
-        std::string bind_error;
-        const tapid::HostWeightPoolDesc desc{
-            tensors.data(), n, 1ull << (uint32_t)logical_id};
-        const bool ok = s->sched.BindDenseWeightsFromHost(
-            logical_id, desc, std::chrono::milliseconds(timeout_ms), &bind_error);
-        if (!ok) {
-            SetError(bind_error.c_str());
-            return TAPID_ERR_REFUSED;
-        }
-        ClearError();
-        return TAPID_OK;
+        return BindWeightsFromHostImpl(s, logical_id, specs, n, timeout_ms);
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int tapid_bind_weights_from_host_v2(TapidSession* s, int logical_id,
+                                    const TapidDenseWeightSpecV2* specs,
+                                    uint32_t n, uint32_t timeout_ms)
+{
+    try {
+        return BindWeightsFromHostImpl(s, logical_id, specs, n, timeout_ms);
     } catch (const std::exception& e) {
         SetError(e.what());
         return TAPID_ERR_EXCEPTION;
@@ -413,6 +473,47 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
             s->sched.SubmitToken(request_id, data, n, n_rows, n_cols, expert_hint);
         if (shape != TensorShapeStatus::Ok) {
             SetError("tapid_submit: invalid runtime tensor shape");
+            return TAPID_ERR_ARG;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int tapid_submit_v2(TapidSession* s, uint64_t request_id, const void* data, size_t n,
+                    uint16_t dtype, uint32_t n_rows, uint32_t n_cols,
+                    uint32_t expert_hint)
+{
+    if (dtype == (uint16_t)DType::F32) {
+        return tapid_submit(s, request_id, static_cast<const float*>(data), n,
+                            n_rows, n_cols, expert_hint);
+    }
+    try {
+        if (s == nullptr || data == nullptr || dtype != (uint16_t)DType::BF16) {
+            SetError("tapid_submit_v2: invalid session/data or unsupported dtype");
+            return TAPID_ERR_ARG;
+        }
+        if (!s->launched) {
+            SetError("tapid_submit_v2: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        for (uint32_t logical_id = 0u; logical_id < s->n_devices; logical_id++) {
+            if (!s->sched.IsWeightBound((int)logical_id)) {
+                SetError("tapid_submit_v2: a logical device has no bound weight source");
+                return TAPID_ERR_STATE;
+            }
+        }
+        if (expert_hint >= (uint32_t)MAX_EXPERT_ID) {
+            SetError("tapid_submit_v2: expert_hint must be less than MAX_EXPERT_ID");
+            return TAPID_ERR_ARG;
+        }
+        const TensorShapeStatus shape = s->sched.SubmitTokenTyped(
+            request_id, data, n, (DType)dtype, n_rows, n_cols, expert_hint);
+        if (shape != TensorShapeStatus::Ok) {
+            SetError("tapid_submit_v2: invalid runtime tensor shape");
             return TAPID_ERR_ARG;
         }
         ClearError();

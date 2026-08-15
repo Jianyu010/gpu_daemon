@@ -31,10 +31,20 @@ def test_tapid_submit_forwards_and_validates_the_explicit_runtime_shape():
     assert "shape != TensorShapeStatus::Ok" in submit
 
 
+def test_tapid_submit_v2_preserves_explicit_storage_dtype():
+    source = _shim_source()
+    submit = source.split("int tapid_submit_v2(", 1)[1].split(
+        "int64_t tapid_fetch(", 1
+    )[0]
+    assert "SubmitTokenTyped(" in submit
+    assert "(DType)dtype" in submit
+
+
 def test_python_denseweight_door_uses_current_bind_vocabulary_and_runtime_path():
     source = _shim_source()
 
     assert "int tapid_bind_weights_from_host(" in source
+    assert "int tapid_bind_weights_from_host_v2(" in source
     assert "BindDenseWeightsFromHost(" in source
     assert "tapid_install_dense_weights" not in source
     assert "tapid_upload_expert_pool" not in source

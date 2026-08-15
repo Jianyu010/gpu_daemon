@@ -18,6 +18,7 @@
 // 0..row with a running softmax.
 
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/fa_prefill_e2e.cuh"
 
@@ -33,7 +34,10 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
     qwen27b::fa_e2e::Dims dims{};
     const bool has_dims = qwen27b::fa_e2e::DecodeParams(
         ctx.params.extended.metadata, &dims);
-    if (ctx.in(0) == nullptr || ctx.out() == nullptr) return false;
+    if (ctx.in_[0] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 0u)) return false;
+    const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
 
     const uint32_t NQ  = has_dims ? dims.nq  : qwen27b::kNumQHeads;
     const uint32_t NKV = has_dims ? dims.nkv : qwen27b::kNumKVHeads;
@@ -65,14 +69,14 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
         const uint32_t dim_idx  = c % HD;          // 0..HD-1
         const uint32_t kv_head  = head_idx / GQA;
 
-        const float* q_vec = ctx.in(0) + (uint64_t)r * in_stride + head_idx * HD;
+        const auto q_vec = input + (uint64_t)r * in_stride + head_idx * HD;
 
         // Online softmax over causal positions 0..r
         float max_val = -1e30f;
         float sum_exp = 0.0f;
         float acc     = 0.0f;
         for (uint32_t p = 0; p <= r; p++) {
-            const float* k_vec = ctx.in(0) + (uint64_t)p * in_stride
+            const auto k_vec = input + (uint64_t)p * in_stride
                                + K_OFF + kv_head * HD;
             float score = 0.0f;
             for (uint32_t d = 0; d < HD; d++)
@@ -83,17 +87,17 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
             float er = expf(max_val - new_max);
             float e = expf(score - new_max);
             sum_exp = sum_exp * er + e;
-            acc = acc * er + e * ctx.in(0)[(uint64_t)p * in_stride
+            acc = acc * er + e * input[(uint64_t)p * in_stride
                                            + V_OFF + kv_head * HD + dim_idx];
             max_val = new_max;
         }
         float attn_out = acc / sum_exp;
 
         // swish gate: attn_out * silu(gate)
-        float gate_val = ctx.in(0)[(uint64_t)r * in_stride + Q_DIM + head_idx * HD + dim_idx];
+        float gate_val = input[(uint64_t)r * in_stride + Q_DIM + head_idx * HD + dim_idx];
         attn_out *= Silu(gate_val);
 
-        ctx.out()[(uint64_t)r * out_stride + c] = attn_out;
+        output[(uint64_t)r * out_stride + c] = attn_out;
     }
     return true;
 }

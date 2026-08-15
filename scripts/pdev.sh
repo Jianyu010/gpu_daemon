@@ -46,14 +46,24 @@ LIB="build/libtapid_py.so"
 DO_CLEAN=0
 PASSTHRU=()
 
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --clean)     DO_CLEAN=1 ;;
-    --list|--registry|--no-synthetic) PASSTHRU+=("$arg") ;;
+    --list|--registry|--no-synthetic) PASSTHRU+=("$1") ;;
+    --dtype)
+      if [[ $# -lt 2 ]]; then
+        echo "--dtype needs case, f32, or bf16" >&2
+        exit 2
+      fi
+      PASSTHRU+=("$1" "$2")
+      shift
+      ;;
+    --dtype=*)   PASSTHRU+=("$1") ;;
     -h|--help)   sed -n '2,36p' "$0"; exit 0 ;;
-    -*)          echo "unknown flag: $arg" >&2; exit 2 ;;
-    *)           PASSTHRU+=("$arg") ;;
+    -*)          echo "unknown flag: $1" >&2; exit 2 ;;
+    *)           PASSTHRU+=("$1") ;;
   esac
+  shift
 done
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }

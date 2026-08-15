@@ -89,7 +89,9 @@ __host__ __device__ constexpr WeightLayout MakeWeightLayout(uint32_t hidden, Dim
     out.a_log = out.conv + qkv * kConvWidth;
     out.dt_bias = out.a_log + d.nv;
     out.gate_norm = out.dt_bias + d.nv;
-    out.out_proj = out.gate_norm + value;
+    // Qwen3.6 RMSNormGated has normalized_shape=dv: one scale vector shared
+    // by all value heads, not a flattened nv*dv vector.
+    out.out_proj = out.gate_norm + d.dv;
     out.used = out.out_proj + value * hidden;
     return out;
 }
@@ -98,7 +100,7 @@ inline constexpr Dims kDims{
     kKeyHeads, kKeyHeadDim, kValueHeads, kValueHeadDim};
 
 static_assert(EncodeParams(kDims) != 0u);
-static_assert(MakeWeightLayout(kHidden, kDims).used == 47468u);
+static_assert(MakeWeightLayout(kHidden, kDims).used == 47388u);
 static_assert(MakeWeightLayout(kHidden, kDims).used < kPaddedWeightElements);
 
 }  // namespace qwen27b::gdn_e2e

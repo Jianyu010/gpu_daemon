@@ -17,6 +17,7 @@
 // the historical split_k alias.
 
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/fa_prefill_e2e.cuh"
 
@@ -25,7 +26,7 @@ namespace {
 static constexpr uint32_t BK = 16u;
 
 __device__ void GemmTile(
-    const float* __restrict__ X, const float* __restrict__ W, float* __restrict__ Y,
+    tapid::RuntimeInput X, tapid::RuntimeInput W, tapid::RuntimeOutput Y,
     uint32_t row_beg, uint32_t row_end,
     uint32_t out_col_beg, uint32_t out_col_end, uint32_t wt_col_off,
     uint32_t K, uint32_t in_stride, uint32_t weight_stride, uint32_t out_stride,
@@ -85,9 +86,16 @@ __device__ bool QkvProjBody(tapid::TileCtx& ctx)
     qwen27b::fa_e2e::Dims dims{};
     const bool has_dims = qwen27b::fa_e2e::DecodeParams(
         ctx.params.extended.metadata, &dims);
-    if (ctx.in(0) == nullptr || ctx.out() == nullptr ||
-        ctx.weight(0) == nullptr || ctx.weight(1) == nullptr ||
-        ctx.weight(2) == nullptr) return false;
+    if (ctx.in_[0] == nullptr || ctx.out_ == nullptr ||
+        ctx.wt_[0] == nullptr || ctx.wt_[1] == nullptr ||
+        ctx.wt_[2] == nullptr || !tapid::RuntimeTileStorageSupported(ctx, 3u)) {
+        return false;
+    }
+    const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeInput w_q(ctx.wt_[0], ctx.weight_dtype(0));
+    const tapid::RuntimeInput w_k(ctx.wt_[1], ctx.weight_dtype(1));
+    const tapid::RuntimeInput w_v(ctx.wt_[2], ctx.weight_dtype(2));
+    const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
 
     const uint32_t row_beg = ctx.row_beg, row_end = ctx.row_end;
     const uint32_t col_beg = ctx.col_beg, col_end = ctx.col_end;
@@ -104,27 +112,23 @@ __device__ bool QkvProjBody(tapid::TileCtx& ctx)
     const uint32_t K_SECTION_BEG = QG_SECTION;
     const uint32_t V_SECTION_BEG = QG_SECTION + K_DIM;
 
-    const float* w_q = ctx.weight(0);
-    const float* w_k = ctx.weight(1);
-    const float* w_v = ctx.weight(2);
-
     // q+gate section
     if (col_beg < QG_SECTION) {
         uint32_t end = col_end < QG_SECTION ? col_end : QG_SECTION;
-        GemmTile(ctx.in(0), w_q, ctx.out(), row_beg, row_end, col_beg, end, col_beg,
+        GemmTile(input, w_q, output, row_beg, row_end, col_beg, end, col_beg,
                  K, ctx.in_stride, QG_SECTION, ctx.out_stride, ctx.tl);
     }
     // k section
     if (col_end > K_SECTION_BEG && col_beg < V_SECTION_BEG) {
         uint32_t beg = col_beg > K_SECTION_BEG ? col_beg : K_SECTION_BEG;
         uint32_t end = col_end < V_SECTION_BEG ? col_end : V_SECTION_BEG;
-        GemmTile(ctx.in(0), w_k, ctx.out(), row_beg, row_end, beg, end, beg - K_SECTION_BEG,
+        GemmTile(input, w_k, output, row_beg, row_end, beg, end, beg - K_SECTION_BEG,
                  K, ctx.in_stride, K_DIM, ctx.out_stride, ctx.tl);
     }
     // v section
     if (col_end > V_SECTION_BEG) {
         uint32_t beg = col_beg > V_SECTION_BEG ? col_beg : V_SECTION_BEG;
-        GemmTile(ctx.in(0), w_v, ctx.out(), row_beg, row_end, beg, col_end, beg - V_SECTION_BEG,
+        GemmTile(input, w_v, output, row_beg, row_end, beg, col_end, beg - V_SECTION_BEG,
                  K, ctx.in_stride, V_DIM, ctx.out_stride, ctx.tl);
     }
     return true;

@@ -231,7 +231,7 @@ static std::shared_ptr<DenseBundle> BuildGdnDenseWeights()
     const uint32_t dims[][2] = {
         {1u, hidden}, {hidden, qkv + value}, {hidden, 2u * nv},
         {qkv, qwen27b::gdn_e2e::kConvWidth}, {1u, nv}, {1u, nv},
-        {1u, value}, {value, hidden}};
+        {1u, qwen27b::gdn_e2e::kValueHeadDim}, {value, hidden}};
     for (uint32_t i = 0u; i < 8u; i++) {
         bundle->tensors[i] = MakeDenseBinding(
             bundle->values[i], 0u, roles[i], dims[i][0], dims[i][1]);
@@ -402,7 +402,7 @@ static const std::vector<SopCase>& AllCases()
         SopCase{
             "mlp",
             "DenseWeight MLP: RmsNorm->GateUpSwiGLU(Wg,Wu)->DownAccum(Wd,residual)",
-            {qwen27b_sopdev::kMlpNodeKind},
+            {qwen27b_sopdev::kMlpGateTestNodeKind},
             kMlpM, kMlpDModel,
             /*expert_hint=*/1u, /*tol=*/1e-4,
             /*setup=*/nullptr,

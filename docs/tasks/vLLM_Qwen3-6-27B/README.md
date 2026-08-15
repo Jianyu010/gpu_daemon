@@ -56,6 +56,27 @@ This is still reduced-width FP32 prefill validation. Production 5120/17408
 widths, checkpoint loading, BF16, decode/KV cache, multi-GPU, and vLLM serving
 remain outside the evidence above.
 
+### Real-weight BF16 continuation (2026-08-14)
+
+- Runtime DenseWeight and Qwen WorkerOps now select F32/BF16 from tensor and
+  activation metadata instead of assuming F32.
+- Production and reduced GDN/FullAttention/MLP SOPs have explicit F32/BF16
+  registrations; the Python pipeline chooses the matching registration from
+  the case or `--dtype` policy.
+- `tests/tools/qwen36_real_weights/qwen36_mlp_gate.py` is the repository-owned
+  checkpoint correctness tool. It validates one real Qwen3.6-27B dense MLP at
+  production 5120/17408 dimensions against a PyTorch oracle and emits a
+  provenance-complete JSON report.
+- The tool is intentionally test-only. Production checkpoint conversion and
+  vLLM integration remain outside this task's maintained boundary.
+
+GPU evidence (A800, physical GPU 5 mapped to container logical GPU 0): official
+`Qwen/Qwen3.6-27B` revision
+`6a9e13bd6fc8f0983b9b99948120bc37f49c13e9`, layer 0, checkpoint BF16,
+production `5120 -> 17408 -> 5120` MLP passed against the PyTorch oracle with
+four input rows, `atol=rtol=1e-2`, and `max|err| = 9.765625e-04`. The committed
+tool regenerates the ignored JSON provenance report under `golden/real/`.
+
 **Compilation verified** 2026-08-06 with nvcc 12.3 in
 `nvidia/cuda:12.3.1-devel-ubuntu22.04` (linux/amd64 under emulation on macOS):
 

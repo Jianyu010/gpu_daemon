@@ -52,7 +52,7 @@ struct TileCtx {
     // which is why these are tags rather than cached byte counts: a cached size would zero-init
     // to 0 and silently collapse every address computation to the base pointer.
     DType in_dtype;
-    DType wt_dtype;
+    DType wt_dtype[MAX_JOB_WEIGHTS];
     DType out_dtype;
     BlockRef out_refs[MAX_DEVICES];
     DestRoute* route_out;
@@ -88,7 +88,14 @@ struct TileCtx {
     template <typename T> __device__ T* out_as() const { return static_cast<T*>(out_); }
 
     __device__ uint32_t in_elem_bytes() const { return DTypeBytes(in_dtype); }
-    __device__ uint32_t wt_elem_bytes() const { return DTypeBytes(wt_dtype); }
+    __device__ DType weight_dtype(uint32_t i) const
+    {
+        return (i < (uint32_t)MAX_JOB_WEIGHTS) ? wt_dtype[i] : DType::I32;
+    }
+    __device__ uint32_t wt_elem_bytes(uint32_t i) const
+    {
+        return DTypeBytes(weight_dtype(i));
+    }
     __device__ uint32_t out_elem_bytes() const { return DTypeBytes(out_dtype); }
 
     // FP32 accessors, kept for every body not yet migrated — but GUARDED. Handing back a
@@ -102,7 +109,8 @@ struct TileCtx {
     }
     __device__ const float* weight(uint32_t i) const
     {
-        return (wt_dtype == DType::F32) ? static_cast<const float*>(wt_[i]) : nullptr;
+        return (i < (uint32_t)MAX_JOB_WEIGHTS && wt_dtype[i] == DType::F32)
+                   ? static_cast<const float*>(wt_[i]) : nullptr;
     }
     __device__ float* out() const
     {
@@ -351,7 +359,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     // stage (activations) and the weight pool (weights). A zero-initialised Job -- what the
     // raw-ABI probes build -- still reads F32 on all three, so those keep working unchanged.
     ctx.in_dtype  = j.in_dtype;
-    ctx.wt_dtype  = j.wt_dtype;
+    for (uint32_t i = 0; i < MAX_JOB_WEIGHTS; i++) ctx.wt_dtype[i] = j.wt_dtype[i];
     ctx.out_dtype = j.out_dtype;
     for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         // Step 4.5 (#30/#31): destination refs come from the issue-time recv_refs table

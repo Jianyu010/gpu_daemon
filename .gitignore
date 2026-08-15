@@ -25,7 +25,7 @@ scripts/eplb_sim/results/
 scripts/eplb_sim/**/__pycache__/
 scripts/eplb_sim/**/*.pyc
 
-python/**/__pycache__/
+**/__pycache__/
 .superpowers/
 .worktrees/
 .pytest_cache/

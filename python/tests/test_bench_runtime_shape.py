@@ -6,6 +6,8 @@ import ctypes
 from tapid.bench.case import Case
 from tapid.bench import runner
 from tapid.bench.session import Session
+from tapid.bench.session import _as_storage_ptr
+from tapid.bench.abi import DTYPE_BF16
 
 
 def test_session_submit_requires_both_runtime_dimensions():
@@ -17,6 +19,16 @@ def test_session_submit_requires_both_runtime_dimensions():
 
 def test_case_has_no_legacy_submit_shape_override():
     assert "n_rows_submit" not in Case.__dataclass_fields__
+
+
+def test_uint16_numpy_storage_requires_explicit_bf16():
+    import numpy as np
+
+    words = np.array([0x3F80, 0x4000], dtype=np.uint16)
+    _ptr, count, dtype = _as_storage_ptr(words, DTYPE_BF16)
+
+    assert count == 2
+    assert dtype == DTYPE_BF16
 
 
 def test_session_fetch_returns_runtime_shape_metadata():
@@ -46,7 +58,7 @@ def test_session_fetch_returns_runtime_shape_metadata():
 
 def test_runner_submits_only_the_active_rectangle(monkeypatch):
     class FakePipeline:
-        def __init__(self, _nodes, _abi):
+        def __init__(self, _nodes, _abi, _dtype):
             pass
 
         def payload(self):
@@ -59,8 +71,10 @@ def test_runner_submits_only_the_active_rectangle(monkeypatch):
         def set_program(self, _payload):
             pass
 
-        def submit(self, request_id, data, n_rows, n_cols, expert_hint=0):
-            self.submitted = (request_id, list(data), n_rows, n_cols, expert_hint)
+        def submit(self, request_id, data, n_rows, n_cols, expert_hint=0,
+                   dtype=None):
+            self.submitted = (request_id, list(data), n_rows, n_cols,
+                              expert_hint, dtype)
 
         def fetch(self, _request_id, n_expect, timeout_ms=120000):
             assert n_expect == 6
@@ -82,12 +96,12 @@ def test_runner_submits_only_the_active_rectangle(monkeypatch):
     ok, _detail = runner.run_case(session, case, abi={})
 
     assert ok
-    assert session.submitted[1:] == ([0, 1, 2, 3, 4, 5], 2, 3, 7)
+    assert session.submitted[1:] == ([0, 1, 2, 3, 4, 5], 2, 3, 7, 0)
 
 
 def test_runner_rejects_result_metadata_with_the_same_element_count(monkeypatch):
     class FakePipeline:
-        def __init__(self, _nodes, _abi):
+        def __init__(self, _nodes, _abi, _dtype):
             pass
 
         def payload(self):

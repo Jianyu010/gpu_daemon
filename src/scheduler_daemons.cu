@@ -2565,7 +2565,9 @@ __device__ void JobIssuer()
                     }
                     j.in_dtype      = src_dt;
                     j.out_dtype     = stage_dt;
-                    j.wt_dtype      = WeightDType();
+                    for (uint32_t wi = 0u; wi < MAX_JOB_WEIGHTS; wi++) {
+                        j.wt_dtype[wi] = WeightDType();
+                    }
                     if (this_buffer_out != nullptr) this_buffer_out->dtype = stage_dt;
                     j.accumulate    = 0u;
                     j.stage_idx     = (uint8_t)stage;
@@ -2710,8 +2712,9 @@ __device__ void JobIssuer()
 	                                                (uint64_t)DTypeBytes(td.dtype);
 	                                    }
 	                                }
-	                                if (!epoch_ok || !in_bounds ||
-	                                    td.dtype != DType::F32 || !shape_ok) {
+	                                const bool dtype_ok =
+	                                    td.dtype == DType::F32 || td.dtype == DType::BF16;
+	                                if (!epoch_ok || !in_bounds || !dtype_ok || !shape_ok) {
 	                                    printf("[gpu%u] DenseWeight miss/incompatible: layer=%u role=%u "
 	                                           "weight=%u op=%u bytes=%llu dtype=%u\n",
 	                                           d_config.self_device_id, (uint32_t)ref.layer_idx,
@@ -2724,14 +2727,12 @@ __device__ void JobIssuer()
 	                                    primary_weight_stride =
 	                                        (uint32_t)td.stride.dim[0];
 	                                }
-	                                j.wt[wi] = reinterpret_cast<const float*>(
-	                                    reinterpret_cast<const char*>(pool.base) + td.offset_bytes);
+	                                j.wt[wi] = reinterpret_cast<const char*>(pool.base) +
+	                                            td.offset_bytes;
+	                                j.wt_dtype[wi] = td.dtype;
 	                            }
 	                            if (!failed) {
 	                                j.weight_stride = primary_weight_stride;
-	                                // DenseWeight v1 accepts F32 tensors only; do
-	                                // not inherit an unrelated expert-pool dtype.
-	                                j.wt_dtype = DType::F32;
 	                            }
 	                        }
 	                    } else if (needed_weights > 0u &&
@@ -2755,6 +2756,7 @@ __device__ void JobIssuer()
 	                                stride_elems * (uint64_t)WeightElemBytes();
 	                            for (uint32_t wi = 0; wi < needed_weights; wi++) {
 	                                j.wt[wi] = (char*)expert_head + wi * stride_bytes;
+	                                j.wt_dtype[wi] = WeightDType();
 	                            }
 	                            if (j.func_type == FuncType::Down) {
 	                                j.wt[0] = (char*)expert_head + 2u * stride_bytes;

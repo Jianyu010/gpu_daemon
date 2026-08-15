@@ -12,6 +12,7 @@
 // Output: [scan_out(NV*DV) | z(NV*DV)]
 
 #include "tapid/worker_op.cuh"
+#include "tapid/runtime_tensor.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/gdn_prefill_e2e.cuh"
 
@@ -19,7 +20,10 @@ namespace {
 
 __device__ bool GdnScanBody(tapid::TileCtx& ctx)
 {
-    if (ctx.in(0) == nullptr || ctx.out() == nullptr) return false;
+    if (ctx.in_[0] == nullptr || ctx.out_ == nullptr ||
+        !tapid::RuntimeTileStorageSupported(ctx, 0u)) return false;
+    const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
+    const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
 
     const bool encoded =
         qwen27b::gdn_e2e::HasEncodedDims(ctx.params.extended.metadata);
@@ -36,10 +40,10 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
     const uint32_t n_thr   = ctx.tl.stride;
 
     // Dims from tail: [NK | DK | NV | DV] at K-4..K-1
-    const uint32_t NK = (uint32_t)ctx.in(0)[K - 4u];
-    const uint32_t DK = (uint32_t)ctx.in(0)[K - 3u];
-    const uint32_t NV = (uint32_t)ctx.in(0)[K - 2u];
-    const uint32_t DV = (uint32_t)ctx.in(0)[K - 1u];
+    const uint32_t NK = (uint32_t)input[K - 4u];
+    const uint32_t DK = (uint32_t)input[K - 3u];
+    const uint32_t NV = (uint32_t)input[K - 2u];
+    const uint32_t DV = (uint32_t)input[K - 1u];
     if (ctx.row_beg != 0u || DK > 128u || DV > ctx.tl.stride ||
         NK == 0u || NV % NK != 0u ||
         (encoded && (NK != encoded_dims.nk || DK != encoded_dims.dk ||
@@ -75,8 +79,7 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
         float state[128] = {};  // DK=128 fixed
 
         for (uint32_t t = 0; t < M; t++) {
-            const float* in_row =
-                ctx.in(0) + (uint64_t)(row_beg + t) * ctx.in_stride;
+            const auto in_row = input + (uint64_t)(row_beg + t) * ctx.in_stride;
             const float g_raw = in_row[GB_OFF + hv];
             const float beta  = in_row[GB_OFF + NV + hv];
 
@@ -120,7 +123,7 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
                 for (uint32_t j = 0; j < DK; j++)
                     acc += state[j] * q_smem[j];
                 const uint32_t out_col = hv * DV + tid;
-                ctx.out()[(uint64_t)(row_beg + t) * ctx.out_stride + out_col] = acc;
+                output[(uint64_t)(row_beg + t) * ctx.out_stride + out_col] = acc;
             }
             __syncthreads();
         }
@@ -134,8 +137,8 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
         if (z_end <= z_beg) break;
         const uint32_t t = i / (z_end - z_beg);
         const uint32_t c = z_beg + i % (z_end - z_beg);
-        ctx.out()[(uint64_t)(row_beg + t) * ctx.out_stride + c] =
-            ctx.in(0)[(uint64_t)(row_beg + t) * ctx.in_stride +
+        output[(uint64_t)(row_beg + t) * ctx.out_stride + c] =
+            input[(uint64_t)(row_beg + t) * ctx.in_stride +
                       QKV_DIM + (c - V_DIM)];
     }
 
