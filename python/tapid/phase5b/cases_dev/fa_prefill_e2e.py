@@ -3,7 +3,7 @@
 Mirrors the GDN e2e fixture: deterministic synthetic FP32 values, complete
 prefill data path, no checkpoint/model dependency. Covers the FA layer:
   qkv projection -> QK RMSNorm + partial RoPE -> causal GQA attention
-  -> swish output gate -> o_proj + residual.
+  -> sigmoid output gate -> o_proj + residual.
 """
 
 from __future__ import annotations
@@ -133,8 +133,8 @@ def ref_fa_prefill(x: torch.Tensor, packed: torch.Tensor) -> torch.Tensor:
     probs = torch.softmax(scores + mask, dim=-1)
     attn = (probs @ vh).transpose(0, 1).reshape(ROWS, Q_DIM)     # [rows, Q_DIM]
 
-    # swish output gate
-    out = attn * (gate * torch.sigmoid(gate))
+    # Transformers Qwen3.6 output gate
+    out = attn * torch.sigmoid(gate)
 
     # o_proj + residual
     return out @ w["wo"] + x_orig

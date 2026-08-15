@@ -1,7 +1,7 @@
 // tests/qwen27b_ops/attn_out_gate.cu
 //
-// Swish output gate: attn_out *= silu(gate).  Elementwise, TileLocal.
-//   output_gate_type="swish" → silu(gate) = gate * sigmoid(gate).
+// Transformers Qwen3.6 output gate: attn_out *= sigmoid(gate).
+// Elementwise, TileLocal.
 //
 // n_inputs=2: in(0)=attn_output, in(1)=gate (kdev binds both as golden tensors).
 // In the SOP, in(1) is the residual carrier, so this op is NOT used as a separate
@@ -14,9 +14,9 @@
 
 namespace {
 
-__device__ __forceinline__ float Silu(float x)
+__device__ __forceinline__ float SigmoidGate(float x)
 {
-    return x / (1.0f + expf(-x));
+    return 1.0f / (1.0f + expf(-x));
 }
 
 __device__ bool AttnOutGateBody(tapid::TileCtx& ctx)
@@ -35,7 +35,7 @@ __device__ bool AttnOutGateBody(tapid::TileCtx& ctx)
         const uint32_t c = ctx.col_beg + k % n_cols;
         const float attn = attn_in[(uint64_t)r * ctx.in_stride + c];
         const float gate = gate_in[(uint64_t)r * ctx.in_stride + c];
-        output[(uint64_t)r * ctx.out_stride + c] = attn * Silu(gate);
+        output[(uint64_t)r * ctx.out_stride + c] = attn * SigmoidGate(gate);
     }
     return true;
 }

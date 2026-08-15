@@ -165,7 +165,8 @@ def ref_fa(x, packed, q):
     probs = np.exp(scores)
     probs /= np.sum(probs, axis=2, keepdims=True, dtype=np.float32)
     attn = (probs @ vh).transpose(1, 0, 2).reshape(rows, q_dim)
-    out = q(attn * _silu(gate))
+    out = q(attn * (np.float32(1.0) /
+                    (np.float32(1.0) + np.exp(-gate))))
     # stage 4 FaOutProjAccum (+ residual)
     return q(out @ wo + x)
 

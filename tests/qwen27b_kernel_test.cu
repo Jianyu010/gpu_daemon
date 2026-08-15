@@ -124,7 +124,7 @@ static const KernelSpec kKernels[] = {
      {"x", nullptr}, {"A_log", "dt_bias", nullptr}, "expected", 1e-4f, 1e-4f},
     {"out_proj_accum", qwen27b::op::OutProjAccum, 2, 1,
      {"h", "residual"}, {"wd_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
-    // Swish output gate: in(0)=attn_out, in(1)=gate. Matches the shipped golden
+    // Sigmoid output gate: in(0)=attn_out, in(1)=gate. Matches the shipped golden
     // (2 separate inputs). The packed-carrier FA kernels (qkv_proj / qk_norm_rope
     // / full_attn_prefill) are verified end-to-end by sdev/pdev `fa` instead —
     // they need the packed carrier, which the shipped per-op goldens do not ship.

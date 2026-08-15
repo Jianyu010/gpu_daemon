@@ -11,7 +11,10 @@ import sys
 import time
 from pathlib import Path
 
-from tests.tools.qwen36_real_weights import prefill_common as common
+try:
+    from . import prefill_common as common
+except ImportError:  # Direct-script execution puts this directory on sys.path.
+    import prefill_common as common
 
 
 DEFAULT_PROMPTS = Path(__file__).with_name("prompts.json")

@@ -9,7 +9,10 @@ import math
 import sys
 from pathlib import Path
 
-from tests.tools.qwen36_real_weights import prefill_common as common
+try:
+    from . import prefill_common as common
+except ImportError:  # Direct-script execution puts this directory on sys.path.
+    import prefill_common as common
 
 
 REPORT_SCHEMA = "tapid.qwen36.prefill.comparison.v1"

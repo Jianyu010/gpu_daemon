@@ -119,9 +119,9 @@ def ref_causal_gqa(q, k, v, n_q_heads: int, n_kv_heads: int) -> torch.Tensor:
     return out.transpose(0, 1).reshape(rows, n_q_heads * head_dim)
 
 
-def ref_swish_gate(x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
-    """output_gate_type: "swish" — x * silu(gate)."""
-    return x.float() * ref_silu(gate)
+def ref_sigmoid_gate(x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
+    """Match Transformers Qwen3.6: x * sigmoid(gate)."""
+    return x.float() * torch.sigmoid(gate.float())
 
 
 def ref_causal_depthwise_conv_silu(x: torch.Tensor, w: torch.Tensor, width: int):
@@ -326,7 +326,7 @@ def case_attn_out_gate(d) -> Dict[str, torch.Tensor]:
     qd = d["n_q_heads"] * d["head_dim"]
     x = randn((d["rows"], qd), seed=801, scale=0.5)
     gate = randn((d["rows"], qd), seed=802, scale=0.5)
-    return {"x": x, "gate": gate, "expected": ref_swish_gate(x, gate)}
+    return {"x": x, "gate": gate, "expected": ref_sigmoid_gate(x, gate)}
 
 
 def case_gdn_conv_silu(d) -> Dict[str, torch.Tensor]:

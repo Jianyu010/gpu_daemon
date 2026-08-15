@@ -12,7 +12,10 @@ import time
 from pathlib import Path
 from typing import Mapping
 
-from tests.tools.qwen36_real_weights import prefill_common as common
+try:
+    from . import prefill_common as common
+except ImportError:  # Direct-script execution puts this directory on sys.path.
+    import prefill_common as common
 
 
 MANIFEST_SCHEMA = "tapid.qwen36.prefill.tapid_manifest.v1"

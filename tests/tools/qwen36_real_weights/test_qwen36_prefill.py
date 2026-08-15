@@ -12,19 +12,20 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent))
 
 
-def test_repo_tests_package_wins_over_installed_shadow(tmp_path):
+def test_correctness_tool_package_ignores_installed_tests_shadow(tmp_path):
     shadow = tmp_path / "tests"
     shadow.mkdir()
     (shadow / "__init__.py").write_text("SHADOW = True\n", encoding="utf-8")
     environment = os.environ.copy()
-    environment["PYTHONPATH"] = os.pathsep.join((str(REPO_ROOT), str(tmp_path)))
+    environment["PYTHONPATH"] = os.pathsep.join((str(HERE.parent), str(tmp_path)))
     completed = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import tests.tools.qwen36_real_weights.prefill_common as m; print(m.MODEL_ID)",
+            "import qwen36_real_weights.prefill_common as m; print(m.MODEL_ID)",
         ],
         cwd=REPO_ROOT,
         env=environment,
@@ -43,7 +44,7 @@ FULL_ATTN_SOURCE = REPO_ROOT / "tests/qwen27b_ops/full_attn_prefill.cu"
 
 def _common():
     return importlib.import_module(
-        "tests.tools.qwen36_real_weights.prefill_common"
+        "qwen36_real_weights.prefill_common"
     )
 
 
@@ -256,6 +257,12 @@ def test_full_attention_uses_transformers_sigmoid_output_gate():
     assert "SigmoidGate" in source
     assert "attn_out *= SigmoidGate(gate_val)" in source
 
+    torch = pytest.importorskip("torch")
+    golden = importlib.import_module("tapid.phase5b.golden_cases")
+    x = torch.ones((1, 2), dtype=torch.float32)
+    gate = torch.zeros((1, 2), dtype=torch.float32)
+    assert golden.ref_sigmoid_gate(x, gate).tolist() == [[0.5, 0.5]]
+
 
 def test_required_tensor_names_cover_all_layers_and_final_norm():
     common = _common()
@@ -313,7 +320,7 @@ def test_aggregate_metrics_reports_mean_median_and_max():
 def test_reference_resolves_the_qwen_text_decoder():
     torch = pytest.importorskip("torch")
     reference = importlib.import_module(
-        "tests.tools.qwen36_real_weights.qwen36_prefill_reference"
+        "qwen36_real_weights.qwen36_prefill_reference"
     )
 
     class TextDecoder(torch.nn.Module):
@@ -339,7 +346,7 @@ def test_reference_resolves_the_qwen_text_decoder():
 
 def test_tapid_required_shards_fail_closed_on_missing_tensor():
     tapid_tool = importlib.import_module(
-        "tests.tools.qwen36_real_weights.qwen36_prefill_tapid"
+        "qwen36_real_weights.qwen36_prefill_tapid"
     )
     names = _common().required_tensor_names()
     weight_map = {name: "one.safetensors" for name in names[:-1]}
@@ -349,7 +356,7 @@ def test_tapid_required_shards_fail_closed_on_missing_tensor():
 
 def test_compare_diagnostic_trigger_is_not_a_pass_fail_verdict():
     compare = importlib.import_module(
-        "tests.tools.qwen36_real_weights.qwen36_prefill_compare"
+        "qwen36_real_weights.qwen36_prefill_compare"
     )
     assert not compare.diagnostic_trigger({"rel_rms": 1e-4, "rel_max": 1e-3})
     assert compare.diagnostic_trigger({"rel_rms": 2e-3, "rel_max": 1e-3})
