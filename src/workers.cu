@@ -112,10 +112,30 @@ __device__ void CorePublishDependencyReady(const Job& job)
     }
     const unsigned long long now = (unsigned long long)TapidGlobalClockNs();
     CoreScoreboardProfile& scoreboard = profile->scoreboards[scoreboard_index];
-    atomicMax((unsigned long long*)&scoreboard.tile_ready_ns[job.stage_idx][job.job_id], now);
-    atomicMax((unsigned long long*)&scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
-    atomicMax((unsigned long long*)&scoreboard.col_ready_ns[job.stage_idx][job.completion_col], now);
-    atomicMax((unsigned long long*)&scoreboard.stage_ready_ns[job.stage_idx], now);
+    // Only the dependency declared by this completed stage can gate the next
+    // stage. Publishing all four forms cost four global 64-bit atomics per job;
+    // the Qwen SOPs use exactly one of RowStripe/FullBarrier at each boundary.
+    switch (job.sb->stage_snapshot[job.stage_idx].dep) {
+        case StageDependency::TileLocal:
+            atomicMax((unsigned long long*)
+                          &scoreboard.tile_ready_ns[job.stage_idx][job.job_id], now);
+            break;
+        case StageDependency::RowStripe:
+            atomicMax((unsigned long long*)
+                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
+            break;
+        case StageDependency::CrossStripe:
+            atomicMax((unsigned long long*)
+                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
+            atomicMax((unsigned long long*)
+                          &scoreboard.col_ready_ns[job.stage_idx][job.completion_col], now);
+            break;
+        case StageDependency::FullBarrier:
+        default:
+            atomicMax((unsigned long long*)
+                          &scoreboard.stage_ready_ns[job.stage_idx], now);
+            break;
+    }
     __threadfence();
 }
 #endif

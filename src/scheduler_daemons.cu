@@ -3384,10 +3384,8 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
 
     for (uint32_t slot = t.linear_id; slot < wl->capacity; slot += t.stride) {
 #ifdef TAPID_TEST_CORE_PROFILE
-        if (profile_on) {
-            atomicAdd(reinterpret_cast<unsigned long long*>(
-                          &profile_shared->slots_scanned), 1ull);
-        }
+        // slots_scanned is initialized once by thread 0 to wl->capacity. The
+        // strided loop visits every slot exactly once whenever the list is live.
 #endif
         if (wl->slots[slot].ready.load(cuda::memory_order_acquire) != 1u) {
             continue;
@@ -3544,6 +3542,11 @@ __device__ void ScoreBoardWatcher()
                         scoreboard_profile.last_visit_ns = now;
                         profile_promotion_start_ns = now;
                         profile_promotion_shared = CorePromotionProbe{};
+                        if (this_sb->waiting_list.count.load(
+                                cuda::memory_order_acquire) != 0u) {
+                            profile_promotion_shared.slots_scanned =
+                                this_sb->waiting_list.capacity;
+                        }
                     } else {
                         profile_sample_inactive =
                             ((profile_inactive_sample_counter++ & 255u) == 0u);

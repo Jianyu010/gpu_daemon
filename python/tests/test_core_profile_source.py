@@ -126,5 +126,6 @@ def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
     assert "JobQueueBecameEmpty" in worker
     assert "PromotionQueueBecameEmpty" in worker
     assert "CoreLookupScoreboardIndex" in worker
+    assert "switch (job.sb->stage_snapshot[job.stage_idx].dep)" in worker
     assert "profile_idle_poll" in worker
     assert "Align every lane to the measured dispatch boundary" not in worker
