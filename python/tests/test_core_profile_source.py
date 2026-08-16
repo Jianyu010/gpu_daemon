@@ -87,3 +87,24 @@ def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
     assert "CoreDependencyReadyNs" in scheduler
     assert "active_waitlist_jobs.fetch_sub" in scheduler
     assert "capture_end_ns" in scheduler
+
+
+def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
+    worker = (ROOT / "src/workers.cu").read_text(encoding="utf-8")
+
+    for symbol in (
+        "CoreWorkerOnDequeue",
+        "CoreWorkerOnDispatch",
+        "CoreWorkerOnBodyComplete",
+        "CoreWorkerOnRetirement",
+        "CoreWorkerObserveIdle",
+        "CorePublishDependencyReady",
+        "ReadyQueuesEmptyWaitListEmpty",
+        "ReadyQueuesEmptyWaitListNonempty",
+        "active_waitlist_jobs",
+    ):
+        assert symbol in worker
+
+    assert "JobQueueBecameEmpty" in worker
+    assert "PromotionQueueBecameEmpty" in worker
+    assert "CoreLookupScoreboardIndex" in worker

@@ -332,6 +332,8 @@ struct CoreWorkerProfile {
     CoreStateDurations states;
     CoreStateTracker tracker;
     uint64_t last_retirement_ns{0};
+    uint8_t last_retired_func{0};
+    uint8_t _pad[7]{};
 };
 
 struct CoreScoreboardProfile {
