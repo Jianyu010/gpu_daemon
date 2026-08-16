@@ -12,10 +12,11 @@
 
 struct ScoreBoard;
 
-static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 1u;
+static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 2u;
 static constexpr uint32_t CORE_PROFILE_FUNC_CAPACITY = 256u;
 static constexpr uint32_t CORE_PROFILE_EVENT_CAPACITY = 8192u;
 static constexpr uint32_t CORE_PROFILE_SCOREBOARD_MAP_CAPACITY = 32u;
+static constexpr uint32_t CORE_PROFILE_WORKER_SAMPLE_RATE = 8u;
 static_assert(CORE_PROFILE_SCOREBOARD_MAP_CAPACITY >= 2u * N_TOKEN_BUFFER,
               "scoreboard profile map must stay below 50% load");
 
@@ -373,6 +374,7 @@ struct CoreWorkerOpProfile {
     CoreDurationAggregate body;
     CoreDurationAggregate retirement;
     CoreDurationAggregate retirement_to_next_dequeue;
+    uint64_t jobs_seen{0};
     uint64_t first_start_ns{0};
     uint64_t last_end_ns{0};
     uint64_t output_elements{0};

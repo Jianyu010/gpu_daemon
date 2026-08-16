@@ -30,37 +30,46 @@ __device__ void CoreWorkerObserveIdle(uint32_t worker_id)
     }
 }
 
-__device__ void CoreWorkerOnDequeue(
-    uint32_t worker_id, const Job& job, bool from_promotion, uint64_t now_ns)
+__device__ uint64_t CoreWorkerOnDequeue(
+    uint32_t worker_id, const Job& job, bool from_promotion)
 {
     CoreProfile* profile = d_config.core_profile;
-    if (!CoreProfileCaptureActive(profile)) return;
+    if (!CoreProfileCaptureActive(profile)) return 0u;
     CoreWorkerProfile& worker = profile->workers[worker_id];
+    CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
+    op.jobs_seen = CoreSaturatingAdd(op.jobs_seen, 1u);
+    const bool sampled = (job.job_id % CORE_PROFILE_WORKER_SAMPLE_RATE) == 0u;
+    const bool closes_empty_state =
+        worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListEmpty ||
+        worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListNonempty;
+    if (!sampled && worker.last_retirement_ns == 0u && !closes_empty_state) {
+        return 0u;
+    }
+    const uint64_t now_ns = TapidGlobalClockNs();
     if (worker.last_retirement_ns != 0u && now_ns >= worker.last_retirement_ns) {
         CoreDurationAdd(
             worker.op[worker.last_retired_func].retirement_to_next_dequeue,
             now_ns - worker.last_retirement_ns);
         worker.last_retirement_ns = 0u;
     }
-    CoreStateEnter(
-        worker.tracker, worker.states,
-        from_promotion ? CoreWorkerState::PromotionReady
-                       : CoreWorkerState::JobReady,
-        now_ns);
-    (void)job;
+    if (closes_empty_state) {
+        CoreStateEnter(
+            worker.tracker, worker.states, CoreWorkerState::Inactive, now_ns);
+    }
+    (void)from_promotion;
+    return sampled ? now_ns : 0u;
 }
 
 __device__ uint64_t CoreWorkerOnDispatch(
     uint32_t worker_id, const Job& job, uint64_t dequeued_ns)
 {
     CoreProfile* profile = d_config.core_profile;
-    if (!CoreProfileCaptureActive(profile)) return 0u;
+    if (!CoreProfileCaptureActive(profile) || dequeued_ns == 0u) return 0u;
     const uint64_t now = TapidGlobalClockNs();
     CoreWorkerProfile& worker = profile->workers[worker_id];
     CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
     CoreDurationAdd(op.dequeue_to_dispatch,
                     now >= dequeued_ns ? now - dequeued_ns : 0u);
-    CoreStateEnter(worker.tracker, worker.states, CoreWorkerState::WorkerOp, now);
     return now;
 }
 
@@ -81,7 +90,6 @@ __device__ uint64_t CoreWorkerOnBodyComplete(
     const uint64_t cols = job.output_col_end - job.output_col_beg;
     op.output_elements = CoreSaturatingAdd(op.output_elements, rows * cols);
     op.mnk = CoreSaturatingAdd(op.mnk, rows * cols * (uint64_t)job.inner_dim);
-    CoreStateEnter(worker.tracker, worker.states, CoreWorkerState::Inactive, now);
     return now;
 }
 
@@ -307,10 +315,8 @@ __device__ void PersistentCore(uint32_t worker_id)
             }
             if (s_dequeued) {
 #ifdef TAPID_TEST_CORE_PROFILE
-                s_dequeue_ns = CoreProfileCaptureActive(d_config.core_profile)
-                                   ? TapidGlobalClockNs() : 0u;
-                CoreWorkerOnDequeue(
-                    worker_id, s_j, s_from_promotion, s_dequeue_ns);
+                s_dequeue_ns = CoreWorkerOnDequeue(
+                    worker_id, s_j, s_from_promotion);
 #endif
                 // Step 4: operands are pre-stamped by JobIssuer/JobDecoder. The
                 // worker wrapper materializes TileCtx and invokes bodies; it never

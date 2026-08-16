@@ -109,6 +109,7 @@ def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
 
 def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
     worker = (ROOT / "src/workers.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
 
     for symbol in (
         "CoreWorkerOnDequeue",
@@ -126,6 +127,8 @@ def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
     assert "JobQueueBecameEmpty" in worker
     assert "PromotionQueueBecameEmpty" in worker
     assert "CoreLookupScoreboardIndex" in worker
+    assert "CORE_PROFILE_WORKER_SAMPLE_RATE" in worker
+    assert "jobs_seen" in header
     assert "switch (job.sb->stage_snapshot[job.stage_idx].dep)" in worker
     assert "profile_idle_poll" in worker
     assert "Align every lane to the measured dispatch boundary" not in worker

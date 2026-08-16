@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Mapping
 
 
-CORE_PROFILE_SCHEMA_VERSION = 1
+CORE_PROFILE_SCHEMA_VERSION = 2
 
 ISSUER_PHASE_NAMES = (
     "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
@@ -110,6 +110,7 @@ class WorkerOpProfile(ctypes.Structure):
         ("body", DurationAggregate),
         ("retirement", DurationAggregate),
         ("retirement_to_next_dequeue", DurationAggregate),
+        ("jobs_seen", ctypes.c_uint64),
         ("first_start_ns", ctypes.c_uint64),
         ("last_end_ns", ctypes.c_uint64),
         ("output_elements", ctypes.c_uint64),
@@ -255,9 +256,13 @@ def useful_concurrency(profile) -> float:
     span = int(profile.capture_end_ns) - int(profile.capture_start_ns)
     if span <= 0:
         return 0.0
-    body_ns = sum(
-        int(op.body.total_ns) for worker in profile.workers for op in worker.op
-    )
+    body_ns = 0.0
+    for worker in profile.workers:
+        for op in worker.op:
+            samples = int(op.body.count)
+            jobs_seen = int(getattr(op, "jobs_seen", samples))
+            scale = jobs_seen / samples if samples else 0.0
+            body_ns += int(op.body.total_ns) * scale
     return body_ns / span
 
 
@@ -297,22 +302,37 @@ def _worker_ops(profile, names) -> dict:
     capacity = min((len(w.op) for w in profile.workers), default=0)
     for func in range(capacity):
         ops = [worker.op[func] for worker in profile.workers]
-        if not any(int(op.body.count) or int(op.dequeue_to_dispatch.count) for op in ops):
+        jobs_seen = sum(
+            int(getattr(op, "jobs_seen", op.body.count)) for op in ops
+        )
+        if not jobs_seen and not any(
+            int(op.body.count) or int(op.dequeue_to_dispatch.count) for op in ops
+        ):
             continue
         name = names.get(func, f"func_{func}")
         first = [int(op.first_start_ns) for op in ops if int(op.first_start_ns)]
+        body = _aggregate_durations(op.body for op in ops)
+        sample_scale = jobs_seen / body["count"] if body["count"] else 0.0
+        output_elements = sum(int(op.output_elements) for op in ops)
+        mnk = sum(int(op.mnk) for op in ops)
         out[name] = {
             "func_id": func,
+            "jobs_seen": jobs_seen,
+            "timing_samples": body["count"],
+            "sample_scale": sample_scale,
             "dequeue_to_dispatch": _aggregate_durations(
                 op.dequeue_to_dispatch for op in ops),
-            "body": _aggregate_durations(op.body for op in ops),
+            "body": body,
+            "body_total_ns_estimate": body["total_ns"] * sample_scale,
             "retirement": _aggregate_durations(op.retirement for op in ops),
             "retirement_to_next_dequeue": _aggregate_durations(
                 op.retirement_to_next_dequeue for op in ops),
             "first_start_ns": min(first) if first else 0,
             "last_end_ns": max((int(op.last_end_ns) for op in ops), default=0),
-            "output_elements": sum(int(op.output_elements) for op in ops),
-            "mnk": sum(int(op.mnk) for op in ops),
+            "output_elements_sampled": output_elements,
+            "output_elements_estimate": output_elements * sample_scale,
+            "mnk_sampled": mnk,
+            "mnk_estimate": mnk * sample_scale,
         }
     return out
 
@@ -407,8 +427,8 @@ def format_profile_summary(report: dict) -> str:
         "top WorkerOP body totals:",
     ]
     lines.extend(
-        f"  {name}: {item['body']['total_ns'] / 1e9:.6f}s / "
-        f"{item['body']['count']} jobs"
+        f"  {name}: {item['body_total_ns_estimate'] / 1e9:.6f}s est / "
+        f"{item['jobs_seen']} jobs ({item['timing_samples']} samples)"
         for name, item in ops
     )
     lines.append(

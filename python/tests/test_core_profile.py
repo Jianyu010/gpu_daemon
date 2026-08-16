@@ -31,6 +31,7 @@ def _synthetic_profile():
         body=_agg(2, 600, 250, 350),
         retirement=_agg(2, 40, 15, 25),
         retirement_to_next_dequeue=_agg(1, 100, 100, 100),
+        jobs_seen=2,
         first_start_ns=1100,
         last_end_ns=1900,
         output_elements=128,
@@ -39,6 +40,7 @@ def _synthetic_profile():
     op1 = NS(
         dequeue_to_dispatch=empty, body=_agg(1, 400, 400, 400),
         retirement=empty, retirement_to_next_dequeue=empty,
+        jobs_seen=1,
         first_start_ns=1200, last_end_ns=1600, output_elements=64, mnk=0,
     )
     states0 = NS(
@@ -110,6 +112,8 @@ def test_profile_dict_is_sparse_named_and_json_native(tmp_path):
     )
     assert report["worker"]["useful_cta_concurrency"] == pytest.approx(1.8)
     assert report["worker"]["ops"]["dense"]["body"]["count"] == 3
+    assert report["worker"]["ops"]["dense"]["output_elements_estimate"] == 192
+    assert report["worker"]["ops"]["dense"]["mnk_estimate"] == 4096
     assert report["issuer"]["functions"]["dense"]["issue_rate_jobs_s"] == 20_000_000
     assert report["events"]["dropped"] == 2
     assert json.loads(json.dumps(report))["tokens"] == 4
