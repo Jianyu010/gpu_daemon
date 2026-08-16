@@ -65,3 +65,25 @@ def test_jobissuer_profile_names_every_requested_phase_and_stall():
     assert "CoreEnqueueProbe* profile_probe" in scheduler
     assert "CoreBlockReduceEnqueue" in scheduler
     assert "active_waitlist_jobs.fetch_add" in scheduler
+
+
+def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
+    header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
+    scheduler = (ROOT / "src/scheduler_daemons.cu").read_text(encoding="utf-8")
+
+    for name in (
+        "promotion_scan",
+        "completion_check",
+        "cleanup",
+        "inactive_scan",
+        "active_visit_gap",
+        "readiness_to_promotion",
+        "dependencies_ready",
+        "promotion_queue_failures",
+    ):
+        assert name in header
+
+    assert "CoreBlockReducePromotion" in scheduler
+    assert "CoreDependencyReadyNs" in scheduler
+    assert "active_waitlist_jobs.fetch_sub" in scheduler
+    assert "capture_end_ns" in scheduler

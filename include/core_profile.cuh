@@ -135,6 +135,19 @@ struct CoreEnqueueProbe {
     uint64_t slot_contention_ns{0};
 };
 
+struct CorePromotionProbe {
+    uint64_t slots_scanned{0};
+    uint64_t dependencies_ready{0};
+    uint64_t cas_failures{0};
+    uint64_t promoted{0};
+    uint64_t queue_failures{0};
+    uint64_t lag_count{0};
+    uint64_t lag_total_ns{0};
+    uint64_t lag_min_ns{0};
+    uint64_t lag_max_ns{0};
+    CoreEnqueueProbe enqueue;
+};
+
 __host__ __device__ inline void CoreEnqueueAccumulate(
     CoreEnqueueProbe& dst, const CoreEnqueueProbe& src)
 {
@@ -191,6 +204,91 @@ __device__ inline CoreEnqueueProbe CoreBlockReduceEnqueue(
     return warp_scratch[0];
 }
 
+__host__ __device__ inline uint64_t CoreMinNonzero(uint64_t a, uint64_t b)
+{
+    if (a == 0u) return b;
+    if (b == 0u) return a;
+    return a < b ? a : b;
+}
+
+__device__ __forceinline__ uint64_t CoreWarpMinNonzero(uint64_t value)
+{
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        value = CoreMinNonzero(
+            value, __shfl_down_sync(0xFFFFFFFFu, value, offset));
+    }
+    return value;
+}
+
+__device__ __forceinline__ uint64_t CoreWarpMax(uint64_t value)
+{
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        const uint64_t other = __shfl_down_sync(0xFFFFFFFFu, value, offset);
+        if (other > value) value = other;
+    }
+    return value;
+}
+
+__host__ __device__ inline void CorePromotionAccumulate(
+    CorePromotionProbe& dst, const CorePromotionProbe& src)
+{
+    dst.slots_scanned = CoreSaturatingAdd(dst.slots_scanned, src.slots_scanned);
+    dst.dependencies_ready = CoreSaturatingAdd(
+        dst.dependencies_ready, src.dependencies_ready);
+    dst.cas_failures = CoreSaturatingAdd(dst.cas_failures, src.cas_failures);
+    dst.promoted = CoreSaturatingAdd(dst.promoted, src.promoted);
+    dst.queue_failures = CoreSaturatingAdd(dst.queue_failures, src.queue_failures);
+    dst.lag_count = CoreSaturatingAdd(dst.lag_count, src.lag_count);
+    dst.lag_total_ns = CoreSaturatingAdd(dst.lag_total_ns, src.lag_total_ns);
+    dst.lag_min_ns = CoreMinNonzero(dst.lag_min_ns, src.lag_min_ns);
+    if (src.lag_max_ns > dst.lag_max_ns) dst.lag_max_ns = src.lag_max_ns;
+    CoreEnqueueAccumulate(dst.enqueue, src.enqueue);
+}
+
+__device__ inline CorePromotionProbe CoreBlockReducePromotion(
+    CorePromotionProbe local, uint32_t linear_id, CorePromotionProbe* warp_scratch)
+{
+    CorePromotionProbe warp{};
+#define TAPID_CORE_PROMOTION_SUM(field) warp.field = CoreWarpSum(local.field)
+    TAPID_CORE_PROMOTION_SUM(slots_scanned);
+    TAPID_CORE_PROMOTION_SUM(dependencies_ready);
+    TAPID_CORE_PROMOTION_SUM(cas_failures);
+    TAPID_CORE_PROMOTION_SUM(promoted);
+    TAPID_CORE_PROMOTION_SUM(queue_failures);
+    TAPID_CORE_PROMOTION_SUM(lag_count);
+    TAPID_CORE_PROMOTION_SUM(lag_total_ns);
+#undef TAPID_CORE_PROMOTION_SUM
+    warp.lag_min_ns = CoreWarpMinNonzero(local.lag_min_ns);
+    warp.lag_max_ns = CoreWarpMax(local.lag_max_ns);
+    CoreEnqueueProbe enqueue_warp{};
+#define TAPID_CORE_PROMOTION_ENQUEUE(field) \
+    enqueue_warp.field = CoreWarpSum(local.enqueue.field)
+    TAPID_CORE_PROMOTION_ENQUEUE(attempted);
+    TAPID_CORE_PROMOTION_ENQUEUE(published);
+    TAPID_CORE_PROMOTION_ENQUEUE(queue_full_retries);
+    TAPID_CORE_PROMOTION_ENQUEUE(waitlist_full_retries);
+    TAPID_CORE_PROMOTION_ENQUEUE(slot_contention_retries);
+    TAPID_CORE_PROMOTION_ENQUEUE(queue_full_ns);
+    TAPID_CORE_PROMOTION_ENQUEUE(waitlist_full_ns);
+    TAPID_CORE_PROMOTION_ENQUEUE(slot_contention_ns);
+#undef TAPID_CORE_PROMOTION_ENQUEUE
+    warp.enqueue = enqueue_warp;
+    const uint32_t lane = linear_id & 31u;
+    const uint32_t warp_id = linear_id >> 5u;
+    if (lane == 0u) warp_scratch[warp_id] = warp;
+    __syncthreads();
+    if (linear_id == 0u) {
+        CorePromotionProbe block{};
+        const uint32_t n_warps = (N_THREADS_PER_WORKER + 31u) / 32u;
+        for (uint32_t i = 0; i < n_warps; i++) {
+            CorePromotionAccumulate(block, warp_scratch[i]);
+        }
+        warp_scratch[0] = block;
+    }
+    __syncthreads();
+    return warp_scratch[0];
+}
+
 struct CoreIssuerFuncProfile {
     CoreDurationAggregate stage_issue_wall;
     CoreEnqueueProbe enqueue;
@@ -210,6 +308,7 @@ struct CoreSbwProfile {
     CoreDurationAggregate inactive_scan;
     CoreDurationAggregate active_visit_gap;
     CoreDurationAggregate readiness_to_promotion;
+    CoreEnqueueProbe promotion_enqueue;
     uint64_t slots_scanned{0};
     uint64_t dependencies_ready{0};
     uint64_t promoted{0};
@@ -318,6 +417,22 @@ __device__ inline void CoreEmitEvent(
     event.stage = stage;
     event.type = type;
     event.detail = detail;
+}
+
+__device__ __forceinline__ uint16_t CoreLookupScoreboardIndex(
+    const CoreProfile* profile, const ScoreBoard* scoreboard)
+{
+    if (profile == nullptr || scoreboard == nullptr) return UINT16_MAX;
+    const uintptr_t key = reinterpret_cast<uintptr_t>(scoreboard);
+    uint32_t slot = (uint32_t)(((key >> 7u) ^ (key >> 19u)) &
+                               (CORE_PROFILE_SCOREBOARD_MAP_CAPACITY - 1u));
+    for (uint32_t probe = 0; probe < CORE_PROFILE_SCOREBOARD_MAP_CAPACITY; probe++) {
+        const CoreScoreboardMapEntry& entry = profile->scoreboard_map[slot];
+        if (entry.key == key) return entry.scoreboard_index;
+        if (entry.key == 0u) return UINT16_MAX;
+        slot = (slot + 1u) & (CORE_PROFILE_SCOREBOARD_MAP_CAPACITY - 1u);
+    }
+    return UINT16_MAX;
 }
 
 static_assert(sizeof(CoreProfileMode) == sizeof(uint32_t), "profile mode ABI drift");
