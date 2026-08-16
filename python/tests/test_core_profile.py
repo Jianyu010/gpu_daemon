@@ -96,6 +96,17 @@ def test_duration_and_concurrency_math():
     assert useful_concurrency(profile) == pytest.approx(1.8)
 
 
+def test_useful_concurrency_scales_samples_after_cross_worker_aggregation():
+    sampled = NS(body=_agg(1, 100), jobs_seen=8)
+    unsampled = NS(body=_agg(), jobs_seen=8)
+    profile = NS(
+        capture_start_ns=1000,
+        capture_end_ns=2000,
+        workers=[NS(op=[sampled]), NS(op=[unsampled])],
+    )
+    assert useful_concurrency(profile) == pytest.approx(1.6)
+
+
 def test_queue_summary_and_dropped_events():
     profile = _synthetic_profile()
     summary = queue_summary(profile)

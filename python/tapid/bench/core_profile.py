@@ -257,12 +257,13 @@ def useful_concurrency(profile) -> float:
     if span <= 0:
         return 0.0
     body_ns = 0.0
-    for worker in profile.workers:
-        for op in worker.op:
-            samples = int(op.body.count)
-            jobs_seen = int(getattr(op, "jobs_seen", samples))
-            scale = jobs_seen / samples if samples else 0.0
-            body_ns += int(op.body.total_ns) * scale
+    capacity = min((len(worker.op) for worker in profile.workers), default=0)
+    for func in range(capacity):
+        ops = [worker.op[func] for worker in profile.workers]
+        samples = sum(int(op.body.count) for op in ops)
+        jobs_seen = sum(int(getattr(op, "jobs_seen", op.body.count)) for op in ops)
+        scale = jobs_seen / samples if samples else 0.0
+        body_ns += sum(int(op.body.total_ns) for op in ops) * scale
     return body_ns / span
 
 
