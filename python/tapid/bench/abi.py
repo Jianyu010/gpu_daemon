@@ -297,6 +297,18 @@ def _declare(lib: ctypes.CDLL) -> None:
     ]
     lib.tapid_read_trace.restype = ctypes.c_int64
 
+    if hasattr(lib, "tapid_core_profile_size"):
+        lib.tapid_core_profile_size.argtypes = []
+        lib.tapid_core_profile_size.restype = ctypes.c_uint64
+        lib.tapid_reset_core_profile.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32,
+        ]
+        lib.tapid_reset_core_profile.restype = ctypes.c_int
+        lib.tapid_read_core_profile.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint64,
+        ]
+        lib.tapid_read_core_profile.restype = ctypes.c_int64
+
 
 class Abi:
     """Loaded library plus the struct types shaped by its compiled caps."""
@@ -305,6 +317,10 @@ class Abi:
         self.path = Path(lib_path) if lib_path else find_library()
         self.lib = ctypes.CDLL(str(self.path))
         _declare(self.lib)
+        self.core_profile_size = (
+            int(self.lib.tapid_core_profile_size())
+            if hasattr(self.lib, "tapid_core_profile_size") else 0
+        )
 
         n = self.lib.tapid_abi_sizes(None, 0)
         if n <= 0:

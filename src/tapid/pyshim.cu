@@ -22,6 +22,7 @@
 #include <cstring>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -604,5 +605,56 @@ int64_t tapid_read_trace(TapidSession* s, int logical_id,
         return TAPID_ERR_EXCEPTION;
     }
 }
+
+#ifdef TAPID_TEST_CORE_PROFILE
+uint64_t tapid_core_profile_size()
+{
+    return sizeof(CoreProfile);
+}
+
+int tapid_reset_core_profile(TapidSession* s, int logical_id, uint32_t mode)
+{
+    try {
+        if (s == nullptr) {
+            SetError("tapid_reset_core_profile: null session");
+            return TAPID_ERR_ARG;
+        }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices ||
+            mode > (uint32_t)CoreProfileMode::SampledEvents) {
+            SetError("tapid_reset_core_profile: invalid device or mode");
+            return TAPID_ERR_ARG;
+        }
+        s->sched.ResetAgentCoreProfile(logical_id, (CoreProfileMode)mode);
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int64_t tapid_read_core_profile(TapidSession* s, int logical_id,
+                                void* out, uint64_t cap)
+{
+    try {
+        if (s == nullptr || out == nullptr || cap < sizeof(CoreProfile)) {
+            SetError("tapid_read_core_profile: null session/output or undersized buffer");
+            return TAPID_ERR_ARG;
+        }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices) {
+            SetError("tapid_read_core_profile: logical_id out of range");
+            return TAPID_ERR_ARG;
+        }
+        auto snapshot = std::make_unique<CoreProfile>();
+        s->sched.ReadAgentCoreProfile(logical_id, *snapshot);
+        std::memcpy(out, snapshot.get(), sizeof(CoreProfile));
+        ClearError();
+        return (int64_t)sizeof(CoreProfile);
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+#endif
 
 }  // extern "C"

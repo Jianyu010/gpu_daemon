@@ -3,6 +3,7 @@
 
 #include "buffer_types.cuh"
 #include "auxiliary.cuh"
+#include "core_profile.cuh"
 
 // ============================================================
 // DeviceConfig — per-device __constant__ coordination bundle
@@ -146,6 +147,11 @@ struct DeviceConfig {
 #ifdef TAPID_TEST_PIPELINE_TRACE
     // Step 2 Gate-B per-issue-round trace ring (test-only; IMPLEMENT_step2 §25).
     IssueTraceRing*   trace;
+#endif
+#ifdef TAPID_TEST_CORE_PROFILE
+    // Issue #122 core timing sidecar. Test builds only; Job/SOP/ScoreBoard ABIs
+    // remain unchanged and production DeviceConfig has no such field.
+    CoreProfile* core_profile;
 #endif
 
     // Shared routing map — one pinned-mapped copy; all devices write own column, host reads

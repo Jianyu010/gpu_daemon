@@ -277,6 +277,9 @@ void HostScheduler::WireUpCrossDevicePointers()
 #ifdef TAPID_TEST_PIPELINE_TRACE
         cfg.trace                 = agents_[i]->GetDeviceTraceRing();
 #endif
+#ifdef TAPID_TEST_CORE_PROFILE
+        cfg.core_profile          = agents_[i]->GetDeviceCoreProfile();
+#endif
         for (int j = 0; j < (int)active_device_count_; j++) {
             cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
@@ -874,6 +877,18 @@ void HostScheduler::ResetAgentTrace(int logical_id)
     IssueTraceRing* d_ring = agents_[logical_id]->GetDeviceTraceRing();
     cudaMemset(reinterpret_cast<char*>(d_ring) + offsetof(IssueTraceRing, idx),
                0, sizeof(uint32_t));
+}
+#endif
+
+#ifdef TAPID_TEST_CORE_PROFILE
+void HostScheduler::ReadAgentCoreProfile(int logical_id, CoreProfile& out) const
+{
+    agents_[logical_id]->ReadCoreProfile(out);
+}
+
+void HostScheduler::ResetAgentCoreProfile(int logical_id, CoreProfileMode mode)
+{
+    agents_[logical_id]->ResetCoreProfile(mode);
 }
 #endif
 

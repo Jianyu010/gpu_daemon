@@ -329,3 +329,28 @@ class Session:
         if got < 0:
             raise TapidError(self.abi.last_error())
         return list(buf[:int(got)])
+
+    # ---- issue #122 core profiler sidecar ----
+
+    def reset_core_profile(self, mode: int, logical_id: int = 0) -> None:
+        self._require_open()
+        if self.abi.core_profile_size <= 0:
+            raise TapidError("library was built without TAPID_TEST_CORE_PROFILE")
+        rc = self._lib.tapid_reset_core_profile(self._handle, logical_id, mode)
+        if rc != 0:
+            raise TapidError(self.abi.last_error())
+
+    def read_core_profile(self, logical_id: int = 0) -> bytes:
+        self._require_open()
+        size = self.abi.core_profile_size
+        if size <= 0:
+            raise TapidError("library was built without TAPID_TEST_CORE_PROFILE")
+        buf = ctypes.create_string_buffer(size)
+        got = self._lib.tapid_read_core_profile(
+            self._handle, logical_id, ctypes.byref(buf), size
+        )
+        if got < 0:
+            raise TapidError(self.abi.last_error())
+        if got != size:
+            raise TapidError(f"core profile read returned {got} bytes, expected {size}")
+        return bytes(buf.raw)
