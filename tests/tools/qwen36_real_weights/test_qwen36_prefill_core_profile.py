@@ -49,6 +49,7 @@ def test_profile_mode_requires_instrumented_library_except_off():
     profiler.validate_profile_library("off", core_profile_size=0)
     with pytest.raises(ValueError, match="TAPID_TEST_CORE_PROFILE"):
         profiler.validate_profile_library("aggregate", core_profile_size=0)
+    assert profiler.measured_modes("paired") == ("off", "aggregate")
 
 
 def test_diagnostic_threshold_is_not_treated_as_a_correctness_failure():

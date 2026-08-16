@@ -25,6 +25,7 @@ except ImportError:
 
 
 PROFILE_MODES = {"off": 0, "aggregate": 1, "sampled": 2}
+PROFILE_MODE_CHOICES = (*PROFILE_MODES, "paired")
 BASELINE_JOBQUEUE_CAPACITY = 1024
 BASELINE_WAITLIST_CAPACITY = 1024
 BASELINE_WORKERS = 90
@@ -46,6 +47,10 @@ def validate_profile_library(mode: str, core_profile_size: int) -> None:
         raise ValueError(
             f"profile mode {mode} requires a TAPID_TEST_CORE_PROFILE library"
         )
+
+
+def measured_modes(mode: str) -> tuple[str, ...]:
+    return ("off", "aggregate") if mode == "paired" else (mode,)
 
 
 def metrics_are_finite(metrics: dict) -> bool:
@@ -198,43 +203,51 @@ def run(args) -> list[dict]:
             print(f"warmup {warmup}: {time.monotonic() - started:.6f}s")
 
         for repeat in range(args.repeats):
-            request_id = 0x1221_0000 + repeat
-            session.reset_trace(0)
-            if abi.core_profile_size:
-                session.reset_core_profile(PROFILE_MODES[args.profile_mode], 0)
-            started = time.monotonic()
-            session.submit(request_id, embedding, tokens, common.HIDDEN, dtype=DTYPE_F32)
-            values, rows, cols = session.fetch(
-                request_id, tokens * common.HIDDEN, timeout_ms=args.timeout_ms,
-            )
-            wall_seconds = time.monotonic() - started
-            if (rows, cols) != (tokens, common.HIDDEN):
-                raise RuntimeError(
-                    f"repeat {repeat} returned {rows}x{cols}, expected "
-                    f"{tokens}x{common.HIDDEN}"
+            for mode_index, mode in enumerate(measured_modes(args.profile_mode)):
+                request_id = 0x1221_0000 + repeat * 4 + mode_index
+                session.reset_trace(0)
+                if abi.core_profile_size:
+                    session.reset_core_profile(PROFILE_MODES[mode], 0)
+                started = time.monotonic()
+                session.submit(
+                    request_id, embedding, tokens, common.HIDDEN, dtype=DTYPE_F32
                 )
-            output = torch.tensor(values, dtype=torch.float32).reshape(tokens, common.HIDDEN)
-            if not bool(torch.isfinite(output).all()):
-                raise ValueError(f"repeat {repeat} output contains non-finite values")
-            metrics = common.matrix_metrics(output, want)
-            correctness_ok = metrics_are_finite(metrics)
-            diagnostic_trigger = compare.diagnostic_trigger(metrics)
-            trace = session.read_trace(0)
-            if abi.core_profile_size:
-                snapshot = session.read_core_profile(0)
-                report = profile_to_dict(
-                    snapshot, abi.registry(), wall_seconds=wall_seconds, tokens=tokens,
+                values, rows, cols = session.fetch(
+                    request_id, tokens * common.HIDDEN, timeout_ms=args.timeout_ms,
                 )
-                report["profile_available"] = True
-            else:
-                report = _unprofiled_report(args.profile_mode, wall_seconds, tokens)
-            report.update({
+                wall_seconds = time.monotonic() - started
+                if (rows, cols) != (tokens, common.HIDDEN):
+                    raise RuntimeError(
+                        f"repeat {repeat}/{mode} returned {rows}x{cols}, expected "
+                        f"{tokens}x{common.HIDDEN}"
+                    )
+                output = torch.tensor(values, dtype=torch.float32).reshape(
+                    tokens, common.HIDDEN
+                )
+                if not bool(torch.isfinite(output).all()):
+                    raise ValueError(
+                        f"repeat {repeat}/{mode} output contains non-finite values"
+                    )
+                metrics = common.matrix_metrics(output, want)
+                correctness_ok = metrics_are_finite(metrics)
+                diagnostic_trigger = compare.diagnostic_trigger(metrics)
+                trace = session.read_trace(0)
+                if abi.core_profile_size:
+                    snapshot = session.read_core_profile(0)
+                    report = profile_to_dict(
+                        snapshot, abi.registry(), wall_seconds=wall_seconds, tokens=tokens,
+                    )
+                    report["profile_available"] = True
+                else:
+                    report = _unprofiled_report(mode, wall_seconds, tokens)
+                report.update({
                 "metadata": {
                     **expected_provenance,
                     "git_commit": _git_commit(),
                     "checkpoint": str(checkpoint), "prompt_index": prompt_index,
                     "prompt": prompts[prompt_index], "token_ids": token_ids,
                     "repeat": repeat, "warmups": args.warmups,
+                    "requested_profile_mode": args.profile_mode,
                     "python": platform.python_version(), "torch": torch.__version__,
                     "cuda": torch.version.cuda,
                     "gpu": torch.cuda.get_device_name(args.gpu),
@@ -261,17 +274,20 @@ def run(args) -> list[dict]:
                     **metrics,
                 },
                 "pipeline_trace": _trace_dict(trace),
-            })
-            path = args.output_dir / output_filename(tokens, args.profile_mode, repeat)
-            write_profile_json(path, report)
-            reports.append(report)
-            print(f"measured repeat {repeat}: {wall_seconds:.6f}s; report={path}")
-            if abi.core_profile_size:
-                print(format_profile_summary(report))
-            if not correctness_ok:
-                raise ValueError(
-                    f"repeat {repeat} produced non-finite comparison metrics"
+                })
+                path = args.output_dir / output_filename(tokens, mode, repeat)
+                write_profile_json(path, report)
+                reports.append(report)
+                print(
+                    f"measured repeat {repeat}/{mode}: {wall_seconds:.6f}s; "
+                    f"report={path}"
                 )
+                if abi.core_profile_size:
+                    print(format_profile_summary(report))
+                if not correctness_ok:
+                    raise ValueError(
+                        f"repeat {repeat}/{mode} produced non-finite comparison metrics"
+                    )
     return reports
 
 
@@ -284,7 +300,9 @@ def parse_args(argv=None):
         "--prompts", type=Path, default=Path(__file__).with_name("prompts.json")
     )
     parser.add_argument("--prompt-indices", default="0")
-    parser.add_argument("--profile-mode", choices=tuple(PROFILE_MODES), default="aggregate")
+    parser.add_argument(
+        "--profile-mode", choices=PROFILE_MODE_CHOICES, default="aggregate"
+    )
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--sampled-max-tokens", type=int, default=4)
