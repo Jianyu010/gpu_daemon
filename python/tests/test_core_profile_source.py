@@ -43,3 +43,25 @@ def test_core_profile_has_a_guarded_device_to_python_readback_path():
     ):
         source = (ROOT / relative).read_text(encoding="utf-8")
         assert "TAPID_TEST_CORE_PROFILE" in source
+
+
+def test_jobissuer_profile_names_every_requested_phase_and_stall():
+    header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
+    scheduler = (ROOT / "src/scheduler_daemons.cu").read_text(encoding="utf-8")
+
+    for name in (
+        "SourcePoll",
+        "SinkClaim",
+        "ScoreboardClaim",
+        "PlanAndBind",
+        "PreIssue",
+        "StageIssue",
+        "JobQueueFull",
+        "WaitListFull",
+        "SlotContention",
+    ):
+        assert name in header or name in scheduler
+
+    assert "CoreEnqueueProbe* profile_probe" in scheduler
+    assert "CoreBlockReduceEnqueue" in scheduler
+    assert "active_waitlist_jobs.fetch_add" in scheduler

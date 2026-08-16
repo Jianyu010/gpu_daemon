@@ -53,7 +53,19 @@ enum class CoreIssuerPhase : uint8_t {
     ScoreboardClaim,
     PlanAndBind,
     PreIssue,
+    StageIssue,
     Count,
+};
+
+enum class CoreEnqueueStall : uint8_t {
+    JobQueueFull = 0,
+    WaitListFull,
+    SlotContention,
+};
+
+enum class CoreQueueKind : uint8_t {
+    JobQueue = 0,
+    PromotionQueue,
 };
 
 struct CoreDurationAggregate {
@@ -122,6 +134,62 @@ struct CoreEnqueueProbe {
     uint64_t waitlist_full_ns{0};
     uint64_t slot_contention_ns{0};
 };
+
+__host__ __device__ inline void CoreEnqueueAccumulate(
+    CoreEnqueueProbe& dst, const CoreEnqueueProbe& src)
+{
+    dst.attempted = CoreSaturatingAdd(dst.attempted, src.attempted);
+    dst.published = CoreSaturatingAdd(dst.published, src.published);
+    dst.queue_full_retries = CoreSaturatingAdd(
+        dst.queue_full_retries, src.queue_full_retries);
+    dst.waitlist_full_retries = CoreSaturatingAdd(
+        dst.waitlist_full_retries, src.waitlist_full_retries);
+    dst.slot_contention_retries = CoreSaturatingAdd(
+        dst.slot_contention_retries, src.slot_contention_retries);
+    dst.queue_full_ns = CoreSaturatingAdd(dst.queue_full_ns, src.queue_full_ns);
+    dst.waitlist_full_ns = CoreSaturatingAdd(
+        dst.waitlist_full_ns, src.waitlist_full_ns);
+    dst.slot_contention_ns = CoreSaturatingAdd(
+        dst.slot_contention_ns, src.slot_contention_ns);
+}
+
+__device__ __forceinline__ uint64_t CoreWarpSum(uint64_t value)
+{
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        value += __shfl_down_sync(0xFFFFFFFFu, value, offset);
+    }
+    return value;
+}
+
+__device__ inline CoreEnqueueProbe CoreBlockReduceEnqueue(
+    CoreEnqueueProbe local, uint32_t linear_id, CoreEnqueueProbe* warp_scratch)
+{
+    CoreEnqueueProbe warp{};
+#define TAPID_CORE_REDUCE_FIELD(field) warp.field = CoreWarpSum(local.field)
+    TAPID_CORE_REDUCE_FIELD(attempted);
+    TAPID_CORE_REDUCE_FIELD(published);
+    TAPID_CORE_REDUCE_FIELD(queue_full_retries);
+    TAPID_CORE_REDUCE_FIELD(waitlist_full_retries);
+    TAPID_CORE_REDUCE_FIELD(slot_contention_retries);
+    TAPID_CORE_REDUCE_FIELD(queue_full_ns);
+    TAPID_CORE_REDUCE_FIELD(waitlist_full_ns);
+    TAPID_CORE_REDUCE_FIELD(slot_contention_ns);
+#undef TAPID_CORE_REDUCE_FIELD
+    const uint32_t lane = linear_id & 31u;
+    const uint32_t warp_id = linear_id >> 5u;
+    if (lane == 0u) warp_scratch[warp_id] = warp;
+    __syncthreads();
+    if (linear_id == 0u) {
+        CoreEnqueueProbe block{};
+        const uint32_t n_warps = (N_THREADS_PER_WORKER + 31u) / 32u;
+        for (uint32_t i = 0; i < n_warps; i++) {
+            CoreEnqueueAccumulate(block, warp_scratch[i]);
+        }
+        warp_scratch[0] = block;
+    }
+    __syncthreads();
+    return warp_scratch[0];
+}
 
 struct CoreIssuerFuncProfile {
     CoreDurationAggregate stage_issue_wall;
@@ -212,6 +280,45 @@ struct CoreProfile {
     CoreScoreboardProfile scoreboards[N_TOKEN_BUFFER];
     CoreProfileEventRing events;
 };
+
+__device__ __forceinline__ bool CoreProfileEnabled(const CoreProfile* profile)
+{
+    return profile != nullptr &&
+        profile->mode.load(cuda::memory_order_relaxed) !=
+            (uint32_t)CoreProfileMode::Off;
+}
+
+__device__ __forceinline__ bool CoreProfileCaptureActive(const CoreProfile* profile)
+{
+    return CoreProfileEnabled(profile) && profile->capture_start_ns != 0u &&
+           profile->capture_end_ns == 0u;
+}
+
+__device__ inline void CoreEmitEvent(
+    CoreProfile* profile, CoreProfileEventType type, uint64_t clock_ns,
+    uint64_t duration_ns, uint32_t subject_id, uint16_t stage = UINT16_MAX,
+    uint8_t detail = 0u)
+{
+    if (profile == nullptr ||
+        profile->mode.load(cuda::memory_order_relaxed) !=
+            (uint32_t)CoreProfileMode::SampledEvents ||
+        !CoreProfileCaptureActive(profile)) {
+        return;
+    }
+    const uint32_t index = profile->events.index.fetch_add(
+        1u, cuda::memory_order_relaxed);
+    if (index >= CORE_PROFILE_EVENT_CAPACITY) {
+        profile->events.dropped.fetch_add(1u, cuda::memory_order_relaxed);
+        return;
+    }
+    CoreProfileEvent& event = profile->events.records[index];
+    event.clock_ns = clock_ns;
+    event.duration_ns = duration_ns;
+    event.subject_id = subject_id;
+    event.stage = stage;
+    event.type = type;
+    event.detail = detail;
+}
 
 static_assert(sizeof(CoreProfileMode) == sizeof(uint32_t), "profile mode ABI drift");
 static_assert(sizeof(CoreWorkerState) == sizeof(uint8_t), "worker state ABI drift");

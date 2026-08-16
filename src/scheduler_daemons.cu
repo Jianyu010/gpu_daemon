@@ -216,63 +216,170 @@ __device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages)
     return nullptr;
 }
 
-__device__ bool enqueue_to_ring(const Job& j, uint64_t retry_limit, JobQueue* jq)
+__device__ bool enqueue_to_ring(
+    const Job& j, uint64_t retry_limit, JobQueue* jq
+#ifdef TAPID_TEST_CORE_PROFILE
+    , CoreEnqueueProbe* profile_probe = nullptr,
+    CoreQueueKind profile_queue_kind = CoreQueueKind::JobQueue,
+    uint32_t profile_queue_id = UINT32_MAX
+#endif
+)
 {
 	uint32_t head, tail;
     uint32_t n_retry = 0;
+#ifdef TAPID_TEST_CORE_PROFILE
+    const bool profile_on = profile_probe != nullptr &&
+        CoreProfileCaptureActive(d_config.core_profile);
+    uint64_t queue_full_start = 0u;
+    if (profile_on) profile_probe->attempted++;
+#endif
     while (ShouldRun() && n_retry <= retry_limit) {
         head = jq->head.load(cuda::memory_order_acquire);
         tail = jq->tail.load(cuda::memory_order_acquire);
         if (tail - head >= jq->capacity) {
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (profile_on) {
+                profile_probe->queue_full_retries++;
+                if (queue_full_start == 0u) queue_full_start = TapidGlobalClockNs();
+            }
+#endif
             n_retry++;
             __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             continue;
         }
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (profile_on && queue_full_start != 0u) {
+            profile_probe->queue_full_ns += TapidGlobalClockNs() - queue_full_start;
+            queue_full_start = 0u;
+        }
+#endif
 
         uint32_t slot = tail % jq->capacity;
 
         if (jq->tail.compare_exchange_strong(tail, tail + 1,
             cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+#ifdef TAPID_TEST_CORE_PROFILE
+            uint64_t slot_wait_start = 0u;
+#endif
             while (ShouldRun() &&
                    jq->slots[slot].ready.load(cuda::memory_order_acquire) == 1) {
+#ifdef TAPID_TEST_CORE_PROFILE
+                if (profile_on) {
+                    profile_probe->slot_contention_retries++;
+                    if (slot_wait_start == 0u) slot_wait_start = TapidGlobalClockNs();
+                }
+#endif
                 __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
             }
             if (!ShouldRun()) return false;
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (profile_on && slot_wait_start != 0u) {
+                profile_probe->slot_contention_ns +=
+                    TapidGlobalClockNs() - slot_wait_start;
+            }
+#endif
             jq->slots[slot].job = j;
-            jq->count.fetch_add(1u, cuda::memory_order_release);
+            const uint32_t old_count = jq->count.fetch_add(
+                1u, cuda::memory_order_release);
             __threadfence();
             jq->slots[slot].ready.store(1u, cuda::memory_order_release);
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (profile_on) {
+                profile_probe->published++;
+                if (old_count == 0u) {
+                    CoreEmitEvent(
+                        d_config.core_profile,
+                        profile_queue_kind == CoreQueueKind::JobQueue
+                            ? CoreProfileEventType::JobQueueBecameNonempty
+                            : CoreProfileEventType::PromotionQueueBecameNonempty,
+                        TapidGlobalClockNs(), 0u, profile_queue_id,
+                        (uint16_t)j.stage_idx);
+                }
+            }
+#endif
             return true;
         }
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (profile_on) profile_probe->slot_contention_retries++;
+#endif
         n_retry++;
     }
+#ifdef TAPID_TEST_CORE_PROFILE
+    if (profile_on && queue_full_start != 0u) {
+        profile_probe->queue_full_ns += TapidGlobalClockNs() - queue_full_start;
+    }
+#endif
     return false;
 }
 
-__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq)
+__device__ bool try_enqueue(
+    const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq
+#ifdef TAPID_TEST_CORE_PROFILE
+    , CoreEnqueueProbe* profile_probe, uint32_t profile_queue_id
+#endif
+)
 {
-    if (enqueue_to_ring(j, retry_limit, jq)) {
+    if (enqueue_to_ring(j, retry_limit, jq
+#ifdef TAPID_TEST_CORE_PROFILE
+                        , profile_probe, CoreQueueKind::JobQueue, profile_queue_id
+#endif
+                        )) {
         sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
         return true;
     }
     return false;
 }
 
-__device__ bool try_enqueue_without_publish(const Job& j, uint64_t retry_limit, JobQueue* jq)
+__device__ bool try_enqueue_without_publish(
+    const Job& j, uint64_t retry_limit, JobQueue* jq
+#ifdef TAPID_TEST_CORE_PROFILE
+    , CoreEnqueueProbe* profile_probe, uint32_t profile_queue_id
+#endif
+)
 {
-    return enqueue_to_ring(j, retry_limit, jq);
+    return enqueue_to_ring(j, retry_limit, jq
+#ifdef TAPID_TEST_CORE_PROFILE
+                           , profile_probe, CoreQueueKind::PromotionQueue,
+                           profile_queue_id
+#endif
+                           );
 }
 
-__device__ bool try_enqueue_waiting(const Job& j, ScoreBoard* sb, uint64_t retry_limit)
+__device__ bool try_enqueue_waiting(
+    const Job& j, ScoreBoard* sb, uint64_t retry_limit
+#ifdef TAPID_TEST_CORE_PROFILE
+    , CoreEnqueueProbe* profile_probe = nullptr
+#endif
+)
 {
     JobWaitingList* wl = &sb->waiting_list;
     uint32_t n_retry = 0;
+#ifdef TAPID_TEST_CORE_PROFILE
+    const bool profile_on = profile_probe != nullptr &&
+        CoreProfileCaptureActive(d_config.core_profile);
+    uint64_t waitlist_full_start = 0u;
+    if (profile_on) profile_probe->attempted++;
+#endif
     while (ShouldRun() && n_retry <= retry_limit) {
         if (wl->count.load(cuda::memory_order_acquire) >= wl->capacity) {
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (profile_on) {
+                profile_probe->waitlist_full_retries++;
+                if (waitlist_full_start == 0u) waitlist_full_start = TapidGlobalClockNs();
+            }
+#endif
             n_retry++;
             __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             continue;
         }
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (profile_on && waitlist_full_start != 0u) {
+            profile_probe->waitlist_full_ns +=
+                TapidGlobalClockNs() - waitlist_full_start;
+            waitlist_full_start = 0u;
+        }
+        const uint64_t slot_scan_start = profile_on ? TapidGlobalClockNs() : 0u;
+#endif
 
         uint32_t start = wl->tail.fetch_add(1u, cuda::memory_order_acq_rel);
         for (uint32_t offset = 0; offset < wl->capacity; offset++) {
@@ -282,15 +389,46 @@ __device__ bool try_enqueue_waiting(const Job& j, ScoreBoard* sb, uint64_t retry
                     expected, 2u, cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
                 wl->slots[slot].job = j;
                 __threadfence();
-                wl->count.fetch_add(1u, cuda::memory_order_release);
+                const uint32_t old_count = wl->count.fetch_add(
+                    1u, cuda::memory_order_release);
                 sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
                 wl->slots[slot].ready.store(1u, cuda::memory_order_release);
+#ifdef TAPID_TEST_CORE_PROFILE
+                if (profile_on) {
+                    profile_probe->published++;
+                    profile_probe->slot_contention_ns +=
+                        TapidGlobalClockNs() - slot_scan_start;
+                    d_config.core_profile->active_waitlist_jobs.fetch_add(
+                        1u, cuda::memory_order_relaxed);
+                    if (old_count == 0u) {
+                        CoreEmitEvent(
+                            d_config.core_profile,
+                            CoreProfileEventType::WaitListBecameNonempty,
+                            TapidGlobalClockNs(), 0u, (uint32_t)j.sb->epoch_id,
+                            (uint16_t)j.stage_idx);
+                    }
+                }
+#endif
                 return true;
             }
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (profile_on) profile_probe->slot_contention_retries++;
+#endif
         }
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (profile_on) {
+            profile_probe->slot_contention_ns += TapidGlobalClockNs() - slot_scan_start;
+        }
+#endif
         n_retry++;
         __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
     }
+#ifdef TAPID_TEST_CORE_PROFILE
+    if (profile_on && waitlist_full_start != 0u) {
+        profile_probe->waitlist_full_ns +=
+            TapidGlobalClockNs() - waitlist_full_start;
+    }
+#endif
     return false;
 }
 
@@ -1824,10 +1962,24 @@ __device__ void JobIssuer()
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
     __shared__ CombineWindow* win_ptr;
     __shared__ int            win_fire_seq;
+#ifdef TAPID_TEST_CORE_PROFILE
+    __shared__ uint64_t profile_source_wait_start_ns;
+    __shared__ uint64_t profile_source_poll_misses;
+    __shared__ uint64_t profile_plan_start_ns;
+    __shared__ uint64_t profile_preissue_start_ns;
+    __shared__ uint64_t profile_excluded_ns;
+    __shared__ uint64_t profile_stage_start_ns;
+    __shared__ CoreEnqueueProbe profile_warp_scratch[
+        (N_THREADS_PER_WORKER + 31u) / 32u];
+#endif
 
     if (t.linear_id == 0) {
         d_config.ds->status.store(D_INITIALIZED, cuda::memory_order_release);
         input_buf_cursor = 0;
+#ifdef TAPID_TEST_CORE_PROFILE
+        profile_source_wait_start_ns = 0u;
+        profile_source_poll_misses = 0u;
+#endif
     }
 
     __syncthreads();
@@ -1849,6 +2001,14 @@ __device__ void JobIssuer()
                 fanout_refs[i] = BlockRef{};
             }
             d_config.ds->status.store(D_FETCHING_INPUT_DATA, cuda::memory_order_release);
+#ifdef TAPID_TEST_CORE_PROFILE
+            CoreProfile* core_profile = d_config.core_profile;
+            if (CoreProfileCaptureActive(core_profile) &&
+                profile_source_wait_start_ns == 0u) {
+                profile_source_wait_start_ns = TapidGlobalClockNs();
+                profile_source_poll_misses = 0u;
+            }
+#endif
             // ---- #34 window pre-scan: close drained windows, fire ready cohorts. ----
             // Emit has priority over new source claims so a full window can always drain.
             InitCombineWindowsOnce();
@@ -1889,6 +2049,32 @@ __device__ void JobIssuer()
                 got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
             }
             this_buffer_in = frontier.block;
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (CoreProfileEnabled(core_profile)) {
+                const uint64_t now = TapidGlobalClockNs();
+                if (got_source && this_buffer_in != nullptr) {
+                    if (core_profile->capture_start_ns == 0u) {
+                        core_profile->capture_start_ns = now;
+                        __threadfence();
+                    } else if (CoreProfileCaptureActive(core_profile) &&
+                               profile_source_wait_start_ns != 0u) {
+                        CoreDurationAdd(
+                            core_profile->issuer.phase[
+                                (uint32_t)CoreIssuerPhase::SourcePoll],
+                            now - profile_source_wait_start_ns);
+                        core_profile->issuer.source_poll_misses +=
+                            profile_source_poll_misses;
+                    }
+                    profile_source_wait_start_ns = 0u;
+                    profile_source_poll_misses = 0u;
+                    profile_plan_start_ns = now;
+                    profile_preissue_start_ns = 0u;
+                    profile_excluded_ns = 0u;
+                } else if (CoreProfileCaptureActive(core_profile)) {
+                    profile_source_poll_misses++;
+                }
+            }
+#endif
             d_config.ds->status.store(D_FETCHING_OUTPUT_BUFFER, cuda::memory_order_release);
             pc_out = INVALID_PC;
             if (got_source && frontier.program_path) {
@@ -2078,6 +2264,10 @@ __device__ void JobIssuer()
                 }
 
                 if (!b_exit) {
+#ifdef TAPID_TEST_CORE_PROFILE
+                    const uint64_t profile_sink_start =
+                        CoreProfileCaptureActive(core_profile) ? TapidGlobalClockNs() : 0u;
+#endif
                     bool got_sink;
                     if (win_recipe && !win_emit_phase) {
                         // #34 consume: the retained window sink IS the output — no claim,
@@ -2093,6 +2283,15 @@ __device__ void JobIssuer()
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
                     }
+#ifdef TAPID_TEST_CORE_PROFILE
+                    if (profile_sink_start != 0u) {
+                        const uint64_t elapsed = TapidGlobalClockNs() - profile_sink_start;
+                        CoreDurationAdd(
+                            core_profile->issuer.phase[
+                                (uint32_t)CoreIssuerPhase::SinkClaim], elapsed);
+                        profile_excluded_ns += elapsed;
+                    }
+#endif
                 }
 
                 if (!b_exit) {
@@ -2143,10 +2342,24 @@ __device__ void JobIssuer()
                     // idle scoreboard works — the all-idle/sb[0] gate (a Phase-3C global-ring
                     // simplification) deadlocked two queued multi-stage batches (hold-and-wait
                     // between budget admission and scoreboard fetch). Legacy path keeps it.
+#ifdef TAPID_TEST_CORE_PROFILE
+                    const uint64_t profile_scoreboard_start =
+                        CoreProfileCaptureActive(core_profile) ? TapidGlobalClockNs() : 0u;
+#endif
                     this_sb = frontier.program_path
                                   ? (!frontier.entry_source ? this_buffer_in->bound_sb
                                                             : FetchScoreBoard())
                                   : FetchScoreBoardForPipeline(n_pipeline_stages);
+#ifdef TAPID_TEST_CORE_PROFILE
+                    if (profile_scoreboard_start != 0u) {
+                        const uint64_t elapsed =
+                            TapidGlobalClockNs() - profile_scoreboard_start;
+                        CoreDurationAdd(
+                            core_profile->issuer.phase[
+                                (uint32_t)CoreIssuerPhase::ScoreboardClaim], elapsed);
+                        profile_excluded_ns += elapsed;
+                    }
+#endif
                     n_jobs_total = 0u;
                     for (uint32_t s = 0; s < MAX_PIPELINE_STAGES; s++) {
                         stage_n_tiles[s] = 0u;
@@ -2263,6 +2476,19 @@ __device__ void JobIssuer()
                     }
                     sop_n_scratch = (frontier.program_path && sop != nullptr)
                                         ? (uint32_t)sop->n_pingpong : 0u;
+#ifdef TAPID_TEST_CORE_PROFILE
+                    if (CoreProfileCaptureActive(core_profile) &&
+                        profile_plan_start_ns != 0u) {
+                        const uint64_t now = TapidGlobalClockNs();
+                        const uint64_t elapsed = now - profile_plan_start_ns;
+                        CoreDurationAdd(
+                            core_profile->issuer.phase[
+                                (uint32_t)CoreIssuerPhase::PlanAndBind],
+                            elapsed >= profile_excluded_ns
+                                ? elapsed - profile_excluded_ns : 0u);
+                        profile_preissue_start_ns = now;
+                    }
+#endif
                     if (!tile_plan_ok) {
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
@@ -2508,6 +2734,16 @@ __device__ void JobIssuer()
 
         if (t.linear_id == 0) {
             d_config.ds->status.store(D_ISSUING_JOBS, cuda::memory_order_release);
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (CoreProfileCaptureActive(d_config.core_profile) &&
+                profile_preissue_start_ns != 0u) {
+                CoreDurationAdd(
+                    d_config.core_profile->issuer.phase[
+                        (uint32_t)CoreIssuerPhase::PreIssue],
+                    TapidGlobalClockNs() - profile_preissue_start_ns);
+                d_config.core_profile->issuer.sop_count++;
+            }
+#endif
             // Issue #122 probe: split pre-stamp (plan/decode/validate per stage,
             // all thread-0 serial work above this __syncthreads) from the actual
             // parallel stamp loop below. If pre-stamp dominates the Issue->
@@ -2522,6 +2758,14 @@ __device__ void JobIssuer()
                         0xFFFFFFFFu, 0xFFFFFFFFu);
         }
         for (uint32_t stage = 0; stage < n_pipeline_stages; stage++) {
+#ifdef TAPID_TEST_CORE_PROFILE
+            CoreEnqueueProbe profile_stage_probe{};
+            if (t.linear_id == 0 &&
+                CoreProfileCaptureActive(d_config.core_profile)) {
+                profile_stage_start_ns = TapidGlobalClockNs();
+            }
+            __syncthreads();
+#endif
             const uint32_t stage_tiles = stage_n_tiles[stage];
             for (int base = 0; base < stage_tiles; base += t.stride) {
                 uint32_t idx = t.linear_id + base;
@@ -2790,8 +3034,19 @@ __device__ void JobIssuer()
 	                    uint32_t tgt = WorkerQueueTarget(j);
 	                    if (!failed) {
 	                        failed = (stage == 0)
-	                            ? !try_enqueue(j, this_sb, d_config.rt_cfg->omni_retry_limit, d_config.jq[tgt])
-	                            : !try_enqueue_waiting(j, this_sb, d_config.rt_cfg->omni_retry_limit);
+	                            ? !try_enqueue(
+	                                  j, this_sb, d_config.rt_cfg->omni_retry_limit,
+	                                  d_config.jq[tgt]
+#ifdef TAPID_TEST_CORE_PROFILE
+	                                  , &profile_stage_probe, tgt
+#endif
+	                                  )
+	                            : !try_enqueue_waiting(
+	                                  j, this_sb, d_config.rt_cfg->omni_retry_limit
+#ifdef TAPID_TEST_CORE_PROFILE
+	                                  , &profile_stage_probe
+#endif
+	                                  );
 	                    }
                 if (failed) {
                     printf("=== DAEMON ENQUEUE FAILURE ===\n");
@@ -2831,6 +3086,22 @@ __device__ void JobIssuer()
                 break;
             }
             }
+#ifdef TAPID_TEST_CORE_PROFILE
+            const CoreEnqueueProbe profile_stage_total = CoreBlockReduceEnqueue(
+                profile_stage_probe, t.linear_id, profile_warp_scratch);
+            if (t.linear_id == 0 &&
+                CoreProfileCaptureActive(d_config.core_profile)) {
+                const uint64_t wall = TapidGlobalClockNs() - profile_stage_start_ns;
+                CoreDurationAdd(
+                    d_config.core_profile->issuer.phase[
+                        (uint32_t)CoreIssuerPhase::StageIssue], wall);
+                CoreIssuerFuncProfile& func_profile =
+                    d_config.core_profile->issuer.func[
+                        (uint8_t)pipeline_snapshot.stages[stage].func];
+                CoreDurationAdd(func_profile.stage_issue_wall, wall);
+                CoreEnqueueAccumulate(func_profile.enqueue, profile_stage_total);
+            }
+#endif
         }
 
         __syncthreads();
@@ -3090,7 +3361,12 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
         // Short retry limit: if pq[target] is transiently full, back off and
         // let other slots drain rather than blocking the entire watcher.
         const uint64_t PQ_ENQUEUE_RETRY = 1000000u;  // ~64 ms at 64 ns/retry
-        if (try_enqueue_without_publish(job, PQ_ENQUEUE_RETRY, d_config.pq[target])) {
+        if (try_enqueue_without_publish(
+                job, PQ_ENQUEUE_RETRY, d_config.pq[target]
+#ifdef TAPID_TEST_CORE_PROFILE
+                , nullptr, target
+#endif
+                )) {
             wl->count.fetch_sub(1u, cuda::memory_order_release);
             wl->slots[slot].ready.store(0u, cuda::memory_order_release);
         } else {
