@@ -317,6 +317,8 @@ private:
 #endif
 #ifdef TAPID_TEST_CORE_PROFILE
     CoreProfile* d_core_profile_{nullptr};
+    CoreProfile* h_core_profile_staging_{nullptr};
+    cudaStream_t core_profile_stream_{nullptr};
 #endif
 
     ExpertMapLocal* d_expMapLocal_;

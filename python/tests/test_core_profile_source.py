@@ -48,6 +48,18 @@ def test_core_profile_has_a_guarded_device_to_python_readback_path():
         assert "TAPID_TEST_CORE_PROFILE" in source
 
 
+def test_core_profile_readback_does_not_serialize_behind_persistent_kernel():
+    source = (ROOT / "src/device_agent.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/device_agent.cuh").read_text(encoding="utf-8")
+
+    assert "core_profile_stream_" in header
+    assert "h_core_profile_staging_" in header
+    assert "cudaStreamNonBlocking" in source
+    reset = source[source.index("void DeviceAgent::ResetCoreProfile"):]
+    assert "cudaMemcpyAsync" in reset
+    assert "core_profile_stream_" in reset
+
+
 def test_jobissuer_profile_names_every_requested_phase_and_stall():
     header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
     scheduler = (ROOT / "src/scheduler_daemons.cu").read_text(encoding="utf-8")
