@@ -245,6 +245,58 @@ __host__ __device__ inline void CorePromotionAccumulate(
     CoreEnqueueAccumulate(dst.enqueue, src.enqueue);
 }
 
+__device__ __forceinline__ void CoreAtomicMinNonzero(
+    uint64_t* address, uint64_t value)
+{
+    if (value == 0u) return;
+    auto* word = reinterpret_cast<unsigned long long*>(address);
+    unsigned long long observed = *word;
+    while ((observed == 0u || value < observed)) {
+        const unsigned long long prior = atomicCAS(word, observed, value);
+        if (prior == observed) return;
+        observed = prior;
+    }
+}
+
+__device__ __forceinline__ void CoreEnqueueAtomicAccumulate(
+    CoreEnqueueProbe* dst, const CoreEnqueueProbe& src)
+{
+#define TAPID_CORE_ATOMIC_ENQUEUE(field) \
+    if (src.field != 0u) atomicAdd( \
+        reinterpret_cast<unsigned long long*>(&dst->field), src.field)
+    TAPID_CORE_ATOMIC_ENQUEUE(attempted);
+    TAPID_CORE_ATOMIC_ENQUEUE(published);
+    TAPID_CORE_ATOMIC_ENQUEUE(queue_full_retries);
+    TAPID_CORE_ATOMIC_ENQUEUE(waitlist_full_retries);
+    TAPID_CORE_ATOMIC_ENQUEUE(slot_contention_retries);
+    TAPID_CORE_ATOMIC_ENQUEUE(queue_full_ns);
+    TAPID_CORE_ATOMIC_ENQUEUE(waitlist_full_ns);
+    TAPID_CORE_ATOMIC_ENQUEUE(slot_contention_ns);
+#undef TAPID_CORE_ATOMIC_ENQUEUE
+}
+
+__device__ __forceinline__ void CorePromotionAtomicAccumulate(
+    CorePromotionProbe* dst, const CorePromotionProbe& src)
+{
+#define TAPID_CORE_ATOMIC_PROMOTION(field) \
+    if (src.field != 0u) atomicAdd( \
+        reinterpret_cast<unsigned long long*>(&dst->field), src.field)
+    TAPID_CORE_ATOMIC_PROMOTION(slots_scanned);
+    TAPID_CORE_ATOMIC_PROMOTION(dependencies_ready);
+    TAPID_CORE_ATOMIC_PROMOTION(cas_failures);
+    TAPID_CORE_ATOMIC_PROMOTION(promoted);
+    TAPID_CORE_ATOMIC_PROMOTION(queue_failures);
+    TAPID_CORE_ATOMIC_PROMOTION(lag_count);
+    TAPID_CORE_ATOMIC_PROMOTION(lag_total_ns);
+#undef TAPID_CORE_ATOMIC_PROMOTION
+    CoreAtomicMinNonzero(&dst->lag_min_ns, src.lag_min_ns);
+    if (src.lag_max_ns != 0u) {
+        atomicMax(reinterpret_cast<unsigned long long*>(&dst->lag_max_ns),
+                  src.lag_max_ns);
+    }
+    CoreEnqueueAtomicAccumulate(&dst->enqueue, src.enqueue);
+}
+
 __device__ inline CorePromotionProbe CoreBlockReducePromotion(
     CorePromotionProbe local, uint32_t linear_id, CorePromotionProbe* warp_scratch)
 {

@@ -11,6 +11,8 @@ def test_core_profile_has_an_isolated_build_flag_and_object_set():
     assert "-DTAPID_TEST_CORE_PROFILE" in makefile
     assert "tapid-profile-pyshim" in makefile
     assert "SETFLAGS_none  :=" in makefile
+    assert "o-profilepy/scheduler_daemons.o" in makefile
+    assert "--maxrregcount=112" in makefile
 
 
 def test_core_profile_is_sidecar_only():
@@ -98,7 +100,8 @@ def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
     ):
         assert name in header
 
-    assert "CoreBlockReducePromotion" in scheduler
+    assert "profile_promotion_shared" in scheduler
+    assert "CoreEnqueueAtomicAccumulate" in scheduler
     assert "CoreDependencyReadyNs" in scheduler
     assert "active_waitlist_jobs.fetch_sub" in scheduler
     assert "capture_end_ns" in scheduler
@@ -123,3 +126,5 @@ def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
     assert "JobQueueBecameEmpty" in worker
     assert "PromotionQueueBecameEmpty" in worker
     assert "CoreLookupScoreboardIndex" in worker
+    assert "profile_idle_poll" in worker
+    assert "Align every lane to the measured dispatch boundary" not in worker

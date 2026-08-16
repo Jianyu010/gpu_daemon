@@ -105,6 +105,14 @@ $$(BUILD_DIR)/o-$(1)/%.o: %.cpp | $$(BUILD_DIR)/o-$(1)
 endef
 $(foreach s,$(SETS),$(eval $(call OBJSET_RULES,$(s))))
 
+# Profiling expands SBW's per-lane accounting enough for nvcc to consume the
+# architectural 255-register ceiling (the uninstrumented SBW uses 112). That
+# changes daemon scheduling even in runtime Off mode. Keep only this profiler
+# object at the original SBW register envelope; WorkerOP objects retain their
+# natural high register counts and are not compiled with this cap.
+$(BUILD_DIR)/o-profilepy/scheduler_daemons.o: $(SRC_DIR)/scheduler_daemons.cu | $(BUILD_DIR)/o-profilepy
+	$(NVCC) $(NVCC_FLAGS) $(SETFLAGS_profilepy) --maxrregcount=112 $(DEPFLAGS) -c $< -o $@
+
 # -rdc=true needs a device link before the host link, per executable.
 # $(1)=set  $(2)=target path  $(3)=objects
 define LINK_SET

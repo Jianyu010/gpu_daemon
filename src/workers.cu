@@ -243,6 +243,7 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ uint64_t s_dequeue_ns;
     __shared__ uint64_t s_body_start_ns;
     __shared__ uint64_t s_body_end_ns;
+    uint32_t profile_idle_poll = 0u;
 #endif
 
     while (ShouldRun()) {
@@ -276,7 +277,11 @@ __device__ void PersistentCore(uint32_t worker_id)
             }
             if (!s_dequeued) {
 #ifdef TAPID_TEST_CORE_PROFILE
-                CoreWorkerObserveIdle(worker_id);
+                // Preserve a cheap runtime-Off control while still noticing a
+                // newly armed capture within a bounded number of idle polls.
+                if ((profile_idle_poll++ & 63u) == 0u) {
+                    CoreWorkerObserveIdle(worker_id);
+                }
 #endif
                 __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             }
@@ -313,11 +318,6 @@ __device__ void PersistentCore(uint32_t worker_id)
             s_body_start_ns = CoreWorkerOnDispatch(worker_id, s_j, s_dequeue_ns);
 #endif
         }
-#ifdef TAPID_TEST_CORE_PROFILE
-        // Align every lane to the measured dispatch boundary. This barrier exists
-        // only in the profile build and is covered by the Off/Aggregate overhead gate.
-        __syncthreads();
-#endif
         bool job_done = WorkerDispatch(s_j.func_type, &s_j, expert_head, t);
         const bool all_job_done = __syncthreads_and(job_done);
 #ifdef TAPID_TEST_CORE_PROFILE

@@ -3367,28 +3367,27 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
 // concurrent promotes to the same per-worker pq are handled by the CAS in
 // enqueue_to_ring (only one wins per slot, losers retry on the next slot).
 #ifdef TAPID_TEST_CORE_PROFILE
-__device__ CorePromotionProbe PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
+__device__ void PromoteReadyWaitingJobs(
+    ScoreBoard* sb, ThreadLayout t, CorePromotionProbe* profile_shared)
 #else
 __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
 #endif
 {
 #ifdef TAPID_TEST_CORE_PROFILE
-    CorePromotionProbe profile_stats{};
     const bool profile_on = CoreProfileCaptureActive(d_config.core_profile);
 #endif
     JobWaitingList* wl = &sb->waiting_list;
     if (sb->in_use.load(cuda::memory_order_acquire) == 0 ||
         wl->count.load(cuda::memory_order_acquire) == 0) {
-#ifdef TAPID_TEST_CORE_PROFILE
-        return profile_stats;
-#else
         return;
-#endif
     }
 
     for (uint32_t slot = t.linear_id; slot < wl->capacity; slot += t.stride) {
 #ifdef TAPID_TEST_CORE_PROFILE
-        if (profile_on) profile_stats.slots_scanned++;
+        if (profile_on) {
+            atomicAdd(reinterpret_cast<unsigned long long*>(
+                          &profile_shared->slots_scanned), 1ull);
+        }
 #endif
         if (wl->slots[slot].ready.load(cuda::memory_order_acquire) != 1u) {
             continue;
@@ -3399,16 +3398,19 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
         }
 #ifdef TAPID_TEST_CORE_PROFILE
         if (profile_on) {
-            profile_stats.dependencies_ready++;
+            atomicAdd(reinterpret_cast<unsigned long long*>(
+                          &profile_shared->dependencies_ready), 1ull);
             const uint64_t ready_ns = CoreDependencyReadyNs(sb, job);
             if (ready_ns != 0u) {
                 const uint64_t now = TapidGlobalClockNs();
                 const uint64_t lag = now >= ready_ns ? now - ready_ns : 0u;
-                profile_stats.lag_count++;
-                profile_stats.lag_total_ns += lag;
-                profile_stats.lag_min_ns = CoreMinNonzero(
-                    profile_stats.lag_min_ns, lag);
-                if (lag > profile_stats.lag_max_ns) profile_stats.lag_max_ns = lag;
+                atomicAdd(reinterpret_cast<unsigned long long*>(
+                              &profile_shared->lag_count), 1ull);
+                atomicAdd(reinterpret_cast<unsigned long long*>(
+                              &profile_shared->lag_total_ns), lag);
+                CoreAtomicMinNonzero(&profile_shared->lag_min_ns, lag);
+                atomicMax(reinterpret_cast<unsigned long long*>(
+                              &profile_shared->lag_max_ns), lag);
             }
         }
 #endif
@@ -3416,7 +3418,10 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
         if (!wl->slots[slot].ready.compare_exchange_strong(
                 expected, 2u, cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
 #ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) profile_stats.cas_failures++;
+            if (profile_on) {
+                atomicAdd(reinterpret_cast<unsigned long long*>(
+                              &profile_shared->cas_failures), 1ull);
+            }
 #endif
             continue;
         }
@@ -3425,18 +3430,31 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
         // Short retry limit: if pq[target] is transiently full, back off and
         // let other slots drain rather than blocking the entire watcher.
         const uint64_t PQ_ENQUEUE_RETRY = 1000000u;  // ~64 ms at 64 ns/retry
-        if (try_enqueue_without_publish(
-                job, PQ_ENQUEUE_RETRY, d_config.pq[target]
+        bool enqueued = false;
 #ifdef TAPID_TEST_CORE_PROFILE
-                , profile_on ? &profile_stats.enqueue : nullptr, target
+        if (profile_on) {
+            CoreEnqueueProbe enqueue_observation{};
+            enqueued = try_enqueue_without_publish(
+                job, PQ_ENQUEUE_RETRY, d_config.pq[target],
+                &enqueue_observation, target);
+            CoreEnqueueAtomicAccumulate(
+                &profile_shared->enqueue, enqueue_observation);
+        } else {
+            enqueued = try_enqueue_without_publish(
+                job, PQ_ENQUEUE_RETRY, d_config.pq[target], nullptr, target);
+        }
+#else
+        enqueued = try_enqueue_without_publish(
+            job, PQ_ENQUEUE_RETRY, d_config.pq[target]);
 #endif
-                )) {
+        if (enqueued) {
             const uint32_t old_count = wl->count.fetch_sub(
                 1u, cuda::memory_order_release);
             wl->slots[slot].ready.store(0u, cuda::memory_order_release);
 #ifdef TAPID_TEST_CORE_PROFILE
             if (profile_on) {
-                profile_stats.promoted++;
+                atomicAdd(reinterpret_cast<unsigned long long*>(
+                              &profile_shared->promoted), 1ull);
                 d_config.core_profile->active_waitlist_jobs.fetch_sub(
                     1u, cuda::memory_order_relaxed);
                 if (old_count == 1u) {
@@ -3453,13 +3471,13 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
             // ScoreBoardWatcher will retry on the next outer-loop iteration.
             wl->slots[slot].ready.store(1u, cuda::memory_order_release);
 #ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) profile_stats.queue_failures++;
+            if (profile_on) {
+                atomicAdd(reinterpret_cast<unsigned long long*>(
+                              &profile_shared->queue_failures), 1ull);
+            }
 #endif
         }
     }
-#ifdef TAPID_TEST_CORE_PROFILE
-    return profile_stats;
-#endif
 }
 
 __device__ void ScoreBoardWatcher()
@@ -3492,8 +3510,7 @@ __device__ void ScoreBoardWatcher()
     __shared__ uint64_t profile_promotion_start_ns;
     __shared__ uint64_t profile_completion_start_ns;
     __shared__ uint64_t profile_cleanup_start_ns;
-    __shared__ CorePromotionProbe profile_promotion_warp_scratch[
-        (N_THREADS_PER_WORKER + 31u) / 32u];
+    __shared__ CorePromotionProbe profile_promotion_shared;
     uint32_t profile_inactive_sample_counter = 0u;
 #endif
 
@@ -3526,6 +3543,7 @@ __device__ void ScoreBoardWatcher()
                         }
                         scoreboard_profile.last_visit_ns = now;
                         profile_promotion_start_ns = now;
+                        profile_promotion_shared = CorePromotionProbe{};
                     } else {
                         profile_sample_inactive =
                             ((profile_inactive_sample_counter++ & 255u) == 0u);
@@ -3540,41 +3558,37 @@ __device__ void ScoreBoardWatcher()
             // a real blocking point when the WaitList was full and the
             // JobIssuer was spinning on count>=capacity.
 #ifdef TAPID_TEST_CORE_PROFILE
-            const CorePromotionProbe profile_promotion_lane =
-                PromoteReadyWaitingJobs(this_sb, t);
-            const CorePromotionProbe profile_promotion_total =
-                CoreBlockReducePromotion(
-                    profile_promotion_lane, t.linear_id,
-                    profile_promotion_warp_scratch);
+            PromoteReadyWaitingJobs(this_sb, t, &profile_promotion_shared);
+            __syncthreads();
             if (t.linear_id == 0 && profile_scoreboard_active &&
                 CoreProfileCaptureActive(d_config.core_profile)) {
                 CoreSbwProfile& sbw = d_config.core_profile->sbw;
                 CoreDurationAdd(
                     sbw.promotion_scan,
                     TapidGlobalClockNs() - profile_promotion_start_ns);
-                sbw.slots_scanned += profile_promotion_total.slots_scanned;
+                sbw.slots_scanned += profile_promotion_shared.slots_scanned;
                 sbw.dependencies_ready +=
-                    profile_promotion_total.dependencies_ready;
-                sbw.promoted += profile_promotion_total.promoted;
+                    profile_promotion_shared.dependencies_ready;
+                sbw.promoted += profile_promotion_shared.promoted;
                 sbw.promotion_cas_failures +=
-                    profile_promotion_total.cas_failures;
+                    profile_promotion_shared.cas_failures;
                 sbw.promotion_queue_failures +=
-                    profile_promotion_total.queue_failures;
+                    profile_promotion_shared.queue_failures;
                 CoreEnqueueAccumulate(
                     sbw.promotion_enqueue,
-                    profile_promotion_total.enqueue);
-                if (profile_promotion_total.lag_count != 0u) {
+                    profile_promotion_shared.enqueue);
+                if (profile_promotion_shared.lag_count != 0u) {
                     sbw.readiness_to_promotion.count +=
-                        profile_promotion_total.lag_count;
+                        profile_promotion_shared.lag_count;
                     sbw.readiness_to_promotion.total_ns +=
-                        profile_promotion_total.lag_total_ns;
+                        profile_promotion_shared.lag_total_ns;
                     sbw.readiness_to_promotion.min_ns = CoreMinNonzero(
                         sbw.readiness_to_promotion.min_ns,
-                        profile_promotion_total.lag_min_ns);
-                    if (profile_promotion_total.lag_max_ns >
+                        profile_promotion_shared.lag_min_ns);
+                    if (profile_promotion_shared.lag_max_ns >
                         sbw.readiness_to_promotion.max_ns) {
                         sbw.readiness_to_promotion.max_ns =
-                            profile_promotion_total.lag_max_ns;
+                            profile_promotion_shared.lag_max_ns;
                     }
                 }
                 profile_completion_start_ns = TapidGlobalClockNs();
