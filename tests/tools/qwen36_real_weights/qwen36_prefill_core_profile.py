@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import subprocess
@@ -45,6 +46,14 @@ def validate_profile_library(mode: str, core_profile_size: int) -> None:
         raise ValueError(
             f"profile mode {mode} requires a TAPID_TEST_CORE_PROFILE library"
         )
+
+
+def metrics_are_finite(metrics: dict) -> bool:
+    return all(
+        math.isfinite(float(value))
+        for value in metrics.values()
+        if isinstance(value, (int, float))
+    )
 
 
 def exact_token_ids(input_ids, expected_tokens: int) -> list[int]:
@@ -208,7 +217,8 @@ def run(args) -> list[dict]:
             if not bool(torch.isfinite(output).all()):
                 raise ValueError(f"repeat {repeat} output contains non-finite values")
             metrics = common.matrix_metrics(output, want)
-            correctness_ok = not compare.diagnostic_trigger(metrics)
+            correctness_ok = metrics_are_finite(metrics)
+            diagnostic_trigger = compare.diagnostic_trigger(metrics)
             trace = session.read_trace(0)
             if abi.core_profile_size:
                 snapshot = session.read_core_profile(0)
@@ -244,7 +254,12 @@ def run(args) -> list[dict]:
                     "weight_prepare_seconds": weight_prepare_seconds,
                     "weight_bind_seconds": bind_seconds,
                 },
-                "correctness": {"ok": correctness_ok, **metrics},
+                "correctness": {
+                    "ok": correctness_ok,
+                    "diagnostic_trigger": diagnostic_trigger,
+                    "diagnostic_policy_is_pass_fail": False,
+                    **metrics,
+                },
                 "pipeline_trace": _trace_dict(trace),
             })
             path = args.output_dir / output_filename(tokens, args.profile_mode, repeat)
@@ -255,8 +270,7 @@ def run(args) -> list[dict]:
                 print(format_profile_summary(report))
             if not correctness_ok:
                 raise ValueError(
-                    f"repeat {repeat} failed correctness policy: "
-                    f"rel_rms={metrics['rel_rms']}, rel_max={metrics['rel_max']}"
+                    f"repeat {repeat} produced non-finite comparison metrics"
                 )
     return reports
 

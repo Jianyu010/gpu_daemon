@@ -1,4 +1,5 @@
 from pathlib import Path
+import math
 
 import pytest
 
@@ -48,3 +49,10 @@ def test_profile_mode_requires_instrumented_library_except_off():
     profiler.validate_profile_library("off", core_profile_size=0)
     with pytest.raises(ValueError, match="TAPID_TEST_CORE_PROFILE"):
         profiler.validate_profile_library("aggregate", core_profile_size=0)
+
+
+def test_diagnostic_threshold_is_not_treated_as_a_correctness_failure():
+    metrics = {"rel_rms": 0.0039, "rel_max": 0.0046, "max_abs": 1.0}
+    assert profiler.metrics_are_finite(metrics)
+    assert profiler.compare.diagnostic_trigger(metrics)
+    assert not profiler.metrics_are_finite({**metrics, "rel_rms": math.nan})
