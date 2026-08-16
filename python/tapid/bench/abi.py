@@ -300,6 +300,10 @@ def _declare(lib: ctypes.CDLL) -> None:
     if hasattr(lib, "tapid_core_profile_size"):
         lib.tapid_core_profile_size.argtypes = []
         lib.tapid_core_profile_size.restype = ctypes.c_uint64
+        lib.tapid_core_profile_layout.argtypes = [
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+        ]
+        lib.tapid_core_profile_layout.restype = ctypes.c_int
         lib.tapid_reset_core_profile.argtypes = [
             ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32,
         ]
@@ -321,6 +325,18 @@ class Abi:
             int(self.lib.tapid_core_profile_size())
             if hasattr(self.lib, "tapid_core_profile_size") else 0
         )
+        self.core_profile_layout = []
+        if self.core_profile_size:
+            layout_n = self.lib.tapid_core_profile_layout(None, 0)
+            if layout_n <= 0:
+                raise TapidError(f"tapid_core_profile_layout reported {layout_n} values")
+            layout_buf = (ctypes.c_uint32 * layout_n)()
+            got = self.lib.tapid_core_profile_layout(layout_buf, layout_n)
+            if got != layout_n:
+                raise TapidError(
+                    f"tapid_core_profile_layout changed from {layout_n} to {got} values"
+                )
+            self.core_profile_layout = list(layout_buf)
 
         n = self.lib.tapid_abi_sizes(None, 0)
         if n <= 0:
@@ -334,6 +350,16 @@ class Abi:
             self.ProgramSection, self.values[MAX_PROGRAM_SECTIONS]
         )
         self.validate()
+
+        if self.core_profile_size:
+            from .core_profile import CoreProfileLayout, make_core_profile_type
+            profile_type = make_core_profile_type(CoreProfileLayout.from_abi(self))
+            got = ctypes.sizeof(profile_type)
+            if got != self.core_profile_size:
+                raise TapidError(
+                    f"ABI mismatch on CoreProfile: python ctypes says {got} bytes, "
+                    f"{self.path.name} was compiled with {self.core_profile_size}"
+                )
 
     def __getitem__(self, index: int) -> int:
         return self.values[index]

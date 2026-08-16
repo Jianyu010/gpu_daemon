@@ -340,7 +340,7 @@ class Session:
         if rc != 0:
             raise TapidError(self.abi.last_error())
 
-    def read_core_profile(self, logical_id: int = 0) -> bytes:
+    def read_core_profile_bytes(self, logical_id: int = 0) -> bytes:
         self._require_open()
         size = self.abi.core_profile_size
         if size <= 0:
@@ -354,3 +354,10 @@ class Session:
         if got != size:
             raise TapidError(f"core profile read returned {got} bytes, expected {size}")
         return bytes(buf.raw)
+
+    def read_core_profile(self, logical_id: int = 0):
+        """Read and decode the typed profiler sidecar snapshot."""
+        from .core_profile import CoreProfileLayout, decode_core_profile
+        raw = self.read_core_profile_bytes(logical_id)
+        layout = CoreProfileLayout.from_abi(self.abi)
+        return decode_core_profile(raw, layout, self.abi.core_profile_size)

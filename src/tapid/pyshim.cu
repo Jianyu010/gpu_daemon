@@ -612,6 +612,25 @@ uint64_t tapid_core_profile_size()
     return sizeof(CoreProfile);
 }
 
+int tapid_core_profile_layout(uint32_t* out, size_t n)
+{
+    static const uint32_t kValues[] = {
+        CORE_PROFILE_SCHEMA_VERSION,
+        (uint32_t)N_WORKERS_PER_DEVICE,
+        CORE_PROFILE_FUNC_CAPACITY,
+        CORE_PROFILE_EVENT_CAPACITY,
+        CORE_PROFILE_SCOREBOARD_MAP_CAPACITY,
+        (uint32_t)MAX_JOBS_PER_STAGE,
+        (uint32_t)MAX_COMPLETION_ROW_GROUPS,
+        (uint32_t)MAX_COMPLETION_COL_GROUPS,
+    };
+    const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
+    if (out == nullptr) return count;
+    const size_t copy = (n < (size_t)count) ? n : (size_t)count;
+    std::memcpy(out, kValues, copy * sizeof(uint32_t));
+    return count;
+}
+
 int tapid_reset_core_profile(TapidSession* s, int logical_id, uint32_t mode)
 {
     try {

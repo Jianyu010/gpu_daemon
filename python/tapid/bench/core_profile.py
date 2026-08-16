@@ -1,0 +1,433 @@
+"""Decode and summarize the test-only TAPID core profiler sidecar.
+
+The device snapshot is intentionally a plain, separately allocated blob.  This
+module mirrors that blob for inspection, then converts it to sparse JSON so the
+large fixed-capacity arrays do not dominate benchmark artifacts.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+
+CORE_PROFILE_SCHEMA_VERSION = 1
+
+ISSUER_PHASE_NAMES = (
+    "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
+    "pre_issue", "stage_issue",
+)
+WORKER_STATE_NAMES = (
+    "inactive", "worker_op", "promotion_ready", "job_ready",
+    "ready_queues_empty_waitlist_empty",
+    "ready_queues_empty_waitlist_nonempty",
+)
+EVENT_NAMES = (
+    "job_queue_became_empty", "job_queue_became_nonempty",
+    "promotion_queue_became_empty", "promotion_queue_became_nonempty",
+    "waitlist_became_empty", "waitlist_became_nonempty",
+    "long_issuer_wait", "long_promotion_lag", "long_worker_gap",
+)
+MODE_NAMES = {0: "off", 1: "aggregate", 2: "sampled_events"}
+
+
+@dataclass(frozen=True)
+class CoreProfileLayout:
+    schema_version: int
+    n_workers: int
+    func_capacity: int
+    event_capacity: int
+    scoreboard_map_capacity: int
+    n_token_buffer: int
+    max_pipeline_stages: int
+    max_jobs_per_stage: int
+    max_completion_row_groups: int
+    max_completion_col_groups: int
+
+    @classmethod
+    def from_abi(cls, abi) -> "CoreProfileLayout":
+        values = abi.core_profile_layout
+        if not values:
+            raise ValueError("library was built without TAPID_TEST_CORE_PROFILE")
+        if len(values) != 8:
+            raise ValueError(f"core profile layout has {len(values)} values, expected 8")
+        # The two general ABI caps are already validated by Abi.
+        from .abi import N_TOKEN_BUFFER, MAX_PIPELINE_STAGES
+        return cls(
+            schema_version=values[0], n_workers=values[1],
+            func_capacity=values[2], event_capacity=values[3],
+            scoreboard_map_capacity=values[4],
+            n_token_buffer=abi[N_TOKEN_BUFFER],
+            max_pipeline_stages=abi[MAX_PIPELINE_STAGES],
+            max_jobs_per_stage=values[5],
+            max_completion_row_groups=values[6],
+            max_completion_col_groups=values[7],
+        )
+
+
+class DurationAggregate(ctypes.Structure):
+    _fields_ = [
+        ("count", ctypes.c_uint64), ("total_ns", ctypes.c_uint64),
+        ("min_ns", ctypes.c_uint64), ("max_ns", ctypes.c_uint64),
+    ]
+
+
+class EnqueueProbe(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "attempted", "published", "queue_full_retries",
+        "waitlist_full_retries", "slot_contention_retries", "queue_full_ns",
+        "waitlist_full_ns", "slot_contention_ns",
+    )]
+
+
+class IssuerFuncProfile(ctypes.Structure):
+    _fields_ = [("stage_issue_wall", DurationAggregate), ("enqueue", EnqueueProbe)]
+
+
+class SbwProfile(ctypes.Structure):
+    _fields_ = [
+        ("promotion_scan", DurationAggregate),
+        ("completion_check", DurationAggregate),
+        ("cleanup", DurationAggregate),
+        ("inactive_scan", DurationAggregate),
+        ("active_visit_gap", DurationAggregate),
+        ("readiness_to_promotion", DurationAggregate),
+        ("promotion_enqueue", EnqueueProbe),
+        ("slots_scanned", ctypes.c_uint64),
+        ("dependencies_ready", ctypes.c_uint64),
+        ("promoted", ctypes.c_uint64),
+        ("promotion_cas_failures", ctypes.c_uint64),
+        ("promotion_queue_failures", ctypes.c_uint64),
+    ]
+
+
+class WorkerOpProfile(ctypes.Structure):
+    _fields_ = [
+        ("dequeue_to_dispatch", DurationAggregate),
+        ("body", DurationAggregate),
+        ("retirement", DurationAggregate),
+        ("retirement_to_next_dequeue", DurationAggregate),
+        ("first_start_ns", ctypes.c_uint64),
+        ("last_end_ns", ctypes.c_uint64),
+        ("output_elements", ctypes.c_uint64),
+        ("mnk", ctypes.c_uint64),
+    ]
+
+
+class StateDurations(ctypes.Structure):
+    _fields_ = [
+        ("total_ns", ctypes.c_uint64 * len(WORKER_STATE_NAMES)),
+        ("longest_ns", ctypes.c_uint64 * len(WORKER_STATE_NAMES)),
+    ]
+
+
+class StateTracker(ctypes.Structure):
+    _fields_ = [("state", ctypes.c_uint8), ("entered_ns", ctypes.c_uint64)]
+
+
+class ScoreboardMapEntry(ctypes.Structure):
+    _fields_ = [
+        ("key", ctypes.c_size_t), ("scoreboard_index", ctypes.c_uint16),
+        ("_pad0", ctypes.c_uint16), ("_pad1", ctypes.c_uint32),
+    ]
+
+
+class ProfileEvent(ctypes.Structure):
+    _fields_ = [
+        ("clock_ns", ctypes.c_uint64), ("duration_ns", ctypes.c_uint64),
+        ("subject_id", ctypes.c_uint32), ("stage", ctypes.c_uint16),
+        ("type", ctypes.c_uint8), ("detail", ctypes.c_uint8),
+    ]
+
+
+def make_core_profile_type(layout: CoreProfileLayout):
+    """Build the naturally aligned ctypes mirror for one compiled layout."""
+    class IssuerProfile(ctypes.Structure):
+        _fields_ = [
+            ("phase", DurationAggregate * len(ISSUER_PHASE_NAMES)),
+            ("func", IssuerFuncProfile * layout.func_capacity),
+            ("source_poll_misses", ctypes.c_uint64),
+            ("sop_count", ctypes.c_uint64),
+        ]
+
+    class WorkerProfile(ctypes.Structure):
+        _fields_ = [
+            ("op", WorkerOpProfile * layout.func_capacity),
+            ("states", StateDurations), ("tracker", StateTracker),
+            ("last_retirement_ns", ctypes.c_uint64),
+            ("last_retired_func", ctypes.c_uint8),
+            ("_pad", ctypes.c_uint8 * 7),
+        ]
+
+    class ScoreboardProfile(ctypes.Structure):
+        _fields_ = [
+            ("tile_ready_ns", (ctypes.c_uint64 * layout.max_jobs_per_stage)
+                              * layout.max_pipeline_stages),
+            ("row_ready_ns", (ctypes.c_uint64 * layout.max_completion_row_groups)
+                             * layout.max_pipeline_stages),
+            ("col_ready_ns", (ctypes.c_uint64 * layout.max_completion_col_groups)
+                             * layout.max_pipeline_stages),
+            ("stage_ready_ns", ctypes.c_uint64 * layout.max_pipeline_stages),
+            ("last_visit_ns", ctypes.c_uint64),
+        ]
+
+    class EventRing(ctypes.Structure):
+        _fields_ = [
+            ("records", ProfileEvent * layout.event_capacity),
+            ("index", ctypes.c_uint32), ("dropped", ctypes.c_uint32),
+        ]
+
+    class CoreProfile(ctypes.Structure):
+        _fields_ = [
+            ("schema_version", ctypes.c_uint32), ("mode", ctypes.c_uint32),
+            ("active_waitlist_jobs", ctypes.c_uint32), ("_pad0", ctypes.c_uint32),
+            ("capture_start_ns", ctypes.c_uint64),
+            ("capture_end_ns", ctypes.c_uint64),
+            ("issuer", IssuerProfile), ("sbw", SbwProfile),
+            ("workers", WorkerProfile * layout.n_workers),
+            ("scoreboard_map", ScoreboardMapEntry * layout.scoreboard_map_capacity),
+            ("scoreboards", ScoreboardProfile * layout.n_token_buffer),
+            ("events", EventRing),
+        ]
+
+    CoreProfile.layout = layout
+    return CoreProfile
+
+
+def decode_core_profile(raw: bytes, layout: CoreProfileLayout, expected_size=None):
+    profile_type = make_core_profile_type(layout)
+    actual = ctypes.sizeof(profile_type)
+    if expected_size is not None and actual != expected_size:
+        raise ValueError(f"core profile ctypes size {actual} != library size {expected_size}")
+    if len(raw) != actual:
+        raise ValueError(f"core profile blob has {len(raw)} bytes, expected {actual}")
+    snapshot = profile_type.from_buffer_copy(raw)
+    if int(snapshot.schema_version) != layout.schema_version:
+        raise ValueError(
+            f"core profile schema {snapshot.schema_version} != expected "
+            f"{layout.schema_version}"
+        )
+    return snapshot
+
+
+def duration_summary(agg) -> dict:
+    count = int(agg.count)
+    total = int(agg.total_ns)
+    return {
+        "count": count, "total_ns": total, "min_ns": int(agg.min_ns),
+        "max_ns": int(agg.max_ns), "mean_ns": total / count if count else 0.0,
+    }
+
+
+def _aggregate_durations(aggregates) -> dict:
+    count = total = maximum = 0
+    minimum = 0
+    for agg in aggregates:
+        n = int(agg.count)
+        count += n
+        total += int(agg.total_ns)
+        if n:
+            candidate = int(agg.min_ns)
+            minimum = candidate if minimum == 0 else min(minimum, candidate)
+            maximum = max(maximum, int(agg.max_ns))
+    return {
+        "count": count, "total_ns": total, "min_ns": minimum,
+        "max_ns": maximum, "mean_ns": total / count if count else 0.0,
+    }
+
+
+def _enqueue_dict(probe) -> dict:
+    return {name: int(getattr(probe, name)) for name, _ in EnqueueProbe._fields_}
+
+
+def _func_names(registry_names) -> Mapping[int, str]:
+    if registry_names is None:
+        return {}
+    if isinstance(registry_names, Mapping):
+        return {int(k): str(v) for k, v in registry_names.items()}
+    return {int(i): str(name) for plane, i, name in registry_names if plane == "WorkerOp"}
+
+
+def useful_concurrency(profile) -> float:
+    span = int(profile.capture_end_ns) - int(profile.capture_start_ns)
+    if span <= 0:
+        return 0.0
+    body_ns = sum(
+        int(op.body.total_ns) for worker in profile.workers for op in worker.op
+    )
+    return body_ns / span
+
+
+def queue_summary(profile) -> dict:
+    empty = WORKER_STATE_NAMES.index("ready_queues_empty_waitlist_empty")
+    waiting = WORKER_STATE_NAMES.index("ready_queues_empty_waitlist_nonempty")
+    return {
+        "ready_queues_empty_waitlist_empty_ns": sum(
+            int(w.states.total_ns[empty]) for w in profile.workers),
+        "ready_queues_empty_waitlist_nonempty_ns": sum(
+            int(w.states.total_ns[waiting]) for w in profile.workers),
+        "longest_empty_waitlist_empty_ns": max(
+            (int(w.states.longest_ns[empty]) for w in profile.workers), default=0),
+        "longest_empty_waitlist_nonempty_ns": max(
+            (int(w.states.longest_ns[waiting]) for w in profile.workers), default=0),
+    }
+
+
+def dropped_events(profile) -> bool:
+    return int(profile.events.dropped) != 0
+
+
+def _worker_ops(profile, names) -> dict:
+    out = {}
+    capacity = min((len(w.op) for w in profile.workers), default=0)
+    for func in range(capacity):
+        ops = [worker.op[func] for worker in profile.workers]
+        if not any(int(op.body.count) or int(op.dequeue_to_dispatch.count) for op in ops):
+            continue
+        name = names.get(func, f"func_{func}")
+        first = [int(op.first_start_ns) for op in ops if int(op.first_start_ns)]
+        out[name] = {
+            "func_id": func,
+            "dequeue_to_dispatch": _aggregate_durations(
+                op.dequeue_to_dispatch for op in ops),
+            "body": _aggregate_durations(op.body for op in ops),
+            "retirement": _aggregate_durations(op.retirement for op in ops),
+            "retirement_to_next_dequeue": _aggregate_durations(
+                op.retirement_to_next_dequeue for op in ops),
+            "first_start_ns": min(first) if first else 0,
+            "last_end_ns": max((int(op.last_end_ns) for op in ops), default=0),
+            "output_elements": sum(int(op.output_elements) for op in ops),
+            "mnk": sum(int(op.mnk) for op in ops),
+        }
+    return out
+
+
+def _events(profile) -> dict:
+    capacity = len(profile.events.records)
+    written = int(profile.events.index)
+    records = []
+    for event in profile.events.records[:min(written, capacity)]:
+        kind = int(event.type)
+        records.append({
+            "clock_ns": int(event.clock_ns), "duration_ns": int(event.duration_ns),
+            "subject_id": int(event.subject_id), "stage": int(event.stage),
+            "type": EVENT_NAMES[kind] if kind < len(EVENT_NAMES) else f"event_{kind}",
+            "detail": int(event.detail),
+        })
+    return {"written": written, "dropped": int(profile.events.dropped), "records": records}
+
+
+def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None) -> dict:
+    schema = int(profile.schema_version)
+    if schema != CORE_PROFILE_SCHEMA_VERSION:
+        raise ValueError(f"unsupported core profile schema {schema}")
+    names = _func_names(registry_names)
+    issuer_functions = {}
+    for func, item in enumerate(profile.issuer.func):
+        issue = duration_summary(item.stage_issue_wall)
+        enqueue = _enqueue_dict(item.enqueue)
+        if issue["count"] == 0 and not any(enqueue.values()):
+            continue
+        key = names.get(func, f"func_{func}")
+        issuer_functions[key] = {
+            "func_id": func, "stage_issue_wall": issue, "enqueue": enqueue,
+            "issue_rate_jobs_s": (
+                enqueue["published"] * 1e9 / issue["total_ns"]
+                if issue["total_ns"] else 0.0
+            ),
+        }
+    sbw = profile.sbw
+    report = {
+        "schema_version": schema,
+        "mode": MODE_NAMES.get(int(profile.mode), f"mode_{int(profile.mode)}"),
+        "tokens": int(tokens) if tokens is not None else None,
+        "wall_seconds": float(wall_seconds) if wall_seconds is not None else None,
+        "capture_start_ns": int(profile.capture_start_ns),
+        "capture_end_ns": int(profile.capture_end_ns),
+        "capture_span_ns": max(0, int(profile.capture_end_ns) - int(profile.capture_start_ns)),
+        "issuer": {
+            "phases": {name: duration_summary(profile.issuer.phase[i])
+                       for i, name in enumerate(ISSUER_PHASE_NAMES)},
+            "source_poll_misses": int(profile.issuer.source_poll_misses),
+            "sop_count": int(profile.issuer.sop_count),
+            "functions": issuer_functions,
+        },
+        "sbw": {
+            name: duration_summary(getattr(sbw, name)) for name in (
+                "promotion_scan", "completion_check", "cleanup", "inactive_scan",
+                "active_visit_gap", "readiness_to_promotion")
+        },
+        "worker": {
+            "useful_cta_concurrency": useful_concurrency(profile),
+            "ops": _worker_ops(profile, names),
+            "queue_states": queue_summary(profile),
+        },
+        "events": _events(profile),
+    }
+    report["sbw"].update({
+        "promotion_enqueue": _enqueue_dict(sbw.promotion_enqueue),
+        "slots_scanned": int(sbw.slots_scanned),
+        "dependencies_ready": int(sbw.dependencies_ready),
+        "promoted": int(sbw.promoted),
+        "promotion_cas_failures": int(sbw.promotion_cas_failures),
+        "promotion_queue_failures": int(sbw.promotion_queue_failures),
+    })
+    return report
+
+
+def format_profile_summary(report: dict) -> str:
+    wall = report.get("wall_seconds")
+    wall_text = f"{wall:.6f}s" if wall is not None else "n/a"
+    queue = report["worker"]["queue_states"]
+    ops = sorted(
+        report["worker"]["ops"].items(),
+        key=lambda item: item[1]["body"]["total_ns"], reverse=True,
+    )[:8]
+    lines = [
+        f"TAPID core profile: {report.get('tokens', '?')} tokens, {wall_text}, "
+        f"mode={report['mode']}",
+        f"capture={report['capture_span_ns'] / 1e9:.6f}s, useful CTA concurrency="
+        f"{report['worker']['useful_cta_concurrency']:.2f}",
+        "top WorkerOP body totals:",
+    ]
+    lines.extend(
+        f"  {name}: {item['body']['total_ns'] / 1e9:.6f}s / "
+        f"{item['body']['count']} jobs"
+        for name, item in ops
+    )
+    lines.append(
+        "queue-empty CTA-time: waitlist empty "
+        f"{queue['ready_queues_empty_waitlist_empty_ns'] / 1e9:.6f}s, "
+        f"waitlist nonempty {queue['ready_queues_empty_waitlist_nonempty_ns'] / 1e9:.6f}s"
+    )
+    lines.append(
+        f"SBW: {report['sbw']['promoted']} promoted, "
+        f"readiness lag total {report['sbw']['readiness_to_promotion']['total_ns'] / 1e9:.6f}s"
+    )
+    if report["events"]["dropped"]:
+        lines.append(f"sampled events dropped: {report['events']['dropped']}")
+    return "\n".join(lines)
+
+
+def compare_scaling(reports_by_tokens: Mapping[int, dict]) -> dict:
+    ordered = sorted((int(tokens), report) for tokens, report in reports_by_tokens.items())
+    result = {}
+    for (a_tokens, a), (b_tokens, b) in zip(ordered, ordered[1:]):
+        a_wall = float(a["wall_seconds"])
+        b_wall = float(b["wall_seconds"])
+        result[f"{a_tokens}_to_{b_tokens}"] = {
+            "wall_ratio": b_wall / a_wall if a_wall else 0.0,
+            "token_ratio": b_tokens / a_tokens,
+            "per_token_ratio": ((b_wall / b_tokens) / (a_wall / a_tokens))
+                               if a_wall and a_tokens and b_tokens else 0.0,
+        }
+    return result
+
+
+def write_profile_json(path, report: dict) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")

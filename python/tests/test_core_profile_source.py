@@ -27,13 +27,16 @@ def test_core_profile_has_a_guarded_device_to_python_readback_path():
         "include/device_config.cuh": "CoreProfile* core_profile",
         "include/device_agent.cuh": "ResetCoreProfile",
         "include/host_scheduler.cuh": "ReadAgentCoreProfile",
-        "src/tapid/pyshim.cu": "tapid_read_core_profile",
+        "src/tapid/pyshim.cu": "tapid_core_profile_layout",
         "python/tapid/bench/session.py": "def read_core_profile",
     }
 
     for relative, symbol in required.items():
         source = (ROOT / relative).read_text(encoding="utf-8")
         assert symbol in source, f"{relative} is missing {symbol}"
+
+    pyshim = (ROOT / "src/tapid/pyshim.cu").read_text(encoding="utf-8")
+    assert "tapid_read_core_profile" in pyshim
 
     for relative in (
         "include/device_config.cuh",
