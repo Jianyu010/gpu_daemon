@@ -276,6 +276,18 @@ def queue_summary(profile) -> dict:
     }
 
 
+def _worker_state_summary(profile) -> dict:
+    return {
+        name: {
+            "total_ns": sum(int(w.states.total_ns[index]) for w in profile.workers),
+            "longest_ns": max(
+                (int(w.states.longest_ns[index]) for w in profile.workers), default=0
+            ),
+        }
+        for index, name in enumerate(WORKER_STATE_NAMES)
+    }
+
+
 def dropped_events(profile) -> bool:
     return int(profile.events.dropped) != 0
 
@@ -363,6 +375,7 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
         "worker": {
             "useful_cta_concurrency": useful_concurrency(profile),
             "ops": _worker_ops(profile, names),
+            "states": _worker_state_summary(profile),
             "queue_states": queue_summary(profile),
         },
         "events": _events(profile),

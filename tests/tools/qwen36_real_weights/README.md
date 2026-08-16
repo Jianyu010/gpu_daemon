@@ -150,3 +150,32 @@ separate output directory and compare it with the saved `decoder_output`.
 
 Never launch these Python programs directly on `gpu_node`; `gpu run` owns the
 reservation, `CUDA_VISIBLE_DEVICES`, timeout, and release.
+
+## Issue #122: TAPID core profiler
+
+Build the isolated instrumented library without reserving a GPU, then run the
+real-model profiler only through `gpu run`:
+
+```bash
+PATH=/usr/local/cuda/bin:$PATH make -j8 ARCH=sm_89 \
+  tapid-pyshim tapid-profile-pyshim core-profile-test
+
+gpu run --gpus 1 --wait 60m --timeout 120m \
+  --note "issue122 TAPID 4-token aggregate profile" -- bash -lc '
+cd /data/ljy/software/gpu_daemon-issue122-core-profile
+TAPID_PY_LIB="$PWD/build/libtapid_profile_py.so" \
+PYTHONPATH=python:tests/tools:. python3 \
+  tests/tools/qwen36_real_weights/qwen36_prefill_core_profile.py \
+  --checkpoint /path/to/Qwen3.6-27B/snapshot \
+  --prompts golden/real/issue122-core-profile/prompts.json \
+  --reference-dir golden/real/issue122-core-profile/reference \
+  --output-dir golden/real/issue122-core-profile/aggregate-4 \
+  --prompt-indices 0 --profile-mode aggregate --warmups 1 --repeats 3
+'
+```
+
+`off` works with either library and is used for the uninstrumented/profile-Off
+controls. `aggregate` collects bounded counters and durations. `sampled` also
+writes transition events and is deliberately rejected above four tokens. Each
+measured repeat checks the full output matrix against its Transformer reference
+and writes one self-describing JSON report.
