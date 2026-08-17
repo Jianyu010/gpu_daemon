@@ -69,6 +69,7 @@ __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb);
 // Zero-arg daemon entry points — all state via d_config
 __device__ void JobIssuer();
 __device__ void ScoreBoardWatcher();
+__device__ void JobPromoter();
 
 
 

@@ -23,8 +23,19 @@ static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * E
 static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
 
 // --- Worker / Thread layout ---
-static const size_t N_WORKERS_PER_DEVICE = 90;    // requested non-oversubscribed baseline
+// Issue #122 RFC §4: N_DAEMON_BLOCKS went 7→8 (added JobPromoter). Keep total
+// CTAs near the L20X's 96 SMs: 89 workers + 8 daemons = 97 (1 queued, no
+// oversubscription pressure on the daemon CTAs). Was 100 (reverted by 20d4caf
+// during tile widening); 20d4caf's oversubscription was the likely cause of
+// the 15–30 min benchmark timeouts — 100+8=108 CTAs on 96 SMs means 12 worker
+// CTAs never get an SM, and the spinning idle workers push daemons off-SM.
+static const size_t N_WORKERS_PER_DEVICE = 89;   // 89 + 8 daemons = 97 (L20X=96 SMs)
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
+// Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
+// from 16×16 to 32×8). The stepwise-latency branch REVERTED this (f1770f4)
+// because 64×256 tiles cause set_program to reject the production pipeline
+// (demand exceeds N_WORK_SLABS). Reverting to 128×128 to unblock the
+// JobPromoter benchmark; re-widening needs a separate fix to the demand calc.
 static constexpr int WORKER_BLOCK_X = 16;
 static constexpr int WORKER_BLOCK_Y = N_THREADS_PER_WORKER / WORKER_BLOCK_X;
 static_assert(WORKER_BLOCK_X * WORKER_BLOCK_Y == N_THREADS_PER_WORKER,

@@ -81,7 +81,7 @@ SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4
 # struct) plus -fPIC, which a shared library needs on every object AND on the
 # device-link object. It rides in SETFLAGS rather than in a new rule because
 # OBJSET_RULES already threads SETFLAGS through both compile patterns.
-SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -Xcompiler -fPIC
+SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
 SETFLAGS_profilepy := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4 -Xcompiler -fPIC
 SETFLAGS_none  :=
 # The flagless set is build/ itself, already built for the production targets --
@@ -168,6 +168,13 @@ EXPERT_FFN_TEST_TARGET := $(BUILD_DIR)/expert_ffn_test
 # Phase 5a Step 1 data-substrate gate (no daemon objects; single-shot compile).
 DATABLOCK_TEST_TARGET := $(BUILD_DIR)/datablock_test
 
+# Issue #122 — WaitList MPSC contention microbench. Standalone (no daemon
+# objects; single-shot compile like datablock_test/runtime_shape_test). Mirrors
+# try_enqueue_waiting + PromoteReadyWaitingJobs and sweeps N_SHARDS to verify
+# the per-ScoreBoard WaitList contention hypothesis. See
+# docs/superpowers/specs/2026-08-17-sharded-waitlist-and-job-handling-daemon-design.md §5.
+WAITLIST_CONTENTION_BENCH_TARGET := $(BUILD_DIR)/waitlist_contention_bench
+
 # Phase 5a Step 2 Pipeline gate. Gate A (host) runs on CPU; Gate B (device) needs a GPU.
 PIPELINE_TEST_TARGET := $(BUILD_DIR)/pipeline_test
 
@@ -226,7 +233,7 @@ PYSHIM_TARGET := $(BUILD_DIR)/libtapid_py.so
 PROFILE_PYSHIM_TARGET := $(BUILD_DIR)/libtapid_profile_py.so
 CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts waitlist-contention-bench
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -244,6 +251,10 @@ runtime-shape-test: $(RUNTIME_SHAPE_TEST_TARGET)
 	$(RUNTIME_SHAPE_TEST_TARGET)
 wheel-e2e-test: $(WHEEL_E2E_TARGET)
 movement-e2e-test: $(MOVEMENT_E2E_TARGET)
+
+waitlist-contention-bench: $(WAITLIST_CONTENTION_BENCH_TARGET)
+	@echo "Run with: ./$(WAITLIST_CONTENTION_BENCH_TARGET) [shard counts...]"
+	@echo "Default sweep: 1 2 4 8 16 32 64 100"
 
 sdk-test: $(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET) $(SDK_DROPIN_WORKEROP_TEST_TARGET) $(SDK_DROPIN_SOP_TEST_TARGET) $(SDK_DROPIN_COORD_TEST_TARGET) $(RUNTIME_API_TEST_TARGET)
 denseweight-gpu-test: $(DENSEWEIGHT_GPU_TEST_TARGET)
@@ -285,6 +296,11 @@ $(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(SRC_DIR)/kernels/expert_ff
 
 # DataBlock substrate gate: test only (headers are self-contained; no daemon objects).
 $(DATABLOCK_TEST_TARGET): tests/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
+
+# Standalone WaitList contention microbench — no daemon objects, no -D flags.
+# Build with: make waitlist-contention-bench ARCH=sm_89
+$(WAITLIST_CONTENTION_BENCH_TARGET): tests/waitlist_contention_bench.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
 # Pipeline gate (Step 2). Gate A is host-only (validator/builder/unroll/ABI). Gate B runs the
@@ -493,7 +509,7 @@ test-host-command-contracts: $(BUILD_DIR)
 	$(BUILD_DIR)/phase3_host_command_contracts
 
 test-daemon-layout:
-	@if grep -nE 'N_WORKERS_PER_DEVICE[[:space:]]*[+][[:space:]]*6|role[[:space:]]*-[[:space:]]*6|N[+]5|blockIdx.x[[:space:]]*-[[:space:]]*6' src/device_agent.cu include/device_agent.cuh include/workers.cuh README.md; then \
+	@if grep -nE 'N_WORKERS_PER_DEVICE[[:space:]]*[+][[:space:]]*7|role[[:space:]]*-[[:space:]]*7|N[+]6|blockIdx.x[[:space:]]*-[[:space:]]*7' src/device_agent.cu include/device_agent.cuh include/workers.cuh README.md; then \
 		echo "hardcoded daemon block count remains"; exit 1; \
 	fi
 

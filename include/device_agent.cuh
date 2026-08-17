@@ -60,7 +60,8 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
 //   block 4               – CoordProviderDaemon
 //   block 5               – CoordGrantTracker
 //   block 6               – HostCommandDecoder
-//   blocks 7 .. 7+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=7, local to device_agent.cu)
+//   block 7               – JobPromoter          (issue #122 RFC §4)
+//   blocks 8 .. 8+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=8, local to device_agent.cu)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
