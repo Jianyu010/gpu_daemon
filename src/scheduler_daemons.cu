@@ -3478,14 +3478,6 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
     }
 }
 
-#ifdef TAPID_TEST_CORE_PROFILE
-__device__ __forceinline__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
-{
-    CorePromotionProbe unused{};
-    PromoteReadyWaitingJobs(sb, t, &unused);
-}
-#endif
-
 // Issue #122 RFC §4 (renamed from JobHandlingDaemon to JobPromoter to align
 // with JobIssuer / ScoreBoardWatcher naming): dedicated daemon CTA that
 // continuously scans in-use ScoreBoards' WaitLists and promotes ready entries
@@ -3500,11 +3492,107 @@ __device__ __forceinline__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLa
 // that eliminates it.
 //
 // All 256 threads call PromoteReadyWaitingJobs in parallel (strided scan,
-// same as the old SBW call site). d_config.sb[i] is a __constant__ broadcast
-// read — no __shared__ indirection needed (unlike SBW, which uses
-// __shared__ this_sb because thread 0 writes it and other threads read it
-// for CheckJobDoneWithDebug; here every thread independently reads the same
-// pointer).
+// same as the old SBW call site).
+//
+// Issue #127: the two builds diverge here on purpose.
+//
+// The profile build needs a __shared__ CorePromotionProbe — a per-thread probe
+// would put atomics on local memory, which CUDA does not support — and that
+// forces __syncthreads() around the scan. Every barrier must be reached by the
+// whole block, so that build also makes both loop conditions block-uniform:
+// thread 0 evaluates `ShouldRun()` and `in_use` and publishes them through
+// __shared__. `in_use` is written by another CTA and the stop flag flips
+// asynchronously, so per-thread evaluation could let threads disagree and
+// wedge the block on a barrier some of them never reach.
+//
+// The production build keeps #125's original barrier-free loop verbatim. The
+// barriers exist only to serve the probe, and measurement showed they are not
+// free: an earlier revision that applied them unconditionally cost ~15% of
+// end-to-end prefill (4-token 24.65 -> 28.18 s, 32-token 37.57 -> 44.35 s),
+// eroding the win #125 landed. Profiling overhead belongs in the profile build.
+#ifdef TAPID_TEST_CORE_PROFILE
+__device__ void JobPromoter()
+{
+    const ThreadLayout t = LinearThreadLayout();
+    __shared__ ScoreBoard* this_sb;
+    __shared__ bool sb_active;
+    __shared__ bool keep_running;
+    __shared__ CorePromotionProbe profile_promotion_shared;
+    __shared__ bool profile_on;
+    __shared__ uint64_t profile_scan_start_ns;
+
+    if (t.linear_id == 0) keep_running = ShouldRun();
+    __syncthreads();
+
+    while (keep_running) {
+        for (size_t i = 0; i < d_config.sb_size; i++) {
+            if (t.linear_id == 0) {
+                this_sb = d_config.sb[i];
+                sb_active = this_sb->in_use.load(cuda::memory_order_acquire) != 0u;
+                profile_on = sb_active &&
+                    CoreProfileCaptureActive(d_config.core_profile);
+                if (profile_on) {
+                    profile_scan_start_ns = TapidGlobalClockNs();
+                    profile_promotion_shared = CorePromotionProbe{};
+                    // Same convention as the pre-#125 SBW call site: the
+                    // strided loop visits every slot exactly once whenever
+                    // the list is live, so seed the count up front.
+                    if (this_sb->waiting_list.count.load(
+                            cuda::memory_order_acquire) != 0u) {
+                        profile_promotion_shared.slots_scanned =
+                            this_sb->waiting_list.capacity;
+                    }
+                }
+            }
+            __syncthreads();
+
+            if (sb_active) {
+                PromoteReadyWaitingJobs(this_sb, t, &profile_promotion_shared);
+            }
+
+            __syncthreads();
+            // Flush into the same CoreSbwProfile fields the pre-#125 SBW call
+            // site published, so `promoted` / `readiness_to_promotion` keep
+            // their meaning across the daemon split.
+            if (t.linear_id == 0 && profile_on) {
+                CoreSbwProfile& sbw = d_config.core_profile->sbw;
+                CoreDurationAdd(
+                    sbw.promotion_scan,
+                    TapidGlobalClockNs() - profile_scan_start_ns);
+                sbw.slots_scanned += profile_promotion_shared.slots_scanned;
+                sbw.dependencies_ready +=
+                    profile_promotion_shared.dependencies_ready;
+                sbw.promoted += profile_promotion_shared.promoted;
+                sbw.promotion_cas_failures +=
+                    profile_promotion_shared.cas_failures;
+                sbw.promotion_queue_failures +=
+                    profile_promotion_shared.queue_failures;
+                CoreEnqueueAccumulate(
+                    sbw.promotion_enqueue, profile_promotion_shared.enqueue);
+                if (profile_promotion_shared.lag_count != 0u) {
+                    sbw.readiness_to_promotion.count +=
+                        profile_promotion_shared.lag_count;
+                    sbw.readiness_to_promotion.total_ns +=
+                        profile_promotion_shared.lag_total_ns;
+                    sbw.readiness_to_promotion.min_ns = CoreMinNonzero(
+                        sbw.readiness_to_promotion.min_ns,
+                        profile_promotion_shared.lag_min_ns);
+                    if (profile_promotion_shared.lag_max_ns >
+                        sbw.readiness_to_promotion.max_ns) {
+                        sbw.readiness_to_promotion.max_ns =
+                            profile_promotion_shared.lag_max_ns;
+                    }
+                }
+            }
+        }
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        if (t.linear_id == 0) keep_running = ShouldRun();
+        __syncthreads();
+    }
+}
+#else
+// Production build: #125's loop, unchanged. No probe, so no barriers, so the
+// per-thread `in_use` read and `continue` stay safe.
 __device__ void JobPromoter()
 {
     const ThreadLayout t = LinearThreadLayout();
@@ -3517,6 +3605,7 @@ __device__ void JobPromoter()
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
 }
+#endif
 
 __device__ void ScoreBoardWatcher()
 {
@@ -3545,10 +3634,8 @@ __device__ void ScoreBoardWatcher()
     __shared__ bool profile_scoreboard_active;
     __shared__ bool profile_sample_inactive;
     __shared__ uint64_t profile_visit_start_ns;
-    __shared__ uint64_t profile_promotion_start_ns;
     __shared__ uint64_t profile_completion_start_ns;
     __shared__ uint64_t profile_cleanup_start_ns;
-    __shared__ CorePromotionProbe profile_promotion_shared;
     uint32_t profile_inactive_sample_counter = 0u;
 #endif
 
@@ -3580,13 +3667,9 @@ __device__ void ScoreBoardWatcher()
                                 now - scoreboard_profile.last_visit_ns);
                         }
                         scoreboard_profile.last_visit_ns = now;
-                        profile_promotion_start_ns = now;
-                        profile_promotion_shared = CorePromotionProbe{};
-                        if (this_sb->waiting_list.count.load(
-                                cuda::memory_order_acquire) != 0u) {
-                            profile_promotion_shared.slots_scanned =
-                                this_sb->waiting_list.capacity;
-                        }
+                        // #127: promotion accounting moved to JobPromoter with
+                        // the promote call itself (#125); SBW no longer seeds
+                        // or publishes a promotion probe.
                     } else {
                         profile_sample_inactive =
                             ((profile_inactive_sample_counter++ & 255u) == 0u);
