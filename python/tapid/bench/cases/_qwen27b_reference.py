@@ -175,5 +175,5 @@ def ref_fa_prefill(x, packed):
     probs = np.exp(scores)
     probs /= np.sum(probs, axis=2, keepdims=True, dtype=np.float32)
     attn = (probs @ vh).transpose(1, 0, 2).reshape(rows, q_dim)
-    out = attn * _silu(gate)
+    out = attn * (np.float32(1.0) / (np.float32(1.0) + np.exp(-gate)))
     return (out @ wo + x).astype(np.float32)

@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from tests.tools.qwen36_real_weights.qwen36_mlp_gate import (
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from qwen36_real_weights.qwen36_mlp_gate import (
     HIDDEN,
     INTERMEDIATE,
     choose_activation_dtype,

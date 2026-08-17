@@ -71,7 +71,7 @@ DENSE_PER_LAYER_LINEAR_EXTRA = (
     "layer.N.gdn_gate_out",
 )
 
-# Full-attention internals. Same rationale: partial RoPE and the swish output
+# Full-attention internals. Same rationale: partial RoPE and the sigmoid output
 # gate are both easy to get subtly wrong and invisible in `mixer_out` alone.
 DENSE_PER_LAYER_FULL_EXTRA = (
     "layer.N.attn_qk_norm_out",

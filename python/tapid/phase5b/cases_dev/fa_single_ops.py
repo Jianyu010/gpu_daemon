@@ -107,7 +107,7 @@ def case_fa_full_attn(d: Mapping) -> Dict[str, torch.Tensor]:
     v = randn((rows, k_dim), seed=730004, scale=0.3)
 
     attn = _causal_gqa(q, k, v, nq, nkv, hd)
-    out = attn * (gate * torch.sigmoid(gate))                    # swish gate
+    out = attn * torch.sigmoid(gate)                             # Qwen3.6 gate
     x = torch.cat([q, gate, k, v], dim=-1)                       # packed carrier
     return {"x": x, "expected": out}
 

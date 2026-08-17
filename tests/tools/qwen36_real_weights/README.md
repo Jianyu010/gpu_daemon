@@ -53,3 +53,100 @@ error. Large model files and reports stay outside git (`golden/real/` is ignored
 PYTHONPATH="$PWD/python:$PWD" \
 python3 -m pytest -q tests/tools/qwen36_real_weights/test_qwen36_mlp_gate.py
 ```
+
+## Issue #121: full real-prefill matrix comparison
+
+The full comparison uses the official BF16 checkpoint values on both sides:
+
+- Transformers widens those values exactly to FP32 weights and runs FP32
+  activations.
+- TAPID stores the checkpoint weights as BF16, widens each load in the existing
+  WorkerOPs, and keeps activation storage F32.
+- Qwen3.6 ordinary RMSNorm tensors are zero-centered checkpoint parameters.
+  The adapter materializes `1 + weight` as a BF16 scale for the unchanged
+  multiplicative RMSNorm WorkerOP; the GDN gated norm already stores its direct
+  scale and is not transformed.
+- Full-attention `q_proj` is deinterleaved from per-head `[q, gate]` checkpoint
+  rows into TAPID's `[all_q, all_gate]` layout. The real model multiplies the
+  attention output by `sigmoid(gate)`, so the FA WorkerOP and goldens use that
+  semantics rather than the earlier synthetic SiLU assumption.
+- Inputs are tokenizer embedding matrices. Outputs are after the model-wide
+  final RMSNorm and immediately before the untied LM head.
+
+The TAPID final norm is a test-only one-stage SOP over the existing RMSNorm
+WorkerOP. Its scale uses layer 63's otherwise-unused `GdnNormScale` slot; this is
+an experiment alias, not a production loader contract.
+
+Download the immutable snapshot on `gpu_node` without holding a GPU:
+
+```bash
+python3 - <<'PY'
+from huggingface_hub import snapshot_download
+
+path = snapshot_download(
+    repo_id="Qwen/Qwen3.6-27B",
+    revision="6a9e13bd6fc8f0983b9b99948120bc37f49c13e9",
+    cache_dir="/data/models",
+)
+print(path)
+PY
+```
+
+If the official endpoint has the node's known DNS failure, rerun only the
+download with `HF_ENDPOINT=https://hf-mirror.com` and keep the same immutable
+revision.
+
+Build in the isolated issue checkout without a GPU reservation:
+
+```bash
+cd "$HOME/software/gpu_daemon_issue121_prefill"
+PATH=/usr/local/cuda/bin:$PATH make -j8 tapid-pyshim ARCH=sm_89
+```
+
+Capture all ten Transformers references. This is a CUDA process and must use
+`gpu run`:
+
+```bash
+gpu run --gpus 2 --wait 60m --timeout 90m \
+  --note "issue121 Qwen27B Transformers FP32 prefill" -- bash -lc '
+issue121_checkpoint=/data/models/models--Qwen--Qwen3.6-27B/snapshots/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9
+cd "$HOME/software/gpu_daemon_issue121_prefill"
+PYTHONPATH=python:. python3 \
+  tests/tools/qwen36_real_weights/qwen36_prefill_reference.py \
+  --checkpoint "$issue121_checkpoint" \
+  --output-dir golden/real/issue121-prefill/reference
+'
+```
+
+Replay the ten embeddings through TAPID. The 753 BF16 bindings are installed
+once and reused across all requests:
+
+```bash
+gpu run --gpus 1 --wait 60m --timeout 120m \
+  --note "issue121 Qwen27B TAPID mixed-dtype prefill" -- bash -lc '
+issue121_checkpoint=/data/models/models--Qwen--Qwen3.6-27B/snapshots/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9
+cd "$HOME/software/gpu_daemon_issue121_prefill"
+TAPID_PY_LIB="$PWD/build/libtapid_py.so" PYTHONPATH=python:. python3 \
+  tests/tools/qwen36_real_weights/qwen36_prefill_tapid.py \
+  --checkpoint "$issue121_checkpoint" \
+  --reference-dir golden/real/issue121-prefill/reference \
+  --output-dir golden/real/issue121-prefill/tapid
+'
+```
+
+Comparison is CPU-only:
+
+```bash
+PYTHONPATH=python:. python3 \
+  tests/tools/qwen36_real_weights/qwen36_prefill_compare.py \
+  --reference-dir golden/real/issue121-prefill/reference \
+  --tapid-dir golden/real/issue121-prefill/tapid \
+  --report golden/real/issue121-prefill/comparison.json
+```
+
+If the report names a diagnostic prompt, rerun just that index with
+`qwen36_prefill_tapid.py --boundary decoder --prompt-indices INDEX` into a
+separate output directory and compare it with the saved `decoder_output`.
+
+Never launch these Python programs directly on `gpu_node`; `gpu run` owns the
+reservation, `CUDA_VISIBLE_DEVICES`, timeout, and release.
