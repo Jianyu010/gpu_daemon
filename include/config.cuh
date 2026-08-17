@@ -23,7 +23,13 @@ static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * E
 static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
 
 // --- Worker / Thread layout ---
-static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
+// Issue #122 RFC §4: N_DAEMON_BLOCKS went 7→8 (added JobPromoter). Keep total
+// CTAs near the L20X's 96 SMs: 89 workers + 8 daemons = 97 (1 queued, no
+// oversubscription pressure on the daemon CTAs). Was 100 (reverted by 20d4caf
+// during tile widening); 20d4caf's oversubscription was the likely cause of
+// the 15–30 min benchmark timeouts — 100+8=108 CTAs on 96 SMs means 12 worker
+// CTAs never get an SM, and the spinning idle workers push daemons off-SM.
+static const size_t N_WORKERS_PER_DEVICE = 89;   // 89 + 8 daemons = 97 (L20X=96 SMs)
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 // Issue #122: widened COL_DIM_PER_BLOCK 128→256 by reshaping the block from
 // 16×16 to 32×8. Per-thread work stays 8×8 (GateUpSwiGLU has two acc[8][8]
