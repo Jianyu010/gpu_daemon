@@ -74,7 +74,7 @@ def test_gdn_sop_has_two_scratch_slabs_real_dependencies_and_test_fixture():
 def test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
 
-    assert "SETS := coord trace wheel full sopdev pyshim" in makefile
+    assert "SETS := coord trace wheel full sopdev pyshim profilepy" in makefile
     assert (
         "SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE "
         "-DTAPID_TEST_WORK_SLABS=4"

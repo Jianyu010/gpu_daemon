@@ -9,6 +9,7 @@
 #include <thread>
 #include <cmath>
 #include <limits>
+#include <memory>
 
 #include "auxiliary.cuh"
 #include "coordinate_daemons.cuh"
@@ -158,6 +159,17 @@ DeviceAgent::~DeviceAgent()
 #ifdef TAPID_TEST_PIPELINE_TRACE
     if (d_trace_) cudaFree(d_trace_);              // Gate-B trace ring (test build)
 #endif
+#ifdef TAPID_TEST_CORE_PROFILE
+    if (d_core_profile_) cudaFree(d_core_profile_);
+    if (core_profile_stream_) {
+        CUDA_CHECK(cudaStreamDestroy(core_profile_stream_));
+        core_profile_stream_ = nullptr;
+    }
+    if (h_core_profile_staging_) {
+        CUDA_CHECK(cudaFreeHost(h_core_profile_staging_));
+        h_core_profile_staging_ = nullptr;
+    }
+#endif
     if (d_program_) cudaFree(d_program_);          // Step 2 HBM program
     if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
     printf("[Host] data substrate arenas/pools freed\n");
@@ -213,6 +225,14 @@ bool DeviceAgent::Initialize()
                              cudaHostAllocPortable));
     CUDA_CHECK(cudaHostAlloc(&h_weight_pool_staging_, sizeof(WeightPool),
                              cudaHostAllocPortable));
+#ifdef TAPID_TEST_CORE_PROFILE
+    // The legacy default stream cannot be used after omni_entry launches: a
+    // synchronous profile memcpy would wait behind the never-ending persistent
+    // kernel. Keep profile reset/readback on an explicitly non-blocking stream.
+    CUDA_CHECK(cudaStreamCreateWithFlags(&core_profile_stream_, cudaStreamNonBlocking));
+    CUDA_CHECK(cudaHostAlloc(&h_core_profile_staging_, sizeof(CoreProfile),
+                             cudaHostAllocPortable));
+#endif
 
     std::cout << "Initialization complete" << std::endl;
     return true;
@@ -890,6 +910,13 @@ bool DeviceAgent::DeviceMemAlloc()
     printf("[DeviceMemAlloc] pipeline trace ring allocated (test build)\n");
 #endif
 
+#ifdef TAPID_TEST_CORE_PROFILE
+    CUDA_CHECK(cudaMalloc(&d_core_profile_, sizeof(CoreProfile)));
+    ResetCoreProfile(CoreProfileMode::Off);
+    printf("[DeviceMemAlloc] core profile sidecar allocated (test build, %zu bytes)\n",
+           sizeof(CoreProfile));
+#endif
+
     // Phase 5a Step 2 — flat pc-program (HBM execution authority + host readback mirror).
     // Zero-init: version=0, n_steps=0 (→ JobIssuer falls through to pipeline/Legacy until SetProgram),
     // entry_pc=INVALID_PC. ApplySetProgram installs the real steps[] under the seqlock.
@@ -1009,6 +1036,73 @@ void DeviceAgent::UploadDeviceConfig(const DeviceConfig& cfg)
     CUDA_CHECK(cudaSetDevice(gpu_));
     CUDA_CHECK(cudaMemcpyToSymbol(d_config, &cfg, sizeof(DeviceConfig)));
 }
+
+#ifdef TAPID_TEST_CORE_PROFILE
+void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
+{
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    auto fallback = h_core_profile_staging_ == nullptr
+                        ? std::make_unique<CoreProfile>() : nullptr;
+    CoreProfile* host = h_core_profile_staging_ != nullptr
+                            ? h_core_profile_staging_ : fallback.get();
+    std::memset(host, 0, sizeof(CoreProfile));
+    host->schema_version = CORE_PROFILE_SCHEMA_VERSION;
+    host->mode.store((uint32_t)CoreProfileMode::Off, cuda::memory_order_relaxed);
+
+    for (uint32_t slot = 0; slot < CORE_PROFILE_SCOREBOARD_MAP_CAPACITY; slot++) {
+        host->scoreboard_map[slot].key = 0u;
+        host->scoreboard_map[slot].scoreboard_index = UINT16_MAX;
+    }
+    for (uint32_t i = 0; i < (uint32_t)N_TOKEN_BUFFER; i++) {
+        const uintptr_t key = reinterpret_cast<uintptr_t>(d_sb_container_[i]);
+        uint32_t slot = (uint32_t)(((key >> 7u) ^ (key >> 19u)) &
+                                   (CORE_PROFILE_SCOREBOARD_MAP_CAPACITY - 1u));
+        while (host->scoreboard_map[slot].key != 0u) {
+            slot = (slot + 1u) & (CORE_PROFILE_SCOREBOARD_MAP_CAPACITY - 1u);
+        }
+        host->scoreboard_map[slot].key = key;
+        host->scoreboard_map[slot].scoreboard_index = (uint16_t)i;
+    }
+
+    const uint32_t mode_value = (uint32_t)mode;
+    if (core_profile_stream_ == nullptr) {
+        CUDA_CHECK(cudaMemcpy(d_core_profile_, host, sizeof(CoreProfile),
+                              cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(
+            reinterpret_cast<char*>(d_core_profile_) + offsetof(CoreProfile, mode),
+            &mode_value, sizeof(mode_value), cudaMemcpyHostToDevice));
+        return;
+    }
+
+    const uint32_t off = (uint32_t)CoreProfileMode::Off;
+    CUDA_CHECK(cudaMemcpyAsync(
+        reinterpret_cast<char*>(d_core_profile_) + offsetof(CoreProfile, mode),
+        &off, sizeof(off), cudaMemcpyHostToDevice, core_profile_stream_));
+    CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+    CUDA_CHECK(cudaMemcpyAsync(d_core_profile_, host, sizeof(CoreProfile),
+                               cudaMemcpyHostToDevice, core_profile_stream_));
+    CUDA_CHECK(cudaMemcpyAsync(
+        reinterpret_cast<char*>(d_core_profile_) + offsetof(CoreProfile, mode),
+        &mode_value, sizeof(mode_value), cudaMemcpyHostToDevice,
+        core_profile_stream_));
+    CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+}
+
+void DeviceAgent::ReadCoreProfile(CoreProfile& out) const
+{
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    if (core_profile_stream_ == nullptr || h_core_profile_staging_ == nullptr) {
+        CUDA_CHECK(cudaMemcpy(&out, d_core_profile_, sizeof(CoreProfile),
+                              cudaMemcpyDeviceToHost));
+        return;
+    }
+    CUDA_CHECK(cudaMemcpyAsync(h_core_profile_staging_, d_core_profile_,
+                               sizeof(CoreProfile), cudaMemcpyDeviceToHost,
+                               core_profile_stream_));
+    CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+    std::memcpy(&out, h_core_profile_staging_, sizeof(CoreProfile));
+}
+#endif
 
 bool DeviceAgent::PublishDenseWeights(const tapid::WeightPoolPlan& plan,
                                       void* arena, uint64_t capacity_bytes,

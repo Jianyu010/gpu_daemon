@@ -22,6 +22,7 @@
 #include <cstring>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -556,5 +557,123 @@ int64_t tapid_fetch(TapidSession* s, uint64_t request_id, uint32_t timeout_ms,
         return TAPID_ERR_EXCEPTION;
     }
 }
+
+// Issue #122 latency probe: device-side trace ring I/O. The ring exists only in
+// TAPID_TEST_PIPELINE_TRACE builds (which tapid-pyshim is). Reads are
+// non-blocking snapshots of whatever the device has appended so far.
+// ReadAgentTrace caps the copy at min(ring_idx, N_TRACE, max_n) so a caller
+// passing a smaller buffer still gets a clean prefix.
+
+int tapid_reset_trace(TapidSession* s, int logical_id)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_reset_trace: null session"); return TAPID_ERR_ARG; }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices) {
+            SetError("tapid_reset_trace: logical_id out of range");
+            return TAPID_ERR_ARG;
+        }
+        s->sched.ResetAgentTrace(logical_id);
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Returns the number of IssueTraceRecord entries copied into out (<= max_n);
+// negative on error. Each record carries clock_ns from the device-global
+// %globaltimer, so events from the JobIssuer CTA and the SBW CTA are directly
+// comparable.
+int64_t tapid_read_trace(TapidSession* s, int logical_id,
+                         IssueTraceRecord* out, uint32_t max_n)
+{
+    try {
+        if (s == nullptr || out == nullptr) {
+            SetError("tapid_read_trace: null session or out buffer");
+            return TAPID_ERR_ARG;
+        }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices) {
+            SetError("tapid_read_trace: logical_id out of range");
+            return TAPID_ERR_ARG;
+        }
+        uint32_t got = s->sched.ReadAgentTrace(logical_id, out, max_n);
+        ClearError();
+        return (int64_t)got;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+#ifdef TAPID_TEST_CORE_PROFILE
+uint64_t tapid_core_profile_size()
+{
+    return sizeof(CoreProfile);
+}
+
+int tapid_core_profile_layout(uint32_t* out, size_t n)
+{
+    static const uint32_t kValues[] = {
+        CORE_PROFILE_SCHEMA_VERSION,
+        (uint32_t)N_WORKERS_PER_DEVICE,
+        CORE_PROFILE_FUNC_CAPACITY,
+        CORE_PROFILE_EVENT_CAPACITY,
+        CORE_PROFILE_SCOREBOARD_MAP_CAPACITY,
+        (uint32_t)MAX_JOBS_PER_STAGE,
+        (uint32_t)MAX_COMPLETION_ROW_GROUPS,
+        (uint32_t)MAX_COMPLETION_COL_GROUPS,
+    };
+    const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
+    if (out == nullptr) return count;
+    const size_t copy = (n < (size_t)count) ? n : (size_t)count;
+    std::memcpy(out, kValues, copy * sizeof(uint32_t));
+    return count;
+}
+
+int tapid_reset_core_profile(TapidSession* s, int logical_id, uint32_t mode)
+{
+    try {
+        if (s == nullptr) {
+            SetError("tapid_reset_core_profile: null session");
+            return TAPID_ERR_ARG;
+        }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices ||
+            mode > (uint32_t)CoreProfileMode::SampledEvents) {
+            SetError("tapid_reset_core_profile: invalid device or mode");
+            return TAPID_ERR_ARG;
+        }
+        s->sched.ResetAgentCoreProfile(logical_id, (CoreProfileMode)mode);
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int64_t tapid_read_core_profile(TapidSession* s, int logical_id,
+                                void* out, uint64_t cap)
+{
+    try {
+        if (s == nullptr || out == nullptr || cap < sizeof(CoreProfile)) {
+            SetError("tapid_read_core_profile: null session/output or undersized buffer");
+            return TAPID_ERR_ARG;
+        }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices) {
+            SetError("tapid_read_core_profile: logical_id out of range");
+            return TAPID_ERR_ARG;
+        }
+        auto snapshot = std::make_unique<CoreProfile>();
+        s->sched.ReadAgentCoreProfile(logical_id, *snapshot);
+        std::memcpy(out, snapshot.get(), sizeof(CoreProfile));
+        ClearError();
+        return (int64_t)sizeof(CoreProfile);
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+#endif
 
 }  // extern "C"

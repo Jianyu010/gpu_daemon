@@ -330,8 +330,19 @@ enum class TraceEvent : uint8_t {
     Terminal,           // SBW published a terminal output (RemoteTerminal when the batch landed here)
     IssueFail,          // debug: an issue attempt released its claims and will retry
     ParkPublish,        // debug: SBW park/flip published a block (sink_dblock, pc_out = its pc)
-    ReadyEmit           // #34: per-sequence cohort emitted from a combine window
+    ReadyEmit,           // #34: per-sequence cohort emitted from a combine window
                         //   (batch_id = seq_id, source_dblock = window sink, sink_dblock = emit block)
+    // Issue #122 latency probes (test-only, no behaviour change):
+    // StampComplete — JobIssuer thread 0 finished the parallel stamp loop for one
+    //   stage's tiles. Bounds the JobIssuer-side serial work + stamp phase.
+    // SbwDetect    — SBW's CheckJobDoneWithDebug just returned true for one
+    //   scoreboard; cleanup is about to run. Bounds worker compute + SBW poll gap.
+    // StampStart   — JobIssuer thread 0 finished the pre-stamp phase (plan/decode/
+    //   validate per stage) and is about to enter the parallel stamp loop. Splits
+    //   Issue->StampComplete into pre-stamp planning vs. actual enqueue work.
+    StampComplete,
+    SbwDetect,
+    StampStart,
 };
 
 struct IssueTraceRecord {
@@ -354,6 +365,18 @@ struct IssueTraceRecord {
     uint8_t  src_device;     // hop source (logical id)
     uint8_t  dst_device;     // hop destination (logical id)
     uint8_t  _lin_pad[2];
+    // Issue #122 latency probe: device-global monotonic timestamp captured at the
+    // emit site via %globaltimer PTX (one clock domain across all SMs, so a
+    // JobIssuer StampComplete and the SBW ParkPublish that follows are directly
+    // comparable). Test-only field; production builds compiled without
+    // TAPID_TEST_PIPELINE_TRACE do not carry this struct at all.
+    uint64_t clock_ns;
+    // Per-SM cycle counter captured at the emit site via clock64(). Each CTA
+    // runs on one SM; clock64 only advances while THAT CTA's threads are
+    // actually executing. So clock64_delta / clock_ns_delta tells us what
+    // fraction of wall time the CTA was scheduled vs. descheduled by the GPU's
+    // CTA scheduler. 0 for events emitted from host-side trace dumps.
+    uint64_t sm_clock;
 };
 
 static const uint32_t N_TRACE = 4096;

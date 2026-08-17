@@ -233,6 +233,11 @@ public:
     // Gate-B trace ring (test-only; IMPLEMENT_step2 §25). HBM alloc; host reads back via cudaMemcpy.
     IssueTraceRing*    GetDeviceTraceRing() const { return d_trace_; }
 #endif
+#ifdef TAPID_TEST_CORE_PROFILE
+    CoreProfile* GetDeviceCoreProfile() const { return d_core_profile_; }
+    void ResetCoreProfile(CoreProfileMode mode);
+    void ReadCoreProfile(CoreProfile& out) const;
+#endif
 
     void UploadDeviceConfig(const DeviceConfig& cfg);
     void StartActionMonitor(cudaStream_t stream);
@@ -309,6 +314,11 @@ private:
 #ifdef TAPID_TEST_PIPELINE_TRACE
     // Gate-B per-issue-round trace ring (test-only; compiled only under the flag).
     IssueTraceRing* d_trace_{nullptr};
+#endif
+#ifdef TAPID_TEST_CORE_PROFILE
+    CoreProfile* d_core_profile_{nullptr};
+    CoreProfile* h_core_profile_staging_{nullptr};
+    cudaStream_t core_profile_stream_{nullptr};
 #endif
 
     ExpertMapLocal* d_expMapLocal_;

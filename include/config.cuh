@@ -23,7 +23,7 @@ static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * E
 static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
 
 // --- Worker / Thread layout ---
-static const size_t N_WORKERS_PER_DEVICE = 100;   // each worker occupies one block
+static const size_t N_WORKERS_PER_DEVICE = 90;    // requested non-oversubscribed baseline
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 static constexpr int WORKER_BLOCK_X = 16;
 static constexpr int WORKER_BLOCK_Y = N_THREADS_PER_WORKER / WORKER_BLOCK_X;
@@ -36,7 +36,18 @@ static const size_t COL_DIM_PER_THREAD   = 8;
 
 // --- Buffer / Queue ---
 static const size_t N_MAX_SWAP_EXPERT = 8;
-static const size_t JOBQUEUE_CAPACITY = 128;  // per-worker queue depth
+static const size_t JOBQUEUE_CAPACITY = 1024;  // per-worker queue depth
+// Issue #122: raised from 128 to 1024. The JobWaitingList (per-scoreboard)
+// shares this capacity. GDN's 7-stage SOP produces 1+129+129+129+129+48+40
+// = 605 stage-1+ tiles per step, all of which the JobIssuer stamps into the
+// WaitList up-front. With the old capacity of 128, the WaitList overflowed
+// after the 128th stamp and the JobIssuer blocked on `count >= capacity`
+// until the SBW promoted jobs out — that interlock was the dominant
+// contributor to the 1.2 s/step GDN stamp phase. 1024 gives headroom for
+// GDN's 605 stamps and any future wider SOP. Per-worker jq/pq don't need
+// this depth (each worker handles ~7 stamps/step), but they share the
+// JobQueue type; the extra memory (~90 queues × 1024 × ~140 B = ~13 MiB)
+// is well under L20X HBM headroom.
 // TOKEN_COL_CAP is the allocated column width of a DataBlock row. It USED to be an
 // alias of EXPERT_DIM_1, which pinned it to the synthetic 8192-wide expert matrices.
 // Qwen3.6-27B is dense with a 17408-wide MLP intermediate, so an activation row did

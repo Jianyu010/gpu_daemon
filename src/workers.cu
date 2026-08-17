@@ -5,6 +5,149 @@
 
 extern __constant__ DeviceConfig d_config;
 
+#ifdef TAPID_TEST_CORE_PROFILE
+__device__ void CoreWorkerObserveIdle(uint32_t worker_id)
+{
+    CoreProfile* profile = d_config.core_profile;
+    if (!CoreProfileEnabled(profile)) return;
+    CoreWorkerProfile& worker = profile->workers[worker_id];
+    if (profile->capture_start_ns != 0u && profile->capture_end_ns != 0u) {
+        if (worker.tracker.state != CoreWorkerState::Inactive) {
+            CoreStateClose(worker.tracker, worker.states, profile->capture_end_ns);
+            worker.tracker.state = CoreWorkerState::Inactive;
+            worker.tracker.entered_ns = 0u;
+        }
+        worker.last_retirement_ns = 0u;
+        return;
+    }
+    if (!CoreProfileCaptureActive(profile)) return;
+    const CoreWorkerState desired =
+        profile->active_waitlist_jobs.load(cuda::memory_order_relaxed) != 0u
+            ? CoreWorkerState::ReadyQueuesEmptyWaitListNonempty
+            : CoreWorkerState::ReadyQueuesEmptyWaitListEmpty;
+    if (worker.tracker.state != desired || worker.tracker.entered_ns == 0u) {
+        CoreStateEnter(worker.tracker, worker.states, desired, TapidGlobalClockNs());
+    }
+}
+
+__device__ uint64_t CoreWorkerOnDequeue(
+    uint32_t worker_id, const Job& job, bool from_promotion)
+{
+    CoreProfile* profile = d_config.core_profile;
+    if (!CoreProfileCaptureActive(profile)) return 0u;
+    CoreWorkerProfile& worker = profile->workers[worker_id];
+    CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
+    op.jobs_seen = CoreSaturatingAdd(op.jobs_seen, 1u);
+    const bool sampled = (job.job_id % CORE_PROFILE_WORKER_SAMPLE_RATE) == 0u;
+    const bool closes_empty_state =
+        worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListEmpty ||
+        worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListNonempty;
+    if (!sampled && worker.last_retirement_ns == 0u && !closes_empty_state) {
+        return 0u;
+    }
+    const uint64_t now_ns = TapidGlobalClockNs();
+    if (worker.last_retirement_ns != 0u && now_ns >= worker.last_retirement_ns) {
+        CoreDurationAdd(
+            worker.op[worker.last_retired_func].retirement_to_next_dequeue,
+            now_ns - worker.last_retirement_ns);
+        worker.last_retirement_ns = 0u;
+    }
+    if (closes_empty_state) {
+        CoreStateEnter(
+            worker.tracker, worker.states, CoreWorkerState::Inactive, now_ns);
+    }
+    (void)from_promotion;
+    return sampled ? now_ns : 0u;
+}
+
+__device__ uint64_t CoreWorkerOnDispatch(
+    uint32_t worker_id, const Job& job, uint64_t dequeued_ns)
+{
+    CoreProfile* profile = d_config.core_profile;
+    if (!CoreProfileCaptureActive(profile) || dequeued_ns == 0u) return 0u;
+    const uint64_t now = TapidGlobalClockNs();
+    CoreWorkerProfile& worker = profile->workers[worker_id];
+    CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
+    CoreDurationAdd(op.dequeue_to_dispatch,
+                    now >= dequeued_ns ? now - dequeued_ns : 0u);
+    return now;
+}
+
+__device__ uint64_t CoreWorkerOnBodyComplete(
+    uint32_t worker_id, const Job& job, uint64_t body_start_ns)
+{
+    CoreProfile* profile = d_config.core_profile;
+    if (!CoreProfileCaptureActive(profile) || body_start_ns == 0u) return 0u;
+    const uint64_t now = TapidGlobalClockNs();
+    CoreWorkerProfile& worker = profile->workers[worker_id];
+    CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
+    CoreDurationAdd(op.body, now >= body_start_ns ? now - body_start_ns : 0u);
+    if (op.first_start_ns == 0u || body_start_ns < op.first_start_ns) {
+        op.first_start_ns = body_start_ns;
+    }
+    if (now > op.last_end_ns) op.last_end_ns = now;
+    const uint64_t rows = job.output_row_end - job.output_row_beg;
+    const uint64_t cols = job.output_col_end - job.output_col_beg;
+    op.output_elements = CoreSaturatingAdd(op.output_elements, rows * cols);
+    op.mnk = CoreSaturatingAdd(op.mnk, rows * cols * (uint64_t)job.inner_dim);
+    return now;
+}
+
+__device__ void CoreWorkerOnRetirement(
+    uint32_t worker_id, const Job& job, uint64_t body_end_ns)
+{
+    CoreProfile* profile = d_config.core_profile;
+    if (!CoreProfileCaptureActive(profile) || body_end_ns == 0u) return;
+    const uint64_t now = TapidGlobalClockNs();
+    CoreWorkerProfile& worker = profile->workers[worker_id];
+    CoreDurationAdd(
+        worker.op[(uint8_t)job.func_type].retirement,
+        now >= body_end_ns ? now - body_end_ns : 0u);
+    worker.last_retirement_ns = now;
+    worker.last_retired_func = (uint8_t)job.func_type;
+}
+
+__device__ void CorePublishDependencyReady(const Job& job)
+{
+    CoreProfile* profile = d_config.core_profile;
+    if (!CoreProfileCaptureActive(profile)) return;
+    const uint16_t scoreboard_index = CoreLookupScoreboardIndex(profile, job.sb);
+    if (scoreboard_index == UINT16_MAX || scoreboard_index >= N_TOKEN_BUFFER ||
+        job.stage_idx >= MAX_PIPELINE_STAGES || job.job_id >= MAX_JOBS_PER_STAGE ||
+        job.completion_row >= MAX_COMPLETION_ROW_GROUPS ||
+        job.completion_col >= MAX_COMPLETION_COL_GROUPS) {
+        return;
+    }
+    const unsigned long long now = (unsigned long long)TapidGlobalClockNs();
+    CoreScoreboardProfile& scoreboard = profile->scoreboards[scoreboard_index];
+    // Only the dependency declared by this completed stage can gate the next
+    // stage. Publishing all four forms cost four global 64-bit atomics per job;
+    // the Qwen SOPs use exactly one of RowStripe/FullBarrier at each boundary.
+    switch (job.sb->stage_snapshot[job.stage_idx].dep) {
+        case StageDependency::TileLocal:
+            atomicMax((unsigned long long*)
+                          &scoreboard.tile_ready_ns[job.stage_idx][job.job_id], now);
+            break;
+        case StageDependency::RowStripe:
+            atomicMax((unsigned long long*)
+                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
+            break;
+        case StageDependency::CrossStripe:
+            atomicMax((unsigned long long*)
+                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
+            atomicMax((unsigned long long*)
+                          &scoreboard.col_ready_ns[job.stage_idx][job.completion_col], now);
+            break;
+        case StageDependency::FullBarrier:
+        default:
+            atomicMax((unsigned long long*)
+                          &scoreboard.stage_ready_ns[job.stage_idx], now);
+            break;
+    }
+    __threadfence();
+}
+#endif
+
 __device__ bool ShouldRun()
 {
     return d_config.stop_flag->load(cuda::memory_order_acquire) == 0;
@@ -44,7 +187,12 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
     return false;
 }
 
-__device__ bool try_dequeue_once(JobQueue* jq, Job& j)
+__device__ bool try_dequeue_once(
+    JobQueue* jq, Job& j
+#ifdef TAPID_TEST_CORE_PROFILE
+    , CoreQueueKind profile_queue_kind, uint32_t profile_worker_id
+#endif
+)
 {
     uint32_t head = jq->head.load(cuda::memory_order_relaxed);
     uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
@@ -65,9 +213,23 @@ __device__ bool try_dequeue_once(JobQueue* jq, Job& j)
         }
         if (!ShouldRun()) return false;
         j = temp.job;
-        jq->count.fetch_sub(1u, cuda::memory_order_release);
+        const uint32_t old_count = jq->count.fetch_sub(
+            1u, cuda::memory_order_release);
         temp.ready.store(0u, cuda::memory_order_release);
         __threadfence();
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (old_count == 1u && CoreProfileCaptureActive(d_config.core_profile) &&
+            d_config.core_profile->mode.load(cuda::memory_order_relaxed) ==
+                (uint32_t)CoreProfileMode::SampledEvents) {
+            CoreEmitEvent(
+                d_config.core_profile,
+                profile_queue_kind == CoreQueueKind::JobQueue
+                    ? CoreProfileEventType::JobQueueBecameEmpty
+                    : CoreProfileEventType::PromotionQueueBecameEmpty,
+                TapidGlobalClockNs(), 0u, profile_worker_id,
+                (uint16_t)j.stage_idx);
+        }
+#endif
         return true;
     }
     return false;
@@ -83,6 +245,9 @@ __device__ void MarkJobFinished(const Job& job)
     const uint32_t word = tile_id / 32u;
     const uint32_t mask = 1u << (tile_id % 32u);
 
+#ifdef TAPID_TEST_CORE_PROFILE
+    CorePublishDependencyReady(job);
+#endif
     sb->stage_tile_done[stage][word].fetch_or(mask, cuda::memory_order_release);
     sb->stage_row_finished[stage][row].fetch_add(1u, cuda::memory_order_release);
     sb->stage_col_finished[stage][col].fetch_add(1u, cuda::memory_order_release);
@@ -101,24 +266,58 @@ __device__ void PersistentCore(uint32_t worker_id)
     // Untyped: the wrapper carries a weight ADDRESS, it does not read weights (#71).
     __shared__ void* expert_head;
     __shared__ uint32_t s_swap_slot;
+#ifdef TAPID_TEST_CORE_PROFILE
+    __shared__ bool s_from_promotion;
+    __shared__ uint64_t s_dequeue_ns;
+    __shared__ uint64_t s_body_start_ns;
+    __shared__ uint64_t s_body_end_ns;
+    uint32_t profile_idle_poll = 0u;
+#endif
 
     while (ShouldRun()) {
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
             s_dequeued = false;
+#ifdef TAPID_TEST_CORE_PROFILE
+            s_from_promotion = false;
+#endif
             // Asymmetric drain (G4): PromotionQueue gets priority. Check pq first
             // every outer-loop iteration; jq only runs when pq was empty. Outer
             // loop returns here before the next jq pop, so promoted jobs drain
             // to completion before stage-0 work advances.
-            if (try_dequeue_once(d_config.pq[worker_id], s_j)) {
+            if (try_dequeue_once(
+                    d_config.pq[worker_id], s_j
+#ifdef TAPID_TEST_CORE_PROFILE
+                    , CoreQueueKind::PromotionQueue, worker_id
+#endif
+                    )) {
                 s_dequeued = true;
+#ifdef TAPID_TEST_CORE_PROFILE
+                s_from_promotion = true;
+#endif
             } else {
-                s_dequeued = try_dequeue_once(d_config.jq[worker_id], s_j);
+                s_dequeued = try_dequeue_once(
+                    d_config.jq[worker_id], s_j
+#ifdef TAPID_TEST_CORE_PROFILE
+                    , CoreQueueKind::JobQueue, worker_id
+#endif
+                    );
             }
             if (!s_dequeued) {
+#ifdef TAPID_TEST_CORE_PROFILE
+                // Preserve a cheap runtime-Off control while still noticing a
+                // newly armed capture within a bounded number of idle polls.
+                if ((profile_idle_poll++ & 63u) == 0u) {
+                    CoreWorkerObserveIdle(worker_id);
+                }
+#endif
                 __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             }
             if (s_dequeued) {
+#ifdef TAPID_TEST_CORE_PROFILE
+                s_dequeue_ns = CoreWorkerOnDequeue(
+                    worker_id, s_j, s_from_promotion);
+#endif
                 // Step 4: operands are pre-stamped by JobIssuer/JobDecoder. The
                 // worker wrapper materializes TileCtx and invokes bodies; it never
                 // performs semantic expert-map lookup.
@@ -141,9 +340,19 @@ __device__ void PersistentCore(uint32_t worker_id)
             (*d_config.wsb)[worker_id].status.store(W_JOB_FETCHED, cuda::memory_order_release);
             s_j.sb->active_workers[worker_id] = 1;
             __threadfence();
+#ifdef TAPID_TEST_CORE_PROFILE
+            s_body_start_ns = CoreWorkerOnDispatch(worker_id, s_j, s_dequeue_ns);
+#endif
         }
         bool job_done = WorkerDispatch(s_j.func_type, &s_j, expert_head, t);
-        if (!__syncthreads_and(job_done)) {
+        const bool all_job_done = __syncthreads_and(job_done);
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (t.linear_id == 0) {
+            s_body_end_ns = CoreWorkerOnBodyComplete(
+                worker_id, s_j, s_body_start_ns);
+        }
+#endif
+        if (!all_job_done) {
             if (t.linear_id == 0) {
                 (*d_config.wsb)[worker_id].status.store(W_ERROR, cuda::memory_order_release);
                 (*d_config.wsb)[worker_id].return_code.store(W_FAILED_TO_FINISH_A_JOB, cuda::memory_order_release);
@@ -174,6 +383,9 @@ __device__ void PersistentCore(uint32_t worker_id)
                 d_config.local_sem->slots[s_swap_slot].n_act_job
                     .fetch_sub(1u, cuda::memory_order_release);
             }
+#ifdef TAPID_TEST_CORE_PROFILE
+            CoreWorkerOnRetirement(worker_id, s_j, s_body_end_ns);
+#endif
         }
         __syncthreads();
     }

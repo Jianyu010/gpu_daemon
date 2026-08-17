@@ -210,6 +210,10 @@ public:
     uint32_t ReadAgentTrace(int logical_id, IssueTraceRecord* out, uint32_t max_n) const;
     void ResetAgentTrace(int logical_id);
 #endif
+#ifdef TAPID_TEST_CORE_PROFILE
+    void ReadAgentCoreProfile(int logical_id, CoreProfile& out) const;
+    void ResetAgentCoreProfile(int logical_id, CoreProfileMode mode);
+#endif
 
 #ifdef TAPID_TEST_COORD
     // Test-only (coord-registry E2E): inject one coordination request of the given CoordType
