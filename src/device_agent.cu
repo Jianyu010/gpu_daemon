@@ -24,9 +24,10 @@
 __constant__ DeviceConfig d_config;
 
 // Block index offset: daemons occupy blocks [0, N_DAEMON_BLOCKS), workers [N_DAEMON_BLOCKS, ...).
-// Matches the omni_entry if-chain: roles 0-6 = daemons, role 7+ = workers.
+// Matches the omni_entry if-chain: roles 0-7 = daemons, role 8+ = workers.
 // Local to this file — not a global config parameter.
-static constexpr size_t N_DAEMON_BLOCKS = 7;
+// Issue #122 RFC §4: added role 7 = JobPromoter (split promotion out of SBW).
+static constexpr size_t N_DAEMON_BLOCKS = 8;
 
 #define CUDA_CHECK(call) \
     do { \
@@ -255,11 +256,12 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // );
 
     dim3 worker_block(WORKER_BLOCK_X, WORKER_BLOCK_Y);
-    // Block layout: 0=JobIssuer, 1=ScoreBoardWatcher,
+    // Block layout: 0=JobIssuer,    1=ScoreBoardWatcher,
     //               2=CoordRequester, 3=CoordRequestTracker,
     //               4=CoordProvider,  5=CoordGrantTracker,
-    //               6=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1 = 6)
-    //               7..7+N_WORKERS_PER_DEVICE-1 = Workers
+    //               6=HostCommandDecoder,
+    //               7=JobPromoter,                (= N_DAEMON_BLOCKS - 1 = 7)
+    //               8..8+N_WORKERS_PER_DEVICE-1 = Workers
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
                  EXPERT_FFN_MAX_SMEM_BYTES, ds>>>();
@@ -1481,6 +1483,10 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
     }
     else if (role == 6) {
         HostCommandDecoder();
+    }
+    else if (role == 7) {
+        // Issue #122 RFC §4: dedicated promotion daemon, split out of SBW.
+        JobPromoter();
     }
     else {
         if (role >= N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS) return;

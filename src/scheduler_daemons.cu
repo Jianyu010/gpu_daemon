@@ -3478,6 +3478,46 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
     }
 }
 
+#ifdef TAPID_TEST_CORE_PROFILE
+__device__ __forceinline__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
+{
+    CorePromotionProbe unused{};
+    PromoteReadyWaitingJobs(sb, t, &unused);
+}
+#endif
+
+// Issue #122 RFC §4 (renamed from JobHandlingDaemon to JobPromoter to align
+// with JobIssuer / ScoreBoardWatcher naming): dedicated daemon CTA that
+// continuously scans in-use ScoreBoards' WaitLists and promotes ready entries
+// to per-worker PromotionQueues. Decouples promotion cadence from SBW's
+// detect+cleanup cycle — the root cause of the 0.97–10.3 ms `ready→promotion`
+// latency growth measured in issue #122.
+//
+// Microbench (tests/waitlist_contention_bench.cu, RFC §5) confirmed that the
+// WaitList queue layout is NOT the bottleneck under continuous draining
+// (scan/enq=1.00, retry/enq=0.00 at N_SHARDS=1). The real contention comes
+// from SBW-gated bursty draining; this daemon provides the continuous drain
+// that eliminates it.
+//
+// All 256 threads call PromoteReadyWaitingJobs in parallel (strided scan,
+// same as the old SBW call site). d_config.sb[i] is a __constant__ broadcast
+// read — no __shared__ indirection needed (unlike SBW, which uses
+// __shared__ this_sb because thread 0 writes it and other threads read it
+// for CheckJobDoneWithDebug; here every thread independently reads the same
+// pointer).
+__device__ void JobPromoter()
+{
+    const ThreadLayout t = LinearThreadLayout();
+    while (ShouldRun()) {
+        for (size_t i = 0; i < d_config.sb_size; i++) {
+            ScoreBoard* sb = d_config.sb[i];
+            if (sb->in_use.load(cuda::memory_order_acquire) == 0) continue;
+            PromoteReadyWaitingJobs(sb, t);
+        }
+        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+    }
+}
+
 __device__ void ScoreBoardWatcher()
 {
     const ThreadLayout t = LinearThreadLayout();
@@ -3556,50 +3596,17 @@ __device__ void ScoreBoardWatcher()
 #endif
             }
             __syncthreads();
-            // Issue #122 design fix: promote in parallel across all 256 SBW
-            // threads instead of thread 0 alone. The original serial scan was
-            // a real blocking point when the WaitList was full and the
-            // JobIssuer was spinning on count>=capacity.
+            // Issue #122 RFC §4.3: PromoteReadyWaitingJobs moved to the
+            // dedicated JobPromoter daemon (role 7 in omni_entry). SBW now
+            // focuses on detect + cleanup only; promotion runs continuously
+            // in a separate CTA, decoupling the scan cadence from SBW's
+            // per-iteration cleanup cost.
 #ifdef TAPID_TEST_CORE_PROFILE
-            PromoteReadyWaitingJobs(this_sb, t, &profile_promotion_shared);
-            __syncthreads();
             if (t.linear_id == 0 && profile_scoreboard_active &&
                 CoreProfileCaptureActive(d_config.core_profile)) {
-                CoreSbwProfile& sbw = d_config.core_profile->sbw;
-                CoreDurationAdd(
-                    sbw.promotion_scan,
-                    TapidGlobalClockNs() - profile_promotion_start_ns);
-                sbw.slots_scanned += profile_promotion_shared.slots_scanned;
-                sbw.dependencies_ready +=
-                    profile_promotion_shared.dependencies_ready;
-                sbw.promoted += profile_promotion_shared.promoted;
-                sbw.promotion_cas_failures +=
-                    profile_promotion_shared.cas_failures;
-                sbw.promotion_queue_failures +=
-                    profile_promotion_shared.queue_failures;
-                CoreEnqueueAccumulate(
-                    sbw.promotion_enqueue,
-                    profile_promotion_shared.enqueue);
-                if (profile_promotion_shared.lag_count != 0u) {
-                    sbw.readiness_to_promotion.count +=
-                        profile_promotion_shared.lag_count;
-                    sbw.readiness_to_promotion.total_ns +=
-                        profile_promotion_shared.lag_total_ns;
-                    sbw.readiness_to_promotion.min_ns = CoreMinNonzero(
-                        sbw.readiness_to_promotion.min_ns,
-                        profile_promotion_shared.lag_min_ns);
-                    if (profile_promotion_shared.lag_max_ns >
-                        sbw.readiness_to_promotion.max_ns) {
-                        sbw.readiness_to_promotion.max_ns =
-                            profile_promotion_shared.lag_max_ns;
-                    }
-                }
                 profile_completion_start_ns = TapidGlobalClockNs();
             }
-#else
-            PromoteReadyWaitingJobs(this_sb, t);
 #endif
-            __syncthreads();
             if (t.linear_id == 0) {
                 for (uint32_t stage = 0; stage < this_sb->n_stages; stage++) {
                     if (this_sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire) > 0 &&

@@ -25,7 +25,7 @@ __device__ bool try_dequeue_once(JobQueue* jq, Job& j,
 __device__ bool try_dequeue_once(JobQueue* jq, Job& j);
 #endif
 
-// worker_id is supplied by omni_entry after subtracting N_DAEMON_BLOCKS (=7, local to device_agent.cu).
+// worker_id is supplied by omni_entry after subtracting N_DAEMON_BLOCKS (=8, local to device_agent.cu).
 __device__ void PersistentCore(uint32_t worker_id);
 
 
