@@ -81,7 +81,7 @@ SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4
 # struct) plus -fPIC, which a shared library needs on every object AND on the
 # device-link object. It rides in SETFLAGS rather than in a new rule because
 # OBJSET_RULES already threads SETFLAGS through both compile patterns.
-SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -Xcompiler -fPIC
+SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
 SETFLAGS_profilepy := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4 -Xcompiler -fPIC
 SETFLAGS_none  :=
 # The flagless set is build/ itself, already built for the production targets --
