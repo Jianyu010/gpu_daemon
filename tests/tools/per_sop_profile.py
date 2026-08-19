@@ -63,6 +63,37 @@ def _peak_concurrent_workers(report: dict) -> int:
     )
 
 
+def _true_peak_concurrent_workers(report: dict) -> int:
+    """Peak concurrent workers derived from per-(worker, op) intervals.
+
+    For each (worker, op) with jobs_seen > 0, the [first_start_ns, last_end_ns]
+    interval bounds that worker's activity on that op.  When a worker runs
+    exactly one job per op (the case for our 4 SOPs — jobs_seen_total is 1 per
+    op), this interval is the job's true duration, so the max overlap across
+    all such intervals is the true peak concurrent workers.
+
+    For workers that run multiple jobs on the same op, the interval spans the
+    gaps between jobs, so this over-counts.  Prefer the SBW-sampled
+    peak_active_workers as the conservative lower bound and treat this as the
+    upper bound.
+    """
+    intervals = []
+    for op_data in report["worker"]["ops"].values():
+        for w in op_data.get("per_worker", []):
+            s = int(w.get("first_start_ns", 0))
+            e = int(w.get("last_end_ns", 0))
+            if s > 0 and e >= s:
+                intervals.append((s, e))
+    if not intervals:
+        return 0
+    peak = 0
+    for s, _ in intervals:
+        n = sum(1 for s2, e2 in intervals if s2 <= s <= e2)
+        if n > peak:
+            peak = n
+    return peak
+
+
 def _queue_empty_summary(report: dict) -> dict:
     q = report["worker"]["queue_states"]
     return {
@@ -138,6 +169,7 @@ def _emit_metrics(case: Case, report: dict) -> dict:
         "capture_span_ns": report["capture_span_ns"],
         "n_workers_in_profile": n_workers,
         "q1_peak_concurrent_workers": _peak_concurrent_workers(report),
+        "q1_true_peak_concurrent_workers": _true_peak_concurrent_workers(report),
         "q2_tasks_dispatched": _tasks_dispatched(report),
         "q3_per_worker_compute": _per_worker_compute(report),
         "q3_queue_empty": _queue_empty_summary(report),

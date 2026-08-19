@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Per-SOP profile with REAL Qwen3.6-27B weights and a 4-token sequence.
+
+For each of the four production Qwen3.6-27B SOPs (gdn, mlp, fa, final_norm),
+runs a 1-step pipeline at layer 0 (final_norm at layer 63) with the actual
+checkpoint weights and the 4-token reference embedding, captures the
+CoreProfile snapshot, and emits the four user-requested metrics per SOP:
+
+  1. peak concurrent workers activated by the SOP
+     (plus a true-peak derived from per-(worker,op) [first_start,last_end])
+  2. number of tasks the SOP dispatched
+  3. per-worker compute time (89 entries) + JobQueue/PromotionQueue empty time
+  4. time during which no worker was executing any computation task
+
+Mirrors the qwen36_prefill_core_profile.py setup (same checkpoint, reference,
+embedding, weights) but swaps the multi-step production pipeline for a 1-step
+program per SOP so the captured profile is naturally per-SOP.
+
+Usage (after `make tapid-profile-pyshim`):
+
+  python3 tests/tools/qwen36_real_weights/qwen36_per_sop_profile.py \\
+      --checkpoint /data/models/models--Qwen--Qwen3.6-27B/snapshots/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9 \\
+      --reference-dir golden/real/issue122-core-profile/reference \\
+      --prompts golden/real/issue122-core-profile-prompts.json \\
+      --prompt-indices 0 \\
+      --lib build/libtapid_profile_py.so \\
+      --gpu 0 \\
+      --out-dir /tmp/per_sop_real
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "python"))
+sys.path.insert(0, str(REPO_ROOT / "tests/tools/qwen36_real_weights"))
+
+import prefill_common as common  # noqa: E402
+import qwen36_prefill_tapid as tapid_runner  # noqa: E402
+from tapid.bench.abi import Abi, DTYPE_F32  # noqa: E402
+from tapid.bench.core_profile import (  # noqa: E402
+    CORE_PROFILE_SCHEMA_VERSION,
+    CoreProfileLayout,
+    decode_core_profile,
+    format_profile_summary,
+    profile_to_dict,
+)
+from tapid.bench.pipeline import Node, Pipeline  # noqa: E402
+from tapid.bench.session import Session  # noqa: E402
+
+PROFILE_MODE_SAMPLED = 2
+
+# Production SOP name -> layer_idx used in the 1-step program. final_norm
+# lives at layer 63 (its GdnNormScale slot is bound there per the production
+# pipeline); the others use layer 0.
+SOP_LAYER = {
+    "gdn": 0,
+    "mlp": 0,
+    "fa": 0,
+    "final_norm": 63,
+}
+SOP_NODE = {
+    "gdn": "qwen27b_gdn",
+    "mlp": "qwen27b_mlp",
+    "fa": "qwen27b_fa",
+    "final_norm": "qwen27b_final_norm",
+}
+
+
+def _tasks_dispatched(report: dict) -> int:
+    return int(sum(
+        fn["enqueue"]["published"] for fn in report["issuer"]["functions"].values()
+    ))
+
+
+def _peak_concurrent_workers(report: dict) -> int:
+    return max(
+        (entry["peak_active_workers"] for entry in report.get("scoreboards", [])),
+        default=0,
+    )
+
+
+def _true_peak_concurrent_workers(report: dict) -> int:
+    """True peak from per-(worker,op) [first_start,last_end] intervals.
+
+    Accurate when each (worker, op) ran exactly one job (the case for these
+    1-step SOP tests).  Overcounts when jobs_seen > 1 (interval spans gaps).
+    """
+    intervals = []
+    for op_data in report["worker"]["ops"].values():
+        for w in op_data.get("per_worker", []):
+            s = int(w.get("first_start_ns", 0))
+            e = int(w.get("last_end_ns", 0))
+            if s > 0 and e >= s:
+                intervals.append((s, e))
+    if not intervals:
+        return 0
+    peak = 0
+    for s, _ in intervals:
+        n = sum(1 for s2, e2 in intervals if s2 <= s <= e2)
+        if n > peak:
+            peak = n
+    return peak
+
+
+def _queue_empty_summary(report: dict) -> dict:
+    q = report["worker"]["queue_states"]
+    return {
+        "ready_queues_empty_waitlist_empty_ns":
+            int(q["ready_queues_empty_waitlist_empty_ns"]),
+        "ready_queues_empty_waitlist_nonempty_ns":
+            int(q["ready_queues_empty_waitlist_nonempty_ns"]),
+        "longest_empty_waitlist_empty_ns":
+            int(q["longest_empty_waitlist_empty_ns"]),
+        "longest_empty_waitlist_nonempty_ns":
+            int(q["longest_empty_waitlist_nonempty_ns"]),
+    }
+
+
+def _per_worker_compute(report: dict) -> dict:
+    out = {}
+    for op_name, op_data in report["worker"]["ops"].items():
+        per_worker = op_data.get("per_worker", [])
+        out[op_name] = {
+            "jobs_seen_total": int(op_data["jobs_seen"]),
+            "body_total_ns_estimate": int(op_data["body_total_ns_estimate"]),
+            "n_workers": len(per_worker),
+            "per_worker": per_worker,
+        }
+    return out
+
+
+def _all_workers_idle(report: dict) -> dict:
+    sbw = report["sbw"]
+    return {
+        "all_workers_idle_ns": int(sbw["all_workers_idle_ns"]),
+        "all_workers_idle_longest_ns": int(sbw["all_workers_idle_longest_ns"]),
+        "all_workers_idle_entries": int(sbw["all_workers_idle_entries"]),
+    }
+
+
+def _run_one_sop(sop: str, abi: Abi, gpu: int, weights, embedding, tokens: int,
+                 hidden: int, out_dir: Path, timeout_ms: int) -> dict:
+    layer_idx = SOP_LAYER[sop]
+    node = SOP_NODE[sop]
+    pipeline = Pipeline([Node(node, layer_idx)], abi)
+    with Session([gpu], synthetic_experts=False, abi=abi) as session:
+        session.bind_weights_from_host(0, weights, timeout_ms=timeout_ms)
+        session.launch()
+        time.sleep(0.3)
+        session.set_program(pipeline.payload(), timeout_ms=timeout_ms)
+        session.reset_core_profile(PROFILE_MODE_SAMPLED, 0)
+        request_id = 0x7000_0000
+        started = time.monotonic()
+        session.submit(request_id, embedding, tokens, hidden, dtype=DTYPE_F32)
+        got, rows, cols = session.fetch(request_id, tokens * hidden,
+                                        timeout_ms=timeout_ms)
+        wall_seconds = time.monotonic() - started
+        snapshot = session.read_core_profile(0)
+    if snapshot.schema_version != CORE_PROFILE_SCHEMA_VERSION:
+        raise RuntimeError(
+            f"snapshot schema v{snapshot.schema_version} != expected "
+            f"v{CORE_PROFILE_SCHEMA_VERSION}"
+        )
+    report = profile_to_dict(
+        snapshot, abi.registry(), wall_seconds=wall_seconds, tokens=tokens,
+    )
+    print(f"  [fetch] {sop}: result {rows}x{cols}, wall {wall_seconds:.4f}s")
+    return report
+
+
+def _emit_metrics(sop: str, report: dict) -> dict:
+    n_workers = 0
+    if report["worker"]["ops"]:
+        first_op = next(iter(report["worker"]["ops"].values()))
+        n_workers = len(first_op.get("per_worker", []))
+    return {
+        "sop": sop,
+        "wall_seconds": report["wall_seconds"],
+        "capture_span_ns": report["capture_span_ns"],
+        "n_workers_in_profile": n_workers,
+        "q1_peak_concurrent_workers_sbw_sampled": _peak_concurrent_workers(report),
+        "q1_true_peak_concurrent_workers": _true_peak_concurrent_workers(report),
+        "q2_tasks_dispatched": _tasks_dispatched(report),
+        "q3_per_worker_compute": _per_worker_compute(report),
+        "q3_queue_empty": _queue_empty_summary(report),
+        "q4_all_workers_idle": _all_workers_idle(report),
+        "useful_cta_concurrency": report["worker"]["useful_cta_concurrency"],
+        "issuer_sop_count": report["issuer"]["sop_count"],
+    }
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--checkpoint", type=Path, required=True,
+                   help="path to Qwen3.6-27B checkpoint (model.safetensors.index.json dir)")
+    p.add_argument("--reference-dir", type=Path, required=True,
+                   help="dir with manifest.json + prompt artifacts")
+    p.add_argument("--prompts", type=Path, required=True,
+                   help="prompts.json (same as qwen36_prefill_core_profile.py)")
+    p.add_argument("--prompt-indices", default="0",
+                   help="prompt index (0 = the 4-token prompt)")
+    p.add_argument("--lib", type=Path,
+                   default=Path("build/libtapid_profile_py.so"))
+    p.add_argument("--gpu", type=int, default=0)
+    p.add_argument("--out-dir", type=Path, default=Path("/tmp/per_sop_real"))
+    p.add_argument("--sops", nargs="+",
+                   default=["gdn", "mlp", "fa", "final_norm"],
+                   choices=list(SOP_NODE))
+    p.add_argument("--timeout-ms", type=int, default=300_000)
+    args = p.parse_args(argv)
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    abi = Abi(args.lib)
+    if abi.core_profile_size <= 0:
+        raise SystemExit(
+            f"{args.lib} was built without TAPID_TEST_CORE_PROFILE "
+            f"(run `make tapid-profile-pyshim`)"
+        )
+    layout = CoreProfileLayout.from_abi(abi)
+    if layout.schema_version != CORE_PROFILE_SCHEMA_VERSION:
+        raise SystemExit(
+            f"library schema v{layout.schema_version} != runner schema "
+            f"v{CORE_PROFILE_SCHEMA_VERSION}"
+        )
+
+    index_path = args.checkpoint / "model.safetensors.index.json"
+    if not index_path.is_file():
+        raise SystemExit(f"checkpoint index missing: {index_path}")
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    shards = tapid_runner.required_shards(index["weight_map"])
+
+    prompts = common.load_prompts(args.prompts)
+    selected = common.parse_prompt_indices(args.prompt_indices, len(prompts))
+    if len(selected) != 1:
+        raise SystemExit("exactly one --prompt-indices value is required")
+    prompt_index = selected[0]
+
+    reference_manifest = tapid_runner._load_manifest(
+        args.reference_dir / "manifest.json"
+    )
+    entry = reference_manifest["prompts"].get(str(prompt_index))
+    if entry is None:
+        raise SystemExit(f"prompt {prompt_index} not captured in reference")
+    tokens = int(entry["token_count"])
+    reference = common.load_reference_artifact(
+        args.reference_dir / entry["artifact"], expected_tokens=tokens,
+    )
+    embedding = reference["embedding"].contiguous()
+    print(f"=== per-SOP profile (real weights, {tokens} tokens) ===")
+    print(f"    lib   {abi.path}")
+    print(f"    gpu   {args.gpu}")
+    print(f"    sops  {args.sops}")
+    print(f"    embedding shape: {tuple(embedding.shape)}")
+    print()
+
+    load_started = time.monotonic()
+    raw = tapid_runner._load_raw(args.checkpoint, shards)
+    weights = tapid_runner.build_dense_weights(raw, abi)
+    del raw
+    print(f"    weights loaded in {time.monotonic() - load_started:.1f}s")
+    print()
+
+    all_metrics = {}
+    for sop in args.sops:
+        try:
+            report = _run_one_sop(sop, abi, args.gpu, weights, embedding,
+                                  tokens, common.HIDDEN, args.out_dir,
+                                  args.timeout_ms)
+        except Exception as exc:
+            print(f"  [ERROR] {sop}: {exc}")
+            continue
+        metrics = _emit_metrics(sop, report)
+        all_metrics[sop] = metrics
+        (args.out_dir / f"{sop}.report.json").write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\n")
+        (args.out_dir / f"{sop}.metrics.json").write_text(
+            json.dumps(metrics, indent=2, sort_keys=True) + "\n")
+        print(format_profile_summary(report))
+        print()
+
+    (args.out_dir / "all_metrics.json").write_text(
+        json.dumps(all_metrics, indent=2, sort_keys=True) + "\n")
+    print(f"=== summary written to {args.out_dir / 'all_metrics.json'} ===")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
