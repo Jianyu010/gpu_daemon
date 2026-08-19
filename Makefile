@@ -71,7 +71,7 @@ LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
 # hand that work back to make: measured 68s -> 11s at -j8 for one 15-file set.
 #
 # Each set gets its own object directory. Nothing links across directories.
-SETS := coord trace wheel full sopdev pyshim profilepy
+SETS := coord trace wheel full sopdev pyshim profilepy sopgate_profile
 SETFLAGS_coord := -DTAPID_TEST_COORD
 SETFLAGS_trace := -DTAPID_TEST_PIPELINE_TRACE
 SETFLAGS_wheel := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9
