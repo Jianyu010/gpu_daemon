@@ -57,11 +57,13 @@ PROFILE_MODE_SAMPLED = 2
 
 # Production SOP name -> layer_idx used in the 1-step program. final_norm
 # lives at layer 63 (its GdnNormScale slot is bound there per the production
-# pipeline); the others use layer 0.
+# pipeline); FA only has weights at full-attention layers (3, 7, ..., 63, the
+# (layer+1)%4==0 ones), so pick layer 3 — layer 0 is GDN, has no Attn* weights.
+# GDN and MLP run at layer 0.
 SOP_LAYER = {
     "gdn": 0,
     "mlp": 0,
-    "fa": 0,
+    "fa": 3,
     "final_norm": 63,
 }
 SOP_NODE = {
