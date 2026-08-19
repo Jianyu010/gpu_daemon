@@ -144,6 +144,75 @@ def _all_workers_idle(report: dict) -> dict:
     }
 
 
+def _per_worker_on_time(report: dict) -> dict:
+    """Per-worker on-time: total body time per worker, and fraction of the
+    capture span.  This is what tells us whether each worker is kept busy
+    across the SOP's whole run, not just at one sampled instant.
+
+    body_total_ns per (worker, op) already excludes dequeue, retirement,
+    and idle gaps — it is the time the worker spent INSIDE WorkerDispatch.
+    """
+    capture_ns = int(report["capture_span_ns"])
+    n_workers = 0
+    if report["worker"]["ops"]:
+        first_op = next(iter(report["worker"]["ops"].values()))
+        n_workers = len(first_op.get("per_worker", []))
+    per_worker = []
+    for w in range(n_workers):
+        on_time_ns = 0
+        for op_data in report["worker"]["ops"].values():
+            pw = op_data.get("per_worker", [])
+            if w < len(pw):
+                on_time_ns += int(pw[w]["body_total_ns"])
+        per_worker.append({
+            "worker_id": w,
+            "on_time_ns": on_time_ns,
+            "on_time_fraction": (on_time_ns / capture_ns) if capture_ns else 0.0,
+        })
+    if not per_worker:
+        return {"per_worker": [], "summary": {"capture_span_ns": capture_ns,
+                "n_workers": 0}}
+    on_times = [p["on_time_ns"] for p in per_worker]
+    on_fracs = [p["on_time_fraction"] for p in per_worker]
+    summary = {
+        "capture_span_ns": capture_ns,
+        "n_workers": n_workers,
+        "max_on_time_ns": max(on_times),
+        "min_on_time_ns": min(on_times),
+        "avg_on_time_ns": sum(on_times) / n_workers,
+        "max_on_time_fraction": max(on_fracs),
+        "n_workers_above_50pct": sum(1 for f in on_fracs if f > 0.5),
+        "n_workers_above_25pct": sum(1 for f in on_fracs if f > 0.25),
+        "n_workers_above_10pct": sum(1 for f in on_fracs if f > 0.10),
+        "n_workers_zero": sum(1 for o in on_times if o == 0),
+    }
+    return {"per_worker": per_worker, "summary": summary}
+
+
+def _format_on_time_histogram(report: dict) -> str:
+    """10-bucket histogram of per-worker on-time fraction (0-10%, ..., 90-100%)."""
+    ot = _per_worker_on_time(report)
+    per_worker = ot["per_worker"]
+    if not per_worker:
+        return "(no workers)"
+    buckets = [0] * 10  # [0-10%, 10-20%, ..., 90-100%]
+    for p in per_worker:
+        f = p["on_time_fraction"]
+        idx = min(9, int(f * 10)) if f > 0 else 0
+        buckets[idx] += 1
+    s = ot["summary"]
+    lines = [f"per-worker on-time (capture={s['capture_span_ns']/1e9:.4f}s, "
+             f"max={s['max_on_time_fraction']*100:.1f}%, "
+             f"avg={s['avg_on_time_ns']/1e9:.4f}s, "
+             f"zero-workers={s['n_workers_zero']}/{s['n_workers']})"]
+    bar = "  " + " ".join(f"{b*100//max(1,s['n_workers']):>3}" for b in buckets)
+    labels = "  " + " ".join(f"{i*10:>3}" for i in range(10))
+    lines.append("  buckets (% of wall):")
+    lines.append(labels)
+    lines.append(bar)
+    return "\n".join(lines)
+
+
 def _run_one_sop(sop: str, abi: Abi, gpu: int, weights, embedding, tokens: int,
                  hidden: int, out_dir: Path, timeout_ms: int) -> dict:
     layer_idx = SOP_LAYER[sop]
@@ -158,8 +227,17 @@ def _run_one_sop(sop: str, abi: Abi, gpu: int, weights, embedding, tokens: int,
         request_id = 0x7000_0000
         started = time.monotonic()
         session.submit(request_id, embedding, tokens, hidden, dtype=DTYPE_F32)
-        got, rows, cols = session.fetch(request_id, tokens * hidden,
-                                        timeout_ms=timeout_ms)
+        try:
+            got, rows, cols = session.fetch(request_id, tokens * hidden,
+                                             timeout_ms=timeout_ms)
+            print(f"  [fetch] {sop}: result {rows}x{cols}, "
+                  f"wall {time.monotonic() - started:.4f}s")
+        except Exception as exc:
+            # The SOP hung; the profile still holds partial data up to the
+            # hang point (capture_end_ns may be 0).  Read it anyway so the
+            # worker on-time / queue-empty view is available for diagnosis.
+            print(f"  [fetch failed] {sop}: {exc}")
+            rows, cols = 0, 0
         wall_seconds = time.monotonic() - started
         snapshot = session.read_core_profile(0)
     if snapshot.schema_version != CORE_PROFILE_SCHEMA_VERSION:
@@ -170,7 +248,8 @@ def _run_one_sop(sop: str, abi: Abi, gpu: int, weights, embedding, tokens: int,
     report = profile_to_dict(
         snapshot, abi.registry(), wall_seconds=wall_seconds, tokens=tokens,
     )
-    print(f"  [fetch] {sop}: result {rows}x{cols}, wall {wall_seconds:.4f}s")
+    report["rows"] = rows
+    report["cols"] = cols
     return report
 
 
@@ -179,10 +258,13 @@ def _emit_metrics(sop: str, report: dict) -> dict:
     if report["worker"]["ops"]:
         first_op = next(iter(report["worker"]["ops"].values()))
         n_workers = len(first_op.get("per_worker", []))
+    on_time = _per_worker_on_time(report)
     return {
         "sop": sop,
         "wall_seconds": report["wall_seconds"],
         "capture_span_ns": report["capture_span_ns"],
+        "rows": report.get("rows", 0),
+        "cols": report.get("cols", 0),
         "n_workers_in_profile": n_workers,
         "q1_peak_concurrent_workers_sbw_sampled": _peak_concurrent_workers(report),
         "q1_true_peak_concurrent_workers": _true_peak_concurrent_workers(report),
@@ -190,6 +272,8 @@ def _emit_metrics(sop: str, report: dict) -> dict:
         "q3_per_worker_compute": _per_worker_compute(report),
         "q3_queue_empty": _queue_empty_summary(report),
         "q4_all_workers_idle": _all_workers_idle(report),
+        "q5_per_worker_on_time": on_time["per_worker"],
+        "q5_on_time_summary": on_time["summary"],
         "useful_cta_concurrency": report["worker"]["useful_cta_concurrency"],
         "issuer_sop_count": report["issuer"]["sop_count"],
     }
@@ -282,6 +366,7 @@ def main(argv=None) -> int:
         (args.out_dir / f"{sop}.metrics.json").write_text(
             json.dumps(metrics, indent=2, sort_keys=True) + "\n")
         print(format_profile_summary(report))
+        print(_format_on_time_histogram(report))
         print()
 
     (args.out_dir / "all_metrics.json").write_text(
