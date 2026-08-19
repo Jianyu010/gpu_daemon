@@ -67,6 +67,10 @@ def _synthetic_profile():
             phase=[_agg(1, 10, 10, 10) for _ in range(6)],
             func=[issuer_func, NS(stage_issue_wall=_agg(), enqueue=zero_enqueue)],
             source_poll_misses=3, sop_count=1,
+            preissue_reserved_claim=_agg(1, 5, 5, 5),
+            preissue_init_scoreboard=_agg(1, 8, 8, 8),
+            preissue_threadfence=_agg(1, 2, 2, 2),
+            preissue_other=_agg(1, 6, 6, 6),
         ),
         sbw=NS(
             promotion_scan=_agg(1, 50, 50, 50),

@@ -2489,6 +2489,13 @@ __device__ void JobIssuer()
                         profile_preissue_start_ns = now;
                     }
 #endif
+#ifdef TAPID_TEST_CORE_PROFILE
+                    // Issue #122: sub-probe for the reserved-set/scratch/fanout
+                    // claim chain (BindEntry/BindMid + ClaimScratchFromReserved +
+                    // ClaimFanoutOutputs) — all on thread 0.
+                    uint64_t preissue_reserved_start =
+                        CoreProfileCaptureActive(core_profile) ? TapidGlobalClockNs() : 0u;
+#endif
                     if (!tile_plan_ok) {
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
@@ -2538,13 +2545,25 @@ __device__ void JobIssuer()
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
                     } else {
+#ifdef TAPID_TEST_CORE_PROFILE
+                        // Close the reserved-claim sub-probe (we are now on the
+                        // success path into the stamp loop setup).
+                        if (preissue_reserved_start != 0u) {
+                            const uint64_t now = TapidGlobalClockNs();
+                            CoreDurationAdd(
+                                core_profile->issuer.preissue_reserved_claim,
+                                now >= preissue_reserved_start
+                                    ? now - preissue_reserved_start : 0u);
+                            preissue_reserved_start = 0u;
+                        }
+#endif
                         if (frontier.program_path && sop != nullptr &&
                             sop->fanout == FanoutRule::BulkByDevice) {
                             // Masked (remote) fan-out is DEVICE-indexed: the table spans
                             // the ACTIVE devices with explicit null refs on unused slots
                             // (T3.3; issue #63 — inactive tail is never table-indexed).
                             fanout_n_outputs = (fanout_mask != 0u)
-                                                   ? d_config.active_device_count
+                                                    ? d_config.active_device_count
                                                    : SopFanoutCount(sop);
                         } else {
                             fanout_n_outputs = 0u;
@@ -2693,13 +2712,48 @@ __device__ void JobIssuer()
                                     fanout_outputs[i]->token_col_n = final_cols;
                                 }
                             }
+#ifdef TAPID_TEST_CORE_PROFILE
+                            // Issue #122: __threadfence_system() is a device-wide
+                            // visibility fence — could be a non-trivial stall on
+                            // thread 0.  Time it separately.
+                            const uint64_t preissue_threadfence_start =
+                                CoreProfileCaptureActive(core_profile)
+                                    ? TapidGlobalClockNs() : 0u;
+#endif
                             __threadfence_system();
+#ifdef TAPID_TEST_CORE_PROFILE
+                            if (preissue_threadfence_start != 0u) {
+                                const uint64_t now = TapidGlobalClockNs();
+                                CoreDurationAdd(
+                                    core_profile->issuer.preissue_threadfence,
+                                    now >= preissue_threadfence_start
+                                        ? now - preissue_threadfence_start : 0u);
+                            }
+#endif
                         }
                         if (!b_exit) {
+#ifdef TAPID_TEST_CORE_PROFILE
+                            // InitScoreboard: 16 stages × 384 atomic stores +
+                            // internal __threadfence, all on thread 0.  This is
+                            // the prime candidate for parallelization across the
+                            // 256-thread JobIssuer CTA.
+                            const uint64_t preissue_init_start =
+                                CoreProfileCaptureActive(core_profile)
+                                    ? TapidGlobalClockNs() : 0u;
+#endif
                             InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
                                            pipeline_snapshot.stages, n_pipeline_stages,
                                            stage_n_tiles, stage_tile_rows_by_stage,
                                            stage_tile_cols_by_stage, n_jobs_total);
+#ifdef TAPID_TEST_CORE_PROFILE
+                            if (preissue_init_start != 0u) {
+                                const uint64_t now = TapidGlobalClockNs();
+                                CoreDurationAdd(
+                                    core_profile->issuer.preissue_init_scoreboard,
+                                    now >= preissue_init_start
+                                        ? now - preissue_init_start : 0u);
+                            }
+#endif
                         }
                         if (frontier.program_path && !b_exit) {
                             this_sb->worker_base_ind =

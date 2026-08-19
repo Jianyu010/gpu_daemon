@@ -146,6 +146,86 @@ def _all_workers_idle(report: dict) -> dict:
     }
 
 
+def _issuer_phase_breakdown(report: dict) -> dict:
+    """JobIssuer phase breakdown: the 6 CoreIssuerPhase buckets
+    (source_poll, sink_claim, scoreboard_claim, plan_and_bind, pre_issue,
+    stage_issue), plus the 4 PreIssue sub-buckets (reserved_claim, init_scoreboard,
+    threadfence, other).  All are summed-where-appropriate; for a 1-step
+    program there is exactly one PC step so the per-SOP aggregation is
+    automatic.  Plus per-WorkerOP enqueue counters that distinguish how many
+    jobs went to JobQueue (stage-0 → try_enqueue) vs WaitList (stage-i>0 →
+    try_enqueue_waiting)."""
+    phases = report["issuer"]["phases"]
+    sbw = report["sbw"]
+    # Per-func enqueue.published summed across funcs = total jobs issued.
+    total_published = sum(int(fn["enqueue"]["published"])
+                          for fn in report["issuer"]["functions"].values())
+    promoted = int(sbw["promoted"])  # jobs that came OUT of the WaitList
+    # jobs to JobQueue (stage-0) = total - promoted (the WaitList jobs that
+    # later promoted); jobs to WaitList = promoted.
+    to_jq = max(0, total_published - promoted)
+    to_wl = promoted
+    return {
+        "phases": phases,
+        "preissue_reserved_claim": report["issuer"].get("preissue_reserved_claim",
+                                                       {"total_ns": 0, "count": 0}),
+        "preissue_init_scoreboard": report["issuer"].get("preissue_init_scoreboard",
+                                                        {"total_ns": 0, "count": 0}),
+        "preissue_threadfence": report["issuer"].get("preissue_threadfence",
+                                                    {"total_ns": 0, "count": 0}),
+        "preissue_other": report["issuer"].get("preissue_other",
+                                              {"total_ns": 0, "count": 0}),
+        "sbw_promotion_scan": sbw["promotion_scan"],
+        "sbw_completion_check": sbw["completion_check"],
+        "sbw_cleanup": sbw["cleanup"],
+        "sbw_inactive_scan": sbw["inactive_scan"],
+        "sbw_active_visit_gap": sbw["active_visit_gap"],
+        "sbw_readiness_to_promotion": sbw["readiness_to_promotion"],
+        "sbw_promoted": promoted,
+        "sbw_dependencies_ready": int(sbw["dependencies_ready"]),
+        "sbw_slots_scanned": int(sbw["slots_scanned"]),
+        "jobs_to_jobqueue": to_jq,
+        "jobs_to_waitlist": to_wl,
+        "jobs_total_issued": total_published,
+    }
+
+
+def _format_issuer_breakdown(report: dict) -> str:
+    b = _issuer_phase_breakdown(report)
+    lines = ["JobIssuer phase breakdown (capture = sum of all phases; for 1-step SOP it's the per-SOP step):"]
+    cap = int(report["capture_span_ns"])
+    for name, d in b["phases"].items():
+        total = int(d["total_ns"])
+        pct = total / cap * 100 if cap else 0.0
+        lines.append(f"  {name:18s} {total/1e9:7.4f}s  ({pct:5.1f}% of capture)  [{int(d['count'])} samples]")
+    lines.append("  pre-issue sub-buckets:")
+    for k in ("preissue_reserved_claim", "preissue_init_scoreboard",
+              "preissue_threadfence", "preissue_other"):
+        d = b[k]
+        total = int(d.get("total_ns", 0))
+        pct = total / cap * 100 if cap else 0.0
+        lines.append(f"    {k:24s} {total/1e9:7.4f}s  ({pct:5.1f}% of capture)")
+    lines.append("  JobQueue vs WaitList (jobs):")
+    lines.append(f"    to_jobqueue  {b['jobs_to_jobqueue']}   (stage-0 → try_enqueue)")
+    lines.append(f"    to_waitlist  {b['jobs_to_waitlist']}   (stage-i>0 → try_enqueue_waiting; "
+                 f"later promoted = {b['sbw_promoted']})")
+    lines.append(f"    total_issued {b['jobs_total_issued']}")
+    lines.append("  SBW/JobPromoter:")
+    for k in ("sbw_promotion_scan", "sbw_completion_check", "sbw_cleanup",
+              "sbw_inactive_scan", "sbw_active_visit_gap", "sbw_readiness_to_promotion"):
+        d = b[k]
+        total = int(d["total_ns"])
+        pct = total / cap * 100 if cap else 0.0
+        extra = ""
+        if k == "sbw_readiness_to_promotion":
+            extra = f"  [count={int(d['count'])}, min={int(d['min_ns'])/1e6:.2f}ms, max={int(d['max_ns'])/1e6:.2f}ms]"
+        lines.append(f"    {k:30s} {total/1e9:7.4f}s  ({pct:5.1f}%){extra}")
+    lines.append(f"    sbw_promoted={b['sbw_promoted']}, "
+                 f"dependencies_ready={b['sbw_dependencies_ready']}, "
+                 f"slots_scanned={b['sbw_slots_scanned']}")
+    return "\n".join(lines)
+
+
 def _worker_phase_breakdown(report: dict) -> dict:
     """Per-op breakdown of where each worker-CTA's time goes, between the four
     hooks the profile already exposes:
@@ -357,6 +437,7 @@ def _emit_metrics(sop: str, report: dict) -> dict:
         n_workers = len(first_op.get("per_worker", []))
     on_time = _per_worker_on_time(report)
     phase = _worker_phase_breakdown(report)
+    issuer = _issuer_phase_breakdown(report)
     return {
         "sop": sop,
         "wall_seconds": report["wall_seconds"],
@@ -373,6 +454,7 @@ def _emit_metrics(sop: str, report: dict) -> dict:
         "q5_per_worker_on_time": on_time["per_worker"],
         "q5_on_time_summary": on_time["summary"],
         "q6_worker_phase_breakdown": phase,
+        "q7_issuer_breakdown": issuer,
         "useful_cta_concurrency": report["worker"]["useful_cta_concurrency"],
         "issuer_sop_count": report["issuer"]["sop_count"],
     }
@@ -467,6 +549,7 @@ def main(argv=None) -> int:
         print(format_profile_summary(report))
         print(_format_on_time_histogram(report))
         print(_format_phase_breakdown(report))
+        print(_format_issuer_breakdown(report))
         print()
 
     (args.out_dir / "all_metrics.json").write_text(

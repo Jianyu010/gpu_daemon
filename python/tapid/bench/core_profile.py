@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Mapping
 
 
-CORE_PROFILE_SCHEMA_VERSION = 3
+CORE_PROFILE_SCHEMA_VERSION = 4
 
 ISSUER_PHASE_NAMES = (
     "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
@@ -156,6 +156,10 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("func", IssuerFuncProfile * layout.func_capacity),
             ("source_poll_misses", ctypes.c_uint64),
             ("sop_count", ctypes.c_uint64),
+            ("preissue_reserved_claim", DurationAggregate),
+            ("preissue_init_scoreboard", DurationAggregate),
+            ("preissue_threadfence", DurationAggregate),
+            ("preissue_other", DurationAggregate),
         ]
 
     class WorkerProfile(ctypes.Structure):

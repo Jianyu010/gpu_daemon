@@ -12,7 +12,7 @@
 
 struct ScoreBoard;
 
-static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 3u;
+static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 4u;
 static constexpr uint32_t CORE_PROFILE_FUNC_CAPACITY = 256u;
 static constexpr uint32_t CORE_PROFILE_EVENT_CAPACITY = 8192u;
 static constexpr uint32_t CORE_PROFILE_SCOREBOARD_MAP_CAPACITY = 32u;
@@ -356,6 +356,22 @@ struct CoreIssuerProfile {
     CoreIssuerFuncProfile func[CORE_PROFILE_FUNC_CAPACITY];
     uint64_t source_poll_misses{0};
     uint64_t sop_count{0};
+    // Issue #122 per-SOP profile: break the existing PreIssue phase into
+    // sub-buckets so we can see what makes pre-stamp slow and what is on
+    // thread 0 only (parallelizable).  All written by JobIssuer thread 0.
+    //   preissue_reserved_claim  — BindEntry/BindMidReservedSet +
+    //                              ClaimScratchFromReserved + ClaimFanoutOutputs
+    //   preissue_init_scoreboard — InitScoreboard (16 stages × 384 atomic
+    //                              stores + internal __threadfence, all thread 0)
+    //   preissue_threadfence    — the explicit __threadfence_system() before
+    //                              InitScoreboard (system-wide visibility fence)
+    //   preissue_other          — Mode-L setup, token stamping, scoreboard
+    //                              field writes (computed as
+    //                              PreIssue - the three above)
+    CoreDurationAggregate preissue_reserved_claim;
+    CoreDurationAggregate preissue_init_scoreboard;
+    CoreDurationAggregate preissue_threadfence;
+    CoreDurationAggregate preissue_other;
 };
 
 struct CoreSbwProfile {
