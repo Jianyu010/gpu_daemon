@@ -478,6 +478,10 @@ def main(argv=None) -> int:
                    default=["gdn", "mlp", "fa", "final_norm"],
                    choices=list(SOP_NODE))
     p.add_argument("--timeout-ms", type=int, default=300_000)
+    p.add_argument("--repeats", type=int, default=1,
+                   help="Sample each SOP N times off ONE checkpoint load. A single "
+                        "capture is 20-200ms and varies run to run by ~2x, so any "
+                        "before/after comparison needs medians, not one shot.")
     args = p.parse_args(argv)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -532,28 +536,38 @@ def main(argv=None) -> int:
     print()
 
     all_metrics = {}
+    all_repeats = {}
     for sop in args.sops:
-        try:
-            report = _run_one_sop(sop, abi, args.gpu, weights, embedding,
-                                  tokens, common.HIDDEN, args.out_dir,
-                                  args.timeout_ms)
-        except Exception as exc:
-            print(f"  [ERROR] {sop}: {exc}")
-            continue
-        metrics = _emit_metrics(sop, report)
-        all_metrics[sop] = metrics
-        (args.out_dir / f"{sop}.report.json").write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n")
-        (args.out_dir / f"{sop}.metrics.json").write_text(
-            json.dumps(metrics, indent=2, sort_keys=True) + "\n")
-        print(format_profile_summary(report))
-        print(_format_on_time_histogram(report))
-        print(_format_phase_breakdown(report))
-        print(_format_issuer_breakdown(report))
-        print()
+        for rep in range(args.repeats):
+            try:
+                report = _run_one_sop(sop, abi, args.gpu, weights, embedding,
+                                      tokens, common.HIDDEN, args.out_dir,
+                                      args.timeout_ms)
+            except Exception as exc:
+                print(f"  [ERROR] {sop} rep {rep}: {exc}")
+                continue
+            metrics = _emit_metrics(sop, report)
+            metrics["repeat"] = rep
+            all_repeats.setdefault(sop, []).append(metrics)
+            # Last repeat wins the singular file names, so existing consumers
+            # (and the --repeats 1 default) behave exactly as before.
+            all_metrics[sop] = metrics
+            suffix = "" if args.repeats == 1 else f".rep{rep:02d}"
+            (args.out_dir / f"{sop}{suffix}.report.json").write_text(
+                json.dumps(report, indent=2, sort_keys=True) + "\n")
+            (args.out_dir / f"{sop}{suffix}.metrics.json").write_text(
+                json.dumps(metrics, indent=2, sort_keys=True) + "\n")
+            print(format_profile_summary(report))
+            print(_format_on_time_histogram(report))
+            print(_format_phase_breakdown(report))
+            print(_format_issuer_breakdown(report))
+            print()
 
     (args.out_dir / "all_metrics.json").write_text(
         json.dumps(all_metrics, indent=2, sort_keys=True) + "\n")
+    if args.repeats > 1:
+        (args.out_dir / "all_repeats.json").write_text(
+            json.dumps(all_repeats, indent=2, sort_keys=True) + "\n")
     print(f"=== summary written to {args.out_dir / 'all_metrics.json'} ===")
     return 0
 
