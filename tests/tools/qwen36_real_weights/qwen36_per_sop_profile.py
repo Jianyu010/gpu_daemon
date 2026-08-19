@@ -146,6 +146,101 @@ def _all_workers_idle(report: dict) -> dict:
     }
 
 
+def _worker_phase_breakdown(report: dict) -> dict:
+    """Per-op breakdown of where each worker-CTA's time goes, between the four
+    hooks the profile already exposes:
+
+      dequeue_to_dispatch = CoreWorkerOnDequeue -> CoreWorkerOnDispatch
+                            (worker holds the job, hasn't entered the body —
+                             weight fetch / setup / sync)
+      body                = CoreWorkerOnDispatch -> CoreWorkerOnBodyComplete
+                            (the actual WorkerOP kernel; this is the 'on-time')
+      retirement          = CoreWorkerOnBodyComplete -> CoreWorkerOnRetirement
+                            (post-body before MarkJobFinished)
+      retirement_to_next_dequeue = CoreWorkerOnRetirement -> next
+                            CoreWorkerOnDequeue (worker idle BETWEEN two
+                            consecutive jobs; trailing idle after the last job
+                            is NOT here, it shows up in queue-empty states)
+
+    All four are summed across all 89 workers per op, then totalled across ops.
+    Capture_span × n_workers is the total worker-CTA budget; the four phases
+    plus the queue-empty states account for most of it (with overlap: the
+    queue-empty states overlap with retirement_to_next_dequeue on the trailing
+    gap, since the trailing gap is only recorded when a next job arrives).
+    """
+    capture = int(report["capture_span_ns"])
+    n_workers = 0
+    if report["worker"]["ops"]:
+        first_op = next(iter(report["worker"]["ops"].values()))
+        n_workers = len(first_op.get("per_worker", []))
+    per_op = {}
+    totals = {"dequeue_to_dispatch": 0, "body": 0,
+              "retirement": 0, "retirement_to_next_dequeue": 0}
+    for op_name, op_data in report["worker"]["ops"].items():
+        d2d = int(op_data["dequeue_to_dispatch"]["total_ns"])
+        body = int(op_data["body"]["total_ns"])
+        ret = int(op_data["retirement"]["total_ns"])
+        r2d = int(op_data["retirement_to_next_dequeue"]["total_ns"])
+        per_op[op_name] = {
+            "jobs_seen": int(op_data["jobs_seen"]),
+            "dequeue_to_dispatch_ns": d2d,
+            "body_ns": body,
+            "retirement_ns": ret,
+            "retirement_to_next_dequeue_ns": r2d,
+        }
+        totals["dequeue_to_dispatch"] += d2d
+        totals["body"] += body
+        totals["retirement"] += ret
+        totals["retirement_to_next_dequeue"] += r2d
+    q = report["worker"]["queue_states"]
+    return {
+        "capture_span_ns": capture,
+        "n_workers": n_workers,
+        "worker_cta_budget_ns": capture * n_workers,
+        "per_op": per_op,
+        "totals": totals,
+        "queue_empty_waitlist_empty_ns": int(q["ready_queues_empty_waitlist_empty_ns"]),
+        "queue_empty_waitlist_nonempty_ns":
+            int(q["ready_queues_empty_waitlist_nonempty_ns"]),
+    }
+
+
+def _format_phase_breakdown(report: dict) -> str:
+    b = _worker_phase_breakdown(report)
+    cap = b["capture_span_ns"]
+    n = b["n_workers"]
+    budget = b["worker_cta_budget_ns"]
+    if n == 0:
+        return "(no workers)"
+    lines = [
+        f"worker phase breakdown (capture={cap/1e9:.4f}s × {n} = "
+        f"{budget/1e9:.3f}s of worker-CTA budget):",
+        "  per-op (summed across workers)  d2d / body / retire / r2d (jobs):",
+    ]
+    for op_name, d in b["per_op"].items():
+        lines.append(
+            f"    {op_name:32s} d2d={d['dequeue_to_dispatch_ns']/1e6:7.2f}ms "
+            f"body={d['body_ns']/1e6:7.2f}ms ret={d['retirement_ns']/1e6:7.2f}ms "
+            f"r2d={d['retirement_to_next_dequeue_ns']/1e6:7.2f}ms "
+            f"({d['jobs_seen']} jobs)"
+        )
+    t = b["totals"]
+    lines.append("  totals across all (op, worker):")
+    for k in ("dequeue_to_dispatch", "body", "retirement",
+              "retirement_to_next_dequeue"):
+        v = t[k]
+        pct = (v / budget * 100) if budget else 0.0
+        lines.append(f"    {k:28s} {v/1e9:7.3f}s  ({pct:5.1f}% of CTA budget)")
+    qe = (b["queue_empty_waitlist_empty_ns"] + b["queue_empty_waitlist_nonempty_ns"])
+    pct_qe = (qe / budget * 100) if budget else 0.0
+    lines.append(
+        f"    {'queue-empty (empty+nonempty)':28s} {qe/1e9:7.3f}s  "
+        f"({pct_qe:5.1f}% of CTA budget)  [empty {b['queue_empty_waitlist_empty_ns']/1e9:.3f}s, "
+        f"nonempty {b['queue_empty_waitlist_nonempty_ns']/1e9:.3f}s]"
+    )
+    return "\n".join(lines)
+
+
 def _per_worker_on_time(report: dict) -> dict:
     """Per-worker on-time: total body time per worker, and fraction of the
     capture span.  This is what tells us whether each worker is kept busy
@@ -261,6 +356,7 @@ def _emit_metrics(sop: str, report: dict) -> dict:
         first_op = next(iter(report["worker"]["ops"].values()))
         n_workers = len(first_op.get("per_worker", []))
     on_time = _per_worker_on_time(report)
+    phase = _worker_phase_breakdown(report)
     return {
         "sop": sop,
         "wall_seconds": report["wall_seconds"],
@@ -276,6 +372,7 @@ def _emit_metrics(sop: str, report: dict) -> dict:
         "q4_all_workers_idle": _all_workers_idle(report),
         "q5_per_worker_on_time": on_time["per_worker"],
         "q5_on_time_summary": on_time["summary"],
+        "q6_worker_phase_breakdown": phase,
         "useful_cta_concurrency": report["worker"]["useful_cta_concurrency"],
         "issuer_sop_count": report["issuer"]["sop_count"],
     }
@@ -369,6 +466,7 @@ def main(argv=None) -> int:
             json.dumps(metrics, indent=2, sort_keys=True) + "\n")
         print(format_profile_summary(report))
         print(_format_on_time_histogram(report))
+        print(_format_phase_breakdown(report))
         print()
 
     (args.out_dir / "all_metrics.json").write_text(
