@@ -118,6 +118,8 @@ $(foreach s,$(SETS),$(eval $(call OBJSET_RULES,$(s))))
 # natural high register counts and are not compiled with this cap.
 $(BUILD_DIR)/o-profilepy/scheduler_daemons.o: $(SRC_DIR)/scheduler_daemons.cu | $(BUILD_DIR)/o-profilepy
 	$(NVCC) $(NVCC_FLAGS) $(SETFLAGS_profilepy) --maxrregcount=112 $(DEPFLAGS) -c $< -o $@
+$(BUILD_DIR)/o-sopgate_profile/scheduler_daemons.o: $(SRC_DIR)/scheduler_daemons.cu | $(BUILD_DIR)/o-sopgate_profile
+	$(NVCC) $(NVCC_FLAGS) $(SETFLAGS_sopgate_profile) --maxrregcount=112 $(DEPFLAGS) -c $< -o $@
 
 # -rdc=true needs a device link before the host link, per executable.
 # $(1)=set  $(2)=target path  $(3)=objects
