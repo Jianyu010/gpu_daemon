@@ -83,6 +83,12 @@ SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4
 # OBJSET_RULES already threads SETFLAGS through both compile patterns.
 SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
 SETFLAGS_profilepy := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
+# Issue #122 per-SOP profile runner: sop_gate_test rebuilt as an EXECUTABLE
+# (no -fPIC, no TOKEN_BUFFERS override) with TAPID_TEST_CORE_PROFILE on, so the
+# --profile-bin door can dump a raw CoreProfile blob per SOP. Distinct from
+# profilepy because executables don't need -fPIC, and we want the production
+# N_TOKEN_BUFFER (so chain/residual cases use the real ring depth).
+SETFLAGS_sopgate_profile := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4
 SETFLAGS_none  :=
 # The flagless set is build/ itself, already built for the production targets --
 # runtime_api and qwen27b_kernel_test link those objects instead of recompiling them.
@@ -349,12 +355,13 @@ PYSHIM_SRCS   := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test_sops.cu \
 $(eval $(call LINK_SHARED,pyshim,$(PYSHIM_TARGET),$(call setobj,pyshim,$(PYSHIM_SRCS))))
 $(eval $(call LINK_SHARED,profilepy,$(PROFILE_PYSHIM_TARGET),$(call setobj,profilepy,$(PYSHIM_SRCS))))
 
-# Issue #122 per-SOP profile runner: sop_gate_test rebuilt with the profilepy
-# flag set so TAPID_TEST_CORE_PROFILE is on, the schema-3 fields are present,
-# and the --profile-bin door can dump a raw CoreProfile blob per SOP. Source
-# set is identical to sop_gate_test (sopdev), only the SETFLAGS change.
+# Issue #122 per-SOP profile runner: sop_gate_test rebuilt with the
+# sopgate_profile flag set (TAPID_TEST_CORE_PROFILE on, no -fPIC, no
+# TOKEN_BUFFERS override) so --profile-bin can dump a raw CoreProfile blob per
+# SOP. Source set is identical to sop_gate_test (sopdev), only the SETFLAGS
+# change.
 SOP_GATE_PROFILE_SRCS := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS)
-$(eval $(call LINK_SET,profilepy,$(SOP_GATE_PROFILE_TEST_TARGET),$(call setobj,profilepy,$(SOP_GATE_PROFILE_SRCS))))
+$(eval $(call LINK_SET,sopgate_profile,$(SOP_GATE_PROFILE_TEST_TARGET),$(call setobj,sopgate_profile,$(SOP_GATE_PROFILE_SRCS))))
 
 $(CORE_PROFILE_TEST_TARGET): tests/core_profile_test.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_CORE_PROFILE $< -o $@
