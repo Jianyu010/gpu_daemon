@@ -1912,8 +1912,7 @@ __device__ void InitScoreboard(
         sb->stage_snapshot[stage]  = (stage < n_stages) ? stages[stage] : StageDirective{};
         sb->stage_tile_rows[stage] = (stage < n_stages) ? stage_tile_rows[stage] : 0u;
         sb->stage_tile_cols[stage] = (stage < n_stages) ? stage_tile_cols[stage] : 0u;
-        sb->stage_jobs_expected[stage].store(
-            (stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
+        sb->stage_jobs_expected[stage].store((stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
     }
 
