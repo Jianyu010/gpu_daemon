@@ -233,6 +233,15 @@ def duration_summary(agg) -> dict:
     }
 
 
+def _empty_agg():
+    class _A:
+        count = 0
+        total_ns = 0
+        min_ns = 0
+        max_ns = 0
+    return _A()
+
+
 def _aggregate_durations(aggregates) -> dict:
     count = total = maximum = 0
     minimum = 0
@@ -434,6 +443,14 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
             "source_poll_misses": int(profile.issuer.source_poll_misses),
             "sop_count": int(profile.issuer.sop_count),
             "functions": issuer_functions,
+            "preissue_reserved_claim": duration_summary(
+                getattr(profile.issuer, "preissue_reserved_claim", _empty_agg())),
+            "preissue_init_scoreboard": duration_summary(
+                getattr(profile.issuer, "preissue_init_scoreboard", _empty_agg())),
+            "preissue_threadfence": duration_summary(
+                getattr(profile.issuer, "preissue_threadfence", _empty_agg())),
+            "preissue_other": duration_summary(
+                getattr(profile.issuer, "preissue_other", _empty_agg())),
         },
         "sbw": {
             name: duration_summary(getattr(sbw, name)) for name in (
