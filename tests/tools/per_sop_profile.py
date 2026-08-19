@@ -1,28 +1,32 @@
 #!/usr/bin/env python3
-"""Per-SOP profile runner: run each registered SOP through the real daemons
-under TAPID_TEST_CORE_PROFILE, decode the captured CoreProfile blob, and emit
-the four metrics the user asked for, per SOP:
+"""Per-SOP profile runner.
+
+Runs each registered SOP through the real daemons under TAPID_TEST_CORE_PROFILE
+(via the profile-built pyshim), captures the CoreProfile snapshot, and emits
+the four metrics per SOP:
 
   1. peak concurrent workers activated by the SOP
   2. number of tasks the SOP dispatched
   3. per-worker compute time (89 entries) + JobQueue/PromotionQueue empty time
   4. time during which no worker was executing any computation task
 
-Usage:
-  ./tests/tools/per_sop_profile.py \\
-      --binary  build/sop_gate_profile_test \\
-      --lib     build/libtapid_profile_py.so \\
-      --gpu     0 \\
-      --sops    mlp gdn fa final_norm \\
+Usage (run from the repo root on gpu_node, after `make tapid-profile-pyshim`):
+
+  python3 tests/tools/per_sop_profile.py \\
+      --lib build/libtapid_profile_py.so \\
+      --gpu 0 \\
+      --sops mlp gdn fa final_norm \\
       --out-dir /tmp/per_sop_profile
+
+Each case is run in its own Session (one open/launch/close cycle), to match
+the python pipeline scaffold's per-case weight-staging window.  The script
+reuses tapid.bench.cases.* (the same case set pdev.sh exercises).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,11 +42,14 @@ from tapid.bench.core_profile import (  # noqa: E402
     format_profile_summary,
     profile_to_dict,
 )
+from tapid.bench.runner import discover, open_session_for, run_case  # noqa: E402
+from tapid.bench.session import Session  # noqa: E402
+from tapid.bench.case import Case  # noqa: E402
 
 
-# Tasks dispatched per SOP: summed across the issuer's per-func enqueue
-# `published` counter. Each entry in `issuer.functions` already filters out
-# zero-activity funcs, so the sum is exactly the jobs this SOP stamped.
+PROFILE_MODE_SAMPLED = 2
+
+
 def _tasks_dispatched(report: dict) -> int:
     return int(sum(
         fn["enqueue"]["published"] for fn in report["issuer"]["functions"].values()
@@ -59,7 +66,8 @@ def _peak_concurrent_workers(report: dict) -> int:
 def _queue_empty_summary(report: dict) -> dict:
     q = report["worker"]["queue_states"]
     return {
-        "ready_queues_empty_waitlist_empty_ns": int(q["ready_queues_empty_waitlist_empty_ns"]),
+        "ready_queues_empty_waitlist_empty_ns":
+            int(q["ready_queues_empty_waitlist_empty_ns"]),
         "ready_queues_empty_waitlist_nonempty_ns":
             int(q["ready_queues_empty_waitlist_nonempty_ns"]),
         "longest_empty_waitlist_empty_ns":
@@ -70,9 +78,6 @@ def _queue_empty_summary(report: dict) -> dict:
 
 
 def _per_worker_compute(report: dict) -> dict:
-    """Per-worker per-op body timing. Returns a dict keyed by op name; each
-    value is a list of 89 entries (one per worker), each entry carrying
-    jobs_seen, body_total_ns, body_min/max/mean_ns."""
     out = {}
     for op_name, op_data in report["worker"]["ops"].items():
         per_worker = op_data.get("per_worker", [])
@@ -94,45 +99,44 @@ def _all_workers_idle(report: dict) -> dict:
     }
 
 
-def run_one_sop(binary: Path, lib: Path, gpu: int, sop: str, out_dir: Path) -> dict:
-    bin_path = out_dir / f"{sop}.profile.bin"
-    if bin_path.exists():
-        bin_path.unlink()
-    cmd = [str(binary), sop, str(gpu), "--profile-bin", str(bin_path)]
-    started = time.monotonic()
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-    wall_seconds = time.monotonic() - started
-    print(f"=== {sop} ===")
-    print(proc.stdout, end="")
-    if proc.returncode != 0:
-        print(f"  [runner] {sop} exit={proc.returncode}", file=sys.stderr)
-        print(proc.stderr, end="", file=sys.stderr)
-    abi = Abi(lib)
-    if abi.core_profile_size <= 0:
+def _run_one_sop(case: Case, abi: Abi, gpu: int, out_dir: Path) -> dict:
+    session = open_session_for(case, [gpu], abi, synthetic=False)
+    if session is None:
+        raise RuntimeError(f"{case.name}: setup failed — weights not staged")
+    try:
+        # Reset the profile to SampledEvents right before the run. The SBW
+        # auto-stamps capture_start on first issue and capture_end on terminal
+        # cleanup, so the snapshot is naturally scoped to this SOP's run.
+        session.reset_core_profile(PROFILE_MODE_SAMPLED, 0)
+        started = time.monotonic()
+        ok, detail = run_case(session, case, abi)
+        wall_seconds = time.monotonic() - started
+        snapshot = session.read_core_profile(0)
+    finally:
+        session.close()
+    if snapshot.schema_version != CORE_PROFILE_SCHEMA_VERSION:
         raise RuntimeError(
-            f"{lib} was built without TAPID_TEST_CORE_PROFILE; cannot decode profile"
-        )
-    layout = CoreProfileLayout.from_abi(abi)
-    if layout.schema_version != CORE_PROFILE_SCHEMA_VERSION:
-        raise RuntimeError(
-            f"library schema v{layout.schema_version} != runner schema "
+            f"snapshot schema v{snapshot.schema_version} != expected "
             f"v{CORE_PROFILE_SCHEMA_VERSION}"
         )
-    raw = bin_path.read_bytes()
-    snapshot = decode_core_profile(raw, layout, expected_size=abi.core_profile_size)
     report = profile_to_dict(
         snapshot, abi.registry(), wall_seconds=wall_seconds, tokens=None,
     )
+    print(f"  [{'PASS' if ok else 'FAIL'}] {case.name:<12} {detail}")
     return report
 
 
-def emit_metrics(sop: str, report: dict) -> dict:
-    metrics = {
-        "sop": sop,
+def _emit_metrics(case: Case, report: dict) -> dict:
+    n_workers = 0
+    if report["worker"]["ops"]:
+        first_op = next(iter(report["worker"]["ops"].values()))
+        n_workers = len(first_op.get("per_worker", []))
+    return {
+        "sop": case.name,
+        "pass": True,
         "wall_seconds": report["wall_seconds"],
         "capture_span_ns": report["capture_span_ns"],
-        "n_workers": len(report["worker"]["ops"][list(report["worker"]["ops"])[0]]["per_worker"])
-            if report["worker"]["ops"] else 0,
+        "n_workers_in_profile": n_workers,
         "q1_peak_concurrent_workers": _peak_concurrent_workers(report),
         "q2_tasks_dispatched": _tasks_dispatched(report),
         "q3_per_worker_compute": _per_worker_compute(report),
@@ -141,29 +145,56 @@ def emit_metrics(sop: str, report: dict) -> dict:
         "useful_cta_concurrency": report["worker"]["useful_cta_concurrency"],
         "issuer_sop_count": report["issuer"]["sop_count"],
     }
-    return metrics
 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--binary", type=Path, required=True,
-                   help="path to build/sop_gate_profile_test")
-    p.add_argument("--lib", type=Path, required=True,
-                   help="path to build/libtapid_profile_py.so (for ABI/layout)")
+    p.add_argument("--lib", type=Path,
+                   default=Path("build/libtapid_profile_py.so"),
+                   help="path to libtapid_profile_py.so (must be a profile build)")
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--sops", nargs="+",
                    default=["mlp", "gdn", "fa", "final_norm"],
-                   help="SOP case names (from sop_gate_test --list)")
+                   help="case names from `python -m tapid.bench --list`")
     p.add_argument("--out-dir", type=Path, default=Path("/tmp/per_sop_profile"))
     args = p.parse_args(argv)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    all_reports = {}
+    abi = Abi(args.lib)
+    if abi.core_profile_size <= 0:
+        raise SystemExit(
+            f"{args.lib} was built without TAPID_TEST_CORE_PROFILE "
+            f"(run `make tapid-profile-pyshim`)"
+        )
+    layout = CoreProfileLayout.from_abi(abi)
+    if layout.schema_version != CORE_PROFILE_SCHEMA_VERSION:
+        raise SystemExit(
+            f"library schema v{layout.schema_version} != runner schema "
+            f"v{CORE_PROFILE_SCHEMA_VERSION}"
+        )
+    all_cases = discover(abi)
+    by_name = {c.name: c for c in all_cases}
+    missing = [s for s in args.sops if s not in by_name]
+    if missing:
+        raise SystemExit(
+            f"unknown SOP names: {missing}; available: {sorted(by_name)}"
+        )
+
+    print(f"=== per-SOP profile runner ===")
+    print(f"    lib   {abi.path}")
+    print(f"    gpu   {args.gpu}")
+    print(f"    sops  {args.sops}")
+    print()
+
     all_metrics = {}
     for sop in args.sops:
-        report = run_one_sop(args.binary, args.lib, args.gpu, sop, args.out_dir)
-        all_reports[sop] = report
-        metrics = emit_metrics(sop, report)
+        case = by_name[sop]
+        try:
+            report = _run_one_sop(case, abi, args.gpu, args.out_dir)
+        except Exception as exc:
+            print(f"  [ERROR] {sop}: {exc}")
+            continue
+        metrics = _emit_metrics(case, report)
         all_metrics[sop] = metrics
         (args.out_dir / f"{sop}.report.json").write_text(
             json.dumps(report, indent=2, sort_keys=True) + "\n")

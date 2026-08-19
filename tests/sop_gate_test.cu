@@ -641,7 +641,6 @@ static bool RunCase(HostScheduler& s, const SopCase& c, int gpu0, uint64_t req_i
 
 int main(int argc, char** argv)
 {
-    std::fprintf(stderr, "[dbg] main enter\n");
     std::vector<std::string> selected;
     std::string profile_bin_path;
     int gpu_ids[MAX_DEVICES];
