@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Mapping
 
 
-CORE_PROFILE_SCHEMA_VERSION = 2
+CORE_PROFILE_SCHEMA_VERSION = 3
 
 ISSUER_PHASE_NAMES = (
     "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
@@ -101,6 +101,10 @@ class SbwProfile(ctypes.Structure):
         ("promoted", ctypes.c_uint64),
         ("promotion_cas_failures", ctypes.c_uint64),
         ("promotion_queue_failures", ctypes.c_uint64),
+        ("all_workers_idle_ns", ctypes.c_uint64),
+        ("all_workers_idle_longest_ns", ctypes.c_uint64),
+        ("all_workers_idle_entries", ctypes.c_uint64),
+        ("all_workers_idle_entered_ns", ctypes.c_uint64),
     ]
 
 
@@ -173,6 +177,8 @@ def make_core_profile_type(layout: CoreProfileLayout):
                              * layout.max_pipeline_stages),
             ("stage_ready_ns", ctypes.c_uint64 * layout.max_pipeline_stages),
             ("last_visit_ns", ctypes.c_uint64),
+            ("peak_active_workers", ctypes.c_uint32),
+            ("_pad", ctypes.c_uint32),
         ]
 
     class EventRing(ctypes.Structure):
@@ -294,6 +300,17 @@ def _worker_state_summary(profile) -> dict:
     }
 
 
+def _scoreboard_summary(profile) -> list:
+    out = []
+    for i, sb in enumerate(profile.scoreboards):
+        out.append({
+            "scoreboard_index": i,
+            "peak_active_workers": int(getattr(sb, "peak_active_workers", 0)),
+            "last_visit_ns": int(getattr(sb, "last_visit_ns", 0)),
+        })
+    return out
+
+
 def dropped_events(profile) -> bool:
     return int(profile.events.dropped) != 0
 
@@ -316,6 +333,31 @@ def _worker_ops(profile, names) -> dict:
         sample_scale = jobs_seen / body["count"] if body["count"] else 0.0
         output_elements = sum(int(op.output_elements) for op in ops)
         mnk = sum(int(op.mnk) for op in ops)
+        # Issue #122 per-SOP profile: keep the 89-entry per-worker split so
+        # each worker's contribution to the operator is visible. A worker
+        # with no jobs on this func has count==0 and is included as a
+        # zero-row, so the per_worker list always has layout.n_workers entries
+        # (with NaN-safe zeros for idle workers).
+        per_worker = []
+        for worker_id, op in enumerate(ops):
+            body_agg = op.body
+            per_worker.append({
+                "worker_id": worker_id,
+                "jobs_seen": int(getattr(op, "jobs_seen", body_agg.count)),
+                "timing_samples": int(body_agg.count),
+                "body_total_ns": int(body_agg.total_ns),
+                "body_min_ns": int(body_agg.min_ns),
+                "body_max_ns": int(body_agg.max_ns),
+                "body_mean_ns": (
+                    int(body_agg.total_ns) / int(body_agg.count)
+                    if body_agg.count else 0.0
+                ),
+                "dequeue_to_dispatch_total_ns":
+                    int(op.dequeue_to_dispatch.total_ns),
+                "retirement_total_ns": int(op.retirement.total_ns),
+                "first_start_ns": int(op.first_start_ns),
+                "last_end_ns": int(op.last_end_ns),
+            })
         out[name] = {
             "func_id": func,
             "jobs_seen": jobs_seen,
@@ -334,6 +376,7 @@ def _worker_ops(profile, names) -> dict:
             "output_elements_estimate": output_elements * sample_scale,
             "mnk_sampled": mnk,
             "mnk_estimate": mnk * sample_scale,
+            "per_worker": per_worker,
         }
     return out
 
@@ -393,6 +436,7 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
                 "promotion_scan", "completion_check", "cleanup", "inactive_scan",
                 "active_visit_gap", "readiness_to_promotion")
         },
+        "scoreboards": _scoreboard_summary(profile),
         "worker": {
             "useful_cta_concurrency": useful_concurrency(profile),
             "ops": _worker_ops(profile, names),
@@ -403,11 +447,14 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
     }
     report["sbw"].update({
         "promotion_enqueue": _enqueue_dict(sbw.promotion_enqueue),
-        "slots_scanned": int(sbw.slots_scanned),
-        "dependencies_ready": int(sbw.dependencies_ready),
-        "promoted": int(sbw.promoted),
-        "promotion_cas_failures": int(sbw.promotion_cas_failures),
-        "promotion_queue_failures": int(sbw.promotion_queue_failures),
+        "slots_scanned": int(getattr(sbw, "slots_scanned", 0)),
+        "dependencies_ready": int(getattr(sbw, "dependencies_ready", 0)),
+        "promoted": int(getattr(sbw, "promoted", 0)),
+        "promotion_cas_failures": int(getattr(sbw, "promotion_cas_failures", 0)),
+        "promotion_queue_failures": int(getattr(sbw, "promotion_queue_failures", 0)),
+        "all_workers_idle_ns": int(getattr(sbw, "all_workers_idle_ns", 0)),
+        "all_workers_idle_longest_ns": int(getattr(sbw, "all_workers_idle_longest_ns", 0)),
+        "all_workers_idle_entries": int(getattr(sbw, "all_workers_idle_entries", 0)),
     })
     return report
 
@@ -441,6 +488,18 @@ def format_profile_summary(report: dict) -> str:
         f"SBW: {report['sbw']['promoted']} promoted, "
         f"readiness lag total {report['sbw']['readiness_to_promotion']['total_ns'] / 1e9:.6f}s"
     )
+    all_idle_ns = report["sbw"].get("all_workers_idle_ns", 0)
+    all_idle_longest = report["sbw"].get("all_workers_idle_longest_ns", 0)
+    all_idle_entries = report["sbw"].get("all_workers_idle_entries", 0)
+    peak_workers = max(
+        (entry["peak_active_workers"] for entry in report.get("scoreboards", [])),
+        default=0,
+    )
+    lines.append(
+        f"all-workers-idle: total {all_idle_ns / 1e9:.6f}s, "
+        f"longest {all_idle_longest / 1e9:.6f}s, entries {all_idle_entries}"
+    )
+    lines.append(f"peak concurrent workers (any scoreboard): {peak_workers}")
     if report["events"]["dropped"]:
         lines.append(f"sampled events dropped: {report['events']['dropped']}")
     return "\n".join(lines)

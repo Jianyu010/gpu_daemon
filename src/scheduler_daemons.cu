@@ -3636,6 +3636,7 @@ __device__ void ScoreBoardWatcher()
     __shared__ uint64_t profile_visit_start_ns;
     __shared__ uint64_t profile_completion_start_ns;
     __shared__ uint64_t profile_cleanup_start_ns;
+    __shared__ uint32_t profile_round_active_workers;
     uint32_t profile_inactive_sample_counter = 0u;
 #endif
 
@@ -3646,6 +3647,9 @@ __device__ void ScoreBoardWatcher()
     __syncthreads();
 
     while (ShouldRun()) {
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (t.linear_id == 0) profile_round_active_workers = 0u;
+#endif
         for (size_t i = 0; i < d_config.sb_size; i++) {
             if (t.linear_id == 0) {
                 this_sb = d_config.sb[i];
@@ -3710,6 +3714,19 @@ __device__ void ScoreBoardWatcher()
                         CoreDurationAdd(
                             d_config.core_profile->sbw.inactive_scan,
                             now - profile_visit_start_ns);
+                    }
+                    // Issue #122 per-SOP profile: peak active workers on this
+                    // scoreboard, and accumulate into the round-total so the
+                    // post-round all-workers-idle state machine can decide.
+                    uint32_t active_count = 0u;
+                    for (uint32_t w = 0u; w < (uint32_t)N_WORKERS_PER_DEVICE; w++) {
+                        if (this_sb->active_workers[w] != 0u) active_count++;
+                    }
+                    profile_round_active_workers += active_count;
+                    CoreScoreboardProfile& sb_profile =
+                        d_config.core_profile->scoreboards[i];
+                    if (active_count > sb_profile.peak_active_workers) {
+                        sb_profile.peak_active_workers = active_count;
                     }
                 }
 #endif
@@ -3958,6 +3975,21 @@ __device__ void ScoreBoardWatcher()
                             d_config.core_profile->sbw.cleanup,
                             now - profile_cleanup_start_ns);
                         if (cleaning_terminal_output) {
+                            // Close any open all-workers-idle interval at the
+                            // capture boundary so the post-round machine does
+                            // not lose the trailing idle period.
+                            CoreSbwProfile& sbw = d_config.core_profile->sbw;
+                            if (sbw.all_workers_idle_entered_ns != 0u &&
+                                now > sbw.all_workers_idle_entered_ns) {
+                                const uint64_t elapsed =
+                                    now - sbw.all_workers_idle_entered_ns;
+                                sbw.all_workers_idle_ns = CoreSaturatingAdd(
+                                    sbw.all_workers_idle_ns, elapsed);
+                                if (elapsed > sbw.all_workers_idle_longest_ns) {
+                                    sbw.all_workers_idle_longest_ns = elapsed;
+                                }
+                            }
+                            sbw.all_workers_idle_entered_ns = 0u;
                             d_config.core_profile->capture_end_ns = now;
                             __threadfence();
                         }
@@ -3970,6 +4002,35 @@ __device__ void ScoreBoardWatcher()
         if (t.linear_id == 0) {
             d_config.sbws->heartbeat.fetch_add(1u);
         }
+#ifdef TAPID_TEST_CORE_PROFILE
+        // Issue #122 per-SOP profile: post-round all-workers-idle state machine.
+        // If no scoreboard reported an active worker this round, every worker
+        // is simultaneously not executing a computation task — accumulate that
+        // interval. The first transition into all-idle stamps the entry; the
+        // first transition out closes the interval and updates the longest.
+        if (t.linear_id == 0 && CoreProfileCaptureActive(d_config.core_profile)) {
+            CoreSbwProfile& sbw = d_config.core_profile->sbw;
+            const uint64_t now = TapidGlobalClockNs();
+            if (profile_round_active_workers == 0u) {
+                if (sbw.all_workers_idle_entered_ns == 0u) {
+                    sbw.all_workers_idle_entered_ns = now;
+                    sbw.all_workers_idle_entries =
+                        CoreSaturatingAdd(sbw.all_workers_idle_entries, 1u);
+                }
+            } else if (sbw.all_workers_idle_entered_ns != 0u) {
+                const uint64_t entered = sbw.all_workers_idle_entered_ns;
+                if (now > entered) {
+                    const uint64_t elapsed = now - entered;
+                    sbw.all_workers_idle_ns = CoreSaturatingAdd(
+                        sbw.all_workers_idle_ns, elapsed);
+                    if (elapsed > sbw.all_workers_idle_longest_ns) {
+                        sbw.all_workers_idle_longest_ns = elapsed;
+                    }
+                }
+                sbw.all_workers_idle_entered_ns = 0u;
+            }
+        }
+#endif
         __syncthreads();
         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }

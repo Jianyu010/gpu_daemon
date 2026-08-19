@@ -75,10 +75,12 @@ def _synthetic_profile():
             promotion_enqueue=zero_enqueue,
             slots_scanned=8, dependencies_ready=1, promoted=1,
             promotion_cas_failures=0, promotion_queue_failures=0,
+            all_workers_idle_ns=120, all_workers_idle_longest_ns=60,
+            all_workers_idle_entries=2, all_workers_idle_entered_ns=0,
         ),
         workers=[NS(op=[op0, op1], states=states0),
                  NS(op=[op1, op1], states=states1)],
-        scoreboards=[],
+        scoreboards=[NS(peak_active_workers=4, last_visit_ns=1500)],
         events=NS(index=1, dropped=2, records=[NS(
             clock_ns=1500, duration_ns=7, subject_id=4, stage=0xffff,
             type=0, detail=0,

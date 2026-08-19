@@ -12,11 +12,15 @@
 
 struct ScoreBoard;
 
-static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 2u;
+static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 3u;
 static constexpr uint32_t CORE_PROFILE_FUNC_CAPACITY = 256u;
 static constexpr uint32_t CORE_PROFILE_EVENT_CAPACITY = 8192u;
 static constexpr uint32_t CORE_PROFILE_SCOREBOARD_MAP_CAPACITY = 32u;
-static constexpr uint32_t CORE_PROFILE_WORKER_SAMPLE_RATE = 8u;
+// Issue #122 per-SOP profiling: sample every job so each of the 89 workers'
+// per-operator timing slots (workers[w].op[func]) are fully populated, not
+// 1/8-sampled. The hooks stay microsecond-cheap (a clock read + a few atomic
+// adds), so the extra 8x probe density is acceptable for SOP-gate workloads.
+static constexpr uint32_t CORE_PROFILE_WORKER_SAMPLE_RATE = 1u;
 static_assert(CORE_PROFILE_SCOREBOARD_MAP_CAPACITY >= 2u * N_TOKEN_BUFFER,
               "scoreboard profile map must stay below 50% load");
 
@@ -367,6 +371,14 @@ struct CoreSbwProfile {
     uint64_t promoted{0};
     uint64_t promotion_cas_failures{0};
     uint64_t promotion_queue_failures{0};
+    // Issue #122 per-SOP profile: time during which every worker was
+    // simultaneously not executing a computation task (active_workers[] == 0
+    // on every scoreboard for one full SBW scan round). Only SBW thread 0
+    // reads/writes these — no atomics needed. Host reads after stream sync.
+    uint64_t all_workers_idle_ns{0};
+    uint64_t all_workers_idle_longest_ns{0};
+    uint64_t all_workers_idle_entries{0};
+    uint64_t all_workers_idle_entered_ns{0};
 };
 
 struct CoreWorkerOpProfile {
@@ -396,6 +408,12 @@ struct CoreScoreboardProfile {
     uint64_t col_ready_ns[MAX_PIPELINE_STAGES][MAX_COMPLETION_COL_GROUPS]{};
     uint64_t stage_ready_ns[MAX_PIPELINE_STAGES]{};
     uint64_t last_visit_ns{0};
+    // Issue #122 per-SOP profile: peak number of workers simultaneously
+    // active on this scoreboard (high-water mark of popcount(active_workers[])).
+    // Per-SOP testing typically has exactly one sb in flight, so this is also
+    // the device-wide peak concurrent worker count for that SOP.
+    uint32_t peak_active_workers{0};
+    uint32_t _pad{0};
 };
 
 struct CoreScoreboardMapEntry {

@@ -231,6 +231,7 @@ SOP_GATE_TEST_TARGET := $(BUILD_DIR)/sop_gate_test
 # and silently "succeed" without building anything.
 PYSHIM_TARGET := $(BUILD_DIR)/libtapid_py.so
 PROFILE_PYSHIM_TARGET := $(BUILD_DIR)/libtapid_profile_py.so
+SOP_GATE_PROFILE_TEST_TARGET := $(BUILD_DIR)/sop_gate_profile_test
 CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
 
 .PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts waitlist-contention-bench
@@ -263,6 +264,7 @@ phase5a-step6p5-test: $(STEP6P5_TEST_TARGET)
 phase5b-step1-model-format-test: $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET)
 qwen27b-kernel-test: $(QWEN27B_KERNEL_TEST_TARGET)
 sop-gate-test: $(SOP_GATE_TEST_TARGET)
+sop-gate-profile-test: $(SOP_GATE_PROFILE_TEST_TARGET)
 tapid-pyshim: $(PYSHIM_TARGET)
 tapid-profile-pyshim: $(PROFILE_PYSHIM_TARGET)
 core-profile-test: $(CORE_PROFILE_TEST_TARGET)
@@ -346,6 +348,13 @@ PYSHIM_SRCS   := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test_sops.cu \
                  $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS) $(SRC_DIR)/tapid/pyshim.cu
 $(eval $(call LINK_SHARED,pyshim,$(PYSHIM_TARGET),$(call setobj,pyshim,$(PYSHIM_SRCS))))
 $(eval $(call LINK_SHARED,profilepy,$(PROFILE_PYSHIM_TARGET),$(call setobj,profilepy,$(PYSHIM_SRCS))))
+
+# Issue #122 per-SOP profile runner: sop_gate_test rebuilt with the profilepy
+# flag set so TAPID_TEST_CORE_PROFILE is on, the schema-3 fields are present,
+# and the --profile-bin door can dump a raw CoreProfile blob per SOP. Source
+# set is identical to sop_gate_test (sopdev), only the SETFLAGS change.
+SOP_GATE_PROFILE_SRCS := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS)
+$(eval $(call LINK_SET,profilepy,$(SOP_GATE_PROFILE_TEST_TARGET),$(call setobj,profilepy,$(SOP_GATE_PROFILE_SRCS))))
 
 $(CORE_PROFILE_TEST_TARGET): tests/core_profile_test.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_CORE_PROFILE $< -o $@
