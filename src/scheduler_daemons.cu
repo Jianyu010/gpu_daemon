@@ -1859,49 +1859,87 @@ __device__ void ReleaseIssueClaims(
     }
 }
 
+// Issue #122: clearing a ScoreBoard costs
+//   MAX_PIPELINE_STAGES x (MAX_COMPLETION_ROW_GROUPS + MAX_COMPLETION_COL_GROUPS
+//                          + MAX_JOBS_PER_STAGE/32) = 16 x 384 = 6144 atomic stores.
+// Run by thread 0 alone that was >90% of the JobIssuer PreIssue phase (28% of a
+// full-attention SOP's capture window, 83% of a single-tile final_norm). Every
+// store is independent, so the whole issuer CTA clears the board.
+//
+// COLLECTIVE: every thread of the JobIssuer CTA must reach this call — it
+// contains a __syncthreads().
 __device__ void InitScoreboard(
     ScoreBoard* sb, int32_t epoch_id, DataBlock* input, DataBlock* output,
     const StageDirective* stages, uint32_t n_stages,
     const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
-    const uint32_t* stage_tile_cols, uint32_t n_jobs_total)
+    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t)
 {
-    sb->epoch_id = epoch_id;
-    sb->in_use.store(1, cuda::memory_order_release);
-    sb->input = input;
-    sb->output = output;
-    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
-    sb->input_blocks[0] = input;
-    sb->n_input_blocks = 1u;
-    for (uint32_t i = 0; i < MAX_DEVICES; i++) {
-        sb->recv_blocks[i] = nullptr;
-        sb->recv_refs[i] = BlockRef{};
+    // All three bitmap extents are powers of two, so the flat index splits into
+    // shift/mask rather than an integer division per store.
+    constexpr uint32_t kTileWords = ((uint32_t)MAX_JOBS_PER_STAGE + 31u) / 32u;
+    constexpr uint32_t kRowSlots  = (uint32_t)MAX_PIPELINE_STAGES *
+                                    (uint32_t)MAX_COMPLETION_ROW_GROUPS;
+    constexpr uint32_t kColSlots  = (uint32_t)MAX_PIPELINE_STAGES *
+                                    (uint32_t)MAX_COMPLETION_COL_GROUPS;
+    constexpr uint32_t kDoneSlots = (uint32_t)MAX_PIPELINE_STAGES * kTileWords;
+
+    if (t.linear_id == 0) {
+        sb->epoch_id = epoch_id;
+        sb->input = input;
+        sb->output = output;
+        for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
+        sb->input_blocks[0] = input;
+        sb->n_input_blocks = 1u;
+        for (uint32_t i = 0; i < MAX_DEVICES; i++) {
+            sb->recv_blocks[i] = nullptr;
+            sb->recv_refs[i] = BlockRef{};
+        }
+        sb->n_recv = 0u;
+        sb->current_stage = 0u;
+        sb->n_stages = n_stages;
+        sb->waiting_list.capacity = JOBQUEUE_CAPACITY;
+        sb->waiting_list.head.store(0u, cuda::memory_order_release);
+        sb->waiting_list.tail.store(0u, cuda::memory_order_release);
+        sb->waiting_list.count.store(0u, cuda::memory_order_release);
+        sb->n_jobs_expected.store(n_jobs_total, cuda::memory_order_release);
+        sb->n_jobs_published.store(0u, cuda::memory_order_release);
+        sb->n_jobs_finished.store(0u, cuda::memory_order_release);
+        sb->worker_base_ind = 0u;
     }
-    sb->n_recv = 0u;
-    sb->current_stage = 0u;
-    sb->n_stages = n_stages;
-    sb->waiting_list.capacity = JOBQUEUE_CAPACITY;
-    sb->waiting_list.head.store(0u, cuda::memory_order_release);
-    sb->waiting_list.tail.store(0u, cuda::memory_order_release);
-    sb->waiting_list.count.store(0u, cuda::memory_order_release);
-    sb->n_jobs_expected.store(n_jobs_total, cuda::memory_order_release);
-    sb->n_jobs_published.store(0u, cuda::memory_order_release);
-    sb->n_jobs_finished.store(0u, cuda::memory_order_release);
-    sb->worker_base_ind = 0u;
-    for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
-        sb->stage_snapshot[stage] = (stage < n_stages) ? stages[stage] : StageDirective{};
+
+    // Per-stage scalars: 16 slots, one thread each.
+    for (uint32_t stage = t.linear_id; stage < MAX_PIPELINE_STAGES; stage += t.stride) {
+        sb->stage_snapshot[stage]  = (stage < n_stages) ? stages[stage] : StageDirective{};
         sb->stage_tile_rows[stage] = (stage < n_stages) ? stage_tile_rows[stage] : 0u;
         sb->stage_tile_cols[stage] = (stage < n_stages) ? stage_tile_cols[stage] : 0u;
         sb->stage_jobs_expected[stage].store((stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
-        for (uint32_t row = 0; row < MAX_COMPLETION_ROW_GROUPS; row++) {
-            sb->stage_row_finished[stage][row].store(0u, cuda::memory_order_release);
-        }
-        for (uint32_t col = 0; col < MAX_COMPLETION_COL_GROUPS; col++) {
-            sb->stage_col_finished[stage][col].store(0u, cuda::memory_order_release);
-        }
-        for (uint32_t word = 0; word < (MAX_JOBS_PER_STAGE + 31) / 32; word++) {
-            sb->stage_tile_done[stage][word].store(0u, cuda::memory_order_release);
-        }
+    }
+
+    // Completion bitmaps: consecutive threads take consecutive words of one
+    // stage, so each class stays coalesced.
+    for (uint32_t i = t.linear_id; i < kRowSlots; i += t.stride) {
+        sb->stage_row_finished[i / MAX_COMPLETION_ROW_GROUPS]
+                              [i % MAX_COMPLETION_ROW_GROUPS]
+            .store(0u, cuda::memory_order_release);
+    }
+    for (uint32_t i = t.linear_id; i < kColSlots; i += t.stride) {
+        sb->stage_col_finished[i / MAX_COMPLETION_COL_GROUPS]
+                              [i % MAX_COMPLETION_COL_GROUPS]
+            .store(0u, cuda::memory_order_release);
+    }
+    for (uint32_t i = t.linear_id; i < kDoneSlots; i += t.stride) {
+        sb->stage_tile_done[i / kTileWords][i % kTileWords]
+            .store(0u, cuda::memory_order_release);
+    }
+
+    // in_use is the claim: publish it only once every field above is written, so
+    // the SBW can never scan a half-cleared board. (The serial version stamped it
+    // first, which left a window where in_use==1 still carried the last epoch's
+    // n_jobs_expected/finished.)
+    __syncthreads();
+    if (t.linear_id == 0) {
+        sb->in_use.store(1, cuda::memory_order_release);
     }
     __threadfence();
 }
@@ -2695,32 +2733,9 @@ __device__ void JobIssuer()
                             }
                             __threadfence_system();
                         }
-                        if (!b_exit) {
-                            InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
-                                           pipeline_snapshot.stages, n_pipeline_stages,
-                                           stage_n_tiles, stage_tile_rows_by_stage,
-                                           stage_tile_cols_by_stage, n_jobs_total);
-                        }
-                        if (frontier.program_path && !b_exit) {
-                            this_sb->worker_base_ind =
-                                worker_base_cursor % N_WORKERS_PER_DEVICE;
-                            worker_base_cursor =
-                                (this_sb->worker_base_ind + 1u) % N_WORKERS_PER_DEVICE;
-                        }
-                        if (frontier.program_path && !b_exit) {
-                            this_sb->n_input_blocks = (uint8_t)gather_n_inputs;
-                            for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
-                                this_sb->input_blocks[i] =
-                                    (i < gather_n_inputs) ? gather_inputs[i] : nullptr;
-                            }
-                            this_sb->n_recv = fanout_n_outputs;
-                            for (uint32_t i = 0; i < MAX_DEVICES; i++) {
-                                this_sb->recv_blocks[i] =
-                                    (i < fanout_n_outputs) ? fanout_outputs[i] : nullptr;
-                                this_sb->recv_refs[i] =
-                                    (i < fanout_n_outputs) ? fanout_refs[i] : BlockRef{};
-                            }
-                        }
+                        // Issue #122: InitScoreboard and the ScoreBoard tail writes
+                        // moved out of this thread-0 region — the reset is now a
+                        // CTA-collective, so it runs past the __syncthreads() below.
                     }
                 }
             }
@@ -2731,6 +2746,37 @@ __device__ void JobIssuer()
         if (b_exit) {
             continue;
         }
+
+        // Issue #122: 6144 independent atomic stores. On thread 0 alone this was
+        // >90% of PreIssue; the whole issuer CTA clears the board here. Collective —
+        // b_exit is __shared__, so every thread reaches this call or none does.
+        InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
+                       pipeline_snapshot.stages, n_pipeline_stages,
+                       stage_n_tiles, stage_tile_rows_by_stage,
+                       stage_tile_cols_by_stage, n_jobs_total, t);
+
+        if (t.linear_id == 0 && frontier.program_path) {
+            // Overwrites the InitScoreboard defaults, so it has to follow it.
+            this_sb->worker_base_ind = worker_base_cursor % N_WORKERS_PER_DEVICE;
+            worker_base_cursor =
+                (this_sb->worker_base_ind + 1u) % N_WORKERS_PER_DEVICE;
+            this_sb->n_input_blocks = (uint8_t)gather_n_inputs;
+            for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
+                this_sb->input_blocks[i] =
+                    (i < gather_n_inputs) ? gather_inputs[i] : nullptr;
+            }
+            this_sb->n_recv = fanout_n_outputs;
+            for (uint32_t i = 0; i < MAX_DEVICES; i++) {
+                this_sb->recv_blocks[i] =
+                    (i < fanout_n_outputs) ? fanout_outputs[i] : nullptr;
+                this_sb->recv_refs[i] =
+                    (i < fanout_n_outputs) ? fanout_refs[i] : BlockRef{};
+            }
+        }
+        // Workers read input_blocks/recv_blocks as soon as the stamp loop below
+        // publishes a job, and the stamp loop runs on every thread — order the
+        // thread-0 tail ahead of it.
+        __syncthreads();
 
         if (t.linear_id == 0) {
             d_config.ds->status.store(D_ISSUING_JOBS, cuda::memory_order_release);

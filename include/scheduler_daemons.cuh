@@ -46,10 +46,12 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb);
 __device__ bool check_all_zero(volatile uint32_t* active_workers, int n);
 __device__ bool CheckJobDone(ScoreBoard* sb);
 __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to);
+// COLLECTIVE over the JobIssuer CTA (issue #122): the 6144-store scoreboard reset
+// is spread across the block, so every thread must reach this call.
 __device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, DataBlock* input,
     DataBlock* output, const StageDirective* stages, uint32_t n_stages,
     const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
-    const uint32_t* stage_tile_cols, uint32_t n_jobs_total);
+    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t);
 
 // Device-state helpers — all device state accessed via d_config
 __device__ ScoreBoard* FetchScoreBoard();
