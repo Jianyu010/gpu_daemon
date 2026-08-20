@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
@@ -54,6 +55,9 @@
 #include "tapid/pipeline.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
+#ifdef TAPID_TEST_CORE_PROFILE
+#include "core_profile.cuh"
+#endif
 
 // Developer SOP id headers. One line per TU under tests/qwen27b_sops/.
 #include "models/qwen27b_contract.cuh"
@@ -315,6 +319,12 @@ static constexpr float    kMlpWg     = 0.0625f;
 static constexpr float    kMlpWu     = -0.03125f;
 static constexpr float    kMlpWd     = 0.0625f;
 
+// final_norm SOP: 1-stage RmsNorm over the production hidden width. The SOP
+// uses WeightRole::GdnNormScale at layer 0 and a [1, kHidden] scale vector.
+static constexpr uint32_t kFnRows    = 8u;
+static constexpr float    kFnEps     = 1.0e-6f;
+static constexpr float    kFnScale   = 1.0f;
+
 static const std::vector<SopCase>& AllCases()
 {
     // Function-local static: the lambdas below run at first call, never at static
@@ -484,6 +494,41 @@ static const std::vector<SopCase>& AllCases()
             },
             []() { return BuildFaDenseWeights(); },
         },
+
+        SopCase{
+            "final_norm",
+            "model-wide final RMSNorm (1-stage, full hidden width)",
+            {qwen27b::node::FinalNorm},
+            kFnRows, qwen27b::kHidden,
+            /*expert_hint=*/1u, /*tol=*/1e-4,
+            /*setup=*/nullptr,
+            UniformInput(TEST_INPUT_VALUE),
+            [](const SopCase& c, const std::vector<float>&, std::vector<float>& want) {
+                const double v = (double)TEST_INPUT_VALUE;
+                const double norm = v / std::sqrt(v * v + (double)kFnEps) * (double)kFnScale;
+                std::fill(want.begin(), want.begin() + (size_t)c.rows * c.cols, (float)norm);
+            },
+            []() {
+                auto b = std::make_shared<DenseBundle>();
+                b->values.resize(1u);
+                b->tensors.resize(1u);
+                b->values[0].assign((size_t)qwen27b::kHidden, kFnScale);
+                auto& t = b->tensors[0];
+                t.data = b->values[0].data();
+                t.binding.ref.layer_idx = 0u;
+                t.binding.ref.role = WeightRole::GdnNormScale;
+                t.binding.ref.expert_id = WEIGHT_EXPERT_NONE;
+                TensorDesc& td = t.binding.desc;
+                td.dtype = DType::F32;
+                td.shape.rank = 2u;
+                td.shape.dim[0] = 1u;
+                td.shape.dim[1] = qwen27b::kHidden;
+                td.stride.dim[0] = qwen27b::kHidden;
+                td.stride.dim[1] = 1u;
+                td.nbytes = (uint64_t)b->values[0].size() * sizeof(float);
+                return b;
+            },
+        },
     };
     return kCases;
 }
@@ -597,6 +642,7 @@ static bool RunCase(HostScheduler& s, const SopCase& c, int gpu0, uint64_t req_i
 int main(int argc, char** argv)
 {
     std::vector<std::string> selected;
+    std::string profile_bin_path;
     int gpu_ids[MAX_DEVICES];
     int gi = 0;
 
@@ -607,6 +653,10 @@ int main(int argc, char** argv)
                 std::printf("%-12s %s\n", c.name, c.blurb);
             }
             return 0;
+        }
+        if (arg == "--profile-bin" && a + 1 < argc) {
+            profile_bin_path = argv[++a];
+            continue;
         }
         // A bare integer is a GPU id; anything else is a case selector.
         if (!arg.empty() && arg.find_first_not_of("0123456789") == std::string::npos) {
@@ -641,6 +691,12 @@ int main(int argc, char** argv)
     scheduler.LaunchAll();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
+#ifdef TAPID_TEST_CORE_PROFILE
+    if (!profile_bin_path.empty()) {
+        scheduler.ResetAgentCoreProfile(gpu_ids[0], CoreProfileMode::SampledEvents);
+    }
+#endif
+
     uint64_t req_id = 0x5090'0000ull;
     for (const SopCase& c : AllCases()) {
         if (!selected.empty()) {
@@ -650,6 +706,23 @@ int main(int argc, char** argv)
         }
         report(c.name, c.blurb, RunCase(scheduler, c, gpu_ids[0], req_id++));
     }
+
+#ifdef TAPID_TEST_CORE_PROFILE
+    if (!profile_bin_path.empty()) {
+        CoreProfile snapshot{};
+        scheduler.ReadAgentCoreProfile(gpu_ids[0], snapshot);
+        std::ofstream out(profile_bin_path, std::ios::binary | std::ios::trunc);
+        if (out) {
+            out.write(reinterpret_cast<const char*>(&snapshot), sizeof(snapshot));
+            std::printf("  [profile] wrote %zu bytes to %s (schema v%u)\n",
+                        sizeof(snapshot), profile_bin_path.c_str(),
+                        (unsigned)snapshot.schema_version);
+        } else {
+            std::printf("  [profile] FAILED to open %s for write\n",
+                        profile_bin_path.c_str());
+        }
+    }
+#endif
 
     scheduler.Shutdown();
 
