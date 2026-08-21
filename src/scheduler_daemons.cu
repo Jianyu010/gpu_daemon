@@ -3440,10 +3440,11 @@ __device__ bool IsWaitingJobReady(ScoreBoard* sb, const Job& job)
 // Issue #136: all callers reach these helpers from the block-uniform
 // JobPromoter loop. The barriers are intentionally here, before the
 // barrier-free candidate scan, so a per-thread in_use/empty-list continue can
-// never strand a thread. Only the immutable WaitKey array and the current
-// counter plane live in SMEM; staging one plane at a time keeps the CTA under
-// the existing omni_entry static shared-memory budget while preserving the
-// coalesced snapshot shape.
+// never strand a thread. The immutable WaitKey array is snapshotted into the
+// WaitList's HBM scratch; only the current counter plane and occupancy window
+// live in SMEM. Staging one plane at a time keeps the CTA under the existing
+// omni_entry static shared-memory budget while preserving coalesced sidecar
+// traffic.
 __device__ void PrepareWaitListSnapshot(
     ScoreBoard* sb, ThreadLayout t, WaitListScanSnapshot* snapshot)
 {
@@ -3461,6 +3462,8 @@ __device__ void PrepareWaitListSnapshot(
         snapshot->owner = sb;
         snapshot->epoch_id = epoch_id;
         snapshot->tail = tail;
+        snapshot->keys = wl->snapshot_keys;
+        snapshot->counter = &wl->snapshot_counter;
     }
     __syncthreads();
 
@@ -3518,27 +3521,27 @@ __device__ void SnapshotWaitCounterPlane(
     }
     __syncthreads();
 
-    snapshot->counter.stage_tile_rows = sb->stage_tile_rows[stage];
-    snapshot->counter.stage_tile_cols = sb->stage_tile_cols[stage];
-    snapshot->counter.jobs_expected =
+    snapshot->counter->stage_tile_rows = sb->stage_tile_rows[stage];
+    snapshot->counter->stage_tile_cols = sb->stage_tile_cols[stage];
+    snapshot->counter->jobs_expected =
         sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire);
-    snapshot->counter.jobs_finished =
+    snapshot->counter->jobs_finished =
         sb->stage_jobs_finished[stage].load(cuda::memory_order_acquire);
 
     for (uint32_t i = t.linear_id; i < MAX_COMPLETION_ROW_GROUPS;
          i += t.stride) {
-        snapshot->counter.row_finished[i] =
+        snapshot->counter->row_finished[i] =
             sb->stage_row_finished[stage][i].load(cuda::memory_order_acquire);
     }
     for (uint32_t i = t.linear_id; i < MAX_COMPLETION_COL_GROUPS;
          i += t.stride) {
-        snapshot->counter.col_finished[i] =
+        snapshot->counter->col_finished[i] =
             sb->stage_col_finished[stage][i].load(cuda::memory_order_acquire);
     }
     constexpr uint32_t kTileWords =
         (static_cast<uint32_t>(MAX_JOBS_PER_STAGE) + 31u) / 32u;
     for (uint32_t i = t.linear_id; i < kTileWords; i += t.stride) {
-        snapshot->counter.tile_done[i] =
+        snapshot->counter->tile_done[i] =
             sb->stage_tile_done[stage][i].load(cuda::memory_order_acquire);
     }
     __syncthreads();

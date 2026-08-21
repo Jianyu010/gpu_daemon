@@ -79,12 +79,12 @@ git add src/scheduler_daemons.cu tests/waitlist_snapshot_contracts.cu tests/phas
 git commit -m "perf(issue136): prune waitlist scan with occupancy hints"
 ~~~
 
-### Task 5: Implement block-uniform shared snapshots
+### Task 5: Implement block-uniform snapshot windows
 
 **Files:** src/scheduler_daemons.cu lines 3460-3710; include/buffer_types.cuh; tests/waitlist_snapshot_contracts.cu; tests/phase5a_step2_source_contracts.sh
 
 - [ ] Add a red monotone-snapshot case: an old counter plane may defer, never falsely promote; a fresh next-round plane must promote.
-- [ ] Define shared snapshot storage for 1024 keys, 32 occupancy words, per-stage WaitCounterPlane, stage-valid/dependency metadata, epoch, tail, and valid flag.
+- [ ] Define the snapshot ABI for 1024 keys, 32 occupancy words, per-stage WaitCounterPlane, stage-valid/dependency metadata, epoch, tail, and valid flag. Keep the key/counter arrays in per-WaitList HBM scratch because the unified persistent `omni_entry` must retain its two-CTA resource envelope; keep the compact occupancy/mask window CTA-local.
 - [ ] Snapshot occupancy every round; on epoch/tail change copy all keys coalesced; after occupancy load refresh occupied 8-byte keys to close tail-reservation/reuse races; copy only counter planes named by active keys.
 - [ ] Refactor production and profile JobPromoter loops to shared this_sb/sb_active/nonempty/keep_running state. Every thread reaches every snapshot and post-promotion barrier; no barrier is reachable after a per-thread continue.
 - [ ] Reject an epoch-mismatched hint; retain the live CAS/Job/IsWaitingJobReady authority.
@@ -115,4 +115,3 @@ git commit -m "perf(issue136): snapshot waitlist keys and completion planes"
 - [ ] Report medians, spread, absolute/percentage deltas, rel_rms/rel_max, and the significance decision. Treat improvement as significant only when paired median beats observed spread without correctness drift.
 - [ ] Run candidate 1024-token bench only if 4/32/64 shows a significant improvement; otherwise record explicit omission.
 - [ ] Before claiming completion, rerun every claimed verification command, read exit codes/final summaries, run git diff --check and git status, then update the results report with facts versus inference.
-

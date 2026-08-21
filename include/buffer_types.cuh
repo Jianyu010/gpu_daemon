@@ -1063,6 +1063,11 @@ struct JobWaitingList {
     cuda::atomic<uint32_t, cuda::thread_scope_device> tail{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};
     WaitKey keys[JOBQUEUE_CAPACITY];
+    // JobPromoter's immutable-key snapshot is HBM-resident so the persistent
+    // omni_entry keeps its two-CTA-per-SM resource envelope. The block still
+    // snapshots the compact counter/occupancy window into SMEM each round.
+    WaitKey snapshot_keys[JOBQUEUE_CAPACITY];
+    WaitCounterPlane snapshot_counter{};
     cuda::atomic<uint32_t, cuda::thread_scope_device> occ[WAITLIST_OCCUPANCY_WORDS];
     cuda::atomic<uint32_t, cuda::thread_scope_device> direct_probe_fallbacks{0};
 };
@@ -1134,8 +1139,8 @@ static constexpr uint32_t WAITLIST_STAGE_MASK_WORDS =
     (static_cast<uint32_t>(MAX_PIPELINE_STAGES) + 31u) / 32u;
 
 struct WaitListScanSnapshot {
-    WaitKey keys[JOBQUEUE_CAPACITY];
-    WaitCounterPlane counter;
+    WaitKey* keys;
+    WaitCounterPlane* counter;
     uint32_t occ[WAITLIST_OCCUPANCY_WORDS];
     uint32_t valid_stages[WAITLIST_STAGE_MASK_WORDS];
     uint8_t dependency;
@@ -1162,9 +1167,10 @@ __host__ __device__ inline bool ReadyFromWaitListSnapshot(
     if (key.stage_idx == 0u) return true;
     const uint32_t prev_stage = static_cast<uint32_t>(key.stage_idx) - 1u;
     if (prev_stage != snapshot.counter_stage ||
-        !WaitListSnapshotStageValid(snapshot, prev_stage)) return false;
+        !WaitListSnapshotStageValid(snapshot, prev_stage) ||
+        snapshot.counter == nullptr) return false;
     return ReadyFromSnapshot(
-        snapshot.counter,
+        *snapshot.counter,
         static_cast<StageDependency>(snapshot.dependency),
         key.dep_tile, key.dep_row, key.dep_col);
 }

@@ -48,13 +48,15 @@ sequence. Thread 0 publishes the current ScoreBoard pointer and active/non-empty
 all 256 threads reach each barrier. This is required because the snapshot lives in shared
 memory and the old production path could diverge per thread on `in_use`.
 
-The shared snapshot contains the 1024 WaitKeys, the 32-word occupancy bitmap, a counter plane
-for each pipeline stage, and a stage-valid mask. On an epoch change or tail change, the key
-array is copied coalesced. On every round, the occupancy bitmap is loaded coalesced and the
-keys for currently occupied slots are refreshed from the 8-byte sidecar. The latter closes
-the publication/reuse race caused by the existing tail reservation occurring before the Job
-and key stores, while remaining far cheaper than reading 128-byte Jobs for all candidates.
-Only stages named by occupied WaitKeys are copied into counter planes for each round.
+The logical snapshot contains the 1024 WaitKeys, the 32-word occupancy bitmap, a counter plane
+for each pipeline stage, and a stage-valid mask. The existing `omni_entry` is a unified
+persistent worker/daemon launch whose FFN dynamic shared-memory reservation leaves only a
+small static window if two CTAs are to remain resident on L20X. Therefore the immutable key
+array and staged counter plane use per-WaitList HBM scratch, while the occupancy bitmap,
+stage mask, and snapshot metadata remain CTA-local. Copies are still coalesced and the scan
+never reads a 128-byte Job until after the sidecar filters pass. On an epoch change or tail
+change, the key array is refreshed; the tail-indexed direct enqueue makes that range exact.
+Only stages named by occupied WaitKeys are copied into the counter scratch each round.
 
 The scan order is:
 
@@ -68,6 +70,12 @@ The scan order is:
 
 An epoch mismatch makes the hint unusable for that round. Completion counters are only used
 as stale-low pruning hints; any stale or reused key is rejected by the live check.
+
+The HBM scratch is a deliberate resource constraint of the current persistent launch, not a
+change to the correctness model: the sidecars remain hints, and live `ready` CAS, Job, and
+dependency checks remain authoritative. On gpu_node the resulting `omni_entry` resource
+footprint is 23,680 B static plus the existing 24,576 B dynamic reservation, allowing the
+96-SM L20X to keep the existing persistent worker topology.
 
 ## Tests
 
