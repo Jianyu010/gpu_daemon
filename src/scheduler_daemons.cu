@@ -3500,11 +3500,29 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
         // slots_scanned is initialized once by thread 0 to wl->capacity. The
         // strided loop visits every slot exactly once whenever the list is live.
 #endif
+        if (!WaitListIsOccupied(wl, slot)) {
+            continue;
+        }
         if (wl->slots[slot].ready.load(cuda::memory_order_acquire) != 1u) {
             continue;
         }
+        uint32_t expected = 1u;
+        if (!wl->slots[slot].ready.compare_exchange_strong(
+                expected, 2u, cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (profile_on) {
+                atomicAdd(reinterpret_cast<unsigned long long*>(
+                              &profile_shared->cas_failures), 1ull);
+            }
+#endif
+            continue;
+        }
+
         Job job = wl->slots[slot].job;
         if (!IsWaitingJobReady(sb, job)) {
+            // The sidecars are hints only. A reused slot or stale counter snapshot
+            // must never turn into a false promotion.
+            wl->slots[slot].ready.store(1u, cuda::memory_order_release);
             continue;
         }
 #ifdef TAPID_TEST_CORE_PROFILE
@@ -3525,17 +3543,6 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
             }
         }
 #endif
-        uint32_t expected = 1u;
-        if (!wl->slots[slot].ready.compare_exchange_strong(
-                expected, 2u, cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) {
-                atomicAdd(reinterpret_cast<unsigned long long*>(
-                              &profile_shared->cas_failures), 1ull);
-            }
-#endif
-            continue;
-        }
 
         uint32_t target = WorkerQueueTarget(job);
         // Short retry limit: if pq[target] is transiently full, back off and
@@ -3561,6 +3568,9 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
         if (enqueued) {
             const uint32_t old_count = wl->count.fetch_sub(
                 1u, cuda::memory_order_release);
+            // Clear the hint while the slot is still claimed. A producer may
+            // reuse it immediately after ready becomes zero.
+            WaitListClearOccupied(wl, slot);
             wl->slots[slot].ready.store(0u, cuda::memory_order_release);
 #ifdef TAPID_TEST_CORE_PROFILE
             if (profile_on) {
