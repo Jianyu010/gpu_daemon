@@ -56,8 +56,9 @@ struct RequesterCooldownState {
 };
 // Must be called by ALL threads in the block — condition leaves use __syncthreads()
 // internally (via HotSpotIdentifier). Calling from inside if(thread_0) will deadlock.
-__device__ void ExpertShareCondition(const RequesterCooldownState& st);
-__device__ void ConditionDispatch(ConditionType ct, const RequesterCooldownState& st);
+// Both return "this pass saw activity" for the #134 idle-poll backoff.
+__device__ bool ExpertShareCondition(const RequesterCooldownState& st);
+__device__ bool ConditionDispatch(ConditionType ct, const RequesterCooldownState& st);
 
 // Build a CoordRequest for the hottest expert (identified by HotSpotIdentifier).
 // Writes fields into the queue slot directly; does not return by value (atomic member).
