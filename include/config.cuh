@@ -48,6 +48,9 @@ static const size_t COL_DIM_PER_THREAD   = 8;
 // --- Buffer / Queue ---
 static const size_t N_MAX_SWAP_EXPERT = 8;
 static const size_t JOBQUEUE_CAPACITY = 1024;  // per-worker queue depth
+static constexpr uint32_t WAITLIST_OCCUPANCY_WORDS =
+    (static_cast<uint32_t>(JOBQUEUE_CAPACITY) + 31u) / 32u;
+static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // Issue #122: raised from 128 to 1024. The JobWaitingList (per-scoreboard)
 // shares this capacity. GDN's 7-stage SOP produces 1+129+129+129+129+48+40
 // = 605 stage-1+ tiles per step, all of which the JobIssuer stamps into the

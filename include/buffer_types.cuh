@@ -982,6 +982,60 @@ __host__ __device__ inline float* JobOutF32(const Job* j)
     return static_cast<float*>(j->output);
 }
 
+struct WaitKey {
+    uint16_t dep_tile;
+    uint16_t dep_col;
+    uint8_t  dep_row;
+    uint8_t  stage_idx;
+    uint16_t reserved;
+
+    __host__ __device__ static WaitKey FromJob(const Job& job)
+    {
+        WaitKey key{};
+        key.dep_tile = job.dependency_tile;
+        key.dep_col = job.dependency_col;
+        key.dep_row = static_cast<uint8_t>(job.dependency_row);
+        key.stage_idx = job.stage_idx;
+        return key;
+    }
+};
+static_assert(sizeof(WaitKey) == 8u, "WaitKey must remain an 8-byte dependency sidecar");
+
+struct WaitCounterPlane {
+    uint32_t stage_tile_rows;
+    uint32_t stage_tile_cols;
+    uint32_t jobs_expected;
+    uint32_t jobs_finished;
+    uint32_t row_finished[MAX_COMPLETION_ROW_GROUPS];
+    uint32_t col_finished[MAX_COMPLETION_COL_GROUPS];
+    uint32_t tile_done[(MAX_JOBS_PER_STAGE + 31) / 32];
+};
+static_assert(sizeof(WaitCounterPlane) == 1552u,
+              "WaitCounterPlane must mirror the bounded readiness footprint");
+
+__host__ __device__ inline bool ReadyFromSnapshot(
+    const WaitCounterPlane& plane, StageDependency dep,
+    uint32_t tile, uint32_t row, uint32_t col)
+{
+    switch (dep) {
+        case StageDependency::TileLocal:
+            if (tile >= MAX_JOBS_PER_STAGE) return false;
+            return (plane.tile_done[tile / 32u] & (1u << (tile % 32u))) != 0u;
+        case StageDependency::RowStripe:
+            if (row >= MAX_COMPLETION_ROW_GROUPS) return false;
+            return plane.row_finished[row] >= plane.stage_tile_cols;
+        case StageDependency::CrossStripe:
+            if (row >= MAX_COMPLETION_ROW_GROUPS || col >= MAX_COMPLETION_COL_GROUPS) {
+                return false;
+            }
+            return plane.row_finished[row] >= plane.stage_tile_cols &&
+                   plane.col_finished[col] >= plane.stage_tile_rows;
+        case StageDependency::FullBarrier:
+        default:
+            return plane.jobs_finished >= plane.jobs_expected;
+    }
+}
+
 struct Slot {
     Job job;
     cuda::atomic<uint32_t, cuda::thread_scope_device> ready{0};
@@ -998,8 +1052,81 @@ struct JobQueue {
 // Phase 3C G4: WaitingList parks stage-1+ jobs per ScoreBoard until their
 // StageDependency is satisfied; PromotionQueue is the per-worker SPSC ring
 // that ScoreBoardWatcher pushes ready jobs into (drained first by workers).
-// Both share JobQueue layout so the same head/tail/count primitives apply.
-using JobWaitingList = JobQueue;
+// WaitingList has the same slot/cursor prefix as JobQueue, plus sidecars that are
+// only consumed by JobPromoter. Per-worker rings remain the smaller JobQueue type.
+struct JobWaitingList {
+    Slot slots[JOBQUEUE_CAPACITY];
+    uint32_t capacity;
+    cuda::atomic<uint32_t, cuda::thread_scope_device> head{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> tail{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};
+    WaitKey keys[JOBQUEUE_CAPACITY];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> occ[WAITLIST_OCCUPANCY_WORDS];
+    cuda::atomic<uint32_t, cuda::thread_scope_device> direct_probe_fallbacks{0};
+};
+
+__device__ inline bool WaitListIsOccupied(const JobWaitingList* list, uint32_t slot)
+{
+    const uint32_t word = slot / 32u;
+    const uint32_t mask = 1u << (slot % 32u);
+    return (list->occ[word].load(cuda::memory_order_acquire) & mask) != 0u;
+}
+
+__device__ inline void WaitListSetOccupied(JobWaitingList* list, uint32_t slot)
+{
+    list->occ[slot / 32u].fetch_or(
+        1u << (slot % 32u), cuda::memory_order_release);
+}
+
+__device__ inline void WaitListClearOccupied(JobWaitingList* list, uint32_t slot)
+{
+    list->occ[slot / 32u].fetch_and(
+        ~(1u << (slot % 32u)), cuda::memory_order_release);
+}
+
+__device__ inline bool TryClaimWaitListSlot(
+    JobWaitingList* list, uint32_t ticket, uint32_t* slot_out,
+    uint32_t* failed_probes_out)
+{
+    if (failed_probes_out != nullptr) *failed_probes_out = 0u;
+    const uint32_t capacity = list->capacity;
+    if (capacity == 0u) return false;
+    const uint32_t start = ticket % capacity;
+    const uint32_t bounded = capacity < WAITLIST_DIRECT_PROBE_LIMIT
+        ? capacity : WAITLIST_DIRECT_PROBE_LIMIT;
+    for (uint32_t offset = 0u; offset < bounded; offset++) {
+        const uint32_t slot = (start + offset) % capacity;
+        uint32_t expected = 0u;
+        if (list->slots[slot].ready.compare_exchange_strong(
+                expected, 2u, cuda::memory_order_acq_rel,
+                cuda::memory_order_acquire)) {
+            *slot_out = slot;
+            return true;
+        }
+        if (failed_probes_out != nullptr) ++*failed_probes_out;
+    }
+    if (capacity <= WAITLIST_DIRECT_PROBE_LIMIT) return false;
+
+    list->direct_probe_fallbacks.fetch_add(1u, cuda::memory_order_relaxed);
+    for (uint32_t offset = 0u; offset < capacity; offset++) {
+        const uint32_t slot = (start + offset) % capacity;
+        uint32_t expected = 0u;
+        if (list->slots[slot].ready.compare_exchange_strong(
+                expected, 2u, cuda::memory_order_acq_rel,
+                cuda::memory_order_acquire)) {
+            *slot_out = slot;
+            return true;
+        }
+        if (failed_probes_out != nullptr) ++*failed_probes_out;
+    }
+    return false;
+}
+
+__device__ inline bool TryClaimWaitListSlot(
+    JobWaitingList* list, uint32_t ticket, uint32_t* slot_out)
+{
+    return TryClaimWaitListSlot(list, ticket, slot_out, nullptr);
+}
 using PromotionQueue = JobQueue;
 
 struct ScoreBoard {

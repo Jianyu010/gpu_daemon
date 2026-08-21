@@ -381,20 +381,21 @@ __device__ bool try_enqueue_waiting(
         const uint64_t slot_scan_start = profile_on ? TapidGlobalClockNs() : 0u;
 #endif
 
-        uint32_t start = wl->tail.fetch_add(1u, cuda::memory_order_acq_rel);
-        for (uint32_t offset = 0; offset < wl->capacity; offset++) {
-            uint32_t slot = (start + offset) % wl->capacity;
-            uint32_t expected = 0u;
-            if (wl->slots[slot].ready.compare_exchange_strong(
-                    expected, 2u, cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+        const uint32_t ticket = wl->tail.fetch_add(1u, cuda::memory_order_acq_rel);
+        uint32_t slot = 0u;
+        uint32_t failed_probes = 0u;
+        if (TryClaimWaitListSlot(wl, ticket, &slot, &failed_probes)) {
                 wl->slots[slot].job = j;
+                wl->keys[slot] = WaitKey::FromJob(j);
                 __threadfence();
                 const uint32_t old_count = wl->count.fetch_add(
                     1u, cuda::memory_order_release);
                 sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
                 wl->slots[slot].ready.store(1u, cuda::memory_order_release);
+                WaitListSetOccupied(wl, slot);
 #ifdef TAPID_TEST_CORE_PROFILE
                 if (profile_on) {
+                    profile_probe->slot_contention_retries += failed_probes;
                     profile_probe->published++;
                     profile_probe->slot_contention_ns +=
                         TapidGlobalClockNs() - slot_scan_start;
@@ -410,13 +411,10 @@ __device__ bool try_enqueue_waiting(
                 }
 #endif
                 return true;
-            }
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) profile_probe->slot_contention_retries++;
-#endif
         }
 #ifdef TAPID_TEST_CORE_PROFILE
         if (profile_on) {
+            profile_probe->slot_contention_retries += failed_probes;
             profile_probe->slot_contention_ns += TapidGlobalClockNs() - slot_scan_start;
         }
 #endif
@@ -1901,6 +1899,8 @@ __device__ void InitScoreboard(
         sb->waiting_list.head.store(0u, cuda::memory_order_release);
         sb->waiting_list.tail.store(0u, cuda::memory_order_release);
         sb->waiting_list.count.store(0u, cuda::memory_order_release);
+        sb->waiting_list.direct_probe_fallbacks.store(
+            0u, cuda::memory_order_release);
         sb->n_jobs_expected.store(n_jobs_total, cuda::memory_order_release);
         sb->n_jobs_published.store(0u, cuda::memory_order_release);
         sb->n_jobs_finished.store(0u, cuda::memory_order_release);
@@ -1914,6 +1914,11 @@ __device__ void InitScoreboard(
         sb->stage_tile_cols[stage] = (stage < n_stages) ? stage_tile_cols[stage] : 0u;
         sb->stage_jobs_expected[stage].store((stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
+    }
+
+    for (uint32_t word = t.linear_id; word < WAITLIST_OCCUPANCY_WORDS;
+         word += t.stride) {
+        sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
     }
 
     // Completion bitmaps: consecutive threads take consecutive words of one
@@ -3271,6 +3276,10 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     sb->waiting_list.head.store(0u, cuda::memory_order_release);
     sb->waiting_list.tail.store(0u, cuda::memory_order_release);
     sb->waiting_list.count.store(0u, cuda::memory_order_release);
+    sb->waiting_list.direct_probe_fallbacks.store(0u, cuda::memory_order_release);
+    for (uint32_t word = 0u; word < WAITLIST_OCCUPANCY_WORDS; word++) {
+        sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
+    }
     for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
         sb->stage_jobs_expected[stage].store(0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
@@ -3298,6 +3307,13 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
     sb->n_jobs_published.store(0u, cuda::memory_order_release);
     sb->current_stage = 0u;
     sb->n_stages = 0u;
+    sb->waiting_list.head.store(0u, cuda::memory_order_release);
+    sb->waiting_list.tail.store(0u, cuda::memory_order_release);
+    sb->waiting_list.count.store(0u, cuda::memory_order_release);
+    sb->waiting_list.direct_probe_fallbacks.store(0u, cuda::memory_order_release);
+    for (uint32_t word = 0u; word < WAITLIST_OCCUPANCY_WORDS; word++) {
+        sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
+    }
     sb->input = nullptr;
     sb->output = nullptr;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
