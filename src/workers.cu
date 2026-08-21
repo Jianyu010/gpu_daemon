@@ -153,86 +153,123 @@ __device__ bool ShouldRun()
     return d_config.stop_flag->load(cuda::memory_order_acquire) == 0;
 }
 
-__device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
-{
-	uint32_t head, tail;
-    uint32_t n_retry = 0;
-    while (ShouldRun() && n_retry <= retry_limit) {
-        head = jq->head.load(cuda::memory_order_relaxed);
-        tail = jq->tail.load(cuda::memory_order_acquire);
-        if (head >= tail) {
-            n_retry++;
-            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-            continue;
-        }
-        uint32_t slot = head % jq->capacity;
-
-        Slot &temp = jq->slots[slot];
-        __threadfence();
-
-        if (jq->head.compare_exchange_strong(head, head + 1,
-            cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
-            while (ShouldRun() && temp.ready.load(cuda::memory_order_acquire) == 0) {
-                __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
-            }
-            if (!ShouldRun()) return false;
-            j = temp.job;
-            jq->count.fetch_sub(1u, cuda::memory_order_release);
-            temp.ready.store(0u, cuda::memory_order_release);
-            __threadfence();
-            return true;
-        }
-        n_retry++;
-    }
-    return false;
-}
-
-__device__ bool try_dequeue_once(
-    JobQueue* jq, Job& j
+// Issue #130: per-claim-slot metadata that rides beside the batched Job in SMEM.
+// Each entry is an independent, self-owning work unit — it registers its OWN
+// scoreboard / swap-slot / function / weight-head. A batch may span several
+// ScoreBoards legally because every slot carries its own sb_p.
+struct WorkerBatchMeta {
+    ScoreBoard* sb_p;         // owning scoreboard for this slot (cross-SB batches legal)
+    uint32_t    swap_slot;    // JOB_WEIGHT_SWAP_NONE unless a swap weight was stamped
+    FuncType    func;         // cached dispatch key (mirrors s_jobs[k].func_type)
+    void*       expert_head;  // weight head resolved from wt[0], or nullptr
+    bool        valid;        // false => filtered at claim (n_wt>0 but no weight); skipped
 #ifdef TAPID_TEST_CORE_PROFILE
-    , CoreQueueKind profile_queue_kind, uint32_t profile_worker_id
+    bool     s_from_promotion;  // queue kind, for dequeue accounting
+    uint64_t s_dequeue_ns;
+    uint64_t s_body_start_ns;
+    uint64_t s_body_end_ns;
+#endif
+};
+
+// Issue #130: consumer-side batch claim. Counts a contiguous ready prefix of up
+// to `max_n` jobs in [head, tail), advances head by that count in ONE CAS, copies
+// the claimed Jobs + per-slot metadata into the SMEM cache, then returns the
+// slots to the producer (M4 ready=0) and decrements the queue count (M5).
+// Returns the number claimed (0 <= n <= max_n). Statistical, never contractual:
+// a trailing 1-job and a full batch walk the exact same path.
+//
+// Memory ordering (design §5): M1 acquire on ready makes the producer's full
+// Job visible (A1/A2/A3); M2 advances head; M3 copies into SMEM BEFORE M4 — a
+// claimed-but-not-yet-cleared slot keeps ready==1 so the producer (which only
+// reuses a slot once ready==0) never overwrites a Job still being drained.
+__device__ uint32_t batch_claim(
+    JobQueue* jq, Job* cache_jobs, WorkerBatchMeta* cache_meta, uint32_t max_n
+#ifdef TAPID_TEST_CORE_PROFILE
+    , bool from_promotion, uint32_t worker_id
 #endif
 )
 {
-    uint32_t head = jq->head.load(cuda::memory_order_relaxed);
-    uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
-    if (head >= tail) {
-        return false;
-    }
+    const uint32_t head = jq->head.load(cuda::memory_order_relaxed);
+    const uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
+    if (head >= tail) return 0u;
 
-    uint32_t slot = head % jq->capacity;
-    Slot &temp = jq->slots[slot];
-    if (temp.ready.load(cuda::memory_order_acquire) == 0) {
-        return false;
-    }
-
-    if (jq->head.compare_exchange_strong(head, head + 1,
-        cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
-        while (ShouldRun() && temp.ready.load(cuda::memory_order_acquire) == 0) {
-            __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
+    // M1: count the contiguous ready prefix within [head, tail), capped at max_n.
+    uint32_t avail = tail - head;
+    if (avail > max_n) avail = max_n;
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < avail; i++) {
+        const uint32_t slot = (head + i) % jq->capacity;
+        if (jq->slots[slot].ready.load(cuda::memory_order_acquire) == 0u) {
+            break;  // contiguous ready prefix ends
         }
-        if (!ShouldRun()) return false;
-        j = temp.job;
-        const uint32_t old_count = jq->count.fetch_sub(
-            1u, cuda::memory_order_release);
-        temp.ready.store(0u, cuda::memory_order_release);
-        __threadfence();
+        n++;
+    }
+    if (n == 0u) return 0u;
+
+    // M2: claim the whole prefix with a single head advance. head is owned by the
+    // sole consumer thread (W0), so the CAS never contends and always succeeds.
+    uint32_t expected = head;
+    if (!jq->head.compare_exchange_strong(expected, head + n,
+        cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+        return 0u;  // defensive only; single-consumer head ownership makes this unreachable
+    }
+
+    // M3: copy the claimed Jobs + metadata into SMEM. The M1 acquire already
+    // established the Job's visibility, so no extra fence is needed between slots.
+    for (uint32_t k = 0u; k < n; k++) {
+        const uint32_t slot = (head + k) % jq->capacity;
+        const Slot& src = jq->slots[slot];
+        cache_jobs[k]             = src.job;
+        cache_meta[k].sb_p        = src.job.sb;
+        cache_meta[k].swap_slot   = src.job.weight_swap_slot;
+        cache_meta[k].func        = src.job.func_type;
+        cache_meta[k].expert_head =
+            (src.job.n_wt > 0u)
+                ? const_cast<void*>(static_cast<const void*>(src.job.wt[0]))
+                : nullptr;
+        // Filter an empty expert_head at claim time (design §8). The job is dropped
+        // (valid=false), but the loop still iterates over every claimed slot, so
+        // block-uniformity (#127) holds.
+        cache_meta[k].valid =
+            !(src.job.n_wt > 0u && cache_meta[k].expert_head == nullptr);
 #ifdef TAPID_TEST_CORE_PROFILE
-        if (old_count == 1u && CoreProfileCaptureActive(d_config.core_profile) &&
-            d_config.core_profile->mode.load(cuda::memory_order_relaxed) ==
-                (uint32_t)CoreProfileMode::SampledEvents) {
-            CoreEmitEvent(
-                d_config.core_profile,
-                profile_queue_kind == CoreQueueKind::JobQueue
-                    ? CoreProfileEventType::JobQueueBecameEmpty
-                    : CoreProfileEventType::PromotionQueueBecameEmpty,
-                TapidGlobalClockNs(), 0u, profile_worker_id,
-                (uint16_t)j.stage_idx);
+        cache_meta[k].s_from_promotion = from_promotion;
+        cache_meta[k].s_dequeue_ns     = 0u;
+        if (cache_meta[k].valid) {
+            cache_meta[k].s_dequeue_ns =
+                CoreWorkerOnDequeue(worker_id, cache_jobs[k], from_promotion);
         }
 #endif
-        return true;
     }
-    return false;
+
+    // The M3 copies must be visible before ready is cleared, else the producer
+    // could overwrite a Job we are still draining (design §5 M4-after-M3 discipline).
+    __threadfence();
+
+    // M5 then M4: decrement the queue-level count once for the batch and return
+    // every claimed slot to the producer immediately (not "when the batch runs").
+    const uint32_t old_count = jq->count.fetch_sub(n, cuda::memory_order_release);
+    for (uint32_t k = 0u; k < n; k++) {
+        const uint32_t slot = (head + k) % jq->capacity;
+        jq->slots[slot].ready.store(0u, cuda::memory_order_release);
+    }
+    __threadfence();
+
+#ifdef TAPID_TEST_CORE_PROFILE
+    // BecameEmpty is detected by the ACTUAL count after the batch subtraction
+    // (old_count == n), not by a pre-decrement boundary — a batch must not skip
+    // the old_count==1 BecameEmpty event for a trailing single-job drain.
+    if (old_count == n &&
+        CoreProfileCaptureActive(d_config.core_profile) &&
+        d_config.core_profile->mode.load(cuda::memory_order_relaxed) ==
+            (uint32_t)CoreProfileMode::SampledEvents) {
+        CoreEmitEvent(d_config.core_profile,
+            from_promotion ? CoreProfileEventType::PromotionQueueBecameEmpty
+                           : CoreProfileEventType::JobQueueBecameEmpty,
+            TapidGlobalClockNs(), 0u, worker_id, (uint16_t)cache_jobs[0].stage_idx);
+    }
+#endif
+    return n;
 }
 
 __device__ void MarkJobFinished(const Job& job)
@@ -257,53 +294,49 @@ __device__ void MarkJobFinished(const Job& job)
 
 // Step 4: semantic expert lookup left the worker — JobIssuer resolves weights
 // via ResolveExpertWeightById (src/scheduler_daemons.cu) and stamps Job.wt[].
+// Issue #130: worker consumption is batched (batch_claim) but execution remains
+// one Job per full-CTA co-op — the batch only amortizes the dequeue round-trips;
+// every Job is dispatched and accounted exactly like the single-Job path.
 __device__ void PersistentCore(uint32_t worker_id)
 {
     (*d_config.wsb)[worker_id].status.store(W_INITIALIZED, cuda::memory_order_release);
     const ThreadLayout t = LinearThreadLayout();
-    __shared__ Job s_j;
-    __shared__ bool s_dequeued;
-    // Untyped: the wrapper carries a weight ADDRESS, it does not read weights (#71).
-    __shared__ void* expert_head;
-    __shared__ uint32_t s_swap_slot;
+    // Issue #130 SMEM batch cache: K sizes it (config.cuh). Only thread 0 writes
+    // it at claim time; the whole CTA reads it after a __syncthreads broadcast, so
+    // it flows between barriers without contention. Independent of the GEMM sA/sB
+    // static shared, so occupancy is unchanged (≈18.5KB total < 48KB static cap).
+    __shared__ Job s_jobs[WORKER_BATCH_K];
+    __shared__ WorkerBatchMeta s_meta[WORKER_BATCH_K];
+    __shared__ uint32_t s_batch_n;
 #ifdef TAPID_TEST_CORE_PROFILE
-    __shared__ bool s_from_promotion;
-    __shared__ uint64_t s_dequeue_ns;
-    __shared__ uint64_t s_body_start_ns;
-    __shared__ uint64_t s_body_end_ns;
     uint32_t profile_idle_poll = 0u;
 #endif
 
     while (ShouldRun()) {
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
-            s_dequeued = false;
+            // G4 asymmetric drain: PromotionQueue gets priority and drains in bulk
+            // (K_pq = WORKER_BATCH_K). Only when pq was empty do we claim a single
+            // stage-0 job (K_jq = WORKER_BATCH_K_JQ). After every batch — a jq batch
+            // included — the loop returns here and re-checks pq, so a promoted job is
+            // held by at most one stage-0 job, preserving the priority bound the old
+            // single-claim path had (issue #130 review feedback).
+            uint32_t n = batch_claim(
+                d_config.pq[worker_id], s_jobs, s_meta, WORKER_BATCH_K
 #ifdef TAPID_TEST_CORE_PROFILE
-            s_from_promotion = false;
+                , true, worker_id
 #endif
-            // Asymmetric drain (G4): PromotionQueue gets priority. Check pq first
-            // every outer-loop iteration; jq only runs when pq was empty. Outer
-            // loop returns here before the next jq pop, so promoted jobs drain
-            // to completion before stage-0 work advances.
-            if (try_dequeue_once(
-                    d_config.pq[worker_id], s_j
+                );
+            if (n == 0u) {
+                n = batch_claim(
+                    d_config.jq[worker_id], s_jobs, s_meta, WORKER_BATCH_K_JQ
 #ifdef TAPID_TEST_CORE_PROFILE
-                    , CoreQueueKind::PromotionQueue, worker_id
-#endif
-                    )) {
-                s_dequeued = true;
-#ifdef TAPID_TEST_CORE_PROFILE
-                s_from_promotion = true;
-#endif
-            } else {
-                s_dequeued = try_dequeue_once(
-                    d_config.jq[worker_id], s_j
-#ifdef TAPID_TEST_CORE_PROFILE
-                    , CoreQueueKind::JobQueue, worker_id
+                    , false, worker_id
 #endif
                     );
             }
-            if (!s_dequeued) {
+            s_batch_n = n;
+            if (n == 0u) {
 #ifdef TAPID_TEST_CORE_PROFILE
                 // Preserve a cheap runtime-Off control while still noticing a
                 // newly armed capture within a bounded number of idle polls.
@@ -311,81 +344,105 @@ __device__ void PersistentCore(uint32_t worker_id)
                     CoreWorkerObserveIdle(worker_id);
                 }
 #endif
+                // Vacuum (both queues empty) is the ONLY case that sleeps. Batch
+                // reclaim on the next wake; the SMEM cache is a per-wake scratch.
                 __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             }
-            if (s_dequeued) {
-#ifdef TAPID_TEST_CORE_PROFILE
-                s_dequeue_ns = CoreWorkerOnDequeue(
-                    worker_id, s_j, s_from_promotion);
-#endif
-                // Step 4: operands are pre-stamped by JobIssuer/JobDecoder. The
-                // worker wrapper materializes TileCtx and invokes bodies; it never
-                // performs semantic expert-map lookup.
-                expert_head = (s_j.n_wt > 0u)
-                                  ? const_cast<void*>(static_cast<const void*>(s_j.wt[0]))
-                                  : nullptr;
-                s_swap_slot = s_j.weight_swap_slot;
-                if (s_j.n_wt > 0u && expert_head == nullptr) {
-                    printf("[gpu%u worker%u] WorkerOP weight not available for func %u\n",
-                        d_config.self_device_id, worker_id, (uint32_t)s_j.func_type);
-                    s_dequeued = false;
-                }
-            }
         }
 
-        __syncthreads();
-        if (!s_dequeued) continue;
+        __syncthreads();  // broadcast s_batch_n / s_jobs / s_meta
+        if (s_batch_n == 0u) continue;
 
+        // wsb is batch-scoped (design §6): W_JOB_FETCHED once at batch start,
+        // W_JOB_DONE once at batch end, heartbeat per individual Job.
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_JOB_FETCHED, cuda::memory_order_release);
-            s_j.sb->active_workers[worker_id] = 1;
-            __threadfence();
-#ifdef TAPID_TEST_CORE_PROFILE
-            s_body_start_ns = CoreWorkerOnDispatch(worker_id, s_j, s_dequeue_ns);
-#endif
-        }
-        bool job_done = WorkerDispatch(s_j.func_type, &s_j, expert_head, t);
-        const bool all_job_done = __syncthreads_and(job_done);
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (t.linear_id == 0) {
-            s_body_end_ns = CoreWorkerOnBodyComplete(
-                worker_id, s_j, s_body_start_ns);
-        }
-#endif
-        if (!all_job_done) {
-            if (t.linear_id == 0) {
-                (*d_config.wsb)[worker_id].status.store(W_ERROR, cuda::memory_order_release);
-                (*d_config.wsb)[worker_id].return_code.store(W_FAILED_TO_FINISH_A_JOB, cuda::memory_order_release);
-                s_j.sb->active_workers[worker_id] = 0;
-            }
-            return;
         }
         __syncthreads();
-        if (t.linear_id == 0) {
-            // Step 4.5 (#30): a WriteRemote job's payload/sidecar stores went to PEER
-            // memory. Make them system-visible BEFORE completion accounting, so the SBW's
-            // acquire of n_jobs_finished + its own system fence orders the remote B_READY
-            // flip after every routed row has landed.
-            // 5a substrate pull-forward (2026-07-07): a LocalScatter job's per-key stores
-            // went to a LOCAL slab at per-key offsets (the regroup). Same store+fence
-            // discipline as FencedPeerStore — system-fence before completion so the
-            // scattered rows are visible before the SBW B_READY flip (a later remote
-            // reader via P2P, or a local next stage, sees a consistent scatter).
-            if (s_j.out_mode == OutMode::WriteRemote ||
-                s_j.out_mode == OutMode::LocalScatter) {
-                __threadfence_system();
-            }
-            (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
-            s_j.sb->active_workers[worker_id] = 0;
-            MarkJobFinished(s_j);
-            (*d_config.wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
-            if (s_swap_slot != JOB_WEIGHT_SWAP_NONE) {
-                d_config.local_sem->slots[s_swap_slot].n_act_job
-                    .fetch_sub(1u, cuda::memory_order_release);
-            }
+
+        // Execute the claimed Jobs one-by-one, each exactly like a single Job
+        // (whole CTA co-op), with a full barrier between Jobs and at the batch
+        // edges so the loop is block-uniform (#127). No new thread-level
+        // parallelism is introduced — the 89 workers are already the parallel unit.
+        for (uint32_t k = 0u; k < s_batch_n; k++) {
+            if (t.linear_id == 0) {
+                if (s_meta[k].valid) {
+                    // active_workers is set per-Job at dispatch time (not per-batch),
+                    // so a batch spanning N ScoreBoards cannot cross-pollute done.
+                    s_meta[k].sb_p->active_workers[worker_id] = 1;
+                    __threadfence();
 #ifdef TAPID_TEST_CORE_PROFILE
-            CoreWorkerOnRetirement(worker_id, s_j, s_body_end_ns);
+                    s_meta[k].s_body_start_ns = CoreWorkerOnDispatch(
+                        worker_id, s_jobs[k], s_meta[k].s_dequeue_ns);
 #endif
+                }
+            }
+            __syncthreads();  // barrier before the body (block-uniform, #127)
+
+            bool job_done;
+            if (s_meta[k].valid) {
+                job_done = WorkerDispatch(
+                    s_jobs[k].func_type, &s_jobs[k], s_meta[k].expert_head, t);
+            } else {
+                // Filtered empty-expert_head job (claimed but dropped): no-op so the
+                // whole CTA stays uniform.
+                job_done = true;
+            }
+            const bool all_job_done = __syncthreads_and(job_done);
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (t.linear_id == 0) {
+                s_meta[k].s_body_end_ns = CoreWorkerOnBodyComplete(
+                    worker_id, s_jobs[k], s_meta[k].s_body_start_ns);
+            }
+#endif
+            if (!all_job_done) {
+                // Fatal (design §9): terminate the WHOLE batch immediately. The
+                // dropped/misbehaving Job's active is cleared here; the batch-tail
+                // Jobs after k were never started (ready already cleared + count
+                // already decremented) and are simply abandoned — fatal means global
+                // power-down, no reverse accounting, no drain.
+                if (t.linear_id == 0) {
+                    (*d_config.wsb)[worker_id].status.store(W_ERROR, cuda::memory_order_release);
+                    (*d_config.wsb)[worker_id].return_code.store(W_FAILED_TO_FINISH_A_JOB, cuda::memory_order_release);
+                    if (s_meta[k].valid) s_meta[k].sb_p->active_workers[worker_id] = 0;
+                }
+                return;
+            }
+            __syncthreads();
+
+            if (t.linear_id == 0 && s_meta[k].valid) {
+                // Step 4.5 (#30): a WriteRemote job's payload/sidecar stores went to PEER
+                // memory. Make them system-visible BEFORE completion accounting, so the SBW's
+                // acquire of n_jobs_finished + its own system fence orders the remote B_READY
+                // flip after every routed row has landed.
+                // 5a substrate pull-forward (2026-07-07): a LocalScatter job's per-key stores
+                // went to a LOCAL slab at per-key offsets (the regroup). Same store+fence
+                // discipline as FencedPeerStore — system-fence before completion so the
+                // scattered rows are visible before the SBW B_READY flip (a later remote
+                // reader via P2P, or a local next stage, sees a consistent scatter).
+                if (s_jobs[k].out_mode == OutMode::WriteRemote ||
+                    s_jobs[k].out_mode == OutMode::LocalScatter) {
+                    __threadfence_system();
+                }
+                // Per-Job accounting, exactly like the single-Job path: MarkJobFinished,
+                // heartbeat, and the swap-slot n_act_job decrement all happen now, per
+                // Job, independently owned by s_meta[k].sb_p. SBW advances per Job and
+                // never waits for a batch tail.
+                MarkJobFinished(s_jobs[k]);
+                (*d_config.wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
+                if (s_meta[k].swap_slot != JOB_WEIGHT_SWAP_NONE) {
+                    d_config.local_sem->slots[s_meta[k].swap_slot].n_act_job
+                        .fetch_sub(1u, cuda::memory_order_release);
+                }
+#ifdef TAPID_TEST_CORE_PROFILE
+                CoreWorkerOnRetirement(worker_id, s_jobs[k], s_meta[k].s_body_end_ns);
+#endif
+            }
+            __syncthreads();  // barrier between k and k+1 (#127)
+        }
+
+        if (t.linear_id == 0) {
+            (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
         }
         __syncthreads();
     }

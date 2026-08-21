@@ -17,13 +17,9 @@
 #include "core_profile.cuh"
 #include "func_registry.cuh"
 
-__device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit);
-#ifdef TAPID_TEST_CORE_PROFILE
-__device__ bool try_dequeue_once(JobQueue* jq, Job& j,
-    CoreQueueKind profile_queue_kind, uint32_t profile_worker_id);
-#else
-__device__ bool try_dequeue_once(JobQueue* jq, Job& j);
-#endif
+// Issue #130: worker consumption is batched. batch_claim and its WorkerBatchMeta
+// are file-local to workers.cu (nothing outside workers.cu consumes a queue), so
+// only PersistentCore's entry point is exported here.
 
 // worker_id is supplied by omni_entry after subtracting N_DAEMON_BLOCKS (=8, local to device_agent.cu).
 __device__ void PersistentCore(uint32_t worker_id);
