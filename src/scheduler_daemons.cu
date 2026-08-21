@@ -3464,19 +3464,23 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
 // concurrent promotes to the same per-worker pq are handled by the CAS in
 // enqueue_to_ring (only one wins per slot, losers retry on the next slot).
 #ifdef TAPID_TEST_CORE_PROFILE
-__device__ void PromoteReadyWaitingJobs(
+__device__ uint32_t PromoteReadyWaitingJobs(
     ScoreBoard* sb, ThreadLayout t, CorePromotionProbe* profile_shared)
 #else
-__device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
+// Returns the number of jobs THIS THREAD promoted (#134): the idle-poll backoff needs to
+// know whether the round did any work, and in the barrier-free production loop that
+// signal is necessarily per-thread.
+__device__ uint32_t PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
 #endif
 {
+    uint32_t promoted = 0u;
 #ifdef TAPID_TEST_CORE_PROFILE
     const bool profile_on = CoreProfileCaptureActive(d_config.core_profile);
 #endif
     JobWaitingList* wl = &sb->waiting_list;
     if (sb->in_use.load(cuda::memory_order_acquire) == 0 ||
         wl->count.load(cuda::memory_order_acquire) == 0) {
-        return;
+        return promoted;
     }
 
     for (uint32_t slot = t.linear_id; slot < wl->capacity; slot += t.stride) {
@@ -3543,6 +3547,7 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
             job, PQ_ENQUEUE_RETRY, d_config.pq[target]);
 #endif
         if (enqueued) {
+            promoted++;
             const uint32_t old_count = wl->count.fetch_sub(
                 1u, cuda::memory_order_release);
             wl->slots[slot].ready.store(0u, cuda::memory_order_release);
@@ -3573,6 +3578,7 @@ __device__ void PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
 #endif
         }
     }
+    return promoted;
 }
 
 // Issue #122 RFC §4 (renamed from JobHandlingDaemon to JobPromoter to align
@@ -3621,7 +3627,16 @@ __device__ void JobPromoter()
     if (t.linear_id == 0) keep_running = ShouldRun();
     __syncthreads();
 
+    // #134: this build is already block-uniform, so the idle signal can be too -- a
+    // __shared__ counter costs nothing beside the barriers the probe already forces.
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
+    __shared__ uint32_t s_round_promoted;
+
     while (keep_running) {
+        if (t.linear_id == 0) s_round_promoted = 0u;
+        __syncthreads();
         for (size_t i = 0; i < d_config.sb_size; i++) {
             if (t.linear_id == 0) {
                 this_sb = d_config.sb[i];
@@ -3644,7 +3659,9 @@ __device__ void JobPromoter()
             __syncthreads();
 
             if (sb_active) {
-                PromoteReadyWaitingJobs(this_sb, t, &profile_promotion_shared);
+                const uint32_t n = PromoteReadyWaitingJobs(
+                    this_sb, t, &profile_promotion_shared);
+                if (n != 0u) atomicAdd(&s_round_promoted, n);
             }
 
             __syncthreads();
@@ -3682,39 +3699,55 @@ __device__ void JobPromoter()
                 }
             }
         }
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, s_round_promoted == 0u, backoff_base_ns,
+                         backoff_max_ns, NANOSLEEP_POLL_GROWTH);
         if (t.linear_id == 0) keep_running = ShouldRun();
         __syncthreads();
     }
 }
 #else
-// Production build: #125's loop, unchanged. No probe, so no barriers, so the
+// Production build: #125's loop, still barrier-free. No probe, so no barriers, so the
 // per-thread `in_use` read and `continue` stay safe.
 //
-// Issue #130: this daemon deliberately does NOT take the worker-side idle-poll backoff.
-// The backoff decision has to be block-uniform -- all 256 threads share the strided scan,
-// so a per-thread delay would let one thread that happens to own no ready slots sleep
-// through rounds in which ITS slots became ready, adding unbounded promotion latency on a
-// subset of the WaitList. Making it uniform needs a __shared__ flag and a __syncthreads()
-// pair, which forces the block-uniform loop condition described above -- the exact
-// structure #127 measured at ~15% of end-to-end prefill.
+// #134: the idle-poll backoff state here is deliberately PER-THREAD, and stays so.
 //
-// It is also the wrong lever here. JobPromoter is ONE CTA against N_WORKERS_PER_DEVICE
-// pollers, so it is not where the poll traffic lives; its cost is transactions per scan
+// The 256 threads share a strided WaitList scan, so a thread that happens to own no ready
+// slots polls more slowly than its peers -- including on rounds where ITS slots became
+// ready. Making the decision block-uniform would need a __shared__ flag and a
+// __syncthreads() pair, which forces the block-uniform loop condition the profile build
+// above uses -- the exact structure #127 measured at ~15% of end-to-end prefill.
+//
+// The per-thread version is safe only because the ceiling SATURATES at 1 ms. A lagging
+// thread falls at most one ceiling-length behind per round, so worst-case added promotion
+// latency is bounded at ~1 ms x 129 steps rather than growing without limit. No job is
+// lost and no thread stops scanning; only its cadence relaxes. If the ceiling is ever
+// raised, revisit this -- the bound is the whole argument.
+//
+// Note this is not where the poll TRAFFIC lives either: JobPromoter is one CTA against
+// N_WORKERS_PER_DEVICE pollers. Its cost is transactions per scan
 // (PromoteReadyWaitingJobs sweeps all JOBQUEUE_CAPACITY slots, each `ready` load landing
 // in its own 32 B sector at Slot stride). The empty-WaitList case is already short-circuited
-// by the wl->count guard. Fixing the nonempty-but-nothing-ready case is an occupancy-bitmap
+// by the wl->count guard; fixing the nonempty-but-nothing-ready case is an occupancy-bitmap
 // plus counter-snapshot change, not a sleep-length change.
 __device__ void JobPromoter()
 {
     const ThreadLayout t = LinearThreadLayout();
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
     while (ShouldRun()) {
+        uint32_t round_promoted = 0u;
         for (size_t i = 0; i < d_config.sb_size; i++) {
             ScoreBoard* sb = d_config.sb[i];
             if (sb->in_use.load(cuda::memory_order_acquire) == 0) continue;
-            PromoteReadyWaitingJobs(sb, t);
+            round_promoted += PromoteReadyWaitingJobs(sb, t);
         }
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, round_promoted == 0u, backoff_base_ns,
+                         backoff_max_ns, NANOSLEEP_POLL_GROWTH);
     }
 }
 #endif
@@ -3722,6 +3755,13 @@ __device__ void JobPromoter()
 __device__ void ScoreBoardWatcher()
 {
     const ThreadLayout t = LinearThreadLayout();
+    // #134: SBW already ends every round with __syncthreads() before its sleep, so a
+    // block-uniform idle signal is free here. "Active" = at least one scoreboard was
+    // found complete and cleaned this round.
+    __shared__ bool s_round_cleaned;
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
     __shared__ bool do_cleaning;
     __shared__ ScoreBoard* this_sb;
     __shared__ bool cleaning_program_path;
@@ -3759,6 +3799,8 @@ __device__ void ScoreBoardWatcher()
     __syncthreads();
 
     while (ShouldRun()) {
+        if (t.linear_id == 0) s_round_cleaned = false;   // #134 per-round idle signal
+        __syncthreads();
 #ifdef TAPID_TEST_CORE_PROFILE
         if (t.linear_id == 0) profile_round_active_workers = 0u;
 #endif
@@ -3815,6 +3857,7 @@ __device__ void ScoreBoardWatcher()
                     }
                 }
                 do_cleaning = CheckJobDoneWithDebug(this_sb);
+                if (do_cleaning) s_round_cleaned = true;
 #ifdef TAPID_TEST_CORE_PROFILE
                 if (CoreProfileCaptureActive(d_config.core_profile)) {
                     const uint64_t now = TapidGlobalClockNs();
@@ -4144,6 +4187,9 @@ __device__ void ScoreBoardWatcher()
         }
 #endif
         __syncthreads();
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, !s_round_cleaned, backoff_base_ns,
+                         backoff_max_ns, NANOSLEEP_POLL_GROWTH);
     }
 }

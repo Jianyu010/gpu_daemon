@@ -8,7 +8,8 @@
 //   A3. Payload/builder ABI — sizeof(Step)==12, SetProgramPayload<=CMD_PAYLOAD_BYTES (compile-time),
 //       PipelineBuilder::build() round-trips a hand-constructed payload.
 //   A4. Seqlock odd/even logic — the writer/reader version protocol (host simulation).
-//   A5. Idle-poll backoff arithmetic (issue #130) — PollBackoffNext ramp/clamp/disable/overflow.
+//   A5. Idle-poll backoff arithmetic (issues #130, #134) — PollBackoffNext ramp to the 1 ms
+//       ceiling, saturation at it, clamp, the disable control, and uint32 multiply overflow.
 //       Lives here because Gate A is the repo's host-only home for __host__ __device__
 //       scheduler-substrate helpers; the policy is pure arithmetic and needs no GPU.
 //
@@ -252,21 +253,34 @@ static void test_poll_backoff() {
     const uint32_t cap  = NANOSLEEP_POLL_MAX_NS;     // 262144
     const uint32_t g    = NANOSLEEP_POLL_GROWTH;     // 4
 
-    // ramp: base -> base*g -> base*g*g ...
+    // ramp: base -> base*g -> base*g*g ... until it saturates at the ceiling.
     uint32_t d = base;
+    int steps = 0;
     bool ramp_ok = true;
-    for (int i = 0; i < 6; i++) {
-        const uint32_t want = (base << (2 * (i + 1)));   // g == 4
+    while (d < cap && steps < 64) {
+        const uint32_t prev = d;
         d = PollBackoffNext(d, base, cap, g);
+        steps++;
+        const uint32_t want = (prev * g > cap) ? cap : prev * g;
         if (d != want) { ramp_ok = false; break; }
     }
-    report("A5 backoff ramp 64->256->...->262144 in 6 empty polls", ramp_ok && d == cap);
+    report("A5 backoff ramps 64 ns -> 1 ms in 7 idle rounds",
+           ramp_ok && d == cap && steps == 7);
 
-    // clamp: at the ceiling it stays at the ceiling, and a value just under it does not
-    // overshoot.
-    const bool clamp_ok = PollBackoffNext(cap, base, cap, g) == cap &&
-                          PollBackoffNext(cap / 2u, base, cap, g) == cap;
-    report("A5 backoff clamps at max_ns", clamp_ok);
+    // SATURATION is the #134 requirement: at the ceiling every further idle round returns
+    // the ceiling, forever. A ceiling that kept growing (or wrapped) would break the
+    // bounded-latency argument JobPromoter's per-thread backoff rests on.
+    bool sat_ok = true;
+    uint32_t sd = cap;
+    for (int i = 0; i < 32; i++) {
+        sd = PollBackoffNext(sd, base, cap, g);
+        if (sd != cap) { sat_ok = false; break; }
+    }
+    report("A5 backoff SATURATES at 1 ms over 32 further idle rounds", sat_ok);
+
+    // a value just under the ceiling clamps up to it rather than overshooting
+    report("A5 backoff clamps a sub-ceiling step up to max_ns",
+           PollBackoffNext(cap / 2u, base, cap, g) == cap);
 
     // disable: ceiling at or below the base delay pins every step at base.
     const bool disable_ok = PollBackoffNext(base, base, base, g) == base &&

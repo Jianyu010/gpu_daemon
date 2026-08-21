@@ -256,7 +256,14 @@ __device__ void HostCommandDecoder()
 {
     const ThreadLayout t = LinearThreadLayout();
 
+    __shared__ bool s_round_active;      // #134: any command decoded this round
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
+
     while (ShouldRun()) {
+        if (t.linear_id == 0) s_round_active = false;
+        __syncthreads();
         if (t.linear_id == 0 && d_config.hcq != nullptr &&
             (d_config.pipeline != nullptr || d_config.program != nullptr)) {
             for (uint32_t i = 0; i < CMD_QUEUE_DEPTH; i++) {
@@ -268,10 +275,14 @@ __device__ void HostCommandDecoder()
                 cmd.result = result;
                 __threadfence_system();
                 cmd.ready.store(2u, cuda::memory_order_release);
+                s_round_active = true;
             }
         }
         __syncthreads();
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, !s_round_active, backoff_base_ns, backoff_max_ns,
+                         NANOSLEEP_POLL_GROWTH);
     }
 }
 
@@ -1062,7 +1073,10 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
 // ExpertShare condition leaf: detect a scoreboard hotspot (all-thread; HotSpotIdentifier syncs),
 // then thread-0 advances the batch-completion counter and applies Guards A/B/C before posting.
 // Moved verbatim from the old CoordRequester loop body — no logic change.
-__device__ void ExpertShareCondition(const RequesterCooldownState& st)
+// Returns whether this pass saw anything worth staying at the tight poll cadence for
+// (#134). Test builds always report active: the coord probes driven from here must keep
+// their current cadence, so a TAPID_TEST_COORD binary behaves exactly as before.
+__device__ bool ExpertShareCondition(const RequesterCooldownState& st)
 {
     bool hotspot = HotSpotIdentifier(st.s_hot_expert);
     const ThreadLayout t = LinearThreadLayout();
@@ -1144,22 +1158,29 @@ __device__ void ExpertShareCondition(const RequesterCooldownState& st)
         }
     }
     __syncthreads();
+#ifdef TAPID_TEST_COORD
+    return true;
+#else
+    return hotspot;
+#endif
 }
 
 // Registry-shaped requester-condition dispatch. The ExpertHotspot leaf still owns its
 // all-thread shared-memory protocol; other conditions may route through g_coord_triggers.
-__device__ void ConditionDispatch(ConditionType ct, const RequesterCooldownState& st)
+__device__ bool ConditionDispatch(ConditionType ct, const RequesterCooldownState& st)
 {
     if (ct == ConditionType::ExpertHotspot) {
-        ExpertShareCondition(st);
-        return;
+        return ExpertShareCondition(st);
     }
     uint32_t idx = (uint32_t)ct;
     if (idx < MAX_CONDITION_TYPE && g_coord_trigger_available[idx] != 0u &&
         g_coord_triggers[idx].condition != nullptr) {
         CoordTriggerEvent ev{};
-        (void)g_coord_triggers[idx].condition((void*)&st, &ev);
+        // A registered trigger firing is activity; treat a registered-but-silent trigger
+        // as idle so a quiescent coordination plane can actually relax.
+        return g_coord_triggers[idx].condition((void*)&st, &ev);
     }
+    return false;
 }
 
 // Block 2: detects conditions and posts new coord requests. Owns the __shared__ cooldown state;
@@ -1191,9 +1212,15 @@ __device__ void CoordRequester()
         s_sb_was_in_use, &s_sb_completions, s_fulfilled_at, s_was_fulfilled, &s_hot_expert
     };
 
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
     while (ShouldRun()) {
-        ConditionDispatch(ConditionType::ExpertHotspot, st);
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        const bool active = ConditionDispatch(ConditionType::ExpertHotspot, st);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, !active, backoff_base_ns, backoff_max_ns,
+                         NANOSLEEP_POLL_GROWTH);
     }
 }
 
@@ -1211,7 +1238,14 @@ __device__ void CoordRequestTracker()
     if (t.linear_id == 0) s_audit_cursor = 0u;
     __syncthreads();
 
+    __shared__ bool s_round_active;      // #134 per-round idle signal
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
     while (ShouldRun()) {
+        if (t.linear_id == 0) s_round_active = false;
+        __syncthreads();
+
         if (t.linear_id == 0) {
             for (uint32_t i = 0; i < CR_QUEUE_CAPACITY; i++) { s_need[i] = 0u; s_done[i] = 0u; }
 
@@ -1242,13 +1276,17 @@ __device__ void CoordRequestTracker()
                 if (st == CR_EMPTY) continue;
                 bool in_progress = ProcessRequestSlot(i);
                 s_done[i] = 1u;
+                s_round_active = true;
                 if (in_progress) ReArmRequestForward(i);
             }
             s_audit_cursor = (s_audit_cursor + budget) % CR_QUEUE_CAPACITY;
         }
         __syncthreads();
 
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, !s_round_active, backoff_base_ns, backoff_max_ns,
+                         NANOSLEEP_POLL_GROWTH);
     }
 }
 
@@ -1264,7 +1302,14 @@ __device__ void CoordProvider()
 
     const ThreadLayout t = LinearThreadLayout();
 
+    __shared__ bool s_round_active;      // #134 per-round idle signal
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
     while (ShouldRun()) {
+        if (t.linear_id == 0) s_round_active = false;
+        __syncthreads();
+
 
         // SelfIdleChecker uses __syncthreads; all threads participate
         bool idle = SelfIdleChecker();
@@ -1275,11 +1320,15 @@ __device__ void CoordProvider()
 
             if (t.linear_id == 0) {
                 CoordGrantPoster(s_found_dev, s_found_slot, s_request_found);
+                if (s_request_found) s_round_active = true;
             }
         }
         __syncthreads();
 
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, !s_round_active, backoff_base_ns, backoff_max_ns,
+                         NANOSLEEP_POLL_GROWTH);
     }
 }
 
@@ -1883,7 +1932,14 @@ __device__ void CoordGrantTracker()
     }
     __syncthreads();
 
+    __shared__ bool s_round_active;      // #134 per-round idle signal
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
     while (ShouldRun()) {
+        if (t.linear_id == 0) s_round_active = false;
+        __syncthreads();
+
 
         if (t.linear_id == 0) {
             for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) { s_need[i] = 0u; s_done[i] = 0u; }
@@ -1903,6 +1959,7 @@ __device__ void CoordGrantTracker()
                 if (!s_need[i]) continue;
                 bool in_progress = ProcessGrantSlot(i, s_txn_phase, s_idle_iters, &s_direct_slot);
                 s_done[i] = 1u;
+                s_round_active = true;
                 if (in_progress) ReArmGrantForward(i);   // self-baton: stay in the fast lane
             }
 
@@ -1948,11 +2005,15 @@ __device__ void CoordGrantTracker()
             __syncthreads();
             if (t.linear_id == 0) {
                 CompleteDirectTransport(grant, req, grant.swap_slot_idx);
+                s_round_active = true;
             }
         }
         __syncthreads();
 
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, !s_round_active, backoff_base_ns, backoff_max_ns,
+                         NANOSLEEP_POLL_GROWTH);
     }
 }
 
