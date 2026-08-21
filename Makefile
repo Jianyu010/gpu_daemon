@@ -183,6 +183,10 @@ DATABLOCK_TEST_TARGET := $(BUILD_DIR)/datablock_test
 # docs/superpowers/specs/2026-08-17-sharded-waitlist-and-job-handling-daemon-design.md §5.
 WAITLIST_CONTENTION_BENCH_TARGET := $(BUILD_DIR)/waitlist_contention_bench
 
+# Issue #136 — WaitList sidecar/snapshot contract gate. Standalone so the ABI and
+# pure readiness helper can be checked without linking the persistent daemon.
+WAITLIST_SNAPSHOT_CONTRACTS_TARGET := $(BUILD_DIR)/waitlist_snapshot_contracts
+
 # Phase 5a Step 2 Pipeline gate. Gate A (host) runs on CPU; Gate B (device) needs a GPU.
 PIPELINE_TEST_TARGET := $(BUILD_DIR)/pipeline_test
 
@@ -242,7 +246,7 @@ PROFILE_PYSHIM_TARGET := $(BUILD_DIR)/libtapid_profile_py.so
 SOP_GATE_PROFILE_TEST_TARGET := $(BUILD_DIR)/sop_gate_profile_test
 CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts waitlist-contention-bench
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts waitlist-contention-bench waitlist-snapshot-contracts
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -264,6 +268,9 @@ movement-e2e-test: $(MOVEMENT_E2E_TARGET)
 waitlist-contention-bench: $(WAITLIST_CONTENTION_BENCH_TARGET)
 	@echo "Run with: ./$(WAITLIST_CONTENTION_BENCH_TARGET) [shard counts...]"
 	@echo "Default sweep: 1 2 4 8 16 32 64 100"
+
+waitlist-snapshot-contracts: $(WAITLIST_SNAPSHOT_CONTRACTS_TARGET)
+	@echo "Run with: ./$(WAITLIST_SNAPSHOT_CONTRACTS_TARGET)"
 
 sdk-test: $(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET) $(SDK_DROPIN_WORKEROP_TEST_TARGET) $(SDK_DROPIN_SOP_TEST_TARGET) $(SDK_DROPIN_COORD_TEST_TARGET) $(RUNTIME_API_TEST_TARGET)
 denseweight-gpu-test: $(DENSEWEIGHT_GPU_TEST_TARGET)
@@ -311,6 +318,10 @@ $(DATABLOCK_TEST_TARGET): tests/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
 # Standalone WaitList contention microbench — no daemon objects, no -D flags.
 # Build with: make waitlist-contention-bench ARCH=sm_89
 $(WAITLIST_CONTENTION_BENCH_TARGET): tests/waitlist_contention_bench.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
+
+# Standalone issue-136 WaitList sidecar/snapshot contract gate.
+$(WAITLIST_SNAPSHOT_CONTRACTS_TARGET): tests/waitlist_snapshot_contracts.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
 # Pipeline gate (Step 2). Gate A is host-only (validator/builder/unroll/ABI). Gate B runs the
