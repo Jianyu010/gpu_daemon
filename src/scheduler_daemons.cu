@@ -3690,6 +3690,21 @@ __device__ void JobPromoter()
 #else
 // Production build: #125's loop, unchanged. No probe, so no barriers, so the
 // per-thread `in_use` read and `continue` stay safe.
+//
+// Issue #130: this daemon deliberately does NOT take the worker-side idle-poll backoff.
+// The backoff decision has to be block-uniform -- all 256 threads share the strided scan,
+// so a per-thread delay would let one thread that happens to own no ready slots sleep
+// through rounds in which ITS slots became ready, adding unbounded promotion latency on a
+// subset of the WaitList. Making it uniform needs a __shared__ flag and a __syncthreads()
+// pair, which forces the block-uniform loop condition described above -- the exact
+// structure #127 measured at ~15% of end-to-end prefill.
+//
+// It is also the wrong lever here. JobPromoter is ONE CTA against N_WORKERS_PER_DEVICE
+// pollers, so it is not where the poll traffic lives; its cost is transactions per scan
+// (PromoteReadyWaitingJobs sweeps all JOBQUEUE_CAPACITY slots, each `ready` load landing
+// in its own 32 B sector at Slot stride). The empty-WaitList case is already short-circuited
+// by the wl->count guard. Fixing the nonempty-but-nothing-ready case is an occupancy-bitmap
+// plus counter-snapshot change, not a sleep-length change.
 __device__ void JobPromoter()
 {
     const ThreadLayout t = LinearThreadLayout();

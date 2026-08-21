@@ -8,6 +8,9 @@
 //   A3. Payload/builder ABI — sizeof(Step)==12, SetProgramPayload<=CMD_PAYLOAD_BYTES (compile-time),
 //       PipelineBuilder::build() round-trips a hand-constructed payload.
 //   A4. Seqlock odd/even logic — the writer/reader version protocol (host simulation).
+//   A5. Idle-poll backoff arithmetic (issue #130) — PollBackoffNext ramp/clamp/disable/overflow.
+//       Lives here because Gate A is the repo's host-only home for __host__ __device__
+//       scheduler-substrate helpers; the policy is pure arithmetic and needs no GPU.
 //
 // Gate B (device, needs MAX_DEVICES GPUs): B1 pc-stamp/advance/TERMINAL (MatSum oracle),
 // B2 meta-pool, B3 seqlock install/read, B4 Mode T/L + budget/ledger (issue-trace, not
@@ -29,6 +32,7 @@
 
 #include "config.cuh"
 #include "buffer_types.cuh"
+#include "auxiliary.cuh"        // PollBackoffNext (A5)
 #include "pipeline_validate.cuh"
 #include "tapid/pipeline.cuh"
 #ifdef TAPID_TEST_PIPELINE_TRACE
@@ -232,6 +236,56 @@ static void test_seqlock() {
     bool torn_rejected = (v1 != v2);
     report("A4 seqlock odd-during / even-after / torn-rejected",
            odd_during && even_after && torn_rejected);
+}
+
+// A5 — idle-poll backoff arithmetic (issue #130, auxiliary.cuh PollBackoffNext).
+//
+// The four properties the worker poll loop depends on:
+//   ramp     — consecutive empty polls multiply by NANOSLEEP_POLL_GROWTH
+//   clamp    — the ramp saturates at max_ns and never exceeds it
+//   disable  — max_ns <= base_ns pins the delay at base_ns (the A/B control)
+//   overflow — a multiply that wraps uint32 must clamp to max_ns, never to the small
+//              wrapped value; a silent wrap would turn a 256 us ceiling into a ~ns spin
+//              and quietly restore the traffic this change removes.
+static void test_poll_backoff() {
+    const uint32_t base = NANOSLEEP_POLL_DELAY_NS;   // 64
+    const uint32_t cap  = NANOSLEEP_POLL_MAX_NS;     // 262144
+    const uint32_t g    = NANOSLEEP_POLL_GROWTH;     // 4
+
+    // ramp: base -> base*g -> base*g*g ...
+    uint32_t d = base;
+    bool ramp_ok = true;
+    for (int i = 0; i < 6; i++) {
+        const uint32_t want = (base << (2 * (i + 1)));   // g == 4
+        d = PollBackoffNext(d, base, cap, g);
+        if (d != want) { ramp_ok = false; break; }
+    }
+    report("A5 backoff ramp 64->256->...->262144 in 6 empty polls", ramp_ok && d == cap);
+
+    // clamp: at the ceiling it stays at the ceiling, and a value just under it does not
+    // overshoot.
+    const bool clamp_ok = PollBackoffNext(cap, base, cap, g) == cap &&
+                          PollBackoffNext(cap / 2u, base, cap, g) == cap;
+    report("A5 backoff clamps at max_ns", clamp_ok);
+
+    // disable: ceiling at or below the base delay pins every step at base.
+    const bool disable_ok = PollBackoffNext(base, base, base, g) == base &&
+                            PollBackoffNext(cap,  base, base, g) == base &&
+                            PollBackoffNext(base, base, base / 2u, g) == base &&
+                            PollBackoffNext(base, base, cap, 1u) == base;
+    report("A5 backoff disabled when max_ns <= base_ns (A/B control)", disable_ok);
+
+    // overflow: current_ns * growth wraps uint32 — must yield max_ns, not the wrap.
+    const uint32_t huge = 0x40000000u;               // *4 wraps to 0
+    const bool overflow_ok =
+        PollBackoffNext(huge, base, 0xFFFFFFFFu, 4u) == 0xFFFFFFFFu &&
+        PollBackoffNext(0xC0000000u, base, 0xFFFFFFFFu, 4u) == 0xFFFFFFFFu;
+    report("A5 backoff multiply overflow clamps to max_ns", overflow_ok);
+
+    // below-base input (a stale or zeroed register) snaps back to base.
+    report("A5 backoff floors a sub-base delay at base_ns",
+           PollBackoffNext(0u, base, cap, g) == base &&
+           PollBackoffNext(base - 1u, base, cap, g) == base);
 }
 
 // ====================================================================
@@ -551,6 +605,7 @@ int main(int argc, char** argv) {
     test_unroll_delta();
     test_abi();
     test_seqlock();
+    test_poll_backoff();
 
     printf("-- Gate B (device) --\n");
     int ndev = 0;

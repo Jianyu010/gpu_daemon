@@ -274,6 +274,18 @@ __device__ void PersistentCore(uint32_t worker_id)
     uint32_t profile_idle_poll = 0u;
 #endif
 
+    // Issue #130 idle-poll backoff. Only thread 0 polls and sleeps, so this is a
+    // thread-0 register; the other threads carry a harmless copy.
+    //
+    // base/cap are cached rather than re-read per poll: they live in HBM-resident
+    // RuntimeConfig, and pulling two more words on every empty poll would add to the
+    // exact L2 traffic this change exists to remove. They are refreshed on the sleep
+    // path, which already costs at least base_ns -- so an UPDATE_CONFIG retune lands
+    // after at most one empty poll, which is all the tuning path needs.
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
+
     while (ShouldRun()) {
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
@@ -311,9 +323,16 @@ __device__ void PersistentCore(uint32_t worker_id)
                     CoreWorkerObserveIdle(worker_id);
                 }
 #endif
-                __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+                backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+                PollBackoffSleep(backoff, backoff_base_ns, backoff_max_ns,
+                                 NANOSLEEP_POLL_GROWTH);
             }
             if (s_dequeued) {
+                // Work is flowing again: drop straight back to the tight cadence. A
+                // ramp-down here would leave a worker sleeping through the burst that
+                // just woke it.
+                PollBackoffReset(backoff, backoff_base_ns);
 #ifdef TAPID_TEST_CORE_PROFILE
                 s_dequeue_ns = CoreWorkerOnDequeue(
                     worker_id, s_j, s_from_promotion);

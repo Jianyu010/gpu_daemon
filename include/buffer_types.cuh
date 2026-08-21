@@ -394,6 +394,11 @@ struct RuntimeConfig {
     uint32_t hotspot_sb_threshold;        // default: HOTSPOT_SB_THRESHOLD
     uint32_t nanosleep_poll_delay_ns;     // default: NANOSLEEP_POLL_DELAY_NS
     uint32_t nanosleep_slot_wait_ns;      // default: NANOSLEEP_SLOT_WAIT_NS
+    // Issue #130 idle-poll backoff ceiling. Set equal to (or below) nanosleep_poll_delay_ns
+    // to disable backoff and restore the flat-poll behaviour -- that is the A/B control,
+    // and UPDATE_CONFIG can flip it without a rebuild. The growth factor stays compile-time
+    // (NANOSLEEP_POLL_GROWTH): the ceiling is what an experiment needs to move.
+    uint32_t nanosleep_poll_max_ns;       // default: NANOSLEEP_POLL_MAX_NS
     uint32_t provider_idle_retract_iters; // default: PROVIDER_IDLE_RETRACT_ITERS
     uint32_t omni_retry_limit;            // default: OMNI_RETRY_LIMIT
     SchedMode sched_mode;                 // Step 2: T (default) / L / P; runtime-switchable via UpdateConfig
@@ -500,6 +505,7 @@ enum class ConfigField : uint32_t {
     CoordDaemonPassMaxSteps  = 6,
     CoordGrantAuditBudget    = 7,  // D5.11: Grant-daemon audit-scan slice per pass; 0 = full pool
     CoordRequestAuditBudget  = 8,  // D5.11: Request-daemon audit-scan slice per pass; 0 = full pool
+    NanosleepPollMaxNs       = 9,  // #130: idle-poll backoff ceiling; <= poll delay disables backoff
 };
 
 struct UpdateConfigPayload {

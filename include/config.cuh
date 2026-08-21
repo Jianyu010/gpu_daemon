@@ -210,6 +210,27 @@ static const uint32_t HOTSPOT_SB_THRESHOLD    = 3;  // occupied input buffers pe
 static const uint32_t NANOSLEEP_POLL_DELAY_NS = 64;   // general polling spin delay
 static const uint32_t NANOSLEEP_SLOT_WAIT_NS  = 16;   // slot-ready spin delay
 
+// Idle-poll backoff ceiling and growth factor (issue #130).
+//
+// A flat 64 ns poll is the right cadence while work is flowing and the wrong one when a
+// CTA has run dry: N_WORKERS_PER_DEVICE workers each issue 6 device-scope loads per poll
+// (pq head/tail/ready then jq head/tail/ready, workers.cu try_dequeue_once), so at 89
+// workers the idle fleet alone asks L2 for ~8e9 loads/s. Raising NANOSLEEP_POLL_DELAY_NS
+// itself fixes the traffic but puts a hard floor under every idle->busy transition.
+// Backoff keeps the tight cadence exactly where work is flowing and only relaxes a CTA
+// that found nothing; any successful dequeue snaps it straight back to the base delay.
+//
+// 64 ns -> x4 -> 256 us is 6 doublings-of-doublings, i.e. a CTA reaches the ceiling after
+// 6 consecutive empty polls (~350 us of sleeping). Set the ceiling equal to the base delay
+// to disable backoff entirely -- that is the A/B control, and it needs no rebuild
+// (ConfigField::NanosleepPollMaxNs).
+//
+// The ceiling is deliberately under 1 ms: __nanosleep's duration is approximate and the
+// hardware clamps long sleeps, so a nominal multi-millisecond delay does not buy what its
+// number claims. Keep this knob inside the range the instruction actually honours.
+static const uint32_t NANOSLEEP_POLL_MAX_NS   = 262144;  // 256 us idle ceiling
+static const uint32_t NANOSLEEP_POLL_GROWTH   = 4;       // multiplier per empty poll
+
 // Provider-side idle retraction: polling cycles with n_act_job==0 before a
 // provider self-revokes an active swap slot (~10 ms at 64 ns per iteration).
 static const uint32_t PROVIDER_IDLE_RETRACT_ITERS =

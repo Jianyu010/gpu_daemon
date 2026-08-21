@@ -35,11 +35,18 @@ class StageDependency(IntEnum):  # uint8
 
 
 class ConfigField(IntEnum):    # uint32
+    # Mirrors enum class ConfigField in include/buffer_types.cuh. 5..8 were missing here
+    # since they landed C++-side; added with 9 so the two enums line up again.
     HotspotSbThreshold = 0
     NanosleepPollDelayNs = 1
     NanosleepSlotWaitNs = 2
     ProviderIdleRetractIters = 3
     OmniRetryLimit = 4
+    SchedMode = 5
+    CoordDaemonPassMaxSteps = 6
+    CoordGrantAuditBudget = 7
+    CoordRequestAuditBudget = 8
+    NanosleepPollMaxNs = 9      # issue #130: idle-poll backoff ceiling; <= poll delay disables
 
 
 @dataclass

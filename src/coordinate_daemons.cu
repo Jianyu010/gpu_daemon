@@ -106,6 +106,10 @@ __device__ HostCommandResult ApplyUpdateConfig(const UpdateConfigPayload& payloa
         case ConfigField::NanosleepSlotWaitNs:
             if (payload.value == 0u) return HostCommandResult::InvalidPayload;
             rc->nanosleep_slot_wait_ns = payload.value; break;
+        case ConfigField::NanosleepPollMaxNs:
+            // No zero guard and no >= poll-delay guard: a ceiling at or below the base
+            // delay is the documented way to disable backoff for an A/B run (#130).
+            rc->nanosleep_poll_max_ns = payload.value; break;
         case ConfigField::ProviderIdleRetractIters:
             if (payload.value == 0u) return HostCommandResult::InvalidPayload;
             rc->provider_idle_retract_iters = payload.value; break;
