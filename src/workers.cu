@@ -153,9 +153,6 @@ __device__ bool ShouldRun()
     return d_config.stop_flag->load(cuda::memory_order_acquire) == 0;
 }
 
-// Retained single-claim dequeuers (pre-issue130). Not called by PersistentCore
-// any more (it uses claim_prefix/release_claimed), but kept for reference /
-// downgrade (K=1) / any future non-batched consumer. Do not delete.
 __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
 {
 	uint32_t head, tail;
@@ -190,7 +187,9 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
     return false;
 }
 
-__device__ bool try_dequeue_once(
+// Returns PollOutcome, not bool (#134): Empty and Contended are different signals to the
+// idle-poll backoff. See the enum in workers.cuh for why.
+__device__ PollOutcome try_dequeue_once(
     JobQueue* jq, Job& j
 #ifdef TAPID_TEST_CORE_PROFILE
     , CoreQueueKind profile_queue_kind, uint32_t profile_worker_id
@@ -200,13 +199,15 @@ __device__ bool try_dequeue_once(
     uint32_t head = jq->head.load(cuda::memory_order_relaxed);
     uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
     if (head >= tail) {
-        return false;
+        return PollOutcome::Empty;
     }
 
     uint32_t slot = head % jq->capacity;
     Slot &temp = jq->slots[slot];
     if (temp.ready.load(cuda::memory_order_acquire) == 0) {
-        return false;
+        // head < tail, so a job IS pending here -- the producer just has not published it
+        // yet. Live queue, not an idle one.
+        return PollOutcome::Contended;
     }
 
     if (jq->head.compare_exchange_strong(head, head + 1,
@@ -214,7 +215,9 @@ __device__ bool try_dequeue_once(
         while (ShouldRun() && temp.ready.load(cuda::memory_order_acquire) == 0) {
             __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
         }
-        if (!ShouldRun()) return false;
+        // Shutdown: report Contended rather than Empty. The queue was not empty, and on the
+        // way out the delay should not be the thing that slows the drain.
+        if (!ShouldRun()) return PollOutcome::Contended;
         j = temp.job;
         const uint32_t old_count = jq->count.fetch_sub(
             1u, cuda::memory_order_release);
@@ -233,9 +236,10 @@ __device__ bool try_dequeue_once(
                 (uint16_t)j.stage_idx);
         }
 #endif
-        return true;
+        return PollOutcome::Dequeued;
     }
-    return false;
+    // CAS lost: a peer worker took this slot. The queue is live.
+    return PollOutcome::Contended;
 }
 
 // Issue #130: per-claim-slot metadata that rides beside the batched Job in SMEM.
@@ -260,14 +264,19 @@ struct WorkerBatchMeta {
 // to `max_n` jobs in [head, tail) (M1) and advances head by that count in ONE CAS
 // (M2). It does NOT copy or clear — both need a __syncthreads so the Job copy can
 // be parallelized across the CTA (phase 2), then the queue is released (phase 3).
-// Returns n (0 <= n <= max_n) and stores the pre-advance head into *out_head.
-// Statistical, never contractual: a trailing 1-job and a full batch walk the same
-// path.
-__device__ uint32_t claim_prefix(JobQueue* jq, uint32_t max_n, uint32_t& out_head)
+// Stores the pre-advance head into *out_head and the claimed count into *out_n.
+//
+// Returns PollOutcome, not a bare count (#134): the idle-poll backoff must know
+// whether the claim came up empty because the queue is GENUINELY drained (Empty)
+// or because the head slot is still mid-publish / the head CAS lost (Contended —
+// queue is live, do not grow the idle delay). head >= tail is the only Empty;
+// anything else that yields n==0 is Contended.
+__device__ PollOutcome claim_prefix(JobQueue* jq, uint32_t max_n,
+    uint32_t& out_head, uint32_t& out_n)
 {
     const uint32_t head = jq->head.load(cuda::memory_order_relaxed);
     const uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
-    if (head >= tail) { out_head = head; return 0u; }
+    if (head >= tail) { out_head = head; out_n = 0u; return PollOutcome::Empty; }
 
     // M1: count the contiguous ready prefix within [head, tail), capped at max_n.
     uint32_t avail = tail - head;
@@ -280,7 +289,11 @@ __device__ uint32_t claim_prefix(JobQueue* jq, uint32_t max_n, uint32_t& out_hea
         }
         n++;
     }
-    if (n == 0u) { out_head = head; return 0u; }
+    if (n == 0u) {
+        // head < tail but the head slot is not published yet: queue is live, not idle.
+        out_head = head; out_n = 0u;
+        return PollOutcome::Contended;
+    }
 
     // M2: claim the whole prefix with a single head advance. head is owned by the
     // sole consumer thread (W0), so the CAS never contends and always succeeds.
@@ -288,10 +301,12 @@ __device__ uint32_t claim_prefix(JobQueue* jq, uint32_t max_n, uint32_t& out_hea
     if (!jq->head.compare_exchange_strong(expected, head + n,
         cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
         out_head = head;
-        return 0u;  // defensive only; single-consumer head ownership makes this unreachable
+        out_n = 0u;
+        return PollOutcome::Contended;  // defensive only; single-consumer head ownership
     }
     out_head = head;
-    return n;
+    out_n = n;
+    return PollOutcome::Dequeued;
 }
 
 // Issue #130, phase 3 (release): thread 0, after the parallel Job copy has been
@@ -359,10 +374,12 @@ __device__ void MarkJobFinished(const Job& job)
 
 // Step 4: semantic expert lookup left the worker — JobIssuer resolves weights
 // via ResolveExpertWeightById (src/scheduler_daemons.cu) and stamps Job.wt[].
-// Issue #130: worker consumption is batched (claim_prefix + parallel M3 copy +
-// release_claimed) but execution remains one Job per full-CTA co-op — the batch
-// only amortizes the dequeue round-trips; every Job is dispatched and accounted
-// exactly like the single-Job path.
+// Issue #130 (merged onto upstream #134): worker consumption is batched
+// (claim_prefix + parallel M3 copy + release_claimed) but execution remains one
+// Job per full-CTA co-op — the batch only amortizes the dequeue round-trips; every
+// Job is dispatched and accounted exactly like the single-Job path. The idle-poll
+// backoff (#134, PollOutcome empty-vs-contended) is preserved: it grows only after
+// BOTH queues come back genuinely Empty, and resets the instant a batch wins.
 __device__ void PersistentCore(uint32_t worker_id)
 {
     (*d_config.wsb)[worker_id].status.store(W_INITIALIZED, cuda::memory_order_release);
@@ -383,29 +400,45 @@ __device__ void PersistentCore(uint32_t worker_id)
     uint32_t profile_idle_poll = 0u;
 #endif
 
+    // Issue #130 idle-poll backoff (#134). Only thread 0 polls and sleeps, so this is a
+    // thread-0 register; the other threads carry a harmless copy.
+    //
+    // base/cap are cached rather than re-read per poll: they live in HBM-resident
+    // RuntimeConfig, and pulling two more words on every empty poll would add to the
+    // exact L2 traffic this change exists to remove. They are refreshed on the sleep
+    // path, which already costs at least base_ns -- so an UPDATE_CONFIG retune lands
+    // after at most one empty poll, which is all the tuning path needs.
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
+
     while (ShouldRun()) {
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
             // G4 asymmetric drain: PromotionQueue gets priority and drains in bulk
-            // (K_pq = WORKER_BATCH_K). Only when pq was empty do we claim a single
-            // stage-0 job (K_jq = WORKER_BATCH_K_JQ). After every batch — a jq batch
-            // included — the loop returns here and re-checks pq, so a promoted job is
-            // held by at most one stage-0 job, preserving the priority bound the old
-            // single-claim path had (issue #130 review feedback).
-            uint32_t n = claim_prefix(d_config.pq[worker_id], WORKER_BATCH_K, s_claim_head);
+            // (K_pq = WORKER_BATCH_K). Only when pq yielded nothing do we claim a
+            // single stage-0 job (K_jq = WORKER_BATCH_K_JQ). After every batch — a jq
+            // batch included — the loop returns here and re-checks pq, so a promoted
+            // job is held by at most one stage-0 job, preserving the priority bound
+            // the old single-claim path had (issue #130 review feedback).
+            PollOutcome pq_out = claim_prefix(
+                d_config.pq[worker_id], WORKER_BATCH_K, s_claim_head, s_batch_n);
             s_claim_queue = d_config.pq[worker_id];
 #ifdef TAPID_TEST_CORE_PROFILE
             s_claim_from_promotion = true;
 #endif
-            if (n == 0u) {
-                n = claim_prefix(d_config.jq[worker_id], WORKER_BATCH_K_JQ, s_claim_head);
+            // jq is only consulted when pq did not hand over a job; when it did, the
+            // round is already active and jq's state cannot change the decision.
+            PollOutcome jq_out = PollOutcome::Empty;
+            if (pq_out != PollOutcome::Dequeued) {
+                jq_out = claim_prefix(
+                    d_config.jq[worker_id], WORKER_BATCH_K_JQ, s_claim_head, s_batch_n);
                 s_claim_queue = d_config.jq[worker_id];
 #ifdef TAPID_TEST_CORE_PROFILE
                 s_claim_from_promotion = false;
 #endif
             }
-            s_batch_n = n;
-            if (n == 0u) {
+            if (s_batch_n == 0u) {
 #ifdef TAPID_TEST_CORE_PROFILE
                 // Preserve a cheap runtime-Off control while still noticing a
                 // newly armed capture within a bounded number of idle polls.
@@ -413,9 +446,24 @@ __device__ void PersistentCore(uint32_t worker_id)
                     CoreWorkerObserveIdle(worker_id);
                 }
 #endif
-                // Vacuum (both queues empty) is the ONLY case that sleeps. Batch
-                // reclaim on the next wake; the SMEM cache is a per-wake scratch.
-                __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+                backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+                // #134 two-queue activity rule: the delay grows only after a full sweep
+                // of BOTH queues came back genuinely empty. A Contended outcome on
+                // either -- a slot mid-publish, or one a peer worker just took -- means
+                // the queue is live, and backing off up to 1 ms on a live queue is the
+                // regression this whole mechanism exists to avoid. The SMEM batch cache
+                // is a per-wake scratch: it is reclaimed by the next successful claim.
+                const bool idle_round = (pq_out == PollOutcome::Empty &&
+                                         jq_out == PollOutcome::Empty);
+                PollBackoffSleep(backoff, idle_round, backoff_base_ns,
+                                 backoff_max_ns, NANOSLEEP_POLL_GROWTH);
+            }
+            if (s_batch_n != 0u) {
+                // Work is flowing again: drop straight back to the tight cadence. A
+                // ramp-down here would leave a worker sleeping through the burst that
+                // just woke it.
+                PollBackoffReset(backoff, backoff_base_ns);
             }
         }
 
@@ -553,9 +601,9 @@ __device__ void PersistentCore(uint32_t worker_id)
                 // "n_jobs_finished count vs active_workers set" — if we cleared after (or
                 // skipped the clear on the normal path as the original batch rewrite did),
                 // the counters say done while active_workers is still non-zero, which trips
-                // that invariant and poisons the scoreboard (observed: K>=2 slowdown, K>=3
-                // hang). It is cleared per-Job here (not per-batch) because a batch may span
-                // multiple ScoreBoards; each slot clears only its own entry.
+                // that invariant and poisons the scoreboard. It is cleared per-Job here
+                // (not per-batch) because a batch may span multiple ScoreBoards; each slot
+                // clears only its own entry.
                 s_meta[k].sb_p->active_workers[worker_id] = 0;
                 MarkJobFinished(s_jobs[k]);
                 (*d_config.wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
