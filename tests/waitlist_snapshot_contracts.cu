@@ -17,6 +17,7 @@ namespace {
 int failures = 0;
 
 __global__ void churn_kernel(JobWaitingList* list, uint32_t rounds);
+__global__ void atomic_wait_key_kernel(JobWaitingList* list, uint32_t* result);
 __global__ void stale_hint_kernel(JobWaitingList* list, uint32_t* claimed);
 __global__ void reuse_slot_kernel(JobWaitingList* list, uint32_t* result);
 __global__ void probe_fallback_kernel(JobWaitingList* list, uint32_t* result);
@@ -36,10 +37,10 @@ void TestWaitKeyPacking()
     job.dependency_col = static_cast<uint16_t>(MAX_COMPLETION_COL_GROUPS - 1u);
     const WaitKey key = WaitKey::FromJob(job);
     Check("WaitKey packs stage/tile/row/col bounds",
-          key.stage_idx == job.stage_idx &&
-              key.dep_tile == job.dependency_tile &&
-              key.dep_row == job.dependency_row &&
-              key.dep_col == job.dependency_col);
+          key.StageIdx() == job.stage_idx &&
+              key.DepTile() == job.dependency_tile &&
+              key.DepRow() == job.dependency_row &&
+              key.DepCol() == job.dependency_col);
 }
 
 void TestCounterPlaneReadiness()
@@ -64,13 +65,39 @@ void TestCounterPlaneReadiness()
     snapshot.counter_stage = 0u;
     snapshot.dependency = static_cast<uint8_t>(StageDependency::RowStripe);
     snapshot.counter = &plane;
-    WaitKey key{};
-    key.stage_idx = 1u;
-    key.dep_row = 2u;
-    key.dep_col = 3u;
-    key.dep_tile = 7u;
+    Job waiting_job{};
+    waiting_job.stage_idx = 1u;
+    waiting_job.dependency_row = 2u;
+    waiting_job.dependency_col = 3u;
+    waiting_job.dependency_tile = 7u;
+    const WaitKey key = WaitKey::FromJob(waiting_job);
     Check("WaitListScanSnapshot resolves sidecar dependencies",
           ReadyFromWaitListSnapshot(snapshot, key));
+}
+
+void TestAtomicWaitKeyRoundTrip()
+{
+    JobWaitingList h_list{};
+    h_list.capacity = JOBQUEUE_CAPACITY;
+    JobWaitingList* d_list = nullptr;
+    uint32_t* d_result = nullptr;
+    cudaError_t error = cudaMalloc(&d_list, sizeof(JobWaitingList));
+    if (error == cudaSuccess) error = cudaMalloc(&d_result, 4u * sizeof(uint32_t));
+    if (error == cudaSuccess) {
+        error = cudaMemcpy(d_list, &h_list, sizeof(JobWaitingList), cudaMemcpyHostToDevice);
+        cudaMemset(d_result, 0, 4u * sizeof(uint32_t));
+        atomic_wait_key_kernel<<<1, 1>>>(d_list, d_result);
+        error = cudaDeviceSynchronize();
+    }
+    uint32_t result[4] = {0u, 0u, 0u, 0u};
+    if (error == cudaSuccess) {
+        error = cudaMemcpy(result, d_result, sizeof(result), cudaMemcpyDeviceToHost);
+    }
+    const bool ok = error == cudaSuccess &&
+        result[0] == 13u && result[1] == 17u && result[2] == 3u && result[3] == 7u;
+    cudaFree(d_list);
+    cudaFree(d_result);
+    Check("WaitKey atomic store/load preserves the packed dependency", ok);
 }
 
 void TestBitmapReadyAgreement()
@@ -207,7 +234,7 @@ __global__ void churn_kernel(JobWaitingList* list, uint32_t rounds)
             job.stage_idx = 1u;
             job.dependency_tile = static_cast<uint16_t>(tid % MAX_JOBS_PER_STAGE);
             list->slots[slot].job = job;
-            list->keys[slot] = WaitKey::FromJob(job);
+            StoreWaitKey(&list->keys[slot], WaitKey::FromJob(job));
             __threadfence();
             list->count.fetch_add(1u, cuda::memory_order_release);
             list->slots[slot].ready.store(1u, cuda::memory_order_release);
@@ -224,6 +251,23 @@ __global__ void churn_kernel(JobWaitingList* list, uint32_t rounds)
             list->slots[candidate].ready.store(0u, cuda::memory_order_release);
         }
     }
+}
+
+__global__ void atomic_wait_key_kernel(JobWaitingList* list, uint32_t* result)
+{
+    if (threadIdx.x != 0u) return;
+    Job job{};
+    job.stage_idx = 7u;
+    job.dependency_tile = 13u;
+    job.dependency_col = 17u;
+    job.dependency_row = 3u;
+    StoreWaitKey(&list->keys[0], WaitKey::FromJob(job));
+    __threadfence();
+    const WaitKey key = LoadWaitKey(&list->keys[0]);
+    result[0] = key.DepTile();
+    result[1] = key.DepCol();
+    result[2] = key.DepRow();
+    result[3] = key.StageIdx();
 }
 
 __global__ void stale_hint_kernel(JobWaitingList* list, uint32_t* claimed)
@@ -286,6 +330,7 @@ int main()
 
     TestWaitKeyPacking();
     TestCounterPlaneReadiness();
+    TestAtomicWaitKeyRoundTrip();
     TestBitmapReadyAgreement();
     TestStaleHintTolerance();
     TestMonotoneSnapshot();

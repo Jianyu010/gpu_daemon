@@ -31,7 +31,7 @@ existing `Slot[]`, `capacity`, `head`, `tail`, and `count` fields, and adds:
 `IsWaitingJobReady` can read. Its layout is fixed at 1552 bytes. Host/device static assertions
 cover the WaitKey and counter-plane sizes and all field bounds.
 
-Enqueue writes the Job and WaitKey before publishing `ready=1`, then sets the occupancy bit.
+Enqueue writes the Job and atomically publishes the packed WaitKey before publishing `ready=1`, then sets the occupancy bit.
 Promotion clears the occupancy bit while the slot is still claimed (`ready=2`) and only then
 publishes `ready=0`; this prevents an enqueue that reuses the slot from having its new bit
 cleared by the retiring consumer. A stale set bit is harmless because the `ready` CAS decides
@@ -54,11 +54,10 @@ persistent worker/daemon launch whose FFN dynamic shared-memory reservation leav
 small static window if two CTAs are to remain resident on L20X. Therefore the immutable key
 array and staged counter plane use per-WaitList HBM scratch, while the occupancy bitmap,
 stage mask, and snapshot metadata remain CTA-local. Copies are still coalesced and the scan
-never reads a 128-byte Job until after the sidecar filters pass. On an epoch change or tail
-change, the key array is refreshed. The tail-indexed direct enqueue identifies the common
-changed range, but bounded probing can publish into a nearby slot, so the occupied slots are
-refreshed after the occupancy load as the correctness boundary. Only stages named by occupied
-WaitKeys are copied into the counter scratch each round.
+never reads a 128-byte Job until after the sidecar filters pass. Every occupied slot is
+refreshed after the occupancy load as the correctness boundary; this remains correct when
+bounded probing publishes into a slot different from the ticket's modulo start. Only stages
+named by occupied WaitKeys are copied into the counter scratch each round.
 
 The scan order is:
 
@@ -75,7 +74,8 @@ as stale-low pruning hints; any stale or reused key is rejected by the live chec
 
 The HBM scratch is a deliberate resource constraint of the current persistent launch, not a
 change to the correctness model: the sidecars remain hints, and live `ready` CAS, Job, and
-dependency checks remain authoritative. On gpu_node the resulting `omni_entry` resource
+dependency checks remain authoritative. The packed WaitKey uses one 64-bit atomic store/load
+so a slot-reuse write cannot race a snapshot's sidecar read. On gpu_node the resulting `omni_entry` resource
 footprint is 23,680 B static plus the existing 24,576 B dynamic reservation, allowing the
 96-SM L20X to keep the existing persistent worker topology.
 
@@ -88,7 +88,7 @@ Add a focused CUDA contract test covering:
 3. monotone counter snapshots deferring but never losing a promotion;
 4. slot reuse with stricter dependencies;
 5. bounded-probe overflow and fallback accounting;
-6. WaitKey packing bounds and counter-plane layout.
+6. WaitKey packing bounds, atomic WaitKey round-trip, and counter-plane layout.
 
 Retain and extend the existing source contracts so the production JobPromoter contains no
 barrier reachable only by a subset of threads and the real queue paths publish/clear sidecars

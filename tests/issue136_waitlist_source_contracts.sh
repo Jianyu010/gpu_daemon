@@ -40,8 +40,10 @@ printf '%s\n' "$promoter_block" | grep -q 'WaitListClearOccupied' || \
     fail "promoter must clear occupancy on successful promotion"
 
 snapshot_block=$(sed -n '/__device__ void PrepareWaitListSnapshot(/,/^__device__ void SnapshotWaitCounterPlane/p' "$source_file")
-printf '%s\n' "$snapshot_block" | grep -q 'snapshot->keys\[slot\] = wl->keys\[slot\]' || \
-    fail "snapshot must refresh keys for occupied slots after loading occupancy"
+printf '%s\n' "$snapshot_block" | grep -q 'LoadWaitKey(&wl->keys\[slot\])' || \
+    fail "snapshot must atomically load occupied WaitKeys during slot reuse"
+printf '%s\n' "$producer_block" | grep -q 'StoreWaitKey(&wl->keys\[slot\]' || \
+    fail "producer must atomically publish the WaitKey sidecar"
 
 job_promoter=$(sed -n '/__device__ void JobPromoter()/,/^__device__ void ScoreBoardWatcher/p' "$source_file")
 printf '%s\n' "$job_promoter" | grep -q '__shared__ WaitListScanSnapshot' || \

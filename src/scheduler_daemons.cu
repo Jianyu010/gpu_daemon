@@ -386,7 +386,7 @@ __device__ bool try_enqueue_waiting(
         uint32_t failed_probes = 0u;
         if (TryClaimWaitListSlot(wl, ticket, &slot, &failed_probes)) {
             wl->slots[slot].job = j;
-            wl->keys[slot] = WaitKey::FromJob(j);
+            StoreWaitKey(&wl->keys[slot], WaitKey::FromJob(j));
             __threadfence();
             const uint32_t old_count = wl->count.fetch_add(
                 1u, cuda::memory_order_release);
@@ -3452,13 +3452,6 @@ __device__ void PrepareWaitListSnapshot(
     if (t.linear_id == 0u) {
         const int32_t epoch_id = sb->epoch_id;
         const uint32_t tail = wl->tail.load(cuda::memory_order_acquire);
-        const uint32_t previous_tail = snapshot->tail;
-        const uint32_t tail_delta = tail - previous_tail;
-        snapshot->full_refresh = !snapshot->valid || snapshot->owner != sb ||
-            snapshot->epoch_id != epoch_id || tail < previous_tail ||
-            tail_delta >= wl->capacity;
-        snapshot->refresh_start = previous_tail;
-        snapshot->refresh_end = tail;
         snapshot->owner = sb;
         snapshot->epoch_id = epoch_id;
         snapshot->tail = tail;
@@ -3476,24 +3469,12 @@ __device__ void PrepareWaitListSnapshot(
     // The direct-index ticket is only the starting point: bounded probing may
     // publish a job into a nearby slot. Refresh every currently occupied key
     // after taking the occupancy snapshot so the sidecar can never associate
-    // a live bit with a key from an earlier occupant.
+    // a live bit with a key from an earlier occupant. WaitKey itself is loaded
+    // atomically because a slot may be reused as soon as ready returns to 0.
     for (uint32_t slot = t.linear_id; slot < JOBQUEUE_CAPACITY;
          slot += t.stride) {
         if ((snapshot->occ[slot / 32u] & (1u << (slot % 32u))) != 0u) {
-            snapshot->keys[slot] = wl->keys[slot];
-        }
-    }
-    __syncthreads();
-
-    if (snapshot->full_refresh) {
-        for (uint32_t slot = t.linear_id; slot < JOBQUEUE_CAPACITY;
-             slot += t.stride) {
-            snapshot->keys[slot] = wl->keys[slot];
-        }
-    } else {
-        for (uint32_t ticket = snapshot->refresh_start + t.linear_id;
-             ticket < snapshot->refresh_end; ticket += t.stride) {
-            snapshot->keys[ticket % wl->capacity] = wl->keys[ticket % wl->capacity];
+            snapshot->keys[slot] = LoadWaitKey(&wl->keys[slot]);
         }
     }
     __syncthreads();
@@ -3507,7 +3488,7 @@ __device__ void PrepareWaitListSnapshot(
     for (uint32_t slot = t.linear_id; slot < JOBQUEUE_CAPACITY;
          slot += t.stride) {
         if ((snapshot->occ[slot / 32u] & (1u << (slot % 32u))) == 0u) continue;
-        const uint32_t stage = snapshot->keys[slot].stage_idx;
+        const uint32_t stage = snapshot->keys[slot].StageIdx();
         if (stage == 0u || stage >= MAX_PIPELINE_STAGES) continue;
         const uint32_t prev_stage = stage - 1u;
         atomicOr(&snapshot->valid_stages[prev_stage / 32u],

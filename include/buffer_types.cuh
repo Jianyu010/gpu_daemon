@@ -985,23 +985,62 @@ __host__ __device__ inline float* JobOutF32(const Job* j)
 }
 
 struct WaitKey {
-    uint16_t dep_tile;
-    uint16_t dep_col;
-    uint8_t  dep_row;
-    uint8_t  stage_idx;
-    uint16_t reserved;
+    uint64_t packed = 0u;
 
     __host__ __device__ static WaitKey FromJob(const Job& job)
     {
         WaitKey key{};
-        key.dep_tile = job.dependency_tile;
-        key.dep_col = job.dependency_col;
-        key.dep_row = static_cast<uint8_t>(job.dependency_row);
-        key.stage_idx = job.stage_idx;
+        key.packed = static_cast<uint64_t>(job.dependency_tile) |
+            (static_cast<uint64_t>(job.dependency_col) << 16u) |
+            (static_cast<uint64_t>(static_cast<uint8_t>(job.dependency_row)) << 32u) |
+            (static_cast<uint64_t>(job.stage_idx) << 40u);
         return key;
+    }
+
+    __host__ __device__ static WaitKey FromPacked(uint64_t value)
+    {
+        WaitKey key{};
+        key.packed = value;
+        return key;
+    }
+
+    __host__ __device__ uint16_t DepTile() const
+    {
+        return static_cast<uint16_t>(packed & 0xffffu);
+    }
+
+    __host__ __device__ uint16_t DepCol() const
+    {
+        return static_cast<uint16_t>((packed >> 16u) & 0xffffu);
+    }
+
+    __host__ __device__ uint8_t DepRow() const
+    {
+        return static_cast<uint8_t>((packed >> 32u) & 0xffu);
+    }
+
+    __host__ __device__ uint8_t StageIdx() const
+    {
+        return static_cast<uint8_t>((packed >> 40u) & 0xffu);
     }
 };
 static_assert(sizeof(WaitKey) == 8u, "WaitKey must remain an 8-byte dependency sidecar");
+
+// A waitlist slot can be reused immediately after ready transitions back to 0.
+// Publish and read the compact sidecar as one 64-bit word so a snapshot can never
+// race a producer's slot-reuse write through the individual fields.
+__device__ inline void StoreWaitKey(WaitKey* dst, WaitKey key)
+{
+    atomicExch(reinterpret_cast<unsigned long long*>(&dst->packed),
+               static_cast<unsigned long long>(key.packed));
+}
+
+__device__ inline WaitKey LoadWaitKey(const WaitKey* src)
+{
+    const auto address = reinterpret_cast<unsigned long long*>(
+        const_cast<uint64_t*>(&src->packed));
+    return WaitKey::FromPacked(static_cast<uint64_t>(atomicCAS(address, 0ull, 0ull)));
+}
 
 struct WaitCounterPlane {
     uint32_t stage_tile_rows;
@@ -1148,10 +1187,7 @@ struct WaitListScanSnapshot {
     int32_t epoch_id;
     uint32_t tail;
     uint32_t counter_stage;
-    uint32_t refresh_start;
-    uint32_t refresh_end;
     bool valid;
-    bool full_refresh;
 };
 
 __host__ __device__ inline bool WaitListSnapshotStageValid(
@@ -1164,15 +1200,15 @@ __host__ __device__ inline bool WaitListSnapshotStageValid(
 __host__ __device__ inline bool ReadyFromWaitListSnapshot(
     const WaitListScanSnapshot& snapshot, const WaitKey& key)
 {
-    if (key.stage_idx == 0u) return true;
-    const uint32_t prev_stage = static_cast<uint32_t>(key.stage_idx) - 1u;
+    if (key.StageIdx() == 0u) return true;
+    const uint32_t prev_stage = static_cast<uint32_t>(key.StageIdx()) - 1u;
     if (prev_stage != snapshot.counter_stage ||
         !WaitListSnapshotStageValid(snapshot, prev_stage) ||
         snapshot.counter == nullptr) return false;
     return ReadyFromSnapshot(
         *snapshot.counter,
         static_cast<StageDependency>(snapshot.dependency),
-        key.dep_tile, key.dep_row, key.dep_col);
+        key.DepTile(), key.DepRow(), key.DepCol());
 }
 using PromotionQueue = JobQueue;
 
