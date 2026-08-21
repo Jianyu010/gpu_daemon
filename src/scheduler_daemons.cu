@@ -3473,6 +3473,18 @@ __device__ void PrepareWaitListSnapshot(
     }
     __syncthreads();
 
+    // The direct-index ticket is only the starting point: bounded probing may
+    // publish a job into a nearby slot. Refresh every currently occupied key
+    // after taking the occupancy snapshot so the sidecar can never associate
+    // a live bit with a key from an earlier occupant.
+    for (uint32_t slot = t.linear_id; slot < JOBQUEUE_CAPACITY;
+         slot += t.stride) {
+        if ((snapshot->occ[slot / 32u] & (1u << (slot % 32u))) != 0u) {
+            snapshot->keys[slot] = wl->keys[slot];
+        }
+    }
+    __syncthreads();
+
     if (snapshot->full_refresh) {
         for (uint32_t slot = t.linear_id; slot < JOBQUEUE_CAPACITY;
              slot += t.stride) {

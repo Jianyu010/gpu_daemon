@@ -39,6 +39,10 @@ first_job=$(printf '%s\n' "$promoter_block" | grep -n -m1 'Job job =' | cut -d: 
 printf '%s\n' "$promoter_block" | grep -q 'WaitListClearOccupied' || \
     fail "promoter must clear occupancy on successful promotion"
 
+snapshot_block=$(sed -n '/__device__ void PrepareWaitListSnapshot(/,/^__device__ void SnapshotWaitCounterPlane/p' "$source_file")
+printf '%s\n' "$snapshot_block" | grep -q 'snapshot->keys\[slot\] = wl->keys\[slot\]' || \
+    fail "snapshot must refresh keys for occupied slots after loading occupancy"
+
 job_promoter=$(sed -n '/__device__ void JobPromoter()/,/^__device__ void ScoreBoardWatcher/p' "$source_file")
 printf '%s\n' "$job_promoter" | grep -q '__shared__ WaitListScanSnapshot' || \
     fail "JobPromoter must keep one shared snapshot per CTA"

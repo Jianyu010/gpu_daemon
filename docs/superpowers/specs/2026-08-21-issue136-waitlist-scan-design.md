@@ -55,8 +55,10 @@ small static window if two CTAs are to remain resident on L20X. Therefore the im
 array and staged counter plane use per-WaitList HBM scratch, while the occupancy bitmap,
 stage mask, and snapshot metadata remain CTA-local. Copies are still coalesced and the scan
 never reads a 128-byte Job until after the sidecar filters pass. On an epoch change or tail
-change, the key array is refreshed; the tail-indexed direct enqueue makes that range exact.
-Only stages named by occupied WaitKeys are copied into the counter scratch each round.
+change, the key array is refreshed. The tail-indexed direct enqueue identifies the common
+changed range, but bounded probing can publish into a nearby slot, so the occupied slots are
+refreshed after the occupancy load as the correctness boundary. Only stages named by occupied
+WaitKeys are copied into the counter scratch each round.
 
 The scan order is:
 
