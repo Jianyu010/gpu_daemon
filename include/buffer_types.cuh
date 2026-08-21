@@ -5,6 +5,8 @@
 
 #include "config.cuh"
 
+struct ScoreBoard;
+
 // ====================================================================
 // Element type vocabulary (issue #71). Declared FIRST: StageDirective, Job,
 // ExpertMapLocal and the substrate address helpers all take their element size
@@ -1126,6 +1128,45 @@ __device__ inline bool TryClaimWaitListSlot(
     JobWaitingList* list, uint32_t ticket, uint32_t* slot_out)
 {
     return TryClaimWaitListSlot(list, ticket, slot_out, nullptr);
+}
+
+static constexpr uint32_t WAITLIST_STAGE_MASK_WORDS =
+    (static_cast<uint32_t>(MAX_PIPELINE_STAGES) + 31u) / 32u;
+
+struct WaitListScanSnapshot {
+    WaitKey keys[JOBQUEUE_CAPACITY];
+    WaitCounterPlane counter;
+    uint32_t occ[WAITLIST_OCCUPANCY_WORDS];
+    uint32_t valid_stages[WAITLIST_STAGE_MASK_WORDS];
+    uint8_t dependency;
+    ScoreBoard* owner;
+    int32_t epoch_id;
+    uint32_t tail;
+    uint32_t counter_stage;
+    uint32_t refresh_start;
+    uint32_t refresh_end;
+    bool valid;
+    bool full_refresh;
+};
+
+__host__ __device__ inline bool WaitListSnapshotStageValid(
+    const WaitListScanSnapshot& snapshot, uint32_t stage)
+{
+    return stage < MAX_PIPELINE_STAGES &&
+           (snapshot.valid_stages[stage / 32u] & (1u << (stage % 32u))) != 0u;
+}
+
+__host__ __device__ inline bool ReadyFromWaitListSnapshot(
+    const WaitListScanSnapshot& snapshot, const WaitKey& key)
+{
+    if (key.stage_idx == 0u) return true;
+    const uint32_t prev_stage = static_cast<uint32_t>(key.stage_idx) - 1u;
+    if (prev_stage != snapshot.counter_stage ||
+        !WaitListSnapshotStageValid(snapshot, prev_stage)) return false;
+    return ReadyFromSnapshot(
+        snapshot.counter,
+        static_cast<StageDependency>(snapshot.dependency),
+        key.dep_tile, key.dep_row, key.dep_col);
 }
 using PromotionQueue = JobQueue;
 

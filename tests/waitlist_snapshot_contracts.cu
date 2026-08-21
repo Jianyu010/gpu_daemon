@@ -57,6 +57,20 @@ void TestCounterPlaneReadiness()
               ReadyFromSnapshot(plane, StageDependency::RowStripe, 7u, 2u, 3u) &&
               ReadyFromSnapshot(plane, StageDependency::CrossStripe, 7u, 2u, 3u) &&
               ReadyFromSnapshot(plane, StageDependency::FullBarrier, 7u, 2u, 3u));
+
+    WaitListScanSnapshot snapshot{};
+    snapshot.valid = true;
+    snapshot.valid_stages[0] = 1u;
+    snapshot.counter_stage = 0u;
+    snapshot.dependency = static_cast<uint8_t>(StageDependency::RowStripe);
+    snapshot.counter = plane;
+    WaitKey key{};
+    key.stage_idx = 1u;
+    key.dep_row = 2u;
+    key.dep_col = 3u;
+    key.dep_tile = 7u;
+    Check("WaitListScanSnapshot resolves sidecar dependencies",
+          ReadyFromWaitListSnapshot(snapshot, key));
 }
 
 void TestBitmapReadyAgreement()
