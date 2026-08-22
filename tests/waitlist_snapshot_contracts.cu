@@ -15,6 +15,7 @@
 namespace {
 
 int failures = 0;
+int passes = 0;
 
 __global__ void churn_kernel(JobWaitingList* list, uint32_t rounds);
 __global__ void atomic_wait_key_kernel(JobWaitingList* list, uint32_t* result);
@@ -25,7 +26,7 @@ __global__ void probe_fallback_kernel(JobWaitingList* list, uint32_t* result);
 void Check(const char* name, bool ok)
 {
     std::printf("  [%s] %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) ++failures;
+    if (ok) ++passes; else ++failures;
 }
 
 void TestWaitKeyPacking()
@@ -337,6 +338,8 @@ int main()
     TestSlotReuse();
     TestProbeFallback();
 
-    std::printf("waitlist_snapshot_contracts: %d failure(s)\n", failures);
+    // run_gates.sh parses this exact shape; keep it or the gate reads NO-VERDICT.
+    std::printf("waitlist_snapshot_contracts: %d passed, %d failed\n",
+                passes, failures);
     return failures == 0 ? 0 : 1;
 }
