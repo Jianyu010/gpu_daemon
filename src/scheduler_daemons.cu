@@ -3408,20 +3408,25 @@ __device__ bool IsStageTileDone(ScoreBoard* sb, uint32_t stage, uint32_t tile_id
     return (sb->stage_tile_done[stage][word].load(cuda::memory_order_acquire) & mask) != 0u;
 }
 
-__device__ bool IsWaitingJobReady(ScoreBoard* sb, const Job& job)
+// Issue #136 rework D2: the live readiness test, factored so it can be driven
+// either by a 128 B Job or by an 8 B WaitKey. Both forms read the SAME live
+// counters, so the key form is a genuine prefilter, not an approximation --
+// which is what lets the production promoter prune without a shared snapshot
+// and therefore without block barriers.
+__device__ bool StageDependencySatisfied(
+    ScoreBoard* sb, uint32_t stage_idx, uint32_t tile, uint32_t row,
+    uint32_t col)
 {
-    if (job.stage_idx == 0u) {
+    if (stage_idx == 0u) {
         return true;
     }
 
-    const uint32_t prev_stage = (uint32_t)job.stage_idx - 1u;
+    const uint32_t prev_stage = stage_idx - 1u;
     const StageDependency dep = sb->stage_snapshot[prev_stage].dep;
-    const uint32_t row = job.dependency_row;
-    const uint32_t col = job.dependency_col;
 
     switch (dep) {
         case StageDependency::TileLocal:
-            return IsStageTileDone(sb, prev_stage, job.dependency_tile);
+            return IsStageTileDone(sb, prev_stage, tile);
         case StageDependency::RowStripe:
             return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
                    sb->stage_tile_cols[prev_stage];
@@ -3435,6 +3440,20 @@ __device__ bool IsWaitingJobReady(ScoreBoard* sb, const Job& job)
             return sb->stage_jobs_finished[prev_stage].load(cuda::memory_order_acquire) >=
                    sb->stage_jobs_expected[prev_stage].load(cuda::memory_order_acquire);
     }
+}
+
+__device__ bool IsWaitingJobReady(ScoreBoard* sb, const Job& job)
+{
+    return StageDependencySatisfied(
+        sb, (uint32_t)job.stage_idx, (uint32_t)job.dependency_tile,
+        (uint32_t)job.dependency_row, (uint32_t)job.dependency_col);
+}
+
+__device__ bool IsWaitKeyReady(ScoreBoard* sb, const WaitKey& key)
+{
+    return StageDependencySatisfied(
+        sb, (uint32_t)key.StageIdx(), (uint32_t)key.DepTile(),
+        (uint32_t)key.DepRow(), (uint32_t)key.DepCol());
 }
 
 // Issue #136: all callers reach these helpers from the block-uniform
@@ -3601,9 +3620,9 @@ __device__ uint32_t PromoteReadyWaitingJobs(
     CorePromotionProbe* profile_shared)
 #else
 // Returns the number of jobs THIS THREAD promoted (#134): the idle-poll backoff
-// needs to know whether the round did any work.
-__device__ uint32_t PromoteReadyWaitingJobs(
-    ScoreBoard* sb, ThreadLayout t, const WaitListScanSnapshot* snapshot)
+// needs to know whether the round did any work, and in the barrier-free
+// production loop that signal is necessarily per-thread.
+__device__ uint32_t PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t)
 #endif
 {
     uint32_t promoted = 0u;
@@ -3611,18 +3630,26 @@ __device__ uint32_t PromoteReadyWaitingJobs(
     const bool profile_on = CoreProfileCaptureActive(d_config.core_profile);
 #endif
     JobWaitingList* wl = &sb->waiting_list;
+#ifdef TAPID_TEST_CORE_PROFILE
     if (snapshot == nullptr || !snapshot->valid || snapshot->owner != sb ||
         snapshot->epoch_id != sb->epoch_id ||
         sb->in_use.load(cuda::memory_order_acquire) == 0 ||
         wl->count.load(cuda::memory_order_acquire) == 0) {
         return promoted;
     }
+#else
+    if (sb->in_use.load(cuda::memory_order_acquire) == 0 ||
+        wl->count.load(cuda::memory_order_acquire) == 0) {
+        return promoted;
+    }
+#endif
 
     for (uint32_t slot = t.linear_id; slot < wl->capacity; slot += t.stride) {
 #ifdef TAPID_TEST_CORE_PROFILE
         // slots_scanned is initialized once by thread 0 to wl->capacity. The
         // strided loop visits every slot exactly once whenever the list is live.
 #endif
+#ifdef TAPID_TEST_CORE_PROFILE
         const uint32_t occupancy_word = snapshot->occ[slot / 32u];
         const uint32_t occupancy_mask = 1u << (slot % 32u);
         if ((occupancy_word & occupancy_mask) == 0u) {
@@ -3632,6 +3659,20 @@ __device__ uint32_t PromoteReadyWaitingJobs(
         if (!ReadyFromWaitListSnapshot(*snapshot, wait_key)) {
             continue;
         }
+#else
+        // Issue #136 rework D2: the same two-step prune, with no shared state
+        // and therefore no barriers. occ[] is 128 B for the whole 1024-slot
+        // list, so it stays resident instead of touching 1024 scattered 32 B
+        // Slot sectors; the 8 B WaitKey then decides candidacy against LIVE
+        // counters, so a 128 B Job is only read for a slot that is going to be
+        // claimed. Both prunes are hints -- the CAS below is authoritative.
+        if (!WaitListIsOccupied(wl, slot)) {
+            continue;
+        }
+        if (!IsWaitKeyReady(sb, LoadWaitKey(&wl->keys[slot]))) {
+            continue;
+        }
+#endif
         if (wl->slots[slot].ready.load(cuda::memory_order_acquire) != 1u) {
             continue;
         }
@@ -3748,10 +3789,23 @@ __device__ uint32_t PromoteReadyWaitingJobs(
 // All 256 threads call PromoteReadyWaitingJobs in parallel (strided scan,
 // same as the old SBW call site).
 //
-// Issue #136: snapshot construction uses block barriers in both builds. The
-// active/empty-list predicates are published by thread 0 so every thread
-// reaches the same barrier sequence; the candidate scan itself remains
-// barrier-free and rechecks authoritative live state before promotion.
+// Issue #127: the two builds diverge here on purpose, and #136's rework restores
+// that split after it was briefly lost.
+//
+// The profile build needs a __shared__ CorePromotionProbe -- a per-thread probe
+// would put atomics on local memory, which CUDA does not support -- and that
+// forces __syncthreads() around the scan. Every barrier must be reached by the
+// whole block, so that build also makes the loop conditions block-uniform and
+// fills its snapshot under the same barriers.
+//
+// The production build below is barrier-free. The barriers exist only to serve
+// the probe, and measurement showed they are not free: an earlier revision that
+// applied them unconditionally cost ~15% of end-to-end prefill (4-token
+// 24.65 -> 28.18 s, 32-token 37.57 -> 44.35 s). Issue #136 as first landed
+// deleted the barrier-free path outright and paid that cost again in
+// production. It is restored here; production keeps #136's occupancy bitmap and
+// WaitKey prefilter, which need no shared state at all.
+#ifdef TAPID_TEST_CORE_PROFILE
 __device__ void JobPromoter()
 {
     const ThreadLayout t = LinearThreadLayout();
@@ -3816,16 +3870,10 @@ __device__ void JobPromoter()
 #endif
                     SnapshotWaitCounterPlane(
                         this_sb, t, stage, &waitlist_snapshot);
-#ifdef TAPID_TEST_CORE_PROFILE
                     const uint32_t n = PromoteReadyWaitingJobs(
                         this_sb, t, &waitlist_snapshot,
                         &profile_promotion_shared);
                     if (n != 0u) atomicAdd(&s_round_promoted, n);
-#else
-                    const uint32_t n = PromoteReadyWaitingJobs(
-                        this_sb, t, &waitlist_snapshot);
-                    if (n != 0u) atomicAdd(&s_round_promoted, n);
-#endif
                 }
             }
 
@@ -3874,6 +3922,48 @@ __device__ void JobPromoter()
         __syncthreads();
     }
 }
+#else
+// Production build: #125's barrier-free loop, restored by the #136 rework.
+//
+// #134: the idle-poll backoff state here is deliberately PER-THREAD, and stays so.
+//
+// The 256 threads share a strided WaitList scan, so a thread that happens to own no ready
+// slots polls more slowly than its peers -- including on rounds where ITS slots became
+// ready. Making the decision block-uniform would need a __shared__ flag and a
+// __syncthreads() pair, which forces the block-uniform loop condition the profile build
+// above uses -- the exact structure #127 measured at ~15% of end-to-end prefill.
+//
+// The per-thread version is safe only because the ceiling SATURATES at 1 ms. A lagging
+// thread falls at most one ceiling-length behind per round, so worst-case added promotion
+// latency is bounded at ~1 ms x 129 steps rather than growing without limit. No job is
+// lost and no thread stops scanning; only its cadence relaxes. If the ceiling is ever
+// raised, revisit this -- the bound is the whole argument.
+//
+// #136: the per-round cost this loop used to carry -- a 1024-sector sweep of `ready` at
+// Slot stride -- is gone. PromoteReadyWaitingJobs now prunes on the 128 B occupancy
+// bitmap and then on an 8 B WaitKey evaluated against live counters, so a 128 B Job is
+// only touched for a slot about to be claimed. None of that needs shared memory, which is
+// why it can live here rather than behind the probe's barriers.
+__device__ void JobPromoter()
+{
+    const ThreadLayout t = LinearThreadLayout();
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
+    while (ShouldRun()) {
+        uint32_t round_promoted = 0u;
+        for (size_t i = 0; i < d_config.sb_size; i++) {
+            ScoreBoard* sb = d_config.sb[i];
+            if (sb->in_use.load(cuda::memory_order_acquire) == 0) continue;
+            round_promoted += PromoteReadyWaitingJobs(sb, t);
+        }
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, round_promoted == 0u, backoff_base_ns,
+                         backoff_max_ns, NANOSLEEP_POLL_GROWTH);
+    }
+}
+#endif
 
 __device__ void ScoreBoardWatcher()
 {
