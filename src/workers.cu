@@ -187,7 +187,9 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
     return false;
 }
 
-__device__ bool try_dequeue_once(
+// Returns PollOutcome, not bool (#134): Empty and Contended are different signals to the
+// idle-poll backoff. See the enum in workers.cuh for why.
+__device__ PollOutcome try_dequeue_once(
     JobQueue* jq, Job& j
 #ifdef TAPID_TEST_CORE_PROFILE
     , CoreQueueKind profile_queue_kind, uint32_t profile_worker_id
@@ -197,13 +199,15 @@ __device__ bool try_dequeue_once(
     uint32_t head = jq->head.load(cuda::memory_order_relaxed);
     uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
     if (head >= tail) {
-        return false;
+        return PollOutcome::Empty;
     }
 
     uint32_t slot = head % jq->capacity;
     Slot &temp = jq->slots[slot];
     if (temp.ready.load(cuda::memory_order_acquire) == 0) {
-        return false;
+        // head < tail, so a job IS pending here -- the producer just has not published it
+        // yet. Live queue, not an idle one.
+        return PollOutcome::Contended;
     }
 
     if (jq->head.compare_exchange_strong(head, head + 1,
@@ -211,7 +215,9 @@ __device__ bool try_dequeue_once(
         while (ShouldRun() && temp.ready.load(cuda::memory_order_acquire) == 0) {
             __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
         }
-        if (!ShouldRun()) return false;
+        // Shutdown: report Contended rather than Empty. The queue was not empty, and on the
+        // way out the delay should not be the thing that slows the drain.
+        if (!ShouldRun()) return PollOutcome::Contended;
         j = temp.job;
         const uint32_t old_count = jq->count.fetch_sub(
             1u, cuda::memory_order_release);
@@ -230,9 +236,10 @@ __device__ bool try_dequeue_once(
                 (uint16_t)j.stage_idx);
         }
 #endif
-        return true;
+        return PollOutcome::Dequeued;
     }
-    return false;
+    // CAS lost: a peer worker took this slot. The queue is live.
+    return PollOutcome::Contended;
 }
 
 __device__ void MarkJobFinished(const Job& job)
@@ -274,6 +281,18 @@ __device__ void PersistentCore(uint32_t worker_id)
     uint32_t profile_idle_poll = 0u;
 #endif
 
+    // Issue #130 idle-poll backoff. Only thread 0 polls and sleeps, so this is a
+    // thread-0 register; the other threads carry a harmless copy.
+    //
+    // base/cap are cached rather than re-read per poll: they live in HBM-resident
+    // RuntimeConfig, and pulling two more words on every empty poll would add to the
+    // exact L2 traffic this change exists to remove. They are refreshed on the sleep
+    // path, which already costs at least base_ns -- so an UPDATE_CONFIG retune lands
+    // after at most one empty poll, which is all the tuning path needs.
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
+
     while (ShouldRun()) {
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
@@ -282,26 +301,31 @@ __device__ void PersistentCore(uint32_t worker_id)
             s_from_promotion = false;
 #endif
             // Asymmetric drain (G4): PromotionQueue gets priority. Check pq first
-            // every outer-loop iteration; jq only runs when pq was empty. Outer
+            // every outer-loop iteration; jq only runs when pq did not yield. Outer
             // loop returns here before the next jq pop, so promoted jobs drain
             // to completion before stage-0 work advances.
-            if (try_dequeue_once(
+            PollOutcome pq_out = try_dequeue_once(
                     d_config.pq[worker_id], s_j
 #ifdef TAPID_TEST_CORE_PROFILE
                     , CoreQueueKind::PromotionQueue, worker_id
 #endif
-                    )) {
+                    );
+            // jq is only consulted when pq did not hand over a job; when it did, the
+            // round is already active and jq's state cannot change the decision.
+            PollOutcome jq_out = PollOutcome::Empty;
+            if (pq_out == PollOutcome::Dequeued) {
                 s_dequeued = true;
 #ifdef TAPID_TEST_CORE_PROFILE
                 s_from_promotion = true;
 #endif
             } else {
-                s_dequeued = try_dequeue_once(
+                jq_out = try_dequeue_once(
                     d_config.jq[worker_id], s_j
 #ifdef TAPID_TEST_CORE_PROFILE
                     , CoreQueueKind::JobQueue, worker_id
 #endif
                     );
+                s_dequeued = (jq_out == PollOutcome::Dequeued);
             }
             if (!s_dequeued) {
 #ifdef TAPID_TEST_CORE_PROFILE
@@ -311,9 +335,23 @@ __device__ void PersistentCore(uint32_t worker_id)
                     CoreWorkerObserveIdle(worker_id);
                 }
 #endif
-                __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+                backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+                // #134 two-queue activity rule: the delay grows only after a full sweep
+                // of BOTH queues came back genuinely empty. A Contended outcome on
+                // either -- a slot mid-publish, or one a peer worker just took -- means
+                // the queue is live, and backing off up to 1 ms on a live queue is the
+                // regression this whole mechanism exists to avoid.
+                const bool idle_round = (pq_out == PollOutcome::Empty &&
+                                         jq_out == PollOutcome::Empty);
+                PollBackoffSleep(backoff, idle_round, backoff_base_ns,
+                                 backoff_max_ns, NANOSLEEP_POLL_GROWTH);
             }
             if (s_dequeued) {
+                // Work is flowing again: drop straight back to the tight cadence. A
+                // ramp-down here would leave a worker sleeping through the burst that
+                // just woke it.
+                PollBackoffReset(backoff, backoff_base_ns);
 #ifdef TAPID_TEST_CORE_PROFILE
                 s_dequeue_ns = CoreWorkerOnDequeue(
                     worker_id, s_j, s_from_promotion);

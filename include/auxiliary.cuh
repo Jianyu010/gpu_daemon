@@ -9,6 +9,79 @@ struct ThreadLayout {
     uint32_t stride;
 };
 
+// ---------------------------------------------------------------------------
+// Idle-poll backoff (issues #130, #134).
+//
+// CTA-LOCAL STATE ONLY. The current delay lives in a register on the polling CTA; there
+// is no HBM cell, no atomic, and no cross-CTA coupling -- adding shared state to fix a
+// memory-traffic problem would defeat the point.
+//
+// Contract: hold one PollBackoff per polling loop. Sleep through PollBackoffSleep when the
+// round was IDLE; call PollBackoffReset the moment the round saw activity. Base and ceiling
+// are read from RuntimeConfig at the call site so the knob stays runtime-tunable (and so
+// this stays a pure function testable on the host).
+//
+// APPLIES TO IDLE POLLS ONLY (#134). A wait for a specific already-committed event -- a
+// claimed slot being published, a seqlock leaving its odd version, a host-signal
+// completion, a drain ack -- resolves in ns to us, and a 1 ms sleep there would be three
+// to four orders of magnitude longer than the event. Those sites keep their flat delay;
+// do not "finish the job" by extending backoff into them.
+//
+// PollBackoffNext is the whole policy, kept separate from __nanosleep so the arithmetic --
+// saturation at the ceiling, the disable case, and the multiply overflow -- is checked by
+// the pipeline Gate A host cases rather than only on a GPU.
+// ---------------------------------------------------------------------------
+struct PollBackoff {
+    uint32_t delay_ns;
+};
+
+// Next delay after an idle round. max_ns <= base_ns disables backoff (the A/B control).
+// SATURATES: once current_ns reaches max_ns it stays there for every subsequent idle round.
+__host__ __device__ inline uint32_t PollBackoffNext(
+    uint32_t current_ns, uint32_t base_ns, uint32_t max_ns, uint32_t growth)
+{
+    if (max_ns <= base_ns || growth <= 1u) return base_ns;
+    if (current_ns < base_ns) return base_ns;
+    if (current_ns >= max_ns) return max_ns;   // saturated: never grows past the ceiling
+    const uint32_t next = current_ns * growth;
+    // Overflow check must come first: a wrapped product can land below max_ns and would
+    // otherwise be accepted as a legitimate -- and much shorter -- delay.
+    if (next / growth != current_ns || next > max_ns) return max_ns;
+    return next;
+}
+
+__host__ __device__ inline PollBackoff MakePollBackoff(uint32_t base_ns)
+{
+    return PollBackoff{base_ns};
+}
+
+__host__ __device__ inline void PollBackoffReset(PollBackoff& b, uint32_t base_ns)
+{
+    b.delay_ns = base_ns;
+}
+
+// Sleep one poll interval and update the delay for the next one.
+//
+// `idle_round` is the whole policy input: true means this CTA swept its entire work source
+// and found nothing, false means it saw activity. An active round resets to base BEFORE
+// sleeping and does not grow, so a CTA that is merely losing races stays at the tight
+// cadence instead of drifting upward. An idle round sleeps the current delay and only then
+// grows -- sleeping before growing means the FIRST idle round still waits only base_ns, so
+// a CTA that misses by a hair is not punished.
+//
+// Not guarded by __CUDA_ARCH__: nvcc still parses __device__ bodies during the host pass,
+// so a guarded definition would leave the call sites undeclared there.
+__device__ inline void PollBackoffSleep(
+    PollBackoff& b, bool idle_round,
+    uint32_t base_ns, uint32_t max_ns, uint32_t growth)
+{
+    if (!idle_round) b.delay_ns = base_ns;
+    __nanosleep(b.delay_ns);
+    if (idle_round) {
+        b.delay_ns = PollBackoffNext(b.delay_ns, base_ns, max_ns, growth);
+    }
+}
+
 enum WorkerStatusFlags {
     W_NOT_INITIATED,
     W_INITIALIZED,

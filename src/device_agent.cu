@@ -940,6 +940,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.hotspot_sb_threshold        = HOTSPOT_SB_THRESHOLD;
         h_rt.nanosleep_poll_delay_ns     = NANOSLEEP_POLL_DELAY_NS;
         h_rt.nanosleep_slot_wait_ns      = NANOSLEEP_SLOT_WAIT_NS;
+        h_rt.nanosleep_poll_max_ns       = NANOSLEEP_POLL_MAX_NS;
         h_rt.provider_idle_retract_iters = PROVIDER_IDLE_RETRACT_ITERS;
         h_rt.omni_retry_limit            = (uint32_t)OMNI_RETRY_LIMIT;
         h_rt.sched_mode                  = SchedMode::T;   // Step 2 default: throughput

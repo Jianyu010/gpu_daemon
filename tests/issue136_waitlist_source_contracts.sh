@@ -27,7 +27,7 @@ printf '%s\n' "$producer_block" | grep -q 'slots\[slot\]\.ready\.store(1u' || \
 printf '%s\n' "$producer_block" | grep -q 'WaitListSetOccupied' || \
     fail "producer must set occupancy after ready publication"
 
-promoter_block=$(sed -n '/__device__ void PromoteReadyWaitingJobs(/,/^\/\/ Issue #122 RFC/p' "$source_file")
+promoter_block=$(sed -n '/__device__ uint32_t PromoteReadyWaitingJobs(/,/^\/\/ Issue #122 RFC/p' "$source_file")
 printf '%s\n' "$promoter_block" | grep -q 'snapshot->occ' || \
     fail "promoter must prune candidates with the occupancy snapshot"
 printf '%s\n' "$promoter_block" | grep -q 'ReadyFromWaitListSnapshot' || \

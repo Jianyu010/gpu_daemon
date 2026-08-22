@@ -8,6 +8,10 @@
 //   A3. Payload/builder ABI — sizeof(Step)==12, SetProgramPayload<=CMD_PAYLOAD_BYTES (compile-time),
 //       PipelineBuilder::build() round-trips a hand-constructed payload.
 //   A4. Seqlock odd/even logic — the writer/reader version protocol (host simulation).
+//   A5. Idle-poll backoff arithmetic (issues #130, #134) — PollBackoffNext ramp to the 1 ms
+//       ceiling, saturation at it, clamp, the disable control, and uint32 multiply overflow.
+//       Lives here because Gate A is the repo's host-only home for __host__ __device__
+//       scheduler-substrate helpers; the policy is pure arithmetic and needs no GPU.
 //
 // Gate B (device, needs MAX_DEVICES GPUs): B1 pc-stamp/advance/TERMINAL (MatSum oracle),
 // B2 meta-pool, B3 seqlock install/read, B4 Mode T/L + budget/ledger (issue-trace, not
@@ -29,6 +33,7 @@
 
 #include "config.cuh"
 #include "buffer_types.cuh"
+#include "auxiliary.cuh"        // PollBackoffNext (A5)
 #include "pipeline_validate.cuh"
 #include "tapid/pipeline.cuh"
 #ifdef TAPID_TEST_PIPELINE_TRACE
@@ -232,6 +237,69 @@ static void test_seqlock() {
     bool torn_rejected = (v1 != v2);
     report("A4 seqlock odd-during / even-after / torn-rejected",
            odd_during && even_after && torn_rejected);
+}
+
+// A5 — idle-poll backoff arithmetic (issue #130, auxiliary.cuh PollBackoffNext).
+//
+// The four properties the worker poll loop depends on:
+//   ramp     — consecutive empty polls multiply by NANOSLEEP_POLL_GROWTH
+//   clamp    — the ramp saturates at max_ns and never exceeds it
+//   disable  — max_ns <= base_ns pins the delay at base_ns (the A/B control)
+//   overflow — a multiply that wraps uint32 must clamp to max_ns, never to the small
+//              wrapped value; a silent wrap would turn a 256 us ceiling into a ~ns spin
+//              and quietly restore the traffic this change removes.
+static void test_poll_backoff() {
+    const uint32_t base = NANOSLEEP_POLL_DELAY_NS;   // 64
+    const uint32_t cap  = NANOSLEEP_POLL_MAX_NS;     // 1 ms saturating ceiling
+    const uint32_t g    = NANOSLEEP_POLL_GROWTH;     // 4
+
+    // ramp: base -> base*g -> base*g*g ... until it saturates at the ceiling.
+    uint32_t d = base;
+    int steps = 0;
+    bool ramp_ok = true;
+    while (d < cap && steps < 64) {
+        const uint32_t prev = d;
+        d = PollBackoffNext(d, base, cap, g);
+        steps++;
+        const uint32_t want = (prev * g > cap) ? cap : prev * g;
+        if (d != want) { ramp_ok = false; break; }
+    }
+    report("A5 backoff ramps 64 ns -> 1 ms in 7 idle rounds",
+           ramp_ok && d == cap && steps == 7);
+
+    // SATURATION is the #134 requirement: at the ceiling every further idle round returns
+    // the ceiling, forever. A ceiling that kept growing (or wrapped) would break the
+    // bounded-latency argument JobPromoter's per-thread backoff rests on.
+    bool sat_ok = true;
+    uint32_t sd = cap;
+    for (int i = 0; i < 32; i++) {
+        sd = PollBackoffNext(sd, base, cap, g);
+        if (sd != cap) { sat_ok = false; break; }
+    }
+    report("A5 backoff SATURATES at 1 ms over 32 further idle rounds", sat_ok);
+
+    // a value just under the ceiling clamps up to it rather than overshooting
+    report("A5 backoff clamps a sub-ceiling step up to max_ns",
+           PollBackoffNext(cap / 2u, base, cap, g) == cap);
+
+    // disable: ceiling at or below the base delay pins every step at base.
+    const bool disable_ok = PollBackoffNext(base, base, base, g) == base &&
+                            PollBackoffNext(cap,  base, base, g) == base &&
+                            PollBackoffNext(base, base, base / 2u, g) == base &&
+                            PollBackoffNext(base, base, cap, 1u) == base;
+    report("A5 backoff disabled when max_ns <= base_ns (A/B control)", disable_ok);
+
+    // overflow: current_ns * growth wraps uint32 — must yield max_ns, not the wrap.
+    const uint32_t huge = 0x40000000u;               // *4 wraps to 0
+    const bool overflow_ok =
+        PollBackoffNext(huge, base, 0xFFFFFFFFu, 4u) == 0xFFFFFFFFu &&
+        PollBackoffNext(0xC0000000u, base, 0xFFFFFFFFu, 4u) == 0xFFFFFFFFu;
+    report("A5 backoff multiply overflow clamps to max_ns", overflow_ok);
+
+    // below-base input (a stale or zeroed register) snaps back to base.
+    report("A5 backoff floors a sub-base delay at base_ns",
+           PollBackoffNext(0u, base, cap, g) == base &&
+           PollBackoffNext(base - 1u, base, cap, g) == base);
 }
 
 // ====================================================================
@@ -551,6 +619,7 @@ int main(int argc, char** argv) {
     test_unroll_delta();
     test_abi();
     test_seqlock();
+    test_poll_backoff();
 
     printf("-- Gate B (device) --\n");
     int ndev = 0;

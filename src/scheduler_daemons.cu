@@ -3583,14 +3583,17 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
 // concurrent promotes to the same per-worker pq are handled by the CAS in
 // enqueue_to_ring (only one wins per slot, losers retry on the next slot).
 #ifdef TAPID_TEST_CORE_PROFILE
-__device__ void PromoteReadyWaitingJobs(
+__device__ uint32_t PromoteReadyWaitingJobs(
     ScoreBoard* sb, ThreadLayout t, const WaitListScanSnapshot* snapshot,
     CorePromotionProbe* profile_shared)
 #else
-__device__ void PromoteReadyWaitingJobs(
+// Returns the number of jobs THIS THREAD promoted (#134): the idle-poll backoff
+// needs to know whether the round did any work.
+__device__ uint32_t PromoteReadyWaitingJobs(
     ScoreBoard* sb, ThreadLayout t, const WaitListScanSnapshot* snapshot)
 #endif
 {
+    uint32_t promoted = 0u;
 #ifdef TAPID_TEST_CORE_PROFILE
     const bool profile_on = CoreProfileCaptureActive(d_config.core_profile);
 #endif
@@ -3599,7 +3602,7 @@ __device__ void PromoteReadyWaitingJobs(
         snapshot->epoch_id != sb->epoch_id ||
         sb->in_use.load(cuda::memory_order_acquire) == 0 ||
         wl->count.load(cuda::memory_order_acquire) == 0) {
-        return;
+        return promoted;
     }
 
     for (uint32_t slot = t.linear_id; slot < wl->capacity; slot += t.stride) {
@@ -3679,6 +3682,7 @@ __device__ void PromoteReadyWaitingJobs(
             job, PQ_ENQUEUE_RETRY, d_config.pq[target]);
 #endif
         if (enqueued) {
+            promoted++;
             const uint32_t old_count = wl->count.fetch_sub(
                 1u, cuda::memory_order_release);
             // Clear the hint while the slot is still claimed. A producer may
@@ -3712,6 +3716,7 @@ __device__ void PromoteReadyWaitingJobs(
 #endif
         }
     }
+    return promoted;
 }
 
 // Issue #122 RFC §4 (renamed from JobHandlingDaemon to JobPromoter to align
@@ -3757,7 +3762,16 @@ __device__ void JobPromoter()
     }
     __syncthreads();
 
+    // #134: this build is already block-uniform, so the idle signal can be too -- a
+    // __shared__ counter costs nothing beside the barriers the probe already forces.
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
+    __shared__ uint32_t s_round_promoted;
+
     while (keep_running) {
+        if (t.linear_id == 0) s_round_promoted = 0u;
+        __syncthreads();
         for (size_t i = 0; i < d_config.sb_size; i++) {
             if (t.linear_id == 0) {
                 this_sb = d_config.sb[i];
@@ -3791,12 +3805,14 @@ __device__ void JobPromoter()
                     SnapshotWaitCounterPlane(
                         this_sb, t, stage, &waitlist_snapshot);
 #ifdef TAPID_TEST_CORE_PROFILE
-                    PromoteReadyWaitingJobs(
+                    const uint32_t n = PromoteReadyWaitingJobs(
                         this_sb, t, &waitlist_snapshot,
                         &profile_promotion_shared);
+                    if (n != 0u) atomicAdd(&s_round_promoted, n);
 #else
-                    PromoteReadyWaitingJobs(
+                    const uint32_t n = PromoteReadyWaitingJobs(
                         this_sb, t, &waitlist_snapshot);
+                    if (n != 0u) atomicAdd(&s_round_promoted, n);
 #endif
                 }
             }
@@ -3838,7 +3854,10 @@ __device__ void JobPromoter()
             }
 #endif
         }
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, s_round_promoted == 0u, backoff_base_ns,
+                         backoff_max_ns, NANOSLEEP_POLL_GROWTH);
         if (t.linear_id == 0) keep_running = ShouldRun();
         __syncthreads();
     }
@@ -3847,6 +3866,13 @@ __device__ void JobPromoter()
 __device__ void ScoreBoardWatcher()
 {
     const ThreadLayout t = LinearThreadLayout();
+    // #134: SBW already ends every round with __syncthreads() before its sleep, so a
+    // block-uniform idle signal is free here. "Active" = at least one scoreboard was
+    // found complete and cleaned this round.
+    __shared__ bool s_round_cleaned;
+    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
     __shared__ bool do_cleaning;
     __shared__ ScoreBoard* this_sb;
     __shared__ bool cleaning_program_path;
@@ -3884,6 +3910,8 @@ __device__ void ScoreBoardWatcher()
     __syncthreads();
 
     while (ShouldRun()) {
+        if (t.linear_id == 0) s_round_cleaned = false;   // #134 per-round idle signal
+        __syncthreads();
 #ifdef TAPID_TEST_CORE_PROFILE
         if (t.linear_id == 0) profile_round_active_workers = 0u;
 #endif
@@ -3940,6 +3968,7 @@ __device__ void ScoreBoardWatcher()
                     }
                 }
                 do_cleaning = CheckJobDoneWithDebug(this_sb);
+                if (do_cleaning) s_round_cleaned = true;
 #ifdef TAPID_TEST_CORE_PROFILE
                 if (CoreProfileCaptureActive(d_config.core_profile)) {
                     const uint64_t now = TapidGlobalClockNs();
@@ -4269,6 +4298,9 @@ __device__ void ScoreBoardWatcher()
         }
 #endif
         __syncthreads();
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        PollBackoffSleep(backoff, !s_round_cleaned, backoff_base_ns,
+                         backoff_max_ns, NANOSLEEP_POLL_GROWTH);
     }
 }
