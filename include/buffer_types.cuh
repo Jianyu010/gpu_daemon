@@ -1035,17 +1035,29 @@ static_assert(sizeof(WaitKey) == 8u, "WaitKey must remain an 8-byte dependency s
 // A waitlist slot can be reused immediately after ready transitions back to 0.
 // Publish and read the compact sidecar as one 64-bit word so a snapshot can never
 // race a producer's slot-reuse write through the individual fields.
+// Issue #136 rework D3: these were atomicExch / atomicCAS(addr, 0, 0).
+//
+// atomicCAS(addr, 0, 0) is a WRITE-mode 64-bit L2 read-modify-write used as a
+// load. It dirties the line, cannot be served from L1, and does not coalesce
+// like a vector load -- so the scan paid ~one L2 atomic transaction per occupied
+// slot per round, in a change whose entire purpose was to REDUCE HBM traffic.
+//
+// A naturally-aligned 64-bit access is already indivisible on the device, so an
+// acquire load / release store carries exactly the same slot-reuse guarantee the
+// atomics were reached for: a snapshot can never observe a torn WaitKey while a
+// producer republishes the slot. cuda::atomic_ref lowers these to ld.acquire /
+// st.release, which is the same idiom data_substrate.cuh already uses.
 __device__ inline void StoreWaitKey(WaitKey* dst, WaitKey key)
 {
-    atomicExch(reinterpret_cast<unsigned long long*>(&dst->packed),
-               static_cast<unsigned long long>(key.packed));
+    cuda::atomic_ref<uint64_t, cuda::thread_scope_device> ref(dst->packed);
+    ref.store(key.packed, cuda::memory_order_release);
 }
 
 __device__ inline WaitKey LoadWaitKey(const WaitKey* src)
 {
-    const auto address = reinterpret_cast<unsigned long long*>(
-        const_cast<uint64_t*>(&src->packed));
-    return WaitKey::FromPacked(static_cast<uint64_t>(atomicCAS(address, 0ull, 0ull)));
+    cuda::atomic_ref<uint64_t, cuda::thread_scope_device> ref(
+        *const_cast<uint64_t*>(&src->packed));
+    return WaitKey::FromPacked(ref.load(cuda::memory_order_acquire));
 }
 
 struct WaitCounterPlane {
