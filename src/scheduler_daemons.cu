@@ -3497,9 +3497,27 @@ __device__ void PrepareWaitListSnapshot(
     __syncthreads();
 
     if (t.linear_id == 0u) {
+        // Issue #136 rework D1: the tail-stability term is DELETED on purpose.
+        //
+        // It required the WaitList to see ZERO enqueues for the whole duration of
+        // this (long) snapshot fill, and a failure made PromoteReadyWaitingJobs
+        // return 0 for every stage. That zero is the same signal #134's backoff
+        // reads as "idle", so the promoter's sleep grew toward its 1 ms ceiling
+        // exactly while JobIssuer was stamping -- the busier the producer, the
+        // longer the consumer slept. At 1024 tokens the stamping burst never ends
+        // and the promoter never makes progress.
+        //
+        // Dropping it is safe by the invariant at the top of this file's #136
+        // block: the snapshot is a HINT. The ready CAS(1->2) plus a re-read of the
+        // live Job and a live IsWaitingJobReady are authoritative, so a key that
+        // mutated mid-fill can only cost a missed round or a wasted CAS, never a
+        // false promotion. Misses self-correct because occ/keys/counters are
+        // re-read unconditionally on the next round.
+        //
+        // epoch_id stays: it is the sole invalidation authority for the counter
+        // plane's monotonicity argument (ScoreBoard recycled under us).
         snapshot->valid = snapshot->owner == sb &&
-            snapshot->epoch_id == sb->epoch_id &&
-            snapshot->tail == wl->tail.load(cuda::memory_order_acquire);
+            snapshot->epoch_id == sb->epoch_id;
     }
     __syncthreads();
 }
