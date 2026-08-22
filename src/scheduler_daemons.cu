@@ -3450,12 +3450,22 @@ __device__ void PrepareWaitListSnapshot(
 {
     JobWaitingList* wl = &sb->waiting_list;
     if (t.linear_id == 0u) {
-        const int32_t epoch_id = sb->epoch_id;
-        const uint32_t tail = wl->tail.load(cuda::memory_order_acquire);
         snapshot->owner = sb;
-        snapshot->epoch_id = epoch_id;
-        snapshot->tail = tail;
-        snapshot->keys = wl->snapshot_keys;
+        snapshot->epoch_id = sb->epoch_id;
+        // Issue #136 rework D3/D4: point at the LIVE key array.
+        //
+        // The landed version copied every occupied key into wl->snapshot_keys
+        // EVERY round -- 8 KB of HBM stores plus a full extra strided pass and a
+        // barrier -- and wl->snapshot_keys is itself HBM, not SMEM (it did not
+        // fit the persistent launch budget). So the "snapshot" was an HBM->HBM
+        // round trip that bought nothing: the reader paid an HBM load either way,
+        // and the copy added a write of the same size on top.
+        //
+        // Reading wl->keys directly is equally safe. Keys are immutable while a
+        // slot is occupied, and slot reuse is handled by the authoritative
+        // recheck after the ready CAS, exactly as for a stale copy. LoadWaitKey
+        // keeps each read indivisible against a producer republishing the slot.
+        snapshot->keys = wl->keys;
         snapshot->counter = &wl->snapshot_counter;
     }
     __syncthreads();
@@ -3464,21 +3474,6 @@ __device__ void PrepareWaitListSnapshot(
          word += t.stride) {
         snapshot->occ[word] = wl->occ[word].load(cuda::memory_order_acquire);
     }
-    __syncthreads();
-
-    // The direct-index ticket is only the starting point: bounded probing may
-    // publish a job into a nearby slot. Refresh every currently occupied key
-    // after taking the occupancy snapshot so the sidecar can never associate
-    // a live bit with a key from an earlier occupant. WaitKey itself is loaded
-    // atomically because a slot may be reused as soon as ready returns to 0.
-    for (uint32_t slot = t.linear_id; slot < JOBQUEUE_CAPACITY;
-         slot += t.stride) {
-        if ((snapshot->occ[slot / 32u] & (1u << (slot % 32u))) != 0u) {
-            snapshot->keys[slot] = LoadWaitKey(&wl->keys[slot]);
-        }
-    }
-    __syncthreads();
-
     for (uint32_t word = t.linear_id; word < WAITLIST_STAGE_MASK_WORDS;
          word += t.stride) {
         snapshot->valid_stages[word] = 0u;
@@ -3488,7 +3483,7 @@ __device__ void PrepareWaitListSnapshot(
     for (uint32_t slot = t.linear_id; slot < JOBQUEUE_CAPACITY;
          slot += t.stride) {
         if ((snapshot->occ[slot / 32u] & (1u << (slot % 32u))) == 0u) continue;
-        const uint32_t stage = snapshot->keys[slot].StageIdx();
+        const uint32_t stage = LoadWaitKey(&wl->keys[slot]).StageIdx();
         if (stage == 0u || stage >= MAX_PIPELINE_STAGES) continue;
         const uint32_t prev_stage = stage - 1u;
         atomicOr(&snapshot->valid_stages[prev_stage / 32u],
@@ -3633,7 +3628,7 @@ __device__ uint32_t PromoteReadyWaitingJobs(
         if ((occupancy_word & occupancy_mask) == 0u) {
             continue;
         }
-        const WaitKey wait_key = snapshot->keys[slot];
+        const WaitKey wait_key = LoadWaitKey(&snapshot->keys[slot]);
         if (!ReadyFromWaitListSnapshot(*snapshot, wait_key)) {
             continue;
         }
@@ -3776,7 +3771,6 @@ __device__ void JobPromoter()
         waitlist_snapshot.owner = nullptr;
         waitlist_snapshot.valid = false;
         waitlist_snapshot.epoch_id = -1;
-        waitlist_snapshot.tail = 0u;
     }
     __syncthreads();
 

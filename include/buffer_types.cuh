@@ -1120,10 +1120,12 @@ struct JobWaitingList {
     cuda::atomic<uint32_t, cuda::thread_scope_device> tail{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};
     WaitKey keys[JOBQUEUE_CAPACITY];
-    // JobPromoter's immutable-key snapshot is HBM-resident so the persistent
-    // omni_entry keeps its two-CTA-per-SM resource envelope. The block still
-    // snapshots the compact counter/occupancy window into SMEM each round.
-    WaitKey snapshot_keys[JOBQUEUE_CAPACITY];
+    // Issue #136 rework D3/D4: the separate 8 KB snapshot_keys mirror is GONE.
+    // It lived in HBM (it never fit the persistent launch budget), so copying
+    // keys into it every round was an HBM->HBM round trip that added a write of
+    // the same size the reader was going to load anyway. JobPromoter now reads
+    // keys[] directly through LoadWaitKey. Only the compact counter plane and
+    // the occupancy window are still staged.
     WaitCounterPlane snapshot_counter{};
     cuda::atomic<uint32_t, cuda::thread_scope_device> occ[WAITLIST_OCCUPANCY_WORDS];
     cuda::atomic<uint32_t, cuda::thread_scope_device> direct_probe_fallbacks{0};
@@ -1203,7 +1205,6 @@ struct WaitListScanSnapshot {
     uint8_t dependency;
     ScoreBoard* owner;
     int32_t epoch_id;
-    uint32_t tail;
     uint32_t counter_stage;
     bool valid;
 };
