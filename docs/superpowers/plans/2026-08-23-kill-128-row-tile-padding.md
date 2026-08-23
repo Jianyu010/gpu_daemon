@@ -4,7 +4,7 @@
 
 **Goal:** Remove dead rows from the A-tile staging and accumulation work in the three issue #139 item 1 micro-tile implementations without changing active-row output values.
 
-**Architecture:** Keep the existing 128-row shared-memory allocation, tile traversal, B staging, synchronization, and masked stores. Bound only A staging by `tile_height`; retain the fixed, unrolled per-thread row loop and skip rows whose tile-local index is outside `tile_height`.
+**Architecture:** Keep the existing 128-row shared-memory allocation, tile traversal, B staging, synchronization, and masked stores. Bound A staging by `tile_height`; keep the original fixed, unrolled accumulation loop for full-height tiles, and use a non-unrolled variable row bound for partial tiles.
 
 **Tech Stack:** CUDA C++, nvcc `sm_89`, Make, shell gate harness, `scripts/bench/buildlib.sh`, and interleaved `scripts/bench/runint.sh`.
 
@@ -64,19 +64,21 @@ In `GateUpSwiGLUMicroTileStridedT`, change only the A staging loop and its load 
 
 Keep the existing B staging loop and both `__syncthreads()` calls unchanged.
 
-- [ ] **Step 2: Guard both GateUp accumulators by tile height**
+- [ ] **Step 2: Clamp both GateUp accumulators by tile height**
 
-Immediately before the `k_base` loop, add:
+Immediately before the `k_base` loop, add the thread-local row start:
 
 ```cpp
     const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
 ```
 
-Inside the existing unrolled `r` loop, add the guard before loading `a`:
+For a full-height tile, retain the existing unrolled `r` loop. For a partial tile,
+use a variable row bound and do not attach `#pragma unroll` to that loop:
 
 ```cpp
-            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                if (thread_row_beg + r >= tile_height) continue;
+            for (uint32_t r = 0;
+                 r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
+                 r++) {
                 const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + thread_row_beg + r);
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
@@ -86,7 +88,7 @@ Inside the existing unrolled `r` loop, add the guard before loading `a`:
             }
 ```
 
-Retain the existing `#pragma unroll` on the fixed-bound `r` loop and leave the write-out guard unchanged.
+Leave the write-out guard unchanged.
 
 ### Task 3: Apply the same clamp to the two Qwen GEMM implementations
 
@@ -114,7 +116,8 @@ Use the same structure as GateUp, with `kBK` and `sA`/`sB` indexing:
         // Keep B staging, synchronization, and the rest of the body unchanged.
 ```
 
-Add `if (thread_row_beg + r >= tile_height) continue;` before the A load in the fixed-bound unrolled `r` loop, and use `thread_row_beg + r` in the A index. Keep the residual epilogue unchanged.
+Use the same full-tile/partial-tile accumulation split, with the partial row loop
+bounded by `tile_height` and not unrolled. Keep the residual epilogue unchanged.
 
 - [ ] **Step 2: Clamp `GemmMicroTile` A staging and row accumulation**
 
@@ -132,7 +135,8 @@ Add `const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;` before the K loo
         }
 ```
 
-Add the same fixed-loop row guard before loading `a`; leave B staging, barriers, and masked writes unchanged.
+Use the same full-tile/partial-tile row loop split; leave B staging, barriers, and
+masked writes unchanged.
 
 - [ ] **Step 3: Review the three implementations for consistency**
 
@@ -143,7 +147,7 @@ git diff --check
 git diff -- include/kernels/expert_ffn.cuh tests/qwen27b_ops/down_accum_workerop.cu src/kernels/gemm.cu
 ```
 
-Expected: only the three named implementations change; no `#pragma unroll` is attached to a variable-bound row loop; no dynamic shared-memory offsets or output guards change.
+Expected: only the three named implementations change; no `#pragma unroll` is attached to a variable-bound partial row loop; no dynamic shared-memory offsets or output guards change.
 
 ### Task 4: Build and run correctness validation
 

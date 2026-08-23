@@ -23,12 +23,13 @@ For each implementation, the shared A-tile staging loop will load only
 be zero-filled. The B staging loop remains unchanged because its width and K-edge
 guards are independent of the row clamp.
 
-The accumulation loop will retain its compile-time `ROW_DIM_PER_THREAD` bound and
-unrolling, but guard each row using the thread's tile-local row index against
-`tile_height`. This avoids putting `#pragma unroll` on a variable loop bound and
-keeps the full-tile path structurally comparable for the 1024-token control. The
-existing masked write-out remains unchanged. Since skipped rows are already zero
-and never written, active-row arithmetic order and output values remain unchanged.
+The accumulation keeps the original fully unrolled row loop for a full-height tile.
+For a partial tile, it uses a variable row bound clamped by the thread's tile-local
+row index; the row loop is deliberately not unrolled. This keeps the 1024-token
+control on the original inner loop while allowing short tiles to exit before dead
+rows. The existing masked write-out remains unchanged. Since skipped rows are
+already zero and never written, active-row arithmetic order and output values remain
+unchanged.
 
 ## Validation
 
