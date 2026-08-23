@@ -5,7 +5,7 @@
 static constexpr uint32_t BK = 16;
 
 template <bool kFullTile>
-__device__ __noinline__ void GemmMicroTileImpl(
+__device__ void GemmMicroTileImpl(
     Job* job, float* expert_head, const ThreadLayout& t,
     uint32_t tile_row, uint32_t row_end,
     uint32_t tile_col, uint32_t col_end)
