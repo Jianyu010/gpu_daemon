@@ -158,6 +158,69 @@ key hints being used where the production path now reads live state.
 > **Consequence for profiling: the profile build cannot run 1024 tokens.** Any per-SOP or
 > core-profile capture at 1024 is blocked until the profile `JobPromoter` gets the same
 > treatment. Captures at 4/32/64 are unaffected.
+>
+> *Resolved by `37ca4d7` — see below.*
+
+## Fix 5 (`37ca4d7`): one promoter, and the snapshot deleted
+
+The finding above is really a measurement-validity bug: profiling `JobPromoter` was
+profiling a **structurally different** `JobPromoter`. The split existed for one reason, and
+it is a cascade rather than a choice:
+
+> the probe accumulates into a `__shared__ CorePromotionProbe` (a per-thread probe cannot
+> take atomics — CUDA has no atomics on local memory) → shared accumulation needs
+> `__syncthreads()` to publish → every barrier must be reached by all 256 threads → but this
+> loop's `continue` on `in_use` is per-thread → so the loop must go block-uniform.
+
+"Add timers" therefore became "different loop shape", which #127 measured at ~15% of prefill
+and #136 shipped into production.
+
+Cut at the root: `CoreSbwAtomicAccumulatePromotion` flushes a **thread-local** probe straight
+into `CoreSbwProfile` with device atomics, once per round. No shared state → no barriers → no
+block-uniform predicates → `PromoteReadyWaitingJobs` and `JobPromoter` are each **one body
+that both builds compile**. There is deliberately no warp shuffle in the flush: threads leave
+the poll loop independently, so a full-mask `__shfl_down_sync` there would be unsound.
+
+Two probe semantics shift, both for the better: `slots_scanned` is counted per actual visit
+instead of seeded as `wl->capacity` by thread 0 (the seed only existed because the probe was
+shared), and `promotion_scan` is timed by thread 0 over its own pass per active ScoreBoard.
+
+With production already snapshot-free, that left the snapshot dead in both builds, so it is
+gone: `WaitListScanSnapshot`, `WaitCounterPlane`, `ReadyFromSnapshot`,
+`ReadyFromWaitListSnapshot`, `WaitListSnapshotStageValid`, `WAITLIST_STAGE_MASK_WORDS`,
+`PrepareWaitListSnapshot`, `SnapshotWaitCounterPlane`, `JobWaitingList::snapshot_counter`,
+and a now-unused `ScoreBoard` forward declaration. What survives is what `JobPromoter`
+actually reads — the 8 B `WaitKey`, the 128 B occupancy bitmap, and the direct-index enqueue
+claim, all consumed live.
+
+### 1024 tokens, both builds
+
+Interleaved, 2 rounds, 900 s bound. All `correct=true`, `rel_rms 0.01922715` for every arm.
+
+| arm | median (s) | min | max | spread |
+|---|---:|---:|---:|---:|
+| base134 (PR #135) | 58.1106 | 57.8250 | 58.3963 | 1.0% |
+| **merge — production build** | **56.4403** | 55.8285 | 57.0521 | 2.2% |
+| **merge — profile build** | **58.2078** | 57.7994 | 58.6163 | 1.4% |
+
+The profile build went from **hangs every time** to completing, and now sits **+3.1%** off
+production — probe overhead, which is what a profile build is supposed to cost. Per-SOP and
+core-profile capture at 1024 tokens is unblocked.
+
+### Gate follow-through
+
+`waitlist_snapshot_contracts` is renamed `waitlist_sidecar_contracts` — it no longer covers a
+snapshot. Its two snapshot-only cases are replaced by the invariant the live prefilter now
+rests on: `WaitKey` packing must be lossless across **every** declared dependency value, not
+just at the maximum, because a truncated field makes the prefilter *stricter* than
+`IsWaitingJobReady` and loses a promotion rather than wasting a CAS. 7/7 pass.
+
+The source contract now pins the rework invariants directly: exactly one `JobPromoter` body
+and one `PromoteReadyWaitingJobs` body; the promoter holds no `__shared__` state and no
+`__syncthreads()`; the probe is thread-local (atomics on it would be the #128 bug); every
+deleted snapshot symbol stays deleted (comment lines stripped before the check, so the
+narration above does not self-trip); and `StageDependencySatisfied` remains the single live
+readiness body behind both `IsWaitingJobReady` and `IsWaitKeyReady`.
 
 ## The hang is not confined to 1024 tokens
 
@@ -195,6 +258,27 @@ the first time — before `ee19503` the sweep did not reference either target, s
 gate had never executed in a sweep.
 
 ### movement 23/2/1 is pre-existing, not this branch
+
+#### coord `granter-urgency-serving` is a pre-existing flake
+
+The post-merge sweep showed `coord` FAIL on `granter-urgency-serving`
+("layer 0 (FaultControl) claimed before layer 2 (Background) despite higher slot"), which the
+pre-merge sweep had passed. Same control as for `movement` — build both trees, alternate in
+one reservation:
+
+| round | `ee19503` (pre-merge) | `37ca4d7` (merged) |
+|---|---|---|
+| 1 | **FAIL** granter-urgency-serving | pass 15/15 |
+| 2 | pass 15/15 | pass 15/15 |
+| 3 | pass 15/15 | pass 15/15 |
+| 4 | **FAIL** granter-urgency-serving | pass 15/15 |
+
+Across every run this session: pre-merge 2 failures in 4, merged 3 failures in 8. Flaky on
+**both** trees at a statistically indistinguishable rate, so the single-shot sweep result was
+sampling, not a regression. Unlike `movement` this one is intermittent, and it is new since
+the 12/12 era recorded for #48 — it wants its own issue.
+
+#### movement
 
 `movement` fails `T3.2d` (fast sequence's cohort emits before the slow sequence's) and
 `T3.2e` (mixed sink: same combine window, fast emit precedes slow arrival). Because Fix 4
