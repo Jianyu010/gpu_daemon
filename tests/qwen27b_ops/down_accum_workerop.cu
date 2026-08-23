@@ -44,8 +44,7 @@ constexpr uint32_t kBK = 16u;
 // assigning body overwrites that preseed, so it is a no-op here. A body that
 // does += would double-count the residual; a body that drops the add matches
 // `expected_if_overwrite_bug` and is diagnosed by the runner.
-template <bool kFullTile>
-__device__ bool DownAccumBodyImpl(tapid::TileCtx& ctx)
+__device__ bool DownAccumBody(tapid::TileCtx& ctx)
 {
     // n_in >= 2 is the body's own gate for the residual carrier: a caller that
     // forgets to declare 2 inputs would hand in(1)==nullptr, and reading it
@@ -77,26 +76,14 @@ __device__ bool DownAccumBodyImpl(tapid::TileCtx& ctx)
     for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
 
         // Load sA: H rows [tile_row, +height), cols [k_base, +kBK).
-        if constexpr (kFullTile) {
-            for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * kBK; i += t.stride) {
-                uint32_t m = i / kBK;
-                uint32_t k = i % kBK;
-                uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
-                sA[k * ROW_DIM_PER_BLOCK + m] =
-                    (m < tile_height && global_k < K)
-                        ? H[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
-            }
-        } else {
-            for (uint32_t i = t.linear_id; i < tile_height * kBK; i += t.stride) {
-                uint32_t m = i / kBK;
-                uint32_t k = i % kBK;
-                uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
-                sA[k * ROW_DIM_PER_BLOCK + m] =
-                    global_k < K
-                        ? H[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
-            }
+        for (uint32_t i = t.linear_id; i < tile_height * kBK; i += t.stride) {
+            uint32_t m = i / kBK;
+            uint32_t k = i % kBK;
+            uint32_t global_row = tile_row + m;
+            uint32_t global_k   = k_base  + k;
+            sA[k * ROW_DIM_PER_BLOCK + m] =
+                global_k < K
+                    ? H[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
         }
 
         // Load sB: Wd rows [k_base, +kBK), cols [tile_col, +width). K-major.
@@ -112,30 +99,16 @@ __device__ bool DownAccumBodyImpl(tapid::TileCtx& ctx)
 
         __syncthreads();
 
-        if constexpr (kFullTile) {
-            #pragma unroll
-            for (uint32_t k = 0; k < kBK; k++) {
+        const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
+        #pragma unroll
+        for (uint32_t k = 0; k < kBK; k++) {
+            for (uint32_t r = 0;
+                 r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
+                 r++) {
+                const float a = sA[k * ROW_DIM_PER_BLOCK + thread_row_beg + r];
                 #pragma unroll
-                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                    const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
-                    #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
-                    }
-                }
-            }
-        } else {
-            const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
-            #pragma unroll
-            for (uint32_t k = 0; k < kBK; k++) {
-                for (uint32_t r = 0;
-                     r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
-                     r++) {
-                    const float a = sA[k * ROW_DIM_PER_BLOCK + thread_row_beg + r];
-                    #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
-                    }
+                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
                 }
             }
         }
@@ -159,14 +132,6 @@ __device__ bool DownAccumBodyImpl(tapid::TileCtx& ctx)
         }
     }
     return true;
-}
-
-__device__ bool DownAccumBody(tapid::TileCtx& ctx)
-{
-    if (ctx.row_end - ctx.row_beg == ROW_DIM_PER_BLOCK) {
-        return DownAccumBodyImpl<true>(ctx);
-    }
-    return DownAccumBodyImpl<false>(ctx);
 }
 
 }  // namespace

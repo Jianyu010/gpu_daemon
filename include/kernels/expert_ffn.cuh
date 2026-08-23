@@ -120,8 +120,8 @@ static constexpr uint32_t BK = EXPERT_FFN_BK;
 // path still needs the full amount. So this buys traffic, not occupancy, until the
 // launch stops having to cover FP32 too.
 // ---------------------------------------------------------------------------
-template <bool kFullTile, typename TA, typename TG, typename TU, typename TC>
-__device__ void GateUpSwiGLUMicroTileStridedTImpl(
+template <typename TA, typename TG, typename TU, typename TC>
+__device__ void GateUpSwiGLUMicroTileStridedT(
     const TA* X, const TG* Wg, const TU* Wu, TC* H,
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
@@ -147,27 +147,15 @@ __device__ void GateUpSwiGLUMicroTileStridedTImpl(
         sizeof(TG) * BK * COL_DIM_PER_BLOCK);
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
-        // Load sA: X rows [tile_row, +height), cols [k_base, +BK).
-        if constexpr (kFullTile) {
-            for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
-                uint32_t m = i / BK;   // row within tile
-                uint32_t k = i % BK;   // k within this BK block
-                uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
-                ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
-                          (m < tile_height && global_k < K)
-                              ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f);
-            }
-        } else {
-            for (uint32_t i = t.linear_id; i < tile_height * BK; i += t.stride) {
-                uint32_t m = i / BK;   // row within tile
-                uint32_t k = i % BK;   // k within this BK block
-                uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
-                ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
-                          global_k < K
-                              ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f);
-            }
+        // Load only real rows of X. Rows beyond tile_height are never consumed.
+        for (uint32_t i = t.linear_id; i < tile_height * BK; i += t.stride) {
+            uint32_t m = i / BK;   // row within tile
+            uint32_t k = i % BK;   // k within this BK block
+            uint32_t global_row = tile_row + m;
+            uint32_t global_k   = k_base  + k;
+            ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
+                      global_k < K
+                          ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f);
         }
 
         // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width).
@@ -185,36 +173,19 @@ __device__ void GateUpSwiGLUMicroTileStridedTImpl(
 
         __syncthreads();
 
-        if constexpr (kFullTile) {
-            #pragma unroll
-            for (uint32_t k = 0; k < BK; k++) {
+        const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
+        #pragma unroll
+        for (uint32_t k = 0; k < BK; k++) {
+            for (uint32_t r = 0;
+                 r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
+                 r++) {
+                // Widened one element at a time, at the point of use -- the SIMT FMA
+                // wants FP32 scalars. A tensor-core rewrite consumes sA/sBg directly.
+                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + thread_row_beg + r);
                 #pragma unroll
-                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                    // Widened one element at a time, at the point of use -- the SIMT FMA
-                    // wants FP32 scalars. A tensor-core rewrite consumes sA/sBg directly.
-                    const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
-                    #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        accg[r][c] += a * ElemLoad(sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                        accu[r][c] += a * ElemLoad(sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                    }
-                }
-            }
-        } else {
-            const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
-            #pragma unroll
-            for (uint32_t k = 0; k < BK; k++) {
-                for (uint32_t r = 0;
-                     r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
-                     r++) {
-                    // Widened one element at a time, at the point of use -- the SIMT FMA
-                    // wants FP32 scalars. A tensor-core rewrite consumes sA/sBg directly.
-                    const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + thread_row_beg + r);
-                    #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        accg[r][c] += a * ElemLoad(sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                        accu[r][c] += a * ElemLoad(sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                    }
+                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                    accg[r][c] += a * ElemLoad(sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                    accu[r][c] += a * ElemLoad(sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
                 }
             }
         }
@@ -236,26 +207,6 @@ __device__ void GateUpSwiGLUMicroTileStridedTImpl(
             ElemStore(H, (uint64_t)global_row * output_stride + global_col,
                       silu * accu[r][c]);
         }
-    }
-}
-
-template <typename TA, typename TG, typename TU, typename TC>
-__device__ void GateUpSwiGLUMicroTileStridedT(
-    const TA* X, const TG* Wg, const TU* Wu, TC* H,
-    uint32_t row_beg, uint32_t row_end,
-    uint32_t col_beg, uint32_t col_end,
-    uint32_t K, uint32_t N,
-    uint32_t input_stride, uint32_t output_stride, uint32_t weight_stride,
-    const ThreadLayout& t)
-{
-    if (row_end - row_beg == ROW_DIM_PER_BLOCK) {
-        GateUpSwiGLUMicroTileStridedTImpl<true, TA, TG, TU, TC>(
-            X, Wg, Wu, H, row_beg, row_end, col_beg, col_end, K, N,
-            input_stride, output_stride, weight_stride, t);
-    } else {
-        GateUpSwiGLUMicroTileStridedTImpl<false, TA, TG, TU, TC>(
-            X, Wg, Wu, H, row_beg, row_end, col_beg, col_end, K, N,
-            input_stride, output_stride, weight_stride, t);
     }
 }
 
