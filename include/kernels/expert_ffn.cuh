@@ -145,16 +145,17 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
     TU* sBu = reinterpret_cast<TU*>(
         ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK +
         sizeof(TG) * BK * COL_DIM_PER_BLOCK);
+
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
-        // Load only real rows of X. Rows beyond tile_height are never consumed.
-        for (uint32_t i = t.linear_id; i < tile_height * BK; i += t.stride) {
+        // Load sA: X rows [tile_row, +height), cols [k_base, +BK).
+        for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
             uint32_t m = i / BK;   // row within tile
             uint32_t k = i % BK;   // k within this BK block
             uint32_t global_row = tile_row + m;
             uint32_t global_k   = k_base  + k;
             ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
-                      global_k < K
+                      (m < tile_height && global_k < K)
                           ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f);
         }
 
@@ -173,38 +174,17 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
 
         __syncthreads();
 
-        const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
-        if (tile_height == ROW_DIM_PER_BLOCK) {
+        #pragma unroll
+        for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
-            for (uint32_t k = 0; k < BK; k++) {
+            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                // Widened one element at a time, at the point of use -- the SIMT FMA
+                // wants FP32 scalars. A tensor-core rewrite consumes sA/sBg directly.
+                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
                 #pragma unroll
-                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                    const float a = ElemLoad(
-                        sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
-                    #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        accg[r][c] += a * ElemLoad(
-                            sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                        accu[r][c] += a * ElemLoad(
-                            sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                    }
-                }
-            }
-        } else {
-            #pragma unroll
-            for (uint32_t k = 0; k < BK; k++) {
-                for (uint32_t r = 0;
-                     r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
-                     r++) {
-                    const float a = ElemLoad(
-                        sA, k * ROW_DIM_PER_BLOCK + thread_row_beg + r);
-                    #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        accg[r][c] += a * ElemLoad(
-                            sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                        accu[r][c] += a * ElemLoad(
-                            sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                    }
+                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                    accg[r][c] += a * ElemLoad(sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                    accu[r][c] += a * ElemLoad(sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
                 }
             }
         }
