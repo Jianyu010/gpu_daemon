@@ -45,7 +45,7 @@ constexpr uint32_t kBK = 16u;
 // does += would double-count the residual; a body that drops the add matches
 // `expected_if_overwrite_bug` and is diagnosed by the runner.
 template <bool kFullTile>
-__device__ __noinline__ bool DownAccumBodyImpl(tapid::TileCtx& ctx)
+__device__ bool DownAccumBodyImpl(tapid::TileCtx& ctx)
 {
     // n_in >= 2 is the body's own gate for the residual carrier: a caller that
     // forgets to declare 2 inputs would hand in(1)==nullptr, and reading it

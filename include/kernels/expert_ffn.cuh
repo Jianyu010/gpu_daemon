@@ -121,7 +121,7 @@ static constexpr uint32_t BK = EXPERT_FFN_BK;
 // launch stops having to cover FP32 too.
 // ---------------------------------------------------------------------------
 template <bool kFullTile, typename TA, typename TG, typename TU, typename TC>
-__device__ __noinline__ void GateUpSwiGLUMicroTileStridedTImpl(
+__device__ void GateUpSwiGLUMicroTileStridedTImpl(
     const TA* X, const TG* Wg, const TU* Wu, TC* H,
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
