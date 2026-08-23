@@ -63,7 +63,7 @@ if ! awk '
   in_fn && /this_sb->worker_base_ind[[:space:]]*=/ { snap = NR }
   in_fn && /worker_base_cursor[[:space:]]*=/ { advance = NR }
   in_fn && /WorkerQueueTarget\(j\)/ { target = NR }
-  in_fn && /try_enqueue\(j, this_sb/ { enqueue = NR }
+  in_fn && /try_enqueue\(/ { enqueue = NR }
   in_fn && /^}/ { if (in_fn) exit }
   END {
     if (!snap || !advance || !target || !enqueue) exit 1
@@ -75,7 +75,7 @@ if ! awk '
 fi
 
 if ! awk '
-  /__device__ void PromoteReadyWaitingJobs/ { in_fn = 1 }
+  /__device__ (void|uint32_t) PromoteReadyWaitingJobs/ { in_fn = 1 }
   in_fn && /WorkerQueueTarget\(job\)/ { target = NR }
   in_fn && /try_enqueue_without_publish/ { enqueue = NR }
   in_fn && /^}/ { if (in_fn) exit }

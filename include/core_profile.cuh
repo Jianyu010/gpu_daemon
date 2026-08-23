@@ -397,6 +397,46 @@ struct CoreSbwProfile {
     uint64_t all_workers_idle_entered_ns{0};
 };
 
+// Issue #136 rework: flush a THREAD-LOCAL CorePromotionProbe straight into the
+// shared CoreSbwProfile with device atomics.
+//
+// The pre-existing route was local probe -> __shared__ CorePromotionProbe ->
+// thread 0 copies into sbw, which needs __syncthreads() to publish. Every barrier
+// must be reached by all 256 threads, so it forced JobPromoter's loop conditions
+// block-uniform -- the structure #127 measured at ~15% of prefill and #136 then
+// shipped into production by deleting the barrier-free variant.
+//
+// Going straight to the global removes the shared state, so it removes the
+// barriers, so the profile and production promoters can be the SAME code. There
+// is no warp shuffle here on purpose: threads in this daemon leave the poll loop
+// independently, so a full-mask __shfl_down_sync at flush time would be unsound.
+// One atomic per thread per round is cheap -- the promoter is a single CTA, the
+// flush is once per round, and each field is skipped when the thread contributed
+// nothing to it.
+__device__ __forceinline__ void CoreSbwAtomicAccumulatePromotion(
+    CoreSbwProfile* sbw, const CorePromotionProbe& src)
+{
+#define TAPID_CORE_ATOMIC_SBW(dst_field, src_field) \
+    if (src.src_field != 0u) atomicAdd( \
+        reinterpret_cast<unsigned long long*>(&sbw->dst_field), src.src_field)
+    TAPID_CORE_ATOMIC_SBW(slots_scanned, slots_scanned);
+    TAPID_CORE_ATOMIC_SBW(dependencies_ready, dependencies_ready);
+    TAPID_CORE_ATOMIC_SBW(promoted, promoted);
+    TAPID_CORE_ATOMIC_SBW(promotion_cas_failures, cas_failures);
+    TAPID_CORE_ATOMIC_SBW(promotion_queue_failures, queue_failures);
+    TAPID_CORE_ATOMIC_SBW(readiness_to_promotion.count, lag_count);
+    TAPID_CORE_ATOMIC_SBW(readiness_to_promotion.total_ns, lag_total_ns);
+#undef TAPID_CORE_ATOMIC_SBW
+    CoreAtomicMinNonzero(&sbw->readiness_to_promotion.min_ns, src.lag_min_ns);
+    if (src.lag_max_ns != 0u) {
+        atomicMax(
+            reinterpret_cast<unsigned long long*>(
+                &sbw->readiness_to_promotion.max_ns),
+            src.lag_max_ns);
+    }
+    CoreEnqueueAtomicAccumulate(&sbw->promotion_enqueue, src.enqueue);
+}
+
 struct CoreWorkerOpProfile {
     CoreDurationAggregate dequeue_to_dispatch;
     CoreDurationAggregate body;

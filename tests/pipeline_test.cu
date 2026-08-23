@@ -250,7 +250,7 @@ static void test_seqlock() {
 //              and quietly restore the traffic this change removes.
 static void test_poll_backoff() {
     const uint32_t base = NANOSLEEP_POLL_DELAY_NS;   // 64
-    const uint32_t cap  = NANOSLEEP_POLL_MAX_NS;     // 262144
+    const uint32_t cap  = NANOSLEEP_POLL_MAX_NS;     // 1 ms saturating ceiling
     const uint32_t g    = NANOSLEEP_POLL_GROWTH;     // 4
 
     // ramp: base -> base*g -> base*g*g ... until it saturates at the ceiling.
