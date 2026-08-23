@@ -1,7 +1,8 @@
-// Issue #136 — WaitList sidecar and snapshot contract gate.
+// Issue #136 — WaitList sidecar contract gate.
 //
-// This standalone runner intentionally starts with the layout/helper contracts. The device
-// churn cases are filled in as each producer, consumer, and snapshot phase lands.
+// Covers the sidecars JobPromoter actually reads: the 8 B WaitKey and the 128 B
+// occupancy bitmap, both consumed LIVE, plus the direct-index enqueue claim. The
+// snapshot cases were removed with the snapshot itself in the #136 rework.
 
 #include <cstdio>
 #include <cstdint>
@@ -44,36 +45,38 @@ void TestWaitKeyPacking()
               key.DepCol() == job.dependency_col);
 }
 
-void TestCounterPlaneReadiness()
+// Issue #136 rework: TestCounterPlaneReadiness and TestMonotoneSnapshot are GONE
+// with the code they covered -- WaitCounterPlane, ReadyFromSnapshot and
+// ReadyFromWaitListSnapshot no longer exist. JobPromoter evaluates readiness
+// against LIVE counters, so there is no stale plane to reason about and the
+// monotonicity argument is moot.
+//
+// What replaces them is the invariant the live prefilter actually rests on: the
+// 8 B WaitKey must reproduce every dependency field EXACTLY, over the whole
+// declared range and not merely at the maximum. IsWaitKeyReady and
+// IsWaitingJobReady read the same counters, so they agree if and only if the
+// packing is lossless -- and a silently truncated field would make the prefilter
+// MORE restrictive than the authoritative check, which is a lost promotion, not
+// a wasted CAS.
+void TestWaitKeyLosslessOverRange()
 {
-    WaitCounterPlane plane{};
-    plane.stage_tile_rows = 4u;
-    plane.stage_tile_cols = 8u;
-    plane.row_finished[2] = 8u;
-    plane.col_finished[3] = 4u;
-    plane.jobs_expected = 16u;
-    plane.jobs_finished = 16u;
-    plane.tile_done[7u / 32u] = 1u << (7u % 32u);
-    Check("WaitCounterPlane covers all dependency forms",
-          ReadyFromSnapshot(plane, StageDependency::TileLocal, 7u, 2u, 3u) &&
-              ReadyFromSnapshot(plane, StageDependency::RowStripe, 7u, 2u, 3u) &&
-              ReadyFromSnapshot(plane, StageDependency::CrossStripe, 7u, 2u, 3u) &&
-              ReadyFromSnapshot(plane, StageDependency::FullBarrier, 7u, 2u, 3u));
-
-    WaitListScanSnapshot snapshot{};
-    snapshot.valid = true;
-    snapshot.valid_stages[0] = 1u;
-    snapshot.counter_stage = 0u;
-    snapshot.dependency = static_cast<uint8_t>(StageDependency::RowStripe);
-    snapshot.counter = &plane;
-    Job waiting_job{};
-    waiting_job.stage_idx = 1u;
-    waiting_job.dependency_row = 2u;
-    waiting_job.dependency_col = 3u;
-    waiting_job.dependency_tile = 7u;
-    const WaitKey key = WaitKey::FromJob(waiting_job);
-    Check("WaitListScanSnapshot resolves sidecar dependencies",
-          ReadyFromWaitListSnapshot(snapshot, key));
+    bool ok = true;
+    for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES && ok; stage++) {
+        for (uint32_t tile = 0; tile < MAX_JOBS_PER_STAGE && ok; tile += 7u) {
+            const uint32_t row = tile % MAX_COMPLETION_ROW_GROUPS;
+            const uint32_t col = tile % MAX_COMPLETION_COL_GROUPS;
+            Job job{};
+            job.stage_idx = static_cast<uint8_t>(stage);
+            job.dependency_tile = static_cast<uint16_t>(tile);
+            job.dependency_row = static_cast<uint16_t>(row);
+            job.dependency_col = static_cast<uint16_t>(col);
+            const WaitKey key = WaitKey::FromJob(job);
+            ok = key.StageIdx() == stage && key.DepTile() == tile &&
+                 key.DepRow() == row && key.DepCol() == col &&
+                 WaitKey::FromPacked(key.packed).packed == key.packed;
+        }
+    }
+    Check("WaitKey is lossless across every declared dependency value", ok);
 }
 
 void TestAtomicWaitKeyRoundTrip()
@@ -164,20 +167,6 @@ void TestStaleHintTolerance()
     cudaFree(d_list);
     cudaFree(d_claimed);
     Check("Stale occupancy and WaitKey hints never false-promote", ok);
-}
-
-void TestMonotoneSnapshot()
-{
-    WaitCounterPlane old_plane{};
-    old_plane.stage_tile_cols = 2u;
-    old_plane.row_finished[0] = 1u;
-    const bool deferred = !ReadyFromSnapshot(
-        old_plane, StageDependency::RowStripe, 0u, 0u, 0u);
-    old_plane.row_finished[0] = 2u;
-    const bool promoted_next_round = ReadyFromSnapshot(
-        old_plane, StageDependency::RowStripe, 0u, 0u, 0u);
-    Check("Monotone counter snapshot defers but never loses promotion",
-          deferred && promoted_next_round);
 }
 
 void TestSlotReuse()
@@ -326,20 +315,17 @@ int main()
     static_assert(WAITLIST_OCCUPANCY_WORDS == 32u,
                   "JOBQUEUE_CAPACITY must map to one 128-byte occupancy bitmap");
     static_assert(sizeof(WaitKey) == 8u, "WaitKey ABI must remain 8 bytes");
-    static_assert(sizeof(WaitCounterPlane) == 1552u,
-                  "WaitCounterPlane ABI must remain 1552 bytes");
 
     TestWaitKeyPacking();
-    TestCounterPlaneReadiness();
+    TestWaitKeyLosslessOverRange();
     TestAtomicWaitKeyRoundTrip();
     TestBitmapReadyAgreement();
     TestStaleHintTolerance();
-    TestMonotoneSnapshot();
     TestSlotReuse();
     TestProbeFallback();
 
     // run_gates.sh parses this exact shape; keep it or the gate reads NO-VERDICT.
-    std::printf("waitlist_snapshot_contracts: %d passed, %d failed\n",
+    std::printf("waitlist_sidecar_contracts: %d passed, %d failed\n",
                 passes, failures);
     return failures == 0 ? 0 : 1;
 }

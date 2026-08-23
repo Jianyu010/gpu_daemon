@@ -49,8 +49,6 @@ static_assert(WAITLIST_OCCUPANCY_WORDS == 32u,
               "Issue #136 occupancy bitmap must be one 128-byte line");
 static_assert(sizeof(WaitKey) == 8u,
               "Issue #136 WaitKey sidecar must remain 8 bytes");
-static_assert(sizeof(WaitCounterPlane) == 1552u,
-              "Issue #136 counter plane must remain 1552 bytes");
 
 // Job carries enough self-description for ScoreBoardWatcher to evaluate the
 // G4 readiness condition on a 1D mixed WaitingList — no batch index required.

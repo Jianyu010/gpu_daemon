@@ -5,8 +5,6 @@
 
 #include "config.cuh"
 
-struct ScoreBoard;
-
 // ====================================================================
 // Element type vocabulary (issue #71). Declared FIRST: StageDirective, Job,
 // ExpertMapLocal and the substrate address helpers all take their element size
@@ -1060,40 +1058,6 @@ __device__ inline WaitKey LoadWaitKey(const WaitKey* src)
     return WaitKey::FromPacked(ref.load(cuda::memory_order_acquire));
 }
 
-struct WaitCounterPlane {
-    uint32_t stage_tile_rows;
-    uint32_t stage_tile_cols;
-    uint32_t jobs_expected;
-    uint32_t jobs_finished;
-    uint32_t row_finished[MAX_COMPLETION_ROW_GROUPS];
-    uint32_t col_finished[MAX_COMPLETION_COL_GROUPS];
-    uint32_t tile_done[(MAX_JOBS_PER_STAGE + 31) / 32];
-};
-static_assert(sizeof(WaitCounterPlane) == 1552u,
-              "WaitCounterPlane must mirror the bounded readiness footprint");
-
-__host__ __device__ inline bool ReadyFromSnapshot(
-    const WaitCounterPlane& plane, StageDependency dep,
-    uint32_t tile, uint32_t row, uint32_t col)
-{
-    switch (dep) {
-        case StageDependency::TileLocal:
-            if (tile >= MAX_JOBS_PER_STAGE) return false;
-            return (plane.tile_done[tile / 32u] & (1u << (tile % 32u))) != 0u;
-        case StageDependency::RowStripe:
-            if (row >= MAX_COMPLETION_ROW_GROUPS) return false;
-            return plane.row_finished[row] >= plane.stage_tile_cols;
-        case StageDependency::CrossStripe:
-            if (row >= MAX_COMPLETION_ROW_GROUPS || col >= MAX_COMPLETION_COL_GROUPS) {
-                return false;
-            }
-            return plane.row_finished[row] >= plane.stage_tile_cols &&
-                   plane.col_finished[col] >= plane.stage_tile_rows;
-        case StageDependency::FullBarrier:
-        default:
-            return plane.jobs_finished >= plane.jobs_expected;
-    }
-}
 
 struct Slot {
     Job job;
@@ -1119,14 +1083,15 @@ struct JobWaitingList {
     cuda::atomic<uint32_t, cuda::thread_scope_device> head{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> tail{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};
+    // Issue #136 rework: the sidecars that SURVIVED. An 8 B dependency key per
+    // slot, and one occupancy bit per slot (128 B for the whole 1024-slot list).
+    // Both are read LIVE by JobPromoter -- there is no snapshot of either, and
+    // no counter-plane staging. The 8 KB snapshot_keys mirror and the 1552 B
+    // WaitCounterPlane are gone: the mirror lived in HBM (it never fit the
+    // persistent launch budget the design assumed) so refilling it each round was
+    // an HBM->HBM round trip, and the counter plane only existed to feed a
+    // block-uniform snapshot promoter that wedged 1024-token prefill.
     WaitKey keys[JOBQUEUE_CAPACITY];
-    // Issue #136 rework D3/D4: the separate 8 KB snapshot_keys mirror is GONE.
-    // It lived in HBM (it never fit the persistent launch budget), so copying
-    // keys into it every round was an HBM->HBM round trip that added a write of
-    // the same size the reader was going to load anyway. JobPromoter now reads
-    // keys[] directly through LoadWaitKey. Only the compact counter plane and
-    // the occupancy window are still staged.
-    WaitCounterPlane snapshot_counter{};
     cuda::atomic<uint32_t, cuda::thread_scope_device> occ[WAITLIST_OCCUPANCY_WORDS];
     cuda::atomic<uint32_t, cuda::thread_scope_device> direct_probe_fallbacks{0};
 };
@@ -1194,41 +1159,7 @@ __device__ inline bool TryClaimWaitListSlot(
     return TryClaimWaitListSlot(list, ticket, slot_out, nullptr);
 }
 
-static constexpr uint32_t WAITLIST_STAGE_MASK_WORDS =
-    (static_cast<uint32_t>(MAX_PIPELINE_STAGES) + 31u) / 32u;
 
-struct WaitListScanSnapshot {
-    WaitKey* keys;
-    WaitCounterPlane* counter;
-    uint32_t occ[WAITLIST_OCCUPANCY_WORDS];
-    uint32_t valid_stages[WAITLIST_STAGE_MASK_WORDS];
-    uint8_t dependency;
-    ScoreBoard* owner;
-    int32_t epoch_id;
-    uint32_t counter_stage;
-    bool valid;
-};
-
-__host__ __device__ inline bool WaitListSnapshotStageValid(
-    const WaitListScanSnapshot& snapshot, uint32_t stage)
-{
-    return stage < MAX_PIPELINE_STAGES &&
-           (snapshot.valid_stages[stage / 32u] & (1u << (stage % 32u))) != 0u;
-}
-
-__host__ __device__ inline bool ReadyFromWaitListSnapshot(
-    const WaitListScanSnapshot& snapshot, const WaitKey& key)
-{
-    if (key.StageIdx() == 0u) return true;
-    const uint32_t prev_stage = static_cast<uint32_t>(key.StageIdx()) - 1u;
-    if (prev_stage != snapshot.counter_stage ||
-        !WaitListSnapshotStageValid(snapshot, prev_stage) ||
-        snapshot.counter == nullptr) return false;
-    return ReadyFromSnapshot(
-        *snapshot.counter,
-        static_cast<StageDependency>(snapshot.dependency),
-        key.DepTile(), key.DepRow(), key.DepCol());
-}
 using PromotionQueue = JobQueue;
 
 struct ScoreBoard {
