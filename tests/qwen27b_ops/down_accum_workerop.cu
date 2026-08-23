@@ -100,15 +100,32 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
         __syncthreads();
 
         const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
-        #pragma unroll
-        for (uint32_t k = 0; k < kBK; k++) {
-            for (uint32_t r = 0;
-                 r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
-                 r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + thread_row_beg + r];
+        if (tile_height == ROW_DIM_PER_BLOCK) {
+            #pragma unroll
+            for (uint32_t k = 0; k < kBK; k++) {
                 #pragma unroll
-                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                    const float a = sA[
+                        k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                    #pragma unroll
+                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                        acc[r][c] += a * sB[
+                            k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    }
+                }
+            }
+        } else {
+            #pragma unroll
+            for (uint32_t k = 0; k < kBK; k++) {
+                for (uint32_t r = 0;
+                     r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
+                     r++) {
+                    const float a = sA[k * ROW_DIM_PER_BLOCK + thread_row_beg + r];
+                    #pragma unroll
+                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                        acc[r][c] += a * sB[
+                            k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    }
                 }
             }
         }
