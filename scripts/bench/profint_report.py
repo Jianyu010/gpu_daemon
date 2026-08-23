@@ -73,6 +73,22 @@ def main():
               f"{median([x['worker']['useful_cta_concurrency'] for x in r]):9.3f} "
               f"{idle:10.2f}  {ok} {rr}")
 
+    # Promoter wake latency: the term the doorbell targets. Reported next to the
+    # contention counters, because a doorbell that bought latency by creating
+    # contention would be a bad trade and these are the numbers that show it.
+    print(f"\n{'arm':10s} {'ready->promo mean':>18s} {'max':>10s} {'events':>8s} "
+          f"{'idle%':>6s} {'cas_fail':>9s} {'q_fail':>7s}")
+    for t, r in runs.items():
+        rp = [x["sbw"]["readiness_to_promotion"] for x in r]
+        span = median([x["capture_span_ns"] for x in r])
+        idle = median([x["sbw"]["all_workers_idle_ns"] for x in r])
+        print(f"{t:10s} {median([v['mean_ns'] for v in rp])/1e6:15.3f} ms "
+              f"{median([v['max_ns'] for v in rp])/1e6:7.3f} ms "
+              f"{int(median([v['count'] for v in rp])):8d} "
+              f"{100*idle/span:5.1f}% "
+              f"{int(median([x['sbw']['promotion_cas_failures'] for x in r])):9d} "
+              f"{int(median([x['sbw']['promotion_queue_failures'] for x in r])):7d}")
+
     base = runs[base_tag]
     ops = sorted(base[0]["worker"]["ops"])
     for t, r in runs.items():
