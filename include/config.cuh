@@ -241,6 +241,25 @@ static const uint32_t NANOSLEEP_SLOT_WAIT_NS  = 16;   // slot-ready spin delay
 static const uint32_t NANOSLEEP_POLL_MAX_NS   = 1000000;  // 1 ms saturating idle ceiling
 static const uint32_t NANOSLEEP_POLL_GROWTH   = 4;        // multiplier per idle round
 
+// Issue #139 item 2: JobPromoter gets its own, much lower idle ceiling.
+//
+// The 1 ms above is sized for the 89 WORKER CTAs, whose idle polling is what #130/#135
+// measured and cured. JobPromoter is ONE CTA of the 97, and #136 measured its entire scan
+// at 0.06% of HBM traffic, so it can afford to wake ~64x more often than a worker for 64x
+// better wake latency -- a trade the workers cannot make and the promoter can.
+//
+// This is the term `readiness_to_promotion` measures, and it is why waking the promoter on
+// job completion is not enough on its own. __nanosleep cannot be interrupted, so resetting
+// the backoff can only shorten the NEXT sleep, never the one already in progress. After a
+// quiet stretch -- which one long op creates all by itself, `qwen27b_full_attn_prefill`
+// being 8.8 ms per job at 64 tokens -- the promoter is already deep in a saturated sleep at
+// the moment the dependency lands. Only a lower ceiling bounds THAT event's latency. The
+// doorbell keeps its own value for the bursty case; the two are additive.
+//
+// Applied as a min() against the runtime knob, so setting NanosleepPollMaxNs at or below
+// the base delay still disables backoff exactly, and that A/B control keeps working.
+static const uint32_t PROMOTER_POLL_MAX_NS    = 16000;    // 16 us promoter idle ceiling
+
 // Provider-side idle retraction: polling cycles with n_act_job==0 before a
 // provider self-revokes an active swap slot (~10 ms at 64 ns per iteration).
 static const uint32_t PROVIDER_IDLE_RETRACT_ITERS =

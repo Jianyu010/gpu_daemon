@@ -3757,7 +3757,11 @@ __device__ void JobPromoter()
         last_finished = finished_now;
 
         backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        // Promoter-specific ceiling (see PROMOTER_POLL_MAX_NS). min(), so the runtime
+        // knob can still disable backoff entirely by dropping below the base delay.
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns < PROMOTER_POLL_MAX_NS
+                              ? d_config.rt_cfg->nanosleep_poll_max_ns
+                              : PROMOTER_POLL_MAX_NS;
         // A round counts as ACTIVE if it promoted something OR a dependency completed
         // since the last look. The second clause is the doorbell: it resets the backoff
         // so the next scan is one base delay away instead of up to a full ceiling.
