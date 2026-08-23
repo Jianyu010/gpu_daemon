@@ -44,7 +44,8 @@ constexpr uint32_t kBK = 16u;
 // assigning body overwrites that preseed, so it is a no-op here. A body that
 // does += would double-count the residual; a body that drops the add matches
 // `expected_if_overwrite_bug` and is diagnosed by the runner.
-__device__ bool DownAccumBody(tapid::TileCtx& ctx)
+template <bool kFullTile>
+__device__ __noinline__ bool DownAccumBodyImpl(tapid::TileCtx& ctx)
 {
     // n_in >= 2 is the body's own gate for the residual carrier: a caller that
     // forgets to declare 2 inputs would hand in(1)==nullptr, and reading it
@@ -73,13 +74,10 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
     extern __shared__ float smem[];
     float* sA = smem;
     float* sB = sA + kBK * ROW_DIM_PER_BLOCK;
-    const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
-    const bool full_tile = tile_height == ROW_DIM_PER_BLOCK;
-
     for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
 
         // Load sA: H rows [tile_row, +height), cols [k_base, +kBK).
-        if (full_tile) {
+        if constexpr (kFullTile) {
             for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * kBK; i += t.stride) {
                 uint32_t m = i / kBK;
                 uint32_t k = i % kBK;
@@ -114,7 +112,7 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
 
         __syncthreads();
 
-        if (full_tile) {
+        if constexpr (kFullTile) {
             #pragma unroll
             for (uint32_t k = 0; k < kBK; k++) {
                 #pragma unroll
@@ -127,6 +125,7 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                 }
             }
         } else {
+            const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
             #pragma unroll
             for (uint32_t k = 0; k < kBK; k++) {
                 #pragma unroll
@@ -160,6 +159,14 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
         }
     }
     return true;
+}
+
+__device__ bool DownAccumBody(tapid::TileCtx& ctx)
+{
+    if (ctx.row_end - ctx.row_beg == ROW_DIM_PER_BLOCK) {
+        return DownAccumBodyImpl<true>(ctx);
+    }
+    return DownAccumBodyImpl<false>(ctx);
 }
 
 }  // namespace

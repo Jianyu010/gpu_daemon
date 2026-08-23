@@ -120,8 +120,8 @@ static constexpr uint32_t BK = EXPERT_FFN_BK;
 // path still needs the full amount. So this buys traffic, not occupancy, until the
 // launch stops having to cover FP32 too.
 // ---------------------------------------------------------------------------
-template <typename TA, typename TG, typename TU, typename TC>
-__device__ void GateUpSwiGLUMicroTileStridedT(
+template <bool kFullTile, typename TA, typename TG, typename TU, typename TC>
+__device__ __noinline__ void GateUpSwiGLUMicroTileStridedTImpl(
     const TA* X, const TG* Wg, const TU* Wu, TC* H,
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
@@ -145,13 +145,10 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
     TU* sBu = reinterpret_cast<TU*>(
         ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK +
         sizeof(TG) * BK * COL_DIM_PER_BLOCK);
-    const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
-    const bool full_tile = tile_height == ROW_DIM_PER_BLOCK;
-
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
         // Load sA: X rows [tile_row, +height), cols [k_base, +BK).
-        if (full_tile) {
+        if constexpr (kFullTile) {
             for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
                 uint32_t m = i / BK;   // row within tile
                 uint32_t k = i % BK;   // k within this BK block
@@ -188,7 +185,7 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
 
         __syncthreads();
 
-        if (full_tile) {
+        if constexpr (kFullTile) {
             #pragma unroll
             for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
@@ -204,6 +201,7 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
                 }
             }
         } else {
+            const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
             #pragma unroll
             for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
@@ -238,6 +236,26 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
             ElemStore(H, (uint64_t)global_row * output_stride + global_col,
                       silu * accu[r][c]);
         }
+    }
+}
+
+template <typename TA, typename TG, typename TU, typename TC>
+__device__ void GateUpSwiGLUMicroTileStridedT(
+    const TA* X, const TG* Wg, const TU* Wu, TC* H,
+    uint32_t row_beg, uint32_t row_end,
+    uint32_t col_beg, uint32_t col_end,
+    uint32_t K, uint32_t N,
+    uint32_t input_stride, uint32_t output_stride, uint32_t weight_stride,
+    const ThreadLayout& t)
+{
+    if (row_end - row_beg == ROW_DIM_PER_BLOCK) {
+        GateUpSwiGLUMicroTileStridedTImpl<true, TA, TG, TU, TC>(
+            X, Wg, Wu, H, row_beg, row_end, col_beg, col_end, K, N,
+            input_stride, output_stride, weight_stride, t);
+    } else {
+        GateUpSwiGLUMicroTileStridedTImpl<false, TA, TG, TU, TC>(
+            X, Wg, Wu, H, row_beg, row_end, col_beg, col_end, K, N,
+            input_stride, output_stride, weight_stride, t);
     }
 }
 

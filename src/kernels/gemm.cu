@@ -4,7 +4,8 @@
 // sA[BK][BM] + sB[BK][BN] = 2 * 16 * 128 * 4 B = 16 KB per block.
 static constexpr uint32_t BK = 16;
 
-__device__ void GemmMicroTile(
+template <bool kFullTile>
+__device__ __noinline__ void GemmMicroTileImpl(
     Job* job, float* expert_head, const ThreadLayout& t,
     uint32_t tile_row, uint32_t row_end,
     uint32_t tile_col, uint32_t col_end)
@@ -22,13 +23,10 @@ __device__ void GemmMicroTile(
     __shared__ float sB[BK][COL_DIM_PER_BLOCK];
 
     const uint32_t K = job->inner_dim;
-    const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
-    const bool full_tile = tile_height == ROW_DIM_PER_BLOCK;
-
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
         // --- Load sA: rows [tile_row, tile_row+BM), cols [k_base, k_base+BK) from input ---
-        if (full_tile) {
+        if constexpr (kFullTile) {
             for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
                 uint32_t m = i / BK;   // row within tile (0..BM-1)
                 uint32_t k = i % BK;   // k offset within this tile (0..BK-1)
@@ -64,7 +62,7 @@ __device__ void GemmMicroTile(
         __syncthreads();
 
         // --- Accumulate this K-tile ---
-        if (full_tile) {
+        if constexpr (kFullTile) {
             #pragma unroll
             for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
@@ -77,6 +75,7 @@ __device__ void GemmMicroTile(
                 }
             }
         } else {
+            const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
             #pragma unroll
             for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
@@ -107,6 +106,20 @@ __device__ void GemmMicroTile(
         }
     }
 
+}
+
+__device__ void GemmMicroTile(
+    Job* job, float* expert_head, const ThreadLayout& t,
+    uint32_t tile_row, uint32_t row_end,
+    uint32_t tile_col, uint32_t col_end)
+{
+    if (row_end - tile_row == ROW_DIM_PER_BLOCK) {
+        GemmMicroTileImpl<true>(job, expert_head, t, tile_row, row_end,
+                                tile_col, col_end);
+    } else {
+        GemmMicroTileImpl<false>(job, expert_head, t, tile_row, row_end,
+                                 tile_col, col_end);
+    }
 }
 
 __device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
