@@ -141,44 +141,6 @@ __device__ inline void PollBackoffSleep(
     }
 }
 
-// Sleep the same total interval PollBackoffSleep would, but in slices, re-testing a CHEAP
-// predicate between them. __nanosleep cannot be interrupted, so slicing is the only way to
-// cut short a sleep that is already in progress -- which is exactly the case that matters:
-// a dependency landing while the poller sits in a saturated ceiling-length sleep.
-//
-// THE SPLIT IS THE POINT. The obvious alternative -- just lower the ceiling -- makes the
-// caller re-run its whole work scan on every wake. Measured for JobPromoter at a 16 us
-// ceiling that dropped wake latency 1.07 -> 0.43 ms but slowed the 89 worker CTAs it shares
-// L2 with by 24% of body time, because a full waitlist sweep 62x more often is not free.
-// Here the expensive scan still runs at the backoff cadence and only the predicate runs per
-// slice, so the latency is bought without the traffic.
-//
-// `wake` must therefore be genuinely cheap -- a few monotone counter loads, no sweep. It
-// returns true when something worth looking at happened; the delay resets to base so the
-// next round polls at the tight cadence.
-template <typename Wake>
-__device__ inline void PollBackoffSleepSliced(
-    PollBackoff& b, bool idle_round,
-    uint32_t base_ns, uint32_t max_ns, uint32_t growth,
-    uint32_t slice_ns, Wake wake)
-{
-    if (!idle_round) b.delay_ns = base_ns;
-    uint32_t remaining = b.delay_ns;
-    if (slice_ns == 0u || slice_ns > remaining) slice_ns = remaining;
-    while (remaining > 0u) {
-        const uint32_t slice = remaining < slice_ns ? remaining : slice_ns;
-        __nanosleep(slice);
-        remaining -= slice;
-        if (remaining > 0u && wake()) {
-            b.delay_ns = base_ns;
-            return;
-        }
-    }
-    if (idle_round) {
-        b.delay_ns = PollBackoffNext(b.delay_ns, base_ns, max_ns, growth);
-    }
-}
-
 enum WorkerStatusFlags {
     W_NOT_INITIATED,
     W_INITIALIZED,
