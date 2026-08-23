@@ -149,28 +149,35 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
         // Load sA: X rows [tile_row, +height), cols [k_base, +BK).
-        for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
-            uint32_t m = i / BK;   // row within tile
-            uint32_t k = i % BK;   // k within this BK block
-            uint32_t global_row = tile_row + m;
-            uint32_t global_k   = k_base  + k;
-            ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
-                      (m < tile_height && global_k < K)
-                          ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f);
-        }
+        StageTile(ROW_DIM_PER_BLOCK * BK, t,
+            [&](uint32_t i) -> float {
+                uint32_t m = i / BK;   // row within tile
+                uint32_t k = i % BK;   // k within this BK block
+                uint32_t global_row = tile_row + m;
+                uint32_t global_k   = k_base  + k;
+                return (m < tile_height && global_k < K)
+                    ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f;
+            },
+            [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
 
-        // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width).
-        for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
-            uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this BK block
-            uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
-            uint32_t global_k   = k_base   + k;
-            uint32_t global_col = tile_col + n;
-            bool ok = (global_k < K && n < tile_width);
-            ElemStore(sBg, k * COL_DIM_PER_BLOCK + n,
-                      ok ? ElemLoad(Wg, (uint64_t)global_k * weight_stride + global_col) : 0.f);
-            ElemStore(sBu, k * COL_DIM_PER_BLOCK + n,
-                      ok ? ElemLoad(Wu, (uint64_t)global_k * weight_stride + global_col) : 0.f);
-        }
+        // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width). One index
+        // feeds two tiles, so the batch carries a pair and both weight streams get
+        // TAPID_STAGE_UNROLL loads in flight instead of alternating one each.
+        StageTileU<TAPID_STAGE_UNROLL, float2>(BK * COL_DIM_PER_BLOCK, t,
+            [&](uint32_t i) -> float2 {
+                uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this BK block
+                uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
+                uint32_t global_k   = k_base   + k;
+                uint32_t global_col = tile_col + n;
+                bool ok = (global_k < K && n < tile_width);
+                return make_float2(
+                    ok ? ElemLoad(Wg, (uint64_t)global_k * weight_stride + global_col) : 0.f,
+                    ok ? ElemLoad(Wu, (uint64_t)global_k * weight_stride + global_col) : 0.f);
+            },
+            [&](uint32_t i, float2 v) {
+                ElemStore(sBg, i, v.x);
+                ElemStore(sBu, i, v.y);
+            });
 
         __syncthreads();
 
@@ -292,25 +299,27 @@ __device__ void DownMicroTileStridedT(
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
-        for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
-            uint32_t m = i / BK;
-            uint32_t k = i % BK;
-            uint32_t global_row = tile_row + m;
-            uint32_t global_k   = k_base  + k;
-            ElemStore(sA, k * ROW_DIM_PER_BLOCK + m,
-                      (m < tile_height && global_k < K)
-                          ? ElemLoad(Hin, (uint64_t)global_row * input_stride + global_k) : 0.f);
-        }
+        StageTile(ROW_DIM_PER_BLOCK * BK, t,
+            [&](uint32_t i) -> float {
+                uint32_t m = i / BK;
+                uint32_t k = i % BK;
+                uint32_t global_row = tile_row + m;
+                uint32_t global_k   = k_base  + k;
+                return (m < tile_height && global_k < K)
+                    ? ElemLoad(Hin, (uint64_t)global_row * input_stride + global_k) : 0.f;
+            },
+            [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
 
-        for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
-            uint32_t k = i / COL_DIM_PER_BLOCK;
-            uint32_t n = i % COL_DIM_PER_BLOCK;
-            uint32_t global_k   = k_base   + k;
-            uint32_t global_col = tile_col + n;
-            ElemStore(sB, k * COL_DIM_PER_BLOCK + n,
-                      (global_k < K && n < tile_width)
-                          ? ElemLoad(Wd, (uint64_t)global_k * weight_stride + global_col) : 0.f);
-        }
+        StageTile(BK * COL_DIM_PER_BLOCK, t,
+            [&](uint32_t i) -> float {
+                uint32_t k = i / COL_DIM_PER_BLOCK;
+                uint32_t n = i % COL_DIM_PER_BLOCK;
+                uint32_t global_k   = k_base   + k;
+                uint32_t global_col = tile_col + n;
+                return (global_k < K && n < tile_width)
+                    ? ElemLoad(Wd, (uint64_t)global_k * weight_stride + global_col) : 0.f;
+            },
+            [&](uint32_t i, float v) { ElemStore(sB, i, v); });
 
         __syncthreads();
 
