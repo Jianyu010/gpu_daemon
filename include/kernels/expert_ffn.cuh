@@ -204,9 +204,9 @@ __device__ void GateUpSwiGLUMicroTileStridedTImpl(
             const uint32_t thread_row_beg = t.y * ROW_DIM_PER_THREAD;
             #pragma unroll
             for (uint32_t k = 0; k < BK; k++) {
-                #pragma unroll
-                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                    if (thread_row_beg + r >= tile_height) continue;
+                for (uint32_t r = 0;
+                     r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
+                     r++) {
                     // Widened one element at a time, at the point of use -- the SIMT FMA
                     // wants FP32 scalars. A tensor-core rewrite consumes sA/sBg directly.
                     const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + thread_row_beg + r);
