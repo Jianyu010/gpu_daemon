@@ -29,9 +29,9 @@ __device__ __forceinline__ void ElemStore(__nv_bfloat16* p, uint64_t i, float v)
 
 static constexpr uint32_t EXPERT_FFN_BK = 16u;
 static constexpr size_t EXPERT_FFN_GATEUP_SMEM_BYTES =
-    (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + 2u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
+    (EXPERT_FFN_BK * ROW_STAGE_STRIDE + 2u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES =
-    (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
+    (EXPERT_FFN_BK * ROW_STAGE_STRIDE + EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = EXPERT_FFN_GATEUP_SMEM_BYTES;
 
 // Actual staging bytes for one instantiation. The FP32 case equals the constants
@@ -41,7 +41,7 @@ static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = EXPERT_FFN_GATEUP_SMEM_BYTES
 template <typename TA, typename TG, typename TU>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
 {
-    return sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
+    return sizeof(TA) * EXPERT_FFN_BK * ROW_STAGE_STRIDE +
            (sizeof(TG) + sizeof(TU)) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
 }
 template <typename TA, typename TB>
@@ -52,7 +52,7 @@ __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
 template <typename TA, typename TB>
 __host__ __device__ constexpr size_t ExpertFfnDownSmemBytes()
 {
-    return sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
+    return sizeof(TA) * EXPERT_FFN_BK * ROW_STAGE_STRIDE +
            sizeof(TB) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
 }
 
@@ -141,9 +141,9 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
     // weights and up weights may all have different storage dtypes.
     extern __shared__ char ffn_smem[];
     TA* sA  = reinterpret_cast<TA*>(ffn_smem);
-    TG* sBg = reinterpret_cast<TG*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
+    TG* sBg = reinterpret_cast<TG*>(ffn_smem + sizeof(TA) * BK * ROW_STAGE_STRIDE);
     TU* sBu = reinterpret_cast<TU*>(
-        ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK +
+        ffn_smem + sizeof(TA) * BK * ROW_STAGE_STRIDE +
         sizeof(TG) * BK * COL_DIM_PER_BLOCK);
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
@@ -158,7 +158,7 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
                 return (m < tile_height && global_k < K)
                     ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f;
             },
-            [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
+            [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_STAGE_STRIDE + i / BK, v); });
 
         // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width). One index
         // feeds two tiles, so the batch carries a pair and both weight streams get
@@ -187,7 +187,7 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
                 // Widened one element at a time, at the point of use -- the SIMT FMA
                 // wants FP32 scalars. A tensor-core rewrite consumes sA/sBg directly.
-                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
+                const float a = ElemLoad(sA, k * ROW_STAGE_STRIDE + t.y * ROW_DIM_PER_THREAD + r);
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
                     accg[r][c] += a * ElemLoad(sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
@@ -295,7 +295,7 @@ __device__ void DownMicroTileStridedT(
 
     extern __shared__ char ffn_smem[];
     TA* sA = reinterpret_cast<TA*>(ffn_smem);
-    TB* sB = reinterpret_cast<TB*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
+    TB* sB = reinterpret_cast<TB*>(ffn_smem + sizeof(TA) * BK * ROW_STAGE_STRIDE);
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
@@ -308,7 +308,7 @@ __device__ void DownMicroTileStridedT(
                 return (m < tile_height && global_k < K)
                     ? ElemLoad(Hin, (uint64_t)global_row * input_stride + global_k) : 0.f;
             },
-            [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
+            [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_STAGE_STRIDE + i / BK, v); });
 
         StageTile(BK * COL_DIM_PER_BLOCK, t,
             [&](uint32_t i) -> float {
@@ -327,7 +327,7 @@ __device__ void DownMicroTileStridedT(
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
+                const float a = ElemLoad(sA, k * ROW_STAGE_STRIDE + t.y * ROW_DIM_PER_THREAD + r);
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
                     acc[r][c] += a * ElemLoad(sB, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);

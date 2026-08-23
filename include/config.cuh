@@ -45,6 +45,22 @@ static const size_t COL_DIM_PER_BLOCK    = 128;
 static const size_t ROW_DIM_PER_THREAD   = 8;
 static const size_t COL_DIM_PER_THREAD   = 8;
 
+// Issue #139: ROW STRIDE of the staged A tile, deliberately not ROW_DIM_PER_BLOCK.
+//
+// Staging walks i = linear_id, stride blockDim, with m = i / BK and k = i % BK, so 16
+// consecutive lanes share m and vary k. The store lands at k * stride + m, i.e. 16 lanes
+// ROW_DIM_PER_BLOCK floats apart -- and ROW_DIM_PER_BLOCK % 32 == 0, so every one of them
+// hits the SAME shared-memory bank: a 16-way conflict on every staging store.
+//
+// One padding element makes the stride odd (129 % 32 == 1), so lane k lands in bank
+// (k + m) % 32 and the store is conflict-free. Cost: BK extra floats = 64 B per tile.
+//
+// The index MAPPING is not the thing to change here. It keeps k fastest precisely so the
+// GLOBAL read stays coalesced (16 consecutive floats per row-group). Swapping m and k
+// would fix the shared store by making the global read stride-`in_stride`, which is a far
+// worse trade than a bank conflict.
+static const size_t ROW_STAGE_STRIDE     = ROW_DIM_PER_BLOCK + 1;
+
 // --- Buffer / Queue ---
 static const size_t N_MAX_SWAP_EXPERT = 8;
 static const size_t JOBQUEUE_CAPACITY = 1024;  // per-worker queue depth

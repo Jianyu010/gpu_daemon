@@ -62,7 +62,7 @@ __device__ bool DenseGemmBody(tapid::TileCtx& ctx)
     // (indexed [k-within-BK][row-within-tile]); sB is [k-within-BK][col-within-tile].
     extern __shared__ float smem[];
     float* sA = smem;
-    float* sB = sA + kBK * ROW_DIM_PER_BLOCK;
+    float* sB = sA + kBK * ROW_STAGE_STRIDE;
 
     for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
 
@@ -76,7 +76,7 @@ __device__ bool DenseGemmBody(tapid::TileCtx& ctx)
                 return (m < tile_height && global_k < K)
                     ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
             },
-            [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
+            [&](uint32_t i, float v) { sA[(i % kBK) * ROW_STAGE_STRIDE + i / kBK] = v; });
 
         // Load sB: W rows [k_base, +kBK), cols [tile_col, +width). W is K-major
         // (stride N), so W[global_k * N + global_col].
@@ -98,7 +98,7 @@ __device__ bool DenseGemmBody(tapid::TileCtx& ctx)
         for (uint32_t k = 0; k < kBK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                const float a = sA[k * ROW_STAGE_STRIDE + t.y * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
                     acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];

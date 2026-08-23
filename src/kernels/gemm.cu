@@ -18,7 +18,7 @@ __device__ void GemmMicroTile(
     // Shared tiles: sA is transposed for coalesced access during accumulation.
     // sA[k][m]: A sub-tile, indexed as [k-within-BK][row-within-tile]
     // sB[k][n]: B sub-tile, indexed as [k-within-BK][col-within-tile]
-    __shared__ float sA[BK][ROW_DIM_PER_BLOCK];
+    __shared__ float sA[BK][ROW_STAGE_STRIDE];
     __shared__ float sB[BK][COL_DIM_PER_BLOCK];
 
     const uint32_t K = job->inner_dim;
