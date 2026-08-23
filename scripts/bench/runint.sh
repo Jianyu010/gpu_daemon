@@ -13,7 +13,9 @@ ART="${TAPID_ARTIFACTS:-/data/ljy/issue136-waitlist-scan-bench}"
 GRP="$1"; IDX="$2"; ROUNDS="$3"; shift 3
 ARMS=("$@")
 N=${#ARMS[@]}
-WT=$WT_ROOT/issue136-rework
+# Harness tree: any checkout with the python/ + tests/tools/ runners. Only the
+# LIBRARY varies between arms, never the harness.
+WT="${TAPID_HARNESS_TREE:-$REPO}"
 ROOT=$BENCH_ROOT/$GRP
 PROMPTS=${PROMPTS:-$ART/prompts.json}
 REFDIR=${REFDIR:-$ART/reference}

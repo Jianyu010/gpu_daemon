@@ -8,8 +8,9 @@ WT_ROOT="${TAPID_WORKTREE_ROOT:-/data/ljy/worktrees}"
 REPO="${TAPID_REPO:-/data/ljy/software/gpu_daemon}"
 CKPT="${TAPID_CHECKPOINT:-/data/models/Qwen3.6-27B}"
 ART="${TAPID_ARTIFACTS:-/data/ljy/issue136-waitlist-scan-bench}"
-WT=$WT_ROOT/issue136-rework
-LIB=$BENCH_ROOT/libs/mergeprof.so
+WT="${TAPID_HARNESS_TREE:-$REPO}"
+# Needs a PROFILE build: make tapid-profile-pyshim ARCH=sm_89
+LIB="${TAPID_PROFILE_LIB:-$WT/build/libtapid_profile_py.so}"
 OUT=$BENCH_ROOT/profile-$1
 REP="${2:-3}"
 mkdir -p "$OUT"
