@@ -27,7 +27,7 @@ __device__ void GemmMicroTile(
             uint32_t k = i % BK;   // k offset within this tile (0..BK-1)
             uint32_t global_row = tile_row + m;
             uint32_t global_k   = k_base  + k;
-            sA[k * ROW_DIM_PER_BLOCK + m] =
+            sA[k][m] =
                 global_k < K
                     ? JobInF32(job)[(uint64_t)global_row * job->input_stride + global_k]
                     : 0.f;
@@ -39,7 +39,7 @@ __device__ void GemmMicroTile(
             uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile (0..BN-1)
             uint32_t global_k   = k_base   + k;
             uint32_t global_col = tile_col + n;
-            sB[k * COL_DIM_PER_BLOCK + n] =
+            sB[k][n] =
                 (global_k < K && global_col < tile_col + tile_width)
                     ? expert_head[(uint64_t)global_k * job->weight_stride + global_col]
                     : 0.f;
@@ -54,10 +54,10 @@ __device__ void GemmMicroTile(
             for (uint32_t r = 0;
                  r < ROW_DIM_PER_THREAD && thread_row_beg + r < tile_height;
                  r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + thread_row_beg + r];
+                const float a = sA[k][thread_row_beg + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    acc[r][c] += a * sB[k][t.x * COL_DIM_PER_THREAD + c];
                 }
             }
         }
