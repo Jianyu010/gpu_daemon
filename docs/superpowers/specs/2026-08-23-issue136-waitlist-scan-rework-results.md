@@ -300,16 +300,19 @@ nothing in #136 or this rework touches them.
 
 ```bash
 # build one library per arm, unreserved
-/data/ljy/issue136-rework-bench/buildlib.sh <tag> <commit>
+scripts/bench/buildlib.sh <tag> <commit>
 
 # interleaved A/B, per-arm hard timeout, full per-arm logs
-ARMTMO=420 /data/ljy/issue136-rework-bench/runint.sh <group> <prompt-idx> <rounds> \
+ARMTMO=420 scripts/bench/runint.sh <group> <prompt-idx> <rounds> \
   base134=<lib> anchor=<lib> fix4=<lib>
 
 # 1024 uses the same runner with the larger prompt/reference set
-PROMPTS=.../prompts-1024.json REFDIR=.../reference-1024 ARMTMO=900 \
-  /data/ljy/issue136-rework-bench/runint.sh tok1024 0 2 <arms...>
+PROMPTS=$TAPID_ARTIFACTS/prompts-1024.json REFDIR=$TAPID_ARTIFACTS/reference-1024 \
+  ARMTMO=900 scripts/bench/runint.sh tok1024 0 2 <arms...>
 ```
+
+The harness is tracked in `scripts/bench/` (see its README for the protocol and the
+machine-path overrides); the captured artifacts it consumes are not.
 
 Artifacts live in the ignored `/data/ljy/issue136-rework-bench/` tree on gpu_node; every
 arm keeps its full `run.log` beside its JSON report.

@@ -178,7 +178,7 @@ should be closed as not-worth-demonstrating rather than left open.
 ## Reproduction
 
 ```bash
-/data/ljy/issue136-rework-bench/profall.sh v1 3
+scripts/bench/profall.sh v1 3
 ```
 
 Reports in `/data/ljy/issue136-rework-bench/profile-v1/tokens-{0004,0032,0064,1024}/`.
