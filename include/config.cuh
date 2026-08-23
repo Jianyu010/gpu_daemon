@@ -241,24 +241,24 @@ static const uint32_t NANOSLEEP_SLOT_WAIT_NS  = 16;   // slot-ready spin delay
 static const uint32_t NANOSLEEP_POLL_MAX_NS   = 1000000;  // 1 ms saturating idle ceiling
 static const uint32_t NANOSLEEP_POLL_GROWTH   = 4;        // multiplier per idle round
 
-// Issue #139 item 2: JobPromoter gets its own, much lower idle ceiling.
+// Issue #139 item 2: JobPromoter sleeps its backoff interval in SLICES this long, testing a
+// cheap wake predicate between them (PollBackoffSleepSliced).
 //
-// The 1 ms above is sized for the 89 WORKER CTAs, whose idle polling is what #130/#135
-// measured and cured. JobPromoter is ONE CTA of the 97, and #136 measured its entire scan
-// at 0.06% of HBM traffic, so it can afford to wake ~64x more often than a worker for 64x
-// better wake latency -- a trade the workers cannot make and the promoter can.
+// __nanosleep cannot be interrupted, so waking the promoter on job completion can only
+// shorten the NEXT sleep, never the one in progress -- and after any quiet stretch (one long
+// op makes one: qwen27b_full_attn_prefill is 8.8 ms per job at 64 tokens) the promoter is
+// already deep in a saturated 1 ms sleep when the dependency lands. Measured, the doorbell
+// alone moved readiness_to_promotion only 1.132 -> 0.903 ms.
 //
-// This is the term `readiness_to_promotion` measures, and it is why waking the promoter on
-// job completion is not enough on its own. __nanosleep cannot be interrupted, so resetting
-// the backoff can only shorten the NEXT sleep, never the one already in progress. After a
-// quiet stretch -- which one long op creates all by itself, `qwen27b_full_attn_prefill`
-// being 8.8 ms per job at 64 tokens -- the promoter is already deep in a saturated sleep at
-// the moment the dependency lands. Only a lower ceiling bounds THAT event's latency. The
-// doorbell keeps its own value for the bursty case; the two are additive.
+// Lowering the CEILING instead was tried and rejected: a 16 us ceiling got the latency
+// (1.07 -> 0.43 ms) but re-ran the full waitlist scan 62x more often, and that one CTA
+// competing for L2 slowed the 89 worker CTAs by 24% of body time -- a net loss on wall.
+// #136's "the scan is 0.06% of HBM" was measured at the 1 ms rate and does not survive
+// being multiplied by 62.
 //
-// Applied as a min() against the runtime knob, so setting NanosleepPollMaxNs at or below
-// the base delay still disables backoff exactly, and that A/B control keeps working.
-static const uint32_t PROMOTER_POLL_MAX_NS    = 16000;    // 16 us promoter idle ceiling
+// Slicing separates the two: the expensive scan keeps the backoff cadence, and only a
+// handful of monotone counter loads runs per slice. Same latency target, ~1/60 the traffic.
+static const uint32_t PROMOTER_POLL_SLICE_NS  = 16000;    // 16 us wake-check slice
 
 // Provider-side idle retraction: polling cycles with n_act_job==0 before a
 // provider self-revokes an active swap slot (~10 ms at 64 ns per iteration).

@@ -3681,6 +3681,20 @@ __device__ uint32_t PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t
 // Slot stride -- is gone. PromoteReadyWaitingJobs prunes on the 128 B occupancy bitmap
 // and then on an 8 B WaitKey evaluated against live counters, so a 128 B Job is only
 // touched for a slot about to be claimed.
+// Cheap wake predicate input for JobPromoter: the sum of the monotone per-ScoreBoard
+// completion counters MarkJobFinished already bumps. A handful of relaxed loads, no
+// waitlist sweep -- that is what makes it safe to evaluate every sleep slice.
+__device__ __forceinline__ uint32_t PromoterFinishedSum()
+{
+    uint32_t sum = 0u;
+    for (size_t i = 0; i < d_config.sb_size; i++) {
+        ScoreBoard* sb = d_config.sb[i];
+        if (sb->in_use.load(cuda::memory_order_relaxed) == 0) continue;
+        sum += sb->n_jobs_finished.load(cuda::memory_order_relaxed);
+    }
+    return sum;
+}
+
 // Issue #139 item 2 -- the promotion doorbell.
 //
 // The 64-token profile put `readiness_to_promotion` at 1.027 ms against a ceiling of
@@ -3705,6 +3719,12 @@ __device__ uint32_t PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t
 // doorbell only decides how long to sleep. The scan stays authoritative -- this is additive,
 // the same discipline as the D5.11 grant batons.
 //
+// The doorbell alone was measured at 1.132 -> 0.903 ms, which is weak, and the reason is
+// that __nanosleep cannot be interrupted: resetting the backoff shortens the NEXT sleep, not
+// the one already in progress. So the same predicate is ALSO evaluated between sleep slices
+// (PollBackoffSleepSliced). Lowering the ceiling instead was tried and rejected -- it re-ran
+// the full waitlist scan 62x more often and cost the worker CTAs 24% of their body time.
+//
 // `!=` and not `>`: a retired ScoreBoard that gets reused resets its counter, so the sum can
 // legitimately move backwards. Any change at all means work completed and is worth a look.
 __device__ void JobPromoter()
@@ -3715,8 +3735,10 @@ __device__ void JobPromoter()
     PollBackoff backoff = MakePollBackoff(backoff_base_ns);
     uint32_t last_finished = 0u;
     while (ShouldRun()) {
+        const uint32_t finished_now = PromoterFinishedSum();
+        const bool doorbell_rang    = (finished_now != last_finished);
+        last_finished = finished_now;
         uint32_t round_promoted = 0u;
-        uint32_t finished_now   = 0u;
 #ifdef TAPID_TEST_CORE_PROFILE
         // Thread-local: plain arithmetic only. Flushed once per round below.
         CorePromotionProbe probe{};
@@ -3725,10 +3747,6 @@ __device__ void JobPromoter()
         for (size_t i = 0; i < d_config.sb_size; i++) {
             ScoreBoard* sb = d_config.sb[i];
             if (sb->in_use.load(cuda::memory_order_acquire) == 0) continue;
-            // Doorbell sample, taken BEFORE this board's scan so a job that finishes
-            // mid-scan is caught next round rather than swallowed. Relaxed is enough:
-            // this only decides sleep length, never what gets promoted.
-            finished_now += sb->n_jobs_finished.load(cuda::memory_order_relaxed);
 #ifdef TAPID_TEST_CORE_PROFILE
             // promotion_scan keeps its pre-#136 meaning: one wall-clock sample
             // per active ScoreBoard per round. Thread 0 times its own pass and
@@ -3753,23 +3771,18 @@ __device__ void JobPromoter()
                 &d_config.core_profile->sbw, probe);
         }
 #endif
-        const bool doorbell_rang = (finished_now != last_finished);
-        last_finished = finished_now;
-
         backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-        // Promoter-specific ceiling (see PROMOTER_POLL_MAX_NS). min(), so the runtime
-        // knob can still disable backoff entirely by dropping below the base delay.
-        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns < PROMOTER_POLL_MAX_NS
-                              ? d_config.rt_cfg->nanosleep_poll_max_ns
-                              : PROMOTER_POLL_MAX_NS;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
         // A round counts as ACTIVE if it promoted something OR a dependency completed
-        // since the last look. The second clause is the doorbell: it resets the backoff
-        // so the next scan is one base delay away instead of up to a full ceiling.
-        // Spinning at the base delay while jobs are completing is not the idle spinning
-        // #130/#135 removed -- there is work -- and the promoter is one CTA on 1 of 96
-        // SMs, whose scan #136 measured at 0.06% of HBM traffic.
-        PollBackoffSleep(backoff, round_promoted == 0u && !doorbell_rang,
-                         backoff_base_ns, backoff_max_ns, NANOSLEEP_POLL_GROWTH);
+        // since the last look. The sliced sleep then re-tests the same cheap predicate
+        // every PROMOTER_POLL_SLICE_NS, so a completion landing mid-sleep is noticed
+        // within one slice instead of waiting out the whole ceiling -- WITHOUT running
+        // the waitlist scan any more often than the backoff already would.
+        PollBackoffSleepSliced(
+            backoff, round_promoted == 0u && !doorbell_rang,
+            backoff_base_ns, backoff_max_ns, NANOSLEEP_POLL_GROWTH,
+            PROMOTER_POLL_SLICE_NS,
+            [&]() { return PromoterFinishedSum() != last_finished; });
     }
 }
 
