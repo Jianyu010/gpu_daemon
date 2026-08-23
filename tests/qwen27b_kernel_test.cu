@@ -94,8 +94,8 @@ static const KernelSpec kKernels[] = {
     // -------- Intern B --------
     {"rmsnorm", qwen27b::op::RmsNorm, 1, 1,
      {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
-    // {"dense_gemm", qwen27b::op::DenseGemm, 1, 1,
-    //  {"x", nullptr}, {"w_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
+    {"dense_gemm", qwen27b::op::DenseGemm, 1, 1,
+     {"x", nullptr}, {"w_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
     // Live: FuncType::GateUpSwiGLU is already implemented and registered in tapid
     // (src/kernels/expert_ffn.cu), and this golden was generated for exactly it --
     // ref_gate_up_swiglu is SiLU(x @ wg_kmajor) * (x @ wu_kmajor), and wg_kmajor is
