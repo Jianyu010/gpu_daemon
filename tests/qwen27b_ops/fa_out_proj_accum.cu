@@ -37,7 +37,7 @@ __device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
 
     extern __shared__ float smem[];
     float* sA = smem;
-    float* sB = sA + BK * ROW_STAGE_STRIDE;
+    float* sB = sA + BK * ROW_DIM_PER_BLOCK;
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
         StageTile(ROW_DIM_PER_BLOCK * BK, t,
@@ -46,7 +46,7 @@ __device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
                 uint32_t gr = row_beg + m, gk = k_base + k;
                 return (m < tile_h && gk < K) ? input[(uint64_t)gr * ctx.in_stride + gk] : 0.f;
             },
-            [&](uint32_t i, float v) { sA[(i % BK) * ROW_STAGE_STRIDE + i / BK] = v; });
+            [&](uint32_t i, float v) { sA[(i % BK) * ROW_DIM_PER_BLOCK + i / BK] = v; });
         StageTile(BK * COL_DIM_PER_BLOCK, t,
             [&](uint32_t i) -> float {
                 uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
@@ -59,7 +59,7 @@ __device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                float a = sA[k * ROW_STAGE_STRIDE + t.y * ROW_DIM_PER_THREAD + r];
+                float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
                     acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
