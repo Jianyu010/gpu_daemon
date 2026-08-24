@@ -2005,13 +2005,6 @@ __device__ void JobIssuer()
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
     __shared__ CombineWindow* win_ptr;
     __shared__ int            win_fire_seq;
-    // Issue #139: was this round a pure source MISS? JobIssuer's no-source path had no
-    // delay at ALL -- not a backoff, not even the 64 ns flat sleep its other retry paths
-    // use -- and the core profile puts the issuer in exactly that state for 96.9-97.3% of
-    // capture at 4/32/64 tokens. So one CTA re-scanned every DataBlock status word with
-    // device-scope acquire loads, continuously, for the whole run. b_exit and a barrier
-    // are already in this loop, so carrying one more shared bool costs nothing here.
-    __shared__ bool           s_source_miss;
 #ifdef TAPID_TEST_CORE_PROFILE
     __shared__ uint64_t profile_source_wait_start_ns;
     __shared__ uint64_t profile_source_poll_misses;
@@ -2034,15 +2027,10 @@ __device__ void JobIssuer()
 
     __syncthreads();
 
-    uint32_t issuer_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-    uint32_t issuer_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-    PollBackoff issuer_backoff = MakePollBackoff(issuer_base_ns);
-
     while (ShouldRun()) {
 
         if (t.linear_id == 0) {
             b_exit = false;
-            s_source_miss = false;
             this_buffer_out = nullptr;
             this_sb = nullptr;
             gather_n_inputs = 1u;
@@ -2139,7 +2127,6 @@ __device__ void JobIssuer()
             }
             if (!got_source || this_buffer_in == nullptr) {
                 b_exit = true;
-                s_source_miss = true;
             } else {
                 // ---- Step 3: resolve the issuing recipe BEFORE any budget/sink claim.
                 // A program node_kind with no registered SOP is an implementation error,
@@ -2798,22 +2785,8 @@ __device__ void JobIssuer()
         __syncthreads();
 
         if (b_exit) {
-            // Only a pure source miss backs off. The other b_exit paths (source claimed
-            // but no sink / no scoreboard / no budget) are waiting on a specific
-            // already-committed event, and #134's rule is that those keep a flat delay --
-            // they already have their own __nanosleep. Passing idle_round=false here
-            // resets to base and sleeps one base delay, which is the same cadence.
-            issuer_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-            // Issuer-specific ceiling (ISSUER_POLL_MAX_NS). min(), so the runtime knob
-            // can still disable backoff entirely by dropping below the base delay.
-            issuer_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns < ISSUER_POLL_MAX_NS
-                                 ? d_config.rt_cfg->nanosleep_poll_max_ns
-                                 : ISSUER_POLL_MAX_NS;
-            PollBackoffSleep(issuer_backoff, s_source_miss,
-                             issuer_base_ns, issuer_max_ns, NANOSLEEP_POLL_GROWTH);
             continue;
         }
-        PollBackoffReset(issuer_backoff, issuer_base_ns);
 
         // Issue #122: 6144 independent atomic stores. On thread 0 alone this was
         // >90% of PreIssue; the whole issuer CTA clears the board here. Collective —

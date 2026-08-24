@@ -241,19 +241,6 @@ static const uint32_t NANOSLEEP_SLOT_WAIT_NS  = 16;   // slot-ready spin delay
 static const uint32_t NANOSLEEP_POLL_MAX_NS   = 1000000;  // 1 ms saturating idle ceiling
 static const uint32_t NANOSLEEP_POLL_GROWTH   = 4;        // multiplier per idle round
 
-// Issue #139: JobIssuer's own idle ceiling for a pure source miss.
-//
-// The runtime-wide 1 ms is sized for CTAs that are idle because there is genuinely nothing
-// to do. JobIssuer is different: it is waiting for the PREVIOUS pipeline step to publish a
-// source, an event that will arrive, and every millisecond it oversleeps is a millisecond
-// added to the critical path of all 129 steps. So it wants the smallest ceiling that still
-// kills the pathological spin.
-//
-// It had NO delay at all before, so the spin period was a scan (hundreds of ns). A 16 us
-// ceiling already cuts that traffic by one to two orders of magnitude, while costing 60x
-// less added latency than the 1 ms ceiling would.
-static const uint32_t ISSUER_POLL_MAX_NS      = 16000;    // 16 us issuer idle ceiling
-
 // Provider-side idle retraction: polling cycles with n_act_job==0 before a
 // provider self-revokes an active swap slot (~10 ms at 64 ns per iteration).
 static const uint32_t PROVIDER_IDLE_RETRACT_ITERS =
