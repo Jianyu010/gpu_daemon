@@ -2804,7 +2804,11 @@ __device__ void JobIssuer()
             // they already have their own __nanosleep. Passing idle_round=false here
             // resets to base and sleeps one base delay, which is the same cadence.
             issuer_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-            issuer_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+            // Issuer-specific ceiling (ISSUER_POLL_MAX_NS). min(), so the runtime knob
+            // can still disable backoff entirely by dropping below the base delay.
+            issuer_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns < ISSUER_POLL_MAX_NS
+                                 ? d_config.rt_cfg->nanosleep_poll_max_ns
+                                 : ISSUER_POLL_MAX_NS;
             PollBackoffSleep(issuer_backoff, s_source_miss,
                              issuer_base_ns, issuer_max_ns, NANOSLEEP_POLL_GROWTH);
             continue;
@@ -3745,11 +3749,7 @@ __device__ void JobPromoter()
         }
 #endif
         backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-        // Promoter-specific ceiling (PROMOTER_POLL_MAX_NS). min(), so the runtime knob can
-        // still disable backoff entirely by dropping below the base delay.
-        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns < PROMOTER_POLL_MAX_NS
-                              ? d_config.rt_cfg->nanosleep_poll_max_ns
-                              : PROMOTER_POLL_MAX_NS;
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
         PollBackoffSleep(backoff, round_promoted == 0u, backoff_base_ns,
                          backoff_max_ns, NANOSLEEP_POLL_GROWTH);
     }
