@@ -191,6 +191,76 @@ So the 1 ms wake latency is real but is **not the wall-clock bottleneck at 64 to
 item 2 fails the same way item 1 did: a metric parked at a suspicious ceiling is not
 thereby the constraint.
 
+## 6b. JobIssuer idle backoff — real defect, rejected anyway
+
+Raised as: if one promoter CTA scanning at 16 µs hurts, JobIssuer's idle polling must be
+worse, since when a SOP's jobs are all posted the issuer knows it will find nothing.
+
+**The defect is real and bigger than expected.** JobIssuer's no-source path had **no delay
+at all** — not a backoff, and not even the 64 ns flat `__nanosleep` its other retry paths
+use. It set `b_exit` and hit `continue`, re-scanning every DataBlock status word with
+device-scope acquire loads at full issue rate:
+
+```c
+if (!got_source || this_buffer_in == nullptr) { b_exit = true; }   // no sleep
+...
+if (b_exit) { continue; }
+```
+
+The profile puts the issuer in exactly that state for **96.9 / 97.3 / 97.3%** of capture at
+4 / 32 / 64 tokens. Thread 0 does the scan, but the other 255 cycle on the loop's
+`__syncthreads()`, so the whole CTA spins and never yields its SM — and with 97 CTAs on 96
+SMs, one worker is co-resident with a daemon. It was the runtime's largest un-backed-off
+poller, while `JobPromoter` already slept up to 1 ms.
+
+**Fixing it does not help.** Two independent 5-round interleaved runs at 64 tokens:
+
+| arm | run A | run B |
+|---|---:|---:|
+| **s2** (staging only) | **5.8945** | **5.6698** |
+| i1 issuer backoff @1 ms | 5.9689 (+1.3%) | 6.2126 (+9.6%) |
+| i2 i1 + promoter @16 µs | 6.5655 (+11.4%) | — |
+| i3 issuer backoff @16 µs | — | 6.0946 (+7.5%) |
+
+`s2` wins both, at either issuer ceiling. A 3-round *profile* run had shown i1 at −3.1% with
+idle CTA-s 91.55 → 83.97; **that did not replicate and was noise** — a caution against
+calling a 3-round wall delta on this node.
+
+Why quietening a spinner makes things worse: JobIssuer sits on the critical path of every
+one of the 129 pipeline steps, so the latency it adds by sleeping costs more than the
+traffic it saves. Same trade the promoter arms lost, opposite direction, same sign.
+**#135's backoff paid off because 89 WORKER CTAs were spinning — a fleet effect. One daemon
+spinning is cheaper than making it sleep.**
+
+It also settles the second half of the hypothesis: with the issuer quiet the promoter
+**still** cannot afford a higher scan rate (i2 = +11.4%), so d2's cost was not the issuer
+crowding it out.
+
+## 6c. Why every scheduling arm cancels itself
+
+Across all 18 profiled arm-runs:
+
+```
+wall = body_CTA_seconds / useful_CTA_concurrency      (holds to ±0.5%)
+```
+
+That identity is **definitional** — `useful_cta_concurrency` is body/span — so it is not a
+discovery. What *is* empirical is that **UCC falls whenever body falls**:
+
+| change | body | UCC | wall |
+|---|---:|---:|---:|
+| base → s2u4 | −17% | −13% | −4.4% |
+| base → s4 | −12% | −22% | +12% |
+| base → d2 | +4% | −7% | +10% |
+
+Achieved concurrency is pinned at **15–20 of 89 CTAs by the dependency graph**, not by how
+fast bodies run. Make bodies faster and you simply get less overlap. Even d2, which halved
+all-workers-idle (19.0 → 8.4%), saw UCC fall 16.7 → 15.6.
+
+So the lever that would actually move wall is **raising the number of concurrently-ready
+jobs** — a scheduling/decomposition change — not making any existing participant faster or
+quieter. Every arm in this document that tried the latter cancelled itself.
+
 ## 7. Validation
 
 `scripts/run_gates.sh --arch sm_89 --gpus "0"` — single-GPU only, as requested, at loadavg
