@@ -241,6 +241,17 @@ static const uint32_t NANOSLEEP_SLOT_WAIT_NS  = 16;   // slot-ready spin delay
 static const uint32_t NANOSLEEP_POLL_MAX_NS   = 1000000;  // 1 ms saturating idle ceiling
 static const uint32_t NANOSLEEP_POLL_GROWTH   = 4;        // multiplier per idle round
 
+// Issue #139: JobPromoter's own idle ceiling, retried on top of the JobIssuer backoff.
+//
+// This value was measured NET-NEGATIVE on its own: it cut readiness_to_promotion
+// 1.071 -> 0.426 ms and halved all-workers-idle (19.0 -> 8.4%), but re-running the full
+// waitlist scan 62x more often cost the 89 worker CTAs 24% of their body time and wall
+// went the wrong way. The hypothesis being retested is that the memory system was already
+// saturated by JobIssuer spinning with NO backoff at all on its miss path, so the
+// promoter's extra traffic was the straw rather than the load -- and with the issuer
+// quiet, the promoter can afford the scan rate it could not afford before.
+static const uint32_t PROMOTER_POLL_MAX_NS    = 16000;    // 16 us promoter idle ceiling
+
 // Provider-side idle retraction: polling cycles with n_act_job==0 before a
 // provider self-revokes an active swap slot (~10 ms at 64 ns per iteration).
 static const uint32_t PROVIDER_IDLE_RETRACT_ITERS =

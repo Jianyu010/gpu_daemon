@@ -3745,7 +3745,11 @@ __device__ void JobPromoter()
         }
 #endif
         backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
+        // Promoter-specific ceiling (PROMOTER_POLL_MAX_NS). min(), so the runtime knob can
+        // still disable backoff entirely by dropping below the base delay.
+        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns < PROMOTER_POLL_MAX_NS
+                              ? d_config.rt_cfg->nanosleep_poll_max_ns
+                              : PROMOTER_POLL_MAX_NS;
         PollBackoffSleep(backoff, round_promoted == 0u, backoff_base_ns,
                          backoff_max_ns, NANOSLEEP_POLL_GROWTH);
     }
