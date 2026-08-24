@@ -26,26 +26,30 @@ __device__ void GemmMicroTile(
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
 
         // --- Load sA: rows [tile_row, tile_row+BM), cols [k_base, k_base+BK) from input ---
-        for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
-            uint32_t m = i / BK;   // row within tile (0..BM-1)
-            uint32_t k = i % BK;   // k offset within this tile (0..BK-1)
-            uint32_t global_row = tile_row + m;
-            uint32_t global_k   = k_base  + k;
-            sA[k][m] = (global_row < tile_row + tile_height && global_k < K)
+        StageTile(ROW_DIM_PER_BLOCK * BK, t,
+            [&](uint32_t i) -> float {
+                uint32_t m = i / BK;   // row within tile (0..BM-1)
+                uint32_t k = i % BK;   // k offset within this tile (0..BK-1)
+                uint32_t global_row = tile_row + m;
+                uint32_t global_k   = k_base  + k;
+                return (global_row < tile_row + tile_height && global_k < K)
                        ? JobInF32(job)[(uint64_t)global_row * job->input_stride + global_k]
                        : 0.f;
-        }
+            },
+            [&](uint32_t i, float v) { sA[i % BK][i / BK] = v; });
 
         // --- Load sB: rows [k_base, k_base+BK), cols [tile_col, tile_col+BN) from expert ---
-        for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
-            uint32_t k = i / COL_DIM_PER_BLOCK;   // k offset within this tile (0..BK-1)
-            uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile (0..BN-1)
-            uint32_t global_k   = k_base   + k;
-            uint32_t global_col = tile_col + n;
-            sB[k][n] = (global_k < K && global_col < tile_col + tile_width)
+        StageTile(BK * COL_DIM_PER_BLOCK, t,
+            [&](uint32_t i) -> float {
+                uint32_t k = i / COL_DIM_PER_BLOCK;   // k offset within this tile (0..BK-1)
+                uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile (0..BN-1)
+                uint32_t global_k   = k_base   + k;
+                uint32_t global_col = tile_col + n;
+                return (global_k < K && global_col < tile_col + tile_width)
                        ? expert_head[(uint64_t)global_k * job->weight_stride + global_col]
                        : 0.f;
-        }
+            },
+            [&](uint32_t i, float v) { sB[i / COL_DIM_PER_BLOCK][i % COL_DIM_PER_BLOCK] = v; });
 
         __syncthreads();
 

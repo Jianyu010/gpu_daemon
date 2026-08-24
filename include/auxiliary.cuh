@@ -10,6 +10,65 @@ struct ThreadLayout {
 };
 
 // ---------------------------------------------------------------------------
+// Shared-tile staging (issue #139).
+//
+// Every GEMM-shaped WorkerOP stages its K-tile with the same loop, and every one
+// of them was written so the shared store consumes the global load issued on the
+// same line:
+//
+//     for (i = t.linear_id; i < total; i += t.stride)
+//         sB[...] = W[...];               // the STS reads the LDG's destination
+//
+// An LDG is asynchronous at ISSUE; the warp only stalls at the first USE of the
+// destination register. Consuming it immediately means eating a full HBM latency
+// inside every iteration -- ONE load in flight per thread. And t.stride is
+// blockDim-derived, so the trip count is runtime-unknown: ptxas cannot unroll the
+// loop and so cannot pipeline across iterations either. PTX confirms it --
+// GemmMicroTile emits exactly one ld / one st.shared for a whole staging loop,
+// against 1024 fully unrolled fma for the accumulate.
+//
+// Little's law on an L20X (~864 GB/s, ~700 ns latency) wants ~605 KB in flight to
+// cover the latency. Spread over 96 SMs x 1 persistent CTA x 256 threads that is
+// ~25 B, i.e. ~6 four-byte loads, PER THREAD. We had one.
+//
+// StageTile splits the loop into a load phase and a store phase so U loads are in
+// flight at once. It stays stride-agnostic -- the residual loop covers any
+// blockDim -- and uses no arch-specific intrinsic, so sm_80 and sm_89 compile the
+// same code. The cost is U live registers across the staging phase. That does NOT
+// cost occupancy here: omni_entry is a persistent launch of 97 blocks on 96 SMs,
+// so warps-per-SM is fixed by geometry, not by register count. The real risk is
+// crossing the 255-register cap into more local-memory spill, which is why every
+// arm is checked with `cuobjdump -res-usage` before it is believed.
+// ---------------------------------------------------------------------------
+#ifndef TAPID_STAGE_UNROLL
+#define TAPID_STAGE_UNROLL 4
+#endif
+
+// V is the staged value type: float for a single tile, float2 where one index
+// feeds two tiles (GateUp stages the gate and up weights together).
+template <uint32_t U, typename V, typename Load, typename Store>
+__device__ __forceinline__ void StageTileU(
+    uint32_t total, const ThreadLayout& t, Load load, Store store)
+{
+    uint32_t i = t.linear_id;
+    for (; i + (U - 1u) * t.stride < total; i += U * t.stride) {
+        V v[U];
+        #pragma unroll
+        for (uint32_t u = 0; u < U; u++) v[u] = load(i + u * t.stride);
+        #pragma unroll
+        for (uint32_t u = 0; u < U; u++) store(i + u * t.stride, v[u]);
+    }
+    for (; i < total; i += t.stride) store(i, load(i));
+}
+
+template <typename Load, typename Store>
+__device__ __forceinline__ void StageTile(
+    uint32_t total, const ThreadLayout& t, Load load, Store store)
+{
+    StageTileU<TAPID_STAGE_UNROLL, float>(total, t, load, store);
+}
+
+// ---------------------------------------------------------------------------
 // Idle-poll backoff (issues #130, #134).
 //
 // CTA-LOCAL STATE ONLY. The current delay lives in a register on the polling CTA; there

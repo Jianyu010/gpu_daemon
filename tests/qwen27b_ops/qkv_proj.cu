@@ -42,18 +42,20 @@ __device__ void GemmTile(
     float* sB = sA + BK * ROW_DIM_PER_BLOCK;
 
     for (uint32_t k_base = 0; k_base < K; k_base += BK) {
-        for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * BK; i += t.stride) {
-            uint32_t m = i / BK, k = i % BK;
-            uint32_t gr = row_beg + m, gk = k_base + k;
-            sA[k * ROW_DIM_PER_BLOCK + m] =
-                (m < tile_h && gk < K) ? X[(uint64_t)gr * in_stride + gk] : 0.f;
-        }
-        for (uint32_t i = t.linear_id; i < BK * COL_DIM_PER_BLOCK; i += t.stride) {
-            uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-            uint32_t gk = k_base + k, wc = wt_col_off + n;
-            sB[k * COL_DIM_PER_BLOCK + n] =
-                (gk < K && n < tile_w) ? W[(uint64_t)gk * weight_stride + wc] : 0.f;
-        }
+        StageTile(ROW_DIM_PER_BLOCK * BK, t,
+            [&](uint32_t i) -> float {
+                uint32_t m = i / BK, k = i % BK;
+                uint32_t gr = row_beg + m, gk = k_base + k;
+                return (m < tile_h && gk < K) ? X[(uint64_t)gr * in_stride + gk] : 0.f;
+            },
+            [&](uint32_t i, float v) { sA[(i % BK) * ROW_DIM_PER_BLOCK + i / BK] = v; });
+        StageTile(BK * COL_DIM_PER_BLOCK, t,
+            [&](uint32_t i) -> float {
+                uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                uint32_t gk = k_base + k, wc = wt_col_off + n;
+                return (gk < K && n < tile_w) ? W[(uint64_t)gk * weight_stride + wc] : 0.f;
+            },
+            [&](uint32_t i, float v) { sB[i] = v; });
         __syncthreads();
         #pragma unroll
         for (uint32_t k = 0; k < BK; k++) {

@@ -67,27 +67,29 @@ __device__ bool DenseGemmBody(tapid::TileCtx& ctx)
     for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
 
         // Load sA: X rows [tile_row, +height), cols [k_base, +kBK).
-        for (uint32_t i = t.linear_id; i < ROW_DIM_PER_BLOCK * kBK; i += t.stride) {
-            uint32_t m = i / kBK;          // row within tile
-            uint32_t k = i % kBK;          // k within this kBK block
-            uint32_t global_row = tile_row + m;
-            uint32_t global_k   = k_base  + k;
-            sA[k * ROW_DIM_PER_BLOCK + m] =
-                (m < tile_height && global_k < K)
+        StageTile(ROW_DIM_PER_BLOCK * kBK, t,
+            [&](uint32_t i) -> float {
+                uint32_t m = i / kBK;          // row within tile
+                uint32_t k = i % kBK;          // k within this kBK block
+                uint32_t global_row = tile_row + m;
+                uint32_t global_k   = k_base  + k;
+                return (m < tile_height && global_k < K)
                     ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
-        }
+            },
+            [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
 
         // Load sB: W rows [k_base, +kBK), cols [tile_col, +width). W is K-major
         // (stride N), so W[global_k * N + global_col].
-        for (uint32_t i = t.linear_id; i < kBK * COL_DIM_PER_BLOCK; i += t.stride) {
-            uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this kBK block
-            uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
-            uint32_t global_k   = k_base   + k;
-            uint32_t global_col = tile_col + n;
-            sB[k * COL_DIM_PER_BLOCK + n] =
-                (global_k < K && n < tile_width)
+        StageTile(kBK * COL_DIM_PER_BLOCK, t,
+            [&](uint32_t i) -> float {
+                uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this kBK block
+                uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
+                uint32_t global_k   = k_base   + k;
+                uint32_t global_col = tile_col + n;
+                return (global_k < K && n < tile_width)
                     ? W[(uint64_t)global_k * ctx.weight_stride + global_col] : 0.f;
-        }
+            },
+            [&](uint32_t i, float v) { sB[i] = v; });
 
         __syncthreads();
 
