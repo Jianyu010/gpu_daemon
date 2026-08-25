@@ -34,6 +34,18 @@ __host__ __device__ inline uint32_t DenseWeightStageRoleSlot(
         : 0xFFFFFFFFu;
 }
 
+// Issue #143 Phase 1: pack/unpack the K-split factor (S) into the upper 8 bits
+// of the weight_roles word. PackDenseWeightRoles uses bits 0-23 (3 roles × 8
+// bits); bits 24-31 are free. S=0 or S=1 means no split (default).
+__host__ __device__ inline uint32_t PackSplitK(uint32_t weight_roles, uint8_t s)
+{
+    return (weight_roles & 0x00FFFFFFu) | ((uint32_t)s << 24u);
+}
+__host__ __device__ inline uint8_t UnpackSplitK(uint32_t weight_roles)
+{
+    return (uint8_t)(weight_roles >> 24u);
+}
+
 // One logical tensor inside a caller-owned device allocation. This is the
 // descriptor-table payload frozen in README.md: dtype/shape/stride belong to
 // each tensor, and offsets are always bytes from WeightPoolDesc::base.
