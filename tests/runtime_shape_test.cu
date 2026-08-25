@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "buffer_types.cuh"
+#include "kernels/expert_ffn.cuh"
 #include "models/fa_prefill_e2e.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "tapid/sop.cuh"
@@ -109,9 +110,10 @@ int main()
               fa_head.col_beg == qwen27b::kHeadDim &&
               fa_head.col_end == 2u * qwen27b::kHeadDim);
 
-    Check("FA blocked K/V shape preserves persistent-CTA residency at 32 KiB",
+    Check("FA blocked K/V fits under the existing persistent reservation",
           qwen27b::fa_e2e::FullAttnSmemBytes(qwen27b::kHeadDim) ==
-              32u * 1024u);
+                  16u * 1024u &&
+              WORKER_OP_MAX_SMEM_BYTES == EXPERT_FFN_GATEUP_SMEM_BYTES);
 
     StageDirective fa_stage{};
     fa_stage.dep = qwen27b::fa_e2e::kFullAttnOutputDependency;
