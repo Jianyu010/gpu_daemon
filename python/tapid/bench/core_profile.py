@@ -197,6 +197,8 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("active_waitlist_jobs", ctypes.c_uint32), ("_pad0", ctypes.c_uint32),
             ("capture_start_ns", ctypes.c_uint64),
             ("capture_end_ns", ctypes.c_uint64),
+            ("concurrent_ctas", ctypes.c_uint32 * layout.func_capacity),
+            ("peak_concurrent_ctas", ctypes.c_uint32 * layout.func_capacity),
             ("issuer", IssuerProfile), ("sbw", SbwProfile),
             ("workers", WorkerProfile * layout.n_workers),
             ("scoreboard_map", ScoreboardMapEntry * layout.scoreboard_map_capacity),
@@ -376,6 +378,7 @@ def _worker_ops(profile, names) -> dict:
             "jobs_seen": jobs_seen,
             "timing_samples": body["count"],
             "sample_scale": sample_scale,
+            "peak_concurrent_ctas": int(profile.peak_concurrent_ctas[func]) if func < len(profile.peak_concurrent_ctas) else 0,
             "dequeue_to_dispatch": _aggregate_durations(
                 op.dequeue_to_dispatch for op in ops),
             "body": body,
@@ -497,7 +500,8 @@ def format_profile_summary(report: dict) -> str:
     ]
     lines.extend(
         f"  {name}: {item['body_total_ns_estimate'] / 1e9:.6f}s est / "
-        f"{item['jobs_seen']} jobs ({item['timing_samples']} samples)"
+        f"{item['jobs_seen']} jobs ({item['timing_samples']} samples) / "
+        f"peak {item.get('peak_concurrent_ctas', 0)} CTAs"
         for name, item in ops
     )
     lines.append(
