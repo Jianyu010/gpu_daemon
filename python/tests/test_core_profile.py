@@ -63,6 +63,8 @@ def _synthetic_profile():
         active_waitlist_jobs=0,
         capture_start_ns=1000,
         capture_end_ns=2000,
+        concurrent_ctas=[0, 0],
+        peak_concurrent_ctas=[4, 2],
         issuer=NS(
             phase=[_agg(1, 10, 10, 10) for _ in range(6)],
             func=[issuer_func, NS(stage_issue_wall=_agg(), enqueue=zero_enqueue)],
@@ -129,6 +131,7 @@ def test_profile_dict_is_sparse_named_and_json_native(tmp_path):
     )
     assert report["worker"]["useful_cta_concurrency"] == pytest.approx(1.8)
     assert report["worker"]["ops"]["dense"]["body"]["count"] == 3
+    assert report["worker"]["ops"]["dense"]["peak_concurrent_ctas"] == 4
     assert report["worker"]["ops"]["dense"]["output_elements_estimate"] == 192
     assert report["worker"]["ops"]["dense"]["mnk_estimate"] == 4096
     assert report["issuer"]["functions"]["dense"]["issue_rate_jobs_s"] == 20_000_000
