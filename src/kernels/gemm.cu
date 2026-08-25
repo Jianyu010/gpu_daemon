@@ -19,7 +19,7 @@ __device__ void GemmMicroTile(
     // sA[k][m]: A sub-tile, indexed as [k-within-BK][row-within-tile]
     // sB[k][n]: B sub-tile, indexed as [k-within-BK][col-within-tile]
     __shared__ float sA[BK][ROW_DIM_PER_BLOCK];
-    __shared__ float sB[2][BK][COL_DIM_PER_BLOCK];
+    __shared__ float sB[TAPID_B_PIPELINE_STAGES][BK][COL_DIM_PER_BLOCK];
 
     const uint32_t K = job->inner_dim;
 
@@ -35,22 +35,29 @@ __device__ void GemmMicroTile(
                        : 0.f;
             },
             [&](uint32_t i, float v) { sA[i % BK][i / BK] = v; });
-        AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, &sB[0][0][0],
-            [&](uint32_t i) -> const float* {
-                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                return expert_head + (uint64_t)k * job->weight_stride + tile_col + n;
-            },
-            [&](uint32_t i) -> bool {
-                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                return i < BK * COL_DIM_PER_BLOCK && k < K && n < tile_width;
-            });
-        WaitAsyncStage();
+        auto stage_b = [&](uint32_t base, uint32_t stage) {
+            AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, &sB[stage][0][0],
+                [&](uint32_t i) -> const float* {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return expert_head + (uint64_t)(base + k) * job->weight_stride + tile_col + n;
+                },
+                [&](uint32_t i) -> bool {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return i < BK * COL_DIM_PER_BLOCK && base + k < K && n < tile_width;
+                });
+        };
+        stage_b(0u, 0u);
+        const uint32_t k_tiles = (K + BK - 1u) / BK;
+        if (k_tiles > 1u) stage_b(BK, 1u);
+        WaitAsyncStage(k_tiles > 1u ? 1u : 0u);
         __syncthreads();
 
         uint32_t stage = 0u;
         for (uint32_t k_base = 0; k_base < K; k_base += BK) {
             const uint32_t next_k_base = k_base + BK;
             const bool has_next = next_k_base < K;
+            const uint32_t future_k_base = k_base + 2u * BK;
+            const bool has_future = future_k_base < K;
             PrefetchedTile<8> next_a;
             if (has_next) {
                 PrefetchTile(ROW_DIM_PER_BLOCK * BK, t,
@@ -62,16 +69,9 @@ __device__ void GemmMicroTile(
                             ? JobInF32(job)[(uint64_t)global_row * job->input_stride + global_k]
                             : 0.f;
                     }, next_a);
-                AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, &sB[stage ^ 1u][0][0],
-                    [&](uint32_t i) -> const float* {
-                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                        return expert_head + (uint64_t)(next_k_base + k) * job->weight_stride + tile_col + n;
-                    },
-                    [&](uint32_t i) -> bool {
-                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                        return i < BK * COL_DIM_PER_BLOCK && next_k_base + k < K && n < tile_width;
-                    });
             }
+            if (has_future)
+                stage_b(future_k_base, (stage + 2u) % TAPID_B_PIPELINE_STAGES);
 
             #pragma unroll
             for (uint32_t k = 0; k < BK; k++) {
@@ -89,9 +89,9 @@ __device__ void GemmMicroTile(
             if (has_next) {
                 CommitPrefetchedTile(ROW_DIM_PER_BLOCK * BK, t, next_a,
                     [&](uint32_t i, float v) { sA[i % BK][i / BK] = v; });
-                WaitAsyncStage();
+                WaitAsyncStage(has_future ? 1u : 0u);
                 __syncthreads();
-                stage ^= 1u;
+                stage = (stage + 1u) % TAPID_B_PIPELINE_STAGES;
             }
         }
     }

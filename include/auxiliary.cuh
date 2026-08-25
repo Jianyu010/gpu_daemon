@@ -46,6 +46,10 @@ struct ThreadLayout {
 #define TAPID_STAGE_UNROLL 4
 #endif
 
+#ifndef TAPID_B_PIPELINE_STAGES
+#define TAPID_B_PIPELINE_STAGES 3
+#endif
+
 // V is the staged value type: float for a single tile, float2 where one index
 // feeds two tiles (GateUp stages the gate and up weights together).
 template <uint32_t U, typename V, typename Load, typename Store>
