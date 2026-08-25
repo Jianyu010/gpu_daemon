@@ -295,10 +295,10 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir,
     // exact predicate — but it catches the "asked for the whole cap" mistake with
     // a message instead of a wrong answer.
     int smem_limit = 0;
-    cudaDeviceGetAttribute(&smem_limit, cudaDevAttrMaxSharedMemoryPerBlock, 0);
+    cudaDeviceGetAttribute(&smem_limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, 0);
     if (smem_limit > 0 && (int)smem > smem_limit) {
-        std::printf("  [FAIL] %-18s needs %u B dynamic shared memory; device allows %d B "
-                    "per block (static + dynamic).\n"
+        std::printf("  [FAIL] %-18s needs %u B dynamic shared memory; device opt-in "
+                    "limit is %d B per block.\n"
                     "         The persistent launch reserves %u B — a body that needs more\n"
                     "         than that cannot run in the engine either.\n",
                     spec.golden, smem, smem_limit, kDefaultSmemBytes);
