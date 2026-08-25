@@ -241,6 +241,7 @@ bool DeviceAgent::Initialize()
 
 void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
 {
+    fprintf(stderr, "[DeviceAgent] LaunchKernels ENTERED\n"); fflush(stderr);
     // daemon_kernel<<<2, 128, 0, ds>>>(
     //     d_jq_,
     //     d_sb_, N_TOKEN_BUFFER,
