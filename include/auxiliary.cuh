@@ -1,6 +1,8 @@
 #ifndef AUXILIARY_H
 #define AUXILIARY_H
 
+#include <cuda_pipeline_primitives.h>
+
 #include "buffer_types.cuh"
 
 struct ThreadLayout {
@@ -66,6 +68,71 @@ __device__ __forceinline__ void StageTile(
     uint32_t total, const ThreadLayout& t, Load load, Store store)
 {
     StageTileU<TAPID_STAGE_UNROLL, float>(total, t, load, store);
+}
+
+template <uint32_t Slots>
+struct PrefetchedTile {
+    float values[Slots];
+};
+
+template <uint32_t Slots, typename Load>
+__device__ __forceinline__ void PrefetchTile(
+    uint32_t total, const ThreadLayout& t, Load load,
+    PrefetchedTile<Slots>& prefetched)
+{
+    #pragma unroll
+    for (uint32_t slot = 0; slot < Slots; slot++) {
+        const uint32_t i = t.linear_id + slot * t.stride;
+        float value = i < total ? load(i) : 0.f;
+        asm volatile("" : "+f"(value));
+        prefetched.values[slot] = value;
+    }
+}
+
+template <uint32_t Slots, typename Store>
+__device__ __forceinline__ void CommitPrefetchedTile(
+    uint32_t total, const ThreadLayout& t,
+    const PrefetchedTile<Slots>& prefetched, Store store)
+{
+    #pragma unroll
+    for (uint32_t slot = 0; slot < Slots; slot++) {
+        const uint32_t i = t.linear_id + slot * t.stride;
+        if (i < total) store(i, prefetched.values[slot]);
+    }
+}
+
+// Stage a row-major B tile directly from global to shared memory. BF16 copies
+// are paired so every instruction satisfies cp.async's 4-byte minimum.
+// `source(i)` must return an aligned address for element i; `valid(i)` controls
+// zero-fill at ragged K/N edges.
+template <typename T, typename Source, typename Valid>
+__device__ __forceinline__ void AsyncStageBTile(
+    uint32_t total, const ThreadLayout& t, T* destination,
+    Source source, Valid valid)
+{
+    if constexpr (sizeof(T) == 2) {
+        const uint32_t pairs = (total + 1u) / 2u;
+        for (uint32_t pair = t.linear_id; pair < pairs; pair += t.stride) {
+            const uint32_t i = 2u * pair;
+            const uint32_t valid_bytes = valid(i) ? (valid(i + 1u) ? 4u : 2u) : 0u;
+            const T* src = valid_bytes ? source(i) : source(0u);
+            __pipeline_memcpy_async(
+                reinterpret_cast<uint32_t*>(destination + i),
+                reinterpret_cast<const uint32_t*>(src), 4u, 4u - valid_bytes);
+        }
+    } else {
+        for (uint32_t i = t.linear_id; i < total; i += t.stride) {
+            const bool is_valid = valid(i);
+            const T* src = is_valid ? source(i) : source(0u);
+            __pipeline_memcpy_async(destination + i, src, 4u, is_valid ? 0u : 4u);
+        }
+    }
+    __pipeline_commit();
+}
+
+__device__ __forceinline__ void WaitAsyncStage(uint32_t prior = 0u)
+{
+    __pipeline_wait_prior(prior);
 }
 
 // ---------------------------------------------------------------------------

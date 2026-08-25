@@ -74,47 +74,78 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
     float* sA = smem;
     float* sB = sA + kBK * ROW_DIM_PER_BLOCK;
 
-    for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
-
-        // Load sA: H rows [tile_row, +height), cols [k_base, +kBK).
+    if (K != 0) {
         StageTile(ROW_DIM_PER_BLOCK * kBK, t,
             [&](uint32_t i) -> float {
                 uint32_t m = i / kBK;
                 uint32_t k = i % kBK;
                 uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
+                uint32_t global_k   = k;
                 return (m < tile_height && global_k < K)
                     ? H[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
             },
             [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
-
-        // Load sB: Wd rows [k_base, +kBK), cols [tile_col, +width). K-major.
-        StageTile(kBK * COL_DIM_PER_BLOCK, t,
-            [&](uint32_t i) -> float {
-                uint32_t k = i / COL_DIM_PER_BLOCK;
-                uint32_t n = i % COL_DIM_PER_BLOCK;
-                uint32_t global_k   = k_base   + k;
-                uint32_t global_col = tile_col + n;
-                return (global_k < K && n < tile_width)
-                    ? Wd[(uint64_t)global_k * ctx.weight_stride + global_col] : 0.f;
+        AsyncStageBTile(kBK * COL_DIM_PER_BLOCK, t, sB,
+            [&](uint32_t i) -> const float* {
+                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                return Wd + (uint64_t)k * ctx.weight_stride + tile_col + n;
             },
-            [&](uint32_t i, float v) { sB[i] = v; });
-
+            [&](uint32_t i) -> bool {
+                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                return i < kBK * COL_DIM_PER_BLOCK && k < K && n < tile_width;
+            });
+        WaitAsyncStage();
         __syncthreads();
 
-        #pragma unroll
-        for (uint32_t k = 0; k < kBK; k++) {
+        uint32_t stage = 0u;
+        for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
+            const uint32_t next_k_base = k_base + kBK;
+            const bool has_next = next_k_base < K;
+            PrefetchedTile<8> next_a;
+            if (has_next) {
+                PrefetchTile(ROW_DIM_PER_BLOCK * kBK, t,
+                    [&](uint32_t i) -> float {
+                        const uint32_t m = i / kBK, k = i % kBK;
+                        const uint32_t global_row = tile_row + m;
+                        const uint32_t global_k = next_k_base + k;
+                        return (m < tile_height && global_k < K)
+                            ? H[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
+                    }, next_a);
+                AsyncStageBTile(kBK * COL_DIM_PER_BLOCK, t,
+                    sB + (stage ^ 1u) * kBK * COL_DIM_PER_BLOCK,
+                    [&](uint32_t i) -> const float* {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return Wd + (uint64_t)(next_k_base + k) * ctx.weight_stride + tile_col + n;
+                    },
+                    [&](uint32_t i) -> bool {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return i < kBK * COL_DIM_PER_BLOCK && next_k_base + k < K && n < tile_width;
+                    });
+            }
+
             #pragma unroll
-            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+            for (uint32_t k = 0; k < kBK; k++) {
                 #pragma unroll
-                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                    const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                    #pragma unroll
+                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                        acc[r][c] += a * sB[stage * kBK * COL_DIM_PER_BLOCK +
+                                           k * COL_DIM_PER_BLOCK +
+                                           t.x * COL_DIM_PER_THREAD + c];
+                    }
                 }
             }
-        }
 
-        __syncthreads();
+            __syncthreads();
+            if (has_next) {
+                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * kBK, t, next_a,
+                    [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
+                WaitAsyncStage();
+                __syncthreads();
+                stage ^= 1u;
+            }
+        }
     }
 
     // Epilogue: Y = (H·Wd) + residual. Assign, not +=. Residual is indexed
