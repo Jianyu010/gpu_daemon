@@ -107,6 +107,22 @@ __host__ __device__ constexpr size_t FullAttnSmemBytes(uint32_t head_dim)
     return 2u * (size_t)kKeyRowsPerBlock * head_dim * sizeof(float);
 }
 
+__host__ __device__ constexpr uint32_t CausalTileKeyCount(
+    uint32_t row_end, uint32_t key_beg, uint32_t key_capacity)
+{
+    if (key_beg >= row_end) return 0u;
+    const uint32_t remaining = row_end - key_beg;
+    return remaining < key_capacity ? remaining : key_capacity;
+}
+
+__host__ __device__ constexpr uint32_t CausalRowKeyCount(
+    uint32_t row, uint32_t key_beg, uint32_t staged_count)
+{
+    if (key_beg > row) return 0u;
+    const uint32_t causal_count = row - key_beg + 1u;
+    return causal_count < staged_count ? causal_count : staged_count;
+}
+
 // Golden-fixture layout. Runtime code splits this flat test artifact into seven
 // layer-scoped DenseWeight tensors before program publication.
 //   rms     [hidden]                    (input RMSNorm, offset 0)

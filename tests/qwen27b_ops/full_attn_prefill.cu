@@ -101,10 +101,14 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
     float* sK = smem;
     float* sV = sK + qwen27b::fa_e2e::kKeyRowsPerBlock * HD;
 
-    for (uint32_t key_beg = 0u; key_beg < row_end;
+    for (uint32_t key_beg = 0u;;
          key_beg += qwen27b::fa_e2e::kKeyRowsPerBlock) {
-        const uint32_t key_count = min(
-            qwen27b::fa_e2e::kKeyRowsPerBlock, row_end - key_beg);
+        // A key block wholly above this query tile's diagonal has no work and
+        // is not staged. The row-level count below clips the one diagonal block
+        // without paying a causal branch for every key element.
+        const uint32_t key_count = qwen27b::fa_e2e::CausalTileKeyCount(
+            row_end, key_beg, qwen27b::fa_e2e::kKeyRowsPerBlock);
+        if (key_count == 0u) break;
         const uint32_t stage_elems = key_count * HD;
 
         StageTile(stage_elems, ctx.tl,
@@ -128,11 +132,11 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
             const uint32_t ri = warp + rr * kWarps;
             if (ri >= tile_h) continue;
             const uint32_t r = row_beg + ri;
+            const uint32_t causal_count =
+                qwen27b::fa_e2e::CausalRowKeyCount(r, key_beg, key_count);
+            if (causal_count == 0u) continue;
 
-            for (uint32_t pi = 0u; pi < key_count; pi++) {
-                const uint32_t p = key_beg + pi;
-                if (p > r) continue;
-
+            for (uint32_t pi = 0u; pi < causal_count; pi++) {
                 float score = 0.0f;
                 #pragma unroll
                 for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
