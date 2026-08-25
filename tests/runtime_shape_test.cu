@@ -91,11 +91,11 @@ int main()
             qwen27b::fa_e2e::Dims{qwen27b::kNumQHeads,
                                   qwen27b::kNumKVHeads,
                                   qwen27b::kHeadDim});
-    Check("FA plan owns one full head per 16-row job",
-          fa_production.job_count == 1536u &&
-              fa_production.completion_rows == 64u &&
+    Check("FA plan owns one full head per 128-row job",
+          fa_production.job_count == 192u &&
+              fa_production.completion_rows == 8u &&
               fa_production.completion_cols == qwen27b::kNumQHeads &&
-              fa_production.tile_rows == 16u &&
+              fa_production.tile_rows == 128u &&
               fa_production.tile_cols == qwen27b::kHeadDim);
 
     tapid::DecodedTile fa_head{};
@@ -106,9 +106,12 @@ int main()
                                     qwen27b::kNumKVHeads,
                                     qwen27b::kHeadDim},
               fa_production, 25u, &fa_head) &&
-              fa_head.row_beg == 16u && fa_head.row_end == 32u &&
+              fa_head.row_beg == 128u && fa_head.row_end == 256u &&
               fa_head.col_beg == qwen27b::kHeadDim &&
               fa_head.col_end == 2u * qwen27b::kHeadDim);
+
+    Check("FA body retains a 16-row register chunk inside each scheduled tile",
+          qwen27b::fa_e2e::kQueryRowsPerChunk == 16u);
 
     Check("FA blocked K/V fits under the existing persistent reservation",
           qwen27b::fa_e2e::FullAttnSmemBytes(qwen27b::kHeadDim) ==
@@ -123,8 +126,9 @@ int main()
     out_proj_tile.col_beg = 0u;
     out_proj_tile.col_end = 128u;
     Check("FA completion edge admits a 128-row output-projection consumer",
-          tapid::ResolveRectDependencies(
-              &fa_production, &fa_stage, &out_proj_tile));
+          fa_stage.dep == StageDependency::RowStripe &&
+              tapid::ResolveRectDependencies(
+                  &fa_production, &fa_stage, &out_proj_tile));
 
     Check("FA causal skip rejects a key block wholly above the tile diagonal",
           qwen27b::fa_e2e::CausalTileKeyCount(32u, 32u, 16u) == 0u);
