@@ -146,57 +146,71 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
         ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK +
         sizeof(TG) * BK * COL_DIM_PER_BLOCK);
 
-    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
-
-        // Load sA: X rows [tile_row, +height), cols [k_base, +BK).
-        StageTile(ROW_DIM_PER_BLOCK * BK, t,
-            [&](uint32_t i) -> float {
+    auto load_a = [&](uint32_t base, uint32_t i) -> float {
                 uint32_t m = i / BK;   // row within tile
                 uint32_t k = i % BK;   // k within this BK block
                 uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
+                uint32_t global_k   = base + k;
                 return (m < tile_height && global_k < K)
                     ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f;
-            },
-            [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
-
-        // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width). One index
-        // feeds two tiles, so the batch carries a pair and both weight streams get
-        // TAPID_STAGE_UNROLL loads in flight instead of alternating one each.
-        StageTileU<TAPID_STAGE_UNROLL, float2>(BK * COL_DIM_PER_BLOCK, t,
-            [&](uint32_t i) -> float2 {
+    };
+    auto store_a = [&](uint32_t i, float v) {
+        ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v);
+    };
+    auto load_b = [&](uint32_t base, uint32_t i) -> float2 {
                 uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this BK block
                 uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
-                uint32_t global_k   = k_base   + k;
+                uint32_t global_k   = base + k;
                 uint32_t global_col = tile_col + n;
                 bool ok = (global_k < K && n < tile_width);
                 return make_float2(
                     ok ? ElemLoad(Wg, (uint64_t)global_k * weight_stride + global_col) : 0.f,
                     ok ? ElemLoad(Wu, (uint64_t)global_k * weight_stride + global_col) : 0.f);
-            },
-            [&](uint32_t i, float2 v) {
-                ElemStore(sBg, i, v.x);
-                ElemStore(sBu, i, v.y);
-            });
+    };
+    auto store_b = [&](uint32_t i, float2 v) {
+        ElemStore(sBg, i, v.x);
+        ElemStore(sBu, i, v.y);
+    };
 
+    if (K != 0) {
+        StageTile(ROW_DIM_PER_BLOCK * BK, t,
+            [&](uint32_t i) -> float { return load_a(0, i); }, store_a);
+        StageTileU<TAPID_STAGE_UNROLL, float2>(BK * COL_DIM_PER_BLOCK, t,
+            [&](uint32_t i) -> float2 { return load_b(0, i); }, store_b);
         __syncthreads();
 
-        #pragma unroll
-        for (uint32_t k = 0; k < BK; k++) {
+        for (uint32_t k_base = 0; k_base < K; k_base += BK) {
+            const uint32_t next_k_base = k_base + BK;
+            const bool has_next = next_k_base < K;
+            PrefetchedTile<8, float> next_a;
+            PrefetchedTile<8, float2> next_b;
+            if (has_next) {
+                PrefetchTile(ROW_DIM_PER_BLOCK * BK, t,
+                    [&](uint32_t i) -> float { return load_a(next_k_base, i); }, next_a);
+                PrefetchTile(BK * COL_DIM_PER_BLOCK, t,
+                    [&](uint32_t i) -> float2 { return load_b(next_k_base, i); }, next_b);
+            }
+
             #pragma unroll
-            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                // Widened one element at a time, at the point of use -- the SIMT FMA
-                // wants FP32 scalars. A tensor-core rewrite consumes sA/sBg directly.
-                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
+            for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
-                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    accg[r][c] += a * ElemLoad(sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                    accu[r][c] += a * ElemLoad(sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                    const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
+                    #pragma unroll
+                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                        accg[r][c] += a * ElemLoad(sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                        accu[r][c] += a * ElemLoad(sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                    }
                 }
             }
-        }
 
-        __syncthreads();
+            __syncthreads();
+            if (has_next) {
+                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * BK, t, next_a, store_a);
+                CommitPrefetchedTile(BK * COL_DIM_PER_BLOCK, t, next_b, store_b);
+                __syncthreads();
+            }
+        }
     }
 
     // SwiGLU epilogue: H = SiLU(g) * u, with SiLU(g) = g / (1 + exp(-g)).
@@ -297,45 +311,65 @@ __device__ void DownMicroTileStridedT(
     TA* sA = reinterpret_cast<TA*>(ffn_smem);
     TB* sB = reinterpret_cast<TB*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
 
-    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
-
-        StageTile(ROW_DIM_PER_BLOCK * BK, t,
-            [&](uint32_t i) -> float {
+    auto load_a = [&](uint32_t base, uint32_t i) -> float {
                 uint32_t m = i / BK;
                 uint32_t k = i % BK;
                 uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
+                uint32_t global_k   = base + k;
                 return (m < tile_height && global_k < K)
                     ? ElemLoad(Hin, (uint64_t)global_row * input_stride + global_k) : 0.f;
-            },
-            [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
-
-        StageTile(BK * COL_DIM_PER_BLOCK, t,
-            [&](uint32_t i) -> float {
+    };
+    auto store_a = [&](uint32_t i, float v) {
+        ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v);
+    };
+    auto load_b = [&](uint32_t base, uint32_t i) -> float {
                 uint32_t k = i / COL_DIM_PER_BLOCK;
                 uint32_t n = i % COL_DIM_PER_BLOCK;
-                uint32_t global_k   = k_base   + k;
+                uint32_t global_k   = base + k;
                 uint32_t global_col = tile_col + n;
                 return (global_k < K && n < tile_width)
                     ? ElemLoad(Wd, (uint64_t)global_k * weight_stride + global_col) : 0.f;
-            },
-            [&](uint32_t i, float v) { ElemStore(sB, i, v); });
+    };
+    auto store_b = [&](uint32_t i, float v) { ElemStore(sB, i, v); };
 
+    if (K != 0) {
+        StageTile(ROW_DIM_PER_BLOCK * BK, t,
+            [&](uint32_t i) -> float { return load_a(0, i); }, store_a);
+        StageTile(BK * COL_DIM_PER_BLOCK, t,
+            [&](uint32_t i) -> float { return load_b(0, i); }, store_b);
         __syncthreads();
 
-        #pragma unroll
-        for (uint32_t k = 0; k < BK; k++) {
+        for (uint32_t k_base = 0; k_base < K; k_base += BK) {
+            const uint32_t next_k_base = k_base + BK;
+            const bool has_next = next_k_base < K;
+            PrefetchedTile<8, float> next_a;
+            PrefetchedTile<8, float> next_b;
+            if (has_next) {
+                PrefetchTile(ROW_DIM_PER_BLOCK * BK, t,
+                    [&](uint32_t i) -> float { return load_a(next_k_base, i); }, next_a);
+                PrefetchTile(BK * COL_DIM_PER_BLOCK, t,
+                    [&](uint32_t i) -> float { return load_b(next_k_base, i); }, next_b);
+            }
+
             #pragma unroll
-            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
+            for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
-                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * ElemLoad(sB, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                    const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
+                    #pragma unroll
+                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                        acc[r][c] += a * ElemLoad(sB, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                    }
                 }
             }
-        }
 
-        __syncthreads();
+            __syncthreads();
+            if (has_next) {
+                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * BK, t, next_a, store_a);
+                CommitPrefetchedTile(BK * COL_DIM_PER_BLOCK, t, next_b, store_b);
+                __syncthreads();
+            }
+        }
     }
 
     #pragma unroll

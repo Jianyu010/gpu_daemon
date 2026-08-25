@@ -68,6 +68,53 @@ __device__ __forceinline__ void StageTile(
     StageTileU<TAPID_STAGE_UNROLL, float>(total, t, load, store);
 }
 
+// A complete 128x16 tile has eight values per thread for the 256-thread
+// WorkerOP layout.  Keeping the next tile in registers lets its global loads
+// make progress while the current shared tile is consumed, without doubling
+// the persistent kernel's shared-memory reservation.
+template <uint32_t Slots, typename V>
+struct PrefetchedTile {
+    V values[Slots];
+};
+
+__device__ __forceinline__ void HoldPrefetched(float& value)
+{
+    asm volatile("" : "+f"(value));
+}
+
+__device__ __forceinline__ void HoldPrefetched(float2& value)
+{
+    asm volatile("" : "+f"(value.x), "+f"(value.y));
+}
+
+template <uint32_t Slots, typename V, typename Load>
+__device__ __forceinline__ void PrefetchTile(
+    uint32_t total, const ThreadLayout& t, Load load,
+    PrefetchedTile<Slots, V>& prefetched)
+{
+    #pragma unroll
+    for (uint32_t slot = 0; slot < Slots; slot++) {
+        const uint32_t i = t.linear_id + slot * t.stride;
+        V value{};
+        if (i < total) value = load(i);
+        // Prevent ptxas from sinking the global load below current-tile math.
+        HoldPrefetched(value);
+        prefetched.values[slot] = value;
+    }
+}
+
+template <uint32_t Slots, typename V, typename Store>
+__device__ __forceinline__ void CommitPrefetchedTile(
+    uint32_t total, const ThreadLayout& t,
+    const PrefetchedTile<Slots, V>& prefetched, Store store)
+{
+    #pragma unroll
+    for (uint32_t slot = 0; slot < Slots; slot++) {
+        const uint32_t i = t.linear_id + slot * t.stride;
+        if (i < total) store(i, prefetched.values[slot]);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Idle-poll backoff (issues #130, #134).
 //
