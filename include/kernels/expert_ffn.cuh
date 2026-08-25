@@ -32,7 +32,18 @@ static constexpr size_t EXPERT_FFN_GATEUP_SMEM_BYTES =
     (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + 2u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES =
     (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
-static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = EXPERT_FFN_GATEUP_SMEM_BYTES;
+// Full attention stages one 16x256 K block and one equally sized V block.
+// omni_entry is a single persistent kernel, so its dynamic reservation must
+// cover the largest registered WorkerOP body, not only the expert FFN bodies.
+static constexpr size_t FULL_ATTN_PREFILL_SMEM_BYTES =
+    2u * 16u * 256u * sizeof(float);
+static constexpr size_t WORKER_OP_MAX_SMEM_BYTES =
+    FULL_ATTN_PREFILL_SMEM_BYTES > EXPERT_FFN_GATEUP_SMEM_BYTES
+        ? FULL_ATTN_PREFILL_SMEM_BYTES
+        : EXPERT_FFN_GATEUP_SMEM_BYTES;
+// Compatibility name for out-of-tree tests that included this header before
+// the reservation became WorkerOP-wide.
+static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = WORKER_OP_MAX_SMEM_BYTES;
 
 // Actual staging bytes for one instantiation. The FP32 case equals the constants
 // above; a BF16 tile is half. Callers may reserve the max and use less -- the

@@ -3,6 +3,7 @@
 
 #include "buffer_types.cuh"
 #include "models/fa_prefill_e2e.cuh"
+#include "models/qwen27b_contract.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
 
@@ -108,9 +109,20 @@ int main()
               fa_head.col_beg == qwen27b::kHeadDim &&
               fa_head.col_end == 2u * qwen27b::kHeadDim);
 
-    Check("FA blocked K/V shape fits the intended 64 KiB reservation",
+    Check("FA blocked K/V shape preserves persistent-CTA residency at 32 KiB",
           qwen27b::fa_e2e::FullAttnSmemBytes(qwen27b::kHeadDim) ==
-              64u * 1024u);
+              32u * 1024u);
+
+    StageDirective fa_stage{};
+    fa_stage.dep = qwen27b::fa_e2e::kFullAttnOutputDependency;
+    tapid::DecodedTile out_proj_tile{};
+    out_proj_tile.row_beg = 0u;
+    out_proj_tile.row_end = 128u;
+    out_proj_tile.col_beg = 0u;
+    out_proj_tile.col_end = 128u;
+    Check("FA completion edge admits a 128-row output-projection consumer",
+          tapid::ResolveRectDependencies(
+              &fa_production, &fa_stage, &out_proj_tile));
 
     tapid::DecodedTile last{};
     Check("wide strategy decodes ragged final bounds",
