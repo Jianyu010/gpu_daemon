@@ -38,10 +38,10 @@ inline constexpr StageDependency kFullAttnOutputDependency =
     StageDependency::FullBarrier;
 inline constexpr uint32_t kEncodedDimsFlag = KERNEL_PARAM_METADATA_FLAG;
 inline constexpr uint32_t kQueryRowsPerBlock = 16u;
-// Bc=16 keeps K+V at 32 KiB for HD=256. The persistent omni kernel launches
-// 97 CTAs on 96 SMs, so at least one SM must admit two resident CTAs; Bc=32's
-// 64 KiB reservation can strand the 97th CTA and its worker queue.
-inline constexpr uint32_t kKeyRowsPerBlock = 16u;
+// Bc=8 keeps K+V at 16 KiB for HD=256, below the existing 24 KiB expert-FFN
+// reservation. A larger attention tile would raise the dynamic allocation for
+// every persistent CTA, including daemons and non-attention workers.
+inline constexpr uint32_t kKeyRowsPerBlock = 8u;
 
 struct Dims {
     uint32_t nq;    // n_q_heads
