@@ -180,16 +180,7 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
         for (uint32_t k_base = 0; k_base < K; k_base += BK) {
             const uint32_t next_k_base = k_base + BK;
             const bool has_next = next_k_base < K;
-            PrefetchedTile<8> next_a;
             if (has_next) {
-                PrefetchTile(ROW_DIM_PER_BLOCK * BK, t,
-                    [&](uint32_t i) -> float {
-                        const uint32_t m = i / BK, k = i % BK;
-                        const uint32_t global_row = tile_row + m;
-                        const uint32_t global_k = next_k_base + k;
-                        return (m < tile_height && global_k < K)
-                            ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f;
-                    }, next_a);
                 TG* next_bg = stage ? sBg0 : sBg1;
                 TU* next_bu = stage ? sBu0 : sBu1;
                 AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, next_bg,
@@ -221,8 +212,21 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
 
             __syncthreads();
             if (has_next) {
-                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * BK, t, next_a,
-                    [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
+                // GateUp already sits at the register ceiling because it owns
+                // two 8x8 accumulator fragments. Keep A out of the lookahead
+                // window; B carries the cold weight traffic and remains fully
+                // overlapped with current-tile math.
+                StageTile(ROW_DIM_PER_BLOCK * BK, t,
+                    [&](uint32_t i) -> float {
+                        const uint32_t m = i / BK, k = i % BK;
+                        const uint32_t global_row = tile_row + m;
+                        const uint32_t global_k = next_k_base + k;
+                        return (m < tile_height && global_k < K)
+                            ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f;
+                    },
+                    [&](uint32_t i, float v) {
+                        ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v);
+                    });
                 WaitAsyncStage();
                 __syncthreads();
                 stage ^= 1u;
