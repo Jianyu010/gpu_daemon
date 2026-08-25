@@ -87,6 +87,11 @@ __device__ __forceinline__ void HoldPrefetched(float2& value)
     asm volatile("" : "+f"(value.x), "+f"(value.y));
 }
 
+__device__ __forceinline__ void HoldPrefetched(uint32_t& value)
+{
+    asm volatile("" : "+r"(value));
+}
+
 template <uint32_t Slots, typename V, typename Load>
 __device__ __forceinline__ void PrefetchTile(
     uint32_t total, const ThreadLayout& t, Load load,
