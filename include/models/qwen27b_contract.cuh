@@ -126,7 +126,6 @@ inline constexpr FuncType QkNormRope      = (FuncType)70;  // QK RMSNorm + PARTI
 inline constexpr FuncType FullAttnPrefill = (FuncType)71;  // causal, 24:4 GQA + swish gate
 inline constexpr FuncType AttnOutGate     = (FuncType)72;  // swish output gate (kdev only)
 inline constexpr FuncType FaOutProjAccum  = (FuncType)79;  // attn o_proj + residual (fa_e2e packed layout)
-inline constexpr FuncType SplitKReduce    = (FuncType)80;  // fixed-order MLP down partial reduction + residual
 
 // Gated DeltaNet (Track B)
 inline constexpr FuncType GdnConvSiLU     = (FuncType)73;  // causal depthwise conv1d w=4 + SiLU
@@ -217,8 +216,6 @@ inline constexpr tapid::KernelDescriptor LmHead{
 // at stage > 0 receives the SOP source as in(1). See section 5.
 inline constexpr tapid::KernelDescriptor DownAccum{
     2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
-inline constexpr tapid::KernelDescriptor SplitKReduce{
-    2u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
 inline constexpr tapid::KernelDescriptor OutProjAccum{
     2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
 

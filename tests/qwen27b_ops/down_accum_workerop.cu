@@ -18,7 +18,6 @@
 //
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
-#include "tapid/weights.cuh"
 #include "models/qwen27b_contract.cuh"
 
 namespace {
@@ -62,14 +61,6 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
     const tapid::RuntimeInput res(ctx.in_[1], ctx.in_dtype);
     const tapid::RuntimeOutput Y(ctx.out_, ctx.out_dtype);
     const uint32_t K = ctx.K;
-    const uint32_t n_slices = ctx.n_k_slices == 0u ? 1u : ctx.n_k_slices;
-    const bool partial_mode = n_slices > 1u;
-    if (ctx.k_slice >= n_slices || (partial_mode && ctx.row_beg != 0u)) {
-        return false;
-    }
-    const uint32_t k_begin = (uint32_t)(((uint64_t)K * ctx.k_slice) / n_slices);
-    const uint32_t k_end =
-        (uint32_t)(((uint64_t)K * (ctx.k_slice + 1u)) / n_slices);
     const ThreadLayout& t = ctx.tl;
 
     const uint32_t tile_row    = ctx.row_beg;
@@ -83,7 +74,7 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
     float* sA = smem;
     float* sB = sA + kBK * ROW_DIM_PER_BLOCK;
 
-    for (uint32_t k_base = k_begin; k_base < k_end; k_base += kBK) {
+    for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
 
         // Load sA: H rows [tile_row, +height), cols [k_base, +kBK).
         StageTile(ROW_DIM_PER_BLOCK * kBK, t,
@@ -92,7 +83,7 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                 uint32_t k = i % kBK;
                 uint32_t global_row = tile_row + m;
                 uint32_t global_k   = k_base  + k;
-                return (m < tile_height && global_k < k_end)
+                return (m < tile_height && global_k < K)
                     ? H[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
             },
             [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
@@ -104,7 +95,7 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                 uint32_t n = i % COL_DIM_PER_BLOCK;
                 uint32_t global_k   = k_base   + k;
                 uint32_t global_col = tile_col + n;
-                return (global_k < k_end && n < tile_width)
+                return (global_k < K && n < tile_width)
                     ? Wd[(uint64_t)global_k * ctx.weight_stride + global_col] : 0.f;
             },
             [&](uint32_t i, float v) { sB[i] = v; });
@@ -136,21 +127,9 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
             const uint32_t global_col = tile_col + t.x * COL_DIM_PER_THREAD + c;
             if (global_col >= ctx.col_end) continue;
-            if (partial_mode) {
-                // The split stage reuses the no-longer-live RMSNorm scratch.
-                // At M<=128, eight [M,N] FP32 planes fit in its 1024-row
-                // allocation. Keep partials FP32 even for a BF16 MLP so the
-                // only numerical change is the fixed reduction grouping.
-                const uint64_t partial_row =
-                    (uint64_t)ctx.k_slice * ctx.row_end + global_row;
-                static_cast<float*>(ctx.out_)[
-                    partial_row * ctx.out_stride + global_col] = acc[r][c];
-            } else {
-                const uint64_t out_idx =
-                    (uint64_t)global_row * ctx.out_stride + global_col;
-                Y[out_idx] = acc[r][c] +
-                    res[(uint64_t)global_row * ctx.out_stride + global_col];
-            }
+            const uint64_t out_idx = (uint64_t)global_row * ctx.out_stride + global_col;
+            Y[out_idx] =
+                acc[r][c] + res[(uint64_t)global_row * ctx.out_stride + global_col];
         }
     }
     return true;

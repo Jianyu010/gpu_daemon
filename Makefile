@@ -19,9 +19,6 @@ endif
 
 WARN_FLAGS :=
 NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS)
-ifneq ($(TAPID_MLP_SPLIT_K),)
-  NVCC_FLAGS += -DTAPID_MLP_SPLIT_K=$(TAPID_MLP_SPLIT_K)
-endif
 
 # Header dependency tracking. Without it a header-only change (config.cuh caps,
 # a struct field) rebuilds NOTHING, so the next `make` links objects that disagree

@@ -63,9 +63,9 @@ struct TileStrategy {
 };
 
 // Preflight state for the scoreboard's rectangular completion contract. The
-// A normal plan has one producer Job per advertised (row_group, col_group)
-// cell. A split-K plan has n_k_slices producers per cell; k_slice is part of
-// the uniqueness key while the rectangular completion axes remain unchanged.
+// current completion ABI supports exactly one producer Job per advertised
+// (row_group, col_group) cell; overlapping/sparse/multi-producer strategies
+// require a future explicit reduction/multiplicity contract.
 struct RectTopologyValidator {
     uint32_t seen[(MAX_JOBS_PER_STAGE + 31u) / 32u];
     uint32_t row_beg[MAX_COMPLETION_ROW_GROUPS];
@@ -79,8 +79,7 @@ __host__ __device__ inline bool BeginRectTopologyValidation(
 {
     const uint64_t cells =
         (uint64_t)plan.completion_rows * plan.completion_cols;
-    const uint32_t slices = plan.n_k_slices == 0u ? 1u : plan.n_k_slices;
-    if (plan.job_count == 0u || cells * slices != plan.job_count ||
+    if (plan.job_count == 0u || cells != plan.job_count ||
         plan.job_count > MAX_JOBS_PER_STAGE ||
         plan.completion_rows == 0u ||
         plan.completion_rows > MAX_COMPLETION_ROW_GROUPS ||
@@ -106,13 +105,10 @@ __host__ __device__ inline bool AddRectTopologyTile(
     const DecodedTile& tile)
 {
     if (tile.completion_row >= plan.completion_rows ||
-        tile.completion_col >= plan.completion_cols ||
-        tile.k_slice >= (plan.n_k_slices == 0u ? 1u : plan.n_k_slices)) {
+        tile.completion_col >= plan.completion_cols) {
         return false;
     }
-    const uint32_t cells =
-        (uint32_t)plan.completion_rows * plan.completion_cols;
-    const uint32_t cell = tile.k_slice * cells +
+    const uint32_t cell =
         (uint32_t)tile.completion_row * plan.completion_cols +
         tile.completion_col;
     const uint32_t mask = 1u << (cell & 31u);

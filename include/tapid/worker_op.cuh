@@ -66,8 +66,6 @@ struct TileCtx {
     uint8_t  n_wt;
     uint8_t  transpose_b;
     uint8_t  stage_idx;
-    uint16_t k_slice;
-    uint16_t n_k_slices;
     // Step 4.5: the executing device's logical id (public — a DeviceTag-style body may
     // stamp a device-distinct path tag so misroutes are never silently correct).
     uint32_t device_id;
@@ -384,18 +382,6 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.n_wt        = j.n_wt;
     ctx.transpose_b = j.transpose_b;
     ctx.stage_idx   = j.stage_idx;
-    ctx.k_slice     = 0u;
-    ctx.n_k_slices  = 1u;
-    if (j.sb != nullptr && j.stage_idx < j.sb->n_stages) {
-        const uint32_t slices = j.sb->stage_k_slices[j.stage_idx];
-        const uint32_t base_jobs =
-            j.sb->stage_tile_rows[j.stage_idx] *
-            j.sb->stage_tile_cols[j.stage_idx];
-        if (slices > 1u && base_jobs != 0u) {
-            ctx.k_slice = (uint16_t)(j.job_id / base_jobs);
-            ctx.n_k_slices = (uint16_t)slices;
-        }
-    }
     ctx.device_id   = d_config.self_device_id;
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
