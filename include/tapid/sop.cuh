@@ -28,7 +28,6 @@ struct StageTilePlan {
     uint16_t completion_cols;
     uint16_t tile_rows;
     uint16_t tile_cols;
-    uint16_t n_k_slices;   // 0 or 1 = no K-split, S>1 = split K into S slices
 };
 
 struct DecodedTile {
@@ -41,7 +40,6 @@ struct DecodedTile {
     uint32_t dependency_tile;
     uint16_t dependency_row;
     uint16_t dependency_col;
-    uint16_t k_slice;      // 0..S-1, only valid when plan.n_k_slices > 1
 };
 
 struct TileStrategyInput {
@@ -164,30 +162,7 @@ __host__ __device__ inline StageTilePlan PlanRect2D(
         return StageTilePlan{};
     return StageTilePlan{(uint32_t)jobs,
                          (uint16_t)row_groups, (uint16_t)col_groups,
-                         (uint16_t)tile_rows, (uint16_t)tile_cols, 1u};
-}
-
-// Issue #143 Phase 1: split-K plan. Same 2D tiling as PlanRect2D, but K is
-// split into n_slices segments. job_count = row_groups * col_groups * n_slices.
-__host__ __device__ inline StageTilePlan PlanSplitK2D(
-    uint32_t rows, uint32_t cols, uint32_t tile_rows, uint32_t tile_cols,
-    uint16_t n_slices)
-{
-    if (rows == 0u || cols == 0u || tile_rows == 0u || tile_cols == 0u ||
-        n_slices == 0u)
-        return StageTilePlan{};
-    const uint32_t row_groups = (rows + tile_rows - 1u) / tile_rows;
-    const uint32_t col_groups = (cols + tile_cols - 1u) / tile_cols;
-    const uint64_t base_jobs = (uint64_t)row_groups * col_groups;
-    const uint64_t jobs = base_jobs * n_slices;
-    if (row_groups > 0xFFFFu || col_groups > 0xFFFFu ||
-        tile_rows > 0xFFFFu || tile_cols > 0xFFFFu ||
-        jobs > 0xFFFFFFFFull)
-        return StageTilePlan{};
-    return StageTilePlan{(uint32_t)jobs,
-                         (uint16_t)row_groups, (uint16_t)col_groups,
-                         (uint16_t)tile_rows, (uint16_t)tile_cols,
-                         n_slices};
+                         (uint16_t)tile_rows, (uint16_t)tile_cols};
 }
 
 __host__ __device__ inline bool DecodeRect2D(
@@ -210,42 +185,6 @@ __host__ __device__ inline bool DecodeRect2D(
     out->dependency_tile = tile_idx;
     out->dependency_row = (uint16_t)row_group;
     out->dependency_col = (uint16_t)col_group;
-    out->k_slice = 0u;
-    return out->row_beg < out->row_end && out->col_beg < out->col_end;
-}
-
-// Issue #143 Phase 1: split-K decode. Tile index encodes both the 2D position
-// and the K-slice: tile_idx = k_slice * base_jobs + base_tile_idx. All S
-// slices for the same output tile share the same dependency_tile (the base
-// tile from the previous stage), so the dependency resolver sees one entry
-// per output tile, not S.
-__host__ __device__ inline bool DecodeSplitK2D(
-    uint32_t rows, uint32_t cols, uint32_t tile_rows, uint32_t tile_cols,
-    const StageTilePlan& plan, uint32_t tile_idx, DecodedTile* out)
-{
-    if (out == nullptr || tile_idx >= plan.job_count ||
-        plan.completion_cols == 0u || plan.n_k_slices == 0u ||
-        tile_rows == 0u || tile_cols == 0u)
-        return false;
-    const uint32_t base_jobs =
-        (uint32_t)plan.completion_rows * plan.completion_cols;
-    const uint32_t base_tile = tile_idx % base_jobs;
-    const uint32_t k_slice  = tile_idx / base_jobs;
-    const uint32_t row_group = base_tile / plan.completion_cols;
-    const uint32_t col_group = base_tile % plan.completion_cols;
-    out->row_beg = row_group * tile_rows;
-    const uint32_t row_limit = out->row_beg + tile_rows;
-    out->row_end = row_limit < rows ? row_limit : rows;
-    out->col_beg = col_group * tile_cols;
-    const uint32_t col_limit = out->col_beg + tile_cols;
-    out->col_end = col_limit < cols ? col_limit : cols;
-    out->completion_row = (uint16_t)row_group;
-    out->completion_col = (uint16_t)col_group;
-    // All S slices for this output tile depend on the SAME previous-stage tile.
-    out->dependency_tile = base_tile;
-    out->dependency_row = (uint16_t)row_group;
-    out->dependency_col = (uint16_t)col_group;
-    out->k_slice = (uint16_t)k_slice;
     return out->row_beg < out->row_end && out->col_beg < out->col_end;
 }
 

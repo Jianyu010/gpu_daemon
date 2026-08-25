@@ -74,53 +74,6 @@ __device__ bool Standard2DDecode(const tapid::TileStrategyInput& input,
 REGISTER_TILE_STRATEGY(standard_2d, DirectiveType::Standard2D,
                        Standard2DPlan, Standard2DDecode);
 
-// Issue #143 Phase 1: split-K tile strategy. Reads S from the upper 8 bits
-// of the params' weight_roles word (packed by PackSplitK). Emits
-// row_groups × col_groups × S jobs.
-namespace {
-
-__device__ bool SplitK2DPlan(const tapid::TileStrategyInput& input,
-                             tapid::StageTilePlan& out)
-{
-    const uint32_t tile_cols = (uint32_t)COL_DIM_PER_BLOCK;
-    const uint8_t s = (input.stage != nullptr)
-        ? tapid::UnpackSplitK(input.stage->params.weights.weight_roles)
-        : 0u;
-    if (s <= 1u) {
-        out = tapid::PlanRect2D(input.rows, input.cols,
-                                (uint32_t)ROW_DIM_PER_BLOCK, tile_cols);
-    } else {
-        out = tapid::PlanSplitK2D(input.rows, input.cols,
-                                  (uint32_t)ROW_DIM_PER_BLOCK, tile_cols, s);
-    }
-    return out.job_count != 0u;
-}
-
-__device__ bool SplitK2DDecode(const tapid::TileStrategyInput& input,
-                               const tapid::StageTilePlan& plan,
-                               uint32_t tile_idx,
-                               tapid::DecodedTile& out)
-{
-    if (plan.n_k_slices > 1u) {
-        if (!tapid::DecodeSplitK2D(input.rows, input.cols,
-                                   plan.tile_rows, plan.tile_cols,
-                                   plan, tile_idx, &out))
-            return false;
-    } else {
-        if (!tapid::DecodeRect2D(input.rows, input.cols,
-                                 plan.tile_rows, plan.tile_cols,
-                                 plan, tile_idx, &out))
-            return false;
-    }
-    return tapid::ResolveRectDependencies(input.previous_plan,
-                                         input.previous_stage, &out);
-}
-
-}  // namespace
-
-REGISTER_TILE_STRATEGY(split_k_2d, DirectiveType::SplitK,
-                       SplitK2DPlan, SplitK2DDecode);
-
 namespace tapid {
 
 // ---- process-wide host registration list + SOP mirror ----
