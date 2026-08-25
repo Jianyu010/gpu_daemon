@@ -43,7 +43,7 @@ struct ThreadLayout {
 // arm is checked with `cuobjdump -res-usage` before it is believed.
 // ---------------------------------------------------------------------------
 #ifndef TAPID_STAGE_UNROLL
-#define TAPID_STAGE_UNROLL 4
+#define TAPID_STAGE_UNROLL 8
 #endif
 
 // V is the staged value type: float for a single tile, float2 where one index
