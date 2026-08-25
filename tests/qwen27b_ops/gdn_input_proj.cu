@@ -41,54 +41,33 @@ __device__ void GemmTile(
     float* sA = smem;
     float* sB = sA + BK * ROW_DIM_PER_BLOCK;
 
-    auto load_a = [&](uint32_t base, uint32_t i) -> float {
-                uint32_t m = i / BK, k = i % BK;
-                uint32_t gr = tile_row + m, gk = base + k;
-                return (m < tile_h && gk < K) ? X[(uint64_t)gr * in_stride + gk] : 0.f;
-    };
-    auto store_a = [&](uint32_t i, float v) { sA[(i % BK) * ROW_DIM_PER_BLOCK + i / BK] = v; };
-    auto load_b = [&](uint32_t base, uint32_t i) -> float {
-                uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                uint32_t gk = base + k, wc = wt_col_off + n;
-                return (gk < K && n < tile_w) ? W[(uint64_t)gk * weight_stride + wc] : 0.f;
-    };
-    auto store_b = [&](uint32_t i, float v) { sB[i] = v; };
-
-    if (K != 0) {
+    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
         StageTile(ROW_DIM_PER_BLOCK * BK, t,
-            [&](uint32_t i) -> float { return load_a(0, i); }, store_a);
+            [&](uint32_t i) -> float {
+                uint32_t m = i / BK, k = i % BK;
+                uint32_t gr = tile_row + m, gk = k_base + k;
+                return (m < tile_h && gk < K) ? X[(uint64_t)gr * in_stride + gk] : 0.f;
+            },
+            [&](uint32_t i, float v) { sA[(i % BK) * ROW_DIM_PER_BLOCK + i / BK] = v; });
         StageTile(BK * COL_DIM_PER_BLOCK, t,
-            [&](uint32_t i) -> float { return load_b(0, i); }, store_b);
+            [&](uint32_t i) -> float {
+                uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                uint32_t gk = k_base + k, wc = wt_col_off + n;
+                return (gk < K && n < tile_w) ? W[(uint64_t)gk * weight_stride + wc] : 0.f;
+            },
+            [&](uint32_t i, float v) { sB[i] = v; });
         __syncthreads();
-
-        for (uint32_t k_base = 0; k_base < K; k_base += BK) {
-            const uint32_t next_k_base = k_base + BK;
-            const bool has_next = next_k_base < K;
-            PrefetchedTile<8, float> next_a;
-            PrefetchedTile<8, float> next_b;
-            if (has_next) {
-                PrefetchTile(ROW_DIM_PER_BLOCK * BK, t,
-                    [&](uint32_t i) -> float { return load_a(next_k_base, i); }, next_a);
-                PrefetchTile(BK * COL_DIM_PER_BLOCK, t,
-                    [&](uint32_t i) -> float { return load_b(next_k_base, i); }, next_b);
-            }
+        #pragma unroll
+        for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
-            for (uint32_t k = 0; k < BK; k++) {
+            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
-                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                    float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
-                    #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
-                        acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
-                }
-            }
-            __syncthreads();
-            if (has_next) {
-                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * BK, t, next_a, store_a);
-                CommitPrefetchedTile(BK * COL_DIM_PER_BLOCK, t, next_b, store_b);
-                __syncthreads();
+                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
+                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
             }
         }
+        __syncthreads();
     }
 
     #pragma unroll

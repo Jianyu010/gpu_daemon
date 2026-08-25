@@ -64,65 +64,49 @@ __device__ bool DenseGemmBody(tapid::TileCtx& ctx)
     float* sA = smem;
     float* sB = sA + kBK * ROW_DIM_PER_BLOCK;
 
-    auto load_a = [&](uint32_t base, uint32_t i) -> float {
+    for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
+
+        // Load sA: X rows [tile_row, +height), cols [k_base, +kBK).
+        StageTile(ROW_DIM_PER_BLOCK * kBK, t,
+            [&](uint32_t i) -> float {
                 uint32_t m = i / kBK;          // row within tile
                 uint32_t k = i % kBK;          // k within this kBK block
                 uint32_t global_row = tile_row + m;
-                uint32_t global_k   = base + k;
+                uint32_t global_k   = k_base  + k;
                 return (m < tile_height && global_k < K)
                     ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
-    };
-    auto store_a = [&](uint32_t i, float v) {
-        sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v;
-    };
-    auto load_b = [&](uint32_t base, uint32_t i) -> float {
+            },
+            [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
+
+        // Load sB: W rows [k_base, +kBK), cols [tile_col, +width). W is K-major
+        // (stride N), so W[global_k * N + global_col].
+        StageTile(kBK * COL_DIM_PER_BLOCK, t,
+            [&](uint32_t i) -> float {
                 uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this kBK block
                 uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
-                uint32_t global_k   = base + k;
+                uint32_t global_k   = k_base   + k;
                 uint32_t global_col = tile_col + n;
                 return (global_k < K && n < tile_width)
                     ? W[(uint64_t)global_k * ctx.weight_stride + global_col] : 0.f;
-    };
-    auto store_b = [&](uint32_t i, float v) { sB[i] = v; };
+            },
+            [&](uint32_t i, float v) { sB[i] = v; });
 
-    if (K != 0) {
-        StageTile(ROW_DIM_PER_BLOCK * kBK, t,
-            [&](uint32_t i) -> float { return load_a(0, i); }, store_a);
-        StageTile(kBK * COL_DIM_PER_BLOCK, t,
-            [&](uint32_t i) -> float { return load_b(0, i); }, store_b);
         __syncthreads();
 
-        for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
-            const uint32_t next_k_base = k_base + kBK;
-            const bool has_next = next_k_base < K;
-            PrefetchedTile<8, float> next_a;
-            PrefetchedTile<8, float> next_b;
-            if (has_next) {
-                PrefetchTile(ROW_DIM_PER_BLOCK * kBK, t,
-                    [&](uint32_t i) -> float { return load_a(next_k_base, i); }, next_a);
-                PrefetchTile(kBK * COL_DIM_PER_BLOCK, t,
-                    [&](uint32_t i) -> float { return load_b(next_k_base, i); }, next_b);
-            }
-
+        // Accumulate this K-tile.
+        #pragma unroll
+        for (uint32_t k = 0; k < kBK; k++) {
             #pragma unroll
-            for (uint32_t k = 0; k < kBK; k++) {
+            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
-                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                    const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
-                    #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
-                    }
+                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
                 }
             }
-
-            __syncthreads();
-            if (has_next) {
-                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * kBK, t, next_a, store_a);
-                CommitPrefetchedTile(kBK * COL_DIM_PER_BLOCK, t, next_b, store_b);
-                __syncthreads();
-            }
         }
+
+        __syncthreads();
     }
 
     // Write output tile (pure assign — B3 has no residual carrier).
