@@ -13,9 +13,13 @@
 // GQA: n_q_heads / n_kv_heads ratio. Transformers Qwen3.6 applies
 //   out = attn_out * sigmoid(gate).
 //
-// SIMT: online softmax per output element. Each thread computes its tile's
-// output elements independently; for each (row, col) it walks causal positions
-// 0..row with a running softmax.
+// SIMT: online softmax with cooperative score computation. For each query
+// row, all threads in the block cooperatively compute the attention scores
+// (q[r] · k[p]) for every causal position p in [0, r], caching them in
+// shared memory. Each thread then accumulates its output element using the
+// cached scores. The score depends only on (r, p, head), not on dim_idx, so
+// this eliminates the HD-fold redundant dot product that arose when the loop
+// was keyed on the output element (r, c) with c carrying dim_idx.
 
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
@@ -56,48 +60,61 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
     const uint32_t tile_h = row_end - row_beg;
     const uint32_t tile_w = col_end - col_beg;
 
+    // All columns in a Standard2D tile (COL_DIM_PER_BLOCK <= HD) map to the
+    // same head, so head_idx / kv_head / dim_base are tile-level constants.
+    const uint32_t head_idx = col_beg / HD;
+    const uint32_t dim_base = col_beg % HD;
+    const uint32_t kv_head  = head_idx / GQA;
+
     const float inv_sqrt_dk = rsqrtf((float)HD);
 
-    const uint32_t total = tile_h * tile_w;
-    for (uint32_t idx = tid; idx < total; idx += n_thr) {
-        const uint32_t ri = idx / tile_w;
-        const uint32_t ci = idx % tile_w;
+    // s_scores[p] caches the attention score for position p (absolute index).
+    // The persistent worker launch reserves EXPERT_FFN_MAX_SMEM_BYTES of
+    // dynamic shared memory (24 KB); N_ROWS_BUFFER floats (4 KB at 1024) fits.
+    extern __shared__ char smem_raw[];
+    float* s_scores = reinterpret_cast<float*>(smem_raw);
+
+    for (uint32_t ri = 0; ri < tile_h; ri++) {
         const uint32_t r = row_beg + ri;
-        const uint32_t c = col_beg + ci;
-
-        const uint32_t head_idx = c / HD;          // 0..NQ-1
-        const uint32_t dim_idx  = c % HD;          // 0..HD-1
-        const uint32_t kv_head  = head_idx / GQA;
-
         const auto q_vec = input + (uint64_t)r * in_stride + head_idx * HD;
 
-        // Online softmax over causal positions 0..r
-        float max_val = -1e30f;
-        float sum_exp = 0.0f;
-        float acc     = 0.0f;
-        for (uint32_t p = 0; p <= r; p++) {
+        // --- Phase 1: cooperatively compute attention scores for p in [0, r] ---
+        for (uint32_t p = tid; p <= r; p += n_thr) {
             const auto k_vec = input + (uint64_t)p * in_stride
                                + K_OFF + kv_head * HD;
             float score = 0.0f;
             for (uint32_t d = 0; d < HD; d++)
                 score += q_vec[d] * k_vec[d];
-            score *= inv_sqrt_dk;
-
-            float new_max = (score > max_val) ? score : max_val;
-            float er = expf(max_val - new_max);
-            float e = expf(score - new_max);
-            sum_exp = sum_exp * er + e;
-            acc = acc * er + e * input[(uint64_t)p * in_stride
-                                           + V_OFF + kv_head * HD + dim_idx];
-            max_val = new_max;
+            s_scores[p] = score * inv_sqrt_dk;
         }
-        float attn_out = acc / sum_exp;
+        __syncthreads();
 
-        // Transformers Qwen3.6 output gate: attn_out * sigmoid(gate)
-        float gate_val = input[(uint64_t)r * in_stride + Q_DIM + head_idx * HD + dim_idx];
-        attn_out *= SigmoidGate(gate_val);
+        // --- Phase 2: each thread accumulates its output element using cached scores ---
+        for (uint32_t ci = tid; ci < tile_w; ci += n_thr) {
+            const uint32_t dim_idx = dim_base + ci;
 
-        output[(uint64_t)r * out_stride + c] = attn_out;
+            float max_val = -1e30f;
+            float sum_exp = 0.0f;
+            float acc     = 0.0f;
+            for (uint32_t p = 0; p <= r; p++) {
+                float score = s_scores[p];
+
+                float new_max = (score > max_val) ? score : max_val;
+                float er = expf(max_val - new_max);
+                float e = expf(score - new_max);
+                sum_exp = sum_exp * er + e;
+                acc = acc * er + e * input[(uint64_t)p * in_stride
+                                              + V_OFF + kv_head * HD + dim_idx];
+                max_val = new_max;
+            }
+            float attn_out = acc / sum_exp;
+
+            float gate_val = input[(uint64_t)r * in_stride + Q_DIM + head_idx * HD + dim_idx];
+            attn_out *= SigmoidGate(gate_val);
+
+            output[(uint64_t)r * out_stride + col_beg + ci] = attn_out;
+        }
+        __syncthreads();
     }
     return true;
 }
