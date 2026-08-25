@@ -272,11 +272,20 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
         if (err != cudaSuccess) {
             fprintf(stderr, "[DeviceAgent] cudaFuncSetAttribute failed: %s\n",
                     cudaGetErrorString(err));
+        } else {
+            fprintf(stderr, "[DeviceAgent] SMEM opt-in to 99 KB succeeded\n");
         }
         smem_optin_done = true;
     }
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
                  EXPERT_FFN_MAX_SMEM_BYTES, ds>>>();
+    {
+        cudaError_t le = cudaGetLastError();
+        if (le != cudaSuccess) {
+            fprintf(stderr, "[DeviceAgent] omni_entry launch failed: %s (smem=%zu)\n",
+                    cudaGetErrorString(le), EXPERT_FFN_MAX_SMEM_BYTES);
+        }
+    }
 }
 
 void DeviceAgent::CheckInputBufferStatus()
