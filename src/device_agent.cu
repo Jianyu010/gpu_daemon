@@ -241,7 +241,6 @@ bool DeviceAgent::Initialize()
 
 void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
 {
-    fprintf(stderr, "[DeviceAgent] LaunchKernels ENTERED\n"); fflush(stderr);
     // daemon_kernel<<<2, 128, 0, ds>>>(
     //     d_jq_,
     //     d_sb_, N_TOKEN_BUFFER,
@@ -268,25 +267,12 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // past the 48 KB default. Opt-in to the per-SM ceiling (99 KB on sm_89).
     static bool smem_optin_done = false;
     if (!smem_optin_done) {
-        cudaError_t err = cudaFuncSetAttribute((const void*)omni_entry,
+        cudaFuncSetAttribute((const void*)omni_entry,
             cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024);
-        if (err != cudaSuccess) {
-            fprintf(stderr, "[DeviceAgent] cudaFuncSetAttribute failed: %s\n",
-                    cudaGetErrorString(err));
-        } else {
-            fprintf(stderr, "[DeviceAgent] SMEM opt-in to 99 KB succeeded\n");
-        }
         smem_optin_done = true;
     }
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
                  EXPERT_FFN_MAX_SMEM_BYTES, ds>>>();
-    {
-        cudaError_t le = cudaGetLastError();
-        if (le != cudaSuccess) {
-            fprintf(stderr, "[DeviceAgent] omni_entry launch failed: %s (smem=%zu)\n",
-                    cudaGetErrorString(le), EXPERT_FFN_MAX_SMEM_BYTES);
-        }
-    }
 }
 
 void DeviceAgent::CheckInputBufferStatus()
