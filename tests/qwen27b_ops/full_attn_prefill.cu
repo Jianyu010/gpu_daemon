@@ -13,13 +13,15 @@
 // GQA: n_q_heads / n_kv_heads ratio. Transformers Qwen3.6 applies
 //   out = attn_out * sigmoid(gate).
 //
-// SIMT: online softmax with cooperative score computation. For each query
-// row, all threads in the block cooperatively compute the attention scores
-// (q[r] · k[p]) for every causal position p in [0, r], caching them in
+// SIMT: online softmax with cooperative score computation. For each (head,
+// query row) pair, all threads in the block cooperatively compute the attention
+// scores (q[r] · k[p]) for every causal position p in [0, r], caching them in
 // shared memory. Each thread then accumulates its output element using the
 // cached scores. The score depends only on (r, p, head), not on dim_idx, so
 // this eliminates the HD-fold redundant dot product that arose when the loop
-// was keyed on the output element (r, c) with c carrying dim_idx.
+// was keyed on the output element (r, c) with c carrying dim_idx. The head
+// loop handles tiles that span multiple heads (e.g. the reduced-width fixture
+// where HD=32 < COL_DIM_PER_BLOCK=128).
 
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
@@ -60,11 +62,11 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
     const uint32_t tile_h = row_end - row_beg;
     const uint32_t tile_w = col_end - col_beg;
 
-    // All columns in a Standard2D tile (COL_DIM_PER_BLOCK <= HD) map to the
-    // same head, so head_idx / kv_head / dim_base are tile-level constants.
-    const uint32_t head_idx = col_beg / HD;
-    const uint32_t dim_base = col_beg % HD;
-    const uint32_t kv_head  = head_idx / GQA;
+    // A Standard2D tile may span one or more heads. In production
+    // (COL_DIM_PER_BLOCK=128, HD=256) each tile is within one head; the tiny
+    // fixture (HD=32) spans several. The head loop handles both.
+    const uint32_t first_head = col_beg / HD;
+    const uint32_t last_head  = (col_beg + tile_w - 1) / HD;
 
     const float inv_sqrt_dk = rsqrtf((float)HD);
 
@@ -74,47 +76,58 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
     extern __shared__ char smem_raw[];
     float* s_scores = reinterpret_cast<float*>(smem_raw);
 
-    for (uint32_t ri = 0; ri < tile_h; ri++) {
-        const uint32_t r = row_beg + ri;
-        const auto q_vec = input + (uint64_t)r * in_stride + head_idx * HD;
+    for (uint32_t hi = first_head; hi <= last_head; hi++) {
+        const uint32_t head_idx = hi;
+        const uint32_t kv_head  = head_idx / GQA;
 
-        // --- Phase 1: cooperatively compute attention scores for p in [0, r] ---
-        for (uint32_t p = tid; p <= r; p += n_thr) {
-            const auto k_vec = input + (uint64_t)p * in_stride
-                               + K_OFF + kv_head * HD;
-            float score = 0.0f;
-            for (uint32_t d = 0; d < HD; d++)
-                score += q_vec[d] * k_vec[d];
-            s_scores[p] = score * inv_sqrt_dk;
-        }
-        __syncthreads();
+        // Column range within this tile that belongs to head `hi`.
+        const uint32_t h_col_beg = max(col_beg, head_idx * HD);
+        const uint32_t h_col_end = min(col_beg + tile_w, (head_idx + 1) * HD);
+        const uint32_t h_tile_w  = h_col_end - h_col_beg;
+        const uint32_t dim_off   = h_col_beg - head_idx * HD;
 
-        // --- Phase 2: each thread accumulates its output element using cached scores ---
-        for (uint32_t ci = tid; ci < tile_w; ci += n_thr) {
-            const uint32_t dim_idx = dim_base + ci;
+        for (uint32_t ri = 0; ri < tile_h; ri++) {
+            const uint32_t r = row_beg + ri;
+            const auto q_vec = input + (uint64_t)r * in_stride + head_idx * HD;
 
-            float max_val = -1e30f;
-            float sum_exp = 0.0f;
-            float acc     = 0.0f;
-            for (uint32_t p = 0; p <= r; p++) {
-                float score = s_scores[p];
-
-                float new_max = (score > max_val) ? score : max_val;
-                float er = expf(max_val - new_max);
-                float e = expf(score - new_max);
-                sum_exp = sum_exp * er + e;
-                acc = acc * er + e * input[(uint64_t)p * in_stride
-                                              + V_OFF + kv_head * HD + dim_idx];
-                max_val = new_max;
+            // --- Phase 1: cooperatively compute attention scores for p in [0, r] ---
+            for (uint32_t p = tid; p <= r; p += n_thr) {
+                const auto k_vec = input + (uint64_t)p * in_stride
+                                   + K_OFF + kv_head * HD;
+                float score = 0.0f;
+                for (uint32_t d = 0; d < HD; d++)
+                    score += q_vec[d] * k_vec[d];
+                s_scores[p] = score * inv_sqrt_dk;
             }
-            float attn_out = acc / sum_exp;
+            __syncthreads();
 
-            float gate_val = input[(uint64_t)r * in_stride + Q_DIM + head_idx * HD + dim_idx];
-            attn_out *= SigmoidGate(gate_val);
+            // --- Phase 2: each thread accumulates its output element using cached scores ---
+            for (uint32_t ci = tid; ci < h_tile_w; ci += n_thr) {
+                const uint32_t dim_idx = dim_off + ci;
 
-            output[(uint64_t)r * out_stride + col_beg + ci] = attn_out;
+                float max_val = -1e30f;
+                float sum_exp = 0.0f;
+                float acc     = 0.0f;
+                for (uint32_t p = 0; p <= r; p++) {
+                    float score = s_scores[p];
+
+                    float new_max = (score > max_val) ? score : max_val;
+                    float er = expf(max_val - new_max);
+                    float e = expf(score - new_max);
+                    sum_exp = sum_exp * er + e;
+                    acc = acc * er + e * input[(uint64_t)p * in_stride
+                                                  + V_OFF + kv_head * HD + dim_idx];
+                    max_val = new_max;
+                }
+                float attn_out = acc / sum_exp;
+
+                float gate_val = input[(uint64_t)r * in_stride + Q_DIM + head_idx * HD + dim_idx];
+                attn_out *= SigmoidGate(gate_val);
+
+                output[(uint64_t)r * out_stride + h_col_beg + ci] = attn_out;
+            }
+            __syncthreads();
         }
-        __syncthreads();
     }
     return true;
 }
