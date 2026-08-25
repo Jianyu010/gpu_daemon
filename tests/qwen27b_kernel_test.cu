@@ -51,6 +51,7 @@ using namespace tapid_golden;
 //      never runs, and the memset-zero output is compared against the golden:
 //      every case reports "got 0, want <golden>" with no other diagnostic.
 static constexpr uint32_t kDefaultSmemBytes = (uint32_t)EXPERT_FFN_MAX_SMEM_BYTES;
+static bool g_smem_optin_done = false;
 
 // ---------------------------------------------------------------------
 // Kernel table — the ONLY thing you edit to add a kernel.
@@ -307,6 +308,22 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir,
         return false;
     }
 
+    if (!g_smem_optin_done) {
+        const cudaError_t optin_status = cudaFuncSetAttribute(
+            RunBodyKernel,
+            cudaFuncAttributeMaxDynamicSharedMemorySize,
+            (int)kDefaultSmemBytes);
+        if (optin_status != cudaSuccess) {
+            std::printf("  [FAIL] %-18s cannot opt in to %u B dynamic shared memory: %s\n",
+                        spec.golden, kDefaultSmemBytes,
+                        cudaGetErrorString(optin_status));
+            for (void* p : to_free) cudaFree(p);
+            cudaFree(d_out);
+            cudaFree(d_witness);
+            return false;
+        }
+        g_smem_optin_done = true;
+    }
     RunBodyKernel<<<grid, block, smem>>>(
         spec.op, d_in[0], d_in[1], d_wt[0], d_wt[1], d_wt[2], d_out,
         storage_dtype, M, K, N, spec.n_in, spec.n_wt, spec.metadata, d_witness);
