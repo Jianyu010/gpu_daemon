@@ -15,57 +15,78 @@ __device__ void GemmMicroTile(
     // Per-thread output accumulator (8 x 8)
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
-    // Shared tiles: sA is transposed for coalesced access during accumulation.
-    // sA[k][m]: A sub-tile, indexed as [k-within-BK][row-within-tile]
-    // sB[k][n]: B sub-tile, indexed as [k-within-BK][col-within-tile]
-    __shared__ float sA[BK][ROW_DIM_PER_BLOCK];
-    __shared__ float sB[BK][COL_DIM_PER_BLOCK];
+    // Double-buffered shared tiles (issue #142).
+    // sA: 2 * BK * ROW_DIM_PER_BLOCK; sB: 2 * BK * COL_DIM_PER_BLOCK.
+    extern __shared__ char smem_raw[];
+    float* sA = reinterpret_cast<float*>(smem_raw);
+    float* sB = sA + 2u * BK * ROW_DIM_PER_BLOCK;
 
     const uint32_t K = job->inner_dim;
+    const uint32_t n_tiles = (K + BK - 1u) / BK;
 
-    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
-
-        // --- Load sA: rows [tile_row, tile_row+BM), cols [k_base, k_base+BK) from input ---
+    // Prologue: stage tile 0 into buffer 0.
+    if (n_tiles > 0u) {
         StageTile(ROW_DIM_PER_BLOCK * BK, t,
             [&](uint32_t i) -> float {
-                uint32_t m = i / BK;   // row within tile (0..BM-1)
-                uint32_t k = i % BK;   // k offset within this tile (0..BK-1)
-                uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
-                return (global_row < tile_row + tile_height && global_k < K)
-                       ? JobInF32(job)[(uint64_t)global_row * job->input_stride + global_k]
-                       : 0.f;
+                uint32_t m = i / BK, k = i % BK;
+                uint32_t gr = tile_row + m, gk = k;
+                return (gr < tile_row + tile_height && gk < K)
+                    ? JobInF32(job)[(uint64_t)gr * job->input_stride + gk] : 0.f;
             },
-            [&](uint32_t i, float v) { sA[i % BK][i / BK] = v; });
-
-        // --- Load sB: rows [k_base, k_base+BK), cols [tile_col, tile_col+BN) from expert ---
+            [&](uint32_t i, float v) { sA[i % BK * ROW_DIM_PER_BLOCK + i / BK] = v; });
         StageTile(BK * COL_DIM_PER_BLOCK, t,
             [&](uint32_t i) -> float {
-                uint32_t k = i / COL_DIM_PER_BLOCK;   // k offset within this tile (0..BK-1)
-                uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile (0..BN-1)
-                uint32_t global_k   = k_base   + k;
-                uint32_t global_col = tile_col + n;
-                return (global_k < K && global_col < tile_col + tile_width)
-                       ? expert_head[(uint64_t)global_k * job->weight_stride + global_col]
-                       : 0.f;
+                uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                uint32_t gk = k, gc = tile_col + n;
+                return (gk < K && gc < tile_col + tile_width)
+                    ? expert_head[(uint64_t)gk * job->weight_stride + gc] : 0.f;
             },
-            [&](uint32_t i, float v) { sB[i / COL_DIM_PER_BLOCK][i % COL_DIM_PER_BLOCK] = v; });
-
+            [&](uint32_t i, float v) { sB[i / COL_DIM_PER_BLOCK * COL_DIM_PER_BLOCK + i % COL_DIM_PER_BLOCK] = v; });
         __syncthreads();
+    }
 
-        // --- Accumulate this K-tile ---
+    for (uint32_t ti = 0u; ti < n_tiles; ti++) {
+        const uint32_t cur  = ti & 1u;
+        const uint32_t next = (ti + 1u) & 1u;
+        const uint32_t k_base = ti * BK;
+        const float* sA_cur = sA + cur  * BK * ROW_DIM_PER_BLOCK;
+        const float* sB_cur = sB + cur  * BK * COL_DIM_PER_BLOCK;
+
+        // Stage next K-tile into the OTHER buffer (loads issued before accumulate).
+        if (ti + 1u < n_tiles) {
+            const uint32_t nk = (ti + 1u) * BK;
+            const uint32_t a_off = next * BK * ROW_DIM_PER_BLOCK;
+            const uint32_t b_off = next * BK * COL_DIM_PER_BLOCK;
+            StageTile(ROW_DIM_PER_BLOCK * BK, t,
+                [&](uint32_t i) -> float {
+                    uint32_t m = i / BK, k = i % BK;
+                    uint32_t gr = tile_row + m, gk = nk + k;
+                    return (gr < tile_row + tile_height && gk < K)
+                        ? JobInF32(job)[(uint64_t)gr * job->input_stride + gk] : 0.f;
+                },
+                [&](uint32_t i, float v) { sA[a_off + i % BK * ROW_DIM_PER_BLOCK + i / BK] = v; });
+            StageTile(BK * COL_DIM_PER_BLOCK, t,
+                [&](uint32_t i) -> float {
+                    uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    uint32_t gk = nk + k, gc = tile_col + n;
+                    return (gk < K && gc < tile_col + tile_width)
+                        ? expert_head[(uint64_t)gk * job->weight_stride + gc] : 0.f;
+                },
+                [&](uint32_t i, float v) { sB[b_off + i / COL_DIM_PER_BLOCK * COL_DIM_PER_BLOCK + i % COL_DIM_PER_BLOCK] = v; });
+        }
+
+        // Accumulate from the current buffer.
         #pragma unroll
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k][t.y * ROW_DIM_PER_THREAD + r];
+                const float a = sA_cur[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k][t.x * COL_DIM_PER_THREAD + c];
+                    acc[r][c] += a * sB_cur[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
                 }
             }
         }
-
         __syncthreads();
     }
 

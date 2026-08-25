@@ -28,21 +28,25 @@ __device__ __forceinline__ void ElemStore(__nv_bfloat16* p, uint64_t i, float v)
 }
 
 static constexpr uint32_t EXPERT_FFN_BK = 16u;
-static constexpr size_t EXPERT_FFN_GATEUP_SMEM_BYTES =
+// Single-buffer sizes (one K-tile in flight).
+static constexpr size_t EXPERT_FFN_GATEUP_SMEM_BYTES_1BUF =
     (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + 2u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
-static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES =
+static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES_1BUF =
     (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
+// Double-buffer sizes (two K-tiles in flight — issue #142).
+static constexpr size_t EXPERT_FFN_GATEUP_SMEM_BYTES = 2u * EXPERT_FFN_GATEUP_SMEM_BYTES_1BUF;
+static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES = 2u * EXPERT_FFN_DOWN_SMEM_BYTES_1BUF;
 static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = EXPERT_FFN_GATEUP_SMEM_BYTES;
 
-// Actual staging bytes for one instantiation. The FP32 case equals the constants
-// above; a BF16 tile is half. Callers may reserve the max and use less -- the
-// persistent worker launch does exactly that, because one reservation has to cover
-// every body it might run, FP32 included.
+// Actual staging bytes for one instantiation (double-buffered). The FP32 case
+// equals the constants above; a BF16 tile is half. Callers may reserve the max
+// and use less -- the persistent worker launch does exactly that, because one
+// reservation has to cover every body it might run, FP32 included.
 template <typename TA, typename TG, typename TU>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
 {
-    return sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-           (sizeof(TG) + sizeof(TU)) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+    return 2u * (sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
+           (sizeof(TG) + sizeof(TU)) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK);
 }
 template <typename TA, typename TB>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
@@ -52,8 +56,8 @@ __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
 template <typename TA, typename TB>
 __host__ __device__ constexpr size_t ExpertFfnDownSmemBytes()
 {
-    return sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-           sizeof(TB) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+    return 2u * (sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
+           sizeof(TB) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK);
 }
 
 // ============================================================================
@@ -138,64 +142,93 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
     float accu[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
     // One raw byte region carved into independently typed spans: activations, gate
-    // weights and up weights may all have different storage dtypes.
+    // weights and up weights may all have different storage dtypes. Each span is
+    // double-buffered (issue #142): 2 * BK elements deep per dimension.
     extern __shared__ char ffn_smem[];
     TA* sA  = reinterpret_cast<TA*>(ffn_smem);
-    TG* sBg = reinterpret_cast<TG*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
+    TG* sBg = reinterpret_cast<TG*>(
+        ffn_smem + 2u * sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
     TU* sBu = reinterpret_cast<TU*>(
-        ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK +
-        sizeof(TG) * BK * COL_DIM_PER_BLOCK);
+        ffn_smem + 2u * sizeof(TA) * BK * ROW_DIM_PER_BLOCK +
+        2u * sizeof(TG) * BK * COL_DIM_PER_BLOCK);
 
-    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
+    const uint32_t n_tiles = (K + BK - 1u) / BK;
 
-        // Load sA: X rows [tile_row, +height), cols [k_base, +BK).
+    // Prologue: stage tile 0 into buffer 0.
+    if (n_tiles > 0u) {
         StageTile(ROW_DIM_PER_BLOCK * BK, t,
             [&](uint32_t i) -> float {
-                uint32_t m = i / BK;   // row within tile
-                uint32_t k = i % BK;   // k within this BK block
-                uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
-                return (m < tile_height && global_k < K)
-                    ? ElemLoad(X, (uint64_t)global_row * input_stride + global_k) : 0.f;
+                uint32_t m = i / BK, k = i % BK;
+                uint32_t gr = tile_row + m, gk = k;
+                return (m < tile_height && gk < K)
+                    ? ElemLoad(X, (uint64_t)gr * input_stride + gk) : 0.f;
             },
             [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
-
-        // Load sBg/sBu: Wg/Wu rows [k_base, +BK), cols [tile_col, +width). One index
-        // feeds two tiles, so the batch carries a pair and both weight streams get
-        // TAPID_STAGE_UNROLL loads in flight instead of alternating one each.
         StageTileU<TAPID_STAGE_UNROLL, float2>(BK * COL_DIM_PER_BLOCK, t,
             [&](uint32_t i) -> float2 {
-                uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this BK block
-                uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
-                uint32_t global_k   = k_base   + k;
-                uint32_t global_col = tile_col + n;
-                bool ok = (global_k < K && n < tile_width);
+                uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                uint32_t gk = k, gc = tile_col + n;
+                bool ok = (gk < K && n < tile_width);
                 return make_float2(
-                    ok ? ElemLoad(Wg, (uint64_t)global_k * weight_stride + global_col) : 0.f,
-                    ok ? ElemLoad(Wu, (uint64_t)global_k * weight_stride + global_col) : 0.f);
+                    ok ? ElemLoad(Wg, (uint64_t)gk * weight_stride + gc) : 0.f,
+                    ok ? ElemLoad(Wu, (uint64_t)gk * weight_stride + gc) : 0.f);
             },
             [&](uint32_t i, float2 v) {
                 ElemStore(sBg, i, v.x);
                 ElemStore(sBu, i, v.y);
             });
-
         __syncthreads();
+    }
 
+    for (uint32_t ti = 0u; ti < n_tiles; ti++) {
+        const uint32_t cur  = ti & 1u;
+        const uint32_t next = (ti + 1u) & 1u;
+        const uint32_t k_base = ti * BK;
+        const TA*  sA_cur  = sA  + cur  * BK * ROW_DIM_PER_BLOCK;
+        const TG*  sBg_cur = sBg + cur  * BK * COL_DIM_PER_BLOCK;
+        const TU*  sBu_cur = sBu + cur  * BK * COL_DIM_PER_BLOCK;
+
+        // Stage next K-tile into the OTHER buffer.
+        if (ti + 1u < n_tiles) {
+            const uint32_t nk = (ti + 1u) * BK;
+            const uint32_t a_off  = next * BK * ROW_DIM_PER_BLOCK;
+            const uint32_t b_off = next * BK * COL_DIM_PER_BLOCK;
+            StageTile(ROW_DIM_PER_BLOCK * BK, t,
+                [&](uint32_t i) -> float {
+                    uint32_t m = i / BK, k = i % BK;
+                    uint32_t gr = tile_row + m, gk = nk + k;
+                    return (m < tile_height && gk < K)
+                        ? ElemLoad(X, (uint64_t)gr * input_stride + gk) : 0.f;
+                },
+                [&](uint32_t i, float v) { ElemStore(sA, a_off + (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
+            StageTileU<TAPID_STAGE_UNROLL, float2>(BK * COL_DIM_PER_BLOCK, t,
+                [&](uint32_t i) -> float2 {
+                    uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    uint32_t gk = nk + k, gc = tile_col + n;
+                    bool ok = (gk < K && n < tile_width);
+                    return make_float2(
+                        ok ? ElemLoad(Wg, (uint64_t)gk * weight_stride + gc) : 0.f,
+                        ok ? ElemLoad(Wu, (uint64_t)gk * weight_stride + gc) : 0.f);
+                },
+                [&](uint32_t i, float2 v) {
+                    ElemStore(sBg, b_off + i, v.x);
+                    ElemStore(sBu, b_off + i, v.y);
+                });
+        }
+
+        // Accumulate from the current buffer.
         #pragma unroll
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                // Widened one element at a time, at the point of use -- the SIMT FMA
-                // wants FP32 scalars. A tensor-core rewrite consumes sA/sBg directly.
-                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
+                const float a = ElemLoad(sA_cur, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    accg[r][c] += a * ElemLoad(sBg, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
-                    accu[r][c] += a * ElemLoad(sBu, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                    accg[r][c] += a * ElemLoad(sBg_cur, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                    accu[r][c] += a * ElemLoad(sBu_cur, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
                 }
             }
         }
-
         __syncthreads();
     }
 
@@ -293,48 +326,76 @@ __device__ void DownMicroTileStridedT(
 
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
+    // Double-buffered shared tiles (issue #142).
     extern __shared__ char ffn_smem[];
     TA* sA = reinterpret_cast<TA*>(ffn_smem);
-    TB* sB = reinterpret_cast<TB*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
+    TB* sB = reinterpret_cast<TB*>(ffn_smem + 2u * sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
 
-    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
+    const uint32_t n_tiles = (K + BK - 1u) / BK;
 
+    // Prologue: stage tile 0 into buffer 0.
+    if (n_tiles > 0u) {
         StageTile(ROW_DIM_PER_BLOCK * BK, t,
             [&](uint32_t i) -> float {
-                uint32_t m = i / BK;
-                uint32_t k = i % BK;
-                uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
-                return (m < tile_height && global_k < K)
-                    ? ElemLoad(Hin, (uint64_t)global_row * input_stride + global_k) : 0.f;
+                uint32_t m = i / BK, k = i % BK;
+                uint32_t gr = tile_row + m, gk = k;
+                return (m < tile_height && gk < K)
+                    ? ElemLoad(Hin, (uint64_t)gr * input_stride + gk) : 0.f;
             },
             [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
-
         StageTile(BK * COL_DIM_PER_BLOCK, t,
             [&](uint32_t i) -> float {
-                uint32_t k = i / COL_DIM_PER_BLOCK;
-                uint32_t n = i % COL_DIM_PER_BLOCK;
-                uint32_t global_k   = k_base   + k;
-                uint32_t global_col = tile_col + n;
-                return (global_k < K && n < tile_width)
-                    ? ElemLoad(Wd, (uint64_t)global_k * weight_stride + global_col) : 0.f;
+                uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                uint32_t gk = k, gc = tile_col + n;
+                return (gk < K && n < tile_width)
+                    ? ElemLoad(Wd, (uint64_t)gk * weight_stride + gc) : 0.f;
             },
             [&](uint32_t i, float v) { ElemStore(sB, i, v); });
-
         __syncthreads();
+    }
 
+    for (uint32_t ti = 0u; ti < n_tiles; ti++) {
+        const uint32_t cur  = ti & 1u;
+        const uint32_t next = (ti + 1u) & 1u;
+        const uint32_t k_base = ti * BK;
+        const TA* sA_cur = sA + cur * BK * ROW_DIM_PER_BLOCK;
+        const TB* sB_cur = sB + cur * BK * COL_DIM_PER_BLOCK;
+
+        // Stage next K-tile into the OTHER buffer.
+        if (ti + 1u < n_tiles) {
+            const uint32_t nk = (ti + 1u) * BK;
+            const uint32_t a_off = next * BK * ROW_DIM_PER_BLOCK;
+            const uint32_t b_off = next * BK * COL_DIM_PER_BLOCK;
+            StageTile(ROW_DIM_PER_BLOCK * BK, t,
+                [&](uint32_t i) -> float {
+                    uint32_t m = i / BK, k = i % BK;
+                    uint32_t gr = tile_row + m, gk = nk + k;
+                    return (m < tile_height && gk < K)
+                        ? ElemLoad(Hin, (uint64_t)gr * input_stride + gk) : 0.f;
+                },
+                [&](uint32_t i, float v) { ElemStore(sA, a_off + (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
+            StageTile(BK * COL_DIM_PER_BLOCK, t,
+                [&](uint32_t i) -> float {
+                    uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    uint32_t gk = nk + k, gc = tile_col + n;
+                    return (gk < K && n < tile_width)
+                        ? ElemLoad(Wd, (uint64_t)gk * weight_stride + gc) : 0.f;
+                },
+                [&](uint32_t i, float v) { ElemStore(sB, b_off + i, v); });
+        }
+
+        // Accumulate from the current buffer.
         #pragma unroll
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = ElemLoad(sA, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
+                const float a = ElemLoad(sA_cur, k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r);
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * ElemLoad(sB, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
+                    acc[r][c] += a * ElemLoad(sB_cur, k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c);
                 }
             }
         }
-
         __syncthreads();
     }
 

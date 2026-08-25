@@ -263,6 +263,14 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     //               7=JobPromoter,                (= N_DAEMON_BLOCKS - 1 = 7)
     //               8..8+N_WORKERS_PER_DEVICE-1 = Workers
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
+    // Issue #142: double-buffered K-tiles raise the dynamic SMEM reservation
+    // past the 48 KB default. Opt-in to the per-SM ceiling (100 KB on sm_89).
+    static bool smem_optin_done = false;
+    if (!smem_optin_done) {
+        cudaFuncSetAttribute(omni_entry,
+            cudaFuncAttributeMaxDynamicSharedMemorySize, 100 * 1024);
+        smem_optin_done = true;
+    }
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
                  EXPERT_FFN_MAX_SMEM_BYTES, ds>>>();
 }

@@ -58,54 +58,91 @@ __device__ bool DenseGemmBody(tapid::TileCtx& ctx)
     // Per-thread 8×8 output accumulator (zero-initialised).
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
-    // Shared tiles: sA is transposed for coalesced access during accumulation
-    // (indexed [k-within-BK][row-within-tile]); sB is [k-within-BK][col-within-tile].
+    // Double-buffered shared tiles (issue #142).
+    // sA: 2 * kBK * ROW_DIM_PER_BLOCK; sB: 2 * kBK * COL_DIM_PER_BLOCK.
     extern __shared__ float smem[];
     float* sA = smem;
-    float* sB = sA + kBK * ROW_DIM_PER_BLOCK;
+    float* sB = sA + 2u * kBK * ROW_DIM_PER_BLOCK;
 
-    for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
+    const uint32_t n_tiles = (K + kBK - 1u) / kBK;
 
-        // Load sA: X rows [tile_row, +height), cols [k_base, +kBK).
+    // Prologue: stage tile 0 into buffer 0.
+    if (n_tiles > 0u) {
+        // Load sA: X rows [tile_row, +height), cols [0, +kBK).
         StageTile(ROW_DIM_PER_BLOCK * kBK, t,
             [&](uint32_t i) -> float {
                 uint32_t m = i / kBK;          // row within tile
                 uint32_t k = i % kBK;          // k within this kBK block
                 uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
+                uint32_t global_k   = k;
                 return (m < tile_height && global_k < K)
                     ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
             },
             [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
-
-        // Load sB: W rows [k_base, +kBK), cols [tile_col, +width). W is K-major
+        // Load sB: W rows [0, +kBK), cols [tile_col, +width). W is K-major
         // (stride N), so W[global_k * N + global_col].
         StageTile(kBK * COL_DIM_PER_BLOCK, t,
             [&](uint32_t i) -> float {
                 uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this kBK block
                 uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
-                uint32_t global_k   = k_base   + k;
+                uint32_t global_k   = k;
                 uint32_t global_col = tile_col + n;
                 return (global_k < K && n < tile_width)
                     ? W[(uint64_t)global_k * ctx.weight_stride + global_col] : 0.f;
             },
             [&](uint32_t i, float v) { sB[i] = v; });
-
         __syncthreads();
+    }
 
-        // Accumulate this K-tile.
+    for (uint32_t ti = 0u; ti < n_tiles; ti++) {
+        const uint32_t cur  = ti & 1u;
+        const uint32_t next = (ti + 1u) & 1u;
+        const uint32_t k_base = ti * kBK;
+        const float* sA_cur = sA + cur * kBK * ROW_DIM_PER_BLOCK;
+        const float* sB_cur = sB + cur * kBK * COL_DIM_PER_BLOCK;
+
+        // Stage next K-tile into the OTHER buffer (loads issued before accumulate).
+        if (ti + 1u < n_tiles) {
+            const uint32_t nk = (ti + 1u) * kBK;
+            const uint32_t a_off = next * kBK * ROW_DIM_PER_BLOCK;
+            const uint32_t b_off = next * kBK * COL_DIM_PER_BLOCK;
+            // Load sA: X rows [tile_row, +height), cols [nk, +kBK).
+            StageTile(ROW_DIM_PER_BLOCK * kBK, t,
+                [&](uint32_t i) -> float {
+                    uint32_t m = i / kBK;          // row within tile
+                    uint32_t k = i % kBK;          // k within this kBK block
+                    uint32_t global_row = tile_row + m;
+                    uint32_t global_k   = nk + k;
+                    return (m < tile_height && global_k < K)
+                        ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
+                },
+                [&](uint32_t i, float v) { sA[a_off + (i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
+            // Load sB: W rows [nk, +kBK), cols [tile_col, +width). W is K-major
+            // (stride N), so W[global_k * N + global_col].
+            StageTile(kBK * COL_DIM_PER_BLOCK, t,
+                [&](uint32_t i) -> float {
+                    uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this kBK block
+                    uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
+                    uint32_t global_k   = nk + k;
+                    uint32_t global_col = tile_col + n;
+                    return (global_k < K && n < tile_width)
+                        ? W[(uint64_t)global_k * ctx.weight_stride + global_col] : 0.f;
+                },
+                [&](uint32_t i, float v) { sB[b_off + i] = v; });
+        }
+
+        // Accumulate from the current buffer.
         #pragma unroll
         for (uint32_t k = 0; k < kBK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                const float a = sA_cur[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    acc[r][c] += a * sB_cur[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
                 }
             }
         }
-
         __syncthreads();
     }
 
