@@ -332,6 +332,8 @@ def dropped_events(profile) -> bool:
 
 def _worker_ops(profile, names) -> dict:
     out = {}
+    capture_span_ns = max(
+        0, int(profile.capture_end_ns) - int(profile.capture_start_ns))
     capacity = min((len(w.op) for w in profile.workers), default=0)
     for func in range(capacity):
         ops = [worker.op[func] for worker in profile.workers]
@@ -346,6 +348,7 @@ def _worker_ops(profile, names) -> dict:
         first = [int(op.first_start_ns) for op in ops if int(op.first_start_ns)]
         body = _aggregate_durations(op.body for op in ops)
         sample_scale = jobs_seen / body["count"] if body["count"] else 0.0
+        body_total_ns_estimate = body["total_ns"] * sample_scale
         output_elements = sum(int(op.output_elements) for op in ops)
         mnk = sum(int(op.mnk) for op in ops)
         # Issue #122 per-SOP profile: keep the 89-entry per-worker split so
@@ -379,10 +382,14 @@ def _worker_ops(profile, names) -> dict:
             "timing_samples": body["count"],
             "sample_scale": sample_scale,
             "peak_concurrent_ctas": int(profile.peak_concurrent_ctas[func]) if func < len(profile.peak_concurrent_ctas) else 0,
+            "mean_concurrent_ctas": (
+                body_total_ns_estimate / capture_span_ns
+                if capture_span_ns else 0.0
+            ),
             "dequeue_to_dispatch": _aggregate_durations(
                 op.dequeue_to_dispatch for op in ops),
             "body": body,
-            "body_total_ns_estimate": body["total_ns"] * sample_scale,
+            "body_total_ns_estimate": body_total_ns_estimate,
             "retirement": _aggregate_durations(op.retirement for op in ops),
             "retirement_to_next_dequeue": _aggregate_durations(
                 op.retirement_to_next_dequeue for op in ops),
@@ -501,7 +508,8 @@ def format_profile_summary(report: dict) -> str:
     lines.extend(
         f"  {name}: {item['body_total_ns_estimate'] / 1e9:.6f}s est / "
         f"{item['jobs_seen']} jobs ({item['timing_samples']} samples) / "
-        f"peak {item.get('peak_concurrent_ctas', 0)} CTAs"
+        f"peak {item.get('peak_concurrent_ctas', 0)} CTAs / "
+        f"mean {item.get('mean_concurrent_ctas', 0.0):.2f} CTAs"
         for name, item in ops
     )
     lines.append(

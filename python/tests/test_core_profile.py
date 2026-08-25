@@ -132,6 +132,7 @@ def test_profile_dict_is_sparse_named_and_json_native(tmp_path):
     assert report["worker"]["useful_cta_concurrency"] == pytest.approx(1.8)
     assert report["worker"]["ops"]["dense"]["body"]["count"] == 3
     assert report["worker"]["ops"]["dense"]["peak_concurrent_ctas"] == 4
+    assert report["worker"]["ops"]["dense"]["mean_concurrent_ctas"] == pytest.approx(1.0)
     assert report["worker"]["ops"]["dense"]["output_elements_estimate"] == 192
     assert report["worker"]["ops"]["dense"]["mnk_estimate"] == 4096
     assert report["issuer"]["functions"]["dense"]["issue_rate_jobs_s"] == 20_000_000
