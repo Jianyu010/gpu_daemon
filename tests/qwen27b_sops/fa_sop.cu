@@ -132,9 +132,8 @@ SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
 
     s.stage[3].func      = FullAttnPrefill;
     s.stage[3].directive = qwen27b::fa_e2e::kFullHeadDirective;
-    // Attention completes in 16-row groups while OutProj uses 128-row tiles.
-    // The dependency ABI names one predecessor group only, so a RowStripe edge
-    // cannot represent the eight groups needed by one OutProj tile.
+    // The scheduled 128-row completion group matches OutProj. The body keeps
+    // its 16-row register footprint by processing eight chunks inside the CTA.
     s.stage[3].dep       = qwen27b::fa_e2e::kFullAttnOutputDependency;
     s.stage[3].params    = GemmParamsFor(packed_qkv, q_dim, dims);
 

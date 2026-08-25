@@ -35,9 +35,10 @@ inline constexpr BlockClass kNodeKind = (BlockClass)43;
 inline constexpr DirectiveType kFullRowDirective = (DirectiveType)205;
 inline constexpr DirectiveType kFullHeadDirective = (DirectiveType)206;
 inline constexpr StageDependency kFullAttnOutputDependency =
-    StageDependency::FullBarrier;
+    StageDependency::RowStripe;
 inline constexpr uint32_t kEncodedDimsFlag = KERNEL_PARAM_METADATA_FLAG;
-inline constexpr uint32_t kQueryRowsPerBlock = 16u;
+inline constexpr uint32_t kQueryRowsPerBlock = 128u;
+inline constexpr uint32_t kQueryRowsPerChunk = 16u;
 // Bc=8 keeps K+V at 16 KiB for HD=256, below the existing 24 KiB expert-FFN
 // reservation. A larger attention tile would raise the dynamic allocation for
 // every persistent CTA, including daemons and non-attention workers.
