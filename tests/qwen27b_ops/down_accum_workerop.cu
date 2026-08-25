@@ -72,7 +72,29 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
 
     extern __shared__ float smem[];
     float* sA = smem;
-    float* sB = sA + kBK * ROW_DIM_PER_BLOCK;
+    char* sB = reinterpret_cast<char*>(sA + kBK * ROW_DIM_PER_BLOCK);
+    const uint32_t b_elements = kBK * COL_DIM_PER_BLOCK;
+    auto stage_b = [&](uint32_t k_base, uint32_t stage) {
+        auto valid = [&](uint32_t i) -> bool {
+            const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+            return i < b_elements && k_base + k < K && n < tile_width;
+        };
+        if (Wd.dtype() == DType::F32) {
+            float* dst = reinterpret_cast<float*>(sB) + stage * b_elements;
+            AsyncStageBTile(b_elements, t, dst,
+                [&](uint32_t i) -> const float* {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return Wd.raw_as<float>((uint64_t)(k_base + k) * ctx.weight_stride + tile_col + n);
+                }, valid);
+        } else {
+            __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(sB) + stage * b_elements;
+            AsyncStageBTile(b_elements, t, dst,
+                [&](uint32_t i) -> const __nv_bfloat16* {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return Wd.raw_as<__nv_bfloat16>((uint64_t)(k_base + k) * ctx.weight_stride + tile_col + n);
+                }, valid);
+        }
+    };
 
     if (K != 0) {
         StageTile(ROW_DIM_PER_BLOCK * kBK, t,
@@ -85,15 +107,7 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                     ? H[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
             },
             [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
-        AsyncStageBTile(kBK * COL_DIM_PER_BLOCK, t, sB,
-            [&](uint32_t i) -> const float* {
-                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                return Wd + (uint64_t)k * ctx.weight_stride + tile_col + n;
-            },
-            [&](uint32_t i) -> bool {
-                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                return i < kBK * COL_DIM_PER_BLOCK && k < K && n < tile_width;
-            });
+        stage_b(0u, 0u);
         WaitAsyncStage();
         __syncthreads();
 
@@ -111,18 +125,11 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                         return (m < tile_height && global_k < K)
                             ? H[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
                     }, next_a);
-                AsyncStageBTile(kBK * COL_DIM_PER_BLOCK, t,
-                    sB + (stage ^ 1u) * kBK * COL_DIM_PER_BLOCK,
-                    [&](uint32_t i) -> const float* {
-                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                        return Wd + (uint64_t)(next_k_base + k) * ctx.weight_stride + tile_col + n;
-                    },
-                    [&](uint32_t i) -> bool {
-                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                        return i < kBK * COL_DIM_PER_BLOCK && next_k_base + k < K && n < tile_width;
-                    });
+                stage_b(next_k_base, stage ^ 1u);
             }
 
+            const tapid::RuntimeInput current_b(
+                sB, Wd.dtype(), (uint64_t)stage * b_elements);
             #pragma unroll
             for (uint32_t k = 0; k < kBK; k++) {
                 #pragma unroll
@@ -130,9 +137,8 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                     const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
                     #pragma unroll
                     for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        acc[r][c] += a * sB[stage * kBK * COL_DIM_PER_BLOCK +
-                                           k * COL_DIM_PER_BLOCK +
-                                           t.x * COL_DIM_PER_THREAD + c];
+                        acc[r][c] += a * current_b[
+                            k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
                     }
                 }
             }
