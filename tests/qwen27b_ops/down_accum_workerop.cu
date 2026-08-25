@@ -22,6 +22,17 @@
 
 namespace {
 
+__device__ __forceinline__ float SharedWeightLoad(const float* p, uint32_t i)
+{
+    return p[i];
+}
+
+__device__ __forceinline__ float SharedWeightLoad(
+    const __nv_bfloat16* p, uint32_t i)
+{
+    return __bfloat162float(p[i]);
+}
+
 // K-tile size for shared-memory K-blocking. Matches the BK the in-tree GEMM and
 // the shipped Down body use. sA[BK][ROW_DIM_PER_BLOCK] + sB[BK][COL_DIM_PER_BLOCK]
 //   = 16 KB, under the runner's reservation.
@@ -128,19 +139,25 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                 stage_b(next_k_base, stage ^ 1u);
             }
 
-            const tapid::RuntimeInput current_b(
-                sB, Wd.dtype(), (uint64_t)stage * b_elements);
-            #pragma unroll
-            for (uint32_t k = 0; k < kBK; k++) {
+            auto accumulate_b = [&](auto* current_b) {
                 #pragma unroll
-                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                    const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                for (uint32_t k = 0; k < kBK; k++) {
                     #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        acc[r][c] += a * current_b[
-                            k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                        const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                        #pragma unroll
+                        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                            const uint32_t i = k * COL_DIM_PER_BLOCK +
+                                t.x * COL_DIM_PER_THREAD + c;
+                            acc[r][c] += a * SharedWeightLoad(current_b, i);
+                        }
                     }
                 }
+            };
+            if (Wd.dtype() == DType::F32) {
+                accumulate_b(reinterpret_cast<const float*>(sB) + stage * b_elements);
+            } else {
+                accumulate_b(reinterpret_cast<const __nv_bfloat16*>(sB) + stage * b_elements);
             }
 
             __syncthreads();
