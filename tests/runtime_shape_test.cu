@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "buffer_types.cuh"
+#include "models/fa_prefill_e2e.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
 
@@ -81,6 +82,35 @@ int main()
     Check("64x256 strategy derives six differently grouped jobs",
           wide.job_count == 6u && wide.completion_rows == 3u &&
               wide.completion_cols == 2u);
+
+    const tapid::StageTilePlan fa_production =
+        qwen27b::fa_e2e::PlanFullHeadAttention(
+            1024u,
+            qwen27b::fa_e2e::Dims{qwen27b::kNumQHeads,
+                                  qwen27b::kNumKVHeads,
+                                  qwen27b::kHeadDim});
+    Check("FA plan owns one full head per 16-row job",
+          fa_production.job_count == 1536u &&
+              fa_production.completion_rows == 64u &&
+              fa_production.completion_cols == qwen27b::kNumQHeads &&
+              fa_production.tile_rows == 16u &&
+              fa_production.tile_cols == qwen27b::kHeadDim);
+
+    tapid::DecodedTile fa_head{};
+    Check("FA decode preserves exact head boundaries",
+          qwen27b::fa_e2e::DecodeFullHeadAttention(
+              1024u,
+              qwen27b::fa_e2e::Dims{qwen27b::kNumQHeads,
+                                    qwen27b::kNumKVHeads,
+                                    qwen27b::kHeadDim},
+              fa_production, 25u, &fa_head) &&
+              fa_head.row_beg == 16u && fa_head.row_end == 32u &&
+              fa_head.col_beg == qwen27b::kHeadDim &&
+              fa_head.col_end == 2u * qwen27b::kHeadDim);
+
+    Check("FA blocked K/V shape fits the intended 64 KiB reservation",
+          qwen27b::fa_e2e::FullAttnSmemBytes(qwen27b::kHeadDim) ==
+              64u * 1024u);
 
     tapid::DecodedTile last{};
     Check("wide strategy decodes ragged final bounds",
