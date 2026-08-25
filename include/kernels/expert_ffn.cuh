@@ -29,11 +29,9 @@ __device__ __forceinline__ void ElemStore(__nv_bfloat16* p, uint64_t i, float v)
 
 static constexpr uint32_t EXPERT_FFN_BK = 16u;
 static constexpr size_t EXPERT_FFN_GATEUP_SMEM_BYTES =
-    (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-     2u * TAPID_B_PIPELINE_STAGES * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
+    (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + 4u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES =
-    (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-     TAPID_B_PIPELINE_STAGES * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
+    (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + 2u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = EXPERT_FFN_GATEUP_SMEM_BYTES;
 
 // Actual staging bytes for one instantiation. The FP32 case equals the constants
@@ -44,8 +42,7 @@ template <typename TA, typename TG, typename TU>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
 {
     return sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-           TAPID_B_PIPELINE_STAGES * (sizeof(TG) + sizeof(TU)) *
-               EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+           2u * (sizeof(TG) + sizeof(TU)) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
 }
 template <typename TA, typename TB>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
@@ -56,8 +53,7 @@ template <typename TA, typename TB>
 __host__ __device__ constexpr size_t ExpertFfnDownSmemBytes()
 {
     return sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-           TAPID_B_PIPELINE_STAGES * sizeof(TB) *
-               EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+           2u * sizeof(TB) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
 }
 
 // ============================================================================
@@ -145,11 +141,12 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
     // weights and up weights may all have different storage dtypes.
     extern __shared__ char ffn_smem[];
     TA* sA  = reinterpret_cast<TA*>(ffn_smem);
-    const uint32_t b_elements = BK * COL_DIM_PER_BLOCK;
-    TG* sBg = reinterpret_cast<TG*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
-    TU* sBu = reinterpret_cast<TU*>(
+    TG* sBg0 = reinterpret_cast<TG*>(ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK);
+    TG* sBg1 = sBg0 + BK * COL_DIM_PER_BLOCK;
+    TU* sBu0 = reinterpret_cast<TU*>(
         ffn_smem + sizeof(TA) * BK * ROW_DIM_PER_BLOCK +
-        TAPID_B_PIPELINE_STAGES * sizeof(TG) * b_elements);
+        2u * sizeof(TG) * BK * COL_DIM_PER_BLOCK);
+    TU* sBu1 = sBu0 + BK * COL_DIM_PER_BLOCK;
 
     if (K != 0) {
         StageTile(ROW_DIM_PER_BLOCK * BK, t,
@@ -166,35 +163,40 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
             const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
             return i < BK * COL_DIM_PER_BLOCK && base + k < K && n < tile_width;
         };
-        auto stage_b = [&](uint32_t base, uint32_t stage) {
-            AsyncStageBTile(b_elements, t, sBg + stage * b_elements,
-                [&](uint32_t i) -> const TG* {
-                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                    return Wg + (uint64_t)(base + k) * weight_stride + tile_col + n;
-                }, [&](uint32_t i) -> bool { return valid_b(base, i); });
-            AsyncStageBTile(b_elements, t, sBu + stage * b_elements,
-                [&](uint32_t i) -> const TU* {
-                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                    return Wu + (uint64_t)(base + k) * weight_stride + tile_col + n;
-                }, [&](uint32_t i) -> bool { return valid_b(base, i); });
-        };
-        stage_b(0u, 0u);
-        const uint32_t k_tiles = (K + BK - 1u) / BK;
-        if (k_tiles > 1u) stage_b(BK, 1u);
-        WaitAsyncStage(k_tiles > 1u ? 2u : 0u);
+        AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, sBg0,
+            [&](uint32_t i) -> const TG* {
+                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                return Wg + (uint64_t)k * weight_stride + tile_col + n;
+            }, [&](uint32_t i) -> bool { return valid_b(0u, i); });
+        AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, sBu0,
+            [&](uint32_t i) -> const TU* {
+                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                return Wu + (uint64_t)k * weight_stride + tile_col + n;
+            }, [&](uint32_t i) -> bool { return valid_b(0u, i); });
+        WaitAsyncStage();
         __syncthreads();
 
         uint32_t stage = 0u;
         for (uint32_t k_base = 0; k_base < K; k_base += BK) {
             const uint32_t next_k_base = k_base + BK;
             const bool has_next = next_k_base < K;
-            const uint32_t future_k_base = k_base + 2u * BK;
-            const bool has_future = future_k_base < K;
-            if (has_future)
-                stage_b(future_k_base, (stage + 2u) % TAPID_B_PIPELINE_STAGES);
+            if (has_next) {
+                TG* next_bg = stage ? sBg0 : sBg1;
+                TU* next_bu = stage ? sBu0 : sBu1;
+                AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, next_bg,
+                    [&](uint32_t i) -> const TG* {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return Wg + (uint64_t)(next_k_base + k) * weight_stride + tile_col + n;
+                    }, [&](uint32_t i) -> bool { return valid_b(next_k_base, i); });
+                AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, next_bu,
+                    [&](uint32_t i) -> const TU* {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return Wu + (uint64_t)(next_k_base + k) * weight_stride + tile_col + n;
+                    }, [&](uint32_t i) -> bool { return valid_b(next_k_base, i); });
+            }
 
-            TG* current_bg = sBg + stage * b_elements;
-            TU* current_bu = sBu + stage * b_elements;
+            TG* current_bg = stage ? sBg1 : sBg0;
+            TU* current_bu = stage ? sBu1 : sBu0;
             #pragma unroll
             for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
@@ -225,9 +227,9 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
                     [&](uint32_t i, float v) {
                         ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v);
                     });
-                WaitAsyncStage(has_future ? 2u : 0u);
+                WaitAsyncStage();
                 __syncthreads();
-                stage = (stage + 1u) % TAPID_B_PIPELINE_STAGES;
+                stage ^= 1u;
             }
         }
     }
@@ -345,26 +347,18 @@ __device__ void DownMicroTileStridedT(
             const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
             return i < BK * COL_DIM_PER_BLOCK && base + k < K && n < tile_width;
         };
-        auto stage_b = [&](uint32_t base, uint32_t stage) {
-            AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t,
-                sB + stage * BK * COL_DIM_PER_BLOCK,
-                [&](uint32_t i) -> const TB* {
-                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                    return Wd + (uint64_t)(base + k) * weight_stride + tile_col + n;
-                }, [&](uint32_t i) -> bool { return valid_b(base, i); });
-        };
-        stage_b(0u, 0u);
-        const uint32_t k_tiles = (K + BK - 1u) / BK;
-        if (k_tiles > 1u) stage_b(BK, 1u);
-        WaitAsyncStage(k_tiles > 1u ? 1u : 0u);
+        AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, sB,
+            [&](uint32_t i) -> const TB* {
+                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                return Wd + (uint64_t)k * weight_stride + tile_col + n;
+            }, [&](uint32_t i) -> bool { return valid_b(0u, i); });
+        WaitAsyncStage();
         __syncthreads();
 
         uint32_t stage = 0u;
         for (uint32_t k_base = 0; k_base < K; k_base += BK) {
             const uint32_t next_k_base = k_base + BK;
             const bool has_next = next_k_base < K;
-            const uint32_t future_k_base = k_base + 2u * BK;
-            const bool has_future = future_k_base < K;
             PrefetchedTile<8> next_a;
             if (has_next) {
                 PrefetchTile(ROW_DIM_PER_BLOCK * BK, t,
@@ -375,9 +369,13 @@ __device__ void DownMicroTileStridedT(
                         return (m < tile_height && global_k < K)
                             ? ElemLoad(Hin, (uint64_t)global_row * input_stride + global_k) : 0.f;
                     }, next_a);
+                AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t,
+                    sB + (stage ^ 1u) * BK * COL_DIM_PER_BLOCK,
+                    [&](uint32_t i) -> const TB* {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return Wd + (uint64_t)(next_k_base + k) * weight_stride + tile_col + n;
+                    }, [&](uint32_t i) -> bool { return valid_b(next_k_base, i); });
             }
-            if (has_future)
-                stage_b(future_k_base, (stage + 2u) % TAPID_B_PIPELINE_STAGES);
 
             TB* current_b = sB + stage * BK * COL_DIM_PER_BLOCK;
             #pragma unroll
@@ -396,9 +394,9 @@ __device__ void DownMicroTileStridedT(
             if (has_next) {
                 CommitPrefetchedTile(ROW_DIM_PER_BLOCK * BK, t, next_a,
                     [&](uint32_t i, float v) { ElemStore(sA, (i % BK) * ROW_DIM_PER_BLOCK + i / BK, v); });
-                WaitAsyncStage(has_future ? 1u : 0u);
+                WaitAsyncStage();
                 __syncthreads();
-                stage = (stage + 1u) % TAPID_B_PIPELINE_STAGES;
+                stage ^= 1u;
             }
         }
     }

@@ -105,7 +105,7 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                     return Wd.raw_as<__nv_bfloat16>((uint64_t)(k_base + k) * ctx.weight_stride + tile_col + n);
                 }, valid);
         }
-        };
+    };
 
     if (K != 0) {
         StageTile(ROW_DIM_PER_BLOCK * kBK, t,
@@ -119,17 +119,13 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
             },
             [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
         stage_b(0u, 0u);
-        const uint32_t k_tiles = (K + kBK - 1u) / kBK;
-        if (k_tiles > 1u) stage_b(kBK, 1u);
-        WaitAsyncStage(k_tiles > 1u ? 1u : 0u);
+        WaitAsyncStage();
         __syncthreads();
 
         uint32_t stage = 0u;
         for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
             const uint32_t next_k_base = k_base + kBK;
             const bool has_next = next_k_base < K;
-            const uint32_t future_k_base = k_base + 2u * kBK;
-            const bool has_future = future_k_base < K;
             PrefetchedTile<8> next_a;
             if (has_next) {
                 PrefetchTile(ROW_DIM_PER_BLOCK * kBK, t,
@@ -140,9 +136,8 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                         return (m < tile_height && global_k < K)
                             ? H[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
                     }, next_a);
+                stage_b(next_k_base, stage ^ 1u);
             }
-            if (has_future)
-                stage_b(future_k_base, (stage + 2u) % TAPID_B_PIPELINE_STAGES);
 
             auto accumulate_b = [&](auto* current_b) {
                 #pragma unroll
@@ -169,9 +164,9 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
             if (has_next) {
                 CommitPrefetchedTile(ROW_DIM_PER_BLOCK * kBK, t, next_a,
                     [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
-                WaitAsyncStage(has_future ? 1u : 0u);
+                WaitAsyncStage();
                 __syncthreads();
-                stage = (stage + 1u) % TAPID_B_PIPELINE_STAGES;
+                stage ^= 1u;
             }
         }
     }

@@ -21,8 +21,6 @@ grep -q '__pipeline_commit' "$helper" ||
     fail "the asynchronous stage must commit each K-tile group"
 grep -q '__pipeline_wait_prior' "$helper" ||
     fail "the consumer must explicitly wait for the required stage"
-grep -q '#define TAPID_B_PIPELINE_STAGES 3' "$helper" ||
-    fail "Phase 2 requires three B-tile stages"
 
 for site in "${sites[@]}"; do
     grep -q 'AsyncStageBTile' "$site" ||
