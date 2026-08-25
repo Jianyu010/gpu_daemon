@@ -1171,6 +1171,7 @@ struct ScoreBoard {
     uint32_t n_stages{0};
     uint32_t stage_tile_rows[MAX_PIPELINE_STAGES]{};
     uint32_t stage_tile_cols[MAX_PIPELINE_STAGES]{};
+    uint16_t stage_k_slices[MAX_PIPELINE_STAGES]{};
     cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_expected[MAX_PIPELINE_STAGES];
     cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_finished[MAX_PIPELINE_STAGES];
     cuda::atomic<uint32_t, cuda::thread_scope_device> stage_row_finished[MAX_PIPELINE_STAGES][MAX_COMPLETION_ROW_GROUPS];

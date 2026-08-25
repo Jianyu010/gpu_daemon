@@ -15,6 +15,7 @@
 #include "sop_registry.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/coordination.cuh"
+#include "tapid/weights.cuh"
 #include "tapid/worker_op.cuh"
 
 // ---- device registry tables (declared extern in sop_registry.cuh) ----
@@ -86,7 +87,10 @@ __device__ bool SplitK2DPlan(const tapid::TileStrategyInput& input,
     const uint8_t s = (input.stage != nullptr)
         ? tapid::UnpackSplitK(input.stage->params.weights.weight_roles)
         : 0u;
-    if (s <= 1u) {
+    // Eight FP32 partial planes reuse one 1024-row scratch block. Above one
+    // 128-row group, keep the ordinary grid; the reduction stage becomes a
+    // synchronization-only no-op and DownAccum writes the sink directly.
+    if (s <= 1u || input.rows > (uint32_t)ROW_DIM_PER_BLOCK) {
         out = tapid::PlanRect2D(input.rows, input.cols,
                                 (uint32_t)ROW_DIM_PER_BLOCK, tile_cols);
     } else {
@@ -253,12 +257,6 @@ bool ValidateSopWeightContract(const SOP& s,
         }
         if (desc.n_weights != 0u && s.weight_src == WeightSource::None) {
             if (verbose) printf("[tapid] REGISTER_SOP %s: stage %u WorkerOP requires weights but WeightSource::None\n",
-                                name, stage);
-            return false;
-        }
-        if (desc.n_weights != 0u && s.weight_src == WeightSource::DenseWeight &&
-            s.stage[stage].directive == DirectiveType::SplitK) {
-            if (verbose) printf("[tapid] REGISTER_SOP %s: DenseWeight role word conflicts with SplitK stage %u\n",
                                 name, stage);
             return false;
         }

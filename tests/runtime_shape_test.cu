@@ -3,6 +3,7 @@
 
 #include "buffer_types.cuh"
 #include "tapid/sop.cuh"
+#include "tapid/weights.cuh"
 #include "tapid/worker_op.cuh"
 
 namespace {
@@ -81,6 +82,34 @@ int main()
     Check("64x256 strategy derives six differently grouped jobs",
           wide.job_count == 6u && wide.completion_rows == 3u &&
               wide.completion_cols == 2u);
+
+    const tapid::StageTilePlan split =
+        tapid::PlanSplitK2D(4u, 5120u, 128u, 128u, 8u);
+    Check("split-K strategy multiplies only the job axis",
+          split.job_count == 320u && split.completion_rows == 1u &&
+              split.completion_cols == 40u && split.n_k_slices == 8u);
+    tapid::DecodedTile split_first{}, split_second_slice{}, split_last{};
+    Check("split-K decode preserves output coordinates and exposes slice id",
+          tapid::DecodeSplitK2D(4u, 5120u, 128u, 128u,
+                                split, 0u, &split_first) &&
+              tapid::DecodeSplitK2D(4u, 5120u, 128u, 128u,
+                                    split, 40u, &split_second_slice) &&
+              tapid::DecodeSplitK2D(4u, 5120u, 128u, 128u,
+                                    split, 319u, &split_last) &&
+              split_first.col_beg == 0u && split_first.k_slice == 0u &&
+              split_second_slice.col_beg == 0u &&
+              split_second_slice.k_slice == 1u &&
+              split_last.col_beg == 4992u && split_last.col_end == 5120u &&
+              split_last.k_slice == 7u && split_last.dependency_tile == 39u);
+
+    const uint32_t packed_split_roles = tapid::PackSplitK(
+        tapid::PackDenseWeightRoles(WeightRole::MlpDown), 8u);
+    StageDirective split_weight_stage{};
+    split_weight_stage.params.weights.weight_roles = packed_split_roles;
+    Check("split-K packing preserves dense weight roles",
+          tapid::UnpackSplitK(packed_split_roles) == 8u &&
+              tapid::DenseWeightStageRoleSlot(split_weight_stage, 0u) ==
+                  (uint32_t)WeightRole::MlpDown);
 
     tapid::DecodedTile last{};
     Check("wide strategy decodes ragged final bounds",

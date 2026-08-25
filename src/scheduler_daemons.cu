@@ -1870,7 +1870,8 @@ __device__ void InitScoreboard(
     ScoreBoard* sb, int32_t epoch_id, DataBlock* input, DataBlock* output,
     const StageDirective* stages, uint32_t n_stages,
     const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
-    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t)
+    const uint32_t* stage_tile_cols, const uint16_t* stage_k_slices,
+    uint32_t n_jobs_total, ThreadLayout t)
 {
     // All three bitmap extents are powers of two, so the flat index splits into
     // shift/mask rather than an integer division per store.
@@ -1912,6 +1913,7 @@ __device__ void InitScoreboard(
         sb->stage_snapshot[stage]  = (stage < n_stages) ? stages[stage] : StageDirective{};
         sb->stage_tile_rows[stage] = (stage < n_stages) ? stage_tile_rows[stage] : 0u;
         sb->stage_tile_cols[stage] = (stage < n_stages) ? stage_tile_cols[stage] : 0u;
+        sb->stage_k_slices[stage] = (stage < n_stages) ? stage_k_slices[stage] : 0u;
         sb->stage_jobs_expected[stage].store((stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
     }
@@ -1978,6 +1980,7 @@ __device__ void JobIssuer()
     __shared__ uint32_t stage_n_tiles[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_tile_rows_by_stage[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_tile_cols_by_stage[MAX_PIPELINE_STAGES];
+    __shared__ uint16_t stage_k_slices_by_stage[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_rows_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_cols_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_inner_dim[MAX_PIPELINE_STAGES];
@@ -2408,6 +2411,7 @@ __device__ void JobIssuer()
                         stage_n_tiles[s] = 0u;
                         stage_tile_rows_by_stage[s] = 0u;
                         stage_tile_cols_by_stage[s] = 0u;
+                        stage_k_slices_by_stage[s] = 0u;
                         stage_rows_logical[s] = 0u;
                         stage_cols_logical[s] = 0u;
                         stage_inner_dim[s] = 0u;
@@ -2514,6 +2518,9 @@ __device__ void JobIssuer()
                             stage_tile_plan[s].completion_rows;
                         stage_tile_cols_by_stage[s] =
                             stage_tile_plan[s].completion_cols;
+                        stage_k_slices_by_stage[s] =
+                            stage_tile_plan[s].n_k_slices == 0u
+                                ? 1u : stage_tile_plan[s].n_k_slices;
                         stage_n_tiles[s] = stage_tile_plan[s].job_count;
                         n_jobs_total += stage_n_tiles[s];
                     }
@@ -2801,7 +2808,8 @@ __device__ void JobIssuer()
         InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
                        pipeline_snapshot.stages, n_pipeline_stages,
                        stage_n_tiles, stage_tile_rows_by_stage,
-                       stage_tile_cols_by_stage, n_jobs_total, t);
+                       stage_tile_cols_by_stage, stage_k_slices_by_stage,
+                       n_jobs_total, t);
 #ifdef TAPID_TEST_CORE_PROFILE
         if (preissue_init_start != 0u) {
             const uint64_t now = TapidGlobalClockNs();
@@ -2951,6 +2959,19 @@ __device__ void JobIssuer()
                         j.output = sop_scratch_mat[stage % sop_n_scratch];
                     } else {
                         j.output = d_config.work_pool[stage % d_config.work_pool_size]->matrix;
+                    }
+                    // Issue #143: the production MLP keeps its four-stage
+                    // descriptor at every token count, but SplitK falls back
+                    // to one slice above 128 rows. In that fallback, DownAccum
+                    // writes the terminal sink directly and the final reducer
+                    // is a synchronization-only no-op. This avoids an extra
+                    // full-matrix copy on the 1024-token control arm.
+                    if (frontier.program_path &&
+                        pipeline_snapshot.stages[stage].directive ==
+                            DirectiveType::SplitK &&
+                        stage_tile_plan[stage].n_k_slices <= 1u &&
+                        stage + 2u == n_pipeline_stages) {
+                        j.output = this_buffer_out->matrix;
                     }
 
 	                    // Pre-stamped operand ABI: JobIssuer resolves all knowable operand
@@ -3281,6 +3302,7 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
         sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
     }
     for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
+        sb->stage_k_slices[stage] = 0u;
         sb->stage_jobs_expected[stage].store(0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
     }
