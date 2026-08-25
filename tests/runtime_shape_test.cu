@@ -124,6 +124,13 @@ int main()
           tapid::ResolveRectDependencies(
               &fa_production, &fa_stage, &out_proj_tile));
 
+    Check("FA causal skip rejects a key block wholly above the tile diagonal",
+          qwen27b::fa_e2e::CausalTileKeyCount(32u, 32u, 16u) == 0u);
+    Check("FA causal skip clips a diagonal key block once per query row",
+          qwen27b::fa_e2e::CausalRowKeyCount(19u, 16u, 16u) == 4u);
+    Check("FA causal skip retains a key block wholly below the diagonal",
+          qwen27b::fa_e2e::CausalRowKeyCount(40u, 16u, 16u) == 16u);
+
     tapid::DecodedTile last{};
     Check("wide strategy decodes ragged final bounds",
           tapid::DecodeRect2D(129u, 257u, 64u, 256u, wide, 5u, &last) &&
