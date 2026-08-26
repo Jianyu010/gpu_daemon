@@ -33,6 +33,14 @@ public:
         return RuntimeInput(data_, dtype_, base_ + offset);
     }
 
+    __device__ DType dtype() const { return dtype_; }
+
+    template <typename T>
+    __device__ const T* raw_as(uint64_t offset = 0u) const
+    {
+        return static_cast<const T*>(data_) + base_ + offset;
+    }
+
 private:
     const void* data_;
     DType dtype_;

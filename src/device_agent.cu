@@ -263,8 +263,19 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     //               7=JobPromoter,                (= N_DAEMON_BLOCKS - 1 = 7)
     //               8..8+N_WORKERS_PER_DEVICE-1 = Workers
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
+    // The two-stage B pipeline currently sets the WorkerOP-wide maximum at
+    // 40 KiB. Explicitly opt in to that exact dynamic amount; do not reserve
+    // the device-wide ceiling.
+    static bool smem_optin_done = false;
+    if (!smem_optin_done) {
+        CUDA_CHECK(cudaFuncSetAttribute(
+            (const void*)omni_entry,
+            cudaFuncAttributeMaxDynamicSharedMemorySize,
+            (int)WORKER_OP_MAX_SMEM_BYTES));
+        smem_optin_done = true;
+    }
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
-                 EXPERT_FFN_MAX_SMEM_BYTES, ds>>>();
+                 WORKER_OP_MAX_SMEM_BYTES, ds>>>();
 }
 
 void DeviceAgent::CheckInputBufferStatus()

@@ -19,54 +19,81 @@ __device__ void GemmMicroTile(
     // sA[k][m]: A sub-tile, indexed as [k-within-BK][row-within-tile]
     // sB[k][n]: B sub-tile, indexed as [k-within-BK][col-within-tile]
     __shared__ float sA[BK][ROW_DIM_PER_BLOCK];
-    __shared__ float sB[BK][COL_DIM_PER_BLOCK];
+    __shared__ float sB[2][BK][COL_DIM_PER_BLOCK];
 
     const uint32_t K = job->inner_dim;
 
-    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
-
-        // --- Load sA: rows [tile_row, tile_row+BM), cols [k_base, k_base+BK) from input ---
+    if (K != 0) {
         StageTile(ROW_DIM_PER_BLOCK * BK, t,
             [&](uint32_t i) -> float {
                 uint32_t m = i / BK;   // row within tile (0..BM-1)
                 uint32_t k = i % BK;   // k offset within this tile (0..BK-1)
                 uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
+                uint32_t global_k   = k;
                 return (global_row < tile_row + tile_height && global_k < K)
                        ? JobInF32(job)[(uint64_t)global_row * job->input_stride + global_k]
                        : 0.f;
             },
             [&](uint32_t i, float v) { sA[i % BK][i / BK] = v; });
-
-        // --- Load sB: rows [k_base, k_base+BK), cols [tile_col, tile_col+BN) from expert ---
-        StageTile(BK * COL_DIM_PER_BLOCK, t,
-            [&](uint32_t i) -> float {
-                uint32_t k = i / COL_DIM_PER_BLOCK;   // k offset within this tile (0..BK-1)
-                uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile (0..BN-1)
-                uint32_t global_k   = k_base   + k;
-                uint32_t global_col = tile_col + n;
-                return (global_k < K && global_col < tile_col + tile_width)
-                       ? expert_head[(uint64_t)global_k * job->weight_stride + global_col]
-                       : 0.f;
+        AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, &sB[0][0][0],
+            [&](uint32_t i) -> const float* {
+                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                return expert_head + (uint64_t)k * job->weight_stride + tile_col + n;
             },
-            [&](uint32_t i, float v) { sB[i / COL_DIM_PER_BLOCK][i % COL_DIM_PER_BLOCK] = v; });
-
+            [&](uint32_t i) -> bool {
+                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                return i < BK * COL_DIM_PER_BLOCK && k < K && n < tile_width;
+            });
+        WaitAsyncStage();
         __syncthreads();
 
-        // --- Accumulate this K-tile ---
-        #pragma unroll
-        for (uint32_t k = 0; k < BK; k++) {
+        uint32_t stage = 0u;
+        for (uint32_t k_base = 0; k_base < K; k_base += BK) {
+            const uint32_t next_k_base = k_base + BK;
+            const bool has_next = next_k_base < K;
+            PrefetchedTile<8> next_a;
+            if (has_next) {
+                PrefetchTile(ROW_DIM_PER_BLOCK * BK, t,
+                    [&](uint32_t i) -> float {
+                        const uint32_t m = i / BK, k = i % BK;
+                        const uint32_t global_row = tile_row + m;
+                        const uint32_t global_k = next_k_base + k;
+                        return (global_row < tile_row + tile_height && global_k < K)
+                            ? JobInF32(job)[(uint64_t)global_row * job->input_stride + global_k]
+                            : 0.f;
+                    }, next_a);
+                AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, &sB[stage ^ 1u][0][0],
+                    [&](uint32_t i) -> const float* {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return expert_head + (uint64_t)(next_k_base + k) * job->weight_stride + tile_col + n;
+                    },
+                    [&](uint32_t i) -> bool {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return i < BK * COL_DIM_PER_BLOCK && next_k_base + k < K && n < tile_width;
+                    });
+            }
+
             #pragma unroll
-            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k][t.y * ROW_DIM_PER_THREAD + r];
+            for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
-                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k][t.x * COL_DIM_PER_THREAD + c];
+                for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                    const float a = sA[k][t.y * ROW_DIM_PER_THREAD + r];
+                    #pragma unroll
+                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                        acc[r][c] += a * sB[stage][k][t.x * COL_DIM_PER_THREAD + c];
+                    }
                 }
             }
-        }
 
-        __syncthreads();
+            __syncthreads();
+            if (has_next) {
+                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * BK, t, next_a,
+                    [&](uint32_t i, float v) { sA[i % BK][i / BK] = v; });
+                WaitAsyncStage();
+                __syncthreads();
+                stage ^= 1u;
+            }
+        }
     }
 
     // --- Write output tile ---

@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "buffer_types.cuh"
+#include "tapid/sop.cuh"
 
 namespace qwen27b::fa_e2e {
 
@@ -32,7 +33,16 @@ inline constexpr uint32_t kPaddedWeightElements = 131072u;
 // all three drop-ins can be linked into the same registry image.
 inline constexpr BlockClass kNodeKind = (BlockClass)43;
 inline constexpr DirectiveType kFullRowDirective = (DirectiveType)205;
+inline constexpr DirectiveType kFullHeadDirective = (DirectiveType)206;
+inline constexpr StageDependency kFullAttnOutputDependency =
+    StageDependency::RowStripe;
 inline constexpr uint32_t kEncodedDimsFlag = KERNEL_PARAM_METADATA_FLAG;
+inline constexpr uint32_t kQueryRowsPerBlock = 128u;
+inline constexpr uint32_t kQueryRowsPerChunk = 16u;
+// Bc=8 keeps K+V at 16 KiB for HD=256, below the existing 24 KiB expert-FFN
+// reservation. A larger attention tile would raise the dynamic allocation for
+// every persistent CTA, including daemons and non-attention workers.
+inline constexpr uint32_t kKeyRowsPerBlock = 8u;
 
 struct Dims {
     uint32_t nq;    // n_q_heads
@@ -45,6 +55,15 @@ __host__ __device__ constexpr bool ValidDims(Dims d)
     return d.nq != 0u && d.nq <= 0x3fu &&
            d.nkv != 0u && d.nkv <= 0x3fu &&
            d.hd != 0u && d.hd <= 0xffu && d.nq % d.nkv == 0u;
+}
+
+// The metadata encoding has only eight head-dimension bits, so production
+// HD=256 intentionally uses the unencoded fallback. Planning still has to
+// accept that production shape.
+__host__ __device__ constexpr bool ValidAttentionDims(Dims d)
+{
+    return d.nq != 0u && d.nkv != 0u && d.nq % d.nkv == 0u &&
+           d.hd != 0u && d.hd <= 256u;
 }
 
 __host__ __device__ constexpr uint32_t EncodeParams(Dims d)
@@ -64,6 +83,45 @@ __host__ __device__ constexpr bool DecodeParams(uint32_t word, Dims* d)
 __host__ __device__ constexpr bool HasEncodedDims(uint32_t word)
 {
     return (word & kEncodedDimsFlag) != 0u;
+}
+
+__host__ __device__ inline tapid::StageTilePlan PlanFullHeadAttention(
+    uint32_t rows, Dims d)
+{
+    if (!ValidAttentionDims(d)) return tapid::StageTilePlan{};
+    return tapid::PlanRect2D(
+        rows, d.nq * d.hd, kQueryRowsPerBlock, d.hd);
+}
+
+__host__ __device__ inline bool DecodeFullHeadAttention(
+    uint32_t rows, Dims d, const tapid::StageTilePlan& plan,
+    uint32_t tile_idx, tapid::DecodedTile* out)
+{
+    return ValidAttentionDims(d) &&
+           tapid::DecodeRect2D(
+               rows, d.nq * d.hd, kQueryRowsPerBlock, d.hd,
+               plan, tile_idx, out);
+}
+
+__host__ __device__ constexpr size_t FullAttnSmemBytes(uint32_t head_dim)
+{
+    return 2u * (size_t)kKeyRowsPerBlock * head_dim * sizeof(float);
+}
+
+__host__ __device__ constexpr uint32_t CausalTileKeyCount(
+    uint32_t row_end, uint32_t key_beg, uint32_t key_capacity)
+{
+    if (key_beg >= row_end) return 0u;
+    const uint32_t remaining = row_end - key_beg;
+    return remaining < key_capacity ? remaining : key_capacity;
+}
+
+__host__ __device__ constexpr uint32_t CausalRowKeyCount(
+    uint32_t row, uint32_t key_beg, uint32_t staged_count)
+{
+    if (key_beg > row) return 0u;
+    const uint32_t causal_count = row - key_beg + 1u;
+    return causal_count < staged_count ? causal_count : staged_count;
 }
 
 // Golden-fixture layout. Runtime code splits this flat test artifact into seven

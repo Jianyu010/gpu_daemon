@@ -46,6 +46,44 @@ __device__ bool FullRowDecode(
                input.previous_plan, input.previous_stage, &out);
 }
 
+__device__ qwen27b::fa_e2e::Dims FullAttnDims(
+    const tapid::TileStrategyInput& input)
+{
+    qwen27b::fa_e2e::Dims dims{
+        qwen27b::kNumQHeads, qwen27b::kNumKVHeads, qwen27b::kHeadDim};
+    if (input.stage != nullptr) {
+        qwen27b::fa_e2e::Dims encoded{};
+        if (qwen27b::fa_e2e::DecodeParams(
+                input.stage->params.extended.metadata, &encoded)) {
+            dims = encoded;
+        }
+    }
+    return dims;
+}
+
+__device__ bool FullHeadPlan(
+    const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
+{
+    const qwen27b::fa_e2e::Dims dims = FullAttnDims(input);
+    if (input.cols != dims.nq * dims.hd) return false;
+    out = qwen27b::fa_e2e::PlanFullHeadAttention(input.rows, dims);
+    return out.job_count != 0u;
+}
+
+__device__ bool FullHeadDecode(
+    const tapid::TileStrategyInput& input,
+    const tapid::StageTilePlan& plan,
+    uint32_t tile_idx,
+    tapid::DecodedTile& out)
+{
+    const qwen27b::fa_e2e::Dims dims = FullAttnDims(input);
+    return input.cols == dims.nq * dims.hd &&
+           qwen27b::fa_e2e::DecodeFullHeadAttention(
+               input.rows, dims, plan, tile_idx, &out) &&
+           tapid::ResolveRectDependencies(
+               input.previous_plan, input.previous_stage, &out);
+}
+
 SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
 {
     const uint32_t q_dim  = dims.nq * dims.hd;
@@ -93,8 +131,10 @@ SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
         WeightRole::AttnQNorm, WeightRole::AttnKNorm);
 
     s.stage[3].func      = FullAttnPrefill;
-    s.stage[3].directive = DirectiveType::Standard2D;
-    s.stage[3].dep       = StageDependency::RowStripe;
+    s.stage[3].directive = qwen27b::fa_e2e::kFullHeadDirective;
+    // The scheduled 128-row completion group matches OutProj. The body keeps
+    // its 16-row register footprint by processing eight chunks inside the CTA.
+    s.stage[3].dep       = qwen27b::fa_e2e::kFullAttnOutputDependency;
     s.stage[3].params    = GemmParamsFor(packed_qkv, q_dim, dims);
 
     s.stage[4].func      = FaOutProjAccum;
@@ -122,6 +162,10 @@ REGISTER_TILE_STRATEGY(qwen27b_fa_full_row,
                        qwen27b::fa_e2e::kFullRowDirective,
                        FullRowPlan,
                        FullRowDecode);
+REGISTER_TILE_STRATEGY(qwen27b_fa_full_head,
+                       qwen27b::fa_e2e::kFullHeadDirective,
+                       FullHeadPlan,
+                       FullHeadDecode);
 REGISTER_SOP(qwen27b_fa, qwen27b::node::FullMixer, FA_SOP);
 REGISTER_SOP(qwen27b_fa_bf16, qwen27b_sopdev::kFaBf16NodeKind, FA_BF16_SOP);
 REGISTER_SOP(qwen27b_fa_e2e, qwen27b::fa_e2e::kNodeKind, FA_E2E_SOP);
