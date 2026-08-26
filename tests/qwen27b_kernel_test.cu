@@ -50,7 +50,7 @@ using namespace tapid_golden;
 //      -rdc=true). The launch then fails with cudaErrorInvalidValue, the kernel
 //      never runs, and the memset-zero output is compared against the golden:
 //      every case reports "got 0, want <golden>" with no other diagnostic.
-static constexpr uint32_t kDefaultSmemBytes = (uint32_t)EXPERT_FFN_MAX_SMEM_BYTES;
+static constexpr uint32_t kDefaultSmemBytes = (uint32_t)WORKER_OP_MAX_SMEM_BYTES;
 
 // ---------------------------------------------------------------------
 // Kernel table — the ONLY thing you edit to add a kernel.
@@ -174,19 +174,28 @@ __global__ void RunBodyKernel(FuncType op,
 {
     const ThreadLayout t = LinearThreadLayout();
 
-    const uint32_t tiles_per_row = (N + COL_DIM_PER_BLOCK - 1u) / COL_DIM_PER_BLOCK;
+    qwen27b::fa_e2e::Dims fa_dims{};
+    const bool is_full_attn = op == qwen27b::op::FullAttnPrefill &&
+        qwen27b::fa_e2e::DecodeParams(metadata, &fa_dims);
+    const uint32_t tile_rows = is_full_attn
+        ? qwen27b::fa_e2e::kQueryRowsPerBlock
+        : (uint32_t)ROW_DIM_PER_BLOCK;
+    const uint32_t tile_cols = is_full_attn
+        ? fa_dims.hd
+        : (uint32_t)COL_DIM_PER_BLOCK;
+    const uint32_t tiles_per_row = (N + tile_cols - 1u) / tile_cols;
     const uint32_t rt = blockIdx.x / tiles_per_row;
     const uint32_t ct = blockIdx.x % tiles_per_row;
-    const uint32_t row_beg = rt * (uint32_t)ROW_DIM_PER_BLOCK;
-    const uint32_t col_beg = ct * (uint32_t)COL_DIM_PER_BLOCK;
+    const uint32_t row_beg = rt * tile_rows;
+    const uint32_t col_beg = ct * tile_cols;
     if (row_beg >= M || col_beg >= N) return;
     if (t.linear_id == 0u) atomicAdd(&witness[WITNESS_BLOCKS_RAN], 1u);
 
     tapid::TileCtx ctx{};
     ctx.row_beg = row_beg;
-    ctx.row_end = min(row_beg + (uint32_t)ROW_DIM_PER_BLOCK, M);
+    ctx.row_end = min(row_beg + tile_rows, M);
     ctx.col_beg = col_beg;
-    ctx.col_end = min(col_beg + (uint32_t)COL_DIM_PER_BLOCK, N);
+    ctx.col_end = min(col_beg + tile_cols, N);
     ctx.K = K;
     ctx.N = N;
     ctx.in_stride     = K;
@@ -282,8 +291,17 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir,
     const uint32_t witness_seed[WITNESS_SLOTS] = {1u, 0u};   // ok=1 (bodies clear it), blocks_ran=0
     cudaMemcpy(d_witness, witness_seed, sizeof(witness_seed), cudaMemcpyHostToDevice);
 
-    const uint32_t tiles_per_row = (N + COL_DIM_PER_BLOCK - 1u) / COL_DIM_PER_BLOCK;
-    const uint32_t tiles_per_col = (M + ROW_DIM_PER_BLOCK - 1u) / ROW_DIM_PER_BLOCK;
+    qwen27b::fa_e2e::Dims fa_dims{};
+    const bool is_full_attn = spec.op == qwen27b::op::FullAttnPrefill &&
+        qwen27b::fa_e2e::DecodeParams(spec.metadata, &fa_dims);
+    const uint32_t tile_rows = is_full_attn
+        ? qwen27b::fa_e2e::kQueryRowsPerBlock
+        : (uint32_t)ROW_DIM_PER_BLOCK;
+    const uint32_t tile_cols = is_full_attn
+        ? fa_dims.hd
+        : (uint32_t)COL_DIM_PER_BLOCK;
+    const uint32_t tiles_per_row = (N + tile_cols - 1u) / tile_cols;
+    const uint32_t tiles_per_col = (M + tile_rows - 1u) / tile_rows;
     const dim3 grid(tiles_per_row * tiles_per_col);
     const dim3 block(ROW_DIM_PER_BLOCK / ROW_DIM_PER_THREAD,
                      COL_DIM_PER_BLOCK / COL_DIM_PER_THREAD);
@@ -294,13 +312,24 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir,
     // exact predicate — but it catches the "asked for the whole cap" mistake with
     // a message instead of a wrong answer.
     int smem_limit = 0;
-    cudaDeviceGetAttribute(&smem_limit, cudaDevAttrMaxSharedMemoryPerBlock, 0);
+    cudaDeviceGetAttribute(&smem_limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, 0);
     if (smem_limit > 0 && (int)smem > smem_limit) {
         std::printf("  [FAIL] %-18s needs %u B dynamic shared memory; device allows %d B "
                     "per block (static + dynamic).\n"
                     "         The persistent launch reserves %u B — a body that needs more\n"
                     "         than that cannot run in the engine either.\n",
                     spec.golden, smem, smem_limit, kDefaultSmemBytes);
+        for (void* p : to_free) cudaFree(p);
+        cudaFree(d_out);
+        cudaFree(d_witness);
+        return false;
+    }
+
+    cudaError_t attr_err = cudaFuncSetAttribute(
+        RunBodyKernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    if (attr_err != cudaSuccess) {
+        std::printf("  [FAIL] %-18s cannot reserve %u B dynamic shared memory: %s\n",
+                    spec.golden, smem, cudaGetErrorString(attr_err));
         for (void* p : to_free) cudaFree(p);
         cudaFree(d_out);
         cudaFree(d_witness);
