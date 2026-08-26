@@ -502,6 +502,13 @@ struct CoreProfile {
     uint32_t _pad0{0};
     uint64_t capture_start_ns{0};
     uint64_t capture_end_ns{0};
+    // Issue #143 Phase 0: per-op device-wide concurrent CTA counter and peak.
+    // Incremented on body entry, decremented on body exit. Peak is the
+    // high-water mark of the counter. Both are indexed by FuncType.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>
+        concurrent_ctas[CORE_PROFILE_FUNC_CAPACITY];
+    cuda::atomic<uint32_t, cuda::thread_scope_device>
+        peak_concurrent_ctas[CORE_PROFILE_FUNC_CAPACITY];
     CoreIssuerProfile issuer;
     CoreSbwProfile sbw;
     CoreWorkerProfile workers[N_WORKERS_PER_DEVICE];

@@ -64,7 +64,21 @@ __device__ uint64_t CoreWorkerOnDispatch(
     uint32_t worker_id, const Job& job, uint64_t dequeued_ns)
 {
     CoreProfile* profile = d_config.core_profile;
-    if (!CoreProfileCaptureActive(profile) || dequeued_ns == 0u) return 0u;
+    if (!CoreProfileCaptureActive(profile)) return 0u;
+
+    // Issue #143 Phase 0: per-op device-wide concurrent CTA counter.
+    // Increment for ALL jobs (not just sampled) so the peak reflects
+    // true concurrency. Decremented in CoreWorkerOnBodyComplete.
+    const uint8_t func = (uint8_t)job.func_type;
+    if (func < CORE_PROFILE_FUNC_CAPACITY) {
+        uint32_t v = profile->concurrent_ctas[func].fetch_add(
+            1u, cuda::memory_order_relaxed) + 1u;
+        atomicMax(reinterpret_cast<unsigned int*>(
+                      &profile->peak_concurrent_ctas[func]),
+                  v);
+    }
+
+    if (dequeued_ns == 0u) return 0u;
     const uint64_t now = TapidGlobalClockNs();
     CoreWorkerProfile& worker = profile->workers[worker_id];
     CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
@@ -77,7 +91,16 @@ __device__ uint64_t CoreWorkerOnBodyComplete(
     uint32_t worker_id, const Job& job, uint64_t body_start_ns)
 {
     CoreProfile* profile = d_config.core_profile;
-    if (!CoreProfileCaptureActive(profile) || body_start_ns == 0u) return 0u;
+    if (!CoreProfileCaptureActive(profile)) return 0u;
+
+    // Issue #143 Phase 0: decrement the concurrent CTA counter.
+    const uint8_t func = (uint8_t)job.func_type;
+    if (func < CORE_PROFILE_FUNC_CAPACITY) {
+        profile->concurrent_ctas[func].fetch_sub(
+            1u, cuda::memory_order_relaxed);
+    }
+
+    if (body_start_ns == 0u) return 0u;
     const uint64_t now = TapidGlobalClockNs();
     CoreWorkerProfile& worker = profile->workers[worker_id];
     CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
