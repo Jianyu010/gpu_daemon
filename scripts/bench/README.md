@@ -32,6 +32,34 @@ Also: **nvcc output is not reproducible.** The same commit with the same flags b
 different worktree path yields a different `.so` sha256, so a library hash is not a
 functional identity — build every arm the same way instead of trusting hashes.
 
+## Current production baseline snapshot (2026-08-26)
+
+This is bookkeeping for the post-#141/#142/#143 baseline, not an A/B result. It was run
+on `gpu_node` from `vllm_qwen3-6-27B_dev` commit `b1de121` with the production
+`libtapid_py.so`, `--profile-mode off`, one warmup, and all four token counts inside one
+`gpu run` reservation. The model was `Qwen/Qwen3.6-27B` revision
+`6a9e13bd6fc8f0983b9b99948120bc37f49c13e9`; the device was an NVIDIA L20X with CUDA
+13.0. The 4/32/64-token cases used three measured repeats and 1024 used two.
+
+| tokens | n | median (s) | min (s) | max (s) | spread | `rel_rms` | correct |
+|---:|---:|---:|---:|---:|---:|---:|:---:|
+| 4 | 3 | 5.8143 | 5.7921 | 5.8222 | 0.52% | 0.003905663 | yes |
+| 32 | 3 | 4.7337 | 4.7042 | 4.8155 | 2.35% | 0.003859058478 | yes |
+| 64 | 3 | 5.9583 | 5.8986 | 6.0050 | 1.79% | 0.004228760812 | yes |
+| 1024 | 2 | 15.3324 | 15.3006 | 15.3641 | 0.41% | 0.019233004853 | yes |
+
+The raw reports and logs are retained on `gpu_node` under
+`/data/ljy/baseline-benchmarks/2026-08-26-b1de121-production/`. Every token-count process
+returned zero, produced exactly the expected number of fresh reports, joined the
+ActionMonitor/MoveIn/MoveOut threads, entered the host destructor, and freed the data
+substrate. A post-run exact-argv scan found no profiler process; the reservation was
+released, GPU 1 had no compute process, and `ljy` had no running GPU reservation.
+
+Do not compare this table directly with a run from another reservation. The shared-node
+noise described above still applies, and the non-monotonic 4/32-token values are a useful
+reminder that this snapshot is a regression/bookkeeping reference, not causal performance
+evidence.
+
 ## Scripts
 
 | script | what |
