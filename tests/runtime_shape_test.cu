@@ -2,6 +2,9 @@
 #include <vector>
 
 #include "buffer_types.cuh"
+#include "kernels/expert_ffn.cuh"
+#include "models/fa_prefill_e2e.cuh"
+#include "models/qwen27b_contract.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
 
@@ -81,6 +84,58 @@ int main()
     Check("64x256 strategy derives six differently grouped jobs",
           wide.job_count == 6u && wide.completion_rows == 3u &&
               wide.completion_cols == 2u);
+
+    const tapid::StageTilePlan fa_production =
+        qwen27b::fa_e2e::PlanFullHeadAttention(
+            1024u,
+            qwen27b::fa_e2e::Dims{qwen27b::kNumQHeads,
+                                  qwen27b::kNumKVHeads,
+                                  qwen27b::kHeadDim});
+    Check("FA plan owns one full head per 128-row job",
+          fa_production.job_count == 192u &&
+              fa_production.completion_rows == 8u &&
+              fa_production.completion_cols == qwen27b::kNumQHeads &&
+              fa_production.tile_rows == 128u &&
+              fa_production.tile_cols == qwen27b::kHeadDim);
+
+    tapid::DecodedTile fa_head{};
+    Check("FA decode preserves exact head boundaries",
+          qwen27b::fa_e2e::DecodeFullHeadAttention(
+              1024u,
+              qwen27b::fa_e2e::Dims{qwen27b::kNumQHeads,
+                                    qwen27b::kNumKVHeads,
+                                    qwen27b::kHeadDim},
+              fa_production, 25u, &fa_head) &&
+              fa_head.row_beg == 128u && fa_head.row_end == 256u &&
+              fa_head.col_beg == qwen27b::kHeadDim &&
+              fa_head.col_end == 2u * qwen27b::kHeadDim);
+
+    Check("FA body retains a 16-row register chunk inside each scheduled tile",
+          qwen27b::fa_e2e::kQueryRowsPerChunk == 16u);
+
+    Check("FA blocked K/V fits under the existing persistent reservation",
+          qwen27b::fa_e2e::FullAttnSmemBytes(qwen27b::kHeadDim) ==
+                  16u * 1024u &&
+              WORKER_OP_MAX_SMEM_BYTES == EXPERT_FFN_GATEUP_SMEM_BYTES);
+
+    StageDirective fa_stage{};
+    fa_stage.dep = qwen27b::fa_e2e::kFullAttnOutputDependency;
+    tapid::DecodedTile out_proj_tile{};
+    out_proj_tile.row_beg = 0u;
+    out_proj_tile.row_end = 128u;
+    out_proj_tile.col_beg = 0u;
+    out_proj_tile.col_end = 128u;
+    Check("FA completion edge admits a 128-row output-projection consumer",
+          fa_stage.dep == StageDependency::RowStripe &&
+              tapid::ResolveRectDependencies(
+                  &fa_production, &fa_stage, &out_proj_tile));
+
+    Check("FA causal skip rejects a key block wholly above the tile diagonal",
+          qwen27b::fa_e2e::CausalTileKeyCount(32u, 32u, 16u) == 0u);
+    Check("FA causal skip clips a diagonal key block once per query row",
+          qwen27b::fa_e2e::CausalRowKeyCount(19u, 16u, 16u) == 4u);
+    Check("FA causal skip retains a key block wholly below the diagonal",
+          qwen27b::fa_e2e::CausalRowKeyCount(40u, 16u, 16u) == 16u);
 
     tapid::DecodedTile last{};
     Check("wide strategy decodes ragged final bounds",

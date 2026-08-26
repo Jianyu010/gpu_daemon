@@ -13,9 +13,10 @@
 // GQA: n_q_heads / n_kv_heads ratio. Transformers Qwen3.6 applies
 //   out = attn_out * sigmoid(gate).
 //
-// SIMT: online softmax per output element. Each thread computes its tile's
-// output elements independently; for each (row, col) it walks causal positions
-// 0..row with a running softmax.
+// Each CTA owns one 128-row completion stripe for one complete query head and
+// processes it in 16-row register chunks. Eight warps split each chunk; the 32
+// lanes reduce q·k across head_dim and then retain disjoint output dimensions
+// for P@V. K and V are staged once per Bc key block within each query chunk.
 
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
@@ -55,49 +56,143 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
     const uint32_t n_thr = ctx.tl.stride;
     const uint32_t tile_h = row_end - row_beg;
     const uint32_t tile_w = col_end - col_beg;
+    constexpr uint32_t kWarps = 8u;
+    constexpr uint32_t kRowsPerWarp =
+        qwen27b::fa_e2e::kQueryRowsPerChunk / kWarps;
+    constexpr uint32_t kDimsPerLane =
+        (qwen27b::kHeadDim + 31u) / 32u;
 
+    // The flash-style body is valid only for the strategy registered with the
+    // FA SOP: one complete, head-aligned head and at most Br rows.
+    if (NQ == 0u || NKV == 0u || NQ % NKV != 0u ||
+        HD == 0u || HD > qwen27b::kHeadDim ||
+        tile_h == 0u || tile_h > qwen27b::fa_e2e::kQueryRowsPerBlock ||
+        tile_w != HD || col_beg % HD != 0u || col_end != col_beg + HD ||
+        col_end > Q_DIM || n_thr != 256u) return false;
+
+    const uint32_t head_idx = col_beg / HD;
+    const uint32_t kv_head = head_idx / GQA;
+    const uint32_t warp = tid >> 5u;
+    const uint32_t lane = tid & 31u;
     const float inv_sqrt_dk = rsqrtf((float)HD);
 
-    const uint32_t total = tile_h * tile_w;
-    for (uint32_t idx = tid; idx < total; idx += n_thr) {
-        const uint32_t ri = idx / tile_w;
-        const uint32_t ci = idx % tile_w;
-        const uint32_t r = row_beg + ri;
-        const uint32_t c = col_beg + ci;
+    extern __shared__ float smem[];
+    float* sK = smem;
+    float* sV = sK + qwen27b::fa_e2e::kKeyRowsPerBlock * HD;
 
-        const uint32_t head_idx = c / HD;          // 0..NQ-1
-        const uint32_t dim_idx  = c % HD;          // 0..HD-1
-        const uint32_t kv_head  = head_idx / GQA;
+    // Schedule at the 128-row granularity used by the following projection,
+    // but retain the 16-row register shape from the blocked kernel. This keeps
+    // RowStripe expressible and removes 8x scheduler/job overhead.
+    for (uint32_t query_beg = row_beg; query_beg < row_end;
+         query_beg += qwen27b::fa_e2e::kQueryRowsPerChunk) {
+        const uint32_t query_end = min(
+            query_beg + qwen27b::fa_e2e::kQueryRowsPerChunk, row_end);
+        const uint32_t query_count = query_end - query_beg;
 
-        const auto q_vec = input + (uint64_t)r * in_stride + head_idx * HD;
+        float q[kRowsPerWarp][kDimsPerLane] = {};
+        float acc[kRowsPerWarp][kDimsPerLane] = {};
+        float max_val[kRowsPerWarp];
+        float sum_exp[kRowsPerWarp] = {};
 
-        // Online softmax over causal positions 0..r
-        float max_val = -1e30f;
-        float sum_exp = 0.0f;
-        float acc     = 0.0f;
-        for (uint32_t p = 0; p <= r; p++) {
-            const auto k_vec = input + (uint64_t)p * in_stride
-                               + K_OFF + kv_head * HD;
-            float score = 0.0f;
-            for (uint32_t d = 0; d < HD; d++)
-                score += q_vec[d] * k_vec[d];
-            score *= inv_sqrt_dk;
-
-            float new_max = (score > max_val) ? score : max_val;
-            float er = expf(max_val - new_max);
-            float e = expf(score - new_max);
-            sum_exp = sum_exp * er + e;
-            acc = acc * er + e * input[(uint64_t)p * in_stride
-                                           + V_OFF + kv_head * HD + dim_idx];
-            max_val = new_max;
+        #pragma unroll
+        for (uint32_t rr = 0u; rr < kRowsPerWarp; rr++) {
+            const uint32_t ri = warp + rr * kWarps;
+            max_val[rr] = -1e30f;
+            if (ri < query_count) {
+                const uint32_t r = query_beg + ri;
+                #pragma unroll
+                for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                    const uint32_t d = lane + dd * 32u;
+                    if (d < HD) {
+                        q[rr][dd] = input[(uint64_t)r * in_stride +
+                                          head_idx * HD + d];
+                    }
+                }
+            }
         }
-        float attn_out = acc / sum_exp;
 
-        // Transformers Qwen3.6 output gate: attn_out * sigmoid(gate)
-        float gate_val = input[(uint64_t)r * in_stride + Q_DIM + head_idx * HD + dim_idx];
-        attn_out *= SigmoidGate(gate_val);
+        for (uint32_t key_beg = 0u;;
+             key_beg += qwen27b::fa_e2e::kKeyRowsPerBlock) {
+            // A key block wholly above this query chunk's diagonal has no work
+            // and is not staged. The row-level count clips the one diagonal
+            // block without paying a causal branch for every key element.
+            const uint32_t key_count = qwen27b::fa_e2e::CausalTileKeyCount(
+                query_end, key_beg, qwen27b::fa_e2e::kKeyRowsPerBlock);
+            if (key_count == 0u) break;
+            const uint32_t stage_elems = key_count * HD;
 
-        output[(uint64_t)r * out_stride + c] = attn_out;
+            StageTile(stage_elems, ctx.tl,
+                [&](uint32_t i) -> float {
+                    const uint32_t p = key_beg + i / HD;
+                    const uint32_t d = i % HD;
+                    return input[(uint64_t)p * in_stride + K_OFF + kv_head * HD + d];
+                },
+                [&](uint32_t i, float v) { sK[i] = v; });
+            StageTile(stage_elems, ctx.tl,
+                [&](uint32_t i) -> float {
+                    const uint32_t p = key_beg + i / HD;
+                    const uint32_t d = i % HD;
+                    return input[(uint64_t)p * in_stride + V_OFF + kv_head * HD + d];
+                },
+                [&](uint32_t i, float v) { sV[i] = v; });
+            __syncthreads();
+
+            #pragma unroll
+            for (uint32_t rr = 0u; rr < kRowsPerWarp; rr++) {
+                const uint32_t ri = warp + rr * kWarps;
+                if (ri >= query_count) continue;
+                const uint32_t r = query_beg + ri;
+                const uint32_t causal_count =
+                    qwen27b::fa_e2e::CausalRowKeyCount(r, key_beg, key_count);
+                if (causal_count == 0u) continue;
+
+                for (uint32_t pi = 0u; pi < causal_count; pi++) {
+                    float score = 0.0f;
+                    #pragma unroll
+                    for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                        const uint32_t d = lane + dd * 32u;
+                        if (d < HD) score += q[rr][dd] * sK[pi * HD + d];
+                    }
+                    #pragma unroll
+                    for (uint32_t offset = 16u; offset != 0u; offset >>= 1u)
+                        score += __shfl_down_sync(0xffffffffu, score, offset);
+                    score = __shfl_sync(0xffffffffu, score, 0) * inv_sqrt_dk;
+
+                    const float new_max = score > max_val[rr] ? score : max_val[rr];
+                    const float old_scale = expf(max_val[rr] - new_max);
+                    const float weight = expf(score - new_max);
+                    sum_exp[rr] = sum_exp[rr] * old_scale + weight;
+                    #pragma unroll
+                    for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                        const uint32_t d = lane + dd * 32u;
+                        if (d < HD) {
+                            acc[rr][dd] = acc[rr][dd] * old_scale +
+                                          weight * sV[pi * HD + d];
+                        }
+                    }
+                    max_val[rr] = new_max;
+                }
+            }
+            __syncthreads();
+        }
+
+        #pragma unroll
+        for (uint32_t rr = 0u; rr < kRowsPerWarp; rr++) {
+            const uint32_t ri = warp + rr * kWarps;
+            if (ri >= query_count) continue;
+            const uint32_t r = query_beg + ri;
+            #pragma unroll
+            for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                const uint32_t d = lane + dd * 32u;
+                if (d < HD) {
+                    float value = acc[rr][dd] / sum_exp[rr];
+                    const float gate = input[(uint64_t)r * in_stride + Q_DIM +
+                                             head_idx * HD + d];
+                    value *= SigmoidGate(gate);
+                    output[(uint64_t)r * out_stride + col_beg + d] = value;
+                }
+            }
+        }
     }
     return true;
 }
