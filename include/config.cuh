@@ -23,13 +23,13 @@ static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * E
 static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
 
 // --- Worker / Thread layout ---
-// Issue #122 RFC §4: N_DAEMON_BLOCKS went 7→8 (added JobPromoter). Keep total
-// CTAs near the L20X's 96 SMs: 89 workers + 8 daemons = 97 (1 queued, no
-// oversubscription pressure on the daemon CTAs). Was 100 (reverted by 20d4caf
-// during tile widening); 20d4caf's oversubscription was the likely cause of
-// the 15–30 min benchmark timeouts — 100+8=108 CTAs on 96 SMs means 12 worker
-// CTAs never get an SM, and the spinning idle workers push daemons off-SM.
-static const size_t N_WORKERS_PER_DEVICE = 89;   // 89 + 8 daemons = 97 (L20X=96 SMs)
+// The persistent omni kernel consumes one CTA per SM at its current register
+// footprint. On gpu_l20 (92 SMs), 89 workers + 8 daemons deadlocks the Qwen GDN
+// FullBarrier path; even the exact-capacity 84 + 8 setting hangs in practice.
+// Keep four SMs of scheduling headroom: 80 workers + 8 daemons = 88 CTAs.
+// gpu_node's L20X reports 132 SMs, so this conservative count works there too.
+// N_DAEMON_BLOCKS is 8 after issue #122 added the dedicated JobPromoter.
+static const size_t N_WORKERS_PER_DEVICE = 80;   // 80 + 8 daemons = 88 (L20=92 SMs)
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
 // from 16×16 to 32×8). The stepwise-latency branch REVERTED this (f1770f4)
@@ -92,9 +92,9 @@ static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 // --- Phase 3 runtime pipeline control ---
 static const size_t MAX_PIPELINE_STAGES  = 16;
 static const size_t CMD_QUEUE_DEPTH      = 8;
-// Phase 5b (#111 Direction 1): 328 -> 336 so a SetProgramPayload with
-// MAX_SECTION_STEPS=8 still fits 3 sections (8 + 3*108 = 332 <= 336).
-static const size_t CMD_PAYLOAD_BYTES    = 336;
+// The 32+32 PP program needs four folded sections: GPU0 repeat, route, GPU1
+// repeat, and terminal final-norm. 8 + 4*108 = 440 bytes exactly.
+static const size_t CMD_PAYLOAD_BYTES    = 440;
 // Maximum contiguous run of non-FullBarrier stages in one pipeline definition.
 // Host validates SET_PIPELINE and rejects longer runs.
 // Pool size = MAX_BARRIER_FREE_DEPTH + 1 intermediate buffers per device.
@@ -128,7 +128,11 @@ static const size_t N_WORK_SLABS          = MAX_BARRIER_FREE_DEPTH + 1;    // >=
 // fan-out batches (N_WORK_SLABS / per-batch reserve peak), else FIFO slot waits can form
 // a cross-ring cycle. The structural fix — receiver-side re-gather freeing reception
 // slots at arrival — is the #34 ReadyEmitSelector substrate; until then depth covers it.
+#ifdef TAPID_TEST_RECV_RING_DEPTH
+static const size_t N_RECV_RING_DEPTH     = TAPID_TEST_RECV_RING_DEPTH;
+#else
 static const size_t N_RECV_RING_DEPTH     = 4;                              // per (receiver, sender) ring depth
+#endif
 // CAPACITY forms (issue #63): pointer/descriptor tables are laid out at these
 // extents. The ALLOCATED/ACTIVE counts are runtime-derived from the launch
 // device count: active_recv_slabs = active_device_count * N_RECV_RING_DEPTH,
@@ -171,11 +175,11 @@ static const size_t MAX_COMPLETION_COL_GROUPS = 256;
 // (Σ nodes over all layers), not distinct kinds. DESIGN_step2 §4.
 static const size_t   MAX_PROGRAM_STEPS    = 512;          // unrolled steps[] cap (MAX_LAYERS · nodes/layer)
 static const uint32_t INVALID_PC           = 0xFFFFFFFFu;  // unstamped DataBlock.pc sentinel (traps a bad fetch)
-// SetProgramPayload folded section-list caps. Pinned so sizeof fits CMD_PAYLOAD_BYTES (336):
+// SetProgramPayload folded section-list caps. Pinned so sizeof fits CMD_PAYLOAD_BYTES (440):
 // 8 (header) + MAX_PROGRAM_SECTIONS · 108 (each ProgramSection: 12B padded header + 8·12B Steps).
 // MAX_SECTION_STEPS=8 holds one Qwen 3 GDN : 1 FA cadence group as a single REPEAT body (#111).
 static const size_t   MAX_SECTION_STEPS    = 8;            // steps in one section body
-static const size_t   MAX_PROGRAM_SECTIONS = 3;            // sections per SetProgramPayload
+static const size_t   MAX_PROGRAM_SECTIONS = 4;            // sections per SetProgramPayload
 // Linear single-device reserved-set cap: source + sink + scratch + reversal spare.
 // Cross-device and Reduction SOP budgets use their own ledgers.
 static const size_t   M_MAX                = 4;

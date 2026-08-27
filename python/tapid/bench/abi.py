@@ -60,7 +60,8 @@ from pathlib import Path
     WEIGHT_ROLE_ATTN_Q_NORM,
     WEIGHT_ROLE_ATTN_K_NORM,
     SZ_DENSE_WEIGHT_SPEC_V2,
-) = range(39)
+    N_RECV_RING_DEPTH,
+) = range(40)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
