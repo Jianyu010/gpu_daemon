@@ -5,7 +5,9 @@
 #include "device_config.cuh"
 
 static_assert(MAX_PIPELINE_STAGES == 16, "Phase 3 D8 fixes MAX_PIPELINE_STAGES at 16");
-static_assert(CMD_PAYLOAD_BYTES == 336, "Phase 5b raises CMD_PAYLOAD_BYTES to 336 for MAX_SECTION_STEPS=8");
+static_assert(CMD_PAYLOAD_BYTES == 440, "32+32 PP needs four 108-byte folded sections");
+static_assert(8 + 3 * sizeof(ProgramSection) == 332,
+              "legacy three-section SetProgram wire ABI must remain accepted");
 static_assert(CMD_QUEUE_DEPTH > 0, "HostCommandQueue must have at least one slot");
 // N_DAEMON_BLOCKS == 8 (DataFeeder=0, ScoreBoardWatcher=1, CoordRequester=2,
 // CoordRequestTracker=3, CoordProvider=4, CoordGrantTracker=5,

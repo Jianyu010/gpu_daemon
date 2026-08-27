@@ -287,16 +287,23 @@ void IpcServer::HandleClient(int fd) {
         }
 
         case IpcRequestType::SetProgram: {
-            if (payload.size() < sizeof(SetProgramPayload)) {
+            constexpr size_t kLegacySetProgramBytes =
+                8u + 3u * sizeof(ProgramSection);
+            if (payload.size() != sizeof(SetProgramPayload) &&
+                payload.size() != kLegacySetProgramBytes) {
                 WriteError(fd, "SetProgram payload size mismatch");
                 break;
             }
-            auto* p = reinterpret_cast<SetProgramPayload*>(payload.data());
-            if (p->n_sections > MAX_PROGRAM_SECTIONS) {
+            SetProgramPayload normalized{};
+            std::memcpy(&normalized, payload.data(), payload.size());
+            if ((payload.size() == kLegacySetProgramBytes &&
+                 normalized.n_sections > 3u) ||
+                normalized.n_sections > MAX_PROGRAM_SECTIONS) {
                 WriteError(fd, "SetProgram n_sections exceeds MAX_PROGRAM_SECTIONS");
                 break;
             }
-            HostCommandResult r = sched_->set_program(*p, std::chrono::milliseconds(1000));
+            HostCommandResult r = sched_->set_program(
+                normalized, std::chrono::milliseconds(1000));
             WriteResult(fd, r);
             break;
         }

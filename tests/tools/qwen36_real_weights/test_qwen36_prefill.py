@@ -49,7 +49,7 @@ def _common():
 
 
 class _FakeAbi:
-    def __init__(self):
+    def __init__(self, max_program_sections=3):
         from tapid.bench.abi import (
             MAX_PROGRAM_SECTIONS,
             MAX_PROGRAM_STEPS,
@@ -59,13 +59,13 @@ class _FakeAbi:
         )
 
         self.values = {
-            MAX_PROGRAM_SECTIONS: 3,
+            MAX_PROGRAM_SECTIONS: max_program_sections,
             MAX_SECTION_STEPS: 8,
             MAX_PROGRAM_STEPS: 512,
             STEP_FLAG_TERMINAL: 1,
             STEP_FLAG_TERMINAL_META: 2,
         }
-        self.SetProgramPayload = _payload_type()
+        self.SetProgramPayload = _payload_type(max_program_sections)
 
     def __getitem__(self, index):
         return self.values[index]
@@ -77,11 +77,12 @@ class _FakeAbi:
             "qwen27b_fa",
             "qwen27b_mlp",
             "qwen27b_final_norm",
+            "qwen27b_route_to_dev1",
         )
         return [("Sop", 35 + index, name) for index, name in enumerate(names)]
 
 
-def _payload_type():
+def _payload_type(max_program_sections=3):
     import ctypes
 
     from tapid.bench.abi import Step
@@ -102,7 +103,7 @@ def _payload_type():
             ("entry_pc", ctypes.c_uint32),
             ("n_sections", ctypes.c_uint8),
             ("_pad", ctypes.c_uint8 * 3),
-            ("sections", Section * 3),
+            ("sections", Section * max_program_sections),
         ]
 
     return Payload
@@ -182,6 +183,22 @@ def test_production_pipeline_has_129_steps_and_three_sections():
     pipeline = common.production_pipeline(_FakeAbi(), include_final_norm=True)
     assert pipeline._n_steps == 129
     assert len(pipeline._sections) == 3
+    assert pipeline.names[-1] == "qwen27b_final_norm"
+
+
+def test_two_card_pp_pipeline_splits_32_plus_32_with_route_boundary():
+    common = _common()
+    pipeline = common.production_pp_2card_pipeline(
+        _FakeAbi(max_program_sections=4)
+    )
+    assert pipeline._n_steps == 130
+    assert [section[0] for section in pipeline._sections] == [
+        "repeat", "flat", "repeat", "flat"
+    ]
+    assert pipeline._sections[0][2:] == (8, 4, 0)
+    assert pipeline._sections[1][1][0][1] == 31
+    assert pipeline._sections[2][2:] == (8, 4, 32)
+    assert pipeline.names[8] == "qwen27b_route_to_dev1"
     assert pipeline.names[-1] == "qwen27b_final_norm"
 
 
