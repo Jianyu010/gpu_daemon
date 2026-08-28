@@ -18,8 +18,11 @@
 // Step 3 — SOP ping-pong scratch lifetime over the bound ReservedSet (issue half /
 // SBW completion half). Never touches the global work-pool ring.
 __device__ bool ClaimScratchFromReserved(ScoreBoard* sb, DataBlock* source, DataBlock* sink,
-    uint32_t n_scratch, float** scratch_mats);
+                                        uint32_t n_scratch, float** scratch_mats,
+                                        DataBlock** scratch_blocks = nullptr);
 __device__ void ReleaseScratchToSpare(ScoreBoard* sb);
+// Slot of a ScoreBoard in d_config.sb[]; 0xFFFFFFFF when it is not one of them.
+__device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb);
 
 // Step 3 substrate pull-forward (2026-07-07) — PINNED held-source lease registry. The
 // substrate primitive (SubstrateClaimPinned/SubstrateReleasePinned) lives in

@@ -127,7 +127,9 @@ inline bool ValidateStageTopology(
 inline GraphBuildStatus BuildNodeGraph(
     const Step& step, const SOP& sop, uint32_t rows, uint32_t input_cols,
     NodeGraphStorage* out, bool cols_static = true,
-    bool* cols_static_out = nullptr)
+    bool* cols_static_out = nullptr,   // `rows` is the carrier maximum; a SOP
+                                       // that pins tile_m overrides it below
+    uint32_t* out_cols = nullptr)      // width leaving this node
 {
     if (out == nullptr) return GraphBuildStatus::NullOutput;
     if (sop.n_stages == 0u || sop.n_stages > MAX_PIPELINE_STAGES)
@@ -140,10 +142,24 @@ inline GraphBuildStatus BuildNodeGraph(
     candidate.node.node_kind = (uint16_t)step.node_kind;
     candidate.node.flags = step.flags;
 
+    // A SOP may PIN its own row count through GemmParams::tile_m, in which case
+    // its grid is fixed and the deployment carrier maximum is simply the wrong
+    // shape to template it at. ApplyDimRule reads the same field, and
+    // StageExtentFits already requires a batch to match it exactly, so building
+    // the node at its declared rows is the only shape it can ever run.
+    for (uint32_t i = 0u; i < sop.n_stages; ++i) {
+        const uint32_t pinned = sop.stage[i].params.gemm.tile_m;
+        if (pinned != 0u && (pinned & KERNEL_PARAM_METADATA_FLAG) == 0u) {
+            rows = pinned;
+            break;
+        }
+    }
+
     // A zero-row batch has no runnable lists, but remains a valid graph
     // instance so InitBatch can propagate completion without inventing tiles.
     if (rows == 0u) {
         if (cols_static_out != nullptr) *cols_static_out = cols_static;
+        if (out_cols != nullptr) *out_cols = input_cols;
         *out = candidate;
         return GraphBuildStatus::Ok;
     }
@@ -178,8 +194,12 @@ inline GraphBuildStatus BuildNodeGraph(
             plans[stage_idx].completion_cols == 0u) {
             return GraphBuildStatus::InvalidTilePlan;
         }
-        if (plans[stage_idx].completion_rows > qwen27b::kMaxRowGroups ||
-            plans[stage_idx].tile_rows < ROW_DIM_PER_BLOCK) {
+        // The capacity that actually matters is the row-group count, which is
+        // what sizes DependencyList[] and the frontier bitmap. A strategy is
+        // free to tile rows more finely than ROW_DIM_PER_BLOCK as long as the
+        // node's grid still fits — rejecting on tile_rows alone turned a
+        // legitimate 64-row drop-in strategy into a graphless program.
+        if (plans[stage_idx].completion_rows > qwen27b::kMaxRowGroups) {
             return GraphBuildStatus::RowCapacityExceeded;
         }
         if (!ValidateStageTopology(*strategy, input, plans[stage_idx]))
@@ -264,6 +284,7 @@ inline GraphBuildStatus BuildNodeGraph(
     }
 
     if (cols_static_out != nullptr) *cols_static_out = cols_static;
+    if (out_cols != nullptr) *out_cols = logical_cols;
     candidate.node.list_off = 0u;
     candidate.node.list_count = list_count;
     candidate.node.succ_off = 0u;
@@ -423,8 +444,10 @@ inline GraphBuildStatus BuildGraphProgram(
         if (sop == nullptr) return GraphBuildStatus::MissingSop;
 
         NodeGraphStorage node{};
+        uint32_t node_out_cols = logical_cols;
         const GraphBuildStatus status = BuildNodeGraph(
-            step, *sop, rows, logical_cols, &node, cols_static, &cols_static);
+            step, *sop, rows, logical_cols, &node, cols_static, &cols_static,
+            &node_out_cols);
         if (status != GraphBuildStatus::Ok) return status;
         if (AssignStaticSlabs(*sop, &node) != SlabColorStatus::Ok)
             return GraphBuildStatus::InvalidSop;
@@ -445,15 +468,11 @@ inline GraphBuildStatus BuildGraphProgram(
             candidate.succ_pool.push_back(
                 (uint16_t)(list_base + node.succ_pool[i]));
         }
-        // Advance the width to this node's output for the next pc. The node
-        // built above already proved every stage resolvable and static.
-        for (uint32_t stage_idx = 0u; stage_idx < sop->n_stages; ++stage_idx) {
-            KernelExtent extent{};
-            const GraphBuildStatus extent_status = ResolveStageExtent(
-                sop->stage[stage_idx], rows, logical_cols, &extent);
-            if (extent_status != GraphBuildStatus::Ok) return extent_status;
-            logical_cols = extent.cols;
-        }
+        // The width leaving this node comes from the node itself. Re-resolving
+        // the stages here with the caller's `rows` was a second, subtly
+        // different copy of the same walk: a SOP that pins its own row count
+        // built fine inside BuildNodeGraph and was then rejected out here.
+        logical_cols = node_out_cols;
     }
 
     *out = std::move(candidate);

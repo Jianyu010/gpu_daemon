@@ -22,14 +22,14 @@ namespace {
 // drop-in TU's SOP never collides with a built-in in the same binary.
 enum : uint16_t { SDK_DROPIN_NODE_KIND = 40, SDK_WIDE_TILE_STRATEGY = 200 };
 
-__device__ bool WidePlan(const tapid::TileStrategyInput& input,
+__host__ __device__ bool WidePlan(const tapid::TileStrategyInput& input,
                          tapid::StageTilePlan& out)
 {
     out = tapid::PlanRect2D(input.rows, input.cols, 64u, 256u);
     return out.job_count != 0u;
 }
 
-__device__ bool WideDecode(const tapid::TileStrategyInput& input,
+__host__ __device__ bool WideDecode(const tapid::TileStrategyInput& input,
                            const tapid::StageTilePlan& plan,
                            uint32_t tile_idx, tapid::DecodedTile& out)
 {

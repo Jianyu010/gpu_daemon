@@ -304,6 +304,107 @@ __device__ void SampleHealth(
     out->heartbeat += 1ull;
 }
 
+__device__ bool DeriveJob(
+    ScoreBoard* sb, const GraphProgram* graph, const NodeRuntime* rt,
+    uint32_t list_idx, uint32_t tile, Job* out)
+{
+    if (sb == nullptr || graph == nullptr || rt == nullptr || out == nullptr)
+        return false;
+    const GraphInstance& inst = sb->graph;
+    if (list_idx >= inst.n_lists) return false;
+    const uint16_t tmpl_id = inst.lists[list_idx].tmpl_id;
+    if (tmpl_id >= graph->n_lists) return false;
+    const ListTemplate& T = graph->lists[tmpl_id];
+    const uint32_t stage = T.stage_idx;
+    if (stage >= rt->n_stages || stage >= (uint32_t)MAX_PIPELINE_STAGES) return false;
+
+    const StageRuntime& sr = rt->stage[stage];
+    if (sr.strategy.decode == nullptr) return false;
+
+    // The list owns one row group; the stage-global tile index is what the
+    // strategy, the completion bitmaps and the dependency keys all speak.
+    const uint32_t col_groups = ActiveColGroups(T, inst.input_cols);
+    if (col_groups == 0u || tile >= col_groups) return false;
+    const uint32_t global_tile = (uint32_t)T.row_group * col_groups + tile;
+
+    const tapid::TileStrategyInput in{
+        sr.batch_ctx, &sr.stage, sr.rows, sr.cols,
+        sr.has_prev != 0u ? &sr.prev_plan : nullptr,
+        sr.has_prev != 0u ? &sr.prev_stage : nullptr};
+    tapid::DecodedTile decoded{};
+    if (!sr.strategy.decode(in, sr.plan, global_tile, decoded)) return false;
+
+    *out = rt->proto[stage];
+    out->job_id = global_tile;
+    out->output_row_beg = decoded.row_beg;
+    out->output_row_end = decoded.row_end;
+    out->output_col_beg = decoded.col_beg;
+    out->output_col_end = decoded.col_end;
+    out->completion_row = decoded.completion_row;
+    out->completion_col = decoded.completion_col;
+    out->dependency_tile = decoded.dependency_tile;
+    out->dependency_row = decoded.dependency_row;
+    out->dependency_col = decoded.dependency_col;
+    return true;
+}
+
+namespace {
+
+// Two-level scan from a worker-rotated word so 88 CTAs do not all probe the
+// same word first.
+__device__ inline uint32_t FrontierPop(GraphFrontier& f, uint32_t rotation)
+{
+    const uint32_t summary = f.summary[0].load(cuda::memory_order_acquire);
+    if (summary == 0u) return kInvalidTmplId;
+    for (uint32_t k = 0u; k < kFrontierWords; k++) {
+        const uint32_t word = (rotation + k) % kFrontierWords;
+        if ((summary & (1u << word)) == 0u) continue;
+        const uint32_t bits = f.ready[word].load(cuda::memory_order_acquire);
+        if (bits == 0u) continue;
+        return word * 32u + (uint32_t)__ffs((int)bits) - 1u;
+    }
+    return kInvalidTmplId;
+}
+
+}  // namespace
+
+__device__ bool AcquireJob(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t worker_rotation,
+    WorkerCtx& w, uint32_t* out_list, uint32_t* out_tile)
+{
+    if (sb == nullptr || graph == nullptr) return false;
+    GraphInstance& inst = sb->graph;
+    if (inst.n_lists == 0u) return false;
+
+    DependencyList* L = w.current_list;
+    // An ordinary load, not an atomic: ~30x cheaper, and being wrong only costs
+    // one wasted fetch_add that the exhaustion branch below handles anyway.
+    if (L == nullptr ||
+        L->next_tile.load(cuda::memory_order_relaxed) >= L->n_jobs_expected) {
+        const uint32_t idx = FrontierPop(inst.frontier, worker_rotation);
+        if (idx == kInvalidTmplId || idx >= inst.n_lists) {
+            w.current_list = nullptr;
+            return false;
+        }
+        L = &inst.lists[idx];
+        w.current_list = L;
+    }
+
+    const uint32_t list_idx = (uint32_t)(L - inst.lists);
+    const uint32_t tile = L->next_tile.fetch_add(1u, cuda::memory_order_acq_rel);
+    if (tile >= L->n_jobs_expected) {
+        // Exhaustion transition. Exactly one worker gets tile == expected and
+        // clears the ready bit; the rest just fall through and rescan.
+        if (tile == L->n_jobs_expected) FrontierRetire(inst.frontier, list_idx);
+        w.current_list = nullptr;
+        return false;
+    }
+
+    *out_list = list_idx;
+    *out_tile = tile;
+    return true;
+}
+
 __device__ Retire RetireJob(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t list_idx, WorkerCtx& w)
 {

@@ -249,6 +249,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.graph                 = agents_[i]->GetDeviceGraph();     // graph templates for that program
         cfg.health                = agents_[i]->GetDeviceHealth();
         cfg.health_tracker        = agents_[i]->GetDeviceHealthTracker();
+        cfg.node_rt               = agents_[i]->GetDeviceNodeRuntime();
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
         cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();

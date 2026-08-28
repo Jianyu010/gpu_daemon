@@ -108,6 +108,7 @@ CONTRACTS=(
   "test-phase5a-step5-source-contracts"
   "test-phase5a-step6p5-source-contracts"
   "test-issue136-waitlist-source-contracts"
+  "test-tile-strategy-host-contract"
 )
 
 selected() {   # key -> 0 if it should run

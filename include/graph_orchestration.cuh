@@ -163,6 +163,62 @@ __device__ void SampleHealth(
     ScoreBoard* const* sbs, uint32_t n_sb, uint64_t now_ns,
     uint32_t stall_report_ms, HealthTracker* tracker, DeviceHealth* out);
 
+// ---- S5: per-node runtime, so a job can be DERIVED rather than stored -----
+//
+// Everything a Job carries is either per-STAGE (operands, weights, dtypes,
+// strides, extents — JobIssuer resolves all of it once) or a pure function of
+// the tile index (bounds and the completion/dependency keys). So one prototype
+// plus one decode reproduces any job of a stage, and the queue that used to
+// hold every stamped job is not needed to hold anything.
+//
+// This keeps the address-decode / mechanical-execute split intact: the issuer
+// still resolves every pointer, the worker still only consumes.
+struct StageRuntime {
+    tapid::StageTilePlan plan;
+    tapid::StageTilePlan prev_plan;
+    tapid::TileStrategy strategy;
+    StageDirective stage;
+    StageDirective prev_stage;
+    uint32_t rows;
+    uint32_t cols;
+    uint32_t has_prev;
+    // The strategy's own input, captured rather than read from d_config: it
+    // keeps this TU free of the daemon surface, which is what lets the runtime
+    // gate drive DeriveJob without a live daemon.
+    BatchContext* batch_ctx;
+};
+
+struct NodeRuntime {
+    StageRuntime stage[MAX_PIPELINE_STAGES];
+    Job proto[MAX_PIPELINE_STAGES];
+    uint32_t n_stages;
+    uint32_t _pad[3];
+};
+
+// Rebuild the Job for (list, tile). `tile` is LOCAL to the list; the strategy
+// decodes against the stage-global index, which is what the completion bitmaps
+// and dependency keys are expressed in.
+__device__ bool DeriveJob(
+    ScoreBoard* sb, const GraphProgram* graph, const NodeRuntime* rt,
+    uint32_t list_idx, uint32_t tile, Job* out);
+
+// ---- S5: acquisition from the ready frontier ------------------------------
+//
+// fetch_frontier and fetch_one_job are ONE call. Split, the list a worker just
+// popped can be drained by someone else before it claims a tile, and the worker
+// has to loop back on its own. Merged, the graph does pop -> probe-exhausted ->
+// claim -> derive internally, and `w.current_list` means a worker draining one
+// list never touches the frontier at all.
+//
+// There is no separate "check dependencies" call: a list on the frontier is by
+// definition unlocked, so an acquired tile is always runnable.
+//
+// Returns the claimed list and tile through `out_list` / `out_tile`; the caller
+// derives the Job from the immutable template plus the list header.
+__device__ bool AcquireJob(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t worker_rotation,
+    WorkerCtx& w, uint32_t* out_list, uint32_t* out_tile);
+
 // ---- S4: completion-driven dependency resolution --------------------------
 //
 // The "finished" transition and the successor resolution are two halves of the

@@ -78,14 +78,14 @@ namespace {
 
 constexpr uint16_t TEST_WIDE_TILE_STRATEGY = 201u;
 
-__device__ bool TestWidePlan(const tapid::TileStrategyInput& input,
+__host__ __device__ bool TestWidePlan(const tapid::TileStrategyInput& input,
                              tapid::StageTilePlan& out)
 {
     out = tapid::PlanRect2D(input.rows, input.cols, 64u, 256u);
     return out.job_count != 0u;
 }
 
-__device__ bool TestWideDecode(const tapid::TileStrategyInput& input,
+__host__ __device__ bool TestWideDecode(const tapid::TileStrategyInput& input,
                                const tapid::StageTilePlan& plan,
                                uint32_t tile_idx, tapid::DecodedTile& out)
 {

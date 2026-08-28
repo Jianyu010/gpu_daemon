@@ -1401,10 +1401,21 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
     return PopulateProgramFrontier(frontier, src);
 }
 
+// The ScoreBoard's slot in d_config.sb[]. Identity comparison over a table of
+// N_SCORE_BOARD pointers — the boards are allocated once and never move.
+__device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb)
+{
+    if (sb == nullptr || d_config.sb == nullptr) return 0xFFFFFFFFu;
+    for (uint32_t i = 0u; i < (uint32_t)d_config.sb_size; i++) {
+        if (d_config.sb[i] == sb) return i;
+    }
+    return 0xFFFFFFFFu;
+}
+
 // ---- S2: static slab binding from the load-time interval colouring ---------
 __device__ bool ClaimScratchFromReserved(
     ScoreBoard* sb, DataBlock* source, DataBlock* sink,
-    uint32_t n_scratch, float** scratch_mats);
+    uint32_t n_scratch, float** scratch_mats, DataBlock** scratch_blocks);
 
 //
 // The colours are load-time constants; what rotates per node is which physical
@@ -1529,20 +1540,51 @@ __device__ void MarkGraphScratchRoles(
 // shapes are not load-time knowable runnable until S5.
 __device__ bool BindNodeWorkSlabs(
     ScoreBoard* sb, uint32_t pc, DataBlock* source, DataBlock* sink,
-    uint32_t legacy_n_scratch, float** legacy_scratch_mats,
+    bool colour_ok, uint32_t legacy_n_scratch, float** legacy_scratch_mats,
     GraphNodeSlots& slots, DataBlock** table, bool* bound)
 {
     *bound = false;
     for (uint32_t c = 0u; c < (uint32_t)M_MAX; c++) table[c] = nullptr;
-    if (ReadGraphNodeSlots(pc, slots)) {
+    const bool have_slots = ReadGraphNodeSlots(pc, slots);
+
+    if (have_slots && colour_ok) {
         if (!BuildGraphSlabTable(sb, slots, source, sink, table)) return false;
         MarkGraphScratchRoles(sb, slots, table, source, sink);
         *bound = true;
         return true;
     }
-    slots.valid = false;
-    return ClaimScratchFromReserved(sb, source, sink, legacy_n_scratch,
-                                    legacy_scratch_mats);
+
+    // The colouring does not own this node's slabs (a gather source set or a
+    // fan-out sink set comes out of the same ledger, design §10). The legacy
+    // claim still picks them — but the RESULT is published into the same colour
+    // table, so the operand path stays uniform and the list headers stay
+    // correct for a node the graph schedules but does not bind.
+    DataBlock* scratch_blk[M_MAX] = {nullptr, nullptr, nullptr, nullptr};
+    if (!ClaimScratchFromReserved(sb, source, sink, legacy_n_scratch,
+                                  legacy_scratch_mats, scratch_blk)) {
+        return false;
+    }
+    if (!have_slots) { slots.valid = false; return true; }
+
+    // Only the pure chain shape maps: source, one buffer per interior stage,
+    // sink. Anything else keeps null headers and stays off the graph operand
+    // path until the colouring covers it.
+    if (slots.n_slabs != slots.n_stages + 1u || legacy_n_scratch == 0u) {
+        return true;
+    }
+    table[slots.in_slot[0]] = source;
+    table[slots.out_slot[slots.n_stages - 1u]] = sink;
+    for (uint32_t stage = 0u; stage + 1u < slots.n_stages; stage++) {
+        const uint16_t c = slots.out_slot[stage];
+        if (c >= slots.n_slabs || table[c] != nullptr) continue;
+        table[c] = scratch_blk[stage % legacy_n_scratch];
+        if (table[c] == nullptr) return true;   // leave the rest unbound
+    }
+    for (uint32_t c = 0u; c < slots.n_slabs; c++) {
+        if (table[c] == nullptr) return true;   // partial — not usable
+    }
+    *bound = true;
+    return true;
 }
 
 // Mid-node sink: the slab the colouring assigns to the last stage's output.
@@ -1744,7 +1786,7 @@ __device__ bool ClaimGatherInputs(DataBlock* first, uint32_t expected, DataBlock
 // releases-and-retries through the existing failure path.
 __device__ bool ClaimScratchFromReserved(
     ScoreBoard* sb, DataBlock* source, DataBlock* sink,
-    uint32_t n_scratch, float** scratch_mats)
+    uint32_t n_scratch, float** scratch_mats, DataBlock** scratch_blocks)
 {
     if (n_scratch == 0u) return true;
     if (sb == nullptr) return false;
@@ -1757,6 +1799,7 @@ __device__ bool ClaimScratchFromReserved(
         if (blk == nullptr || blk == source || blk == sink) continue;
         rs.role[i]   = (uint8_t)ReservedRole::Scratch;
         rs.active[i] = 1u;
+        if (scratch_blocks != nullptr) scratch_blocks[found] = blk;
         scratch_mats[found++] = static_cast<float*>(blk->matrix);
     }
     if (found < n_scratch) {
@@ -2203,12 +2246,17 @@ __device__ void JobIssuer()
     __shared__ DataBlock* graph_slabs[M_MAX];
     __shared__ GraphNodeSlots graph_slots;
     __shared__ bool       graph_bound;
-    // Whether this node's topology is one the interval colouring models at all.
-    // The colouring covers the stage chain: source, per-stage outputs, sink. It
-    // does NOT yet model a gather source set or a fan-out sink set (design §10),
-    // and those slabs are claimed from the same ReservedSet, so a node with
-    // either keeps the legacy claim end to end rather than being half-bound.
-    __shared__ bool       graph_node_ok;
+    // Two different questions, and they have different answers.
+    //   graph_sched_ok — can the graph SCHEDULE this node? It can whenever its
+    //     templates describe the firing, which is every program node except a
+    //     retained combine window (#34), where one pc fires twice with two
+    //     different stage subsets.
+    //   graph_colour_ok — does the interval colouring OWN this node's slabs? It
+    //     covers the stage chain (source, per-stage outputs, sink) but not a
+    //     gather source set or a fan-out sink set, which come out of the same
+    //     ledger (design §10).
+    __shared__ bool       graph_sched_ok;
+    __shared__ bool       graph_colour_ok;
     __shared__ tapid::graph::GraphBatchStats graph_stats;
     __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
@@ -2294,7 +2342,8 @@ __device__ void JobIssuer()
             graph_rows = 0u;
             graph_input_cols = 0u;
             graph_bound = false;
-            graph_node_ok = false;
+            graph_sched_ok = false;
+            graph_colour_ok = false;
             graph_slots.valid = false;
             for (uint32_t i = 0; i < (uint32_t)M_MAX; i++) graph_slabs[i] = nullptr;
             gather_n_inputs = 1u;
@@ -2463,10 +2512,10 @@ __device__ void JobIssuer()
                 // A retained combine window (#34) fires one node twice with two
                 // different stage subsets, which the graph does not model either.
                 if (!b_exit) {
-                    graph_node_ok = frontier.program_path && !win_recipe &&
-                                    sop != nullptr &&
-                                    sop->fetch == FetchRule::Single &&
-                                    sop->fanout == FanoutRule::SingleSink;
+                    graph_sched_ok = frontier.program_path && sop != nullptr;
+                    graph_colour_ok = graph_sched_ok &&
+                                      sop->fetch == FetchRule::Single &&
+                                      sop->fanout == FanoutRule::SingleSink;
                 }
 
                 // ---- #34: combine-window recipe detection + consume binding. ----
@@ -2474,7 +2523,8 @@ __device__ void JobIssuer()
                     sop->has_combine != 0u &&
                     sop->combine_rule.emit == EmitRule::EmitPerSequence) {
                     win_recipe = true;
-                    graph_node_ok = false;
+                    graph_sched_ok = false;
+                    graph_colour_ok = false;
                     if (!win_emit_phase) {
                         CombineWindow* win = OpenCombineWindow(this_buffer_in->pc);
 #ifdef TAPID_TEST_PIPELINE_TRACE
@@ -2598,7 +2648,7 @@ __device__ void JobIssuer()
                         // claim rather than half-binding them to node colours.
                         got_sink = ClaimPipelineSink(frontier, pc_out,
                                                      &this_buffer_out,
-                                                     graph_node_ok);
+                                                     graph_colour_ok);
                     }
                     if (!got_sink || this_buffer_out == nullptr) {
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
@@ -2709,7 +2759,7 @@ __device__ void JobIssuer()
                     // combine window (#34) fires the SAME node twice with two
                     // different stage subsets, which S1 does not model — skip
                     // the shadow there rather than assert against a subset.
-                    graph_pc = graph_node_ok ? this_buffer_in->pc : INVALID_PC;
+                    graph_pc = graph_sched_ok ? this_buffer_in->pc : INVALID_PC;
                     bool tile_plan_ok = true;
                     for (uint32_t s = 0; s < n_pipeline_stages; s++) {
                         const uint32_t stage_input_rows =
@@ -2854,9 +2904,9 @@ __device__ void JobIssuer()
                     } else if (frontier.program_path &&
                                !BindNodeWorkSlabs(
                                    this_sb, graph_pc, this_buffer_in,
-                                   this_buffer_out, sop_n_scratch,
-                                   sop_scratch_mat, graph_slots, graph_slabs,
-                                   &graph_bound)) {
+                                   this_buffer_out, graph_colour_ok,
+                                   sop_n_scratch, sop_scratch_mat, graph_slots,
+                                   graph_slabs, &graph_bound)) {
                         // Block pressure: the bound ledger cannot cover this node's
                         // slab set — release every claim and retry; never publish a
                         // partially initialized ScoreBoard (IMPLEMENT_step3 Gate D).
@@ -3156,6 +3206,35 @@ __device__ void JobIssuer()
             }
         } else if (t.linear_id == 0) {
             g_graph_shadow_skipped++;
+        }
+
+        // S5: publish everything a worker needs to DERIVE any job of this node.
+        // Filled here, once per stage, from exactly the values the stamping
+        // loop below uses — so a derived job and a stamped job cannot drift.
+        if (t.linear_id == 0 && d_config.node_rt != nullptr) {
+            const uint32_t sb_idx = ScoreBoardIndexOf(this_sb);
+            if (sb_idx < (uint32_t)d_config.sb_size) {
+                tapid::graph::NodeRuntime& rt = d_config.node_rt[sb_idx];
+                rt.n_stages = n_pipeline_stages;
+                for (uint32_t sgi = 0u; sgi < n_pipeline_stages &&
+                                        sgi < (uint32_t)MAX_PIPELINE_STAGES; sgi++) {
+                    tapid::graph::StageRuntime& sr = rt.stage[sgi];
+                    sr.plan = stage_tile_plan[sgi];
+                    sr.strategy = stage_tile_strategy[sgi];
+                    sr.stage = pipeline_snapshot.stages[sgi];
+                    sr.rows = stage_rows_logical[sgi];
+                    sr.cols = stage_cols_logical[sgi];
+                    sr.batch_ctx = d_config.batch_ctx;
+                    sr.has_prev = sgi == 0u ? 0u : 1u;
+                    if (sgi != 0u) {
+                        sr.prev_plan = stage_tile_plan[sgi - 1u];
+                        sr.prev_stage = pipeline_snapshot.stages[sgi - 1u];
+                    } else {
+                        sr.prev_plan = tapid::StageTilePlan{};
+                        sr.prev_stage = StageDirective{};
+                    }
+                }
+            }
         }
 
         if (t.linear_id == 0 && frontier.program_path) {
@@ -3504,6 +3583,18 @@ __device__ void JobIssuer()
 	                    j.output_row_end = decoded.row_end;
 	                    j.output_col_beg = decoded.col_beg;
 	                    j.output_col_end = decoded.col_end;
+
+	                    // S5: the stage's prototype. Every field except the tile
+	                    // bounds and the decoded keys is stage-uniform, so one
+	                    // stamped job IS the prototype for the whole stage. Taken
+	                    // from the real stamping path so the two cannot drift.
+	                    if (!failed && idx == 0u && d_config.node_rt != nullptr) {
+	                        const uint32_t sb_idx = ScoreBoardIndexOf(this_sb);
+	                        if (sb_idx < (uint32_t)d_config.sb_size &&
+	                            stage < (uint32_t)MAX_PIPELINE_STAGES) {
+	                            d_config.node_rt[sb_idx].proto[stage] = j;
+	                        }
+	                    }
 
 	                    uint32_t tgt = WorkerQueueTarget(j);
 	                    if (!failed) {

@@ -22,7 +22,7 @@
 
 // Pointer-only use: graph_orchestration.cuh includes the SDK headers, and some
 // of those reach back here, so naming the type is the include-order-safe form.
-namespace tapid::graph { struct GraphProgram; }
+namespace tapid::graph { struct GraphProgram; struct NodeRuntime; }
 
 struct DeviceConfig {
     uint32_t          self_device_id;
@@ -81,6 +81,10 @@ struct DeviceConfig {
     // graph_instance.cuh, which buffer_types.cuh already pulls in.
     tapid::graph::DeviceHealth*  health;
     tapid::graph::HealthTracker* health_tracker;
+    // Per-ScoreBoard node runtime: the per-stage Job prototype and the tile
+    // strategy inputs a worker needs to DERIVE any job of that node. Indexed
+    // the same as `sb`.
+    tapid::graph::NodeRuntime*   node_rt;
     HostCommandQueue*   hcq;
     BatchContext*       batch_ctx;  // defined now for Phase 4 dynamic routing
 

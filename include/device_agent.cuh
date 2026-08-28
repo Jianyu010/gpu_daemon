@@ -32,6 +32,7 @@ struct GraphNodeTemplate;
 struct ListTemplate;
 struct DeviceHealth;
 struct HealthTracker;
+struct NodeRuntime;
 }
 }
 
@@ -156,6 +157,7 @@ public:
     // The fail-safe whenever a build or upload does not complete, because a
     // stale graph beside a new program is worse than no graph at all.
     void ClearGraphProgram();
+    tapid::graph::NodeRuntime*   GetDeviceNodeRuntime() const { return d_node_rt_; }
     tapid::graph::DeviceHealth*  GetDeviceHealth()  const { return d_health_; }
     tapid::graph::HealthTracker* GetDeviceHealthTracker() const { return d_health_tracker_; }
     // Host readback of the watchdog record. 64 bytes per card, versus the
@@ -418,6 +420,7 @@ private:
     tapid::graph::ListTemplate*       d_graph_lists_[2]{nullptr, nullptr};
     uint16_t*                         d_graph_succ_[2]{nullptr, nullptr};
     uint32_t                          graph_live_slot_{1};   // next stage = ^1 = 0
+    tapid::graph::NodeRuntime*        d_node_rt_{nullptr};
     tapid::graph::DeviceHealth*       d_health_{nullptr};
     tapid::graph::HealthTracker*      d_health_tracker_{nullptr};
     // Host-side feeder active-entry cache: stamped onto admitted terminal-input blocks. Set by

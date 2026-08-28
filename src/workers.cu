@@ -284,6 +284,78 @@ __device__ uint32_t g_graph_retire_reported = 0u;
 //   2. the graph's SOP-completion transition lands on the same job as the
 //      ScoreBoardWatcher's — when RetireJob says SopComplete, the legacy
 //      counters must read finished == expected.
+// S5 shadow: the job the worker actually ran must be exactly what DeriveJob
+// rebuilds from the node runtime. This is the proof that deleting the queues
+// loses nothing — the queue was storage for something reproducible.
+__device__ uint32_t g_graph_derive_violations = 0u;
+__device__ uint32_t g_graph_derive_reported = 0u;
+
+__device__ bool SameJob(const Job& a, const Job& b)
+{
+    return a.job_id == b.job_id &&
+           a.output_row_beg == b.output_row_beg &&
+           a.output_row_end == b.output_row_end &&
+           a.output_col_beg == b.output_col_beg &&
+           a.output_col_end == b.output_col_end &&
+           a.input_stride == b.input_stride &&
+           a.output_stride == b.output_stride &&
+           a.weight_stride == b.weight_stride &&
+           a.inner_dim == b.inner_dim &&
+           a.active_cols == b.active_cols &&
+           a.dependency_tile == b.dependency_tile &&
+           a.completion_row == b.completion_row &&
+           a.completion_col == b.completion_col &&
+           a.dependency_row == b.dependency_row &&
+           a.dependency_col == b.dependency_col &&
+           a.func_type == b.func_type &&
+           a.accumulate == b.accumulate &&
+           a.stage_idx == b.stage_idx &&
+           a.output == b.output && a.sb == b.sb &&
+           a.in[0] == b.in[0] && a.in[1] == b.in[1] &&
+           a.wt[0] == b.wt[0] && a.n_in == b.n_in && a.n_wt == b.n_wt &&
+           a.out_mode == b.out_mode && a.transpose_b == b.transpose_b &&
+           a.weight_swap_slot == b.weight_swap_slot &&
+           a.in_dtype == b.in_dtype && a.out_dtype == b.out_dtype;
+}
+
+__device__ void ShadowDeriveJob(const Job& job, uint32_t list_idx)
+{
+    ScoreBoard* sb = job.sb;
+    const uint32_t sb_idx = ScoreBoardIndexOf(sb);
+    if (d_config.node_rt == nullptr || sb_idx >= (uint32_t)d_config.sb_size) return;
+    const tapid::graph::NodeRuntime* rt = &d_config.node_rt[sb_idx];
+
+    const tapid::graph::GraphInstance& inst = sb->graph;
+    const uint16_t tmpl_id = inst.lists[list_idx].tmpl_id;
+    const tapid::graph::GraphProgram* g = d_config.graph;
+    if (g == nullptr || tmpl_id >= g->n_lists) return;
+    const uint32_t col_groups =
+        tapid::graph::ActiveColGroups(g->lists[tmpl_id], inst.input_cols);
+    if (col_groups == 0u) return;
+    // job_id is the stage-global tile; the list owns one row group of it.
+    const uint32_t base = (uint32_t)g->lists[tmpl_id].row_group * col_groups;
+    if (job.job_id < base || job.job_id - base >= col_groups) return;
+    const uint32_t tile = job.job_id - base;
+
+    Job derived{};
+    if (!tapid::graph::DeriveJob(sb, g, rt, list_idx, tile, &derived) ||
+        !SameJob(derived, job)) {
+        atomicAdd(&g_graph_derive_violations, 1u);
+        if (atomicCAS(&g_graph_derive_reported, 0u, 1u) == 0u) {
+            printf("[gpu%u] graph derive shadow violation: pc %u list %u tmpl %u "
+                   "stage %u tile %u job_id %u/%u rows [%u,%u) vs [%u,%u) "
+                   "cols [%u,%u) vs [%u,%u)\n",
+                   d_config.self_device_id, inst.pc, list_idx, (uint32_t)tmpl_id,
+                   (uint32_t)job.stage_idx, tile, job.job_id, derived.job_id,
+                   job.output_row_beg, job.output_row_end,
+                   derived.output_row_beg, derived.output_row_end,
+                   job.output_col_beg, job.output_col_end,
+                   derived.output_col_beg, derived.output_col_end);
+        }
+        Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+    }
+}
+
 __device__ void ShadowRetireJob(const Job& job)
 {
     ScoreBoard* sb = job.sb;
@@ -294,6 +366,8 @@ __device__ void ShadowRetireJob(const Job& job)
     const uint32_t list_idx =
         tapid::graph::ListIndexFor(inst, job.stage_idx, job.completion_row);
     if (list_idx == tapid::graph::kInvalidTmplId) return;
+
+    ShadowDeriveJob(job, list_idx);
 
     const uint32_t deps_before =
         inst.lists[list_idx].deps.load(cuda::memory_order_acquire);

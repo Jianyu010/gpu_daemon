@@ -175,6 +175,7 @@ DeviceAgent::~DeviceAgent()
     if (d_program_) cudaFree(d_program_);          // Step 2 HBM program
     if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
     if (d_graph_) cudaFree(d_graph_);              // graph template header
+    if (d_node_rt_) cudaFree(d_node_rt_);
     if (d_health_) cudaFree(d_health_);
     if (d_health_tracker_) cudaFree(d_health_tracker_);
     for (int slot = 0; slot < 2; slot++) {
@@ -976,6 +977,10 @@ bool DeviceAgent::DeviceMemAlloc()
         // tolerate it, because a program can be installed before a graph is.
         CUDA_CHECK(cudaMalloc(&d_graph_, sizeof(tapid::graph::GraphProgram)));
         CUDA_CHECK(cudaMemset(d_graph_, 0, sizeof(tapid::graph::GraphProgram)));
+        CUDA_CHECK(cudaMalloc(&d_node_rt_,
+                              (size_t)N_SCORE_BOARD * sizeof(tapid::graph::NodeRuntime)));
+        CUDA_CHECK(cudaMemset(d_node_rt_, 0,
+                              (size_t)N_SCORE_BOARD * sizeof(tapid::graph::NodeRuntime)));
         CUDA_CHECK(cudaMalloc(&d_health_, sizeof(tapid::graph::DeviceHealth)));
         CUDA_CHECK(cudaMemset(d_health_, 0, sizeof(tapid::graph::DeviceHealth)));
         CUDA_CHECK(cudaMalloc(&d_health_tracker_, sizeof(tapid::graph::HealthTracker)));
