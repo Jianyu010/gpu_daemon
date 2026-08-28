@@ -24,10 +24,9 @@
 __constant__ DeviceConfig d_config;
 
 // Block index offset: daemons occupy blocks [0, N_DAEMON_BLOCKS), workers [N_DAEMON_BLOCKS, ...).
-// Matches the omni_entry if-chain: roles 0-7 = daemons, role 8+ = workers.
+// Matches the omni_entry if-chain: roles 0-6 = daemons, role 7+ = workers.
 // Local to this file — not a global config parameter.
-// Issue #122 RFC §4: added role 7 = JobPromoter (split promotion out of SBW).
-static constexpr size_t N_DAEMON_BLOCKS = 8;
+static constexpr size_t N_DAEMON_BLOCKS = 7;
 
 #define CUDA_CHECK(call) \
     do { \
@@ -259,9 +258,8 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // Block layout: 0=JobIssuer,    1=ScoreBoardWatcher,
     //               2=CoordRequester, 3=CoordRequestTracker,
     //               4=CoordProvider,  5=CoordGrantTracker,
-    //               6=HostCommandDecoder,
-    //               7=JobPromoter,                (= N_DAEMON_BLOCKS - 1 = 7)
-    //               8..8+N_WORKERS_PER_DEVICE-1 = Workers
+    //               6=HostCommandDecoder,            (= N_DAEMON_BLOCKS - 1 = 6)
+    //               7..7+N_WORKERS_PER_DEVICE-1 = Workers
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
     // The two-stage B pipeline currently sets the WorkerOP-wide maximum at
     // 40 KiB. Explicitly opt in to that exact dynamic amount; do not reserve
@@ -742,6 +740,21 @@ bool DeviceAgent::DeviceMemAlloc()
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {
         ScoreBoard h_sb{};
         h_sb.epoch_id = -1;
+
+        // Endpoint-swap: give this board its own per-worker pre-fill queues
+        // (design_SB.md). Each q[w] is a normal JobQueue ring, single-consumer by
+        // contract. The ScoreBoard holds JobQueue* (not a 12 MB inline slab), so
+        // the queue bodies are allocated here on the heap and pointed into place.
+        // The pointers are stamped into the HOST copy of the board before the
+        // whole struct is copied down, so no device pointer is ever dereferenced
+        // from host scope (cudaMemcpy D2H of a ScoreBoard bus 531 reads `q[]`
+        // back into a host struct the same way).
+        for (int w = 0; w < (int)N_WORKERS_PER_DEVICE; w++) {
+            JobQueue h_q{};
+            h_q.capacity = JOBQUEUE_CAPACITY;
+            CUDA_CHECK(cudaMalloc(&h_sb.q[w], sizeof(JobQueue)));
+            CUDA_CHECK(cudaMemcpy(h_sb.q[w], &h_q, sizeof(JobQueue), cudaMemcpyHostToDevice));
+        }
         CUDA_CHECK(cudaMalloc(&d_sb_container_[i], sizeof(ScoreBoard)));
         CUDA_CHECK(cudaMemcpy(d_sb_container_[i], &h_sb, sizeof(ScoreBoard), cudaMemcpyHostToDevice));
     }
@@ -1495,10 +1508,6 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
     }
     else if (role == 6) {
         HostCommandDecoder();
-    }
-    else if (role == 7) {
-        // Issue #122 RFC §4: dedicated promotion daemon, split out of SBW.
-        JobPromoter();
     }
     else {
         if (role >= N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS) return;

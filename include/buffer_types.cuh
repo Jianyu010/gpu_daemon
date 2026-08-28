@@ -1182,6 +1182,18 @@ struct ScoreBoard {
     DataBlock* output; // to be used in ScoreBoardWatcher
     ReservedSet reserved_set{}; // Step 2: linear work-pool ownership ledger for a bound pipeline
     uint32_t worker_base_ind{0}; // D2.10a: per-SOP issue-time worker queue rotation snapshot
+
+    // ---- Endpoint-swap refactor (design_SB.md / design_total.md): the batch's
+    // jobs are pre-filled into one per-worker queue under this ScoreBoard, instead
+    // of the global per-worker rings. Single-consumer by contract: worker w reads
+    // only q[w]. Allocation happens in DeviceMemAlloc (pointer here -- keeping the
+    // board a small object, not a 12 MB slab). `gen` is the cache-invalidation
+    // epoch counter for the local gate table (design_workers.md moored polling);
+    // its producers are filled in as the endpoint-swap lands (JI prefill bump +
+    // last-worker finish bump + SB reaper bump).
+    JobQueue* q[N_WORKERS_PER_DEVICE]{};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> gen{0};
+
     DataBlock* input_blocks[MAX_JOB_INPUTS]{}; // GatherByKeyWindow source set; input is slot 0
     uint8_t n_input_blocks{0};
     DataBlock* recv_blocks[MAX_DEVICES]{};       // BulkByDevice destination table; output is slot 0
