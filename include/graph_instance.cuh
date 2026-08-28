@@ -59,6 +59,11 @@ struct GraphInstance {
     uint32_t pc{INVALID_PC};
     uint32_t n_lists{0};
     int32_t  epoch_id{-1};
+    // The batch shape this instance was initialized for. Row and column groups
+    // past these are the zero-job suffix; S5's DeriveJob also clamps the last
+    // tile of each axis against them.
+    uint32_t rows{0};
+    uint32_t input_cols{0};
     uint32_t _pad{0};
     // Exact graph-side progress. Kept beside (not merged into) the legacy
     // ScoreBoard counters until S5, so a shadow run can compare them.

@@ -62,11 +62,11 @@ uint32_t g_cases_passed = 0u;
 
 __global__ void InitBatchKernel(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t pc, uint32_t rows,
-    int32_t epoch_id, DataBlock* const* slabs, uint32_t n_slabs,
-    GraphBatchStats* stats)
+    uint32_t input_cols, int32_t epoch_id, DataBlock* const* slabs,
+    uint32_t n_slabs, GraphBatchStats* stats)
 {
-    tapid::graph::InitBatch(sb, graph, pc, rows, epoch_id, slabs, n_slabs,
-                            threadIdx.x, blockDim.x, stats);
+    tapid::graph::InitBatch(sb, graph, pc, rows, input_cols, epoch_id, slabs,
+                            n_slabs, threadIdx.x, blockDim.x, stats);
 }
 
 // Writes junk into every instance field a fresh batch must clear, so the
@@ -180,6 +180,12 @@ InstanceSnapshot ReadInstance(ScoreBoard* d_sb)
     return snap;
 }
 
+// nullptr for "this stage names no such buffer", otherwise the coloured slab.
+const void* SlabForSlot(DataBlock* const* slabs, uint16_t slot)
+{
+    return slot == tapid::graph::kInvalidSlabSlot ? nullptr : (const void*)slabs[slot];
+}
+
 bool ReadyBit(const InstanceSnapshot& snap, uint32_t idx)
 {
     return (snap.ready[idx >> 5u] & (1u << (idx & 31u))) != 0u;
@@ -275,11 +281,11 @@ PublishedGraph Publish(const GraphProgramHost& host)
 
 GraphBatchStats RunInitBatch(
     ScoreBoard* d_sb, const PublishedGraph& g, uint32_t pc, uint32_t rows,
-    int32_t epoch, DataBlock** d_slabs, uint32_t n_slabs,
+    uint32_t input_cols, int32_t epoch, DataBlock** d_slabs, uint32_t n_slabs,
     GraphBatchStats* d_stats)
 {
-    InitBatchKernel<<<1, kThreads>>>(d_sb, g.d_header, pc, rows, epoch,
-                                     d_slabs, n_slabs, d_stats);
+    InitBatchKernel<<<1, kThreads>>>(d_sb, g.d_header, pc, rows, input_cols,
+                                     epoch, d_slabs, n_slabs, d_stats);
     CUDA_OK(cudaDeviceSynchronize());
     GraphBatchStats stats{};
     CUDA_OK(cudaMemcpy(&stats, d_stats, sizeof(stats), cudaMemcpyDeviceToHost));
@@ -306,48 +312,54 @@ void TestTransactionalBuildAndEnvelope()
     assert(live.nodes.size() == live_nodes);   // previous graph still intact
     assert(live.lists.size() == live_lists);
 
-    // A program whose entry SOP takes its width from the admitted block has no
-    // load-time tile plan at all. It must be refused, not built at a guessed
-    // width — that is what the shadow gate caught on the pipeline SOP.
+    // A stage that takes its width from the admitted block keeps a load-time
+    // TOPOLOGY but not a load-time column-group count. It is marked, not
+    // refused, and InitBatch resolves it against the runtime width.
+    const Step any_step{qwen27b_sopdev::kMlpNodeKind, 0u, 0u, 0u, 0u, {0u, 0u}};
     SOP inherits{};
     inherits.n_stages = 1u;
     inherits.stage[0].func = qwen27b::op::RmsNorm;            // Identity rule
-    inherits.stage[0].directive = qwen27b_sopdev::kMlpFullRowDirective;
+    inherits.stage[0].directive = DirectiveType::Standard2D;
     inherits.stage[0].dep = StageDependency::RowStripe;
     inherits.stage[0].params = KernelParams{GemmParams{0u, 0u, 0u, 0u}};
-    const Step any_step{qwen27b_sopdev::kMlpNodeKind, 0u, 0u, 0u, 0u, {0u, 0u}};
     tapid::graph::NodeGraphStorage node{};
     assert(tapid::graph::BuildNodeGraph(
                any_step, inherits, (uint32_t)N_ROWS_BUFFER,
                (uint32_t)TOKEN_COL_CAP, &node, /*cols_static=*/false) ==
-           GraphBuildStatus::ShapeNotStatic);
-    // The same stage IS load-time knowable once the incoming width is.
-    assert(tapid::graph::BuildNodeGraph(
-               any_step, inherits, (uint32_t)N_ROWS_BUFFER,
-               (uint32_t)TOKEN_COL_CAP, &node, /*cols_static=*/true) ==
            GraphBuildStatus::Ok);
-    // ...and a stage that declares its own width is static on its own.
+    assert((node.lists[0].flags & tapid::graph::kListColsFromInput) != 0u);
+    // Built at TOKEN_COL_CAP, but the count follows the runtime width.
+    assert(node.lists[0].plan.completion_cols ==
+           (uint32_t)TOKEN_COL_CAP / (uint32_t)COL_DIM_PER_BLOCK);
+    assert(tapid::graph::ListJobsExpected(node.lists[0], 4u, 8192u) ==
+           8192u / (uint32_t)COL_DIM_PER_BLOCK);
+    // A stage that declares its own width is a load-time constant and is not
+    // marked, so the template's own count stands whatever the input width is.
+    // The Identity rule reads its width from tile_k.
     inherits.stage[0].params = KernelParams{GemmParams{
         0u, qwen27b::kHidden, qwen27b::kHidden, 0u}};
     assert(tapid::graph::BuildNodeGraph(
                any_step, inherits, (uint32_t)N_ROWS_BUFFER,
                (uint32_t)TOKEN_COL_CAP, &node, /*cols_static=*/false) ==
            GraphBuildStatus::Ok);
+    assert((node.lists[0].flags & tapid::graph::kListColsFromInput) == 0u);
+    assert(tapid::graph::ListJobsExpected(node.lists[0], 4u, 8192u) ==
+           qwen27b::kHidden / (uint32_t)COL_DIM_PER_BLOCK);
 
     GraphProgramHost empty;
     assert(!tapid::graph::GraphFitsDeviceEnvelope(empty));
     GraphProgramHost oversize = BuildTwoLayerMlpGraph();
     oversize.entry_pc = (uint32_t)oversize.nodes.size();   // out of range
     assert(!tapid::graph::GraphFitsDeviceEnvelope(oversize));
-    CASE_OK("transactional build + device envelope + static-shape refusal");
+    CASE_OK("transactional build + device envelope + inherited-width marking");
 }
 
 // 3. Roots are published only after headers. Structural postcondition: every
 //    set frontier bit names a list that is unblocked, has work, and carries a
 //    resolved template id and output binding.
 void AssertRootsAreFormed(
-    const InstanceSnapshot& snap, const GraphProgramHost& host,
-    uint32_t list_off, uint32_t list_count, uint32_t n_roots)
+    const InstanceSnapshot& snap, uint32_t list_off, uint32_t list_count,
+    uint32_t n_roots)
 {
     uint32_t seen_roots = 0u;
     for (uint32_t i = 0u; i < qwen27b::kMaxListsPerNode; i++) {
@@ -361,10 +373,6 @@ void AssertRootsAreFormed(
         assert(L.tmpl_id == list_off + i);
         assert(L.next_tile == 0u);
         assert(L.finished == 0u);
-        // The header the root exposes must be the one its template colours.
-        const ListTemplate& T = host.lists[list_off + i];
-        if (T.output_slot != tapid::graph::kInvalidSlabSlot) assert(L.out != nullptr);
-        if (T.input_slot != tapid::graph::kInvalidSlabSlot) assert(L.in[0] != nullptr);
     }
     assert(seen_roots == n_roots);
     // Summary bit w is set exactly when ready word w carries a bit.
@@ -377,7 +385,7 @@ void AssertRootsAreFormed(
 
 void TestInitBatchAcrossBatchShapes(
     ScoreBoard* d_sb, const PublishedGraph& g, const GraphProgramHost& host,
-    DataBlock** d_slabs, GraphBatchStats* d_stats)
+    DataBlock** d_slabs, DataBlock* const* h_slabs, GraphBatchStats* d_stats)
 {
     const SOP* mlp = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
     assert(mlp != nullptr);
@@ -390,8 +398,8 @@ void TestInitBatchAcrossBatchShapes(
             CUDA_OK(cudaDeviceSynchronize());
 
             const GraphBatchStats stats = RunInitBatch(
-                d_sb, g, pc, rows, (int32_t)(100 + pc), d_slabs,
-                (uint32_t)M_MAX, d_stats);
+                d_sb, g, pc, rows, qwen27b::kHidden, (int32_t)(100 + pc),
+                d_slabs, (uint32_t)M_MAX, d_stats);
             assert(stats.status == GraphInitStatus::Ok);
 
             const InstanceSnapshot snap = ReadInstance(d_sb);
@@ -442,11 +450,20 @@ void TestInitBatchAcrossBatchShapes(
                     // waits on its live predecessor.
                     assert(ReadyBit(snap, i) == (T.n_deps == 0u));
                 }
+                // S2: every header is EXACTLY the slab its template colours —
+                // identity, not merely non-null. This is the property the
+                // legacy ClaimReservedSink / ClaimScratchFromReserved pair
+                // decided at runtime and the colouring now decides at load.
+                assert(L.in[0] == SlabForSlot(h_slabs, T.input_slot));
+                assert(L.out == SlabForSlot(h_slabs, T.output_slot));
+                if ((uint32_t)MAX_JOB_INPUTS > 1u)
+                    assert(L.in[1] == SlabForSlot(h_slabs, T.residual_slot));
             }
             assert(stats.n_zero_lists == zero_lists);
             assert(stats.n_roots == groups);
 
-            AssertRootsAreFormed(snap, host, list_off, list_count, stats.n_roots);
+            AssertRootsAreFormed(snap, list_off, list_count, stats.n_roots);
+            assert(stats.n_unbound_slots == 0u);
         }
     }
     CASE_OK("reset / roots-after-headers / zero-job cascade / accounting");
@@ -478,12 +495,13 @@ void TestNoGraphAndBadPc(
     PublishedGraph none{};
     CUDA_OK(cudaMalloc(&none.d_header, sizeof(GraphProgram)));
     CUDA_OK(cudaMemset(none.d_header, 0, sizeof(GraphProgram)));
-    GraphBatchStats stats = RunInitBatch(d_sb, none, 0u, 4u, 1, d_slabs,
-                                         (uint32_t)M_MAX, d_stats);
+    GraphBatchStats stats = RunInitBatch(d_sb, none, 0u, 4u, qwen27b::kHidden,
+                                         1, d_slabs, (uint32_t)M_MAX, d_stats);
     assert(stats.status == GraphInitStatus::NoGraph);
     CUDA_OK(cudaFree(none.d_header));
 
-    stats = RunInitBatch(d_sb, g, 99u, 4u, 1, d_slabs, (uint32_t)M_MAX, d_stats);
+    stats = RunInitBatch(d_sb, g, 99u, 4u, qwen27b::kHidden, 1, d_slabs,
+                         (uint32_t)M_MAX, d_stats);
     assert(stats.status == GraphInitStatus::PcOutOfRange);
     // The instance is still reset, so a stale batch can never be re-read.
     const InstanceSnapshot snap = ReadInstance(d_sb);
@@ -533,7 +551,7 @@ int main()
     CUDA_OK(cudaMemcpy(d_slabs, h_slabs, M_MAX * sizeof(DataBlock*),
                        cudaMemcpyHostToDevice));
 
-    TestInitBatchAcrossBatchShapes(d_sb, g, host, d_slabs, d_stats);
+    TestInitBatchAcrossBatchShapes(d_sb, g, host, d_slabs, h_slabs, d_stats);
     TestNoGraphAndBadPc(d_sb, g, d_slabs, d_stats);
 
     CUDA_OK(cudaFree(d_slabs));

@@ -30,8 +30,8 @@ __device__ inline DataBlock* SlabAt(
 
 __device__ void InitBatch(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t pc, uint32_t rows,
-    int32_t epoch_id, DataBlock* const* slabs, uint32_t n_slabs,
-    uint32_t tid, uint32_t stride, GraphBatchStats* stats)
+    uint32_t input_cols, int32_t epoch_id, DataBlock* const* slabs,
+    uint32_t n_slabs, uint32_t tid, uint32_t stride, GraphBatchStats* stats)
 {
     GraphInitStatus status = GraphInitStatus::Ok;
     uint32_t list_count = 0u;
@@ -76,7 +76,7 @@ __device__ void InitBatch(
         if (i < list_count) {
             const ListTemplate& T = graph->lists[list_off + i];
             L.tmpl_id = (uint16_t)(list_off + i);
-            L.n_jobs_expected = ListJobsExpected(T, rows);
+            L.n_jobs_expected = ListJobsExpected(T, rows, input_cols);
             L.deps.store((uint32_t)T.n_deps, cuda::memory_order_relaxed);
         } else {
             L.tmpl_id = kInvalidTmplId;
@@ -149,6 +149,8 @@ __device__ void InitBatch(
         inst.pc = (status == GraphInitStatus::Ok) ? pc : INVALID_PC;
         inst.n_lists = (status == GraphInitStatus::Ok) ? list_count : 0u;
         inst.epoch_id = epoch_id;
+        inst.rows = rows;
+        inst.input_cols = input_cols;
         inst.n_jobs_expected.store(
             status == GraphInitStatus::Ok ? expected_sum : 0u,
             cuda::memory_order_relaxed);

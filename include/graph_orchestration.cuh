@@ -15,6 +15,16 @@ namespace tapid::graph {
 // A ListTemplate slot that names no logical buffer (a stage with no residual).
 inline constexpr uint16_t kInvalidSlabSlot = 0xFFFFu;
 
+// ListTemplate::flags
+inline constexpr uint16_t kListRootFlag = 1u << 0u;
+inline constexpr uint16_t kListTerminalFlag = 1u << 1u;
+// This stage's column width is inherited from the node's INPUT BLOCK rather
+// than declared by the SOP, so its column-group count is only knowable at
+// issue time. The topology is unaffected — a column group never creates a
+// list — so this changes n_jobs_expected and nothing else. Exactly parallel
+// to how row groups are resolved against the runtime row count.
+inline constexpr uint16_t kListColsFromInput = 1u << 2u;
+
 // Immutable, load-built description of one dependency list. Successors live in
 // GraphProgram::succ_pool as a compact CSR range [succ_off, succ_off+n_succ).
 struct ListTemplate {
@@ -111,13 +121,25 @@ __host__ __device__ inline uint32_t ActiveRowGroups(
                ? groups : (uint32_t)plan.completion_rows;
 }
 
-// Jobs this list owns at `rows`: one tile per column group while the row group
-// is inside the batch, zero once the batch runs out of rows.
+// Column groups this list actually covers. Declared widths are load-time
+// constants and the template already holds the answer; an inherited width is
+// resolved against the node's runtime input width the same way rows are.
+__host__ __device__ inline uint32_t ActiveColGroups(
+    const ListTemplate& tmpl, uint32_t input_cols)
+{
+    if ((tmpl.flags & kListColsFromInput) == 0u)
+        return (uint32_t)tmpl.plan.completion_cols;
+    if (tmpl.plan.tile_cols == 0u) return 0u;
+    return (input_cols + tmpl.plan.tile_cols - 1u) / tmpl.plan.tile_cols;
+}
+
+// Jobs this list owns: one tile per active column group while the row group is
+// inside the batch, zero once the batch runs out of rows.
 __host__ __device__ inline uint32_t ListJobsExpected(
-    const ListTemplate& tmpl, uint32_t rows)
+    const ListTemplate& tmpl, uint32_t rows, uint32_t input_cols)
 {
     return tmpl.row_group < ActiveRowGroups(tmpl.plan, rows)
-               ? (uint32_t)tmpl.plan.completion_cols : 0u;
+               ? ActiveColGroups(tmpl, input_cols) : 0u;
 }
 
 // COLLECTIVE over the calling CTA: `tid`/`stride` must cover [0, blockDim) and
@@ -129,8 +151,8 @@ __host__ __device__ inline uint32_t ListJobsExpected(
 // observes a fully formed list.
 __device__ void InitBatch(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t pc, uint32_t rows,
-    int32_t epoch_id, DataBlock* const* slabs, uint32_t n_slabs,
-    uint32_t tid, uint32_t stride, GraphBatchStats* stats);
+    uint32_t input_cols, int32_t epoch_id, DataBlock* const* slabs,
+    uint32_t n_slabs, uint32_t tid, uint32_t stride, GraphBatchStats* stats);
 
 }  // namespace tapid::graph
 

@@ -268,6 +268,20 @@ def run(args) -> dict:
         "total_elapsed_seconds": time.monotonic() - total_started,
         **metrics,
     }
+    # --raw-output is the byte oracle the substrate refactor is gated on. It is
+    # deliberately separate from the numerical comparison above: the tolerance
+    # gate answers "is TAPID still correct", the raw file answers "did the
+    # scheduler rewrite change a single bit". Writing it never changes either.
+    if args.raw_output:
+        args.raw_output.parent.mkdir(parents=True, exist_ok=True)
+        payload = got.numpy().astype("<f4", copy=False).tobytes(order="C")
+        args.raw_output.write_bytes(payload)
+        report["raw_output"] = str(args.raw_output.resolve())
+        report["raw_output_sha256"] = hashlib.sha256(payload).hexdigest()
+        report["raw_output_bytes"] = len(payload)
+        report["raw_output_dtype"] = "<f4"
+        report["raw_output_shape"] = [args.rows, common.HIDDEN]
+
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n",
@@ -291,6 +305,10 @@ def parse_args(argv=None):
     parser.add_argument("--rtol", type=float, default=0.02)
     parser.add_argument("--timeout-ms", type=int, default=300000)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--raw-output", type=Path,
+                        help="write the contiguous little-endian F32 output "
+                             "tensor; the report then carries its sha256, "
+                             "byte count, dtype and shape")
     args = parser.parse_args(argv)
     if args.rows <= 0:
         parser.error("--rows must be positive")

@@ -29,8 +29,8 @@ enum class GraphBuildStatus : uint8_t {
     EdgeCapacityExceeded,
 };
 
-inline constexpr uint16_t kListRoot = 1u << 0u;
-inline constexpr uint16_t kListTerminal = 1u << 1u;
+inline constexpr uint16_t kListRoot = kListRootFlag;
+inline constexpr uint16_t kListTerminal = kListTerminalFlag;
 
 // Fixed-capacity host staging for one Qwen node. BuildNodeGraph constructs a
 // private candidate and publishes it only on success, so a rejected program
@@ -69,10 +69,12 @@ inline bool StageDeclaresItsOwnWidth(
                : stage.params.gemm.tile_k != 0u;
 }
 
-// `cols_static` carries whether the incoming width is a load-time constant.
-// It starts FALSE at a program entry: the entry width is a property of the
-// admitted DataBlock, not of the program, so a SOP that inherits it has no
-// load-time tile plan at all — see GraphBuildStatus::ShapeNotStatic.
+// `cols_static` carries whether the incoming width is a load-time constant. It
+// starts FALSE at a program entry: that width is a property of the admitted
+// DataBlock, not of the program. A stage that inherits it keeps a load-time
+// TOPOLOGY (a column group never creates a list) but its column-group COUNT is
+// only knowable at issue time, so its lists are marked kListColsFromInput and
+// resolved in InitBatch, exactly as row groups are.
 inline GraphBuildStatus ResolveStageExtent(
     const StageDirective& stage, uint32_t rows, uint32_t input_cols,
     KernelExtent* out, bool cols_static = true, bool* cols_static_out = nullptr)
@@ -93,7 +95,6 @@ inline GraphBuildStatus ResolveStageExtent(
     const bool out_static =
         cols_static || StageDeclaresItsOwnWidth(*descriptor, stage);
     if (cols_static_out != nullptr) *cols_static_out = out_static;
-    if (!out_static) return GraphBuildStatus::ShapeNotStatic;
     *out = extent;
     return GraphBuildStatus::Ok;
 }
@@ -150,6 +151,7 @@ inline GraphBuildStatus BuildNodeGraph(
 
     StageTilePlan plans[qwen27b::kMaxStagesPerNode]{};
     uint32_t stage_list_off[qwen27b::kMaxStagesPerNode]{};
+    bool stage_cols_from_input[qwen27b::kMaxStagesPerNode]{};
     uint32_t logical_cols = input_cols;
     uint32_t list_count = 0u;
 
@@ -159,6 +161,7 @@ inline GraphBuildStatus BuildNodeGraph(
         const GraphBuildStatus extent_status = ResolveStageExtent(
             stage, rows, logical_cols, &extent, cols_static, &cols_static);
         if (extent_status != GraphBuildStatus::Ok) return extent_status;
+        stage_cols_from_input[stage_idx] = !cols_static;
         logical_cols = extent.cols;
         const TileStrategy* strategy = HostTileStrategyFor(stage.directive);
         if (strategy == nullptr || strategy->plan == nullptr ||
@@ -181,6 +184,17 @@ inline GraphBuildStatus BuildNodeGraph(
         }
         if (!ValidateStageTopology(*strategy, input, plans[stage_idx]))
             return GraphBuildStatus::InvalidTopology;
+        // An inherited width is resolved at issue time as
+        // ceil(actual_cols / tile_cols), which is only right when tile_cols is
+        // itself independent of the width the template was built at. The two
+        // in-tree shapes qualify: a fixed COL_DIM_PER_BLOCK tile, and a
+        // full-width tile (which always yields exactly one column group).
+        // Anything else has no load-time template and is refused outright.
+        if (stage_cols_from_input[stage_idx] &&
+            plans[stage_idx].tile_cols != (uint16_t)COL_DIM_PER_BLOCK &&
+            plans[stage_idx].tile_cols != (uint16_t)logical_cols) {
+            return GraphBuildStatus::ShapeNotStatic;
+        }
 
         stage_list_off[stage_idx] = list_count;
         const uint32_t next_count =
@@ -199,6 +213,8 @@ inline GraphBuildStatus BuildNodeGraph(
             list.residual_slot = kInvalidSlabSlot;
             list.flags = stage_idx == 0u ? kListRoot : 0u;
             if (stage_idx + 1u == sop.n_stages) list.flags |= kListTerminal;
+            if (stage_cols_from_input[stage_idx])
+                list.flags |= kListColsFromInput;
             list.plan = plans[stage_idx];
             ++list_count;
         }
