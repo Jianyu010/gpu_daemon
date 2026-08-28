@@ -1,0 +1,1333 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TAPID 图驱动编排</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+
+<style>
+  :root {
+    --ground:    #F2F4F8;
+    --surface:   #FFFFFF;
+    --surface-2: #E9ECF3;
+    --ink:       #14171F;
+    --ink-2:     #4E566A;
+    --ink-3:     #7C859B;
+    --rule:      #D3D9E5;
+    --accent:    #3B5BA9;
+    --accent-w:  #E4EAF7;
+    --gone:      #B0402F;
+    --gone-w:    #F7E6E2;
+    --moved:     #1F6F5C;
+    --moved-w:   #DFF0EA;
+    --shadow:    0 1px 2px rgba(20,23,31,.05), 0 8px 24px -12px rgba(20,23,31,.18);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:    #12141A; --surface: #1A1D25; --surface-2: #23272F;
+      --ink: #E6E9F0; --ink-2: #A7AFC0; --ink-3: #7A8396; --rule: #2E333E;
+      --accent: #8AA6E8; --accent-w: #1E2637;
+      --gone: #E08874;   --gone-w: #2E2020;
+      --moved: #6CC5AC;  --moved-w: #172A26;
+      --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px -12px rgba(0,0,0,.6);
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:    #12141A; --surface: #1A1D25; --surface-2: #23272F;
+    --ink: #E6E9F0; --ink-2: #A7AFC0; --ink-3: #7A8396; --rule: #2E333E;
+    --accent: #8AA6E8; --accent-w: #1E2637;
+    --gone: #E08874;   --gone-w: #2E2020;
+    --moved: #6CC5AC;  --moved-w: #172A26;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px -12px rgba(0,0,0,.6);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--ground); color: var(--ink);
+    font-family: "IBM Plex Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    font-size: 16px; line-height: 1.72; margin: 0; padding: 0 24px 96px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  .col  { max-width: 70ch; }
+
+  header.masthead { padding: 72px 0 40px; border-bottom: 1px solid var(--rule); margin-bottom: 20px; }
+  .eyebrow {
+    font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px;
+    letter-spacing: .13em; text-transform: uppercase; color: var(--accent); margin: 0 0 14px;
+  }
+  h1 { font-size: clamp(30px, 4.4vw, 46px); line-height: 1.14; font-weight: 700;
+       letter-spacing: -.018em; margin: 0 0 18px; text-wrap: balance; }
+  .standfirst { font-size: 18px; color: var(--ink-2); margin: 0; max-width: 64ch; }
+
+  nav.toc { margin: 0 0 40px; padding: 22px 0 0; font-size: 14px; }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 22px; counter-reset: t; }
+  nav.toc li { counter-increment: t; }
+  nav.toc a { text-decoration: none; color: var(--ink-2); }
+  nav.toc a:hover { color: var(--accent); }
+  nav.toc li::before { content: "§" counter(t) " "; color: var(--ink-3); font-family: "IBM Plex Mono", monospace; font-size: 12px; }
+
+  h2 { font-size: 25px; font-weight: 600; letter-spacing: -.012em; margin: 76px 0 6px; text-wrap: balance; scroll-margin-top: 20px; }
+  h2 .num { font-family: "IBM Plex Mono", monospace; font-size: 15px; color: var(--accent); font-weight: 500; margin-right: 10px; }
+  h2 + .deck { color: var(--ink-2); margin: 0 0 26px; max-width: 68ch; }
+  h3 { font-size: 17px; font-weight: 600; margin: 38px 0 10px; letter-spacing: -.005em; }
+  p { margin: 0 0 16px; }
+  a { color: var(--accent); }
+  ul.body, ol.body { max-width: 70ch; padding-left: 1.2em; }
+  ul.body li, ol.body li { margin-bottom: 8px; }
+
+  code, .mono { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace; font-size: .88em; }
+  p code, li code, td code, th code, figcaption code {
+    background: var(--surface-2); padding: .1em .34em; border-radius: 3px;
+  }
+  pre {
+    background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+    padding: 18px 20px; overflow-x: auto; margin: 22px 0 28px;
+    font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 13px; line-height: 1.62;
+    box-shadow: var(--shadow);
+  }
+  pre .c { color: var(--ink-3); }
+  pre .k { color: var(--accent); }
+  pre .g { color: var(--moved); }
+
+  .roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 18px; margin: 32px 0 8px; }
+  .role { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+          padding: 22px 22px 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px; }
+  .role-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .role-head h3 { margin: 0; font-size: 18px; }
+  .chip { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10.5px;
+          letter-spacing: .07em; text-transform: uppercase; padding: 2.5px 8px; border-radius: 100px; white-space: nowrap; }
+  .chip.keep  { background: var(--accent-w); color: var(--accent); }
+  .chip.gone  { background: var(--gone-w);   color: var(--gone); }
+  .chip.moved { background: var(--moved-w);  color: var(--moved); }
+  .role ul { margin: 0; padding-left: 1.15em; display: flex; flex-direction: column; gap: 7px; }
+  .role li { line-height: 1.55; }
+  .role .strike { margin-top: auto; padding-top: 14px; border-top: 1px dashed var(--rule);
+                  color: var(--ink-3); font-size: 14px; line-height: 1.5; }
+
+  figure { margin: 34px 0 40px; background: var(--surface); border: 1px solid var(--rule);
+           border-radius: 8px; padding: 26px 26px 18px; box-shadow: var(--shadow); overflow-x: auto; }
+  figure svg { display: block; width: 100%; max-width: 100%; height: auto; color: var(--ink); }
+  figcaption { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--rule);
+               color: var(--ink-2); font-size: 14px; line-height: 1.6; }
+  .legend { display: flex; gap: 20px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); margin-bottom: 18px; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .swatch { width: 13px; height: 13px; border-radius: 3px; border: 1.5px solid; }
+
+  .tablewrap { overflow-x: auto; margin: 26px 0 34px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; min-width: 520px; }
+  caption { text-align: left; color: var(--ink-3); font-size: 13px; padding-bottom: 10px;
+            font-family: "IBM Plex Mono", monospace; letter-spacing: .04em; }
+  th, td { text-align: left; padding: 9px 14px 9px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3);
+       font-weight: 600; border-bottom-color: var(--ink-3); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; font-family: "IBM Plex Mono", monospace; padding-right: 0; }
+  tr:last-child td { border-bottom: none; }
+  .win  { color: var(--moved); font-weight: 600; }
+  .lose { color: var(--gone);  font-weight: 600; }
+
+  .callout { border-left: 3px solid var(--accent); background: var(--accent-w);
+             padding: 18px 22px; border-radius: 0 6px 6px 0; margin: 28px 0; max-width: 74ch; }
+  .callout p:last-child { margin-bottom: 0; }
+  .callout.warn { border-left-color: var(--gone); background: var(--gone-w); }
+  .callout.ok   { border-left-color: var(--moved); background: var(--moved-w); }
+
+  ol.open { padding-left: 0; list-style: none; counter-reset: oi; display: flex; flex-direction: column; gap: 16px; margin: 26px 0 0; max-width: 74ch; }
+  ol.open li { counter-increment: oi; display: grid; grid-template-columns: 30px 1fr; gap: 14px; }
+  ol.open li::before { content: counter(oi); font-family: "IBM Plex Mono", monospace; font-size: 13px;
+    color: var(--accent); font-weight: 500; border: 1px solid var(--rule); border-radius: 5px;
+    width: 30px; height: 30px; display: grid; place-items: center; }
+  ol.open strong { display: block; }
+
+  footer { margin-top: 76px; padding-top: 22px; border-top: 1px solid var(--rule); color: var(--ink-3); font-size: 13.5px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="masthead">
+  <p class="eyebrow">TAPID · 编排层重构设计 · 2026-08-28</p>
+  <h1>图驱动编排</h1>
+  <p class="standfirst">
+    删掉 JobPromoter、ScoreBoardWatcher 和四种队列，改由一张 load 期构建的依赖图驱动。
+    这份文档给出图的三层生成、组件与图的接口、ScoreBoard 的新职责、work slab 的静态绑定策略，
+    以及设备侧看门狗。
+  </p>
+</header>
+
+<nav class="toc">
+  <ol>
+    <li><a href="#s1">总览</a></li>
+    <li><a href="#s2">三个角色</a></li>
+    <li><a href="#s3">图：编译 → 拓扑 → 初始化</a></li>
+    <li><a href="#s4">Graph API</a></li>
+    <li><a href="#s5">ScoreBoard 与图</a></li>
+    <li><a href="#s6">work slab 静态绑定</a></li>
+    <li><a href="#s7">一个 list 的一生</a></li>
+    <li><a href="#s8">CleanupTail</a></li>
+    <li><a href="#s9">看门狗</a></li>
+    <li><a href="#s10">动态宽度与跨图边界</a></li>
+    <li><a href="#s11">实测支撑</a></li>
+    <li><a href="#s12">落地路径</a></li>
+  </ol>
+</nav>
+
+<!-- ============================ 1 ============================ -->
+<section>
+<h2 id="s1"><span class="num">01</span>总览</h2>
+<p class="deck col">编排从「中心线程发现工作、分发工作」变成「产生事件的线程自己把工作推下去」。</p>
+
+<div class="col">
+<p>
+  今天一个 job 从存在到被执行要经过四跳：JobIssuer stamp 出 128 B 的 <code>Job</code>、落进 WaitList、
+  JobPromoter 扫描并判定依赖、enqueue 进 PromotionQueue、worker CAS 出队。之后只剩一跳：
+  worker 从 ready frontier 取一个 list，<code>atomicAdd</code> 认领一个 tile，从图里推导出 job。
+</p>
+<p>
+  三个中心化的<strong>轮询</strong>循环消失了，而它们承担的<strong>实际工作</strong>——资源回收、输出发布、
+  活性监视——分别搬到了 worker 的完成尾巴和一个骑在 JobIssuer 上的轻量看门狗。
+</p>
+</div>
+
+<figure>
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--accent-w);border-color:var(--accent)"></span>保留</span>
+    <span><span class="swatch" style="background:var(--gone-w);border-color:var(--gone)"></span>删除</span>
+    <span><span class="swatch" style="background:var(--moved-w);border-color:var(--moved)"></span>工作搬迁到此</span>
+  </div>
+  <svg viewBox="0 0 1040 500" role="img" aria-label="对比图：今天一个 job 要经过 JobIssuer stamp、WaitList、JobPromoter 扫描、PromotionQueue、worker CAS 出队共四跳，另有 ScoreBoardWatcher 轮询；重构后只有 JobIssuer 的 graph init 和 worker 的 frontier pop 加 atomicAdd 一跳，清理工作落在 worker 的 CleanupTail，活性由骑在 JobIssuer 上的看门狗监视。">
+    <defs>
+      <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+      <marker id="ar-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--moved)"/></marker>
+    </defs>
+    <line x1="520" y1="14" x2="520" y2="486" stroke="var(--rule)" stroke-width="1.5"/>
+    <text x="24" y="26" font-size="13" font-weight="600" fill="currentColor">今天 · 四跳</text>
+    <text x="544" y="26" font-size="13" font-weight="600" fill="currentColor">之后 · 一跳</text>
+
+    <g font-size="12.5">
+      <rect x="150" y="52" width="180" height="42" rx="6" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="240" y="78" text-anchor="middle" fill="currentColor" font-weight="600">JobIssuer</text>
+      <rect x="150" y="150" width="180" height="42" rx="6" fill="var(--gone-w)" stroke="var(--gone)" stroke-width="1.5"/>
+      <text x="240" y="170" text-anchor="middle" fill="currentColor">JobQueue + WaitList</text>
+      <text x="240" y="185" text-anchor="middle" fill="var(--ink-3)" font-size="11">22.3 MB HBM</text>
+      <rect x="150" y="248" width="180" height="42" rx="6" fill="var(--gone-w)" stroke="var(--gone)" stroke-width="1.5"/>
+      <text x="240" y="274" text-anchor="middle" fill="currentColor">JobPromoter</text>
+      <rect x="150" y="346" width="180" height="42" rx="6" fill="var(--gone-w)" stroke="var(--gone)" stroke-width="1.5"/>
+      <text x="240" y="372" text-anchor="middle" fill="currentColor">PromotionQueue</text>
+      <rect x="150" y="436" width="180" height="42" rx="6" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="240" y="462" text-anchor="middle" fill="currentColor" font-weight="600">Worker</text>
+      <line x1="240" y1="94"  x2="240" y2="146" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+      <line x1="240" y1="192" x2="240" y2="244" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+      <line x1="240" y1="290" x2="240" y2="342" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+      <line x1="240" y1="388" x2="240" y2="432" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+      <text x="142" y="124" text-anchor="end" fill="var(--ink-2)">stamp 27,000 Job · 3.5 MB</text>
+      <text x="142" y="222" text-anchor="end" fill="var(--ink-2)">扫 1024 槽 · 判依赖</text>
+      <text x="142" y="320" text-anchor="end" fill="var(--ink-2)">enqueue</text>
+      <text x="142" y="414" text-anchor="end" fill="var(--ink-2)">CAS 出队 · 读 128 B</text>
+      <rect x="352" y="248" width="150" height="42" rx="6" fill="var(--gone-w)" stroke="var(--gone)" stroke-width="1.5"/>
+      <text x="427" y="268" text-anchor="middle" fill="currentColor" font-size="12">ScoreBoardWatcher</text>
+      <text x="427" y="283" text-anchor="middle" fill="var(--ink-3)" font-size="11">轮询 15 个 sb</text>
+      <path d="M352,269 L336,269" stroke="var(--gone)" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+    </g>
+
+    <g font-size="12.5">
+      <rect x="668" y="52" width="180" height="42" rx="6" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="758" y="72" text-anchor="middle" fill="currentColor" font-weight="600">JobIssuer</text>
+      <text x="758" y="87" text-anchor="middle" fill="var(--moved)" font-size="11">+ 看门狗扫描</text>
+      <rect x="668" y="150" width="180" height="42" rx="6" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="758" y="170" text-anchor="middle" fill="currentColor" font-weight="600">依赖图 + frontier</text>
+      <text x="758" y="185" text-anchor="middle" fill="var(--ink-3)" font-size="11">模板静态 · 实例在 sb 上</text>
+      <rect x="668" y="248" width="180" height="42" rx="6" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="758" y="274" text-anchor="middle" fill="currentColor" font-weight="600">Worker</text>
+      <rect x="668" y="346" width="180" height="42" rx="6" fill="var(--moved-w)" stroke="var(--moved)" stroke-width="1.5"/>
+      <text x="758" y="366" text-anchor="middle" fill="currentColor">CleanupTail</text>
+      <text x="758" y="381" text-anchor="middle" fill="var(--ink-3)" font-size="11">整 CTA · 256 线程</text>
+      <rect x="668" y="436" width="180" height="42" rx="6" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="758" y="462" text-anchor="middle" fill="currentColor">下一个 pipeline 节点</text>
+      <line x1="758" y1="94"  x2="758" y2="146" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+      <line x1="758" y1="192" x2="758" y2="244" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+      <line x1="758" y1="290" x2="758" y2="342" stroke="var(--moved)" stroke-width="1.4" marker-end="url(#ar-m)"/>
+      <line x1="758" y1="388" x2="758" y2="432" stroke="var(--moved)" stroke-width="1.4" marker-end="url(#ar-m)"/>
+      <text x="660" y="124" text-anchor="end" fill="var(--ink-2)">graph.InitBatch · 只写标量</text>
+      <text x="660" y="222" text-anchor="end" fill="var(--ink-2)">AcquireJob · frontier + atomicAdd</text>
+      <text x="660" y="320" text-anchor="end" fill="var(--ink-2)">RetireJob → SopComplete</text>
+      <text x="660" y="414" text-anchor="end" fill="var(--ink-2)">fence → B_READY</text>
+      <path d="M848,262 C892,262 892,176 852,176" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>
+      <text x="900" y="212" font-size="11.5" fill="var(--ink-2)">推后继</text>
+      <text x="900" y="228" font-size="11.5" fill="var(--ink-2)">work-first</text>
+      <path d="M866,84 L1000,84 L1000,300" fill="none" stroke="var(--moved)" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#ar-m)"/>
+      <text x="1006" y="196" font-size="11.5" fill="var(--moved)" transform="rotate(-90 1006 196)">10 ms 扫全部 sb</text>
+    </g>
+  </svg>
+  <figcaption>
+    四跳变一跳。左侧三个红框整体消失（含它们占的 22.3 MB HBM）；右侧绿色是同一批工作搬迁后的落点。
+    JobIssuer 和 worker 两端都保留，但职责变了。
+  </figcaption>
+</figure>
+</section>
+
+<!-- ============================ 2 ============================ -->
+<section>
+<h2 id="s2"><span class="num">02</span>三个角色</h2>
+<p class="deck col">JobIssuer 变小但不消失；worker 变大；SBW 整体消失。</p>
+
+<div class="roles">
+  <div class="role">
+    <div class="role-head"><h3>JobIssuer</h3><span class="chip keep">role 0 · 保留</span></div>
+    <ul>
+      <li><code>FetchHighestPcReady</code> —— 从 term_in 与 work pool 认领 source 块（Mode T 的跨 scoreboard 仲裁）</li>
+      <li>读 pc 处的 program step → node_kind → SOP</li>
+      <li><code>BindReservedSet</code> —— 一次预留 <code>M</code> 个 slab（<code>M</code> 由 load 期算出，见 §6）</li>
+      <li><strong><code>graph.InitBatch</code></strong> —— 只写标量：<code>n_jobs_expected</code>、清零游标、拷 <code>n_deps</code>、按 <code>slab_slot</code> 填指针、零长 list 递归传播、发布根 list</li>
+      <li><strong>看门狗扫描</strong> —— 10 ms 周期，一次扫完全部 scoreboard（见 §9）</li>
+    </ul>
+    <p class="strike">不再 stamp 27,000 个 <code>Job</code>。每请求写入从 3.5 MB 离散写降到几 KB 标量写。</p>
+  </div>
+
+  <div class="role">
+    <div class="role-head"><h3>Worker</h3><span class="chip keep">role 8+ · 保留</span></div>
+    <ul>
+      <li><code>graph.AcquireJob</code> —— frontier pop（或续用 <code>current_list</code>）+ 探耗尽 + <code>atomicAdd</code> 认领 + 推导</li>
+      <li>执行 WorkerOP body（唯一没变的部分）</li>
+      <li><code>graph.RetireJob</code> —— 完成记账；命中 <code>expected</code> 时解算后继、发布 frontier、work-first 接住 <code>succ[0]</code></li>
+      <li>返回 <code>SopComplete</code> 时跑 <strong>CleanupTail</strong>（整 CTA，256 线程）</li>
+    </ul>
+    <p class="strike">吸收了：promotion、依赖判定、SOP 完成检测、资源回收、输出发布。</p>
+  </div>
+
+  <div class="role">
+    <div class="role-head"><h3>ScoreBoardWatcher</h3><span class="chip gone">role 1 · 删除</span></div>
+    <ul>
+      <li><strong>stage 推进</strong> → 删。依赖图取代，<code>current_stage</code> 没有消费者了</li>
+      <li><strong>完成检测</strong> → worker 的「完成」跃迁已经知道</li>
+      <li><strong>资源回收</strong> → worker CleanupTail</li>
+      <li><strong>输出发布</strong> → worker CleanupTail</li>
+      <li><strong>活性监视</strong> → 看门狗（唯一不冗余的功能，必须替换）</li>
+    </ul>
+    <p class="strike">连同 JobPromoter（role 7）一起，daemon 数 8 → 6，还 2 个 CTA 给 worker（L20 上 80+8 → 82+6）。</p>
+  </div>
+</div>
+</section>
+
+<!-- ============================ 3 ============================ -->
+<section>
+<h2 id="s3"><span class="num">03</span>图：编译 → 拓扑 → 初始化</h2>
+<p class="deck col">
+  三层，边界清晰。最贵的一层（拓扑推导）在 <code>set_program</code> 跑一次；每请求那一层只写标量。
+</p>
+
+<figure>
+  <svg viewBox="0 0 1000 420" role="img" aria-label="图生成的三层：T1 编译期由 REGISTER_SOP 产出 constexpr 的 SOP 表；T2 在 set_program 时把 SOP 表和 130 步展开程序合成 ListTemplate 数组，同时跑 slab 活性分析定出 slab_slot 和 M；T3 在每个 batch 由 JobIssuer 写 n_jobs_expected、清零游标、填指针并传播零长 list。">
+    <defs>
+      <marker id="ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    </defs>
+    <g font-size="12.5">
+      <!-- T1 -->
+      <rect x="20" y="30" width="960" height="104" rx="9" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.3"/>
+      <text x="40" y="56" font-family="IBM Plex Mono, monospace" font-size="12" fill="var(--accent)" font-weight="500">T1 · 编译期</text>
+      <text x="40" y="76" font-size="13" font-weight="600" fill="currentColor">一个 node kind 的形状</text>
+      <text x="40" y="96" font-size="11.5" fill="var(--ink-2)">输入 &nbsp;REGISTER_SOP 宏</text>
+      <text x="40" y="114" font-size="11.5" fill="var(--ink-2)">输出 &nbsp;constexpr SOP{ n_stages, stage[k].{func, dep, directive, params, dtype, weight_roles} }</text>
+      <rect x="740" y="52" width="216" height="62" rx="6" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.3"/>
+      <text x="848" y="76" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">在二进制里</text>
+      <text x="848" y="96" text-anchor="middle" font-size="11.5" fill="var(--ink-3)">与 batch、pipeline 均无关</text>
+
+      <line x1="500" y1="134" x2="500" y2="156" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar4)"/>
+
+      <!-- T2 -->
+      <rect x="20" y="160" width="960" height="122" rx="9" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.6"/>
+      <text x="40" y="186" font-family="IBM Plex Mono, monospace" font-size="12" fill="var(--accent)" font-weight="500">T2 · load 期 · set_program 时一次</text>
+      <text x="40" y="206" font-size="13" font-weight="600" fill="currentColor">拓扑合成 —— 唯一昂贵的一层</text>
+      <text x="40" y="226" font-size="11.5" fill="var(--ink-2)">输入 &nbsp;SOP 注册表 + 展开后的 130 步 program（node_kind + layer_idx）</text>
+      <text x="40" y="244" font-size="11.5" fill="var(--ink-2)">输出 &nbsp;ListTemplate[]（每个 (node, stage k, row_group r) 一条）+ 扁平 succ_pool[]，边数 T2 精确计数</text>
+      <text x="40" y="262" font-size="11.5" fill="var(--moved)">同时 &nbsp;在 list DAG 上跑 slab 活性分析，定出每 list 的 slab_slot 和该 node 的 M（§6）</text>
+      <rect x="740" y="188" width="216" height="72" rx="6" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.3"/>
+      <text x="848" y="210" text-anchor="middle" font-size="11.5" fill="currentColor" font-weight="600">4864 条 · 78–156 KB</text>
+      <text x="848" y="230" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">全设备一份，只读</text>
+      <text x="848" y="248" text-anchor="middle" font-size="11.5" fill="var(--ink-3)">set_program 之后不变</text>
+
+      <line x1="500" y1="282" x2="500" y2="304" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar4)"/>
+
+      <!-- T3 -->
+      <rect x="20" y="308" width="960" height="98" rx="9" fill="var(--moved-w)" stroke="var(--moved)" stroke-width="1.6"/>
+      <text x="40" y="334" font-family="IBM Plex Mono, monospace" font-size="12" fill="var(--moved)" font-weight="500">T3 · 每 batch · JobIssuer</text>
+      <text x="40" y="354" font-size="13" font-weight="600" fill="currentColor">graph.InitBatch —— 只写标量</text>
+      <text x="40" y="374" font-size="11.5" fill="var(--ink-2)">输入 &nbsp;rows（token 数）+ 本次 ReservedSet 的 M 个 slab 指针</text>
+      <text x="40" y="392" font-size="11.5" fill="var(--ink-2)">输出 &nbsp;n_jobs_expected · next_tile=0 · n_jobs_finished=0 · deps · in/out_slab · wt[]</text>
+      <rect x="740" y="330" width="216" height="56" rx="6" fill="var(--surface)" stroke="var(--moved)" stroke-width="1.3"/>
+      <text x="848" y="352" text-anchor="middle" font-size="11.5" fill="currentColor" font-weight="600">GDN node = 56 list = 3.6 KB</text>
+      <text x="848" y="372" text-anchor="middle" font-size="11.5" fill="var(--ink-3)">连续 memset + 少量 store</text>
+    </g>
+  </svg>
+  <figcaption>
+    三层的成本极不对称：T1 是零，T2 每次 <code>set_program</code> 跑一次，T3 每请求跑但只写标量。
+    今天的 JobIssuer 把 T2 和 T3 混在一起、每请求重做一遍，那正是 3.5 MB 离散写的由来。
+  </figcaption>
+</figure>
+
+<div class="col">
+<h3>T2 怎么连边</h3>
+<p>
+  对每个 node 的每个 stage <code>k</code>、每个 row group <code>r</code>，生成一条 list <code>(node, k, r)</code>。
+  边由 stage <code>k-1</code> 的 <code>dep</code> 决定：
+</p>
+</div>
+
+<div class="tablewrap">
+<table>
+  <caption>StageDependency → 图的边形状</caption>
+  <thead><tr><th>dep</th><th>边</th><th class="num">n_deps</th><th>M ≤ 128 时（row_groups = 1）</th></tr></thead>
+  <tbody>
+    <tr><td><code>TileLocal</code></td><td><code>(k-1, r) → (k, r)</code></td><td class="num">1</td><td>1:1</td></tr>
+    <tr><td><code>RowStripe</code></td><td><code>(k-1, r) → (k, r)</code></td><td class="num">1</td><td>1:1 —— 与 FullBarrier <strong>等价</strong></td></tr>
+    <tr><td><code>CrossStripe</code></td><td><code>(k-1, r) → (k, r)</code></td><td class="num">1</td><td>同上，也退化</td></tr>
+    <tr><td><code>FullBarrier</code></td><td><code>(k-1, *) → (k, *)</code> 全连接</td><td class="num">row_groups</td><td>1:1</td></tr>
+    <tr><td><em>（未来）</em> K-slice</td><td><code>(k-1, slice s) → (k, slice s)</code></td><td class="num">1</td><td>唯一能在 M ≤ 128 下产生重叠的形状</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="callout col">
+  <p>
+    <strong>这张表解释了 P0 为什么是零。</strong><code>PlanRect2D</code> 里
+    <code>row_groups = ceil(rows/128)</code>，prefill 下 <code>M ≤ 128</code> 就意味着 <code>row_groups == 1</code>，
+    于是 <code>RowStripe</code> 的判据 <code>stage_row_finished[0] &gt;= stage_tile_cols</code> 逐字等于「上一 stage 全部完成」。
+    把 <code>FullBarrier</code> 改成 <code>RowStripe</code> 是构造性的 no-op。
+  </p>
+  <p>
+    图化之后这四种 dep 只是<strong>连边规则</strong>，不再是运行时判据；而新增 K-slice 形状<strong>不需要改 ABI</strong>，
+    只是 T2 多一种连边方式。
+  </p>
+</div>
+</section>
+
+<!-- ============================ 4 ============================ -->
+<section>
+<h2 id="s4"><span class="num">04</span>Graph API</h2>
+<p class="deck col">三个热路径调用 + 一个健康采样。比直觉上的五个少，是因为有两处必须合并。</p>
+
+<pre><span class="c">// 图本身是静态模板 + 一组作用在 ScoreBoard 实例上的方法。</span>
+<span class="k">struct</span> Graph {
+    <span class="c">// ---- JobIssuer：每 batch 一次 ----</span>
+    __device__ <span class="k">bool</span>   InitBatch(ScoreBoard* sb, <span class="k">const</span> ProgramStep&amp; step,
+                              uint32_t rows, <span class="k">const</span> ReservedSet&amp; rs);
+
+    <span class="c">// ---- Worker：热路径 ----</span>
+    __device__ <span class="k">bool</span>   AcquireJob(ScoreBoard* sb, WorkerCtx&amp; w, Job* out);
+    __device__ Retire RetireJob (ScoreBoard* sb, WorkerCtx&amp; w, <span class="k">const</span> Job&amp; j);
+
+    <span class="c">// ---- 看门狗：10 ms 周期 ----</span>
+    __device__ <span class="k">void</span>   SampleHealth(ScoreBoard* sb, DeviceHealth* out);
+};
+
+<span class="k">enum class</span> Retire { Continue, SopComplete };
+<span class="k">struct</span> WorkerCtx { DependencyList* current_list; };   <span class="c">// 只有这一个字段</span></pre>
+
+<div class="col">
+<h3>为什么是三个，不是五个</h3>
+<ul class="body">
+  <li>
+    <strong><code>fetch_frontier</code> 与 <code>fetch_one_job</code> 必须合并。</strong>
+    分开的话，两次调用之间 list 可能被别人抽干，worker 拿到一个空 list 还要自己 loop 回去。
+    合并之后 graph 内部完成「pop → 探耗尽 → 认领 → 推导」。而且 <code>w.current_list</code> 让连续认领同一个
+    list 时<strong>根本不碰 frontier</strong> —— drain 期间零 frontier 访问。
+  </li>
+  <li>
+    <strong><code>update_node</code> 与 <code>update_dep</code> 必须合并。</strong>
+    「完成」跃迁和后继解算是同一个 <code>fetch_add</code> 判定的两半。拆成两个调用就给了第二个被跳过或重入的机会，
+    exactly-once 语义随即失效。
+  </li>
+  <li>
+    <strong>没有独立的「检查依赖」调用。</strong>
+    依赖判定在 <code>RetireJob</code> 里一次性发生（<code>fetch_sub(deps)</code>）。
+    frontier 上的 list 按定义已解锁，所以 <code>AcquireJob</code> 取到的 job 一定可执行。
+  </li>
+</ul>
+</div>
+
+<h3 class="col">worker 主循环</h3>
+<pre>WorkerCtx w{};
+Job j;
+<span class="k">for</span> (;;) {
+    <span class="k">if</span> (!graph.AcquireJob(sb, w, &amp;j)) {
+        <span class="k">if</span> (mode == Mode::T) sb = NextScoreBoard();   <span class="c">// Mode L 盯住本 sb</span>
+        backoff.sleep();                              <span class="c">// 关键路径不经过这里</span>
+        <span class="k">continue</span>;
+    }
+    Execute(j);                                       <span class="c">// 现有 WorkerDispatch，未改</span>
+    <span class="k">if</span> (graph.RetireJob(sb, w, j) == Retire::SopComplete)
+        CleanupTail(sb, t);                           <span class="c">// 整 CTA，见 §8</span>
+    <span class="c">// RetireJob 已把 w.current_list 设成 succ[0] —— work-first，不回轮询</span>
+}</pre>
+
+<h3 class="col"><code>AcquireJob</code> 内部</h3>
+<pre>DependencyList* L = w.current_list;
+<span class="k">if</span> (!L || Load(L-&gt;next_tile) &gt;= L-&gt;n_jobs_expected) {   <span class="c">// 普通 load，比原子便宜 30x</span>
+    L = FrontierPop(sb, mode);                          <span class="c"><span class="g">0.26 ns</span></span>
+    <span class="k">if</span> (!L) <span class="k">return false</span>;                                <span class="c">// 本 sb 当前无活</span>
+    w.current_list = L;
+}
+uint32_t t = atomicAdd(&amp;L-&gt;next_tile, 1u);              <span class="c"><span class="g">0.60 ns @ 88 CTA</span></span>
+<span class="k">if</span> (t &gt;= L-&gt;n_jobs_expected) {                          <span class="c">// 耗尽跃迁：恰好一个 worker 命中</span>
+    FrontierRetire(sb, L);
+    w.current_list = <span class="k">nullptr</span>;
+    <span class="k">return false</span>;
+}
+DeriveJob(*L, tmpl[L-&gt;tmpl_id], t, out);                 <span class="c"><span class="g">0.55 ns，无整数除法</span></span>
+<span class="k">return true</span>;</pre>
+
+<h3 class="col"><code>RetireJob</code> 内部</h3>
+<pre>uint32_t prev = L-&gt;n_jobs_finished.fetch_add(1u, release);
+<span class="k">if</span> (prev + 1u != L-&gt;n_jobs_expected) <span class="k">return</span> Retire::Continue;
+
+<span class="c">// 「完成」跃迁 —— 恰好一个 CTA 命中</span>
+<span class="k">const</span> ListTemplate&amp; T = tmpl[L-&gt;tmpl_id];
+<span class="k">for</span> (uint32_t e = T.succ_off; e &lt; T.succ_off + T.n_succ; e++) {   <span class="c">// CSR，无 MAX_SUCC</span>
+    DependencyList* S = &amp;sb-&gt;lists[succ_pool[e]];
+    ResolveListHeader(S);                                <span class="c">// weights / slab，per-list 一次</span>
+    <span class="k">if</span> (S-&gt;deps.fetch_sub(1u, acq_rel) == 1u)
+        FrontierPush(sb, S);                             <span class="c">// 解锁跃迁</span>
+}
+w.current_list = FirstSucc(L);                           <span class="c">// work-first；无后继时为 nullptr</span>
+<span class="k">return</span> IsSopTerminal(L) ? Retire::SopComplete : Retire::Continue;</pre>
+
+<div class="callout col">
+  <p>
+    <strong>后继全部 push，自己也接住 <code>succ[0]</code>。</strong>不需要 skip-first 特判 ——
+    <code>next_tile</code> 游标本身就是仲裁者，本地接住和别人来偷不会冲突。
+  </p>
+</div>
+</section>
+
+<!-- ============================ 5 ============================ -->
+<section>
+<h2 id="s5"><span class="num">05</span>ScoreBoard 与图</h2>
+<p class="deck col">
+  ScoreBoard 保留，而且是必需的。图是<strong>静态模板</strong>，ScoreBoard 是<strong>这一次执行的实例容器</strong>。
+</p>
+
+<div class="tablewrap">
+<table>
+  <caption>静态 / 实例 的划分</caption>
+  <thead><tr><th>结构</th><th>作用域</th><th>规模</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><code>SOP[node_kind]</code></td><td>编译期常量</td><td class="num">—</td><td>在二进制里</td></tr>
+    <tr><td><code>ListTemplate[]</code></td><td>全设备一份，只读</td><td class="num">78–156 KB</td><td>拓扑 + <code>slab_slot</code>，<code>set_program</code> 后不变</td></tr>
+    <tr><td><code>DependencyList[]</code></td><td><strong>每 scoreboard</strong></td><td class="num">3.6 KB</td><td>本 node 的 stage × row_group（GDN = 7 × 8 = 56）</td></tr>
+    <tr><td><code>Frontier</code> 位图</td><td><strong>每 scoreboard</strong></td><td class="num">320 B</td><td>一位一条 list；这正是 Mode L 的作用域</td></tr>
+    <tr><td><code>ReservedSet</code></td><td><strong>每 scoreboard</strong></td><td class="num">—</td><td>work slab group，§6 的绑定目标</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="col">
+<h3>ScoreBoard 保留什么</h3>
+<ul class="body">
+  <li><code>in_use</code> / <code>epoch_id</code> —— 批次归属与 ABA 防护</li>
+  <li><code>ReservedSet</code> —— 本次预留的 <code>M</code> 个 slab</li>
+  <li><code>DependencyList lists[MAX_LISTS_PER_NODE]</code> —— 本 node 的运行时实例</li>
+  <li><code>Frontier frontier</code> —— 就绪 list 环</li>
+  <li><code>input</code> / <code>output</code> / <code>input_blocks[]</code> / <code>recv_blocks[]</code> / <code>recv_refs[]</code> —— 不变</li>
+  <li><code>n_jobs_finished</code> / <code>n_jobs_expected</code> —— batch 级，供 CleanupTail 触发与看门狗采样</li>
+</ul>
+
+<h3>ScoreBoard 删掉什么</h3>
+<ul class="body">
+  <li><code>waiting_list</code> —— 1024 槽 × 136 B ≈ <strong>139 KB</strong>，× 15 = 2.1 MB</li>
+  <li><code>stage_jobs_expected/finished[16]</code>、<code>stage_row_finished[16][64]</code>、<code>stage_col_finished[16][256]</code>、<code>stage_tile_done[16][64]</code></li>
+  <li><code>current_stage</code> / <code>stage_tile_rows/cols</code> / <code>stage_snapshot[16]</code></li>
+  <li><code>worker_base_ind</code>（连同 <code>WorkerQueueTarget</code>）</li>
+</ul>
+</div>
+
+<h3>容量常量从模型 + SOP 推导</h3>
+<p>
+  二进制本来就是按模型编译的（<code>QWEN27B_SOP_SRCS</code> 通配符把该模型的 SOP 链进
+  <code>libtapid_py.so</code>），所以这些常量的归属是<strong>模型契约头</strong>，不是一组兼容所有模型的默认值。
+</p>
+
+<h4><code>MAX_SUCC</code> 不该存在 —— 换 CSR 边池</h4>
+<p>
+  固定大小的 <code>succ[MAX_SUCC]</code> 两头都错：常见情形 fan-out 是 1（浪费余下的格子），
+  而 MoE 的 router fan-out 是 <code>MAX_EXPERTS_PER_LAYER</code>（放不下）。
+</p>
+<pre><span class="k">struct</span> ListTemplate {
+    uint16_t tmpl_id, row_group;
+    uint16_t n_deps;
+    uint16_t n_succ;
+    uint32_t succ_off;          <span class="c">// 进 succ_pool 的偏移</span>
+    uint16_t slab_slot;
+};
+uint16_t succ_pool[];           <span class="c">// 全设备一份，T2 精确计数后分配</span></pre>
+<p>T2 遍历一遍就知道确切边数，不需要上界。边数的来源：</p>
+
+<div class="tablewrap">
+<table>
+  <caption>stage 的 dep → 该 stage 贡献的边数</caption>
+  <thead><tr><th>dep</th><th>边数</th></tr></thead>
+  <tbody>
+    <tr><td><code>TileLocal</code> / <code>RowStripe</code> / <code>CrossStripe</code></td><td><code>row_groups</code>（1:1）</td></tr>
+    <tr><td><code>FullBarrier</code></td><td><code>row_groups²</code>（全连接）</td></tr>
+    <tr><td>MoE router</td><td><code>n_experts</code></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h4><code>MAX_LISTS_PER_NODE</code> 放模型契约头</h4>
+<pre><span class="c">// include/models/qwen27b_contract.cuh</span>
+<span class="k">namespace</span> qwen27b {
+
+<span class="c">// 行组数是部署常量，不是模型常量</span>
+<span class="k">inline constexpr</span> uint32_t kMaxRowGroups = N_ROWS_BUFFER / ROW_DIM_PER_BLOCK;   <span class="c">// 1024/128 = 8</span>
+
+<span class="c">// 本模型最长的 SOP —— GDN</span>
+<span class="k">inline constexpr</span> uint32_t kMaxStagesPerNode = 7;
+
+<span class="k">inline constexpr</span> uint32_t kMaxListsPerNode = kMaxStagesPerNode * kMaxRowGroups;  <span class="c">// 56</span>
+<span class="k">inline constexpr</span> uint32_t kMaxEdgesPerNode = 272;   <span class="c">// GDN: 8+64+64+64+64+8</span>
+}</pre>
+
+<div class="tablewrap">
+<table>
+  <caption>Qwen3.6-27B 的实际数（row_groups = 8）</caption>
+  <thead><tr><th>node</th><th class="num">stage</th><th class="num">list</th><th class="num">边</th><th>dep 序列</th></tr></thead>
+  <tbody>
+    <tr><td>GDN</td><td class="num">7</td><td class="num win">56</td><td class="num win">272</td><td>RowStripe, FullBarrier ×4, RowStripe</td></tr>
+    <tr><td>FA</td><td class="num">5</td><td class="num">40</td><td class="num">144</td><td>RowStripe, FullBarrier ×2, RowStripe</td></tr>
+    <tr><td>MLP</td><td class="num">3</td><td class="num">24</td><td class="num">16</td><td>RowStripe ×2</td></tr>
+  </tbody>
+</table>
+</div>
+<p>
+  取 max ⇒ <code>kMaxListsPerNode = 56</code>，arena <strong>3.6 KB/scoreboard</strong>，×4 = 14 KB；
+  <code>succ_pool</code> 272 × 2 B = <strong>544 B</strong>。M ≤ 128 时实际只用其中 6 条边。
+</p>
+
+<h4>三层校验，不留手填的机会</h4>
+<pre><span class="c">// ① 编译期：每个 SOP 自检 —— 加一个 stage 就编译不过</span>
+<span class="k">static_assert</span>(GDN_SOP.n_stages &lt;= qwen27b::kMaxStagesPerNode,
+              <span class="c">"GDN SOP outgrew kMaxStagesPerNode"</span>);
+
+<span class="c">// ② T2 图构建：用真实 tile plan 校验 —— load 时炸，不是运行时静默</span>
+TAPID_CHECK(plan.completion_rows &lt;= kMaxRowGroups);
+TAPID_CHECK(node_list_count      &lt;= kMaxListsPerNode);
+TAPID_CHECK(edge_count           &lt;= kMaxEdgesPerNode);</pre>
+<p>
+  ① 需要把 <code>MakeGdnSop</code> / <code>MakeFaSop</code> / <code>MakeMlpSop</code> 改成 <code>constexpr</code> ——
+  它们是纯 POD 计算（<code>GemmParamsFor</code>、<code>EncodeParams</code>、<code>PackDenseWeightRoles</code> 都是纯函数），
+  机械改动，但不是零工作量。
+</p>
+<p>
+  ② 是<strong>必需的</strong>：<code>kMaxRowGroups</code> 依赖「没有任何 tile 策略用
+  <code>tile_rows &lt; ROW_DIM_PER_BLOCK</code>」这个不变量，而 tile 策略是 <code>__device__</code> 函数、
+  到 T2 才求值。<code>SequenceScanPlan</code> 用 <code>tile_rows = input.rows</code>（一个行组），比 128 大、安全 ——
+  但这一点必须被断言，不能被假设。
+</p>
+
+<h4>泛化之后</h4>
+<p>
+  SOP 变成「半个模型」时 <code>kMaxStagesPerNode</code> 从 7 跳到约 320：
+  <code>kMaxListsPerNode = 2560</code>（arena 164 KB/sb × 4 = 656 KB），
+  <code>succ_pool ≈ 20k</code> 条边 = 40 KB。仍然是编译期从模型推出来的数，仍然被同样三层校验守着。
+</p>
+
+<h3>Frontier 是位图，不是环</h3>
+<p>
+  就绪 list 的数量没有理由有上限：一个 stage 边界上所有独立 list 同时解锁 ——
+  GDN 的 Q/K/V 加三个 scaler 就是 6 条，MoE 一次可以是 256 条。给它定一个容量是在给一个
+  不该有上限的东西加锁。位图让容量问题<strong>结构性消失</strong>：
+</p>
+<pre><span class="c">// per scoreboard，一位一条 list</span>
+cuda::atomic&lt;uint32_t&gt; ready[(MAX_LISTS_PER_NODE + 31) / 32];
+cuda::atomic&lt;uint32_t&gt; summary[(N_WORDS + 31) / 32];   <span class="c">// 两级，pop = 3 次 load</span></pre>
+<ul class="body">
+  <li><strong>push 是 <code>fetch_or</code>，幂等</strong> —— 重复发布无害，删掉一整类双重推送的 bug</li>
+  <li><strong>pop 是纯读</strong> + <code>__ffs</code>，<strong>不清位</strong>。位的含义是「已解锁且未耗尽」，
+      多个 worker 命中同一位是<em>期望行为</em> —— 它们一起 drain 同一条 list，游标负责仲裁</li>
+  <li>清位只发生在「耗尽」跃迁，一次 <code>fetch_and</code></li>
+  <li>要把 worker 摊开到不同 list，让 worker <code>w</code> 从 <code>word[(w + tick) % N_WORDS]</code> 起扫</li>
+</ul>
+<p>
+  2560 条 list = 80 个 word = 320 B。这就是 #136 给 WaitList 做的 occupancy bitmap
+  （1024 槽 → 128 B），树里有先例。
+</p>
+
+<h3>并发 batch 数降到 4</h3>
+<p>
+  已有证据：admission depth 2 就已吃满设备，batch=15 吞吐 −8.2% / −12.1%、整波墙钟 +8.9% / +13.8%。
+  <strong>重构之后这个结论只会更强</strong> —— 今天 UCC 15/89，单 batch 填不满机器才想靠多 batch 补；
+  UCC 抬上去之后单 batch 就填满了，需要的并发数下降。
+</p>
+<div class="tablewrap">
+<table>
+  <caption>N_TOKEN_BUFFER 15 → 4 的内存账（L20 每卡 44.4 GiB，模型半边 22.68 GiB）</caption>
+  <thead><tr><th>结构</th><th class="num">15</th><th class="num">4</th><th class="num">省</th></tr></thead>
+  <tbody>
+    <tr><td>term_in + term_out（68 MiB/块）</td><td class="num">1.99 GiB</td><td class="num">544 MiB</td><td class="num win">~1.46 GiB</td></tr>
+    <tr><td>ScoreBoard list arena（泛化后 164 KB/sb）</td><td class="num">2.5 MB</td><td class="num">656 KB</td><td class="num">1.8 MB</td></tr>
+  </tbody>
+</table>
+</div>
+<p>
+  省下的 1.5 GiB 覆盖泛化后变大的 list arena 绰绰有余。
+  <strong>但这个数必须在 promotion 瓶颈解决之后重测</strong> —— 现有证据是在一台 UCC 15 的机器上量的。
+  先按 4 落，<code>N_TOKEN_BUFFER</code> 保持编译期旋钮。
+</p>
+
+<div class="callout ok col">
+  <p>
+    <strong>规模随 SOP 泛化按比例长，且旋钮只有一个。</strong>
+    今天一个 scoreboard 承载一个 pipeline node。SOP 泛化成「半个模型」之后，
+    一个 node = 32 层 × ~10 stage × 8 row group = 2560 list = 164 KB/scoreboard，× 15 = 2.5 MB。
+    仍然远小于删掉的 22.3 MB 队列。<code>MAX_LISTS_PER_NODE</code> 就是这个泛化的唯一旋钮。
+  </p>
+</div>
+</section>
+
+<!-- ============================ 6 ============================ -->
+<section>
+<h2 id="s6"><span class="num">06</span>work slab 静态绑定</h2>
+<p class="deck col">
+  写死。绑定在 load 期决定，运行时零决策，释放只在 SOP 边界发生一次。
+</p>
+
+<div class="col">
+<p>
+  今天 slab 的角色在运行中翻转：<code>ClaimReservedSink</code> 选 sink、<code>ClaimScratchFromReserved</code> 选 scratch、
+  <code>MarkReservedRole</code> 改角色、<code>ReleaseScratchToSpare</code> 归还，全部在 SBW 和 JobIssuer 之间来回。
+  泛化之后这套机制会问出一串没有好答案的问题：一个 SOP 内什么时候释放？谁执行？worker 会不会卡在这儿？
+</p>
+<p>
+  <strong>答案是不要在运行时回答它。</strong>图已经在 T2 生成好了，每条 buffer 的活性区间是确定的，
+  分配可以在那时一次算完。
+</p>
+</div>
+
+<figure>
+  <svg viewBox="0 0 980 360" role="img" aria-label="slab 活性分析示意：MLP SOP 的三个 stage 产生四条 buffer，源 x 因残差而横跨全程，RmsNorm 输出和 GateUp 输出的活性区间相邻，interval coloring 把它们分别染到不同的槽，最终 M 等于 4。">
+    <g font-size="12.5">
+      <text x="20" y="26" font-size="12" font-family="IBM Plex Mono, monospace" fill="var(--accent)">LOAD 期 · 在 list DAG 上做区间染色</text>
+
+      <!-- stage axis -->
+      <text x="20" y="60" font-size="11.5" fill="var(--ink-3)">stage</text>
+      <text x="200" y="60" text-anchor="middle" font-size="12" fill="currentColor" font-weight="600">L0 RmsNorm</text>
+      <text x="420" y="60" text-anchor="middle" font-size="12" fill="currentColor" font-weight="600">L1 GateUpSwiGLU</text>
+      <text x="640" y="60" text-anchor="middle" font-size="12" fill="currentColor" font-weight="600">L2 DownAccum</text>
+      <line x1="110" y1="72" x2="750" y2="72" stroke="var(--rule)" stroke-width="1.2"/>
+      <line x1="310" y1="66" x2="310" y2="300" stroke="var(--rule)" stroke-width="1" stroke-dasharray="3 4"/>
+      <line x1="530" y1="66" x2="530" y2="300" stroke="var(--rule)" stroke-width="1" stroke-dasharray="3 4"/>
+
+      <!-- live ranges -->
+      <text x="20" y="106" font-size="11.5" fill="var(--ink-2)">x（SOP 源）</text>
+      <rect x="110" y="92" width="640" height="20" rx="4" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.3"/>
+      <text x="430" y="106" text-anchor="middle" font-size="11" fill="var(--accent)">残差要到 L2 才被消费 —— 横跨全程</text>
+
+      <text x="20" y="142" font-size="11.5" fill="var(--ink-2)">RmsNorm 输出</text>
+      <rect x="110" y="128" width="310" height="20" rx="4" fill="var(--moved-w)" stroke="var(--moved)" stroke-width="1.3"/>
+      <text x="265" y="142" text-anchor="middle" font-size="11" fill="var(--moved)">L0 产出 → L1 消费</text>
+
+      <text x="20" y="178" font-size="11.5" fill="var(--ink-2)">GateUp 输出</text>
+      <rect x="310" y="164" width="330" height="20" rx="4" fill="var(--moved-w)" stroke="var(--moved)" stroke-width="1.3"/>
+      <text x="475" y="178" text-anchor="middle" font-size="11" fill="var(--moved)">L1 产出 → L2 消费</text>
+
+      <text x="20" y="214" font-size="11.5" fill="var(--ink-2)">sink</text>
+      <rect x="530" y="200" width="220" height="20" rx="4" fill="var(--gone-w)" stroke="var(--gone)" stroke-width="1.3"/>
+      <text x="640" y="214" text-anchor="middle" font-size="11" fill="var(--gone)">L2 产出 → 下一节点</text>
+
+      <!-- slots -->
+      <line x1="20" y1="240" x2="960" y2="240" stroke="var(--rule)" stroke-width="1.2"/>
+      <text x="20" y="264" font-size="12" font-weight="600" fill="currentColor">slab_slot</text>
+      <text x="130" y="264" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="var(--accent)">0 → x（Source，整个 node 期间持有）</text>
+      <text x="130" y="284" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="var(--moved)">1 → RmsNorm 输出</text>
+      <text x="440" y="284" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="var(--moved)">2 → GateUp 输出</text>
+      <text x="130" y="304" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="var(--gone)">3 → sink（有独立生命周期，不可被 scratch 复用）</text>
+
+      <rect x="700" y="248" width="260" height="62" rx="6" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.2"/>
+      <text x="830" y="272" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">M = 4</text>
+      <text x="830" y="292" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">JobIssuer 一次预留 4 个 slab</text>
+      <text x="830" y="336" text-anchor="middle" font-size="11.5" fill="var(--ink-3)">链式 SOP 的 M 恒为 4，与 stage 数无关</text>
+    </g>
+  </svg>
+  <figcaption>
+    每条 buffer 的活性区间 = [产出它的 list, 最后一个消费它的 list]。在 list DAG 上做一次区间染色即得
+    <code>slab_slot</code> 和 <code>M = MAXLIVE</code>。这就是之前说的「本质是寄存器分配」——
+    它的位置是 <code>set_program</code> 时在 host 上跑一次的 load 期 pass，不是设备侧的运行时决策。
+  </figcaption>
+</figure>
+
+<div class="col">
+<h3>运行时零决策</h3>
+<p>
+  T3 里 JobIssuer 一次预留 <code>M</code> 个 slab，把指针按 <code>slab_slot</code> 写进每个 list 头。
+  之后每个 job 的 <code>in</code> / <code>out</code> 完全确定。执行期间：
+</p>
+<ul class="body">
+  <li>没有 <code>ClaimReservedSink</code> / <code>ClaimScratchFromReserved</code></li>
+  <li>没有 <code>MarkReservedRole</code> 角色翻转</li>
+  <li>没有 worker 卡住等 slab —— 它要的 slab 在它拿到 job 之前就已经绑好了</li>
+</ul>
+<p>
+  <strong>释放只在 SOP 边界，一个执行者、一个时刻：</strong><code>CleanupTail</code> 一次性归还整个
+  <code>ReservedSet</code>。「什么时候释放、谁执行」这个问题被压缩成了一次调用。
+</p>
+
+<h3>它顺带解决了 P0 追的那个问题</h3>
+<p>
+  区间染色下，一条 buffer 只在它<strong>最后一个消费者之后</strong>才被复用 ——
+  <strong>分配器本身就是 WAR 检查</strong>。<code>n_pingpong</code> 这个概念消失，
+  <code>scratch[stage % n_pingpong]</code> 的取模回绕消失，为它而设的 <code>FullBarrier</code> 也就没有理由存在了。
+</p>
+</div>
+
+<div class="callout warn col">
+  <p>
+    <strong>诚实的代价，以及它<em>不</em>省什么。</strong>
+    对纯链式 SOP，活性区间两两相邻，染色恒得 <code>M = 4</code>（source + sink + 2 scratch）——
+    和今天的 2-深 ping-pong <strong>完全一样</strong>。静态绑定在链上不省任何 slab。
+  </p>
+  <p>
+    它的价值在两处：<strong>消除运行时决策</strong>（上面那三条），以及<strong>在图不是链的时候仍然正确</strong>
+    —— 残差跨多个 stage、fan-out、MoE、以及泛化后跨层的 SOP。
+    今天靠手写的 <code>n_pingpong</code> 与 <code>dep</code> 两个字段互相配合来保证安全；那种一致性是人维护的，
+    区间染色是构造保证的。
+  </p>
+</div>
+</section>
+
+<!-- ============================ 7 ============================ -->
+<section>
+<h2 id="s7"><span class="num">07</span>一个 list 的一生</h2>
+<p class="deck col">
+  四个原子操作，其中三个是「恰好一次」跃迁 —— 靠 <code>fetch_*</code> 的返回值判定，无锁、无扫描、无重复触发。
+</p>
+
+<figure>
+  <svg viewBox="0 0 980 300" role="img" aria-label="一个 dependency list 的状态机：BLOCKED 经由最后一个前驱的 deps.fetch_sub 等于 1 进入 READY；READY 上的 next_tile.fetch_add 小于 n_jobs_expected 可并发认领 tile；第一个拿到等于 n_jobs_expected 的 worker 把 list 摘出 frontier；最后一个完成的 worker 令 n_jobs_finished 加一等于 expected，解算后继。">
+    <defs>
+      <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+      <marker id="ar2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+    </defs>
+    <g font-size="12.5">
+      <rect x="30" y="118" width="170" height="52" rx="7" fill="var(--surface-2)" stroke="currentColor" stroke-width="1.4"/>
+      <text x="115" y="141" text-anchor="middle" font-weight="600" fill="currentColor">BLOCKED</text>
+      <text x="115" y="158" text-anchor="middle" font-size="11" fill="var(--ink-3)">deps &gt; 0</text>
+      <rect x="268" y="118" width="170" height="52" rx="7" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.6"/>
+      <text x="353" y="141" text-anchor="middle" font-weight="600" fill="currentColor">READY</text>
+      <text x="353" y="158" text-anchor="middle" font-size="11" fill="var(--ink-3)">在 frontier 上</text>
+      <rect x="506" y="118" width="170" height="52" rx="7" fill="var(--surface-2)" stroke="currentColor" stroke-width="1.4"/>
+      <text x="591" y="141" text-anchor="middle" font-weight="600" fill="currentColor">DRAINING</text>
+      <text x="591" y="158" text-anchor="middle" font-size="11" fill="var(--ink-3)">已摘出 frontier</text>
+      <rect x="744" y="118" width="170" height="52" rx="7" fill="var(--moved-w)" stroke="var(--moved)" stroke-width="1.6"/>
+      <text x="829" y="141" text-anchor="middle" font-weight="600" fill="currentColor">DONE</text>
+      <text x="829" y="158" text-anchor="middle" font-size="11" fill="var(--ink-3)">后继已解算</text>
+
+      <line x1="200" y1="144" x2="264" y2="144" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar2)"/>
+      <line x1="438" y1="144" x2="502" y2="144" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar2)"/>
+      <line x1="676" y1="144" x2="740" y2="144" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar2)"/>
+
+      <text x="232" y="106" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" fill="currentColor">fetch_sub(deps)==1</text>
+      <text x="232" y="196" text-anchor="middle" font-size="11" fill="var(--ink-3)">最后一个前驱的完成者</text>
+      <text x="470" y="106" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" fill="currentColor">fetch_add(tile)==expected</text>
+      <text x="470" y="196" text-anchor="middle" font-size="11" fill="var(--ink-3)">第一个扑空的 worker</text>
+      <text x="708" y="106" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" fill="currentColor">fetch_add(done)+1==expected</text>
+      <text x="708" y="196" text-anchor="middle" font-size="11" fill="var(--ink-3)">最后一个完成的 worker</text>
+
+      <path d="M300,116 C300,58 406,58 406,116" fill="none" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ar2a)"/>
+      <text x="353" y="48" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--accent)">fetch_add(tile) &lt; expected</text>
+      <text x="353" y="32" text-anchor="middle" font-size="11" fill="var(--accent)">认领一个 tile —— 唯一可并发、非「恰好一次」的那个</text>
+
+      <text x="30" y="248" font-size="12" fill="var(--ink-2)">三条横向跃迁各由恰好一个 CTA 触发：<tspan font-family="IBM Plex Mono, monospace">fetch_*</tspan> 的返回值就是仲裁器，不需要锁，也不需要有人轮询去发现它们发生了。</text>
+      <text x="30" y="270" font-size="12" fill="var(--ink-2)">头上那条自环是唯一允许多个 CTA 同时命中的操作 —— 88 个 CTA 打同一个游标实测 0.60 ns / 次。</text>
+    </g>
+  </svg>
+  <figcaption>
+    DRAINING 和 DONE 是两个独立跃迁：认领用尽（游标到顶）早于全部完成（计数器到顶），中间是仍在执行的 tile。
+  </figcaption>
+</figure>
+
+<div class="callout warn col">
+  <p>
+    <strong>init 契约，违反任何一条都是死锁。</strong>
+  </p>
+  <ol class="body" style="margin-bottom:0">
+    <li><strong>每条 list 的 <code>n_jobs_expected</code> 必须在它自己的 <code>deps</code> 归零之前发布。</strong>（比「init 时全部发布完毕」严格更弱，但仍然充分 —— 正是这一格放松让 MoE 的动态宽度成立，见 §10。）</li>
+    <li><code>n_jobs_expected == 0</code> 的 list 在 init 时直接判定为已完成，并<strong>递归传播</strong>到后继。
+        这是静态拓扑适配动态 batch 形状的机制本身，不是异常处理 ——
+        <code>row_group &ge; ceil(rows/128)</code> 的 list 全走这条路，MoE 未选中的专家也是。</li>
+    <li>语义性 barrier（GDN 的顺序 scan、FA 的 causal K/V）在图里表达为 <code>n_deps</code>，不做特殊处理。</li>
+  </ol>
+</div>
+</section>
+
+<!-- ============================ 8 ============================ -->
+<section>
+<h2 id="s8"><span class="num">08</span>CleanupTail</h2>
+<p class="deck col">
+  SBW 的清理今天由一个 CTA 顺序执行，顺序天然成立。搬到 worker 之后，同样的顺序必须被钉成显式不变量。
+</p>
+
+<figure>
+  <svg viewBox="0 0 700 430" role="img" aria-label="CleanupTail 的七步固定顺序：本地释放、park 与绑定 source、threadfence、本地 sink 置 B_READY、threadfence_system、远端 sink 置 B_READY、最后清除 window in-flight 标志。两个 fence 画成横贯的屏障条。">
+    <g font-size="12.5">
+      <text x="14" y="20" font-size="12" fill="var(--ink-3)" font-family="IBM Plex Mono, monospace">ORDERING RULE · issue #41 / #34</text>
+      <rect x="14" y="36" width="672" height="44" rx="6" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.2"/>
+      <text x="32" y="56" font-weight="600" fill="currentColor">1 · 本地释放</text>
+      <text x="32" y="72" font-size="11.5" fill="var(--ink-2)">整个 ReservedSet 归还 · recv → ring（归还 credit）· terminal → cleaned · 输入 buffer 清零</text>
+      <rect x="14" y="90" width="672" height="44" rx="6" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.2"/>
+      <text x="32" y="110" font-weight="600" fill="currentColor">2 · park 与绑定</text>
+      <text x="32" y="126" font-size="11.5" fill="var(--ink-2)">输出块标记 ReservedRole::Source，ScoreBoardParkBound，为下一节点做好被认领的准备</text>
+      <rect x="14" y="144" width="672" height="28" rx="4" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="6 3"/>
+      <text x="350" y="163" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="12" fill="var(--accent)" font-weight="500">3 · __threadfence()</text>
+      <rect x="14" y="182" width="672" height="44" rx="6" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.2"/>
+      <text x="32" y="202" font-weight="600" fill="currentColor">4 · 本地 sink 置 B_READY</text>
+      <text x="32" y="218" font-size="11.5" fill="var(--ink-2)">本设备上的后继节点从这一刻起可以认领它</text>
+      <rect x="14" y="236" width="672" height="28" rx="4" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="6 3"/>
+      <text x="350" y="255" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="12" fill="var(--accent)" font-weight="500">5 · __threadfence_system()</text>
+      <rect x="14" y="274" width="672" height="44" rx="6" fill="var(--moved-w)" stroke="var(--moved)" stroke-width="1.4"/>
+      <text x="32" y="294" font-weight="600" fill="currentColor">6 · 远端 sink 置 B_READY</text>
+      <text x="32" y="310" font-size="11.5" fill="var(--ink-2)">PP 跨卡边界。必须是所有本地释放 / park / reset 之后的最后一次发布</text>
+      <rect x="14" y="328" width="672" height="44" rx="6" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.2"/>
+      <text x="32" y="348" font-weight="600" fill="currentColor">7 · 清除 window in-flight</text>
+      <text x="32" y="364" font-size="11.5" fill="var(--ink-2)">combine 窗口的握手标志，在一切之后才落</text>
+      <text x="14" y="400" font-size="12" fill="var(--gone)" font-weight="600">禁止：把这七步拆给多个 worker 并行执行。</text>
+      <text x="14" y="418" font-size="12" fill="var(--ink-2)">「完成」跃迁由 thread 0 判定，经 __shared__ 广播给整个 CTA，然后 256 个线程一起跑（第 1 步含 68 MiB 的 buffer 清零）。</text>
+    </g>
+  </svg>
+  <figcaption>
+    七步的相对顺序是正确性约束，不是风格。今天靠「一个 CTA 顺序执行」免费获得；
+    搬到 worker 之后要显式维护，尤其是第 5 步和第 6 步的关系。
+  </figcaption>
+</figure>
+
+<div class="callout warn col">
+  <p>
+    <strong>这不是 thread-0 的尾巴。</strong>第 1 步里的 <code>BufferCleaner</code> 要用全部 256 个线程清零一个
+    68 MiB 的 buffer。所以形状必须是：thread 0 判跃迁 → 写 <code>__shared__</code> → <code>__syncthreads()</code> →
+    整个 CTA 跑清理。挂成 <code>MarkJobFinished</code> 那样的 <code>if (linear_id == 0)</code> 尾巴会踩上
+    #136 同一类坑（需要 shared → 需要 barrier → 变成 block-uniform 循环）。
+  </p>
+</div>
+</section>
+
+<!-- ============================ 9 ============================ -->
+<section>
+<h2 id="s9"><span class="num">09</span>看门狗：设备本地直管</h2>
+<p class="deck col">
+  这是删掉 SBW 唯一真正丢掉的能力。它留在设备上，host 只管管理者。
+</p>
+
+<div class="col">
+<p>
+  改成完成驱动之后，丢一个 job 意味着跃迁永不触发 —— 没有任何检测者，静默挂死。考虑到
+  #41（intermittent lost batch，3 个 slab 永不释放）、#40（shutdown hangs）、#136 的 1024-token hang
+  这条历史线，这不是理论风险。
+</p>
+</div>
+
+<figure>
+  <svg viewBox="0 0 980 340" role="img" aria-label="看门狗层级：每张卡上一个骑在 JobIssuer 上的本地看门狗，10 毫秒周期一次扫完该卡全部 scoreboard，产出一条 64 字节的 DeviceHealth 记录；host 只轮询每张卡的这一条记录，检查心跳是否在推进。">
+    <defs>
+      <marker id="ar5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--moved)"/></marker>
+      <marker id="ar5b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    </defs>
+    <g font-size="12.5">
+      <!-- device 0 -->
+      <rect x="20" y="46" width="410" height="176" rx="10" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.4"/>
+      <text x="38" y="70" font-size="12" font-weight="600" fill="var(--ink-3)" letter-spacing="1">GPU 0</text>
+      <rect x="38" y="82" width="230" height="52" rx="6" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.3"/>
+      <text x="153" y="102" text-anchor="middle" font-size="11.5" fill="currentColor" font-weight="600">ScoreBoard[15]</text>
+      <text x="153" y="120" text-anchor="middle" font-size="11" fill="var(--ink-2)">计数器 · ReservedSet · list 头</text>
+      <rect x="38" y="146" width="230" height="52" rx="6" fill="var(--moved-w)" stroke="var(--moved)" stroke-width="1.5"/>
+      <text x="153" y="166" text-anchor="middle" font-size="11.5" fill="currentColor" font-weight="600">看门狗（骑在 JobIssuer 上）</text>
+      <text x="153" y="184" text-anchor="middle" font-size="11" fill="var(--ink-2)">10 ms 一次扫完 15 个 sb</text>
+      <line x1="153" y1="134" x2="153" y2="142" stroke="var(--moved)" stroke-width="1.5" marker-end="url(#ar5)"/>
+      <rect x="288" y="112" width="126" height="56" rx="6" fill="var(--surface)" stroke="var(--moved)" stroke-width="1.5"/>
+      <text x="351" y="134" text-anchor="middle" font-size="11.5" fill="currentColor" font-weight="600">DeviceHealth</text>
+      <text x="351" y="152" text-anchor="middle" font-size="11" fill="var(--ink-3)">64 B</text>
+      <line x1="272" y1="172" x2="284" y2="150" stroke="var(--moved)" stroke-width="1.5" marker-end="url(#ar5)"/>
+
+      <!-- device 1 -->
+      <rect x="20" y="238" width="410" height="80" rx="10" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.4"/>
+      <text x="38" y="262" font-size="12" font-weight="600" fill="var(--ink-3)" letter-spacing="1">GPU 1</text>
+      <text x="38" y="288" font-size="11.5" fill="var(--ink-2)">同构 —— 各自本地直管，互不依赖</text>
+      <rect x="288" y="256" width="126" height="46" rx="6" fill="var(--surface)" stroke="var(--moved)" stroke-width="1.5"/>
+      <text x="351" y="284" text-anchor="middle" font-size="11.5" fill="currentColor" font-weight="600">DeviceHealth</text>
+
+      <!-- host -->
+      <rect x="660" y="112" width="300" height="118" rx="10" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.6"/>
+      <text x="810" y="140" text-anchor="middle" font-weight="600" fill="currentColor">host · 管管理者</text>
+      <text x="810" y="164" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">每张卡拉一条 64 B 记录</text>
+      <text x="810" y="182" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">检查 heartbeat 是否在推进</text>
+      <text x="810" y="204" text-anchor="middle" font-size="11.5" fill="var(--gone)" font-weight="600">停滞 → 报告并终止</text>
+
+      <path d="M420,140 L652,150" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#ar5b)"/>
+      <path d="M420,278 L652,196" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#ar5b)"/>
+      <text x="536" y="132" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">N × 64 B</text>
+
+      <text x="20" y="334" font-size="12" fill="var(--ink-2)">扫描代价：15 sb × ~4 次普通 load / 10 ms = <tspan font-family="IBM Plex Mono, monospace">6,000 loads/s</tspan>。对照当年空转 worker 舰队的 <tspan font-family="IBM Plex Mono, monospace">8×10⁹ loads/s</tspan> —— 低六个数量级。</text>
+    </g>
+  </svg>
+  <figcaption>
+    从「host 间接管理 N × 15 个高度动态的 scoreboard」变成「host 查 N 条 64 B 的健康记录」。
+    多卡下这个差别是决定性的：PCIe 上从 N × 312 KB / 100 ms 降到 N × 64 B。
+  </figcaption>
+</figure>
+
+<div class="col">
+<h3>为什么在设备侧，不在 host</h3>
+<ol class="body">
+  <li><strong>一致性。</strong>host 那 312 KB 的 <code>cudaMemcpy</code> 不是一致快照 —— 它可能同时看到「slab 已释放」和「计数器还没推进」而误报。设备 CTA 在同一个 coherence 域里读，能连贯地求值不变量。</li>
+  <li><strong>上下文。</strong>它能直接 <code>printf</code> 出是哪个 list、哪个 slab、哪个 stage，而不是把 312 KB 运回 host 再重建拓扑。</li>
+  <li><strong>多卡。</strong>host 不需要为每张卡重建一份 scoreboard 语义。本地直管，host 管管理者。</li>
+  <li><strong>自然性。</strong>host 持有 device ptr 但不持有副本；强迫它去维护一份设备状态的镜像是不自然的。</li>
+</ol>
+
+<h3>它骑在 JobIssuer 上，不占新 CTA</h3>
+<p>
+  role 0 的 <code>source_poll</code> 实测占 capture 的 <strong>96.9%</strong> —— 它几乎全程在空转。
+  10 ms 周期的健康扫描挂在它的轮询循环里是免费的。而且重构后 JobIssuer 没有任何阻塞式 enqueue
+  （<code>try_enqueue*</code> 全删），它的循环是「有界工作 + 自旋」，所以它不会是那个挂死的东西。
+</p>
+<p>daemon 数因此是 <strong>8 → 6</strong>，而不是 7：删掉 SBW 和 JobPromoter，看门狗不新增。</p>
+</div>
+
+<pre><span class="k">struct</span> DeviceHealth {          <span class="c">// 64 B，host 只轮询这一条</span>
+    uint64_t heartbeat;        <span class="c">// 每次扫描 +1 —— host 检查它在推进</span>
+    uint64_t sweep_ns;
+    uint32_t stalled_sb_mask;  <span class="c">// 哪些 scoreboard 超时未推进</span>
+    uint32_t stalled_list_id;  <span class="c">// 第一个卡住的 list</span>
+    uint32_t leaked_slab_mask;
+    uint32_t worst_stall_ms;
+    uint32_t reserved[4];
+};</pre>
+
+<div class="callout col">
+  <p>
+    <strong>心跳，不是状态位。</strong>host 必须能区分「看门狗说一切正常」和「看门狗自己死了」。
+    只有 <code>heartbeat</code> 在推进能区分这两者；一个 <code>status == OK</code> 的字段做不到。
+  </p>
+  <p>
+    <strong>看门狗自己绝不能是挂死的那个。</strong>它的扫描必须是纯普通 load、无 CAS、无可能争抢的原子、
+    无锁、有界。它检测并报告，从不修复 —— 挂死的恢复手段是重启。
+  </p>
+</div>
+</section>
+
+<!-- ============================ 10 ============================ -->
+<section>
+<h2 id="s10"><span class="num">10</span>动态宽度与跨图边界</h2>
+<p class="deck col">
+  两处「图不能完全静态」的地方：MoE 的专家宽度由 router 决定，跨卡的边由另一张图满足。
+  两者都不需要新机制。
+</p>
+
+<h3 class="col">MoE：一个动态宽度的 fan-out 节点，不是第二张图</h3>
+<div class="col">
+<p>
+  router 是真的语义 barrier —— 不路由完就不知道专家 <em>j</em> 有几个 token，任何实现都躲不掉
+  （vLLM / Megatron 一样）。但它不需要把图拆成两张，只需要 §7 那一格放松过的 init 契约：
+  <strong><code>n_jobs_expected</code> 可以在解锁的那一刻才写</strong>。
+</p>
+</div>
+
+<pre><span class="c">// router list 的完成者 —— 它手上就有直方图</span>
+<span class="k">for</span> (e : experts) {
+    S[e]-&gt;n_jobs_expected = TilesFor(hist[e]);       <span class="c">// ① 先写宽度（release）</span>
+    <span class="k">if</span> (S[e]-&gt;deps.fetch_sub(1u, acq_rel) == 1u)     <span class="c">// ② 再解锁</span>
+        FrontierSet(sb, S[e]);                       <span class="c">// 位图 fetch_or</span>
+}
+<span class="c">// hist[e] == 0 的专家宽度为 0 —— 走已有的零长 list 递归传播，不需要分支</span></pre>
+
+<div class="col">
+<p>
+  拓扑照旧在 T2 按 <code>MAX_EXPERTS_PER_LAYER</code> 全部预连好，未选中的专家复用
+  <strong>已有的零长 list 传播</strong> —— <strong>MoE 一个新机制都不需要</strong>。
+</p>
+<p>
+  代价核算：256 条 list × 32 B = 8 KB 标量写，亚微秒。<strong>串行的是 barrier 本身，不是 init。</strong>
+  而且有了 work-first continuation，router 的完成者立刻发布并接住第一个专家 tile，
+  间隙是一次 publish（µs 级）而不是一轮 poll。
+</p>
+<p>
+  拆成两张图反而更贵：多一次 JobIssuer 认领加 <code>InitBatch</code> 往返，还要处理两图之间的 slab 交接。
+</p>
+<p>
+  顺带：MoE 的 256 路 fan-out 正是 frontier <strong>必须是位图而不是定容环</strong>的那个场景。
+</p>
+</div>
+
+<h3 class="col">PP bridge：图层面的声明，运行时沿用普通 store</h3>
+<div class="col">
+<p>
+  下游图完全不异化 —— 它的根 list 的依赖由 bridge 满足，而不是由本地前驱满足。
+  但<strong>实现不要用远端原子</strong>：<code>gpu_l20</code> 没有 NVLink，PCIe Gen3 的 peer atomic
+  支持是平台相关的。今天 PP 跑通用的是普通 store（<code>__threadfence_system()</code> 之后
+  <code>remote_blocks[r]-&gt;status.store(B_READY, release)</code>），bridge 应当沿用它。
+</p>
+</div>
+
+<pre><span class="k">struct</span> BridgeEdge {
+    uint8_t  src_device, dst_device;
+    uint16_t src_list;         <span class="c">// 本图的终末 list</span>
+    uint16_t dst_graph_root;   <span class="c">// 对端图的根 list</span>
+    uint8_t  n_senders;        <span class="c">// 对端要几个 sender 齐了才启动</span>
+};</pre>
+
+<figure>
+  <svg viewBox="0 0 960 250" role="img" aria-label="PP bridge：GPU0 的图以 bridge list 结尾，其完成者做 threadfence_system 之后一次普通 store 写对端 doorbell 槽；GPU1 的 JobIssuer 本来就在轮询 FetchHighestPcReady，观察到之后走正常的 InitBatch，下游图的根 list 依赖数为零，图结构完全不异化。">
+    <defs>
+      <marker id="ar6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+      <marker id="ar6m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--moved)"/></marker>
+    </defs>
+    <g font-size="12.5">
+      <rect x="20" y="40" width="380" height="150" rx="10" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.4"/>
+      <text x="38" y="64" font-size="12" font-weight="600" fill="var(--ink-3)" letter-spacing="1">GPU 0 · 图 A</text>
+      <rect x="42" y="80" width="150" height="42" rx="6" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.4"/>
+      <text x="117" y="106" text-anchor="middle" fill="currentColor">... 终末 list</text>
+      <rect x="228" y="80" width="150" height="42" rx="6" fill="var(--moved-w)" stroke="var(--moved)" stroke-width="1.5"/>
+      <text x="303" y="100" text-anchor="middle" fill="currentColor" font-weight="600">bridge list</text>
+      <text x="303" y="115" text-anchor="middle" font-size="11" fill="var(--ink-3)">emit_row / P2P</text>
+      <line x1="192" y1="101" x2="224" y2="101" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar6)"/>
+      <text x="210" y="152" text-anchor="middle" font-size="11" fill="var(--ink-2)">完成者跑 CleanupTail 的远端发布半段</text>
+      <text x="210" y="170" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--accent)">__threadfence_system() → 普通 store</text>
+
+      <rect x="560" y="40" width="380" height="150" rx="10" fill="var(--surface-2)" stroke="var(--rule)" stroke-width="1.4"/>
+      <text x="578" y="64" font-size="12" font-weight="600" fill="var(--ink-3)" letter-spacing="1">GPU 1 · 图 B（结构完全不异化）</text>
+      <rect x="582" y="80" width="150" height="42" rx="6" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.4"/>
+      <text x="657" y="100" text-anchor="middle" fill="currentColor">JobIssuer</text>
+      <text x="657" y="115" text-anchor="middle" font-size="11" fill="var(--ink-3)">本来就在轮询</text>
+      <rect x="768" y="80" width="150" height="42" rx="6" fill="var(--accent-w)" stroke="var(--accent)" stroke-width="1.4"/>
+      <text x="843" y="100" text-anchor="middle" fill="currentColor">根 list</text>
+      <text x="843" y="115" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--ink-3)">deps = 0</text>
+      <line x1="732" y1="101" x2="764" y2="101" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar6)"/>
+      <text x="750" y="152" text-anchor="middle" font-size="11" fill="var(--ink-2)">观察到 doorbell → 正常 InitBatch</text>
+      <text x="750" y="170" text-anchor="middle" font-size="11" fill="var(--ink-2)">n_senders &gt; 1 时每个 sender 写自己那一格，查全部格子 —— 无需计数原子</text>
+
+      <rect x="428" y="82" width="104" height="38" rx="6" fill="var(--surface)" stroke="var(--moved)" stroke-width="1.5"/>
+      <text x="480" y="106" text-anchor="middle" font-size="11.5" fill="currentColor" font-weight="600">doorbell</text>
+      <line x1="382" y1="101" x2="424" y2="101" stroke="var(--moved)" stroke-width="1.6" marker-end="url(#ar6m)"/>
+      <line x1="536" y1="101" x2="578" y2="101" stroke="var(--moved)" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#ar6m)"/>
+      <text x="480" y="140" text-anchor="middle" font-size="11" fill="var(--ink-3)">对端内存里的一格</text>
+
+      <text x="20" y="222" font-size="12" fill="var(--ink-2)"><tspan font-weight="600">BridgeEdge 的价值不在运行时</tspan>（运行时就是今天那套），在 T2：校验跨图拓扑（每张图要么有本地 source，要么恰好一条入边）、</text>
+      <text x="20" y="240" font-size="12" fill="var(--ink-2)">让活性分析知道发送侧的输出 slab 必须活到远端 store 完成（正是 §8 第 5/6 步的顺序规则），以及让 TP / 更细 PP 分段 / 专家并行 all-to-all 不必再造新 SOP。</text>
+    </g>
+  </svg>
+  <figcaption>
+    2 卡 PP 每请求只有一次 bridge，那一次 JobIssuer 往返是 µs 级 ——
+    不值得为省它引入 peer atomic 的可移植性风险。
+  </figcaption>
+</figure>
+</section>
+
+<!-- ============================ 11 ============================ -->
+<section>
+<h2 id="s11"><span class="num">11</span>实测支撑</h2>
+<p class="deck col">全部在 <code>gpu_l20</code>（L20，92 SM，2.52 GHz，L2 96 MiB）上量的，80 个 CTA、每 CTA 一个认领线程。</p>
+
+<div class="tablewrap">
+<table>
+  <caption>取活原语 · tests/microbench/atomic_claim_bench.cu</caption>
+  <thead><tr><th>臂</th><th class="num">ns / 次</th><th class="num">M 次/s</th><th>读法</th></tr></thead>
+  <tbody>
+    <tr><td>共享游标 <code>atomicAdd</code>（88 CTA）</td><td class="num win">0.60</td><td class="num">1668</td><td>0.66 op/L2-clock，同地址原子的流水上限</td></tr>
+    <tr><td>私有游标 <code>atomicAdd</code>（88 CTA）</td><td class="num">0.41</td><td class="num">2432</td><td>共享一个游标只比完全不共享贵 25%</td></tr>
+    <tr><td>依赖式原子往返延迟</td><td class="num">125.16</td><td class="num">—</td><td>单线程、地址依赖上次结果，强制不流水</td></tr>
+    <tr><td>CAS 重试认领（88 CTA）</td><td class="num lose">146.74</td><td class="num">6.8</td><td>每次认领 45.3 次失败重试，总流量 O(N²)</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="tablewrap">
+<table>
+  <caption>推导与找活 · tests/microbench/derive_job_bench.cu</caption>
+  <thead><tr><th>臂</th><th class="num">ns / 次</th><th class="num">每请求</th><th>读法</th></tr></thead>
+  <tbody>
+    <tr><td><code>DeriveJob</code>（list 头 L1 常驻）</td><td class="num">0.55</td><td class="num">0.01 ms</td><td>和读一个 stamped Job（0.49 ns）持平，不是收益来源</td></tr>
+    <tr><td>frontier pop</td><td class="num win">0.26</td><td class="num">0.01 ms</td><td>3833 M 次/s</td></tr>
+    <tr><td>遍历 4864 个 list</td><td class="num lose">8937.84</td><td class="num lose">241 ms</td><td>0.1 M 次/s，<strong>低于需求</strong>，单这一项就吃光 200 ms 预算</td></tr>
+    <tr><td>完整取活（新）</td><td class="num win">7.12</td><td class="num">0.19 ms</td><td>frontier + 探耗尽 + atomicAdd + derive</td></tr>
+    <tr><td>完整取活（今天）</td><td class="num">155.29</td><td class="num">4.19 ms</td><td>CAS + 读 128 B，占 200 ms 预算的 2.1%</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="callout col">
+  <p>
+    <strong>两条诚实的读法。</strong>今天的取活路径只占预算 2.1%，所以它本身从来不是瓶颈 ——
+    这次重构省下的那 4 ms 无关紧要。真正的意义是：取消 stamping 之后「找活」从「读队列头」
+    变成「找 list」，而没有 frontier 的找 list 要 241 ms。
+  </p>
+  <p>
+    同理，推导比读 Job 并不快。收益全部来自删掉 stamp、CAS 和扫描，不来自推导本身。
+  </p>
+</div>
+</section>
+
+<!-- ============================ 11 ============================ -->
+<section>
+<h2 id="s12"><span class="num">12</span>落地路径</h2>
+<p class="deck col">
+  要建的是 substrate；两层 MLP 是拿来<strong>验收</strong> substrate 的夹具，不是第一步。
+  下面分实施顺序和验收阶梯两轴。
+</p>
+
+<h3 class="col">实施顺序 —— 老路径保持可用到 S5</h3>
+<p class="col">
+  排序的两条原则：<strong>能纯单测的先做</strong>，<strong>每一步单独可回滚且 gates 全绿</strong>。
+  一次性换掉调度器会让所有 gate 同时红，那样就没法二分定位了。
+</p>
+
+<div class="tablewrap">
+<table>
+  <caption>substrate 重构的七步</caption>
+  <thead><tr><th>步</th><th>内容</th><th>老路径</th><th>验证方式</th><th class="num">估时</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>S0</strong></td>
+      <td><code>ListTemplate</code> / <code>succ_pool</code> / <code>DependencyList</code> / frontier 位图 / <code>WorkerCtx</code>；<br><strong>T2 构建器</strong>：program 展开 → 拓扑 + 边 + 区间染色（<code>slab_slot</code>、<code>M</code>）</td>
+      <td>一行不动</td>
+      <td><strong>host 纯单测</strong> —— 给定 SOP 序列，断言拓扑与 slab 分配</td>
+      <td class="num">4–6 d</td>
+    </tr>
+    <tr>
+      <td><strong>S1</strong></td>
+      <td><code>graph.InitBatch</code>（T3）—— <strong>只写不用</strong></td>
+      <td>一行不动</td>
+      <td><strong>交叉校验</strong>：断言 <code>Σ list.n_jobs_expected</code> 等于老路径 stamp 出的 job 总数。两条独立代码路径算出同一个集合，不等就是 T2/T3 有 bug —— 零成本，且跑在真实负载上</td>
+      <td class="num">2 d</td>
+    </tr>
+    <tr>
+      <td><strong>S2</strong></td>
+      <td><strong>slab 静态绑定</strong> —— job 的 <code>in</code>/<code>out</code> 改由 <code>slab_slot</code> 决定；拆掉 <code>ClaimReservedSink</code> / <code>ClaimScratchFromReserved</code> 的运行时调用点</td>
+      <td>取活仍走队列</td>
+      <td>第一次改变运行时行为。<strong>两层 MLP 位精确</strong> + 全 gates。绑定错误会直接体现为 bit 差异</td>
+      <td class="num">2–3 d</td>
+    </tr>
+    <tr>
+      <td><strong>S3</strong></td>
+      <td>看门狗上线（骑 JobIssuer，<code>DeviceHealth</code> 心跳）</td>
+      <td>与 SBW 并存</td>
+      <td>断言它和 SBW 对同一批 scoreboard 的判断一致。<strong>必须在 S6 删 SBW 之前就位</strong></td>
+      <td class="num">1 d</td>
+    </tr>
+    <tr>
+      <td><strong>S4</strong></td>
+      <td><strong>影子模式</strong> —— worker 仍从 PromotionQueue 取活，但每完成一个 job 额外调 <code>RetireJob</code> 更新图状态，<em>不采用</em>它的调度决策</td>
+      <td>取活仍走队列</td>
+      <td>断言图的「完成」跃迁时刻 == SBW 检测到 scoreboard 完成的时刻；图算出的解锁集合 ⊇ promoter 实际 promote 的集合。<strong>在真实负载上验证依赖语义</strong>，不是单测。可 <code>#ifdef</code> 掉</td>
+      <td class="num">2 d</td>
+    </tr>
+    <tr>
+      <td><strong>S5</strong></td>
+      <td><strong>翻转取活路径</strong> —— <code>AcquireJob</code> 取代 <code>try_dequeue</code>；删 JobPromoter、WaitList、PromotionQueue、JobQueue、<code>WorkerQueueTarget</code></td>
+      <td><strong>此步删除</strong></td>
+      <td>不可分割的原子改动。但 S0–S4 已把图本身验过，风险收敛到取活路径这一件事</td>
+      <td class="num">3–4 d</td>
+    </tr>
+    <tr>
+      <td><strong>S6</strong></td>
+      <td><code>CleanupTail</code> 从 SBW 搬到 worker（整 CTA，七步顺序）；删 ScoreBoardWatcher</td>
+      <td>—</td>
+      <td>先搬后删：worker 跑 CleanupTail 而 SBW 只剩看门狗，断言不冲突；再删</td>
+      <td class="num">3 d</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+<p class="col">
+  合计约 <strong>17–21 天</strong>，另加 1–2 天做两层 MLP 夹具（它是 S2 起每一步的前置，应当在 S0 期间就备好）。
+</p>
+
+<div class="callout col">
+  <p>
+    <strong>S1 的交叉校验值得单独说。</strong>让新旧两条路径并存一段时间、互相对答案，是这次重构里
+    最便宜的正确性保险：不需要新的 oracle，不需要新的测试负载，只需要一个断言。
+    S4 的影子模式是同一个思路推到依赖语义上。
+  </p>
+</div>
+
+<h3 class="col">验收阶梯 —— 每级都是位精确，不是近似</h3>
+<p class="col">
+  从 S2 起，每一步都用同一套夹具验收。夹具用 Qwen 的<strong>真实算子和真实权重</strong>，
+  但把 pipeline 砍到能跑通的最小形状。
+</p>
+
+<ol class="open">
+  <li><div>
+    <strong>单卡 · 两层 MLP</strong>
+    pipeline = 2 × <code>qwen27b_mlp</code>（真实 layer 0 / layer 1 权重），无 attention、无 GDN、无 MoE。
+    <br>
+    <em>覆盖：</em>T1/T2/T3 三层、frontier 位图、游标认领、<code>DeriveJob</code>、work-first continuation、
+    <code>CleanupTail</code>、SOP 边界交接、slab 静态绑定。
+    <br>
+    <em>Oracle：</em><strong>与今天的队列实现在同一 pipeline 上位精确一致。</strong>
+    kernel 一行没改，只换了调度器 —— 任何一个 bit 的差异都是调度 bug。这比对 torch 参考近似强得多，
+    而且不需要新造参考。
+    <br>
+    <em>验收指标是 UCC 和正确性，不是墙钟</em> —— 两层 MLP 的墙钟说明不了 64 层的事。
+    <br>
+    <em>前置检查：</em>先确认 <code>Node("qwen27b_mlp", 0) + Node("qwen27b_mlp", 1)</code> 这个纯 MLP
+    pipeline 在<strong>今天</strong>就能跑通 —— 整套验收都建立在它之上。
+    <br>
+    <em>2026-08-28 实测：</em><strong>已跑通。</strong>单卡 L20、真实 layer 0/1 BF16 权重、F32 activation；
+    两次旧队列运行输出 bitwise 一致，与 Torch 参考比较 0 个超容差元素（<code>rel_rms=2.884e-6</code>）。
+    机器可读报告保存在 <code>gpu_l20:/home/jylong/qwen27b-mlp-baseline/legacy-queue-two-layer.json</code>，
+    复现命令与环境固定点见
+    <a href="../superpowers/specs/2026-08-28-qwen27b-mlp-baseline-results.md">结果记录</a>。
+  </div></li>
+  <li><div>
+    <strong>双卡 · 每卡一层 MLP + bridge</strong>
+    GPU0 跑 layer 0，bridge，GPU1 跑 layer 1。
+    <br>
+    <em>覆盖：</em><code>BridgeEdge</code>、跨图 doorbell、两张图各自的 <code>InitBatch</code>、
+    <code>CleanupTail</code> 第 5/6 步的 fence 顺序。
+    <br>
+    <em>Oracle：</em>与第 1 级的单卡结果<strong>位精确一致</strong>。
+    route body 是纯行拷贝，<code>route_sop.cu</code> 的注释本来就写明 1-card 与 2-card 应当 bit-identical。
+  </div></li>
+  <li><div>
+    <strong>全图</strong>
+    按 GDN（顺序 scan 的 barrier 用 <code>n_deps</code> 表达）→ FA → MoE 的顺序加回来。
+    <br>
+    <em>Oracle：</em>现有的 4 / 64 / 1024 token 参考。
+  </div></li>
+</ol>
+
+<div class="callout warn col">
+  <p>
+    <strong>性能目标要说清楚：这套重构单独到不了百毫秒。</strong>
+    调度侧的天花板是 <strong>约 4.4×</strong>（把 UCC 从 15 抬到各 stage 峰值宽度的加权平均 67）。
+    4-token 现在 3.10 s，除以 4.4 是 0.70 s。
+  </p>
+  <p>
+    剩下的约 7× 必须从 <strong>body 项</strong>出：#139 的 row clamp 在 #142 双缓冲之上重测
+    （4 token 下 97% 的工作里有 32× 是在乘零），以及 <code>sA</code> staging 的合并访存与 bank conflict
+    （满 tile 下仍比自身标量 roofline 慢 <strong>约 20×</strong>）。两条线相乘才到 200 ms。
+  </p>
+</div>
+
+<h3 class="col">已推迟</h3>
+<ul class="body">
+  <li><strong><code>N_TOKEN_BUFFER</code> 定 4 之后的重测</strong> —— 先跑通再说。现有的「admission depth 2 已饱和」是在 UCC 15/89 的机器上量的，跑通之后再扫 1/2/4。</li>
+  <li><strong>peer atomic 的可移植性</strong> —— bridge 已经刻意避开它。等到 TP 真的需要跨卡计数时再在目标平台上确认 PCIe AtomicOps。</li>
+</ul>
+</section>
+
+<footer class="col">
+  实测源码与结论：<code>tests/microbench/atomic_claim_bench.cu</code>、<code>tests/microbench/derive_job_bench.cu</code>、
+  <code>docs/knowledge/2026-08-28-atomic-claim-cursor-measurement.md</code>、
+  <code>docs/knowledge/2026-08-28-derive-job-and-ready-frontier-measurement.md</code>、
+  <code>docs/knowledge/2026-08-27-p0-war-barrier-removal-refuted.md</code>。
+  分支 <code>p0-barrier-free-depth</code>。
+</footer>
+
+</div>
+</body>
+</html>
