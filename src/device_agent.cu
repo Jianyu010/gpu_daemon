@@ -264,14 +264,15 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // The two-stage B pipeline currently sets the WorkerOP-wide maximum at
     // 40 KiB. Explicitly opt in to that exact dynamic amount; do not reserve
     // the device-wide ceiling.
-    static bool smem_optin_done = false;
-    if (!smem_optin_done) {
-        CUDA_CHECK(cudaFuncSetAttribute(
-            (const void*)omni_entry,
-            cudaFuncAttributeMaxDynamicSharedMemorySize,
-            (int)WORKER_OP_MAX_SMEM_BYTES));
-        smem_optin_done = true;
-    }
+    // cudaFuncAttributeMaxDynamicSharedMemorySize is a PER-DEVICE attribute, so it
+    // must be set with the target device current for EVERY device — a process-wide
+    // "once" guard breaks multi-GPU (device 1's omni_entry launch then fails with
+    // cudaErrorInvalidValue, leaving block 6/HostCommandDecoder unstarted and every
+    // host command un-acked).
+    CUDA_CHECK(cudaFuncSetAttribute(
+        (const void*)omni_entry,
+        cudaFuncAttributeMaxDynamicSharedMemorySize,
+        (int)WORKER_OP_MAX_SMEM_BYTES));
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
                  WORKER_OP_MAX_SMEM_BYTES, ds>>>();
 }

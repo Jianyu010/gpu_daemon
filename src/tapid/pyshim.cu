@@ -225,6 +225,7 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)WeightRole::AttnQNorm,         // 36
         (uint32_t)WeightRole::AttnKNorm,         // 37
         (uint32_t)sizeof(TapidDenseWeightSpecV2),// 38
+        (uint32_t)N_RECV_RING_DEPTH,             // 39
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer
@@ -420,13 +421,20 @@ int tapid_set_program(TapidSession* s, const void* payload, size_t nbytes,
             SetError("tapid_set_program: null session or payload");
             return TAPID_ERR_ARG;
         }
-        if (nbytes != sizeof(SetProgramPayload)) {
-            SetError("tapid_set_program: payload size disagrees with sizeof(SetProgramPayload) "
-                     "— python's ctypes mirror is stale, check tapid_abi_sizes");
+        constexpr size_t kLegacySetProgramBytes =
+            8u + 3u * sizeof(ProgramSection);
+        if (nbytes != sizeof(SetProgramPayload) &&
+            nbytes != kLegacySetProgramBytes) {
+            SetError("tapid_set_program: payload size is neither current nor legacy "
+                     "SetProgramPayload ABI — check tapid_abi_sizes");
             return TAPID_ERR_ARG;
         }
         SetProgramPayload p{};
-        std::memcpy(&p, payload, sizeof(p));
+        std::memcpy(&p, payload, nbytes);
+        if (nbytes == kLegacySetProgramBytes && p.n_sections > 3u) {
+            SetError("tapid_set_program: legacy payload cannot contain more than 3 sections");
+            return TAPID_ERR_ARG;
+        }
         const HostCommandResult r =
             s->sched.set_program(p, std::chrono::milliseconds(timeout_ms));
         if (r != HostCommandResult::Ok) {

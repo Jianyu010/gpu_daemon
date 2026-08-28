@@ -193,6 +193,32 @@ def production_pipeline(abi, *, include_final_norm: bool = True):
     return Pipeline(nodes, abi)
 
 
+def production_pp_2card_pipeline(abi):
+    """Build the full 32+32 decoder pipeline with one GPU0->GPU1 hop."""
+
+    from tapid.bench.pipeline import Node, Pipeline, Repeat
+
+    group = (
+        Node("qwen27b_gdn", 0, delta=0),
+        Node("qwen27b_mlp", 0, delta=0),
+        Node("qwen27b_gdn", 0, delta=1),
+        Node("qwen27b_mlp", 0, delta=1),
+        Node("qwen27b_gdn", 0, delta=2),
+        Node("qwen27b_mlp", 0, delta=2),
+        Node("qwen27b_fa", 0, delta=3),
+        Node("qwen27b_mlp", 0, delta=3),
+    )
+    return Pipeline(
+        (
+            Repeat(group, count=8, stride=4, base=0),
+            Node("qwen27b_route_to_dev1", 31),
+            Repeat(group, count=8, stride=4, base=32),
+            Node("qwen27b_final_norm", 63),
+        ),
+        abi,
+    )
+
+
 def production_prefix_pipeline(abi, *, steps: int):
     """Build a folded diagnostic prefix of the 128 decoder nodes."""
 
