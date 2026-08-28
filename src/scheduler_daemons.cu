@@ -1786,7 +1786,8 @@ __device__ void InitScoreboard(
     ScoreBoard* sb, int32_t epoch_id, DataBlock* input, DataBlock* output,
     const StageDirective* stages, uint32_t n_stages,
     const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
-    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t)
+    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t,
+    const SopLevelGraph* static_graph)
 {
     // All three bitmap extents are powers of two, so the flat index splits into
     // shift/mask rather than an integer division per store.
@@ -1821,6 +1822,15 @@ __device__ void InitScoreboard(
         sb->n_jobs_published.store(0u, cuda::memory_order_release);
         sb->n_jobs_finished.store(0u, cuda::memory_order_release);
         sb->worker_base_ind = 0u;
+        // V2 graph: coarse default one stage = one level. The topology
+        // (n_levels/L4) is STATIC, born with the SOP at REGISTER_SOP
+        // (g_sop_graph sidecar); here we only copy it (memcpy) and clear the
+        // worker-driven L2/L3 per batch (gen epoch separates batches). L1 is
+        // stamped below from the token-dependent stage_n_tiles.
+        sb->graph.n_levels =
+            (static_graph != nullptr && static_graph->n_levels == n_stages)
+                ? (uint32_t)static_graph->n_levels
+                : n_stages;
     }
 
     // Per-stage scalars: 16 slots, one thread each.
@@ -1830,6 +1840,29 @@ __device__ void InitScoreboard(
         sb->stage_tile_cols[stage] = (stage < n_stages) ? stage_tile_cols[stage] : 0u;
         sb->stage_jobs_expected[stage].store((stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
+        // V2 graph (design_V2_depgraph.md): L1 = per-token job count
+        // (stage_n_tiles, computed anyway). L4 = the static topology: when a
+        // matching sidecar exists (static_graph, born with the SOP at
+        // REGISTER_SOP), copy it -- runtime never re-derives topology. The
+        // fallback (Legacy path / EmitPerSequence firing, where the static
+        // n_levels != this firing's frozen n_stages) builds the same linear
+        // topology inline: level L depends on level L-1, level 0 is a root,
+        // empty slots are INVALID_LEVEL.
+        sb->graph.l1[stage] = (stage < n_stages) ? stage_n_tiles[stage] : 0u;
+        sb->graph.l2[stage].store(0u, cuda::memory_order_release);
+        sb->graph.l3[stage].store(0u, cuda::memory_order_release);
+        const bool use_static = (static_graph != nullptr &&
+                                 static_graph->n_levels == n_stages);
+        for (uint32_t p = 0u; p < MAX_GRAPH_PARENTS; p++) {
+            if (use_static) {
+                sb->graph.l4[stage][p] = static_graph->l4[stage][p];
+            } else {
+                sb->graph.l4[stage][p] =
+                    (p == 0u && stage < n_stages && stage > 0u)
+                        ? stage - 1u
+                        : INVALID_LEVEL;
+            }
+        }
     }
 
     for (uint32_t word = t.linear_id; word < WAITLIST_OCCUPANCY_WORDS;
@@ -2714,10 +2747,21 @@ __device__ void JobIssuer()
             (t.linear_id == 0 && CoreProfileCaptureActive(d_config.core_profile))
                 ? TapidGlobalClockNs() : 0u;
 #endif
+        // V2 dependency graph (design_V2_depgraph.md): the static topology was
+        // born with the SOP at REGISTER_SOP (g_sop_graph sidecar) -- resolve it
+        // here, once per batch, and let InitScoreboard memcpy it (no topology
+        // re-derivation). The Legacy/pipeline-descriptor path has no SOP, so it
+        // passes nullptr and InitScoreboard falls back to the linear topology.
+        const SopLevelGraph* static_graph = nullptr;
+        if (frontier.program_path) {
+            SopLevelGraphLookup glk = SopLevelGraphFor(frontier.step.node_kind);
+            static_graph = glk.available ? glk.graph : nullptr;
+        }
         InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
                        pipeline_snapshot.stages, n_pipeline_stages,
                        stage_n_tiles, stage_tile_rows_by_stage,
-                       stage_tile_cols_by_stage, n_jobs_total, t);
+                       stage_tile_cols_by_stage, n_jobs_total, t,
+                       static_graph);
 #ifdef TAPID_TEST_CORE_PROFILE
         if (preissue_init_start != 0u) {
             const uint64_t now = TapidGlobalClockNs();
@@ -3207,6 +3251,15 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
         sb->stage_jobs_expected[stage].store(0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
     }
+    // V2 graph: batch boundary -- n_levels/L1/L4 are re-stamped by
+    // InitScoreboard on the next load; only the worker-driven L2/L3 need to be
+    // cleared here (L3 must restart monotonic 0->1 within the new batch).
+    sb->graph.n_levels = 0u;
+    for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
+        sb->graph.l1[stage] = 0u;
+        sb->graph.l2[stage].store(0u, cuda::memory_order_release);
+        sb->graph.l3[stage].store(0u, cuda::memory_order_release);
+    }
     sb->input = nullptr;
     sb->output = nullptr;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
@@ -3246,6 +3299,15 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
         sb->recv_refs[i] = BlockRef{};
     }
     sb->n_recv = 0u;
+    // V2 graph: park boundary -- L1/L4 are re-stamped by InitScoreboard on the
+    // next claim; clear the worker-driven L2/L3 so a stale L3==1 never leaks
+    // across the park.
+    sb->graph.n_levels = 0u;
+    for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
+        sb->graph.l1[stage] = 0u;
+        sb->graph.l2[stage].store(0u, cuda::memory_order_release);
+        sb->graph.l3[stage].store(0u, cuda::memory_order_release);
+    }
     sb->worker_base_ind = 0u;
     sb->in_use.store(1u, cuda::memory_order_release);
 }

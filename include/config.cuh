@@ -24,12 +24,13 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 
 // --- Worker / Thread layout ---
 // Issue #122 RFC §4: N_DAEMON_BLOCKS went 7→8 (added JobPromoter). Keep total
-// CTAs near the L20X's 96 SMs: 89 workers + 8 daemons = 97 (1 queued, no
-// oversubscription pressure on the daemon CTAs). Was 100 (reverted by 20d4caf
-// during tile widening); 20d4caf's oversubscription was the likely cause of
-// the 15–30 min benchmark timeouts — 100+8=108 CTAs on 96 SMs means 12 worker
-// CTAs never get an SM, and the spinning idle workers push daemons off-SM.
-static const size_t N_WORKERS_PER_DEVICE = 89;   // 89 + 8 daemons = 97 (L20X=96 SMs)
+// CTAs comfortably under the L20X's 96 SMs: 75 workers + 8 daemons = 83, leaving
+// headroom so no worker CTA ever waits for an SM — a starved worker holds its
+// queued jobs forever and the batch never finishes (observed as a pdev.sh
+// "fetch timed out" hang on the 7-stage gdn case at 89+8=97 CTAs on 96 SMs).
+// Was 100 (reverted by 20d4caf during tile widening), then 89; A100-class nodes
+// with more SMs run more (108) — the count is device-tuned, not universal.
+static const size_t N_WORKERS_PER_DEVICE = 75;   // 75 + 8 daemons = 83 CTAs (L20X=96 SMs)
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
 // from 16×16 to 32×8). The stepwise-latency branch REVERTED this (f1770f4)
@@ -91,6 +92,14 @@ static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 
 // --- Phase 3 runtime pipeline control ---
 static const size_t MAX_PIPELINE_STAGES  = 16;
+// V2 dependency graph (design_V2_depgraph.md): max parents one level may
+// reference. Linear pipelines use 1 (L's parent = L-1); the headroom is for a
+// future DAG (e.g. QK consuming both Q and K). Kept small: l4 is
+// MAX_PIPELINE_STAGES * MAX_GRAPH_PARENTS u32s in ScoreBoard.graph.
+static const size_t MAX_GRAPH_PARENTS    = 4;
+// V2 dependency graph: sentinel for "no parent level" in LevelGraph.l4 (levels
+// are 0-based, so 0xFFFFFFFFU cannot collide with a real level index).
+static const uint32_t INVALID_LEVEL      = 0xFFFFFFFFu;
 static const size_t CMD_QUEUE_DEPTH      = 8;
 // Phase 5b (#111 Direction 1): 328 -> 336 so a SetProgramPayload with
 // MAX_SECTION_STEPS=8 still fits 3 sections (8 + 3*108 = 332 <= 336).

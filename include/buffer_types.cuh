@@ -306,6 +306,23 @@ struct SOP {
 static_assert(sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * sizeof(StageDirective),
               "SOP is a POD host-loadable descriptor (D3.1); no hidden padding drift");
 
+// V2 dependency graph (design_V2_depgraph.md) — the STATIC half, born with the
+// SOP and independent of any token/batch. The SOP struct itself is an
+// ABI-locked host-loadable POD (size asserted above), so the topology rides in
+// a parallel sidecar registered alongside it (REGISTER_SOP -> InitRegistries
+// uploads g_sop_graph). Runtime (JobIssuer -> InitScoreboard) memcpys this into
+// ScoreBoard.graph and fills only the token-dependent L1. L4[L][p] is a parent
+// level index, INVALID_LEVEL-terminated per row. Coarse-linear default: one
+// stage = one level, L's parent = {L-1} (level 0 is a root).
+struct SopLevelGraph {
+    uint16_t n_levels{0};
+    uint16_t _pad{0};
+    uint32_t l4[MAX_PIPELINE_STAGES][MAX_GRAPH_PARENTS]{};
+};
+static_assert(sizeof(SopLevelGraph) ==
+                  2u + 2u + (uint32_t)MAX_PIPELINE_STAGES * MAX_GRAPH_PARENTS * sizeof(uint32_t),
+              "SopLevelGraph is a POD host-loadable sidecar; no hidden padding drift");
+
 // Lookup result: a missing registry entry must be distinguishable from a valid Legacy SOP.
 struct SopLookup {
     const SOP* sop;
@@ -1177,6 +1194,26 @@ struct ScoreBoard {
     cuda::atomic<uint32_t, cuda::thread_scope_device> stage_col_finished[MAX_PIPELINE_STAGES][MAX_COMPLETION_COL_GROUPS];
     cuda::atomic<uint32_t, cuda::thread_scope_device> stage_tile_done[MAX_PIPELINE_STAGES][(MAX_JOBS_PER_STAGE + 31) / 32];
     StageDirective stage_snapshot[MAX_PIPELINE_STAGES]{};
+
+    // ---- V2 dependency graph (design_V2_depgraph.md): readiness moves from
+    // per-job numeric counters+thresholds to per-level boolean graph
+    // reachability. Each L (level) carries L1..L4; the worker judges "may I run
+    // this job" = AND(parent L3). Coarse default: one stage = one L, so
+    // n_levels == n_stages and job.L == job.stage_idx (the u8 already stamped).
+    // L4 (static parents) is written by JobIssuer from the linear stage order at
+    // batch load; L1 is the per-token job count JI computes anyway
+    // (stage_n_tiles); L2/L3 are worker-driven, L3 monotonic 0->1 set exactly
+    // once by the last worker of the level (fetch_add L2, old+1==L1). The graph
+    // is a few hundred bytes (MAX_PIPELINE_STAGES=16), small enough to reload
+    // wholesale into the worker's local gate table on a gen change.
+    struct LevelGraph {
+        uint32_t n_levels{0};
+        uint32_t l1[MAX_PIPELINE_STAGES]{};                 // jobs expected (JI stamps)
+        cuda::atomic<uint32_t, cuda::thread_scope_device> l2[MAX_PIPELINE_STAGES]; // jobs finished
+        cuda::atomic<uint32_t, cuda::thread_scope_device> l3[MAX_PIPELINE_STAGES]; // done flag 0->1
+        uint32_t l4[MAX_PIPELINE_STAGES][MAX_GRAPH_PARENTS]{}; // parent level indices (static)
+    } graph;
+
     JobWaitingList waiting_list;
     DataBlock* input;  // to be cleaned when jobs are all finished
     DataBlock* output; // to be used in ScoreBoardWatcher

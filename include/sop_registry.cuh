@@ -40,6 +40,11 @@ static const size_t MAX_WORKER_OP = 256;   // FuncType is uint8_t: the entire ke
 
 extern __device__ SOP     g_sop_table[MAX_BLOCK_CLASS];
 extern __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];
+// V2 dependency graph sidecar (design_V2_depgraph.md): the static topology
+// (L4/n_levels) born with the SOP at registration, uploaded by InitRegistries
+// next to g_sop_table. Token-independent; JobIssuer memcpys it into
+// ScoreBoard.graph at batch load (only L1 is token-dependent).
+extern __device__ SopLevelGraph g_sop_graph[MAX_BLOCK_CLASS];
 
 extern __device__ tapid::KernelDescriptor g_worker_desc_table[MAX_WORKER_OP];
 extern __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP];
@@ -59,6 +64,45 @@ __device__ inline SopLookup SopFor(BlockClass c)
         return SopLookup{nullptr, false};
     }
     return SopLookup{&g_sop_table[id], true};
+}
+
+struct SopLevelGraphLookup {
+    const SopLevelGraph* graph;
+    bool available;
+};
+
+// V2 dependency graph (design_V2_depgraph.md): static-half lookup, paired with
+// SopFor by node_kind. The graph rides alongside the SOP so JobIssuer can memcpy
+// it into ScoreBoard.graph at batch load without re-deriving topology.
+__device__ inline SopLevelGraphLookup SopLevelGraphFor(BlockClass c)
+{
+    const uint16_t id = (uint16_t)c;
+    if (id >= (uint16_t)MAX_BLOCK_CLASS || g_sop_available[id] == 0u) {
+        return SopLevelGraphLookup{nullptr, false};
+    }
+    return SopLevelGraphLookup{&g_sop_graph[id], true};
+}
+
+// V2: build the static graph (n_levels + L4) from a stage list. Host calls this
+// at REGISTER_SOP validation (born with the SOP, token-independent) and uploads
+// the result as the g_sop_graph sidecar; device uses it as the InitScoreboard
+// fallback when no sidecar matches (Legacy path / EmitPerSequence firing).
+// Coarse-linear for now: one stage = one level, L's parent = {L-1}. The
+// DAG-capable form (multi-parent L4 derived from stage[].dep semantics, e.g.
+// QK consuming both Q and K) drops in here when a DAG SOP format lands.
+__host__ __device__ inline void BuildDependencyGraph(
+    uint32_t n_stages, const StageDirective* stages, SopLevelGraph& out)
+{
+    (void)stages;   // linear derivation ignores dep semantics; DAG form consumes them
+    out.n_levels = (uint16_t)n_stages;
+    for (uint32_t L = 0u; L < MAX_PIPELINE_STAGES; L++) {
+        for (uint32_t p = 0u; p < MAX_GRAPH_PARENTS; p++) {
+            out.l4[L][p] = INVALID_LEVEL;
+        }
+        if (L < n_stages && L > 0u) {
+            out.l4[L][0] = L - 1u;   // linear: parent = previous level
+        }
+    }
 }
 
 struct WorkerDescLookup {

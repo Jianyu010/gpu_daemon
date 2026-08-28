@@ -21,6 +21,11 @@
 
 __device__ SOP     g_sop_table[MAX_BLOCK_CLASS];
 __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];
+// V2 dependency graph sidecar (design_V2_depgraph.md): static topology born
+// with the SOP at registration (see BuildDependencyGraph at REGISTER_SOP);
+// uploaded next to g_sop_table by InitRegistries. JobIssuer memcpys it into
+// ScoreBoard.graph at batch load; only L1 is token-dependent.
+__device__ SopLevelGraph g_sop_graph[MAX_BLOCK_CLASS];
 
 __device__ tapid::KernelDescriptor g_worker_desc_table[MAX_WORKER_OP];
 __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP];
@@ -292,9 +297,19 @@ bool InitRegistries()
             uint8_t one = 1u;
             cudaError_t e2 = cudaMemcpyToSymbol(g_sop_available, &one, sizeof(uint8_t),
                                                 (size_t)r.id * sizeof(uint8_t));
-            if (e != cudaSuccess || e2 != cudaSuccess) {
+            // V2 dependency graph (design_V2_depgraph.md): the static topology
+            // is born HERE, at REGISTER_SOP (token-independent), and uploaded
+            // next to the SOP. Runtime JobIssuer memcpys it into
+            // ScoreBoard.graph and fills only the token-dependent L1.
+            SopLevelGraph graph{};
+            BuildDependencyGraph(
+                ((const SOP*)r.payload)->n_stages,
+                ((const SOP*)r.payload)->stage, graph);
+            cudaError_t e3 = cudaMemcpyToSymbol(g_sop_graph, &graph, sizeof(SopLevelGraph),
+                                                (size_t)r.id * sizeof(SopLevelGraph));
+            if (e != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
                 printf("[tapid] REGISTER_SOP %s: device upload failed (%s)\n",
-                       r.name, cudaGetErrorString(e != cudaSuccess ? e : e2));
+                       r.name, cudaGetErrorString(e != cudaSuccess ? e : (e2 != cudaSuccess ? e2 : e3)));
                 return false;
             }
         } else if (r.plane == Plane::WorkerOp) {

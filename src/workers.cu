@@ -282,6 +282,22 @@ __device__ void MarkJobFinished(const Job& job)
     sb->stage_row_finished[stage][row].fetch_add(1u, cuda::memory_order_release);
     sb->stage_col_finished[stage][col].fetch_add(1u, cuda::memory_order_release);
     sb->stage_jobs_finished[stage].fetch_add(1u, cuda::memory_order_release);
+    // V2 dependency graph (design_V2_depgraph.md): per-level progress. The
+    // worker whose fetch_add takes L2 to L1 is the LAST of this level; it sets
+    // the monotonic L3 done flag (0->1 exactly once, uniqueness by fetch_add
+    // arbitration), fences, then bumps gen -- the V2 readiness signal the other
+    // workers' local graph caches invalidate on. A level with L1==0 is trivially
+    // done (LevelReady treats it so) and no worker ever finishes one of its
+    // jobs, so L3 stays 0 -- correct.
+    const uint32_t l1 = sb->graph.l1[stage];
+    const uint32_t l2_prev = sb->graph.l2[stage].fetch_add(
+        1u, cuda::memory_order_release);
+    if (l1 != 0u && l2_prev + 1u == l1) {
+        __threadfence();
+        sb->graph.l3[stage].store(1u, cuda::memory_order_release);
+        __threadfence();
+        sb->gen.fetch_add(1u, cuda::memory_order_release);
+    }
     // Completion gen signal (design_total.md 完成): the worker whose fetch_add
     // takes n_jobs_finished to n_jobs_published is the LAST of this board's
     // batch. It fences (all prior per-job completion stores become system
@@ -310,7 +326,35 @@ struct WorkerGateEntry
     uint32_t in_use;
     uint32_t pub;
     uint32_t fin;
+    // V2 dependency graph (design_V2_depgraph.md): cached L3 done-flag snapshot
+    // (one word per level, reloaded alongside in_use/pub/fin on a gen change).
+    // L3 is monotonic 0->1, so a cached 1 is always exact; a cached 0 may be
+    // stale-LOW and triggers one live re-read in LevelReady (never a
+    // false-promote). L4 parents are static per batch and read from HBM.
+    uint32_t l3[MAX_PIPELINE_STAGES];
 };
+
+// V2 readiness (design_V2_depgraph.md): level L is ready iff EVERY parent
+// level's L3 done-flag is set -- AND over the graph, no dependency-type
+// interpretation. A parent with L1==0 is trivially done (no jobs). level >=
+// n_levels is unreachable (real jobs carry stage_idx < n_stages) and treated
+// ready. `cached_l3` is the gate-table snapshot: cached 1 is trusted (L3
+// monotonic); cached 0 live-re-reads once before failing the check.
+__device__ bool LevelReady(const ScoreBoard* sb, const uint32_t* cached_l3,
+                           uint32_t level)
+{
+    if (level >= sb->graph.n_levels) return true;
+    for (uint32_t p = 0u; p < MAX_GRAPH_PARENTS; p++) {
+        const uint32_t parent = sb->graph.l4[level][p];
+        if (parent == INVALID_LEVEL) break;
+        if (sb->graph.l1[parent] == 0u) continue;   // trivially done
+        if (cached_l3[parent] != 0u) continue;      // cached 1 == exact
+        if (sb->graph.l3[parent].load(cuda::memory_order_acquire) == 0u) {
+            return false;                            // live miss: not ready
+        }
+    }
+    return true;
+}
 
 __device__ void PersistentCore(uint32_t worker_id)
 {
@@ -388,6 +432,12 @@ __device__ void PersistentCore(uint32_t worker_id)
                             cuda::memory_order_acquire);
                         gate[s].fin = sb->n_jobs_finished.load(
                             cuda::memory_order_acquire);
+                        // V2: whole L3 snapshot reloads with the epoch (each L3
+                        // set bumps gen). Coalesced-ish; 16 words, rare.
+                        for (uint32_t li = 0u; li < MAX_PIPELINE_STAGES; li++) {
+                            gate[s].l3[li] = sb->graph.l3[li].load(
+                                cuda::memory_order_acquire);
+                        }
                     }
                     if (gate[s].in_use != 0u && gate[s].pub > gate[s].fin)
                         cur_sb = s;   // a board with unfinished work
@@ -404,6 +454,10 @@ __device__ void PersistentCore(uint32_t worker_id)
                         cuda::memory_order_acquire);
                     gate[cur_sb].fin = sb->n_jobs_finished.load(
                         cuda::memory_order_acquire);
+                    for (uint32_t li = 0u; li < MAX_PIPELINE_STAGES; li++) {
+                        gate[cur_sb].l3[li] = sb->graph.l3[li].load(
+                            cuda::memory_order_acquire);
+                    }
                 }
                 if (gate[cur_sb].in_use == 0u ||
                     gate[cur_sb].pub <= gate[cur_sb].fin) {
@@ -416,13 +470,39 @@ __device__ void PersistentCore(uint32_t worker_id)
             // going; this worker only ever touches q[worker_id]).
             PollOutcome q_out = PollOutcome::Empty;
             if (cur_sb >= 0) {
-                q_out = try_dequeue_once(
-                    d_config.sb[cur_sb]->q[worker_id], s_j
+                ScoreBoard* sb = d_config.sb[cur_sb];
+                JobQueue* jq = sb->q[worker_id];
+                // V2 dependency gate (design_V2_depgraph.md): each per-worker
+                // queue is stage-ordered (JI prefils stage 0..n-1), so the head
+                // job is the lowest level pending in THIS queue. If its level's
+                // parents are not all done (AND of parent L3), HOLD -- do not
+                // dequeue, so the job stays put for a later round (no push-back
+                // needed; the worker is the single consumer). The live check
+                // only runs on a cached miss (LevelReady); try_dequeue_once
+                // stays the authoritative empty/contended call. Holding reads
+                // as a non-idle round (q_out = Contended) so the poll delay
+                // stays at base and does not back off while a dependency is
+                // still clearing.
+                const uint32_t head = jq->head.load(cuda::memory_order_relaxed);
+                const uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
+                if (head < tail) {
+                    const Slot& head_slot = jq->slots[head % jq->capacity];
+                    if (head_slot.ready.load(cuda::memory_order_acquire) == 0u) {
+                        q_out = PollOutcome::Contended;   // mid-publish; live queue
+                    } else if (!LevelReady(
+                                   sb, gate[cur_sb].l3,
+                                   (uint32_t)head_slot.job.stage_idx)) {
+                        q_out = PollOutcome::Contended;   // parent L3 not set
+                    } else {
+                        q_out = try_dequeue_once(
+                            jq, s_j
 #ifdef TAPID_TEST_CORE_PROFILE
-                    , CoreQueueKind::JobQueue, worker_id
+                            , CoreQueueKind::JobQueue, worker_id
 #endif
-                    );
-                s_dequeued = (q_out == PollOutcome::Dequeued);
+                            );
+                        s_dequeued = (q_out == PollOutcome::Dequeued);
+                    }
+                }
             }
             if (!s_dequeued) {
 #ifdef TAPID_TEST_CORE_PROFILE
