@@ -74,36 +74,27 @@ def test_jobissuer_profile_names_every_requested_phase_and_stall():
         "PreIssue",
         "StageIssue",
         "JobQueueFull",
-        "WaitListFull",
         "SlotContention",
     ):
         assert name in header or name in scheduler
 
     assert "CoreEnqueueProbe* profile_probe" in scheduler
     assert "CoreBlockReduceEnqueue" in scheduler
-    assert "active_waitlist_jobs.fetch_add" in scheduler
 
 
-def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
+def test_sbw_profile_separates_completion_cleanup_and_idle_scans():
     header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
     scheduler = (ROOT / "src/scheduler_daemons.cu").read_text(encoding="utf-8")
 
     for name in (
-        "promotion_scan",
         "completion_check",
         "cleanup",
         "inactive_scan",
         "active_visit_gap",
-        "readiness_to_promotion",
-        "dependencies_ready",
-        "promotion_queue_failures",
+        "all_workers_idle",
     ):
         assert name in header
 
-    assert "profile_promotion_shared" in scheduler
-    assert "CoreEnqueueAtomicAccumulate" in scheduler
-    assert "CoreDependencyReadyNs" in scheduler
-    assert "active_waitlist_jobs.fetch_sub" in scheduler
     assert "capture_end_ns" in scheduler
 
 
@@ -117,18 +108,11 @@ def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
         "CoreWorkerOnBodyComplete",
         "CoreWorkerOnRetirement",
         "CoreWorkerObserveIdle",
-        "CorePublishDependencyReady",
-        "ReadyQueuesEmptyWaitListEmpty",
-        "ReadyQueuesEmptyWaitListNonempty",
-        "active_waitlist_jobs",
     ):
         assert symbol in worker
 
     assert "JobQueueBecameEmpty" in worker
-    assert "PromotionQueueBecameEmpty" in worker
-    assert "CoreLookupScoreboardIndex" in worker
     assert "CORE_PROFILE_WORKER_SAMPLE_RATE" in worker
     assert "jobs_seen" in header
-    assert "switch (job.sb->stage_snapshot[job.stage_idx].dep)" in worker
     assert "profile_idle_poll" in worker
     assert "Align every lane to the measured dispatch boundary" not in worker

@@ -74,17 +74,6 @@ if ! awk '
     exit 1
 fi
 
-if ! awk '
-  /__device__ (void|uint32_t) PromoteReadyWaitingJobs/ { in_fn = 1 }
-  in_fn && /WorkerQueueTarget\(job\)/ { target = NR }
-  in_fn && /try_enqueue_without_publish/ { enqueue = NR }
-  in_fn && /^}/ { if (in_fn) exit }
-  END { if (!target || !enqueue || !(target < enqueue)) exit 1 }
-' src/scheduler_daemons.cu; then
-    echo "PromoteReadyWaitingJobs must use the ScoreBoard worker_base_ind snapshot through WorkerQueueTarget" >&2
-    exit 1
-fi
-
 if search 'job_id[[:space:]]*%[[:space:]]*N_WORKERS_PER_DEVICE|idx[[:space:]]*%[[:space:]]*N_WORKERS_PER_DEVICE' \
     src/scheduler_daemons.cu; then
     echo "D2.10a forbids raw job_id/idx modulo worker target selection; use WorkerQueueTarget" >&2

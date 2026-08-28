@@ -9,11 +9,6 @@ search() {
     fi
 }
 
-search 'd_config\.pq\[worker_id\]' src/workers.cu
-search 'PromotionQueue' src/workers.cu
-search 'waiting_list' src/scheduler_daemons.cu
-search 'StageDependency::RowStripe' src/scheduler_daemons.cu
-search 'StageDependency::CrossStripe' src/scheduler_daemons.cu
 search 'pipeline_snapshot\.n_stages' src/scheduler_daemons.cu
 search 'TAPID_PHASE3_MULTISTAGE' tests/phase3_e2e_runner.cu
 search 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu

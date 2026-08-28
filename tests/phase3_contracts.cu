@@ -9,9 +9,9 @@ static_assert(CMD_PAYLOAD_BYTES == 440, "32+32 PP needs four 108-byte folded sec
 static_assert(8 + 3 * sizeof(ProgramSection) == 332,
               "legacy three-section SetProgram wire ABI must remain accepted");
 static_assert(CMD_QUEUE_DEPTH > 0, "HostCommandQueue must have at least one slot");
-// N_DAEMON_BLOCKS == 8 (DataFeeder=0, ScoreBoardWatcher=1, CoordRequester=2,
+// N_DAEMON_BLOCKS == 7 (JobIssuer=0, ScoreBoardWatcher=1, CoordRequester=2,
 // CoordRequestTracker=3, CoordProvider=4, CoordGrantTracker=5,
-// HostCommandDecoder=6, JobPromoter=7).
+// HostCommandDecoder=6).
 // No longer a global config constant — moved to a local constexpr in device_agent.cu
 // to emphasize it is an implementation detail of the kernel dispatch table, not a
 // user-facing config parameter. The count is enforced by the explicit role assignments
@@ -40,34 +40,25 @@ static_assert(MAX_BARRIER_FREE_DEPTH >= 1,
 static_assert(MAX_BARRIER_FREE_DEPTH <= MAX_PIPELINE_STAGES,
               "MAX_BARRIER_FREE_DEPTH cannot exceed total pipeline stages");
 
-// G4 prep: JobQueue layout is what JobWaitingList and PromotionQueue clone in
-// Phase 3C (Tasks 9 + 11). Lock the fields the patch path relies on.
+// G4 prep: lock the JobQueue layout fields the issue-time enqueue path relies on.
 static_assert(std::is_same<decltype(((JobQueue*)nullptr)->capacity), uint32_t>::value,
-              "JobQueue.capacity must be uint32_t (Phase 3C clones this layout)");
+              "JobQueue.capacity must be uint32_t");
 static_assert(sizeof(((JobQueue*)nullptr)->slots) ==
                   JOBQUEUE_CAPACITY * sizeof(Slot),
-              "JobQueue slots[] must match JOBQUEUE_CAPACITY (Phase 3C HBM budget)");
-static_assert(WAITLIST_OCCUPANCY_WORDS == 32u,
-              "Issue #136 occupancy bitmap must be one 128-byte line");
-static_assert(sizeof(WaitKey) == 8u,
-              "Issue #136 WaitKey sidecar must remain 8 bytes");
+              "JobQueue slots[] must match JOBQUEUE_CAPACITY (HBM budget)");
 
-// Job carries enough self-description for ScoreBoardWatcher to evaluate the
-// G4 readiness condition on a 1D mixed WaitingList — no batch index required.
+// Job carries the per-stage index used by the worker L2/L3 graph bump and the
+// ScoreBoardWatcher current_stage loop.
 static_assert(std::is_same<decltype(((Job*)nullptr)->stage_idx), uint8_t>::value,
-              "Job.stage_idx is required for G4 WaitingList readiness scan");
+              "Job.stage_idx is the per-stage index");
 
 static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->current_stage), uint32_t>::value,
               "ScoreBoard must track the currently retiring pipeline stage");
 static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->n_stages), uint32_t>::value,
               "ScoreBoard must carry the per-token pipeline stage count");
-static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->waiting_list), JobWaitingList>::value,
-              "Each ScoreBoard must own a Phase 3C JobWaitingList");
 static_assert(std::is_same<
                   typename std::remove_reference<decltype(((ScoreBoard*)nullptr)->stage_snapshot[0])>::type,
                   StageDirective>::value,
-              "ScoreBoard must retain the descriptor snapshot used for stage-1+ jobs");
-static_assert(std::is_same<decltype(((DeviceConfig*)nullptr)->pq), PromotionQueue**>::value,
-              "DeviceConfig must expose per-worker PromotionQueue pointers");
+              "ScoreBoard must retain the per-stage descriptor snapshot for worker params (issue #33)");
 
 int main() { return 0; }

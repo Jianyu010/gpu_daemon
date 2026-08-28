@@ -21,10 +21,7 @@ __device__ void CoreWorkerObserveIdle(uint32_t worker_id)
         return;
     }
     if (!CoreProfileCaptureActive(profile)) return;
-    const CoreWorkerState desired =
-        profile->active_waitlist_jobs.load(cuda::memory_order_relaxed) != 0u
-            ? CoreWorkerState::ReadyQueuesEmptyWaitListNonempty
-            : CoreWorkerState::ReadyQueuesEmptyWaitListEmpty;
+    const CoreWorkerState desired = CoreWorkerState::ReadyQueuesEmpty;
     if (worker.tracker.state != desired || worker.tracker.entered_ns == 0u) {
         CoreStateEnter(worker.tracker, worker.states, desired, TapidGlobalClockNs());
     }
@@ -40,8 +37,7 @@ __device__ uint64_t CoreWorkerOnDequeue(
     op.jobs_seen = CoreSaturatingAdd(op.jobs_seen, 1u);
     const bool sampled = (job.job_id % CORE_PROFILE_WORKER_SAMPLE_RATE) == 0u;
     const bool closes_empty_state =
-        worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListEmpty ||
-        worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListNonempty;
+        worker.tracker.state == CoreWorkerState::ReadyQueuesEmpty;
     if (!sampled && worker.last_retirement_ns == 0u && !closes_empty_state) {
         return 0u;
     }
@@ -130,45 +126,6 @@ __device__ void CoreWorkerOnRetirement(
     worker.last_retired_func = (uint8_t)job.func_type;
 }
 
-__device__ void CorePublishDependencyReady(const Job& job)
-{
-    CoreProfile* profile = d_config.core_profile;
-    if (!CoreProfileCaptureActive(profile)) return;
-    const uint16_t scoreboard_index = CoreLookupScoreboardIndex(profile, job.sb);
-    if (scoreboard_index == UINT16_MAX || scoreboard_index >= N_TOKEN_BUFFER ||
-        job.stage_idx >= MAX_PIPELINE_STAGES || job.job_id >= MAX_JOBS_PER_STAGE ||
-        job.completion_row >= MAX_COMPLETION_ROW_GROUPS ||
-        job.completion_col >= MAX_COMPLETION_COL_GROUPS) {
-        return;
-    }
-    const unsigned long long now = (unsigned long long)TapidGlobalClockNs();
-    CoreScoreboardProfile& scoreboard = profile->scoreboards[scoreboard_index];
-    // Only the dependency declared by this completed stage can gate the next
-    // stage. Publishing all four forms cost four global 64-bit atomics per job;
-    // the Qwen SOPs use exactly one of RowStripe/FullBarrier at each boundary.
-    switch (job.sb->stage_snapshot[job.stage_idx].dep) {
-        case StageDependency::TileLocal:
-            atomicMax((unsigned long long*)
-                          &scoreboard.tile_ready_ns[job.stage_idx][job.job_id], now);
-            break;
-        case StageDependency::RowStripe:
-            atomicMax((unsigned long long*)
-                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
-            break;
-        case StageDependency::CrossStripe:
-            atomicMax((unsigned long long*)
-                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
-            atomicMax((unsigned long long*)
-                          &scoreboard.col_ready_ns[job.stage_idx][job.completion_col], now);
-            break;
-        case StageDependency::FullBarrier:
-        default:
-            atomicMax((unsigned long long*)
-                          &scoreboard.stage_ready_ns[job.stage_idx], now);
-            break;
-    }
-    __threadfence();
-}
 #endif
 
 __device__ bool ShouldRun()
@@ -215,7 +172,7 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
 __device__ PollOutcome try_dequeue_once(
     JobQueue* jq, Job& j
 #ifdef TAPID_TEST_CORE_PROFILE
-    , CoreQueueKind profile_queue_kind, uint32_t profile_worker_id
+    , uint32_t profile_worker_id
 #endif
 )
 {
@@ -252,9 +209,7 @@ __device__ PollOutcome try_dequeue_once(
                 (uint32_t)CoreProfileMode::SampledEvents) {
             CoreEmitEvent(
                 d_config.core_profile,
-                profile_queue_kind == CoreQueueKind::JobQueue
-                    ? CoreProfileEventType::JobQueueBecameEmpty
-                    : CoreProfileEventType::PromotionQueueBecameEmpty,
+                CoreProfileEventType::JobQueueBecameEmpty,
                 TapidGlobalClockNs(), 0u, profile_worker_id,
                 (uint16_t)j.stage_idx);
         }
@@ -269,24 +224,82 @@ __device__ void MarkJobFinished(const Job& job)
 {
     ScoreBoard* sb = job.sb;
     const uint32_t stage = job.stage_idx;
-    const uint32_t tile_id = job.job_id;
-    const uint32_t row = job.completion_row;
-    const uint32_t col = job.completion_col;
-    const uint32_t word = tile_id / 32u;
-    const uint32_t mask = 1u << (tile_id % 32u);
 
-#ifdef TAPID_TEST_CORE_PROFILE
-    CorePublishDependencyReady(job);
-#endif
-    sb->stage_tile_done[stage][word].fetch_or(mask, cuda::memory_order_release);
-    sb->stage_row_finished[stage][row].fetch_add(1u, cuda::memory_order_release);
-    sb->stage_col_finished[stage][col].fetch_add(1u, cuda::memory_order_release);
     sb->stage_jobs_finished[stage].fetch_add(1u, cuda::memory_order_release);
-    sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
+    // V2 dependency graph (design_V2_depgraph.md): per-level progress. The
+    // worker whose fetch_add takes L2 to L1 is the LAST of this level; it sets
+    // the monotonic L3 done flag (0->1 exactly once, uniqueness by fetch_add
+    // arbitration), fences, then bumps gen -- the V2 readiness signal the other
+    // workers' local graph caches invalidate on. A level with L1==0 is trivially
+    // done (LevelReady treats it so) and no worker ever finishes one of its
+    // jobs, so L3 stays 0 -- correct.
+    const uint32_t l1 = sb->graph.l1[stage];
+    const uint32_t l2_prev = sb->graph.l2[stage].fetch_add(
+        1u, cuda::memory_order_release);
+    if (l1 != 0u && l2_prev + 1u == l1) {
+        __threadfence();
+        sb->graph.l3[stage].store(1u, cuda::memory_order_release);
+        __threadfence();
+        sb->gen.fetch_add(1u, cuda::memory_order_release);
+    }
+    // Completion gen signal (design_total.md 完成): the worker whose fetch_add
+    // takes n_jobs_finished to n_jobs_published is the LAST of this board's
+    // batch. It fences (all prior per-job completion stores become system
+    // visible) then bumps gen -- board-level readers (SBW reaper / cache layer)
+    // can then version the finished batch without re-scanning every counter.
+    const uint32_t fin_prev = sb->n_jobs_finished.fetch_add(
+        1u, cuda::memory_order_release);
+    const uint32_t pub = sb->n_jobs_published.load(cuda::memory_order_acquire);
+    if (pub != 0u && fin_prev + 1u == pub) {
+        __threadfence();
+        sb->gen.fetch_add(1u, cuda::memory_order_release);
+    }
 }
 
 // Step 4: semantic expert lookup left the worker — JobIssuer resolves weights
 // via ResolveExpertWeightById (src/scheduler_daemons.cu) and stamps Job.wt[].
+
+// 切口3 cache (design_SB.md 门表): one cached slice of a ScoreBoard's activity
+// view, invalidated only by the board's gen epoch. Lives in the worker's local
+// space (L1/registers); the common empty-poll hot path never re-reads the HBM
+// counters while the owning board's gen is stable. N_SCORE_BOARD == N_TOKEN_BUFFER
+// (< 32) so this stays well inside a kernel's per-thread local budget.
+struct WorkerGateEntry
+{
+    uint32_t gen;
+    uint32_t in_use;
+    uint32_t pub;
+    uint32_t fin;
+    // V2 dependency graph (design_V2_depgraph.md): cached L3 done-flag snapshot
+    // (one word per level, reloaded alongside in_use/pub/fin on a gen change).
+    // L3 is monotonic 0->1, so a cached 1 is always exact; a cached 0 may be
+    // stale-LOW and triggers one live re-read in LevelReady (never a
+    // false-promote). L4 parents are static per batch and read from HBM.
+    uint32_t l3[MAX_PIPELINE_STAGES];
+};
+
+// V2 readiness (design_V2_depgraph.md): level L is ready iff EVERY parent
+// level's L3 done-flag is set -- AND over the graph, no dependency-type
+// interpretation. A parent with L1==0 is trivially done (no jobs). level >=
+// n_levels is unreachable (real jobs carry stage_idx < n_stages) and treated
+// ready. `cached_l3` is the gate-table snapshot: cached 1 is trusted (L3
+// monotonic); cached 0 live-re-reads once before failing the check.
+__device__ bool LevelReady(const ScoreBoard* sb, const uint32_t* cached_l3,
+                           uint32_t level)
+{
+    if (level >= sb->graph.n_levels) return true;
+    for (uint32_t p = 0u; p < MAX_GRAPH_PARENTS; p++) {
+        const uint32_t parent = sb->graph.l4[level][p];
+        if (parent == INVALID_LEVEL) break;
+        if (sb->graph.l1[parent] == 0u) continue;   // trivially done
+        if (cached_l3[parent] != 0u) continue;      // cached 1 == exact
+        if (sb->graph.l3[parent].load(cuda::memory_order_acquire) == 0u) {
+            return false;                            // live miss: not ready
+        }
+    }
+    return true;
+}
+
 __device__ void PersistentCore(uint32_t worker_id)
 {
     (*d_config.wsb)[worker_id].status.store(W_INITIALIZED, cuda::memory_order_release);
@@ -316,39 +329,123 @@ __device__ void PersistentCore(uint32_t worker_id)
     uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
     PollBackoff backoff = MakePollBackoff(backoff_base_ns);
 
+    // Endpoint-swap (design_SB.md / design_workers.md): this worker moors to an
+    // active ScoreBoard and consumes its own pre-filled queue sb->q[worker_id] --
+    // single-consumer by contract. `cur_sb` is the index of the board this worker
+    // is currently moored to, or -1 when idle (no active board found yet).
+    int32_t cur_sb = -1;
+    // Local gate table (切口3 cache). Only thread 0 reads/writes it, so it is a
+    // plain per-thread array; zero-initialized so the first gen compares miss.
+    WorkerGateEntry gate[N_SCORE_BOARD] = {};
+
     while (ShouldRun()) {
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
             s_dequeued = false;
 #ifdef TAPID_TEST_CORE_PROFILE
-            s_from_promotion = false;
+            s_from_promotion = true;   // all jobs now come from a ScoreBoard queue
 #endif
-            // Asymmetric drain (G4): PromotionQueue gets priority. Check pq first
-            // every outer-loop iteration; jq only runs when pq did not yield. Outer
-            // loop returns here before the next jq pop, so promoted jobs drain
-            // to completion before stage-0 work advances.
-            PollOutcome pq_out = try_dequeue_once(
-                    d_config.pq[worker_id], s_j
-#ifdef TAPID_TEST_CORE_PROFILE
-                    , CoreQueueKind::PromotionQueue, worker_id
-#endif
-                    );
-            // jq is only consulted when pq did not hand over a job; when it did, the
-            // round is already active and jq's state cannot change the decision.
-            PollOutcome jq_out = PollOutcome::Empty;
-            if (pq_out == PollOutcome::Dequeued) {
-                s_dequeued = true;
-#ifdef TAPID_TEST_CORE_PROFILE
-                s_from_promotion = true;
-#endif
+            // Worker mooring via a private L1 gate table (design_SB.md 门表,
+            // 切口3 cache). Each board's {gen,in_use,pub,fin} is cached locally.
+            // gen is the single invalidation yardstick: it only advances at the
+            // three producer signals (启动/完成/退场), each fenced, so an
+            // unchanged gen means in_use/pub are unchanged and fin can only be
+            // stale-LOW. Hence a cached "no work" is always correct; a stale
+            // "has work" only costs one empty dequeue. The gate table is a HINT
+            // -- try_dequeue below gives the authoritative empty/contended call.
+            //
+            // Truth table for the cached slice (never false-promote stop):
+            //   in_use/pub: unchanged while gen is stable (they move only at
+            //               gen-bumping signals).
+            //   fin:        monotonically up, may lag real within an epoch
+            //               (only the LAST finisher bumps gen). A stale-LOW fin
+            //               can flip pub>fin TRUE for an actually drained board
+            //               (harmless empty poll), never FALSE for a live one.
+            if (cur_sb < 0) {
+                // Floating: scan the board table for an active board with work.
+                cur_sb = -1;
+                for (int32_t s = 0;
+                     cur_sb < 0 && s < (int32_t)d_config.sb_size; s++) {
+                    ScoreBoard* sb = d_config.sb[s];
+                    const uint32_t g = sb->gen.load(cuda::memory_order_acquire);
+                    if (gate[s].gen != g) {
+                        gate[s].gen = g;
+                        gate[s].in_use = sb->in_use.load(cuda::memory_order_acquire);
+                        gate[s].pub = sb->n_jobs_published.load(
+                            cuda::memory_order_acquire);
+                        gate[s].fin = sb->n_jobs_finished.load(
+                            cuda::memory_order_acquire);
+                        // V2: whole L3 snapshot reloads with the epoch (each L3
+                        // set bumps gen). Coalesced-ish; 16 words, rare.
+                        for (uint32_t li = 0u; li < MAX_PIPELINE_STAGES; li++) {
+                            gate[s].l3[li] = sb->graph.l3[li].load(
+                                cuda::memory_order_acquire);
+                        }
+                    }
+                    if (gate[s].in_use != 0u && gate[s].pub > gate[s].fin)
+                        cur_sb = s;   // a board with unfinished work
+                }
             } else {
-                jq_out = try_dequeue_once(
-                    d_config.jq[worker_id], s_j
+                // Moored: keep moored while our cached slice still says live.
+                // If it went inactive, fall through to a re-scan next round.
+                ScoreBoard* sb = d_config.sb[cur_sb];
+                const uint32_t g = sb->gen.load(cuda::memory_order_acquire);
+                if (gate[cur_sb].gen != g) {
+                    gate[cur_sb].gen = g;
+                    gate[cur_sb].in_use = sb->in_use.load(cuda::memory_order_acquire);
+                    gate[cur_sb].pub = sb->n_jobs_published.load(
+                        cuda::memory_order_acquire);
+                    gate[cur_sb].fin = sb->n_jobs_finished.load(
+                        cuda::memory_order_acquire);
+                    for (uint32_t li = 0u; li < MAX_PIPELINE_STAGES; li++) {
+                        gate[cur_sb].l3[li] = sb->graph.l3[li].load(
+                            cuda::memory_order_acquire);
+                    }
+                }
+                if (gate[cur_sb].in_use == 0u ||
+                    gate[cur_sb].pub <= gate[cur_sb].fin) {
+                    cur_sb = -1;   // board drained/inactive -- re-scan next round
+                }
+            }
+
+            // Moored to an active board: consume OUR queue on it. Re-poll the same
+            // queue until empty (the board's counter sweep for other workers keeps
+            // going; this worker only ever touches q[worker_id]).
+            PollOutcome q_out = PollOutcome::Empty;
+            if (cur_sb >= 0) {
+                ScoreBoard* sb = d_config.sb[cur_sb];
+                JobQueue* jq = sb->q[worker_id];
+                // V2 dependency gate (design_V2_depgraph.md): each per-worker
+                // queue is stage-ordered (JI prefils stage 0..n-1), so the head
+                // job is the lowest level pending in THIS queue. If its level's
+                // parents are not all done (AND of parent L3), HOLD -- do not
+                // dequeue, so the job stays put for a later round (no push-back
+                // needed; the worker is the single consumer). The live check
+                // only runs on a cached miss (LevelReady); try_dequeue_once
+                // stays the authoritative empty/contended call. Holding reads
+                // as a non-idle round (q_out = Contended) so the poll delay
+                // stays at base and does not back off while a dependency is
+                // still clearing.
+                const uint32_t head = jq->head.load(cuda::memory_order_relaxed);
+                const uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
+                if (head < tail) {
+                    const Slot& head_slot = jq->slots[head % jq->capacity];
+                    if (head_slot.ready.load(cuda::memory_order_acquire) == 0u) {
+                        q_out = PollOutcome::Contended;   // mid-publish; live queue
+                    } else if (!LevelReady(
+                                   sb, gate[cur_sb].l3,
+                                   (uint32_t)head_slot.job.stage_idx)) {
+                        q_out = PollOutcome::Contended;   // parent L3 not set
+                    } else {
+                        q_out = try_dequeue_once(
+                            jq, s_j
 #ifdef TAPID_TEST_CORE_PROFILE
-                    , CoreQueueKind::JobQueue, worker_id
+                            , worker_id
 #endif
-                    );
-                s_dequeued = (jq_out == PollOutcome::Dequeued);
+                            );
+                        s_dequeued = (q_out == PollOutcome::Dequeued);
+                    }
+                }
             }
             if (!s_dequeued) {
 #ifdef TAPID_TEST_CORE_PROFILE
@@ -360,13 +457,14 @@ __device__ void PersistentCore(uint32_t worker_id)
 #endif
                 backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
                 backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-                // #134 two-queue activity rule: the delay grows only after a full sweep
-                // of BOTH queues came back genuinely empty. A Contended outcome on
-                // either -- a slot mid-publish, or one a peer worker just took -- means
-                // the queue is live, and backing off up to 1 ms on a live queue is the
-                // regression this whole mechanism exists to avoid.
-                const bool idle_round = (pq_out == PollOutcome::Empty &&
-                                         jq_out == PollOutcome::Empty);
+                // Activity rule (endpoint-swap): the delay grows only after a
+                // genuinely empty round. A Contended outcome -- a slot mid-publish,
+                // one a peer worker just took, or our moored queue is live -- means
+                // the queue is busy, and backing off up to 1 ms on a live queue is
+                // the regression this mechanism exists to avoid. We may be unmooored
+                // (cur_sb==-1, nothing active yet): that is a true idle round.
+                const bool idle_round =
+                    (q_out == PollOutcome::Empty) || (cur_sb < 0);
                 PollBackoffSleep(backoff, idle_round, backoff_base_ns,
                                  backoff_max_ns, NANOSLEEP_POLL_GROWTH);
             }

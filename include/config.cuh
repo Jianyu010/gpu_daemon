@@ -25,17 +25,20 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // --- Worker / Thread layout ---
 // The persistent omni kernel consumes one CTA per SM at its current register
 // footprint. On gpu_l20 (92 SMs), 89 workers + 8 daemons deadlocks the Qwen GDN
-// FullBarrier path; even the exact-capacity 84 + 8 setting hangs in practice.
-// Keep four SMs of scheduling headroom: 80 workers + 8 daemons = 88 CTAs.
-// gpu_node's L20X reports 132 SMs, so this conservative count works there too.
-// N_DAEMON_BLOCKS is 8 after issue #122 added the dedicated JobPromoter.
-static const size_t N_WORKERS_PER_DEVICE = 80;   // 80 + 8 daemons = 88 (L20=92 SMs)
+// FullBarrier path; even the exact-capacity 84 + 8 setting hangs in practice
+// (upstream #148 fixed this 89 -> 80). We take the extra safety margin to 75:
+// 75 workers + 7 daemons = 82 CTAs (N_DAEMON_BLOCKS is 7 here because V1
+// retired the dedicated promotion daemon), 10 SMs of headroom. The V2-depgraph
+// gdn run hung at 89+8=97 on this 92-SM L20 (A/B proved the hang was SM
+// contention, not the depgraph gate) and passes cleanly at 75. gpu_node's L20X
+// reports 132 SMs, so this conservative count works there too.
+static const size_t N_WORKERS_PER_DEVICE = 75;   // 75 + 7 daemons = 82 CTAs (L20=92 SMs)
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
 // from 16×16 to 32×8). The stepwise-latency branch REVERTED this (f1770f4)
 // because 64×256 tiles cause set_program to reject the production pipeline
 // (demand exceeds N_WORK_SLABS). Reverting to 128×128 to unblock the
-// JobPromoter benchmark; re-widening needs a separate fix to the demand calc.
+// demand calc; re-widening needs a separate fix.
 static constexpr int WORKER_BLOCK_X = 16;
 static constexpr int WORKER_BLOCK_Y = N_THREADS_PER_WORKER / WORKER_BLOCK_X;
 static_assert(WORKER_BLOCK_X * WORKER_BLOCK_Y == N_THREADS_PER_WORKER,
@@ -48,20 +51,6 @@ static const size_t COL_DIM_PER_THREAD   = 8;
 // --- Buffer / Queue ---
 static const size_t N_MAX_SWAP_EXPERT = 8;
 static const size_t JOBQUEUE_CAPACITY = 1024;  // per-worker queue depth
-static constexpr uint32_t WAITLIST_OCCUPANCY_WORDS =
-    (static_cast<uint32_t>(JOBQUEUE_CAPACITY) + 31u) / 32u;
-static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
-// Issue #122: raised from 128 to 1024. The JobWaitingList (per-scoreboard)
-// shares this capacity. GDN's 7-stage SOP produces 1+129+129+129+129+48+40
-// = 605 stage-1+ tiles per step, all of which the JobIssuer stamps into the
-// WaitList up-front. With the old capacity of 128, the WaitList overflowed
-// after the 128th stamp and the JobIssuer blocked on `count >= capacity`
-// until the SBW promoted jobs out — that interlock was the dominant
-// contributor to the 1.2 s/step GDN stamp phase. 1024 gives headroom for
-// GDN's 605 stamps and any future wider SOP. Per-worker jq/pq don't need
-// this depth (each worker handles ~7 stamps/step), but they share the
-// JobQueue type; the extra memory (~90 queues × 1024 × ~140 B = ~13 MiB)
-// is well under L20X HBM headroom.
 // TOKEN_COL_CAP is the allocated column width of a DataBlock row. It USED to be an
 // alias of EXPERT_DIM_1, which pinned it to the synthetic 8192-wide expert matrices.
 // Qwen3.6-27B is dense with a 17408-wide MLP intermediate, so an activation row did
@@ -91,6 +80,14 @@ static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 
 // --- Phase 3 runtime pipeline control ---
 static const size_t MAX_PIPELINE_STAGES  = 16;
+// V2 dependency graph (design_V2_depgraph.md): max parents one level may
+// reference. Linear pipelines use 1 (L's parent = L-1); the headroom is for a
+// future DAG (e.g. QK consuming both Q and K). Kept small: l4 is
+// MAX_PIPELINE_STAGES * MAX_GRAPH_PARENTS u32s in ScoreBoard.graph.
+static const size_t MAX_GRAPH_PARENTS    = 4;
+// V2 dependency graph: sentinel for "no parent level" in LevelGraph.l4 (levels
+// are 0-based, so 0xFFFFFFFFU cannot collide with a real level index).
+static const uint32_t INVALID_LEVEL      = 0xFFFFFFFFu;
 static const size_t CMD_QUEUE_DEPTH      = 8;
 // The 32+32 PP program needs four folded sections: GPU0 repeat, route, GPU1
 // repeat, and terminal final-norm. 8 + 4*108 = 440 bytes exactly.
@@ -235,9 +232,8 @@ static const uint32_t NANOSLEEP_SLOT_WAIT_NS  = 16;   // slot-ready spin delay
 // hardware clamps long sleeps, so growing past ~1 ms buys no further traffic reduction
 // while making the knob lie about its own behaviour -- a nominal 64 ms delay is not
 // sleeping 64 ms. And saturating there bounds worst-case idle->busy latency at exactly
-// 1 ms per polling CTA, which is what makes the per-thread backoff in JobPromoter's
-// barrier-free loop safe (#134): a thread whose strided slots go unserved falls at most
-// 1 ms behind its peers per round, never unboundedly.
+// 1 ms per polling CTA, which bounds how far a poller can fall behind a producer
+// per round (#134) — never unboundedly.
 //
 // Set the ceiling at or below the base delay to disable backoff exactly and restore flat
 // polling -- that is the A/B control, reachable at runtime with no rebuild via

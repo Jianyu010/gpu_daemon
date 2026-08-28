@@ -550,8 +550,8 @@ int64_t tapid_fetch(TapidSession* s, uint64_t request_id, uint32_t timeout_ms,
             s->sched.FetchResult(request_id, std::chrono::milliseconds(timeout_ms));
         if (!r.ok) {
             SetError("fetch timed out with no result. For a SOP this usually means a "
-                     "dependency edge that never clears: a stage dep too weak to gate the "
-                     "next stage leaves the WaitList holding tiles forever");
+                     "dependency edge that never clears: a stage dep too weak to gate "
+                     "the next stage can wedge the pipeline");
             return TAPID_ERR_TIMEOUT;
         }
         const size_t copy = (r.payload.size() < cap) ? r.payload.size() : cap;

@@ -38,12 +38,12 @@ enum class PollOutcome : uint8_t {
 
 #ifdef TAPID_TEST_CORE_PROFILE
 __device__ PollOutcome try_dequeue_once(JobQueue* jq, Job& j,
-    CoreQueueKind profile_queue_kind, uint32_t profile_worker_id);
+    uint32_t profile_worker_id);
 #else
 __device__ PollOutcome try_dequeue_once(JobQueue* jq, Job& j);
 #endif
 
-// worker_id is supplied by omni_entry after subtracting N_DAEMON_BLOCKS (=8, local to device_agent.cu).
+// worker_id is supplied by omni_entry after subtracting N_DAEMON_BLOCKS (=7, defined in device_agent.cu).
 __device__ void PersistentCore(uint32_t worker_id);
 
 
