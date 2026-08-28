@@ -6,10 +6,14 @@
 #include <cuda/atomic>
 
 #include "buffer_types.cuh"
+#include "graph_instance.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "tapid/sop.cuh"
 
 namespace tapid::graph {
+
+// A ListTemplate slot that names no logical buffer (a stage with no residual).
+inline constexpr uint16_t kInvalidSlabSlot = 0xFFFFu;
 
 // Immutable, load-built description of one dependency list. Successors live in
 // GraphProgram::succ_pool as a compact CSR range [succ_off, succ_off+n_succ).
@@ -28,28 +32,9 @@ struct ListTemplate {
     tapid::StageTilePlan plan;
 };
 
-// Per-ScoreBoard mutable instance. Only counters and resolved DataBlock
-// pointers vary per batch; topology stays in ListTemplate.
-struct DependencyList {
-    cuda::atomic<uint32_t, cuda::thread_scope_device> deps;
-    cuda::atomic<uint32_t, cuda::thread_scope_device> next_tile;
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished;
-    uint32_t n_jobs_expected;
-    uint16_t tmpl_id;
-    uint16_t _pad;
-    DataBlock* in[MAX_JOB_INPUTS];
-    DataBlock* out;
-};
-
-inline constexpr uint32_t kFrontierWords =
-    (qwen27b::kMaxListsPerNode + 31u) / 32u;
-inline constexpr uint32_t kFrontierSummaryWords =
-    (kFrontierWords + 31u) / 32u;
-
-struct GraphFrontier {
-    cuda::atomic<uint32_t, cuda::thread_scope_device> ready[kFrontierWords];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> summary[kFrontierSummaryWords];
-};
+// DependencyList / GraphFrontier / GraphInstance and the frontier primitives
+// live in graph_instance.cuh — ScoreBoard embeds them, so they must not depend
+// on this header's SOP/DataBlock surface. See that file for the split rationale.
 
 // One unrolled program step owns contiguous template and successor ranges.
 struct GraphNodeTemplate {
@@ -83,6 +68,69 @@ enum class Retire : uint8_t {
     Continue = 0,
     SopComplete = 1,
 };
+
+
+// ---- S1: per-batch instantiation -----------------------------------------
+
+// Why InitBatch takes resolved slab pointers instead of the ReservedSet itself
+// (design §4 shows `const ReservedSet&`): BlockRef -> DataBlock* resolution
+// lives in the scheduler TU and needs d_config's pool tables. Handing in the
+// already-resolved array keeps this TU free of the daemon surface, which is
+// also what lets graph_runtime_test drive InitBatch without a live daemon.
+// The information content is identical.
+
+enum class GraphInitStatus : uint8_t {
+    Ok = 0,
+    NoGraph,          // no graph published for this device
+    PcOutOfRange,     // pc >= n_nodes: program and graph disagree
+    ListCapacity,     // node list_count > kMaxListsPerNode (build bug)
+    EdgeOutOfRange,   // CSR successor outside its node's list range
+    BackEdge,         // successor index <= source: cascade order broken
+};
+
+// Written by thread 0 of the initializing CTA; valid after InitBatch returns
+// (it ends on a __syncthreads()).
+struct GraphBatchStats {
+    GraphInitStatus status;
+    uint32_t n_lists;
+    uint32_t n_jobs_expected;   // sum over lists — the shadow comparison value
+    uint32_t n_roots;           // lists published to the frontier
+    uint32_t n_zero_lists;      // lists retired at init by zero-job propagation
+    uint32_t n_unbound_slots;   // header slots with no live ReservedSet slab
+};
+
+// Number of row groups a stage's plan actually covers at `rows`. The template
+// is built at the carrier maximum (N_ROWS_BUFFER), so a smaller batch leaves a
+// suffix of row groups with zero jobs rather than a differently shaped graph.
+__host__ __device__ inline uint32_t ActiveRowGroups(
+    const tapid::StageTilePlan& plan, uint32_t rows)
+{
+    if (plan.tile_rows == 0u || plan.completion_rows == 0u) return 0u;
+    const uint32_t groups = (rows + plan.tile_rows - 1u) / plan.tile_rows;
+    return groups < (uint32_t)plan.completion_rows
+               ? groups : (uint32_t)plan.completion_rows;
+}
+
+// Jobs this list owns at `rows`: one tile per column group while the row group
+// is inside the batch, zero once the batch runs out of rows.
+__host__ __device__ inline uint32_t ListJobsExpected(
+    const ListTemplate& tmpl, uint32_t rows)
+{
+    return tmpl.row_group < ActiveRowGroups(tmpl.plan, rows)
+               ? (uint32_t)tmpl.plan.completion_cols : 0u;
+}
+
+// COLLECTIVE over the calling CTA: `tid`/`stride` must cover [0, blockDim) and
+// every thread must reach the call (two internal __syncthreads()).
+//
+// Order is load-bearing (design §5): every list's n_jobs_expected, deps and
+// header pointers are written and fenced BEFORE any dependency is released or
+// any root bit is published, so a consumer that observes a frontier bit always
+// observes a fully formed list.
+__device__ void InitBatch(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t pc, uint32_t rows,
+    int32_t epoch_id, DataBlock* const* slabs, uint32_t n_slabs,
+    uint32_t tid, uint32_t stride, GraphBatchStats* stats);
 
 }  // namespace tapid::graph
 

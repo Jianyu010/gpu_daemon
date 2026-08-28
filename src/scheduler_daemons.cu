@@ -5,6 +5,7 @@
 #include "tapid/weights.cuh"  // DenseWeightStageRoleSlot — union-safe role read
 #include "sop_registry.cuh"    // Step 3: SopFor + closed tile-strategy hook ids
 #include "auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
+#include "graph_orchestration.cuh"  // S1 shadow graph instantiation
 
 extern __constant__ DeviceConfig d_config;
 
@@ -1283,6 +1284,11 @@ __device__ uint32_t   g_mode_l_epoch = 0u;
 __device__ uint64_t   g_mode_l_seq = 0u;      // traveling label while AWAIT_RETURN (#36)
 __device__ bool       g_mode_l_origin = false; // traced batch was admitted here from terminal
 __device__ uint32_t   worker_base_cursor = 0u; // D2.10a, written only by JobIssuer thread 0
+// S1 shadow accounting. Written only by JobIssuer thread 0 (one JobIssuer CTA
+// per device), so plain globals are enough — no atomics needed.
+__device__ uint32_t   g_graph_shadow_batches = 0u;
+__device__ uint32_t   g_graph_shadow_mismatch = 0u;
+__device__ uint32_t   g_graph_shadow_skipped = 0u;
 
 __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
 {
@@ -2001,6 +2007,12 @@ __device__ void JobIssuer()
     __shared__ FanoutRule sop_fanout;                  // captured SOP.fanout for the tile loop
     __shared__ WeightSource sop_weight_src;            // captured SOP.weight_src for operand binding
     // Step 4.5 #34: combine-window recipe state for this issue.
+    // S1 shadow: the graph instance is initialized beside the legacy queue path
+    // and only its job accounting is compared. Nothing reads it back yet.
+    __shared__ uint32_t   graph_pc;                    // INVALID_PC = skip shadow
+    __shared__ uint32_t   graph_rows;
+    __shared__ DataBlock* graph_slabs[M_MAX];
+    __shared__ tapid::graph::GraphBatchStats graph_stats;
     __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
     __shared__ CombineWindow* win_ptr;
@@ -2033,6 +2045,8 @@ __device__ void JobIssuer()
             b_exit = false;
             this_buffer_out = nullptr;
             this_sb = nullptr;
+            graph_pc = INVALID_PC;   // shadow off until the issue recipe sets it
+            graph_rows = 0u;
             gather_n_inputs = 1u;
             for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) gather_inputs[i] = nullptr;
             fanout_n_outputs = 1u;
@@ -2419,6 +2433,13 @@ __device__ void JobIssuer()
                     const uint32_t grid_rows = (win_recipe && !win_emit_phase)
                                                    ? this_buffer_in->token_row_n
                                                    : this_buffer_out->token_row_n;
+                    graph_rows = grid_rows;
+                    // The graph models one node per SOP firing. A retained
+                    // combine window (#34) fires the SAME node twice with two
+                    // different stage subsets, which S1 does not model — skip
+                    // the shadow there rather than assert against a subset.
+                    graph_pc = (frontier.program_path && !win_recipe)
+                                   ? this_buffer_in->pc : INVALID_PC;
                     bool tile_plan_ok = true;
                     for (uint32_t s = 0; s < n_pipeline_stages; s++) {
                         const uint32_t stage_input_rows =
@@ -2810,6 +2831,54 @@ __device__ void JobIssuer()
                 now >= preissue_init_start ? now - preissue_init_start : 0u);
         }
 #endif
+
+        // ---- S1 shadow graph instantiation ---------------------------------
+        // Write-only: the legacy JobQueue/WaitList path below is still the sole
+        // acquisition authority. The one thing checked is that the graph's own
+        // job accounting reproduces the legacy total exactly — a mismatch means
+        // the load-time templates and the issue-time tile plans disagree, which
+        // would silently corrupt S5, so it stops the daemon here instead.
+        if (t.linear_id == 0) {
+            const ReservedSet& rs = this_sb->reserved_set;
+            for (uint32_t i = 0; i < (uint32_t)M_MAX; i++) {
+                graph_slabs[i] =
+                    (i < (uint32_t)rs.n) ? BlockFromRef(rs.slab[i]) : nullptr;
+            }
+            graph_stats = tapid::graph::GraphBatchStats{};
+        }
+        __syncthreads();
+        if (graph_pc != INVALID_PC) {
+            tapid::graph::InitBatch(
+                this_sb, d_config.graph, graph_pc, graph_rows, epoch_id,
+                graph_slabs, (uint32_t)M_MAX, t.linear_id, t.stride,
+                &graph_stats);
+            if (t.linear_id == 0) {
+                if (graph_stats.status == tapid::graph::GraphInitStatus::NoGraph) {
+                    // No graph was published for this program (its shapes are
+                    // not load-time knowable, or an upload failed). Shadow off
+                    // by design — there is nothing to compare against.
+                    g_graph_shadow_skipped++;
+                } else if (
+                    graph_stats.status != tapid::graph::GraphInitStatus::Ok ||
+                    graph_stats.n_jobs_expected != n_jobs_total) {
+                    printf("[gpu%u] graph shadow mismatch pc %u node_kind %u rows %u: "
+                           "status %u lists %u graph_jobs %u legacy_jobs %u "
+                           "roots %u zero_lists %u unbound %u\n",
+                           d_config.self_device_id, graph_pc,
+                           (uint32_t)frontier.step.node_kind, graph_rows,
+                           (uint32_t)graph_stats.status, graph_stats.n_lists,
+                           graph_stats.n_jobs_expected, n_jobs_total,
+                           graph_stats.n_roots, graph_stats.n_zero_lists,
+                           graph_stats.n_unbound_slots);
+                    g_graph_shadow_mismatch++;
+                    Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+                } else {
+                    g_graph_shadow_batches++;
+                }
+            }
+        } else if (t.linear_id == 0) {
+            g_graph_shadow_skipped++;
+        }
 
         if (t.linear_id == 0 && frontier.program_path) {
             // Overwrites the InitScoreboard defaults, so it has to follow it.

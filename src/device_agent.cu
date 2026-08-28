@@ -14,6 +14,7 @@
 #include "auxiliary.cuh"
 #include "coordinate_daemons.cuh"
 #include "device_agent.cuh"
+#include "graph_builder.cuh"
 #include "kernels/expert_ffn.cuh"
 #include "tapid/coordination.cuh"
 #include "tapid/weights.cuh"
@@ -173,6 +174,12 @@ DeviceAgent::~DeviceAgent()
 #endif
     if (d_program_) cudaFree(d_program_);          // Step 2 HBM program
     if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
+    if (d_graph_) cudaFree(d_graph_);              // graph template header
+    for (int slot = 0; slot < 2; slot++) {
+        if (d_graph_nodes_[slot]) cudaFree(d_graph_nodes_[slot]);
+        if (d_graph_lists_[slot]) cudaFree(d_graph_lists_[slot]);
+        if (d_graph_succ_[slot])  cudaFree(d_graph_succ_[slot]);
+    }
     printf("[Host] data substrate arenas/pools freed\n");
     cudaFree(d_tib_);
     cudaFree(d_tob_);
@@ -943,6 +950,33 @@ bool DeviceAgent::DeviceMemAlloc()
         memset(h_program_, 0, sizeof(PipelineProgram));
         h_program_->entry_pc = INVALID_PC;
     }
+
+    // Graph-orchestration templates (design §5). Sized to the program envelope
+    // so republishing never reallocates under a running persistent kernel:
+    // 512 steps x 56 lists x 36 B ~ 1.0 MiB per arena, two arenas per device.
+    {
+        constexpr size_t kNodeCap = tapid::graph::kDeviceGraphNodeCap;
+        constexpr size_t kListCap = tapid::graph::kDeviceGraphListCap;
+        constexpr size_t kEdgeCap = tapid::graph::kDeviceGraphEdgeCap;
+        for (int slot = 0; slot < 2; slot++) {
+            CUDA_CHECK(cudaMalloc(&d_graph_nodes_[slot],
+                                  kNodeCap * sizeof(tapid::graph::GraphNodeTemplate)));
+            CUDA_CHECK(cudaMemset(d_graph_nodes_[slot], 0,
+                                  kNodeCap * sizeof(tapid::graph::GraphNodeTemplate)));
+            CUDA_CHECK(cudaMalloc(&d_graph_lists_[slot],
+                                  kListCap * sizeof(tapid::graph::ListTemplate)));
+            CUDA_CHECK(cudaMemset(d_graph_lists_[slot], 0,
+                                  kListCap * sizeof(tapid::graph::ListTemplate)));
+            CUDA_CHECK(cudaMalloc(&d_graph_succ_[slot], kEdgeCap * sizeof(uint16_t)));
+            CUDA_CHECK(cudaMemset(d_graph_succ_[slot], 0, kEdgeCap * sizeof(uint16_t)));
+        }
+        // Zero header = "no graph published"; every device consumer must
+        // tolerate it, because a program can be installed before a graph is.
+        CUDA_CHECK(cudaMalloc(&d_graph_, sizeof(tapid::graph::GraphProgram)));
+        CUDA_CHECK(cudaMemset(d_graph_, 0, sizeof(tapid::graph::GraphProgram)));
+        printf("[DeviceMemAlloc] Graph template arenas set (%zu nodes, %zu lists, %zu edges x2)\n",
+               kNodeCap, kListCap, kEdgeCap);
+    }
     printf("[DeviceMemAlloc] pc-program allocated (HBM + host mirror)\n");
 
     // Phase 4 RuntimeConfig — HBM, seeded once from config.cuh compile-time defaults.
@@ -1167,6 +1201,71 @@ bool DeviceAgent::PublishDenseWeights(const tapid::WeightPoolPlan& plan,
     dense_weight_epoch_ = next_epoch;
     dense_weight_bound_ = true;
     return true;
+}
+
+// Transactional graph publish (S1). The header is the ONLY publishing store:
+// templates land in the arena the device is not reading, then one 32-byte
+// header copy swings every pointer at once. A rejection or a copy failure
+// leaves the previously published graph fully intact.
+bool DeviceAgent::UploadGraphProgram(
+    const tapid::graph::GraphProgramHost& host, std::string& error)
+{
+    if (d_graph_ == nullptr) {
+        error = "graph arenas not allocated";
+        return false;
+    }
+    if (!tapid::graph::GraphFitsDeviceEnvelope(host)) {
+        error = "graph exceeds the device template envelope";
+        return false;
+    }
+
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    const uint32_t slot = graph_live_slot_ ^ 1u;
+
+    cudaError_t rc = cudaMemcpy(
+        d_graph_nodes_[slot], host.nodes.data(),
+        host.nodes.size() * sizeof(tapid::graph::GraphNodeTemplate),
+        cudaMemcpyHostToDevice);
+    if (rc == cudaSuccess && !host.lists.empty()) {
+        rc = cudaMemcpy(d_graph_lists_[slot], host.lists.data(),
+                        host.lists.size() * sizeof(tapid::graph::ListTemplate),
+                        cudaMemcpyHostToDevice);
+    }
+    if (rc == cudaSuccess && !host.succ_pool.empty()) {
+        rc = cudaMemcpy(d_graph_succ_[slot], host.succ_pool.data(),
+                        host.succ_pool.size() * sizeof(uint16_t),
+                        cudaMemcpyHostToDevice);
+    }
+    if (rc != cudaSuccess) {
+        error = std::string("graph template upload failed: ") +
+                cudaGetErrorString(rc);
+        return false;
+    }
+
+    tapid::graph::GraphProgram header{};
+    header.nodes = d_graph_nodes_[slot];
+    header.lists = d_graph_lists_[slot];
+    header.succ_pool = d_graph_succ_[slot];
+    header.n_nodes = (uint32_t)host.nodes.size();
+    header.n_lists = (uint32_t)host.lists.size();
+    header.n_edges = (uint32_t)host.succ_pool.size();
+    header.entry_pc = host.entry_pc;
+
+    rc = cudaMemcpy(d_graph_, &header, sizeof(header), cudaMemcpyHostToDevice);
+    if (rc != cudaSuccess) {
+        error = std::string("graph header publish failed: ") +
+                cudaGetErrorString(rc);
+        return false;
+    }
+    graph_live_slot_ = slot;
+    return true;
+}
+
+void DeviceAgent::ClearGraphProgram()
+{
+    if (d_graph_ == nullptr) return;
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    CUDA_CHECK(cudaMemset(d_graph_, 0, sizeof(tapid::graph::GraphProgram)));
 }
 
 bool DeviceAgent::BindDenseWeights(const tapid::WeightPoolDesc& desc,

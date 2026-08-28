@@ -4,6 +4,7 @@
 #include <cuda/atomic>
 
 #include "config.cuh"
+#include "graph_instance.cuh"   // per-ScoreBoard graph instance (ScoreBoard embeds it)
 
 // ====================================================================
 // Element type vocabulary (issue #71). Declared FIRST: StageDirective, Job,
@@ -1192,6 +1193,11 @@ struct ScoreBoard {
     uint32_t n_recv{0};
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
+
+    // Graph-orchestration instance (design §5). Every legacy field above stays
+    // live through S4: this is written in shadow from S1 and only becomes the
+    // acquisition authority at S5, when waiting_list/stage_* are deleted.
+    tapid::graph::GraphInstance graph{};
 };
 
 // dynamic regime for cross-device coordinations

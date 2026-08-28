@@ -1,9 +1,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <cuda_runtime.h>
 
 #include "host_scheduler.cuh"
+#include "graph_builder.cuh"   // load-time graph templates published with SetProgram
 #include "tapid/registry.cuh"   // Step 3: per-device registry upload at Initialize
 #include "tapid/weights.cuh"
 
@@ -244,6 +246,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.sb_size               = N_SCORE_BOARD;
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
         cfg.program               = agents_[i]->GetDeviceProgram();   // Step 2 HBM pc-program
+        cfg.graph                 = agents_[i]->GetDeviceGraph();     // graph templates for that program
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
         cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
@@ -626,6 +629,46 @@ HostCommandResult HostScheduler::set_program(
     if (!WaitAcceptedInputDrained(deadline)) {
         UnblockInputAdmission();
         return HostCommandResult::Timeout;
+    }
+
+    // (1b) Build the graph templates for the SAME unroll and publish them
+    //      BEFORE the device publishes the new program version. Admission is
+    //      blocked and old work is drained here, so no reader is live; the
+    //      per-agent header copy is still the single publishing store, which
+    //      keeps the previous graph active on a failed arena copy.
+    //
+    //      The templates are built at the carrier envelope (N_ROWS_BUFFER rows,
+    //      TOKEN_COL_CAP entry width), not at a batch shape: row groups beyond
+    //      the actual batch get zero jobs at InitBatch time (design §5), and
+    //      every stage's real column width comes from its own dimension rule,
+    //      so the entry width only has to be an upper bound.
+    //
+    //      A graph that will not build does NOT reject the program while the
+    //      legacy scheduler is still the acquisition authority (S1-S4): the
+    //      graph is published empty instead, which turns the shadow off for
+    //      this program. Publishing nothing is not an option — a stale graph
+    //      beside a new program would compare the wrong node.
+    tapid::graph::GraphProgramHost graph_host;
+    const tapid::graph::GraphBuildStatus gs = tapid::graph::BuildGraphProgram(
+        unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &graph_host);
+    const bool graph_ok =
+        gs == tapid::graph::GraphBuildStatus::Ok &&
+        tapid::graph::GraphFitsDeviceEnvelope(graph_host);
+    if (!graph_ok) {
+        printf("[Host] set_program: no graph for this program (build status %u) "
+               "— graph orchestration disabled until the next install\n",
+               (uint32_t)gs);
+    }
+    for (int i = 0; i < (int)active_device_count_; i++) {
+        std::string graph_error;
+        if (graph_ok && agents_[i]->UploadGraphProgram(graph_host, graph_error)) {
+            continue;
+        }
+        if (graph_ok) {
+            printf("[Host] set_program: graph upload failed on device %d: %s\n",
+                   i, graph_error.c_str());
+        }
+        agents_[i]->ClearGraphProgram();
     }
 
     // (2) Install on every device, collect acks.

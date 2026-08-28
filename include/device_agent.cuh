@@ -23,6 +23,14 @@ namespace tapid {
 struct HostWeightPoolDesc;
 struct WeightPoolDesc;
 struct WeightPoolPlan;
+// Pointer-only use in this header; graph_builder.cuh / graph_orchestration.cuh
+// carry the definitions and are included by device_agent.cu.
+namespace graph {
+struct GraphProgram;
+struct GraphProgramHost;
+struct GraphNodeTemplate;
+struct ListTemplate;
+}
 }
 
 #ifdef ScoreBoard
@@ -134,6 +142,18 @@ public:
     PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
     PipelineDescriptor* GetHostPipeline()      const { return h_pipeline_; }  // pinned-mapped, host-readable
     PipelineProgram*    GetDeviceProgram()     const { return d_program_; }   // Step 2: HBM execution authority
+    // Graph orchestration: the published template header for d_program_.
+    const tapid::graph::GraphProgram* GetDeviceGraph() const { return d_graph_; }
+    // Transactional publish. Copies the staged templates into the arena the
+    // device is NOT currently reading, then overwrites the header as the single
+    // publishing store. Any rejection or copy failure returns false with the
+    // previous graph still active.
+    bool UploadGraphProgram(const tapid::graph::GraphProgramHost& host,
+                            std::string& error);
+    // Publish an empty header: "no graph for the program that is installing".
+    // The fail-safe whenever a build or upload does not complete, because a
+    // stale graph beside a new program is worse than no graph at all.
+    void ClearGraphProgram();
     PipelineProgram*    GetHostProgram()       const { return h_program_; }   // Step 2: host readback mirror
     // Step 2 feeder active-entry cache (host-side). Set after all-device ack; read in DrainTokenQueue.
     void     SetActiveProgramEntryPc(uint32_t pc) { active_entry_pc_.store(pc, std::memory_order_release); }
@@ -382,6 +402,15 @@ private:
     // readback/validation mirror; d_program_ is the device execution authority.
     PipelineProgram*    h_program_{nullptr};
     PipelineProgram*    d_program_{nullptr};
+    // Graph orchestration templates. Daemon lifetime, sized to the program
+    // envelope (MAX_PROGRAM_STEPS nodes) so a republish never reallocates under
+    // a running kernel. Two arenas: the device reads one while set_program
+    // stages into the other; d_graph_ is the header that names the live one.
+    tapid::graph::GraphProgram*       d_graph_{nullptr};
+    tapid::graph::GraphNodeTemplate*  d_graph_nodes_[2]{nullptr, nullptr};
+    tapid::graph::ListTemplate*       d_graph_lists_[2]{nullptr, nullptr};
+    uint16_t*                         d_graph_succ_[2]{nullptr, nullptr};
+    uint32_t                          graph_live_slot_{1};   // next stage = ^1 = 0
     // Host-side feeder active-entry cache: stamped onto admitted terminal-input blocks. Set by
     // HostScheduler::set_program ONLY after all devices ack (IMPLEMENT_step2 §18). INVALID_PC → Legacy path.
     std::atomic<uint32_t> active_entry_pc_{INVALID_PC};

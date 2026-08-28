@@ -273,7 +273,8 @@ enum DaemonReturnCode {
     D_FAILED_TO_ENQUEUE_JOB,
     D_FAILED_TO_GET_SCOREBOARD,
     D_SOP_NOT_AVAILABLE,        // Step 3: program node_kind has no registered SOP (error, not fallback)
-    D_SOP_UNSUPPORTED           // Step 3: SOP declares capability reserved beyond the 5a slice
+    D_SOP_UNSUPPORTED,          // Step 3: SOP declares capability reserved beyond the 5a slice
+    D_GRAPH_SHADOW_MISMATCH     // S1: shadow graph instance disagrees with the legacy job count
 };
 
 struct DaemonStatus {

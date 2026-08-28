@@ -1,0 +1,545 @@
+// ====================================================================
+// graph_runtime_test.cu — S1 device contracts for graph instantiation.
+//
+// Drives tapid::graph::InitBatch directly against a real, load-built
+// two-layer Qwen MLP graph. No daemon launch, no HostScheduler: InitBatch
+// deliberately depends on nothing but the published templates and a
+// resolved slab array, and this gate is what keeps that true.
+//
+// Covered:
+//   1. transactional upload   — a rejected build/envelope leaves the
+//                               previously published graph live
+//   2. per-ScoreBoard reset   — a dirty instance is fully re-initialized
+//   3. roots after headers    — every published bit names a formed list
+//   4. zero-job propagation   — row groups past the batch retire
+//                               recursively at init, releasing successors
+//   5. exact job accounting   — the graph total reproduces the tile plans
+//                               computed at the ACTUAL batch shape
+// ====================================================================
+
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+#include <cuda_runtime.h>
+
+#include "graph_builder.cuh"
+#include "graph_orchestration.cuh"
+#include "models/qwen27b_contract.cuh"
+#include "qwen27b_sops/mlp_sop.cuh"
+#include "sop_registry.cuh"
+
+namespace {
+
+using tapid::graph::DependencyList;
+using tapid::graph::GraphBatchStats;
+using tapid::graph::GraphBuildStatus;
+using tapid::graph::GraphInitStatus;
+using tapid::graph::GraphProgram;
+using tapid::graph::GraphProgramHost;
+using tapid::graph::ListTemplate;
+
+#define CUDA_OK(call)                                                        \
+    do {                                                                     \
+        cudaError_t _rc = (call);                                            \
+        if (_rc != cudaSuccess) {                                            \
+            printf("CUDA error %s at %s:%d\n", cudaGetErrorString(_rc),      \
+                   __FILE__, __LINE__);                                      \
+            assert(false);                                                   \
+        }                                                                    \
+    } while (0)
+
+constexpr uint32_t kThreads = 256u;
+
+// Case counter so the run_gates.sh parser gets the "N passed, M failed" line it
+// looks for. An assert that fires aborts before the line is printed, which the
+// runner scores as NO-VERDICT rather than a silent pass.
+uint32_t g_cases_passed = 0u;
+#define CASE_OK(msg) do { g_cases_passed++; printf("  [ok] %s\n", (msg)); } while (0)
+
+// ---- device driver -------------------------------------------------------
+
+__global__ void InitBatchKernel(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t pc, uint32_t rows,
+    int32_t epoch_id, DataBlock* const* slabs, uint32_t n_slabs,
+    GraphBatchStats* stats)
+{
+    tapid::graph::InitBatch(sb, graph, pc, rows, epoch_id, slabs, n_slabs,
+                            threadIdx.x, blockDim.x, stats);
+}
+
+// Writes junk into every instance field a fresh batch must clear, so the
+// reset contract cannot pass by accident on zeroed memory.
+__global__ void DirtyInstanceKernel(ScoreBoard* sb)
+{
+    for (uint32_t i = threadIdx.x; i < qwen27b::kMaxListsPerNode;
+         i += blockDim.x) {
+        DependencyList& L = sb->graph.lists[i];
+        L.next_tile.store(7u + i, cuda::memory_order_relaxed);
+        L.n_jobs_finished.store(13u, cuda::memory_order_relaxed);
+        L.deps.store(99u, cuda::memory_order_relaxed);
+        L.n_jobs_expected = 4242u;
+        L.tmpl_id = 1234u;
+        L.out = (DataBlock*)0x1;
+        for (uint32_t k = 0u; k < (uint32_t)MAX_JOB_INPUTS; k++)
+            L.in[k] = (DataBlock*)0x1;
+    }
+    for (uint32_t w = threadIdx.x; w < tapid::graph::kFrontierWords;
+         w += blockDim.x) {
+        sb->graph.frontier.ready[w].store(0xFFFFFFFFu, cuda::memory_order_relaxed);
+    }
+    if (threadIdx.x == 0u) {
+        sb->graph.pc = 4242u;
+        sb->graph.n_lists = 4242u;
+        sb->graph.n_jobs_finished.store(77u, cuda::memory_order_relaxed);
+    }
+}
+
+// Reads the PUBLISHED header (not the host copy) and validates every node's
+// list/edge range against the header's own extents. A header published while
+// its arenas were half-written would fail here.
+__global__ void ValidatePublishedGraphKernel(
+    const GraphProgram* graph, uint32_t* ok, uint32_t* n_nodes_out)
+{
+    if (threadIdx.x != 0u) return;
+    *n_nodes_out = graph->n_nodes;
+    if (graph->nodes == nullptr || graph->lists == nullptr) { *ok = 0u; return; }
+    for (uint32_t n = 0u; n < graph->n_nodes; n++) {
+        const tapid::graph::GraphNodeTemplate& node = graph->nodes[n];
+        if (node.list_off + node.list_count > graph->n_lists ||
+            node.succ_off + node.succ_count > graph->n_edges) { *ok = 0u; return; }
+        for (uint32_t i = 0u; i < node.list_count; i++) {
+            const ListTemplate& T = graph->lists[node.list_off + i];
+            if (T.tmpl_id != node.list_off + i) { *ok = 0u; return; }
+            if (T.succ_off + T.n_succ > graph->n_edges) { *ok = 0u; return; }
+            for (uint32_t e = 0u; e < T.n_succ; e++) {
+                const uint32_t succ = graph->succ_pool[T.succ_off + e];
+                // Cascade order: a successor is always a LATER list of the
+                // same node. InitBatch's single forward pass depends on it.
+                if (succ <= node.list_off + i ||
+                    succ >= node.list_off + node.list_count) { *ok = 0u; return; }
+            }
+        }
+    }
+    *ok = 1u;
+}
+
+// ---- host mirrors of the device state ------------------------------------
+
+// DependencyList holds cuda::atomic and is therefore non-copyable; the readback
+// flattens it into a plain view so the assertions stay ordinary host code.
+struct ListView {
+    uint32_t deps;
+    uint32_t next_tile;
+    uint32_t finished;
+    uint32_t expected;
+    uint16_t tmpl_id;
+    const void* in[MAX_JOB_INPUTS];
+    const void* out;
+};
+
+struct InstanceSnapshot {
+    ListView lists[qwen27b::kMaxListsPerNode];
+    uint32_t ready[tapid::graph::kFrontierWords];
+    uint32_t summary[tapid::graph::kFrontierSummaryWords];
+    uint32_t pc;
+    uint32_t n_lists;
+    int32_t  epoch_id;
+    uint32_t n_jobs_expected;
+    uint32_t n_jobs_finished;
+};
+
+InstanceSnapshot ReadInstance(ScoreBoard* d_sb)
+{
+    static ScoreBoard host_sb;   // hundreds of KB; keep it off the stack
+    CUDA_OK(cudaMemcpy(&host_sb, d_sb, sizeof(ScoreBoard), cudaMemcpyDeviceToHost));
+    InstanceSnapshot snap{};
+    for (uint32_t i = 0u; i < qwen27b::kMaxListsPerNode; i++) {
+        const DependencyList& L = host_sb.graph.lists[i];
+        ListView& v = snap.lists[i];
+        v.deps = L.deps.load(cuda::memory_order_relaxed);
+        v.next_tile = L.next_tile.load(cuda::memory_order_relaxed);
+        v.finished = L.n_jobs_finished.load(cuda::memory_order_relaxed);
+        v.expected = L.n_jobs_expected;
+        v.tmpl_id = L.tmpl_id;
+        for (uint32_t k = 0u; k < (uint32_t)MAX_JOB_INPUTS; k++) v.in[k] = L.in[k];
+        v.out = L.out;
+    }
+    for (uint32_t w = 0u; w < tapid::graph::kFrontierWords; w++)
+        snap.ready[w] = host_sb.graph.frontier.ready[w].load(cuda::memory_order_relaxed);
+    for (uint32_t w = 0u; w < tapid::graph::kFrontierSummaryWords; w++)
+        snap.summary[w] = host_sb.graph.frontier.summary[w].load(cuda::memory_order_relaxed);
+    snap.pc = host_sb.graph.pc;
+    snap.n_lists = host_sb.graph.n_lists;
+    snap.epoch_id = host_sb.graph.epoch_id;
+    snap.n_jobs_expected =
+        host_sb.graph.n_jobs_expected.load(cuda::memory_order_relaxed);
+    snap.n_jobs_finished =
+        host_sb.graph.n_jobs_finished.load(cuda::memory_order_relaxed);
+    return snap;
+}
+
+bool ReadyBit(const InstanceSnapshot& snap, uint32_t idx)
+{
+    return (snap.ready[idx >> 5u] & (1u << (idx & 31u))) != 0u;
+}
+
+// Independent reimplementation of JobIssuer's issue-time planning: the tile
+// strategies are asked for the ACTUAL batch shape, exactly as the legacy path
+// does. Comparing the graph against this (not against the template it was
+// built from) is what makes the shadow assertion meaningful.
+uint32_t LegacyJobsForSop(const SOP& sop, uint32_t rows, uint32_t input_cols)
+{
+    uint32_t total = 0u;
+    uint32_t cols = input_cols;
+    tapid::StageTilePlan plans[MAX_PIPELINE_STAGES]{};
+    for (uint32_t s = 0u; s < sop.n_stages; s++) {
+        const tapid::KernelDescriptor* desc =
+            tapid::HostWorkerDescriptorFor(sop.stage[s].func);
+        assert(desc != nullptr);
+        const uint32_t inner_k = sop.stage[s].params.gemm.tile_k != 0u
+                                     ? sop.stage[s].params.gemm.tile_k : cols;
+        const tapid::KernelExtent ext =
+            tapid::ApplyDimRule(*desc, sop.stage[s].params, rows, inner_k);
+        cols = ext.cols;
+        const tapid::TileStrategy* strategy =
+            tapid::HostTileStrategyFor(sop.stage[s].directive);
+        assert(strategy != nullptr && strategy->plan != nullptr);
+        const tapid::TileStrategyInput in{
+            nullptr, &sop.stage[s], ext.rows, ext.cols,
+            s == 0u ? nullptr : &plans[s - 1u],
+            s == 0u ? nullptr : &sop.stage[s - 1u]};
+        if (!strategy->plan(in, plans[s])) { plans[s] = tapid::StageTilePlan{}; }
+        total += plans[s].job_count;
+    }
+    return total;
+}
+
+GraphProgramHost BuildTwoLayerMlpGraph()
+{
+    ProgramUnroll unroll{};
+    unroll.n_steps = 2u;
+    unroll.entry_pc = 0u;
+    unroll.staging[0] =
+        Step{qwen27b_sopdev::kMlpNodeKind, 0u, 1u, 0u, 0u, {0u, 0u}};
+    unroll.staging[1] = Step{qwen27b_sopdev::kMlpNodeKind, 1u, 1u,
+                             STEP_FLAG_TERMINAL, 0u, {0u, 0u}};
+    GraphProgramHost graph;
+    assert(tapid::graph::BuildGraphProgram(
+               unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
+               &graph) == GraphBuildStatus::Ok);
+    assert(tapid::graph::GraphFitsDeviceEnvelope(graph));
+    return graph;
+}
+
+// ---- device-side publication (mirrors DeviceAgent::UploadGraphProgram) ----
+
+struct PublishedGraph {
+    GraphProgram* d_header{nullptr};
+    tapid::graph::GraphNodeTemplate* d_nodes{nullptr};
+    ListTemplate* d_lists{nullptr};
+    uint16_t* d_succ{nullptr};
+};
+
+PublishedGraph Publish(const GraphProgramHost& host)
+{
+    PublishedGraph out;
+    CUDA_OK(cudaMalloc(&out.d_header, sizeof(GraphProgram)));
+    CUDA_OK(cudaMemset(out.d_header, 0, sizeof(GraphProgram)));
+    CUDA_OK(cudaMalloc(&out.d_nodes,
+                       host.nodes.size() * sizeof(tapid::graph::GraphNodeTemplate)));
+    CUDA_OK(cudaMalloc(&out.d_lists, host.lists.size() * sizeof(ListTemplate)));
+    CUDA_OK(cudaMalloc(&out.d_succ, host.succ_pool.size() * sizeof(uint16_t)));
+    CUDA_OK(cudaMemcpy(out.d_nodes, host.nodes.data(),
+                       host.nodes.size() * sizeof(tapid::graph::GraphNodeTemplate),
+                       cudaMemcpyHostToDevice));
+    CUDA_OK(cudaMemcpy(out.d_lists, host.lists.data(),
+                       host.lists.size() * sizeof(ListTemplate),
+                       cudaMemcpyHostToDevice));
+    CUDA_OK(cudaMemcpy(out.d_succ, host.succ_pool.data(),
+                       host.succ_pool.size() * sizeof(uint16_t),
+                       cudaMemcpyHostToDevice));
+    GraphProgram header{};
+    header.nodes = out.d_nodes;
+    header.lists = out.d_lists;
+    header.succ_pool = out.d_succ;
+    header.n_nodes = (uint32_t)host.nodes.size();
+    header.n_lists = (uint32_t)host.lists.size();
+    header.n_edges = (uint32_t)host.succ_pool.size();
+    header.entry_pc = host.entry_pc;
+    CUDA_OK(cudaMemcpy(out.d_header, &header, sizeof(header),
+                       cudaMemcpyHostToDevice));
+    return out;
+}
+
+GraphBatchStats RunInitBatch(
+    ScoreBoard* d_sb, const PublishedGraph& g, uint32_t pc, uint32_t rows,
+    int32_t epoch, DataBlock** d_slabs, uint32_t n_slabs,
+    GraphBatchStats* d_stats)
+{
+    InitBatchKernel<<<1, kThreads>>>(d_sb, g.d_header, pc, rows, epoch,
+                                     d_slabs, n_slabs, d_stats);
+    CUDA_OK(cudaDeviceSynchronize());
+    GraphBatchStats stats{};
+    CUDA_OK(cudaMemcpy(&stats, d_stats, sizeof(stats), cudaMemcpyDeviceToHost));
+    return stats;
+}
+
+// ---- tests ---------------------------------------------------------------
+
+// 1. Transactional upload. A build that fails must not touch the destination,
+//    and a graph outside the device envelope must be refused before any copy.
+void TestTransactionalBuildAndEnvelope()
+{
+    GraphProgramHost live = BuildTwoLayerMlpGraph();
+    const size_t live_nodes = live.nodes.size();
+    const size_t live_lists = live.lists.size();
+
+    ProgramUnroll bad{};
+    bad.n_steps = 1u;
+    bad.entry_pc = 0u;
+    bad.staging[0] = Step{(BlockClass)200, 0u, 1u, 0u, 0u, {0u, 0u}};  // no SOP
+    assert(tapid::graph::BuildGraphProgram(
+               bad, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &live) ==
+           GraphBuildStatus::MissingSop);
+    assert(live.nodes.size() == live_nodes);   // previous graph still intact
+    assert(live.lists.size() == live_lists);
+
+    // A program whose entry SOP takes its width from the admitted block has no
+    // load-time tile plan at all. It must be refused, not built at a guessed
+    // width — that is what the shadow gate caught on the pipeline SOP.
+    SOP inherits{};
+    inherits.n_stages = 1u;
+    inherits.stage[0].func = qwen27b::op::RmsNorm;            // Identity rule
+    inherits.stage[0].directive = qwen27b_sopdev::kMlpFullRowDirective;
+    inherits.stage[0].dep = StageDependency::RowStripe;
+    inherits.stage[0].params = KernelParams{GemmParams{0u, 0u, 0u, 0u}};
+    const Step any_step{qwen27b_sopdev::kMlpNodeKind, 0u, 0u, 0u, 0u, {0u, 0u}};
+    tapid::graph::NodeGraphStorage node{};
+    assert(tapid::graph::BuildNodeGraph(
+               any_step, inherits, (uint32_t)N_ROWS_BUFFER,
+               (uint32_t)TOKEN_COL_CAP, &node, /*cols_static=*/false) ==
+           GraphBuildStatus::ShapeNotStatic);
+    // The same stage IS load-time knowable once the incoming width is.
+    assert(tapid::graph::BuildNodeGraph(
+               any_step, inherits, (uint32_t)N_ROWS_BUFFER,
+               (uint32_t)TOKEN_COL_CAP, &node, /*cols_static=*/true) ==
+           GraphBuildStatus::Ok);
+    // ...and a stage that declares its own width is static on its own.
+    inherits.stage[0].params = KernelParams{GemmParams{
+        0u, qwen27b::kHidden, qwen27b::kHidden, 0u}};
+    assert(tapid::graph::BuildNodeGraph(
+               any_step, inherits, (uint32_t)N_ROWS_BUFFER,
+               (uint32_t)TOKEN_COL_CAP, &node, /*cols_static=*/false) ==
+           GraphBuildStatus::Ok);
+
+    GraphProgramHost empty;
+    assert(!tapid::graph::GraphFitsDeviceEnvelope(empty));
+    GraphProgramHost oversize = BuildTwoLayerMlpGraph();
+    oversize.entry_pc = (uint32_t)oversize.nodes.size();   // out of range
+    assert(!tapid::graph::GraphFitsDeviceEnvelope(oversize));
+    CASE_OK("transactional build + device envelope + static-shape refusal");
+}
+
+// 3. Roots are published only after headers. Structural postcondition: every
+//    set frontier bit names a list that is unblocked, has work, and carries a
+//    resolved template id and output binding.
+void AssertRootsAreFormed(
+    const InstanceSnapshot& snap, const GraphProgramHost& host,
+    uint32_t list_off, uint32_t list_count, uint32_t n_roots)
+{
+    uint32_t seen_roots = 0u;
+    for (uint32_t i = 0u; i < qwen27b::kMaxListsPerNode; i++) {
+        const bool ready = ReadyBit(snap, i);
+        if (!ready) continue;
+        assert(i < list_count);
+        seen_roots++;
+        const ListView& L = snap.lists[i];
+        assert(L.deps == 0u);
+        assert(L.expected > 0u);
+        assert(L.tmpl_id == list_off + i);
+        assert(L.next_tile == 0u);
+        assert(L.finished == 0u);
+        // The header the root exposes must be the one its template colours.
+        const ListTemplate& T = host.lists[list_off + i];
+        if (T.output_slot != tapid::graph::kInvalidSlabSlot) assert(L.out != nullptr);
+        if (T.input_slot != tapid::graph::kInvalidSlabSlot) assert(L.in[0] != nullptr);
+    }
+    assert(seen_roots == n_roots);
+    // Summary bit w is set exactly when ready word w carries a bit.
+    for (uint32_t w = 0u; w < tapid::graph::kFrontierWords; w++) {
+        const bool summary_bit =
+            (snap.summary[w >> 5u] & (1u << (w & 31u))) != 0u;
+        assert(summary_bit == (snap.ready[w] != 0u));
+    }
+}
+
+void TestInitBatchAcrossBatchShapes(
+    ScoreBoard* d_sb, const PublishedGraph& g, const GraphProgramHost& host,
+    DataBlock** d_slabs, GraphBatchStats* d_stats)
+{
+    const SOP* mlp = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
+    assert(mlp != nullptr);
+
+    // Both nodes of the two-layer program, at four batch shapes.
+    for (uint32_t pc = 0u; pc < 2u; pc++) {
+        for (uint32_t rows : {(uint32_t)N_ROWS_BUFFER, 129u, 4u, 0u}) {
+            // 2. Reset: dirty every field a batch must clear first.
+            DirtyInstanceKernel<<<1, kThreads>>>(d_sb);
+            CUDA_OK(cudaDeviceSynchronize());
+
+            const GraphBatchStats stats = RunInitBatch(
+                d_sb, g, pc, rows, (int32_t)(100 + pc), d_slabs,
+                (uint32_t)M_MAX, d_stats);
+            assert(stats.status == GraphInitStatus::Ok);
+
+            const InstanceSnapshot snap = ReadInstance(d_sb);
+            const uint32_t list_off = host.nodes[pc].list_off;
+            const uint32_t list_count = host.nodes[pc].list_count;
+            assert(snap.pc == pc);
+            assert(snap.n_lists == list_count);
+            assert(snap.epoch_id == (int32_t)(100 + pc));
+            assert(snap.n_jobs_finished == 0u);
+
+            // 5. Exact accounting against the ACTUAL batch shape.
+            const uint32_t legacy =
+                LegacyJobsForSop(*mlp, rows, qwen27b::kHidden);
+            assert(stats.n_jobs_expected == legacy);
+            assert(snap.n_jobs_expected == legacy);
+
+            // 2. Reset: everything past the live prefix is clean again.
+            for (uint32_t i = list_count; i < qwen27b::kMaxListsPerNode; i++) {
+                const ListView& L = snap.lists[i];
+                assert(L.expected == 0u);
+                assert(L.deps == 0u);
+                assert(L.next_tile == 0u);
+                assert(L.finished == 0u);
+                assert(L.tmpl_id == tapid::graph::kInvalidTmplId);
+                assert(L.out == nullptr);
+                assert(!ReadyBit(snap, i));
+            }
+
+            // 4. Zero-job propagation: a row group past the batch has no jobs
+            //    at ANY stage, and its successors were released at init — so
+            //    the whole tail column of the node reaches deps == 0.
+            const uint32_t groups = rows == 0u
+                ? 0u
+                : (rows + (uint32_t)ROW_DIM_PER_BLOCK - 1u) /
+                      (uint32_t)ROW_DIM_PER_BLOCK;
+            uint32_t zero_lists = 0u;
+            for (uint32_t i = 0u; i < list_count; i++) {
+                const ListTemplate& T = host.lists[list_off + i];
+                const ListView& L = snap.lists[i];
+                if (T.row_group >= groups) {
+                    assert(L.expected == 0u);
+                    assert(L.deps == 0u);
+                    assert(!ReadyBit(snap, i));
+                    zero_lists++;
+                } else {
+                    assert(L.expected > 0u);
+                    // A live stage-0 list is a root; a live later stage still
+                    // waits on its live predecessor.
+                    assert(ReadyBit(snap, i) == (T.n_deps == 0u));
+                }
+            }
+            assert(stats.n_zero_lists == zero_lists);
+            assert(stats.n_roots == groups);
+
+            AssertRootsAreFormed(snap, host, list_off, list_count, stats.n_roots);
+        }
+    }
+    CASE_OK("reset / roots-after-headers / zero-job cascade / accounting");
+}
+
+void TestPublishedGraphIsSelfConsistent(const PublishedGraph& g)
+{
+    uint32_t *d_ok = nullptr, *d_nodes = nullptr;
+    CUDA_OK(cudaMalloc(&d_ok, sizeof(uint32_t)));
+    CUDA_OK(cudaMalloc(&d_nodes, sizeof(uint32_t)));
+    CUDA_OK(cudaMemset(d_ok, 0, sizeof(uint32_t)));
+    ValidatePublishedGraphKernel<<<1, 32>>>(g.d_header, d_ok, d_nodes);
+    CUDA_OK(cudaDeviceSynchronize());
+    uint32_t ok = 0u, nodes = 0u;
+    CUDA_OK(cudaMemcpy(&ok, d_ok, sizeof(ok), cudaMemcpyDeviceToHost));
+    CUDA_OK(cudaMemcpy(&nodes, d_nodes, sizeof(nodes), cudaMemcpyDeviceToHost));
+    assert(ok == 1u);
+    assert(nodes == 2u);
+    CUDA_OK(cudaFree(d_ok));
+    CUDA_OK(cudaFree(d_nodes));
+    g_cases_passed++;
+    printf("  [ok] published header is self-consistent (%u nodes)\n", nodes);
+}
+
+void TestNoGraphAndBadPc(
+    ScoreBoard* d_sb, const PublishedGraph& g, DataBlock** d_slabs,
+    GraphBatchStats* d_stats)
+{
+    PublishedGraph none{};
+    CUDA_OK(cudaMalloc(&none.d_header, sizeof(GraphProgram)));
+    CUDA_OK(cudaMemset(none.d_header, 0, sizeof(GraphProgram)));
+    GraphBatchStats stats = RunInitBatch(d_sb, none, 0u, 4u, 1, d_slabs,
+                                         (uint32_t)M_MAX, d_stats);
+    assert(stats.status == GraphInitStatus::NoGraph);
+    CUDA_OK(cudaFree(none.d_header));
+
+    stats = RunInitBatch(d_sb, g, 99u, 4u, 1, d_slabs, (uint32_t)M_MAX, d_stats);
+    assert(stats.status == GraphInitStatus::PcOutOfRange);
+    // The instance is still reset, so a stale batch can never be re-read.
+    const InstanceSnapshot snap = ReadInstance(d_sb);
+    assert(snap.n_lists == 0u && snap.pc == INVALID_PC);
+    for (uint32_t w = 0u; w < tapid::graph::kFrontierWords; w++)
+        assert(snap.ready[w] == 0u);
+    CASE_OK("unpublished graph and out-of-range pc are refused cleanly");
+}
+
+}  // namespace
+
+int main()
+{
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+        printf("graph_runtime_test: no CUDA device available\n");
+        return 77;
+    }
+    CUDA_OK(cudaSetDevice(0));
+    if (!tapid::InitRegistries()) {
+        printf("tapid::InitRegistries failed\n");
+        return 1;
+    }
+
+    printf("graph_runtime_test\n");
+    TestTransactionalBuildAndEnvelope();
+
+    const GraphProgramHost host = BuildTwoLayerMlpGraph();
+    const PublishedGraph g = Publish(host);
+    TestPublishedGraphIsSelfConsistent(g);
+
+    ScoreBoard* d_sb = nullptr;
+    CUDA_OK(cudaMalloc(&d_sb, sizeof(ScoreBoard)));
+    CUDA_OK(cudaMemset(d_sb, 0, sizeof(ScoreBoard)));
+    GraphBatchStats* d_stats = nullptr;
+    CUDA_OK(cudaMalloc(&d_stats, sizeof(GraphBatchStats)));
+
+    // Distinct, non-null stand-ins for the M_MAX admitted work slabs. S1 only
+    // has to route each coloured slot to the right slab; the blocks behind
+    // them become real at S2.
+    DataBlock* h_slabs[M_MAX];
+    DataBlock* d_slab_storage = nullptr;
+    CUDA_OK(cudaMalloc(&d_slab_storage, M_MAX * sizeof(DataBlock)));
+    for (uint32_t i = 0u; i < (uint32_t)M_MAX; i++) h_slabs[i] = d_slab_storage + i;
+    DataBlock** d_slabs = nullptr;
+    CUDA_OK(cudaMalloc(&d_slabs, M_MAX * sizeof(DataBlock*)));
+    CUDA_OK(cudaMemcpy(d_slabs, h_slabs, M_MAX * sizeof(DataBlock*),
+                       cudaMemcpyHostToDevice));
+
+    TestInitBatchAcrossBatchShapes(d_sb, g, host, d_slabs, d_stats);
+    TestNoGraphAndBadPc(d_sb, g, d_slabs, d_stats);
+
+    CUDA_OK(cudaFree(d_slabs));
+    CUDA_OK(cudaFree(d_slab_storage));
+    CUDA_OK(cudaFree(d_stats));
+    CUDA_OK(cudaFree(d_sb));
+    printf("graph_runtime_test: %u passed, 0 failed\n", g_cases_passed);
+    return 0;
+}

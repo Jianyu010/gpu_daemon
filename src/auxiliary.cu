@@ -65,6 +65,7 @@ const char* DaemonReturnCodeToString(DaemonReturnCode code) {
         case D_FAILED_TO_GET_SCOREBOARD:    return "D_FAILED_TO_GET_SCOREBOARD";
         case D_SOP_NOT_AVAILABLE:           return "D_SOP_NOT_AVAILABLE";
         case D_SOP_UNSUPPORTED:             return "D_SOP_UNSUPPORTED";
+        case D_GRAPH_SHADOW_MISMATCH:       return "D_GRAPH_SHADOW_MISMATCH";
         default:                            return "UNKNOWN_D_CODE";
     }
 }

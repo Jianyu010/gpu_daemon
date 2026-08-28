@@ -22,13 +22,13 @@ enum class GraphBuildStatus : uint8_t {
     MissingTileStrategy,
     InvalidTilePlan,
     InvalidTopology,
+    ShapeNotStatic,
     RowCapacityExceeded,
     StageCapacityExceeded,
     ListCapacityExceeded,
     EdgeCapacityExceeded,
 };
 
-inline constexpr uint16_t kInvalidSlabSlot = UINT16_MAX;
 inline constexpr uint16_t kListRoot = 1u << 0u;
 inline constexpr uint16_t kListTerminal = 1u << 1u;
 
@@ -58,9 +58,24 @@ struct GraphProgramHost {
     }
 };
 
+// True when ApplyDimRule takes this stage's output width from its own params
+// instead of inheriting the incoming width. A stage that inherits is only
+// load-time knowable if what it inherits already was.
+inline bool StageDeclaresItsOwnWidth(
+    const KernelDescriptor& desc, const StageDirective& stage)
+{
+    return desc.dim_rule == KernelDimRule::GemmLike
+               ? stage.params.gemm.tile_n != 0u
+               : stage.params.gemm.tile_k != 0u;
+}
+
+// `cols_static` carries whether the incoming width is a load-time constant.
+// It starts FALSE at a program entry: the entry width is a property of the
+// admitted DataBlock, not of the program, so a SOP that inherits it has no
+// load-time tile plan at all — see GraphBuildStatus::ShapeNotStatic.
 inline GraphBuildStatus ResolveStageExtent(
     const StageDirective& stage, uint32_t rows, uint32_t input_cols,
-    KernelExtent* out)
+    KernelExtent* out, bool cols_static = true, bool* cols_static_out = nullptr)
 {
     if (out == nullptr) return GraphBuildStatus::InvalidStageExtent;
     const KernelDescriptor* descriptor =
@@ -75,6 +90,10 @@ inline GraphBuildStatus ResolveStageExtent(
         extent.inner_K > input_cols || extent.cols > TOKEN_COL_CAP) {
         return GraphBuildStatus::InvalidStageExtent;
     }
+    const bool out_static =
+        cols_static || StageDeclaresItsOwnWidth(*descriptor, stage);
+    if (cols_static_out != nullptr) *cols_static_out = out_static;
+    if (!out_static) return GraphBuildStatus::ShapeNotStatic;
     *out = extent;
     return GraphBuildStatus::Ok;
 }
@@ -106,7 +125,8 @@ inline bool ValidateStageTopology(
 
 inline GraphBuildStatus BuildNodeGraph(
     const Step& step, const SOP& sop, uint32_t rows, uint32_t input_cols,
-    NodeGraphStorage* out)
+    NodeGraphStorage* out, bool cols_static = true,
+    bool* cols_static_out = nullptr)
 {
     if (out == nullptr) return GraphBuildStatus::NullOutput;
     if (sop.n_stages == 0u || sop.n_stages > MAX_PIPELINE_STAGES)
@@ -122,6 +142,7 @@ inline GraphBuildStatus BuildNodeGraph(
     // A zero-row batch has no runnable lists, but remains a valid graph
     // instance so InitBatch can propagate completion without inventing tiles.
     if (rows == 0u) {
+        if (cols_static_out != nullptr) *cols_static_out = cols_static;
         *out = candidate;
         return GraphBuildStatus::Ok;
     }
@@ -135,8 +156,8 @@ inline GraphBuildStatus BuildNodeGraph(
     for (uint32_t stage_idx = 0u; stage_idx < sop.n_stages; ++stage_idx) {
         const StageDirective& stage = sop.stage[stage_idx];
         KernelExtent extent{};
-        const GraphBuildStatus extent_status =
-            ResolveStageExtent(stage, rows, logical_cols, &extent);
+        const GraphBuildStatus extent_status = ResolveStageExtent(
+            stage, rows, logical_cols, &extent, cols_static, &cols_static);
         if (extent_status != GraphBuildStatus::Ok) return extent_status;
         logical_cols = extent.cols;
         const TileStrategy* strategy = HostTileStrategyFor(stage.directive);
@@ -226,6 +247,7 @@ inline GraphBuildStatus BuildNodeGraph(
         }
     }
 
+    if (cols_static_out != nullptr) *cols_static_out = cols_static;
     candidate.node.list_off = 0u;
     candidate.node.list_count = list_count;
     candidate.node.succ_off = 0u;
@@ -340,6 +362,25 @@ inline SlabColorStatus AssignStaticSlabs(
     return SlabColorStatus::Ok;
 }
 
+// Device-side capacity envelope for a published graph. DeviceAgent allocates
+// the arenas at this size once, for the daemon's lifetime, so a republish never
+// reallocates under a running persistent kernel. Checked BEFORE any device
+// write: a graph that does not fit is rejected with the old one still live.
+inline constexpr size_t kDeviceGraphNodeCap = (size_t)MAX_PROGRAM_STEPS;
+inline constexpr size_t kDeviceGraphListCap =
+    kDeviceGraphNodeCap * (size_t)qwen27b::kMaxListsPerNode;
+inline constexpr size_t kDeviceGraphEdgeCap =
+    kDeviceGraphNodeCap * (size_t)qwen27b::kMaxEdgesPerNode;
+
+inline bool GraphFitsDeviceEnvelope(const GraphProgramHost& host)
+{
+    return !host.nodes.empty() &&
+           host.nodes.size() <= kDeviceGraphNodeCap &&
+           host.lists.size() <= kDeviceGraphListCap &&
+           host.succ_pool.size() <= kDeviceGraphEdgeCap &&
+           host.entry_pc < host.nodes.size();
+}
+
 inline GraphBuildStatus BuildGraphProgram(
     const ProgramUnroll& unroll, uint32_t rows, uint32_t input_cols,
     GraphProgramHost* out)
@@ -354,6 +395,11 @@ inline GraphBuildStatus BuildGraphProgram(
     candidate.entry_pc = unroll.entry_pc;
     candidate.nodes.reserve(unroll.n_steps);
     uint32_t logical_cols = input_cols;
+    // The width entering pc 0 belongs to the admitted block, not to the
+    // program. A node that only passes it through therefore has no load-time
+    // tile plan, and the whole program is refused a graph rather than given a
+    // template built at the wrong width.
+    bool cols_static = false;
 
     for (uint32_t pc = 0u; pc < unroll.n_steps; ++pc) {
         const Step& step = unroll.staging[pc];
@@ -361,8 +407,8 @@ inline GraphBuildStatus BuildGraphProgram(
         if (sop == nullptr) return GraphBuildStatus::MissingSop;
 
         NodeGraphStorage node{};
-        const GraphBuildStatus status =
-            BuildNodeGraph(step, *sop, rows, logical_cols, &node);
+        const GraphBuildStatus status = BuildNodeGraph(
+            step, *sop, rows, logical_cols, &node, cols_static, &cols_static);
         if (status != GraphBuildStatus::Ok) return status;
         if (AssignStaticSlabs(*sop, &node) != SlabColorStatus::Ok)
             return GraphBuildStatus::InvalidSop;
@@ -383,6 +429,8 @@ inline GraphBuildStatus BuildGraphProgram(
             candidate.succ_pool.push_back(
                 (uint16_t)(list_base + node.succ_pool[i]));
         }
+        // Advance the width to this node's output for the next pc. The node
+        // built above already proved every stage resolvable and static.
         for (uint32_t stage_idx = 0u; stage_idx < sop->n_stages; ++stage_idx) {
             KernelExtent extent{};
             const GraphBuildStatus extent_status = ResolveStageExtent(

@@ -20,6 +20,10 @@
 // and link against the definition in device_agent.cu.
 // ============================================================
 
+// Pointer-only use: graph_orchestration.cuh includes the SDK headers, and some
+// of those reach back here, so naming the type is the include-order-safe form.
+namespace tapid::graph { struct GraphProgram; }
+
 struct DeviceConfig {
     uint32_t          self_device_id;
     uint32_t          self_physical_gpu_id;
@@ -66,6 +70,11 @@ struct DeviceConfig {
     // Phase 5a Step 2: flat pc-program (HBM, versioned — D2.2). Coexists with `pipeline`;
     // JobIssuer picks exactly one by precedence (program → pipeline → Legacy). nullptr until SetProgram.
     PipelineProgram*    program;
+    // Phase 5a graph orchestration: the immutable, load-built graph templates
+    // for `program`. One read-only copy per device; the header itself is HBM so
+    // set_program can republish it transactionally. nullptr until the first
+    // successful graph upload — every consumer must tolerate that.
+    const tapid::graph::GraphProgram* graph;
     HostCommandQueue*   hcq;
     BatchContext*       batch_ctx;  // defined now for Phase 4 dynamic routing
 
