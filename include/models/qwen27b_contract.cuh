@@ -66,6 +66,18 @@ __host__ __device__ inline bool IsFullAttentionLayer(uint32_t layer_idx) {
     return ((layer_idx + 1u) % kFullAttnInterval) == 0u;
 }
 
+// Graph-orchestration capacity envelope. These are derived from the deployed
+// row carrier and the longest registered Qwen SOP (GDN), not generic scheduler
+// defaults. T2 validates the actual tile plans against the same bounds.
+static_assert(N_ROWS_BUFFER % ROW_DIM_PER_BLOCK == 0u,
+              "Qwen graph row groups require an integral carrier partition");
+inline constexpr uint32_t kMaxRowGroups =
+    (uint32_t)(N_ROWS_BUFFER / ROW_DIM_PER_BLOCK);               // 8
+inline constexpr uint32_t kMaxStagesPerNode = 7u;               // GDN
+inline constexpr uint32_t kMaxListsPerNode =
+    kMaxStagesPerNode * kMaxRowGroups;                           // 56
+inline constexpr uint32_t kMaxEdgesPerNode = 272u;              // GDN
+
 // ---------------------------------------------------------------------
 // 2. Carrier sizing preconditions
 //

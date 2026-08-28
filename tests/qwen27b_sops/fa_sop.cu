@@ -16,24 +16,21 @@ using qwen27b::op::QkNormRope;
 using qwen27b::op::QkvProj;
 using qwen27b::op::RmsNorm;
 
-inline KernelParams GemmParamsFor(uint32_t k, uint32_t n, qwen27b::fa_e2e::Dims dims)
+constexpr KernelParams GemmParamsFor(uint32_t k, uint32_t n, qwen27b::fa_e2e::Dims dims)
 {
-    KernelParams params{};
-    params.extended.metadata = qwen27b::fa_e2e::EncodeParams(dims);
-    params.extended.tile_n = n;
-    params.extended.tile_k = k;
-    return params;
+    return KernelParams{GemmParams{
+        qwen27b::fa_e2e::EncodeParams(dims), n, k, 0u}};
 }
 
 // QkNormRope needs the whole row (per-head RMSNorm over full head_dim).
-__device__ bool FullRowPlan(
+__host__ __device__ bool FullRowPlan(
     const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
 {
     out = tapid::PlanRect2D(input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK, input.cols);
     return out.job_count != 0u;
 }
 
-__device__ bool FullRowDecode(
+__host__ __device__ bool FullRowDecode(
     const tapid::TileStrategyInput& input,
     const tapid::StageTilePlan& plan,
     uint32_t tile_idx,
@@ -46,7 +43,7 @@ __device__ bool FullRowDecode(
                input.previous_plan, input.previous_stage, &out);
 }
 
-__device__ qwen27b::fa_e2e::Dims FullAttnDims(
+__host__ __device__ qwen27b::fa_e2e::Dims FullAttnDims(
     const tapid::TileStrategyInput& input)
 {
     qwen27b::fa_e2e::Dims dims{
@@ -61,7 +58,7 @@ __device__ qwen27b::fa_e2e::Dims FullAttnDims(
     return dims;
 }
 
-__device__ bool FullHeadPlan(
+__host__ __device__ bool FullHeadPlan(
     const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
 {
     const qwen27b::fa_e2e::Dims dims = FullAttnDims(input);
@@ -70,7 +67,7 @@ __device__ bool FullHeadPlan(
     return out.job_count != 0u;
 }
 
-__device__ bool FullHeadDecode(
+__host__ __device__ bool FullHeadDecode(
     const tapid::TileStrategyInput& input,
     const tapid::StageTilePlan& plan,
     uint32_t tile_idx,
@@ -84,7 +81,7 @@ __device__ bool FullHeadDecode(
                input.previous_plan, input.previous_stage, &out);
 }
 
-SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
+constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
 {
     const uint32_t q_dim  = dims.nq * dims.hd;
     const uint32_t gate_dim = q_dim;
@@ -108,7 +105,7 @@ SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
     s.stage[0].directive = qwen27b::fa_e2e::kFullRowDirective;
     s.stage[0].dep       = StageDependency::RowStripe;
     s.stage[0].params    = GemmParamsFor(hidden, hidden, dims);
-    s.stage[0].params.weights.weight_roles =
+    s.stage[0].params.gemm.split_k =
         tapid::PackDenseWeightRoles(WeightRole::NormScale);
 
     // FullBarrier: stage2 (QkNormRope) writes scratch[0], reusing the buffer
@@ -118,7 +115,7 @@ SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
     s.stage[1].directive = DirectiveType::Standard2D;
     s.stage[1].dep       = StageDependency::FullBarrier;
     s.stage[1].params    = GemmParamsFor(hidden, packed_qkv, dims);
-    s.stage[1].params.weights.weight_roles = tapid::PackDenseWeightRoles(
+    s.stage[1].params.gemm.split_k = tapid::PackDenseWeightRoles(
         WeightRole::AttnQ, WeightRole::AttnK, WeightRole::AttnV);
 
     // FullBarrier for two reasons: (a) stage3 writes scratch[1], reusing the
@@ -127,7 +124,7 @@ SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
     s.stage[2].directive = qwen27b::fa_e2e::kFullRowDirective;
     s.stage[2].dep       = StageDependency::FullBarrier;
     s.stage[2].params    = GemmParamsFor(packed_qkv, packed_qkv, dims);
-    s.stage[2].params.weights.weight_roles = tapid::PackDenseWeightRoles(
+    s.stage[2].params.gemm.split_k = tapid::PackDenseWeightRoles(
         WeightRole::AttnQNorm, WeightRole::AttnKNorm);
 
     s.stage[3].func      = FullAttnPrefill;
@@ -141,7 +138,7 @@ SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
     s.stage[4].directive = DirectiveType::Standard2D;
     s.stage[4].dep       = StageDependency::RowStripe;
     s.stage[4].params    = GemmParamsFor(q_dim, hidden, dims);
-    s.stage[4].params.weights.weight_roles =
+    s.stage[4].params.gemm.split_k =
         tapid::PackDenseWeightRoles(WeightRole::AttnO);
     return s;
 }
@@ -149,12 +146,15 @@ SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
 constexpr qwen27b::fa_e2e::Dims kProductionDims{
     qwen27b::kNumQHeads, qwen27b::kNumKVHeads, qwen27b::kHeadDim};
 
-const SOP FA_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims, DType::F32);
-const SOP FA_BF16_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims, DType::BF16);
-const SOP FA_E2E_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
-                                 qwen27b::fa_e2e::kDims, DType::F32);
-const SOP FA_E2E_BF16_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
-                                      qwen27b::fa_e2e::kDims, DType::BF16);
+constexpr SOP FA_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims, DType::F32);
+constexpr SOP FA_BF16_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims, DType::BF16);
+constexpr SOP FA_E2E_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
+                                     qwen27b::fa_e2e::kDims, DType::F32);
+constexpr SOP FA_E2E_BF16_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
+                                          qwen27b::fa_e2e::kDims, DType::BF16);
+
+static_assert(FA_SOP.n_stages <= qwen27b::kMaxStagesPerNode,
+              "FA SOP outgrew qwen27b::kMaxStagesPerNode");
 
 }  // namespace
 

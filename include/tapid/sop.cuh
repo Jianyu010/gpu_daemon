@@ -266,7 +266,8 @@ __host__ __device__ inline bool DependencyKeysInPlan(
         return cudaMemcpyFromSymbol(out, _tapid_tile_strategy_dev_##tag, bytes) ==       \
                cudaSuccess;                                                              \
     }                                                                                    \
-    static const ::tapid::TileStrategy _tapid_tile_strategy_desc_##tag{nullptr, nullptr};\
+    static const ::tapid::TileStrategy _tapid_tile_strategy_desc_##tag{                  \
+        (plan_fn), (decode_fn)};                                                         \
     static ::tapid::Registrar _tapid_tile_strategy_reg_##tag{                            \
         ::tapid::Plane::TileStrategy, (uint16_t)(directive_id),                          \
         &_tapid_tile_strategy_desc_##tag, sizeof(::tapid::TileStrategy),                 \

@@ -44,8 +44,8 @@ __device__ uint8_t       g_host_signal_available[MAX_HOST_SIGNAL];
 
 namespace {
 
-__device__ bool Standard2DPlan(const tapid::TileStrategyInput& input,
-                               tapid::StageTilePlan& out)
+__host__ __device__ bool Standard2DPlan(const tapid::TileStrategyInput& input,
+                                        tapid::StageTilePlan& out)
 {
     const uint32_t tile_cols =
         (input.stage != nullptr && input.stage->func == FuncType::Softmax)
@@ -57,10 +57,10 @@ __device__ bool Standard2DPlan(const tapid::TileStrategyInput& input,
     return out.job_count != 0u;
 }
 
-__device__ bool Standard2DDecode(const tapid::TileStrategyInput& input,
-                                 const tapid::StageTilePlan& plan,
-                                 uint32_t tile_idx,
-                                 tapid::DecodedTile& out)
+__host__ __device__ bool Standard2DDecode(const tapid::TileStrategyInput& input,
+                                          const tapid::StageTilePlan& plan,
+                                          uint32_t tile_idx,
+                                          tapid::DecodedTile& out)
 {
     return tapid::DecodeRect2D(input.rows, input.cols,
                                plan.tile_rows, plan.tile_cols,
@@ -88,6 +88,28 @@ namespace {
 struct HostSopMirror {
     const SOP* sop[MAX_BLOCK_CLASS];
 };
+
+struct HostTileStrategyMirror {
+    TileStrategy strategy[MAX_TILE_STRATEGY];
+    uint8_t available[MAX_TILE_STRATEGY];
+    uint8_t duplicate[MAX_TILE_STRATEGY];
+};
+HostTileStrategyMirror& TileStrategyMirror()
+{
+    static HostTileStrategyMirror m{};
+    return m;
+}
+
+struct HostWorkerDescriptorMirror {
+    KernelDescriptor descriptor[MAX_WORKER_OP];
+    uint8_t available[MAX_WORKER_OP];
+    uint8_t duplicate[MAX_WORKER_OP];
+};
+HostWorkerDescriptorMirror& WorkerDescriptorMirror()
+{
+    static HostWorkerDescriptorMirror m{};
+    return m;
+}
 HostSopMirror& SopMirror()
 {
     static HostSopMirror m{};
@@ -114,6 +136,24 @@ const SOP* HostSopFor(uint16_t node_kind)
     return SopMirror().sop[node_kind];
 }
 
+const TileStrategy* HostTileStrategyFor(DirectiveType directive)
+{
+    const uint16_t id = (uint16_t)directive;
+    if (id >= (uint16_t)MAX_TILE_STRATEGY) return nullptr;
+    const HostTileStrategyMirror& m = TileStrategyMirror();
+    if (m.available[id] == 0u || m.duplicate[id] != 0u) return nullptr;
+    return &m.strategy[id];
+}
+
+const KernelDescriptor* HostWorkerDescriptorFor(FuncType func)
+{
+    const uint16_t id = (uint16_t)func;
+    if (id >= (uint16_t)MAX_WORKER_OP) return nullptr;
+    const HostWorkerDescriptorMirror& m = WorkerDescriptorMirror();
+    if (m.available[id] == 0u || m.duplicate[id] != 0u) return nullptr;
+    return &m.descriptor[id];
+}
+
 Registrar::Registrar(Plane plane, uint16_t id, const void* payload, size_t payload_bytes,
                      bool (*fetch_dev_fn)(void* out, size_t bytes), const char* name)
 {
@@ -128,6 +168,26 @@ Registrar::Registrar(Plane plane, uint16_t id, const void* payload, size_t paylo
     if (plane == Plane::Sop && id < (uint16_t)MAX_BLOCK_CLASS &&
         SopMirror().sop[id] == nullptr) {
         SopMirror().sop[id] = (const SOP*)payload;
+    }
+    if (plane == Plane::TileStrategy && id < (uint16_t)MAX_TILE_STRATEGY &&
+        payload_bytes == sizeof(TileStrategy)) {
+        HostTileStrategyMirror& m = TileStrategyMirror();
+        if (m.available[id] != 0u) {
+            m.duplicate[id] = 1u;
+        } else {
+            m.strategy[id] = *(const TileStrategy*)payload;
+            m.available[id] = 1u;
+        }
+    }
+    if (plane == Plane::WorkerOp && id < (uint16_t)MAX_WORKER_OP &&
+        payload_bytes == sizeof(KernelDescriptor)) {
+        HostWorkerDescriptorMirror& m = WorkerDescriptorMirror();
+        if (m.available[id] != 0u) {
+            m.duplicate[id] = 1u;
+        } else {
+            m.descriptor[id] = *(const KernelDescriptor*)payload;
+            m.available[id] = 1u;
+        }
     }
     if (plane == Plane::HostSignal && id < (uint16_t)MAX_HOST_SIGNAL &&
         payload_bytes == sizeof(HostSignalEntry)) {
