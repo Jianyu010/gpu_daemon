@@ -87,22 +87,6 @@ DeviceAgent::~DeviceAgent()
         cudaSetDevice(gpu_);
     }
 
-    {
-        JobQueue* h_jq_ptrs[N_WORKERS_PER_DEVICE];
-        CUDA_CHECK(cudaMemcpy(h_jq_ptrs, d_jq_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyDeviceToHost));
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            CUDA_CHECK(cudaFree(h_jq_ptrs[i]));
-        }
-        CUDA_CHECK(cudaFree(d_jq_));
-    }
-    {
-        PromotionQueue* h_pq_ptrs[N_WORKERS_PER_DEVICE];
-        CUDA_CHECK(cudaMemcpy(h_pq_ptrs, d_pq_, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*), cudaMemcpyDeviceToHost));
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            CUDA_CHECK(cudaFree(h_pq_ptrs[i]));
-        }
-        CUDA_CHECK(cudaFree(d_pq_));
-    }
     CUDA_CHECK(cudaFree(d_ds_));
     CUDA_CHECK(cudaFree(d_wsb_));
     CUDA_CHECK(cudaFree(d_sbws_));
@@ -241,7 +225,6 @@ bool DeviceAgent::Initialize()
 void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
 {
     // daemon_kernel<<<2, 128, 0, ds>>>(
-    //     d_jq_,
     //     d_sb_, N_TOKEN_BUFFER,
     //     d_tib_, N_TOKEN_BUFFER,
     //     d_tob_, N_TOKEN_BUFFER,
@@ -251,7 +234,7 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
 
     // dim3 worker_block(16, 16);
     // worker_kernel<<<N_WORKERS_PER_DEVICE, worker_block, 0, ws>>>(
-    //     d_jq_, d_wsb_, d_expMapLocal_, d_stopFlag_
+    //     d_wsb_, d_expMapLocal_, d_stopFlag_
     // );
 
     dim3 worker_block(WORKER_BLOCK_X, WORKER_BLOCK_Y);
@@ -464,19 +447,6 @@ void DeviceAgent::PrintFinalStatus(cudaStream_t stream)
     // --- Buffer statuses (pinned, read directly) ---
     CheckInputBufferStatus();
     CheckOutputBufferStatus();
-
-    // --- JobQueues (per-worker) ---
-    {
-        JobQueue* h_jq_ptrs[N_WORKERS_PER_DEVICE];
-        CUDA_CHECK(cudaMemcpy(h_jq_ptrs, d_jq_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyDeviceToHost));
-        uint32_t total_count = 0;
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            JobQueue h_jq;
-            CUDA_CHECK(cudaMemcpy(&h_jq, h_jq_ptrs[i], sizeof(JobQueue), cudaMemcpyDeviceToHost));
-            total_count += h_jq.count.load(cuda::memory_order_relaxed);
-        }
-        printf("[JobQueue] %d per-worker queues, total pending count=%u\n", (int)N_WORKERS_PER_DEVICE, total_count);
-    }
 
     // --- JobIssuer (DaemonStatus) ---
     DaemonStatus h_ds;
@@ -708,34 +678,6 @@ bool DeviceAgent::DeviceMemAlloc()
                               cudaMemcpyHostToDevice));
     }
     printf("[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)\n");
-
-    // create per-worker job queues
-    {
-        JobQueue* h_jq_ptrs[N_WORKERS_PER_DEVICE];
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            JobQueue h_jq{};
-            h_jq.capacity = JOBQUEUE_CAPACITY;
-            CUDA_CHECK(cudaMalloc(&h_jq_ptrs[i], sizeof(JobQueue)));
-            CUDA_CHECK(cudaMemcpy(h_jq_ptrs[i], &h_jq, sizeof(JobQueue), cudaMemcpyHostToDevice));
-        }
-        CUDA_CHECK(cudaMalloc(&d_jq_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*)));
-        CUDA_CHECK(cudaMemcpy(d_jq_, h_jq_ptrs, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyHostToDevice));
-    }
-    printf("[DeviceMemAlloc] JobQueues set (%d per-worker queues)\n", (int)N_WORKERS_PER_DEVICE);
-
-    // create per-worker promotion queues
-    {
-        PromotionQueue* h_pq_ptrs[N_WORKERS_PER_DEVICE];
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            PromotionQueue h_pq{};
-            h_pq.capacity = JOBQUEUE_CAPACITY;
-            CUDA_CHECK(cudaMalloc(&h_pq_ptrs[i], sizeof(PromotionQueue)));
-            CUDA_CHECK(cudaMemcpy(h_pq_ptrs[i], &h_pq, sizeof(PromotionQueue), cudaMemcpyHostToDevice));
-        }
-        CUDA_CHECK(cudaMalloc(&d_pq_, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*)));
-        CUDA_CHECK(cudaMemcpy(d_pq_, h_pq_ptrs, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*), cudaMemcpyHostToDevice));
-    }
-    printf("[DeviceMemAlloc] PromotionQueues set (%d per-worker queues)\n", (int)N_WORKERS_PER_DEVICE);
 
     // create scoreboards
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {

@@ -21,14 +21,10 @@ ISSUER_PHASE_NAMES = (
     "pre_issue", "stage_issue",
 )
 WORKER_STATE_NAMES = (
-    "inactive", "worker_op", "promotion_ready", "job_ready",
-    "ready_queues_empty_waitlist_empty",
-    "ready_queues_empty_waitlist_nonempty",
+    "inactive", "worker_op", "job_ready", "ready_queues_empty",
 )
 EVENT_NAMES = (
     "job_queue_became_empty", "job_queue_became_nonempty",
-    "promotion_queue_became_empty", "promotion_queue_became_nonempty",
-    "waitlist_became_empty", "waitlist_became_nonempty",
     "long_issuer_wait", "long_promotion_lag", "long_worker_gap",
 )
 MODE_NAMES = {0: "off", 1: "aggregate", 2: "sampled_events"}
@@ -78,8 +74,7 @@ class DurationAggregate(ctypes.Structure):
 class EnqueueProbe(ctypes.Structure):
     _fields_ = [(name, ctypes.c_uint64) for name in (
         "attempted", "published", "queue_full_retries",
-        "waitlist_full_retries", "slot_contention_retries", "queue_full_ns",
-        "waitlist_full_ns", "slot_contention_ns",
+        "slot_contention_retries", "queue_full_ns", "slot_contention_ns",
     )]
 
 
@@ -89,18 +84,10 @@ class IssuerFuncProfile(ctypes.Structure):
 
 class SbwProfile(ctypes.Structure):
     _fields_ = [
-        ("promotion_scan", DurationAggregate),
         ("completion_check", DurationAggregate),
         ("cleanup", DurationAggregate),
         ("inactive_scan", DurationAggregate),
         ("active_visit_gap", DurationAggregate),
-        ("readiness_to_promotion", DurationAggregate),
-        ("promotion_enqueue", EnqueueProbe),
-        ("slots_scanned", ctypes.c_uint64),
-        ("dependencies_ready", ctypes.c_uint64),
-        ("promoted", ctypes.c_uint64),
-        ("promotion_cas_failures", ctypes.c_uint64),
-        ("promotion_queue_failures", ctypes.c_uint64),
         ("all_workers_idle_ns", ctypes.c_uint64),
         ("all_workers_idle_longest_ns", ctypes.c_uint64),
         ("all_workers_idle_entries", ctypes.c_uint64),
@@ -173,13 +160,6 @@ def make_core_profile_type(layout: CoreProfileLayout):
 
     class ScoreboardProfile(ctypes.Structure):
         _fields_ = [
-            ("tile_ready_ns", (ctypes.c_uint64 * layout.max_jobs_per_stage)
-                              * layout.max_pipeline_stages),
-            ("row_ready_ns", (ctypes.c_uint64 * layout.max_completion_row_groups)
-                             * layout.max_pipeline_stages),
-            ("col_ready_ns", (ctypes.c_uint64 * layout.max_completion_col_groups)
-                             * layout.max_pipeline_stages),
-            ("stage_ready_ns", ctypes.c_uint64 * layout.max_pipeline_stages),
             ("last_visit_ns", ctypes.c_uint64),
             ("peak_active_workers", ctypes.c_uint32),
             ("_pad", ctypes.c_uint32),
@@ -194,7 +174,7 @@ def make_core_profile_type(layout: CoreProfileLayout):
     class CoreProfile(ctypes.Structure):
         _fields_ = [
             ("schema_version", ctypes.c_uint32), ("mode", ctypes.c_uint32),
-            ("active_waitlist_jobs", ctypes.c_uint32), ("_pad0", ctypes.c_uint32),
+            ("_pad0", ctypes.c_uint32),
             ("capture_start_ns", ctypes.c_uint64),
             ("capture_end_ns", ctypes.c_uint64),
             ("concurrent_ctas", ctypes.c_uint32 * layout.func_capacity),
@@ -289,17 +269,12 @@ def useful_concurrency(profile) -> float:
 
 
 def queue_summary(profile) -> dict:
-    empty = WORKER_STATE_NAMES.index("ready_queues_empty_waitlist_empty")
-    waiting = WORKER_STATE_NAMES.index("ready_queues_empty_waitlist_nonempty")
+    idle = WORKER_STATE_NAMES.index("ready_queues_empty")
     return {
-        "ready_queues_empty_waitlist_empty_ns": sum(
-            int(w.states.total_ns[empty]) for w in profile.workers),
-        "ready_queues_empty_waitlist_nonempty_ns": sum(
-            int(w.states.total_ns[waiting]) for w in profile.workers),
-        "longest_empty_waitlist_empty_ns": max(
-            (int(w.states.longest_ns[empty]) for w in profile.workers), default=0),
-        "longest_empty_waitlist_nonempty_ns": max(
-            (int(w.states.longest_ns[waiting]) for w in profile.workers), default=0),
+        "ready_queues_empty_ns": sum(
+            int(w.states.total_ns[idle]) for w in profile.workers),
+        "longest_ready_queues_empty_ns": max(
+            (int(w.states.longest_ns[idle]) for w in profile.workers), default=0),
     }
 
 
@@ -464,8 +439,8 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
         },
         "sbw": {
             name: duration_summary(getattr(sbw, name)) for name in (
-                "promotion_scan", "completion_check", "cleanup", "inactive_scan",
-                "active_visit_gap", "readiness_to_promotion")
+                "completion_check", "cleanup", "inactive_scan",
+                "active_visit_gap")
         },
         "scoreboards": _scoreboard_summary(profile),
         "worker": {
@@ -477,12 +452,6 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
         "events": _events(profile),
     }
     report["sbw"].update({
-        "promotion_enqueue": _enqueue_dict(sbw.promotion_enqueue),
-        "slots_scanned": int(getattr(sbw, "slots_scanned", 0)),
-        "dependencies_ready": int(getattr(sbw, "dependencies_ready", 0)),
-        "promoted": int(getattr(sbw, "promoted", 0)),
-        "promotion_cas_failures": int(getattr(sbw, "promotion_cas_failures", 0)),
-        "promotion_queue_failures": int(getattr(sbw, "promotion_queue_failures", 0)),
         "all_workers_idle_ns": int(getattr(sbw, "all_workers_idle_ns", 0)),
         "all_workers_idle_longest_ns": int(getattr(sbw, "all_workers_idle_longest_ns", 0)),
         "all_workers_idle_entries": int(getattr(sbw, "all_workers_idle_entries", 0)),
@@ -513,13 +482,8 @@ def format_profile_summary(report: dict) -> str:
         for name, item in ops
     )
     lines.append(
-        "queue-empty CTA-time: waitlist empty "
-        f"{queue['ready_queues_empty_waitlist_empty_ns'] / 1e9:.6f}s, "
-        f"waitlist nonempty {queue['ready_queues_empty_waitlist_nonempty_ns'] / 1e9:.6f}s"
-    )
-    lines.append(
-        f"SBW: {report['sbw']['promoted']} promoted, "
-        f"readiness lag total {report['sbw']['readiness_to_promotion']['total_ns'] / 1e9:.6f}s"
+        "queue-empty CTA-time: "
+        f"{queue['ready_queues_empty_ns'] / 1e9:.6f}s"
     )
     all_idle_ns = report["sbw"].get("all_workers_idle_ns", 0)
     all_idle_longest = report["sbw"].get("all_workers_idle_longest_ns", 0)

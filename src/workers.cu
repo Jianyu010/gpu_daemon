@@ -21,10 +21,7 @@ __device__ void CoreWorkerObserveIdle(uint32_t worker_id)
         return;
     }
     if (!CoreProfileCaptureActive(profile)) return;
-    const CoreWorkerState desired =
-        profile->active_waitlist_jobs.load(cuda::memory_order_relaxed) != 0u
-            ? CoreWorkerState::ReadyQueuesEmptyWaitListNonempty
-            : CoreWorkerState::ReadyQueuesEmptyWaitListEmpty;
+    const CoreWorkerState desired = CoreWorkerState::ReadyQueuesEmpty;
     if (worker.tracker.state != desired || worker.tracker.entered_ns == 0u) {
         CoreStateEnter(worker.tracker, worker.states, desired, TapidGlobalClockNs());
     }
@@ -40,8 +37,7 @@ __device__ uint64_t CoreWorkerOnDequeue(
     op.jobs_seen = CoreSaturatingAdd(op.jobs_seen, 1u);
     const bool sampled = (job.job_id % CORE_PROFILE_WORKER_SAMPLE_RATE) == 0u;
     const bool closes_empty_state =
-        worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListEmpty ||
-        worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListNonempty;
+        worker.tracker.state == CoreWorkerState::ReadyQueuesEmpty;
     if (!sampled && worker.last_retirement_ns == 0u && !closes_empty_state) {
         return 0u;
     }
@@ -130,45 +126,6 @@ __device__ void CoreWorkerOnRetirement(
     worker.last_retired_func = (uint8_t)job.func_type;
 }
 
-__device__ void CorePublishDependencyReady(const Job& job)
-{
-    CoreProfile* profile = d_config.core_profile;
-    if (!CoreProfileCaptureActive(profile)) return;
-    const uint16_t scoreboard_index = CoreLookupScoreboardIndex(profile, job.sb);
-    if (scoreboard_index == UINT16_MAX || scoreboard_index >= N_TOKEN_BUFFER ||
-        job.stage_idx >= MAX_PIPELINE_STAGES || job.job_id >= MAX_JOBS_PER_STAGE ||
-        job.completion_row >= MAX_COMPLETION_ROW_GROUPS ||
-        job.completion_col >= MAX_COMPLETION_COL_GROUPS) {
-        return;
-    }
-    const unsigned long long now = (unsigned long long)TapidGlobalClockNs();
-    CoreScoreboardProfile& scoreboard = profile->scoreboards[scoreboard_index];
-    // Only the dependency declared by this completed stage can gate the next
-    // stage. Publishing all four forms cost four global 64-bit atomics per job;
-    // the Qwen SOPs use exactly one of RowStripe/FullBarrier at each boundary.
-    switch (job.sb->stage_snapshot[job.stage_idx].dep) {
-        case StageDependency::TileLocal:
-            atomicMax((unsigned long long*)
-                          &scoreboard.tile_ready_ns[job.stage_idx][job.job_id], now);
-            break;
-        case StageDependency::RowStripe:
-            atomicMax((unsigned long long*)
-                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
-            break;
-        case StageDependency::CrossStripe:
-            atomicMax((unsigned long long*)
-                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
-            atomicMax((unsigned long long*)
-                          &scoreboard.col_ready_ns[job.stage_idx][job.completion_col], now);
-            break;
-        case StageDependency::FullBarrier:
-        default:
-            atomicMax((unsigned long long*)
-                          &scoreboard.stage_ready_ns[job.stage_idx], now);
-            break;
-    }
-    __threadfence();
-}
 #endif
 
 __device__ bool ShouldRun()
@@ -215,7 +172,7 @@ __device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
 __device__ PollOutcome try_dequeue_once(
     JobQueue* jq, Job& j
 #ifdef TAPID_TEST_CORE_PROFILE
-    , CoreQueueKind profile_queue_kind, uint32_t profile_worker_id
+    , uint32_t profile_worker_id
 #endif
 )
 {
@@ -252,9 +209,7 @@ __device__ PollOutcome try_dequeue_once(
                 (uint32_t)CoreProfileMode::SampledEvents) {
             CoreEmitEvent(
                 d_config.core_profile,
-                profile_queue_kind == CoreQueueKind::JobQueue
-                    ? CoreProfileEventType::JobQueueBecameEmpty
-                    : CoreProfileEventType::PromotionQueueBecameEmpty,
+                CoreProfileEventType::JobQueueBecameEmpty,
                 TapidGlobalClockNs(), 0u, profile_worker_id,
                 (uint16_t)j.stage_idx);
         }
@@ -269,18 +224,7 @@ __device__ void MarkJobFinished(const Job& job)
 {
     ScoreBoard* sb = job.sb;
     const uint32_t stage = job.stage_idx;
-    const uint32_t tile_id = job.job_id;
-    const uint32_t row = job.completion_row;
-    const uint32_t col = job.completion_col;
-    const uint32_t word = tile_id / 32u;
-    const uint32_t mask = 1u << (tile_id % 32u);
 
-#ifdef TAPID_TEST_CORE_PROFILE
-    CorePublishDependencyReady(job);
-#endif
-    sb->stage_tile_done[stage][word].fetch_or(mask, cuda::memory_order_release);
-    sb->stage_row_finished[stage][row].fetch_add(1u, cuda::memory_order_release);
-    sb->stage_col_finished[stage][col].fetch_add(1u, cuda::memory_order_release);
     sb->stage_jobs_finished[stage].fetch_add(1u, cuda::memory_order_release);
     // V2 dependency graph (design_V2_depgraph.md): per-level progress. The
     // worker whose fetch_add takes L2 to L1 is the LAST of this level; it sets
@@ -385,9 +329,8 @@ __device__ void PersistentCore(uint32_t worker_id)
     uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
     PollBackoff backoff = MakePollBackoff(backoff_base_ns);
 
-    // Endpoint-swap (design_SB.md / design_workers.md): this worker no longer
-    // drains the global per-worker rings (d_config.pq/jq). It moors to an active
-    // ScoreBoard and consumes its own pre-filled queue sb->q[worker_id] --
+    // Endpoint-swap (design_SB.md / design_workers.md): this worker moors to an
+    // active ScoreBoard and consumes its own pre-filled queue sb->q[worker_id] --
     // single-consumer by contract. `cur_sb` is the index of the board this worker
     // is currently moored to, or -1 when idle (no active board found yet).
     int32_t cur_sb = -1;
@@ -497,7 +440,7 @@ __device__ void PersistentCore(uint32_t worker_id)
                         q_out = try_dequeue_once(
                             jq, s_j
 #ifdef TAPID_TEST_CORE_PROFILE
-                            , CoreQueueKind::JobQueue, worker_id
+                            , worker_id
 #endif
                             );
                         s_dequeued = (q_out == PollOutcome::Dequeued);

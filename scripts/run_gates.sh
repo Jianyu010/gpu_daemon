@@ -72,9 +72,6 @@ done
 GATES=(
   "datablock|datablock-test|datablock_test|none|120"
   "workerop|workerop-test|workerop_test|none|120"
-  # Issue #136: the WaitList sidecar/snapshot gate landed outside run_gates.sh and so
-  # never ran in a sweep. Wired in here; it needs one GPU for its churn kernels.
-  "waitlist_sidecar|waitlist-sidecar-contracts|waitlist_sidecar_contracts|none|120"
   "expert_ffn|expert-ffn-test|expert_ffn_test|none|180"
   "model_format|phase5b-step1-model-format-test|phase5b_step1_model_format_test|none|120"
   "sdk_layer_shape|sdk-test|sdk_dropin_layer_shape_test|none|120"
@@ -106,7 +103,6 @@ CONTRACTS=(
   "test-phase5a-step4p5-source-contracts"
   "test-phase5a-step5-source-contracts"
   "test-phase5a-step6p5-source-contracts"
-  "test-issue136-waitlist-source-contracts"
 )
 
 selected() {   # key -> 0 if it should run

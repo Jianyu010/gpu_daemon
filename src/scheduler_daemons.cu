@@ -220,7 +220,6 @@ __device__ bool enqueue_to_ring(
     const Job& j, uint64_t retry_limit, JobQueue* jq
 #ifdef TAPID_TEST_CORE_PROFILE
     , CoreEnqueueProbe* profile_probe = nullptr,
-    CoreQueueKind profile_queue_kind = CoreQueueKind::JobQueue,
     uint32_t profile_queue_id = UINT32_MAX
 #endif
 )
@@ -289,9 +288,7 @@ __device__ bool enqueue_to_ring(
                 if (old_count == 0u) {
                     CoreEmitEvent(
                         d_config.core_profile,
-                        profile_queue_kind == CoreQueueKind::JobQueue
-                            ? CoreProfileEventType::JobQueueBecameNonempty
-                            : CoreProfileEventType::PromotionQueueBecameNonempty,
+                        CoreProfileEventType::JobQueueBecameNonempty,
                         TapidGlobalClockNs(), 0u, profile_queue_id,
                         (uint16_t)j.stage_idx);
                 }
@@ -321,7 +318,7 @@ __device__ bool try_enqueue(
 {
     if (enqueue_to_ring(j, retry_limit, jq
 #ifdef TAPID_TEST_CORE_PROFILE
-                        , profile_probe, CoreQueueKind::JobQueue, profile_queue_id
+                        , profile_probe, profile_queue_id
 #endif
                         )) {
         sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
@@ -330,24 +327,8 @@ __device__ bool try_enqueue(
     return false;
 }
 
-__device__ bool try_enqueue_without_publish(
-    const Job& j, uint64_t retry_limit, JobQueue* jq
-#ifdef TAPID_TEST_CORE_PROFILE
-    , CoreEnqueueProbe* profile_probe, uint32_t profile_queue_id
-#endif
-)
-{
-    return enqueue_to_ring(j, retry_limit, jq
-#ifdef TAPID_TEST_CORE_PROFILE
-                           , profile_probe, CoreQueueKind::PromotionQueue,
-                           profile_queue_id
-#endif
-                           );
-}
 
-
-// D2.10a: target rotation is issue-scoped, not tile-identity scoped. The
-// ScoreBoard snapshot keeps stage-1+ promotion aligned with stage-0 enqueue.
+// D2.10a: target rotation is issue-scoped, not tile-identity scoped.
 __device__ uint32_t WorkerQueueTarget(const Job& job)
 {
     const uint32_t base = (job.sb != nullptr) ? job.sb->worker_base_ind : 0u;
@@ -1773,31 +1754,14 @@ __device__ void ReleaseIssueClaims(
     }
 }
 
-// Issue #122: clearing a ScoreBoard costs
-//   MAX_PIPELINE_STAGES x (MAX_COMPLETION_ROW_GROUPS + MAX_COMPLETION_COL_GROUPS
-//                          + MAX_JOBS_PER_STAGE/32) = 16 x 384 = 6144 atomic stores.
-// Run by thread 0 alone that was >90% of the JobIssuer PreIssue phase (28% of a
-// full-attention SOP's capture window, 83% of a single-tile final_norm). Every
-// store is independent, so the whole issuer CTA clears the board.
-//
 // COLLECTIVE: every thread of the JobIssuer CTA must reach this call — it
 // contains a __syncthreads().
 __device__ void InitScoreboard(
     ScoreBoard* sb, int32_t epoch_id, DataBlock* input, DataBlock* output,
     const StageDirective* stages, uint32_t n_stages,
-    const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
-    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t,
+    const uint32_t* stage_n_tiles, uint32_t n_jobs_total, ThreadLayout t,
     const SopLevelGraph* static_graph)
 {
-    // All three bitmap extents are powers of two, so the flat index splits into
-    // shift/mask rather than an integer division per store.
-    constexpr uint32_t kTileWords = ((uint32_t)MAX_JOBS_PER_STAGE + 31u) / 32u;
-    constexpr uint32_t kRowSlots  = (uint32_t)MAX_PIPELINE_STAGES *
-                                    (uint32_t)MAX_COMPLETION_ROW_GROUPS;
-    constexpr uint32_t kColSlots  = (uint32_t)MAX_PIPELINE_STAGES *
-                                    (uint32_t)MAX_COMPLETION_COL_GROUPS;
-    constexpr uint32_t kDoneSlots = (uint32_t)MAX_PIPELINE_STAGES * kTileWords;
-
     if (t.linear_id == 0) {
         sb->epoch_id = epoch_id;
         sb->input = input;
@@ -1812,12 +1776,6 @@ __device__ void InitScoreboard(
         sb->n_recv = 0u;
         sb->current_stage = 0u;
         sb->n_stages = n_stages;
-        sb->waiting_list.capacity = JOBQUEUE_CAPACITY;
-        sb->waiting_list.head.store(0u, cuda::memory_order_release);
-        sb->waiting_list.tail.store(0u, cuda::memory_order_release);
-        sb->waiting_list.count.store(0u, cuda::memory_order_release);
-        sb->waiting_list.direct_probe_fallbacks.store(
-            0u, cuda::memory_order_release);
         sb->n_jobs_expected.store(n_jobs_total, cuda::memory_order_release);
         sb->n_jobs_published.store(0u, cuda::memory_order_release);
         sb->n_jobs_finished.store(0u, cuda::memory_order_release);
@@ -1836,8 +1794,6 @@ __device__ void InitScoreboard(
     // Per-stage scalars: 16 slots, one thread each.
     for (uint32_t stage = t.linear_id; stage < MAX_PIPELINE_STAGES; stage += t.stride) {
         sb->stage_snapshot[stage]  = (stage < n_stages) ? stages[stage] : StageDirective{};
-        sb->stage_tile_rows[stage] = (stage < n_stages) ? stage_tile_rows[stage] : 0u;
-        sb->stage_tile_cols[stage] = (stage < n_stages) ? stage_tile_cols[stage] : 0u;
         sb->stage_jobs_expected[stage].store((stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
         // V2 graph (design_V2_depgraph.md): L1 = per-token job count
@@ -1863,28 +1819,6 @@ __device__ void InitScoreboard(
                         : INVALID_LEVEL;
             }
         }
-    }
-
-    for (uint32_t word = t.linear_id; word < WAITLIST_OCCUPANCY_WORDS;
-         word += t.stride) {
-        sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
-    }
-
-    // Completion bitmaps: consecutive threads take consecutive words of one
-    // stage, so each class stays coalesced.
-    for (uint32_t i = t.linear_id; i < kRowSlots; i += t.stride) {
-        sb->stage_row_finished[i / MAX_COMPLETION_ROW_GROUPS]
-                              [i % MAX_COMPLETION_ROW_GROUPS]
-            .store(0u, cuda::memory_order_release);
-    }
-    for (uint32_t i = t.linear_id; i < kColSlots; i += t.stride) {
-        sb->stage_col_finished[i / MAX_COMPLETION_COL_GROUPS]
-                              [i % MAX_COMPLETION_COL_GROUPS]
-            .store(0u, cuda::memory_order_release);
-    }
-    for (uint32_t i = t.linear_id; i < kDoneSlots; i += t.stride) {
-        sb->stage_tile_done[i / kTileWords][i % kTileWords]
-            .store(0u, cuda::memory_order_release);
     }
 
     // in_use is the claim: publish it only once every field above is written, so
@@ -1925,8 +1859,6 @@ __device__ void JobIssuer()
     __shared__ uint32_t n_pipeline_stages;
     __shared__ uint32_t n_jobs_total;
     __shared__ uint32_t stage_n_tiles[MAX_PIPELINE_STAGES];
-    __shared__ uint32_t stage_tile_rows_by_stage[MAX_PIPELINE_STAGES];
-    __shared__ uint32_t stage_tile_cols_by_stage[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_rows_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_cols_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_inner_dim[MAX_PIPELINE_STAGES];
@@ -2355,8 +2287,6 @@ __device__ void JobIssuer()
                     n_jobs_total = 0u;
                     for (uint32_t s = 0; s < MAX_PIPELINE_STAGES; s++) {
                         stage_n_tiles[s] = 0u;
-                        stage_tile_rows_by_stage[s] = 0u;
-                        stage_tile_cols_by_stage[s] = 0u;
                         stage_rows_logical[s] = 0u;
                         stage_cols_logical[s] = 0u;
                         stage_inner_dim[s] = 0u;
@@ -2459,10 +2389,6 @@ __device__ void JobIssuer()
                             break;
                         }
                         stage_tile_strategy[s] = lookup.strategy;
-                        stage_tile_rows_by_stage[s] =
-                            stage_tile_plan[s].completion_rows;
-                        stage_tile_cols_by_stage[s] =
-                            stage_tile_plan[s].completion_cols;
                         stage_n_tiles[s] = stage_tile_plan[s].job_count;
                         n_jobs_total += stage_n_tiles[s];
                     }
@@ -2759,9 +2685,7 @@ __device__ void JobIssuer()
         }
         InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
                        pipeline_snapshot.stages, n_pipeline_stages,
-                       stage_n_tiles, stage_tile_rows_by_stage,
-                       stage_tile_cols_by_stage, n_jobs_total, t,
-                       static_graph);
+                       stage_n_tiles, n_jobs_total, t, static_graph);
 #ifdef TAPID_TEST_CORE_PROFILE
         if (preissue_init_start != 0u) {
             const uint64_t now = TapidGlobalClockNs();
@@ -2860,11 +2784,6 @@ __device__ void JobIssuer()
                     j.weight_stride = stage_cols_logical[stage];
                     j.inner_dim     = stage_inner_dim[stage];
                     j.active_cols   = (uint16_t)stage_cols_logical[stage];
-                    j.completion_row = decoded.completion_row;
-                    j.completion_col = decoded.completion_col;
-                    j.dependency_tile = decoded.dependency_tile;
-                    j.dependency_row = decoded.dependency_row;
-                    j.dependency_col = decoded.dependency_col;
                     // Issue #71 step 4: dtype reaches the body from here. Activations take the
                     // stage's code (one width for in and out -- emit_row refuses a converting
                     // hop); weights take the pool's, so BF16 weights with FP32 activations is
@@ -3094,10 +3013,9 @@ __device__ void JobIssuer()
 	                    j.output_col_end = decoded.col_end;
 
 	                    // Endpoint-swap: EVERY stage fills this board's own per-worker
-	                    // queue sb->q[owner] (design_total/JI), instead of global
-	                    // jq[target] (stage 0) vs waiting_list (stage >=1). Ownership
-	                    // computed once here (WorkerQueueTarget unchanged), frozen for
-	                    // the batch; worker w consumes only sb->q[w].
+	                    // queue sb->q[owner]. Ownership computed once here
+	                    // (WorkerQueueTarget unchanged), frozen for the batch; worker
+	                    // w consumes only sb->q[w].
 	                    uint32_t tgt = WorkerQueueTarget(j);
 	                    if (!failed) {
 	                        failed = !try_enqueue(
@@ -3240,13 +3158,6 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     sb->n_jobs_published.store(0u, cuda::memory_order_release);
     sb->current_stage = 0u;
     sb->n_stages = 0u;
-    sb->waiting_list.head.store(0u, cuda::memory_order_release);
-    sb->waiting_list.tail.store(0u, cuda::memory_order_release);
-    sb->waiting_list.count.store(0u, cuda::memory_order_release);
-    sb->waiting_list.direct_probe_fallbacks.store(0u, cuda::memory_order_release);
-    for (uint32_t word = 0u; word < WAITLIST_OCCUPANCY_WORDS; word++) {
-        sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
-    }
     for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
         sb->stage_jobs_expected[stage].store(0u, cuda::memory_order_release);
         sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
@@ -3283,13 +3194,6 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
     sb->n_jobs_published.store(0u, cuda::memory_order_release);
     sb->current_stage = 0u;
     sb->n_stages = 0u;
-    sb->waiting_list.head.store(0u, cuda::memory_order_release);
-    sb->waiting_list.tail.store(0u, cuda::memory_order_release);
-    sb->waiting_list.count.store(0u, cuda::memory_order_release);
-    sb->waiting_list.direct_probe_fallbacks.store(0u, cuda::memory_order_release);
-    for (uint32_t word = 0u; word < WAITLIST_OCCUPANCY_WORDS; word++) {
-        sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
-    }
     sb->input = nullptr;
     sb->output = nullptr;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
@@ -3335,29 +3239,6 @@ __device__ bool check_all_zero(volatile uint32_t* active_workers, int n)
 // the SBW's hot poll loop is unnecessary; the design-correct gate is just the
 // three atomic checks. The scan is kept as a debug-only assertion that fires
 // once per violation (to surface ordering bugs) without blocking cleanup.
-__device__ bool CheckJobDone(ScoreBoard* sb)
-{
-    const bool counters_done =
-        (sb->n_jobs_finished.load(cuda::memory_order_acquire) == sb->n_jobs_expected.load(cuda::memory_order_acquire)) &&
-        (sb->in_use.load(cuda::memory_order_acquire) == 1) &&
-        (sb->n_jobs_expected.load(cuda::memory_order_acquire) > 0);
-    if (!counters_done) return false;
-#ifdef TAPID_TEST_PIPELINE_TRACE
-    // Debug-only invariant: if the counters say done, no worker should still
-    // claim to be active on this sb. A violation here means a worker set
-    // active_workers[w]=1 but hasn't reached MarkJobFinished yet — a real
-    // ordering bug worth surfacing, not a gate to block on.
-    if (!check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE)) {
-        static __device__ int s_assert_warn = 0;
-        if (s_assert_warn++ < 8) {
-            printf("[gpu%u] CheckJobDone invariant: counters done but active_workers has non-zero\n",
-                   d_config.self_device_id);
-        }
-    }
-#endif
-    return true;
-}
-
 __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb)
 {
     uint32_t finished = sb->n_jobs_finished.load(cuda::memory_order_acquire);
@@ -3385,101 +3266,6 @@ __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb)
     d_config.sbws->check_result.store(result ? 1u : 0u, cuda::memory_order_relaxed);
     return result;
 }
-
-__device__ bool IsStageTileDone(ScoreBoard* sb, uint32_t stage, uint32_t tile_id)
-{
-    uint32_t word = tile_id / 32u;
-    uint32_t mask = 1u << (tile_id % 32u);
-    return (sb->stage_tile_done[stage][word].load(cuda::memory_order_acquire) & mask) != 0u;
-}
-
-// Issue #136 rework D2: the live readiness test, factored so it can be driven
-// either by a 128 B Job or by an 8 B WaitKey. Both forms read the SAME live
-// counters, so the key form is a genuine prefilter, not an approximation --
-// which is what lets the production promoter prune without a shared snapshot
-// and therefore without block barriers.
-__device__ bool StageDependencySatisfied(
-    ScoreBoard* sb, uint32_t stage_idx, uint32_t tile, uint32_t row,
-    uint32_t col)
-{
-    if (stage_idx == 0u) {
-        return true;
-    }
-
-    const uint32_t prev_stage = stage_idx - 1u;
-    const StageDependency dep = sb->stage_snapshot[prev_stage].dep;
-
-    switch (dep) {
-        case StageDependency::TileLocal:
-            return IsStageTileDone(sb, prev_stage, tile);
-        case StageDependency::RowStripe:
-            return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
-                   sb->stage_tile_cols[prev_stage];
-        case StageDependency::CrossStripe:
-            return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
-                       sb->stage_tile_cols[prev_stage] &&
-                   sb->stage_col_finished[prev_stage][col].load(cuda::memory_order_acquire) >=
-                       sb->stage_tile_rows[prev_stage];
-        case StageDependency::FullBarrier:
-        default:
-            return sb->stage_jobs_finished[prev_stage].load(cuda::memory_order_acquire) >=
-                   sb->stage_jobs_expected[prev_stage].load(cuda::memory_order_acquire);
-    }
-}
-
-
-
-#ifdef TAPID_TEST_CORE_PROFILE
-__device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
-{
-    if (!CoreProfileCaptureActive(d_config.core_profile) || job.stage_idx == 0u) {
-        return 0u;
-    }
-    const uint16_t scoreboard_index = CoreLookupScoreboardIndex(
-        d_config.core_profile, sb);
-    if (scoreboard_index == UINT16_MAX || scoreboard_index >= N_TOKEN_BUFFER) {
-        return 0u;
-    }
-    const uint32_t prev_stage = (uint32_t)job.stage_idx - 1u;
-    const CoreScoreboardProfile& profile =
-        d_config.core_profile->scoreboards[scoreboard_index];
-    switch (sb->stage_snapshot[prev_stage].dep) {
-        case StageDependency::TileLocal:
-            return profile.tile_ready_ns[prev_stage][job.dependency_tile];
-        case StageDependency::RowStripe:
-            return profile.row_ready_ns[prev_stage][job.dependency_row];
-        case StageDependency::CrossStripe: {
-            const uint64_t row = profile.row_ready_ns[prev_stage][job.dependency_row];
-            const uint64_t col = profile.col_ready_ns[prev_stage][job.dependency_col];
-            return row > col ? row : col;
-        }
-        case StageDependency::FullBarrier:
-        default:
-            return profile.stage_ready_ns[prev_stage];
-    }
-}
-#endif
-
-// Issue #122 design fix: parallelize the WaitList slot scan across all 256
-// SBW threads. The original was single-threaded (called from
-// `if (t.linear_id == 0)`) and scanned all wl->capacity (128) slots
-// sequentially per SBW outer iteration — a real blocking point when the
-// WaitList is full and the JobIssuer is blocked on count>=capacity.
-//
-// Strided scan: thread T scans slots [T, T+stride, T+2*stride, ...]. With
-// stride=256 and capacity=128, threads 0..127 each scan 1 slot, threads
-// 128..255 are idle. Each thread does its own CAS + try_enqueue_without_publish;
-// concurrent promotes to the same per-worker pq are handled by the CAS in
-// enqueue_to_ring (only one wins per slot, losers retry on the next slot).
-//
-// Issue #136 rework: ONE body for both builds. The profile build differs only by
-// the `probe` argument, which is THREAD-LOCAL (registers/stack, plain arithmetic
-// -- never atomics; see #128). Nothing here is shared, so nothing here needs a
-// barrier, so the profile build measures the same promoter production runs.
-//
-// Returns the number of jobs THIS THREAD promoted (#134): the idle-poll backoff
-// needs to know whether the round did any work, and in the barrier-free loop
-// that signal is necessarily per-thread.
 
 __device__ void ScoreBoardWatcher()
 {
@@ -3554,9 +3340,6 @@ __device__ void ScoreBoardWatcher()
                                 now - scoreboard_profile.last_visit_ns);
                         }
                         scoreboard_profile.last_visit_ns = now;
-                        // #127: promotion accounting moved to JobPromoter with
-                        // the promote call itself (#125); SBW no longer seeds
-                        // or publishes a promotion probe.
                     } else {
                         profile_sample_inactive =
                             ((profile_inactive_sample_counter++ & 255u) == 0u);
@@ -3566,11 +3349,6 @@ __device__ void ScoreBoardWatcher()
 #endif
             }
             __syncthreads();
-            // Issue #122 RFC §4.3: PromoteReadyWaitingJobs moved to the
-            // dedicated JobPromoter daemon (role 7 in omni_entry). SBW now
-            // focuses on detect + cleanup only; promotion runs continuously
-            // in a separate CTA, decoupling the scan cadence from SBW's
-            // per-iteration cleanup cost.
 #ifdef TAPID_TEST_CORE_PROFILE
             if (t.linear_id == 0 && profile_scoreboard_active &&
                 CoreProfileCaptureActive(d_config.core_profile)) {

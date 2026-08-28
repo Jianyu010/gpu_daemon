@@ -33,20 +33,14 @@ enum class CoreProfileMode : uint32_t {
 enum class CoreWorkerState : uint8_t {
     Inactive = 0,
     WorkerOp,
-    PromotionReady,
     JobReady,
-    ReadyQueuesEmptyWaitListEmpty,
-    ReadyQueuesEmptyWaitListNonempty,
+    ReadyQueuesEmpty,
     Count,
 };
 
 enum class CoreProfileEventType : uint8_t {
     JobQueueBecameEmpty = 0,
     JobQueueBecameNonempty,
-    PromotionQueueBecameEmpty,
-    PromotionQueueBecameNonempty,
-    WaitListBecameEmpty,
-    WaitListBecameNonempty,
     LongIssuerWait,
     LongPromotionLag,
     LongWorkerGap,
@@ -64,13 +58,7 @@ enum class CoreIssuerPhase : uint8_t {
 
 enum class CoreEnqueueStall : uint8_t {
     JobQueueFull = 0,
-    WaitListFull,
     SlotContention,
-};
-
-enum class CoreQueueKind : uint8_t {
-    JobQueue = 0,
-    PromotionQueue,
 };
 
 struct CoreDurationAggregate {
@@ -133,24 +121,9 @@ struct CoreEnqueueProbe {
     uint64_t attempted{0};
     uint64_t published{0};
     uint64_t queue_full_retries{0};
-    uint64_t waitlist_full_retries{0};
     uint64_t slot_contention_retries{0};
     uint64_t queue_full_ns{0};
-    uint64_t waitlist_full_ns{0};
     uint64_t slot_contention_ns{0};
-};
-
-struct CorePromotionProbe {
-    uint64_t slots_scanned{0};
-    uint64_t dependencies_ready{0};
-    uint64_t cas_failures{0};
-    uint64_t promoted{0};
-    uint64_t queue_failures{0};
-    uint64_t lag_count{0};
-    uint64_t lag_total_ns{0};
-    uint64_t lag_min_ns{0};
-    uint64_t lag_max_ns{0};
-    CoreEnqueueProbe enqueue;
 };
 
 __host__ __device__ inline void CoreEnqueueAccumulate(
@@ -160,13 +133,9 @@ __host__ __device__ inline void CoreEnqueueAccumulate(
     dst.published = CoreSaturatingAdd(dst.published, src.published);
     dst.queue_full_retries = CoreSaturatingAdd(
         dst.queue_full_retries, src.queue_full_retries);
-    dst.waitlist_full_retries = CoreSaturatingAdd(
-        dst.waitlist_full_retries, src.waitlist_full_retries);
     dst.slot_contention_retries = CoreSaturatingAdd(
         dst.slot_contention_retries, src.slot_contention_retries);
     dst.queue_full_ns = CoreSaturatingAdd(dst.queue_full_ns, src.queue_full_ns);
-    dst.waitlist_full_ns = CoreSaturatingAdd(
-        dst.waitlist_full_ns, src.waitlist_full_ns);
     dst.slot_contention_ns = CoreSaturatingAdd(
         dst.slot_contention_ns, src.slot_contention_ns);
 }
@@ -187,10 +156,8 @@ __device__ inline CoreEnqueueProbe CoreBlockReduceEnqueue(
     TAPID_CORE_REDUCE_FIELD(attempted);
     TAPID_CORE_REDUCE_FIELD(published);
     TAPID_CORE_REDUCE_FIELD(queue_full_retries);
-    TAPID_CORE_REDUCE_FIELD(waitlist_full_retries);
     TAPID_CORE_REDUCE_FIELD(slot_contention_retries);
     TAPID_CORE_REDUCE_FIELD(queue_full_ns);
-    TAPID_CORE_REDUCE_FIELD(waitlist_full_ns);
     TAPID_CORE_REDUCE_FIELD(slot_contention_ns);
 #undef TAPID_CORE_REDUCE_FIELD
     const uint32_t lane = linear_id & 31u;
@@ -234,118 +201,6 @@ __device__ __forceinline__ uint64_t CoreWarpMax(uint64_t value)
     return value;
 }
 
-__host__ __device__ inline void CorePromotionAccumulate(
-    CorePromotionProbe& dst, const CorePromotionProbe& src)
-{
-    dst.slots_scanned = CoreSaturatingAdd(dst.slots_scanned, src.slots_scanned);
-    dst.dependencies_ready = CoreSaturatingAdd(
-        dst.dependencies_ready, src.dependencies_ready);
-    dst.cas_failures = CoreSaturatingAdd(dst.cas_failures, src.cas_failures);
-    dst.promoted = CoreSaturatingAdd(dst.promoted, src.promoted);
-    dst.queue_failures = CoreSaturatingAdd(dst.queue_failures, src.queue_failures);
-    dst.lag_count = CoreSaturatingAdd(dst.lag_count, src.lag_count);
-    dst.lag_total_ns = CoreSaturatingAdd(dst.lag_total_ns, src.lag_total_ns);
-    dst.lag_min_ns = CoreMinNonzero(dst.lag_min_ns, src.lag_min_ns);
-    if (src.lag_max_ns > dst.lag_max_ns) dst.lag_max_ns = src.lag_max_ns;
-    CoreEnqueueAccumulate(dst.enqueue, src.enqueue);
-}
-
-__device__ __forceinline__ void CoreAtomicMinNonzero(
-    uint64_t* address, uint64_t value)
-{
-    if (value == 0u) return;
-    auto* word = reinterpret_cast<unsigned long long*>(address);
-    unsigned long long observed = *word;
-    while ((observed == 0u || value < observed)) {
-        const unsigned long long prior = atomicCAS(word, observed, value);
-        if (prior == observed) return;
-        observed = prior;
-    }
-}
-
-__device__ __forceinline__ void CoreEnqueueAtomicAccumulate(
-    CoreEnqueueProbe* dst, const CoreEnqueueProbe& src)
-{
-#define TAPID_CORE_ATOMIC_ENQUEUE(field) \
-    if (src.field != 0u) atomicAdd( \
-        reinterpret_cast<unsigned long long*>(&dst->field), src.field)
-    TAPID_CORE_ATOMIC_ENQUEUE(attempted);
-    TAPID_CORE_ATOMIC_ENQUEUE(published);
-    TAPID_CORE_ATOMIC_ENQUEUE(queue_full_retries);
-    TAPID_CORE_ATOMIC_ENQUEUE(waitlist_full_retries);
-    TAPID_CORE_ATOMIC_ENQUEUE(slot_contention_retries);
-    TAPID_CORE_ATOMIC_ENQUEUE(queue_full_ns);
-    TAPID_CORE_ATOMIC_ENQUEUE(waitlist_full_ns);
-    TAPID_CORE_ATOMIC_ENQUEUE(slot_contention_ns);
-#undef TAPID_CORE_ATOMIC_ENQUEUE
-}
-
-__device__ __forceinline__ void CorePromotionAtomicAccumulate(
-    CorePromotionProbe* dst, const CorePromotionProbe& src)
-{
-#define TAPID_CORE_ATOMIC_PROMOTION(field) \
-    if (src.field != 0u) atomicAdd( \
-        reinterpret_cast<unsigned long long*>(&dst->field), src.field)
-    TAPID_CORE_ATOMIC_PROMOTION(slots_scanned);
-    TAPID_CORE_ATOMIC_PROMOTION(dependencies_ready);
-    TAPID_CORE_ATOMIC_PROMOTION(cas_failures);
-    TAPID_CORE_ATOMIC_PROMOTION(promoted);
-    TAPID_CORE_ATOMIC_PROMOTION(queue_failures);
-    TAPID_CORE_ATOMIC_PROMOTION(lag_count);
-    TAPID_CORE_ATOMIC_PROMOTION(lag_total_ns);
-#undef TAPID_CORE_ATOMIC_PROMOTION
-    CoreAtomicMinNonzero(&dst->lag_min_ns, src.lag_min_ns);
-    if (src.lag_max_ns != 0u) {
-        atomicMax(reinterpret_cast<unsigned long long*>(&dst->lag_max_ns),
-                  src.lag_max_ns);
-    }
-    CoreEnqueueAtomicAccumulate(&dst->enqueue, src.enqueue);
-}
-
-__device__ inline CorePromotionProbe CoreBlockReducePromotion(
-    CorePromotionProbe local, uint32_t linear_id, CorePromotionProbe* warp_scratch)
-{
-    CorePromotionProbe warp{};
-#define TAPID_CORE_PROMOTION_SUM(field) warp.field = CoreWarpSum(local.field)
-    TAPID_CORE_PROMOTION_SUM(slots_scanned);
-    TAPID_CORE_PROMOTION_SUM(dependencies_ready);
-    TAPID_CORE_PROMOTION_SUM(cas_failures);
-    TAPID_CORE_PROMOTION_SUM(promoted);
-    TAPID_CORE_PROMOTION_SUM(queue_failures);
-    TAPID_CORE_PROMOTION_SUM(lag_count);
-    TAPID_CORE_PROMOTION_SUM(lag_total_ns);
-#undef TAPID_CORE_PROMOTION_SUM
-    warp.lag_min_ns = CoreWarpMinNonzero(local.lag_min_ns);
-    warp.lag_max_ns = CoreWarpMax(local.lag_max_ns);
-    CoreEnqueueProbe enqueue_warp{};
-#define TAPID_CORE_PROMOTION_ENQUEUE(field) \
-    enqueue_warp.field = CoreWarpSum(local.enqueue.field)
-    TAPID_CORE_PROMOTION_ENQUEUE(attempted);
-    TAPID_CORE_PROMOTION_ENQUEUE(published);
-    TAPID_CORE_PROMOTION_ENQUEUE(queue_full_retries);
-    TAPID_CORE_PROMOTION_ENQUEUE(waitlist_full_retries);
-    TAPID_CORE_PROMOTION_ENQUEUE(slot_contention_retries);
-    TAPID_CORE_PROMOTION_ENQUEUE(queue_full_ns);
-    TAPID_CORE_PROMOTION_ENQUEUE(waitlist_full_ns);
-    TAPID_CORE_PROMOTION_ENQUEUE(slot_contention_ns);
-#undef TAPID_CORE_PROMOTION_ENQUEUE
-    warp.enqueue = enqueue_warp;
-    const uint32_t lane = linear_id & 31u;
-    const uint32_t warp_id = linear_id >> 5u;
-    if (lane == 0u) warp_scratch[warp_id] = warp;
-    __syncthreads();
-    if (linear_id == 0u) {
-        CorePromotionProbe block{};
-        const uint32_t n_warps = (N_THREADS_PER_WORKER + 31u) / 32u;
-        for (uint32_t i = 0; i < n_warps; i++) {
-            CorePromotionAccumulate(block, warp_scratch[i]);
-        }
-        warp_scratch[0] = block;
-    }
-    __syncthreads();
-    return warp_scratch[0];
-}
-
 struct CoreIssuerFuncProfile {
     CoreDurationAggregate stage_issue_wall;
     CoreEnqueueProbe enqueue;
@@ -375,18 +230,10 @@ struct CoreIssuerProfile {
 };
 
 struct CoreSbwProfile {
-    CoreDurationAggregate promotion_scan;
     CoreDurationAggregate completion_check;
     CoreDurationAggregate cleanup;
     CoreDurationAggregate inactive_scan;
     CoreDurationAggregate active_visit_gap;
-    CoreDurationAggregate readiness_to_promotion;
-    CoreEnqueueProbe promotion_enqueue;
-    uint64_t slots_scanned{0};
-    uint64_t dependencies_ready{0};
-    uint64_t promoted{0};
-    uint64_t promotion_cas_failures{0};
-    uint64_t promotion_queue_failures{0};
     // Issue #122 per-SOP profile: time during which every worker was
     // simultaneously not executing a computation task (active_workers[] == 0
     // on every scoreboard for one full SBW scan round). Only SBW thread 0
@@ -396,46 +243,6 @@ struct CoreSbwProfile {
     uint64_t all_workers_idle_entries{0};
     uint64_t all_workers_idle_entered_ns{0};
 };
-
-// Issue #136 rework: flush a THREAD-LOCAL CorePromotionProbe straight into the
-// shared CoreSbwProfile with device atomics.
-//
-// The pre-existing route was local probe -> __shared__ CorePromotionProbe ->
-// thread 0 copies into sbw, which needs __syncthreads() to publish. Every barrier
-// must be reached by all 256 threads, so it forced JobPromoter's loop conditions
-// block-uniform -- the structure #127 measured at ~15% of prefill and #136 then
-// shipped into production by deleting the barrier-free variant.
-//
-// Going straight to the global removes the shared state, so it removes the
-// barriers, so the profile and production promoters can be the SAME code. There
-// is no warp shuffle here on purpose: threads in this daemon leave the poll loop
-// independently, so a full-mask __shfl_down_sync at flush time would be unsound.
-// One atomic per thread per round is cheap -- the promoter is a single CTA, the
-// flush is once per round, and each field is skipped when the thread contributed
-// nothing to it.
-__device__ __forceinline__ void CoreSbwAtomicAccumulatePromotion(
-    CoreSbwProfile* sbw, const CorePromotionProbe& src)
-{
-#define TAPID_CORE_ATOMIC_SBW(dst_field, src_field) \
-    if (src.src_field != 0u) atomicAdd( \
-        reinterpret_cast<unsigned long long*>(&sbw->dst_field), src.src_field)
-    TAPID_CORE_ATOMIC_SBW(slots_scanned, slots_scanned);
-    TAPID_CORE_ATOMIC_SBW(dependencies_ready, dependencies_ready);
-    TAPID_CORE_ATOMIC_SBW(promoted, promoted);
-    TAPID_CORE_ATOMIC_SBW(promotion_cas_failures, cas_failures);
-    TAPID_CORE_ATOMIC_SBW(promotion_queue_failures, queue_failures);
-    TAPID_CORE_ATOMIC_SBW(readiness_to_promotion.count, lag_count);
-    TAPID_CORE_ATOMIC_SBW(readiness_to_promotion.total_ns, lag_total_ns);
-#undef TAPID_CORE_ATOMIC_SBW
-    CoreAtomicMinNonzero(&sbw->readiness_to_promotion.min_ns, src.lag_min_ns);
-    if (src.lag_max_ns != 0u) {
-        atomicMax(
-            reinterpret_cast<unsigned long long*>(
-                &sbw->readiness_to_promotion.max_ns),
-            src.lag_max_ns);
-    }
-    CoreEnqueueAtomicAccumulate(&sbw->promotion_enqueue, src.enqueue);
-}
 
 struct CoreWorkerOpProfile {
     CoreDurationAggregate dequeue_to_dispatch;
@@ -459,10 +266,6 @@ struct CoreWorkerProfile {
 };
 
 struct CoreScoreboardProfile {
-    uint64_t tile_ready_ns[MAX_PIPELINE_STAGES][MAX_JOBS_PER_STAGE]{};
-    uint64_t row_ready_ns[MAX_PIPELINE_STAGES][MAX_COMPLETION_ROW_GROUPS]{};
-    uint64_t col_ready_ns[MAX_PIPELINE_STAGES][MAX_COMPLETION_COL_GROUPS]{};
-    uint64_t stage_ready_ns[MAX_PIPELINE_STAGES]{};
     uint64_t last_visit_ns{0};
     // Issue #122 per-SOP profile: peak number of workers simultaneously
     // active on this scoreboard (high-water mark of popcount(active_workers[])).
@@ -498,7 +301,6 @@ struct CoreProfile {
     uint32_t schema_version{CORE_PROFILE_SCHEMA_VERSION};
     cuda::atomic<uint32_t, cuda::thread_scope_device> mode{
         (uint32_t)CoreProfileMode::Off};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> active_waitlist_jobs{0};
     uint32_t _pad0{0};
     uint64_t capture_start_ns{0};
     uint64_t capture_end_ns{0};

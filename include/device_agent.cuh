@@ -60,8 +60,7 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
 //   block 4               – CoordProviderDaemon
 //   block 5               – CoordGrantTracker
 //   block 6               – HostCommandDecoder
-//   block 7               – JobPromoter          (issue #122 RFC §4)
-//   blocks 8 .. 8+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=8, local to device_agent.cu)
+//   blocks 7 .. 7+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=7, defined in device_agent.cu)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
@@ -205,8 +204,6 @@ public:
     float*            GetExpertMatricesBase() const { return d_matrices_; }
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
     // Scheduling state getters
-    JobQueue**         GetDeviceJQ()        const { return d_jq_; }
-    PromotionQueue**   GetDevicePQ()        const { return d_pq_; }
     DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
     ScoreBoardWatcherStatus* GetDeviceSBWS() const { return d_sbws_; }
     WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
@@ -346,8 +343,6 @@ private:
     float* d_inBuf_[N_TERMINAL];                   // cached slice ptrs into d_term_in_arena_  (debug)
     float* d_outBuf_[N_TERMINAL];                  // cached slice ptrs into d_term_out_arena_ (debug)
 
-    JobQueue** d_jq_;
-    PromotionQueue** d_pq_;
     ScoreBoard* d_sb_container_[N_TOKEN_BUFFER];
     ScoreBoard** d_sb_ = nullptr;
     DaemonStatus* d_ds_;

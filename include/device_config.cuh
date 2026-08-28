@@ -74,8 +74,6 @@ struct DeviceConfig {
     RuntimeConfig* rt_cfg;
 
     // Scheduling state — device-allocated struct pointers
-    JobQueue**         jq;   // array of N_WORKERS_PER_DEVICE per-worker queues
-    PromotionQueue**   pq;   // array of N_WORKERS_PER_DEVICE per-worker promotion queues
     DaemonStatus*      ds;
     ScoreBoardWatcherStatus* sbws;
     WorkerStatusBoard* wsb;

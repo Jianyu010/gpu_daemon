@@ -247,8 +247,6 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
         cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
-        cfg.jq                    = agents_[i]->GetDeviceJQ();
-        cfg.pq                    = agents_[i]->GetDevicePQ();
         cfg.ds                    = agents_[i]->GetDeviceDS();
         cfg.sbws                  = agents_[i]->GetDeviceSBWS();
         cfg.wsb                   = agents_[i]->GetDeviceWSB();

@@ -44,23 +44,22 @@ def _synthetic_profile():
         first_start_ns=1200, last_end_ns=1600, output_elements=64, mnk=0,
     )
     states0 = NS(
-        total_ns=[0, 600, 100, 50, 200, 300],
-        longest_ns=[0, 600, 100, 50, 200, 300],
+        total_ns=[0, 600, 100, 300],
+        longest_ns=[0, 600, 100, 300],
     )
     states1 = NS(
-        total_ns=[0, 400, 0, 0, 100, 500],
-        longest_ns=[0, 400, 0, 0, 100, 500],
+        total_ns=[0, 400, 0, 500],
+        longest_ns=[0, 400, 0, 500],
     )
     issuer_func = NS(stage_issue_wall=_agg(2, 100), enqueue=NS(
         attempted=2, published=2, queue_full_retries=0,
-        waitlist_full_retries=1, slot_contention_retries=0,
-        queue_full_ns=0, waitlist_full_ns=25, slot_contention_ns=0,
+        slot_contention_retries=0,
+        queue_full_ns=0, slot_contention_ns=0,
     ))
     zero_enqueue = NS(**{name: 0 for name in vars(issuer_func.enqueue)})
     return NS(
         schema_version=CORE_PROFILE_SCHEMA_VERSION,
         mode=1,
-        active_waitlist_jobs=0,
         capture_start_ns=1000,
         capture_end_ns=2000,
         concurrent_ctas=[0, 0],
@@ -75,12 +74,8 @@ def _synthetic_profile():
             preissue_other=_agg(1, 6, 6, 6),
         ),
         sbw=NS(
-            promotion_scan=_agg(1, 50, 50, 50),
             completion_check=_agg(), cleanup=_agg(), inactive_scan=_agg(),
-            active_visit_gap=_agg(), readiness_to_promotion=_agg(1, 20, 20, 20),
-            promotion_enqueue=zero_enqueue,
-            slots_scanned=8, dependencies_ready=1, promoted=1,
-            promotion_cas_failures=0, promotion_queue_failures=0,
+            active_visit_gap=_agg(),
             all_workers_idle_ns=120, all_workers_idle_longest_ns=60,
             all_workers_idle_entries=2, all_workers_idle_entered_ns=0,
         ),
@@ -118,9 +113,8 @@ def test_useful_concurrency_scales_samples_after_cross_worker_aggregation():
 def test_queue_summary_and_dropped_events():
     profile = _synthetic_profile()
     summary = queue_summary(profile)
-    assert summary["ready_queues_empty_waitlist_empty_ns"] == 300
-    assert summary["ready_queues_empty_waitlist_nonempty_ns"] == 800
-    assert summary["longest_empty_waitlist_nonempty_ns"] == 500
+    assert summary["ready_queues_empty_ns"] == 800
+    assert summary["longest_ready_queues_empty_ns"] == 500
     assert dropped_events(profile) is True
 
 

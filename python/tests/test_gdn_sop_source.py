@@ -81,7 +81,7 @@ def test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs():
     ) in makefile
     assert (
         "SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE "
-        "-DTAPID_TEST_WORK_SLABS=4 -Xcompiler -fPIC"
+        "-DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC"
     ) in makefile
     link_start = makefile.index("# Registered-SOP acceptance runner. Same")
     link = makefile[link_start:makefile.index("# Python pipeline scaffold", link_start)]
