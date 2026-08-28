@@ -38,6 +38,8 @@ using tapid::graph::GraphBuildStatus;
 using tapid::graph::GraphInitStatus;
 using tapid::graph::GraphProgram;
 using tapid::graph::GraphProgramHost;
+using tapid::graph::DeviceHealth;
+using tapid::graph::HealthTracker;
 using tapid::graph::ListTemplate;
 
 #define CUDA_OK(call)                                                        \
@@ -123,6 +125,27 @@ __global__ void ValidatePublishedGraphKernel(
         }
     }
     *ok = 1u;
+}
+
+__global__ void SampleHealthKernel(
+    ScoreBoard** sbs, uint32_t n_sb, uint64_t now_ns, uint32_t stall_ms,
+    HealthTracker* tracker, DeviceHealth* health)
+{
+    if (threadIdx.x != 0u) return;
+    tapid::graph::SampleHealth(sbs, n_sb, now_ns, stall_ms, tracker, health);
+}
+
+// Drive the counters the watchdog reads, without a scheduler.
+__global__ void SetBoardProgressKernel(
+    ScoreBoard* sb, uint32_t in_use, uint32_t expected, uint32_t finished,
+    int32_t epoch, uint8_t reserved_n)
+{
+    if (threadIdx.x != 0u) return;
+    sb->in_use.store(in_use, cuda::memory_order_release);
+    sb->n_jobs_expected.store(expected, cuda::memory_order_release);
+    sb->n_jobs_finished.store(finished, cuda::memory_order_release);
+    sb->epoch_id = epoch;
+    sb->reserved_set.n = reserved_n;
 }
 
 // ---- host mirrors of the device state ------------------------------------
@@ -511,6 +534,103 @@ void TestNoGraphAndBadPc(
     CASE_OK("unpublished graph and out-of-range pc are refused cleanly");
 }
 
+// 6. Watchdog: progress, stall, leak, heartbeat, and a bounded read-only sweep.
+void TestDeviceHealthWatchdog(ScoreBoard* d_sb, const PublishedGraph& g,
+                              DataBlock** d_slabs, GraphBatchStats* d_stats)
+{
+    constexpr uint32_t kStallMs = 100u;
+    constexpr uint64_t kMs = 1000000ull;
+
+    DeviceHealth* d_health = nullptr;
+    HealthTracker* d_tracker = nullptr;
+    ScoreBoard** d_sb_list = nullptr;
+    CUDA_OK(cudaMalloc(&d_health, sizeof(DeviceHealth)));
+    CUDA_OK(cudaMemset(d_health, 0, sizeof(DeviceHealth)));
+    CUDA_OK(cudaMalloc(&d_tracker, sizeof(HealthTracker)));
+    CUDA_OK(cudaMemset(d_tracker, 0, sizeof(HealthTracker)));
+    CUDA_OK(cudaMalloc(&d_sb_list, sizeof(ScoreBoard*)));
+    CUDA_OK(cudaMemcpy(d_sb_list, &d_sb, sizeof(ScoreBoard*),
+                       cudaMemcpyHostToDevice));
+
+    // Give the board a real graph instance so the stuck-list report has
+    // something to name.
+    RunInitBatch(d_sb, g, 0u, 4u, qwen27b::kHidden, 7, d_slabs,
+                 (uint32_t)M_MAX, d_stats);
+
+    auto sweep = [&](uint64_t now_ns) {
+        SampleHealthKernel<<<1, 32>>>(d_sb_list, 1u, now_ns, kStallMs,
+                                      d_tracker, d_health);
+        CUDA_OK(cudaDeviceSynchronize());
+        DeviceHealth h{};
+        CUDA_OK(cudaMemcpy(&h, d_health, sizeof(h), cudaMemcpyDeviceToHost));
+        return h;
+    };
+    auto board = [&](uint32_t in_use, uint32_t exp, uint32_t fin, int32_t ep,
+                     uint8_t rn) {
+        SetBoardProgressKernel<<<1, 32>>>(d_sb, in_use, exp, fin, ep, rn);
+        CUDA_OK(cudaDeviceSynchronize());
+    };
+
+    // A board that keeps advancing is never stalled, however long it runs.
+    board(1u, 10u, 0u, 7, 4u);
+    DeviceHealth h = sweep(1000ull * kMs);
+    assert(h.heartbeat == 1u && h.stalled_sb_mask == 0u);
+    for (uint32_t step = 1u; step <= 8u; step++) {
+        board(1u, 10u, step, 7, 4u);
+        h = sweep((1000ull + step * 1000ull) * kMs);   // 1 s between samples
+        assert(h.stalled_sb_mask == 0u);
+        assert(h.heartbeat == 1u + step);
+    }
+
+    // Stop advancing at finished == 8. The clock starts at the last sweep that
+    // SAW progress — 9 s, the step-8 sample above — not at the next call, so
+    // the threshold is measured from the last observed change and nothing else.
+    const uint64_t frozen = 9000ull * kMs;
+    h = sweep(frozen + (kStallMs / 2u) * kMs);
+    assert(h.stalled_sb_mask == 0u);
+    h = sweep(frozen + (kStallMs + 10u) * kMs);
+    assert(h.stalled_sb_mask == 1u);
+    assert(h.worst_stall_ms >= kStallMs);
+    assert(h.stalled_list_id != tapid::graph::kNoStalledList);
+    assert(h.contradictions == 0u);       // complete and stalled are disjoint
+
+    // Resuming clears it on the next sweep — the watchdog reports, it does not
+    // latch, and it never repairs.
+    board(1u, 10u, 9u, 7, 4u);
+    h = sweep(frozen + (kStallMs + 20u) * kMs);
+    assert(h.stalled_sb_mask == 0u);
+
+    // Completion is classified exactly as ScoreBoardWatcher's CheckJobDone.
+    board(1u, 10u, 10u, 7, 4u);
+    h = sweep(frozen + (kStallMs + 30u) * kMs);
+    assert(h.complete_sb_mask == 1u);
+    assert(h.stalled_sb_mask == 0u);
+    assert(h.contradictions == 0u);
+
+    // An idle board still holding ledger slabs is a leak (the shape of #41).
+    board(0u, 0u, 0u, 8, 3u);
+    h = sweep(frozen + (kStallMs + 40u) * kMs);
+    assert(h.leaked_slab_mask == 1u);
+    board(0u, 0u, 0u, 8, 0u);
+    h = sweep(frozen + (kStallMs + 50u) * kMs);
+    assert(h.leaked_slab_mask == 0u);
+
+    // The sweep is bounded: a nullptr board list costs nothing and still beats.
+    const uint64_t before = h.heartbeat;
+    SampleHealthKernel<<<1, 32>>>(nullptr, (uint32_t)N_SCORE_BOARD,
+                                  frozen + (kStallMs + 60u) * kMs, kStallMs,
+                                  d_tracker, d_health);
+    CUDA_OK(cudaDeviceSynchronize());
+    CUDA_OK(cudaMemcpy(&h, d_health, sizeof(h), cudaMemcpyDeviceToHost));
+    assert(h.heartbeat == before + 1u);
+    assert(h.stalled_sb_mask == 0u && h.leaked_slab_mask == 0u);
+
+    CUDA_OK(cudaFree(d_sb_list));
+    CUDA_OK(cudaFree(d_tracker));
+    CUDA_OK(cudaFree(d_health));
+    CASE_OK("watchdog: progress / stall / leak / heartbeat / bounded sweep");
+}
+
 }  // namespace
 
 int main()
@@ -553,6 +673,7 @@ int main()
 
     TestInitBatchAcrossBatchShapes(d_sb, g, host, d_slabs, h_slabs, d_stats);
     TestNoGraphAndBadPc(d_sb, g, d_slabs, d_stats);
+    TestDeviceHealthWatchdog(d_sb, g, d_slabs, d_stats);
 
     CUDA_OK(cudaFree(d_slabs));
     CUDA_OK(cudaFree(d_slab_storage));

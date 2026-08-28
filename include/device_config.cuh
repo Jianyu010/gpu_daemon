@@ -75,6 +75,12 @@ struct DeviceConfig {
     // set_program can republish it transactionally. nullptr until the first
     // successful graph upload — every consumer must tolerate that.
     const tapid::graph::GraphProgram* graph;
+    // Device-local watchdog (design §9). One 64-byte record the host polls
+    // instead of pulling every ScoreBoard back over PCIe, plus the sweep's
+    // private tracker. Both are complete types here: DeviceHealth lives in
+    // graph_instance.cuh, which buffer_types.cuh already pulls in.
+    tapid::graph::DeviceHealth*  health;
+    tapid::graph::HealthTracker* health_tracker;
     HostCommandQueue*   hcq;
     BatchContext*       batch_ctx;  // defined now for Phase 4 dynamic routing
 

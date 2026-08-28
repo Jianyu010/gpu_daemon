@@ -1286,6 +1286,12 @@ __device__ bool       g_mode_l_origin = false; // traced batch was admitted here
 __device__ uint32_t   worker_base_cursor = 0u; // D2.10a, written only by JobIssuer thread 0
 // S1 shadow accounting. Written only by JobIssuer thread 0 (one JobIssuer CTA
 // per device), so plain globals are enough — no atomics needed.
+// S3 watchdog cadence. 10 ms of device clock; the stall threshold is far above
+// any legitimate SOP so a healthy gate never reports.
+inline constexpr uint64_t kHealthSweepPeriodNs = 10ull * 1000ull * 1000ull;
+inline constexpr uint32_t kHealthStallReportMs = 2000u;
+__device__ uint64_t   g_health_last_sweep_ns = 0ull;
+__device__ uint32_t   g_health_reported = 0u;
 __device__ uint32_t   g_graph_shadow_batches = 0u;
 __device__ uint32_t   g_graph_shadow_mismatch = 0u;
 __device__ uint32_t   g_graph_shadow_skipped = 0u;
@@ -1471,6 +1477,11 @@ __device__ bool BuildGraphSlabTable(
     table[c_src] = source;
     if (sink != nullptr) table[c_sink] = sink;
 
+    // Candidate slabs mirror what the legacy claim would consider: never the
+    // node's own source or sink, and never a slab the ledger still owns for
+    // something else. A fan-out predecessor leaves SEVERAL slabs marked Source
+    // on this board, and taking one of those would both corrupt live rows and
+    // strand the slab — pointer equality with `source` alone is not enough.
     ReservedSet& rs = sb->reserved_set;
     uint32_t next = 0u;
     for (uint32_t c = 0u; c < slots.n_slabs; c++) {
@@ -1478,6 +1489,11 @@ __device__ bool BuildGraphSlabTable(
         for (; next < rs.n; next++) {
             DataBlock* blk = BlockFromRef(rs.slab[next]);
             if (blk == nullptr || blk == source || blk == sink) continue;
+            const ReservedRole role = (ReservedRole)rs.role[next];
+            if (role == ReservedRole::Source || role == ReservedRole::Sink ||
+                rs.active[next] != 0u) {
+                continue;
+            }
             bool taken = false;
             for (uint32_t k = 0u; k < c; k++) taken = taken || (table[k] == blk);
             if (taken) continue;
@@ -2223,6 +2239,54 @@ __device__ void JobIssuer()
     while (ShouldRun()) {
 
         if (t.linear_id == 0) {
+            // ---- S3: device-local watchdog ----------------------------------
+            // Role 0's source poll is idle for ~97% of a capture, so a 10 ms
+            // health sweep riding this loop is free, and it does NOT cost a
+            // daemon CTA. It also cannot be the thing that hangs: after the
+            // refactor JobIssuer has no blocking enqueue left, so its loop is
+            // bounded work plus a spin.
+            const uint64_t health_now = TapidGlobalClockNs();
+            if (d_config.health != nullptr &&
+                d_config.health_tracker != nullptr &&
+                health_now - g_health_last_sweep_ns >= kHealthSweepPeriodNs) {
+                g_health_last_sweep_ns = health_now;
+                tapid::graph::SampleHealth(
+                    d_config.sb, (uint32_t)d_config.sb_size, health_now,
+                    kHealthStallReportMs, d_config.health_tracker,
+                    d_config.health);
+#ifdef TAPID_TEST_PIPELINE_TRACE
+                // While the ScoreBoardWatcher is still alive, its completion
+                // classification and the watchdog's must never disagree — they
+                // are the same predicate over the same consistent read, so a
+                // non-zero count is a real bug, not a race.
+                if (d_config.health->contradictions != 0u) {
+                    printf("[gpu%u] watchdog/SBW classification disagreement "
+                           "(%u): stalled=0x%08x complete=0x%08x list=%u\n",
+                           d_config.self_device_id,
+                           d_config.health->contradictions,
+                           d_config.health->stalled_sb_mask,
+                           d_config.health->complete_sb_mask,
+                           d_config.health->stalled_list_id);
+                    Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+                }
+                if (d_config.health->stalled_sb_mask != 0u ||
+                    d_config.health->leaked_slab_mask != 0u) {
+                    // Report only — a wedged run now leaves evidence naming the
+                    // board and the list instead of going silent.
+                    if (g_health_reported == 0u) {
+                        g_health_reported = 1u;
+                        printf("[gpu%u] watchdog: stalled_sb=0x%08x list=%u "
+                               "worst=%ums leaked_sb=0x%08x\n",
+                               d_config.self_device_id,
+                               d_config.health->stalled_sb_mask,
+                               d_config.health->stalled_list_id,
+                               d_config.health->worst_stall_ms,
+                               d_config.health->leaked_slab_mask);
+                    }
+                }
+#endif
+            }
+
             b_exit = false;
             this_buffer_out = nullptr;
             this_sb = nullptr;

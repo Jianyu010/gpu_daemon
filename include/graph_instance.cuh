@@ -71,6 +71,48 @@ struct GraphInstance {
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
 };
 
+// ---- device-local watchdog (design §9) -----------------------------------
+//
+// The host used to poll N x 312 KB of ScoreBoard to answer "is this device
+// making progress". It cannot answer it correctly: that cudaMemcpy is not a
+// consistent snapshot, so it can see a released slab beside a counter that has
+// not advanced and report a stall that never happened. A device CTA reads the
+// same coherence domain and evaluates the invariant coherently, and the host
+// polls one 64-byte record per card instead.
+//
+// heartbeat, not a status bit: the host must be able to tell "the watchdog says
+// everything is fine" from "the watchdog itself died". Only an advancing
+// counter separates those.
+struct DeviceHealth {
+    uint64_t heartbeat;         // +1 per sweep — the host checks it advances
+    uint64_t sweep_ns;          // cost of the last sweep
+    uint32_t stalled_sb_mask;   // scoreboards with work that stopped advancing
+    uint32_t stalled_list_id;   // first stuck list (global template id)
+    uint32_t leaked_slab_mask;  // idle scoreboards still holding ledger slabs
+    uint32_t worst_stall_ms;
+    // §9 sketches reserved[4]. One word is spent on the completion mask, which
+    // is what lets the watchdog's classification be compared against the
+    // ScoreBoardWatcher's while both are alive (S3-S5); `contradictions` counts
+    // any scoreboard classified both complete and stalled, which cannot happen
+    // from one consistent read and so is a hard bug signal.
+    uint32_t complete_sb_mask;
+    uint32_t contradictions;
+    uint32_t reserved[6];
+};
+static_assert(sizeof(DeviceHealth) == 64,
+              "DeviceHealth is the 64-byte record the host polls (design 9)");
+
+inline constexpr uint32_t kNoStalledList = 0xFFFFFFFFu;
+
+// Device-private sweep state. Separate from DeviceHealth because that record is
+// the host-visible ABI and this is bookkeeping the host never reads.
+struct HealthTracker {
+    uint64_t last_sweep_ns;
+    uint32_t last_finished[N_SCORE_BOARD];
+    uint64_t last_change_ns[N_SCORE_BOARD];
+    int32_t  last_epoch[N_SCORE_BOARD];
+};
+
 // ---- frontier primitives -------------------------------------------------
 // Producers publish with release; the consumer side (S5 AcquireJob) acquires.
 

@@ -149,6 +149,20 @@ __host__ __device__ inline uint32_t ListJobsExpected(
 // header pointers are written and fenced BEFORE any dependency is released or
 // any root bit is published, so a consumer that observes a frontier bit always
 // observes a fully formed list.
+// ---- S3: bounded, read-only health sweep ---------------------------------
+//
+// Pure ordinary loads over the scoreboards; no CAS, no contended atomic, no
+// lock, and a bound of n_sb x O(1) plus one node's list count for the first
+// stalled board. It detects and reports; it never repairs. The recovery for a
+// wedged persistent kernel is a restart, and a watchdog that tried to fix
+// state would be one more thing that can itself wedge.
+//
+// Called by a SINGLE thread (JobIssuer thread 0) — one JobIssuer per device, so
+// the tracker needs no synchronization.
+__device__ void SampleHealth(
+    ScoreBoard* const* sbs, uint32_t n_sb, uint64_t now_ns,
+    uint32_t stall_report_ms, HealthTracker* tracker, DeviceHealth* out);
+
 __device__ void InitBatch(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t pc, uint32_t rows,
     uint32_t input_cols, int32_t epoch_id, DataBlock* const* slabs,

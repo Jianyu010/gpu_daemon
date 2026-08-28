@@ -30,6 +30,8 @@ struct GraphProgram;
 struct GraphProgramHost;
 struct GraphNodeTemplate;
 struct ListTemplate;
+struct DeviceHealth;
+struct HealthTracker;
 }
 }
 
@@ -154,6 +156,11 @@ public:
     // The fail-safe whenever a build or upload does not complete, because a
     // stale graph beside a new program is worse than no graph at all.
     void ClearGraphProgram();
+    tapid::graph::DeviceHealth*  GetDeviceHealth()  const { return d_health_; }
+    tapid::graph::HealthTracker* GetDeviceHealthTracker() const { return d_health_tracker_; }
+    // Host readback of the watchdog record. 64 bytes per card, versus the
+    // 312 KB of ScoreBoard the host used to pull to answer the same question.
+    bool ReadDeviceHealth(tapid::graph::DeviceHealth& out);
     PipelineProgram*    GetHostProgram()       const { return h_program_; }   // Step 2: host readback mirror
     // Step 2 feeder active-entry cache (host-side). Set after all-device ack; read in DrainTokenQueue.
     void     SetActiveProgramEntryPc(uint32_t pc) { active_entry_pc_.store(pc, std::memory_order_release); }
@@ -411,6 +418,8 @@ private:
     tapid::graph::ListTemplate*       d_graph_lists_[2]{nullptr, nullptr};
     uint16_t*                         d_graph_succ_[2]{nullptr, nullptr};
     uint32_t                          graph_live_slot_{1};   // next stage = ^1 = 0
+    tapid::graph::DeviceHealth*       d_health_{nullptr};
+    tapid::graph::HealthTracker*      d_health_tracker_{nullptr};
     // Host-side feeder active-entry cache: stamped onto admitted terminal-input blocks. Set by
     // HostScheduler::set_program ONLY after all devices ack (IMPLEMENT_step2 §18). INVALID_PC → Legacy path.
     std::atomic<uint32_t> active_entry_pc_{INVALID_PC};

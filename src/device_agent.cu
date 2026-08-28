@@ -175,6 +175,8 @@ DeviceAgent::~DeviceAgent()
     if (d_program_) cudaFree(d_program_);          // Step 2 HBM program
     if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
     if (d_graph_) cudaFree(d_graph_);              // graph template header
+    if (d_health_) cudaFree(d_health_);
+    if (d_health_tracker_) cudaFree(d_health_tracker_);
     for (int slot = 0; slot < 2; slot++) {
         if (d_graph_nodes_[slot]) cudaFree(d_graph_nodes_[slot]);
         if (d_graph_lists_[slot]) cudaFree(d_graph_lists_[slot]);
@@ -974,6 +976,10 @@ bool DeviceAgent::DeviceMemAlloc()
         // tolerate it, because a program can be installed before a graph is.
         CUDA_CHECK(cudaMalloc(&d_graph_, sizeof(tapid::graph::GraphProgram)));
         CUDA_CHECK(cudaMemset(d_graph_, 0, sizeof(tapid::graph::GraphProgram)));
+        CUDA_CHECK(cudaMalloc(&d_health_, sizeof(tapid::graph::DeviceHealth)));
+        CUDA_CHECK(cudaMemset(d_health_, 0, sizeof(tapid::graph::DeviceHealth)));
+        CUDA_CHECK(cudaMalloc(&d_health_tracker_, sizeof(tapid::graph::HealthTracker)));
+        CUDA_CHECK(cudaMemset(d_health_tracker_, 0, sizeof(tapid::graph::HealthTracker)));
         printf("[DeviceMemAlloc] Graph template arenas set (%zu nodes, %zu lists, %zu edges x2)\n",
                kNodeCap, kListCap, kEdgeCap);
     }
@@ -1259,6 +1265,14 @@ bool DeviceAgent::UploadGraphProgram(
     }
     graph_live_slot_ = slot;
     return true;
+}
+
+bool DeviceAgent::ReadDeviceHealth(tapid::graph::DeviceHealth& out)
+{
+    if (d_health_ == nullptr) return false;
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    return cudaMemcpy(&out, d_health_, sizeof(out), cudaMemcpyDeviceToHost) ==
+           cudaSuccess;
 }
 
 void DeviceAgent::ClearGraphProgram()

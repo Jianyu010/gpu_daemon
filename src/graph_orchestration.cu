@@ -8,6 +8,7 @@
 // ====================================================================
 
 #include "graph_orchestration.cuh"
+#include "auxiliary.cuh"   // TapidGlobalClockNs
 
 namespace tapid::graph {
 
@@ -183,6 +184,97 @@ __device__ void InitBatch(
     }
 
     __syncthreads();
+}
+
+// The first list of this node that has work left. Bounded by the node's list
+// count, and every read is an ordinary load.
+__device__ uint32_t FirstStuckList(const ScoreBoard* sb)
+{
+    const GraphInstance& inst = sb->graph;
+    const uint32_t n = inst.n_lists < qwen27b::kMaxListsPerNode
+                           ? inst.n_lists : qwen27b::kMaxListsPerNode;
+    for (uint32_t i = 0u; i < n; i++) {
+        const DependencyList& L = inst.lists[i];
+        if (L.n_jobs_expected == 0u) continue;
+        if (L.n_jobs_finished.load(cuda::memory_order_relaxed) < L.n_jobs_expected)
+            return (uint32_t)L.tmpl_id;
+    }
+    return kNoStalledList;
+}
+
+__device__ void SampleHealth(
+    ScoreBoard* const* sbs, uint32_t n_sb, uint64_t now_ns,
+    uint32_t stall_report_ms, HealthTracker* tracker, DeviceHealth* out)
+{
+    if (out == nullptr || tracker == nullptr) return;
+    const uint32_t limit = n_sb < (uint32_t)N_SCORE_BOARD
+                               ? n_sb : (uint32_t)N_SCORE_BOARD;
+
+    uint32_t stalled_mask = 0u;
+    uint32_t complete_mask = 0u;
+    uint32_t leaked_mask = 0u;
+    uint32_t worst_ms = 0u;
+    uint32_t stalled_list = kNoStalledList;
+    uint32_t contradictions = 0u;
+
+    for (uint32_t i = 0u; i < limit; i++) {
+        ScoreBoard* sb = (sbs == nullptr) ? nullptr : sbs[i];
+        if (sb == nullptr) continue;
+
+        // One consistent read per board: every classification below is derived
+        // from these four values, so "complete" and "stalled" cannot disagree
+        // because of when they were sampled.
+        const uint32_t in_use = sb->in_use.load(cuda::memory_order_acquire);
+        const uint32_t expected = sb->n_jobs_expected.load(cuda::memory_order_acquire);
+        const uint32_t finished = sb->n_jobs_finished.load(cuda::memory_order_acquire);
+        const int32_t epoch = sb->epoch_id;
+
+        // Same predicate the ScoreBoardWatcher uses (CheckJobDone's counters).
+        const bool complete = (in_use == 1u) && (expected > 0u) && (finished == expected);
+        if (complete) complete_mask |= 1u << i;
+
+        const bool has_outstanding_work =
+            (in_use == 1u) && (expected > 0u) && (finished < expected);
+        if (!has_outstanding_work) {
+            tracker->last_finished[i] = finished;
+            tracker->last_epoch[i] = epoch;
+            tracker->last_change_ns[i] = now_ns;
+            // A board nobody is using must hold no ledger slabs. This is the
+            // shape issue #41 had: a batch lost, three slabs never released.
+            if (in_use == 0u && sb->reserved_set.n != 0u) leaked_mask |= 1u << i;
+            continue;
+        }
+
+        if (finished != tracker->last_finished[i] || epoch != tracker->last_epoch[i]) {
+            tracker->last_finished[i] = finished;
+            tracker->last_epoch[i] = epoch;
+            tracker->last_change_ns[i] = now_ns;
+            continue;
+        }
+
+        const uint64_t age_ns = now_ns >= tracker->last_change_ns[i]
+                                    ? now_ns - tracker->last_change_ns[i] : 0u;
+        const uint32_t age_ms = (uint32_t)(age_ns / 1000000ull);
+        if (age_ms < stall_report_ms) continue;
+
+        stalled_mask |= 1u << i;
+        if (age_ms > worst_ms) worst_ms = age_ms;
+        if (stalled_list == kNoStalledList) stalled_list = FirstStuckList(sb);
+        if (complete) contradictions++;   // impossible from one consistent read
+    }
+
+    out->stalled_sb_mask = stalled_mask;
+    out->complete_sb_mask = complete_mask;
+    out->leaked_slab_mask = leaked_mask;
+    out->worst_stall_ms = worst_ms;
+    out->stalled_list_id = stalled_list;
+    out->contradictions += contradictions;
+    out->sweep_ns = TapidGlobalClockNs() - now_ns;
+    tracker->last_sweep_ns = now_ns;
+    // Published last: a host that sees an advanced heartbeat has seen a fully
+    // written record behind it.
+    __threadfence();
+    out->heartbeat += 1ull;
 }
 
 }  // namespace tapid::graph

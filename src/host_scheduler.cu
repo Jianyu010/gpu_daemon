@@ -247,6 +247,8 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
         cfg.program               = agents_[i]->GetDeviceProgram();   // Step 2 HBM pc-program
         cfg.graph                 = agents_[i]->GetDeviceGraph();     // graph templates for that program
+        cfg.health                = agents_[i]->GetDeviceHealth();
+        cfg.health_tracker        = agents_[i]->GetDeviceHealthTracker();
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
         cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
