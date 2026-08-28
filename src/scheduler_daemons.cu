@@ -3115,11 +3115,19 @@ __device__ void JobIssuer()
         // worker will read at S5 is what it reads today.
         if (t.linear_id == 0) graph_stats = tapid::graph::GraphBatchStats{};
         __syncthreads();
-        if (graph_pc != INVALID_PC) {
+        // ALWAYS initialize, even for a node the graph does not bind: a batch
+        // that skipped init would leave the previous batch's instance readable,
+        // and the S4 shadow retire reads it from the worker. Passing a null
+        // graph resets the instance and leaves it explicitly empty.
+        {
+            const bool bound = graph_pc != INVALID_PC;
             tapid::graph::InitBatch(
-                this_sb, d_config.graph, graph_pc, graph_rows,
-                graph_input_cols, epoch_id, graph_slabs, (uint32_t)M_MAX,
-                t.linear_id, t.stride, &graph_stats);
+                this_sb, bound ? d_config.graph : nullptr,
+                bound ? graph_pc : 0u, graph_rows, graph_input_cols, epoch_id,
+                graph_slabs, (uint32_t)M_MAX, t.linear_id, t.stride,
+                &graph_stats);
+        }
+        if (graph_pc != INVALID_PC) {
             if (t.linear_id == 0) {
                 if (graph_stats.status == tapid::graph::GraphInitStatus::NoGraph) {
                     // No graph was published for this program (its shapes are

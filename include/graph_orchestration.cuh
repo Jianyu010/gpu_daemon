@@ -163,6 +163,28 @@ __device__ void SampleHealth(
     ScoreBoard* const* sbs, uint32_t n_sb, uint64_t now_ns,
     uint32_t stall_report_ms, HealthTracker* tracker, DeviceHealth* out);
 
+// ---- S4: completion-driven dependency resolution --------------------------
+//
+// The "finished" transition and the successor resolution are two halves of the
+// SAME fetch_add verdict; splitting them into separate calls would give the
+// second half a chance to be skipped or re-entered, and exactly-once dies with
+// it. Exactly one CTA per list observes prev + 1 == expected and runs the
+// successor walk.
+//
+// Called by a single thread of the completing worker CTA.
+__device__ Retire RetireJob(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t list_idx, WorkerCtx& w);
+
+// (stage, row group) -> list index within this node. kInvalidTmplId when the
+// batch has no graph instance or the pair is outside it.
+__device__ __host__ inline uint32_t ListIndexFor(
+    const GraphInstance& inst, uint32_t stage_idx, uint32_t row_group)
+{
+    if (inst.n_lists == 0u || stage_idx >= inst.stage_count) return kInvalidTmplId;
+    const uint32_t idx = (uint32_t)inst.stage_list_off[stage_idx] + row_group;
+    return idx < inst.n_lists ? idx : kInvalidTmplId;
+}
+
 __device__ void InitBatch(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t pc, uint32_t rows,
     uint32_t input_cols, int32_t epoch_id, DataBlock* const* slabs,

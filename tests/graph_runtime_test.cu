@@ -41,6 +41,8 @@ using tapid::graph::GraphProgramHost;
 using tapid::graph::DeviceHealth;
 using tapid::graph::HealthTracker;
 using tapid::graph::ListTemplate;
+using tapid::graph::Retire;
+using tapid::graph::WorkerCtx;
 
 #define CUDA_OK(call)                                                        \
     do {                                                                     \
@@ -146,6 +148,33 @@ __global__ void SetBoardProgressKernel(
     sb->n_jobs_finished.store(finished, cuda::memory_order_release);
     sb->epoch_id = epoch;
     sb->reserved_set.n = reserved_n;
+}
+
+// One block per (list, tile) pair; thread 0 retires it. Blocks race, which is
+// the point: the exactly-once properties must hold under real contention, not
+// in a serialized replay.
+__global__ void RetireJobsKernel(
+    ScoreBoard* sb, const GraphProgram* graph, const uint32_t* list_of_job,
+    uint32_t n_jobs, uint32_t* sop_complete_count, uint32_t* first_succ_hits)
+{
+    if (threadIdx.x != 0u) return;
+    const uint32_t idx = blockIdx.x;
+    if (idx >= n_jobs) return;
+    WorkerCtx w{};
+    const Retire verdict =
+        tapid::graph::RetireJob(sb, graph, list_of_job[idx], w);
+    if (verdict == Retire::SopComplete) atomicAdd(sop_complete_count, 1u);
+    if (w.current_list != nullptr) atomicAdd(first_succ_hits, 1u);
+}
+
+// Exactly-once on the frontier primitive itself: many CTAs try to retire the
+// same ready bit, exactly one may win.
+__global__ void FrontierRetireRaceKernel(ScoreBoard* sb, uint32_t list_idx,
+                                         uint32_t* winners)
+{
+    if (threadIdx.x != 0u) return;
+    if (tapid::graph::FrontierRetire(sb->graph.frontier, list_idx))
+        atomicAdd(winners, 1u);
 }
 
 // ---- host mirrors of the device state ------------------------------------
@@ -607,6 +636,20 @@ void TestDeviceHealthWatchdog(ScoreBoard* d_sb, const PublishedGraph& g,
     assert(h.stalled_sb_mask == 0u);
     assert(h.contradictions == 0u);
 
+    // A board with no graph instance is never called stalled, however long it
+    // sits: counters alone cannot tell a wedge from a legitimate wait, and a
+    // retained combine window waits for seconds by design.
+    {
+        RunInitBatch(d_sb, g, 0u, 0u, qwen27b::kHidden, 9, d_slabs,
+                     (uint32_t)M_MAX, d_stats);   // zero rows -> no list owes work
+        board(1u, 10u, 3u, 9, 4u);
+        h = sweep(frozen + (kStallMs + 21u) * kMs);
+        assert(h.stalled_sb_mask == 0u);
+        h = sweep(frozen + (kStallMs * 4u) * kMs);
+        assert(h.stalled_sb_mask == 0u);
+        assert(h.stalled_list_id == tapid::graph::kNoStalledList);
+    }
+
     // An idle board still holding ledger slabs is a leak (the shape of #41).
     board(0u, 0u, 0u, 8, 3u);
     h = sweep(frozen + (kStallMs + 40u) * kMs);
@@ -629,6 +672,174 @@ void TestDeviceHealthWatchdog(ScoreBoard* d_sb, const PublishedGraph& g,
     CUDA_OK(cudaFree(d_tracker));
     CUDA_OK(cudaFree(d_health));
     CASE_OK("watchdog: progress / stall / leak / heartbeat / bounded sweep");
+}
+
+// Retire every job of one node under contention and check the exactly-once
+// properties RetireJob has to hold before S5 can delete the promoter.
+void RetireWholeNode(
+    ScoreBoard* d_sb, const PublishedGraph& g, const GraphProgramHost& host,
+    uint32_t pc, uint32_t rows, DataBlock** d_slabs, GraphBatchStats* d_stats,
+    uint32_t* out_sop_complete, uint32_t* out_first_succ)
+{
+    const GraphBatchStats stats = RunInitBatch(
+        d_sb, g, pc, rows, qwen27b::kHidden, 42, d_slabs, (uint32_t)M_MAX,
+        d_stats);
+    assert(stats.status == GraphInitStatus::Ok);
+
+    const InstanceSnapshot before = ReadInstance(d_sb);
+    std::vector<uint32_t> jobs;
+    for (uint32_t i = 0u; i < stats.n_lists; i++)
+        for (uint32_t t = 0u; t < before.lists[i].expected; t++) jobs.push_back(i);
+    assert((uint32_t)jobs.size() == stats.n_jobs_expected);
+
+    uint32_t* d_jobs = nullptr;
+    uint32_t* d_counts = nullptr;
+    CUDA_OK(cudaMalloc(&d_jobs, jobs.size() * sizeof(uint32_t)));
+    CUDA_OK(cudaMemcpy(d_jobs, jobs.data(), jobs.size() * sizeof(uint32_t),
+                       cudaMemcpyHostToDevice));
+    CUDA_OK(cudaMalloc(&d_counts, 2 * sizeof(uint32_t)));
+    CUDA_OK(cudaMemset(d_counts, 0, 2 * sizeof(uint32_t)));
+
+    RetireJobsKernel<<<(unsigned)jobs.size(), 32>>>(
+        d_sb, g.d_header, d_jobs, (uint32_t)jobs.size(), d_counts, d_counts + 1);
+    CUDA_OK(cudaDeviceSynchronize());
+
+    uint32_t counts[2] = {0u, 0u};
+    CUDA_OK(cudaMemcpy(counts, d_counts, sizeof(counts), cudaMemcpyDeviceToHost));
+    *out_sop_complete = counts[0];
+    *out_first_succ = counts[1];
+
+    const InstanceSnapshot after = ReadInstance(d_sb);
+    for (uint32_t i = 0u; i < stats.n_lists; i++) {
+        // Every list finished exactly its own tiles, never one more.
+        assert(after.lists[i].finished == before.lists[i].expected);
+        // Every dependency was resolved exactly once — a double decrement
+        // would wrap this counter, a missed one would leave it positive.
+        assert(after.lists[i].deps == 0u);
+        // Nothing clears a ready bit at S4, so every list that had work must
+        // have been published: roots at init, the rest on their unlock.
+        if (before.lists[i].expected > 0u) assert(ReadyBit(after, i));
+    }
+    assert(after.n_jobs_finished == stats.n_jobs_expected);
+    CUDA_OK(cudaFree(d_counts));
+    CUDA_OK(cudaFree(d_jobs));
+}
+
+// 7. RetireJob exactly-once: completion transition, dependency decrement,
+//    successor publication, and zero / one / many successors.
+void TestRetireJobExactlyOnce(
+    ScoreBoard* d_sb, const PublishedGraph& g, const GraphProgramHost& host,
+    DataBlock** d_slabs, GraphBatchStats* d_stats)
+{
+    // One successor per list (MLP is RowStripe), both nodes, small and full
+    // batches — the full batch exercises eight independent row-group chains.
+    for (uint32_t pc = 0u; pc < 2u; pc++) {
+        for (uint32_t rows : {4u, (uint32_t)N_ROWS_BUFFER}) {
+            uint32_t sop_complete = 0u, first_succ = 0u;
+            RetireWholeNode(d_sb, g, host, pc, rows, d_slabs, d_stats,
+                            &sop_complete, &first_succ);
+            // A row-striped terminal stage has one terminal list per row group,
+            // so "this list was terminal" would fire once per group. The node
+            // is done exactly once.
+            assert(sop_complete == 1u);
+            // Work-first hand-off fires once per list that HAS a successor:
+            // three stages, so two of the three per row group.
+            const uint32_t groups = (rows + (uint32_t)ROW_DIM_PER_BLOCK - 1u) /
+                                    (uint32_t)ROW_DIM_PER_BLOCK;
+            assert(first_succ == 2u * groups);
+        }
+    }
+
+    // Partial retirement must NOT unlock anything: the successor of a list with
+    // work left keeps its dependency.
+    {
+        const GraphBatchStats stats = RunInitBatch(
+            d_sb, g, 0u, 4u, qwen27b::kHidden, 43, d_slabs, (uint32_t)M_MAX,
+            d_stats);
+        const InstanceSnapshot before = ReadInstance(d_sb);
+        assert(before.lists[0].expected >= 1u);
+        std::vector<uint32_t> jobs(before.lists[0].expected - 1u, 0u);
+        if (!jobs.empty()) {
+            uint32_t* d_jobs = nullptr;
+            uint32_t* d_counts = nullptr;
+            CUDA_OK(cudaMalloc(&d_jobs, jobs.size() * sizeof(uint32_t)));
+            CUDA_OK(cudaMemcpy(d_jobs, jobs.data(), jobs.size() * sizeof(uint32_t),
+                               cudaMemcpyHostToDevice));
+            CUDA_OK(cudaMalloc(&d_counts, 2 * sizeof(uint32_t)));
+            CUDA_OK(cudaMemset(d_counts, 0, 2 * sizeof(uint32_t)));
+            RetireJobsKernel<<<(unsigned)jobs.size(), 32>>>(
+                d_sb, g.d_header, d_jobs, (uint32_t)jobs.size(), d_counts,
+                d_counts + 1);
+            CUDA_OK(cudaDeviceSynchronize());
+            const InstanceSnapshot mid = ReadInstance(d_sb);
+            const uint32_t succ = host.nodes[0].list_off;
+            (void)succ;
+            // Stage 1's row-group-0 list is the successor of stage 0's.
+            const uint32_t s1 = host.nodes[0].list_count / 3u;
+            assert(mid.lists[s1].deps == 1u);
+            assert(!ReadyBit(mid, s1));
+            CUDA_OK(cudaFree(d_counts));
+            CUDA_OK(cudaFree(d_jobs));
+        }
+    }
+
+    // Many successors: the same MLP node with a FullBarrier first stage wires
+    // every stage-0 list to every stage-1 list, so one completion resolves
+    // eight dependencies instead of one.
+    {
+        const SOP* mlp = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
+        SOP barrier = *mlp;
+        barrier.stage[0].dep = StageDependency::FullBarrier;
+        const Step step{qwen27b_sopdev::kMlpNodeKind, 0u, 1u, STEP_FLAG_TERMINAL,
+                        0u, {0u, 0u}};
+        tapid::graph::NodeGraphStorage node{};
+        assert(tapid::graph::BuildNodeGraph(
+                   step, barrier, (uint32_t)N_ROWS_BUFFER,
+                   (uint32_t)TOKEN_COL_CAP, &node) == GraphBuildStatus::Ok);
+        assert(tapid::graph::AssignStaticSlabs(barrier, &node) ==
+               tapid::graph::SlabColorStatus::Ok);
+        assert(node.lists[0].n_succ == qwen27b::kMaxRowGroups);
+
+        GraphProgramHost bh;
+        bh.entry_pc = 0u;
+        bh.nodes.push_back(node.node);
+        for (uint32_t i = 0u; i < node.node.list_count; i++)
+            bh.lists.push_back(node.lists[i]);
+        for (uint32_t i = 0u; i < node.node.succ_count; i++)
+            bh.succ_pool.push_back(node.succ_pool[i]);
+        const PublishedGraph bg = Publish(bh);
+
+        uint32_t sop_complete = 0u, first_succ = 0u;
+        RetireWholeNode(d_sb, bg, bh, 0u, (uint32_t)N_ROWS_BUFFER, d_slabs,
+                        d_stats, &sop_complete, &first_succ);
+        assert(sop_complete == 1u);
+        // Stage 0 and stage 1 each hand off; stage 2 is terminal (zero
+        // successors) and hands off nothing.
+        assert(first_succ == 2u * qwen27b::kMaxRowGroups);
+        CUDA_OK(cudaFree(bg.d_header));
+        CUDA_OK(cudaFree(bg.d_nodes));
+        CUDA_OK(cudaFree(bg.d_lists));
+        CUDA_OK(cudaFree(bg.d_succ));
+    }
+
+    // Exhausted-list retirement is exactly-once under contention.
+    {
+        RunInitBatch(d_sb, g, 0u, 4u, qwen27b::kHidden, 44, d_slabs,
+                     (uint32_t)M_MAX, d_stats);
+        uint32_t* d_win = nullptr;
+        CUDA_OK(cudaMalloc(&d_win, sizeof(uint32_t)));
+        CUDA_OK(cudaMemset(d_win, 0, sizeof(uint32_t)));
+        FrontierRetireRaceKernel<<<64, 32>>>(d_sb, 0u, d_win);
+        CUDA_OK(cudaDeviceSynchronize());
+        uint32_t winners = 0u;
+        CUDA_OK(cudaMemcpy(&winners, d_win, sizeof(winners), cudaMemcpyDeviceToHost));
+        assert(winners == 1u);
+        const InstanceSnapshot after = ReadInstance(d_sb);
+        assert(!ReadyBit(after, 0u));
+        CUDA_OK(cudaFree(d_win));
+    }
+
+    CASE_OK("RetireJob exactly-once: completion / deps / successors / retire");
 }
 
 }  // namespace
@@ -673,6 +884,7 @@ int main()
 
     TestInitBatchAcrossBatchShapes(d_sb, g, host, d_slabs, h_slabs, d_stats);
     TestNoGraphAndBadPc(d_sb, g, d_slabs, d_stats);
+    TestRetireJobExactlyOnce(d_sb, g, host, d_slabs, d_stats);
     TestDeviceHealthWatchdog(d_sb, g, d_slabs, d_stats);
 
     CUDA_OK(cudaFree(d_slabs));

@@ -2,6 +2,8 @@
 #include "device_config.cuh"
 #include "workers.cuh"
 #include "sop_registry.cuh"   // WorkerDescFor descriptor metadata
+#include "scheduler_daemons.cuh" // Termination (S4 shadow violation stop)
+#include "graph_orchestration.cuh"
 
 extern __constant__ DeviceConfig d_config;
 
@@ -265,6 +267,69 @@ __device__ PollOutcome try_dequeue_once(
     return PollOutcome::Contended;
 }
 
+// ---- S4: shadow completion-driven scheduling ------------------------------
+// Written only on a violation, then printed once. A trace ring entry per job
+// would change the very timing this is trying to validate.
+__device__ uint32_t g_graph_retire_violations = 0u;
+__device__ uint32_t g_graph_retire_reported = 0u;
+
+// Runs AFTER MarkJobFinished, so the legacy counters already include this job.
+// Two properties are checked, and they are exactly the two that have to hold
+// before S5 can delete the promoter:
+//   1. the graph's unlocked set is a SUPERSET of what the promoter actually
+//      promoted — every job the legacy path ran must belong to a list the
+//      graph had already unlocked (deps == 0). A job running on a still-locked
+//      list would mean the graph is stricter than the promoter and S5 would
+//      deadlock.
+//   2. the graph's SOP-completion transition lands on the same job as the
+//      ScoreBoardWatcher's — when RetireJob says SopComplete, the legacy
+//      counters must read finished == expected.
+__device__ void ShadowRetireJob(const Job& job)
+{
+    ScoreBoard* sb = job.sb;
+    if (sb == nullptr) return;
+    tapid::graph::GraphInstance& inst = sb->graph;
+    if (inst.n_lists == 0u || inst.epoch_id != sb->epoch_id) return;
+
+    const uint32_t list_idx =
+        tapid::graph::ListIndexFor(inst, job.stage_idx, job.completion_row);
+    if (list_idx == tapid::graph::kInvalidTmplId) return;
+
+    const uint32_t deps_before =
+        inst.lists[list_idx].deps.load(cuda::memory_order_acquire);
+    const uint32_t finished_before =
+        inst.lists[list_idx].n_jobs_finished.load(cuda::memory_order_relaxed);
+
+    tapid::graph::WorkerCtx w{};
+    const tapid::graph::Retire verdict =
+        tapid::graph::RetireJob(sb, d_config.graph, list_idx, w);
+
+    const uint32_t legacy_finished = sb->n_jobs_finished.load(cuda::memory_order_acquire);
+    const uint32_t legacy_expected = sb->n_jobs_expected.load(cuda::memory_order_acquire);
+    const bool unlocked_ok = (deps_before == 0u);
+    const bool overrun_ok = (finished_before < inst.lists[list_idx].n_jobs_expected);
+    const bool completion_ok =
+        (verdict != tapid::graph::Retire::SopComplete) ||
+        (legacy_finished == legacy_expected);
+
+    if (unlocked_ok && overrun_ok && completion_ok) return;
+
+    atomicAdd(&g_graph_retire_violations, 1u);
+    if (atomicCAS(&g_graph_retire_reported, 0u, 1u) == 0u) {
+        printf("[gpu%u] graph retire shadow violation: epoch %d pc %u list %u "
+               "tmpl %u stage %u row %u deps %u->%u list_fin %u/%u "
+               "legacy_fin %u/%u verdict %u\n",
+               d_config.self_device_id, sb->epoch_id, inst.pc, list_idx,
+               (uint32_t)inst.lists[list_idx].tmpl_id, (uint32_t)job.stage_idx,
+               (uint32_t)job.completion_row, deps_before,
+               inst.lists[list_idx].deps.load(cuda::memory_order_relaxed),
+               inst.lists[list_idx].n_jobs_finished.load(cuda::memory_order_relaxed),
+               inst.lists[list_idx].n_jobs_expected,
+               legacy_finished, legacy_expected, (uint32_t)verdict);
+    }
+    Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+}
+
 __device__ void MarkJobFinished(const Job& job)
 {
     ScoreBoard* sb = job.sb;
@@ -439,6 +504,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
             s_j.sb->active_workers[worker_id] = 0;
             MarkJobFinished(s_j);
+            ShadowRetireJob(s_j);
             (*d_config.wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
             if (s_swap_slot != JOB_WEIGHT_SWAP_NONE) {
                 d_config.local_sem->slots[s_swap_slot].n_act_job

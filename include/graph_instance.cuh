@@ -64,7 +64,11 @@ struct GraphInstance {
     // tile of each axis against them.
     uint32_t rows{0};
     uint32_t input_cols{0};
-    uint32_t _pad{0};
+    // First list index of each stage, so a completing worker can map its
+    // (stage_idx, completion_row) to a list with one load instead of a scan or
+    // a wider Job ABI. Lists are emitted stage-major, so this is exact.
+    uint16_t stage_list_off[MAX_PIPELINE_STAGES];
+    uint16_t stage_count{0};
     // Exact graph-side progress. Kept beside (not merged into) the legacy
     // ScoreBoard counters until S5, so a shadow run can compare them.
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};

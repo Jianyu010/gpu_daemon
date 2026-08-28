@@ -147,6 +147,24 @@ __device__ void InitBatch(
             }
         }
 
+        // Stage -> first list. Lists are emitted stage-major, so recording the
+        // index where each new stage_idx first appears is exact and needs no
+        // second pass over the templates.
+        uint32_t stage_count = 0u;
+        for (uint32_t i = 0u; i < MAX_PIPELINE_STAGES; i++)
+            inst.stage_list_off[i] = 0u;
+        if (status == GraphInitStatus::Ok) {
+            for (uint32_t i = 0u; i < list_count; i++) {
+                const uint16_t st = graph->lists[list_off + i].stage_idx;
+                if (st >= MAX_PIPELINE_STAGES) { status = GraphInitStatus::ListCapacity; break; }
+                if (st + 1u > stage_count) {
+                    inst.stage_list_off[st] = (uint16_t)i;
+                    stage_count = st + 1u;
+                }
+            }
+        }
+        inst.stage_count = (status == GraphInitStatus::Ok) ? (uint16_t)stage_count : 0u;
+
         inst.pc = (status == GraphInitStatus::Ok) ? pc : INVALID_PC;
         inst.n_lists = (status == GraphInitStatus::Ok) ? list_count : 0u;
         inst.epoch_id = epoch_id;
@@ -257,9 +275,18 @@ __device__ void SampleHealth(
         const uint32_t age_ms = (uint32_t)(age_ns / 1000000ull);
         if (age_ms < stall_report_ms) continue;
 
+        // Only a board this watchdog can actually reason about is reported.
+        // Counters alone cannot separate "wedged" from "legitimately waiting":
+        // a retained combine window holds a batch until its cohort arrives, and
+        // the movement gate does exactly that for seconds at a time. If no list
+        // of a live graph instance owes work, there is nothing here to call a
+        // stall — say nothing rather than cry wolf.
+        const uint32_t stuck = FirstStuckList(sb);
+        if (stuck == kNoStalledList) continue;
+
         stalled_mask |= 1u << i;
         if (age_ms > worst_ms) worst_ms = age_ms;
-        if (stalled_list == kNoStalledList) stalled_list = FirstStuckList(sb);
+        if (stalled_list == kNoStalledList) stalled_list = stuck;
         if (complete) contradictions++;   // impossible from one consistent read
     }
 
@@ -275,6 +302,57 @@ __device__ void SampleHealth(
     // written record behind it.
     __threadfence();
     out->heartbeat += 1ull;
+}
+
+__device__ Retire RetireJob(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t list_idx, WorkerCtx& w)
+{
+    w.current_list = nullptr;
+    if (sb == nullptr || graph == nullptr || graph->lists == nullptr) return Retire::Continue;
+    GraphInstance& inst = sb->graph;
+    if (list_idx >= inst.n_lists) return Retire::Continue;
+
+    DependencyList& L = inst.lists[list_idx];
+    const uint32_t expected = L.n_jobs_expected;
+    // Release: everything this job wrote is visible to whoever observes the
+    // completion transition.
+    const uint32_t prev = L.n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
+    if (prev + 1u == expected && L.tmpl_id < graph->n_lists) {
+        // List completion transition — exactly one CTA per list gets here.
+        const ListTemplate& T = graph->lists[L.tmpl_id];
+        const uint32_t node_off = (uint32_t)L.tmpl_id - list_idx;
+        DependencyList* first_succ = nullptr;
+        for (uint32_t e = 0u; e < (uint32_t)T.n_succ; e++) {
+            const uint32_t edge = T.succ_off + e;
+            if (graph->succ_pool == nullptr || edge >= graph->n_edges) break;
+            const uint32_t succ_global = graph->succ_pool[edge];
+            if (succ_global < node_off) break;
+            const uint32_t succ = succ_global - node_off;
+            if (succ >= inst.n_lists) break;
+            DependencyList& S = inst.lists[succ];
+            // Headers were bound once at InitBatch from the load-time
+            // colouring, so there is nothing to resolve here.
+            if (first_succ == nullptr) first_succ = &S;
+            if (S.deps.fetch_sub(1u, cuda::memory_order_acq_rel) == 1u) {
+                FrontierPublish(inst.frontier, succ);
+            }
+        }
+        // Work-first: the completer keeps succ[0] rather than going back
+        // through the frontier. next_tile is the arbiter, so holding it locally
+        // and having another worker steal from the same list cannot conflict.
+        w.current_list = first_succ;
+    }
+
+    // SOP completion is a NODE-level verdict, not a list-level one. A row-
+    // striped terminal stage has one terminal list per row group, so
+    // "this list was terminal" would fire once per group; the batch is done
+    // when the node's last job is done, and exactly one CTA sees that.
+    // Bumped last, with release, so the CTA that observes the final value has
+    // also observed every successor write above.
+    const uint32_t node_done =
+        inst.n_jobs_finished.fetch_add(1u, cuda::memory_order_release) + 1u;
+    return node_done == inst.n_jobs_expected.load(cuda::memory_order_relaxed)
+               ? Retire::SopComplete : Retire::Continue;
 }
 
 }  // namespace tapid::graph
