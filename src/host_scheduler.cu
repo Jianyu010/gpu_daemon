@@ -26,7 +26,7 @@ bool SyntheticExpertsRequested(bool arg_value)
 // one-node graph for that startup descriptor instead of depending on the legacy
 // queues.  A later set_program transaction replaces this header atomically.
 bool BuildPipelineGraph(
-    const StageDirective* stages, uint32_t n_stages,
+    const StageDirective* stages, uint32_t n_stages, uint32_t n_devices,
     tapid::graph::GraphProgramHost* out)
 {
     if (out == nullptr || stages == nullptr || n_stages == 0u ||
@@ -45,7 +45,7 @@ bool BuildPipelineGraph(
             step, sop, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
             &node, /*cols_static=*/false) !=
             tapid::graph::GraphBuildStatus::Ok ||
-        tapid::graph::AssignStaticSlabs(sop, &node) !=
+        tapid::graph::AssignStaticSlabs(sop, &node, n_devices) !=
             tapid::graph::SlabColorStatus::Ok) {
         return false;
     }
@@ -135,7 +135,7 @@ bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synt
     const PipelineDescriptor* startup_pipeline = agents_[0]->GetHostPipeline();
     if (BuildPipelineGraph(
             startup_pipeline->stages, startup_pipeline->n_stages,
-            &startup_graph)) {
+            active_device_count_, &startup_graph)) {
         for (uint32_t i = 0; i < active_device_count_; ++i) {
             std::string graph_error;
             if (!agents_[i]->UploadGraphProgram(startup_graph, graph_error)) {
@@ -657,7 +657,8 @@ HostCommandResult HostScheduler::set_pipeline(
     tapid::graph::GraphProgramHost pipeline_graph;
     if (pipeline_authoritative &&
         !BuildPipelineGraph(
-            stages.data(), (uint32_t)stages.size(), &pipeline_graph)) {
+            stages.data(), (uint32_t)stages.size(), active_device_count_,
+            &pipeline_graph)) {
         return HostCommandResult::InvalidPayload;
     }
 
@@ -735,7 +736,8 @@ HostCommandResult HostScheduler::set_program(
     //      admission block, no drain, no device touched, previous program live.
     tapid::graph::GraphProgramHost graph_host;
     const tapid::graph::GraphBuildStatus gs = tapid::graph::BuildGraphProgram(
-        unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &graph_host);
+        unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &graph_host,
+        active_device_count_);
     if (gs != tapid::graph::GraphBuildStatus::Ok) {
         fprintf(stderr,
                 "[Host] set_program: program cannot be templated (graph build "

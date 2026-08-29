@@ -247,7 +247,8 @@ void TestProgramBuildUsesGlobalCsrOffsets()
     unroll.staging[1] = Step{qwen27b_sopdev::kMlpNodeKind, 1u, 1u,
                              STEP_FLAG_TERMINAL, 0u, {0u, 0u}};
     GraphProgramHost graph;
-    assert(BuildGraphProgram(unroll, N_ROWS_BUFFER, qwen27b::kHidden, &graph) ==
+    assert(BuildGraphProgram(unroll, N_ROWS_BUFFER, qwen27b::kHidden, &graph,
+                             (uint32_t)MAX_DEVICES) ==
            GraphBuildStatus::Ok);
     assert(graph.nodes.size() == 2u);
     assert(graph.lists.size() == 48u);
@@ -276,7 +277,8 @@ void TestMlpStaticSlabPlan()
     NodeGraphStorage graph{};
     assert(BuildNodeGraph(step, *sop, N_ROWS_BUFFER, qwen27b::kHidden, &graph) ==
            GraphBuildStatus::Ok);
-    assert(AssignStaticSlabs(*sop, &graph) == SlabColorStatus::Ok);
+    assert(AssignStaticSlabs(*sop, &graph, (uint32_t)MAX_DEVICES) ==
+           SlabColorStatus::Ok);
     assert(graph.node.n_slabs == 4u);
 
     for (uint32_t row = 0u; row < qwen27b::kMaxRowGroups; ++row) {
@@ -289,6 +291,115 @@ void TestMlpStaticSlabPlan()
         assert(down.residual_slot == 0u);
         assert(down.output_slot != down.residual_slot);
     }
+}
+
+// The fan-out's extra sinks are ledger capacity, so the colouring owns them.
+// Everything else a fan-out or a gather touches is not: a masked route's
+// destinations are receiver ring slots claimed on the peer, and a gather's
+// additional sources are arrivals out of the global work pool. Design section 10.
+void TestFanoutSinkColoring()
+{
+    const SOP* base = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
+    assert(base != nullptr);
+    const Step step{qwen27b_sopdev::kMlpNodeKind, 0u, 0u, 0u, 0u, {0u, 0u}};
+
+    // The chain alone: source + two interior + dedicated sink.
+    assert(tapid::graph::SopLocalSinkSlabs(*base, 4u) == 1u);
+
+    // Unmasked BulkByDevice to three devices: two EXTRA sinks, and they are the
+    // last two colours. A ROUTE node is what actually fans out, and a route is
+    // single-stage — source + sink + 2 extra = 4 is the whole M_MAX budget, and
+    // a fan-out bolted onto the 3-stage MLP would (correctly) not fit at all.
+    // split_k must be cleared: for a non-fan-out SOP that word carries packed
+    // DenseWeight roles, and the mask test reads it exactly the way
+    // SopFanoutDeviceMask does at runtime.
+    SOP fan = *base;
+    fan.n_stages = 1u;
+    fan.n_pingpong = 0u;
+    fan.fanout = FanoutRule::BulkByDevice;
+    fan.combine_rule.expected_static = 3u;
+    fan.stage[0].params.gemm.split_k = 0u;
+    assert(tapid::graph::SopLocalSinkSlabs(fan, 4u) == 3u);
+    {
+        NodeGraphStorage g{};
+        assert(BuildNodeGraph(step, fan, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+               GraphBuildStatus::Ok);
+        assert(AssignStaticSlabs(fan, &g, 4u) == SlabColorStatus::Ok);
+        assert(g.node.n_fanout_slabs == 2u);
+        assert(g.node.n_slabs == 2u + 2u);
+        // The runtime finds them as [n_slabs - n_fanout, n_slabs) and nothing
+        // else may land there: every chain colour stays below that base.
+        const uint16_t base_colour = (uint16_t)(g.node.n_slabs - g.node.n_fanout_slabs);
+        for (uint32_t i = 0u; i < g.node.list_count; ++i) {
+            assert(g.lists[i].input_slot < base_colour);
+            assert(g.lists[i].output_slot < base_colour);
+            assert(g.lists[i].residual_slot == tapid::graph::kInvalidSlabSlot ||
+                   g.lists[i].residual_slot < base_colour);
+        }
+    }
+
+    // Bounded by the LAUNCHED topology, not by what the SOP declares.
+    assert(tapid::graph::SopLocalSinkSlabs(fan, 2u) == 2u);
+    {
+        NodeGraphStorage g{};
+        assert(BuildNodeGraph(step, fan, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+               GraphBuildStatus::Ok);
+        assert(AssignStaticSlabs(fan, &g, 2u) == SlabColorStatus::Ok);
+        assert(g.node.n_fanout_slabs == 1u);
+    }
+
+    // Masked: the destinations are the peers' ring slots, so this node takes
+    // exactly one sink from its own ledger.
+    SOP masked = fan;
+    masked.stage[0].params.gemm.split_k = 0x6u;   // devices 1 and 2
+    assert(tapid::graph::SopLocalSinkSlabs(masked, 4u) == 1u);
+    {
+        NodeGraphStorage g{};
+        assert(BuildNodeGraph(step, masked, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+               GraphBuildStatus::Ok);
+        assert(AssignStaticSlabs(masked, &g, 4u) == SlabColorStatus::Ok);
+        assert(g.node.n_fanout_slabs == 0u);
+        assert(g.node.n_slabs == 2u);
+    }
+
+    // A colouring wider than the linear ledger is refused AT LOAD, so
+    // set_program rejects the program instead of leaving the issuer to read
+    // block pressure that never clears. The 3-stage MLP chain already uses all
+    // four slabs; any fan-out on top of it does not fit.
+    {
+        SOP too_wide = *base;
+        too_wide.fanout = FanoutRule::BulkByDevice;
+        too_wide.combine_rule.expected_static = 2u;
+        too_wide.stage[0].params.gemm.split_k = 0u;
+        NodeGraphStorage g{};
+        assert(BuildNodeGraph(step, too_wide, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+               GraphBuildStatus::Ok);
+        assert(AssignStaticSlabs(too_wide, &g, 4u) ==
+               SlabColorStatus::CapacityExceeded);
+    }
+
+    // A gather takes no extra LEDGER slab at all -- its extra sources are
+    // arrivals -- so its colouring is the plain chain.
+    SOP gather = *base;
+    gather.fetch = FetchRule::GatherByKeyWindow;
+    gather.combine_rule.expected_static = 3u;
+    assert(tapid::graph::SopLocalSinkSlabs(gather, 4u) == 1u);
+    // (the full 3-stage chain, so this also pins that a gather changes nothing)
+    {
+        NodeGraphStorage g{};
+        assert(BuildNodeGraph(step, gather, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+               GraphBuildStatus::Ok);
+        assert(AssignStaticSlabs(gather, &g, 4u) == SlabColorStatus::Ok);
+        assert(g.node.n_fanout_slabs == 0u);
+        assert(g.node.n_slabs == 4u);
+    }
+
+    // The demand charged at load derives from the chain, not from n_pingpong.
+    assert(SopChainScratchSlabs(*base) == 2u);      // 3 stages
+    SOP two = *base; two.n_stages = 2u;
+    assert(SopChainScratchSlabs(two) == 1u);
+    SOP one = *base; one.n_stages = 1u;
+    assert(SopChainScratchSlabs(one) == 0u);
 }
 
 void TestIntervalColoringFanoutAndMalformedRead()
@@ -354,6 +465,7 @@ int main()
     TestCapacityFailuresAreTransactional();
     TestProgramBuildUsesGlobalCsrOffsets();
     TestMlpStaticSlabPlan();
+    TestFanoutSinkColoring();
     TestIntervalColoringFanoutAndMalformedRead();
     std::puts("graph ABI and qwen capacity contracts: PASS");
     return 0;

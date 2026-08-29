@@ -1195,24 +1195,23 @@ __device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb)
 }
 
 // ---- S2: static slab binding from the load-time interval colouring ---------
-__device__ bool ClaimScratchFromReserved(
-    ScoreBoard* sb, DataBlock* source, DataBlock* sink,
-    uint32_t n_scratch, float** scratch_mats, DataBlock** scratch_blocks);
-
 //
 // The colours are load-time constants; what rotates per node is which physical
 // slab plays which colour, because a node's source IS the previous node's sink.
 // Resolving that is a deterministic walk, not the role scan / CAS search the
-// legacy ClaimReservedSink + ClaimScratchFromReserved pair performed.
+// legacy claim pair performed.
+//
+// The colouring covers every slab this node takes from the ledger: the source,
+// one buffer per interior stage, the sink, and a fan-out's EXTRA sinks. What it
+// does not cover is not a slab at all — a gather's additional sources are
+// arrivals claimed out of the global work pool, and a masked route's
+// destinations are receiver ring capacity claimed on the peer. Neither is
+// ledger capacity, so neither is a colour (design section 10).
 
-struct GraphNodeSlots {
-    bool     valid;
-    uint32_t n_slabs;
-    uint32_t n_stages;
-    uint16_t in_slot[MAX_PIPELINE_STAGES];
-    uint16_t out_slot[MAX_PIPELINE_STAGES];
-    uint16_t res_slot[MAX_PIPELINE_STAGES];
-};
+// GraphNodeSlots and the two binding entry points are declared in
+// scheduler_daemons.cuh: the sop gate's Gate B unit drives them directly over
+// the real pool and ledger, which is the only way to tell a correct binding
+// from one that merely computes the right numbers.
 
 // Per-stage colours for one node, taken from the published templates. Every
 // list of a stage shares the stage's colours (a row group never changes which
@@ -1222,6 +1221,7 @@ __device__ bool ReadGraphNodeSlots(uint32_t pc, GraphNodeSlots& out)
     out.valid = false;
     out.n_slabs = 0u;
     out.n_stages = 0u;
+    out.n_fanout = 0u;
     const tapid::graph::GraphProgram* g = d_config.graph;
     if (g == nullptr || g->nodes == nullptr || g->lists == nullptr ||
         pc >= g->n_nodes) {
@@ -1247,7 +1247,9 @@ __device__ bool ReadGraphNodeSlots(uint32_t pc, GraphNodeSlots& out)
         out.res_slot[T.stage_idx] = T.residual_slot;
     }
     out.n_slabs = node.n_slabs;
+    out.n_fanout = node.n_fanout_slabs;
     if (out.n_slabs == 0u || out.n_slabs > (uint32_t)M_MAX) return false;
+    if (out.n_fanout >= out.n_slabs) return false;
     out.valid = true;
     return true;
 }
@@ -1299,72 +1301,53 @@ __device__ bool BuildGraphSlabTable(
     return true;
 }
 
-// Ledger half of the static binding. The colouring already decided WHICH slabs
-// this node uses; this only records that decision in the ReservedSet so the
-// existing release paths (ReleaseScratchToSpare / DropSurplusReserved) keep
-// working unchanged. It performs no search: the legacy ClaimScratchFromReserved
-// picked slabs, this one only labels the ones already picked.
+// Ledger half of the static binding. BuildGraphSlabTable already decided WHICH
+// slabs this node uses; this only records that decision in the ReservedSet so
+// the existing release paths (ReleaseScratchToSpare / DropSurplusReserved) keep
+// working unchanged. It performs no search — it labels what was already
+// picked.
 __device__ void MarkGraphScratchRoles(
     ScoreBoard* sb, const GraphNodeSlots& slots, DataBlock* const* table,
     DataBlock* source, DataBlock* sink)
 {
-    for (uint32_t c = 0u; c < slots.n_slabs; c++) {
+    // The fan-out's extra sinks are the last colours and are NOT scratch: they
+    // are published outputs, and BindGraphFanoutOutputs marks them Sink after
+    // flipping their status. Marking them Scratch here would return them to
+    // Spare at cleanup while a reader still expected a published block.
+    const uint32_t n_scratch_colours = slots.n_slabs - slots.n_fanout;
+    for (uint32_t c = 0u; c < n_scratch_colours; c++) {
         DataBlock* blk = table[c];
         if (blk == nullptr || blk == source || blk == sink) continue;
         MarkReservedRole(sb, blk, ReservedRole::Scratch, 1u);
     }
 }
 
-// The one issue-time entry point for this node's work slabs. With a published
-// graph it is a pure lookup: the colouring names every buffer and this only
-// resolves colour -> slab and records the ledger roles. Without one it falls
-// back to the legacy ping-pong claim, which is what keeps a program whose
-// shapes are not load-time knowable runnable until S5.
+// The one issue-time entry point for this node's work slabs, and a pure lookup:
+// the colouring names every buffer and this only resolves colour -> slab and
+// records the ledger roles. The legacy ping-pong claim it used to fall back to
+// is gone with `n_pingpong`'s authority — there is no shape the colouring
+// cannot express, so a node without a colour table is a node that cannot run,
+// and `set_program` already refused that program at load.
 __device__ bool BindNodeWorkSlabs(
     ScoreBoard* sb, uint32_t pc, DataBlock* source, DataBlock* sink,
-    bool colour_ok, uint32_t legacy_n_scratch, float** legacy_scratch_mats,
-    GraphNodeSlots& slots, DataBlock** table, bool* bound)
+    bool colour_ok, GraphNodeSlots& slots, DataBlock** table, bool* bound)
 {
     *bound = false;
     for (uint32_t c = 0u; c < (uint32_t)M_MAX; c++) table[c] = nullptr;
-    const bool have_slots = ReadGraphNodeSlots(pc, slots);
-
-    if (have_slots && colour_ok) {
-        if (!BuildGraphSlabTable(sb, slots, source, sink, table)) return false;
-        MarkGraphScratchRoles(sb, slots, table, source, sink);
-        *bound = true;
-        return true;
+    if (!ReadGraphNodeSlots(pc, slots)) {
+        slots.valid = false;
+        // No colours for a node that needs them is a build bug, not a shape
+        // this path can serve. The one caller that legitimately has none is a
+        // retained combine window, and it says so through colour_ok.
+        return !colour_ok;
     }
-
-    // The colouring does not own this node's slabs (a gather source set or a
-    // fan-out sink set comes out of the same ledger, design §10). The legacy
-    // claim still picks them — but the RESULT is published into the same colour
-    // table, so the operand path stays uniform and the list headers stay
-    // correct for a node the graph schedules but does not bind.
-    DataBlock* scratch_blk[M_MAX] = {nullptr, nullptr, nullptr, nullptr};
-    if (!ClaimScratchFromReserved(sb, source, sink, legacy_n_scratch,
-                                  legacy_scratch_mats, scratch_blk)) {
-        return false;
-    }
-    if (!have_slots) { slots.valid = false; return true; }
-
-    // Only the pure chain shape maps: source, one buffer per interior stage,
-    // sink. Anything else keeps null headers and stays off the graph operand
-    // path until the colouring covers it.
-    if (slots.n_slabs != slots.n_stages + 1u || legacy_n_scratch == 0u) {
-        return true;
-    }
-    table[slots.in_slot[0]] = source;
-    table[slots.out_slot[slots.n_stages - 1u]] = sink;
-    for (uint32_t stage = 0u; stage + 1u < slots.n_stages; stage++) {
-        const uint16_t c = slots.out_slot[stage];
-        if (c >= slots.n_slabs || table[c] != nullptr) continue;
-        table[c] = scratch_blk[stage % legacy_n_scratch];
-        if (table[c] == nullptr) return true;   // leave the rest unbound
-    }
-    for (uint32_t c = 0u; c < slots.n_slabs; c++) {
-        if (table[c] == nullptr) return true;   // partial — not usable
-    }
+    // A retained combine window's source and sink are window-owned and outlive
+    // the batch, so they are not ledger capacity and not coloured. It runs one
+    // stage per firing, so it needs no interior buffer either: leaving the
+    // table empty leaves the operands where they already are.
+    if (!colour_ok) return true;
+    if (!BuildGraphSlabTable(sb, slots, source, sink, table)) return false;
+    MarkGraphScratchRoles(sb, slots, table, source, sink);
     *bound = true;
     return true;
 }
@@ -1417,35 +1400,18 @@ __device__ bool ClaimReservedSink(ScoreBoard* sb, DataBlock* source, DataBlock**
     return false;
 }
 
-__device__ bool ClaimFanoutSinkFromReserved(
-    ScoreBoard* sb, DataBlock* source, DataBlock* primary_sink, DataBlock** sink_out)
-{
-    *sink_out = nullptr;
-    if (sb == nullptr) return false;
-    ReservedSet& rs = sb->reserved_set;
-    for (uint32_t i = 0; i < rs.n; i++) {
-        DataBlock* blk = BlockFromRef(rs.slab[i]);
-        if (blk == nullptr || blk == source || blk == primary_sink) continue;
-        if ((ReservedRole)rs.role[i] != ReservedRole::Spare || rs.active[i] != 0u) continue;
-
-        BufferStatus expected = B_INUSE;
-        if (blk->status.compare_exchange_strong(
-                expected, B_FILLING,
-                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
-            rs.role[i] = (uint8_t)ReservedRole::Sink;
-            rs.active[i] = 1u;
-            *sink_out = blk;
-            return true;
-        }
-    }
-    return false;
-}
-
 __device__ void StampOutputPc(DataBlock* sink, uint32_t pc_out);
 
-__device__ bool ClaimFanoutOutputs(
-    ScoreBoard* sb, DataBlock* source, DataBlock* primary_sink,
-    uint32_t pc_out, uint32_t n_outputs, DataBlock** outputs, BlockRef* refs)
+// Unmasked BulkByDevice: every destination is a LOCAL work slab, and the
+// colouring named all of them. This is the same walk as before minus the
+// search — the CAS remains, because it is the status flip B_INUSE -> B_FILLING
+// and not a selection. `SopLocalSinkSlabs` (load) and `SopFanoutCount`
+// (runtime) are the same formula over the same launched topology, so the colour
+// count and `n_outputs` agree; a disagreement is a build bug and is refused.
+__device__ bool BindGraphFanoutOutputs(
+    ScoreBoard* sb, const GraphNodeSlots& slots, DataBlock* const* table,
+    DataBlock* source, DataBlock* primary_sink, uint32_t pc_out,
+    uint32_t n_outputs, DataBlock** outputs, BlockRef* refs)
 {
     // Issue #63: fan-out cardinality is bounded by the launched topology.
     if (n_outputs == 0u || n_outputs > d_config.active_device_count) return false;
@@ -1455,9 +1421,23 @@ __device__ bool ClaimFanoutOutputs(
         outputs[i] = nullptr;
         refs[i] = BlockRef{};
     }
+    if (n_outputs == 1u) return true;
+    if (!slots.valid || slots.n_fanout != n_outputs - 1u) {
+        printf("[gpu%u] fanout: colouring has %u extra sink(s), runtime wants %u\n",
+               d_config.self_device_id, slots.n_fanout, n_outputs - 1u);
+        return false;
+    }
+    const uint32_t base = slots.n_slabs - slots.n_fanout;
     for (uint32_t i = 1u; i < n_outputs; i++) {
-        DataBlock* dst = nullptr;
-        if (!ClaimFanoutSinkFromReserved(sb, source, primary_sink, &dst)) return false;
+        DataBlock* dst = table[base + i - 1u];
+        if (dst == nullptr || dst == source || dst == primary_sink) return false;
+        BufferStatus expected = B_INUSE;
+        if (!dst->status.compare_exchange_strong(
+                expected, B_FILLING,
+                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+            return false;
+        }
+        MarkReservedRole(sb, dst, ReservedRole::Sink, 1u);
         InitOutBuffer(source, dst);
         StampOutputPc(dst, pc_out);
         outputs[i] = dst;
@@ -1559,43 +1539,6 @@ __device__ bool ClaimGatherInputs(DataBlock* first, uint32_t expected, DataBlock
     return false;
 }
 
-// Step 3 §6 — SOP ping-pong scratch comes from the batch's bound ReservedSet
-// (idle Spare slabs, already held B_INUSE by the ledger), NEVER from the global
-// work_pool ring (the old ibuf indexing) and never via a fresh mid-pipeline
-// global claim (D2.17/D2.28). Marks each used slab ReservedRole::Scratch;
-// CleanupTail returns them to Spare on batch completion. All-or-nothing:
-// on shortfall every tentative Scratch mark is rolled back and the caller
-// releases-and-retries through the existing failure path.
-__device__ bool ClaimScratchFromReserved(
-    ScoreBoard* sb, DataBlock* source, DataBlock* sink,
-    uint32_t n_scratch, float** scratch_mats, DataBlock** scratch_blocks)
-{
-    if (n_scratch == 0u) return true;
-    if (sb == nullptr) return false;
-
-    ReservedSet& rs = sb->reserved_set;
-    uint32_t found = 0u;
-    for (uint32_t i = 0; i < rs.n && found < n_scratch; i++) {
-        if ((ReservedRole)rs.role[i] != ReservedRole::Spare || rs.active[i] != 0u) continue;
-        DataBlock* blk = BlockFromRef(rs.slab[i]);
-        if (blk == nullptr || blk == source || blk == sink) continue;
-        rs.role[i]   = (uint8_t)ReservedRole::Scratch;
-        rs.active[i] = 1u;
-        if (scratch_blocks != nullptr) scratch_blocks[found] = blk;
-        scratch_mats[found++] = static_cast<float*>(blk->matrix);
-    }
-    if (found < n_scratch) {
-        for (uint32_t i = 0; i < rs.n; i++) {
-            if ((ReservedRole)rs.role[i] == ReservedRole::Scratch) {
-                rs.role[i]   = (uint8_t)ReservedRole::Spare;
-                rs.active[i] = 0u;
-            }
-        }
-        return false;
-    }
-    return true;
-}
-
 // SBW completion half of the scratch lifetime: batch done → every Scratch slab
 // returns to an idle Spare so the next node (or DropSurplusReserved) can use it.
 __device__ void ReleaseScratchToSpare(ScoreBoard* sb)
@@ -1627,10 +1570,11 @@ __device__ bool ClaimPipelineSink(
 
     const bool terminal_meta = (frontier.step.flags & STEP_FLAG_TERMINAL_META) != 0u;
     if (!terminal_meta && frontier.block != nullptr && frontier.block->bound_sb != nullptr) {
-        // S2: when this pc has a published graph, the sink is the slab its
-        // interval colouring assigns to the last stage's output — not whatever
-        // the ledger scan happens to find first. ClaimReservedSink remains the
-        // path for a program that has no graph (see set_program).
+        // S2: the sink is the slab this pc's interval colouring assigns to the
+        // last stage's output — not whatever the ledger scan happens to find
+        // first. ClaimReservedSink survives for the one case the colouring does
+        // not own: a retained combine window's emit firing, whose sink is
+        // window-owned and outlives the batch.
         GraphNodeSlots slots{};
         if (allow_graph && ReadGraphNodeSlots(frontier.block->pc, slots)) {
             return GraphReservedSink(frontier.block->bound_sb, frontier.block->pc,
@@ -1962,8 +1906,6 @@ __device__ void JobIssuer()
     __shared__ PipelineFrontier frontier;
     __shared__ uint32_t pc_out;
     // Step 3: SOP-selected issue state for the parallel stamp loop.
-    __shared__ float*     sop_scratch_mat[M_MAX];
-    __shared__ uint32_t   sop_n_scratch;
     __shared__ DataBlock* gather_inputs[MAX_JOB_INPUTS];
     __shared__ uint32_t   gather_n_inputs;
     __shared__ DataBlock* fanout_outputs[MAX_DEVICES];
@@ -2256,9 +2198,15 @@ __device__ void JobIssuer()
                     graph_sched_ok = frontier.program_path
                                          ? sop != nullptr
                                          : d_config.graph != nullptr;
-                    graph_colour_ok = frontier.program_path && graph_sched_ok &&
-                                      sop->fetch == FetchRule::Single &&
-                                      sop->fanout == FanoutRule::SingleSink;
+                    // The colouring owns every slab this node takes from the
+                    // ledger, fetch and fanout rule included: a gather's extra
+                    // sources are arrivals out of the global work pool and a
+                    // masked route's destinations are peer ring slots, so
+                    // neither is ledger capacity, and an unmasked route's extra
+                    // sinks ARE coloured (design section 10). The one exception
+                    // is set below: a retained combine window's slabs are
+                    // window-owned and outlive any batch.
+                    graph_colour_ok = frontier.program_path && graph_sched_ok;
                     graph_awaits_arrival =
                         frontier.program_path && sop != nullptr &&
                         sop->fetch == FetchRule::GatherByKeyWindow;
@@ -2597,8 +2545,6 @@ __device__ void JobIssuer()
                         stage_n_tiles[s] = stage_tile_plan[s].job_count;
                         n_jobs_total += stage_n_tiles[s];
                     }
-                    sop_n_scratch = (frontier.program_path && sop != nullptr)
-                                        ? (uint32_t)sop->n_pingpong : 0u;
 #ifdef TAPID_TEST_CORE_PROFILE
                     if (CoreProfileCaptureActive(core_profile) &&
                         profile_plan_start_ns != 0u) {
@@ -2613,9 +2559,9 @@ __device__ void JobIssuer()
                     }
 #endif
 #ifdef TAPID_TEST_CORE_PROFILE
-                    // Issue #122: sub-probe for the reserved-set/scratch/fanout
-                    // claim chain (BindEntry/BindMid + ClaimScratchFromReserved +
-                    // ClaimFanoutOutputs) — all on thread 0.
+                    // Issue #122: sub-probe for the reserved-set/colour-bind/fanout
+                    // chain (BindEntry/BindMid + BindNodeWorkSlabs +
+                    // BindGraphFanoutOutputs) — all on thread 0.
                     uint64_t preissue_reserved_start =
                         CoreProfileCaptureActive(core_profile) ? TapidGlobalClockNs() : 0u;
 #endif
@@ -2644,8 +2590,7 @@ __device__ void JobIssuer()
                                !BindNodeWorkSlabs(
                                    this_sb, graph_pc, this_buffer_in,
                                    this_buffer_out, graph_colour_ok,
-                                   sop_n_scratch, sop_scratch_mat, graph_slots,
-                                   graph_slabs, &graph_bound)) {
+                                   graph_slots, graph_slabs, &graph_bound)) {
                         // Block pressure: the bound ledger cannot cover this node's
                         // slab set — release every claim and retry; never publish a
                         // partially initialized ScoreBoard (IMPLEMENT_step3 Gate D).
@@ -2657,10 +2602,11 @@ __device__ void JobIssuer()
                                sop->fanout == FanoutRule::BulkByDevice &&
                                ((fanout_mask = SopFanoutDeviceMask(sop)),
                                 (fanout_mask == 0u
-                                     ? !ClaimFanoutOutputs(this_sb, this_buffer_in,
-                                                           this_buffer_out, pc_out,
-                                                           SopFanoutCount(sop),
-                                                           fanout_outputs, fanout_refs)
+                                     ? !BindGraphFanoutOutputs(
+                                           this_sb, graph_slots, graph_slabs,
+                                           this_buffer_in, this_buffer_out, pc_out,
+                                           SopFanoutCount(sop),
+                                           fanout_outputs, fanout_refs)
                                      : !ClaimMaskedFanoutOutputs(this_sb, this_buffer_in,
                                                                  this_buffer_out, pc_out,
                                                                  fanout_mask,
@@ -3096,14 +3042,11 @@ __device__ void JobIssuer()
                     j.stage_idx     = (uint8_t)stage;
 
                     // Operand resolution (DESIGN_step3 §5): JobIssuer decodes every knowable
-                    // pointer; the worker only consumes. Program path inter-stage scratch is
-                    // the SOP's claimed ping-pong set from the bound ReservedSet
-                    // (claimed_scratch[stage % n_pingpong]) — never the global work-pool
-                    // ring. The Legacy no-program path keeps the Step-1 ring behavior.
-                    // S2: with a published graph the operands come from the
-                    // load-time interval colouring — j.in/j.output are a table
-                    // lookup by the stage's slab_slot, with no ping-pong modulo
-                    // and no runtime role decision anywhere on this path.
+                    // pointer; the worker only consumes. On the program path the
+                    // operands come from the load-time interval colouring —
+                    // j.in/j.output are a table lookup by the stage's slab_slot,
+                    // with no ping-pong modulo and no runtime role decision.
+                    // The Legacy no-program path keeps the Step-1 ring behavior.
                     DataBlock* graph_in = nullptr;
                     DataBlock* graph_out = nullptr;
                     if (graph_bound && stage < graph_slots.n_stages) {
@@ -3116,8 +3059,6 @@ __device__ void JobIssuer()
                         j.in[0] = graph_in->matrix;
                     } else if (stage == 0) {
                         j.in[0] = this_buffer_in->matrix;
-                    } else if (frontier.program_path) {
-                        j.in[0] = sop_scratch_mat[(stage - 1u) % sop_n_scratch];
                     } else {
                         j.in[0] = d_config.work_pool[(stage - 1u) % d_config.work_pool_size]->matrix;
                     }
@@ -3125,8 +3066,6 @@ __device__ void JobIssuer()
                         j.output = graph_out->matrix;
                     } else if (stage + 1u == n_pipeline_stages) {
                         j.output = this_buffer_out->matrix;
-                    } else if (frontier.program_path) {
-                        j.output = sop_scratch_mat[stage % sop_n_scratch];
                     } else {
                         j.output = d_config.work_pool[stage % d_config.work_pool_size]->matrix;
                     }

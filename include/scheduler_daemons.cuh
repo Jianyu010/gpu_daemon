@@ -15,11 +15,31 @@
 #include "auxiliary.cuh"
 #include "device_config.cuh"
 
-// Step 3 — SOP ping-pong scratch lifetime over the bound ReservedSet (issue half /
-// SBW completion half). Never touches the global work-pool ring.
-__device__ bool ClaimScratchFromReserved(ScoreBoard* sb, DataBlock* source, DataBlock* sink,
-                                        uint32_t n_scratch, float** scratch_mats,
-                                        DataBlock** scratch_blocks = nullptr);
+// S2 — the load-time interval colouring's runtime half: resolve colour -> slab
+// over the bound ReservedSet, and record the ledger roles. Never touches the
+// global work-pool ring. Release is unchanged and still happens once, for the
+// whole set, at the SOP boundary.
+//
+// The colours for one node, read from the published templates. Every list of a
+// stage shares the stage's colours; the last `n_fanout` colours are an unmasked
+// fan-out's extra sinks.
+struct GraphNodeSlots {
+    bool     valid;
+    uint32_t n_slabs;
+    uint32_t n_stages;
+    uint32_t n_fanout;
+    uint16_t in_slot[MAX_PIPELINE_STAGES];
+    uint16_t out_slot[MAX_PIPELINE_STAGES];
+    uint16_t res_slot[MAX_PIPELINE_STAGES];
+};
+// All-or-nothing: on shortfall it returns false having bound nothing and having
+// marked nothing, so the caller's release-and-retry path stays correct.
+__device__ bool BuildGraphSlabTable(ScoreBoard* sb, const GraphNodeSlots& slots,
+                                    DataBlock* source, DataBlock* sink,
+                                    DataBlock** table);
+__device__ void MarkGraphScratchRoles(ScoreBoard* sb, const GraphNodeSlots& slots,
+                                      DataBlock* const* table,
+                                      DataBlock* source, DataBlock* sink);
 __device__ void ReleaseScratchToSpare(ScoreBoard* sb);
 // Slot of a ScoreBoard in d_config.sb[]; 0xFFFFFFFF when it is not one of them.
 __device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb);

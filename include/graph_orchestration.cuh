@@ -53,6 +53,10 @@ struct GraphNodeTemplate {
     uint32_t succ_off;
     uint32_t succ_count;
     uint16_t n_slabs;
+    // Of those slabs, how many are the fan-out's EXTRA sinks (the primary sink
+    // is the last stage's output_slot, and is not counted here). They are the
+    // final `n_fanout_slabs` colours by construction — see AssignStaticSlabs.
+    uint16_t n_fanout_slabs;
     uint16_t layer_idx;
     uint16_t node_kind;
     uint16_t flags;

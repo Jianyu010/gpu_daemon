@@ -397,7 +397,7 @@ GraphProgramHost BuildTwoLayerMlpGraph()
     GraphProgramHost graph;
     assert(tapid::graph::BuildGraphProgram(
                unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
-               &graph) == GraphBuildStatus::Ok);
+               &graph, (uint32_t)MAX_DEVICES) == GraphBuildStatus::Ok);
     assert(tapid::graph::GraphFitsDeviceEnvelope(graph));
     return graph;
 }
@@ -470,8 +470,8 @@ void TestTransactionalBuildAndEnvelope()
     bad.entry_pc = 0u;
     bad.staging[0] = Step{(BlockClass)200, 0u, 1u, 0u, 0u, {0u, 0u}};  // no SOP
     assert(tapid::graph::BuildGraphProgram(
-               bad, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &live) ==
-           GraphBuildStatus::MissingSop);
+               bad, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &live,
+               (uint32_t)MAX_DEVICES) == GraphBuildStatus::MissingSop);
     assert(live.nodes.size() == live_nodes);   // previous graph still intact
     assert(live.lists.size() == live_lists);
 
@@ -954,7 +954,8 @@ void TestRetireJobExactlyOnce(
         assert(tapid::graph::BuildNodeGraph(
                    step, barrier, (uint32_t)N_ROWS_BUFFER,
                    (uint32_t)TOKEN_COL_CAP, &node) == GraphBuildStatus::Ok);
-        assert(tapid::graph::AssignStaticSlabs(barrier, &node) ==
+        assert(tapid::graph::AssignStaticSlabs(barrier, &node,
+                                               (uint32_t)MAX_DEVICES) ==
                tapid::graph::SlabColorStatus::Ok);
         assert(node.lists[0].n_succ == qwen27b::kMaxRowGroups);
 

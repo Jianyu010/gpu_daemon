@@ -30,8 +30,14 @@ search '(lookup\.strategy|stage_tile_strategy.*)\.plan' src/scheduler_daemons.cu
 search 'stage_tile_strategy.*\.decode' src/scheduler_daemons.cu
 absent 'ROW_DIM_PER_BLOCK.*stage_tile' src/scheduler_daemons.cu || {
     echo "JobIssuer still derives tile grids from worker constants" >&2; exit 1; }
-search 'ClaimScratchFromReserved' src/scheduler_daemons.cu
+# Interior buffers come from the bound ReservedSet, and since the colouring
+# owns them the issuer BINDS by colour instead of claiming by scan. Release is
+# unchanged: CleanupTail returns the whole set at the SOP boundary.
+search 'BindNodeWorkSlabs' src/scheduler_daemons.cu
+search 'BuildGraphSlabTable' src/scheduler_daemons.cu
 search 'ReleaseScratchToSpare' src/scheduler_daemons.cu
+absent 'ClaimScratchFromReserved' src/scheduler_daemons.cu || {
+    echo "the ping-pong scratch claim is gone; the colouring binds interior buffers" >&2; exit 1; }
 
 # --- Registry separation: SopFor lives outside WorkerDispatch/func_registry. ---
 search 'SopFor' include/sop_registry.cuh
@@ -56,19 +62,23 @@ if ! awk '
     exit 1
 fi
 
-# --- Program-path scratch comes from the bound ReservedSet, not the work-pool ring.
-#     The legacy ring indexing may appear ONLY on the non-program branch (after the
-#     program_path scratch line in each operand block). ---
-search 'sop_scratch_mat\[\(stage - 1u\) % sop_n_scratch\]' src/scheduler_daemons.cu
-search 'sop_scratch_mat\[stage % sop_n_scratch\]' src/scheduler_daemons.cu
+# --- Program-path operands come from the colour table; the legacy work-pool
+#     ring survives ONLY on the no-program (startup PipelineDescriptor) branch,
+#     which is reached only when the colour lookup produced nothing. ---
+absent 'sop_scratch_mat' src/scheduler_daemons.cu || {
+    echo "the stage %% n_pingpong operand path is gone; operands are a colour lookup" >&2; exit 1; }
 if ! awk '
   /__device__ void JobIssuer\(\)/ { in_fn = 1 }
-  in_fn && /frontier\.program_path\) \{/ && /else if/ { prog_branch++ }
-  in_fn && /work_pool\[\(stage - 1u\) % d_config\.work_pool_size\]/ { legacy_in = NR; if (prog_branch < 1) exit 3 }
-  in_fn && /work_pool\[stage % d_config\.work_pool_size\]/ { legacy_out = NR; if (prog_branch < 2) exit 3 }
-  END { if (!legacy_in || !legacy_out) exit 1 }
+  in_fn && /graph_in != nullptr/ { colour_in = NR }
+  in_fn && /graph_out != nullptr/ { colour_out = NR }
+  in_fn && /work_pool\[\(stage - 1u\) % d_config\.work_pool_size\]/ { legacy_in = NR }
+  in_fn && /work_pool\[stage % d_config\.work_pool_size\]/ { legacy_out = NR }
+  END {
+    if (!colour_in || !colour_out || !legacy_in || !legacy_out) exit 1
+    if (!(colour_in < legacy_in && colour_out < legacy_out)) exit 2
+  }
 ' src/scheduler_daemons.cu; then
-    echo "JobIssuer legacy work-pool ring must only serve the non-program branch; program path uses claimed scratch" >&2
+    echo "JobIssuer must resolve operands from the colour table first; the work-pool ring is the no-graph fallback only" >&2
     exit 1
 fi
 

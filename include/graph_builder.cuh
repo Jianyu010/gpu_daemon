@@ -299,6 +299,27 @@ struct LogicalBufferRange {
     bool dedicated;
 };
 
+// Work slabs this node's FAN-OUT takes from the local ledger, including the
+// primary sink. Only an unmasked BulkByDevice takes more than one: a masked
+// route's destinations are receiver ring capacity claimed on the peer, so they
+// are not this node's slabs at all, and every other rule has exactly one sink.
+//
+// `n_devices` is the launched topology, which is what bounds the runtime claim
+// too (issue #63). The host knows it at set_program time and it is the same
+// number on every card.
+__host__ __device__ inline uint32_t SopLocalSinkSlabs(
+    const SOP& sop, uint32_t n_devices)
+{
+    if (sop.fanout != FanoutRule::BulkByDevice) return 1u;
+    if (sop.stage[0].params.gemm.split_k != 0u) return 1u;   // masked
+    if (n_devices == 0u) return 1u;
+    const uint32_t declared = sop.combine_rule.expected_static != 0u
+                                  ? (uint32_t)sop.combine_rule.expected_static
+                                  : n_devices;
+    const uint32_t n = declared < n_devices ? declared : n_devices;
+    return n == 0u ? 1u : n;
+}
+
 enum class SlabColorStatus : uint8_t {
     Ok = 0,
     NullOutput,
@@ -351,11 +372,15 @@ inline SlabColorStatus ColorSlabIntervals(
     return SlabColorStatus::Ok;
 }
 
+// `n_devices` sizes the fan-out sink set; pass the launched topology.
 inline SlabColorStatus AssignStaticSlabs(
-    const SOP& sop, NodeGraphStorage* graph)
+    const SOP& sop, NodeGraphStorage* graph, uint32_t n_devices)
 {
     if (graph == nullptr) return SlabColorStatus::NullOutput;
     if (sop.n_stages == 0u || sop.n_stages > qwen27b::kMaxStagesPerNode)
+        return SlabColorStatus::CapacityExceeded;
+    const uint32_t extra_sinks = SopLocalSinkSlabs(sop, n_devices) - 1u;
+    if (extra_sinks + 1u > (uint32_t)MAX_DEVICES)
         return SlabColorStatus::CapacityExceeded;
 
     const KernelDescriptor* desc[qwen27b::kMaxStagesPerNode]{};
@@ -368,11 +393,15 @@ inline SlabColorStatus AssignStaticSlabs(
             source_last_consumer = (uint16_t)stage;
     }
 
-    // source + one output per stage. The final output is a dedicated sink;
-    // it cannot alias scratch because its lifetime continues into CleanupTail.
-    LogicalBufferRange ranges[qwen27b::kMaxStagesPerNode + 1u]{};
-    uint16_t slots[qwen27b::kMaxStagesPerNode + 1u]{};
-    const uint32_t n_ranges = (uint32_t)sop.n_stages + 1u;
+    // source + one output per stage + the fan-out's extra sinks. Every sink is
+    // a DEDICATED range: its lifetime continues into CleanupTail, so it cannot
+    // alias scratch. The extra sinks are appended last and every dedicated
+    // range takes `used++`, so they occupy exactly the final `extra_sinks`
+    // colours — which is how the runtime finds them from `n_fanout_slabs`
+    // alone, and what graph_builder_test pins.
+    LogicalBufferRange ranges[qwen27b::kMaxStagesPerNode + 1u + (uint32_t)MAX_DEVICES]{};
+    uint16_t slots[qwen27b::kMaxStagesPerNode + 1u + (uint32_t)MAX_DEVICES]{};
+    const uint32_t n_ranges = (uint32_t)sop.n_stages + 1u + extra_sinks;
     ranges[0] = LogicalBufferRange{0u, source_last_consumer, false};
     for (uint32_t stage = 0u; stage + 1u < sop.n_stages; ++stage) {
         ranges[1u + stage] = LogicalBufferRange{
@@ -380,6 +409,10 @@ inline SlabColorStatus AssignStaticSlabs(
     }
     ranges[sop.n_stages] = LogicalBufferRange{
         (uint16_t)(sop.n_stages - 1u), sop.n_stages, true};
+    for (uint32_t e = 0u; e < extra_sinks; ++e) {
+        ranges[sop.n_stages + 1u + e] = LogicalBufferRange{
+            (uint16_t)(sop.n_stages - 1u), sop.n_stages, true};
+    }
 
     uint16_t n_slabs = 0u;
     const SlabColorStatus color =
@@ -395,7 +428,16 @@ inline SlabColorStatus AssignStaticSlabs(
             stage != 0u && desc[stage]->n_inputs > 1u
                 ? slots[0] : kInvalidSlabSlot;
     }
+    // The runtime binds colours out of a ReservedSet whose linear capacity is
+    // M_MAX, and ReadGraphNodeSlots refuses a wider table. Refusing HERE makes
+    // that a load-time rejection (set_program returns InvalidPayload) instead of
+    // an issuer that treats every attempt as block pressure and retries for
+    // ever. Registration's block-set cap is the same bound reached from the
+    // declared side; this is the bound reached from the colouring's side, and
+    // the colouring is what actually binds.
+    if ((uint32_t)n_slabs > (uint32_t)M_MAX) return SlabColorStatus::CapacityExceeded;
     graph->node.n_slabs = n_slabs;
+    graph->node.n_fanout_slabs = (uint16_t)extra_sinks;
     return SlabColorStatus::Ok;
 }
 
@@ -420,7 +462,7 @@ inline bool GraphFitsDeviceEnvelope(const GraphProgramHost& host)
 
 inline GraphBuildStatus BuildGraphProgram(
     const ProgramUnroll& unroll, uint32_t rows, uint32_t input_cols,
-    GraphProgramHost* out)
+    GraphProgramHost* out, uint32_t n_devices)
 {
     if (out == nullptr) return GraphBuildStatus::NullOutput;
     if (unroll.n_steps == 0u || unroll.n_steps > MAX_PROGRAM_STEPS ||
@@ -449,7 +491,7 @@ inline GraphBuildStatus BuildGraphProgram(
             step, *sop, rows, logical_cols, &node, cols_static, &cols_static,
             &node_out_cols);
         if (status != GraphBuildStatus::Ok) return status;
-        if (AssignStaticSlabs(*sop, &node) != SlabColorStatus::Ok)
+        if (AssignStaticSlabs(*sop, &node, n_devices) != SlabColorStatus::Ok)
             return GraphBuildStatus::InvalidSop;
 
         const uint32_t list_base = (uint32_t)candidate.lists.size();

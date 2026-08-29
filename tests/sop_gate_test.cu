@@ -591,7 +591,8 @@ static void DumpCaseGraph(const SopCase& c, uint32_t rows)
 
     tapid::graph::GraphProgramHost g;
     const tapid::graph::GraphBuildStatus gs = tapid::graph::BuildGraphProgram(
-        unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &g);
+        unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &g,
+        (uint32_t)MAX_DEVICES);
     if (gs != tapid::graph::GraphBuildStatus::Ok) {
         std::printf("  graph build REJECTED (status %u) — set_program would "
                     "refuse this program\n", (uint32_t)gs);

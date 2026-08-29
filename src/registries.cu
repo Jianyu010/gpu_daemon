@@ -217,8 +217,19 @@ bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose)
     // registry (OpenPinnedSource/ClosePinnedSource in scheduler_daemons.cu) now support
     // it; n_pinned>0 is accepted here and counted in the block-set cap below. Runtime
     // JobIssuer open/reuse is wired; the explicit close is the client's contract.
-    if (s.n_stages > 1u && s.n_pingpong == 0u) {
-        if (verbose) printf("[tapid] REGISTER_SOP %s: multi-stage SOP needs n_pingpong >= 1 scratch\n", name);
+    // n_pingpong is a declaration, not an input: the interval colouring decides
+    // how many interior buffers the chain gets and the issuer binds by colour.
+    // It stays in the ABI as a documented redundancy, so it has to be RIGHT --
+    // a SOP whose declaration disagrees with its own stage chain is telling the
+    // reader something false about the node, and would have been a real bug
+    // back when the number was load-bearing.
+    if ((uint32_t)s.n_pingpong != SopChainScratchSlabs(s)) {
+        if (verbose) {
+            printf("[tapid] REGISTER_SOP %s: n_pingpong=%u contradicts its %u-stage "
+                   "chain (the interval colouring assigns %u interior buffer(s))\n",
+                   name, (uint32_t)s.n_pingpong, (uint32_t)s.n_stages,
+                   SopChainScratchSlabs(s));
+        }
         return false;
     }
     // #34: an EmitPerSequence combine's consume firings run with an EMPTY ledger (the
@@ -226,8 +237,8 @@ bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose)
     // scratch has nowhere to come from — a declared n_pingpong would retry forever at
     // ClaimScratchFromReserved. Reject at registration, never at runtime.
     if (s.has_combine != 0u && s.combine_rule.emit == EmitRule::EmitPerSequence &&
-        s.n_pingpong != 0u) {
-        if (verbose) printf("[tapid] REGISTER_SOP %s: EmitPerSequence combine must declare n_pingpong == 0 (consume firings own no ledger scratch)\n", name);
+        SopChainScratchSlabs(s) != 0u) {
+        if (verbose) printf("[tapid] REGISTER_SOP %s: EmitPerSequence combine must be single-stage per firing (a retained window owns no ledger scratch)\n", name);
         return false;
     }
     const uint32_t fanout_sinks =
@@ -240,8 +251,8 @@ bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose)
         (s.fetch == FetchRule::GatherByKeyWindow && s.combine_rule.expected_static != 0u)
             ? (uint32_t)s.combine_rule.expected_static
             : 1u;
-    // Declared source + sink + scratch must fit the linear ledger cap.
-    if (fetch_sources + fanout_sinks + (uint32_t)s.n_pingpong +
+    // Source + sink + the colouring's interior buffers must fit the ledger cap.
+    if (fetch_sources + fanout_sinks + SopChainScratchSlabs(s) +
             (uint32_t)s.n_pinned > (uint32_t)M_MAX) {
         if (verbose) printf("[tapid] REGISTER_SOP %s: block-set exceeds M_MAX=%zu\n", name, M_MAX);
         return false;
@@ -608,9 +619,13 @@ __host__ __device__ uint32_t SopWorkDemand(BlockClass kind, uint8_t step_flags)
         (s->fetch == FetchRule::GatherByKeyWindow && s->combine_rule.expected_static != 0u)
             ? (uint32_t)s->combine_rule.expected_static
             : 1u;
-    // Declared block-set: source set + sink set (unless terminal-meta) +
-    // n_pingpong scratch + n_pinned held.
+    // Block-set: source set + sink set (unless terminal-meta) + the interior
+    // buffers the colouring will assign + n_pinned held. The scratch term is
+    // DERIVED from the stage chain, not read from n_pingpong -- the colouring
+    // is what actually binds those buffers at issue time, so it is what the
+    // admission budget has to be sized against. Registration checks that a
+    // SOP's n_pingpong agrees with this.
     uint32_t d = fetch_sources + (terminal_meta ? 0u : fanout_sinks) +
-                 (uint32_t)s->n_pingpong + (uint32_t)s->n_pinned;
+                 SopChainScratchSlabs(*s) + (uint32_t)s->n_pinned;
     return (d == 0u) ? 1u : d;
 }

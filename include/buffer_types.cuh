@@ -288,6 +288,13 @@ struct SOP {
     uint16_t n_stages;
     // block-set (STATIC compute structure) — indexed from the batch's pre-reserved
     // ReservedSet at issue (Step-2 §5.7.1 / D2.28), never a fresh mid-pipeline global claim.
+    //
+    // n_pingpong is NO LONGER the authority for anything. The interval colouring
+    // decides how many interior buffers a node needs (SopChainScratchSlabs
+    // below is the same number, derived from the SOP), the load-time demand is
+    // computed from that, and the issuer binds by colour. Registration now
+    // checks that a SOP's declaration AGREES with the derivation, so the field
+    // is a documented redundancy rather than an input.
     uint8_t  n_pingpong;    // transient scratch ring depth (work-pool claim lifetime)
     // n_pinned counts WORK-POOL blocks with SOP-duration claim lifetime (held source /
     // residual, BlockRole::Pinned). NOT terminal-pool related, NOT pinned host memory
