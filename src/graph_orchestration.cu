@@ -380,18 +380,23 @@ __device__ bool DeriveJob(
 
 namespace {
 
-// Two-level scan from a worker-rotated word so 88 CTAs do not all probe the
-// same word first.
+// Two-level scan from a worker-rotated word and bit so CTAs spread across
+// independent ready row lists instead of draining the lowest list first.  The
+// latter makes each row group sweep a whole weight matrix before the next row
+// can reuse any of it; bit rotation lets equal column tiles overlap in L2.
 __device__ inline uint32_t FrontierPop(GraphFrontier& f, uint32_t rotation)
 {
     const uint32_t summary = f.summary[0].load(cuda::memory_order_acquire);
     if (summary == 0u) return kInvalidTmplId;
+    const uint32_t bit_rotation = rotation & 31u;
     for (uint32_t k = 0u; k < kFrontierWords; k++) {
         const uint32_t word = (rotation + k) % kFrontierWords;
         if ((summary & (1u << word)) == 0u) continue;
         const uint32_t bits = f.ready[word].load(cuda::memory_order_acquire);
         if (bits == 0u) continue;
-        return word * 32u + (uint32_t)__ffs((int)bits) - 1u;
+        const uint32_t at_or_after = bits & (~0u << bit_rotation);
+        const uint32_t candidates = at_or_after != 0u ? at_or_after : bits;
+        return word * 32u + (uint32_t)__ffs((int)candidates) - 1u;
     }
     return kInvalidTmplId;
 }

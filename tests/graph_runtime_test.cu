@@ -233,6 +233,31 @@ __global__ void AcquireJobsKernel(
     }
 }
 
+// Give every live root enough work that one claim per worker cannot exhaust a
+// list.  This isolates frontier selection from exhaustion: if all rotations
+// still choose the lowest ready bit, every hit lands on list zero.
+__global__ void StretchRootListsKernel(
+    ScoreBoard* sb, uint32_t n_root_lists, uint32_t n_jobs)
+{
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    for (uint32_t list = 0u; list < n_root_lists; list++) {
+        sb->graph.lists[list].next_tile.store(0u, cuda::memory_order_relaxed);
+        sb->graph.lists[list].n_jobs_expected = n_jobs;
+    }
+}
+
+__global__ void AcquireOneByRotationKernel(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t* list_hits)
+{
+    if (threadIdx.x != 0u) return;
+    WorkerCtx w{};
+    uint32_t list = UINT32_MAX, tile = UINT32_MAX;
+    if (tapid::graph::AcquireJob(
+            sb, graph, blockIdx.x, w, &list, &tile)) {
+        atomicAdd(&list_hits[list], 1u);
+    }
+}
+
 // The work-first hand-off from RetireJob must be consumed without a duplicate
 // frontier claim: finishing the only live root list hands its successor to the
 // same worker, whose next AcquireJob returns successor tile zero.
@@ -1088,9 +1113,45 @@ void TestAcquireJobExactlyOnceAndCtxSafety(
     ScoreBoard* d_sb, const PublishedGraph& g, const GraphProgramHost& host,
     DataBlock** d_slabs, GraphBatchStats* d_stats)
 {
-    const GraphBatchStats full = RunInitBatch(
+    GraphBatchStats full = RunInitBatch(
         d_sb, g, 0u, (uint32_t)N_ROWS_BUFFER, qwen27b::kHidden, 45,
         d_slabs, (uint32_t)M_MAX, d_stats);
+
+    // Eight full-batch row lists are ready at once. Worker rotation must spread
+    // the first claims across them so equal column tiles from different rows
+    // can share their weight line in L2. Stretching the lists prevents the old
+    // lowest-bit policy from passing merely by exhausting list zero.
+    {
+        const uint32_t root_lists =
+            ((uint32_t)N_ROWS_BUFFER + (uint32_t)ROW_DIM_PER_BLOCK - 1u) /
+            (uint32_t)ROW_DIM_PER_BLOCK;
+        assert(root_lists == qwen27b::kMaxRowGroups);
+        StretchRootListsKernel<<<1, 32>>>(
+            d_sb, root_lists, kWorkerCtas + 1u);
+        CUDA_OK(cudaDeviceSynchronize());
+
+        uint32_t* d_list_hits = nullptr;
+        CUDA_OK(cudaMalloc(&d_list_hits, full.n_lists * sizeof(uint32_t)));
+        CUDA_OK(cudaMemset(
+            d_list_hits, 0, full.n_lists * sizeof(uint32_t)));
+        AcquireOneByRotationKernel<<<kWorkerCtas, 32>>>(
+            d_sb, g.d_header, d_list_hits);
+        CUDA_OK(cudaDeviceSynchronize());
+
+        std::vector<uint32_t> list_hits(full.n_lists);
+        CUDA_OK(cudaMemcpy(
+            list_hits.data(), d_list_hits,
+            full.n_lists * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+        for (uint32_t list = 0u; list < root_lists; list++) {
+            assert(list_hits[list] != 0u);
+        }
+        CUDA_OK(cudaFree(d_list_hits));
+
+        // Restore the real plan before the exactly-once pressure case below.
+        full = RunInitBatch(
+            d_sb, g, 0u, (uint32_t)N_ROWS_BUFFER, qwen27b::kHidden, 45,
+            d_slabs, (uint32_t)M_MAX, d_stats);
+    }
     const InstanceSnapshot before = ReadInstance(d_sb);
     const size_t n_hits =
         (size_t)qwen27b::kMaxListsPerNode * (size_t)MAX_JOBS_PER_STAGE;
