@@ -998,6 +998,53 @@ void TestRetireJobExactlyOnce(
             CUDA_OK(cudaFree(d_handed));
         }
 
+        // A PARTIAL batch across the same barrier. This is the shape that hung
+        // GDN and FA on the sop gate, and it needs both a barrier and a batch
+        // that does not fill the carrier:
+        //
+        //   stage 0 -FullBarrier-> stage 1 -RowStripe-> stage 2, at 257 rows.
+        //
+        // Row groups 3..7 own no jobs at any stage. Groups 3..7 of stage 0 are
+        // jobless AND unblocked, so any cascade retires them. Groups 3..7 of
+        // stage 1 are jobless but still owe 3 deps to the LIVE stage-0 lists —
+        // so a cascade gated on `deps == 0` skips them, and nothing else ever
+        // retires them: when the live predecessors do finish, the jobless list
+        // is pushed to the frontier, drained through AcquireJob's exhaustion
+        // branch, and returns without RetireJob ever running on it. Its stage-2
+        // successor waits forever. A jobless list therefore retires at init
+        // whatever its deps say.
+        {
+            const uint32_t rows = 257u;
+            const uint32_t groups = (rows + (uint32_t)ROW_DIM_PER_BLOCK - 1u) /
+                                    (uint32_t)ROW_DIM_PER_BLOCK;
+            const uint32_t G = (uint32_t)qwen27b::kMaxRowGroups;
+            const GraphBatchStats st = RunInitBatch(
+                d_sb, bg, 0u, rows, qwen27b::kHidden, 52, d_slabs,
+                (uint32_t)M_MAX, d_stats);
+            assert(st.status == GraphInitStatus::Ok);
+            // Three stages x five dead row groups, every one of them retired.
+            assert(st.n_zero_lists == 3u * (G - groups));
+            assert(st.n_roots == groups);
+
+            const InstanceSnapshot init = ReadInstance(d_sb);
+            // The discriminator: stage 1's dead groups still owe deps to the
+            // live stage-0 lists, and they released their stage-2 successors
+            // anyway. Deps-gated, this is 1 and the batch never completes.
+            for (uint32_t r = groups; r < G; r++) {
+                assert(init.lists[G + r].expected == 0u);
+                assert(init.lists[G + r].deps == groups);
+                assert(init.lists[2u * G + r].deps == 0u);
+                assert(!ReadyBit(init, 2u * G + r));
+            }
+
+            uint32_t sc = 0u, fs = 0u;
+            RetireWholeNode(d_sb, bg, bh, 0u, rows, d_slabs, d_stats, &sc, &fs);
+            assert(sc == 1u);
+            // One barrier completer unlocks all three live stage-1 lists at
+            // once; each of those unlocks its own stage-2 successor.
+            assert(fs == 1u + groups);
+        }
+
         uint32_t sop_complete = 0u, first_succ = 0u;
         RetireWholeNode(d_sb, bg, bh, 0u, (uint32_t)N_ROWS_BUFFER, d_slabs,
                         d_stats, &sop_complete, &first_succ);

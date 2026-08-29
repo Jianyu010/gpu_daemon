@@ -106,6 +106,21 @@ __device__ void InitBatch(
     // Successor indices are strictly greater than their source (T2 emits lists
     // stage-ascending and only connects stage s -> s+1), so one forward pass
     // settles the whole cascade. That invariant is checked, not assumed.
+    //
+    // A zero-job list retires here NO MATTER WHAT ITS DEPS ARE. Requiring
+    // deps == 0 as well looks conservative and is a deadlock: under a
+    // FullBarrier every list of stage s+1 depends on every list of stage s, so
+    // a row group outside the batch has zero jobs AND live predecessors. It is
+    // therefore skipped by a deps-gated cascade, and nothing else ever retires
+    // it -- when its predecessors do finish, RetireJob pushes it to the
+    // frontier, AcquireJob drains the empty list through the exhaustion branch
+    // and returns false without ever calling RetireJob on it. Its successors
+    // wait forever. GDN at 257 rows: stage 2 rows 3..7 own no jobs but each
+    // still owed 3 deps to live stage-1 lists, so all eight stage-3 lists kept
+    // 5 undischargeable deps. The watchdog reported exactly that (list 24).
+    //
+    // Retiring unconditionally is also the honest rule: a list with no jobs
+    // will never run one, so no successor has anything to wait for.
     if (tid == 0u) {
         uint32_t expected_sum = 0u;
         uint32_t n_roots = 0u;
@@ -122,12 +137,9 @@ __device__ void InitBatch(
                     H.residual_slot != kInvalidSlabSlot && L.in[1] == nullptr) n_unbound++;
                 if (H.output_slot != kInvalidSlabSlot && L.out == nullptr) n_unbound++;
             }
-            if (L.deps.load(cuda::memory_order_relaxed) != 0u ||
-                L.n_jobs_expected != 0u) {
-                continue;
-            }
-            // Zero-job and already unblocked: it can never be claimed, so it
-            // retires here and releases its successors immediately.
+            if (L.n_jobs_expected != 0u) continue;
+            // No jobs: it can never be claimed, so it retires here and releases
+            // its successors immediately, whatever its own deps still say.
             n_zero++;
             const ListTemplate& T = graph->lists[list_off + i];
             for (uint32_t e = 0u; e < (uint32_t)T.n_succ; e++) {
@@ -468,7 +480,12 @@ __device__ Retire RetireJob(
             DependencyList& S = inst.lists[succ];
             // Headers were bound once at InitBatch from the load-time
             // colouring, so there is nothing to resolve here.
-            if (S.deps.fetch_sub(1u, cuda::memory_order_acq_rel) == 1u) {
+            if (S.deps.fetch_sub(1u, cuda::memory_order_acq_rel) == 1u &&
+                S.n_jobs_expected != 0u) {
+                // The zero-job case is not merely uninteresting, it is already
+                // DONE: InitBatch retired every jobless list and propagated it
+                // transitively. Publishing one here would cost a pop that finds
+                // nothing, and reads as if the list still owed work.
                 FrontierPublish(inst.frontier, succ);
                 if (first_unlocked == nullptr) first_unlocked = &S;
             }
