@@ -184,13 +184,18 @@ from the worker's own acquire path, or removed rather than left reading zero.
 
 ## What to do next, in the order the numbers support
 
-1. **Share a weight load across a stage's row groups** (section 7). Worth up to
-   ~8x of the 1024-token body traffic, and it is squarely in the graph layer.
+1. **Share a weight load across a stage's row groups** (section 7) — **#151**.
+   Worth up to ~8x of the 1024-token body traffic, and it is squarely in the
+   graph layer. Note #140's law (UCC falls whenever body falls): `wall` is the
+   only acceptance metric.
 2. **#141 / #142 / #143** — the per-job memory behaviour (section 5's 11.8x).
    #143's capped ops are 31.6% of 4-token body time with a hard 40-CTA ceiling.
 3. **Overlap nodes** (section 6a) — the original Mode-P proposal of #122. Only
    worth ~4.19x at 4 tokens and ~1.87x at 1024, and it is the hardest of the
    three, so it should come last rather than first.
+
+Section 8's tooling gap is **#152**; the `n_pingpong` ABI cleanup left over from
+`487e900` is **#153**.
 
 The scheduling ceiling the design predicted (§12: "about 4.4x") is confirmed
 measured at 4.19x. What the design also said, and this confirms: the remaining
