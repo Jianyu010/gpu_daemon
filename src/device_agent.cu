@@ -1128,9 +1128,10 @@ bool DeviceAgent::PublishDenseWeights(const tapid::WeightPoolPlan& plan,
 // templates land in the arena the device is not reading, then one 32-byte
 // header copy swings every pointer at once. A rejection or a copy failure
 // leaves the previously published graph fully intact.
-bool DeviceAgent::UploadGraphProgram(
+bool DeviceAgent::StageGraphProgram(
     const tapid::graph::GraphProgramHost& host, std::string& error)
 {
+    graph_staged_ = false;
     if (d_graph_ == nullptr) {
         error = "graph arenas not allocated";
         return false;
@@ -1163,22 +1164,42 @@ bool DeviceAgent::UploadGraphProgram(
         return false;
     }
 
-    tapid::graph::GraphProgram header{};
-    header.nodes = d_graph_nodes_[slot];
-    header.lists = d_graph_lists_[slot];
-    header.succ_pool = d_graph_succ_[slot];
-    header.n_nodes = (uint32_t)host.nodes.size();
-    header.n_lists = (uint32_t)host.lists.size();
-    header.n_edges = (uint32_t)host.succ_pool.size();
-    header.entry_pc = host.entry_pc;
+    graph_pending_slot_ = slot;
+    graph_pending_n_nodes_ = (uint32_t)host.nodes.size();
+    graph_pending_n_lists_ = (uint32_t)host.lists.size();
+    graph_pending_n_edges_ = (uint32_t)host.succ_pool.size();
+    graph_pending_entry_pc_ = host.entry_pc;
+    graph_staged_ = true;
+    return true;
+}
 
-    rc = cudaMemcpy(d_graph_, &header, sizeof(header), cudaMemcpyHostToDevice);
+// The single publishing store. Every arena byte it names is already on the
+// device, so this is a 40-byte copy: the last place a multi-device install can
+// fail, and the cheapest one.
+bool DeviceAgent::CommitGraphProgram(std::string& error)
+{
+    if (!graph_staged_) {
+        error = "no staged graph to commit";
+        return false;
+    }
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    tapid::graph::GraphProgram header{};
+    header.nodes = d_graph_nodes_[graph_pending_slot_];
+    header.lists = d_graph_lists_[graph_pending_slot_];
+    header.succ_pool = d_graph_succ_[graph_pending_slot_];
+    header.n_nodes = graph_pending_n_nodes_;
+    header.n_lists = graph_pending_n_lists_;
+    header.n_edges = graph_pending_n_edges_;
+    header.entry_pc = graph_pending_entry_pc_;
+    const cudaError_t rc = cudaMemcpy(
+        d_graph_, &header, sizeof(header), cudaMemcpyHostToDevice);
     if (rc != cudaSuccess) {
         error = std::string("graph header publish failed: ") +
                 cudaGetErrorString(rc);
         return false;
     }
-    graph_live_slot_ = slot;
+    graph_live_slot_ = graph_pending_slot_;
+    graph_staged_ = false;
     return true;
 }
 
@@ -1188,13 +1209,6 @@ bool DeviceAgent::ReadDeviceHealth(tapid::graph::DeviceHealth& out)
     CUDA_CHECK(cudaSetDevice(gpu_));
     return cudaMemcpy(&out, d_health_, sizeof(out), cudaMemcpyDeviceToHost) ==
            cudaSuccess;
-}
-
-void DeviceAgent::ClearGraphProgram()
-{
-    if (d_graph_ == nullptr) return;
-    CUDA_CHECK(cudaSetDevice(gpu_));
-    CUDA_CHECK(cudaMemset(d_graph_, 0, sizeof(tapid::graph::GraphProgram)));
 }
 
 bool DeviceAgent::BindDenseWeights(const tapid::WeightPoolDesc& desc,

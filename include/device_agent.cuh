@@ -128,16 +128,23 @@ public:
     PipelineProgram*    GetDeviceProgram()     const { return d_program_; }   // Step 2: HBM execution authority
     // Graph orchestration: the published template header for d_program_.
     const tapid::graph::GraphProgram* GetDeviceGraph() const { return d_graph_; }
-    // Transactional publish. Copies the staged templates into the arena the
-    // device is NOT currently reading, then overwrites the header as the single
-    // publishing store. Any rejection or copy failure returns false with the
-    // previous graph still active.
+    // Transactional publish, split so a MULTI-device install is all-or-nothing.
+    // Stage copies the templates into the arena the device is NOT reading and
+    // remembers the header it would publish; Commit performs that single
+    // publishing store. The scheduler stages every device before committing
+    // any, so a failure on device 3 cannot leave devices 0-2 running a graph
+    // that no device's program matches. Stage failure leaves the previous graph
+    // active on that device, and an uncommitted stage is simply discarded.
+    bool StageGraphProgram(const tapid::graph::GraphProgramHost& host,
+                           std::string& error);
+    bool CommitGraphProgram(std::string& error);
+    // Single-device convenience used at startup, before any daemon is running:
+    // stage then commit on one card.
     bool UploadGraphProgram(const tapid::graph::GraphProgramHost& host,
-                            std::string& error);
-    // Publish an empty header: "no graph for the program that is installing".
-    // The fail-safe whenever a build or upload does not complete, because a
-    // stale graph beside a new program is worse than no graph at all.
-    void ClearGraphProgram();
+                            std::string& error)
+    {
+        return StageGraphProgram(host, error) && CommitGraphProgram(error);
+    }
     tapid::graph::NodeRuntime*   GetDeviceNodeRuntime() const { return d_node_rt_; }
     tapid::graph::DeviceHealth*  GetDeviceHealth()  const { return d_health_; }
     tapid::graph::HealthTracker* GetDeviceHealthTracker() const { return d_health_tracker_; }
@@ -395,6 +402,16 @@ private:
     tapid::graph::ListTemplate*       d_graph_lists_[2]{nullptr, nullptr};
     uint16_t*                         d_graph_succ_[2]{nullptr, nullptr};
     uint32_t                          graph_live_slot_{1};   // next stage = ^1 = 0
+    // Set by StageGraphProgram, consumed by CommitGraphProgram. graph_staged_
+    // false means "nothing to publish"; the header is not touched. Kept as the
+    // header's fields rather than the header itself: GraphProgram is only
+    // forward-declared here, and this file is included where it stays that way.
+    uint32_t                          graph_pending_slot_{0};
+    uint32_t                          graph_pending_n_nodes_{0};
+    uint32_t                          graph_pending_n_lists_{0};
+    uint32_t                          graph_pending_n_edges_{0};
+    uint32_t                          graph_pending_entry_pc_{0};
+    bool                              graph_staged_{false};
     tapid::graph::NodeRuntime*        d_node_rt_{nullptr};
     tapid::graph::DeviceHealth*       d_health_{nullptr};
     tapid::graph::HealthTracker*      d_health_tracker_{nullptr};

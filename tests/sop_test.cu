@@ -48,6 +48,7 @@
 #include "tapid/pipeline.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
+#include "graph_builder.cuh"
 #ifdef TAPID_TEST_PIPELINE_TRACE
 #include "host_scheduler.cuh"
 #endif
@@ -146,12 +147,27 @@ static void gate_h() {
                    HostCommandResult::InvalidPayload);
     }
 
-    // H5: SOP-absent program stays LOADABLE (runtime SopFor is the availability
-    // authority — the Gate D contract).
+    // H5: the payload validator still says YES — a SOP-absent program is
+    // vocabulary-valid, and that layer only checks the vocabulary. What changed
+    // is that vocabulary validity is no longer sufficient for LOADABILITY: the
+    // graph is the acquisition authority, so set_program refuses a program it
+    // cannot template (H5b, and Gate D end to end).
     {
         ProgramUnroll u;
-        report("H5 vocabulary-valid SOP-absent program loads (runtime authority)",
+        report("H5 vocabulary-valid SOP-absent program passes payload validation",
                ValidateAndUnrollProgram(make_program_sop_absent(), u) == HostCommandResult::Ok);
+    }
+
+    // H5b: ...and the graph builder is where it fails, with the reason named.
+    {
+        ProgramUnroll u;
+        tapid::graph::GraphProgramHost g;
+        bool ok = ValidateAndUnrollProgram(make_program_sop_absent(), u) ==
+                  HostCommandResult::Ok;
+        ok = ok && tapid::graph::BuildGraphProgram(
+                       u, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &g) ==
+                       tapid::graph::GraphBuildStatus::MissingSop;
+        report("H5b SOP-absent program has no graph (MissingSop)", ok);
     }
 
     // H6: movement topology and compute tiling are separate axes.
@@ -709,20 +725,38 @@ static void gate_r(HostScheduler& scheduler) {
            run_batch(scheduler, 0xE100u, 2.0f * TEST_INPUT_VALUE + 10.0f));
 }
 
-// Gate D — one daemon-stopping error case per PROCESS (Termination sets the stop
-// flag), so the two runtime failure modes are selected by invocation:
-//   default        → D1: node_kind with NO registered SOP (D_SOP_NOT_AVAILABLE)
+// Gate D — the two ways a program can be unrunnable, and the two DIFFERENT
+// layers that must refuse it. Selected by invocation because the second one
+// stops the daemons (Termination sets the stop flag), and that is one error
+// case per PROCESS:
+//   default        → D1: node_kind with NO registered SOP. Refused AT LOAD:
+//                        no graph can be built, so no list would ever be
+//                        published and no worker could ever acquire a job.
+//                        set_program rejects; the installed program is untouched.
 //   --unsupported  → D2: registered SOP declaring a still-reserved capability
-//                        (LocalScatter) — must be an explicit refusal
-//                        (D_SOP_UNSUPPORTED), never silent success (D3.4).
+//                        (LocalScatter). It TEMPLATES fine — capability is not a
+//                        topology question — so it loads, and the refusal is the
+//                        runtime's: explicit D_SOP_UNSUPPORTED, never silent
+//                        success (D3.4).
 // Run BOTH on the node:  ./build/sop_test 0 1 2  &&  ./build/sop_test 0 1 2 --unsupported
 static void gate_d(HostScheduler& scheduler, bool unsupported_mode) {
-    SetProgramPayload p = unsupported_mode ? make_program_reserved_entry()
-                                           : make_program_sop_absent();
-    HostCommandResult r = scheduler.set_program(p, std::chrono::milliseconds(10000));
-    report(unsupported_mode
-               ? "D0 reserved-capability program loads (declaration tags load; runtime refuses)"
-               : "D0 SOP-absent program loads (vocabulary-valid; runtime is the authority)",
+    if (!unsupported_mode) {
+        HostCommandResult r = scheduler.set_program(
+            make_program_sop_absent(), std::chrono::milliseconds(10000));
+        report("D0 SOP-absent program is REJECTED at load (no graph, no schedule)",
+               r == HostCommandResult::InvalidPayload);
+        // The rejection is free: it happens before the quiesce, so the program
+        // Gate R installed is still the live one and still runs. This is the
+        // half a rejection can get wrong — refusing the new program but
+        // damaging the old one.
+        report("D1 rejected install leaves the previous program running",
+               run_batch(scheduler, 0xD100u, 2.0f * TEST_INPUT_VALUE + 10.0f));
+        return;
+    }
+
+    HostCommandResult r = scheduler.set_program(
+        make_program_reserved_entry(), std::chrono::milliseconds(10000));
+    report("D0 reserved-capability program loads (it templates; runtime refuses)",
            r == HostCommandResult::Ok);
     if (r != HostCommandResult::Ok) return;
 
@@ -733,9 +767,7 @@ static void gate_d(HostScheduler& scheduler, bool unsupported_mode) {
     TensorResult out = scheduler.FetchResult(0xD100u, std::chrono::milliseconds(30000));
     // No sink published, no legacy fallback, no silent success ⇒ no result ever
     // lands. Expect the daemon's explicit error line in stdout above.
-    report(unsupported_mode
-               ? "D2 reserved-capability SOP: explicit D_SOP_UNSUPPORTED refusal, no result"
-               : "D1 unavailable SOP: no result published, no Legacy fallback",
+    report("D2 reserved-capability SOP: explicit D_SOP_UNSUPPORTED refusal, no result",
            out.empty());
 }
 #endif  // TAPID_TEST_PIPELINE_TRACE

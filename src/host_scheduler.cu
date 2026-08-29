@@ -717,6 +717,41 @@ HostCommandResult HostScheduler::set_program(
     HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll);
     if (vr != HostCommandResult::Ok) return vr;
 
+    // (0b) ...and reject one that cannot be TEMPLATED, for the same reason and
+    //      in the same place. The graph is the acquisition authority since S5:
+    //      a program with no graph publishes no list, so no worker can ever
+    //      acquire a job for it. Accepting such a program used to be right —
+    //      the queues ran it and the graph was only a shadow — and would now
+    //      install a program that silently never runs. Vocabulary validity is
+    //      no longer sufficient for loadability; schedulability is the contract.
+    //
+    //      Built at the carrier envelope (N_ROWS_BUFFER rows, TOKEN_COL_CAP
+    //      entry width), not at a batch shape: row groups beyond the actual
+    //      batch get zero jobs at InitBatch time (design §5), and every stage's
+    //      real column width comes from its own dimension rule, so the entry
+    //      width only has to be an upper bound.
+    //
+    //      Before the quiesce, so a rejected program costs nothing: no
+    //      admission block, no drain, no device touched, previous program live.
+    tapid::graph::GraphProgramHost graph_host;
+    const tapid::graph::GraphBuildStatus gs = tapid::graph::BuildGraphProgram(
+        unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &graph_host);
+    if (gs != tapid::graph::GraphBuildStatus::Ok) {
+        fprintf(stderr,
+                "[Host] set_program: program cannot be templated (graph build "
+                "status %u) — rejected; the installed program is untouched\n",
+                (uint32_t)gs);
+        return HostCommandResult::InvalidPayload;
+    }
+    if (!tapid::graph::GraphFitsDeviceEnvelope(graph_host)) {
+        fprintf(stderr,
+                "[Host] set_program: graph exceeds the device template envelope "
+                "(%zu nodes, %zu lists, %zu edges) — rejected\n",
+                graph_host.nodes.size(), graph_host.lists.size(),
+                graph_host.succ_pool.size());
+        return HostCommandResult::InvalidPayload;
+    }
+
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     // (1) Quiesce: stop admission + drain old-program work (reuse the existing helpers).
     BlockInputAdmission();
@@ -725,44 +760,39 @@ HostCommandResult HostScheduler::set_program(
         return HostCommandResult::Timeout;
     }
 
-    // (1b) Build the graph templates for the SAME unroll and publish them
-    //      BEFORE the device publishes the new program version. Admission is
-    //      blocked and old work is drained here, so no reader is live; the
-    //      per-agent header copy is still the single publishing store, which
-    //      keeps the previous graph active on a failed arena copy.
+    // (1b) Publish the templates built in (0b) BEFORE the device publishes the
+    //      new program version. Admission is blocked and old work is drained
+    //      here, so no reader is live.
     //
-    //      The templates are built at the carrier envelope (N_ROWS_BUFFER rows,
-    //      TOKEN_COL_CAP entry width), not at a batch shape: row groups beyond
-    //      the actual batch get zero jobs at InitBatch time (design §5), and
-    //      every stage's real column width comes from its own dimension rule,
-    //      so the entry width only has to be an upper bound.
-    //
-    //      A graph that will not build does NOT reject the program while the
-    //      legacy scheduler is still the acquisition authority (S1-S4): the
-    //      graph is published empty instead, which turns the shadow off for
-    //      this program. Publishing nothing is not an option — a stale graph
-    //      beside a new program would compare the wrong node.
-    tapid::graph::GraphProgramHost graph_host;
-    const tapid::graph::GraphBuildStatus gs = tapid::graph::BuildGraphProgram(
-        unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &graph_host);
-    const bool graph_ok =
-        gs == tapid::graph::GraphBuildStatus::Ok &&
-        tapid::graph::GraphFitsDeviceEnvelope(graph_host);
-    if (!graph_ok) {
-        printf("[Host] set_program: no graph for this program (build status %u) "
-               "— graph orchestration disabled until the next install\n",
-               (uint32_t)gs);
+    //      Two phases across devices, because the graph is now mandatory: stage
+    //      the arenas everywhere first, and only commit the headers once every
+    //      device has staged. A one-phase loop that failed on device 3 would
+    //      leave devices 0-2 pointing at a graph for a program that never
+    //      installs — a mismatch no device could detect. Staging touches only
+    //      the arena the device is NOT reading, so abandoning it is free.
+    for (int i = 0; i < (int)active_device_count_; i++) {
+        std::string graph_error;
+        if (!agents_[i]->StageGraphProgram(graph_host, graph_error)) {
+            fprintf(stderr,
+                    "[Host] set_program: graph staging failed on device %d: %s "
+                    "— rejected; every device keeps its previous graph\n",
+                    i, graph_error.c_str());
+            UnblockInputAdmission();
+            return HostCommandResult::InvalidPayload;
+        }
     }
     for (int i = 0; i < (int)active_device_count_; i++) {
         std::string graph_error;
-        if (graph_ok && agents_[i]->UploadGraphProgram(graph_host, graph_error)) {
-            continue;
+        if (!agents_[i]->CommitGraphProgram(graph_error)) {
+            // A 40-byte copy onto a device that just accepted its arenas. If
+            // this fails the card is in trouble; say so and stop rather than
+            // installing a program half the fleet cannot schedule.
+            fprintf(stderr,
+                    "[Host] set_program: graph publish failed on device %d: %s\n",
+                    i, graph_error.c_str());
+            UnblockInputAdmission();
+            return HostCommandResult::Timeout;
         }
-        if (graph_ok) {
-            printf("[Host] set_program: graph upload failed on device %d: %s\n",
-                   i, graph_error.c_str());
-        }
-        agents_[i]->ClearGraphProgram();
     }
 
     // (2) Install on every device, collect acks.
