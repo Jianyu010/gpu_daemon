@@ -92,6 +92,16 @@ step6p5 31/0 · all source contracts
 Stability: wheel 16/16 clean consecutive rounds; movement 25/0/1 and pipeline
 40/0 for 8 further rounds each — 16 more launch/shutdown cycles with no hang.
 
+`tapid-profile-pyshim`, `core-profile-test` and `runtime-shape-test` also build
+clean at `ARCH=sm_89`; the profile build matters because it compiles the queue
+profiling vocabulary the refactor rewrote.
+
+One sweep under load showed `step6p5` at 29/2 with `T6 ... gather timeout` and a
+184 s wall (against ~7 s normally). Four consecutive re-runs gave 31/0. That is
+the documented tenant-load signature for this gate (issue #65), not a
+regression — but it is the reason a sweep's `loadavg` line is worth reading
+before believing any timing-sensitive verdict.
+
 **`movement` improved.** T3.2d/e had been failing since before this work
 (23 passed, 2 failed, 1 blocked). They now pass: 25/0/1. The graph scheduler
 fixed them.
