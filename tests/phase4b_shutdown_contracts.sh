@@ -6,6 +6,19 @@ if ! grep -q 'void StopAllThreads();' include/device_agent.cuh; then
     exit 1
 fi
 
+# The acquisition path must not reintroduce an unbounded wait: a worker that
+# spins inside AcquireJob instead of returning to the ShouldRun() test cannot
+# be shut down.
+if ! awk '
+  /__device__ bool AcquireJob\(/ { in_fn = 1 }
+  in_fn && /while *\(/ { bad = 1 }
+  in_fn && /^}/ { if (in_fn) exit }
+  END { exit bad ? 1 : 0 }
+' src/graph_orchestration.cu; then
+    echo "AcquireJob must be a bounded scan; the only wait is PersistentCore's ShouldRun() loop" >&2
+    exit 1
+fi
+
 awk '
   /void HostScheduler::Shutdown\(\)/ { in_shutdown = 1 }
   /bool HostScheduler::StartIpcServer/ { in_shutdown = 0 }
@@ -42,20 +55,24 @@ awk '
   }
 ' src/device_agent.cu
 
-if ! grep -qF 'while (ShouldRun() && n_retry <= retry_limit)' src/workers.cu; then
-    echo "worker queue retry waits must observe ShouldRun() before shutdown" >&2
+# S5c/S6: the queue retry wait this used to pin is gone with the queues. The
+# property survives in a stronger form — the worker's ONLY wait is its main
+# loop, gated on ShouldRun(), and acquisition itself is a bounded scan with no
+# retry loop to get stuck in.
+if ! grep -qF 'while (ShouldRun()) {' src/workers.cu; then
+    echo "PersistentCore's poll loop must observe ShouldRun() so shutdown drains" >&2
     exit 1
 fi
-if ! grep -qF 'while (ShouldRun() && temp.ready.load(cuda::memory_order_acquire) == 0)' src/workers.cu; then
-    echo "worker queue ready waits must observe ShouldRun() before shutdown" >&2
-    exit 1
-fi
-if ! grep -qF 'while (ShouldRun() && n_retry <= retry_limit)' src/scheduler_daemons.cu; then
-    echo "scheduler queue retry waits must observe ShouldRun() before shutdown" >&2
-    exit 1
-fi
-if ! grep -qF 'if (!ShouldRun()) return false;' src/scheduler_daemons.cu; then
-    echo "scheduler queue publish waits must bail out when shutdown starts" >&2
+# Every remaining poll loop in the scheduler must be ShouldRun()-gated: with the
+# queues gone these are the only places a daemon can wait, so one ungated loop
+# is one that shutdown cannot drain.
+if awk '
+  /while *\(true\)|while *\(1\)|for *\( *;; *\)/ { bad = NR }
+  END { exit bad ? 1 : 0 }
+' src/scheduler_daemons.cu src/workers.cu; then
+    :
+else
+    echo "scheduler/worker poll loops must be ShouldRun()-gated, not while(true)" >&2
     exit 1
 fi
 if grep -qF '|| drain_head != h_hmq_->head.load(cuda::memory_order_acquire)' src/device_agent.cu; then

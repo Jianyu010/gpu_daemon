@@ -48,6 +48,9 @@ __device__ void BufferCleaner(float* ref, ThreadLayout t);
 __device__ void ScoreBoardResetter(ScoreBoard* sb);
 __device__ bool check_all_zero(volatile uint32_t* active_workers, int n);
 __device__ bool CheckJobDone(ScoreBoard* sb);
+// S6: the ordered completion tail, run by the worker CTA that RetireJob told
+// the batch was complete. COLLECTIVE — every thread must reach it.
+__device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t);
 __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to);
 // COLLECTIVE over the JobIssuer CTA (issue #122): the 6144-store scoreboard reset
 // is spread across the block, so every thread must reach this call.
@@ -60,11 +63,9 @@ __device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, DataBlock* inpu
 __device__ ScoreBoard* FetchScoreBoard();
 __device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages);
 __device__ void Termination(ScoreBoard* sb, DaemonStatusFlags status, DaemonReturnCode code);
-__device__ bool CheckJobDoneWithDebug(ScoreBoard* sb);
 
 // Zero-arg daemon entry points — all state via d_config
 __device__ void JobIssuer();
-__device__ void ScoreBoardWatcher();
 
 
 

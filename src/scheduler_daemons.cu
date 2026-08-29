@@ -1563,7 +1563,7 @@ __device__ bool ClaimGatherInputs(DataBlock* first, uint32_t expected, DataBlock
 // (idle Spare slabs, already held B_INUSE by the ledger), NEVER from the global
 // work_pool ring (the old ibuf indexing) and never via a fresh mid-pipeline
 // global claim (D2.17/D2.28). Marks each used slab ReservedRole::Scratch;
-// ScoreBoardWatcher returns them to Spare on batch completion. All-or-nothing:
+// CleanupTail returns them to Spare on batch completion. All-or-nothing:
 // on shortfall every tentative Scratch mark is rolled back and the caller
 // releases-and-retries through the existing failure path.
 __device__ bool ClaimScratchFromReserved(
@@ -1945,7 +1945,7 @@ __device__ void InitScoreboard(
 
     // State 2 reserves the board while the graph instance and stage prototypes
     // are still being formed.  FetchScoreBoard treats every non-zero state as
-    // occupied, while S5 workers and CheckJobDone accept only the release-
+    // occupied, while S5 workers accept only the release-
     // published state 1.
     __syncthreads();
     if (t.linear_id == 0) {
@@ -2074,7 +2074,7 @@ __device__ void JobIssuer()
                     kHealthStallReportMs, d_config.health_tracker,
                     d_config.health);
 #ifdef TAPID_TEST_PIPELINE_TRACE
-                // While the ScoreBoardWatcher is still alive, its completion
+                // The completion classification the ScoreBoardWatcher used to own
                 // classification and the watchdog's must never disagree — they
                 // are the same predicate over the same consistent read, so a
                 // non-zero count is a real bug, not a race.
@@ -3582,25 +3582,6 @@ __device__ bool CheckJobDone(ScoreBoard* sb)
     return workers_zero;
 }
 
-__device__ bool CheckJobDoneWithDebug(ScoreBoard* sb)
-{
-    uint32_t finished = sb->n_jobs_finished.load(cuda::memory_order_acquire);
-    uint32_t expected = sb->n_jobs_expected.load(cuda::memory_order_acquire);
-    uint32_t in_use_val = sb->in_use.load(cuda::memory_order_acquire);
-
-    d_config.sbws->n_jobs_finished.store(finished, cuda::memory_order_relaxed);
-    d_config.sbws->n_jobs_expected.store(expected, cuda::memory_order_relaxed);
-    d_config.sbws->in_use.store(in_use_val, cuda::memory_order_relaxed);
-    const bool counters_done =
-        (finished == expected) && (in_use_val == 1) && (expected > 0);
-    const bool workers_zero =
-        !counters_done || check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE);
-    d_config.sbws->active_workers_sum.store(workers_zero ? 0u : 1u, cuda::memory_order_relaxed);
-
-    bool result = counters_done && workers_zero;
-    d_config.sbws->check_result.store(result ? 1u : 0u, cuda::memory_order_relaxed);
-    return result;
-}
 
 __device__ bool IsStageTileDone(ScoreBoard* sb, uint32_t stage, uint32_t tile_id)
 {
@@ -3609,9 +3590,9 @@ __device__ bool IsStageTileDone(ScoreBoard* sb, uint32_t stage, uint32_t tile_id
     return (sb->stage_tile_done[stage][word].load(cuda::memory_order_acquire) & mask) != 0u;
 }
 
-// The live per-stage readiness test. S5c: the promoter that used to consult it
-// is gone — dependencies are resolved by RetireJob against the graph — but the
-// ScoreBoardWatcher still evaluates it while it owns cleanup (through S6).
+// The live per-stage readiness test. Dependencies are resolved by RetireJob
+// against the graph now; this survives as the substrate predicate the movement
+// and wheel gates assert stage ordering with.
 __device__ bool StageDependencySatisfied(
     ScoreBoard* sb, uint32_t stage_idx, uint32_t tile, uint32_t row,
     uint32_t col)
@@ -3682,26 +3663,30 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
 
 
 
-__device__ void ScoreBoardWatcher()
+// ---- S6: the ordered completion tail, owned by the completing worker -------
+//
+// Seven steps whose ORDER is the contract (#41): local release/reset, output
+// park/bind, __threadfence, local B_READY, __threadfence_system, remote
+// B_READY, and finally the retained-window in-flight clear. A reader that sees
+// a published block must see every local effect behind it.
+//
+// COLLECTIVE: every thread of the calling CTA must reach this. The bulk of the
+// work is thread 0's bookkeeping, but BufferCleaner in the middle is a 68 MiB
+// memset that stays spread across all 256 threads — which is the whole reason
+// this moves to a worker CTA rather than staying on a single daemon.
+//
+// Entered exactly once per batch: RetireJob hands out Retire::SopComplete on a
+// node-level counter that exactly one CTA observes reaching its expected value.
+__device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
 {
-    const ThreadLayout t = LinearThreadLayout();
-    // #134: SBW already ends every round with __syncthreads() before its sleep, so a
-    // block-uniform idle signal is free here. "Active" = at least one scoreboard was
-    // found complete and cleaned this round.
-    __shared__ bool s_round_cleaned;
-    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
-    __shared__ bool do_cleaning;
-    __shared__ ScoreBoard* this_sb;
     __shared__ bool cleaning_program_path;
     __shared__ bool cleaning_terminal_output;
     __shared__ DataBlock* cleaning_output;
     __shared__ DataBlock* ready_blocks[MAX_DEVICES];
     __shared__ uint32_t ready_n;
-    // Step 4.5 (#30/#31): remote reception blocks published this cleanup — flipped LAST
-    // (after all local cleanup/park/reset, the #41 publication-order rule), via a system
-    // fence + a remote B_READY store per destination (sender-local flip realization).
+    // Step 4.5 (#30/#31): remote reception blocks published by this cleanup are
+    // flipped LAST, after every local effect, via a system fence plus one
+    // remote B_READY store per destination.
     __shared__ DataBlock* remote_blocks[MAX_DEVICES];
 #ifdef TAPID_TEST_PIPELINE_TRACE
     __shared__ uint8_t   remote_dst[MAX_DEVICES];
@@ -3709,417 +3694,256 @@ __device__ void ScoreBoardWatcher()
     __shared__ uint32_t  remote_batch[MAX_DEVICES];
 #endif
     __shared__ uint32_t  remote_n;
-    // #34: the completed batch's retained window sink (consume output or emit input);
-    // its window's in_flight flag is cleared LAST, after all cleanup (the #41 rule).
+    // #34: the completed batch's retained window sink; its in-flight flag is
+    // cleared last of all.
     __shared__ DataBlock* window_sink;
 #ifdef TAPID_TEST_CORE_PROFILE
-    __shared__ bool profile_scoreboard_active;
-    __shared__ bool profile_sample_inactive;
-    __shared__ uint64_t profile_visit_start_ns;
-    __shared__ uint64_t profile_completion_start_ns;
     __shared__ uint64_t profile_cleanup_start_ns;
-    __shared__ uint32_t profile_round_active_workers;
-    uint32_t profile_inactive_sample_counter = 0u;
 #endif
 
-    if (t.linear_id == 0) {
-        d_config.sbws->status.store(SB_INITIATED, cuda::memory_order_release);
-    }
-
-    __syncthreads();
-
-    while (ShouldRun()) {
-        if (t.linear_id == 0) s_round_cleaned = false;   // #134 per-round idle signal
-        __syncthreads();
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (t.linear_id == 0) profile_round_active_workers = 0u;
-#endif
-        for (size_t i = 0; i < d_config.sb_size; i++) {
             if (t.linear_id == 0) {
-                this_sb = d_config.sb[i];
-                d_config.sbws->status.store(SB_IDLE, cuda::memory_order_release);
-                d_config.sbws->scoreboard_id.store((uint32_t)i);
 #ifdef TAPID_TEST_CORE_PROFILE
-                profile_scoreboard_active =
-                    this_sb->in_use.load(cuda::memory_order_acquire) != 0u;
-                profile_sample_inactive = false;
-                if (CoreProfileCaptureActive(d_config.core_profile)) {
-                    const uint64_t now = TapidGlobalClockNs();
-                    if (profile_scoreboard_active) {
-                        profile_visit_start_ns = now;
-                        CoreScoreboardProfile& scoreboard_profile =
-                            d_config.core_profile->scoreboards[i];
-                        if (scoreboard_profile.last_visit_ns != 0u) {
-                            CoreDurationAdd(
-                                d_config.core_profile->sbw.active_visit_gap,
-                                now - scoreboard_profile.last_visit_ns);
-                        }
-                        scoreboard_profile.last_visit_ns = now;
-                        // #127: promotion accounting moved to JobPromoter with
-                        // the promote call itself (#125); SBW no longer seeds
-                        // or publishes a promotion probe.
-                    } else {
-                        profile_sample_inactive =
-                            ((profile_inactive_sample_counter++ & 255u) == 0u);
-                        if (profile_sample_inactive) profile_visit_start_ns = now;
-                    }
-                }
+                profile_cleanup_start_ns =
+                    CoreProfileCaptureActive(d_config.core_profile)
+                        ? TapidGlobalClockNs() : 0u;
 #endif
-            }
-            __syncthreads();
-            // Issue #122 RFC §4.3: PromoteReadyWaitingJobs moved to the
-            // dedicated JobPromoter daemon (role 7 in omni_entry). SBW now
-            // focuses on detect + cleanup only; promotion runs continuously
-            // in a separate CTA, decoupling the scan cadence from SBW's
-            // per-iteration cleanup cost.
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (t.linear_id == 0 && profile_scoreboard_active &&
-                CoreProfileCaptureActive(d_config.core_profile)) {
-                profile_completion_start_ns = TapidGlobalClockNs();
-            }
-#endif
-            if (t.linear_id == 0) {
-                for (uint32_t stage = 0; stage < this_sb->n_stages; stage++) {
-                    if (this_sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire) > 0 &&
-                        this_sb->stage_jobs_finished[stage].load(cuda::memory_order_acquire) >=
-                            this_sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire)) {
-                        this_sb->current_stage = stage;
-                    }
+                cleaning_output = sb->output;
+                cleaning_program_path = (cleaning_output != nullptr &&
+                                         cleaning_output->pc != INVALID_PC);
+                cleaning_terminal_output =
+                    cleaning_program_path && cleaning_output->pool_id == POOL_TERMINAL;
+                ready_n = 0u;
+                remote_n = 0u;
+                window_sink = nullptr;
+                for (uint32_t r = 0; r < (uint32_t)MAX_DEVICES; r++) {
+                    ready_blocks[r] = nullptr;
+                    remote_blocks[r] = nullptr;
                 }
-                do_cleaning = CheckJobDoneWithDebug(this_sb);
-                if (do_cleaning) s_round_cleaned = true;
-#ifdef TAPID_TEST_CORE_PROFILE
-                if (CoreProfileCaptureActive(d_config.core_profile)) {
-                    const uint64_t now = TapidGlobalClockNs();
-                    if (profile_scoreboard_active) {
-                        CoreDurationAdd(
-                            d_config.core_profile->sbw.completion_check,
-                            now - profile_completion_start_ns);
-                    } else if (profile_sample_inactive) {
-                        CoreDurationAdd(
-                            d_config.core_profile->sbw.inactive_scan,
-                            now - profile_visit_start_ns);
-                    }
-                    // Issue #122 per-SOP profile: peak active workers on this
-                    // scoreboard, and accumulate into the round-total so the
-                    // post-round all-workers-idle state machine can decide.
-                    uint32_t active_count = 0u;
-                    for (uint32_t w = 0u; w < (uint32_t)N_WORKERS_PER_DEVICE; w++) {
-                        if (this_sb->active_workers[w] != 0u) active_count++;
-                    }
-                    profile_round_active_workers += active_count;
-                    CoreScoreboardProfile& sb_profile =
-                        d_config.core_profile->scoreboards[i];
-                    if (active_count > sb_profile.peak_active_workers) {
-                        sb_profile.peak_active_workers = active_count;
-                    }
+                // #34: consume batch — the retained window sink is the output; it is
+                // never published or ledgered, only its in-flight flag clears at the end.
+                if (cleaning_output != nullptr && cleaning_output->retained_sink != 0u) {
+                    window_sink = cleaning_output;
                 }
-#endif
-                // Issue #122 latency probe: snapshot the moment the SBW first
-                // observes a scoreboard complete, BEFORE any cleanup runs. The
-                // gap StampComplete -> SbwDetect bounds the worker compute +
-                // SBW poll latency for the step whose jobs this sb holds; the
-                // gap SbwDetect -> ParkPublish bounds the SBW cleanup.
-                if (do_cleaning) {
-                    DataBlock* in_blk = this_sb->input;
-                    DataBlock* out_blk = this_sb->output;
-                    TAPID_TRACE(TraceEvent::SbwDetect, 0xFFu, 0xFFu, 0u,
-                                in_blk != nullptr ? in_blk->dblock_id : 0xFFFFFFFFu,
-                                out_blk != nullptr ? out_blk->dblock_id : 0xFFFFFFFFu,
-                                in_blk != nullptr ? in_blk->pc : INVALID_PC,
-                                out_blk != nullptr ? out_blk->pc : INVALID_PC,
-                                in_blk != nullptr ? (uint32_t)in_blk->request_id : 0u,
-                                0u, 0xFFFFFFFFu, 0xFFFFFFFFu);
-                }
-            }
 
-            __syncthreads();
-
-            if (do_cleaning) {
-                if (t.linear_id == 0) {
-#ifdef TAPID_TEST_CORE_PROFILE
-                    profile_cleanup_start_ns =
-                        CoreProfileCaptureActive(d_config.core_profile)
-                            ? TapidGlobalClockNs() : 0u;
-#endif
-                    cleaning_output = this_sb->output;
-                    cleaning_program_path = (cleaning_output != nullptr &&
-                                             cleaning_output->pc != INVALID_PC);
-                    cleaning_terminal_output =
-                        cleaning_program_path && cleaning_output->pool_id == POOL_TERMINAL;
-                    ready_n = 0u;
-                    remote_n = 0u;
-                    window_sink = nullptr;
-                    for (uint32_t r = 0; r < (uint32_t)MAX_DEVICES; r++) {
-                        ready_blocks[r] = nullptr;
-                        remote_blocks[r] = nullptr;
-                    }
-                    // #34: consume batch — the retained window sink is the output; it is
-                    // never published or ledgered, only its in-flight flag clears at the end.
-                    if (cleaning_output != nullptr && cleaning_output->retained_sink != 0u) {
-                        window_sink = cleaning_output;
-                    }
-
-                    if (cleaning_program_path && !cleaning_terminal_output &&
-                        window_sink == nullptr) {
-                        if (this_sb->n_recv > 0u) {
-                            for (uint32_t r = 0;
-                                 r < this_sb->n_recv && r < (uint32_t)MAX_DEVICES;
-                                 r++) {
-                                DataBlock* recv = this_sb->recv_blocks[r];
-                                if (recv == nullptr) continue;
-                                if (this_sb->recv_refs[r].dblock_id >= (uint32_t)N_WORK_SLABS &&
-                                    this_sb->recv_refs[r].pool_id == POOL_WORK) {
-                                    // Reception-ring destination (#31), self OR peer: the
-                                    // receiver owns it via land-!=-run — NEVER leak a
-                                    // sender-local bound_sb; flip happens last, below.
-                                    remote_blocks[remote_n] = recv;
+                if (cleaning_program_path && !cleaning_terminal_output &&
+                    window_sink == nullptr) {
+                    if (sb->n_recv > 0u) {
+                        for (uint32_t r = 0;
+                             r < sb->n_recv && r < (uint32_t)MAX_DEVICES;
+                             r++) {
+                            DataBlock* recv = sb->recv_blocks[r];
+                            if (recv == nullptr) continue;
+                            if (sb->recv_refs[r].dblock_id >= (uint32_t)N_WORK_SLABS &&
+                                sb->recv_refs[r].pool_id == POOL_WORK) {
+                                // Reception-ring destination (#31), self OR peer: the
+                                // receiver owns it via land-!=-run — NEVER leak a
+                                // sender-local bound_sb; flip happens last, below.
+                                remote_blocks[remote_n] = recv;
 #ifdef TAPID_TEST_PIPELINE_TRACE
-                                    remote_dst[remote_n]    = (uint8_t)this_sb->recv_refs[r].device_id;
-                                    remote_pc[remote_n]     = this_sb->recv_refs[r].dblock_id;
-                                    remote_batch[remote_n]  =
-                                        (this_sb->input != nullptr)
-                                            ? (uint32_t)this_sb->input->request_id : 0u;
+                                remote_dst[remote_n]    = (uint8_t)sb->recv_refs[r].device_id;
+                                remote_pc[remote_n]     = sb->recv_refs[r].dblock_id;
+                                remote_batch[remote_n]  =
+                                    (sb->input != nullptr)
+                                        ? (uint32_t)sb->input->request_id : 0u;
 #endif
-                                    remote_n++;
-                                    continue;
-                                }
-                                recv->bound_sb = this_sb;
-                                ready_blocks[ready_n++] = recv;
+                                remote_n++;
+                                continue;
                             }
-                        } else if (cleaning_output->pool_id == POOL_WORK) {
-                            cleaning_output->bound_sb = this_sb;
-                            ready_blocks[ready_n++] = cleaning_output;
+                            recv->bound_sb = sb;
+                            ready_blocks[ready_n++] = recv;
                         }
-                    }
-                    d_config.sbws->status.store(SB_WORKING, cuda::memory_order_release);
-                    if (cleaning_program_path) {
-                        // Producer completion finalizes the §5.6.6 drop handshake: every
-                        // B_DROPPED slab goes B_CLEANED, leaves the ledger, returns budget.
-                        FinalizeDroppedReserved(this_sb);
-                    }
-                    if (cleaning_program_path && cleaning_terminal_output) {
-                        ReleaseReservedSetToCleaned(this_sb, true);
+                    } else if (cleaning_output->pool_id == POOL_WORK) {
+                        cleaning_output->bound_sb = sb;
+                        ready_blocks[ready_n++] = cleaning_output;
                     }
                 }
-                __syncthreads();
-                if (ShouldZeroCompletedInput(this_sb)) {
-                    // Zeroing is dtype-agnostic (zero bits are zero at any width).
-                    BufferCleaner(this_sb->input, t);
+                if (cleaning_program_path) {
+                    // Producer completion finalizes the §5.6.6 drop handshake: every
+                    // B_DROPPED slab goes B_CLEANED, leaves the ledger, returns budget.
+                    FinalizeDroppedReserved(sb);
                 }
-                __syncthreads();
-                if (t.linear_id == 0) {
-                    if (!cleaning_program_path) {
-                        SubstrateReleaseToCleaned(this_sb->input);
-                        ScoreBoardResetter(this_sb);
-                        if (cleaning_output != nullptr) {
-                            __threadfence();
-                            cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                if (cleaning_program_path && cleaning_terminal_output) {
+                    ReleaseReservedSetToCleaned(sb, true);
+                }
+            }
+            __syncthreads();
+            if (ShouldZeroCompletedInput(sb)) {
+                // Zeroing is dtype-agnostic (zero bits are zero at any width).
+                BufferCleaner(sb->input, t);
+            }
+            __syncthreads();
+            if (t.linear_id == 0) {
+                if (!cleaning_program_path) {
+                    SubstrateReleaseToCleaned(sb->input);
+                    ScoreBoardResetter(sb);
+                    if (cleaning_output != nullptr) {
+                        __threadfence();
+                        cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                    }
+                } else if (cleaning_terminal_output) {
+                    if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
+                        SubstrateReleaseToCleaned(sb->input);
+                    } else if (sb->input != nullptr &&
+                               sb->input->recv_src_device != 0xFFFFFFFFu) {
+                        // Step 4.5 (#31): a landed reception block consumed directly by
+                        // the terminal step returns to its ring (credit restored).
+                        TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
+                                    (uint8_t)cleaning_output->pool_id, 0u,
+                                    sb->input->dblock_id,
+                                    cleaning_output->dblock_id,
+                                    sb->input->pc, INVALID_PC,
+                                    (uint32_t)cleaning_output->request_id, 0u,
+                                    0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
+                                    (uint8_t)sb->input->recv_src_device,
+                                    (uint8_t)d_config.self_device_id);
+                        RecvReleaseSlab(sb->input);
+                    }
+                    if (cleaning_output != nullptr) {
+                        TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
+                                    (uint8_t)cleaning_output->pool_id, 0u,
+                                    0xFFFFFFFFu, cleaning_output->dblock_id,
+                                    cleaning_output->pc, INVALID_PC,
+                                    (uint32_t)cleaning_output->request_id, 0u,
+                                    0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
+                                    (uint8_t)d_config.self_device_id,
+                                    (uint8_t)d_config.self_device_id);
+                    }
+                    ScoreBoardResetter(sb);
+                    if (cleaning_output != nullptr) {
+                        __threadfence();
+                        cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                    }
+                } else {
+                    // Local continuation exists only if a LOCAL ready block survives
+                    // this cleanup; a batch whose every output went remote has LEFT the
+                    // device — release everything (the receiver re-admits, land != run).
+                    const bool batch_left_device = (ready_n == 0u);
+                    for (uint32_t ii = 0;
+                         ii < sb->n_input_blocks && ii < (uint32_t)MAX_JOB_INPUTS;
+                         ii++) {
+                        DataBlock* in = sb->input_blocks[ii];
+                        if (in == nullptr) continue;
+                        bool seen = false;
+                        for (uint32_t jj = 0; jj < ii; jj++) {
+                            if (sb->input_blocks[jj] == in) seen = true;
                         }
-                    } else if (cleaning_terminal_output) {
-                        if (this_sb->input != nullptr && this_sb->input->pool_id == POOL_TERMINAL) {
-                            SubstrateReleaseToCleaned(this_sb->input);
-                        } else if (this_sb->input != nullptr &&
-                                   this_sb->input->recv_src_device != 0xFFFFFFFFu) {
-                            // Step 4.5 (#31): a landed reception block consumed directly by
-                            // the terminal step returns to its ring (credit restored).
-                            TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
-                                        (uint8_t)cleaning_output->pool_id, 0u,
-                                        this_sb->input->dblock_id,
-                                        cleaning_output->dblock_id,
-                                        this_sb->input->pc, INVALID_PC,
-                                        (uint32_t)cleaning_output->request_id, 0u,
-                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
-                                        (uint8_t)this_sb->input->recv_src_device,
-                                        (uint8_t)d_config.self_device_id);
-                            RecvReleaseSlab(this_sb->input);
+                        if (seen) continue;
+                        if (in->retained_sink != 0u) {
+                            // #34 emit batch: the window sink was the SOURCE — hand it
+                            // back to the window (accepting again); in-flight clears
+                            // at the end of this cleanup.
+                            window_sink = in;
+                            in->status.store(B_FILLING, cuda::memory_order_release);
+                        } else if (in->pool_id == POOL_TERMINAL) {
+                            SubstrateReleaseToCleaned(in);
+                        } else if (in->recv_src_device != 0xFFFFFFFFu) {
+                            // Step 4.5 (#31): consumed reception block → back to ring.
+                            RecvReleaseSlab(in);
+                        } else if (!batch_left_device) {
+                            in->pc = INVALID_PC;
+                            in->status.store(B_INUSE, cuda::memory_order_release);
+                            MarkReservedRole(sb, in, ReservedRole::Spare, 0u);
                         }
-                        if (cleaning_output != nullptr) {
-                            TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
-                                        (uint8_t)cleaning_output->pool_id, 0u,
-                                        0xFFFFFFFFu, cleaning_output->dblock_id,
-                                        cleaning_output->pc, INVALID_PC,
-                                        (uint32_t)cleaning_output->request_id, 0u,
+                        // batch_left_device: ledger inputs are released below with the
+                        // whole ReservedSet — no spare-ify needed.
+                    }
+                    // Step 3: the batch's ping-pong scratch is consumed — return every
+                    // Scratch slab to an idle Spare for the next node / suffix drop.
+                    ReleaseScratchToSpare(sb);
+                    if (batch_left_device) {
+                        ReleaseReservedSetToCleaned(sb, true);
+                        ScoreBoardResetter(sb);
+                    } else {
+                        if (sb->n_recv > 0u) {
+                            for (uint32_t r = 0;
+                                 r < sb->n_recv && r < (uint32_t)MAX_DEVICES;
+                                 r++) {
+                                if (sb->recv_blocks[r] == nullptr) continue;
+                                if (sb->recv_refs[r].device_id !=
+                                    d_config.self_device_id) continue;
+                                MarkReservedRole(sb, sb->recv_blocks[r],
+                                                 ReservedRole::Source, 1u);
+                            }
+                        } else {
+                            MarkReservedRole(sb, sb->output, ReservedRole::Source, 1u);
+                        }
+                        ScoreBoardParkBound(sb);
+                        __threadfence();
+                        for (uint32_t r = 0; r < ready_n; r++) {
+                            if (ready_blocks[r] != nullptr) {
+                                TAPID_TRACE(TraceEvent::ParkPublish, 0xFFu, 0xFFu, 0u,
+                                            0xFFFFFFFFu, ready_blocks[r]->dblock_id,
+                                            0xFFFFFFFFu, ready_blocks[r]->pc,
+                                            (uint32_t)ready_blocks[r]->request_id, 0u,
+                                            0xFFFFFFFFu, 0xFFFFFFFFu);
+                                ready_blocks[r]->status.store(B_READY, cuda::memory_order_release);
+                            }
+                        }
+                    }
+                    // Step 4.5 (#30/#31/#41): remote publication is the FINAL cleanup
+                    // step — after every local release/park/reset — one system fence,
+                    // then a remote B_READY store per destination. BoundaryLeave (#32)
+                    // is emitted with the flip.
+                    if (remote_n > 0u) {
+                        __threadfence_system();
+                        for (uint32_t r = 0; r < remote_n; r++) {
+                            if (remote_blocks[r] == nullptr) continue;
+#ifdef TAPID_TEST_PIPELINE_TRACE
+                            TAPID_TRACE(TraceEvent::BoundaryLeave, 0xFFu,
+                                        (uint8_t)POOL_WORK, 0u,
+                                        0xFFFFFFFFu, remote_pc[r],
+                                        0xFFFFFFFFu, INVALID_PC,
+                                        remote_batch[r], 0u,
                                         0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
                                         (uint8_t)d_config.self_device_id,
-                                        (uint8_t)d_config.self_device_id);
-                        }
-                        ScoreBoardResetter(this_sb);
-                        if (cleaning_output != nullptr) {
-                            __threadfence();
-                            cleaning_output->status.store(B_READY, cuda::memory_order_release);
-                        }
-                    } else {
-                        // Local continuation exists only if a LOCAL ready block survives
-                        // this cleanup; a batch whose every output went remote has LEFT the
-                        // device — release everything (the receiver re-admits, land != run).
-                        const bool batch_left_device = (ready_n == 0u);
-                        for (uint32_t ii = 0;
-                             ii < this_sb->n_input_blocks && ii < (uint32_t)MAX_JOB_INPUTS;
-                             ii++) {
-                            DataBlock* in = this_sb->input_blocks[ii];
-                            if (in == nullptr) continue;
-                            bool seen = false;
-                            for (uint32_t jj = 0; jj < ii; jj++) {
-                                if (this_sb->input_blocks[jj] == in) seen = true;
-                            }
-                            if (seen) continue;
-                            if (in->retained_sink != 0u) {
-                                // #34 emit batch: the window sink was the SOURCE — hand it
-                                // back to the window (accepting again); in-flight clears
-                                // at the end of this cleanup.
-                                window_sink = in;
-                                in->status.store(B_FILLING, cuda::memory_order_release);
-                            } else if (in->pool_id == POOL_TERMINAL) {
-                                SubstrateReleaseToCleaned(in);
-                            } else if (in->recv_src_device != 0xFFFFFFFFu) {
-                                // Step 4.5 (#31): consumed reception block → back to ring.
-                                RecvReleaseSlab(in);
-                            } else if (!batch_left_device) {
-                                in->pc = INVALID_PC;
-                                in->status.store(B_INUSE, cuda::memory_order_release);
-                                MarkReservedRole(this_sb, in, ReservedRole::Spare, 0u);
-                            }
-                            // batch_left_device: ledger inputs are released below with the
-                            // whole ReservedSet — no spare-ify needed.
-                        }
-                        // Step 3: the batch's ping-pong scratch is consumed — return every
-                        // Scratch slab to an idle Spare for the next node / suffix drop.
-                        ReleaseScratchToSpare(this_sb);
-                        if (batch_left_device) {
-                            ReleaseReservedSetToCleaned(this_sb, true);
-                            ScoreBoardResetter(this_sb);
-                        } else {
-                            if (this_sb->n_recv > 0u) {
-                                for (uint32_t r = 0;
-                                     r < this_sb->n_recv && r < (uint32_t)MAX_DEVICES;
-                                     r++) {
-                                    if (this_sb->recv_blocks[r] == nullptr) continue;
-                                    if (this_sb->recv_refs[r].device_id !=
-                                        d_config.self_device_id) continue;
-                                    MarkReservedRole(this_sb, this_sb->recv_blocks[r],
-                                                     ReservedRole::Source, 1u);
-                                }
-                            } else {
-                                MarkReservedRole(this_sb, this_sb->output, ReservedRole::Source, 1u);
-                            }
-                            ScoreBoardParkBound(this_sb);
-                            __threadfence();
-                            for (uint32_t r = 0; r < ready_n; r++) {
-                                if (ready_blocks[r] != nullptr) {
-                                    TAPID_TRACE(TraceEvent::ParkPublish, 0xFFu, 0xFFu, 0u,
-                                                0xFFFFFFFFu, ready_blocks[r]->dblock_id,
-                                                0xFFFFFFFFu, ready_blocks[r]->pc,
-                                                (uint32_t)ready_blocks[r]->request_id, 0u,
-                                                0xFFFFFFFFu, 0xFFFFFFFFu);
-                                    ready_blocks[r]->status.store(B_READY, cuda::memory_order_release);
-                                }
-                            }
-                        }
-                        // Step 4.5 (#30/#31/#41): remote publication is the FINAL cleanup
-                        // step — after every local release/park/reset — one system fence,
-                        // then a remote B_READY store per destination. BoundaryLeave (#32)
-                        // is emitted with the flip.
-                        if (remote_n > 0u) {
-                            __threadfence_system();
-                            for (uint32_t r = 0; r < remote_n; r++) {
-                                if (remote_blocks[r] == nullptr) continue;
-#ifdef TAPID_TEST_PIPELINE_TRACE
-                                TAPID_TRACE(TraceEvent::BoundaryLeave, 0xFFu,
-                                            (uint8_t)POOL_WORK, 0u,
-                                            0xFFFFFFFFu, remote_pc[r],
-                                            0xFFFFFFFFu, INVALID_PC,
-                                            remote_batch[r], 0u,
-                                            0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
-                                            (uint8_t)d_config.self_device_id,
-                                            remote_dst[r]);
+                                        remote_dst[r]);
 #endif
-                                remote_blocks[r]->status.store(B_READY,
-                                                               cuda::memory_order_release);
-                            }
+                            remote_blocks[r]->status.store(B_READY,
+                                                           cuda::memory_order_release);
                         }
                     }
-                    // #34: window handshake — release the in-flight flag LAST, after every
-                    // local release/park/reset and remote flip (the #41 ordering rule).
-                    if (window_sink != nullptr) {
-                        __threadfence();
-                        for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS; w++) {
-                            if (g_windows[w].sink == window_sink &&
-                                g_windows[w].pc != INVALID_PC) {
-                                g_windows[w].in_flight.store(WIN_FREE,
-                                                             cuda::memory_order_release);
-                            }
-                        }
-                    }
-                    do_cleaning = false;
+                }
+                // #34: window handshake — release the in-flight flag LAST, after every
+                // local release/park/reset and remote flip (the #41 ordering rule).
+                if (window_sink != nullptr) {
                     __threadfence();
-#ifdef TAPID_TEST_CORE_PROFILE
-                    if (profile_cleanup_start_ns != 0u) {
-                        const uint64_t now = TapidGlobalClockNs();
-                        CoreDurationAdd(
-                            d_config.core_profile->sbw.cleanup,
-                            now - profile_cleanup_start_ns);
-                        if (cleaning_terminal_output) {
-                            // Close any open all-workers-idle interval at the
-                            // capture boundary so the post-round machine does
-                            // not lose the trailing idle period.
-                            CoreSbwProfile& sbw = d_config.core_profile->sbw;
-                            if (sbw.all_workers_idle_entered_ns != 0u &&
-                                now > sbw.all_workers_idle_entered_ns) {
-                                const uint64_t elapsed =
-                                    now - sbw.all_workers_idle_entered_ns;
-                                sbw.all_workers_idle_ns = CoreSaturatingAdd(
-                                    sbw.all_workers_idle_ns, elapsed);
-                                if (elapsed > sbw.all_workers_idle_longest_ns) {
-                                    sbw.all_workers_idle_longest_ns = elapsed;
-                                }
-                            }
-                            sbw.all_workers_idle_entered_ns = 0u;
-                            d_config.core_profile->capture_end_ns = now;
-                            __threadfence();
+                    for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS; w++) {
+                        if (g_windows[w].sink == window_sink &&
+                            g_windows[w].pc != INVALID_PC) {
+                            g_windows[w].in_flight.store(WIN_FREE,
+                                                         cuda::memory_order_release);
                         }
                     }
-#endif
                 }
-            }
-            __syncthreads();
-        }
-        if (t.linear_id == 0) {
-            d_config.sbws->heartbeat.fetch_add(1u);
-        }
+                __threadfence();
 #ifdef TAPID_TEST_CORE_PROFILE
-        // Issue #122 per-SOP profile: post-round all-workers-idle state machine.
-        // If no scoreboard reported an active worker this round, every worker
-        // is simultaneously not executing a computation task — accumulate that
-        // interval. The first transition into all-idle stamps the entry; the
-        // first transition out closes the interval and updates the longest.
-        if (t.linear_id == 0 && CoreProfileCaptureActive(d_config.core_profile)) {
-            CoreSbwProfile& sbw = d_config.core_profile->sbw;
-            const uint64_t now = TapidGlobalClockNs();
-            if (profile_round_active_workers == 0u) {
-                if (sbw.all_workers_idle_entered_ns == 0u) {
-                    sbw.all_workers_idle_entered_ns = now;
-                    sbw.all_workers_idle_entries =
-                        CoreSaturatingAdd(sbw.all_workers_idle_entries, 1u);
-                }
-            } else if (sbw.all_workers_idle_entered_ns != 0u) {
-                const uint64_t entered = sbw.all_workers_idle_entered_ns;
-                if (now > entered) {
-                    const uint64_t elapsed = now - entered;
-                    sbw.all_workers_idle_ns = CoreSaturatingAdd(
-                        sbw.all_workers_idle_ns, elapsed);
-                    if (elapsed > sbw.all_workers_idle_longest_ns) {
-                        sbw.all_workers_idle_longest_ns = elapsed;
+                if (profile_cleanup_start_ns != 0u) {
+                    const uint64_t now = TapidGlobalClockNs();
+                    CoreDurationAdd(
+                        d_config.core_profile->sbw.cleanup,
+                        now - profile_cleanup_start_ns);
+                    if (cleaning_terminal_output) {
+                        // Close any open all-workers-idle interval at the
+                        // capture boundary so the post-round machine does
+                        // not lose the trailing idle period.
+                        CoreSbwProfile& sbw = d_config.core_profile->sbw;
+                        if (sbw.all_workers_idle_entered_ns != 0u &&
+                            now > sbw.all_workers_idle_entered_ns) {
+                            const uint64_t elapsed =
+                                now - sbw.all_workers_idle_entered_ns;
+                            sbw.all_workers_idle_ns = CoreSaturatingAdd(
+                                sbw.all_workers_idle_ns, elapsed);
+                            if (elapsed > sbw.all_workers_idle_longest_ns) {
+                                sbw.all_workers_idle_longest_ns = elapsed;
+                            }
+                        }
+                        sbw.all_workers_idle_entered_ns = 0u;
+                        d_config.core_profile->capture_end_ns = now;
+                        __threadfence();
                     }
                 }
-                sbw.all_workers_idle_entered_ns = 0u;
-            }
-        }
 #endif
-        __syncthreads();
-        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-        PollBackoffSleep(backoff, !s_round_cleaned, backoff_base_ns,
-                         backoff_max_ns, NANOSLEEP_POLL_GROWTH);
-    }
+            }
+    __syncthreads();
 }
+

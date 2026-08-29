@@ -21,7 +21,7 @@
 // rebuild the Job from the node runtime (DeriveJob), so there is no ring to
 // poll and no three-way poll outcome to interpret.
 
-// worker_id is supplied by omni_entry after subtracting N_DAEMON_BLOCKS (=7, local to device_agent.cu).
+// worker_id is supplied by omni_entry after subtracting N_DAEMON_BLOCKS (=6, local to device_agent.cu).
 __device__ void PersistentCore(uint32_t worker_id);
 
 

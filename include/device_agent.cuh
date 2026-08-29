@@ -47,14 +47,13 @@ struct NodeRuntime;
 
 // omni_entry block layout:
 //   block 0               – JobIssuer
-//   block 1               – ScoreBoardWatcher
-//   block 2               – CoordRequesterDaemon
-//   block 3               – CoordRequestTracker
-//   block 4               – CoordProviderDaemon
-//   block 5               – CoordGrantTracker
-//   block 6               – HostCommandDecoder
+//   block 1               – CoordRequesterDaemon
+//   block 2               – CoordRequestTracker
+//   block 3               – CoordProviderDaemon
+//   block 4               – CoordGrantTracker
+//   block 5               – HostCommandDecoder
 //   block 7               – JobPromoter          (issue #122 RFC §4)
-//   blocks 7 .. 7+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=7, local to device_agent.cu)
+//   blocks 6 .. 6+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=6, local to device_agent.cu)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
@@ -217,7 +216,6 @@ public:
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
     // Scheduling state getters
     DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
-    ScoreBoardWatcherStatus* GetDeviceSBWS() const { return d_sbws_; }
     WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
     cuda::atomic<uint32_t, cuda::thread_scope_system>* GetDeviceStopFlag() const { return d_stopFlag_; }
     // Phase 5a Step 1 substrate accessors (replace TIB/TOB/IBuf).
@@ -359,7 +357,6 @@ private:
     ScoreBoard** d_sb_ = nullptr;
     DaemonStatus* d_ds_;
     WorkerStatusBoard* d_wsb_;
-    ScoreBoardWatcherStatus* d_sbws_;
 
     cuda::atomic<uint32_t, cuda::thread_scope_system>* h_stopFlag_{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system>* d_stopFlag_{0};

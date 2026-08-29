@@ -94,7 +94,6 @@ struct DeviceConfig {
 
     // Scheduling state — device-allocated struct pointers
     DaemonStatus*      ds;
-    ScoreBoardWatcherStatus* sbws;
     WorkerStatusBoard* wsb;
 
     // Stop signal — pinned-mapped; device reads, host writes

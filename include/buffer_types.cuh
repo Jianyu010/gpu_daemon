@@ -1020,7 +1020,7 @@ struct ScoreBoard {
     cuda::atomic<uint32_t, cuda::thread_scope_device> stage_tile_done[MAX_PIPELINE_STAGES][(MAX_JOBS_PER_STAGE + 31) / 32];
     StageDirective stage_snapshot[MAX_PIPELINE_STAGES]{};
     DataBlock* input;  // to be cleaned when jobs are all finished
-    DataBlock* output; // to be used in ScoreBoardWatcher
+    DataBlock* output; // published by CleanupTail on the completing worker
     ReservedSet reserved_set{}; // Step 2: linear work-pool ownership ledger for a bound pipeline
     DataBlock* input_blocks[MAX_JOB_INPUTS]{}; // GatherByKeyWindow source set; input is slot 0
     uint8_t n_input_blocks{0};

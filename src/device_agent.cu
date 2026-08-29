@@ -28,7 +28,7 @@ __constant__ DeviceConfig d_config;
 // Matches the omni_entry if-chain: roles 0-7 = daemons, role 8+ = workers.
 // Local to this file — not a global config parameter.
 // Issue #122 RFC §4: added role 7 = JobPromoter (split promotion out of SBW).
-static constexpr size_t N_DAEMON_BLOCKS = 7;
+static constexpr size_t N_DAEMON_BLOCKS = 6;
 
 #define CUDA_CHECK(call) \
     do { \
@@ -91,7 +91,6 @@ DeviceAgent::~DeviceAgent()
 
     CUDA_CHECK(cudaFree(d_ds_));
     CUDA_CHECK(cudaFree(d_wsb_));
-    CUDA_CHECK(cudaFree(d_sbws_));
 
     // Free the weight pool ONLY if we own it. A pool bound in from vLLM or a
     // user PyTorch script belongs to that client and outlives this agent.
@@ -249,13 +248,15 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // );
 
     dim3 worker_block(WORKER_BLOCK_X, WORKER_BLOCK_Y);
-    // Block layout: 0=JobIssuer,    1=ScoreBoardWatcher,
-    //               2=CoordRequester, 3=CoordRequestTracker,
-    //               4=CoordProvider,  5=CoordGrantTracker,
-    //               6=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1 = 6)
-    //               7..7+N_WORKERS_PER_DEVICE-1 = Workers
-    // S5c: the JobPromoter block is gone. Workers take work off the graph's
-    // ready frontier, so there is no waiting list to promote from.
+    // Block layout: 0=JobIssuer,
+    //               1=CoordRequester, 2=CoordRequestTracker,
+    //               3=CoordProvider,  4=CoordGrantTracker,
+    //               5=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1 = 5)
+    //               6..6+N_WORKERS_PER_DEVICE-1 = Workers
+    // S5c removed the JobPromoter (workers take work off the graph's ready
+    // frontier) and S6 the ScoreBoardWatcher (the completing worker CTA owns
+    // the ordered cleanup). What is left is one issuer, the four coordination
+    // daemons, and the host command decoder.
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
     // The two-stage B pipeline currently sets the WorkerOP-wide maximum at
     // 40 KiB. Explicitly opt in to that exact dynamic amount; do not reserve
@@ -440,14 +441,10 @@ void DeviceAgent::CheckCoordRequestStatus()
             g.requester_device_id, g.cr_slot_idx, g.swap_slot_idx);
     }
 
-    // Copy ScoreBoardWatcher status from device
-    ScoreBoardWatcherStatus h_sbws{};
-    CUDA_CHECK(cudaMemcpy(&h_sbws, d_sbws_, sizeof(ScoreBoardWatcherStatus), cudaMemcpyDeviceToHost));
-    printf("[SBW  gpu%d] finished=%u expected=%u in_use=%u heartbeat=%lu\n", gpu_,
-        h_sbws.n_jobs_finished.load(cuda::memory_order_relaxed),
-        h_sbws.n_jobs_expected.load(cuda::memory_order_relaxed),
-        h_sbws.in_use.load(cuda::memory_order_relaxed),
-        h_sbws.heartbeat.load(cuda::memory_order_relaxed));
+    // S6: the ScoreBoardWatcher and its status word are gone. The equivalent
+    // question — is this device making progress — is answered by the 64-byte
+    // DeviceHealth record (ReadDeviceHealth), which is the whole point of the
+    // device-local watchdog.
 }
 
 void DeviceAgent::PrintFinalStatus(cudaStream_t stream)
@@ -470,33 +467,8 @@ void DeviceAgent::PrintFinalStatus(cudaStream_t stream)
         DaemonReturnCodeToString(h_ds.return_code.load(cuda::memory_order_relaxed)),
         h_ds.heartbeat.load(cuda::memory_order_relaxed));
 
-    // --- ScoreBoardWatcher ---
-    ScoreBoardWatcherStatus h_sbws;
-    CUDA_CHECK(cudaMemcpy(&h_sbws, d_sbws_, sizeof(ScoreBoardWatcherStatus), cudaMemcpyDeviceToHost));
-    {
-        auto status     = h_sbws.status.load(cuda::memory_order_relaxed);
-        auto heartbeat  = h_sbws.heartbeat.load(cuda::memory_order_relaxed);
-        auto sb_id      = h_sbws.scoreboard_id.load(cuda::memory_order_relaxed);
-        auto finished   = h_sbws.n_jobs_finished.load(cuda::memory_order_relaxed);
-        auto expected   = h_sbws.n_jobs_expected.load(cuda::memory_order_relaxed);
-        auto in_use     = h_sbws.in_use.load(cuda::memory_order_relaxed);
-        auto workers_sum = h_sbws.active_workers_sum.load(cuda::memory_order_relaxed);
-        auto check_result = h_sbws.check_result.load(cuda::memory_order_relaxed);
-
-        printf("[ScoreBoardWatcher] status=%s heartbeat=%lu current_sb=%u\n",
-            ScoreBoardWatcherStatusFlagsToString(status), heartbeat, sb_id);
-        printf("  finished=%u expected=%u in_use=%u workers_zero=%s check_result=%s\n",
-            finished, expected, in_use,
-            workers_sum == 0 ? "true" : "false",
-            check_result ? "TRUE" : "FALSE");
-        printf("  %s n_jobs_finished %s n_jobs_expected (%u vs %u)\n",
-            finished == expected ? "[OK]" : "[!!]",
-            finished == expected ? "==" : "!=", finished, expected);
-        printf("  %s in_use=%u  %s n_jobs_expected>0  %s active_workers_zero\n",
-            in_use == 1 ? "[OK]" : "[!!]", in_use,
-            expected > 0 ? "[OK]" : "[!!]",
-            workers_sum == 0 ? "[OK]" : "[!!]");
-    }
+    // S6: no ScoreBoardWatcher to report. DeviceHealth carries the completion
+    // and stall picture now; see ReadDeviceHealth.
 
     // --- First 5 Worker statuses ---
     WorkerStatusBoard h_wsb;
@@ -720,12 +692,6 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] WorkerStatusBoard set\n");
 
-    {
-        ScoreBoardWatcherStatus h_sbws{};
-        CUDA_CHECK(cudaMalloc(&d_sbws_, sizeof(ScoreBoardWatcherStatus)));
-        CUDA_CHECK(cudaMemcpy(d_sbws_, &h_sbws, sizeof(ScoreBoardWatcherStatus), cudaMemcpyHostToDevice));
-    }
-    printf("[DeviceMemAlloc] ScoreBoardWatcherStatus set\n");
 
     // Coordination: CoordRequestQueue — device-only, cross-device via P2P
     CUDA_CHECK(cudaMalloc(&d_hrq_, sizeof(CoordRequestQueue)));
@@ -1511,21 +1477,18 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
         JobIssuer();
     }
     else if (role == 1) {
-        ScoreBoardWatcher();
-    }
-    else if (role == 2) {
         CoordRequester();
     }
-    else if (role == 3) {
+    else if (role == 2) {
         CoordRequestTracker();
     }
-    else if (role == 4) {
+    else if (role == 3) {
         CoordProvider();
     }
-    else if (role == 5) {
+    else if (role == 4) {
         CoordGrantTracker();
     }
-    else if (role == 6) {
+    else if (role == 5) {
         HostCommandDecoder();
     }
     else {

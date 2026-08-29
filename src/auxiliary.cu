@@ -70,15 +70,6 @@ const char* DaemonReturnCodeToString(DaemonReturnCode code) {
     }
 }
 
-const char* ScoreBoardWatcherStatusFlagsToString(ScoreBoardWatcherFlags status) {
-    switch (status) {
-        case SB_NOT_INITIATED:              return "SB_NOT_INITIATED";
-        case SB_INITIATED:                  return "SB_INITIATED";
-        case SB_WORKING:                    return "SB_WORKING";
-        case SB_IDLE:                       return "SB_IDLE";
-        default:                            return "UNKNOWN_SB_CODE";
-    }
-}
 
 __device__ ThreadLayout LinearThreadLayout()
 {

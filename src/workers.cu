@@ -4,6 +4,7 @@
 #include "sop_registry.cuh"   // WorkerDescFor descriptor metadata
 #include "scheduler_daemons.cuh" // Termination (S4 shadow violation stop)
 #include "graph_orchestration.cuh"
+#include "scheduler_daemons.cuh"  // CleanupTail
 
 extern __constant__ DeviceConfig d_config;
 
@@ -197,89 +198,27 @@ __device__ uint32_t g_graph_retire_reported = 0u;
 //   2. the graph's SOP-completion transition lands on the same job as the
 //      ScoreBoardWatcher's — when RetireJob says SopComplete, the legacy
 //      counters must read finished == expected.
-// S5 shadow: the job the worker actually ran must be exactly what DeriveJob
-// rebuilds from the node runtime. This is the proof that deleting the queues
-// loses nothing — the queue was storage for something reproducible.
-__device__ uint32_t g_graph_derive_violations = 0u;
-__device__ uint32_t g_graph_derive_reported = 0u;
+// S5a proved DeriveJob reproduced the queue-stamped Job exactly, on every job
+// of every gate — that is what justified deleting the queues. The check retired
+// with S5b, when the job a worker runs BECAME DeriveJob's output: re-deriving
+// at completion then compares a job to itself, and the only thing it can still
+// observe is the node prototype being rewritten between acquisition and
+// completion. That is harmless (the worker executes from its own copy of the
+// Job) and, since S6 made cleanup immediate instead of poll-latency-bound, it
+// is also common. The retire shadow below is kept: it is not tautological.
 
-__device__ bool SameJob(const Job& a, const Job& b)
-{
-    return a.job_id == b.job_id &&
-           a.output_row_beg == b.output_row_beg &&
-           a.output_row_end == b.output_row_end &&
-           a.output_col_beg == b.output_col_beg &&
-           a.output_col_end == b.output_col_end &&
-           a.input_stride == b.input_stride &&
-           a.output_stride == b.output_stride &&
-           a.weight_stride == b.weight_stride &&
-           a.inner_dim == b.inner_dim &&
-           a.active_cols == b.active_cols &&
-           a.dependency_tile == b.dependency_tile &&
-           a.completion_row == b.completion_row &&
-           a.completion_col == b.completion_col &&
-           a.dependency_row == b.dependency_row &&
-           a.dependency_col == b.dependency_col &&
-           a.func_type == b.func_type &&
-           a.accumulate == b.accumulate &&
-           a.stage_idx == b.stage_idx &&
-           a.output == b.output && a.sb == b.sb &&
-           a.in[0] == b.in[0] && a.in[1] == b.in[1] &&
-           a.wt[0] == b.wt[0] && a.n_in == b.n_in && a.n_wt == b.n_wt &&
-           a.out_mode == b.out_mode && a.transpose_b == b.transpose_b &&
-           a.weight_swap_slot == b.weight_swap_slot &&
-           a.in_dtype == b.in_dtype && a.out_dtype == b.out_dtype;
-}
 
-__device__ void ShadowDeriveJob(const Job& job, uint32_t list_idx)
-{
-    ScoreBoard* sb = job.sb;
-    const uint32_t sb_idx = ScoreBoardIndexOf(sb);
-    if (d_config.node_rt == nullptr || sb_idx >= (uint32_t)d_config.sb_size) return;
-    const tapid::graph::NodeRuntime* rt = &d_config.node_rt[sb_idx];
 
-    const tapid::graph::GraphInstance& inst = sb->graph;
-    const uint16_t tmpl_id = inst.lists[list_idx].tmpl_id;
-    const tapid::graph::GraphProgram* g = d_config.graph;
-    if (g == nullptr || tmpl_id >= g->n_lists) return;
-    const uint32_t col_groups =
-        tapid::graph::ActiveColGroups(g->lists[tmpl_id], inst.input_cols);
-    if (col_groups == 0u) return;
-    // job_id is the stage-global tile; the list owns one row group of it.
-    const uint32_t base = (uint32_t)g->lists[tmpl_id].row_group * col_groups;
-    if (job.job_id < base || job.job_id - base >= col_groups) return;
-    const uint32_t tile = job.job_id - base;
-
-    Job derived{};
-    if (!tapid::graph::DeriveJob(sb, g, rt, list_idx, tile, &derived) ||
-        !SameJob(derived, job)) {
-        atomicAdd(&g_graph_derive_violations, 1u);
-        if (atomicCAS(&g_graph_derive_reported, 0u, 1u) == 0u) {
-            printf("[gpu%u] graph derive shadow violation: pc %u list %u tmpl %u "
-                   "stage %u tile %u job_id %u/%u rows [%u,%u) vs [%u,%u) "
-                   "cols [%u,%u) vs [%u,%u)\n",
-                   d_config.self_device_id, inst.pc, list_idx, (uint32_t)tmpl_id,
-                   (uint32_t)job.stage_idx, tile, job.job_id, derived.job_id,
-                   job.output_row_beg, job.output_row_end,
-                   derived.output_row_beg, derived.output_row_end,
-                   job.output_col_beg, job.output_col_end,
-                   derived.output_col_beg, derived.output_col_end);
-        }
-        Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
-    }
-}
-
-__device__ void ShadowRetireJob(
+__device__ tapid::graph::Retire ShadowRetireJob(
     const Job& job, uint32_t list_idx, tapid::graph::WorkerCtx& w)
 {
     ScoreBoard* sb = job.sb;
-    if (sb == nullptr) return;
+    if (sb == nullptr) return tapid::graph::Retire::Continue;
     tapid::graph::GraphInstance& inst = sb->graph;
-    if (inst.n_lists == 0u || inst.epoch_id != sb->epoch_id) return;
+    if (inst.n_lists == 0u || inst.epoch_id != sb->epoch_id)
+        return tapid::graph::Retire::Continue;
 
-    if (list_idx >= inst.n_lists) return;
-
-    ShadowDeriveJob(job, list_idx);
+    if (list_idx >= inst.n_lists) return tapid::graph::Retire::Continue;
 
     const uint32_t deps_before =
         inst.lists[list_idx].deps.load(cuda::memory_order_acquire);
@@ -297,7 +236,7 @@ __device__ void ShadowRetireJob(
         (verdict != tapid::graph::Retire::SopComplete) ||
         (legacy_finished == legacy_expected);
 
-    if (unlocked_ok && overrun_ok && completion_ok) return;
+    if (unlocked_ok && overrun_ok && completion_ok) return verdict;
 
     atomicAdd(&g_graph_retire_violations, 1u);
     if (atomicCAS(&g_graph_retire_reported, 0u, 1u) == 0u) {
@@ -313,6 +252,7 @@ __device__ void ShadowRetireJob(
                legacy_finished, legacy_expected, (uint32_t)verdict);
     }
     Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+    return verdict;
 }
 
 __device__ void MarkJobFinished(const Job& job)
@@ -343,6 +283,7 @@ __device__ void PersistentCore(uint32_t worker_id)
     const ThreadLayout t = LinearThreadLayout();
     __shared__ Job s_j;
     __shared__ bool s_dequeued;
+    __shared__ bool s_sop_complete;
     // Untyped: the wrapper carries a weight ADDRESS, it does not read weights (#71).
     __shared__ void* expert_head;
     __shared__ uint32_t s_swap_slot;
@@ -376,6 +317,7 @@ __device__ void PersistentCore(uint32_t worker_id)
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
             s_dequeued = false;
+            s_sop_complete = false;
 #ifdef TAPID_TEST_CORE_PROFILE
             s_from_promotion = false;
 #endif
@@ -510,10 +452,17 @@ __device__ void PersistentCore(uint32_t worker_id)
             }
             (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
             MarkJobFinished(s_j);
-            ShadowRetireJob(s_j, claimed_list, wctx);
-            // The watcher includes this flag in its final cleanup gate. Keep
-            // the board/prototype live through both legacy publication and the
-            // retained graph assertions, then release the worker claim last.
+            // S6: exactly one CTA per batch gets SopComplete, and it owns the
+            // ordered cleanup. Broadcast the verdict so the whole CTA can run
+            // it — the 68 MiB BufferCleaner inside must stay parallel.
+            s_sop_complete =
+                ShadowRetireJob(s_j, claimed_list, wctx) ==
+                tapid::graph::Retire::SopComplete;
+            // Release the claim HERE, while this board is still ours. Doing it
+            // after CleanupTail would write into a board the issuer may already
+            // have re-claimed, and the claim's only remaining consumer is the
+            // watchdog's "a worker is executing a body" test — which a board
+            // that has reached finished == expected is no longer subject to.
             __threadfence();
             s_j.sb->active_workers[worker_id] = 0;
             (*d_config.wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
@@ -524,6 +473,10 @@ __device__ void PersistentCore(uint32_t worker_id)
 #ifdef TAPID_TEST_CORE_PROFILE
             CoreWorkerOnRetirement(worker_id, s_j, s_body_end_ns);
 #endif
+        }
+        __syncthreads();
+        if (s_sop_complete) {
+            CleanupTail(s_j.sb, t);
         }
         __syncthreads();
     }
