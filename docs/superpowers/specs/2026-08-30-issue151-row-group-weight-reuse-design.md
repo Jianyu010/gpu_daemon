@@ -8,7 +8,7 @@ per column tile inside that list. At 1024 rows the MLP has eight live row lists.
 ready bit. Since all eight row lists fit in word zero, workers converge on the
 same row list and cache it until its complete column sweep is drained.
 
-For the Qwen3.6-27B MLP, gate, up, and down weights total approximately 535 MiB
+For the Qwen3.6-27B MLP, gate, up, and down weights total 510 MiB (535 MB)
 per row-group sweep. `gpu_node` reports 60 MiB of L2 on the L20X. A later row
 therefore revisits a column tile only after substantially more data than L2 can
 retain. The existing profile's 1024/4 ratios (8x jobs and 8.9x body time) match
