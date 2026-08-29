@@ -1,10 +1,14 @@
 # Issue 151: Row-group weight locality experiment results
 
-**Date:** 2026-08-30  
+**Date:** 2026-08-30
+
 **Node:** `gpu_node`, NVIDIA L20X, CUDA 13.0, `ARCH=sm_89`; every CUDA run used
-`gpu run`  
-**Base:** `substrate_refactor` at `3846b2979f27aab7281883a0190cde1971720650`  
-**Candidate:** `d71f2971`  
+`gpu run`
+
+**Base:** `substrate_refactor` at `3846b2979f27aab7281883a0190cde1971720650`
+
+**Candidate:** `d71f2971`
+
 **Artifacts:** `gpu_node:/data/ljy/issue151-rowgroup-bench/`
 
 ## Verdict
