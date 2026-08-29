@@ -346,7 +346,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
 
     KernelParams params{};
     if (j.sb != nullptr && j.stage_idx < j.sb->n_stages) {
-        params = j.sb->stage_snapshot[j.stage_idx].params;
+        params = j.sb->stage_directive[j.stage_idx].params;
     }
     ctx.K = j.inner_dim;
     ctx.N = j.active_cols;

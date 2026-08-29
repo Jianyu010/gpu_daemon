@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# graph_completion_order_contract.sh — the completion handshake between a
-# worker and the ScoreBoardWatcher.
+# graph_completion_order_contract.sh — the worker's completion claim.
 #
 # The race this pins down, found by a stress rerun and not by a single pass:
-# MarkJobFinished publishes the LEGACY completion counters, and the SBW acts on
-# them. If the worker's graph-side retire runs after that publication while
-# nothing holds the board, the SBW can recycle the ScoreBoard underneath it —
-# the retire then reads a reset instance and reports a shadow violation that is
-# not a scheduling bug at all.
+# MarkJobFinished publishes the batch counters, and an observer acts on them. If
+# the worker's graph-side retire runs after that publication while nothing holds
+# the board, the board can be recycled underneath it — the retire then reads a
+# reset instance and reports a shadow violation that is not a scheduling bug at
+# all.
 #
 # The fix is a claim that spans BOTH publications. active_workers[worker_id] is
-# raised before the body runs and cleared only after the legacy counters AND
-# the graph retire are done; CheckJobDone will not complete a board while any
-# claim is outstanding. The scan sits behind the counter test, so it costs
-# nothing until a board is otherwise ready to complete.
+# raised before the body runs and cleared only after the batch counters AND the
+# graph retire are done. The ScoreBoardWatcher that used to consume that claim
+# is gone (S6 moved cleanup onto the completing worker), so the remaining
+# consumer is the watchdog: a board with an outstanding claim is RUNNING, and
+# SampleHealth must not call it stalled. That scan sits behind the age test, so
+# it costs nothing until a board is already past the stall threshold.
 #
 # Also pinned here: a worker's cached list is invalidated when it crosses to
 # another board OR to another batch on the same board. A recycled board keeps
@@ -54,17 +55,22 @@ check "worker claim spans MarkJobFinished and the graph retire" awk '
     }
 ' src/workers.cu
 
-# 2. Watcher: no completion while a claim is outstanding, and the scan is
-#    behind the counter test so the idle poll does not pay for it (issue #122
-#    removed it from the hot path for exactly that reason).
-check "CheckJobDone gates completion on a zero claim set" awk '
-    /__device__ bool CheckJobDone\(ScoreBoard\* sb\)/ { in_fn = 1 }
-    in_fn && /const bool counters_done =/ { counters = NR }
-    in_fn && /if \(!counters_done\) return false;/ { early = NR }
-    in_fn && /check_all_zero\(sb->active_workers/ { scan = NR }
-    in_fn && /^}/ { if (in_fn) exit }
-    END { exit !(counters && early && scan && counters < early && early < scan) }
-' src/scheduler_daemons.cu
+# 2. Watchdog: an outstanding claim means RUNNING, never stalled — and the
+#    claim scan sits behind the age test, so a healthy sweep never pays for it
+#    (issue #122 kept it off the hot path for exactly that reason).
+check "SampleHealth treats an outstanding claim as running, behind the age test" awk '
+    /__device__ void SampleHealth\(/ { in_fn = 1 }
+    in_fn && /if \(age_ms < stall_report_ms\) continue;/ { age = NR }
+    in_fn && /sb->active_workers\[w\] != 0u/ { scan = NR }
+    in_fn && /if \(worker_active\) continue;/ { skip = NR }
+    END { exit !(age && scan && skip && age < scan && scan < skip) }
+' src/graph_orchestration.cu
+
+# 2b. Nothing polls a board for completion any more: the promoter-era readiness
+#     predicates are gone, and with them the per-stage completion bookkeeping.
+check "no legacy completion predicate survives" sh -c '
+    ! grep -REq "CheckJobDone\(ScoreBoard|StageDependencySatisfied\(|IsWaitingJobReady\(|IsStageTileDone\(" src include
+'
 
 # 3. Worker cache is stale across a board change AND across a batch on one board.
 check "AcquireJob invalidates its cache on board or epoch change" awk '

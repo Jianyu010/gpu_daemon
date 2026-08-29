@@ -149,7 +149,7 @@ __device__ void CorePublishDependencyReady(const Job& job)
     // Only the dependency declared by this completed stage can gate the next
     // stage. Publishing all four forms cost four global 64-bit atomics per job;
     // the Qwen SOPs use exactly one of RowStripe/FullBarrier at each boundary.
-    switch (job.sb->stage_snapshot[job.stage_idx].dep) {
+    switch (job.sb->stage_directive[job.stage_idx].dep) {
         case StageDependency::TileLocal:
             atomicMax((unsigned long long*)
                           &scoreboard.tile_ready_ns[job.stage_idx][job.job_id], now);
@@ -255,24 +255,17 @@ __device__ tapid::graph::Retire ShadowRetireJob(
     return verdict;
 }
 
+// One atomic. The four per-stage completion counters this used to bump existed
+// for the promoter's readiness test; the graph resolves dependencies through
+// DependencyList::deps instead, so they were being paid for on every job and
+// read by nobody. The batch counter stays: CleanupTail's trigger is checked
+// against it and SampleHealth samples it.
 __device__ void MarkJobFinished(const Job& job)
 {
-    ScoreBoard* sb = job.sb;
-    const uint32_t stage = job.stage_idx;
-    const uint32_t tile_id = job.job_id;
-    const uint32_t row = job.completion_row;
-    const uint32_t col = job.completion_col;
-    const uint32_t word = tile_id / 32u;
-    const uint32_t mask = 1u << (tile_id % 32u);
-
 #ifdef TAPID_TEST_CORE_PROFILE
     CorePublishDependencyReady(job);
 #endif
-    sb->stage_tile_done[stage][word].fetch_or(mask, cuda::memory_order_release);
-    sb->stage_row_finished[stage][row].fetch_add(1u, cuda::memory_order_release);
-    sb->stage_col_finished[stage][col].fetch_add(1u, cuda::memory_order_release);
-    sb->stage_jobs_finished[stage].fetch_add(1u, cuda::memory_order_release);
-    sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
+    job.sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
 }
 
 // Step 4: semantic expert lookup left the worker — JobIssuer resolves weights

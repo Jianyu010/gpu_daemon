@@ -92,7 +92,7 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
     sd.params.gemm.tile_k = 96u;
     sd.params.gemm.tile_n = 176u;
     sb->n_stages = 1u;
-    sb->stage_snapshot[0] = sd;
+    sb->stage_directive[0] = sd;
     blk->token_row_n = 61u;
     blk->dest_route = routes;
     blk->valid = valid;

@@ -49,17 +49,15 @@ static_assert(MAX_BARRIER_FREE_DEPTH <= MAX_PIPELINE_STAGES,
 static_assert(std::is_same<decltype(((Job*)nullptr)->stage_idx), uint8_t>::value,
               "Job.stage_idx maps a job back to its graph list (stage, row group)");
 
-static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->current_stage), uint32_t>::value,
-              "ScoreBoard must track the currently retiring pipeline stage");
 static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->n_stages), uint32_t>::value,
               "ScoreBoard must carry the per-token pipeline stage count");
 static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->graph),
                            tapid::graph::GraphInstance>::value,
               "Each ScoreBoard owns the graph instance that replaced its WaitList");
 static_assert(std::is_same<
-                  typename std::remove_reference<decltype(((ScoreBoard*)nullptr)->stage_snapshot[0])>::type,
+                  typename std::remove_reference<decltype(((ScoreBoard*)nullptr)->stage_directive[0])>::type,
                   StageDirective>::value,
-              "ScoreBoard must retain the descriptor snapshot used for stage-1+ jobs");
+              "ScoreBoard must retain the stage directives BuildTileCtx reads params from");
 static_assert(std::is_same<decltype(((DeviceConfig*)nullptr)->node_rt),
                            tapid::graph::NodeRuntime*>::value,
               "DeviceConfig exposes the per-ScoreBoard node runtime workers derive from");

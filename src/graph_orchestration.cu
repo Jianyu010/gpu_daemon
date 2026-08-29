@@ -248,7 +248,8 @@ __device__ void SampleHealth(
         const uint32_t finished = sb->n_jobs_finished.load(cuda::memory_order_acquire);
         const int32_t epoch = sb->epoch_id;
 
-        // The same counters predicate CheckJobDone applies.
+        // The batch-level completion predicate: the same three counters the
+        // retired ScoreBoardWatcher used, read here only to classify.
         const bool complete = (in_use == 1u) && (expected > 0u) && (finished == expected);
         if (complete) complete_mask |= 1u << i;
 

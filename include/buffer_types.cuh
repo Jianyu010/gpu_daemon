@@ -336,8 +336,9 @@ enum class TraceEvent : uint8_t {
     // Issue #122 latency probes (test-only, no behaviour change):
     // StampComplete — JobIssuer thread 0 finished the parallel stamp loop for one
     //   stage's tiles. Bounds the JobIssuer-side serial work + stamp phase.
-    // SbwDetect    — SBW's CheckJobDoneWithDebug just returned true for one
-    //   scoreboard; cleanup is about to run. Bounds worker compute + SBW poll gap.
+    // SbwDetect    — historical: the retired ScoreBoardWatcher had just detected
+    //   completion for one scoreboard. The id is kept so old traces still decode;
+    //   nothing emits it since cleanup moved onto the completing worker (S6).
     // StampStart   — JobIssuer thread 0 finished the pre-stamp phase (plan/decode/
     //   validate per stage) and is about to enter the parallel stamp loop. Splits
     //   Issue->StampComplete into pre-stamp planning vs. actual enqueue work.
@@ -1009,16 +1010,23 @@ struct ScoreBoard {
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_published{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
-    uint32_t current_stage{0};
     uint32_t n_stages{0};
-    uint32_t stage_tile_rows[MAX_PIPELINE_STAGES]{};
-    uint32_t stage_tile_cols[MAX_PIPELINE_STAGES]{};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_expected[MAX_PIPELINE_STAGES];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_finished[MAX_PIPELINE_STAGES];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_row_finished[MAX_PIPELINE_STAGES][MAX_COMPLETION_ROW_GROUPS];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_col_finished[MAX_PIPELINE_STAGES][MAX_COMPLETION_COL_GROUPS];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_tile_done[MAX_PIPELINE_STAGES][(MAX_JOBS_PER_STAGE + 31) / 32];
-    StageDirective stage_snapshot[MAX_PIPELINE_STAGES]{};
+    // The per-stage completion bookkeeping this used to carry --
+    // stage_tile_done / stage_row_finished / stage_col_finished /
+    // stage_jobs_expected / stage_jobs_finished / current_stage /
+    // stage_tile_rows / stage_tile_cols -- existed to answer "may this waiting
+    // job start". The graph answers that at load time: a list on the frontier
+    // is unlocked by construction. Deleting it removes issue #122's ~6144
+    // atomic stores per batch from InitScoreboard and 4 atomics per job from
+    // MarkJobFinished, plus ~24.8 KiB per ScoreBoard.
+    //
+    // What survives is NOT the watcher's snapshot: it is the stage directive
+    // table the OPERAND path reads. BuildTileCtx takes ctx.params from it
+    // (issue #33 body-visible stage words) on every job, and the profile build
+    // reads .dep to pick which readiness timestamp to publish. Both want the
+    // batch's own directives, and this is the one copy of them a worker can
+    // reach from a Job.
+    StageDirective stage_directive[MAX_PIPELINE_STAGES]{};
     DataBlock* input;  // to be cleaned when jobs are all finished
     DataBlock* output; // published by CleanupTail on the completing worker
     ReservedSet reserved_set{}; // Step 2: linear work-pool ownership ledger for a bound pipeline

@@ -179,7 +179,8 @@ static_assert((uint16_t)node::Embed > 32u,
 //                   weight_layout, weight_extent }.
 //
 // produces_dep — the synchronization the NEXT stage must observe before it may
-//   start, read by IsWaitingJobReady(). Pick the WEAKEST legal value:
+//   start. It is a LOAD-TIME input now: the graph builder turns it into the
+//   edges between one stage's lists and the next's. Pick the WEAKEST legal value:
 //     TileLocal   next stage's tile waits only for MY same tile   (elementwise)
 //     RowStripe   next stage waits for ALL COLUMNS of its row     (row reductions, GEMM)
 //     CrossStripe row AND column

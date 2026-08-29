@@ -1884,19 +1884,9 @@ __device__ void ReleaseIssueClaims(
 // contains a __syncthreads().
 __device__ void InitScoreboard(
     ScoreBoard* sb, int32_t epoch_id, DataBlock* input, DataBlock* output,
-    const StageDirective* stages, uint32_t n_stages,
-    const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
-    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t)
+    const StageDirective* stages, uint32_t n_stages, uint32_t n_jobs_total,
+    ThreadLayout t)
 {
-    // All three bitmap extents are powers of two, so the flat index splits into
-    // shift/mask rather than an integer division per store.
-    constexpr uint32_t kTileWords = ((uint32_t)MAX_JOBS_PER_STAGE + 31u) / 32u;
-    constexpr uint32_t kRowSlots  = (uint32_t)MAX_PIPELINE_STAGES *
-                                    (uint32_t)MAX_COMPLETION_ROW_GROUPS;
-    constexpr uint32_t kColSlots  = (uint32_t)MAX_PIPELINE_STAGES *
-                                    (uint32_t)MAX_COMPLETION_COL_GROUPS;
-    constexpr uint32_t kDoneSlots = (uint32_t)MAX_PIPELINE_STAGES * kTileWords;
-
     if (t.linear_id == 0) {
         sb->epoch_id = epoch_id;
         sb->input = input;
@@ -1909,38 +1899,17 @@ __device__ void InitScoreboard(
             sb->recv_refs[i] = BlockRef{};
         }
         sb->n_recv = 0u;
-        sb->current_stage = 0u;
         sb->n_stages = n_stages;
         sb->n_jobs_expected.store(n_jobs_total, cuda::memory_order_release);
         sb->n_jobs_published.store(0u, cuda::memory_order_release);
         sb->n_jobs_finished.store(0u, cuda::memory_order_release);
     }
 
-    // Per-stage scalars: 16 slots, one thread each.
+    // Per-stage directives: 16 slots, one thread each, plain stores. This is
+    // all that is left of the per-stage reset -- the completion bitmaps went
+    // with the promoter (see the ScoreBoard comment in buffer_types.cuh).
     for (uint32_t stage = t.linear_id; stage < MAX_PIPELINE_STAGES; stage += t.stride) {
-        sb->stage_snapshot[stage]  = (stage < n_stages) ? stages[stage] : StageDirective{};
-        sb->stage_tile_rows[stage] = (stage < n_stages) ? stage_tile_rows[stage] : 0u;
-        sb->stage_tile_cols[stage] = (stage < n_stages) ? stage_tile_cols[stage] : 0u;
-        sb->stage_jobs_expected[stage].store((stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
-        sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
-    }
-
-
-    // Completion bitmaps: consecutive threads take consecutive words of one
-    // stage, so each class stays coalesced.
-    for (uint32_t i = t.linear_id; i < kRowSlots; i += t.stride) {
-        sb->stage_row_finished[i / MAX_COMPLETION_ROW_GROUPS]
-                              [i % MAX_COMPLETION_ROW_GROUPS]
-            .store(0u, cuda::memory_order_release);
-    }
-    for (uint32_t i = t.linear_id; i < kColSlots; i += t.stride) {
-        sb->stage_col_finished[i / MAX_COMPLETION_COL_GROUPS]
-                              [i % MAX_COMPLETION_COL_GROUPS]
-            .store(0u, cuda::memory_order_release);
-    }
-    for (uint32_t i = t.linear_id; i < kDoneSlots; i += t.stride) {
-        sb->stage_tile_done[i / kTileWords][i % kTileWords]
-            .store(0u, cuda::memory_order_release);
+        sb->stage_directive[stage] = (stage < n_stages) ? stages[stage] : StageDirective{};
     }
 
     // State 2 reserves the board while the graph instance and stage prototypes
@@ -1981,8 +1950,6 @@ __device__ void JobIssuer()
     __shared__ uint32_t n_pipeline_stages;
     __shared__ uint32_t n_jobs_total;
     __shared__ uint32_t stage_n_tiles[MAX_PIPELINE_STAGES];
-    __shared__ uint32_t stage_tile_rows_by_stage[MAX_PIPELINE_STAGES];
-    __shared__ uint32_t stage_tile_cols_by_stage[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_rows_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_cols_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_inner_dim[MAX_PIPELINE_STAGES];
@@ -2513,8 +2480,6 @@ __device__ void JobIssuer()
                     n_jobs_total = 0u;
                     for (uint32_t s = 0; s < MAX_PIPELINE_STAGES; s++) {
                         stage_n_tiles[s] = 0u;
-                        stage_tile_rows_by_stage[s] = 0u;
-                        stage_tile_cols_by_stage[s] = 0u;
                         stage_rows_logical[s] = 0u;
                         stage_cols_logical[s] = 0u;
                         stage_inner_dim[s] = 0u;
@@ -2629,10 +2594,6 @@ __device__ void JobIssuer()
                             break;
                         }
                         stage_tile_strategy[s] = lookup.strategy;
-                        stage_tile_rows_by_stage[s] =
-                            stage_tile_plan[s].completion_rows;
-                        stage_tile_cols_by_stage[s] =
-                            stage_tile_plan[s].completion_cols;
                         stage_n_tiles[s] = stage_tile_plan[s].job_count;
                         n_jobs_total += stage_n_tiles[s];
                     }
@@ -2922,8 +2883,7 @@ __device__ void JobIssuer()
 #endif
         InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
                        pipeline_snapshot.stages, n_pipeline_stages,
-                       stage_n_tiles, stage_tile_rows_by_stage,
-                       stage_tile_cols_by_stage, n_jobs_total, t);
+                       n_jobs_total, t);
 #ifdef TAPID_TEST_CORE_PROFILE
         if (preissue_init_start != 0u) {
             const uint64_t now = TapidGlobalClockNs();
@@ -3511,12 +3471,7 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     sb->n_jobs_expected.store(0u, cuda::memory_order_release);
     sb->n_jobs_finished.store(0u, cuda::memory_order_release);
     sb->n_jobs_published.store(0u, cuda::memory_order_release);
-    sb->current_stage = 0u;
     sb->n_stages = 0u;
-    for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
-        sb->stage_jobs_expected[stage].store(0u, cuda::memory_order_release);
-        sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
-    }
     sb->input = nullptr;
     sb->output = nullptr;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
@@ -3537,7 +3492,6 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
     sb->n_jobs_expected.store(0u, cuda::memory_order_release);
     sb->n_jobs_finished.store(0u, cuda::memory_order_release);
     sb->n_jobs_published.store(0u, cuda::memory_order_release);
-    sb->current_stage = 0u;
     sb->n_stages = 0u;
     sb->input = nullptr;
     sb->output = nullptr;
@@ -3558,76 +3512,18 @@ __device__ bool ShouldZeroCompletedInput(ScoreBoard* sb)
     return sb == nullptr || sb->output == nullptr || sb->output->pc == INVALID_PC;
 }
 
-__device__ bool check_all_zero(volatile uint32_t* active_workers, int n)
-{
-    for (int i = 0; i < n; i++) {
-        if (active_workers[i] != 0) return false;
-    }
-    return true;
-}
-
-// S5b: a worker publishes the legacy counters, performs graph retirement and
-// its retained assertions, then clears active_workers[].  The counter gate is
-// still the cheap first test; once it says done, the active scan prevents the
-// watcher from recycling the ScoreBoard/NodeRuntime during that final graph
-// transition.
-__device__ bool CheckJobDone(ScoreBoard* sb)
-{
-    const bool counters_done =
-        (sb->n_jobs_finished.load(cuda::memory_order_acquire) == sb->n_jobs_expected.load(cuda::memory_order_acquire)) &&
-        (sb->in_use.load(cuda::memory_order_acquire) == 1) &&
-        (sb->n_jobs_expected.load(cuda::memory_order_acquire) > 0);
-    if (!counters_done) return false;
-    const bool workers_zero = check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE);
-    return workers_zero;
-}
-
-
-__device__ bool IsStageTileDone(ScoreBoard* sb, uint32_t stage, uint32_t tile_id)
-{
-    uint32_t word = tile_id / 32u;
-    uint32_t mask = 1u << (tile_id % 32u);
-    return (sb->stage_tile_done[stage][word].load(cuda::memory_order_acquire) & mask) != 0u;
-}
-
-// The live per-stage readiness test. Dependencies are resolved by RetireJob
-// against the graph now; this survives as the substrate predicate the movement
-// and wheel gates assert stage ordering with.
-__device__ bool StageDependencySatisfied(
-    ScoreBoard* sb, uint32_t stage_idx, uint32_t tile, uint32_t row,
-    uint32_t col)
-{
-    if (stage_idx == 0u) {
-        return true;
-    }
-
-    const uint32_t prev_stage = stage_idx - 1u;
-    const StageDependency dep = sb->stage_snapshot[prev_stage].dep;
-
-    switch (dep) {
-        case StageDependency::TileLocal:
-            return IsStageTileDone(sb, prev_stage, tile);
-        case StageDependency::RowStripe:
-            return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
-                   sb->stage_tile_cols[prev_stage];
-        case StageDependency::CrossStripe:
-            return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
-                       sb->stage_tile_cols[prev_stage] &&
-                   sb->stage_col_finished[prev_stage][col].load(cuda::memory_order_acquire) >=
-                       sb->stage_tile_rows[prev_stage];
-        case StageDependency::FullBarrier:
-        default:
-            return sb->stage_jobs_finished[prev_stage].load(cuda::memory_order_acquire) >=
-                   sb->stage_jobs_expected[prev_stage].load(cuda::memory_order_acquire);
-    }
-}
-
-__device__ bool IsWaitingJobReady(ScoreBoard* sb, const Job& job)
-{
-    return StageDependencySatisfied(
-        sb, (uint32_t)job.stage_idx, (uint32_t)job.dependency_tile,
-        (uint32_t)job.dependency_row, (uint32_t)job.dependency_col);
-}
+// S6: nothing polls a ScoreBoard for completion any more.  The batch's
+// completion transition is the completing worker's own RetireJob, and the
+// per-stage completion bitmaps that used to answer "may this job start" are
+// gone with the promoter -- a list on the frontier is unlocked by construction.
+// CheckJobDone / IsStageTileDone / StageDependencySatisfied / IsWaitingJobReady
+// were the last readers of that bookkeeping and had no callers left; the two
+// invariants they carried live on where they are actually enforced:
+//   * "do not recycle a board under an in-flight completion" -> the worker's
+//     active_workers[] claim spans MarkJobFinished and the graph retire
+//     (src/workers.cu), asserted by tests/graph_completion_order_contract.sh.
+//   * "a board with an outstanding claim is running, not wedged" -> SampleHealth
+//     (src/graph_orchestration.cu).
 
 
 #ifdef TAPID_TEST_CORE_PROFILE
@@ -3644,7 +3540,7 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
     const uint32_t prev_stage = (uint32_t)job.stage_idx - 1u;
     const CoreScoreboardProfile& profile =
         d_config.core_profile->scoreboards[scoreboard_index];
-    switch (sb->stage_snapshot[prev_stage].dep) {
+    switch (sb->stage_directive[prev_stage].dep) {
         case StageDependency::TileLocal:
             return profile.tile_ready_ns[prev_stage][job.dependency_tile];
         case StageDependency::RowStripe:

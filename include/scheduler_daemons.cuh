@@ -46,18 +46,16 @@ __device__ T* FetchBuffer(T* buf[], size_t buf_size,
 
 __device__ void BufferCleaner(float* ref, ThreadLayout t);
 __device__ void ScoreBoardResetter(ScoreBoard* sb);
-__device__ bool check_all_zero(volatile uint32_t* active_workers, int n);
-__device__ bool CheckJobDone(ScoreBoard* sb);
 // S6: the ordered completion tail, run by the worker CTA that RetireJob told
 // the batch was complete. COLLECTIVE — every thread must reach it.
 __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t);
 __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to);
-// COLLECTIVE over the JobIssuer CTA (issue #122): the 6144-store scoreboard reset
-// is spread across the block, so every thread must reach this call.
+// COLLECTIVE over the JobIssuer CTA: it ends on a __syncthreads(), so every
+// thread must reach this call. Issue #122's 6144-store reset is gone with the
+// per-stage completion bookkeeping; what remains is 16 directive copies.
 __device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, DataBlock* input,
     DataBlock* output, const StageDirective* stages, uint32_t n_stages,
-    const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
-    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t);
+    uint32_t n_jobs_total, ThreadLayout t);
 
 // Device-state helpers — all device state accessed via d_config
 __device__ ScoreBoard* FetchScoreBoard();

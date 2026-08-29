@@ -740,7 +740,8 @@ void TestDeviceHealthWatchdog(ScoreBoard* d_sb, const PublishedGraph& g,
     h = sweep(frozen + (kStallMs + 20u) * kMs);
     assert(h.stalled_sb_mask == 0u);
 
-    // Completion is classified exactly as ScoreBoardWatcher's CheckJobDone.
+    // Completion is classified on the same three counters the retired
+    // ScoreBoardWatcher used: in_use == 1, expected > 0, finished == expected.
     board(1u, 10u, 10u, 7, 4u);
     h = sweep(frozen + (kStallMs + 30u) * kMs);
     assert(h.complete_sb_mask == 1u);
