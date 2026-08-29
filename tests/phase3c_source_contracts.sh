@@ -18,7 +18,8 @@ if search 'd_config\.(pq|jq)\[worker_id\]' src/workers.cu; then
     echo "PersistentCore must acquire from ScoreBoard frontiers, not worker queues" >&2
     exit 1
 fi
-search 'waiting_list' src/scheduler_daemons.cu
+# S5c: the per-ScoreBoard WaitList is gone; dependencies are resolved by
+# RetireJob against the graph, not by scanning a list of waiting jobs.
 search 'StageDependency::RowStripe' src/scheduler_daemons.cu
 search 'StageDependency::CrossStripe' src/scheduler_daemons.cu
 search 'pipeline_snapshot\.n_stages' src/scheduler_daemons.cu

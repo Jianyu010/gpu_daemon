@@ -40,28 +40,10 @@ struct NodeRuntime;
     #error "ScoreBoard is defined as a macro!"
 #endif
 
-// ============================================
-// Daemon Kernel - 128 threads, 2 blocks (Issuer + Watcher)
-// ============================================
-__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) daemon_kernel(
-    JobQueue* jq,
-    ScoreBoard* sb[], size_t sb_size,
-    DataBlock* ti[], size_t ti_size,
-    DataBlock* to[], size_t to_size,
-    DaemonStatus* ds,
-    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
-);
-
-
-// ============================================
-// Worker Kernel - 16x16 blocks, 150 blocks
-// ============================================
-__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
-    JobQueue* jq,
-    WorkerStatusBoard* wsb,
-    ExpertMapLocal* eml,
-    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
-);
+// S5c: the pre-omni_entry daemon_kernel / worker_kernel pair is gone. Both had
+// been dead since the single persistent omni_entry launch replaced them (their
+// only remaining callers were commented-out launches), and both took a
+// JobQueue* that no longer exists.
 
 // omni_entry block layout:
 //   block 0               – JobIssuer
@@ -72,7 +54,7 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
 //   block 5               – CoordGrantTracker
 //   block 6               – HostCommandDecoder
 //   block 7               – JobPromoter          (issue #122 RFC §4)
-//   blocks 8 .. 8+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=8, local to device_agent.cu)
+//   blocks 7 .. 7+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=7, local to device_agent.cu)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
@@ -234,8 +216,6 @@ public:
     float*            GetExpertMatricesBase() const { return d_matrices_; }
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
     // Scheduling state getters
-    JobQueue**         GetDeviceJQ()        const { return d_jq_; }
-    PromotionQueue**   GetDevicePQ()        const { return d_pq_; }
     DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
     ScoreBoardWatcherStatus* GetDeviceSBWS() const { return d_sbws_; }
     WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
@@ -375,8 +355,6 @@ private:
     float* d_inBuf_[N_TERMINAL];                   // cached slice ptrs into d_term_in_arena_  (debug)
     float* d_outBuf_[N_TERMINAL];                  // cached slice ptrs into d_term_out_arena_ (debug)
 
-    JobQueue** d_jq_;
-    PromotionQueue** d_pq_;
     ScoreBoard* d_sb_container_[N_TOKEN_BUFFER];
     ScoreBoard** d_sb_ = nullptr;
     DaemonStatus* d_ds_;

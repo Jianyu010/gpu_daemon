@@ -33,29 +33,11 @@ search 'ShouldZeroCompletedInput' src/scheduler_daemons.cu
 search 'struct ReservedSet' include/buffer_types.cuh
 search 'work_pool_free' include/device_config.cuh src/host_scheduler.cu src/device_agent.cu src/coordinate_daemons.cu src/scheduler_daemons.cu
 
-search 'worker_base_ind' include/buffer_types.cuh src/scheduler_daemons.cu
-search 'WorkerQueueTarget' src/scheduler_daemons.cu
+# S5c: D2.10a's worker-queue rotation, WorkerQueueTarget and the rule against
+# raw job_id modulo routing are all gone with the per-worker queues themselves.
+# A worker is no longer routed to; it claims from whichever ScoreBoard frontier
+# has work, starting at a worker-rotated board.
 
-if ! awk '
-  /struct ScoreBoard/ { in_struct = 1 }
-  in_struct && /uint32_t[[:space:]]+worker_base_ind/ { base = NR }
-  in_struct && /^};/ { in_struct = 0 }
-  END { if (!base) exit 1 }
-' include/buffer_types.cuh; then
-    echo "ScoreBoard must carry worker_base_ind snapshot for D2.10a issue-time worker queue rotation" >&2
-    exit 1
-fi
-
-if ! awk '
-  /__device__ uint32_t WorkerQueueTarget/ { in_fn = 1 }
-  in_fn && /worker_base_ind/ { base = NR }
-  in_fn && /N_WORKERS_PER_DEVICE/ { mod = NR }
-  in_fn && /^}/ { if (in_fn) exit }
-  END { if (!base || !mod) exit 1 }
-' src/scheduler_daemons.cu; then
-    echo "WorkerQueueTarget must route by (job_id + sb->worker_base_ind) modulo N_WORKERS_PER_DEVICE" >&2
-    exit 1
-fi
 
 if ! awk '
   /__device__ void PersistentCore\(uint32_t worker_id\)/ { in_fn = 1 }
@@ -83,22 +65,9 @@ if awk '
     exit 1
 fi
 
-if ! awk '
-  /__device__ (void|uint32_t) PromoteReadyWaitingJobs/ { in_fn = 1 }
-  in_fn && /WorkerQueueTarget\(job\)/ { target = NR }
-  in_fn && /try_enqueue_without_publish/ { enqueue = NR }
-  in_fn && /^}/ { if (in_fn) exit }
-  END { if (!target || !enqueue || !(target < enqueue)) exit 1 }
-' src/scheduler_daemons.cu; then
-    echo "PromoteReadyWaitingJobs must use the ScoreBoard worker_base_ind snapshot through WorkerQueueTarget" >&2
-    exit 1
-fi
-
-if search 'job_id[[:space:]]*%[[:space:]]*N_WORKERS_PER_DEVICE|idx[[:space:]]*%[[:space:]]*N_WORKERS_PER_DEVICE' \
-    src/scheduler_daemons.cu; then
-    echo "D2.10a forbids raw job_id/idx modulo worker target selection; use WorkerQueueTarget" >&2
-    exit 1
-fi
+# S5c: PromoteReadyWaitingJobs is gone with the promoter daemon. What replaced
+# it — RetireJob resolving dependencies at completion — is pinned by
+# tests/graph_completion_order_contract.sh and the graph runtime gate.
 
 if ! awk '
   /__device__ void JobIssuer\(\)/ { in_fn = 1 }
