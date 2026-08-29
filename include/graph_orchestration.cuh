@@ -72,6 +72,16 @@ struct GraphProgram {
 
 struct WorkerCtx {
     DependencyList* current_list;
+    // current_list points into one ScoreBoard's embedded lists[] arena.  A
+    // persistent worker scans multiple boards, so the owner travels with the
+    // cached pointer and AcquireJob can discard it before crossing arenas.
+    ScoreBoard* current_sb;
+    // ...and the board itself is recycled. A cached list survives InitBatch —
+    // same address, same board, reset counters — so next_tile < expected reads
+    // true again for the NEXT batch and the work-first path would continue on a
+    // list that batch has not unlocked yet. The epoch is what makes the cache
+    // stale at a batch boundary.
+    int32_t current_epoch;
 };
 
 enum class Retire : uint8_t {

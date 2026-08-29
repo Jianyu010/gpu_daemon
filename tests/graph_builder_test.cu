@@ -84,7 +84,14 @@ static_assert(sizeof(((GraphFrontier*)nullptr)->ready) /
                   sizeof(((GraphFrontier*)nullptr)->ready[0]) == 2u);
 static_assert(sizeof(((GraphFrontier*)nullptr)->summary) /
                   sizeof(((GraphFrontier*)nullptr)->summary[0]) == 1u);
-static_assert(sizeof(WorkerCtx) == sizeof(DependencyList*));
+// WorkerCtx is a CACHE, not state: the list a worker is draining plus exactly
+// enough owner identity to know when that cache went stale — the board was
+// swapped, or the board was recycled into a new batch under the same address.
+// It must stay small enough to live in registers on the acquisition path.
+static_assert(sizeof(WorkerCtx) <= 3u * sizeof(void*));
+static_assert(sizeof(WorkerCtx{}.current_list) == sizeof(DependencyList*));
+static_assert(sizeof(WorkerCtx{}.current_sb) == sizeof(ScoreBoard*));
+static_assert(sizeof(WorkerCtx{}.current_epoch) == sizeof(int32_t));
 static_assert((uint8_t)Retire::Continue == 0u);
 static_assert((uint8_t)Retire::SopComplete == 1u);
 

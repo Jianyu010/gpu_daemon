@@ -5,7 +5,7 @@
 #include "tapid/weights.cuh"  // DenseWeightStageRoleSlot — union-safe role read
 #include "sop_registry.cuh"    // Step 3: SopFor + closed tile-strategy hook ids
 #include "auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
-#include "graph_orchestration.cuh"  // S1 shadow graph instantiation
+#include "graph_orchestration.cuh"  // graph instance publication
 
 extern __constant__ DeviceConfig d_config;
 
@@ -2172,13 +2172,13 @@ __device__ void InitScoreboard(
             .store(0u, cuda::memory_order_release);
     }
 
-    // in_use is the claim: publish it only once every field above is written, so
-    // the SBW can never scan a half-cleared board. (The serial version stamped it
-    // first, which left a window where in_use==1 still carried the last epoch's
-    // n_jobs_expected/finished.)
+    // State 2 reserves the board while the graph instance and stage prototypes
+    // are still being formed.  FetchScoreBoard treats every non-zero state as
+    // occupied, while S5 workers and CheckJobDone accept only the release-
+    // published state 1.
     __syncthreads();
     if (t.linear_id == 0) {
-        sb->in_use.store(1, cuda::memory_order_release);
+        sb->in_use.store(2u, cuda::memory_order_release);
     }
     __threadfence();
 }
@@ -2235,9 +2235,8 @@ __device__ void JobIssuer()
     __shared__ FanoutRule sop_fanout;                  // captured SOP.fanout for the tile loop
     __shared__ WeightSource sop_weight_src;            // captured SOP.weight_src for operand binding
     // Step 4.5 #34: combine-window recipe state for this issue.
-    // S1 shadow: the graph instance is initialized beside the legacy queue path
-    // and only its job accounting is compared. Nothing reads it back yet.
-    __shared__ uint32_t   graph_pc;                    // INVALID_PC = skip shadow
+    // Graph acquisition state plus the retained accounting assertion.
+    __shared__ uint32_t   graph_pc;                    // INVALID_PC = no graph schedule
     __shared__ uint32_t   graph_rows;
     __shared__ uint32_t   graph_input_cols;
     // S2: colour -> slab for this node, from the load-time interval colouring.
@@ -2247,16 +2246,17 @@ __device__ void JobIssuer()
     __shared__ GraphNodeSlots graph_slots;
     __shared__ bool       graph_bound;
     // Two different questions, and they have different answers.
-    //   graph_sched_ok — can the graph SCHEDULE this node? It can whenever its
-    //     templates describe the firing, which is every program node except a
-    //     retained combine window (#34), where one pc fires twice with two
-    //     different stage subsets.
+    //   graph_sched_ok — can the graph SCHEDULE this firing? A retained combine
+    //     window (#34) reuses the same one-stage topology for consume and emit;
+    //     NodeRuntime/prototype slot zero supplies the phase-specific function.
     //   graph_colour_ok — does the interval colouring OWN this node's slabs? It
     //     covers the stage chain (source, per-stage outputs, sink) but not a
     //     gather source set or a fan-out sink set, which come out of the same
     //     ledger (design §10).
     __shared__ bool       graph_sched_ok;
     __shared__ bool       graph_colour_ok;
+    // This batch cannot finish on local work alone — see kInstanceAwaitsArrival.
+    __shared__ bool       graph_awaits_arrival;
     __shared__ tapid::graph::GraphBatchStats graph_stats;
     __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
@@ -2344,6 +2344,7 @@ __device__ void JobIssuer()
             graph_bound = false;
             graph_sched_ok = false;
             graph_colour_ok = false;
+            graph_awaits_arrival = false;
             graph_slots.valid = false;
             for (uint32_t i = 0; i < (uint32_t)M_MAX; i++) graph_slabs[i] = nullptr;
             gather_n_inputs = 1u;
@@ -2509,13 +2510,20 @@ __device__ void JobIssuer()
                     b_exit = true;
                 }
 
-                // A retained combine window (#34) fires one node twice with two
-                // different stage subsets, which the graph does not model either.
+                // EmitPerSequence reuses one stage-0 topology for both firings;
+                // NodeRuntime slot 0 carries the phase-specific consume/emit
+                // prototype.  Its external window slabs are not statically
+                // coloured, but its graph schedule remains authoritative.
                 if (!b_exit) {
-                    graph_sched_ok = frontier.program_path && sop != nullptr;
-                    graph_colour_ok = graph_sched_ok &&
+                    graph_sched_ok = frontier.program_path
+                                         ? sop != nullptr
+                                         : d_config.graph != nullptr;
+                    graph_colour_ok = frontier.program_path && graph_sched_ok &&
                                       sop->fetch == FetchRule::Single &&
                                       sop->fanout == FanoutRule::SingleSink;
+                    graph_awaits_arrival =
+                        frontier.program_path && sop != nullptr &&
+                        sop->fetch == FetchRule::GatherByKeyWindow;
                 }
 
                 // ---- #34: combine-window recipe detection + consume binding. ----
@@ -2523,7 +2531,6 @@ __device__ void JobIssuer()
                     sop->has_combine != 0u &&
                     sop->combine_rule.emit == EmitRule::EmitPerSequence) {
                     win_recipe = true;
-                    graph_sched_ok = false;
                     graph_colour_ok = false;
                     if (!win_emit_phase) {
                         CombineWindow* win = OpenCombineWindow(this_buffer_in->pc);
@@ -2642,10 +2649,9 @@ __device__ void JobIssuer()
                         this_buffer_out = win_ptr->sink;
                         got_sink = true;
                     } else {
-                        // A retained combine window (#34) fires one node twice
-                        // with two different stage subsets, which the graph does
-                        // not model — keep those firings entirely on the legacy
-                        // claim rather than half-binding them to node colours.
+                        // Retained combine firings share one graph topology but
+                        // their external window slabs are not interval-coloured;
+                        // keep sink selection on the existing ledger path.
                         got_sink = ClaimPipelineSink(frontier, pc_out,
                                                      &this_buffer_out,
                                                      graph_colour_ok);
@@ -2755,11 +2761,12 @@ __device__ void JobIssuer()
                     // against this, the same way row groups resolve against
                     // grid_rows.
                     graph_input_cols = this_buffer_in->token_col_n;
-                    // The graph models one node per SOP firing. A retained
-                    // combine window (#34) fires the SAME node twice with two
-                    // different stage subsets, which S1 does not model — skip
-                    // the shadow there rather than assert against a subset.
-                    graph_pc = graph_sched_ok ? this_buffer_in->pc : INVALID_PC;
+                    // Retained combine consume/emit firings share the same node
+                    // topology. The current phase prototype in NodeRuntime slot
+                    // zero determines the derived worker function.
+                    graph_pc = graph_sched_ok
+                                   ? (frontier.program_path ? this_buffer_in->pc : 0u)
+                                   : INVALID_PC;
                     bool tile_plan_ok = true;
                     for (uint32_t s = 0; s < n_pipeline_stages; s++) {
                         const uint32_t stage_input_rows =
@@ -3155,19 +3162,16 @@ __device__ void JobIssuer()
         }
 #endif
 
-        // ---- S1/S2 shadow graph instantiation -------------------------------
-        // Write-only: the legacy JobQueue/WaitList path below is still the sole
-        // acquisition authority. Two things are checked. (S1) the graph's own
-        // job accounting reproduces the legacy total exactly — a mismatch means
-        // the load-time templates and the issue-time tile plans disagree, which
-        // would silently corrupt S5. (S2) the list headers are bound from the
-        // SAME colour table the operands above were resolved from, so what a
-        // worker will read at S5 is what it reads today.
+        // ---- graph instantiation + retained shadow assertions ---------------
+        // The graph is now acquisition authority. Preserve the two pre-S5
+        // checks: its job accounting must reproduce the planned total exactly,
+        // and its list headers must bind from the same colour table used for
+        // the prototype operands.
         if (t.linear_id == 0) graph_stats = tapid::graph::GraphBatchStats{};
         __syncthreads();
         // ALWAYS initialize, even for a node the graph does not bind: a batch
         // that skipped init would leave the previous batch's instance readable,
-        // and the S4 shadow retire reads it from the worker. Passing a null
+        // and the worker retire assertion reads it back. Passing a null
         // graph resets the instance and leaves it explicitly empty.
         {
             const bool bound = graph_pc != INVALID_PC;
@@ -3176,6 +3180,15 @@ __device__ void JobIssuer()
                 bound ? graph_pc : 0u, graph_rows, graph_input_cols, epoch_id,
                 graph_slabs, (uint32_t)M_MAX, t.linear_id, t.stride,
                 &graph_stats);
+        }
+        if (t.linear_id == 0 && graph_pc != INVALID_PC) {
+            // Declare what this batch is waiting on. A gather / retained-combine
+            // firing cannot finish on local work alone — rows another device (or
+            // a later submission) must still arrive — and the device-local
+            // watchdog has no way to tell that from a wedge.
+            this_sb->graph.flags =
+                (win_recipe || graph_awaits_arrival)
+                    ? tapid::graph::kInstanceAwaitsArrival : 0u;
         }
         if (graph_pc != INVALID_PC) {
             if (t.linear_id == 0) {
@@ -3272,11 +3285,10 @@ __device__ void JobIssuer()
                 d_config.core_profile->issuer.sop_count++;
             }
 #endif
-            // Issue #122 probe: split pre-stamp (plan/decode/validate per stage,
-            // all thread-0 serial work above this __syncthreads) from the actual
-            // parallel stamp loop below. If pre-stamp dominates the Issue->
-            // StampComplete gap, the bottleneck is the planning/validation, not
-            // try_enqueue / try_enqueue_waiting.
+            // Issue #122 probe: split pre-stamp planning from the prototype
+            // construction below. If pre-stamp dominates the Issue->
+            // StampComplete gap, the bottleneck is planning rather than
+            // stage-runtime publication.
             TAPID_TRACE(TraceEvent::StampStart, 0xFFu, 0xFFu, 0u,
                         this_buffer_in->dblock_id,
                         this_buffer_out != nullptr ? this_buffer_out->dblock_id : 0xFFFFFFFFu,
@@ -3295,10 +3307,12 @@ __device__ void JobIssuer()
             __syncthreads();
 #endif
             const uint32_t stage_tiles = stage_n_tiles[stage];
-            for (int base = 0; base < stage_tiles; base += t.stride) {
-                uint32_t idx = t.linear_id + base;
-                int failed = 0;
-                if (idx < stage_tiles) {
+            const uint32_t idx = 0u;
+            int failed = 0;
+            // The graph owns per-tile acquisition.  Issuance now stamps only
+            // the stage prototype (tile zero); planning above already decoded
+            // and validated every tile through AddRectTopologyTile.
+            if (t.linear_id == 0u) {
                     tapid::TileStrategyInput tile_input{
                         d_config.batch_ctx, &pipeline_snapshot.stages[stage],
                         stage_rows_logical[stage], stage_cols_logical[stage],
@@ -3308,13 +3322,7 @@ __device__ void JobIssuer()
                     tapid::DecodedTile decoded{};
                     if (stage_tile_strategy[stage].decode == nullptr ||
                         !stage_tile_strategy[stage].decode(
-                            tile_input, stage_tile_plan[stage], idx, decoded) ||
-                        !DecodedTileFitsPlan(
-                            decoded, stage_rows_logical[stage], stage_cols_logical[stage],
-                            stage_tile_plan[stage],
-                            stage == 0u ? nullptr : &stage_tile_plan[stage - 1u],
-                            stage == 0u ? nullptr
-                                        : &pipeline_snapshot.stages[stage - 1u])) {
+                            tile_input, stage_tile_plan[stage], idx, decoded)) {
                         failed = 1;
                     }
                     Job j{};
@@ -3579,6 +3587,16 @@ __device__ void JobIssuer()
 	                               d_config.self_device_id, (uint32_t)j.func_type);
 	                        failed = 1;
 	                    }
+	                    // ResolveExpertWeightById took one swap-slot job
+	                    // reference for the prototype.  The queue path used to
+	                    // take one per stamped tile; retain the same lifetime by
+	                    // accounting for the remaining derived jobs in bulk.
+	                    if (!failed && j.weight_swap_slot != JOB_WEIGHT_SWAP_NONE &&
+	                        stage_tiles > 1u) {
+	                        d_config.local_sem->slots[j.weight_swap_slot].n_act_job
+	                            .fetch_add(stage_tiles - 1u,
+	                                       cuda::memory_order_relaxed);
+	                    }
 	                    j.output_row_beg = decoded.row_beg;
 	                    j.output_row_end = decoded.row_end;
 	                    j.output_col_beg = decoded.col_beg;
@@ -3596,25 +3614,8 @@ __device__ void JobIssuer()
 	                        }
 	                    }
 
-	                    uint32_t tgt = WorkerQueueTarget(j);
-	                    if (!failed) {
-	                        failed = (stage == 0)
-	                            ? !try_enqueue(
-	                                  j, this_sb, d_config.rt_cfg->omni_retry_limit,
-	                                  d_config.jq[tgt]
-#ifdef TAPID_TEST_CORE_PROFILE
-	                                  , &profile_stage_probe, tgt
-#endif
-	                                  )
-	                            : !try_enqueue_waiting(
-	                                  j, this_sb, d_config.rt_cfg->omni_retry_limit
-#ifdef TAPID_TEST_CORE_PROFILE
-	                                  , &profile_stage_probe
-#endif
-	                                  );
-	                    }
                 if (failed) {
-                    printf("=== DAEMON ENQUEUE FAILURE ===\n");
+                    printf("=== DAEMON PROTOTYPE FAILURE ===\n");
                     printf("Failed at stage/tile: %u/%u\n", stage, idx);
                     printf("Stage tiles expected: %u\n", stage_tiles);
                     printf("Stripe width (blockDim.x): %u\n", t.stride);
@@ -3650,7 +3651,6 @@ __device__ void JobIssuer()
                 }
                 break;
             }
-            }
 #ifdef TAPID_TEST_CORE_PROFILE
             const CoreEnqueueProbe profile_stage_total = CoreBlockReduceEnqueue(
                 profile_stage_probe, t.linear_id, profile_warp_scratch);
@@ -3669,6 +3669,15 @@ __device__ void JobIssuer()
 #endif
         }
 
+        __syncthreads();
+
+        // Release-publish the completed NodeRuntime prototypes and graph
+        // instance together.  A worker that observes in_use == 1 can derive
+        // every tile from fully formed stage state.
+        if (!b_exit && t.linear_id == 0) {
+            __threadfence();
+            this_sb->in_use.store(1u, cuda::memory_order_release);
+        }
         __syncthreads();
 
         if (b_exit) {
@@ -3805,14 +3814,11 @@ __device__ bool check_all_zero(volatile uint32_t* active_workers, int n)
     return true;
 }
 
-// Issue #122 design fix: the active_workers[] scan was a redundant safety belt
-// on top of the atomic counter check. Workers self-stamp n_jobs_finished via
-// MarkJobFinished (workers.cu), and they clear active_workers[w] BEFORE the
-// atomic increment, so by the time n_jobs_finished == n_jobs_expected every
-// contributing worker has already cleared its flag. The O(N_WORKERS) scan in
-// the SBW's hot poll loop is unnecessary; the design-correct gate is just the
-// three atomic checks. The scan is kept as a debug-only assertion that fires
-// once per violation (to surface ordering bugs) without blocking cleanup.
+// S5b: a worker publishes the legacy counters, performs graph retirement and
+// its retained assertions, then clears active_workers[].  The counter gate is
+// still the cheap first test; once it says done, the active scan prevents the
+// watcher from recycling the ScoreBoard/NodeRuntime during that final graph
+// transition.
 __device__ bool CheckJobDone(ScoreBoard* sb)
 {
     const bool counters_done =
@@ -3820,20 +3826,8 @@ __device__ bool CheckJobDone(ScoreBoard* sb)
         (sb->in_use.load(cuda::memory_order_acquire) == 1) &&
         (sb->n_jobs_expected.load(cuda::memory_order_acquire) > 0);
     if (!counters_done) return false;
-#ifdef TAPID_TEST_PIPELINE_TRACE
-    // Debug-only invariant: if the counters say done, no worker should still
-    // claim to be active on this sb. A violation here means a worker set
-    // active_workers[w]=1 but hasn't reached MarkJobFinished yet — a real
-    // ordering bug worth surfacing, not a gate to block on.
-    if (!check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE)) {
-        static __device__ int s_assert_warn = 0;
-        if (s_assert_warn++ < 8) {
-            printf("[gpu%u] CheckJobDone invariant: counters done but active_workers has non-zero\n",
-                   d_config.self_device_id);
-        }
-    }
-#endif
-    return true;
+    const bool workers_zero = check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE);
+    return workers_zero;
 }
 
 __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb)
@@ -3845,21 +3839,13 @@ __device__ bool CheckJobDoneWithDebug(ScoreBoard* sb)
     d_config.sbws->n_jobs_finished.store(finished, cuda::memory_order_relaxed);
     d_config.sbws->n_jobs_expected.store(expected, cuda::memory_order_relaxed);
     d_config.sbws->in_use.store(in_use_val, cuda::memory_order_relaxed);
-#ifdef TAPID_TEST_PIPELINE_TRACE
-    bool workers_zero = check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE);
+    const bool counters_done =
+        (finished == expected) && (in_use_val == 1) && (expected > 0);
+    const bool workers_zero =
+        !counters_done || check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE);
     d_config.sbws->active_workers_sum.store(workers_zero ? 0u : 1u, cuda::memory_order_relaxed);
-    if ((finished == expected) && (in_use_val == 1) && (expected > 0) && !workers_zero) {
-        static __device__ int s_dbg_warn = 0;
-        if (s_dbg_warn++ < 8) {
-            printf("[gpu%u] CheckJobDoneWithDebug invariant: counters done but active_workers has non-zero\n",
-                   d_config.self_device_id);
-        }
-    }
-#else
-    d_config.sbws->active_workers_sum.store(0u, cuda::memory_order_relaxed);
-#endif
 
-    bool result = (finished == expected) && (in_use_val == 1) && (expected > 0);
+    bool result = counters_done && workers_zero;
     d_config.sbws->check_result.store(result ? 1u : 0u, cuda::memory_order_relaxed);
     return result;
 }

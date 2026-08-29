@@ -170,6 +170,7 @@ __device__ void InitBatch(
         inst.epoch_id = epoch_id;
         inst.rows = rows;
         inst.input_cols = input_cols;
+        inst.flags = 0u;   // the issuer re-declares this batch's gating below
         inst.n_jobs_expected.store(
             status == GraphInitStatus::Ok ? expected_sum : 0u,
             cuda::memory_order_relaxed);
@@ -284,6 +285,22 @@ __device__ void SampleHealth(
         const uint32_t stuck = FirstStuckList(sb);
         if (stuck == kNoStalledList) continue;
 
+        // A batch gathering rows another device still has to deliver cannot be
+        // judged from here — no local counter will move until that arrival, and
+        // "waiting for a peer" reads exactly like "wedged" locally.
+        if ((sb->graph.flags & kInstanceAwaitsArrival) != 0u) continue;
+
+        // A board with an outstanding worker claim is RUNNING, not wedged. A
+        // long body is the opposite of a hang, and the movement gate has one
+        // that deliberately sleeps 2 s per tile — the counters cannot move
+        // while it runs, so age alone would call every such batch stalled.
+        // Bounded, and only reached once a board is already past the threshold.
+        bool worker_active = false;
+        for (uint32_t w = 0u; w < (uint32_t)N_WORKERS_PER_DEVICE; w++) {
+            if (sb->active_workers[w] != 0u) { worker_active = true; break; }
+        }
+        if (worker_active) continue;
+
         stalled_mask |= 1u << i;
         if (age_ms > worst_ms) worst_ms = age_ms;
         if (stalled_list == kNoStalledList) stalled_list = stuck;
@@ -372,9 +389,24 @@ __device__ bool AcquireJob(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t worker_rotation,
     WorkerCtx& w, uint32_t* out_list, uint32_t* out_tile)
 {
-    if (sb == nullptr || graph == nullptr) return false;
+    if (sb == nullptr || graph == nullptr) {
+        w.current_list = nullptr;
+        w.current_sb = nullptr;
+        return false;
+    }
     GraphInstance& inst = sb->graph;
-    if (inst.n_lists == 0u) return false;
+    // Crossing to another board, or to another batch ON this board, invalidates
+    // the cached list: the arena differs in the first case and the counters
+    // were reset under the same address in the second.
+    if (w.current_sb != sb || w.current_epoch != inst.epoch_id) {
+        w.current_list = nullptr;
+        w.current_sb = sb;
+        w.current_epoch = inst.epoch_id;
+    }
+    if (inst.n_lists == 0u) {
+        w.current_list = nullptr;
+        return false;
+    }
 
     DependencyList* L = w.current_list;
     // An ordinary load, not an atomic: ~30x cheaper, and being wrong only costs
@@ -409,8 +441,10 @@ __device__ Retire RetireJob(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t list_idx, WorkerCtx& w)
 {
     w.current_list = nullptr;
+    w.current_sb = sb;
     if (sb == nullptr || graph == nullptr || graph->lists == nullptr) return Retire::Continue;
     GraphInstance& inst = sb->graph;
+    w.current_epoch = inst.epoch_id;
     if (list_idx >= inst.n_lists) return Retire::Continue;
 
     DependencyList& L = inst.lists[list_idx];
@@ -422,7 +456,7 @@ __device__ Retire RetireJob(
         // List completion transition — exactly one CTA per list gets here.
         const ListTemplate& T = graph->lists[L.tmpl_id];
         const uint32_t node_off = (uint32_t)L.tmpl_id - list_idx;
-        DependencyList* first_succ = nullptr;
+        DependencyList* first_unlocked = nullptr;
         for (uint32_t e = 0u; e < (uint32_t)T.n_succ; e++) {
             const uint32_t edge = T.succ_off + e;
             if (graph->succ_pool == nullptr || edge >= graph->n_edges) break;
@@ -433,15 +467,19 @@ __device__ Retire RetireJob(
             DependencyList& S = inst.lists[succ];
             // Headers were bound once at InitBatch from the load-time
             // colouring, so there is nothing to resolve here.
-            if (first_succ == nullptr) first_succ = &S;
             if (S.deps.fetch_sub(1u, cuda::memory_order_acq_rel) == 1u) {
                 FrontierPublish(inst.frontier, succ);
+                if (first_unlocked == nullptr) first_unlocked = &S;
             }
         }
-        // Work-first: the completer keeps succ[0] rather than going back
-        // through the frontier. next_tile is the arbiter, so holding it locally
-        // and having another worker steal from the same list cannot conflict.
-        w.current_list = first_succ;
+        // Work-first, but only over a successor THIS completion unlocked.
+        // Adopting succ[0] unconditionally is right for a chain, where the one
+        // predecessor is the one that just finished — and wrong the moment a
+        // list has several. Under FullBarrier every stage-N list waits on every
+        // stage-(N-1) list, so the first completer would carry away a successor
+        // that is still blocked and run it ahead of its remaining predecessors.
+        // next_tile stays the arbiter for stealing; readiness is not its job.
+        w.current_list = first_unlocked;
     }
 
     // SOP completion is a NODE-level verdict, not a list-level one. A row-

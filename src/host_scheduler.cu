@@ -21,6 +21,51 @@ bool SyntheticExpertsRequested(bool arg_value)
     return std::strcmp(env, "0") != 0;
 }
 
+// The pre-set_program PipelineDescriptor is still a runnable compatibility
+// surface (pipeline gate B6).  S5 workers are graph-authoritative, so publish a
+// one-node graph for that startup descriptor instead of depending on the legacy
+// queues.  A later set_program transaction replaces this header atomically.
+bool BuildPipelineGraph(
+    const StageDirective* stages, uint32_t n_stages,
+    tapid::graph::GraphProgramHost* out)
+{
+    if (out == nullptr || stages == nullptr || n_stages == 0u ||
+        n_stages > MAX_PIPELINE_STAGES) {
+        return false;
+    }
+    SOP sop{};
+    sop.n_stages = n_stages;
+    for (uint32_t i = 0u; i < n_stages; ++i) {
+        sop.stage[i] = stages[i];
+    }
+    Step step{};
+    step.flags = STEP_FLAG_TERMINAL;
+    tapid::graph::NodeGraphStorage node{};
+    if (tapid::graph::BuildNodeGraph(
+            step, sop, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
+            &node, /*cols_static=*/false) !=
+            tapid::graph::GraphBuildStatus::Ok ||
+        tapid::graph::AssignStaticSlabs(sop, &node) !=
+            tapid::graph::SlabColorStatus::Ok) {
+        return false;
+    }
+
+    tapid::graph::GraphProgramHost candidate;
+    candidate.entry_pc = 0u;
+    candidate.nodes.push_back(node.node);
+    for (uint32_t i = 0u; i < node.node.list_count; ++i) {
+        tapid::graph::ListTemplate list = node.lists[i];
+        list.tmpl_id = (uint16_t)i;
+        candidate.lists.push_back(list);
+    }
+    for (uint32_t i = 0u; i < node.node.succ_count; ++i) {
+        candidate.succ_pool.push_back(node.succ_pool[i]);
+    }
+    if (!tapid::graph::GraphFitsDeviceEnvelope(candidate)) return false;
+    *out = std::move(candidate);
+    return true;
+}
+
 }  // namespace
 
 HostScheduler::~HostScheduler()
@@ -84,6 +129,30 @@ bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synt
             active_device_count_ = 0u;
             return false;
         }
+    }
+
+    tapid::graph::GraphProgramHost startup_graph;
+    const PipelineDescriptor* startup_pipeline = agents_[0]->GetHostPipeline();
+    if (BuildPipelineGraph(
+            startup_pipeline->stages, startup_pipeline->n_stages,
+            &startup_graph)) {
+        for (uint32_t i = 0; i < active_device_count_; ++i) {
+            std::string graph_error;
+            if (!agents_[i]->UploadGraphProgram(startup_graph, graph_error)) {
+                fprintf(stderr,
+                        "[Scheduler] failed to upload startup graph on logical device %u: %s\n",
+                        i, graph_error.c_str());
+                for (uint32_t k = 0; k < active_device_count_; k++) agents_[k].reset();
+                active_device_count_ = 0u;
+                return false;
+            }
+        }
+    } else {
+        // SDK-pure test/deployment binaries may intentionally omit the default
+        // MatrixSum descriptor and install a pc-program before admitting work.
+        // Leave the graph header empty in that case; the installed program
+        // publishes its own graph before admission resumes.
+        printf("[Scheduler] startup pipeline has no graph; awaiting set_program\n");
     }
     EnablePeerAccess();
     // Router map first: BindExpertPoolUnquiesced rewrites a device's column, and
@@ -579,7 +648,19 @@ HostCommandResult HostScheduler::set_pipeline(
     const std::vector<StageDirective>& stages,
     std::chrono::milliseconds timeout)
 {
-    if (stages.size() > MAX_PIPELINE_STAGES) {
+    if (stages.empty() || stages.size() > MAX_PIPELINE_STAGES) {
+        return HostCommandResult::InvalidPayload;
+    }
+
+    bool pipeline_authoritative = true;
+    for (uint32_t i = 0u; i < active_device_count_; ++i) {
+        const PipelineProgram* program = agents_[i]->GetHostProgram();
+        pipeline_authoritative &= program == nullptr || program->n_steps == 0u;
+    }
+    tapid::graph::GraphProgramHost pipeline_graph;
+    if (pipeline_authoritative &&
+        !BuildPipelineGraph(
+            stages.data(), (uint32_t)stages.size(), &pipeline_graph)) {
         return HostCommandResult::InvalidPayload;
     }
 
@@ -594,6 +675,19 @@ HostCommandResult HostScheduler::set_pipeline(
     if (!WaitAcceptedInputDrained(deadline)) {
         UnblockInputAdmission();
         return HostCommandResult::Timeout;
+    }
+
+    if (pipeline_authoritative) {
+        for (uint32_t i = 0u; i < active_device_count_; ++i) {
+            std::string graph_error;
+            if (!agents_[i]->UploadGraphProgram(pipeline_graph, graph_error)) {
+                fprintf(stderr,
+                        "[Scheduler] set_pipeline graph upload failed on device %u: %s\n",
+                        i, graph_error.c_str());
+                UnblockInputAdmission();
+                return HostCommandResult::InvalidPayload;
+            }
+        }
     }
 
     HostCommandResult final_result = HostCommandResult::Ok;

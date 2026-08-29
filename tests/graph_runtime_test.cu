@@ -55,6 +55,7 @@ using tapid::graph::WorkerCtx;
     } while (0)
 
 constexpr uint32_t kThreads = 256u;
+constexpr uint32_t kWorkerCtas = 88u;
 
 // Case counter so the run_gates.sh parser gets the "N passed, M failed" line it
 // looks for. An assert that fires aborts before the line is printed, which the
@@ -150,6 +151,19 @@ __global__ void SetBoardProgressKernel(
     sb->reserved_set.n = reserved_n;
 }
 
+// Stand in for a worker holding a job on this board.
+__global__ void SetWorkerClaimKernel(ScoreBoard* sb, uint32_t worker, uint32_t held)
+{
+    if (threadIdx.x != 0u) return;
+    sb->active_workers[worker] = held;
+}
+
+__global__ void SetInstanceFlagsKernel(ScoreBoard* sb, uint16_t flags)
+{
+    if (threadIdx.x != 0u) return;
+    sb->graph.flags = flags;
+}
+
 // One block per (list, tile) pair; thread 0 retires it. Blocks race, which is
 // the point: the exactly-once properties must hold under real contention, not
 // in a serialized replay.
@@ -167,6 +181,20 @@ __global__ void RetireJobsKernel(
     if (w.current_list != nullptr) atomicAdd(first_succ_hits, 1u);
 }
 
+// Retire every tile of ONE list from one block, and report whether the
+// completer walked away holding a successor.
+__global__ void RetireOneListKernel(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t list_idx,
+    uint32_t n_tiles, uint32_t* handed_off)
+{
+    if (threadIdx.x != 0u) return;
+    WorkerCtx w{};
+    for (uint32_t i = 0u; i < n_tiles; i++) {
+        tapid::graph::RetireJob(sb, graph, list_idx, w);
+    }
+    if (w.current_list != nullptr) atomicAdd(handed_off, 1u);
+}
+
 // Exactly-once on the frontier primitive itself: many CTAs try to retire the
 // same ready bit, exactly one may win.
 __global__ void FrontierRetireRaceKernel(ScoreBoard* sb, uint32_t list_idx,
@@ -175,6 +203,89 @@ __global__ void FrontierRetireRaceKernel(ScoreBoard* sb, uint32_t list_idx,
     if (threadIdx.x != 0u) return;
     if (tapid::graph::FrontierRetire(sb->graph.frontier, list_idx))
         atomicAdd(winners, 1u);
+}
+
+// S5 acquisition pressure: one CTA per production worker, with thread 0 of
+// each CTA repeatedly claiming from the same ready frontier.  A bounded run of
+// misses lets every CTA leave once the roots are exhausted without requiring a
+// cooperative launch.
+__global__ void AcquireJobsKernel(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t* tile_hits,
+    uint32_t* bad_claims)
+{
+    if (threadIdx.x != 0u) return;
+    WorkerCtx w{};
+    uint32_t misses = 0u;
+    while (misses < 512u) {
+        uint32_t list = 0u, tile = 0u;
+        if (!tapid::graph::AcquireJob(
+                sb, graph, blockIdx.x, w, &list, &tile)) {
+            misses++;
+            continue;
+        }
+        misses = 0u;
+        if (list >= sb->graph.n_lists || tile >= MAX_JOBS_PER_STAGE ||
+            tile >= sb->graph.lists[list].n_jobs_expected) {
+            atomicAdd(bad_claims, 1u);
+            continue;
+        }
+        atomicAdd(&tile_hits[list * MAX_JOBS_PER_STAGE + tile], 1u);
+    }
+}
+
+// The work-first hand-off from RetireJob must be consumed without a duplicate
+// frontier claim: finishing the only live root list hands its successor to the
+// same worker, whose next AcquireJob returns successor tile zero.
+__global__ void WorkFirstAcquireKernel(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t* result)
+{
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    WorkerCtx w{};
+    const uint32_t root_expected = sb->graph.lists[0].n_jobs_expected;
+    for (uint32_t i = 0u; i < root_expected; i++) {
+        uint32_t list = UINT32_MAX, tile = UINT32_MAX;
+        if (!tapid::graph::AcquireJob(sb, graph, 0u, w, &list, &tile) ||
+            list != 0u || tile != i) {
+            result[0] = 1u;
+            return;
+        }
+        tapid::graph::RetireJob(sb, graph, list, w);
+    }
+    uint32_t list = UINT32_MAX, tile = UINT32_MAX;
+    if (!tapid::graph::AcquireJob(sb, graph, 0u, w, &list, &tile)) {
+        result[0] = 2u;
+        return;
+    }
+    result[1] = list;
+    result[2] = tile;
+}
+
+// A WorkerCtx caches a pointer into one ScoreBoard's lists[].  Reusing that
+// pointer while scanning another board must never claim from the first board
+// or calculate a cross-allocation list index.
+__global__ void CrossScoreBoardCtxKernel(
+    ScoreBoard* first, ScoreBoard* second, const GraphProgram* graph,
+    uint32_t* result)
+{
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    // The registered MLP happens to have one tile per row-group list.  Widen
+    // these two isolated test lists so the first claim leaves a genuinely live
+    // cached pointer; otherwise AcquireJob would discard it as exhausted before
+    // the board switch and the stale-context hazard would not be exercised.
+    first->graph.lists[0].n_jobs_expected = 2u;
+    second->graph.lists[0].n_jobs_expected = 2u;
+    WorkerCtx w{};
+    uint32_t list = UINT32_MAX, tile = UINT32_MAX;
+    result[0] = tapid::graph::AcquireJob(
+                    first, graph, 0u, w, &list, &tile) ? 1u : 0u;
+    result[1] = list;
+    result[2] = tile;
+    list = UINT32_MAX;
+    tile = UINT32_MAX;
+    result[3] = tapid::graph::AcquireJob(
+                    second, graph, 0u, w, &list, &tile) ? 1u : 0u;
+    result[4] = list;
+    result[5] = tile;
 }
 
 // ---- host mirrors of the device state ------------------------------------
@@ -658,11 +769,57 @@ void TestDeviceHealthWatchdog(ScoreBoard* d_sb, const PublishedGraph& g,
     h = sweep(frozen + (kStallMs + 50u) * kMs);
     assert(h.leaked_slab_mask == 0u);
 
+    // A board with a worker still holding one of its jobs is RUNNING, not
+    // wedged, however long the body takes. The movement gate has a body that
+    // deliberately sleeps 2 s per tile; without this the watchdog calls every
+    // such batch stalled. Timestamps continue forward from the block above —
+    // the tracker's clock is the last sweep that SAW progress, so a sweep at an
+    // earlier instant would silently measure a zero-length stall.
+    uint64_t t_ns = frozen + (kStallMs + 100u) * kMs;
+    {
+        RunInitBatch(d_sb, g, 0u, 4u, qwen27b::kHidden, 11, d_slabs,
+                     (uint32_t)M_MAX, d_stats);
+        board(1u, 10u, 8u, 11, 4u);              // live instance, work outstanding
+        h = sweep(t_ns);                          // records this as the last change
+        assert(h.stalled_sb_mask == 0u);
+        t_ns += (kStallMs + 10u) * kMs;
+        h = sweep(t_ns);
+        assert(h.stalled_sb_mask == 1u);          // aged out, no claim -> reported
+
+        SetWorkerClaimKernel<<<1, 32>>>(d_sb, 3u, 1u);
+        CUDA_OK(cudaDeviceSynchronize());
+        t_ns += 10u * kMs;
+        h = sweep(t_ns);
+        assert(h.stalled_sb_mask == 0u);          // same age, claim held -> silent
+
+        SetWorkerClaimKernel<<<1, 32>>>(d_sb, 3u, 0u);
+        CUDA_OK(cudaDeviceSynchronize());
+        t_ns += 10u * kMs;
+        h = sweep(t_ns);
+        assert(h.stalled_sb_mask == 1u);          // claim released -> reported again
+    }
+
+    // A batch gathering rows another device still owes is not this watchdog's
+    // to judge: locally it looks exactly like a wedge.
+    {
+        SetInstanceFlagsKernel<<<1, 32>>>(
+            d_sb, tapid::graph::kInstanceAwaitsArrival);
+        CUDA_OK(cudaDeviceSynchronize());
+        t_ns += 10u * kMs;
+        h = sweep(t_ns);
+        assert(h.stalled_sb_mask == 0u);
+        SetInstanceFlagsKernel<<<1, 32>>>(d_sb, 0u);
+        CUDA_OK(cudaDeviceSynchronize());
+        t_ns += 10u * kMs;
+        h = sweep(t_ns);
+        assert(h.stalled_sb_mask == 1u);
+    }
+
     // The sweep is bounded: a nullptr board list costs nothing and still beats.
     const uint64_t before = h.heartbeat;
-    SampleHealthKernel<<<1, 32>>>(nullptr, (uint32_t)N_SCORE_BOARD,
-                                  frozen + (kStallMs + 60u) * kMs, kStallMs,
-                                  d_tracker, d_health);
+    t_ns += 10u * kMs;
+    SampleHealthKernel<<<1, 32>>>(nullptr, (uint32_t)N_SCORE_BOARD, t_ns,
+                                  kStallMs, d_tracker, d_health);
     CUDA_OK(cudaDeviceSynchronize());
     CUDA_OK(cudaMemcpy(&h, d_health, sizeof(h), cudaMemcpyDeviceToHost));
     assert(h.heartbeat == before + 1u);
@@ -809,13 +966,46 @@ void TestRetireJobExactlyOnce(
             bh.succ_pool.push_back(node.succ_pool[i]);
         const PublishedGraph bg = Publish(bh);
 
+        // Completing ONE predecessor of a barrier must unlock nothing and hand
+        // off nothing. This is the shape that broke GDN/FA on the sop gate:
+        // adopting succ[0] unconditionally is right for a chain, where the one
+        // predecessor IS the completer, and wrong the moment a list has several
+        // — the first completer carried a still-blocked successor away and ran
+        // it ahead of its remaining predecessors.
+        {
+            const GraphBatchStats st = RunInitBatch(
+                d_sb, bg, 0u, (uint32_t)N_ROWS_BUFFER, qwen27b::kHidden, 51,
+                d_slabs, (uint32_t)M_MAX, d_stats);
+            assert(st.status == GraphInitStatus::Ok);
+            const InstanceSnapshot pre = ReadInstance(d_sb);
+            const uint32_t stage1 = (uint32_t)qwen27b::kMaxRowGroups;
+            assert(pre.lists[stage1].deps == qwen27b::kMaxRowGroups);
+
+            uint32_t* d_handed = nullptr;
+            CUDA_OK(cudaMalloc(&d_handed, sizeof(uint32_t)));
+            CUDA_OK(cudaMemset(d_handed, 0, sizeof(uint32_t)));
+            RetireOneListKernel<<<1, 32>>>(d_sb, bg.d_header, 0u,
+                                           pre.lists[0].expected, d_handed);
+            CUDA_OK(cudaDeviceSynchronize());
+            uint32_t handed = 0u;
+            CUDA_OK(cudaMemcpy(&handed, d_handed, sizeof(handed),
+                               cudaMemcpyDeviceToHost));
+            assert(handed == 0u);                     // nothing was unlocked
+            const InstanceSnapshot mid = ReadInstance(d_sb);
+            assert(mid.lists[stage1].deps == qwen27b::kMaxRowGroups - 1u);
+            assert(!ReadyBit(mid, stage1));           // and nothing published
+            CUDA_OK(cudaFree(d_handed));
+        }
+
         uint32_t sop_complete = 0u, first_succ = 0u;
         RetireWholeNode(d_sb, bg, bh, 0u, (uint32_t)N_ROWS_BUFFER, d_slabs,
                         d_stats, &sop_complete, &first_succ);
         assert(sop_complete == 1u);
-        // Stage 0 and stage 1 each hand off; stage 2 is terminal (zero
-        // successors) and hands off nothing.
-        assert(first_succ == 2u * qwen27b::kMaxRowGroups);
+        // Only a completer that DROVE a dependency to zero hands off. Across
+        // the barrier that is one completer unlocking all eight stage-1 lists
+        // at once; stage 1 -> stage 2 is RowStripe, so each of its eight
+        // completers unlocks its own successor. Stage 2 is terminal.
+        assert(first_succ == 1u + qwen27b::kMaxRowGroups);
         CUDA_OK(cudaFree(bg.d_header));
         CUDA_OK(cudaFree(bg.d_nodes));
         CUDA_OK(cudaFree(bg.d_lists));
@@ -840,6 +1030,89 @@ void TestRetireJobExactlyOnce(
     }
 
     CASE_OK("RetireJob exactly-once: completion / deps / successors / retire");
+}
+
+// 8. AcquireJob under the same 88-CTA pressure as PersistentCore: every root
+// tile is claimed exactly once, every exhausted root leaves the frontier, the
+// completer consumes succ[0] work-first, and a context cannot cross boards.
+void TestAcquireJobExactlyOnceAndCtxSafety(
+    ScoreBoard* d_sb, const PublishedGraph& g, const GraphProgramHost& host,
+    DataBlock** d_slabs, GraphBatchStats* d_stats)
+{
+    const GraphBatchStats full = RunInitBatch(
+        d_sb, g, 0u, (uint32_t)N_ROWS_BUFFER, qwen27b::kHidden, 45,
+        d_slabs, (uint32_t)M_MAX, d_stats);
+    const InstanceSnapshot before = ReadInstance(d_sb);
+    const size_t n_hits =
+        (size_t)qwen27b::kMaxListsPerNode * (size_t)MAX_JOBS_PER_STAGE;
+    uint32_t* d_hits = nullptr;
+    uint32_t* d_bad = nullptr;
+    CUDA_OK(cudaMalloc(&d_hits, n_hits * sizeof(uint32_t)));
+    CUDA_OK(cudaMemset(d_hits, 0, n_hits * sizeof(uint32_t)));
+    CUDA_OK(cudaMalloc(&d_bad, sizeof(uint32_t)));
+    CUDA_OK(cudaMemset(d_bad, 0, sizeof(uint32_t)));
+    AcquireJobsKernel<<<kWorkerCtas, 32>>>(d_sb, g.d_header, d_hits, d_bad);
+    CUDA_OK(cudaDeviceSynchronize());
+
+    std::vector<uint32_t> hits(n_hits);
+    uint32_t bad = 0u;
+    CUDA_OK(cudaMemcpy(hits.data(), d_hits, n_hits * sizeof(uint32_t),
+                       cudaMemcpyDeviceToHost));
+    CUDA_OK(cudaMemcpy(&bad, d_bad, sizeof(bad), cudaMemcpyDeviceToHost));
+    assert(bad == 0u);
+    const uint32_t node_off = host.nodes[0].list_off;
+    for (uint32_t list = 0u; list < full.n_lists; list++) {
+        const bool root = host.lists[node_off + list].n_deps == 0u;
+        for (uint32_t tile = 0u; tile < before.lists[list].expected; tile++) {
+            assert(hits[(size_t)list * MAX_JOBS_PER_STAGE + tile] ==
+                   (root ? 1u : 0u));
+        }
+    }
+    const InstanceSnapshot claimed = ReadInstance(d_sb);
+    for (uint32_t list = 0u; list < full.n_lists; list++) {
+        if (host.lists[node_off + list].n_deps == 0u)
+            assert(!ReadyBit(claimed, list));
+    }
+    CUDA_OK(cudaFree(d_bad));
+    CUDA_OK(cudaFree(d_hits));
+
+    // One-row-group MLP: live list 0 hands off to the first stage-1 slot.  The
+    // template retains the zero-job row-group suffix, so that slot is 8 rather
+    // than 1 even for a four-row batch.
+    RunInitBatch(d_sb, g, 0u, 4u, qwen27b::kHidden, 46, d_slabs,
+                 (uint32_t)M_MAX, d_stats);
+    uint32_t* d_result = nullptr;
+    CUDA_OK(cudaMalloc(&d_result, 6u * sizeof(uint32_t)));
+    CUDA_OK(cudaMemset(d_result, 0, 6u * sizeof(uint32_t)));
+    WorkFirstAcquireKernel<<<1, 32>>>(d_sb, g.d_header, d_result);
+    CUDA_OK(cudaDeviceSynchronize());
+    uint32_t result[6]{};
+    CUDA_OK(cudaMemcpy(result, d_result, sizeof(result), cudaMemcpyDeviceToHost));
+    const uint32_t stage1_list = host.nodes[0].list_count / 3u;
+    assert(result[0] == 0u && result[1] == stage1_list && result[2] == 0u);
+
+    ScoreBoard* d_second = nullptr;
+    CUDA_OK(cudaMalloc(&d_second, sizeof(ScoreBoard)));
+    CUDA_OK(cudaMemset(d_second, 0, sizeof(ScoreBoard)));
+    RunInitBatch(d_sb, g, 0u, 4u, qwen27b::kHidden, 47, d_slabs,
+                 (uint32_t)M_MAX, d_stats);
+    RunInitBatch(d_second, g, 0u, 4u, qwen27b::kHidden, 48, d_slabs,
+                 (uint32_t)M_MAX, d_stats);
+    CUDA_OK(cudaMemset(d_result, 0, 6u * sizeof(uint32_t)));
+    CrossScoreBoardCtxKernel<<<1, 32>>>(
+        d_sb, d_second, g.d_header, d_result);
+    CUDA_OK(cudaDeviceSynchronize());
+    CUDA_OK(cudaMemcpy(result, d_result, sizeof(result), cudaMemcpyDeviceToHost));
+    assert(result[0] == 1u && result[1] == 0u && result[2] == 0u);
+    assert(result[3] == 1u && result[4] == 0u && result[5] == 0u);
+    const InstanceSnapshot first_after = ReadInstance(d_sb);
+    const InstanceSnapshot second_after = ReadInstance(d_second);
+    assert(first_after.lists[0].next_tile == 1u);
+    assert(second_after.lists[0].next_tile == 1u);
+    CUDA_OK(cudaFree(d_second));
+    CUDA_OK(cudaFree(d_result));
+
+    CASE_OK("AcquireJob: 88-CTA exactly-once / frontier / work-first / ctx safety");
 }
 
 }  // namespace
@@ -885,6 +1158,7 @@ int main()
     TestInitBatchAcrossBatchShapes(d_sb, g, host, d_slabs, h_slabs, d_stats);
     TestNoGraphAndBadPc(d_sb, g, d_slabs, d_stats);
     TestRetireJobExactlyOnce(d_sb, g, host, d_slabs, d_stats);
+    TestAcquireJobExactlyOnceAndCtxSafety(d_sb, g, host, d_slabs, d_stats);
     TestDeviceHealthWatchdog(d_sb, g, d_slabs, d_stats);
 
     CUDA_OK(cudaFree(d_slabs));

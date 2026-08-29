@@ -34,7 +34,6 @@ search 'struct ReservedSet' include/buffer_types.cuh
 search 'work_pool_free' include/device_config.cuh src/host_scheduler.cu src/device_agent.cu src/coordinate_daemons.cu src/scheduler_daemons.cu
 
 search 'worker_base_ind' include/buffer_types.cuh src/scheduler_daemons.cu
-search 'worker_base_cursor' src/scheduler_daemons.cu
 search 'WorkerQueueTarget' src/scheduler_daemons.cu
 
 if ! awk '
@@ -59,18 +58,28 @@ if ! awk '
 fi
 
 if ! awk '
-  /__device__ void JobIssuer\(\)/ { in_fn = 1 }
-  in_fn && /this_sb->worker_base_ind[[:space:]]*=/ { snap = NR }
-  in_fn && /worker_base_cursor[[:space:]]*=/ { advance = NR }
-  in_fn && /WorkerQueueTarget\(j\)/ { target = NR }
-  in_fn && /try_enqueue\(/ { enqueue = NR }
+  /__device__ void PersistentCore\(uint32_t worker_id\)/ { in_fn = 1 }
+  in_fn && /d_config\.sb\[sb_idx\]/ { board = NR }
+  in_fn && /in_use\.load.*!= 1u/ { live = NR }
+  in_fn && /AcquireJob\(/ { acquire = NR }
+  in_fn && /DeriveJob\(/ { derive = NR }
   in_fn && /^}/ { if (in_fn) exit }
   END {
-    if (!snap || !advance || !target || !enqueue) exit 1
-    if (!(snap < advance && advance < target && target < enqueue)) exit 2
+    if (!board || !live || !acquire || !derive) exit 1
+    if (!(board < live && live < acquire && acquire < derive)) exit 2
   }
+' src/workers.cu; then
+    echo "PersistentCore must scan live ScoreBoards, AcquireJob, then DeriveJob" >&2
+    exit 1
+fi
+
+if awk '
+  /__device__ void JobIssuer\(\)/ { in_fn = 1 }
+  in_fn && /WorkerQueueTarget\(j\)|try_enqueue\(|try_enqueue_waiting\(/ { bad = 1 }
+  in_fn && /^}/ { if (in_fn) exit }
+  END { exit bad ? 0 : 1 }
 ' src/scheduler_daemons.cu; then
-    echo "JobIssuer must snapshot worker_base_cursor into this_sb before advancing and use WorkerQueueTarget before enqueue" >&2
+    echo "S5b JobIssuer must publish stage prototypes without per-tile enqueue" >&2
     exit 1
 fi
 

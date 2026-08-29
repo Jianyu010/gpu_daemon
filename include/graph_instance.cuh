@@ -26,6 +26,14 @@ namespace tapid::graph {
 // A DependencyList slot outside the live node prefix.
 inline constexpr uint16_t kInvalidTmplId = 0xFFFFu;
 
+// GraphInstance::flags — this batch cannot finish on local work alone: it is
+// gathering rows another device (or a later submission) still has to deliver.
+// Locally that is indistinguishable from a wedge, so the device-local watchdog
+// declines to judge it. The movement gate leans on this: one arm of a sequence
+// sleeps 2 s on dev1 while dev0's board sits with its consume list owing work
+// and no worker of its own to blame.
+inline constexpr uint16_t kInstanceAwaitsArrival = 1u << 0u;
+
 // Per-ScoreBoard mutable instance of one ListTemplate. Only counters and
 // resolved DataBlock pointers vary per batch; topology stays in the template.
 struct DependencyList {
@@ -69,6 +77,9 @@ struct GraphInstance {
     // a wider Job ABI. Lists are emitted stage-major, so this is exact.
     uint16_t stage_list_off[MAX_PIPELINE_STAGES];
     uint16_t stage_count{0};
+    // See kInstanceAwaitsArrival.
+    uint16_t flags{0};
+    uint16_t _pad{0};
     // Exact graph-side progress. Kept beside (not merged into) the legacy
     // ScoreBoard counters until S5, so a shadow run can compare them.
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
