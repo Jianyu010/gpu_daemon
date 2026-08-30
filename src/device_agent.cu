@@ -1509,7 +1509,17 @@ bool DeviceAgent::BindExpertPool(void* base, const uint32_t* ids,
 }
 
 
-__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
+// Experiment knob (branch experiment_GEMM_kernel_vs_TAPID). The second
+// __launch_bounds__ argument is MIN BLOCKS PER SM: raising it forces ptxas to
+// fit that many co-resident CTAs, which on sm_90 means capping registers at
+// 65536 / (256 * minBlocks). At 2 that is 128 registers/thread -- exactly what
+// the standalone GEMM tile needs on its own, so this is the direct test of
+// whether the persistent worker pool can be widened past one CTA per SM.
+#ifndef TAPID_TEST_MIN_BLOCKS_PER_SM
+#define TAPID_TEST_MIN_BLOCKS_PER_SM 1
+#endif
+__global__ void __launch_bounds__(N_THREADS_PER_WORKER,
+                                  TAPID_TEST_MIN_BLOCKS_PER_SM) omni_entry()
 {
     const uint32_t role = blockIdx.x;
 #ifdef TAPID_TEST_NO_COORD_DAEMONS

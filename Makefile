@@ -113,8 +113,13 @@ else
   GEMMEXP_DAEMON_FLAG :=
 endif
 
+# Co-residency knob: minimum CTAs per SM that ptxas must make omni_entry fit.
+# 1 = today (254 registers, 1 CTA/SM). 2 caps it at 128 registers/thread.
+GEMMEXP_MIN_BLOCKS ?= 1
+
 SETFLAGS_gemmexp := -DTAPID_EXPERIMENT_GEMM_CHAIN \
                     -DTAPID_TEST_WORKERS=$(GEMMEXP_WORKERS) \
+                    -DTAPID_TEST_MIN_BLOCKS_PER_SM=$(GEMMEXP_MIN_BLOCKS) \
                     $(GEMMEXP_DAEMON_FLAG) \
                     -DTAPID_TEST_TOKEN_COL_CAP=8192 \
                     -DTAPID_TEST_ROWS_BUFFER=8192 \
