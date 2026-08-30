@@ -55,7 +55,7 @@ using tapid::graph::WorkerCtx;
     } while (0)
 
 constexpr uint32_t kThreads = 256u;
-constexpr uint32_t kWorkerCtas = 88u;
+constexpr uint32_t kWorkerCtas = (uint32_t)N_WORKERS_PER_DEVICE;
 
 // Case counter so the run_gates.sh parser gets the "N passed, M failed" line it
 // looks for. An assert that fires aborts before the line is printed, which the
@@ -1106,7 +1106,7 @@ void TestRetireJobExactlyOnce(
     CASE_OK("RetireJob exactly-once: completion / deps / successors / retire");
 }
 
-// 8. AcquireJob under the same 88-CTA pressure as PersistentCore: every root
+// 8. AcquireJob under the same CTA pressure as PersistentCore: every root
 // tile is claimed exactly once, every exhausted root leaves the frontier, the
 // completer consumes succ[0] work-first, and a context cannot cross boards.
 void TestAcquireJobExactlyOnceAndCtxSafety(
@@ -1142,9 +1142,16 @@ void TestAcquireJobExactlyOnceAndCtxSafety(
         CUDA_OK(cudaMemcpy(
             list_hits.data(), d_list_hits,
             full.n_lists * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+        uint32_t claimed = 0u;
+        uint32_t min_hits = UINT32_MAX;
+        uint32_t max_hits = 0u;
         for (uint32_t list = 0u; list < root_lists; list++) {
-            assert(list_hits[list] != 0u);
+            claimed += list_hits[list];
+            min_hits = list_hits[list] < min_hits ? list_hits[list] : min_hits;
+            max_hits = list_hits[list] > max_hits ? list_hits[list] : max_hits;
         }
+        assert(claimed == kWorkerCtas);
+        assert(max_hits - min_hits <= 1u);
         CUDA_OK(cudaFree(d_list_hits));
 
         // Restore the real plan before the exactly-once pressure case below.
@@ -1222,7 +1229,7 @@ void TestAcquireJobExactlyOnceAndCtxSafety(
     CUDA_OK(cudaFree(d_second));
     CUDA_OK(cudaFree(d_result));
 
-    CASE_OK("AcquireJob: 88-CTA exactly-once / frontier / work-first / ctx safety");
+    CASE_OK("AcquireJob: production-CTA exactly-once / frontier / work-first / ctx safety");
 }
 
 }  // namespace
