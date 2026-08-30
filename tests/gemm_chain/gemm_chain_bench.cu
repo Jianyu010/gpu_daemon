@@ -120,6 +120,38 @@ void GemmPersistKernel(const float* X, const float* W, float* Y,
     }
 }
 
+
+// ---- L2d: L2 plus daemon impostors -------------------------------------
+// TAPID's persistent launch is N_WORKERS_PER_DEVICE workers PLUS N_DAEMON_BLOCKS
+// CTAs that do nothing but poll device memory for the lifetime of the work.
+// This reproduces exactly that shape -- same GEMM CTAs, same grid-stride loop,
+// plus `n_daemons` CTAs spinning on a device-scope atomic until every worker CTA
+// has retired. It isolates "the daemons steal memory-system throughput from the
+// workers" from everything else about the megakernel.
+__global__ __launch_bounds__(gemm_chain::kThreads)
+void GemmPersistDaemonKernel(const float* X, const float* W, float* Y,
+                             uint32_t M, uint32_t N, uint32_t K,
+                             uint32_t row_tiles, uint32_t col_tiles,
+                             uint32_t n_workers, unsigned int* done)
+{
+    if (blockIdx.x >= n_workers) {
+        if (threadIdx.x == 0u && threadIdx.y == 0u) {
+            while (atomicAdd(done, 0u) < n_workers) { /* no backoff, like JobIssuer */ }
+        }
+        return;
+    }
+    extern __shared__ float smem[];
+    const uint32_t tid = threadIdx.y * blockDim.x + threadIdx.x;
+    const uint32_t total = row_tiles * col_tiles;
+    for (uint32_t t = blockIdx.x; t < total; t += n_workers) {
+        const gemm_chain::TileArgs a =
+            MakeTile(X, W, Y, M, N, K, t / col_tiles, t % col_tiles);
+        gemm_chain::Tile(a, smem, tid);
+    }
+    __syncthreads();
+    if (tid == 0u) atomicAdd(done, 1u);
+}
+
 // ---- L3: one launch, grid barrier between GEMMs --------------------------
 // Buffers: stage 0 reads X, stage s>0 reads scratch[(s-1)&1]; stage s writes
 // scratch[s&1]. Identical chain to every other rung.
@@ -352,6 +384,7 @@ int main(int argc, char** argv)
     // can be matched to the megakernel's (nvlink reports omni_entry at 32944 B
     // static + 40960 B dynamic = 73904 B, against 1024 + 16384 = 17408 here).
     uint32_t smem_request = gemm_chain::kSmemBytes;
+    uint32_t n_daemons = 0u;
     bool cta_sweep = false;
     std::vector<uint32_t> stage_counts{1u, 2u, 4u, 8u};
     bool run_tapid = true;
@@ -369,6 +402,7 @@ int main(int argc, char** argv)
                 stage_counts.push_back((uint32_t)std::atoi(tok));
             continue;
         }
+        if (arg == "--daemons" && a + 1 < argc) { n_daemons = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--smem" && a + 1 < argc) { smem_request = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--k" && a + 1 < argc) { K = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--ctas" && a + 1 < argc) { persist_ctas = (uint32_t)std::atoi(argv[++a]); continue; }
@@ -377,7 +411,7 @@ int main(int argc, char** argv)
         if (arg == "--no-baseline") { run_baseline = false; continue; }
         std::printf("usage: gemm_chain_bench [--gpu N] [--rows M] [--reps R] "
                     "[--stages 1,2,4,8] [--k K] [--ctas N] [--cta-sweep] "
-                    "[--smem BYTES] "
+                    "[--smem BYTES] [--daemons N] "
                     "[--no-tapid] [--no-baseline]\n");
         return 2;
     }
@@ -445,6 +479,8 @@ int main(int argc, char** argv)
     float** dWtab = nullptr;
     CU_OK(cudaMalloc(&dWtab, 4 * sizeof(float*)));
     CU_OK(cudaMemcpy(dWtab, dW, 4 * sizeof(float*), cudaMemcpyHostToDevice));
+    unsigned int* dDone = nullptr;
+    CU_OK(cudaMalloc(&dDone, sizeof(unsigned int)));
 
     // Same 16x16 block shape the TAPID persistent worker runs, so the tile
     // body sees an identical ThreadLayout on both sides of the comparison.
@@ -522,6 +558,29 @@ int main(int argc, char** argv)
                 std::printf("check L2 vs L1 : rel_rms=%.3e max|e|=%.3e exact=%llu/%llu\n",
                             d.rel_rms, d.max_abs,
                             (unsigned long long)d.exact, (unsigned long long)d.total);
+            }
+
+            // L2d — same 80 GEMM CTAs, plus TAPID's polling daemon CTAs.
+            if (n_daemons > 0u) {
+                auto l2d = [&]() {
+                    for (uint32_t st = 0u; st < stages; st++) {
+                        auto io = chain_buffers(st);
+                        CU_OK(cudaMemset(dDone, 0, sizeof(unsigned int)));
+                        GemmPersistDaemonKernel<<<persist_ctas + n_daemons, block, smem>>>(
+                            io.first, dW[st & 3u], io.second, M, N, K, row_tiles,
+                            col_tiles, persist_ctas, dDone);
+                        CU_OK(cudaDeviceSynchronize());
+                    }
+                };
+                l2d();
+                CU_OK(cudaGetLastError());
+                t.clear();
+                for (uint32_t r = 0u; r < reps; r++) {
+                    const double t0 = NowMs();
+                    l2d();
+                    t.push_back(NowMs() - t0);
+                }
+                Record("L2d daemon", stages, Median(t), M, N, K);
             }
 
             // L3 — one launch, grid barrier between GEMMs.
@@ -699,7 +758,8 @@ int main(int argc, char** argv)
     }
     std::printf("\nlinear fit  ms = intercept + slope * n_gemms\n");
     std::printf("%-11s %14s %14s\n", "rung", "intercept ms", "per-GEMM ms");
-    for (const char* rung : {"L1 launch", "L2 persist", "L3 fused", "L4 tapid"}) {
+    for (const char* rung : {"L1 launch", "L2 persist", "L2d daemon", "L3 fused",
+                             "L4 tapid"}) {
         double a = 0.0, b = 0.0;
         FitLine(rung, &a, &b);
         if (a == 0.0 && b == 0.0) continue;
