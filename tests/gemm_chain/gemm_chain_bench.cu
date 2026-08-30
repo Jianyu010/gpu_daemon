@@ -163,12 +163,12 @@ void GemmPersistIndirectKernel(const float* X, const float* W, float* Y,
 // plus `n_daemons` CTAs spinning on a device-scope atomic until every worker CTA
 // has retired. It isolates "the daemons steal memory-system throughput from the
 // workers" from everything else about the megakernel.
+template <bool kIndirect>
 __global__ __launch_bounds__(gemm_chain::kThreads)
 void GemmPersistDaemonKernel(const float* X, const float* W, float* Y,
                              uint32_t M, uint32_t N, uint32_t K,
                              uint32_t row_tiles, uint32_t col_tiles,
-                             uint32_t n_workers, unsigned int* done,
-                             uint32_t indirect)
+                             uint32_t n_workers, unsigned int* done)
 {
     if (blockIdx.x >= n_workers) {
         if (threadIdx.x == 0u && threadIdx.y == 0u) {
@@ -182,7 +182,7 @@ void GemmPersistDaemonKernel(const float* X, const float* W, float* Y,
     for (uint32_t t = blockIdx.x; t < total; t += n_workers) {
         const gemm_chain::TileArgs a =
             MakeTile(X, W, Y, M, N, K, t / col_tiles, t % col_tiles);
-        if (indirect) g_tile_fn(a, smem, tid);
+        if (kIndirect) g_tile_fn(a, smem, tid);
         else gemm_chain::Tile(a, smem, tid);
     }
     __syncthreads();
@@ -394,6 +394,13 @@ void DumpCoreProfile(HostScheduler& s, uint32_t stages)
                 "| retire %.1f | retire->next dequeue %.1f\n",
                 mean_us(body), (double)body.max_ns / 1e3, mean_us(deq),
                 mean_us(ret), mean_us(gap));
+    const double body_cta_ms = (double)body.total_ns / 1e6;
+    std::printf("    peak concurrent CTAs in a body: %u of %u workers; "
+                "mean %.1f (body CTA-time %.0f ms / capture %.1f ms)\n",
+                p.peak_concurrent_ctas[op].load(cuda::memory_order_relaxed),
+                (uint32_t)N_WORKERS_PER_DEVICE,
+                capture_ms > 0.0 ? body_cta_ms / capture_ms : 0.0,
+                body_cta_ms, capture_ms);
     const char* names[] = {"inactive", "worker-op", "promotion-ready",
                            "job-ready", "queues-empty/waitlist-empty",
                            "queues-empty/waitlist-nonempty"};
@@ -637,9 +644,9 @@ int main(int argc, char** argv)
                     for (uint32_t st = 0u; st < stages; st++) {
                         auto io = chain_buffers(st);
                         CU_OK(cudaMemset(dDone, 0, sizeof(unsigned int)));
-                        GemmPersistDaemonKernel<<<persist_ctas + n_daemons, block, smem>>>(
+                        GemmPersistDaemonKernel<false><<<persist_ctas + n_daemons, block, smem>>>(
                             io.first, dW[st & 3u], io.second, M, N, K, row_tiles,
-                            col_tiles, persist_ctas, dDone, 0u);
+                            col_tiles, persist_ctas, dDone);
                         CU_OK(cudaDeviceSynchronize());
                     }
                 };
@@ -663,9 +670,9 @@ int main(int argc, char** argv)
                     for (uint32_t st = 0u; st < stages; st++) {
                         auto io = chain_buffers(st);
                         CU_OK(cudaMemset(dDone, 0, sizeof(unsigned int)));
-                        GemmPersistDaemonKernel<<<persist_ctas + n_daemons, block, smem>>>(
+                        GemmPersistDaemonKernel<true><<<persist_ctas + n_daemons, block, smem>>>(
                             io.first, dW[st & 3u], io.second, M, N, K, row_tiles,
-                            col_tiles, persist_ctas, dDone, 1u);
+                            col_tiles, persist_ctas, dDone);
                         CU_OK(cudaDeviceSynchronize());
                     }
                 };
