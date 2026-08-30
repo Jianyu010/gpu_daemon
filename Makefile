@@ -116,10 +116,21 @@ endif
 # Co-residency knob: minimum CTAs per SM that ptxas must make omni_entry fit.
 # 1 = today (254 registers, 1 CTA/SM). 2 caps it at 128 registers/thread.
 GEMMEXP_MIN_BLOCKS ?= 1
+# Hard register cap for every TU in the set. Needed alongside GEMMEXP_MIN_BLOCKS>1:
+# nvlink refuses an entry with max regcount N that can reach a __device__ function
+# compiled above N, and the WorkerOP fn-pointer table makes EVERY registered body
+# reachable from omni_entry whether or not this binary's SOPs name it.
+GEMMEXP_MAXREG ?= 0
+ifeq ($(GEMMEXP_MAXREG),0)
+  GEMMEXP_MAXREG_FLAG :=
+else
+  GEMMEXP_MAXREG_FLAG := --maxrregcount=$(GEMMEXP_MAXREG)
+endif
 
 SETFLAGS_gemmexp := -DTAPID_EXPERIMENT_GEMM_CHAIN \
                     -DTAPID_TEST_WORKERS=$(GEMMEXP_WORKERS) \
                     -DTAPID_TEST_MIN_BLOCKS_PER_SM=$(GEMMEXP_MIN_BLOCKS) \
+                    $(GEMMEXP_MAXREG_FLAG) \
                     $(GEMMEXP_DAEMON_FLAG) \
                     -DTAPID_TEST_TOKEN_COL_CAP=8192 \
                     -DTAPID_TEST_ROWS_BUFFER=8192 \
