@@ -386,3 +386,122 @@ across the sweep, and it puts the ceiling on what more workers can buy.
 (The baseline's per-job body time is unchanged across the same sweep —
 28.28 ms/GEMM × 126 CTAs ÷ 4096 tiles = 870 µs at 126 workers against 868 µs at
 80 — so the body column above moving 1332 → 1538 is TAPID's, not the kernel's.)
+
+---
+
+# Addendum 2: how many CTAs can TAPID actually hold, and does it help?
+
+The obvious next lever is co-residency. A `<<<4096, ...>>>` launch works for the
+baseline, so why not for TAPID?
+
+**Because oversubscription is not concurrency.** L1 and the `w = 4096` row of the
+CTA sweep are 4096 blocks that each compute one tile and *exit*; the hardware
+runs ~132 at a time and backfills. TAPID cannot use that mechanism at all — its
+workers must survive across every FullBarrier, so every worker CTA must be
+simultaneously resident. That is a real asymmetry, and it is what the 132-CTA
+deadlock is about.
+
+## What binds co-residency
+
+`omni_entry` on sm_90, coordination daemons compiled out:
+
+| limit | arithmetic | blocks/SM |
+|---|---|---|
+| registers | 65536 / (254 x 256) | **1** — binds |
+| shared memory | 227 KB / 30368 B | 7 |
+| warp slots | 64 / 8 | 8 |
+| block slots | hardware | 32 |
+
+(Shared fell 32944 -> 30368 B when `TAPID_TEST_NO_COORD_DAEMONS` removed the
+coordination daemons' static allocations.)
+
+## The deadlock boundary is exactly one free SM
+
+| workers + daemons | CTAs | result |
+|---|---|---|
+| 127 + 2 | 129 | runs |
+| 128 + 2 | 130 | runs |
+| 129 + 2 | 131 | runs |
+| 130 + 2 | 132 | **deadlocks** |
+
+131 of 132 SMs is fine. 132 hangs. Not a margin — the persistent grid needs one
+SM left free for something else in the process to place a block on (the
+ActionMonitor stream's copies are the obvious candidate). `config.cuh`'s "keep
+four SMs of scheduling headroom" is over-conservative by three, but the failure
+it guards against is real and reproducible.
+
+## Raising the ceiling to 2 CTAs/SM
+
+`__launch_bounds__(256, 2)` gives `omni_entry` a 128-register budget, and nvlink
+refuses it outright for two independent reasons:
+
+```
+entry function '_Z10omni_entryv' with max regcount of 128 calls function
+  '_Z14PersistentCorej' with regcount of 150
+entry function '_Z10omni_entryv' with max regcount of 128 calls function
+  '_Z8DownBodyRN5tapid7TileCtxE' with regcount of 254
+```
+
+1. **`PersistentCore` alone needs 150 registers** — the worker loop exceeds the
+   budget before any body runs. 2 CTAs/SM is impossible even with a
+   zero-register WorkerOP until that loop is reworked.
+2. **`DownBody` needs 254, and this binary never runs it.** It lives in
+   `src/kernels/expert_ffn.cu` and no SOP here names it. It is reachable only
+   because it is *registered*: the fn-pointer table makes every registered body
+   a possible callee of `omni_entry`, so nvlink budgets for the worst one.
+
+That second point is the indirect-dispatch finding again, in a harder form:
+**the megakernel's register budget — and therefore its co-residency, and
+therefore the whole worker pool size — is set by the most register-hungry
+WorkerOP anywhere in the binary, used or not.** Register one greedy op and every
+SM drops to one CTA, for every workload, permanently.
+
+## Forcing it through, and what it costs
+
+`--maxrregcount=128` set-wide makes the link succeed at REG:128, and the launch
+confirms `2 co-resident per SM x 132 SMs = 264`. 250 workers + 2 daemons = 252
+CTAs, all resident, runs clean. `T(8) - T(4)`, ms:
+
+| build | workers | CTAs | omni regs | L1 | L2 | **L4** |
+|---|---|---|---|---|---|---|
+| `w126_m1` | 126 | 128 @ 1/SM | 254 | 103.16 | 113.04 | **306.9** |
+| `w126_m1r128` | 126 | 128 @ 2/SM | 128 | 104.66 | 109.58 | **371.1** |
+| `w250_m2r128` | 250 | 252 @ 2/SM | 128 | 104.62 | 109.39 | **409.8** |
+
+Two separable costs:
+
+* **the register cap to get there: +21 %** (306.9 -> 371.1 at the same 126
+  workers). The standalone tile is nearly unaffected (L1 103.2 -> 104.7) because
+  it already used exactly 128 registers; the megakernel is not.
+* **the wider pool itself: +10 % on top** (371.1 -> 409.8). Doubling the workers
+  made it worse again, which is what the serialization predicts — 80 -> 126
+  workers already took the acquisition gap 263 -> 609 us, and 250 contenders is
+  worse still.
+
+Net, 126 -> 250 workers is **34 % slower**.
+
+## There was little on the table to begin with
+
+`L2` at 250 CTAs is 109.39 ms against 109.58 at 126 CTAs — the baseline gains
+nothing past ~132 either, which the CTA sweep already showed (132 -> 109.8,
+264 -> 103.5). **Everything beyond one CTA per SM is worth <= 6 %, for anyone.**
+The machine is saturated at its SM count for this kernel, so the "more CTAs"
+lever has ~6 % of upside in the best case and is negative for TAPID.
+
+## Reproducibility caveat
+
+These runs used `--stages 4,8` only. TAPID's run-to-run scatter at fixed
+configuration is large:
+
+| | L1 | L2 | L4 |
+|---|---|---|---|
+| spread over 126-129 workers | 103.16-103.42 (±0.13 %) | 109.6-113.2 (±1.8 %) | **276.8-363.6 (±14 %)** |
+
+So no trend should be read into 126 vs 127 vs 128 vs 129 — that is noise. What
+survives it is the boundary (131 runs, 132 hangs) and the two deltas above,
+which are 21 % and 34 % against a ±14 % band and are backed by a matched
+control at equal worker count.
+
+TAPID being ~100x less reproducible than the same arithmetic through kernel
+launches is itself a finding, and consistent with a contended acquisition path
+whose wall clock depends on how the contention happens to resolve.
