@@ -167,7 +167,8 @@ __global__ __launch_bounds__(gemm_chain::kThreads)
 void GemmPersistDaemonKernel(const float* X, const float* W, float* Y,
                              uint32_t M, uint32_t N, uint32_t K,
                              uint32_t row_tiles, uint32_t col_tiles,
-                             uint32_t n_workers, unsigned int* done)
+                             uint32_t n_workers, unsigned int* done,
+                             uint32_t indirect)
 {
     if (blockIdx.x >= n_workers) {
         if (threadIdx.x == 0u && threadIdx.y == 0u) {
@@ -181,7 +182,8 @@ void GemmPersistDaemonKernel(const float* X, const float* W, float* Y,
     for (uint32_t t = blockIdx.x; t < total; t += n_workers) {
         const gemm_chain::TileArgs a =
             MakeTile(X, W, Y, M, N, K, t / col_tiles, t % col_tiles);
-        gemm_chain::Tile(a, smem, tid);
+        if (indirect) g_tile_fn(a, smem, tid);
+        else gemm_chain::Tile(a, smem, tid);
     }
     __syncthreads();
     if (tid == 0u) atomicAdd(done, 1u);
@@ -637,7 +639,7 @@ int main(int argc, char** argv)
                         CU_OK(cudaMemset(dDone, 0, sizeof(unsigned int)));
                         GemmPersistDaemonKernel<<<persist_ctas + n_daemons, block, smem>>>(
                             io.first, dW[st & 3u], io.second, M, N, K, row_tiles,
-                            col_tiles, persist_ctas, dDone);
+                            col_tiles, persist_ctas, dDone, 0u);
                         CU_OK(cudaDeviceSynchronize());
                     }
                 };
@@ -650,6 +652,32 @@ int main(int argc, char** argv)
                     t.push_back(NowMs() - t0);
                 }
                 Record("L2d daemon", stages, Median(t), M, N, K);
+            }
+
+            // L2x — indirect body AND the polling daemons: every structural
+            // difference from TAPID's launch except the scheduler itself.
+            if (run_indirect && n_daemons > 0u) {
+                InstallTileFn<<<1, 1>>>();
+                CU_OK(cudaDeviceSynchronize());
+                auto l2x = [&]() {
+                    for (uint32_t st = 0u; st < stages; st++) {
+                        auto io = chain_buffers(st);
+                        CU_OK(cudaMemset(dDone, 0, sizeof(unsigned int)));
+                        GemmPersistDaemonKernel<<<persist_ctas + n_daemons, block, smem>>>(
+                            io.first, dW[st & 3u], io.second, M, N, K, row_tiles,
+                            col_tiles, persist_ctas, dDone, 1u);
+                        CU_OK(cudaDeviceSynchronize());
+                    }
+                };
+                l2x();
+                CU_OK(cudaGetLastError());
+                t.clear();
+                for (uint32_t r = 0u; r < reps; r++) {
+                    const double t0 = NowMs();
+                    l2x();
+                    t.push_back(NowMs() - t0);
+                }
+                Record("L2x both", stages, Median(t), M, N, K);
             }
 
             // L3 — one launch, grid barrier between GEMMs.
@@ -828,7 +856,7 @@ int main(int argc, char** argv)
     std::printf("\nlinear fit  ms = intercept + slope * n_gemms\n");
     std::printf("%-11s %14s %14s\n", "rung", "intercept ms", "per-GEMM ms");
     for (const char* rung : {"L1 launch", "L2 persist", "L2i indirect",
-                             "L2d daemon", "L3 fused", "L4 tapid"}) {
+                             "L2d daemon", "L2x both", "L3 fused", "L4 tapid"}) {
         double a = 0.0, b = 0.0;
         FitLine(rung, &a, &b);
         if (a == 0.0 && b == 0.0) continue;
