@@ -56,6 +56,6 @@ JobIssuer before reset replaces the sidecar. Keep all changes behind
 - [x] Run relevant GPU and source/Python verification from the final commit.
 - [x] Request independent review and fix the sidecar race by failing closed when
   JobIssuer cannot quiesce; record the resulting acceptance failure.
-- [ ] Create a PR targeting `substrate_refactor` with the complete A/B record.
-- [ ] Merge only on restored metrics, correctness, and no repeatable wall
-  regression; otherwise leave the PR open.
+- [x] Create PR #156 targeting `substrate_refactor` with the complete A/B record.
+- [x] Apply the merge gate: final lifecycle acceptance failed, so leave PR #156
+  open and unmerged.
