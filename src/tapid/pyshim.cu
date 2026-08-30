@@ -614,6 +614,106 @@ int64_t tapid_read_trace(TapidSession* s, int logical_id,
     }
 }
 
+// ---------------------------------------------------------------------------
+// Runtime config
+// ---------------------------------------------------------------------------
+// UPDATE_CONFIG over the pyshim. The socket DaemonClient has had this since
+// Step 6, but a bench that owns the weights has to be in-process, and reloading
+// 45 GiB per A/B arm both dominates the run time and injects the largest source
+// of wall-clock variance. Fanning one UPDATE_CONFIG at every active device lets
+// one loaded process sweep an arm set.
+//
+// The setter takes the ConfigField as a raw uint32 rather than the enum: ctypes
+// has no enum, and the device-side ApplyUpdateConfig already rejects an unknown
+// field with InvalidPayload. Validating the range twice would only add a second
+// place to forget a new field.
+int tapid_update_config(TapidSession* s, uint32_t field, uint32_t value,
+                        uint32_t timeout_ms)
+{
+    try {
+        if (s == nullptr) {
+            SetError("tapid_update_config: null session");
+            return TAPID_ERR_ARG;
+        }
+        if (!s->launched) {
+            SetError("tapid_update_config: launch() first — UPDATE_CONFIG is a host "
+                     "command and needs the persistent kernel resident");
+            return TAPID_ERR_STATE;
+        }
+        const HostCommandResult r = s->sched.update_config(
+            (ConfigField)field, value, std::chrono::milliseconds(timeout_ms));
+        if (r == HostCommandResult::InvalidPayload) {
+            SetError("tapid_update_config: the device rejected the field/value pair "
+                     "— check ConfigField and the per-field guards in "
+                     "ApplyUpdateConfig (src/coordinate_daemons.cu)");
+            return TAPID_ERR_REFUSED;
+        }
+        if (r == HostCommandResult::Timeout) {
+            SetError("tapid_update_config: timed out waiting for a device ack");
+            return TAPID_ERR_TIMEOUT;
+        }
+        if (r != HostCommandResult::Ok) {
+            SetError("tapid_update_config: device returned a non-Ok result");
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Read back one RuntimeConfig field from one device's live config. update_config
+// fans out best-effort and can succeed on some devices and not others, so an
+// experiment that trusts the knob has to read it back per device rather than
+// trust the aggregate status. Same field ids as the setter.
+int tapid_read_config(TapidSession* s, int logical_id, uint32_t field,
+                      uint32_t* out)
+{
+    try {
+        if (s == nullptr || out == nullptr) {
+            SetError("tapid_read_config: null session or out pointer");
+            return TAPID_ERR_ARG;
+        }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices) {
+            SetError("tapid_read_config: logical_id out of range");
+            return TAPID_ERR_ARG;
+        }
+        const RuntimeConfig rc = s->sched.ReadAgentRtCfg(logical_id);
+        switch ((ConfigField)field) {
+            case ConfigField::HotspotSbThreshold:
+                *out = rc.hotspot_sb_threshold; break;
+            case ConfigField::NanosleepPollDelayNs:
+                *out = rc.nanosleep_poll_delay_ns; break;
+            case ConfigField::NanosleepSlotWaitNs:
+                *out = rc.nanosleep_slot_wait_ns; break;
+            case ConfigField::NanosleepPollMaxNs:
+                *out = rc.nanosleep_poll_max_ns; break;
+            case ConfigField::ProviderIdleRetractIters:
+                *out = rc.provider_idle_retract_iters; break;
+            case ConfigField::OmniRetryLimit:
+                *out = rc.omni_retry_limit; break;
+            case ConfigField::SchedMode:
+                *out = (uint32_t)rc.sched_mode; break;
+            case ConfigField::CoordDaemonPassMaxSteps:
+                *out = rc.coord_daemon_pass_max_steps; break;
+            case ConfigField::CoordGrantAuditBudget:
+                *out = rc.coord_grant_audit_budget; break;
+            case ConfigField::CoordRequestAuditBudget:
+                *out = rc.coord_request_audit_budget; break;
+            default:
+                SetError("tapid_read_config: unknown ConfigField");
+                return TAPID_ERR_ARG;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
 #ifdef TAPID_TEST_CORE_PROFILE
 uint64_t tapid_core_profile_size()
 {
