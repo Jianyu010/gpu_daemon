@@ -17,15 +17,18 @@ that access order.
 Nsight Compute and Nsight Systems were both attempted on a one-layer real-weight
 MLP at 4 and 1024 rows, filtered to `omni_entry`. The driver rejected hardware
 counter access with `ERR_NVGPUCTRPERM`; no DRAM-counter value is claimed. The
-unprofiled correctness runs passed, and the rejected captures are retained at
-`gpu_node:/data/ljy/issue151-rowgroup-bench/ncu-baseline/`.
+unprofiled correctness runs passed. The rejected NCU captures are retained at
+`gpu_node:/data/ljy/issue151-rowgroup-bench/ncu-baseline/`; the Nsight Systems
+capability query is under `profiler-capability/`.
 
 ## Considered approaches
 
-1. Rotate selection within a ready frontier word. Workers start at different
-   row-list bits, so the eight lists advance through similar column indices at
-   the same time. Their CTAs request the same weight tile within its L2 lifetime.
-   This preserves job count, dependency topology, and job-level concurrency.
+1. Rotate selection by rank among the set bits in a ready frontier word.
+   Workers start at different row lists even when all live bits are clustered
+   at the bottom of the word, so the eight lists advance through similar column
+   indices at the same time. Their CTAs request the same weight tile within its
+   L2 lifetime. This preserves job count, dependency topology, and job-level
+   concurrency.
 2. Collapse each stage to one 1024-row job per column. The current GEMM bodies
    keep one 128-row accumulator fragment per thread. Reusing one staged weight
    tile across eight row fragments would require eight accumulator fragments or
@@ -42,8 +45,11 @@ locality alone is insufficient.
 ## Behavior and invariants
 
 `FrontierPop` keeps the existing worker-rotated word scan. Within each non-empty
-word it starts at `worker_rotation % 32`, selects the first ready bit at or above
-that position, and wraps to the word's lowest ready bit if necessary.
+word it chooses rank
+`(worker_rotation / kFrontierWords) % popcount(ready_bits)` among the bits that
+are actually ready. Ranking the ready set is essential: a positional scan with
+bits 0-7 and workers 0-79 produced the rejected `59,3,3,3,3,3,3,3`
+distribution, while the rank selector gives ten first claims per list.
 
 - One ready list behaves exactly as before, covering the 4-token no-regression
   requirement.
@@ -55,18 +61,20 @@ that position, and wraps to the word's lowest ready bit if necessary.
 
 ## Test and benchmark design
 
-Add a graph-runtime test that gives eight root lists more jobs than the worker
-fleet, launches one claim per worker rotation, and requires claims to cover all
-eight lists. It fails on the current least-significant-bit policy and passes with
-in-word rotation. Existing exactly-once, work-first, and cross-scoreboard cases
-remain green.
+Add a graph-runtime test that gives eight root lists more jobs than the
+production 80-worker fleet, launches one claim per worker rotation, accounts for
+all 80 claims, and requires the maximum and minimum list hit counts to differ by
+at most one. It fails on the current least-significant-bit policy and on the
+rejected positional rotation, then passes with set-bit-rank rotation. Existing
+exactly-once, work-first, and cross-scoreboard cases remain green.
 
 On `gpu_node`:
 
 1. Run the focused graph runtime and real one-layer MLP correctness gates.
 2. Build baseline and candidate libraries identically.
-3. Run interleaved, order-rotated A/B at 1024 rows/tokens and 4 tokens inside one
-   reservation, reporting median, min, max, spread, and `rel_rms`.
+3. Run interleaved, order-rotated A/B at 1024, 64, and 4 rows/tokens, with each
+   comparison inside one reservation, reporting median, min, max, spread, and
+   `rel_rms`.
 4. Run the full relevant gate sweep if the A/B is positive.
 
 Merge requires a repeatable 1024-token wall improvement, unchanged correctness,
