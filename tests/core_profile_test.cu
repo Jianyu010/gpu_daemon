@@ -82,18 +82,6 @@ __global__ void DelayedProfileWriterKernel(CoreProfile* profile)
     }
 }
 
-__global__ void ResetAfterWriterAckKernel(CoreProfile* profile)
-{
-    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
-    while (profile->reset_acks.load(cuda::memory_order_acquire) == 0u) {
-        __nanosleep(100u);
-    }
-    profile->issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim] =
-        CoreDurationAggregate{};
-    __threadfence();
-    profile->reset_pause.store(0u, cuda::memory_order_release);
-}
-
 int main()
 {
     CoreDurationAggregate agg{};
@@ -227,9 +215,34 @@ int main()
     CUDA_OK(cudaStreamCreateWithFlags(&writer_stream, cudaStreamNonBlocking));
     CUDA_OK(cudaStreamCreateWithFlags(&reset_stream, cudaStreamNonBlocking));
     DelayedProfileWriterKernel<<<1, 1, 0, writer_stream>>>(device);
-    ResetAfterWriterAckKernel<<<1, 1, 0, reset_stream>>>(device);
-    CUDA_OK(cudaStreamSynchronize(writer_stream));
+
+    uint32_t* host_acks = nullptr;
+    CUDA_OK(cudaMallocHost(&host_acks, sizeof(uint32_t)));
+    *host_acks = 0u;
+    for (uint32_t poll = 0u; poll < 10000u && *host_acks == 0u; poll++) {
+        CUDA_OK(cudaMemcpyAsync(
+            host_acks,
+            reinterpret_cast<const char*>(device) + offsetof(CoreProfile, reset_acks),
+            sizeof(uint32_t), cudaMemcpyDeviceToHost, reset_stream));
+        CUDA_OK(cudaStreamSynchronize(reset_stream));
+    }
+    assert(*host_acks == 1u);
+    CUDA_OK(cudaFreeHost(host_acks));
+
+    const CoreDurationAggregate reset_aggregate{};
+    const uint32_t reset_release = 0u;
+    CUDA_OK(cudaMemcpyAsync(
+        reinterpret_cast<char*>(device) + offsetof(CoreProfile, issuer) +
+            offsetof(CoreIssuerProfile, phase) +
+            (uint32_t)CoreIssuerPhase::SinkClaim * sizeof(CoreDurationAggregate),
+        &reset_aggregate, sizeof(reset_aggregate), cudaMemcpyHostToDevice,
+        reset_stream));
+    CUDA_OK(cudaMemcpyAsync(
+        reinterpret_cast<char*>(device) + offsetof(CoreProfile, reset_pause),
+        &reset_release, sizeof(reset_release), cudaMemcpyHostToDevice,
+        reset_stream));
     CUDA_OK(cudaStreamSynchronize(reset_stream));
+    CUDA_OK(cudaStreamSynchronize(writer_stream));
     CUDA_OK(cudaStreamDestroy(writer_stream));
     CUDA_OK(cudaStreamDestroy(reset_stream));
     CUDA_OK(cudaMemcpy(
