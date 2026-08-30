@@ -12,10 +12,11 @@ profile build is already close to production wall time and must remain so.
 
 ## Selected design
 
-Use the worker acquire path, as proposed in issue #152. Each profile worker has
-a single-writer `fleet_idle_member` flag. A worker joins the idle fleet after a
-full scoreboard sweep acquires no job; repeated empty polls observe the flag and
-perform no atomic. Its next successful dequeue leaves the idle fleet.
+Use the worker acquire path, as proposed in issue #152. Each worker CTA keeps a
+register-local `fleet_idle_member` flag for the current capture. A worker joins
+the idle fleet on the first full scoreboard sweep that acquires no job; repeated
+empty polls observe the local flag and perform neither an atomic nor a profile
+HBM read. Its next successful dequeue leaves the idle fleet.
 
 Profile reset starts all workers as idle members. When JobIssuer opens a capture,
 it opens the initial all-idle interval before publishing `capture_start_ns`.
@@ -32,22 +33,32 @@ prevents a first active worker from observing the count before the last idle
 worker has published `all_workers_idle_entered_ns`.
 
 `peak_active_workers` is restored independently and exactly. A profile-only
-scoreboard counter increments at dispatch and decrements at body completion;
-dispatch atomically updates its high-water mark. This is one additional pair of
-profile-only atomics per job, not production overhead.
+scoreboard counter increments at dispatch and dispatch returns a shared token.
+Body completion consumes that token and decrements even if the capture ended
+while the body was running; a capture that starts mid-body has no token and
+therefore cannot underflow the counter. Dispatch atomically updates the
+high-water mark. This is one additional pair of profile-only atomics per job,
+not production overhead.
 
 ## ABI and lifecycle
 
 The sidecar schema advances from v4 to v5. C++ and Python ctypes mirrors add:
 
 - the packed idle-fleet state in `CoreSbwProfile`;
-- `fleet_idle_member` in each `CoreWorkerProfile`, consuming existing padding;
 - `current_active_workers` in each `CoreScoreboardProfile`.
+- a reset epoch and acknowledgement count in `CoreProfile`.
 
-`ResetCoreProfile` initializes all member flags and the packed fleet count while
-the mode is Off. Capture-end serialization closes an open interval only when the
-fleet count is exactly `N_WORKERS_PER_DEVICE`, clears the timestamp, publishes
-`capture_end_ns`, and releases the transition lock.
+`ResetCoreProfile` first publishes mode Off, advances the reset epoch, and waits
+until all 80 persistent workers acknowledge it after their last old-sidecar
+access. Only then does it replace the sidecar and initialize the packed fleet
+count. The acknowledgement also resets each worker's register-local capture and
+membership state. A 10 s timeout makes a non-quiescent reset fail explicitly
+rather than race device writers.
+
+Capture-end serialization closes an open interval only when the fleet count is
+exactly `N_WORKERS_PER_DEVICE`, clears the timestamp, publishes `capture_end_ns`,
+and releases the transition lock. It rechecks `capture_end_ns` after acquiring
+the lock, so duplicate terminal cleanup is idempotent.
 
 ## Tests
 
@@ -58,11 +69,16 @@ The standalone CUDA core-profile gate uses explicit synthetic timestamps:
 3. close at the capture boundary;
 4. assert total, longest, entry count, cleared timestamp, and unlocked member
    count;
-5. simulate two scoreboard dispatches and completions and assert peak two and
+5. race all 80 threads through both the enter and leave boundaries;
+6. call capture close twice and require the first boundary to remain;
+7. simulate capture-start/end around bodies and require balanced activity
+   counters; and
+8. simulate two scoreboard dispatches and completions and assert peak two and
    current zero.
 
-Source/Python tests verify schema and ctypes layout. The existing real profile
-runner then proves nonzero idle and active-worker values.
+Source/Python tests verify schema, v4/v5 ctypes compatibility, reset handshake,
+and dispatch-token plumbing. A real warmup-plus-measurement run exercises the
+80-worker reset acknowledgement and proves nonzero idle/active metrics.
 
 ## Benchmark decision
 

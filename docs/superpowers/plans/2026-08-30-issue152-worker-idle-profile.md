@@ -3,9 +3,10 @@
 **Goal:** Restore worker-idle intervals and active-worker peaks from worker-owned
 transitions without regressing profile-build wall time.
 
-**Architecture:** Track per-worker idle membership, serialize only all-idle
-boundary transitions in a packed device atomic, and track scoreboard activity at
-dispatch/body boundaries. Keep all changes behind `TAPID_TEST_CORE_PROFILE`.
+**Architecture:** Track per-worker idle membership in worker-local registers,
+serialize only all-idle boundary transitions in a packed device atomic, balance
+scoreboard activity with per-dispatch tokens, and handshake all 80 workers before
+reset replaces the sidecar. Keep all changes behind `TAPID_TEST_CORE_PROFILE`.
 
 ### Task 1: Add failing profiler transition contracts
 
@@ -35,6 +36,8 @@ dispatch/body boundaries. Keep all changes behind `TAPID_TEST_CORE_PROFILE`.
 - [x] Join after an empty sweep, leave on dequeue, and join the terminal worker
   before cleanup.
 - [x] Maintain per-scoreboard current/peak active workers around body execution.
+- [x] Add reset epoch/acknowledgement and idempotent capture close.
+- [x] Add concurrent 80-worker and capture-boundary lifecycle cases.
 - [x] Run the CUDA gate and Python/source contracts to GREEN.
 
 ### Task 3: Verify and benchmark

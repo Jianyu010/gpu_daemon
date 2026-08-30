@@ -461,8 +461,7 @@ struct CoreWorkerProfile {
     CoreStateTracker tracker;
     uint64_t last_retirement_ns{0};
     uint8_t last_retired_func{0};
-    uint8_t fleet_idle_member{1};
-    uint8_t _pad[6]{};
+    uint8_t _pad[7]{};
 };
 
 struct CoreScoreboardProfile {
@@ -506,6 +505,8 @@ struct CoreProfile {
     cuda::atomic<uint32_t, cuda::thread_scope_device> mode{
         (uint32_t)CoreProfileMode::Off};
     cuda::atomic<uint32_t, cuda::thread_scope_device> active_waitlist_jobs{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> reset_epoch{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> reset_acks{0};
     uint32_t _pad0{0};
     uint64_t capture_start_ns{0};
     uint64_t capture_end_ns{0};
@@ -606,7 +607,7 @@ __device__ inline void CoreFleetIdleLeave(CoreProfile* profile, uint64_t now_ns)
 __device__ inline void CoreFleetIdleCloseCapture(
     CoreProfile* profile, uint64_t now_ns)
 {
-    if (profile == nullptr) return;
+    if (profile == nullptr || profile->capture_end_ns != 0u) return;
     CoreSbwProfile& sbw = profile->sbw;
     uint32_t old = sbw.idle_workers_state.load(cuda::memory_order_acquire);
     while (true) {
@@ -619,6 +620,10 @@ __device__ inline void CoreFleetIdleCloseCapture(
                 old, CORE_PROFILE_IDLE_TRANSITION_LOCK | count,
                 cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
             continue;
+        }
+        if (profile->capture_end_ns != 0u) {
+            sbw.idle_workers_state.store(count, cuda::memory_order_release);
+            return;
         }
         if (count == (uint32_t)N_WORKERS_PER_DEVICE) {
             const uint64_t entered = sbw.all_workers_idle_entered_ns;

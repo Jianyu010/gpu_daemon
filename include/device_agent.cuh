@@ -334,6 +334,8 @@ private:
     CoreProfile* d_core_profile_{nullptr};
     CoreProfile* h_core_profile_staging_{nullptr};
     cudaStream_t core_profile_stream_{nullptr};
+    uint32_t core_profile_reset_epoch_{0};
+    bool core_profile_workers_launched_{false};
 #endif
 
     ExpertMapLocal* d_expMapLocal_;

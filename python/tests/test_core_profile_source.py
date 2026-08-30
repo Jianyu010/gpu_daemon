@@ -146,6 +146,8 @@ def test_worker_profile_owns_idle_fleet_and_active_scoreboard_transitions():
         "idle_workers_state",
         "fleet_idle_member",
         "current_active_workers",
+        "reset_epoch",
+        "reset_acks",
     ):
         assert symbol in header or symbol in worker or symbol in scheduler
 
@@ -154,3 +156,8 @@ def test_worker_profile_owns_idle_fleet_and_active_scoreboard_transitions():
     assert "CoreScoreboardWorkerEnter" in worker
     assert "CoreScoreboardWorkerLeave" in worker
     assert "CoreFleetIdleCloseCapture" in scheduler
+    assert "s_profile_dispatch_counted" in worker
+    assert "s_profile_scoreboard_index" in worker
+    assert "CoreWorkerAcknowledgeReset" in worker
+    assert "core-profile reset requires a quiescent worker fleet" in (
+        ROOT / "src/device_agent.cu").read_text(encoding="utf-8")

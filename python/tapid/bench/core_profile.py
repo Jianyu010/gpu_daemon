@@ -182,10 +182,8 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("states", StateDurations), ("tracker", StateTracker),
             ("last_retirement_ns", ctypes.c_uint64),
             ("last_retired_func", ctypes.c_uint8),
-        ] + ([
-            ("fleet_idle_member", ctypes.c_uint8),
-            ("_pad", ctypes.c_uint8 * 6),
-        ] if profile_v5 else [("_pad", ctypes.c_uint8 * 7)])
+            ("_pad", ctypes.c_uint8 * 7),
+        ]
 
     class ScoreboardProfile(ctypes.Structure):
         _fields_ = [
@@ -214,7 +212,11 @@ def make_core_profile_type(layout: CoreProfileLayout):
     class CoreProfile(ctypes.Structure):
         _fields_ = [
             ("schema_version", ctypes.c_uint32), ("mode", ctypes.c_uint32),
-            ("active_waitlist_jobs", ctypes.c_uint32), ("_pad0", ctypes.c_uint32),
+            ("active_waitlist_jobs", ctypes.c_uint32),
+        ] + ([
+            ("reset_epoch", ctypes.c_uint32),
+            ("reset_acks", ctypes.c_uint32), ("_pad0", ctypes.c_uint32),
+        ] if profile_v5 else [("_pad0", ctypes.c_uint32)]) + [
             ("capture_start_ns", ctypes.c_uint64),
             ("capture_end_ns", ctypes.c_uint64),
             ("concurrent_ctas", ctypes.c_uint32 * layout.func_capacity),
