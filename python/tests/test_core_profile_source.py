@@ -172,3 +172,6 @@ def test_worker_profile_owns_idle_fleet_and_active_scoreboard_transitions():
     assert "acks >= CORE_PROFILE_RESET_PARTICIPANTS" in reset
     assert reset.index("offsetof(CoreProfile, reset_pause)") < reset.index(
         "offsetof(CoreProfile, reset_epoch)")
+    issuer = scheduler[scheduler.index("__device__ void JobIssuer()"):]
+    assert issuer.index("CoreProfileAcknowledgeReset") < issuer.index(
+        "const uint64_t health_now")

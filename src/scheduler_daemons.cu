@@ -1967,6 +1967,18 @@ __device__ void JobIssuer()
 
     while (ShouldRun()) {
 
+#ifdef TAPID_TEST_CORE_PROFILE
+        // Reset is sampled before any new source/window work. The barrier makes
+        // this a post-write boundary for every lane from the preceding loop;
+        // thread 0 can then acknowledge and pause issuance without waiting for
+        // the next planning path to finish.
+        __syncthreads();
+        if (t.linear_id == 0 && CoreProfileAcknowledgeReset(
+                d_config.core_profile, profile_reset_epoch_seen)) {
+            CoreProfileWaitForResetRelease(d_config.core_profile);
+        }
+#endif
+
         if (t.linear_id == 0) {
             // ---- S3: device-local watchdog ----------------------------------
             // Role 0's source poll is idle for ~97% of a capture, so a 10 ms
@@ -2821,18 +2833,6 @@ __device__ void JobIssuer()
         }
 
         __syncthreads();
-
-#ifdef TAPID_TEST_CORE_PROFILE
-        // This collective boundary follows every possible issuer-side profile
-        // write from the preceding loop body. Thread 0 acknowledges the reset
-        // epoch only here, then pauses issuance until the host has replaced the
-        // sidecar in mode Off. The other lanes naturally block at the next CTA
-        // collective while thread 0 waits.
-        if (t.linear_id == 0 && CoreProfileAcknowledgeReset(
-                d_config.core_profile, profile_reset_epoch_seen)) {
-            CoreProfileWaitForResetRelease(d_config.core_profile);
-        }
-#endif
 
         if (b_exit) {
             continue;
