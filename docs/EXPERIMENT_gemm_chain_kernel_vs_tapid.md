@@ -253,3 +253,97 @@ The carrier reshaping (`N_ROWS_BUFFER` 1024→8192, `TOKEN_COL_CAP` 17408→8192
 `MAX_JOBS_PER_STAGE` 2048→4096, `kMaxStagesPerNode` 7→8, `kMaxEdgesPerNode`
 272→32768) lives entirely in the `gemmexp` / `gemmexp_profile` object sets. No
 existing target sees a changed constant.
+
+---
+
+# Addendum: max workers, no coordination daemons, steady-state timing
+
+Two changes on top of everything above.
+
+**Worker count is now a knob.** `TAPID_TEST_WORKERS` overrides
+`N_WORKERS_PER_DEVICE`; `TAPID_TEST_NO_COORD_DAEMONS` drops the four
+coordination daemons (a single-device DenseWeight run never wakes them),
+leaving JobIssuer and HostCommandDecoder. The launch now prints
+`cudaOccupancyMaxActiveBlocksPerMultiprocessor` against the requested CTA count.
+
+**Timing is now reported as a steady state.** `T(8) − T(4)` is the wall clock of
+four chained GEMMs with every stage-count-independent cost differenced away by
+construction — no model, no fit. For the launch rungs that is first launch to
+last sync; for TAPID it is batch-in to result-out minus admission, the host
+copies, `InitBatch` and publication. This is the like-for-like comparison.
+
+## A ceiling at 128 CTAs, not 132
+
+| workers + daemons | CTAs | result |
+|---|---|---|
+| 126 + 2 | 128 | runs |
+| 130 + 2 | 132 | **deadlocks** |
+
+`omni_entry` is `__launch_bounds__(256, 1)` and the occupancy query reports
+1 CTA/SM × 132 SMs = 132, i.e. exactly enough. It still hangs — the baselines
+complete at 130 CTAs in the same process, then the TAPID rung never returns.
+This reproduces the warning already in `config.cuh` ("even the exact-capacity
+84 + 8 setting hangs in practice"): the persistent runtime needs real SM
+headroom, not arithmetic headroom.
+
+So **126 workers is the practical maximum here**, and the four coordination
+daemons are worth exactly four of them — with them on, the same 128-CTA ceiling
+allows 122. Disabling them is a 3.3 % larger worker pool, not a step change.
+
+## Steady state, four chained 8192³ GEMMs
+
+| workers | L1 launch | L2 persist | L4 tapid | L4 / L1 | L4 − L2 |
+|---|---|---|---|---|---|
+| 80 | 103.19 | 177.47 | 366.96 | 3.56× | 189.5 |
+| 96 | 103.19 | 146.97 | 325.13 | 3.15× | 178.2 |
+| 112 | 103.19 | 126.81 | 309.76 | 3.00× | 183.0 |
+| **126** | **103.16** | **113.04** | **306.88** | **2.97×** | **193.8** |
+
+Per-GEMM fit slopes over the same runs:
+
+| workers | L1 | L2 | L4 tapid | L4 − L2 |
+|---|---|---|---|---|
+| 80 | 25.80 | 44.43 | 89.45 | 45.02 |
+| 96 | 25.80 | 36.80 | 80.14 | 43.34 |
+| 112 | 25.80 | 31.70 | 77.97 | 46.27 |
+| 126 | 25.80 | 28.28 | 77.14 | 48.86 |
+
+### The headline moved, and then stopped moving
+
+Excluding the host path and running every worker the hardware allows, TAPID is
+**2.97×** the four-launch reference — down from 6.15× on the original
+submit-to-fetch, all-defaults measurement. Roughly half that improvement is the
+worker count and half is excluding the 294 ms host-API term.
+
+### The new finding: TAPID's overhead does not parallelise
+
+`L2` scales almost ideally with worker count — 44.43 → 28.28 ms/GEMM for a 1.58×
+wider pool, against an ideal 1.58×. **`L4 − L2` does not move at all**: 45.0,
+43.3, 46.3, 48.9 ms per GEMM across a 1.58× change in workers, if anything
+drifting *up*.
+
+That is a different statement from anything in the main report. It means the
+~46 ms/GEMM TAPID adds is not work distributed over workers — it is a
+serialized term. Adding workers shrinks the part of the wall clock that is
+arithmetic and leaves TAPID's share untouched, so the *ratio* gets worse the
+faster the machine gets: at 80 workers the overhead is 101 % of the compute, at
+126 workers it is 173 %.
+
+The 12.25 ms/GEMM indirect-dispatch tax measured earlier *is* per-job work and
+should have fallen to ~7.8 ms at 126 workers. It did, and the total still didn't
+move — so the serialized remainder grew from ~33 to ~41 ms/GEMM. The natural
+suspect is the single `JobIssuer` CTA (role 0, one CTA on one SM) and the
+frontier-acquisition path behind it, which is exactly where the earlier
+263 µs/job `retire → next dequeue` gap lives.
+
+### What this changes about the recommendations
+
+1. **Raising the worker count is still the cheapest win** — 3.56× → 2.97×, and
+   `L2` alone goes 1.72× → 1.10× of the reference. But cap it at
+   `multiProcessorCount − N_DAEMON_BLOCKS − 4`, not at the SM count: 132 CTAs
+   deadlocks.
+2. **Dropping the coordination daemons is bookkeeping, not a win.** Four CTAs,
+   ~3 % of the pool.
+3. **The serialized scheduler term is now the top item**, ahead of the indirect
+   call. It is what stops TAPID from tracking the hardware, and it is the only
+   term in the ladder that gets *relatively* worse as the machine gets wider.
