@@ -9,7 +9,21 @@
 extern __constant__ DeviceConfig d_config;
 
 #ifdef TAPID_TEST_CORE_PROFILE
-__device__ void CoreWorkerObserveIdle(uint32_t worker_id)
+__device__ void CoreWorkerAcknowledgeReset(
+    uint32_t& reset_epoch_seen, uint64_t& capture_seen,
+    bool& fleet_idle_member)
+{
+    CoreProfile* profile = d_config.core_profile;
+    if (profile == nullptr) return;
+    if (!CoreProfileAcknowledgeReset(profile, reset_epoch_seen)) return;
+    // Everything this worker wrote to the old sidecar precedes the generic
+    // writer acknowledgement above. JobIssuer owns the additional daemon ack.
+    capture_seen = 0u;
+    fleet_idle_member = true;
+}
+
+__device__ void CoreWorkerObserveIdle(
+    uint32_t worker_id, uint64_t& capture_seen, bool& fleet_idle_member)
 {
     CoreProfile* profile = d_config.core_profile;
     if (!CoreProfileEnabled(profile)) return;
@@ -24,31 +38,53 @@ __device__ void CoreWorkerObserveIdle(uint32_t worker_id)
         return;
     }
     if (!CoreProfileCaptureActive(profile)) return;
+    if (capture_seen != profile->capture_start_ns) {
+        capture_seen = profile->capture_start_ns;
+        fleet_idle_member = true;
+    }
     const CoreWorkerState desired =
         profile->active_waitlist_jobs.load(cuda::memory_order_relaxed) != 0u
             ? CoreWorkerState::ReadyQueuesEmptyWaitListNonempty
             : CoreWorkerState::ReadyQueuesEmptyWaitListEmpty;
+    uint64_t now_ns = 0u;
+    if (!fleet_idle_member) {
+        now_ns = TapidGlobalClockNs();
+        CoreFleetIdleEnter(profile, now_ns);
+        fleet_idle_member = true;
+    }
     if (worker.tracker.state != desired || worker.tracker.entered_ns == 0u) {
-        CoreStateEnter(worker.tracker, worker.states, desired, TapidGlobalClockNs());
+        if (now_ns == 0u) now_ns = TapidGlobalClockNs();
+        CoreStateEnter(worker.tracker, worker.states, desired, now_ns);
     }
 }
 
 __device__ uint64_t CoreWorkerOnDequeue(
-    uint32_t worker_id, const Job& job, bool from_promotion)
+    uint32_t worker_id, const Job& job, bool from_promotion,
+    uint64_t& capture_seen, bool& fleet_idle_member)
 {
     CoreProfile* profile = d_config.core_profile;
     if (!CoreProfileCaptureActive(profile)) return 0u;
     CoreWorkerProfile& worker = profile->workers[worker_id];
+    if (capture_seen != profile->capture_start_ns) {
+        capture_seen = profile->capture_start_ns;
+        fleet_idle_member = true;
+    }
     CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
     op.jobs_seen = CoreSaturatingAdd(op.jobs_seen, 1u);
     const bool sampled = (job.job_id % CORE_PROFILE_WORKER_SAMPLE_RATE) == 0u;
     const bool closes_empty_state =
         worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListEmpty ||
         worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListNonempty;
-    if (!sampled && worker.last_retirement_ns == 0u && !closes_empty_state) {
+    const bool leaves_idle_fleet = fleet_idle_member;
+    if (!sampled && worker.last_retirement_ns == 0u && !closes_empty_state &&
+        !leaves_idle_fleet) {
         return 0u;
     }
     const uint64_t now_ns = TapidGlobalClockNs();
+    if (leaves_idle_fleet) {
+        CoreFleetIdleLeave(profile, now_ns);
+        fleet_idle_member = false;
+    }
     if (worker.last_retirement_ns != 0u && now_ns >= worker.last_retirement_ns) {
         CoreDurationAdd(
             worker.op[worker.last_retired_func].retirement_to_next_dequeue,
@@ -64,8 +100,11 @@ __device__ uint64_t CoreWorkerOnDequeue(
 }
 
 __device__ uint64_t CoreWorkerOnDispatch(
-    uint32_t worker_id, const Job& job, uint64_t dequeued_ns)
+    uint32_t worker_id, const Job& job, uint64_t dequeued_ns,
+    bool* dispatch_counted, uint16_t* scoreboard_index)
 {
+    *dispatch_counted = false;
+    *scoreboard_index = UINT16_MAX;
     CoreProfile* profile = d_config.core_profile;
     if (!CoreProfileCaptureActive(profile)) return 0u;
 
@@ -79,6 +118,12 @@ __device__ uint64_t CoreWorkerOnDispatch(
         atomicMax(reinterpret_cast<unsigned int*>(
                       &profile->peak_concurrent_ctas[func]),
                   v);
+        *dispatch_counted = true;
+    }
+    const uint16_t found_scoreboard = CoreLookupScoreboardIndex(profile, job.sb);
+    if (found_scoreboard != UINT16_MAX && found_scoreboard < N_TOKEN_BUFFER) {
+        CoreScoreboardWorkerEnter(profile->scoreboards[found_scoreboard]);
+        *scoreboard_index = found_scoreboard;
     }
 
     if (dequeued_ns == 0u) return 0u;
@@ -91,19 +136,25 @@ __device__ uint64_t CoreWorkerOnDispatch(
 }
 
 __device__ uint64_t CoreWorkerOnBodyComplete(
-    uint32_t worker_id, const Job& job, uint64_t body_start_ns)
+    uint32_t worker_id, const Job& job, uint64_t body_start_ns,
+    bool dispatch_counted, uint16_t scoreboard_index)
 {
     CoreProfile* profile = d_config.core_profile;
-    if (!CoreProfileCaptureActive(profile)) return 0u;
+    if (profile == nullptr) return 0u;
 
-    // Issue #143 Phase 0: decrement the concurrent CTA counter.
+    // Balance the exact dispatch that produced this token even if capture end
+    // or mode Off was published while the body was running. Reset waits for
+    // every worker acknowledgement before replacing these counters.
     const uint8_t func = (uint8_t)job.func_type;
-    if (func < CORE_PROFILE_FUNC_CAPACITY) {
+    if (dispatch_counted && func < CORE_PROFILE_FUNC_CAPACITY) {
         profile->concurrent_ctas[func].fetch_sub(
             1u, cuda::memory_order_relaxed);
     }
+    if (scoreboard_index != UINT16_MAX && scoreboard_index < N_TOKEN_BUFFER) {
+        CoreScoreboardWorkerLeave(profile->scoreboards[scoreboard_index]);
+    }
 
-    if (body_start_ns == 0u) return 0u;
+    if (!CoreProfileCaptureActive(profile) || body_start_ns == 0u) return 0u;
     const uint64_t now = TapidGlobalClockNs();
     CoreWorkerProfile& worker = profile->workers[worker_id];
     CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
@@ -285,7 +336,12 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ uint64_t s_dequeue_ns;
     __shared__ uint64_t s_body_start_ns;
     __shared__ uint64_t s_body_end_ns;
+    __shared__ bool s_profile_dispatch_counted;
+    __shared__ uint16_t s_profile_scoreboard_index;
     uint32_t profile_idle_poll = 0u;
+    uint32_t profile_reset_epoch_seen = 0u;
+    uint64_t profile_capture_seen = 0u;
+    bool profile_fleet_idle_member = true;
 #endif
 
     tapid::graph::WorkerCtx wctx{};
@@ -362,10 +418,19 @@ __device__ void PersistentCore(uint32_t worker_id)
             }
             if (!s_dequeued) {
 #ifdef TAPID_TEST_CORE_PROFILE
-                // Preserve a cheap runtime-Off control while still noticing a
-                // newly armed capture within a bounded number of idle polls.
+                // Reset acknowledgement is sampled because reset is a rare,
+                // host-driven quiescent operation. Idle membership is not:
+                // the first empty sweep after a dequeue must enter immediately,
+                // and the local member bit makes every later poll a no-op.
                 if ((profile_idle_poll++ & 63u) == 0u) {
-                    CoreWorkerObserveIdle(worker_id);
+                    CoreWorkerAcknowledgeReset(
+                        profile_reset_epoch_seen, profile_capture_seen,
+                        profile_fleet_idle_member);
+                }
+                if (!profile_fleet_idle_member) {
+                    CoreWorkerObserveIdle(
+                        worker_id, profile_capture_seen,
+                        profile_fleet_idle_member);
                 }
 #endif
                 backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
@@ -384,7 +449,8 @@ __device__ void PersistentCore(uint32_t worker_id)
                 PollBackoffReset(backoff, backoff_base_ns);
 #ifdef TAPID_TEST_CORE_PROFILE
                 s_dequeue_ns = CoreWorkerOnDequeue(
-                    worker_id, s_j, s_from_promotion);
+                    worker_id, s_j, s_from_promotion, profile_capture_seen,
+                    profile_fleet_idle_member);
 #endif
                 // Step 4: operands are pre-stamped by JobIssuer/JobDecoder. The
                 // worker wrapper materializes TileCtx and invokes bodies; it never
@@ -409,7 +475,9 @@ __device__ void PersistentCore(uint32_t worker_id)
             s_j.sb->active_workers[worker_id] = 1;
             __threadfence();
 #ifdef TAPID_TEST_CORE_PROFILE
-            s_body_start_ns = CoreWorkerOnDispatch(worker_id, s_j, s_dequeue_ns);
+            s_body_start_ns = CoreWorkerOnDispatch(
+                worker_id, s_j, s_dequeue_ns, &s_profile_dispatch_counted,
+                &s_profile_scoreboard_index);
 #endif
         }
         bool job_done = WorkerDispatch(s_j.func_type, &s_j, expert_head, t);
@@ -417,7 +485,8 @@ __device__ void PersistentCore(uint32_t worker_id)
 #ifdef TAPID_TEST_CORE_PROFILE
         if (t.linear_id == 0) {
             s_body_end_ns = CoreWorkerOnBodyComplete(
-                worker_id, s_j, s_body_start_ns);
+                worker_id, s_j, s_body_start_ns, s_profile_dispatch_counted,
+                s_profile_scoreboard_index);
         }
 #endif
         if (!all_job_done) {
@@ -469,6 +538,13 @@ __device__ void PersistentCore(uint32_t worker_id)
         }
         __syncthreads();
         if (s_sop_complete) {
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (t.linear_id == 0) {
+                CoreWorkerObserveIdle(
+                    worker_id, profile_capture_seen,
+                    profile_fleet_idle_member);
+            }
+#endif
             CleanupTail(s_j.sb, t);
         }
         __syncthreads();

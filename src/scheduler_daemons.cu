@@ -1951,6 +1951,7 @@ __device__ void JobIssuer()
     __shared__ uint64_t profile_stage_start_ns;
     __shared__ CoreEnqueueProbe profile_warp_scratch[
         (N_THREADS_PER_WORKER + 31u) / 32u];
+    uint32_t profile_reset_epoch_seen = 0u;
 #endif
 
     if (t.linear_id == 0) {
@@ -1965,6 +1966,19 @@ __device__ void JobIssuer()
     __syncthreads();
 
     while (ShouldRun()) {
+
+#ifdef TAPID_TEST_CORE_PROFILE
+        // Reset is sampled before any new source/window work. The barrier makes
+        // this a post-write boundary for every lane from the preceding loop;
+        // thread 0 can then acknowledge and pause issuance without waiting for
+        // the next planning path to finish.
+        __syncthreads();
+        if (t.linear_id == 0 && CoreProfileAcknowledgeReset(
+                d_config.core_profile, profile_reset_epoch_seen,
+                CORE_PROFILE_RESET_ISSUER_ACK)) {
+            CoreProfileWaitForResetRelease(d_config.core_profile);
+        }
+#endif
 
         if (t.linear_id == 0) {
             // ---- S3: device-local watchdog ----------------------------------
@@ -2091,6 +2105,14 @@ __device__ void JobIssuer()
                 const uint64_t now = TapidGlobalClockNs();
                 if (got_source && this_buffer_in != nullptr) {
                     if (core_profile->capture_start_ns == 0u) {
+                        CoreSbwProfile& sbw = core_profile->sbw;
+                        const uint32_t idle_state = sbw.idle_workers_state.load(
+                            cuda::memory_order_acquire);
+                        if ((idle_state & CORE_PROFILE_IDLE_COUNT_MASK) ==
+                            (uint32_t)N_WORKERS_PER_DEVICE) {
+                            sbw.all_workers_idle_entered_ns = now;
+                            sbw.all_workers_idle_entries = 1u;
+                        }
                         core_profile->capture_start_ns = now;
                         __threadfence();
                     } else if (CoreProfileCaptureActive(core_profile) &&
@@ -3758,22 +3780,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         d_config.core_profile->sbw.cleanup,
                         now - profile_cleanup_start_ns);
                     if (cleaning_terminal_output) {
-                        // Close any open all-workers-idle interval at the
-                        // capture boundary so the post-round machine does
-                        // not lose the trailing idle period.
-                        CoreSbwProfile& sbw = d_config.core_profile->sbw;
-                        if (sbw.all_workers_idle_entered_ns != 0u &&
-                            now > sbw.all_workers_idle_entered_ns) {
-                            const uint64_t elapsed =
-                                now - sbw.all_workers_idle_entered_ns;
-                            sbw.all_workers_idle_ns = CoreSaturatingAdd(
-                                sbw.all_workers_idle_ns, elapsed);
-                            if (elapsed > sbw.all_workers_idle_longest_ns) {
-                                sbw.all_workers_idle_longest_ns = elapsed;
-                            }
-                        }
-                        sbw.all_workers_idle_entered_ns = 0u;
-                        d_config.core_profile->capture_end_ns = now;
+                        CoreFleetIdleCloseCapture(d_config.core_profile, now);
                         __threadfence();
                     }
                 }
@@ -3781,4 +3788,3 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
             }
     __syncthreads();
 }
-

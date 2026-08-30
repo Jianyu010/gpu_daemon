@@ -79,9 +79,9 @@ def test_jobissuer_profile_names_every_requested_phase_and_stall():
     ):
         assert name in header or name in scheduler
 
-    assert "CoreEnqueueProbe* profile_probe" in scheduler
+    assert "CoreEnqueueProbe profile_stage_probe" in scheduler
     assert "CoreBlockReduceEnqueue" in scheduler
-    assert "active_waitlist_jobs.fetch_add" in scheduler
+    assert "CoreEnqueueAccumulate" in scheduler
 
 
 def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
@@ -100,11 +100,11 @@ def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
     ):
         assert name in header
 
-    assert "profile_promotion_shared" in scheduler
-    assert "CoreEnqueueAtomicAccumulate" in scheduler
+    assert "CoreSbwAtomicAccumulatePromotion" in header
+    assert "CoreEnqueueAtomicAccumulate" in header
     assert "CoreDependencyReadyNs" in scheduler
-    assert "active_waitlist_jobs.fetch_sub" in scheduler
-    assert "capture_end_ns" in scheduler
+    assert "CoreFleetIdleCloseCapture" in scheduler
+    assert "capture_end_ns" in header
 
 
 def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
@@ -124,11 +124,56 @@ def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
     ):
         assert symbol in worker
 
-    assert "JobQueueBecameEmpty" in worker
-    assert "PromotionQueueBecameEmpty" in worker
+    assert "JobQueueBecameEmpty" in header
+    assert "PromotionQueueBecameEmpty" in header
     assert "CoreLookupScoreboardIndex" in worker
     assert "CORE_PROFILE_WORKER_SAMPLE_RATE" in worker
     assert "jobs_seen" in header
-    assert "switch (job.sb->stage_snapshot[job.stage_idx].dep)" in worker
+    assert "switch (job.sb->stage_directive[job.stage_idx].dep)" in worker
     assert "profile_idle_poll" in worker
     assert "Align every lane to the measured dispatch boundary" not in worker
+
+
+def test_worker_profile_owns_idle_fleet_and_active_scoreboard_transitions():
+    worker = (ROOT / "src/workers.cu").read_text(encoding="utf-8")
+    scheduler = (ROOT / "src/scheduler_daemons.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
+
+    for symbol in (
+        "CoreFleetIdleEnter",
+        "CoreFleetIdleLeave",
+        "CoreFleetIdleCloseCapture",
+        "idle_workers_state",
+        "fleet_idle_member",
+        "current_active_workers",
+        "reset_epoch",
+        "reset_acks",
+    ):
+        assert symbol in header or symbol in worker or symbol in scheduler
+
+    assert "CoreFleetIdleEnter(profile" in worker
+    assert "CoreFleetIdleLeave(profile" in worker
+    assert "CoreScoreboardWorkerEnter" in worker
+    assert "CoreScoreboardWorkerLeave" in worker
+    assert "CoreFleetIdleCloseCapture" in scheduler
+    assert "s_profile_dispatch_counted" in worker
+    assert "s_profile_scoreboard_index" in worker
+    assert "CoreWorkerAcknowledgeReset" in worker
+    assert "CoreProfileAcknowledgeReset" in worker
+    assert "CoreProfileAcknowledgeReset" in scheduler
+    assert "CoreProfileWaitForResetRelease" in scheduler
+    assert "CORE_PROFILE_RESET_PARTICIPANTS" in header
+    assert "CORE_PROFILE_RESET_ISSUER_ACK" in header
+    assert "CORE_PROFILE_RESET_WORKER_MASK" in header
+    assert "reset_pause" in header
+    device_agent = (ROOT / "src/device_agent.cu").read_text(encoding="utf-8")
+    assert "core-profile reset could not quiesce all device writers" in device_agent
+    reset = device_agent[device_agent.index("void DeviceAgent::ResetCoreProfile"):]
+    assert reset.index("core_profile_reset_epoch_ = next_epoch") < reset.index(
+        "uint32_t acks = 0u")
+    assert "worker_acks >= (uint32_t)N_WORKERS_PER_DEVICE && issuer_ack" in reset
+    assert reset.index("offsetof(CoreProfile, reset_pause)") < reset.index(
+        "offsetof(CoreProfile, reset_epoch)")
+    issuer = scheduler[scheduler.index("__device__ void JobIssuer()"):]
+    assert issuer.index("CoreProfileAcknowledgeReset") < issuer.index(
+        "const uint64_t health_now")

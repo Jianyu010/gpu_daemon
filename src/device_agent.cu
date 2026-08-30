@@ -272,6 +272,9 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
         (int)WORKER_OP_MAX_SMEM_BYTES));
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
                  WORKER_OP_MAX_SMEM_BYTES, ds>>>();
+#ifdef TAPID_TEST_CORE_PROFILE
+    core_profile_workers_launched_ = true;
+#endif
 }
 
 void DeviceAgent::CheckInputBufferStatus()
@@ -1011,6 +1014,76 @@ void DeviceAgent::UploadDeviceConfig(const DeviceConfig& cfg)
 void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
 {
     CUDA_CHECK(cudaSetDevice(gpu_));
+
+    // The profile blob is live HBM beside a persistent kernel. Before replacing
+    // it, publish Off, pause JobIssuer at a collective boundary, and wait until
+    // every worker plus JobIssuer has observed a new reset epoch. Each ack is
+    // sequenced after that participant's last profile access, so the subsequent
+    // whole-sidecar copy has no device writer racing it.
+    if (core_profile_workers_launched_) {
+        const uint32_t off = (uint32_t)CoreProfileMode::Off;
+        CUDA_CHECK(cudaMemcpyAsync(
+            reinterpret_cast<char*>(d_core_profile_) + offsetof(CoreProfile, mode),
+            &off, sizeof(off), cudaMemcpyHostToDevice, core_profile_stream_));
+        CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+
+        uint32_t next_epoch = core_profile_reset_epoch_ + 1u;
+        if (next_epoch == 0u) next_epoch = 1u;
+        const uint32_t zero = 0u;
+        const uint32_t one = 1u;
+        CUDA_CHECK(cudaMemcpyAsync(
+            reinterpret_cast<char*>(d_core_profile_) +
+                offsetof(CoreProfile, reset_acks),
+            &zero, sizeof(zero), cudaMemcpyHostToDevice, core_profile_stream_));
+        CUDA_CHECK(cudaMemcpyAsync(
+            reinterpret_cast<char*>(d_core_profile_) +
+                offsetof(CoreProfile, reset_pause),
+            &one, sizeof(one), cudaMemcpyHostToDevice, core_profile_stream_));
+        CUDA_CHECK(cudaMemcpyAsync(
+            reinterpret_cast<char*>(d_core_profile_) +
+                offsetof(CoreProfile, reset_epoch),
+            &next_epoch, sizeof(next_epoch), cudaMemcpyHostToDevice,
+            core_profile_stream_));
+        CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+        // Persist the published generation before waiting. If this attempt
+        // times out after only a subset acknowledges, a retry must publish a
+        // fresh epoch; reusing this one would strand workers that already
+        // recorded it in their CTA-local reset state.
+        core_profile_reset_epoch_ = next_epoch;
+
+        uint32_t acks = 0u;
+        uint32_t worker_acks = 0u;
+        bool issuer_ack = false;
+        constexpr uint32_t kResetPollLimit = 10000u;
+        for (uint32_t poll = 0u; poll < kResetPollLimit; poll++) {
+            CUDA_CHECK(cudaMemcpyAsync(
+                &acks,
+                reinterpret_cast<const char*>(d_core_profile_) +
+                    offsetof(CoreProfile, reset_acks),
+                sizeof(acks), cudaMemcpyDeviceToHost, core_profile_stream_));
+            CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+            worker_acks = acks & CORE_PROFILE_RESET_WORKER_MASK;
+            issuer_ack = (acks & CORE_PROFILE_RESET_ISSUER_ACK) != 0u;
+            if (worker_acks >= (uint32_t)N_WORKERS_PER_DEVICE && issuer_ack) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (worker_acks < (uint32_t)N_WORKERS_PER_DEVICE || !issuer_ack) {
+            // Do not strand JobIssuer if the fleet could not drain before the
+            // timeout. A retry will publish a fresh epoch.
+            CUDA_CHECK(cudaMemcpyAsync(
+                reinterpret_cast<char*>(d_core_profile_) +
+                    offsetof(CoreProfile, reset_pause),
+                &zero, sizeof(zero), cudaMemcpyHostToDevice,
+                core_profile_stream_));
+            CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+            throw std::runtime_error(
+                "core-profile reset could not quiesce all device writers "
+                "(workers " + std::to_string(worker_acks) + "/" +
+                std::to_string(N_WORKERS_PER_DEVICE) + ", issuer " +
+                (issuer_ack ? "acknowledged" : "missing") + ")");
+        }
+    }
+
     auto fallback = h_core_profile_staging_ == nullptr
                         ? std::make_unique<CoreProfile>() : nullptr;
     CoreProfile* host = h_core_profile_staging_ != nullptr
@@ -1018,6 +1091,12 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
     std::memset(host, 0, sizeof(CoreProfile));
     host->schema_version = CORE_PROFILE_SCHEMA_VERSION;
     host->mode.store((uint32_t)CoreProfileMode::Off, cuda::memory_order_relaxed);
+    host->reset_epoch.store(
+        core_profile_reset_epoch_, cuda::memory_order_relaxed);
+    host->reset_acks.store(0u, cuda::memory_order_relaxed);
+    host->reset_pause.store(0u, cuda::memory_order_relaxed);
+    host->sbw.idle_workers_state.store(
+        (uint32_t)N_WORKERS_PER_DEVICE, cuda::memory_order_relaxed);
 
     for (uint32_t slot = 0; slot < CORE_PROFILE_SCOREBOARD_MAP_CAPACITY; slot++) {
         host->scoreboard_map[slot].key = 0u;

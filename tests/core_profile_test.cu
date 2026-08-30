@@ -4,6 +4,98 @@
 
 #include "core_profile.cuh"
 
+#define CUDA_OK(call)                                                        \
+    do {                                                                     \
+        const cudaError_t _rc = (call);                                      \
+        if (_rc != cudaSuccess) {                                            \
+            std::fprintf(stderr, "CUDA error: %s\n", cudaGetErrorString(_rc)); \
+            assert(false);                                                   \
+        }                                                                    \
+    } while (0)
+
+__global__ void KnownIdleWindowKernel(CoreProfile* profile)
+{
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+
+    // Reset begins with every worker idle. The first dequeue closes a 100 ns
+    // interval; the last worker's return opens a second interval for 500 ns.
+    CoreFleetIdleLeave(profile, 200u);
+    CoreFleetIdleEnter(profile, 300u);
+    CoreFleetIdleCloseCapture(profile, 800u);
+    CoreFleetIdleCloseCapture(profile, 900u);  // duplicate terminal cleanup
+
+    CoreScoreboardWorkerEnter(profile->scoreboards[0]);
+    CoreScoreboardWorkerEnter(profile->scoreboards[0]);
+    CoreScoreboardWorkerLeave(profile->scoreboards[0]);
+    CoreScoreboardWorkerLeave(profile->scoreboards[0]);
+}
+
+__global__ void ConcurrentIdleBoundaryKernel(CoreProfile* profile)
+{
+    if (blockIdx.x != 0u || threadIdx.x >= (uint32_t)N_WORKERS_PER_DEVICE) return;
+    CoreFleetIdleEnter(profile, 300u);
+    __syncthreads();
+    if (threadIdx.x == 0u) CoreFleetIdleCloseCapture(profile, 800u);
+}
+
+__global__ void ConcurrentIdleLeaveKernel(CoreProfile* profile)
+{
+    if (blockIdx.x != 0u || threadIdx.x >= (uint32_t)N_WORKERS_PER_DEVICE) return;
+    CoreFleetIdleLeave(profile, 200u);
+}
+
+__global__ void ActivityCaptureBoundaryKernel(CoreProfile* profile)
+{
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    CoreScoreboardProfile& scoreboard = profile->scoreboards[0];
+
+    // Capture starts while a pre-existing body is running: no dispatch token,
+    // therefore completion must not decrement.
+    bool dispatch_counted = false;
+    if (CoreProfileCaptureActive(profile)) {
+        CoreScoreboardWorkerEnter(scoreboard);
+        dispatch_counted = true;
+    }
+    profile->capture_end_ns = 0u;
+    if (dispatch_counted) CoreScoreboardWorkerLeave(scoreboard);
+
+    // Capture ends while a counted body is running: its dispatch token still
+    // owns the matching decrement after capture becomes inactive.
+    if (CoreProfileCaptureActive(profile)) {
+        CoreScoreboardWorkerEnter(scoreboard);
+        dispatch_counted = true;
+    }
+    profile->capture_end_ns = 200u;
+    if (dispatch_counted) CoreScoreboardWorkerLeave(scoreboard);
+}
+
+__global__ void ResetWriterRaceKernel(CoreProfile* profile)
+{
+    if (threadIdx.x != 0u) return;
+    if (blockIdx.x == 0u) {
+        uint32_t reset_epoch_seen = 0u;
+        // Model an issuer phase that captured its timestamp before the host
+        // published Off. Its delayed write must precede its reset acknowledgement.
+        CoreDurationAdd(
+            profile->issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim], 77u);
+        if (CoreProfileAcknowledgeReset(
+                profile, reset_epoch_seen, CORE_PROFILE_RESET_ISSUER_ACK)) {
+            CoreProfileWaitForResetRelease(profile);
+        }
+        return;
+    }
+    if (blockIdx.x == 1u) {
+        while ((profile->reset_acks.load(cuda::memory_order_acquire) &
+                CORE_PROFILE_RESET_ISSUER_ACK) == 0u) {
+            __nanosleep(100u);
+        }
+        profile->issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim] =
+            CoreDurationAggregate{};
+        __threadfence();
+        profile->reset_pause.store(0u, cuda::memory_order_release);
+    }
+}
+
 int main()
 {
     CoreDurationAggregate agg{};
@@ -33,6 +125,115 @@ int main()
     assert(profile.schema_version == CORE_PROFILE_SCHEMA_VERSION);
     assert(profile.mode.load(cuda::memory_order_relaxed) ==
            (uint32_t)CoreProfileMode::Off);
+
+    CoreProfile* device = nullptr;
+    CUDA_OK(cudaMalloc(&device, sizeof(CoreProfile)));
+    CUDA_OK(cudaMemset(device, 0, sizeof(CoreProfile)));
+
+    profile.mode.store(
+        (uint32_t)CoreProfileMode::Aggregate, cuda::memory_order_relaxed);
+    profile.capture_start_ns = 100u;
+    profile.sbw.idle_workers_state.store(
+        (uint32_t)N_WORKERS_PER_DEVICE, cuda::memory_order_relaxed);
+    profile.sbw.all_workers_idle_entered_ns = 100u;
+    profile.sbw.all_workers_idle_entries = 1u;
+    CUDA_OK(cudaMemcpy(
+        device, &profile, sizeof(CoreProfile), cudaMemcpyHostToDevice));
+
+    KnownIdleWindowKernel<<<1, 1>>>(device);
+    CUDA_OK(cudaDeviceSynchronize());
+    CUDA_OK(cudaMemcpy(
+        &profile, device, sizeof(CoreProfile), cudaMemcpyDeviceToHost));
+    CUDA_OK(cudaFree(device));
+
+    assert(profile.sbw.all_workers_idle_ns == 600u);
+    assert(profile.sbw.all_workers_idle_longest_ns == 500u);
+    assert(profile.sbw.all_workers_idle_entries == 2u);
+    assert(profile.sbw.all_workers_idle_entered_ns == 0u);
+    assert(profile.sbw.idle_workers_state.load(cuda::memory_order_relaxed) ==
+           (uint32_t)N_WORKERS_PER_DEVICE);
+    assert(profile.capture_end_ns == 800u);
+    assert(profile.scoreboards[0].current_active_workers.load(
+               cuda::memory_order_relaxed) == 0u);
+    assert(profile.scoreboards[0].peak_active_workers == 2u);
+
+    std::memset(&profile, 0, sizeof(CoreProfile));
+    profile.schema_version = CORE_PROFILE_SCHEMA_VERSION;
+    profile.mode.store(
+        (uint32_t)CoreProfileMode::Aggregate, cuda::memory_order_relaxed);
+    profile.capture_start_ns = 100u;
+    profile.sbw.idle_workers_state.store(
+        (uint32_t)N_WORKERS_PER_DEVICE, cuda::memory_order_relaxed);
+    profile.sbw.all_workers_idle_entered_ns = 100u;
+    profile.sbw.all_workers_idle_entries = 1u;
+    CUDA_OK(cudaMalloc(&device, sizeof(CoreProfile)));
+    CUDA_OK(cudaMemcpy(
+        device, &profile, sizeof(CoreProfile), cudaMemcpyHostToDevice));
+    ConcurrentIdleLeaveKernel<<<1, N_WORKERS_PER_DEVICE>>>(device);
+    CUDA_OK(cudaDeviceSynchronize());
+    CUDA_OK(cudaMemcpy(
+        &profile, device, sizeof(CoreProfile), cudaMemcpyDeviceToHost));
+    assert(profile.sbw.all_workers_idle_ns == 100u);
+    assert(profile.sbw.all_workers_idle_longest_ns == 100u);
+    assert(profile.sbw.all_workers_idle_entries == 1u);
+    assert(profile.sbw.idle_workers_state.load(cuda::memory_order_relaxed) == 0u);
+
+    profile.capture_end_ns = 50u;
+    profile.scoreboards[0].current_active_workers.store(
+        0u, cuda::memory_order_relaxed);
+    CUDA_OK(cudaMemcpy(
+        device, &profile, sizeof(CoreProfile), cudaMemcpyHostToDevice));
+    ActivityCaptureBoundaryKernel<<<1, 1>>>(device);
+    CUDA_OK(cudaDeviceSynchronize());
+    CUDA_OK(cudaMemcpy(
+        &profile, device, sizeof(CoreProfile), cudaMemcpyDeviceToHost));
+    CUDA_OK(cudaFree(device));
+    assert(profile.scoreboards[0].current_active_workers.load(
+               cuda::memory_order_relaxed) == 0u);
+    assert(profile.scoreboards[0].peak_active_workers == 1u);
+
+    // Exercise the packed CAS with the production fleet entering concurrently.
+    std::memset(&profile, 0, sizeof(CoreProfile));
+    profile.schema_version = CORE_PROFILE_SCHEMA_VERSION;
+    profile.mode.store(
+        (uint32_t)CoreProfileMode::Aggregate, cuda::memory_order_relaxed);
+    profile.capture_start_ns = 100u;
+    profile.sbw.idle_workers_state.store(0u, cuda::memory_order_relaxed);
+    CUDA_OK(cudaMalloc(&device, sizeof(CoreProfile)));
+    CUDA_OK(cudaMemcpy(
+        device, &profile, sizeof(CoreProfile), cudaMemcpyHostToDevice));
+    ConcurrentIdleBoundaryKernel<<<1, N_WORKERS_PER_DEVICE>>>(device);
+    CUDA_OK(cudaDeviceSynchronize());
+    CUDA_OK(cudaMemcpy(
+        &profile, device, sizeof(CoreProfile), cudaMemcpyDeviceToHost));
+    CUDA_OK(cudaFree(device));
+    assert(profile.sbw.all_workers_idle_ns == 500u);
+    assert(profile.sbw.all_workers_idle_longest_ns == 500u);
+    assert(profile.sbw.all_workers_idle_entries == 1u);
+    assert(profile.sbw.idle_workers_state.load(cuda::memory_order_relaxed) ==
+           (uint32_t)N_WORKERS_PER_DEVICE);
+    assert(profile.capture_end_ns == 800u);
+
+    // A delayed sidecar writer and the resetter run concurrently. The resetter
+    // may replace data only after the writer acknowledges, and the writer must
+    // remain paused until that replacement releases it.
+    std::memset(&profile, 0, sizeof(CoreProfile));
+    profile.schema_version = CORE_PROFILE_SCHEMA_VERSION;
+    profile.reset_epoch.store(1u, cuda::memory_order_relaxed);
+    profile.reset_pause.store(1u, cuda::memory_order_relaxed);
+    CUDA_OK(cudaMalloc(&device, sizeof(CoreProfile)));
+    CUDA_OK(cudaMemcpy(
+        device, &profile, sizeof(CoreProfile), cudaMemcpyHostToDevice));
+    ResetWriterRaceKernel<<<2, 1>>>(device);
+    CUDA_OK(cudaDeviceSynchronize());
+    CUDA_OK(cudaMemcpy(
+        &profile, device, sizeof(CoreProfile), cudaMemcpyDeviceToHost));
+    CUDA_OK(cudaFree(device));
+    assert(profile.reset_acks.load(cuda::memory_order_relaxed) ==
+           CORE_PROFILE_RESET_ISSUER_ACK);
+    assert(profile.reset_pause.load(cuda::memory_order_relaxed) == 0u);
+    assert(profile.issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim].count == 0u);
+    assert(profile.issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim].total_ns == 0u);
 
     std::puts("core_profile_test: PASS");
     return 0;

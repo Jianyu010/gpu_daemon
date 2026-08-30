@@ -163,11 +163,34 @@ def test_ctypes_layout_roundtrip_and_schema_rejection():
     profile_type = make_core_profile_type(layout)
     snapshot = profile_type()
     snapshot.schema_version = CORE_PROFILE_SCHEMA_VERSION
+    snapshot.reset_epoch = 7
+    snapshot.reset_acks = 3
+    snapshot.reset_pause = 1
     snapshot.capture_start_ns = 100
     snapshot.capture_end_ns = 200
     raw = bytes(snapshot)
     decoded = decode_core_profile(raw, layout, expected_size=ctypes.sizeof(profile_type))
     assert decoded.capture_end_ns == 200
+    assert decoded.reset_epoch == 7
+    assert decoded.reset_acks == 3
+    assert decoded.reset_pause == 1
     snapshot.schema_version += 1
     with pytest.raises(ValueError, match="schema"):
         decode_core_profile(bytes(snapshot), layout)
+
+
+def test_ctypes_layout_decodes_v4_baseline_for_profile_ab():
+    layout = CoreProfileLayout(
+        schema_version=4, n_workers=2, func_capacity=2, event_capacity=3,
+        scoreboard_map_capacity=2, n_token_buffer=1,
+        max_pipeline_stages=2, max_jobs_per_stage=3,
+        max_completion_row_groups=2, max_completion_col_groups=2,
+    )
+    profile_type = make_core_profile_type(layout)
+    snapshot = profile_type()
+    snapshot.schema_version = 4
+    decoded = decode_core_profile(
+        bytes(snapshot), layout, expected_size=ctypes.sizeof(profile_type))
+    assert decoded.schema_version == 4
+    assert not hasattr(decoded.sbw, "idle_workers_state")
+    assert not hasattr(decoded.scoreboards[0], "current_active_workers")
