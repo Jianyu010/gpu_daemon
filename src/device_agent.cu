@@ -1073,7 +1073,10 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
                 core_profile_stream_));
             CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
             throw std::runtime_error(
-                "core-profile reset could not quiesce all device writers");
+                "core-profile reset could not quiesce all device writers (" +
+                std::to_string(acks) + "/" +
+                std::to_string(CORE_PROFILE_RESET_PARTICIPANTS) +
+                " acknowledgements)");
         }
     }
 
