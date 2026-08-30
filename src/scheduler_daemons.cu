@@ -1974,7 +1974,8 @@ __device__ void JobIssuer()
         // the next planning path to finish.
         __syncthreads();
         if (t.linear_id == 0 && CoreProfileAcknowledgeReset(
-                d_config.core_profile, profile_reset_epoch_seen)) {
+                d_config.core_profile, profile_reset_epoch_seen,
+                CORE_PROFILE_RESET_ISSUER_ACK)) {
             CoreProfileWaitForResetRelease(d_config.core_profile);
         }
 #endif

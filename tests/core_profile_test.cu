@@ -78,13 +78,15 @@ __global__ void ResetWriterRaceKernel(CoreProfile* profile)
         // published Off. Its delayed write must precede its reset acknowledgement.
         CoreDurationAdd(
             profile->issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim], 77u);
-        if (CoreProfileAcknowledgeReset(profile, reset_epoch_seen)) {
+        if (CoreProfileAcknowledgeReset(
+                profile, reset_epoch_seen, CORE_PROFILE_RESET_ISSUER_ACK)) {
             CoreProfileWaitForResetRelease(profile);
         }
         return;
     }
     if (blockIdx.x == 1u) {
-        while (profile->reset_acks.load(cuda::memory_order_acquire) == 0u) {
+        while ((profile->reset_acks.load(cuda::memory_order_acquire) &
+                CORE_PROFILE_RESET_ISSUER_ACK) == 0u) {
             __nanosleep(100u);
         }
         profile->issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim] =
@@ -227,7 +229,8 @@ int main()
     CUDA_OK(cudaMemcpy(
         &profile, device, sizeof(CoreProfile), cudaMemcpyDeviceToHost));
     CUDA_OK(cudaFree(device));
-    assert(profile.reset_acks.load(cuda::memory_order_relaxed) == 1u);
+    assert(profile.reset_acks.load(cuda::memory_order_relaxed) ==
+           CORE_PROFILE_RESET_ISSUER_ACK);
     assert(profile.reset_pause.load(cuda::memory_order_relaxed) == 0u);
     assert(profile.issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim].count == 0u);
     assert(profile.issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim].total_ns == 0u);

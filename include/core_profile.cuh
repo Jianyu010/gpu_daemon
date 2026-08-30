@@ -530,9 +530,13 @@ struct CoreProfile {
 // post-write acknowledgement point for the published epoch.
 static constexpr uint32_t CORE_PROFILE_RESET_PARTICIPANTS =
     (uint32_t)N_WORKERS_PER_DEVICE + 1u;
+static constexpr uint32_t CORE_PROFILE_RESET_ISSUER_ACK = 1u << 31u;
+static constexpr uint32_t CORE_PROFILE_RESET_WORKER_MASK =
+    ~CORE_PROFILE_RESET_ISSUER_ACK;
 
 __device__ inline bool CoreProfileAcknowledgeReset(
-    CoreProfile* profile, uint32_t& reset_epoch_seen)
+    CoreProfile* profile, uint32_t& reset_epoch_seen,
+    uint32_t acknowledgement = 1u)
 {
     if (profile == nullptr) return false;
     const uint32_t epoch = profile->reset_epoch.load(cuda::memory_order_acquire);
@@ -541,7 +545,12 @@ __device__ inline bool CoreProfileAcknowledgeReset(
     // Release orders those writes before the host-visible acknowledgement.
     __threadfence();
     reset_epoch_seen = epoch;
-    profile->reset_acks.fetch_add(1u, cuda::memory_order_release);
+    if (acknowledgement == CORE_PROFILE_RESET_ISSUER_ACK) {
+        profile->reset_acks.fetch_or(
+            CORE_PROFILE_RESET_ISSUER_ACK, cuda::memory_order_release);
+    } else {
+        profile->reset_acks.fetch_add(1u, cuda::memory_order_release);
+    }
     return true;
 }
 

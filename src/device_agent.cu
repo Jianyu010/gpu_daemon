@@ -1052,6 +1052,8 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
         core_profile_reset_epoch_ = next_epoch;
 
         uint32_t acks = 0u;
+        uint32_t worker_acks = 0u;
+        bool issuer_ack = false;
         constexpr uint32_t kResetPollLimit = 10000u;
         for (uint32_t poll = 0u; poll < kResetPollLimit; poll++) {
             CUDA_CHECK(cudaMemcpyAsync(
@@ -1060,10 +1062,12 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
                     offsetof(CoreProfile, reset_acks),
                 sizeof(acks), cudaMemcpyDeviceToHost, core_profile_stream_));
             CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
-            if (acks >= CORE_PROFILE_RESET_PARTICIPANTS) break;
+            worker_acks = acks & CORE_PROFILE_RESET_WORKER_MASK;
+            issuer_ack = (acks & CORE_PROFILE_RESET_ISSUER_ACK) != 0u;
+            if (worker_acks >= (uint32_t)N_WORKERS_PER_DEVICE && issuer_ack) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        if (acks < CORE_PROFILE_RESET_PARTICIPANTS) {
+        if (worker_acks < (uint32_t)N_WORKERS_PER_DEVICE || !issuer_ack) {
             // Do not strand JobIssuer if the fleet could not drain before the
             // timeout. A retry will publish a fresh epoch.
             CUDA_CHECK(cudaMemcpyAsync(
@@ -1073,10 +1077,10 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
                 core_profile_stream_));
             CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
             throw std::runtime_error(
-                "core-profile reset could not quiesce all device writers (" +
-                std::to_string(acks) + "/" +
-                std::to_string(CORE_PROFILE_RESET_PARTICIPANTS) +
-                " acknowledgements)");
+                "core-profile reset could not quiesce all device writers "
+                "(workers " + std::to_string(worker_acks) + "/" +
+                std::to_string(N_WORKERS_PER_DEVICE) + ", issuer " +
+                (issuer_ack ? "acknowledged" : "missing") + ")");
         }
     }
 

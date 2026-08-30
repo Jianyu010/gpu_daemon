@@ -163,13 +163,15 @@ def test_worker_profile_owns_idle_fleet_and_active_scoreboard_transitions():
     assert "CoreProfileAcknowledgeReset" in scheduler
     assert "CoreProfileWaitForResetRelease" in scheduler
     assert "CORE_PROFILE_RESET_PARTICIPANTS" in header
+    assert "CORE_PROFILE_RESET_ISSUER_ACK" in header
+    assert "CORE_PROFILE_RESET_WORKER_MASK" in header
     assert "reset_pause" in header
     device_agent = (ROOT / "src/device_agent.cu").read_text(encoding="utf-8")
     assert "core-profile reset could not quiesce all device writers" in device_agent
     reset = device_agent[device_agent.index("void DeviceAgent::ResetCoreProfile"):]
     assert reset.index("core_profile_reset_epoch_ = next_epoch") < reset.index(
         "uint32_t acks = 0u")
-    assert "acks >= CORE_PROFILE_RESET_PARTICIPANTS" in reset
+    assert "worker_acks >= (uint32_t)N_WORKERS_PER_DEVICE && issuer_ack" in reset
     assert reset.index("offsetof(CoreProfile, reset_pause)") < reset.index(
         "offsetof(CoreProfile, reset_epoch)")
     issuer = scheduler[scheduler.index("__device__ void JobIssuer()"):]
