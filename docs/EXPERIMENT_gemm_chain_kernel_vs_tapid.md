@@ -347,3 +347,28 @@ frontier-acquisition path behind it, which is exactly where the earlier
 3. **The serialized scheduler term is now the top item**, ahead of the indirect
    call. It is what stops TAPID from tracking the hardware, and it is the only
    term in the ladder that gets *relatively* worse as the machine gets wider.
+
+## The serialization, named
+
+`gemmexp_profile` rebuilt at 126 workers, against the same probe at 80:
+
+| per job (µs) | 80 workers | 126 workers |
+|---|---|---|
+| body | 1332.1 | 1537.5 |
+| dequeue → dispatch | 10.4 | 11.8 |
+| retire | 33.3 | 50.3 |
+| **retire → next dequeue** | **263.1** | **608.7** |
+| mean concurrent CTAs in a body | 60.7 of 80 (76 %) | 79.9 of 126 (63 %) |
+
+The acquisition gap **2.3×** on a 1.58× wider pool, so the total time workers
+spend waiting to pick up their next job *rises* (13.5 → 19.8 ms per stage) even
+though each worker now handles fewer jobs (51.2 → 32.5). Worker occupancy falls
+from 76 % to 63 % for the same reason.
+
+That is the signature of a contended acquisition path, not of a busy one: the
+cost per job grows with the number of contenders. It is why `L4 − L2` is flat
+across the sweep, and it puts the ceiling on what more workers can buy.
+
+(The baseline's per-job body time is unchanged across the same sweep —
+28.28 ms/GEMM × 126 CTAs ÷ 4096 tiles = 870 µs at 126 workers against 868 µs at
+80 — so the body column above moving 1332 → 1538 is TAPID's, not the kernel's.)
