@@ -1039,6 +1039,11 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
             &next_epoch, sizeof(next_epoch), cudaMemcpyHostToDevice,
             core_profile_stream_));
         CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+        // Persist the published generation before waiting. If this attempt
+        // times out after only a subset acknowledges, a retry must publish a
+        // fresh epoch; reusing this one would strand workers that already
+        // recorded it in their CTA-local reset state.
+        core_profile_reset_epoch_ = next_epoch;
 
         uint32_t acks = 0u;
         constexpr uint32_t kResetPollLimit = 10000u;
@@ -1056,7 +1061,6 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
             throw std::runtime_error(
                 "core-profile reset requires a quiescent worker fleet");
         }
-        core_profile_reset_epoch_ = next_epoch;
     }
 
     auto fallback = h_core_profile_staging_ == nullptr
