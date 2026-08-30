@@ -55,7 +55,7 @@ using tapid::graph::WorkerCtx;
     } while (0)
 
 constexpr uint32_t kThreads = 256u;
-constexpr uint32_t kWorkerCtas = 88u;
+constexpr uint32_t kWorkerCtas = (uint32_t)N_WORKERS_PER_DEVICE;
 
 // Case counter so the run_gates.sh parser gets the "N passed, M failed" line it
 // looks for. An assert that fires aborts before the line is printed, which the
@@ -230,6 +230,31 @@ __global__ void AcquireJobsKernel(
             continue;
         }
         atomicAdd(&tile_hits[list * MAX_JOBS_PER_STAGE + tile], 1u);
+    }
+}
+
+// Give every live root enough work that one claim per worker cannot exhaust a
+// list.  This isolates frontier selection from exhaustion: if all rotations
+// still choose the lowest ready bit, every hit lands on list zero.
+__global__ void StretchRootListsKernel(
+    ScoreBoard* sb, uint32_t n_root_lists, uint32_t n_jobs)
+{
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    for (uint32_t list = 0u; list < n_root_lists; list++) {
+        sb->graph.lists[list].next_tile.store(0u, cuda::memory_order_relaxed);
+        sb->graph.lists[list].n_jobs_expected = n_jobs;
+    }
+}
+
+__global__ void AcquireOneByRotationKernel(
+    ScoreBoard* sb, const GraphProgram* graph, uint32_t* list_hits)
+{
+    if (threadIdx.x != 0u) return;
+    WorkerCtx w{};
+    uint32_t list = UINT32_MAX, tile = UINT32_MAX;
+    if (tapid::graph::AcquireJob(
+            sb, graph, blockIdx.x, w, &list, &tile)) {
+        atomicAdd(&list_hits[list], 1u);
     }
 }
 
@@ -1081,16 +1106,59 @@ void TestRetireJobExactlyOnce(
     CASE_OK("RetireJob exactly-once: completion / deps / successors / retire");
 }
 
-// 8. AcquireJob under the same 88-CTA pressure as PersistentCore: every root
+// 8. AcquireJob under the same CTA pressure as PersistentCore: every root
 // tile is claimed exactly once, every exhausted root leaves the frontier, the
 // completer consumes succ[0] work-first, and a context cannot cross boards.
 void TestAcquireJobExactlyOnceAndCtxSafety(
     ScoreBoard* d_sb, const PublishedGraph& g, const GraphProgramHost& host,
     DataBlock** d_slabs, GraphBatchStats* d_stats)
 {
-    const GraphBatchStats full = RunInitBatch(
+    GraphBatchStats full = RunInitBatch(
         d_sb, g, 0u, (uint32_t)N_ROWS_BUFFER, qwen27b::kHidden, 45,
         d_slabs, (uint32_t)M_MAX, d_stats);
+
+    // Eight full-batch row lists are ready at once. Worker rotation must spread
+    // the first claims across them so equal column tiles from different rows
+    // can share their weight line in L2. Stretching the lists prevents the old
+    // lowest-bit policy from passing merely by exhausting list zero.
+    {
+        const uint32_t root_lists =
+            ((uint32_t)N_ROWS_BUFFER + (uint32_t)ROW_DIM_PER_BLOCK - 1u) /
+            (uint32_t)ROW_DIM_PER_BLOCK;
+        assert(root_lists == qwen27b::kMaxRowGroups);
+        StretchRootListsKernel<<<1, 32>>>(
+            d_sb, root_lists, kWorkerCtas + 1u);
+        CUDA_OK(cudaDeviceSynchronize());
+
+        uint32_t* d_list_hits = nullptr;
+        CUDA_OK(cudaMalloc(&d_list_hits, full.n_lists * sizeof(uint32_t)));
+        CUDA_OK(cudaMemset(
+            d_list_hits, 0, full.n_lists * sizeof(uint32_t)));
+        AcquireOneByRotationKernel<<<kWorkerCtas, 32>>>(
+            d_sb, g.d_header, d_list_hits);
+        CUDA_OK(cudaDeviceSynchronize());
+
+        std::vector<uint32_t> list_hits(full.n_lists);
+        CUDA_OK(cudaMemcpy(
+            list_hits.data(), d_list_hits,
+            full.n_lists * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+        uint32_t claimed = 0u;
+        uint32_t min_hits = UINT32_MAX;
+        uint32_t max_hits = 0u;
+        for (uint32_t list = 0u; list < root_lists; list++) {
+            claimed += list_hits[list];
+            min_hits = list_hits[list] < min_hits ? list_hits[list] : min_hits;
+            max_hits = list_hits[list] > max_hits ? list_hits[list] : max_hits;
+        }
+        assert(claimed == kWorkerCtas);
+        assert(max_hits - min_hits <= 1u);
+        CUDA_OK(cudaFree(d_list_hits));
+
+        // Restore the real plan before the exactly-once pressure case below.
+        full = RunInitBatch(
+            d_sb, g, 0u, (uint32_t)N_ROWS_BUFFER, qwen27b::kHidden, 45,
+            d_slabs, (uint32_t)M_MAX, d_stats);
+    }
     const InstanceSnapshot before = ReadInstance(d_sb);
     const size_t n_hits =
         (size_t)qwen27b::kMaxListsPerNode * (size_t)MAX_JOBS_PER_STAGE;
@@ -1161,7 +1229,7 @@ void TestAcquireJobExactlyOnceAndCtxSafety(
     CUDA_OK(cudaFree(d_second));
     CUDA_OK(cudaFree(d_result));
 
-    CASE_OK("AcquireJob: 88-CTA exactly-once / frontier / work-first / ctx safety");
+    CASE_OK("AcquireJob: production-CTA exactly-once / frontier / work-first / ctx safety");
 }
 
 }  // namespace

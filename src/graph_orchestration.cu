@@ -380,18 +380,27 @@ __device__ bool DeriveJob(
 
 namespace {
 
-// Two-level scan from a worker-rotated word so 88 CTAs do not all probe the
-// same word first.
+// Two-level scan from a worker-rotated word and set-bit rank so CTAs spread
+// evenly across independent ready row lists instead of draining the lowest
+// list first.  Ranking only the bits that are currently ready avoids the heavy
+// bias produced by starting a positional scan past the last ready bit.
 __device__ inline uint32_t FrontierPop(GraphFrontier& f, uint32_t rotation)
 {
     const uint32_t summary = f.summary[0].load(cuda::memory_order_acquire);
     if (summary == 0u) return kInvalidTmplId;
+    const uint32_t word_rotation = rotation % kFrontierWords;
+    const uint32_t rank_rotation = rotation / kFrontierWords;
     for (uint32_t k = 0u; k < kFrontierWords; k++) {
-        const uint32_t word = (rotation + k) % kFrontierWords;
+        const uint32_t word = (word_rotation + k) % kFrontierWords;
         if ((summary & (1u << word)) == 0u) continue;
         const uint32_t bits = f.ready[word].load(cuda::memory_order_acquire);
         if (bits == 0u) continue;
-        return word * 32u + (uint32_t)__ffs((int)bits) - 1u;
+        uint32_t candidates = bits;
+        const uint32_t rank = rank_rotation % (uint32_t)__popc(bits);
+        for (uint32_t skipped = 0u; skipped < rank; skipped++) {
+            candidates &= candidates - 1u;
+        }
+        return word * 32u + (uint32_t)__ffs((int)candidates) - 1u;
     }
     return kInvalidTmplId;
 }
