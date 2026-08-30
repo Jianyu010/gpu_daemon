@@ -71,7 +71,7 @@ LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
 # hand that work back to make: measured 68s -> 11s at -j8 for one 15-file set.
 #
 # Each set gets its own object directory. Nothing links across directories.
-SETS := coord trace wheel full sopdev pyshim profilepy sopgate_profile
+SETS := coord trace wheel full sopdev pyshim profilepy sopgate_profile gemmexp
 SETFLAGS_coord := -DTAPID_TEST_COORD
 SETFLAGS_trace := -DTAPID_TEST_PIPELINE_TRACE
 SETFLAGS_wheel := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9
@@ -89,13 +89,32 @@ SETFLAGS_profilepy := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTA
 # profilepy because executables don't need -fPIC, and we want the production
 # N_TOKEN_BUFFER (so chain/residual cases use the real ring depth).
 SETFLAGS_sopgate_profile := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4
+# Chained-GEMM orchestration experiment (branch experiment_GEMM_kernel_vs_TAPID).
+# Deliberately PRODUCTION-shaped: no trace flag, no profile flag, no register cap
+# -- the only -D here reshape the CARRIER so a square 8192-row activation fits.
+#   TOKEN_COL_CAP 17408 -> 8192   square carrier; block is 8192*8192*4 = 256 MiB
+#   N_ROWS_BUFFER  1024 -> 8192   an 8K-row batch is the whole point
+#   MAX_JOBS_PER_STAGE 2048 -> 4096   64 row groups x 64 col groups = 4096 tiles
+#   kMaxStagesPerNode 7 -> 8      the 8-GEMM chain used for the slope fit
+#   kMaxEdgesPerNode 272 -> 32768 FullBarrier emits rows^2 edges per boundary:
+#                                 7 boundaries x 64 x 64 = 28672
+#   N_WORK_SLABS 3 -> 4           2 ping-pong interiors + headroom
+# TAPID_EXPERIMENT_GEMM_CHAIN relaxes ONE Qwen carrier precondition
+# (TOKEN_COL_CAP >= kIntermediate), which no stage in this binary can violate.
+SETFLAGS_gemmexp := -DTAPID_EXPERIMENT_GEMM_CHAIN \
+                    -DTAPID_TEST_TOKEN_COL_CAP=8192 \
+                    -DTAPID_TEST_ROWS_BUFFER=8192 \
+                    -DTAPID_TEST_MAX_JOBS_PER_STAGE=4096 \
+                    -DTAPID_TEST_MAX_STAGES_PER_NODE=8 \
+                    -DTAPID_TEST_MAX_EDGES_PER_NODE=32768 \
+                    -DTAPID_TEST_WORK_SLABS=4
 SETFLAGS_none  :=
 # The flagless set is build/ itself, already built for the production targets --
 # runtime_api and qwen27b_kernel_test link those objects instead of recompiling them.
 
 # vpath lets one pattern rule per set cover every source directory. Basenames are
 # unique across these directories; a collision would silently build the wrong file.
-vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid tests tests/phase5a_step6p5_kernels tests/qwen27b_ops tests/qwen27b_sops
+vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid tests tests/phase5a_step6p5_kernels tests/qwen27b_ops tests/qwen27b_sops tests/gemm_chain
 vpath %.cpp $(SRC_DIR)
 
 # setobj: source list -> object paths inside a set's directory.
@@ -226,6 +245,14 @@ QWEN27B_KERNEL_TEST_TARGET := $(BUILD_DIR)/qwen27b_kernel_test
 QWEN27B_SOP_SRCS := $(wildcard tests/qwen27b_sops/*.cu)
 SOP_GATE_TEST_TARGET := $(BUILD_DIR)/sop_gate_test
 
+# Chained-GEMM orchestration experiment. Same library set as sop_gate_test (no
+# production builtins, so the only registered SOPs are this experiment's) plus
+# the three TUs under tests/gemm_chain/.
+GEMM_CHAIN_SRCS := tests/gemm_chain/gemm_chain_bench.cu \
+                   tests/gemm_chain/gemm_chain_sop.cu \
+                   tests/gemm_chain/gemm_chain_workerop.cu
+GEMM_CHAIN_BENCH_TARGET := $(BUILD_DIR)/gemm_chain_bench
+
 # Python pipeline scaffold shared library (./scripts/pdev.sh). Declared HERE, not
 # beside its link rule below: make expands a prerequisite when it parses the rule,
 # so the `tapid-pyshim:` phony a few lines down would take an empty prerequisite
@@ -237,7 +264,7 @@ CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
 GRAPH_BUILDER_TEST_TARGET := $(BUILD_DIR)/graph_builder_test
 GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test gemm-chain-bench tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -266,6 +293,7 @@ phase5a-step6p5-test: $(STEP6P5_TEST_TARGET)
 phase5b-step1-model-format-test: $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET)
 qwen27b-kernel-test: $(QWEN27B_KERNEL_TEST_TARGET)
 sop-gate-test: $(SOP_GATE_TEST_TARGET)
+gemm-chain-bench: $(GEMM_CHAIN_BENCH_TARGET)
 sop-gate-profile-test: $(SOP_GATE_PROFILE_TEST_TARGET)
 tapid-pyshim: $(PYSHIM_TARGET)
 tapid-profile-pyshim: $(PROFILE_PYSHIM_TARGET)
@@ -330,6 +358,9 @@ $(eval $(call LINK_SET,trace,$(SOP_TEST_TARGET),\
 # is what lets a case row reuse an existing gate — plus every developer SOP TU.
 $(eval $(call LINK_SET,sopdev,$(SOP_GATE_TEST_TARGET),\
     $(call setobj,sopdev,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS))))
+
+$(eval $(call LINK_SET,gemmexp,$(GEMM_CHAIN_BENCH_TARGET),\
+    $(call setobj,gemmexp,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) $(GEMM_CHAIN_SRCS))))
 
 # Python pipeline scaffold (./scripts/pdev.sh). Shared library over the flat C ABI
 # in src/tapid/pyshim.cu; python drives it with ctypes and owns the weights.

@@ -83,11 +83,16 @@ __host__ __device__ inline bool IsFullAttentionLayer(uint32_t layer_idx) {
 // the interns — whole-system blast radius).
 // ---------------------------------------------------------------------
 
+// The chained-GEMM experiment (branch experiment_GEMM_kernel_vs_TAPID) runs a
+// square 8192-wide carrier and never instantiates a Qwen MLP stage, so this
+// precondition does not apply to it. Every other build still enforces it.
+#ifndef TAPID_EXPERIMENT_GEMM_CHAIN
 static_assert(TOKEN_COL_CAP >= qwen27b::kIntermediate,
               "TOKEN_COL_CAP must be >= 17408: the dense MLP intermediate "
               "activation [rows, 17408] must fit one DataBlock row stride. "
               "Raise TOKEN_COL_CAP in config.cuh and lower N_ROWS_BUFFER in "
               "the same change or every block becomes 544 MiB.");
+#endif
 
 static_assert((uint64_t)N_ROWS_BUFFER * (uint64_t)TOKEN_COL_CAP * sizeof(float)
                   <= (256ull << 20),

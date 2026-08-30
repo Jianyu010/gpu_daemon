@@ -23,10 +23,22 @@ static_assert(N_ROWS_BUFFER % ROW_DIM_PER_BLOCK == 0u,
               "Qwen graph row groups require an integral carrier partition");
 inline constexpr uint32_t kMaxRowGroups =
     (uint32_t)(N_ROWS_BUFFER / ROW_DIM_PER_BLOCK);               // 8
+// Experiment knobs (branch experiment_GEMM_kernel_vs_TAPID). A chained-GEMM
+// node is deeper than GDN (up to 8 stages) and its FullBarrier boundaries emit
+// completion_rows^2 edges apiece, which the GDN envelope was never sized for.
+// Guarded so every production/gate build keeps the stock GDN numbers.
+#ifdef TAPID_TEST_MAX_STAGES_PER_NODE
+inline constexpr uint32_t kMaxStagesPerNode = TAPID_TEST_MAX_STAGES_PER_NODE;
+#else
 inline constexpr uint32_t kMaxStagesPerNode = 7u;               // GDN
+#endif
 inline constexpr uint32_t kMaxListsPerNode =
     kMaxStagesPerNode * kMaxRowGroups;                           // 56
+#ifdef TAPID_TEST_MAX_EDGES_PER_NODE
+inline constexpr uint32_t kMaxEdgesPerNode = TAPID_TEST_MAX_EDGES_PER_NODE;
+#else
 inline constexpr uint32_t kMaxEdgesPerNode = 272u;              // GDN
+#endif
 
 }  // namespace qwen27b
 

@@ -1,0 +1,555 @@
+// ====================================================================
+// gemm_chain_bench — a fully controlled orchestration experiment.
+//
+//   Y = D * (C * (B * (A * X)))   -- four square FP32 GEMMs, chained, with a
+//                                    FULL barrier between them.
+//
+// Four rungs run the SAME arithmetic (include/kernels/gemm_chain_tile.cuh) over
+// the SAME 128x128 tile decomposition. Only the orchestration differs:
+//
+//   L1  launch  one kernel per GEMM, natural grid (M/128 x N/128 CTAs),
+//               cudaDeviceSynchronize between them.        <- the reference
+//   L2  persist one kernel per GEMM, but only N_WORKERS_PER_DEVICE CTAs with a
+//               grid-stride tile loop, sync between them.
+//               L2 - L1 = the cost of TAPID's persistent CTA shape alone.
+//   L3  fused   ONE launch, same CTA count, a cooperative-groups grid barrier
+//               between GEMMs.
+//               L3 - L2 = the cost of replacing kernel-boundary sync with an
+//               in-kernel device barrier.
+//   L4  tapid   the real runtime: one graph node, n FullBarrier stages, the
+//               persistent megakernel, JobIssuer, the dependency graph.
+//               L4 - L3 = TAPID's scheduler, and nothing else.
+//
+// Every rung is measured at 1, 2, 4 and 8 chained GEMMs, so a linear fit
+// separates fixed per-batch cost (intercept) from per-GEMM cost (slope). That
+// matters most for L4, whose wall clock also carries a 256 MiB H2D and a
+// 256 MiB D2H that the other rungs do not pay.
+// ====================================================================
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <utility>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <cooperative_groups.h>
+#include <cuda_runtime.h>
+
+#include "config.cuh"
+#include "buffer_types.cuh"
+#include "host_scheduler.cuh"
+#include "kernels/gemm_chain_tile.cuh"
+#include "tapid/pipeline.cuh"
+#include "tapid/registry.cuh"
+#include "tapid/weights.cuh"
+
+#include "gemm_chain_ids.cuh"
+
+namespace cg = cooperative_groups;
+
+#define CU_OK(call)                                                            \
+    do {                                                                       \
+        const cudaError_t _e = (call);                                         \
+        if (_e != cudaSuccess) {                                               \
+            std::printf("[cuda] %s:%d %s -> %s\n", __FILE__, __LINE__, #call,  \
+                        cudaGetErrorString(_e));                               \
+            std::exit(1);                                                      \
+        }                                                                      \
+    } while (0)
+
+namespace {
+
+constexpr uint32_t kTileRows = gemm_chain::kBM;
+constexpr uint32_t kTileCols = gemm_chain::kBN;
+constexpr uint32_t kPersistCtas = (uint32_t)N_WORKERS_PER_DEVICE;
+
+__device__ __forceinline__ gemm_chain::TileArgs MakeTile(
+    const float* X, const float* W, float* Y, uint32_t M, uint32_t N,
+    uint32_t K, uint32_t row_tile, uint32_t col_tile)
+{
+    gemm_chain::TileArgs a{};
+    a.X = X; a.W = W; a.Y = Y;
+    a.ldx = K; a.ldw = N; a.ldy = N;
+    a.K = K;
+    a.row_beg = row_tile * kTileRows;
+    a.row_end = min(a.row_beg + kTileRows, M);
+    a.col_beg = col_tile * kTileCols;
+    a.col_end = min(a.col_beg + kTileCols, N);
+    return a;
+}
+
+// ---- L1: natural grid, one CTA per output tile ---------------------------
+__global__ __launch_bounds__(gemm_chain::kThreads)
+void GemmNaturalKernel(const float* X, const float* W, float* Y,
+                       uint32_t M, uint32_t N, uint32_t K)
+{
+    extern __shared__ float smem[];
+    const uint32_t tid = threadIdx.y * blockDim.x + threadIdx.x;
+    const gemm_chain::TileArgs a =
+        MakeTile(X, W, Y, M, N, K, blockIdx.y, blockIdx.x);
+    gemm_chain::Tile(a, smem, tid);
+}
+
+// ---- L2: persistent-shaped grid, grid-stride over tiles ------------------
+__global__ __launch_bounds__(gemm_chain::kThreads)
+void GemmPersistKernel(const float* X, const float* W, float* Y,
+                       uint32_t M, uint32_t N, uint32_t K,
+                       uint32_t row_tiles, uint32_t col_tiles)
+{
+    extern __shared__ float smem[];
+    const uint32_t tid = threadIdx.y * blockDim.x + threadIdx.x;
+    const uint32_t total = row_tiles * col_tiles;
+    for (uint32_t t = blockIdx.x; t < total; t += gridDim.x) {
+        const gemm_chain::TileArgs a =
+            MakeTile(X, W, Y, M, N, K, t / col_tiles, t % col_tiles);
+        gemm_chain::Tile(a, smem, tid);
+    }
+}
+
+// ---- L3: one launch, grid barrier between GEMMs --------------------------
+// Buffers: stage 0 reads X, stage s>0 reads scratch[(s-1)&1]; stage s writes
+// scratch[s&1]. Identical chain to every other rung.
+__global__ __launch_bounds__(gemm_chain::kThreads)
+void GemmChainFusedKernel(const float* X, const float* const* W, float* s0,
+                          float* s1, uint32_t M, uint32_t N, uint32_t K,
+                          uint32_t n_stages, uint32_t row_tiles,
+                          uint32_t col_tiles)
+{
+    extern __shared__ float smem[];
+    const uint32_t tid = threadIdx.y * blockDim.x + threadIdx.x;
+    const uint32_t total = row_tiles * col_tiles;
+    cg::grid_group grid = cg::this_grid();
+
+    for (uint32_t s = 0u; s < n_stages; s++) {
+        const float* in = (s == 0u) ? X : (((s - 1u) & 1u) ? s1 : s0);
+        float* out = (s & 1u) ? s1 : s0;
+        for (uint32_t t = blockIdx.x; t < total; t += gridDim.x) {
+            const gemm_chain::TileArgs a =
+                MakeTile(in, W[s & 3u], out, M, N, K, t / col_tiles,
+                         t % col_tiles);
+            gemm_chain::Tile(a, smem, tid);
+        }
+        grid.sync();
+    }
+}
+
+// ---- host helpers --------------------------------------------------------
+
+double NowMs()
+{
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Deterministic, reproducible, and scaled so a chain of GEMMs neither
+// overflows nor decays: entries are ~U(-1,1) / sqrt(K).
+void FillDeterministic(std::vector<float>& v, uint64_t seed, float scale)
+{
+    uint64_t s = seed * 6364136223846793005ull + 1442695040888963407ull;
+    for (size_t i = 0; i < v.size(); i++) {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        const uint32_t bits = (uint32_t)(s >> 33);
+        v[i] = ((float)(bits & 0xFFFFu) / 32768.0f - 1.0f) * scale;
+    }
+}
+
+struct Diff {
+    double rel_rms;
+    double max_abs;
+    uint64_t exact;
+    uint64_t total;
+};
+
+Diff Compare(const std::vector<float>& got, const std::vector<float>& want)
+{
+    Diff d{0.0, 0.0, 0u, (uint64_t)want.size()};
+    double num = 0.0, den = 0.0;
+    for (size_t i = 0; i < want.size(); i++) {
+        const double e = (double)got[i] - (double)want[i];
+        num += e * e;
+        den += (double)want[i] * (double)want[i];
+        d.max_abs = std::max(d.max_abs, std::fabs(e));
+        if (got[i] == want[i]) d.exact++;
+    }
+    d.rel_rms = den > 0.0 ? std::sqrt(num / den) : std::sqrt(num);
+    return d;
+}
+
+// Median of a small sample; the reported statistic for every rung.
+double Median(std::vector<double> v)
+{
+    if (v.empty()) return 0.0;
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 2];
+}
+
+struct Row {
+    const char* rung;
+    uint32_t stages;
+    double ms;
+    double tflops;
+};
+
+std::vector<Row> g_rows;
+
+void Record(const char* rung, uint32_t stages, double ms, uint32_t M,
+            uint32_t N, uint32_t K)
+{
+    const double flop = 2.0 * (double)M * N * K * stages;
+    g_rows.push_back(Row{rung, stages, ms, flop / (ms * 1e-3) / 1e12});
+}
+
+// Least-squares fit ms = a + b * stages over the recorded rows of one rung.
+void FitLine(const char* rung, double* intercept, double* slope)
+{
+    double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const Row& r : g_rows) {
+        if (std::strcmp(r.rung, rung) != 0) continue;
+        const double x = (double)r.stages;
+        n += 1; sx += x; sy += r.ms; sxx += x * x; sxy += x * r.ms;
+    }
+    const double det = n * sxx - sx * sx;
+    if (n < 2 || det == 0.0) { *intercept = 0.0; *slope = 0.0; return; }
+    *slope = (n * sxy - sx * sy) / det;
+    *intercept = (sy - *slope * sx) / n;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------
+// TAPID rung
+// ---------------------------------------------------------------------
+
+namespace {
+
+SetProgramPayload BuildOneStepProgram(BlockClass kind)
+{
+    Step step{};
+    step.node_kind = kind;
+    step.layer_idx = 0u;
+    step.next_pc   = 0u;
+    step.flags     = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    tapid::PipelineBuilder bld;
+    bld.set_entry_pc(0).add_flat_tail(&step, 1u);
+    return bld.build();
+}
+
+struct TapidWeights {
+    std::vector<std::vector<float>> values;
+    std::vector<tapid::HostWeightBinding> tensors;
+};
+
+std::shared_ptr<TapidWeights> MakeTapidWeights(
+    const std::vector<std::vector<float>>& host_w)
+{
+    auto b = std::make_shared<TapidWeights>();
+    b->values = host_w;
+    b->tensors.resize(4u);
+    for (uint32_t i = 0u; i < 4u; i++) {
+        tapid::HostWeightBinding& t = b->tensors[i];
+        t.data = b->values[i].data();
+        t.binding.ref.layer_idx = 0u;
+        t.binding.ref.role = gemm_chain::kRoles[i];
+        t.binding.ref.expert_id = WEIGHT_EXPERT_NONE;
+        TensorDesc& td = t.binding.desc;
+        td.dtype = DType::F32;
+        td.shape.rank = 2u;
+        td.shape.dim[0] = gemm_chain::kK;
+        td.shape.dim[1] = gemm_chain::kN;
+        td.stride.dim[0] = gemm_chain::kN;
+        td.stride.dim[1] = 1u;
+        td.nbytes = (uint64_t)b->values[i].size() * sizeof(float);
+    }
+    return b;
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    int gpu = 0;
+    uint32_t M = 8192u;
+    uint32_t reps = 3u;
+    std::vector<uint32_t> stage_counts{1u, 2u, 4u, 8u};
+    bool run_tapid = true;
+    bool run_baseline = true;
+
+    for (int a = 1; a < argc; a++) {
+        const std::string arg = argv[a];
+        if (arg == "--gpu" && a + 1 < argc) { gpu = std::atoi(argv[++a]); continue; }
+        if (arg == "--rows" && a + 1 < argc) { M = (uint32_t)std::atoi(argv[++a]); continue; }
+        if (arg == "--reps" && a + 1 < argc) { reps = (uint32_t)std::atoi(argv[++a]); continue; }
+        if (arg == "--stages" && a + 1 < argc) {
+            stage_counts.clear();
+            char* s = argv[++a];
+            for (char* tok = std::strtok(s, ","); tok; tok = std::strtok(nullptr, ","))
+                stage_counts.push_back((uint32_t)std::atoi(tok));
+            continue;
+        }
+        if (arg == "--no-tapid") { run_tapid = false; continue; }
+        if (arg == "--no-baseline") { run_baseline = false; continue; }
+        std::printf("usage: gemm_chain_bench [--gpu N] [--rows M] [--reps R] "
+                    "[--stages 1,2,4,8] [--no-tapid] [--no-baseline]\n");
+        return 2;
+    }
+
+    const uint32_t N = gemm_chain::kN;
+    const uint32_t K = gemm_chain::kK;
+    if (M > (uint32_t)N_ROWS_BUFFER || N > (uint32_t)TOKEN_COL_CAP) {
+        std::printf("rows %u / cols %u exceed the carrier (N_ROWS_BUFFER=%u, "
+                    "TOKEN_COL_CAP=%u)\n", M, N, (uint32_t)N_ROWS_BUFFER,
+                    (uint32_t)TOKEN_COL_CAP);
+        return 2;
+    }
+
+    CU_OK(cudaSetDevice(gpu));
+    cudaDeviceProp prop{};
+    CU_OK(cudaGetDeviceProperties(&prop, gpu));
+    std::printf("=== gemm_chain_bench ===\n");
+    std::printf("device      : %s, %d SMs, sm_%d%d\n", prop.name,
+                prop.multiProcessorCount, prop.major, prop.minor);
+    std::printf("problem     : M=%u N=%u K=%u fp32, chained %s GEMMs\n", M, N, K,
+                [&] { std::string s; for (uint32_t c : stage_counts) s += std::to_string(c) + " "; return s; }().c_str());
+    std::printf("tile        : %ux%u per CTA, %u threads, BK=%u, smem=%u B\n",
+                kTileRows, kTileCols, gemm_chain::kThreads, gemm_chain::kBK,
+                gemm_chain::kSmemBytes);
+    std::printf("persist CTAs: %u (N_WORKERS_PER_DEVICE)\n", kPersistCtas);
+
+    const uint32_t row_tiles = (M + kTileRows - 1u) / kTileRows;
+    const uint32_t col_tiles = (N + kTileCols - 1u) / kTileCols;
+    const size_t act_elems = (size_t)M * N;
+    const size_t w_elems   = (size_t)K * N;
+
+    // ---- host data -------------------------------------------------------
+    const float scale = 1.0f / std::sqrt((float)K);
+    std::vector<float> hX(act_elems);
+    FillDeterministic(hX, 1u, scale * 8.0f);
+    std::vector<std::vector<float>> hW(4, std::vector<float>(w_elems));
+    for (uint32_t i = 0u; i < 4u; i++) FillDeterministic(hW[i], 100u + i, scale);
+
+    // ---- device data -----------------------------------------------------
+    float *dX = nullptr, *dS0 = nullptr, *dS1 = nullptr;
+    float* dW[4] = {nullptr, nullptr, nullptr, nullptr};
+    CU_OK(cudaMalloc(&dX, act_elems * sizeof(float)));
+    CU_OK(cudaMalloc(&dS0, act_elems * sizeof(float)));
+    CU_OK(cudaMalloc(&dS1, act_elems * sizeof(float)));
+    for (uint32_t i = 0u; i < 4u; i++) {
+        CU_OK(cudaMalloc(&dW[i], w_elems * sizeof(float)));
+        CU_OK(cudaMemcpy(dW[i], hW[i].data(), w_elems * sizeof(float),
+                         cudaMemcpyHostToDevice));
+    }
+    CU_OK(cudaMemcpy(dX, hX.data(), act_elems * sizeof(float),
+                     cudaMemcpyHostToDevice));
+    float** dWtab = nullptr;
+    CU_OK(cudaMalloc(&dWtab, 4 * sizeof(float*)));
+    CU_OK(cudaMemcpy(dWtab, dW, 4 * sizeof(float*), cudaMemcpyHostToDevice));
+
+    // Same 16x16 block shape the TAPID persistent worker runs, so the tile
+    // body sees an identical ThreadLayout on both sides of the comparison.
+    const dim3 block((unsigned)WORKER_BLOCK_X, (unsigned)WORKER_BLOCK_Y);
+    const uint32_t smem = gemm_chain::kSmemBytes;
+
+    std::vector<float> ref(act_elems);
+    std::vector<float> got(act_elems);
+
+    auto chain_buffers = [&](uint32_t s) {
+        const float* in = (s == 0u) ? dX : (((s - 1u) & 1u) ? dS1 : dS0);
+        float* out = (s & 1u) ? dS1 : dS0;
+        return std::make_pair(in, out);
+    };
+
+    // ---- L1 / L2 / L3 ----------------------------------------------------
+    if (run_baseline) {
+        for (uint32_t stages : stage_counts) {
+            // L1 — natural grid, one sync per GEMM.
+            auto l1 = [&]() {
+                for (uint32_t s = 0u; s < stages; s++) {
+                    auto io = chain_buffers(s);
+                    GemmNaturalKernel<<<dim3(col_tiles, row_tiles), block, smem>>>(
+                        io.first, dW[s & 3u], io.second, M, N, K);
+                    CU_OK(cudaDeviceSynchronize());
+                }
+            };
+            l1();
+            CU_OK(cudaGetLastError());
+            std::vector<double> t;
+            for (uint32_t r = 0u; r < reps; r++) {
+                const double t0 = NowMs();
+                l1();
+                t.push_back(NowMs() - t0);
+            }
+            Record("L1 launch", stages, Median(t), M, N, K);
+            if (stages == 4u) {
+                CU_OK(cudaMemcpy(ref.data(), chain_buffers(stages - 1u).second,
+                                 act_elems * sizeof(float), cudaMemcpyDeviceToHost));
+            }
+
+            // L2 — persistent-shaped grid, one sync per GEMM.
+            auto l2 = [&]() {
+                for (uint32_t s = 0u; s < stages; s++) {
+                    auto io = chain_buffers(s);
+                    GemmPersistKernel<<<kPersistCtas, block, smem>>>(
+                        io.first, dW[s & 3u], io.second, M, N, K, row_tiles,
+                        col_tiles);
+                    CU_OK(cudaDeviceSynchronize());
+                }
+            };
+            l2();
+            CU_OK(cudaGetLastError());
+            t.clear();
+            for (uint32_t r = 0u; r < reps; r++) {
+                const double t0 = NowMs();
+                l2();
+                t.push_back(NowMs() - t0);
+            }
+            Record("L2 persist", stages, Median(t), M, N, K);
+            if (stages == 4u) {
+                CU_OK(cudaMemcpy(got.data(), chain_buffers(stages - 1u).second,
+                                 act_elems * sizeof(float), cudaMemcpyDeviceToHost));
+                const Diff d = Compare(got, ref);
+                std::printf("check L2 vs L1 : rel_rms=%.3e max|e|=%.3e exact=%llu/%llu\n",
+                            d.rel_rms, d.max_abs,
+                            (unsigned long long)d.exact, (unsigned long long)d.total);
+            }
+
+            // L3 — one launch, grid barrier between GEMMs.
+            void* args[] = {(void*)&dX, (void*)&dWtab, (void*)&dS0, (void*)&dS1,
+                            (void*)&M, (void*)&N, (void*)&K, (void*)&stages,
+                            (void*)&row_tiles, (void*)&col_tiles};
+            int max_blocks = 0;
+            CU_OK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &max_blocks, (const void*)GemmChainFusedKernel,
+                (int)gemm_chain::kThreads, smem));
+            const uint32_t coop_cap =
+                (uint32_t)max_blocks * (uint32_t)prop.multiProcessorCount;
+            if (coop_cap < kPersistCtas) {
+                std::printf("L3 skipped: only %u co-resident CTAs, need %u\n",
+                            coop_cap, kPersistCtas);
+            } else {
+                auto l3 = [&]() {
+                    CU_OK(cudaLaunchCooperativeKernel(
+                        (const void*)GemmChainFusedKernel, dim3(kPersistCtas),
+                        block, args, smem, 0));
+                    CU_OK(cudaDeviceSynchronize());
+                };
+                l3();
+                CU_OK(cudaGetLastError());
+                t.clear();
+                for (uint32_t r = 0u; r < reps; r++) {
+                    const double t0 = NowMs();
+                    l3();
+                    t.push_back(NowMs() - t0);
+                }
+                Record("L3 fused", stages, Median(t), M, N, K);
+                if (stages == 4u) {
+                    CU_OK(cudaMemcpy(got.data(),
+                                     ((stages - 1u) & 1u) ? dS1 : dS0,
+                                     act_elems * sizeof(float),
+                                     cudaMemcpyDeviceToHost));
+                    const Diff d = Compare(got, ref);
+                    std::printf("check L3 vs L1 : rel_rms=%.3e max|e|=%.3e exact=%llu/%llu\n",
+                                d.rel_rms, d.max_abs,
+                                (unsigned long long)d.exact,
+                                (unsigned long long)d.total);
+                }
+            }
+        }
+
+        // Pure copy cost, so the TAPID wall clock can be read net of it.
+        {
+            std::vector<double> t;
+            for (uint32_t r = 0u; r < reps + 1u; r++) {
+                const double t0 = NowMs();
+                CU_OK(cudaMemcpy(dS0, hX.data(), act_elems * sizeof(float),
+                                 cudaMemcpyHostToDevice));
+                CU_OK(cudaMemcpy(got.data(), dS0, act_elems * sizeof(float),
+                                 cudaMemcpyDeviceToHost));
+                if (r > 0u) t.push_back(NowMs() - t0);
+            }
+            std::printf("pageable H2D+D2H of one %ux%u activation: %.2f ms\n",
+                        M, N, Median(t));
+        }
+    }
+
+    // ---- L4: TAPID -------------------------------------------------------
+    if (run_tapid) {
+        static HostScheduler scheduler;
+        const int gpu_ids[1] = {gpu};
+        if (!scheduler.Initialize(gpu_ids, 1u, /*synthetic_experts=*/false)) {
+            std::printf("[FAIL] HostScheduler::Initialize\n");
+            return 1;
+        }
+        scheduler.LaunchAll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+        auto bundle = MakeTapidWeights(hW);
+        const tapid::HostWeightPoolDesc desc{bundle->tensors.data(),
+                                             (uint32_t)bundle->tensors.size(), 1ull};
+        std::string err;
+        if (!scheduler.BindDenseWeightsFromHost(0, desc,
+                                                std::chrono::milliseconds(120000),
+                                                &err)) {
+            std::printf("[FAIL] BindDenseWeightsFromHost: %s\n", err.c_str());
+            return 1;
+        }
+
+        uint64_t req = 1u;
+        for (uint32_t stages : stage_counts) {
+            const HostCommandResult r = scheduler.set_program(
+                BuildOneStepProgram(gemm_chain::NodeForStages(stages)),
+                std::chrono::milliseconds(30000));
+            if (r != HostCommandResult::Ok) {
+                std::printf("[FAIL] set_program rejected the %u-stage chain "
+                            "(result %u)\n", stages, (uint32_t)r);
+                return 1;
+            }
+            std::vector<double> t;
+            for (uint32_t rep = 0u; rep < reps + 1u; rep++) {
+                const double t0 = NowMs();
+                scheduler.SubmitToken(req, hX.data(), act_elems, M, N, 1u);
+                TensorResult out =
+                    scheduler.FetchResult(req, std::chrono::milliseconds(600000));
+                const double dt = NowMs() - t0;
+                req++;
+                if (out.size() != act_elems) {
+                    std::printf("[FAIL] %u-stage chain returned %zu elements\n",
+                                stages, out.size());
+                    return 1;
+                }
+                if (rep > 0u) t.push_back(dt);
+                if (rep == 0u && stages == 4u) {
+                    std::vector<float> tap(out.data(), out.data() + out.size());
+                    const Diff d = Compare(tap, ref);
+                    std::printf("check L4 vs L1 : rel_rms=%.3e max|e|=%.3e exact=%llu/%llu\n",
+                                d.rel_rms, d.max_abs,
+                                (unsigned long long)d.exact,
+                                (unsigned long long)d.total);
+                }
+            }
+            Record("L4 tapid", stages, Median(t), M, N, K);
+        }
+        scheduler.Shutdown();
+    }
+
+    // ---- report ----------------------------------------------------------
+    std::printf("\n%-11s %7s %12s %10s\n", "rung", "stages", "median ms", "TFLOP/s");
+    for (const Row& r : g_rows) {
+        std::printf("%-11s %7u %12.3f %10.2f\n", r.rung, r.stages, r.ms, r.tflops);
+    }
+    std::printf("\nlinear fit  ms = intercept + slope * n_gemms\n");
+    std::printf("%-11s %14s %14s\n", "rung", "intercept ms", "per-GEMM ms");
+    for (const char* rung : {"L1 launch", "L2 persist", "L3 fused", "L4 tapid"}) {
+        double a = 0.0, b = 0.0;
+        FitLine(rung, &a, &b);
+        if (a == 0.0 && b == 0.0) continue;
+        std::printf("%-11s %14.3f %14.3f\n", rung, a, b);
+    }
+    return 0;
+}

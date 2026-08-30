@@ -69,7 +69,15 @@ static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // Qwen3.6-27B is dense with a 17408-wide MLP intermediate, so an activation row did
 // not fit a block at all (models/qwen27b_contract.cuh tripped a static_assert on it).
 // Now it is stated independently, and the row budget below pays for the extra width.
+// Experiment knob (branch experiment_GEMM_kernel_vs_TAPID): the chained-GEMM
+// probe carries a square 8192-wide activation and needs the ROW budget instead
+// of the Qwen intermediate width. Guarded exactly like TAPID_TEST_WORK_SLABS so
+// production and every existing gate keep the stock value.
+#ifdef TAPID_TEST_TOKEN_COL_CAP
+static const size_t TOKEN_COL_CAP     = TAPID_TEST_TOKEN_COL_CAP;
+#else
 static const size_t TOKEN_COL_CAP     = 17408;   // >= qwen27b::kIntermediate
+#endif
 // Rows per buffer. Lowered from 8192 in the same change that widened TOKEN_COL_CAP:
 // a block is rows x cols x 4B, and 8192 x 17408 x 4 would be 544 MiB per block --
 // ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
@@ -83,7 +91,11 @@ static const size_t TOKEN_COL_CAP     = 17408;   // >= qwen27b::kIntermediate
 // 128 -> 16. If a workload needs deeper batches, 3840 also satisfies the contract
 // (255 MiB per block, pool footprint unchanged from today) -- that is the only knob
 // here, and it is rows, not width.
+#ifdef TAPID_TEST_ROWS_BUFFER
+static const size_t N_ROWS_BUFFER     = TAPID_TEST_ROWS_BUFFER;
+#else
 static const size_t N_ROWS_BUFFER     = 1024;
+#endif
 // Both dimensions now come from the same two constants the substrate decodes with --
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
 // (data_substrate.cuh static_asserts the equality this restores).
@@ -168,7 +180,11 @@ static const size_t MAX_JOB_WEIGHTS = 3;
 static const size_t MAX_TILE_STRATEGY = 256;
 // Scoreboard storage caps are independent ABI capacities. Active completion
 // groups come from each strategy's StageTilePlan and are validated before use.
+#ifdef TAPID_TEST_MAX_JOBS_PER_STAGE
+static const size_t MAX_JOBS_PER_STAGE = TAPID_TEST_MAX_JOBS_PER_STAGE;
+#else
 static const size_t MAX_JOBS_PER_STAGE = 2048;
+#endif
 static const size_t MAX_COMPLETION_ROW_GROUPS = 64;
 static const size_t MAX_COMPLETION_COL_GROUPS = 256;
 
