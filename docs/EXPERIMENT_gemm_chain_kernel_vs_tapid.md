@@ -1,0 +1,255 @@
+# Chained-GEMM: kernel launches vs TAPID
+
+Branch `experiment_GEMM_kernel_vs_TAPID`. Node `gpu_node`, one GPU, `ARCH=sm_90`.
+
+    Y = D · (C · (B · (A · X)))     four square FP32 8192³ GEMMs
+                                    FULL barrier between every pair
+
+The question was where TAPID loses to four plain kernel launches. The answer is
+that it loses in four separable places, and **not** in the one the architecture
+exists to fix.
+
+---
+
+## 1. What makes this controlled
+
+Every rung calls the *same* `__device__` function — `include/kernels/gemm_chain_tile.cuh`
+— over the *same* 128×128 tile decomposition. The TAPID WorkerOP
+(`tests/gemm_chain/gemm_chain_workerop.cu`) is a 15-line adapter that unpacks
+`TileCtx` and calls it. Nothing about the arithmetic differs between rungs.
+
+The tile is a textbook register-blocked SGEMM: 128×128 per CTA, 256 threads laid
+out 16×16 (matching `WORKER_BLOCK_X/Y`), 8×8 accumulators per thread read as two
+`float4` halves, `BK=8` double-buffered through registers, 16 KiB of shared
+memory. It reaches **42.6 TFLOP/s** on this part, which is where a good
+hand-written FP32 SGEMM should land.
+
+Every rung's output is **bit-identical** to the reference — `exact =
+67108864/67108864` elements, `rel_rms = 0`, including TAPID's. There is no
+accuracy/speed trade hiding anywhere in this comparison.
+
+## 2. The rungs
+
+| rung | what it is |
+|---|---|
+| **L1 launch** | one kernel per GEMM, natural grid (64×64 = 4096 CTAs), `cudaDeviceSynchronize` between. The reference. |
+| **L2 persist** | one kernel per GEMM, but only `N_WORKERS_PER_DEVICE` = 80 CTAs with a grid-stride tile loop. Isolates TAPID's CTA count. |
+| **L2d daemon** | L2 plus 6 CTAs that poll device memory for the life of the work, like TAPID's `N_DAEMON_BLOCKS`. |
+| **L2i indirect** | L2, but the tile is reached through a `__device__` function pointer, like `g_worker_fn_table[]`. |
+| **L2x both** | indirect **and** daemons: every structural difference from TAPID's launch except the scheduler. |
+| **L3 fused** | ONE cooperative launch, 80 CTAs, `grid.sync()` between GEMMs. Prices the kernel boundary TAPID exists to remove. |
+| **L4 tapid** | the real runtime: one graph node, *n* FullBarrier stages, `omni_entry`, JobIssuer, the dependency graph. |
+
+Each rung is measured at 1, 2, 4 and 8 chained GEMMs, so a least-squares fit
+separates fixed per-batch cost (intercept) from per-GEMM cost (slope). The fits
+are essentially perfect — every baseline intercept is under 0.1 ms.
+
+## 3. Headline
+
+Four chained 8192³ FP32 GEMMs, median of 5:
+
+| | ms | TFLOP/s | vs L1 |
+|---|---|---|---|
+| L1, four launches + sync | **103.2** | 42.6 | 1.00× |
+| L4, TAPID graph | **634.4** | 6.9 | **6.15×** |
+
+TAPID delivers **16 %** of the throughput the same arithmetic reaches through
+four `<<<>>>` launches.
+
+## 4. Where it goes
+
+Per-GEMM slopes and the fixed term, from the four-point fit:
+
+| rung | ms per GEMM | fixed ms | TFLOP/s |
+|---|---|---|---|
+| L1 launch | 25.80 | 0.0 | 42.6 |
+| L2 persist | 44.41 | 0.1 | 24.7 |
+| L2d daemon | 45.82 | −0.1 | 24.0 |
+| L2i indirect | 58.04 | 0.0 | 18.9 |
+| L2x both | 58.07 | 0.0 | 18.9 |
+| L3 fused | 44.52 | 0.0 | 24.7 |
+| **L4 tapid** | **87.43** | **293.7** | — |
+
+Reading it as a ladder, per GEMM:
+
+```
+  25.80  the work itself, machine saturated               L1
++ 18.61  only 80 of 132 SMs are workers                   -> L2  44.41
++  1.41  6 daemon CTAs polling                            -> L2d 45.82
++ 13.63  indirect WorkerOP dispatch                       -> L2i 58.04
++ 29.36  graph acquire / retire / FullBarrier             -> L4  87.43
+──────
+  87.43  and once per batch: +293.7 ms of host-API path
+```
+
+At 4 GEMMs that is 103.2 real, +74.4 idle SMs, +5.6 daemons, +54.5 indirection,
++117.4 scheduler, +293.7 fixed = 648.8 against 634.4 measured.
+
+### 4.1 The premise costs 0.2 %
+
+**L3 − L2 = 0.11 ms per GEMM.** Replacing a kernel launch and a device-wide
+sync with an in-kernel grid barrier is worth *nothing* at this granularity — 0.4
+ms across the whole 4-GEMM chain. The thing the persistent megakernel is
+designed to eliminate is already free; the machinery that replaces it costs
+60 ms per GEMM. A persistent runtime has to earn its keep in *overlap*, and a
+FullBarrier chain offers none to earn.
+
+### 4.2 80 workers on a 132-SM part — 1.65×
+
+`N_WORKERS_PER_DEVICE` is the literal `80` in `config.cuh`, with the comment
+"80 + 6 daemons = 86 (L20=92 SMs)". This node reports `NVIDIA L20X` but is
+**compute capability 9.0 with 132 SMs**. A CTA-width sweep of the identical
+kernel shows the machine weak-scales essentially perfectly up to its SM count
+and then saturates:
+
+| CTAs | 32 | 64 | 80 | 96 | 132 | 264 | 528 | 4096 |
+|---|---|---|---|---|---|---|---|---|
+| ms (4 GEMMs) | 435.4 | 218.1 | 177.8 | 147.2 | 109.8 | 103.5 | 103.8 | 104.0 |
+| TFLOP/s | 10.1 | 20.2 | 24.7 | 29.9 | 40.1 | 42.5 | 42.4 | 42.3 |
+
+80/132 of the machine, for a compile-time constant. This is the cheapest 1.65×
+in the report.
+
+### 4.3 The registry's indirect call — 1.31×
+
+**L2i is the same tile, same registers' worth of work, same everything, reached
+through a `__device__` function pointer: 58.04 vs 44.41 ms per GEMM.**
+
+`nvlink -v` on the identical source:
+
+| | registers | stack | shared | lmem |
+|---|---|---|---|---|
+| `GemmPersistKernel` (direct) | 128 | 0 | 17408 | 0 |
+| `GemmPersistIndirectKernel` | **254** | 144 | 17408 | 0 |
+| `omni_entry` | **254** | 8328 | 73904 | 0 |
+
+An indirect callee cannot be inlined, so ptxas gives it ABI treatment and the
+allocation jumps to the architectural ceiling. This is what `REGISTER_WORKER_OP`
+buys the "no core edits" property with, and it is a flat ~31 % tax on any body
+whose hot state is a large register accumulator.
+
+Three plausible explanations were **refuted** by measurement, not argument:
+
+* **register spilling** — `nvlink` reports `0 bytes lmem` for `omni_entry`.
+  The 8328-byte stack frame is ABI, not spill.
+* **the L1/shared carve-out** — `omni_entry` reserves 73904 B of shared against
+  the baseline's 17408 B, and on sm_90 shared and L1 share 256 KB. Making the
+  baseline *request* 73904 B while still touching only 16 KiB moved it by
+  **0.05 %** (177.88 → 177.80 ms).
+* **daemon CTAs stealing bandwidth** — reproducing 6 zero-backoff pollers around
+  the same GEMM costs **3.1 %** (177.83 → 183.18 ms), real but an order of
+  magnitude too small.
+
+### 4.4 The scheduler — 29.4 ms per GEMM
+
+**L4 − L2x = 29.36 ms per GEMM**, with the CTA count, the indirection and the
+daemons all already paid for. At 4096 tiles over 80 workers that is ~51 jobs per
+worker, so ~570 µs of scheduling per job. The `gemmexp_profile` build agrees:
+
+```
+[profile 4 stages] capture 359.7 ms, 16384 jobs over 80 workers
+  per job (us): body 1332.1 | dequeue->dispatch 10.4 | retire 33.3
+                | retire->next dequeue 263.1
+  peak concurrent CTAs in a body: 80 of 80; mean 60.7
+```
+
+`retire → next dequeue` is 263 µs per job — the dominant scheduler term, and 20×
+the dispatch and retirement costs combined. Mean concurrency is 60.7 of 80
+workers (76 %), with the peak reaching all 80: the workers are not starved of
+*available* work, they are slow to pick it up.
+
+### 4.5 A 294 ms host-API tax per batch
+
+The intercept is not GPU time at all. The device-side capture for a 4-stage
+batch is 359.7 ms against a 711 ms wall.
+
+* **`SubmitToken` alone is 69 ms.** `src/io_interface.cu` builds the queue entry
+  as `std::vector<uint8_t>(bytes, bytes + nbytes)` — a 256 MiB allocate-and-copy
+  of the caller's activation, on the caller's thread, before anything reaches
+  the GPU.
+* The H2D and D2H are **pageable** `cudaMemcpy2D`; the same 512 MiB of traffic
+  measures 51 ms as a plain pageable copy, so the rest is queue handoff and the
+  `HOST_MONITOR_SLEEP_MS` poll intervals of the MoveIn/MoveOut threads.
+
+This term scales with rows, not with stages: 11 ms at M=512, 89 ms at M=2048,
+294–343 ms at M=8192.
+
+## 5. Two sweeps that pinned the diagnosis down
+
+**K sweep (4 stages, tile grid and job count held fixed, work per job scaled):**
+
+| K | L1 | L2 | L4 tapid | L4 − L2 |
+|---|---|---|---|---|
+| 8192 | 103.4 | 178.0 | 684.9 | 506.9 |
+| 2048 | 26.1 | 45.0 | 545.0 | 500.0 |
+| 1024 | 13.1 | 22.8 | 542.7 | 519.9 |
+| 512 | 6.7 | 11.5 | 558.1 | 546.6 |
+
+Shrink the arithmetic 16× and TAPID's overhead does not move. **TAPID's cost is
+latency, not throughput** — which is what sent the investigation at the
+dispatch path and the host path rather than at the kernel.
+
+**M sweep (per-GEMM slope and fixed term vs rows):**
+
+| M | L2 slope | L4 slope | L4 − L2 | L4 intercept |
+|---|---|---|---|---|
+| 512 | 3.44 | 14.17 | 10.72 | 11.3 |
+| 2048 | 11.18 | 29.36 | 18.17 | 88.5 |
+| 8192 | 44.45 | 85.56 | 41.12 | 343.2 |
+
+Per-stage overhead is roughly **10 ms fixed + 3.7 µs per row**; the batch-fixed
+term is almost entirely per-row and therefore host-copy shaped.
+
+## 6. What to do
+
+Ordered by measured payoff on this workload.
+
+1. **Derive `N_WORKERS_PER_DEVICE` from `multiProcessorCount`** instead of the
+   compile-time `80`. Free **1.65×** on this part, and correctness-neutral. The
+   config comment currently names a GPU that is not the one it runs on.
+2. **Stop reaching hot WorkerOP bodies through a function pointer** — **1.31×**.
+   The Tier-1 `WorkerDispatch` switch already inlines; generalising it (an X-list
+   or a registration macro that also emits a switch arm) would keep the SDK's
+   drop-in property while letting ptxas inline and allocate 128 registers instead
+   of 254. The fn-pointer table stays as the fallback for cold ops.
+3. **Stop copying the caller's activation in `SubmitToken`** — 69 ms per 256 MiB
+   batch, pure host waste. Borrow the pointer for the lifetime of the request, or
+   copy straight into a pinned staging buffer. Make the H2D/D2H pinned while
+   there.
+4. **Attack `retire → next dequeue` (263 µs/job)** before anything else in the
+   scheduler; dispatch (10 µs) and retirement (33 µs) are already small.
+5. **Do not spend effort on kernel-launch elimination.** It is worth 0.2 % here.
+
+## 7. Caveats, and one bug found in passing
+
+* One card, one square GEMM chain. TAPID is built for cross-device MoE traffic
+  where the graph can overlap stages, and a FullBarrier chain deliberately
+  denies it that. The *fixed* costs measured here (§4.2, §4.3, §4.5) apply to
+  every workload; the scheduler term (§4.4) is the one a friendlier dependency
+  pattern could amortise.
+* Absolute timings from the `gemmexp_profile` build are not comparable to the
+  production build — read it for the body-vs-idle split only.
+* **The CoreProfile worker-state histogram is dead.** Every worker reports
+  100 % of its recorded state time in `ReadyQueuesEmptyWaitListEmpty` and zero
+  in `WorkerOp`, in a run where the same profiler recorded 16384 completed job
+  bodies. The state tracker was not carried through the S5c graph rework. Worth
+  its own issue — anything that has been reading that histogram since has been
+  reading a constant.
+
+## 8. Reproducing
+
+```bash
+make ARCH=sm_90 -j32 gemm-chain-bench gemm-chain-profile
+./build/gemm_chain_bench --rows 8192 --stages 1,2,4,8 --reps 5 --indirect --daemons 6
+./build/gemm_chain_bench --no-tapid --rows 8192 --stages 4 --cta-sweep
+./build/gemm_chain_profile --no-baseline --rows 8192 --stages 4
+```
+
+Flags: `--k K` (registered at 4 stages for K ∈ {2048, 1024, 512}), `--ctas N`,
+`--smem BYTES`, `--daemons N`, `--indirect`, `--cta-sweep`, `--no-tapid`,
+`--no-baseline`.
+
+The carrier reshaping (`N_ROWS_BUFFER` 1024→8192, `TOKEN_COL_CAP` 17408→8192,
+`MAX_JOBS_PER_STAGE` 2048→4096, `kMaxStagesPerNode` 7→8, `kMaxEdgesPerNode`
+272→32768) lives entirely in the `gemmexp` / `gemmexp_profile` object sets. No
+existing target sees a changed constant.

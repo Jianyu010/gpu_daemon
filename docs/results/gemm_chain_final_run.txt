@@ -1,0 +1,160 @@
+===== FINAL LADDER =====
+Reserved 1 GPU(s): [0] for command execution
+=== gemm_chain_bench ===
+device      : NVIDIA L20X, 132 SMs, sm_90
+problem     : M=8192 N=8192 K=8192 fp32 (carrier width 8192), chained 1 2 4 8  GEMMs
+tile        : 128x128 per CTA, 256 threads, BK=8, smem=16384 B
+persist CTAs: 80 (N_WORKERS_PER_DEVICE=80, device has 132 SMs)
+baseline smem: 16384 B requested (16384 B used)
+check L2 vs L1 : rel_rms=0.000e+00 max|e|=0.000e+00 exact=67108864/67108864
+check L2i vs L1: rel_rms=0.000e+00 max|e|=0.000e+00 exact=67108864/67108864
+check L3 vs L1 : rel_rms=0.000e+00 max|e|=0.000e+00 exact=67108864/67108864
+pageable H2D+D2H of one 8192x8192 activation: 51.47 ms
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (4 local slabs + 4 active recv-ring slots of 16 capacity, 256 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] Graph template arenas set (512 nodes, 262144 lists, 16777216 edges x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+[Scheduler] startup pipeline has no graph; awaiting set_program
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[Scheduler] expert weight pool UNBOUND on all 1 device(s) — waiting for a client to call BindExpertPool. Tokens submitted before that will fail weight resolution.
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+  L4 1 stages: submit 69.20 ms of 383.19 ms total
+  L4 2 stages: submit 67.83 ms of 472.06 ms total
+check L4 vs L1 : rel_rms=0.000e+00 max|e|=0.000e+00 exact=67108864/67108864
+  L4 4 stages: submit 68.93 ms of 634.44 ms total
+  L4 8 stages: submit 69.61 ms of 996.43 ms total
+MoveOut thread stopping
+[ActionMonitor] gpu 0 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+[Host] entered destructor
+[Host] current device: 0 (error: no error)
+[Host] expected device: 0
+[Host] data substrate arenas/pools freed
+
+rung         stages    median ms    TFLOP/s
+L1 launch         1       25.801      42.61
+L2 persist        1       44.488      24.71
+L2i indirect       1       58.046      18.94
+L2d daemon        1       45.799      24.01
+L2x both          1       58.073      18.93
+L3 fused          1       44.544      24.68
+L1 launch         2       51.595      42.62
+L2 persist        2       88.856      24.75
+L2i indirect       2      116.131      18.94
+L2d daemon        2       91.509      24.03
+L2x both          2      116.121      18.94
+L3 fused          2       89.006      24.71
+L1 launch         4      103.184      42.62
+L2 persist        4      177.827      24.73
+L2i indirect       4      232.165      18.94
+L2d daemon        4      183.175      24.01
+L2x both          4      232.274      18.93
+L3 fused          4      177.998      24.71
+L1 launch         8      206.370      42.62
+L2 persist        8      355.329      24.75
+L2i indirect       8      464.341      18.94
+L2d daemon        8      366.463      24.00
+L2x both          8      464.539      18.94
+L3 fused          8      356.188      24.70
+L4 tapid          1      383.195       2.87
+L4 tapid          2      472.065       4.66
+L4 tapid          4      634.441       6.93
+L4 tapid          8      996.432       8.83
+
+linear fit  ms = intercept + slope * n_gemms
+rung          intercept ms    per-GEMM ms
+L1 launch            0.004         25.796
+L2 persist           0.090         44.409
+L2i indirect          0.023         58.039
+L2d daemon          -0.069         45.815
+L2x both            -0.002         58.068
+L3 fused            -0.028         44.523
+L4 tapid           293.679         87.428
+===== PROFILE (occupancy) =====
+Reserved 1 GPU(s): [0] for command execution
+=== gemm_chain_bench ===
+device      : NVIDIA L20X, 132 SMs, sm_90
+problem     : M=8192 N=8192 K=8192 fp32 (carrier width 8192), chained 4  GEMMs
+tile        : 128x128 per CTA, 256 threads, BK=8, smem=16384 B
+persist CTAs: 80 (N_WORKERS_PER_DEVICE=80, device has 132 SMs)
+baseline smem: 16384 B requested (16384 B used)
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (4 local slabs + 4 active recv-ring slots of 16 capacity, 256 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] core profile sidecar allocated (test build, 12156208 bytes)
+[DeviceMemAlloc] Graph template arenas set (512 nodes, 262144 lists, 16777216 edges x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+[Scheduler] startup pipeline has no graph; awaiting set_program
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[Scheduler] expert weight pool UNBOUND on all 1 device(s) — waiting for a client to call BindExpertPool. Tokens submitted before that will fail weight resolution.
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+check L4 vs L1 : rel_rms=4.645e+01 max|e|=3.271e-02 exact=0/67108864
+  [profile 4 stages] capture 359.7 ms, 16384 jobs over 80 workers
+    per job (us): body 1332.1 (max 8598.2) | dequeue->dispatch 10.4 | retire 33.3 | retire->next dequeue 263.1
+    peak concurrent CTAs in a body: 80 of 80 workers; mean 60.7 (body CTA-time 21825 ms / capture 359.7 ms)
+    state queues-empty/waitlist-empty        327.6 ms (100.0% of worker-time)
+  L4 4 stages: submit 69.35 ms of 711.42 ms total
+MoveOut thread stopping
+[ActionMonitor] gpu 0 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+[Host] entered destructor
+[Host] current device: 0 (error: no error)
+[Host] expected device: 0
+[Host] data substrate arenas/pools freed
+
+rung         stages    median ms    TFLOP/s
+L4 tapid          4      711.423       6.18
+
+linear fit  ms = intercept + slope * n_gemms
+rung          intercept ms    per-GEMM ms
