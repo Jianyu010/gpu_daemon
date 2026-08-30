@@ -1,24 +1,35 @@
 // ====================================================================
 // gemm_chain_bench — a fully controlled orchestration experiment.
 //
-//   Y = D * (C * (B * (A * X)))   -- four square FP32 GEMMs, chained, with a
-//                                    FULL barrier between them.
+//   Y = ((((X * A) * B) * C) * D)  -- four square FP32 GEMMs, chained, with a
+//                                     FULL barrier between them.
+//
+// Written activation-on-the-left because that is TAPID's DataBlock layout: a
+// [rows, cols] activation times a K-major [K, N] weight. It is the transpose of
+// D*(C*(B*(A*X))) and identical in cost, shape and dependency structure.
 //
 // Four rungs run the SAME arithmetic (include/kernels/gemm_chain_tile.cuh) over
 // the SAME 128x128 tile decomposition. Only the orchestration differs:
 //
-//   L1  launch  one kernel per GEMM, natural grid (M/128 x N/128 CTAs),
-//               cudaDeviceSynchronize between them.        <- the reference
-//   L2  persist one kernel per GEMM, but only N_WORKERS_PER_DEVICE CTAs with a
-//               grid-stride tile loop, sync between them.
-//               L2 - L1 = the cost of TAPID's persistent CTA shape alone.
-//   L3  fused   ONE launch, same CTA count, a cooperative-groups grid barrier
-//               between GEMMs.
-//               L3 - L2 = the cost of replacing kernel-boundary sync with an
-//               in-kernel device barrier.
-//   L4  tapid   the real runtime: one graph node, n FullBarrier stages, the
-//               persistent megakernel, JobIssuer, the dependency graph.
-//               L4 - L3 = TAPID's scheduler, and nothing else.
+// The rungs vary TWO independent axes. Grid width (how many CTAs) and what
+// supplies the barrier between one GEMM and the next:
+//
+//   rung        launches   grid width   inter-GEMM barrier      tile index from
+//   L1 launch   n          4096 (all)   kernel boundary         blockIdx
+//   L2 stride   n          grid_ctas    kernel boundary         blockIdx + stride
+//   L3 fused    1          grid_ctas    cg::grid_group::sync()  blockIdx + stride
+//   L4 tapid    0 (resident) workers    graph dependency edge   atomic fetch_add
+//
+//   L2 - L1  isolates grid width alone. Both still relaunch per GEMM; L2 is NOT
+//            persistent across the chain, it just uses TAPID's CTA count.
+//   L3 - L2  isolates the barrier: same width, but blocks now live across the
+//            whole chain (cooperative launch, fully co-resident) and synchronise
+//            in-kernel. This is the rung shaped like TAPID.
+//   L4 - L3  is then everything else TAPID does: per-job acquisition off a
+//            dependency graph instead of an arithmetic tile index.
+//
+// Side rungs L2i / L2d / L2x add TAPID's indirect WorkerOP dispatch and its
+// polling daemon CTAs to L2, so those costs can be charged separately.
 //
 // Every rung is measured at 1, 2, 4 and 8 chained GEMMs, so a linear fit
 // separates fixed per-batch cost (intercept) from per-GEMM cost (slope). That
@@ -72,7 +83,7 @@ namespace {
 
 constexpr uint32_t kTileRows = gemm_chain::kBM;
 constexpr uint32_t kTileCols = gemm_chain::kBN;
-constexpr uint32_t kDefaultPersistCtas = (uint32_t)N_WORKERS_PER_DEVICE;
+constexpr uint32_t kDefaultGridCtas = (uint32_t)N_WORKERS_PER_DEVICE;
 
 __device__ __forceinline__ gemm_chain::TileArgs MakeTile(
     const float* X, const float* W, float* Y, uint32_t M, uint32_t N,
@@ -93,6 +104,9 @@ __device__ __forceinline__ gemm_chain::TileArgs MakeTile(
 }
 
 // ---- L1: natural grid, one CTA per output tile ---------------------------
+// One launch per GEMM, cudaDeviceSynchronize between. 4096 CTAs, each computes
+// exactly one tile and exits, so ~132 are resident at a time and the hardware
+// backfills. Oversubscription, not concurrency.
 __global__ __launch_bounds__(gemm_chain::kThreads)
 void GemmNaturalKernel(const float* X, const float* W, float* Y,
                        uint32_t M, uint32_t N, uint32_t K)
@@ -104,9 +118,15 @@ void GemmNaturalKernel(const float* X, const float* W, float* Y,
     gemm_chain::Tile(a, smem, tid);
 }
 
-// ---- L2: persistent-shaped grid, grid-stride over tiles ------------------
+// ---- L2: narrow grid, grid-stride over tiles -----------------------------
+// STILL ONE LAUNCH PER GEMM, like L1 -- the inter-GEMM barrier is the kernel
+// boundary, not anything in here. The ONLY difference from L1 is grid width:
+// L1 launches one CTA per output tile (4096) and each exits after one tile;
+// this launches `grid_ctas` and walks the tiles with a grid-stride loop, so
+// TAPID's worker count can be reproduced without changing anything else.
+// It is NOT persistent across the chain -- L3 is the kernel that is.
 __global__ __launch_bounds__(gemm_chain::kThreads)
-void GemmPersistKernel(const float* X, const float* W, float* Y,
+void GemmStrideKernel(const float* X, const float* W, float* Y,
                        uint32_t M, uint32_t N, uint32_t K,
                        uint32_t row_tiles, uint32_t col_tiles)
 {
@@ -142,7 +162,7 @@ __device__ TileFn g_tile_fn = nullptr;
 __global__ void InstallTileFn() { g_tile_fn = TileThroughPointer; }
 
 __global__ __launch_bounds__(gemm_chain::kThreads)
-void GemmPersistIndirectKernel(const float* X, const float* W, float* Y,
+void GemmStrideIndirectKernel(const float* X, const float* W, float* Y,
                                uint32_t M, uint32_t N, uint32_t K,
                                uint32_t row_tiles, uint32_t col_tiles)
 {
@@ -165,7 +185,7 @@ void GemmPersistIndirectKernel(const float* X, const float* W, float* Y,
 // workers" from everything else about the megakernel.
 template <bool kIndirect>
 __global__ __launch_bounds__(gemm_chain::kThreads)
-void GemmPersistDaemonKernel(const float* X, const float* W, float* Y,
+void GemmStrideDaemonKernel(const float* X, const float* W, float* Y,
                              uint32_t M, uint32_t N, uint32_t K,
                              uint32_t row_tiles, uint32_t col_tiles,
                              uint32_t n_workers, unsigned int* done)
@@ -189,7 +209,12 @@ void GemmPersistDaemonKernel(const float* X, const float* W, float* Y,
     if (tid == 0u) atomicAdd(done, 1u);
 }
 
-// ---- L3: one launch, grid barrier between GEMMs --------------------------
+// ---- L3: ONE launch for the whole chain, grid barrier between GEMMs -------
+// The genuinely persistent rung: blocks are created once and do not exit until
+// all n GEMMs are done, so the grid must be fully co-resident (hence the
+// cooperative launch) -- exactly TAPID's constraint. The inter-GEMM barrier is
+// cg::grid_group::sync(), i.e. a device-memory poll, which is what makes this
+// the honest price of "replace the kernel boundary with an in-kernel barrier".
 // Buffers: stage 0 reads X, stage s>0 reads scratch[(s-1)&1]; stage s writes
 // scratch[s&1]. Identical chain to every other rung.
 __global__ __launch_bounds__(gemm_chain::kThreads)
@@ -452,7 +477,7 @@ int main(int argc, char** argv)
     int gpu = 0;
     uint32_t M = 8192u;
     uint32_t reps = 3u;
-    uint32_t persist_ctas = kDefaultPersistCtas;
+    uint32_t grid_ctas = kDefaultGridCtas;
     uint32_t K = gemm_chain::kKFull;
     // Dynamic shared memory REQUESTED by the baseline kernels. They only ever
     // touch gemm_chain::kSmemBytes; the rest exists so the L1/shared carve-out
@@ -482,7 +507,7 @@ int main(int argc, char** argv)
         if (arg == "--daemons" && a + 1 < argc) { n_daemons = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--smem" && a + 1 < argc) { smem_request = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--k" && a + 1 < argc) { K = (uint32_t)std::atoi(argv[++a]); continue; }
-        if (arg == "--ctas" && a + 1 < argc) { persist_ctas = (uint32_t)std::atoi(argv[++a]); continue; }
+        if (arg == "--ctas" && a + 1 < argc) { grid_ctas = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--cta-sweep") { cta_sweep = true; continue; }
         if (arg == "--no-tapid") { run_tapid = false; continue; }
         if (arg == "--no-baseline") { run_baseline = false; continue; }
@@ -525,8 +550,8 @@ int main(int argc, char** argv)
     std::printf("tile        : %ux%u per CTA, %u threads, BK=%u, smem=%u B\n",
                 kTileRows, kTileCols, gemm_chain::kThreads, gemm_chain::kBK,
                 gemm_chain::kSmemBytes);
-    std::printf("persist CTAs: %u (N_WORKERS_PER_DEVICE=%u, device has %d SMs)\n",
-                persist_ctas, kDefaultPersistCtas, prop.multiProcessorCount);
+    std::printf("L2/L3 grid : %u CTAs (N_WORKERS_PER_DEVICE=%u, device has %d SMs)\n",
+                grid_ctas, kDefaultGridCtas, prop.multiProcessorCount);
 
     const uint32_t row_tiles = (M + kTileRows - 1u) / kTileRows;
     const uint32_t col_tiles = (N + kTileCols - 1u) / kTileCols;
@@ -565,7 +590,7 @@ int main(int argc, char** argv)
     const uint32_t smem = std::max(smem_request, gemm_chain::kSmemBytes);
     if (smem > 48u * 1024u) {
         for (const void* fn : {(const void*)GemmNaturalKernel,
-                               (const void*)GemmPersistKernel,
+                               (const void*)GemmStrideKernel,
                                (const void*)GemmChainFusedKernel}) {
             CU_OK(cudaFuncSetAttribute(
                 fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
@@ -613,7 +638,7 @@ int main(int argc, char** argv)
             auto l2 = [&]() {
                 for (uint32_t s = 0u; s < stages; s++) {
                     auto io = chain_buffers(s);
-                    GemmPersistKernel<<<persist_ctas, block, smem>>>(
+                    GemmStrideKernel<<<grid_ctas, block, smem>>>(
                         io.first, dW[s & 3u], io.second, M, N, K, row_tiles,
                         col_tiles);
                     CU_OK(cudaDeviceSynchronize());
@@ -627,7 +652,7 @@ int main(int argc, char** argv)
                 l2();
                 t.push_back(NowMs() - t0);
             }
-            Record("L2 persist", stages, Median(t), M, N, K);
+            Record("L2 stride", stages, Median(t), M, N, K);
             if (stages == 4u) {
                 CU_OK(cudaMemcpy(got.data(), chain_buffers(stages - 1u).second,
                                  act_elems * sizeof(float), cudaMemcpyDeviceToHost));
@@ -644,7 +669,7 @@ int main(int argc, char** argv)
                 auto l2i = [&]() {
                     for (uint32_t st = 0u; st < stages; st++) {
                         auto io = chain_buffers(st);
-                        GemmPersistIndirectKernel<<<persist_ctas, block, smem>>>(
+                        GemmStrideIndirectKernel<<<grid_ctas, block, smem>>>(
                             io.first, dW[st & 3u], io.second, M, N, K, row_tiles,
                             col_tiles);
                         CU_OK(cudaDeviceSynchronize());
@@ -675,9 +700,9 @@ int main(int argc, char** argv)
                     for (uint32_t st = 0u; st < stages; st++) {
                         auto io = chain_buffers(st);
                         CU_OK(cudaMemset(dDone, 0, sizeof(unsigned int)));
-                        GemmPersistDaemonKernel<false><<<persist_ctas + n_daemons, block, smem>>>(
+                        GemmStrideDaemonKernel<false><<<grid_ctas + n_daemons, block, smem>>>(
                             io.first, dW[st & 3u], io.second, M, N, K, row_tiles,
-                            col_tiles, persist_ctas, dDone);
+                            col_tiles, grid_ctas, dDone);
                         CU_OK(cudaDeviceSynchronize());
                     }
                 };
@@ -701,9 +726,9 @@ int main(int argc, char** argv)
                     for (uint32_t st = 0u; st < stages; st++) {
                         auto io = chain_buffers(st);
                         CU_OK(cudaMemset(dDone, 0, sizeof(unsigned int)));
-                        GemmPersistDaemonKernel<true><<<persist_ctas + n_daemons, block, smem>>>(
+                        GemmStrideDaemonKernel<true><<<grid_ctas + n_daemons, block, smem>>>(
                             io.first, dW[st & 3u], io.second, M, N, K, row_tiles,
-                            col_tiles, persist_ctas, dDone);
+                            col_tiles, grid_ctas, dDone);
                         CU_OK(cudaDeviceSynchronize());
                     }
                 };
@@ -728,13 +753,13 @@ int main(int argc, char** argv)
                 (int)gemm_chain::kThreads, smem));
             const uint32_t coop_cap =
                 (uint32_t)max_blocks * (uint32_t)prop.multiProcessorCount;
-            if (coop_cap < persist_ctas) {
+            if (coop_cap < grid_ctas) {
                 std::printf("L3 skipped: only %u co-resident CTAs, need %u\n",
-                            coop_cap, persist_ctas);
+                            coop_cap, grid_ctas);
             } else {
                 auto l3 = [&]() {
                     CU_OK(cudaLaunchCooperativeKernel(
-                        (const void*)GemmChainFusedKernel, dim3(persist_ctas),
+                        (const void*)GemmChainFusedKernel, dim3(grid_ctas),
                         block, args, smem, 0));
                     CU_OK(cudaDeviceSynchronize());
                 };
@@ -767,7 +792,7 @@ int main(int argc, char** argv)
             const uint32_t all_tiles = row_tiles * col_tiles;
             const uint32_t sms = (uint32_t)prop.multiProcessorCount;
             std::vector<uint32_t> widths{
-                32u, 64u, kDefaultPersistCtas, 96u, sms, 2u * sms, 4u * sms,
+                32u, 64u, kDefaultGridCtas, 96u, sms, 2u * sms, 4u * sms,
                 all_tiles};
             std::sort(widths.begin(), widths.end());
             widths.erase(std::unique(widths.begin(), widths.end()), widths.end());
@@ -778,7 +803,7 @@ int main(int argc, char** argv)
                 auto run = [&]() {
                     for (uint32_t st = 0u; st < 4u; st++) {
                         auto io = chain_buffers(st);
-                        GemmPersistKernel<<<w, block, smem>>>(
+                        GemmStrideKernel<<<w, block, smem>>>(
                             io.first, dW[st & 3u], io.second, M, N, K,
                             row_tiles, col_tiles);
                         CU_OK(cudaDeviceSynchronize());
@@ -893,7 +918,7 @@ int main(int argc, char** argv)
     }
     std::printf("\nlinear fit  ms = intercept + slope * n_gemms\n");
     std::printf("%-11s %14s %14s\n", "rung", "intercept ms", "per-GEMM ms");
-    for (const char* rung : {"L1 launch", "L2 persist", "L2i indirect",
+    for (const char* rung : {"L1 launch", "L2 stride", "L2i indirect",
                              "L2d daemon", "L2x both", "L3 fused", "L4 tapid"}) {
         double a = 0.0, b = 0.0;
         FitLine(rung, &a, &b);
@@ -906,7 +931,7 @@ int main(int argc, char** argv)
     const bool have_l1 = SteadyState("L1 launch", 4u, &l1_ss);
     std::printf("\nsteady state T(8)-T(4): 4 chained GEMMs, fixed cost removed\n");
     std::printf("%-12s %12s %10s %10s\n", "rung", "ms", "TFLOP/s", "vs L1");
-    for (const char* rung : {"L1 launch", "L2 persist", "L2i indirect",
+    for (const char* rung : {"L1 launch", "L2 stride", "L2i indirect",
                              "L2d daemon", "L2x both", "L3 fused", "L4 tapid"}) {
         double ss = 0.0;
         if (!SteadyState(rung, 4u, &ss) || ss <= 0.0) continue;
