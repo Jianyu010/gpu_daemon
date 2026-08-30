@@ -101,7 +101,21 @@ SETFLAGS_sopgate_profile := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFIL
 #   N_WORK_SLABS 3 -> 4           2 ping-pong interiors + headroom
 # TAPID_EXPERIMENT_GEMM_CHAIN relaxes ONE Qwen carrier precondition
 # (TOKEN_COL_CAP >= kIntermediate), which no stage in this binary can violate.
+# Worker count and daemon set are sweepable from the command line:
+#   make GEMMEXP_WORKERS=126 GEMMEXP_COORD_DAEMONS=0 gemm-chain-bench
+# omni_entry is __launch_bounds__(256,1), so workers + daemons must stay at or
+# under the SM count; the launch prints the co-residency check.
+GEMMEXP_WORKERS ?= 80
+GEMMEXP_COORD_DAEMONS ?= 1
+ifeq ($(GEMMEXP_COORD_DAEMONS),0)
+  GEMMEXP_DAEMON_FLAG := -DTAPID_TEST_NO_COORD_DAEMONS
+else
+  GEMMEXP_DAEMON_FLAG :=
+endif
+
 SETFLAGS_gemmexp := -DTAPID_EXPERIMENT_GEMM_CHAIN \
+                    -DTAPID_TEST_WORKERS=$(GEMMEXP_WORKERS) \
+                    $(GEMMEXP_DAEMON_FLAG) \
                     -DTAPID_TEST_TOKEN_COL_CAP=8192 \
                     -DTAPID_TEST_ROWS_BUFFER=8192 \
                     -DTAPID_TEST_MAX_JOBS_PER_STAGE=4096 \

@@ -31,7 +31,17 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // N_DAEMON_BLOCKS is 6: S5c removed the JobPromoter (workers take work off
 // the graph ready frontier) and S6 the ScoreBoardWatcher (the completing
 // worker CTA owns the ordered cleanup).
+// Experiment knob (branch experiment_GEMM_kernel_vs_TAPID): the chained-GEMM
+// probe wants every SM the device has, and drops the four coordination daemons
+// (TAPID_TEST_NO_COORD_DAEMONS) to free their CTAs. omni_entry is
+// __launch_bounds__(N_THREADS_PER_WORKER, 1), so workers + daemons must stay at
+// or under the SM count or the FullBarrier path deadlocks -- see the paragraph
+// above, which is a record of exactly that happening.
+#ifdef TAPID_TEST_WORKERS
+static const size_t N_WORKERS_PER_DEVICE = TAPID_TEST_WORKERS;
+#else
 static const size_t N_WORKERS_PER_DEVICE = 80;   // 80 + 6 daemons = 86 (L20=92 SMs)
+#endif
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
 // from 16×16 to 32×8). The stepwise-latency branch REVERTED this (f1770f4)

@@ -28,7 +28,15 @@ __constant__ DeviceConfig d_config;
 // Matches the omni_entry if-chain: roles 0-7 = daemons, role 8+ = workers.
 // Local to this file — not a global config parameter.
 // Issue #122 RFC §4: added role 7 = JobPromoter (split promotion out of SBW).
+// Experiment knob (branch experiment_GEMM_kernel_vs_TAPID). The four
+// coordination daemons serve cross-device expert sharing; a single-device
+// DenseWeight run never wakes them, so the probe reclaims their four CTAs for
+// workers. JobIssuer (role 0) and HostCommandDecoder (role 1) always stay.
+#ifdef TAPID_TEST_NO_COORD_DAEMONS
+static constexpr size_t N_DAEMON_BLOCKS = 2;
+#else
 static constexpr size_t N_DAEMON_BLOCKS = 6;
+#endif
 
 #define CUDA_CHECK(call) \
     do { \
@@ -270,6 +278,23 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
         (const void*)omni_entry,
         cudaFuncAttributeMaxDynamicSharedMemorySize,
         (int)WORKER_OP_MAX_SMEM_BYTES));
+#ifdef TAPID_EXPERIMENT_GEMM_CHAIN
+    {
+        int per_sm = 0, sms = 0, dev = 0;
+        cudaGetDevice(&dev);
+        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+            &per_sm, (const void*)omni_entry, N_THREADS_PER_WORKER,
+            WORKER_OP_MAX_SMEM_BYTES);
+        printf("[gpu%d] omni_entry: %zu workers + %zu daemons = %zu CTAs; "
+               "%d co-resident per SM x %d SMs = %d (%s)\n",
+               gpu_, (size_t)N_WORKERS_PER_DEVICE, (size_t)N_DAEMON_BLOCKS,
+               (size_t)(N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS),
+               per_sm, sms, per_sm * sms,
+               (int)(N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS) <= per_sm * sms
+                   ? "all resident" : "OVERSUBSCRIBED - will deadlock");
+    }
+#endif
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
                  WORKER_OP_MAX_SMEM_BYTES, ds>>>();
 }
@@ -1487,6 +1512,15 @@ bool DeviceAgent::BindExpertPool(void* base, const uint32_t* ids,
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
 {
     const uint32_t role = blockIdx.x;
+#ifdef TAPID_TEST_NO_COORD_DAEMONS
+    if (role == 0) {
+        JobIssuer();
+    }
+    else if (role == 1) {
+        HostCommandDecoder();
+    }
+    else {
+#else
     if (role == 0) {
         JobIssuer();
     }
@@ -1506,6 +1540,7 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
         HostCommandDecoder();
     }
     else {
+#endif
         if (role >= N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS) return;
         PersistentCore(role - N_DAEMON_BLOCKS);
     }

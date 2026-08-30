@@ -282,6 +282,26 @@ void Record(const char* rung, uint32_t stages, double ms, uint32_t M,
     g_rows.push_back(Row{rung, stages, ms, flop / (ms * 1e-3) / 1e12});
 }
 
+
+// T(2n) - T(n): the wall clock of n GEMMs with every fixed per-batch cost
+// differenced away -- no model, no fit, just two measurements of the same rung.
+// This is the "ignore preparation and retirement" comparison: for the launch
+// rungs it is first-launch-to-last-sync, and for TAPID it is what is left of
+// batch-in-to-result-out once admission, the host copies and publication (all
+// of which are stage-count independent) cancel.
+bool SteadyState(const char* rung, uint32_t n, double* out)
+{
+    double tn = -1.0, t2n = -1.0;
+    for (const Row& r : g_rows) {
+        if (std::strcmp(r.rung, rung) != 0) continue;
+        if (r.stages == n) tn = r.ms;
+        if (r.stages == 2u * n) t2n = r.ms;
+    }
+    if (tn < 0.0 || t2n < 0.0) return false;
+    *out = t2n - tn;
+    return true;
+}
+
 // Least-squares fit ms = a + b * stages over the recorded rows of one rung.
 void FitLine(const char* rung, double* intercept, double* slope)
 {
@@ -394,6 +414,17 @@ void DumpCoreProfile(HostScheduler& s, uint32_t stages)
                 "| retire %.1f | retire->next dequeue %.1f\n",
                 mean_us(body), (double)body.max_ns / 1e3, mean_us(deq),
                 mean_us(ret), mean_us(gap));
+    uint64_t first_ns = 0u, last_ns = 0u;
+    for (uint32_t w = 0u; w < (uint32_t)N_WORKERS_PER_DEVICE; w++) {
+        const CoreWorkerOpProfile& o = p.workers[w].op[op];
+        if (o.first_start_ns != 0u && (first_ns == 0u || o.first_start_ns < first_ns))
+            first_ns = o.first_start_ns;
+        if (o.last_end_ns > last_ns) last_ns = o.last_end_ns;
+    }
+    if (last_ns > first_ns) {
+        std::printf("    device span first body start -> last body end: %.1f ms\n",
+                    (double)(last_ns - first_ns) / 1e6);
+    }
     const double body_cta_ms = (double)body.total_ns / 1e6;
     std::printf("    peak concurrent CTAs in a body: %u of %u workers; "
                 "mean %.1f (body CTA-time %.0f ms / capture %.1f ms)\n",
@@ -868,6 +899,21 @@ int main(int argc, char** argv)
         FitLine(rung, &a, &b);
         if (a == 0.0 && b == 0.0) continue;
         std::printf("%-11s %14.3f %14.3f\n", rung, a, b);
+    }
+
+    // Steady-state: 4 GEMMs with all fixed per-batch cost differenced out.
+    double l1_ss = 0.0;
+    const bool have_l1 = SteadyState("L1 launch", 4u, &l1_ss);
+    std::printf("\nsteady state T(8)-T(4): 4 chained GEMMs, fixed cost removed\n");
+    std::printf("%-12s %12s %10s %10s\n", "rung", "ms", "TFLOP/s", "vs L1");
+    for (const char* rung : {"L1 launch", "L2 persist", "L2i indirect",
+                             "L2d daemon", "L2x both", "L3 fused", "L4 tapid"}) {
+        double ss = 0.0;
+        if (!SteadyState(rung, 4u, &ss) || ss <= 0.0) continue;
+        const double flop = 2.0 * (double)M * N * K * 4.0;
+        std::printf("%-12s %12.3f %10.2f %9.2fx\n", rung, ss,
+                    flop / (ss * 1e-3) / 1e12,
+                    (have_l1 && l1_ss > 0.0) ? ss / l1_ss : 0.0);
     }
     return 0;
 }
