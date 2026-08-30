@@ -507,7 +507,7 @@ struct CoreProfile {
     cuda::atomic<uint32_t, cuda::thread_scope_device> active_waitlist_jobs{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> reset_epoch{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> reset_acks{0};
-    uint32_t _pad0{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_device> reset_pause{0};
     uint64_t capture_start_ns{0};
     uint64_t capture_end_ns{0};
     // Issue #143 Phase 0: per-op device-wide concurrent CTA counter and peak.
@@ -524,6 +524,34 @@ struct CoreProfile {
     CoreScoreboardProfile scoreboards[N_TOKEN_BUFFER];
     CoreProfileEventRing events;
 };
+
+// Every persistent worker CTA and the single JobIssuer CTA can write the
+// sidecar. Reset may replace the blob only after all of them have crossed a
+// post-write acknowledgement point for the published epoch.
+static constexpr uint32_t CORE_PROFILE_RESET_PARTICIPANTS =
+    (uint32_t)N_WORKERS_PER_DEVICE + 1u;
+
+__device__ inline bool CoreProfileAcknowledgeReset(
+    CoreProfile* profile, uint32_t& reset_epoch_seen)
+{
+    if (profile == nullptr) return false;
+    const uint32_t epoch = profile->reset_epoch.load(cuda::memory_order_acquire);
+    if (epoch == reset_epoch_seen) return false;
+    // Callers place this after their last possible write for the old epoch.
+    // Release orders those writes before the host-visible acknowledgement.
+    __threadfence();
+    reset_epoch_seen = epoch;
+    profile->reset_acks.fetch_add(1u, cuda::memory_order_release);
+    return true;
+}
+
+__device__ inline void CoreProfileWaitForResetRelease(CoreProfile* profile)
+{
+    while (profile != nullptr &&
+           profile->reset_pause.load(cuda::memory_order_acquire) != 0u) {
+        __nanosleep(100u);
+    }
+}
 
 static constexpr uint32_t CORE_PROFILE_IDLE_TRANSITION_LOCK = 1u << 31u;
 static constexpr uint32_t CORE_PROFILE_IDLE_COUNT_MASK =

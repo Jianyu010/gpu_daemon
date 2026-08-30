@@ -15,15 +15,11 @@ __device__ void CoreWorkerAcknowledgeReset(
 {
     CoreProfile* profile = d_config.core_profile;
     if (profile == nullptr) return;
-    const uint32_t epoch = profile->reset_epoch.load(cuda::memory_order_acquire);
-    if (epoch == reset_epoch_seen) return;
-    // Everything this worker wrote to the old sidecar precedes its ack. The
-    // host does not replace the blob until all production workers acknowledge.
-    __threadfence();
-    reset_epoch_seen = epoch;
+    if (!CoreProfileAcknowledgeReset(profile, reset_epoch_seen)) return;
+    // Everything this worker wrote to the old sidecar precedes the generic
+    // writer acknowledgement above. JobIssuer owns the additional daemon ack.
     capture_seen = 0u;
     fleet_idle_member = true;
-    profile->reset_acks.fetch_add(1u, cuda::memory_order_release);
 }
 
 __device__ void CoreWorkerObserveIdle(

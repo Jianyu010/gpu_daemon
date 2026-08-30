@@ -163,11 +163,17 @@ def test_ctypes_layout_roundtrip_and_schema_rejection():
     profile_type = make_core_profile_type(layout)
     snapshot = profile_type()
     snapshot.schema_version = CORE_PROFILE_SCHEMA_VERSION
+    snapshot.reset_epoch = 7
+    snapshot.reset_acks = 3
+    snapshot.reset_pause = 1
     snapshot.capture_start_ns = 100
     snapshot.capture_end_ns = 200
     raw = bytes(snapshot)
     decoded = decode_core_profile(raw, layout, expected_size=ctypes.sizeof(profile_type))
     assert decoded.capture_end_ns == 200
+    assert decoded.reset_epoch == 7
+    assert decoded.reset_acks == 3
+    assert decoded.reset_pause == 1
     snapshot.schema_version += 1
     with pytest.raises(ValueError, match="schema"):
         decode_core_profile(bytes(snapshot), layout)

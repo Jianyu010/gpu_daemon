@@ -15,8 +15,10 @@ profile build is already close to production wall time and must remain so.
 Use the worker acquire path, as proposed in issue #152. Each worker CTA keeps a
 register-local `fleet_idle_member` flag for the current capture. A worker joins
 the idle fleet on the first full scoreboard sweep that acquires no job; repeated
-empty polls observe the local flag and perform neither an atomic nor a profile
-HBM read. Its next successful dequeue leaves the idle fleet.
+empty polls observe the local flag and perform no idle-state atomic or HBM read.
+One amortized reset-epoch read remains every 64 empty polls so a host-driven
+lifecycle transition cannot strand a persistent worker. Its next successful
+dequeue leaves the idle fleet.
 
 Profile reset starts all workers as idle members. When JobIssuer opens a capture,
 it opens the initial all-idle interval before publishing `capture_start_ns`.
@@ -46,14 +48,17 @@ The sidecar schema advances from v4 to v5. C++ and Python ctypes mirrors add:
 
 - the packed idle-fleet state in `CoreSbwProfile`;
 - `current_active_workers` in each `CoreScoreboardProfile`.
-- a reset epoch and acknowledgement count in `CoreProfile`.
+- a reset epoch, acknowledgement count, and issuer-pause word in `CoreProfile`.
 
-`ResetCoreProfile` first publishes mode Off, advances the reset epoch, and waits
-until all 80 persistent workers acknowledge it after their last old-sidecar
-access. Only then does it replace the sidecar and initialize the packed fleet
-count. The acknowledgement also resets each worker's register-local capture and
-membership state. A 10 s timeout makes a non-quiescent reset fail explicitly
-rather than race device writers.
+`ResetCoreProfile` first publishes mode Off and a JobIssuer pause, then advances
+the reset epoch. All 80 persistent workers acknowledge after their last
+old-sidecar access. JobIssuer acknowledges at an existing CTA-collective boundary
+after every issuer lane's possible old-sidecar write, then remains paused. Only
+after all 81 writers acknowledge does the host replace the sidecar in mode Off,
+which also releases JobIssuer, initialize the packed fleet count, and finally
+publish the requested mode. Worker acknowledgements also reset register-local
+capture and membership state. A 10 s timeout releases JobIssuer and fails
+explicitly rather than racing a writer or stranding the daemon.
 
 Capture-end serialization closes an open interval only when the fleet count is
 exactly `N_WORKERS_PER_DEVICE`, clears the timestamp, publishes `capture_end_ns`,
@@ -74,7 +79,9 @@ The standalone CUDA core-profile gate uses explicit synthetic timestamps:
 7. simulate capture-start/end around bodies and require balanced activity
    counters; and
 8. simulate two scoreboard dispatches and completions and assert peak two and
-   current zero.
+   current zero; and
+9. race a delayed issuer-side write against reset, requiring the write to precede
+   acknowledgement and the replacement to remain final.
 
 Source/Python tests verify schema, v4/v5 ctypes compatibility, reset handshake,
 and dispatch-token plumbing. A real warmup-plus-measurement run exercises the

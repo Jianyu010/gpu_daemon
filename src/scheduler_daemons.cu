@@ -1951,6 +1951,7 @@ __device__ void JobIssuer()
     __shared__ uint64_t profile_stage_start_ns;
     __shared__ CoreEnqueueProbe profile_warp_scratch[
         (N_THREADS_PER_WORKER + 31u) / 32u];
+    uint32_t profile_reset_epoch_seen = 0u;
 #endif
 
     if (t.linear_id == 0) {
@@ -2820,6 +2821,18 @@ __device__ void JobIssuer()
         }
 
         __syncthreads();
+
+#ifdef TAPID_TEST_CORE_PROFILE
+        // This collective boundary follows every possible issuer-side profile
+        // write from the preceding loop body. Thread 0 acknowledges the reset
+        // epoch only here, then pauses issuance until the host has replaced the
+        // sidecar in mode Off. The other lanes naturally block at the next CTA
+        // collective while thread 0 waits.
+        if (t.linear_id == 0 && CoreProfileAcknowledgeReset(
+                d_config.core_profile, profile_reset_epoch_seen)) {
+            CoreProfileWaitForResetRelease(d_config.core_profile);
+        }
+#endif
 
         if (b_exit) {
             continue;

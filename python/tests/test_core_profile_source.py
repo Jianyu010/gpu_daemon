@@ -159,8 +159,16 @@ def test_worker_profile_owns_idle_fleet_and_active_scoreboard_transitions():
     assert "s_profile_dispatch_counted" in worker
     assert "s_profile_scoreboard_index" in worker
     assert "CoreWorkerAcknowledgeReset" in worker
+    assert "CoreProfileAcknowledgeReset" in worker
+    assert "CoreProfileAcknowledgeReset" in scheduler
+    assert "CoreProfileWaitForResetRelease" in scheduler
+    assert "CORE_PROFILE_RESET_PARTICIPANTS" in header
+    assert "reset_pause" in header
     device_agent = (ROOT / "src/device_agent.cu").read_text(encoding="utf-8")
-    assert "core-profile reset requires a quiescent worker fleet" in device_agent
+    assert "core-profile reset could not quiesce all device writers" in device_agent
     reset = device_agent[device_agent.index("void DeviceAgent::ResetCoreProfile"):]
     assert reset.index("core_profile_reset_epoch_ = next_epoch") < reset.index(
         "uint32_t acks = 0u")
+    assert "acks >= CORE_PROFILE_RESET_PARTICIPANTS" in reset
+    assert reset.index("offsetof(CoreProfile, reset_pause)") < reset.index(
+        "offsetof(CoreProfile, reset_epoch)")

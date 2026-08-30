@@ -215,7 +215,8 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("active_waitlist_jobs", ctypes.c_uint32),
         ] + ([
             ("reset_epoch", ctypes.c_uint32),
-            ("reset_acks", ctypes.c_uint32), ("_pad0", ctypes.c_uint32),
+            ("reset_acks", ctypes.c_uint32),
+            ("reset_pause", ctypes.c_uint32),
         ] if profile_v5 else [("_pad0", ctypes.c_uint32)]) + [
             ("capture_start_ns", ctypes.c_uint64),
             ("capture_end_ns", ctypes.c_uint64),

@@ -69,6 +69,31 @@ __global__ void ActivityCaptureBoundaryKernel(CoreProfile* profile)
     if (dispatch_counted) CoreScoreboardWorkerLeave(scoreboard);
 }
 
+__global__ void DelayedProfileWriterKernel(CoreProfile* profile)
+{
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    uint32_t reset_epoch_seen = 0u;
+
+    // Model an issuer phase that captured its timestamp before the host
+    // published Off. Its delayed write must precede its reset acknowledgement.
+    CoreDurationAdd(profile->issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim], 77u);
+    if (CoreProfileAcknowledgeReset(profile, reset_epoch_seen)) {
+        CoreProfileWaitForResetRelease(profile);
+    }
+}
+
+__global__ void ResetAfterWriterAckKernel(CoreProfile* profile)
+{
+    if (threadIdx.x != 0u || blockIdx.x != 0u) return;
+    while (profile->reset_acks.load(cuda::memory_order_acquire) == 0u) {
+        __nanosleep(100u);
+    }
+    profile->issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim] =
+        CoreDurationAggregate{};
+    __threadfence();
+    profile->reset_pause.store(0u, cuda::memory_order_release);
+}
+
 int main()
 {
     CoreDurationAggregate agg{};
@@ -186,6 +211,34 @@ int main()
     assert(profile.sbw.idle_workers_state.load(cuda::memory_order_relaxed) ==
            (uint32_t)N_WORKERS_PER_DEVICE);
     assert(profile.capture_end_ns == 800u);
+
+    // A delayed sidecar writer and the resetter run concurrently. The resetter
+    // may replace data only after the writer acknowledges, and the writer must
+    // remain paused until that replacement releases it.
+    std::memset(&profile, 0, sizeof(CoreProfile));
+    profile.schema_version = CORE_PROFILE_SCHEMA_VERSION;
+    profile.reset_epoch.store(1u, cuda::memory_order_relaxed);
+    profile.reset_pause.store(1u, cuda::memory_order_relaxed);
+    CUDA_OK(cudaMalloc(&device, sizeof(CoreProfile)));
+    CUDA_OK(cudaMemcpy(
+        device, &profile, sizeof(CoreProfile), cudaMemcpyHostToDevice));
+    cudaStream_t writer_stream = nullptr;
+    cudaStream_t reset_stream = nullptr;
+    CUDA_OK(cudaStreamCreateWithFlags(&writer_stream, cudaStreamNonBlocking));
+    CUDA_OK(cudaStreamCreateWithFlags(&reset_stream, cudaStreamNonBlocking));
+    DelayedProfileWriterKernel<<<1, 1, 0, writer_stream>>>(device);
+    ResetAfterWriterAckKernel<<<1, 1, 0, reset_stream>>>(device);
+    CUDA_OK(cudaStreamSynchronize(writer_stream));
+    CUDA_OK(cudaStreamSynchronize(reset_stream));
+    CUDA_OK(cudaStreamDestroy(writer_stream));
+    CUDA_OK(cudaStreamDestroy(reset_stream));
+    CUDA_OK(cudaMemcpy(
+        &profile, device, sizeof(CoreProfile), cudaMemcpyDeviceToHost));
+    CUDA_OK(cudaFree(device));
+    assert(profile.reset_acks.load(cuda::memory_order_relaxed) == 1u);
+    assert(profile.reset_pause.load(cuda::memory_order_relaxed) == 0u);
+    assert(profile.issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim].count == 0u);
+    assert(profile.issuer.phase[(uint32_t)CoreIssuerPhase::SinkClaim].total_ns == 0u);
 
     std::puts("core_profile_test: PASS");
     return 0;
