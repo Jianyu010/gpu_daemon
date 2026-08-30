@@ -15,6 +15,7 @@ from typing import Mapping
 
 
 CORE_PROFILE_SCHEMA_VERSION = 5
+CORE_PROFILE_SUPPORTED_SCHEMA_VERSIONS = (4, 5)
 
 ISSUER_PHASE_NAMES = (
     "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
@@ -87,24 +88,32 @@ class IssuerFuncProfile(ctypes.Structure):
     _fields_ = [("stage_issue_wall", DurationAggregate), ("enqueue", EnqueueProbe)]
 
 
+SBW_PROFILE_FIELDS = [
+    ("promotion_scan", DurationAggregate),
+    ("completion_check", DurationAggregate),
+    ("cleanup", DurationAggregate),
+    ("inactive_scan", DurationAggregate),
+    ("active_visit_gap", DurationAggregate),
+    ("readiness_to_promotion", DurationAggregate),
+    ("promotion_enqueue", EnqueueProbe),
+    ("slots_scanned", ctypes.c_uint64),
+    ("dependencies_ready", ctypes.c_uint64),
+    ("promoted", ctypes.c_uint64),
+    ("promotion_cas_failures", ctypes.c_uint64),
+    ("promotion_queue_failures", ctypes.c_uint64),
+    ("all_workers_idle_ns", ctypes.c_uint64),
+    ("all_workers_idle_longest_ns", ctypes.c_uint64),
+    ("all_workers_idle_entries", ctypes.c_uint64),
+    ("all_workers_idle_entered_ns", ctypes.c_uint64),
+]
+
+
+class SbwProfileV4(ctypes.Structure):
+    _fields_ = SBW_PROFILE_FIELDS
+
+
 class SbwProfile(ctypes.Structure):
-    _fields_ = [
-        ("promotion_scan", DurationAggregate),
-        ("completion_check", DurationAggregate),
-        ("cleanup", DurationAggregate),
-        ("inactive_scan", DurationAggregate),
-        ("active_visit_gap", DurationAggregate),
-        ("readiness_to_promotion", DurationAggregate),
-        ("promotion_enqueue", EnqueueProbe),
-        ("slots_scanned", ctypes.c_uint64),
-        ("dependencies_ready", ctypes.c_uint64),
-        ("promoted", ctypes.c_uint64),
-        ("promotion_cas_failures", ctypes.c_uint64),
-        ("promotion_queue_failures", ctypes.c_uint64),
-        ("all_workers_idle_ns", ctypes.c_uint64),
-        ("all_workers_idle_longest_ns", ctypes.c_uint64),
-        ("all_workers_idle_entries", ctypes.c_uint64),
-        ("all_workers_idle_entered_ns", ctypes.c_uint64),
+    _fields_ = SBW_PROFILE_FIELDS + [
         ("idle_workers_state", ctypes.c_uint32),
         ("_idle_pad", ctypes.c_uint32),
     ]
@@ -152,6 +161,9 @@ class ProfileEvent(ctypes.Structure):
 
 def make_core_profile_type(layout: CoreProfileLayout):
     """Build the naturally aligned ctypes mirror for one compiled layout."""
+    if layout.schema_version not in CORE_PROFILE_SUPPORTED_SCHEMA_VERSIONS:
+        raise ValueError(f"unsupported core profile schema {layout.schema_version}")
+    profile_v5 = layout.schema_version >= 5
     class IssuerProfile(ctypes.Structure):
         _fields_ = [
             ("phase", DurationAggregate * len(ISSUER_PHASE_NAMES)),
@@ -170,9 +182,10 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("states", StateDurations), ("tracker", StateTracker),
             ("last_retirement_ns", ctypes.c_uint64),
             ("last_retired_func", ctypes.c_uint8),
+        ] + ([
             ("fleet_idle_member", ctypes.c_uint8),
             ("_pad", ctypes.c_uint8 * 6),
-        ]
+        ] if profile_v5 else [("_pad", ctypes.c_uint8 * 7)])
 
     class ScoreboardProfile(ctypes.Structure):
         _fields_ = [
@@ -184,9 +197,13 @@ def make_core_profile_type(layout: CoreProfileLayout):
                              * layout.max_pipeline_stages),
             ("stage_ready_ns", ctypes.c_uint64 * layout.max_pipeline_stages),
             ("last_visit_ns", ctypes.c_uint64),
+        ] + ([
             ("current_active_workers", ctypes.c_uint32),
             ("peak_active_workers", ctypes.c_uint32),
-        ]
+        ] if profile_v5 else [
+            ("peak_active_workers", ctypes.c_uint32),
+            ("_pad", ctypes.c_uint32),
+        ])
 
     class EventRing(ctypes.Structure):
         _fields_ = [
@@ -202,7 +219,8 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("capture_end_ns", ctypes.c_uint64),
             ("concurrent_ctas", ctypes.c_uint32 * layout.func_capacity),
             ("peak_concurrent_ctas", ctypes.c_uint32 * layout.func_capacity),
-            ("issuer", IssuerProfile), ("sbw", SbwProfile),
+            ("issuer", IssuerProfile),
+            ("sbw", SbwProfile if profile_v5 else SbwProfileV4),
             ("workers", WorkerProfile * layout.n_workers),
             ("scoreboard_map", ScoreboardMapEntry * layout.scoreboard_map_capacity),
             ("scoreboards", ScoreboardProfile * layout.n_token_buffer),
@@ -426,7 +444,7 @@ def _events(profile) -> dict:
 
 def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None) -> dict:
     schema = int(profile.schema_version)
-    if schema != CORE_PROFILE_SCHEMA_VERSION:
+    if schema not in CORE_PROFILE_SUPPORTED_SCHEMA_VERSIONS:
         raise ValueError(f"unsupported core profile schema {schema}")
     names = _func_names(registry_names)
     issuer_functions = {}
