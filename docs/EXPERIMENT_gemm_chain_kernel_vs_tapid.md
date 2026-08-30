@@ -2,8 +2,12 @@
 
 Branch `experiment_GEMM_kernel_vs_TAPID`. Node `gpu_node`, one GPU, `ARCH=sm_90`.
 
-    Y = D · (C · (B · (A · X)))     four square FP32 8192³ GEMMs
+    Y = ((((X · A) · B) · C) · D)   four square FP32 8192³ GEMMs
                                     FULL barrier between every pair
+
+Activation on the left, because that is TAPID's `DataBlock` layout: a
+[rows, cols] activation times a K-major [K, N] weight. It is the transpose of
+`D·(C·(B·(A·X)))` and identical in cost, shape and dependency structure.
 
 The question was where TAPID loses to four plain kernel launches. The answer is
 that it loses in four separable places, and **not** in the one the architecture
@@ -30,15 +34,35 @@ accuracy/speed trade hiding anywhere in this comparison.
 
 ## 2. The rungs
 
-| rung | what it is |
+The rungs vary **two independent axes**: grid width (how many CTAs), and what
+supplies the barrier between one GEMM and the next.
+
+| rung | launches for 4 GEMMs | grid width | inter-GEMM barrier | tile index from | blocks co-resident? |
+|---|---|---|---|---|---|
+| **L1 launch** | 4 | 4096, one per tile | kernel boundary | `blockIdx` | no — each exits after one tile |
+| **L2 stride** | 4 | `grid_ctas` | kernel boundary | `blockIdx` + grid stride | no — each exits at end of launch |
+| **L3 fused** | **1** | `grid_ctas` | `cg::grid_group::sync()` | `blockIdx` + grid stride | **yes, required** |
+| **L4 tapid** | 0 — resident since startup | `N_WORKERS_PER_DEVICE` | graph dependency edge | atomic `next_tile.fetch_add` | **yes, required** |
+
+* **L2 − L1** isolates grid width alone. Both still relaunch per GEMM.
+  **L2 is not persistent across the chain** — it was originally named
+  `GemmPersistKernel`, which was wrong and is now `GemmStrideKernel`. Its only
+  distinction from L1 is a narrow grid walked with a grid-stride loop, so
+  TAPID's CTA count can be reproduced with nothing else changed.
+* **L3 − L2** isolates the barrier. Same width, but blocks are created once and
+  do not exit until all *n* GEMMs are done, so the grid must be fully
+  co-resident — a cooperative launch, exactly TAPID's constraint. **L3 is the
+  rung shaped like TAPID.**
+* **L4 − L3** is everything else TAPID does: per-job acquisition off a
+  dependency graph instead of an arithmetic tile index.
+
+Three side rungs charge TAPID's other structural differences against L2:
+
+| rung | what it adds to L2 |
 |---|---|
-| **L1 launch** | one kernel per GEMM, natural grid (64×64 = 4096 CTAs), `cudaDeviceSynchronize` between. The reference. |
-| **L2 persist** | one kernel per GEMM, but only `N_WORKERS_PER_DEVICE` = 80 CTAs with a grid-stride tile loop. Isolates TAPID's CTA count. |
-| **L2d daemon** | L2 plus 6 CTAs that poll device memory for the life of the work, like TAPID's `N_DAEMON_BLOCKS`. |
-| **L2i indirect** | L2, but the tile is reached through a `__device__` function pointer, like `g_worker_fn_table[]`. |
+| **L2d daemon** | 6 CTAs polling device memory for the life of the work, like `N_DAEMON_BLOCKS`. |
+| **L2i indirect** | the tile reached through a `__device__` function pointer, like `g_worker_fn_table[]`. |
 | **L2x both** | indirect **and** daemons: every structural difference from TAPID's launch except the scheduler. |
-| **L3 fused** | ONE cooperative launch, 80 CTAs, `grid.sync()` between GEMMs. Prices the kernel boundary TAPID exists to remove. |
-| **L4 tapid** | the real runtime: one graph node, *n* FullBarrier stages, `omni_entry`, JobIssuer, the dependency graph. |
 
 Each rung is measured at 1, 2, 4 and 8 chained GEMMs, so a least-squares fit
 separates fixed per-batch cost (intercept) from per-GEMM cost (slope). The fits
@@ -63,7 +87,7 @@ Per-GEMM slopes and the fixed term, from the four-point fit:
 | rung | ms per GEMM | fixed ms | TFLOP/s |
 |---|---|---|---|
 | L1 launch | 25.80 | 0.0 | 42.6 |
-| L2 persist | 44.41 | 0.1 | 24.7 |
+| L2 stride | 44.41 | 0.1 | 24.7 |
 | L2d daemon | 45.82 | −0.1 | 24.0 |
 | L2i indirect | 58.04 | 0.0 | 18.9 |
 | L2x both | 58.07 | 0.0 | 18.9 |
@@ -306,7 +330,7 @@ to `N_WORKERS_PER_DEVICE`, so `L2` co-varies and lands on the CTA-sweep curve
 above independently — 177.47 / 146.97 at 80 / 96 workers against 177.77 / 147.16
 measured standalone, 0.2 % across separate builds and processes.
 
-| workers | L1 launch | L2 persist | L4 tapid | L4 / L1 | L4 − L2 |
+| workers | L1 launch | L2 stride | L4 tapid | L4 / L1 | L4 − L2 |
 |---|---|---|---|---|---|
 | 80 | 103.19 | 177.47 | 366.96 | 3.56× | 189.5 |
 | 96 | 103.19 | 146.97 | 325.13 | 3.15× | 178.2 |
