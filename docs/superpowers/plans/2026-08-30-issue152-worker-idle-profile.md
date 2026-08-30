@@ -42,17 +42,17 @@ reset replaces the sidecar. Keep all changes behind `TAPID_TEST_CORE_PROFILE`.
 
 ### Task 3: Verify and benchmark
 
-- [ ] Build base/candidate profile libraries from detached worktrees with
+- [x] Build base/candidate profile libraries from detached worktrees with
   identical flags.
-- [ ] Run interleaved 4-token profile A/B, three rounds.
-- [ ] Run interleaved 64-token profile A/B, three rounds.
-- [ ] Run interleaved 1024-token profile A/B, three rounds.
-- [ ] Record exact SHAs, library hashes, raw paths, per-round wall/correctness,
+- [x] Run interleaved 4-token profile A/B, three rounds.
+- [x] Run interleaved 64-token profile A/B, three rounds.
+- [x] Run interleaved 1024-token profile A/B, three rounds.
+- [x] Record exact SHAs, library hashes, raw paths, per-round wall/correctness,
   restored metrics, and the merge verdict.
 
 ### Task 4: Review and conditionally integrate
 
-- [ ] Run relevant GPU and source/Python verification from the final commit.
+- [x] Run relevant GPU and source/Python verification from the final commit.
 - [ ] Request independent review and fix all Critical/Important findings.
 - [ ] Create a PR targeting `substrate_refactor` with the complete A/B record.
 - [ ] Merge only on restored metrics, correctness, and no repeatable wall
