@@ -98,9 +98,16 @@ FullBarrier chain offers none to earn.
 
 `N_WORKERS_PER_DEVICE` is the literal `80` in `config.cuh`, with the comment
 "80 + 6 daemons = 86 (L20=92 SMs)". This node reports `NVIDIA L20X` but is
-**compute capability 9.0 with 132 SMs**. A CTA-width sweep of the identical
-kernel shows the machine weak-scales essentially perfectly up to its SM count
-and then saturates:
+**compute capability 9.0 with 132 SMs**.
+
+The table below is the **`L2` baseline kernel, not TAPID**: `--cta-sweep`
+relaunches `GemmPersistKernel` at each grid width, 4 chained GEMMs, median of 3,
+every row a measured run. TAPID cannot be swept this way — `omni_entry` is
+persistent and must be fully co-resident, so 264 / 528 / 4096 CTAs would
+deadlock before doing any work. What it establishes is that *the machine*
+weak-scales with CTA count, which is what makes "80 of 132 SMs" a real loss.
+TAPID's own worker sweep is in the addendum and needed a separate compile per
+point.
 
 | CTAs | 32 | 64 | 80 | 96 | 132 | 264 | 528 | 4096 |
 |---|---|---|---|---|---|---|---|---|
@@ -291,6 +298,13 @@ daemons are worth exactly four of them — with them on, the same 128-CTA ceilin
 allows 122. Disabling them is a 3.3 % larger worker pool, not a step change.
 
 ## Steady state, four chained 8192³ GEMMs
+
+`N_WORKERS_PER_DEVICE` is compile-time, so this is five separate builds
+(`GEMMEXP_WORKERS=W`, object dir cleared between each), five binaries, each run
+under its own reservation. Every row is a measured TAPID run. `--ctas` defaults
+to `N_WORKERS_PER_DEVICE`, so `L2` co-varies and lands on the CTA-sweep curve
+above independently — 177.47 / 146.97 at 80 / 96 workers against 177.77 / 147.16
+measured standalone, 0.2 % across separate builds and processes.
 
 | workers | L1 launch | L2 persist | L4 tapid | L4 / L1 | L4 − L2 |
 |---|---|---|---|---|---|
