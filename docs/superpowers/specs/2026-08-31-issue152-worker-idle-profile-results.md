@@ -35,11 +35,12 @@ Libraries and raw reports are retained under
 `/data/ljy/issue152-idle-profile-bench`. All CUDA execution went through
 `gpu run` on `gpu_node`.
 
-The final lifecycle reproductions are `profint-issue152-resetdiag3` and the
-aborted `profint-issue152-final3-4`. Both complete warmup, then reject reset
-before the measured candidate run. Earlier `final2` groups are retained only to
-show the probe's functional signal and preliminary performance; they predate the
-reviewed reset barrier and are not merge evidence.
+The exact final-revision lifecycle reproduction is
+`profint-issue152-resetdiag3`. The aborted `profint-issue152-final3-4` group is
+from an earlier fail-closed reset iteration. Both complete warmup, then reject
+reset before the measured candidate run. Earlier `final2` groups are retained
+only to show the probe's functional signal and preliminary performance; they
+predate the reviewed reset barrier and are not merge evidence.
 
 ## Exploratory A/B before reset review
 
@@ -102,3 +103,5 @@ The CUDA gate covers a deterministic 600 ns known-idle window with a 500 ns
 longest interval, concurrent fleet boundaries, idempotent close, balanced
 scoreboard activity, and a delayed-writer/reset race. These focused contracts
 pass; the real persistent JobIssuer lifecycle is the blocking acceptance failure.
+The reset success path is therefore logic-reviewed rather than integration-tested
+and must gain a real persistent-kernel success case before any future merge.
