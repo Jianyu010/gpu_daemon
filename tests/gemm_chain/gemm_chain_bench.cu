@@ -121,6 +121,41 @@ void GemmPersistKernel(const float* X, const float* W, float* Y,
 }
 
 
+
+// ---- L2i: L2 through an indirect device function pointer ----------------
+// TAPID resolves a registered WorkerOP through g_worker_fn_table[], i.e. an
+// indirect __device__ call. An indirect callee cannot be inlined, so ptxas has
+// to give it the ABI treatment -- a real stack frame, and whatever that does to
+// a body whose hot state is a 64-element register accumulator. This rung is the
+// identical tile reached the identical way, so it prices that indirection with
+// nothing else attached.
+using TileFn = void (*)(const gemm_chain::TileArgs&, float*, uint32_t);
+
+__device__ void TileThroughPointer(const gemm_chain::TileArgs& a, float* smem,
+                                   uint32_t tid)
+{
+    gemm_chain::Tile(a, smem, tid);
+}
+
+__device__ TileFn g_tile_fn = nullptr;
+
+__global__ void InstallTileFn() { g_tile_fn = TileThroughPointer; }
+
+__global__ __launch_bounds__(gemm_chain::kThreads)
+void GemmPersistIndirectKernel(const float* X, const float* W, float* Y,
+                               uint32_t M, uint32_t N, uint32_t K,
+                               uint32_t row_tiles, uint32_t col_tiles)
+{
+    extern __shared__ float smem[];
+    const uint32_t tid = threadIdx.y * blockDim.x + threadIdx.x;
+    const uint32_t total = row_tiles * col_tiles;
+    for (uint32_t t = blockIdx.x; t < total; t += gridDim.x) {
+        const gemm_chain::TileArgs a =
+            MakeTile(X, W, Y, M, N, K, t / col_tiles, t % col_tiles);
+        g_tile_fn(a, smem, tid);
+    }
+}
+
 // ---- L2d: L2 plus daemon impostors -------------------------------------
 // TAPID's persistent launch is N_WORKERS_PER_DEVICE workers PLUS N_DAEMON_BLOCKS
 // CTAs that do nothing but poll device memory for the lifetime of the work.
@@ -385,6 +420,7 @@ int main(int argc, char** argv)
     // static + 40960 B dynamic = 73904 B, against 1024 + 16384 = 17408 here).
     uint32_t smem_request = gemm_chain::kSmemBytes;
     uint32_t n_daemons = 0u;
+    bool run_indirect = false;
     bool cta_sweep = false;
     std::vector<uint32_t> stage_counts{1u, 2u, 4u, 8u};
     bool run_tapid = true;
@@ -402,6 +438,7 @@ int main(int argc, char** argv)
                 stage_counts.push_back((uint32_t)std::atoi(tok));
             continue;
         }
+        if (arg == "--indirect") { run_indirect = true; continue; }
         if (arg == "--daemons" && a + 1 < argc) { n_daemons = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--smem" && a + 1 < argc) { smem_request = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--k" && a + 1 < argc) { K = (uint32_t)std::atoi(argv[++a]); continue; }
@@ -411,7 +448,7 @@ int main(int argc, char** argv)
         if (arg == "--no-baseline") { run_baseline = false; continue; }
         std::printf("usage: gemm_chain_bench [--gpu N] [--rows M] [--reps R] "
                     "[--stages 1,2,4,8] [--k K] [--ctas N] [--cta-sweep] "
-                    "[--smem BYTES] [--daemons N] "
+                    "[--smem BYTES] [--daemons N] [--indirect] "
                     "[--no-tapid] [--no-baseline]\n");
         return 2;
     }
@@ -558,6 +595,38 @@ int main(int argc, char** argv)
                 std::printf("check L2 vs L1 : rel_rms=%.3e max|e|=%.3e exact=%llu/%llu\n",
                             d.rel_rms, d.max_abs,
                             (unsigned long long)d.exact, (unsigned long long)d.total);
+            }
+
+            // L2i — same 80 GEMM CTAs, tile reached through a function pointer.
+            if (run_indirect) {
+                InstallTileFn<<<1, 1>>>();
+                CU_OK(cudaDeviceSynchronize());
+                auto l2i = [&]() {
+                    for (uint32_t st = 0u; st < stages; st++) {
+                        auto io = chain_buffers(st);
+                        GemmPersistIndirectKernel<<<persist_ctas, block, smem>>>(
+                            io.first, dW[st & 3u], io.second, M, N, K, row_tiles,
+                            col_tiles);
+                        CU_OK(cudaDeviceSynchronize());
+                    }
+                };
+                l2i();
+                CU_OK(cudaGetLastError());
+                t.clear();
+                for (uint32_t r = 0u; r < reps; r++) {
+                    const double t0 = NowMs();
+                    l2i();
+                    t.push_back(NowMs() - t0);
+                }
+                Record("L2i indirect", stages, Median(t), M, N, K);
+                if (stages == 4u) {
+                    CU_OK(cudaMemcpy(got.data(), chain_buffers(stages - 1u).second,
+                                     act_elems * sizeof(float), cudaMemcpyDeviceToHost));
+                    const Diff d = Compare(got, ref);
+                    std::printf("check L2i vs L1: rel_rms=%.3e max|e|=%.3e exact=%llu/%llu\n",
+                                d.rel_rms, d.max_abs,
+                                (unsigned long long)d.exact, (unsigned long long)d.total);
+                }
             }
 
             // L2d — same 80 GEMM CTAs, plus TAPID's polling daemon CTAs.
@@ -758,8 +827,8 @@ int main(int argc, char** argv)
     }
     std::printf("\nlinear fit  ms = intercept + slope * n_gemms\n");
     std::printf("%-11s %14s %14s\n", "rung", "intercept ms", "per-GEMM ms");
-    for (const char* rung : {"L1 launch", "L2 persist", "L2d daemon", "L3 fused",
-                             "L4 tapid"}) {
+    for (const char* rung : {"L1 launch", "L2 persist", "L2i indirect",
+                             "L2d daemon", "L3 fused", "L4 tapid"}) {
         double a = 0.0, b = 0.0;
         FitLine(rung, &a, &b);
         if (a == 0.0 && b == 0.0) continue;
