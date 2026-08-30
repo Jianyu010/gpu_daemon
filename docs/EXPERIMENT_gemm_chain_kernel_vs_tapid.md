@@ -330,21 +330,36 @@ to `N_WORKERS_PER_DEVICE`, so `L2` co-varies and lands on the CTA-sweep curve
 above independently — 177.47 / 146.97 at 80 / 96 workers against 177.77 / 147.16
 measured standalone, 0.2 % across separate builds and processes.
 
-| workers | L1 launch | L2 stride | L4 tapid | L4 / L1 | L4 − L2 |
-|---|---|---|---|---|---|
-| 80 | 103.19 | 177.47 | 366.96 | 3.56× | 189.5 |
-| 96 | 103.19 | 146.97 | 325.13 | 3.15× | 178.2 |
-| 112 | 103.19 | 126.81 | 309.76 | 3.00× | 183.0 |
-| **126** | **103.16** | **113.04** | **306.88** | **2.97×** | **193.8** |
+| workers | L1 launch | L2 stride | L3 fused | L4 tapid | L3 − L2 | L4 / L1 | **L4 / L3** |
+|---|---|---|---|---|---|---|---|
+| 80 | 103.19 | 177.47 | 177.95 | 366.96 | 0.48 | 3.56× | **2.06×** |
+| 96 | 103.19 | 146.97 | 147.63 | 325.13 | 0.66 | 3.15× | **2.20×** |
+| 112 | 103.19 | 126.81 | 127.13 | 309.76 | 0.32 | 3.00× | **2.44×** |
+| **126** | **103.16** | **113.04** | **113.57** | **306.88** | **0.54** | **2.97×** | **2.70×** |
 
 Per-GEMM fit slopes over the same runs:
 
-| workers | L1 | L2 | L4 tapid | L4 − L2 |
-|---|---|---|---|---|
-| 80 | 25.80 | 44.43 | 89.45 | 45.02 |
-| 96 | 25.80 | 36.80 | 80.14 | 43.34 |
-| 112 | 25.80 | 31.70 | 77.97 | 46.27 |
-| 126 | 25.80 | 28.28 | 77.14 | 48.86 |
+| workers | L1 | L2 | L3 | L4 tapid | L3 − L2 | **L4 − L3** |
+|---|---|---|---|---|---|---|
+| 80 | 25.80 | 44.43 | 44.51 | 89.45 | 0.08 | **44.95** |
+| 96 | 25.80 | 36.80 | 36.90 | 80.14 | 0.11 | **43.24** |
+| 112 | 25.80 | 31.70 | 31.78 | 77.97 | 0.08 | **46.19** |
+| 126 | 25.80 | 28.28 | 28.39 | 77.14 | 0.11 | **48.75** |
+
+### L3 is the number TAPID should actually be measured against
+
+L3 is a from-scratch, naively constructed implementation of TAPID's own
+architecture: persistent blocks that never exit, a device-memory barrier between
+stages, a static graph. It lands at **1.10x** the launch reference. TAPID lands
+at 2.97x.
+
+So TAPID's deficit is not 2.97x against kernel launches — it is **2.70x against
+a naive implementation of what it is**. And that gap *widens* as workers are
+added (2.06x -> 2.70x), because L3 scales with the pool and TAPID does not.
+
+One grid barrier costs **~0.13 ms and is flat in grid width** (L3 - L2 over four
+barriers, at every worker count). TAPID's per-stage overhead is 48.75 ms.
+**375x more expensive per stage boundary**, for the same logical event.
 
 ### The headline moved, and then stopped moving
 
@@ -486,11 +501,18 @@ SM drops to one CTA, for every workload, permanently.
 confirms `2 co-resident per SM x 132 SMs = 264`. 250 workers + 2 daemons = 252
 CTAs, all resident, runs clean. `T(8) - T(4)`, ms:
 
-| build | workers | CTAs | omni regs | L1 | L2 | **L4** |
-|---|---|---|---|---|---|---|
-| `w126_m1` | 126 | 128 @ 1/SM | 254 | 103.16 | 113.04 | **306.9** |
-| `w126_m1r128` | 126 | 128 @ 2/SM | 128 | 104.66 | 109.58 | **371.1** |
-| `w250_m2r128` | 250 | 252 @ 2/SM | 128 | 104.62 | 109.39 | **409.8** |
+| build | workers | CTAs | omni regs | L1 | L2 | L3 | **L4** |
+|---|---|---|---|---|---|---|---|
+| `w126_m1` | 126 | 128 @ 1/SM | 254 | 103.16 | 113.04 | 113.57 | **306.9** |
+| `w127_m1` | 127 | 129 @ 1/SM | 254 | 103.24 | 113.20 | 113.73 | **363.6** |
+| `w128_m1` | 128 | 130 @ 1/SM | 254 | 103.23 | 109.88 | 110.15 | **276.8** |
+| `w129_m1` | 129 | 131 @ 1/SM | 254 | 103.42 | 109.88 | 110.76 | **320.9** |
+| `w126_m1r128` | 126 | 128 @ 2/SM | 128 | 104.66 | 109.58 | 111.68 | **371.1** |
+| `w250_m2r128` | 250 | 252 @ 2/SM | 128 | 104.62 | 109.39 | *skipped* | **409.8** |
+
+L3 is skipped at 250 CTAs because its own occupancy query returns 132
+co-resident: **the cooperative path has the same ~1 CTA/SM ceiling**, so "go
+wider" is not available to it either.
 
 Two separable costs:
 
