@@ -5,8 +5,9 @@ transitions without regressing profile-build wall time.
 
 **Architecture:** Track per-worker idle membership in worker-local registers,
 serialize only all-idle boundary transitions in a packed device atomic, balance
-scoreboard activity with per-dispatch tokens, and handshake all 80 workers before
-reset replaces the sidecar. Keep all changes behind `TAPID_TEST_CORE_PROFILE`.
+scoreboard activity with per-dispatch tokens, and handshake all 80 workers plus
+JobIssuer before reset replaces the sidecar. Keep all changes behind
+`TAPID_TEST_CORE_PROFILE`.
 
 ### Task 1: Add failing profiler transition contracts
 
@@ -53,7 +54,8 @@ reset replaces the sidecar. Keep all changes behind `TAPID_TEST_CORE_PROFILE`.
 ### Task 4: Review and conditionally integrate
 
 - [x] Run relevant GPU and source/Python verification from the final commit.
-- [ ] Request independent review and fix all Critical/Important findings.
+- [x] Request independent review and fix the sidecar race by failing closed when
+  JobIssuer cannot quiesce; record the resulting acceptance failure.
 - [ ] Create a PR targeting `substrate_refactor` with the complete A/B record.
 - [ ] Merge only on restored metrics, correctness, and no repeatable wall
   regression; otherwise leave the PR open.
