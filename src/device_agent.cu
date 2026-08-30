@@ -1018,6 +1018,11 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
     std::memset(host, 0, sizeof(CoreProfile));
     host->schema_version = CORE_PROFILE_SCHEMA_VERSION;
     host->mode.store((uint32_t)CoreProfileMode::Off, cuda::memory_order_relaxed);
+    host->sbw.idle_workers_state.store(
+        (uint32_t)N_WORKERS_PER_DEVICE, cuda::memory_order_relaxed);
+    for (uint32_t worker = 0; worker < (uint32_t)N_WORKERS_PER_DEVICE; worker++) {
+        host->workers[worker].fleet_idle_member = 1u;
+    }
 
     for (uint32_t slot = 0; slot < CORE_PROFILE_SCOREBOARD_MAP_CAPACITY; slot++) {
         host->scoreboard_map[slot].key = 0u;

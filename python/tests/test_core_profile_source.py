@@ -132,3 +132,25 @@ def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
     assert "switch (job.sb->stage_snapshot[job.stage_idx].dep)" in worker
     assert "profile_idle_poll" in worker
     assert "Align every lane to the measured dispatch boundary" not in worker
+
+
+def test_worker_profile_owns_idle_fleet_and_active_scoreboard_transitions():
+    worker = (ROOT / "src/workers.cu").read_text(encoding="utf-8")
+    scheduler = (ROOT / "src/scheduler_daemons.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
+
+    for symbol in (
+        "CoreFleetIdleEnter",
+        "CoreFleetIdleLeave",
+        "CoreFleetIdleCloseCapture",
+        "idle_workers_state",
+        "fleet_idle_member",
+        "current_active_workers",
+    ):
+        assert symbol in header or symbol in worker or symbol in scheduler
+
+    assert "CoreFleetIdleEnter(profile" in worker
+    assert "CoreFleetIdleLeave(profile" in worker
+    assert "CoreScoreboardWorkerEnter" in worker
+    assert "CoreScoreboardWorkerLeave" in worker
+    assert "CoreFleetIdleCloseCapture" in scheduler

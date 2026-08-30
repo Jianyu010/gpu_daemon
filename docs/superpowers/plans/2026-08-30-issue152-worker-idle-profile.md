@@ -13,12 +13,12 @@ dispatch/body boundaries. Keep all changes behind `TAPID_TEST_CORE_PROFILE`.
 - Modify: `tests/core_profile_test.cu`
 - Modify: `python/tests/test_core_profile_source.py`
 
-- [ ] Add a CUDA kernel that drives idle join/leave/capture-close with explicit
+- [x] Add a CUDA kernel that drives idle join/leave/capture-close with explicit
   timestamps and asserts known total/longest/entry values.
-- [ ] Add a scoreboard activity kernel that asserts current zero and peak two.
-- [ ] Add source contracts for worker-path joins/leaves and terminal capture
+- [x] Add a scoreboard activity kernel that asserts current zero and peak two.
+- [x] Add source contracts for worker-path joins/leaves and terminal capture
   closure.
-- [ ] Run on `gpu_node` and record RED before implementation.
+- [x] Run on `gpu_node` and record RED before implementation.
 
 ### Task 2: Implement worker-owned transitions
 
@@ -29,13 +29,13 @@ dispatch/body boundaries. Keep all changes behind `TAPID_TEST_CORE_PROFILE`.
 - Modify: `src/device_agent.cu`
 - Modify: `python/tapid/bench/core_profile.py`
 
-- [ ] Bump sidecar schema and update C++/ctypes layouts.
-- [ ] Implement packed idle-fleet enter/leave/capture-close helpers.
-- [ ] Initialize reset-time membership and open at capture publication.
-- [ ] Join after an empty sweep, leave on dequeue, and join the terminal worker
+- [x] Bump sidecar schema and update C++/ctypes layouts.
+- [x] Implement packed idle-fleet enter/leave/capture-close helpers.
+- [x] Initialize reset-time membership and open at capture publication.
+- [x] Join after an empty sweep, leave on dequeue, and join the terminal worker
   before cleanup.
-- [ ] Maintain per-scoreboard current/peak active workers around body execution.
-- [ ] Run the CUDA gate and Python/source contracts to GREEN.
+- [x] Maintain per-scoreboard current/peak active workers around body execution.
+- [x] Run the CUDA gate and Python/source contracts to GREEN.
 
 ### Task 3: Verify and benchmark
 

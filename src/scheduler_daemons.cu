@@ -2091,6 +2091,14 @@ __device__ void JobIssuer()
                 const uint64_t now = TapidGlobalClockNs();
                 if (got_source && this_buffer_in != nullptr) {
                     if (core_profile->capture_start_ns == 0u) {
+                        CoreSbwProfile& sbw = core_profile->sbw;
+                        const uint32_t idle_state = sbw.idle_workers_state.load(
+                            cuda::memory_order_acquire);
+                        if ((idle_state & CORE_PROFILE_IDLE_COUNT_MASK) ==
+                            (uint32_t)N_WORKERS_PER_DEVICE) {
+                            sbw.all_workers_idle_entered_ns = now;
+                            sbw.all_workers_idle_entries = 1u;
+                        }
                         core_profile->capture_start_ns = now;
                         __threadfence();
                     } else if (CoreProfileCaptureActive(core_profile) &&
@@ -3758,22 +3766,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         d_config.core_profile->sbw.cleanup,
                         now - profile_cleanup_start_ns);
                     if (cleaning_terminal_output) {
-                        // Close any open all-workers-idle interval at the
-                        // capture boundary so the post-round machine does
-                        // not lose the trailing idle period.
-                        CoreSbwProfile& sbw = d_config.core_profile->sbw;
-                        if (sbw.all_workers_idle_entered_ns != 0u &&
-                            now > sbw.all_workers_idle_entered_ns) {
-                            const uint64_t elapsed =
-                                now - sbw.all_workers_idle_entered_ns;
-                            sbw.all_workers_idle_ns = CoreSaturatingAdd(
-                                sbw.all_workers_idle_ns, elapsed);
-                            if (elapsed > sbw.all_workers_idle_longest_ns) {
-                                sbw.all_workers_idle_longest_ns = elapsed;
-                            }
-                        }
-                        sbw.all_workers_idle_entered_ns = 0u;
-                        d_config.core_profile->capture_end_ns = now;
+                        CoreFleetIdleCloseCapture(d_config.core_profile, now);
                         __threadfence();
                     }
                 }
@@ -3781,4 +3774,3 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
             }
     __syncthreads();
 }
-

@@ -28,8 +28,15 @@ __device__ void CoreWorkerObserveIdle(uint32_t worker_id)
         profile->active_waitlist_jobs.load(cuda::memory_order_relaxed) != 0u
             ? CoreWorkerState::ReadyQueuesEmptyWaitListNonempty
             : CoreWorkerState::ReadyQueuesEmptyWaitListEmpty;
+    uint64_t now_ns = 0u;
+    if (worker.fleet_idle_member == 0u) {
+        now_ns = TapidGlobalClockNs();
+        CoreFleetIdleEnter(profile, now_ns);
+        worker.fleet_idle_member = 1u;
+    }
     if (worker.tracker.state != desired || worker.tracker.entered_ns == 0u) {
-        CoreStateEnter(worker.tracker, worker.states, desired, TapidGlobalClockNs());
+        if (now_ns == 0u) now_ns = TapidGlobalClockNs();
+        CoreStateEnter(worker.tracker, worker.states, desired, now_ns);
     }
 }
 
@@ -45,10 +52,16 @@ __device__ uint64_t CoreWorkerOnDequeue(
     const bool closes_empty_state =
         worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListEmpty ||
         worker.tracker.state == CoreWorkerState::ReadyQueuesEmptyWaitListNonempty;
-    if (!sampled && worker.last_retirement_ns == 0u && !closes_empty_state) {
+    const bool leaves_idle_fleet = worker.fleet_idle_member != 0u;
+    if (!sampled && worker.last_retirement_ns == 0u && !closes_empty_state &&
+        !leaves_idle_fleet) {
         return 0u;
     }
     const uint64_t now_ns = TapidGlobalClockNs();
+    if (leaves_idle_fleet) {
+        CoreFleetIdleLeave(profile, now_ns);
+        worker.fleet_idle_member = 0u;
+    }
     if (worker.last_retirement_ns != 0u && now_ns >= worker.last_retirement_ns) {
         CoreDurationAdd(
             worker.op[worker.last_retired_func].retirement_to_next_dequeue,
@@ -80,6 +93,10 @@ __device__ uint64_t CoreWorkerOnDispatch(
                       &profile->peak_concurrent_ctas[func]),
                   v);
     }
+    const uint16_t scoreboard_index = CoreLookupScoreboardIndex(profile, job.sb);
+    if (scoreboard_index != UINT16_MAX && scoreboard_index < N_TOKEN_BUFFER) {
+        CoreScoreboardWorkerEnter(profile->scoreboards[scoreboard_index]);
+    }
 
     if (dequeued_ns == 0u) return 0u;
     const uint64_t now = TapidGlobalClockNs();
@@ -101,6 +118,10 @@ __device__ uint64_t CoreWorkerOnBodyComplete(
     if (func < CORE_PROFILE_FUNC_CAPACITY) {
         profile->concurrent_ctas[func].fetch_sub(
             1u, cuda::memory_order_relaxed);
+    }
+    const uint16_t scoreboard_index = CoreLookupScoreboardIndex(profile, job.sb);
+    if (scoreboard_index != UINT16_MAX && scoreboard_index < N_TOKEN_BUFFER) {
+        CoreScoreboardWorkerLeave(profile->scoreboards[scoreboard_index]);
     }
 
     if (body_start_ns == 0u) return 0u;
@@ -469,6 +490,9 @@ __device__ void PersistentCore(uint32_t worker_id)
         }
         __syncthreads();
         if (s_sop_complete) {
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (t.linear_id == 0) CoreWorkerObserveIdle(worker_id);
+#endif
             CleanupTail(s_j.sb, t);
         }
         __syncthreads();

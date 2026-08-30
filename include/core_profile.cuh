@@ -12,11 +12,11 @@
 
 struct ScoreBoard;
 
-static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 4u;
+static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 5u;
 static constexpr uint32_t CORE_PROFILE_FUNC_CAPACITY = 256u;
 static constexpr uint32_t CORE_PROFILE_EVENT_CAPACITY = 8192u;
 static constexpr uint32_t CORE_PROFILE_SCOREBOARD_MAP_CAPACITY = 32u;
-// Issue #122 per-SOP profiling: sample every job so each of the 89 workers'
+// Issue #122 per-SOP profiling: sample every job so each production worker's
 // per-operator timing slots (workers[w].op[func]) are fully populated, not
 // 1/8-sampled. The hooks stay microsecond-cheap (a clock read + a few atomic
 // adds), so the extra 8x probe density is acceptable for SOP-gate workloads.
@@ -387,14 +387,20 @@ struct CoreSbwProfile {
     uint64_t promoted{0};
     uint64_t promotion_cas_failures{0};
     uint64_t promotion_queue_failures{0};
-    // Issue #122 per-SOP profile: time during which every worker was
-    // simultaneously not executing a computation task (active_workers[] == 0
-    // on every scoreboard for one full SBW scan round). Only SBW thread 0
-    // reads/writes these — no atomics needed. Host reads after stream sync.
+    // Issue #152: time during which every worker is a member of the idle fleet.
+    // Workers join after an empty full-board acquisition sweep and leave at
+    // dequeue. Boundary timestamps are serialized by idle_workers_state; the
+    // duration fields then have exactly one writer per boundary.
     uint64_t all_workers_idle_ns{0};
     uint64_t all_workers_idle_longest_ns{0};
     uint64_t all_workers_idle_entries{0};
     uint64_t all_workers_idle_entered_ns{0};
+    // Low bits are the number of workers that completed an empty full-board
+    // sweep. The high bit serializes only the 79->80 and 80->79 timestamp
+    // transitions; repeated empty polls do not touch this word.
+    cuda::atomic<uint32_t, cuda::thread_scope_device> idle_workers_state{
+        (uint32_t)N_WORKERS_PER_DEVICE};
+    uint32_t _idle_pad{0};
 };
 
 // Issue #136 rework: flush a THREAD-LOCAL CorePromotionProbe straight into the
@@ -455,7 +461,8 @@ struct CoreWorkerProfile {
     CoreStateTracker tracker;
     uint64_t last_retirement_ns{0};
     uint8_t last_retired_func{0};
-    uint8_t _pad[7]{};
+    uint8_t fleet_idle_member{1};
+    uint8_t _pad[6]{};
 };
 
 struct CoreScoreboardProfile {
@@ -464,12 +471,12 @@ struct CoreScoreboardProfile {
     uint64_t col_ready_ns[MAX_PIPELINE_STAGES][MAX_COMPLETION_COL_GROUPS]{};
     uint64_t stage_ready_ns[MAX_PIPELINE_STAGES]{};
     uint64_t last_visit_ns{0};
-    // Issue #122 per-SOP profile: peak number of workers simultaneously
-    // active on this scoreboard (high-water mark of popcount(active_workers[])).
-    // Per-SOP testing typically has exactly one sb in flight, so this is also
-    // the device-wide peak concurrent worker count for that SOP.
+    // Issue #152: exact profile-only body concurrency for this scoreboard.
+    // Dispatch increments, body completion decrements, and dispatch updates
+    // the high-water mark.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>
+        current_active_workers{0};
     uint32_t peak_active_workers{0};
-    uint32_t _pad{0};
 };
 
 struct CoreScoreboardMapEntry {
@@ -516,6 +523,136 @@ struct CoreProfile {
     CoreScoreboardProfile scoreboards[N_TOKEN_BUFFER];
     CoreProfileEventRing events;
 };
+
+static constexpr uint32_t CORE_PROFILE_IDLE_TRANSITION_LOCK = 1u << 31u;
+static constexpr uint32_t CORE_PROFILE_IDLE_COUNT_MASK =
+    ~CORE_PROFILE_IDLE_TRANSITION_LOCK;
+
+__device__ inline void CoreFleetIdleEnter(CoreProfile* profile, uint64_t now_ns)
+{
+    if (profile == nullptr || profile->capture_start_ns == 0u ||
+        profile->capture_end_ns != 0u) {
+        return;
+    }
+    CoreSbwProfile& sbw = profile->sbw;
+    uint32_t old = sbw.idle_workers_state.load(cuda::memory_order_acquire);
+    while (profile->capture_end_ns == 0u) {
+        if ((old & CORE_PROFILE_IDLE_TRANSITION_LOCK) != 0u) {
+            old = sbw.idle_workers_state.load(cuda::memory_order_acquire);
+            continue;
+        }
+        const uint32_t count = old & CORE_PROFILE_IDLE_COUNT_MASK;
+        if (count >= (uint32_t)N_WORKERS_PER_DEVICE) return;
+        const uint32_t next = count + 1u;
+        const bool opens_interval = next == (uint32_t)N_WORKERS_PER_DEVICE;
+        const uint32_t desired = opens_interval
+            ? CORE_PROFILE_IDLE_TRANSITION_LOCK | next : next;
+        if (!sbw.idle_workers_state.compare_exchange_weak(
+                old, desired, cuda::memory_order_acq_rel,
+                cuda::memory_order_acquire)) {
+            continue;
+        }
+        if (opens_interval) {
+            sbw.all_workers_idle_entered_ns = now_ns;
+            sbw.all_workers_idle_entries = CoreSaturatingAdd(
+                sbw.all_workers_idle_entries, 1u);
+            sbw.idle_workers_state.store(next, cuda::memory_order_release);
+        }
+        return;
+    }
+}
+
+__device__ inline void CoreFleetIdleLeave(CoreProfile* profile, uint64_t now_ns)
+{
+    if (profile == nullptr || profile->capture_start_ns == 0u ||
+        profile->capture_end_ns != 0u) {
+        return;
+    }
+    CoreSbwProfile& sbw = profile->sbw;
+    uint32_t old = sbw.idle_workers_state.load(cuda::memory_order_acquire);
+    while (profile->capture_end_ns == 0u) {
+        if ((old & CORE_PROFILE_IDLE_TRANSITION_LOCK) != 0u) {
+            old = sbw.idle_workers_state.load(cuda::memory_order_acquire);
+            continue;
+        }
+        const uint32_t count = old & CORE_PROFILE_IDLE_COUNT_MASK;
+        if (count == 0u) return;
+        const uint32_t next = count - 1u;
+        const bool closes_interval = count == (uint32_t)N_WORKERS_PER_DEVICE;
+        const uint32_t desired = closes_interval
+            ? CORE_PROFILE_IDLE_TRANSITION_LOCK | next : next;
+        if (!sbw.idle_workers_state.compare_exchange_weak(
+                old, desired, cuda::memory_order_acq_rel,
+                cuda::memory_order_acquire)) {
+            continue;
+        }
+        if (closes_interval) {
+            const uint64_t entered = sbw.all_workers_idle_entered_ns;
+            if (entered != 0u && now_ns > entered) {
+                const uint64_t elapsed = now_ns - entered;
+                sbw.all_workers_idle_ns = CoreSaturatingAdd(
+                    sbw.all_workers_idle_ns, elapsed);
+                if (elapsed > sbw.all_workers_idle_longest_ns) {
+                    sbw.all_workers_idle_longest_ns = elapsed;
+                }
+            }
+            sbw.all_workers_idle_entered_ns = 0u;
+            sbw.idle_workers_state.store(next, cuda::memory_order_release);
+        }
+        return;
+    }
+}
+
+__device__ inline void CoreFleetIdleCloseCapture(
+    CoreProfile* profile, uint64_t now_ns)
+{
+    if (profile == nullptr) return;
+    CoreSbwProfile& sbw = profile->sbw;
+    uint32_t old = sbw.idle_workers_state.load(cuda::memory_order_acquire);
+    while (true) {
+        if ((old & CORE_PROFILE_IDLE_TRANSITION_LOCK) != 0u) {
+            old = sbw.idle_workers_state.load(cuda::memory_order_acquire);
+            continue;
+        }
+        const uint32_t count = old & CORE_PROFILE_IDLE_COUNT_MASK;
+        if (!sbw.idle_workers_state.compare_exchange_weak(
+                old, CORE_PROFILE_IDLE_TRANSITION_LOCK | count,
+                cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+            continue;
+        }
+        if (count == (uint32_t)N_WORKERS_PER_DEVICE) {
+            const uint64_t entered = sbw.all_workers_idle_entered_ns;
+            if (entered != 0u && now_ns > entered) {
+                const uint64_t elapsed = now_ns - entered;
+                sbw.all_workers_idle_ns = CoreSaturatingAdd(
+                    sbw.all_workers_idle_ns, elapsed);
+                if (elapsed > sbw.all_workers_idle_longest_ns) {
+                    sbw.all_workers_idle_longest_ns = elapsed;
+                }
+            }
+        }
+        sbw.all_workers_idle_entered_ns = 0u;
+        profile->capture_end_ns = now_ns;
+        sbw.idle_workers_state.store(count, cuda::memory_order_release);
+        return;
+    }
+}
+
+__device__ __forceinline__ void CoreScoreboardWorkerEnter(
+    CoreScoreboardProfile& scoreboard)
+{
+    const uint32_t active = scoreboard.current_active_workers.fetch_add(
+        1u, cuda::memory_order_relaxed) + 1u;
+    atomicMax(reinterpret_cast<unsigned int*>(&scoreboard.peak_active_workers),
+              active);
+}
+
+__device__ __forceinline__ void CoreScoreboardWorkerLeave(
+    CoreScoreboardProfile& scoreboard)
+{
+    scoreboard.current_active_workers.fetch_sub(
+        1u, cuda::memory_order_relaxed);
+}
 
 __device__ __forceinline__ bool CoreProfileEnabled(const CoreProfile* profile)
 {

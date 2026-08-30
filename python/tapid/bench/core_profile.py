@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Mapping
 
 
-CORE_PROFILE_SCHEMA_VERSION = 4
+CORE_PROFILE_SCHEMA_VERSION = 5
 
 ISSUER_PHASE_NAMES = (
     "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
@@ -105,6 +105,8 @@ class SbwProfile(ctypes.Structure):
         ("all_workers_idle_longest_ns", ctypes.c_uint64),
         ("all_workers_idle_entries", ctypes.c_uint64),
         ("all_workers_idle_entered_ns", ctypes.c_uint64),
+        ("idle_workers_state", ctypes.c_uint32),
+        ("_idle_pad", ctypes.c_uint32),
     ]
 
 
@@ -168,7 +170,8 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("states", StateDurations), ("tracker", StateTracker),
             ("last_retirement_ns", ctypes.c_uint64),
             ("last_retired_func", ctypes.c_uint8),
-            ("_pad", ctypes.c_uint8 * 7),
+            ("fleet_idle_member", ctypes.c_uint8),
+            ("_pad", ctypes.c_uint8 * 6),
         ]
 
     class ScoreboardProfile(ctypes.Structure):
@@ -181,8 +184,8 @@ def make_core_profile_type(layout: CoreProfileLayout):
                              * layout.max_pipeline_stages),
             ("stage_ready_ns", ctypes.c_uint64 * layout.max_pipeline_stages),
             ("last_visit_ns", ctypes.c_uint64),
+            ("current_active_workers", ctypes.c_uint32),
             ("peak_active_workers", ctypes.c_uint32),
-            ("_pad", ctypes.c_uint32),
         ]
 
     class EventRing(ctypes.Structure):
@@ -320,6 +323,8 @@ def _scoreboard_summary(profile) -> list:
     for i, sb in enumerate(profile.scoreboards):
         out.append({
             "scoreboard_index": i,
+            "current_active_workers": int(
+                getattr(sb, "current_active_workers", 0)),
             "peak_active_workers": int(getattr(sb, "peak_active_workers", 0)),
             "last_visit_ns": int(getattr(sb, "last_visit_ns", 0)),
         })
@@ -486,6 +491,8 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
         "all_workers_idle_ns": int(getattr(sbw, "all_workers_idle_ns", 0)),
         "all_workers_idle_longest_ns": int(getattr(sbw, "all_workers_idle_longest_ns", 0)),
         "all_workers_idle_entries": int(getattr(sbw, "all_workers_idle_entries", 0)),
+        "idle_workers_current": int(
+            getattr(sbw, "idle_workers_state", 0)) & 0x7FFFFFFF,
     })
     return report
 
