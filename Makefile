@@ -71,7 +71,7 @@ LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
 # hand that work back to make: measured 68s -> 11s at -j8 for one 15-file set.
 #
 # Each set gets its own object directory. Nothing links across directories.
-SETS := coord trace wheel full sopdev pyshim profilepy sopgate_profile gemmexp
+SETS := coord trace wheel full sopdev pyshim profilepy sopgate_profile gemmexp gemmexp_profile
 SETFLAGS_coord := -DTAPID_TEST_COORD
 SETFLAGS_trace := -DTAPID_TEST_PIPELINE_TRACE
 SETFLAGS_wheel := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9
@@ -108,6 +108,12 @@ SETFLAGS_gemmexp := -DTAPID_EXPERIMENT_GEMM_CHAIN \
                     -DTAPID_TEST_MAX_STAGES_PER_NODE=8 \
                     -DTAPID_TEST_MAX_EDGES_PER_NODE=32768 \
                     -DTAPID_TEST_WORK_SLABS=4
+# Same carrier as gemmexp plus the in-tree core profiler, so the device can be
+# asked where the wall clock went. Timings from THIS build are not comparable to
+# the production one (the probes and the --maxrregcount that keeps the daemons
+# at their uninstrumented register envelope both perturb scheduling) -- read it
+# for the body-vs-idle SPLIT, and take absolute numbers from `gemmexp`.
+SETFLAGS_gemmexp_profile := $(SETFLAGS_gemmexp) -DTAPID_TEST_CORE_PROFILE
 SETFLAGS_none  :=
 # The flagless set is build/ itself, already built for the production targets --
 # runtime_api and qwen27b_kernel_test link those objects instead of recompiling them.
@@ -252,6 +258,7 @@ GEMM_CHAIN_SRCS := tests/gemm_chain/gemm_chain_bench.cu \
                    tests/gemm_chain/gemm_chain_sop.cu \
                    tests/gemm_chain/gemm_chain_workerop.cu
 GEMM_CHAIN_BENCH_TARGET := $(BUILD_DIR)/gemm_chain_bench
+GEMM_CHAIN_PROFILE_TARGET := $(BUILD_DIR)/gemm_chain_profile
 
 # Python pipeline scaffold shared library (./scripts/pdev.sh). Declared HERE, not
 # beside its link rule below: make expands a prerequisite when it parses the rule,
@@ -264,7 +271,7 @@ CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
 GRAPH_BUILDER_TEST_TARGET := $(BUILD_DIR)/graph_builder_test
 GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test gemm-chain-bench tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test gemm-chain-bench gemm-chain-profile tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -294,6 +301,7 @@ phase5b-step1-model-format-test: $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET)
 qwen27b-kernel-test: $(QWEN27B_KERNEL_TEST_TARGET)
 sop-gate-test: $(SOP_GATE_TEST_TARGET)
 gemm-chain-bench: $(GEMM_CHAIN_BENCH_TARGET)
+gemm-chain-profile: $(GEMM_CHAIN_PROFILE_TARGET)
 sop-gate-profile-test: $(SOP_GATE_PROFILE_TEST_TARGET)
 tapid-pyshim: $(PYSHIM_TARGET)
 tapid-profile-pyshim: $(PROFILE_PYSHIM_TARGET)
@@ -361,6 +369,8 @@ $(eval $(call LINK_SET,sopdev,$(SOP_GATE_TEST_TARGET),\
 
 $(eval $(call LINK_SET,gemmexp,$(GEMM_CHAIN_BENCH_TARGET),\
     $(call setobj,gemmexp,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) $(GEMM_CHAIN_SRCS))))
+$(eval $(call LINK_SET,gemmexp_profile,$(GEMM_CHAIN_PROFILE_TARGET),\
+    $(call setobj,gemmexp_profile,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) $(GEMM_CHAIN_SRCS))))
 
 # Python pipeline scaffold (./scripts/pdev.sh). Shared library over the flat C ABI
 # in src/tapid/pyshim.cu; python drives it with ctypes and owns the weights.

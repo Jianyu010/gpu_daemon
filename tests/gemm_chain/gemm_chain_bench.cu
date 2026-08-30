@@ -50,6 +50,10 @@
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
 
+#ifdef TAPID_TEST_CORE_PROFILE
+#include "core_profile.cuh"
+#endif
+
 #include "gemm_chain_ids.cuh"
 
 namespace cg = cooperative_groups;
@@ -274,6 +278,67 @@ std::shared_ptr<TapidWeights> MakeTapidWeights(
 }
 
 }  // namespace
+
+
+#ifdef TAPID_TEST_CORE_PROFILE
+// What the device thought it was doing. The two questions this answers:
+//   1. is the BODY slower inside the megakernel than in a standalone kernel
+//      (i.e. does the shared tile lose to register pressure)?
+//   2. if not, where does the wall clock go -- which worker state holds it?
+void DumpCoreProfile(HostScheduler& s, uint32_t stages)
+{
+    static CoreProfile p;   // ~MBs; keep it off the stack
+    s.ReadAgentCoreProfile(0, p);
+
+    const uint32_t op = (uint32_t)gemm_chain::kGemmChainOp;
+    CoreDurationAggregate body{}, deq{}, ret{}, gap{};
+    uint64_t jobs = 0u;
+    auto merge = [](CoreDurationAggregate& dst, const CoreDurationAggregate& src) {
+        dst.count += src.count;
+        dst.total_ns += src.total_ns;
+        if (src.max_ns > dst.max_ns) dst.max_ns = src.max_ns;
+        if (src.min_ns != 0u && (dst.min_ns == 0u || src.min_ns < dst.min_ns))
+            dst.min_ns = src.min_ns;
+    };
+    uint64_t state_ns[(uint32_t)CoreWorkerState::Count] = {};
+    for (uint32_t w = 0u; w < (uint32_t)N_WORKERS_PER_DEVICE; w++) {
+        const CoreWorkerOpProfile& o = p.workers[w].op[op];
+        jobs += o.jobs_seen;
+        merge(body, o.body);
+        merge(deq, o.dequeue_to_dispatch);
+        merge(ret, o.retirement);
+        merge(gap, o.retirement_to_next_dequeue);
+        for (uint32_t st = 0u; st < (uint32_t)CoreWorkerState::Count; st++)
+            state_ns[st] += p.workers[w].states.total_ns[st];
+    }
+    auto mean_us = [](const CoreDurationAggregate& a) {
+        return a.count ? (double)a.total_ns / (double)a.count / 1e3 : 0.0;
+    };
+    const double capture_ms =
+        (p.capture_end_ns > p.capture_start_ns)
+            ? (double)(p.capture_end_ns - p.capture_start_ns) / 1e6 : 0.0;
+
+    std::printf("  [profile %u stages] capture %.1f ms, %llu jobs over %u workers\n",
+                stages, capture_ms, (unsigned long long)jobs,
+                (uint32_t)N_WORKERS_PER_DEVICE);
+    std::printf("    per job (us): body %.1f (max %.1f) | dequeue->dispatch %.1f "
+                "| retire %.1f | retire->next dequeue %.1f\n",
+                mean_us(body), (double)body.max_ns / 1e3, mean_us(deq),
+                mean_us(ret), mean_us(gap));
+    const char* names[] = {"inactive", "worker-op", "promotion-ready",
+                           "job-ready", "queues-empty/waitlist-empty",
+                           "queues-empty/waitlist-nonempty"};
+    double total = 0.0;
+    for (uint32_t st = 0u; st < (uint32_t)CoreWorkerState::Count; st++)
+        total += (double)state_ns[st];
+    for (uint32_t st = 0u; st < (uint32_t)CoreWorkerState::Count; st++) {
+        if (state_ns[st] == 0u) continue;
+        std::printf("    state %-30s %9.1f ms (%5.1f%% of worker-time)\n",
+                    names[st], (double)state_ns[st] / 1e6,
+                    total > 0.0 ? 100.0 * (double)state_ns[st] / total : 0.0);
+    }
+}
+#endif
 
 int main(int argc, char** argv)
 {
@@ -571,10 +636,16 @@ int main(int argc, char** argv)
                             "(result %u)\n", stages, (uint32_t)r);
                 return 1;
             }
-            std::vector<double> t;
+            std::vector<double> t, t_submit;
             for (uint32_t rep = 0u; rep < reps + 1u; rep++) {
+#ifdef TAPID_TEST_CORE_PROFILE
+                if (rep == reps) scheduler.ResetAgentCoreProfile(0, CoreProfileMode::Aggregate);
+#endif
                 const double t0 = NowMs();
                 scheduler.SubmitToken(req, hX.data(), act_elems, M, N, 1u);
+                // SubmitToken is where the host API copies the caller's buffer
+                // into its own queue entry, so it is worth its own number.
+                const double t_sub = NowMs() - t0;
                 TensorResult out =
                     scheduler.FetchResult(req, std::chrono::milliseconds(600000));
                 const double dt = NowMs() - t0;
@@ -584,7 +655,10 @@ int main(int argc, char** argv)
                                 stages, out.size());
                     return 1;
                 }
-                if (rep > 0u) t.push_back(dt);
+                if (rep > 0u) { t.push_back(dt); t_submit.push_back(t_sub); }
+#ifdef TAPID_TEST_CORE_PROFILE
+                if (rep == reps) DumpCoreProfile(scheduler, stages);
+#endif
                 if (rep == 0u && stages == 4u) {
                     std::vector<float> tap(out.data(), out.data() + out.size());
                     const Diff d = Compare(tap, ref);
@@ -595,6 +669,8 @@ int main(int argc, char** argv)
                 }
             }
             Record("L4 tapid", stages, Median(t), M, N, K);
+            std::printf("  L4 %u stages: submit %.2f ms of %.2f ms total\n",
+                        stages, Median(t_submit), Median(t));
         }
         scheduler.Shutdown();
     }
