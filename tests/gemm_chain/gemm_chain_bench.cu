@@ -68,7 +68,7 @@ namespace {
 
 constexpr uint32_t kTileRows = gemm_chain::kBM;
 constexpr uint32_t kTileCols = gemm_chain::kBN;
-constexpr uint32_t kPersistCtas = (uint32_t)N_WORKERS_PER_DEVICE;
+constexpr uint32_t kDefaultPersistCtas = (uint32_t)N_WORKERS_PER_DEVICE;
 
 __device__ __forceinline__ gemm_chain::TileArgs MakeTile(
     const float* X, const float* W, float* Y, uint32_t M, uint32_t N,
@@ -277,6 +277,8 @@ int main(int argc, char** argv)
     int gpu = 0;
     uint32_t M = 8192u;
     uint32_t reps = 3u;
+    uint32_t persist_ctas = kDefaultPersistCtas;
+    bool cta_sweep = false;
     std::vector<uint32_t> stage_counts{1u, 2u, 4u, 8u};
     bool run_tapid = true;
     bool run_baseline = true;
@@ -293,10 +295,13 @@ int main(int argc, char** argv)
                 stage_counts.push_back((uint32_t)std::atoi(tok));
             continue;
         }
+        if (arg == "--ctas" && a + 1 < argc) { persist_ctas = (uint32_t)std::atoi(argv[++a]); continue; }
+        if (arg == "--cta-sweep") { cta_sweep = true; continue; }
         if (arg == "--no-tapid") { run_tapid = false; continue; }
         if (arg == "--no-baseline") { run_baseline = false; continue; }
         std::printf("usage: gemm_chain_bench [--gpu N] [--rows M] [--reps R] "
-                    "[--stages 1,2,4,8] [--no-tapid] [--no-baseline]\n");
+                    "[--stages 1,2,4,8] [--ctas N] [--cta-sweep] "
+                    "[--no-tapid] [--no-baseline]\n");
         return 2;
     }
 
@@ -320,7 +325,8 @@ int main(int argc, char** argv)
     std::printf("tile        : %ux%u per CTA, %u threads, BK=%u, smem=%u B\n",
                 kTileRows, kTileCols, gemm_chain::kThreads, gemm_chain::kBK,
                 gemm_chain::kSmemBytes);
-    std::printf("persist CTAs: %u (N_WORKERS_PER_DEVICE)\n", kPersistCtas);
+    std::printf("persist CTAs: %u (N_WORKERS_PER_DEVICE=%u, device has %d SMs)\n",
+                persist_ctas, kDefaultPersistCtas, prop.multiProcessorCount);
 
     const uint32_t row_tiles = (M + kTileRows - 1u) / kTileRows;
     const uint32_t col_tiles = (N + kTileCols - 1u) / kTileCols;
@@ -395,7 +401,7 @@ int main(int argc, char** argv)
             auto l2 = [&]() {
                 for (uint32_t s = 0u; s < stages; s++) {
                     auto io = chain_buffers(s);
-                    GemmPersistKernel<<<kPersistCtas, block, smem>>>(
+                    GemmPersistKernel<<<persist_ctas, block, smem>>>(
                         io.first, dW[s & 3u], io.second, M, N, K, row_tiles,
                         col_tiles);
                     CU_OK(cudaDeviceSynchronize());
@@ -429,13 +435,13 @@ int main(int argc, char** argv)
                 (int)gemm_chain::kThreads, smem));
             const uint32_t coop_cap =
                 (uint32_t)max_blocks * (uint32_t)prop.multiProcessorCount;
-            if (coop_cap < kPersistCtas) {
+            if (coop_cap < persist_ctas) {
                 std::printf("L3 skipped: only %u co-resident CTAs, need %u\n",
-                            coop_cap, kPersistCtas);
+                            coop_cap, persist_ctas);
             } else {
                 auto l3 = [&]() {
                     CU_OK(cudaLaunchCooperativeKernel(
-                        (const void*)GemmChainFusedKernel, dim3(kPersistCtas),
+                        (const void*)GemmChainFusedKernel, dim3(persist_ctas),
                         block, args, smem, 0));
                     CU_OK(cudaDeviceSynchronize());
                 };
@@ -460,6 +466,44 @@ int main(int argc, char** argv)
                                 (unsigned long long)d.total);
                 }
             }
+        }
+
+        // How much of the L2 penalty is simply "fewer CTAs than SMs"? Sweep the
+        // grid width with everything else identical. 4 chained GEMMs throughout.
+        if (cta_sweep) {
+            const uint32_t all_tiles = row_tiles * col_tiles;
+            const uint32_t sms = (uint32_t)prop.multiProcessorCount;
+            std::vector<uint32_t> widths{
+                32u, 64u, kDefaultPersistCtas, 96u, sms, 2u * sms, 4u * sms,
+                all_tiles};
+            std::sort(widths.begin(), widths.end());
+            widths.erase(std::unique(widths.begin(), widths.end()), widths.end());
+            std::printf("\nCTA-width sweep (L2 shape, 4 chained GEMMs)\n");
+            std::printf("%8s %12s %10s\n", "CTAs", "median ms", "TFLOP/s");
+            for (uint32_t w : widths) {
+                if (w == 0u || w > all_tiles) continue;
+                auto run = [&]() {
+                    for (uint32_t st = 0u; st < 4u; st++) {
+                        auto io = chain_buffers(st);
+                        GemmPersistKernel<<<w, block, smem>>>(
+                            io.first, dW[st & 3u], io.second, M, N, K,
+                            row_tiles, col_tiles);
+                        CU_OK(cudaDeviceSynchronize());
+                    }
+                };
+                run();
+                CU_OK(cudaGetLastError());
+                std::vector<double> t;
+                for (uint32_t r = 0u; r < reps; r++) {
+                    const double t0 = NowMs();
+                    run();
+                    t.push_back(NowMs() - t0);
+                }
+                const double ms = Median(t);
+                std::printf("%8u %12.3f %10.2f\n", w, ms,
+                            2.0 * (double)M * N * K * 4.0 / (ms * 1e-3) / 1e12);
+            }
+            std::printf("\n");
         }
 
         // Pure copy cost, so the TAPID wall clock can be read net of it.
