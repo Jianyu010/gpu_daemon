@@ -347,6 +347,11 @@ int main(int argc, char** argv)
     uint32_t reps = 3u;
     uint32_t persist_ctas = kDefaultPersistCtas;
     uint32_t K = gemm_chain::kKFull;
+    // Dynamic shared memory REQUESTED by the baseline kernels. They only ever
+    // touch gemm_chain::kSmemBytes; the rest exists so the L1/shared carve-out
+    // can be matched to the megakernel's (nvlink reports omni_entry at 32944 B
+    // static + 40960 B dynamic = 73904 B, against 1024 + 16384 = 17408 here).
+    uint32_t smem_request = gemm_chain::kSmemBytes;
     bool cta_sweep = false;
     std::vector<uint32_t> stage_counts{1u, 2u, 4u, 8u};
     bool run_tapid = true;
@@ -364,6 +369,7 @@ int main(int argc, char** argv)
                 stage_counts.push_back((uint32_t)std::atoi(tok));
             continue;
         }
+        if (arg == "--smem" && a + 1 < argc) { smem_request = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--k" && a + 1 < argc) { K = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--ctas" && a + 1 < argc) { persist_ctas = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--cta-sweep") { cta_sweep = true; continue; }
@@ -371,6 +377,7 @@ int main(int argc, char** argv)
         if (arg == "--no-baseline") { run_baseline = false; continue; }
         std::printf("usage: gemm_chain_bench [--gpu N] [--rows M] [--reps R] "
                     "[--stages 1,2,4,8] [--k K] [--ctas N] [--cta-sweep] "
+                    "[--smem BYTES] "
                     "[--no-tapid] [--no-baseline]\n");
         return 2;
     }
@@ -442,7 +449,17 @@ int main(int argc, char** argv)
     // Same 16x16 block shape the TAPID persistent worker runs, so the tile
     // body sees an identical ThreadLayout on both sides of the comparison.
     const dim3 block((unsigned)WORKER_BLOCK_X, (unsigned)WORKER_BLOCK_Y);
-    const uint32_t smem = gemm_chain::kSmemBytes;
+    const uint32_t smem = std::max(smem_request, gemm_chain::kSmemBytes);
+    if (smem > 48u * 1024u) {
+        for (const void* fn : {(const void*)GemmNaturalKernel,
+                               (const void*)GemmPersistKernel,
+                               (const void*)GemmChainFusedKernel}) {
+            CU_OK(cudaFuncSetAttribute(
+                fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+        }
+    }
+    std::printf("baseline smem: %u B requested (%u B used)\n", smem,
+                gemm_chain::kSmemBytes);
 
     std::vector<float> ref(act_elems);
     std::vector<float> got(act_elems);
