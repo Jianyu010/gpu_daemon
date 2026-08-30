@@ -74,9 +74,12 @@ __device__ __forceinline__ gemm_chain::TileArgs MakeTile(
     const float* X, const float* W, float* Y, uint32_t M, uint32_t N,
     uint32_t K, uint32_t row_tile, uint32_t col_tile)
 {
+    // Every activation buffer in the chain is [rows, N] -- the same carrier
+    // shape TAPID's DataBlock uses -- so the row stride is N even when the
+    // reduction only walks the first K columns.
     gemm_chain::TileArgs a{};
     a.X = X; a.W = W; a.Y = Y;
-    a.ldx = K; a.ldw = N; a.ldy = N;
+    a.ldx = N; a.ldw = N; a.ldy = N;
     a.K = K;
     a.row_beg = row_tile * kTileRows;
     a.row_end = min(a.row_beg + kTileRows, M);
@@ -247,7 +250,7 @@ struct TapidWeights {
 };
 
 std::shared_ptr<TapidWeights> MakeTapidWeights(
-    const std::vector<std::vector<float>>& host_w)
+    const std::vector<std::vector<float>>& host_w, uint32_t K)
 {
     auto b = std::make_shared<TapidWeights>();
     b->values = host_w;
@@ -261,7 +264,7 @@ std::shared_ptr<TapidWeights> MakeTapidWeights(
         TensorDesc& td = t.binding.desc;
         td.dtype = DType::F32;
         td.shape.rank = 2u;
-        td.shape.dim[0] = gemm_chain::kK;
+        td.shape.dim[0] = K;
         td.shape.dim[1] = gemm_chain::kN;
         td.stride.dim[0] = gemm_chain::kN;
         td.stride.dim[1] = 1u;
@@ -278,6 +281,7 @@ int main(int argc, char** argv)
     uint32_t M = 8192u;
     uint32_t reps = 3u;
     uint32_t persist_ctas = kDefaultPersistCtas;
+    uint32_t K = gemm_chain::kKFull;
     bool cta_sweep = false;
     std::vector<uint32_t> stage_counts{1u, 2u, 4u, 8u};
     bool run_tapid = true;
@@ -295,23 +299,35 @@ int main(int argc, char** argv)
                 stage_counts.push_back((uint32_t)std::atoi(tok));
             continue;
         }
+        if (arg == "--k" && a + 1 < argc) { K = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--ctas" && a + 1 < argc) { persist_ctas = (uint32_t)std::atoi(argv[++a]); continue; }
         if (arg == "--cta-sweep") { cta_sweep = true; continue; }
         if (arg == "--no-tapid") { run_tapid = false; continue; }
         if (arg == "--no-baseline") { run_baseline = false; continue; }
         std::printf("usage: gemm_chain_bench [--gpu N] [--rows M] [--reps R] "
-                    "[--stages 1,2,4,8] [--ctas N] [--cta-sweep] "
+                    "[--stages 1,2,4,8] [--k K] [--ctas N] [--cta-sweep] "
                     "[--no-tapid] [--no-baseline]\n");
         return 2;
     }
 
     const uint32_t N = gemm_chain::kN;
-    const uint32_t K = gemm_chain::kK;
     if (M > (uint32_t)N_ROWS_BUFFER || N > (uint32_t)TOKEN_COL_CAP) {
         std::printf("rows %u / cols %u exceed the carrier (N_ROWS_BUFFER=%u, "
                     "TOKEN_COL_CAP=%u)\n", M, N, (uint32_t)N_ROWS_BUFFER,
                     (uint32_t)TOKEN_COL_CAP);
         return 2;
+    }
+
+    if (run_tapid) {
+        for (uint32_t st : stage_counts) {
+            if ((uint32_t)gemm_chain::NodeFor(st, K) >= (uint32_t)MAX_BLOCK_CLASS) {
+                std::printf("no SOP registered for %u stages at K=%u "
+                            "(K != %u is registered at 4 stages only, "
+                            "K in {2048,1024,512})\n",
+                            st, K, gemm_chain::kKFull);
+                return 2;
+            }
+        }
     }
 
     CU_OK(cudaSetDevice(gpu));
@@ -320,7 +336,8 @@ int main(int argc, char** argv)
     std::printf("=== gemm_chain_bench ===\n");
     std::printf("device      : %s, %d SMs, sm_%d%d\n", prop.name,
                 prop.multiProcessorCount, prop.major, prop.minor);
-    std::printf("problem     : M=%u N=%u K=%u fp32, chained %s GEMMs\n", M, N, K,
+    std::printf("problem     : M=%u N=%u K=%u fp32 (carrier width %u), chained %s GEMMs\n",
+                M, N, K, N,
                 [&] { std::string s; for (uint32_t c : stage_counts) s += std::to_string(c) + " "; return s; }().c_str());
     std::printf("tile        : %ux%u per CTA, %u threads, BK=%u, smem=%u B\n",
                 kTileRows, kTileCols, gemm_chain::kThreads, gemm_chain::kBK,
@@ -533,7 +550,7 @@ int main(int argc, char** argv)
         scheduler.LaunchAll();
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
-        auto bundle = MakeTapidWeights(hW);
+        auto bundle = MakeTapidWeights(hW, K);
         const tapid::HostWeightPoolDesc desc{bundle->tensors.data(),
                                              (uint32_t)bundle->tensors.size(), 1ull};
         std::string err;
@@ -547,7 +564,7 @@ int main(int argc, char** argv)
         uint64_t req = 1u;
         for (uint32_t stages : stage_counts) {
             const HostCommandResult r = scheduler.set_program(
-                BuildOneStepProgram(gemm_chain::NodeForStages(stages)),
+                BuildOneStepProgram(gemm_chain::NodeFor(stages, K)),
                 std::chrono::milliseconds(30000));
             if (r != HostCommandResult::Ok) {
                 std::printf("[FAIL] set_program rejected the %u-stage chain "

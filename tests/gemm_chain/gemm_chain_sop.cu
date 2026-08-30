@@ -11,7 +11,7 @@
 
 namespace {
 
-constexpr SOP MakeChainSop(uint32_t n_stages)
+constexpr SOP MakeChainSop(uint32_t n_stages, uint32_t k)
 {
     SOP s{};
     s.n_stages    = (uint8_t)n_stages;
@@ -33,16 +33,21 @@ constexpr SOP MakeChainSop(uint32_t n_stages)
         // tile_m = 0 -> rows come from the submitted batch. tile_n / tile_k pin
         // the square shape so the graph topology is load-time static.
         s.stage[i].params = KernelParams{GemmParams{
-            0u, gemm_chain::kN, gemm_chain::kK,
+            0u, gemm_chain::kN, k,
             tapid::PackDenseWeightRoles(gemm_chain::kRoles[i & 3u])}};
     }
     return s;
 }
 
-constexpr SOP GEMM_CHAIN_1 = MakeChainSop(1u);
-constexpr SOP GEMM_CHAIN_2 = MakeChainSop(2u);
-constexpr SOP GEMM_CHAIN_4 = MakeChainSop(4u);
-constexpr SOP GEMM_CHAIN_8 = MakeChainSop(8u);
+constexpr SOP GEMM_CHAIN_1 = MakeChainSop(1u, gemm_chain::kKFull);
+constexpr SOP GEMM_CHAIN_2 = MakeChainSop(2u, gemm_chain::kKFull);
+constexpr SOP GEMM_CHAIN_4 = MakeChainSop(4u, gemm_chain::kKFull);
+constexpr SOP GEMM_CHAIN_8 = MakeChainSop(8u, gemm_chain::kKFull);
+// Same 4-stage chain, same 64x64 tile grid, shorter reduction: job count is
+// held fixed while the work inside each job shrinks.
+constexpr SOP GEMM_CHAIN_4_K2048 = MakeChainSop(4u, 2048u);
+constexpr SOP GEMM_CHAIN_4_K1024 = MakeChainSop(4u, 1024u);
+constexpr SOP GEMM_CHAIN_4_K512  = MakeChainSop(4u, 512u);
 
 static_assert(GEMM_CHAIN_8.n_stages <= qwen27b::kMaxStagesPerNode,
               "8-stage chain needs TAPID_TEST_MAX_STAGES_PER_NODE >= 8");
@@ -53,3 +58,6 @@ REGISTER_SOP(gemm_chain_1, gemm_chain::kNode1Stage, GEMM_CHAIN_1);
 REGISTER_SOP(gemm_chain_2, gemm_chain::kNode2Stage, GEMM_CHAIN_2);
 REGISTER_SOP(gemm_chain_4, gemm_chain::kNode4Stage, GEMM_CHAIN_4);
 REGISTER_SOP(gemm_chain_8, gemm_chain::kNode8Stage, GEMM_CHAIN_8);
+REGISTER_SOP(gemm_chain_4_k2048, gemm_chain::kNode4StageK2048, GEMM_CHAIN_4_K2048);
+REGISTER_SOP(gemm_chain_4_k1024, gemm_chain::kNode4StageK1024, GEMM_CHAIN_4_K1024);
+REGISTER_SOP(gemm_chain_4_k512,  gemm_chain::kNode4StageK512,  GEMM_CHAIN_4_K512);
