@@ -229,7 +229,6 @@ KernelParams identity_params() {
 SOP Single(FuncType f, StageDependency dep = StageDependency::TileLocal) {
     SOP s{};
     s.n_stages   = 1;
-    s.n_pingpong = 0;
     s.n_pinned   = 0;
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::SingleSink;
@@ -258,7 +257,6 @@ SOP LocalScatterSingle(FuncType f, StageDependency dep = StageDependency::RowStr
 SOP RowThenBarrier() {
     SOP s = Single(step45_ids::StageAffine, StageDependency::RowStripe);
     s.n_stages = 2;
-    s.n_pingpong = 1;
     s.stage[1] = s.stage[0];
     s.stage[1].dep = StageDependency::FullBarrier;
     return s;

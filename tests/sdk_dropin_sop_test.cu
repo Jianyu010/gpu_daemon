@@ -41,7 +41,6 @@ SOP MakeSdkDropinSop()
 {
     SOP s{};
     s.n_stages = 1u;
-    s.n_pingpong = 0u;
     s.n_pinned = 0u;
     s.fetch = FetchRule::Single;
     s.fanout = FanoutRule::SingleSink;
@@ -91,7 +90,6 @@ int main()
     // drop-in TU); the PUBLIC proof is that the descriptor's declared fields are
     // visible through the shared ABI and the mirror reflects them honestly.
     bool decl_ok = s != nullptr &&
-                   s->n_pingpong == 0u &&
                    s->n_pinned == 0u &&
                    s->fetch == FetchRule::Single &&
                    s->fanout == FanoutRule::SingleSink;

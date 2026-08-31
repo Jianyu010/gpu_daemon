@@ -2,18 +2,18 @@
 
 ### Task 1: RED contracts
 
-- [ ] Add a source contract that rejects `n_pingpong` in active code and protects
+- [x] Add a source contract that rejects `n_pingpong` in active code and protects
   `n_pinned` plus derived scratch demand.
-- [ ] Change the GDN source contract to require derivation rather than a literal.
-- [ ] Run the focused Python contracts and record RED.
+- [x] Change the GDN source contract to require derivation rather than a literal.
+- [x] Run the focused Python contracts and record RED.
 
 ### Task 2: Remove the redundant ABI input
 
-- [ ] Delete `SOP::n_pingpong`, make prefix padding explicit, and assert the new
+- [x] Delete `SOP::n_pingpong`, make prefix padding explicit, and assert the new
   neighboring-field offset.
-- [ ] Delete registration equality validation and obsolete H8 cases.
-- [ ] Remove every descriptor assignment and update Gate B/SDK assertions.
-- [ ] Update active comments and authoring documentation.
+- [x] Delete registration equality validation and obsolete H8 cases.
+- [x] Remove every descriptor assignment and update Gate B/SDK assertions.
+- [x] Update active comments and authoring documentation.
 - [ ] Run focused source and host gates GREEN.
 
 ### Task 3: Verify on `gpu_node`

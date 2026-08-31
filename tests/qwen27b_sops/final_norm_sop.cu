@@ -16,7 +16,6 @@ SOP MakeFinalNormSop()
 {
     SOP s{};
     s.n_stages = 1u;
-    s.n_pingpong = 0u;
     s.n_pinned = 0u;
     s.fetch = FetchRule::Single;
     s.fanout = FanoutRule::SingleSink;

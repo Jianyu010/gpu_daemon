@@ -52,7 +52,6 @@ KernelParams route_params() {
 SOP MakeRouteToDev1Sop(DType dtype) {
     SOP s{};
     s.n_stages   = 1;
-    s.n_pingpong = 0;
     s.n_pinned   = 0;
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::BulkByDevice;

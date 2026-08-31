@@ -315,7 +315,6 @@ void TestFanoutSinkColoring()
     // SopFanoutDeviceMask does at runtime.
     SOP fan = *base;
     fan.n_stages = 1u;
-    fan.n_pingpong = 0u;
     fan.fanout = FanoutRule::BulkByDevice;
     fan.combine_rule.expected_static = 3u;
     fan.stage[0].params.gemm.split_k = 0u;
@@ -394,7 +393,7 @@ void TestFanoutSinkColoring()
         assert(g.node.n_slabs == 4u);
     }
 
-    // The demand charged at load derives from the chain, not from n_pingpong.
+    // The demand charged at load derives from the chain.
     assert(SopChainScratchSlabs(*base) == 2u);      // 3 stages
     SOP two = *base; two.n_stages = 2u;
     assert(SopChainScratchSlabs(two) == 1u);

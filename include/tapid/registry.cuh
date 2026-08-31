@@ -88,9 +88,9 @@ struct Registrar {
 
 // 5a-slice envelope check for one SOP descriptor (the validation InitRegistries
 // applies to every REGISTER_SOP entry): n_stages in [1, MAX_PIPELINE_STAGES],
-// WORKER handler only (D3.7 reserved), n_pinned == 0 (reserved), multi-stage
-// needs scratch, block-set within M_MAX. Host-callable so gates can unit-test
-// each rejection rule directly.
+// WORKER handler only (D3.7 reserved), derived scratch/topology compatible, and
+// block-set within M_MAX. Host-callable so gates can unit-test each rejection
+// rule directly.
 bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose = true);
 bool ValidateSopWeightContract(const SOP& s,
                                const KernelDescriptor* worker_descs,

@@ -83,7 +83,6 @@ constexpr SOP MakeGdnSop(
 
     SOP s{};
     s.n_stages = 7u;
-    s.n_pingpong = 2u;
     s.n_pinned = 0u;
     s.fetch = FetchRule::Single;
     s.fanout = FanoutRule::SingleSink;

@@ -114,7 +114,6 @@ REGISTER_WORKER_OP(qwen_combine_topk, (FuncType)OpId::CombineTopK, CombineTopKBo
 
 constexpr SOP QWEN_ATTN_SOP{
     .n_stages = 1,
-    .n_pingpong = 0,
     .n_pinned = 0,
     .fetch = FetchRule::Single,
     .fanout = FanoutRule::SingleSink,
@@ -130,7 +129,6 @@ constexpr SOP QWEN_ATTN_SOP{
 
 constexpr SOP QWEN_ROUTE_DISPATCH_SOP{
     .n_stages = 1,
-    .n_pingpong = 0,
     .n_pinned = 0,
     .fetch = FetchRule::Single,
     .fanout = FanoutRule::BulkByDevice,
@@ -146,7 +144,6 @@ constexpr SOP QWEN_ROUTE_DISPATCH_SOP{
 
 constexpr SOP QWEN_GATHER_GROUP_SOP{
     .n_stages = 1,
-    .n_pingpong = 0,
     .n_pinned = 0,
     .fetch = FetchRule::GatherByKeyWindow,
     .fanout = FanoutRule::LocalScatter,
@@ -162,7 +159,6 @@ constexpr SOP QWEN_GATHER_GROUP_SOP{
 
 constexpr SOP QWEN_EXPERT_FFN_SOP{
     .n_stages = 2,
-    .n_pingpong = 1,
     .n_pinned = 0,
     .fetch = FetchRule::Single,
     .fanout = FanoutRule::SingleSink,
@@ -180,7 +176,6 @@ constexpr SOP QWEN_EXPERT_FFN_SOP{
 
 constexpr SOP QWEN_COMBINE_SOP{
     .n_stages = 1,
-    .n_pingpong = 0,
     .n_pinned = 0,
     .fetch = FetchRule::GatherByKeyWindow,
     .fanout = FanoutRule::SingleSink,

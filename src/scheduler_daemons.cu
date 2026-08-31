@@ -1325,7 +1325,7 @@ __device__ void MarkGraphScratchRoles(
 // The one issue-time entry point for this node's work slabs, and a pure lookup:
 // the colouring names every buffer and this only resolves colour -> slab and
 // records the ledger roles. The legacy ping-pong claim it used to fall back to
-// is gone with `n_pingpong`'s authority — there is no shape the colouring
+// is gone with the old scratch-ring authority — there is no shape the colouring
 // cannot express, so a node without a colour table is a node that cannot run,
 // and `set_program` already refused that program at load.
 __device__ bool BindNodeWorkSlabs(
@@ -3781,4 +3781,3 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
             }
     __syncthreads();
 }
-

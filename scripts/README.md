@@ -146,9 +146,9 @@ Makefile exists precisely to keep those worlds apart while still letting `make -
 parallelise inside each one.
 
 `-DTAPID_TEST_WORK_SLABS=4` matters for a second reason: it sets `N_WORK_SLABS`,
-which is the budget a program's declared scratch demand is charged against. A SOP
-that over-declares `n_pingpong` gets its program **rejected by `set_program`** —
-under `sdev`/`pdev` that budget is 4, not the production default.
+which is the budget a program's derived scratch demand is charged against. The
+stage-chain colouring determines that demand; under `sdev`/`pdev` the budget is
+4, not the production default.
 
 ### 2.2 The basename trap
 
@@ -517,7 +517,7 @@ main()
       ── on device, inside the resident omni_entry ──
         JobIssuer (role 0)
           reads the frontier Step, SopFor(step.node_kind) → SOP descriptor
-          claims n_pingpong scratch blocks against N_WORK_SLABS
+          derives and binds interior scratch colours against N_WORK_SLABS
           per stage: the registered tile strategy plans/decodes tiles
                      (Standard2D, or a REGISTER_TILE_STRATEGY directive)
                      extents from KernelDimRule / stage params
@@ -786,10 +786,9 @@ Use this when the stages are specific to this SOP and nothing else will call the
 4. One `SopCase{}` row in `kCases[]`.
 5. `./scripts/sdev.sh <case>`.
 
-Getting `n_pingpong` right matters: a 2-stage chain where stage 1 reads stage 0's
-output needs `1`. Declared demand is charged against `N_WORK_SLABS` (=4 here) at
-load time; over-declaring makes `set_program` reject the program, which is the
-intended failure mode rather than a silent one.
+Scratch demand is derived from the stage count and charged against
+`N_WORK_SLABS` (=4 here) at load time. Authors specify the dependency edges;
+the graph colouring assigns the required interior buffers.
 
 ### 9.3 An SOP whose bodies live under `qwen27b_ops/` (`sdev` **and** `pdev`)
 
@@ -902,7 +901,7 @@ The gates are nested: `kdev` ⊂ `sdev` ≈ `pdev`. Read a result set as a bisec
 | `kdev` | `sdev` | `pdev` | What it narrows to |
 |:--:|:--:|:--:|---|
 | ❌ | — | — | Body math, or the golden. Nothing about your SOP is implicated. Check `atol/rtol`, the `sink_initial` convention for accumulating bodies, and the `expected_if_overwrite_bug` diagnosis line. |
-| ✅ | ❌ | ❌ | **The stage plan, not the math.** The body computes correctly given a well-formed `TileCtx`; something between `SopFor` and the body is wrong. Candidates, in order: `stage[i].dep` too weak (race) or too strong (hang), `n_pingpong` under-declared, `KernelDimRule`/tile strategy producing wrong extents, `weight_src`/weight offsets, a body that assumes a tiling `kdev` happened to give it. |
+| ✅ | ❌ | ❌ | **The stage plan, not the math.** The body computes correctly given a well-formed `TileCtx`; something between `SopFor` and the body is wrong. Candidates, in order: `stage[i].dep` too weak (race) or too strong (hang), `KernelDimRule`/tile strategy producing wrong extents, `weight_src`/weight offsets, a body that assumes a tiling `kdev` happened to give it. |
 | ✅ | ✅ | ❌ | **The Python scaffold or the case's own weight staging** — the engine is identical between the two. Look at: `bind_expert_pool` layout (offsets in elements, ids matching the router map), whether `setup` ran before `launch`, and the `Pipeline` node names. |
 | ✅ | ❌ | ✅ | Almost always the **C++ case row**, not the SOP: the `sdev` oracle, its `setup` poke, or a stale constant that drifted from the Python case. |
 | ✅ | ✅ | ✅ | Green. Note what is still unproven: multi-layer programs, coordination/expert-share, real 27B widths (`--real`), and BF16. |

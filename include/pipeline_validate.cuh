@@ -37,7 +37,7 @@ __host__ __device__ inline bool IsRegisteredNodeKind(BlockClass k)
 }
 
 // Step 3 (2026-07-03): per-step demand now comes from the node kind's DECLARED
-// SOP block-set via SopWorkDemand (src + sink + n_pingpong + n_pinned; D6.10 —
+// SOP block-set via SopWorkDemand (src + sink + derived scratch + n_pinned; D6.10 —
 // load computes the whole-program suffix-max, templates/authors declare only
 // per-node demand). When the kind has no SOP registered in this binary, the
 // Step-2 conservative stub demand (1 source + 1 sink; terminal-meta = 1) is
