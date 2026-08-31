@@ -1,0 +1,33 @@
+# Issue 153 `n_pingpong` removal plan
+
+### Task 1: RED contracts
+
+- [ ] Add a source contract that rejects `n_pingpong` in active code and protects
+  `n_pinned` plus derived scratch demand.
+- [ ] Change the GDN source contract to require derivation rather than a literal.
+- [ ] Run the focused Python contracts and record RED.
+
+### Task 2: Remove the redundant ABI input
+
+- [ ] Delete `SOP::n_pingpong`, make prefix padding explicit, and assert the new
+  neighboring-field offset.
+- [ ] Delete registration equality validation and obsolete H8 cases.
+- [ ] Remove every descriptor assignment and update Gate B/SDK assertions.
+- [ ] Update active comments and authoring documentation.
+- [ ] Run focused source and host gates GREEN.
+
+### Task 3: Verify on `gpu_node`
+
+- [ ] Build exact base/candidate artifacts from detached worktrees.
+- [ ] Run the full gate sweep through a four-card `gpu run` allocation; require
+  `sop 37/0` and all other selected gates green.
+- [ ] Run the Python suite and source contracts.
+- [ ] Run order-rotated 4/64/1024 A/B, retain raw reports, hashes, correctness,
+  per-round wall values, and medians.
+
+### Task 4: Review and conditionally integrate
+
+- [ ] Request independent review and resolve all Critical/Important findings.
+- [ ] Create a PR targeting `substrate_refactor` with the complete evidence.
+- [ ] Merge only if the API removal is proven and runtime/correctness acceptance
+  is green; otherwise leave the PR open.
