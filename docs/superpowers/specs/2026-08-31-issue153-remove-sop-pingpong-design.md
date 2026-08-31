@@ -10,11 +10,13 @@ changing scratch allocation behavior or the neighboring, load-bearing
 
 `n_pingpong` is one byte, but deleting it does not reduce `sizeof(SOP)` on the
 current ABI: `CombineRule` and `StageDirective` alignment absorb the byte as
-padding. The implementation therefore makes the three prefix padding bytes
-explicit, moves `n_pinned` to offset 2, and keeps the total POD size and the
-`combine_rule`/`stage` offsets stable. H7 will assert the new `n_pinned` offset
-as well as the unchanged total size. This records the real ABI change instead of
-claiming a size reduction the compiler does not produce.
+padding. More importantly, moving `n_pinned` into byte 2 while leaving the size
+at 340 would let an old precompiled descriptor pass the size-only registration
+guard and then silently shift every live prefix field. The implementation keeps
+byte 2 reserved, preserves `n_pinned` at byte 3 and every later live offset, and
+keeps the total POD size unchanged. Compile-time and H7 contracts assert the
+live offsets. This removes the author-facing input without introducing a silent
+binary-compatibility hazard.
 
 ## Source changes
 

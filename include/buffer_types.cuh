@@ -290,6 +290,9 @@ struct SOP {
     // block-set (STATIC compute structure) — indexed from the batch's pre-reserved
     // ReservedSet at issue (Step-2 §5.7.1 / D2.28), never a fresh mid-pipeline global claim.
     //
+    // Byte 2 used to carry the redundant scratch declaration. Keep it reserved so
+    // precompiled 340-byte SDK descriptors retain every live field offset.
+    uint8_t  _reserved_scratch;
     // n_pinned counts WORK-POOL blocks with SOP-duration claim lifetime (held source /
     // residual, BlockRole::Pinned). NOT terminal-pool related, NOT pinned host memory
     // (DESIGN_step3 §6 naming clarification). RESERVED in the 5a slice (must be 0).
@@ -300,15 +303,23 @@ struct SOP {
     JobHandlerMode handler;
     OutputPcPolicy out_pc;
     uint8_t  has_combine;   // 0 = combine_rule unused (non-Recombine SOP)
-    uint8_t  _pad[3];
+    uint16_t _pad;
     CombineRule combine_rule;
     StageDirective stage[MAX_PIPELINE_STAGES];  // op (FuncType) + dep + KernelParams per stage
 };
 
 static_assert(sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * sizeof(StageDirective),
               "SOP is a POD host-loadable descriptor (D3.1); no hidden padding drift");
-static_assert(offsetof(SOP, n_pinned) == 2,
-              "n_pinned is the first live byte after n_stages");
+static_assert(offsetof(SOP, n_pinned) == 3 &&
+              offsetof(SOP, fetch) == 4 &&
+              offsetof(SOP, fanout) == 5 &&
+              offsetof(SOP, weight_src) == 6 &&
+              offsetof(SOP, handler) == 7 &&
+              offsetof(SOP, out_pc) == 8 &&
+              offsetof(SOP, has_combine) == 9 &&
+              offsetof(SOP, combine_rule) == 12 &&
+              offsetof(SOP, stage) == 20,
+              "removing scratch declaration must preserve every live SOP ABI offset");
 
 // Lookup result: a missing registry entry must be distinguishable from a valid Legacy SOP.
 struct SopLookup {

@@ -11,11 +11,12 @@
 - Candidate library SHA-256:
   `4a1bfe3945bb3eccd8f28ca0d25c67273c3b34b5d0375267a12fa8c96d2a3968`.
 
-The candidate removes all 44 active-code `n_pingpong` references. The field is
-absent from active `include/`, `src/`, `examples/`, and `tests/` code while
-`n_pinned` remains at offset 2. Alignment means `sizeof(SOP)` remains 340 bytes;
-the previously implicit padding is now explicit, so downstream ABI offsets do
-not move.
+This section records the first candidate, which was superseded after independent
+review found that it moved `n_pinned` and the other live prefix fields despite
+retaining the total descriptor size. The corrected candidate reserves the old
+byte 2 and keeps `n_pinned` at byte 3, `combine_rule` at byte 12, and `stage` at
+byte 20. Its exact commit, hashes, and replacement verification are recorded
+below after rerunning the evidence.
 
 ## Acceptance gates
 

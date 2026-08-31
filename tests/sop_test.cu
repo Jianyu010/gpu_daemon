@@ -183,7 +183,8 @@ static void gate_h() {
     // H7: descriptor ABI stays POD / static-table friendly.
     report("H7 SOP/Job ABI static bounds",
            sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * sizeof(StageDirective) &&
-           offsetof(SOP, n_pinned) == 2 &&
+           offsetof(SOP, n_pinned) == 3 &&
+           offsetof(SOP, combine_rule) == 12 && offsetof(SOP, stage) == 20 &&
            sizeof(Job) <= 128 && MAX_BLOCK_CLASS == 64);
 
     // H8: registration-time 5a-envelope validation — each rejection rule, unit-level
