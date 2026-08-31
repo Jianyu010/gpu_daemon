@@ -27,7 +27,7 @@
 
 ### Task 4: Review and conditionally integrate
 
-- [ ] Request independent review and resolve all Critical/Important findings.
-- [ ] Create a PR targeting `substrate_refactor` with the complete evidence.
-- [ ] Merge only if the API removal is proven and runtime/correctness acceptance
+- [x] Request independent review and resolve all Critical/Important findings.
+- [x] Create PR #158 targeting `substrate_refactor` with the complete evidence.
+- [x] Merge only if the API removal is proven and runtime/correctness acceptance
   is green; otherwise leave the PR open.
