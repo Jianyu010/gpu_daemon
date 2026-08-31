@@ -47,12 +47,12 @@ def test_fused_gdn_weight_extents_are_explicitly_op_defined():
     assert contract.count("tapid::WeightExtentRule::OpDefined") == 5
 
 
-def test_gdn_sop_has_two_scratch_slabs_real_dependencies_and_test_fixture():
+def test_gdn_sop_derives_scratch_slabs_from_real_dependencies_and_test_fixture():
     source = (ROOT / "tests/qwen27b_sops/gdn_sop.cu").read_text(encoding="utf-8")
 
     assert "REGISTER_TILE_STRATEGY(qwen27b_gdn_full_row" in source
     assert "REGISTER_TILE_STRATEGY(qwen27b_gdn_sequence_scan" in source
-    assert "s.n_pingpong = 2u" in source
+    assert "n_pingpong" not in source
     assert "s.weight_src = WeightSource::DenseWeight" in source
     for role in (
         "GdnNormScale",
@@ -81,7 +81,8 @@ def test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs():
     ) in makefile
     assert (
         "SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE "
-        "-DTAPID_TEST_WORK_SLABS=4 -Xcompiler -fPIC"
+        "-DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 "
+        "-Xcompiler -fPIC"
     ) in makefile
     link_start = makefile.index("# Registered-SOP acceptance runner. Same")
     link = makefile[link_start:makefile.index("# Python pipeline scaffold", link_start)]

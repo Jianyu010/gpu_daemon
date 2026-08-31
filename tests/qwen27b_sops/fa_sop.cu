@@ -91,7 +91,6 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
 
     SOP s{};
     s.n_stages   = 5u;
-    s.n_pingpong = 2u;
     s.n_pinned   = 0u;
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::SingleSink;

@@ -38,7 +38,6 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
 {
     SOP s{};
     s.n_stages = 3u;
-    s.n_pingpong = 2u;
     s.n_pinned = 0u;
     s.fetch = FetchRule::Single;
     s.fanout = FanoutRule::SingleSink;

@@ -109,7 +109,6 @@ SOP MakeSopA()
 {
     SOP s{};
     s.n_stages   = 1u;
-    s.n_pingpong = 0u;
     s.n_pinned   = 0u;
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::SingleSink;
@@ -126,7 +125,6 @@ SOP MakeSopB()
 {
     SOP s{};
     s.n_stages   = 2u;
-    s.n_pingpong = 1u;    // stage-0 output lands in claimed scratch, stage 1 reads it
     s.n_pinned   = 0u;
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::SingleSink;
@@ -145,13 +143,11 @@ SOP MakeSopB()
 // Demand is DERIVED from the stage chain now, so over-demanding means being a
 // longer chain, not declaring a bigger number: three stages need two interior
 // buffers, so 1 source + 1 sink + 2 scratch = 4 > N_WORK_SLABS(3) and the load
-// must reject. Declaring n_pingpong = 2 on a 2-stage SOP no longer says
-// anything -- it is now a registration error, because it contradicts the chain.
+// must reject.
 SOP MakeFatDemandSop()
 {
     SOP s = MakeSopB();
     s.n_stages   = 3u;
-    s.n_pingpong = 2u;
     s.stage[1].dep       = StageDependency::RowStripe;
     s.stage[2].func      = FuncType::StageTag;
     s.stage[2].directive = DirectiveType::Standard2D;
@@ -186,7 +182,6 @@ SOP MakeFfnSop()
 {
     SOP s{};
     s.n_stages   = 2u;
-    s.n_pingpong = 1u;    // H lands in claimed scratch, Down reads it
     s.n_pinned   = 0u;
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::SingleSink;
@@ -212,7 +207,6 @@ SOP MakeGateExpandSop()
 {
     SOP s{};
     s.n_stages   = 1u;
-    s.n_pingpong = 0u;
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::SingleSink;
     s.weight_src = WeightSource::RoutedExpert;

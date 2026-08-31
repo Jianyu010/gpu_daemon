@@ -66,7 +66,7 @@ fi
 #     ring survives ONLY on the no-program (startup PipelineDescriptor) branch,
 #     which is reached only when the colour lookup produced nothing. ---
 absent 'sop_scratch_mat' src/scheduler_daemons.cu || {
-    echo "the stage %% n_pingpong operand path is gone; operands are a colour lookup" >&2; exit 1; }
+    echo "the scratch-ring operand path is gone; operands are a colour lookup" >&2; exit 1; }
 if ! awk '
   /__device__ void JobIssuer\(\)/ { in_fn = 1 }
   in_fn && /graph_in != nullptr/ { colour_in = NR }

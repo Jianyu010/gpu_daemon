@@ -25,13 +25,8 @@
 //      KernelDescriptor, registered with REGISTER_WORKER_OP
 //   2. one SOP descriptor naming those stages, registered with REGISTER_SOP
 //
-// The five SOP fields that actually decide behaviour:
+// The four SOP field groups that actually decide behaviour:
 //   n_stages    how many entries of stage[] are live
-//   n_pingpong  scratch blocks to claim. A 2-stage chain where stage 1 reads
-//               stage 0's output needs 1: stage 0 writes scratch, stage 1 reads
-//               it and writes the real sink. Declared demand is charged against
-//               N_WORK_SLABS at load time — over-declaring makes set_program
-//               reject the program, which is the intended failure.
 //   stage[i].dep  what the NEXT stage waits for. WEAKEST legal value:
 //                 TileLocal   — same tile only (elementwise)
 //                 RowStripe   — the whole row stripe (a GEMM reducing over K)
@@ -107,7 +102,6 @@ SOP MakeExampleSop()
 {
     SOP s{};
     s.n_stages   = 2u;
-    s.n_pingpong = 1u;    // stage 0 writes scratch, stage 1 reads it
     s.n_pinned   = 0u;    // reserved in the 5a slice; must stay 0
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::SingleSink;

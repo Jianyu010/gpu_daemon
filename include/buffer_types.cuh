@@ -1,6 +1,7 @@
 #ifndef BUFFER_TYPES_CUH
 #define BUFFER_TYPES_CUH
 
+#include <cstddef>
 #include <cuda/atomic>
 
 #include "config.cuh"
@@ -289,13 +290,9 @@ struct SOP {
     // block-set (STATIC compute structure) — indexed from the batch's pre-reserved
     // ReservedSet at issue (Step-2 §5.7.1 / D2.28), never a fresh mid-pipeline global claim.
     //
-    // n_pingpong is NO LONGER the authority for anything. The interval colouring
-    // decides how many interior buffers a node needs (SopChainScratchSlabs
-    // below is the same number, derived from the SOP), the load-time demand is
-    // computed from that, and the issuer binds by colour. Registration now
-    // checks that a SOP's declaration AGREES with the derivation, so the field
-    // is a documented redundancy rather than an input.
-    uint8_t  n_pingpong;    // transient scratch ring depth (work-pool claim lifetime)
+    // Byte 2 used to carry the redundant scratch declaration. Keep it reserved so
+    // precompiled 340-byte SDK descriptors retain every live field offset.
+    uint8_t  _reserved_scratch;
     // n_pinned counts WORK-POOL blocks with SOP-duration claim lifetime (held source /
     // residual, BlockRole::Pinned). NOT terminal-pool related, NOT pinned host memory
     // (DESIGN_step3 §6 naming clarification). RESERVED in the 5a slice (must be 0).
@@ -313,6 +310,16 @@ struct SOP {
 
 static_assert(sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * sizeof(StageDirective),
               "SOP is a POD host-loadable descriptor (D3.1); no hidden padding drift");
+static_assert(offsetof(SOP, n_pinned) == 3 &&
+              offsetof(SOP, fetch) == 4 &&
+              offsetof(SOP, fanout) == 5 &&
+              offsetof(SOP, weight_src) == 6 &&
+              offsetof(SOP, handler) == 7 &&
+              offsetof(SOP, out_pc) == 8 &&
+              offsetof(SOP, has_combine) == 9 &&
+              offsetof(SOP, combine_rule) == 12 &&
+              offsetof(SOP, stage) == 20,
+              "removing scratch declaration must preserve every live SOP ABI offset");
 
 // Lookup result: a missing registry entry must be distinguishable from a valid Legacy SOP.
 struct SopLookup {

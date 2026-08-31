@@ -375,8 +375,7 @@ SOP MakeGdnSop()
 {
     SOP s{};
     s.n_stages   = 3u;
-    s.n_pingpong = 1u;                      // scratch between stages
-    s.n_pinned   = 0u;                      // reserved in 5a; must stay 0
+    s.n_pinned   = 0u;
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::SingleSink;
     s.weight_src = WeightSource::RoutedExpert;
@@ -393,15 +392,17 @@ SOP MakeGdnSop()
 }
 ```
 
-The five fields that decide behaviour:
+The four field groups that decide behaviour:
 
 | Field | Gets wrong how |
 | --- | --- |
 | `n_stages` | live entries of `stage[]` |
-| `n_pingpong` | scratch blocks claimed. Declared demand is charged against `N_WORK_SLABS` at load; over-declare and `set_program` **rejects the program** — that is the intended failure, not a bug |
 | `stage[i].dep` | what the NEXT stage waits for. Weakest legal value (§5 table). Too strong serializes; too weak races silently |
 | `fetch` / `fanout` | `Single` / `SingleSink` for a plain local chain |
 | `weight_src` | `RoutedExpert` if any stage reads expert weights, else `None` |
+
+Interior scratch demand is derived from `n_stages`; graph colouring assigns the
+buffers and load-time admission charges the derived count against `N_WORK_SLABS`.
 
 **Edit 2** — one row in `kCases[]`, `tests/sop_gate_test.cu`:
 

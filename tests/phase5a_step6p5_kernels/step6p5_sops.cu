@@ -40,7 +40,6 @@ SOP Single(FuncType f, StageDependency dep = StageDependency::TileLocal,
            KernelParams params = {}) {
     SOP s{};
     s.n_stages   = 1;
-    s.n_pingpong = 0;
     s.n_pinned   = 0;
     s.fetch      = FetchRule::Single;
     s.fanout     = FanoutRule::SingleSink;
@@ -61,7 +60,6 @@ SOP Single(FuncType f, StageDependency dep = StageDependency::TileLocal,
 SOP MultiStageAffine() {
     SOP s = Single(FnAffineExact, StageDependency::RowStripe, affine_params());
     s.n_stages = 2;
-    s.n_pingpong = 1;
     s.stage[1] = s.stage[0];
     s.stage[1].dep = StageDependency::FullBarrier;
     return s;
