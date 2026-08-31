@@ -278,7 +278,7 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
         (const void*)omni_entry,
         cudaFuncAttributeMaxDynamicSharedMemorySize,
         (int)WORKER_OP_MAX_SMEM_BYTES));
-#ifdef TAPID_EXPERIMENT_GEMM_CHAIN
+#if defined(TAPID_EXPERIMENT_GEMM_CHAIN) || defined(TAPID_EXPERIMENT_GEMV_CHAIN)
     {
         int per_sm = 0, sms = 0, dev = 0;
         cudaGetDevice(&dev);

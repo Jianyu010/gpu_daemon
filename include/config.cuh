@@ -53,7 +53,19 @@ static constexpr int WORKER_BLOCK_Y = N_THREADS_PER_WORKER / WORKER_BLOCK_X;
 static_assert(WORKER_BLOCK_X * WORKER_BLOCK_Y == N_THREADS_PER_WORKER,
               "worker CTA shape must cover N_THREADS_PER_WORKER exactly");
 static const size_t ROW_DIM_PER_BLOCK    = 128;
+// Experiment knob (branch experiment_GEMM_kernel_vs_TAPID, GEMV variant): the
+// chained-GEMV job-count sweep varies the column tile width, since job count
+// per stage = N / COL_DIM_PER_BLOCK is exactly the axis that drove TAPID's
+// cost in the GEMM run. Guarded like TAPID_TEST_TOKEN_COL_CAP so production and
+// every existing gate keep the stock 128. Narrower tiles (64/32/16) yield
+// 128/256/512 jobs against the stock 64; all stay <= 128 so the carrier's
+// WORKER_OP_MAX_SMEM_BYTES (40 KiB) is unchanged, isolating the job-count axis
+// from any carve-out confound.
+#ifdef TAPID_TEST_COL_DIM_PER_BLOCK
+static const size_t COL_DIM_PER_BLOCK    = TAPID_TEST_COL_DIM_PER_BLOCK;
+#else
 static const size_t COL_DIM_PER_BLOCK    = 128;
+#endif
 static const size_t ROW_DIM_PER_THREAD   = 8;
 static const size_t COL_DIM_PER_THREAD   = 8;
 
