@@ -71,7 +71,7 @@ LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
 # hand that work back to make: measured 68s -> 11s at -j8 for one 15-file set.
 #
 # Each set gets its own object directory. Nothing links across directories.
-SETS := coord trace wheel full sopdev pyshim profilepy sopgate_profile gemmexp gemmexp_profile
+SETS := coord trace wheel full sopdev pyshim profilepy sopgate_profile gemmexp gemmexp_profile gemvexp gemvexp_profile
 SETFLAGS_coord := -DTAPID_TEST_COORD
 SETFLAGS_trace := -DTAPID_TEST_PIPELINE_TRACE
 SETFLAGS_wheel := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=9
@@ -144,13 +144,74 @@ SETFLAGS_gemmexp := -DTAPID_EXPERIMENT_GEMM_CHAIN \
 # at their uninstrumented register envelope both perturb scheduling) -- read it
 # for the body-vs-idle SPLIT, and take absolute numbers from `gemmexp`.
 SETFLAGS_gemmexp_profile := $(SETFLAGS_gemmexp) -DTAPID_TEST_CORE_PROFILE
+# Chained-GEMV orchestration experiment (GEMV variant of gemmexp, same branch).
+# Deliberately NEAR-PRODUCTION carrier: the GEMM run bumped five carrier
+# constants to fit an 8192-row square activation; the GEMV run is rows=1, so
+# it needs only TWO bumps, and otherwise runs at stock config -- a stronger
+# result.
+#   kMaxStagesPerNode 7->8   the 8-stage chain used for the slope fit
+#   N_ROWS_BUFFER 1024->128 the graph is templated at the CARRIER envelope
+#                            (N_ROWS_BUFFER rows), not at the batch shape, so
+#                            the stock 1024 makes FullBarrier emit 8x8=64 edges
+#                            per boundary (448 for the 8-stage chain), which
+#                            exceeds stock kMaxEdgesPerNode=272. 128 is the
+#                            smallest multiple of ROW_DIM_PER_BLOCK, which
+#                            collapses the carrier row-group count to 1 ->
+#                            1x1=1 edge per boundary -> 7 for the 8-stage
+#                            chain, well under the stock 272. (The batch is
+#                            rows=1 <= 128, so the slab only needs 1 row.)
+#   TOKEN_COL_CAP stays stock 17408 (>= 8192; the qwen contract assert holds)
+#   MAX_JOBS_PER_STAGE stays stock 2048 (>= 64 jobs at rows=1, COL=128)
+#   kMaxEdgesPerNode stays stock 272 (>= 7 at the 1-row-group carrier)
+# The ~294 ms host-API term of the GEMM run collapses to ~nothing here (32 KiB
+# activation, not 256 MiB), which isolates the per-stage cost cleanly.
+# TAPID_EXPERIMENT_GEMV_CHAIN enables only the occupancy co-residency print in
+# device_agent.cu (it does NOT need the GEMM run's TOKEN_COL_CAP relaxation --
+# stock 17408 already satisfies the qwen contract assert).
+#
+# Knobs (mirrors of the gemmexp ones):
+#   GEMVEXP_WORKERS=N       TAPID_TEST_WORKERS (worker sweep; one build/point)
+#   GEMVEXP_COORD_DAEMONS=0 drop the four coordination daemons
+#   GEMVEXP_MIN_BLOCKS=N   __launch_bounds__ min-blocks/SM (2 forces 128 regs)
+#   GEMVEXP_MAXREG=N       set-wide --maxrregcount
+#   GEMVEXP_COL_TILE=N     TAPID_TEST_COL_DIM_PER_BLOCK -- the JOB-COUNT sweep
+#                          (N/COL tile = jobs per stage: 128->64, 64->128,
+#                          32->256, 16->512 jobs). All <=128 keep the carrier's
+#                          WORKER_OP_MAX_SMEM_BYTES (40 KiB) unchanged.
+GEMVEXP_WORKERS ?= 80
+GEMVEXP_COORD_DAEMONS ?= 1
+ifeq ($(GEMVEXP_COORD_DAEMONS),0)
+  GEMVEXP_DAEMON_FLAG := -DTAPID_TEST_NO_COORD_DAEMONS
+else
+  GEMVEXP_DAEMON_FLAG :=
+endif
+GEMVEXP_MIN_BLOCKS ?= 1
+GEMVEXP_MAXREG ?= 0
+ifeq ($(GEMVEXP_MAXREG),0)
+  GEMVEXP_MAXREG_FLAG :=
+else
+  GEMVEXP_MAXREG_FLAG := --maxrregcount=$(GEMVEXP_MAXREG)
+endif
+GEMVEXP_COL_TILE ?= 128
+SETFLAGS_gemvexp := -DTAPID_EXPERIMENT_GEMV_CHAIN \
+                    -DTAPID_TEST_WORKERS=$(GEMVEXP_WORKERS) \
+                    -DTAPID_TEST_MIN_BLOCKS_PER_SM=$(GEMVEXP_MIN_BLOCKS) \
+                    $(GEMVEXP_MAXREG_FLAG) \
+                    $(GEMVEXP_DAEMON_FLAG) \
+                    -DTAPID_TEST_MAX_STAGES_PER_NODE=8 \
+                    -DTAPID_TEST_WORK_SLABS=4 \
+                    -DTAPID_TEST_COL_DIM_PER_BLOCK=$(GEMVEXP_COL_TILE) \
+                    -DTAPID_TEST_ROWS_BUFFER=128
+# Same carrier as gemvexp plus the in-tree core profiler; read it for the
+# body-vs-idle split, take absolute numbers from `gemvexp`.
+SETFLAGS_gemvexp_profile := $(SETFLAGS_gemvexp) -DTAPID_TEST_CORE_PROFILE
 SETFLAGS_none  :=
 # The flagless set is build/ itself, already built for the production targets --
 # runtime_api and qwen27b_kernel_test link those objects instead of recompiling them.
 
 # vpath lets one pattern rule per set cover every source directory. Basenames are
 # unique across these directories; a collision would silently build the wrong file.
-vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid tests tests/phase5a_step6p5_kernels tests/qwen27b_ops tests/qwen27b_sops tests/gemm_chain
+vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid tests tests/phase5a_step6p5_kernels tests/qwen27b_ops tests/qwen27b_sops tests/gemm_chain tests/gemv_chain
 vpath %.cpp $(SRC_DIR)
 
 # setobj: source list -> object paths inside a set's directory.
@@ -290,6 +351,13 @@ GEMM_CHAIN_SRCS := tests/gemm_chain/gemm_chain_bench.cu \
 GEMM_CHAIN_BENCH_TARGET := $(BUILD_DIR)/gemm_chain_bench
 GEMM_CHAIN_PROFILE_TARGET := $(BUILD_DIR)/gemm_chain_profile
 
+# Chained-GEMV orchestration experiment: the three TUs under tests/gemv_chain/.
+GEMV_CHAIN_SRCS := tests/gemv_chain/gemv_chain_bench.cu \
+                   tests/gemv_chain/gemv_chain_sop.cu \
+                   tests/gemv_chain/gemv_chain_workerop.cu
+GEMV_CHAIN_BENCH_TARGET := $(BUILD_DIR)/gemv_chain_bench
+GEMV_CHAIN_PROFILE_TARGET := $(BUILD_DIR)/gemv_chain_profile
+
 # Python pipeline scaffold shared library (./scripts/pdev.sh). Declared HERE, not
 # beside its link rule below: make expands a prerequisite when it parses the rule,
 # so the `tapid-pyshim:` phony a few lines down would take an empty prerequisite
@@ -301,7 +369,7 @@ CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
 GRAPH_BUILDER_TEST_TARGET := $(BUILD_DIR)/graph_builder_test
 GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test gemm-chain-bench gemm-chain-profile tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test gemm-chain-bench gemm-chain-profile tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order gemv-chain-bench gemv-chain-profile
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -332,6 +400,8 @@ qwen27b-kernel-test: $(QWEN27B_KERNEL_TEST_TARGET)
 sop-gate-test: $(SOP_GATE_TEST_TARGET)
 gemm-chain-bench: $(GEMM_CHAIN_BENCH_TARGET)
 gemm-chain-profile: $(GEMM_CHAIN_PROFILE_TARGET)
+gemv-chain-bench: $(GEMV_CHAIN_BENCH_TARGET)
+gemv-chain-profile: $(GEMV_CHAIN_PROFILE_TARGET)
 sop-gate-profile-test: $(SOP_GATE_PROFILE_TEST_TARGET)
 tapid-pyshim: $(PYSHIM_TARGET)
 tapid-profile-pyshim: $(PROFILE_PYSHIM_TARGET)
@@ -401,6 +471,11 @@ $(eval $(call LINK_SET,gemmexp,$(GEMM_CHAIN_BENCH_TARGET),\
     $(call setobj,gemmexp,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) $(GEMM_CHAIN_SRCS))))
 $(eval $(call LINK_SET,gemmexp_profile,$(GEMM_CHAIN_PROFILE_TARGET),\
     $(call setobj,gemmexp_profile,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) $(GEMM_CHAIN_SRCS))))
+
+$(eval $(call LINK_SET,gemvexp,$(GEMV_CHAIN_BENCH_TARGET),\
+    $(call setobj,gemvexp,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) $(GEMV_CHAIN_SRCS))))
+$(eval $(call LINK_SET,gemvexp_profile,$(GEMV_CHAIN_PROFILE_TARGET),\
+    $(call setobj,gemvexp_profile,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) $(GEMV_CHAIN_SRCS))))
 
 # Python pipeline scaffold (./scripts/pdev.sh). Shared library over the flat C ABI
 # in src/tapid/pyshim.cu; python drives it with ctypes and owns the weights.
