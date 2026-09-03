@@ -248,7 +248,17 @@ __device__ void InitBatch(
         // then publish — a reader that sees a ready bit sees a formed list.
         __threadfence();
 
-        if (status == GraphInitStatus::Ok) {
+        // L4 sync layer: arm the single-word stage gate — stage 0 is "released"
+        // from the instant the batch is armed (the release is ordered after the
+        // fence, so any worker that acquires stage_seq == 0 sees a formed
+        // batch). A layer board never touches the per-list frontier: publishing
+        // roots here would leave bits that nothing retires until the next
+        // batch's clear, so the classic publish is skipped under
+        // kInstanceLayerBarrier.
+        inst.stage_seq.store(0u, cuda::memory_order_release);
+
+        if (status == GraphInitStatus::Ok &&
+            (inst.flags & kInstanceLayerBarrier) == 0u) {
             for (uint32_t i = 0u; i < list_count; i++) {
                 const DependencyList& L = inst.lists[i];
                 if (L.deps.load(cuda::memory_order_relaxed) == 0u &&
@@ -472,14 +482,19 @@ __device__ inline uint32_t StageTileTotal(const GraphInstance& inst, uint32_t st
 
 // Layer barrier: the arriving worker bumps the stage's arrival counter (the
 // reused lists[stage_off].next_tile, zeroed per batch by InitBatch). The LAST
-// arriver clears the stage's frontier bits and, when a next stage exists,
-// unlocks every one of its lists (deps=0 + publish) — the gate that makes the
-// "count participants = count completions" argument sound.
+// arriver publishes the next stage with a SINGLE release store to the stage
+// gate word (stage_seq = stage+1) — the whole publish. The per-list deps=0 +
+// frontier-bit publish that preceded this was dead weight under the
+// kInstanceLayerBarrier uniform-C invariant: the 64-list bitmap only ever
+// flipped as one unit, and the next stage's bind needs no per-list readiness
+// because the released stage's geometry is static in stage_list_off.
 //
-// acq_rel, not release: the last arriver must ACQUIRE the whole release
-// sequence of the other arrivals, so the next stage reads every completed tile
-// of this stage, not just its own. The design sketch's release-only would let
-// it publish while missing other workers' tile stores.
+// acq_rel, not release, on the arrival counter: the last arriver must ACQUIRE
+// the whole release sequence of the other arrivals, so the next stage reads
+// every completed tile of this stage, not just its own. The design sketch's
+// release-only would let it publish while missing other workers' tile stores.
+// The stage_seq release store then orders those tiles before any next-stage
+// reader's acquire of stage_seq.
 //
 // Returns true iff this worker is the last arriver of the FINAL stage — the
 // whole batch is now complete and must be cleaned up exactly once. The worker
@@ -506,10 +521,6 @@ __device__ bool SignalStageArrival(
     if (prev + 1u != participants) return false;
 
     // I am the last arriver: this stage's work is fully done and visible.
-    const uint32_t end = (stage + 1u < (uint32_t)inst.stage_count)
-                             ? (uint32_t)inst.stage_list_off[stage + 1u]
-                             : inst.n_lists;
-    for (uint32_t i = off; i < end; i++) FrontierRetire(inst.frontier, i);
     if (stage + 1u >= (uint32_t)inst.stage_count) {
         // Final stage: every tile of every stage has completed, and the arrival
         // acq_rel chain has made it all visible (each worker's MarkJobFinished
@@ -518,17 +529,15 @@ __device__ bool SignalStageArrival(
         // pure signal — the ordering was already established by the barrier.
         inst.n_jobs_finished.store(inst.n_jobs_expected.load(
             cuda::memory_order_relaxed), cuda::memory_order_relaxed);
+        // stage_seq == stage_count tells parked workers no more stages are
+        // coming, so they drop the 10us layer-park poll for the true-idle
+        // backoff instead of spinning out the rest of the batch.
+        inst.stage_seq.store((uint32_t)inst.stage_count,
+                             cuda::memory_order_release);
         return true;
     }
 
-    const uint32_t next_off = inst.stage_list_off[stage + 1u];
-    const uint32_t next_end = (stage + 2u < (uint32_t)inst.stage_count)
-                                  ? (uint32_t)inst.stage_list_off[stage + 2u]
-                                  : inst.n_lists;
-    for (uint32_t j = next_off; j < next_end; j++) {
-        inst.lists[j].deps.store(0u, cuda::memory_order_relaxed);
-        FrontierPublish(inst.frontier, j);
-    }
+    inst.stage_seq.store(stage + 1u, cuda::memory_order_release);
     return false;
 }
 
@@ -571,16 +580,21 @@ __device__ bool AcquireJob(
         // ---- L4 sync layer: stride claim + per-stage arrival barrier --------
         // Bind (or re-bind) stride when the worker is not mid-flight: on first
         // entry into a layer, or after arriving and the barrier has released a
-        // NEW stage. Rebinding on the popped list's stage change is what lets a
+        // NEW stage. Rebinding on the released stage (stage_seq) is what lets a
         // worker cross from layer s to s+1 within the same batch — the design's
         // never-cleared UINT32_MAX sentinel would strand it forever on layer 1.
         if (w.stride_stage == kStrideIdleStage || w.stride_next == kStrideArrived) {
-            const uint32_t idx = FrontierPop(inst.frontier, worker_rotation);
-            if (idx == kInvalidTmplId || idx >= inst.n_lists) {
+            // The released stage is the single stage_seq word (stored once per
+            // stage boundary by the last arriver), so the bind needs no per-list
+            // frontier pop: it reads the gate and sizes the share against the
+            // stage's static geometry. stage_seq == stage_count means the batch
+            // is fully released — nothing to bind until InitBatch re-arms.
+            const uint32_t seq = inst.stage_seq.load(cuda::memory_order_acquire);
+            if (seq >= (uint32_t)inst.stage_count) {
                 w.current_list = nullptr;
                 return false;
             }
-            const uint32_t st = graph->lists[inst.lists[idx].tmpl_id].stage_idx;
+            const uint32_t st = seq;
             if (w.stride_stage != st) {          // new layer (or first): bind
                 w.stride_stage = st;
                 w.stage_total = StageTileTotal(inst, st);
@@ -603,10 +617,10 @@ __device__ bool AcquireJob(
                 // walks it with a barrier-free DeriveJob+Tile loop and then sets
                 // stride_next = stride_end to trip the exhaustion/arrival branch.
                 w.share_ready = true;
-                w.current_list = &inst.lists[idx];
+                w.current_list = &inst.lists[inst.stage_list_off[st]];
                 return false;
             }
-            w.current_list = &inst.lists[idx];
+            w.current_list = &inst.lists[inst.stage_list_off[st]];
             if (w.stride_next == kStrideArrived) return false; // still waiting
         }
         if (w.stride_next >= w.stride_end) {

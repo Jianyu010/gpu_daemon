@@ -90,6 +90,14 @@ struct GraphInstance {
     // ScoreBoard counters until S5, so a shadow run can compare them.
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
+    // L4 sync layer (kInstanceLayerBarrier): the single-word stage gate. The
+    // layer barrier releases a whole stage at once, so the only signal a worker
+    // needs is the number of the currently-released stage — one word instead of
+    // the 64-list frontier bitmap. The last arriver of each stage stores
+    // stage+1 (release); a parked worker polls it (acquire). stage_seq ==
+    // stage_count means the batch is fully released (no more stages), which
+    // lets parked workers fall back to the true-idle backoff.
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_seq{0};
 };
 
 // ---- device-local watchdog (design §9) -----------------------------------

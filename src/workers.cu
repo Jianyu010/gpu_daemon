@@ -477,17 +477,16 @@ __device__ void PersistentCore(uint32_t worker_id)
                 // yielded no graph job.  The sleep/reset cadence is otherwise
                 // unchanged from the queue path.
                 //
-                // L4 layer-barrier: a worker parked at the arrival barrier has
-                // no claimable work, yet graph_source_live stays true — the
-                // current stage's lists remain published on the frontier until
-                // the stage's LAST arriver retires them (FrontierPop is
-                // read-only in layer mode), so the backoff would never engage
-                // and the parked fleet would poll L2 at a flat 64ns for the
-                // whole wait, exactly the ~8e9 loads/s issue #130/#134 were
-                // built to kill. Treat a layer-parked round as idle so the
-                // delay grows to the 1ms ceiling; the release (next stage
-                // publish / final completion) is detected on the next poll at
-                // most 1ms late, which is noise against a ~60ms stage.
+                // L4 layer-barrier: a worker parked at the arrival barrier
+                // (stride_next == kStrideArrived) has no claimable work and
+                // waits on the next stage's release. With the single-word gate
+                // the wait's probe is one acquire of stage_seq, so the proven
+                // saturating 1ms backoff (the #130/#134 fix that took L4 from
+                // ~8e9 loads/s flat polling to 257.9ms) applies unchanged: the
+                // parked fleet sleeps, and the re-probe binds the released
+                // stage on wake. A flat 10us poll here was a measured
+                // regression (L4 steady 198 -> 591ms) — the wake costs a full
+                // CTA round, not just one load, so it must stay sparse.
                 const bool idle_round =
                     !graph_source_live ||
                     wctx.stride_next == tapid::graph::kStrideArrived;
