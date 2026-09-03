@@ -33,6 +33,12 @@ inline constexpr uint16_t kInvalidTmplId = 0xFFFFu;
 // sleeps 2 s on dev1 while dev0's board sits with its consume list owing work
 // and no worker of its own to blame.
 inline constexpr uint16_t kInstanceAwaitsArrival = 1u << 0u;
+// L4 sync-layer experiment: this node runs the whole graph as per-stage worker
+// barriers (stride claim + one arrival per worker per stage) instead of the
+// classic per-list deps/claim path. InitBatch sets it only when the topology is
+// a strict stage-major FullBarrier with a uniform non-zero per-list job count
+// in every stage; any other graph keeps the classic path untouched.
+inline constexpr uint16_t kInstanceLayerBarrier = 1u << 1u;
 
 // Per-ScoreBoard mutable instance of one ListTemplate. Only counters and
 // resolved DataBlock pointers vary per batch; topology stays in the template.

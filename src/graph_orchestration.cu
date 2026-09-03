@@ -183,6 +183,62 @@ __device__ void InitBatch(
         inst.rows = rows;
         inst.input_cols = input_cols;
         inst.flags = 0u;   // the issuer re-declares this batch's gating below
+
+        // ---- L4 sync-layer eligibility (kInstanceLayerBarrier) --------------
+        // The stride + layer-arrival path needs a strict stage-major FullBarrier
+        // graph with a uniform, non-zero per-list job count inside every stage:
+        // the stride maps global tile t -> (stage_off + t/C, t % C), and the
+        // layer barrier releases ALL next-stage lists at once. Any deviation —
+        // a production SOP, a partial batch leaving zero-job tail lists, a
+        // non-barrier boundary — keeps the classic per-list deps path, so this
+        // flag is the single switch between the two sync mechanisms.
+        if (status == GraphInitStatus::Ok) {
+            bool barrier_ok = true;
+            for (uint32_t s = 0u; s < (uint32_t)stage_count && barrier_ok; s++) {
+                const uint32_t off = inst.stage_list_off[s];
+                const uint32_t end = (s + 1u < (uint32_t)stage_count)
+                                         ? (uint32_t)inst.stage_list_off[s + 1u]
+                                         : list_count;
+                if (end <= off) { barrier_ok = false; break; }
+                const uint32_t c = inst.lists[off].n_jobs_expected;
+                if (c == 0u) { barrier_ok = false; break; }
+                for (uint32_t i = off; i < end; i++) {
+                    if (inst.lists[i].n_jobs_expected != c) {
+                        barrier_ok = false; break;
+                    }
+                }
+                if (!barrier_ok) break;
+                if (s + 1u < (uint32_t)stage_count) {
+                    const uint32_t next_off = inst.stage_list_off[s + 1u];
+                    const uint32_t next_end = (s + 2u < (uint32_t)stage_count)
+                                                  ? (uint32_t)inst.stage_list_off[s + 2u]
+                                                  : list_count;
+                    // FullBarrier signature: every next-stage list depends on
+                    // exactly the whole current stage (and nothing else), and
+                    // every current-stage list feeds exactly the whole next
+                    // stage (and nothing else).
+                    // A next-stage list's OWN n_succ is deliberately NOT checked
+                    // here: it is the count of the stage AFTER next, which the
+                    // next iteration validates as that stage's current-list succ
+                    // count. The terminal stage legitimately has n_succ=0, so
+                    // demanding n_succ == next-stage list count here would reject
+                    // every batch at the last boundary (the pre-fix bug that kept
+                    // kInstanceLayerBarrier from ever being set).
+                    for (uint32_t j = next_off; j < next_end && barrier_ok; j++) {
+                        const ListTemplate& T = graph->lists[inst.lists[j].tmpl_id];
+                        if (T.n_deps != (end - off)) { barrier_ok = false; break; }
+                    }
+                    for (uint32_t i = off; i < end && barrier_ok; i++) {
+                        const ListTemplate& T = graph->lists[inst.lists[i].tmpl_id];
+                        if (T.n_succ != (next_end - next_off)) {
+                            barrier_ok = false; break;
+                        }
+                    }
+                }
+            }
+            if (barrier_ok) inst.flags |= kInstanceLayerBarrier;
+        }
+
         inst.n_jobs_expected.store(
             status == GraphInitStatus::Ok ? expected_sum : 0u,
             cuda::memory_order_relaxed);
@@ -222,6 +278,12 @@ __device__ void InitBatch(
 __device__ uint32_t FirstStuckList(const ScoreBoard* sb)
 {
     const GraphInstance& inst = sb->graph;
+    // Layer-barrier instances do not bump the per-list counters the scan keys
+    // on, so every live list would read finished < expected and the watchdog
+    // would accuse the first list of every running stage. Progress there lives
+    // in the stage arrival counters; report nothing rather than a wrong list
+    // (the watchdog is report-only, so this is cosmetic but honest).
+    if ((inst.flags & kInstanceLayerBarrier) != 0u) return kNoStalledList;
     const uint32_t n = inst.n_lists < qwen27b::kMaxListsPerNode
                            ? inst.n_lists : qwen27b::kMaxListsPerNode;
     for (uint32_t i = 0u; i < n; i++) {
@@ -396,6 +458,80 @@ __device__ inline uint32_t FrontierPop(GraphFrontier& f, uint32_t rotation)
     return kInvalidTmplId;
 }
 
+// ---- L4 sync-layer helpers ------------------------------------------------
+// Total tiles of one stage under the kInstanceLayerBarrier invariant (uniform
+// per-list job count, established at InitBatch): C x list count.
+__device__ inline uint32_t StageTileTotal(const GraphInstance& inst, uint32_t stage)
+{
+    const uint32_t off = inst.stage_list_off[stage];
+    const uint32_t end = (stage + 1u < (uint32_t)inst.stage_count)
+                             ? (uint32_t)inst.stage_list_off[stage + 1u]
+                             : inst.n_lists;
+    return inst.lists[off].n_jobs_expected * (end - off);
+}
+
+// Layer barrier: the arriving worker bumps the stage's arrival counter (the
+// reused lists[stage_off].next_tile, zeroed per batch by InitBatch). The LAST
+// arriver clears the stage's frontier bits and, when a next stage exists,
+// unlocks every one of its lists (deps=0 + publish) — the gate that makes the
+// "count participants = count completions" argument sound.
+//
+// acq_rel, not release: the last arriver must ACQUIRE the whole release
+// sequence of the other arrivals, so the next stage reads every completed tile
+// of this stage, not just its own. The design sketch's release-only would let
+// it publish while missing other workers' tile stores.
+//
+// Returns true iff this worker is the last arriver of the FINAL stage — the
+// whole batch is now complete and must be cleaned up exactly once. The worker
+// loop routes that through WorkerCtx::node_complete; RetireJob stays
+// completion-free in layer mode, so there is no per-tile node counter at all.
+
+// L4 sync-layer static partition (scheme 0): worker w owns stage-global tiles
+// { w, w + W, w + 2W, ... } — a pure zero-atomic stride, W = N_WORKERS_PER_DEVICE.
+__device__ void LayerWorkerRange(uint32_t w, uint32_t& base, uint32_t& step)
+{
+    base = w; step = (uint32_t)N_WORKERS_PER_DEVICE;
+}
+
+
+__device__ bool SignalStageArrival(
+    GraphInstance& inst, uint32_t stage, uint32_t stage_total)
+{
+    const uint32_t off = inst.stage_list_off[stage];
+    const uint32_t participants =
+        stage_total < (uint32_t)N_WORKERS_PER_DEVICE
+            ? stage_total : (uint32_t)N_WORKERS_PER_DEVICE;
+    const uint32_t prev =
+        inst.lists[off].next_tile.fetch_add(1u, cuda::memory_order_acq_rel);
+    if (prev + 1u != participants) return false;
+
+    // I am the last arriver: this stage's work is fully done and visible.
+    const uint32_t end = (stage + 1u < (uint32_t)inst.stage_count)
+                             ? (uint32_t)inst.stage_list_off[stage + 1u]
+                             : inst.n_lists;
+    for (uint32_t i = off; i < end; i++) FrontierRetire(inst.frontier, i);
+    if (stage + 1u >= (uint32_t)inst.stage_count) {
+        // Final stage: every tile of every stage has completed, and the arrival
+        // acq_rel chain has made it all visible (each worker's MarkJobFinished
+        // preceded its arrival in program order). Pin the completion counter so
+        // any reader of n_jobs_finished sees the batch complete; the value is a
+        // pure signal — the ordering was already established by the barrier.
+        inst.n_jobs_finished.store(inst.n_jobs_expected.load(
+            cuda::memory_order_relaxed), cuda::memory_order_relaxed);
+        return true;
+    }
+
+    const uint32_t next_off = inst.stage_list_off[stage + 1u];
+    const uint32_t next_end = (stage + 2u < (uint32_t)inst.stage_count)
+                                  ? (uint32_t)inst.stage_list_off[stage + 2u]
+                                  : inst.n_lists;
+    for (uint32_t j = next_off; j < next_end; j++) {
+        inst.lists[j].deps.store(0u, cuda::memory_order_relaxed);
+        FrontierPublish(inst.frontier, j);
+    }
+    return false;
+}
+
 }  // namespace
 
 __device__ bool AcquireJob(
@@ -405,20 +541,95 @@ __device__ bool AcquireJob(
     if (sb == nullptr || graph == nullptr) {
         w.current_list = nullptr;
         w.current_sb = nullptr;
+        w.stride_stage = kStrideIdleStage;
+        w.stride_next = 0u;
+        w.node_complete = false;
+        w.share_ready = false;
         return false;
     }
     GraphInstance& inst = sb->graph;
     // Crossing to another board, or to another batch ON this board, invalidates
     // the cached list: the arena differs in the first case and the counters
-    // were reset under the same address in the second.
+    // were reset under the same address in the second. The in-flight stride is
+    // bound to one board's layer, so it must be re-bound too — a stale stride
+    // would map its stage-global tiles against the wrong board's lists.
     if (w.current_sb != sb || w.current_epoch != inst.epoch_id) {
         w.current_list = nullptr;
         w.current_sb = sb;
         w.current_epoch = inst.epoch_id;
+        w.stride_stage = kStrideIdleStage;
+        w.stride_next = 0u;
+        w.node_complete = false;
+        w.share_ready = false;
     }
     if (inst.n_lists == 0u) {
         w.current_list = nullptr;
         return false;
+    }
+
+    if ((inst.flags & kInstanceLayerBarrier) != 0u) {
+        // ---- L4 sync layer: stride claim + per-stage arrival barrier --------
+        // Bind (or re-bind) stride when the worker is not mid-flight: on first
+        // entry into a layer, or after arriving and the barrier has released a
+        // NEW stage. Rebinding on the popped list's stage change is what lets a
+        // worker cross from layer s to s+1 within the same batch — the design's
+        // never-cleared UINT32_MAX sentinel would strand it forever on layer 1.
+        if (w.stride_stage == kStrideIdleStage || w.stride_next == kStrideArrived) {
+            const uint32_t idx = FrontierPop(inst.frontier, worker_rotation);
+            if (idx == kInvalidTmplId || idx >= inst.n_lists) {
+                w.current_list = nullptr;
+                return false;
+            }
+            const uint32_t st = graph->lists[inst.lists[idx].tmpl_id].stage_idx;
+            if (w.stride_stage != st) {          // new layer (or first): bind
+                w.stride_stage = st;
+                w.stage_total = StageTileTotal(inst, st);
+                uint32_t base, step;
+                LayerWorkerRange(worker_rotation, base, step);
+                w.stride_base = base;
+                // Scheme-0 static split: floor(T/W) tiles each, plus one more for
+                // the first (T % W) workers, so the whole stride [0, stage_total)
+                // is covered with exactly one owner per tile and no shared tail
+                // pool (zero atomics on the claim path).
+                const uint32_t base_count =
+                    w.stage_total / (uint32_t)N_WORKERS_PER_DEVICE;
+                const uint32_t rem =
+                    w.stage_total % (uint32_t)N_WORKERS_PER_DEVICE;
+                w.stride_end =
+                    base + (base_count + (worker_rotation < rem ? 1u : 0u)) * step;
+                w.stride_next = base;            // my first stage-global tile
+                // OPTION B (layer static share): the bind only SIZES the share
+                // [stride_base, stride_end) and hands it back to the worker, which
+                // walks it with a barrier-free DeriveJob+Tile loop and then sets
+                // stride_next = stride_end to trip the exhaustion/arrival branch.
+                w.share_ready = true;
+                w.current_list = &inst.lists[idx];
+                return false;
+            }
+            w.current_list = &inst.lists[idx];
+            if (w.stride_next == kStrideArrived) return false; // still waiting
+        }
+        if (w.stride_next >= w.stride_end) {
+            // Pure-static share done: every tile in [0, stage_total) is owned by
+            // exactly one worker via the stride (workers 0..(T-1)%W hold one
+            // more), so there is NO leftover tail pool to steal from -- arrive.
+            // Non-participants (worker_rotation >= stage_total) never arrive.
+            w.node_complete = worker_rotation < w.stage_total
+                ? SignalStageArrival(inst, w.stride_stage, w.stage_total)
+                : false;
+            w.stride_next = kStrideArrived;      // sentinel: arrive once, wait
+            w.current_list = nullptr;
+            return false;
+        }
+        const uint32_t t = w.stride_next;
+        w.stride_next += (uint32_t)N_WORKERS_PER_DEVICE;
+        // Uniform C (InitBatch checked it): global tile t -> (off + t/C, t % C),
+        // which DeriveJob's global_tile = row_group*C + tile reproduces exactly.
+        const uint32_t off = inst.stage_list_off[w.stride_stage];
+        const uint32_t c = inst.lists[off].n_jobs_expected;
+        *out_list = off + t / c;
+        *out_tile = t % c;
+        return true;
     }
 
     DependencyList* L = w.current_list;
@@ -453,13 +664,26 @@ __device__ bool AcquireJob(
 __device__ Retire RetireJob(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t list_idx, WorkerCtx& w)
 {
-    w.current_list = nullptr;
     w.current_sb = sb;
     if (sb == nullptr || graph == nullptr || graph->lists == nullptr) return Retire::Continue;
     GraphInstance& inst = sb->graph;
     w.current_epoch = inst.epoch_id;
     if (list_idx >= inst.n_lists) return Retire::Continue;
 
+    if ((inst.flags & kInstanceLayerBarrier) != 0u) {
+        // L4 sync layer: no per-tile list counter, no successor walk, and no
+        // per-tile node counter — the layer barrier (SignalStageArrival) owns
+        // release AND completion: the final stage's last arriver fires the
+        // batch-done transition exactly once and pins n_jobs_finished. There is
+        // nothing left to account for on a per-tile retire.
+        // current_list is deliberately left alone: the worker's stride state is
+        // bound to this board's layer and must keep its affinity until the
+        // batch turns (RetireJob's classic null would make a mid-stride worker
+        // migrate boards and map tiles against the wrong one).
+        return Retire::Continue;
+    }
+
+    w.current_list = nullptr;
     DependencyList& L = inst.lists[list_idx];
     const uint32_t expected = L.n_jobs_expected;
     // Release: everything this job wrote is visible to whoever observes the

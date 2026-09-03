@@ -5,6 +5,7 @@
 #include "scheduler_daemons.cuh" // Termination (S4 shadow violation stop)
 #include "graph_orchestration.cuh"
 #include "scheduler_daemons.cuh"  // CleanupTail
+#include "kernels/gemm_chain_tile.cuh"
 
 extern __constant__ DeviceConfig d_config;
 
@@ -218,6 +219,15 @@ __device__ tapid::graph::Retire ShadowRetireJob(
     if (inst.n_lists == 0u || inst.epoch_id != sb->epoch_id)
         return tapid::graph::Retire::Continue;
 
+    // The shadow's unlocked-deps check assumes the classic per-list deps model:
+    // every executed job must belong to a list with deps == 0. Under the layer
+    // barrier a job legitimately runs on a list whose deps are still > 0 (the
+    // barrier owns release, not deps), so the check would report a violation
+    // and terminate a healthy run. The layer path is validated by the bench's
+    // bit-identical result check instead.
+    if ((inst.flags & tapid::graph::kInstanceLayerBarrier) != 0u)
+        return tapid::graph::RetireJob(sb, d_config.graph, list_idx, w);
+
     if (list_idx >= inst.n_lists) return tapid::graph::Retire::Continue;
 
     const uint32_t deps_before =
@@ -268,6 +278,48 @@ __device__ void MarkJobFinished(const Job& job)
     job.sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
 }
 
+// OPTION B (L4 layer static share): a worker CTA that just bound a stage walks
+// its WHOLE static share [begin, end) with an L3-style barrier-free uniform
+// loop — per-tile DeriveJob followed by the exact gemm_chain::Tile the standalone
+// baselines run, and NO thread0 fetch / broadcast / rendezvous in between. Tile's
+// internal __syncthreads() keeps the 256-thread block within-tile coherent; there
+// is no sync BETWEEN tiles, exactly like the fused L3 kernel's `for
+// (t = blockIdx.x; t < total; t += gridDim.x) Tile(...)`. Only the stage-boundary
+// arrival barrier remains — tripped on the next AcquireJob by the caller setting
+// stride_next = stride_end, which makes the existing exhaustion branch signal
+// arrival (so no cross-TU SignalStageArrival is exported from graph_orchestration).
+__device__ void RunLayerStaticLoop(
+    const ThreadLayout& t, uint32_t worker_id, ScoreBoard* sb, uint32_t sb_idx,
+    uint32_t stage, uint32_t begin, uint32_t end)
+{
+    extern __shared__ float smem[];
+    const tapid::graph::GraphInstance& inst = sb->graph;
+    const uint32_t off = inst.stage_list_off[stage];
+    // Uniform C was checked by InitBatch: global tile tt maps to (off + tt/C,
+    // tt % C), which DeriveJob's global_tile = row_group*C + tile reproduces.
+    const uint32_t c = inst.lists[off].n_jobs_expected;
+    const uint32_t step = (uint32_t)N_WORKERS_PER_DEVICE;   // scheme-0 stride
+    Job tmp;                       // reused across the share; DeriveJob rewrites it
+    for (uint32_t tt = begin; tt < end; tt += step) {
+        const uint32_t list = off + tt / c;
+        const uint32_t tile = tt % c;
+        if (!tapid::graph::DeriveJob(sb, d_config.graph, &d_config.node_rt[sb_idx],
+                                     list, tile, &tmp)) {
+            if (t.linear_id == 0u) {
+                printf("[gpu%u worker%u] static derive failed sb %u list %u tile %u\n",
+                       d_config.self_device_id, worker_id, sb_idx, list, tile);
+            }
+            return;
+        }
+        const gemm_chain::TileArgs a{
+            (const float*)tmp.in[0], (const float*)tmp.wt[0], (float*)tmp.output,
+            tmp.input_stride, tmp.weight_stride, tmp.output_stride, tmp.inner_dim,
+            tmp.output_row_beg, tmp.output_row_end,
+            tmp.output_col_beg, tmp.output_col_end};
+        gemm_chain::Tile(a, smem, t.linear_id);
+    }
+}
+
 // Step 4: semantic expert lookup left the worker — JobIssuer resolves weights
 // via ResolveExpertWeightById (src/scheduler_daemons.cu) and stamps Job.wt[].
 __device__ void PersistentCore(uint32_t worker_id)
@@ -277,6 +329,19 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ Job s_j;
     __shared__ bool s_dequeued;
     __shared__ bool s_sop_complete;
+    // Board for the layer-barrier completion: the arrival path (AcquireJob)
+    // has no Job to carry the board, so the CTA verdict must remember which
+    // ScoreBoard the final-stage last arriver just finished.
+    __shared__ ScoreBoard* s_sop_sb;
+    // OPTION B (layer static share): thread-0 sets s_run_static when AcquireJob's
+    // layer BIND handed back share_ready, and the CTA runs the barrier-free
+    // static loop for that bound stage/share before re-probing.
+    __shared__ bool s_run_static;
+    __shared__ ScoreBoard* s_static_sb;
+    __shared__ uint32_t s_static_sb_idx;
+    __shared__ uint32_t s_static_stage;
+    __shared__ uint32_t s_static_begin;
+    __shared__ uint32_t s_static_end;
     // Untyped: the wrapper carries a weight ADDRESS, it does not read weights (#71).
     __shared__ void* expert_head;
     __shared__ uint32_t s_swap_slot;
@@ -311,6 +376,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
             s_dequeued = false;
             s_sop_complete = false;
+            s_run_static = false;
 #ifdef TAPID_TEST_CORE_PROFILE
             s_from_promotion = false;
 #endif
@@ -335,6 +401,30 @@ __device__ void PersistentCore(uint32_t worker_id)
                 if (!tapid::graph::AcquireJob(
                         sb, d_config.graph, worker_id, wctx, &list, &tile)) {
                     wctx_sb_idx = sb_idx;
+                    // L4 layer barrier: this worker was the last arriver of the
+                    // final stage — the batch is done. Stop probing (this or
+                    // any other board) so the completion path runs this round;
+                    // dequeuing work elsewhere would defer the cleanup.
+                    if (wctx.node_complete) break;
+                    // OPTION B: the layer BIND sized the share and returned
+                    // share_ready. Stop probing this board and signal the CTA to
+                    // run the barrier-free static loop this round; the next
+                    // round trips the arrival via stride_next = stride_end.
+                    if (wctx.share_ready) {
+                        // Consume the one-shot bind latch: it is set once by
+                        // AcquireJob's layer BIND, and only cleared here. Leaving
+                        // it set would re-arm s_run_static on every later probe
+                        // and re-run the same stale stage-0 share forever, never
+                        // advancing to the next stage or completing the batch.
+                        wctx.share_ready = false;
+                        s_run_static = true;
+                        s_static_sb = sb;
+                        s_static_sb_idx = sb_idx;
+                        s_static_stage = (uint32_t)wctx.stride_stage;
+                        s_static_begin = wctx.stride_base;
+                        s_static_end = wctx.stride_end;
+                        break;
+                    }
                     for (uint32_t sw = 0u;
                          sw < tapid::graph::kFrontierSummaryWords; ++sw) {
                         graph_source_live |=
@@ -360,7 +450,20 @@ __device__ void PersistentCore(uint32_t worker_id)
                 sb_rotation = n_sb == 0u ? 0u : (sb_idx + 1u) % n_sb;
                 s_dequeued = true;
             }
-            if (!s_dequeued) {
+            // OPTION B static share: thread-0 already queued the CTA-wide loop
+            // (s_run_static). Skip the idle sleep so the static pass starts
+            // immediately after __syncthreads, not at most 1ms late.
+            if (!s_dequeued && !s_run_static) {
+                // L4 layer-barrier completion: the final stage's last arriver
+                // set wctx.node_complete inside AcquireJob. Promote it to the
+                // CTA verdict and skip the idle backoff — sleeping before the
+                // syncthreads would delay the cleanup (and the host's
+                // completion) by up to the full backoff window.
+                if (wctx.node_complete) {
+                    s_sop_complete = true;
+                    s_sop_sb = wctx.current_sb;
+                    wctx.node_complete = false;
+                } else {
 #ifdef TAPID_TEST_CORE_PROFILE
                 // Preserve a cheap runtime-Off control while still noticing a
                 // newly armed capture within a bounded number of idle polls.
@@ -373,9 +476,24 @@ __device__ void PersistentCore(uint32_t worker_id)
                 // #134 one-source rule: grow only after a full ScoreBoard sweep
                 // yielded no graph job.  The sleep/reset cadence is otherwise
                 // unchanged from the queue path.
-                const bool idle_round = !graph_source_live;
+                //
+                // L4 layer-barrier: a worker parked at the arrival barrier has
+                // no claimable work, yet graph_source_live stays true — the
+                // current stage's lists remain published on the frontier until
+                // the stage's LAST arriver retires them (FrontierPop is
+                // read-only in layer mode), so the backoff would never engage
+                // and the parked fleet would poll L2 at a flat 64ns for the
+                // whole wait, exactly the ~8e9 loads/s issue #130/#134 were
+                // built to kill. Treat a layer-parked round as idle so the
+                // delay grows to the 1ms ceiling; the release (next stage
+                // publish / final completion) is detected on the next poll at
+                // most 1ms late, which is noise against a ~60ms stage.
+                const bool idle_round =
+                    !graph_source_live ||
+                    wctx.stride_next == tapid::graph::kStrideArrived;
                 PollBackoffSleep(backoff, idle_round, backoff_base_ns,
                                  backoff_max_ns, NANOSLEEP_POLL_GROWTH);
+                }
             }
             if (s_dequeued) {
                 // Work is flowing again: drop straight back to the tight cadence. A
@@ -402,7 +520,35 @@ __device__ void PersistentCore(uint32_t worker_id)
         }
 
         __syncthreads();
-        if (!s_dequeued) continue;
+        // OPTION B (layer static share): thread-0 handed back a bound stage via
+        // share_ready. All 256 threads run the ONE barrier-free share loop (each
+        // tile's Tile() syncs itself, L3-style, no per-tile rendezvous), then
+        // the caller points stride_next at stride_end so the next AcquireJob
+        // trips the existing exhaustion/arrival branch. Arrival never happens
+        // here -- it is deferred a round, keeping this CTA-wide path uniform.
+        if (s_run_static) {
+            RunLayerStaticLoop(t, worker_id, s_static_sb, s_static_sb_idx,
+                               s_static_stage, s_static_begin, s_static_end);
+            __syncthreads();
+            if (t.linear_id == 0) {
+                wctx.stride_next = wctx.stride_end;   // arm the arrival branch
+                s_run_static = false;
+            }
+            __syncthreads();
+            continue;
+        }
+        if (!s_dequeued) {
+            // L4 layer-barrier completion (the final stage's last arriver runs
+            // the batch cleanup here, exactly once, instead of through a
+            // per-tile node counter in RetireJob). The 413 barrier above
+            // already fenced thread-0's promotion of s_sop_complete, so the
+            // whole CTA reads it coherently; run the same parallel cleaner.
+            if (s_sop_complete) {
+                CleanupTail(s_sop_sb, t);
+            }
+            __syncthreads();
+            continue;
+        }
 
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_JOB_FETCHED, cuda::memory_order_release);
@@ -444,7 +590,14 @@ __device__ void PersistentCore(uint32_t worker_id)
                 __threadfence_system();
             }
             (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
-            MarkJobFinished(s_j);
+            // L4 sync layer: n_jobs_finished is pinned ONCE by the final-stage
+            // last arriver (SignalStageArrival, graph_orchestration.cu). The
+            // generic per-tile fetch_add here would be a redundant RMW in layer
+            // mode — ~86x48xstages contended atomics on one count line, none
+            // read for a decision. Skip it; the arrival barrier owns completion.
+            if ((s_j.sb->graph.flags & tapid::graph::kInstanceLayerBarrier) == 0u) {
+                MarkJobFinished(s_j);
+            }
             // S6: exactly one CTA per batch gets SopComplete, and it owns the
             // ordered cleanup. Broadcast the verdict so the whole CTA can run
             // it — the 68 MiB BufferCleaner inside must stay parallel.

@@ -86,7 +86,35 @@ struct WorkerCtx {
     // list that batch has not unlocked yet. The epoch is what makes the cache
     // stale at a batch boundary.
     int32_t current_epoch;
+    // L4 sync-layer experiment: stride claim + layer-arrival state. These live
+    // in the worker's persistent registers, not device memory (kInstanceLayer
+    // Barrier nodes only). stride_next is the next stage-global tile this worker
+    // owns; kStrideArrived marks it as having arrived in stride_stage and
+    // waiting on the layer barrier. The stride state is invalid once the board
+    // or the batch changes — AcquireJob re-binds there.
+    uint32_t stride_next;
+    uint32_t stride_base;   // first stage-global tile I own in the bound stage
+    uint32_t stride_end;    // one past my last tile: >= means my share is done
+    uint32_t stage_total;
+    uint32_t stride_stage;   // kStrideIdleStage = not engaged in any layer
+    // L4 sync-layer completion channel. Set by AcquireJob when this worker is
+    // the LAST arriver of the FINAL stage — the whole batch is done, and the
+    // worker loop runs the CTA-wide cleanup off this flag instead of a per-tile
+    // node counter (RetireJob is completion-free in layer mode). Consumed in the
+    // same scan round; the crossing reset below clears it defensively.
+    bool node_complete;
+    // L4 static-share flag (option B): AcquireJob's layer BIND now only sizes
+    // this worker's share (stride_base..stride_end) and returns WITHOUT claiming
+    // a tile. The worker, seeing share_ready, walks [stride_base, stride_end)
+    // with pure per-thread arithmetic derivation (DeriveJob + Tile, barrier-free,
+    // L3-style) and then signals arrival itself.
+    bool share_ready;
 };
+
+// L4 sync-layer sentinels (see kInstanceLayerBarrier). Shared value is fine:
+// stride_next and stride_stage are separate fields.
+inline constexpr uint32_t kStrideArrived    = 0xFFFFFFFFu;  // stride_next
+inline constexpr uint32_t kStrideIdleStage  = 0xFFFFFFFFu;  // stride_stage
 
 enum class Retire : uint8_t {
     Continue = 0,
