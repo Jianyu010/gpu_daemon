@@ -288,6 +288,30 @@ __device__ void MarkJobFinished(const Job& job)
 // arrival barrier remains — tripped on the next AcquireJob by the caller setting
 // stride_next = stride_end, which makes the existing exhaustion branch signal
 // arrival (so no cross-TU SignalStageArrival is exported from graph_orchestration).
+//
+// Layer fast DeriveJob: under the layer invariant every tile's Job differs from
+// the stage prototype ONLY in the row/col bounds — the colouring binds the
+// in/out/wt slab slots per STAGE (graph_builder.cuh SlabColorGraphNode), so the
+// pointers and strides are stage-uniform, and DecodeRect2D on the global tile
+// is pure arithmetic. Deriving the stage-constant half once into shared memory
+// skips the per-tile function-pointer decode + 128B Job copy. Gated on the
+// stage plan agreeing with the uniform-C stride mapping; anything else keeps
+// the exact per-tile DeriveJob path below.
+struct LayerDeriveCache {
+    const float* in;
+    const float* wt;
+    float* out;
+    uint32_t input_stride;
+    uint32_t weight_stride;
+    uint32_t output_stride;
+    uint32_t inner_dim;
+    uint32_t completion_cols;   // plan completion_cols == per-list job count C
+    uint32_t tile_rows;         // plan tile_rows / tile_cols
+    uint32_t tile_cols;
+    uint32_t rows;              // stage runtime rows/cols (clamp the last tile)
+    uint32_t cols;
+};
+
 __device__ void RunLayerStaticLoop(
     const ThreadLayout& t, uint32_t worker_id, ScoreBoard* sb, uint32_t sb_idx,
     uint32_t stage, uint32_t begin, uint32_t end)
@@ -299,6 +323,56 @@ __device__ void RunLayerStaticLoop(
     // tt % C), which DeriveJob's global_tile = row_group*C + tile reproduces.
     const uint32_t c = inst.lists[off].n_jobs_expected;
     const uint32_t step = (uint32_t)N_WORKERS_PER_DEVICE;   // scheme-0 stride
+
+    const bool fast_path =
+        d_config.node_rt != nullptr &&
+        stage < d_config.node_rt[sb_idx].n_stages &&
+        d_config.node_rt[sb_idx].stage[stage].plan.completion_cols == c &&
+        d_config.node_rt[sb_idx].stage[stage].plan.completion_cols != 0u &&
+        d_config.node_rt[sb_idx].stage[stage].plan.tile_rows != 0u &&
+        d_config.node_rt[sb_idx].stage[stage].plan.tile_cols != 0u;
+
+    if (fast_path) {
+        __shared__ LayerDeriveCache s;
+        if (t.linear_id == 0u) {
+            const Job& proto = d_config.node_rt[sb_idx].proto[stage];
+            const tapid::StageRuntime& sr = d_config.node_rt[sb_idx].stage[stage];
+            s.in = static_cast<const float*>(proto.in[0]);
+            s.wt = static_cast<const float*>(proto.wt[0]);
+            s.out = static_cast<float*>(proto.output);
+            s.input_stride = proto.input_stride;
+            s.weight_stride = proto.weight_stride;
+            s.output_stride = proto.output_stride;
+            s.inner_dim = proto.inner_dim;
+            s.completion_cols = sr.plan.completion_cols;
+            s.tile_rows = sr.plan.tile_rows;
+            s.tile_cols = sr.plan.tile_cols;
+            s.rows = sr.rows;
+            s.cols = sr.cols;
+        }
+        __syncthreads();
+        for (uint32_t tt = begin; tt < end; tt += step) {
+            // DecodeRect2D verbatim: row_group = tile / completion_cols,
+            // col_group = tile % completion_cols, bounds clamped to the stage
+            // extent (exact multiples in the bench, so no clamp in practice).
+            const uint32_t row_group = tt / s.completion_cols;
+            const uint32_t col_group = tt % s.completion_cols;
+            const uint32_t row_beg = row_group * s.tile_rows;
+            const uint32_t row_lim = row_beg + s.tile_rows;
+            const uint32_t row_end = row_lim < s.rows ? row_lim : s.rows;
+            const uint32_t col_beg = col_group * s.tile_cols;
+            const uint32_t col_lim = col_beg + s.tile_cols;
+            const uint32_t col_end = col_lim < s.cols ? col_lim : s.cols;
+            if (row_beg >= row_end || col_beg >= col_end) continue;  // empty tile
+            const gemm_chain::TileArgs a{
+                s.in, s.wt, s.out,
+                s.input_stride, s.weight_stride, s.output_stride, s.inner_dim,
+                row_beg, row_end, col_beg, col_end};
+            gemm_chain::Tile(a, smem, t.linear_id);
+        }
+        return;
+    }
+
     Job tmp;                       // reused across the share; DeriveJob rewrites it
     for (uint32_t tt = begin; tt < end; tt += step) {
         const uint32_t list = off + tt / c;
