@@ -336,7 +336,7 @@ __device__ void RunLayerStaticLoop(
         __shared__ LayerDeriveCache s;
         if (t.linear_id == 0u) {
             const Job& proto = d_config.node_rt[sb_idx].proto[stage];
-            const tapid::StageRuntime& sr = d_config.node_rt[sb_idx].stage[stage];
+            const tapid::graph::StageRuntime& sr = d_config.node_rt[sb_idx].stage[stage];
             s.in = static_cast<const float*>(proto.in[0]);
             s.wt = static_cast<const float*>(proto.wt[0]);
             s.out = static_cast<float*>(proto.output);
