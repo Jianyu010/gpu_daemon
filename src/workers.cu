@@ -280,14 +280,20 @@ __device__ void MarkJobFinished(const Job& job)
 
 // OPTION B (L4 layer static share): a worker CTA that just bound a stage walks
 // its WHOLE static share [begin, end) with an L3-style barrier-free uniform
-// loop — per-tile DeriveJob followed by the exact gemm_chain::Tile the standalone
-// baselines run, and NO thread0 fetch / broadcast / rendezvous in between. Tile's
-// internal __syncthreads() keeps the 256-thread block within-tile coherent; there
-// is no sync BETWEEN tiles, exactly like the fused L3 kernel's `for
-// (t = blockIdx.x; t < total; t += gridDim.x) Tile(...)`. Only the stage-boundary
-// arrival barrier remains — tripped on the next AcquireJob by the caller setting
-// stride_next = stride_end, which makes the existing exhaustion branch signal
-// arrival (so no cross-TU SignalStageArrival is exported from graph_orchestration).
+// loop — per-tile DeriveJob followed by the stage's real op body via
+// WorkerDispatch, and NO thread0 fetch / broadcast / rendezvous in between. For
+// pure-GEMM stages (the Tier-1 Gemm builtin / the chained-GEMM bench op) the
+// body IS the exact gemm_chain::Tile the standalone baselines run; every fused
+// qwen27b op (RmsNorm, GdnScan, GateNorm, OutProjAccum, ...) dispatches its own
+// WorkerOP body instead — a raw Tile on those would read a [K,N] matrix that
+// does not exist (RmsNorm's weight is a [1,N] scale) and OOB the context. A
+// body's internal __syncthreads() keeps the 256-thread block within-tile
+// coherent; there is no sync BETWEEN tiles, exactly like the fused L3 kernel's
+// `for (t = blockIdx.x; t < total; t += gridDim.x) Tile(...)`. Only the
+// stage-boundary arrival barrier remains — tripped on the next AcquireJob by
+// the caller setting stride_next = stride_end, which makes the existing
+// exhaustion branch signal arrival (so no cross-TU SignalStageArrival is
+// exported from graph_orchestration).
 //
 // Layer fast DeriveJob: under the layer invariant every tile's Job differs from
 // the stage prototype ONLY in the row/col bounds — the colouring binds the
@@ -324,7 +330,23 @@ __device__ void RunLayerStaticLoop(
     const uint32_t c = inst.lists[off].n_jobs_expected;
     const uint32_t step = (uint32_t)N_WORKERS_PER_DEVICE;   // scheme-0 stride
 
+    // The layer-fast shortcut runs a raw gemm_chain::Tile, which is ONLY the
+    // right body for a stage whose op IS a dense GEMM: the Tier-1 Gemm builtin,
+    // or the chained-GEMM bench op (id 100) whose body wraps Tile verbatim
+    // (tests/gemm_chain/gemm_chain_workerop.cu). Every other stage — RmsNorm
+    // (per-channel [1,N] scale, NOT a [K,N] matrix), GdnScan, GateNorm,
+    // OutProjAccum, ... — must dispatch its real WorkerOP body below. Raw-Tiling
+    // those reads the weights at [K,N] where no such matrix exists: an OOB
+    // access that aborts the whole context, which the host reads only as a
+    // silent hang (it polls flags, never the launch error).
+    const bool is_pure_gemm =
+        d_config.node_rt != nullptr &&
+        stage < d_config.node_rt[sb_idx].n_stages &&
+        (d_config.node_rt[sb_idx].proto[stage].func_type == FuncType::Gemm ||
+         (uint32_t)d_config.node_rt[sb_idx].proto[stage].func_type == 100u);
+
     const bool fast_path =
+        is_pure_gemm &&
         d_config.node_rt != nullptr &&
         stage < d_config.node_rt[sb_idx].n_stages &&
         d_config.node_rt[sb_idx].stage[stage].plan.completion_cols == c &&
@@ -373,6 +395,10 @@ __device__ void RunLayerStaticLoop(
         return;
     }
 
+    // Real-op dispatch: DeriveJob stamps the per-tile Job exactly as the
+    // classic queue path does, then WorkerDispatch runs the stage's registered
+    // body with the whole CTA. The layer barrier removes only the per-tile
+    // rendezvous (the classic per-list n_jobs_finished sync), never the op.
     Job tmp;                       // reused across the share; DeriveJob rewrites it
     for (uint32_t tt = begin; tt < end; tt += step) {
         const uint32_t list = off + tt / c;
@@ -385,12 +411,18 @@ __device__ void RunLayerStaticLoop(
             }
             return;
         }
-        const gemm_chain::TileArgs a{
-            (const float*)tmp.in[0], (const float*)tmp.wt[0], (float*)tmp.output,
-            tmp.input_stride, tmp.weight_stride, tmp.output_stride, tmp.inner_dim,
-            tmp.output_row_beg, tmp.output_row_end,
-            tmp.output_col_beg, tmp.output_col_end};
-        gemm_chain::Tile(a, smem, t.linear_id);
+        void* const expert_head = (tmp.n_wt > 0u)
+            ? const_cast<void*>(static_cast<const void*>(tmp.wt[0]))
+            : nullptr;
+        if (!WorkerDispatch(tmp.func_type, &tmp, expert_head, t)) {
+            if (t.linear_id == 0u) {
+                printf("[gpu%u worker%u] static dispatch failed sb %u list %u "
+                       "tile %u func %u\n",
+                       d_config.self_device_id, worker_id, sb_idx, list, tile,
+                       (uint32_t)tmp.func_type);
+            }
+            return;
+        }
     }
 }
 

@@ -202,8 +202,20 @@ __device__ void InitBatch(
                 if (end <= off) { barrier_ok = false; break; }
                 const uint32_t c = inst.lists[off].n_jobs_expected;
                 if (c == 0u) { barrier_ok = false; break; }
+                // Partial-height admission: a short batch activates only the
+                // first ceil(rows / tile_rows) row groups, so the stage's
+                // remaining lists legitimately own ZERO jobs. The classic
+                // uniform-C check (every list == c) rejected every sub-carrier
+                // batch — the reason 4/16/64-token prefill always fell back to
+                // the per-list route. Require uniform c only over the ACTIVE
+                // prefix; the inactive suffix must be jobless (it is by
+                // construction, but verified here against the live instance).
+                const uint32_t active = ActiveRowGroups(
+                    graph->lists[inst.lists[off].tmpl_id].plan, rows);
                 for (uint32_t i = off; i < end; i++) {
-                    if (inst.lists[i].n_jobs_expected != c) {
+                    const ListTemplate& T = graph->lists[inst.lists[i].tmpl_id];
+                    const uint32_t jobs = inst.lists[i].n_jobs_expected;
+                    if (T.row_group < active ? (jobs != c) : (jobs != 0u)) {
                         barrier_ok = false; break;
                     }
                 }
@@ -213,25 +225,68 @@ __device__ void InitBatch(
                     const uint32_t next_end = (s + 2u < (uint32_t)stage_count)
                                                   ? (uint32_t)inst.stage_list_off[s + 2u]
                                                   : list_count;
-                    // FullBarrier signature: every next-stage list depends on
-                    // exactly the whole current stage (and nothing else), and
-                    // every current-stage list feeds exactly the whole next
-                    // stage (and nothing else).
-                    // A next-stage list's OWN n_succ is deliberately NOT checked
-                    // here: it is the count of the stage AFTER next, which the
-                    // next iteration validates as that stage's current-list succ
-                    // count. The terminal stage legitimately has n_succ=0, so
-                    // demanding n_succ == next-stage list count here would reject
-                    // every batch at the last boundary (the pre-fix bug that kept
-                    // kInstanceLayerBarrier from ever being set).
+                    // Layer-barrier boundary admission. Releasing a stage means
+                    // "the WHOLE current stage is done" — so that release is sound
+                    // only if no next-stage list depends on anything outside the
+                    // current stage, and no current-stage list feeds anything outside
+                    // the next stage. The original check demanded the exact
+                    // FullBarrier count (T.n_deps == end-off) on both sides, which
+                    // proved both cleanly but also excluded every production qwen27b
+                    // SOP — all of them open with RmsNorm (RowStripe, so the next
+                    // list's T.n_deps == 1, never the full stage count).
+                    // We keep the invariant but admit a row-subset dependency: a
+                    // RowStripe consumer is gated by a single producer inside the
+                    // current stage, a FullBarrier consumer by all of them, and
+                    // either is satisfied the instant this stage completes. Promoting
+                    // such a boundary to a whole-layer gate is therefore correct —
+                    // merely conservative, because it drops the row-to-row pipelining
+                    // the RowStripe deps would otherwise expose. Requiring at least
+                    // one in-stage producer also refuses a list that owes work to a
+                    // non-adjacent stage (a true cross-stage fan-in), which the stage
+                    // barrier alone cannot vouch for.
+                    // Deps are recovered by inverting the CSR succ ranges: a list's
+                    // producers are the node lists whose succ range names it.
+                    auto within = [&](uint32_t low, uint32_t high, uint16_t id) {
+                        for (uint32_t k = low; k < high; k++)
+                            if (inst.lists[k].tmpl_id == id) return true;
+                        return false;
+                    };
+                    // Every next-stage list is reachable only from THIS stage,
+                    // and from at least one list inside it.
                     for (uint32_t j = next_off; j < next_end && barrier_ok; j++) {
-                        const ListTemplate& T = graph->lists[inst.lists[j].tmpl_id];
-                        if (T.n_deps != (end - off)) { barrier_ok = false; break; }
+                        const uint16_t dst = inst.lists[j].tmpl_id;
+                        int n_producers = 0;
+                        for (uint32_t p = list_off;
+                             p < list_off + list_count && barrier_ok; p++) {
+                            const ListTemplate& S = graph->lists[p];
+                            if (S.n_succ == 0u) continue;
+                            bool feeds_dst = false;
+                            for (uint32_t e = S.succ_off; e < S.succ_off + S.n_succ;
+                                 e++) {
+                                if (graph->succ_pool != nullptr &&
+                                    e < graph->n_edges && graph->succ_pool[e] == dst) {
+                                    feeds_dst = true;
+                                    break;
+                                }
+                            }
+                            if (!feeds_dst) continue;
+                            ++n_producers;
+                            if (!within(off, end, (uint16_t)p)) {
+                                barrier_ok = false;   // producer lives outside this stage
+                                break;
+                            }
+                        }
+                        if (barrier_ok && n_producers == 0) barrier_ok = false;
                     }
+                    // Every current-stage successor is consumed by the NEXT stage.
                     for (uint32_t i = off; i < end && barrier_ok; i++) {
-                        const ListTemplate& T = graph->lists[inst.lists[i].tmpl_id];
-                        if (T.n_succ != (next_end - next_off)) {
-                            barrier_ok = false; break;
+                        const ListTemplate& S = graph->lists[inst.lists[i].tmpl_id];
+                        for (uint32_t e = S.succ_off; e < S.succ_off + S.n_succ; e++) {
+                            if (graph->succ_pool != nullptr && e < graph->n_edges &&
+                                !within(next_off, next_end, graph->succ_pool[e])) {
+                                barrier_ok = false;
+                                break;
+                            }
                         }
                     }
                 }
@@ -477,7 +532,15 @@ __device__ inline uint32_t StageTileTotal(const GraphInstance& inst, uint32_t st
     const uint32_t end = (stage + 1u < (uint32_t)inst.stage_count)
                              ? (uint32_t)inst.stage_list_off[stage + 1u]
                              : inst.n_lists;
-    return inst.lists[off].n_jobs_expected * (end - off);
+    // Sum over the stage's LIVE lists: on a partial-height batch the inactive
+    // row-group suffix owns zero jobs, so the stage's tile total is the active
+    // prefix only (uniform c over that prefix is admission-guaranteed). This is
+    // what sizes the static share and the arrival participation count, so a
+    // short batch must not be charged for the jobless tail.
+    uint32_t total = 0u;
+    for (uint32_t i = off; i < end; i++)
+        total += inst.lists[i].n_jobs_expected;
+    return total;
 }
 
 // Layer barrier: the arriving worker bumps the stage's arrival counter (the
