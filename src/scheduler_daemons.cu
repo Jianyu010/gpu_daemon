@@ -2863,9 +2863,17 @@ __device__ void JobIssuer()
             // firing cannot finish on local work alone — rows another device (or
             // a later submission) must still arrive — and the device-local
             // watchdog has no way to tell that from a wedge.
+            //
+            // This is a redeclaration, not a reset: InitBatch may have set
+            // kInstanceLayerBarrier (strict stage-major FullBarrier, uniform
+            // C>0), and a whole-word overwrite here would silently switch the
+            // batch back to the classic per-list path. Preserve that bit.
+            const uint16_t layer_mode =
+                (this_sb->graph.flags & tapid::graph::kInstanceLayerBarrier) != 0u
+                    ? tapid::graph::kInstanceLayerBarrier : 0u;
             this_sb->graph.flags =
-                (win_recipe || graph_awaits_arrival)
-                    ? tapid::graph::kInstanceAwaitsArrival : 0u;
+                ((win_recipe || graph_awaits_arrival)
+                     ? tapid::graph::kInstanceAwaitsArrival : 0u) | layer_mode;
         }
         if (graph_pc != INVALID_PC) {
             if (t.linear_id == 0) {
@@ -3510,8 +3518,11 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
 // memset that stays spread across all 256 threads — which is the whole reason
 // this moves to a worker CTA rather than staying on a single daemon.
 //
-// Entered exactly once per batch: RetireJob hands out Retire::SopComplete on a
-// node-level counter that exactly one CTA observes reaching its expected value.
+// Entered exactly once per batch, by exactly one worker CTA. Classic path:
+// RetireJob hands out Retire::SopComplete on a node-level counter that exactly
+// one CTA observes reaching its expected value. L4 layer-barrier path: the
+// final stage's last arriver sets WorkerCtx::node_complete and the worker loop
+// calls in here directly — same guarantee, no per-tile node counter at all.
 __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
 {
     __shared__ bool cleaning_program_path;

@@ -202,7 +202,10 @@ void DeviceAgent::DrainTokenQueue()
                         found = true;
                         break;
                     }
-                    ti->epoch_id    = 0;
+                    // Batch-correlation epoch. AcquireJob (graph_orchestration.cu)
+                    // uses `current_epoch != inst.epoch_id` as its batch-boundary
+                    // reset; the request id is the submission's batch correlator.
+                    ti->epoch_id    = (int32_t)req.request_id;
                     ti->token_row_n = req.rows;
                     ti->token_col_n = req.cols;
                     ti->expert_id   = req.expert_hint;

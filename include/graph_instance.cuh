@@ -33,6 +33,12 @@ inline constexpr uint16_t kInvalidTmplId = 0xFFFFu;
 // sleeps 2 s on dev1 while dev0's board sits with its consume list owing work
 // and no worker of its own to blame.
 inline constexpr uint16_t kInstanceAwaitsArrival = 1u << 0u;
+// L4 sync-layer experiment: this node runs the whole graph as per-stage worker
+// barriers (stride claim + one arrival per worker per stage) instead of the
+// classic per-list deps/claim path. InitBatch sets it only when the topology is
+// a strict stage-major FullBarrier with a uniform non-zero per-list job count
+// in every stage; any other graph keeps the classic path untouched.
+inline constexpr uint16_t kInstanceLayerBarrier = 1u << 1u;
 
 // Per-ScoreBoard mutable instance of one ListTemplate. Only counters and
 // resolved DataBlock pointers vary per batch; topology stays in the template.
@@ -84,6 +90,14 @@ struct GraphInstance {
     // ScoreBoard counters until S5, so a shadow run can compare them.
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
+    // L4 sync layer (kInstanceLayerBarrier): the single-word stage gate. The
+    // layer barrier releases a whole stage at once, so the only signal a worker
+    // needs is the number of the currently-released stage — one word instead of
+    // the 64-list frontier bitmap. The last arriver of each stage stores
+    // stage+1 (release); a parked worker polls it (acquire). stage_seq ==
+    // stage_count means the batch is fully released (no more stages), which
+    // lets parked workers fall back to the true-idle backoff.
+    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_seq{0};
 };
 
 // ---- device-local watchdog (design §9) -----------------------------------

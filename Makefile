@@ -81,8 +81,27 @@ SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4
 # struct) plus -fPIC, which a shared library needs on every object AND on the
 # device-link object. It rides in SETFLAGS rather than in a new rule because
 # OBJSET_RULES already threads SETFLAGS through both compile patterns.
-SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
-SETFLAGS_profilepy := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
+#
+# 0-coordination A/B: set PREFILL_COORD_DAEMONS=0 to drop the four coord daemons
+# (CoordRequester/CoordRequestTracker/CoordProvider/CoordGrantTracker) from the
+# prefill shared libraries at compile time. Default 1 keeps them, so a plain
+# build is unchanged. See omni_entry in device_agent.cu for the block-layout
+# swap under TAPID_TEST_NO_COORD_DAEMONS (6 daemons -> 2).
+# Worker-count sweep for the prefill shared libraries. N_WORKERS_PER_DEVICE
+# defaults to 80 (include/config.cuh); this wires -DTAPID_TEST_WORKERS so a
+# make-level override works. Co-residency: omni_entry is __launch_bounds__(256,1),
+# so workers + daemons must stay at or under the SM count (L20 = 92 SMs -> <=86
+# with 6 coord daemons, <=90 with 2). One build point per value; change forces a
+# recompile (objects do not track flag changes).
+PREFILL_WORKERS ?= 80
+PREFILL_COORD_DAEMONS ?= 1
+ifeq ($(PREFILL_COORD_DAEMONS),0)
+  PREFILL_DAEMON_FLAG := -DTAPID_TEST_NO_COORD_DAEMONS
+else
+  PREFILL_DAEMON_FLAG :=
+endif
+SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC -DTAPID_TEST_WORKERS=$(PREFILL_WORKERS) $(PREFILL_DAEMON_FLAG)
+SETFLAGS_profilepy := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC -DTAPID_TEST_WORKERS=$(PREFILL_WORKERS) $(PREFILL_DAEMON_FLAG)
 # Issue #122 per-SOP profile runner: sop_gate_test rebuilt as an EXECUTABLE
 # (no -fPIC, no TOKEN_BUFFERS override) with TAPID_TEST_CORE_PROFILE on, so the
 # --profile-bin door can dump a raw CoreProfile blob per SOP. Distinct from

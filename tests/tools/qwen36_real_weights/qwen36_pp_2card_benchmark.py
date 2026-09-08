@@ -101,7 +101,7 @@ def load_serial_baseline(path, *, expected_checkpoint):
         raise ValueError(f"serial baseline checkpoint does not match: {path}")
     serial = {}
     serial_means = {}
-    for tokens in (64, 1024):
+    for tokens in (4, 64, 1024):
         try:
             summary = artifact["measurements"][str(tokens)]["serial"]
             mean = float(summary["mean_seconds"])
@@ -167,6 +167,7 @@ def run(args):
         raise ValueError(f"{index_path} has no weight_map object")
 
     references = {
+        4: _load_reference(args.reference_04, 4),
         64: _load_reference(args.reference_64, 64),
         1024: _load_reference(args.reference_1024, 1024),
     }
@@ -227,7 +228,7 @@ def run(args):
         time.sleep(0.3)
         session.set_program(pipeline.payload(), timeout_ms=args.timeout_ms)
 
-        for tokens in (64, 1024):
+        for tokens in (4, 64, 1024):
             embedding, expected = references[tokens]
             print(f"[{tokens}] warmup", flush=True)
             warmup_id = allocate_ids(1)[0]
@@ -343,6 +344,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path,
                         default=full_pp.CANONICAL_CHECKPOINT)
+    parser.add_argument("--reference-04", type=Path, required=True)
     parser.add_argument("--reference-64", type=Path, required=True)
     parser.add_argument("--reference-1024", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
