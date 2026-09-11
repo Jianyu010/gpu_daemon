@@ -45,6 +45,25 @@ static const size_t COL_DIM_PER_BLOCK    = 128;
 static const size_t ROW_DIM_PER_THREAD   = 8;
 static const size_t COL_DIM_PER_THREAD   = 8;
 
+// --- Issue #130: worker batch consumption (consumer side only) ---
+// One batch claim per wake: the worker counts a contiguous ready prefix of up
+// to WORKER_BATCH_K from the per-worker PromotionQueue and executes the claimed
+// jobs one-by-one (逐 Job 记账; the batch size is statistical, never a contract).
+// K only sizes the worker-private SMEM batch cache (__shared__ Job[K] +
+// WorkerBatchMeta[K], ~2.5 KB for K=16, well under the CTA static-SMEM budget),
+// so it is a pure compile-time SMEM-budget knob independent of matrix tiling.
+//   K_pq = WORKER_BATCH_K  (16): promoted jobs are queued in bulk and drained
+//          in bulk — same priority, so no worth-it queuing.
+//   K_jq = WORKER_BATCH_K_JQ (1): the JobQueue stays single-claim so each
+//          stage-0 job re-checks the PromotionQueue on the next loop — this
+//          preserves the G4 bound that a promoted job is held by at most one
+//          stage-0 job (issue #130 review feedback; not bit-wise equal if JQ
+//          claimed 16 and then stalled a fresh promoted job).
+static constexpr uint32_t WORKER_BATCH_K    = 16;   // K_pq: promotion-queue batch depth
+static constexpr uint32_t WORKER_BATCH_K_JQ = 1;    // K_jq: job-queue batch depth (G4 preserved)
+static_assert(WORKER_BATCH_K_JQ <= WORKER_BATCH_K,
+              "JQ single-claim must fit the shared batch cache");
+
 // --- Buffer / Queue ---
 static const size_t N_MAX_SWAP_EXPERT = 8;
 static const size_t JOBQUEUE_CAPACITY = 1024;  // per-worker queue depth
