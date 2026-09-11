@@ -23,45 +23,37 @@ namespace tapid {
 struct HostWeightPoolDesc;
 struct WeightPoolDesc;
 struct WeightPoolPlan;
+// Pointer-only use in this header; graph_builder.cuh / graph_orchestration.cuh
+// carry the definitions and are included by device_agent.cu.
+namespace graph {
+struct GraphProgram;
+struct GraphProgramHost;
+struct GraphNodeTemplate;
+struct ListTemplate;
+struct DeviceHealth;
+struct HealthTracker;
+struct NodeRuntime;
+}
 }
 
 #ifdef ScoreBoard
     #error "ScoreBoard is defined as a macro!"
 #endif
 
-// ============================================
-// Daemon Kernel - 128 threads, 2 blocks (Issuer + Watcher)
-// ============================================
-__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) daemon_kernel(
-    JobQueue* jq,
-    ScoreBoard* sb[], size_t sb_size,
-    DataBlock* ti[], size_t ti_size,
-    DataBlock* to[], size_t to_size,
-    DaemonStatus* ds,
-    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
-);
-
-
-// ============================================
-// Worker Kernel - 16x16 blocks, 150 blocks
-// ============================================
-__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
-    JobQueue* jq,
-    WorkerStatusBoard* wsb,
-    ExpertMapLocal* eml,
-    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
-);
+// S5c: the pre-omni_entry daemon_kernel / worker_kernel pair is gone. Both had
+// been dead since the single persistent omni_entry launch replaced them (their
+// only remaining callers were commented-out launches), and both took a
+// JobQueue* that no longer exists.
 
 // omni_entry block layout:
 //   block 0               – JobIssuer
-//   block 1               – ScoreBoardWatcher
-//   block 2               – CoordRequesterDaemon
-//   block 3               – CoordRequestTracker
-//   block 4               – CoordProviderDaemon
-//   block 5               – CoordGrantTracker
-//   block 6               – HostCommandDecoder
+//   block 1               – CoordRequesterDaemon
+//   block 2               – CoordRequestTracker
+//   block 3               – CoordProviderDaemon
+//   block 4               – CoordGrantTracker
+//   block 5               – HostCommandDecoder
 //   block 7               – JobPromoter          (issue #122 RFC §4)
-//   blocks 8 .. 8+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=8, local to device_agent.cu)
+//   blocks 6 .. 6+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=6, local to device_agent.cu)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
@@ -134,6 +126,31 @@ public:
     PipelineDescriptor* GetDevicePipeline()    const { return d_pipeline_; }
     PipelineDescriptor* GetHostPipeline()      const { return h_pipeline_; }  // pinned-mapped, host-readable
     PipelineProgram*    GetDeviceProgram()     const { return d_program_; }   // Step 2: HBM execution authority
+    // Graph orchestration: the published template header for d_program_.
+    const tapid::graph::GraphProgram* GetDeviceGraph() const { return d_graph_; }
+    // Transactional publish, split so a MULTI-device install is all-or-nothing.
+    // Stage copies the templates into the arena the device is NOT reading and
+    // remembers the header it would publish; Commit performs that single
+    // publishing store. The scheduler stages every device before committing
+    // any, so a failure on device 3 cannot leave devices 0-2 running a graph
+    // that no device's program matches. Stage failure leaves the previous graph
+    // active on that device, and an uncommitted stage is simply discarded.
+    bool StageGraphProgram(const tapid::graph::GraphProgramHost& host,
+                           std::string& error);
+    bool CommitGraphProgram(std::string& error);
+    // Single-device convenience used at startup, before any daemon is running:
+    // stage then commit on one card.
+    bool UploadGraphProgram(const tapid::graph::GraphProgramHost& host,
+                            std::string& error)
+    {
+        return StageGraphProgram(host, error) && CommitGraphProgram(error);
+    }
+    tapid::graph::NodeRuntime*   GetDeviceNodeRuntime() const { return d_node_rt_; }
+    tapid::graph::DeviceHealth*  GetDeviceHealth()  const { return d_health_; }
+    tapid::graph::HealthTracker* GetDeviceHealthTracker() const { return d_health_tracker_; }
+    // Host readback of the watchdog record. 64 bytes per card, versus the
+    // 312 KB of ScoreBoard the host used to pull to answer the same question.
+    bool ReadDeviceHealth(tapid::graph::DeviceHealth& out);
     PipelineProgram*    GetHostProgram()       const { return h_program_; }   // Step 2: host readback mirror
     // Step 2 feeder active-entry cache (host-side). Set after all-device ack; read in DrainTokenQueue.
     void     SetActiveProgramEntryPc(uint32_t pc) { active_entry_pc_.store(pc, std::memory_order_release); }
@@ -205,10 +222,7 @@ public:
     float*            GetExpertMatricesBase() const { return d_matrices_; }
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
     // Scheduling state getters
-    JobQueue**         GetDeviceJQ()        const { return d_jq_; }
-    PromotionQueue**   GetDevicePQ()        const { return d_pq_; }
     DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
-    ScoreBoardWatcherStatus* GetDeviceSBWS() const { return d_sbws_; }
     WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
     cuda::atomic<uint32_t, cuda::thread_scope_system>* GetDeviceStopFlag() const { return d_stopFlag_; }
     // Phase 5a Step 1 substrate accessors (replace TIB/TOB/IBuf).
@@ -346,13 +360,10 @@ private:
     float* d_inBuf_[N_TERMINAL];                   // cached slice ptrs into d_term_in_arena_  (debug)
     float* d_outBuf_[N_TERMINAL];                  // cached slice ptrs into d_term_out_arena_ (debug)
 
-    JobQueue** d_jq_;
-    PromotionQueue** d_pq_;
     ScoreBoard* d_sb_container_[N_TOKEN_BUFFER];
     ScoreBoard** d_sb_ = nullptr;
     DaemonStatus* d_ds_;
     WorkerStatusBoard* d_wsb_;
-    ScoreBoardWatcherStatus* d_sbws_;
 
     cuda::atomic<uint32_t, cuda::thread_scope_system>* h_stopFlag_{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system>* d_stopFlag_{0};
@@ -382,6 +393,28 @@ private:
     // readback/validation mirror; d_program_ is the device execution authority.
     PipelineProgram*    h_program_{nullptr};
     PipelineProgram*    d_program_{nullptr};
+    // Graph orchestration templates. Daemon lifetime, sized to the program
+    // envelope (MAX_PROGRAM_STEPS nodes) so a republish never reallocates under
+    // a running kernel. Two arenas: the device reads one while set_program
+    // stages into the other; d_graph_ is the header that names the live one.
+    tapid::graph::GraphProgram*       d_graph_{nullptr};
+    tapid::graph::GraphNodeTemplate*  d_graph_nodes_[2]{nullptr, nullptr};
+    tapid::graph::ListTemplate*       d_graph_lists_[2]{nullptr, nullptr};
+    uint16_t*                         d_graph_succ_[2]{nullptr, nullptr};
+    uint32_t                          graph_live_slot_{1};   // next stage = ^1 = 0
+    // Set by StageGraphProgram, consumed by CommitGraphProgram. graph_staged_
+    // false means "nothing to publish"; the header is not touched. Kept as the
+    // header's fields rather than the header itself: GraphProgram is only
+    // forward-declared here, and this file is included where it stays that way.
+    uint32_t                          graph_pending_slot_{0};
+    uint32_t                          graph_pending_n_nodes_{0};
+    uint32_t                          graph_pending_n_lists_{0};
+    uint32_t                          graph_pending_n_edges_{0};
+    uint32_t                          graph_pending_entry_pc_{0};
+    bool                              graph_staged_{false};
+    tapid::graph::NodeRuntime*        d_node_rt_{nullptr};
+    tapid::graph::DeviceHealth*       d_health_{nullptr};
+    tapid::graph::HealthTracker*      d_health_tracker_{nullptr};
     // Host-side feeder active-entry cache: stamped onto admitted terminal-input blocks. Set by
     // HostScheduler::set_program ONLY after all devices ack (IMPLEMENT_step2 §18). INVALID_PC → Legacy path.
     std::atomic<uint32_t> active_entry_pc_{INVALID_PC};

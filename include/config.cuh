@@ -28,8 +28,10 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // FullBarrier path; even the exact-capacity 84 + 8 setting hangs in practice.
 // Keep four SMs of scheduling headroom: 80 workers + 8 daemons = 88 CTAs.
 // gpu_node's L20X reports 132 SMs, so this conservative count works there too.
-// N_DAEMON_BLOCKS is 8 after issue #122 added the dedicated JobPromoter.
-static const size_t N_WORKERS_PER_DEVICE = 80;   // 80 + 8 daemons = 88 (L20=92 SMs)
+// N_DAEMON_BLOCKS is 6: S5c removed the JobPromoter (workers take work off
+// the graph ready frontier) and S6 the ScoreBoardWatcher (the completing
+// worker CTA owns the ordered cleanup).
+static const size_t N_WORKERS_PER_DEVICE = 80;   // 80 + 6 daemons = 86 (L20=92 SMs)
 static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
 // from 16×16 to 32×8). The stepwise-latency branch REVERTED this (f1770f4)
@@ -47,9 +49,9 @@ static const size_t COL_DIM_PER_THREAD   = 8;
 
 // --- Buffer / Queue ---
 static const size_t N_MAX_SWAP_EXPERT = 8;
-static const size_t JOBQUEUE_CAPACITY = 1024;  // per-worker queue depth
-static constexpr uint32_t WAITLIST_OCCUPANCY_WORDS =
-    (static_cast<uint32_t>(JOBQUEUE_CAPACITY) + 31u) / 32u;
+// S5c: JOBQUEUE_CAPACITY / WAITLIST_OCCUPANCY_WORDS are gone with the queues.
+// Work is claimed from the graph's ready frontier, whose capacity is the node's
+// list count (qwen27b::kMaxListsPerNode), not a per-worker ring depth.
 static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // Issue #122: raised from 128 to 1024. The JobWaitingList (per-scoreboard)
 // shares this capacity. GDN's 7-stage SOP produces 1+129+129+129+129+48+40

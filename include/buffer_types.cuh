@@ -4,6 +4,7 @@
 #include <cuda/atomic>
 
 #include "config.cuh"
+#include "graph_instance.cuh"   // per-ScoreBoard graph instance (ScoreBoard embeds it)
 
 // ====================================================================
 // Element type vocabulary (issue #71). Declared FIRST: StageDirective, Job,
@@ -287,6 +288,13 @@ struct SOP {
     uint16_t n_stages;
     // block-set (STATIC compute structure) — indexed from the batch's pre-reserved
     // ReservedSet at issue (Step-2 §5.7.1 / D2.28), never a fresh mid-pipeline global claim.
+    //
+    // n_pingpong is NO LONGER the authority for anything. The interval colouring
+    // decides how many interior buffers a node needs (SopChainScratchSlabs
+    // below is the same number, derived from the SOP), the load-time demand is
+    // computed from that, and the issuer binds by colour. Registration now
+    // checks that a SOP's declaration AGREES with the derivation, so the field
+    // is a documented redundancy rather than an input.
     uint8_t  n_pingpong;    // transient scratch ring depth (work-pool claim lifetime)
     // n_pinned counts WORK-POOL blocks with SOP-duration claim lifetime (held source /
     // residual, BlockRole::Pinned). NOT terminal-pool related, NOT pinned host memory
@@ -335,8 +343,9 @@ enum class TraceEvent : uint8_t {
     // Issue #122 latency probes (test-only, no behaviour change):
     // StampComplete — JobIssuer thread 0 finished the parallel stamp loop for one
     //   stage's tiles. Bounds the JobIssuer-side serial work + stamp phase.
-    // SbwDetect    — SBW's CheckJobDoneWithDebug just returned true for one
-    //   scoreboard; cleanup is about to run. Bounds worker compute + SBW poll gap.
+    // SbwDetect    — historical: the retired ScoreBoardWatcher had just detected
+    //   completion for one scoreboard. The id is kept so old traces still decode;
+    //   nothing emits it since cleanup moved onto the completing worker (S6).
     // StampStart   — JobIssuer thread 0 finished the pre-stamp phase (plan/decode/
     //   validate per stage) and is about to enter the parallel stamp loop. Splits
     //   Issue->StampComplete into pre-stamp planning vs. actual enqueue work.
@@ -967,8 +976,9 @@ struct Job {
     DType out_dtype;
 };
 
-// Job rides device-resident JobQueue/PromotionQueue slots (JOBQUEUE_CAPACITY per worker),
-// never a host-command payload — the bound here is queue memory, not CMD_PAYLOAD_BYTES.
+// S5c: a Job is no longer stored anywhere. JobIssuer publishes one prototype
+// per stage and the worker derives the rest, so this bound is now about how
+// much a worker copies per job, not about queue memory.
 static_assert(sizeof(Job) <= 128, "Job must stay queue-slot compact (A0 pin-down)");
 static_assert(MAX_JOBS_PER_STAGE <= UINT16_MAX,
               "Job dependency_tile must represent every bounded stage job");
@@ -988,200 +998,45 @@ __host__ __device__ inline float* JobOutF32(const Job* j)
     return static_cast<float*>(j->output);
 }
 
-struct WaitKey {
-    uint64_t packed = 0u;
-
-    __host__ __device__ static WaitKey FromJob(const Job& job)
-    {
-        WaitKey key{};
-        key.packed = static_cast<uint64_t>(job.dependency_tile) |
-            (static_cast<uint64_t>(job.dependency_col) << 16u) |
-            (static_cast<uint64_t>(static_cast<uint8_t>(job.dependency_row)) << 32u) |
-            (static_cast<uint64_t>(job.stage_idx) << 40u);
-        return key;
-    }
-
-    __host__ __device__ static WaitKey FromPacked(uint64_t value)
-    {
-        WaitKey key{};
-        key.packed = value;
-        return key;
-    }
-
-    __host__ __device__ uint16_t DepTile() const
-    {
-        return static_cast<uint16_t>(packed & 0xffffu);
-    }
-
-    __host__ __device__ uint16_t DepCol() const
-    {
-        return static_cast<uint16_t>((packed >> 16u) & 0xffffu);
-    }
-
-    __host__ __device__ uint8_t DepRow() const
-    {
-        return static_cast<uint8_t>((packed >> 32u) & 0xffu);
-    }
-
-    __host__ __device__ uint8_t StageIdx() const
-    {
-        return static_cast<uint8_t>((packed >> 40u) & 0xffu);
-    }
-};
-static_assert(sizeof(WaitKey) == 8u, "WaitKey must remain an 8-byte dependency sidecar");
-
-// A waitlist slot can be reused immediately after ready transitions back to 0.
-// Publish and read the compact sidecar as one 64-bit word so a snapshot can never
-// race a producer's slot-reuse write through the individual fields.
-// Issue #136 rework D3: these were atomicExch / atomicCAS(addr, 0, 0).
-//
-// atomicCAS(addr, 0, 0) is a WRITE-mode 64-bit L2 read-modify-write used as a
-// load. It dirties the line, cannot be served from L1, and does not coalesce
-// like a vector load -- so the scan paid ~one L2 atomic transaction per occupied
-// slot per round, in a change whose entire purpose was to REDUCE HBM traffic.
-//
-// A naturally-aligned 64-bit access is already indivisible on the device, so an
-// acquire load / release store carries exactly the same slot-reuse guarantee the
-// atomics were reached for: a snapshot can never observe a torn WaitKey while a
-// producer republishes the slot. cuda::atomic_ref lowers these to ld.acquire /
-// st.release, which is the same idiom data_substrate.cuh already uses.
-__device__ inline void StoreWaitKey(WaitKey* dst, WaitKey key)
-{
-    cuda::atomic_ref<uint64_t, cuda::thread_scope_device> ref(dst->packed);
-    ref.store(key.packed, cuda::memory_order_release);
-}
-
-__device__ inline WaitKey LoadWaitKey(const WaitKey* src)
-{
-    cuda::atomic_ref<uint64_t, cuda::thread_scope_device> ref(
-        *const_cast<uint64_t*>(&src->packed));
-    return WaitKey::FromPacked(ref.load(cuda::memory_order_acquire));
-}
 
 
-struct Slot {
-    Job job;
-    cuda::atomic<uint32_t, cuda::thread_scope_device> ready{0};
-};
-
-struct JobQueue {
-    Slot slots[JOBQUEUE_CAPACITY];
-    uint32_t capacity;
-    cuda::atomic<uint32_t, cuda::thread_scope_device> head{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> tail{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};
-};
-
-// Phase 3C G4: WaitingList parks stage-1+ jobs per ScoreBoard until their
-// StageDependency is satisfied; PromotionQueue is the per-worker SPSC ring
-// that ScoreBoardWatcher pushes ready jobs into (drained first by workers).
-// WaitingList has the same slot/cursor prefix as JobQueue, plus sidecars that are
-// only consumed by JobPromoter. Per-worker rings remain the smaller JobQueue type.
-struct JobWaitingList {
-    Slot slots[JOBQUEUE_CAPACITY];
-    uint32_t capacity;
-    cuda::atomic<uint32_t, cuda::thread_scope_device> head{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> tail{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> count{0};
-    // Issue #136 rework: the sidecars that SURVIVED. An 8 B dependency key per
-    // slot, and one occupancy bit per slot (128 B for the whole 1024-slot list).
-    // Both are read LIVE by JobPromoter -- there is no snapshot of either, and
-    // no counter-plane staging. The 8 KB snapshot_keys mirror and the 1552 B
-    // WaitCounterPlane are gone: the mirror lived in HBM (it never fit the
-    // persistent launch budget the design assumed) so refilling it each round was
-    // an HBM->HBM round trip, and the counter plane only existed to feed a
-    // block-uniform snapshot promoter that wedged 1024-token prefill.
-    WaitKey keys[JOBQUEUE_CAPACITY];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> occ[WAITLIST_OCCUPANCY_WORDS];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> direct_probe_fallbacks{0};
-};
-
-__device__ inline bool WaitListIsOccupied(const JobWaitingList* list, uint32_t slot)
-{
-    const uint32_t word = slot / 32u;
-    const uint32_t mask = 1u << (slot % 32u);
-    return (list->occ[word].load(cuda::memory_order_acquire) & mask) != 0u;
-}
-
-__device__ inline void WaitListSetOccupied(JobWaitingList* list, uint32_t slot)
-{
-    list->occ[slot / 32u].fetch_or(
-        1u << (slot % 32u), cuda::memory_order_release);
-}
-
-__device__ inline void WaitListClearOccupied(JobWaitingList* list, uint32_t slot)
-{
-    list->occ[slot / 32u].fetch_and(
-        ~(1u << (slot % 32u)), cuda::memory_order_release);
-}
-
-__device__ inline bool TryClaimWaitListSlot(
-    JobWaitingList* list, uint32_t ticket, uint32_t* slot_out,
-    uint32_t* failed_probes_out)
-{
-    if (failed_probes_out != nullptr) *failed_probes_out = 0u;
-    const uint32_t capacity = list->capacity;
-    if (capacity == 0u) return false;
-    const uint32_t start = ticket % capacity;
-    const uint32_t bounded = capacity < WAITLIST_DIRECT_PROBE_LIMIT
-        ? capacity : WAITLIST_DIRECT_PROBE_LIMIT;
-    for (uint32_t offset = 0u; offset < bounded; offset++) {
-        const uint32_t slot = (start + offset) % capacity;
-        uint32_t expected = 0u;
-        if (list->slots[slot].ready.compare_exchange_strong(
-                expected, 2u, cuda::memory_order_acq_rel,
-                cuda::memory_order_acquire)) {
-            *slot_out = slot;
-            return true;
-        }
-        if (failed_probes_out != nullptr) ++*failed_probes_out;
-    }
-    if (capacity <= WAITLIST_DIRECT_PROBE_LIMIT) return false;
-
-    list->direct_probe_fallbacks.fetch_add(1u, cuda::memory_order_relaxed);
-    for (uint32_t offset = 0u; offset < capacity; offset++) {
-        const uint32_t slot = (start + offset) % capacity;
-        uint32_t expected = 0u;
-        if (list->slots[slot].ready.compare_exchange_strong(
-                expected, 2u, cuda::memory_order_acq_rel,
-                cuda::memory_order_acquire)) {
-            *slot_out = slot;
-            return true;
-        }
-        if (failed_probes_out != nullptr) ++*failed_probes_out;
-    }
-    return false;
-}
-
-__device__ inline bool TryClaimWaitListSlot(
-    JobWaitingList* list, uint32_t ticket, uint32_t* slot_out)
-{
-    return TryClaimWaitListSlot(list, ticket, slot_out, nullptr);
-}
 
 
-using PromotionQueue = JobQueue;
+
+
+
+
+
+
+
+
+
 
 struct ScoreBoard {
     int32_t epoch_id;
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_published{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
-    uint32_t current_stage{0};
     uint32_t n_stages{0};
-    uint32_t stage_tile_rows[MAX_PIPELINE_STAGES]{};
-    uint32_t stage_tile_cols[MAX_PIPELINE_STAGES]{};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_expected[MAX_PIPELINE_STAGES];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_jobs_finished[MAX_PIPELINE_STAGES];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_row_finished[MAX_PIPELINE_STAGES][MAX_COMPLETION_ROW_GROUPS];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_col_finished[MAX_PIPELINE_STAGES][MAX_COMPLETION_COL_GROUPS];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> stage_tile_done[MAX_PIPELINE_STAGES][(MAX_JOBS_PER_STAGE + 31) / 32];
-    StageDirective stage_snapshot[MAX_PIPELINE_STAGES]{};
-    JobWaitingList waiting_list;
+    // The per-stage completion bookkeeping this used to carry --
+    // stage_tile_done / stage_row_finished / stage_col_finished /
+    // stage_jobs_expected / stage_jobs_finished / current_stage /
+    // stage_tile_rows / stage_tile_cols -- existed to answer "may this waiting
+    // job start". The graph answers that at load time: a list on the frontier
+    // is unlocked by construction. Deleting it removes issue #122's ~6144
+    // atomic stores per batch from InitScoreboard and 4 atomics per job from
+    // MarkJobFinished, plus ~24.8 KiB per ScoreBoard.
+    //
+    // What survives is NOT the watcher's snapshot: it is the stage directive
+    // table the OPERAND path reads. BuildTileCtx takes ctx.params from it
+    // (issue #33 body-visible stage words) on every job, and the profile build
+    // reads .dep to pick which readiness timestamp to publish. Both want the
+    // batch's own directives, and this is the one copy of them a worker can
+    // reach from a Job.
+    StageDirective stage_directive[MAX_PIPELINE_STAGES]{};
     DataBlock* input;  // to be cleaned when jobs are all finished
-    DataBlock* output; // to be used in ScoreBoardWatcher
+    DataBlock* output; // published by CleanupTail on the completing worker
     ReservedSet reserved_set{}; // Step 2: linear work-pool ownership ledger for a bound pipeline
-    uint32_t worker_base_ind{0}; // D2.10a: per-SOP issue-time worker queue rotation snapshot
     DataBlock* input_blocks[MAX_JOB_INPUTS]{}; // GatherByKeyWindow source set; input is slot 0
     uint8_t n_input_blocks{0};
     DataBlock* recv_blocks[MAX_DEVICES]{};       // BulkByDevice destination table; output is slot 0
@@ -1192,6 +1047,11 @@ struct ScoreBoard {
     uint32_t n_recv{0};
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
+
+    // Graph-orchestration instance (design §5). Every legacy field above stays
+    // live through S4: this is written in shadow from S1 and only becomes the
+    // acquisition authority at S5, when the queues and stage_* are deleted.
+    tapid::graph::GraphInstance graph{};
 };
 
 // dynamic regime for cross-device coordinations

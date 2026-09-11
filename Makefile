@@ -176,17 +176,6 @@ EXPERT_FFN_TEST_TARGET := $(BUILD_DIR)/expert_ffn_test
 # Phase 5a Step 1 data-substrate gate (no daemon objects; single-shot compile).
 DATABLOCK_TEST_TARGET := $(BUILD_DIR)/datablock_test
 
-# Issue #122 — WaitList MPSC contention microbench. Standalone (no daemon
-# objects; single-shot compile like datablock_test/runtime_shape_test). Mirrors
-# try_enqueue_waiting + PromoteReadyWaitingJobs and sweeps N_SHARDS to verify
-# the per-ScoreBoard WaitList contention hypothesis. See
-# docs/superpowers/specs/2026-08-17-sharded-waitlist-and-job-handling-daemon-design.md §5.
-WAITLIST_CONTENTION_BENCH_TARGET := $(BUILD_DIR)/waitlist_contention_bench
-
-# Issue #136 — WaitList sidecar contract gate. Standalone so the ABI and
-# pure readiness helper can be checked without linking the persistent daemon.
-WAITLIST_SIDECAR_CONTRACTS_TARGET := $(BUILD_DIR)/waitlist_sidecar_contracts
-
 # Phase 5a Step 2 Pipeline gate. Gate A (host) runs on CPU; Gate B (device) needs a GPU.
 PIPELINE_TEST_TARGET := $(BUILD_DIR)/pipeline_test
 
@@ -245,8 +234,10 @@ PYSHIM_TARGET := $(BUILD_DIR)/libtapid_py.so
 PROFILE_PYSHIM_TARGET := $(BUILD_DIR)/libtapid_profile_py.so
 SOP_GATE_PROFILE_TEST_TARGET := $(BUILD_DIR)/sop_gate_profile_test
 CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
+GRAPH_BUILDER_TEST_TARGET := $(BUILD_DIR)/graph_builder_test
+GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts waitlist-contention-bench waitlist-sidecar-contracts test-issue136-waitlist-source-contracts
+.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -265,15 +256,8 @@ runtime-shape-test: $(RUNTIME_SHAPE_TEST_TARGET)
 wheel-e2e-test: $(WHEEL_E2E_TARGET)
 movement-e2e-test: $(MOVEMENT_E2E_TARGET)
 
-waitlist-contention-bench: $(WAITLIST_CONTENTION_BENCH_TARGET)
-	@echo "Run with: ./$(WAITLIST_CONTENTION_BENCH_TARGET) [shard counts...]"
-	@echo "Default sweep: 1 2 4 8 16 32 64 100"
 
-waitlist-sidecar-contracts: $(WAITLIST_SIDECAR_CONTRACTS_TARGET)
-	@echo "Run with: ./$(WAITLIST_SIDECAR_CONTRACTS_TARGET)"
 
-test-issue136-waitlist-source-contracts:
-	bash tests/issue136_waitlist_source_contracts.sh
 
 sdk-test: $(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET) $(SDK_DROPIN_WORKEROP_TEST_TARGET) $(SDK_DROPIN_SOP_TEST_TARGET) $(SDK_DROPIN_COORD_TEST_TARGET) $(RUNTIME_API_TEST_TARGET)
 denseweight-gpu-test: $(DENSEWEIGHT_GPU_TEST_TARGET)
@@ -286,10 +270,21 @@ sop-gate-profile-test: $(SOP_GATE_PROFILE_TEST_TARGET)
 tapid-pyshim: $(PYSHIM_TARGET)
 tapid-profile-pyshim: $(PROFILE_PYSHIM_TARGET)
 core-profile-test: $(CORE_PROFILE_TEST_TARGET)
+graph-builder-test: $(GRAPH_BUILDER_TEST_TARGET)
+	$(GRAPH_BUILDER_TEST_TARGET)
+# Build only: this one launches kernels, so it runs under the node's GPU
+# reservation via scripts/run_gates.sh, never straight off a make target.
+graph-runtime-test: $(GRAPH_RUNTIME_TEST_TARGET)
 
 # The developer SOP directory inherits the same public-header-only boundary as
 # every other drop-in surface: a SOP TU that reaches into the scheduler is a
 # gate failure, not a review comment.
+test-tile-strategy-host-contract:
+	bash tests/tile_strategy_host_contract.sh
+
+test-graph-completion-order:
+	bash tests/graph_completion_order_contract.sh
+
 sdk-boundary-lint:
 	bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_sops
 
@@ -316,15 +311,6 @@ $(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(SRC_DIR)/kernels/expert_ff
 
 # DataBlock substrate gate: test only (headers are self-contained; no daemon objects).
 $(DATABLOCK_TEST_TARGET): tests/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $< -o $@
-
-# Standalone WaitList contention microbench — no daemon objects, no -D flags.
-# Build with: make waitlist-contention-bench ARCH=sm_89
-$(WAITLIST_CONTENTION_BENCH_TARGET): tests/waitlist_contention_bench.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) $< -o $@
-
-# Standalone issue-136 WaitList sidecar contract gate.
-$(WAITLIST_SIDECAR_CONTRACTS_TARGET): tests/waitlist_sidecar_contracts.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
 # Pipeline gate (Step 2). Gate A is host-only (validator/builder/unroll/ABI). Gate B runs the
@@ -381,6 +367,21 @@ $(eval $(call LINK_SET,sopgate_profile,$(SOP_GATE_PROFILE_TEST_TARGET),$(call se
 
 $(CORE_PROFILE_TEST_TARGET): tests/core_profile_test.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_CORE_PROFILE $< -o $@
+
+$(GRAPH_BUILDER_TEST_TARGET): tests/graph_builder_test.cu $(SRC_DIR)/registries.cu \
+		$(SRC_DIR)/kernels/expert_ffn.cu tests/qwen27b_ops/rmsnorm_workerop.cu \
+		tests/qwen27b_ops/down_accum_workerop.cu tests/qwen27b_sops/mlp_sop.cu \
+		$(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
+# Same standalone shape as graph-builder-test plus the graph runtime TU: the
+# whole point of the S1 ABI is that InitBatch needs no daemon to run.
+$(GRAPH_RUNTIME_TEST_TARGET): tests/graph_runtime_test.cu \
+		$(SRC_DIR)/graph_orchestration.cu $(SRC_DIR)/registries.cu \
+		$(SRC_DIR)/kernels/expert_ffn.cu tests/qwen27b_ops/rmsnorm_workerop.cu \
+		tests/qwen27b_ops/down_accum_workerop.cu tests/qwen27b_sops/mlp_sop.cu \
+		$(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 $(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/registries.cu $(SRC_DIR)/kernels/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@

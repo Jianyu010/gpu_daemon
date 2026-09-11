@@ -1,0 +1,526 @@
+#ifndef GRAPH_BUILDER_CUH
+#define GRAPH_BUILDER_CUH
+
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+#include "graph_orchestration.cuh"
+#include "pipeline_validate.cuh"
+#include "sop_registry.cuh"
+
+namespace tapid::graph {
+
+enum class GraphBuildStatus : uint8_t {
+    Ok = 0,
+    NullOutput,
+    InvalidSop,
+    InvalidProgram,
+    MissingSop,
+    MissingWorkerDescriptor,
+    InvalidStageExtent,
+    MissingTileStrategy,
+    InvalidTilePlan,
+    InvalidTopology,
+    ShapeNotStatic,
+    RowCapacityExceeded,
+    StageCapacityExceeded,
+    ListCapacityExceeded,
+    EdgeCapacityExceeded,
+};
+
+inline constexpr uint16_t kListRoot = kListRootFlag;
+inline constexpr uint16_t kListTerminal = kListTerminalFlag;
+
+// Fixed-capacity host staging for one Qwen node. BuildNodeGraph constructs a
+// private candidate and publishes it only on success, so a rejected program
+// cannot leave a partially usable topology behind.
+struct NodeGraphStorage {
+    GraphNodeTemplate node;
+    ListTemplate lists[qwen27b::kMaxListsPerNode];
+    uint16_t succ_pool[qwen27b::kMaxEdgesPerNode];
+};
+
+struct GraphProgramHost {
+    std::vector<GraphNodeTemplate> nodes;
+    std::vector<ListTemplate> lists;
+    std::vector<uint16_t> succ_pool;
+    uint32_t entry_pc{INVALID_PC};
+
+    GraphProgram View() const
+    {
+        return GraphProgram{
+            nodes.empty() ? nullptr : nodes.data(),
+            lists.empty() ? nullptr : lists.data(),
+            succ_pool.empty() ? nullptr : succ_pool.data(),
+            (uint32_t)nodes.size(), (uint32_t)lists.size(),
+            (uint32_t)succ_pool.size(), entry_pc};
+    }
+};
+
+// True when ApplyDimRule takes this stage's output width from its own params
+// instead of inheriting the incoming width. A stage that inherits is only
+// load-time knowable if what it inherits already was.
+inline bool StageDeclaresItsOwnWidth(
+    const KernelDescriptor& desc, const StageDirective& stage)
+{
+    return desc.dim_rule == KernelDimRule::GemmLike
+               ? stage.params.gemm.tile_n != 0u
+               : stage.params.gemm.tile_k != 0u;
+}
+
+// `cols_static` carries whether the incoming width is a load-time constant. It
+// starts FALSE at a program entry: that width is a property of the admitted
+// DataBlock, not of the program. A stage that inherits it keeps a load-time
+// TOPOLOGY (a column group never creates a list) but its column-group COUNT is
+// only knowable at issue time, so its lists are marked kListColsFromInput and
+// resolved in InitBatch, exactly as row groups are.
+inline GraphBuildStatus ResolveStageExtent(
+    const StageDirective& stage, uint32_t rows, uint32_t input_cols,
+    KernelExtent* out, bool cols_static = true, bool* cols_static_out = nullptr)
+{
+    if (out == nullptr) return GraphBuildStatus::InvalidStageExtent;
+    const KernelDescriptor* descriptor =
+        HostWorkerDescriptorFor(stage.func);
+    if (descriptor == nullptr)
+        return GraphBuildStatus::MissingWorkerDescriptor;
+    const uint32_t inner_k = stage.params.gemm.tile_k != 0u
+        ? stage.params.gemm.tile_k : input_cols;
+    const KernelExtent extent =
+        ApplyDimRule(*descriptor, stage.params, rows, inner_k);
+    if (extent.rows != rows || extent.cols == 0u || extent.inner_K == 0u ||
+        extent.inner_K > input_cols || extent.cols > TOKEN_COL_CAP) {
+        return GraphBuildStatus::InvalidStageExtent;
+    }
+    const bool out_static =
+        cols_static || StageDeclaresItsOwnWidth(*descriptor, stage);
+    if (cols_static_out != nullptr) *cols_static_out = out_static;
+    *out = extent;
+    return GraphBuildStatus::Ok;
+}
+
+inline bool ValidateStageTopology(
+    const TileStrategy& strategy,
+    const TileStrategyInput& input,
+    const StageTilePlan& plan)
+{
+    RectTopologyValidator validator{};
+    if (!BeginRectTopologyValidation(validator, plan)) return false;
+    for (uint32_t tile_idx = 0u; tile_idx < plan.job_count; ++tile_idx) {
+        DecodedTile tile{};
+        if (!strategy.decode(input, plan, tile_idx, tile) ||
+            tile.row_beg >= tile.row_end || tile.col_beg >= tile.col_end ||
+            tile.row_end > input.rows || tile.col_end > input.cols ||
+            !AddRectTopologyTile(validator, plan, tile)) {
+            return false;
+        }
+        if (input.previous_plan != nullptr && input.previous_stage != nullptr &&
+            !DependencyKeysInPlan(
+                input.previous_stage->dep, *input.previous_plan, tile)) {
+            return false;
+        }
+    }
+    return FinishRectTopologyValidation(
+        validator, plan, input.rows, input.cols);
+}
+
+inline GraphBuildStatus BuildNodeGraph(
+    const Step& step, const SOP& sop, uint32_t rows, uint32_t input_cols,
+    NodeGraphStorage* out, bool cols_static = true,
+    bool* cols_static_out = nullptr,   // `rows` is the carrier maximum; a SOP
+                                       // that pins tile_m overrides it below
+    uint32_t* out_cols = nullptr)      // width leaving this node
+{
+    if (out == nullptr) return GraphBuildStatus::NullOutput;
+    if (sop.n_stages == 0u || sop.n_stages > MAX_PIPELINE_STAGES)
+        return GraphBuildStatus::InvalidSop;
+    if (sop.n_stages > qwen27b::kMaxStagesPerNode)
+        return GraphBuildStatus::StageCapacityExceeded;
+
+    NodeGraphStorage candidate{};
+    candidate.node.layer_idx = step.layer_idx;
+    candidate.node.node_kind = (uint16_t)step.node_kind;
+    candidate.node.flags = step.flags;
+
+    // A SOP may PIN its own row count through GemmParams::tile_m, in which case
+    // its grid is fixed and the deployment carrier maximum is simply the wrong
+    // shape to template it at. ApplyDimRule reads the same field, and
+    // StageExtentFits already requires a batch to match it exactly, so building
+    // the node at its declared rows is the only shape it can ever run.
+    for (uint32_t i = 0u; i < sop.n_stages; ++i) {
+        const uint32_t pinned = sop.stage[i].params.gemm.tile_m;
+        if (pinned != 0u && (pinned & KERNEL_PARAM_METADATA_FLAG) == 0u) {
+            rows = pinned;
+            break;
+        }
+    }
+
+    // A zero-row batch has no runnable lists, but remains a valid graph
+    // instance so InitBatch can propagate completion without inventing tiles.
+    if (rows == 0u) {
+        if (cols_static_out != nullptr) *cols_static_out = cols_static;
+        if (out_cols != nullptr) *out_cols = input_cols;
+        *out = candidate;
+        return GraphBuildStatus::Ok;
+    }
+    if (input_cols == 0u) return GraphBuildStatus::InvalidTilePlan;
+
+    StageTilePlan plans[qwen27b::kMaxStagesPerNode]{};
+    uint32_t stage_list_off[qwen27b::kMaxStagesPerNode]{};
+    bool stage_cols_from_input[qwen27b::kMaxStagesPerNode]{};
+    uint32_t logical_cols = input_cols;
+    uint32_t list_count = 0u;
+
+    for (uint32_t stage_idx = 0u; stage_idx < sop.n_stages; ++stage_idx) {
+        const StageDirective& stage = sop.stage[stage_idx];
+        KernelExtent extent{};
+        const GraphBuildStatus extent_status = ResolveStageExtent(
+            stage, rows, logical_cols, &extent, cols_static, &cols_static);
+        if (extent_status != GraphBuildStatus::Ok) return extent_status;
+        stage_cols_from_input[stage_idx] = !cols_static;
+        logical_cols = extent.cols;
+        const TileStrategy* strategy = HostTileStrategyFor(stage.directive);
+        if (strategy == nullptr || strategy->plan == nullptr ||
+            strategy->decode == nullptr) {
+            return GraphBuildStatus::MissingTileStrategy;
+        }
+        const TileStrategyInput input{
+            nullptr, &stage, rows, logical_cols,
+            stage_idx == 0u ? nullptr : &plans[stage_idx - 1u],
+            stage_idx == 0u ? nullptr : &sop.stage[stage_idx - 1u]};
+        if (!strategy->plan(input, plans[stage_idx]) ||
+            plans[stage_idx].job_count == 0u ||
+            plans[stage_idx].completion_rows == 0u ||
+            plans[stage_idx].completion_cols == 0u) {
+            return GraphBuildStatus::InvalidTilePlan;
+        }
+        // The capacity that actually matters is the row-group count, which is
+        // what sizes DependencyList[] and the frontier bitmap. A strategy is
+        // free to tile rows more finely than ROW_DIM_PER_BLOCK as long as the
+        // node's grid still fits — rejecting on tile_rows alone turned a
+        // legitimate 64-row drop-in strategy into a graphless program.
+        if (plans[stage_idx].completion_rows > qwen27b::kMaxRowGroups) {
+            return GraphBuildStatus::RowCapacityExceeded;
+        }
+        if (!ValidateStageTopology(*strategy, input, plans[stage_idx]))
+            return GraphBuildStatus::InvalidTopology;
+        // An inherited width is resolved at issue time as
+        // ceil(actual_cols / tile_cols), which is only right when tile_cols is
+        // itself independent of the width the template was built at. The two
+        // in-tree shapes qualify: a fixed COL_DIM_PER_BLOCK tile, and a
+        // full-width tile (which always yields exactly one column group).
+        // Anything else has no load-time template and is refused outright.
+        if (stage_cols_from_input[stage_idx] &&
+            plans[stage_idx].tile_cols != (uint16_t)COL_DIM_PER_BLOCK &&
+            plans[stage_idx].tile_cols != (uint16_t)logical_cols) {
+            return GraphBuildStatus::ShapeNotStatic;
+        }
+
+        stage_list_off[stage_idx] = list_count;
+        const uint32_t next_count =
+            list_count + plans[stage_idx].completion_rows;
+        if (next_count > qwen27b::kMaxListsPerNode)
+            return GraphBuildStatus::ListCapacityExceeded;
+
+        for (uint32_t row = 0u; row < plans[stage_idx].completion_rows; ++row) {
+            ListTemplate& list = candidate.lists[list_count];
+            list.tmpl_id = (uint16_t)list_count;
+            list.stage_idx = (uint16_t)stage_idx;
+            list.row_group = (uint16_t)row;
+            list.col_group = 0u;
+            list.input_slot = kInvalidSlabSlot;
+            list.output_slot = kInvalidSlabSlot;
+            list.residual_slot = kInvalidSlabSlot;
+            list.flags = stage_idx == 0u ? kListRoot : 0u;
+            if (stage_idx + 1u == sop.n_stages) list.flags |= kListTerminal;
+            if (stage_cols_from_input[stage_idx])
+                list.flags |= kListColsFromInput;
+            list.plan = plans[stage_idx];
+            ++list_count;
+        }
+    }
+
+    uint32_t edge_count = 0u;
+    for (uint32_t stage_idx = 0u; stage_idx + 1u < sop.n_stages;
+         ++stage_idx) {
+        const StageTilePlan& previous = plans[stage_idx];
+        const StageTilePlan& current = plans[stage_idx + 1u];
+        const uint32_t previous_off = stage_list_off[stage_idx];
+        const uint32_t current_off = stage_list_off[stage_idx + 1u];
+        const StageDependency dep = sop.stage[stage_idx].dep;
+
+        for (uint32_t src_row = 0u; src_row < previous.completion_rows;
+             ++src_row) {
+            ListTemplate& source = candidate.lists[previous_off + src_row];
+            source.succ_off = edge_count;
+            for (uint32_t dst_row = 0u; dst_row < current.completion_rows;
+                 ++dst_row) {
+                bool connected = dep == StageDependency::FullBarrier;
+                if (!connected) {
+                    const uint32_t dst_beg = dst_row * current.tile_rows;
+                    const uint32_t dst_end =
+                        (dst_beg + current.tile_rows < rows)
+                            ? dst_beg + current.tile_rows : rows;
+                    const uint32_t mapped = dst_beg / previous.tile_rows;
+                    connected = mapped == src_row &&
+                        dst_end <= (mapped + 1u) * previous.tile_rows;
+                }
+                if (!connected) continue;
+                if (edge_count >= qwen27b::kMaxEdgesPerNode)
+                    return GraphBuildStatus::EdgeCapacityExceeded;
+                candidate.succ_pool[edge_count++] =
+                    (uint16_t)(current_off + dst_row);
+                ++source.n_succ;
+                ++candidate.lists[current_off + dst_row].n_deps;
+            }
+        }
+    }
+    if (sop.n_stages != 0u) {
+        const uint32_t terminal_off = stage_list_off[sop.n_stages - 1u];
+        for (uint32_t row = 0u;
+             row < plans[sop.n_stages - 1u].completion_rows; ++row) {
+            candidate.lists[terminal_off + row].succ_off = edge_count;
+        }
+    }
+
+    if (cols_static_out != nullptr) *cols_static_out = cols_static;
+    if (out_cols != nullptr) *out_cols = logical_cols;
+    candidate.node.list_off = 0u;
+    candidate.node.list_count = list_count;
+    candidate.node.succ_off = 0u;
+    candidate.node.succ_count = edge_count;
+    *out = candidate;
+    return GraphBuildStatus::Ok;
+}
+
+struct LogicalBufferRange {
+    uint16_t definition;
+    uint16_t last_consumer;
+    bool dedicated;
+};
+
+// Work slabs this node's FAN-OUT takes from the local ledger, including the
+// primary sink. Only an unmasked BulkByDevice takes more than one: a masked
+// route's destinations are receiver ring capacity claimed on the peer, so they
+// are not this node's slabs at all, and every other rule has exactly one sink.
+//
+// `n_devices` is the launched topology, which is what bounds the runtime claim
+// too (issue #63). The host knows it at set_program time and it is the same
+// number on every card.
+__host__ __device__ inline uint32_t SopLocalSinkSlabs(
+    const SOP& sop, uint32_t n_devices)
+{
+    if (sop.fanout != FanoutRule::BulkByDevice) return 1u;
+    if (sop.stage[0].params.gemm.split_k != 0u) return 1u;   // masked
+    if (n_devices == 0u) return 1u;
+    const uint32_t declared = sop.combine_rule.expected_static != 0u
+                                  ? (uint32_t)sop.combine_rule.expected_static
+                                  : n_devices;
+    const uint32_t n = declared < n_devices ? declared : n_devices;
+    return n == 0u ? 1u : n;
+}
+
+enum class SlabColorStatus : uint8_t {
+    Ok = 0,
+    NullOutput,
+    ReadBeforeWrite,
+    MissingWorkerDescriptor,
+    CapacityExceeded,
+};
+
+inline bool ClosedIntervalsOverlap(
+    const LogicalBufferRange& a, const LogicalBufferRange& b)
+{
+    return !(a.last_consumer < b.definition ||
+             b.last_consumer < a.definition);
+}
+
+inline SlabColorStatus ColorSlabIntervals(
+    const LogicalBufferRange* ranges, uint32_t n_ranges,
+    uint16_t* slots, uint16_t* n_slabs)
+{
+    if (ranges == nullptr || slots == nullptr || n_slabs == nullptr)
+        return SlabColorStatus::NullOutput;
+    if (n_ranges > UINT16_MAX) return SlabColorStatus::CapacityExceeded;
+
+    uint16_t used = 0u;
+    for (uint32_t i = 0u; i < n_ranges; ++i) {
+        if (ranges[i].definition > ranges[i].last_consumer)
+            return SlabColorStatus::ReadBeforeWrite;
+        if (ranges[i].dedicated) {
+            slots[i] = used++;
+            continue;
+        }
+        uint16_t slot = 0u;
+        for (;; ++slot) {
+            bool conflict = false;
+            for (uint32_t prior = 0u; prior < i; ++prior) {
+                if (slots[prior] == slot &&
+                    (ranges[prior].dedicated ||
+                     ClosedIntervalsOverlap(ranges[prior], ranges[i]))) {
+                    conflict = true;
+                    break;
+                }
+            }
+            if (!conflict) break;
+            if (slot == UINT16_MAX) return SlabColorStatus::CapacityExceeded;
+        }
+        slots[i] = slot;
+        if ((uint32_t)slot + 1u > used) used = (uint16_t)(slot + 1u);
+    }
+    *n_slabs = used;
+    return SlabColorStatus::Ok;
+}
+
+// `n_devices` sizes the fan-out sink set; pass the launched topology.
+inline SlabColorStatus AssignStaticSlabs(
+    const SOP& sop, NodeGraphStorage* graph, uint32_t n_devices)
+{
+    if (graph == nullptr) return SlabColorStatus::NullOutput;
+    if (sop.n_stages == 0u || sop.n_stages > qwen27b::kMaxStagesPerNode)
+        return SlabColorStatus::CapacityExceeded;
+    const uint32_t extra_sinks = SopLocalSinkSlabs(sop, n_devices) - 1u;
+    if (extra_sinks + 1u > (uint32_t)MAX_DEVICES)
+        return SlabColorStatus::CapacityExceeded;
+
+    const KernelDescriptor* desc[qwen27b::kMaxStagesPerNode]{};
+    uint16_t source_last_consumer = 0u;
+    for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
+        desc[stage] = HostWorkerDescriptorFor(sop.stage[stage].func);
+        if (desc[stage] == nullptr)
+            return SlabColorStatus::MissingWorkerDescriptor;
+        if (stage != 0u && desc[stage]->n_inputs > 1u)
+            source_last_consumer = (uint16_t)stage;
+    }
+
+    // source + one output per stage + the fan-out's extra sinks. Every sink is
+    // a DEDICATED range: its lifetime continues into CleanupTail, so it cannot
+    // alias scratch. The extra sinks are appended last and every dedicated
+    // range takes `used++`, so they occupy exactly the final `extra_sinks`
+    // colours — which is how the runtime finds them from `n_fanout_slabs`
+    // alone, and what graph_builder_test pins.
+    LogicalBufferRange ranges[qwen27b::kMaxStagesPerNode + 1u + (uint32_t)MAX_DEVICES]{};
+    uint16_t slots[qwen27b::kMaxStagesPerNode + 1u + (uint32_t)MAX_DEVICES]{};
+    const uint32_t n_ranges = (uint32_t)sop.n_stages + 1u + extra_sinks;
+    ranges[0] = LogicalBufferRange{0u, source_last_consumer, false};
+    for (uint32_t stage = 0u; stage + 1u < sop.n_stages; ++stage) {
+        ranges[1u + stage] = LogicalBufferRange{
+            (uint16_t)stage, (uint16_t)(stage + 1u), false};
+    }
+    ranges[sop.n_stages] = LogicalBufferRange{
+        (uint16_t)(sop.n_stages - 1u), sop.n_stages, true};
+    for (uint32_t e = 0u; e < extra_sinks; ++e) {
+        ranges[sop.n_stages + 1u + e] = LogicalBufferRange{
+            (uint16_t)(sop.n_stages - 1u), sop.n_stages, true};
+    }
+
+    uint16_t n_slabs = 0u;
+    const SlabColorStatus color =
+        ColorSlabIntervals(ranges, n_ranges, slots, &n_slabs);
+    if (color != SlabColorStatus::Ok) return color;
+
+    for (uint32_t list_idx = 0u; list_idx < graph->node.list_count; ++list_idx) {
+        ListTemplate& list = graph->lists[list_idx];
+        const uint32_t stage = list.stage_idx;
+        list.input_slot = slots[stage == 0u ? 0u : stage];
+        list.output_slot = slots[stage + 1u];
+        list.residual_slot =
+            stage != 0u && desc[stage]->n_inputs > 1u
+                ? slots[0] : kInvalidSlabSlot;
+    }
+    // The runtime binds colours out of a ReservedSet whose linear capacity is
+    // M_MAX, and ReadGraphNodeSlots refuses a wider table. Refusing HERE makes
+    // that a load-time rejection (set_program returns InvalidPayload) instead of
+    // an issuer that treats every attempt as block pressure and retries for
+    // ever. Registration's block-set cap is the same bound reached from the
+    // declared side; this is the bound reached from the colouring's side, and
+    // the colouring is what actually binds.
+    if ((uint32_t)n_slabs > (uint32_t)M_MAX) return SlabColorStatus::CapacityExceeded;
+    graph->node.n_slabs = n_slabs;
+    graph->node.n_fanout_slabs = (uint16_t)extra_sinks;
+    return SlabColorStatus::Ok;
+}
+
+// Device-side capacity envelope for a published graph. DeviceAgent allocates
+// the arenas at this size once, for the daemon's lifetime, so a republish never
+// reallocates under a running persistent kernel. Checked BEFORE any device
+// write: a graph that does not fit is rejected with the old one still live.
+inline constexpr size_t kDeviceGraphNodeCap = (size_t)MAX_PROGRAM_STEPS;
+inline constexpr size_t kDeviceGraphListCap =
+    kDeviceGraphNodeCap * (size_t)qwen27b::kMaxListsPerNode;
+inline constexpr size_t kDeviceGraphEdgeCap =
+    kDeviceGraphNodeCap * (size_t)qwen27b::kMaxEdgesPerNode;
+
+inline bool GraphFitsDeviceEnvelope(const GraphProgramHost& host)
+{
+    return !host.nodes.empty() &&
+           host.nodes.size() <= kDeviceGraphNodeCap &&
+           host.lists.size() <= kDeviceGraphListCap &&
+           host.succ_pool.size() <= kDeviceGraphEdgeCap &&
+           host.entry_pc < host.nodes.size();
+}
+
+inline GraphBuildStatus BuildGraphProgram(
+    const ProgramUnroll& unroll, uint32_t rows, uint32_t input_cols,
+    GraphProgramHost* out, uint32_t n_devices)
+{
+    if (out == nullptr) return GraphBuildStatus::NullOutput;
+    if (unroll.n_steps == 0u || unroll.n_steps > MAX_PROGRAM_STEPS ||
+        unroll.entry_pc >= unroll.n_steps) {
+        return GraphBuildStatus::InvalidProgram;
+    }
+
+    GraphProgramHost candidate;
+    candidate.entry_pc = unroll.entry_pc;
+    candidate.nodes.reserve(unroll.n_steps);
+    uint32_t logical_cols = input_cols;
+    // The width entering pc 0 belongs to the admitted block, not to the
+    // program. A node that only passes it through therefore has no load-time
+    // tile plan, and the whole program is refused a graph rather than given a
+    // template built at the wrong width.
+    bool cols_static = false;
+
+    for (uint32_t pc = 0u; pc < unroll.n_steps; ++pc) {
+        const Step& step = unroll.staging[pc];
+        const SOP* sop = HostSopFor((uint16_t)step.node_kind);
+        if (sop == nullptr) return GraphBuildStatus::MissingSop;
+
+        NodeGraphStorage node{};
+        uint32_t node_out_cols = logical_cols;
+        const GraphBuildStatus status = BuildNodeGraph(
+            step, *sop, rows, logical_cols, &node, cols_static, &cols_static,
+            &node_out_cols);
+        if (status != GraphBuildStatus::Ok) return status;
+        if (AssignStaticSlabs(*sop, &node, n_devices) != SlabColorStatus::Ok)
+            return GraphBuildStatus::InvalidSop;
+
+        const uint32_t list_base = (uint32_t)candidate.lists.size();
+        const uint32_t edge_base = (uint32_t)candidate.succ_pool.size();
+        node.node.list_off = list_base;
+        node.node.succ_off = edge_base;
+        candidate.nodes.push_back(node.node);
+
+        for (uint32_t i = 0u; i < node.node.list_count; ++i) {
+            ListTemplate list = node.lists[i];
+            list.tmpl_id = (uint16_t)(list_base + list.tmpl_id);
+            list.succ_off += edge_base;
+            candidate.lists.push_back(list);
+        }
+        for (uint32_t i = 0u; i < node.node.succ_count; ++i) {
+            candidate.succ_pool.push_back(
+                (uint16_t)(list_base + node.succ_pool[i]));
+        }
+        // The width leaving this node comes from the node itself. Re-resolving
+        // the stages here with the caller's `rows` was a second, subtly
+        // different copy of the same walk: a SOP that pins its own row count
+        // built fine inside BuildNodeGraph and was then rejected out here.
+        logical_cols = node_out_cols;
+    }
+
+    *out = std::move(candidate);
+    return GraphBuildStatus::Ok;
+}
+
+}  // namespace tapid::graph
+
+#endif  // GRAPH_BUILDER_CUH

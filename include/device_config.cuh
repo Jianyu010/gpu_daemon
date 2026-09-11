@@ -20,6 +20,10 @@
 // and link against the definition in device_agent.cu.
 // ============================================================
 
+// Pointer-only use: graph_orchestration.cuh includes the SDK headers, and some
+// of those reach back here, so naming the type is the include-order-safe form.
+namespace tapid::graph { struct GraphProgram; struct NodeRuntime; }
+
 struct DeviceConfig {
     uint32_t          self_device_id;
     uint32_t          self_physical_gpu_id;
@@ -66,6 +70,21 @@ struct DeviceConfig {
     // Phase 5a Step 2: flat pc-program (HBM, versioned — D2.2). Coexists with `pipeline`;
     // JobIssuer picks exactly one by precedence (program → pipeline → Legacy). nullptr until SetProgram.
     PipelineProgram*    program;
+    // Phase 5a graph orchestration: the immutable, load-built graph templates
+    // for `program`. One read-only copy per device; the header itself is HBM so
+    // set_program can republish it transactionally. nullptr until the first
+    // successful graph upload — every consumer must tolerate that.
+    const tapid::graph::GraphProgram* graph;
+    // Device-local watchdog (design §9). One 64-byte record the host polls
+    // instead of pulling every ScoreBoard back over PCIe, plus the sweep's
+    // private tracker. Both are complete types here: DeviceHealth lives in
+    // graph_instance.cuh, which buffer_types.cuh already pulls in.
+    tapid::graph::DeviceHealth*  health;
+    tapid::graph::HealthTracker* health_tracker;
+    // Per-ScoreBoard node runtime: the per-stage Job prototype and the tile
+    // strategy inputs a worker needs to DERIVE any job of that node. Indexed
+    // the same as `sb`.
+    tapid::graph::NodeRuntime*   node_rt;
     HostCommandQueue*   hcq;
     BatchContext*       batch_ctx;  // defined now for Phase 4 dynamic routing
 
@@ -74,10 +93,7 @@ struct DeviceConfig {
     RuntimeConfig* rt_cfg;
 
     // Scheduling state — device-allocated struct pointers
-    JobQueue**         jq;   // array of N_WORKERS_PER_DEVICE per-worker queues
-    PromotionQueue**   pq;   // array of N_WORKERS_PER_DEVICE per-worker promotion queues
     DaemonStatus*      ds;
-    ScoreBoardWatcherStatus* sbws;
     WorkerStatusBoard* wsb;
 
     // Stop signal — pinned-mapped; device reads, host writes

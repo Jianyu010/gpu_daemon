@@ -2,6 +2,9 @@
 #include "device_config.cuh"
 #include "workers.cuh"
 #include "sop_registry.cuh"   // WorkerDescFor descriptor metadata
+#include "scheduler_daemons.cuh" // Termination (S4 shadow violation stop)
+#include "graph_orchestration.cuh"
+#include "scheduler_daemons.cuh"  // CleanupTail
 
 extern __constant__ DeviceConfig d_config;
 
@@ -146,7 +149,7 @@ __device__ void CorePublishDependencyReady(const Job& job)
     // Only the dependency declared by this completed stage can gate the next
     // stage. Publishing all four forms cost four global 64-bit atomics per job;
     // the Qwen SOPs use exactly one of RowStripe/FullBarrier at each boundary.
-    switch (job.sb->stage_snapshot[job.stage_idx].dep) {
+    switch (job.sb->stage_directive[job.stage_idx].dep) {
         case StageDependency::TileLocal:
             atomicMax((unsigned long long*)
                           &scoreboard.tile_ready_ns[job.stage_idx][job.job_id], now);
@@ -176,113 +179,93 @@ __device__ bool ShouldRun()
     return d_config.stop_flag->load(cuda::memory_order_acquire) == 0;
 }
 
-__device__ bool try_dequeue(JobQueue* jq, Job& j, uint64_t retry_limit)
-{
-	uint32_t head, tail;
-    uint32_t n_retry = 0;
-    while (ShouldRun() && n_retry <= retry_limit) {
-        head = jq->head.load(cuda::memory_order_relaxed);
-        tail = jq->tail.load(cuda::memory_order_acquire);
-        if (head >= tail) {
-            n_retry++;
-            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-            continue;
-        }
-        uint32_t slot = head % jq->capacity;
 
-        Slot &temp = jq->slots[slot];
-        __threadfence();
 
-        if (jq->head.compare_exchange_strong(head, head + 1,
-            cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
-            while (ShouldRun() && temp.ready.load(cuda::memory_order_acquire) == 0) {
-                __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
-            }
-            if (!ShouldRun()) return false;
-            j = temp.job;
-            jq->count.fetch_sub(1u, cuda::memory_order_release);
-            temp.ready.store(0u, cuda::memory_order_release);
-            __threadfence();
-            return true;
-        }
-        n_retry++;
-    }
-    return false;
-}
+// ---- S4: shadow completion-driven scheduling ------------------------------
+// Written only on a violation, then printed once. A trace ring entry per job
+// would change the very timing this is trying to validate.
+__device__ uint32_t g_graph_retire_violations = 0u;
+__device__ uint32_t g_graph_retire_reported = 0u;
 
-// Returns PollOutcome, not bool (#134): Empty and Contended are different signals to the
-// idle-poll backoff. See the enum in workers.cuh for why.
-__device__ PollOutcome try_dequeue_once(
-    JobQueue* jq, Job& j
-#ifdef TAPID_TEST_CORE_PROFILE
-    , CoreQueueKind profile_queue_kind, uint32_t profile_worker_id
-#endif
-)
-{
-    uint32_t head = jq->head.load(cuda::memory_order_relaxed);
-    uint32_t tail = jq->tail.load(cuda::memory_order_acquire);
-    if (head >= tail) {
-        return PollOutcome::Empty;
-    }
+// Runs AFTER MarkJobFinished, so the legacy counters already include this job.
+// Two properties are checked, and they are exactly the two that have to hold
+// before S5 can delete the promoter:
+//   1. the graph's unlocked set is a SUPERSET of what the promoter actually
+//      promoted — every job the legacy path ran must belong to a list the
+//      graph had already unlocked (deps == 0). A job running on a still-locked
+//      list would mean the graph is stricter than the promoter and S5 would
+//      deadlock.
+//   2. the graph's SOP-completion transition lands on the same job as the
+//      ScoreBoardWatcher's — when RetireJob says SopComplete, the legacy
+//      counters must read finished == expected.
+// S5a proved DeriveJob reproduced the queue-stamped Job exactly, on every job
+// of every gate — that is what justified deleting the queues. The check retired
+// with S5b, when the job a worker runs BECAME DeriveJob's output: re-deriving
+// at completion then compares a job to itself, and the only thing it can still
+// observe is the node prototype being rewritten between acquisition and
+// completion. That is harmless (the worker executes from its own copy of the
+// Job) and, since S6 made cleanup immediate instead of poll-latency-bound, it
+// is also common. The retire shadow below is kept: it is not tautological.
 
-    uint32_t slot = head % jq->capacity;
-    Slot &temp = jq->slots[slot];
-    if (temp.ready.load(cuda::memory_order_acquire) == 0) {
-        // head < tail, so a job IS pending here -- the producer just has not published it
-        // yet. Live queue, not an idle one.
-        return PollOutcome::Contended;
-    }
 
-    if (jq->head.compare_exchange_strong(head, head + 1,
-        cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
-        while (ShouldRun() && temp.ready.load(cuda::memory_order_acquire) == 0) {
-            __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
-        }
-        // Shutdown: report Contended rather than Empty. The queue was not empty, and on the
-        // way out the delay should not be the thing that slows the drain.
-        if (!ShouldRun()) return PollOutcome::Contended;
-        j = temp.job;
-        const uint32_t old_count = jq->count.fetch_sub(
-            1u, cuda::memory_order_release);
-        temp.ready.store(0u, cuda::memory_order_release);
-        __threadfence();
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (old_count == 1u && CoreProfileCaptureActive(d_config.core_profile) &&
-            d_config.core_profile->mode.load(cuda::memory_order_relaxed) ==
-                (uint32_t)CoreProfileMode::SampledEvents) {
-            CoreEmitEvent(
-                d_config.core_profile,
-                profile_queue_kind == CoreQueueKind::JobQueue
-                    ? CoreProfileEventType::JobQueueBecameEmpty
-                    : CoreProfileEventType::PromotionQueueBecameEmpty,
-                TapidGlobalClockNs(), 0u, profile_worker_id,
-                (uint16_t)j.stage_idx);
-        }
-#endif
-        return PollOutcome::Dequeued;
-    }
-    // CAS lost: a peer worker took this slot. The queue is live.
-    return PollOutcome::Contended;
-}
 
-__device__ void MarkJobFinished(const Job& job)
+__device__ tapid::graph::Retire ShadowRetireJob(
+    const Job& job, uint32_t list_idx, tapid::graph::WorkerCtx& w)
 {
     ScoreBoard* sb = job.sb;
-    const uint32_t stage = job.stage_idx;
-    const uint32_t tile_id = job.job_id;
-    const uint32_t row = job.completion_row;
-    const uint32_t col = job.completion_col;
-    const uint32_t word = tile_id / 32u;
-    const uint32_t mask = 1u << (tile_id % 32u);
+    if (sb == nullptr) return tapid::graph::Retire::Continue;
+    tapid::graph::GraphInstance& inst = sb->graph;
+    if (inst.n_lists == 0u || inst.epoch_id != sb->epoch_id)
+        return tapid::graph::Retire::Continue;
 
+    if (list_idx >= inst.n_lists) return tapid::graph::Retire::Continue;
+
+    const uint32_t deps_before =
+        inst.lists[list_idx].deps.load(cuda::memory_order_acquire);
+    const uint32_t finished_before =
+        inst.lists[list_idx].n_jobs_finished.load(cuda::memory_order_relaxed);
+
+    const tapid::graph::Retire verdict =
+        tapid::graph::RetireJob(sb, d_config.graph, list_idx, w);
+
+    const uint32_t legacy_finished = sb->n_jobs_finished.load(cuda::memory_order_acquire);
+    const uint32_t legacy_expected = sb->n_jobs_expected.load(cuda::memory_order_acquire);
+    const bool unlocked_ok = (deps_before == 0u);
+    const bool overrun_ok = (finished_before < inst.lists[list_idx].n_jobs_expected);
+    const bool completion_ok =
+        (verdict != tapid::graph::Retire::SopComplete) ||
+        (legacy_finished == legacy_expected);
+
+    if (unlocked_ok && overrun_ok && completion_ok) return verdict;
+
+    atomicAdd(&g_graph_retire_violations, 1u);
+    if (atomicCAS(&g_graph_retire_reported, 0u, 1u) == 0u) {
+        printf("[gpu%u] graph retire shadow violation: epoch %d pc %u list %u "
+               "tmpl %u stage %u row %u deps %u->%u list_fin %u/%u "
+               "legacy_fin %u/%u verdict %u\n",
+               d_config.self_device_id, sb->epoch_id, inst.pc, list_idx,
+               (uint32_t)inst.lists[list_idx].tmpl_id, (uint32_t)job.stage_idx,
+               (uint32_t)job.completion_row, deps_before,
+               inst.lists[list_idx].deps.load(cuda::memory_order_relaxed),
+               inst.lists[list_idx].n_jobs_finished.load(cuda::memory_order_relaxed),
+               inst.lists[list_idx].n_jobs_expected,
+               legacy_finished, legacy_expected, (uint32_t)verdict);
+    }
+    Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+    return verdict;
+}
+
+// One atomic. The four per-stage completion counters this used to bump existed
+// for the promoter's readiness test; the graph resolves dependencies through
+// DependencyList::deps instead, so they were being paid for on every job and
+// read by nobody. The batch counter stays: CleanupTail's trigger is checked
+// against it and SampleHealth samples it.
+__device__ void MarkJobFinished(const Job& job)
+{
 #ifdef TAPID_TEST_CORE_PROFILE
     CorePublishDependencyReady(job);
 #endif
-    sb->stage_tile_done[stage][word].fetch_or(mask, cuda::memory_order_release);
-    sb->stage_row_finished[stage][row].fetch_add(1u, cuda::memory_order_release);
-    sb->stage_col_finished[stage][col].fetch_add(1u, cuda::memory_order_release);
-    sb->stage_jobs_finished[stage].fetch_add(1u, cuda::memory_order_release);
-    sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
+    job.sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
 }
 
 // Step 4: semantic expert lookup left the worker — JobIssuer resolves weights
@@ -293,6 +276,7 @@ __device__ void PersistentCore(uint32_t worker_id)
     const ThreadLayout t = LinearThreadLayout();
     __shared__ Job s_j;
     __shared__ bool s_dequeued;
+    __shared__ bool s_sop_complete;
     // Untyped: the wrapper carries a weight ADDRESS, it does not read weights (#71).
     __shared__ void* expert_head;
     __shared__ uint32_t s_swap_slot;
@@ -303,6 +287,12 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ uint64_t s_body_end_ns;
     uint32_t profile_idle_poll = 0u;
 #endif
+
+    tapid::graph::WorkerCtx wctx{};
+    uint32_t wctx_sb_idx = UINT32_MAX;
+    uint32_t claimed_list = tapid::graph::kInvalidTmplId;
+    uint32_t sb_rotation = d_config.sb_size == 0u
+                               ? 0u : worker_id % (uint32_t)d_config.sb_size;
 
     // Issue #130 idle-poll backoff. Only thread 0 polls and sleeps, so this is a
     // thread-0 register; the other threads carry a harmless copy.
@@ -320,35 +310,55 @@ __device__ void PersistentCore(uint32_t worker_id)
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
             s_dequeued = false;
+            s_sop_complete = false;
 #ifdef TAPID_TEST_CORE_PROFILE
             s_from_promotion = false;
 #endif
-            // Asymmetric drain (G4): PromotionQueue gets priority. Check pq first
-            // every outer-loop iteration; jq only runs when pq did not yield. Outer
-            // loop returns here before the next jq pop, so promoted jobs drain
-            // to completion before stage-0 work advances.
-            PollOutcome pq_out = try_dequeue_once(
-                    d_config.pq[worker_id], s_j
-#ifdef TAPID_TEST_CORE_PROFILE
-                    , CoreQueueKind::PromotionQueue, worker_id
-#endif
-                    );
-            // jq is only consulted when pq did not hand over a job; when it did, the
-            // round is already active and jq's state cannot change the decision.
-            PollOutcome jq_out = PollOutcome::Empty;
-            if (pq_out == PollOutcome::Dequeued) {
+            claimed_list = tapid::graph::kInvalidTmplId;
+            const uint32_t n_sb = (uint32_t)d_config.sb_size;
+            bool graph_source_live = false;
+            // RetireJob's succ[0] hand-off stays work-first: while it is live,
+            // revisit that board before rotating across the rest.  Otherwise
+            // start at a worker-rotated board so the idle fleet does not herd
+            // onto sb[0].
+            const uint32_t scan_start =
+                (wctx.current_list != nullptr && wctx_sb_idx < n_sb)
+                    ? wctx_sb_idx : sb_rotation;
+            for (uint32_t probe = 0u; probe < n_sb && !s_dequeued; probe++) {
+                const uint32_t sb_idx = (scan_start + probe) % n_sb;
+                ScoreBoard* sb = d_config.sb[sb_idx];
+                if (sb == nullptr ||
+                    sb->in_use.load(cuda::memory_order_acquire) != 1u) {
+                    continue;
+                }
+                uint32_t list = 0u, tile = 0u;
+                if (!tapid::graph::AcquireJob(
+                        sb, d_config.graph, worker_id, wctx, &list, &tile)) {
+                    wctx_sb_idx = sb_idx;
+                    for (uint32_t sw = 0u;
+                         sw < tapid::graph::kFrontierSummaryWords; ++sw) {
+                        graph_source_live |=
+                            sb->graph.frontier.summary[sw].load(
+                                cuda::memory_order_acquire) != 0u;
+                    }
+                    continue;
+                }
+                if (d_config.node_rt == nullptr ||
+                    sb_idx >= (uint32_t)d_config.sb_size ||
+                    !tapid::graph::DeriveJob(
+                        sb, d_config.graph, &d_config.node_rt[sb_idx],
+                        list, tile, &s_j)) {
+                    printf("[gpu%u worker%u] graph derive failed for sb %u list %u tile %u\n",
+                           d_config.self_device_id, worker_id, sb_idx, list, tile);
+                    Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+                    wctx.current_list = nullptr;
+                    s_dequeued = false;
+                    break;
+                }
+                claimed_list = list;
+                wctx_sb_idx = sb_idx;
+                sb_rotation = n_sb == 0u ? 0u : (sb_idx + 1u) % n_sb;
                 s_dequeued = true;
-#ifdef TAPID_TEST_CORE_PROFILE
-                s_from_promotion = true;
-#endif
-            } else {
-                jq_out = try_dequeue_once(
-                    d_config.jq[worker_id], s_j
-#ifdef TAPID_TEST_CORE_PROFILE
-                    , CoreQueueKind::JobQueue, worker_id
-#endif
-                    );
-                s_dequeued = (jq_out == PollOutcome::Dequeued);
             }
             if (!s_dequeued) {
 #ifdef TAPID_TEST_CORE_PROFILE
@@ -360,13 +370,10 @@ __device__ void PersistentCore(uint32_t worker_id)
 #endif
                 backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
                 backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-                // #134 two-queue activity rule: the delay grows only after a full sweep
-                // of BOTH queues came back genuinely empty. A Contended outcome on
-                // either -- a slot mid-publish, or one a peer worker just took -- means
-                // the queue is live, and backing off up to 1 ms on a live queue is the
-                // regression this whole mechanism exists to avoid.
-                const bool idle_round = (pq_out == PollOutcome::Empty &&
-                                         jq_out == PollOutcome::Empty);
+                // #134 one-source rule: grow only after a full ScoreBoard sweep
+                // yielded no graph job.  The sleep/reset cadence is otherwise
+                // unchanged from the queue path.
+                const bool idle_round = !graph_source_live;
                 PollBackoffSleep(backoff, idle_round, backoff_base_ns,
                                  backoff_max_ns, NANOSLEEP_POLL_GROWTH);
             }
@@ -437,8 +444,20 @@ __device__ void PersistentCore(uint32_t worker_id)
                 __threadfence_system();
             }
             (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
-            s_j.sb->active_workers[worker_id] = 0;
             MarkJobFinished(s_j);
+            // S6: exactly one CTA per batch gets SopComplete, and it owns the
+            // ordered cleanup. Broadcast the verdict so the whole CTA can run
+            // it — the 68 MiB BufferCleaner inside must stay parallel.
+            s_sop_complete =
+                ShadowRetireJob(s_j, claimed_list, wctx) ==
+                tapid::graph::Retire::SopComplete;
+            // Release the claim HERE, while this board is still ours. Doing it
+            // after CleanupTail would write into a board the issuer may already
+            // have re-claimed, and the claim's only remaining consumer is the
+            // watchdog's "a worker is executing a body" test — which a board
+            // that has reached finished == expected is no longer subject to.
+            __threadfence();
+            s_j.sb->active_workers[worker_id] = 0;
             (*d_config.wsb)[worker_id].heartbeat.fetch_add(1u, cuda::memory_order_release);
             if (s_swap_slot != JOB_WEIGHT_SWAP_NONE) {
                 d_config.local_sem->slots[s_swap_slot].n_act_job
@@ -447,6 +466,10 @@ __device__ void PersistentCore(uint32_t worker_id)
 #ifdef TAPID_TEST_CORE_PROFILE
             CoreWorkerOnRetirement(worker_id, s_j, s_body_end_ns);
 #endif
+        }
+        __syncthreads();
+        if (s_sop_complete) {
+            CleanupTail(s_j.sb, t);
         }
         __syncthreads();
     }

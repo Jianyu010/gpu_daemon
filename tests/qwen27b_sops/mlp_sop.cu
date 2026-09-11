@@ -13,7 +13,7 @@ constexpr uint32_t kGdnE2eM = 257u;
 constexpr uint32_t kGdnE2eDModel = 128u;
 constexpr uint32_t kGdnE2eDFfn = 256u;
 
-__device__ bool MlpFullRowPlan(
+__host__ __device__ bool MlpFullRowPlan(
     const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
 {
     out = tapid::PlanRect2D(
@@ -21,7 +21,7 @@ __device__ bool MlpFullRowPlan(
     return out.job_count != 0u;
 }
 
-__device__ bool MlpFullRowDecode(
+__host__ __device__ bool MlpFullRowDecode(
     const tapid::TileStrategyInput& input,
     const tapid::StageTilePlan& plan,
     uint32_t tile_idx,
@@ -34,7 +34,7 @@ __device__ bool MlpFullRowDecode(
                input.previous_plan, input.previous_stage, &out);
 }
 
-SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType dtype)
+constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType dtype)
 {
     SOP s{};
     s.n_stages = 3u;
@@ -55,45 +55,42 @@ SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType dtype)
     s.stage[0].func = qwen27b::op::RmsNorm;
     s.stage[0].directive = qwen27b_sopdev::kMlpFullRowDirective;
     s.stage[0].dep = StageDependency::RowStripe;
-    s.stage[0].params.gemm.tile_m = rows;
-    s.stage[0].params.gemm.tile_n = d_model;
-    s.stage[0].params.gemm.tile_k = d_model;
-    s.stage[0].params.weights.weight_roles =
-        tapid::PackDenseWeightRoles(WeightRole::MlpNormScale);
+    s.stage[0].params = KernelParams{GemmParams{
+        rows, d_model, d_model,
+        tapid::PackDenseWeightRoles(WeightRole::MlpNormScale)}};
 
     s.stage[1].func = FuncType::GateUpSwiGLU;
     s.stage[1].directive = DirectiveType::Standard2D;
     s.stage[1].dep = StageDependency::RowStripe;
-    s.stage[1].params.gemm.tile_m = rows;
-    s.stage[1].params.gemm.tile_n = d_ffn;
-    s.stage[1].params.gemm.tile_k = d_model;
-    s.stage[1].params.weights.weight_roles = tapid::PackDenseWeightRoles(
-        WeightRole::MlpGate, WeightRole::MlpUp);
+    s.stage[1].params = KernelParams{GemmParams{
+        rows, d_ffn, d_model,
+        tapid::PackDenseWeightRoles(WeightRole::MlpGate, WeightRole::MlpUp)}};
 
     // DownAccum declares two inputs: the previous scratch in(0) and the
     // original SOP source in(1), which supplies the residual.
     s.stage[2].func = qwen27b::op::DownAccum;
     s.stage[2].directive = DirectiveType::Standard2D;
     s.stage[2].dep = StageDependency::RowStripe;
-    s.stage[2].params.gemm.tile_m = rows;
-    s.stage[2].params.gemm.tile_n = d_model;
-    s.stage[2].params.gemm.tile_k = d_ffn;
-    s.stage[2].params.weights.weight_roles =
-        tapid::PackDenseWeightRoles(WeightRole::MlpDown);
+    s.stage[2].params = KernelParams{GemmParams{
+        rows, d_model, d_ffn,
+        tapid::PackDenseWeightRoles(WeightRole::MlpDown)}};
 
     return s;
 }
 
-const SOP QWEN27B_MLP_SOP =
+constexpr SOP QWEN27B_MLP_SOP =
     MakeMlpSop(0u, qwen27b::kHidden, qwen27b::kIntermediate, DType::F32);
-const SOP QWEN27B_MLP_BF16_SOP =
+constexpr SOP QWEN27B_MLP_BF16_SOP =
     MakeMlpSop(0u, qwen27b::kHidden, qwen27b::kIntermediate, DType::BF16);
-const SOP QWEN27B_MLP_GDN_E2E_SOP =
+constexpr SOP QWEN27B_MLP_GDN_E2E_SOP =
     MakeMlpSop(kGdnE2eM, kGdnE2eDModel, kGdnE2eDFfn, DType::F32);
-const SOP QWEN27B_MLP_GDN_E2E_BF16_SOP =
+constexpr SOP QWEN27B_MLP_GDN_E2E_BF16_SOP =
     MakeMlpSop(kGdnE2eM, kGdnE2eDModel, kGdnE2eDFfn, DType::BF16);
-const SOP QWEN27B_MLP_GATE_TEST_SOP =
+constexpr SOP QWEN27B_MLP_GATE_TEST_SOP =
     MakeMlpSop(kGateTestM, kGateTestDModel, kGateTestDFfn, DType::F32);
+
+static_assert(QWEN27B_MLP_SOP.n_stages <= qwen27b::kMaxStagesPerNode,
+              "MLP SOP outgrew qwen27b::kMaxStagesPerNode");
 
 }  // namespace
 

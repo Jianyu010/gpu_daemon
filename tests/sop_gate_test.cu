@@ -51,7 +51,9 @@
 #include "config.cuh"
 #include "buffer_types.cuh"
 #include "device_config.cuh"
+#include "graph_builder.cuh"
 #include "host_scheduler.cuh"
+#include "pipeline_validate.cuh"
 #include "tapid/pipeline.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
@@ -562,6 +564,139 @@ static SetProgramPayload BuildProgram(const std::vector<BlockClass>& kinds)
     return bld.build();
 }
 
+// --- `--dump-graph` — what set_program would install, without a GPU ---------
+//
+// The graph is the acquisition authority: a list with jobs whose deps never
+// reach zero is a hang, and a list whose n_jobs_expected is wrong at this
+// batch's row count is a wrong answer. Both are decided here, at load, from
+// the SOP and the tile strategies alone — so both are inspectable here, with
+// no scheduler, no devices and no weights.
+//
+// `rows` is the batch shape to evaluate ListJobsExpected at; the TEMPLATE is
+// always built at the carrier envelope, which is exactly the distinction that
+// makes a row-group suffix go to zero jobs.
+static void DumpCaseGraph(const SopCase& c, uint32_t rows)
+{
+    std::printf("=== %s — load-time graph (template at %u rows x %u cols, "
+                "evaluated at %u rows) ===\n",
+                c.name, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, rows);
+
+    ProgramUnroll unroll;
+    const HostCommandResult vr =
+        ValidateAndUnrollProgram(BuildProgram(c.steps), unroll);
+    if (vr != HostCommandResult::Ok) {
+        std::printf("  payload validation REJECTED (result %u)\n", (uint32_t)vr);
+        return;
+    }
+
+    tapid::graph::GraphProgramHost g;
+    const tapid::graph::GraphBuildStatus gs = tapid::graph::BuildGraphProgram(
+        unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &g,
+        (uint32_t)MAX_DEVICES);
+    if (gs != tapid::graph::GraphBuildStatus::Ok) {
+        std::printf("  graph build REJECTED (status %u) — set_program would "
+                    "refuse this program\n", (uint32_t)gs);
+        return;
+    }
+    std::printf("  %zu node(s), %zu list(s), %zu edge(s), entry_pc %u\n",
+                g.nodes.size(), g.lists.size(), g.succ_pool.size(), g.entry_pc);
+
+    for (size_t pc = 0; pc < g.nodes.size(); pc++) {
+        const tapid::graph::GraphNodeTemplate& n = g.nodes[pc];
+        std::printf("  pc %zu  kind %u  layer %u  lists [%u,%u)  edges [%u,%u)  "
+                    "slabs %u\n",
+                    pc, (uint32_t)n.node_kind, (uint32_t)n.layer_idx,
+                    n.list_off, n.list_off + n.list_count,
+                    n.succ_off, n.succ_off + n.succ_count, (uint32_t)n.n_slabs);
+        std::printf("    %-6s %-5s %-5s %-5s %-5s  %-9s %-9s %-6s  %-4s %s\n",
+                    "tmpl", "stage", "row", "col", "deps",
+                    "tile r x c", "compl r x c", "jobs", "slot", "flags");
+        for (uint32_t i = 0; i < n.list_count; i++) {
+            const tapid::graph::ListTemplate& t = g.lists[n.list_off + i];
+            const uint32_t expected = tapid::graph::ListJobsExpected(
+                t, rows, (uint32_t)TOKEN_COL_CAP);
+            char flags[64];
+            std::snprintf(flags, sizeof(flags), "%s%s%s",
+                          (t.flags & tapid::graph::kListRootFlag) ? "root " : "",
+                          (t.flags & tapid::graph::kListTerminalFlag) ? "term " : "",
+                          (t.flags & tapid::graph::kListColsFromInput) ? "cols-from-input" : "");
+            std::printf("    %-6u %-5u %-5u %-5u %-5u  %4u x %-4u %4u x %-4u %-6u  "
+                        "%u/%u/%u %s\n",
+                        (uint32_t)t.tmpl_id, (uint32_t)t.stage_idx,
+                        (uint32_t)t.row_group, (uint32_t)t.col_group,
+                        (uint32_t)t.n_deps,
+                        (uint32_t)t.plan.tile_rows, (uint32_t)t.plan.tile_cols,
+                        (uint32_t)t.plan.completion_rows,
+                        (uint32_t)t.plan.completion_cols,
+                        expected,
+                        (uint32_t)t.input_slot, (uint32_t)t.output_slot,
+                        (uint32_t)t.residual_slot, flags);
+            if (t.n_succ != 0u) {
+                std::printf("           succ:");
+                for (uint32_t e = 0; e < t.n_succ; e++) {
+                    std::printf(" %u", (uint32_t)g.succ_pool[t.succ_off + e]);
+                }
+                std::printf("\n");
+            }
+        }
+    }
+
+    // The one property that turns a topology into a hang: after zero-job lists
+    // retire at init and propagate, every list that still owes work must become
+    // reachable. Replay InitBatch's cascade exactly — a jobless list retires
+    // whatever its deps say, because it will never run a job for anyone to wait
+    // on — and then discharge the live lists in topological order.
+    std::vector<uint32_t> deps(g.lists.size());
+    std::vector<uint32_t> expected(g.lists.size());
+    for (size_t i = 0; i < g.lists.size(); i++) {
+        deps[i] = g.lists[i].n_deps;
+        expected[i] = tapid::graph::ListJobsExpected(
+            g.lists[i], rows, (uint32_t)TOKEN_COL_CAP);
+    }
+    std::vector<uint8_t> retired(g.lists.size(), 0u);
+    auto discharge = [&](size_t i) {
+        retired[i] = 1u;
+        const tapid::graph::ListTemplate& t = g.lists[i];
+        for (uint32_t e = 0; e < t.n_succ; e++) {
+            const uint32_t sidx = g.succ_pool[t.succ_off + e];
+            if (sidx < deps.size() && deps[sidx] != 0u) deps[sidx]--;
+        }
+    };
+    // InitBatch: one ascending pass, because a successor index always exceeds
+    // its source.
+    uint32_t n_zero = 0u;
+    for (size_t i = 0; i < g.lists.size(); i++) {
+        if (expected[i] != 0u) continue;
+        discharge(i);
+        n_zero++;
+    }
+    // Execution: a live list runs once its deps reach zero.
+    uint32_t n_run = 0u;
+    bool progress = true;
+    while (progress) {
+        progress = false;
+        for (size_t i = 0; i < g.lists.size(); i++) {
+            if (retired[i] || deps[i] != 0u) continue;
+            discharge(i);
+            n_run++;
+            progress = true;
+        }
+    }
+    uint32_t blocked = 0u;
+    for (size_t i = 0; i < g.lists.size(); i++) {
+        if (retired[i]) continue;
+        std::printf("  ** list %zu (stage %u row %u) owes %u job(s) and still "
+                    "has %u undischarged dep(s) — DEADLOCK\n",
+                    i, (uint32_t)g.lists[i].stage_idx,
+                    (uint32_t)g.lists[i].row_group, expected[i], deps[i]);
+        blocked++;
+    }
+    std::printf("  at %u rows: %u jobless list(s) retired at init, %u list(s) "
+                "run, %s\n", rows, n_zero, n_run,
+                blocked == 0u ? "every list reachable"
+                              : "UNREACHABLE LISTS ABOVE");
+}
+
 static bool RunCase(HostScheduler& s, const SopCase& c, int gpu0, uint64_t req_id)
 {
     if (c.setup && !c.setup(gpu0)) {
@@ -643,6 +778,7 @@ int main(int argc, char** argv)
 {
     std::vector<std::string> selected;
     std::string profile_bin_path;
+    bool dump_graph = false;
     int gpu_ids[MAX_DEVICES];
     int gi = 0;
 
@@ -658,12 +794,26 @@ int main(int argc, char** argv)
             profile_bin_path = argv[++a];
             continue;
         }
+        if (arg == "--dump-graph") { dump_graph = true; continue; }
         // A bare integer is a GPU id; anything else is a case selector.
         if (!arg.empty() && arg.find_first_not_of("0123456789") == std::string::npos) {
             if (gi < (int)MAX_DEVICES) gpu_ids[gi++] = std::atoi(arg.c_str());
         } else {
             selected.push_back(arg);
         }
+    }
+
+    // Host-only: no scheduler, no devices, no weights.
+    if (dump_graph) {
+        for (const SopCase& c : AllCases()) {
+            if (!selected.empty()) {
+                bool want = false;
+                for (const std::string& sel : selected) if (sel == c.name) want = true;
+                if (!want) continue;
+            }
+            DumpCaseGraph(c, c.rows);
+        }
+        return 0;
     }
 
     // Preserve the historical no-argument four-GPU gate. Explicit ids remain

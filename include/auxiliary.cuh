@@ -273,7 +273,8 @@ enum DaemonReturnCode {
     D_FAILED_TO_ENQUEUE_JOB,
     D_FAILED_TO_GET_SCOREBOARD,
     D_SOP_NOT_AVAILABLE,        // Step 3: program node_kind has no registered SOP (error, not fallback)
-    D_SOP_UNSUPPORTED           // Step 3: SOP declares capability reserved beyond the 5a slice
+    D_SOP_UNSUPPORTED,          // Step 3: SOP declares capability reserved beyond the 5a slice
+    D_GRAPH_SHADOW_MISMATCH     // S1: shadow graph instance disagrees with the legacy job count
 };
 
 struct DaemonStatus {
@@ -282,24 +283,9 @@ struct DaemonStatus {
     cuda::atomic<uint64_t, cuda::thread_scope_device> heartbeat{0};
 };
 
-enum ScoreBoardWatcherFlags {
-    SB_NOT_INITIATED,
-    SB_INITIATED,
-    SB_WORKING,
-    SB_IDLE
-};
-
-struct ScoreBoardWatcherStatus {
-    cuda::atomic<ScoreBoardWatcherFlags, cuda::thread_scope_device> status{SB_NOT_INITIATED};
-    cuda::atomic<uint64_t, cuda::thread_scope_device> heartbeat{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> scoreboard_id{0};
-
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> in_use{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> active_workers_sum{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> check_result{0};
-};
+// S6: ScoreBoardWatcherStatus is gone with the daemon. The device-local
+// watchdog's 64-byte DeviceHealth record (graph_instance.cuh) is what the host
+// polls for completion and stall state now.
 
 __device__ __host__ const char* BufferStatusToString(BufferStatus status);
 
@@ -311,7 +297,6 @@ const char* DaemonStatusFlagsToString(DaemonStatusFlags status);
 
 const char* DaemonReturnCodeToString(DaemonReturnCode code);
 
-const char* ScoreBoardWatcherStatusFlagsToString(ScoreBoardWatcherFlags status);
 
 __device__ ThreadLayout LinearThreadLayout();
 

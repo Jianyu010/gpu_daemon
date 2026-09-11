@@ -5,7 +5,7 @@
 //   declared block-sets, fat-demand rejection, hook-id selection, descriptor ABI).
 // Gate B (device): SopFor availability/unavailable sentinel, SOP contents on-device,
 //   hook selection, WorkerDescFor/WorkerBodyFor for the drop-in StageTag op.
-// Gate B unit (device, pre-launch): ClaimScratchFromReserved / ReleaseScratchToSpare
+// Gate B unit (device, pre-launch): BuildGraphSlabTable / ReleaseScratchToSpare
 //   all-or-nothing + rollback over the real pool/ledger (behavioral §6 proof the
 //   Gate C value oracle cannot give).
 // Gate C (device, real daemons): TestA→TestB(RowStripe)→kind5(FullBarrier)→TestA
@@ -43,11 +43,12 @@
 #include "buffer_types.cuh"
 #include "pipeline_validate.cuh"
 #include "sop_registry.cuh"     // harness-side probes (the developer TU never includes this)
-#include "scheduler_daemons.cuh"  // harness-side: ClaimScratchFromReserved unit (Gate B)
+#include "scheduler_daemons.cuh"  // harness-side: colour-bind unit (Gate B)
 #include "device_config.cuh"
 #include "tapid/pipeline.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
+#include "graph_builder.cuh"
 #ifdef TAPID_TEST_PIPELINE_TRACE
 #include "host_scheduler.cuh"
 #endif
@@ -122,20 +123,20 @@ static void gate_h() {
            tapid::HostSopFor(64u) == nullptr);
 
     // H2: declared block-set demand + stub fallback.
-    report("H2 SopWorkDemand: TestB(2-stage,1 scratch)=3; unregistered fallback=2/1",
+    report("H2 SopWorkDemand: TestB(2-stage => 1 derived scratch)=3; unregistered fallback=2/1",
            SopWorkDemand(BlockClass::TestB, 0u) == 3u &&
            SopWorkDemand(BlockClass::TestA, 0u) == 2u &&
            SopWorkDemand(BlockClass::Legacy, 0u) == 2u &&
            SopWorkDemand(BlockClass::Legacy, STEP_FLAG_TERMINAL_META) == 1u);
 
-    // H3: reserve_peak now derives from declared demand (suffix-max over the program).
+    // H3: reserve_peak derives from the per-step block-set (suffix-max over the program).
     {
         ProgramUnroll u;
         bool ok = ValidateAndUnrollProgram(make_program_step3(), u) == HostCommandResult::Ok;
         ok = ok && u.n_steps == 4u &&
              u.reserve_peak[0] == 3u && u.reserve_peak[1] == 3u &&
              u.reserve_peak[2] == 3u && u.reserve_peak[3] == 1u;
-        report("H3 reserve_peak from declared SOP block-sets (3,3,3,1)", ok);
+        report("H3 reserve_peak from per-step SOP block-sets (3,3,3,1)", ok);
     }
 
     // H4: entry demand above the work-pool floor is rejected AT LOAD.
@@ -146,12 +147,28 @@ static void gate_h() {
                    HostCommandResult::InvalidPayload);
     }
 
-    // H5: SOP-absent program stays LOADABLE (runtime SopFor is the availability
-    // authority — the Gate D contract).
+    // H5: the payload validator still says YES — a SOP-absent program is
+    // vocabulary-valid, and that layer only checks the vocabulary. What changed
+    // is that vocabulary validity is no longer sufficient for LOADABILITY: the
+    // graph is the acquisition authority, so set_program refuses a program it
+    // cannot template (H5b, and Gate D end to end).
     {
         ProgramUnroll u;
-        report("H5 vocabulary-valid SOP-absent program loads (runtime authority)",
+        report("H5 vocabulary-valid SOP-absent program passes payload validation",
                ValidateAndUnrollProgram(make_program_sop_absent(), u) == HostCommandResult::Ok);
+    }
+
+    // H5b: ...and the graph builder is where it fails, with the reason named.
+    {
+        ProgramUnroll u;
+        tapid::graph::GraphProgramHost g;
+        bool ok = ValidateAndUnrollProgram(make_program_sop_absent(), u) ==
+                  HostCommandResult::Ok;
+        ok = ok && tapid::graph::BuildGraphProgram(
+                       u, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &g,
+                       (uint32_t)MAX_DEVICES) ==
+                       tapid::graph::GraphBuildStatus::MissingSop;
+        report("H5b SOP-absent program has no graph (MissingSop)", ok);
     }
 
     // H6: movement topology and compute tiling are separate axes.
@@ -190,15 +207,25 @@ static void gate_h() {
         bad.n_pinned = 1u;                    // PINNED lease substrate landed (2026-07-07): accepted
         ok = ok && tapid::ValidateSopEnvelope(bad, "h8-pinned-accept", false);
 
+        // n_pingpong must AGREE with the chain the colouring will colour --
+        // in both directions. Too few:
         bad = *base;
-        bad.n_stages = 2u; bad.n_pingpong = 0u;   // multi-stage needs scratch
-        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-no-scratch", false);
+        bad.n_stages = 2u; bad.n_pingpong = 0u;
+        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-scratch-too-few", false);
+        // ...and too many, which used to be accepted and simply over-reserve.
+        bad = *base;
+        bad.n_pingpong = 2u;                      // base is single-stage
+        ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-scratch-too-many", false);
 
+        // Ledger cap, tripped by a source SET rather than by a scratch count:
+        // demand is derived now, so an oversized block-set has to come from a
+        // rule that actually widens it.
         bad = *base;
-        bad.n_pingpong = (uint8_t)(M_MAX);        // 2 + M_MAX > M_MAX ledger cap
+        bad.fetch = FetchRule::GatherByKeyWindow;
+        bad.combine_rule.expected_static = (uint16_t)M_MAX;
         ok = ok && !tapid::ValidateSopEnvelope(bad, "h8-over-mmax", false);
 
-        report("H8 registration envelope: accept + pinned-accept + 5 rejection rules (n_stages/HOST/scratch/M_MAX)", ok);
+        report("H8 registration envelope: accept + pinned-accept + 6 rejection rules (n_stages/HOST/scratch-both-ways/M_MAX)", ok);
     }
 
     // H9: a registered WorkerOP that declares weights cannot hide behind
@@ -257,14 +284,30 @@ __global__ void SopRegistryProbe(uint32_t* out) {
     out[10] = SopWorkDemand(BlockClass::TestB, 0u);                   // 3 (device half)
 }
 
-// Gate B unit — ClaimScratchFromReserved over the REAL pool/ledger structures
-// (d_config-configured, daemons NOT yet launched). Proves the §6 all-or-nothing
-// discipline behaviorally — the Gate C value oracle alone cannot distinguish
-// claimed scratch from the old global ring (a 2-stage chain through work_pool[0]
-// computes identical values); this unit can.
+// Gate B unit — the colouring's runtime half (BuildGraphSlabTable +
+// MarkGraphScratchRoles) over the REAL pool/ledger structures (d_config-
+// configured, daemons NOT yet launched). Proves the §6 all-or-nothing
+// discipline behaviorally — the Gate C value oracle alone cannot distinguish a
+// correctly bound colour table from the old global ring (a 2-stage chain
+// through work_pool[0] computes identical values); this unit can.
 __global__ void ScratchClaimUnit(uint32_t* out) {
     ScoreBoard* sb = d_config.sb[0];
     ReservedSet& rs = sb->reserved_set;
+
+    // A 2-stage chain's colouring: slot 0 = source, slot 1 = the interior
+    // buffer stage 0 writes and stage 1 reads, slot 2 = the sink.
+    GraphNodeSlots slots{};
+    slots.valid = true;
+    slots.n_slabs = 3u;
+    slots.n_stages = 2u;
+    slots.n_fanout = 0u;
+    for (uint32_t i = 0; i < MAX_PIPELINE_STAGES; i++) {
+        slots.in_slot[i] = 0xFFFFu;
+        slots.out_slot[i] = 0xFFFFu;
+        slots.res_slot[i] = 0xFFFFu;
+    }
+    slots.in_slot[0] = 0u; slots.out_slot[0] = 1u;
+    slots.in_slot[1] = 1u; slots.out_slot[1] = 2u;
 
     // Build a 3-slab ledger over the work pool: [0]=Source, [1]/[2]=idle Spares.
     for (int i = 0; i < 3; i++) {
@@ -282,28 +325,35 @@ __global__ void ScratchClaimUnit(uint32_t* out) {
     rs.role[1] = (uint8_t)ReservedRole::Spare;
     rs.role[2] = (uint8_t)ReservedRole::Spare;
 
-    float* mats[M_MAX] = {};
+    DataBlock* table[M_MAX] = {};
     DataBlock* src = d_config.work_pool[0];
+    DataBlock* sink = d_config.work_pool[2];
 
-    // (1) success: exactly the idle spares become Scratch, in ledger order.
-    bool ok1 = ClaimScratchFromReserved(sb, src, nullptr, 2u, mats);
+    // (1) success: source and sink are pinned to their colours, and the one
+    //     interior colour takes the remaining idle Spare — in ledger order, by
+    //     construction rather than by search.
+    bool ok1 = BuildGraphSlabTable(sb, slots, src, sink, table);
     out[0] = ok1 ? 1u : 0u;
-    out[1] = (mats[0] == d_config.work_pool[1]->matrix &&
-              mats[1] == d_config.work_pool[2]->matrix) ? 1u : 0u;
+    out[1] = (table[0] == src && table[1] == d_config.work_pool[1] &&
+              table[2] == sink) ? 1u : 0u;
+
+    // (2) roles: only the interior colour becomes Scratch — never the source,
+    //     never the sink — and ReleaseScratchToSpare returns it at the boundary.
+    MarkGraphScratchRoles(sb, slots, table, src, sink);
     out[2] = ((ReservedRole)rs.role[1] == ReservedRole::Scratch && rs.active[1] == 1u &&
-              (ReservedRole)rs.role[2] == ReservedRole::Scratch && rs.active[2] == 1u) ? 1u : 0u;
-
-    // (2) completion half: Scratch returns to idle Spare (SBW park behavior).
+              (ReservedRole)rs.role[0] == ReservedRole::Source &&
+              (ReservedRole)rs.role[2] == ReservedRole::Spare) ? 1u : 0u;
     ReleaseScratchToSpare(sb);
-    out[3] = ((ReservedRole)rs.role[1] == ReservedRole::Spare && rs.active[1] == 0u &&
-              (ReservedRole)rs.role[2] == ReservedRole::Spare && rs.active[2] == 0u) ? 1u : 0u;
+    out[3] = ((ReservedRole)rs.role[1] == ReservedRole::Spare && rs.active[1] == 0u) ? 1u : 0u;
 
-    // (3) shortfall: one spare consumed as the Sink → a 2-scratch claim must FAIL
-    // and roll back every tentative Scratch mark (no partial claim survives).
-    rs.role[2] = (uint8_t)ReservedRole::Sink; rs.active[2] = 1u;
-    bool ok2 = ClaimScratchFromReserved(sb, src, d_config.work_pool[2], 2u, mats);
+    // (3) shortfall: the only eligible Spare is taken as the Sink, so the
+    //     interior colour cannot be bound. The call must FAIL having bound
+    //     nothing — no partial table survives for the caller to run on.
+    rs.role[1] = (uint8_t)ReservedRole::Sink; rs.active[1] = 1u;
+    for (uint32_t c = 0; c < (uint32_t)M_MAX; c++) table[c] = nullptr;
+    bool ok2 = BuildGraphSlabTable(sb, slots, src, sink, table);
     out[4] = ok2 ? 0u : 1u;
-    out[5] = ((ReservedRole)rs.role[1] == ReservedRole::Spare && rs.active[1] == 0u) ? 1u : 0u;
+    out[5] = (table[1] == nullptr) ? 1u : 0u;
 
     // Cleanup: leave the pool exactly as daemon launch expects it.
     for (int i = 0; i < 3; i++) {
@@ -399,10 +449,11 @@ static void gate_b_scratch_unit(int gpu0) {
     cudaMemcpy(h_out, d_out, sizeof(h_out), cudaMemcpyDeviceToHost);
     cudaFree(d_out);
 
-    report("B5 scratch claim: idle spares → Scratch (exact set, ledger order)",
-           e == cudaSuccess && h_out[0] == 1u && h_out[1] == 1u && h_out[2] == 1u);
-    report("B6 scratch release: Scratch → idle Spare (SBW completion half)", h_out[3] == 1u);
-    report("B7 scratch shortfall: all-or-nothing fail + full rollback (no partial claim)",
+    report("B5 colour bind: source/sink pinned, interior takes the idle Spare (ledger order)",
+           e == cudaSuccess && h_out[0] == 1u && h_out[1] == 1u);
+    report("B6 colour roles: only the interior becomes Scratch, and is released at the boundary",
+           h_out[2] == 1u && h_out[3] == 1u);
+    report("B7 colour shortfall: all-or-nothing fail, nothing bound (no partial table)",
            h_out[4] == 1u && h_out[5] == 1u);
 }
 
@@ -709,20 +760,38 @@ static void gate_r(HostScheduler& scheduler) {
            run_batch(scheduler, 0xE100u, 2.0f * TEST_INPUT_VALUE + 10.0f));
 }
 
-// Gate D — one daemon-stopping error case per PROCESS (Termination sets the stop
-// flag), so the two runtime failure modes are selected by invocation:
-//   default        → D1: node_kind with NO registered SOP (D_SOP_NOT_AVAILABLE)
+// Gate D — the two ways a program can be unrunnable, and the two DIFFERENT
+// layers that must refuse it. Selected by invocation because the second one
+// stops the daemons (Termination sets the stop flag), and that is one error
+// case per PROCESS:
+//   default        → D1: node_kind with NO registered SOP. Refused AT LOAD:
+//                        no graph can be built, so no list would ever be
+//                        published and no worker could ever acquire a job.
+//                        set_program rejects; the installed program is untouched.
 //   --unsupported  → D2: registered SOP declaring a still-reserved capability
-//                        (LocalScatter) — must be an explicit refusal
-//                        (D_SOP_UNSUPPORTED), never silent success (D3.4).
+//                        (LocalScatter). It TEMPLATES fine — capability is not a
+//                        topology question — so it loads, and the refusal is the
+//                        runtime's: explicit D_SOP_UNSUPPORTED, never silent
+//                        success (D3.4).
 // Run BOTH on the node:  ./build/sop_test 0 1 2  &&  ./build/sop_test 0 1 2 --unsupported
 static void gate_d(HostScheduler& scheduler, bool unsupported_mode) {
-    SetProgramPayload p = unsupported_mode ? make_program_reserved_entry()
-                                           : make_program_sop_absent();
-    HostCommandResult r = scheduler.set_program(p, std::chrono::milliseconds(10000));
-    report(unsupported_mode
-               ? "D0 reserved-capability program loads (declaration tags load; runtime refuses)"
-               : "D0 SOP-absent program loads (vocabulary-valid; runtime is the authority)",
+    if (!unsupported_mode) {
+        HostCommandResult r = scheduler.set_program(
+            make_program_sop_absent(), std::chrono::milliseconds(10000));
+        report("D0 SOP-absent program is REJECTED at load (no graph, no schedule)",
+               r == HostCommandResult::InvalidPayload);
+        // The rejection is free: it happens before the quiesce, so the program
+        // Gate R installed is still the live one and still runs. This is the
+        // half a rejection can get wrong — refusing the new program but
+        // damaging the old one.
+        report("D1 rejected install leaves the previous program running",
+               run_batch(scheduler, 0xD100u, 2.0f * TEST_INPUT_VALUE + 10.0f));
+        return;
+    }
+
+    HostCommandResult r = scheduler.set_program(
+        make_program_reserved_entry(), std::chrono::milliseconds(10000));
+    report("D0 reserved-capability program loads (it templates; runtime refuses)",
            r == HostCommandResult::Ok);
     if (r != HostCommandResult::Ok) return;
 
@@ -733,9 +802,7 @@ static void gate_d(HostScheduler& scheduler, bool unsupported_mode) {
     TensorResult out = scheduler.FetchResult(0xD100u, std::chrono::milliseconds(30000));
     // No sink published, no legacy fallback, no silent success ⇒ no result ever
     // lands. Expect the daemon's explicit error line in stdout above.
-    report(unsupported_mode
-               ? "D2 reserved-capability SOP: explicit D_SOP_UNSUPPORTED refusal, no result"
-               : "D1 unavailable SOP: no result published, no Legacy fallback",
+    report("D2 reserved-capability SOP: explicit D_SOP_UNSUPPORTED refusal, no result",
            out.empty());
 }
 #endif  // TAPID_TEST_PIPELINE_TRACE

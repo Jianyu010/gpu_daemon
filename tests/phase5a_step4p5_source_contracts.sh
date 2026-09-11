@@ -53,6 +53,27 @@ check "T1.2 has exact local dispatch-combine oracle"  grep -q 'expect_local_disp
 check "movement T2.0 probes P2P matrix"               grep -q 'cudaDeviceCanAccessPeer' "$movement_tu"
 check "movement T2.0 selects transport branch"        grep -q 'transport_branch' "$movement_tu"
 
+# S5b retained-combine representation: one immutable stage-0 topology is
+# reused for consume and emit; stage[1] is alternate directive storage, not a
+# second graph stage.  JobIssuer may fall back on slab colouring, never on graph
+# scheduling, for this phase split.
+check "EmitPerSequence uses one topology + alternate emit directive" awk '
+    /SOP RecombinePerSeq\(\)/ { in_fn=1 }
+    in_fn && /SOP s = Single/ { single=1 }
+    in_fn && /s\.n_stages[[:space:]]*=/ { bad=1 }
+    in_fn && /s\.stage\[1\][[:space:]]*=[[:space:]]*s\.stage\[0\]/ { copy=1 }
+    in_fn && /s\.stage\[1\]\.func/ { emit_func=1 }
+    in_fn && /return s;/ { in_fn=0 }
+    END { exit !(single && copy && emit_func && !bad) }
+' "$sdk_tu"
+check "EmitPerSequence keeps graph schedule, disables only colouring" awk '
+    /sop->combine_rule\.emit == EmitRule::EmitPerSequence/ { in_phase=1; left=12 }
+    in_phase && /graph_sched_ok[[:space:]]*=[[:space:]]*false/ { bad=1 }
+    in_phase && /graph_colour_ok[[:space:]]*=[[:space:]]*false/ { colour=1 }
+    in_phase && --left == 0 { in_phase=0 }
+    END { exit !(colour && !bad) }
+' src/scheduler_daemons.cu
+
 # Build wiring.
 check "Makefile has wheel-e2e-test target"            grep -q '^wheel-e2e-test:' Makefile
 check "Makefile has movement-e2e-test target"         grep -q '^movement-e2e-test:' Makefile

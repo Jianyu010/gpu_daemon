@@ -1,9 +1,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <cuda_runtime.h>
 
 #include "host_scheduler.cuh"
+#include "graph_builder.cuh"   // load-time graph templates published with SetProgram
 #include "tapid/registry.cuh"   // Step 3: per-device registry upload at Initialize
 #include "tapid/weights.cuh"
 
@@ -17,6 +19,51 @@ bool SyntheticExpertsRequested(bool arg_value)
     const char* env = std::getenv("TAPID_SYNTHETIC_EXPERTS");
     if (env == nullptr || env[0] == '\0') return arg_value;
     return std::strcmp(env, "0") != 0;
+}
+
+// The pre-set_program PipelineDescriptor is still a runnable compatibility
+// surface (pipeline gate B6).  S5 workers are graph-authoritative, so publish a
+// one-node graph for that startup descriptor instead of depending on the legacy
+// queues.  A later set_program transaction replaces this header atomically.
+bool BuildPipelineGraph(
+    const StageDirective* stages, uint32_t n_stages, uint32_t n_devices,
+    tapid::graph::GraphProgramHost* out)
+{
+    if (out == nullptr || stages == nullptr || n_stages == 0u ||
+        n_stages > MAX_PIPELINE_STAGES) {
+        return false;
+    }
+    SOP sop{};
+    sop.n_stages = n_stages;
+    for (uint32_t i = 0u; i < n_stages; ++i) {
+        sop.stage[i] = stages[i];
+    }
+    Step step{};
+    step.flags = STEP_FLAG_TERMINAL;
+    tapid::graph::NodeGraphStorage node{};
+    if (tapid::graph::BuildNodeGraph(
+            step, sop, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
+            &node, /*cols_static=*/false) !=
+            tapid::graph::GraphBuildStatus::Ok ||
+        tapid::graph::AssignStaticSlabs(sop, &node, n_devices) !=
+            tapid::graph::SlabColorStatus::Ok) {
+        return false;
+    }
+
+    tapid::graph::GraphProgramHost candidate;
+    candidate.entry_pc = 0u;
+    candidate.nodes.push_back(node.node);
+    for (uint32_t i = 0u; i < node.node.list_count; ++i) {
+        tapid::graph::ListTemplate list = node.lists[i];
+        list.tmpl_id = (uint16_t)i;
+        candidate.lists.push_back(list);
+    }
+    for (uint32_t i = 0u; i < node.node.succ_count; ++i) {
+        candidate.succ_pool.push_back(node.succ_pool[i]);
+    }
+    if (!tapid::graph::GraphFitsDeviceEnvelope(candidate)) return false;
+    *out = std::move(candidate);
+    return true;
 }
 
 }  // namespace
@@ -82,6 +129,30 @@ bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synt
             active_device_count_ = 0u;
             return false;
         }
+    }
+
+    tapid::graph::GraphProgramHost startup_graph;
+    const PipelineDescriptor* startup_pipeline = agents_[0]->GetHostPipeline();
+    if (BuildPipelineGraph(
+            startup_pipeline->stages, startup_pipeline->n_stages,
+            active_device_count_, &startup_graph)) {
+        for (uint32_t i = 0; i < active_device_count_; ++i) {
+            std::string graph_error;
+            if (!agents_[i]->UploadGraphProgram(startup_graph, graph_error)) {
+                fprintf(stderr,
+                        "[Scheduler] failed to upload startup graph on logical device %u: %s\n",
+                        i, graph_error.c_str());
+                for (uint32_t k = 0; k < active_device_count_; k++) agents_[k].reset();
+                active_device_count_ = 0u;
+                return false;
+            }
+        }
+    } else {
+        // SDK-pure test/deployment binaries may intentionally omit the default
+        // MatrixSum descriptor and install a pc-program before admitting work.
+        // Leave the graph header empty in that case; the installed program
+        // publishes its own graph before admission resumes.
+        printf("[Scheduler] startup pipeline has no graph; awaiting set_program\n");
     }
     EnablePeerAccess();
     // Router map first: BindExpertPoolUnquiesced rewrites a device's column, and
@@ -244,13 +315,14 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.sb_size               = N_SCORE_BOARD;
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
         cfg.program               = agents_[i]->GetDeviceProgram();   // Step 2 HBM pc-program
+        cfg.graph                 = agents_[i]->GetDeviceGraph();     // graph templates for that program
+        cfg.health                = agents_[i]->GetDeviceHealth();
+        cfg.health_tracker        = agents_[i]->GetDeviceHealthTracker();
+        cfg.node_rt               = agents_[i]->GetDeviceNodeRuntime();
         cfg.hcq                   = agents_[i]->GetDeviceHCQ();
         cfg.batch_ctx             = agents_[i]->GetDeviceBatchContext();
         cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
-        cfg.jq                    = agents_[i]->GetDeviceJQ();
-        cfg.pq                    = agents_[i]->GetDevicePQ();
         cfg.ds                    = agents_[i]->GetDeviceDS();
-        cfg.sbws                  = agents_[i]->GetDeviceSBWS();
         cfg.wsb                   = agents_[i]->GetDeviceWSB();
         cfg.stop_flag             = agents_[i]->GetDeviceStopFlag();
         // Phase 5a Step 1 data substrate (replaces ti/to/ibuf).
@@ -573,7 +645,20 @@ HostCommandResult HostScheduler::set_pipeline(
     const std::vector<StageDirective>& stages,
     std::chrono::milliseconds timeout)
 {
-    if (stages.size() > MAX_PIPELINE_STAGES) {
+    if (stages.empty() || stages.size() > MAX_PIPELINE_STAGES) {
+        return HostCommandResult::InvalidPayload;
+    }
+
+    bool pipeline_authoritative = true;
+    for (uint32_t i = 0u; i < active_device_count_; ++i) {
+        const PipelineProgram* program = agents_[i]->GetHostProgram();
+        pipeline_authoritative &= program == nullptr || program->n_steps == 0u;
+    }
+    tapid::graph::GraphProgramHost pipeline_graph;
+    if (pipeline_authoritative &&
+        !BuildPipelineGraph(
+            stages.data(), (uint32_t)stages.size(), active_device_count_,
+            &pipeline_graph)) {
         return HostCommandResult::InvalidPayload;
     }
 
@@ -588,6 +673,19 @@ HostCommandResult HostScheduler::set_pipeline(
     if (!WaitAcceptedInputDrained(deadline)) {
         UnblockInputAdmission();
         return HostCommandResult::Timeout;
+    }
+
+    if (pipeline_authoritative) {
+        for (uint32_t i = 0u; i < active_device_count_; ++i) {
+            std::string graph_error;
+            if (!agents_[i]->UploadGraphProgram(pipeline_graph, graph_error)) {
+                fprintf(stderr,
+                        "[Scheduler] set_pipeline graph upload failed on device %u: %s\n",
+                        i, graph_error.c_str());
+                UnblockInputAdmission();
+                return HostCommandResult::InvalidPayload;
+            }
+        }
     }
 
     HostCommandResult final_result = HostCommandResult::Ok;
@@ -620,12 +718,83 @@ HostCommandResult HostScheduler::set_program(
     HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll);
     if (vr != HostCommandResult::Ok) return vr;
 
+    // (0b) ...and reject one that cannot be TEMPLATED, for the same reason and
+    //      in the same place. The graph is the acquisition authority since S5:
+    //      a program with no graph publishes no list, so no worker can ever
+    //      acquire a job for it. Accepting such a program used to be right —
+    //      the queues ran it and the graph was only a shadow — and would now
+    //      install a program that silently never runs. Vocabulary validity is
+    //      no longer sufficient for loadability; schedulability is the contract.
+    //
+    //      Built at the carrier envelope (N_ROWS_BUFFER rows, TOKEN_COL_CAP
+    //      entry width), not at a batch shape: row groups beyond the actual
+    //      batch get zero jobs at InitBatch time (design §5), and every stage's
+    //      real column width comes from its own dimension rule, so the entry
+    //      width only has to be an upper bound.
+    //
+    //      Before the quiesce, so a rejected program costs nothing: no
+    //      admission block, no drain, no device touched, previous program live.
+    tapid::graph::GraphProgramHost graph_host;
+    const tapid::graph::GraphBuildStatus gs = tapid::graph::BuildGraphProgram(
+        unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &graph_host,
+        active_device_count_);
+    if (gs != tapid::graph::GraphBuildStatus::Ok) {
+        fprintf(stderr,
+                "[Host] set_program: program cannot be templated (graph build "
+                "status %u) — rejected; the installed program is untouched\n",
+                (uint32_t)gs);
+        return HostCommandResult::InvalidPayload;
+    }
+    if (!tapid::graph::GraphFitsDeviceEnvelope(graph_host)) {
+        fprintf(stderr,
+                "[Host] set_program: graph exceeds the device template envelope "
+                "(%zu nodes, %zu lists, %zu edges) — rejected\n",
+                graph_host.nodes.size(), graph_host.lists.size(),
+                graph_host.succ_pool.size());
+        return HostCommandResult::InvalidPayload;
+    }
+
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     // (1) Quiesce: stop admission + drain old-program work (reuse the existing helpers).
     BlockInputAdmission();
     if (!WaitAcceptedInputDrained(deadline)) {
         UnblockInputAdmission();
         return HostCommandResult::Timeout;
+    }
+
+    // (1b) Publish the templates built in (0b) BEFORE the device publishes the
+    //      new program version. Admission is blocked and old work is drained
+    //      here, so no reader is live.
+    //
+    //      Two phases across devices, because the graph is now mandatory: stage
+    //      the arenas everywhere first, and only commit the headers once every
+    //      device has staged. A one-phase loop that failed on device 3 would
+    //      leave devices 0-2 pointing at a graph for a program that never
+    //      installs — a mismatch no device could detect. Staging touches only
+    //      the arena the device is NOT reading, so abandoning it is free.
+    for (int i = 0; i < (int)active_device_count_; i++) {
+        std::string graph_error;
+        if (!agents_[i]->StageGraphProgram(graph_host, graph_error)) {
+            fprintf(stderr,
+                    "[Host] set_program: graph staging failed on device %d: %s "
+                    "— rejected; every device keeps its previous graph\n",
+                    i, graph_error.c_str());
+            UnblockInputAdmission();
+            return HostCommandResult::InvalidPayload;
+        }
+    }
+    for (int i = 0; i < (int)active_device_count_; i++) {
+        std::string graph_error;
+        if (!agents_[i]->CommitGraphProgram(graph_error)) {
+            // A 40-byte copy onto a device that just accepted its arenas. If
+            // this fails the card is in trouble; say so and stop rather than
+            // installing a program half the fleet cannot schedule.
+            fprintf(stderr,
+                    "[Host] set_program: graph publish failed on device %d: %s\n",
+                    i, graph_error.c_str());
+            UnblockInputAdmission();
+            return HostCommandResult::Timeout;
+        }
     }
 
     // (2) Install on every device, collect acks.

@@ -23,6 +23,7 @@
 // ====================================================================
 
 #include "config.cuh"
+#include "models/qwen27b_capacity.cuh"
 #include "buffer_types.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
@@ -65,6 +66,11 @@ inline constexpr uint32_t kFullAttnInterval = 4;   // 3 linear then 1 full
 __host__ __device__ inline bool IsFullAttentionLayer(uint32_t layer_idx) {
     return ((layer_idx + 1u) % kFullAttnInterval) == 0u;
 }
+
+// Graph-orchestration capacity envelope lives in qwen27b_capacity.cuh so the
+// per-ScoreBoard graph instance can size its arrays without a cycle back
+// through buffer_types.cuh. Re-exported here: every existing consumer keeps
+// seeing qwen27b::kMaxListsPerNode from this header.
 
 // ---------------------------------------------------------------------
 // 2. Carrier sizing preconditions
@@ -173,7 +179,8 @@ static_assert((uint16_t)node::Embed > 32u,
 //                   weight_layout, weight_extent }.
 //
 // produces_dep — the synchronization the NEXT stage must observe before it may
-//   start, read by IsWaitingJobReady(). Pick the WEAKEST legal value:
+//   start. It is a LOAD-TIME input now: the graph builder turns it into the
+//   edges between one stage's lists and the next's. Pick the WEAKEST legal value:
 //     TileLocal   next stage's tile waits only for MY same tile   (elementwise)
 //     RowStripe   next stage waits for ALL COLUMNS of its row     (row reductions, GEMM)
 //     CrossStripe row AND column

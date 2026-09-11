@@ -26,6 +26,7 @@
 namespace tapid {
 
 struct KernelDescriptor;
+struct TileStrategy;
 
 enum class Plane : uint8_t {
     Sop = 0,
@@ -70,6 +71,15 @@ RegistrationList& RegistryList();
 // declared block-sets without any device round-trip. Returns nullptr when
 // the id is out of cap or unregistered in this binary.
 const SOP* HostSopFor(uint16_t node_kind);
+
+// Host mirror used by the load-time graph builder. A duplicate or out-of-range
+// registration is unavailable here and is reported precisely by InitRegistries.
+const TileStrategy* HostTileStrategyFor(DirectiveType directive);
+
+// Host mirror of registered WorkerOP arity/dimension descriptors. Graph
+// construction uses n_inputs to retain residual sources through their final
+// consumer without resolving any device function pointer.
+const KernelDescriptor* HostWorkerDescriptorFor(FuncType func);
 
 struct Registrar {
     Registrar(Plane plane, uint16_t id, const void* payload, size_t payload_bytes,

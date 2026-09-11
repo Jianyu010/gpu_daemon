@@ -14,7 +14,7 @@
 //           [Gate B/C: exercises WaitList/PromotionQueue + claimed-scratch path]
 //   StageTag WorkerOP — TileCtx body via REGISTER_WORKER_OP, dispatched through
 //           the Tier-2 fallback table (drop-in op, no core edit)  [Gate C]
-//   FatDemand (BlockClass 3) — 2-stage, n_pingpong=2 → declared demand 4 >
+//   FatDemand (BlockClass 3) — 3-stage, so 2 interior buffers → demand 4 >
 //           N_WORK_SLABS: loads must reject at the entry budget floor  [Gate D]
 //   Reserved (BlockClass 4) — GatherByKeyWindow + LocalScatter (MIXED gather/scatter)
 //           remains a declaration-tag-only capability; registration accepts it, RUNTIME must hit
@@ -78,14 +78,14 @@ namespace {
 
 constexpr uint16_t TEST_WIDE_TILE_STRATEGY = 201u;
 
-__device__ bool TestWidePlan(const tapid::TileStrategyInput& input,
+__host__ __device__ bool TestWidePlan(const tapid::TileStrategyInput& input,
                              tapid::StageTilePlan& out)
 {
     out = tapid::PlanRect2D(input.rows, input.cols, 64u, 256u);
     return out.job_count != 0u;
 }
 
-__device__ bool TestWideDecode(const tapid::TileStrategyInput& input,
+__host__ __device__ bool TestWideDecode(const tapid::TileStrategyInput& input,
                                const tapid::StageTilePlan& plan,
                                uint32_t tile_idx, tapid::DecodedTile& out)
 {
@@ -142,10 +142,20 @@ SOP MakeSopB()
     return s;
 }
 
+// Demand is DERIVED from the stage chain now, so over-demanding means being a
+// longer chain, not declaring a bigger number: three stages need two interior
+// buffers, so 1 source + 1 sink + 2 scratch = 4 > N_WORK_SLABS(3) and the load
+// must reject. Declaring n_pingpong = 2 on a 2-stage SOP no longer says
+// anything -- it is now a registration error, because it contradicts the chain.
 SOP MakeFatDemandSop()
 {
     SOP s = MakeSopB();
-    s.n_pingpong = 2u;    // declared demand 1+1+2 = 4 > N_WORK_SLABS(3): load must reject
+    s.n_stages   = 3u;
+    s.n_pingpong = 2u;
+    s.stage[1].dep       = StageDependency::RowStripe;
+    s.stage[2].func      = FuncType::StageTag;
+    s.stage[2].directive = DirectiveType::Standard2D;
+    s.stage[2].dep       = StageDependency::TileLocal;
     return s;
 }
 

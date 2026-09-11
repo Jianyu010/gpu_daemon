@@ -14,6 +14,7 @@
 #include "auxiliary.cuh"
 #include "coordinate_daemons.cuh"
 #include "device_agent.cuh"
+#include "graph_builder.cuh"
 #include "kernels/expert_ffn.cuh"
 #include "tapid/coordination.cuh"
 #include "tapid/weights.cuh"
@@ -27,7 +28,7 @@ __constant__ DeviceConfig d_config;
 // Matches the omni_entry if-chain: roles 0-7 = daemons, role 8+ = workers.
 // Local to this file — not a global config parameter.
 // Issue #122 RFC §4: added role 7 = JobPromoter (split promotion out of SBW).
-static constexpr size_t N_DAEMON_BLOCKS = 8;
+static constexpr size_t N_DAEMON_BLOCKS = 6;
 
 #define CUDA_CHECK(call) \
     do { \
@@ -88,25 +89,8 @@ DeviceAgent::~DeviceAgent()
         cudaSetDevice(gpu_);
     }
 
-    {
-        JobQueue* h_jq_ptrs[N_WORKERS_PER_DEVICE];
-        CUDA_CHECK(cudaMemcpy(h_jq_ptrs, d_jq_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyDeviceToHost));
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            CUDA_CHECK(cudaFree(h_jq_ptrs[i]));
-        }
-        CUDA_CHECK(cudaFree(d_jq_));
-    }
-    {
-        PromotionQueue* h_pq_ptrs[N_WORKERS_PER_DEVICE];
-        CUDA_CHECK(cudaMemcpy(h_pq_ptrs, d_pq_, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*), cudaMemcpyDeviceToHost));
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            CUDA_CHECK(cudaFree(h_pq_ptrs[i]));
-        }
-        CUDA_CHECK(cudaFree(d_pq_));
-    }
     CUDA_CHECK(cudaFree(d_ds_));
     CUDA_CHECK(cudaFree(d_wsb_));
-    CUDA_CHECK(cudaFree(d_sbws_));
 
     // Free the weight pool ONLY if we own it. A pool bound in from vLLM or a
     // user PyTorch script belongs to that client and outlives this agent.
@@ -173,6 +157,15 @@ DeviceAgent::~DeviceAgent()
 #endif
     if (d_program_) cudaFree(d_program_);          // Step 2 HBM program
     if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
+    if (d_graph_) cudaFree(d_graph_);              // graph template header
+    if (d_node_rt_) cudaFree(d_node_rt_);
+    if (d_health_) cudaFree(d_health_);
+    if (d_health_tracker_) cudaFree(d_health_tracker_);
+    for (int slot = 0; slot < 2; slot++) {
+        if (d_graph_nodes_[slot]) cudaFree(d_graph_nodes_[slot]);
+        if (d_graph_lists_[slot]) cudaFree(d_graph_lists_[slot]);
+        if (d_graph_succ_[slot])  cudaFree(d_graph_succ_[slot]);
+    }
     printf("[Host] data substrate arenas/pools freed\n");
     cudaFree(d_tib_);
     cudaFree(d_tob_);
@@ -242,7 +235,6 @@ bool DeviceAgent::Initialize()
 void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
 {
     // daemon_kernel<<<2, 128, 0, ds>>>(
-    //     d_jq_,
     //     d_sb_, N_TOKEN_BUFFER,
     //     d_tib_, N_TOKEN_BUFFER,
     //     d_tob_, N_TOKEN_BUFFER,
@@ -252,16 +244,19 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
 
     // dim3 worker_block(16, 16);
     // worker_kernel<<<N_WORKERS_PER_DEVICE, worker_block, 0, ws>>>(
-    //     d_jq_, d_wsb_, d_expMapLocal_, d_stopFlag_
+    //     d_wsb_, d_expMapLocal_, d_stopFlag_
     // );
 
     dim3 worker_block(WORKER_BLOCK_X, WORKER_BLOCK_Y);
-    // Block layout: 0=JobIssuer,    1=ScoreBoardWatcher,
-    //               2=CoordRequester, 3=CoordRequestTracker,
-    //               4=CoordProvider,  5=CoordGrantTracker,
-    //               6=HostCommandDecoder,
-    //               7=JobPromoter,                (= N_DAEMON_BLOCKS - 1 = 7)
-    //               8..8+N_WORKERS_PER_DEVICE-1 = Workers
+    // Block layout: 0=JobIssuer,
+    //               1=CoordRequester, 2=CoordRequestTracker,
+    //               3=CoordProvider,  4=CoordGrantTracker,
+    //               5=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1 = 5)
+    //               6..6+N_WORKERS_PER_DEVICE-1 = Workers
+    // S5c removed the JobPromoter (workers take work off the graph's ready
+    // frontier) and S6 the ScoreBoardWatcher (the completing worker CTA owns
+    // the ordered cleanup). What is left is one issuer, the four coordination
+    // daemons, and the host command decoder.
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
     // The two-stage B pipeline currently sets the WorkerOP-wide maximum at
     // 40 KiB. Explicitly opt in to that exact dynamic amount; do not reserve
@@ -446,14 +441,10 @@ void DeviceAgent::CheckCoordRequestStatus()
             g.requester_device_id, g.cr_slot_idx, g.swap_slot_idx);
     }
 
-    // Copy ScoreBoardWatcher status from device
-    ScoreBoardWatcherStatus h_sbws{};
-    CUDA_CHECK(cudaMemcpy(&h_sbws, d_sbws_, sizeof(ScoreBoardWatcherStatus), cudaMemcpyDeviceToHost));
-    printf("[SBW  gpu%d] finished=%u expected=%u in_use=%u heartbeat=%lu\n", gpu_,
-        h_sbws.n_jobs_finished.load(cuda::memory_order_relaxed),
-        h_sbws.n_jobs_expected.load(cuda::memory_order_relaxed),
-        h_sbws.in_use.load(cuda::memory_order_relaxed),
-        h_sbws.heartbeat.load(cuda::memory_order_relaxed));
+    // S6: the ScoreBoardWatcher and its status word are gone. The equivalent
+    // question — is this device making progress — is answered by the 64-byte
+    // DeviceHealth record (ReadDeviceHealth), which is the whole point of the
+    // device-local watchdog.
 }
 
 void DeviceAgent::PrintFinalStatus(cudaStream_t stream)
@@ -467,18 +458,6 @@ void DeviceAgent::PrintFinalStatus(cudaStream_t stream)
     CheckInputBufferStatus();
     CheckOutputBufferStatus();
 
-    // --- JobQueues (per-worker) ---
-    {
-        JobQueue* h_jq_ptrs[N_WORKERS_PER_DEVICE];
-        CUDA_CHECK(cudaMemcpy(h_jq_ptrs, d_jq_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyDeviceToHost));
-        uint32_t total_count = 0;
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            JobQueue h_jq;
-            CUDA_CHECK(cudaMemcpy(&h_jq, h_jq_ptrs[i], sizeof(JobQueue), cudaMemcpyDeviceToHost));
-            total_count += h_jq.count.load(cuda::memory_order_relaxed);
-        }
-        printf("[JobQueue] %d per-worker queues, total pending count=%u\n", (int)N_WORKERS_PER_DEVICE, total_count);
-    }
 
     // --- JobIssuer (DaemonStatus) ---
     DaemonStatus h_ds;
@@ -488,33 +467,8 @@ void DeviceAgent::PrintFinalStatus(cudaStream_t stream)
         DaemonReturnCodeToString(h_ds.return_code.load(cuda::memory_order_relaxed)),
         h_ds.heartbeat.load(cuda::memory_order_relaxed));
 
-    // --- ScoreBoardWatcher ---
-    ScoreBoardWatcherStatus h_sbws;
-    CUDA_CHECK(cudaMemcpy(&h_sbws, d_sbws_, sizeof(ScoreBoardWatcherStatus), cudaMemcpyDeviceToHost));
-    {
-        auto status     = h_sbws.status.load(cuda::memory_order_relaxed);
-        auto heartbeat  = h_sbws.heartbeat.load(cuda::memory_order_relaxed);
-        auto sb_id      = h_sbws.scoreboard_id.load(cuda::memory_order_relaxed);
-        auto finished   = h_sbws.n_jobs_finished.load(cuda::memory_order_relaxed);
-        auto expected   = h_sbws.n_jobs_expected.load(cuda::memory_order_relaxed);
-        auto in_use     = h_sbws.in_use.load(cuda::memory_order_relaxed);
-        auto workers_sum = h_sbws.active_workers_sum.load(cuda::memory_order_relaxed);
-        auto check_result = h_sbws.check_result.load(cuda::memory_order_relaxed);
-
-        printf("[ScoreBoardWatcher] status=%s heartbeat=%lu current_sb=%u\n",
-            ScoreBoardWatcherStatusFlagsToString(status), heartbeat, sb_id);
-        printf("  finished=%u expected=%u in_use=%u workers_zero=%s check_result=%s\n",
-            finished, expected, in_use,
-            workers_sum == 0 ? "true" : "false",
-            check_result ? "TRUE" : "FALSE");
-        printf("  %s n_jobs_finished %s n_jobs_expected (%u vs %u)\n",
-            finished == expected ? "[OK]" : "[!!]",
-            finished == expected ? "==" : "!=", finished, expected);
-        printf("  %s in_use=%u  %s n_jobs_expected>0  %s active_workers_zero\n",
-            in_use == 1 ? "[OK]" : "[!!]", in_use,
-            expected > 0 ? "[OK]" : "[!!]",
-            workers_sum == 0 ? "[OK]" : "[!!]");
-    }
+    // S6: no ScoreBoardWatcher to report. DeviceHealth carries the completion
+    // and stall picture now; see ReadDeviceHealth.
 
     // --- First 5 Worker statuses ---
     WorkerStatusBoard h_wsb;
@@ -711,34 +665,6 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)\n");
 
-    // create per-worker job queues
-    {
-        JobQueue* h_jq_ptrs[N_WORKERS_PER_DEVICE];
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            JobQueue h_jq{};
-            h_jq.capacity = JOBQUEUE_CAPACITY;
-            CUDA_CHECK(cudaMalloc(&h_jq_ptrs[i], sizeof(JobQueue)));
-            CUDA_CHECK(cudaMemcpy(h_jq_ptrs[i], &h_jq, sizeof(JobQueue), cudaMemcpyHostToDevice));
-        }
-        CUDA_CHECK(cudaMalloc(&d_jq_, N_WORKERS_PER_DEVICE * sizeof(JobQueue*)));
-        CUDA_CHECK(cudaMemcpy(d_jq_, h_jq_ptrs, N_WORKERS_PER_DEVICE * sizeof(JobQueue*), cudaMemcpyHostToDevice));
-    }
-    printf("[DeviceMemAlloc] JobQueues set (%d per-worker queues)\n", (int)N_WORKERS_PER_DEVICE);
-
-    // create per-worker promotion queues
-    {
-        PromotionQueue* h_pq_ptrs[N_WORKERS_PER_DEVICE];
-        for (int i = 0; i < (int)N_WORKERS_PER_DEVICE; i++) {
-            PromotionQueue h_pq{};
-            h_pq.capacity = JOBQUEUE_CAPACITY;
-            CUDA_CHECK(cudaMalloc(&h_pq_ptrs[i], sizeof(PromotionQueue)));
-            CUDA_CHECK(cudaMemcpy(h_pq_ptrs[i], &h_pq, sizeof(PromotionQueue), cudaMemcpyHostToDevice));
-        }
-        CUDA_CHECK(cudaMalloc(&d_pq_, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*)));
-        CUDA_CHECK(cudaMemcpy(d_pq_, h_pq_ptrs, N_WORKERS_PER_DEVICE * sizeof(PromotionQueue*), cudaMemcpyHostToDevice));
-    }
-    printf("[DeviceMemAlloc] PromotionQueues set (%d per-worker queues)\n", (int)N_WORKERS_PER_DEVICE);
-
     // create scoreboards
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {
         ScoreBoard h_sb{};
@@ -766,12 +692,6 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] WorkerStatusBoard set\n");
 
-    {
-        ScoreBoardWatcherStatus h_sbws{};
-        CUDA_CHECK(cudaMalloc(&d_sbws_, sizeof(ScoreBoardWatcherStatus)));
-        CUDA_CHECK(cudaMemcpy(d_sbws_, &h_sbws, sizeof(ScoreBoardWatcherStatus), cudaMemcpyHostToDevice));
-    }
-    printf("[DeviceMemAlloc] ScoreBoardWatcherStatus set\n");
 
     // Coordination: CoordRequestQueue — device-only, cross-device via P2P
     CUDA_CHECK(cudaMalloc(&d_hrq_, sizeof(CoordRequestQueue)));
@@ -942,6 +862,41 @@ bool DeviceAgent::DeviceMemAlloc()
         CUDA_CHECK(cudaMallocHost(&h_program_, sizeof(PipelineProgram)));
         memset(h_program_, 0, sizeof(PipelineProgram));
         h_program_->entry_pc = INVALID_PC;
+    }
+
+    // Graph-orchestration templates (design §5). Sized to the program envelope
+    // so republishing never reallocates under a running persistent kernel:
+    // 512 steps x 56 lists x 36 B ~ 1.0 MiB per arena, two arenas per device.
+    {
+        constexpr size_t kNodeCap = tapid::graph::kDeviceGraphNodeCap;
+        constexpr size_t kListCap = tapid::graph::kDeviceGraphListCap;
+        constexpr size_t kEdgeCap = tapid::graph::kDeviceGraphEdgeCap;
+        for (int slot = 0; slot < 2; slot++) {
+            CUDA_CHECK(cudaMalloc(&d_graph_nodes_[slot],
+                                  kNodeCap * sizeof(tapid::graph::GraphNodeTemplate)));
+            CUDA_CHECK(cudaMemset(d_graph_nodes_[slot], 0,
+                                  kNodeCap * sizeof(tapid::graph::GraphNodeTemplate)));
+            CUDA_CHECK(cudaMalloc(&d_graph_lists_[slot],
+                                  kListCap * sizeof(tapid::graph::ListTemplate)));
+            CUDA_CHECK(cudaMemset(d_graph_lists_[slot], 0,
+                                  kListCap * sizeof(tapid::graph::ListTemplate)));
+            CUDA_CHECK(cudaMalloc(&d_graph_succ_[slot], kEdgeCap * sizeof(uint16_t)));
+            CUDA_CHECK(cudaMemset(d_graph_succ_[slot], 0, kEdgeCap * sizeof(uint16_t)));
+        }
+        // Zero header = "no graph published"; every device consumer must
+        // tolerate it, because a program can be installed before a graph is.
+        CUDA_CHECK(cudaMalloc(&d_graph_, sizeof(tapid::graph::GraphProgram)));
+        CUDA_CHECK(cudaMemset(d_graph_, 0, sizeof(tapid::graph::GraphProgram)));
+        CUDA_CHECK(cudaMalloc(&d_node_rt_,
+                              (size_t)N_SCORE_BOARD * sizeof(tapid::graph::NodeRuntime)));
+        CUDA_CHECK(cudaMemset(d_node_rt_, 0,
+                              (size_t)N_SCORE_BOARD * sizeof(tapid::graph::NodeRuntime)));
+        CUDA_CHECK(cudaMalloc(&d_health_, sizeof(tapid::graph::DeviceHealth)));
+        CUDA_CHECK(cudaMemset(d_health_, 0, sizeof(tapid::graph::DeviceHealth)));
+        CUDA_CHECK(cudaMalloc(&d_health_tracker_, sizeof(tapid::graph::HealthTracker)));
+        CUDA_CHECK(cudaMemset(d_health_tracker_, 0, sizeof(tapid::graph::HealthTracker)));
+        printf("[DeviceMemAlloc] Graph template arenas set (%zu nodes, %zu lists, %zu edges x2)\n",
+               kNodeCap, kListCap, kEdgeCap);
     }
     printf("[DeviceMemAlloc] pc-program allocated (HBM + host mirror)\n");
 
@@ -1167,6 +1122,93 @@ bool DeviceAgent::PublishDenseWeights(const tapid::WeightPoolPlan& plan,
     dense_weight_epoch_ = next_epoch;
     dense_weight_bound_ = true;
     return true;
+}
+
+// Transactional graph publish (S1). The header is the ONLY publishing store:
+// templates land in the arena the device is not reading, then one 32-byte
+// header copy swings every pointer at once. A rejection or a copy failure
+// leaves the previously published graph fully intact.
+bool DeviceAgent::StageGraphProgram(
+    const tapid::graph::GraphProgramHost& host, std::string& error)
+{
+    graph_staged_ = false;
+    if (d_graph_ == nullptr) {
+        error = "graph arenas not allocated";
+        return false;
+    }
+    if (!tapid::graph::GraphFitsDeviceEnvelope(host)) {
+        error = "graph exceeds the device template envelope";
+        return false;
+    }
+
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    const uint32_t slot = graph_live_slot_ ^ 1u;
+
+    cudaError_t rc = cudaMemcpy(
+        d_graph_nodes_[slot], host.nodes.data(),
+        host.nodes.size() * sizeof(tapid::graph::GraphNodeTemplate),
+        cudaMemcpyHostToDevice);
+    if (rc == cudaSuccess && !host.lists.empty()) {
+        rc = cudaMemcpy(d_graph_lists_[slot], host.lists.data(),
+                        host.lists.size() * sizeof(tapid::graph::ListTemplate),
+                        cudaMemcpyHostToDevice);
+    }
+    if (rc == cudaSuccess && !host.succ_pool.empty()) {
+        rc = cudaMemcpy(d_graph_succ_[slot], host.succ_pool.data(),
+                        host.succ_pool.size() * sizeof(uint16_t),
+                        cudaMemcpyHostToDevice);
+    }
+    if (rc != cudaSuccess) {
+        error = std::string("graph template upload failed: ") +
+                cudaGetErrorString(rc);
+        return false;
+    }
+
+    graph_pending_slot_ = slot;
+    graph_pending_n_nodes_ = (uint32_t)host.nodes.size();
+    graph_pending_n_lists_ = (uint32_t)host.lists.size();
+    graph_pending_n_edges_ = (uint32_t)host.succ_pool.size();
+    graph_pending_entry_pc_ = host.entry_pc;
+    graph_staged_ = true;
+    return true;
+}
+
+// The single publishing store. Every arena byte it names is already on the
+// device, so this is a 40-byte copy: the last place a multi-device install can
+// fail, and the cheapest one.
+bool DeviceAgent::CommitGraphProgram(std::string& error)
+{
+    if (!graph_staged_) {
+        error = "no staged graph to commit";
+        return false;
+    }
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    tapid::graph::GraphProgram header{};
+    header.nodes = d_graph_nodes_[graph_pending_slot_];
+    header.lists = d_graph_lists_[graph_pending_slot_];
+    header.succ_pool = d_graph_succ_[graph_pending_slot_];
+    header.n_nodes = graph_pending_n_nodes_;
+    header.n_lists = graph_pending_n_lists_;
+    header.n_edges = graph_pending_n_edges_;
+    header.entry_pc = graph_pending_entry_pc_;
+    const cudaError_t rc = cudaMemcpy(
+        d_graph_, &header, sizeof(header), cudaMemcpyHostToDevice);
+    if (rc != cudaSuccess) {
+        error = std::string("graph header publish failed: ") +
+                cudaGetErrorString(rc);
+        return false;
+    }
+    graph_live_slot_ = graph_pending_slot_;
+    graph_staged_ = false;
+    return true;
+}
+
+bool DeviceAgent::ReadDeviceHealth(tapid::graph::DeviceHealth& out)
+{
+    if (d_health_ == nullptr) return false;
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    return cudaMemcpy(&out, d_health_, sizeof(out), cudaMemcpyDeviceToHost) ==
+           cudaSuccess;
 }
 
 bool DeviceAgent::BindDenseWeights(const tapid::WeightPoolDesc& desc,
@@ -1442,37 +1484,6 @@ bool DeviceAgent::BindExpertPool(void* base, const uint32_t* ids,
 }
 
 
-__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) worker_kernel(
-    JobQueue* jq,
-    WorkerStatusBoard* wsb,
-    ExpertMapLocal* eml,
-    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
-)
-{
-    const uint32_t worker_id = blockIdx.x;
-    if (worker_id >= N_WORKERS_PER_DEVICE) return;
-    PersistentCore(worker_id);
-}
-
-__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) daemon_kernel(
-    JobQueue* jq,
-    ScoreBoard* sb[], size_t sb_size,
-    DataBlock* ti[], size_t ti_size,
-    DataBlock* to[], size_t to_size,
-    DaemonStatus* ds,
-    ScoreBoardWatcherStatus* sbws,
-    cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag
-)
-{
-    const uint32_t role = blockIdx.x;
-    if (role == 0) {
-        JobIssuer();
-    }
-    else if (role == 1) {
-        ScoreBoardWatcher();
-    }
-}
-
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
 {
     const uint32_t role = blockIdx.x;
@@ -1480,26 +1491,19 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
         JobIssuer();
     }
     else if (role == 1) {
-        ScoreBoardWatcher();
-    }
-    else if (role == 2) {
         CoordRequester();
     }
-    else if (role == 3) {
+    else if (role == 2) {
         CoordRequestTracker();
     }
-    else if (role == 4) {
+    else if (role == 3) {
         CoordProvider();
     }
-    else if (role == 5) {
+    else if (role == 4) {
         CoordGrantTracker();
     }
-    else if (role == 6) {
+    else if (role == 5) {
         HostCommandDecoder();
-    }
-    else if (role == 7) {
-        // Issue #122 RFC §4: dedicated promotion daemon, split out of SBW.
-        JobPromoter();
     }
     else {
         if (role >= N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS) return;

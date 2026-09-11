@@ -15,11 +15,34 @@
 #include "auxiliary.cuh"
 #include "device_config.cuh"
 
-// Step 3 — SOP ping-pong scratch lifetime over the bound ReservedSet (issue half /
-// SBW completion half). Never touches the global work-pool ring.
-__device__ bool ClaimScratchFromReserved(ScoreBoard* sb, DataBlock* source, DataBlock* sink,
-    uint32_t n_scratch, float** scratch_mats);
+// S2 — the load-time interval colouring's runtime half: resolve colour -> slab
+// over the bound ReservedSet, and record the ledger roles. Never touches the
+// global work-pool ring. Release is unchanged and still happens once, for the
+// whole set, at the SOP boundary.
+//
+// The colours for one node, read from the published templates. Every list of a
+// stage shares the stage's colours; the last `n_fanout` colours are an unmasked
+// fan-out's extra sinks.
+struct GraphNodeSlots {
+    bool     valid;
+    uint32_t n_slabs;
+    uint32_t n_stages;
+    uint32_t n_fanout;
+    uint16_t in_slot[MAX_PIPELINE_STAGES];
+    uint16_t out_slot[MAX_PIPELINE_STAGES];
+    uint16_t res_slot[MAX_PIPELINE_STAGES];
+};
+// All-or-nothing: on shortfall it returns false having bound nothing and having
+// marked nothing, so the caller's release-and-retry path stays correct.
+__device__ bool BuildGraphSlabTable(ScoreBoard* sb, const GraphNodeSlots& slots,
+                                    DataBlock* source, DataBlock* sink,
+                                    DataBlock** table);
+__device__ void MarkGraphScratchRoles(ScoreBoard* sb, const GraphNodeSlots& slots,
+                                      DataBlock* const* table,
+                                      DataBlock* source, DataBlock* sink);
 __device__ void ReleaseScratchToSpare(ScoreBoard* sb);
+// Slot of a ScoreBoard in d_config.sb[]; 0xFFFFFFFF when it is not one of them.
+__device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb);
 
 // Step 3 substrate pull-forward (2026-07-07) — PINNED held-source lease registry. The
 // substrate primitive (SubstrateClaimPinned/SubstrateReleasePinned) lives in
@@ -43,35 +66,24 @@ __device__ T* FetchBuffer(T* buf[], size_t buf_size,
 
 __device__ void BufferCleaner(float* ref, ThreadLayout t);
 __device__ void ScoreBoardResetter(ScoreBoard* sb);
-__device__ bool check_all_zero(volatile uint32_t* active_workers, int n);
-__device__ bool CheckJobDone(ScoreBoard* sb);
+// S6: the ordered completion tail, run by the worker CTA that RetireJob told
+// the batch was complete. COLLECTIVE — every thread must reach it.
+__device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t);
 __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to);
-// COLLECTIVE over the JobIssuer CTA (issue #122): the 6144-store scoreboard reset
-// is spread across the block, so every thread must reach this call.
+// COLLECTIVE over the JobIssuer CTA: it ends on a __syncthreads(), so every
+// thread must reach this call. Issue #122's 6144-store reset is gone with the
+// per-stage completion bookkeeping; what remains is 16 directive copies.
 __device__ void InitScoreboard(ScoreBoard* sb, int32_t epoch_id, DataBlock* input,
     DataBlock* output, const StageDirective* stages, uint32_t n_stages,
-    const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
-    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t);
+    uint32_t n_jobs_total, ThreadLayout t);
 
 // Device-state helpers — all device state accessed via d_config
 __device__ ScoreBoard* FetchScoreBoard();
 __device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages);
-#ifdef TAPID_TEST_CORE_PROFILE
-__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit,
-    JobQueue* jq, CoreEnqueueProbe* profile_probe, uint32_t profile_queue_id);
-__device__ bool try_enqueue_without_publish(const Job& j, uint64_t retry_limit,
-    JobQueue* jq, CoreEnqueueProbe* profile_probe, uint32_t profile_queue_id);
-#else
-__device__ bool try_enqueue(const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq);
-__device__ bool try_enqueue_without_publish(const Job& j, uint64_t retry_limit, JobQueue* jq);
-#endif
 __device__ void Termination(ScoreBoard* sb, DaemonStatusFlags status, DaemonReturnCode code);
-__device__ bool CheckJobDoneWithDebug(ScoreBoard* sb);
 
 // Zero-arg daemon entry points — all state via d_config
 __device__ void JobIssuer();
-__device__ void ScoreBoardWatcher();
-__device__ void JobPromoter();
 
 
 

@@ -130,6 +130,25 @@ __host__ __device__ inline bool SopTopologySupported(FetchRule fetch, FanoutRule
 // availability authority (Gate D needs load-accepted-but-SOP-absent programs).
 __host__ __device__ uint32_t SopWorkDemand(BlockClass kind, uint8_t step_flags);
 
+// Interior buffers a node's stage chain needs, which is what the load-time
+// interval colouring assigns and what SopWorkDemand charges. A stage's output
+// lives from the stage that writes it to the stage that reads it, so consecutive
+// interior intervals overlap PAIRWISE and never more: two colours suffice for
+// any chain length, one for a two-stage SOP, none for a single stage. That is
+// the design's "a chain's M is always 4, independent of stage count" (source +
+// sink + two scratch).
+//
+// This is deliberately descriptor-free. AssignStaticSlabs can do better -- when
+// no later stage reads the SOP source, the source colour is reusable and the
+// node needs one fewer slab -- but that depends on KernelDescriptor::n_inputs,
+// which is not reachable from every caller of SopWorkDemand. Charging the
+// chain bound is correct and conservative: it never under-reserves.
+__host__ __device__ inline uint32_t SopChainScratchSlabs(const SOP& sop)
+{
+    if (sop.n_stages <= 1u) return 0u;
+    return sop.n_stages == 2u ? 1u : 2u;
+}
+
 // Load-time vocabulary check: a node kind is program-loadable when it is either
 // in the Step-2 bring-up vocabulary (Legacy/TestA/TestB) or has a registered SOP
 // in this binary (the "real SOP registry" replacement IMPLEMENT_step3 §"Existing

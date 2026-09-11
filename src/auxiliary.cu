@@ -65,19 +65,11 @@ const char* DaemonReturnCodeToString(DaemonReturnCode code) {
         case D_FAILED_TO_GET_SCOREBOARD:    return "D_FAILED_TO_GET_SCOREBOARD";
         case D_SOP_NOT_AVAILABLE:           return "D_SOP_NOT_AVAILABLE";
         case D_SOP_UNSUPPORTED:             return "D_SOP_UNSUPPORTED";
+        case D_GRAPH_SHADOW_MISMATCH:       return "D_GRAPH_SHADOW_MISMATCH";
         default:                            return "UNKNOWN_D_CODE";
     }
 }
 
-const char* ScoreBoardWatcherStatusFlagsToString(ScoreBoardWatcherFlags status) {
-    switch (status) {
-        case SB_NOT_INITIATED:              return "SB_NOT_INITIATED";
-        case SB_INITIATED:                  return "SB_INITIATED";
-        case SB_WORKING:                    return "SB_WORKING";
-        case SB_IDLE:                       return "SB_IDLE";
-        default:                            return "UNKNOWN_SB_CODE";
-    }
-}
 
 __device__ ThreadLayout LinearThreadLayout()
 {

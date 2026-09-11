@@ -5,6 +5,7 @@
 #include "tapid/weights.cuh"  // DenseWeightStageRoleSlot — union-safe role read
 #include "sop_registry.cuh"    // Step 3: SopFor + closed tile-strategy hook ids
 #include "auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
+#include "graph_orchestration.cuh"  // graph instance publication
 
 extern __constant__ DeviceConfig d_config;
 
@@ -216,227 +217,10 @@ __device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages)
     return nullptr;
 }
 
-__device__ bool enqueue_to_ring(
-    const Job& j, uint64_t retry_limit, JobQueue* jq
-#ifdef TAPID_TEST_CORE_PROFILE
-    , CoreEnqueueProbe* profile_probe = nullptr,
-    CoreQueueKind profile_queue_kind = CoreQueueKind::JobQueue,
-    uint32_t profile_queue_id = UINT32_MAX
-#endif
-)
-{
-	uint32_t head, tail;
-    uint32_t n_retry = 0;
-#ifdef TAPID_TEST_CORE_PROFILE
-    const bool profile_on = profile_probe != nullptr &&
-        CoreProfileCaptureActive(d_config.core_profile);
-    uint64_t queue_full_start = 0u;
-    if (profile_on) profile_probe->attempted++;
-#endif
-    while (ShouldRun() && n_retry <= retry_limit) {
-        head = jq->head.load(cuda::memory_order_acquire);
-        tail = jq->tail.load(cuda::memory_order_acquire);
-        if (tail - head >= jq->capacity) {
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) {
-                profile_probe->queue_full_retries++;
-                if (queue_full_start == 0u) queue_full_start = TapidGlobalClockNs();
-            }
-#endif
-            n_retry++;
-            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-            continue;
-        }
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (profile_on && queue_full_start != 0u) {
-            profile_probe->queue_full_ns += TapidGlobalClockNs() - queue_full_start;
-            queue_full_start = 0u;
-        }
-#endif
 
-        uint32_t slot = tail % jq->capacity;
 
-        if (jq->tail.compare_exchange_strong(tail, tail + 1,
-            cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-#ifdef TAPID_TEST_CORE_PROFILE
-            uint64_t slot_wait_start = 0u;
-#endif
-            while (ShouldRun() &&
-                   jq->slots[slot].ready.load(cuda::memory_order_acquire) == 1) {
-#ifdef TAPID_TEST_CORE_PROFILE
-                if (profile_on) {
-                    profile_probe->slot_contention_retries++;
-                    if (slot_wait_start == 0u) slot_wait_start = TapidGlobalClockNs();
-                }
-#endif
-                __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
-            }
-            if (!ShouldRun()) return false;
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on && slot_wait_start != 0u) {
-                profile_probe->slot_contention_ns +=
-                    TapidGlobalClockNs() - slot_wait_start;
-            }
-#endif
-            jq->slots[slot].job = j;
-            const uint32_t old_count = jq->count.fetch_add(
-                1u, cuda::memory_order_release);
-            __threadfence();
-            jq->slots[slot].ready.store(1u, cuda::memory_order_release);
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) {
-                profile_probe->published++;
-                if (old_count == 0u) {
-                    CoreEmitEvent(
-                        d_config.core_profile,
-                        profile_queue_kind == CoreQueueKind::JobQueue
-                            ? CoreProfileEventType::JobQueueBecameNonempty
-                            : CoreProfileEventType::PromotionQueueBecameNonempty,
-                        TapidGlobalClockNs(), 0u, profile_queue_id,
-                        (uint16_t)j.stage_idx);
-                }
-            }
-#endif
-            return true;
-        }
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (profile_on) profile_probe->slot_contention_retries++;
-#endif
-        n_retry++;
-    }
-#ifdef TAPID_TEST_CORE_PROFILE
-    if (profile_on && queue_full_start != 0u) {
-        profile_probe->queue_full_ns += TapidGlobalClockNs() - queue_full_start;
-    }
-#endif
-    return false;
-}
 
-__device__ bool try_enqueue(
-    const Job& j, ScoreBoard* sb, uint64_t retry_limit, JobQueue* jq
-#ifdef TAPID_TEST_CORE_PROFILE
-    , CoreEnqueueProbe* profile_probe, uint32_t profile_queue_id
-#endif
-)
-{
-    if (enqueue_to_ring(j, retry_limit, jq
-#ifdef TAPID_TEST_CORE_PROFILE
-                        , profile_probe, CoreQueueKind::JobQueue, profile_queue_id
-#endif
-                        )) {
-        sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
-        return true;
-    }
-    return false;
-}
 
-__device__ bool try_enqueue_without_publish(
-    const Job& j, uint64_t retry_limit, JobQueue* jq
-#ifdef TAPID_TEST_CORE_PROFILE
-    , CoreEnqueueProbe* profile_probe, uint32_t profile_queue_id
-#endif
-)
-{
-    return enqueue_to_ring(j, retry_limit, jq
-#ifdef TAPID_TEST_CORE_PROFILE
-                           , profile_probe, CoreQueueKind::PromotionQueue,
-                           profile_queue_id
-#endif
-                           );
-}
-
-__device__ bool try_enqueue_waiting(
-    const Job& j, ScoreBoard* sb, uint64_t retry_limit
-#ifdef TAPID_TEST_CORE_PROFILE
-    , CoreEnqueueProbe* profile_probe = nullptr
-#endif
-)
-{
-    JobWaitingList* wl = &sb->waiting_list;
-    uint32_t n_retry = 0;
-#ifdef TAPID_TEST_CORE_PROFILE
-    const bool profile_on = profile_probe != nullptr &&
-        CoreProfileCaptureActive(d_config.core_profile);
-    uint64_t waitlist_full_start = 0u;
-    if (profile_on) profile_probe->attempted++;
-#endif
-    while (ShouldRun() && n_retry <= retry_limit) {
-        if (wl->count.load(cuda::memory_order_acquire) >= wl->capacity) {
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) {
-                profile_probe->waitlist_full_retries++;
-                if (waitlist_full_start == 0u) waitlist_full_start = TapidGlobalClockNs();
-            }
-#endif
-            n_retry++;
-            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-            continue;
-        }
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (profile_on && waitlist_full_start != 0u) {
-            profile_probe->waitlist_full_ns +=
-                TapidGlobalClockNs() - waitlist_full_start;
-            waitlist_full_start = 0u;
-        }
-        const uint64_t slot_scan_start = profile_on ? TapidGlobalClockNs() : 0u;
-#endif
-
-        const uint32_t ticket = wl->tail.fetch_add(1u, cuda::memory_order_acq_rel);
-        uint32_t slot = 0u;
-        uint32_t failed_probes = 0u;
-        if (TryClaimWaitListSlot(wl, ticket, &slot, &failed_probes)) {
-            wl->slots[slot].job = j;
-            StoreWaitKey(&wl->keys[slot], WaitKey::FromJob(j));
-            __threadfence();
-            const uint32_t old_count = wl->count.fetch_add(
-                1u, cuda::memory_order_release);
-            sb->n_jobs_published.fetch_add(1u, cuda::memory_order_release);
-            wl->slots[slot].ready.store(1u, cuda::memory_order_release);
-            WaitListSetOccupied(wl, slot);
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) {
-                profile_probe->slot_contention_retries += failed_probes;
-                profile_probe->published++;
-                profile_probe->slot_contention_ns +=
-                    TapidGlobalClockNs() - slot_scan_start;
-                d_config.core_profile->active_waitlist_jobs.fetch_add(
-                    1u, cuda::memory_order_relaxed);
-                if (old_count == 0u) {
-                    CoreEmitEvent(
-                        d_config.core_profile,
-                        CoreProfileEventType::WaitListBecameNonempty,
-                        TapidGlobalClockNs(), 0u, (uint32_t)j.sb->epoch_id,
-                        (uint16_t)j.stage_idx);
-                }
-            }
-#endif
-            return true;
-        }
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (profile_on) {
-            profile_probe->slot_contention_retries += failed_probes;
-            profile_probe->slot_contention_ns += TapidGlobalClockNs() - slot_scan_start;
-        }
-#endif
-        n_retry++;
-        __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
-    }
-#ifdef TAPID_TEST_CORE_PROFILE
-    if (profile_on && waitlist_full_start != 0u) {
-        profile_probe->waitlist_full_ns +=
-            TapidGlobalClockNs() - waitlist_full_start;
-    }
-#endif
-    return false;
-}
-
-// D2.10a: target rotation is issue-scoped, not tile-identity scoped. The
-// ScoreBoard snapshot keeps stage-1+ promotion aligned with stage-0 enqueue.
-__device__ uint32_t WorkerQueueTarget(const Job& job)
-{
-    const uint32_t base = (job.sb != nullptr) ? job.sb->worker_base_ind : 0u;
-    return (job.job_id + base) % N_WORKERS_PER_DEVICE;
-}
 
 // Token metadata compatibility policy (Task 14):
 // func_type and directive_type on the DataBlock (BlockClass::Legacy) are debug/compatibility
@@ -1282,7 +1066,17 @@ __device__ DataBlock* g_mode_l_block = nullptr;
 __device__ uint32_t   g_mode_l_epoch = 0u;
 __device__ uint64_t   g_mode_l_seq = 0u;      // traveling label while AWAIT_RETURN (#36)
 __device__ bool       g_mode_l_origin = false; // traced batch was admitted here from terminal
-__device__ uint32_t   worker_base_cursor = 0u; // D2.10a, written only by JobIssuer thread 0
+// S1 shadow accounting. Written only by JobIssuer thread 0 (one JobIssuer CTA
+// per device), so plain globals are enough — no atomics needed.
+// S3 watchdog cadence. 10 ms of device clock; the stall threshold is far above
+// any legitimate SOP so a healthy gate never reports.
+inline constexpr uint64_t kHealthSweepPeriodNs = 10ull * 1000ull * 1000ull;
+inline constexpr uint32_t kHealthStallReportMs = 2000u;
+__device__ uint64_t   g_health_last_sweep_ns = 0ull;
+__device__ uint32_t   g_health_reported = 0u;
+__device__ uint32_t   g_graph_shadow_batches = 0u;
+__device__ uint32_t   g_graph_shadow_mismatch = 0u;
+__device__ uint32_t   g_graph_shadow_skipped = 0u;
 
 __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
 {
@@ -1389,6 +1183,200 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
     return PopulateProgramFrontier(frontier, src);
 }
 
+// The ScoreBoard's slot in d_config.sb[]. Identity comparison over a table of
+// N_SCORE_BOARD pointers — the boards are allocated once and never move.
+__device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb)
+{
+    if (sb == nullptr || d_config.sb == nullptr) return 0xFFFFFFFFu;
+    for (uint32_t i = 0u; i < (uint32_t)d_config.sb_size; i++) {
+        if (d_config.sb[i] == sb) return i;
+    }
+    return 0xFFFFFFFFu;
+}
+
+// ---- S2: static slab binding from the load-time interval colouring ---------
+//
+// The colours are load-time constants; what rotates per node is which physical
+// slab plays which colour, because a node's source IS the previous node's sink.
+// Resolving that is a deterministic walk, not the role scan / CAS search the
+// legacy claim pair performed.
+//
+// The colouring covers every slab this node takes from the ledger: the source,
+// one buffer per interior stage, the sink, and a fan-out's EXTRA sinks. What it
+// does not cover is not a slab at all — a gather's additional sources are
+// arrivals claimed out of the global work pool, and a masked route's
+// destinations are receiver ring capacity claimed on the peer. Neither is
+// ledger capacity, so neither is a colour (design section 10).
+
+// GraphNodeSlots and the two binding entry points are declared in
+// scheduler_daemons.cuh: the sop gate's Gate B unit drives them directly over
+// the real pool and ledger, which is the only way to tell a correct binding
+// from one that merely computes the right numbers.
+
+// Per-stage colours for one node, taken from the published templates. Every
+// list of a stage shares the stage's colours (a row group never changes which
+// buffer a stage reads or writes), so the first list of each stage carries them.
+__device__ bool ReadGraphNodeSlots(uint32_t pc, GraphNodeSlots& out)
+{
+    out.valid = false;
+    out.n_slabs = 0u;
+    out.n_stages = 0u;
+    out.n_fanout = 0u;
+    const tapid::graph::GraphProgram* g = d_config.graph;
+    if (g == nullptr || g->nodes == nullptr || g->lists == nullptr ||
+        pc >= g->n_nodes) {
+        return false;
+    }
+    const tapid::graph::GraphNodeTemplate& node = g->nodes[pc];
+    if (node.list_count == 0u ||
+        (uint64_t)node.list_off + node.list_count > (uint64_t)g->n_lists) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < MAX_PIPELINE_STAGES; i++) {
+        out.in_slot[i] = tapid::graph::kInvalidSlabSlot;
+        out.out_slot[i] = tapid::graph::kInvalidSlabSlot;
+        out.res_slot[i] = tapid::graph::kInvalidSlabSlot;
+    }
+    for (uint32_t i = 0u; i < node.list_count; i++) {
+        const tapid::graph::ListTemplate& T = g->lists[node.list_off + i];
+        if (T.stage_idx >= MAX_PIPELINE_STAGES) return false;
+        if (T.stage_idx + 1u > out.n_stages) out.n_stages = T.stage_idx + 1u;
+        if (out.in_slot[T.stage_idx] != tapid::graph::kInvalidSlabSlot) continue;
+        out.in_slot[T.stage_idx] = T.input_slot;
+        out.out_slot[T.stage_idx] = T.output_slot;
+        out.res_slot[T.stage_idx] = T.residual_slot;
+    }
+    out.n_slabs = node.n_slabs;
+    out.n_fanout = node.n_fanout_slabs;
+    if (out.n_slabs == 0u || out.n_slabs > (uint32_t)M_MAX) return false;
+    if (out.n_fanout >= out.n_slabs) return false;
+    out.valid = true;
+    return true;
+}
+
+// Fill colour -> block. `source` is pinned to stage 0's input colour; `sink`,
+// when already known (an entry node claims it from the pool before binding), is
+// pinned to the last stage's output colour. Every other colour takes the next
+// ReservedSet slab in ledger order, so the assignment is a function of the
+// ledger contents alone — no roles are consulted and none are flipped.
+__device__ bool BuildGraphSlabTable(
+    ScoreBoard* sb, const GraphNodeSlots& slots, DataBlock* source,
+    DataBlock* sink, DataBlock** table)
+{
+    if (sb == nullptr || source == nullptr || !slots.valid) return false;
+    for (uint32_t c = 0u; c < (uint32_t)M_MAX; c++) table[c] = nullptr;
+
+    const uint16_t c_src = slots.in_slot[0];
+    const uint16_t c_sink = slots.out_slot[slots.n_stages - 1u];
+    if (c_src >= slots.n_slabs || c_sink >= slots.n_slabs) return false;
+    table[c_src] = source;
+    if (sink != nullptr) table[c_sink] = sink;
+
+    // Candidate slabs mirror what the legacy claim would consider: never the
+    // node's own source or sink, and never a slab the ledger still owns for
+    // something else. A fan-out predecessor leaves SEVERAL slabs marked Source
+    // on this board, and taking one of those would both corrupt live rows and
+    // strand the slab — pointer equality with `source` alone is not enough.
+    ReservedSet& rs = sb->reserved_set;
+    uint32_t next = 0u;
+    for (uint32_t c = 0u; c < slots.n_slabs; c++) {
+        if (table[c] != nullptr) continue;
+        for (; next < rs.n; next++) {
+            DataBlock* blk = BlockFromRef(rs.slab[next]);
+            if (blk == nullptr || blk == source || blk == sink) continue;
+            const ReservedRole role = (ReservedRole)rs.role[next];
+            if (role == ReservedRole::Source || role == ReservedRole::Sink ||
+                rs.active[next] != 0u) {
+                continue;
+            }
+            bool taken = false;
+            for (uint32_t k = 0u; k < c; k++) taken = taken || (table[k] == blk);
+            if (taken) continue;
+            table[c] = blk;
+            next++;
+            break;
+        }
+        if (table[c] == nullptr) return false;
+    }
+    return true;
+}
+
+// Ledger half of the static binding. BuildGraphSlabTable already decided WHICH
+// slabs this node uses; this only records that decision in the ReservedSet so
+// the existing release paths (ReleaseScratchToSpare / DropSurplusReserved) keep
+// working unchanged. It performs no search — it labels what was already
+// picked.
+__device__ void MarkGraphScratchRoles(
+    ScoreBoard* sb, const GraphNodeSlots& slots, DataBlock* const* table,
+    DataBlock* source, DataBlock* sink)
+{
+    // The fan-out's extra sinks are the last colours and are NOT scratch: they
+    // are published outputs, and BindGraphFanoutOutputs marks them Sink after
+    // flipping their status. Marking them Scratch here would return them to
+    // Spare at cleanup while a reader still expected a published block.
+    const uint32_t n_scratch_colours = slots.n_slabs - slots.n_fanout;
+    for (uint32_t c = 0u; c < n_scratch_colours; c++) {
+        DataBlock* blk = table[c];
+        if (blk == nullptr || blk == source || blk == sink) continue;
+        MarkReservedRole(sb, blk, ReservedRole::Scratch, 1u);
+    }
+}
+
+// The one issue-time entry point for this node's work slabs, and a pure lookup:
+// the colouring names every buffer and this only resolves colour -> slab and
+// records the ledger roles. The legacy ping-pong claim it used to fall back to
+// is gone with `n_pingpong`'s authority — there is no shape the colouring
+// cannot express, so a node without a colour table is a node that cannot run,
+// and `set_program` already refused that program at load.
+__device__ bool BindNodeWorkSlabs(
+    ScoreBoard* sb, uint32_t pc, DataBlock* source, DataBlock* sink,
+    bool colour_ok, GraphNodeSlots& slots, DataBlock** table, bool* bound)
+{
+    *bound = false;
+    for (uint32_t c = 0u; c < (uint32_t)M_MAX; c++) table[c] = nullptr;
+    if (!ReadGraphNodeSlots(pc, slots)) {
+        slots.valid = false;
+        // No colours for a node that needs them is a build bug, not a shape
+        // this path can serve. The one caller that legitimately has none is a
+        // retained combine window, and it says so through colour_ok.
+        return !colour_ok;
+    }
+    // A retained combine window's source and sink are window-owned and outlive
+    // the batch, so they are not ledger capacity and not coloured. It runs one
+    // stage per firing, so it needs no interior buffer either: leaving the
+    // table empty leaves the operands where they already are.
+    if (!colour_ok) return true;
+    if (!BuildGraphSlabTable(sb, slots, source, sink, table)) return false;
+    MarkGraphScratchRoles(sb, slots, table, source, sink);
+    *bound = true;
+    return true;
+}
+
+// Mid-node sink: the slab the colouring assigns to the last stage's output.
+// Replaces ClaimReservedSink's scan-for-any-claimable-slab. The CAS remains —
+// it is the status flip B_INUSE -> B_FILLING, not a selection.
+__device__ bool GraphReservedSink(
+    ScoreBoard* sb, uint32_t pc, DataBlock* source, DataBlock** sink_out)
+{
+    *sink_out = nullptr;
+    GraphNodeSlots slots{};
+    if (!ReadGraphNodeSlots(pc, slots)) return false;
+    DataBlock* table[M_MAX];
+    if (!BuildGraphSlabTable(sb, slots, source, nullptr, table)) return false;
+    DataBlock* sink = table[slots.out_slot[slots.n_stages - 1u]];
+    if (sink == nullptr || sink == source) return false;
+
+    BufferStatus expected = B_INUSE;
+    if (!sink->status.compare_exchange_strong(
+            expected, B_FILLING,
+            cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+        return false;
+    }
+    MarkReservedRole(sb, sink, ReservedRole::Sink, 1u);
+    *sink_out = sink;
+    return true;
+}
+
 __device__ bool ClaimReservedSink(ScoreBoard* sb, DataBlock* source, DataBlock** sink_out)
 {
     *sink_out = nullptr;
@@ -1412,35 +1400,18 @@ __device__ bool ClaimReservedSink(ScoreBoard* sb, DataBlock* source, DataBlock**
     return false;
 }
 
-__device__ bool ClaimFanoutSinkFromReserved(
-    ScoreBoard* sb, DataBlock* source, DataBlock* primary_sink, DataBlock** sink_out)
-{
-    *sink_out = nullptr;
-    if (sb == nullptr) return false;
-    ReservedSet& rs = sb->reserved_set;
-    for (uint32_t i = 0; i < rs.n; i++) {
-        DataBlock* blk = BlockFromRef(rs.slab[i]);
-        if (blk == nullptr || blk == source || blk == primary_sink) continue;
-        if ((ReservedRole)rs.role[i] != ReservedRole::Spare || rs.active[i] != 0u) continue;
-
-        BufferStatus expected = B_INUSE;
-        if (blk->status.compare_exchange_strong(
-                expected, B_FILLING,
-                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
-            rs.role[i] = (uint8_t)ReservedRole::Sink;
-            rs.active[i] = 1u;
-            *sink_out = blk;
-            return true;
-        }
-    }
-    return false;
-}
-
 __device__ void StampOutputPc(DataBlock* sink, uint32_t pc_out);
 
-__device__ bool ClaimFanoutOutputs(
-    ScoreBoard* sb, DataBlock* source, DataBlock* primary_sink,
-    uint32_t pc_out, uint32_t n_outputs, DataBlock** outputs, BlockRef* refs)
+// Unmasked BulkByDevice: every destination is a LOCAL work slab, and the
+// colouring named all of them. This is the same walk as before minus the
+// search — the CAS remains, because it is the status flip B_INUSE -> B_FILLING
+// and not a selection. `SopLocalSinkSlabs` (load) and `SopFanoutCount`
+// (runtime) are the same formula over the same launched topology, so the colour
+// count and `n_outputs` agree; a disagreement is a build bug and is refused.
+__device__ bool BindGraphFanoutOutputs(
+    ScoreBoard* sb, const GraphNodeSlots& slots, DataBlock* const* table,
+    DataBlock* source, DataBlock* primary_sink, uint32_t pc_out,
+    uint32_t n_outputs, DataBlock** outputs, BlockRef* refs)
 {
     // Issue #63: fan-out cardinality is bounded by the launched topology.
     if (n_outputs == 0u || n_outputs > d_config.active_device_count) return false;
@@ -1450,9 +1421,23 @@ __device__ bool ClaimFanoutOutputs(
         outputs[i] = nullptr;
         refs[i] = BlockRef{};
     }
+    if (n_outputs == 1u) return true;
+    if (!slots.valid || slots.n_fanout != n_outputs - 1u) {
+        printf("[gpu%u] fanout: colouring has %u extra sink(s), runtime wants %u\n",
+               d_config.self_device_id, slots.n_fanout, n_outputs - 1u);
+        return false;
+    }
+    const uint32_t base = slots.n_slabs - slots.n_fanout;
     for (uint32_t i = 1u; i < n_outputs; i++) {
-        DataBlock* dst = nullptr;
-        if (!ClaimFanoutSinkFromReserved(sb, source, primary_sink, &dst)) return false;
+        DataBlock* dst = table[base + i - 1u];
+        if (dst == nullptr || dst == source || dst == primary_sink) return false;
+        BufferStatus expected = B_INUSE;
+        if (!dst->status.compare_exchange_strong(
+                expected, B_FILLING,
+                cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+            return false;
+        }
+        MarkReservedRole(sb, dst, ReservedRole::Sink, 1u);
         InitOutBuffer(source, dst);
         StampOutputPc(dst, pc_out);
         outputs[i] = dst;
@@ -1554,42 +1539,6 @@ __device__ bool ClaimGatherInputs(DataBlock* first, uint32_t expected, DataBlock
     return false;
 }
 
-// Step 3 §6 — SOP ping-pong scratch comes from the batch's bound ReservedSet
-// (idle Spare slabs, already held B_INUSE by the ledger), NEVER from the global
-// work_pool ring (the old ibuf indexing) and never via a fresh mid-pipeline
-// global claim (D2.17/D2.28). Marks each used slab ReservedRole::Scratch;
-// ScoreBoardWatcher returns them to Spare on batch completion. All-or-nothing:
-// on shortfall every tentative Scratch mark is rolled back and the caller
-// releases-and-retries through the existing failure path.
-__device__ bool ClaimScratchFromReserved(
-    ScoreBoard* sb, DataBlock* source, DataBlock* sink,
-    uint32_t n_scratch, float** scratch_mats)
-{
-    if (n_scratch == 0u) return true;
-    if (sb == nullptr) return false;
-
-    ReservedSet& rs = sb->reserved_set;
-    uint32_t found = 0u;
-    for (uint32_t i = 0; i < rs.n && found < n_scratch; i++) {
-        if ((ReservedRole)rs.role[i] != ReservedRole::Spare || rs.active[i] != 0u) continue;
-        DataBlock* blk = BlockFromRef(rs.slab[i]);
-        if (blk == nullptr || blk == source || blk == sink) continue;
-        rs.role[i]   = (uint8_t)ReservedRole::Scratch;
-        rs.active[i] = 1u;
-        scratch_mats[found++] = static_cast<float*>(blk->matrix);
-    }
-    if (found < n_scratch) {
-        for (uint32_t i = 0; i < rs.n; i++) {
-            if ((ReservedRole)rs.role[i] == ReservedRole::Scratch) {
-                rs.role[i]   = (uint8_t)ReservedRole::Spare;
-                rs.active[i] = 0u;
-            }
-        }
-        return false;
-    }
-    return true;
-}
-
 // SBW completion half of the scratch lifetime: batch done → every Scratch slab
 // returns to an idle Spare so the next node (or DropSurplusReserved) can use it.
 __device__ void ReleaseScratchToSpare(ScoreBoard* sb)
@@ -1607,7 +1556,8 @@ __device__ void ReleaseScratchToSpare(ScoreBoard* sb)
 __device__ bool ClaimPipelineSink(
     const PipelineFrontier& frontier,
     uint32_t pc_out,
-    DataBlock** sink_out)
+    DataBlock** sink_out,
+    bool allow_graph)
 {
     (void)pc_out;
     *sink_out = nullptr;
@@ -1620,6 +1570,16 @@ __device__ bool ClaimPipelineSink(
 
     const bool terminal_meta = (frontier.step.flags & STEP_FLAG_TERMINAL_META) != 0u;
     if (!terminal_meta && frontier.block != nullptr && frontier.block->bound_sb != nullptr) {
+        // S2: the sink is the slab this pc's interval colouring assigns to the
+        // last stage's output — not whatever the ledger scan happens to find
+        // first. ClaimReservedSink survives for the one case the colouring does
+        // not own: a retained combine window's emit firing, whose sink is
+        // window-owned and outlives the batch.
+        GraphNodeSlots slots{};
+        if (allow_graph && ReadGraphNodeSlots(frontier.block->pc, slots)) {
+            return GraphReservedSink(frontier.block->bound_sb, frontier.block->pc,
+                                     frontier.block, sink_out);
+        }
         return ClaimReservedSink(frontier.block->bound_sb, frontier.block, sink_out);
     }
 
@@ -1868,19 +1828,9 @@ __device__ void ReleaseIssueClaims(
 // contains a __syncthreads().
 __device__ void InitScoreboard(
     ScoreBoard* sb, int32_t epoch_id, DataBlock* input, DataBlock* output,
-    const StageDirective* stages, uint32_t n_stages,
-    const uint32_t* stage_n_tiles, const uint32_t* stage_tile_rows,
-    const uint32_t* stage_tile_cols, uint32_t n_jobs_total, ThreadLayout t)
+    const StageDirective* stages, uint32_t n_stages, uint32_t n_jobs_total,
+    ThreadLayout t)
 {
-    // All three bitmap extents are powers of two, so the flat index splits into
-    // shift/mask rather than an integer division per store.
-    constexpr uint32_t kTileWords = ((uint32_t)MAX_JOBS_PER_STAGE + 31u) / 32u;
-    constexpr uint32_t kRowSlots  = (uint32_t)MAX_PIPELINE_STAGES *
-                                    (uint32_t)MAX_COMPLETION_ROW_GROUPS;
-    constexpr uint32_t kColSlots  = (uint32_t)MAX_PIPELINE_STAGES *
-                                    (uint32_t)MAX_COMPLETION_COL_GROUPS;
-    constexpr uint32_t kDoneSlots = (uint32_t)MAX_PIPELINE_STAGES * kTileWords;
-
     if (t.linear_id == 0) {
         sb->epoch_id = epoch_id;
         sb->input = input;
@@ -1893,58 +1843,26 @@ __device__ void InitScoreboard(
             sb->recv_refs[i] = BlockRef{};
         }
         sb->n_recv = 0u;
-        sb->current_stage = 0u;
         sb->n_stages = n_stages;
-        sb->waiting_list.capacity = JOBQUEUE_CAPACITY;
-        sb->waiting_list.head.store(0u, cuda::memory_order_release);
-        sb->waiting_list.tail.store(0u, cuda::memory_order_release);
-        sb->waiting_list.count.store(0u, cuda::memory_order_release);
-        sb->waiting_list.direct_probe_fallbacks.store(
-            0u, cuda::memory_order_release);
         sb->n_jobs_expected.store(n_jobs_total, cuda::memory_order_release);
         sb->n_jobs_published.store(0u, cuda::memory_order_release);
         sb->n_jobs_finished.store(0u, cuda::memory_order_release);
-        sb->worker_base_ind = 0u;
     }
 
-    // Per-stage scalars: 16 slots, one thread each.
+    // Per-stage directives: 16 slots, one thread each, plain stores. This is
+    // all that is left of the per-stage reset -- the completion bitmaps went
+    // with the promoter (see the ScoreBoard comment in buffer_types.cuh).
     for (uint32_t stage = t.linear_id; stage < MAX_PIPELINE_STAGES; stage += t.stride) {
-        sb->stage_snapshot[stage]  = (stage < n_stages) ? stages[stage] : StageDirective{};
-        sb->stage_tile_rows[stage] = (stage < n_stages) ? stage_tile_rows[stage] : 0u;
-        sb->stage_tile_cols[stage] = (stage < n_stages) ? stage_tile_cols[stage] : 0u;
-        sb->stage_jobs_expected[stage].store((stage < n_stages) ? stage_n_tiles[stage] : 0u, cuda::memory_order_release);
-        sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
+        sb->stage_directive[stage] = (stage < n_stages) ? stages[stage] : StageDirective{};
     }
 
-    for (uint32_t word = t.linear_id; word < WAITLIST_OCCUPANCY_WORDS;
-         word += t.stride) {
-        sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
-    }
-
-    // Completion bitmaps: consecutive threads take consecutive words of one
-    // stage, so each class stays coalesced.
-    for (uint32_t i = t.linear_id; i < kRowSlots; i += t.stride) {
-        sb->stage_row_finished[i / MAX_COMPLETION_ROW_GROUPS]
-                              [i % MAX_COMPLETION_ROW_GROUPS]
-            .store(0u, cuda::memory_order_release);
-    }
-    for (uint32_t i = t.linear_id; i < kColSlots; i += t.stride) {
-        sb->stage_col_finished[i / MAX_COMPLETION_COL_GROUPS]
-                              [i % MAX_COMPLETION_COL_GROUPS]
-            .store(0u, cuda::memory_order_release);
-    }
-    for (uint32_t i = t.linear_id; i < kDoneSlots; i += t.stride) {
-        sb->stage_tile_done[i / kTileWords][i % kTileWords]
-            .store(0u, cuda::memory_order_release);
-    }
-
-    // in_use is the claim: publish it only once every field above is written, so
-    // the SBW can never scan a half-cleared board. (The serial version stamped it
-    // first, which left a window where in_use==1 still carried the last epoch's
-    // n_jobs_expected/finished.)
+    // State 2 reserves the board while the graph instance and stage prototypes
+    // are still being formed.  FetchScoreBoard treats every non-zero state as
+    // occupied, while S5 workers accept only the release-
+    // published state 1.
     __syncthreads();
     if (t.linear_id == 0) {
-        sb->in_use.store(1, cuda::memory_order_release);
+        sb->in_use.store(2u, cuda::memory_order_release);
     }
     __threadfence();
 }
@@ -1976,8 +1894,6 @@ __device__ void JobIssuer()
     __shared__ uint32_t n_pipeline_stages;
     __shared__ uint32_t n_jobs_total;
     __shared__ uint32_t stage_n_tiles[MAX_PIPELINE_STAGES];
-    __shared__ uint32_t stage_tile_rows_by_stage[MAX_PIPELINE_STAGES];
-    __shared__ uint32_t stage_tile_cols_by_stage[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_rows_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_cols_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_inner_dim[MAX_PIPELINE_STAGES];
@@ -1990,8 +1906,6 @@ __device__ void JobIssuer()
     __shared__ PipelineFrontier frontier;
     __shared__ uint32_t pc_out;
     // Step 3: SOP-selected issue state for the parallel stamp loop.
-    __shared__ float*     sop_scratch_mat[M_MAX];
-    __shared__ uint32_t   sop_n_scratch;
     __shared__ DataBlock* gather_inputs[MAX_JOB_INPUTS];
     __shared__ uint32_t   gather_n_inputs;
     __shared__ DataBlock* fanout_outputs[MAX_DEVICES];
@@ -2001,6 +1915,29 @@ __device__ void JobIssuer()
     __shared__ FanoutRule sop_fanout;                  // captured SOP.fanout for the tile loop
     __shared__ WeightSource sop_weight_src;            // captured SOP.weight_src for operand binding
     // Step 4.5 #34: combine-window recipe state for this issue.
+    // Graph acquisition state plus the retained accounting assertion.
+    __shared__ uint32_t   graph_pc;                    // INVALID_PC = no graph schedule
+    __shared__ uint32_t   graph_rows;
+    __shared__ uint32_t   graph_input_cols;
+    // S2: colour -> slab for this node, from the load-time interval colouring.
+    // `graph_bound` false means this program has no graph and the legacy
+    // ping-pong scratch selection below is still in charge.
+    __shared__ DataBlock* graph_slabs[M_MAX];
+    __shared__ GraphNodeSlots graph_slots;
+    __shared__ bool       graph_bound;
+    // Two different questions, and they have different answers.
+    //   graph_sched_ok — can the graph SCHEDULE this firing? A retained combine
+    //     window (#34) reuses the same one-stage topology for consume and emit;
+    //     NodeRuntime/prototype slot zero supplies the phase-specific function.
+    //   graph_colour_ok — does the interval colouring OWN this node's slabs? It
+    //     covers the stage chain (source, per-stage outputs, sink) but not a
+    //     gather source set or a fan-out sink set, which come out of the same
+    //     ledger (design §10).
+    __shared__ bool       graph_sched_ok;
+    __shared__ bool       graph_colour_ok;
+    // This batch cannot finish on local work alone — see kInstanceAwaitsArrival.
+    __shared__ bool       graph_awaits_arrival;
+    __shared__ tapid::graph::GraphBatchStats graph_stats;
     __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
     __shared__ CombineWindow* win_ptr;
@@ -2030,9 +1967,66 @@ __device__ void JobIssuer()
     while (ShouldRun()) {
 
         if (t.linear_id == 0) {
+            // ---- S3: device-local watchdog ----------------------------------
+            // Role 0's source poll is idle for ~97% of a capture, so a 10 ms
+            // health sweep riding this loop is free, and it does NOT cost a
+            // daemon CTA. It also cannot be the thing that hangs: after the
+            // refactor JobIssuer has no blocking enqueue left, so its loop is
+            // bounded work plus a spin.
+            const uint64_t health_now = TapidGlobalClockNs();
+            if (d_config.health != nullptr &&
+                d_config.health_tracker != nullptr &&
+                health_now - g_health_last_sweep_ns >= kHealthSweepPeriodNs) {
+                g_health_last_sweep_ns = health_now;
+                tapid::graph::SampleHealth(
+                    d_config.sb, (uint32_t)d_config.sb_size, health_now,
+                    kHealthStallReportMs, d_config.health_tracker,
+                    d_config.health);
+#ifdef TAPID_TEST_PIPELINE_TRACE
+                // The completion classification the ScoreBoardWatcher used to own
+                // classification and the watchdog's must never disagree — they
+                // are the same predicate over the same consistent read, so a
+                // non-zero count is a real bug, not a race.
+                if (d_config.health->contradictions != 0u) {
+                    printf("[gpu%u] watchdog/SBW classification disagreement "
+                           "(%u): stalled=0x%08x complete=0x%08x list=%u\n",
+                           d_config.self_device_id,
+                           d_config.health->contradictions,
+                           d_config.health->stalled_sb_mask,
+                           d_config.health->complete_sb_mask,
+                           d_config.health->stalled_list_id);
+                    Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+                }
+                if (d_config.health->stalled_sb_mask != 0u ||
+                    d_config.health->leaked_slab_mask != 0u) {
+                    // Report only — a wedged run now leaves evidence naming the
+                    // board and the list instead of going silent.
+                    if (g_health_reported == 0u) {
+                        g_health_reported = 1u;
+                        printf("[gpu%u] watchdog: stalled_sb=0x%08x list=%u "
+                               "worst=%ums leaked_sb=0x%08x\n",
+                               d_config.self_device_id,
+                               d_config.health->stalled_sb_mask,
+                               d_config.health->stalled_list_id,
+                               d_config.health->worst_stall_ms,
+                               d_config.health->leaked_slab_mask);
+                    }
+                }
+#endif
+            }
+
             b_exit = false;
             this_buffer_out = nullptr;
             this_sb = nullptr;
+            graph_pc = INVALID_PC;   // shadow off until the issue recipe sets it
+            graph_rows = 0u;
+            graph_input_cols = 0u;
+            graph_bound = false;
+            graph_sched_ok = false;
+            graph_colour_ok = false;
+            graph_awaits_arrival = false;
+            graph_slots.valid = false;
+            for (uint32_t i = 0; i < (uint32_t)M_MAX; i++) graph_slabs[i] = nullptr;
             gather_n_inputs = 1u;
             for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) gather_inputs[i] = nullptr;
             fanout_n_outputs = 1u;
@@ -2196,11 +2190,34 @@ __device__ void JobIssuer()
                     b_exit = true;
                 }
 
+                // EmitPerSequence reuses one stage-0 topology for both firings;
+                // NodeRuntime slot 0 carries the phase-specific consume/emit
+                // prototype.  Its external window slabs are not statically
+                // coloured, but its graph schedule remains authoritative.
+                if (!b_exit) {
+                    graph_sched_ok = frontier.program_path
+                                         ? sop != nullptr
+                                         : d_config.graph != nullptr;
+                    // The colouring owns every slab this node takes from the
+                    // ledger, fetch and fanout rule included: a gather's extra
+                    // sources are arrivals out of the global work pool and a
+                    // masked route's destinations are peer ring slots, so
+                    // neither is ledger capacity, and an unmasked route's extra
+                    // sinks ARE coloured (design section 10). The one exception
+                    // is set below: a retained combine window's slabs are
+                    // window-owned and outlive any batch.
+                    graph_colour_ok = frontier.program_path && graph_sched_ok;
+                    graph_awaits_arrival =
+                        frontier.program_path && sop != nullptr &&
+                        sop->fetch == FetchRule::GatherByKeyWindow;
+                }
+
                 // ---- #34: combine-window recipe detection + consume binding. ----
                 if (!b_exit && frontier.program_path && sop != nullptr &&
                     sop->has_combine != 0u &&
                     sop->combine_rule.emit == EmitRule::EmitPerSequence) {
                     win_recipe = true;
+                    graph_colour_ok = false;
                     if (!win_emit_phase) {
                         CombineWindow* win = OpenCombineWindow(this_buffer_in->pc);
 #ifdef TAPID_TEST_PIPELINE_TRACE
@@ -2318,7 +2335,12 @@ __device__ void JobIssuer()
                         this_buffer_out = win_ptr->sink;
                         got_sink = true;
                     } else {
-                        got_sink = ClaimPipelineSink(frontier, pc_out, &this_buffer_out);
+                        // Retained combine firings share one graph topology but
+                        // their external window slabs are not interval-coloured;
+                        // keep sink selection on the existing ledger path.
+                        got_sink = ClaimPipelineSink(frontier, pc_out,
+                                                     &this_buffer_out,
+                                                     graph_colour_ok);
                     }
                     if (!got_sink || this_buffer_out == nullptr) {
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
@@ -2406,8 +2428,6 @@ __device__ void JobIssuer()
                     n_jobs_total = 0u;
                     for (uint32_t s = 0; s < MAX_PIPELINE_STAGES; s++) {
                         stage_n_tiles[s] = 0u;
-                        stage_tile_rows_by_stage[s] = 0u;
-                        stage_tile_cols_by_stage[s] = 0u;
                         stage_rows_logical[s] = 0u;
                         stage_cols_logical[s] = 0u;
                         stage_inner_dim[s] = 0u;
@@ -2419,6 +2439,18 @@ __device__ void JobIssuer()
                     const uint32_t grid_rows = (win_recipe && !win_emit_phase)
                                                    ? this_buffer_in->token_row_n
                                                    : this_buffer_out->token_row_n;
+                    graph_rows = grid_rows;
+                    // The node's input width. A stage that inherits its width
+                    // instead of declaring one resolves its column groups
+                    // against this, the same way row groups resolve against
+                    // grid_rows.
+                    graph_input_cols = this_buffer_in->token_col_n;
+                    // Retained combine consume/emit firings share the same node
+                    // topology. The current phase prototype in NodeRuntime slot
+                    // zero determines the derived worker function.
+                    graph_pc = graph_sched_ok
+                                   ? (frontier.program_path ? this_buffer_in->pc : 0u)
+                                   : INVALID_PC;
                     bool tile_plan_ok = true;
                     for (uint32_t s = 0; s < n_pipeline_stages; s++) {
                         const uint32_t stage_input_rows =
@@ -2510,15 +2542,9 @@ __device__ void JobIssuer()
                             break;
                         }
                         stage_tile_strategy[s] = lookup.strategy;
-                        stage_tile_rows_by_stage[s] =
-                            stage_tile_plan[s].completion_rows;
-                        stage_tile_cols_by_stage[s] =
-                            stage_tile_plan[s].completion_cols;
                         stage_n_tiles[s] = stage_tile_plan[s].job_count;
                         n_jobs_total += stage_n_tiles[s];
                     }
-                    sop_n_scratch = (frontier.program_path && sop != nullptr)
-                                        ? (uint32_t)sop->n_pingpong : 0u;
 #ifdef TAPID_TEST_CORE_PROFILE
                     if (CoreProfileCaptureActive(core_profile) &&
                         profile_plan_start_ns != 0u) {
@@ -2533,9 +2559,9 @@ __device__ void JobIssuer()
                     }
 #endif
 #ifdef TAPID_TEST_CORE_PROFILE
-                    // Issue #122: sub-probe for the reserved-set/scratch/fanout
-                    // claim chain (BindEntry/BindMid + ClaimScratchFromReserved +
-                    // ClaimFanoutOutputs) — all on thread 0.
+                    // Issue #122: sub-probe for the reserved-set/colour-bind/fanout
+                    // chain (BindEntry/BindMid + BindNodeWorkSlabs +
+                    // BindGraphFanoutOutputs) — all on thread 0.
                     uint64_t preissue_reserved_start =
                         CoreProfileCaptureActive(core_profile) ? TapidGlobalClockNs() : 0u;
 #endif
@@ -2561,10 +2587,12 @@ __device__ void JobIssuer()
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
                     } else if (frontier.program_path &&
-                               !ClaimScratchFromReserved(this_sb, this_buffer_in, this_buffer_out,
-                                                         sop_n_scratch, sop_scratch_mat)) {
-                        // Block pressure: the bound ledger cannot cover the SOP's declared
-                        // ping-pong set — release every claim and retry; never publish a
+                               !BindNodeWorkSlabs(
+                                   this_sb, graph_pc, this_buffer_in,
+                                   this_buffer_out, graph_colour_ok,
+                                   graph_slots, graph_slabs, &graph_bound)) {
+                        // Block pressure: the bound ledger cannot cover this node's
+                        // slab set — release every claim and retry; never publish a
                         // partially initialized ScoreBoard (IMPLEMENT_step3 Gate D).
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
@@ -2574,10 +2602,11 @@ __device__ void JobIssuer()
                                sop->fanout == FanoutRule::BulkByDevice &&
                                ((fanout_mask = SopFanoutDeviceMask(sop)),
                                 (fanout_mask == 0u
-                                     ? !ClaimFanoutOutputs(this_sb, this_buffer_in,
-                                                           this_buffer_out, pc_out,
-                                                           SopFanoutCount(sop),
-                                                           fanout_outputs, fanout_refs)
+                                     ? !BindGraphFanoutOutputs(
+                                           this_sb, graph_slots, graph_slabs,
+                                           this_buffer_in, this_buffer_out, pc_out,
+                                           SopFanoutCount(sop),
+                                           fanout_outputs, fanout_refs)
                                      : !ClaimMaskedFanoutOutputs(this_sb, this_buffer_in,
                                                                  this_buffer_out, pc_out,
                                                                  fanout_mask,
@@ -2800,8 +2829,7 @@ __device__ void JobIssuer()
 #endif
         InitScoreboard(this_sb, epoch_id, this_buffer_in, this_buffer_out,
                        pipeline_snapshot.stages, n_pipeline_stages,
-                       stage_n_tiles, stage_tile_rows_by_stage,
-                       stage_tile_cols_by_stage, n_jobs_total, t);
+                       n_jobs_total, t);
 #ifdef TAPID_TEST_CORE_PROFILE
         if (preissue_init_start != 0u) {
             const uint64_t now = TapidGlobalClockNs();
@@ -2811,11 +2839,96 @@ __device__ void JobIssuer()
         }
 #endif
 
+        // ---- graph instantiation + retained shadow assertions ---------------
+        // The graph is now acquisition authority. Preserve the two pre-S5
+        // checks: its job accounting must reproduce the planned total exactly,
+        // and its list headers must bind from the same colour table used for
+        // the prototype operands.
+        if (t.linear_id == 0) graph_stats = tapid::graph::GraphBatchStats{};
+        __syncthreads();
+        // ALWAYS initialize, even for a node the graph does not bind: a batch
+        // that skipped init would leave the previous batch's instance readable,
+        // and the worker retire assertion reads it back. Passing a null
+        // graph resets the instance and leaves it explicitly empty.
+        {
+            const bool bound = graph_pc != INVALID_PC;
+            tapid::graph::InitBatch(
+                this_sb, bound ? d_config.graph : nullptr,
+                bound ? graph_pc : 0u, graph_rows, graph_input_cols, epoch_id,
+                graph_slabs, (uint32_t)M_MAX, t.linear_id, t.stride,
+                &graph_stats);
+        }
+        if (t.linear_id == 0 && graph_pc != INVALID_PC) {
+            // Declare what this batch is waiting on. A gather / retained-combine
+            // firing cannot finish on local work alone — rows another device (or
+            // a later submission) must still arrive — and the device-local
+            // watchdog has no way to tell that from a wedge.
+            this_sb->graph.flags =
+                (win_recipe || graph_awaits_arrival)
+                    ? tapid::graph::kInstanceAwaitsArrival : 0u;
+        }
+        if (graph_pc != INVALID_PC) {
+            if (t.linear_id == 0) {
+                if (graph_stats.status == tapid::graph::GraphInitStatus::NoGraph) {
+                    // No graph was published for this program (its shapes are
+                    // not load-time knowable, or an upload failed). Shadow off
+                    // by design — there is nothing to compare against.
+                    g_graph_shadow_skipped++;
+                } else if (
+                    graph_stats.status != tapid::graph::GraphInitStatus::Ok ||
+                    graph_stats.n_jobs_expected != n_jobs_total) {
+                    printf("[gpu%u] graph shadow mismatch pc %u node_kind %u "
+                           "rows %u cols %u: "
+                           "status %u lists %u graph_jobs %u legacy_jobs %u "
+                           "roots %u zero_lists %u unbound %u\n",
+                           d_config.self_device_id, graph_pc,
+                           (uint32_t)frontier.step.node_kind, graph_rows,
+                           graph_input_cols,
+                           (uint32_t)graph_stats.status, graph_stats.n_lists,
+                           graph_stats.n_jobs_expected, n_jobs_total,
+                           graph_stats.n_roots, graph_stats.n_zero_lists,
+                           graph_stats.n_unbound_slots);
+                    g_graph_shadow_mismatch++;
+                    Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+                } else {
+                    g_graph_shadow_batches++;
+                }
+            }
+        } else if (t.linear_id == 0) {
+            g_graph_shadow_skipped++;
+        }
+
+        // S5: publish everything a worker needs to DERIVE any job of this node.
+        // Filled here, once per stage, from exactly the values the stamping
+        // loop below uses — so a derived job and a stamped job cannot drift.
+        if (t.linear_id == 0 && d_config.node_rt != nullptr) {
+            const uint32_t sb_idx = ScoreBoardIndexOf(this_sb);
+            if (sb_idx < (uint32_t)d_config.sb_size) {
+                tapid::graph::NodeRuntime& rt = d_config.node_rt[sb_idx];
+                rt.n_stages = n_pipeline_stages;
+                for (uint32_t sgi = 0u; sgi < n_pipeline_stages &&
+                                        sgi < (uint32_t)MAX_PIPELINE_STAGES; sgi++) {
+                    tapid::graph::StageRuntime& sr = rt.stage[sgi];
+                    sr.plan = stage_tile_plan[sgi];
+                    sr.strategy = stage_tile_strategy[sgi];
+                    sr.stage = pipeline_snapshot.stages[sgi];
+                    sr.rows = stage_rows_logical[sgi];
+                    sr.cols = stage_cols_logical[sgi];
+                    sr.batch_ctx = d_config.batch_ctx;
+                    sr.has_prev = sgi == 0u ? 0u : 1u;
+                    if (sgi != 0u) {
+                        sr.prev_plan = stage_tile_plan[sgi - 1u];
+                        sr.prev_stage = pipeline_snapshot.stages[sgi - 1u];
+                    } else {
+                        sr.prev_plan = tapid::StageTilePlan{};
+                        sr.prev_stage = StageDirective{};
+                    }
+                }
+            }
+        }
+
         if (t.linear_id == 0 && frontier.program_path) {
             // Overwrites the InitScoreboard defaults, so it has to follow it.
-            this_sb->worker_base_ind = worker_base_cursor % N_WORKERS_PER_DEVICE;
-            worker_base_cursor =
-                (this_sb->worker_base_ind + 1u) % N_WORKERS_PER_DEVICE;
             this_sb->n_input_blocks = (uint8_t)gather_n_inputs;
             for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
                 this_sb->input_blocks[i] =
@@ -2846,11 +2959,10 @@ __device__ void JobIssuer()
                 d_config.core_profile->issuer.sop_count++;
             }
 #endif
-            // Issue #122 probe: split pre-stamp (plan/decode/validate per stage,
-            // all thread-0 serial work above this __syncthreads) from the actual
-            // parallel stamp loop below. If pre-stamp dominates the Issue->
-            // StampComplete gap, the bottleneck is the planning/validation, not
-            // try_enqueue / try_enqueue_waiting.
+            // Issue #122 probe: split pre-stamp planning from the prototype
+            // construction below. If pre-stamp dominates the Issue->
+            // StampComplete gap, the bottleneck is planning rather than
+            // stage-runtime publication.
             TAPID_TRACE(TraceEvent::StampStart, 0xFFu, 0xFFu, 0u,
                         this_buffer_in->dblock_id,
                         this_buffer_out != nullptr ? this_buffer_out->dblock_id : 0xFFFFFFFFu,
@@ -2869,10 +2981,12 @@ __device__ void JobIssuer()
             __syncthreads();
 #endif
             const uint32_t stage_tiles = stage_n_tiles[stage];
-            for (int base = 0; base < stage_tiles; base += t.stride) {
-                uint32_t idx = t.linear_id + base;
-                int failed = 0;
-                if (idx < stage_tiles) {
+            const uint32_t idx = 0u;
+            int failed = 0;
+            // The graph owns per-tile acquisition.  Issuance now stamps only
+            // the stage prototype (tile zero); planning above already decoded
+            // and validated every tile through AddRectTopologyTile.
+            if (t.linear_id == 0u) {
                     tapid::TileStrategyInput tile_input{
                         d_config.batch_ctx, &pipeline_snapshot.stages[stage],
                         stage_rows_logical[stage], stage_cols_logical[stage],
@@ -2882,13 +2996,7 @@ __device__ void JobIssuer()
                     tapid::DecodedTile decoded{};
                     if (stage_tile_strategy[stage].decode == nullptr ||
                         !stage_tile_strategy[stage].decode(
-                            tile_input, stage_tile_plan[stage], idx, decoded) ||
-                        !DecodedTileFitsPlan(
-                            decoded, stage_rows_logical[stage], stage_cols_logical[stage],
-                            stage_tile_plan[stage],
-                            stage == 0u ? nullptr : &stage_tile_plan[stage - 1u],
-                            stage == 0u ? nullptr
-                                        : &pipeline_snapshot.stages[stage - 1u])) {
+                            tile_input, stage_tile_plan[stage], idx, decoded)) {
                         failed = 1;
                     }
                     Job j{};
@@ -2934,21 +3042,30 @@ __device__ void JobIssuer()
                     j.stage_idx     = (uint8_t)stage;
 
                     // Operand resolution (DESIGN_step3 §5): JobIssuer decodes every knowable
-                    // pointer; the worker only consumes. Program path inter-stage scratch is
-                    // the SOP's claimed ping-pong set from the bound ReservedSet
-                    // (claimed_scratch[stage % n_pingpong]) — never the global work-pool
-                    // ring. The Legacy no-program path keeps the Step-1 ring behavior.
-                    if (stage == 0) {
+                    // pointer; the worker only consumes. On the program path the
+                    // operands come from the load-time interval colouring —
+                    // j.in/j.output are a table lookup by the stage's slab_slot,
+                    // with no ping-pong modulo and no runtime role decision.
+                    // The Legacy no-program path keeps the Step-1 ring behavior.
+                    DataBlock* graph_in = nullptr;
+                    DataBlock* graph_out = nullptr;
+                    if (graph_bound && stage < graph_slots.n_stages) {
+                        const uint16_t si = graph_slots.in_slot[stage];
+                        const uint16_t so = graph_slots.out_slot[stage];
+                        if (si < graph_slots.n_slabs) graph_in = graph_slabs[si];
+                        if (so < graph_slots.n_slabs) graph_out = graph_slabs[so];
+                    }
+                    if (graph_in != nullptr) {
+                        j.in[0] = graph_in->matrix;
+                    } else if (stage == 0) {
                         j.in[0] = this_buffer_in->matrix;
-                    } else if (frontier.program_path) {
-                        j.in[0] = sop_scratch_mat[(stage - 1u) % sop_n_scratch];
                     } else {
                         j.in[0] = d_config.work_pool[(stage - 1u) % d_config.work_pool_size]->matrix;
                     }
-                    if (stage + 1u == n_pipeline_stages) {
+                    if (graph_out != nullptr) {
+                        j.output = graph_out->matrix;
+                    } else if (stage + 1u == n_pipeline_stages) {
                         j.output = this_buffer_out->matrix;
-                    } else if (frontier.program_path) {
-                        j.output = sop_scratch_mat[stage % sop_n_scratch];
                     } else {
                         j.output = d_config.work_pool[stage % d_config.work_pool_size]->matrix;
                     }
@@ -2997,7 +3114,16 @@ __device__ void JobIssuer()
 		                    // the SOP source as in[1], so a fork-join (x -> branch -> x + branch)
 		                    // needs no passenger column and no combine window.
 		                    if (frontier.program_path && stage > 0u && j.n_in >= 2u) {
-		                        j.in[1] = this_buffer_in->matrix;
+		                        // The residual source is a coloured buffer like any
+		                        // other; the colouring is what keeps it alive across
+		                        // the stages that do not read it.
+		                        DataBlock* res = nullptr;
+		                        if (graph_bound && stage < graph_slots.n_stages) {
+		                            const uint16_t sr = graph_slots.res_slot[stage];
+		                            if (sr < graph_slots.n_slabs) res = graph_slabs[sr];
+		                        }
+		                        j.in[1] = (res != nullptr) ? res->matrix
+		                                                   : this_buffer_in->matrix;
 		                    }
 		                    if (stage == 0 && frontier.program_path) {
 		                        for (uint32_t ii = 0; ii < j.n_in; ii++) {
@@ -3128,30 +3254,35 @@ __device__ void JobIssuer()
 	                               d_config.self_device_id, (uint32_t)j.func_type);
 	                        failed = 1;
 	                    }
+	                    // ResolveExpertWeightById took one swap-slot job
+	                    // reference for the prototype.  The queue path used to
+	                    // take one per stamped tile; retain the same lifetime by
+	                    // accounting for the remaining derived jobs in bulk.
+	                    if (!failed && j.weight_swap_slot != JOB_WEIGHT_SWAP_NONE &&
+	                        stage_tiles > 1u) {
+	                        d_config.local_sem->slots[j.weight_swap_slot].n_act_job
+	                            .fetch_add(stage_tiles - 1u,
+	                                       cuda::memory_order_relaxed);
+	                    }
 	                    j.output_row_beg = decoded.row_beg;
 	                    j.output_row_end = decoded.row_end;
 	                    j.output_col_beg = decoded.col_beg;
 	                    j.output_col_end = decoded.col_end;
 
-	                    uint32_t tgt = WorkerQueueTarget(j);
-	                    if (!failed) {
-	                        failed = (stage == 0)
-	                            ? !try_enqueue(
-	                                  j, this_sb, d_config.rt_cfg->omni_retry_limit,
-	                                  d_config.jq[tgt]
-#ifdef TAPID_TEST_CORE_PROFILE
-	                                  , &profile_stage_probe, tgt
-#endif
-	                                  )
-	                            : !try_enqueue_waiting(
-	                                  j, this_sb, d_config.rt_cfg->omni_retry_limit
-#ifdef TAPID_TEST_CORE_PROFILE
-	                                  , &profile_stage_probe
-#endif
-	                                  );
+	                    // S5: the stage's prototype. Every field except the tile
+	                    // bounds and the decoded keys is stage-uniform, so one
+	                    // stamped job IS the prototype for the whole stage. Taken
+	                    // from the real stamping path so the two cannot drift.
+	                    if (!failed && idx == 0u && d_config.node_rt != nullptr) {
+	                        const uint32_t sb_idx = ScoreBoardIndexOf(this_sb);
+	                        if (sb_idx < (uint32_t)d_config.sb_size &&
+	                            stage < (uint32_t)MAX_PIPELINE_STAGES) {
+	                            d_config.node_rt[sb_idx].proto[stage] = j;
+	                        }
 	                    }
+
                 if (failed) {
-                    printf("=== DAEMON ENQUEUE FAILURE ===\n");
+                    printf("=== DAEMON PROTOTYPE FAILURE ===\n");
                     printf("Failed at stage/tile: %u/%u\n", stage, idx);
                     printf("Stage tiles expected: %u\n", stage_tiles);
                     printf("Stripe width (blockDim.x): %u\n", t.stride);
@@ -3187,7 +3318,6 @@ __device__ void JobIssuer()
                 }
                 break;
             }
-            }
 #ifdef TAPID_TEST_CORE_PROFILE
             const CoreEnqueueProbe profile_stage_total = CoreBlockReduceEnqueue(
                 profile_stage_probe, t.linear_id, profile_warp_scratch);
@@ -3206,6 +3336,15 @@ __device__ void JobIssuer()
 #endif
         }
 
+        __syncthreads();
+
+        // Release-publish the completed NodeRuntime prototypes and graph
+        // instance together.  A worker that observes in_use == 1 can derive
+        // every tile from fully formed stage state.
+        if (!b_exit && t.linear_id == 0) {
+            __threadfence();
+            this_sb->in_use.store(1u, cuda::memory_order_release);
+        }
         __syncthreads();
 
         if (b_exit) {
@@ -3271,19 +3410,7 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     sb->n_jobs_expected.store(0u, cuda::memory_order_release);
     sb->n_jobs_finished.store(0u, cuda::memory_order_release);
     sb->n_jobs_published.store(0u, cuda::memory_order_release);
-    sb->current_stage = 0u;
     sb->n_stages = 0u;
-    sb->waiting_list.head.store(0u, cuda::memory_order_release);
-    sb->waiting_list.tail.store(0u, cuda::memory_order_release);
-    sb->waiting_list.count.store(0u, cuda::memory_order_release);
-    sb->waiting_list.direct_probe_fallbacks.store(0u, cuda::memory_order_release);
-    for (uint32_t word = 0u; word < WAITLIST_OCCUPANCY_WORDS; word++) {
-        sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
-    }
-    for (uint32_t stage = 0; stage < MAX_PIPELINE_STAGES; stage++) {
-        sb->stage_jobs_expected[stage].store(0u, cuda::memory_order_release);
-        sb->stage_jobs_finished[stage].store(0u, cuda::memory_order_release);
-    }
     sb->input = nullptr;
     sb->output = nullptr;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
@@ -3294,7 +3421,6 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     }
     sb->n_recv = 0u;
     ResetReservedSet(sb->reserved_set);
-    sb->worker_base_ind = 0u;
     sb->in_use.store(0, cuda::memory_order_release);
 }
 
@@ -3305,15 +3431,7 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
     sb->n_jobs_expected.store(0u, cuda::memory_order_release);
     sb->n_jobs_finished.store(0u, cuda::memory_order_release);
     sb->n_jobs_published.store(0u, cuda::memory_order_release);
-    sb->current_stage = 0u;
     sb->n_stages = 0u;
-    sb->waiting_list.head.store(0u, cuda::memory_order_release);
-    sb->waiting_list.tail.store(0u, cuda::memory_order_release);
-    sb->waiting_list.count.store(0u, cuda::memory_order_release);
-    sb->waiting_list.direct_probe_fallbacks.store(0u, cuda::memory_order_release);
-    for (uint32_t word = 0u; word < WAITLIST_OCCUPANCY_WORDS; word++) {
-        sb->waiting_list.occ[word].store(0u, cuda::memory_order_release);
-    }
     sb->input = nullptr;
     sb->output = nullptr;
     for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
@@ -3323,7 +3441,6 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
         sb->recv_refs[i] = BlockRef{};
     }
     sb->n_recv = 0u;
-    sb->worker_base_ind = 0u;
     sb->in_use.store(1u, cuda::memory_order_release);
 }
 
@@ -3334,127 +3451,19 @@ __device__ bool ShouldZeroCompletedInput(ScoreBoard* sb)
     return sb == nullptr || sb->output == nullptr || sb->output->pc == INVALID_PC;
 }
 
-__device__ bool check_all_zero(volatile uint32_t* active_workers, int n)
-{
-    for (int i = 0; i < n; i++) {
-        if (active_workers[i] != 0) return false;
-    }
-    return true;
-}
+// S6: nothing polls a ScoreBoard for completion any more.  The batch's
+// completion transition is the completing worker's own RetireJob, and the
+// per-stage completion bitmaps that used to answer "may this job start" are
+// gone with the promoter -- a list on the frontier is unlocked by construction.
+// CheckJobDone / IsStageTileDone / StageDependencySatisfied / IsWaitingJobReady
+// were the last readers of that bookkeeping and had no callers left; the two
+// invariants they carried live on where they are actually enforced:
+//   * "do not recycle a board under an in-flight completion" -> the worker's
+//     active_workers[] claim spans MarkJobFinished and the graph retire
+//     (src/workers.cu), asserted by tests/graph_completion_order_contract.sh.
+//   * "a board with an outstanding claim is running, not wedged" -> SampleHealth
+//     (src/graph_orchestration.cu).
 
-// Issue #122 design fix: the active_workers[] scan was a redundant safety belt
-// on top of the atomic counter check. Workers self-stamp n_jobs_finished via
-// MarkJobFinished (workers.cu), and they clear active_workers[w] BEFORE the
-// atomic increment, so by the time n_jobs_finished == n_jobs_expected every
-// contributing worker has already cleared its flag. The O(N_WORKERS) scan in
-// the SBW's hot poll loop is unnecessary; the design-correct gate is just the
-// three atomic checks. The scan is kept as a debug-only assertion that fires
-// once per violation (to surface ordering bugs) without blocking cleanup.
-__device__ bool CheckJobDone(ScoreBoard* sb)
-{
-    const bool counters_done =
-        (sb->n_jobs_finished.load(cuda::memory_order_acquire) == sb->n_jobs_expected.load(cuda::memory_order_acquire)) &&
-        (sb->in_use.load(cuda::memory_order_acquire) == 1) &&
-        (sb->n_jobs_expected.load(cuda::memory_order_acquire) > 0);
-    if (!counters_done) return false;
-#ifdef TAPID_TEST_PIPELINE_TRACE
-    // Debug-only invariant: if the counters say done, no worker should still
-    // claim to be active on this sb. A violation here means a worker set
-    // active_workers[w]=1 but hasn't reached MarkJobFinished yet — a real
-    // ordering bug worth surfacing, not a gate to block on.
-    if (!check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE)) {
-        static __device__ int s_assert_warn = 0;
-        if (s_assert_warn++ < 8) {
-            printf("[gpu%u] CheckJobDone invariant: counters done but active_workers has non-zero\n",
-                   d_config.self_device_id);
-        }
-    }
-#endif
-    return true;
-}
-
-__device__ bool CheckJobDoneWithDebug(ScoreBoard* sb)
-{
-    uint32_t finished = sb->n_jobs_finished.load(cuda::memory_order_acquire);
-    uint32_t expected = sb->n_jobs_expected.load(cuda::memory_order_acquire);
-    uint32_t in_use_val = sb->in_use.load(cuda::memory_order_acquire);
-
-    d_config.sbws->n_jobs_finished.store(finished, cuda::memory_order_relaxed);
-    d_config.sbws->n_jobs_expected.store(expected, cuda::memory_order_relaxed);
-    d_config.sbws->in_use.store(in_use_val, cuda::memory_order_relaxed);
-#ifdef TAPID_TEST_PIPELINE_TRACE
-    bool workers_zero = check_all_zero(sb->active_workers, N_WORKERS_PER_DEVICE);
-    d_config.sbws->active_workers_sum.store(workers_zero ? 0u : 1u, cuda::memory_order_relaxed);
-    if ((finished == expected) && (in_use_val == 1) && (expected > 0) && !workers_zero) {
-        static __device__ int s_dbg_warn = 0;
-        if (s_dbg_warn++ < 8) {
-            printf("[gpu%u] CheckJobDoneWithDebug invariant: counters done but active_workers has non-zero\n",
-                   d_config.self_device_id);
-        }
-    }
-#else
-    d_config.sbws->active_workers_sum.store(0u, cuda::memory_order_relaxed);
-#endif
-
-    bool result = (finished == expected) && (in_use_val == 1) && (expected > 0);
-    d_config.sbws->check_result.store(result ? 1u : 0u, cuda::memory_order_relaxed);
-    return result;
-}
-
-__device__ bool IsStageTileDone(ScoreBoard* sb, uint32_t stage, uint32_t tile_id)
-{
-    uint32_t word = tile_id / 32u;
-    uint32_t mask = 1u << (tile_id % 32u);
-    return (sb->stage_tile_done[stage][word].load(cuda::memory_order_acquire) & mask) != 0u;
-}
-
-// Issue #136 rework D2: the live readiness test, factored so it can be driven
-// either by a 128 B Job or by an 8 B WaitKey. Both forms read the SAME live
-// counters, so the key form is a genuine prefilter, not an approximation --
-// which is what lets the production promoter prune without a shared snapshot
-// and therefore without block barriers.
-__device__ bool StageDependencySatisfied(
-    ScoreBoard* sb, uint32_t stage_idx, uint32_t tile, uint32_t row,
-    uint32_t col)
-{
-    if (stage_idx == 0u) {
-        return true;
-    }
-
-    const uint32_t prev_stage = stage_idx - 1u;
-    const StageDependency dep = sb->stage_snapshot[prev_stage].dep;
-
-    switch (dep) {
-        case StageDependency::TileLocal:
-            return IsStageTileDone(sb, prev_stage, tile);
-        case StageDependency::RowStripe:
-            return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
-                   sb->stage_tile_cols[prev_stage];
-        case StageDependency::CrossStripe:
-            return sb->stage_row_finished[prev_stage][row].load(cuda::memory_order_acquire) >=
-                       sb->stage_tile_cols[prev_stage] &&
-                   sb->stage_col_finished[prev_stage][col].load(cuda::memory_order_acquire) >=
-                       sb->stage_tile_rows[prev_stage];
-        case StageDependency::FullBarrier:
-        default:
-            return sb->stage_jobs_finished[prev_stage].load(cuda::memory_order_acquire) >=
-                   sb->stage_jobs_expected[prev_stage].load(cuda::memory_order_acquire);
-    }
-}
-
-__device__ bool IsWaitingJobReady(ScoreBoard* sb, const Job& job)
-{
-    return StageDependencySatisfied(
-        sb, (uint32_t)job.stage_idx, (uint32_t)job.dependency_tile,
-        (uint32_t)job.dependency_row, (uint32_t)job.dependency_col);
-}
-
-__device__ bool IsWaitKeyReady(ScoreBoard* sb, const WaitKey& key)
-{
-    return StageDependencySatisfied(
-        sb, (uint32_t)key.StageIdx(), (uint32_t)key.DepTile(),
-        (uint32_t)key.DepRow(), (uint32_t)key.DepCol());
-}
 
 #ifdef TAPID_TEST_CORE_PROFILE
 __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
@@ -3470,7 +3479,7 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
     const uint32_t prev_stage = (uint32_t)job.stage_idx - 1u;
     const CoreScoreboardProfile& profile =
         d_config.core_profile->scoreboards[scoreboard_index];
-    switch (sb->stage_snapshot[prev_stage].dep) {
+    switch (sb->stage_directive[prev_stage].dep) {
         case StageDependency::TileLocal:
             return profile.tile_ready_ns[prev_stage][job.dependency_tile];
         case StageDependency::RowStripe:
@@ -3487,267 +3496,32 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
 }
 #endif
 
-// Issue #122 design fix: parallelize the WaitList slot scan across all 256
-// SBW threads. The original was single-threaded (called from
-// `if (t.linear_id == 0)`) and scanned all wl->capacity (128) slots
-// sequentially per SBW outer iteration — a real blocking point when the
-// WaitList is full and the JobIssuer is blocked on count>=capacity.
+
+
+// ---- S6: the ordered completion tail, owned by the completing worker -------
 //
-// Strided scan: thread T scans slots [T, T+stride, T+2*stride, ...]. With
-// stride=256 and capacity=128, threads 0..127 each scan 1 slot, threads
-// 128..255 are idle. Each thread does its own CAS + try_enqueue_without_publish;
-// concurrent promotes to the same per-worker pq are handled by the CAS in
-// enqueue_to_ring (only one wins per slot, losers retry on the next slot).
+// Seven steps whose ORDER is the contract (#41): local release/reset, output
+// park/bind, __threadfence, local B_READY, __threadfence_system, remote
+// B_READY, and finally the retained-window in-flight clear. A reader that sees
+// a published block must see every local effect behind it.
 //
-// Issue #136 rework: ONE body for both builds. The profile build differs only by
-// the `probe` argument, which is THREAD-LOCAL (registers/stack, plain arithmetic
-// -- never atomics; see #128). Nothing here is shared, so nothing here needs a
-// barrier, so the profile build measures the same promoter production runs.
+// COLLECTIVE: every thread of the calling CTA must reach this. The bulk of the
+// work is thread 0's bookkeeping, but BufferCleaner in the middle is a 68 MiB
+// memset that stays spread across all 256 threads — which is the whole reason
+// this moves to a worker CTA rather than staying on a single daemon.
 //
-// Returns the number of jobs THIS THREAD promoted (#134): the idle-poll backoff
-// needs to know whether the round did any work, and in the barrier-free loop
-// that signal is necessarily per-thread.
-__device__ uint32_t PromoteReadyWaitingJobs(ScoreBoard* sb, ThreadLayout t
-#ifdef TAPID_TEST_CORE_PROFILE
-    , CorePromotionProbe* probe
-#endif
-)
+// Entered exactly once per batch: RetireJob hands out Retire::SopComplete on a
+// node-level counter that exactly one CTA observes reaching its expected value.
+__device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
 {
-    uint32_t promoted = 0u;
-#ifdef TAPID_TEST_CORE_PROFILE
-    const bool profile_on = CoreProfileCaptureActive(d_config.core_profile);
-#endif
-    JobWaitingList* wl = &sb->waiting_list;
-    if (sb->in_use.load(cuda::memory_order_acquire) == 0 ||
-        wl->count.load(cuda::memory_order_acquire) == 0) {
-        return promoted;
-    }
-
-    for (uint32_t slot = t.linear_id; slot < wl->capacity; slot += t.stride) {
-#ifdef TAPID_TEST_CORE_PROFILE
-        // Counted per actual visit now, rather than seeded as wl->capacity by
-        // thread 0 -- the seed was only there because the probe was shared.
-        if (profile_on) probe->slots_scanned++;
-#endif
-        // Issue #136: two-step prune, no shared state and therefore no barriers.
-        // occ[] is 128 B for the whole 1024-slot list, so it stays resident
-        // instead of touching 1024 scattered 32 B Slot sectors; the 8 B WaitKey
-        // then decides candidacy against LIVE counters, so a 128 B Job is only
-        // read for a slot that is about to be claimed. Both prunes are hints --
-        // the CAS below is authoritative.
-        if (!WaitListIsOccupied(wl, slot)) {
-            continue;
-        }
-        if (!IsWaitKeyReady(sb, LoadWaitKey(&wl->keys[slot]))) {
-            continue;
-        }
-        if (wl->slots[slot].ready.load(cuda::memory_order_acquire) != 1u) {
-            continue;
-        }
-        uint32_t expected = 1u;
-        if (!wl->slots[slot].ready.compare_exchange_strong(
-                expected, 2u, cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) probe->cas_failures++;
-#endif
-            continue;
-        }
-
-        Job job = wl->slots[slot].job;
-        if (!IsWaitingJobReady(sb, job)) {
-            // The sidecars are hints only. A reused slot or stale counter snapshot
-            // must never turn into a false promotion.
-            wl->slots[slot].ready.store(1u, cuda::memory_order_release);
-            continue;
-        }
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (profile_on) {
-            probe->dependencies_ready++;
-            const uint64_t ready_ns = CoreDependencyReadyNs(sb, job);
-            if (ready_ns != 0u) {
-                const uint64_t now = TapidGlobalClockNs();
-                const uint64_t lag = now >= ready_ns ? now - ready_ns : 0u;
-                probe->lag_count++;
-                probe->lag_total_ns = CoreSaturatingAdd(probe->lag_total_ns, lag);
-                probe->lag_min_ns = CoreMinNonzero(probe->lag_min_ns, lag);
-                if (lag > probe->lag_max_ns) probe->lag_max_ns = lag;
-            }
-        }
-#endif
-
-        uint32_t target = WorkerQueueTarget(job);
-        // Short retry limit: if pq[target] is transiently full, back off and
-        // let other slots drain rather than blocking the entire watcher.
-        const uint64_t PQ_ENQUEUE_RETRY = 1000000u;  // ~64 ms at 64 ns/retry
-        bool enqueued = false;
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (profile_on) {
-            CoreEnqueueProbe enqueue_observation{};
-            enqueued = try_enqueue_without_publish(
-                job, PQ_ENQUEUE_RETRY, d_config.pq[target],
-                &enqueue_observation, target);
-            CoreEnqueueAccumulate(probe->enqueue, enqueue_observation);
-        } else {
-            enqueued = try_enqueue_without_publish(
-                job, PQ_ENQUEUE_RETRY, d_config.pq[target], nullptr, target);
-        }
-#else
-        enqueued = try_enqueue_without_publish(
-            job, PQ_ENQUEUE_RETRY, d_config.pq[target]);
-#endif
-        if (enqueued) {
-            promoted++;
-            const uint32_t old_count = wl->count.fetch_sub(
-                1u, cuda::memory_order_release);
-            // Clear the hint while the slot is still claimed. A producer may
-            // reuse it immediately after ready becomes zero.
-            WaitListClearOccupied(wl, slot);
-            wl->slots[slot].ready.store(0u, cuda::memory_order_release);
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) {
-                probe->promoted++;
-                d_config.core_profile->active_waitlist_jobs.fetch_sub(
-                    1u, cuda::memory_order_relaxed);
-                if (old_count == 1u) {
-                    CoreEmitEvent(
-                        d_config.core_profile,
-                        CoreProfileEventType::WaitListBecameEmpty,
-                        TapidGlobalClockNs(), 0u, (uint32_t)sb->epoch_id,
-                        (uint16_t)job.stage_idx);
-                }
-            }
-#endif
-        } else {
-            // pq[target] still full after ~64 ms — restore slot and skip it for now.
-            // ScoreBoardWatcher will retry on the next outer-loop iteration.
-            wl->slots[slot].ready.store(1u, cuda::memory_order_release);
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (profile_on) probe->queue_failures++;
-#endif
-        }
-    }
-    return promoted;
-}
-
-// Issue #122 RFC §4 (renamed from JobHandlingDaemon to JobPromoter to align
-// with JobIssuer / ScoreBoardWatcher naming): dedicated daemon CTA that
-// continuously scans in-use ScoreBoards' WaitLists and promotes ready entries
-// to per-worker PromotionQueues. Decouples promotion cadence from SBW's
-// detect+cleanup cycle — the root cause of the 0.97–10.3 ms `ready→promotion`
-// latency growth measured in issue #122.
-//
-// Microbench (tests/waitlist_contention_bench.cu, RFC §5) confirmed that the
-// WaitList queue layout is NOT the bottleneck under continuous draining
-// (scan/enq=1.00, retry/enq=0.00 at N_SHARDS=1). The real contention comes
-// from SBW-gated bursty draining; this daemon provides the continuous drain
-// that eliminates it.
-//
-// All 256 threads call PromoteReadyWaitingJobs in parallel (strided scan,
-// same as the old SBW call site).
-//
-// Issue #136 rework: the profile/production split that #127 introduced here is
-// GONE, and deliberately so -- both builds now run this one barrier-free loop.
-//
-// History, because the shape is not obvious. #127 split the two builds because
-// the profile build accumulated into a __shared__ CorePromotionProbe (a
-// per-thread probe cannot take atomics -- CUDA has no atomics on local memory),
-// shared accumulation needs __syncthreads() to publish, every barrier must be
-// reached by all 256 threads, and this loop's `continue` on `in_use` is
-// per-thread. So "add timers" cascaded into "block-uniform loop", which #127
-// measured at ~15% of end-to-end prefill. #136 then deleted the barrier-free
-// variant outright and shipped the barrier shape into production, where it
-// wedged 1024-token prefill.
-//
-// The cascade is cut at its root: the probe is now thread-local and flushed
-// straight into CoreSbwProfile with device atomics once per round
-// (CoreSbwAtomicAccumulatePromotion). No shared state, no barriers, no
-// block-uniform predicates -- and, importantly, the profile build now measures
-// the same promoter production runs, instead of a structurally different one.
-//
-// #134: the idle-poll backoff state here is deliberately PER-THREAD, and stays so.
-//
-// The 256 threads share a strided WaitList scan, so a thread that happens to own no ready
-// slots polls more slowly than its peers -- including on rounds where ITS slots became
-// ready. Making the decision block-uniform would need a __shared__ flag and a
-// __syncthreads() pair, i.e. exactly the structure this comment exists to keep out.
-//
-// The per-thread version is safe only because the ceiling SATURATES at 1 ms. A lagging
-// thread falls at most one ceiling-length behind per round, so worst-case added promotion
-// latency is bounded at ~1 ms x 129 steps rather than growing without limit. No job is
-// lost and no thread stops scanning; only its cadence relaxes. If the ceiling is ever
-// raised, revisit this -- the bound is the whole argument.
-//
-// #136: the per-round cost this loop used to carry -- a 1024-sector sweep of `ready` at
-// Slot stride -- is gone. PromoteReadyWaitingJobs prunes on the 128 B occupancy bitmap
-// and then on an 8 B WaitKey evaluated against live counters, so a 128 B Job is only
-// touched for a slot about to be claimed.
-__device__ void JobPromoter()
-{
-    const ThreadLayout t = LinearThreadLayout();
-    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
-    while (ShouldRun()) {
-        uint32_t round_promoted = 0u;
-#ifdef TAPID_TEST_CORE_PROFILE
-        // Thread-local: plain arithmetic only. Flushed once per round below.
-        CorePromotionProbe probe{};
-        const bool profile_on = CoreProfileCaptureActive(d_config.core_profile);
-#endif
-        for (size_t i = 0; i < d_config.sb_size; i++) {
-            ScoreBoard* sb = d_config.sb[i];
-            if (sb->in_use.load(cuda::memory_order_acquire) == 0) continue;
-#ifdef TAPID_TEST_CORE_PROFILE
-            // promotion_scan keeps its pre-#136 meaning: one wall-clock sample
-            // per active ScoreBoard per round. Thread 0 times its own pass and
-            // writes the aggregate alone, so no barrier and no race.
-            const uint64_t scan_start_ns =
-                (profile_on && t.linear_id == 0) ? TapidGlobalClockNs() : 0u;
-            round_promoted += PromoteReadyWaitingJobs(sb, t, &probe);
-            if (profile_on && t.linear_id == 0) {
-                CoreDurationAdd(d_config.core_profile->sbw.promotion_scan,
-                                TapidGlobalClockNs() - scan_start_ns);
-            }
-#else
-            round_promoted += PromoteReadyWaitingJobs(sb, t);
-#endif
-        }
-#ifdef TAPID_TEST_CORE_PROFILE
-        // Flush into the same CoreSbwProfile fields the pre-#125 SBW call site
-        // published, so `promoted` / `readiness_to_promotion` keep their meaning
-        // across the daemon split.
-        if (profile_on) {
-            CoreSbwAtomicAccumulatePromotion(
-                &d_config.core_profile->sbw, probe);
-        }
-#endif
-        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-        PollBackoffSleep(backoff, round_promoted == 0u, backoff_base_ns,
-                         backoff_max_ns, NANOSLEEP_POLL_GROWTH);
-    }
-}
-
-__device__ void ScoreBoardWatcher()
-{
-    const ThreadLayout t = LinearThreadLayout();
-    // #134: SBW already ends every round with __syncthreads() before its sleep, so a
-    // block-uniform idle signal is free here. "Active" = at least one scoreboard was
-    // found complete and cleaned this round.
-    __shared__ bool s_round_cleaned;
-    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
-    __shared__ bool do_cleaning;
-    __shared__ ScoreBoard* this_sb;
     __shared__ bool cleaning_program_path;
     __shared__ bool cleaning_terminal_output;
     __shared__ DataBlock* cleaning_output;
     __shared__ DataBlock* ready_blocks[MAX_DEVICES];
     __shared__ uint32_t ready_n;
-    // Step 4.5 (#30/#31): remote reception blocks published this cleanup — flipped LAST
-    // (after all local cleanup/park/reset, the #41 publication-order rule), via a system
-    // fence + a remote B_READY store per destination (sender-local flip realization).
+    // Step 4.5 (#30/#31): remote reception blocks published by this cleanup are
+    // flipped LAST, after every local effect, via a system fence plus one
+    // remote B_READY store per destination.
     __shared__ DataBlock* remote_blocks[MAX_DEVICES];
 #ifdef TAPID_TEST_PIPELINE_TRACE
     __shared__ uint8_t   remote_dst[MAX_DEVICES];
@@ -3755,417 +3529,256 @@ __device__ void ScoreBoardWatcher()
     __shared__ uint32_t  remote_batch[MAX_DEVICES];
 #endif
     __shared__ uint32_t  remote_n;
-    // #34: the completed batch's retained window sink (consume output or emit input);
-    // its window's in_flight flag is cleared LAST, after all cleanup (the #41 rule).
+    // #34: the completed batch's retained window sink; its in-flight flag is
+    // cleared last of all.
     __shared__ DataBlock* window_sink;
 #ifdef TAPID_TEST_CORE_PROFILE
-    __shared__ bool profile_scoreboard_active;
-    __shared__ bool profile_sample_inactive;
-    __shared__ uint64_t profile_visit_start_ns;
-    __shared__ uint64_t profile_completion_start_ns;
     __shared__ uint64_t profile_cleanup_start_ns;
-    __shared__ uint32_t profile_round_active_workers;
-    uint32_t profile_inactive_sample_counter = 0u;
 #endif
 
-    if (t.linear_id == 0) {
-        d_config.sbws->status.store(SB_INITIATED, cuda::memory_order_release);
-    }
-
-    __syncthreads();
-
-    while (ShouldRun()) {
-        if (t.linear_id == 0) s_round_cleaned = false;   // #134 per-round idle signal
-        __syncthreads();
-#ifdef TAPID_TEST_CORE_PROFILE
-        if (t.linear_id == 0) profile_round_active_workers = 0u;
-#endif
-        for (size_t i = 0; i < d_config.sb_size; i++) {
             if (t.linear_id == 0) {
-                this_sb = d_config.sb[i];
-                d_config.sbws->status.store(SB_IDLE, cuda::memory_order_release);
-                d_config.sbws->scoreboard_id.store((uint32_t)i);
 #ifdef TAPID_TEST_CORE_PROFILE
-                profile_scoreboard_active =
-                    this_sb->in_use.load(cuda::memory_order_acquire) != 0u;
-                profile_sample_inactive = false;
-                if (CoreProfileCaptureActive(d_config.core_profile)) {
-                    const uint64_t now = TapidGlobalClockNs();
-                    if (profile_scoreboard_active) {
-                        profile_visit_start_ns = now;
-                        CoreScoreboardProfile& scoreboard_profile =
-                            d_config.core_profile->scoreboards[i];
-                        if (scoreboard_profile.last_visit_ns != 0u) {
-                            CoreDurationAdd(
-                                d_config.core_profile->sbw.active_visit_gap,
-                                now - scoreboard_profile.last_visit_ns);
-                        }
-                        scoreboard_profile.last_visit_ns = now;
-                        // #127: promotion accounting moved to JobPromoter with
-                        // the promote call itself (#125); SBW no longer seeds
-                        // or publishes a promotion probe.
-                    } else {
-                        profile_sample_inactive =
-                            ((profile_inactive_sample_counter++ & 255u) == 0u);
-                        if (profile_sample_inactive) profile_visit_start_ns = now;
-                    }
-                }
+                profile_cleanup_start_ns =
+                    CoreProfileCaptureActive(d_config.core_profile)
+                        ? TapidGlobalClockNs() : 0u;
 #endif
-            }
-            __syncthreads();
-            // Issue #122 RFC §4.3: PromoteReadyWaitingJobs moved to the
-            // dedicated JobPromoter daemon (role 7 in omni_entry). SBW now
-            // focuses on detect + cleanup only; promotion runs continuously
-            // in a separate CTA, decoupling the scan cadence from SBW's
-            // per-iteration cleanup cost.
-#ifdef TAPID_TEST_CORE_PROFILE
-            if (t.linear_id == 0 && profile_scoreboard_active &&
-                CoreProfileCaptureActive(d_config.core_profile)) {
-                profile_completion_start_ns = TapidGlobalClockNs();
-            }
-#endif
-            if (t.linear_id == 0) {
-                for (uint32_t stage = 0; stage < this_sb->n_stages; stage++) {
-                    if (this_sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire) > 0 &&
-                        this_sb->stage_jobs_finished[stage].load(cuda::memory_order_acquire) >=
-                            this_sb->stage_jobs_expected[stage].load(cuda::memory_order_acquire)) {
-                        this_sb->current_stage = stage;
-                    }
+                cleaning_output = sb->output;
+                cleaning_program_path = (cleaning_output != nullptr &&
+                                         cleaning_output->pc != INVALID_PC);
+                cleaning_terminal_output =
+                    cleaning_program_path && cleaning_output->pool_id == POOL_TERMINAL;
+                ready_n = 0u;
+                remote_n = 0u;
+                window_sink = nullptr;
+                for (uint32_t r = 0; r < (uint32_t)MAX_DEVICES; r++) {
+                    ready_blocks[r] = nullptr;
+                    remote_blocks[r] = nullptr;
                 }
-                do_cleaning = CheckJobDoneWithDebug(this_sb);
-                if (do_cleaning) s_round_cleaned = true;
-#ifdef TAPID_TEST_CORE_PROFILE
-                if (CoreProfileCaptureActive(d_config.core_profile)) {
-                    const uint64_t now = TapidGlobalClockNs();
-                    if (profile_scoreboard_active) {
-                        CoreDurationAdd(
-                            d_config.core_profile->sbw.completion_check,
-                            now - profile_completion_start_ns);
-                    } else if (profile_sample_inactive) {
-                        CoreDurationAdd(
-                            d_config.core_profile->sbw.inactive_scan,
-                            now - profile_visit_start_ns);
-                    }
-                    // Issue #122 per-SOP profile: peak active workers on this
-                    // scoreboard, and accumulate into the round-total so the
-                    // post-round all-workers-idle state machine can decide.
-                    uint32_t active_count = 0u;
-                    for (uint32_t w = 0u; w < (uint32_t)N_WORKERS_PER_DEVICE; w++) {
-                        if (this_sb->active_workers[w] != 0u) active_count++;
-                    }
-                    profile_round_active_workers += active_count;
-                    CoreScoreboardProfile& sb_profile =
-                        d_config.core_profile->scoreboards[i];
-                    if (active_count > sb_profile.peak_active_workers) {
-                        sb_profile.peak_active_workers = active_count;
-                    }
+                // #34: consume batch — the retained window sink is the output; it is
+                // never published or ledgered, only its in-flight flag clears at the end.
+                if (cleaning_output != nullptr && cleaning_output->retained_sink != 0u) {
+                    window_sink = cleaning_output;
                 }
-#endif
-                // Issue #122 latency probe: snapshot the moment the SBW first
-                // observes a scoreboard complete, BEFORE any cleanup runs. The
-                // gap StampComplete -> SbwDetect bounds the worker compute +
-                // SBW poll latency for the step whose jobs this sb holds; the
-                // gap SbwDetect -> ParkPublish bounds the SBW cleanup.
-                if (do_cleaning) {
-                    DataBlock* in_blk = this_sb->input;
-                    DataBlock* out_blk = this_sb->output;
-                    TAPID_TRACE(TraceEvent::SbwDetect, 0xFFu, 0xFFu, 0u,
-                                in_blk != nullptr ? in_blk->dblock_id : 0xFFFFFFFFu,
-                                out_blk != nullptr ? out_blk->dblock_id : 0xFFFFFFFFu,
-                                in_blk != nullptr ? in_blk->pc : INVALID_PC,
-                                out_blk != nullptr ? out_blk->pc : INVALID_PC,
-                                in_blk != nullptr ? (uint32_t)in_blk->request_id : 0u,
-                                0u, 0xFFFFFFFFu, 0xFFFFFFFFu);
-                }
-            }
 
-            __syncthreads();
-
-            if (do_cleaning) {
-                if (t.linear_id == 0) {
-#ifdef TAPID_TEST_CORE_PROFILE
-                    profile_cleanup_start_ns =
-                        CoreProfileCaptureActive(d_config.core_profile)
-                            ? TapidGlobalClockNs() : 0u;
-#endif
-                    cleaning_output = this_sb->output;
-                    cleaning_program_path = (cleaning_output != nullptr &&
-                                             cleaning_output->pc != INVALID_PC);
-                    cleaning_terminal_output =
-                        cleaning_program_path && cleaning_output->pool_id == POOL_TERMINAL;
-                    ready_n = 0u;
-                    remote_n = 0u;
-                    window_sink = nullptr;
-                    for (uint32_t r = 0; r < (uint32_t)MAX_DEVICES; r++) {
-                        ready_blocks[r] = nullptr;
-                        remote_blocks[r] = nullptr;
-                    }
-                    // #34: consume batch — the retained window sink is the output; it is
-                    // never published or ledgered, only its in-flight flag clears at the end.
-                    if (cleaning_output != nullptr && cleaning_output->retained_sink != 0u) {
-                        window_sink = cleaning_output;
-                    }
-
-                    if (cleaning_program_path && !cleaning_terminal_output &&
-                        window_sink == nullptr) {
-                        if (this_sb->n_recv > 0u) {
-                            for (uint32_t r = 0;
-                                 r < this_sb->n_recv && r < (uint32_t)MAX_DEVICES;
-                                 r++) {
-                                DataBlock* recv = this_sb->recv_blocks[r];
-                                if (recv == nullptr) continue;
-                                if (this_sb->recv_refs[r].dblock_id >= (uint32_t)N_WORK_SLABS &&
-                                    this_sb->recv_refs[r].pool_id == POOL_WORK) {
-                                    // Reception-ring destination (#31), self OR peer: the
-                                    // receiver owns it via land-!=-run — NEVER leak a
-                                    // sender-local bound_sb; flip happens last, below.
-                                    remote_blocks[remote_n] = recv;
+                if (cleaning_program_path && !cleaning_terminal_output &&
+                    window_sink == nullptr) {
+                    if (sb->n_recv > 0u) {
+                        for (uint32_t r = 0;
+                             r < sb->n_recv && r < (uint32_t)MAX_DEVICES;
+                             r++) {
+                            DataBlock* recv = sb->recv_blocks[r];
+                            if (recv == nullptr) continue;
+                            if (sb->recv_refs[r].dblock_id >= (uint32_t)N_WORK_SLABS &&
+                                sb->recv_refs[r].pool_id == POOL_WORK) {
+                                // Reception-ring destination (#31), self OR peer: the
+                                // receiver owns it via land-!=-run — NEVER leak a
+                                // sender-local bound_sb; flip happens last, below.
+                                remote_blocks[remote_n] = recv;
 #ifdef TAPID_TEST_PIPELINE_TRACE
-                                    remote_dst[remote_n]    = (uint8_t)this_sb->recv_refs[r].device_id;
-                                    remote_pc[remote_n]     = this_sb->recv_refs[r].dblock_id;
-                                    remote_batch[remote_n]  =
-                                        (this_sb->input != nullptr)
-                                            ? (uint32_t)this_sb->input->request_id : 0u;
+                                remote_dst[remote_n]    = (uint8_t)sb->recv_refs[r].device_id;
+                                remote_pc[remote_n]     = sb->recv_refs[r].dblock_id;
+                                remote_batch[remote_n]  =
+                                    (sb->input != nullptr)
+                                        ? (uint32_t)sb->input->request_id : 0u;
 #endif
-                                    remote_n++;
-                                    continue;
-                                }
-                                recv->bound_sb = this_sb;
-                                ready_blocks[ready_n++] = recv;
+                                remote_n++;
+                                continue;
                             }
-                        } else if (cleaning_output->pool_id == POOL_WORK) {
-                            cleaning_output->bound_sb = this_sb;
-                            ready_blocks[ready_n++] = cleaning_output;
+                            recv->bound_sb = sb;
+                            ready_blocks[ready_n++] = recv;
                         }
-                    }
-                    d_config.sbws->status.store(SB_WORKING, cuda::memory_order_release);
-                    if (cleaning_program_path) {
-                        // Producer completion finalizes the §5.6.6 drop handshake: every
-                        // B_DROPPED slab goes B_CLEANED, leaves the ledger, returns budget.
-                        FinalizeDroppedReserved(this_sb);
-                    }
-                    if (cleaning_program_path && cleaning_terminal_output) {
-                        ReleaseReservedSetToCleaned(this_sb, true);
+                    } else if (cleaning_output->pool_id == POOL_WORK) {
+                        cleaning_output->bound_sb = sb;
+                        ready_blocks[ready_n++] = cleaning_output;
                     }
                 }
-                __syncthreads();
-                if (ShouldZeroCompletedInput(this_sb)) {
-                    // Zeroing is dtype-agnostic (zero bits are zero at any width).
-                    BufferCleaner(this_sb->input, t);
+                if (cleaning_program_path) {
+                    // Producer completion finalizes the §5.6.6 drop handshake: every
+                    // B_DROPPED slab goes B_CLEANED, leaves the ledger, returns budget.
+                    FinalizeDroppedReserved(sb);
                 }
-                __syncthreads();
-                if (t.linear_id == 0) {
-                    if (!cleaning_program_path) {
-                        SubstrateReleaseToCleaned(this_sb->input);
-                        ScoreBoardResetter(this_sb);
-                        if (cleaning_output != nullptr) {
-                            __threadfence();
-                            cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                if (cleaning_program_path && cleaning_terminal_output) {
+                    ReleaseReservedSetToCleaned(sb, true);
+                }
+            }
+            __syncthreads();
+            if (ShouldZeroCompletedInput(sb)) {
+                // Zeroing is dtype-agnostic (zero bits are zero at any width).
+                BufferCleaner(sb->input, t);
+            }
+            __syncthreads();
+            if (t.linear_id == 0) {
+                if (!cleaning_program_path) {
+                    SubstrateReleaseToCleaned(sb->input);
+                    ScoreBoardResetter(sb);
+                    if (cleaning_output != nullptr) {
+                        __threadfence();
+                        cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                    }
+                } else if (cleaning_terminal_output) {
+                    if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
+                        SubstrateReleaseToCleaned(sb->input);
+                    } else if (sb->input != nullptr &&
+                               sb->input->recv_src_device != 0xFFFFFFFFu) {
+                        // Step 4.5 (#31): a landed reception block consumed directly by
+                        // the terminal step returns to its ring (credit restored).
+                        TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
+                                    (uint8_t)cleaning_output->pool_id, 0u,
+                                    sb->input->dblock_id,
+                                    cleaning_output->dblock_id,
+                                    sb->input->pc, INVALID_PC,
+                                    (uint32_t)cleaning_output->request_id, 0u,
+                                    0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
+                                    (uint8_t)sb->input->recv_src_device,
+                                    (uint8_t)d_config.self_device_id);
+                        RecvReleaseSlab(sb->input);
+                    }
+                    if (cleaning_output != nullptr) {
+                        TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
+                                    (uint8_t)cleaning_output->pool_id, 0u,
+                                    0xFFFFFFFFu, cleaning_output->dblock_id,
+                                    cleaning_output->pc, INVALID_PC,
+                                    (uint32_t)cleaning_output->request_id, 0u,
+                                    0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
+                                    (uint8_t)d_config.self_device_id,
+                                    (uint8_t)d_config.self_device_id);
+                    }
+                    ScoreBoardResetter(sb);
+                    if (cleaning_output != nullptr) {
+                        __threadfence();
+                        cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                    }
+                } else {
+                    // Local continuation exists only if a LOCAL ready block survives
+                    // this cleanup; a batch whose every output went remote has LEFT the
+                    // device — release everything (the receiver re-admits, land != run).
+                    const bool batch_left_device = (ready_n == 0u);
+                    for (uint32_t ii = 0;
+                         ii < sb->n_input_blocks && ii < (uint32_t)MAX_JOB_INPUTS;
+                         ii++) {
+                        DataBlock* in = sb->input_blocks[ii];
+                        if (in == nullptr) continue;
+                        bool seen = false;
+                        for (uint32_t jj = 0; jj < ii; jj++) {
+                            if (sb->input_blocks[jj] == in) seen = true;
                         }
-                    } else if (cleaning_terminal_output) {
-                        if (this_sb->input != nullptr && this_sb->input->pool_id == POOL_TERMINAL) {
-                            SubstrateReleaseToCleaned(this_sb->input);
-                        } else if (this_sb->input != nullptr &&
-                                   this_sb->input->recv_src_device != 0xFFFFFFFFu) {
-                            // Step 4.5 (#31): a landed reception block consumed directly by
-                            // the terminal step returns to its ring (credit restored).
-                            TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
-                                        (uint8_t)cleaning_output->pool_id, 0u,
-                                        this_sb->input->dblock_id,
-                                        cleaning_output->dblock_id,
-                                        this_sb->input->pc, INVALID_PC,
-                                        (uint32_t)cleaning_output->request_id, 0u,
-                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
-                                        (uint8_t)this_sb->input->recv_src_device,
-                                        (uint8_t)d_config.self_device_id);
-                            RecvReleaseSlab(this_sb->input);
+                        if (seen) continue;
+                        if (in->retained_sink != 0u) {
+                            // #34 emit batch: the window sink was the SOURCE — hand it
+                            // back to the window (accepting again); in-flight clears
+                            // at the end of this cleanup.
+                            window_sink = in;
+                            in->status.store(B_FILLING, cuda::memory_order_release);
+                        } else if (in->pool_id == POOL_TERMINAL) {
+                            SubstrateReleaseToCleaned(in);
+                        } else if (in->recv_src_device != 0xFFFFFFFFu) {
+                            // Step 4.5 (#31): consumed reception block → back to ring.
+                            RecvReleaseSlab(in);
+                        } else if (!batch_left_device) {
+                            in->pc = INVALID_PC;
+                            in->status.store(B_INUSE, cuda::memory_order_release);
+                            MarkReservedRole(sb, in, ReservedRole::Spare, 0u);
                         }
-                        if (cleaning_output != nullptr) {
-                            TAPID_TRACE(TraceEvent::Terminal, 0xFFu,
-                                        (uint8_t)cleaning_output->pool_id, 0u,
-                                        0xFFFFFFFFu, cleaning_output->dblock_id,
-                                        cleaning_output->pc, INVALID_PC,
-                                        (uint32_t)cleaning_output->request_id, 0u,
+                        // batch_left_device: ledger inputs are released below with the
+                        // whole ReservedSet — no spare-ify needed.
+                    }
+                    // Step 3: the batch's ping-pong scratch is consumed — return every
+                    // Scratch slab to an idle Spare for the next node / suffix drop.
+                    ReleaseScratchToSpare(sb);
+                    if (batch_left_device) {
+                        ReleaseReservedSetToCleaned(sb, true);
+                        ScoreBoardResetter(sb);
+                    } else {
+                        if (sb->n_recv > 0u) {
+                            for (uint32_t r = 0;
+                                 r < sb->n_recv && r < (uint32_t)MAX_DEVICES;
+                                 r++) {
+                                if (sb->recv_blocks[r] == nullptr) continue;
+                                if (sb->recv_refs[r].device_id !=
+                                    d_config.self_device_id) continue;
+                                MarkReservedRole(sb, sb->recv_blocks[r],
+                                                 ReservedRole::Source, 1u);
+                            }
+                        } else {
+                            MarkReservedRole(sb, sb->output, ReservedRole::Source, 1u);
+                        }
+                        ScoreBoardParkBound(sb);
+                        __threadfence();
+                        for (uint32_t r = 0; r < ready_n; r++) {
+                            if (ready_blocks[r] != nullptr) {
+                                TAPID_TRACE(TraceEvent::ParkPublish, 0xFFu, 0xFFu, 0u,
+                                            0xFFFFFFFFu, ready_blocks[r]->dblock_id,
+                                            0xFFFFFFFFu, ready_blocks[r]->pc,
+                                            (uint32_t)ready_blocks[r]->request_id, 0u,
+                                            0xFFFFFFFFu, 0xFFFFFFFFu);
+                                ready_blocks[r]->status.store(B_READY, cuda::memory_order_release);
+                            }
+                        }
+                    }
+                    // Step 4.5 (#30/#31/#41): remote publication is the FINAL cleanup
+                    // step — after every local release/park/reset — one system fence,
+                    // then a remote B_READY store per destination. BoundaryLeave (#32)
+                    // is emitted with the flip.
+                    if (remote_n > 0u) {
+                        __threadfence_system();
+                        for (uint32_t r = 0; r < remote_n; r++) {
+                            if (remote_blocks[r] == nullptr) continue;
+#ifdef TAPID_TEST_PIPELINE_TRACE
+                            TAPID_TRACE(TraceEvent::BoundaryLeave, 0xFFu,
+                                        (uint8_t)POOL_WORK, 0u,
+                                        0xFFFFFFFFu, remote_pc[r],
+                                        0xFFFFFFFFu, INVALID_PC,
+                                        remote_batch[r], 0u,
                                         0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
                                         (uint8_t)d_config.self_device_id,
-                                        (uint8_t)d_config.self_device_id);
-                        }
-                        ScoreBoardResetter(this_sb);
-                        if (cleaning_output != nullptr) {
-                            __threadfence();
-                            cleaning_output->status.store(B_READY, cuda::memory_order_release);
-                        }
-                    } else {
-                        // Local continuation exists only if a LOCAL ready block survives
-                        // this cleanup; a batch whose every output went remote has LEFT the
-                        // device — release everything (the receiver re-admits, land != run).
-                        const bool batch_left_device = (ready_n == 0u);
-                        for (uint32_t ii = 0;
-                             ii < this_sb->n_input_blocks && ii < (uint32_t)MAX_JOB_INPUTS;
-                             ii++) {
-                            DataBlock* in = this_sb->input_blocks[ii];
-                            if (in == nullptr) continue;
-                            bool seen = false;
-                            for (uint32_t jj = 0; jj < ii; jj++) {
-                                if (this_sb->input_blocks[jj] == in) seen = true;
-                            }
-                            if (seen) continue;
-                            if (in->retained_sink != 0u) {
-                                // #34 emit batch: the window sink was the SOURCE — hand it
-                                // back to the window (accepting again); in-flight clears
-                                // at the end of this cleanup.
-                                window_sink = in;
-                                in->status.store(B_FILLING, cuda::memory_order_release);
-                            } else if (in->pool_id == POOL_TERMINAL) {
-                                SubstrateReleaseToCleaned(in);
-                            } else if (in->recv_src_device != 0xFFFFFFFFu) {
-                                // Step 4.5 (#31): consumed reception block → back to ring.
-                                RecvReleaseSlab(in);
-                            } else if (!batch_left_device) {
-                                in->pc = INVALID_PC;
-                                in->status.store(B_INUSE, cuda::memory_order_release);
-                                MarkReservedRole(this_sb, in, ReservedRole::Spare, 0u);
-                            }
-                            // batch_left_device: ledger inputs are released below with the
-                            // whole ReservedSet — no spare-ify needed.
-                        }
-                        // Step 3: the batch's ping-pong scratch is consumed — return every
-                        // Scratch slab to an idle Spare for the next node / suffix drop.
-                        ReleaseScratchToSpare(this_sb);
-                        if (batch_left_device) {
-                            ReleaseReservedSetToCleaned(this_sb, true);
-                            ScoreBoardResetter(this_sb);
-                        } else {
-                            if (this_sb->n_recv > 0u) {
-                                for (uint32_t r = 0;
-                                     r < this_sb->n_recv && r < (uint32_t)MAX_DEVICES;
-                                     r++) {
-                                    if (this_sb->recv_blocks[r] == nullptr) continue;
-                                    if (this_sb->recv_refs[r].device_id !=
-                                        d_config.self_device_id) continue;
-                                    MarkReservedRole(this_sb, this_sb->recv_blocks[r],
-                                                     ReservedRole::Source, 1u);
-                                }
-                            } else {
-                                MarkReservedRole(this_sb, this_sb->output, ReservedRole::Source, 1u);
-                            }
-                            ScoreBoardParkBound(this_sb);
-                            __threadfence();
-                            for (uint32_t r = 0; r < ready_n; r++) {
-                                if (ready_blocks[r] != nullptr) {
-                                    TAPID_TRACE(TraceEvent::ParkPublish, 0xFFu, 0xFFu, 0u,
-                                                0xFFFFFFFFu, ready_blocks[r]->dblock_id,
-                                                0xFFFFFFFFu, ready_blocks[r]->pc,
-                                                (uint32_t)ready_blocks[r]->request_id, 0u,
-                                                0xFFFFFFFFu, 0xFFFFFFFFu);
-                                    ready_blocks[r]->status.store(B_READY, cuda::memory_order_release);
-                                }
-                            }
-                        }
-                        // Step 4.5 (#30/#31/#41): remote publication is the FINAL cleanup
-                        // step — after every local release/park/reset — one system fence,
-                        // then a remote B_READY store per destination. BoundaryLeave (#32)
-                        // is emitted with the flip.
-                        if (remote_n > 0u) {
-                            __threadfence_system();
-                            for (uint32_t r = 0; r < remote_n; r++) {
-                                if (remote_blocks[r] == nullptr) continue;
-#ifdef TAPID_TEST_PIPELINE_TRACE
-                                TAPID_TRACE(TraceEvent::BoundaryLeave, 0xFFu,
-                                            (uint8_t)POOL_WORK, 0u,
-                                            0xFFFFFFFFu, remote_pc[r],
-                                            0xFFFFFFFFu, INVALID_PC,
-                                            remote_batch[r], 0u,
-                                            0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
-                                            (uint8_t)d_config.self_device_id,
-                                            remote_dst[r]);
+                                        remote_dst[r]);
 #endif
-                                remote_blocks[r]->status.store(B_READY,
-                                                               cuda::memory_order_release);
-                            }
+                            remote_blocks[r]->status.store(B_READY,
+                                                           cuda::memory_order_release);
                         }
                     }
-                    // #34: window handshake — release the in-flight flag LAST, after every
-                    // local release/park/reset and remote flip (the #41 ordering rule).
-                    if (window_sink != nullptr) {
-                        __threadfence();
-                        for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS; w++) {
-                            if (g_windows[w].sink == window_sink &&
-                                g_windows[w].pc != INVALID_PC) {
-                                g_windows[w].in_flight.store(WIN_FREE,
-                                                             cuda::memory_order_release);
-                            }
-                        }
-                    }
-                    do_cleaning = false;
+                }
+                // #34: window handshake — release the in-flight flag LAST, after every
+                // local release/park/reset and remote flip (the #41 ordering rule).
+                if (window_sink != nullptr) {
                     __threadfence();
-#ifdef TAPID_TEST_CORE_PROFILE
-                    if (profile_cleanup_start_ns != 0u) {
-                        const uint64_t now = TapidGlobalClockNs();
-                        CoreDurationAdd(
-                            d_config.core_profile->sbw.cleanup,
-                            now - profile_cleanup_start_ns);
-                        if (cleaning_terminal_output) {
-                            // Close any open all-workers-idle interval at the
-                            // capture boundary so the post-round machine does
-                            // not lose the trailing idle period.
-                            CoreSbwProfile& sbw = d_config.core_profile->sbw;
-                            if (sbw.all_workers_idle_entered_ns != 0u &&
-                                now > sbw.all_workers_idle_entered_ns) {
-                                const uint64_t elapsed =
-                                    now - sbw.all_workers_idle_entered_ns;
-                                sbw.all_workers_idle_ns = CoreSaturatingAdd(
-                                    sbw.all_workers_idle_ns, elapsed);
-                                if (elapsed > sbw.all_workers_idle_longest_ns) {
-                                    sbw.all_workers_idle_longest_ns = elapsed;
-                                }
-                            }
-                            sbw.all_workers_idle_entered_ns = 0u;
-                            d_config.core_profile->capture_end_ns = now;
-                            __threadfence();
+                    for (uint32_t w = 0; w < MAX_COMBINE_WINDOWS; w++) {
+                        if (g_windows[w].sink == window_sink &&
+                            g_windows[w].pc != INVALID_PC) {
+                            g_windows[w].in_flight.store(WIN_FREE,
+                                                         cuda::memory_order_release);
                         }
                     }
-#endif
                 }
-            }
-            __syncthreads();
-        }
-        if (t.linear_id == 0) {
-            d_config.sbws->heartbeat.fetch_add(1u);
-        }
+                __threadfence();
 #ifdef TAPID_TEST_CORE_PROFILE
-        // Issue #122 per-SOP profile: post-round all-workers-idle state machine.
-        // If no scoreboard reported an active worker this round, every worker
-        // is simultaneously not executing a computation task — accumulate that
-        // interval. The first transition into all-idle stamps the entry; the
-        // first transition out closes the interval and updates the longest.
-        if (t.linear_id == 0 && CoreProfileCaptureActive(d_config.core_profile)) {
-            CoreSbwProfile& sbw = d_config.core_profile->sbw;
-            const uint64_t now = TapidGlobalClockNs();
-            if (profile_round_active_workers == 0u) {
-                if (sbw.all_workers_idle_entered_ns == 0u) {
-                    sbw.all_workers_idle_entered_ns = now;
-                    sbw.all_workers_idle_entries =
-                        CoreSaturatingAdd(sbw.all_workers_idle_entries, 1u);
-                }
-            } else if (sbw.all_workers_idle_entered_ns != 0u) {
-                const uint64_t entered = sbw.all_workers_idle_entered_ns;
-                if (now > entered) {
-                    const uint64_t elapsed = now - entered;
-                    sbw.all_workers_idle_ns = CoreSaturatingAdd(
-                        sbw.all_workers_idle_ns, elapsed);
-                    if (elapsed > sbw.all_workers_idle_longest_ns) {
-                        sbw.all_workers_idle_longest_ns = elapsed;
+                if (profile_cleanup_start_ns != 0u) {
+                    const uint64_t now = TapidGlobalClockNs();
+                    CoreDurationAdd(
+                        d_config.core_profile->sbw.cleanup,
+                        now - profile_cleanup_start_ns);
+                    if (cleaning_terminal_output) {
+                        // Close any open all-workers-idle interval at the
+                        // capture boundary so the post-round machine does
+                        // not lose the trailing idle period.
+                        CoreSbwProfile& sbw = d_config.core_profile->sbw;
+                        if (sbw.all_workers_idle_entered_ns != 0u &&
+                            now > sbw.all_workers_idle_entered_ns) {
+                            const uint64_t elapsed =
+                                now - sbw.all_workers_idle_entered_ns;
+                            sbw.all_workers_idle_ns = CoreSaturatingAdd(
+                                sbw.all_workers_idle_ns, elapsed);
+                            if (elapsed > sbw.all_workers_idle_longest_ns) {
+                                sbw.all_workers_idle_longest_ns = elapsed;
+                            }
+                        }
+                        sbw.all_workers_idle_entered_ns = 0u;
+                        d_config.core_profile->capture_end_ns = now;
+                        __threadfence();
                     }
                 }
-                sbw.all_workers_idle_entered_ns = 0u;
-            }
-        }
 #endif
-        __syncthreads();
-        backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-        backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-        PollBackoffSleep(backoff, !s_round_cleaned, backoff_base_ns,
-                         backoff_max_ns, NANOSLEEP_POLL_GROWTH);
-    }
+            }
+    __syncthreads();
 }
+
