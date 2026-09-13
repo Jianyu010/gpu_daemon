@@ -401,6 +401,11 @@ void DeviceAgent::DebugDump()
                g.n_jobs_expected.load(cuda::memory_order_relaxed),
                g.n_jobs_finished.load(cuda::memory_order_relaxed), active,
                (void*)sb->input, (void*)sb->output);
+        for (uint32_t w = 0; w < tapid::graph::kFrontierWords; w++) {
+            printf("[dump gpu%d]   frontier ready[%u]=0x%08x summary_bit=%u\n", gpu_, w,
+                   g.frontier.ready[w].load(cuda::memory_order_relaxed),
+                   (g.frontier.summary[w >> 5u].load(cuda::memory_order_relaxed) >> (w & 31u)) & 1u);
+        }
         uint32_t printed = 0u;
         for (uint32_t l = 0; l < g.n_lists && l < qwen27b::kMaxListsPerNode; l++) {
             const tapid::graph::DependencyList& dl = g.lists[l];
