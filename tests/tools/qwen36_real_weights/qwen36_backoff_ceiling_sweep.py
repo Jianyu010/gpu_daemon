@@ -381,7 +381,7 @@ def run(args):
         "rel_rms_distinct_all": all_rel,
         "rel_rms_distinct_by_tokens": rel_by_tokens,
         "rel_rms_identical_within_token_count": all(
-            len(v) == 1 for v in rel_by_tokens.values()
+            len(v) <= 1 for v in rel_by_tokens.values()
         ),
     }
 

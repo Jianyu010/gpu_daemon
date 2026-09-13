@@ -1,0 +1,65 @@
+ GATE               STATE      DETAIL
+--------------------------------------------------------------
+ datablock          PASS       18 passed, 0 failed [2s]
+ workerop           PASS       5 passed, 0 failed [2s]
+ expert_ffn         PASS       max err within tol [1s]
+ model_format       PASS       4 passed, 0 failed [0s]
+ sdk_layer_shape    PASS       14 passed, 0 failed [0s]
+ sdk_workerop       PASS       6 passed, 0 failed [0s]
+ sdk_sop            PASS       8 passed, 0 failed [0s]
+ sdk_coord          PASS       9 passed, 0 failed [0s]
+ graph_runtime      PASS       8 passed, 0 failed [3s]
+ pipeline           PASS       40 passed, 0 failed [5s]
+ sop                PASS       37 passed, 0 failed [5s]
+ sop_unsupported    PASS       37 passed, 0 failed [35s]
+ runtime_api        PASS       23 passed, 0 failed [4s]
+ denseweight        PASS       19 passed, 0 failed [2s]
+ sop_gate           PASS       8 passed, 0 failed [7s]
+ wheel              PASS       23 passed, 0 failed, 0 blocked [4s]
+ movement           PASS       25 passed, 0 failed, 1 blocked [8s]
+ step6p5            PASS       31 passed, 0 failed [4s]
+ coord              PASS       15 cases [4s]
+--------------------------------------------------------------
+ arch=sm_89 gpus='0 1 2 3' loadavg='10.24 13.64 13.35' build=skipped
+ logs: <worktree>/build/gate_logs/
+ ALL GATES PASS
+==============================================================
+
+fix    wheel             1 rc=0      4.74s  23 passed, 0 failed, 0 blocked
+fix    movement          1 rc=0      8.53s  25 passed, 0 failed, 1 blocked
+fix    pipeline          1 rc=0      4.31s  40 passed, 0 failed
+fix    sop_unsupported   1 rc=0     33.84s  37 passed, 0 failed
+fix    ipc_e2e           1 rc=1      4.15s  [ipc-e2e] FAILURES PRESENT
+fix    wheel             2 rc=0      4.22s  23 passed, 0 failed, 0 blocked
+fix    movement          2 rc=0      6.41s  25 passed, 0 failed, 1 blocked
+fix    pipeline          2 rc=0      5.08s  40 passed, 0 failed
+fix    sop_unsupported   2 rc=0     34.77s  37 passed, 0 failed
+fix    ipc_e2e           2 rc=1      4.52s  [ipc-e2e] FAILURES PRESENT
+fix    wheel             3 rc=0      5.52s  23 passed, 0 failed, 0 blocked
+fix    movement          3 rc=0      5.77s  25 passed, 0 failed, 1 blocked
+fix    pipeline          3 rc=0      4.16s  40 passed, 0 failed
+fix    sop_unsupported   3 rc=0     35.50s  37 passed, 0 failed
+fix    ipc_e2e           3 rc=1      4.14s  [ipc-e2e] FAILURES PRESENT
+fix    wheel             4 rc=0      5.98s  23 passed, 0 failed, 0 blocked
+fix    movement          4 rc=0      6.11s  25 passed, 0 failed, 1 blocked
+fix    pipeline          4 rc=0      4.05s  40 passed, 0 failed
+fix    wheel             5 rc=0      4.45s  23 passed, 0 failed, 0 blocked
+fix    movement          5 rc=0      7.35s  25 passed, 0 failed, 1 blocked
+fix    pipeline          5 rc=0      4.38s  40 passed, 0 failed
+fix    wheel             6 rc=0      4.66s  23 passed, 0 failed, 0 blocked
+fix    movement          6 rc=0      7.17s  25 passed, 0 failed, 1 blocked
+fix    pipeline          6 rc=0      4.26s  40 passed, 0 failed
+fix    wheel             7 rc=0      6.54s  23 passed, 0 failed, 0 blocked
+fix    movement          7 rc=0      5.85s  25 passed, 0 failed, 1 blocked
+fix    pipeline          7 rc=0      4.20s  40 passed, 0 failed
+fix    wheel             8 rc=0      4.57s  23 passed, 0 failed, 0 blocked
+fix    movement          8 rc=0      5.61s  25 passed, 0 failed, 1 blocked
+fix    pipeline          8 rc=0      4.01s  40 passed, 0 failed
+fix    wheel             9 rc=0      5.33s  23 passed, 0 failed, 0 blocked
+fix    wheel            10 rc=0      5.69s  23 passed, 0 failed, 0 blocked
+fix    wheel            11 rc=0      4.64s  23 passed, 0 failed, 0 blocked
+fix    wheel            12 rc=0      5.66s  23 passed, 0 failed, 0 blocked
+fix    wheel            13 rc=0      4.26s  23 passed, 0 failed, 0 blocked
+fix    wheel            14 rc=0      4.24s  23 passed, 0 failed, 0 blocked
+fix    wheel            15 rc=0      5.64s  23 passed, 0 failed, 0 blocked
+fix    wheel            16 rc=0      4.34s  23 passed, 0 failed, 0 blocked

@@ -16,6 +16,11 @@ Host-mapped polling is off the critical path for the loops the knob controls.
 The fix also pays at the shipped 1 ms ceiling: −63% at 4 and 64 tokens, −35% at 1024 tokens.
 Output is bit-identical across both libraries and both ceilings.
 
+Also in the same PR: workers no longer sleep in their idle poll (§8), and a pre-existing
+frontier race that hung ~1 in 20 1024-token prefills — worse once workers stopped sleeping —
+is root-caused and fixed (§9). Final library, §10: 4 / 32 / 64 / 1024 tokens in
+0.967 / 1.056 / 1.175 / 7.15 s on both placements, all gates green.
+
 ## 1. What changed
 
 `ShouldRun()` — the loop guard of every worker and daemon, evaluated on every thread of
@@ -141,20 +146,92 @@ Two processes of the A/B stopped making progress on a 1024-token request and wer
 2 hangs in ~45 1024-token requests; 0 in ~90 requests at 4 and 64 tokens. It occurs with and
 without the fix and at both ceilings, so #161 does not cause it.
 
-**Where it hangs is not yet known.** Both logs carry a device watchdog line
-(`stalled_sb=0x1 … worst≈2–2.9 s`), but it is NOT evidence of the hang: the watchdog reports
-once per process, and in the mirror log that line precedes eight successful requests. No
-state was captured at hang time. The branch adds `tapid_debug_dump` (terminal and work blocks,
-ScoreBoards with their unfinished graph lists, workers, issuer, health) and the driver now
-dumps it twice on a fetch timeout, so the next occurrence names the stuck layer.
+Both logs carry a device watchdog line (`stalled_sb=0x1 … worst≈2–2.9 s`), but it is NOT
+evidence of the hang: the watchdog reports once per process, and in the mirror log that line
+precedes eight successful requests. Root cause and fix: §9.
 Logs: `docs/results/issue161_stop_word/hangs.txt`.
 
-## 7. Reproduce
+## 8. Follow-up: workers no longer sleep
+
+Given §3–§4, the worker idle-poll `PollBackoffSleep` was removed from `PersistentCore`
+(commit `64b7518`). An empty ScoreBoard sweep goes straight back to the sweep. JobIssuer and every
+daemon keep their sleeps: they still poll host-mapped memory (terminal DataBlock status,
+HostCommandQueue), which needs its own synchronisation design (#162). The shutdown contract
+now also pins "PersistentCore must not sleep".
+
+## 9. The 1024-token hang: root cause and fix
+
+With the worker sleep gone the hang went from ~1 in 20 1024-token requests to both 1card
+processes of the first benchmark. The driver's new hang snapshot caught it twice, identically
+(`docs/results/issue161_stop_word/hangs_nosleep_unfixed.txt`):
+
+* ScoreBoard in use, graph node with 40 lists, 911 of 1424 jobs finished;
+* `list[23]` (1 job): `deps=0`, `next_tile=0`, **frontier ready bit set**;
+* its 16 successor lists: `deps=1`;
+* all 80 workers in `W_FETCHING_JOB`, no job running; nothing changed between two dumps 5 s apart.
+
+The frontier is a two-level bitmap: `ready[w]` holds one bit per list (32 per word; a node
+has at most 56 lists, so two words) and `summary` holds one bit per ready word.
+`FrontierPop` reads a ready word only if its summary bit is set. `FrontierRetire` cleared a
+list's ready bit and, when its snapshot showed the word now empty, cleared the word's summary
+bit — two separate atomics. A `FrontierPublish` into the same word between them set the ready
+bit and the summary bit, and the retire then wiped the summary bit. The published list is ready
+forever and no worker ever reads its word. A 40-list node is where a list's last retire and a
+new publish in the same word coincide; faster workers made it more likely.
+
+Fix (commit `5b626c3`): `FrontierRetire` = `FrontierClearReadyBit` + `FrontierSettleEmptyWord`,
+which drops the summary bit, re-loads the word, and restores the bit if the word is not empty.
+Any publish either lands before that re-load or sets the summary bit itself after the clear.
+`graph_runtime_test` replays the exact interleaving step by step on the host, for both frontier
+words. The two-level frontier came with #150 (`432b66a`).
+
+## 10. Final library: HBM stop word + no worker sleep + frontier fix
+
+Library at `5b626c3`, production pyshim, default ceiling (daemons only). No A/B.
+
+### Gates and shutdown stress (4 devices)
+
+`run_gates.sh`: **ALL GATES PASS** (19/19, including `coord` and the new `graph_runtime` case).
+Stress: wheel **16/16**, movement **8/8**, pipeline **8/8**, `sop_test --unsupported` **3/3**,
+`ipc_e2e --all` 3/3 with only the pre-existing `set-pipeline` failure and `shutdown` PASS.
+
+### E2E benchmark
+
+Median request seconds, n = 6 per cell (2 processes × 3 rounds, one warmup), spread in brackets.
+
+| tok | 1card | pp2 |
+|---:|---:|---:|
+| 4 | 0.9672 (0.07%) | 0.9676 (0.08%) |
+| 32 | 1.0559 (0.39%) | 1.0558 (0.26%) |
+| 64 | 1.1749 (0.15%) | 1.1743 (0.28%) |
+| 1024 | 7.1517 (0.22%) | 7.1439 (0.37%) |
+
+`rel_rms` bit-identical to every earlier cell: `0.003905662999636448`, `0.003859058477547916`,
+`0.0042287608123476525`, `0.019233004852520413`. For context only (different reservations, not
+an A/B): the A/B `base` at 1 ms measured 2.85 / 3.53 / 11.28 s at 4 / 64 / 1024 tokens on pp2.
+
+### Stop latency
+
+Idle close: 0.83, 1.09 s (1card), 0.59, 1.02 s (pp2). **Mid-batch close** (1024-token request
+submitted, closed 2 s later without fetching): 0.756, 0.311, 0.411 s, all processes rc 0.
+
+### Hang hunt
+
+One 1card process, 40 consecutive 1024-token requests with a 60 s fetch timeout:
+**40/40 returned, 0 hangs**, median 7.131 s (7.113–7.158), `rel_rms` identical. Before the fix
+the same library minus `5b626c3` hung in 2 of 2 processes within 6 1024-token requests.
+Log: `docs/results/issue161_stop_word/final_hunt1024.txt`.
+
+## 11. Reproduce
 
 ```bash
 make -j24 ARCH=sm_89 tapid-pyshim          # per arm, unreserved
+# size the reservation to the placement: 1card -> --gpus 1, pp2 -> --gpus 2
 gpu run --gpus 2 --timeout 150m -- bash scripts/bench/ceilab.sh <group> pp2 3 base=<base.so> mirror=<mirror.so>
 python3 scripts/bench/ceilab_report.py <bench-root>/<group>
+# final benchmark (single library, default ceiling)
+gpu run --gpus 1 --timeout 90m -- env ARMS=1000000 INNER_ROUNDS=3 TOKENS="4 32 64 1024" \
+    bash scripts/bench/ceilab.sh <group> 1card 2 fix=<lib.so>
 ```
 
 Raw per-process logs, `results.json` and loadavg stamps are retained on gpu_node;

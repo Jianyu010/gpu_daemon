@@ -1,0 +1,19 @@
+== processes (2) ==
+  round-0/fix              rc=0    ok=True session=103.8s close=('idle', 0.8340494241565466)
+  round-1/fix              rc=0    ok=True session=101.3s close=('idle', 1.0861042481847107)
+
+== cells ==
+  lib        ceiling_ns   tok   n    median       min       max  spread
+  fix           1000000     4   6    0.9672    0.9669    0.9676   0.07%
+  fix           1000000    32   6    1.0559    1.0549    1.0590   0.39%
+  fix           1000000    64   6    1.1749    1.1736    1.1754   0.15%
+  fix           1000000  1024   6    7.1517    7.1426    7.1585   0.22%
+
+== ceiling effect within each library (low ceiling vs 1000000 ns) ==
+
+== rel_rms distinct per token count (all libraries, all ceilings) ==
+  tok=    4: ['0.003905662999636448']
+  tok=   32: ['0.003859058477547916']
+  tok=   64: ['0.0042287608123476525']
+  tok= 1024: ['0.019233004852520413']
+  bit-identical across every cell: True
