@@ -1,0 +1,62 @@
+== nosleep (unfixed) 1card round 0
+[hang] tokens=1024 request_id=0x36365010 no result after 180.0s
+[dump gpu0] stop host=0 hbm=0 token_queue=0
+[dump gpu0] issuer status=2 rc=0 | work_pool_free=0 | health hb=1233 stalled_sb=0x0 list=4294967295 worst=0ms complete_sb=0x0 leaked=0x0 contra=0
+[dump gpu0] workers not_init=0 init=0 fetching=80 fetched=0 done=0 returned=0 error=0 other=0
+[dump gpu0] work[0] B_INUSE (read-only access happening) pc=4294967295 req=909529104 rows=1024 sb=0x7fdb9a949c00 recv_src=-1
+[dump gpu0] work[1] B_INUSE (read-only access happening) pc=4294967295 req=0 rows=0 sb=0x7fdb9a949c00 recv_src=-1
+[dump gpu0] work[2] B_FILLING (write-only access happening) pc=39 req=909529104 rows=1024 sb=0x7fdb9a949c00 recv_src=-1
+[dump gpu0] work[3] B_STALED (data used, not safe to remove) pc=38 req=909529104 rows=1024 sb=0x7fdb9a949c00 recv_src=-1
+[dump gpu0] sb[0]=0x7fdb9a949c00 in_use=1 epoch=0 jobs exp=1424 pub=0 fin=911 | graph pc=38 lists=40 epoch=0 rows=1024 flags=0x0 exp=1424 fin=911 | active_workers=0 in=0x7fdb9a9d7200 out=0x7fdb9a9d7000
+[dump gpu0]   list[23] tmpl=1374 deps=0 next_tile=0 fin=0/1 frontier=1
+[dump gpu0]   list[24] tmpl=1375 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[25] tmpl=1376 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[26] tmpl=1377 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[27] tmpl=1378 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[28] tmpl=1379 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[29] tmpl=1380 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[30] tmpl=1381 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[31] tmpl=1382 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[32] tmpl=1383 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[33] tmpl=1384 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[34] tmpl=1385 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[35] tmpl=1386 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[36] tmpl=1387 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[37] tmpl=1388 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[38] tmpl=1389 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[39] tmpl=1390 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   unfinished lists=17
+[dump gpu0] stop host=0 hbm=0 token_queue=0
+[dump gpu0] issuer status=2 rc=0 | work_pool_free=0 | health hb=1233 stalled_sb=0x0 list=4294967295 worst=0ms complete_sb=0x0 leaked=0x0 contra=0
+[dump gpu0] workers not_init=0 init=0 fetching=80 fetched=0 done=0 returned=0 error=0 other=0
+== nosleep (unfixed) 1card round 1
+[hang] tokens=1024 request_id=0x3636500c no result after 180.0s
+[dump gpu0] stop host=0 hbm=0 token_queue=0
+[dump gpu0] issuer status=2 rc=0 | work_pool_free=0 | health hb=974 stalled_sb=0x0 list=4294967295 worst=0ms complete_sb=0x0 leaked=0x0 contra=0
+[dump gpu0] workers not_init=0 init=0 fetching=80 fetched=0 done=0 returned=0 error=0 other=0
+[dump gpu0] work[0] B_INUSE (read-only access happening) pc=4294967295 req=909529100 rows=1024 sb=0x7fb172949c00 recv_src=-1
+[dump gpu0] work[1] B_INUSE (read-only access happening) pc=4294967295 req=0 rows=0 sb=0x7fb172949c00 recv_src=-1
+[dump gpu0] work[2] B_FILLING (write-only access happening) pc=103 req=909529100 rows=1024 sb=0x7fb172949c00 recv_src=-1
+[dump gpu0] work[3] B_STALED (data used, not safe to remove) pc=102 req=909529100 rows=1024 sb=0x7fb172949c00 recv_src=-1
+[dump gpu0] sb[0]=0x7fb172949c00 in_use=1 epoch=0 jobs exp=1424 pub=0 fin=911 | graph pc=102 lists=40 epoch=0 rows=1024 flags=0x0 exp=1424 fin=911 | active_workers=0 in=0x7fb1729d7200 out=0x7fb1729d7000
+[dump gpu0]   list[23] tmpl=3638 deps=0 next_tile=0 fin=0/1 frontier=1
+[dump gpu0]   list[24] tmpl=3639 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[25] tmpl=3640 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[26] tmpl=3641 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[27] tmpl=3642 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[28] tmpl=3643 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[29] tmpl=3644 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[30] tmpl=3645 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[31] tmpl=3646 deps=1 next_tile=0 fin=0/24 frontier=0
+[dump gpu0]   list[32] tmpl=3647 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[33] tmpl=3648 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[34] tmpl=3649 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[35] tmpl=3650 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[36] tmpl=3651 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[37] tmpl=3652 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[38] tmpl=3653 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   list[39] tmpl=3654 deps=1 next_tile=0 fin=0/40 frontier=0
+[dump gpu0]   unfinished lists=17
+[dump gpu0] stop host=0 hbm=0 token_queue=0
+[dump gpu0] issuer status=2 rc=0 | work_pool_free=0 | health hb=974 stalled_sb=0x0 list=4294967295 worst=0ms complete_sb=0x0 leaked=0x0 contra=0
+[dump gpu0] workers not_init=0 init=0 fetching=80 fetched=0 done=0 returned=0 error=0 other=0

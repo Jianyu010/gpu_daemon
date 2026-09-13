@@ -149,6 +149,34 @@ __host__ __device__ inline void FrontierPublish(
     f.summary[sw].fetch_or(1u << (word & 31u), cuda::memory_order_release);
 }
 
+// Clears one list's ready bit and returns the word as it was just before.
+__host__ __device__ inline uint32_t FrontierClearReadyBit(
+    GraphFrontier& f, uint32_t list_idx)
+{
+    const uint32_t word = list_idx >> 5u;
+    if (word >= kFrontierWords) return 0u;
+    return f.ready[word].fetch_and(~(1u << (list_idx & 31u)),
+                                   cuda::memory_order_acq_rel);
+}
+
+// Drops the summary bit of a word its caller saw go empty, then re-checks the
+// word. The re-check is the whole point: a FrontierPublish into the same word
+// can land between the caller's ready fetch_and and this summary fetch_and, and
+// clearing on the stale snapshot hides that list from FrontierPop for good --
+// ready bit set, deps 0, never acquired, every worker idle (the 1024-token hang
+// found during #161). Any publish either lands before the load below (and the
+// bit is restored here) or sets the summary bit itself after the clear.
+__host__ __device__ inline void FrontierSettleEmptyWord(
+    GraphFrontier& f, uint32_t word)
+{
+    if (word >= kFrontierWords) return;
+    const uint32_t sw = word >> 5u;
+    const uint32_t sbit = 1u << (word & 31u);
+    f.summary[sw].fetch_and(~sbit, cuda::memory_order_release);
+    if (f.ready[word].load(cuda::memory_order_acquire) != 0u)
+        f.summary[sw].fetch_or(sbit, cuda::memory_order_release);
+}
+
 // Clears one list's ready bit. Returns true for the caller that actually
 // cleared it, so an exhausted list retires exactly once (S5).
 __host__ __device__ inline bool FrontierRetire(
@@ -157,12 +185,9 @@ __host__ __device__ inline bool FrontierRetire(
     const uint32_t word = list_idx >> 5u;
     if (word >= kFrontierWords) return false;
     const uint32_t bit = 1u << (list_idx & 31u);
-    const uint32_t prev = f.ready[word].fetch_and(~bit, cuda::memory_order_acq_rel);
+    const uint32_t prev = FrontierClearReadyBit(f, list_idx);
     if ((prev & bit) == 0u) return false;
-    if ((prev & ~bit) == 0u) {
-        const uint32_t sw = word >> 5u;
-        f.summary[sw].fetch_and(~(1u << (word & 31u)), cuda::memory_order_release);
-    }
+    if ((prev & ~bit) == 0u) FrontierSettleEmptyWord(f, word);
     return true;
 }
 

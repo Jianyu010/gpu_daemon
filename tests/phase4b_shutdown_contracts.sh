@@ -63,6 +63,17 @@ if ! grep -qF 'while (ShouldRun()) {' src/workers.cu; then
     echo "PersistentCore's poll loop must observe ShouldRun() so shutdown drains" >&2
     exit 1
 fi
+# #161 follow-up: the worker loop has no idle sleep. Its round touches HBM only,
+# so a sleep only delays reacting to a newly unlocked list.
+if ! awk '
+  /__device__ void PersistentCore\(/ { in_fn = 1 }
+  in_fn && /__nanosleep|PollBackoffSleep/ { bad = 1 }
+  in_fn && /^}/ { in_fn = 0 }
+  END { exit bad ? 1 : 0 }
+' src/workers.cu; then
+    echo "PersistentCore must not sleep in its idle poll (#161)" >&2
+    exit 1
+fi
 # Every remaining poll loop in the scheduler must be ShouldRun()-gated: with the
 # queues gone these are the only places a daemon can wait, so one ungated loop
 # is one that shutdown cannot drain.
@@ -75,6 +86,52 @@ else
     echo "scheduler/worker poll loops must be ShouldRun()-gated, not while(true)" >&2
     exit 1
 fi
+# Issue #161: device code reads the HBM stop word, never the host-mapped
+# stop_flag. A thread_scope_system acquire on pinned host memory from every
+# thread of every CTA per round stalls the whole device (hbm_poll_bench S7).
+if ! awk '
+  /__device__ bool ShouldRun\(\)/ { in_fn = 1 }
+  in_fn && /stop_word->load\(/ { word = 1 }
+  in_fn && /stop_flag/ { flag = 1 }
+  in_fn && /^}/ { in_fn = 0 }
+  END { exit (word && !flag) ? 0 : 1 }
+' src/workers.cu; then
+    echo "ShouldRun() must load d_config.stop_word (HBM) and must not read stop_flag" >&2
+    exit 1
+fi
+if git grep -nE 'stop_flag->load' -- src/workers.cu src/scheduler_daemons.cu \
+        src/coordinate_daemons.cu src/graph_orchestration.cu include >/dev/null 2>&1; then
+    echo "device code must not load the host-mapped stop_flag; use ShouldRun()" >&2
+    exit 1
+fi
+# Stop() writes the HBM word before the host flag: the device must start
+# draining before host MoveOut/ActionMonitor stop observing it.
+awk '
+  /^void DeviceAgent::Stop\(\)/ { in_stop = 1 }
+  in_stop && /cudaMemcpyAsync\(d_stop_word_/ && !word { word = NR }
+  in_stop && /h_stopFlag_->store\(1u/ && !flag { flag = NR }
+  in_stop && /^}/ { in_stop = 0 }
+  END {
+    if (!word || !flag || !(word < flag)) {
+      print "DeviceAgent::Stop() must write the HBM stop word before the host stop_flag" > "/dev/stderr"
+      exit 1
+    }
+  }
+' src/device_agent.cu
+# Termination() stores both copies, HBM first, so a device-initiated stop still
+# stops every device loop AND the host threads.
+awk '
+  /__device__ void Termination\(/ { in_fn = 1 }
+  in_fn && /stop_word->store\(1u/ && !word { word = NR }
+  in_fn && /stop_flag->store\(1u/ && !flag { flag = NR }
+  in_fn && /^}/ { in_fn = 0 }
+  END {
+    if (!word || !flag || !(word < flag)) {
+      print "Termination() must store the HBM stop word, then the host stop_flag" > "/dev/stderr"
+      exit 1
+    }
+  }
+' src/scheduler_daemons.cu
 if grep -qF '|| drain_head != h_hmq_->head.load(cuda::memory_order_acquire)' src/device_agent.cu; then
     echo "ActionMonitor must not wait for HMQ drain convergence after stop_flag is set" >&2
     exit 1

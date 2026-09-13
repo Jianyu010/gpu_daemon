@@ -174,9 +174,11 @@ __device__ void CorePublishDependencyReady(const Job& job)
 }
 #endif
 
+// HBM word only (#161). Every thread of every CTA evaluates this every round, so
+// it must never touch host-mapped memory: the pinned stop_flag is the host's copy.
 __device__ bool ShouldRun()
 {
-    return d_config.stop_flag->load(cuda::memory_order_acquire) == 0;
+    return d_config.stop_word->load(cuda::memory_order_acquire) == 0;
 }
 
 
@@ -294,18 +296,13 @@ __device__ void PersistentCore(uint32_t worker_id)
     uint32_t sb_rotation = d_config.sb_size == 0u
                                ? 0u : worker_id % (uint32_t)d_config.sb_size;
 
-    // Issue #130 idle-poll backoff. Only thread 0 polls and sleeps, so this is a
-    // thread-0 register; the other threads carry a harmless copy.
-    //
-    // base/cap are cached rather than re-read per poll: they live in HBM-resident
-    // RuntimeConfig, and pulling two more words on every empty poll would add to the
-    // exact L2 traffic this change exists to remove. They are refreshed on the sleep
-    // path, which already costs at least base_ns -- so an UPDATE_CONFIG retune lands
-    // after at most one empty poll, which is all the tuning path needs.
-    uint32_t backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-    uint32_t backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-    PollBackoff backoff = MakePollBackoff(backoff_base_ns);
-
+    // No idle sleep (#161 follow-up). An empty poll goes straight back to the
+    // ScoreBoard sweep. The #130 backoff existed because every idle round paid a
+    // host-mapped stop_flag acquire on all 256 threads, which stalled the whole
+    // device; with ShouldRun() on an HBM word the round touches HBM only, and the
+    // #161 A/B measured a 64 ns ceiling (backoff off) FASTER than 1 ms. Keep it that
+    // way: nothing on this loop may read host-mapped memory, and a sleep here only
+    // delays the worker's reaction to a newly unlocked list.
     while (ShouldRun()) {
         if (t.linear_id == 0) {
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
@@ -316,7 +313,6 @@ __device__ void PersistentCore(uint32_t worker_id)
 #endif
             claimed_list = tapid::graph::kInvalidTmplId;
             const uint32_t n_sb = (uint32_t)d_config.sb_size;
-            bool graph_source_live = false;
             // RetireJob's succ[0] hand-off stays work-first: while it is live,
             // revisit that board before rotating across the rest.  Otherwise
             // start at a worker-rotated board so the idle fleet does not herd
@@ -335,12 +331,6 @@ __device__ void PersistentCore(uint32_t worker_id)
                 if (!tapid::graph::AcquireJob(
                         sb, d_config.graph, worker_id, wctx, &list, &tile)) {
                     wctx_sb_idx = sb_idx;
-                    for (uint32_t sw = 0u;
-                         sw < tapid::graph::kFrontierSummaryWords; ++sw) {
-                        graph_source_live |=
-                            sb->graph.frontier.summary[sw].load(
-                                cuda::memory_order_acquire) != 0u;
-                    }
                     continue;
                 }
                 if (d_config.node_rt == nullptr ||
@@ -360,28 +350,16 @@ __device__ void PersistentCore(uint32_t worker_id)
                 sb_rotation = n_sb == 0u ? 0u : (sb_idx + 1u) % n_sb;
                 s_dequeued = true;
             }
-            if (!s_dequeued) {
 #ifdef TAPID_TEST_CORE_PROFILE
+            if (!s_dequeued) {
                 // Preserve a cheap runtime-Off control while still noticing a
                 // newly armed capture within a bounded number of idle polls.
                 if ((profile_idle_poll++ & 63u) == 0u) {
                     CoreWorkerObserveIdle(worker_id);
                 }
-#endif
-                backoff_base_ns = d_config.rt_cfg->nanosleep_poll_delay_ns;
-                backoff_max_ns  = d_config.rt_cfg->nanosleep_poll_max_ns;
-                // #134 one-source rule: grow only after a full ScoreBoard sweep
-                // yielded no graph job.  The sleep/reset cadence is otherwise
-                // unchanged from the queue path.
-                const bool idle_round = !graph_source_live;
-                PollBackoffSleep(backoff, idle_round, backoff_base_ns,
-                                 backoff_max_ns, NANOSLEEP_POLL_GROWTH);
             }
+#endif
             if (s_dequeued) {
-                // Work is flowing again: drop straight back to the tight cadence. A
-                // ramp-down here would leave a worker sleeping through the burst that
-                // just woke it.
-                PollBackoffReset(backoff, backoff_base_ns);
 #ifdef TAPID_TEST_CORE_PROFILE
                 s_dequeue_ns = CoreWorkerOnDequeue(
                     worker_id, s_j, s_from_promotion);

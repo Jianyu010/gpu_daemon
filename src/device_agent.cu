@@ -195,6 +195,19 @@ DeviceAgent::~DeviceAgent()
         CUDA_CHECK(cudaStreamDestroy(dense_weight_upload_stream_));
         dense_weight_upload_stream_ = nullptr;
     }
+    // Issue #161: after both Stop() calls and the device sync above.
+    if (d_stop_word_) {
+        CUDA_CHECK(cudaFree(d_stop_word_));
+        d_stop_word_ = nullptr;
+    }
+    if (stop_stream_) {
+        CUDA_CHECK(cudaStreamDestroy(stop_stream_));
+        stop_stream_ = nullptr;
+    }
+    if (h_stop_one_) {
+        CUDA_CHECK(cudaFreeHost(h_stop_one_));
+        h_stop_one_ = nullptr;
+    }
 }
 
 bool DeviceAgent::Initialize()
@@ -219,6 +232,12 @@ bool DeviceAgent::Initialize()
                              cudaHostAllocPortable));
     CUDA_CHECK(cudaHostAlloc(&h_weight_pool_staging_, sizeof(WeightPool),
                              cudaHostAllocPortable));
+    // Issue #161: Stop() writes the HBM stop word after omni_entry is resident, so
+    // the copy needs its own non-blocking stream (the default stream would wait
+    // behind the persistent kernel) and pinned staging (the copy is async).
+    CUDA_CHECK(cudaStreamCreateWithFlags(&stop_stream_, cudaStreamNonBlocking));
+    CUDA_CHECK(cudaHostAlloc(&h_stop_one_, sizeof(uint32_t), cudaHostAllocPortable));
+    *h_stop_one_ = 1u;
 #ifdef TAPID_TEST_CORE_PROFILE
     // The legacy default stream cannot be used after omni_entry launches: a
     // synchronous profile memcpy would wait behind the never-ending persistent
@@ -295,6 +314,115 @@ void DeviceAgent::CheckTokenQueueStatus()
     std::lock_guard<std::mutex> lock(token_queue_mutex_);
     printf("[TokenQueue] gpu %d: size=%zu / %u\n", gpu_,
         token_queue_.size(), (uint32_t)N_TOKEN_BUFFER);
+}
+
+// Live-process hang snapshot. Host-only and read-only: terminal descriptors are read
+// in place (host-mapped), everything in HBM is pulled with a synchronous D2H copy on
+// the default stream, which the persistent kernel does not occupy (it runs on the
+// scheduler's non-blocking stream). The copies are not one consistent cut; a value
+// that moves between two reads is progress, not a hang, so dump twice and diff.
+void DeviceAgent::DebugDump()
+{
+    cudaSetDevice(gpu_);
+    const auto status = [](uint32_t s) {
+        return s <= (uint32_t)B_ERROR ? BufferStatusToString((BufferStatus)s) : "?";
+    };
+    uint32_t stop_word = 0xFFFFFFFFu;
+    if (d_stop_word_) cudaMemcpy(&stop_word, d_stop_word_, sizeof(uint32_t), cudaMemcpyDeviceToHost);
+    printf("[dump gpu%d] stop host=%u hbm=%u token_queue=%zu\n", gpu_,
+           h_stopFlag_ ? h_stopFlag_->load(cuda::memory_order_relaxed) : 0xFFFFFFFFu,
+           stop_word, [&] { std::lock_guard<std::mutex> l(token_queue_mutex_); return token_queue_.size(); }());
+
+    for (int i = 0; i < (int)N_TERMINAL; i++) {
+        const DataBlock* in = h_tib_[i];
+        const DataBlock* out = h_tob_[i];
+        const uint32_t si = (uint32_t)in->status.load(cuda::memory_order_relaxed);
+        const uint32_t so = (uint32_t)out->status.load(cuda::memory_order_relaxed);
+        if (si == (uint32_t)B_CLEANED && so == (uint32_t)B_CLEANED) continue;
+        printf("[dump gpu%d] term[%d] in=%s pc=%u req=%llu rows=%u sb=%p | out=%s pc=%u req=%llu rows=%u sb=%p\n",
+               gpu_, i, status(si), in->pc, (unsigned long long)in->request_id, in->token_row_n,
+               (void*)in->bound_sb, status(so), out->pc, (unsigned long long)out->request_id,
+               out->token_row_n, (void*)out->bound_sb);
+    }
+
+    DaemonStatus ds{};
+    if (d_ds_) cudaMemcpy(&ds, d_ds_, sizeof(ds), cudaMemcpyDeviceToHost);
+    uint32_t free_slabs = 0xFFFFFFFFu;
+    if (d_work_pool_free_) cudaMemcpy(&free_slabs, d_work_pool_free_, sizeof(uint32_t), cudaMemcpyDeviceToHost);
+    tapid::graph::DeviceHealth health{};
+    ReadDeviceHealth(health);
+    printf("[dump gpu%d] issuer status=%u rc=%u | work_pool_free=%u | health hb=%llu stalled_sb=0x%x list=%u worst=%ums complete_sb=0x%x leaked=0x%x contra=%u\n",
+           gpu_, (uint32_t)ds.status.load(cuda::memory_order_relaxed),
+           (uint32_t)ds.return_code.load(cuda::memory_order_relaxed), free_slabs,
+           (unsigned long long)health.heartbeat, health.stalled_sb_mask, health.stalled_list_id,
+           health.worst_stall_ms, health.complete_sb_mask, health.leaked_slab_mask,
+           health.contradictions);
+
+    if (d_wsb_) {
+        auto wsb = std::make_unique<char[]>(sizeof(WorkerStatusBoard));
+        cudaMemcpy(wsb.get(), d_wsb_, sizeof(WorkerStatusBoard), cudaMemcpyDeviceToHost);
+        const auto* board = reinterpret_cast<const WorkerStatusBoard*>(wsb.get());
+        uint32_t hist[(int)W_ERROR + 2] = {};
+        for (uint32_t w = 0; w < (uint32_t)N_WORKERS_PER_DEVICE; w++) {
+            const uint32_t st = (uint32_t)(*board).ws[w].status.load(cuda::memory_order_relaxed);
+            hist[st <= (uint32_t)W_ERROR ? st : (uint32_t)W_ERROR + 1]++;
+        }
+        printf("[dump gpu%d] workers not_init=%u init=%u fetching=%u fetched=%u done=%u returned=%u error=%u other=%u\n",
+               gpu_, hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7]);
+    }
+
+    for (uint32_t i = 0; i < active_work_pool_total_; i++) {
+        if (!d_work_container_[i]) continue;
+        DataBlock b{};
+        cudaMemcpy(&b, d_work_container_[i], sizeof(DataBlock), cudaMemcpyDeviceToHost);
+        const uint32_t s = (uint32_t)b.status.load(cuda::memory_order_relaxed);
+        if (s == (uint32_t)B_CLEANED) continue;
+        printf("[dump gpu%d] work[%u] %s pc=%u req=%llu rows=%u sb=%p recv_src=%d\n", gpu_, i,
+               status(s), b.pc, (unsigned long long)b.request_id, b.token_row_n,
+               (void*)b.bound_sb, (int)b.recv_src_device);
+    }
+
+    auto sb_bytes = std::make_unique<char[]>(sizeof(ScoreBoard));
+    for (int i = 0; i < (int)N_TOKEN_BUFFER; i++) {
+        if (!d_sb_container_[i]) continue;
+        cudaMemcpy(sb_bytes.get(), d_sb_container_[i], sizeof(ScoreBoard), cudaMemcpyDeviceToHost);
+        const auto* sb = reinterpret_cast<const ScoreBoard*>(sb_bytes.get());
+        const uint32_t in_use = sb->in_use.load(cuda::memory_order_relaxed);
+        if (in_use == 0u) continue;
+        const tapid::graph::GraphInstance& g = sb->graph;
+        uint32_t active = 0u;
+        for (uint32_t w = 0; w < (uint32_t)N_WORKERS_PER_DEVICE; w++) active += sb->active_workers[w] != 0u;
+        printf("[dump gpu%d] sb[%d]=%p in_use=%u epoch=%d jobs exp=%u pub=%u fin=%u | graph pc=%u lists=%u epoch=%d rows=%u flags=0x%x exp=%u fin=%u | active_workers=%u in=%p out=%p\n",
+               gpu_, i, (void*)d_sb_container_[i], in_use, sb->epoch_id,
+               sb->n_jobs_expected.load(cuda::memory_order_relaxed),
+               sb->n_jobs_published.load(cuda::memory_order_relaxed),
+               sb->n_jobs_finished.load(cuda::memory_order_relaxed),
+               g.pc, g.n_lists, g.epoch_id, g.rows, (uint32_t)g.flags,
+               g.n_jobs_expected.load(cuda::memory_order_relaxed),
+               g.n_jobs_finished.load(cuda::memory_order_relaxed), active,
+               (void*)sb->input, (void*)sb->output);
+        for (uint32_t w = 0; w < tapid::graph::kFrontierWords; w++) {
+            printf("[dump gpu%d]   frontier ready[%u]=0x%08x summary_bit=%u\n", gpu_, w,
+                   g.frontier.ready[w].load(cuda::memory_order_relaxed),
+                   (g.frontier.summary[w >> 5u].load(cuda::memory_order_relaxed) >> (w & 31u)) & 1u);
+        }
+        uint32_t printed = 0u;
+        for (uint32_t l = 0; l < g.n_lists && l < qwen27b::kMaxListsPerNode; l++) {
+            const tapid::graph::DependencyList& dl = g.lists[l];
+            const uint32_t fin = dl.n_jobs_finished.load(cuda::memory_order_relaxed);
+            if (fin >= dl.n_jobs_expected) continue;
+            const uint32_t word = l / 32u;
+            const bool ready = (g.frontier.ready[word].load(cuda::memory_order_relaxed) >> (l % 32u)) & 1u;
+            if (printed++ < 24u) {
+                printf("[dump gpu%d]   list[%u] tmpl=%u deps=%u next_tile=%u fin=%u/%u frontier=%d\n",
+                       gpu_, l, (uint32_t)dl.tmpl_id, dl.deps.load(cuda::memory_order_relaxed),
+                       dl.next_tile.load(cuda::memory_order_relaxed), fin, dl.n_jobs_expected,
+                       (int)ready);
+            }
+        }
+        printf("[dump gpu%d]   unfinished lists=%u\n", gpu_, printed);
+    }
+    fflush(stdout);
 }
 
 #ifdef TAPID_TEST_COORD
@@ -549,6 +677,16 @@ bool DeviceAgent::DeviceMemAlloc()
         cudaHostAllocMapped));
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_stopFlag_, (void*)h_stopFlag_, 0));
     printf("[DeviceMemAlloc] stop flag set\n");
+
+    // Issue #161: HBM stop word, zeroed before any kernel can load it.
+    CUDA_CHECK(cudaMalloc(&d_stop_word_,
+                          sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
+    {
+        const uint32_t running = 0u;
+        CUDA_CHECK(cudaMemcpy(d_stop_word_, &running, sizeof(uint32_t),
+                              cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] HBM stop word set\n");
 
     // ===== Phase 5a Step 1: data substrate (terminal regime, DRAM meta) =====
     // One contiguous HBM matrix arena per pool (D1.13); each DataBlock is a logical slice.
@@ -991,6 +1129,24 @@ void DeviceAgent::StartMoveOut() {
 }
 
 void DeviceAgent::Stop() {
+    // Issue #161. HBM word first: every device loop polls it, so the device starts
+    // draining. Then the host flag, which stops MoveOut/ActionMonitor.
+    //
+    // Runs from Shutdown and again from the destructor, possibly after a sticky
+    // device error, so a failed copy is logged, never CUDA_CHECK-exited, and the
+    // host flag is always stored. Writing 1 twice is harmless.
+    if (d_stop_word_ != nullptr && stop_stream_ != nullptr && h_stop_one_ != nullptr) {
+        cudaError_t st = cudaSetDevice(gpu_);
+        if (st == cudaSuccess) {
+            st = cudaMemcpyAsync(d_stop_word_, h_stop_one_, sizeof(uint32_t),
+                                 cudaMemcpyHostToDevice, stop_stream_);
+        }
+        if (st == cudaSuccess) st = cudaStreamSynchronize(stop_stream_);
+        if (st != cudaSuccess) {
+            fprintf(stderr, "[gpu%d] Stop: HBM stop word write failed: %s\n",
+                    gpu_, cudaGetErrorString(st));
+        }
+    }
     if (h_stopFlag_) {
         h_stopFlag_->store(1u, cuda::memory_order_release);
     }

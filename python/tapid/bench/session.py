@@ -307,6 +307,43 @@ class Session:
             )
         return sops[name]
 
+    # ---- runtime config ----
+    # update_config fans out to every active device best-effort; read_config
+    # reads one device's live RuntimeConfig back. An A/B that moves a knob must
+    # use both — the setter's aggregate status does not prove per-device state.
+
+    def update_config(self, field: int, value: int, timeout_ms: int = 1000) -> None:
+        self._require_open()
+        if not hasattr(self._lib, "tapid_update_config"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_update_config; rebuild the shim"
+            )
+        self._check(self._lib.tapid_update_config(
+            self._handle, field, value, timeout_ms))
+
+    def read_config(self, field: int, logical_id: int = 0) -> int:
+        self._require_open()
+        if not hasattr(self._lib, "tapid_read_config"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_read_config; rebuild the shim"
+            )
+        out = ctypes.c_uint32()
+        self._check(self._lib.tapid_read_config(
+            self._handle, logical_id, field, ctypes.byref(out)))
+        return out.value
+
+    def set_config_verified(self, field: int, value: int,
+                            timeout_ms: int = 1000) -> None:
+        """Set on every device, then prove it landed on every device."""
+        self.update_config(field, value, timeout_ms=timeout_ms)
+        for logical_id in range(self.active_device_count):
+            got = self.read_config(field, logical_id=logical_id)
+            if got != value:
+                raise TapidError(
+                    f"config field {field} reads {got} on device {logical_id} "
+                    f"after setting {value}"
+                )
+
     # ---- issue #122 latency probe: device-side trace ring I/O ----
     # The ring is a 4096-entry circular buffer written by the JobIssuer and SBW
     # CTAs on the persistent kernel. Read non-blockingly; reset before a run to
@@ -318,6 +355,16 @@ class Session:
         rc = self._lib.tapid_reset_trace(self._handle, logical_id)
         if rc != 0:
             raise TapidError(self.abi.last_error())
+
+    def debug_dump(self, logical_id: int = 0) -> bool:
+        """Print a live hang snapshot of one device; False if the library lacks it."""
+        self._require_open()
+        if not hasattr(self._lib, "tapid_debug_dump"):
+            return False
+        rc = self._lib.tapid_debug_dump(self._handle, logical_id)
+        if rc != 0:
+            raise TapidError(self.abi.last_error())
+        return True
 
     def read_trace(self, logical_id: int = 0, max_n: int = 4096) -> "list":
         """Snapshot the device trace ring as a list of IssueTraceRecord."""

@@ -1166,6 +1166,55 @@ void TestAcquireJobExactlyOnceAndCtxSafety(
 
 }  // namespace
 
+// 9. A list published while another CTA retires the last ready bit of the same
+// word must stay visible to FrontierPop, which never reads a word whose summary
+// bit is clear. Driven step by step on the host so the interleaving is exact:
+// the old FrontierRetire cleared the summary bit from a ready snapshot taken
+// before the publish, and the 1024-token prefill hung with the published list
+// ready, deps 0, next_tile 0 and all 80 workers idle.
+void TestFrontierPublishRacingLastRetireStaysVisible()
+{
+    using tapid::graph::GraphFrontier;
+    using tapid::graph::kFrontierWords;
+    const auto summary_bit = [](const GraphFrontier& f, uint32_t word) {
+        return ((f.summary[word >> 5u].load(cuda::memory_order_relaxed) >>
+                 (word & 31u)) & 1u) != 0u;
+    };
+    const auto covered = [&](const GraphFrontier& f) {
+        for (uint32_t w = 0u; w < kFrontierWords; w++) {
+            if (f.ready[w].load(cuda::memory_order_relaxed) != 0u &&
+                !summary_bit(f, w))
+                return false;
+        }
+        return true;
+    };
+
+    GraphFrontier f;
+    for (uint32_t w = 0u; w < kFrontierWords; w++) tapid::graph::FrontierClearWord(f, w);
+
+    for (uint32_t word = 0u; word < kFrontierWords; word++) {
+        const uint32_t last = word * 32u + 6u;   // the word's only ready list
+        const uint32_t late = word * 32u + 7u;   // unlocked mid-retire
+        tapid::graph::FrontierPublish(f, last);
+        // R exhausts `last`: its snapshot says the word is now empty ...
+        const uint32_t prev = tapid::graph::FrontierClearReadyBit(f, last);
+        assert(prev == (1u << 6u));
+        // ... P's completion publishes `late` into the same word ...
+        tapid::graph::FrontierPublish(f, late);
+        // ... and only then does R act on its snapshot.
+        tapid::graph::FrontierSettleEmptyWord(f, word);
+        assert(tapid::graph::FrontierReady(f, late));
+        assert(summary_bit(f, word));
+        assert(covered(f));
+
+        // A word that really is empty still loses its summary bit.
+        assert(tapid::graph::FrontierRetire(f, late));
+        assert(!summary_bit(f, word));
+        assert(covered(f));
+    }
+    CASE_OK("frontier: a publish racing the last retire in its word stays visible");
+}
+
 int main()
 {
     int devices = 0;
@@ -1180,6 +1229,7 @@ int main()
     }
 
     printf("graph_runtime_test\n");
+    TestFrontierPublishRacingLastRetireStaysVisible();
     TestTransactionalBuildAndEnvelope();
 
     const GraphProgramHost host = BuildTwoLayerMlpGraph();

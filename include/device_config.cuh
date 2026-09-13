@@ -96,7 +96,14 @@ struct DeviceConfig {
     DaemonStatus*      ds;
     WorkerStatusBoard* wsb;
 
-    // Stop signal — pinned-mapped; device reads, host writes
+    // Stop signal, two copies (issue #161).
+    //   stop_word — HBM. The ONLY copy device code reads (ShouldRun()). Host Stop()
+    //               writes it by DMA; Termination() stores it.
+    //   stop_flag — pinned-mapped. The host-visible channel: Termination() stores it
+    //               so host MoveOut/ActionMonitor stop. Device code must never load
+    //               it: a host-mapped system acquire per thread per round stalls
+    //               every CTA on the device, not just the poller.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* stop_word;
     cuda::atomic<uint32_t, cuda::thread_scope_system>* stop_flag;
 
     // ---- Phase 5a Step 1: data substrate (replaces ti/to/ibuf) ----

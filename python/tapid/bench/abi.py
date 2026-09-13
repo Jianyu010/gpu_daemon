@@ -70,6 +70,20 @@ SECTION_FLAT = 2
 DTYPE_F32 = 0
 DTYPE_BF16 = 2
 
+# Runtime-config field ids; mirrors `enum class ConfigField` in buffer_types.cuh.
+# Kept as plain ints rather than an IntEnum so a stale library that rejects a
+# newer id fails with the shim's own error text, not a python name error.
+CONFIG_HOTSPOT_SB_THRESHOLD       = 0
+CONFIG_NANOSLEEP_POLL_DELAY_NS    = 1
+CONFIG_NANOSLEEP_SLOT_WAIT_NS     = 2
+CONFIG_PROVIDER_IDLE_RETRACT_ITERS = 3
+CONFIG_OMNI_RETRY_LIMIT           = 4
+CONFIG_SCHED_MODE                 = 5
+CONFIG_COORD_DAEMON_PASS_MAX_STEPS = 6
+CONFIG_COORD_GRANT_AUDIT_BUDGET   = 7
+CONFIG_COORD_REQUEST_AUDIT_BUDGET = 8
+CONFIG_NANOSLEEP_POLL_MAX_NS      = 9
+
 
 class TapidError(RuntimeError):
     """Raised when a shim entry returns non-zero. Carries tapid_last_error()."""
@@ -297,6 +311,23 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(IssueTraceRecord), ctypes.c_uint32,
     ]
     lib.tapid_read_trace.restype = ctypes.c_int64
+
+    if hasattr(lib, "tapid_debug_dump"):
+        lib.tapid_debug_dump.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.tapid_debug_dump.restype = ctypes.c_int
+
+    # Runtime config. `hasattr` because a library built before the setter
+    # existed is still a usable bench library for everything else.
+    if hasattr(lib, "tapid_update_config"):
+        lib.tapid_update_config.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ]
+        lib.tapid_update_config.restype = ctypes.c_int
+        lib.tapid_read_config.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        lib.tapid_read_config.restype = ctypes.c_int
 
     if hasattr(lib, "tapid_core_profile_size"):
         lib.tapid_core_profile_size.argtypes = []
