@@ -19,6 +19,8 @@
 #
 # usage: ceilab.sh <group> <pp2|1card> <outer-rounds> <tag>=<lib> ...
 # env:   ARMS="1000000 64"  INNER_ROUNDS=2  WARMUPS=1  TOKENS="4 64 1024"  ARMTMO=2400
+#        EXTRA_ARGS="..." passed through to the driver, e.g. a stop-latency group:
+#        INNER_ROUNDS=0 TOKENS=1024 ARMS=1000000 EXTRA_ARGS="--midbatch-close-tokens 1024"
 set -u
 
 BENCH_ROOT="${TAPID_BENCH_ROOT:-/data/ljy/issue161-stop-word-bench}"
@@ -35,6 +37,7 @@ INNER_ROUNDS="${INNER_ROUNDS:-2}"
 WARMUPS="${WARMUPS:-1}"
 TOKENS="${TOKENS:-4 64 1024}"
 ARMTMO="${ARMTMO:-2400}"
+read -r -a EXTRA <<< "${EXTRA_ARGS:-}"
 
 if [ -z "${CUDA_VISIBLE_DEVICES:-}" ]; then
     echo "refusing to run outside a reservation: CUDA_VISIBLE_DEVICES is unset" >&2
@@ -57,7 +60,7 @@ for a in $ARMS; do ARM_ARGS+=(--arm "$a"); done
 ROOT="$BENCH_ROOT/$GRP"
 mkdir -p "$ROOT"
 {
-    echo "group=$GRP placement=$PLACEMENT rounds=$ROUNDS inner=$INNER_ROUNDS arms=[$ARMS] tokens=[$TOKENS]"
+    echo "group=$GRP placement=$PLACEMENT rounds=$ROUNDS inner=$INNER_ROUNDS arms=[$ARMS] tokens=[$TOKENS] extra=[${EXTRA_ARGS:-}]"
     echo "CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES host=$(hostname) start=$(date -Is)"
     echo "harness=$WT @ $(git -C "$WT" rev-parse HEAD 2>/dev/null)"
     for spec in "${LIBS[@]}"; do
@@ -84,11 +87,12 @@ for ((r = 0; r < ROUNDS; r++)); do
                 "${REF_ARGS[@]}" "${ARM_ARGS[@]}" \
                 --rounds "$INNER_ROUNDS" --warmups "$WARMUPS" \
                 --gpu0 0 --gpu1 1 --lib "$LIB" --out "$OUT/results.json" \
+                ${EXTRA[@]+"${EXTRA[@]}"} \
             > "$OUT/run.log" 2>&1
         rc=$?
         echo "$rc" > "$OUT/rc"
         cut -d' ' -f1-3 /proc/loadavg > "$OUT/loadavg.end"
-        grep -aE '^\[(warmup|r[0-9])\]|ERROR|Traceback|RESULT|FAILURE|CUDA error|WARNING: rel_rms' \
+        grep -aE '^\[(warmup|r[0-9]|close)\]|ERROR|Traceback|RESULT|FAILURE|CUDA error|WARNING: rel_rms' \
             "$OUT/run.log" | tail -40
         echo "===DONE $TAG round $r rc=$rc elapsed=${SECONDS}s==="
     done
