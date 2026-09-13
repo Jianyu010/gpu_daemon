@@ -312,6 +312,10 @@ def _declare(lib: ctypes.CDLL) -> None:
     ]
     lib.tapid_read_trace.restype = ctypes.c_int64
 
+    if hasattr(lib, "tapid_debug_dump"):
+        lib.tapid_debug_dump.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.tapid_debug_dump.restype = ctypes.c_int
+
     # Runtime config. `hasattr` because a library built before the setter
     # existed is still a usable bench library for everything else.
     if hasattr(lib, "tapid_update_config"):

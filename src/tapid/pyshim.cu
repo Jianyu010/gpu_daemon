@@ -614,6 +614,25 @@ int64_t tapid_read_trace(TapidSession* s, int logical_id,
     }
 }
 
+// Hang snapshot: print one device's live scheduling state to stdout. For a fetch that
+// timed out -- call it twice a few seconds apart; what did not move is the stall.
+int tapid_debug_dump(TapidSession* s, int logical_id)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_debug_dump: null session"); return TAPID_ERR_ARG; }
+        if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices) {
+            SetError("tapid_debug_dump: logical_id out of range");
+            return TAPID_ERR_ARG;
+        }
+        s->sched.DebugDumpAgent(logical_id);
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Runtime config
 // ---------------------------------------------------------------------------

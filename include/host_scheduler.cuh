@@ -208,6 +208,7 @@ public:
     // Gate-B trace ring readback (test builds only). Returns the record count copied
     // into out (<= max_n); records are ordered by the shared cross-daemon round index.
     uint32_t ReadAgentTrace(int logical_id, IssueTraceRecord* out, uint32_t max_n) const;
+    void DebugDumpAgent(int logical_id) { agents_[logical_id]->DebugDump(); }
     void ResetAgentTrace(int logical_id);
 #endif
 #ifdef TAPID_TEST_CORE_PROFILE

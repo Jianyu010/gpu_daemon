@@ -176,6 +176,36 @@ def run(args):
 
         request_id = 0x3636_5000
 
+        def hang_snapshot(tokens: int, rid: int, started: float) -> None:
+            # A fetch that outlives --fetch-timeout-ms is a hang, not a slow
+            # request. Dump the live scheduling state twice, 5 s apart: whatever
+            # did not move between the two is where it is stuck.
+            print(f"[hang] tokens={tokens} request_id={rid:#x} no result after "
+                  f"{time.monotonic() - started:.1f}s", flush=True)
+            for shot in range(2):
+                for d in range(n_devices):
+                    print(f"[hang] snapshot {shot} device {d}", flush=True)
+                    try:
+                        session.debug_dump(d)
+                    except Exception as exc:  # noqa: BLE001 - diagnostics only
+                        print(f"[hang] debug_dump failed: {exc}", flush=True)
+                if shot == 0:
+                    time.sleep(5.0)
+            for d in range(n_devices):
+                try:
+                    recs = sorted(session.read_trace(d), key=lambda r: r.clock_ns)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[hang] read_trace failed: {exc}", flush=True)
+                    continue
+                print(f"[hang] device {d} trace: {len(recs)} records, last 24:", flush=True)
+                for r in recs[-24:]:
+                    print(f"[hang]   t={r.clock_ns} round={r.round} ev={r.event} "
+                          f"pc={r.pc}->{r.pc_out} batch={r.batch_id} "
+                          f"src={r.source_pool}/{r.source_dblock} "
+                          f"sink={r.sink_pool}/{r.sink_dblock} "
+                          f"free={r.free_before}->{r.free_after} "
+                          f"dev={r.src_device}->{r.dst_device}", flush=True)
+
         def one_request(tokens: int) -> dict:
             nonlocal request_id
             request_id += 1
@@ -185,9 +215,14 @@ def run(args):
                 request_id, case["embedding"], tokens, common.HIDDEN,
                 expert_hint=1, dtype=DTYPE_F32,
             )
-            values, rows, cols = session.fetch(
-                request_id, tokens * common.HIDDEN, timeout_ms=args.timeout_ms
-            )
+            try:
+                values, rows, cols = session.fetch(
+                    request_id, tokens * common.HIDDEN,
+                    timeout_ms=args.fetch_timeout_ms,
+                )
+            except Exception:
+                hang_snapshot(tokens, request_id, started)
+                raise
             elapsed = time.monotonic() - started
             if (rows, cols) != (tokens, common.HIDDEN):
                 raise RuntimeError(
@@ -396,6 +431,9 @@ def parse_args(argv=None):
     parser.add_argument("--out", type=Path)
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)
     parser.add_argument("--config-timeout-ms", type=int, default=5_000)
+    parser.add_argument("--fetch-timeout-ms", type=int, default=180_000,
+                        help="a request with no result by then is treated as a hang: "
+                             "the live state is dumped and the process exits nonzero")
     parser.add_argument("--midbatch-close-tokens", type=int, default=0,
                         help="submit one request of this many tokens (must be a "
                              "--reference) and close the session before fetching it")

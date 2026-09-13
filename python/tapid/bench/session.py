@@ -356,6 +356,16 @@ class Session:
         if rc != 0:
             raise TapidError(self.abi.last_error())
 
+    def debug_dump(self, logical_id: int = 0) -> bool:
+        """Print a live hang snapshot of one device; False if the library lacks it."""
+        self._require_open()
+        if not hasattr(self._lib, "tapid_debug_dump"):
+            return False
+        rc = self._lib.tapid_debug_dump(self._handle, logical_id)
+        if rc != 0:
+            raise TapidError(self.abi.last_error())
+        return True
+
     def read_trace(self, logical_id: int = 0, max_n: int = 4096) -> "list":
         """Snapshot the device trace ring as a list of IssueTraceRecord."""
         from .abi import IssueTraceRecord

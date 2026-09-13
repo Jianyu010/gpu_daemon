@@ -102,6 +102,9 @@ public:
     void CheckInputBufferStatus();
     void CheckOutputBufferStatus();
     void CheckTokenQueueStatus();
+    // Hang snapshot of a live device (terminal/work blocks, ScoreBoards and their
+    // unfinished graph lists, workers, issuer, health) to stdout. Host-side reads only.
+    void DebugDump();
     void CheckCoordRequestStatus();
 
     void PrintInputBuffers();
