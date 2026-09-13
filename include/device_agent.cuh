@@ -225,6 +225,7 @@ public:
     DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
     WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
     cuda::atomic<uint32_t, cuda::thread_scope_system>* GetDeviceStopFlag() const { return d_stopFlag_; }
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceStopWord() const { return d_stop_word_; }
     // Phase 5a Step 1 substrate accessors (replace TIB/TOB/IBuf).
     DataBlock**        GetDeviceTermIn()    const { return d_tib_; }
     DataBlock**        GetDeviceTermOut()   const { return d_tob_; }
@@ -367,6 +368,15 @@ private:
 
     cuda::atomic<uint32_t, cuda::thread_scope_system>* h_stopFlag_{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system>* d_stopFlag_{0};
+    // Issue #161: the HBM copy of the stop signal, the only one ShouldRun() reads.
+    // A host-mapped thread_scope_system acquire from every thread of every CTA per
+    // round stalls the whole device, HBM-only CTAs included (hbm_poll_bench S7).
+    // Stop() writes it by DMA on stop_stream_ (non-blocking, so it does not queue
+    // behind the resident omni_entry) from pinned staging h_stop_one_; Termination()
+    // stores it from the device. h_stopFlag_ stays the host-visible channel.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* d_stop_word_{nullptr};
+    cudaStream_t stop_stream_{nullptr};
+    uint32_t*    h_stop_one_{nullptr};
 
     // Coordination structures — device-only (cudaMalloc), cross-device via P2P
     CoordRequestQueue* d_hrq_{nullptr};

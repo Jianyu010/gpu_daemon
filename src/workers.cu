@@ -174,9 +174,11 @@ __device__ void CorePublishDependencyReady(const Job& job)
 }
 #endif
 
+// HBM word only (#161). Every thread of every CTA evaluates this every round, so
+// it must never touch host-mapped memory: the pinned stop_flag is the host's copy.
 __device__ bool ShouldRun()
 {
-    return d_config.stop_flag->load(cuda::memory_order_acquire) == 0;
+    return d_config.stop_word->load(cuda::memory_order_acquire) == 0;
 }
 
 

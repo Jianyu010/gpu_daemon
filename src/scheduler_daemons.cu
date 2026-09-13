@@ -1876,6 +1876,10 @@ __device__ void Termination(
     if (sb != nullptr) {
         sb->in_use.store(0, cuda::memory_order_release);
     }
+    // HBM word first: it is what every device loop observes. Then the host copy,
+    // which is what stops MoveOut/ActionMonitor. A release store on host-mapped
+    // memory is legal; only RMW is not (#88).
+    d_config.stop_word->store(1u, cuda::memory_order_release);
     d_config.stop_flag->store(1u, cuda::memory_order_release);
     d_config.ds->status.store(status, cuda::memory_order_release);
     d_config.ds->return_code.store(code, cuda::memory_order_release);

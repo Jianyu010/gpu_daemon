@@ -195,6 +195,19 @@ DeviceAgent::~DeviceAgent()
         CUDA_CHECK(cudaStreamDestroy(dense_weight_upload_stream_));
         dense_weight_upload_stream_ = nullptr;
     }
+    // Issue #161: after both Stop() calls and the device sync above.
+    if (d_stop_word_) {
+        CUDA_CHECK(cudaFree(d_stop_word_));
+        d_stop_word_ = nullptr;
+    }
+    if (stop_stream_) {
+        CUDA_CHECK(cudaStreamDestroy(stop_stream_));
+        stop_stream_ = nullptr;
+    }
+    if (h_stop_one_) {
+        CUDA_CHECK(cudaFreeHost(h_stop_one_));
+        h_stop_one_ = nullptr;
+    }
 }
 
 bool DeviceAgent::Initialize()
@@ -219,6 +232,12 @@ bool DeviceAgent::Initialize()
                              cudaHostAllocPortable));
     CUDA_CHECK(cudaHostAlloc(&h_weight_pool_staging_, sizeof(WeightPool),
                              cudaHostAllocPortable));
+    // Issue #161: Stop() writes the HBM stop word after omni_entry is resident, so
+    // the copy needs its own non-blocking stream (the default stream would wait
+    // behind the persistent kernel) and pinned staging (the copy is async).
+    CUDA_CHECK(cudaStreamCreateWithFlags(&stop_stream_, cudaStreamNonBlocking));
+    CUDA_CHECK(cudaHostAlloc(&h_stop_one_, sizeof(uint32_t), cudaHostAllocPortable));
+    *h_stop_one_ = 1u;
 #ifdef TAPID_TEST_CORE_PROFILE
     // The legacy default stream cannot be used after omni_entry launches: a
     // synchronous profile memcpy would wait behind the never-ending persistent
@@ -549,6 +568,16 @@ bool DeviceAgent::DeviceMemAlloc()
         cudaHostAllocMapped));
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_stopFlag_, (void*)h_stopFlag_, 0));
     printf("[DeviceMemAlloc] stop flag set\n");
+
+    // Issue #161: HBM stop word, zeroed before any kernel can load it.
+    CUDA_CHECK(cudaMalloc(&d_stop_word_,
+                          sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
+    {
+        const uint32_t running = 0u;
+        CUDA_CHECK(cudaMemcpy(d_stop_word_, &running, sizeof(uint32_t),
+                              cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] HBM stop word set\n");
 
     // ===== Phase 5a Step 1: data substrate (terminal regime, DRAM meta) =====
     // One contiguous HBM matrix arena per pool (D1.13); each DataBlock is a logical slice.
@@ -991,6 +1020,24 @@ void DeviceAgent::StartMoveOut() {
 }
 
 void DeviceAgent::Stop() {
+    // Issue #161. HBM word first: every device loop polls it, so the device starts
+    // draining. Then the host flag, which stops MoveOut/ActionMonitor.
+    //
+    // Runs from Shutdown and again from the destructor, possibly after a sticky
+    // device error, so a failed copy is logged, never CUDA_CHECK-exited, and the
+    // host flag is always stored. Writing 1 twice is harmless.
+    if (d_stop_word_ != nullptr && stop_stream_ != nullptr && h_stop_one_ != nullptr) {
+        cudaError_t st = cudaSetDevice(gpu_);
+        if (st == cudaSuccess) {
+            st = cudaMemcpyAsync(d_stop_word_, h_stop_one_, sizeof(uint32_t),
+                                 cudaMemcpyHostToDevice, stop_stream_);
+        }
+        if (st == cudaSuccess) st = cudaStreamSynchronize(stop_stream_);
+        if (st != cudaSuccess) {
+            fprintf(stderr, "[gpu%d] Stop: HBM stop word write failed: %s\n",
+                    gpu_, cudaGetErrorString(st));
+        }
+    }
     if (h_stopFlag_) {
         h_stopFlag_->store(1u, cuda::memory_order_release);
     }

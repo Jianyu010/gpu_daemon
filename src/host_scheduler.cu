@@ -324,6 +324,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.rt_cfg                = agents_[i]->GetDeviceRtCfg();
         cfg.ds                    = agents_[i]->GetDeviceDS();
         cfg.wsb                   = agents_[i]->GetDeviceWSB();
+        cfg.stop_word             = agents_[i]->GetDeviceStopWord();
         cfg.stop_flag             = agents_[i]->GetDeviceStopFlag();
         // Phase 5a Step 1 data substrate (replaces ti/to/ibuf).
         cfg.term_in               = agents_[i]->GetDeviceTermIn();
