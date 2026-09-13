@@ -1,7 +1,7 @@
 # Issue #161 — `ShouldRun()` on an HBM stop word: results
 
 **Date:** 2026-09-13
-**Branch:** `perf/issue161-hbm-stop-word`, base `vllm_qwen3-6-27B_dev` @ `432b66a`
+**Branch:** `perf/issue161-stop-word` (PR #163), base `vllm_qwen3-6-27B_dev` @ `432b66a`
 **Arms:** `base` = `a748bce` (harness only, runtime unchanged) · `mirror` = `d26f09f` (the fix)
 **Node:** gpu_node, 8× L20X, `ARCH=sm_89`, production `libtapid_py.so` built the same way for both arms
 
