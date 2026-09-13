@@ -1,0 +1,44 @@
+== processes (6) ==
+  round-0/base             rc=0    ok=True session=376.1s close=('idle', 1.355746652930975)
+  round-0/mirror           rc=0    ok=True session=107.0s close=('idle', 0.19942112639546394)
+  round-1/base             rc=0    ok=True session=285.7s close=('idle', 0.22552215121686459)
+  round-1/mirror           rc=0    ok=True session=106.0s close=('idle', 0.7737472709268332)
+  round-2/base             rc=137  ok=None session=0.0s close=(None, None)
+  round-2/mirror           rc=0    ok=True session=107.2s close=('idle', 0.18402266688644886)
+
+== cells ==
+  lib        ceiling_ns   tok   n    median       min       max  spread
+  base          1000000     4   4    2.8452    2.7624    3.0382   9.69%
+  base          1000000    64   4    3.5303    3.2898    3.6806  11.07%
+  base          1000000  1024   4   11.2771   11.1492   11.5168   3.26%
+  base               64     4   4   13.4558   13.2005   14.4000   8.91%
+  base               64    64   4   22.5456   20.4437   25.1570  20.91%
+  base               64  1024   4   52.0542   48.4715   57.8496  18.02%
+  mirror        1000000     4   6    1.0587    1.0586    1.0596   0.10%
+  mirror        1000000    64   6    1.3212    1.3170    1.3229   0.45%
+  mirror        1000000  1024   6    7.3297    7.3215    7.3413   0.27%
+  mirror             64     4   6    0.9681    0.9676    0.9685   0.10%
+  mirror             64    64   6    1.1756    1.1743    1.1775   0.28%
+  mirror             64  1024   6    7.1426    7.1313    7.1525   0.30%
+
+== ceiling effect within each library (low ceiling vs 1000000 ns) ==
+  base               64 ns tok=    4: +10.6106 s  +372.93%  (cell spread 9.69%) -> SLOWER
+  base               64 ns tok=   64: +19.0153 s  +538.64%  (cell spread 20.91%) -> SLOWER
+  base               64 ns tok= 1024: +40.7771 s  +361.59%  (cell spread 18.02%) -> SLOWER
+  mirror             64 ns tok=    4:  -0.0906 s    -8.56%  (cell spread 0.10%) -> FASTER
+  mirror             64 ns tok=   64:  -0.1456 s   -11.02%  (cell spread 0.45%) -> FASTER
+  mirror             64 ns tok= 1024:  -0.1871 s    -2.55%  (cell spread 0.30%) -> FASTER
+
+== library effect at each ceiling (vs base) ==
+  mirror        1000000 ns tok=    4:  -1.7864 s   -62.79%  (cell spread 9.69%) -> FASTER
+  mirror        1000000 ns tok=   64:  -2.2091 s   -62.58%  (cell spread 11.07%) -> FASTER
+  mirror        1000000 ns tok= 1024:  -3.9474 s   -35.00%  (cell spread 3.26%) -> FASTER
+  mirror             64 ns tok=    4: -12.4876 s   -92.80%  (cell spread 8.91%) -> FASTER
+  mirror             64 ns tok=   64: -21.3700 s   -94.79%  (cell spread 20.91%) -> FASTER
+  mirror             64 ns tok= 1024: -44.9117 s   -86.28%  (cell spread 18.02%) -> FASTER
+
+== rel_rms distinct per token count (all libraries, all ceilings) ==
+  tok=    4: ['0.003905662999636448']
+  tok=   64: ['0.0042287608123476525']
+  tok= 1024: ['0.019233004852520413']
+  bit-identical across every cell: True

@@ -13,8 +13,10 @@
 #     inner round (qwen36_backoff_ceiling_sweep.py; the knob is read back per device).
 # Every process is hard-bounded so a wedge is recorded, not left to eat the reservation.
 #
-# Run it UNDER a reservation, e.g.
-#   gpu run --gpus 2 --wait 60m --timeout 3h --note "#161 A/B" -- \
+# Run it UNDER a reservation sized to the placement -- 1card: --gpus 1, pp2: --gpus 2. An
+# idle reserved GPU is auto-released after gpu run's --idle-timeout (default 30m) and the
+# release kills the whole command. e.g.
+#   gpu run --gpus 2 --wait 60m --timeout 180m --note "#161 A/B" -- \
 #     bash scripts/bench/ceilab.sh <group> pp2 3 base=/path/base.so mirror=/path/mirror.so
 #
 # usage: ceilab.sh <group> <pp2|1card> <outer-rounds> <tag>=<lib> ...
@@ -95,6 +97,13 @@ for ((r = 0; r < ROUNDS; r++)); do
         grep -aE '^\[(warmup|r[0-9]|close)\]|ERROR|Traceback|RESULT|FAILURE|CUDA error|WARNING: rel_rms' \
             "$OUT/run.log" | tail -40
         echo "===DONE $TAG round $r rc=$rc elapsed=${SECONDS}s==="
+        # 130/143 = SIGINT/SIGTERM from outside: the reservation was lost or the run was
+        # stopped (gpu run releases a GPU that stays idle past --idle-timeout, e.g. the
+        # second card of a 1card group). Never keep launching onto unreserved GPUs.
+        if [ "$rc" -eq 130 ] || [ "$rc" -eq 143 ]; then
+            echo "===ABORT: $TAG interrupted (rc=$rc) — reservation lost or stopped==="
+            exit "$rc"
+        fi
     done
 done
 echo "end=$(date -Is)" >> "$ROOT/meta.txt"

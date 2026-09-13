@@ -1,0 +1,57 @@
+== round-2/base (killed manually at 2026-09-13T16:22:19+08:00: 1024-tok warmup hung since 16:06:22, watchdog stalled_sb on both devices)
+[program] label=base placement=pp2 130 unrolled steps, 4 folded sections; input GPU0, output GPU1
+[node] loadavg at start: 12.33 14.48 15.43 9/21543 3915381
+Initializing communicator...
+Initialization complete
+Initializing communicator...
+Initialization complete
+[gpu0] loading layers 0..31: 424 tensors from 8 shards
+[gpu0] prepared 376 weights (22.68 GiB) in 20.6s; binding
+[gpu0] bind complete in 3.6s
+[gpu1] loading layers 32..63: 425 tensors from 8 shards
+[gpu1] prepared 377 weights (22.68 GiB) in 20.1s; binding
+[gpu1] bind complete in 3.9s
+[Scheduler] peer access gpu0->gpu1 enabled
+[Scheduler] peer access gpu1->gpu0 enabled
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[Scheduler] expert weight pool UNBOUND on all 2 device(s) — waiting for a client to call BindExpertPool. Tokens submitted before that will fail weight resolution.
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] DeviceConfig uploaded to logical gpu 1 (physical 1)
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] ActionMonitor started for logical gpu 1
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+[Scheduler] physical gpu 1 (logical 1) launched
+MoveOut thread started
+[config] devices=2 poll_delay_ns=[64, 64] default poll_max_ns=[1000000, 1000000]
+[warmup] tokens=4 #0 2.9002s rel_rms=0.003905663
+[gpu0] watchdog: stalled_sb=0x00000001 list=0 worst=2872ms leaked_sb=0x00000000
+[gpu1] watchdog: stalled_sb=0x00000001 list=2272 worst=2193ms leaked_sb=0x00000000
+[warmup] tokens=64 #0 3.6912s rel_rms=0.00422876081
+== round-1/mirror (killed manually at 2026-09-13T16:45:49+08:00: r1 64ns 1024-tok request hung since 16:32:19)
+[program] label=mirror placement=1card 129 unrolled steps, 3 folded sections; single card
+[node] loadavg at start: 20.10 16.41 15.08 5/22561 4054083
+Initializing communicator...
+Initialization complete
+[gpu0] loading layers 0..63: 849 tensors from 15 shards
+[gpu0] prepared 753 weights (45.36 GiB) in 42.1s; binding
+[gpu0] bind complete in 12.6s
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[Scheduler] expert weight pool UNBOUND on all 1 device(s) — waiting for a client to call BindExpertPool. Tokens submitted before that will fail weight resolution.
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+[config] devices=1 poll_delay_ns=[64] default poll_max_ns=[1000000]
+[warmup] tokens=4 #0 1.0600s rel_rms=0.003905663
+[gpu0] watchdog: stalled_sb=0x00000001 list=3186 worst=2018ms leaked_sb=0x00000000
+[warmup] tokens=64 #0 1.3655s rel_rms=0.00422876081
+[warmup] tokens=1024 #0 7.3413s rel_rms=0.0192330049
+[r0] ceiling= 1000000 tokens=   4 1.0584s rel_rms=0.003905663 cos=0.999992376
+[r0] ceiling= 1000000 tokens=  64 1.3202s rel_rms=0.00422876081 cos=0.999991068
+[r0] ceiling= 1000000 tokens=1024 7.3424s rel_rms=0.0192330049 cos=0.999815029
+[r0] ceiling=      64 tokens=   4 0.9674s rel_rms=0.003905663 cos=0.999992376
+[r0] ceiling=      64 tokens=  64 1.1748s rel_rms=0.00422876081 cos=0.999991068
+[r0] ceiling=      64 tokens=1024 7.1440s rel_rms=0.0192330049 cos=0.999815029
+[r1] ceiling=      64 tokens=   4 0.9668s rel_rms=0.003905663 cos=0.999992376
+[r1] ceiling=      64 tokens=  64 1.1741s rel_rms=0.00422876081 cos=0.999991068
