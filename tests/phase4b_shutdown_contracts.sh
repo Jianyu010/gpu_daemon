@@ -63,6 +63,17 @@ if ! grep -qF 'while (ShouldRun()) {' src/workers.cu; then
     echo "PersistentCore's poll loop must observe ShouldRun() so shutdown drains" >&2
     exit 1
 fi
+# #161 follow-up: the worker loop has no idle sleep. Its round touches HBM only,
+# so a sleep only delays reacting to a newly unlocked list.
+if ! awk '
+  /__device__ void PersistentCore\(/ { in_fn = 1 }
+  in_fn && /__nanosleep|PollBackoffSleep/ { bad = 1 }
+  in_fn && /^}/ { in_fn = 0 }
+  END { exit bad ? 1 : 0 }
+' src/workers.cu; then
+    echo "PersistentCore must not sleep in its idle poll (#161)" >&2
+    exit 1
+fi
 # Every remaining poll loop in the scheduler must be ShouldRun()-gated: with the
 # queues gone these are the only places a daemon can wait, so one ungated loop
 # is one that shutdown cannot drain.

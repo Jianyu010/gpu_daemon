@@ -221,6 +221,13 @@ static const uint32_t NANOSLEEP_SLOT_WAIT_NS  = 16;   // slot-ready spin delay
 
 // Idle-poll backoff: SATURATING ceiling and growth factor (issues #130, #134).
 //
+// SCOPE NOW: the coordination daemons and HostCommandDecoder only. Workers do not sleep
+// at all (#161 follow-up): once ShouldRun() moved to an HBM word, a worker's idle round
+// touches HBM only and a 64 ns ceiling measured faster than 1 ms. The daemons still poll
+// host-mapped memory (HostCommandQueue, terminal DataBlock status -- #162), so they keep
+// the backoff until that polling moves to HBM too.
+//
+// The history below is why it was introduced; the worker-specific parts are historical.
 // A flat 64 ns poll is the right cadence while work is flowing and the wrong one when a
 // CTA has run dry: N_WORKERS_PER_DEVICE workers each issue 6 device-scope loads per poll
 // (pq head/tail/ready then jq head/tail/ready, workers.cu try_dequeue_once), so at 88
