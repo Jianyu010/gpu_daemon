@@ -254,6 +254,24 @@ def run(args):
             timeout_ms=args.config_timeout_ms,
         )
 
+        # Stop latency (#161): time the whole teardown -- Stop() on every
+        # device, device loops draining, host threads joined, agents freed.
+        # "midbatch" closes with a request still in flight and never fetched.
+        close_kind = "idle"
+        if args.midbatch_close_tokens:
+            tokens = args.midbatch_close_tokens
+            request_id += 1
+            session.submit(
+                request_id, cases[tokens]["embedding"], tokens, common.HIDDEN,
+                expert_hint=1, dtype=DTYPE_F32,
+            )
+            time.sleep(args.midbatch_close_delay_s)
+            close_kind = "midbatch"
+        close_started = time.monotonic()
+        session.close()
+        close_seconds = time.monotonic() - close_started
+        print(f"[close] kind={close_kind} {close_seconds:.4f}s", flush=True)
+
     session_seconds = time.monotonic() - session_started
     gc.collect()
 
@@ -321,6 +339,8 @@ def run(args):
         "node_state_start": node_state_start,
         "node_state_end": _node_state(),
         "session_seconds": session_seconds,
+        "close_kind": close_kind,
+        "close_seconds": close_seconds,
         "records": records,
         "summary": summary,
         "rel_rms_distinct_all": all_rel,
@@ -376,6 +396,10 @@ def parse_args(argv=None):
     parser.add_argument("--out", type=Path)
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)
     parser.add_argument("--config-timeout-ms", type=int, default=5_000)
+    parser.add_argument("--midbatch-close-tokens", type=int, default=0,
+                        help="submit one request of this many tokens (must be a "
+                             "--reference) and close the session before fetching it")
+    parser.add_argument("--midbatch-close-delay-s", type=float, default=1.0)
     parser.add_argument("--min-cosine", type=float, default=0.999)
     parser.add_argument("--max-rel-rms", type=float, default=0.02)
     args = parser.parse_args(argv)
@@ -387,6 +411,9 @@ def parse_args(argv=None):
         parser.error("--arm values must be distinct")
     if not args.reference:
         parser.error("at least one --reference TOKENS=PATH is required")
+    if (args.midbatch_close_tokens and
+            args.midbatch_close_tokens not in {t for t, _ in args.reference}):
+        parser.error("--midbatch-close-tokens must match a --reference token count")
     return args
 
 

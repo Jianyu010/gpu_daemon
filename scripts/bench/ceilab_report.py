@@ -48,6 +48,7 @@ def main():
             report = json.loads(res.read_text())
             entry["ok"] = report.get("ok")
             entry["session_seconds"] = report.get("session_seconds")
+            entry["close"] = (report.get("close_kind"), report.get("close_seconds"))
             tag = report.get("label") or proc.name
             for rec in report["records"]:
                 key = (tag, rec["arm_ns"], rec["tokens"])
@@ -58,7 +59,8 @@ def main():
     print(f"== processes ({len(procs)}) ==")
     for p in procs:
         print(f"  {p['proc']:<24} rc={p['rc']:<4} ok={p.get('ok')} "
-              f"session={p.get('session_seconds') or 0:.1f}s")
+              f"session={p.get('session_seconds') or 0:.1f}s "
+              f"close={p.get('close', (None, None))}")
 
     tags = sorted({k[0] for k in cells})
     arms = sorted({k[1] for k in cells}, reverse=True)
