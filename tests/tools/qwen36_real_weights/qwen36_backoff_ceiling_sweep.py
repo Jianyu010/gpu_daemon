@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""A/B the idle-poll backoff ceiling on the full 32+32 PP Qwen3.6-27B decoder.
+"""A/B the idle-poll backoff ceiling on the full 64-layer Qwen3.6-27B decoder.
+
+`--placement pp2` (default) runs the 32+32 two-card pipeline; `--placement 1card`
+runs the production single-card program with all 64 layers on `--gpu0`.
+`--label` tags the report so runs of different libraries can be pooled.
 
 One process, one weight load, every arm. `nanosleep_poll_max_ns` is runtime-
 switchable (ConfigField 9) and `src/workers.cu` re-reads it from
@@ -85,7 +89,8 @@ def run(args):
     from tapid.bench.session import Session
 
     checkpoint = args.checkpoint.resolve()
-    if args.gpu0 == args.gpu1:
+    two_card = args.placement == "pp2"
+    if two_card and args.gpu0 == args.gpu1:
         raise ValueError("--gpu0 and --gpu1 must name distinct physical GPUs")
     index_path = checkpoint / "model.safetensors.index.json"
     index = json.loads(index_path.read_text(encoding="utf-8"))
@@ -116,10 +121,16 @@ def run(args):
         raise ValueError("at least one --reference is required")
 
     abi = Abi(args.lib)
-    pipeline = common.production_pp_2card_pipeline(abi)
+    if two_card:
+        pipeline = common.production_pp_2card_pipeline(abi)
+        where = "input GPU0, output GPU1"
+    else:
+        pipeline = common.production_pipeline(abi, include_final_norm=True)
+        where = "single card"
     print(
-        f"[program] {pipeline._n_steps} unrolled steps, "
-        f"{len(pipeline._sections)} folded sections; input GPU0, output GPU1",
+        f"[program] label={args.label} placement={args.placement} "
+        f"{pipeline._n_steps} unrolled steps, "
+        f"{len(pipeline._sections)} folded sections; {where}",
         flush=True,
     )
 
@@ -128,15 +139,22 @@ def run(args):
 
     records = []
     session_started = time.monotonic()
-    with Session([args.gpu0, args.gpu1], synthetic_experts=False, abi=abi) as session:
-        ppfull._bind_half(
-            session, 0, checkpoint, weight_map, abi, range(0, 32),
-            include_final_norm=False, timeout_ms=args.timeout_ms,
-        )
-        ppfull._bind_half(
-            session, 1, checkpoint, weight_map, abi, range(32, 64),
-            include_final_norm=True, timeout_ms=args.timeout_ms,
-        )
+    gpus = [args.gpu0, args.gpu1] if two_card else [args.gpu0]
+    with Session(gpus, synthetic_experts=False, abi=abi) as session:
+        if two_card:
+            ppfull._bind_half(
+                session, 0, checkpoint, weight_map, abi, range(0, 32),
+                include_final_norm=False, timeout_ms=args.timeout_ms,
+            )
+            ppfull._bind_half(
+                session, 1, checkpoint, weight_map, abi, range(32, 64),
+                include_final_norm=True, timeout_ms=args.timeout_ms,
+            )
+        else:
+            ppfull._bind_half(
+                session, 0, checkpoint, weight_map, abi, range(0, 64),
+                include_final_norm=True, timeout_ms=args.timeout_ms,
+            )
         session.launch()
         time.sleep(0.3)
         session.set_program(pipeline.payload(), timeout_ms=args.timeout_ms)
@@ -284,9 +302,14 @@ def run(args):
         "checkpoint": str(checkpoint),
         "checkpoint_revision": common.REVISION,
         "checkpoint_index_sha256": ppfull.tap._sha256(index_path),
-        "placement": {"gpu0": "layers 0..31", "gpu1": "layers 32..63 + final_norm"},
+        "label": args.label,
+        "placement_mode": args.placement,
+        "placement": (
+            {"gpu0": "layers 0..31", "gpu1": "layers 32..63 + final_norm"}
+            if two_card else {"gpu0": "layers 0..63 + final_norm"}
+        ),
         "gpu0": args.gpu0,
-        "gpu1": args.gpu1,
+        "gpu1": args.gpu1 if two_card else None,
         "library": str(args.lib) if args.lib else None,
         "arms_ns": list(args.arm),
         "rounds": args.rounds,
@@ -344,6 +367,9 @@ def parse_args(argv=None):
                              "the baseline every delta is quoted against")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--warmups", type=int, default=1)
+    parser.add_argument("--placement", choices=("pp2", "1card"), default="pp2")
+    parser.add_argument("--label", default=None,
+                        help="free-form tag recorded in the report (e.g. the arm's library)")
     parser.add_argument("--gpu0", type=int, default=0)
     parser.add_argument("--gpu1", type=int, default=1)
     parser.add_argument("--lib", type=Path)
@@ -353,7 +379,7 @@ def parse_args(argv=None):
     parser.add_argument("--min-cosine", type=float, default=0.999)
     parser.add_argument("--max-rel-rms", type=float, default=0.02)
     args = parser.parse_args(argv)
-    if args.gpu0 == args.gpu1:
+    if args.placement == "pp2" and args.gpu0 == args.gpu1:
         parser.error("--gpu0 and --gpu1 must name distinct physical GPUs")
     if not args.arm:
         args.arm = [1000000, 100000, 10000, 64]
