@@ -339,9 +339,9 @@ void DeviceAgent::DebugDump()
         const uint32_t si = (uint32_t)in->status.load(cuda::memory_order_relaxed);
         const uint32_t so = (uint32_t)out->status.load(cuda::memory_order_relaxed);
         if (si == (uint32_t)B_CLEANED && so == (uint32_t)B_CLEANED) continue;
-        printf("[dump gpu%d] term[%d] in=%s pc=%u batch=%llu rows=%u sb=%p | out=%s pc=%u batch=%llu rows=%u sb=%p\n",
-               gpu_, i, status(si), in->pc, (unsigned long long)in->batch_id, in->token_row_n,
-               (void*)in->bound_sb, status(so), out->pc, (unsigned long long)out->batch_id,
+        printf("[dump gpu%d] term[%d] in=%s pc=%u req=%llu rows=%u sb=%p | out=%s pc=%u req=%llu rows=%u sb=%p\n",
+               gpu_, i, status(si), in->pc, (unsigned long long)in->request_id, in->token_row_n,
+               (void*)in->bound_sb, status(so), out->pc, (unsigned long long)out->request_id,
                out->token_row_n, (void*)out->bound_sb);
     }
 
@@ -377,8 +377,8 @@ void DeviceAgent::DebugDump()
         cudaMemcpy(&b, d_work_container_[i], sizeof(DataBlock), cudaMemcpyDeviceToHost);
         const uint32_t s = (uint32_t)b.status.load(cuda::memory_order_relaxed);
         if (s == (uint32_t)B_CLEANED) continue;
-        printf("[dump gpu%d] work[%u] %s pc=%u batch=%llu rows=%u sb=%p recv_src=%d\n", gpu_, i,
-               status(s), b.pc, (unsigned long long)b.batch_id, b.token_row_n,
+        printf("[dump gpu%d] work[%u] %s pc=%u req=%llu rows=%u sb=%p recv_src=%d\n", gpu_, i,
+               status(s), b.pc, (unsigned long long)b.request_id, b.token_row_n,
                (void*)b.bound_sb, (int)b.recv_src_device);
     }
 
