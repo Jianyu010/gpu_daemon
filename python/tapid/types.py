@@ -69,3 +69,12 @@ class StageDirective:
     # reserved0, so the 20-byte ABI is unchanged and 0 (== F32) is what every
     # existing caller already sends. Accepts a code or a name like "bf16".
     dtype: object = 0
+
+    @property
+    def shape(self) -> StageShape:
+        """Authoritative meaning of the former directive byte."""
+        return StageShape(self.directive)
+
+    @shape.setter
+    def shape(self, value: StageShape) -> None:
+        self.directive = DirectiveType(int(value))

@@ -36,6 +36,7 @@ def test_set_pipeline_size():
 def test_stage_roundtrip():
     s = StageDirective(FuncType.Gemm, DirectiveType.SplitK,
                        StageDependency.RowStripe, (128, 64, 32, 1))
+    assert s.shape == StageShape.RowReduce
     back = P.unpack_stage(P.pack_stage(s))
     assert back.func == s.func
     assert back.directive == s.directive

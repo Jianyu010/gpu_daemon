@@ -11,6 +11,7 @@ import struct
 from .types import (
     DirectiveType,
     FuncType,
+    StageShape,
     StageDependency,
     StageDirective,
 )
@@ -57,14 +58,14 @@ def pack_header(type_or_status: int, payload_len: int) -> bytes:
 
 def pack_stage(s: StageDirective) -> bytes:
     p = tuple(s.params) + (0, 0, 0, 0)  # pad/truncate to 4 u32
-    return STAGE.pack(int(s.func), int(s.directive), int(s.dep),
+    return STAGE.pack(int(s.func), int(s.shape), int(s.dep),
                       dtype_code(getattr(s, "dtype", 0)),
                       p[0], p[1], p[2], p[3])
 
 
 def unpack_stage(b: bytes) -> StageDirective:
     func, directive, dep, dtype, *params = STAGE.unpack(b)
-    return StageDirective(FuncType(func), DirectiveType(directive),
+    return StageDirective(FuncType(func), StageShape(directive),
                           StageDependency(dep), tuple(params), dtype)
 
 
