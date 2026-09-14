@@ -46,6 +46,11 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     s.handler = JobHandlerMode::WORKER;
     s.out_pc = OutputPcPolicy::DefaultNext;
     s.has_combine = 0u;
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        s.stage[i] = StageDirective{FuncType::MatrixSum, StageShape::Uniform,
+                                    StageDependency::TileLocal, 0u,
+                                    KernelParams{}};
+    }
     for (uint32_t i = 0u; i < 3u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     // The upstream qwen27b RMSNorm descriptor is Identity. Encode M and the

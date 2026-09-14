@@ -90,6 +90,11 @@ constexpr SOP MakeGdnSop(
     s.weight_src = WeightSource::DenseWeight;
     s.handler = JobHandlerMode::WORKER;
     s.out_pc = OutputPcPolicy::DefaultNext;
+    for (uint32_t i = 0u; i < 7u; ++i) {
+        s.stage[i] = StageDirective{FuncType::MatrixSum, StageShape::Uniform,
+                                    StageDependency::TileLocal, 0u,
+                                    KernelParams{}};
+    }
     for (uint32_t i = 0u; i < 7u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     s.stage[0].func = RmsNorm;

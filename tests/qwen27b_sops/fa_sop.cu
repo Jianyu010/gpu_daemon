@@ -98,6 +98,11 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     s.weight_src = WeightSource::DenseWeight;
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        s.stage[i] = StageDirective{FuncType::MatrixSum, StageShape::Uniform,
+                                    StageDependency::TileLocal, 0u,
+                                    KernelParams{}};
+    }
     for (uint32_t i = 0u; i < 5u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     // Input RMSNorm. Every stage resolves its own layer-scoped DenseWeight roles.
