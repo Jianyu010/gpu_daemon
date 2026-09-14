@@ -26,6 +26,7 @@
 #include "auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
 #include "data_substrate.cuh"
 #include "tapid/registry.cuh"
+#include "tapid/stage_tiling.cuh"
 
 namespace tapid {
 
@@ -397,6 +398,21 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
     return ctx;
+}
+
+// Dynamic group graphs derive a rectangle at acquisition time. This wrapper
+// keeps the WorkerOP ABI unchanged while making the rectangle authoritative:
+// no body sees a core tile width or a legacy strategy identifier.
+__device__ inline tapid::TileCtx BuildTileCtxForRect(
+    const tapid::StageJobRect& rect, const Job& prototype,
+    const ThreadLayout& t, const tapid::KernelDescriptor* desc = nullptr)
+{
+    Job stamped = prototype;
+    stamped.output_row_beg = rect.row_beg;
+    stamped.output_row_end = rect.row_end;
+    stamped.output_col_beg = rect.col_beg;
+    stamped.output_col_end = rect.col_end;
+    return BuildTileCtx(stamped, t, desc);
 }
 
 // REGISTER_WORKER_OP(tag, op_id, body, desc)
