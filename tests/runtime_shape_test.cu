@@ -6,6 +6,7 @@
 #include "models/fa_prefill_e2e.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "tapid/sop.cuh"
+#include "tapid/stage_tiling.cuh"
 #include "tapid/worker_op.cuh"
 
 namespace {
@@ -23,6 +24,76 @@ void Check(const char* name, bool ok)
 int main()
 {
     float sentinel = 1.0f;
+
+    struct D1Case {
+        uint32_t rows;
+        uint32_t tile_rows;
+        uint32_t row_tiles;
+    };
+    constexpr D1Case d1_cases[] = {
+        {0u, 0u, 0u},       {1u, 1u, 1u},       {4u, 1u, 4u},
+        {79u, 1u, 79u},     {80u, 1u, 80u},     {81u, 2u, 41u},
+        {1024u, 13u, 79u},  {4096u, 52u, 79u},  {10240u, 128u, 80u},
+    };
+    for (const D1Case& expected : d1_cases) {
+        const tapid::RuntimeStageShape actual = tapid::ResolveStageShape(
+            StageShape::Uniform, StageDependency::RowStripe,
+            expected.rows, 17408u);
+        Check("D1 boundary matches exact formula",
+              actual.valid && actual.tile_rows == expected.tile_rows &&
+                  actual.row_tiles == expected.row_tiles &&
+                  actual.lists_used == expected.row_tiles);
+    }
+
+    const tapid::RuntimeStageShape uniform = tapid::ResolveStageShape(
+        StageShape::Uniform, StageDependency::RowStripe, 81u, 17408u);
+    Check("Uniform uses 256-column jobs per D1 row tile",
+          uniform.valid && uniform.tile_cols == 256u &&
+              uniform.jobs_per_row_tile == 68u &&
+              uniform.total_jobs == 41u * 68u);
+
+    const tapid::RuntimeStageShape reduced = tapid::ResolveStageShape(
+        StageShape::RowReduce, StageDependency::RowStripe, 81u, 17408u);
+    Check("RowReduce owns one full-width job per D1 row tile",
+          reduced.valid && reduced.tile_cols == 17408u &&
+              reduced.jobs_per_row_tile == 1u &&
+              reduced.total_jobs == 41u && reduced.lists_used == 41u);
+
+    const tapid::RuntimeStageShape sequence = tapid::ResolveStageShape(
+        StageShape::Sequence, StageDependency::RowStripe, 81u, 17408u);
+    Check("Sequence owns one row-spanning list",
+          sequence.valid && sequence.tile_rows == 81u &&
+              sequence.row_tiles == 1u && sequence.lists_used == 1u &&
+              sequence.jobs_per_row_tile == 68u &&
+              sequence.total_jobs == 68u);
+
+    const tapid::RuntimeStageShape barrier = tapid::ResolveStageShape(
+        StageShape::Uniform, StageDependency::FullBarrier, 81u, 513u);
+    tapid::StageJobRect barrier_last{};
+    Check("FullBarrier collapses D1 tiles into one list",
+          barrier.valid && barrier.row_tiles == 41u &&
+              barrier.lists_used == 1u &&
+              tapid::JobsInStageList(barrier, 0u) == 123u &&
+              tapid::DecodeStageJob(barrier, 0u, 122u, &barrier_last) &&
+              barrier_last.row_beg == 80u && barrier_last.row_end == 81u &&
+              barrier_last.col_beg == 512u && barrier_last.col_end == 513u);
+
+    tapid::StageJobRect ragged{};
+    Check("row-local decode returns exact ragged rectangle",
+          tapid::DecodeStageJob(uniform, 40u, 67u, &ragged) &&
+              ragged.row_beg == 80u && ragged.row_end == 81u &&
+              ragged.col_beg == 17152u && ragged.col_end == 17408u);
+    Check("decode rejects out-of-range list and job indices",
+          !tapid::DecodeStageJob(uniform, 41u, 0u, &ragged) &&
+              !tapid::DecodeStageJob(uniform, 0u, 68u, &ragged));
+
+    Check("shape arithmetic rejects configured capacity overflow",
+          !tapid::ResolveStageShape(
+               StageShape::Uniform, StageDependency::RowStripe,
+               tapid::model_config::kMaxTokens + 1u, 1u).valid &&
+              !tapid::ResolveStageShape(
+               StageShape::Uniform, StageDependency::RowStripe,
+               1u, (uint32_t)TOKEN_COL_CAP + 1u).valid);
 
     Check("null data rejected",
           ValidateTensorShape(nullptr, 1u, 1u, 1u) ==

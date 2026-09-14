@@ -1,0 +1,135 @@
+#ifndef TAPID_STAGE_TILING_CUH
+#define TAPID_STAGE_TILING_CUH
+
+#include <cstdint>
+
+#include "buffer_types.cuh"
+#include "models/qwen36_27b_config.cuh"
+
+namespace tapid {
+
+struct StageJobRect {
+    uint32_t row_beg;
+    uint32_t row_end;
+    uint32_t col_beg;
+    uint32_t col_end;
+};
+
+// RuntimeStageShape deliberately records both row_tiles (the D1 logical
+// partition) and lists_used (the dependency layout). FullBarrier retains all
+// row tiles and their jobs, but collapses them into one completion list.
+struct RuntimeStageShape {
+    uint32_t rows;
+    uint32_t cols;
+    uint32_t tile_rows;
+    uint32_t row_tiles;
+    uint32_t lists_used;
+    uint32_t tile_cols;
+    uint32_t jobs_per_row_tile;
+    uint32_t total_jobs;
+    bool valid;
+};
+
+__host__ __device__ constexpr uint32_t CeilDivU32(
+    uint32_t value, uint32_t divisor)
+{
+    return divisor == 0u
+        ? 0u
+        : (uint32_t)(((uint64_t)value + divisor - 1u) / divisor);
+}
+
+__host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
+    StageShape shape, StageDependency dep, uint32_t rows, uint32_t cols)
+{
+    RuntimeStageShape out{};
+    out.rows = rows;
+    out.cols = cols;
+
+    if (rows > model_config::kMaxTokens || cols == 0u ||
+        cols > (uint32_t)TOKEN_COL_CAP ||
+        dep == StageDependency::CrossStripe ||
+        (uint8_t)shape > (uint8_t)StageShape::Sequence) {
+        return out;
+    }
+    if (rows == 0u) {
+        out.valid = true;
+        return out;
+    }
+
+    if (shape == StageShape::Sequence) {
+        out.tile_rows = rows;
+        out.row_tiles = 1u;
+    } else {
+        out.tile_rows = CeilDivU32(rows, model_config::kListGroupCap);
+        out.row_tiles = CeilDivU32(rows, out.tile_rows);
+    }
+
+    if (shape == StageShape::RowReduce) {
+        out.tile_cols = cols;
+        out.jobs_per_row_tile = 1u;
+    } else {
+        out.tile_cols = cols < model_config::kColsPerTile
+            ? cols : model_config::kColsPerTile;
+        out.jobs_per_row_tile = CeilDivU32(cols, out.tile_cols);
+    }
+
+    const uint64_t total =
+        (uint64_t)out.row_tiles * out.jobs_per_row_tile;
+    const uint64_t max_jobs = (uint64_t)model_config::kListGroupCap *
+        CeilDivU32((uint32_t)TOKEN_COL_CAP, model_config::kColsPerTile);
+    if (out.row_tiles == 0u ||
+        out.row_tiles > model_config::kListGroupCap ||
+        total > max_jobs) {
+        return RuntimeStageShape{};
+    }
+    out.total_jobs = (uint32_t)total;
+    out.lists_used =
+        (shape == StageShape::Sequence || dep == StageDependency::FullBarrier)
+            ? 1u : out.row_tiles;
+    out.valid = true;
+    return out;
+}
+
+__host__ __device__ constexpr uint32_t JobsInStageList(
+    const RuntimeStageShape& shape, uint32_t list_in_group)
+{
+    if (!shape.valid || list_in_group >= shape.lists_used)
+        return 0u;
+    return shape.lists_used == 1u
+        ? shape.total_jobs : shape.jobs_per_row_tile;
+}
+
+__host__ __device__ constexpr bool DecodeStageJob(
+    const RuntimeStageShape& shape, uint32_t list_in_group,
+    uint32_t job_in_list, StageJobRect* out)
+{
+    if (out == nullptr || !shape.valid ||
+        list_in_group >= shape.lists_used ||
+        job_in_list >= JobsInStageList(shape, list_in_group) ||
+        shape.jobs_per_row_tile == 0u) {
+        return false;
+    }
+
+    const bool collapsed = shape.lists_used == 1u;
+    const uint32_t row_tile = collapsed
+        ? job_in_list / shape.jobs_per_row_tile : list_in_group;
+    const uint32_t col_tile = collapsed
+        ? job_in_list % shape.jobs_per_row_tile : job_in_list;
+    if (row_tile >= shape.row_tiles) return false;
+
+    const uint64_t row_beg64 = (uint64_t)row_tile * shape.tile_rows;
+    const uint64_t col_beg64 = (uint64_t)col_tile * shape.tile_cols;
+    if (row_beg64 >= shape.rows || col_beg64 >= shape.cols) return false;
+
+    out->row_beg = (uint32_t)row_beg64;
+    out->row_end = (uint32_t)(row_beg64 + shape.tile_rows < shape.rows
+        ? row_beg64 + shape.tile_rows : shape.rows);
+    out->col_beg = (uint32_t)col_beg64;
+    out->col_end = (uint32_t)(col_beg64 + shape.tile_cols < shape.cols
+        ? col_beg64 + shape.tile_cols : shape.cols);
+    return true;
+}
+
+}  // namespace tapid
+
+#endif  // TAPID_STAGE_TILING_CUH
