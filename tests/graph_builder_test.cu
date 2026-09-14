@@ -175,7 +175,7 @@ void TestGroupBuilderRejectsInvalidContractsTransactionally()
     assert(graph.node.group_count == 0xA5A5A5A5u);
 
     SOP cross = MakeGroupSop();
-    cross.stage[0].dep = StageDependency::CrossStripe;
+    cross.stage[0].dep = static_cast<StageDependency>(3u);
     assert(BuildNodeGroups(step, cross, 1u, qwen27b::kHidden,
                            &graph, 1u) == GraphBuildStatus::InvalidDependency);
     assert(graph.node.group_count == 0xA5A5A5A5u);
@@ -307,8 +307,7 @@ void TestLocalDependenciesAndInvalidTopologies()
 {
     const Step step{BlockClass::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     for (StageDependency dep : {StageDependency::TileLocal,
-                                StageDependency::RowStripe,
-                                StageDependency::CrossStripe}) {
+                                StageDependency::RowStripe}) {
         SOP sop = MakeBarrierSop(2u);
         sop.stage[0].dep = dep;
         NodeGraphStorage graph{};

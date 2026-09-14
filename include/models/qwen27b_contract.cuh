@@ -187,7 +187,6 @@ static_assert((uint16_t)node::Embed > 32u,
 //   edges between one stage's lists and the next's. Pick the WEAKEST legal value:
 //     TileLocal   next stage's tile waits only for MY same tile   (elementwise)
 //     RowStripe   next stage waits for ALL COLUMNS of its row     (row reductions, GEMM)
-//     CrossStripe row AND column
 //     FullBarrier next stage waits for ALL of my jobs
 //   Too strong serializes; too weak races silently.
 //

@@ -47,7 +47,6 @@ __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
 
     if (rows > model_config::kMaxTokens || cols == 0u ||
         cols > (uint32_t)TOKEN_COL_CAP ||
-        dep == StageDependency::CrossStripe ||
         (uint8_t)shape > (uint8_t)StageShape::Sequence) {
         return out;
     }

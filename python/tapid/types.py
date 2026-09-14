@@ -36,8 +36,7 @@ class StageShape(IntEnum):  # uint8; becomes the directive byte at graph cutover
 class StageDependency(IntEnum):  # uint8
     TileLocal = 0
     RowStripe = 1
-    CrossStripe = 2
-    FullBarrier = 3
+    FullBarrier = 2
 
 
 class ConfigField(IntEnum):    # uint32

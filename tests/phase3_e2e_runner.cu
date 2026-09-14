@@ -18,7 +18,6 @@ constexpr const char* kAllCases[] = {
     "multistage",
     "descriptor-stress",
     "rowstripe",
-    "crossstripe",
     "fullbarrier",
     "update-twostage",
     "pipeline-switch-drain",
@@ -28,7 +27,7 @@ void PrintUsage(const char* argv0) {
     std::fprintf(stderr,
         "Usage: %s <gpu0> ... <gpuN> [--case <name> | --all]\n"
         "Cases: exercise, two-pipeline, multistage, descriptor-stress,\n"
-        "       rowstripe, crossstripe, fullbarrier, update-twostage,\n"
+        "       rowstripe, fullbarrier, update-twostage,\n"
         "       pipeline-switch-drain\n"
         "Legacy env vars are also accepted when no --case/--all is provided.\n",
         argv0);
@@ -485,9 +484,6 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
     if (name == "rowstripe") {
         return RunDepSmoke(scheduler, StageDependency::RowStripe, "RowStripe", 0xFFFF'0030ULL);
     }
-    if (name == "crossstripe") {
-        return RunDepSmoke(scheduler, StageDependency::CrossStripe, "CrossStripe", 0xFFFF'0031ULL);
-    }
     if (name == "fullbarrier") {
         return RunDepSmoke(scheduler, StageDependency::FullBarrier, "FullBarrier", 0xFFFF'0032ULL);
     }
@@ -503,7 +499,6 @@ void AddLegacyEnvCases(std::vector<std::string>& cases) {
     if (std::getenv("TAPID_PHASE3_MULTISTAGE")) cases.emplace_back("multistage");
     if (std::getenv("TAPID_PHASE3_DESCRIPTOR_STRESS")) cases.emplace_back("descriptor-stress");
     if (std::getenv("TAPID_PHASE3_ROWSTRIPE")) cases.emplace_back("rowstripe");
-    if (std::getenv("TAPID_PHASE3_CROSSSTRIPE")) cases.emplace_back("crossstripe");
     if (std::getenv("TAPID_PHASE3_FULLBARRIER")) cases.emplace_back("fullbarrier");
     if (std::getenv("TAPID_PHASE3_UPDATE_TWOSTAGE")) cases.emplace_back("update-twostage");
     if (std::getenv("TAPID_PHASE3_SWITCH_DRAIN"))  cases.emplace_back("pipeline-switch-drain");

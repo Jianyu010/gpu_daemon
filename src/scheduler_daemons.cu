@@ -3630,11 +3630,6 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
             return profile.tile_ready_ns[prev_stage][job.dependency_tile];
         case StageDependency::RowStripe:
             return profile.row_ready_ns[prev_stage][job.dependency_row];
-        case StageDependency::CrossStripe: {
-            const uint64_t row = profile.row_ready_ns[prev_stage][job.dependency_row];
-            const uint64_t col = profile.col_ready_ns[prev_stage][job.dependency_col];
-            return row > col ? row : col;
-        }
         case StageDependency::FullBarrier:
         default:
             return profile.stage_ready_ns[prev_stage];
@@ -3939,4 +3934,3 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
             }
     __syncthreads();
 }
-

@@ -58,7 +58,7 @@ def test_enum_values():
     assert StageShape.RowReduce == 1
     assert StageShape.Sequence == 2
     assert StageDependency.TileLocal == 0
-    assert StageDependency.FullBarrier == 3
+    assert StageDependency.FullBarrier == 2
     assert ConfigField.HotspotSbThreshold == 0
     assert ConfigField.OmniRetryLimit == 4
 

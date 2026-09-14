@@ -93,47 +93,47 @@ constexpr SOP MakeGdnSop(
     for (uint32_t i = 0u; i < 7u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     s.stage[0].func = RmsNorm;
-    s.stage[0].directive = qwen27b::gdn_e2e::kFullRowDirective;
+    s.stage[0].shape = qwen27b::gdn_e2e::kFullRowDirective;
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params = GemmParamsFor(hidden, hidden, dims);
     s.stage[0].params.gemm.split_k =
         tapid::PackDenseWeightRoles(WeightRole::GdnNormScale);
 
     s.stage[1].func = GdnInputProj;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep = StageDependency::FullBarrier;
     s.stage[1].params = GemmParamsFor(hidden, projected, dims);
     s.stage[1].params.gemm.split_k = tapid::PackDenseWeightRoles(
         WeightRole::GdnInputQkvz, WeightRole::GdnInputBa);
 
     s.stage[2].func = GdnConvSiLU;
-    s.stage[2].directive = DirectiveType::Standard2D;
+    s.stage[2].shape = StageShape::Uniform;
     s.stage[2].dep = StageDependency::FullBarrier;
     s.stage[2].params = GemmParamsFor(projected, projected, dims);
     s.stage[2].params.gemm.split_k =
         tapid::PackDenseWeightRoles(WeightRole::GdnConv);
 
     s.stage[3].func = GdnScanPrep;
-    s.stage[3].directive = DirectiveType::Standard2D;
+    s.stage[3].shape = StageShape::Uniform;
     s.stage[3].dep = StageDependency::FullBarrier;
     s.stage[3].params = GemmParamsFor(projected, prepared, dims);
     s.stage[3].params.gemm.split_k = tapid::PackDenseWeightRoles(
         WeightRole::GdnALog, WeightRole::GdnDtBias);
 
     s.stage[4].func = GdnScan;
-    s.stage[4].directive = qwen27b::gdn_e2e::kSequenceScanDirective;
+    s.stage[4].shape = qwen27b::gdn_e2e::kSequenceScanDirective;
     s.stage[4].dep = StageDependency::FullBarrier;
     s.stage[4].params = GemmParamsFor(prepared, 2u * value, dims);
 
     s.stage[5].func = GdnGateNorm;
-    s.stage[5].directive = DirectiveType::Standard2D;
+    s.stage[5].shape = StageShape::RowReduce;
     s.stage[5].dep = StageDependency::RowStripe;
     s.stage[5].params = GemmParamsFor(2u * value, value, dims);
     s.stage[5].params.gemm.split_k =
         tapid::PackDenseWeightRoles(WeightRole::GdnGateNorm);
 
     s.stage[6].func = OutProjAccum;
-    s.stage[6].directive = DirectiveType::Standard2D;
+    s.stage[6].shape = StageShape::Uniform;
     s.stage[6].dep = StageDependency::RowStripe;
     s.stage[6].params = GemmParamsFor(value, hidden, dims);
     s.stage[6].params.gemm.split_k =

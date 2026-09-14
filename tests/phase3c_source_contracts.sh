@@ -21,7 +21,10 @@ fi
 # S5c: the per-ScoreBoard WaitList is gone; dependencies are resolved by
 # RetireJob against the graph, not by scanning a list of waiting jobs.
 search 'StageDependency::RowStripe' src/scheduler_daemons.cu
-search 'StageDependency::CrossStripe' src/scheduler_daemons.cu
+if search 'StageDependency::CrossStripe' include src tests python; then
+    echo "CrossStripe dependency must be removed" >&2
+    exit 1
+fi
 search 'pipeline_snapshot\.n_stages' src/scheduler_daemons.cu
 search 'TAPID_PHASE3_MULTISTAGE' tests/phase3_e2e_runner.cu
 search 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu

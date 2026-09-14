@@ -53,14 +53,14 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     // owns epsilon=1e-6. The named weights view carries the role in the final
     // union word without corrupting tile_k.
     s.stage[0].func = qwen27b::op::RmsNorm;
-    s.stage[0].directive = qwen27b_sopdev::kMlpFullRowDirective;
+    s.stage[0].shape = qwen27b_sopdev::kMlpFullRowDirective;
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params = KernelParams{GemmParams{
         rows, d_model, d_model,
         tapid::PackDenseWeightRoles(WeightRole::MlpNormScale)}};
 
     s.stage[1].func = FuncType::GateUpSwiGLU;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep = StageDependency::RowStripe;
     s.stage[1].params = KernelParams{GemmParams{
         rows, d_ffn, d_model,
@@ -69,7 +69,7 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     // DownAccum declares two inputs: the previous scratch in(0) and the
     // original SOP source in(1), which supplies the residual.
     s.stage[2].func = qwen27b::op::DownAccum;
-    s.stage[2].directive = DirectiveType::Standard2D;
+    s.stage[2].shape = StageShape::Uniform;
     s.stage[2].dep = StageDependency::RowStripe;
     s.stage[2].params = KernelParams{GemmParams{
         rows, d_model, d_ffn,

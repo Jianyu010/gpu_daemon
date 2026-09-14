@@ -70,11 +70,6 @@ enum class FuncType : uint8_t {
     Down,        // Step-4 first real WorkerOP client: Y = H*Wd
 };
 
-enum class DirectiveType : uint8_t {
-    Standard2D,  // current 2-D ROW×COL tiling (all Phase 1 ops)
-    SplitK,      // K-dimension tiling — reserved for Phase 2
-};
-
 // A stage's logical output shape.  During the group-graph transition this is
 // carried by KernelDescriptor; the final ABI stores it in StageDirective's
 // former directive byte.
@@ -82,12 +77,16 @@ enum class StageShape : uint8_t {
     Uniform = 0,
     RowReduce = 1,
     Sequence = 2,
+    // Transitional source aliases. The byte is now a shape; old strategy
+    // names remain spellable until the legacy graph is deleted.
+    Standard2D = Uniform,
+    SplitK = RowReduce,
 };
+using DirectiveType = StageShape;
 
 enum class StageDependency : uint8_t {
     TileLocal,
     RowStripe,
-    CrossStripe,
     FullBarrier,
 };
 
@@ -164,7 +163,10 @@ static_assert(offsetof(GemmParams, split_k) == offsetof(NormParams, reserved1) &
 
 struct StageDirective {
     FuncType func;
-    DirectiveType directive;
+    union {
+        StageShape shape;
+        DirectiveType directive;
+    };
     StageDependency dep;
     // Activation dtype for this stage, as a DType code (issue #71). Rides the byte that was
     // `reserved0`, so sizeof(StageDirective) stays 20, the SOP/D8 size asserts hold, and the
@@ -184,13 +186,13 @@ struct StageDirective {
 __host__ __device__ inline StageShape StageDirectiveShape(
     const StageDirective& stage)
 {
-    return (StageShape)(uint8_t)stage.directive;
+    return stage.shape;
 }
 
 __host__ __device__ inline void SetStageDirectiveShape(
     StageDirective& stage, StageShape shape)
 {
-    stage.directive = (DirectiveType)(uint8_t)shape;
+    stage.shape = shape;
 }
 
 __host__ __device__ inline DType StageDType(const StageDirective& s)

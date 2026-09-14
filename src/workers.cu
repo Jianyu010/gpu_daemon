@@ -158,12 +158,6 @@ __device__ void CorePublishDependencyReady(const Job& job)
             atomicMax((unsigned long long*)
                           &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
             break;
-        case StageDependency::CrossStripe:
-            atomicMax((unsigned long long*)
-                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
-            atomicMax((unsigned long long*)
-                          &scoreboard.col_ready_ns[job.stage_idx][job.completion_col], now);
-            break;
         case StageDependency::FullBarrier:
         default:
             atomicMax((unsigned long long*)

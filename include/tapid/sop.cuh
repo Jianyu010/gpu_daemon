@@ -227,8 +227,6 @@ __host__ __device__ inline bool ResolveRectDependencies(
     switch (previous_stage->dep) {
         case StageDependency::TileLocal:
             return row_contained && col_contained;
-        case StageDependency::CrossStripe:
-            return row_contained && col_contained;
         default:
             return false;
     }
@@ -244,7 +242,6 @@ __host__ __device__ inline bool DependencyKeysInPlan(
         case StageDependency::RowStripe:
             return tile.dependency_row < previous.completion_rows;
         case StageDependency::TileLocal:
-        case StageDependency::CrossStripe:
             return tile.dependency_tile < previous.job_count &&
                    tile.dependency_row < previous.completion_rows &&
                    tile.dependency_col < previous.completion_cols;

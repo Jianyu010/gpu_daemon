@@ -102,7 +102,7 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
 
     // Input RMSNorm. Every stage resolves its own layer-scoped DenseWeight roles.
     s.stage[0].func      = RmsNorm;
-    s.stage[0].directive = qwen27b::fa_e2e::kFullRowDirective;
+    s.stage[0].shape = qwen27b::fa_e2e::kFullRowDirective;
     s.stage[0].dep       = StageDependency::RowStripe;
     s.stage[0].params    = GemmParamsFor(hidden, hidden, dims);
     s.stage[0].params.gemm.split_k =
@@ -112,7 +112,7 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     // stage1 just read. RowStripe would only gate stage2's own row stripe, so
     // stage2 could overwrite rows stage1 has not read yet — a scratch-ring race.
     s.stage[1].func      = QkvProj;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep       = StageDependency::FullBarrier;
     s.stage[1].params    = GemmParamsFor(hidden, packed_qkv, dims);
     s.stage[1].params.gemm.split_k = tapid::PackDenseWeightRoles(
@@ -121,21 +121,21 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     // FullBarrier for two reasons: (a) stage3 writes scratch[1], reusing the
     // buffer stage2 just read; (b) causal attention reads K/V from rows 0..i.
     s.stage[2].func      = QkNormRope;
-    s.stage[2].directive = qwen27b::fa_e2e::kFullRowDirective;
+    s.stage[2].shape = qwen27b::fa_e2e::kFullRowDirective;
     s.stage[2].dep       = StageDependency::FullBarrier;
     s.stage[2].params    = GemmParamsFor(packed_qkv, packed_qkv, dims);
     s.stage[2].params.gemm.split_k = tapid::PackDenseWeightRoles(
         WeightRole::AttnQNorm, WeightRole::AttnKNorm);
 
     s.stage[3].func      = FullAttnPrefill;
-    s.stage[3].directive = qwen27b::fa_e2e::kFullHeadDirective;
+    s.stage[3].shape = qwen27b::fa_e2e::kFullHeadDirective;
     // The scheduled 128-row completion group matches OutProj. The body keeps
     // its 16-row register footprint by processing eight chunks inside the CTA.
     s.stage[3].dep       = qwen27b::fa_e2e::kFullAttnOutputDependency;
     s.stage[3].params    = GemmParamsFor(packed_qkv, q_dim, dims);
 
     s.stage[4].func      = FaOutProjAccum;
-    s.stage[4].directive = DirectiveType::Standard2D;
+    s.stage[4].shape = StageShape::Uniform;
     s.stage[4].dep       = StageDependency::RowStripe;
     s.stage[4].params    = GemmParamsFor(q_dim, hidden, dims);
     s.stage[4].params.gemm.split_k =
