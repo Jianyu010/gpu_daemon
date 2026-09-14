@@ -40,6 +40,9 @@ using tapid::graph::NodeGraphStorage;
 using tapid::graph::SlabColorStatus;
 using tapid::graph::AssignStaticSlabs;
 using tapid::graph::ColorSlabIntervals;
+using tapid::graph::BuildNodeGroups;
+using tapid::graph::GroupNodeStorage;
+using tapid::graph::ListGroupTemplate;
 
 constexpr DirectiveType kOverlapDirective = (DirectiveType)250;
 constexpr DirectiveType kSparseDirective = (DirectiveType)251;
@@ -106,6 +109,96 @@ static_assert(sizeof(WorkerCtx{}.current_sb) == sizeof(ScoreBoard*));
 static_assert(sizeof(WorkerCtx{}.current_epoch) == sizeof(int32_t));
 static_assert((uint8_t)Retire::Continue == 0u);
 static_assert((uint8_t)Retire::SopComplete == 1u);
+static_assert(sizeof(ListGroupTemplate{}.group_id) == sizeof(uint32_t));
+
+SOP MakeGroupSop()
+{
+    SOP sop{};
+    sop.n_stages = 3u;
+    sop.stage[0].func = qwen27b::op::RmsNorm;
+    sop.stage[0].shape = StageShape::RowReduce;
+    sop.stage[0].dep = StageDependency::RowStripe;
+    sop.stage[0].params.gemm.tile_n = qwen27b::kHidden;
+    sop.stage[0].params.gemm.tile_k = qwen27b::kHidden;
+    sop.stage[1].func = FuncType::GateUpSwiGLU;
+    sop.stage[1].shape = StageShape::Uniform;
+    sop.stage[1].dep = StageDependency::RowStripe;
+    sop.stage[1].params.gemm.tile_n = qwen27b::kIntermediate;
+    sop.stage[1].params.gemm.tile_k = qwen27b::kHidden;
+    sop.stage[2].func = qwen27b::op::DownAccum;
+    sop.stage[2].shape = StageShape::Uniform;
+    sop.stage[2].dep = StageDependency::RowStripe;
+    sop.stage[2].params.gemm.tile_n = qwen27b::kHidden;
+    sop.stage[2].params.gemm.tile_k = qwen27b::kIntermediate;
+    return sop;
+}
+
+void TestGroupBuilderContracts()
+{
+    const Step step{qwen27b_sopdev::kMlpNodeKind, 7u, 0u,
+                    0u, 0u, {0u, 0u}};
+    const SOP sop = MakeGroupSop();
+    GroupNodeStorage graph{};
+    assert(BuildNodeGroups(step, sop, tapid::model_config::kMaxTokens,
+                           qwen27b::kHidden, &graph, 4u) ==
+           GraphBuildStatus::Ok);
+    assert(graph.node.group_count == sop.n_stages);
+    assert(graph.node.n_slabs == 4u);
+    for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
+        const ListGroupTemplate& group = graph.groups[stage];
+        assert(group.group_id == stage);
+        assert(group.stage_idx == stage);
+        assert(group.stage.func == sop.stage[stage].func);
+        assert(group.stage.shape == sop.stage[stage].shape);
+        assert(group.input_slot == stage);
+        assert(group.output_slot == stage + 1u);
+    }
+    assert(graph.groups[2].residual_slot == 0u);
+
+    GroupNodeStorage zero{};
+    assert(BuildNodeGroups(step, sop, 0u, qwen27b::kHidden, &zero, 4u) ==
+           GraphBuildStatus::Ok);
+    assert(zero.node.group_count == sop.n_stages);
+}
+
+void TestGroupBuilderRejectsInvalidContractsTransactionally()
+{
+    const Step step{BlockClass::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
+    GroupNodeStorage graph{};
+    graph.node.group_count = 0xA5A5A5A5u;
+
+    SOP mismatch = MakeGroupSop();
+    mismatch.stage[0].shape = StageShape::Uniform;
+    assert(BuildNodeGroups(step, mismatch, 1u, qwen27b::kHidden,
+                           &graph, 1u) == GraphBuildStatus::ShapeMismatch);
+    assert(graph.node.group_count == 0xA5A5A5A5u);
+
+    SOP cross = MakeGroupSop();
+    cross.stage[0].dep = StageDependency::CrossStripe;
+    assert(BuildNodeGroups(step, cross, 1u, qwen27b::kHidden,
+                           &graph, 1u) == GraphBuildStatus::InvalidDependency);
+    assert(graph.node.group_count == 0xA5A5A5A5u);
+
+    assert(BuildNodeGroups(step, MakeGroupSop(),
+                           tapid::model_config::kMaxTokens + 1u,
+                           qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::CarrierCapacityExceeded);
+    assert(graph.node.group_count == 0xA5A5A5A5u);
+
+    SOP too_many = MakeGroupSop();
+    too_many.n_stages = tapid::model_config::kMaxStagesPerNode + 1u;
+    assert(BuildNodeGroups(step, too_many, 1u, qwen27b::kHidden,
+                           &graph, 1u) == GraphBuildStatus::StageCapacityExceeded);
+
+    tapid::KernelDescriptor oversized{};
+    oversized.shape = StageShape::Uniform;
+    oversized.smem_bytes = tapid::model_config::kWorkerSmemBytes + 1u;
+    StageDirective stage{};
+    stage.shape = StageShape::Uniform;
+    stage.dep = StageDependency::TileLocal;
+    assert(tapid::graph::ValidateGroupStageContract(stage, oversized) ==
+           GraphBuildStatus::SharedMemoryCapacityExceeded);
+}
 
 void TestHostTileStrategyMirror()
 {
@@ -469,6 +562,8 @@ void TestCapacityFailuresAreTransactional()
 
 int main()
 {
+    TestGroupBuilderContracts();
+    TestGroupBuilderRejectsInvalidContractsTransactionally();
     TestHostTileStrategyMirror();
     TestMlpTopologyAndCsr();
     TestBarrierAndZeroRows();

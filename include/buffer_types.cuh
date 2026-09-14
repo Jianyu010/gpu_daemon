@@ -164,7 +164,13 @@ static_assert(offsetof(GemmParams, split_k) == offsetof(NormParams, reserved1) &
 
 struct StageDirective {
     FuncType func;
-    DirectiveType directive;
+    // Transitional alias: the live list graph still reads `directive`, while
+    // the group graph reads the same byte as the authoritative stage shape.
+    // Task 7 removes DirectiveType after the runtime cutover.
+    union {
+        DirectiveType directive;
+        StageShape shape;
+    };
     StageDependency dep;
     // Activation dtype for this stage, as a DType code (issue #71). Rides the byte that was
     // `reserved0`, so sizeof(StageDirective) stays 20, the SOP/D8 size asserts hold, and the

@@ -8,6 +8,7 @@
 #include "graph_orchestration.cuh"
 #include "pipeline_validate.cuh"
 #include "sop_registry.cuh"
+#include "tapid/stage_tiling.cuh"
 
 namespace tapid::graph {
 
@@ -27,6 +28,10 @@ enum class GraphBuildStatus : uint8_t {
     StageCapacityExceeded,
     ListCapacityExceeded,
     EdgeCapacityExceeded,
+    ShapeMismatch,
+    InvalidDependency,
+    CarrierCapacityExceeded,
+    SharedMemoryCapacityExceeded,
 };
 
 inline constexpr uint16_t kListRoot = kListRootFlag;
@@ -39,6 +44,36 @@ struct NodeGraphStorage {
     GraphNodeTemplate node;
     ListTemplate lists[qwen27b::kMaxListsPerNode];
     uint16_t succ_pool[qwen27b::kMaxEdgesPerNode];
+};
+
+// Parallel immutable representation used by the dynamic-tiling runtime. One
+// compact group describes an entire stage; D1 lists and jobs are realized per
+// batch and therefore do not appear here.
+struct ListGroupTemplate {
+    uint32_t group_id;
+    uint32_t stage_idx;
+    uint16_t input_slot;
+    uint16_t output_slot;
+    uint16_t residual_slot;
+    uint16_t flags;
+    uint32_t output_cols;
+    StageDirective stage;
+};
+
+struct GroupNodeTemplate {
+    uint32_t group_off;
+    uint32_t group_count;
+    uint16_t n_slabs;
+    uint16_t n_fanout_slabs;
+    uint16_t layer_idx;
+    uint16_t node_kind;
+    uint16_t flags;
+    uint16_t _pad;
+};
+
+struct GroupNodeStorage {
+    GroupNodeTemplate node;
+    ListGroupTemplate groups[model_config::kMaxStagesPerNode];
 };
 
 struct GraphProgramHost {
@@ -439,6 +474,104 @@ inline SlabColorStatus AssignStaticSlabs(
     graph->node.n_slabs = n_slabs;
     graph->node.n_fanout_slabs = (uint16_t)extra_sinks;
     return SlabColorStatus::Ok;
+}
+
+inline GraphBuildStatus ValidateGroupStageContract(
+    const StageDirective& stage, const KernelDescriptor& desc)
+{
+    if (stage.dep != StageDependency::TileLocal &&
+        stage.dep != StageDependency::RowStripe &&
+        stage.dep != StageDependency::FullBarrier) {
+        return GraphBuildStatus::InvalidDependency;
+    }
+    if (stage.shape != desc.shape) return GraphBuildStatus::ShapeMismatch;
+    if (desc.smem_bytes > model_config::kWorkerSmemBytes)
+        return GraphBuildStatus::SharedMemoryCapacityExceeded;
+    if (desc.n_inputs > MAX_JOB_INPUTS || desc.n_weights > MAX_JOB_WEIGHTS)
+        return GraphBuildStatus::InvalidSop;
+    return GraphBuildStatus::Ok;
+}
+
+inline GraphBuildStatus BuildNodeGroups(
+    const Step& step, const SOP& sop, uint32_t rows, uint32_t input_cols,
+    GroupNodeStorage* out, uint32_t n_devices,
+    uint32_t* out_cols = nullptr)
+{
+    if (out == nullptr) return GraphBuildStatus::NullOutput;
+    if (sop.n_stages == 0u || sop.n_stages > MAX_PIPELINE_STAGES)
+        return GraphBuildStatus::InvalidSop;
+    if (sop.n_stages > model_config::kMaxStagesPerNode)
+        return GraphBuildStatus::StageCapacityExceeded;
+    if (rows > model_config::kMaxTokens)
+        return GraphBuildStatus::CarrierCapacityExceeded;
+    if (input_cols == 0u || input_cols > (uint32_t)TOKEN_COL_CAP)
+        return GraphBuildStatus::InvalidStageExtent;
+
+    for (uint32_t i = 0u; i < sop.n_stages; ++i) {
+        const uint32_t pinned = sop.stage[i].params.gemm.tile_m;
+        if (pinned != 0u && (pinned & KERNEL_PARAM_METADATA_FLAG) == 0u) {
+            rows = pinned;
+            break;
+        }
+    }
+    if (rows > model_config::kMaxTokens)
+        return GraphBuildStatus::CarrierCapacityExceeded;
+
+    GroupNodeStorage candidate{};
+    candidate.node.group_count = sop.n_stages;
+    candidate.node.layer_idx = step.layer_idx;
+    candidate.node.node_kind = (uint16_t)step.node_kind;
+    candidate.node.flags = step.flags;
+
+    NodeGraphStorage slab_graph{};
+    slab_graph.node.list_count = sop.n_stages;
+    uint32_t logical_cols = input_cols;
+    for (uint32_t stage_idx = 0u; stage_idx < sop.n_stages; ++stage_idx) {
+        const StageDirective& stage = sop.stage[stage_idx];
+        const KernelDescriptor* desc = HostWorkerDescriptorFor(stage.func);
+        if (desc == nullptr) return GraphBuildStatus::MissingWorkerDescriptor;
+        const GraphBuildStatus contract =
+            ValidateGroupStageContract(stage, *desc);
+        if (contract != GraphBuildStatus::Ok) return contract;
+
+        KernelExtent extent{};
+        const GraphBuildStatus extent_status = ResolveStageExtent(
+            stage, rows, logical_cols, &extent);
+        if (extent_status != GraphBuildStatus::Ok) return extent_status;
+        logical_cols = extent.cols;
+        if (!ResolveStageShape(
+                 stage.shape, stage.dep, rows, logical_cols).valid) {
+            return GraphBuildStatus::ListCapacityExceeded;
+        }
+
+        ListGroupTemplate& group = candidate.groups[stage_idx];
+        group.group_id = stage_idx;
+        group.stage_idx = stage_idx;
+        group.flags = stage_idx == 0u ? kListRoot : 0u;
+        if (stage_idx + 1u == sop.n_stages) group.flags |= kListTerminal;
+        group.output_cols = logical_cols;
+        group.stage = stage;
+        slab_graph.lists[stage_idx].stage_idx = (uint16_t)stage_idx;
+    }
+
+    const SlabColorStatus slab_status =
+        AssignStaticSlabs(sop, &slab_graph, n_devices);
+    if (slab_status != SlabColorStatus::Ok)
+        return GraphBuildStatus::InvalidSop;
+    candidate.node.n_slabs = slab_graph.node.n_slabs;
+    candidate.node.n_fanout_slabs = slab_graph.node.n_fanout_slabs;
+    for (uint32_t stage_idx = 0u; stage_idx < sop.n_stages; ++stage_idx) {
+        candidate.groups[stage_idx].input_slot =
+            slab_graph.lists[stage_idx].input_slot;
+        candidate.groups[stage_idx].output_slot =
+            slab_graph.lists[stage_idx].output_slot;
+        candidate.groups[stage_idx].residual_slot =
+            slab_graph.lists[stage_idx].residual_slot;
+    }
+
+    if (out_cols != nullptr) *out_cols = logical_cols;
+    *out = candidate;
+    return GraphBuildStatus::Ok;
 }
 
 // Device-side capacity envelope for a published graph. DeviceAgent allocates
