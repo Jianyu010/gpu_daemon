@@ -264,7 +264,18 @@ struct KernelDescriptor {
     KernelDimRule dim_rule;
     WeightLayoutRule weight_layout;
     WeightExtentRule weight_extent;
+    StageShape shape;
+    uint32_t smem_bytes;
 };
+
+__host__ __device__ constexpr bool WorkerDescriptorFitsModel(
+    const KernelDescriptor& desc)
+{
+    return desc.n_inputs <= MAX_JOB_INPUTS &&
+           desc.n_weights <= MAX_JOB_WEIGHTS &&
+           (uint8_t)desc.shape <= (uint8_t)StageShape::Sequence &&
+           desc.smem_bytes <= model_config::kWorkerSmemBytes;
+}
 
 __host__ __device__ inline bool UsesStandardGemmWeightExtent(
     const KernelDescriptor& desc)

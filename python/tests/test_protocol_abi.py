@@ -15,6 +15,7 @@ from tapid.types import (  # noqa: E402
     ConfigField,
     DirectiveType,
     FuncType,
+    StageShape,
     StageDependency,
     StageDirective,
 )
@@ -53,6 +54,9 @@ def test_enum_values():
     assert FuncType.SiLU == 6
     assert DirectiveType.Standard2D == 0
     assert DirectiveType.SplitK == 1
+    assert StageShape.Uniform == 0
+    assert StageShape.RowReduce == 1
+    assert StageShape.Sequence == 2
     assert StageDependency.TileLocal == 0
     assert StageDependency.FullBarrier == 3
     assert ConfigField.HotspotSbThreshold == 0

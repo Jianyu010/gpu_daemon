@@ -381,8 +381,15 @@ bool InitRegistries()
                 printf("[tapid] REGISTER_WORKER_OP %s: payload size mismatch\n", r.name);
                 return false;
             }
+            const KernelDescriptor& descriptor =
+                *(const KernelDescriptor*)r.payload;
+            if (!WorkerDescriptorFitsModel(descriptor)) {
+                printf("[tapid] REGISTER_WORKER_OP %s: descriptor exceeds model capacity\n",
+                       r.name);
+                return false;
+            }
             seen_wop[r.id] = true;
-            host_wop[r.id] = *(const KernelDescriptor*)r.payload;
+            host_wop[r.id] = descriptor;
             host_wop_available[r.id] = 1u;
 
             cudaError_t e = cudaMemcpyToSymbol(g_worker_desc_table, r.payload,

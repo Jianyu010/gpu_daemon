@@ -40,13 +40,20 @@ const SOP TESTB_SOP  = MakeSingleStageMatSum();
 
 constexpr tapid::KernelDescriptor EXPERT_ELEMENTWISE_DESC{
     1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
-    tapid::WeightLayoutRule::ExpertMatrix};
+    tapid::WeightLayoutRule::ExpertMatrix, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u};
 constexpr tapid::KernelDescriptor EXPERT_GEMM_DESC{
     1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::GemmLike,
-    tapid::WeightLayoutRule::ExpertMatrix};
+    tapid::WeightLayoutRule::ExpertMatrix, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u};
 constexpr tapid::KernelDescriptor ACTIVE_UNARY_DESC{
     1u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
-    tapid::WeightLayoutRule::StagePacked};
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u};
+constexpr tapid::KernelDescriptor ROW_REDUCE_DESC{
+    1u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::RowReduce, 0u};
 
 }  // namespace
 
@@ -57,7 +64,7 @@ REGISTER_SOP(test_b, BlockClass::TestB, TESTB_SOP);
 REGISTER_WORKER_OP(matrix_sum, FuncType::MatrixSum, nullptr, EXPERT_ELEMENTWISE_DESC);
 REGISTER_WORKER_OP(elem_mul,   FuncType::ElemMul,   nullptr, EXPERT_ELEMENTWISE_DESC);
 REGISTER_WORKER_OP(gemm,       FuncType::Gemm,      nullptr, EXPERT_GEMM_DESC);
-REGISTER_WORKER_OP(softmax,    FuncType::Softmax,   nullptr, ACTIVE_UNARY_DESC);
+REGISTER_WORKER_OP(softmax,    FuncType::Softmax,   nullptr, ROW_REDUCE_DESC);
 REGISTER_WORKER_OP(relu,       FuncType::ReLU,      nullptr, ACTIVE_UNARY_DESC);
 REGISTER_WORKER_OP(gelu,       FuncType::GELU,      nullptr, ACTIVE_UNARY_DESC);
 REGISTER_WORKER_OP(silu,       FuncType::SiLU,      nullptr, ACTIVE_UNARY_DESC);

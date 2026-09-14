@@ -203,38 +203,51 @@ namespace desc {
 // RMSNorm: output row r reads ALL of row r (sum of squares) -> RowStripe.
 // One weight: the [5120] scale vector.
 inline constexpr tapid::KernelDescriptor RmsNorm{
-    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::RowReduce, 0u};
 
 // Generic projection. Every QKV / o_proj / in_proj_* / out_proj instance uses
 // this one descriptor with different tile_k/tile_n.
 inline constexpr tapid::KernelDescriptor DenseGemm{
-    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes};
 
 // Embedding: gather row `token_id` from [248320, 5120]. Output tile depends
 // only on its own rows -> TileLocal.
 inline constexpr tapid::KernelDescriptor EmbedLookup{
-    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
+    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u};
 
 // LM head: [rows, 5120] x [5120, 248320]. N is huge; the body must chunk the
 // vocab or serve last-token-only. At 1024 rows an fp32 logits carrier is
 // 1024*248320*4 = 971 MiB, which must NOT become a single block.
 inline constexpr tapid::KernelDescriptor LmHead{
-    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes};
 
 // Residual-accumulating projections (option C). Same arity/rules as DenseGemm;
 // the difference is entirely in the body epilogue (+= instead of =).
 // n_inputs = 2 is the OPT-IN for the residual carrier: a body declaring 2 inputs
 // at stage > 0 receives the SOP source as in(1). See section 5.
 inline constexpr tapid::KernelDescriptor DownAccum{
-    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes};
 inline constexpr tapid::KernelDescriptor OutProjAccum{
-    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes};
 
 // QK RMSNorm + partial RoPE. Per-head row reduction over head_dim -> RowStripe.
 // Two weights: q_norm [256], k_norm [256].
 inline constexpr tapid::KernelDescriptor QkNormRope{
     1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
-    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
+    StageShape::RowReduce, tapid::model_config::kWorkerSmemBytes};
 
 // Fused QKV projection: hidden_states → [q+gate | k | v] = [rows, 14336].
 // Three weights: Wq [5120,12288], Wk [5120,1024], Wv [5120,1024].
@@ -242,7 +255,8 @@ inline constexpr tapid::KernelDescriptor QkNormRope{
 // OutProjAccum are already allocated and reuse the same packed carrier.
 inline constexpr tapid::KernelDescriptor QkvProj{
     1u, 3u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
-    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes};
 
 // Causal full attention. Softmax is a row reduction -> RowStripe.
 //
@@ -253,16 +267,22 @@ inline constexpr tapid::KernelDescriptor QkvProj{
 // (GDN is simpler still: in_proj_qkv is already ONE fused [10240, 5120] weight.)
 // in(1) is the residual carrier (section 5), not a second activation.
 inline constexpr tapid::KernelDescriptor FullAttnPrefill{
-    2u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+    2u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes};
 
 // Swish output gate: elementwise over (attn_out, gate) -> TileLocal.
 inline constexpr tapid::KernelDescriptor AttnOutGate{
-    2u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
+    2u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u};
 
 // FA attention output projection + residual. Same math as OutProjAccum, but the
 // FA e2e packed weight layout differs from GDN's, so it has its own body.
 inline constexpr tapid::KernelDescriptor FaOutProjAccum{
-    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike};
+    2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes};
 
 // GDN causal depthwise conv1d (width 4) + SiLU.
 //
@@ -274,7 +294,9 @@ inline constexpr tapid::KernelDescriptor FaOutProjAccum{
 // ceiling on 48 of 64 layers; it is the price of the simple scan and should be
 // revisited only with a chunked formulation that declares its own carry.
 inline constexpr tapid::KernelDescriptor GdnConvSiLU{
-    1u, 1u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity};
+    1u, 1u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u};
 
 // Fused qkvz+ba projection (RMSNorm output → qkv+z+ba, one stage).
 // 1 input (RMSNorm output), 2 weights:
@@ -284,7 +306,8 @@ inline constexpr tapid::KernelDescriptor GdnConvSiLU{
 // QKVZ_DIM = kLinQkvDim + kLinVDim = 10240+6144 = 16384.
 inline constexpr tapid::KernelDescriptor GdnInputProj{
     1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
-    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes};
 
 // Scan preparation: L2-norm q/k (k_heads-wide) + compute g,beta from ba + A_log + dt_bias.
 // Input:  [conv_qkv(QKV_DIM) | z(V_DIM) | ba(2*NV)]  (16480 cols)
@@ -295,7 +318,8 @@ inline constexpr tapid::KernelDescriptor GdnInputProj{
 // FullBarrier: the scan that follows is sequential over all rows.
 inline constexpr tapid::KernelDescriptor GdnScanPrep{
     1u, 2u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike,
-    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes};
 
 // Gated DeltaNet recurrence.  fp32 mandatory.  No weights.
 // Input:  [qkv_normed(QKV_DIM) | z(V_DIM) | g(NV) | beta(NV) | NK | DK | NV | DV]
@@ -303,13 +327,16 @@ inline constexpr tapid::KernelDescriptor GdnScanPrep{
 //         Matches upstream delta-rule: S*=exp(g), delta=(v-S@k)*beta, S+=k⊗delta.
 // Output: [scan_out(NV*DV) | z(NV*DV)]
 inline constexpr tapid::KernelDescriptor GdnScan{
-    1u, 0u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike};
+    1u, 0u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Sequence, tapid::model_config::kWorkerSmemBytes};
 
 // RMSNorm-gated output. Single input [scan_out(V_DIM) | z(V_DIM)]; weight [V_DIM].
 // Per-head RMS over DV=128 elements matching vLLM RMSNormGated(normalized_shape=128).
 inline constexpr tapid::KernelDescriptor GdnGateNorm{
     1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
-    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined};
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
+    StageShape::RowReduce, 0u};
 
 }  // namespace desc
 

@@ -27,6 +27,12 @@ class DirectiveType(IntEnum):  # uint8
     SplitK = 1
 
 
+class StageShape(IntEnum):  # uint8; becomes the directive byte at graph cutover
+    Uniform = 0
+    RowReduce = 1
+    Sequence = 2
+
+
 class StageDependency(IntEnum):  # uint8
     TileLocal = 0
     RowStripe = 1

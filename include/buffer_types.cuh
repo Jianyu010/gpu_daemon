@@ -75,6 +75,15 @@ enum class DirectiveType : uint8_t {
     SplitK,      // K-dimension tiling — reserved for Phase 2
 };
 
+// A stage's logical output shape.  During the group-graph transition this is
+// carried by KernelDescriptor; the final ABI stores it in StageDirective's
+// former directive byte.
+enum class StageShape : uint8_t {
+    Uniform = 0,
+    RowReduce = 1,
+    Sequence = 2,
+};
+
 enum class StageDependency : uint8_t {
     TileLocal,
     RowStripe,
