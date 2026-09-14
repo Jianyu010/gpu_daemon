@@ -9,8 +9,55 @@
 #include "graph_instance.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "tapid/sop.cuh"
+#include "tapid/stage_tiling.cuh"
 
 namespace tapid::graph {
+
+// Dynamic group graph capacity. The legacy graph remains available during the
+// transition; this parallel surface is sized for the selected model carrier.
+inline constexpr uint32_t kDynamicGroupCap = model_config::kListGroupCap;
+inline constexpr uint32_t kDynamicMaxGroups = model_config::kMaxStagesPerNode;
+inline constexpr uint32_t kDynamicMaxLists =
+    kDynamicGroupCap * kDynamicMaxGroups;
+inline constexpr uint32_t kDynamicFrontierWords =
+    (kDynamicMaxLists + 31u) / 32u;
+inline constexpr uint32_t kDynamicFrontierSummaryWords =
+    (kDynamicFrontierWords + 31u) / 32u;
+
+struct DynamicListState {
+    cuda::atomic<uint32_t, cuda::thread_scope_device> deps;
+    cuda::atomic<uint32_t, cuda::thread_scope_device> next_job;
+    cuda::atomic<uint32_t, cuda::thread_scope_device> jobs_finished;
+    uint32_t jobs_expected;
+    uint32_t list_id;
+    uint32_t group_id;
+};
+
+struct DynamicGroupState {
+    uint32_t group_id;
+    uint32_t list_base;
+    uint32_t list_count;
+    uint32_t rows;
+    uint32_t cols;
+    RuntimeStageShape shape;
+    StageDirective stage;
+};
+
+struct DynamicFrontier {
+    cuda::atomic<uint32_t, cuda::thread_scope_device>
+        ready[kDynamicFrontierWords];
+    cuda::atomic<uint32_t, cuda::thread_scope_device>
+        summary[kDynamicFrontierSummaryWords];
+};
+
+struct DynamicGraphInstance {
+    DynamicGroupState groups[kDynamicMaxGroups];
+    DynamicListState lists[kDynamicMaxLists];
+    DynamicFrontier frontier;
+    uint32_t n_groups;
+    uint32_t n_lists;
+    uint32_t rows;
+};
 
 // A ListTemplate slot that names no logical buffer (a stage with no residual).
 inline constexpr uint16_t kInvalidSlabSlot = 0xFFFFu;

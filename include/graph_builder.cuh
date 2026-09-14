@@ -484,7 +484,8 @@ inline GraphBuildStatus ValidateGroupStageContract(
         stage.dep != StageDependency::FullBarrier) {
         return GraphBuildStatus::InvalidDependency;
     }
-    if (stage.shape != desc.shape) return GraphBuildStatus::ShapeMismatch;
+    if (StageDirectiveShape(stage) != desc.shape)
+        return GraphBuildStatus::ShapeMismatch;
     if (desc.smem_bytes > model_config::kWorkerSmemBytes)
         return GraphBuildStatus::SharedMemoryCapacityExceeded;
     if (desc.n_inputs > MAX_JOB_INPUTS || desc.n_weights > MAX_JOB_WEIGHTS)
@@ -540,7 +541,7 @@ inline GraphBuildStatus BuildNodeGroups(
         if (extent_status != GraphBuildStatus::Ok) return extent_status;
         logical_cols = extent.cols;
         if (!ResolveStageShape(
-                 stage.shape, stage.dep, rows, logical_cols).valid) {
+                 StageDirectiveShape(stage), stage.dep, rows, logical_cols).valid) {
             return GraphBuildStatus::ListCapacityExceeded;
         }
 
@@ -572,6 +573,110 @@ inline GraphBuildStatus BuildNodeGroups(
     if (out_cols != nullptr) *out_cols = logical_cols;
     *out = candidate;
     return GraphBuildStatus::Ok;
+}
+
+enum class DynamicInitStatus : uint8_t {
+    Ok = 0,
+    NullOutput,
+    GroupCapacity,
+    ListCapacity,
+    InvalidShape,
+};
+
+inline void DynamicFrontierClear(DynamicFrontier& frontier)
+{
+    for (uint32_t i = 0u; i < kDynamicFrontierWords; ++i)
+        frontier.ready[i].store(0u, cuda::memory_order_relaxed);
+    for (uint32_t i = 0u; i < kDynamicFrontierSummaryWords; ++i)
+        frontier.summary[i].store(0u, cuda::memory_order_relaxed);
+}
+
+inline void DynamicFrontierPublish(DynamicFrontier& frontier, uint32_t list_id)
+{
+    const uint32_t word = list_id >> 5u;
+    if (word >= kDynamicFrontierWords) return;
+    frontier.ready[word].fetch_or(
+        1u << (list_id & 31u), cuda::memory_order_release);
+    frontier.summary[word >> 5u].fetch_or(
+        1u << (word & 31u), cuda::memory_order_release);
+}
+
+inline DynamicInitStatus InitializeDynamicGraph(
+    const GroupNodeStorage& program, uint32_t rows, uint32_t input_cols,
+    DynamicGraphInstance* out)
+{
+    if (out == nullptr) return DynamicInitStatus::NullOutput;
+    if (program.node.group_count > kDynamicMaxGroups)
+        return DynamicInitStatus::GroupCapacity;
+    if (rows > model_config::kMaxTokens)
+        return DynamicInitStatus::InvalidShape;
+
+    DynamicGraphInstance& candidate = *out;
+    candidate.n_groups = program.node.group_count;
+    candidate.rows = rows;
+    DynamicFrontierClear(candidate.frontier);
+    for (uint32_t i = 0u; i < kDynamicMaxLists; ++i) {
+        candidate.lists[i].deps.store(0u, cuda::memory_order_relaxed);
+        candidate.lists[i].next_job.store(0u, cuda::memory_order_relaxed);
+        candidate.lists[i].jobs_finished.store(0u, cuda::memory_order_relaxed);
+        candidate.lists[i].jobs_expected = 0u;
+        candidate.lists[i].list_id = i;
+        candidate.lists[i].group_id = 0u;
+    }
+
+    for (uint32_t group_idx = 0u; group_idx < candidate.n_groups; ++group_idx) {
+        const ListGroupTemplate& tmpl = program.groups[group_idx];
+        const uint32_t width = tmpl.output_cols;
+        const RuntimeStageShape shape = ResolveStageShape(
+            StageDirectiveShape(tmpl.stage), tmpl.stage.dep, rows, width);
+        if (!shape.valid) return DynamicInitStatus::InvalidShape;
+        DynamicGroupState& group = candidate.groups[group_idx];
+        group.group_id = tmpl.group_id;
+        group.list_base = candidate.n_lists;
+        group.list_count = shape.lists_used;
+        group.rows = rows;
+        group.cols = width;
+        group.shape = shape;
+        group.stage = tmpl.stage;
+        if (candidate.n_lists + group.list_count > kDynamicMaxLists)
+            return DynamicInitStatus::ListCapacity;
+        for (uint32_t list = 0u; list < group.list_count; ++list) {
+            DynamicListState& state = candidate.lists[group.list_base + list];
+            state.group_id = group.group_id;
+            state.jobs_expected = JobsInStageList(shape, list);
+            ++candidate.n_lists;
+        }
+    }
+
+    // Derive adjacent-group dependency counts from row-range overlap. No CSR
+    // edge list is materialized, and each count is independent of job count.
+    for (uint32_t group_idx = 1u; group_idx < candidate.n_groups; ++group_idx) {
+        const DynamicGroupState& previous = candidate.groups[group_idx - 1u];
+        const DynamicGroupState& current = candidate.groups[group_idx];
+        for (uint32_t dst = 0u; dst < current.list_count; ++dst) {
+            StageJobRect dst_rect{};
+            if (!DecodeStageJob(current.shape, dst, 0u, &dst_rect))
+                return DynamicInitStatus::InvalidShape;
+            uint32_t deps = 0u;
+            for (uint32_t src = 0u; src < previous.list_count; ++src) {
+                if (current.stage.dep == StageDependency::FullBarrier) {
+                    ++deps;
+                    continue;
+                }
+                StageJobRect src_rect{};
+                if (!DecodeStageJob(previous.shape, src, 0u, &src_rect))
+                    return DynamicInitStatus::InvalidShape;
+                if (src_rect.row_beg < dst_rect.row_end &&
+                    dst_rect.row_beg < src_rect.row_end) ++deps;
+            }
+            candidate.lists[current.list_base + dst].deps.store(
+                deps, cuda::memory_order_relaxed);
+        }
+    }
+    for (uint32_t list = 0u; list < candidate.groups[0].list_count; ++list)
+        DynamicFrontierPublish(candidate.frontier, list);
+
+    return DynamicInitStatus::Ok;
 }
 
 // Device-side capacity envelope for a published graph. DeviceAgent allocates

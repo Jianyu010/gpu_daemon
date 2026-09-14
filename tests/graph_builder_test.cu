@@ -116,17 +116,17 @@ SOP MakeGroupSop()
     SOP sop{};
     sop.n_stages = 3u;
     sop.stage[0].func = qwen27b::op::RmsNorm;
-    sop.stage[0].shape = StageShape::RowReduce;
+    SetStageDirectiveShape(sop.stage[0], StageShape::RowReduce);
     sop.stage[0].dep = StageDependency::RowStripe;
     sop.stage[0].params.gemm.tile_n = qwen27b::kHidden;
     sop.stage[0].params.gemm.tile_k = qwen27b::kHidden;
     sop.stage[1].func = FuncType::GateUpSwiGLU;
-    sop.stage[1].shape = StageShape::Uniform;
+    SetStageDirectiveShape(sop.stage[1], StageShape::Uniform);
     sop.stage[1].dep = StageDependency::RowStripe;
     sop.stage[1].params.gemm.tile_n = qwen27b::kIntermediate;
     sop.stage[1].params.gemm.tile_k = qwen27b::kHidden;
     sop.stage[2].func = qwen27b::op::DownAccum;
-    sop.stage[2].shape = StageShape::Uniform;
+    SetStageDirectiveShape(sop.stage[2], StageShape::Uniform);
     sop.stage[2].dep = StageDependency::RowStripe;
     sop.stage[2].params.gemm.tile_n = qwen27b::kHidden;
     sop.stage[2].params.gemm.tile_k = qwen27b::kIntermediate;
@@ -149,7 +149,8 @@ void TestGroupBuilderContracts()
         assert(group.group_id == stage);
         assert(group.stage_idx == stage);
         assert(group.stage.func == sop.stage[stage].func);
-        assert(group.stage.shape == sop.stage[stage].shape);
+        assert(StageDirectiveShape(group.stage) ==
+               StageDirectiveShape(sop.stage[stage]));
         assert(group.input_slot == stage);
         assert(group.output_slot == stage + 1u);
     }
@@ -168,7 +169,7 @@ void TestGroupBuilderRejectsInvalidContractsTransactionally()
     graph.node.group_count = 0xA5A5A5A5u;
 
     SOP mismatch = MakeGroupSop();
-    mismatch.stage[0].shape = StageShape::Uniform;
+    SetStageDirectiveShape(mismatch.stage[0], StageShape::Uniform);
     assert(BuildNodeGroups(step, mismatch, 1u, qwen27b::kHidden,
                            &graph, 1u) == GraphBuildStatus::ShapeMismatch);
     assert(graph.node.group_count == 0xA5A5A5A5u);
@@ -194,7 +195,7 @@ void TestGroupBuilderRejectsInvalidContractsTransactionally()
     oversized.shape = StageShape::Uniform;
     oversized.smem_bytes = tapid::model_config::kWorkerSmemBytes + 1u;
     StageDirective stage{};
-    stage.shape = StageShape::Uniform;
+    SetStageDirectiveShape(stage, StageShape::Uniform);
     stage.dep = StageDependency::TileLocal;
     assert(tapid::graph::ValidateGroupStageContract(stage, oversized) ==
            GraphBuildStatus::SharedMemoryCapacityExceeded);

@@ -164,13 +164,7 @@ static_assert(offsetof(GemmParams, split_k) == offsetof(NormParams, reserved1) &
 
 struct StageDirective {
     FuncType func;
-    // Transitional alias: the live list graph still reads `directive`, while
-    // the group graph reads the same byte as the authoritative stage shape.
-    // Task 7 removes DirectiveType after the runtime cutover.
-    union {
-        DirectiveType directive;
-        StageShape shape;
-    };
+    DirectiveType directive;
     StageDependency dep;
     // Activation dtype for this stage, as a DType code (issue #71). Rides the byte that was
     // `reserved0`, so sizeof(StageDirective) stays 20, the SOP/D8 size asserts hold, and the
@@ -183,6 +177,21 @@ struct StageDirective {
     uint8_t dtype_code;
     KernelParams params;
 };
+
+// During the graph transition the former directive byte is interpreted as a
+// shape only by the new group builder. Keeping these helpers (instead of a C++
+// union alias) preserves constexpr aggregate initialization in existing SOPs.
+__host__ __device__ inline StageShape StageDirectiveShape(
+    const StageDirective& stage)
+{
+    return (StageShape)(uint8_t)stage.directive;
+}
+
+__host__ __device__ inline void SetStageDirectiveShape(
+    StageDirective& stage, StageShape shape)
+{
+    stage.directive = (DirectiveType)(uint8_t)shape;
+}
 
 __host__ __device__ inline DType StageDType(const StageDirective& s)
 {
