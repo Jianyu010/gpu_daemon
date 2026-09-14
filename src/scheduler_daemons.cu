@@ -194,9 +194,6 @@ __device__ ScoreBoard* FetchScoreBoard()
             return this_sb;
         }
         sb_idx = (sb_idx + 1) % d_config.sb_size;
-        if (sb_idx == 0) {
-            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
-        }
     }
     return nullptr;
 }
@@ -224,7 +221,6 @@ __device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages)
                 return sb;
             }
         }
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
     return nullptr;
 }
@@ -1030,7 +1026,6 @@ __device__ DataBlock* FetchHighestPcReady(
         if (CombineWindowHasWork()) {
             return nullptr;
         }
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
     }
     return nullptr;
 }
@@ -1123,7 +1118,6 @@ __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
             ? (BufferStatus)hint->load(cuda::memory_order_relaxed)
             : g_mode_l_block->status.load(cuda::memory_order_acquire);
         if (st == B_FILLING) {
-            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             return false;
         }
         g_mode_l_state = MODE_L_IDLE;
@@ -1144,7 +1138,6 @@ __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
                 return PopulateProgramFrontier(frontier, blk);
             }
         }
-        __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
         return false;
     }
 
@@ -1156,7 +1149,6 @@ __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
             return false;
         }
         if (!TryClaimReadyBlock(blk)) {          // poll the stamped successor, zero scan
-            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             return false;
         }
         return PopulateProgramFrontier(frontier, blk);
@@ -1198,7 +1190,6 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
             }
         }
         if (src == nullptr) {
-            __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             return false;
         }
         frontier.block = src;
