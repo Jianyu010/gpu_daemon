@@ -71,10 +71,6 @@ int main()
                instance.jobs_finished_total.load(cuda::memory_order_relaxed) <
                    instance.jobs_expected_total.load(cuda::memory_order_relaxed));
     }
-    std::printf("dynamic jobs finished=%u expected=%u idle=%u\n",
-                instance.jobs_finished_total.load(cuda::memory_order_acquire),
-                instance.jobs_expected_total.load(cuda::memory_order_acquire),
-                idle_polls);
     assert(instance.jobs_finished_total.load(cuda::memory_order_acquire) ==
            instance.jobs_expected_total.load(cuda::memory_order_acquire));
 
