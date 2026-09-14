@@ -22,6 +22,12 @@
 #include "config.cuh"
 #include "buffer_types.cuh"
 #include "data_substrate.cuh"
+#include "models/qwen36_27b_config.cuh"
+
+static_assert(N_WORKERS_PER_DEVICE == tapid::model_config::kWorkersPerDevice);
+static_assert(N_THREADS_PER_WORKER == tapid::model_config::kThreadsPerWorker);
+static_assert(sizeof(float) * (uint64_t)tapid::model_config::kMaxTokens *
+                  TOKEN_COL_CAP <= tapid::model_config::kMaxDataBlockBytes);
 
 #define CK(call) do { cudaError_t e = (call); if (e != cudaSuccess) { \
     fprintf(stderr, "CUDA error %s:%d: %s\n", __FILE__, __LINE__, cudaGetErrorString(e)); \

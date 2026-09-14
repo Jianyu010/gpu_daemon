@@ -93,6 +93,10 @@ static_assert((uint64_t)N_ROWS_BUFFER * (uint64_t)TOKEN_COL_CAP * sizeof(float)
                   <= (256ull << 20),
               "One DataBlock exceeds 256 MiB. With ~37 blocks that is >9 GiB of "
               "pools before a single weight is loaded. Lower N_ROWS_BUFFER.");
+static_assert((uint64_t)tapid::model_config::kMaxTokens *
+                  (uint64_t)TOKEN_COL_CAP * sizeof(float) <=
+                  tapid::model_config::kMaxDataBlockBytes,
+              "The selected model carrier exceeds its DataBlock capacity envelope.");
 
 // ---------------------------------------------------------------------
 // 3. Op-id allocation

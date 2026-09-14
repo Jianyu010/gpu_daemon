@@ -3,6 +3,8 @@
 
 #include <cstdint>
 
+#include "models/qwen36_27b_config.cuh"
+
 // ====================================================================
 // Compile-time constants
 // Changing these affects struct sizes, kernel launch configuration,
@@ -31,8 +33,10 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // N_DAEMON_BLOCKS is 6: S5c removed the JobPromoter (workers take work off
 // the graph ready frontier) and S6 the ScoreBoardWatcher (the completing
 // worker CTA owns the ordered cleanup).
-static const size_t N_WORKERS_PER_DEVICE = 80;   // 80 + 6 daemons = 86 (L20=92 SMs)
-static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
+static const size_t N_WORKERS_PER_DEVICE =
+    tapid::model_config::kWorkersPerDevice;   // 80 + 6 daemons = 86 (L20=92 SMs)
+static constexpr int N_THREADS_PER_WORKER =
+    (int)tapid::model_config::kThreadsPerWorker;  // also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
 // from 16×16 to 32×8). The stepwise-latency branch REVERTED this (f1770f4)
 // because 64×256 tiles cause set_program to reject the production pipeline
@@ -83,6 +87,8 @@ static const size_t TOKEN_COL_CAP     = 17408;   // >= qwen27b::kIntermediate
 // 128 -> 16. If a workload needs deeper batches, 3840 also satisfies the contract
 // (255 MiB per block, pool footprint unchanged from today) -- that is the only knob
 // here, and it is rows, not width.
+// The selected model's larger carrier becomes active with the group-runtime
+// cutover.  Keep the live legacy graph at its tested envelope until then.
 static const size_t N_ROWS_BUFFER     = 1024;
 // Both dimensions now come from the same two constants the substrate decodes with --
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it

@@ -6,11 +6,23 @@
 
 #include "graph_orchestration.cuh"
 #include "graph_builder.cuh"
+#include "models/qwen36_27b_config.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "qwen27b_sops/mlp_sop.cuh"
 #include "sop_registry.cuh"
 
 namespace {
+
+static_assert(tapid::model_config::kWorkersPerDevice == 80u);
+static_assert(tapid::model_config::kThreadsPerWorker == 256u);
+static_assert(tapid::model_config::kMaxTokens == 10240u);
+static_assert(tapid::model_config::kListGroupCap == 80u);
+static_assert(tapid::model_config::kColsPerTile == 256u);
+static_assert(tapid::model_config::kMaxStagesPerNode == 7u);
+static_assert(tapid::model_config::MaxJobsPerList(TOKEN_COL_CAP) == 5440u);
+static_assert(tapid::model_config::kMaxDataBlockBytes == (1ull << 30));
+static_assert(sizeof(float) * (uint64_t)tapid::model_config::kMaxTokens *
+                  TOKEN_COL_CAP <= tapid::model_config::kMaxDataBlockBytes);
 
 using tapid::graph::DependencyList;
 using tapid::graph::GraphFrontier;

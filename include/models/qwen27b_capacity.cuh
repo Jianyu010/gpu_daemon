@@ -23,7 +23,8 @@ static_assert(N_ROWS_BUFFER % ROW_DIM_PER_BLOCK == 0u,
               "Qwen graph row groups require an integral carrier partition");
 inline constexpr uint32_t kMaxRowGroups =
     (uint32_t)(N_ROWS_BUFFER / ROW_DIM_PER_BLOCK);               // 8
-inline constexpr uint32_t kMaxStagesPerNode = 7u;               // GDN
+inline constexpr uint32_t kMaxStagesPerNode =
+    tapid::model_config::kMaxStagesPerNode;                      // GDN
 inline constexpr uint32_t kMaxListsPerNode =
     kMaxStagesPerNode * kMaxRowGroups;                           // 56
 inline constexpr uint32_t kMaxEdgesPerNode = 272u;              // GDN

@@ -103,7 +103,8 @@ static_assert(tapid::model_config::kListGroupCap == 80u);
 static_assert(tapid::model_config::kColsPerTile == 256u);
 static_assert(tapid::model_config::kMaxStagesPerNode == 7u);
 static_assert(tapid::model_config::MaxJobsPerList(TOKEN_COL_CAP) == 5440u);
-static_assert(N_ROWS_BUFFER == tapid::model_config::kMaxTokens);
+static_assert(sizeof(float) * (uint64_t)tapid::model_config::kMaxTokens *
+              TOKEN_COL_CAP <= tapid::model_config::kMaxDataBlockBytes);
 ```
 
 - [ ] **Step 2: Build the focused tests and observe failure**
@@ -136,7 +137,7 @@ inline constexpr uint32_t kMaxListsPerNode = kMaxStagesPerNode * kListGroupCap;
 }
 ```
 
-Alias `N_WORKERS_PER_DEVICE`, `N_THREADS_PER_WORKER`, and `N_ROWS_BUFFER` to these values. Keep the old geometry constants temporarily so this commit builds; Task 12 deletes them immediately after graph and kernels have switched to the new API. No new code may use those old names.
+Alias `N_WORKERS_PER_DEVICE` and `N_THREADS_PER_WORKER` to these values. Keep `N_ROWS_BUFFER=1024` and the old geometry constants temporarily so the live old graph remains green; Task 7 activates `kMaxTokens`, and Task 12 deletes the geometry names. No new code may use those old names.
 
 - [ ] **Step 4: Build focused tests**
 
