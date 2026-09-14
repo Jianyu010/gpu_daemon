@@ -331,6 +331,9 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.term_out              = agents_[i]->GetDeviceTermOut();
         cfg.term_in_size          = N_TERMINAL;
         cfg.term_out_size         = N_TERMINAL;
+        // Issue #162: HBM terminal-status mirrors (allocated in DeviceMemAlloc).
+        cfg.term_in_hint          = agents_[i]->GetDeviceTermInHint();
+        cfg.term_out_hint         = agents_[i]->GetDeviceTermOutHint();
         cfg.work_pool             = agents_[i]->GetDeviceWorkPool();
         // Runtime pool size = local slabs + ACTIVE recv rings (issue #63); the
         // trailing [active, MAX] ring-table cells exist but are never scanned.

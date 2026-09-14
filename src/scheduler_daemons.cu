@@ -162,6 +162,18 @@ __device__ T* FetchBuffer(
     while (ShouldRun()) {
         T* this_buffer = buf[buffer_idx];
 
+        // Issue #162: terminal pools poll the HBM mirror and only attempt the
+        // authoritative claim on an actionable mirror (slot == old_status). A
+        // stale-positive mirror fails the claim cleanly; a stale-negative just
+        // defers this iteration. Work-pool mode (HBM CAS) is unchanged.
+        BufferStatus hint_status;
+        if (SubstrateTerminalHintLoad(
+                buf, buf_size, buffer_idx, hint_status) &&
+            hint_status != old_status) {
+            buffer_idx = (buffer_idx + 1) % buf_size;
+            continue;
+        }
+
         if (SubstrateTryClaimStatus(this_buffer, old_status, new_status)) {
             if (cursor != nullptr) {
                 *cursor = (buffer_idx + 1) % buf_size;
@@ -981,7 +993,15 @@ __device__ DataBlock* FetchHighestPcReady(
         for (size_t i = 0; i < n_a; i++) {
             DataBlock* blk = pool_a[i];
             if (blk == nullptr) continue;
-            if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
+            // Issue #162: pool_a is the terminal source pool — poll the HBM
+            // mirror (relaxed) instead of the host-mapped authoritative word.
+            // The authoritative claim below re-verifies, so a stale mirror just
+            // skips this iteration (self-healing, never hangs).
+            BufferStatus st;
+            if (!SubstrateTerminalHintLoad(pool_a, n_a, i, st)) {
+                st = blk->status.load(cuda::memory_order_acquire);
+            }
+            if (st != B_READY) continue;
             if (blk->pc == INVALID_PC) continue;
             if (!FetchCandidateReady(blk, pool_a, n_a, pool_b, n_b)) continue;
             if (best == nullptr || blk->pc > best_pc) {
@@ -1038,10 +1058,13 @@ __device__ bool PopulateProgramFrontier(PipelineFrontier& frontier, DataBlock* s
 
     if (!ReadProgramStep(src->pc, frontier.step)) {
         src->status.store(B_ERROR, cuda::memory_order_release);
+        // Issue #162: mirror the terminal error so entry polls observe it.
+        SubstrateTerminalHintStore(src, B_ERROR);
         return false;
     }
     if (!ReadProgramReservePeak(src->pc, frontier.reserve_peak)) {
         src->status.store(B_ERROR, cuda::memory_order_release);
+        SubstrateTerminalHintStore(src, B_ERROR);
         return false;
     }
     return true;
@@ -1090,7 +1113,16 @@ __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
     if (g_mode_l_state == MODE_L_AWAIT_TERMINAL) {
         // The terminal sink stays B_FILLING until SBW publishes it B_READY on batch
         // completion; any other status means the batch has terminated (or moved on).
-        if (g_mode_l_block->status.load(cuda::memory_order_acquire) == B_FILLING) {
+        // Issue #162: poll the sink's HBM mirror; the host-mapped authoritative
+        // word is not touched while the batch is still running. g_mode_l_block may
+        // be a work-pool sink (STEP_FLAG_TERMINAL on a work block) — the identity
+        // resolver returns null then and we fall back to the authoritative word.
+        cuda::atomic<uint32_t, cuda::thread_scope_device>* hint =
+            SubstrateTerminalHintPtr(g_mode_l_block);
+        const BufferStatus st = (hint != nullptr)
+            ? (BufferStatus)hint->load(cuda::memory_order_relaxed)
+            : g_mode_l_block->status.load(cuda::memory_order_acquire);
+        if (st == B_FILLING) {
             __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
             return false;
         }
@@ -1153,6 +1185,13 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
             uint32_t idx = (uint32_t)((*legacy_cursor + i) % d_config.term_in_size);
             DataBlock* blk = d_config.term_in[idx];
             if (blk == nullptr) continue;
+            // Issue #162: mirror-gate the scan — only touch the host-mapped
+            // authoritative word on a B_READY mirror (HBM), so the non-blocking
+            // claim stays off the expensive path for busy slots.
+            if (d_config.term_in_hint != nullptr &&
+                (BufferStatus)d_config.term_in_hint[idx].load(cuda::memory_order_relaxed) != B_READY) {
+                continue;
+            }
             if (SubstrateTryClaimStatus(blk, B_READY, B_INUSE)) {
                 *legacy_cursor = (idx + 1u) % (uint32_t)d_config.term_in_size;
                 src = blk;
@@ -1784,6 +1823,9 @@ __device__ void ReleaseIssueClaims(
                     (uint32_t)frontier.block->request_id, 0u,
                     0xFFFFFFFFu, 0xFFFFFFFFu);
         frontier.block->status.store(B_READY, cuda::memory_order_release);
+        // Issue #162: no-op for work-pool continuation sources; keeps the
+        // "POOL_TERMINAL store ⇒ mirror write" invariant whole.
+        SubstrateTerminalHintStore(frontier.block, B_READY);
         return;
     }
 
@@ -1811,6 +1853,10 @@ __device__ void ReleaseIssueClaims(
         frontier.block->status.store(
             frontier.block->retained_sink != 0u ? B_FILLING : B_READY,
             cuda::memory_order_release);
+        // Issue #162: the entry source of a Mode T/L teardown is a terminal
+        // block — mirror its release so entry polls resume on the HBM word.
+        SubstrateTerminalHintStore(frontier.block,
+            frontier.block->retained_sink != 0u ? B_FILLING : B_READY);
     }
     if (frontier.budget_admitted) {
         ReturnWorkBudget(frontier.reserve_peak);
@@ -2138,6 +2184,7 @@ __device__ void JobIssuer()
                                d_config.self_device_id,
                                (uint32_t)frontier.step.node_kind, this_buffer_in->pc);
                         this_buffer_in->status.store(B_ERROR, cuda::memory_order_release);
+                        SubstrateTerminalHintStore(this_buffer_in, B_ERROR);   // #162
                         Termination(nullptr, D_ERROR, D_SOP_NOT_AVAILABLE);
                         b_exit = true;
                     } else {
@@ -2153,6 +2200,7 @@ __device__ void JobIssuer()
                                    "(fetch/fanout/handler) — not runnable in this slice\n",
                                    d_config.self_device_id, (uint32_t)frontier.step.node_kind);
                             this_buffer_in->status.store(B_ERROR, cuda::memory_order_release);
+                            SubstrateTerminalHintStore(this_buffer_in, B_ERROR);   // #162
                             Termination(nullptr, D_ERROR, D_SOP_UNSUPPORTED);
                             b_exit = true;
                         }
@@ -2165,6 +2213,9 @@ __device__ void JobIssuer()
                     if (gather_n_inputs == 0u || gather_n_inputs > (uint32_t)MAX_JOB_INPUTS ||
                         !ClaimGatherInputs(this_buffer_in, gather_n_inputs, gather_inputs)) {
                         this_buffer_in->status.store(B_READY, cuda::memory_order_release);
+                        // Issue #162: release the entry source back to B_READY in
+                        // the mirror too, or the poll gate would keep it "claimed".
+                        SubstrateTerminalHintStore(this_buffer_in, B_READY);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                         b_exit = true;
                     }
@@ -2190,6 +2241,8 @@ __device__ void JobIssuer()
                     OpenPinnedSource(this_buffer_in->pc, sop->n_pinned) == nullptr) {
                     ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                     this_buffer_in->status.store(B_READY, cuda::memory_order_release);
+                    // Issue #162: mirror the release (stale mirror ⇒ dead slot).
+                    SubstrateTerminalHintStore(this_buffer_in, B_READY);
                     __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                     b_exit = true;
                 }
@@ -2250,6 +2303,8 @@ __device__ void JobIssuer()
                             // No window slot/budget, or a consume/emit is in flight —
                             // release the arrival and retry (serialized bookkeeping).
                             this_buffer_in->status.store(B_READY, cuda::memory_order_release);
+                            // Issue #162: mirror the release (stale mirror ⇒ dead slot).
+                            SubstrateTerminalHintStore(this_buffer_in, B_READY);
                             __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                             b_exit = true;
                         } else {
@@ -2273,6 +2328,7 @@ __device__ void JobIssuer()
                                        d_config.self_device_id, pc_out);
                                 this_buffer_in->status.store(B_FILLING,
                                                              cuda::memory_order_release);
+                                SubstrateTerminalHintStore(this_buffer_in, B_FILLING);  // #162 (no-op for win sink)
                                 b_exit = true;
                             } else {
                                 frontier.reserve_peak = emit_peak;
@@ -2310,6 +2366,12 @@ __device__ void JobIssuer()
                             this_buffer_in->status.store(
                                 this_buffer_in->retained_sink != 0u ? B_FILLING : B_READY,
                                 cuda::memory_order_release);
+                            // Issue #162: budget-starve returns the entry source to a
+                            // claimable state — a stale B_INUSE mirror would lock the
+                            // slot, since the poll gate skips it before the claim.
+                            SubstrateTerminalHintStore(
+                                this_buffer_in,
+                                this_buffer_in->retained_sink != 0u ? B_FILLING : B_READY);
                             __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                             b_exit = true;
                         }
@@ -2574,6 +2636,7 @@ __device__ void JobIssuer()
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
                         if (this_buffer_in != nullptr) {
                             this_buffer_in->status.store(B_ERROR, cuda::memory_order_release);
+                            SubstrateTerminalHintStore(this_buffer_in, B_ERROR);  // #162
                         }
                         Termination(nullptr, D_ERROR, D_SOP_UNSUPPORTED);
                         b_exit = true;
@@ -2676,6 +2739,7 @@ __device__ void JobIssuer()
                                            d_config.self_device_id, win_ptr->pc);
                                     this_buffer_in->status.store(B_ERROR,
                                                                  cuda::memory_order_release);
+                                    SubstrateTerminalHintStore(this_buffer_in, B_ERROR);  // #162
                                     Termination(nullptr, D_ERROR, D_FAILED_TO_ENQUEUE_JOB);
                                     b_exit = true;
                                 } else {
@@ -3355,6 +3419,8 @@ __device__ void JobIssuer()
             if (t.linear_id == 0) {
                 if (this_buffer_out != nullptr) {
                     this_buffer_out->status.store(B_ERROR, cuda::memory_order_release);
+                    // Issue #162: mirror the terminal-sink error.
+                    SubstrateTerminalHintStore(this_buffer_out, B_ERROR);
                 }
                 const uint32_t published = this_sb == nullptr
                                                ? 0u
@@ -3373,6 +3439,9 @@ __device__ void JobIssuer()
 
         if (t.linear_id == 0) {
             this_buffer_in->status.store(B_STALED, cuda::memory_order_release);
+            // Issue #162: mirror the consumed-mark; host input reuse gates on
+            // the authoritative word, but device scans must not see B_INUSE.
+            SubstrateTerminalHintStore(this_buffer_in, B_STALED);
             d_config.ds->heartbeat.fetch_add(1u, cuda::memory_order_relaxed);
             // Issue #122 latency probe: end-of-stamp marker for one PC step.
             // Workers now hold every stage's jobs; the JobIssuer is about to
@@ -3618,6 +3687,10 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     if (cleaning_output != nullptr) {
                         __threadfence();
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                        // Issue #162: publish the terminal B_READY mirror (after
+                        // the authoritative store) so host MoveOut and device
+                        // forwarders see it without a host-mapped acquire.
+                        SubstrateTerminalHintStore(cleaning_output, B_READY);
                     }
                 } else if (cleaning_terminal_output) {
                     if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
@@ -3651,6 +3724,10 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     if (cleaning_output != nullptr) {
                         __threadfence();
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                        // Issue #162: publish the terminal B_READY mirror (after
+                        // the authoritative store) so host MoveOut and device
+                        // forwarders see it without a host-mapped acquire.
+                        SubstrateTerminalHintStore(cleaning_output, B_READY);
                     }
                 } else {
                     // Local continuation exists only if a LOCAL ready block survives

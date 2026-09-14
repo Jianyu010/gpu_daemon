@@ -208,6 +208,25 @@ DeviceAgent::~DeviceAgent()
         CUDA_CHECK(cudaFreeHost(h_stop_one_));
         h_stop_one_ = nullptr;
     }
+    // Issue #162: mirror teardown. Sync the DMA stream first so no in-flight
+    // BumpTerminalMirror copy is still touching the HBM words freed below.
+    if (terminal_mirror_stream_) {
+        CUDA_CHECK(cudaStreamSynchronize(terminal_mirror_stream_));
+        CUDA_CHECK(cudaStreamDestroy(terminal_mirror_stream_));
+        terminal_mirror_stream_ = nullptr;
+    }
+    if (h_term_hint_stage_) {
+        CUDA_CHECK(cudaFreeHost(h_term_hint_stage_));
+        h_term_hint_stage_ = nullptr;
+    }
+    if (d_term_in_hint_) {
+        CUDA_CHECK(cudaFree(d_term_in_hint_));
+        d_term_in_hint_ = nullptr;
+    }
+    if (d_term_out_hint_) {
+        CUDA_CHECK(cudaFree(d_term_out_hint_));
+        d_term_out_hint_ = nullptr;
+    }
 }
 
 bool DeviceAgent::Initialize()
@@ -238,6 +257,14 @@ bool DeviceAgent::Initialize()
     CUDA_CHECK(cudaStreamCreateWithFlags(&stop_stream_, cudaStreamNonBlocking));
     CUDA_CHECK(cudaHostAlloc(&h_stop_one_, sizeof(uint32_t), cudaHostAllocPortable));
     *h_stop_one_ = 1u;
+    // Issue #162: the host side of the terminal-status mirrors. A dedicated
+    // non-blocking stream again (a mirror DMA must not queue behind the
+    // resident omni_entry); staging is [2][N_TERMINAL] so MoveIn (row 0) and
+    // MoveOut (row 1) are disjoint writer rows.
+    CUDA_CHECK(cudaStreamCreateWithFlags(&terminal_mirror_stream_, cudaStreamNonBlocking));
+    CUDA_CHECK(cudaHostAlloc(&h_term_hint_stage_,
+                             2u * (uint32_t)N_TERMINAL * sizeof(uint32_t),
+                             cudaHostAllocPortable));
 #ifdef TAPID_TEST_CORE_PROFILE
     // The legacy default stream cannot be used after omni_entry launches: a
     // synchronous profile memcpy would wait behind the never-ending persistent
@@ -768,6 +795,22 @@ bool DeviceAgent::DeviceMemAlloc()
         h_tob_[i]->n_rows_meta = (uint32_t)N_BATCH_ROW;
     }
     printf("[DeviceMemAlloc] terminal sidecar arenas set\n");
+
+    // Issue #162: HBM per-slot terminal-status mirrors. One device-scope word
+    // per terminal slot, initialized to B_CLEANED to match both pools' start
+    // state. Allocated with the pools but wired into the uploaded DeviceConfig
+    // (term_in_hint / term_out_hint) by HostScheduler after this returns.
+    CUDA_CHECK(cudaMalloc(&d_term_in_hint_,
+                          N_TERMINAL * sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
+    CUDA_CHECK(cudaMalloc(&d_term_out_hint_,
+                          N_TERMINAL * sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
+    {
+        uint32_t init[N_TERMINAL];
+        for (int i = 0; i < (int)N_TERMINAL; i++) init[i] = (uint32_t)B_CLEANED;
+        CUDA_CHECK(cudaMemcpy(d_term_in_hint_,  init, sizeof(init), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_term_out_hint_, init, sizeof(init), cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] terminal status mirrors set (%d slots each)\n", (int)N_TERMINAL);
 
     // DenseWeight control structures are stable daemon-lifetime pointers.
     // The exact-size arena is installed later by TapidRuntime::load_model.

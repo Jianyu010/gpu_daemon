@@ -110,6 +110,34 @@ bool DeviceAgent::HasUnissuedInput() const
     return false;
 }
 
+void DeviceAgent::BumpTerminalMirror(bool term_in, uint32_t slot, BufferStatus status)
+{
+    // Issue #162 host→device mirror DMA. The authoritative word has already
+    // been written by the caller; this async copy keeps the HBM hint in sync.
+    // Staging rows are disjoint per pool (MoveIn = row 0, MoveOut = row 1), so
+    // the two host threads never race on a staging slot. A failure is non-fatal:
+    // the mirror is a hint — a stale mirror only defers a poll one round, and
+    // the next BumpTerminalMirror for the slot overwrites the value before any
+    // device claim is possible (a terminal passes through B_CLEANED first,
+    // which both paths write).
+    if (slot >= (uint32_t)N_TERMINAL) return;
+    if (terminal_mirror_stream_ == nullptr || h_term_hint_stage_ == nullptr) return;
+    const uint32_t buf = term_in ? 0u : 1u;
+    uint32_t* stage = &h_term_hint_stage_[buf * (uint32_t)N_TERMINAL + slot];
+    *stage = (uint32_t)status;
+    void* dst = term_in ? (void*)(d_term_in_hint_ + slot)
+                        : (void*)(d_term_out_hint_ + slot);
+    const cudaError_t st = cudaMemcpyAsync(dst, stage, sizeof(uint32_t),
+                                           cudaMemcpyHostToDevice,
+                                           terminal_mirror_stream_);
+    if (st != cudaSuccess) {
+        std::fprintf(stderr,
+                     "[gpu%d] mirror DMA %s slot %u -> status %d failed: %s\n",
+                     gpu_, term_in ? "in" : "out", slot, (int)status,
+                     cudaGetErrorString(st));
+    }
+}
+
 void DeviceAgent::DrainTokenQueue()
 {
     cudaSetDevice(gpu_);
@@ -180,10 +208,14 @@ void DeviceAgent::DrainTokenQueue()
         while (!feed_stop_ && !discarded) {
             if (check_drain()) { discarded = true; break; }
             bool found = false;
-            for (auto& ti : h_tib_) {
+            for (int i = 0; i < (int)N_TERMINAL; i++) {
+                DataBlock* ti = h_tib_[i];
                 BufferStatus expected = B_CLEANED;
                 if (ti->status.compare_exchange_strong(expected, B_FILLING,   // R7: CAS claim (was load+store)
                         cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+                    // Issue #162: mirror the host claim so device polls see it
+                    // without touching the host-mapped authoritative word.
+                    BumpTerminalMirror(true, (uint32_t)i, B_FILLING);
                     // Host batches are tightly packed; DataBlock rows use the
                     // compile-time physical pitch. Preserve that distinction.
                     const size_t elem_bytes = DTypeBytes(req.dtype);
@@ -198,6 +230,9 @@ void DeviceAgent::DrainTokenQueue()
                                      gpu_, (unsigned long long)req.request_id,
                                      cudaGetErrorString(matrix_copy));
                         SubstrateReleaseToCleaned(ti);
+                        // Issue #162: host call site bumps the mirror itself
+                        // (the __CUDA_ARCH__-guarded seam does not run host-side).
+                        BumpTerminalMirror(true, (uint32_t)i, B_CLEANED);
                         discarded = true;
                         found = true;
                         break;
@@ -235,12 +270,17 @@ void DeviceAgent::DrainTokenQueue()
                                 gpu_, (unsigned long long)req.request_id,
                                 cudaGetErrorString(token_copy));
                             SubstrateReleaseToCleaned(ti);
+                            BumpTerminalMirror(true, (uint32_t)i, B_CLEANED);
                             discarded = true;
                             found = true;
                             break;
                         }
                     }
                     ti->status.store(B_READY, cuda::memory_order_release);
+                    // Issue #162: publish the B_READY mirror so device entry
+                    // polls (FetchHighestPcReady, HotSpotIdentifier) see the
+                    // slot without the host-mapped acquire in their hot loop.
+                    BumpTerminalMirror(true, (uint32_t)i, B_READY);
                     found = true;
                     break;
                 }
@@ -263,9 +303,12 @@ void DeviceAgent::DrainTokenQueue()
 void DeviceAgent::MonitorAndMoveDataToHost()
 {
     while ((*h_stopFlag_).load(cuda::memory_order_relaxed) == 0) {
-        for (auto& this_to : h_tob_) {
+        for (int i = 0; i < (int)N_TERMINAL; i++) {
+            DataBlock* this_to = h_tob_[i];
             if (this_to->status.load(cuda::memory_order_acquire) == B_READY) {
                 this_to->status.store(B_INUSE, cuda::memory_order_release);
+                // Issue #162: mirror the host-side B_INUSE claim.
+                BumpTerminalMirror(false, (uint32_t)i, B_INUSE);
                 // Issue #29: read the terminal TokenId sidecar FIRST so the single Put
                 // publishes payload + witness atomically (no fetcher wake-up window).
                 std::vector<TokenId> ids;
@@ -326,6 +369,8 @@ void DeviceAgent::MonitorAndMoveDataToHost()
                     }
                 }
                 SubstrateReleaseToCleaned(this_to);
+                // Issue #162: mirror the host-side release.
+                BumpTerminalMirror(false, (uint32_t)i, B_CLEANED);
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(HOST_MONITOR_SLEEP_MS));
