@@ -14,7 +14,7 @@ namespace tapid {
 // is a union, so every producer uses the explicitly named final ABI word. That
 // word is outside all dimension fields consumed by ApplyDimRule. The WorkerOp's
 // n_weights is the count authority; role i lives in byte i, low byte first.
-// DirectiveType::SplitK and comm stages must not use this encoding; registration
+// communication-only stages must not use this encoding; registration
 // validates the current DenseWeight SOP/WorkerOP combinations.
 __host__ __device__ inline constexpr uint32_t PackDenseWeightRoles(
     WeightRole role0,

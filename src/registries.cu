@@ -280,12 +280,6 @@ bool ValidateSopWeightContract(const SOP& s,
                                 name, stage);
             return false;
         }
-        if (desc.n_weights != 0u && s.weight_src == WeightSource::DenseWeight &&
-            s.stage[stage].directive == DirectiveType::SplitK) {
-            if (verbose) printf("[tapid] REGISTER_SOP %s: DenseWeight role word conflicts with SplitK stage %u\n",
-                                name, stage);
-            return false;
-        }
         if (desc.n_weights != 0u && s.weight_src == WeightSource::DenseWeight) {
             for (uint32_t wi = 0u; wi < desc.n_weights; wi++) {
                 const uint32_t role =
