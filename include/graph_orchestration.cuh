@@ -57,7 +57,127 @@ struct DynamicGraphInstance {
     uint32_t n_groups;
     uint32_t n_lists;
     uint32_t rows;
+    cuda::atomic<uint32_t, cuda::thread_scope_device> jobs_expected_total;
+    cuda::atomic<uint32_t, cuda::thread_scope_device> jobs_finished_total;
 };
+
+struct DynamicJob {
+    uint32_t group_idx;
+    uint32_t list_idx;
+    uint32_t job_idx;
+    StageJobRect rect;
+    StageDirective stage;
+};
+
+__host__ __device__ inline void DynamicFrontierClearList(
+    DynamicFrontier& frontier, uint32_t list_idx)
+{
+    const uint32_t word = list_idx >> 5u;
+    if (word >= kDynamicFrontierWords) return;
+    const uint32_t bit = 1u << (list_idx & 31u);
+    const uint32_t previous = frontier.ready[word].fetch_and(
+        ~bit, cuda::memory_order_acq_rel);
+    if ((previous & ~bit) == 0u)
+        frontier.summary[word >> 5u].fetch_and(
+            ~(1u << (word & 31u)), cuda::memory_order_release);
+}
+
+__host__ __device__ inline void DynamicFrontierPublish(
+    DynamicFrontier& frontier, uint32_t list_idx)
+{
+    const uint32_t word = list_idx >> 5u;
+    if (word >= kDynamicFrontierWords) return;
+    frontier.ready[word].fetch_or(
+        1u << (list_idx & 31u), cuda::memory_order_release);
+    frontier.summary[word >> 5u].fetch_or(
+        1u << (word & 31u), cuda::memory_order_release);
+}
+
+__host__ __device__ inline uint32_t DynamicFrontierPop(
+    DynamicFrontier& frontier, uint32_t rotation)
+{
+    (void)rotation;
+    for (uint32_t word = 0u; word < kDynamicFrontierWords; ++word) {
+        const uint32_t summary = frontier.summary[word >> 5u].load(
+            cuda::memory_order_acquire);
+        if ((summary & (1u << (word & 31u))) == 0u) continue;
+        const uint32_t ready = frontier.ready[word].load(
+            cuda::memory_order_acquire);
+        if (ready == 0u) continue;
+        uint32_t first = 0u;
+        while ((ready & (1u << first)) == 0u) ++first;
+        return word * 32u + first;
+    }
+    return UINT32_MAX;
+}
+
+__host__ __device__ inline bool DeriveDynamicJob(
+    const DynamicGraphInstance& graph, uint32_t group_idx,
+    uint32_t list_idx, uint32_t job_idx, DynamicJob* out)
+{
+    if (out == nullptr || group_idx >= graph.n_groups ||
+        list_idx >= graph.n_lists) return false;
+    const DynamicGroupState& group = graph.groups[group_idx];
+    if (list_idx < group.list_base ||
+        list_idx >= group.list_base + group.list_count) return false;
+    const uint32_t local_list = list_idx - group.list_base;
+    if (!DecodeStageJob(group.shape, local_list, job_idx, &out->rect))
+        return false;
+    out->group_idx = group_idx;
+    out->list_idx = list_idx;
+    out->job_idx = job_idx;
+    out->stage = group.stage;
+    return true;
+}
+
+__host__ __device__ inline bool AcquireDynamicJob(
+    DynamicGraphInstance& graph, uint32_t rotation, DynamicJob* out)
+{
+    const uint32_t list_idx = DynamicFrontierPop(graph.frontier, rotation);
+    if (list_idx == UINT32_MAX || list_idx >= graph.n_lists) return false;
+    DynamicListState& list = graph.lists[list_idx];
+    const uint32_t job = list.next_job.fetch_add(1u, cuda::memory_order_acq_rel);
+    if (job >= list.jobs_expected) {
+        if (job == list.jobs_expected)
+            DynamicFrontierClearList(graph.frontier, list_idx);
+        return false;
+    }
+    return DeriveDynamicJob(graph, list.group_id, list_idx, job, out);
+}
+
+__host__ __device__ inline bool RetireDynamicJob(
+    DynamicGraphInstance& graph, const DynamicJob& job)
+{
+    DynamicListState& source = graph.lists[job.list_idx];
+    const uint32_t previous = source.jobs_finished.fetch_add(
+        1u, cuda::memory_order_release);
+    const uint32_t total = graph.jobs_finished_total.fetch_add(
+        1u, cuda::memory_order_release) + 1u;
+    if (previous + 1u != source.jobs_expected) return false;
+    DynamicFrontierClearList(graph.frontier, job.list_idx);
+
+    const uint32_t next_idx = job.group_idx + 1u;
+    if (next_idx < graph.n_groups) {
+        DynamicGroupState& next = graph.groups[next_idx];
+        for (uint32_t local = 0u; local < next.list_count; ++local) {
+            StageJobRect dst{};
+            if (!DecodeStageJob(next.shape, local, 0u, &dst)) continue;
+            bool overlaps = next.stage.dep == StageDependency::FullBarrier;
+            if (!overlaps) {
+                overlaps = job.rect.row_beg < dst.row_end &&
+                           dst.row_beg < job.rect.row_end;
+            }
+            if (!overlaps) continue;
+            DynamicListState& successor = graph.lists[next.list_base + local];
+            if (successor.deps.fetch_sub(1u, cuda::memory_order_acq_rel) == 1u &&
+                successor.jobs_expected != 0u) {
+                DynamicFrontierPublish(graph.frontier,
+                                       next.list_base + local);
+            }
+        }
+    }
+    return total == graph.jobs_expected_total.load(cuda::memory_order_acquire);
+}
 
 // A ListTemplate slot that names no logical buffer (a stage with no residual).
 inline constexpr uint16_t kInvalidSlabSlot = 0xFFFFu;

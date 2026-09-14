@@ -591,16 +591,6 @@ inline void DynamicFrontierClear(DynamicFrontier& frontier)
         frontier.summary[i].store(0u, cuda::memory_order_relaxed);
 }
 
-inline void DynamicFrontierPublish(DynamicFrontier& frontier, uint32_t list_id)
-{
-    const uint32_t word = list_id >> 5u;
-    if (word >= kDynamicFrontierWords) return;
-    frontier.ready[word].fetch_or(
-        1u << (list_id & 31u), cuda::memory_order_release);
-    frontier.summary[word >> 5u].fetch_or(
-        1u << (word & 31u), cuda::memory_order_release);
-}
-
 inline DynamicInitStatus InitializeDynamicGraph(
     const GroupNodeStorage& program, uint32_t rows, uint32_t input_cols,
     DynamicGraphInstance* out)
@@ -615,6 +605,8 @@ inline DynamicInitStatus InitializeDynamicGraph(
     candidate.n_groups = program.node.group_count;
     candidate.rows = rows;
     DynamicFrontierClear(candidate.frontier);
+    candidate.jobs_expected_total.store(0u, cuda::memory_order_relaxed);
+    candidate.jobs_finished_total.store(0u, cuda::memory_order_relaxed);
     for (uint32_t i = 0u; i < kDynamicMaxLists; ++i) {
         candidate.lists[i].deps.store(0u, cuda::memory_order_relaxed);
         candidate.lists[i].next_job.store(0u, cuda::memory_order_relaxed);
@@ -644,6 +636,8 @@ inline DynamicInitStatus InitializeDynamicGraph(
             DynamicListState& state = candidate.lists[group.list_base + list];
             state.group_id = group.group_id;
             state.jobs_expected = JobsInStageList(shape, list);
+            candidate.jobs_expected_total.fetch_add(
+                state.jobs_expected, cuda::memory_order_relaxed);
             ++candidate.n_lists;
         }
     }

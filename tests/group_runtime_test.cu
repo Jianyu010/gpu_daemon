@@ -58,6 +58,26 @@ int main()
     assert(instance.lists[160u].deps.load(cuda::memory_order_relaxed) == 80u);
     assert((instance.frontier.ready[0].load(cuda::memory_order_relaxed) & 1u) != 0u);
 
+    uint32_t rotation = 0u;
+    uint32_t idle_polls = 0u;
+    tapid::graph::DynamicJob job{};
+    while (idle_polls < 256u) {
+        if (!tapid::graph::AcquireDynamicJob(instance, rotation++, &job)) {
+            ++idle_polls;
+            continue;
+        }
+        idle_polls = 0u;
+        assert(tapid::graph::RetireDynamicJob(instance, job) ||
+               instance.jobs_finished_total.load(cuda::memory_order_relaxed) <
+                   instance.jobs_expected_total.load(cuda::memory_order_relaxed));
+    }
+    std::printf("dynamic jobs finished=%u expected=%u idle=%u\n",
+                instance.jobs_finished_total.load(cuda::memory_order_acquire),
+                instance.jobs_expected_total.load(cuda::memory_order_acquire),
+                idle_polls);
+    assert(instance.jobs_finished_total.load(cuda::memory_order_acquire) ==
+           instance.jobs_expected_total.load(cuda::memory_order_acquire));
+
     tapid::StageJobRect last{};
     assert(tapid::DecodeStageJob(
                instance.groups[1].shape, 79u, 67u, &last));
