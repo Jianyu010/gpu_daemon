@@ -79,6 +79,7 @@ GATES=(
   "sdk_sop|sdk-test|sdk_dropin_sop_test|none|120"
   "sdk_coord|sdk-test|sdk_dropin_coord_test|none|120"
   "graph_runtime|graph-runtime-test|graph_runtime_test|none|180"
+  "group_runtime|group-runtime-test|group_runtime_test|none|180"
   "pipeline|pipeline-test|pipeline_test|gpus|180"
   "sop|sop-test|sop_test|gpus|300"
   "sop_unsupported|sop-test|sop_test|gpus+--unsupported|300"
