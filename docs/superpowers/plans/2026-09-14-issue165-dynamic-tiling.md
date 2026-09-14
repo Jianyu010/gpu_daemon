@@ -80,7 +80,7 @@ gpu run --gpus 4 --wait 60m --timeout 120m -- \
   scripts/run_gates.sh --arch sm_89 --gpus "0 1 2 3" --no-build
 ```
 
-Expected: the same 19/19 baseline result recorded for `15f5f92`; any environmental failure is rerun against an untouched `15f5f92` control before attribution.
+Expected: the same 19/19 baseline result recorded for `15f5f92`; any environmental failure is rerun against an untouched `15f5f92` control before attribution. If four GPUs are queued, cancel immediately and defer this run to Task 13; the clean build is sufficient to start implementation.
 
 ### Task 2: Introduce model capacities and delete core geometry constants
 
@@ -116,7 +116,7 @@ make -j24 ARCH=sm_89 graph-builder-test datablock-test
 
 Expected: compilation fails because the model configuration and new constants do not exist.
 
-- [ ] **Step 3: Add the selected Qwen configuration**
+- [ ] **Step 3: Add the selected Qwen configuration without breaking the old runtime**
 
 Implement this dependency-safe surface:
 
@@ -136,7 +136,7 @@ inline constexpr uint32_t kMaxListsPerNode = kMaxStagesPerNode * kListGroupCap;
 }
 ```
 
-Alias `N_WORKERS_PER_DEVICE`, `N_THREADS_PER_WORKER`, and `N_ROWS_BUFFER` to these values while removing `ROW_DIM_PER_BLOCK`, `COL_DIM_PER_BLOCK`, `ROW_DIM_PER_THREAD`, `COL_DIM_PER_THREAD`, and `WORKER_BLOCK_X/Y` from core config.
+Alias `N_WORKERS_PER_DEVICE`, `N_THREADS_PER_WORKER`, and `N_ROWS_BUFFER` to these values. Keep the old geometry constants temporarily so this commit builds; Task 12 deletes them immediately after graph and kernels have switched to the new API. No new code may use those old names.
 
 - [ ] **Step 4: Build focused tests**
 
@@ -152,7 +152,7 @@ git commit -m "refactor(config): add qwen dynamic tiling capacities"
 git push
 ```
 
-### Task 3: Replace directive and dependency ABI with stage shapes
+### Task 3: Introduce stage-shape and WorkerOP capacity metadata
 
 **Files:**
 - Modify: `include/buffer_types.cuh`
@@ -166,7 +166,7 @@ git push
 - Test: `tests/sop_test.cu`
 - Test: `python/tests/test_gdn_sop_source.py`
 
-- [ ] **Step 1: Add failing ABI assertions**
+- [ ] **Step 1: Add failing shape and descriptor assertions**
 
 Assert the new enum values and packed stage size:
 
@@ -175,10 +175,9 @@ static_assert((uint8_t)StageShape::Uniform == 0u);
 static_assert((uint8_t)StageShape::RowReduce == 1u);
 static_assert((uint8_t)StageShape::Sequence == 2u);
 static_assert(sizeof(StageDirective) == 20u);
-static_assert(sizeof(((StageDirective*)nullptr)->shape) == 1u);
 ```
 
-Add tests that a descriptor/stage shape mismatch and `smem_bytes > kWorkerSmemBytes` are rejected.
+Add tests that descriptors carry an exact stage shape and a shared-memory requirement. Keep `StageDirective::directive` and the tile-strategy registry live in this intermediate commit so the old graph still compiles.
 
 - [ ] **Step 2: Compile to confirm the assertions fail**
 
@@ -186,28 +185,19 @@ Run: `make -j24 ARCH=sm_89 workerop-test sop-test`
 
 Expected: compilation fails on missing `StageShape` and descriptor fields.
 
-- [ ] **Step 3: Change the C++ ABI**
+- [ ] **Step 3: Add the new metadata beside the live ABI**
 
 Use:
 
 ```cpp
 enum class StageShape : uint8_t { Uniform = 0, RowReduce = 1, Sequence = 2 };
-enum class StageDependency : uint8_t { TileLocal = 0, RowStripe = 1, FullBarrier = 2 };
-
-struct StageDirective {
-    FuncType func;
-    StageShape shape;
-    StageDependency dep;
-    uint8_t dtype_code;
-    KernelParams params;
-};
 ```
 
-Extend `KernelDescriptor` with `StageShape shape` and `uint32_t smem_bytes`. Delete the tile-strategy registry types, tables, macros, plan/decode helpers, and `CrossStripe` branches.
+Extend `KernelDescriptor` with `StageShape shape` and `uint32_t smem_bytes`. Migrate every descriptor initializer so the tree remains buildable. The strategy API, old directive byte, and `CrossStripe` remain live until the atomic graph cutover in Tasks 5-7.
 
-- [ ] **Step 4: Change the Python ABI mirror**
+- [ ] **Step 4: Add the Python shape vocabulary**
 
-Replace `DirectiveType` with `StageShape` and keep the stage pack format byte-for-byte compatible:
+Add `StageShape` beside the live `DirectiveType` and keep the stage pack format byte-for-byte compatible:
 
 ```python
 class StageShape(IntEnum):
@@ -215,17 +205,13 @@ class StageShape(IntEnum):
     ROW_REDUCE = 1
     SEQUENCE = 2
 
-class StageDependency(IntEnum):
-    TILE_LOCAL = 0
-    ROW_STRIPE = 1
-    FULL_BARRIER = 2
 ```
 
-Pack `(func, shape, dep, dtype, params)` into the existing 20-byte payload.
+Do not change packing in this intermediate commit; Task 7 switches the former directive byte after the C++ runtime consumes shapes.
 
-- [ ] **Step 5: Migrate all descriptor and SOP declarations mechanically**
+- [ ] **Step 5: Migrate all descriptor declarations mechanically**
 
-Assign `Uniform` to elementwise/GEMM/query-row operations, `RowReduce` to RMSNorm/gate norm/QK norm, and `Sequence` to GDN scan. Replace every in-tree `CrossStripe` test with the weakest correct supported dependency and delete `REGISTER_TILE_STRATEGY` sites.
+Assign `Uniform` to elementwise/GEMM/query-row operations, `RowReduce` to RMSNorm/gate norm/QK norm, and `Sequence` to GDN scan. Give each descriptor its exact smem need.
 
 - [ ] **Step 6: Run ABI tests**
 
@@ -242,7 +228,7 @@ Expected: C++ targets compile and Python tests pass.
 
 ```bash
 git add include python src tests examples scripts
-git commit -m "refactor(abi): replace tile directives with stage shapes"
+git commit -m "refactor(abi): declare worker stage shapes and capacities"
 git push
 ```
 
@@ -311,7 +297,7 @@ git commit -m "feat(tiling): add runtime stage shape arithmetic"
 git push
 ```
 
-### Task 5: Replace per-list graph templates with group templates
+### Task 5: Build the new group graph alongside the live graph
 
 **Files:**
 - Modify: `include/graph_builder.cuh`
@@ -322,13 +308,13 @@ git push
 
 - [ ] **Step 1: Rewrite builder tests around groups**
 
-Assert that each node contains exactly `sop.n_stages` group templates, no CSR successors, 32-bit group IDs, unchanged slab colors, and explicit rejection statuses for shape mismatch, smem overflow, stage overflow, carrier overflow, and invalid dependency.
+Assert through a new group-builder entry point that each node contains exactly `sop.n_stages` group templates, no CSR successors, 32-bit group IDs, unchanged slab colors, and explicit rejection statuses for shape mismatch, smem overflow, stage overflow, carrier overflow, and invalid dependency.
 
 - [ ] **Step 2: Build and observe failure**
 
 Run: `make -j24 ARCH=sm_89 graph-builder-test`
 
-Expected: tests fail because `GraphProgram` still exposes `ListTemplate` and `succ_pool`.
+Expected: tests fail because the group builder and group program types do not exist.
 
 - [ ] **Step 3: Implement the immutable group graph**
 
@@ -356,11 +342,11 @@ struct GraphNodeTemplate {
 };
 ```
 
-Make `BuildNodeGraph` validate descriptors and capacities once, preserve interval slab coloring, and emit one group per stage. Remove list and edge capacity construction.
+Implement `BuildNodeGroupGraph` beside the old `BuildNodeGraph`. It validates descriptors and capacities once, preserves interval slab coloring, and emits one group per stage. The old builder remains the active upload path until Task 7.
 
-- [ ] **Step 4: Update graph upload and ownership**
+- [ ] **Step 4: Add group-program ownership without switching upload**
 
-Allocate/copy only nodes and groups in host/device program storage. Remove list and CSR allocations, copies, cleanup, and diagnostics.
+Add host ownership containers for nodes and groups. Keep the live list/CSR allocations unchanged until the runtime cutover so this commit builds and existing gates run.
 
 - [ ] **Step 5: Run the host builder test**
 
@@ -372,11 +358,11 @@ Expected: all group, coloring, capacity, and 32-bit-ID cases pass.
 
 ```bash
 git add include/graph_builder.cuh include/graph_orchestration.cuh src/host_scheduler.cu src/device_agent.cu tests/graph_builder_test.cu
-git commit -m "refactor(graph): build stage-level list group templates"
+git commit -m "refactor(graph): add stage-level list group builder"
 git push
 ```
 
-### Task 6: Realize mutable groups and a capacity-safe frontier
+### Task 6: Add mutable group realization beside the live runtime
 
 **Files:**
 - Modify: `include/graph_instance.cuh`
@@ -392,7 +378,7 @@ Add cases for all D1 boundaries, all shape/dependency combinations, zero rows, p
 
 Run: `make -j24 ARCH=sm_89 graph-runtime-test`
 
-Expected: compile failures on the old `DependencyList`/`GraphInstance` layout.
+Expected: compile failures because the new group-instance API is absent.
 
 - [ ] **Step 3: Implement group/list mutable state**
 
@@ -417,7 +403,7 @@ struct DependencyList {
 };
 ```
 
-Store groups and lists in stage-major contiguous prefixes and retain explicit `group_count`, `n_lists`, `rows`, and `input_cols` in `GraphInstance`.
+Introduce `GroupGraphInstance` and its operations beside the live `GraphInstance`. Store groups and lists in stage-major contiguous prefixes and retain explicit `group_count`, `n_lists`, `rows`, and `input_cols`.
 
 - [ ] **Step 4: Generalize the frontier**
 
@@ -441,7 +427,7 @@ git commit -m "refactor(graph): realize dynamic lists per batch"
 git push
 ```
 
-### Task 7: Replace registered decode and CSR retirement with arithmetic runtime operations
+### Task 7: Atomically switch the ABI, upload, and runtime to groups
 
 **Files:**
 - Modify: `src/graph_orchestration.cu`
@@ -472,7 +458,7 @@ The unique finishing CTA determines the adjacent successor group. A one-list suc
 
 - [ ] **Step 5: Remove runtime strategy planning**
 
-Delete `StageRuntime::plan`, `prev_plan`, `strategy`, JobIssuer per-batch plan arrays, registered decode calls, and per-job validation. Keep one per-stage prototype and resolved group state.
+Change `StageDirective` to store `StageShape` in the former directive byte, remove `CrossStripe`, and update Python packing. Switch graph upload and `ScoreBoard` to the group program/instance. Delete `StageRuntime::plan`, `prev_plan`, `strategy`, JobIssuer per-batch plan arrays, registered decode calls, and per-job validation. Keep one per-stage prototype and resolved group state. This is the single intentional broad cutover commit; it must be compiled and tested before commit.
 
 - [ ] **Step 6: Run graph gates**
 
