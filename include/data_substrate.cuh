@@ -118,14 +118,16 @@ __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
     blk->token_row_n = 0u;
     blk->token_col_n = 0u;
     blk->count.store(0u, cuda::memory_order_release);
-    blk->status.store(B_CLEANED, cuda::memory_order_release);
 #ifdef __CUDA_ARCH__
-    // Issue #162: pair the authoritative release with the HBM mirror store
-    // (authoritative first, mirror second). Host callers of this function
-    // (MoveIn failure, MoveOut release) issue the mirror DMA at their call
-    // site instead — a __host__ pass has no d_config and must not touch HBM.
+    // Issue #162/#164: mirror FIRST, authoritative LAST. A release store on the
+    // mirror (HBM, device scope) orders it before the authoritative release
+    // store below becomes host-visible, so a host DMA that races on the same
+    // slot can never be overwritten by a stale device mirror write. Host callers
+    // (MoveIn failure, MoveOut release) issue the mirror DMA at their call site
+    // instead — a __host__ pass has no d_config and must not touch HBM.
     SubstrateTerminalHintStore(blk, B_CLEANED);
 #endif
+    blk->status.store(B_CLEANED, cuda::memory_order_release);
 }
 
 // Terminal metadata is mapped pinned host memory. JobIssuer is its sole device-side
@@ -137,11 +139,11 @@ __device__ inline bool SubstrateTryClaimStatus(
     if (blk == nullptr) return false;
     if (blk->pool_id == POOL_TERMINAL) {
         if (blk->status.load(cuda::memory_order_acquire) != old_status) return false;
-        blk->status.store(new_status, cuda::memory_order_release);
-        // Issue #162: mirror every successful terminal claim. The mirror is a
-        // hint — the release store on the authoritative word carries the real
-        // ordering — so this relaxed HBM write needs no fence of its own.
+        // Issue #162/#164: mirror FIRST, authoritative LAST so a concurrent host
+        // mirror DMA can never be overwritten by a stale device store when the
+        // authoritative word swings (the same rule as SubstrateReleaseToCleaned).
         SubstrateTerminalHintStore(blk, new_status);
+        blk->status.store(new_status, cuda::memory_order_release);
         return true;
     }
     BufferStatus expected = old_status;
@@ -313,11 +315,16 @@ extern __constant__ DeviceConfig d_config;
 // ---- Issue #162: HBM terminal-status mirror (term_in_hint / term_out_hint) ----
 //
 // One device-scope HBM copy per terminal slot, polled by every device loop that
-// used to load the host-mapped authoritative word. The mirror is a HINT:
-// correctness is decided by the authoritative claim (acquire/release exactly as
-// before), so a stale mirror only defers an action one poll (self-healing) and
-// a stale-positive fails the authoritative claim cleanly. No generation word:
-// the coherence protocol already gives "read HBM only when it changed" (§2).
+// used to load the host-mapped authoritative word. The mirror is a HINT, not the
+// authority: correctness is decided by the authoritative claim, so a stale mirror
+// only defers an action one poll (self-healing) and a stale-positive fails the
+// authoritative claim cleanly. #164 hardens the STALE-NEGATIVE case — the one
+// self-healing does NOT cover (nothing repolls a stale mirror; see JobIssuer's
+// authoritative reconciliation) — by (a) ordering every device handoff mirror-first
+// so a host DMA is never overwritten, and (b) making the host mirror DMA sync +
+// fatal. No generation word: the coherence protocol already gives "read HBM only
+// when it changed" (§2). Poll loads use acquire, device mirror stores use release
+// (#164).
 //
 // The identity scans below (ptr/store) run ONLY at claim/release time, which is
 // rare; the indexed poll loops call SubstrateTerminalHintLoad, which reads
@@ -343,18 +350,23 @@ __device__ inline cuda::atomic<uint32_t, cuda::thread_scope_device>* SubstrateTe
     return nullptr;
 }
 
-// Relaxed HBM mirror store. Call AFTER the authoritative status.store (authoritative
-// first, mirror second); __device__ seams only — host writers use the agent's
-// BumpTerminalMirror DMA instead. No-op for non-terminal blocks.
+// HBM mirror store — RELEASE (Issue #164). Matches the acquire on the poll loads
+// and #161's validated ShouldRun() semantics; a relaxed store had no
+// happens-before edge against a device/host reader, so "poll eventually sees the
+// new value" was not backed by the memory model. Write BEFORE the authoritative
+// status.store in every device handoff (mirror first, authoritative last) so the
+// release orders it ahead of the swinging authoritative word. __device__ seams
+// only — host writers use the agent's BumpTerminalMirror DMA instead.
 __device__ inline void SubstrateTerminalHintStore(DataBlock* blk, BufferStatus status)
 {
     cuda::atomic<uint32_t, cuda::thread_scope_device>* hint = SubstrateTerminalHintPtr(blk);
     if (hint != nullptr) {
-        hint->store((uint32_t)status, cuda::memory_order_relaxed);
+        hint->store((uint32_t)status, cuda::memory_order_release);
     }
 }
 
-// Poll-loop helper: relaxed read of the hint for slot `i` of `pool`. Returns
+// Poll-loop helper: ACQUIRE read of the hint for slot `i` of `pool` (#164 — the
+// relaxed poll had no synchronizes-with edge, so liveness was unproven). Returns
 // true only when `pool` is a terminal pool with a wired mirror; false leaves
 // the caller on the authoritative-word path (work pool / recv / unwired).
 __device__ inline bool SubstrateTerminalHintLoad(
@@ -362,12 +374,12 @@ __device__ inline bool SubstrateTerminalHintLoad(
 {
     if (pool == d_config.term_in && d_config.term_in_hint != nullptr &&
         i < d_config.term_in_size) {
-        status = (BufferStatus)d_config.term_in_hint[i].load(cuda::memory_order_relaxed);
+        status = (BufferStatus)d_config.term_in_hint[i].load(cuda::memory_order_acquire);
         return true;
     }
     if (pool == d_config.term_out && d_config.term_out_hint != nullptr &&
         i < d_config.term_out_size) {
-        status = (BufferStatus)d_config.term_out_hint[i].load(cuda::memory_order_relaxed);
+        status = (BufferStatus)d_config.term_out_hint[i].load(cuda::memory_order_acquire);
         return true;
     }
     status = B_STALED;

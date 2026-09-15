@@ -322,7 +322,7 @@ __device__ bool HotSpotIdentifier(uint32_t* s_hot_expert)
             // transitions without staleness regression. A stale mirror just
             // skews this heuristic scan by one round.
             BufferStatus st = (d_config.term_in_hint != nullptr)
-                ? (BufferStatus)d_config.term_in_hint[i].load(cuda::memory_order_relaxed)
+                ? (BufferStatus)d_config.term_in_hint[i].load(cuda::memory_order_acquire)
                 : ti->status.load(cuda::memory_order_acquire);
             if (st != B_READY && st != B_INUSE) continue;
             uint32_t exp = ti->expert_id;
@@ -822,7 +822,7 @@ __device__ bool ProcessRequestSlot(uint32_t slot)
             // Issue #162: read the HBM mirror (relaxed) — this retract scan runs
             // every request round; the authoritative word is the claim's job.
             BufferStatus st = (d_config.term_in_hint != nullptr)
-                ? (BufferStatus)d_config.term_in_hint[i].load(cuda::memory_order_relaxed)
+                ? (BufferStatus)d_config.term_in_hint[i].load(cuda::memory_order_acquire)
                 : ti->status.load(cuda::memory_order_acquire);
             if (st != B_READY && st != B_INUSE) continue;
             uint32_t exp = ti->expert_id;
@@ -902,7 +902,7 @@ __device__ bool SelfIdleChecker()
             // provider round. A stale mirror defers the idle/seeking decision
             // one round — never wrong about a slot being free.
             BufferStatus st = (d_config.term_in_hint != nullptr)
-                ? (BufferStatus)d_config.term_in_hint[i].load(cuda::memory_order_relaxed)
+                ? (BufferStatus)d_config.term_in_hint[i].load(cuda::memory_order_acquire)
                 : ti->status.load(cuda::memory_order_acquire);
             if (st == B_READY || st == B_INUSE) { s_idle = false; break; }
         }

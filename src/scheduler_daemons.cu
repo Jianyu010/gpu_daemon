@@ -392,6 +392,15 @@ __device__ bool TryClaimBlockOnce(
         // Step 4.5 (#30/#31): reception-ring slots are sender-fed — never claimable as
         // local sinks/spares. They re-enter circulation only via the READY-frontier scan.
         if (blk->recv_src_device != 0xFFFFFFFFu) continue;
+        // Fix 5 (#164): terminal pools carry an HBM mirror — gate on it BEFORE the
+        // host-mapped authoritative claim so the hot scan stays off the expensive
+        // path. The authoritative claim below re-verifies (a stale mirror just
+        // skips this slot); terminal recv_src_device is 0xFFFFFFFF, so the recv
+        // check above already skipped reception-ring slots.
+        {
+            BufferStatus h;
+            if (SubstrateTerminalHintLoad(pool, pool_size, i, h) && h != old_status) continue;
+        }
         if (SubstrateTryClaimStatus(blk, old_status, new_status)) {
             *out = blk;
             return true;
@@ -897,21 +906,29 @@ __device__ uint32_t CountReadySameGatherKey(
     DataBlock** pool_b, size_t n_b)
 {
     uint32_t n = 0u;
+    // Fix 5 (#164): terminal pools carry an HBM mirror — use it to gate the
+    // host-mapped authoritative acquire in this every-round gather-count scan.
     for (size_t i = 0; i < n_a; i++) {
         DataBlock* blk = pool_a[i];
-        if (blk != nullptr &&
-            blk->status.load(cuda::memory_order_acquire) == B_READY &&
-            SameGatherKey(key, blk)) {
-            n++;
+        if (blk == nullptr) continue;
+        BufferStatus st;
+        if (SubstrateTerminalHintLoad(pool_a, n_a, i, st)) {
+            if (st != B_READY) continue;
+        } else if (blk->status.load(cuda::memory_order_acquire) != B_READY) {
+            continue;
         }
+        if (SameGatherKey(key, blk)) n++;
     }
     for (size_t i = 0; i < n_b; i++) {
         DataBlock* blk = pool_b[i];
-        if (blk != nullptr &&
-            blk->status.load(cuda::memory_order_acquire) == B_READY &&
-            SameGatherKey(key, blk)) {
-            n++;
+        if (blk == nullptr) continue;
+        BufferStatus st;
+        if (SubstrateTerminalHintLoad(pool_b, n_b, i, st)) {
+            if (st != B_READY) continue;
+        } else if (blk->status.load(cuda::memory_order_acquire) != B_READY) {
+            continue;
         }
+        if (SameGatherKey(key, blk)) n++;
     }
     return n;
 }
@@ -978,21 +995,70 @@ __device__ bool ReservedSetContains(ScoreBoard* sb, DataBlock* blk)
     return false;
 }
 
+__device__ uint32_t g_fetch_reconcile_round = 0u;   // #164 Fix 2b cadence
+
 __device__ DataBlock* FetchHighestPcReady(
     DataBlock** pool_a, size_t n_a,
     DataBlock** pool_b, size_t n_b)
 {
+    // Fix 6 (#164): skip blocks that failed the authoritative claim THIS call,
+    // or the highest-pc stale-positive (mirror reads READY but authoritative
+    // does not) re-appoints itself every round and starves the genuinely-ready
+    // block — a livelock. Fix 2b (#164): throttle an authoritative rescan of
+    // pool_a to repair stale-NEGATIVE mirrors (authoritative READY) that
+    // self-healing never repairs — a lost mirror is a permanent issuer hang.
+    DataBlock* failed_slots[64];
+    uint32_t n_failed = 0u;
+    const auto try_mark_failed = [&](DataBlock* blk) {
+        if (n_failed < 64u) failed_slots[n_failed++] = blk;
+    };
+    const auto already_failed = [&](DataBlock* blk) {
+        for (uint32_t k = 0; k < n_failed; k++)
+            if (failed_slots[k] == blk) return true;
+        return false;
+    };
+
     while (ShouldRun()) {
+        // Fix 2b: periodic authoritative reconciliation of the terminal mirror.
+        // The poll-gating below never re-examines authoritative for a slot whose
+        // mirror reads not-READY, so a stale-negative mirror (lost host->device
+        // DMA, or the Fix 1 race) wedges the issuer forever. Every 256th poll,
+        // take the highest-pc actionable term_in slot on its authoritative word;
+        // the claim that follows re-writes the mirror.
+        if (d_config.term_in_hint != nullptr &&
+            (g_fetch_reconcile_round++ & 0xFFu) == 0u) {
+            DataBlock* rec = nullptr;
+            uint32_t rec_pc = 0u;
+            for (size_t i = 0; i < n_a; i++) {
+                DataBlock* blk = pool_a[i];
+                if (blk == nullptr) continue;
+                BufferStatus st;
+                if (!SubstrateTerminalHintLoad(pool_a, n_a, i, st)) continue;
+                if (st == B_READY) continue;       // fresh; main pass handles it
+                if (already_failed(blk)) continue;
+                if (blk->pc == INVALID_PC) continue;
+                if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
+                if (rec == nullptr || blk->pc > rec_pc) {
+                    rec = blk;
+                    rec_pc = blk->pc;
+                }
+            }
+            if (rec != nullptr && FetchCandidateReady(rec, pool_a, n_a, pool_b, n_b) &&
+                TryClaimReadyBlock(rec)) {
+                return rec;   // authoritative claim re-syncs the mirror
+            }
+        }
+
         DataBlock* best = nullptr;
         uint32_t best_pc = 0u;
 
         for (size_t i = 0; i < n_a; i++) {
             DataBlock* blk = pool_a[i];
             if (blk == nullptr) continue;
-            // Issue #162: pool_a is the terminal source pool — poll the HBM
-            // mirror (relaxed) instead of the host-mapped authoritative word.
-            // The authoritative claim below re-verifies, so a stale mirror just
-            // skips this iteration (self-healing, never hangs).
+            if (already_failed(blk)) continue;     // Fix 6
+            // Issue #162: poll the HBM mirror (acquire, #164) instead of the
+            // host-mapped authoritative word. A stale mirror defers one poll; the
+            // authoritative claim re-verifies.
             BufferStatus st;
             if (!SubstrateTerminalHintLoad(pool_a, n_a, i, st)) {
                 st = blk->status.load(cuda::memory_order_acquire);
@@ -1009,6 +1075,7 @@ __device__ DataBlock* FetchHighestPcReady(
         for (size_t i = 0; i < n_b; i++) {
             DataBlock* blk = pool_b[i];
             if (blk == nullptr) continue;
+            if (already_failed(blk)) continue;     // Fix 6
             if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
             if (blk->pc == INVALID_PC) continue;
             if (!FetchCandidateReady(blk, pool_a, n_a, pool_b, n_b)) continue;
@@ -1020,6 +1087,9 @@ __device__ DataBlock* FetchHighestPcReady(
 
         if (best != nullptr && TryClaimReadyBlock(best)) {
             return best;
+        }
+        if (best != nullptr) {
+            try_mark_failed(best);   // Fix 6: stale-positive that failed the claim
         }
         // #34: a ready cohort / drained window outranks waiting for a new frontier —
         // return to the JobIssuer loop so its window pre-scan can fire.
@@ -1114,11 +1184,22 @@ __device__ bool ClaimPipelineSourceTraced(PipelineFrontier& frontier)
         // resolver returns null then and we fall back to the authoritative word.
         cuda::atomic<uint32_t, cuda::thread_scope_device>* hint =
             SubstrateTerminalHintPtr(g_mode_l_block);
-        const BufferStatus st = (hint != nullptr)
-            ? (BufferStatus)hint->load(cuda::memory_order_relaxed)
-            : g_mode_l_block->status.load(cuda::memory_order_acquire);
-        if (st == B_FILLING) {
-            return false;
+        if (hint != nullptr) {
+            // #164: acquire read of the HBM mirror.
+            const BufferStatus st =
+                (BufferStatus)hint->load(cuda::memory_order_acquire);
+            if (st == B_FILLING) return false;
+            // #164 (Mode L): the mirror is only safe for "equals then verify"
+            // usage. This gate RELEASES on "≠ B_FILLING", so a stale mirror
+            // (e.g. a host staging DMA overwritten per Fix 1) could open the
+            // gate early and break serial semantics — confirm the transition on
+            // the authoritative word. One extra acquire per batch.
+            if (g_mode_l_block->status.load(cuda::memory_order_acquire) == B_FILLING) {
+                return false;
+            }
+        } else {
+            const BufferStatus st = g_mode_l_block->status.load(cuda::memory_order_acquire);
+            if (st == B_FILLING) return false;
         }
         g_mode_l_state = MODE_L_IDLE;
     }
@@ -1179,9 +1260,9 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
             if (blk == nullptr) continue;
             // Issue #162: mirror-gate the scan — only touch the host-mapped
             // authoritative word on a B_READY mirror (HBM), so the non-blocking
-            // claim stays off the expensive path for busy slots.
+            // claim stays off the expensive path for busy slots. #164: acquire load.
             if (d_config.term_in_hint != nullptr &&
-                (BufferStatus)d_config.term_in_hint[idx].load(cuda::memory_order_relaxed) != B_READY) {
+                (BufferStatus)d_config.term_in_hint[idx].load(cuda::memory_order_acquire) != B_READY) {
                 continue;
             }
             if (SubstrateTryClaimStatus(blk, B_READY, B_INUSE)) {
@@ -3676,12 +3757,14 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     SubstrateReleaseToCleaned(sb->input);
                     ScoreBoardResetter(sb);
                     if (cleaning_output != nullptr) {
+                        // #164: mirror FIRST (release), authoritative LAST. The
+                        // mirror store as a device-scope release orders ahead of
+                        // the authoritative release store, so a concurrent host
+                        // MoveOut DMA on this slot is never overwritten by a stale
+                        // device mirror write when B_READY becomes host-visible.
+                        SubstrateTerminalHintStore(cleaning_output, B_READY);
                         __threadfence();
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
-                        // Issue #162: publish the terminal B_READY mirror (after
-                        // the authoritative store) so host MoveOut and device
-                        // forwarders see it without a host-mapped acquire.
-                        SubstrateTerminalHintStore(cleaning_output, B_READY);
                     }
                 } else if (cleaning_terminal_output) {
                     if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
@@ -3713,12 +3796,14 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     }
                     ScoreBoardResetter(sb);
                     if (cleaning_output != nullptr) {
+                        // #164: mirror FIRST (release), authoritative LAST. The
+                        // mirror store as a device-scope release orders ahead of
+                        // the authoritative release store, so a concurrent host
+                        // MoveOut DMA on this slot is never overwritten by a stale
+                        // device mirror write when B_READY becomes host-visible.
+                        SubstrateTerminalHintStore(cleaning_output, B_READY);
                         __threadfence();
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
-                        // Issue #162: publish the terminal B_READY mirror (after
-                        // the authoritative store) so host MoveOut and device
-                        // forwarders see it without a host-mapped acquire.
-                        SubstrateTerminalHintStore(cleaning_output, B_READY);
                     }
                 } else {
                     // Local continuation exists only if a LOCAL ready block survives

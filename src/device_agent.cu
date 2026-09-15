@@ -1159,13 +1159,24 @@ void DeviceAgent::StartMoveOut() {
         pthread_setname_np(pthread_self(), "DataMoveOut");
         #endif
 
+        // Fix 3 (#164): this thread issues the terminal_mirror_stream_ DMA (via
+        // MonitorAndMoveDataToHost -> BumpTerminalMirror) on gpu_'s HBM mirror,
+        // plus all the payload device<->host copies. CUDA's device binding is
+        // per-thread; without cudaSetDevice(gpu_) a gpu_>=1 MoveOut thread would
+        // target the wrong device and the mirror DMA silently failed — leaving
+        // the term_out mirror stale at B_CLEANED forever. (Stop() at #161 does the
+        // same for its stop-word DMA.)
+        if (cudaSetDevice(gpu_) != cudaSuccess) {
+            std::cerr << "[gpu" << gpu_ << "] MoveOut: cudaSetDevice failed" << std::endl;
+        }
+
         std::cout << "MoveOut thread started" << std::endl;
-        
+
         while ((*h_stopFlag_).load() == 0) {
             MonitorAndMoveDataToHost();
             // std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
-        
+
         std::cout << "MoveOut thread stopping" << std::endl;
         move_out_running_.store(false);
     });
