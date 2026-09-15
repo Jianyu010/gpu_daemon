@@ -136,6 +136,7 @@ int main()
 
     TestMidBarrierUnlocksEveryRow(4u);
     TestMidBarrierUnlocksEveryRow(1024u);
-    std::puts("dynamic group runtime: PASS");
+    // run_gates.sh parses the "N passed, M failed" line; any failure aborted above.
+    std::puts("dynamic group runtime: 3 passed, 0 failed");
     return 0;
 }

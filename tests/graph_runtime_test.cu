@@ -54,6 +54,10 @@ using tapid::graph::WorkerCtx;
         }                                                                    \
     } while (0)
 
+// The legacy per-tile CSR runtime cannot template the 10240-row carrier;
+// exercise it at the same legacy envelope graph_builder_test uses.
+constexpr uint32_t kLegacyRows = 1024u;
+constexpr uint32_t kLegacyRowGroups = kLegacyRows / (uint32_t)ROW_DIM_PER_BLOCK;
 constexpr uint32_t kThreads = 256u;
 constexpr uint32_t kWorkerCtas = 88u;
 
@@ -161,7 +165,15 @@ __global__ void SetWorkerClaimKernel(ScoreBoard* sb, uint32_t worker, uint32_t h
 __global__ void SetInstanceFlagsKernel(ScoreBoard* sb, uint16_t flags)
 {
     if (threadIdx.x != 0u) return;
-    sb->graph.flags = flags;
+    if (sb->dynamic_graph != nullptr) sb->dynamic_graph->flags = flags;
+}
+
+// The watchdog names stuck lists from the board's dynamic graph instance.
+__global__ void SetDynamicGraphKernel(
+    ScoreBoard* sb, tapid::graph::DynamicGraphInstance* instance)
+{
+    if (threadIdx.x != 0u) return;
+    sb->dynamic_graph = instance;
 }
 
 // One block per (list, tile) pair; thread 0 retires it. Blocks race, which is
@@ -396,7 +408,7 @@ GraphProgramHost BuildTwoLayerMlpGraph()
                              STEP_FLAG_TERMINAL, 0u, {0u, 0u}};
     GraphProgramHost graph;
     assert(tapid::graph::BuildGraphProgram(
-               unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
+               unroll, kLegacyRows, (uint32_t)TOKEN_COL_CAP,
                &graph, (uint32_t)MAX_DEVICES) == GraphBuildStatus::Ok);
     assert(tapid::graph::GraphFitsDeviceEnvelope(graph));
     return graph;
@@ -470,7 +482,7 @@ void TestTransactionalBuildAndEnvelope()
     bad.entry_pc = 0u;
     bad.staging[0] = Step{(BlockClass)200, 0u, 1u, 0u, 0u, {0u, 0u}};  // no SOP
     assert(tapid::graph::BuildGraphProgram(
-               bad, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &live,
+               bad, kLegacyRows, (uint32_t)TOKEN_COL_CAP, &live,
                (uint32_t)MAX_DEVICES) == GraphBuildStatus::MissingSop);
     assert(live.nodes.size() == live_nodes);   // previous graph still intact
     assert(live.lists.size() == live_lists);
@@ -487,7 +499,7 @@ void TestTransactionalBuildAndEnvelope()
     inherits.stage[0].params = KernelParams{GemmParams{0u, 0u, 0u, 0u}};
     tapid::graph::NodeGraphStorage node{};
     assert(tapid::graph::BuildNodeGraph(
-               any_step, inherits, (uint32_t)N_ROWS_BUFFER,
+               any_step, inherits, kLegacyRows,
                (uint32_t)TOKEN_COL_CAP, &node, /*cols_static=*/false) ==
            GraphBuildStatus::Ok);
     assert((node.lists[0].flags & tapid::graph::kListColsFromInput) != 0u);
@@ -502,7 +514,7 @@ void TestTransactionalBuildAndEnvelope()
     inherits.stage[0].params = KernelParams{GemmParams{
         0u, qwen27b::kHidden, qwen27b::kHidden, 0u}};
     assert(tapid::graph::BuildNodeGraph(
-               any_step, inherits, (uint32_t)N_ROWS_BUFFER,
+               any_step, inherits, kLegacyRows,
                (uint32_t)TOKEN_COL_CAP, &node, /*cols_static=*/false) ==
            GraphBuildStatus::Ok);
     assert((node.lists[0].flags & tapid::graph::kListColsFromInput) == 0u);
@@ -555,7 +567,7 @@ void TestInitBatchAcrossBatchShapes(
 
     // Both nodes of the two-layer program, at four batch shapes.
     for (uint32_t pc = 0u; pc < 2u; pc++) {
-        for (uint32_t rows : {(uint32_t)N_ROWS_BUFFER, 129u, 4u, 0u}) {
+        for (uint32_t rows : {kLegacyRows, 129u, 4u, 0u}) {
             // 2. Reset: dirty every field a batch must clear first.
             DirtyInstanceKernel<<<1, kThreads>>>(d_sb);
             CUDA_OK(cudaDeviceSynchronize());
@@ -692,10 +704,34 @@ void TestDeviceHealthWatchdog(ScoreBoard* d_sb, const PublishedGraph& g,
     CUDA_OK(cudaMemcpy(d_sb_list, &d_sb, sizeof(ScoreBoard*),
                        cudaMemcpyHostToDevice));
 
-    // Give the board a real graph instance so the stuck-list report has
-    // something to name.
-    RunInitBatch(d_sb, g, 0u, 4u, qwen27b::kHidden, 7, d_slabs,
-                 (uint32_t)M_MAX, d_stats);
+    // Give the board a real dynamic graph instance so the stuck-list report has
+    // something to name. Production acquisition and the watchdog read the
+    // group-realized instance, not the legacy per-tile lists.
+    (void)g;
+    (void)d_slabs;
+    (void)d_stats;
+    const SOP* mlp = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
+    assert(mlp != nullptr);
+    const Step mlp_step{qwen27b_sopdev::kMlpNodeKind, 0u, 1u, STEP_FLAG_TERMINAL,
+                        0u, {0u, 0u}};
+    tapid::graph::GroupNodeStorage mlp_groups{};
+    assert(tapid::graph::BuildNodeGroups(
+               mlp_step, *mlp, (uint32_t)N_ROWS_BUFFER, qwen27b::kHidden,
+               &mlp_groups, (uint32_t)MAX_DEVICES) == GraphBuildStatus::Ok);
+    tapid::graph::DynamicGraphInstance* d_dynamic = nullptr;
+    CUDA_OK(cudaMalloc(&d_dynamic, sizeof(tapid::graph::DynamicGraphInstance)));
+    auto upload_instance = [&](uint32_t rows) {
+        static tapid::graph::DynamicGraphInstance host_instance{};
+        assert(tapid::graph::InitializeDynamicGraph(
+                   mlp_groups, rows, qwen27b::kHidden, &host_instance) ==
+               tapid::graph::DynamicInitStatus::Ok);
+        CUDA_OK(cudaMemcpy(d_dynamic, &host_instance,
+                           sizeof(tapid::graph::DynamicGraphInstance),
+                           cudaMemcpyHostToDevice));
+        SetDynamicGraphKernel<<<1, 32>>>(d_sb, d_dynamic);
+        CUDA_OK(cudaDeviceSynchronize());
+    };
+    upload_instance(4u);
 
     auto sweep = [&](uint64_t now_ns) {
         SampleHealthKernel<<<1, 32>>>(d_sb_list, 1u, now_ns, kStallMs,
@@ -752,8 +788,7 @@ void TestDeviceHealthWatchdog(ScoreBoard* d_sb, const PublishedGraph& g,
     // sits: counters alone cannot tell a wedge from a legitimate wait, and a
     // retained combine window waits for seconds by design.
     {
-        RunInitBatch(d_sb, g, 0u, 0u, qwen27b::kHidden, 9, d_slabs,
-                     (uint32_t)M_MAX, d_stats);   // zero rows -> no list owes work
+        upload_instance(0u);   // zero rows -> no list owes work
         board(1u, 10u, 3u, 9, 4u);
         h = sweep(frozen + (kStallMs + 21u) * kMs);
         assert(h.stalled_sb_mask == 0u);
@@ -778,8 +813,7 @@ void TestDeviceHealthWatchdog(ScoreBoard* d_sb, const PublishedGraph& g,
     // earlier instant would silently measure a zero-length stall.
     uint64_t t_ns = frozen + (kStallMs + 100u) * kMs;
     {
-        RunInitBatch(d_sb, g, 0u, 4u, qwen27b::kHidden, 11, d_slabs,
-                     (uint32_t)M_MAX, d_stats);
+        upload_instance(4u);
         board(1u, 10u, 8u, 11, 4u);              // live instance, work outstanding
         h = sweep(t_ns);                          // records this as the last change
         assert(h.stalled_sb_mask == 0u);
@@ -826,6 +860,9 @@ void TestDeviceHealthWatchdog(ScoreBoard* d_sb, const PublishedGraph& g,
     assert(h.heartbeat == before + 1u);
     assert(h.stalled_sb_mask == 0u && h.leaked_slab_mask == 0u);
 
+    SetDynamicGraphKernel<<<1, 32>>>(d_sb, nullptr);
+    CUDA_OK(cudaDeviceSynchronize());
+    CUDA_OK(cudaFree(d_dynamic));
     CUDA_OK(cudaFree(d_sb_list));
     CUDA_OK(cudaFree(d_tracker));
     CUDA_OK(cudaFree(d_health));
@@ -892,7 +929,7 @@ void TestRetireJobExactlyOnce(
     // One successor per list (MLP is RowStripe), both nodes, small and full
     // batches — the full batch exercises eight independent row-group chains.
     for (uint32_t pc = 0u; pc < 2u; pc++) {
-        for (uint32_t rows : {4u, (uint32_t)N_ROWS_BUFFER}) {
+        for (uint32_t rows : {4u, kLegacyRows}) {
             uint32_t sop_complete = 0u, first_succ = 0u;
             RetireWholeNode(d_sb, g, host, pc, rows, d_slabs, d_stats,
                             &sop_complete, &first_succ);
@@ -952,12 +989,12 @@ void TestRetireJobExactlyOnce(
                         0u, {0u, 0u}};
         tapid::graph::NodeGraphStorage node{};
         assert(tapid::graph::BuildNodeGraph(
-                   step, barrier, (uint32_t)N_ROWS_BUFFER,
+                   step, barrier, kLegacyRows,
                    (uint32_t)TOKEN_COL_CAP, &node) == GraphBuildStatus::Ok);
         assert(tapid::graph::AssignStaticSlabs(barrier, &node,
                                                (uint32_t)MAX_DEVICES) ==
                tapid::graph::SlabColorStatus::Ok);
-        assert(node.lists[0].n_succ == qwen27b::kMaxRowGroups);
+        assert(node.lists[0].n_succ == kLegacyRowGroups);
 
         GraphProgramHost bh;
         bh.entry_pc = 0u;
@@ -976,12 +1013,12 @@ void TestRetireJobExactlyOnce(
         // it ahead of its remaining predecessors.
         {
             const GraphBatchStats st = RunInitBatch(
-                d_sb, bg, 0u, (uint32_t)N_ROWS_BUFFER, qwen27b::kHidden, 51,
+                d_sb, bg, 0u, kLegacyRows, qwen27b::kHidden, 51,
                 d_slabs, (uint32_t)M_MAX, d_stats);
             assert(st.status == GraphInitStatus::Ok);
             const InstanceSnapshot pre = ReadInstance(d_sb);
-            const uint32_t stage1 = (uint32_t)qwen27b::kMaxRowGroups;
-            assert(pre.lists[stage1].deps == qwen27b::kMaxRowGroups);
+            const uint32_t stage1 = kLegacyRowGroups;
+            assert(pre.lists[stage1].deps == kLegacyRowGroups);
 
             uint32_t* d_handed = nullptr;
             CUDA_OK(cudaMalloc(&d_handed, sizeof(uint32_t)));
@@ -994,7 +1031,7 @@ void TestRetireJobExactlyOnce(
                                cudaMemcpyDeviceToHost));
             assert(handed == 0u);                     // nothing was unlocked
             const InstanceSnapshot mid = ReadInstance(d_sb);
-            assert(mid.lists[stage1].deps == qwen27b::kMaxRowGroups - 1u);
+            assert(mid.lists[stage1].deps == kLegacyRowGroups - 1u);
             assert(!ReadyBit(mid, stage1));           // and nothing published
             CUDA_OK(cudaFree(d_handed));
         }
@@ -1018,7 +1055,7 @@ void TestRetireJobExactlyOnce(
             const uint32_t rows = 257u;
             const uint32_t groups = (rows + (uint32_t)ROW_DIM_PER_BLOCK - 1u) /
                                     (uint32_t)ROW_DIM_PER_BLOCK;
-            const uint32_t G = (uint32_t)qwen27b::kMaxRowGroups;
+            const uint32_t G = kLegacyRowGroups;
             const GraphBatchStats st = RunInitBatch(
                 d_sb, bg, 0u, rows, qwen27b::kHidden, 52, d_slabs,
                 (uint32_t)M_MAX, d_stats);
@@ -1047,14 +1084,14 @@ void TestRetireJobExactlyOnce(
         }
 
         uint32_t sop_complete = 0u, first_succ = 0u;
-        RetireWholeNode(d_sb, bg, bh, 0u, (uint32_t)N_ROWS_BUFFER, d_slabs,
+        RetireWholeNode(d_sb, bg, bh, 0u, kLegacyRows, d_slabs,
                         d_stats, &sop_complete, &first_succ);
         assert(sop_complete == 1u);
         // Only a completer that DROVE a dependency to zero hands off. Across
         // the barrier that is one completer unlocking all eight stage-1 lists
         // at once; stage 1 -> stage 2 is RowStripe, so each of its eight
         // completers unlocks its own successor. Stage 2 is terminal.
-        assert(first_succ == 1u + qwen27b::kMaxRowGroups);
+        assert(first_succ == 1u + kLegacyRowGroups);
         CUDA_OK(cudaFree(bg.d_header));
         CUDA_OK(cudaFree(bg.d_nodes));
         CUDA_OK(cudaFree(bg.d_lists));
@@ -1089,7 +1126,7 @@ void TestAcquireJobExactlyOnceAndCtxSafety(
     DataBlock** d_slabs, GraphBatchStats* d_stats)
 {
     const GraphBatchStats full = RunInitBatch(
-        d_sb, g, 0u, (uint32_t)N_ROWS_BUFFER, qwen27b::kHidden, 45,
+        d_sb, g, 0u, kLegacyRows, qwen27b::kHidden, 45,
         d_slabs, (uint32_t)M_MAX, d_stats);
     const InstanceSnapshot before = ReadInstance(d_sb);
     const size_t n_hits =
