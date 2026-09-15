@@ -1910,6 +1910,17 @@ __device__ void ReleaseIssueClaims(
         }
     }
     if (frontier.block != nullptr) {
+        // Restore the entry source's pre-issue binding before republishing it. An
+        // entry source starts the attempt unbound (PopulateProgramFrontier) and
+        // BindEntryReservedSet bound it to `sb`, whose ledger was just reset: a
+        // stale bound_sb sends the retry's ClaimPipelineSink to that empty ledger
+        // (null sink -> IssueFail -> retry, forever) and reclassifies a landed
+        // reception slot as mid-pipeline. A retained window was never bound (#34),
+        // and a ledger-member source was already unbound by its release above.
+        if (frontier.program_path && frontier.entry_source &&
+            frontier.block->retained_sink == 0u) {
+            frontier.block->bound_sb = nullptr;
+        }
         // #34: a retained window sink used as an EMIT source goes back to ACCEPTING —
         // B_READY would let the frontier scan mistake the window for an arrival.
         frontier.block->status.store(
