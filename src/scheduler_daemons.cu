@@ -1017,6 +1017,15 @@ __device__ DataBlock* FetchHighestPcReady(
         // the claim that follows re-writes the mirror.
         if (d_config.term_in_hint != nullptr &&
             (g_fetch_reconcile_round++ & 0xFFu) == 0u) {
+            // Fix 6's exclusion must not outlive this cadence. MoveIn publishes
+            // mirror-first, so the mirror reads B_READY a moment before the
+            // authoritative word does; a poll landing in that window fails the
+            // claim and, excluded for the rest of this call, the slot was never
+            // claimed at all (issuer wedged in D_FETCHING_INPUT_DATA with the
+            // request B_READY). Forget failed claims here: a mirror-ahead slot is
+            // retried within 256 polls, and a genuinely stale-positive one costs
+            // one failed claim per cadence instead of a livelock.
+            n_failed = 0u;
             DataBlock* rec = nullptr;
             uint32_t rec_pc = 0u;
             for (size_t i = 0; i < n_a; i++) {
