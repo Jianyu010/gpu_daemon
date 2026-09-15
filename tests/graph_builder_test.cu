@@ -46,6 +46,8 @@ using tapid::graph::ListGroupTemplate;
 
 constexpr DirectiveType kOverlapDirective = (DirectiveType)250;
 constexpr DirectiveType kSparseDirective = (DirectiveType)251;
+constexpr uint32_t kLegacyRows = 1024u;
+constexpr uint32_t kLegacyRowGroups = 8u;
 
 __host__ __device__ bool BadTwoRowPlan(
     const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
@@ -83,10 +85,10 @@ REGISTER_TILE_STRATEGY(graph_test_overlap, kOverlapDirective,
 REGISTER_TILE_STRATEGY(graph_test_sparse, kSparseDirective,
                        BadTwoRowPlan, SparseDecode);
 
-static_assert(qwen27b::kMaxRowGroups == 8u);
+static_assert(qwen27b::kMaxRowGroups == 80u);
 static_assert(qwen27b::kMaxStagesPerNode == 7u);
-static_assert(qwen27b::kMaxListsPerNode == 56u);
-static_assert(qwen27b::kMaxEdgesPerNode == 272u);
+static_assert(qwen27b::kMaxListsPerNode == 560u);
+static_assert(qwen27b::kMaxEdgesPerNode == 560u);
 
 static_assert(std::is_standard_layout<ListTemplate>::value);
 static_assert(std::is_standard_layout<GraphNodeTemplate>::value);
@@ -96,7 +98,7 @@ static_assert(sizeof(((DependencyList*)nullptr)->in) /
                   sizeof(((DependencyList*)nullptr)->in[0]) ==
               MAX_JOB_INPUTS);
 static_assert(sizeof(((GraphFrontier*)nullptr)->ready) /
-                  sizeof(((GraphFrontier*)nullptr)->ready[0]) == 2u);
+                  sizeof(((GraphFrontier*)nullptr)->ready[0]) == 18u);
 static_assert(sizeof(((GraphFrontier*)nullptr)->summary) /
                   sizeof(((GraphFrontier*)nullptr)->summary[0]) == 1u);
 // WorkerCtx is a CACHE, not state: the list a worker is draining plus exactly
@@ -259,15 +261,15 @@ void TestMlpTopologyAndCsr()
     assert(sop != nullptr);
     const Step step{qwen27b_sopdev::kMlpNodeKind, 7u, 0u, 0u, 0u, {0u, 0u}};
     NodeGraphStorage graph{};
-    assert(BuildNodeGraph(step, *sop, N_ROWS_BUFFER, qwen27b::kHidden, &graph) ==
+    assert(BuildNodeGraph(step, *sop, kLegacyRows, qwen27b::kHidden, &graph) ==
            GraphBuildStatus::Ok);
     assert(graph.node.list_count == 24u);
     assert(graph.node.succ_count == 16u);
     for (uint32_t stage = 0u; stage < 3u; ++stage) {
-        for (uint32_t row = 0u; row < qwen27b::kMaxRowGroups; ++row) {
+        for (uint32_t row = 0u; row < kLegacyRowGroups; ++row) {
             const ListTemplate& list =
-                graph.lists[stage * qwen27b::kMaxRowGroups + row];
-            assert(list.tmpl_id == stage * qwen27b::kMaxRowGroups + row);
+                graph.lists[stage * kLegacyRowGroups + row];
+            assert(list.tmpl_id == stage * kLegacyRowGroups + row);
             assert(list.stage_idx == stage);
             assert(list.row_group == row);
             assert(list.col_group == 0u);
@@ -275,10 +277,10 @@ void TestMlpTopologyAndCsr()
             assert(list.n_succ == (stage == 2u ? 0u : 1u));
         }
     }
-    for (uint32_t row = 0u; row < qwen27b::kMaxRowGroups; ++row) {
-        assert(graph.succ_pool[row] == qwen27b::kMaxRowGroups + row);
-        assert(graph.succ_pool[qwen27b::kMaxRowGroups + row] ==
-               2u * qwen27b::kMaxRowGroups + row);
+    for (uint32_t row = 0u; row < kLegacyRowGroups; ++row) {
+        assert(graph.succ_pool[row] == kLegacyRowGroups + row);
+        assert(graph.succ_pool[kLegacyRowGroups + row] ==
+               2u * kLegacyRowGroups + row);
     }
 }
 
@@ -287,7 +289,7 @@ void TestBarrierAndZeroRows()
     const Step step{BlockClass::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     const SOP barrier = MakeBarrierSop(2u);
     NodeGraphStorage graph{};
-    assert(BuildNodeGraph(step, barrier, N_ROWS_BUFFER, 512u, &graph) ==
+    assert(BuildNodeGraph(step, barrier, kLegacyRows, 512u, &graph) ==
            GraphBuildStatus::Ok);
     assert(graph.node.list_count == 16u);
     assert(graph.node.succ_count == 64u);
@@ -311,12 +313,12 @@ void TestLocalDependenciesAndInvalidTopologies()
         SOP sop = MakeBarrierSop(2u);
         sop.stage[0].dep = dep;
         NodeGraphStorage graph{};
-        assert(BuildNodeGraph(step, sop, N_ROWS_BUFFER, 512u, &graph) ==
+        assert(BuildNodeGraph(step, sop, kLegacyRows, 512u, &graph) ==
                GraphBuildStatus::Ok);
-        assert(graph.node.succ_count == qwen27b::kMaxRowGroups);
-        for (uint32_t row = 0u; row < qwen27b::kMaxRowGroups; ++row) {
+        assert(graph.node.succ_count == kLegacyRowGroups);
+        for (uint32_t row = 0u; row < kLegacyRowGroups; ++row) {
             assert(graph.lists[row].n_succ == 1u);
-            assert(graph.lists[qwen27b::kMaxRowGroups + row].n_deps == 1u);
+            assert(graph.lists[kLegacyRowGroups + row].n_deps == 1u);
         }
     }
 
@@ -337,7 +339,7 @@ void TestBuilderUsesRegisteredDimensionRule()
     identity.stage[0].params.gemm.tile_k = 512u;
     const Step step{BlockClass::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     NodeGraphStorage graph{};
-    assert(BuildNodeGraph(step, identity, N_ROWS_BUFFER, 512u, &graph) ==
+    assert(BuildNodeGraph(step, identity, kLegacyRows, 512u, &graph) ==
            GraphBuildStatus::Ok);
     assert(graph.lists[0].plan.completion_cols == 4u);
 }
@@ -352,7 +354,7 @@ void TestProgramBuildUsesGlobalCsrOffsets()
     unroll.staging[1] = Step{qwen27b_sopdev::kMlpNodeKind, 1u, 1u,
                              STEP_FLAG_TERMINAL, 0u, {0u, 0u}};
     GraphProgramHost graph;
-    assert(BuildGraphProgram(unroll, N_ROWS_BUFFER, qwen27b::kHidden, &graph,
+    assert(BuildGraphProgram(unroll, kLegacyRows, qwen27b::kHidden, &graph,
                              (uint32_t)MAX_DEVICES) ==
            GraphBuildStatus::Ok);
     assert(graph.nodes.size() == 2u);
@@ -388,13 +390,13 @@ void TestMlpStaticSlabPlan()
     const Step step{qwen27b_sopdev::kMlpNodeKind, 0u, 0u,
                     0u, 0u, {0u, 0u}};
     NodeGraphStorage graph{};
-    assert(BuildNodeGraph(step, *sop, N_ROWS_BUFFER, qwen27b::kHidden, &graph) ==
+    assert(BuildNodeGraph(step, *sop, kLegacyRows, qwen27b::kHidden, &graph) ==
            GraphBuildStatus::Ok);
     assert(AssignStaticSlabs(*sop, &graph, (uint32_t)MAX_DEVICES) ==
            SlabColorStatus::Ok);
     assert(graph.node.n_slabs == 4u);
 
-    for (uint32_t row = 0u; row < qwen27b::kMaxRowGroups; ++row) {
+    for (uint32_t row = 0u; row < kLegacyRowGroups; ++row) {
         const ListTemplate& rms = graph.lists[row];
         const ListTemplate& gate = graph.lists[8u + row];
         const ListTemplate& down = graph.lists[16u + row];
@@ -435,7 +437,7 @@ void TestFanoutSinkColoring()
     assert(tapid::graph::SopLocalSinkSlabs(fan, 4u) == 3u);
     {
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, fan, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, fan, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(fan, &g, 4u) == SlabColorStatus::Ok);
         assert(g.node.n_fanout_slabs == 2u);
@@ -455,7 +457,7 @@ void TestFanoutSinkColoring()
     assert(tapid::graph::SopLocalSinkSlabs(fan, 2u) == 2u);
     {
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, fan, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, fan, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(fan, &g, 2u) == SlabColorStatus::Ok);
         assert(g.node.n_fanout_slabs == 1u);
@@ -468,7 +470,7 @@ void TestFanoutSinkColoring()
     assert(tapid::graph::SopLocalSinkSlabs(masked, 4u) == 1u);
     {
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, masked, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, masked, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(masked, &g, 4u) == SlabColorStatus::Ok);
         assert(g.node.n_fanout_slabs == 0u);
@@ -485,7 +487,7 @@ void TestFanoutSinkColoring()
         too_wide.combine_rule.expected_static = 2u;
         too_wide.stage[0].params.gemm.split_k = 0u;
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, too_wide, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, too_wide, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(too_wide, &g, 4u) ==
                SlabColorStatus::CapacityExceeded);
@@ -500,7 +502,7 @@ void TestFanoutSinkColoring()
     // (the full 3-stage chain, so this also pins that a gather changes nothing)
     {
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, gather, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, gather, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(gather, &g, 4u) == SlabColorStatus::Ok);
         assert(g.node.n_fanout_slabs == 0u);
@@ -549,18 +551,21 @@ void TestCapacityFailuresAreTransactional()
     graph.node.list_count = 0xA5A5A5A5u;
 
     SOP too_many_stages = MakeBarrierSop(8u);
-    assert(BuildNodeGraph(step, too_many_stages, N_ROWS_BUFFER, 512u, &graph) ==
+    assert(BuildNodeGraph(step, too_many_stages, kLegacyRows, 512u, &graph) ==
            GraphBuildStatus::StageCapacityExceeded);
     assert(graph.node.list_count == 0xA5A5A5A5u);
 
     SOP too_many_edges = MakeBarrierSop(7u);
-    assert(BuildNodeGraph(step, too_many_edges, N_ROWS_BUFFER, 512u, &graph) ==
+    for (uint32_t i = 0u; i < too_many_edges.n_stages; ++i)
+        too_many_edges.stage[i].params.gemm.tile_n = 1280u;
+    assert(BuildNodeGraph(step, too_many_edges, 2048u, 512u, &graph) ==
            GraphBuildStatus::EdgeCapacityExceeded);
     assert(graph.node.list_count == 0xA5A5A5A5u);
 
     const SOP* mlp = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
     assert(mlp != nullptr);
-    assert(BuildNodeGraph(step, *mlp, N_ROWS_BUFFER + ROW_DIM_PER_BLOCK,
+    assert(BuildNodeGraph(step, *mlp, tapid::model_config::kMaxTokens +
+                          ROW_DIM_PER_BLOCK,
                           qwen27b::kHidden, &graph) ==
            GraphBuildStatus::RowCapacityExceeded);
     assert(graph.node.list_count == 0xA5A5A5A5u);
