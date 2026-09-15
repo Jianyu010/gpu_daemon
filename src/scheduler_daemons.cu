@@ -130,22 +130,6 @@ __device__ tapid::KernelExtent ComputeStageExtent(
     return ext;
 }
 
-__device__ bool DecodedTileFitsPlan(
-    const tapid::DecodedTile& tile, uint32_t rows, uint32_t cols,
-    const tapid::StageTilePlan& plan,
-    const tapid::StageTilePlan* previous,
-    const StageDirective* previous_stage)
-{
-    if (tile.row_beg >= tile.row_end || tile.col_beg >= tile.col_end ||
-        tile.row_end > rows || tile.col_end > cols ||
-        tile.completion_row >= plan.completion_rows ||
-        tile.completion_col >= plan.completion_cols) {
-        return false;
-    }
-    return previous == nullptr || previous_stage == nullptr ||
-           tapid::DependencyKeysInPlan(previous_stage->dep, *previous, tile);
-}
-
 template<typename T>
 __device__ T* FetchBuffer(
     T* buf[],

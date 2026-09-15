@@ -40,16 +40,7 @@ bool BuildPipelineGraph(
     }
     Step step{};
     step.flags = STEP_FLAG_TERMINAL;
-    tapid::graph::NodeGraphStorage node{};
     tapid::graph::GroupNodeStorage group_node{};
-    if (tapid::graph::BuildNodeGraph(
-            step, sop, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
-            &node, /*cols_static=*/false) !=
-            tapid::graph::GraphBuildStatus::Ok ||
-        tapid::graph::AssignStaticSlabs(sop, &node, n_devices) !=
-            tapid::graph::SlabColorStatus::Ok) {
-        return false;
-    }
     if (tapid::graph::BuildNodeGroups(
             step, sop, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
             &group_node, n_devices) != tapid::graph::GraphBuildStatus::Ok) {
@@ -58,18 +49,19 @@ bool BuildPipelineGraph(
 
     tapid::graph::GraphProgramHost candidate;
     candidate.entry_pc = 0u;
-    candidate.nodes.push_back(node.node);
+    // Production acquisition is group-authoritative. Keep one node header for
+    // the graph ABI, but do not materialize the retired per-tile list/edge
+    // topology for a pipeline compatibility graph.
+    tapid::graph::GraphNodeTemplate node{};
+    node.layer_idx = step.layer_idx;
+    node.node_kind = (uint16_t)step.node_kind;
+    node.flags = step.flags;
+    node.n_slabs = group_node.node.n_slabs;
+    node.n_fanout_slabs = group_node.node.n_fanout_slabs;
+    candidate.nodes.push_back(node);
     candidate.group_nodes.push_back(group_node.node);
     for (uint32_t i = 0u; i < group_node.node.group_count; ++i) {
         candidate.groups.push_back(group_node.groups[i]);
-    }
-    for (uint32_t i = 0u; i < node.node.list_count; ++i) {
-        tapid::graph::ListTemplate list = node.lists[i];
-        list.tmpl_id = (uint16_t)i;
-        candidate.lists.push_back(list);
-    }
-    for (uint32_t i = 0u; i < node.node.succ_count; ++i) {
-        candidate.succ_pool.push_back(node.succ_pool[i]);
     }
     if (!tapid::graph::GraphFitsDeviceEnvelope(candidate)) return false;
     *out = std::move(candidate);
@@ -749,7 +741,7 @@ HostCommandResult HostScheduler::set_program(
     //      Before the quiesce, so a rejected program costs nothing: no
     //      admission block, no drain, no device touched, previous program live.
     tapid::graph::GraphProgramHost graph_host;
-    const tapid::graph::GraphBuildStatus gs = tapid::graph::BuildGraphProgram(
+    const tapid::graph::GraphBuildStatus gs = tapid::graph::BuildDynamicGraphProgram(
         unroll, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &graph_host,
         active_device_count_);
     if (gs != tapid::graph::GraphBuildStatus::Ok) {

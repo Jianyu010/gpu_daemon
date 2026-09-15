@@ -680,7 +680,9 @@ inline bool GraphFitsDeviceEnvelope(const GraphProgramHost& host)
            host.entry_pc < host.nodes.size();
 }
 
-inline GraphBuildStatus BuildGraphProgram(
+// Production graph construction. The scheduler publishes only the immutable
+// group templates; per-tile CSR is not part of the runtime graph authority.
+inline GraphBuildStatus BuildDynamicGraphProgram(
     const ProgramUnroll& unroll, uint32_t rows, uint32_t input_cols,
     GraphProgramHost* out, uint32_t n_devices)
 {
@@ -699,8 +701,67 @@ inline GraphBuildStatus BuildGraphProgram(
     // program. A node that only passes it through therefore has no load-time
     // tile plan, and the whole program is refused a graph rather than given a
     // template built at the wrong width.
-    bool cols_static = false;
 
+    for (uint32_t pc = 0u; pc < unroll.n_steps; ++pc) {
+        const Step& step = unroll.staging[pc];
+        const SOP* sop = HostSopFor((uint16_t)step.node_kind);
+        if (sop == nullptr) return GraphBuildStatus::MissingSop;
+
+        GroupNodeStorage group_node{};
+        uint32_t group_out_cols = logical_cols;
+        const GraphBuildStatus group_status = BuildNodeGroups(
+            step, *sop, rows, logical_cols, &group_node, n_devices,
+            &group_out_cols);
+        if (group_status != GraphBuildStatus::Ok) return group_status;
+        const uint32_t node_out_cols = group_out_cols;
+
+        GraphNodeTemplate node{};
+        node.layer_idx = step.layer_idx;
+        node.node_kind = (uint16_t)step.node_kind;
+        node.flags = step.flags;
+        node.n_slabs = group_node.node.n_slabs;
+        node.n_fanout_slabs = group_node.node.n_fanout_slabs;
+        candidate.nodes.push_back(node);
+
+        group_node.node.group_off = (uint32_t)candidate.groups.size();
+        candidate.group_nodes.push_back(group_node.node);
+        for (uint32_t i = 0u; i < group_node.node.group_count; ++i) {
+            ListGroupTemplate group = group_node.groups[i];
+            group.group_id = (uint32_t)candidate.groups.size();
+            candidate.groups.push_back(group);
+        }
+
+        // The width leaving this node comes from the node itself. Re-resolving
+        // the stages here with the caller's `rows` was a second, subtly
+        // different copy of the same walk: a SOP that pins its own row count
+        // built fine inside BuildNodeGraph and was then rejected out here.
+        logical_cols = node_out_cols;
+        if (group_out_cols != node_out_cols)
+            return GraphBuildStatus::InvalidStageExtent;
+    }
+
+    *out = std::move(candidate);
+    return GraphBuildStatus::Ok;
+}
+
+// Compatibility builder retained for the graph ABI tests and legacy readers.
+// Production callers must use BuildDynamicGraphProgram above.
+inline GraphBuildStatus BuildGraphProgram(
+    const ProgramUnroll& unroll, uint32_t rows, uint32_t input_cols,
+    GraphProgramHost* out, uint32_t n_devices)
+{
+    if (out == nullptr) return GraphBuildStatus::NullOutput;
+    if (unroll.n_steps == 0u || unroll.n_steps > MAX_PROGRAM_STEPS ||
+        unroll.entry_pc >= unroll.n_steps) {
+        return GraphBuildStatus::InvalidProgram;
+    }
+
+    GraphProgramHost candidate;
+    candidate.entry_pc = unroll.entry_pc;
+    candidate.nodes.reserve(unroll.n_steps);
+    candidate.group_nodes.reserve(unroll.n_steps);
+    bool cols_static = false;
+    uint32_t logical_cols = input_cols;
     for (uint32_t pc = 0u; pc < unroll.n_steps; ++pc) {
         const Step& step = unroll.staging[pc];
         const SOP* sop = HostSopFor((uint16_t)step.node_kind);
@@ -721,6 +782,8 @@ inline GraphBuildStatus BuildGraphProgram(
             step, *sop, rows, logical_cols, &group_node, n_devices,
             &group_out_cols);
         if (group_status != GraphBuildStatus::Ok) return group_status;
+        if (group_out_cols != node_out_cols)
+            return GraphBuildStatus::InvalidStageExtent;
 
         const uint32_t list_base = (uint32_t)candidate.lists.size();
         const uint32_t edge_base = (uint32_t)candidate.succ_pool.size();
@@ -735,24 +798,15 @@ inline GraphBuildStatus BuildGraphProgram(
             group.group_id = (uint32_t)candidate.groups.size();
             candidate.groups.push_back(group);
         }
-
         for (uint32_t i = 0u; i < node.node.list_count; ++i) {
             ListTemplate list = node.lists[i];
             list.tmpl_id = (uint16_t)(list_base + list.tmpl_id);
             list.succ_off += edge_base;
             candidate.lists.push_back(list);
         }
-        for (uint32_t i = 0u; i < node.node.succ_count; ++i) {
-            candidate.succ_pool.push_back(
-                (uint16_t)(list_base + node.succ_pool[i]));
-        }
-        // The width leaving this node comes from the node itself. Re-resolving
-        // the stages here with the caller's `rows` was a second, subtly
-        // different copy of the same walk: a SOP that pins its own row count
-        // built fine inside BuildNodeGraph and was then rejected out here.
+        for (uint32_t i = 0u; i < node.node.succ_count; ++i)
+            candidate.succ_pool.push_back((uint16_t)(list_base + node.succ_pool[i]));
         logical_cols = node_out_cols;
-        if (group_out_cols != node_out_cols)
-            return GraphBuildStatus::InvalidStageExtent;
     }
 
     *out = std::move(candidate);

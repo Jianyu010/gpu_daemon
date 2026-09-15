@@ -377,6 +377,15 @@ void TestProgramBuildUsesGlobalCsrOffsets()
     assert(view.n_group_nodes == 2u && view.n_groups == 6u);
     assert(view.group_nodes != nullptr && view.groups != nullptr);
     assert(view.entry_pc == 0u);
+
+    GraphProgramHost dynamic;
+    assert(tapid::graph::BuildDynamicGraphProgram(
+               unroll, kLegacyRows, qwen27b::kHidden, &dynamic,
+               (uint32_t)MAX_DEVICES) == GraphBuildStatus::Ok);
+    assert(dynamic.nodes.size() == 2u);
+    assert(dynamic.lists.empty() && dynamic.succ_pool.empty());
+    assert(dynamic.group_nodes.size() == 2u && dynamic.groups.size() == 6u);
+    assert(dynamic.group_nodes[1].group_off == 3u);
 }
 
 void TestMlpStaticSlabPlan()
