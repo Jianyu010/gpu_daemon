@@ -296,7 +296,7 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     //     d_wsb_, d_expMapLocal_, d_stopFlag_
     // );
 
-    dim3 worker_block(WORKER_BLOCK_X, WORKER_BLOCK_Y);
+    dim3 worker_block(N_THREADS_PER_WORKER, 1, 1);
     // Block layout: 0=JobIssuer,
     //               1=CoordRequester, 2=CoordRequestTracker,
     //               3=CoordProvider,  4=CoordGrantTracker,

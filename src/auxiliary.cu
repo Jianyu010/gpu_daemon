@@ -74,9 +74,8 @@ const char* DaemonReturnCodeToString(DaemonReturnCode code) {
 __device__ ThreadLayout LinearThreadLayout()
 {
     ThreadLayout t;
-    t.x = threadIdx.x;
-    t.y = threadIdx.y;
-    t.linear_id = threadIdx.y * blockDim.x + threadIdx.x; 
-    t.stride = blockDim.x * blockDim.y;
+    t.linear_id = (threadIdx.z * blockDim.y + threadIdx.y) * blockDim.x +
+                  threadIdx.x;
+    t.stride = blockDim.x * blockDim.y * blockDim.z;
     return t;
 }

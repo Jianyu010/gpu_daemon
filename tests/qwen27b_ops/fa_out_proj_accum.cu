@@ -15,7 +15,7 @@ namespace {
 
 static constexpr uint32_t BK = 16u;
 
-__device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
+__device__ bool FaOutProjAccumMicroBody(tapid::TileCtx& ctx)
 {
     if (ctx.in_[0] == nullptr || ctx.in_[1] == nullptr ||
         ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
@@ -59,10 +59,10 @@ __device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                float a = sA[k * ROW_DIM_PER_BLOCK + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c];
             }
         }
         __syncthreads();
@@ -70,17 +70,30 @@ __device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
 
     #pragma unroll
     for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-        uint32_t gr = row_beg + t.y * ROW_DIM_PER_THREAD + r;
+        uint32_t gr = row_beg + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r;
         if (gr >= row_end) continue;
         #pragma unroll
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-            uint32_t gc = col_beg + t.x * COL_DIM_PER_THREAD + c;
+            uint32_t gc = col_beg + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
             if (gc >= col_end) continue;
             output[(uint64_t)gr * ctx.out_stride + gc] =
                 acc[r][c] + residual[(uint64_t)gr * residual_stride + gc];
         }
     }
     return true;
+}
+
+__device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
+{
+    bool ok = true;
+    for (uint32_t cb = ctx.col_beg; cb < ctx.col_end;
+         cb += (uint32_t)COL_DIM_PER_BLOCK) {
+        tapid::TileCtx tile = ctx;
+        tile.col_beg = cb;
+        tile.col_end = min(cb + (uint32_t)COL_DIM_PER_BLOCK, ctx.col_end);
+        ok = FaOutProjAccumMicroBody(tile) && ok;
+    }
+    return ok;
 }
 
 constexpr tapid::KernelDescriptor FA_OUT_PROJ_ACCUM_DESC = qwen27b::desc::FaOutProjAccum;

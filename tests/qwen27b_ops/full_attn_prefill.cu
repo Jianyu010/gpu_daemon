@@ -30,7 +30,7 @@ __device__ __forceinline__ float SigmoidGate(float x)
     return 1.0f / (1.0f + expf(-x));
 }
 
-__device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
+__device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
 {
     qwen27b::fa_e2e::Dims dims{};
     const bool has_dims = qwen27b::fa_e2e::DecodeParams(
@@ -195,6 +195,23 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
         }
     }
     return true;
+}
+
+__device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
+{
+    qwen27b::fa_e2e::Dims dims{};
+    const bool has_dims = qwen27b::fa_e2e::DecodeParams(
+        ctx.params.extended.metadata, &dims);
+    const uint32_t head_dim = has_dims ? dims.hd : qwen27b::kHeadDim;
+    if (head_dim == 0u) return false;
+    bool ok = true;
+    for (uint32_t cb = ctx.col_beg; cb < ctx.col_end; cb += head_dim) {
+        tapid::TileCtx tile = ctx;
+        tile.col_beg = cb;
+        tile.col_end = min(cb + head_dim, ctx.col_end);
+        ok = FullAttnPrefillMicroBody(tile) && ok;
+    }
+    return ok;
 }
 
 constexpr tapid::KernelDescriptor FULL_ATTN_PREFILL_DESC = qwen27b::desc::FullAttnPrefill;

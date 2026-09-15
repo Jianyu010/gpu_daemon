@@ -24,10 +24,9 @@
 __device__ static inline ThreadLayout MakeLayout()
 {
     ThreadLayout t;
-    t.x = threadIdx.x;
-    t.y = threadIdx.y;
-    t.linear_id = threadIdx.y * blockDim.x + threadIdx.x;
-    t.stride = blockDim.x * blockDim.y;
+    t.linear_id = (threadIdx.z * blockDim.y + threadIdx.y) * blockDim.x +
+                  threadIdx.x;
+    t.stride = blockDim.x * blockDim.y * blockDim.z;
     return t;
 }
 
