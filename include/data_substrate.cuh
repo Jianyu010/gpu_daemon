@@ -100,6 +100,16 @@ __host__ __device__ inline void SubstrateSetDensePrefix(DataBlock* dst, uint32_t
     dst->count.store(n_rows, cuda::memory_order_release);
 }
 
+// Issue #162 forward declarations. Definitions live with the d_config-backed
+// resolvers at the bottom of this file (they read d_config.term_in_hint /
+// term_out_hint); the status seams above call them. Host translation units
+// (io_interface.cu) see only these declarations — the store path there uses
+// the host's BumpTerminalMirror DMA instead.
+__device__ inline cuda::atomic<uint32_t, cuda::thread_scope_device>* SubstrateTerminalHintPtr(DataBlock* blk);
+__device__ inline void SubstrateTerminalHintStore(DataBlock* blk, BufferStatus status);
+__device__ inline bool SubstrateTerminalHintLoad(
+    DataBlock** pool, size_t pool_size, size_t i, BufferStatus& status);
+
 __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
 {
     blk->slot_epoch++;
@@ -108,6 +118,15 @@ __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
     blk->token_row_n = 0u;
     blk->token_col_n = 0u;
     blk->count.store(0u, cuda::memory_order_release);
+#ifdef __CUDA_ARCH__
+    // Issue #162/#164: mirror FIRST, authoritative LAST. A release store on the
+    // mirror (HBM, device scope) orders it before the authoritative release
+    // store below becomes host-visible, so a host DMA that races on the same
+    // slot can never be overwritten by a stale device mirror write. Host callers
+    // (MoveIn failure, MoveOut release) issue the mirror DMA at their call site
+    // instead — a __host__ pass has no d_config and must not touch HBM.
+    SubstrateTerminalHintStore(blk, B_CLEANED);
+#endif
     blk->status.store(B_CLEANED, cuda::memory_order_release);
 }
 
@@ -120,6 +139,10 @@ __device__ inline bool SubstrateTryClaimStatus(
     if (blk == nullptr) return false;
     if (blk->pool_id == POOL_TERMINAL) {
         if (blk->status.load(cuda::memory_order_acquire) != old_status) return false;
+        // Issue #162/#164: mirror FIRST, authoritative LAST so a concurrent host
+        // mirror DMA can never be overwritten by a stale device store when the
+        // authoritative word swings (the same rule as SubstrateReleaseToCleaned).
+        SubstrateTerminalHintStore(blk, new_status);
         blk->status.store(new_status, cuda::memory_order_release);
         return true;
     }
@@ -288,6 +311,80 @@ __host__ __device__ inline void SubstrateMoveRow(DataBlock* dst, uint32_t dpos,
 
 #ifdef __CUDACC__
 extern __constant__ DeviceConfig d_config;
+
+// ---- Issue #162: HBM terminal-status mirror (term_in_hint / term_out_hint) ----
+//
+// One device-scope HBM copy per terminal slot, polled by every device loop that
+// used to load the host-mapped authoritative word. The mirror is a HINT, not the
+// authority: correctness is decided by the authoritative claim, so a stale mirror
+// only defers an action one poll (self-healing) and a stale-positive fails the
+// authoritative claim cleanly. #164 hardens the STALE-NEGATIVE case — the one
+// self-healing does NOT cover (nothing repolls a stale mirror; see JobIssuer's
+// authoritative reconciliation) — by (a) ordering every device handoff mirror-first
+// so a host DMA is never overwritten, and (b) making the host mirror DMA sync +
+// fatal. No generation word: the coherence protocol already gives "read HBM only
+// when it changed" (§2). Poll loads use acquire, device mirror stores use release
+// (#164).
+//
+// The identity scans below (ptr/store) run ONLY at claim/release time, which is
+// rare; the indexed poll loops call SubstrateTerminalHintLoad, which reads
+// term_in_hint[i] / term_out_hint[i] directly and never scans.
+
+// Resolve a DataBlock* to its HBM mirror word by identity against the terminal
+// pool arrays. Returns nullptr for work-pool / recv blocks or an unwired mirror
+// (pre-#162 allocation), so every call site falls back to the authoritative
+// word — the mirror must never be a correctness prerequisite.
+__device__ inline cuda::atomic<uint32_t, cuda::thread_scope_device>* SubstrateTerminalHintPtr(DataBlock* blk)
+{
+    if (blk == nullptr || blk->pool_id != POOL_TERMINAL) return nullptr;
+    if (d_config.term_in_hint != nullptr) {
+        for (size_t i = 0; i < d_config.term_in_size; i++) {
+            if (d_config.term_in[i] == blk) return &d_config.term_in_hint[i];
+        }
+    }
+    if (d_config.term_out_hint != nullptr) {
+        for (size_t i = 0; i < d_config.term_out_size; i++) {
+            if (d_config.term_out[i] == blk) return &d_config.term_out_hint[i];
+        }
+    }
+    return nullptr;
+}
+
+// HBM mirror store — RELEASE (Issue #164). Matches the acquire on the poll loads
+// and #161's validated ShouldRun() semantics; a relaxed store had no
+// happens-before edge against a device/host reader, so "poll eventually sees the
+// new value" was not backed by the memory model. Write BEFORE the authoritative
+// status.store in every device handoff (mirror first, authoritative last) so the
+// release orders it ahead of the swinging authoritative word. __device__ seams
+// only — host writers use the agent's BumpTerminalMirror DMA instead.
+__device__ inline void SubstrateTerminalHintStore(DataBlock* blk, BufferStatus status)
+{
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* hint = SubstrateTerminalHintPtr(blk);
+    if (hint != nullptr) {
+        hint->store((uint32_t)status, cuda::memory_order_release);
+    }
+}
+
+// Poll-loop helper: ACQUIRE read of the hint for slot `i` of `pool` (#164 — the
+// relaxed poll had no synchronizes-with edge, so liveness was unproven). Returns
+// true only when `pool` is a terminal pool with a wired mirror; false leaves
+// the caller on the authoritative-word path (work pool / recv / unwired).
+__device__ inline bool SubstrateTerminalHintLoad(
+    DataBlock** pool, size_t pool_size, size_t i, BufferStatus& status)
+{
+    if (pool == d_config.term_in && d_config.term_in_hint != nullptr &&
+        i < d_config.term_in_size) {
+        status = (BufferStatus)d_config.term_in_hint[i].load(cuda::memory_order_acquire);
+        return true;
+    }
+    if (pool == d_config.term_out && d_config.term_out_hint != nullptr &&
+        i < d_config.term_out_size) {
+        status = (BufferStatus)d_config.term_out_hint[i].load(cuda::memory_order_acquire);
+        return true;
+    }
+    status = B_STALED;
+    return false;
+}
 
 __device__ inline DataBlock** SubstratePoolArray(uint32_t pool_id, size_t* n_out)
 {

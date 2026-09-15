@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <vector>
@@ -110,6 +111,42 @@ bool DeviceAgent::HasUnissuedInput() const
     return false;
 }
 
+void DeviceAgent::BumpTerminalMirror(bool term_in, uint32_t slot, BufferStatus status)
+{
+    // Issue #162/#164 host→device mirror DMA — the written-to-HBM hint that
+    // every device loop polls in place of the host-mapped authoritative word.
+    // Staging rows are disjoint per pool (MoveIn = row 0, MoveOut = row 1), so
+    // the two host threads never race on a staging slot.
+    //
+    // Fix 1 (#164): the copy is SYNCHRONIZED here, so when this returns the
+    // mirror has visibly landed. Callers MUST invoke this BEFORE their
+    // authoritative store (mirror first, authoritative last) — otherwise a
+    // stale device mirror store arriving after this DMA can overwrite it.
+    // Fix 2a (#164): a mirror DMA failure is FATAL. A stale mirror that
+    // self-healing never repairs (nothing repolls a not-READY word) is a
+    // permanent slot leak / issuer hang, so we abort loudly instead of leaking.
+    // A missing mirror wire is NOT a failure: configs that never allocate the
+    // mirror leave this path a legitimate no-op and fall back to authoritative.
+    if (slot >= (uint32_t)N_TERMINAL) return;
+    if (terminal_mirror_stream_ == nullptr || h_term_hint_stage_ == nullptr) return;
+    const uint32_t buf = term_in ? 0u : 1u;
+    uint32_t* stage = &h_term_hint_stage_[buf * (uint32_t)N_TERMINAL + slot];
+    *stage = (uint32_t)status;
+    void* dst = term_in ? (void*)(d_term_in_hint_ + slot)
+                        : (void*)(d_term_out_hint_ + slot);
+    cudaError_t st = cudaMemcpyAsync(dst, stage, sizeof(uint32_t),
+                                     cudaMemcpyHostToDevice,
+                                     terminal_mirror_stream_);
+    if (st == cudaSuccess) st = cudaStreamSynchronize(terminal_mirror_stream_);
+    if (st != cudaSuccess) {
+        std::fprintf(stderr,
+                     "[gpu%d] FATAL: mirror DMA %s slot %u -> status %d failed: %s\n",
+                     gpu_, term_in ? "in" : "out", slot, (int)status,
+                     cudaGetErrorString(st));
+        std::abort();
+    }
+}
+
 void DeviceAgent::DrainTokenQueue()
 {
     cudaSetDevice(gpu_);
@@ -180,10 +217,14 @@ void DeviceAgent::DrainTokenQueue()
         while (!feed_stop_ && !discarded) {
             if (check_drain()) { discarded = true; break; }
             bool found = false;
-            for (auto& ti : h_tib_) {
+            for (int i = 0; i < (int)N_TERMINAL; i++) {
+                DataBlock* ti = h_tib_[i];
                 BufferStatus expected = B_CLEANED;
                 if (ti->status.compare_exchange_strong(expected, B_FILLING,   // R7: CAS claim (was load+store)
                         cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+                    // #164: no B_FILLING mirror write — the device has no reader
+                    // for it; the only host term_in mirror that matters is the
+                    // B_READY publish below (mirror first, authoritative last).
                     // Host batches are tightly packed; DataBlock rows use the
                     // compile-time physical pitch. Preserve that distinction.
                     const size_t elem_bytes = DTypeBytes(req.dtype);
@@ -197,6 +238,9 @@ void DeviceAgent::DrainTokenQueue()
                                      "[gpu%d] active input copy failed for request %llu: %s\n",
                                      gpu_, (unsigned long long)req.request_id,
                                      cudaGetErrorString(matrix_copy));
+                        // #164: mirror B_CLEANED FIRST (sync'd in BumpTerminalMirror),
+                        // then release authoritative — mirror first, authoritative last.
+                        BumpTerminalMirror(true, (uint32_t)i, B_CLEANED);
                         SubstrateReleaseToCleaned(ti);
                         discarded = true;
                         found = true;
@@ -234,12 +278,18 @@ void DeviceAgent::DrainTokenQueue()
                                 "[gpu%d] token-id input copy failed for request %llu: %s\n",
                                 gpu_, (unsigned long long)req.request_id,
                                 cudaGetErrorString(token_copy));
+                            // #164: mirror B_CLEANED first, then authoritative.
+                            BumpTerminalMirror(true, (uint32_t)i, B_CLEANED);
                             SubstrateReleaseToCleaned(ti);
                             discarded = true;
                             found = true;
                             break;
                         }
                     }
+                    // #164: mirror B_READY FIRST (sync'd in BumpTerminalMirror),
+                    // then authoritative last — so a stale device mirror store can
+                    // never overwrite this publish once B_READY is host-visible.
+                    BumpTerminalMirror(true, (uint32_t)i, B_READY);
                     ti->status.store(B_READY, cuda::memory_order_release);
                     found = true;
                     break;
@@ -263,9 +313,13 @@ void DeviceAgent::DrainTokenQueue()
 void DeviceAgent::MonitorAndMoveDataToHost()
 {
     while ((*h_stopFlag_).load(cuda::memory_order_relaxed) == 0) {
-        for (auto& this_to : h_tob_) {
+        for (int i = 0; i < (int)N_TERMINAL; i++) {
+            DataBlock* this_to = h_tob_[i];
             if (this_to->status.load(cuda::memory_order_acquire) == B_READY) {
                 this_to->status.store(B_INUSE, cuda::memory_order_release);
+                // #164: no B_INUSE mirror write — the device has no reader for it;
+                // the only host term_out mirror that matters is the B_CLEANED
+                // release below (mirror first, authoritative last).
                 // Issue #29: read the terminal TokenId sidecar FIRST so the single Put
                 // publishes payload + witness atomically (no fetcher wake-up window).
                 std::vector<TokenId> ids;
@@ -325,6 +379,10 @@ void DeviceAgent::MonitorAndMoveDataToHost()
                                        this_to->token_col_cap, std::move(ids));
                     }
                 }
+                // #164: mirror B_CLEANED FIRST (sync'd in BumpTerminalMirror), then release
+                // authoritative — the device's term_out sink claim (TryClaimCleanBlock)
+                // polls this mirror for B_CLEANED, so a lost DMA would stall it forever.
+                BumpTerminalMirror(false, (uint32_t)i, B_CLEANED);
                 SubstrateReleaseToCleaned(this_to);
             }
         }

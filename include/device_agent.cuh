@@ -229,6 +229,9 @@ public:
     WorkerStatusBoard* GetDeviceWSB()       const { return d_wsb_; }
     cuda::atomic<uint32_t, cuda::thread_scope_system>* GetDeviceStopFlag() const { return d_stopFlag_; }
     cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceStopWord() const { return d_stop_word_; }
+    // Issue #162: HBM terminal-status mirrors, host-visible for wiring.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceTermInHint()  const { return d_term_in_hint_; }
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* GetDeviceTermOutHint() const { return d_term_out_hint_; }
     // Phase 5a Step 1 substrate accessors (replace TIB/TOB/IBuf).
     DataBlock**        GetDeviceTermIn()    const { return d_tib_; }
     DataBlock**        GetDeviceTermOut()   const { return d_tob_; }
@@ -270,6 +273,13 @@ private:
     bool MoveDataToHost(void* src, DType dtype, uint64_t request_id,
                         uint32_t rows, uint32_t cols, uint32_t row_stride,
                         std::vector<TokenId> token_ids = {});
+
+    // Issue #162 host→device mirror DMA. `term_in` selects term_in (MoveIn)
+    // vs term_out (MoveOut); `slot` is the terminal slot index. Writes the
+    // staged value then async-copies it to the HBM mirror on
+    // terminal_mirror_stream_. Host-only; the device keeps its own seams in
+    // data_substrate.cuh. Call AFTER the authoritative status.store.
+    void BumpTerminalMirror(bool term_in, uint32_t slot, BufferStatus status);
 
     // Token batch request for the internal producer-consumer queue.
     // Owns a copy of the data so the caller's buffer is free after FeedToken returns.
@@ -380,6 +390,17 @@ private:
     cuda::atomic<uint32_t, cuda::thread_scope_device>* d_stop_word_{nullptr};
     cudaStream_t stop_stream_{nullptr};
     uint32_t*    h_stop_one_{nullptr};
+
+    // Issue #162: HBM per-slot terminal-status mirrors + the host DMA channel
+    // that keeps them in sync with MoveIn/MoveOut transitions. Same shape as the
+    // #161 stop-word channel: HBM words, dedicated non-blocking stream (so a
+    // mirror DMA never queues behind the resident omni_entry), pinned staging.
+    // h_term_hint_stage_[pool][slot]: pool 0 feeds term_in (MoveIn), pool 1
+    // feeds term_out (MoveOut) — one writer per row, no inter-thread hazard.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* d_term_in_hint_{nullptr};
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* d_term_out_hint_{nullptr};
+    uint32_t*    h_term_hint_stage_{nullptr};   // [2][N_TERMINAL], pinned
+    cudaStream_t terminal_mirror_stream_{nullptr};
 
     // Coordination structures — device-only (cudaMalloc), cross-device via P2P
     CoordRequestQueue* d_hrq_{nullptr};

@@ -116,6 +116,19 @@ struct DeviceConfig {
     size_t             term_in_size;   // = N_TERMINAL
     size_t             term_out_size;  // = N_TERMINAL
 
+    // Issue #162: HBM device-scope mirrors of terminal status. One word per
+    // slot, mirroring the slot's authoritative BufferStatus. Device poll loops
+    // read these (free HBM loads, ~30 cycles vs ~2.7 us for a host-mapped
+    // system acquire); the host-mapped authoritative word is touched only at
+    // claim time. Written by device store (claim/release seams in
+    // data_substrate.cuh) or host DMA (MoveIn/MoveOut on the agent's
+    // terminal_mirror_stream_). The mirror is a HINT — correctness is decided
+    // by the authoritative claim — so a stale mirror only defers an action one
+    // poll. Null until the #162 allocation; every poll site falls back to the
+    // authoritative word when null.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* term_in_hint;
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* term_out_hint;
+
     // Work regime = HBM meta (internal intermediates + Reception). Globally P2P-enabled,
     // so a peer flips a work block's thread_scope_system status over NVLink like a local
     // writer — no separate P2P regime. Step-1 carves legacy scratch from here (was ibuf).
