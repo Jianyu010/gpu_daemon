@@ -632,8 +632,8 @@ inline DynamicInitStatus InitializeDynamicGraph(
         const DynamicGroupState& previous = candidate.groups[group_idx - 1u];
         const DynamicGroupState& current = candidate.groups[group_idx];
         for (uint32_t dst = 0u; dst < current.list_count; ++dst) {
-            StageJobRect dst_rect{};
-            if (!DecodeStageJob(current.shape, dst, 0u, &dst_rect))
+            uint32_t dst_beg = 0u, dst_end = 0u;
+            if (!StageListRows(current.shape, dst, &dst_beg, &dst_end))
                 return DynamicInitStatus::InvalidShape;
             uint32_t deps = 0u;
             for (uint32_t src = 0u; src < previous.list_count; ++src) {
@@ -641,11 +641,10 @@ inline DynamicInitStatus InitializeDynamicGraph(
                     ++deps;
                     continue;
                 }
-                StageJobRect src_rect{};
-                if (!DecodeStageJob(previous.shape, src, 0u, &src_rect))
+                uint32_t src_beg = 0u, src_end = 0u;
+                if (!StageListRows(previous.shape, src, &src_beg, &src_end))
                     return DynamicInitStatus::InvalidShape;
-                if (src_rect.row_beg < dst_rect.row_end &&
-                    dst_rect.row_beg < src_rect.row_end) ++deps;
+                if (src_beg < dst_end && dst_beg < src_end) ++deps;
             }
             candidate.lists[current.list_base + dst].deps.store(
                 deps, cuda::memory_order_relaxed);

@@ -163,15 +163,18 @@ __host__ __device__ inline bool RetireDynamicJob(
     // List completion transition: exactly one CTA per list gets here.
     if (previous + 1u == source.jobs_expected) {
         DynamicFrontierClearList(graph.frontier, job.list_idx);
-        if (next_idx < graph.n_groups) {
+        const DynamicGroupState& current = graph.groups[job.group_idx];
+        uint32_t src_beg = 0u, src_end = 0u;
+        if (next_idx < graph.n_groups &&
+            StageListRows(current.shape, job.list_idx - current.list_base,
+                          &src_beg, &src_end)) {
             DynamicGroupState& next = graph.groups[next_idx];
             for (uint32_t local = 0u; local < next.list_count; ++local) {
-                StageJobRect dst{};
-                if (!DecodeStageJob(next.shape, local, 0u, &dst)) continue;
+                uint32_t dst_beg = 0u, dst_end = 0u;
+                if (!StageListRows(next.shape, local, &dst_beg, &dst_end)) continue;
                 bool overlaps = next.stage.dep == StageDependency::FullBarrier;
                 if (!overlaps) {
-                    overlaps = job.rect.row_beg < dst.row_end &&
-                               dst.row_beg < job.rect.row_end;
+                    overlaps = src_beg < dst_end && dst_beg < src_end;
                 }
                 if (!overlaps) continue;
                 DynamicListState& successor = graph.lists[next.list_base + local];

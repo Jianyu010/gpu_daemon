@@ -98,6 +98,31 @@ __host__ __device__ constexpr uint32_t JobsInStageList(
         ? shape.total_jobs : shape.jobs_per_row_tile;
 }
 
+// The rows a completion list covers: its row tile, or every row when the
+// group collapses into one list (FullBarrier or Sequence). Dependency edges
+// between adjacent groups are list-to-list row overlaps, so they must use this
+// range — a collapsed list's first (or last-finished) job covers one row tile.
+__host__ __device__ constexpr bool StageListRows(
+    const RuntimeStageShape& shape, uint32_t list_in_group,
+    uint32_t* row_beg, uint32_t* row_end)
+{
+    if (row_beg == nullptr || row_end == nullptr || !shape.valid ||
+        list_in_group >= shape.lists_used) {
+        return false;
+    }
+    if (shape.lists_used == 1u) {
+        *row_beg = 0u;
+        *row_end = shape.rows;
+        return true;
+    }
+    const uint64_t beg64 = (uint64_t)list_in_group * shape.tile_rows;
+    if (beg64 >= shape.rows) return false;
+    *row_beg = (uint32_t)beg64;
+    *row_end = (uint32_t)(beg64 + shape.tile_rows < shape.rows
+        ? beg64 + shape.tile_rows : shape.rows);
+    return true;
+}
+
 __host__ __device__ constexpr bool DecodeStageJob(
     const RuntimeStageShape& shape, uint32_t list_in_group,
     uint32_t job_in_list, StageJobRect* out)

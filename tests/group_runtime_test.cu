@@ -31,6 +31,60 @@ SOP MakeSop()
     return sop;
 }
 
+// A one-list barrier group in the MIDDLE of a node (full attention's
+// QkvProj / QkNormRope): its list covers every row, so each row-striped
+// successor list depends on it, not only the rows of whichever job finished
+// last.
+SOP MakeMidBarrierSop()
+{
+    SOP sop = MakeSop();
+    sop.stage[1].dep = StageDependency::FullBarrier;
+    sop.stage[2].dep = StageDependency::RowStripe;
+    return sop;
+}
+
+void DrainNode(tapid::graph::DynamicGraphInstance& instance)
+{
+    uint32_t rotation = 0u;
+    uint32_t idle_polls = 0u;
+    uint32_t sop_complete = 0u;
+    tapid::graph::DynamicJob job{};
+    while (idle_polls < 256u) {
+        if (!tapid::graph::AcquireDynamicJob(instance, rotation++, &job)) {
+            ++idle_polls;
+            continue;
+        }
+        idle_polls = 0u;
+        if (tapid::graph::RetireDynamicJob(instance, job)) ++sop_complete;
+    }
+    assert(instance.jobs_finished_total.load(cuda::memory_order_acquire) ==
+           instance.jobs_expected_total.load(cuda::memory_order_acquire));
+    assert(sop_complete == 1u);
+}
+
+void TestMidBarrierUnlocksEveryRow(uint32_t rows)
+{
+    const Step step{qwen27b_sopdev::kMlpNodeKind, 0u, 0u, 0u, 0u,
+                    {0u, 0u}};
+    GroupNodeStorage program{};
+    assert(tapid::graph::BuildNodeGroups(
+               step, MakeMidBarrierSop(), rows, qwen27b::kHidden, &program,
+               4u) == tapid::graph::GraphBuildStatus::Ok);
+    tapid::graph::DynamicGraphInstance instance{};
+    assert(tapid::graph::InitializeDynamicGraph(
+               program, rows, qwen27b::kHidden, &instance) ==
+           tapid::graph::DynamicInitStatus::Ok);
+    const tapid::graph::DynamicGroupState& barrier = instance.groups[1];
+    const tapid::graph::DynamicGroupState& striped = instance.groups[2];
+    assert(barrier.list_count == 1u);
+    assert(striped.list_count == barrier.shape.row_tiles);
+    for (uint32_t list = 0u; list < striped.list_count; ++list) {
+        assert(instance.lists[striped.list_base + list].deps.load(
+                   cuda::memory_order_relaxed) == 1u);
+    }
+    DrainNode(instance);
+}
+
 }  // namespace
 
 int main()
@@ -79,6 +133,9 @@ int main()
                instance.groups[1].shape, 79u, 67u, &last));
     assert(last.row_beg == 10112u && last.row_end == 10240u);
     assert(last.col_beg == 17152u && last.col_end == 17408u);
+
+    TestMidBarrierUnlocksEveryRow(4u);
+    TestMidBarrierUnlocksEveryRow(1024u);
     std::puts("dynamic group runtime: PASS");
     return 0;
 }
