@@ -18,6 +18,7 @@
 
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
+#include "tapid/thin_gemm.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/fa_prefill_e2e.cuh"
 
@@ -90,6 +91,27 @@ __device__ void GemmTile(
     uint32_t K, uint32_t in_stride, uint32_t weight_stride, uint32_t out_stride,
     const ThreadLayout& t)
 {
+    // Thin rows (tapid/thin_gemm.cuh): each thread owns one section column and
+    // one row chunk (ThinGemmSlotFor); X and W are streamed directly.
+    // Bit-identical to the staged micro-tile path below.
+    const uint32_t tile_h = row_end - row_beg;
+    const uint32_t tile_w = out_col_end - out_col_beg;
+    if (X.dtype() == DType::F32 && tapid::ThinGemmEligible(tile_h, tile_w)) {
+        const tapid::ThinGemmSlot s = tapid::ThinGemmSlotFor(
+            t.linear_id, row_beg, row_end, out_col_beg, out_col_end);
+        if (!s.active) return;
+        tapid::ThinGemmColumnTagged(
+            X.raw_as<float>(), in_stride, s.row_beg, s.rows,
+            W.dtype() == DType::BF16 ? (const void*)W.raw_as<__nv_bfloat16>()
+                                     : (const void*)W.raw_as<float>(),
+            W.dtype(),
+            weight_stride, wt_col_off + (s.col - out_col_beg), K,
+            [&](uint32_t r, float a) {
+                Y[(uint64_t)(s.row_beg + r) * out_stride + s.col] = a;
+            });
+        return;
+    }
+
     for (uint32_t cb = out_col_beg; cb < out_col_end; cb += COL_DIM_PER_BLOCK) {
         const uint32_t ce = min(cb + (uint32_t)COL_DIM_PER_BLOCK, out_col_end);
         GemmMicroTile(X, W, Y, row_beg, row_end, cb, ce,

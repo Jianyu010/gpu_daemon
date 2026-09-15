@@ -18,6 +18,7 @@
 //
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
+#include "tapid/thin_gemm.cuh"
 #include "models/qwen27b_contract.cuh"
 
 namespace {
@@ -78,6 +79,23 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
     const uint32_t tile_col    = ctx.col_beg;
     const uint32_t tile_height = ctx.row_end - ctx.row_beg;
     const uint32_t tile_width  = ctx.col_end - ctx.col_beg;
+
+    // Thin rows (tapid/thin_gemm.cuh): each thread owns one output column and one
+    // row chunk (ThinGemmSlotFor), H and Wd streamed directly, no staging or
+    // barriers. Bit-identical to the staged micro-tile path below.
+    if (ctx.in_dtype == DType::F32 &&
+        tapid::ThinGemmEligible(tile_height, tile_width)) {
+        const tapid::ThinGemmSlot s = tapid::ThinGemmSlotFor(
+            t.linear_id, ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end);
+        if (!s.active) return true;
+        auto emit = [&](uint32_t r, float a) {
+            const uint64_t i = (uint64_t)(s.row_beg + r) * ctx.out_stride + s.col;
+            Y[i] = a + res[i];
+        };
+        return tapid::ThinGemmColumnTagged(
+            H.raw_as<float>(), ctx.in_stride, s.row_beg, s.rows,
+            ctx.wt_[0], Wd.dtype(), ctx.weight_stride, s.col, K, emit);
+    }
 
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
@@ -191,6 +209,12 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
 
 __device__ bool DownAccumBody(tapid::TileCtx& ctx)
 {
+    // A thin rectangle streams whole; only the staged path is bounded by the
+    // 128-column shared-memory micro-tile.
+    if (ctx.in_dtype == DType::F32 &&
+        tapid::ThinGemmEligible(ctx.row_end - ctx.row_beg, ctx.col_end - ctx.col_beg)) {
+        return DownAccumMicroBody(ctx);
+    }
     bool ok = true;
     for (uint32_t cb = ctx.col_beg; cb < ctx.col_end;
          cb += (uint32_t)COL_DIM_PER_BLOCK) {

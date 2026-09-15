@@ -3,8 +3,11 @@
 
 #include <cuda_bf16.h>   // __nv_bfloat16 storage + conversions (issue #71 step 5)
 
+#include <type_traits>
+
 #include "auxiliary.cuh"
 #include "buffer_types.cuh"
+#include "tapid/thin_gemm.cuh"
 #include "tapid/worker_op.cuh"
 
 // ---------------------------------------------------------------------------
@@ -273,6 +276,27 @@ __device__ void GateUpSwiGLUTileStridedT(
     uint32_t input_stride, uint32_t output_stride, uint32_t weight_stride,
     const ThreadLayout& t)
 {
+    // Thin rows (tapid/thin_gemm.cuh): every thread owns one output column and
+    // row chunk (ThinGemmSlotFor) and streams X and the gate/up weights
+    // directly -- no staging, no barriers. Bit-identical to the micro-tile path
+    // below. F32 activations only: that is the production instantiation, and it
+    // keeps the megakernel from growing a thin copy for every activation dtype.
+    if constexpr (std::is_same<TA, float>::value && std::is_same<TC, float>::value) {
+        if (tapid::ThinGemmEligible(row_end - row_beg, col_end - col_beg)) {
+            const tapid::ThinGemmSlot s = tapid::ThinGemmSlotFor(
+                t.linear_id, row_beg, row_end, col_beg, col_end);
+            if (s.active) {
+                tapid::ThinGemmColumn2(
+                    X, input_stride, s.row_beg, s.rows, Wg, Wu,
+                    weight_stride, s.col, K,
+                    [&](uint32_t r, float g, float u) {
+                        const float silu = g / (1.f + expf(-g));
+                        H[(uint64_t)(s.row_beg + r) * output_stride + s.col] = silu * u;
+                    });
+            }
+            return;
+        }
+    }
     for (uint32_t rb = row_beg; rb < row_end; rb += ROW_DIM_PER_BLOCK) {
         const uint32_t re = min(rb + (uint32_t)ROW_DIM_PER_BLOCK, row_end);
         for (uint32_t cb = col_beg; cb < col_end; cb += COL_DIM_PER_BLOCK) {
