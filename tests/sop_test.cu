@@ -419,6 +419,173 @@ __global__ void PinnedLeaseUnit(uint32_t* out) {
     }
 }
 
+// Gate B unit — a failed ENTRY issue attempt must restore the source's pre-issue
+// binding, over the REAL pool/ledger (d_config-configured, daemons NOT yet
+// launched). BindEntryReservedSet binds the source to the batch ScoreBoard; if a
+// later step of the same attempt fails (BindNodeWorkSlabs, fan-out claim, or the
+// post-stamp exit with 0 published jobs), ReleaseIssueClaims tears the ledger
+// down. A stale `bound_sb` left on the source then routes the retry's
+// ClaimPipelineSink to the reset, empty ledger — null sink, IssueFail, retry,
+// forever (the 2026-09-15 Qwen prefill livelock). A landed reception slot is
+// worse: the stale binding flips its next classification to mid-pipeline.
+__global__ void EntryReleaseUnit(uint32_t* out) {
+    for (int i = 0; i < 16; i++) out[i] = 0u;
+    ScoreBoard* sb = d_config.sb[0];
+    const size_t n_work = d_config.work_pool_size;
+    out[15] = (sb != nullptr && n_work >= 3u && d_config.term_in_size >= 1u) ? 1u : 0u;
+    if (out[15] == 0u) return;
+    for (size_t i = 0; i < n_work; i++) {
+        d_config.work_pool[i]->status.store(B_CLEANED, cuda::memory_order_release);
+    }
+    auto* free_ctr = d_config.work_pool_free;
+    const uint32_t free_before =
+        free_ctr != nullptr ? free_ctr->load(cuda::memory_order_acquire) : 0u;
+    const uint32_t peak = 2u;
+
+    PipelineFrontier fr{};
+    fr.program_path = true;
+    fr.budget_admitted = true;
+    fr.reserve_peak = peak;
+    fr.step.flags = 0u;   // non-terminal node: the sink comes from the work pool
+
+    // (E) terminal entry source. ClaimPipelineSink → BindEntryReservedSet as the
+    // JobIssuer runs them, then the attempt fails and releases.
+    {
+        DataBlock* src = d_config.term_in[0];
+        const BufferStatus src_status0 = src->status.load(cuda::memory_order_acquire);
+        src->status.store(B_INUSE, cuda::memory_order_release);   // issuer claimed it
+        src->bound_sb = nullptr;
+        src->retained_sink = 0u;
+        fr.block = src;
+        fr.ref = BlockRef{};
+        fr.entry_source = true;
+        if (free_ctr != nullptr) free_ctr->fetch_sub(peak, cuda::memory_order_acq_rel);
+
+        DataBlock* sink = nullptr;
+        const bool got = ClaimPipelineSink(fr, 1u, &sink, true);
+        const bool bound = got && BindEntryReservedSet(sb, src, sink, peak);
+        out[0] = (bound && src->bound_sb == sb) ? 1u : 0u;   // precondition
+
+        ReleaseIssueClaims(fr, sink, sb);
+        out[1] = (src->bound_sb == nullptr) ? 1u : 0u;
+        out[2] = (src->status.load(cuda::memory_order_acquire) == B_READY &&
+                  sb->reserved_set.n == 0u &&
+                  (free_ctr == nullptr ||
+                   free_ctr->load(cuda::memory_order_acquire) == free_before)) ? 1u : 0u;
+
+        // Retry: the next attempt re-claims the same source. Its sink must come
+        // from the work pool, not from the ledger the failed attempt released.
+        src->status.store(B_INUSE, cuda::memory_order_release);
+        DataBlock* sink2 = nullptr;
+        const bool got2 = ClaimPipelineSink(fr, 1u, &sink2, true);
+        out[3] = (got2 && sink2 != nullptr && sink2->pool_id == POOL_WORK) ? 1u : 0u;
+        if (sink2 != nullptr) SubstrateReleaseToCleaned(sink2);
+
+        src->bound_sb = nullptr;
+        SubstrateTerminalHintStore(src, src_status0);
+        src->status.store(src_status0, cuda::memory_order_release);
+        ScoreBoardResetter(sb);
+    }
+
+    // (R) landed reception slot: an unbound work-pool block from a peer. After
+    // the failed attempt it must still classify as an entry (bound_sb == nullptr)
+    // and must not be released (slot_epoch unchanged, still B_READY).
+    {
+        DataBlock* src = d_config.work_pool[n_work - 1u];
+        const uint32_t recv0 = src->recv_src_device;
+        src->recv_src_device = (d_config.self_device_id + 1u) % (uint32_t)MAX_DEVICES;
+        src->status.store(B_INUSE, cuda::memory_order_release);
+        src->bound_sb = nullptr;
+        src->retained_sink = 0u;
+        const uint32_t epoch0 = src->slot_epoch;
+        fr.block = src;
+        fr.entry_source = true;
+        if (free_ctr != nullptr) free_ctr->fetch_sub(peak, cuda::memory_order_acq_rel);
+
+        DataBlock* sink = nullptr;
+        const bool got = ClaimPipelineSink(fr, 1u, &sink, true);
+        const bool bound = got && sink != src && BindEntryReservedSet(sb, src, sink, peak);
+        out[4] = (bound && src->bound_sb == sb) ? 1u : 0u;   // precondition
+
+        ReleaseIssueClaims(fr, sink, sb);
+        const bool reclassifies_entry =
+            (src->pool_id == POOL_TERMINAL) || (src->bound_sb == nullptr);
+        out[5] = reclassifies_entry ? 1u : 0u;
+        out[6] = (src->status.load(cuda::memory_order_acquire) == B_READY &&
+                  src->slot_epoch == epoch0 &&
+                  (free_ctr == nullptr ||
+                   free_ctr->load(cuda::memory_order_acquire) == free_before)) ? 1u : 0u;
+
+        src->recv_src_device = recv0;
+        SubstrateReleaseToCleaned(src);
+        ScoreBoardResetter(sb);
+    }
+
+    // (M) guard — mid-pipeline source (issue #44): the bound ledger survives a
+    // failed attempt, only this attempt's sink goes back to Spare, and the
+    // source KEEPS its binding. The entry fix must not reach this branch.
+    {
+        DataBlock* src = d_config.work_pool[0];
+        src->status.store(B_INUSE, cuda::memory_order_release);
+        src->bound_sb = nullptr;
+        src->retained_sink = 0u;
+        DataBlock* sink = d_config.work_pool[1];
+        sink->status.store(B_FILLING, cuda::memory_order_release);
+        const bool bound = BindEntryReservedSet(sb, src, sink, peak);
+        const uint8_t n0 = sb->reserved_set.n;
+        fr.block = src;
+        fr.entry_source = false;   // classified on a source that is already bound
+        fr.budget_admitted = false;
+        out[7] = (bound && src->bound_sb == sb && n0 == 2u) ? 1u : 0u;   // precondition
+
+        ReleaseIssueClaims(fr, sink, sb);
+        out[8] = (src->bound_sb == sb && sb->reserved_set.n == n0 &&
+                  src->status.load(cuda::memory_order_acquire) == B_READY &&
+                  sink->status.load(cuda::memory_order_acquire) == B_INUSE) ? 1u : 0u;
+
+        out[9] = (free_ctr == nullptr ||
+                  free_ctr->load(cuda::memory_order_acquire) == free_before) ? 1u : 0u;
+        SubstrateReleaseToCleaned(src);
+        SubstrateReleaseToCleaned(sink);
+        ScoreBoardResetter(sb);   // resets the ledger too
+    }
+
+    // Cleanup: leave the pool and budget exactly as daemon launch expects them.
+    for (size_t i = 0; i < n_work; i++) {
+        d_config.work_pool[i]->bound_sb = nullptr;
+        d_config.work_pool[i]->status.store(B_CLEANED, cuda::memory_order_release);
+    }
+    if (free_ctr != nullptr) free_ctr->store(free_before, cuda::memory_order_release);
+}
+
+static void gate_b_entry_release_unit(int gpu0) {
+    cudaSetDevice(gpu0);
+    uint32_t* d_out = nullptr;
+    uint32_t h_out[16] = {};
+    cudaMalloc(&d_out, sizeof(h_out));
+    cudaMemset(d_out, 0xEE, sizeof(h_out));
+    EntryReleaseUnit<<<1, 1>>>(d_out);
+    cudaError_t e = cudaDeviceSynchronize();
+    cudaMemcpy(h_out, d_out, sizeof(h_out), cudaMemcpyDeviceToHost);
+    cudaFree(d_out);
+
+    if (e != cudaSuccess || h_out[15] != 1u) {
+        report("B11 entry release unit: pool/scoreboard preconditions", false);
+        return;
+    }
+    report("B11 entry release: terminal source bound by BindEntryReservedSet, "
+           "failed attempt clears bound_sb",
+           h_out[0] == 1u && h_out[1] == 1u && h_out[2] == 1u);
+    report("B12 entry retry: next ClaimPipelineSink gets a work-pool sink "
+           "(no stale-ledger IssueFail livelock)",
+           h_out[3] == 1u);
+    report("B13 landed reception slot: failed entry attempt leaves it unbound, "
+           "B_READY, unreleased",
+           h_out[4] == 1u && h_out[5] == 1u && h_out[6] == 1u);
+    report("B14 mid-pipeline guard (#44): failed attempt keeps source binding + ledger",
+           h_out[7] == 1u && h_out[8] == 1u && h_out[9] == 1u);
+}
+
 static void gate_b_pinned_unit(int gpu0) {
     cudaSetDevice(gpu0);
     uint32_t* d_out = nullptr;
@@ -844,6 +1011,7 @@ int main(int argc, char** argv) {
             gate_b_probe(gpu_ids[0]);
             gate_b_scratch_unit(gpu_ids[0]);   // before LaunchAll: pool/ledger quiescent
             gate_b_pinned_unit(gpu_ids[0]);    // before LaunchAll: pool/pinned-registry quiescent
+            gate_b_entry_release_unit(gpu_ids[0]);   // before LaunchAll: pool/ledger quiescent
             scheduler.LaunchAll();
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             gate_c(scheduler);

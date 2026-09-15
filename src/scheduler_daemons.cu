@@ -333,16 +333,6 @@ __device__ bool ReadProgramStep(uint32_t pc, Step& out)
     return false;
 }
 
-struct PipelineFrontier {
-    DataBlock* block;
-    BlockRef ref;
-    bool program_path;
-    bool entry_source;
-    bool budget_admitted;
-    uint32_t reserve_peak;
-    Step step;
-};
-
 __device__ BlockRef MakeBlockRef(DataBlock* blk)
 {
     BlockRef ref{};

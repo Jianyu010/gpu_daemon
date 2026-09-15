@@ -44,6 +44,28 @@ __device__ void ReleaseScratchToSpare(ScoreBoard* sb);
 // Slot of a ScoreBoard in d_config.sb[]; 0xFFFFFFFF when it is not one of them.
 __device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb);
 
+// One JobIssuer issue attempt's view of its source. `entry_source` is decided
+// once per attempt, from the source's PRE-issue state: a terminal block, or a
+// work-pool block with no bound ledger (land != run), admits as an entry.
+struct PipelineFrontier {
+    DataBlock* block;
+    BlockRef ref;
+    bool program_path;
+    bool entry_source;
+    bool budget_admitted;
+    uint32_t reserve_peak;
+    Step step;
+};
+// The issue-attempt claim/bind/release chain, exported for the Gate-B entry
+// release unit. ReleaseIssueClaims must leave the source exactly as the next
+// attempt's frontier classification expects to find it.
+__device__ bool ClaimPipelineSink(const PipelineFrontier& frontier, uint32_t pc_out,
+                                  DataBlock** sink_out, bool allow_graph);
+__device__ bool BindEntryReservedSet(ScoreBoard* sb, DataBlock* source, DataBlock* sink,
+                                     uint32_t reserve_peak);
+__device__ void ReleaseIssueClaims(const PipelineFrontier& frontier, DataBlock* sink,
+                                   ScoreBoard* sb);
+
 // Step 3 substrate pull-forward (2026-07-07) — PINNED held-source lease registry. The
 // substrate primitive (SubstrateClaimPinned/SubstrateReleasePinned) lives in
 // data_substrate.cuh; these are the per-pc "held across firings" open/close/find over
