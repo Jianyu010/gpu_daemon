@@ -42,7 +42,7 @@ check "worker claim spans MarkJobFinished and the graph retire" awk '
     in_fn && /active_workers\[worker_id\][[:space:]]*=[[:space:]]*1/ { raise = NR }
     in_fn && /WorkerDispatch\(/ { dispatch = NR }
     in_fn && /MarkJobFinished\(/ { mark = NR }
-    in_fn && /ShadowRetireJob\(/ { retire = NR }
+    in_fn && /RetireDynamicJob\(/ { retire = NR }
     # The FIRST clear at or after the legacy publication is the one that ends
     # the claim. Taking the last would miss a clear inserted between
     # MarkJobFinished and the retire — which is precisely the race.

@@ -26,7 +26,7 @@ SOP MakeFinalNormSop()
 
     s.stage[0].dtype_code = (uint8_t)DType::F32;
     s.stage[0].func = qwen27b::op::RmsNorm;
-    s.stage[0].directive = qwen27b::gdn_e2e::kFullRowDirective;
+    s.stage[0].shape = StageShape::RowReduce;
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params.gemm.tile_m = 0u;  // dynamic request rows
     s.stage[0].params.gemm.tile_n = qwen27b::kHidden;

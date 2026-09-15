@@ -12,8 +12,8 @@ search() {
 # S5b: workers acquire from the graph frontier.  Queue declarations and the
 # promoter remain until S5c, but PersistentCore must no longer read either
 # per-worker queue.
-search 'AcquireJob' src/workers.cu
-search 'DeriveJob' src/workers.cu
+search 'AcquireDynamicJob' src/workers.cu
+search 's_dynamic_job\.rect' src/workers.cu
 if search 'd_config\.(pq|jq)\[worker_id\]' src/workers.cu; then
     echo "PersistentCore must acquire from ScoreBoard frontiers, not worker queues" >&2
     exit 1

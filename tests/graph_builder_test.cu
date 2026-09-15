@@ -364,8 +364,16 @@ void TestProgramBuildUsesGlobalCsrOffsets()
     assert(graph.nodes[1].succ_off == 16u);
     assert(graph.lists[24].tmpl_id == 24u);
     assert(graph.succ_pool[16] >= 24u && graph.succ_pool[16] < 48u);
+    assert(graph.group_nodes.size() == 2u);
+    assert(graph.groups.size() == 6u);
+    assert(graph.group_nodes[0].group_off == 0u);
+    assert(graph.group_nodes[0].group_count == 3u);
+    assert(graph.group_nodes[1].group_off == 3u);
+    assert(graph.group_nodes[1].group_count == 3u);
     const GraphProgram view = graph.View();
     assert(view.n_nodes == 2u && view.n_lists == 48u && view.n_edges == 32u);
+    assert(view.n_group_nodes == 2u && view.n_groups == 6u);
+    assert(view.group_nodes != nullptr && view.groups != nullptr);
     assert(view.entry_pc == 0u);
 }
 

@@ -58,7 +58,7 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     // owns epsilon=1e-6. The named weights view carries the role in the final
     // union word without corrupting tile_k.
     s.stage[0].func = qwen27b::op::RmsNorm;
-    s.stage[0].shape = qwen27b_sopdev::kMlpFullRowDirective;
+    s.stage[0].shape = StageShape::RowReduce;
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params = KernelParams{GemmParams{
         rows, d_model, d_model,

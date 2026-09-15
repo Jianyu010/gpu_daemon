@@ -107,7 +107,7 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
 
     // Input RMSNorm. Every stage resolves its own layer-scoped DenseWeight roles.
     s.stage[0].func      = RmsNorm;
-    s.stage[0].shape = qwen27b::fa_e2e::kFullRowDirective;
+    s.stage[0].shape = StageShape::RowReduce;
     s.stage[0].dep       = StageDependency::RowStripe;
     s.stage[0].params    = GemmParamsFor(hidden, hidden, dims);
     s.stage[0].params.gemm.split_k =
@@ -126,14 +126,14 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     // FullBarrier for two reasons: (a) stage3 writes scratch[1], reusing the
     // buffer stage2 just read; (b) causal attention reads K/V from rows 0..i.
     s.stage[2].func      = QkNormRope;
-    s.stage[2].shape = qwen27b::fa_e2e::kFullRowDirective;
+    s.stage[2].shape = StageShape::RowReduce;
     s.stage[2].dep       = StageDependency::FullBarrier;
     s.stage[2].params    = GemmParamsFor(packed_qkv, packed_qkv, dims);
     s.stage[2].params.gemm.split_k = tapid::PackDenseWeightRoles(
         WeightRole::AttnQNorm, WeightRole::AttnKNorm);
 
     s.stage[3].func      = FullAttnPrefill;
-    s.stage[3].shape = qwen27b::fa_e2e::kFullHeadDirective;
+    s.stage[3].shape = StageShape::Uniform;
     // The scheduled 128-row completion group matches OutProj. The body keeps
     // its 16-row register footprint by processing eight chunks inside the CTA.
     s.stage[3].dep       = qwen27b::fa_e2e::kFullAttnOutputDependency;

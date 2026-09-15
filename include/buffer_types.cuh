@@ -6,6 +6,8 @@
 #include "config.cuh"
 #include "graph_instance.cuh"   // per-ScoreBoard graph instance (ScoreBoard embeds it)
 
+namespace tapid::graph { struct DynamicGraphInstance; }
+
 // ====================================================================
 // Element type vocabulary (issue #71). Declared FIRST: StageDirective, Job,
 // ExpertMapLocal and the substrate address helpers all take their element size
@@ -1078,6 +1080,7 @@ struct ScoreBoard {
     // live through S4: this is written in shadow from S1 and only becomes the
     // acquisition authority at S5, when the queues and stage_* are deleted.
     tapid::graph::GraphInstance graph{};
+    tapid::graph::DynamicGraphInstance* dynamic_graph{nullptr};
 };
 
 // dynamic regime for cross-device coordinations

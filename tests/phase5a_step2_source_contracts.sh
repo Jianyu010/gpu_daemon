@@ -43,15 +43,15 @@ if ! awk '
   /__device__ void PersistentCore\(uint32_t worker_id\)/ { in_fn = 1 }
   in_fn && /d_config\.sb\[sb_idx\]/ { board = NR }
   in_fn && /in_use\.load.*!= 1u/ { live = NR }
-  in_fn && /AcquireJob\(/ { acquire = NR }
-  in_fn && /DeriveJob\(/ { derive = NR }
+  in_fn && /AcquireDynamicJob\(/ { acquire = NR }
+  in_fn && /node_rt\[sb_idx\]\.proto/ { derive = NR }
   in_fn && /^}/ { if (in_fn) exit }
   END {
     if (!board || !live || !acquire || !derive) exit 1
     if (!(board < live && live < acquire && acquire < derive)) exit 2
   }
 ' src/workers.cu; then
-    echo "PersistentCore must scan live ScoreBoards, AcquireJob, then DeriveJob" >&2
+    echo "PersistentCore must scan live ScoreBoards, acquire a dynamic job, then clone its stage prototype" >&2
     exit 1
 fi
 

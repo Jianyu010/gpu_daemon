@@ -30,6 +30,9 @@ struct GraphProgram;
 struct GraphProgramHost;
 struct GraphNodeTemplate;
 struct ListTemplate;
+struct GroupNodeTemplate;
+struct ListGroupTemplate;
+struct DynamicGraphInstance;
 struct DeviceHealth;
 struct HealthTracker;
 struct NodeRuntime;
@@ -435,6 +438,8 @@ private:
     tapid::graph::GraphNodeTemplate*  d_graph_nodes_[2]{nullptr, nullptr};
     tapid::graph::ListTemplate*       d_graph_lists_[2]{nullptr, nullptr};
     uint16_t*                         d_graph_succ_[2]{nullptr, nullptr};
+    tapid::graph::GroupNodeTemplate*  d_graph_group_nodes_[2]{nullptr, nullptr};
+    tapid::graph::ListGroupTemplate*  d_graph_groups_[2]{nullptr, nullptr};
     uint32_t                          graph_live_slot_{1};   // next stage = ^1 = 0
     // Set by StageGraphProgram, consumed by CommitGraphProgram. graph_staged_
     // false means "nothing to publish"; the header is not touched. Kept as the
@@ -444,9 +449,12 @@ private:
     uint32_t                          graph_pending_n_nodes_{0};
     uint32_t                          graph_pending_n_lists_{0};
     uint32_t                          graph_pending_n_edges_{0};
+    uint32_t                          graph_pending_n_group_nodes_{0};
+    uint32_t                          graph_pending_n_groups_{0};
     uint32_t                          graph_pending_entry_pc_{0};
     bool                              graph_staged_{false};
     tapid::graph::NodeRuntime*        d_node_rt_{nullptr};
+    tapid::graph::DynamicGraphInstance* d_dynamic_graphs_{nullptr};
     tapid::graph::DeviceHealth*       d_health_{nullptr};
     tapid::graph::HealthTracker*      d_health_tracker_{nullptr};
     // Host-side feeder active-entry cache: stamped onto admitted terminal-input blocks. Set by

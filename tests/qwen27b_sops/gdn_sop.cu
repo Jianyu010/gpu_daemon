@@ -98,7 +98,7 @@ constexpr SOP MakeGdnSop(
     for (uint32_t i = 0u; i < 7u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     s.stage[0].func = RmsNorm;
-    s.stage[0].shape = qwen27b::gdn_e2e::kFullRowDirective;
+    s.stage[0].shape = StageShape::RowReduce;
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params = GemmParamsFor(hidden, hidden, dims);
     s.stage[0].params.gemm.split_k =
@@ -126,7 +126,7 @@ constexpr SOP MakeGdnSop(
         WeightRole::GdnALog, WeightRole::GdnDtBias);
 
     s.stage[4].func = GdnScan;
-    s.stage[4].shape = qwen27b::gdn_e2e::kSequenceScanDirective;
+    s.stage[4].shape = StageShape::Sequence;
     s.stage[4].dep = StageDependency::FullBarrier;
     s.stage[4].params = GemmParamsFor(prepared, 2u * value, dims);
 

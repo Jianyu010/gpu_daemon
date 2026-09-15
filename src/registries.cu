@@ -69,10 +69,30 @@ __host__ __device__ bool Standard2DDecode(const tapid::TileStrategyInput& input,
                                            input.previous_stage, &out);
 }
 
+__host__ __device__ bool RowReducePlan(const tapid::TileStrategyInput& input,
+                                       tapid::StageTilePlan& out)
+{
+    out = tapid::PlanRect2D(input.rows, input.cols,
+                            (uint32_t)ROW_DIM_PER_BLOCK, input.cols);
+    return out.job_count != 0u;
+}
+
+__host__ __device__ bool SequencePlan(const tapid::TileStrategyInput& input,
+                                      tapid::StageTilePlan& out)
+{
+    out = tapid::PlanRect2D(input.rows, input.cols, input.rows,
+                            (uint32_t)COL_DIM_PER_BLOCK);
+    return out.job_count != 0u;
+}
+
 }  // namespace
 
 REGISTER_TILE_STRATEGY(standard_2d, DirectiveType::Standard2D,
                        Standard2DPlan, Standard2DDecode);
+REGISTER_TILE_STRATEGY(row_reduce, StageShape::RowReduce,
+                       RowReducePlan, Standard2DDecode);
+REGISTER_TILE_STRATEGY(sequence, StageShape::Sequence,
+                       SequencePlan, Standard2DDecode);
 
 namespace tapid {
 

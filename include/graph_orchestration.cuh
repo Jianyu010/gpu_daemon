@@ -57,6 +57,10 @@ struct DynamicGraphInstance {
     uint32_t n_groups;
     uint32_t n_lists;
     uint32_t rows;
+    uint32_t pc;
+    int32_t epoch_id;
+    uint16_t flags;
+    uint16_t _pad;
     cuda::atomic<uint32_t, cuda::thread_scope_device> jobs_expected_total;
     cuda::atomic<uint32_t, cuda::thread_scope_device> jobs_finished_total;
 };
@@ -77,9 +81,13 @@ __host__ __device__ inline void DynamicFrontierClearList(
     const uint32_t bit = 1u << (list_idx & 31u);
     const uint32_t previous = frontier.ready[word].fetch_and(
         ~bit, cuda::memory_order_acq_rel);
-    if ((previous & ~bit) == 0u)
+    if ((previous & ~bit) == 0u) {
         frontier.summary[word >> 5u].fetch_and(
             ~(1u << (word & 31u)), cuda::memory_order_release);
+        if (frontier.ready[word].load(cuda::memory_order_acquire) != 0u)
+            frontier.summary[word >> 5u].fetch_or(
+                1u << (word & 31u), cuda::memory_order_release);
+    }
 }
 
 __host__ __device__ inline void DynamicFrontierPublish(
@@ -192,6 +200,30 @@ inline constexpr uint16_t kListTerminalFlag = 1u << 1u;
 // to how row groups are resolved against the runtime row count.
 inline constexpr uint16_t kListColsFromInput = 1u << 2u;
 
+// Immutable dynamic representation: one compact group per SOP stage. Runtime
+// D1 row lists are realized inside the ScoreBoard-owned DynamicGraphInstance.
+struct ListGroupTemplate {
+    uint32_t group_id;
+    uint32_t stage_idx;
+    uint16_t input_slot;
+    uint16_t output_slot;
+    uint16_t residual_slot;
+    uint16_t flags;
+    uint32_t output_cols;
+    StageDirective stage;
+};
+
+struct GroupNodeTemplate {
+    uint32_t group_off;
+    uint32_t group_count;
+    uint16_t n_slabs;
+    uint16_t n_fanout_slabs;
+    uint16_t layer_idx;
+    uint16_t node_kind;
+    uint16_t flags;
+    uint16_t _pad;
+};
+
 // Immutable, load-built description of one dependency list. Successors live in
 // GraphProgram::succ_pool as a compact CSR range [succ_off, succ_off+n_succ).
 struct ListTemplate {
@@ -239,6 +271,10 @@ struct GraphProgram {
     uint32_t n_lists;
     uint32_t n_edges;
     uint32_t entry_pc;
+    const GroupNodeTemplate* group_nodes;
+    const ListGroupTemplate* groups;
+    uint32_t n_group_nodes;
+    uint32_t n_groups;
 };
 
 struct WorkerCtx {
@@ -426,6 +462,14 @@ __device__ void InitBatch(
     ScoreBoard* sb, const GraphProgram* graph, uint32_t pc, uint32_t rows,
     uint32_t input_cols, int32_t epoch_id, DataBlock* const* slabs,
     uint32_t n_slabs, uint32_t tid, uint32_t stride, GraphBatchStats* stats);
+
+// Production dynamic initializer. The immutable graph contributes topology
+// and shape declarations; NodeRuntime contributes the issue-time resolved
+// extents. It is collective over the JobIssuer CTA.
+__device__ void InitDynamicBatch(
+    ScoreBoard* sb, const GraphProgram* graph, const NodeRuntime* rt,
+    uint32_t pc, int32_t epoch_id, uint32_t tid, uint32_t stride,
+    GraphBatchStats* stats);
 
 }  // namespace tapid::graph
 

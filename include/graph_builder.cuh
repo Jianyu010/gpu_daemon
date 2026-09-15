@@ -46,31 +46,6 @@ struct NodeGraphStorage {
     uint16_t succ_pool[qwen27b::kMaxEdgesPerNode];
 };
 
-// Parallel immutable representation used by the dynamic-tiling runtime. One
-// compact group describes an entire stage; D1 lists and jobs are realized per
-// batch and therefore do not appear here.
-struct ListGroupTemplate {
-    uint32_t group_id;
-    uint32_t stage_idx;
-    uint16_t input_slot;
-    uint16_t output_slot;
-    uint16_t residual_slot;
-    uint16_t flags;
-    uint32_t output_cols;
-    StageDirective stage;
-};
-
-struct GroupNodeTemplate {
-    uint32_t group_off;
-    uint32_t group_count;
-    uint16_t n_slabs;
-    uint16_t n_fanout_slabs;
-    uint16_t layer_idx;
-    uint16_t node_kind;
-    uint16_t flags;
-    uint16_t _pad;
-};
-
 struct GroupNodeStorage {
     GroupNodeTemplate node;
     ListGroupTemplate groups[model_config::kMaxStagesPerNode];
@@ -80,6 +55,8 @@ struct GraphProgramHost {
     std::vector<GraphNodeTemplate> nodes;
     std::vector<ListTemplate> lists;
     std::vector<uint16_t> succ_pool;
+    std::vector<GroupNodeTemplate> group_nodes;
+    std::vector<ListGroupTemplate> groups;
     uint32_t entry_pc{INVALID_PC};
 
     GraphProgram View() const
@@ -89,7 +66,10 @@ struct GraphProgramHost {
             lists.empty() ? nullptr : lists.data(),
             succ_pool.empty() ? nullptr : succ_pool.data(),
             (uint32_t)nodes.size(), (uint32_t)lists.size(),
-            (uint32_t)succ_pool.size(), entry_pc};
+            (uint32_t)succ_pool.size(), entry_pc,
+            group_nodes.empty() ? nullptr : group_nodes.data(),
+            groups.empty() ? nullptr : groups.data(),
+            (uint32_t)group_nodes.size(), (uint32_t)groups.size()};
     }
 };
 
@@ -603,7 +583,11 @@ inline DynamicInitStatus InitializeDynamicGraph(
 
     DynamicGraphInstance& candidate = *out;
     candidate.n_groups = program.node.group_count;
+    candidate.n_lists = 0u;
     candidate.rows = rows;
+    candidate.pc = 0u;
+    candidate.epoch_id = 0;
+    candidate.flags = 0u;
     DynamicFrontierClear(candidate.frontier);
     candidate.jobs_expected_total.store(0u, cuda::memory_order_relaxed);
     candidate.jobs_finished_total.store(0u, cuda::memory_order_relaxed);
@@ -682,6 +666,8 @@ inline constexpr size_t kDeviceGraphListCap =
     kDeviceGraphNodeCap * (size_t)qwen27b::kMaxListsPerNode;
 inline constexpr size_t kDeviceGraphEdgeCap =
     kDeviceGraphNodeCap * (size_t)qwen27b::kMaxEdgesPerNode;
+inline constexpr size_t kDeviceGraphGroupCap =
+    kDeviceGraphNodeCap * (size_t)model_config::kMaxStagesPerNode;
 
 inline bool GraphFitsDeviceEnvelope(const GraphProgramHost& host)
 {
@@ -689,6 +675,8 @@ inline bool GraphFitsDeviceEnvelope(const GraphProgramHost& host)
            host.nodes.size() <= kDeviceGraphNodeCap &&
            host.lists.size() <= kDeviceGraphListCap &&
            host.succ_pool.size() <= kDeviceGraphEdgeCap &&
+           host.group_nodes.size() == host.nodes.size() &&
+           host.groups.size() <= kDeviceGraphGroupCap &&
            host.entry_pc < host.nodes.size();
 }
 
@@ -705,6 +693,7 @@ inline GraphBuildStatus BuildGraphProgram(
     GraphProgramHost candidate;
     candidate.entry_pc = unroll.entry_pc;
     candidate.nodes.reserve(unroll.n_steps);
+    candidate.group_nodes.reserve(unroll.n_steps);
     uint32_t logical_cols = input_cols;
     // The width entering pc 0 belongs to the admitted block, not to the
     // program. A node that only passes it through therefore has no load-time
@@ -726,11 +715,26 @@ inline GraphBuildStatus BuildGraphProgram(
         if (AssignStaticSlabs(*sop, &node, n_devices) != SlabColorStatus::Ok)
             return GraphBuildStatus::InvalidSop;
 
+        GroupNodeStorage group_node{};
+        uint32_t group_out_cols = logical_cols;
+        const GraphBuildStatus group_status = BuildNodeGroups(
+            step, *sop, rows, logical_cols, &group_node, n_devices,
+            &group_out_cols);
+        if (group_status != GraphBuildStatus::Ok) return group_status;
+
         const uint32_t list_base = (uint32_t)candidate.lists.size();
         const uint32_t edge_base = (uint32_t)candidate.succ_pool.size();
         node.node.list_off = list_base;
         node.node.succ_off = edge_base;
         candidate.nodes.push_back(node.node);
+
+        group_node.node.group_off = (uint32_t)candidate.groups.size();
+        candidate.group_nodes.push_back(group_node.node);
+        for (uint32_t i = 0u; i < group_node.node.group_count; ++i) {
+            ListGroupTemplate group = group_node.groups[i];
+            group.group_id = (uint32_t)candidate.groups.size();
+            candidate.groups.push_back(group);
+        }
 
         for (uint32_t i = 0u; i < node.node.list_count; ++i) {
             ListTemplate list = node.lists[i];
@@ -747,6 +751,8 @@ inline GraphBuildStatus BuildGraphProgram(
         // different copy of the same walk: a SOP that pins its own row count
         // built fine inside BuildNodeGraph and was then rejected out here.
         logical_cols = node_out_cols;
+        if (group_out_cols != node_out_cols)
+            return GraphBuildStatus::InvalidStageExtent;
     }
 
     *out = std::move(candidate);

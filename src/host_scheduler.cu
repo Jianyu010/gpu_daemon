@@ -41,6 +41,7 @@ bool BuildPipelineGraph(
     Step step{};
     step.flags = STEP_FLAG_TERMINAL;
     tapid::graph::NodeGraphStorage node{};
+    tapid::graph::GroupNodeStorage group_node{};
     if (tapid::graph::BuildNodeGraph(
             step, sop, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
             &node, /*cols_static=*/false) !=
@@ -49,10 +50,19 @@ bool BuildPipelineGraph(
             tapid::graph::SlabColorStatus::Ok) {
         return false;
     }
+    if (tapid::graph::BuildNodeGroups(
+            step, sop, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
+            &group_node, n_devices) != tapid::graph::GraphBuildStatus::Ok) {
+        return false;
+    }
 
     tapid::graph::GraphProgramHost candidate;
     candidate.entry_pc = 0u;
     candidate.nodes.push_back(node.node);
+    candidate.group_nodes.push_back(group_node.node);
+    for (uint32_t i = 0u; i < group_node.node.group_count; ++i) {
+        candidate.groups.push_back(group_node.groups[i]);
+    }
     for (uint32_t i = 0u; i < node.node.list_count; ++i) {
         tapid::graph::ListTemplate list = node.lists[i];
         list.tmpl_id = (uint16_t)i;
