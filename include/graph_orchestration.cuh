@@ -277,6 +277,58 @@ struct GraphProgram {
     uint32_t n_groups;
 };
 
+// The slab colours of one node: stage `s` reads in_slot[s] (and res_slot[s])
+// and writes out_slot[s]; the last `n_fanout` colours are an unmasked
+// fan-out's extra sinks.
+struct NodeSlabSlots {
+    bool     valid;
+    uint32_t n_slabs;
+    uint32_t n_stages;
+    uint32_t n_fanout;
+    uint16_t in_slot[MAX_PIPELINE_STAGES];
+    uint16_t out_slot[MAX_PIPELINE_STAGES];
+    uint16_t res_slot[MAX_PIPELINE_STAGES];
+};
+
+// Read node `pc`'s colours from its group templates. The production graph
+// publishes no per-tile lists, so the groups are the only place they live.
+__host__ __device__ inline bool ReadNodeSlabSlots(
+    const GraphProgram* g, uint32_t pc, NodeSlabSlots& out)
+{
+    out.valid = false;
+    out.n_slabs = 0u;
+    out.n_stages = 0u;
+    out.n_fanout = 0u;
+    for (uint32_t i = 0u; i < MAX_PIPELINE_STAGES; i++) {
+        out.in_slot[i] = kInvalidSlabSlot;
+        out.out_slot[i] = kInvalidSlabSlot;
+        out.res_slot[i] = kInvalidSlabSlot;
+    }
+    if (g == nullptr || g->group_nodes == nullptr || g->groups == nullptr ||
+        pc >= g->n_group_nodes) {
+        return false;
+    }
+    const GroupNodeTemplate& node = g->group_nodes[pc];
+    if (node.group_count == 0u ||
+        (uint64_t)node.group_off + node.group_count > (uint64_t)g->n_groups) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < node.group_count; i++) {
+        const ListGroupTemplate& G = g->groups[node.group_off + i];
+        if (G.stage_idx >= MAX_PIPELINE_STAGES) return false;
+        if (G.stage_idx + 1u > out.n_stages) out.n_stages = G.stage_idx + 1u;
+        out.in_slot[G.stage_idx] = G.input_slot;
+        out.out_slot[G.stage_idx] = G.output_slot;
+        out.res_slot[G.stage_idx] = G.residual_slot;
+    }
+    out.n_slabs = node.n_slabs;
+    out.n_fanout = node.n_fanout_slabs;
+    if (out.n_slabs == 0u || out.n_slabs > (uint32_t)M_MAX) return false;
+    if (out.n_fanout >= out.n_slabs) return false;
+    out.valid = true;
+    return true;
+}
+
 struct WorkerCtx {
     DependencyList* current_list;
     // current_list points into one ScoreBoard's embedded lists[] arena.  A

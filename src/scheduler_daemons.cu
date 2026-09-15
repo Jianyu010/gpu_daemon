@@ -1298,45 +1298,12 @@ __device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb)
 // the real pool and ledger, which is the only way to tell a correct binding
 // from one that merely computes the right numbers.
 
-// Per-stage colours for one node, taken from the published templates. Every
-// list of a stage shares the stage's colours (a row group never changes which
-// buffer a stage reads or writes), so the first list of each stage carries them.
+// Per-stage colours for one node, taken from the published group templates.
+// The per-tile lists are no longer published, so reading them here failed for
+// every node and wedged the entry issue in a release-and-retry loop.
 __device__ bool ReadGraphNodeSlots(uint32_t pc, GraphNodeSlots& out)
 {
-    out.valid = false;
-    out.n_slabs = 0u;
-    out.n_stages = 0u;
-    out.n_fanout = 0u;
-    const tapid::graph::GraphProgram* g = d_config.graph;
-    if (g == nullptr || g->nodes == nullptr || g->lists == nullptr ||
-        pc >= g->n_nodes) {
-        return false;
-    }
-    const tapid::graph::GraphNodeTemplate& node = g->nodes[pc];
-    if (node.list_count == 0u ||
-        (uint64_t)node.list_off + node.list_count > (uint64_t)g->n_lists) {
-        return false;
-    }
-    for (uint32_t i = 0u; i < MAX_PIPELINE_STAGES; i++) {
-        out.in_slot[i] = tapid::graph::kInvalidSlabSlot;
-        out.out_slot[i] = tapid::graph::kInvalidSlabSlot;
-        out.res_slot[i] = tapid::graph::kInvalidSlabSlot;
-    }
-    for (uint32_t i = 0u; i < node.list_count; i++) {
-        const tapid::graph::ListTemplate& T = g->lists[node.list_off + i];
-        if (T.stage_idx >= MAX_PIPELINE_STAGES) return false;
-        if (T.stage_idx + 1u > out.n_stages) out.n_stages = T.stage_idx + 1u;
-        if (out.in_slot[T.stage_idx] != tapid::graph::kInvalidSlabSlot) continue;
-        out.in_slot[T.stage_idx] = T.input_slot;
-        out.out_slot[T.stage_idx] = T.output_slot;
-        out.res_slot[T.stage_idx] = T.residual_slot;
-    }
-    out.n_slabs = node.n_slabs;
-    out.n_fanout = node.n_fanout_slabs;
-    if (out.n_slabs == 0u || out.n_slabs > (uint32_t)M_MAX) return false;
-    if (out.n_fanout >= out.n_slabs) return false;
-    out.valid = true;
-    return true;
+    return tapid::graph::ReadNodeSlabSlots(d_config.graph, pc, out);
 }
 
 // Fill colour -> block. `source` is pinned to stage 0's input colour; `sink`,

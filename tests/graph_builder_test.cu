@@ -386,6 +386,30 @@ void TestProgramBuildUsesGlobalCsrOffsets()
     assert(dynamic.lists.empty() && dynamic.succ_pool.empty());
     assert(dynamic.group_nodes.size() == 2u && dynamic.groups.size() == 6u);
     assert(dynamic.group_nodes[1].group_off == 3u);
+
+    // The issuer binds work slabs from these colours. The production graph
+    // publishes no per-tile lists, so they must come from the groups — and
+    // match what the legacy lists carried for the same node.
+    const GraphProgram dynamic_view = dynamic.View();
+    for (uint32_t pc = 0u; pc < 2u; ++pc) {
+        tapid::graph::NodeSlabSlots slots{};
+        assert(tapid::graph::ReadNodeSlabSlots(&dynamic_view, pc, slots));
+        assert(slots.valid && slots.n_stages == 3u);
+        assert(slots.n_slabs == graph.nodes[pc].n_slabs);
+        assert(slots.n_fanout == graph.nodes[pc].n_fanout_slabs);
+        const uint32_t per_stage = graph.nodes[pc].list_count / 3u;
+        for (uint32_t stage = 0u; stage < 3u; ++stage) {
+            const ListTemplate& legacy =
+                graph.lists[graph.nodes[pc].list_off + stage * per_stage];
+            assert(legacy.stage_idx == stage);
+            assert(slots.in_slot[stage] == legacy.input_slot);
+            assert(slots.out_slot[stage] == legacy.output_slot);
+            assert(slots.res_slot[stage] == legacy.residual_slot);
+        }
+    }
+    tapid::graph::NodeSlabSlots missing{};
+    assert(!tapid::graph::ReadNodeSlabSlots(&dynamic_view, 2u, missing));
+    assert(!missing.valid);
 }
 
 void TestMlpStaticSlabPlan()
