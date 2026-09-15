@@ -159,31 +159,37 @@ __host__ __device__ inline bool RetireDynamicJob(
     DynamicListState& source = graph.lists[job.list_idx];
     const uint32_t previous = source.jobs_finished.fetch_add(
         1u, cuda::memory_order_release);
-    const uint32_t total = graph.jobs_finished_total.fetch_add(
-        1u, cuda::memory_order_release) + 1u;
-    if (previous + 1u != source.jobs_expected) return false;
-    DynamicFrontierClearList(graph.frontier, job.list_idx);
-
     const uint32_t next_idx = job.group_idx + 1u;
-    if (next_idx < graph.n_groups) {
-        DynamicGroupState& next = graph.groups[next_idx];
-        for (uint32_t local = 0u; local < next.list_count; ++local) {
-            StageJobRect dst{};
-            if (!DecodeStageJob(next.shape, local, 0u, &dst)) continue;
-            bool overlaps = next.stage.dep == StageDependency::FullBarrier;
-            if (!overlaps) {
-                overlaps = job.rect.row_beg < dst.row_end &&
-                           dst.row_beg < job.rect.row_end;
-            }
-            if (!overlaps) continue;
-            DynamicListState& successor = graph.lists[next.list_base + local];
-            if (successor.deps.fetch_sub(1u, cuda::memory_order_acq_rel) == 1u &&
-                successor.jobs_expected != 0u) {
-                DynamicFrontierPublish(graph.frontier,
-                                       next.list_base + local);
+    // List completion transition: exactly one CTA per list gets here.
+    if (previous + 1u == source.jobs_expected) {
+        DynamicFrontierClearList(graph.frontier, job.list_idx);
+        if (next_idx < graph.n_groups) {
+            DynamicGroupState& next = graph.groups[next_idx];
+            for (uint32_t local = 0u; local < next.list_count; ++local) {
+                StageJobRect dst{};
+                if (!DecodeStageJob(next.shape, local, 0u, &dst)) continue;
+                bool overlaps = next.stage.dep == StageDependency::FullBarrier;
+                if (!overlaps) {
+                    overlaps = job.rect.row_beg < dst.row_end &&
+                               dst.row_beg < job.rect.row_end;
+                }
+                if (!overlaps) continue;
+                DynamicListState& successor = graph.lists[next.list_base + local];
+                if (successor.deps.fetch_sub(1u, cuda::memory_order_acq_rel) == 1u &&
+                    successor.jobs_expected != 0u) {
+                    DynamicFrontierPublish(graph.frontier,
+                                           next.list_base + local);
+                }
             }
         }
     }
+    // SOP completion is a node-level verdict. The CTA that finishes a list is
+    // not necessarily the one whose job is the node's last: another job of the
+    // same list can reach the total counter after it. So always evaluate the
+    // verdict, and bump the total last, with release, so the CTA that observes
+    // the final value has also observed every list-completion write above.
+    const uint32_t total = graph.jobs_finished_total.fetch_add(
+        1u, cuda::memory_order_release) + 1u;
     return total == graph.jobs_expected_total.load(cuda::memory_order_acquire);
 }
 
