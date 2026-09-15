@@ -57,6 +57,11 @@ __device__ bool BindEntryReservedSet(ScoreBoard* sb, DataBlock* source, DataBloc
                                      uint32_t reserve_peak);
 __device__ void ReleaseIssueClaims(const PipelineFrontier& frontier, DataBlock* sink,
                                    ScoreBoard* sb);
+// Mode-T frontier poll, exported for the Gate-B publish-race unit: a terminal
+// slot whose mirror reads B_READY before its authoritative word does must still
+// be claimed once the authoritative publish lands.
+__device__ DataBlock* FetchHighestPcReady(DataBlock** pool_a, size_t n_a,
+                                          DataBlock** pool_b, size_t n_b);
 
 // Step 3 substrate pull-forward (2026-07-07) — PINNED held-source lease registry. The
 // substrate primitive (SubstrateClaimPinned/SubstrateReleasePinned) lives in

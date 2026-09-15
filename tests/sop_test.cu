@@ -586,6 +586,109 @@ static void gate_b_entry_release_unit(int gpu0) {
            h_out[7] == 1u && h_out[8] == 1u && h_out[9] == 1u);
 }
 
+// Gate B unit — terminal publish race (the 2026-09-15 first-request hang).
+// MoveIn publishes a term_in slot mirror-first: the HBM mirror reads B_READY
+// before the host-mapped authoritative word does. A JobIssuer poll that lands
+// in that window sees the mirror, fails the authoritative claim, and must still
+// claim the slot once the authoritative publish becomes visible. Thread 0 runs
+// the Mode-T poll; thread 1 publishes 20 ms later and, if the poll has not
+// returned 500 ms after that, raises the stop word so the unit cannot wedge.
+__global__ void PublishRaceUnit(
+    uint32_t* out, cuda::atomic<uint32_t, cuda::thread_scope_device>* returned_p,
+    DataBlock** result_p) {
+    constexpr uint64_t kMs = 1000000ull;
+    auto& returned = *returned_p;
+
+    if (threadIdx.x == 0u) {
+        for (int i = 0; i < 8; i++) out[i] = 0u;
+        out[7] = (d_config.term_in_size >= 1u && d_config.term_in_hint != nullptr &&
+                  d_config.stop_word != nullptr) ? 1u : 0u;
+        if (out[7] == 0u) {
+            returned.store(1u, cuda::memory_order_release);
+            return;
+        }
+        for (size_t i = 0; i < d_config.term_in_size; i++) {
+            DataBlock* blk = d_config.term_in[i];
+            SubstrateTerminalHintStore(blk, B_CLEANED);
+            blk->status.store(B_CLEANED, cuda::memory_order_release);
+        }
+        DataBlock* slot = d_config.term_in[0];
+        slot->pc = 0u;
+        slot->bound_sb = nullptr;
+        slot->retained_sink = 0u;
+        // The MoveIn window: mirror published, authoritative not yet.
+        slot->status.store(B_FILLING, cuda::memory_order_release);
+        SubstrateTerminalHintStore(slot, B_READY);
+        __threadfence_system();
+
+        *result_p = FetchHighestPcReady(d_config.term_in, d_config.term_in_size,
+                                        d_config.work_pool, d_config.work_pool_size);
+        returned.store(1u, cuda::memory_order_release);
+        return;
+    }
+    if (threadIdx.x != 1u) return;
+
+    __nanosleep(20ull * kMs);
+    if (returned.load(cuda::memory_order_acquire) != 0u) {
+        out[6] = 1u;   // the poll returned before the publish: not the race
+    }
+    DataBlock* slot = d_config.term_in[0];
+    slot->status.store(B_READY, cuda::memory_order_release);
+    __threadfence_system();
+
+    bool timed_out = true;
+    for (uint32_t waited = 0u; waited < 500u; waited++) {
+        if (returned.load(cuda::memory_order_acquire) != 0u) {
+            timed_out = false;
+            break;
+        }
+        __nanosleep(kMs);
+    }
+    if (timed_out) {
+        d_config.stop_word->store(1u, cuda::memory_order_release);
+        while (returned.load(cuda::memory_order_acquire) == 0u) __nanosleep(kMs);
+        d_config.stop_word->store(0u, cuda::memory_order_release);
+    }
+    const DataBlock* result = *result_p;   // ordered: read after `returned` was acquired
+    out[0] = (result == slot) ? 1u : 0u;
+    out[1] = (result == slot &&
+              slot->status.load(cuda::memory_order_acquire) == B_INUSE) ? 1u : 0u;
+    out[2] = timed_out ? 0u : 1u;
+
+    // Leave term_in exactly as launch expects it.
+    SubstrateTerminalHintStore(slot, B_CLEANED);
+    slot->status.store(B_CLEANED, cuda::memory_order_release);
+    slot->pc = INVALID_PC;
+}
+
+static void gate_b_publish_race_unit(int gpu0) {
+    cudaSetDevice(gpu0);
+    uint32_t* d_out = nullptr;
+    uint32_t h_out[8] = {};
+    cudaMalloc(&d_out, sizeof(h_out));
+    cudaMemset(d_out, 0, sizeof(h_out));
+    cuda::atomic<uint32_t, cuda::thread_scope_device>* d_returned = nullptr;
+    cudaMalloc(&d_returned, sizeof(*d_returned));
+    cudaMemset(d_returned, 0, sizeof(*d_returned));
+    DataBlock** d_result = nullptr;
+    cudaMalloc(&d_result, sizeof(DataBlock*));
+    cudaMemset(d_result, 0, sizeof(DataBlock*));
+    PublishRaceUnit<<<1, 2>>>(d_out, d_returned, d_result);
+    cudaError_t e = cudaDeviceSynchronize();
+    cudaMemcpy(h_out, d_out, sizeof(h_out), cudaMemcpyDeviceToHost);
+    cudaFree(d_result);
+    cudaFree(d_returned);
+    cudaFree(d_out);
+
+    if (e != cudaSuccess || h_out[7] != 1u || h_out[6] != 0u) {
+        report("B15 publish race unit: mirror/stop-word preconditions", false);
+        return;
+    }
+    report("B15 mirror-first publish race: a failed claim on a mirror-ahead slot is "
+           "retried and the slot claimed once authoritative lands (no issuer wedge)",
+           h_out[0] == 1u && h_out[1] == 1u && h_out[2] == 1u);
+}
+
 static void gate_b_pinned_unit(int gpu0) {
     cudaSetDevice(gpu0);
     uint32_t* d_out = nullptr;
@@ -1012,6 +1115,7 @@ int main(int argc, char** argv) {
             gate_b_scratch_unit(gpu_ids[0]);   // before LaunchAll: pool/ledger quiescent
             gate_b_pinned_unit(gpu_ids[0]);    // before LaunchAll: pool/pinned-registry quiescent
             gate_b_entry_release_unit(gpu_ids[0]);   // before LaunchAll: pool/ledger quiescent
+            gate_b_publish_race_unit(gpu_ids[0]);    // before LaunchAll: term_in quiescent
             scheduler.LaunchAll();
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             gate_c(scheduler);
