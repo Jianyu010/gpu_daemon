@@ -2525,11 +2525,11 @@ __device__ void JobIssuer()
                         n_pipeline_stages = has_pipeline_snapshot ? pipeline_snapshot.n_stages : 1u;
                         if (has_pipeline_snapshot) {
                             this_buffer_out->func_type = pipeline_snapshot.stages[0].func;
-                            this_buffer_out->directive_type = pipeline_snapshot.stages[0].directive;
+                            this_buffer_out->directive_type = pipeline_snapshot.stages[0].shape;
                         } else {
                             pipeline_snapshot.n_stages = 1u;
                             pipeline_snapshot.stages[0].func = this_buffer_out->func_type;
-                            pipeline_snapshot.stages[0].directive = this_buffer_out->directive_type;
+                            pipeline_snapshot.stages[0].shape = this_buffer_out->directive_type;
                             pipeline_snapshot.stages[0].dep = StageDependency::TileLocal;
                         }
                     }

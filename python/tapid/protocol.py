@@ -9,9 +9,8 @@ from __future__ import annotations
 import struct
 
 from .types import (
-    DirectiveType,
-    FuncType,
     StageShape,
+    FuncType,
     StageDependency,
     StageDirective,
 )
@@ -64,8 +63,8 @@ def pack_stage(s: StageDirective) -> bytes:
 
 
 def unpack_stage(b: bytes) -> StageDirective:
-    func, directive, dep, dtype, *params = STAGE.unpack(b)
-    return StageDirective(FuncType(func), StageShape(directive),
+    func, shape, dep, dtype, *params = STAGE.unpack(b)
+    return StageDirective(FuncType(func), StageShape(shape),
                           StageDependency(dep), tuple(params), dtype)
 
 

@@ -162,7 +162,7 @@ static const size_t MAX_BLOCK_CLASS       = 64;
 // changes JobQueue slot layout → full rebuild.
 static const size_t MAX_JOB_INPUTS  = 2;
 static const size_t MAX_JOB_WEIGHTS = 3;
-// DirectiveType is uint8_t; tiling strategies cover that entire compiled
+// StageShape is uint8_t; tiling strategies cover that entire compiled
 // vocabulary. Availability is runtime-initialized from linked registrations.
 static const size_t MAX_TILE_STRATEGY = 256;
 // Scoreboard storage caps are independent ABI capacities. Active completion

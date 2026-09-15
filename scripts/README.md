@@ -519,7 +519,7 @@ main()
           reads the frontier Step, SopFor(step.node_kind) → SOP descriptor
           claims n_pingpong scratch blocks against N_WORK_SLABS
           per stage: the registered tile strategy plans/decodes tiles
-                     (Standard2D, or a REGISTER_TILE_STRATEGY directive)
+                     (Uniform, or a REGISTER_TILE_STRATEGY directive)
                      extents from KernelDimRule / stage params
                      weight pointer stamped when weight_src == RoutedExpert
           enqueues ready tiles to JobQueue, not-yet-ready tiles to the WaitList
@@ -622,7 +622,7 @@ python -m tapid.bench --gpus 0 [case...]
 | `WorkerBodyFor()` / Tier-2 fallback table | ✅ | ✅ | ✅ |
 | `TileCtx` construction | hand-built literal | `BuildTileCtx` in the worker | `BuildTileCtx` in the worker |
 | `SopFor(node_kind)` | ❌ | ✅ | ✅ |
-| Tile strategy (`Standard2D` / `REGISTER_TILE_STRATEGY`) | ❌ | ✅ | ✅ |
+| Tile strategy (`Uniform` / `REGISTER_TILE_STRATEGY`) | ❌ | ✅ | ✅ |
 | `KernelDimRule` per-stage extents | ❌ | ✅ | ✅ |
 | Scratch claim/release vs `N_WORK_SLABS` | ❌ | ✅ | ✅ |
 | `StageDependency` edges, `WaitList` → `PromotionQueue` | ❌ | ✅ | ✅ |
@@ -808,8 +808,8 @@ the GDN SOP is exactly this shape.
 4. Each body now has two independent gates: `kdev` proves its math, `sdev`/`pdev`
    prove the stage plan around it.
 
-A non-`Standard2D` tiling needs `REGISTER_TILE_STRATEGY(tag, directive_id, plan,
-decode)` and a `DirectiveType` id (GDN uses `202` and `203`); the strategy is
+A non-`Uniform` tiling needs `REGISTER_TILE_STRATEGY(tag, directive_id, plan,
+decode)` and a `StageShape` id (GDN uses `202` and `203`); the strategy is
 registered independently and `JobIssuer` is never edited.
 
 ### 9.4 A C++ `sdev` oracle

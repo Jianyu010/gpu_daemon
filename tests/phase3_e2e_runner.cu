@@ -36,7 +36,7 @@ void PrintUsage(const char* argv0) {
 StageDirective MatrixSumStage(StageDependency dep = StageDependency::TileLocal) {
     StageDirective stage{};
     stage.func = FuncType::MatrixSum;
-    stage.directive = DirectiveType::Standard2D;
+    stage.shape = StageShape::Uniform;
     stage.dep = dep;
     stage.params.gemm = {0u, 0u, 0u, 1u};
     return stage;
@@ -305,7 +305,7 @@ bool RunUpdateTwoStage(HostScheduler& scheduler) {
 StageDirective ElemMulStage() {
     StageDirective stage{};
     stage.func = FuncType::ElemMul;
-    stage.directive = DirectiveType::Standard2D;
+    stage.shape = StageShape::Uniform;
     stage.dep = StageDependency::TileLocal;
     stage.params.gemm = {0u, 0u, 0u, 1u};
     return stage;

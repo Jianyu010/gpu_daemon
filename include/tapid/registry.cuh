@@ -74,7 +74,7 @@ const SOP* HostSopFor(uint16_t node_kind);
 
 // Host mirror used by the load-time graph builder. A duplicate or out-of-range
 // registration is unavailable here and is reported precisely by InitRegistries.
-const TileStrategy* HostTileStrategyFor(DirectiveType directive);
+const TileStrategy* HostTileStrategyFor(StageShape directive);
 
 // Host mirror of registered WorkerOP arity/dimension descriptors. Graph
 // construction uses n_inputs to retain residual sources through their final

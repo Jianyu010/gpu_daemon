@@ -79,12 +79,7 @@ enum class StageShape : uint8_t {
     Uniform = 0,
     RowReduce = 1,
     Sequence = 2,
-    // Transitional source aliases. The byte is now a shape; old strategy
-    // names remain spellable until the legacy graph is deleted.
-    Standard2D = Uniform,
-    SplitK = RowReduce,
 };
-using DirectiveType = StageShape;
 
 enum class StageDependency : uint8_t {
     TileLocal,
@@ -165,10 +160,7 @@ static_assert(offsetof(GemmParams, split_k) == offsetof(NormParams, reserved1) &
 
 struct StageDirective {
     FuncType func;
-    union {
-        StageShape shape;
-        DirectiveType directive;
-    };
+    StageShape shape;
     StageDependency dep;
     // Activation dtype for this stage, as a DType code (issue #71). Rides the byte that was
     // `reserved0`, so sizeof(StageDirective) stays 20, the SOP/D8 size asserts hold, and the
@@ -262,7 +254,7 @@ enum class SchedMode : uint8_t { T = 0, L = 1, P = 2 };   // T=throughput(defaul
 // Phase 5a · Step 3 — SOP descriptor (DESIGN_step3_sop.md §2).
 //
 // The SOP is the DATA half (D3.1): a POD descriptor the SopFor registry
-// stores. Each stage's DirectiveType selects separately registered compiled
+// stores. Each stage's StageShape selects separately registered compiled
 // plan/decode code; fetch/fanout remain movement topology only.
 // ====================================================================
 
@@ -800,7 +792,7 @@ struct DataBlock {
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};
-    DirectiveType directive_type{DirectiveType::Standard2D};
+    StageShape directive_type{StageShape::Uniform};
     uint64_t request_id{0};
 
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};

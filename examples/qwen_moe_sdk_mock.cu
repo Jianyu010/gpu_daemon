@@ -123,7 +123,7 @@ constexpr SOP QWEN_ATTN_SOP{
     .out_pc = OutputPcPolicy::DefaultNext,
     .has_combine = 0,
     .stage = {
-        StageDirective{(FuncType)OpId::QwenAttention, DirectiveType::Standard2D,
+        StageDirective{(FuncType)OpId::QwenAttention, StageShape::Uniform,
                        StageDependency::FullBarrier, 0, KernelParams{}},
     },
 };
@@ -139,7 +139,7 @@ constexpr SOP QWEN_ROUTE_DISPATCH_SOP{
     .out_pc = OutputPcPolicy::DefaultNext,
     .has_combine = 0,
     .stage = {
-        StageDirective{(FuncType)OpId::QwenRouter, DirectiveType::Standard2D,
+        StageDirective{(FuncType)OpId::QwenRouter, StageShape::Uniform,
                        StageDependency::FullBarrier, 0, KernelParams{}},
     },
 };
@@ -155,7 +155,7 @@ constexpr SOP QWEN_GATHER_GROUP_SOP{
     .out_pc = OutputPcPolicy::DefaultNext,
     .has_combine = 0,
     .stage = {
-        StageDirective{(FuncType)OpId::GatherByKeyWindow, DirectiveType::Standard2D,
+        StageDirective{(FuncType)OpId::GatherByKeyWindow, StageShape::Uniform,
                        StageDependency::FullBarrier, 0, KernelParams{}},
     },
 };
@@ -171,9 +171,9 @@ constexpr SOP QWEN_EXPERT_FFN_SOP{
     .out_pc = OutputPcPolicy::DefaultNext,
     .has_combine = 0,
     .stage = {
-        StageDirective{(FuncType)OpId::GateUpSwiGLU, DirectiveType::Standard2D,
+        StageDirective{(FuncType)OpId::GateUpSwiGLU, StageShape::Uniform,
                        StageDependency::RowStripe, 0, KernelParams{}},
-        StageDirective{(FuncType)OpId::Down, DirectiveType::Standard2D,
+        StageDirective{(FuncType)OpId::Down, StageShape::Uniform,
                        StageDependency::TileLocal, 0, KernelParams{}},
     },
 };
@@ -191,7 +191,7 @@ constexpr SOP QWEN_COMBINE_SOP{
     .combine_rule = CombineRule{CombineKeyRule::SeqKey, CombineOp::Sum,
                                 EmitRule::EmitForwardBlock, 0, 0, 0},
     .stage = {
-        StageDirective{(FuncType)OpId::CombineTopK, DirectiveType::Standard2D,
+        StageDirective{(FuncType)OpId::CombineTopK, StageShape::Uniform,
                        StageDependency::FullBarrier, 0, KernelParams{}},
     },
 };

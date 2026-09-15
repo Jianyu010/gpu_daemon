@@ -52,7 +52,7 @@ SOP MakeSdkDropinSop()
     s.combine_rule = CombineRule{CombineKeyRule::SeqKey, CombineOp::Sum,
                                   EmitRule::EmitForwardBlock, 0, 0, 0};
     s.stage[0].func = FuncType::MatrixSum;
-    s.stage[0].directive = (DirectiveType)SDK_WIDE_TILE_STRATEGY;
+    s.stage[0].shape = (StageShape)SDK_WIDE_TILE_STRATEGY;
     s.stage[0].dep = StageDependency::FullBarrier;
     return s;
 }

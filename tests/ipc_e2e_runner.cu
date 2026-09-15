@@ -34,7 +34,7 @@ constexpr const char* kSocketPath = "/tmp/tapid_ipc_e2e.sock";
 //  - data-submitting cases (submit-fetch, concurrent) run BEFORE any pipeline/
 //    directive mutation, so they exercise the known-good default pipeline and
 //    can't be tripped by unsupported ops (Softmax tile-independence = Gap D,
-//    SplitK = reserved).
+//    RowReduce = reserved).
 //  - "shutdown" must run last (it flips the server's shutdown flag).
 constexpr const char* kAllCases[] = {
     "ping", "submit-fetch", "concurrent", "update-config", "update-directive",
@@ -205,18 +205,18 @@ bool CaseUpdateConfig(int fd) {
 }
 
 bool CaseUpdateDirective(int fd) {
-    // Patch stage 0 to a Gemm/SplitK directive with explicit tile params.
+    // Patch stage 0 to a Gemm/RowReduce directive with explicit tile params.
     UpdateDirectivePayload ud{};
     ud.stage_idx = 0;
     ud.directive.func = FuncType::Gemm;
-    ud.directive.directive = DirectiveType::SplitK;
+    ud.directive.shape = StageShape::RowReduce;
     ud.directive.dep = StageDependency::TileLocal;
     ud.directive.params.gemm = {128u, 64u, 32u, 1u};
     if (!SendReq(fd, IpcRequestType::UpdateDirective, &ud, sizeof(ud))) return false;
     uint8_t status; std::vector<uint8_t> payload;
     if (!RecvResp(fd, status, payload)) return false;
     bool ok = status == static_cast<uint8_t>(IpcStatus::Ok);
-    std::printf("[ipc update-directive] stage0 Gemm/SplitK status=%u (%s) %s\n", status,
+    std::printf("[ipc update-directive] stage0 Gemm/RowReduce status=%u (%s) %s\n", status,
                 payload.empty() ? "" : reinterpret_cast<const char*>(payload.data()),
                 ok ? "PASS" : "FAIL");
     return ok;
@@ -240,7 +240,7 @@ bool CaseSetPipeline(int fd, HostScheduler& sched) {
     };
     for (int i = 0; i < 3; i++) {
         sp.stages[i].func = funcs[i];
-        sp.stages[i].directive = DirectiveType::Standard2D;
+        sp.stages[i].shape = StageShape::Uniform;
         sp.stages[i].dep = deps[i];
     }
     if (!SendReq(fd, IpcRequestType::SetPipeline, &sp, sizeof(sp))) return false;

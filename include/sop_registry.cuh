@@ -87,7 +87,7 @@ struct TileStrategyLookup {
     bool available;
 };
 
-__device__ inline TileStrategyLookup TileStrategyFor(DirectiveType directive)
+__device__ inline TileStrategyLookup TileStrategyFor(StageShape directive)
 {
     const uint16_t id = (uint16_t)directive;
     if (id >= (uint16_t)MAX_TILE_STRATEGY ||

@@ -177,7 +177,7 @@ accepts this constraint and provides clean registration macros:
 
 ```cpp
 REGISTER_WORKER(FuncType::MyKernel, my_kernel_function);   // adds case to WorkerDispatch
-REGISTER_CONTROL(DirectiveType::MySplit, my_tile_splitter); // adds case to ControlDispatch
+REGISTER_CONTROL(StageShape::MySplit, my_tile_splitter); // adds case to ControlDispatch
 ```
 
 What does *not* require recompilation:
@@ -444,7 +444,7 @@ rt = DaemonClient()
 rt.set_pipeline("attn_stage", [FuncType.Gemm, FuncType.LayerNorm, FuncType.Softmax])
 
 # Tune tiling parameters without recompiling
-rt.update_directive("attn_stage", {"tiling": TilingStrategy.SplitK, "tile_mb": 128})
+rt.update_directive("attn_stage", {"tiling": TilingStrategy.RowReduce, "tile_mb": 128})
 
 # Tune runtime parameters: thresholds, polling delays, retry limits
 rt.update_config("hotspot_sb_threshold", 2)

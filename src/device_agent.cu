@@ -928,10 +928,10 @@ bool DeviceAgent::DeviceMemAlloc()
     h_pipeline_->version.store(0u, cuda::memory_order_relaxed);
     h_pipeline_->n_stages = 1;
     h_pipeline_->stages[0].func = FuncType::MatrixSum;
-    h_pipeline_->stages[0].directive = DirectiveType::Standard2D;
+    h_pipeline_->stages[0].shape = StageShape::Uniform;
     h_pipeline_->stages[0].dep = StageDependency::TileLocal;
     // Zero logical extents mean "preserve the admitted active rectangle" for
-    // the Identity MatrixSum descriptor. Tiling comes from Standard2D; it is
+    // the Identity MatrixSum descriptor. Tiling comes from Uniform; it is
     // not encoded in these model-shape parameters.
     h_pipeline_->stages[0].params.gemm = {0u, 0u, 0u, 1u};
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_pipeline_, (void*)h_pipeline_, 0));

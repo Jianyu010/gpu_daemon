@@ -194,7 +194,7 @@ inline GraphBuildStatus BuildNodeGraph(
         if (extent_status != GraphBuildStatus::Ok) return extent_status;
         stage_cols_from_input[stage_idx] = !cols_static;
         logical_cols = extent.cols;
-        const TileStrategy* strategy = HostTileStrategyFor(stage.directive);
+        const TileStrategy* strategy = HostTileStrategyFor(stage.shape);
         if (strategy == nullptr || strategy->plan == nullptr ||
             strategy->decode == nullptr) {
             return GraphBuildStatus::MissingTileStrategy;

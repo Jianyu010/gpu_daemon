@@ -29,7 +29,7 @@ SOP MakeSingleStageMatSum()
     s.out_pc     = OutputPcPolicy::DefaultNext;
     s.has_combine = 0u;
     s.stage[0].func      = FuncType::MatrixSum;
-    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::TileLocal;
     return s;
 }

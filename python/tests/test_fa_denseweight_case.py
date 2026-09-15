@@ -84,7 +84,7 @@ def test_fa_fixture_registry_ids_do_not_collide_with_gdn_or_mlp():
     # 42/directive 204. PR105 originally reused 42/204, which only fails once
     # all three translation units are linked and InitRegistries uploads them.
     assert "kNodeKind = (BlockClass)43" in contract
-    assert "kFullRowDirective = (DirectiveType)205" in contract
+    assert "kFullRowDirective = (StageShape)205" in contract
 
 
 def test_fa_workerops_no_longer_slice_one_packed_expert_weight():

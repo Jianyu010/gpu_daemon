@@ -44,8 +44,8 @@ using tapid::graph::BuildNodeGroups;
 using tapid::graph::GroupNodeStorage;
 using tapid::graph::ListGroupTemplate;
 
-constexpr DirectiveType kOverlapDirective = (DirectiveType)250;
-constexpr DirectiveType kSparseDirective = (DirectiveType)251;
+constexpr StageShape kOverlapDirective = (StageShape)250;
+constexpr StageShape kSparseDirective = (StageShape)251;
 constexpr uint32_t kLegacyRows = 1024u;
 constexpr uint32_t kLegacyRowGroups = 8u;
 
@@ -207,12 +207,12 @@ void TestHostTileStrategyMirror()
 {
     StageDirective standard_stage{};
     standard_stage.func = FuncType::Gemm;
-    standard_stage.directive = DirectiveType::Standard2D;
+    standard_stage.shape = StageShape::Uniform;
     const tapid::TileStrategyInput standard_input{
         nullptr, &standard_stage, 257u, 5120u, nullptr, nullptr};
     tapid::StageTilePlan standard_plan{};
     const tapid::TileStrategy* standard =
-        tapid::HostTileStrategyFor(DirectiveType::Standard2D);
+        tapid::HostTileStrategyFor(StageShape::Uniform);
     assert(standard != nullptr);
     assert(standard->plan(standard_input, standard_plan));
     const tapid::StageTilePlan standard_expected = tapid::PlanRect2D(
@@ -224,7 +224,7 @@ void TestHostTileStrategyMirror()
 
     StageDirective mlp_stage{};
     mlp_stage.func = qwen27b::op::RmsNorm;
-    mlp_stage.directive = qwen27b_sopdev::kMlpFullRowDirective;
+    mlp_stage.shape = qwen27b_sopdev::kMlpFullRowDirective;
     const tapid::TileStrategyInput mlp_input{
         nullptr, &mlp_stage, 257u, qwen27b::kHidden, nullptr, nullptr};
     tapid::StageTilePlan mlp_plan{};
@@ -246,7 +246,7 @@ SOP MakeBarrierSop(uint16_t n_stages)
     sop.n_stages = n_stages;
     for (uint32_t i = 0; i < n_stages && i < MAX_PIPELINE_STAGES; ++i) {
         sop.stage[i].func = FuncType::GateUpSwiGLU;
-        sop.stage[i].directive = DirectiveType::Standard2D;
+        sop.stage[i].shape = StageShape::Uniform;
         sop.stage[i].dep = StageDependency::FullBarrier;
         sop.stage[i].params.gemm.tile_m = 0u;
         sop.stage[i].params.gemm.tile_n = 512u;
@@ -322,9 +322,9 @@ void TestLocalDependenciesAndInvalidTopologies()
         }
     }
 
-    for (DirectiveType directive : {kOverlapDirective, kSparseDirective}) {
+    for (StageShape directive : {kOverlapDirective, kSparseDirective}) {
         SOP bad = MakeBarrierSop(1u);
-        bad.stage[0].directive = directive;
+        bad.stage[0].shape = directive;
         NodeGraphStorage graph{};
         assert(BuildNodeGraph(step, bad, 256u, 512u, &graph) ==
                GraphBuildStatus::InvalidTopology);

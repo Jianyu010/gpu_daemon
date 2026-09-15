@@ -116,11 +116,11 @@ SOP MakeExampleSop()
     s.out_pc     = OutputPcPolicy::DefaultNext;
 
     s.stage[0].func      = qwen27b_sopdev::kExampleScaleOp;
-    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::RowStripe;   // gates stage-1 tiles per row stripe
 
     s.stage[1].func      = qwen27b_sopdev::kExampleBiasOp;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep       = StageDependency::TileLocal;
     return s;
 }

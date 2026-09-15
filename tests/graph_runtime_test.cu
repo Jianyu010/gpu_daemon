@@ -373,7 +373,7 @@ uint32_t LegacyJobsForSop(const SOP& sop, uint32_t rows, uint32_t input_cols)
             tapid::ApplyDimRule(*desc, sop.stage[s].params, rows, inner_k);
         cols = ext.cols;
         const tapid::TileStrategy* strategy =
-            tapid::HostTileStrategyFor(sop.stage[s].directive);
+            tapid::HostTileStrategyFor(sop.stage[s].shape);
         assert(strategy != nullptr && strategy->plan != nullptr);
         const tapid::TileStrategyInput in{
             nullptr, &sop.stage[s], ext.rows, ext.cols,
@@ -482,7 +482,7 @@ void TestTransactionalBuildAndEnvelope()
     SOP inherits{};
     inherits.n_stages = 1u;
     inherits.stage[0].func = qwen27b::op::RmsNorm;            // Identity rule
-    inherits.stage[0].directive = DirectiveType::Standard2D;
+    inherits.stage[0].shape = StageShape::Uniform;
     inherits.stage[0].dep = StageDependency::RowStripe;
     inherits.stage[0].params = KernelParams{GemmParams{0u, 0u, 0u, 0u}};
     tapid::graph::NodeGraphStorage node{};

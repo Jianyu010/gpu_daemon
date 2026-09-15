@@ -44,7 +44,7 @@ __device__ uint8_t       g_host_signal_available[MAX_HOST_SIGNAL];
 
 namespace {
 
-__host__ __device__ bool Standard2DPlan(const tapid::TileStrategyInput& input,
+__host__ __device__ bool UniformPlan(const tapid::TileStrategyInput& input,
                                         tapid::StageTilePlan& out)
 {
     const uint32_t tile_cols =
@@ -57,7 +57,7 @@ __host__ __device__ bool Standard2DPlan(const tapid::TileStrategyInput& input,
     return out.job_count != 0u;
 }
 
-__host__ __device__ bool Standard2DDecode(const tapid::TileStrategyInput& input,
+__host__ __device__ bool UniformDecode(const tapid::TileStrategyInput& input,
                                           const tapid::StageTilePlan& plan,
                                           uint32_t tile_idx,
                                           tapid::DecodedTile& out)
@@ -87,12 +87,12 @@ __host__ __device__ bool SequencePlan(const tapid::TileStrategyInput& input,
 
 }  // namespace
 
-REGISTER_TILE_STRATEGY(standard_2d, DirectiveType::Standard2D,
-                       Standard2DPlan, Standard2DDecode);
+REGISTER_TILE_STRATEGY(standard_2d, StageShape::Uniform,
+                       UniformPlan, UniformDecode);
 REGISTER_TILE_STRATEGY(row_reduce, StageShape::RowReduce,
-                       RowReducePlan, Standard2DDecode);
+                       RowReducePlan, UniformDecode);
 REGISTER_TILE_STRATEGY(sequence, StageShape::Sequence,
-                       SequencePlan, Standard2DDecode);
+                       SequencePlan, UniformDecode);
 
 namespace tapid {
 
@@ -156,7 +156,7 @@ const SOP* HostSopFor(uint16_t node_kind)
     return SopMirror().sop[node_kind];
 }
 
-const TileStrategy* HostTileStrategyFor(DirectiveType directive)
+const TileStrategy* HostTileStrategyFor(StageShape directive)
 {
     const uint16_t id = (uint16_t)directive;
     if (id >= (uint16_t)MAX_TILE_STRATEGY) return nullptr;

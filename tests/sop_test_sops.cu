@@ -117,7 +117,7 @@ SOP MakeSopA()
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
     s.stage[0].func      = FuncType::MatrixSum;
-    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::TileLocal;
     return s;
 }
@@ -134,10 +134,10 @@ SOP MakeSopB()
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
     s.stage[0].func      = FuncType::StageTag;
-    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::RowStripe;   // gates stage-1 tiles per row-stripe (M1/M4)
     s.stage[1].func      = FuncType::StageTag;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep       = StageDependency::TileLocal;
     return s;
 }
@@ -154,7 +154,7 @@ SOP MakeFatDemandSop()
     s.n_pingpong = 2u;
     s.stage[1].dep       = StageDependency::RowStripe;
     s.stage[2].func      = FuncType::StageTag;
-    s.stage[2].directive = DirectiveType::Standard2D;
+    s.stage[2].shape = StageShape::Uniform;
     s.stage[2].dep       = StageDependency::TileLocal;
     return s;
 }
@@ -194,13 +194,13 @@ SOP MakeFfnSop()
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
     s.stage[0].func      = FuncType::GateUpSwiGLU;
-    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::RowStripe;
     s.stage[0].params.gemm.tile_m = 130u;
     s.stage[0].params.gemm.tile_k = 80u;
     s.stage[0].params.gemm.tile_n = 140u;
     s.stage[1].func      = FuncType::Down;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep       = StageDependency::TileLocal;
     s.stage[1].params.gemm.tile_m = 130u;
     s.stage[1].params.gemm.tile_k = 140u;
@@ -219,7 +219,7 @@ SOP MakeGateExpandSop()
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
     s.stage[0].func      = FuncType::GateUpSwiGLU;
-    s.stage[0].directive = (DirectiveType)TEST_WIDE_TILE_STRATEGY;
+    s.stage[0].shape = (StageShape)TEST_WIDE_TILE_STRATEGY;
     s.stage[0].dep       = StageDependency::TileLocal;
     s.stage[0].params.gemm.tile_m = 130u;
     s.stage[0].params.gemm.tile_k = 80u;

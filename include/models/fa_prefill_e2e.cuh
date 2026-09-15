@@ -32,8 +32,8 @@ inline constexpr uint32_t kPaddedWeightElements = 131072u;
 // registrations on the current qwen27b branch. Keep the FA fixture disjoint so
 // all three drop-ins can be linked into the same registry image.
 inline constexpr BlockClass kNodeKind = (BlockClass)43;
-inline constexpr DirectiveType kFullRowDirective = (DirectiveType)205;
-inline constexpr DirectiveType kFullHeadDirective = (DirectiveType)206;
+inline constexpr StageShape kFullRowDirective = (StageShape)205;
+inline constexpr StageShape kFullHeadDirective = (StageShape)206;
 inline constexpr StageDependency kFullAttnOutputDependency =
     StageDependency::RowStripe;
 inline constexpr uint32_t kEncodedDimsFlag = KERNEL_PARAM_METADATA_FLAG;

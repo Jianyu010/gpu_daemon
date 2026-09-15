@@ -148,7 +148,7 @@ everything to the device tables at startup. No core file is edited, ever.
 |---|---|---|---|---|
 | `REGISTER_WORKER_OP` | `tapid/worker_op.cuh` | `WorkerOp` | a `__device__ bool Body(TileCtx&)` + `KernelDescriptor` | `FuncType`, `< MAX_WORKER_OP` (256) |
 | `REGISTER_SOP` | `tapid/sop.cuh` | `Sop` | a `SOP` stage-plan descriptor (pure data) | `BlockClass`, `< MAX_BLOCK_CLASS` (64) |
-| `REGISTER_TILE_STRATEGY` | `tapid/sop.cuh` | `TileStrategy` | a `PlanTilesFn` + `DecodeTileFn` pair for a non-`Standard2D` tiling | `DirectiveType` |
+| `REGISTER_TILE_STRATEGY` | `tapid/sop.cuh` | `TileStrategy` | a `PlanTilesFn` + `DecodeTileFn` pair for a non-`Uniform` tiling | `StageShape` |
 | `REGISTER_LAYER_SHAPE` | `tapid/layer_shape.cuh` | `LayerShape` | host-only composition logic: hyperparameters → one layer's `steps[]` + boundary demand | `LayerShapeId`, `< MAX_LAYER_SHAPE` (32) |
 | `REGISTER_COORD_TRIGGER` | `tapid/coordination.cuh` | `CoordTrigger` | the condition that raises a coordination type | `ConditionType` |
 | `REGISTER_REQUEST_OP` | `tapid/coordination.cuh` | `RequestOp` | requester-side leaves: `build` / `retract` / `finalize` | `CoordType`, `< MAX_COORD_TYPE` |
