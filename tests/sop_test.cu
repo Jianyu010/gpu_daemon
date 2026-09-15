@@ -164,7 +164,7 @@ static void gate_h() {
         tapid::graph::GraphProgramHost g;
         bool ok = ValidateAndUnrollProgram(make_program_sop_absent(), u) ==
                   HostCommandResult::Ok;
-        ok = ok && tapid::graph::BuildGraphProgram(
+        ok = ok && tapid::graph::BuildDynamicGraphProgram(
                        u, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &g,
                        (uint32_t)MAX_DEVICES) ==
                        tapid::graph::GraphBuildStatus::MissingSop;
@@ -862,7 +862,7 @@ static void gate_f(HostScheduler& scheduler, int gpu0)
 
     r = scheduler.set_program(make_program_gate_expand(),
                               std::chrono::milliseconds(10000));
-    report("F3 install one-stage 80->140 program with drop-in 64x256 tiling",
+    report("F3 install one-stage 80->140 program (Uniform stage shape)",
            r == HostCommandResult::Ok);
     if (r != HostCommandResult::Ok) return;
     scheduler.SubmitToken(0xF101u, in.data(), in.size(),
@@ -891,7 +891,7 @@ static void gate_f(HostScheduler& scheduler, int gpu0)
     if (expanded_ok) {
         printf("    width-expand oracle max|err| = %.3e\n", expanded_max_err);
     }
-    report("F4 JobIssuer executes drop-in tiling and stamps 130x140 output",
+    report("F4 JobIssuer tiles the expanded stage and stamps 130x140 output",
            expanded_ok);
 }
 

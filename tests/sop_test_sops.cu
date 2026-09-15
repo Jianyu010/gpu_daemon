@@ -76,25 +76,6 @@ __device__ bool ResidualAddBody(tapid::TileCtx& ctx)
 
 namespace {
 
-constexpr uint16_t TEST_WIDE_TILE_STRATEGY = 201u;
-
-__host__ __device__ bool TestWidePlan(const tapid::TileStrategyInput& input,
-                             tapid::StageTilePlan& out)
-{
-    out = tapid::PlanRect2D(input.rows, input.cols, 64u, 256u);
-    return out.job_count != 0u;
-}
-
-__host__ __device__ bool TestWideDecode(const tapid::TileStrategyInput& input,
-                               const tapid::StageTilePlan& plan,
-                               uint32_t tile_idx, tapid::DecodedTile& out)
-{
-    return tapid::DecodeRect2D(input.rows, input.cols, 64u, 256u,
-                               plan, tile_idx, &out) &&
-           tapid::ResolveRectDependencies(
-               input.previous_plan, input.previous_stage, &out);
-}
-
 constexpr tapid::KernelDescriptor STAGE_TAG_DESC{
     /*n_inputs=*/1u, /*n_weights=*/0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
 
@@ -219,7 +200,7 @@ SOP MakeGateExpandSop()
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
     s.stage[0].func      = FuncType::GateUpSwiGLU;
-    s.stage[0].shape = (StageShape)TEST_WIDE_TILE_STRATEGY;
+    s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::TileLocal;
     s.stage[0].params.gemm.tile_m = 130u;
     s.stage[0].params.gemm.tile_k = 80u;
@@ -257,9 +238,6 @@ REGISTER_SOP(sop_fullbar, (BlockClass)5, SOP_FULLBAR);
 REGISTER_SOP(sop_ffn, (BlockClass)6, SOP_FFN);
 REGISTER_SOP(sop_residual, (BlockClass)7, SOP_RESIDUAL);
 REGISTER_SOP(sop_gate_expand, (BlockClass)8, SOP_GATE_EXPAND);
-
-REGISTER_TILE_STRATEGY(test_wide_64x256, TEST_WIDE_TILE_STRATEGY,
-                       TestWidePlan, TestWideDecode);
 
 REGISTER_WORKER_OP(stage_tag, FuncType::StageTag, StageTagBody, STAGE_TAG_DESC);
 REGISTER_WORKER_OP(residual_add, (FuncType)24, ResidualAddBody, RESIDUAL_ADD_DESC);
