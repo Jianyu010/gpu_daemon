@@ -9,7 +9,7 @@ search() {
     fi
 }
 
-search 'struct PipelineFrontier' src/scheduler_daemons.cu
+search 'struct PipelineFrontier' include/scheduler_daemons.cuh
 search 'ClaimPipelineSource' src/scheduler_daemons.cu
 search 'ClaimPipelineSink' src/scheduler_daemons.cu
 search 'FetchHighestPcReady' src/scheduler_daemons.cu
