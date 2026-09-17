@@ -18,24 +18,49 @@
 namespace {
 
 // K-tile size for shared-memory K-blocking. Matches the BK the in-tree GEMM and
-// the expert-FFN bodies use: sA[BK][ROW_DIM_PER_BLOCK] + the double-buffered
-// sB[2][BK][COL_DIM_PER_BLOCK] = (1 + 2) * 16 * 128 * 4 B = 24 KB per worker
-// block, which fits comfortably under the runner's kDefaultSmemBytes reservation
-// (WORKER_OP_MAX_SMEM_BYTES = the gateup reservation = 40 KB), so no
-// smem_bytes override is needed in the kKernels row. The 16 is also the value
-// the production persistent launch reserves, so "passes kdev.sh" implies "has
-// the shared memory it will get".
+// the expert-FFN bodies use: sA[BK][ROW_DIM_PER_BLOCK+4] (padded against the
+// transposed-store bank conflict) + the double-buffered
+// sB[2][BK][COL_DIM_PER_BLOCK] = (16x132 + 2x16x128) x 4 B ~= 24.8 KB per
+// worker block, which fits comfortably under the runner's kDefaultSmemBytes
+// reservation (WORKER_OP_MAX_SMEM_BYTES = the gateup reservation = 40 KB), so
+// no smem_bytes override is needed in the kKernels row. The 16 is also the
+// value the production persistent launch reserves, so "passes kdev.sh"
+// implies "has the shared memory it will get".
 constexpr uint32_t kBK = 16u;
 
-__device__ __forceinline__ float SharedWeightLoad(const float* p, uint32_t i)
+// sA row stride padded +4: the transposed StageTile store ((i%16)*128 is
+// always bank 0) was a 16-way bank conflict; with +4 every lane lands on its
+// own bank, and every fragment read below stays 16-byte aligned for float4.
+constexpr uint32_t kSAStride = (uint32_t)ROW_DIM_PER_BLOCK + 4u;
+
+// One thread's 8 consecutive values of a shared-memory row, as two 16-byte
+// loads. B rows: the warp's lanes hit 4 distinct 16-byte windows (broadcast
+// within a window) — full smem bandwidth. A rows: pure broadcast. The scalar
+// loop this replaces re-read B once per (r, c) at a 4-way conflict.
+static_assert(ROW_DIM_PER_THREAD == 8u && COL_DIM_PER_THREAD == 8u,
+              "the fragment loads are written for the 8x8 micro-tile");
+__device__ __forceinline__ void LoadFragment(const float* row, float* dst)
 {
-    return p[i];
+    const float4 v0 = *reinterpret_cast<const float4*>(row);
+    const float4 v1 = *reinterpret_cast<const float4*>(row + 4u);
+    dst[0] = v0.x; dst[1] = v0.y; dst[2] = v0.z; dst[3] = v0.w;
+    dst[4] = v1.x; dst[5] = v1.y; dst[6] = v1.z; dst[7] = v1.w;
 }
 
-__device__ __forceinline__ float SharedWeightLoad(
-    const __nv_bfloat16* p, uint32_t i)
+__device__ __forceinline__ void LoadFragment(const __nv_bfloat16* row, float* dst)
 {
-    return __bfloat162float(p[i]);
+    const float4 v0 = *reinterpret_cast<const float4*>(row);
+    const float4 v1 = *reinterpret_cast<const float4*>(row + 4u);
+    const float2 f00 = __bfloat1622float2(
+        *reinterpret_cast<const __nv_bfloat162*>(&v0.x));
+    const float2 f01 = __bfloat1622float2(
+        *reinterpret_cast<const __nv_bfloat162*>(&v0.z));
+    const float2 f10 = __bfloat1622float2(
+        *reinterpret_cast<const __nv_bfloat162*>(&v1.x));
+    const float2 f11 = __bfloat1622float2(
+        *reinterpret_cast<const __nv_bfloat162*>(&v1.z));
+    dst[0] = f00.x; dst[1] = f00.y; dst[2] = f01.x; dst[3] = f01.y;
+    dst[4] = f10.x; dst[5] = f10.y; dst[6] = f11.x; dst[7] = f11.y;
 }
 
 // Y[rows, cols] = X · W over the output tile [row_beg,row_end) × [col_beg,col_end).
@@ -80,7 +105,7 @@ __device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
     // synchronous loop.
     extern __shared__ float smem[];
     float* sA = smem;
-    char* sB = reinterpret_cast<char*>(sA + kBK * ROW_DIM_PER_BLOCK);
+    char* sB = reinterpret_cast<char*>(sA + kBK * kSAStride);
     const uint32_t b_elements = kBK * COL_DIM_PER_BLOCK;
     auto stage_b = [&](uint32_t k_base, uint32_t stage) {
         auto valid = [&](uint32_t i) -> bool {
@@ -115,7 +140,7 @@ __device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
                 return (m < tile_height && global_k < K)
                     ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
             },
-            [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
+            [&](uint32_t i, float v) { sA[(i % kBK) * kSAStride + i / kBK] = v; });
         stage_b(0u, 0u);
         WaitAsyncStage();
         __syncthreads();
@@ -141,15 +166,22 @@ __device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
             auto accumulate_b = [&](auto* current_b) {
                 #pragma unroll
                 for (uint32_t k = 0; k < kBK; k++) {
+                    // Hoist both fragments into registers once per k: the B row
+                    // (this thread's 8 consecutive columns) is loaded ONCE
+                    // instead of once per (r, c), and every LDS is a 16-byte
+                    // vector access. Accumulation stays k-ascending per
+                    // (r, c), so results are bitwise identical.
+                    float b[COL_DIM_PER_THREAD];
+                    LoadFragment(current_b + k * COL_DIM_PER_BLOCK +
+                                     (t.linear_id & 15u) * COL_DIM_PER_THREAD, b);
+                    float a[ROW_DIM_PER_THREAD];
+                    LoadFragment(sA + k * kSAStride +
+                                     (t.linear_id >> 4u) * ROW_DIM_PER_THREAD, a);
                     #pragma unroll
                     for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                        const float a = sA[k * ROW_DIM_PER_BLOCK + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
                         #pragma unroll
-                        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                            const uint32_t i = k * COL_DIM_PER_BLOCK +
-                                (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
-                            acc[r][c] += a * SharedWeightLoad(current_b, i);
-                        }
+                        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
+                            acc[r][c] += a[r] * b[c];
                     }
                 }
             };
@@ -162,7 +194,7 @@ __device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
             __syncthreads();
             if (has_next) {
                 CommitPrefetchedTile(ROW_DIM_PER_BLOCK * kBK, t, next_a,
-                    [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
+                    [&](uint32_t i, float v) { sA[(i % kBK) * kSAStride + i / kBK] = v; });
                 WaitAsyncStage();
                 __syncthreads();
                 stage ^= 1u;
