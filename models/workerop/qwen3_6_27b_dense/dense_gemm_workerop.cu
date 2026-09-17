@@ -18,25 +18,30 @@
 namespace {
 
 // K-tile size for shared-memory K-blocking. Matches the BK the in-tree GEMM and
-// the expert-FFN bodies use: sA[BK][ROW_DIM_PER_BLOCK+4] (padded against the
-// transposed-store bank conflict) + the double-buffered
-// sB[2][BK][COL_DIM_PER_BLOCK] = (16x132 + 2x16x128) x 4 B ~= 24.8 KB per
-// worker block, which fits comfortably under the runner's kDefaultSmemBytes
-// reservation (WORKER_OP_MAX_SMEM_BYTES = the gateup reservation = 40 KB), so
-// no smem_bytes override is needed in the kKernels row. The 16 is also the
-// value the production persistent launch reserves, so "passes kdev.sh"
-// implies "has the shared memory it will get".
+// the expert-FFN bodies use. sA[2][BK][ROW_DIM_PER_BLOCK] (input dtype) and
+// sB[2][BK][COL_DIM_PER_BLOCK] (weight dtype) are both double-buffered and
+// cp.async-staged: ~24 KB per worker block with BF16 weights (the production
+// pairing), 32 KB with F32 — under WORKER_OP_MAX_SMEM_BYTES (the gateup
+// reservation, 48 KB). The 16 is also the value the production persistent
+// launch reserves, so "passes kdev.sh" implies "has the shared memory it will
+// get".
 constexpr uint32_t kBK = 16u;
 
-// sA row stride padded +4: the transposed StageTile store ((i%16)*128 is
-// always bank 0) was a 16-way bank conflict; with +4 every lane lands on its
-// own bank, and every fragment read below stays 16-byte aligned for float4.
-constexpr uint32_t kSAStride = (uint32_t)ROW_DIM_PER_BLOCK + 4u;
+// Shared K-tiles, each DOUBLE-BUFFERED (2 * BK * 128 elements per operand):
+// sA holds the input tile in its storage dtype, sB the weight tile in its
+// storage dtype. Both stream in with cp.async one K-block ahead of the MAC —
+// the A tile used to be register-prefetched through a per-load asm barrier,
+// which exposed one full global-load latency every K-iter (with one CTA per
+// SM there is no second CTA to fill that window). Element copies are linear,
+// so the old +4 row padding that defused the transposed StageTile store's
+// bank conflicts goes away with the transposed store itself.
+constexpr uint32_t kAElements = (uint32_t)ROW_DIM_PER_BLOCK * kBK;
+constexpr uint32_t kBElements = kBK * (uint32_t)COL_DIM_PER_BLOCK;
 
-// One thread's 8 consecutive values of a shared-memory row, as two 16-byte
-// loads. B rows: the warp's lanes hit 4 distinct 16-byte windows (broadcast
-// within a window) — full smem bandwidth. A rows: pure broadcast. The scalar
-// loop this replaces re-read B once per (r, c) at a 4-way conflict.
+// One thread's 8 consecutive values of a shared-memory row, as 16-byte vector
+// loads: two float4 for 8 floats, one float4 for 8 bf16 (exactly 16 bytes).
+// B rows: the warp's lanes hit 4 distinct 16-byte windows (broadcast within a
+// window). A rows: pure broadcast.
 static_assert(ROW_DIM_PER_THREAD == 8u && COL_DIM_PER_THREAD == 8u,
               "the fragment loads are written for the 8x8 micro-tile");
 __device__ __forceinline__ void LoadFragment(const float* row, float* dst)
@@ -49,18 +54,31 @@ __device__ __forceinline__ void LoadFragment(const float* row, float* dst)
 
 __device__ __forceinline__ void LoadFragment(const __nv_bfloat16* row, float* dst)
 {
-    const float4 v0 = *reinterpret_cast<const float4*>(row);
-    const float4 v1 = *reinterpret_cast<const float4*>(row + 4u);
-    const float2 f00 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v0.x));
-    const float2 f01 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v0.z));
-    const float2 f10 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v1.x));
-    const float2 f11 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v1.z));
-    dst[0] = f00.x; dst[1] = f00.y; dst[2] = f01.x; dst[3] = f01.y;
-    dst[4] = f10.x; dst[5] = f10.y; dst[6] = f11.x; dst[7] = f11.y;
+    // One float4 covers all 8 bf16 values; each float component holds one
+    // bf16 pair. (The previous version unpacked two OVERLAPPING float4s and
+    // handed the MAC the element sequence 0,1,4,5,4,5,8,9 — wrong weights.)
+    const float4 v = *reinterpret_cast<const float4*>(row);
+    const float2 f0 = __bfloat1622float2(
+        *reinterpret_cast<const __nv_bfloat162*>(&v.x));
+    const float2 f1 = __bfloat1622float2(
+        *reinterpret_cast<const __nv_bfloat162*>(&v.y));
+    const float2 f2 = __bfloat1622float2(
+        *reinterpret_cast<const __nv_bfloat162*>(&v.z));
+    const float2 f3 = __bfloat1622float2(
+        *reinterpret_cast<const __nv_bfloat162*>(&v.w));
+    dst[0] = f0.x; dst[1] = f0.y; dst[2] = f1.x; dst[3] = f1.y;
+    dst[4] = f2.x; dst[5] = f2.y; dst[6] = f3.x; dst[7] = f3.y;
+}
+
+// One scalar element of the A tile. sA keeps SOURCE order ([row][k]) — cp.async
+// copies contiguous runs and cannot transpose, so the transposed [k][row] store
+// (and its +4 padding) is gone and the MAC reads A back one scalar per
+// (row, k). Those reads broadcast within a warp (every lane pair reads the same
+// 2 addresses) and sit in the shadow of 128 FMAs per k.
+__device__ __forceinline__ float LoadElement(const float* p, uint32_t i) { return p[i]; }
+__device__ __forceinline__ float LoadElement(const __nv_bfloat16* p, uint32_t i)
+{
+    return __bfloat162float(p[i]);
 }
 
 // Y[rows, cols] = X · W over the output tile [row_beg,row_end) × [col_beg,col_end).
@@ -95,18 +113,47 @@ __device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
     // Per-thread 8×8 output accumulator (zero-initialised).
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
-    // Shared tiles: sA is transposed for coalesced access during accumulation
-    // (indexed [k-within-BK][row-within-tile]); sB is [k-within-BK][col-within-tile]
-    // and double-buffered — the K-loop pipelines (same scheme as
-    // down_accum_workerop.cu): the B tile for K-block k+1 is issued with
-    // cp.async into the other buffer while K-block k accumulates, and the A
-    // tile for k+1 is prefetched into registers. K-block order and per-thread
-    // FMA order are unchanged, so the result is bitwise identical to the
-    // synchronous loop.
+    // Shared tiles, DOUBLE-BUFFERED: sA (input dtype) keeps source order
+    // ([row-within-tile][k-within-BK] — cp.async cannot transpose); sB (weight
+    // dtype) is [k-within-BK][col-within-tile]. The K-loop pipelines (same
+    // scheme as down_accum_workerop.cu): the A and B tiles for K-block k+1 are
+    // issued with cp.async into the other buffers while K-block k accumulates.
+    // K-block order and per-thread FMA order are unchanged, so the result is
+    // bitwise identical to the synchronous loop.
     extern __shared__ float smem[];
-    float* sA = smem;
-    char* sB = reinterpret_cast<char*>(sA + kBK * kSAStride);
-    const uint32_t b_elements = kBK * COL_DIM_PER_BLOCK;
+    char* sA = reinterpret_cast<char*>(smem);
+    char* sB = sA + 2u * kAElements * (X.dtype() == DType::F32 ? 4u : 2u);
+    const uint32_t b_elements = kBElements;
+    // A tile element i = (m = i / kBK, k = i % kBK): row-major, so the raw copy
+    // lands as sA[m][k]. Adjacent elements are k-adjacent — global reads
+    // coalesce (64 B runs per 16 lanes) and the BF16 pair path of
+    // AsyncStageBTile pairs k-consecutive elements, which are contiguous in X.
+    // (A k-major destination layout would need a transpose, which cp.async
+    // cannot do — and would pair m-adjacent elements, which are in_stride
+    // apart in X.)
+    auto stage_a = [&](uint32_t k_base, uint32_t stage) {
+        auto valid = [&](uint32_t i) -> bool {
+            const uint32_t m = i / kBK, k = i % kBK;
+            return i < kAElements && m < tile_height && k_base + k < K;
+        };
+        if (X.dtype() == DType::F32) {
+            float* dst = reinterpret_cast<float*>(sA) + stage * kAElements;
+            AsyncStageBTile(kAElements, t, dst,
+                [&](uint32_t i) -> const float* {
+                    const uint32_t m = i / kBK, k = i % kBK;
+                    return X.raw_as<float>(
+                        (uint64_t)(tile_row + m) * ctx.in_stride + k_base + k);
+                }, valid);
+        } else {
+            __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(sA) + stage * kAElements;
+            AsyncStageBTile(kAElements, t, dst,
+                [&](uint32_t i) -> const __nv_bfloat16* {
+                    const uint32_t m = i / kBK, k = i % kBK;
+                    return X.raw_as<__nv_bfloat16>(
+                        (uint64_t)(tile_row + m) * ctx.in_stride + k_base + k);
+                }, valid);
+        }
+    };
     auto stage_b = [&](uint32_t k_base, uint32_t stage) {
         auto valid = [&](uint32_t i) -> bool {
             const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
@@ -130,17 +177,7 @@ __device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
     };
 
     if (K != 0u) {
-        // Load sA: X rows [tile_row, +height), cols [0, +kBK).
-        StageTile(ROW_DIM_PER_BLOCK * kBK, t,
-            [&](uint32_t i) -> float {
-                uint32_t m = i / kBK;          // row within tile
-                uint32_t k = i % kBK;          // k within this kBK block
-                uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k;
-                return (m < tile_height && global_k < K)
-                    ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
-            },
-            [&](uint32_t i, float v) { sA[(i % kBK) * kSAStride + i / kBK] = v; });
+        stage_a(0u, 0u);
         stage_b(0u, 0u);
         WaitAsyncStage();
         __syncthreads();
@@ -149,34 +186,32 @@ __device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
         for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
             const uint32_t next_k_base = k_base + kBK;
             const bool has_next = next_k_base < K;
-            PrefetchedTile<8> next_a;
             if (has_next) {
-                PrefetchTile(ROW_DIM_PER_BLOCK * kBK, t,
-                    [&](uint32_t i) -> float {
-                        const uint32_t m = i / kBK, k = i % kBK;
-                        const uint32_t global_row = tile_row + m;
-                        const uint32_t global_k   = next_k_base + k;
-                        return (m < tile_height && global_k < K)
-                            ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
-                    }, next_a);
+                // Both operands of K-block k+1 stream in behind the MAC on
+                // K-block k — a full K-iter of compute covers the latency.
+                stage_a(next_k_base, stage ^ 1u);
                 stage_b(next_k_base, stage ^ 1u);
             }
 
-            // Accumulate this K-tile.
-            auto accumulate_b = [&](auto* current_b) {
+            // Accumulate this K-tile. sA's dtype is the runtime input dtype and
+            // sB's the weight dtype, so the fragment loads dispatch on both.
+            auto accumulate = [&](auto* current_a, auto* current_b) {
                 #pragma unroll
                 for (uint32_t k = 0; k < kBK; k++) {
-                    // Hoist both fragments into registers once per k: the B row
+                    // Hoist the B fragment into registers once per k: the B row
                     // (this thread's 8 consecutive columns) is loaded ONCE
                     // instead of once per (r, c), and every LDS is a 16-byte
-                    // vector access. Accumulation stays k-ascending per
-                    // (r, c), so results are bitwise identical.
+                    // vector access. A is read one scalar per (row, k) from
+                    // sA's source-order [row][k] layout. Accumulation stays
+                    // k-ascending per (r, c), so results are bitwise identical.
                     float b[COL_DIM_PER_THREAD];
                     LoadFragment(current_b + k * COL_DIM_PER_BLOCK +
                                      (t.linear_id & 15u) * COL_DIM_PER_THREAD, b);
                     float a[ROW_DIM_PER_THREAD];
-                    LoadFragment(sA + k * kSAStride +
-                                     (t.linear_id >> 4u) * ROW_DIM_PER_THREAD, a);
+                    #pragma unroll
+                    for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++)
+                        a[r] = LoadElement(current_a,
+                            ((t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r) * kBK + k);
                     #pragma unroll
                     for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
                         #pragma unroll
@@ -185,16 +220,27 @@ __device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
                     }
                 }
             };
-            if (W.dtype() == DType::F32) {
-                accumulate_b(reinterpret_cast<const float*>(sB) + stage * b_elements);
+            const uint32_t a_off = stage * kAElements;
+            const uint32_t b_off = stage * b_elements;
+            if (X.dtype() == DType::F32) {
+                const float* ca = reinterpret_cast<const float*>(sA) + a_off;
+                if (W.dtype() == DType::F32) {
+                    accumulate(ca, reinterpret_cast<const float*>(sB) + b_off);
+                } else {
+                    accumulate(ca, reinterpret_cast<const __nv_bfloat16*>(sB) + b_off);
+                }
             } else {
-                accumulate_b(reinterpret_cast<const __nv_bfloat16*>(sB) + stage * b_elements);
+                const __nv_bfloat16* ca =
+                    reinterpret_cast<const __nv_bfloat16*>(sA) + a_off;
+                if (W.dtype() == DType::F32) {
+                    accumulate(ca, reinterpret_cast<const float*>(sB) + b_off);
+                } else {
+                    accumulate(ca, reinterpret_cast<const __nv_bfloat16*>(sB) + b_off);
+                }
             }
 
             __syncthreads();
             if (has_next) {
-                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * kBK, t, next_a,
-                    [&](uint32_t i, float v) { sA[(i % kBK) * kSAStride + i / kBK] = v; });
                 WaitAsyncStage();
                 __syncthreads();
                 stage ^= 1u;
