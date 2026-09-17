@@ -26,6 +26,23 @@ namespace {
 
 static constexpr uint32_t BK = 16u;
 
+__device__ __forceinline__ float SharedWeightLoad(const float* p, uint32_t i)
+{
+    return p[i];
+}
+
+__device__ __forceinline__ float SharedWeightLoad(
+    const __nv_bfloat16* p, uint32_t i)
+{
+    return __bfloat162float(p[i]);
+}
+
+// K-loop pipelining (same scheme as down_accum_workerop.cu): the B tile for
+// K-block k+1 is issued with cp.async into the other shared buffer while
+// K-block k accumulates, and the A tile for k+1 is prefetched into registers.
+// Staging latency and one of the two barriers per iteration are thereby hidden
+// behind the MAC. K-block order and per-thread FMA order are unchanged, so the
+// result is bitwise identical to the synchronous loop.
 __device__ void GemmMicroTile(
     tapid::RuntimeInput X, tapid::RuntimeInput W, tapid::RuntimeOutput Y,
     uint32_t row_beg, uint32_t row_end,
@@ -40,35 +57,89 @@ __device__ void GemmMicroTile(
 
     extern __shared__ float smem[];
     float* sA = smem;
-    float* sB = sA + BK * ROW_DIM_PER_BLOCK;
+    // sB is double-buffered: 2 * BK * COL_DIM_PER_BLOCK elements of the weight
+    // dtype. 8 KB (sA) + 16 KB (FP32 sB) sits under WORKER_OP_MAX_SMEM_BYTES.
+    char* sB = reinterpret_cast<char*>(sA + BK * ROW_DIM_PER_BLOCK);
+    const uint32_t b_elements = BK * COL_DIM_PER_BLOCK;
+    auto stage_b = [&](uint32_t k_base, uint32_t stage) {
+        auto valid = [&](uint32_t i) -> bool {
+            const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+            return i < b_elements && k_base + k < K && n < tile_w;
+        };
+        if (W.dtype() == DType::F32) {
+            float* dst = reinterpret_cast<float*>(sB) + stage * b_elements;
+            AsyncStageBTile(b_elements, t, dst,
+                [&](uint32_t i) -> const float* {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return W.raw_as<float>((uint64_t)(k_base + k) * weight_stride + wt_col_off + n);
+                }, valid);
+        } else {
+            __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(sB) + stage * b_elements;
+            AsyncStageBTile(b_elements, t, dst,
+                [&](uint32_t i) -> const __nv_bfloat16* {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return W.raw_as<__nv_bfloat16>((uint64_t)(k_base + k) * weight_stride + wt_col_off + n);
+                }, valid);
+        }
+    };
 
-    for (uint32_t k_base = 0; k_base < K; k_base += BK) {
+    if (K != 0u) {
         StageTile(ROW_DIM_PER_BLOCK * BK, t,
             [&](uint32_t i) -> float {
                 uint32_t m = i / BK, k = i % BK;
-                uint32_t gr = row_beg + m, gk = k_base + k;
+                uint32_t gr = row_beg + m, gk = k;
                 return (m < tile_h && gk < K) ? X[(uint64_t)gr * in_stride + gk] : 0.f;
             },
             [&](uint32_t i, float v) { sA[(i % BK) * ROW_DIM_PER_BLOCK + i / BK] = v; });
-        StageTile(BK * COL_DIM_PER_BLOCK, t,
-            [&](uint32_t i) -> float {
-                uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                uint32_t gk = k_base + k, wc = wt_col_off + n;
-                return (gk < K && n < tile_w) ? W[(uint64_t)gk * weight_stride + wc] : 0.f;
-            },
-            [&](uint32_t i, float v) { sB[i] = v; });
+        stage_b(0u, 0u);
+        WaitAsyncStage();
         __syncthreads();
-        #pragma unroll
-        for (uint32_t k = 0; k < BK; k++) {
-            #pragma unroll
-            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                float a = sA[k * ROW_DIM_PER_BLOCK + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
+
+        uint32_t stage = 0u;
+        for (uint32_t k_base = 0; k_base < K; k_base += BK) {
+            const uint32_t next_k_base = k_base + BK;
+            const bool has_next = next_k_base < K;
+            PrefetchedTile<8> next_a;
+            if (has_next) {
+                PrefetchTile(ROW_DIM_PER_BLOCK * BK, t,
+                    [&](uint32_t i) -> float {
+                        const uint32_t m = i / BK, k = i % BK;
+                        const uint32_t gr = row_beg + m, gk = next_k_base + k;
+                        return (m < tile_h && gk < K) ? X[(uint64_t)gr * in_stride + gk] : 0.f;
+                    }, next_a);
+                stage_b(next_k_base, stage ^ 1u);
+            }
+
+            auto accumulate_b = [&](auto* current_b) {
                 #pragma unroll
-                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c];
+                for (uint32_t k = 0; k < BK; k++) {
+                    #pragma unroll
+                    for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                        const float a = sA[k * ROW_DIM_PER_BLOCK + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
+                        #pragma unroll
+                        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                            const uint32_t i = k * COL_DIM_PER_BLOCK +
+                                (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
+                            acc[r][c] += a * SharedWeightLoad(current_b, i);
+                        }
+                    }
+                }
+            };
+            if (W.dtype() == DType::F32) {
+                accumulate_b(reinterpret_cast<const float*>(sB) + stage * b_elements);
+            } else {
+                accumulate_b(reinterpret_cast<const __nv_bfloat16*>(sB) + stage * b_elements);
+            }
+
+            __syncthreads();
+            if (has_next) {
+                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * BK, t, next_a,
+                    [&](uint32_t i, float v) { sA[(i % BK) * ROW_DIM_PER_BLOCK + i / BK] = v; });
+                WaitAsyncStage();
+                __syncthreads();
+                stage ^= 1u;
             }
         }
-        __syncthreads();
     }
 
     #pragma unroll

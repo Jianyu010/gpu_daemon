@@ -18,13 +18,25 @@
 namespace {
 
 // K-tile size for shared-memory K-blocking. Matches the BK the in-tree GEMM and
-// the expert-FFN bodies use: sA[BK][ROW_DIM_PER_BLOCK] + sB[BK][COL_DIM_PER_BLOCK]
-//   = 2 * 16 * 128 * 4 B = 16 KB per worker block, which fits comfortably under
-// the runner's kDefaultSmemBytes reservation (EXPERT_FFN_MAX_SMEM_BYTES, the
-// gateup reservation = 24 KB), so no smem_bytes override is needed in the
-// kKernels row. The 16 is also the value the production persistent launch
-// reserves, so "passes kdev.sh" implies "has the shared memory it will get".
+// the expert-FFN bodies use: sA[BK][ROW_DIM_PER_BLOCK] + the double-buffered
+// sB[2][BK][COL_DIM_PER_BLOCK] = (1 + 2) * 16 * 128 * 4 B = 24 KB per worker
+// block, which fits comfortably under the runner's kDefaultSmemBytes reservation
+// (WORKER_OP_MAX_SMEM_BYTES = the gateup reservation = 40 KB), so no
+// smem_bytes override is needed in the kKernels row. The 16 is also the value
+// the production persistent launch reserves, so "passes kdev.sh" implies "has
+// the shared memory it will get".
 constexpr uint32_t kBK = 16u;
+
+__device__ __forceinline__ float SharedWeightLoad(const float* p, uint32_t i)
+{
+    return p[i];
+}
+
+__device__ __forceinline__ float SharedWeightLoad(
+    const __nv_bfloat16* p, uint32_t i)
+{
+    return __bfloat162float(p[i]);
+}
 
 // Y[rows, cols] = X · W over the output tile [row_beg,row_end) × [col_beg,col_end).
 // K = inner dim, N = output width. X is [M, K] row-major; W is K-major
@@ -59,54 +71,103 @@ __device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
     // Shared tiles: sA is transposed for coalesced access during accumulation
-    // (indexed [k-within-BK][row-within-tile]); sB is [k-within-BK][col-within-tile].
+    // (indexed [k-within-BK][row-within-tile]); sB is [k-within-BK][col-within-tile]
+    // and double-buffered — the K-loop pipelines (same scheme as
+    // down_accum_workerop.cu): the B tile for K-block k+1 is issued with
+    // cp.async into the other buffer while K-block k accumulates, and the A
+    // tile for k+1 is prefetched into registers. K-block order and per-thread
+    // FMA order are unchanged, so the result is bitwise identical to the
+    // synchronous loop.
     extern __shared__ float smem[];
     float* sA = smem;
-    float* sB = sA + kBK * ROW_DIM_PER_BLOCK;
+    char* sB = reinterpret_cast<char*>(sA + kBK * ROW_DIM_PER_BLOCK);
+    const uint32_t b_elements = kBK * COL_DIM_PER_BLOCK;
+    auto stage_b = [&](uint32_t k_base, uint32_t stage) {
+        auto valid = [&](uint32_t i) -> bool {
+            const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+            return i < b_elements && k_base + k < K && n < tile_width;
+        };
+        if (W.dtype() == DType::F32) {
+            float* dst = reinterpret_cast<float*>(sB) + stage * b_elements;
+            AsyncStageBTile(b_elements, t, dst,
+                [&](uint32_t i) -> const float* {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return W.raw_as<float>((uint64_t)(k_base + k) * ctx.weight_stride + tile_col + n);
+                }, valid);
+        } else {
+            __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(sB) + stage * b_elements;
+            AsyncStageBTile(b_elements, t, dst,
+                [&](uint32_t i) -> const __nv_bfloat16* {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return W.raw_as<__nv_bfloat16>((uint64_t)(k_base + k) * ctx.weight_stride + tile_col + n);
+                }, valid);
+        }
+    };
 
-    for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
-
-        // Load sA: X rows [tile_row, +height), cols [k_base, +kBK).
+    if (K != 0u) {
+        // Load sA: X rows [tile_row, +height), cols [0, +kBK).
         StageTile(ROW_DIM_PER_BLOCK * kBK, t,
             [&](uint32_t i) -> float {
                 uint32_t m = i / kBK;          // row within tile
                 uint32_t k = i % kBK;          // k within this kBK block
                 uint32_t global_row = tile_row + m;
-                uint32_t global_k   = k_base  + k;
+                uint32_t global_k   = k;
                 return (m < tile_height && global_k < K)
                     ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
             },
             [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
-
-        // Load sB: W rows [k_base, +kBK), cols [tile_col, +width). W is K-major
-        // (stride N), so W[global_k * N + global_col].
-        StageTile(kBK * COL_DIM_PER_BLOCK, t,
-            [&](uint32_t i) -> float {
-                uint32_t k = i / COL_DIM_PER_BLOCK;   // k within this kBK block
-                uint32_t n = i % COL_DIM_PER_BLOCK;   // col within tile
-                uint32_t global_k   = k_base   + k;
-                uint32_t global_col = tile_col + n;
-                return (global_k < K && n < tile_width)
-                    ? W[(uint64_t)global_k * ctx.weight_stride + global_col] : 0.f;
-            },
-            [&](uint32_t i, float v) { sB[i] = v; });
-
+        stage_b(0u, 0u);
+        WaitAsyncStage();
         __syncthreads();
 
-        // Accumulate this K-tile.
-        #pragma unroll
-        for (uint32_t k = 0; k < kBK; k++) {
-            #pragma unroll
-            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
+        uint32_t stage = 0u;
+        for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
+            const uint32_t next_k_base = k_base + kBK;
+            const bool has_next = next_k_base < K;
+            PrefetchedTile<8> next_a;
+            if (has_next) {
+                PrefetchTile(ROW_DIM_PER_BLOCK * kBK, t,
+                    [&](uint32_t i) -> float {
+                        const uint32_t m = i / kBK, k = i % kBK;
+                        const uint32_t global_row = tile_row + m;
+                        const uint32_t global_k   = next_k_base + k;
+                        return (m < tile_height && global_k < K)
+                            ? X[(uint64_t)global_row * ctx.in_stride + global_k] : 0.f;
+                    }, next_a);
+                stage_b(next_k_base, stage ^ 1u);
+            }
+
+            // Accumulate this K-tile.
+            auto accumulate_b = [&](auto* current_b) {
                 #pragma unroll
-                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c];
+                for (uint32_t k = 0; k < kBK; k++) {
+                    #pragma unroll
+                    for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                        const float a = sA[k * ROW_DIM_PER_BLOCK + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
+                        #pragma unroll
+                        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                            const uint32_t i = k * COL_DIM_PER_BLOCK +
+                                (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
+                            acc[r][c] += a * SharedWeightLoad(current_b, i);
+                        }
+                    }
                 }
+            };
+            if (W.dtype() == DType::F32) {
+                accumulate_b(reinterpret_cast<const float*>(sB) + stage * b_elements);
+            } else {
+                accumulate_b(reinterpret_cast<const __nv_bfloat16*>(sB) + stage * b_elements);
+            }
+
+            __syncthreads();
+            if (has_next) {
+                CommitPrefetchedTile(ROW_DIM_PER_BLOCK * kBK, t, next_a,
+                    [&](uint32_t i, float v) { sA[(i % kBK) * ROW_DIM_PER_BLOCK + i / kBK] = v; });
+                WaitAsyncStage();
+                __syncthreads();
+                stage ^= 1u;
             }
         }
-
-        __syncthreads();
     }
 
     // Write output tile (pure assign — B3 has no residual carrier).
