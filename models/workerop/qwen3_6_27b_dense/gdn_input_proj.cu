@@ -66,17 +66,6 @@ __device__ __forceinline__ void LoadFragment(const __nv_bfloat16* row, float* ds
     dst[4] = f2.x; dst[5] = f2.y; dst[6] = f3.x; dst[7] = f3.y;
 }
 
-// One scalar element of the A tile. sA keeps SOURCE order ([row][k]) — cp.async
-// copies contiguous runs and cannot transpose, so the transposed [k][row] store
-// (and its +4 padding) is gone and the MAC reads A back one scalar per
-// (row, k). Those reads broadcast within a warp (every lane pair reads the same
-// 2 addresses) and sit in the shadow of 128 FMAs per k.
-__device__ __forceinline__ float LoadElement(const float* p, uint32_t i) { return p[i]; }
-__device__ __forceinline__ float LoadElement(const __nv_bfloat16* p, uint32_t i)
-{
-    return __bfloat162float(p[i]);
-}
-
 // Four k-consecutive values of one sA row in ONE vector load: sA is
 // [row][k], so k..k+3 are contiguous (f32: 16 B float4; bf16: 8 B uint2,
 // unpacked as two bf16 pairs). Replaces four scalar shared loads per row;
