@@ -142,7 +142,7 @@ if command -v nvcc >/dev/null 2>&1; then
   for h in include/tapid/*.cuh; do
     hn="$(basename "$h")"
     printf '#include "tapid/%s"\n' "$hn" > "$_sc_tmp/lone.cu"
-    if ! nvcc -Iinclude -std=c++17 -arch="${ARCH:-sm_80}" -rdc=true -c "$_sc_tmp/lone.cu" \
+    if ! nvcc -Iinclude -I. -std=c++17 -arch="${ARCH:-sm_80}" -rdc=true -c "$_sc_tmp/lone.cu" \
          -o "$_sc_tmp/lone.o" > "$_sc_tmp/lone.log" 2>&1; then
       echo "public header not self-contained: $h" >&2
       cat "$_sc_tmp/lone.log" >&2
