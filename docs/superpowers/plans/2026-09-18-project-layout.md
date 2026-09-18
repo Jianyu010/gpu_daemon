@@ -260,7 +260,15 @@ tests/          → 不受限（测的就是内部）
 - [ ] **1c.3 FuncType**：core 的 `enum class FuncType : uint8_t` 去掉全部枚举项，注释写明 id 段（0–63 common + 测试，64+ 模型；`MAX_WORKER_OP` 上限不变）。新建 `include/kernels/op_ids.cuh`（Phase 3 搬到 `models/workerop/common/op_ids.cuh`）：`namespace common_op { inline constexpr FuncType MatrixSum{0}, ElemMul{1}, Gemm{2}, Softmax{3}, ReLU{4}, GELU{5}, SiLU{6}, GateUpSwiGLU{8}, Down{9}; }`；`StageTag{7}` 放进测试夹具公共头。全仓 `FuncType::X` → `common_op::X`（测试、`sops_builtin.cu`、`examples/` 也改，保持示例准确）。core 剩下的点名：`Job` 默认 `func_type{FuncType::MatrixSum}` → `FuncType{}`（同为 0）；其余两处见 1c.5、1c.6。
 - [ ] **1c.4 WeightRole**：core 只留 `enum class WeightRole : uint16_t { Invalid = UINT16_MAX };`。22 个角色按原数值挪走：qwen 角色 → `qwen27b_contract.cuh`（`namespace qwen27b::role`），`ExpertGate/Up/Down` → `op_ids.cuh`（`namespace common_role`）。`pyshim.cu` 的 ABI 表删掉角色项，python `tapid/bench/abi.py` 读取点改为从模型 python 常量取（`python/tapid/phase5b/qwen27b.py`，Phase 6 随它搬走）；ABI 表后续项若因删除而移位，同一 commit 里同步 `abi.py`，并跑 `test_bench_abi.py` / `test_protocol_abi.py`。
 - [ ] **1c.5 Softmax 整行 tile**：`registries.cu` `UniformPlan` 今天按 `stage->func == Softmax` 决定整行。改成由描述符决定——先查 `TileStrategyInput` 能否拿到该 stage 的 `KernelDescriptor`，再枚举**所有**已注册描述符里 `shape == RowReduce` 的 op 与**所有** SOP 里用这些 op 且 stage shape 为 `Uniform` 的地方，证明新条件与旧条件选中的 (op, stage) 集合完全相同。证明不了就停下来报告（可能需要给 `KernelDescriptor` 加显式位，那是 SDK 改动，要用户点头）。
-- [ ] **1c.6 BlockClass / Legacy 路径（先调查，后实现）**：core 今天依赖 node_kind 0 = Legacy SOP（`buffer_types.cuh` 默认 `block_class{Legacy}`、`pipeline_validate.cuh:35` 特判 Legacy/TestA/TestB、`coordinate_daemons.cu:79` `Step{}`、`BuildPipelineGraph` 走 `Step{}`、`device_agent.cu` 默认 pipeline `func = MatrixSum`）。调查子任务只读不改，产出：非 program 路径的完整调用链、node 0 SOP 的哪些字段真被用到、哪些 target / 测试走这条路径。控制者带着证据让用户在"core 自有 node 0 直通节点（stage 来自 PipelineDescriptor）"与"删除非 program 路径"之间选，再实现。
+- [ ] **1c.6 BlockClass / Legacy 路径（已调查，用户选方案 C，2026-09-19）**：调查结论——非 program 路径（`set_pipeline` / `update_directive` → `PipelineDescriptor`）**从不查询已注册 SOP**，node 0 只是标签（图只读 `group_count`），它的"配方"本来就内联在 core（`BuildPipelineGraph` 的 `SOP{}` + JobIssuer 的 SingleSink / RoutedExpert / `DefaultStageTiling` 默认值）；MatrixSum 只经两个 core 默认值漏进来：`device_agent.cu:925-938` 的默认 pipeline 与 `scheduler_daemons.cu:2502-2505` 读 `DataBlock.func_type`（默认 MatrixSum）的兜底。生产路径（pyshim / Qwen E2E）不走它。改动：
+  1. `pipeline_validate.cuh:33-37` 删 Legacy/TestA/TestB 硬编码，改为 `return SopRegistered(k)`（或等价的注册查询）。
+  2. `BlockClass` 去掉枚举名（与 FuncType 同样变成不透明 id，数值 0/1/2 由注册方命名：builtin SOP 在 `sops_builtin.cu` 里用本地常量，测试在夹具里）；`buffer_types.cuh:759` 的 `block_class{Legacy}` 默认改为 `BlockClass{}`。
+  3. `device_agent.cu` 默认 pipeline 改为 `n_stages = 0`（不点名任何 op）。
+  4. 删 `DataBlock.func_type` 字段及 `scheduler_daemons.cu:2502-2505` 的兜底（还有 `directive_type` 若同样只服务兜底，一并删；先 grep 全部读写点）。
+  5. **既无 program 也无 pipeline 时 submit 直接拒绝并报错**（用户决定）：在 host 侧 submit / feed 入口检查 `ProgramLoaded() || pipeline.n_stages > 0`，否则返回明确错误码；今天这种 token 会卡在 `pc = INVALID_PC` 永不被捡起。
+  6. 依赖默认 pipeline 的测试在 setup 里显式 `set_pipeline({common_op::MatrixSum ...})`：pipeline_test B6、coord 的 expertshare-full-house / baton-authoritative / request-baton-authoritative / direct-write-large-copy、phase4 hotspot-threshold、ipc submit-fetch / concurrent / update-directive、`tapid_test` 自检（`src/main.cu:54` → `io_interface.cu:609`）。改写 sop_test H5/H5b（"合法但无 SOP 的 kind"不再能装载）。
+  7. 另一处 core 点名 op：`scheduler_daemons.cu:3291` 的 `FuncType::Down`——查清用途，改成描述符/SOP 驱动或删除，不许保留具体 op 名。
+  重跑：`pipeline` `sop` `sop_unsupported` `coord` `runtime_api` `step6p5` `sop_gate` + phase3 / phase4 / ipc e2e + `tapid_test` + CONTRACTS + `test_protocol_abi.py`。
 - [ ] **1c.7 lint**：`sdk_boundary_lint.sh` 加模型侧规则（上面 1c.2 那些路径只许 include `tapid/`、`tools/`、`models/`、`kernels/`、同目录头、std/CUDA）与 tools 规则（只许 std/CUDA/`tools/`）；`core_model_boundary.sh` 加词表规则（core 文件不出现 `common_op::`、`common_role::`、`qwen27b::`、`FuncType::[A-Z]`、`WeightRole::` 除 `Invalid`）。每条规则都先造一个违例确认 FAIL，再恢复。
 - [ ] **1c.8** 每个子项各一个 commit，各自 `VERIFY` 后 push。
 - [ ] **Checkpoint A（GPU，`gpu run` 排队，不 reserve）**：1c 全部完成后一起跑：Phase 1b 末尾列的 gate + `phase3-e2e` `phase4-e2e` `ipc-e2e` + E2E 4/32/64/1024 tok 与 base 对拍，要求 bit-identical、时延在噪声内。
@@ -328,6 +336,7 @@ tests/          → 不受限（测的就是内部）
 6. `include/`、`src/` 保持单数
 7. **依赖准则**（用户 2026-09-18）：core 绝不引用外部代码；模型不引用 core 内部，WorkerOP / SOP 只经 SDK 注册；双方都需要的叶子代码放顶层 `tools/`
 8. 容量上限归 core（不再按模型 -I 选头文件）
+9. Legacy / 非 program 路径：方案 C（保留路径，清掉 core 默认值），无 program 无 pipeline 的 submit 拒绝并报错
 
 ## 7. 风险
 
