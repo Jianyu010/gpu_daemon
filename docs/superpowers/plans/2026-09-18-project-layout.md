@@ -196,25 +196,15 @@ GPU_Daemon/
 
 ## 5. 分阶段执行
 
-每个 Phase 结束：docker 全量编译 + 源码契约 → commit（message 写清验证了什么、什么还欠着）→ push。GPU 验证集中在 Checkpoint A（P1 后）和 Checkpoint B（全部完成后）。
+每个 Phase 结束：**编译门禁（记为 `VERIFY`）** → commit（message 写清验证了什么、什么还欠着）→ push。GPU 验证集中在 Checkpoint A（1b 后）和 Checkpoint B（全部完成后），用 `gpu run` 排队，不 reserve。
 
-**docker 编译命令（全文通用，记为 `DOCKER_BUILD`）：**
-
-```bash
-docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3.1-devel-ubuntu22.04 \
-  bash -lc 'make -j8 ARCH=sm_89 $(scripts/run_gates.sh --list-targets) op-body-bench tapid tapid-pyshim tapid-profile-pyshim sop-gate-profile-test core-profile-test graph-builder-test phase3-e2e phase4-e2e ipc-e2e coord-e2e 2>&1 | tail -40'
-```
-
-（`--list-targets` 在 Task 0.1 加。）
-
-**契约命令（记为 `CONTRACTS`）：** `make sdk-boundary-lint test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase5a-step4p5-source-contracts test-phase5a-step5-source-contracts test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-phase4b-shutdown-contracts`
+**`VERIFY`** = 控制者提供的节点校验脚本（仓库外，含节点路径所以不入库）：把 HEAD 推到 `wip/project-layout`，在 GPU 节点上（不占 GPU）`make clean` 后用 `make -k` 逐个编译 `run_gates.sh` GATES 表里的全部二进制 + `tapid tapid_test phase3/phase4/ipc e2e runner coord_registry_runner libtapid_py.so libtapid_profile_py.so sop_gate_profile_test core_profile_test graph_builder_test op_body_bench runtime_shape_test qwen27b_kernel_test`，再跑 CONTRACTS 表里全部源码契约、`test-contracts` 等 5 个 host 编译即跑的契约、`graph-builder-test runtime-shape-test group-runtime-test`，以及 pytest。判据：结果表与 base 基线（`…-baseline.md`）逐行对比，不许多出任何 FAIL。docker 不再作为门禁（mac 上模拟 amd64 太慢，节点有真 CUDA 13 + sm_89）。
 
 ### Phase 0 — 基线与清理
 
-- [ ] **0.1** `scripts/run_gates.sh` 加 `--list-targets`（只打印 GATES 表里去重后的 make target，不编译不运行）。纯脚本改动，不影响任何二进制。
-- [ ] **0.2** 用 0.1 之后的脚本在 base 源码上跑 `DOCKER_BUILD`，记录哪些 target 本来就编不过（memory 记录：dev 上 `datablock_test` 链接失败）。结果写进 `docs/superpowers/plans/2026-09-18-project-layout-baseline.md`：每个 target ✅/❌ + 报错首行。之后每个 Phase 的判据是"不比基线多坏一个"。
-- [ ] **0.3** 删除 §3.4 的文件。`git grep` 确认活代码（Makefile / scripts / src / include / tests / python）无引用；docs 里的历史引用不管。
-- [ ] **0.4** `DOCKER_BUILD` + `CONTRACTS`，对比基线 → commit `chore(layout): drop one-shot reports, probes and orphan tests` → push。
+- [ ] **0.1** 在 base `ed3d279` 上跑 `VERIFY`，结果表写进 `docs/superpowers/plans/2026-09-18-project-layout-baseline.md`（只写 target 与 ok/FAIL、首条错误，不写节点路径）。
+- [ ] **0.2** 删除 §3.4 的文件。`git grep` 确认活代码（Makefile / scripts / src / include / tests / python）无引用；docs 里的历史引用不管。
+- [ ] **0.3** `VERIFY`，对比基线 → commit `chore(layout): drop one-shot reports and probes` → push。
 
 ### Phase 1 — 切断 core → model 依赖（第一处语义改动，布局不动）
 
@@ -238,7 +228,7 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
   echo "PASS core-model boundary"
   ```
   先在 1.1 之前跑一次确认它 FAIL（证明契约能抓到），1.4 后 PASS。
-- [ ] **1.6** `DOCKER_BUILD` + `CONTRACTS` → commit `refactor(core): select model capacity at build time; core no longer names a model` → push。
+- [ ] **1.6** `VERIFY` → commit `refactor(core): select model capacity at build time; core no longer names a model` → push。
 - [ ] **Checkpoint A（GPU，节点；在 1b 完成后一起跑）**：`scripts/run_gates.sh`（单卡可跑的全部）+ E2E 4/32/64/1024 tok 与 base 同一次 reservation 对拍，要求输出 bit-identical、时延在噪声内。
 
 ### Phase 1b — Tier-1 内建 kernel 改成注册派发（第二处语义改动，布局不动）
@@ -259,7 +249,7 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
 - [ ] **1b.3** `func_registry.cuh`：删掉 switch 与 5 个 `kernels/*.cuh` include，`WorkerDispatch` 只剩注册派发分支（`WorkerBodyFor` → `BuildTileCtx` → `body(ctx)`）。更新文件头注释（"加一个 FuncType 需要改这里"的 5 步说明作废）以及 `worker_op.cuh:449`、`sop_registry.cuh:46`、`registries.cu:471` 里 "Tier-1 switch / D4.1" 的注释。
 - [ ] **1b.4** 重复注册：今天不链 `sops_builtin.cu` 的 target（`sop_test`、`sop_gate_test`、`libtapid_py.so`、`libtapid_profile_py.so`、`sop_gate_profile_test`、wheel、movement）都链 `src/kernels/*.cu`；1b.2 之后它们会拿到 7 条新注册。其中 `tests/sop_test_sops.cu:244` 自己也注册了 `FuncType::MatrixSum`，同 id 两条注册会被 registry 标成 duplicate、两条都失效。处理：在 `tests/sop_test_sops.cu` 加 constexpr 逐字段比较，证明它的 `MATRIX_SUM_DESC` 与 builtin 的 `EXPERT_ELEMENTWISE_DESC` 相同（缺省字段 `weight_extent`/`shape` 为 0 = `ByDimRule`/`Uniform`），然后删掉夹具的那条注册；不相同就停下来报告。
 - [ ] **1b.5** 查 `sop_test --unsupported`、`sdk_dropin_sop_test`、`graph_builder_test` 是否依赖"某个 Tier-1 op 在该二进制里未注册"。H9/H10 用局部描述符数组，不受影响。有依赖的改用一个测试段的未注册 FuncType。
-- [ ] **1b.6** `DOCKER_BUILD` + `CONTRACTS` → commit `refactor(worker): builtin ops dispatch through the registry; drop the Tier-1 switch` → push。
+- [ ] **1b.6** `VERIFY` → commit `refactor(worker): builtin ops dispatch through the registry; drop the Tier-1 switch` → push。
 - [ ] **Checkpoint A 扩展**：1b 用到的 GPU gate：`pipeline`（Legacy MatrixSum）、`sop`、`sop_unsupported`、`sop_gate`、`wheel`、`movement`、`runtime_api`、`step6p5`，另外 `phase3-e2e`、`phase4-e2e`、`ipc-e2e` 各跑一次（它们用 MatrixSum/ElemMul/SiLU/Gemm/Softmax/GELU）。Legacy 输出必须与 base 逐字节一致。
 
 ### Phase 2 — core 搬家
@@ -269,7 +259,7 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
 - [ ] **2.3** `relayout.py p2_core.tsv` dry-run，检查输出无未解析项 → `--apply`。
 - [ ] **2.4** Makefile：`CU_SRCS`/`KERNEL_SRCS` 改为 `CORE_SRCS := $(wildcard src/core/shared/*.cu src/core/host_side/*.cu src/core/device_side/*/*.cu)`，入口 `src/core/apps/*.cu` 单列；`vpath %.cu` 目录表、各 `$(BUILD_DIR)/%.o: <dir>/%.cu` 规则、`LIB_CU_OBJS`、`test-daemon-layout` 的 grep 路径全部更新。`src/core/host_side/pyshim.cu`、`tapid_runtime.cu`、`tapid_layer_shape.cu` 必须**排除**在 `CORE_SRCS` 外（今天它们在 `src/tapid/` 正是为了不被通配进其他 target）。
 - [ ] **2.5** `sdk_boundary_lint.sh`：私有头黑名单正则换成一条规则——drop-in TU 不得 include `core/`。
-- [ ] **2.6** `DOCKER_BUILD` + `CONTRACTS`（全部源码契约的路径由 relayout 改写，逐个确认 PASS）→ commit `refactor(layout): move core into include/core and src/core (host_side / device_side)` → push。
+- [ ] **2.6** `VERIFY`（全部源码契约的路径由 relayout 改写，逐个确认 PASS）→ commit `refactor(layout): move core into include/core and src/core (host_side / device_side)` → push。
 
 ### Phase 3 — models 搬家
 
@@ -277,7 +267,7 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
 - [ ] **3.2** Makefile：`MODEL ?= qwen3_6_27b_dense`；`MODEL_DIR := models/model_assembly/$(MODEL)`；`INC_FLAGS := -Iinclude -I. -I$(MODEL_DIR)`；`QWEN27B_KERNEL_SRCS` → `MODEL_WORKEROP_SRCS := $(wildcard models/workerop/common/*.cu models/workerop/$(MODEL)/*.cu)`；`QWEN27B_SOP_SRCS` → `MODEL_SOP_SRCS := $(wildcard models/sop/common/*.cu models/sop/$(MODEL)/*.cu)`；`hf_format.cu` 进 model_format 测试的源列表。原来所有 lib 集合里的 `$(KERNEL_SRCS)` 换成 `$(COMMON_WORKEROP_SRCS)`（`models/workerop/common/*.cu`），原来含 `sops_builtin.cu` 的集合改含 `models/sop/common/builtin_sops.cu`，各 target 的链接集合保持与搬家前一一对应。
 - [ ] **3.2b** `HEADERS := $(shell find $(INC_DIR) -name '*.cuh' -o -name '*.h')` 扩到 `include models tests/common`——否则单次编译的 gate 二进制在 model 头改动后不会重建（Makefile 注释里写过这个"跑的是没编的代码"陷阱）。
 - [ ] **3.3** `sdk_boundary_lint --extra-dropin-dir` 改为 `models/workerop models/sop`；允许 models 内部互相 include `models/…`，禁止 include `core/`。
-- [ ] **3.4** `DOCKER_BUILD` + `CONTRACTS` → commit `refactor(layout): move WorkerOPs, SOPs and model spec into models/` → push。
+- [ ] **3.4** `VERIFY` → commit `refactor(layout): move WorkerOPs, SOPs and model spec into models/` → push。
 
 ### Phase 4 — tests 重排（ut / st）+ golden
 
@@ -285,14 +275,14 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
 - [ ] **4.2** Makefile 测试规则、`vpath`、`run_gates.sh` 路径、`Dockerfile` target 列表更新；`.gitignore` 的 `golden/real/*` 规则整体改成 `tests/golden/real/*`。
 - [ ] **4.3** `scripts/gen_golden.py` 默认输出目录、`kdev.sh --goldens`、真权重工具的 `--reference-dir` 默认值改到 `tests/golden/`。
 - [ ] **4.4** 节点迁移说明写进 `tests/golden/real/README.md`：节点上 gitignored 的大文件不随 git 走，需要执行 `mv golden/real/* tests/golden/real/`（**不要** `git clean -x`，会删掉它们）。
-- [ ] **4.5** `DOCKER_BUILD` + `CONTRACTS` → commit → push。
+- [ ] **4.5** `VERIFY` → commit → push。
 
 ### Phase 5 — scripts 重排 + tests/tools 拆分
 
 - [ ] **5.1** `scripts/migrate/p5_scripts.tsv`（§3.3 + §3.2 里 `tests/tools` 的 real_weights 部分 + `prefill_common.py` → `models/model_assembly/…/prefill.py`）→ dry-run → `--apply`。
 - [ ] **5.2** 被拆开的 python 原来是同目录 import（`from prefill_common import …`）。给 `models/`、`models/model_assembly/`、`models/model_assembly/qwen3_6_27b_dense/` 加空 `__init__.py`，调用方改为 `from models.model_assembly.qwen3_6_27b_dense import prefill`；benchmark / st 脚本开头只做一件事：把仓库根和 `python/` 放进 `sys.path`。在节点上对每个脚本跑 `--help` 确认 import 通。
 - [ ] **5.3** Makefile `op-body-bench` 源路径 → `scripts/benchmark/op_body_bench.cu`。
-- [ ] **5.4** `DOCKER_BUILD` + `CONTRACTS` + `python3 -m pytest -q tests/ut/python/real_weights` → commit → push。
+- [ ] **5.4** `VERIFY` + `python3 -m pytest -q tests/ut/python/real_weights` → commit → push。
 
 ### Phase 6 — python 重排
 
@@ -300,7 +290,7 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
 - [ ] **6.2** `tapid/bench/runner.py` 的 `discover()`：从写死的包名 `tapid.bench.cases` 改为按目录发现，默认 `tests/st/models/pipeline_cases`，`--cases-dir` 可覆盖；`pdev.sh` 传默认目录。
 - [ ] **6.3** `python/tests/*` → `tests/ut/python/`；加 `tests/ut/python/conftest.py` 把 `python/` 放进 `sys.path`；`run_gates.sh` CONTRACTS 段加 `python3 -m pytest -q tests/ut/python`（不需要 GPU 的部分；需要 `.so` 的用例已有 skip 逻辑，逐个确认）。
 - [ ] **6.4** `python/tapid/phase5b/qwen27b.py` → `models/model_assembly/…/qwen27b.py`，更新 importers；`phase5b/` 其余（golden 生成与参考 harness）暂留。
-- [ ] **6.5** `pytest` + `DOCKER_BUILD` 里的 `tapid-pyshim` → commit → push。
+- [ ] **6.5** `VERIFY` → commit → push。
 
 ### Phase 7 — 文档
 
@@ -330,4 +320,4 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
 - **vpath 基名冲突**：Makefile 用 `vpath` 按基名找源文件，基名必须全仓唯一；relayout 工具在 apply 前检查新增目录下的基名冲突。
 - **节点上的 gitignored 数据**：`golden/real/` 搬家后旧路径的数据不会自己过去（Task 4.4）。
 - **Phase 1b 的链接集合变化**：原本不链 `sops_builtin.cu` 的 target 会多出 7 个已注册 op，这改变了这些二进制的"可用 op 集合"，靠 1b.4/1b.5 把依赖找全。
-- **没有 CUDA 的 mac**：docker 只能证明编译；行为只能靠 Checkpoint A/B。
+- **编译 ≠ 行为**：`VERIFY` 只证明编译与静态契约；行为只能靠 Checkpoint A/B。
