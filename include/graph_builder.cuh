@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "capacity.cuh"
 #include "graph_orchestration.cuh"
 #include "pipeline_validate.cuh"
 #include "sop_registry.cuh"

@@ -6,6 +6,7 @@
 #include <cuda/atomic>
 
 #include "buffer_types.cuh"
+#include "capacity.cuh"
 #include "graph_instance.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/stage_tiling.cuh"
