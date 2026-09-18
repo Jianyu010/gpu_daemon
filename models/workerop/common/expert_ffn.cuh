@@ -30,13 +30,16 @@ __device__ __forceinline__ void ElemStore(__nv_bfloat16* p, uint64_t i, float v)
 }
 
 static constexpr uint32_t EXPERT_FFN_BK = 16u;
-// GateUp double-buffers BOTH operands: sA[2][BK][ROW_DIM_PER_BLOCK] (input
-// dtype) + sBg[2][BK][COL_DIM_PER_BLOCK] + sBu[2][BK][COL_DIM_PER_BLOCK], so
-// the K-loop can stream the next A and B tiles in behind the current MAC.
-// Worst case (TA=TG=TU=float) is (2*BK*ROW + 4*BK*COL) * 4 B = 48 KB.
+// GateUp TRIPLE-buffers BOTH operands: sA[3][BK][ROW_DIM_PER_BLOCK] (input
+// dtype) + sBg[3][BK][COL_DIM_PER_BLOCK] + sBu[3][BK][COL_DIM_PER_BLOCK], so
+// the K-loop runs a lookahead-2 pipeline — K-blocks j and j+1 are in flight
+// while block j accumulates and block j+2 is issued into the buffer block
+// j-1 just vacated. Worst case (TA=TG=TU=float) is
+// (3*BK*ROW + 6*BK*COL) * 4 B = 72 KB; the persistent launch already opts in
+// via cudaFuncAttributeMaxDynamicSharedMemorySize.
 static constexpr size_t EXPERT_FFN_GATEUP_SMEM_BYTES =
-    (2u * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-     4u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
+    (3u * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
+     6u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES =
     (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + 2u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 // Full attention stages one 8x256 K block and one equally sized V block.
@@ -66,8 +69,8 @@ static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = WORKER_OP_MAX_SMEM_BYTES;
 template <typename TA, typename TG, typename TU>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
 {
-    return 2u * sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-           2u * (sizeof(TG) + sizeof(TU)) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+    return 3u * sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
+           3u * (sizeof(TG) + sizeof(TU)) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
 }
 template <typename TA, typename TB>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
@@ -164,33 +167,36 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
 
     // One raw byte region carved into independently typed spans: activations,
     // gate weights and up weights may all have different storage dtypes. All
-    // three are DOUBLE-BUFFERED (2 * BK elements per span) so the K-loop can
-    // stream the next A and B tiles in with cp.async behind the current MAC —
-    // the A tile used to be re-staged through a synchronous StageTile store at
-    // the END of each K-iter, which exposed one full global-load latency every
-    // iteration (with one CTA per SM there is no second CTA to fill that
-    // window).
+    // three are TRIPLE-BUFFERED (3 * BK elements per span) so the K-loop runs
+    // a lookahead-2 pipeline: K-blocks j and j+1 are in flight while block j
+    // accumulates, and block j+2 is issued into the buffer block j-1 just
+    // vacated (with one CTA per SM there is no second CTA to fill the window,
+    // and the loaded-memory latency tail a 1-deep pipeline exposed every
+    // iteration needs two K-blocks of MAC to hide).
     constexpr uint32_t kAElements = BK * ROW_DIM_PER_BLOCK;
     constexpr uint32_t kBElements = BK * COL_DIM_PER_BLOCK;
     extern __shared__ char ffn_smem[];
     TA* sA0 = reinterpret_cast<TA*>(ffn_smem);
     TA* sA1 = sA0 + kAElements;
-    TG* sBg0 = reinterpret_cast<TG*>(ffn_smem + 2u * sizeof(TA) * kAElements);
+    TA* sA2 = sA1 + kAElements;
+    TG* sBg0 = reinterpret_cast<TG*>(ffn_smem + 3u * sizeof(TA) * kAElements);
     TG* sBg1 = sBg0 + kBElements;
+    TG* sBg2 = sBg1 + kBElements;
     TU* sBu0 = reinterpret_cast<TU*>(
-        ffn_smem + 2u * sizeof(TA) * kAElements +
-        2u * sizeof(TG) * kBElements);
+        ffn_smem + 3u * sizeof(TA) * kAElements +
+        3u * sizeof(TG) * kBElements);
     TU* sBu1 = sBu0 + kBElements;
+    TU* sBu2 = sBu1 + kBElements;
 
     if (K != 0) {
         // A tile element i = (m = i / BK, k = i % BK): row-major, so the raw
         // copy lands as sA[m][k] — SOURCE order. cp.async copies contiguous
-        // runs and cannot transpose, and adjacent elements being k-adjacent is
-        // exactly what the staging wants: global reads coalesce and the BF16
-        // pair path pairs k-consecutive elements, which are contiguous in X.
-        // No conversion on the way in; the MAC widens at the point of use.
+        // runs and cannot transpose, and adjacent elements being k-adjacent
+        // is exactly what the staging wants: global reads coalesce and every
+        // staged run stays contiguous in X. No conversion on the way in; the
+        // MAC widens at the point of use.
         auto stage_a = [&](uint32_t k_base, uint32_t stage) {
-            TA* dst = stage ? sA1 : sA0;
+            TA* dst = stage == 0u ? sA0 : (stage == 1u ? sA1 : sA2);
             auto valid = [&](uint32_t i) -> bool {
                 const uint32_t m = i / BK, k = i % BK;
                 return i < kAElements && m < tile_height && k_base + k < K;
@@ -205,49 +211,59 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
             const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
             return i < kBElements && base + k < K && n < tile_width;
         };
-        stage_a(0u, 0u);
-        AsyncStageBTile(kBElements, t, sBg0,
-            [&](uint32_t i) -> const TG* {
-                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                return Wg + (uint64_t)k * weight_stride + tile_col + n;
-            }, [&](uint32_t i) -> bool { return valid_b(0u, i); });
-        AsyncStageBTile(kBElements, t, sBu0,
-            [&](uint32_t i) -> const TU* {
-                const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                return Wu + (uint64_t)k * weight_stride + tile_col + n;
-            }, [&](uint32_t i) -> bool { return valid_b(0u, i); });
-        WaitAsyncStage();
-        __syncthreads();
+        auto stage_bg = [&](uint32_t k_base, uint32_t stage) {
+            TG* dst = stage == 0u ? sBg0 : (stage == 1u ? sBg1 : sBg2);
+            AsyncStageBTile(kBElements, t, dst,
+                [&](uint32_t i) -> const TG* {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return Wg + (uint64_t)(k_base + k) * weight_stride + tile_col + n;
+                }, [&](uint32_t i) -> bool { return valid_b(k_base, i); });
+        };
+        auto stage_bu = [&](uint32_t k_base, uint32_t stage) {
+            TU* dst = stage == 0u ? sBu0 : (stage == 1u ? sBu1 : sBu2);
+            AsyncStageBTile(kBElements, t, dst,
+                [&](uint32_t i) -> const TU* {
+                    const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                    return Wu + (uint64_t)(k_base + k) * weight_stride + tile_col + n;
+                }, [&](uint32_t i) -> bool { return valid_b(k_base, i); });
+        };
 
-        uint32_t stage = 0u;
-        for (uint32_t k_base = 0; k_base < K; k_base += BK) {
-            const uint32_t next_k_base = k_base + BK;
-            const bool has_next = next_k_base < K;
-            if (has_next) {
-                // All three operands of K-block k+1 stream in behind the MAC
-                // on K-block k — a full K-iter of compute covers the latency.
-                stage_a(next_k_base, stage ^ 1u);
-                TG* next_bg = stage ? sBg0 : sBg1;
-                TU* next_bu = stage ? sBu0 : sBu1;
-                AsyncStageBTile(kBElements, t, next_bg,
-                    [&](uint32_t i) -> const TG* {
-                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                        return Wg + (uint64_t)(next_k_base + k) * weight_stride + tile_col + n;
-                    }, [&](uint32_t i) -> bool { return valid_b(next_k_base, i); });
-                AsyncStageBTile(kBElements, t, next_bu,
-                    [&](uint32_t i) -> const TU* {
-                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                        return Wu + (uint64_t)(next_k_base + k) * weight_stride + tile_col + n;
-                    }, [&](uint32_t i) -> bool { return valid_b(next_k_base, i); });
+        // Prologue: K-blocks 0 and 1 in flight; the loop's first wait covers
+        // block 0. Three cp.async groups are committed per K-block (A, gate,
+        // up), which is what the wait prior counts.
+        const uint32_t n_blocks = (K + BK - 1u) / BK;
+        stage_a(0u, 0u);
+        stage_bg(0u, 0u);
+        stage_bu(0u, 0u);
+        if (n_blocks > 1u) {
+            stage_a(BK, 1u);
+            stage_bg(BK, 1u);
+            stage_bu(BK, 1u);
+        }
+        for (uint32_t j = 0; j < n_blocks; j++) {
+            const uint32_t k_base = j * BK;
+            const bool has_next = j + 1u < n_blocks;
+            const bool has_next2 = j + 2u < n_blocks;
+            uint32_t prior = has_next ? 3u : 0u;
+            if (has_next2) {
+                const uint32_t next2_k_base = k_base + 2u * BK;
+                const uint32_t next2_buf = (j + 2u) % 3u;
+                stage_a(next2_k_base, next2_buf);
+                stage_bg(next2_k_base, next2_buf);
+                stage_bu(next2_k_base, next2_buf);
+                prior += 3u;
             }
+            WaitAsyncStage(prior);
+            __syncthreads();
 
             // GateUp owns two 8x8 accumulator fragments and sits at the
             // register ceiling (254/255 with __launch_bounds__(256,1)), so the
             // MAC keeps its scalar ElemLoad reads — hoisting fragments here
             // would spill. K-block order and FMA order are unchanged.
-            TA* current_a = stage ? sA1 : sA0;
-            TG* current_bg = stage ? sBg1 : sBg0;
-            TU* current_bu = stage ? sBu1 : sBu0;
+            const uint32_t buf = j % 3u;
+            TA* current_a = buf == 0u ? sA0 : (buf == 1u ? sA1 : sA2);
+            TG* current_bg = buf == 0u ? sBg0 : (buf == 1u ? sBg1 : sBg2);
+            TU* current_bu = buf == 0u ? sBu0 : (buf == 1u ? sBu1 : sBu2);
             #pragma unroll
             for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
@@ -261,12 +277,9 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
                 }
             }
 
+            // All warps done with buffer j%3 — iteration j+1 re-fills it with
+            // K-block j+3.
             __syncthreads();
-            if (has_next) {
-                WaitAsyncStage();
-                __syncthreads();
-                stage ^= 1u;
-            }
         }
     }
 

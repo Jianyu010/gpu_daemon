@@ -23,7 +23,7 @@
 
 namespace {
 
-// Shared K-tiles, each DOUBLE-BUFFERED (2 * kBK * 128 elements per operand):
+// Shared K-tiles, each TRIPLE-BUFFERED (3 * kBK * 128 elements per operand):
 // sA holds the input tile in its storage dtype, sB the weight tile in its
 // storage dtype. Both stream in with cp.async one K-block ahead of the MAC —
 // the A tile used to be register-prefetched through a per-load asm barrier,
@@ -76,11 +76,11 @@ __device__ __forceinline__ float LoadElement(const __nv_bfloat16* p, uint32_t i)
 }
 
 // K-tile size for shared-memory K-blocking. Matches the BK the in-tree GEMM and
-// the shipped Down body use. sA[2][BK][ROW_DIM_PER_BLOCK] (input dtype) and
-// sB[2][BK][COL_DIM_PER_BLOCK] (weight dtype) are both double-buffered and
-// cp.async-staged: ~24 KB per worker block with BF16 weights (the production
-// pairing), 32 KB with F32 — under WORKER_OP_MAX_SMEM_BYTES (the gateup
-// reservation, 48 KB).
+// the shipped Down body use. sA[3][BK][ROW_DIM_PER_BLOCK] (input dtype) and
+// sB[3][BK][COL_DIM_PER_BLOCK] (weight dtype) are all triple-buffered and
+// cp.async-staged: ~36 KB per worker block with BF16 weights (the production
+// pairing), 48 KB with F32 — under WORKER_OP_MAX_SMEM_BYTES (the gateup
+// reservation, 72 KB).
 constexpr uint32_t kBK = 16u;
 
 constexpr uint32_t kAElements = (uint32_t)ROW_DIM_PER_BLOCK * kBK;
@@ -146,15 +146,16 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
 
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
-    // Shared tiles, DOUBLE-BUFFERED: sA (input dtype) keeps source order
+    // Shared tiles, TRIPLE-BUFFERED: sA (input dtype) keeps source order
     // ([row-within-tile][k-within-BK] — cp.async cannot transpose); sB (weight
-    // dtype) is [k-within-BK][col-within-tile]. The K-loop pipelines: the A and
-    // B tiles for K-block k+1 are issued with cp.async into the other buffers
-    // while K-block k accumulates. K-block order and per-thread FMA order are
-    // unchanged, so the result is bitwise identical to the synchronous loop.
+    // dtype) is [k-within-BK][col-within-tile]. The K-loop pipelines with
+    // lookahead 2: K-blocks j and j+1 stay in flight while block j
+    // accumulates, and block j+2 is issued at the top of iteration j into the
+    // buffer block j-1 just vacated. K-block order and per-thread FMA order
+    // are unchanged, so the result is bitwise identical to the sync loop.
     extern __shared__ float smem[];
     char* sA = reinterpret_cast<char*>(smem);
-    char* sB = sA + 2u * kAElements * (H.dtype() == DType::F32 ? 4u : 2u);
+    char* sB = sA + 3u * kAElements * (H.dtype() == DType::F32 ? 4u : 2u);
     const uint32_t b_elements = kBElements;
     // A tile element i = (m = i / kBK, k = i % kBK): row-major, so the raw copy
     // lands as sA[m][k]. Adjacent elements are k-adjacent — global reads
@@ -209,21 +210,37 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
     };
 
     if (K != 0) {
+        // THREE-BUFFER pipeline (lookahead 2): K-blocks j and j+1 are in
+        // flight while block j accumulates, and block j+2 is issued at the
+        // top of iteration j into the buffer block j-1 just vacated. The wait
+        // therefore never blocks on the tile being computed — each staged
+        // tile gets TWO K-blocks of MAC (plus both barriers) to land in,
+        // which covers the loaded-memory latency tail a 1-deep pipeline
+        // exposed every iteration. stage_a/stage_b each commit one cp.async
+        // group per call, so two groups are in flight per K-block and the
+        // wait prior counts them. K-block order and per-thread FMA order are
+        // unchanged, so the result is bitwise identical to the sync loop.
+        const uint32_t n_blocks = (K + kBK - 1u) / kBK;
         stage_a(0u, 0u);
         stage_b(0u, 0u);
-        WaitAsyncStage();
-        __syncthreads();
-
-        uint32_t stage = 0u;
-        for (uint32_t k_base = 0; k_base < K; k_base += kBK) {
-            const uint32_t next_k_base = k_base + kBK;
-            const bool has_next = next_k_base < K;
-            if (has_next) {
-                // Both operands of K-block k+1 stream in behind the MAC on
-                // K-block k — a full K-iter of compute covers the latency.
-                stage_a(next_k_base, stage ^ 1u);
-                stage_b(next_k_base, stage ^ 1u);
+        if (n_blocks > 1u) {
+            stage_a(kBK, 1u);
+            stage_b(kBK, 1u);
+        }
+        for (uint32_t j = 0; j < n_blocks; j++) {
+            const uint32_t k_base = j * kBK;
+            const bool has_next = j + 1u < n_blocks;
+            const bool has_next2 = j + 2u < n_blocks;
+            // Wait for K-block j only: keep block j+1 (and j+2, just issued)
+            // in flight — 2 groups per block.
+            uint32_t prior = has_next ? 2u : 0u;
+            if (has_next2) {
+                stage_a(k_base + 2u * kBK, (j + 2u) % 3u);
+                stage_b(k_base + 2u * kBK, (j + 2u) % 3u);
+                prior += 2u;
             }
+            WaitAsyncStage(prior);
+            __syncthreads();
 
             auto accumulate = [&](auto* current_a, auto* current_b) {
                 #pragma unroll
@@ -250,8 +267,8 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
                     }
                 }
             };
-            const uint32_t a_off = stage * kAElements;
-            const uint32_t b_off = stage * b_elements;
+            const uint32_t a_off = (j % 3u) * kAElements;
+            const uint32_t b_off = (j % 3u) * b_elements;
             if (H.dtype() == DType::F32) {
                 const float* ca = reinterpret_cast<const float*>(sA) + a_off;
                 if (Wd.dtype() == DType::F32) {
@@ -269,12 +286,9 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
                 }
             }
 
+            // All warps done with buffer j%3 — iteration j+1 re-fills it with
+            // K-block j+3.
             __syncthreads();
-            if (has_next) {
-                WaitAsyncStage();
-                __syncthreads();
-                stage ^= 1u;
-            }
         }
     }
 

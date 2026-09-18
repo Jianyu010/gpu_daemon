@@ -96,18 +96,67 @@ __device__ __forceinline__ void CommitPrefetchedTile(
     }
 }
 
-// Stage a row-major B tile directly from global to shared memory. BF16 copies
-// are paired so every instruction satisfies cp.async's 4-byte minimum.
-// `source(i)` must return an aligned address for element i; `valid(i)` controls
-// zero-fill at ragged K/N edges.
+// Stage a row-major B tile directly from global to shared memory. When 16
+// consecutive bytes of the tile are contiguous in BOTH global and shared
+// memory — 4 consecutive float elements / 8 consecutive bf16, true at every
+// call site because tiles are staged in source order (A as [row][k], B as
+// [k][n]; cp.async cannot transpose) — and both ends are 16 B aligned, ONE
+// cp.async replaces that many 4 B copies: 4x fewer LSU issue slots per staged
+// tile. Ragged K/N edges and unaligned rows fall back to the per-element
+// (bf16: per-pair) 4 B copies below, so the zero-fill contract is unchanged:
+// `valid(i)` gates element i; invalid elements copy nothing and zero-fill via
+// the cp.async src-size trick. `source(i)` must return an aligned address for
+// element i.
 template <typename T, typename Source, typename Valid>
 __device__ __forceinline__ void AsyncStageBTile(
     uint32_t total, const ThreadLayout& t, T* destination,
     Source source, Valid valid)
 {
+    constexpr uint32_t kVec = 16u / (uint32_t)sizeof(T);  // 4 (f32) / 8 (bf16)
+    const uint32_t vec_groups = total / kVec;
+    for (uint32_t g = t.linear_id; g < vec_groups; g += t.stride) {
+        const uint32_t i = g * kVec;
+        bool all_valid = true;
+        #pragma unroll
+        for (uint32_t e = 0; e < kVec; e++) all_valid = all_valid && valid(i + e);
+        if (all_valid &&
+            (reinterpret_cast<uintptr_t>(destination + i) & 15u) == 0u) {
+            const T* src = source(i);
+            if ((reinterpret_cast<uintptr_t>(src) & 15u) == 0u) {
+                __pipeline_memcpy_async(destination + i, src, 16u, 0u);
+                continue;
+            }
+        }
+        if constexpr (sizeof(T) == 2) {
+            // Ragged/unaligned group: the 4 B pair copies (cp.async's minimum).
+            #pragma unroll
+            for (uint32_t p = 0; p < kVec / 2u; p++) {
+                const uint32_t i2 = i + 2u * p;
+                const uint32_t valid_bytes =
+                    valid(i2) ? (valid(i2 + 1u) ? 4u : 2u) : 0u;
+                const T* src2 = valid_bytes ? source(i2) : source(0u);
+                __pipeline_memcpy_async(
+                    reinterpret_cast<uint32_t*>(destination + i2),
+                    reinterpret_cast<const uint32_t*>(src2), 4u, 4u - valid_bytes);
+            }
+        } else {
+            #pragma unroll
+            for (uint32_t e = 0; e < kVec; e++) {
+                const uint32_t i2 = i + e;
+                const bool is_valid = valid(i2);
+                const T* src2 = is_valid ? source(i2) : source(0u);
+                __pipeline_memcpy_async(destination + i2, src2, 4u,
+                                        is_valid ? 0u : 4u);
+            }
+        }
+    }
+    // Remainder beyond the vector groups. No current call site hits this
+    // (tiles are BK * 128 = 2048 elements, a multiple of both kVec values);
+    // kept for generality with the original per-element semantics.
     if constexpr (sizeof(T) == 2) {
         const uint32_t pairs = (total + 1u) / 2u;
-        for (uint32_t pair = t.linear_id; pair < pairs; pair += t.stride) {
+        for (uint32_t pair = vec_groups * kVec / 2u + t.linear_id; pair < pairs;
+             pair += t.stride) {
             const uint32_t i = 2u * pair;
             const uint32_t valid_bytes = valid(i) ? (valid(i + 1u) ? 4u : 2u) : 0u;
             const T* src = valid_bytes ? source(i) : source(0u);
@@ -116,7 +165,8 @@ __device__ __forceinline__ void AsyncStageBTile(
                 reinterpret_cast<const uint32_t*>(src), 4u, 4u - valid_bytes);
         }
     } else {
-        for (uint32_t i = t.linear_id; i < total; i += t.stride) {
+        for (uint32_t i = vec_groups * kVec + t.linear_id; i < total;
+             i += t.stride) {
             const bool is_valid = valid(i);
             const T* src = is_valid ? source(i) : source(0u);
             __pipeline_memcpy_async(destination + i, src, 4u, is_valid ? 0u : 4u);
