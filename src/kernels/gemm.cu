@@ -5,10 +5,11 @@
 static constexpr uint32_t BK = 16;
 
 __device__ void GemmMicroTile(
-    Job* job, float* expert_head, const ThreadLayout& t,
+    const tapid::TileCtx& ctx, const float* in, const float* wt, float* out,
     uint32_t tile_row, uint32_t row_end,
     uint32_t tile_col, uint32_t col_end)
 {
+    const ThreadLayout& t = ctx.tl;
     const uint32_t tile_height = row_end - tile_row;
     const uint32_t tile_width  = col_end - tile_col;
 
@@ -21,7 +22,7 @@ __device__ void GemmMicroTile(
     __shared__ float sA[BK][ROW_DIM_PER_BLOCK];
     __shared__ float sB[2][BK][COL_DIM_PER_BLOCK];
 
-    const uint32_t K = job->inner_dim;
+    const uint32_t K = ctx.K;
 
     if (K != 0) {
         StageTile(ROW_DIM_PER_BLOCK * BK, t,
@@ -31,14 +32,14 @@ __device__ void GemmMicroTile(
                 uint32_t global_row = tile_row + m;
                 uint32_t global_k   = k;
                 return (global_row < tile_row + tile_height && global_k < K)
-                       ? JobInF32(job)[(uint64_t)global_row * job->input_stride + global_k]
+                       ? in[(uint64_t)global_row * ctx.in_stride + global_k]
                        : 0.f;
             },
             [&](uint32_t i, float v) { sA[i % BK][i / BK] = v; });
         AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, &sB[0][0][0],
             [&](uint32_t i) -> const float* {
                 const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                return expert_head + (uint64_t)k * job->weight_stride + tile_col + n;
+                return wt + (uint64_t)k * ctx.weight_stride + tile_col + n;
             },
             [&](uint32_t i) -> bool {
                 const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
@@ -59,13 +60,13 @@ __device__ void GemmMicroTile(
                         const uint32_t global_row = tile_row + m;
                         const uint32_t global_k = next_k_base + k;
                         return (global_row < tile_row + tile_height && global_k < K)
-                            ? JobInF32(job)[(uint64_t)global_row * job->input_stride + global_k]
+                            ? in[(uint64_t)global_row * ctx.in_stride + global_k]
                             : 0.f;
                     }, next_a);
                 AsyncStageBTile(BK * COL_DIM_PER_BLOCK, t, &sB[stage ^ 1u][0][0],
                     [&](uint32_t i) -> const float* {
                         const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
-                        return expert_head + (uint64_t)(next_k_base + k) * job->weight_stride + tile_col + n;
+                        return wt + (uint64_t)(next_k_base + k) * ctx.weight_stride + tile_col + n;
                     },
                     [&](uint32_t i) -> bool {
                         const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
@@ -105,27 +106,44 @@ __device__ void GemmMicroTile(
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
             const uint32_t global_col = tile_col + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
             if (global_col >= tile_col + tile_width) continue;
-            JobOutF32(job)[(uint64_t)global_row * job->output_stride + global_col] = acc[r][c];
+            out[(uint64_t)global_row * ctx.out_stride + global_col] = acc[r][c];
         }
     }
 
 }
 
-__device__ bool Gemm(Job* job, float* expert_head, const ThreadLayout& t)
+__device__ bool GemmBody(tapid::TileCtx& ctx)
 {
+    // FP32-only: the guarded accessors return nullptr for a non-F32 operand.
+    const float* in  = ctx.in(0);
+    const float* wt  = ctx.weight(0);
+    float*       out = ctx.out();
+    if (in == nullptr || out == nullptr || wt == nullptr) return false;
+
     // The SOP owns the Job rectangle; this WorkerOP owns subdivision into the
     // compile-time shared-memory/SIMT micro-tile.
-    for (uint32_t rb = job->output_row_beg; rb < job->output_row_end;
+    for (uint32_t rb = ctx.row_beg; rb < ctx.row_end;
          rb += ROW_DIM_PER_BLOCK) {
         const uint32_t re = min(rb + (uint32_t)ROW_DIM_PER_BLOCK,
-                                job->output_row_end);
-        for (uint32_t cb = job->output_col_beg; cb < job->output_col_end;
+                                ctx.row_end);
+        for (uint32_t cb = ctx.col_beg; cb < ctx.col_end;
              cb += COL_DIM_PER_BLOCK) {
             const uint32_t ce = min(cb + (uint32_t)COL_DIM_PER_BLOCK,
-                                    job->output_col_end);
-            GemmMicroTile(job, expert_head, t, rb, re, cb, ce);
+                                    ctx.col_end);
+            GemmMicroTile(ctx, in, wt, out, rb, re, cb, ce);
             __syncthreads();
         }
     }
     return true;
 }
+
+namespace {
+
+constexpr tapid::KernelDescriptor EXPERT_GEMM_DESC{
+    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::ExpertMatrix, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u};
+
+}  // namespace
+
+REGISTER_WORKER_OP(gemm, FuncType::Gemm, GemmBody, EXPERT_GEMM_DESC);

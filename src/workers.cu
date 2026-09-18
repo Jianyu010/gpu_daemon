@@ -200,8 +200,6 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ tapid::graph::DynamicJob s_dynamic_job;
     __shared__ bool s_dequeued;
     __shared__ bool s_sop_complete;
-    // Untyped: the wrapper carries a weight ADDRESS, it does not read weights (#71).
-    __shared__ void* expert_head;
     __shared__ uint32_t s_swap_slot;
 #ifdef TAPID_TEST_CORE_PROFILE
     __shared__ bool s_from_promotion;
@@ -290,11 +288,8 @@ __device__ void PersistentCore(uint32_t worker_id)
                 // Step 4: operands are pre-stamped by JobIssuer/JobDecoder. The
                 // worker wrapper materializes TileCtx and invokes bodies; it never
                 // performs semantic expert-map lookup.
-                expert_head = (s_j.n_wt > 0u)
-                                  ? const_cast<void*>(static_cast<const void*>(s_j.wt[0]))
-                                  : nullptr;
                 s_swap_slot = s_j.weight_swap_slot;
-                if (s_j.n_wt > 0u && expert_head == nullptr) {
+                if (s_j.n_wt > 0u && s_j.wt[0] == nullptr) {
                     printf("[gpu%u worker%u] WorkerOP weight not available for func %u\n",
                         d_config.self_device_id, worker_id, (uint32_t)s_j.func_type);
                     s_dequeued = false;
@@ -313,7 +308,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             s_body_start_ns = CoreWorkerOnDispatch(worker_id, s_j, s_dequeue_ns);
 #endif
         }
-        bool job_done = WorkerDispatch(s_j.func_type, &s_j, expert_head, t);
+        bool job_done = WorkerDispatch(s_j.func_type, &s_j, t);
         const bool all_job_done = __syncthreads_and(job_done);
 #ifdef TAPID_TEST_CORE_PROFILE
         if (t.linear_id == 0) {

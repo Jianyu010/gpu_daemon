@@ -311,11 +311,12 @@ daemon launch. It walks `RegistryList()` and for a `Plane::WorkerOp` entry:
 
 * validates the id and payload size,
 * `cudaMemcpyToSymbol`s the `KernelDescriptor` into the device descriptor table,
-* calls `fetch_dev_fn` to pull the body pointer and installs it in the Tier-2
-  fallback function table that `WorkerBodyFor(op)` reads.
+* calls `fetch_dev_fn` to pull the body pointer and installs it in the body
+  function table that `WorkerBodyFor(op)` reads.
 
-Ops already in the Tier-1 `WorkerDispatch` switch keep the switch; new ids (like
-`112`) run through the fallback table. **No core file changes either way.**
+`WorkerDispatch` runs every op id through that table — the in-tree builtins
+(`MatrixSum`, `Gemm`, ... in `src/kernels/`) register exactly like a new id
+(e.g. `112`). **No core file changes to add an op.**
 
 Where `InitRegistries()` is called from:
 
@@ -386,7 +387,7 @@ Then either add a `kCases[]` row (`sdev`) or drop a
 
 `NONE_LIB_OBJS` pulls in the whole daemon library even though the runner never
 starts a daemon. That is not waste — `registries.cu`, `func_registry`, and
-`src/kernels/expert_ffn.cu` are needed for `InitRegistries()` and for the Tier-1
+`src/kernels/expert_ffn.cu` are needed for `InitRegistries()` and for the in-tree
 ops (`GateUpSwiGLU` is tested through `kdev` without any developer TU at all). It
 does mean a compile error anywhere in the scheduler breaks `kdev` too.
 
@@ -619,7 +620,7 @@ python -m tapid.bench --gpus 0 [case...]
 |---|:--:|:--:|:--:|
 | `REGISTER_*` static-init → `RegistryList()` | ✅ | ✅ | ✅ |
 | `InitRegistries()` device table upload | ✅ | ✅ (per device) | ✅ (per device) |
-| `WorkerBodyFor()` / Tier-2 fallback table | ✅ | ✅ | ✅ |
+| `WorkerBodyFor()` / registered body table | ✅ | ✅ | ✅ |
 | `TileCtx` construction | hand-built literal | `BuildTileCtx` in the worker | `BuildTileCtx` in the worker |
 | `SopFor(node_kind)` | ❌ | ✅ | ✅ |
 | Tile strategy (`Uniform` / `REGISTER_TILE_STRATEGY`) | ❌ | ✅ | ✅ |

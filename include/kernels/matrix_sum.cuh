@@ -1,11 +1,10 @@
 #ifndef KERNELS_MATRIX_SUM_CUH
 #define KERNELS_MATRIX_SUM_CUH
 
-#include "auxiliary.cuh"
-#include "buffer_types.cuh"
+#include "tapid/worker_op.cuh"
 
-// Element-wise matrix addition: output[i][j] = input[i][j] + expert_head[i][j]
-// Operates on the tile region defined by job->output_{row,col}_{beg,end}.
-__device__ bool MatrixSum(Job* job, float* expert_head, const ThreadLayout& t);
+// Element-wise matrix addition: output[i][j] = input[i][j] + weight[i][j]
+// Operates on the tile region defined by ctx.{row,col}_{beg,end}. FP32 only.
+__device__ bool MatrixSumBody(tapid::TileCtx& ctx);
 
 #endif // KERNELS_MATRIX_SUM_CUH

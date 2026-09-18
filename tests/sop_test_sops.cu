@@ -7,13 +7,12 @@
 //
 // Registered here (this binary does NOT link src/sops_builtin.cu):
 //   TestA — SOP_A: 1 stage, MatrixSum (Single/SingleSink, no scratch)  [Gate B]
-//   MatrixSum WorkerOP — descriptor-only registration for the core Tier-1 body;
-//           this binary deliberately excludes sops_builtin.cu, so the external
-//           vocabulary must declare the WorkerOP dependency its SOP references
+//           (the MatrixSum WorkerOP itself is registered by src/kernels/matrix_sum.cu,
+//           which this binary links; this binary excludes sops_builtin.cu only)
 //   TestB — SOP_B: 2 stages, StageTag with a RowStripe edge, 1 ping-pong scratch
 //           [Gate B/C: exercises WaitList/PromotionQueue + claimed-scratch path]
 //   StageTag WorkerOP — TileCtx body via REGISTER_WORKER_OP, dispatched through
-//           the Tier-2 fallback table (drop-in op, no core edit)  [Gate C]
+//           the registered body table (drop-in op, no core edit)  [Gate C]
 //   FatDemand (BlockClass 3) — 3-stage, so 2 interior buffers → demand 4 >
 //           N_WORK_SLABS: loads must reject at the entry budget floor  [Gate D]
 //   Reserved (BlockClass 4) — GatherByKeyWindow + LocalScatter (MIXED gather/scatter)
@@ -81,10 +80,6 @@ constexpr tapid::KernelDescriptor STAGE_TAG_DESC{
 
 constexpr tapid::KernelDescriptor RESIDUAL_ADD_DESC{
     /*n_inputs=*/2u, /*n_weights=*/0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
-
-constexpr tapid::KernelDescriptor MATRIX_SUM_DESC{
-    /*n_inputs=*/1u, /*n_weights=*/1u, StageDependency::TileLocal,
-    tapid::KernelDimRule::Identity, tapid::WeightLayoutRule::ExpertMatrix};
 
 SOP MakeSopA()
 {
@@ -241,4 +236,4 @@ REGISTER_SOP(sop_gate_expand, (BlockClass)8, SOP_GATE_EXPAND);
 
 REGISTER_WORKER_OP(stage_tag, FuncType::StageTag, StageTagBody, STAGE_TAG_DESC);
 REGISTER_WORKER_OP(residual_add, (FuncType)24, ResidualAddBody, RESIDUAL_ADD_DESC);
-REGISTER_WORKER_OP(matrix_sum_dependency, FuncType::MatrixSum, nullptr, MATRIX_SUM_DESC);
+// MatrixSum's registration comes from src/kernels/matrix_sum.cu.

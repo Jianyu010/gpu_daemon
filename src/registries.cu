@@ -467,8 +467,9 @@ bool InitRegistries()
                     printf("[tapid] REGISTER_WORKER_OP %s: device body symbol resolve failed\n", r.name);
                     return false;
                 }
-                // dev_fn == nullptr is a descriptor-only registration (Tier-1 op whose
-                // body stays in the WorkerDispatch switch, D4.1) — skip the fn table.
+                // dev_fn == nullptr is a descriptor-only registration (e.g. a host-side
+                // test fixture that only needs the descriptor) — skip the fn table. Such an
+                // op has no body, so WorkerDispatch fails any job that reaches it.
                 if (dev_fn != nullptr) {
                     cudaError_t e3 = cudaMemcpyToSymbol(g_worker_fn_table, &dev_fn, sizeof(void*),
                                                         (size_t)r.id * sizeof(void*));

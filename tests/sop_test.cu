@@ -23,9 +23,10 @@
 //   --unsupported  → reserved-capability SOP (D_SOP_UNSUPPORTED, never silent)
 //   Run both invocations on the node.
 //
-// The SOPs/WorkerOPs used here are registered in tests/sop_test_sops.cu — a
+// The SOPs and test WorkerOPs used here are registered in tests/sop_test_sops.cu — a
 // developer TU restricted to the public tapid/*.cuh SDK surface (Gate A source
-// contract enforces that). This binary must NOT link src/sops_builtin.cu.
+// contract enforces that); the builtin MatrixSum WorkerOP that SOP_A names comes
+// from src/kernels/matrix_sum.cu. This binary must NOT link src/sops_builtin.cu.
 
 #include <algorithm>
 #include <chrono>

@@ -67,7 +67,7 @@ enum class FuncType : uint8_t {
     GELU,        // element-wise GELU (tanh approximation)
     SiLU,        // element-wise x * sigmoid(x)
     StageTag,    // Step-3/4 test body: out = in + (stage-distinct tag); registered via
-                 // REGISTER_WORKER_OP + dispatched through the Tier-2 fallback table
+                 // REGISTER_WORKER_OP + dispatched through the registered body table
     GateUpSwiGLU,// Step-4 first real WorkerOP client: H = SiLU(X*Wg) * (X*Wu)
     Down,        // Step-4 first real WorkerOP client: Y = H*Wd
 };
@@ -1020,18 +1020,6 @@ static_assert(MAX_JOBS_PER_STAGE <= UINT16_MAX,
 static_assert(TOKEN_COL_CAP <= UINT16_MAX,
               "Job active_cols must represent every DataBlock active width");
 
-// FP32 views of the untyped operands, for the Tier-1 kernels (issue #71). They are
-// FP32-only by contract -- WorkerDispatch refuses a non-F32 job before reaching them --
-// so this is a named reinterpretation at one place rather than a cast per index
-// expression. Anything that needs to READ the dtype uses Job.in_dtype/out_dtype.
-__host__ __device__ inline const float* JobInF32(const Job* j)
-{
-    return static_cast<const float*>(j->in[0]);
-}
-__host__ __device__ inline float* JobOutF32(const Job* j)
-{
-    return static_cast<float*>(j->output);
-}
 
 
 

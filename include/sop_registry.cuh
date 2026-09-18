@@ -43,9 +43,9 @@ extern __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];
 
 extern __device__ tapid::KernelDescriptor g_worker_desc_table[MAX_WORKER_OP];
 extern __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP];
-// Tier-2 fallback body table: ops not in the Tier-1 WorkerDispatch switch run
-// through here (drop-in WorkerOP without a core edit). Tier-1 ops keep the
-// switch — no indirect call on the existing hot path (D4.1).
+// Registered body table: WorkerDispatch runs EVERY op through here, the in-tree
+// builtins included (drop-in WorkerOP without a core edit). A null entry is an
+// op with no body in this binary; dispatching it fails the job explicitly.
 extern __device__ tapid::WorkerBodyFn     g_worker_fn_table[MAX_WORKER_OP];
 extern __device__ tapid::TileStrategy     g_tile_strategy_table[MAX_TILE_STRATEGY];
 extern __device__ uint8_t                 g_tile_strategy_available[MAX_TILE_STRATEGY];

@@ -6,19 +6,11 @@
 # src/tapid/*.cu — excluding the two model-side public headers that have not
 # moved out yet) for any of:
 #   #include "models/          (a core file pulling in model headers)
-#   #include "kernels/expert_ffn   (a core file pulling in the model kernel pool)
+#   #include "kernels/          (a core file pulling in op-kernel code: include/kernels +
+#                               src/kernels are op-authoring surface, not core; ops reach
+#                               the core only through REGISTER_WORKER_OP)
 #   qwen27b::                  (a core file naming the Qwen model namespace)
 #   model_config                (the pre-Phase-1 model-owned capacity namespace)
-#
-# NOTE on scope: the ideal rule is "core includes nothing under kernels/" (all
-# op-kernel code, include/kernels + src/kernels, is model/op-authoring surface,
-# not core). That broader rule does NOT land yet — func_registry.cuh still
-# includes kernels/matrix_sum.cuh, kernels/elem_mul.cuh, kernels/gemm.cuh,
-# kernels/softmax.cuh and kernels/activations.cuh via its Tier-1 switch. The
-# broader `kernels/` pattern lands in Phase 1b when that Tier-1 switch in
-# func_registry.cuh is deleted; until then we keep the narrower
-# `kernels/expert_ffn` hit (the model-specific kernel pool) so the gate stays
-# green without masking the still-open Tier-1 dependency.
 #
 # Any hit means core still depends on model code; print the offending lines
 # and fail.
@@ -41,10 +33,10 @@ if [ "${#FILES[@]}" -eq 0 ]; then
 fi
 
 # #[[:space:]]*include[[:space:]]*["<]models/     (a core file pulling in model headers)
-# #[[:space:]]*include[[:space:]]*["<]kernels/expert_ffn   (model kernel pool)
+# #[[:space:]]*include[[:space:]]*["<]kernels/     (op-kernel code)
 # qwen27b::                                       (Qwen model namespace)
 # model_config                                    (pre-Phase-1 model-owned capacity namespace)
-PATTERN='#[[:space:]]*include[[:space:]]*["<](models/|kernels/expert_ffn)|qwen27b::|model_config'
+PATTERN='#[[:space:]]*include[[:space:]]*["<](models/|kernels/)|qwen27b::|model_config'
 
 # ${FILES[@]+"${FILES[@]}"} is the bash-3.2-safe empty-array idiom under
 # `set -u` (see tests/sdk_boundary_lint.sh); FILES is already checked non-empty
