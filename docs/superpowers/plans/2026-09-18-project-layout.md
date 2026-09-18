@@ -4,7 +4,7 @@
 
 **Goal:** 把仓库整理成 `include/ src/`（只有 core）+ `models/`（WorkerOP / SOP / model_assembly）+ `scripts/`（一键式）+ `tests/`（ut / st）+ `docs/`，并且做到**零行为变化**（E2E 与重整前 bit-identical）。
 
-**Architecture:** 先做唯一一处代码语义改动（切断 core → model 的反向依赖），再分四批纯搬家（core → models → tests → scripts/python）。每批 = 一个 `git mv` 为主的 commit，由同一个映射驱动的改写工具同步修 `#include`、Makefile、脚本里的路径；每批都 docker 全量编译 + 源码契约，最后在 GPU 节点上跑全量 gate 和 4/32/64/1024 tok E2E 对拍。
+**Architecture:** 先在旧布局上做两处代码语义改动（Phase 1 切断 core → model 的反向依赖；Phase 1b 把 Tier-1 内建 kernel 从 switch 派发改成注册派发），GPU 验证后再分四批纯搬家（core → models → tests → scripts/python）。每批 = 一个 `git mv` 为主的 commit，由同一个映射驱动的改写工具同步修 `#include`、Makefile、脚本里的路径；每批都 docker 全量编译 + 源码契约，最后在 GPU 节点上跑全量 gate 和 4/32/64/1024 tok E2E 对拍。
 
 **Tech Stack:** CUDA C++17 (`nvcc -rdc=true`)、GNU make、bash、python3 (ctypes over `libtapid_py.so`)、pytest。
 
@@ -78,14 +78,15 @@ GPU_Daemon/
 │       └── apps/                      # 两个 main()：tapid 服务 CLI、legacy tapid_test
 ├── models/
 │   ├── workerop/
-│   │   ├── common/                    # expert_ffn、thin_gemm
+│   │   ├── common/                    # expert_ffn、thin_gemm、原 Tier-1 内建 op（matrix_sum/elem_mul/gemm/softmax/activations）
 │   │   └── qwen3_6_27b_dense/         # 原 tests/qwen27b_ops
 │   ├── sop/
-│   │   ├── common/                    # 目前为空（留 .gitkeep），route 类 SOP 泛化后放这里
+│   │   ├── common/                    # builtin_sops.cu（Legacy/TestA/TestB，原 src/sops_builtin.cu）
 │   │   └── qwen3_6_27b_dense/         # 原 tests/qwen27b_sops
 │   └── model_assembly/
 │       └── qwen3_6_27b_dense/         # model_spec / model_capacity / hf_format / prefill.py
 ├── python/tapid/                      # Python SDK（core 的 host 侧 python 面）：IPC client + ctypes harness
+├── docs/examples/                     # 原顶层 examples/（两个不参与构建的 MoE SDK mock）
 ├── scripts/
 │   ├── run_gates.sh  kdev.sh  sdev.sh  pdev.sh  gen_golden.py     # 一键式
 │   ├── benchmark/                     # E2E 时延/吞吐、profile、sweep、op_body_bench
@@ -112,12 +113,14 @@ GPU_Daemon/
 | `shared/` | `config.cuh` `buffer_types.cuh` `device_config.cuh` `data_substrate.cuh` `pipeline_validate.cuh` `graph_instance.cuh` `auxiliary.cuh` `core_profile.cuh` `sop_registry.cuh` `ipc_protocol.h` | `auxiliary.cu` `registries.cu` |
 | `host_side/` | `host_scheduler.cuh` `device_agent.cuh` `ipc_server.cuh` `graph_builder.cuh` `result_store.cuh` `synthetic_expert_pool.cuh` | `host_scheduler.cu` `device_agent.cu` `io_interface.cu` `ipc_server.cu` `synthetic_expert_pool.cu` `tapid_runtime.cu` `tapid_layer_shape.cu` `pyshim.cu` |
 | `device_side/daemon/` | `scheduler_daemons.cuh` `coordinate_daemons.cuh` `graph_orchestration.cuh` | `scheduler_daemons.cu` `coordinate_daemons.cu` `graph_orchestration.cu` |
-| `device_side/worker/` | `workers.cuh` `func_registry.cuh` `builtin_{matrix_sum,elem_mul,gemm,softmax,activations}.cuh` | `workers.cu` `builtin_{matrix_sum,elem_mul,gemm,softmax,activations}.cu` `sops_builtin.cu` |
+| `device_side/worker/` | `workers.cuh` `func_registry.cuh` | `workers.cu` |
 | `apps/` | — | `tapid_main.cu` `main.cu` |
 
 归属规则：同时被 daemon 和 worker（或 host 和 device）用到的放 `shared/`；`sop_registry.cuh` 是 daemon（`SopFor`）和 worker（`WorkerBodyFor`）共读的设备端表，所以在 `shared/`。`device_agent.cu` 是 host 类，但文件尾有 `omni_entry` 这个 `__global__`；本计划只搬不拆（拆成 `device_side/omni_entry.cu` 是可选的后续）。
 
-**Tier-1 内建 kernel**（`src/kernels/{matrix_sum,elem_mul,gemm,softmax,activations}.cu`）是 core 自测词表：`func_registry.cuh` 的 switch 直接调用，服务 Legacy/TestA/TestB 流水线（pipeline_test、phase3/4 e2e）。默认留在 core 的 `device_side/worker/builtin_*`（零行为变化）；**注意这个 `gemm.cu` 是 FP32 legacy tiled GEMM，不是生产用的 qwen GEMM**——生产 GEMM 是 `thin_gemm.cuh` + `dense_gemm_workerop.cu`，前者进 `models/workerop/common/`。
+**Tier-1 内建 kernel**（`src/kernels/{matrix_sum,elem_mul,gemm,softmax,activations}.cu`）今天由 `func_registry.cuh` 的 switch 直接调用，服务 Legacy/TestA/TestB 流水线（pipeline_test、phase3/4/ipc e2e）。**已决定：本分支内改成注册派发并搬进 `models/workerop/common/`**（Phase 1b）。注意这个 `gemm.cu` 是 FP32 legacy tiled GEMM，不是生产 GEMM；生产 GEMM 是 `thin_gemm.cuh` + `dense_gemm_workerop.cu`。
+
+**已知残留（本分支不改）：** core 仍以 core 自己分配的 id（< 64）点名两个内建 op——`registries.cu` 的 `UniformPlan` 对 `FuncType::Softmax` 用整行 tile，`device_agent.cu` 的 Phase-3 默认 pipeline 用 `FuncType::MatrixSum`。它们不 include 任何 model 头，所以不破坏 include 边界；但意味着 core 的 app（`tapid`、`tapid_test`、phase3/4/ipc e2e）运行时需要链接 `models/workerop/common`。去掉它们要给 `KernelDescriptor` 加"整行 tile"位（SDK 改动），另开 issue。
 
 ---
 
@@ -131,6 +134,8 @@ GPU_Daemon/
 | `include/models/fa_prefill_e2e.cuh` `gdn_prefill_e2e.cuh` | `models/workerop/qwen3_6_27b_dense/`（op 的 packed layout 依赖它们） |
 | `tests/qwen27b_sops/*.{cu,cuh}`（12，含 `qwen_tiling.cuh`、`example_sop.*`） | `models/sop/qwen3_6_27b_dense/` |
 | `src/kernels/expert_ffn.cu` `include/kernels/expert_ffn.cuh` | `models/workerop/common/` |
+| `src/kernels/{matrix_sum,elem_mul,gemm,softmax,activations}.cu` + `include/kernels/` 同名 `.cuh` | `models/workerop/common/`（Phase 1b 已改成 TileCtx body + 自带 `REGISTER_WORKER_OP`） |
+| `src/sops_builtin.cu` | `models/sop/common/builtin_sops.cu` |
 | `include/tapid/thin_gemm.cuh` | `models/workerop/common/thin_gemm.cuh` |
 | `include/models/qwen27b_contract.cuh` | `models/model_assembly/qwen3_6_27b_dense/model_spec.cuh` |
 | `include/models/qwen36_27b_config.cuh` + `qwen27b_capacity.cuh` | `models/model_assembly/qwen3_6_27b_dense/model_capacity.cuh`（合并） |
@@ -154,6 +159,9 @@ GPU_Daemon/
 | `python/tapid/bench/cases/*.py` | `tests/st/models/pipeline_cases/` |
 | `qwen36_mlp_gate` `qwen36_mlp_stack_gate` `qwen36_mlp_pp_gate` `qwen36_pp_2card_check` `qwen36_pp_2card_full` `qwen36_prefill_reference` `qwen36_prefill_tapid` `qwen36_prefill_compare` (.py) + `README.md` `requirements.txt` `prompts.json` | `tests/st/real_weights/` |
 | `include/models/golden_loader.cuh` | `tests/common/golden_loader.cuh` |
+| `phase5a_step5_contracts.cu`（孤儿，保留，不接线） | `tests/ut/core/` |
+| `issue142_pipeline_source_contracts.sh`（孤儿，保留，不接线） | `tests/ut/source_contracts/` |
+| `examples/` | `docs/examples/` |
 | `golden/tiny/` `golden/real/` | `tests/golden/tiny/` `tests/golden/real/` |
 
 ### 3.3 scripts
@@ -167,9 +175,9 @@ GPU_Daemon/
 | `qwen36_prefill_latency` `qwen36_pp_2card_benchmark` `qwen36_backoff_ceiling_sweep` `qwen36_prefill_core_profile` `qwen36_per_sop_profile` (.py) | `scripts/benchmark/`（去掉 `qwen36_` 前缀：`prefill_latency.py` 等） |
 | `scripts/eplb_sim/` | `scripts/research/eplb_sim/` |
 
-### 3.4 删除
+### 3.4 删除（已确认）
 
-`ISSUE122_LATENCY_REPORT.md` `ISSUE130_POLL_BACKOFF_RESULTS.md` `scripts/phase4b_rename.pl` `python/tools/`（issue121 一次性探针）`tests/phase5a_step5_contracts.cu` `tests/issue142_pipeline_source_contracts.sh`（孤儿）`examples/`（不参与构建的 mock；待确认）。git 历史里都还在。
+`ISSUE122_LATENCY_REPORT.md` `ISSUE130_POLL_BACKOFF_RESULTS.md` `scripts/phase4b_rename.pl` `python/tools/`（issue121 一次性探针）。git 历史里都还在。孤儿测试与 `examples/` 保留（见 §3.2）。
 
 ---
 
@@ -205,10 +213,10 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
 
 - [ ] **0.1** `scripts/run_gates.sh` 加 `--list-targets`（只打印 GATES 表里去重后的 make target，不编译不运行）。纯脚本改动，不影响任何二进制。
 - [ ] **0.2** 用 0.1 之后的脚本在 base 源码上跑 `DOCKER_BUILD`，记录哪些 target 本来就编不过（memory 记录：dev 上 `datablock_test` 链接失败）。结果写进 `docs/superpowers/plans/2026-09-18-project-layout-baseline.md`：每个 target ✅/❌ + 报错首行。之后每个 Phase 的判据是"不比基线多坏一个"。
-- [ ] **0.3** 删除 §3.4 的文件（`examples/` 待确认后再删）。`git grep` 确认活代码（Makefile / scripts / src / include / tests / python）无引用；docs 里的历史引用不管。
+- [ ] **0.3** 删除 §3.4 的文件。`git grep` 确认活代码（Makefile / scripts / src / include / tests / python）无引用；docs 里的历史引用不管。
 - [ ] **0.4** `DOCKER_BUILD` + `CONTRACTS`，对比基线 → commit `chore(layout): drop one-shot reports, probes and orphan tests` → push。
 
-### Phase 1 — 切断 core → model 依赖（唯一的语义改动，布局不动）
+### Phase 1 — 切断 core → model 依赖（第一处语义改动，布局不动）
 
 - [ ] **1.1** core 里的 `qwen27b::kMaxListsPerNode / kMaxStagesPerNode / kMaxRowGroups / kMaxEdgesPerNode` 全部改用 `tapid::model_config::kMaxListsPerNode / kMaxStagesPerNode / kListGroupCap`，`kMaxEdgesPerNode` 在 `graph_instance.cuh` 里本地派生（`kMaxStagesPerNode * kListGroupCap`，与 `qwen27b_capacity.cuh` 定义一致）。涉及：`include/graph_builder.cuh`（30 处）、`include/graph_instance.cuh`（4）、`src/graph_orchestration.cu`（4）、`src/device_agent.cu`（1）、`include/config.cuh`（2 处注释）。
 - [ ] **1.2** 删 `graph_instance.cuh` 对 `models/qwen27b_capacity.cuh`、`graph_orchestration.cuh` 对 `models/qwen27b_contract.cuh` 的 include；编不过就补上真正需要的 core/SDK 头（不许补 model 头）。`qwen27b_capacity.cuh` 保留别名给 model 代码用。
@@ -231,12 +239,33 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
   ```
   先在 1.1 之前跑一次确认它 FAIL（证明契约能抓到），1.4 后 PASS。
 - [ ] **1.6** `DOCKER_BUILD` + `CONTRACTS` → commit `refactor(core): select model capacity at build time; core no longer names a model` → push。
-- [ ] **Checkpoint A（GPU，节点）**：`scripts/run_gates.sh`（单卡可跑的全部）+ E2E 4/32/64/1024 tok 与 base 同一次 reservation 对拍，要求输出 bit-identical、时延在噪声内。
+- [ ] **Checkpoint A（GPU，节点；在 1b 完成后一起跑）**：`scripts/run_gates.sh`（单卡可跑的全部）+ E2E 4/32/64/1024 tok 与 base 同一次 reservation 对拍，要求输出 bit-identical、时延在噪声内。
+
+### Phase 1b — Tier-1 内建 kernel 改成注册派发（第二处语义改动，布局不动）
+
+背景：`WorkerDispatch` 今天对 7 个 Tier-1 op 走 switch（签名 `(Job*, float* expert_head, ThreadLayout)`），其余走注册的 `TileCtx` body。`sops_builtin.cu` 给这 7 个 op 注册的是**只有描述符、body 为 nullptr** 的条目（`registries.cu` 见到 nullptr body 就跳过函数表）。
+
+- [ ] **1b.1** 逐个把 `src/kernels/{matrix_sum,elem_mul,gemm,softmax,activations}.cu` 改成 `__device__ bool XBody(const tapid::TileCtx& ctx)`，**算术与循环顺序逐行不变**，只换取数来源：
+  | 旧 | 新 |
+  |---|---|
+  | `job->output_{row,col}_{beg,end}` | `ctx.{row,col}_{beg,end}` |
+  | `job->input_stride` / `output_stride` / `weight_stride` | `ctx.in_stride` / `ctx.out_stride` / `ctx.weight_stride` |
+  | `JobInF32(job)` / `JobOutF32(job)` | `ctx.in(0)` / `ctx.out()` |
+  | `expert_head`（= `s_j.wt[0]`，见 `workers.cu:293`） | `ctx.weight(0)` |
+  | `job->inner_dim` / `active_cols` | `ctx.K` / `ctx.N` |
+
+  每个 kernel 先 `grep -n 'job->' <file>`，出现表外字段就停下来报告，不自行发明映射。F32 守卫：body 开头 `if (ctx.in(0) == nullptr || ctx.out() == nullptr) return false;`，有权重的再加 `ctx.weight(0) == nullptr`——受守卫的访问器对非 F32 返回 nullptr，与今天 `tier1_f32` 为假时返回 false 等价。
+- [ ] **1b.2** 把 `sops_builtin.cu` 里 7 行 `REGISTER_WORKER_OP(..., nullptr, DESC)` 连同描述符常量搬进各自 kernel TU，body 指针换成 1b.1 的函数；`sops_builtin.cu` 只剩 3 个 `REGISTER_SOP`。
+- [ ] **1b.3** `func_registry.cuh`：删掉 switch 与 5 个 `kernels/*.cuh` include，`WorkerDispatch` 只剩注册派发分支（`WorkerBodyFor` → `BuildTileCtx` → `body(ctx)`）。更新文件头注释（"加一个 FuncType 需要改这里"的 5 步说明作废）以及 `worker_op.cuh:449`、`sop_registry.cuh:46`、`registries.cu:471` 里 "Tier-1 switch / D4.1" 的注释。
+- [ ] **1b.4** 重复注册：今天不链 `sops_builtin.cu` 的 target（`sop_test`、`sop_gate_test`、`libtapid_py.so`、`libtapid_profile_py.so`、`sop_gate_profile_test`、wheel、movement）都链 `src/kernels/*.cu`；1b.2 之后它们会拿到 7 条新注册。其中 `tests/sop_test_sops.cu:244` 自己也注册了 `FuncType::MatrixSum`，同 id 两条注册会被 registry 标成 duplicate、两条都失效。处理：在 `tests/sop_test_sops.cu` 加 constexpr 逐字段比较，证明它的 `MATRIX_SUM_DESC` 与 builtin 的 `EXPERT_ELEMENTWISE_DESC` 相同（缺省字段 `weight_extent`/`shape` 为 0 = `ByDimRule`/`Uniform`），然后删掉夹具的那条注册；不相同就停下来报告。
+- [ ] **1b.5** 查 `sop_test --unsupported`、`sdk_dropin_sop_test`、`graph_builder_test` 是否依赖"某个 Tier-1 op 在该二进制里未注册"。H9/H10 用局部描述符数组，不受影响。有依赖的改用一个测试段的未注册 FuncType。
+- [ ] **1b.6** `DOCKER_BUILD` + `CONTRACTS` → commit `refactor(worker): builtin ops dispatch through the registry; drop the Tier-1 switch` → push。
+- [ ] **Checkpoint A 扩展**：1b 用到的 GPU gate：`pipeline`（Legacy MatrixSum）、`sop`、`sop_unsupported`、`sop_gate`、`wheel`、`movement`、`runtime_api`、`step6p5`，另外 `phase3-e2e`、`phase4-e2e`、`ipc-e2e` 各跑一次（它们用 MatrixSum/ElemMul/SiLU/Gemm/Softmax/GELU）。Legacy 输出必须与 base 逐字节一致。
 
 ### Phase 2 — core 搬家
 
 - [ ] **2.1** 写 `scripts/migrate/relayout.py`（§4）+ 单测 `scripts/migrate/test_relayout.py`（临时目录里造 3 个文件 + 1 个 Makefile，断言 include 改写、路径改写、未解析报错）。
-- [ ] **2.2** 写 `scripts/migrate/p2_core.tsv`（§2 归属表的每一行；`include/kernels/{matrix_sum,…}.cuh` → `include/core/device_side/worker/builtin_*.cuh`，`src/kernels/{…}.cu` 同理；`src/tapid/{tapid_runtime,tapid_layer_shape,pyshim}.cu` → `src/core/host_side/`；`src/{main,tapid_main}.cu` → `src/core/apps/`）。
+- [ ] **2.2** 写 `scripts/migrate/p2_core.tsv`（§2 归属表的每一行；`src/tapid/{tapid_runtime,tapid_layer_shape,pyshim}.cu` → `src/core/host_side/`；`src/{main,tapid_main}.cu` → `src/core/apps/`）。
 - [ ] **2.3** `relayout.py p2_core.tsv` dry-run，检查输出无未解析项 → `--apply`。
 - [ ] **2.4** Makefile：`CU_SRCS`/`KERNEL_SRCS` 改为 `CORE_SRCS := $(wildcard src/core/shared/*.cu src/core/host_side/*.cu src/core/device_side/*/*.cu)`，入口 `src/core/apps/*.cu` 单列；`vpath %.cu` 目录表、各 `$(BUILD_DIR)/%.o: <dir>/%.cu` 规则、`LIB_CU_OBJS`、`test-daemon-layout` 的 grep 路径全部更新。`src/core/host_side/pyshim.cu`、`tapid_runtime.cu`、`tapid_layer_shape.cu` 必须**排除**在 `CORE_SRCS` 外（今天它们在 `src/tapid/` 正是为了不被通配进其他 target）。
 - [ ] **2.5** `sdk_boundary_lint.sh`：私有头黑名单正则换成一条规则——drop-in TU 不得 include `core/`。
@@ -245,7 +274,7 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
 ### Phase 3 — models 搬家
 
 - [ ] **3.1** `scripts/migrate/p3_models.tsv`（§3.1）→ dry-run → `--apply`。合并 `model_capacity.cuh`：把 `qwen27b_capacity.cuh` 的 `qwen27b::kMax*` 别名追加进 `model_capacity.cuh`（`namespace qwen27b` 段），删原文件，`model_spec.cuh` 的 include 改指向它。
-- [ ] **3.2** Makefile：`MODEL ?= qwen3_6_27b_dense`；`MODEL_DIR := models/model_assembly/$(MODEL)`；`INC_FLAGS := -Iinclude -I. -I$(MODEL_DIR)`；`QWEN27B_KERNEL_SRCS` → `MODEL_WORKEROP_SRCS := $(wildcard models/workerop/common/*.cu models/workerop/$(MODEL)/*.cu)`；`QWEN27B_SOP_SRCS` → `MODEL_SOP_SRCS := $(wildcard models/sop/common/*.cu models/sop/$(MODEL)/*.cu)`；`hf_format.cu` 进 model_format 测试的源列表。
+- [ ] **3.2** Makefile：`MODEL ?= qwen3_6_27b_dense`；`MODEL_DIR := models/model_assembly/$(MODEL)`；`INC_FLAGS := -Iinclude -I. -I$(MODEL_DIR)`；`QWEN27B_KERNEL_SRCS` → `MODEL_WORKEROP_SRCS := $(wildcard models/workerop/common/*.cu models/workerop/$(MODEL)/*.cu)`；`QWEN27B_SOP_SRCS` → `MODEL_SOP_SRCS := $(wildcard models/sop/common/*.cu models/sop/$(MODEL)/*.cu)`；`hf_format.cu` 进 model_format 测试的源列表。原来所有 lib 集合里的 `$(KERNEL_SRCS)` 换成 `$(COMMON_WORKEROP_SRCS)`（`models/workerop/common/*.cu`），原来含 `sops_builtin.cu` 的集合改含 `models/sop/common/builtin_sops.cu`，各 target 的链接集合保持与搬家前一一对应。
 - [ ] **3.2b** `HEADERS := $(shell find $(INC_DIR) -name '*.cuh' -o -name '*.h')` 扩到 `include models tests/common`——否则单次编译的 gate 二进制在 model 头改动后不会重建（Makefile 注释里写过这个"跑的是没编的代码"陷阱）。
 - [ ] **3.3** `sdk_boundary_lint --extra-dropin-dir` 改为 `models/workerop models/sop`；允许 models 内部互相 include `models/…`，禁止 include `core/`。
 - [ ] **3.4** `DOCKER_BUILD` + `CONTRACTS` → commit `refactor(layout): move WorkerOPs, SOPs and model spec into models/` → push。
@@ -286,18 +315,19 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work nvidia/cuda:12.3
 
 ---
 
-## 6. 待确认的决定（括号内为默认）
+## 6. 已确认的决定（2026-09-18）
 
-1. Tier-1 内建 kernel 位置（留 core `device_side/worker/builtin_*`；搬 models 需要把 switch 派发改成注册派发，是行为变化，另开 PR）
-2. `python/tapid/` 位置（保留顶层 `python/`，它是 Python SDK，属 core 的 host 侧）
-3. `golden/` 位置（`tests/golden/`，节点需手动 mv 一次）
-4. 模型目录命名（`qwen3_6_27b_dense`，下划线：python 包名不能带 `-`）
-5. `examples/`（两个不参与构建的 MoE mock，默认删除）
-6. `include/`、`src/` 保持单数（C/C++ 惯例；不改成 `includes/`、`srcs/`）
+1. Tier-1 内建 kernel → `models/workerop/common/`，本分支内改成注册派发（Phase 1b），不另开 PR
+2. `python/tapid/` 保留在顶层 `python/`（Python SDK，属 core 的 host 侧）
+3. `golden/` → `tests/golden/`（节点上手动 mv 一次）
+4. 模型目录名 `qwen3_6_27b_dense`
+5. 删除：顶层 ISSUE 报告、`phase4b_rename.pl`、`python/tools/issue121_*`；孤儿测试与 `examples/` 保留（搬进 tests / docs/examples）
+6. `include/`、`src/` 保持单数
 
 ## 7. 风险
 
 - **在途分支冲突**：纯 `git mv` 的 rename 检测相似度 >95%，rebase 基本能自动跟；冲突集中在 include 行与 Makefile。所以每批搬家与内容修改尽量放同一个 commit 且内容改动只限 include/路径。
 - **vpath 基名冲突**：Makefile 用 `vpath` 按基名找源文件，基名必须全仓唯一；relayout 工具在 apply 前检查新增目录下的基名冲突。
 - **节点上的 gitignored 数据**：`golden/real/` 搬家后旧路径的数据不会自己过去（Task 4.4）。
+- **Phase 1b 的链接集合变化**：原本不链 `sops_builtin.cu` 的 target 会多出 7 个已注册 op，这改变了这些二进制的"可用 op 集合"，靠 1b.4/1b.5 把依赖找全。
 - **没有 CUDA 的 mac**：docker 只能证明编译；行为只能靠 Checkpoint A/B。
