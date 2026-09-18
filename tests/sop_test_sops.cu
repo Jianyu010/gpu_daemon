@@ -81,6 +81,42 @@ constexpr tapid::KernelDescriptor STAGE_TAG_DESC{
 constexpr tapid::KernelDescriptor RESIDUAL_ADD_DESC{
     /*n_inputs=*/2u, /*n_weights=*/0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity};
 
+// This fixture links matrix_sum.cu, which owns the MatrixSum registration.
+// Keep this public-SDK-only TU independent from that private kernel TU while
+// pinning the descriptor it expects from the builtin registration.
+constexpr bool SameKernelDescriptor(const tapid::KernelDescriptor& lhs,
+                                    const tapid::KernelDescriptor& rhs)
+{
+    return lhs.n_inputs == rhs.n_inputs &&
+           lhs.n_weights == rhs.n_weights &&
+           lhs.produces_dep == rhs.produces_dep &&
+           lhs.dim_rule == rhs.dim_rule &&
+           lhs.weight_layout == rhs.weight_layout &&
+           lhs.weight_extent == rhs.weight_extent &&
+           lhs.shape == rhs.shape &&
+           lhs.smem_bytes == rhs.smem_bytes &&
+           lhs.max_job_rows == rhs.max_job_rows &&
+           lhs.max_job_cols == rhs.max_job_cols &&
+           lhs.max_job_elems == rhs.max_job_elems;
+}
+
+constexpr tapid::KernelDescriptor MATRIX_SUM_DESC{
+    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::ExpertMatrix, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u, 0u, 0u, 0u};
+
+// Value pin for matrix_sum.cu's private EXPERT_ELEMENTWISE_DESC.  This is
+// deliberately local: including a kernel header here would violate the
+// developer-TU boundary enforced by sdk_boundary_lint.sh.
+constexpr tapid::KernelDescriptor EXPERT_ELEMENTWISE_DESC_PIN{
+    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::ExpertMatrix, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u, 0u, 0u, 0u};
+
+static_assert(SameKernelDescriptor(MATRIX_SUM_DESC,
+                                   EXPERT_ELEMENTWISE_DESC_PIN),
+              "MatrixSum fixture descriptor must match builtin EXPERT_ELEMENTWISE_DESC");
+
 SOP MakeSopA()
 {
     SOP s{};

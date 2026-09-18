@@ -234,7 +234,7 @@ tests/          → 不受限（测的就是内部）
 
 背景：`WorkerDispatch` 今天对 7 个 Tier-1 op 走 switch（签名 `(Job*, float* expert_head, ThreadLayout)`），其余走注册的 `TileCtx` body。`sops_builtin.cu` 给这 7 个 op 注册的是**只有描述符、body 为 nullptr** 的条目（`registries.cu` 见到 nullptr body 就跳过函数表）。
 
-- [ ] **1b.1** 逐个把 `src/kernels/{matrix_sum,elem_mul,gemm,softmax,activations}.cu` 改成 `__device__ bool XBody(const tapid::TileCtx& ctx)`，**算术与循环顺序逐行不变**，只换取数来源：
+- [ ] **1b.1** 逐个把 `src/kernels/{matrix_sum,elem_mul,gemm,softmax,activations}.cu` 改成 `__device__ bool XBody(tapid::TileCtx& ctx)`，**算术与循环顺序逐行不变**，只换取数来源：
   | 旧 | 新 |
   |---|---|
   | `job->output_{row,col}_{beg,end}` | `ctx.{row,col}_{beg,end}` |
@@ -244,6 +244,8 @@ tests/          → 不受限（测的就是内部）
   | `job->inner_dim` / `active_cols` | `ctx.K` / `ctx.N` |
 
   每个 kernel 先 `grep -n 'job->' <file>`，出现表外字段就停下来报告，不自行发明映射。F32 守卫：body 开头 `if (ctx.in(0) == nullptr || ctx.out() == nullptr) return false;`，有权重的再加 `ctx.weight(0) == nullptr`——受守卫的访问器对非 F32 返回 nullptr，与今天 `tier1_f32` 为假时返回 false 等价。
+
+  **TileCtx& ABI adaptation:** 公开 ABI 固定为 `WorkerBodyFn = bool (*)(TileCtx&)`，因此 body 使用可变引用而不是本节早期文字的 `const TileCtx&`。这些内建 body 不修改 `ctx`；全局 ABI 改动不在本 Phase 范围内。
 - [ ] **1b.2** 把 `sops_builtin.cu` 里 7 行 `REGISTER_WORKER_OP(..., nullptr, DESC)` 连同描述符常量搬进各自 kernel TU，body 指针换成 1b.1 的函数；`sops_builtin.cu` 只剩 3 个 `REGISTER_SOP`。
 - [ ] **1b.3** `func_registry.cuh`：删掉 switch 与 5 个 `kernels/*.cuh` include，`WorkerDispatch` 只剩注册派发分支（`WorkerBodyFor` → `BuildTileCtx` → `body(ctx)`）。更新文件头注释（"加一个 FuncType 需要改这里"的 5 步说明作废）以及 `worker_op.cuh:449`、`sop_registry.cuh:46`、`registries.cu:471` 里 "Tier-1 switch / D4.1" 的注释。
 - [ ] **1b.4** 重复注册：今天不链 `sops_builtin.cu` 的 target（`sop_test`、`sop_gate_test`、`libtapid_py.so`、`libtapid_profile_py.so`、`sop_gate_profile_test`、wheel、movement）都链 `src/kernels/*.cu`；1b.2 之后它们会拿到 7 条新注册。其中 `tests/sop_test_sops.cu:244` 自己也注册了 `FuncType::MatrixSum`，同 id 两条注册会被 registry 标成 duplicate、两条都失效。处理：在 `tests/sop_test_sops.cu` 加 constexpr 逐字段比较，证明它的 `MATRIX_SUM_DESC` 与 builtin 的 `EXPERT_ELEMENTWISE_DESC` 相同（缺省字段 `weight_extent`/`shape` 为 0 = `ByDimRule`/`Uniform`），然后删掉夹具的那条注册；不相同就停下来报告。

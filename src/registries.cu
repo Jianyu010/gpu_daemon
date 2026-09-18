@@ -1,6 +1,6 @@
 // registries.cu — Phase 5a Step 3: registry storage + host upload.
 //
-// Device tables for SopFor / WorkerDescFor / the Tier-2 body fallback, the
+// Device tables for SopFor / WorkerDescFor / the unified registered body table, the
 // process-wide host registration list behind REGISTER_SOP / REGISTER_WORKER_OP,
 // the host SOP mirror for load-time budget derivation, and tapid::InitRegistries()
 // (the Step-6 §2.1 shared registrar upload, pulled forward by Step 3).
