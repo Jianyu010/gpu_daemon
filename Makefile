@@ -95,7 +95,7 @@ SETFLAGS_none  :=
 
 # vpath lets one pattern rule per set cover every source directory. Basenames are
 # unique across these directories; a collision would silently build the wrong file.
-vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid tests tests/phase5a_step6p5_kernels tests/qwen27b_ops tests/qwen27b_sops
+vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid tests tests/phase5a_step6p5_kernels tests/qwen27b_ops tests/qwen27b_sops tests/tile_dyn_bench
 vpath %.cpp $(SRC_DIR)
 
 # setobj: source list -> object paths inside a set's directory.
@@ -237,8 +237,9 @@ SOP_GATE_PROFILE_TEST_TARGET := $(BUILD_DIR)/sop_gate_profile_test
 CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
 GRAPH_BUILDER_TEST_TARGET := $(BUILD_DIR)/graph_builder_test
 GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
+OP_BODY_BENCH_TARGET := $(BUILD_DIR)/op_body_bench
 
-.PHONY: all clean phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract
+.PHONY: all clean op-body-bench phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -466,6 +467,13 @@ $(eval $(call LINK_SET,none,$(QWEN27B_KERNEL_TEST_TARGET),\
     $(NONE_LIB_OBJS) $(patsubst %,$(BUILD_DIR)/%.o,$(basename $(notdir $(QWEN27B_KERNEL_SRCS)))) \
     $(BUILD_DIR)/qwen27b_kernel_test.o))
 
+# Time the registered production Qwen GEMM bodies at arbitrary job rectangles.
+# This is a calibration tool, not a gate.
+op-body-bench: $(OP_BODY_BENCH_TARGET)
+$(eval $(call LINK_SET,none,$(OP_BODY_BENCH_TARGET),\
+    $(NONE_LIB_OBJS) $(patsubst %,$(BUILD_DIR)/%.o,$(basename $(notdir $(QWEN27B_KERNEL_SRCS)))) \
+    $(BUILD_DIR)/op_body_bench.o))
+
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
@@ -490,6 +498,9 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/tapid/%.cu | $(BUILD_DIR)
 
 # compile the Qwen kernel-developer TUs into the flagless set
 $(BUILD_DIR)/%.o: tests/qwen27b_ops/%.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: tests/tile_dyn_bench/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 # compile C++ files
