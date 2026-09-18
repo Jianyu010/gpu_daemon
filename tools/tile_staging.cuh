@@ -175,6 +175,33 @@ __device__ __forceinline__ void AsyncStageBTile(
     __pipeline_commit();
 }
 
+// Fast path of AsyncStageBTile for tiles whose every element is valid:
+// interior (row- and column-full) tiles staging a full K-block. The caller
+// proves validity ONCE per K-block — full tile edges AND k_base + BK <= K —
+// and the 16 B alignment of every group at both ends (source stride a
+// multiple of kVec, tensor base 16 B aligned; the shared destination is
+// aligned by construction: smem base plus stage offsets that are multiples
+// of 16 B). AsyncStageBTile instead evaluates valid() kVec times per 16 B
+// group — with the divides and address math of the caller's lambdas, roughly
+// 16 evaluations per thread per K-block of pure issue overhead; the
+// microbenchmark priced that predication at ~0.5 us/K-block (MODE 3 - MODE
+// 4). The copy layout is identical to AsyncStageBTile's 16 B path and the
+// commit count matches (one per call), so staged bytes and pipeline
+// semantics are unchanged. `source(i)` receives the group's first element
+// index, exactly like AsyncStageBTile's fast path.
+template <typename T, typename Source>
+__device__ __forceinline__ void AsyncStageFullBTile(
+    uint32_t total, const ThreadLayout& t, T* destination, Source source)
+{
+    constexpr uint32_t kVec = 16u / (uint32_t)sizeof(T);  // 4 (f32) / 8 (bf16)
+    const uint32_t vec_groups = total / kVec;
+    for (uint32_t g = t.linear_id; g < vec_groups; g += t.stride) {
+        const uint32_t i = g * kVec;
+        __pipeline_memcpy_async(destination + i, source(i), 16u, 0u);
+    }
+    __pipeline_commit();
+}
+
 __device__ __forceinline__ void WaitAsyncStage(uint32_t prior = 0u)
 {
     __pipeline_wait_prior(prior);

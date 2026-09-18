@@ -138,6 +138,37 @@ __device__ bool GdnOutProjAccumMicroBody(tapid::TileCtx& ctx)
     // cp.async cannot do — and would pair m-adjacent elements, which are
     // in_stride apart in the input.)
     auto stage_a = [&](uint32_t k_base, uint32_t stage) {
+        // Interior fast path: a row-full tile staging a full K-block has every
+        // element valid and — with the row stride a multiple of the 16 B group
+        // and a 16 B-aligned tensor base — every group aligned at both ends.
+        // Proving that once here skips valid()'s kVec calls per group inside
+        // AsyncStageBTile (~16 divides+compares per thread per K-block of
+        // issue overhead; microbench MODE 3 - MODE 4 priced it at ~0.5
+        // us/K-block). Edge tiles and the last K-block fall back; staged bytes
+        // are identical either way.
+        const uint32_t kVecA = input.dtype() == DType::F32 ? 4u : 8u;
+        if (tile_h == ROW_DIM_PER_BLOCK && k_base + BK <= K &&
+            ctx.in_stride % kVecA == 0u &&
+            (reinterpret_cast<uintptr_t>(input.raw_as<float>(0u)) & 15u) == 0u) {
+            if (input.dtype() == DType::F32) {
+                AsyncStageFullBTile(kAElements, t,
+                    reinterpret_cast<float*>(sA) + stage * kAElements,
+                    [&](uint32_t i) -> const float* {
+                        const uint32_t m = i / BK, k = i % BK;
+                        return input.raw_as<float>(
+                            (uint64_t)(row_beg + m) * ctx.in_stride + k_base + k);
+                    });
+            } else {
+                AsyncStageFullBTile(kAElements, t,
+                    reinterpret_cast<__nv_bfloat16*>(sA) + stage * kAElements,
+                    [&](uint32_t i) -> const __nv_bfloat16* {
+                        const uint32_t m = i / BK, k = i % BK;
+                        return input.raw_as<__nv_bfloat16>(
+                            (uint64_t)(row_beg + m) * ctx.in_stride + k_base + k);
+                    });
+            }
+            return;
+        }
         auto valid = [&](uint32_t i) -> bool {
             const uint32_t m = i / BK, k = i % BK;
             return i < kAElements && m < tile_h && k_base + k < K;
@@ -161,6 +192,31 @@ __device__ bool GdnOutProjAccumMicroBody(tapid::TileCtx& ctx)
         }
     };
     auto stage_b = [&](uint32_t k_base, uint32_t stage) {
+        // Interior fast path: a column-full tile staging a full K-block, a
+        // 16 B-aligned weight base and column offset, and a group-multiple
+        // weight stride — same proof-once-per-K-block rationale as stage_a.
+        // (The weight stride here is N itself.)
+        const uint32_t kVecB = w_out.dtype() == DType::F32 ? 4u : 8u;
+        if (tile_w == COL_DIM_PER_BLOCK && k_base + BK <= K &&
+            N % kVecB == 0u && col_beg % kVecB == 0u &&
+            (reinterpret_cast<uintptr_t>(w_out.raw_as<float>(0u)) & 15u) == 0u) {
+            if (w_out.dtype() == DType::F32) {
+                AsyncStageFullBTile(b_elements, t,
+                    reinterpret_cast<float*>(sB) + stage * b_elements,
+                    [&](uint32_t i) -> const float* {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return w_out.raw_as<float>((uint64_t)(k_base + k) * N + col_beg + n);
+                    });
+            } else {
+                AsyncStageFullBTile(b_elements, t,
+                    reinterpret_cast<__nv_bfloat16*>(sB) + stage * b_elements,
+                    [&](uint32_t i) -> const __nv_bfloat16* {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return w_out.raw_as<__nv_bfloat16>((uint64_t)(k_base + k) * N + col_beg + n);
+                    });
+            }
+            return;
+        }
         auto valid = [&](uint32_t i) -> bool {
             const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
             return i < b_elements && k_base + k < K && n < tile_w;

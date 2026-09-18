@@ -228,6 +228,25 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
         // MAC widens at the point of use.
         auto stage_a = [&](uint32_t k_base, uint32_t stage) {
             TA* dst = stage == 0u ? sA0 : (stage == 1u ? sA1 : sA2);
+            // Interior fast path: a row-full tile staging a full K-block has
+            // every element valid and — with the row stride a multiple of the
+            // 16 B group and a 16 B-aligned tensor base — every group aligned
+            // at both ends. Proving that once here skips valid()'s kVec calls
+            // per group inside AsyncStageBTile (~16 divides+compares per
+            // thread per K-block of issue overhead; microbench MODE 3 -
+            // MODE 4 priced it at ~0.5 us/K-block). Edge tiles and the last
+            // K-block fall back; staged bytes are identical either way.
+            constexpr uint32_t kVecA = 16u / (uint32_t)sizeof(TA);
+            if (tile_height == ROW_DIM_PER_BLOCK && k_base + BK <= K &&
+                input_stride % kVecA == 0u &&
+                (reinterpret_cast<uintptr_t>(X) & 15u) == 0u) {
+                AsyncStageFullBTile(kAElements, t, dst,
+                    [&](uint32_t i) -> const TA* {
+                        const uint32_t m = i / BK, k = i % BK;
+                        return X + (uint64_t)(tile_row + m) * input_stride + k_base + k;
+                    });
+                return;
+            }
             auto valid = [&](uint32_t i) -> bool {
                 const uint32_t m = i / BK, k = i % BK;
                 return i < kAElements && m < tile_height && k_base + k < K;
@@ -242,8 +261,28 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
             const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
             return i < kBElements && base + k < K && n < tile_width;
         };
+        // Weight fast paths: same proof-once-per-K-block rationale — a
+        // column-full tile staging a full K-block, a group-multiple weight
+        // stride and 16 B-aligned weight base and column offset.
+        constexpr uint32_t kVecG = 16u / (uint32_t)sizeof(TG);
+        constexpr uint32_t kVecU = 16u / (uint32_t)sizeof(TU);
+        const bool weights_full =
+            tile_width == COL_DIM_PER_BLOCK && weight_stride % 8u == 0u &&
+            tile_col % 8u == 0u &&
+            (reinterpret_cast<uintptr_t>(Wg) & 15u) == 0u &&
+            (reinterpret_cast<uintptr_t>(Wu) & 15u) == 0u;
+        static_assert(kVecG == kVecU,
+                      "gate and up tiles share one fast-path condition");
         auto stage_bg = [&](uint32_t k_base, uint32_t stage) {
             TG* dst = stage == 0u ? sBg0 : sBg1;
+            if (weights_full && k_base + BK <= K) {
+                AsyncStageFullBTile(kBElements, t, dst,
+                    [&](uint32_t i) -> const TG* {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return Wg + (uint64_t)(k_base + k) * weight_stride + tile_col + n;
+                    });
+                return;
+            }
             AsyncStageBTile(kBElements, t, dst,
                 [&](uint32_t i) -> const TG* {
                     const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
@@ -252,6 +291,14 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
         };
         auto stage_bu = [&](uint32_t k_base, uint32_t stage) {
             TU* dst = stage == 0u ? sBu0 : sBu1;
+            if (weights_full && k_base + BK <= K) {
+                AsyncStageFullBTile(kBElements, t, dst,
+                    [&](uint32_t i) -> const TU* {
+                        const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+                        return Wu + (uint64_t)(k_base + k) * weight_stride + tile_col + n;
+                    });
+                return;
+            }
             AsyncStageBTile(kBElements, t, dst,
                 [&](uint32_t i) -> const TU* {
                     const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
