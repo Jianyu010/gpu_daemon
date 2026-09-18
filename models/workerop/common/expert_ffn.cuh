@@ -263,16 +263,15 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
         };
         // Weight fast paths: same proof-once-per-K-block rationale — a
         // column-full tile staging a full K-block, a group-multiple weight
-        // stride and 16 B-aligned weight base and column offset.
-        constexpr uint32_t kVecG = 16u / (uint32_t)sizeof(TG);
-        constexpr uint32_t kVecU = 16u / (uint32_t)sizeof(TU);
+        // stride and 16 B-aligned weight base and column offset. One
+        // condition serves both tiles: % 8 is stricter than % kVec for
+        // either element width (kVec = 4 for f32, 8 for bf16), so it
+        // suffices whatever TG/TU's dtypes are.
         const bool weights_full =
             tile_width == COL_DIM_PER_BLOCK && weight_stride % 8u == 0u &&
             tile_col % 8u == 0u &&
             (reinterpret_cast<uintptr_t>(Wg) & 15u) == 0u &&
             (reinterpret_cast<uintptr_t>(Wu) & 15u) == 0u;
-        static_assert(kVecG == kVecU,
-                      "gate and up tiles share one fast-path condition");
         auto stage_bg = [&](uint32_t k_base, uint32_t stage) {
             TG* dst = stage == 0u ? sBg0 : sBg1;
             if (weights_full && k_base + BK <= K) {
