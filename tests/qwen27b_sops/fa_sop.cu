@@ -159,8 +159,8 @@ constexpr SOP FA_E2E_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
 constexpr SOP FA_E2E_BF16_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
                                           qwen27b::fa_e2e::kDims, DType::BF16);
 
-static_assert(FA_SOP.n_stages <= qwen27b::kMaxStagesPerNode,
-              "FA SOP outgrew qwen27b::kMaxStagesPerNode");
+static_assert(FA_SOP.n_stages <= tapid::capacity::kMaxStagesPerNode,
+              "FA SOP outgrew tapid::capacity::kMaxStagesPerNode");
 
 }  // namespace
 

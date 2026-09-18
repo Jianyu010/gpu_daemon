@@ -16,8 +16,8 @@
 
 #include <cuda/atomic>
 
+#include "capacity.cuh"
 #include "config.cuh"
-#include "models/qwen27b_capacity.cuh"
 
 struct DataBlock;
 
@@ -48,7 +48,7 @@ struct DependencyList {
 };
 
 inline constexpr uint32_t kFrontierWords =
-    (qwen27b::kMaxListsPerNode + 31u) / 32u;
+    (tapid::capacity::kMaxListsPerNode + 31u) / 32u;
 inline constexpr uint32_t kFrontierSummaryWords =
     (kFrontierWords + 31u) / 32u;
 
@@ -62,7 +62,7 @@ struct GraphFrontier {
 // GraphNodeTemplate this instance was initialized from; `n_lists` is that
 // node's exact list count, so nothing scans the full capacity at runtime.
 struct GraphInstance {
-    DependencyList lists[qwen27b::kMaxListsPerNode];
+    DependencyList lists[tapid::capacity::kMaxListsPerNode];
     GraphFrontier frontier;
     uint32_t pc{INVALID_PC};
     uint32_t n_lists{0};

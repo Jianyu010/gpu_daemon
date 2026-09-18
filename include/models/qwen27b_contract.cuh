@@ -22,8 +22,8 @@
 // qwen27b.py QWEN27B_TEXT_DEFAULTS for the same numbers on the host side.
 // ====================================================================
 
+#include "capacity.cuh"
 #include "config.cuh"
-#include "models/qwen27b_capacity.cuh"
 #include "buffer_types.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
@@ -67,10 +67,12 @@ __host__ __device__ inline bool IsFullAttentionLayer(uint32_t layer_idx) {
     return ((layer_idx + 1u) % kFullAttnInterval) == 0u;
 }
 
-// Graph-orchestration capacity envelope lives in qwen27b_capacity.cuh so the
-// per-ScoreBoard graph instance can size its arrays without a cycle back
-// through buffer_types.cuh. Re-exported here: every existing consumer keeps
-// seeing qwen27b::kMaxListsPerNode from this header.
+// Graph-orchestration capacity envelope is now core-owned: it lives in
+// capacity.cuh (tapid::capacity::*) so the per-ScoreBoard graph instance can
+// size its arrays without a cycle back through buffer_types.cuh, AND without
+// core including this (or any) model header. Every consumer spells it
+// tapid::capacity::kMaxListsPerNode directly; nothing is re-exported into the
+// qwen27b namespace any more.
 
 // ---------------------------------------------------------------------
 // 2. Carrier sizing preconditions
@@ -89,10 +91,16 @@ static_assert(TOKEN_COL_CAP >= qwen27b::kIntermediate,
               "Raise TOKEN_COL_CAP in config.cuh and lower N_ROWS_BUFFER in "
               "the same change or every block becomes 544 MiB.");
 
-static_assert((uint64_t)tapid::model_config::kMaxTokens *
+static_assert((uint64_t)tapid::capacity::kMaxTokens *
                   (uint64_t)TOKEN_COL_CAP * sizeof(float) <=
-                  tapid::model_config::kMaxDataBlockBytes,
+                  tapid::capacity::kMaxDataBlockBytes,
               "The selected model carrier exceeds its DataBlock capacity envelope.");
+
+// Moved from the former qwen27b_capacity.cuh (Phase 1 project-layout): the
+// per-ScoreBoard graph instance partitions N_ROWS_BUFFER into row groups of
+// ROW_DIM_PER_BLOCK, so the carrier must divide evenly.
+static_assert(N_ROWS_BUFFER % ROW_DIM_PER_BLOCK == 0u,
+              "Qwen graph row groups require an integral carrier partition");
 
 // ---------------------------------------------------------------------
 // 3. Op-id allocation
@@ -207,7 +215,7 @@ inline constexpr tapid::KernelDescriptor RmsNorm{
 inline constexpr tapid::KernelDescriptor DenseGemm{
     1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 16384u};
 
 // Embedding: gather row `token_id` from [248320, 5120]. Output tile depends
@@ -223,7 +231,7 @@ inline constexpr tapid::KernelDescriptor EmbedLookup{
 inline constexpr tapid::KernelDescriptor LmHead{
     1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 16384u};
 
 // Residual-accumulating projections (option C). Same arity/rules as DenseGemm;
@@ -233,12 +241,12 @@ inline constexpr tapid::KernelDescriptor LmHead{
 inline constexpr tapid::KernelDescriptor DownAccum{
     2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 16384u};
 inline constexpr tapid::KernelDescriptor OutProjAccum{
     2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 16384u};
 
 // QK RMSNorm + partial RoPE. Per-head row reduction over head_dim -> RowStripe.
@@ -246,7 +254,7 @@ inline constexpr tapid::KernelDescriptor OutProjAccum{
 inline constexpr tapid::KernelDescriptor QkNormRope{
     1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
-    StageShape::RowReduce, tapid::model_config::kWorkerSmemBytes,
+    StageShape::RowReduce, tapid::capacity::kWorkerSmemBytes,
     128u, 0u, 0u};
 
 // Fused QKV projection: hidden_states → [q+gate | k | v] = [rows, 14336].
@@ -256,7 +264,7 @@ inline constexpr tapid::KernelDescriptor QkNormRope{
 inline constexpr tapid::KernelDescriptor QkvProj{
     1u, 3u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 16384u};
 
 // Causal full attention. Softmax is a row reduction -> RowStripe.
@@ -270,7 +278,7 @@ inline constexpr tapid::KernelDescriptor QkvProj{
 inline constexpr tapid::KernelDescriptor FullAttnPrefill{
     2u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 0u};
 
 // Swish output gate: elementwise over (attn_out, gate) -> TileLocal.
@@ -284,7 +292,7 @@ inline constexpr tapid::KernelDescriptor AttnOutGate{
 inline constexpr tapid::KernelDescriptor FaOutProjAccum{
     2u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 16384u};
 
 // GDN causal depthwise conv1d (width 4) + SiLU.
@@ -310,7 +318,7 @@ inline constexpr tapid::KernelDescriptor GdnConvSiLU{
 inline constexpr tapid::KernelDescriptor GdnInputProj{
     1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 16384u};
 
 // Scan preparation: L2-norm q/k (k_heads-wide) + compute g,beta from ba + A_log + dt_bias.
@@ -323,7 +331,7 @@ inline constexpr tapid::KernelDescriptor GdnInputProj{
 inline constexpr tapid::KernelDescriptor GdnScanPrep{
     1u, 2u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 0u};
 
 // Gated DeltaNet recurrence.  fp32 mandatory.  No weights.
@@ -334,7 +342,7 @@ inline constexpr tapid::KernelDescriptor GdnScanPrep{
 inline constexpr tapid::KernelDescriptor GdnScan{
     1u, 0u, StageDependency::FullBarrier, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
-    StageShape::Sequence, tapid::model_config::kWorkerSmemBytes,
+    StageShape::Sequence, tapid::capacity::kWorkerSmemBytes,
     0u, 256u, 0u};
 
 // RMSNorm-gated output. Single input [scan_out(V_DIM) | z(V_DIM)]; weight [V_DIM].

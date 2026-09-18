@@ -7,6 +7,7 @@
 
 #include "auxiliary.cuh"
 #include "buffer_types.cuh"
+#include "capacity.cuh"
 #include "tapid/thin_gemm.cuh"
 #include "tapid/worker_op.cuh"
 
@@ -44,6 +45,13 @@ static constexpr size_t WORKER_OP_MAX_SMEM_BYTES =
     FULL_ATTN_PREFILL_SMEM_BYTES > EXPERT_FFN_GATEUP_SMEM_BYTES
         ? FULL_ATTN_PREFILL_SMEM_BYTES
         : EXPERT_FFN_GATEUP_SMEM_BYTES;
+// omni_entry's dynamic-smem launch reserves tapid::capacity::kWorkerSmemBytes
+// (core-owned, capacity.cuh) directly and no longer includes this header to
+// get it. Keep the two in lockstep: if a future WorkerOP body needs more than
+// the largest body known here, this assert catches the mismatch at compile
+// time instead of a silent under-reservation on the device.
+static_assert(WORKER_OP_MAX_SMEM_BYTES == tapid::capacity::kWorkerSmemBytes,
+              "omni_entry reserves kWorkerSmemBytes; the largest registered body must match it");
 // Compatibility name for out-of-tree tests that included this header before
 // the reservation became WorkerOP-wide.
 static constexpr size_t EXPERT_FFN_MAX_SMEM_BYTES = WORKER_OP_MAX_SMEM_BYTES;

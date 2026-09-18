@@ -121,7 +121,7 @@ int main()
     Check("shape arithmetic rejects configured capacity overflow",
           !tapid::ResolveStageShape(
                StageShape::Uniform, StageDependency::RowStripe,
-               tapid::model_config::kMaxTokens + 1u, 1u,
+               tapid::capacity::kMaxTokens + 1u, 1u,
                tapid::TileChoice{128u, 128u}).valid &&
               !tapid::ResolveStageShape(
                StageShape::Uniform, StageDependency::RowStripe,

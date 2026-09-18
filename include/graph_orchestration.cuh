@@ -7,7 +7,6 @@
 
 #include "buffer_types.cuh"
 #include "graph_instance.cuh"
-#include "models/qwen27b_contract.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/stage_tiling.cuh"
 
@@ -15,8 +14,8 @@ namespace tapid::graph {
 
 // Dynamic group graph capacity. The legacy graph remains available during the
 // transition; this parallel surface is sized for the selected model carrier.
-inline constexpr uint32_t kDynamicGroupCap = model_config::kListGroupCap;
-inline constexpr uint32_t kDynamicMaxGroups = model_config::kMaxStagesPerNode;
+inline constexpr uint32_t kDynamicGroupCap = capacity::kListGroupCap;
+inline constexpr uint32_t kDynamicMaxGroups = capacity::kMaxStagesPerNode;
 inline constexpr uint32_t kDynamicMaxLists =
     kDynamicGroupCap * kDynamicMaxGroups;
 inline constexpr uint32_t kDynamicFrontierWords =

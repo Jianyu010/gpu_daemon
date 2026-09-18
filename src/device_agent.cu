@@ -15,7 +15,6 @@
 #include "coordinate_daemons.cuh"
 #include "device_agent.cuh"
 #include "graph_builder.cuh"
-#include "kernels/expert_ffn.cuh"
 #include "tapid/coordination.cuh"
 #include "tapid/weights.cuh"
 #include "tapid/weights_host.cuh"
@@ -318,9 +317,9 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     CUDA_CHECK(cudaFuncSetAttribute(
         (const void*)omni_entry,
         cudaFuncAttributeMaxDynamicSharedMemorySize,
-        (int)WORKER_OP_MAX_SMEM_BYTES));
+        (int)tapid::capacity::kWorkerSmemBytes));
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
-                 WORKER_OP_MAX_SMEM_BYTES, ds>>>();
+                 tapid::capacity::kWorkerSmemBytes, ds>>>();
 }
 
 void DeviceAgent::CheckInputBufferStatus()
@@ -437,7 +436,7 @@ void DeviceAgent::DebugDump()
                    (g.frontier.summary[w >> 5u].load(cuda::memory_order_relaxed) >> (w & 31u)) & 1u);
         }
         uint32_t printed = 0u;
-        for (uint32_t l = 0; l < g.n_lists && l < qwen27b::kMaxListsPerNode; l++) {
+        for (uint32_t l = 0; l < g.n_lists && l < tapid::capacity::kMaxListsPerNode; l++) {
             const tapid::graph::DependencyList& dl = g.lists[l];
             const uint32_t fin = dl.n_jobs_finished.load(cuda::memory_order_relaxed);
             if (fin >= dl.n_jobs_expected) continue;

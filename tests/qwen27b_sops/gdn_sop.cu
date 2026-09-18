@@ -161,8 +161,8 @@ constexpr SOP GDN_E2E_SOP = MakeGdnSop(qwen27b::gdn_e2e::kHidden,
 constexpr SOP GDN_E2E_BF16_SOP = MakeGdnSop(qwen27b::gdn_e2e::kHidden,
                                             qwen27b::gdn_e2e::kDims, DType::BF16);
 
-static_assert(GDN_SOP.n_stages <= qwen27b::kMaxStagesPerNode,
-              "GDN SOP outgrew qwen27b::kMaxStagesPerNode");
+static_assert(GDN_SOP.n_stages <= tapid::capacity::kMaxStagesPerNode,
+              "GDN SOP outgrew tapid::capacity::kMaxStagesPerNode");
 
 }  // namespace
 

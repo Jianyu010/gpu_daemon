@@ -47,7 +47,7 @@ __device__ void InitBatch(
         const GraphNodeTemplate& node = graph->nodes[pc];
         list_count = node.list_count;
         list_off = node.list_off;
-        if (list_count > qwen27b::kMaxListsPerNode ||
+        if (list_count > tapid::capacity::kMaxListsPerNode ||
             (uint64_t)list_off + list_count > (uint64_t)graph->n_lists) {
             status = GraphInitStatus::ListCapacity;
             list_count = 0u;
@@ -67,7 +67,7 @@ __device__ void InitBatch(
     // ---- phase 1 (CTA-parallel): full reset, then the live prefix ----------
     // The whole capacity is cleared, not just [0, list_count): a shorter node
     // must not leave a previous batch's counters readable behind its tail.
-    for (uint32_t i = tid; i < qwen27b::kMaxListsPerNode; i += stride) {
+    for (uint32_t i = tid; i < tapid::capacity::kMaxListsPerNode; i += stride) {
         DependencyList& L = inst.lists[i];
         L.next_tile.store(0u, cuda::memory_order_relaxed);
         L.n_jobs_finished.store(0u, cuda::memory_order_relaxed);

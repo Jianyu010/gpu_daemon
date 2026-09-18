@@ -13,7 +13,7 @@ __host__ __device__ inline bool D1Tiling(
 {
     if (out == nullptr || q.cols == 0u) return false;
     uint32_t tile_rows = q.rows == 0u
-        ? 1u : tapid::CeilDivU32(q.rows, tapid::model_config::kListGroupCap);
+        ? 1u : tapid::CeilDivU32(q.rows, tapid::capacity::kListGroupCap);
     uint32_t tile_cols = q.cols < 256u ? q.cols : 256u;
     if (q.shape == StageShape::RowReduce) tile_cols = q.cols;
     if (q.shape == StageShape::Sequence) tile_rows = q.rows;
@@ -53,7 +53,7 @@ __host__ __device__ inline bool CostDrivenGemmTiling(
     for (uint32_t i = 0u; i < 5u; ++i) {
         const uint32_t tm = kThinRows[i];
         const uint32_t row_tiles = tapid::CeilDivU32(q.rows, tm);
-        if (row_tiles > tapid::model_config::kListGroupCap) continue;
+        if (row_tiles > tapid::capacity::kListGroupCap) continue;
         const uint64_t jobs = (uint64_t)row_tiles *
             tapid::CeilDivU32(q.cols, 256u);
         const uint64_t waves = (jobs + q.n_workers - 1u) / q.n_workers;
@@ -66,7 +66,7 @@ __host__ __device__ inline bool CostDrivenGemmTiling(
     }
 
     const uint32_t row_tiles = tapid::CeilDivU32(q.rows, 128u);
-    if (row_tiles <= tapid::model_config::kListGroupCap) {
+    if (row_tiles <= tapid::capacity::kListGroupCap) {
         const uint64_t jobs = (uint64_t)row_tiles *
             tapid::CeilDivU32(q.cols, 128u);
         const uint64_t waves = (jobs + q.n_workers - 1u) / q.n_workers;

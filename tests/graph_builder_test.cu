@@ -6,7 +6,7 @@
 
 #include "graph_orchestration.cuh"
 #include "graph_builder.cuh"
-#include "models/qwen36_27b_config.cuh"
+#include "capacity.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "qwen27b_sops/mlp_sop.cuh"
 #include "qwen27b_sops/qwen_tiling.cuh"
@@ -14,16 +14,16 @@
 
 namespace {
 
-static_assert(tapid::model_config::kWorkersPerDevice == 80u);
-static_assert(tapid::model_config::kThreadsPerWorker == 256u);
-static_assert(tapid::model_config::kMaxTokens == 10240u);
-static_assert(tapid::model_config::kListGroupCap == 80u);
-static_assert(tapid::model_config::kMaxStagesPerNode == 7u);
-static_assert(tapid::model_config::kMaxJobsPerStage >= 10880u);
-static_assert(tapid::model_config::kMaxJobsPerStage <= UINT16_MAX);
-static_assert(tapid::model_config::kMaxDataBlockBytes == (1ull << 30));
-static_assert(sizeof(float) * (uint64_t)tapid::model_config::kMaxTokens *
-                  TOKEN_COL_CAP <= tapid::model_config::kMaxDataBlockBytes);
+static_assert(tapid::capacity::kWorkersPerDevice == 80u);
+static_assert(tapid::capacity::kThreadsPerWorker == 256u);
+static_assert(tapid::capacity::kMaxTokens == 10240u);
+static_assert(tapid::capacity::kListGroupCap == 80u);
+static_assert(tapid::capacity::kMaxStagesPerNode == 7u);
+static_assert(tapid::capacity::kMaxJobsPerStage >= 10880u);
+static_assert(tapid::capacity::kMaxJobsPerStage <= UINT16_MAX);
+static_assert(tapid::capacity::kMaxDataBlockBytes == (1ull << 30));
+static_assert(sizeof(float) * (uint64_t)tapid::capacity::kMaxTokens *
+                  TOKEN_COL_CAP <= tapid::capacity::kMaxDataBlockBytes);
 
 using tapid::graph::DependencyList;
 using tapid::graph::GraphFrontier;
@@ -151,10 +151,10 @@ REGISTER_SOP_TILING(graph_duplicate_a, (BlockClass)57,
 REGISTER_SOP_TILING(graph_duplicate_b, (BlockClass)57,
                     TestDefaultTiling, TestDefaultTiling, TestDefaultTiling);
 
-static_assert(qwen27b::kMaxRowGroups == 80u);
-static_assert(qwen27b::kMaxStagesPerNode == 7u);
-static_assert(qwen27b::kMaxListsPerNode == 560u);
-static_assert(qwen27b::kMaxEdgesPerNode == 560u);
+static_assert(tapid::capacity::kListGroupCap == 80u);
+static_assert(tapid::capacity::kMaxStagesPerNode == 7u);
+static_assert(tapid::capacity::kMaxListsPerNode == 560u);
+static_assert(tapid::capacity::kMaxEdgesPerNode == 560u);
 
 static_assert(std::is_standard_layout<ListTemplate>::value);
 static_assert(std::is_standard_layout<GraphNodeTemplate>::value);
@@ -207,7 +207,7 @@ void TestGroupBuilderContracts()
                     0u, 0u, {0u, 0u}};
     const SOP sop = MakeGroupSop();
     GroupNodeStorage graph{};
-    assert(BuildNodeGroups(step, sop, tapid::model_config::kMaxTokens,
+    assert(BuildNodeGroups(step, sop, tapid::capacity::kMaxTokens,
                            qwen27b::kHidden, &graph, 4u) ==
            GraphBuildStatus::Ok);
     assert(graph.node.group_count == sop.n_stages);
@@ -249,19 +249,19 @@ void TestGroupBuilderRejectsInvalidContractsTransactionally()
     assert(graph.node.group_count == 0xA5A5A5A5u);
 
     assert(BuildNodeGroups(step, MakeGroupSop(),
-                           tapid::model_config::kMaxTokens + 1u,
+                           tapid::capacity::kMaxTokens + 1u,
                            qwen27b::kHidden, &graph, 1u) ==
            GraphBuildStatus::CarrierCapacityExceeded);
     assert(graph.node.group_count == 0xA5A5A5A5u);
 
     SOP too_many = MakeGroupSop();
-    too_many.n_stages = tapid::model_config::kMaxStagesPerNode + 1u;
+    too_many.n_stages = tapid::capacity::kMaxStagesPerNode + 1u;
     assert(BuildNodeGroups(step, too_many, 1u, qwen27b::kHidden,
                            &graph, 1u) == GraphBuildStatus::StageCapacityExceeded);
 
     tapid::KernelDescriptor oversized{};
     oversized.shape = StageShape::Uniform;
-    oversized.smem_bytes = tapid::model_config::kWorkerSmemBytes + 1u;
+    oversized.smem_bytes = tapid::capacity::kWorkerSmemBytes + 1u;
     StageDirective stage{};
     SetStageDirectiveShape(stage, StageShape::Uniform);
     stage.dep = StageDependency::TileLocal;
@@ -802,7 +802,7 @@ void TestCapacityFailuresAreTransactional()
 
     const SOP* mlp = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
     assert(mlp != nullptr);
-    assert(BuildNodeGraph(step, *mlp, tapid::model_config::kMaxTokens +
+    assert(BuildNodeGraph(step, *mlp, tapid::capacity::kMaxTokens +
                           ROW_DIM_PER_BLOCK,
                           qwen27b::kHidden, &graph) ==
            GraphBuildStatus::RowCapacityExceeded);

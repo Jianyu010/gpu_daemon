@@ -47,14 +47,14 @@ inline constexpr uint16_t kListTerminal = kListTerminalFlag;
 // cannot leave a partially usable topology behind.
 struct NodeGraphStorage {
     GraphNodeTemplate node;
-    ListTemplate lists[qwen27b::kMaxListsPerNode];
-    uint16_t succ_pool[qwen27b::kMaxEdgesPerNode];
+    ListTemplate lists[tapid::capacity::kMaxListsPerNode];
+    uint16_t succ_pool[tapid::capacity::kMaxEdgesPerNode];
 };
 
 struct GroupNodeStorage {
     GroupNodeTemplate node;
-    ListGroupTemplate groups[model_config::kMaxStagesPerNode];
-    TileChoice choices[model_config::kMaxStagesPerNode];
+    ListGroupTemplate groups[capacity::kMaxStagesPerNode];
+    TileChoice choices[capacity::kMaxStagesPerNode];
 };
 
 struct GraphProgramHost {
@@ -155,7 +155,7 @@ inline GraphBuildStatus BuildNodeGraph(
     if (out == nullptr) return GraphBuildStatus::NullOutput;
     if (sop.n_stages == 0u || sop.n_stages > MAX_PIPELINE_STAGES)
         return GraphBuildStatus::InvalidSop;
-    if (sop.n_stages > qwen27b::kMaxStagesPerNode)
+    if (sop.n_stages > tapid::capacity::kMaxStagesPerNode)
         return GraphBuildStatus::StageCapacityExceeded;
 
     NodeGraphStorage candidate{};
@@ -186,9 +186,9 @@ inline GraphBuildStatus BuildNodeGraph(
     }
     if (input_cols == 0u) return GraphBuildStatus::InvalidTilePlan;
 
-    StageTilePlan plans[qwen27b::kMaxStagesPerNode]{};
-    uint32_t stage_list_off[qwen27b::kMaxStagesPerNode]{};
-    bool stage_cols_from_input[qwen27b::kMaxStagesPerNode]{};
+    StageTilePlan plans[tapid::capacity::kMaxStagesPerNode]{};
+    uint32_t stage_list_off[tapid::capacity::kMaxStagesPerNode]{};
+    bool stage_cols_from_input[tapid::capacity::kMaxStagesPerNode]{};
     uint32_t logical_cols = input_cols;
     uint32_t list_count = 0u;
 
@@ -220,7 +220,7 @@ inline GraphBuildStatus BuildNodeGraph(
         // free to tile rows more finely than ROW_DIM_PER_BLOCK as long as the
         // node's grid still fits — rejecting on tile_rows alone turned a
         // legitimate 64-row drop-in strategy into a graphless program.
-        if (plans[stage_idx].completion_rows > qwen27b::kMaxRowGroups) {
+        if (plans[stage_idx].completion_rows > tapid::capacity::kListGroupCap) {
             return GraphBuildStatus::RowCapacityExceeded;
         }
         if (!ValidateStageTopology(*strategy, input, plans[stage_idx]))
@@ -240,7 +240,7 @@ inline GraphBuildStatus BuildNodeGraph(
         stage_list_off[stage_idx] = list_count;
         const uint32_t next_count =
             list_count + plans[stage_idx].completion_rows;
-        if (next_count > qwen27b::kMaxListsPerNode)
+        if (next_count > tapid::capacity::kMaxListsPerNode)
             return GraphBuildStatus::ListCapacityExceeded;
 
         for (uint32_t row = 0u; row < plans[stage_idx].completion_rows; ++row) {
@@ -287,7 +287,7 @@ inline GraphBuildStatus BuildNodeGraph(
                         dst_end <= (mapped + 1u) * previous.tile_rows;
                 }
                 if (!connected) continue;
-                if (edge_count >= qwen27b::kMaxEdgesPerNode)
+                if (edge_count >= tapid::capacity::kMaxEdgesPerNode)
                     return GraphBuildStatus::EdgeCapacityExceeded;
                 candidate.succ_pool[edge_count++] =
                     (uint16_t)(current_off + dst_row);
@@ -398,13 +398,13 @@ inline SlabColorStatus AssignStaticSlabs(
     const SOP& sop, NodeGraphStorage* graph, uint32_t n_devices)
 {
     if (graph == nullptr) return SlabColorStatus::NullOutput;
-    if (sop.n_stages == 0u || sop.n_stages > qwen27b::kMaxStagesPerNode)
+    if (sop.n_stages == 0u || sop.n_stages > tapid::capacity::kMaxStagesPerNode)
         return SlabColorStatus::CapacityExceeded;
     const uint32_t extra_sinks = SopLocalSinkSlabs(sop, n_devices) - 1u;
     if (extra_sinks + 1u > (uint32_t)MAX_DEVICES)
         return SlabColorStatus::CapacityExceeded;
 
-    const KernelDescriptor* desc[qwen27b::kMaxStagesPerNode]{};
+    const KernelDescriptor* desc[tapid::capacity::kMaxStagesPerNode]{};
     uint16_t source_last_consumer = 0u;
     for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
         desc[stage] = HostWorkerDescriptorFor(sop.stage[stage].func);
@@ -420,8 +420,8 @@ inline SlabColorStatus AssignStaticSlabs(
     // range takes `used++`, so they occupy exactly the final `extra_sinks`
     // colours — which is how the runtime finds them from `n_fanout_slabs`
     // alone, and what graph_builder_test pins.
-    LogicalBufferRange ranges[qwen27b::kMaxStagesPerNode + 1u + (uint32_t)MAX_DEVICES]{};
-    uint16_t slots[qwen27b::kMaxStagesPerNode + 1u + (uint32_t)MAX_DEVICES]{};
+    LogicalBufferRange ranges[tapid::capacity::kMaxStagesPerNode + 1u + (uint32_t)MAX_DEVICES]{};
+    uint16_t slots[tapid::capacity::kMaxStagesPerNode + 1u + (uint32_t)MAX_DEVICES]{};
     const uint32_t n_ranges = (uint32_t)sop.n_stages + 1u + extra_sinks;
     ranges[0] = LogicalBufferRange{0u, source_last_consumer, false};
     for (uint32_t stage = 0u; stage + 1u < sop.n_stages; ++stage) {
@@ -472,7 +472,7 @@ inline GraphBuildStatus ValidateGroupStageContract(
     }
     if (StageDirectiveShape(stage) != desc.shape)
         return GraphBuildStatus::ShapeMismatch;
-    if (desc.smem_bytes > model_config::kWorkerSmemBytes)
+    if (desc.smem_bytes > capacity::kWorkerSmemBytes)
         return GraphBuildStatus::SharedMemoryCapacityExceeded;
     if (desc.n_inputs > MAX_JOB_INPUTS || desc.n_weights > MAX_JOB_WEIGHTS)
         return GraphBuildStatus::InvalidSop;
@@ -553,7 +553,7 @@ inline GraphBuildStatus ResolveSopChoicesAtRows(
 inline GraphBuildStatus ValidateSopTilingSweep(
     const SOP& sop, const SopTiling& tiling, uint32_t input_cols)
 {
-    for (uint32_t rows = 0u; rows <= model_config::kMaxTokens; ++rows) {
+    for (uint32_t rows = 0u; rows <= capacity::kMaxTokens; ++rows) {
         const GraphBuildStatus status = ResolveSopChoicesAtRows(
             sop, tiling, rows, input_cols, nullptr);
         if (status != GraphBuildStatus::Ok) return status;
@@ -573,9 +573,9 @@ inline GraphBuildStatus BuildNodeGroupsWithTiling(
     if (out == nullptr) return GraphBuildStatus::NullOutput;
     if (sop.n_stages == 0u || sop.n_stages > MAX_PIPELINE_STAGES)
         return GraphBuildStatus::InvalidSop;
-    if (sop.n_stages > model_config::kMaxStagesPerNode)
+    if (sop.n_stages > capacity::kMaxStagesPerNode)
         return GraphBuildStatus::StageCapacityExceeded;
-    if (rows > model_config::kMaxTokens)
+    if (rows > capacity::kMaxTokens)
         return GraphBuildStatus::CarrierCapacityExceeded;
     if (input_cols == 0u || input_cols > (uint32_t)TOKEN_COL_CAP)
         return GraphBuildStatus::InvalidStageExtent;
@@ -593,7 +593,7 @@ inline GraphBuildStatus BuildNodeGroupsWithTiling(
             break;
         }
     }
-    if (rows > model_config::kMaxTokens)
+    if (rows > capacity::kMaxTokens)
         return GraphBuildStatus::CarrierCapacityExceeded;
 
     GroupNodeStorage candidate{};
@@ -605,7 +605,7 @@ inline GraphBuildStatus BuildNodeGroupsWithTiling(
     NodeGraphStorage slab_graph{};
     slab_graph.node.list_count = sop.n_stages;
     uint32_t logical_cols = input_cols;
-    TileChoice actual_choices[model_config::kMaxStagesPerNode]{};
+    TileChoice actual_choices[capacity::kMaxStagesPerNode]{};
     const GraphBuildStatus actual_status = ResolveSopChoicesAtRows(
         sop, tiling, rows, input_cols, actual_choices);
     if (actual_status != GraphBuildStatus::Ok) return actual_status;
@@ -697,7 +697,7 @@ inline DynamicInitStatus InitializeDynamicGraph(
     if (out == nullptr) return DynamicInitStatus::NullOutput;
     if (program.node.group_count > kDynamicMaxGroups)
         return DynamicInitStatus::GroupCapacity;
-    if (rows > model_config::kMaxTokens)
+    if (rows > capacity::kMaxTokens)
         return DynamicInitStatus::InvalidShape;
 
     DynamicGraphInstance& candidate = *out;
@@ -782,11 +782,11 @@ inline DynamicInitStatus InitializeDynamicGraph(
 // write: a graph that does not fit is rejected with the old one still live.
 inline constexpr size_t kDeviceGraphNodeCap = (size_t)MAX_PROGRAM_STEPS;
 inline constexpr size_t kDeviceGraphListCap =
-    kDeviceGraphNodeCap * (size_t)qwen27b::kMaxListsPerNode;
+    kDeviceGraphNodeCap * (size_t)tapid::capacity::kMaxListsPerNode;
 inline constexpr size_t kDeviceGraphEdgeCap =
-    kDeviceGraphNodeCap * (size_t)qwen27b::kMaxEdgesPerNode;
+    kDeviceGraphNodeCap * (size_t)tapid::capacity::kMaxEdgesPerNode;
 inline constexpr size_t kDeviceGraphGroupCap =
-    kDeviceGraphNodeCap * (size_t)model_config::kMaxStagesPerNode;
+    kDeviceGraphNodeCap * (size_t)capacity::kMaxStagesPerNode;
 
 inline bool GraphFitsDeviceEnvelope(const GraphProgramHost& host)
 {

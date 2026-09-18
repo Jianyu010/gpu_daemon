@@ -82,7 +82,7 @@ __global__ void InitBatchKernel(
 // reset contract cannot pass by accident on zeroed memory.
 __global__ void DirtyInstanceKernel(ScoreBoard* sb)
 {
-    for (uint32_t i = threadIdx.x; i < qwen27b::kMaxListsPerNode;
+    for (uint32_t i = threadIdx.x; i < tapid::capacity::kMaxListsPerNode;
          i += blockDim.x) {
         DependencyList& L = sb->graph.lists[i];
         L.next_tile.store(7u + i, cuda::memory_order_relaxed);
@@ -315,7 +315,7 @@ struct ListView {
 };
 
 struct InstanceSnapshot {
-    ListView lists[qwen27b::kMaxListsPerNode];
+    ListView lists[tapid::capacity::kMaxListsPerNode];
     uint32_t ready[tapid::graph::kFrontierWords];
     uint32_t summary[tapid::graph::kFrontierSummaryWords];
     uint32_t pc;
@@ -330,7 +330,7 @@ InstanceSnapshot ReadInstance(ScoreBoard* d_sb)
     static ScoreBoard host_sb;   // hundreds of KB; keep it off the stack
     CUDA_OK(cudaMemcpy(&host_sb, d_sb, sizeof(ScoreBoard), cudaMemcpyDeviceToHost));
     InstanceSnapshot snap{};
-    for (uint32_t i = 0u; i < qwen27b::kMaxListsPerNode; i++) {
+    for (uint32_t i = 0u; i < tapid::capacity::kMaxListsPerNode; i++) {
         const DependencyList& L = host_sb.graph.lists[i];
         ListView& v = snap.lists[i];
         v.deps = L.deps.load(cuda::memory_order_relaxed);
@@ -537,7 +537,7 @@ void AssertRootsAreFormed(
     uint32_t n_roots)
 {
     uint32_t seen_roots = 0u;
-    for (uint32_t i = 0u; i < qwen27b::kMaxListsPerNode; i++) {
+    for (uint32_t i = 0u; i < tapid::capacity::kMaxListsPerNode; i++) {
         const bool ready = ReadyBit(snap, i);
         if (!ready) continue;
         assert(i < list_count);
@@ -592,7 +592,7 @@ void TestInitBatchAcrossBatchShapes(
             assert(snap.n_jobs_expected == legacy);
 
             // 2. Reset: everything past the live prefix is clean again.
-            for (uint32_t i = list_count; i < qwen27b::kMaxListsPerNode; i++) {
+            for (uint32_t i = list_count; i < tapid::capacity::kMaxListsPerNode; i++) {
                 const ListView& L = snap.lists[i];
                 assert(L.expected == 0u);
                 assert(L.deps == 0u);
@@ -1130,7 +1130,7 @@ void TestAcquireJobExactlyOnceAndCtxSafety(
         d_slabs, (uint32_t)M_MAX, d_stats);
     const InstanceSnapshot before = ReadInstance(d_sb);
     const size_t n_hits =
-        (size_t)qwen27b::kMaxListsPerNode * (size_t)MAX_JOBS_PER_STAGE;
+        (size_t)tapid::capacity::kMaxListsPerNode * (size_t)MAX_JOBS_PER_STAGE;
     uint32_t* d_hits = nullptr;
     uint32_t* d_bad = nullptr;
     CUDA_OK(cudaMalloc(&d_hits, n_hits * sizeof(uint32_t)));

@@ -2610,7 +2610,7 @@ __device__ void JobIssuer()
                             StageDirectiveShape(pipeline_snapshot.stages[s]) !=
                                 worker_lookup.desc->shape ||
                             worker_lookup.desc->smem_bytes >
-                                tapid::model_config::kWorkerSmemBytes ||
+                                tapid::capacity::kWorkerSmemBytes ||
                             !tapid::TileChoiceFitsWorker(
                                 *worker_lookup.desc, tile_choice,
                                 ext.rows, ext.cols) ||

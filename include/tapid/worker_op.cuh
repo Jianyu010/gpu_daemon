@@ -279,7 +279,7 @@ __host__ __device__ constexpr bool WorkerDescriptorFitsModel(
     return desc.n_inputs <= MAX_JOB_INPUTS &&
            desc.n_weights <= MAX_JOB_WEIGHTS &&
            (uint8_t)desc.shape <= (uint8_t)StageShape::Sequence &&
-           desc.smem_bytes <= model_config::kWorkerSmemBytes;
+           desc.smem_bytes <= capacity::kWorkerSmemBytes;
 }
 
 __host__ __device__ inline bool TileChoiceFitsWorker(

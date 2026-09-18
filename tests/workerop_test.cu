@@ -37,16 +37,16 @@ static_assert(qwen27b::desc::RmsNorm.shape == StageShape::RowReduce);
 static_assert(qwen27b::desc::RmsNorm.smem_bytes == 0u);
 static_assert(qwen27b::desc::DenseGemm.shape == StageShape::Uniform);
 static_assert(qwen27b::desc::DenseGemm.smem_bytes <=
-              tapid::model_config::kWorkerSmemBytes);
+              tapid::capacity::kWorkerSmemBytes);
 static_assert(qwen27b::desc::GdnScan.shape == StageShape::Sequence);
 static_assert(qwen27b::desc::GdnScan.smem_bytes <=
-              tapid::model_config::kWorkerSmemBytes);
+              tapid::capacity::kWorkerSmemBytes);
 static_assert(tapid::WorkerDescriptorFitsModel(qwen27b::desc::DenseGemm));
 
 constexpr tapid::KernelDescriptor kOversizedSmemDescriptor{
     1u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
-    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes + 1u};
+    StageShape::Uniform, tapid::capacity::kWorkerSmemBytes + 1u};
 static_assert(!tapid::WorkerDescriptorFitsModel(kOversizedSmemDescriptor));
 
 static int g_pass = 0;

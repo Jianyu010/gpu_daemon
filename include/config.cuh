@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-#include "models/qwen36_27b_config.cuh"
+#include "capacity.cuh"
 
 // ====================================================================
 // Compile-time constants
@@ -34,9 +34,9 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // the graph ready frontier) and S6 the ScoreBoardWatcher (the completing
 // worker CTA owns the ordered cleanup).
 static const size_t N_WORKERS_PER_DEVICE =
-    tapid::model_config::kWorkersPerDevice;   // 80 + 6 daemons = 86 (L20=92 SMs)
+    tapid::capacity::kWorkersPerDevice;   // 80 + 6 daemons = 86 (L20=92 SMs)
 static constexpr int N_THREADS_PER_WORKER =
-    (int)tapid::model_config::kThreadsPerWorker;  // also used as __launch_bounds__
+    (int)tapid::capacity::kThreadsPerWorker;  // also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
 // from 16×16 to 32×8). The stepwise-latency branch REVERTED this (f1770f4)
 // because 64×256 tiles cause set_program to reject the production pipeline
@@ -55,7 +55,7 @@ static const size_t COL_DIM_PER_THREAD   = 8;
 static const size_t N_MAX_SWAP_EXPERT = 8;
 // S5c: JOBQUEUE_CAPACITY / WAITLIST_OCCUPANCY_WORDS are gone with the queues.
 // Work is claimed from the graph's ready frontier, whose capacity is the node's
-// list count (qwen27b::kMaxListsPerNode), not a per-worker ring depth.
+// list count (tapid::capacity::kMaxListsPerNode), not a per-worker ring depth.
 static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // Issue #122: raised from 128 to 1024. The JobWaitingList (per-scoreboard)
 // shares this capacity. GDN's 7-stage SOP produces 1+129+129+129+129+48+40
@@ -73,7 +73,7 @@ static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // Qwen3.6-27B is dense with a 17408-wide MLP intermediate, so an activation row did
 // not fit a block at all (models/qwen27b_contract.cuh tripped a static_assert on it).
 // Now it is stated independently, and the row budget below pays for the extra width.
-static const size_t TOKEN_COL_CAP     = 17408;   // >= qwen27b::kIntermediate
+static const size_t TOKEN_COL_CAP     = 17408;   // >= the selected model's MLP intermediate width
 // Rows per buffer. Lowered from 8192 in the same change that widened TOKEN_COL_CAP:
 // a block is rows x cols x 4B, and 8192 x 17408 x 4 would be 544 MiB per block --
 // ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
@@ -82,7 +82,7 @@ static const size_t TOKEN_COL_CAP     = 17408;   // >= qwen27b::kIntermediate
 // 10,240 rows gives D1 a stable capacity boundary; runtime batches use valid
 // prefixes and never allocate a per-batch slab. It remains a multiple of the
 // private 128-row micro-tile used by the current body implementations.
-static const size_t N_ROWS_BUFFER     = tapid::model_config::kMaxTokens;
+static const size_t N_ROWS_BUFFER     = tapid::capacity::kMaxTokens;
 // Both dimensions now come from the same two constants the substrate decodes with --
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
 // (data_substrate.cuh static_asserts the equality this restores).
@@ -168,8 +168,8 @@ static const size_t MAX_TILE_STRATEGY = 256;
 // Scoreboard storage caps are independent ABI capacities. Active completion
 // groups come from each strategy's StageTilePlan and are validated before use.
 static const size_t MAX_JOBS_PER_STAGE =
-    tapid::model_config::kMaxJobsPerStage;
-static const size_t MAX_COMPLETION_ROW_GROUPS = tapid::model_config::kListGroupCap;
+    tapid::capacity::kMaxJobsPerStage;
+static const size_t MAX_COMPLETION_ROW_GROUPS = tapid::capacity::kListGroupCap;
 static const size_t MAX_COMPLETION_COL_GROUPS = 256;
 
 // --- Phase 5a Step 2: Pipeline (flat pc-program) ---

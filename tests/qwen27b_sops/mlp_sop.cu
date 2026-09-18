@@ -95,8 +95,8 @@ constexpr SOP QWEN27B_MLP_GDN_E2E_BF16_SOP =
 constexpr SOP QWEN27B_MLP_GATE_TEST_SOP =
     MakeMlpSop(kGateTestM, kGateTestDModel, kGateTestDFfn, DType::F32);
 
-static_assert(QWEN27B_MLP_SOP.n_stages <= qwen27b::kMaxStagesPerNode,
-              "MLP SOP outgrew qwen27b::kMaxStagesPerNode");
+static_assert(QWEN27B_MLP_SOP.n_stages <= tapid::capacity::kMaxStagesPerNode,
+              "MLP SOP outgrew tapid::capacity::kMaxStagesPerNode");
 
 }  // namespace
 
