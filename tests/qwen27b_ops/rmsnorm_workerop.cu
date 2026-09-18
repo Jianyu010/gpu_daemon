@@ -32,6 +32,63 @@ __device__ __forceinline__ float WarpSum(float v)
     return v;
 }
 
+// Lane load depth. A lane's column loop strides by warpSize with a runtime
+// trip count, so written as one load per iteration it can neither unroll nor
+// pipeline: ONE load in flight per lane, 160 round trips per 5120-wide row (the
+// #140 staging defect). Issuing U loads per iteration keeps U in flight. The
+// arithmetic -- the lane's sum order and the (v * inv_rms) * scale product --
+// is unchanged, so the output is bit-identical to the one-load loop.
+constexpr uint32_t kLaneLoadDepth = 16u;
+
+__device__ __forceinline__ float LoadScale(const float* p, uint32_t i) { return p[i]; }
+__device__ __forceinline__ float LoadScale(const __nv_bfloat16* p, uint32_t i)
+{
+    return __bfloat162float(p[i]);
+}
+
+// One row, one lane, F32 activations. Collective (warp shuffles): every lane of
+// the warp must call it for the same row.
+template <typename TS>
+__device__ __forceinline__ void RmsNormRowF32(
+    const float* x, uint64_t xrow, const TS* scale, float* y, uint64_t yrow,
+    uint32_t N, uint32_t lane, float eps)
+{
+    constexpr unsigned kFull = 0xFFFFFFFFu;
+    constexpr uint32_t U = kLaneLoadDepth;
+    const uint32_t step = (uint32_t)warpSize;
+    float sq = 0.0f;
+    uint32_t c = lane;
+    for (; c + (U - 1u) * step < N; c += U * step) {
+        float v[U];
+        #pragma unroll
+        for (uint32_t u = 0u; u < U; u++) v[u] = x[xrow + c + u * step];
+        #pragma unroll
+        for (uint32_t u = 0u; u < U; u++) sq += v[u] * v[u];
+    }
+    for (; c < N; c += step) {
+        const float v = x[xrow + c];
+        sq += v * v;
+    }
+    sq = WarpSum(sq);
+    const float inv_rms = __shfl_sync(kFull, rsqrtf(sq / (float)N + eps), 0);
+
+    c = lane;
+    for (; c + (U - 1u) * step < N; c += U * step) {
+        float v[U];
+        float w[U];
+        #pragma unroll
+        for (uint32_t u = 0u; u < U; u++) {
+            v[u] = x[xrow + c + u * step];
+            w[u] = LoadScale(scale, c + u * step);
+        }
+        #pragma unroll
+        for (uint32_t u = 0u; u < U; u++) y[yrow + c + u * step] = v[u] * inv_rms * w[u];
+    }
+    for (; c < N; c += step) {
+        y[yrow + c] = x[xrow + c] * inv_rms * LoadScale(scale, c);
+    }
+}
+
 __device__ bool RmsNormBody(tapid::TileCtx& ctx)
 {
     // A partial-column job would normalize over only part of the row — refuse
@@ -51,6 +108,26 @@ __device__ bool RmsNormBody(tapid::TileCtx& ctx)
     const tapid::RuntimeInput x(ctx.in_[0], ctx.in_dtype);
     const tapid::RuntimeInput scale(ctx.wt_[0], ctx.weight_dtype(0));
     const tapid::RuntimeOutput out(ctx.out_, ctx.out_dtype);
+
+    if (ctx.in_dtype == DType::F32 && ctx.out_dtype == DType::F32 &&
+        (scale.dtype() == DType::F32 || scale.dtype() == DType::BF16)) {
+        const float* xf = x.raw_as<float>();
+        float* yf = static_cast<float*>(ctx.out_);
+        if (scale.dtype() == DType::BF16) {
+            const __nv_bfloat16* sb = scale.raw_as<__nv_bfloat16>();
+            for (uint32_t row = ctx.row_beg + warp; row < ctx.row_end; row += n_warps) {
+                RmsNormRowF32(xf, (uint64_t)row * ctx.in_stride, sb, yf,
+                              (uint64_t)row * ctx.out_stride, ctx.N, lane, eps);
+            }
+        } else {
+            const float* sf = scale.raw_as<float>();
+            for (uint32_t row = ctx.row_beg + warp; row < ctx.row_end; row += n_warps) {
+                RmsNormRowF32(xf, (uint64_t)row * ctx.in_stride, sf, yf,
+                              (uint64_t)row * ctx.out_stride, ctx.N, lane, eps);
+            }
+        }
+        return true;
+    }
 
     for (uint32_t row = ctx.row_beg + warp; row < ctx.row_end; row += n_warps) {
         float sq = 0.0f;

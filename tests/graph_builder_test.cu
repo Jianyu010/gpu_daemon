@@ -6,11 +6,24 @@
 
 #include "graph_orchestration.cuh"
 #include "graph_builder.cuh"
+#include "models/qwen36_27b_config.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "qwen27b_sops/mlp_sop.cuh"
+#include "qwen27b_sops/qwen_tiling.cuh"
 #include "sop_registry.cuh"
 
 namespace {
+
+static_assert(tapid::model_config::kWorkersPerDevice == 80u);
+static_assert(tapid::model_config::kThreadsPerWorker == 256u);
+static_assert(tapid::model_config::kMaxTokens == 10240u);
+static_assert(tapid::model_config::kListGroupCap == 80u);
+static_assert(tapid::model_config::kMaxStagesPerNode == 7u);
+static_assert(tapid::model_config::kMaxJobsPerStage >= 10880u);
+static_assert(tapid::model_config::kMaxJobsPerStage <= UINT16_MAX);
+static_assert(tapid::model_config::kMaxDataBlockBytes == (1ull << 30));
+static_assert(sizeof(float) * (uint64_t)tapid::model_config::kMaxTokens *
+                  TOKEN_COL_CAP <= tapid::model_config::kMaxDataBlockBytes);
 
 using tapid::graph::DependencyList;
 using tapid::graph::GraphFrontier;
@@ -28,9 +41,14 @@ using tapid::graph::NodeGraphStorage;
 using tapid::graph::SlabColorStatus;
 using tapid::graph::AssignStaticSlabs;
 using tapid::graph::ColorSlabIntervals;
+using tapid::graph::BuildNodeGroups;
+using tapid::graph::GroupNodeStorage;
+using tapid::graph::ListGroupTemplate;
 
-constexpr DirectiveType kOverlapDirective = (DirectiveType)250;
-constexpr DirectiveType kSparseDirective = (DirectiveType)251;
+constexpr StageShape kOverlapDirective = (StageShape)250;
+constexpr StageShape kSparseDirective = (StageShape)251;
+constexpr uint32_t kLegacyRows = 1024u;
+constexpr uint32_t kLegacyRowGroups = 8u;
 
 __host__ __device__ bool BadTwoRowPlan(
     const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
@@ -68,10 +86,75 @@ REGISTER_TILE_STRATEGY(graph_test_overlap, kOverlapDirective,
 REGISTER_TILE_STRATEGY(graph_test_sparse, kSparseDirective,
                        BadTwoRowPlan, SparseDecode);
 
-static_assert(qwen27b::kMaxRowGroups == 8u);
+__host__ __device__ bool TestDefaultTiling(
+    const tapid::TileQuery& query, tapid::TileChoice* out)
+{
+    return tapid::DefaultStageTiling(query, out);
+}
+
+__host__ __device__ bool BadRowReduceTiling(
+    const tapid::TileQuery&, tapid::TileChoice* out)
+{
+    *out = tapid::TileChoice{128u, 128u};
+    return true;
+}
+
+__host__ __device__ bool BadSequenceTiling(
+    const tapid::TileQuery&, tapid::TileChoice* out)
+{
+    *out = tapid::TileChoice{128u, 128u};
+    return true;
+}
+
+__host__ __device__ bool TooManyListsTiling(
+    const tapid::TileQuery& query, tapid::TileChoice* out)
+{
+    *out = tapid::TileChoice{1u, query.cols};
+    return true;
+}
+
+__host__ __device__ bool TooLargeWorkerTiling(
+    const tapid::TileQuery&, tapid::TileChoice* out)
+{
+    *out = tapid::TileChoice{16u, 16u};
+    return true;
+}
+
+__device__ bool TestBoundedBody(tapid::TileCtx&) { return true; }
+
+constexpr tapid::KernelDescriptor TEST_SEQUENCE_DESC{
+    1u, 0u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Sequence, 0u, 0u, 128u, 0u};
+constexpr tapid::KernelDescriptor TEST_BOUNDED_DESC{
+    1u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u, 8u, 8u, 64u};
+
+REGISTER_WORKER_OP(graph_test_sequence_worker, (FuncType)124,
+                   TestBoundedBody, TEST_SEQUENCE_DESC);
+REGISTER_WORKER_OP(graph_test_bounded_worker, (FuncType)125,
+                   TestBoundedBody, TEST_BOUNDED_DESC);
+
+REGISTER_SOP_TILING(graph_wrong_count, (BlockClass)52,
+                    TestDefaultTiling);
+REGISTER_SOP_TILING(graph_bad_row_reduce, (BlockClass)53,
+                    BadRowReduceTiling);
+REGISTER_SOP_TILING(graph_bad_sequence, (BlockClass)54,
+                    BadSequenceTiling);
+REGISTER_SOP_TILING(graph_too_many_lists, (BlockClass)55,
+                    TooManyListsTiling, TestDefaultTiling, TestDefaultTiling);
+REGISTER_SOP_TILING(graph_worker_bound, (BlockClass)56,
+                    TooLargeWorkerTiling);
+REGISTER_SOP_TILING(graph_duplicate_a, (BlockClass)57,
+                    TestDefaultTiling, TestDefaultTiling, TestDefaultTiling);
+REGISTER_SOP_TILING(graph_duplicate_b, (BlockClass)57,
+                    TestDefaultTiling, TestDefaultTiling, TestDefaultTiling);
+
+static_assert(qwen27b::kMaxRowGroups == 80u);
 static_assert(qwen27b::kMaxStagesPerNode == 7u);
-static_assert(qwen27b::kMaxListsPerNode == 56u);
-static_assert(qwen27b::kMaxEdgesPerNode == 272u);
+static_assert(qwen27b::kMaxListsPerNode == 560u);
+static_assert(qwen27b::kMaxEdgesPerNode == 560u);
 
 static_assert(std::is_standard_layout<ListTemplate>::value);
 static_assert(std::is_standard_layout<GraphNodeTemplate>::value);
@@ -81,7 +164,7 @@ static_assert(sizeof(((DependencyList*)nullptr)->in) /
                   sizeof(((DependencyList*)nullptr)->in[0]) ==
               MAX_JOB_INPUTS);
 static_assert(sizeof(((GraphFrontier*)nullptr)->ready) /
-                  sizeof(((GraphFrontier*)nullptr)->ready[0]) == 2u);
+                  sizeof(((GraphFrontier*)nullptr)->ready[0]) == 18u);
 static_assert(sizeof(((GraphFrontier*)nullptr)->summary) /
                   sizeof(((GraphFrontier*)nullptr)->summary[0]) == 1u);
 // WorkerCtx is a CACHE, not state: the list a worker is draining plus exactly
@@ -94,17 +177,247 @@ static_assert(sizeof(WorkerCtx{}.current_sb) == sizeof(ScoreBoard*));
 static_assert(sizeof(WorkerCtx{}.current_epoch) == sizeof(int32_t));
 static_assert((uint8_t)Retire::Continue == 0u);
 static_assert((uint8_t)Retire::SopComplete == 1u);
+static_assert(sizeof(ListGroupTemplate{}.group_id) == sizeof(uint32_t));
+
+SOP MakeGroupSop()
+{
+    SOP sop{};
+    sop.n_stages = 3u;
+    sop.stage[0].func = qwen27b::op::RmsNorm;
+    SetStageDirectiveShape(sop.stage[0], StageShape::RowReduce);
+    sop.stage[0].dep = StageDependency::RowStripe;
+    sop.stage[0].params.gemm.tile_n = qwen27b::kHidden;
+    sop.stage[0].params.gemm.tile_k = qwen27b::kHidden;
+    sop.stage[1].func = FuncType::GateUpSwiGLU;
+    SetStageDirectiveShape(sop.stage[1], StageShape::Uniform);
+    sop.stage[1].dep = StageDependency::RowStripe;
+    sop.stage[1].params.gemm.tile_n = qwen27b::kIntermediate;
+    sop.stage[1].params.gemm.tile_k = qwen27b::kHidden;
+    sop.stage[2].func = qwen27b::op::DownAccum;
+    SetStageDirectiveShape(sop.stage[2], StageShape::Uniform);
+    sop.stage[2].dep = StageDependency::RowStripe;
+    sop.stage[2].params.gemm.tile_n = qwen27b::kHidden;
+    sop.stage[2].params.gemm.tile_k = qwen27b::kIntermediate;
+    return sop;
+}
+
+void TestGroupBuilderContracts()
+{
+    const Step step{qwen27b_sopdev::kMlpNodeKind, 7u, 0u,
+                    0u, 0u, {0u, 0u}};
+    const SOP sop = MakeGroupSop();
+    GroupNodeStorage graph{};
+    assert(BuildNodeGroups(step, sop, tapid::model_config::kMaxTokens,
+                           qwen27b::kHidden, &graph, 4u) ==
+           GraphBuildStatus::Ok);
+    assert(graph.node.group_count == sop.n_stages);
+    assert(graph.node.n_slabs == 4u);
+    for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
+        const ListGroupTemplate& group = graph.groups[stage];
+        assert(group.group_id == stage);
+        assert(group.stage_idx == stage);
+        assert(group.stage.func == sop.stage[stage].func);
+        assert(StageDirectiveShape(group.stage) ==
+               StageDirectiveShape(sop.stage[stage]));
+        assert(group.input_slot == stage);
+        assert(group.output_slot == stage + 1u);
+    }
+    assert(graph.groups[2].residual_slot == 0u);
+
+    GroupNodeStorage zero{};
+    assert(BuildNodeGroups(step, sop, 0u, qwen27b::kHidden, &zero, 4u) ==
+           GraphBuildStatus::Ok);
+    assert(zero.node.group_count == sop.n_stages);
+}
+
+void TestGroupBuilderRejectsInvalidContractsTransactionally()
+{
+    const Step step{BlockClass::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
+    GroupNodeStorage graph{};
+    graph.node.group_count = 0xA5A5A5A5u;
+
+    SOP mismatch = MakeGroupSop();
+    SetStageDirectiveShape(mismatch.stage[0], StageShape::Uniform);
+    assert(BuildNodeGroups(step, mismatch, 1u, qwen27b::kHidden,
+                           &graph, 1u) == GraphBuildStatus::ShapeMismatch);
+    assert(graph.node.group_count == 0xA5A5A5A5u);
+
+    SOP cross = MakeGroupSop();
+    cross.stage[0].dep = static_cast<StageDependency>(3u);
+    assert(BuildNodeGroups(step, cross, 1u, qwen27b::kHidden,
+                           &graph, 1u) == GraphBuildStatus::InvalidDependency);
+    assert(graph.node.group_count == 0xA5A5A5A5u);
+
+    assert(BuildNodeGroups(step, MakeGroupSop(),
+                           tapid::model_config::kMaxTokens + 1u,
+                           qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::CarrierCapacityExceeded);
+    assert(graph.node.group_count == 0xA5A5A5A5u);
+
+    SOP too_many = MakeGroupSop();
+    too_many.n_stages = tapid::model_config::kMaxStagesPerNode + 1u;
+    assert(BuildNodeGroups(step, too_many, 1u, qwen27b::kHidden,
+                           &graph, 1u) == GraphBuildStatus::StageCapacityExceeded);
+
+    tapid::KernelDescriptor oversized{};
+    oversized.shape = StageShape::Uniform;
+    oversized.smem_bytes = tapid::model_config::kWorkerSmemBytes + 1u;
+    StageDirective stage{};
+    SetStageDirectiveShape(stage, StageShape::Uniform);
+    stage.dep = StageDependency::TileLocal;
+    assert(tapid::graph::ValidateGroupStageContract(stage, oversized) ==
+           GraphBuildStatus::SharedMemoryCapacityExceeded);
+}
+
+SOP MakeSingleStageSop(FuncType func, StageShape shape,
+                       StageDependency dep, uint32_t width)
+{
+    SOP sop{};
+    sop.n_stages = 1u;
+    sop.stage[0].func = func;
+    SetStageDirectiveShape(sop.stage[0], shape);
+    sop.stage[0].dep = dep;
+    sop.stage[0].params.gemm.tile_k = width;
+    return sop;
+}
+
+void TestRegisteredTilingValidation()
+{
+    GroupNodeStorage graph{};
+    const SOP mlp = MakeGroupSop();
+    assert(BuildNodeGroups(
+               Step{(BlockClass)52, 0u, 0u, 0u, 0u, {0u, 0u}}, mlp,
+               1u, qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::TilingStrategyCountMismatch);
+    assert(BuildNodeGroups(
+               Step{(BlockClass)53, 0u, 0u, 0u, 0u, {0u, 0u}},
+               MakeSingleStageSop(qwen27b::op::RmsNorm,
+                                  StageShape::RowReduce,
+                                  StageDependency::RowStripe,
+                                  qwen27b::kHidden),
+               1u, qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::InvalidTileChoice);
+    assert(BuildNodeGroups(
+               Step{(BlockClass)54, 0u, 0u, 0u, 0u, {0u, 0u}},
+               MakeSingleStageSop((FuncType)124, StageShape::Sequence,
+                                  StageDependency::FullBarrier, 128u),
+               1u, 128u, &graph, 1u) ==
+           GraphBuildStatus::InvalidTileChoice);
+    // Called with one row on purpose: only the mandatory 0..kMaxTokens load
+    // sweep can discover that this policy exceeds the 80-list envelope.
+    assert(BuildNodeGroups(
+               Step{(BlockClass)55, 0u, 0u, 0u, 0u, {0u, 0u}}, mlp,
+               1u, qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::InvalidTileChoice);
+    assert(BuildNodeGroups(
+               Step{(BlockClass)56, 0u, 0u, 0u, 0u, {0u, 0u}},
+               MakeSingleStageSop((FuncType)125, StageShape::Uniform,
+                                  StageDependency::TileLocal, 128u),
+               1u, 128u, &graph, 1u) ==
+           GraphBuildStatus::WorkerTileCapacityExceeded);
+    assert(BuildNodeGroups(
+               Step{(BlockClass)57, 0u, 0u, 0u, 0u, {0u, 0u}}, mlp,
+               1u, qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::DuplicateSopTiling);
+}
+
+void TestQwenCostChoices()
+{
+    tapid::TileChoice choice{};
+    tapid::TileQuery q{StageShape::Uniform, StageDependency::RowStripe,
+                       4u, qwen27b::kIntermediate, qwen27b::kHidden, 80u};
+    assert(qwen27b_sopdev::GateUpTiling(q, &choice));
+    assert(choice.tile_rows == 4u && choice.tile_cols == 256u);
+    q.rows = 32u;
+    assert(qwen27b_sopdev::GateUpTiling(q, &choice));
+    assert(choice.tile_rows == 16u && choice.tile_cols == 256u);
+
+    q = tapid::TileQuery{StageShape::Uniform, StageDependency::RowStripe,
+                         4u, qwen27b::kHidden,
+                         qwen27b::kIntermediate, 80u};
+    assert(qwen27b_sopdev::DownTiling(q, &choice));
+    assert(choice.tile_rows == 1u && choice.tile_cols == 256u);
+    q.rows = 32u;
+    assert(qwen27b_sopdev::DownTiling(q, &choice));
+    assert(choice.tile_rows == 8u && choice.tile_cols == 256u);
+
+    // At 1024 rows the 80-list cap forces tm >= 13, and the staged 128 x 128
+    // job is the cheaper candidate for both bodies.
+    q.rows = 1024u;
+    assert(qwen27b_sopdev::DownTiling(q, &choice));
+    assert(choice.tile_rows == 128u && choice.tile_cols == 128u);
+    q = tapid::TileQuery{StageShape::Uniform, StageDependency::RowStripe,
+                         1024u, qwen27b::kIntermediate, qwen27b::kHidden, 80u};
+    assert(qwen27b_sopdev::GateUpTiling(q, &choice));
+    assert(choice.tile_rows == 128u && choice.tile_cols == 128u);
+}
+
+void DrainDynamicInstance(tapid::graph::DynamicGraphInstance& instance)
+{
+    tapid::graph::DynamicJob job{};
+    uint32_t rotation = 0u;
+    uint32_t idle = 0u;
+    while (idle < 256u) {
+        if (!tapid::graph::AcquireDynamicJob(instance, rotation++, &job)) {
+            ++idle;
+            continue;
+        }
+        idle = 0u;
+        tapid::graph::RetireDynamicJob(instance, job);
+    }
+    assert(instance.jobs_finished_total.load(cuda::memory_order_relaxed) ==
+           instance.jobs_expected_total.load(cuda::memory_order_relaxed));
+}
+
+void TestEveryDynamicQwenSopDrainsAtAcceptanceRows()
+{
+    constexpr uint32_t rows_to_scan[] = {
+        1u, 4u, 13u, 32u, 64u, 80u, 81u, 160u,
+        1024u, 4096u, 10240u};
+    const tapid::RegistrationList& registrations = tapid::RegistryList();
+    uint32_t scanned = 0u;
+    for (uint32_t i = 0u; i < registrations.n; ++i) {
+        const tapid::Registration& reg = registrations.items[i];
+        if (reg.plane != tapid::Plane::Sop) continue;
+        const SOP& sop = *(const SOP*)reg.payload;
+        bool dynamic_rows = true;
+        for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
+            const uint32_t declared = sop.stage[stage].params.gemm.tile_m;
+            if (declared != 0u &&
+                (declared & KERNEL_PARAM_METADATA_FLAG) == 0u) {
+                dynamic_rows = false;
+            }
+        }
+        if (!dynamic_rows) continue;
+        const uint32_t input_cols = sop.stage[0].params.gemm.tile_k;
+        assert(input_cols != 0u);
+        for (uint32_t rows : rows_to_scan) {
+            GroupNodeStorage program{};
+            const Step step{(BlockClass)reg.id, 0u, 0u, 0u, 0u, {0u, 0u}};
+            assert(BuildNodeGroups(step, sop, rows, input_cols,
+                                   &program, 4u) == GraphBuildStatus::Ok);
+            tapid::graph::DynamicGraphInstance instance{};
+            assert(tapid::graph::InitializeDynamicGraph(
+                       program, rows, input_cols, &instance) ==
+                   tapid::graph::DynamicInitStatus::Ok);
+            DrainDynamicInstance(instance);
+        }
+        ++scanned;
+    }
+    // MLP/FA/GDN production F32+BF16 and final norm are all dynamic.
+    assert(scanned >= 7u);
+}
 
 void TestHostTileStrategyMirror()
 {
     StageDirective standard_stage{};
     standard_stage.func = FuncType::Gemm;
-    standard_stage.directive = DirectiveType::Standard2D;
+    standard_stage.shape = StageShape::Uniform;
     const tapid::TileStrategyInput standard_input{
         nullptr, &standard_stage, 257u, 5120u, nullptr, nullptr};
     tapid::StageTilePlan standard_plan{};
     const tapid::TileStrategy* standard =
-        tapid::HostTileStrategyFor(DirectiveType::Standard2D);
+        tapid::HostTileStrategyFor(StageShape::Uniform);
     assert(standard != nullptr);
     assert(standard->plan(standard_input, standard_plan));
     const tapid::StageTilePlan standard_expected = tapid::PlanRect2D(
@@ -116,7 +429,7 @@ void TestHostTileStrategyMirror()
 
     StageDirective mlp_stage{};
     mlp_stage.func = qwen27b::op::RmsNorm;
-    mlp_stage.directive = qwen27b_sopdev::kMlpFullRowDirective;
+    mlp_stage.shape = qwen27b_sopdev::kMlpFullRowDirective;
     const tapid::TileStrategyInput mlp_input{
         nullptr, &mlp_stage, 257u, qwen27b::kHidden, nullptr, nullptr};
     tapid::StageTilePlan mlp_plan{};
@@ -138,7 +451,7 @@ SOP MakeBarrierSop(uint16_t n_stages)
     sop.n_stages = n_stages;
     for (uint32_t i = 0; i < n_stages && i < MAX_PIPELINE_STAGES; ++i) {
         sop.stage[i].func = FuncType::GateUpSwiGLU;
-        sop.stage[i].directive = DirectiveType::Standard2D;
+        sop.stage[i].shape = StageShape::Uniform;
         sop.stage[i].dep = StageDependency::FullBarrier;
         sop.stage[i].params.gemm.tile_m = 0u;
         sop.stage[i].params.gemm.tile_n = 512u;
@@ -153,15 +466,15 @@ void TestMlpTopologyAndCsr()
     assert(sop != nullptr);
     const Step step{qwen27b_sopdev::kMlpNodeKind, 7u, 0u, 0u, 0u, {0u, 0u}};
     NodeGraphStorage graph{};
-    assert(BuildNodeGraph(step, *sop, N_ROWS_BUFFER, qwen27b::kHidden, &graph) ==
+    assert(BuildNodeGraph(step, *sop, kLegacyRows, qwen27b::kHidden, &graph) ==
            GraphBuildStatus::Ok);
     assert(graph.node.list_count == 24u);
     assert(graph.node.succ_count == 16u);
     for (uint32_t stage = 0u; stage < 3u; ++stage) {
-        for (uint32_t row = 0u; row < qwen27b::kMaxRowGroups; ++row) {
+        for (uint32_t row = 0u; row < kLegacyRowGroups; ++row) {
             const ListTemplate& list =
-                graph.lists[stage * qwen27b::kMaxRowGroups + row];
-            assert(list.tmpl_id == stage * qwen27b::kMaxRowGroups + row);
+                graph.lists[stage * kLegacyRowGroups + row];
+            assert(list.tmpl_id == stage * kLegacyRowGroups + row);
             assert(list.stage_idx == stage);
             assert(list.row_group == row);
             assert(list.col_group == 0u);
@@ -169,10 +482,10 @@ void TestMlpTopologyAndCsr()
             assert(list.n_succ == (stage == 2u ? 0u : 1u));
         }
     }
-    for (uint32_t row = 0u; row < qwen27b::kMaxRowGroups; ++row) {
-        assert(graph.succ_pool[row] == qwen27b::kMaxRowGroups + row);
-        assert(graph.succ_pool[qwen27b::kMaxRowGroups + row] ==
-               2u * qwen27b::kMaxRowGroups + row);
+    for (uint32_t row = 0u; row < kLegacyRowGroups; ++row) {
+        assert(graph.succ_pool[row] == kLegacyRowGroups + row);
+        assert(graph.succ_pool[kLegacyRowGroups + row] ==
+               2u * kLegacyRowGroups + row);
     }
 }
 
@@ -181,7 +494,7 @@ void TestBarrierAndZeroRows()
     const Step step{BlockClass::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     const SOP barrier = MakeBarrierSop(2u);
     NodeGraphStorage graph{};
-    assert(BuildNodeGraph(step, barrier, N_ROWS_BUFFER, 512u, &graph) ==
+    assert(BuildNodeGraph(step, barrier, kLegacyRows, 512u, &graph) ==
            GraphBuildStatus::Ok);
     assert(graph.node.list_count == 16u);
     assert(graph.node.succ_count == 64u);
@@ -201,23 +514,22 @@ void TestLocalDependenciesAndInvalidTopologies()
 {
     const Step step{BlockClass::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     for (StageDependency dep : {StageDependency::TileLocal,
-                                StageDependency::RowStripe,
-                                StageDependency::CrossStripe}) {
+                                StageDependency::RowStripe}) {
         SOP sop = MakeBarrierSop(2u);
         sop.stage[0].dep = dep;
         NodeGraphStorage graph{};
-        assert(BuildNodeGraph(step, sop, N_ROWS_BUFFER, 512u, &graph) ==
+        assert(BuildNodeGraph(step, sop, kLegacyRows, 512u, &graph) ==
                GraphBuildStatus::Ok);
-        assert(graph.node.succ_count == qwen27b::kMaxRowGroups);
-        for (uint32_t row = 0u; row < qwen27b::kMaxRowGroups; ++row) {
+        assert(graph.node.succ_count == kLegacyRowGroups);
+        for (uint32_t row = 0u; row < kLegacyRowGroups; ++row) {
             assert(graph.lists[row].n_succ == 1u);
-            assert(graph.lists[qwen27b::kMaxRowGroups + row].n_deps == 1u);
+            assert(graph.lists[kLegacyRowGroups + row].n_deps == 1u);
         }
     }
 
-    for (DirectiveType directive : {kOverlapDirective, kSparseDirective}) {
+    for (StageShape directive : {kOverlapDirective, kSparseDirective}) {
         SOP bad = MakeBarrierSop(1u);
-        bad.stage[0].directive = directive;
+        bad.stage[0].shape = directive;
         NodeGraphStorage graph{};
         assert(BuildNodeGraph(step, bad, 256u, 512u, &graph) ==
                GraphBuildStatus::InvalidTopology);
@@ -232,7 +544,7 @@ void TestBuilderUsesRegisteredDimensionRule()
     identity.stage[0].params.gemm.tile_k = 512u;
     const Step step{BlockClass::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     NodeGraphStorage graph{};
-    assert(BuildNodeGraph(step, identity, N_ROWS_BUFFER, 512u, &graph) ==
+    assert(BuildNodeGraph(step, identity, kLegacyRows, 512u, &graph) ==
            GraphBuildStatus::Ok);
     assert(graph.lists[0].plan.completion_cols == 4u);
 }
@@ -247,7 +559,7 @@ void TestProgramBuildUsesGlobalCsrOffsets()
     unroll.staging[1] = Step{qwen27b_sopdev::kMlpNodeKind, 1u, 1u,
                              STEP_FLAG_TERMINAL, 0u, {0u, 0u}};
     GraphProgramHost graph;
-    assert(BuildGraphProgram(unroll, N_ROWS_BUFFER, qwen27b::kHidden, &graph,
+    assert(BuildGraphProgram(unroll, kLegacyRows, qwen27b::kHidden, &graph,
                              (uint32_t)MAX_DEVICES) ==
            GraphBuildStatus::Ok);
     assert(graph.nodes.size() == 2u);
@@ -259,9 +571,50 @@ void TestProgramBuildUsesGlobalCsrOffsets()
     assert(graph.nodes[1].succ_off == 16u);
     assert(graph.lists[24].tmpl_id == 24u);
     assert(graph.succ_pool[16] >= 24u && graph.succ_pool[16] < 48u);
+    assert(graph.group_nodes.size() == 2u);
+    assert(graph.groups.size() == 6u);
+    assert(graph.group_nodes[0].group_off == 0u);
+    assert(graph.group_nodes[0].group_count == 3u);
+    assert(graph.group_nodes[1].group_off == 3u);
+    assert(graph.group_nodes[1].group_count == 3u);
     const GraphProgram view = graph.View();
     assert(view.n_nodes == 2u && view.n_lists == 48u && view.n_edges == 32u);
+    assert(view.n_group_nodes == 2u && view.n_groups == 6u);
+    assert(view.group_nodes != nullptr && view.groups != nullptr);
     assert(view.entry_pc == 0u);
+
+    GraphProgramHost dynamic;
+    assert(tapid::graph::BuildDynamicGraphProgram(
+               unroll, kLegacyRows, qwen27b::kHidden, &dynamic,
+               (uint32_t)MAX_DEVICES) == GraphBuildStatus::Ok);
+    assert(dynamic.nodes.size() == 2u);
+    assert(dynamic.lists.empty() && dynamic.succ_pool.empty());
+    assert(dynamic.group_nodes.size() == 2u && dynamic.groups.size() == 6u);
+    assert(dynamic.group_nodes[1].group_off == 3u);
+
+    // The issuer binds work slabs from these colours. The production graph
+    // publishes no per-tile lists, so they must come from the groups — and
+    // match what the legacy lists carried for the same node.
+    const GraphProgram dynamic_view = dynamic.View();
+    for (uint32_t pc = 0u; pc < 2u; ++pc) {
+        tapid::graph::NodeSlabSlots slots{};
+        assert(tapid::graph::ReadNodeSlabSlots(&dynamic_view, pc, slots));
+        assert(slots.valid && slots.n_stages == 3u);
+        assert(slots.n_slabs == graph.nodes[pc].n_slabs);
+        assert(slots.n_fanout == graph.nodes[pc].n_fanout_slabs);
+        const uint32_t per_stage = graph.nodes[pc].list_count / 3u;
+        for (uint32_t stage = 0u; stage < 3u; ++stage) {
+            const ListTemplate& legacy =
+                graph.lists[graph.nodes[pc].list_off + stage * per_stage];
+            assert(legacy.stage_idx == stage);
+            assert(slots.in_slot[stage] == legacy.input_slot);
+            assert(slots.out_slot[stage] == legacy.output_slot);
+            assert(slots.res_slot[stage] == legacy.residual_slot);
+        }
+    }
+    tapid::graph::NodeSlabSlots missing{};
+    assert(!tapid::graph::ReadNodeSlabSlots(&dynamic_view, 2u, missing));
+    assert(!missing.valid);
 }
 
 void TestMlpStaticSlabPlan()
@@ -275,13 +628,13 @@ void TestMlpStaticSlabPlan()
     const Step step{qwen27b_sopdev::kMlpNodeKind, 0u, 0u,
                     0u, 0u, {0u, 0u}};
     NodeGraphStorage graph{};
-    assert(BuildNodeGraph(step, *sop, N_ROWS_BUFFER, qwen27b::kHidden, &graph) ==
+    assert(BuildNodeGraph(step, *sop, kLegacyRows, qwen27b::kHidden, &graph) ==
            GraphBuildStatus::Ok);
     assert(AssignStaticSlabs(*sop, &graph, (uint32_t)MAX_DEVICES) ==
            SlabColorStatus::Ok);
     assert(graph.node.n_slabs == 4u);
 
-    for (uint32_t row = 0u; row < qwen27b::kMaxRowGroups; ++row) {
+    for (uint32_t row = 0u; row < kLegacyRowGroups; ++row) {
         const ListTemplate& rms = graph.lists[row];
         const ListTemplate& gate = graph.lists[8u + row];
         const ListTemplate& down = graph.lists[16u + row];
@@ -322,7 +675,7 @@ void TestFanoutSinkColoring()
     assert(tapid::graph::SopLocalSinkSlabs(fan, 4u) == 3u);
     {
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, fan, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, fan, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(fan, &g, 4u) == SlabColorStatus::Ok);
         assert(g.node.n_fanout_slabs == 2u);
@@ -342,7 +695,7 @@ void TestFanoutSinkColoring()
     assert(tapid::graph::SopLocalSinkSlabs(fan, 2u) == 2u);
     {
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, fan, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, fan, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(fan, &g, 2u) == SlabColorStatus::Ok);
         assert(g.node.n_fanout_slabs == 1u);
@@ -355,7 +708,7 @@ void TestFanoutSinkColoring()
     assert(tapid::graph::SopLocalSinkSlabs(masked, 4u) == 1u);
     {
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, masked, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, masked, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(masked, &g, 4u) == SlabColorStatus::Ok);
         assert(g.node.n_fanout_slabs == 0u);
@@ -372,7 +725,7 @@ void TestFanoutSinkColoring()
         too_wide.combine_rule.expected_static = 2u;
         too_wide.stage[0].params.gemm.split_k = 0u;
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, too_wide, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, too_wide, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(too_wide, &g, 4u) ==
                SlabColorStatus::CapacityExceeded);
@@ -387,7 +740,7 @@ void TestFanoutSinkColoring()
     // (the full 3-stage chain, so this also pins that a gather changes nothing)
     {
         NodeGraphStorage g{};
-        assert(BuildNodeGraph(step, gather, N_ROWS_BUFFER, qwen27b::kHidden, &g) ==
+        assert(BuildNodeGraph(step, gather, kLegacyRows, qwen27b::kHidden, &g) ==
                GraphBuildStatus::Ok);
         assert(AssignStaticSlabs(gather, &g, 4u) == SlabColorStatus::Ok);
         assert(g.node.n_fanout_slabs == 0u);
@@ -436,18 +789,21 @@ void TestCapacityFailuresAreTransactional()
     graph.node.list_count = 0xA5A5A5A5u;
 
     SOP too_many_stages = MakeBarrierSop(8u);
-    assert(BuildNodeGraph(step, too_many_stages, N_ROWS_BUFFER, 512u, &graph) ==
+    assert(BuildNodeGraph(step, too_many_stages, kLegacyRows, 512u, &graph) ==
            GraphBuildStatus::StageCapacityExceeded);
     assert(graph.node.list_count == 0xA5A5A5A5u);
 
     SOP too_many_edges = MakeBarrierSop(7u);
-    assert(BuildNodeGraph(step, too_many_edges, N_ROWS_BUFFER, 512u, &graph) ==
+    for (uint32_t i = 0u; i < too_many_edges.n_stages; ++i)
+        too_many_edges.stage[i].params.gemm.tile_n = 1280u;
+    assert(BuildNodeGraph(step, too_many_edges, 2048u, 512u, &graph) ==
            GraphBuildStatus::EdgeCapacityExceeded);
     assert(graph.node.list_count == 0xA5A5A5A5u);
 
     const SOP* mlp = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
     assert(mlp != nullptr);
-    assert(BuildNodeGraph(step, *mlp, N_ROWS_BUFFER + ROW_DIM_PER_BLOCK,
+    assert(BuildNodeGraph(step, *mlp, tapid::model_config::kMaxTokens +
+                          ROW_DIM_PER_BLOCK,
                           qwen27b::kHidden, &graph) ==
            GraphBuildStatus::RowCapacityExceeded);
     assert(graph.node.list_count == 0xA5A5A5A5u);
@@ -457,6 +813,11 @@ void TestCapacityFailuresAreTransactional()
 
 int main()
 {
+    TestGroupBuilderContracts();
+    TestGroupBuilderRejectsInvalidContractsTransactionally();
+    TestRegisteredTilingValidation();
+    TestQwenCostChoices();
+    TestEveryDynamicQwenSopDrainsAtAcceptanceRows();
     TestHostTileStrategyMirror();
     TestMlpTopologyAndCsr();
     TestBarrierAndZeroRows();

@@ -22,16 +22,16 @@ class FuncType(IntEnum):       # uint8
     SiLU = 6
 
 
-class DirectiveType(IntEnum):  # uint8
-    Standard2D = 0
-    SplitK = 1
+class StageShape(IntEnum):  # uint8; becomes the directive byte at graph cutover
+    Uniform = 0
+    RowReduce = 1
+    Sequence = 2
 
 
 class StageDependency(IntEnum):  # uint8
     TileLocal = 0
     RowStripe = 1
-    CrossStripe = 2
-    FullBarrier = 3
+    FullBarrier = 2
 
 
 class ConfigField(IntEnum):    # uint32
@@ -57,7 +57,7 @@ class StageDirective:
     the C++ side reinterprets it per func.
     """
     func: FuncType
-    directive: DirectiveType = DirectiveType.Standard2D
+    shape: StageShape = StageShape.Uniform
     dep: StageDependency = StageDependency.TileLocal
     params: tuple = field(default_factory=lambda: (0, 0, 0, 0))
     # Activation dtype for this stage (issue #71). Rides the byte that used to be

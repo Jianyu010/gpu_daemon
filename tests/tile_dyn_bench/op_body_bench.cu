@@ -1,0 +1,374 @@
+// ====================================================================
+// op_body_bench -- time the REGISTERED production WorkerOP bodies of the Qwen
+// GEMM-shaped stages at any job rectangle, outside the scheduler.
+//
+// tile_dyn_bench measures body *shapes* copied into one TU; this binary links
+// the real bodies (tests/qwen27b_ops, src/kernels) and calls them the way a
+// worker does: through WorkerBodyFor(op), an indirect call on a TileCtx, from
+// a W x 16x16 launch with the persistent worker's shared-memory reservation.
+// So it answers "what does op X cost per job at rows R x cols C" with the
+// production code path, including the indirect-call ABI.
+//
+// Shapes are Qwen3.6-27B, F32 activations and BF16 weights (the production
+// pairing). Every activation block uses a TOKEN_COL_CAP row stride, like a
+// DataBlock. Output is written; nothing is checked here -- correctness is the
+// end-to-end A/B's job (rel_rms bit-identity).
+//
+// Build: make op-body-bench ARCH=sm_89   (links the flagless build/ objects).
+// Compare a thin tree with a base tree by building it in both worktrees.
+// ====================================================================
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+#include <string>
+#include <vector>
+
+#include <cuda/atomic>
+#include <cuda_bf16.h>
+#include <cuda_runtime.h>
+
+#include "config.cuh"
+#include "buffer_types.cuh"
+#include "auxiliary.cuh"
+#include "func_registry.cuh"
+#include "kernels/expert_ffn.cuh"
+#include "tapid/registry.cuh"
+#include "tapid/worker_op.cuh"
+#include "models/qwen27b_contract.cuh"
+
+#define CU_OK(call)                                                            \
+    do {                                                                       \
+        const cudaError_t _e = (call);                                         \
+        if (_e != cudaSuccess) {                                               \
+            std::printf("[cuda] %s:%d %s -> %s\n", __FILE__, __LINE__, #call,  \
+                        cudaGetErrorString(_e));                               \
+            std::exit(1);                                                      \
+        }                                                                      \
+    } while (0)
+
+namespace obb {
+
+using AU64 = cuda::atomic<uint64_t, cuda::thread_scope_device>;
+constexpr uint32_t kSmemBytes = (uint32_t)WORKER_OP_MAX_SMEM_BYTES;
+constexpr uint32_t kStride = (uint32_t)TOKEN_COL_CAP;
+
+struct Plan {
+    FuncType op;
+    uint32_t R, K, N;
+    uint32_t rpg, cpj, col_groups, jobs, W;
+    uint32_t weight_stride;
+    uint8_t n_in, n_wt;
+    const void* in[MAX_JOB_INPUTS];
+    const void* wt[MAX_JOB_WEIGHTS];
+    void* out;
+    uint64_t startup_ns, warm_ns, window_ns;
+    AU64* epoch;
+    uint64_t* done;
+    uint64_t* span_ns;
+    uint32_t* failed;
+};
+
+__device__ __forceinline__ uint64_t Now()
+{
+    uint64_t t = 0;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    return t;
+}
+
+__device__ uint64_t AgreeEpoch(AU64* epoch, uint64_t startup_ns)
+{
+    uint64_t e = epoch->load(cuda::memory_order_acquire);
+    if (e == 0u) {
+        uint64_t expected = 0u;
+        epoch->compare_exchange_strong(expected, Now() + startup_ns,
+                                       cuda::memory_order_acq_rel,
+                                       cuda::memory_order_acquire);
+        e = epoch->load(cuda::memory_order_acquire);
+    }
+    return e;
+}
+
+__global__ __launch_bounds__(256, 1)
+void BodyKernel(const Plan* p)
+{
+    __shared__ uint32_t s_stop;
+    ThreadLayout t;
+    t.linear_id = threadIdx.y * blockDim.x + threadIdx.x;
+    t.stride = blockDim.x * blockDim.y;
+    const uint32_t b = blockIdx.x;
+    if (b >= p->jobs) return;
+    const tapid::WorkerBodyFn body = WorkerBodyFor(p->op);
+
+    uint64_t win_beg = 0u, win_end = 0u;
+    if (t.linear_id == 0u) {
+        s_stop = 0u;
+        win_beg = AgreeEpoch(p->epoch, p->startup_ns) + p->warm_ns;
+        win_end = win_beg + p->window_ns;
+    }
+    __syncthreads();
+
+    uint32_t j = b;
+    uint64_t done = 0u, first = 0u, last = 0u;
+    while (true) {
+        const uint32_t rg = j / p->col_groups, cg = j % p->col_groups;
+        tapid::TileCtx ctx{};
+        ctx.row_beg = rg * p->rpg;
+        ctx.row_end = min(ctx.row_beg + p->rpg, p->R);
+        ctx.col_beg = cg * p->cpj;
+        ctx.col_end = min(ctx.col_beg + p->cpj, p->N);
+        ctx.K = p->K;
+        ctx.N = p->N;
+        ctx.in_stride = kStride;
+        ctx.out_stride = kStride;
+        ctx.weight_stride = p->weight_stride;
+        for (uint32_t i = 0u; i < MAX_JOB_INPUTS; i++) ctx.in_[i] = p->in[i];
+        for (uint32_t i = 0u; i < MAX_JOB_WEIGHTS; i++) {
+            ctx.wt_[i] = p->wt[i];
+            ctx.wt_dtype[i] = DType::BF16;
+        }
+        ctx.out_ = p->out;
+        ctx.in_dtype = DType::F32;
+        ctx.out_dtype = DType::F32;
+        ctx.n_in = p->n_in;
+        ctx.n_wt = p->n_wt;
+        ctx.tl = t;
+        const bool ok = body != nullptr && body(ctx);
+        if (!__syncthreads_and(ok) && t.linear_id == 0u) p->failed[b] = 1u;
+        j += p->W;
+        if (j >= p->jobs) j = b;
+        if (t.linear_id == 0u) {
+            const uint64_t now = Now();
+            if (now >= win_end) {
+                s_stop = 1u;
+            } else if (now >= win_beg) {
+                if (done == 0u) first = now;
+                last = now;
+                done++;
+            }
+        }
+        __syncthreads();
+        if (s_stop != 0u) break;
+    }
+    if (t.linear_id == 0u) {
+        p->done[b] = done;
+        p->span_ns[b] = last - first;
+    }
+}
+
+struct OpSpec {
+    const char* name;
+    FuncType op;
+    uint8_t n_in, n_wt;
+    uint32_t K, N;
+    uint32_t weight_stride;
+    uint32_t wt_rows[3], wt_cols[3];   // weight shapes [K, cols]
+};
+
+constexpr uint32_t H = qwen27b::kHidden;
+constexpr uint32_t I = qwen27b::kIntermediate;
+constexpr uint32_t QKVZ = qwen27b::kLinQkvDim + qwen27b::kLinVDim;
+constexpr uint32_t BA = qwen27b::kLinValueHeads * 2u;
+constexpr uint32_t QG = 2u * qwen27b::kQDim;
+
+const OpSpec kOps[] = {
+    {"gate_up", FuncType::GateUpSwiGLU, 1, 2, H, I, I, {H, H, 0}, {I, I, 0}},
+    {"down_accum", qwen27b::op::DownAccum, 2, 1, I, H, H, {I, 0, 0}, {H, 0, 0}},
+    {"gdn_input_proj", qwen27b::op::GdnInputProj, 1, 2, H, QKVZ + BA, 0, {H, H, 0}, {QKVZ, BA, 0}},
+    {"out_proj_accum", qwen27b::op::OutProjAccum, 2, 1, qwen27b::kLinVDim, H, H,
+     {qwen27b::kLinVDim, 0, 0}, {H, 0, 0}},
+    {"qkv_proj", qwen27b::op::QkvProj, 1, 3, H, QG + 2u * qwen27b::kKVDim, 0,
+     {H, H, H}, {QG, qwen27b::kKVDim, qwen27b::kKVDim}},
+    {"fa_out_proj_accum", qwen27b::op::FaOutProjAccum, 2, 1, qwen27b::kQDim, H, H,
+     {qwen27b::kQDim, 0, 0}, {H, 0, 0}},
+};
+
+std::vector<std::string> Split(const std::string& s)
+{
+    std::vector<std::string> out;
+    size_t pos = 0;
+    while (pos <= s.size()) {
+        const size_t c = s.find(',', pos);
+        const size_t e = c == std::string::npos ? s.size() : c;
+        if (e > pos) out.push_back(s.substr(pos, e - pos));
+        pos = e + 1;
+    }
+    return out;
+}
+
+double Median(std::vector<double> v)
+{
+    if (v.empty()) return 0.0;
+    std::sort(v.begin(), v.end());
+    const size_t n = v.size();
+    return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+}  // namespace obb
+
+using namespace obb;
+
+int main(int argc, char** argv)
+{
+    int gpu = 0;
+    uint32_t W = 80u, rounds = 3u;
+    uint32_t warm_ms = 300u, window_ms = 1200u;
+    std::vector<std::string> ops_s{"gate_up", "down_accum"};
+    std::vector<std::string> shapes_s{"4x256", "32x128"};   // rows x cols per job
+    std::string label = "lib";
+    for (int a = 1; a < argc; a++) {
+        const std::string k = argv[a];
+        auto val = [&]() { return a + 1 < argc ? std::string(argv[++a]) : std::string(); };
+        if (k == "--gpu") gpu = std::stoi(val());
+        else if (k == "--ops") ops_s = Split(val());
+        else if (k == "--shapes") shapes_s = Split(val());
+        else if (k == "--ctas") W = (uint32_t)std::stoul(val());
+        else if (k == "--rounds") rounds = (uint32_t)std::stoul(val());
+        else if (k == "--window-ms") window_ms = (uint32_t)std::stoul(val());
+        else if (k == "--label") label = val();
+        else {
+            std::printf("usage: op_body_bench [--ops gate_up,down_accum,gdn_input_proj,"
+                        "out_proj_accum,qkv_proj,fa_out_proj_accum]\n"
+                        "  [--shapes 4x256,32x128] [--ctas 80] [--rounds 3] [--label L]\n");
+            return 2;
+        }
+    }
+    CU_OK(cudaSetDevice(gpu));
+    if (!tapid::InitRegistries()) {
+        std::printf("FATAL: tapid::InitRegistries() failed\n");
+        return 1;
+    }
+    // The body set carries static __shared__ (gemm.cu, reachable through the
+    // registry under -rdc=true), so the dynamic reservation must be opted in
+    // explicitly, exactly as omni_entry and qwen27b_kernel_test do.
+    CU_OK(cudaFuncSetAttribute(BodyKernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                               (int)kSmemBytes));
+
+    // One stage's worth of rows: the largest shape's rows (jobs of one row group).
+    uint32_t max_rows = 1u;
+    for (const auto& sh : shapes_s) max_rows = std::max(max_rows, (uint32_t)std::stoul(sh));
+
+    std::mt19937 rng(20260914u);
+    std::uniform_real_distribution<float> ux(-1.0f, 1.0f);
+    std::uniform_real_distribution<float> uw(-0.05f, 0.05f);
+
+    Plan* plan = nullptr;
+    AU64* epoch = nullptr;
+    uint64_t* done = nullptr;
+    uint64_t* span = nullptr;
+    uint32_t* failed = nullptr;
+    CU_OK(cudaMallocManaged(&plan, sizeof(Plan)));
+    CU_OK(cudaMallocManaged(&epoch, sizeof(AU64)));
+    CU_OK(cudaMallocManaged(&done, W * sizeof(uint64_t)));
+    CU_OK(cudaMallocManaged(&span, W * sizeof(uint64_t)));
+    CU_OK(cudaMallocManaged(&failed, W * sizeof(uint32_t)));
+
+    // Two activation blocks (input, residual) and one output, DataBlock-shaped.
+    const size_t act_elems = (size_t)max_rows * kStride;
+    std::vector<float> h_act(act_elems);
+    float* d_in[2] = {nullptr, nullptr};
+    for (int i = 0; i < 2; i++) {
+        for (auto& v : h_act) v = ux(rng);
+        CU_OK(cudaMalloc(&d_in[i], act_elems * sizeof(float)));
+        CU_OK(cudaMemcpy(d_in[i], h_act.data(), act_elems * sizeof(float), cudaMemcpyHostToDevice));
+    }
+    float* d_out = nullptr;
+    CU_OK(cudaMalloc(&d_out, act_elems * sizeof(float)));
+
+    std::printf("csv,label,op,round,rows,cols,jobs,us_job_med,stage_ms,wall_ms,failed\n");
+    struct Res { std::string op; uint32_t rows, cols, jobs; double us, stage, wall; };
+    std::vector<Res> results;
+    for (const auto& op_name : ops_s) {
+        const OpSpec* spec = nullptr;
+        for (const auto& o : kOps) if (op_name == o.name) spec = &o;
+        if (spec == nullptr) { std::printf("unknown op %s\n", op_name.c_str()); return 2; }
+        std::vector<__nv_bfloat16*> d_wt(spec->n_wt, nullptr);
+        for (uint32_t w = 0; w < spec->n_wt; w++) {
+            const size_t n = (size_t)spec->wt_rows[w] * spec->wt_cols[w];
+            std::vector<__nv_bfloat16> hw(n);
+            for (auto& v : hw) v = __float2bfloat16(uw(rng));
+            CU_OK(cudaMalloc(&d_wt[w], n * sizeof(__nv_bfloat16)));
+            CU_OK(cudaMemcpy(d_wt[w], hw.data(), n * sizeof(__nv_bfloat16), cudaMemcpyHostToDevice));
+        }
+        for (uint32_t round = 0; round < rounds; round++) {
+            for (const auto& sh : shapes_s) {
+                const uint32_t rows = (uint32_t)std::stoul(sh);
+                const uint32_t cols = (uint32_t)std::stoul(sh.substr(sh.find('x') + 1));
+                std::memset(plan, 0, sizeof(Plan));
+                plan->op = spec->op;
+                plan->R = rows;
+                plan->K = spec->K;
+                plan->N = spec->N;
+                plan->rpg = rows;
+                plan->cpj = cols;
+                plan->col_groups = (spec->N + cols - 1u) / cols;
+                plan->jobs = plan->col_groups;
+                plan->W = W;
+                plan->weight_stride = spec->weight_stride;
+                plan->n_in = spec->n_in;
+                plan->n_wt = spec->n_wt;
+                for (uint32_t i = 0; i < spec->n_in; i++) plan->in[i] = d_in[i];
+                for (uint32_t w = 0; w < spec->n_wt; w++) plan->wt[w] = d_wt[w];
+                plan->out = d_out;
+                plan->startup_ns = 200000000ull;
+                plan->warm_ns = (uint64_t)warm_ms * 1000000ull;
+                plan->window_ns = (uint64_t)window_ms * 1000000ull;
+                plan->epoch = epoch;
+                plan->done = done;
+                plan->span_ns = span;
+                plan->failed = failed;
+                epoch->store(0u, cuda::memory_order_relaxed);
+                std::memset(done, 0, W * sizeof(uint64_t));
+                std::memset(span, 0, W * sizeof(uint64_t));
+                std::memset(failed, 0, W * sizeof(uint32_t));
+                const dim3 block(16, 16);
+                BodyKernel<<<W, block, kSmemBytes>>>(plan);
+                CU_OK(cudaGetLastError());
+                CU_OK(cudaDeviceSynchronize());
+                std::vector<double> us;
+                double wall = 0.0, mean = 0.0;
+                uint32_t n_failed = 0u;
+                const uint32_t active = std::min(W, plan->jobs);
+                for (uint32_t b = 0; b < active; b++) {
+                    n_failed += failed[b];
+                    if (done[b] < 3u) continue;
+                    const double u = (double)span[b] / 1e3 / (double)(done[b] - 1u);
+                    us.push_back(u);
+                    mean += u;
+                    const uint32_t mine = (plan->jobs - b + W - 1u) / W;
+                    wall = std::max(wall, mine * u / 1e3);
+                }
+                mean = us.empty() ? 0.0 : mean / us.size();
+                const double stage = plan->jobs * mean / 1e3;
+                std::printf("csv,%s,%s,%u,%u,%u,%u,%.1f,%.2f,%.3f,%u\n", label.c_str(),
+                            spec->name, round, rows, cols, plan->jobs, Median(us), stage, wall,
+                            n_failed);
+                std::fflush(stdout);
+                results.push_back(Res{spec->name, rows, cols, plan->jobs, Median(us), stage, wall});
+            }
+        }
+        for (auto* p : d_wt) cudaFree(p);
+    }
+    std::printf("--- summary %s (median over rounds) ---\n", label.c_str());
+    std::printf("%-18s %5s %5s %5s %9s %9s %8s\n", "op", "rows", "cols", "jobs", "us/job",
+                "stage_ms", "wall_ms");
+    for (const auto& op_name : ops_s) {
+        for (const auto& sh : shapes_s) {
+            const uint32_t rows = (uint32_t)std::stoul(sh);
+            const uint32_t cols = (uint32_t)std::stoul(sh.substr(sh.find('x') + 1));
+            std::vector<double> u, st, wa;
+            uint32_t jobs = 0u;
+            for (const auto& r : results) {
+                if (r.op != op_name || r.rows != rows || r.cols != cols) continue;
+                u.push_back(r.us); st.push_back(r.stage); wa.push_back(r.wall); jobs = r.jobs;
+            }
+            std::printf("%-18s %5u %5u %5u %9.1f %9.2f %8.3f\n", op_name.c_str(), rows, cols,
+                        jobs, Median(u), Median(st), Median(wa));
+        }
+    }
+    return 0;
+}

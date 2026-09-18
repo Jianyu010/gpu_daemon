@@ -19,6 +19,7 @@
 #include "config.cuh"
 #include "buffer_types.cuh"   // shared ABI: SOP, StageDirective, BlockClass, strategy enums
 #include "tapid/registry.cuh"
+#include "tapid/tiling.cuh"
 
 namespace tapid {
 
@@ -227,8 +228,6 @@ __host__ __device__ inline bool ResolveRectDependencies(
     switch (previous_stage->dep) {
         case StageDependency::TileLocal:
             return row_contained && col_contained;
-        case StageDependency::CrossStripe:
-            return row_contained && col_contained;
         default:
             return false;
     }
@@ -244,7 +243,6 @@ __host__ __device__ inline bool DependencyKeysInPlan(
         case StageDependency::RowStripe:
             return tile.dependency_row < previous.completion_rows;
         case StageDependency::TileLocal:
-        case StageDependency::CrossStripe:
             return tile.dependency_tile < previous.job_count &&
                    tile.dependency_row < previous.completion_rows &&
                    tile.dependency_col < previous.completion_cols;
@@ -293,5 +291,27 @@ __host__ __device__ inline bool DependencyKeysInPlan(
     static ::tapid::Registrar _tapid_sop_reg_##tag{                              \
         ::tapid::Plane::Sop, (uint16_t)(node_kind), &(desc), sizeof(SOP),         \
         nullptr, #tag}
+
+// REGISTER_SOP_TILING(tag, node_kind, stage_fn...)
+//
+// One __host__ __device__ policy per SOP stage.  The host descriptor is used
+// by load-time validation; the device descriptor is fetched from a CUDA symbol
+// so its function pointers are valid in device code.
+#define TAPID_SOP_TILING_NARG_IMPL(_1,_2,_3,_4,_5,_6,_7,N,...) N
+#define TAPID_SOP_TILING_NARG(...)                                                \
+    TAPID_SOP_TILING_NARG_IMPL(__VA_ARGS__,7,6,5,4,3,2,1,0)
+#define REGISTER_SOP_TILING(tag, node_kind, ...)                                  \
+    __device__ ::tapid::SopTiling _tapid_sop_tiling_dev_##tag{                   \
+        TAPID_SOP_TILING_NARG(__VA_ARGS__), 0u, {__VA_ARGS__}};                  \
+    static bool _tapid_sop_tiling_fetch_##tag(void* out, size_t bytes) {         \
+        return cudaMemcpyFromSymbol(                                              \
+                   out, _tapid_sop_tiling_dev_##tag, bytes) == cudaSuccess;       \
+    }                                                                             \
+    static const ::tapid::SopTiling _tapid_sop_tiling_desc_##tag{                \
+        TAPID_SOP_TILING_NARG(__VA_ARGS__), 0u, {__VA_ARGS__}};                  \
+    static ::tapid::Registrar _tapid_sop_tiling_reg_##tag{                       \
+        ::tapid::Plane::SopTiling, (uint16_t)(node_kind),                        \
+        &_tapid_sop_tiling_desc_##tag, sizeof(::tapid::SopTiling),               \
+        &_tapid_sop_tiling_fetch_##tag, #tag}
 
 #endif  // TAPID_SOP_CUH

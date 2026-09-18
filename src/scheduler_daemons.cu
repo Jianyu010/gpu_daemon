@@ -130,22 +130,6 @@ __device__ tapid::KernelExtent ComputeStageExtent(
     return ext;
 }
 
-__device__ bool DecodedTileFitsPlan(
-    const tapid::DecodedTile& tile, uint32_t rows, uint32_t cols,
-    const tapid::StageTilePlan& plan,
-    const tapid::StageTilePlan* previous,
-    const StageDirective* previous_stage)
-{
-    if (tile.row_beg >= tile.row_end || tile.col_beg >= tile.col_end ||
-        tile.row_end > rows || tile.col_end > cols ||
-        tile.completion_row >= plan.completion_rows ||
-        tile.completion_col >= plan.completion_cols) {
-        return false;
-    }
-    return previous == nullptr || previous_stage == nullptr ||
-           tapid::DependencyKeysInPlan(previous_stage->dep, *previous, tile);
-}
-
 template<typename T>
 __device__ T* FetchBuffer(
     T* buf[],
@@ -1017,6 +1001,15 @@ __device__ DataBlock* FetchHighestPcReady(
         // the claim that follows re-writes the mirror.
         if (d_config.term_in_hint != nullptr &&
             (g_fetch_reconcile_round++ & 0xFFu) == 0u) {
+            // Fix 6's exclusion must not outlive this cadence. MoveIn publishes
+            // mirror-first, so the mirror reads B_READY a moment before the
+            // authoritative word does; a poll landing in that window fails the
+            // claim and, excluded for the rest of this call, the slot was never
+            // claimed at all (issuer wedged in D_FETCHING_INPUT_DATA with the
+            // request B_READY). Forget failed claims here: a mirror-ahead slot is
+            // retried within 256 polls, and a genuinely stale-positive one costs
+            // one failed claim per cadence instead of a livelock.
+            n_failed = 0u;
             DataBlock* rec = nullptr;
             uint32_t rec_pc = 0u;
             for (size_t i = 0; i < n_a; i++) {
@@ -1314,45 +1307,12 @@ __device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb)
 // the real pool and ledger, which is the only way to tell a correct binding
 // from one that merely computes the right numbers.
 
-// Per-stage colours for one node, taken from the published templates. Every
-// list of a stage shares the stage's colours (a row group never changes which
-// buffer a stage reads or writes), so the first list of each stage carries them.
+// Per-stage colours for one node, taken from the published group templates.
+// The per-tile lists are no longer published, so reading them here failed for
+// every node and wedged the entry issue in a release-and-retry loop.
 __device__ bool ReadGraphNodeSlots(uint32_t pc, GraphNodeSlots& out)
 {
-    out.valid = false;
-    out.n_slabs = 0u;
-    out.n_stages = 0u;
-    out.n_fanout = 0u;
-    const tapid::graph::GraphProgram* g = d_config.graph;
-    if (g == nullptr || g->nodes == nullptr || g->lists == nullptr ||
-        pc >= g->n_nodes) {
-        return false;
-    }
-    const tapid::graph::GraphNodeTemplate& node = g->nodes[pc];
-    if (node.list_count == 0u ||
-        (uint64_t)node.list_off + node.list_count > (uint64_t)g->n_lists) {
-        return false;
-    }
-    for (uint32_t i = 0u; i < MAX_PIPELINE_STAGES; i++) {
-        out.in_slot[i] = tapid::graph::kInvalidSlabSlot;
-        out.out_slot[i] = tapid::graph::kInvalidSlabSlot;
-        out.res_slot[i] = tapid::graph::kInvalidSlabSlot;
-    }
-    for (uint32_t i = 0u; i < node.list_count; i++) {
-        const tapid::graph::ListTemplate& T = g->lists[node.list_off + i];
-        if (T.stage_idx >= MAX_PIPELINE_STAGES) return false;
-        if (T.stage_idx + 1u > out.n_stages) out.n_stages = T.stage_idx + 1u;
-        if (out.in_slot[T.stage_idx] != tapid::graph::kInvalidSlabSlot) continue;
-        out.in_slot[T.stage_idx] = T.input_slot;
-        out.out_slot[T.stage_idx] = T.output_slot;
-        out.res_slot[T.stage_idx] = T.residual_slot;
-    }
-    out.n_slabs = node.n_slabs;
-    out.n_fanout = node.n_fanout_slabs;
-    if (out.n_slabs == 0u || out.n_slabs > (uint32_t)M_MAX) return false;
-    if (out.n_fanout >= out.n_slabs) return false;
-    out.valid = true;
-    return true;
+    return tapid::graph::ReadNodeSlabSlots(d_config.graph, pc, out);
 }
 
 // Fill colour -> block. `source` is pinned to stage 0's input colour; `sink`,
@@ -2020,9 +1980,8 @@ __device__ void JobIssuer()
     __shared__ uint32_t stage_rows_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_cols_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_inner_dim[MAX_PIPELINE_STAGES];
-    __shared__ tapid::StageTilePlan stage_tile_plan[MAX_PIPELINE_STAGES];
-    __shared__ tapid::TileStrategy stage_tile_strategy[MAX_PIPELINE_STAGES];
-    __shared__ tapid::RectTopologyValidator stage_topology_validator;
+    __shared__ tapid::TileChoice stage_tile_choice[MAX_PIPELINE_STAGES];
+    __shared__ tapid::RuntimeStageShape stage_runtime_shape[MAX_PIPELINE_STAGES];
     __shared__ uint32_t input_buf_cursor;
     __shared__ PipelineSnapshot pipeline_snapshot;
     __shared__ bool has_pipeline_snapshot;
@@ -2060,7 +2019,7 @@ __device__ void JobIssuer()
     __shared__ bool       graph_colour_ok;
     // This batch cannot finish on local work alone — see kInstanceAwaitsArrival.
     __shared__ bool       graph_awaits_arrival;
-    __shared__ tapid::graph::GraphBatchStats graph_stats;
+    __shared__ tapid::graph::GraphBatchStats dynamic_graph_stats;
     __shared__ bool           win_recipe;              // SOP declares EmitPerSequence
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
     __shared__ CombineWindow* win_ptr;
@@ -2250,6 +2209,7 @@ __device__ void JobIssuer()
                 // never a Legacy fallback (DESIGN_step3 failure boundary): report, mark
                 // the source B_ERROR (not retryable — registry/program mismatch), stop.
                 const SOP* sop = nullptr;
+                SopTilingLookup sop_tiling_lookup{};
                 if (frontier.program_path) {
                     SopLookup lk = SopFor(frontier.step.node_kind);
                     if (!lk.available) {
@@ -2262,9 +2222,19 @@ __device__ void JobIssuer()
                         b_exit = true;
                     } else {
                         sop = lk.sop;
+                        sop_tiling_lookup = SopTilingFor(frontier.step.node_kind);
                         sop_fanout = sop->fanout;
                         sop_weight_src = sop->weight_src;
-                        if (!SopTopologySupported(sop->fetch, sop->fanout) ||
+                        if (!sop_tiling_lookup.available ||
+                            sop_tiling_lookup.tiling.n_stages != sop->n_stages) {
+                            printf("[gpu%u] SOP tiling unavailable/mismatched for node_kind %u\n",
+                                   d_config.self_device_id,
+                                   (uint32_t)frontier.step.node_kind);
+                            this_buffer_in->status.store(B_ERROR, cuda::memory_order_release);
+                            SubstrateTerminalHintStore(this_buffer_in, B_ERROR);
+                            Termination(nullptr, D_ERROR, D_SOP_UNSUPPORTED);
+                            b_exit = true;
+                        } else if (!SopTopologySupported(sop->fetch, sop->fanout) ||
                             sop->handler != JobHandlerMode::WORKER) {
                             // Reserved topology combination (such as
                             // GatherByKeyWindow+LocalScatter, or HOST executor): explicit
@@ -2527,11 +2497,11 @@ __device__ void JobIssuer()
                         n_pipeline_stages = has_pipeline_snapshot ? pipeline_snapshot.n_stages : 1u;
                         if (has_pipeline_snapshot) {
                             this_buffer_out->func_type = pipeline_snapshot.stages[0].func;
-                            this_buffer_out->directive_type = pipeline_snapshot.stages[0].directive;
+                            this_buffer_out->directive_type = pipeline_snapshot.stages[0].shape;
                         } else {
                             pipeline_snapshot.n_stages = 1u;
                             pipeline_snapshot.stages[0].func = this_buffer_out->func_type;
-                            pipeline_snapshot.stages[0].directive = this_buffer_out->directive_type;
+                            pipeline_snapshot.stages[0].shape = this_buffer_out->directive_type;
                             pipeline_snapshot.stages[0].dep = StageDependency::TileLocal;
                         }
                     }
@@ -2570,8 +2540,8 @@ __device__ void JobIssuer()
                         stage_rows_logical[s] = 0u;
                         stage_cols_logical[s] = 0u;
                         stage_inner_dim[s] = 0u;
-                        stage_tile_plan[s] = tapid::StageTilePlan{};
-                        stage_tile_strategy[s] = tapid::TileStrategy{};
+                        stage_tile_choice[s] = tapid::TileChoice{};
+                        stage_runtime_shape[s] = tapid::RuntimeStageShape{};
                     }
                     // #34 consume: the job grid covers the ARRIVAL's rows (the window sink
                     // holds every sequence; only the landed rows are being accumulated).
@@ -2607,81 +2577,54 @@ __device__ void JobIssuer()
                         stage_cols_logical[s] = ext.cols;
                         stage_inner_dim[s] = ext.inner_K;
 
-                        TileStrategyLookup lookup = TileStrategyFor(
-                            pipeline_snapshot.stages[s].directive);
-                        tapid::TileStrategyInput input{
-                            d_config.batch_ctx, &pipeline_snapshot.stages[s],
-                            ext.rows, ext.cols,
-                            s == 0u ? nullptr : &stage_tile_plan[s - 1u],
-                            s == 0u ? nullptr : &pipeline_snapshot.stages[s - 1u]};
+                        tapid::TileChoice tile_choice{};
+                        const uint32_t tiling_stage =
+                            frontier.program_path && win_emit_phase ? s + 1u : s;
+                        tapid::StageTilingFn tiling_fn =
+                            frontier.program_path
+                                ? sop_tiling_lookup.tiling.stage[tiling_stage]
+                                : tapid::DefaultStageTiling;
+                        const tapid::TileQuery tile_query{
+                            StageDirectiveShape(pipeline_snapshot.stages[s]),
+                            pipeline_snapshot.stages[s].dep,
+                            ext.rows, ext.cols, ext.inner_K,
+                            (uint32_t)N_WORKERS_PER_DEVICE};
+                        const bool choice_ok = tiling_fn != nullptr &&
+                            tiling_fn(tile_query, &tile_choice);
+
+                        const tapid::RuntimeStageShape runtime_shape =
+                            tapid::ResolveStageShape(
+                                StageDirectiveShape(pipeline_snapshot.stages[s]),
+                                pipeline_snapshot.stages[s].dep,
+                                ext.rows, ext.cols, tile_choice);
                         if (!worker_lookup.available ||
+                            !choice_ok ||
                             !tapid::StageExtentFits(
                                 *worker_lookup.desc, ext,
                                 stage_input_rows, stage_input_cols,
                                 this_buffer_out->n_rows_meta,
                                 this_buffer_out->token_col_cap) ||
-                            !lookup.available || lookup.strategy.plan == nullptr ||
-                            lookup.strategy.decode == nullptr ||
-                            !lookup.strategy.plan(input, stage_tile_plan[s]) ||
-                            stage_tile_plan[s].job_count == 0u ||
-                            stage_tile_plan[s].job_count > MAX_JOBS_PER_STAGE ||
-                            stage_tile_plan[s].completion_rows == 0u ||
-                            stage_tile_plan[s].completion_rows > MAX_COMPLETION_ROW_GROUPS ||
-                            stage_tile_plan[s].completion_cols == 0u ||
-                            stage_tile_plan[s].completion_cols > MAX_COMPLETION_COL_GROUPS) {
-                            printf("[gpu%u] tile strategy %u rejected stage %u shape %ux%u\n",
+                            StageDirectiveShape(pipeline_snapshot.stages[s]) !=
+                                worker_lookup.desc->shape ||
+                            worker_lookup.desc->smem_bytes >
+                                tapid::model_config::kWorkerSmemBytes ||
+                            !tapid::TileChoiceFitsWorker(
+                                *worker_lookup.desc, tile_choice,
+                                ext.rows, ext.cols) ||
+                            !runtime_shape.valid ||
+                            runtime_shape.total_jobs == 0u ||
+                            runtime_shape.total_jobs > MAX_JOBS_PER_STAGE) {
+                            printf("[gpu%u] stage shape %u rejected stage %u extent %ux%u\n",
                                    d_config.self_device_id,
-                                   (uint32_t)pipeline_snapshot.stages[s].directive,
+                                   (uint32_t)StageDirectiveShape(
+                                       pipeline_snapshot.stages[s]),
                                    s, ext.rows, ext.cols);
                             tile_plan_ok = false;
                             break;
                         }
-                        if (!tapid::BeginRectTopologyValidation(
-                                stage_topology_validator, stage_tile_plan[s])) {
-                            printf("[gpu%u] tile strategy %u advertised an invalid "
-                                   "completion topology for stage %u\n",
-                                   d_config.self_device_id,
-                                   (uint32_t)pipeline_snapshot.stages[s].directive, s);
-                            tile_plan_ok = false;
-                            break;
-                        }
-                        for (uint32_t idx = 0u;
-                             idx < stage_tile_plan[s].job_count; idx++) {
-                            tapid::DecodedTile decoded{};
-                            if (!lookup.strategy.decode(
-                                    input, stage_tile_plan[s], idx, decoded) ||
-                                !DecodedTileFitsPlan(
-                                    decoded, ext.rows, ext.cols,
-                                    stage_tile_plan[s],
-                                    s == 0u ? nullptr : &stage_tile_plan[s - 1u],
-                                    s == 0u ? nullptr
-                                            : &pipeline_snapshot.stages[s - 1u]) ||
-                                !tapid::AddRectTopologyTile(
-                                    stage_topology_validator,
-                                    stage_tile_plan[s], decoded)) {
-                                printf("[gpu%u] tile strategy %u produced invalid tile %u "
-                                       "for stage %u shape %ux%u\n",
-                                       d_config.self_device_id,
-                                       (uint32_t)pipeline_snapshot.stages[s].directive,
-                                       idx, s, ext.rows, ext.cols);
-                                tile_plan_ok = false;
-                                break;
-                            }
-                        }
-                        if (!tile_plan_ok) break;
-                        if (!tapid::FinishRectTopologyValidation(
-                                stage_topology_validator, stage_tile_plan[s],
-                                ext.rows, ext.cols)) {
-                            printf("[gpu%u] tile strategy %u left gaps/overlaps in "
-                                   "stage %u shape %ux%u\n",
-                                   d_config.self_device_id,
-                                   (uint32_t)pipeline_snapshot.stages[s].directive,
-                                   s, ext.rows, ext.cols);
-                            tile_plan_ok = false;
-                            break;
-                        }
-                        stage_tile_strategy[s] = lookup.strategy;
-                        stage_n_tiles[s] = stage_tile_plan[s].job_count;
+                        stage_tile_choice[s] = tile_choice;
+                        stage_runtime_shape[s] = runtime_shape;
+                        stage_n_tiles[s] = runtime_shape.total_jobs;
                         n_jobs_total += stage_n_tiles[s];
                     }
 #ifdef TAPID_TEST_CORE_PROFILE
@@ -2980,65 +2923,6 @@ __device__ void JobIssuer()
         }
 #endif
 
-        // ---- graph instantiation + retained shadow assertions ---------------
-        // The graph is now acquisition authority. Preserve the two pre-S5
-        // checks: its job accounting must reproduce the planned total exactly,
-        // and its list headers must bind from the same colour table used for
-        // the prototype operands.
-        if (t.linear_id == 0) graph_stats = tapid::graph::GraphBatchStats{};
-        __syncthreads();
-        // ALWAYS initialize, even for a node the graph does not bind: a batch
-        // that skipped init would leave the previous batch's instance readable,
-        // and the worker retire assertion reads it back. Passing a null
-        // graph resets the instance and leaves it explicitly empty.
-        {
-            const bool bound = graph_pc != INVALID_PC;
-            tapid::graph::InitBatch(
-                this_sb, bound ? d_config.graph : nullptr,
-                bound ? graph_pc : 0u, graph_rows, graph_input_cols, epoch_id,
-                graph_slabs, (uint32_t)M_MAX, t.linear_id, t.stride,
-                &graph_stats);
-        }
-        if (t.linear_id == 0 && graph_pc != INVALID_PC) {
-            // Declare what this batch is waiting on. A gather / retained-combine
-            // firing cannot finish on local work alone — rows another device (or
-            // a later submission) must still arrive — and the device-local
-            // watchdog has no way to tell that from a wedge.
-            this_sb->graph.flags =
-                (win_recipe || graph_awaits_arrival)
-                    ? tapid::graph::kInstanceAwaitsArrival : 0u;
-        }
-        if (graph_pc != INVALID_PC) {
-            if (t.linear_id == 0) {
-                if (graph_stats.status == tapid::graph::GraphInitStatus::NoGraph) {
-                    // No graph was published for this program (its shapes are
-                    // not load-time knowable, or an upload failed). Shadow off
-                    // by design — there is nothing to compare against.
-                    g_graph_shadow_skipped++;
-                } else if (
-                    graph_stats.status != tapid::graph::GraphInitStatus::Ok ||
-                    graph_stats.n_jobs_expected != n_jobs_total) {
-                    printf("[gpu%u] graph shadow mismatch pc %u node_kind %u "
-                           "rows %u cols %u: "
-                           "status %u lists %u graph_jobs %u legacy_jobs %u "
-                           "roots %u zero_lists %u unbound %u\n",
-                           d_config.self_device_id, graph_pc,
-                           (uint32_t)frontier.step.node_kind, graph_rows,
-                           graph_input_cols,
-                           (uint32_t)graph_stats.status, graph_stats.n_lists,
-                           graph_stats.n_jobs_expected, n_jobs_total,
-                           graph_stats.n_roots, graph_stats.n_zero_lists,
-                           graph_stats.n_unbound_slots);
-                    g_graph_shadow_mismatch++;
-                    Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
-                } else {
-                    g_graph_shadow_batches++;
-                }
-            }
-        } else if (t.linear_id == 0) {
-            g_graph_shadow_skipped++;
-        }
-
         // S5: publish everything a worker needs to DERIVE any job of this node.
         // Filled here, once per stage, from exactly the values the stamping
         // loop below uses — so a derived job and a stamped job cannot drift.
@@ -3050,23 +2934,49 @@ __device__ void JobIssuer()
                 for (uint32_t sgi = 0u; sgi < n_pipeline_stages &&
                                         sgi < (uint32_t)MAX_PIPELINE_STAGES; sgi++) {
                     tapid::graph::StageRuntime& sr = rt.stage[sgi];
-                    sr.plan = stage_tile_plan[sgi];
-                    sr.strategy = stage_tile_strategy[sgi];
                     sr.stage = pipeline_snapshot.stages[sgi];
                     sr.rows = stage_rows_logical[sgi];
                     sr.cols = stage_cols_logical[sgi];
-                    sr.batch_ctx = d_config.batch_ctx;
-                    sr.has_prev = sgi == 0u ? 0u : 1u;
-                    if (sgi != 0u) {
-                        sr.prev_plan = stage_tile_plan[sgi - 1u];
-                        sr.prev_stage = pipeline_snapshot.stages[sgi - 1u];
-                    } else {
-                        sr.prev_plan = tapid::StageTilePlan{};
-                        sr.prev_stage = StageDirective{};
-                    }
+                    sr.choice = stage_tile_choice[sgi];
                 }
             }
         }
+
+        // Realize the production D1 lists from the stage groups after the
+        // issue-time extents above have been published into NodeRuntime.
+        if (t.linear_id == 0)
+            dynamic_graph_stats = tapid::graph::GraphBatchStats{};
+        __syncthreads();
+        {
+            const bool bound = graph_pc != INVALID_PC;
+            const uint32_t sb_idx = ScoreBoardIndexOf(this_sb);
+            const tapid::graph::NodeRuntime* rt =
+                bound && d_config.node_rt != nullptr &&
+                        sb_idx < (uint32_t)d_config.sb_size
+                    ? &d_config.node_rt[sb_idx] : nullptr;
+            tapid::graph::InitDynamicBatch(
+                this_sb, bound ? d_config.graph : nullptr, rt,
+                bound ? graph_pc : 0u, epoch_id,
+                t.linear_id, t.stride, &dynamic_graph_stats);
+        }
+        if (t.linear_id == 0 && graph_pc != INVALID_PC) {
+            if (dynamic_graph_stats.status != tapid::graph::GraphInitStatus::Ok ||
+                dynamic_graph_stats.n_jobs_expected != n_jobs_total) {
+                printf("[gpu%u] dynamic graph mismatch pc %u rows %u cols %u: "
+                       "status %u lists %u jobs %u planned %u\n",
+                       d_config.self_device_id, graph_pc, graph_rows,
+                       graph_input_cols, (uint32_t)dynamic_graph_stats.status,
+                       dynamic_graph_stats.n_lists,
+                       dynamic_graph_stats.n_jobs_expected, n_jobs_total);
+                Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
+                b_exit = true;
+            } else if (this_sb->dynamic_graph != nullptr) {
+                this_sb->dynamic_graph->flags =
+                    (win_recipe || graph_awaits_arrival)
+                        ? tapid::graph::kInstanceAwaitsArrival : 0u;
+            }
+        }
+        __syncthreads();
 
         if (t.linear_id == 0 && frontier.program_path) {
             // Overwrites the InitScoreboard defaults, so it has to follow it.
@@ -3124,20 +3034,12 @@ __device__ void JobIssuer()
             const uint32_t stage_tiles = stage_n_tiles[stage];
             const uint32_t idx = 0u;
             int failed = 0;
-            // The graph owns per-tile acquisition.  Issuance now stamps only
-            // the stage prototype (tile zero); planning above already decoded
-            // and validated every tile through AddRectTopologyTile.
+            // The graph owns per-job acquisition. Issuance stamps only the
+            // stage prototype using the first arithmetic rectangle.
             if (t.linear_id == 0u) {
-                    tapid::TileStrategyInput tile_input{
-                        d_config.batch_ctx, &pipeline_snapshot.stages[stage],
-                        stage_rows_logical[stage], stage_cols_logical[stage],
-                        stage == 0u ? nullptr : &stage_tile_plan[stage - 1u],
-                        stage == 0u ? nullptr
-                                    : &pipeline_snapshot.stages[stage - 1u]};
-                    tapid::DecodedTile decoded{};
-                    if (stage_tile_strategy[stage].decode == nullptr ||
-                        !stage_tile_strategy[stage].decode(
-                            tile_input, stage_tile_plan[stage], idx, decoded)) {
+                    tapid::StageJobRect decoded{};
+                    if (!tapid::DecodeStageJob(
+                            stage_runtime_shape[stage], 0u, idx, &decoded)) {
                         failed = 1;
                     }
                     Job j{};
@@ -3149,11 +3051,11 @@ __device__ void JobIssuer()
                     j.weight_stride = stage_cols_logical[stage];
                     j.inner_dim     = stage_inner_dim[stage];
                     j.active_cols   = (uint16_t)stage_cols_logical[stage];
-                    j.completion_row = decoded.completion_row;
-                    j.completion_col = decoded.completion_col;
-                    j.dependency_tile = decoded.dependency_tile;
-                    j.dependency_row = decoded.dependency_row;
-                    j.dependency_col = decoded.dependency_col;
+                    j.completion_row = 0u;
+                    j.completion_col = 0u;
+                    j.dependency_tile = 0u;
+                    j.dependency_row = 0u;
+                    j.dependency_col = 0u;
                     // Issue #71 step 4: dtype reaches the body from here. Activations take the
                     // stage's code (one width for in and out -- emit_row refuses a converting
                     // hop); weights take the pool's, so BF16 weights with FP32 activations is
@@ -3630,11 +3532,6 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
             return profile.tile_ready_ns[prev_stage][job.dependency_tile];
         case StageDependency::RowStripe:
             return profile.row_ready_ns[prev_stage][job.dependency_row];
-        case StageDependency::CrossStripe: {
-            const uint64_t row = profile.row_ready_ns[prev_stage][job.dependency_row];
-            const uint64_t col = profile.col_ready_ns[prev_stage][job.dependency_col];
-            return row > col ? row : col;
-        }
         case StageDependency::FullBarrier:
         default:
             return profile.stage_ready_ns[prev_stage];
@@ -3939,4 +3836,3 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
             }
     __syncthreads();
 }
-

@@ -77,10 +77,10 @@ __device__ void GemmMicroTile(
             for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
                 for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                    const float a = sA[k][t.y * ROW_DIM_PER_THREAD + r];
+                    const float a = sA[k][(t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
                     #pragma unroll
                     for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        acc[r][c] += a * sB[stage][k][t.x * COL_DIM_PER_THREAD + c];
+                        acc[r][c] += a * sB[stage][k][(t.linear_id & 15u) * COL_DIM_PER_THREAD + c];
                     }
                 }
             }
@@ -99,11 +99,11 @@ __device__ void GemmMicroTile(
     // --- Write output tile ---
     #pragma unroll
     for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-        const uint32_t global_row = tile_row + t.y * ROW_DIM_PER_THREAD + r;
+        const uint32_t global_row = tile_row + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r;
         if (global_row >= tile_row + tile_height) continue;
         #pragma unroll
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-            const uint32_t global_col = tile_col + t.x * COL_DIM_PER_THREAD + c;
+            const uint32_t global_col = tile_col + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
             if (global_col >= tile_col + tile_width) continue;
             JobOutF32(job)[(uint64_t)global_row * job->output_stride + global_col] = acc[r][c];
         }

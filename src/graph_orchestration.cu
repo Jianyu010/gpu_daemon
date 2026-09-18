@@ -217,18 +217,176 @@ __device__ void InitBatch(
     __syncthreads();
 }
 
+__device__ void InitDynamicBatch(
+    ScoreBoard* sb, const GraphProgram* graph, const NodeRuntime* rt,
+    uint32_t pc, int32_t epoch_id, uint32_t tid, uint32_t stride,
+    GraphBatchStats* stats)
+{
+    if (sb == nullptr || sb->dynamic_graph == nullptr) {
+        if (tid == 0u && stats != nullptr) {
+            *stats = GraphBatchStats{GraphInitStatus::NoGraph, 0u, 0u, 0u, 0u, 0u};
+        }
+        return;
+    }
+
+    DynamicGraphInstance& inst = *sb->dynamic_graph;
+    for (uint32_t i = tid; i < kDynamicMaxLists; i += stride) {
+        DynamicListState& list = inst.lists[i];
+        list.deps.store(0u, cuda::memory_order_relaxed);
+        list.next_job.store(0u, cuda::memory_order_relaxed);
+        list.jobs_finished.store(0u, cuda::memory_order_relaxed);
+        list.jobs_expected = 0u;
+        list.list_id = i;
+        list.group_id = 0u;
+    }
+    for (uint32_t word = tid; word < kDynamicFrontierWords; word += stride) {
+        inst.frontier.ready[word].store(0u, cuda::memory_order_relaxed);
+    }
+    for (uint32_t word = tid; word < kDynamicFrontierSummaryWords; word += stride) {
+        inst.frontier.summary[word].store(0u, cuda::memory_order_relaxed);
+    }
+    __syncthreads();
+
+    if (tid == 0u) {
+        GraphInitStatus status = GraphInitStatus::Ok;
+        uint32_t roots = 0u;
+        uint32_t zero_lists = 0u;
+        uint32_t expected_total = 0u;
+        inst.n_groups = 0u;
+        inst.n_lists = 0u;
+        inst.rows = 0u;
+        inst.pc = INVALID_PC;
+        inst.epoch_id = epoch_id;
+        inst.flags = 0u;
+        inst.jobs_expected_total.store(0u, cuda::memory_order_relaxed);
+        inst.jobs_finished_total.store(0u, cuda::memory_order_relaxed);
+
+        if (graph == nullptr || rt == nullptr || graph->group_nodes == nullptr ||
+            graph->groups == nullptr) {
+            status = GraphInitStatus::NoGraph;
+        } else if (pc >= graph->n_group_nodes) {
+            status = GraphInitStatus::PcOutOfRange;
+        } else {
+            const GroupNodeTemplate& node = graph->group_nodes[pc];
+            if (node.group_count == 0u ||
+                node.group_count > kDynamicMaxGroups ||
+                (uint64_t)node.group_off + node.group_count > graph->n_groups ||
+                rt->n_stages != node.group_count) {
+                status = GraphInitStatus::ListCapacity;
+            } else {
+                inst.n_groups = node.group_count;
+                for (uint32_t group_idx = 0u;
+                     group_idx < node.group_count && status == GraphInitStatus::Ok;
+                     ++group_idx) {
+                    const ListGroupTemplate& tmpl =
+                        graph->groups[node.group_off + group_idx];
+                    const StageRuntime& stage_rt = rt->stage[group_idx];
+                    const RuntimeStageShape shape = ResolveStageShape(
+                        StageDirectiveShape(stage_rt.stage), stage_rt.stage.dep,
+                        stage_rt.rows, stage_rt.cols, stage_rt.choice);
+                    if (!shape.valid ||
+                        inst.n_lists + shape.lists_used > kDynamicMaxLists) {
+                        status = GraphInitStatus::ListCapacity;
+                        break;
+                    }
+                    DynamicGroupState& group = inst.groups[group_idx];
+                    group.group_id = group_idx;
+                    group.list_base = inst.n_lists;
+                    group.list_count = shape.lists_used;
+                    group.rows = stage_rt.rows;
+                    group.cols = stage_rt.cols;
+                    group.shape = shape;
+                    group.stage = stage_rt.stage;
+                    (void)tmpl;
+                    for (uint32_t local = 0u; local < group.list_count; ++local) {
+                        DynamicListState& list = inst.lists[inst.n_lists];
+                        list.group_id = group_idx;
+                        list.jobs_expected = JobsInStageList(shape, local);
+                        expected_total += list.jobs_expected;
+                        if (list.jobs_expected == 0u) ++zero_lists;
+                        ++inst.n_lists;
+                    }
+                    if (group_idx == 0u) inst.rows = stage_rt.rows;
+                }
+            }
+        }
+
+        if (status == GraphInitStatus::Ok) {
+            for (uint32_t group_idx = 1u; group_idx < inst.n_groups; ++group_idx) {
+                const DynamicGroupState& previous = inst.groups[group_idx - 1u];
+                const DynamicGroupState& current = inst.groups[group_idx];
+                for (uint32_t dst = 0u; dst < current.list_count; ++dst) {
+                    uint32_t dst_beg = 0u, dst_end = 0u;
+                    if (!StageListRows(current.shape, dst, &dst_beg, &dst_end)) {
+                        status = GraphInitStatus::ListCapacity;
+                        break;
+                    }
+                    uint32_t deps = 0u;
+                    for (uint32_t src = 0u; src < previous.list_count; ++src) {
+                        if (current.stage.dep == StageDependency::FullBarrier) {
+                            ++deps;
+                            continue;
+                        }
+                        uint32_t src_beg = 0u, src_end = 0u;
+                        if (!StageListRows(previous.shape, src, &src_beg, &src_end)) {
+                            status = GraphInitStatus::ListCapacity;
+                            break;
+                        }
+                        if (src_beg < dst_end && dst_beg < src_end) ++deps;
+                    }
+                    inst.lists[current.list_base + dst].deps.store(
+                        deps, cuda::memory_order_relaxed);
+                }
+            }
+        }
+
+        if (status == GraphInitStatus::Ok) {
+            inst.pc = pc;
+            inst.jobs_expected_total.store(expected_total,
+                                           cuda::memory_order_relaxed);
+            __threadfence();
+            if (inst.n_groups != 0u) {
+                const DynamicGroupState& root = inst.groups[0];
+                for (uint32_t local = 0u; local < root.list_count; ++local) {
+                    const uint32_t list_idx = root.list_base + local;
+                    if (inst.lists[list_idx].jobs_expected != 0u) {
+                        DynamicFrontierPublish(inst.frontier, list_idx);
+                        ++roots;
+                    }
+                }
+            }
+        } else {
+            inst.n_groups = 0u;
+            inst.n_lists = 0u;
+            inst.jobs_expected_total.store(0u, cuda::memory_order_relaxed);
+        }
+
+        if (stats != nullptr) {
+            *stats = GraphBatchStats{status, inst.n_lists,
+                                     status == GraphInitStatus::Ok
+                                         ? expected_total : 0u,
+                                     roots, zero_lists, 0u};
+        }
+    }
+    __syncthreads();
+}
+
 // The first list of this node that has work left. Bounded by the node's list
 // count, and every read is an ordinary load.
-__device__ uint32_t FirstStuckList(const ScoreBoard* sb)
+__device__ uint32_t FirstStuckDynamicList(const ScoreBoard* sb)
 {
-    const GraphInstance& inst = sb->graph;
-    const uint32_t n = inst.n_lists < qwen27b::kMaxListsPerNode
-                           ? inst.n_lists : qwen27b::kMaxListsPerNode;
+    if (sb == nullptr || sb->dynamic_graph == nullptr)
+        return kNoStalledList;
+    const DynamicGraphInstance& inst = *sb->dynamic_graph;
+    const uint32_t n = inst.n_lists < kDynamicMaxLists
+                           ? inst.n_lists : kDynamicMaxLists;
     for (uint32_t i = 0u; i < n; i++) {
-        const DependencyList& L = inst.lists[i];
-        if (L.n_jobs_expected == 0u) continue;
-        if (L.n_jobs_finished.load(cuda::memory_order_relaxed) < L.n_jobs_expected)
-            return (uint32_t)L.tmpl_id;
+        const DynamicListState& list = inst.lists[i];
+        if (list.jobs_expected == 0u) continue;
+        if (list.jobs_finished.load(cuda::memory_order_relaxed) <
+            list.jobs_expected) {
+            return list.list_id;
+        }
     }
     return kNoStalledList;
 }
@@ -295,13 +453,14 @@ __device__ void SampleHealth(
         // the movement gate does exactly that for seconds at a time. If no list
         // of a live graph instance owes work, there is nothing here to call a
         // stall — say nothing rather than cry wolf.
-        const uint32_t stuck = FirstStuckList(sb);
+        const uint32_t stuck = FirstStuckDynamicList(sb);
         if (stuck == kNoStalledList) continue;
 
         // A batch gathering rows another device still has to deliver cannot be
         // judged from here — no local counter will move until that arrival, and
         // "waiting for a peer" reads exactly like "wedged" locally.
-        if ((sb->graph.flags & kInstanceAwaitsArrival) != 0u) continue;
+        if (sb->dynamic_graph != nullptr &&
+            (sb->dynamic_graph->flags & kInstanceAwaitsArrival) != 0u) continue;
 
         // A board with an outstanding worker claim is RUNNING, not wedged. A
         // long body is the opposite of a hang, and the movement gate has one

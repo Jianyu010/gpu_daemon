@@ -3,7 +3,7 @@
 from .client import DaemonClient
 from .types import (
     ConfigField,
-    DirectiveType,
+    StageShape,
     FuncType,
     StageDependency,
     StageDirective,
@@ -12,7 +12,7 @@ from .types import (
 __all__ = [
     "DaemonClient",
     "ConfigField",
-    "DirectiveType",
+    "StageShape",
     "FuncType",
     "StageDependency",
     "StageDirective",

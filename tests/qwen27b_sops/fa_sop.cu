@@ -7,6 +7,7 @@
 #include "models/fa_prefill_e2e.cuh"
 
 #include "fa_sop.cuh"
+#include "qwen_tiling.cuh"
 
 namespace {
 
@@ -98,11 +99,16 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     s.weight_src = WeightSource::DenseWeight;
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        s.stage[i] = StageDirective{FuncType::MatrixSum, StageShape::Uniform,
+                                    StageDependency::TileLocal, 0u,
+                                    KernelParams{}};
+    }
     for (uint32_t i = 0u; i < 5u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     // Input RMSNorm. Every stage resolves its own layer-scoped DenseWeight roles.
     s.stage[0].func      = RmsNorm;
-    s.stage[0].directive = qwen27b::fa_e2e::kFullRowDirective;
+    s.stage[0].shape = StageShape::RowReduce;
     s.stage[0].dep       = StageDependency::RowStripe;
     s.stage[0].params    = GemmParamsFor(hidden, hidden, dims);
     s.stage[0].params.gemm.split_k =
@@ -112,7 +118,7 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     // stage1 just read. RowStripe would only gate stage2's own row stripe, so
     // stage2 could overwrite rows stage1 has not read yet — a scratch-ring race.
     s.stage[1].func      = QkvProj;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep       = StageDependency::FullBarrier;
     s.stage[1].params    = GemmParamsFor(hidden, packed_qkv, dims);
     s.stage[1].params.gemm.split_k = tapid::PackDenseWeightRoles(
@@ -121,21 +127,21 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     // FullBarrier for two reasons: (a) stage3 writes scratch[1], reusing the
     // buffer stage2 just read; (b) causal attention reads K/V from rows 0..i.
     s.stage[2].func      = QkNormRope;
-    s.stage[2].directive = qwen27b::fa_e2e::kFullRowDirective;
+    s.stage[2].shape = StageShape::RowReduce;
     s.stage[2].dep       = StageDependency::FullBarrier;
     s.stage[2].params    = GemmParamsFor(packed_qkv, packed_qkv, dims);
     s.stage[2].params.gemm.split_k = tapid::PackDenseWeightRoles(
         WeightRole::AttnQNorm, WeightRole::AttnKNorm);
 
     s.stage[3].func      = FullAttnPrefill;
-    s.stage[3].directive = qwen27b::fa_e2e::kFullHeadDirective;
+    s.stage[3].shape = StageShape::Uniform;
     // The scheduled 128-row completion group matches OutProj. The body keeps
     // its 16-row register footprint by processing eight chunks inside the CTA.
     s.stage[3].dep       = qwen27b::fa_e2e::kFullAttnOutputDependency;
     s.stage[3].params    = GemmParamsFor(packed_qkv, q_dim, dims);
 
     s.stage[4].func      = FaOutProjAccum;
-    s.stage[4].directive = DirectiveType::Standard2D;
+    s.stage[4].shape = StageShape::Uniform;
     s.stage[4].dep       = StageDependency::RowStripe;
     s.stage[4].params    = GemmParamsFor(q_dim, hidden, dims);
     s.stage[4].params.gemm.split_k =
@@ -172,3 +178,14 @@ REGISTER_SOP(qwen27b_fa_e2e, qwen27b::fa_e2e::kNodeKind, FA_E2E_SOP);
 REGISTER_SOP(qwen27b_fa_e2e_bf16,
              qwen27b_sopdev::kFaE2eBf16NodeKind,
              FA_E2E_BF16_SOP);
+#define REGISTER_FA_TILING(tag, kind)                                            \
+    REGISTER_SOP_TILING(tag, kind,                                               \
+        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::QkvTiling,                     \
+        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::D1Tiling,                      \
+        qwen27b_sopdev::FaOutTiling)
+REGISTER_FA_TILING(qwen27b_fa_tiling, qwen27b::node::FullMixer);
+REGISTER_FA_TILING(qwen27b_fa_bf16_tiling, qwen27b_sopdev::kFaBf16NodeKind);
+REGISTER_FA_TILING(qwen27b_fa_e2e_tiling, qwen27b::fa_e2e::kNodeKind);
+REGISTER_FA_TILING(qwen27b_fa_e2e_bf16_tiling,
+                   qwen27b_sopdev::kFaE2eBf16NodeKind);
+#undef REGISTER_FA_TILING

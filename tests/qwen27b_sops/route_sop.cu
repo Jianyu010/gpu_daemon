@@ -62,7 +62,7 @@ SOP MakeRouteToDev1Sop(DType dtype) {
     s.has_combine = 0;
     s.combine_rule.expected_static = 1u;   // remote sink = receiver ring capacity
     s.stage[0].func       = kRouteToDev1Op;
-    s.stage[0].directive  = DirectiveType::Standard2D;
+    s.stage[0].shape  = StageShape::Uniform;
     s.stage[0].dep        = StageDependency::RowStripe;
     s.stage[0].params      = route_params();
     s.stage[0].dtype_code = (uint8_t)dtype;

@@ -20,18 +20,10 @@
 // global work-pool ring. Release is unchanged and still happens once, for the
 // whole set, at the SOP boundary.
 //
-// The colours for one node, read from the published templates. Every list of a
-// stage shares the stage's colours; the last `n_fanout` colours are an unmasked
-// fan-out's extra sinks.
-struct GraphNodeSlots {
-    bool     valid;
-    uint32_t n_slabs;
-    uint32_t n_stages;
-    uint32_t n_fanout;
-    uint16_t in_slot[MAX_PIPELINE_STAGES];
-    uint16_t out_slot[MAX_PIPELINE_STAGES];
-    uint16_t res_slot[MAX_PIPELINE_STAGES];
-};
+// The colours for one node, read from the published group templates
+// (tapid::graph::ReadNodeSlabSlots in graph_orchestration.cuh).
+namespace tapid::graph { struct NodeSlabSlots; }
+using GraphNodeSlots = tapid::graph::NodeSlabSlots;
 // All-or-nothing: on shortfall it returns false having bound nothing and having
 // marked nothing, so the caller's release-and-retry path stays correct.
 __device__ bool BuildGraphSlabTable(ScoreBoard* sb, const GraphNodeSlots& slots,
@@ -65,6 +57,11 @@ __device__ bool BindEntryReservedSet(ScoreBoard* sb, DataBlock* source, DataBloc
                                      uint32_t reserve_peak);
 __device__ void ReleaseIssueClaims(const PipelineFrontier& frontier, DataBlock* sink,
                                    ScoreBoard* sb);
+// Mode-T frontier poll, exported for the Gate-B publish-race unit: a terminal
+// slot whose mirror reads B_READY before its authoritative word does must still
+// be claimed once the authoritative publish lands.
+__device__ DataBlock* FetchHighestPcReady(DataBlock** pool_a, size_t n_a,
+                                          DataBlock** pool_b, size_t n_b);
 
 // Step 3 substrate pull-forward (2026-07-07) — PINNED held-source lease registry. The
 // substrate primitive (SubstrateClaimPinned/SubstrateReleasePinned) lives in

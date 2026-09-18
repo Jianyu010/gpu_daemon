@@ -7,6 +7,7 @@
 #include "models/gdn_prefill_e2e.cuh"
 
 #include "gdn_sop.cuh"
+#include "qwen_tiling.cuh"
 
 namespace {
 
@@ -90,50 +91,55 @@ constexpr SOP MakeGdnSop(
     s.weight_src = WeightSource::DenseWeight;
     s.handler = JobHandlerMode::WORKER;
     s.out_pc = OutputPcPolicy::DefaultNext;
+    for (uint32_t i = 0u; i < 7u; ++i) {
+        s.stage[i] = StageDirective{FuncType::MatrixSum, StageShape::Uniform,
+                                    StageDependency::TileLocal, 0u,
+                                    KernelParams{}};
+    }
     for (uint32_t i = 0u; i < 7u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     s.stage[0].func = RmsNorm;
-    s.stage[0].directive = qwen27b::gdn_e2e::kFullRowDirective;
+    s.stage[0].shape = StageShape::RowReduce;
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params = GemmParamsFor(hidden, hidden, dims);
     s.stage[0].params.gemm.split_k =
         tapid::PackDenseWeightRoles(WeightRole::GdnNormScale);
 
     s.stage[1].func = GdnInputProj;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep = StageDependency::FullBarrier;
     s.stage[1].params = GemmParamsFor(hidden, projected, dims);
     s.stage[1].params.gemm.split_k = tapid::PackDenseWeightRoles(
         WeightRole::GdnInputQkvz, WeightRole::GdnInputBa);
 
     s.stage[2].func = GdnConvSiLU;
-    s.stage[2].directive = DirectiveType::Standard2D;
+    s.stage[2].shape = StageShape::Uniform;
     s.stage[2].dep = StageDependency::FullBarrier;
     s.stage[2].params = GemmParamsFor(projected, projected, dims);
     s.stage[2].params.gemm.split_k =
         tapid::PackDenseWeightRoles(WeightRole::GdnConv);
 
     s.stage[3].func = GdnScanPrep;
-    s.stage[3].directive = DirectiveType::Standard2D;
+    s.stage[3].shape = StageShape::Uniform;
     s.stage[3].dep = StageDependency::FullBarrier;
     s.stage[3].params = GemmParamsFor(projected, prepared, dims);
     s.stage[3].params.gemm.split_k = tapid::PackDenseWeightRoles(
         WeightRole::GdnALog, WeightRole::GdnDtBias);
 
     s.stage[4].func = GdnScan;
-    s.stage[4].directive = qwen27b::gdn_e2e::kSequenceScanDirective;
+    s.stage[4].shape = StageShape::Sequence;
     s.stage[4].dep = StageDependency::FullBarrier;
     s.stage[4].params = GemmParamsFor(prepared, 2u * value, dims);
 
     s.stage[5].func = GdnGateNorm;
-    s.stage[5].directive = DirectiveType::Standard2D;
+    s.stage[5].shape = StageShape::RowReduce;
     s.stage[5].dep = StageDependency::RowStripe;
     s.stage[5].params = GemmParamsFor(2u * value, value, dims);
     s.stage[5].params.gemm.split_k =
         tapid::PackDenseWeightRoles(WeightRole::GdnGateNorm);
 
     s.stage[6].func = OutProjAccum;
-    s.stage[6].directive = DirectiveType::Standard2D;
+    s.stage[6].shape = StageShape::Uniform;
     s.stage[6].dep = StageDependency::RowStripe;
     s.stage[6].params = GemmParamsFor(value, hidden, dims);
     s.stage[6].params.gemm.split_k =
@@ -174,3 +180,15 @@ REGISTER_SOP(qwen27b_gdn_e2e, qwen27b::gdn_e2e::kNodeKind, GDN_E2E_SOP);
 REGISTER_SOP(qwen27b_gdn_e2e_bf16,
              qwen27b_sopdev::kGdnE2eBf16NodeKind,
              GDN_E2E_BF16_SOP);
+#define REGISTER_GDN_TILING(tag, kind)                                           \
+    REGISTER_SOP_TILING(tag, kind,                                               \
+        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnInputTiling,                \
+        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::D1Tiling,                      \
+        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::D1Tiling,                      \
+        qwen27b_sopdev::OutProjTiling)
+REGISTER_GDN_TILING(qwen27b_gdn_tiling, qwen27b::node::LinearMixer);
+REGISTER_GDN_TILING(qwen27b_gdn_bf16_tiling, qwen27b_sopdev::kGdnBf16NodeKind);
+REGISTER_GDN_TILING(qwen27b_gdn_e2e_tiling, qwen27b::gdn_e2e::kNodeKind);
+REGISTER_GDN_TILING(qwen27b_gdn_e2e_bf16_tiling,
+                    qwen27b_sopdev::kGdnE2eBf16NodeKind);
+#undef REGISTER_GDN_TILING

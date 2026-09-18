@@ -49,7 +49,7 @@ SOP Single(FuncType f, StageDependency dep = StageDependency::TileLocal,
     s.out_pc     = OutputPcPolicy::DefaultNext;
     s.has_combine = 0;
     s.stage[0].func      = f;
-    s.stage[0].directive = DirectiveType::Standard2D;
+    s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = dep;
     s.stage[0].params    = params;
     return s;

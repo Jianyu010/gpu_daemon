@@ -18,6 +18,7 @@
 //
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
+#include "tapid/thin_gemm.cuh"
 #include "models/qwen27b_contract.cuh"
 
 namespace {
@@ -55,7 +56,7 @@ constexpr uint32_t kBK = 16u;
 // assigning body overwrites that preseed, so it is a no-op here. A body that
 // does += would double-count the residual; a body that drops the add matches
 // `expected_if_overwrite_bug` and is diagnosed by the runner.
-__device__ bool DownAccumBody(tapid::TileCtx& ctx)
+__device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
 {
     // n_in >= 2 is the body's own gate for the residual carrier: a caller that
     // forgets to declare 2 inputs would hand in(1)==nullptr, and reading it
@@ -78,6 +79,23 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
     const uint32_t tile_col    = ctx.col_beg;
     const uint32_t tile_height = ctx.row_end - ctx.row_beg;
     const uint32_t tile_width  = ctx.col_end - ctx.col_beg;
+
+    // Thin rows (tapid/thin_gemm.cuh): each thread owns one output column and one
+    // row chunk (ThinGemmSlotFor), H and Wd streamed directly, no staging or
+    // barriers. Bit-identical to the staged micro-tile path below.
+    if (ctx.in_dtype == DType::F32 &&
+        tapid::ThinGemmEligible(tile_height, tile_width)) {
+        const tapid::ThinGemmSlot s = tapid::ThinGemmSlotFor(
+            t.linear_id, ctx.row_beg, ctx.row_end, ctx.col_beg, ctx.col_end);
+        if (!s.active) return true;
+        auto emit = [&](uint32_t r, float a) {
+            const uint64_t i = (uint64_t)(s.row_beg + r) * ctx.out_stride + s.col;
+            Y[i] = a + res[i];
+        };
+        return tapid::ThinGemmColumnTagged(
+            H.raw_as<float>(), ctx.in_stride, s.row_beg, s.rows,
+            ctx.wt_[0], Wd.dtype(), ctx.weight_stride, s.col, K, emit);
+    }
 
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
@@ -144,11 +162,11 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
                 for (uint32_t k = 0; k < kBK; k++) {
                     #pragma unroll
                     for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                        const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                        const float a = sA[k * ROW_DIM_PER_BLOCK + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
                         #pragma unroll
                         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
                             const uint32_t i = k * COL_DIM_PER_BLOCK +
-                                t.x * COL_DIM_PER_THREAD + c;
+                                (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
                             acc[r][c] += a * SharedWeightLoad(current_b, i);
                         }
                     }
@@ -175,11 +193,11 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
     // with the output-shaped physical row stride.
     #pragma unroll
     for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-        const uint32_t global_row = tile_row + t.y * ROW_DIM_PER_THREAD + r;
+        const uint32_t global_row = tile_row + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r;
         if (global_row >= ctx.row_end) continue;
         #pragma unroll
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-            const uint32_t global_col = tile_col + t.x * COL_DIM_PER_THREAD + c;
+            const uint32_t global_col = tile_col + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
             if (global_col >= ctx.col_end) continue;
             const uint64_t out_idx = (uint64_t)global_row * ctx.out_stride + global_col;
             Y[out_idx] =
@@ -187,6 +205,25 @@ __device__ bool DownAccumBody(tapid::TileCtx& ctx)
         }
     }
     return true;
+}
+
+__device__ bool DownAccumBody(tapid::TileCtx& ctx)
+{
+    // A thin rectangle streams whole; only the staged path is bounded by the
+    // 128-column shared-memory micro-tile.
+    if (ctx.in_dtype == DType::F32 &&
+        tapid::ThinGemmEligible(ctx.row_end - ctx.row_beg, ctx.col_end - ctx.col_beg)) {
+        return DownAccumMicroBody(ctx);
+    }
+    bool ok = true;
+    for (uint32_t cb = ctx.col_beg; cb < ctx.col_end;
+         cb += (uint32_t)COL_DIM_PER_BLOCK) {
+        tapid::TileCtx tile = ctx;
+        tile.col_beg = cb;
+        tile.col_end = min(cb + (uint32_t)COL_DIM_PER_BLOCK, ctx.col_end);
+        ok = DownAccumMicroBody(tile) && ok;
+    }
+    return ok;
 }
 
 }  // namespace

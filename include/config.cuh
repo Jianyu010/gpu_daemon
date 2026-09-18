@@ -3,6 +3,8 @@
 
 #include <cstdint>
 
+#include "models/qwen36_27b_config.cuh"
+
 // ====================================================================
 // Compile-time constants
 // Changing these affects struct sizes, kernel launch configuration,
@@ -31,8 +33,10 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // N_DAEMON_BLOCKS is 6: S5c removed the JobPromoter (workers take work off
 // the graph ready frontier) and S6 the ScoreBoardWatcher (the completing
 // worker CTA owns the ordered cleanup).
-static const size_t N_WORKERS_PER_DEVICE = 80;   // 80 + 6 daemons = 86 (L20=92 SMs)
-static constexpr int N_THREADS_PER_WORKER = 256;  // 16 x 16; also used as __launch_bounds__
+static const size_t N_WORKERS_PER_DEVICE =
+    tapid::model_config::kWorkersPerDevice;   // 80 + 6 daemons = 86 (L20=92 SMs)
+static constexpr int N_THREADS_PER_WORKER =
+    (int)tapid::model_config::kThreadsPerWorker;  // also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
 // from 16×16 to 32×8). The stepwise-latency branch REVERTED this (f1770f4)
 // because 64×256 tiles cause set_program to reject the production pipeline
@@ -74,16 +78,11 @@ static const size_t TOKEN_COL_CAP     = 17408;   // >= qwen27b::kIntermediate
 // a block is rows x cols x 4B, and 8192 x 17408 x 4 would be 544 MiB per block --
 // ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
 //
-// 1024 is the value docs/tasks/vLLM_Qwen3-6-27B/WORKPACKAGE_week1_qwen27b.md §6.1
-// specifies. A block becomes 68 MiB and the whole pool set ~2.2 GiB, against ~7.5 GiB
-// today -- headroom that matters when the model beside it is 50 GiB of BF16 weights
-// plus KV and workspace. It is a multiple of ROW_DIM_PER_BLOCK, so tiling stays exact.
-//
-// The trade is batch depth: max rows per batch drops 8192 -> 1024 and SLAB_ROWS
-// 128 -> 16. If a workload needs deeper batches, 3840 also satisfies the contract
-// (255 MiB per block, pool footprint unchanged from today) -- that is the only knob
-// here, and it is rows, not width.
-static const size_t N_ROWS_BUFFER     = 1024;
+// The selected model's carrier is sized for the full dynamic-tiling envelope.
+// 10,240 rows gives D1 a stable capacity boundary; runtime batches use valid
+// prefixes and never allocate a per-batch slab. It remains a multiple of the
+// private 128-row micro-tile used by the current body implementations.
+static const size_t N_ROWS_BUFFER     = tapid::model_config::kMaxTokens;
 // Both dimensions now come from the same two constants the substrate decodes with --
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
 // (data_substrate.cuh static_asserts the equality this restores).
@@ -163,13 +162,14 @@ static const size_t MAX_BLOCK_CLASS       = 64;
 // changes JobQueue slot layout → full rebuild.
 static const size_t MAX_JOB_INPUTS  = 2;
 static const size_t MAX_JOB_WEIGHTS = 3;
-// DirectiveType is uint8_t; tiling strategies cover that entire compiled
+// StageShape is uint8_t; tiling strategies cover that entire compiled
 // vocabulary. Availability is runtime-initialized from linked registrations.
 static const size_t MAX_TILE_STRATEGY = 256;
 // Scoreboard storage caps are independent ABI capacities. Active completion
 // groups come from each strategy's StageTilePlan and are validated before use.
-static const size_t MAX_JOBS_PER_STAGE = 2048;
-static const size_t MAX_COMPLETION_ROW_GROUPS = 64;
+static const size_t MAX_JOBS_PER_STAGE =
+    tapid::model_config::kMaxJobsPerStage;
+static const size_t MAX_COMPLETION_ROW_GROUPS = tapid::model_config::kListGroupCap;
 static const size_t MAX_COMPLETION_COL_GROUPS = 256;
 
 // --- Phase 5a Step 2: Pipeline (flat pc-program) ---

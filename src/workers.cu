@@ -158,12 +158,6 @@ __device__ void CorePublishDependencyReady(const Job& job)
             atomicMax((unsigned long long*)
                           &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
             break;
-        case StageDependency::CrossStripe:
-            atomicMax((unsigned long long*)
-                          &scoreboard.row_ready_ns[job.stage_idx][job.completion_row], now);
-            atomicMax((unsigned long long*)
-                          &scoreboard.col_ready_ns[job.stage_idx][job.completion_col], now);
-            break;
         case StageDependency::FullBarrier:
         default:
             atomicMax((unsigned long long*)
@@ -182,80 +176,6 @@ __device__ bool ShouldRun()
 }
 
 
-
-// ---- S4: shadow completion-driven scheduling ------------------------------
-// Written only on a violation, then printed once. A trace ring entry per job
-// would change the very timing this is trying to validate.
-__device__ uint32_t g_graph_retire_violations = 0u;
-__device__ uint32_t g_graph_retire_reported = 0u;
-
-// Runs AFTER MarkJobFinished, so the legacy counters already include this job.
-// Two properties are checked, and they are exactly the two that have to hold
-// before S5 can delete the promoter:
-//   1. the graph's unlocked set is a SUPERSET of what the promoter actually
-//      promoted — every job the legacy path ran must belong to a list the
-//      graph had already unlocked (deps == 0). A job running on a still-locked
-//      list would mean the graph is stricter than the promoter and S5 would
-//      deadlock.
-//   2. the graph's SOP-completion transition lands on the same job as the
-//      ScoreBoardWatcher's — when RetireJob says SopComplete, the legacy
-//      counters must read finished == expected.
-// S5a proved DeriveJob reproduced the queue-stamped Job exactly, on every job
-// of every gate — that is what justified deleting the queues. The check retired
-// with S5b, when the job a worker runs BECAME DeriveJob's output: re-deriving
-// at completion then compares a job to itself, and the only thing it can still
-// observe is the node prototype being rewritten between acquisition and
-// completion. That is harmless (the worker executes from its own copy of the
-// Job) and, since S6 made cleanup immediate instead of poll-latency-bound, it
-// is also common. The retire shadow below is kept: it is not tautological.
-
-
-
-__device__ tapid::graph::Retire ShadowRetireJob(
-    const Job& job, uint32_t list_idx, tapid::graph::WorkerCtx& w)
-{
-    ScoreBoard* sb = job.sb;
-    if (sb == nullptr) return tapid::graph::Retire::Continue;
-    tapid::graph::GraphInstance& inst = sb->graph;
-    if (inst.n_lists == 0u || inst.epoch_id != sb->epoch_id)
-        return tapid::graph::Retire::Continue;
-
-    if (list_idx >= inst.n_lists) return tapid::graph::Retire::Continue;
-
-    const uint32_t deps_before =
-        inst.lists[list_idx].deps.load(cuda::memory_order_acquire);
-    const uint32_t finished_before =
-        inst.lists[list_idx].n_jobs_finished.load(cuda::memory_order_relaxed);
-
-    const tapid::graph::Retire verdict =
-        tapid::graph::RetireJob(sb, d_config.graph, list_idx, w);
-
-    const uint32_t legacy_finished = sb->n_jobs_finished.load(cuda::memory_order_acquire);
-    const uint32_t legacy_expected = sb->n_jobs_expected.load(cuda::memory_order_acquire);
-    const bool unlocked_ok = (deps_before == 0u);
-    const bool overrun_ok = (finished_before < inst.lists[list_idx].n_jobs_expected);
-    const bool completion_ok =
-        (verdict != tapid::graph::Retire::SopComplete) ||
-        (legacy_finished == legacy_expected);
-
-    if (unlocked_ok && overrun_ok && completion_ok) return verdict;
-
-    atomicAdd(&g_graph_retire_violations, 1u);
-    if (atomicCAS(&g_graph_retire_reported, 0u, 1u) == 0u) {
-        printf("[gpu%u] graph retire shadow violation: epoch %d pc %u list %u "
-               "tmpl %u stage %u row %u deps %u->%u list_fin %u/%u "
-               "legacy_fin %u/%u verdict %u\n",
-               d_config.self_device_id, sb->epoch_id, inst.pc, list_idx,
-               (uint32_t)inst.lists[list_idx].tmpl_id, (uint32_t)job.stage_idx,
-               (uint32_t)job.completion_row, deps_before,
-               inst.lists[list_idx].deps.load(cuda::memory_order_relaxed),
-               inst.lists[list_idx].n_jobs_finished.load(cuda::memory_order_relaxed),
-               inst.lists[list_idx].n_jobs_expected,
-               legacy_finished, legacy_expected, (uint32_t)verdict);
-    }
-    Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
-    return verdict;
-}
 
 // One atomic. The four per-stage completion counters this used to bump existed
 // for the promoter's readiness test; the graph resolves dependencies through
@@ -277,6 +197,7 @@ __device__ void PersistentCore(uint32_t worker_id)
     (*d_config.wsb)[worker_id].status.store(W_INITIALIZED, cuda::memory_order_release);
     const ThreadLayout t = LinearThreadLayout();
     __shared__ Job s_j;
+    __shared__ tapid::graph::DynamicJob s_dynamic_job;
     __shared__ bool s_dequeued;
     __shared__ bool s_sop_complete;
     // Untyped: the wrapper carries a weight ADDRESS, it does not read weights (#71).
@@ -290,9 +211,6 @@ __device__ void PersistentCore(uint32_t worker_id)
     uint32_t profile_idle_poll = 0u;
 #endif
 
-    tapid::graph::WorkerCtx wctx{};
-    uint32_t wctx_sb_idx = UINT32_MAX;
-    uint32_t claimed_list = tapid::graph::kInvalidTmplId;
     uint32_t sb_rotation = d_config.sb_size == 0u
                                ? 0u : worker_id % (uint32_t)d_config.sb_size;
 
@@ -311,15 +229,8 @@ __device__ void PersistentCore(uint32_t worker_id)
 #ifdef TAPID_TEST_CORE_PROFILE
             s_from_promotion = false;
 #endif
-            claimed_list = tapid::graph::kInvalidTmplId;
             const uint32_t n_sb = (uint32_t)d_config.sb_size;
-            // RetireJob's succ[0] hand-off stays work-first: while it is live,
-            // revisit that board before rotating across the rest.  Otherwise
-            // start at a worker-rotated board so the idle fleet does not herd
-            // onto sb[0].
-            const uint32_t scan_start =
-                (wctx.current_list != nullptr && wctx_sb_idx < n_sb)
-                    ? wctx_sb_idx : sb_rotation;
+            const uint32_t scan_start = sb_rotation;
             for (uint32_t probe = 0u; probe < n_sb && !s_dequeued; probe++) {
                 const uint32_t sb_idx = (scan_start + probe) % n_sb;
                 ScoreBoard* sb = d_config.sb[sb_idx];
@@ -327,26 +238,38 @@ __device__ void PersistentCore(uint32_t worker_id)
                     sb->in_use.load(cuda::memory_order_acquire) != 1u) {
                     continue;
                 }
-                uint32_t list = 0u, tile = 0u;
-                if (!tapid::graph::AcquireJob(
-                        sb, d_config.graph, worker_id, wctx, &list, &tile)) {
-                    wctx_sb_idx = sb_idx;
+                if (sb->dynamic_graph == nullptr ||
+                    !tapid::graph::AcquireDynamicJob(
+                        *sb->dynamic_graph, worker_id, &s_dynamic_job)) {
                     continue;
                 }
                 if (d_config.node_rt == nullptr ||
                     sb_idx >= (uint32_t)d_config.sb_size ||
-                    !tapid::graph::DeriveJob(
-                        sb, d_config.graph, &d_config.node_rt[sb_idx],
-                        list, tile, &s_j)) {
+                    s_dynamic_job.group_idx >= d_config.node_rt[sb_idx].n_stages) {
                     printf("[gpu%u worker%u] graph derive failed for sb %u list %u tile %u\n",
-                           d_config.self_device_id, worker_id, sb_idx, list, tile);
+                           d_config.self_device_id, worker_id, sb_idx,
+                           s_dynamic_job.list_idx, s_dynamic_job.job_idx);
                     Termination(nullptr, D_ERROR, D_GRAPH_SHADOW_MISMATCH);
-                    wctx.current_list = nullptr;
                     s_dequeued = false;
                     break;
                 }
-                claimed_list = list;
-                wctx_sb_idx = sb_idx;
+                const tapid::graph::DynamicGroupState& dynamic_group =
+                    sb->dynamic_graph->groups[s_dynamic_job.group_idx];
+                s_j = d_config.node_rt[sb_idx].proto[s_dynamic_job.group_idx];
+                s_j.job_id =
+                    (s_dynamic_job.list_idx - dynamic_group.list_base) *
+                        dynamic_group.shape.jobs_per_row_tile +
+                    s_dynamic_job.job_idx;
+                s_j.output_row_beg = s_dynamic_job.rect.row_beg;
+                s_j.output_row_end = s_dynamic_job.rect.row_end;
+                s_j.output_col_beg = s_dynamic_job.rect.col_beg;
+                s_j.output_col_end = s_dynamic_job.rect.col_end;
+                s_j.completion_row =
+                    (uint16_t)(s_dynamic_job.list_idx - dynamic_group.list_base);
+                s_j.completion_col = (uint16_t)s_dynamic_job.job_idx;
+                s_j.dependency_tile = 0u;
+                s_j.dependency_row = 0u;
+                s_j.dependency_col = 0u;
                 sb_rotation = n_sb == 0u ? 0u : (sb_idx + 1u) % n_sb;
                 s_dequeued = true;
             }
@@ -426,9 +349,9 @@ __device__ void PersistentCore(uint32_t worker_id)
             // S6: exactly one CTA per batch gets SopComplete, and it owns the
             // ordered cleanup. Broadcast the verdict so the whole CTA can run
             // it — the 68 MiB BufferCleaner inside must stay parallel.
-            s_sop_complete =
-                ShadowRetireJob(s_j, claimed_list, wctx) ==
-                tapid::graph::Retire::SopComplete;
+            s_sop_complete = s_j.sb->dynamic_graph != nullptr &&
+                tapid::graph::RetireDynamicJob(
+                    *s_j.sb->dynamic_graph, s_dynamic_job);
             // Release the claim HERE, while this board is still ours. Doing it
             // after CleanupTail would write into a board the issuer may already
             // have re-claimed, and the claim's only remaining consumer is the

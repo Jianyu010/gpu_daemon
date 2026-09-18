@@ -6,6 +6,8 @@
 #include "config.cuh"
 #include "graph_instance.cuh"   // per-ScoreBoard graph instance (ScoreBoard embeds it)
 
+namespace tapid::graph { struct DynamicGraphInstance; }
+
 // ====================================================================
 // Element type vocabulary (issue #71). Declared FIRST: StageDirective, Job,
 // ExpertMapLocal and the substrate address helpers all take their element size
@@ -70,15 +72,18 @@ enum class FuncType : uint8_t {
     Down,        // Step-4 first real WorkerOP client: Y = H*Wd
 };
 
-enum class DirectiveType : uint8_t {
-    Standard2D,  // current 2-D ROW×COL tiling (all Phase 1 ops)
-    SplitK,      // K-dimension tiling — reserved for Phase 2
+// A stage's logical output shape.  During the group-graph transition this is
+// carried by KernelDescriptor; the final ABI stores it in StageDirective's
+// former directive byte.
+enum class StageShape : uint8_t {
+    Uniform = 0,
+    RowReduce = 1,
+    Sequence = 2,
 };
 
 enum class StageDependency : uint8_t {
     TileLocal,
     RowStripe,
-    CrossStripe,
     FullBarrier,
 };
 
@@ -155,7 +160,7 @@ static_assert(offsetof(GemmParams, split_k) == offsetof(NormParams, reserved1) &
 
 struct StageDirective {
     FuncType func;
-    DirectiveType directive;
+    StageShape shape;
     StageDependency dep;
     // Activation dtype for this stage, as a DType code (issue #71). Rides the byte that was
     // `reserved0`, so sizeof(StageDirective) stays 20, the SOP/D8 size asserts hold, and the
@@ -168,6 +173,21 @@ struct StageDirective {
     uint8_t dtype_code;
     KernelParams params;
 };
+
+// During the graph transition the former directive byte is interpreted as a
+// shape only by the new group builder. Keeping these helpers (instead of a C++
+// union alias) preserves constexpr aggregate initialization in existing SOPs.
+__host__ __device__ inline StageShape StageDirectiveShape(
+    const StageDirective& stage)
+{
+    return stage.shape;
+}
+
+__host__ __device__ inline void SetStageDirectiveShape(
+    StageDirective& stage, StageShape shape)
+{
+    stage.shape = shape;
+}
 
 __host__ __device__ inline DType StageDType(const StageDirective& s)
 {
@@ -234,7 +254,7 @@ enum class SchedMode : uint8_t { T = 0, L = 1, P = 2 };   // T=throughput(defaul
 // Phase 5a · Step 3 — SOP descriptor (DESIGN_step3_sop.md §2).
 //
 // The SOP is the DATA half (D3.1): a POD descriptor the SopFor registry
-// stores. Each stage's DirectiveType selects separately registered compiled
+// stores. Each stage's StageShape selects separately registered compiled
 // plan/decode code; fetch/fanout remain movement topology only.
 // ====================================================================
 
@@ -772,7 +792,7 @@ struct DataBlock {
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
     FuncType      func_type{FuncType::MatrixSum};
-    DirectiveType directive_type{DirectiveType::Standard2D};
+    StageShape directive_type{StageShape::Uniform};
     uint64_t request_id{0};
 
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
@@ -1052,6 +1072,7 @@ struct ScoreBoard {
     // live through S4: this is written in shadow from S1 and only becomes the
     // acquisition authority at S5, when the queues and stage_* are deleted.
     tapid::graph::GraphInstance graph{};
+    tapid::graph::DynamicGraphInstance* dynamic_graph{nullptr};
 };
 
 // dynamic regime for cross-device coordinations

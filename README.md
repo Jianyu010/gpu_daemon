@@ -130,7 +130,7 @@ Everything TAPID exposes, in one place, across all four channels. Two audiences 
 two very different stability stories:
 
 * **The registration SDK** — what an *op developer* writes. Compile-time, device-side,
-  linked into the binary. Nine macros, no more.
+  linked into the binary. Ten macros, no more.
 * **The control API** — what a *client* calls. In-process C++, in-process Python, or
   out-of-process over a Unix socket.
 
@@ -138,7 +138,7 @@ two very different stability stories:
 > Entries marked **RENAME** and **NEW** are proposals awaiting sign-off — nothing has
 > been renamed in code yet.
 
-### 1. Registration SDK — the nine `REGISTER_*` macros
+### 1. Registration SDK — the ten `REGISTER_*` macros
 
 These are the complete set. A developer TU includes the listed public header, writes
 bodies/descriptors, and emits one macro line. `tapid::InitRegistries()` uploads
@@ -148,7 +148,8 @@ everything to the device tables at startup. No core file is edited, ever.
 |---|---|---|---|---|
 | `REGISTER_WORKER_OP` | `tapid/worker_op.cuh` | `WorkerOp` | a `__device__ bool Body(TileCtx&)` + `KernelDescriptor` | `FuncType`, `< MAX_WORKER_OP` (256) |
 | `REGISTER_SOP` | `tapid/sop.cuh` | `Sop` | a `SOP` stage-plan descriptor (pure data) | `BlockClass`, `< MAX_BLOCK_CLASS` (64) |
-| `REGISTER_TILE_STRATEGY` | `tapid/sop.cuh` | `TileStrategy` | a `PlanTilesFn` + `DecodeTileFn` pair for a non-`Standard2D` tiling | `DirectiveType` |
+| `REGISTER_TILE_STRATEGY` | `tapid/sop.cuh` | `TileStrategy` | a `PlanTilesFn` + `DecodeTileFn` pair for a non-`Uniform` tiling | `StageShape` |
+| `REGISTER_SOP_TILING` | `tapid/sop.cuh` | `SopTiling` | one `StageTilingFn` per SOP stage: realized `{shape, dep, rows, cols, inner_k, n_workers}` → job rectangle `{tile_rows, tile_cols}`. A SOP without one gets the SDK default (Uniform 128×128, RowReduce 128 rows × full width, Sequence all rows × 128) | `BlockClass` (the SOP's node kind) |
 | `REGISTER_LAYER_SHAPE` | `tapid/layer_shape.cuh` | `LayerShape` | host-only composition logic: hyperparameters → one layer's `steps[]` + boundary demand | `LayerShapeId`, `< MAX_LAYER_SHAPE` (32) |
 | `REGISTER_COORD_TRIGGER` | `tapid/coordination.cuh` | `CoordTrigger` | the condition that raises a coordination type | `ConditionType` |
 | `REGISTER_REQUEST_OP` | `tapid/coordination.cuh` | `RequestOp` | requester-side leaves: `build` / `retract` / `finalize` | `CoordType`, `< MAX_COORD_TYPE` |
@@ -158,7 +159,11 @@ everything to the device tables at startup. No core file is edited, ever.
 
 **Registration-time validation is part of the contract.** `InitRegistries()` rejects a
 duplicate id, an out-of-range id, a wrong payload size, an SOP failing the descriptor
-envelope, and a `Persistent` `CoordProtocol` that registers no `GrantOP.retract_drain`.
+envelope, a `Persistent` `CoordProtocol` that registers no `GrantOP.retract_drain`, and
+a `REGISTER_SOP_TILING` whose strategy count differs from its SOP's `n_stages` or whose
+node kind has no SOP. Loading a program additionally sweeps every stage strategy over
+rows `0..kMaxTokens` and refuses the program if any answer breaks a mode invariant, the
+80-list cap, the stage job cap, or the WorkerOP's `max_job_rows/cols/elems`.
 Failures name the registration and abort startup rather than surfacing at run time.
 
 ### 2. Supporting SDK surface (not macros, but part of the boundary)
@@ -169,11 +174,12 @@ and is rejected by `tests/sdk_boundary_lint.sh`.
 | Surface | Header | For |
 |---|---|---|
 | `TileCtx` + `.in(i)` / `.weight(i)` / `.out()` / `.tl` | `tapid/worker_op.cuh` | the operands a body reads; nothing is resolved by hand |
-| `KernelDescriptor`, `KernelDimRule`, `WeightLayoutRule`, `KernelExtent` | `tapid/worker_op.cuh` | declaring arity, dependency and dim rule |
+| `KernelDescriptor`, `KernelDimRule`, `WeightLayoutRule`, `KernelExtent` | `tapid/worker_op.cuh` | declaring arity, dependency and dim rule, and the largest job rectangle the body computes in one on-chip pass (`max_job_rows` / `max_job_cols` / `max_job_elems`, 0 = unbounded) |
 | `ApplyDimRule`, `StageExtentFits`, `BuildTileCtx` | `tapid/worker_op.cuh` | the extent contract (host-testable) |
 | `emit_row` | `tapid/worker_op.cuh` | in-body row emission (`WriteLocal` / `WriteRemote`) |
 | `SOP`, `StageDependency`, `FetchRule`, `FanoutRule`, `WeightSource`, `OutputPcPolicy` | `tapid/sop.cuh` | the stage plan |
 | `StageTilePlan`, `DecodedTile`, `TileStrategyInput` | `tapid/sop.cuh` | tile-strategy inputs/outputs |
+| `TileQuery`, `TileChoice`, `StageTilingFn`, `DefaultStageTiling` | `tapid/tiling.cuh` (via `tapid/sop.cuh`) | SOP tiling strategy inputs/outputs and the SDK default |
 | `PlanRect2D`, `DecodeRect2D`, `ResolveRectDependencies`, `DependencyKeysInPlan` | `tapid/sop.cuh` | rectangular tiling, the common case |
 | `BeginRectTopologyValidation` / `AddRectTopologyTile` / `FinishRectTopologyValidation` | `tapid/sop.cuh` | proving a custom strategy covers its extent exactly once |
 | `CoordUserView<T>`, `HostSignalView<T>` | `tapid/coordination.cuh` | typed views over the raw ABI user words |

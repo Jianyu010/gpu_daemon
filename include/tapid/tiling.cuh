@@ -1,0 +1,73 @@
+#ifndef TAPID_TILING_CUH
+#define TAPID_TILING_CUH
+
+#include <cstdint>
+
+#include "buffer_types.cuh"
+
+namespace tapid {
+
+// SOP-authored tiling policy input.  The core supplies only realized facts;
+// op authors decide which on-chip rectangle one worker should execute.
+struct TileQuery {
+    StageShape shape;
+    StageDependency dep;
+    uint32_t rows;
+    uint32_t cols;
+    uint32_t inner_k;
+    uint32_t n_workers;
+};
+
+struct TileChoice {
+    uint32_t tile_rows;
+    uint32_t tile_cols;
+};
+
+using StageTilingFn = bool (*)(const TileQuery&, TileChoice*);
+
+// One strategy per SOP stage, keyed by node kind through the registry.  The
+// fixed array keeps the descriptor host/device-copyable like the other SDK
+// registries; n_stages is validated against the registered SOP.
+struct SopTiling {
+    uint16_t n_stages;
+    uint16_t _pad;
+    StageTilingFn stage[MAX_PIPELINE_STAGES];
+};
+
+// Compatibility strategy for SOPs that do not register a policy.  It lives in
+// the public SOP SDK rather than the graph core: 128x128 for ordinary stages,
+// full width for row reductions, and all rows for sequences.
+__host__ __device__ inline bool DefaultStageTiling(
+    const TileQuery& query, TileChoice* out)
+{
+    if (out == nullptr || query.cols == 0u ||
+        (uint8_t)query.shape > (uint8_t)StageShape::Sequence) {
+        return false;
+    }
+    switch (query.shape) {
+        case StageShape::Uniform:
+            *out = TileChoice{128u, 128u};
+            return true;
+        case StageShape::RowReduce:
+            *out = TileChoice{128u, query.cols};
+            return true;
+        case StageShape::Sequence:
+            *out = TileChoice{query.rows, 128u};
+            return true;
+        default:
+            return false;
+    }
+}
+
+__host__ __device__ inline SopTiling DefaultSopTiling(uint16_t n_stages)
+{
+    SopTiling out{};
+    out.n_stages = n_stages;
+    for (uint32_t i = 0u; i < n_stages && i < MAX_PIPELINE_STAGES; ++i)
+        out.stage[i] = DefaultStageTiling;
+    return out;
+}
+
+}  // namespace tapid
+
+#endif  // TAPID_TILING_CUH

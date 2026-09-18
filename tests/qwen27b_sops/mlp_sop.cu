@@ -2,6 +2,7 @@
 //   RmsNorm(x) -> GateUpSwiGLU(Wg, Wu) -> DownAccum(Wd, residual=x)
 
 #include "mlp_sop.cuh"
+#include "qwen_tiling.cuh"
 #include "tapid/weights.cuh"
 
 namespace {
@@ -46,6 +47,11 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     s.handler = JobHandlerMode::WORKER;
     s.out_pc = OutputPcPolicy::DefaultNext;
     s.has_combine = 0u;
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        s.stage[i] = StageDirective{FuncType::MatrixSum, StageShape::Uniform,
+                                    StageDependency::TileLocal, 0u,
+                                    KernelParams{}};
+    }
     for (uint32_t i = 0u; i < 3u; i++) s.stage[i].dtype_code = (uint8_t)dtype;
 
     // The upstream qwen27b RMSNorm descriptor is Identity. Encode M and the
@@ -53,14 +59,14 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     // owns epsilon=1e-6. The named weights view carries the role in the final
     // union word without corrupting tile_k.
     s.stage[0].func = qwen27b::op::RmsNorm;
-    s.stage[0].directive = qwen27b_sopdev::kMlpFullRowDirective;
+    s.stage[0].shape = StageShape::RowReduce;
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params = KernelParams{GemmParams{
         rows, d_model, d_model,
         tapid::PackDenseWeightRoles(WeightRole::MlpNormScale)}};
 
     s.stage[1].func = FuncType::GateUpSwiGLU;
-    s.stage[1].directive = DirectiveType::Standard2D;
+    s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep = StageDependency::RowStripe;
     s.stage[1].params = KernelParams{GemmParams{
         rows, d_ffn, d_model,
@@ -69,7 +75,7 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     // DownAccum declares two inputs: the previous scratch in(0) and the
     // original SOP source in(1), which supplies the residual.
     s.stage[2].func = qwen27b::op::DownAccum;
-    s.stage[2].directive = DirectiveType::Standard2D;
+    s.stage[2].shape = StageShape::Uniform;
     s.stage[2].dep = StageDependency::RowStripe;
     s.stage[2].params = KernelParams{GemmParams{
         rows, d_model, d_ffn,
@@ -111,3 +117,21 @@ REGISTER_SOP(qwen27b_mlp_gdn_e2e_bf16,
 REGISTER_SOP(qwen27b_mlp_gate_test,
              qwen27b_sopdev::kMlpGateTestNodeKind,
              QWEN27B_MLP_GATE_TEST_SOP);
+REGISTER_SOP_TILING(qwen27b_mlp_tiling, qwen27b_sopdev::kMlpNodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_bf16_tiling, qwen27b_sopdev::kMlpBf16NodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_gdn_e2e_tiling,
+                    qwen27b_sopdev::kMlpGdnE2eNodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_gdn_e2e_bf16_tiling,
+                    qwen27b_sopdev::kMlpGdnE2eBf16NodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_gate_test_tiling,
+                    qwen27b_sopdev::kMlpGateTestNodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);

@@ -24,8 +24,8 @@ inline constexpr uint32_t kScanned = 2u * kValue;
 inline constexpr uint32_t kPaddedWeightElements = 131072u;
 
 inline constexpr BlockClass kNodeKind = (BlockClass)41;
-inline constexpr DirectiveType kFullRowDirective = (DirectiveType)202;
-inline constexpr DirectiveType kSequenceScanDirective = (DirectiveType)203;
+inline constexpr StageShape kFullRowDirective = (StageShape)202;
+inline constexpr StageShape kSequenceScanDirective = (StageShape)203;
 
 inline constexpr uint32_t kEncodedDimsFlag = KERNEL_PARAM_METADATA_FLAG;
 

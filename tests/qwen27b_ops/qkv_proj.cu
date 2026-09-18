@@ -18,6 +18,7 @@
 
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
+#include "tapid/thin_gemm.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "models/fa_prefill_e2e.cuh"
 
@@ -25,7 +26,7 @@ namespace {
 
 static constexpr uint32_t BK = 16u;
 
-__device__ void GemmTile(
+__device__ void GemmMicroTile(
     tapid::RuntimeInput X, tapid::RuntimeInput W, tapid::RuntimeOutput Y,
     uint32_t row_beg, uint32_t row_end,
     uint32_t out_col_beg, uint32_t out_col_end, uint32_t wt_col_off,
@@ -61,10 +62,10 @@ __device__ void GemmTile(
         for (uint32_t k = 0; k < BK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                float a = sA[k * ROW_DIM_PER_BLOCK + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c];
             }
         }
         __syncthreads();
@@ -72,14 +73,50 @@ __device__ void GemmTile(
 
     #pragma unroll
     for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-        uint32_t gr = row_beg + t.y * ROW_DIM_PER_THREAD + r;
+        uint32_t gr = row_beg + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r;
         if (gr >= row_end) continue;
         #pragma unroll
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-            uint32_t gc = out_col_beg + t.x * COL_DIM_PER_THREAD + c;
+            uint32_t gc = out_col_beg + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
             if (gc >= out_col_end) continue;
             Y[(uint64_t)gr * out_stride + gc] = acc[r][c];
         }
+    }
+}
+
+__device__ void GemmTile(
+    tapid::RuntimeInput X, tapid::RuntimeInput W, tapid::RuntimeOutput Y,
+    uint32_t row_beg, uint32_t row_end,
+    uint32_t out_col_beg, uint32_t out_col_end, uint32_t wt_col_off,
+    uint32_t K, uint32_t in_stride, uint32_t weight_stride, uint32_t out_stride,
+    const ThreadLayout& t)
+{
+    // Thin rows (tapid/thin_gemm.cuh): each thread owns one section column and
+    // one row chunk (ThinGemmSlotFor); X and W are streamed directly.
+    // Bit-identical to the staged micro-tile path below.
+    const uint32_t tile_h = row_end - row_beg;
+    const uint32_t tile_w = out_col_end - out_col_beg;
+    if (X.dtype() == DType::F32 && tapid::ThinGemmEligible(tile_h, tile_w)) {
+        const tapid::ThinGemmSlot s = tapid::ThinGemmSlotFor(
+            t.linear_id, row_beg, row_end, out_col_beg, out_col_end);
+        if (!s.active) return;
+        tapid::ThinGemmColumnTagged(
+            X.raw_as<float>(), in_stride, s.row_beg, s.rows,
+            W.dtype() == DType::BF16 ? (const void*)W.raw_as<__nv_bfloat16>()
+                                     : (const void*)W.raw_as<float>(),
+            W.dtype(),
+            weight_stride, wt_col_off + (s.col - out_col_beg), K,
+            [&](uint32_t r, float a) {
+                Y[(uint64_t)(s.row_beg + r) * out_stride + s.col] = a;
+            });
+        return;
+    }
+
+    for (uint32_t cb = out_col_beg; cb < out_col_end; cb += COL_DIM_PER_BLOCK) {
+        const uint32_t ce = min(cb + (uint32_t)COL_DIM_PER_BLOCK, out_col_end);
+        GemmMicroTile(X, W, Y, row_beg, row_end, cb, ce,
+                      wt_col_off + cb - out_col_beg, K, in_stride,
+                      weight_stride, out_stride, t);
     }
 }
 

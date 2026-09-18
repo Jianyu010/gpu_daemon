@@ -26,6 +26,8 @@
 #include "auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
 #include "data_substrate.cuh"
 #include "tapid/registry.cuh"
+#include "tapid/stage_tiling.cuh"
+#include "tapid/tiling.cuh"
 
 namespace tapid {
 
@@ -264,7 +266,39 @@ struct KernelDescriptor {
     KernelDimRule dim_rule;
     WeightLayoutRule weight_layout;
     WeightExtentRule weight_extent;
+    StageShape shape;
+    uint32_t smem_bytes;
+    uint32_t max_job_rows;
+    uint32_t max_job_cols;
+    uint32_t max_job_elems;
 };
+
+__host__ __device__ constexpr bool WorkerDescriptorFitsModel(
+    const KernelDescriptor& desc)
+{
+    return desc.n_inputs <= MAX_JOB_INPUTS &&
+           desc.n_weights <= MAX_JOB_WEIGHTS &&
+           (uint8_t)desc.shape <= (uint8_t)StageShape::Sequence &&
+           desc.smem_bytes <= model_config::kWorkerSmemBytes;
+}
+
+__host__ __device__ inline bool TileChoiceFitsWorker(
+    const KernelDescriptor& desc, TileChoice choice,
+    uint32_t rows, uint32_t cols)
+{
+    if (rows == 0u) return true;
+    if (choice.tile_rows == 0u || choice.tile_cols == 0u ||
+        rows == 0u || cols == 0u) return false;
+    if (desc.max_job_rows != 0u && choice.tile_rows > desc.max_job_rows)
+        return false;
+    if (desc.max_job_cols != 0u && choice.tile_cols > desc.max_job_cols)
+        return false;
+    const uint64_t elems =
+        (uint64_t)choice.tile_rows * (uint64_t)choice.tile_cols;
+    if (desc.max_job_elems != 0u && elems > desc.max_job_elems)
+        return false;
+    return true;
+}
 
 __host__ __device__ inline bool UsesStandardGemmWeightExtent(
     const KernelDescriptor& desc)
@@ -386,6 +420,21 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
     return ctx;
+}
+
+// Dynamic group graphs derive a rectangle at acquisition time. This wrapper
+// keeps the WorkerOP ABI unchanged while making the rectangle authoritative:
+// no body sees a core tile width or a legacy strategy identifier.
+__device__ inline tapid::TileCtx BuildTileCtxForRect(
+    const tapid::StageJobRect& rect, const Job& prototype,
+    const ThreadLayout& t, const tapid::KernelDescriptor* desc = nullptr)
+{
+    Job stamped = prototype;
+    stamped.output_row_beg = rect.row_beg;
+    stamped.output_row_end = rect.row_end;
+    stamped.output_col_beg = rect.col_beg;
+    stamped.output_col_end = rect.col_end;
+    return BuildTileCtx(stamped, t, desc);
 }
 
 // REGISTER_WORKER_OP(tag, op_id, body, desc)

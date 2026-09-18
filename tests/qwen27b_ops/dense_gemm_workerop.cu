@@ -36,7 +36,7 @@ constexpr uint32_t kBK = 16u;
 // K-blocking. Partial tiles (M not a multiple of ROW_DIM_PER_BLOCK, which the
 // tiny tier exercises with M=37) are handled by the row/col guards on load and
 // store — out-of-range rows/cols read 0 and are never written.
-__device__ bool DenseGemmBody(tapid::TileCtx& ctx)
+__device__ bool DenseGemmMicroBody(tapid::TileCtx& ctx)
 {
     if (ctx.in_[0] == nullptr || ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
         !tapid::RuntimeTileStorageSupported(ctx, 1u) ||
@@ -98,10 +98,10 @@ __device__ bool DenseGemmBody(tapid::TileCtx& ctx)
         for (uint32_t k = 0; k < kBK; k++) {
             #pragma unroll
             for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                const float a = sA[k * ROW_DIM_PER_BLOCK + t.y * ROW_DIM_PER_THREAD + r];
+                const float a = sA[k * ROW_DIM_PER_BLOCK + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r];
                 #pragma unroll
                 for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + t.x * COL_DIM_PER_THREAD + c];
+                    acc[r][c] += a * sB[k * COL_DIM_PER_BLOCK + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c];
                 }
             }
         }
@@ -112,16 +112,29 @@ __device__ bool DenseGemmBody(tapid::TileCtx& ctx)
     // Write output tile (pure assign — B3 has no residual carrier).
     #pragma unroll
     for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-        const uint32_t global_row = tile_row + t.y * ROW_DIM_PER_THREAD + r;
+        const uint32_t global_row = tile_row + (t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r;
         if (global_row >= ctx.row_end) continue;
         #pragma unroll
         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-            const uint32_t global_col = tile_col + t.x * COL_DIM_PER_THREAD + c;
+            const uint32_t global_col = tile_col + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
             if (global_col >= ctx.col_end) continue;
             Y[(uint64_t)global_row * ctx.out_stride + global_col] = acc[r][c];
         }
     }
     return true;
+}
+
+__device__ bool DenseGemmBody(tapid::TileCtx& ctx)
+{
+    bool ok = true;
+    for (uint32_t cb = ctx.col_beg; cb < ctx.col_end;
+         cb += (uint32_t)COL_DIM_PER_BLOCK) {
+        tapid::TileCtx tile = ctx;
+        tile.col_beg = cb;
+        tile.col_end = min(cb + (uint32_t)COL_DIM_PER_BLOCK, ctx.col_end);
+        ok = DenseGemmMicroBody(tile) && ok;
+    }
+    return ok;
 }
 
 }  // namespace

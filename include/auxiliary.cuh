@@ -7,7 +7,6 @@
 
 struct ThreadLayout {
     uint32_t linear_id;
-    uint32_t x, y;
     uint32_t stride;
 };
 

@@ -9,6 +9,7 @@
 #include "tapid/weights.cuh"
 #include "models/gdn_prefill_e2e.cuh"
 #include "models/qwen27b_contract.cuh"
+#include "qwen_tiling.cuh"
 
 namespace {
 
@@ -26,7 +27,7 @@ SOP MakeFinalNormSop()
 
     s.stage[0].dtype_code = (uint8_t)DType::F32;
     s.stage[0].func = qwen27b::op::RmsNorm;
-    s.stage[0].directive = qwen27b::gdn_e2e::kFullRowDirective;
+    s.stage[0].shape = StageShape::RowReduce;
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params.gemm.tile_m = 0u;  // dynamic request rows
     s.stage[0].params.gemm.tile_n = qwen27b::kHidden;
@@ -43,3 +44,6 @@ const SOP QWEN27B_FINAL_NORM_SOP = MakeFinalNormSop();
 REGISTER_SOP(qwen27b_final_norm,
              qwen27b::node::FinalNorm,
              QWEN27B_FINAL_NORM_SOP);
+REGISTER_SOP_TILING(qwen27b_final_norm_tiling,
+                    qwen27b::node::FinalNorm,
+                    qwen27b_sopdev::D1Tiling);

@@ -12,8 +12,8 @@ search() {
 # S5b: workers acquire from the graph frontier.  Queue declarations and the
 # promoter remain until S5c, but PersistentCore must no longer read either
 # per-worker queue.
-search 'AcquireJob' src/workers.cu
-search 'DeriveJob' src/workers.cu
+search 'AcquireDynamicJob' src/workers.cu
+search 's_dynamic_job\.rect' src/workers.cu
 if search 'd_config\.(pq|jq)\[worker_id\]' src/workers.cu; then
     echo "PersistentCore must acquire from ScoreBoard frontiers, not worker queues" >&2
     exit 1
@@ -21,7 +21,11 @@ fi
 # S5c: the per-ScoreBoard WaitList is gone; dependencies are resolved by
 # RetireJob against the graph, not by scanning a list of waiting jobs.
 search 'StageDependency::RowStripe' src/scheduler_daemons.cu
-search 'StageDependency::CrossStripe' src/scheduler_daemons.cu
+if search 'StageDependency::CrossStripe' include src tests python \
+        --glob '!phase3c_source_contracts.sh'; then
+    echo "CrossStripe dependency must be removed" >&2
+    exit 1
+fi
 search 'pipeline_snapshot\.n_stages' src/scheduler_daemons.cu
 search 'TAPID_PHASE3_MULTISTAGE' tests/phase3_e2e_runner.cu
 search 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu

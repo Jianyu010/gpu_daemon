@@ -24,10 +24,12 @@ absent 'STEP3_WORKEROP_STUB' src/scheduler_daemons.cu || {
 search 'SopFor\(frontier\.step\.node_kind\)' src/scheduler_daemons.cu
 search 'D_SOP_NOT_AVAILABLE' src/scheduler_daemons.cu include/auxiliary.cuh
 search 'D_SOP_UNSUPPORTED' src/scheduler_daemons.cu include/auxiliary.cuh
-search 'TileStrategyFor' src/scheduler_daemons.cu include/sop_registry.cuh
-search 'REGISTER_TILE_STRATEGY' include/tapid/sop.cuh src/registries.cu
-search '(lookup\.strategy|stage_tile_strategy.*)\.plan' src/scheduler_daemons.cu
-search 'stage_tile_strategy.*\.decode' src/scheduler_daemons.cu
+search 'ResolveStageShape' src/scheduler_daemons.cu
+search 'DecodeStageJob' src/scheduler_daemons.cu
+absent 'TileStrategyFor' src/scheduler_daemons.cu || {
+    echo "JobIssuer must derive jobs arithmetically, not through a tile-strategy registry" >&2; exit 1; }
+absent 'stage_tile_strategy|stage_tile_plan|RectTopologyValidator' src/scheduler_daemons.cu || {
+    echo "JobIssuer still carries legacy tile-strategy planning state" >&2; exit 1; }
 absent 'ROW_DIM_PER_BLOCK.*stage_tile' src/scheduler_daemons.cu || {
     echo "JobIssuer still derives tile grids from worker constants" >&2; exit 1; }
 # Interior buffers come from the bound ReservedSet, and since the colouring

@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from tapid import protocol as P  # noqa: E402
 from tapid.types import (  # noqa: E402
     ConfigField,
-    DirectiveType,
+    StageShape,
     FuncType,
     StageDependency,
     StageDirective,
@@ -33,11 +33,12 @@ def test_set_pipeline_size():
 
 
 def test_stage_roundtrip():
-    s = StageDirective(FuncType.Gemm, DirectiveType.SplitK,
+    s = StageDirective(FuncType.Gemm, StageShape.RowReduce,
                        StageDependency.RowStripe, (128, 64, 32, 1))
+    assert s.shape == StageShape.RowReduce
     back = P.unpack_stage(P.pack_stage(s))
     assert back.func == s.func
-    assert back.directive == s.directive
+    assert back.shape == s.shape
     assert back.dep == s.dep
     assert back.params == s.params
 
@@ -51,10 +52,11 @@ def test_enum_values():
     assert FuncType.ReLU == 4
     assert FuncType.GELU == 5
     assert FuncType.SiLU == 6
-    assert DirectiveType.Standard2D == 0
-    assert DirectiveType.SplitK == 1
+    assert StageShape.Uniform == 0
+    assert StageShape.RowReduce == 1
+    assert StageShape.Sequence == 2
     assert StageDependency.TileLocal == 0
-    assert StageDependency.FullBarrier == 3
+    assert StageDependency.FullBarrier == 2
     assert ConfigField.HotspotSbThreshold == 0
     assert ConfigField.OmniRetryLimit == 4
 

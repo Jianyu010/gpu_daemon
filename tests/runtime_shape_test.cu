@@ -6,6 +6,7 @@
 #include "models/fa_prefill_e2e.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "tapid/sop.cuh"
+#include "tapid/stage_tiling.cuh"
 #include "tapid/worker_op.cuh"
 
 namespace {
@@ -23,6 +24,128 @@ void Check(const char* name, bool ok)
 int main()
 {
     float sentinel = 1.0f;
+
+    struct GeometryCase {
+        uint32_t rows;
+        uint32_t tile_rows;
+        uint32_t row_tiles;
+    };
+    constexpr GeometryCase geometry_cases[] = {
+        {0u, 0u, 0u},       {1u, 128u, 1u},      {4u, 128u, 1u},
+        {128u, 128u, 1u},   {129u, 128u, 2u},    {1024u, 128u, 8u},
+        {4096u, 128u, 32u}, {10240u, 128u, 80u},
+    };
+    for (const GeometryCase& expected : geometry_cases) {
+        const tapid::TileChoice choice{128u, 128u};
+        const tapid::RuntimeStageShape actual = tapid::ResolveStageShape(
+            StageShape::Uniform, StageDependency::RowStripe,
+            expected.rows, 17408u, choice);
+        Check("core derives geometry from the supplied TileChoice",
+              actual.valid && actual.tile_rows == expected.tile_rows &&
+                  actual.row_tiles == expected.row_tiles &&
+                  actual.lists_used == expected.row_tiles);
+    }
+
+    tapid::TileChoice default_uniform{};
+    tapid::TileChoice default_reduce{};
+    tapid::TileChoice default_sequence{};
+    Check("SDK default strategy preserves 128x128 Uniform geometry",
+          tapid::DefaultStageTiling(
+              tapid::TileQuery{StageShape::Uniform, StageDependency::RowStripe,
+                               81u, 17408u, 5120u, 80u},
+              &default_uniform) &&
+              default_uniform.tile_rows == 128u &&
+              default_uniform.tile_cols == 128u);
+    Check("SDK default strategy makes RowReduce full width",
+          tapid::DefaultStageTiling(
+              tapid::TileQuery{StageShape::RowReduce, StageDependency::RowStripe,
+                               81u, 17408u, 17408u, 80u},
+              &default_reduce) &&
+              default_reduce.tile_rows == 128u &&
+              default_reduce.tile_cols == 17408u);
+    Check("SDK default strategy makes Sequence span all rows",
+          tapid::DefaultStageTiling(
+              tapid::TileQuery{StageShape::Sequence, StageDependency::RowStripe,
+                               81u, 6144u, 6144u, 80u},
+              &default_sequence) &&
+              default_sequence.tile_rows == 81u &&
+              default_sequence.tile_cols == 128u);
+
+    const tapid::RuntimeStageShape uniform = tapid::ResolveStageShape(
+        StageShape::Uniform, StageDependency::RowStripe, 81u, 17408u,
+        tapid::TileChoice{16u, 256u});
+    Check("Uniform uses the strategy's rectangular job",
+          uniform.valid && uniform.tile_rows == 16u &&
+              uniform.row_tiles == 6u && uniform.tile_cols == 256u &&
+              uniform.jobs_per_row_tile == 68u &&
+              uniform.total_jobs == 6u * 68u);
+
+    const tapid::RuntimeStageShape reduced = tapid::ResolveStageShape(
+        StageShape::RowReduce, StageDependency::RowStripe, 81u, 17408u,
+        tapid::TileChoice{16u, 17408u});
+    Check("RowReduce owns one full-width job per chosen row tile",
+          reduced.valid && reduced.tile_cols == 17408u &&
+              reduced.jobs_per_row_tile == 1u &&
+              reduced.total_jobs == 6u && reduced.lists_used == 6u);
+
+    const tapid::RuntimeStageShape sequence = tapid::ResolveStageShape(
+        StageShape::Sequence, StageDependency::RowStripe, 81u, 17408u,
+        tapid::TileChoice{81u, 128u});
+    Check("Sequence owns one row-spanning list",
+          sequence.valid && sequence.tile_rows == 81u &&
+              sequence.row_tiles == 1u && sequence.lists_used == 1u &&
+              sequence.jobs_per_row_tile == 136u &&
+              sequence.total_jobs == 136u);
+
+    const tapid::RuntimeStageShape barrier = tapid::ResolveStageShape(
+        StageShape::Uniform, StageDependency::FullBarrier, 81u, 513u,
+        tapid::TileChoice{16u, 256u});
+    tapid::StageJobRect barrier_last{};
+    Check("FullBarrier collapses chosen row tiles into one list",
+          barrier.valid && barrier.row_tiles == 6u &&
+              barrier.lists_used == 1u &&
+              tapid::JobsInStageList(barrier, 0u) == 18u &&
+              tapid::DecodeStageJob(barrier, 0u, 17u, &barrier_last) &&
+              barrier_last.row_beg == 80u && barrier_last.row_end == 81u &&
+              barrier_last.col_beg == 512u && barrier_last.col_end == 513u);
+
+    tapid::StageJobRect ragged{};
+    Check("row-local decode returns exact ragged rectangle",
+          tapid::DecodeStageJob(uniform, 5u, 67u, &ragged) &&
+              ragged.row_beg == 80u && ragged.row_end == 81u &&
+              ragged.col_beg == 17152u && ragged.col_end == 17408u);
+    Check("decode rejects out-of-range list and job indices",
+          !tapid::DecodeStageJob(uniform, 6u, 0u, &ragged) &&
+              !tapid::DecodeStageJob(uniform, 0u, 68u, &ragged));
+
+    Check("shape arithmetic rejects configured capacity overflow",
+          !tapid::ResolveStageShape(
+               StageShape::Uniform, StageDependency::RowStripe,
+               tapid::model_config::kMaxTokens + 1u, 1u,
+               tapid::TileChoice{128u, 128u}).valid &&
+              !tapid::ResolveStageShape(
+               StageShape::Uniform, StageDependency::RowStripe,
+               1u, (uint32_t)TOKEN_COL_CAP + 1u,
+               tapid::TileChoice{128u, 128u}).valid);
+    Check("shape arithmetic rejects zero tile extents",
+          !tapid::ResolveStageShape(
+               StageShape::Uniform, StageDependency::RowStripe,
+               1u, 128u, tapid::TileChoice{0u, 128u}).valid &&
+              !tapid::ResolveStageShape(
+               StageShape::Uniform, StageDependency::RowStripe,
+               1u, 128u, tapid::TileChoice{1u, 0u}).valid);
+    Check("RowReduce rejects a partial-width choice",
+          !tapid::ResolveStageShape(
+               StageShape::RowReduce, StageDependency::RowStripe,
+               8u, 5120u, tapid::TileChoice{8u, 256u}).valid);
+    Check("Sequence rejects a partial-row choice",
+          !tapid::ResolveStageShape(
+               StageShape::Sequence, StageDependency::RowStripe,
+               81u, 5120u, tapid::TileChoice{80u, 128u}).valid);
+    Check("row-tiled strategy rejects more than the list cap",
+          !tapid::ResolveStageShape(
+               StageShape::Uniform, StageDependency::RowStripe,
+               81u, 5120u, tapid::TileChoice{1u, 256u}).valid);
 
     Check("null data rejected",
           ValidateTensorShape(nullptr, 1u, 1u, 1u) ==
@@ -59,6 +182,19 @@ int main()
     tapid::KernelDescriptor gemm_desc{};
     gemm_desc.dim_rule = tapid::KernelDimRule::GemmLike;
     gemm_desc.weight_layout = tapid::WeightLayoutRule::ExpertMatrix;
+    gemm_desc.max_job_rows = 128u;
+    gemm_desc.max_job_cols = 256u;
+    gemm_desc.max_job_elems = 16384u;
+    Check("WorkerOP bounds accept a legal GEMM rectangle",
+          tapid::TileChoiceFitsWorker(
+              gemm_desc, tapid::TileChoice{64u, 256u}, 64u, 5120u));
+    Check("WorkerOP bounds reject rows, columns, and area independently",
+          !tapid::TileChoiceFitsWorker(
+              gemm_desc, tapid::TileChoice{129u, 128u}, 129u, 5120u) &&
+              !tapid::TileChoiceFitsWorker(
+              gemm_desc, tapid::TileChoice{64u, 257u}, 64u, 5120u) &&
+              !tapid::TileChoiceFitsWorker(
+              gemm_desc, tapid::TileChoice{128u, 256u}, 128u, 5120u));
     Check("runtime stage extent fits allocation caps",
           tapid::StageExtentFits(
               gemm_desc, tapid::KernelExtent{129u, 257u, 80u},

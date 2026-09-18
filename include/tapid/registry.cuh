@@ -27,6 +27,7 @@ namespace tapid {
 
 struct KernelDescriptor;
 struct TileStrategy;
+struct SopTiling;
 
 enum class Plane : uint8_t {
     Sop = 0,
@@ -37,6 +38,7 @@ enum class Plane : uint8_t {
     CoordProtocol = 5,
     HostSignal = 6,
     TileStrategy = 7,
+    SopTiling = 8,
 };
 
 // One registered leaf. `payload` points at the author's static descriptor
@@ -74,12 +76,18 @@ const SOP* HostSopFor(uint16_t node_kind);
 
 // Host mirror used by the load-time graph builder. A duplicate or out-of-range
 // registration is unavailable here and is reported precisely by InitRegistries.
-const TileStrategy* HostTileStrategyFor(DirectiveType directive);
+const TileStrategy* HostTileStrategyFor(StageShape directive);
 
 // Host mirror of registered WorkerOP arity/dimension descriptors. Graph
 // construction uses n_inputs to retain residual sources through their final
 // consumer without resolving any device function pointer.
 const KernelDescriptor* HostWorkerDescriptorFor(FuncType func);
+
+// Per-SOP production tiling policy.  Explicit duplicates are kept distinct
+// from an absent registration so the graph builder cannot silently replace a
+// malformed program with the SDK default.
+const SopTiling* HostSopTilingFor(uint16_t node_kind);
+bool HostSopTilingDuplicate(uint16_t node_kind);
 
 struct Registrar {
     Registrar(Plane plane, uint16_t id, const void* payload, size_t payload_bytes,

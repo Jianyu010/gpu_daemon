@@ -17,6 +17,7 @@
 #include "buffer_types.cuh"
 #include "device_config.cuh"
 #include "kernels/expert_ffn.cuh"
+#include "models/qwen27b_contract.cuh"
 #include "sop_registry.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
@@ -28,6 +29,25 @@
 // dtype-refusal path below is live, so the symbol has to exist. Zero-init is right:
 // no work pool and no peer arenas here, and the refusal only reads the id to print it.
 __constant__ DeviceConfig d_config;
+
+static_assert((uint8_t)StageShape::Uniform == 0u);
+static_assert((uint8_t)StageShape::RowReduce == 1u);
+static_assert((uint8_t)StageShape::Sequence == 2u);
+static_assert(qwen27b::desc::RmsNorm.shape == StageShape::RowReduce);
+static_assert(qwen27b::desc::RmsNorm.smem_bytes == 0u);
+static_assert(qwen27b::desc::DenseGemm.shape == StageShape::Uniform);
+static_assert(qwen27b::desc::DenseGemm.smem_bytes <=
+              tapid::model_config::kWorkerSmemBytes);
+static_assert(qwen27b::desc::GdnScan.shape == StageShape::Sequence);
+static_assert(qwen27b::desc::GdnScan.smem_bytes <=
+              tapid::model_config::kWorkerSmemBytes);
+static_assert(tapid::WorkerDescriptorFitsModel(qwen27b::desc::DenseGemm));
+
+constexpr tapid::KernelDescriptor kOversizedSmemDescriptor{
+    1u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, tapid::model_config::kWorkerSmemBytes + 1u};
+static_assert(!tapid::WorkerDescriptorFitsModel(kOversizedSmemDescriptor));
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -41,10 +61,9 @@ static void report(const char* name, bool ok)
 __device__ static inline ThreadLayout MakeLayout()
 {
     ThreadLayout t;
-    t.x = threadIdx.x;
-    t.y = threadIdx.y;
-    t.linear_id = threadIdx.y * blockDim.x + threadIdx.x;
-    t.stride = blockDim.x * blockDim.y;
+    t.linear_id = (threadIdx.z * blockDim.y + threadIdx.y) * blockDim.x +
+                  threadIdx.x;
+    t.stride = blockDim.x * blockDim.y * blockDim.z;
     return t;
 }
 
@@ -238,7 +257,7 @@ __global__ void DTypeRefusalProbe(DataBlock* dst_blk, float* payload, DestRoute*
     e.out_dtype = DType::BF16;          // the mismatch
     e.wt_dtype[0] = DType::F32;
 
-    if (threadIdx.x == 0u && threadIdx.y == 0u) {
+    if (MakeLayout().linear_id == 0u) {
         BlockRef dst{};                  // pool 0 / id 0; sidecar-mark fallback path
         e.emit_row(dst, 1u, DestRoute{});
         // A refused hop must not mark the row valid -- a consumer that sees valid=1 over
@@ -572,7 +591,8 @@ static bool run_dtype_refusal_probe()
     // 16x16 and the real staging size: the supported-combination bit runs the FFN body,
     // which indexes by tl.x/tl.y and stages through extern __shared__. A 1-D block or a
     // zero-byte dynamic allocation corrupts or hangs rather than failing.
-    DTypeRefusalProbe<<<1, dim3(16, 16), EXPERT_FFN_GATEUP_SMEM_BYTES>>>(
+    DTypeRefusalProbe<<<1, dim3(N_THREADS_PER_WORKER, 1, 1),
+                         EXPERT_FFN_GATEUP_SMEM_BYTES>>>(
         d_blk, d_payload, d_routes, d_valid, d_wg, d_wu, d_h, d_out);
     cudaError_t launch_err = cudaGetLastError();   // launch-config errors surface ONLY here
     cudaError_t err = (launch_err != cudaSuccess) ? launch_err : cudaDeviceSynchronize();

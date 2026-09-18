@@ -159,12 +159,15 @@ DeviceAgent::~DeviceAgent()
     if (h_program_) cudaFreeHost(h_program_);      // Step 2 host readback mirror
     if (d_graph_) cudaFree(d_graph_);              // graph template header
     if (d_node_rt_) cudaFree(d_node_rt_);
+    if (d_dynamic_graphs_) cudaFree(d_dynamic_graphs_);
     if (d_health_) cudaFree(d_health_);
     if (d_health_tracker_) cudaFree(d_health_tracker_);
     for (int slot = 0; slot < 2; slot++) {
         if (d_graph_nodes_[slot]) cudaFree(d_graph_nodes_[slot]);
         if (d_graph_lists_[slot]) cudaFree(d_graph_lists_[slot]);
         if (d_graph_succ_[slot])  cudaFree(d_graph_succ_[slot]);
+        if (d_graph_group_nodes_[slot]) cudaFree(d_graph_group_nodes_[slot]);
+        if (d_graph_groups_[slot]) cudaFree(d_graph_groups_[slot]);
     }
     printf("[Host] data substrate arenas/pools freed\n");
     cudaFree(d_tib_);
@@ -293,7 +296,7 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     //     d_wsb_, d_expMapLocal_, d_stopFlag_
     // );
 
-    dim3 worker_block(WORKER_BLOCK_X, WORKER_BLOCK_Y);
+    dim3 worker_block(N_THREADS_PER_WORKER, 1, 1);
     // Block layout: 0=JobIssuer,
     //               1=CoordRequester, 2=CoordRequestTracker,
     //               3=CoordProvider,  4=CoordGrantTracker,
@@ -846,10 +849,20 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)\n");
 
+    // Dynamic graph instances live out-of-line so buffer_types.cuh can keep
+    // ScoreBoard independent of the StageDirective/tiling headers.
+    CUDA_CHECK(cudaMalloc(&d_dynamic_graphs_,
+                          (size_t)N_TOKEN_BUFFER *
+                              sizeof(tapid::graph::DynamicGraphInstance)));
+    CUDA_CHECK(cudaMemset(d_dynamic_graphs_, 0,
+                          (size_t)N_TOKEN_BUFFER *
+                              sizeof(tapid::graph::DynamicGraphInstance)));
+
     // create scoreboards
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {
         ScoreBoard h_sb{};
         h_sb.epoch_id = -1;
+        h_sb.dynamic_graph = d_dynamic_graphs_ + i;
         CUDA_CHECK(cudaMalloc(&d_sb_container_[i], sizeof(ScoreBoard)));
         CUDA_CHECK(cudaMemcpy(d_sb_container_[i], &h_sb, sizeof(ScoreBoard), cudaMemcpyHostToDevice));
     }
@@ -915,10 +928,10 @@ bool DeviceAgent::DeviceMemAlloc()
     h_pipeline_->version.store(0u, cuda::memory_order_relaxed);
     h_pipeline_->n_stages = 1;
     h_pipeline_->stages[0].func = FuncType::MatrixSum;
-    h_pipeline_->stages[0].directive = DirectiveType::Standard2D;
+    h_pipeline_->stages[0].shape = StageShape::Uniform;
     h_pipeline_->stages[0].dep = StageDependency::TileLocal;
     // Zero logical extents mean "preserve the admitted active rectangle" for
-    // the Identity MatrixSum descriptor. Tiling comes from Standard2D; it is
+    // the Identity MatrixSum descriptor. Tiling comes from Uniform; it is
     // not encoded in these model-shape parameters.
     h_pipeline_->stages[0].params.gemm = {0u, 0u, 0u, 1u};
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_pipeline_, (void*)h_pipeline_, 0));
@@ -1052,6 +1065,7 @@ bool DeviceAgent::DeviceMemAlloc()
         constexpr size_t kNodeCap = tapid::graph::kDeviceGraphNodeCap;
         constexpr size_t kListCap = tapid::graph::kDeviceGraphListCap;
         constexpr size_t kEdgeCap = tapid::graph::kDeviceGraphEdgeCap;
+        constexpr size_t kGroupCap = tapid::graph::kDeviceGraphGroupCap;
         for (int slot = 0; slot < 2; slot++) {
             CUDA_CHECK(cudaMalloc(&d_graph_nodes_[slot],
                                   kNodeCap * sizeof(tapid::graph::GraphNodeTemplate)));
@@ -1063,6 +1077,14 @@ bool DeviceAgent::DeviceMemAlloc()
                                   kListCap * sizeof(tapid::graph::ListTemplate)));
             CUDA_CHECK(cudaMalloc(&d_graph_succ_[slot], kEdgeCap * sizeof(uint16_t)));
             CUDA_CHECK(cudaMemset(d_graph_succ_[slot], 0, kEdgeCap * sizeof(uint16_t)));
+            CUDA_CHECK(cudaMalloc(&d_graph_group_nodes_[slot],
+                                  kNodeCap * sizeof(tapid::graph::GroupNodeTemplate)));
+            CUDA_CHECK(cudaMemset(d_graph_group_nodes_[slot], 0,
+                                  kNodeCap * sizeof(tapid::graph::GroupNodeTemplate)));
+            CUDA_CHECK(cudaMalloc(&d_graph_groups_[slot],
+                                  kGroupCap * sizeof(tapid::graph::ListGroupTemplate)));
+            CUDA_CHECK(cudaMemset(d_graph_groups_[slot], 0,
+                                  kGroupCap * sizeof(tapid::graph::ListGroupTemplate)));
         }
         // Zero header = "no graph published"; every device consumer must
         // tolerate it, because a program can be installed before a graph is.
@@ -1368,6 +1390,18 @@ bool DeviceAgent::StageGraphProgram(
                         host.succ_pool.size() * sizeof(uint16_t),
                         cudaMemcpyHostToDevice);
     }
+    if (rc == cudaSuccess && !host.group_nodes.empty()) {
+        rc = cudaMemcpy(d_graph_group_nodes_[slot], host.group_nodes.data(),
+                        host.group_nodes.size() *
+                            sizeof(tapid::graph::GroupNodeTemplate),
+                        cudaMemcpyHostToDevice);
+    }
+    if (rc == cudaSuccess && !host.groups.empty()) {
+        rc = cudaMemcpy(d_graph_groups_[slot], host.groups.data(),
+                        host.groups.size() *
+                            sizeof(tapid::graph::ListGroupTemplate),
+                        cudaMemcpyHostToDevice);
+    }
     if (rc != cudaSuccess) {
         error = std::string("graph template upload failed: ") +
                 cudaGetErrorString(rc);
@@ -1378,6 +1412,8 @@ bool DeviceAgent::StageGraphProgram(
     graph_pending_n_nodes_ = (uint32_t)host.nodes.size();
     graph_pending_n_lists_ = (uint32_t)host.lists.size();
     graph_pending_n_edges_ = (uint32_t)host.succ_pool.size();
+    graph_pending_n_group_nodes_ = (uint32_t)host.group_nodes.size();
+    graph_pending_n_groups_ = (uint32_t)host.groups.size();
     graph_pending_entry_pc_ = host.entry_pc;
     graph_staged_ = true;
     return true;
@@ -1401,6 +1437,10 @@ bool DeviceAgent::CommitGraphProgram(std::string& error)
     header.n_lists = graph_pending_n_lists_;
     header.n_edges = graph_pending_n_edges_;
     header.entry_pc = graph_pending_entry_pc_;
+    header.group_nodes = d_graph_group_nodes_[graph_pending_slot_];
+    header.groups = d_graph_groups_[graph_pending_slot_];
+    header.n_group_nodes = graph_pending_n_group_nodes_;
+    header.n_groups = graph_pending_n_groups_;
     const cudaError_t rc = cudaMemcpy(
         d_graph_, &header, sizeof(header), cudaMemcpyHostToDevice);
     if (rc != cudaSuccess) {

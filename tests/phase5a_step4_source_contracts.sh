@@ -67,9 +67,9 @@ search 'ctx\.in_stride  = j\.input_stride' include/tapid/worker_op.cuh
 search 'ComputeStageExtent' src/scheduler_daemons.cu
 search 'stage_n_tiles\[MAX_PIPELINE_STAGES\]' src/scheduler_daemons.cu
 search 'stage_n_tiles\[stage\]' src/scheduler_daemons.cu
-search 'stage_rows_logical\[stage\]' src/scheduler_daemons.cu
+search 'stage_runtime_shape\[stage\]' src/scheduler_daemons.cu
 search 'ApplyDimRule' src/scheduler_daemons.cu
-# The per-stage tile counts come from the tile plan and sum to the board's
+# The per-stage job counts come from the resolved shape and sum to the board's
 # expected job count. (They used to also seed a per-stage expected counter;
 # that counter was the promoter's readiness input and went with it.)
 search 'n_jobs_total \+= stage_n_tiles\[s\]' src/scheduler_daemons.cu
