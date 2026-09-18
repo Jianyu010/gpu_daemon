@@ -379,8 +379,9 @@ $(CORE_PROFILE_TEST_TARGET): tests/core_profile_test.cu $(HEADERS) | $(BUILD_DIR
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_CORE_PROFILE $< -o $@
 
 $(GRAPH_BUILDER_TEST_TARGET): tests/graph_builder_test.cu $(SRC_DIR)/registries.cu \
-		$(SRC_DIR)/kernels/expert_ffn.cu tests/qwen27b_ops/rmsnorm_workerop.cu \
-		tests/qwen27b_ops/down_accum_workerop.cu tests/qwen27b_sops/mlp_sop.cu \
+		$(SRC_DIR)/kernels/expert_ffn.cu $(QWEN27B_KERNEL_SRCS) \
+		tests/qwen27b_sops/gdn_sop.cu tests/qwen27b_sops/fa_sop.cu \
+		tests/qwen27b_sops/mlp_sop.cu tests/qwen27b_sops/final_norm_sop.cu \
 		$(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 

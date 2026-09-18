@@ -5,6 +5,7 @@
 
 #include "buffer_types.cuh"
 #include "models/qwen36_27b_config.cuh"
+#include "tapid/tiling.cuh"
 
 namespace tapid {
 
@@ -15,8 +16,8 @@ struct StageJobRect {
     uint32_t col_end;
 };
 
-// RuntimeStageShape deliberately records both row_tiles (the D1 logical
-// partition) and lists_used (the dependency layout). FullBarrier retains all
+// RuntimeStageShape deliberately records both row_tiles (the tiling
+// strategy's row partition) and lists_used (the dependency layout). FullBarrier retains all
 // row tiles and their jobs, but collapses them into one completion list.
 struct RuntimeStageShape {
     uint32_t rows;
@@ -39,7 +40,8 @@ __host__ __device__ constexpr uint32_t CeilDivU32(
 }
 
 __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
-    StageShape shape, StageDependency dep, uint32_t rows, uint32_t cols)
+    StageShape shape, StageDependency dep, uint32_t rows, uint32_t cols,
+    TileChoice choice)
 {
     RuntimeStageShape out{};
     out.rows = rows;
@@ -55,30 +57,22 @@ __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
         return out;
     }
 
-    if (shape == StageShape::Sequence) {
-        out.tile_rows = rows;
-        out.row_tiles = 1u;
-    } else {
-        out.tile_rows = CeilDivU32(rows, model_config::kListGroupCap);
-        out.row_tiles = CeilDivU32(rows, out.tile_rows);
+    if (choice.tile_rows == 0u || choice.tile_cols == 0u ||
+        (shape == StageShape::RowReduce && choice.tile_cols != cols) ||
+        (shape == StageShape::Sequence && choice.tile_rows != rows)) {
+        return out;
     }
 
-    if (shape == StageShape::RowReduce) {
-        out.tile_cols = cols;
-        out.jobs_per_row_tile = 1u;
-    } else {
-        out.tile_cols = cols < model_config::kColsPerTile
-            ? cols : model_config::kColsPerTile;
-        out.jobs_per_row_tile = CeilDivU32(cols, out.tile_cols);
-    }
+    out.tile_rows = choice.tile_rows;
+    out.tile_cols = choice.tile_cols;
+    out.row_tiles = CeilDivU32(rows, out.tile_rows);
+    out.jobs_per_row_tile = CeilDivU32(cols, out.tile_cols);
 
     const uint64_t total =
         (uint64_t)out.row_tiles * out.jobs_per_row_tile;
-    const uint64_t max_jobs = (uint64_t)model_config::kListGroupCap *
-        CeilDivU32((uint32_t)TOKEN_COL_CAP, model_config::kColsPerTile);
     if (out.row_tiles == 0u ||
         out.row_tiles > model_config::kListGroupCap ||
-        total > max_jobs) {
+        total > (uint64_t)MAX_JOBS_PER_STAGE || total > UINT16_MAX) {
         return RuntimeStageShape{};
     }
     out.total_jobs = (uint32_t)total;

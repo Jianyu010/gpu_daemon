@@ -27,6 +27,7 @@
 #include "data_substrate.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/stage_tiling.cuh"
+#include "tapid/tiling.cuh"
 
 namespace tapid {
 
@@ -267,6 +268,9 @@ struct KernelDescriptor {
     WeightExtentRule weight_extent;
     StageShape shape;
     uint32_t smem_bytes;
+    uint32_t max_job_rows;
+    uint32_t max_job_cols;
+    uint32_t max_job_elems;
 };
 
 __host__ __device__ constexpr bool WorkerDescriptorFitsModel(
@@ -276,6 +280,24 @@ __host__ __device__ constexpr bool WorkerDescriptorFitsModel(
            desc.n_weights <= MAX_JOB_WEIGHTS &&
            (uint8_t)desc.shape <= (uint8_t)StageShape::Sequence &&
            desc.smem_bytes <= model_config::kWorkerSmemBytes;
+}
+
+__host__ __device__ inline bool TileChoiceFitsWorker(
+    const KernelDescriptor& desc, TileChoice choice,
+    uint32_t rows, uint32_t cols)
+{
+    if (rows == 0u) return true;
+    if (choice.tile_rows == 0u || choice.tile_cols == 0u ||
+        rows == 0u || cols == 0u) return false;
+    if (desc.max_job_rows != 0u && choice.tile_rows > desc.max_job_rows)
+        return false;
+    if (desc.max_job_cols != 0u && choice.tile_cols > desc.max_job_cols)
+        return false;
+    const uint64_t elems =
+        (uint64_t)choice.tile_rows * (uint64_t)choice.tile_cols;
+    if (desc.max_job_elems != 0u && elems > desc.max_job_elems)
+        return false;
+    return true;
 }
 
 __host__ __device__ inline bool UsesStandardGemmWeightExtent(

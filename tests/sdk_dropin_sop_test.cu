@@ -6,7 +6,8 @@
 // on a GPU without editing JobIssuer; this drop-in test proves the narrower
 // Step-6 boundary contract: a fresh TU compiles public-header-only and the
 // descriptor lands in the host SOP mirror (HostSopFor) so load-time budget
-// derivation sees it. No GPU launch — registration smoke only.
+// derivation sees it, and its REGISTER_SOP_TILING strategy lands next to it.
+// No GPU launch — registration smoke only.
 //
 // Build: single-shot nvcc with src/registries.cu (Registrar ctor + HostSopFor).
 
@@ -58,11 +59,21 @@ SOP MakeSdkDropinSop()
 }
 
 const SOP SDK_DROPIN_SOP = MakeSdkDropinSop();
+
+// The SOP author's job geometry: 64-row, at most 256-column jobs.
+__host__ __device__ bool DropinTiling(const tapid::TileQuery& query,
+                                      tapid::TileChoice* out)
+{
+    *out = tapid::TileChoice{64u, query.cols < 256u ? query.cols : 256u};
+    return true;
+}
 }  // namespace
 
 REGISTER_TILE_STRATEGY(sdk_wide_64x256, SDK_WIDE_TILE_STRATEGY,
                        WidePlan, WideDecode);
 REGISTER_SOP(sdk_dropin_sop, (BlockClass)SDK_DROPIN_NODE_KIND, SDK_DROPIN_SOP);
+REGISTER_SOP_TILING(sdk_dropin_sop_tiling, (BlockClass)SDK_DROPIN_NODE_KIND,
+                    DropinTiling);
 
 static int g_pass = 0, g_fail = 0;
 static void report(const char* name, bool ok) {
@@ -114,6 +125,24 @@ int main()
     report("S4 drop-in compiled tile strategy is registered independently",
            strategy_registered && custom.completion_rows == 3u &&
                custom.completion_cols == 2u);
+
+    // S5: a drop-in SOP tiling strategy lands in the host mirror at static
+    // init, keyed by the SOP's node kind, one strategy per stage.
+    const tapid::SopTiling* tiling =
+        tapid::HostSopTilingFor((uint16_t)SDK_DROPIN_NODE_KIND);
+    tapid::TileChoice choice{};
+    report("S5 drop-in SOP tiling is registered for its node kind",
+           tiling != nullptr && tiling->n_stages == 1u &&
+               tiling->stage[0] != nullptr &&
+               tiling->stage[0](
+                   tapid::TileQuery{StageShape::Uniform,
+                                    StageDependency::FullBarrier,
+                                    129u, 257u, 64u, 80u},
+                   &choice) &&
+               choice.tile_rows == 64u && choice.tile_cols == 256u);
+    report("S5 unregistered kind has no explicit tiling before InitRegistries",
+           tapid::HostSopTilingFor(63u) == nullptr &&
+               !tapid::HostSopTilingDuplicate(63u));
 
     std::printf("  %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

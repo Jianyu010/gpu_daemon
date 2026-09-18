@@ -17,9 +17,9 @@ static_assert(tapid::model_config::kWorkersPerDevice == 80u);
 static_assert(tapid::model_config::kThreadsPerWorker == 256u);
 static_assert(tapid::model_config::kMaxTokens == 10240u);
 static_assert(tapid::model_config::kListGroupCap == 80u);
-static_assert(tapid::model_config::kColsPerTile == 256u);
 static_assert(tapid::model_config::kMaxStagesPerNode == 7u);
-static_assert(tapid::model_config::MaxJobsPerList(TOKEN_COL_CAP) == 5440u);
+static_assert(tapid::model_config::kMaxJobsPerStage >= 10880u);
+static_assert(tapid::model_config::kMaxJobsPerStage <= UINT16_MAX);
 static_assert(tapid::model_config::kMaxDataBlockBytes == (1ull << 30));
 static_assert(sizeof(float) * (uint64_t)tapid::model_config::kMaxTokens *
                   TOKEN_COL_CAP <= tapid::model_config::kMaxDataBlockBytes);
@@ -84,6 +84,71 @@ REGISTER_TILE_STRATEGY(graph_test_overlap, kOverlapDirective,
                        BadTwoRowPlan, OverlapDecode);
 REGISTER_TILE_STRATEGY(graph_test_sparse, kSparseDirective,
                        BadTwoRowPlan, SparseDecode);
+
+__host__ __device__ bool TestDefaultTiling(
+    const tapid::TileQuery& query, tapid::TileChoice* out)
+{
+    return tapid::DefaultStageTiling(query, out);
+}
+
+__host__ __device__ bool BadRowReduceTiling(
+    const tapid::TileQuery&, tapid::TileChoice* out)
+{
+    *out = tapid::TileChoice{128u, 128u};
+    return true;
+}
+
+__host__ __device__ bool BadSequenceTiling(
+    const tapid::TileQuery&, tapid::TileChoice* out)
+{
+    *out = tapid::TileChoice{128u, 128u};
+    return true;
+}
+
+__host__ __device__ bool TooManyListsTiling(
+    const tapid::TileQuery& query, tapid::TileChoice* out)
+{
+    *out = tapid::TileChoice{1u, query.cols};
+    return true;
+}
+
+__host__ __device__ bool TooLargeWorkerTiling(
+    const tapid::TileQuery&, tapid::TileChoice* out)
+{
+    *out = tapid::TileChoice{16u, 16u};
+    return true;
+}
+
+__device__ bool TestBoundedBody(tapid::TileCtx&) { return true; }
+
+constexpr tapid::KernelDescriptor TEST_SEQUENCE_DESC{
+    1u, 0u, StageDependency::FullBarrier, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Sequence, 0u, 0u, 128u, 0u};
+constexpr tapid::KernelDescriptor TEST_BOUNDED_DESC{
+    1u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u, 8u, 8u, 64u};
+
+REGISTER_WORKER_OP(graph_test_sequence_worker, (FuncType)124,
+                   TestBoundedBody, TEST_SEQUENCE_DESC);
+REGISTER_WORKER_OP(graph_test_bounded_worker, (FuncType)125,
+                   TestBoundedBody, TEST_BOUNDED_DESC);
+
+REGISTER_SOP_TILING(graph_wrong_count, (BlockClass)52,
+                    TestDefaultTiling);
+REGISTER_SOP_TILING(graph_bad_row_reduce, (BlockClass)53,
+                    BadRowReduceTiling);
+REGISTER_SOP_TILING(graph_bad_sequence, (BlockClass)54,
+                    BadSequenceTiling);
+REGISTER_SOP_TILING(graph_too_many_lists, (BlockClass)55,
+                    TooManyListsTiling, TestDefaultTiling, TestDefaultTiling);
+REGISTER_SOP_TILING(graph_worker_bound, (BlockClass)56,
+                    TooLargeWorkerTiling);
+REGISTER_SOP_TILING(graph_duplicate_a, (BlockClass)57,
+                    TestDefaultTiling, TestDefaultTiling, TestDefaultTiling);
+REGISTER_SOP_TILING(graph_duplicate_b, (BlockClass)57,
+                    TestDefaultTiling, TestDefaultTiling, TestDefaultTiling);
 
 static_assert(qwen27b::kMaxRowGroups == 80u);
 static_assert(qwen27b::kMaxStagesPerNode == 7u);
@@ -201,6 +266,114 @@ void TestGroupBuilderRejectsInvalidContractsTransactionally()
     stage.dep = StageDependency::TileLocal;
     assert(tapid::graph::ValidateGroupStageContract(stage, oversized) ==
            GraphBuildStatus::SharedMemoryCapacityExceeded);
+}
+
+SOP MakeSingleStageSop(FuncType func, StageShape shape,
+                       StageDependency dep, uint32_t width)
+{
+    SOP sop{};
+    sop.n_stages = 1u;
+    sop.stage[0].func = func;
+    SetStageDirectiveShape(sop.stage[0], shape);
+    sop.stage[0].dep = dep;
+    sop.stage[0].params.gemm.tile_k = width;
+    return sop;
+}
+
+void TestRegisteredTilingValidation()
+{
+    GroupNodeStorage graph{};
+    const SOP mlp = MakeGroupSop();
+    assert(BuildNodeGroups(
+               Step{(BlockClass)52, 0u, 0u, 0u, 0u, {0u, 0u}}, mlp,
+               1u, qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::TilingStrategyCountMismatch);
+    assert(BuildNodeGroups(
+               Step{(BlockClass)53, 0u, 0u, 0u, 0u, {0u, 0u}},
+               MakeSingleStageSop(qwen27b::op::RmsNorm,
+                                  StageShape::RowReduce,
+                                  StageDependency::RowStripe,
+                                  qwen27b::kHidden),
+               1u, qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::InvalidTileChoice);
+    assert(BuildNodeGroups(
+               Step{(BlockClass)54, 0u, 0u, 0u, 0u, {0u, 0u}},
+               MakeSingleStageSop((FuncType)124, StageShape::Sequence,
+                                  StageDependency::FullBarrier, 128u),
+               1u, 128u, &graph, 1u) ==
+           GraphBuildStatus::InvalidTileChoice);
+    // Called with one row on purpose: only the mandatory 0..kMaxTokens load
+    // sweep can discover that this policy exceeds the 80-list envelope.
+    assert(BuildNodeGroups(
+               Step{(BlockClass)55, 0u, 0u, 0u, 0u, {0u, 0u}}, mlp,
+               1u, qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::InvalidTileChoice);
+    assert(BuildNodeGroups(
+               Step{(BlockClass)56, 0u, 0u, 0u, 0u, {0u, 0u}},
+               MakeSingleStageSop((FuncType)125, StageShape::Uniform,
+                                  StageDependency::TileLocal, 128u),
+               1u, 128u, &graph, 1u) ==
+           GraphBuildStatus::WorkerTileCapacityExceeded);
+    assert(BuildNodeGroups(
+               Step{(BlockClass)57, 0u, 0u, 0u, 0u, {0u, 0u}}, mlp,
+               1u, qwen27b::kHidden, &graph, 1u) ==
+           GraphBuildStatus::DuplicateSopTiling);
+}
+
+void DrainDynamicInstance(tapid::graph::DynamicGraphInstance& instance)
+{
+    tapid::graph::DynamicJob job{};
+    uint32_t rotation = 0u;
+    uint32_t idle = 0u;
+    while (idle < 256u) {
+        if (!tapid::graph::AcquireDynamicJob(instance, rotation++, &job)) {
+            ++idle;
+            continue;
+        }
+        idle = 0u;
+        tapid::graph::RetireDynamicJob(instance, job);
+    }
+    assert(instance.jobs_finished_total.load(cuda::memory_order_relaxed) ==
+           instance.jobs_expected_total.load(cuda::memory_order_relaxed));
+}
+
+void TestEveryDynamicQwenSopDrainsAtAcceptanceRows()
+{
+    constexpr uint32_t rows_to_scan[] = {
+        1u, 4u, 13u, 32u, 64u, 80u, 81u, 160u,
+        1024u, 4096u, 10240u};
+    const tapid::RegistrationList& registrations = tapid::RegistryList();
+    uint32_t scanned = 0u;
+    for (uint32_t i = 0u; i < registrations.n; ++i) {
+        const tapid::Registration& reg = registrations.items[i];
+        if (reg.plane != tapid::Plane::Sop) continue;
+        const SOP& sop = *(const SOP*)reg.payload;
+        bool dynamic_rows = true;
+        for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
+            const uint32_t declared = sop.stage[stage].params.gemm.tile_m;
+            if (declared != 0u &&
+                (declared & KERNEL_PARAM_METADATA_FLAG) == 0u) {
+                dynamic_rows = false;
+            }
+        }
+        if (!dynamic_rows) continue;
+        const uint32_t input_cols = sop.stage[0].params.gemm.tile_k;
+        assert(input_cols != 0u);
+        for (uint32_t rows : rows_to_scan) {
+            GroupNodeStorage program{};
+            const Step step{(BlockClass)reg.id, 0u, 0u, 0u, 0u, {0u, 0u}};
+            assert(BuildNodeGroups(step, sop, rows, input_cols,
+                                   &program, 4u) == GraphBuildStatus::Ok);
+            tapid::graph::DynamicGraphInstance instance{};
+            assert(tapid::graph::InitializeDynamicGraph(
+                       program, rows, input_cols, &instance) ==
+                   tapid::graph::DynamicInitStatus::Ok);
+            DrainDynamicInstance(instance);
+        }
+        ++scanned;
+    }
+    // MLP/FA/GDN production F32+BF16 and final norm are all dynamic.
+    assert(scanned >= 7u);
 }
 
 void TestHostTileStrategyMirror()
@@ -610,6 +783,8 @@ int main()
 {
     TestGroupBuilderContracts();
     TestGroupBuilderRejectsInvalidContractsTransactionally();
+    TestRegisteredTilingValidation();
+    TestEveryDynamicQwenSopDrainsAtAcceptanceRows();
     TestHostTileStrategyMirror();
     TestMlpTopologyAndCsr();
     TestBarrierAndZeroRows();

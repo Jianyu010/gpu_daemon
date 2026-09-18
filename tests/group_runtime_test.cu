@@ -77,7 +77,7 @@ void TestMidBarrierUnlocksEveryRow(uint32_t rows)
     const tapid::graph::DynamicGroupState& barrier = instance.groups[1];
     const tapid::graph::DynamicGroupState& striped = instance.groups[2];
     assert(barrier.list_count == 1u);
-    assert(striped.list_count == barrier.shape.row_tiles);
+    assert(striped.list_count == striped.shape.row_tiles);
     for (uint32_t list = 0u; list < striped.list_count; ++list) {
         assert(instance.lists[striped.list_base + list].deps.load(
                    cuda::memory_order_relaxed) == 1u);
@@ -105,7 +105,7 @@ int main()
     assert(instance.groups[0].shape.row_tiles == 80u);
     assert(instance.groups[0].shape.jobs_per_row_tile == 1u);
     assert(instance.groups[1].shape.row_tiles == 80u);
-    assert(instance.groups[1].shape.jobs_per_row_tile == 68u);
+    assert(instance.groups[1].shape.jobs_per_row_tile == 136u);
     assert(instance.groups[2].shape.lists_used == 1u);
     assert(instance.lists[0].jobs_expected == 1u);
     assert(instance.lists[80u].deps.load(cuda::memory_order_relaxed) == 1u);
@@ -130,9 +130,9 @@ int main()
 
     tapid::StageJobRect last{};
     assert(tapid::DecodeStageJob(
-               instance.groups[1].shape, 79u, 67u, &last));
+               instance.groups[1].shape, 79u, 135u, &last));
     assert(last.row_beg == 10112u && last.row_end == 10240u);
-    assert(last.col_beg == 17152u && last.col_end == 17408u);
+    assert(last.col_beg == 17280u && last.col_end == 17408u);
 
     TestMidBarrierUnlocksEveryRow(4u);
     TestMidBarrierUnlocksEveryRow(1024u);

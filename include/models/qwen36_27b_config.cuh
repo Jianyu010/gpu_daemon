@@ -12,18 +12,12 @@ inline constexpr uint32_t kWorkersPerDevice = 80u;
 inline constexpr uint32_t kThreadsPerWorker = 256u;
 inline constexpr uint32_t kMaxTokens = 10240u;
 inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;
-inline constexpr uint32_t kColsPerTile = 256u;
 inline constexpr uint32_t kMaxStagesPerNode = 7u;
 inline constexpr uint32_t kMaxListsPerNode =
     kMaxStagesPerNode * kListGroupCap;
 inline constexpr uint32_t kWorkerSmemBytes = 40960u;
 inline constexpr uint64_t kMaxDataBlockBytes = 1ull << 30;
-
-constexpr uint32_t MaxJobsPerList(uint32_t width)
-{
-    return kListGroupCap *
-           ((width + kColsPerTile - 1u) / kColsPerTile);
-}
+inline constexpr uint32_t kMaxJobsPerStage = 10880u;
 
 }  // namespace tapid::model_config
 

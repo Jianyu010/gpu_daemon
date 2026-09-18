@@ -27,6 +27,10 @@ __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP];
 __device__ tapid::WorkerBodyFn     g_worker_fn_table[MAX_WORKER_OP];
 __device__ tapid::TileStrategy     g_tile_strategy_table[MAX_TILE_STRATEGY];
 __device__ uint8_t                 g_tile_strategy_available[MAX_TILE_STRATEGY];
+__device__ tapid::SopTiling        g_sop_tiling_table[MAX_BLOCK_CLASS];
+__device__ uint8_t                 g_sop_tiling_available[MAX_BLOCK_CLASS];
+__device__ tapid::StageTilingFn    g_default_stage_tiling_fn =
+    tapid::DefaultStageTiling;
 
 __device__ CoordTrigger  g_coord_triggers[MAX_CONDITION_TYPE];
 __device__ RequestOP     g_request_ops[MAX_COORD_TYPE];
@@ -125,6 +129,17 @@ struct HostWorkerDescriptorMirror {
     uint8_t available[MAX_WORKER_OP];
     uint8_t duplicate[MAX_WORKER_OP];
 };
+
+struct HostSopTilingMirror {
+    SopTiling tiling[MAX_BLOCK_CLASS];
+    uint8_t available[MAX_BLOCK_CLASS];
+    uint8_t duplicate[MAX_BLOCK_CLASS];
+};
+HostSopTilingMirror& SopTilingMirror()
+{
+    static HostSopTilingMirror m{};
+    return m;
+}
 HostWorkerDescriptorMirror& WorkerDescriptorMirror()
 {
     static HostWorkerDescriptorMirror m{};
@@ -174,6 +189,21 @@ const KernelDescriptor* HostWorkerDescriptorFor(FuncType func)
     return &m.descriptor[id];
 }
 
+const SopTiling* HostSopTilingFor(uint16_t node_kind)
+{
+    if (node_kind >= (uint16_t)MAX_BLOCK_CLASS) return nullptr;
+    const HostSopTilingMirror& m = SopTilingMirror();
+    if (m.available[node_kind] == 0u || m.duplicate[node_kind] != 0u)
+        return nullptr;
+    return &m.tiling[node_kind];
+}
+
+bool HostSopTilingDuplicate(uint16_t node_kind)
+{
+    return node_kind < (uint16_t)MAX_BLOCK_CLASS &&
+           SopTilingMirror().duplicate[node_kind] != 0u;
+}
+
 Registrar::Registrar(Plane plane, uint16_t id, const void* payload, size_t payload_bytes,
                      bool (*fetch_dev_fn)(void* out, size_t bytes), const char* name)
 {
@@ -206,6 +236,16 @@ Registrar::Registrar(Plane plane, uint16_t id, const void* payload, size_t paylo
             m.duplicate[id] = 1u;
         } else {
             m.descriptor[id] = *(const KernelDescriptor*)payload;
+            m.available[id] = 1u;
+        }
+    }
+    if (plane == Plane::SopTiling && id < (uint16_t)MAX_BLOCK_CLASS &&
+        payload_bytes == sizeof(SopTiling)) {
+        HostSopTilingMirror& m = SopTilingMirror();
+        if (m.available[id] != 0u) {
+            m.duplicate[id] = 1u;
+        } else {
+            m.tiling[id] = *(const SopTiling*)payload;
             m.available[id] = 1u;
         }
     }
@@ -338,6 +378,8 @@ bool InitRegistries()
     static KernelDescriptor host_wop[MAX_WORKER_OP];
     static uint8_t host_wop_available[MAX_WORKER_OP];
     static bool seen_tile[MAX_TILE_STRATEGY];
+    static bool seen_sop_tiling[MAX_BLOCK_CLASS];
+    static SopTiling device_sop_tiling[MAX_BLOCK_CLASS];
     static bool seen_ctrigger[MAX_CONDITION_TYPE];
     static bool seen_req[MAX_COORD_TYPE];
     static bool seen_grant[MAX_COORD_TYPE];
@@ -351,6 +393,8 @@ bool InitRegistries()
     memset(host_wop, 0, sizeof(host_wop));
     memset(host_wop_available, 0, sizeof(host_wop_available));
     memset(seen_tile, 0, sizeof(seen_tile));
+    memset(seen_sop_tiling, 0, sizeof(seen_sop_tiling));
+    memset(device_sop_tiling, 0, sizeof(device_sop_tiling));
     memset(seen_ctrigger, 0, sizeof(seen_ctrigger));
     memset(seen_req, 0, sizeof(seen_req));
     memset(seen_grant, 0, sizeof(seen_grant));
@@ -434,6 +478,35 @@ bool InitRegistries()
                     }
                 }
             }
+        } else if (r.plane == Plane::SopTiling) {
+            if (r.id >= (uint16_t)MAX_BLOCK_CLASS ||
+                seen_sop_tiling[r.id] ||
+                r.payload_bytes != sizeof(SopTiling) ||
+                r.fetch_dev_fn == nullptr) {
+                printf("[tapid] REGISTER_SOP_TILING %s: invalid id/duplicate/payload\n",
+                       r.name);
+                return false;
+            }
+            const SopTiling& host_entry = *(const SopTiling*)r.payload;
+            SopTiling device_entry{};
+            if (!r.fetch_dev_fn(&device_entry, sizeof(device_entry)) ||
+                host_entry.n_stages == 0u ||
+                host_entry.n_stages > MAX_PIPELINE_STAGES ||
+                device_entry.n_stages != host_entry.n_stages) {
+                printf("[tapid] REGISTER_SOP_TILING %s: hooks unavailable\n",
+                       r.name);
+                return false;
+            }
+            for (uint32_t stage = 0u; stage < host_entry.n_stages; ++stage) {
+                if (host_entry.stage[stage] == nullptr ||
+                    device_entry.stage[stage] == nullptr) {
+                    printf("[tapid] REGISTER_SOP_TILING %s: null stage %u\n",
+                           r.name, stage);
+                    return false;
+                }
+            }
+            seen_sop_tiling[r.id] = true;
+            device_sop_tiling[r.id] = device_entry;
         } else if (r.plane == Plane::TileStrategy) {
             if (r.id >= (uint16_t)MAX_TILE_STRATEGY || seen_tile[r.id] ||
                 r.payload_bytes != sizeof(TileStrategy) ||
@@ -541,6 +614,59 @@ bool InitRegistries()
                 printf("[tapid] REGISTER_HOST_SIGNAL %s: device availability upload failed\n", r.name);
                 return false;
             }
+        }
+    }
+
+    // Bind the SDK default only after every static registration is known.
+    // That avoids cross-TU static-init ordering and gives every registered SOP
+    // exactly one device-callable policy descriptor.
+    StageTilingFn default_device_fn = nullptr;
+    if (cudaMemcpyFromSymbol(&default_device_fn, g_default_stage_tiling_fn,
+                             sizeof(default_device_fn)) != cudaSuccess ||
+        default_device_fn == nullptr) {
+        printf("[tapid] default SOP tiling hook unavailable\n");
+        return false;
+    }
+    for (uint32_t id = 0u; id < (uint32_t)MAX_BLOCK_CLASS; ++id) {
+        if (!seen_sop[id]) {
+            if (seen_sop_tiling[id]) {
+                printf("[tapid] REGISTER_SOP_TILING id %u: no SOP registered for this node_kind\n",
+                       id);
+                return false;
+            }
+            continue;
+        }
+        const SOP* sop = HostSopFor((uint16_t)id);
+        if (sop == nullptr) return false;
+        SopTiling device_entry{};
+        if (seen_sop_tiling[id]) {
+            const SopTiling* host_entry = HostSopTilingFor((uint16_t)id);
+            if (host_entry == nullptr ||
+                host_entry->n_stages != sop->n_stages) {
+                printf("[tapid] REGISTER_SOP_TILING id %u: strategy count does not match SOP\n",
+                       id);
+                return false;
+            }
+            device_entry = device_sop_tiling[id];
+        } else {
+            SopTiling host_default = DefaultSopTiling(sop->n_stages);
+            HostSopTilingMirror& mirror = SopTilingMirror();
+            mirror.tiling[id] = host_default;
+            mirror.available[id] = 1u;
+            device_entry.n_stages = sop->n_stages;
+            for (uint32_t stage = 0u; stage < sop->n_stages; ++stage)
+                device_entry.stage[stage] = default_device_fn;
+        }
+        uint8_t one = 1u;
+        cudaError_t e = cudaMemcpyToSymbol(
+            g_sop_tiling_table, &device_entry, sizeof(device_entry),
+            (size_t)id * sizeof(device_entry));
+        cudaError_t e2 = cudaMemcpyToSymbol(
+            g_sop_tiling_available, &one, sizeof(one),
+            (size_t)id * sizeof(one));
+        if (e != cudaSuccess || e2 != cudaSuccess) {
+            printf("[tapid] SOP tiling id %u: device upload failed\n", id);
+            return false;
         }
     }
 

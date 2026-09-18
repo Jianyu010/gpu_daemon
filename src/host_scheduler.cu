@@ -40,9 +40,13 @@ bool BuildPipelineGraph(
     }
     Step step{};
     step.flags = STEP_FLAG_TERMINAL;
+    // The descriptor has no SOP identity (node_kind 0 is the registered
+    // one-stage Legacy SOP), and the issuer tiles it with the SDK default, so
+    // the host validates the same policy rather than node_kind 0's.
+    const tapid::SopTiling tiling = tapid::DefaultSopTiling((uint16_t)n_stages);
     tapid::graph::GroupNodeStorage group_node{};
-    if (tapid::graph::BuildNodeGroups(
-            step, sop, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
+    if (tapid::graph::BuildNodeGroupsWithTiling(
+            step, sop, tiling, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP,
             &group_node, n_devices) != tapid::graph::GraphBuildStatus::Ok) {
         return false;
     }

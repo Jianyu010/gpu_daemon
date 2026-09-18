@@ -283,7 +283,7 @@ __device__ void InitDynamicBatch(
                     const StageRuntime& stage_rt = rt->stage[group_idx];
                     const RuntimeStageShape shape = ResolveStageShape(
                         StageDirectiveShape(stage_rt.stage), stage_rt.stage.dep,
-                        stage_rt.rows, stage_rt.cols);
+                        stage_rt.rows, stage_rt.cols, stage_rt.choice);
                     if (!shape.valid ||
                         inst.n_lists + shape.lists_used > kDynamicMaxLists) {
                         status = GraphInitStatus::ListCapacity;

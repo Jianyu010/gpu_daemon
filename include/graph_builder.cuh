@@ -32,6 +32,11 @@ enum class GraphBuildStatus : uint8_t {
     InvalidDependency,
     CarrierCapacityExceeded,
     SharedMemoryCapacityExceeded,
+    DuplicateSopTiling,
+    TilingStrategyCountMismatch,
+    TilingStrategyRejected,
+    InvalidTileChoice,
+    WorkerTileCapacityExceeded,
 };
 
 inline constexpr uint16_t kListRoot = kListRootFlag;
@@ -49,6 +54,7 @@ struct NodeGraphStorage {
 struct GroupNodeStorage {
     GroupNodeTemplate node;
     ListGroupTemplate groups[model_config::kMaxStagesPerNode];
+    TileChoice choices[model_config::kMaxStagesPerNode];
 };
 
 struct GraphProgramHost {
@@ -473,8 +479,94 @@ inline GraphBuildStatus ValidateGroupStageContract(
     return GraphBuildStatus::Ok;
 }
 
-inline GraphBuildStatus BuildNodeGroups(
-    const Step& step, const SOP& sop, uint32_t rows, uint32_t input_cols,
+inline GraphBuildStatus ResolveHostSopTiling(
+    const Step& step, const SOP& sop, SopTiling* fallback,
+    const SopTiling** out)
+{
+    if (fallback == nullptr || out == nullptr)
+        return GraphBuildStatus::InvalidSop;
+    const uint16_t id = (uint16_t)step.node_kind;
+    if (HostSopTilingDuplicate(id))
+        return GraphBuildStatus::DuplicateSopTiling;
+    const SopTiling* tiling = HostSopTilingFor(id);
+    if (tiling == nullptr) {
+        *fallback = DefaultSopTiling(sop.n_stages);
+        tiling = fallback;
+    }
+    *out = tiling;
+    return GraphBuildStatus::Ok;
+}
+
+inline GraphBuildStatus ValidateSopTilingShape(
+    const SOP& sop, const SopTiling& tiling)
+{
+    if (tiling.n_stages != sop.n_stages)
+        return GraphBuildStatus::TilingStrategyCountMismatch;
+    for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
+        if (tiling.stage[stage] == nullptr)
+            return GraphBuildStatus::TilingStrategyRejected;
+    }
+    return GraphBuildStatus::Ok;
+}
+
+inline GraphBuildStatus ResolveSopChoicesAtRows(
+    const SOP& sop, const SopTiling& tiling, uint32_t rows,
+    uint32_t input_cols, TileChoice* choices, uint32_t* out_cols = nullptr)
+{
+    for (uint32_t i = 0u; i < sop.n_stages; ++i) {
+        const uint32_t pinned = sop.stage[i].params.gemm.tile_m;
+        if (pinned != 0u && (pinned & KERNEL_PARAM_METADATA_FLAG) == 0u) {
+            rows = pinned;
+            break;
+        }
+    }
+    uint32_t logical_cols = input_cols;
+    for (uint32_t stage_idx = 0u; stage_idx < sop.n_stages; ++stage_idx) {
+        const StageDirective& stage = sop.stage[stage_idx];
+        const KernelDescriptor* desc = HostWorkerDescriptorFor(stage.func);
+        if (desc == nullptr) return GraphBuildStatus::MissingWorkerDescriptor;
+        const GraphBuildStatus contract =
+            ValidateGroupStageContract(stage, *desc);
+        if (contract != GraphBuildStatus::Ok) return contract;
+        KernelExtent extent{};
+        const GraphBuildStatus extent_status = ResolveStageExtent(
+            stage, rows, logical_cols, &extent);
+        if (extent_status != GraphBuildStatus::Ok) return extent_status;
+        logical_cols = extent.cols;
+        const TileQuery query{
+            StageDirectiveShape(stage), stage.dep, extent.rows, extent.cols,
+            extent.inner_K, (uint32_t)N_WORKERS_PER_DEVICE};
+        TileChoice choice{};
+        if (!tiling.stage[stage_idx](query, &choice))
+            return GraphBuildStatus::TilingStrategyRejected;
+        const RuntimeStageShape shape = ResolveStageShape(
+            query.shape, query.dep, query.rows, query.cols, choice);
+        if (!shape.valid) return GraphBuildStatus::InvalidTileChoice;
+        if (!TileChoiceFitsWorker(*desc, choice, query.rows, query.cols))
+            return GraphBuildStatus::WorkerTileCapacityExceeded;
+        if (choices != nullptr) choices[stage_idx] = choice;
+    }
+    if (out_cols != nullptr) *out_cols = logical_cols;
+    return GraphBuildStatus::Ok;
+}
+
+inline GraphBuildStatus ValidateSopTilingSweep(
+    const SOP& sop, const SopTiling& tiling, uint32_t input_cols)
+{
+    for (uint32_t rows = 0u; rows <= model_config::kMaxTokens; ++rows) {
+        const GraphBuildStatus status = ResolveSopChoicesAtRows(
+            sop, tiling, rows, input_cols, nullptr);
+        if (status != GraphBuildStatus::Ok) return status;
+    }
+    return GraphBuildStatus::Ok;
+}
+
+// Builds one node's group templates under an explicit tiling policy.  The
+// registered path below resolves the policy by node_kind; the startup pipeline
+// descriptor has no SOP identity and passes the SDK default directly.
+inline GraphBuildStatus BuildNodeGroupsWithTiling(
+    const Step& step, const SOP& sop, const SopTiling& tiling,
+    uint32_t rows, uint32_t input_cols,
     GroupNodeStorage* out, uint32_t n_devices,
     uint32_t* out_cols = nullptr)
 {
@@ -487,6 +579,12 @@ inline GraphBuildStatus BuildNodeGroups(
         return GraphBuildStatus::CarrierCapacityExceeded;
     if (input_cols == 0u || input_cols > (uint32_t)TOKEN_COL_CAP)
         return GraphBuildStatus::InvalidStageExtent;
+
+    const GraphBuildStatus tiling_status = ValidateSopTilingShape(sop, tiling);
+    if (tiling_status != GraphBuildStatus::Ok) return tiling_status;
+    const GraphBuildStatus sweep_status = ValidateSopTilingSweep(
+        sop, tiling, input_cols);
+    if (sweep_status != GraphBuildStatus::Ok) return sweep_status;
 
     for (uint32_t i = 0u; i < sop.n_stages; ++i) {
         const uint32_t pinned = sop.stage[i].params.gemm.tile_m;
@@ -507,6 +605,10 @@ inline GraphBuildStatus BuildNodeGroups(
     NodeGraphStorage slab_graph{};
     slab_graph.node.list_count = sop.n_stages;
     uint32_t logical_cols = input_cols;
+    TileChoice actual_choices[model_config::kMaxStagesPerNode]{};
+    const GraphBuildStatus actual_status = ResolveSopChoicesAtRows(
+        sop, tiling, rows, input_cols, actual_choices);
+    if (actual_status != GraphBuildStatus::Ok) return actual_status;
     for (uint32_t stage_idx = 0u; stage_idx < sop.n_stages; ++stage_idx) {
         const StageDirective& stage = sop.stage[stage_idx];
         const KernelDescriptor* desc = HostWorkerDescriptorFor(stage.func);
@@ -521,7 +623,8 @@ inline GraphBuildStatus BuildNodeGroups(
         if (extent_status != GraphBuildStatus::Ok) return extent_status;
         logical_cols = extent.cols;
         if (!ResolveStageShape(
-                 StageDirectiveShape(stage), stage.dep, rows, logical_cols).valid) {
+                 StageDirectiveShape(stage), stage.dep, rows, logical_cols,
+                 actual_choices[stage_idx]).valid) {
             return GraphBuildStatus::ListCapacityExceeded;
         }
 
@@ -532,6 +635,7 @@ inline GraphBuildStatus BuildNodeGroups(
         if (stage_idx + 1u == sop.n_stages) group.flags |= kListTerminal;
         group.output_cols = logical_cols;
         group.stage = stage;
+        candidate.choices[stage_idx] = actual_choices[stage_idx];
         slab_graph.lists[stage_idx].stage_idx = (uint16_t)stage_idx;
     }
 
@@ -553,6 +657,21 @@ inline GraphBuildStatus BuildNodeGroups(
     if (out_cols != nullptr) *out_cols = logical_cols;
     *out = candidate;
     return GraphBuildStatus::Ok;
+}
+
+inline GraphBuildStatus BuildNodeGroups(
+    const Step& step, const SOP& sop, uint32_t rows, uint32_t input_cols,
+    GroupNodeStorage* out, uint32_t n_devices,
+    uint32_t* out_cols = nullptr)
+{
+    if (out == nullptr) return GraphBuildStatus::NullOutput;
+    SopTiling default_tiling{};
+    const SopTiling* tiling = nullptr;
+    const GraphBuildStatus tiling_status = ResolveHostSopTiling(
+        step, sop, &default_tiling, &tiling);
+    if (tiling_status != GraphBuildStatus::Ok) return tiling_status;
+    return BuildNodeGroupsWithTiling(
+        step, sop, *tiling, rows, input_cols, out, n_devices, out_cols);
 }
 
 enum class DynamicInitStatus : uint8_t {
@@ -604,7 +723,8 @@ inline DynamicInitStatus InitializeDynamicGraph(
         const ListGroupTemplate& tmpl = program.groups[group_idx];
         const uint32_t width = tmpl.output_cols;
         const RuntimeStageShape shape = ResolveStageShape(
-            StageDirectiveShape(tmpl.stage), tmpl.stage.dep, rows, width);
+            StageDirectiveShape(tmpl.stage), tmpl.stage.dep, rows, width,
+            program.choices[group_idx]);
         if (!shape.valid) return DynamicInitStatus::InvalidShape;
         DynamicGroupState& group = candidate.groups[group_idx];
         group.group_id = tmpl.group_id;

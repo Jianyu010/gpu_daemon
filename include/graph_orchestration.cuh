@@ -210,7 +210,7 @@ inline constexpr uint16_t kListTerminalFlag = 1u << 1u;
 inline constexpr uint16_t kListColsFromInput = 1u << 2u;
 
 // Immutable dynamic representation: one compact group per SOP stage. Runtime
-// D1 row lists are realized inside the ScoreBoard-owned DynamicGraphInstance.
+// row-tile lists are realized inside the ScoreBoard-owned DynamicGraphInstance.
 struct ListGroupTemplate {
     uint32_t group_id;
     uint32_t stage_idx;
@@ -460,6 +460,9 @@ struct StageRuntime {
     uint32_t rows;
     uint32_t cols;
     uint32_t has_prev;
+    // The SOP tiling strategy's answer for this batch. The issuer calls the
+    // strategy once; InitDynamicBatch derives the stage shape from this copy.
+    tapid::TileChoice choice;
     // The strategy's own input, captured rather than read from d_config: it
     // keeps this TU free of the daemon surface, which is what lets the runtime
     // gate drive DeriveJob without a live daemon.

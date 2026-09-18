@@ -1980,6 +1980,7 @@ __device__ void JobIssuer()
     __shared__ uint32_t stage_rows_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_cols_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_inner_dim[MAX_PIPELINE_STAGES];
+    __shared__ tapid::TileChoice stage_tile_choice[MAX_PIPELINE_STAGES];
     __shared__ tapid::RuntimeStageShape stage_runtime_shape[MAX_PIPELINE_STAGES];
     __shared__ uint32_t input_buf_cursor;
     __shared__ PipelineSnapshot pipeline_snapshot;
@@ -2208,6 +2209,7 @@ __device__ void JobIssuer()
                 // never a Legacy fallback (DESIGN_step3 failure boundary): report, mark
                 // the source B_ERROR (not retryable — registry/program mismatch), stop.
                 const SOP* sop = nullptr;
+                SopTilingLookup sop_tiling_lookup{};
                 if (frontier.program_path) {
                     SopLookup lk = SopFor(frontier.step.node_kind);
                     if (!lk.available) {
@@ -2220,9 +2222,19 @@ __device__ void JobIssuer()
                         b_exit = true;
                     } else {
                         sop = lk.sop;
+                        sop_tiling_lookup = SopTilingFor(frontier.step.node_kind);
                         sop_fanout = sop->fanout;
                         sop_weight_src = sop->weight_src;
-                        if (!SopTopologySupported(sop->fetch, sop->fanout) ||
+                        if (!sop_tiling_lookup.available ||
+                            sop_tiling_lookup.tiling.n_stages != sop->n_stages) {
+                            printf("[gpu%u] SOP tiling unavailable/mismatched for node_kind %u\n",
+                                   d_config.self_device_id,
+                                   (uint32_t)frontier.step.node_kind);
+                            this_buffer_in->status.store(B_ERROR, cuda::memory_order_release);
+                            SubstrateTerminalHintStore(this_buffer_in, B_ERROR);
+                            Termination(nullptr, D_ERROR, D_SOP_UNSUPPORTED);
+                            b_exit = true;
+                        } else if (!SopTopologySupported(sop->fetch, sop->fanout) ||
                             sop->handler != JobHandlerMode::WORKER) {
                             // Reserved topology combination (such as
                             // GatherByKeyWindow+LocalScatter, or HOST executor): explicit
@@ -2528,6 +2540,7 @@ __device__ void JobIssuer()
                         stage_rows_logical[s] = 0u;
                         stage_cols_logical[s] = 0u;
                         stage_inner_dim[s] = 0u;
+                        stage_tile_choice[s] = tapid::TileChoice{};
                         stage_runtime_shape[s] = tapid::RuntimeStageShape{};
                     }
                     // #34 consume: the job grid covers the ARRIVAL's rows (the window sink
@@ -2564,12 +2577,28 @@ __device__ void JobIssuer()
                         stage_cols_logical[s] = ext.cols;
                         stage_inner_dim[s] = ext.inner_K;
 
+                        tapid::TileChoice tile_choice{};
+                        const uint32_t tiling_stage =
+                            frontier.program_path && win_emit_phase ? s + 1u : s;
+                        tapid::StageTilingFn tiling_fn =
+                            frontier.program_path
+                                ? sop_tiling_lookup.tiling.stage[tiling_stage]
+                                : tapid::DefaultStageTiling;
+                        const tapid::TileQuery tile_query{
+                            StageDirectiveShape(pipeline_snapshot.stages[s]),
+                            pipeline_snapshot.stages[s].dep,
+                            ext.rows, ext.cols, ext.inner_K,
+                            (uint32_t)N_WORKERS_PER_DEVICE};
+                        const bool choice_ok = tiling_fn != nullptr &&
+                            tiling_fn(tile_query, &tile_choice);
+
                         const tapid::RuntimeStageShape runtime_shape =
                             tapid::ResolveStageShape(
                                 StageDirectiveShape(pipeline_snapshot.stages[s]),
                                 pipeline_snapshot.stages[s].dep,
-                                ext.rows, ext.cols);
+                                ext.rows, ext.cols, tile_choice);
                         if (!worker_lookup.available ||
+                            !choice_ok ||
                             !tapid::StageExtentFits(
                                 *worker_lookup.desc, ext,
                                 stage_input_rows, stage_input_cols,
@@ -2579,6 +2608,9 @@ __device__ void JobIssuer()
                                 worker_lookup.desc->shape ||
                             worker_lookup.desc->smem_bytes >
                                 tapid::model_config::kWorkerSmemBytes ||
+                            !tapid::TileChoiceFitsWorker(
+                                *worker_lookup.desc, tile_choice,
+                                ext.rows, ext.cols) ||
                             !runtime_shape.valid ||
                             runtime_shape.total_jobs == 0u ||
                             runtime_shape.total_jobs > MAX_JOBS_PER_STAGE) {
@@ -2590,6 +2622,7 @@ __device__ void JobIssuer()
                             tile_plan_ok = false;
                             break;
                         }
+                        stage_tile_choice[s] = tile_choice;
                         stage_runtime_shape[s] = runtime_shape;
                         stage_n_tiles[s] = runtime_shape.total_jobs;
                         n_jobs_total += stage_n_tiles[s];
@@ -2904,6 +2937,7 @@ __device__ void JobIssuer()
                     sr.stage = pipeline_snapshot.stages[sgi];
                     sr.rows = stage_rows_logical[sgi];
                     sr.cols = stage_cols_logical[sgi];
+                    sr.choice = stage_tile_choice[sgi];
                 }
             }
         }

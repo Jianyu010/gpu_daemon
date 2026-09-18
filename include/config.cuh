@@ -168,7 +168,7 @@ static const size_t MAX_TILE_STRATEGY = 256;
 // Scoreboard storage caps are independent ABI capacities. Active completion
 // groups come from each strategy's StageTilePlan and are validated before use.
 static const size_t MAX_JOBS_PER_STAGE =
-    tapid::model_config::MaxJobsPerList((uint32_t)TOKEN_COL_CAP);
+    tapid::model_config::kMaxJobsPerStage;
 static const size_t MAX_COMPLETION_ROW_GROUPS = tapid::model_config::kListGroupCap;
 static const size_t MAX_COMPLETION_COL_GROUPS = 256;
 

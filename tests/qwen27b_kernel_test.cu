@@ -182,7 +182,7 @@ __global__ void RunBodyKernel(FuncType op,
         : (uint32_t)ROW_DIM_PER_BLOCK;
     const uint32_t tile_cols = is_full_attn
         ? fa_dims.hd
-        : (uint32_t)tapid::model_config::kColsPerTile;
+        : 256u;
     const uint32_t tiles_per_row = (N + tile_cols - 1u) / tile_cols;
     const uint32_t rt = blockIdx.x / tiles_per_row;
     const uint32_t ct = blockIdx.x % tiles_per_row;
@@ -299,7 +299,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir,
         : (uint32_t)ROW_DIM_PER_BLOCK;
     const uint32_t tile_cols = is_full_attn
         ? fa_dims.hd
-        : (uint32_t)tapid::model_config::kColsPerTile;
+        : 256u;
     const uint32_t tiles_per_row = (N + tile_cols - 1u) / tile_cols;
     const uint32_t tiles_per_col = (M + tile_rows - 1u) / tile_rows;
     const dim3 grid(tiles_per_row * tiles_per_col);

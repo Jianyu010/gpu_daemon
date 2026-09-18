@@ -49,6 +49,8 @@ extern __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP]
 extern __device__ tapid::WorkerBodyFn     g_worker_fn_table[MAX_WORKER_OP];
 extern __device__ tapid::TileStrategy     g_tile_strategy_table[MAX_TILE_STRATEGY];
 extern __device__ uint8_t                 g_tile_strategy_available[MAX_TILE_STRATEGY];
+extern __device__ tapid::SopTiling        g_sop_tiling_table[MAX_BLOCK_CLASS];
+extern __device__ uint8_t                 g_sop_tiling_available[MAX_BLOCK_CLASS];
 
 // Table lookup, not switch(FuncType). A missing entry is an explicit
 // unavailable result — never a Legacy fallback (DESIGN_step3 failure boundary).
@@ -80,6 +82,21 @@ __device__ inline tapid::WorkerBodyFn WorkerBodyFor(FuncType ft)
     const uint16_t id = (uint16_t)ft;
     if (id >= (uint16_t)MAX_WORKER_OP) return nullptr;
     return g_worker_fn_table[id];
+}
+
+struct SopTilingLookup {
+    tapid::SopTiling tiling;
+    bool available;
+};
+
+__device__ inline SopTilingLookup SopTilingFor(BlockClass c)
+{
+    const uint16_t id = (uint16_t)c;
+    if (id >= (uint16_t)MAX_BLOCK_CLASS ||
+        g_sop_tiling_available[id] == 0u) {
+        return SopTilingLookup{tapid::SopTiling{}, false};
+    }
+    return SopTilingLookup{g_sop_tiling_table[id], true};
 }
 
 struct TileStrategyLookup {
