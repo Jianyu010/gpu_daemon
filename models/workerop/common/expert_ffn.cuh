@@ -264,7 +264,10 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
             TA* current_a = buf == 0u ? sA0 : (buf == 1u ? sA1 : sA2);
             TG* current_bg = buf == 0u ? sBg0 : (buf == 1u ? sBg1 : sBg2);
             TU* current_bu = buf == 0u ? sBu0 : (buf == 1u ? sBu1 : sBu2);
-            #pragma unroll
+            // Cap the unroll at 4: GateUp owns two 8x8 accumulator fragments
+            // (128 regs) and spills at full 16x unroll; a shorter scheduler
+            // window is the cheap experiment before restructuring the MAC.
+            #pragma unroll 4
             for (uint32_t k = 0; k < BK; k++) {
                 #pragma unroll
                 for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {

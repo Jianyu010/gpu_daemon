@@ -243,7 +243,7 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
             __syncthreads();
 
             auto accumulate = [&](auto* current_a, auto* current_b) {
-                #pragma unroll
+                #pragma unroll 4
                 for (uint32_t k = 0; k < kBK; k++) {
                     // Hoist the B fragment into registers once per k: the B row
                     // (this thread's 8 consecutive columns) is loaded ONCE
