@@ -9,6 +9,7 @@
 #include "models/qwen36_27b_config.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "qwen27b_sops/mlp_sop.cuh"
+#include "qwen27b_sops/qwen_tiling.cuh"
 #include "sop_registry.cuh"
 
 namespace {
@@ -318,6 +319,37 @@ void TestRegisteredTilingValidation()
                Step{(BlockClass)57, 0u, 0u, 0u, 0u, {0u, 0u}}, mlp,
                1u, qwen27b::kHidden, &graph, 1u) ==
            GraphBuildStatus::DuplicateSopTiling);
+}
+
+void TestQwenCostChoices()
+{
+    tapid::TileChoice choice{};
+    tapid::TileQuery q{StageShape::Uniform, StageDependency::RowStripe,
+                       4u, qwen27b::kIntermediate, qwen27b::kHidden, 80u};
+    assert(qwen27b_sopdev::GateUpTiling(q, &choice));
+    assert(choice.tile_rows == 4u && choice.tile_cols == 256u);
+    q.rows = 32u;
+    assert(qwen27b_sopdev::GateUpTiling(q, &choice));
+    assert(choice.tile_rows == 16u && choice.tile_cols == 256u);
+
+    q = tapid::TileQuery{StageShape::Uniform, StageDependency::RowStripe,
+                         4u, qwen27b::kHidden,
+                         qwen27b::kIntermediate, 80u};
+    assert(qwen27b_sopdev::DownTiling(q, &choice));
+    assert(choice.tile_rows == 1u && choice.tile_cols == 256u);
+    q.rows = 32u;
+    assert(qwen27b_sopdev::DownTiling(q, &choice));
+    assert(choice.tile_rows == 8u && choice.tile_cols == 256u);
+
+    // At 1024 rows the 80-list cap forces tm >= 13, and the staged 128 x 128
+    // job is the cheaper candidate for both bodies.
+    q.rows = 1024u;
+    assert(qwen27b_sopdev::DownTiling(q, &choice));
+    assert(choice.tile_rows == 128u && choice.tile_cols == 128u);
+    q = tapid::TileQuery{StageShape::Uniform, StageDependency::RowStripe,
+                         1024u, qwen27b::kIntermediate, qwen27b::kHidden, 80u};
+    assert(qwen27b_sopdev::GateUpTiling(q, &choice));
+    assert(choice.tile_rows == 128u && choice.tile_cols == 128u);
 }
 
 void DrainDynamicInstance(tapid::graph::DynamicGraphInstance& instance)
@@ -784,6 +816,7 @@ int main()
     TestGroupBuilderContracts();
     TestGroupBuilderRejectsInvalidContractsTransactionally();
     TestRegisteredTilingValidation();
+    TestQwenCostChoices();
     TestEveryDynamicQwenSopDrainsAtAcceptanceRows();
     TestHostTileStrategyMirror();
     TestMlpTopologyAndCsr();

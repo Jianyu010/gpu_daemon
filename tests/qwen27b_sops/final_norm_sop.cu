@@ -9,6 +9,7 @@
 #include "tapid/weights.cuh"
 #include "models/gdn_prefill_e2e.cuh"
 #include "models/qwen27b_contract.cuh"
+#include "qwen_tiling.cuh"
 
 namespace {
 
@@ -43,3 +44,6 @@ const SOP QWEN27B_FINAL_NORM_SOP = MakeFinalNormSop();
 REGISTER_SOP(qwen27b_final_norm,
              qwen27b::node::FinalNorm,
              QWEN27B_FINAL_NORM_SOP);
+REGISTER_SOP_TILING(qwen27b_final_norm_tiling,
+                    qwen27b::node::FinalNorm,
+                    qwen27b_sopdev::D1Tiling);

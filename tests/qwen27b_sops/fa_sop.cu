@@ -7,6 +7,7 @@
 #include "models/fa_prefill_e2e.cuh"
 
 #include "fa_sop.cuh"
+#include "qwen_tiling.cuh"
 
 namespace {
 
@@ -177,3 +178,14 @@ REGISTER_SOP(qwen27b_fa_e2e, qwen27b::fa_e2e::kNodeKind, FA_E2E_SOP);
 REGISTER_SOP(qwen27b_fa_e2e_bf16,
              qwen27b_sopdev::kFaE2eBf16NodeKind,
              FA_E2E_BF16_SOP);
+#define REGISTER_FA_TILING(tag, kind)                                            \
+    REGISTER_SOP_TILING(tag, kind,                                               \
+        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::QkvTiling,                     \
+        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::D1Tiling,                      \
+        qwen27b_sopdev::FaOutTiling)
+REGISTER_FA_TILING(qwen27b_fa_tiling, qwen27b::node::FullMixer);
+REGISTER_FA_TILING(qwen27b_fa_bf16_tiling, qwen27b_sopdev::kFaBf16NodeKind);
+REGISTER_FA_TILING(qwen27b_fa_e2e_tiling, qwen27b::fa_e2e::kNodeKind);
+REGISTER_FA_TILING(qwen27b_fa_e2e_bf16_tiling,
+                   qwen27b_sopdev::kFaE2eBf16NodeKind);
+#undef REGISTER_FA_TILING

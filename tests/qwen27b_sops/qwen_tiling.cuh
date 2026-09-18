@@ -1,0 +1,109 @@
+#ifndef TESTS_QWEN27B_SOPS_QWEN_TILING_CUH
+#define TESTS_QWEN27B_SOPS_QWEN_TILING_CUH
+
+#include "tapid/tiling.cuh"
+#include "tapid/stage_tiling.cuh"
+
+namespace qwen27b_sopdev {
+
+// PR #169's D1 policy, retained explicitly for Qwen non-GEMM stages so the
+// Step-A A/B changes only GEMM-family geometry.
+__host__ __device__ inline bool D1Tiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    if (out == nullptr || q.cols == 0u) return false;
+    uint32_t tile_rows = q.rows == 0u
+        ? 1u : tapid::CeilDivU32(q.rows, tapid::model_config::kListGroupCap);
+    uint32_t tile_cols = q.cols < 256u ? q.cols : 256u;
+    if (q.shape == StageShape::RowReduce) tile_cols = q.cols;
+    if (q.shape == StageShape::Sequence) tile_rows = q.rows;
+    *out = tapid::TileChoice{tile_rows, tile_cols};
+    return true;
+}
+
+struct GemmTimesUs10 {
+    uint16_t r1, r2, r4, r8, r13, r16, r128c128;
+};
+
+__host__ __device__ inline uint32_t ThinTimeUs10(
+    const GemmTimesUs10& t, uint32_t rows)
+{
+    if (rows <= 1u) return t.r1;
+    if (rows <= 2u) return t.r2;
+    if (rows <= 4u) return t.r4;
+    if (rows <= 8u) return t.r8;
+    if (rows <= 13u) return t.r13;
+    return t.r16;
+}
+
+__host__ __device__ inline bool CostDrivenGemmTiling(
+    const tapid::TileQuery& q, const GemmTimesUs10& times,
+    tapid::TileChoice* out)
+{
+    if (out == nullptr || q.cols == 0u || q.n_workers == 0u ||
+        q.shape != StageShape::Uniform) return false;
+    if (q.rows == 0u) {
+        *out = tapid::TileChoice{1u, 256u};
+        return true;
+    }
+
+    constexpr uint32_t kThinRows[] = {1u, 2u, 4u, 8u, 16u};
+    uint64_t best_cost = UINT64_MAX;
+    tapid::TileChoice best{};
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        const uint32_t tm = kThinRows[i];
+        const uint32_t row_tiles = tapid::CeilDivU32(q.rows, tm);
+        if (row_tiles > tapid::model_config::kListGroupCap) continue;
+        const uint64_t jobs = (uint64_t)row_tiles *
+            tapid::CeilDivU32(q.cols, 256u);
+        const uint64_t waves = (jobs + q.n_workers - 1u) / q.n_workers;
+        const uint32_t realized_rows = q.rows < tm ? q.rows : tm;
+        const uint64_t cost = waves * ThinTimeUs10(times, realized_rows);
+        if (cost < best_cost) {
+            best_cost = cost;
+            best = tapid::TileChoice{tm, 256u};
+        }
+    }
+
+    const uint32_t row_tiles = tapid::CeilDivU32(q.rows, 128u);
+    if (row_tiles <= tapid::model_config::kListGroupCap) {
+        const uint64_t jobs = (uint64_t)row_tiles *
+            tapid::CeilDivU32(q.cols, 128u);
+        const uint64_t waves = (jobs + q.n_workers - 1u) / q.n_workers;
+        const uint64_t cost = waves * times.r128c128;
+        if (cost < best_cost) {
+            best_cost = cost;
+            best = tapid::TileChoice{128u, 128u};
+        }
+    }
+    if (best_cost == UINT64_MAX) return false;
+    *out = best;
+    return true;
+}
+
+// Per-job body cost of the PR #169 bodies in tenths of a microsecond:
+// thin jobs at rows 1/2/4/8/13/16 x 256 cols, then the staged 128 x 128 job.
+// Median of three rounds of `op_body_bench` on L20X (2026-09-18), one job per
+// worker for every column tile of one row tile, BF16 weights, F32 activations.
+#define QWEN_GEMM_TILING_FN(name, ...)                                           \
+    __host__ __device__ inline bool name(                                       \
+        const tapid::TileQuery& q, tapid::TileChoice* out) {                    \
+        return CostDrivenGemmTiling(q, GemmTimesUs10{__VA_ARGS__}, out);        \
+    }
+QWEN_GEMM_TILING_FN(GateUpTiling,
+                    2093u, 2394u, 2935u, 3858u, 7091u, 7103u, 17971u)
+QWEN_GEMM_TILING_FN(DownTiling,
+                    3708u, 5357u, 7515u, 11595u, 33072u, 33227u, 37725u)
+QWEN_GEMM_TILING_FN(GdnInputTiling,
+                    1498u, 1772u, 2597u, 4071u, 10761u, 10768u, 26007u)
+QWEN_GEMM_TILING_FN(OutProjTiling,
+                    1506u, 2020u, 2732u, 4038u, 12570u, 12608u, 22201u)
+QWEN_GEMM_TILING_FN(QkvTiling,
+                    1765u, 2093u, 2447u, 4077u, 12028u, 12053u, 26018u)
+QWEN_GEMM_TILING_FN(FaOutTiling,
+                    1515u, 1998u, 2957u, 4753u, 13454u, 13494u, 22065u)
+#undef QWEN_GEMM_TILING_FN
+
+}  // namespace qwen27b_sopdev
+
+#endif

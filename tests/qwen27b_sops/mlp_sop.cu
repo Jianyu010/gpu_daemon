@@ -2,6 +2,7 @@
 //   RmsNorm(x) -> GateUpSwiGLU(Wg, Wu) -> DownAccum(Wd, residual=x)
 
 #include "mlp_sop.cuh"
+#include "qwen_tiling.cuh"
 #include "tapid/weights.cuh"
 
 namespace {
@@ -116,3 +117,21 @@ REGISTER_SOP(qwen27b_mlp_gdn_e2e_bf16,
 REGISTER_SOP(qwen27b_mlp_gate_test,
              qwen27b_sopdev::kMlpGateTestNodeKind,
              QWEN27B_MLP_GATE_TEST_SOP);
+REGISTER_SOP_TILING(qwen27b_mlp_tiling, qwen27b_sopdev::kMlpNodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_bf16_tiling, qwen27b_sopdev::kMlpBf16NodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_gdn_e2e_tiling,
+                    qwen27b_sopdev::kMlpGdnE2eNodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_gdn_e2e_bf16_tiling,
+                    qwen27b_sopdev::kMlpGdnE2eBf16NodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_gate_test_tiling,
+                    qwen27b_sopdev::kMlpGateTestNodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
