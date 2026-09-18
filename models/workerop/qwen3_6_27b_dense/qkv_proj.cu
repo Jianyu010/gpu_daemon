@@ -229,7 +229,7 @@ __device__ void GemmMicroTile(
                         const uint32_t k = k4 * 4u + kk;
                         float b[COL_DIM_PER_THREAD];
                         LoadFragment(current_b + k * COL_DIM_PER_BLOCK +
-                                         t.x * COL_DIM_PER_THREAD, b);
+                                         (t.linear_id & 15u) * COL_DIM_PER_THREAD, b);
                         #pragma unroll
                         for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
                             #pragma unroll

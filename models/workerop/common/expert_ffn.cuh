@@ -29,6 +29,32 @@ __device__ __forceinline__ void ElemStore(__nv_bfloat16* p, uint64_t i, float v)
     p[i] = __float2bfloat16(v);
 }
 
+// One thread's 8 consecutive values of a shared-memory row as vector loads
+// (two float4 for 8 floats, one uint4 for 8 bf16). Replaces 8 scalar
+// ElemLoad reads per fragment per k.
+template <typename T>
+__device__ __forceinline__ void LoadFrag8(const T* p, float* dst)
+{
+    if constexpr (sizeof(T) == 4u) {
+        const float4 v0 = *reinterpret_cast<const float4*>(p);
+        const float4 v1 = *reinterpret_cast<const float4*>(p + 4u);
+        dst[0] = v0.x; dst[1] = v0.y; dst[2] = v0.z; dst[3] = v0.w;
+        dst[4] = v1.x; dst[5] = v1.y; dst[6] = v1.z; dst[7] = v1.w;
+    } else {
+        const uint4 v = *reinterpret_cast<const uint4*>(p);
+        const float2 f0 = __bfloat1622float2(
+            *reinterpret_cast<const __nv_bfloat162*>(&v.x));
+        const float2 f1 = __bfloat1622float2(
+            *reinterpret_cast<const __nv_bfloat162*>(&v.y));
+        const float2 f2 = __bfloat1622float2(
+            *reinterpret_cast<const __nv_bfloat162*>(&v.z));
+        const float2 f3 = __bfloat1622float2(
+            *reinterpret_cast<const __nv_bfloat162*>(&v.w));
+        dst[0] = f0.x; dst[1] = f0.y; dst[2] = f1.x; dst[3] = f1.y;
+        dst[4] = f2.x; dst[5] = f2.y; dst[6] = f3.x; dst[7] = f3.y;
+    }
+}
+
 static constexpr uint32_t EXPERT_FFN_BK = 16u;
 // GateUp TRIPLE-buffers the A tile (cold activations, the long-latency side)
 // and DOUBLE-buffers both weight tiles (L2-resident weights, lookahead 1
@@ -266,26 +292,55 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
             __syncthreads();
 
             // GateUp owns two 8x8 accumulator fragments and sits at the
-            // register ceiling (254/255 with __launch_bounds__(256,1)), so the
-            // MAC keeps its scalar ElemLoad reads — hoisting fragments here
-            // would spill. K-block order and FMA order are unchanged.
+            // register ceiling (254/255 with __launch_bounds__(256,1)). The
+            // MAC was previously 128 scalar B loads per k per thread — its
+            // dominant issue cost. Both fragments are now hoisted once per k
+            // (one 16 B vector LDS each) and A is read 4 k at a time (one
+            // vector LDS per row), riding on the k4 chunking to keep the live
+            // A fragment bounded. Watch ptxas spill numbers: if the two 8-float
+            // fragments push past the ceiling, this is the first thing to
+            // revert. K-block order and FMA order are unchanged.
             const uint32_t buf = j % 3u;
             const uint32_t bbuf = j % 2u;
             TA* current_a = buf == 0u ? sA0 : (buf == 1u ? sA1 : sA2);
             TG* current_bg = bbuf == 0u ? sBg0 : sBg1;
             TU* current_bu = bbuf == 0u ? sBu0 : sBu1;
-            // Cap the unroll at 4: GateUp owns two 8x8 accumulator fragments
-            // (128 regs) and spills at full 16x unroll; a shorter scheduler
-            // window is the cheap experiment before restructuring the MAC.
-            #pragma unroll 4
-            for (uint32_t k = 0; k < BK; k++) {
+            #pragma unroll
+            for (uint32_t k4 = 0; k4 < BK / 4u; k4++) {
+                float a[ROW_DIM_PER_THREAD][4];
                 #pragma unroll
                 for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
-                    const float a = ElemLoad(current_a, ((t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r) * BK + k);
+                    const TA* pa = current_a +
+                        ((t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r) * BK + k4 * 4u;
+                    if constexpr (sizeof(TA) == 4u) {
+                        const float4 v = *reinterpret_cast<const float4*>(pa);
+                        a[r][0] = v.x; a[r][1] = v.y; a[r][2] = v.z; a[r][3] = v.w;
+                    } else {
+                        const uint2 v = *reinterpret_cast<const uint2*>(pa);
+                        const float2 f0 = __bfloat1622float2(
+                            *reinterpret_cast<const __nv_bfloat162*>(&v.x));
+                        const float2 f1 = __bfloat1622float2(
+                            *reinterpret_cast<const __nv_bfloat162*>(&v.y));
+                        a[r][0] = f0.x; a[r][1] = f0.y; a[r][2] = f1.x; a[r][3] = f1.y;
+                    }
+                }
+                #pragma unroll
+                for (uint32_t kk = 0; kk < 4u; kk++) {
+                    const uint32_t k = k4 * 4u + kk;
+                    float bg[COL_DIM_PER_THREAD];
+                    float bu[COL_DIM_PER_THREAD];
+                    LoadFrag8(current_bg + k * COL_DIM_PER_BLOCK +
+                                  (t.linear_id & 15u) * COL_DIM_PER_THREAD, bg);
+                    LoadFrag8(current_bu + k * COL_DIM_PER_BLOCK +
+                                  (t.linear_id & 15u) * COL_DIM_PER_THREAD, bu);
                     #pragma unroll
-                    for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
-                        accg[r][c] += a * ElemLoad(current_bg, k * COL_DIM_PER_BLOCK + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c);
-                        accu[r][c] += a * ElemLoad(current_bu, k * COL_DIM_PER_BLOCK + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c);
+                    for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
+                        const float ar = a[r][kk];
+                        #pragma unroll
+                        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+                            accg[r][c] += ar * bg[c];
+                            accu[r][c] += ar * bu[c];
+                        }
                     }
                 }
             }
