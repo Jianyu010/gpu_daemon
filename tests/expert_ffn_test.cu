@@ -7,8 +7,8 @@
 // Build + run on the GPU node:
 //   make expert-ffn-test ARCH=sm_89
 //   ./build/expert_ffn_test
-// (or: nvcc -I include -std=c++17 -rdc=true tests/expert_ffn_test.cu \
-//        src/kernels/expert_ffn.cu -o build/expert_ffn_test)
+// (or: nvcc -Iinclude -I. -std=c++17 -rdc=true tests/expert_ffn_test.cu \
+//        src/kernels/expert_ffn.cu src/registries.cu -o build/expert_ffn_test)
 
 #include <cmath>
 #include <cstdint>
