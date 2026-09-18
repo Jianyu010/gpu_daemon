@@ -23,7 +23,7 @@
 
 namespace {
 
-// Shared K-tiles, each DOUBLE-BUFFERED (2 * BK * 128 elements per operand):
+// Shared K-tiles, each DOUBLE-BUFFERED (2 * kBK * 128 elements per operand):
 // sA holds the input tile in its storage dtype, sB the weight tile in its
 // storage dtype. Both stream in with cp.async one K-block ahead of the MAC —
 // the A tile used to be register-prefetched through a per-load asm barrier,
@@ -31,8 +31,6 @@ namespace {
 // SM there is no second CTA to fill that window). Element copies are linear,
 // so the old +4 row padding that defused the transposed StageTile store's
 // bank conflicts goes away with the transposed store itself.
-constexpr uint32_t kAElements = (uint32_t)ROW_DIM_PER_BLOCK * kBK;
-constexpr uint32_t kBElements = kBK * (uint32_t)COL_DIM_PER_BLOCK;
 
 // One thread's 8 consecutive values of a shared-memory row, as 16-byte vector
 // loads: two float4 for 8 floats, one float4 for 8 bf16 (exactly 16 bytes).
@@ -84,6 +82,9 @@ __device__ __forceinline__ float LoadElement(const __nv_bfloat16* p, uint32_t i)
 // pairing), 32 KB with F32 — under WORKER_OP_MAX_SMEM_BYTES (the gateup
 // reservation, 48 KB).
 constexpr uint32_t kBK = 16u;
+
+constexpr uint32_t kAElements = (uint32_t)ROW_DIM_PER_BLOCK * kBK;
+constexpr uint32_t kBElements = kBK * (uint32_t)COL_DIM_PER_BLOCK;
 
 // Y[rows, cols] = (H · Wd) + residual over the output tile
 // [row_beg,row_end) × [col_beg,col_end). K = inner dim (d_ffn), N = output
