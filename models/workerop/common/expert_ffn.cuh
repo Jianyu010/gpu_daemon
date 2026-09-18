@@ -30,16 +30,19 @@ __device__ __forceinline__ void ElemStore(__nv_bfloat16* p, uint64_t i, float v)
 }
 
 static constexpr uint32_t EXPERT_FFN_BK = 16u;
-// GateUp TRIPLE-buffers BOTH operands: sA[3][BK][ROW_DIM_PER_BLOCK] (input
-// dtype) + sBg[3][BK][COL_DIM_PER_BLOCK] + sBu[3][BK][COL_DIM_PER_BLOCK], so
-// the K-loop runs a lookahead-2 pipeline — K-blocks j and j+1 are in flight
-// while block j accumulates and block j+2 is issued into the buffer block
-// j-1 just vacated. Worst case (TA=TG=TU=float) is
-// (3*BK*ROW + 6*BK*COL) * 4 B = 72 KB; the persistent launch already opts in
-// via cudaFuncAttributeMaxDynamicSharedMemorySize.
+// GateUp TRIPLE-buffers the A tile (cold activations, the long-latency side)
+// and DOUBLE-buffers both weight tiles (L2-resident weights, lookahead 1
+// suffices): sA[3][BK][ROW_DIM_PER_BLOCK] + sBg[2][BK][COL_DIM_PER_BLOCK] +
+// sBu[2][BK][COL_DIM_PER_BLOCK]. Worst case (TA=TG=TU=float) is
+// (3*BK*ROW + 4*BK*COL) * 4 B = 56 KB — deliberately under 64 KB: the A100's
+// L1/smem carveout is bucketed, and reserving 72 KB for a full triple buffer
+// pushed the persistent kernel from the 64 KB bucket to the 100 KB bucket,
+// cutting every other body's L1 by a third (spill-heavy gdn_scan regressed
+// 2.3x that way). The persistent launch already opts in via
+// cudaFuncAttributeMaxDynamicSharedMemorySize.
 static constexpr size_t EXPERT_FFN_GATEUP_SMEM_BYTES =
     (3u * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-     6u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
+     4u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 static constexpr size_t EXPERT_FFN_DOWN_SMEM_BYTES =
     (EXPERT_FFN_BK * ROW_DIM_PER_BLOCK + 2u * EXPERT_FFN_BK * COL_DIM_PER_BLOCK) * sizeof(float);
 // Full attention stages one 8x256 K block and one equally sized V block.
@@ -70,7 +73,7 @@ template <typename TA, typename TG, typename TU>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
 {
     return 3u * sizeof(TA) * EXPERT_FFN_BK * ROW_DIM_PER_BLOCK +
-           3u * (sizeof(TG) + sizeof(TU)) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
+           2u * (sizeof(TG) + sizeof(TU)) * EXPERT_FFN_BK * COL_DIM_PER_BLOCK;
 }
 template <typename TA, typename TB>
 __host__ __device__ constexpr size_t ExpertFfnGateUpSmemBytes()
@@ -166,13 +169,17 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
     float accu[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
     // One raw byte region carved into independently typed spans: activations,
-    // gate weights and up weights may all have different storage dtypes. All
-    // three are TRIPLE-BUFFERED (3 * BK elements per span) so the K-loop runs
-    // a lookahead-2 pipeline: K-blocks j and j+1 are in flight while block j
-    // accumulates, and block j+2 is issued into the buffer block j-1 just
+    // gate weights and up weights may all have different storage dtypes. The A
+    // span is TRIPLE-BUFFERED so the K-loop runs lookahead 2 on the cold
+    // activation side: A-blocks j and j+1 are in flight while block j
+    // accumulates and block j+2 is issued into the buffer block j-1 just
     // vacated (with one CTA per SM there is no second CTA to fill the window,
     // and the loaded-memory latency tail a 1-deep pipeline exposed every
-    // iteration needs two K-blocks of MAC to hide).
+    // iteration needs two K-blocks of MAC to hide). Both weight spans are
+    // DOUBLE-BUFFERED with lookahead 1: weights stream from L2, whose latency
+    // one K-block of MAC already hides, and keeping them at 2 buffers holds
+    // the worst-case carve to 56 KB — inside the A100's 64 KB carveout bucket
+    // (see EXPERT_FFN_GATEUP_SMEM_BYTES).
     constexpr uint32_t kAElements = BK * ROW_DIM_PER_BLOCK;
     constexpr uint32_t kBElements = BK * COL_DIM_PER_BLOCK;
     extern __shared__ char ffn_smem[];
@@ -181,12 +188,10 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
     TA* sA2 = sA1 + kAElements;
     TG* sBg0 = reinterpret_cast<TG*>(ffn_smem + 3u * sizeof(TA) * kAElements);
     TG* sBg1 = sBg0 + kBElements;
-    TG* sBg2 = sBg1 + kBElements;
     TU* sBu0 = reinterpret_cast<TU*>(
         ffn_smem + 3u * sizeof(TA) * kAElements +
-        3u * sizeof(TG) * kBElements);
+        2u * sizeof(TG) * kBElements);
     TU* sBu1 = sBu0 + kBElements;
-    TU* sBu2 = sBu1 + kBElements;
 
     if (K != 0) {
         // A tile element i = (m = i / BK, k = i % BK): row-major, so the raw
@@ -212,7 +217,7 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
             return i < kBElements && base + k < K && n < tile_width;
         };
         auto stage_bg = [&](uint32_t k_base, uint32_t stage) {
-            TG* dst = stage == 0u ? sBg0 : (stage == 1u ? sBg1 : sBg2);
+            TG* dst = stage == 0u ? sBg0 : sBg1;
             AsyncStageBTile(kBElements, t, dst,
                 [&](uint32_t i) -> const TG* {
                     const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
@@ -220,7 +225,7 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
                 }, [&](uint32_t i) -> bool { return valid_b(k_base, i); });
         };
         auto stage_bu = [&](uint32_t k_base, uint32_t stage) {
-            TU* dst = stage == 0u ? sBu0 : (stage == 1u ? sBu1 : sBu2);
+            TU* dst = stage == 0u ? sBu0 : sBu1;
             AsyncStageBTile(kBElements, t, dst,
                 [&](uint32_t i) -> const TU* {
                     const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
@@ -228,31 +233,35 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
                 }, [&](uint32_t i) -> bool { return valid_b(k_base, i); });
         };
 
-        // Prologue: K-blocks 0 and 1 in flight; the loop's first wait covers
-        // block 0. Three cp.async groups are committed per K-block (A, gate,
-        // up), which is what the wait prior counts.
+        // Prologue: A-blocks 0 and 1 in flight, weight-block 0 in flight; the
+        // loop's first wait covers block 0. Three cp.async groups are
+        // committed per K-block (A, gate, up), which is what the wait prior
+        // counts.
         const uint32_t n_blocks = (K + BK - 1u) / BK;
         stage_a(0u, 0u);
         stage_bg(0u, 0u);
         stage_bu(0u, 0u);
         if (n_blocks > 1u) {
             stage_a(BK, 1u);
-            stage_bg(BK, 1u);
-            stage_bu(BK, 1u);
         }
         for (uint32_t j = 0; j < n_blocks; j++) {
             const uint32_t k_base = j * BK;
             const bool has_next = j + 1u < n_blocks;
             const bool has_next2 = j + 2u < n_blocks;
-            uint32_t prior = has_next ? 3u : 0u;
-            if (has_next2) {
-                const uint32_t next2_k_base = k_base + 2u * BK;
-                const uint32_t next2_buf = (j + 2u) % 3u;
-                stage_a(next2_k_base, next2_buf);
-                stage_bg(next2_k_base, next2_buf);
-                stage_bu(next2_k_base, next2_buf);
-                prior += 3u;
+            // Top of iteration j: stage weight-block j+1 into the ping-pong
+            // buffer block j-1 just vacated, and A-block j+2 into the 3-cycle
+            // A buffer.
+            if (has_next) {
+                stage_bg(k_base + BK, (j + 1u) % 2u);
+                stage_bu(k_base + BK, (j + 1u) % 2u);
             }
+            if (has_next2) {
+                stage_a(k_base + 2u * BK, (j + 2u) % 3u);
+            }
+            // Outstanding groups after these commits: A(j+1) [1] + gate/up of
+            // j+1 [2] + A(j+2) [1] = 4 in steady state; 3 once A(j+2) doesn't
+            // exist; 0 on the last iteration.
+            uint32_t prior = has_next2 ? 4u : (has_next ? 3u : 0u);
             WaitAsyncStage(prior);
             __syncthreads();
 
@@ -261,9 +270,10 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
             // MAC keeps its scalar ElemLoad reads — hoisting fragments here
             // would spill. K-block order and FMA order are unchanged.
             const uint32_t buf = j % 3u;
+            const uint32_t bbuf = j % 2u;
             TA* current_a = buf == 0u ? sA0 : (buf == 1u ? sA1 : sA2);
-            TG* current_bg = buf == 0u ? sBg0 : (buf == 1u ? sBg1 : sBg2);
-            TU* current_bu = buf == 0u ? sBu0 : (buf == 1u ? sBu1 : sBu2);
+            TG* current_bg = bbuf == 0u ? sBg0 : sBg1;
+            TU* current_bu = bbuf == 0u ? sBu0 : sBu1;
             // Cap the unroll at 4: GateUp owns two 8x8 accumulator fragments
             // (128 regs) and spills at full 16x unroll; a shorter scheduler
             // window is the cheap experiment before restructuring the MAC.
@@ -280,8 +290,9 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
                 }
             }
 
-            // All warps done with buffer j%3 — iteration j+1 re-fills it with
-            // K-block j+3.
+            // All warps done with A buffer j%3 and weight buffer j%2 —
+            // iteration j+1 re-fills the weight buffer with weight-block j+2
+            // and the A buffer with A-block j+3.
             __syncthreads();
         }
     }

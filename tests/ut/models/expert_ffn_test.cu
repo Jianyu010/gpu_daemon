@@ -229,7 +229,7 @@ int main()
     cudaMalloc(&dY, (size_t)M * d_model * sizeof(float));
 
     const dim3 block(16, 16);
-    // The triple-buffered gateup pipeline stages 72 KB — over the 48 KB
+    // The pipelined gateup stages 56 KB — over the 48 KB
     // default dynamic-smem ceiling on sm_80/89, so opt in before launching.
     cudaError_t attr_err = cudaFuncSetAttribute(
         RunGateUp, cudaFuncAttributeMaxDynamicSharedMemorySize,

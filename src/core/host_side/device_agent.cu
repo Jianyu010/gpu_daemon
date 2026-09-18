@@ -306,10 +306,12 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // the ordered cleanup). What is left is one issuer, the four coordination
     // daemons, and the host command decoder.
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
-    // The triple-buffered gateup A+B pipeline (sA, sBg, sBu: 3 buffers each,
-    // lookahead 2) currently sets the WorkerOP-wide maximum at 72 KiB.
-    // Explicitly opt in to that exact dynamic amount; do not reserve the
-    // device-wide ceiling.
+    // The gateup A+B pipeline (A triple-buffered lookahead 2, weights
+    // double-buffered) currently sets the WorkerOP-wide maximum at 56 KiB —
+    // deliberately inside the A100's 64 KiB smem/L1 carveout bucket: a larger
+    // reservation drops every body's L1 by a third (gdn_scan regressed 2.3x
+    // under a 72 KiB reservation). Explicitly opt in to that exact dynamic
+    // amount; do not reserve the device-wide ceiling.
     // cudaFuncAttributeMaxDynamicSharedMemorySize is a PER-DEVICE attribute, so it
     // must be set with the target device current for EVERY device — a process-wide
     // "once" guard breaks multi-GPU (device 1's omni_entry launch then fails with

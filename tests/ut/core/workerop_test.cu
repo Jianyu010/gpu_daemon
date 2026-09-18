@@ -598,7 +598,7 @@ static bool run_dtype_refusal_probe()
     // 16x16 and the real staging size: the supported-combination bit runs the FFN body,
     // which indexes by tl.x/tl.y and stages through extern __shared__. A 1-D block or a
     // zero-byte dynamic allocation corrupts or hangs rather than failing.
-    // The triple-buffered gateup staging (72 KB) exceeds the 48 KB default
+    // The pipelined gateup staging (56 KB) exceeds the 48 KB default
     // dynamic-smem ceiling — opt in before launching at that size.
     cudaError_t attr_err = cudaFuncSetAttribute(
         DTypeRefusalProbe, cudaFuncAttributeMaxDynamicSharedMemorySize,
