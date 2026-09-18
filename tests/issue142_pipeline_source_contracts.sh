@@ -6,7 +6,7 @@ fail() {
     exit 1
 }
 
-helper=include/auxiliary.cuh
+helper=tools/tile_staging.cuh
 sites=(
     src/kernels/gemm.cu
     include/kernels/expert_ffn.cuh

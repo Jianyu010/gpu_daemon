@@ -25,7 +25,7 @@ check "ThreadLayout exposes only linear coordinates" \
         in_layout && /uint32_t stride/ { found++ }
         in_layout && /uint32_t x|uint32_t y/ { exit 1 }
         END { if (!in_layout) exit 1 }
-    ' include/auxiliary.cuh
+    ' tools/thread_layout.cuh
 check "production worker CTA is one-dimensional" \
     grep -Eq 'dim3 worker_block\(N_THREADS_PER_WORKER, 1, 1\)' src/device_agent.cu
 check "worker wrapper copies the authoritative rectangle" \

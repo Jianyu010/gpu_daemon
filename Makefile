@@ -6,7 +6,7 @@ BUILD_DIR := build
 ARCH ?= sm_80
 DEBUG ?= 0
 
-INC_FLAGS := -I$(INC_DIR)
+INC_FLAGS := -I$(INC_DIR) -I.
 STD_FLAGS := -std=c++17
 ARCH_FLAGS := -arch=$(ARCH)
 RDC_FLAGS := -rdc=true
@@ -35,7 +35,8 @@ DEPFLAGS := -MMD -MP
 # than the nvlink one: the gate runs, passes, and reports on code you did not build.
 # Coarse on purpose (any header rebuilds every single-shot binary): these are gate
 # binaries built rarely, and the alternative is trusting a stale pass.
-HEADERS := $(shell find $(INC_DIR) -name '*.cuh' -o -name '*.h')
+TOOLS_DIR := tools
+HEADERS := $(shell find $(INC_DIR) $(TOOLS_DIR) -name '*.cuh' -o -name '*.h')
 # Recipes below pass $(NVCC_INPUTS) instead of $^: the header prerequisites exist to
 # trigger a rebuild, and nvcc must not be handed a .cuh ("nvcc fatal: Don't know what
 # to do with 'include/func_registry.cuh'"). Recursive '=' so it expands per recipe.
