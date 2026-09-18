@@ -102,12 +102,14 @@ constexpr bool SameKernelDescriptor(const tapid::KernelDescriptor& lhs,
 
 constexpr tapid::KernelDescriptor MATRIX_SUM_DESC{
     1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
-    tapid::WeightLayoutRule::ExpertMatrix, tapid::WeightExtentRule::ByDimRule,
-    StageShape::Uniform, 0u, 0u, 0u, 0u};
+    tapid::WeightLayoutRule::ExpertMatrix};
 
-// Value pin for matrix_sum.cu's private EXPERT_ELEMENTWISE_DESC.  This is
-// deliberately local: including a kernel header here would violate the
-// developer-TU boundary enforced by sdk_boundary_lint.sh.
+// Explicit value pin for matrix_sum.cu's private EXPERT_ELEMENTWISE_DESC.
+// MATRIX_SUM_DESC intentionally omits these trailing aggregate fields, so the
+// static assertion below proves their C++ zero/default values stay equivalent
+// to ByDimRule, Uniform, and the unbounded resource limits.  This is local
+// because including a kernel header here would violate the developer-TU
+// boundary enforced by sdk_boundary_lint.sh.
 constexpr tapid::KernelDescriptor EXPERT_ELEMENTWISE_DESC_PIN{
     1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
     tapid::WeightLayoutRule::ExpertMatrix, tapid::WeightExtentRule::ByDimRule,
@@ -273,3 +275,28 @@ REGISTER_SOP(sop_gate_expand, (BlockClass)8, SOP_GATE_EXPAND);
 REGISTER_WORKER_OP(stage_tag, FuncType::StageTag, StageTagBody, STAGE_TAG_DESC);
 REGISTER_WORKER_OP(residual_add, (FuncType)24, ResidualAddBody, RESIDUAL_ADD_DESC);
 // MatrixSum's registration comes from src/kernels/matrix_sum.cu.
+
+// Host gate front door: before InitRegistries uploads anything, verify this
+// binary linked exactly one MatrixSum WorkerOP registration and that its real
+// host payload matches the fixture descriptor pinned above.
+bool VerifyBuiltinMatrixSumRegistration()
+{
+    const tapid::RegistrationList& list = tapid::RegistryList();
+    const tapid::KernelDescriptor* descriptor = nullptr;
+    uint32_t matches = 0u;
+    for (uint32_t i = 0u; i < list.n; ++i) {
+        const tapid::Registration& registration = list.items[i];
+        if (registration.plane != tapid::Plane::WorkerOp ||
+            registration.id != (uint16_t)FuncType::MatrixSum) {
+            continue;
+        }
+        ++matches;
+        if (registration.payload == nullptr ||
+            registration.payload_bytes != sizeof(tapid::KernelDescriptor)) {
+            return false;
+        }
+        descriptor = static_cast<const tapid::KernelDescriptor*>(registration.payload);
+    }
+    return matches == 1u && descriptor != nullptr &&
+           SameKernelDescriptor(*descriptor, MATRIX_SUM_DESC);
+}

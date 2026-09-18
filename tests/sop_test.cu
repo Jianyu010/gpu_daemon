@@ -60,6 +60,8 @@ static void report(const char* name, bool ok) {
     if (ok) g_pass++; else g_fail++;
 }
 
+bool VerifyBuiltinMatrixSumRegistration();
+
 // ---- programs ----
 
 // Gate C: TestA(MatSum,+expert) → TestB(StageTag ×2 RowStripe, +110) →
@@ -115,6 +117,9 @@ static SetProgramPayload make_program_fat_entry() {
 // ---- Gate H — host-only ----
 
 static void gate_h() {
+    report("H0 builtin MatrixSum descriptor: single linked registration matches fixture",
+           VerifyBuiltinMatrixSumRegistration());
+
     // H1: static-init host mirror — registered kinds visible, absent kinds null.
     report("H1 HostSopFor: TestA/TestB registered, Legacy absent, cap-guarded",
            tapid::HostSopFor((uint16_t)BlockClass::TestA) != nullptr &&
