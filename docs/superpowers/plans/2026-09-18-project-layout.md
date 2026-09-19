@@ -217,24 +217,24 @@ tests/          → 不受限（测的就是内部）
 
 ### Phase 0 — 基线与清理
 
-- [ ] **0.1** 在 base `ed3d279` 上跑 `VERIFY`，结果表写进 `docs/superpowers/plans/2026-09-18-project-layout-baseline.md`（只写 target 与 ok/FAIL、首条错误，不写节点路径）。
-- [ ] **0.2** 删除 §3.4 的文件。`git grep` 确认活代码（Makefile / scripts / src / include / tests / python）无引用；docs 里的历史引用不管。
-- [ ] **0.3** `VERIFY`，对比基线 → commit `chore(layout): drop one-shot reports and probes` → push。
+- [x] **0.1** 在 base `ed3d279` 上跑 `VERIFY`，结果表写进 `docs/superpowers/plans/2026-09-18-project-layout-baseline.md`（只写 target 与 ok/FAIL、首条错误，不写节点路径）。
+- [x] **0.2** 删除 §3.4 的文件。`git grep` 确认活代码（Makefile / scripts / src / include / tests / python）无引用；docs 里的历史引用不管。
+- [x] **0.3** `VERIFY`，对比基线 → commit `chore(layout): drop one-shot reports and probes` → push。
 
 ### Phase 1 — 容量归 core（第一处语义改动，布局不动）
 
-- [ ] **1.1** 新建 `include/capacity.cuh`（namespace `tapid::capacity`）：今天 `include/models/qwen36_27b_config.cuh` 的全部常量**数值逐字不变**，外加派生 `kMaxEdgesPerNode = kMaxStagesPerNode * kListGroupCap`（与 `qwen27b_capacity.cuh` 的定义一致）。文件头注释：这是 core 的编译期上限，模型在自己的 spec 里 static_assert 放得下。
-- [ ] **1.2** 全仓替换：`tapid::model_config::X` → `tapid::capacity::X`；`qwen27b::kMaxListsPerNode / kMaxStagesPerNode / kMaxRowGroups / kMaxEdgesPerNode` → `tapid::capacity::kMaxListsPerNode / kMaxStagesPerNode / kListGroupCap / kMaxEdgesPerNode`。涉及 core（`graph_builder.cuh` 30、`graph_instance.cuh` 4、`graph_orchestration.cu` 4、`device_agent.cu` 1、`tapid/worker_op.cuh`、`config.cuh` 注释）、模型（`qwen27b_contract.cuh` 7 处 `kWorkerSmemBytes`）、测试（`graph_builder_test.cu`、`graph_runtime_test.cu`、`datablock_test.cu`）。
-- [ ] **1.3** `git rm include/models/qwen36_27b_config.cuh include/models/qwen27b_capacity.cuh`；原先 include 它们的地方（`config.cuh`、`tapid/stage_tiling.cuh`、`graph_instance.cuh`、`qwen27b_contract.cuh`、测试）改 include `capacity.cuh`；`graph_orchestration.cuh` 删掉 `models/qwen27b_contract.cuh` 的 include，编不过就补 core/SDK 头（不许补 model 头）。`qwen27b_capacity.cuh` 里的 `static_assert(N_ROWS_BUFFER % ROW_DIM_PER_BLOCK == 0)` 挪进 `qwen27b_contract.cuh` §2。
-- [ ] **1.4** `device_agent.cu`：`WORKER_OP_MAX_SMEM_BYTES` → `tapid::capacity::kWorkerSmemBytes`，删 `#include "kernels/expert_ffn.cuh"`。在 `expert_ffn.cuh` 加 `static_assert(WORKER_OP_MAX_SMEM_BYTES == tapid::capacity::kWorkerSmemBytes, "omni_entry reserves kWorkerSmemBytes; the largest registered body must match it");`（今天两者都是 40960，`==` 保证发射配置 bit-identical）。
-- [ ] **1.5** 新契约 `tests/core_model_boundary.sh` + Makefile `test-core-model-boundary` + 加进 `run_gates.sh` CONTRACTS。检查 core 文件（`include/*.cuh include/tapid/*.cuh src/*.cu src/tapid/*.cu`，排除模型侧的 `include/tapid/thin_gemm.cuh`、`include/tapid/model_format_hf_qwen.cuh`、`src/tapid/model_format_hf_qwen.cu`；`src/kernels/`、`include/kernels/` 本来就不在范围内）里不出现 `#include "models/`、`#include "kernels/expert_ffn`、`qwen27b::`、`model_config`。先在 1.1 之前跑一次确认它 FAIL（证明能抓到），1.4 后 PASS。Phase 1c 会给它加词表规则。
-- [ ] **1.6** `VERIFY` → commit `refactor(core): capacity caps are core-owned; core no longer includes model headers` → push。
+- [x] **1.1** 新建 `include/capacity.cuh`（namespace `tapid::capacity`）：今天 `include/models/qwen36_27b_config.cuh` 的全部常量**数值逐字不变**，外加派生 `kMaxEdgesPerNode = kMaxStagesPerNode * kListGroupCap`（与 `qwen27b_capacity.cuh` 的定义一致）。文件头注释：这是 core 的编译期上限，模型在自己的 spec 里 static_assert 放得下。
+- [x] **1.2** 全仓替换：`tapid::model_config::X` → `tapid::capacity::X`；`qwen27b::kMaxListsPerNode / kMaxStagesPerNode / kMaxRowGroups / kMaxEdgesPerNode` → `tapid::capacity::kMaxListsPerNode / kMaxStagesPerNode / kListGroupCap / kMaxEdgesPerNode`。涉及 core（`graph_builder.cuh` 30、`graph_instance.cuh` 4、`graph_orchestration.cu` 4、`device_agent.cu` 1、`tapid/worker_op.cuh`、`config.cuh` 注释）、模型（`qwen27b_contract.cuh` 7 处 `kWorkerSmemBytes`）、测试（`graph_builder_test.cu`、`graph_runtime_test.cu`、`datablock_test.cu`）。
+- [x] **1.3** `git rm include/models/qwen36_27b_config.cuh include/models/qwen27b_capacity.cuh`；原先 include 它们的地方（`config.cuh`、`tapid/stage_tiling.cuh`、`graph_instance.cuh`、`qwen27b_contract.cuh`、测试）改 include `capacity.cuh`；`graph_orchestration.cuh` 删掉 `models/qwen27b_contract.cuh` 的 include，编不过就补 core/SDK 头（不许补 model 头）。`qwen27b_capacity.cuh` 里的 `static_assert(N_ROWS_BUFFER % ROW_DIM_PER_BLOCK == 0)` 挪进 `qwen27b_contract.cuh` §2。
+- [x] **1.4** `device_agent.cu`：`WORKER_OP_MAX_SMEM_BYTES` → `tapid::capacity::kWorkerSmemBytes`，删 `#include "kernels/expert_ffn.cuh"`。在 `expert_ffn.cuh` 加 `static_assert(WORKER_OP_MAX_SMEM_BYTES == tapid::capacity::kWorkerSmemBytes, "omni_entry reserves kWorkerSmemBytes; the largest registered body must match it");`（今天两者都是 40960，`==` 保证发射配置 bit-identical）。
+- [x] **1.5** 新契约 `tests/core_model_boundary.sh` + Makefile `test-core-model-boundary` + 加进 `run_gates.sh` CONTRACTS。检查 core 文件（`include/*.cuh include/tapid/*.cuh src/*.cu src/tapid/*.cu`，排除模型侧的 `include/tapid/thin_gemm.cuh`、`include/tapid/model_format_hf_qwen.cuh`、`src/tapid/model_format_hf_qwen.cu`；`src/kernels/`、`include/kernels/` 本来就不在范围内）里不出现 `#include "models/`、`#include "kernels/expert_ffn`、`qwen27b::`、`model_config`。先在 1.1 之前跑一次确认它 FAIL（证明能抓到），1.4 后 PASS。Phase 1c 会给它加词表规则。
+- [x] **1.6** `VERIFY` → commit `refactor(core): capacity caps are core-owned; core no longer includes model headers` → push。
 
 ### Phase 1b — Tier-1 内建 kernel 改成注册派发（第二处语义改动，布局不动）
 
 背景：`WorkerDispatch` 今天对 7 个 Tier-1 op 走 switch（签名 `(Job*, float* expert_head, ThreadLayout)`），其余走注册的 `TileCtx` body。`sops_builtin.cu` 给这 7 个 op 注册的是**只有描述符、body 为 nullptr** 的条目（`registries.cu` 见到 nullptr body 就跳过函数表）。
 
-- [ ] **1b.1** 逐个把 `src/kernels/{matrix_sum,elem_mul,gemm,softmax,activations}.cu` 改成 `__device__ bool XBody(tapid::TileCtx& ctx)`，**算术与循环顺序逐行不变**，只换取数来源：
+- [x] **1b.1** 逐个把 `src/kernels/{matrix_sum,elem_mul,gemm,softmax,activations}.cu` 改成 `__device__ bool XBody(tapid::TileCtx& ctx)`，**算术与循环顺序逐行不变**，只换取数来源：
   | 旧 | 新 |
   |---|---|
   | `job->output_{row,col}_{beg,end}` | `ctx.{row,col}_{beg,end}` |
@@ -246,21 +246,21 @@ tests/          → 不受限（测的就是内部）
   每个 kernel 先 `grep -n 'job->' <file>`，出现表外字段就停下来报告，不自行发明映射。F32 守卫：body 开头 `if (ctx.in(0) == nullptr || ctx.out() == nullptr) return false;`，有权重的再加 `ctx.weight(0) == nullptr`——受守卫的访问器对非 F32 返回 nullptr，与今天 `tier1_f32` 为假时返回 false 等价。
 
   **TileCtx& ABI adaptation:** 公开 ABI 固定为 `WorkerBodyFn = bool (*)(TileCtx&)`，因此 body 使用可变引用而不是本节早期文字的 `const TileCtx&`。这些内建 body 不修改 `ctx`；全局 ABI 改动不在本 Phase 范围内。
-- [ ] **1b.2** 把 `sops_builtin.cu` 里 7 行 `REGISTER_WORKER_OP(..., nullptr, DESC)` 连同描述符常量搬进各自 kernel TU，body 指针换成 1b.1 的函数；`sops_builtin.cu` 只剩 3 个 `REGISTER_SOP`。
-- [ ] **1b.3** `func_registry.cuh`：删掉 switch 与 5 个 `kernels/*.cuh` include，`WorkerDispatch` 只剩注册派发分支（`WorkerBodyFor` → `BuildTileCtx` → `body(ctx)`）。更新文件头注释（"加一个 FuncType 需要改这里"的 5 步说明作废）以及 `worker_op.cuh:449`、`sop_registry.cuh:46`、`registries.cu:471` 里 "Tier-1 switch / D4.1" 的注释。
-- [ ] **1b.4** 重复注册：今天不链 `sops_builtin.cu` 的 target（`sop_test`、`sop_gate_test`、`libtapid_py.so`、`libtapid_profile_py.so`、`sop_gate_profile_test`、wheel、movement）都链 `src/kernels/*.cu`；1b.2 之后它们会拿到 7 条新注册。其中 `tests/sop_test_sops.cu:244` 自己也注册了 `FuncType::MatrixSum`，同 id 两条注册会被 registry 标成 duplicate、两条都失效。处理：在 `tests/sop_test_sops.cu` 加 constexpr 逐字段比较，证明它的 `MATRIX_SUM_DESC` 与 builtin 的 `EXPERT_ELEMENTWISE_DESC` 相同（缺省字段 `weight_extent`/`shape` 为 0 = `ByDimRule`/`Uniform`），然后删掉夹具的那条注册；不相同就停下来报告。
-- [ ] **1b.5** 查 `sop_test --unsupported`、`sdk_dropin_sop_test`、`graph_builder_test` 是否依赖"某个 Tier-1 op 在该二进制里未注册"。H9/H10 用局部描述符数组，不受影响。有依赖的改用一个测试段的未注册 FuncType。
-- [ ] **1b.6** `VERIFY` → commit `refactor(worker): builtin ops dispatch through the registry; drop the Tier-1 switch` → push。
+- [x] **1b.2** 把 `sops_builtin.cu` 里 7 行 `REGISTER_WORKER_OP(..., nullptr, DESC)` 连同描述符常量搬进各自 kernel TU，body 指针换成 1b.1 的函数；`sops_builtin.cu` 只剩 3 个 `REGISTER_SOP`。
+- [x] **1b.3** `func_registry.cuh`：删掉 switch 与 5 个 `kernels/*.cuh` include，`WorkerDispatch` 只剩注册派发分支（`WorkerBodyFor` → `BuildTileCtx` → `body(ctx)`）。更新文件头注释（"加一个 FuncType 需要改这里"的 5 步说明作废）以及 `worker_op.cuh:449`、`sop_registry.cuh:46`、`registries.cu:471` 里 "Tier-1 switch / D4.1" 的注释。
+- [x] **1b.4** 重复注册：今天不链 `sops_builtin.cu` 的 target（`sop_test`、`sop_gate_test`、`libtapid_py.so`、`libtapid_profile_py.so`、`sop_gate_profile_test`、wheel、movement）都链 `src/kernels/*.cu`；1b.2 之后它们会拿到 7 条新注册。其中 `tests/sop_test_sops.cu:244` 自己也注册了 `FuncType::MatrixSum`，同 id 两条注册会被 registry 标成 duplicate、两条都失效。处理：在 `tests/sop_test_sops.cu` 加 constexpr 逐字段比较，证明它的 `MATRIX_SUM_DESC` 与 builtin 的 `EXPERT_ELEMENTWISE_DESC` 相同（缺省字段 `weight_extent`/`shape` 为 0 = `ByDimRule`/`Uniform`），然后删掉夹具的那条注册；不相同就停下来报告。
+- [x] **1b.5** 查 `sop_test --unsupported`、`sdk_dropin_sop_test`、`graph_builder_test` 是否依赖"某个 Tier-1 op 在该二进制里未注册"。H9/H10 用局部描述符数组，不受影响。有依赖的改用一个测试段的未注册 FuncType。
+- [x] **1b.6** `VERIFY` → commit `refactor(worker): builtin ops dispatch through the registry; drop the Tier-1 switch` → push。
 - [ ] **Checkpoint A 追加项**（在 1c 之后统一跑）：1b 用到的 GPU gate：`pipeline`（Legacy MatrixSum）、`sop`、`sop_unsupported`、`sop_gate`、`wheel`、`movement`、`runtime_api`、`step6p5`，另外 `phase3-e2e`、`phase4-e2e`、`ipc-e2e` 各跑一次（它们用 MatrixSum/ElemMul/SiLU/Gemm/Softmax/GELU）。Legacy 输出必须与 base 逐字节一致。
 
 ### Phase 1c — 词表移出 core + 抽出 tools/（第三处语义改动，布局不动，目标 bit-identical）
 
 所有 id 保持数值不变，所以二进制里的整数不变；改的只是"名字住在哪"。
 
-- [ ] **1c.1 tools/**：新建 `tools/thread_layout.cuh`（`struct ThreadLayout`）、`tools/tile_staging.cuh`（`TAPID_STAGE_UNROLL`、`StageTileU`、`StageTile`、`PrefetchedTile`、`PrefetchTile`、`CommitPrefetchedTile`、`AsyncStageBTile`、`WaitAsyncStage`，含原注释，原样剪切）、`tools/device_clock.cuh`（`TapidGlobalClockNs`、`TapidSmClock`）。`auxiliary.cuh` 改为 include 这三个（core 继续可见），自身只留 core 内部（PollBackoff、WorkerStatus*、DaemonStatus、`ShouldRun`、`LinearThreadLayout`、`BufferStatusToString`）。tools 头只许 include std/CUDA 与 `tools/`。Makefile：`INC_FLAGS += -I.`，`HEADERS` 覆盖 `tools/`。
-- [ ] **1c.2 模型只走 SDK**：`include/models/*.cuh`、`include/kernels/*.cuh`、`src/kernels/*.cu`、`include/tapid/thin_gemm.cuh`、`tests/qwen27b_ops/*`、`tests/qwen27b_sops/*` 里对 `config.cuh` / `buffer_types.cuh` / `auxiliary.cuh` / 任何非 `tapid/` core 头的 include，换成 `tapid/…` + `tools/…`。SDK 公共头缺的符号，在最贴切的 `tapid/*.cuh` 里显式导出，并在 commit message 里逐个列出。
-- [ ] **1c.3 FuncType**：core 的 `enum class FuncType : uint8_t` 去掉全部枚举项，注释写明 id 段（0–63 common + 测试，64+ 模型；`MAX_WORKER_OP` 上限不变）。新建 `include/kernels/op_ids.cuh`（Phase 3 搬到 `models/workerop/common/op_ids.cuh`）：`namespace common_op { inline constexpr FuncType MatrixSum{0}, ElemMul{1}, Gemm{2}, Softmax{3}, ReLU{4}, GELU{5}, SiLU{6}, GateUpSwiGLU{8}, Down{9}; }`；`StageTag{7}` 放进测试夹具公共头。全仓 `FuncType::X` → `common_op::X`（测试、`sops_builtin.cu`、`examples/` 也改，保持示例准确）。core 剩下的点名：`Job` 默认 `func_type{FuncType::MatrixSum}` → `FuncType{}`（同为 0）；其余两处见 1c.5、1c.6。
-- [ ] **1c.4 WeightRole**：core 只留 `enum class WeightRole : uint16_t { Invalid = UINT16_MAX };`。22 个角色按原数值挪走：qwen 角色 → `qwen27b_contract.cuh`（`namespace qwen27b::role`），`ExpertGate/Up/Down` → `op_ids.cuh`（`namespace common_role`）。`pyshim.cu` 的 ABI 表删掉角色项，python `tapid/bench/abi.py` 读取点改为从模型 python 常量取（`python/tapid/phase5b/qwen27b.py`，Phase 6 随它搬走）；ABI 表后续项若因删除而移位，同一 commit 里同步 `abi.py`，并跑 `test_bench_abi.py` / `test_protocol_abi.py`。
+- [x] **1c.1 tools/**：新建 `tools/thread_layout.cuh`（`struct ThreadLayout`）、`tools/tile_staging.cuh`（`TAPID_STAGE_UNROLL`、`StageTileU`、`StageTile`、`PrefetchedTile`、`PrefetchTile`、`CommitPrefetchedTile`、`AsyncStageBTile`、`WaitAsyncStage`，含原注释，原样剪切）、`tools/device_clock.cuh`（`TapidGlobalClockNs`、`TapidSmClock`）。`auxiliary.cuh` 改为 include 这三个（core 继续可见），自身只留 core 内部（PollBackoff、WorkerStatus*、DaemonStatus、`ShouldRun`、`LinearThreadLayout`、`BufferStatusToString`）。tools 头只许 include std/CUDA 与 `tools/`。Makefile：`INC_FLAGS += -I.`，`HEADERS` 覆盖 `tools/`。
+- [x] **1c.2 模型只走 SDK**：`include/models/*.cuh`、`include/kernels/*.cuh`、`src/kernels/*.cu`、`include/tapid/thin_gemm.cuh`、`tests/qwen27b_ops/*`、`tests/qwen27b_sops/*` 里对 `config.cuh` / `buffer_types.cuh` / `auxiliary.cuh` / 任何非 `tapid/` core 头的 include，换成 `tapid/…` + `tools/…`。SDK 公共头缺的符号，在最贴切的 `tapid/*.cuh` 里显式导出，并在 commit message 里逐个列出。
+- [x] **1c.3 FuncType**：core 的 `enum class FuncType : uint8_t` 去掉全部枚举项，注释写明 id 段（0–63 common + 测试，64+ 模型；`MAX_WORKER_OP` 上限不变）。新建 `include/kernels/op_ids.cuh`（Phase 3 搬到 `models/workerop/common/op_ids.cuh`）：`namespace common_op { inline constexpr FuncType MatrixSum{0}, ElemMul{1}, Gemm{2}, Softmax{3}, ReLU{4}, GELU{5}, SiLU{6}, GateUpSwiGLU{8}, Down{9}; }`；`StageTag{7}` 放进测试夹具公共头。全仓 `FuncType::X` → `common_op::X`（测试、`sops_builtin.cu`、`examples/` 也改，保持示例准确）。core 剩下的点名：`Job` 默认 `func_type{FuncType::MatrixSum}` → `FuncType{}`（同为 0）；其余两处见 1c.5、1c.6。
+- [x] **1c.4 WeightRole**：core 只留 `enum class WeightRole : uint16_t { Invalid = UINT16_MAX };`。22 个角色按原数值挪走：qwen 角色 → `qwen27b_contract.cuh`（`namespace qwen27b::role`），`ExpertGate/Up/Down` → `op_ids.cuh`（`namespace common_role`）。`pyshim.cu` 的 ABI 表删掉角色项，python `tapid/bench/abi.py` 读取点改为从模型 python 常量取（`python/tapid/phase5b/qwen27b.py`，Phase 6 随它搬走）；ABI 表后续项若因删除而移位，同一 commit 里同步 `abi.py`，并跑 `test_bench_abi.py` / `test_protocol_abi.py`。
 - [ ] **1c.5 Softmax 整行 tile**：`registries.cu` `UniformPlan` 今天按 `stage->func == Softmax` 决定整行。改成由描述符决定——先查 `TileStrategyInput` 能否拿到该 stage 的 `KernelDescriptor`，再枚举**所有**已注册描述符里 `shape == RowReduce` 的 op 与**所有** SOP 里用这些 op 且 stage shape 为 `Uniform` 的地方，证明新条件与旧条件选中的 (op, stage) 集合完全相同。证明不了就停下来报告（可能需要给 `KernelDescriptor` 加显式位，那是 SDK 改动，要用户点头）。
 - [ ] **1c.6 BlockClass / Legacy 路径（已调查，用户选方案 C，2026-09-19）**：调查结论——非 program 路径（`set_pipeline` / `update_directive` → `PipelineDescriptor`）**从不查询已注册 SOP**，node 0 只是标签（图只读 `group_count`），它的"配方"本来就内联在 core（`BuildPipelineGraph` 的 `SOP{}` + JobIssuer 的 SingleSink / RoutedExpert / `DefaultStageTiling` 默认值）；MatrixSum 只经两个 core 默认值漏进来：`device_agent.cu:925-938` 的默认 pipeline 与 `scheduler_daemons.cu:2502-2505` 读 `DataBlock.func_type`（默认 MatrixSum）的兜底。生产路径（pyshim / Qwen E2E）不走它。改动：
   1. `pipeline_validate.cuh:33-37` 删 Legacy/TestA/TestB 硬编码，改为 `return SopRegistered(k)`（或等价的注册查询）。
@@ -347,3 +347,20 @@ tests/          → 不受限（测的就是内部）
 - **节点上的 gitignored 数据**：`golden/real/` 搬家后旧路径的数据不会自己过去（Task 4.4）。
 - **Phase 1b 的链接集合变化**：原本不链 `sops_builtin.cu` 的 target 会多出 7 个已注册 op，这改变了这些二进制的"可用 op 集合"，靠 1b.4/1b.5 把依赖找全。
 - **编译 ≠ 行为**：`VERIFY` 只证明编译与静态契约；行为只能靠 Checkpoint A/B。
+
+## 8. 进度记录
+
+每个步骤完成（commit + 验证）后立即在此追加一行，不等整段做完。`VERIFY` 标签对应节点上的一次编译门禁运行；判据见 `2026-09-18-project-layout-baseline.md`。
+
+| 日期 | 步骤 | commit | 验证 | 备注 |
+|---|---|---|---|---|
+| 09-18 | 计划与决定 | e358161 fec6a88 f833859 bb98694 376fd8f | — | 计划；Tier-1 搬 models、golden → tests/golden、`qwen3_6_27b_dense`；编译门禁改在节点；依赖准则（core 不引用外部，模型只走 SDK，叶子代码进 `tools/`）→ 新增 Phase 1c；Legacy 路径选方案 C，空载 submit 报错 |
+| 09-18 | P0 基线与清理 | eadae78 | VERIFY `base` / `p0`：33/33 ok，契约全 PASS，pytest 6 failed / 119 passed（6 个既有失败） | 删 ISSUE122/130 报告、`phase4b_rename.pl`、`python/tools/`；spec ✅ |
+| 09-18 | P1 容量归 core | 7790e2b a621d5b | VERIFY `p1` / `p1fix` 与基线一致 | `include/capacity.cuh`；`core_model_boundary.sh` 契约（RED 48 处 → 0）；spec ✅，质量评审 4 项小修已落 |
+| 09-19 | P1b Tier-1 走注册派发 | e27999b 495ab00 73e961d | VERIFY `p1b` 与基线一致 | 删 switch 与 `expert_head`；夹具重复的 MatrixSum 描述符逐字段证等价后删除（重复注册会让 `InitRegistries` 整体失败）；首轮 spec 评审因限流中断，09-19 补跑 ✅（7 个 kernel 逐行等价、F32 守卫等价、每个 id 恰好一次注册） |
+| 09-19 | P1c.1 抽出 tools/ | 82c784b 883a23a 6370b7e | spec ✅ 质量 ✅；节点编译并入 `p1c5` | `tools/thread_layout.cuh` `tile_staging.cuh` `device_clock.cuh` |
+| 09-19 | P1c.2 模型只依赖 SDK + tools | a1921e7 | spec ✅ 质量 ✅；节点编译并入 `p1c5` | 44 个文件、10 个私有 include 归零，无 include 环 |
+| 09-19 | P1c.3 FuncType 词表出 core | eb7dfc2 fcded11 3ba5bdc da11f40 | spec ✅ 质量 ✅；节点编译并入 `p1c5` | core 只留不透明 `FuncType`；common/test 词表数值不变；id 头为叶子头 |
+| 09-19 | P1c.4 WeightRole 出 core | b8e8986 9fd6221 952fa2e | spec ✅ 质量 ✅；节点编译并入 `p1c5` | core 只剩 `WeightRole::Invalid`；pyshim ABI 表 40 → 21 项；python 用 `QWEN27B_ROLE_*`；`tapid.bench.abi` 不再拉 torch |
+| 09-19 | 流程备注 | — | — | P1c.1–1c.4 在另一会话完成，没跑节点编译就推到了 origin；由 `p1c5` 统一补验 |
+| 09-19 | P1c.5 Softmax 特判 → 描述符 shape | 6ffcb34 | VERIFY `p1c5`（首次覆盖 1c.1–1c.5）：33/33 ok；pytest 6 failed / 123 passed（同 6 个既有失败，+4 新测试）；**graph-builder-test FAIL** | `UniformPlan` 按 `desc->shape == RowReduce` 取整行；等价审计：夹具里无 RowReduce 描述符，host pipeline 只有 Softmax 走 Uniform。回归原因：该 commit 把 `sops_builtin.cu` 链进 graph_builder_test，`TestEveryDynamicQwenSopDrainsAtAcceptanceRows` 遍历到不声明 `tile_k` 的 Legacy/TestA/TestB SOP；`phase1c5` 契约未接入 CONTRACTS。修复中 |
