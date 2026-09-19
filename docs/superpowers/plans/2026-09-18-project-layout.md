@@ -294,11 +294,11 @@ tests/          → 不受限（测的就是内部）
 
 ### Phase 4 — tests 重排（ut / st）+ golden
 
-- [ ] **4.1** `scripts/migrate/p4_tests.tsv`（§3.2 的 C++/sh/golden 部分）→ dry-run → `--apply`。
-- [ ] **4.2** Makefile 测试规则、`vpath`、`run_gates.sh` 路径、`Dockerfile` target 列表更新；`.gitignore` 的 `golden/real/*` 规则整体改成 `tests/golden/real/*`。
-- [ ] **4.3** `scripts/gen_golden.py` 默认输出目录、`kdev.sh --goldens`、真权重工具的 `--reference-dir` 默认值改到 `tests/golden/`。
-- [ ] **4.4** 节点迁移说明写进 `tests/golden/real/README.md`：节点上 gitignored 的大文件不随 git 走，需要执行 `mv golden/real/* tests/golden/real/`（**不要** `git clean -x`，会删掉它们）。
-- [ ] **4.5** `VERIFY` → commit → push。
+- [x] **4.1** `scripts/migrate/p4_tests.tsv`（§3.2 的 C++/sh/golden 部分）→ dry-run → `--apply`。
+- [x] **4.2** Makefile 测试规则、`vpath`、`run_gates.sh` 路径、`Dockerfile` target 列表更新；`.gitignore` 的 `golden/real/*` 规则整体改成 `tests/golden/real/*`。
+- [x] **4.3** `scripts/gen_golden.py` 默认输出目录、`kdev.sh --goldens`、真权重工具的 `--reference-dir` 默认值改到 `tests/golden/`。
+- [x] **4.4** 节点迁移说明写进 `tests/golden/real/README.md`：节点上 gitignored 的大文件不随 git 走，需要执行 `mv golden/real/* tests/golden/real/`（**不要** `git clean -x`，会删掉它们）。
+- [x] **4.5** `VERIFY` → commit → push。
 
 ### Phase 5 — scripts 重排 + tests/tools 拆分
 
@@ -352,11 +352,11 @@ tests/          → 不受限（测的就是内部）
 
 每个步骤完成（commit + 验证）后立即在此追加一行，不等整段做完。`VERIFY` 标签对应节点上的一次编译门禁运行；判据见 `2026-09-18-project-layout-baseline.md`。
 
-**当前状态（09-19 22:30）**：
-- **已完成并验证**：Phase 0、1、1b、1c（依赖准则全部落地：core 不引用模型，模型只走 SDK + `tools/`，lint 自动强制）；**Checkpoint A 通过**（Qwen3.6-27B 真权重 E2E 4/32/64/1024 tok 与 base bit-identical、时延持平；gate 剩余失败均在 base 复现）；Phase 2（core → `include/core` `src/core`）；Phase 3（→ `models/`）。每步都过了节点编译门禁，Phase 2/3 另证 33 个 target 链接集合不变。
-- **进行中**：Phase 4（tests → ut/st、golden → `tests/golden`）——89 个文件已按 `scripts/migrate/p4_tests.tsv` 搬到位、`.gitignore` 已改，但实现子代理在改 Makefile 途中被限流中断：Makefile 模式规则未确认、10 个契约脚本的仓库根定位（仍是一层 `..`，需改为 git toplevel）未修；**未提交、未验证**。
-- **旁路修复（独立分支，基于 ed3d279，不在本分支）**：`codex/fix-movement-ipc-gates` 已在 GPU 上修复 movement（25/0/1 blocked）；`codex/fix-coord-teardown-race` 找到三层原因并提交修复，最终修复 `8d21fc8` 已编译但**尚未跑 GPU 验证**。
-- **剩余**：Phase 4 收尾 → Phase 5（scripts / benchmark）→ Phase 6（python）→ Phase 7（文档）→ Checkpoint B（全量 gate + E2E 对拍）→ PR。
+**当前状态（09-20 00:05）**：
+- **已完成并验证**：Phase 0、1、1b、1c（依赖准则全部落地：core 不引用模型，模型只走 SDK + `tools/`，lint 自动强制）；**Checkpoint A 通过**（Qwen3.6-27B 真权重 E2E 4/32/64/1024 tok 与 base bit-identical、时延持平；gate 剩余失败均在 base 复现）；Phase 2（core → `include/core` `src/core`）；Phase 3（→ `models/`）；Phase 4（tests → `tests/{ut,st}`、golden → `tests/golden`）。每步都过了节点编译门禁，Phase 2/3/4 另证 33 个 target 链接集合不变。
+- **旁路修复（独立分支，基于 ed3d279，不在本分支）**：`codex/fix-coord-teardown-race`（8d21fc8）与 `codex/fix-movement-ipc-gates`（f3728c6）GPU 验收全部通过（见下表），**待用户决定是否 squash 合入 dev**，合入后 rebase 进本分支。
+- **剩余**：Phase 5（scripts / benchmark）→ Phase 6（python）→ Phase 7（文档）→ Checkpoint B（全量 gate + E2E 对拍）→ PR。
+- **节点注意**：Phase 4 后旧 `golden/real/*` 不再被 gitignore，`git clean -fd` 会删掉它；编译门禁脚本已在 clean 前 `cp -an golden/real/. tests/golden/real/`（layout 工作树已迁，原数据另备份在节点 layout-verify 目录下）。其他节点工作树 checkout 本分支前先手工 `mv`。
 
 | 日期 | 步骤 | commit | 验证 | 备注 |
 |---|---|---|---|---|
@@ -385,3 +385,6 @@ tests/          → 不受限（测的就是内部）
 | 09-19 | P4 tests ut/st + golden（**进行中**） | 未提交（`scripts/migrate/p4_tests.tsv`） | 未验证 | 89 个文件已 `git mv` 到 `tests/{ut/{core,core/sdk,models,source_contracts},st/{core,core/step6p5,models},golden}`，`.gitignore` 的 golden/real 规则已迁；实现子代理在 Makefile（vpath / 模式规则）途中限流中断。待办：确认 Makefile 与 33 个 target 链接集合等价、10 个契约脚本改用 git toplevel 定位仓库根、golden 路径拼接点、`tests/golden/real/README.md` 迁移说明、VERIFY |
 | 09-19 | 旁路：movement + ipc 修复 | 分支 `codex/fix-movement-ipc-gates`：2290693 f3728c6（基于 ed3d279） | GPU：movement `25 passed, 0 failed, 1 blocked`（T3.3b 预期 BLOCKED）；ipc 全绿（据修复会话报告，节点上未留日志）；独立复审通过 | movement：cohort emit 复用发射 stage 的 tiling；ipc：e2e 的 3-stage pipeline 按当前 shape 契约构造（测试侧问题）。待合入 dev，再 rebase 进本分支 |
 | 09-19 | 旁路：coord 拆除竞态修复（**待验证**） | 分支 `codex/fix-coord-teardown-race`：3e6ca2a … 8d21fc8（8 个 commit，基于 ed3d279） | f0aa5d7 时直接跑 10/10 通过，但 `run_gates` 高负载下 3 FAIL；7af953b 单跑 16/16 通过；**最终 8d21fc8 已编译、未跑** | 三层原因：① CANCELED 回收不校验 FIFO head 就 head++（乱序回收会跳过更老请求）→ 按 FIFO 顺序回收；② readiness baton 非原子消费会丢唤醒 → 原子消费；③ requester 在 provider 已写 CR_CANCELED 后仍无条件写 CR_STALED，终态倒退、永久堵住 FIFO head → 先发布 STALED 再允许 provider revoke，且 STALED 转换单调。另把 urgency / 拆除用例的观测改为确定性（设备侧批量发布 + 超时转储）。待办：`run_gates` 口径连续 10 轮 + 直跑 10 轮 |
+| 09-20 | P4 tests ut/st + golden | dc0cd41 | VERIFY `p4`：33/33 ok，全部契约/host 检查 PASS，pytest 6 failed / 125 passed（同 6 个既有失败）；33 个 target `make -n` 链接集合按基名完全一致；本地 16 个契约 target + 两个 `--self-test` PASS，异 cwd 运行 PASS | 89 个 rename（`p4_tests.tsv`）；Makefile 平铺规则 `tests/%.cu` → `tests/st/core/%.cu` + `tests/ut/models/%.cu`；10 个契约脚本用 `git rev-parse --show-toplevel` 找仓库根；golden 路径全改 `tests/golden`，README 写明旧数据 `mv`。**评审发现并修复**：实现子代理为 `sdk_dropin_layer_shape_test.cu` 的根相对 fixture include 加的 `tests/*` 豁免对 `models/` 也生效、且不检查 fixture 头自身 → 改为只允许 `tests/` 下 TU，并对 fixture 头递归做同一检查；self-test 新增两个反例，变异注入（去掉任一检查）均被 self-test 抓到 |
+| 09-20 | 旁路：coord 竞态修复 GPU 验收 ✅ | `codex/fix-coord-teardown-race` 8d21fc8 | `gpu run --gpus 4`：`run_gates --only coord` **10/10 PASS**（每轮 16 例，含 granter-urgency-serving；loadavg 9–48）+ `coord_registry_test 0 1 2 3 --all` 直跑 **10/10 PASS**（16/16） | 日志在节点 coord-race-verify 目录。注意本次负载多在 10 左右，只有第 10 轮到 48；此前的 3 FAIL 发生在更高负载（>100）下 |
+| 09-20 | 旁路：movement + ipc 复验 ✅ | `codex/fix-movement-ipc-gates` f3728c6 | 同一 reservation：`ipc_e2e_runner 0 1 2 3 --all` rc=0，26 PASS / 0 FAIL（补落盘日志）；`run_gates --only movement` 25 passed / 0 failed / 1 blocked | 两个旁路分支均待用户决定是否合入 dev |
