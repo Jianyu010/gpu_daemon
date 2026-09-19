@@ -10,8 +10,8 @@
 # (it legitimately drives HostScheduler) and is excluded from this lint.
 #
 # Step 6.5 additive extension (IMPLEMENT_step6p5 §2 D1): the gate accepts
-# --extra-dropin-dir <dir> to extend the SAME reject surface (PRIVATE_CORE +
-# tapid/runtime_api.cuh|tapid/pipeline.cuh) over every *.cu / *.cuh under <dir>,
+# --extra-dropin-dir <dir> to extend the same normalized include policy plus
+# the runtime_api/pipeline exclusion over every recursive *.cu / *.cuh under <dir>,
 # so the dedicated developer directory (tests/phase5a_step6p5_kernels/) inherits
 # the Step-6 boundary without restating a weaker regex. The per-file search()
 # checks (which public header each Step-6 drop-in includes) stay scoped to the
@@ -22,6 +22,13 @@ set -o pipefail 2>/dev/null || true   # bash≥3.0; older bash lacks pipefail an
                                      # set -e above would make a hard -o pipefail
                                      # fatal — split out so it degrades gracefully.
                                      # This script has no pipelines anyway.
+
+cd "$(dirname "$0")/.."
+BOUNDARY_PARSER=tests/cpp_boundary_parser.py
+
+source_tree_files() {
+  find "$1" -type f \( -name '*.cu' -o -name '*.cuh' \) -print | LC_ALL=C sort
+}
 
 # search PATTERN FILE... — assert PATTERN is present (fail if missing).
 search() {
@@ -45,59 +52,105 @@ reject() {
   fi
 }
 
-# Check quoted includes on the model-authoring surface. Angle-bracket includes
-# are the standard/CUDA surface. Project includes must name a public namespace;
-# the only bare includes allowed are real companion files in the same directory.
+# Check quoted and angle includes on the model-authoring surface. Project
+# includes must name a public namespace; the only bare quoted includes allowed
+# are real companion files in the same directory. Unknown .cu/.cuh angle paths
+# cannot masquerade as standard/CUDA headers.
 check_model_includes() {
-  local f inc
+  local parsed source line kind inc target
   local failed=0
-  for f in "$@"; do
-    while IFS= read -r inc; do
+  parsed=$(python3 "$BOUNDARY_PARSER" includes "$@") || return 1
+  [ -z "$parsed" ] && return 0
+  while IFS=$'\t' read -r source line kind inc; do
       case "$inc" in
         tools/*)
-          if [ ! -f "$inc" ]; then
-            echo "missing allowed model include in $f: $inc" >&2
+          target="$inc"
+          if [ ! -f "$target" ]; then
+            echo "missing allowed model include at $source:$line: $inc" >&2
             failed=1
           fi
           ;;
         tapid/*|models/*|kernels/*)
-          if [ ! -f "include/$inc" ]; then
-            echo "missing allowed model include in $f: $inc" >&2
+          target="include/$inc"
+          if [ ! -f "$target" ]; then
+            echo "missing allowed model include at $source:$line: $inc" >&2
             failed=1
           fi
           ;;
         */*)
-          echo "forbidden model include in $f: $inc" >&2
-          failed=1
+          if [ "$kind" = angle ] && ! printf '%s\n' "$inc" | grep -Eq '\.(cu|cuh)$'; then
+            : # external standard/CUDA header namespace
+          else
+            echo "forbidden model include at $source:$line: $inc" >&2
+            failed=1
+          fi
           ;;
         *)
-          if [ ! -f "$(dirname "$f")/$inc" ]; then
-            echo "forbidden non-companion model include in $f: $inc" >&2
+          if [ "$kind" = quote ] && [ -f "$(dirname "$source")/$inc" ]; then
+            : # real same-directory companion
+          elif [ "$kind" = angle ] && ! printf '%s\n' "$inc" | grep -Eq '\.(cu|cuh)$'; then
+            : # standard/CUDA angle header
+          else
+            echo "forbidden non-companion model include at $source:$line: $inc" >&2
             failed=1
           fi
           ;;
       esac
-    done < <(sed -nE 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*"([^">]+)".*$/\1/p' "$f")
-  done
+  done <<< "$parsed"
   return "$failed"
 }
 
 # Leaf tools may depend only on standard/CUDA angle headers or other tools.
 check_tools_includes() {
-  local f inc
+  local parsed source line kind inc
   local failed=0
-  for f in "$@"; do
-    while IFS= read -r inc; do
+  parsed=$(python3 "$BOUNDARY_PARSER" includes "$@") || return 1
+  [ -z "$parsed" ] && return 0
+  while IFS=$'\t' read -r source line kind inc; do
       case "$inc" in
-        tools/*) ;;
+        tools/*)
+          if [ ! -f "$inc" ]; then
+            echo "missing tools include at $source:$line: $inc" >&2
+            failed=1
+          fi
+          ;;
         *)
-          echo "forbidden tools include in $f: $inc" >&2
-          failed=1
+          if [ "$kind" = angle ] && ! printf '%s\n' "$inc" | grep -Eq '\.(cu|cuh)$'; then
+            : # standard/CUDA angle header
+          else
+            echo "forbidden tools include at $source:$line: $inc" >&2
+            failed=1
+          fi
           ;;
       esac
-    done < <(sed -nE 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*"([^">]+)".*$/\1/p' "$f")
-  done
+  done <<< "$parsed"
   return "$failed"
+}
+
+check_dropin_policy() {
+  local parsed source line kind inc
+  check_model_includes "$@" || return 1
+  parsed=$(python3 "$BOUNDARY_PARSER" includes "$@") || return 1
+  [ -z "$parsed" ] && return 0
+  while IFS=$'\t' read -r source line kind inc; do
+    case "$inc" in
+      tapid/runtime_api.cuh|tapid/pipeline.cuh)
+        echo "forbidden runtime include at $source:$line: $inc" >&2; return 1 ;;
+    esac
+  done <<< "$parsed"
+}
+
+check_base_dropin_kernel_policy() {
+  local parsed source line kind inc
+  parsed=$(python3 "$BOUNDARY_PARSER" includes "$@") || return 1
+  [ -z "$parsed" ] && return 0
+  while IFS=$'\t' read -r source line kind inc; do
+    case "$inc" in
+      kernels/op_ids.cuh) ;;
+      kernels/*)
+        echo "forbidden kernel dependency at $source:$line: $inc" >&2; return 1 ;;
+    esac
+  done <<< "$parsed"
 }
 
 DROPIN_TUS=(
@@ -107,7 +160,7 @@ DROPIN_TUS=(
   tests/sdk_dropin_coord_test.cu
 )
 
-# Optional --extra-dropin-dir <dir>: append <dir>/*.cu and <dir>/*.cuh to the
+# Optional --extra-dropin-dir <dir>: recursively append .cu/.cuh files to the
 # reject-scanned set. Step 6.5's dedicated developer directory inherits the
 # same PRIVATE_CORE reject + the tapid/runtime_api.cuh|tapid/pipeline.cuh reject
 # as the Step-6 drop-ins. The per-file search() checks below are NOT extended —
@@ -122,11 +175,11 @@ while [ $# -gt 0 ]; do
       edir="$2"; shift 2
       [ -d "$edir" ] || { echo "--extra-dropin-dir: not a directory: $edir" >&2; exit 1; }
       _found=0
-      for f in "$edir"/*.cu "$edir"/*.cuh; do
-        [ -f "$f" ] || continue          # no-match: literal glob fails -f, skipped
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
         EXTRA_TUS+=("$f")
         _found=1
-      done
+      done < <(source_tree_files "$edir")
       [ "$_found" -eq 1 ] || { echo "--extra-dropin-dir: no .cu/.cuh files under $edir" >&2; exit 1; }
       ;;
     --self-test)
@@ -141,31 +194,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Private core headers a developer drop-in TU must never include directly. The
-# public tapid/*.cuh headers re-export the shared ABI (buffer_types.cuh /
-# config.cuh) transitively, so a drop-in TU never needs to name a private core
-# header itself.
-PRIVATE_CORE='scheduler_daemons\.cuh|coordinate_daemons\.cuh|device_agent\.cuh|host_scheduler\.cuh|workers\.cuh|sop_registry\.cuh|device_config\.cuh|pipeline_validate\.cuh|data_substrate\.cuh|ipc_server\.cuh|ipc_protocol\.h|result_store\.cuh|control_registry\.cuh|func_registry\.cuh|auxiliary\.cuh'
-PRIVATE_CORE_INCLUDE="#[[:space:]]*include[[:space:]]*[\"<]([^\">]*/)?($PRIVATE_CORE)[\">]"
-
 # 1. Every drop-in TU exists.
 for f in "${DROPIN_TUS[@]}"; do
   test -f "$f" || { echo "missing drop-in TU: $f" >&2; exit 1; }
 done
 
-# 2. No drop-in TU (Step-6 set + any --extra-dropin-dir) includes a private core header.
-#    ${EXTRA_TUS[@]+"..."} is the bash-3.2-safe empty-array idiom (set -u nounset).
-reject "$PRIVATE_CORE_INCLUDE" "${DROPIN_TUS[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"}
-# The generic SDK smoke TUs may name only the leaf common ID vocabulary. Model
-# authoring files passed through --extra-dropin-dir use the model allow-list
-# below and may include public kernels/*.cuh. Match directives, not comments.
-for f in "${DROPIN_TUS[@]}"; do
-  while IFS= read -r inc; do
-    [ "$inc" = "kernels/op_ids.cuh" ] || {
-      echo "forbidden kernel dependency in $f: $inc" >&2; exit 1;
-    }
-  done < <(sed -nE 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*"(kernels\/[^">]+)".*$/\1/p' "$f")
-done
+# 2. All developer TUs use the normalized include parser, so comments,
+# continuations, quoted includes, and angle includes share one policy.
+check_dropin_policy "${DROPIN_TUS[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"} || exit 1
+check_base_dropin_kernel_policy "${DROPIN_TUS[@]}" || exit 1
 
 # 3. Each drop-in TU includes its expected public tapid/*.cuh surface.
 search '#include "tapid/layer_shape\.cuh"'    tests/sdk_dropin_layer_shape_test.cu
@@ -176,30 +213,30 @@ search '#include "tapid/coordination\.cuh"'   tests/sdk_dropin_coord_test.cu
 # 4. The drop-in TUs must NOT include tapid/runtime_api.cuh or tapid/pipeline.cuh
 #    (those are runtime-mechanism / facade surfaces, not op-authoring surfaces).
 #    Applies to the Step-6 drop-ins AND any --extra-dropin-dir developer TUs.
-reject '#[[:space:]]*include[[:space:]]*["<]tapid/(runtime_api|pipeline)\.cuh[">]' "${DROPIN_TUS[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"}
+# Enforced by check_dropin_policy above.
 
 # 4a. The complete model-authoring surface is allow-listed. This deliberately
 # scans fixed repository paths in addition to caller-supplied drop-ins, so a
 # new model/kernel file cannot silently evade the boundary gate. Parsing is
 # limited to actual #include directives: comments and documentation may discuss
 # private paths without becoming dependencies.
-MODEL_FILES=()
-for f in include/models/*.cuh include/kernels/*.cuh src/kernels/*.cu \
-         include/tapid/thin_gemm.cuh \
-         tests/qwen27b_ops/*.cu tests/qwen27b_ops/*.cuh \
-         tests/qwen27b_sops/*.cu tests/qwen27b_sops/*.cuh; do
-  [ -f "$f" ] || continue
-  MODEL_FILES+=("$f")
+MODEL_FILES=(include/tapid/thin_gemm.cuh)
+for model_dir in include/models include/kernels src/kernels tests/qwen27b_ops tests/qwen27b_sops; do
+  [ -d "$model_dir" ] || { echo "missing model scan directory: $model_dir" >&2; exit 1; }
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    MODEL_FILES+=("$f")
+  done < <(source_tree_files "$model_dir")
 done
 [ "${#MODEL_FILES[@]}" -gt 0 ] || { echo "model include scan set is empty" >&2; exit 1; }
 check_model_includes "${MODEL_FILES[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"} || exit 1
 
 # 4b. tools/ is a leaf layer: only standard/CUDA angle headers and tools/*.
 TOOLS_HEADERS=()
-for f in tools/*.cuh; do
-  [ -f "$f" ] || continue
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
   TOOLS_HEADERS+=("$f")
-done
+done < <(source_tree_files tools)
 [ "${#TOOLS_HEADERS[@]}" -gt 0 ] || { echo "tools include scan set is empty" >&2; exit 1; }
 check_tools_includes "${TOOLS_HEADERS[@]}" || exit 1
 
@@ -210,17 +247,41 @@ if [ "$RUN_SELF_TEST" -eq 1 ]; then
   _lint_tmp="$(mktemp -d)"
   trap 'rm -rf "$_lint_tmp"' EXIT
   mkdir -p "$_lint_tmp/model" "$_lint_tmp/tools"
-  printf '#include "host_scheduler.cuh"\n' > "$_lint_tmp/model/bad.cuh"
-  printf '#include "tapid/sop.cuh"\n' > "$_lint_tmp/tools/bad.cuh"
-  if check_model_includes "$_lint_tmp/model/bad.cuh" >/dev/null 2>&1; then
-    echo "sdk boundary self-test: model violation was accepted" >&2; exit 1
+  mkdir -p "$_lint_tmp/model/nested"
+  for bad_include in \
+      '#include "host_scheduler.cuh"' \
+      '#include <other/private.cuh>' \
+      '#include /* token comment */ "host_scheduler.cuh"' \
+      '#inc\
+lude "host_scheduler.cuh"'; do
+    printf '%s\n' "$bad_include" > "$_lint_tmp/model/bad.cuh"
+    if check_model_includes "$_lint_tmp/model/bad.cuh" >/dev/null 2>&1; then
+      echo "sdk boundary self-test: model violation was accepted: $bad_include" >&2; exit 1
+    fi
+  done
+  printf '#include <cstdint>\n' > "$_lint_tmp/model/bad.cuh"
+  printf '#include "host_scheduler.cuh"\n' > "$_lint_tmp/model/nested/bad.cu"
+  _recursive_files=()
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    _recursive_files+=("$f")
+  done < <(source_tree_files "$_lint_tmp/model")
+  if check_model_includes "${_recursive_files[@]}" >/dev/null 2>&1; then
+    echo "sdk boundary self-test: recursive model violation was accepted" >&2; exit 1
   fi
-  if check_tools_includes "$_lint_tmp/tools/bad.cuh" >/dev/null 2>&1; then
-    echo "sdk boundary self-test: tools violation was accepted" >&2; exit 1
-  fi
+  for bad_include in '#include "tapid/sop.cuh"' '#include <other/private.cuh>'; do
+    printf '%s\n' "$bad_include" > "$_lint_tmp/tools/bad.cuh"
+    if check_tools_includes "$_lint_tmp/tools/bad.cuh" >/dev/null 2>&1; then
+      echo "sdk boundary self-test: tools violation was accepted: $bad_include" >&2; exit 1
+    fi
+  done
   printf '// host_scheduler.cuh and kernels/private.cuh are documentation, not includes\n' > "$_lint_tmp/model/comment.cuh"
   check_model_includes "$_lint_tmp/model/comment.cuh" || {
     echo "sdk boundary self-test: a comment caused a false positive" >&2; exit 1;
+  }
+  printf '#include <cstdint>\n#include <tapid/worker_op.cuh>\n' > "$_lint_tmp/model/good.cuh"
+  check_model_includes "$_lint_tmp/model/good.cuh" || {
+    echo "sdk boundary self-test: legal angle include was rejected" >&2; exit 1;
   }
   echo "sdk boundary lint: negative self-test OK"
 fi

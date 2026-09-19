@@ -25,6 +25,7 @@ fi
 [ "$#" -eq 0 ] || { echo "unknown argument: $1" >&2; exit 1; }
 
 cd "$(dirname "$0")/.."
+BOUNDARY_PARSER=tests/cpp_boundary_parser.py
 
 # Model-side files still living under core paths. src/sops_builtin.cu is the
 # builtin SOP authoring TU (a developer TU on the public SDK that names the
@@ -44,32 +45,8 @@ if [ "${#FILES[@]}" -eq 0 ]; then
     exit 1
 fi
 
-# #[[:space:]]*include[[:space:]]*["<]models/     (a core file pulling in model headers)
-# #[[:space:]]*include[[:space:]]*["<]kernels/     (op-kernel code)
-# qwen27b::                                       (Qwen model namespace)
-# model_config                                    (pre-Phase-1 model-owned capacity namespace)
-PATTERN='#[[:space:]]*include[[:space:]]*["<](models/|kernels/)|common_op::|common_role::|qwen27b::|FuncType::[A-Z]|model_config'
-
 scan_core_files() {
-    local hits weight_hits f one_file_hits
-    hits=$(grep -nE "$PATTERN" "$@" 2>/dev/null || true)
-    # Invalid is the one core-owned WeightRole sentinel. Remove every exact
-    # allowed occurrence before checking for any remaining named role.
-    weight_hits=''
-    for f in "$@"; do
-        one_file_hits=$(sed -E 's/WeightRole::Invalid([^[:alnum:]_]|$)/\1/g' "$f" | \
-            grep -nE 'WeightRole::[A-Za-z_]' 2>/dev/null || true)
-        if [ -n "$one_file_hits" ]; then
-            one_file_hits=$(printf '%s\n' "$one_file_hits" | sed "s|^|$f:|")
-            if [ -n "$weight_hits" ]; then weight_hits="$weight_hits
-$one_file_hits"; else weight_hits="$one_file_hits"; fi
-        fi
-    done
-    if [ -n "$weight_hits" ]; then
-        if [ -n "$hits" ]; then hits="$hits
-$weight_hits"; else hits="$weight_hits"; fi
-    fi
-    printf '%s' "$hits"
+    python3 "$BOUNDARY_PARSER" core "$@"
 }
 
 # ${FILES[@]+"${FILES[@]}"} is the bash-3.2-safe empty-array idiom under
@@ -99,16 +76,22 @@ fi
 if [ "$RUN_SELF_TEST" -eq 1 ]; then
     _boundary_tmp="$(mktemp -d)"
     trap 'rm -rf "$_boundary_tmp"' EXIT
-    for bad_word in 'common_op::MatrixSum' 'common_role::ExpertGate' \
-                    'qwen27b::role::QProj' 'FuncType::MatrixSum' \
-                    'WeightRole::ExpertDown'; do
+    for bad_word in 'common_op::MatrixSum' 'common_op :: MatrixSum' \
+                    'common_role/**/::ExpertGate' 'qwen27b :: role::QProj' \
+                    'FuncType/**/::MatrixSum' 'WeightRole :: ExpertDown' \
+                    'WeightRole::InvalidThing'; do
         printf 'auto bad = %s;\n' "$bad_word" > "$_boundary_tmp/bad.cu"
         if [ -z "$(scan_core_files "$_boundary_tmp/bad.cu")" ]; then
             echo "core_model_boundary self-test: vocabulary violation was accepted: $bad_word" >&2
             exit 1
         fi
     done
-    printf 'auto ok = WeightRole::Invalid;\n' > "$_boundary_tmp/ok.cu"
+    printf '#/**/include/**/"models/private.cuh"\n' > "$_boundary_tmp/bad.cu"
+    if [ -z "$(scan_core_files "$_boundary_tmp/bad.cu")" ]; then
+        echo "core_model_boundary self-test: normalized model include was accepted" >&2
+        exit 1
+    fi
+    printf 'auto ok = WeightRole /**/ :: Invalid; // common_op::CommentOnly\nconst char *s = "qwen27b::StringOnly";\n' > "$_boundary_tmp/ok.cu"
     if [ -n "$(scan_core_files "$_boundary_tmp/ok.cu")" ]; then
         echo "core_model_boundary self-test: Invalid sentinel was rejected" >&2
         exit 1
