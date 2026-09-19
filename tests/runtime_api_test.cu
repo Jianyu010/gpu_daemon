@@ -18,7 +18,8 @@
 //
 // Build: single-shot nvcc with the full lib (excluding the service entrypoint
 // src/tapid_main.cu; the self-test entrypoint is tests/tapid_test_main.cu);
-// src/tapid_runtime.cu + src/tapid_layer_shape.cu are pulled in via CU_SRCS.
+// src/tapid/tapid_runtime.cu + src/tapid/tapid_layer_shape.cu are linked
+// explicitly by the runtime-api-test target.
 
 #include <algorithm>
 #include <chrono>
@@ -44,8 +45,8 @@ namespace {
     // A minimal layer-shape template: one TestA node per layer. count=24 + a
     // TestA terminal => 25 total steps, intentionally beyond the old 21-step
     // flat-section workaround for issue #55. Registered here via the public macro;
-    // the g_layer_shapes[] table lives in src/tapid_layer_shape.cu (linked via
-    // the full lib).
+    // the g_layer_shapes[] table lives in src/tapid/tapid_layer_shape.cu
+    // (linked explicitly by the runtime-api-test target).
 struct RtTestParams {
     uint16_t node_kind;   // BlockClass as uint16 (TestA)
 };
