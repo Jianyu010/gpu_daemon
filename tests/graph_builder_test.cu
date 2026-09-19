@@ -131,7 +131,14 @@ constexpr tapid::KernelDescriptor TEST_BOUNDED_DESC{
     1u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
     StageShape::Uniform, 0u, 8u, 8u, 64u};
+constexpr FuncType kGraphRowReduceOp = static_cast<FuncType>(123);
+constexpr tapid::KernelDescriptor TEST_ROW_REDUCE_DESC{
+    1u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::RowReduce, 0u, 128u, 0u, 0u};
 
+REGISTER_WORKER_OP(graph_test_row_reduce_worker, kGraphRowReduceOp,
+                   TestBoundedBody, TEST_ROW_REDUCE_DESC);
 REGISTER_WORKER_OP(graph_test_sequence_worker, (FuncType)124,
                    TestBoundedBody, TEST_SEQUENCE_DESC);
 REGISTER_WORKER_OP(graph_test_bounded_worker, (FuncType)125,
@@ -444,6 +451,88 @@ void TestHostTileStrategyMirror()
     assert(mlp_plan.job_count == mlp_expected.job_count);
     assert(mlp_plan.completion_rows == mlp_expected.completion_rows);
     assert(mlp_plan.completion_cols == mlp_expected.completion_cols);
+}
+
+void TestUniformPlanUsesRegisteredDescriptorShape()
+{
+    bool row_reduce_op[MAX_WORKER_OP]{};
+    const tapid::RegistrationList& registrations = tapid::RegistryList();
+    uint32_t row_reduce_descriptors = 0u;
+    for (uint32_t i = 0u; i < registrations.n; ++i) {
+        const tapid::Registration& reg = registrations.items[i];
+        if (reg.plane != tapid::Plane::WorkerOp ||
+            reg.payload_bytes != sizeof(tapid::KernelDescriptor) ||
+            reg.id >= MAX_WORKER_OP) {
+            continue;
+        }
+        const auto& desc =
+            *static_cast<const tapid::KernelDescriptor*>(reg.payload);
+        if (desc.shape != StageShape::RowReduce) continue;
+        assert(!row_reduce_op[reg.id]);
+        row_reduce_op[reg.id] = true;
+        ++row_reduce_descriptors;
+        std::printf("  RowReduce WorkerOP: id=%u name=%s\n", reg.id, reg.name);
+    }
+
+    // This target links every in-tree common/Qwen WorkerOP.  The first four
+    // are production registrations; kGraphRowReduceOp is the non-Softmax
+    // fixture which proves the strategy follows descriptor metadata, not an
+    // op-name allowlist.
+    assert(row_reduce_op[(uint8_t)common_op::Softmax]);
+    assert(row_reduce_op[(uint8_t)qwen27b::op::RmsNorm]);
+    assert(row_reduce_op[(uint8_t)qwen27b::op::QkNormRope]);
+    assert(row_reduce_op[(uint8_t)qwen27b::op::GdnGateNorm]);
+    assert(row_reduce_op[(uint8_t)kGraphRowReduceOp]);
+    assert(row_reduce_descriptors == 5u);
+
+    // Audit every registered SOP stage.  Before changing UniformPlan, prove
+    // that replacing the old Softmax predicate by descriptor.shape selects
+    // exactly the same in-tree (op, SOP, stage) set.
+    uint32_t old_selected = 0u;
+    uint32_t descriptor_selected = 0u;
+    for (uint32_t i = 0u; i < registrations.n; ++i) {
+        const tapid::Registration& reg = registrations.items[i];
+        if (reg.plane != tapid::Plane::Sop ||
+            reg.payload_bytes != sizeof(SOP)) {
+            continue;
+        }
+        const SOP& sop = *static_cast<const SOP*>(reg.payload);
+        for (uint32_t stage_idx = 0u; stage_idx < sop.n_stages; ++stage_idx) {
+            const StageDirective& stage = sop.stage[stage_idx];
+            const uint16_t op = static_cast<uint16_t>(stage.func);
+            const bool old_match =
+                stage.shape == StageShape::Uniform &&
+                stage.func == common_op::Softmax;
+            const bool descriptor_match =
+                stage.shape == StageShape::Uniform && op < MAX_WORKER_OP &&
+                row_reduce_op[op];
+            assert(old_match == descriptor_match);
+            old_selected += old_match ? 1u : 0u;
+            descriptor_selected += descriptor_match ? 1u : 0u;
+        }
+    }
+    assert(old_selected == descriptor_selected);
+
+    const tapid::TileStrategy* uniform =
+        tapid::HostTileStrategyFor(StageShape::Uniform);
+    assert(uniform != nullptr && uniform->plan != nullptr);
+
+    const tapid::StageTilePlan expected = tapid::PlanRect2D(
+        257u, 5120u, (uint32_t)ROW_DIM_PER_BLOCK, 5120u);
+    const FuncType full_row_ops[] = {common_op::Softmax, kGraphRowReduceOp};
+    for (FuncType op : full_row_ops) {
+        StageDirective stage{};
+        stage.func = op;
+        stage.shape = StageShape::Uniform;
+        const tapid::TileStrategyInput input{
+            nullptr, &stage, 257u, 5120u, nullptr, nullptr};
+        tapid::StageTilePlan plan{};
+        assert(uniform->plan(input, plan));
+        assert(plan.job_count == expected.job_count);
+        assert(plan.completion_rows == expected.completion_rows);
+        assert(plan.completion_cols == expected.completion_cols);
+        assert(plan.tile_cols == expected.tile_cols);
+    }
 }
 
 SOP MakeBarrierSop(uint16_t n_stages)
@@ -820,6 +909,7 @@ int main()
     TestQwenCostChoices();
     TestEveryDynamicQwenSopDrainsAtAcceptanceRows();
     TestHostTileStrategyMirror();
+    TestUniformPlanUsesRegisteredDescriptorShape();
     TestMlpTopologyAndCsr();
     TestBarrierAndZeroRows();
     TestLocalDependenciesAndInvalidTopologies();
