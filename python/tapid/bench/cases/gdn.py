@@ -53,7 +53,7 @@ def _golden():
     return case
 
 
-def _dense_weights(abi, layer_idx: int = 0):
+def _dense_weights(_abi, layer_idx: int = 0):
     import numpy as np
 
     packed = _golden()["packed_weights"]
@@ -81,7 +81,7 @@ def _dense_weights(abi, layer_idx: int = 0):
         (VALUE_HEAD_DIM,),
         (VALUE, HIDDEN),
     ]
-    role_indices = [
+    roles = [
         WEIGHT_ROLE_GDN_NORM_SCALE,
         WEIGHT_ROLE_GDN_INPUT_QKVZ,
         WEIGHT_ROLE_GDN_INPUT_BA,
@@ -93,9 +93,9 @@ def _dense_weights(abi, layer_idx: int = 0):
     ]
     out = []
     offset = 0
-    for size, shape, role_index in zip(sizes, shapes, role_indices):
+    for size, shape, role in zip(sizes, shapes, roles):
         tensor = flat[offset:offset + size].reshape(shape)
-        out.append(DenseWeight(layer_idx, abi[role_index], tensor))
+        out.append(DenseWeight(layer_idx, role, tensor))
         offset += size
     if offset != 47388:
         raise ValueError(f"GDN DenseWeight layout used {offset}, expected 47388")

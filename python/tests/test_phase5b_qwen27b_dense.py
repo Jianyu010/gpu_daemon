@@ -4,7 +4,9 @@ Host-only: no checkpoint, no transformers, no GPU.
 """
 
 import os
+import re
 import sys
+from pathlib import Path
 
 import pytest
 import torch
@@ -29,6 +31,7 @@ from tapid.phase5b.reference_harness import (  # noqa: E402
 )
 from tapid.phase5b.qwen27b import (  # noqa: E402
     QWEN27B_TEXT_DEFAULTS,
+    QWEN27B_WEIGHT_ROLES,
     assert_text_only_supported,
     build_hook_map,
     layer_types_from_config,
@@ -89,6 +92,64 @@ def test_validate_dense_dump_schema_reports_missing():
 # ---------------------------------------------------------------------------
 # Config handling
 # ---------------------------------------------------------------------------
+
+
+def test_weight_role_contract_pins_all_model_owned_wire_values():
+    assert QWEN27B_WEIGHT_ROLES == {
+        "AttnQ": 0,
+        "AttnK": 1,
+        "AttnV": 2,
+        "AttnO": 3,
+        "MlpGate": 4,
+        "MlpUp": 5,
+        "MlpDown": 6,
+        "NormScale": 10,
+        "MlpNormScale": 11,
+        "GdnNormScale": 12,
+        "GdnInputQkvz": 13,
+        "GdnInputBa": 14,
+        "GdnConv": 15,
+        "GdnALog": 16,
+        "GdnDtBias": 17,
+        "GdnGateNorm": 18,
+        "GdnOut": 19,
+        "AttnQNorm": 20,
+        "AttnKNorm": 21,
+    }
+
+    from tapid.bench import abi as bench_abi
+
+    assert bench_abi.WEIGHT_ROLE_MLP_GATE == QWEN27B_WEIGHT_ROLES["MlpGate"]
+    assert bench_abi.WEIGHT_ROLE_GDN_OUT == QWEN27B_WEIGHT_ROLES["GdnOut"]
+    assert bench_abi.SZ_DENSE_WEIGHT_SPEC_V2 == 19
+    assert bench_abi.N_RECV_RING_DEPTH == 20
+
+
+def test_cpp_weight_role_vocabulary_matches_the_python_model_contract():
+    root = Path(__file__).resolve().parents[2]
+    model_source = (root / "include/models/qwen27b_contract.cuh").read_text()
+    model_roles = {
+        name: int(value)
+        for name, value in re.findall(
+            r"inline constexpr WeightRole (\w+) = static_cast<WeightRole>\((\d+)\);",
+            model_source,
+        )
+    }
+    assert model_roles == QWEN27B_WEIGHT_ROLES
+
+    common_source = (root / "include/kernels/op_ids.cuh").read_text()
+    common_roles = {
+        name: int(value)
+        for name, value in re.findall(
+            r"inline constexpr WeightRole (Expert\w+) = static_cast<WeightRole>\((\d+)\);",
+            common_source,
+        )
+    }
+    assert common_roles == {"ExpertGate": 7, "ExpertUp": 8, "ExpertDown": 9}
+
+    core_source = (root / "include/buffer_types.cuh").read_text()
+    enum_body = core_source.split("enum class WeightRole : uint16_t {", 1)[1].split("};", 1)[0]
+    assert enum_body.strip() == "Invalid = UINT16_MAX,"
 
 
 def test_layer_types_prefers_explicit_list_over_interval():

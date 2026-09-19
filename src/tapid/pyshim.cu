@@ -181,7 +181,8 @@ const char* tapid_last_error(void)
 // ABI introspection. Pure constants — touches no CUDA, so python can validate
 // its ctypes mirror at import time on a machine with no GPU, and a config.cuh
 // change fails loudly instead of quietly corrupting a SetProgram payload.
-// Index order is mirrored by python/tapid/bench/abi.py; APPEND ONLY.
+// Index order is mirrored by python/tapid/bench/abi.py. This table exports only
+// core ABI/config values; model vocabulary belongs to model-side Python data.
 // ---------------------------------------------------------------------------
 int tapid_abi_sizes(uint32_t* out, size_t n)
 {
@@ -205,27 +206,8 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)TOTAL_NUM_EXPERT,             // 16
         (uint32_t)EXPERT_DIM_1,                 // 17
         (uint32_t)sizeof(TapidDenseWeightSpec), // 18
-        (uint32_t)WeightRole::MlpGate,          // 19
-        (uint32_t)WeightRole::MlpUp,            // 20
-        (uint32_t)WeightRole::MlpDown,          // 21
-        (uint32_t)WeightRole::MlpNormScale,     // 22
-        (uint32_t)WeightRole::GdnNormScale,     // 23
-        (uint32_t)WeightRole::GdnInputQkvz,     // 24
-        (uint32_t)WeightRole::GdnInputBa,       // 25
-        (uint32_t)WeightRole::GdnConv,          // 26
-        (uint32_t)WeightRole::GdnALog,          // 27
-        (uint32_t)WeightRole::GdnDtBias,        // 28
-        (uint32_t)WeightRole::GdnGateNorm,      // 29
-        (uint32_t)WeightRole::GdnOut,           // 30
-        (uint32_t)WeightRole::NormScale,        // 31
-        (uint32_t)WeightRole::AttnQ,             // 32
-        (uint32_t)WeightRole::AttnK,             // 33
-        (uint32_t)WeightRole::AttnV,             // 34
-        (uint32_t)WeightRole::AttnO,             // 35
-        (uint32_t)WeightRole::AttnQNorm,         // 36
-        (uint32_t)WeightRole::AttnKNorm,         // 37
-        (uint32_t)sizeof(TapidDenseWeightSpecV2),// 38
-        (uint32_t)N_RECV_RING_DEPTH,             // 39
+        (uint32_t)sizeof(TapidDenseWeightSpecV2),// 19
+        (uint32_t)N_RECV_RING_DEPTH,             // 20
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer

@@ -24,7 +24,7 @@ def test_fa_fixture_splits_into_seven_layer_scoped_dense_weights(monkeypatch):
         "_golden",
         lambda: {"packed_weights": np.zeros(fa.PACKED_ELEMENTS, dtype=np.float32)},
     )
-    role_indices = (
+    roles = (
         A.WEIGHT_ROLE_NORM_SCALE,
         A.WEIGHT_ROLE_ATTN_Q,
         A.WEIGHT_ROLE_ATTN_K,
@@ -33,11 +33,10 @@ def test_fa_fixture_splits_into_seven_layer_scoped_dense_weights(monkeypatch):
         A.WEIGHT_ROLE_ATTN_K_NORM,
         A.WEIGHT_ROLE_ATTN_O,
     )
-    abi = {index: 200 + offset for offset, index in enumerate(role_indices)}
-    weights = fa._dense_weights(abi, layer_idx=3)
+    weights = fa._dense_weights({}, layer_idx=3)
 
     assert len(weights) == 7
-    assert len({weight.role for weight in weights}) == 7
+    assert {weight.role for weight in weights} == set(roles)
     assert {weight.layer_idx for weight in weights} == {3}
     assert [tuple(weight.data.shape) for weight in weights] == [
         (128,), (128, 384), (128, 64), (128, 64),

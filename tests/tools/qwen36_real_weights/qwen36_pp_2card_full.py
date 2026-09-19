@@ -34,7 +34,7 @@ def _layer_names(layers, *, include_final_norm=False):
     return names
 
 
-def _build_layer_weights(raw, abi, layers, *, include_final_norm=False):
+def _build_layer_weights(raw, _abi, layers, *, include_final_norm=False):
     from tapid.bench.abi import WEIGHT_ROLE_GDN_NORM_SCALE
     from tapid.bench.session import DenseWeight
 
@@ -46,16 +46,16 @@ def _build_layer_weights(raw, abi, layers, *, include_final_norm=False):
         )
         names = common.layer_tensor_names(layer, layer_type)
         weights.extend(
-            tap._fa_weights(raw, names, layer, abi)
+            tap._fa_weights(raw, names, layer, _abi)
             if layer_type == "full_attention"
-            else tap._gdn_weights(raw, names, layer, abi)
+            else tap._gdn_weights(raw, names, layer, _abi)
         )
-        weights.extend(tap._mlp_weights(raw, names, layer, abi))
+        weights.extend(tap._mlp_weights(raw, names, layer, _abi))
     if include_final_norm:
         weights.append(
             DenseWeight(
                 63,
-                abi[WEIGHT_ROLE_GDN_NORM_SCALE],
+                WEIGHT_ROLE_GDN_NORM_SCALE,
                 common.qwen_rms_scale(
                     tap._checked(raw, common.FINAL_NORM_NAME, (common.HIDDEN,))
                 ),

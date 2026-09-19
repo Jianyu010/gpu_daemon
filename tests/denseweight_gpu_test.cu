@@ -10,6 +10,7 @@
 
 #include "data_substrate.cuh"
 #include "host_scheduler.cuh"
+#include "models/qwen27b_contract.cuh"
 #include "tapid/runtime_api.cuh"
 #include "tapid/weights.cuh"
 #include "tapid/weights_host.cuh"
@@ -92,10 +93,10 @@ int main()
         return 0;
     }
 
-    const WeightRef matrix_ref = MakeRef(3u, WeightRole::MlpGate);
-    const WeightRef up_ref = MakeRef(3u, WeightRole::MlpUp);
-    const WeightRef scale_ref = MakeRef(3u, WeightRole::NormScale);
-    const WeightRef missing_ref = MakeRef(3u, WeightRole::MlpDown);
+    const WeightRef matrix_ref = MakeRef(3u, qwen27b::role::MlpGate);
+    const WeightRef up_ref = MakeRef(3u, qwen27b::role::MlpUp);
+    const WeightRef scale_ref = MakeRef(3u, qwen27b::role::NormScale);
+    const WeightRef missing_ref = MakeRef(3u, qwen27b::role::MlpDown);
     const float matrix[6] = {1.25f, -2.0f, 3.5f, 4.25f, 5.0f, -6.75f};
     const float up[6] = {-0.75f, 2.25f, 1.0f, -3.5f, 6.0f, 7.25f};
     const float scale[3] = {0.5f, 1.5f, 2.5f};
@@ -123,12 +124,12 @@ int main()
 
     StageDirective packed_stage{};
     packed_stage.params.weights.weight_roles = tapid::PackDenseWeightRoles(
-        WeightRole::MlpGate, WeightRole::MlpUp);
+        qwen27b::role::MlpGate, qwen27b::role::MlpUp);
     Report("P4 named role word preserves descriptor order",
            tapid::DenseWeightStageRoleSlot(packed_stage, 0u) ==
-                   (uint32_t)WeightRole::MlpGate &&
+                   (uint32_t)qwen27b::role::MlpGate &&
                tapid::DenseWeightStageRoleSlot(packed_stage, 1u) ==
-                   (uint32_t)WeightRole::MlpUp);
+                   (uint32_t)qwen27b::role::MlpUp);
 
     tapid::HostWeightBinding duplicate[2] = {host_tensors[0], host_tensors[0]};
     Report("P5 duplicate logical WeightRef is rejected",

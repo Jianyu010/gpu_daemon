@@ -28,6 +28,39 @@
 namespace qwen27b {
 
 // ---------------------------------------------------------------------
+// 0. Dense-weight role allocation
+//
+// WeightRole is a storage/wire type owned by core. Concrete role names are
+// model vocabulary and live here. Values are explicit because changing them
+// would silently reinterpret already-serialized DenseWeight bindings.
+// ---------------------------------------------------------------------
+
+namespace role {
+inline constexpr WeightRole AttnQ = static_cast<WeightRole>(0);
+inline constexpr WeightRole AttnK = static_cast<WeightRole>(1);
+inline constexpr WeightRole AttnV = static_cast<WeightRole>(2);
+inline constexpr WeightRole AttnO = static_cast<WeightRole>(3);
+inline constexpr WeightRole MlpGate = static_cast<WeightRole>(4);
+inline constexpr WeightRole MlpUp = static_cast<WeightRole>(5);
+inline constexpr WeightRole MlpDown = static_cast<WeightRole>(6);
+inline constexpr WeightRole NormScale = static_cast<WeightRole>(10);
+inline constexpr WeightRole MlpNormScale = static_cast<WeightRole>(11);
+inline constexpr WeightRole GdnNormScale = static_cast<WeightRole>(12);
+inline constexpr WeightRole GdnInputQkvz = static_cast<WeightRole>(13);
+inline constexpr WeightRole GdnInputBa = static_cast<WeightRole>(14);
+inline constexpr WeightRole GdnConv = static_cast<WeightRole>(15);
+inline constexpr WeightRole GdnALog = static_cast<WeightRole>(16);
+inline constexpr WeightRole GdnDtBias = static_cast<WeightRole>(17);
+inline constexpr WeightRole GdnGateNorm = static_cast<WeightRole>(18);
+inline constexpr WeightRole GdnOut = static_cast<WeightRole>(19);
+inline constexpr WeightRole AttnQNorm = static_cast<WeightRole>(20);
+inline constexpr WeightRole AttnKNorm = static_cast<WeightRole>(21);
+
+static_assert(static_cast<uint16_t>(AttnKNorm) < MAX_DENSE_WEIGHT_ROLES,
+              "Qwen dense-weight roles must fit in the packed role table");
+}  // namespace role
+
+// ---------------------------------------------------------------------
 // 1. Model dimensions (frozen, from config.json text_config)
 // ---------------------------------------------------------------------
 

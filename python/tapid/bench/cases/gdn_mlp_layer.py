@@ -28,13 +28,13 @@ def _mlp_weights():
     return scale, gate, up, down
 
 
-def _dense_weights(abi, layer_idx=LAYER):
+def _dense_weights(_abi, layer_idx=LAYER):
     scale, gate, up, down = _mlp_weights()
     return [
-        DenseWeight(layer_idx, abi[WEIGHT_ROLE_MLP_NORM_SCALE], scale),
-        DenseWeight(layer_idx, abi[WEIGHT_ROLE_MLP_GATE], gate),
-        DenseWeight(layer_idx, abi[WEIGHT_ROLE_MLP_UP], up),
-        DenseWeight(layer_idx, abi[WEIGHT_ROLE_MLP_DOWN], down),
+        DenseWeight(layer_idx, WEIGHT_ROLE_MLP_NORM_SCALE, scale),
+        DenseWeight(layer_idx, WEIGHT_ROLE_MLP_GATE, gate),
+        DenseWeight(layer_idx, WEIGHT_ROLE_MLP_UP, up),
+        DenseWeight(layer_idx, WEIGHT_ROLE_MLP_DOWN, down),
     ]
 
 

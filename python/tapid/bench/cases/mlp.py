@@ -35,15 +35,14 @@ def _dense_weights(session):
     )
     import numpy as np
 
-    abi = session.abi
     out = [
-        DenseWeight(0, abi[WEIGHT_ROLE_MLP_NORM_SCALE],
+        DenseWeight(0, WEIGHT_ROLE_MLP_NORM_SCALE,
                     np.full(D_MODEL, SCALE, dtype=np.float32)),
-        DenseWeight(0, abi[WEIGHT_ROLE_MLP_GATE],
+        DenseWeight(0, WEIGHT_ROLE_MLP_GATE,
                     np.full((D_MODEL, D_FFN), W_GATE, dtype=np.float32)),
-        DenseWeight(0, abi[WEIGHT_ROLE_MLP_UP],
+        DenseWeight(0, WEIGHT_ROLE_MLP_UP,
                     np.full((D_MODEL, D_FFN), W_UP, dtype=np.float32)),
-        DenseWeight(0, abi[WEIGHT_ROLE_MLP_DOWN],
+        DenseWeight(0, WEIGHT_ROLE_MLP_DOWN,
                     np.full((D_FFN, D_MODEL), W_DOWN, dtype=np.float32)),
     ]
     return out

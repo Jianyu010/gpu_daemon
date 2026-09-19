@@ -230,10 +230,10 @@ static std::shared_ptr<DenseBundle> BuildGdnDenseWeights()
     const uint32_t value = qwen27b::gdn_e2e::kValue;
     const uint32_t nv = qwen27b::gdn_e2e::kValueHeads;
     const WeightRole roles[] = {
-        WeightRole::GdnNormScale, WeightRole::GdnInputQkvz,
-        WeightRole::GdnInputBa, WeightRole::GdnConv,
-        WeightRole::GdnALog, WeightRole::GdnDtBias,
-        WeightRole::GdnGateNorm, WeightRole::GdnOut};
+        qwen27b::role::GdnNormScale, qwen27b::role::GdnInputQkvz,
+        qwen27b::role::GdnInputBa, qwen27b::role::GdnConv,
+        qwen27b::role::GdnALog, qwen27b::role::GdnDtBias,
+        qwen27b::role::GdnGateNorm, qwen27b::role::GdnOut};
     const uint32_t dims[][2] = {
         {1u, hidden}, {hidden, qkv + value}, {hidden, 2u * nv},
         {qkv, qwen27b::gdn_e2e::kConvWidth}, {1u, nv}, {1u, nv},
@@ -282,9 +282,9 @@ static std::shared_ptr<DenseBundle> BuildFaDenseWeights()
     const uint32_t kv_dim = qwen27b::fa_e2e::kKvDim;
     const uint32_t head_dim = qwen27b::fa_e2e::kHeadDim;
     const WeightRole roles[] = {
-        WeightRole::NormScale, WeightRole::AttnQ, WeightRole::AttnK,
-        WeightRole::AttnV, WeightRole::AttnQNorm, WeightRole::AttnKNorm,
-        WeightRole::AttnO};
+        qwen27b::role::NormScale, qwen27b::role::AttnQ, qwen27b::role::AttnK,
+        qwen27b::role::AttnV, qwen27b::role::AttnQNorm, qwen27b::role::AttnKNorm,
+        qwen27b::role::AttnO};
     const uint32_t dims[][2] = {
         {1u, hidden}, {hidden, 2u * q_dim}, {hidden, kv_dim},
         {hidden, kv_dim}, {1u, head_dim}, {1u, head_dim},
@@ -322,7 +322,7 @@ static constexpr float    kMlpWu     = -0.03125f;
 static constexpr float    kMlpWd     = 0.0625f;
 
 // final_norm SOP: 1-stage RmsNorm over the production hidden width. The SOP
-// uses WeightRole::GdnNormScale at layer 0 and a [1, kHidden] scale vector.
+// uses qwen27b::role::GdnNormScale at layer 0 and a [1, kHidden] scale vector.
 static constexpr uint32_t kFnRows    = 8u;
 static constexpr float    kFnEps     = 1.0e-6f;
 static constexpr float    kFnScale   = 1.0f;
@@ -436,8 +436,10 @@ static const std::vector<SopCase>& AllCases()
                 b->values[1].assign((size_t)kMlpDModel * kMlpDFfn, kMlpWg);
                 b->values[2].assign((size_t)kMlpDModel * kMlpDFfn, kMlpWu);
                 b->values[3].assign((size_t)kMlpDFfn * kMlpDModel, kMlpWd);
-                const WeightRole roles[4] = {WeightRole::MlpNormScale, WeightRole::MlpGate,
-                                             WeightRole::MlpUp, WeightRole::MlpDown};
+                const WeightRole roles[4] = {qwen27b::role::MlpNormScale,
+                                             qwen27b::role::MlpGate,
+                                             qwen27b::role::MlpUp,
+                                             qwen27b::role::MlpDown};
                 const uint32_t dims[4][2] = {{kMlpDModel, 0u},
                                              {kMlpDModel, kMlpDFfn},
                                              {kMlpDModel, kMlpDFfn},
@@ -518,7 +520,7 @@ static const std::vector<SopCase>& AllCases()
                 auto& t = b->tensors[0];
                 t.data = b->values[0].data();
                 t.binding.ref.layer_idx = 0u;
-                t.binding.ref.role = WeightRole::GdnNormScale;
+                t.binding.ref.role = qwen27b::role::GdnNormScale;
                 t.binding.ref.expert_id = WEIGHT_EXPERT_NONE;
                 TensorDesc& td = t.binding.desc;
                 td.dtype = DType::F32;

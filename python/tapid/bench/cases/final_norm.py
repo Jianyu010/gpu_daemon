@@ -1,7 +1,7 @@
 """Model-wide final RMSNorm (1-stage, full hidden width).
 
 Mirrors the `final_norm` case in tests/sop_gate_test.cu: a 1-stage SOP over
-qwen27b::node::FinalNorm with WeightRole::GdnNormScale bound at layer 0
+qwen27b::node::FinalNorm with qwen27b::role::GdnNormScale bound at layer 0
 over the production hidden width (qwen27b::kHidden = 5120).
 """
 
@@ -27,9 +27,8 @@ def _dense_weights(session):
     from ..abi import WEIGHT_ROLE_GDN_NORM_SCALE
     import numpy as np
 
-    abi = session.abi
     return [
-        DenseWeight(0, abi[WEIGHT_ROLE_GDN_NORM_SCALE],
+        DenseWeight(0, WEIGHT_ROLE_GDN_NORM_SCALE,
                     np.full(HIDDEN, SCALE, dtype=np.float32)),
     ]
 

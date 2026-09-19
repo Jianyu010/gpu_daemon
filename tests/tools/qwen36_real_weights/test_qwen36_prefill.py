@@ -265,7 +265,7 @@ def test_final_norm_source_uses_f32_rmsnorm_and_alias_role():
     source = FINAL_NORM_SOURCE.read_text(encoding="utf-8")
     assert "qwen27b::op::RmsNorm" in source
     assert "DType::F32" in source
-    assert "WeightRole::GdnNormScale" in source
+    assert "qwen27b::role::GdnNormScale" in source
     assert "REGISTER_SOP(qwen27b_final_norm" in source
 
 

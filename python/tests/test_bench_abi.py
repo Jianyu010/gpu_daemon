@@ -86,4 +86,4 @@ def test_registry_lists_bodies_from_both_developer_dirs(abi):
 def test_abi_sizes_reports_count_with_null_buffer(abi):
     n = abi.lib.tapid_abi_sizes(None, 0)
     assert n == len(abi.values)
-    assert n >= 31
+    assert n == 21

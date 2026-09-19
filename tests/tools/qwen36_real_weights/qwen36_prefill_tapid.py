@@ -75,7 +75,7 @@ def _checked(raw, name: str, shape: tuple[int, ...]):
     return tensor
 
 
-def _mlp_weights(raw, names, layer: int, abi):
+def _mlp_weights(raw, names, layer: int, _abi):
     from tapid.bench.abi import (
         WEIGHT_ROLE_MLP_DOWN,
         WEIGHT_ROLE_MLP_GATE,
@@ -87,14 +87,14 @@ def _mlp_weights(raw, names, layer: int, abi):
     return [
         DenseWeight(
             layer,
-            abi[WEIGHT_ROLE_MLP_NORM_SCALE],
+            WEIGHT_ROLE_MLP_NORM_SCALE,
             common.qwen_rms_scale(
                 _checked(raw, names["post_norm"], (common.HIDDEN,))
             ),
         ),
         DenseWeight(
             layer,
-            abi[WEIGHT_ROLE_MLP_GATE],
+            WEIGHT_ROLE_MLP_GATE,
             common.linear_kmajor(
                 _checked(
                     raw, names["mlp_gate"], (common.INTERMEDIATE, common.HIDDEN)
@@ -103,7 +103,7 @@ def _mlp_weights(raw, names, layer: int, abi):
         ),
         DenseWeight(
             layer,
-            abi[WEIGHT_ROLE_MLP_UP],
+            WEIGHT_ROLE_MLP_UP,
             common.linear_kmajor(
                 _checked(
                     raw, names["mlp_up"], (common.INTERMEDIATE, common.HIDDEN)
@@ -112,7 +112,7 @@ def _mlp_weights(raw, names, layer: int, abi):
         ),
         DenseWeight(
             layer,
-            abi[WEIGHT_ROLE_MLP_DOWN],
+            WEIGHT_ROLE_MLP_DOWN,
             common.linear_kmajor(
                 _checked(
                     raw, names["mlp_down"], (common.HIDDEN, common.INTERMEDIATE)
@@ -122,7 +122,7 @@ def _mlp_weights(raw, names, layer: int, abi):
     ]
 
 
-def _gdn_weights(raw, names, layer: int, abi):
+def _gdn_weights(raw, names, layer: int, _abi):
     from tapid.bench.abi import (
         WEIGHT_ROLE_GDN_A_LOG,
         WEIGHT_ROLE_GDN_CONV,
@@ -145,32 +145,32 @@ def _gdn_weights(raw, names, layer: int, abi):
     return [
         DenseWeight(
             layer,
-            abi[WEIGHT_ROLE_GDN_NORM_SCALE],
+            WEIGHT_ROLE_GDN_NORM_SCALE,
             common.qwen_rms_scale(
                 _checked(raw, names["input_norm"], (common.HIDDEN,))
             ),
         ),
-        DenseWeight(layer, abi[WEIGHT_ROLE_GDN_INPUT_QKVZ], projections["qkvz"]),
-        DenseWeight(layer, abi[WEIGHT_ROLE_GDN_INPUT_BA], projections["ba"]),
-        DenseWeight(layer, abi[WEIGHT_ROLE_GDN_CONV], projections["conv"]),
+        DenseWeight(layer, WEIGHT_ROLE_GDN_INPUT_QKVZ, projections["qkvz"]),
+        DenseWeight(layer, WEIGHT_ROLE_GDN_INPUT_BA, projections["ba"]),
+        DenseWeight(layer, WEIGHT_ROLE_GDN_CONV, projections["conv"]),
         DenseWeight(
             layer,
-            abi[WEIGHT_ROLE_GDN_A_LOG],
+            WEIGHT_ROLE_GDN_A_LOG,
             _checked(raw, names["a_log"], (48,)).contiguous(),
         ),
         DenseWeight(
             layer,
-            abi[WEIGHT_ROLE_GDN_DT_BIAS],
+            WEIGHT_ROLE_GDN_DT_BIAS,
             _checked(raw, names["dt_bias"], (48,)).contiguous(),
         ),
         DenseWeight(
             layer,
-            abi[WEIGHT_ROLE_GDN_GATE_NORM],
+            WEIGHT_ROLE_GDN_GATE_NORM,
             _checked(raw, names["gate_norm"], (128,)).contiguous(),
         ),
         DenseWeight(
             layer,
-            abi[WEIGHT_ROLE_GDN_OUT],
+            WEIGHT_ROLE_GDN_OUT,
             common.linear_kmajor(
                 _checked(raw, names["gdn_out"], (common.HIDDEN, 6144))
             ),
@@ -178,7 +178,7 @@ def _gdn_weights(raw, names, layer: int, abi):
     ]
 
 
-def _fa_weights(raw, names, layer: int, abi):
+def _fa_weights(raw, names, layer: int, _abi):
     from tapid.bench.abi import (
         WEIGHT_ROLE_ATTN_K,
         WEIGHT_ROLE_ATTN_K_NORM,
@@ -200,7 +200,7 @@ def _fa_weights(raw, names, layer: int, abi):
         (WEIGHT_ROLE_ATTN_O, "attn_o", (common.HIDDEN, 6144), True, False),
     )
     out = []
-    for role_index, key, shape, transpose, zero_centered_norm in specs:
+    for role, key, shape, transpose, zero_centered_norm in specs:
         tensor = _checked(raw, names[key], shape)
         tensor = (
             common.layout_fa_q_gate(tensor) if key == "attn_q"
@@ -208,7 +208,7 @@ def _fa_weights(raw, names, layer: int, abi):
             else common.qwen_rms_scale(tensor) if zero_centered_norm
             else tensor.contiguous()
         )
-        out.append(DenseWeight(layer, abi[role_index], tensor))
+        out.append(DenseWeight(layer, role, tensor))
     return out
 
 
@@ -231,7 +231,7 @@ def build_dense_weights(raw, abi):
         weights.extend(_mlp_weights(raw, names, layer, abi))
     weights.append(DenseWeight(
         63,
-        abi[WEIGHT_ROLE_GDN_NORM_SCALE],
+        WEIGHT_ROLE_GDN_NORM_SCALE,
         common.qwen_rms_scale(
             _checked(raw, common.FINAL_NORM_NAME, (common.HIDDEN,))
         ),

@@ -113,7 +113,7 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     s.stage[0].dep       = StageDependency::RowStripe;
     s.stage[0].params    = GemmParamsFor(hidden, hidden, dims);
     s.stage[0].params.gemm.split_k =
-        tapid::PackDenseWeightRoles(WeightRole::NormScale);
+        tapid::PackDenseWeightRoles(qwen27b::role::NormScale);
 
     // FullBarrier: stage2 (QkNormRope) writes scratch[0], reusing the buffer
     // stage1 just read. RowStripe would only gate stage2's own row stripe, so
@@ -123,7 +123,7 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     s.stage[1].dep       = StageDependency::FullBarrier;
     s.stage[1].params    = GemmParamsFor(hidden, packed_qkv, dims);
     s.stage[1].params.gemm.split_k = tapid::PackDenseWeightRoles(
-        WeightRole::AttnQ, WeightRole::AttnK, WeightRole::AttnV);
+        qwen27b::role::AttnQ, qwen27b::role::AttnK, qwen27b::role::AttnV);
 
     // FullBarrier for two reasons: (a) stage3 writes scratch[1], reusing the
     // buffer stage2 just read; (b) causal attention reads K/V from rows 0..i.
@@ -132,7 +132,7 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     s.stage[2].dep       = StageDependency::FullBarrier;
     s.stage[2].params    = GemmParamsFor(packed_qkv, packed_qkv, dims);
     s.stage[2].params.gemm.split_k = tapid::PackDenseWeightRoles(
-        WeightRole::AttnQNorm, WeightRole::AttnKNorm);
+        qwen27b::role::AttnQNorm, qwen27b::role::AttnKNorm);
 
     s.stage[3].func      = FullAttnPrefill;
     s.stage[3].shape = StageShape::Uniform;
@@ -146,7 +146,7 @@ constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype
     s.stage[4].dep       = StageDependency::RowStripe;
     s.stage[4].params    = GemmParamsFor(q_dim, hidden, dims);
     s.stage[4].params.gemm.split_k =
-        tapid::PackDenseWeightRoles(WeightRole::AttnO);
+        tapid::PackDenseWeightRoles(qwen27b::role::AttnO);
     return s;
 }
 

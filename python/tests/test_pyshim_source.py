@@ -50,6 +50,15 @@ def test_python_denseweight_door_uses_current_bind_vocabulary_and_runtime_path()
     assert "tapid_upload_expert_pool" not in source
 
 
+def test_abi_size_table_does_not_export_model_weight_roles():
+    source = _shim_source()
+    table = source.split("static const uint32_t kValues[] = {", 1)[1].split("};", 1)[0]
+
+    assert "WeightRole::" not in table
+    assert "sizeof(TapidDenseWeightSpecV2)" in table
+    assert "N_RECV_RING_DEPTH" in table
+
+
 def test_tapid_fetch_consumes_the_shaped_result_payload():
     source = _shim_source()
     fetch = source.split("int64_t tapid_fetch(", 1)[1].split("}  // extern \"C\"", 1)[0]

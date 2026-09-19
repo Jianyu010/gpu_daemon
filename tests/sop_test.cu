@@ -29,6 +29,7 @@
 // from src/kernels/matrix_sum.cu. This binary must NOT link src/sops_builtin.cu.
 
 #include "kernels/op_ids.cuh"
+#include "models/qwen27b_contract.cuh"
 #include "sop_test_ids.cuh"
 #include <algorithm>
 #include <chrono>
@@ -264,7 +265,7 @@ static void gate_h() {
         bad.stage[0].func = common_op::Gemm;
         bad.weight_src = WeightSource::DenseWeight;
         bad.stage[0].params.weights.weight_roles =
-            tapid::PackDenseWeightRoles(WeightRole::MlpGate);
+            tapid::PackDenseWeightRoles(qwen27b::role::MlpGate);
         const uint32_t id = (uint32_t)common_op::Gemm;
         descs[id].n_weights = 2u;
         available[id] = 1u;

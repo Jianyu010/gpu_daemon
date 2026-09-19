@@ -104,28 +104,28 @@ constexpr SOP MakeGdnSop(
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params = GemmParamsFor(hidden, hidden, dims);
     s.stage[0].params.gemm.split_k =
-        tapid::PackDenseWeightRoles(WeightRole::GdnNormScale);
+        tapid::PackDenseWeightRoles(qwen27b::role::GdnNormScale);
 
     s.stage[1].func = GdnInputProj;
     s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep = StageDependency::FullBarrier;
     s.stage[1].params = GemmParamsFor(hidden, projected, dims);
     s.stage[1].params.gemm.split_k = tapid::PackDenseWeightRoles(
-        WeightRole::GdnInputQkvz, WeightRole::GdnInputBa);
+        qwen27b::role::GdnInputQkvz, qwen27b::role::GdnInputBa);
 
     s.stage[2].func = GdnConvSiLU;
     s.stage[2].shape = StageShape::Uniform;
     s.stage[2].dep = StageDependency::FullBarrier;
     s.stage[2].params = GemmParamsFor(projected, projected, dims);
     s.stage[2].params.gemm.split_k =
-        tapid::PackDenseWeightRoles(WeightRole::GdnConv);
+        tapid::PackDenseWeightRoles(qwen27b::role::GdnConv);
 
     s.stage[3].func = GdnScanPrep;
     s.stage[3].shape = StageShape::Uniform;
     s.stage[3].dep = StageDependency::FullBarrier;
     s.stage[3].params = GemmParamsFor(projected, prepared, dims);
     s.stage[3].params.gemm.split_k = tapid::PackDenseWeightRoles(
-        WeightRole::GdnALog, WeightRole::GdnDtBias);
+        qwen27b::role::GdnALog, qwen27b::role::GdnDtBias);
 
     s.stage[4].func = GdnScan;
     s.stage[4].shape = StageShape::Sequence;
@@ -137,14 +137,14 @@ constexpr SOP MakeGdnSop(
     s.stage[5].dep = StageDependency::RowStripe;
     s.stage[5].params = GemmParamsFor(2u * value, value, dims);
     s.stage[5].params.gemm.split_k =
-        tapid::PackDenseWeightRoles(WeightRole::GdnGateNorm);
+        tapid::PackDenseWeightRoles(qwen27b::role::GdnGateNorm);
 
     s.stage[6].func = OutProjAccum;
     s.stage[6].shape = StageShape::Uniform;
     s.stage[6].dep = StageDependency::RowStripe;
     s.stage[6].params = GemmParamsFor(value, hidden, dims);
     s.stage[6].params.gemm.split_k =
-        tapid::PackDenseWeightRoles(WeightRole::GdnOut);
+        tapid::PackDenseWeightRoles(qwen27b::role::GdnOut);
     return s;
 }
 

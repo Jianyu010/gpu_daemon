@@ -33,7 +33,7 @@ SOP MakeFinalNormSop()
     s.stage[0].params.gemm.tile_n = qwen27b::kHidden;
     s.stage[0].params.gemm.tile_k = qwen27b::kHidden;
     s.stage[0].params.weights.weight_roles =
-        tapid::PackDenseWeightRoles(WeightRole::GdnNormScale);
+        tapid::PackDenseWeightRoles(qwen27b::role::GdnNormScale);
     return s;
 }
 

@@ -64,14 +64,14 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     s.stage[0].dep = StageDependency::RowStripe;
     s.stage[0].params = KernelParams{GemmParams{
         rows, d_model, d_model,
-        tapid::PackDenseWeightRoles(WeightRole::MlpNormScale)}};
+        tapid::PackDenseWeightRoles(qwen27b::role::MlpNormScale)}};
 
     s.stage[1].func = common_op::GateUpSwiGLU;
     s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep = StageDependency::RowStripe;
     s.stage[1].params = KernelParams{GemmParams{
         rows, d_ffn, d_model,
-        tapid::PackDenseWeightRoles(WeightRole::MlpGate, WeightRole::MlpUp)}};
+        tapid::PackDenseWeightRoles(qwen27b::role::MlpGate, qwen27b::role::MlpUp)}};
 
     // DownAccum declares two inputs: the previous scratch in(0) and the
     // original SOP source in(1), which supplies the residual.
@@ -80,7 +80,7 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     s.stage[2].dep = StageDependency::RowStripe;
     s.stage[2].params = KernelParams{GemmParams{
         rows, d_model, d_ffn,
-        tapid::PackDenseWeightRoles(WeightRole::MlpDown)}};
+        tapid::PackDenseWeightRoles(qwen27b::role::MlpDown)}};
 
     return s;
 }

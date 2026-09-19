@@ -229,10 +229,10 @@ def run(args) -> dict:
 
     oracle = torch_reference(x, weights, torch_dtype, args.gpu)
     dense = [
-        DenseWeight(args.layer, abi[WEIGHT_ROLE_MLP_NORM_SCALE], weights["norm"]),
-        DenseWeight(args.layer, abi[WEIGHT_ROLE_MLP_GATE], weights["gate"]),
-        DenseWeight(args.layer, abi[WEIGHT_ROLE_MLP_UP], weights["up"]),
-        DenseWeight(args.layer, abi[WEIGHT_ROLE_MLP_DOWN], weights["down"]),
+        DenseWeight(args.layer, WEIGHT_ROLE_MLP_NORM_SCALE, weights["norm"]),
+        DenseWeight(args.layer, WEIGHT_ROLE_MLP_GATE, weights["gate"]),
+        DenseWeight(args.layer, WEIGHT_ROLE_MLP_UP, weights["up"]),
+        DenseWeight(args.layer, WEIGHT_ROLE_MLP_DOWN, weights["down"]),
     ]
 
     request_id = 0x5136_0000 + args.layer

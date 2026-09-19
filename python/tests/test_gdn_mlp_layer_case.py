@@ -22,7 +22,7 @@ def test_one_layer_oracle_is_not_just_the_gdn_residual():
 
 
 def test_one_layer_binds_disjoint_gdn_and_mlp_roles():
-    role_indices = (
+    roles = (
         A.WEIGHT_ROLE_MLP_GATE,
         A.WEIGHT_ROLE_MLP_UP,
         A.WEIGHT_ROLE_MLP_DOWN,
@@ -36,11 +36,10 @@ def test_one_layer_binds_disjoint_gdn_and_mlp_roles():
         A.WEIGHT_ROLE_GDN_GATE_NORM,
         A.WEIGHT_ROLE_GDN_OUT,
     )
-    abi = {index: 100 + offset for offset, index in enumerate(role_indices)}
-    weights = gdn._dense_weights(abi) + _dense_weights(abi)
+    weights = gdn._dense_weights({}) + _dense_weights({})
 
     assert len(weights) == 12
-    assert len({weight.role for weight in weights}) == 12
+    assert {weight.role for weight in weights} == set(roles)
     assert {weight.layer_idx for weight in weights} == {0}
 
 

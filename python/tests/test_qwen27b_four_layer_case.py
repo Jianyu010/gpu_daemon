@@ -43,7 +43,7 @@ def test_four_layer_case_has_eight_steps_with_shared_per_layer_indices():
 
 
 def test_four_layer_bundle_has_unique_layer_role_pairs():
-    role_indices = (
+    roles = (
         A.WEIGHT_ROLE_NORM_SCALE, A.WEIGHT_ROLE_ATTN_Q,
         A.WEIGHT_ROLE_ATTN_K, A.WEIGHT_ROLE_ATTN_V,
         A.WEIGHT_ROLE_ATTN_Q_NORM, A.WEIGHT_ROLE_ATTN_K_NORM,
@@ -55,12 +55,12 @@ def test_four_layer_bundle_has_unique_layer_role_pairs():
         A.WEIGHT_ROLE_GDN_DT_BIAS, A.WEIGHT_ROLE_GDN_GATE_NORM,
         A.WEIGHT_ROLE_GDN_OUT,
     )
-    abi = {index: 100 + offset for offset, index in enumerate(role_indices)}
-    weights = _all_weights(abi)
+    weights = _all_weights({})
     keys = {(weight.layer_idx, weight.role, weight.shard_id) for weight in weights}
 
     assert len(weights) == 47
     assert len(keys) == 47
+    assert {weight.role for weight in weights} == set(roles)
     assert {weight.layer_idx for weight in weights} == {0, 1, 2, 3}
 
 

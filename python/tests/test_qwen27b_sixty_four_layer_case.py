@@ -86,7 +86,7 @@ def test_sixty_four_layer_case_folds_15_groups_plus_a_flat_tail():
 
 
 def test_sixty_four_layer_bundle_has_unique_layer_role_pairs():
-    role_indices = (
+    roles = (
         A.WEIGHT_ROLE_NORM_SCALE, A.WEIGHT_ROLE_ATTN_Q,
         A.WEIGHT_ROLE_ATTN_K, A.WEIGHT_ROLE_ATTN_V,
         A.WEIGHT_ROLE_ATTN_Q_NORM, A.WEIGHT_ROLE_ATTN_K_NORM,
@@ -98,12 +98,12 @@ def test_sixty_four_layer_bundle_has_unique_layer_role_pairs():
         A.WEIGHT_ROLE_GDN_DT_BIAS, A.WEIGHT_ROLE_GDN_GATE_NORM,
         A.WEIGHT_ROLE_GDN_OUT,
     )
-    abi = {index: 100 + offset for offset, index in enumerate(role_indices)}
-    weights = _all_weights(abi)
+    weights = _all_weights({})
     keys = {(weight.layer_idx, weight.role, weight.shard_id) for weight in weights}
 
     assert len(weights) == 752   # 48 GDN x 12 + 16 FA x 11
     assert len(keys) == 752
+    assert {weight.role for weight in weights} == set(roles)
     assert {weight.layer_idx for weight in weights} == set(range(64))
 
 
