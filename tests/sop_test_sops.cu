@@ -99,7 +99,8 @@ constexpr bool SameKernelDescriptor(const tapid::KernelDescriptor& lhs,
            lhs.smem_bytes == rhs.smem_bytes &&
            lhs.max_job_rows == rhs.max_job_rows &&
            lhs.max_job_cols == rhs.max_job_cols &&
-           lhs.max_job_elems == rhs.max_job_elems;
+           lhs.max_job_elems == rhs.max_job_elems &&
+           lhs.expert_matrix_base == rhs.expert_matrix_base;
 }
 
 constexpr tapid::KernelDescriptor MATRIX_SUM_DESC{

@@ -343,6 +343,23 @@ bool ValidateSopWeightContract(const SOP& s,
                                 name, stage, desc.n_weights, MAX_JOB_WEIGHTS);
             return false;
         }
+        // expert_matrix_base only has meaning for a routed expert's uniformly-
+        // strided packed matrices ([gate | up | down | ...]): JobIssuer offsets
+        // wi by it only on the WeightSource::RoutedExpert stamping path. A
+        // nonzero base on any other weight source would silently address
+        // nothing (DenseWeight resolves per-role through ResolveWeight, and
+        // WeightSource::None binds no weights at all), so reject it here
+        // rather than let it mis-stamp at runtime.
+        if (desc.expert_matrix_base != 0u && s.weight_src != WeightSource::RoutedExpert) {
+            if (verbose) printf("[tapid] REGISTER_SOP %s: stage %u expert_matrix_base %u requires WeightSource::RoutedExpert\n",
+                                name, stage, (uint32_t)desc.expert_matrix_base);
+            return false;
+        }
+        // No bound check on (expert_matrix_base + n_weights) against "packed
+        // matrices per expert": the codebase has no constant for that count
+        // (the [gate | up | down] = 3 layout is implicit in the expert weight
+        // producer, not named anywhere JobIssuer or the registry can see).
+        // Skipped rather than invented here.
         if (desc.n_weights != 0u && s.weight_src == WeightSource::None) {
             if (verbose) printf("[tapid] REGISTER_SOP %s: stage %u WorkerOP requires weights but WeightSource::None\n",
                                 name, stage);

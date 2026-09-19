@@ -95,6 +95,12 @@ __global__ void DescriptorProbe(uint32_t* out)
     dp.gemm.tile_n = 80u;
     tapid::KernelExtent de = tapid::ApplyDimRule(*down.desc, dp, 130u, 140u);
     out[7] = (de.rows == 130u && de.cols == 80u && de.inner_K == 140u) ? 1u : 0u;
+
+    // Routed-expert packed-matrix base (Phase 1c.6): Down starts at packed
+    // matrix 2 ([gate | up | down]); GateUpSwiGLU starts at 0.
+    out[8] = (gate.available && down.available &&
+              gate.desc->expert_matrix_base == 0u &&
+              down.desc->expert_matrix_base == 2u) ? 1u : 0u;
 }
 
 // Wrapper-half probe (DESIGN_step4 §3 "Wrapper = resolve + publish"): BuildTileCtx
@@ -441,8 +447,8 @@ static float max_abs_err(const std::vector<float>& a, const std::vector<float>& 
 static bool run_descriptor_probe()
 {
     uint32_t* d = nullptr;
-    cudaMalloc(&d, 8u * sizeof(uint32_t));
-    cudaMemset(d, 0, 8u * sizeof(uint32_t));
+    cudaMalloc(&d, 9u * sizeof(uint32_t));
+    cudaMemset(d, 0, 9u * sizeof(uint32_t));
     DescriptorProbe<<<1, 1>>>(d);
     cudaError_t err = cudaDeviceSynchronize();
     if (err != cudaSuccess) {
@@ -450,15 +456,15 @@ static bool run_descriptor_probe()
         cudaFree(d);
         return false;
     }
-    uint32_t h[8] = {};
+    uint32_t h[9] = {};
     cudaMemcpy(h, d, sizeof(h), cudaMemcpyDeviceToHost);
     cudaFree(d);
 
     bool ok = true;
-    for (uint32_t i = 0; i < 8u; i++) ok = ok && (h[i] == 1u);
+    for (uint32_t i = 0; i < 9u; i++) ok = ok && (h[i] == 1u);
     if (!ok) {
         printf("DescriptorProbe bits:");
-        for (uint32_t i = 0; i < 8u; i++) printf(" %u", h[i]);
+        for (uint32_t i = 0; i < 9u; i++) printf(" %u", h[i]);
         printf("\n");
     }
     return ok;

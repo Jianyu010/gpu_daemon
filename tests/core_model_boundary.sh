@@ -43,10 +43,13 @@ PATTERN='#[[:space:]]*include[[:space:]]*["<](models/|kernels/)|qwen27b::|model_
 # above, but the idiom is kept so this line stays safe if that guard is ever
 # refactored out from under it.
 hits=$(grep -nE "$PATTERN" ${FILES[@]+"${FILES[@]}"} 2>/dev/null)
-# Phase 1c.3 moves common ids out of core before removing the three named
-# special cases in 1c.5/1c.6. Allow ONLY the ID header at those sites and at the
-# builtin SOP authoring TU; kernel implementation/model includes stay banned.
-hits=$(printf '%s\n' "$hits" | grep -vE '^(src/device_agent\.cu|src/scheduler_daemons\.cu|src/sops_builtin\.cu):[0-9]+:#include "kernels/op_ids\.cuh"([[:space:]]*//.*)?$' || true)
+# Phase 1c.3 moves common ids out of core before removing the named special
+# cases in 1c.5/1c.6. scheduler_daemons.cu's Down special case is gone (Phase
+# 1c.6: expert_matrix_base lives on the KernelDescriptor instead), so it no
+# longer needs this exemption. Allow ONLY the ID header at the remaining sites
+# and at the builtin SOP authoring TU; kernel implementation/model includes
+# stay banned.
+hits=$(printf '%s\n' "$hits" | grep -vE '^(src/device_agent\.cu|src/sops_builtin\.cu):[0-9]+:#include "kernels/op_ids\.cuh"([[:space:]]*//.*)?$' || true)
 n_hits=0
 if [ -n "$hits" ]; then
     n_hits=$(printf '%s\n' "$hits" | wc -l | tr -d ' ')

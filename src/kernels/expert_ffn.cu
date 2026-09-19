@@ -136,7 +136,8 @@ constexpr tapid::KernelDescriptor DOWN_DESC{
     1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
     StageShape::Uniform, (uint32_t)EXPERT_FFN_DOWN_SMEM_BYTES,
-    128u, 256u, 16384u};
+    128u, 256u, 16384u,
+    /*expert_matrix_base=*/2u};  // packed [gate | up | down]: Down reads matrix 2
 
 }  // namespace
 

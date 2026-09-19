@@ -1,4 +1,3 @@
-#include "kernels/op_ids.cuh"  // Temporary Down special case; removed in Phase 1c.6.
 #include "buffer_types.cuh"
 #include "scheduler_daemons.cuh"
 #include "device_config.cuh"
@@ -3289,11 +3288,10 @@ __device__ void JobIssuer()
 	                            const uint64_t stride_bytes =
 	                                stride_elems * (uint64_t)WeightElemBytes();
 	                            for (uint32_t wi = 0; wi < needed_weights; wi++) {
-	                                j.wt[wi] = (char*)expert_head + wi * stride_bytes;
+	                                j.wt[wi] = (char*)expert_head +
+	                                    ((uint64_t)wdesc->expert_matrix_base + wi) *
+	                                        stride_bytes;
 	                                j.wt_dtype[wi] = WeightDType();
-	                            }
-	                            if (j.func_type == common_op::Down) {
-	                                j.wt[0] = (char*)expert_head + 2u * stride_bytes;
 	                            }
 	                        }
 	                    } else if (needed_weights > 0u) {

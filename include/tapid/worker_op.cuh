@@ -271,6 +271,14 @@ struct KernelDescriptor {
     uint32_t max_job_rows;
     uint32_t max_job_cols;
     uint32_t max_job_elems;
+    // For weights stamped from a routed expert (WeightSource::RoutedExpert,
+    // uniformly-strided packed matrices [gate | up | down | ...]), weight `wi`
+    // binds packed matrix `expert_matrix_base + wi`. 0 for every other op (and
+    // 0 is also the correct value for a routed-expert op that starts at the
+    // first packed matrix, e.g. GateUpSwiGLU). Must stay the LAST field: every
+    // existing positional aggregate initializer of KernelDescriptor relies on
+    // trailing fields it omits being zero-initialized.
+    uint8_t expert_matrix_base;
 };
 
 __host__ __device__ constexpr bool WorkerDescriptorFitsModel(
