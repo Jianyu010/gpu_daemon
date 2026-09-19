@@ -309,11 +309,11 @@ tests/          → 不受限（测的就是内部）
 
 ### Phase 6 — python 重排
 
-- [ ] **6.1** `python/tapid/bench/cases/*.py` → `tests/st/models/pipeline_cases/`；相对 import（`from ..case import Case`）改为绝对 import（`from tapid.bench.case import Case`），同目录互引保留相对。
-- [ ] **6.2** `tapid/bench/runner.py` 的 `discover()`：从写死的包名 `tapid.bench.cases` 改为按目录发现，默认 `tests/st/models/pipeline_cases`，`--cases-dir` 可覆盖；`pdev.sh` 传默认目录。
-- [ ] **6.3** `python/tests/*` → `tests/ut/python/`；加 `tests/ut/python/conftest.py` 把 `python/` 放进 `sys.path`；`run_gates.sh` CONTRACTS 段加 `python3 -m pytest -q tests/ut/python`（不需要 GPU 的部分；需要 `.so` 的用例已有 skip 逻辑，逐个确认）。
-- [ ] **6.4** `python/tapid/phase5b/qwen27b.py` → `models/model_assembly/…/qwen27b.py`，更新 importers；`phase5b/` 其余（golden 生成与参考 harness）暂留。
-- [ ] **6.5** `VERIFY` → commit → push。
+- [x] **6.1** `python/tapid/bench/cases/*.py` → `tests/st/models/pipeline_cases/`；相对 import（`from ..case import Case`）改为绝对 import（`from tapid.bench.case import Case`），同目录互引保留相对。
+- [x] **6.2** `tapid/bench/runner.py` 的 `discover()`：从写死的包名 `tapid.bench.cases` 改为按目录发现，默认 `tests/st/models/pipeline_cases`，`--cases-dir` 可覆盖；`pdev.sh` 传默认目录。
+- [x] **6.3** `python/tests/*` → `tests/ut/python/`；加 `tests/ut/python/conftest.py` 把 `python/` 放进 `sys.path`；`run_gates.sh` CONTRACTS 段加 `python3 -m pytest -q tests/ut/python`（不需要 GPU 的部分；需要 `.so` 的用例已有 skip 逻辑，逐个确认）。
+- [x] **6.4** `python/tapid/phase5b/qwen27b.py` → `models/model_assembly/…/qwen27b.py`，更新 importers；`phase5b/` 其余（golden 生成与参考 harness）暂留。
+- [x] **6.5** `VERIFY` → commit → push。
 
 ### Phase 7 — 文档
 
@@ -353,11 +353,11 @@ tests/          → 不受限（测的就是内部）
 每个步骤完成（commit + 验证）后立即在此追加一行，不等整段做完。`VERIFY` 标签对应节点上的一次编译门禁运行；判据见 `2026-09-18-project-layout-baseline.md`。
 
 **当前状态（09-20 00:05）**：
-- **已完成并验证**：Phase 0、1、1b、1c（依赖准则全部落地：core 不引用模型，模型只走 SDK + `tools/`，lint 自动强制）；**Checkpoint A 通过**（Qwen3.6-27B 真权重 E2E 4/32/64/1024 tok 与 base bit-identical、时延持平；gate 剩余失败均在 base 复现）；Phase 2（core → `include/core` `src/core`）；Phase 3（→ `models/`）；Phase 4（tests → `tests/{ut,st}`、golden → `tests/golden`）；Phase 5（`scripts/benchmark`、`tests/st/real_weights`、`prefill.py` 进 models）。每步都过了节点编译门禁，Phase 2–5 另证 33 个 target 链接集合不变。
+- **已完成并验证**：Phase 0、1、1b、1c（依赖准则全部落地：core 不引用模型，模型只走 SDK + `tools/`，lint 自动强制）；**Checkpoint A 通过**（Qwen3.6-27B 真权重 E2E 4/32/64/1024 tok 与 base bit-identical、时延持平；gate 剩余失败均在 base 复现）；Phase 2（core → `include/core` `src/core`）；Phase 3（→ `models/`）；Phase 4（tests → `tests/{ut,st}`、golden → `tests/golden`）；Phase 5（`scripts/benchmark`、`tests/st/real_weights`、`prefill.py` 进 models）；Phase 6（pipeline cases → `tests/st/models/pipeline_cases`、python 单测 → `tests/ut/python`、`qwen27b.py` + 权重角色常量进 models，pytest 接入 run_gates）。每步都过了节点编译门禁，Phase 2–6 另证 33 个 target 链接集合不变。
 - **旁路修复（独立分支，基于 ed3d279，不在本分支）**：`codex/fix-coord-teardown-race`（8d21fc8）与 `codex/fix-movement-ipc-gates`（f3728c6）GPU 验收全部通过，用户批准后已 squash 合入 dev（#173 → e901358，#174 → 47b828e）。
 - **基线变更**：本分支已 rebase 到 dev 47b828e（含 #173/#174），Checkpoint B 的 base 臂用 47b828e。
-- **进行中**：Phase 6（python 重排）实现中；Checkpoint B 的 base 臂（dev 47b828e）已在节点另建工作树并编译中，A/B 脚本已做成按目录布局自动选 sweep 路径的副本。
-- **剩余**：Phase 6（python）→ Phase 7（文档）→ Checkpoint B（全量 gate + E2E 对拍）→ PR。
+- **进行中**：Checkpoint B 的 base 臂（dev 47b828e）已在节点另建工作树并编译中，A/B 脚本已做成按目录布局自动选 sweep 路径的副本。
+- **剩余**：Phase 7（文档）→ Checkpoint B（全量 gate + E2E 对拍）→ PR。
 - **节点注意**：Phase 4 后旧 `golden/real/*` 不再被 gitignore，`git clean -fd` 会删掉它；编译门禁脚本已在 clean 前 `cp -an golden/real/. tests/golden/real/`（layout 工作树已迁，原数据另备份在节点 layout-verify 目录下）。其他节点工作树 checkout 本分支前先手工 `mv`。
 
 | 日期 | 步骤 | commit | 验证 | 备注 |
@@ -395,3 +395,4 @@ tests/          → 不受限（测的就是内部）
 | 09-20 | rebase 到 dev 47b828e | 76a80ee（旧头备份为本地分支 `backup/layout-pre-rebase`） | VERIFY `p5rb`：33/33 ok，全部契约/host 检查 PASS，pytest python/tests 6 failed / 125 passed，tests/ut/python 2 failed / 41 passed | 54 个 commit；2 处冲突：`ipc_e2e_runner.cu`（#174 的 `shapes[3]` + 1c.3 的 `common_op::` 合并保留两者）、`phase5a_step4p5_source_contracts.sh`（#174 新检查改指 `src/core/device_side/daemon/scheduler_daemons.cu`）；#174 在 `phase3c_source_contracts.sh` 新增 3 行仍指旧 `tests/ipc_e2e_runner.cu` → 76a80ee 修正。#173/#174 合进搬家后文件的行为待 Checkpoint B GPU 复验 |
 | 09-20 | Checkpoint B 准备 | — | — | 节点新建 dev 47b828e 独立工作树（base 臂，编译中，不用 `layout-base`/ed3d279）；`ab165.sh` 另存为 `ab_layout.sh`：树里有 `scripts/benchmark/backoff_ceiling_sweep.py` 就用新路径 + `PYTHONPATH=python:tests/st/real_weights:.`，否则走旧路径，两臂可混跑 |
 | 09-20 | P6 python 重排（**进行中**） | — | — | 决定：6.4 连带把 `QWEN27B_ROLE_*` 从 SDK `tapid/bench/abi.py` 移到模型模块（否则 SDK 反向依赖 models/），`core_model_boundary.sh` 增加 python 检查（`python/tapid/**` 不得 import `models`/`pipeline_cases`/`tests`，AST 解析）；pytest 接入 run_gates 用 `test-python-unit`，只 `--deselect` 当前 8 个既有失败 |
+| 09-20 | P6 python 重排 | c3ab1e6 dc79f4a | VERIFY `p6fix`：33/33 ok，全部契约/host 检查 PASS（含新 `test-python-unit`），pytest tests/ut/python 8 failed / 166 passed（节点有 torch，无 skip；8 个即 deselect 名单）；本地 8 failed / 159 passed / 7 skipped，失败 id 与搬家前两组之并集一致；`discover()` 前后同 13 个 case；33 个 target 链接集合一致 | `p6_python.tsv`；`load_cases_package(dir)` 把目录绑定为包 `pipeline_cases`；`--cases-dir`（pdev.sh / per_sop_profile.py / `python -m tapid.bench`）；`QWEN27B_ROLE_*` 随 `qwen27b.py` 进 models，SDK `abi.py` 不再 import 模型；`core_model_boundary.sh` 新增 AST 检查，控制者向真实 SDK 文件注入 `importlib.import_module("models…")` 与 `from pipeline_cases import` 均 FAIL。**节点首轮 `p6` 多 1 个失败**：节点 site-packages 装有无关的常规包 `tests`，压过 `tests.ut.python.fixtures_shadow_case` 这个命名空间路径 → dc79f4a 改为顶层模块名 `fixtures_shadow_case`（conftest 把本目录放进 sys.path），本地用影子 `tests` 包复现并修复 |
