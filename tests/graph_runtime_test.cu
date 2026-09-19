@@ -61,6 +61,26 @@ constexpr uint32_t kLegacyRowGroups = kLegacyRows / (uint32_t)ROW_DIM_PER_BLOCK;
 constexpr uint32_t kThreads = 256u;
 constexpr uint32_t kWorkerCtas = 88u;
 
+// Test-local stand-in for "some op with the Identity dim rule sitting in a
+// StageShape::Uniform stage". TestTransactionalBuildAndEnvelope needs that
+// combination to exercise inherited-width marking with COL_DIM_PER_BLOCK
+// tiling; qwen27b::op::RmsNorm used to serve as that stand-in, but its
+// registered descriptor (qwen27b::desc::RmsNorm) declares
+// StageShape::RowReduce, so since 6ffcb34 (registry-derived row-reduce
+// tiling) UniformPlan gives it a single full-row column group instead of the
+// COL_DIM_PER_BLOCK split this test is checking. Register a dedicated op
+// with the same arity/dep/dim_rule as RmsNorm but StageShape::Uniform, so
+// only the shape differs.
+__device__ bool TestIdentityUniformBody(tapid::TileCtx&) { return true; }
+constexpr FuncType kIdentityUniformOp = static_cast<FuncType>(126);
+constexpr tapid::KernelDescriptor TEST_IDENTITY_UNIFORM_DESC{
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u, 128u, 0u, 0u};
+REGISTER_WORKER_OP(graph_runtime_test_identity_uniform_worker,
+                   kIdentityUniformOp, TestIdentityUniformBody,
+                   TEST_IDENTITY_UNIFORM_DESC);
+
 // Case counter so the run_gates.sh parser gets the "N passed, M failed" line it
 // looks for. An assert that fires aborts before the line is printed, which the
 // runner scores as NO-VERDICT rather than a silent pass.
@@ -493,7 +513,7 @@ void TestTransactionalBuildAndEnvelope()
     const Step any_step{qwen27b_sopdev::kMlpNodeKind, 0u, 0u, 0u, 0u, {0u, 0u}};
     SOP inherits{};
     inherits.n_stages = 1u;
-    inherits.stage[0].func = qwen27b::op::RmsNorm;            // Identity rule
+    inherits.stage[0].func = kIdentityUniformOp;               // Identity rule
     inherits.stage[0].shape = StageShape::Uniform;
     inherits.stage[0].dep = StageDependency::RowStripe;
     inherits.stage[0].params = KernelParams{GemmParams{0u, 0u, 0u, 0u}};

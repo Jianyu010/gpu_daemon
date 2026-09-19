@@ -139,12 +139,30 @@ constexpr tapid::KernelDescriptor TEST_ROW_REDUCE_DESC{
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
     StageShape::RowReduce, 0u, 128u, 0u, 0u};
 
+// Test-local stand-in for "some op with the Identity dim rule sitting in a
+// StageShape::Uniform stage". TestBuilderUsesRegisteredDimensionRule needs
+// that combination to check that BuildNodeGraph resolves width from the
+// descriptor's dim_rule (tile_k) with ordinary COL_DIM_PER_BLOCK tiling;
+// qwen27b::op::RmsNorm used to serve as that stand-in, but its registered
+// descriptor (qwen27b::desc::RmsNorm) declares StageShape::RowReduce, so
+// since 6ffcb34 (registry-derived row-reduce tiling) UniformPlan gives it a
+// single full-row column group instead of the COL_DIM_PER_BLOCK split this
+// test is checking. Register a dedicated op with the same arity/dep/dim_rule
+// as RmsNorm but StageShape::Uniform, so only the shape differs.
+constexpr FuncType kIdentityUniformOp = static_cast<FuncType>(126);
+constexpr tapid::KernelDescriptor TEST_IDENTITY_UNIFORM_DESC{
+    1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u, 128u, 0u, 0u};
+
 REGISTER_WORKER_OP(graph_test_row_reduce_worker, kGraphRowReduceOp,
                    TestBoundedBody, TEST_ROW_REDUCE_DESC);
 REGISTER_WORKER_OP(graph_test_sequence_worker, (FuncType)124,
                    TestBoundedBody, TEST_SEQUENCE_DESC);
 REGISTER_WORKER_OP(graph_test_bounded_worker, (FuncType)125,
                    TestBoundedBody, TEST_BOUNDED_DESC);
+REGISTER_WORKER_OP(graph_test_identity_uniform_worker, kIdentityUniformOp,
+                   TestBoundedBody, TEST_IDENTITY_UNIFORM_DESC);
 
 REGISTER_SOP_TILING(graph_wrong_count, (BlockClass)52,
                     TestDefaultTiling);
@@ -662,7 +680,7 @@ void TestLocalDependenciesAndInvalidTopologies()
 void TestBuilderUsesRegisteredDimensionRule()
 {
     SOP identity = MakeBarrierSop(1u);
-    identity.stage[0].func = qwen27b::op::RmsNorm;
+    identity.stage[0].func = kIdentityUniformOp;
     identity.stage[0].params.gemm.tile_n = 1024u;
     identity.stage[0].params.gemm.tile_k = 512u;
     const Step step{sop_test_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
@@ -670,20 +688,22 @@ void TestBuilderUsesRegisteredDimensionRule()
     uint32_t out_cols = 0u;
     assert(BuildNodeGraph(step, identity, kLegacyRows, 512u, &graph, true,
                           nullptr, &out_cols) == GraphBuildStatus::Ok);
-    // RmsNorm's registered descriptor (qwen27b::desc::RmsNorm) uses
-    // KernelDimRule::Identity, so the resolved width must come from tile_k
-    // (512) and ignore the decoy tile_n (1024) — this is the "registered
-    // dimension rule" the test name refers to: BuildNodeGraph must consult
-    // the descriptor's dim_rule rather than defaulting to a GEMM-shaped
-    // (tile_n) read.
+    // kIdentityUniformOp's registered descriptor (TEST_IDENTITY_UNIFORM_DESC)
+    // uses KernelDimRule::Identity, so the resolved width must come from
+    // tile_k (512) and ignore the decoy tile_n (1024) — this is the
+    // "registered dimension rule" the test name refers to: BuildNodeGraph
+    // must consult the descriptor's dim_rule rather than defaulting to a
+    // GEMM-shaped (tile_n) read.
     assert(out_cols == 512u);
-    // RmsNorm's descriptor also declares StageShape::RowReduce. Since
-    // 6ffcb34 (registry-derived row-reduce tiling), UniformPlan reads that
-    // shape off the registered descriptor and gives such ops a single
-    // full-row column group — completion_cols == 1 here — rather than the
-    // pre-6ffcb34 COL_DIM_PER_BLOCK-tiled split this SOP is unrelated to
-    // (512 / 128 would have been 4).
-    assert(graph.lists[0].plan.completion_cols == 1u);
+    // kIdentityUniformOp's descriptor declares StageShape::Uniform, unlike
+    // RmsNorm's (StageShape::RowReduce). Since 6ffcb34 (registry-derived
+    // row-reduce tiling), UniformPlan reads that shape off the registered
+    // descriptor: a RowReduce op would get a single full-row column group
+    // regardless of width, which is the RmsNorm-specific behavior this test
+    // is NOT about. With StageShape::Uniform, UniformPlan keeps the ordinary
+    // COL_DIM_PER_BLOCK-tiled split — 512 / 128 = 4 — which is what this
+    // test is actually checking (dim_rule resolves width from tile_k).
+    assert(graph.lists[0].plan.completion_cols == 4u);
 }
 
 void TestProgramBuildUsesGlobalCsrOffsets()
