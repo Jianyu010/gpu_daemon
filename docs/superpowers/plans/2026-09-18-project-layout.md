@@ -352,7 +352,11 @@ tests/          → 不受限（测的就是内部）
 
 每个步骤完成（commit + 验证）后立即在此追加一行，不等整段做完。`VERIFY` 标签对应节点上的一次编译门禁运行；判据见 `2026-09-18-project-layout-baseline.md`。
 
-**当前状态（09-19 17:50）**：Phase 0、1、1b、1c 全部完成——core 不再 include 或点名任何模型代码（容量上限归 core；FuncType / WeightRole / BlockClass 词表出 core；Softmax、Down、默认 pipeline 三处按 op 分支的行为改为描述符驱动或删除；叶子代码抽到 `tools/`；两条边界规则由 lint 自动强制）。每一步都过了节点编译门禁（最近一次 `p1c7`，与基线一致）。**下一步：Checkpoint A**（GPU，`gpu run` 排队）——1b / 1c 改了 worker 派发与非 program 路径，行为只能在 GPU 上确认。之后是纯搬家 Phase 2–7 与 Phase 8 验收。
+**当前状态（09-19 22:30）**：
+- **已完成并验证**：Phase 0、1、1b、1c（依赖准则全部落地：core 不引用模型，模型只走 SDK + `tools/`，lint 自动强制）；**Checkpoint A 通过**（Qwen3.6-27B 真权重 E2E 4/32/64/1024 tok 与 base bit-identical、时延持平；gate 剩余失败均在 base 复现）；Phase 2（core → `include/core` `src/core`）；Phase 3（→ `models/`）。每步都过了节点编译门禁，Phase 2/3 另证 33 个 target 链接集合不变。
+- **进行中**：Phase 4（tests → ut/st、golden → `tests/golden`）——89 个文件已按 `scripts/migrate/p4_tests.tsv` 搬到位、`.gitignore` 已改，但实现子代理在改 Makefile 途中被限流中断：Makefile 模式规则未确认、10 个契约脚本的仓库根定位（仍是一层 `..`，需改为 git toplevel）未修；**未提交、未验证**。
+- **旁路修复（独立分支，基于 ed3d279，不在本分支）**：`codex/fix-movement-ipc-gates` 已在 GPU 上修复 movement（25/0/1 blocked）；`codex/fix-coord-teardown-race` 找到三层原因并提交修复，最终修复 `8d21fc8` 已编译但**尚未跑 GPU 验证**。
+- **剩余**：Phase 4 收尾 → Phase 5（scripts / benchmark）→ Phase 6（python）→ Phase 7（文档）→ Checkpoint B（全量 gate + E2E 对拍）→ PR。
 
 | 日期 | 步骤 | commit | 验证 | 备注 |
 |---|---|---|---|---|
@@ -378,3 +382,6 @@ tests/          → 不受限（测的就是内部）
 | 09-19 | Checkpoint A（续） | 15ee005（graph_runtime）/ ed3d279（base 对照） | graph_runtime + group_runtime GPU 复跑 ALL PASS（8/0、3/0）；base 上 movement 同样 T3.2b–f 5 FAIL（**既有，非回归**）；coord 在 base 15 例全 PASS，head 的 granter-urgency-serving FAIL 待 head 两次重跑判定 | — |
 | 09-19 | **Checkpoint A 结论：无回归** | 7529ed3 vs ed3d279 | E2E bit-identical、时延持平；gate 上剩余失败全部在 base 复现：movement T3.2b–f 5 FAIL（确定性，base 同）；ipc `set-pipeline 3-stage InvalidPayload`（base 同）；coord `granter-urgency-serving`（base 8 次失败 6 次，head 8/8，高频 flaky）；coord ExpertShare 拆除竞态（`staled=1 canceled=1 torn_down=0`，CANCELED→EMPTY 清理依赖 provider arm 的 baton，偶发缺失并因 FIFO head 连带后续用例；base 9 次 1 次、head 11 次 1 次） | 交替 A/B 8 轮定性（`coord_registry_test` 直接跑）。这几项是 dev 上的既有问题，不在本分支范围，另行跟进 |
 | 09-19 | P3 models 搬家 | 5a6f35b fcc179c | VERIFY `p3`：33/33 ok，全部契约/host 检查 PASS，pytest 6 failed / 125 passed；33 个 target 链接集合等价（映射 2 个改名基名） | 48 个 rename → `models/{workerop,sop}/{common,qwen3_6_27b_dense}`、`models/model_assembly/qwen3_6_27b_dense/{model_spec.cuh,hf_format.*}`、`tests/common/golden_loader.cuh`；Makefile 引入 `MODEL ?= qwen3_6_27b_dense`、`COMMON_WORKEROP_SRCS`、`MODEL_WORKEROP_SRCS`、`MODEL_SOP_SRCS`；lint 模型侧改为递归扫描 `models/**`，扩大后揪出 `hf_format.cuh` 直接 include core `buffer_types.cuh` 的旧泄漏，已改走 `tapid/weights.cuh`；迁移工具不再改写 `scripts/migrate/` 自身 |
+| 09-19 | P4 tests ut/st + golden（**进行中**） | 未提交（`scripts/migrate/p4_tests.tsv`） | 未验证 | 89 个文件已 `git mv` 到 `tests/{ut/{core,core/sdk,models,source_contracts},st/{core,core/step6p5,models},golden}`，`.gitignore` 的 golden/real 规则已迁；实现子代理在 Makefile（vpath / 模式规则）途中限流中断。待办：确认 Makefile 与 33 个 target 链接集合等价、10 个契约脚本改用 git toplevel 定位仓库根、golden 路径拼接点、`tests/golden/real/README.md` 迁移说明、VERIFY |
+| 09-19 | 旁路：movement + ipc 修复 | 分支 `codex/fix-movement-ipc-gates`：2290693 f3728c6（基于 ed3d279） | GPU：movement `25 passed, 0 failed, 1 blocked`（T3.3b 预期 BLOCKED）；ipc 全绿（据修复会话报告，节点上未留日志）；独立复审通过 | movement：cohort emit 复用发射 stage 的 tiling；ipc：e2e 的 3-stage pipeline 按当前 shape 契约构造（测试侧问题）。待合入 dev，再 rebase 进本分支 |
+| 09-19 | 旁路：coord 拆除竞态修复（**待验证**） | 分支 `codex/fix-coord-teardown-race`：3e6ca2a … 8d21fc8（8 个 commit，基于 ed3d279） | f0aa5d7 时直接跑 10/10 通过，但 `run_gates` 高负载下 3 FAIL；7af953b 单跑 16/16 通过；**最终 8d21fc8 已编译、未跑** | 三层原因：① CANCELED 回收不校验 FIFO head 就 head++（乱序回收会跳过更老请求）→ 按 FIFO 顺序回收；② readiness baton 非原子消费会丢唤醒 → 原子消费；③ requester 在 provider 已写 CR_CANCELED 后仍无条件写 CR_STALED，终态倒退、永久堵住 FIFO head → 先发布 STALED 再允许 provider revoke，且 STALED 转换单调。另把 urgency / 拆除用例的观测改为确定性（设备侧批量发布 + 超时转储）。待办：`run_gates` 口径连续 10 轮 + 直跑 10 轮 |
