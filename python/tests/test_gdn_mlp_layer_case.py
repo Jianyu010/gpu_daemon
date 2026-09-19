@@ -23,18 +23,18 @@ def test_one_layer_oracle_is_not_just_the_gdn_residual():
 
 def test_one_layer_binds_disjoint_gdn_and_mlp_roles():
     roles = (
-        A.WEIGHT_ROLE_MLP_GATE,
-        A.WEIGHT_ROLE_MLP_UP,
-        A.WEIGHT_ROLE_MLP_DOWN,
-        A.WEIGHT_ROLE_MLP_NORM_SCALE,
-        A.WEIGHT_ROLE_GDN_NORM_SCALE,
-        A.WEIGHT_ROLE_GDN_INPUT_QKVZ,
-        A.WEIGHT_ROLE_GDN_INPUT_BA,
-        A.WEIGHT_ROLE_GDN_CONV,
-        A.WEIGHT_ROLE_GDN_A_LOG,
-        A.WEIGHT_ROLE_GDN_DT_BIAS,
-        A.WEIGHT_ROLE_GDN_GATE_NORM,
-        A.WEIGHT_ROLE_GDN_OUT,
+        A.QWEN27B_ROLE_MLP_GATE,
+        A.QWEN27B_ROLE_MLP_UP,
+        A.QWEN27B_ROLE_MLP_DOWN,
+        A.QWEN27B_ROLE_MLP_NORM_SCALE,
+        A.QWEN27B_ROLE_GDN_NORM_SCALE,
+        A.QWEN27B_ROLE_GDN_INPUT_QKVZ,
+        A.QWEN27B_ROLE_GDN_INPUT_BA,
+        A.QWEN27B_ROLE_GDN_CONV,
+        A.QWEN27B_ROLE_GDN_A_LOG,
+        A.QWEN27B_ROLE_GDN_DT_BIAS,
+        A.QWEN27B_ROLE_GDN_GATE_NORM,
+        A.QWEN27B_ROLE_GDN_OUT,
     )
     weights = gdn._dense_weights({}) + _dense_weights({})
 

@@ -24,11 +24,11 @@ TEST_INPUT_VALUE = 1.0
 
 
 def _dense_weights(session):
-    from ..abi import WEIGHT_ROLE_GDN_NORM_SCALE
+    from ..abi import QWEN27B_ROLE_GDN_NORM_SCALE
     import numpy as np
 
     return [
-        DenseWeight(0, WEIGHT_ROLE_GDN_NORM_SCALE,
+        DenseWeight(0, QWEN27B_ROLE_GDN_NORM_SCALE,
                     np.full(HIDDEN, SCALE, dtype=np.float32)),
     ]
 

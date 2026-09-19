@@ -8,14 +8,14 @@ from pathlib import Path
 from tapid.phase5b.golden import read_case
 
 from ..abi import (
-    WEIGHT_ROLE_GDN_A_LOG,
-    WEIGHT_ROLE_GDN_CONV,
-    WEIGHT_ROLE_GDN_DT_BIAS,
-    WEIGHT_ROLE_GDN_GATE_NORM,
-    WEIGHT_ROLE_GDN_INPUT_BA,
-    WEIGHT_ROLE_GDN_INPUT_QKVZ,
-    WEIGHT_ROLE_GDN_NORM_SCALE,
-    WEIGHT_ROLE_GDN_OUT,
+    QWEN27B_ROLE_GDN_A_LOG,
+    QWEN27B_ROLE_GDN_CONV,
+    QWEN27B_ROLE_GDN_DT_BIAS,
+    QWEN27B_ROLE_GDN_GATE_NORM,
+    QWEN27B_ROLE_GDN_INPUT_BA,
+    QWEN27B_ROLE_GDN_INPUT_QKVZ,
+    QWEN27B_ROLE_GDN_NORM_SCALE,
+    QWEN27B_ROLE_GDN_OUT,
 )
 from ..case import Case
 from ..session import DenseWeight
@@ -82,14 +82,14 @@ def _dense_weights(_abi, layer_idx: int = 0):
         (VALUE, HIDDEN),
     ]
     roles = [
-        WEIGHT_ROLE_GDN_NORM_SCALE,
-        WEIGHT_ROLE_GDN_INPUT_QKVZ,
-        WEIGHT_ROLE_GDN_INPUT_BA,
-        WEIGHT_ROLE_GDN_CONV,
-        WEIGHT_ROLE_GDN_A_LOG,
-        WEIGHT_ROLE_GDN_DT_BIAS,
-        WEIGHT_ROLE_GDN_GATE_NORM,
-        WEIGHT_ROLE_GDN_OUT,
+        QWEN27B_ROLE_GDN_NORM_SCALE,
+        QWEN27B_ROLE_GDN_INPUT_QKVZ,
+        QWEN27B_ROLE_GDN_INPUT_BA,
+        QWEN27B_ROLE_GDN_CONV,
+        QWEN27B_ROLE_GDN_A_LOG,
+        QWEN27B_ROLE_GDN_DT_BIAS,
+        QWEN27B_ROLE_GDN_GATE_NORM,
+        QWEN27B_ROLE_GDN_OUT,
     ]
     out = []
     offset = 0

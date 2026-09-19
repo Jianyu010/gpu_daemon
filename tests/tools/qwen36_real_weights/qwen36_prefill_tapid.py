@@ -77,24 +77,24 @@ def _checked(raw, name: str, shape: tuple[int, ...]):
 
 def _mlp_weights(raw, names, layer: int, _abi):
     from tapid.bench.abi import (
-        WEIGHT_ROLE_MLP_DOWN,
-        WEIGHT_ROLE_MLP_GATE,
-        WEIGHT_ROLE_MLP_NORM_SCALE,
-        WEIGHT_ROLE_MLP_UP,
+        QWEN27B_ROLE_MLP_DOWN,
+        QWEN27B_ROLE_MLP_GATE,
+        QWEN27B_ROLE_MLP_NORM_SCALE,
+        QWEN27B_ROLE_MLP_UP,
     )
     from tapid.bench.session import DenseWeight
 
     return [
         DenseWeight(
             layer,
-            WEIGHT_ROLE_MLP_NORM_SCALE,
+            QWEN27B_ROLE_MLP_NORM_SCALE,
             common.qwen_rms_scale(
                 _checked(raw, names["post_norm"], (common.HIDDEN,))
             ),
         ),
         DenseWeight(
             layer,
-            WEIGHT_ROLE_MLP_GATE,
+            QWEN27B_ROLE_MLP_GATE,
             common.linear_kmajor(
                 _checked(
                     raw, names["mlp_gate"], (common.INTERMEDIATE, common.HIDDEN)
@@ -103,7 +103,7 @@ def _mlp_weights(raw, names, layer: int, _abi):
         ),
         DenseWeight(
             layer,
-            WEIGHT_ROLE_MLP_UP,
+            QWEN27B_ROLE_MLP_UP,
             common.linear_kmajor(
                 _checked(
                     raw, names["mlp_up"], (common.INTERMEDIATE, common.HIDDEN)
@@ -112,7 +112,7 @@ def _mlp_weights(raw, names, layer: int, _abi):
         ),
         DenseWeight(
             layer,
-            WEIGHT_ROLE_MLP_DOWN,
+            QWEN27B_ROLE_MLP_DOWN,
             common.linear_kmajor(
                 _checked(
                     raw, names["mlp_down"], (common.HIDDEN, common.INTERMEDIATE)
@@ -124,14 +124,14 @@ def _mlp_weights(raw, names, layer: int, _abi):
 
 def _gdn_weights(raw, names, layer: int, _abi):
     from tapid.bench.abi import (
-        WEIGHT_ROLE_GDN_A_LOG,
-        WEIGHT_ROLE_GDN_CONV,
-        WEIGHT_ROLE_GDN_DT_BIAS,
-        WEIGHT_ROLE_GDN_GATE_NORM,
-        WEIGHT_ROLE_GDN_INPUT_BA,
-        WEIGHT_ROLE_GDN_INPUT_QKVZ,
-        WEIGHT_ROLE_GDN_NORM_SCALE,
-        WEIGHT_ROLE_GDN_OUT,
+        QWEN27B_ROLE_GDN_A_LOG,
+        QWEN27B_ROLE_GDN_CONV,
+        QWEN27B_ROLE_GDN_DT_BIAS,
+        QWEN27B_ROLE_GDN_GATE_NORM,
+        QWEN27B_ROLE_GDN_INPUT_BA,
+        QWEN27B_ROLE_GDN_INPUT_QKVZ,
+        QWEN27B_ROLE_GDN_NORM_SCALE,
+        QWEN27B_ROLE_GDN_OUT,
     )
     from tapid.bench.session import DenseWeight
 
@@ -145,32 +145,32 @@ def _gdn_weights(raw, names, layer: int, _abi):
     return [
         DenseWeight(
             layer,
-            WEIGHT_ROLE_GDN_NORM_SCALE,
+            QWEN27B_ROLE_GDN_NORM_SCALE,
             common.qwen_rms_scale(
                 _checked(raw, names["input_norm"], (common.HIDDEN,))
             ),
         ),
-        DenseWeight(layer, WEIGHT_ROLE_GDN_INPUT_QKVZ, projections["qkvz"]),
-        DenseWeight(layer, WEIGHT_ROLE_GDN_INPUT_BA, projections["ba"]),
-        DenseWeight(layer, WEIGHT_ROLE_GDN_CONV, projections["conv"]),
+        DenseWeight(layer, QWEN27B_ROLE_GDN_INPUT_QKVZ, projections["qkvz"]),
+        DenseWeight(layer, QWEN27B_ROLE_GDN_INPUT_BA, projections["ba"]),
+        DenseWeight(layer, QWEN27B_ROLE_GDN_CONV, projections["conv"]),
         DenseWeight(
             layer,
-            WEIGHT_ROLE_GDN_A_LOG,
+            QWEN27B_ROLE_GDN_A_LOG,
             _checked(raw, names["a_log"], (48,)).contiguous(),
         ),
         DenseWeight(
             layer,
-            WEIGHT_ROLE_GDN_DT_BIAS,
+            QWEN27B_ROLE_GDN_DT_BIAS,
             _checked(raw, names["dt_bias"], (48,)).contiguous(),
         ),
         DenseWeight(
             layer,
-            WEIGHT_ROLE_GDN_GATE_NORM,
+            QWEN27B_ROLE_GDN_GATE_NORM,
             _checked(raw, names["gate_norm"], (128,)).contiguous(),
         ),
         DenseWeight(
             layer,
-            WEIGHT_ROLE_GDN_OUT,
+            QWEN27B_ROLE_GDN_OUT,
             common.linear_kmajor(
                 _checked(raw, names["gdn_out"], (common.HIDDEN, 6144))
             ),
@@ -180,24 +180,24 @@ def _gdn_weights(raw, names, layer: int, _abi):
 
 def _fa_weights(raw, names, layer: int, _abi):
     from tapid.bench.abi import (
-        WEIGHT_ROLE_ATTN_K,
-        WEIGHT_ROLE_ATTN_K_NORM,
-        WEIGHT_ROLE_ATTN_O,
-        WEIGHT_ROLE_ATTN_Q,
-        WEIGHT_ROLE_ATTN_Q_NORM,
-        WEIGHT_ROLE_ATTN_V,
-        WEIGHT_ROLE_NORM_SCALE,
+        QWEN27B_ROLE_ATTN_K,
+        QWEN27B_ROLE_ATTN_K_NORM,
+        QWEN27B_ROLE_ATTN_O,
+        QWEN27B_ROLE_ATTN_Q,
+        QWEN27B_ROLE_ATTN_Q_NORM,
+        QWEN27B_ROLE_ATTN_V,
+        QWEN27B_ROLE_NORM_SCALE,
     )
     from tapid.bench.session import DenseWeight
 
     specs = (
-        (WEIGHT_ROLE_NORM_SCALE, "input_norm", (common.HIDDEN,), False, True),
-        (WEIGHT_ROLE_ATTN_Q, "attn_q", (12288, common.HIDDEN), True, False),
-        (WEIGHT_ROLE_ATTN_K, "attn_k", (1024, common.HIDDEN), True, False),
-        (WEIGHT_ROLE_ATTN_V, "attn_v", (1024, common.HIDDEN), True, False),
-        (WEIGHT_ROLE_ATTN_Q_NORM, "attn_q_norm", (256,), False, True),
-        (WEIGHT_ROLE_ATTN_K_NORM, "attn_k_norm", (256,), False, True),
-        (WEIGHT_ROLE_ATTN_O, "attn_o", (common.HIDDEN, 6144), True, False),
+        (QWEN27B_ROLE_NORM_SCALE, "input_norm", (common.HIDDEN,), False, True),
+        (QWEN27B_ROLE_ATTN_Q, "attn_q", (12288, common.HIDDEN), True, False),
+        (QWEN27B_ROLE_ATTN_K, "attn_k", (1024, common.HIDDEN), True, False),
+        (QWEN27B_ROLE_ATTN_V, "attn_v", (1024, common.HIDDEN), True, False),
+        (QWEN27B_ROLE_ATTN_Q_NORM, "attn_q_norm", (256,), False, True),
+        (QWEN27B_ROLE_ATTN_K_NORM, "attn_k_norm", (256,), False, True),
+        (QWEN27B_ROLE_ATTN_O, "attn_o", (common.HIDDEN, 6144), True, False),
     )
     out = []
     for role, key, shape, transpose, zero_centered_norm in specs:
@@ -213,7 +213,7 @@ def _fa_weights(raw, names, layer: int, _abi):
 
 
 def build_dense_weights(raw, abi):
-    from tapid.bench.abi import WEIGHT_ROLE_GDN_NORM_SCALE
+    from tapid.bench.abi import QWEN27B_ROLE_GDN_NORM_SCALE
     from tapid.bench.session import DenseWeight
 
     weights = []
@@ -231,7 +231,7 @@ def build_dense_weights(raw, abi):
         weights.extend(_mlp_weights(raw, names, layer, abi))
     weights.append(DenseWeight(
         63,
-        WEIGHT_ROLE_GDN_NORM_SCALE,
+        QWEN27B_ROLE_GDN_NORM_SCALE,
         common.qwen_rms_scale(
             _checked(raw, common.FINAL_NORM_NAME, (common.HIDDEN,))
         ),

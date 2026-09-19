@@ -21,18 +21,12 @@ tensor, which is worse than no gate at all.
 
 from __future__ import annotations
 
-from typing import Dict, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Dict, Mapping, Optional, Sequence
 
-import torch
+if TYPE_CHECKING:
+    import torch
 
-from .reference_harness import (
-    DENSE_GLOBAL_PREFIX,
-    DENSE_GLOBAL_SUFFIX,
-    LAYER_TYPE_FULL,
-    LAYER_TYPE_LINEAR,
-    HookSpec,
-    dense_dump_names_for_layer,
-)
+    from .reference_harness import HookSpec
 
 
 # ---------------------------------------------------------------------------
@@ -105,6 +99,8 @@ def layer_types_from_config(config: Mapping) -> Sequence[str]:
     Prefers the checkpoint's own `layer_types` array over re-deriving it from
     `full_attention_interval`, so the schema cannot drift from the weights.
     """
+
+    from .reference_harness import LAYER_TYPE_FULL, LAYER_TYPE_LINEAR
 
     text = text_config_of(config)
 
@@ -231,6 +227,14 @@ def build_hook_map(
     unresolved one raises.
     """
 
+    from .reference_harness import (
+        DENSE_GLOBAL_PREFIX,
+        DENSE_GLOBAL_SUFFIX,
+        LAYER_TYPE_FULL,
+        LAYER_TYPE_LINEAR,
+        HookSpec,
+    )
+
     text_root_path = _resolve(model, _TEXT_ROOT_CANDIDATES, "text decoder root")
     text_root = model.get_submodule(text_root_path)
 
@@ -298,6 +302,8 @@ def missing_internal_dumps(
     inside the layer forward, not a module output (see build_hook_map).
     """
 
+    from .reference_harness import dense_dump_names_for_layer
+
     wanted = []
     for idx, layer_type in enumerate(layer_types):
         wanted.extend(dense_dump_names_for_layer(idx, layer_type))
@@ -323,6 +329,8 @@ def truncated_fixture_config(n_periods: int = 1, **overrides) -> Dict:
 
     if n_periods < 1:
         raise ValueError("n_periods must be >= 1")
+
+    from .reference_harness import LAYER_TYPE_FULL, LAYER_TYPE_LINEAR
 
     interval = overrides.get("full_attention_interval", 4)
     n_layers = interval * n_periods

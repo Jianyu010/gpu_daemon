@@ -25,13 +25,13 @@ def test_fa_fixture_splits_into_seven_layer_scoped_dense_weights(monkeypatch):
         lambda: {"packed_weights": np.zeros(fa.PACKED_ELEMENTS, dtype=np.float32)},
     )
     roles = (
-        A.WEIGHT_ROLE_NORM_SCALE,
-        A.WEIGHT_ROLE_ATTN_Q,
-        A.WEIGHT_ROLE_ATTN_K,
-        A.WEIGHT_ROLE_ATTN_V,
-        A.WEIGHT_ROLE_ATTN_Q_NORM,
-        A.WEIGHT_ROLE_ATTN_K_NORM,
-        A.WEIGHT_ROLE_ATTN_O,
+        A.QWEN27B_ROLE_NORM_SCALE,
+        A.QWEN27B_ROLE_ATTN_Q,
+        A.QWEN27B_ROLE_ATTN_K,
+        A.QWEN27B_ROLE_ATTN_V,
+        A.QWEN27B_ROLE_ATTN_Q_NORM,
+        A.QWEN27B_ROLE_ATTN_K_NORM,
+        A.QWEN27B_ROLE_ATTN_O,
     )
     weights = fa._dense_weights({}, layer_idx=3)
 

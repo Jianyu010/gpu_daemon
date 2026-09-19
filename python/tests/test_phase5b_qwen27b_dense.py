@@ -5,6 +5,7 @@ Host-only: no checkpoint, no transformers, no GPU.
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -119,10 +120,39 @@ def test_weight_role_contract_pins_all_model_owned_wire_values():
 
     from tapid.bench import abi as bench_abi
 
-    assert bench_abi.WEIGHT_ROLE_MLP_GATE == QWEN27B_WEIGHT_ROLES["MlpGate"]
-    assert bench_abi.WEIGHT_ROLE_GDN_OUT == QWEN27B_WEIGHT_ROLES["GdnOut"]
+    assert bench_abi.QWEN27B_ROLE_MLP_GATE == QWEN27B_WEIGHT_ROLES["MlpGate"]
+    assert bench_abi.QWEN27B_ROLE_GDN_OUT == QWEN27B_WEIGHT_ROLES["GdnOut"]
+    assert not any(name.startswith("WEIGHT_ROLE_") for name in vars(bench_abi))
     assert bench_abi.SZ_DENSE_WEIGHT_SPEC_V2 == 19
     assert bench_abi.N_RECV_RING_DEPTH == 20
+
+
+def test_bench_abi_import_does_not_load_torch_or_reference_harness():
+    repo = Path(__file__).resolve().parents[2]
+    script = r'''
+import sys
+
+class BlockHeavyImports:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "torch" or fullname.startswith("tapid.phase5b.reference_harness"):
+            raise ImportError(f"blocked heavy import: {fullname}")
+        return None
+
+sys.meta_path.insert(0, BlockHeavyImports())
+from tapid.bench import abi
+assert abi.QWEN27B_ROLE_MLP_GATE == 4
+assert "torch" not in sys.modules
+assert "tapid.phase5b.reference_harness" not in sys.modules
+'''
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(repo / "python")
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_cpp_weight_role_vocabulary_matches_the_python_model_contract():

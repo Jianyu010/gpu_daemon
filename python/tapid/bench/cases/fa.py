@@ -8,13 +8,13 @@ from pathlib import Path
 from tapid.phase5b.golden import read_case
 
 from ..abi import (
-    WEIGHT_ROLE_ATTN_K,
-    WEIGHT_ROLE_ATTN_K_NORM,
-    WEIGHT_ROLE_ATTN_O,
-    WEIGHT_ROLE_ATTN_Q,
-    WEIGHT_ROLE_ATTN_Q_NORM,
-    WEIGHT_ROLE_ATTN_V,
-    WEIGHT_ROLE_NORM_SCALE,
+    QWEN27B_ROLE_ATTN_K,
+    QWEN27B_ROLE_ATTN_K_NORM,
+    QWEN27B_ROLE_ATTN_O,
+    QWEN27B_ROLE_ATTN_Q,
+    QWEN27B_ROLE_ATTN_Q_NORM,
+    QWEN27B_ROLE_ATTN_V,
+    QWEN27B_ROLE_NORM_SCALE,
 )
 from ..case import Case
 from ..session import DenseWeight
@@ -76,13 +76,13 @@ def _dense_weights(_abi, layer_idx: int = 0):
         (Q_DIM, HIDDEN),
     ]
     roles = [
-        WEIGHT_ROLE_NORM_SCALE,
-        WEIGHT_ROLE_ATTN_Q,
-        WEIGHT_ROLE_ATTN_K,
-        WEIGHT_ROLE_ATTN_V,
-        WEIGHT_ROLE_ATTN_Q_NORM,
-        WEIGHT_ROLE_ATTN_K_NORM,
-        WEIGHT_ROLE_ATTN_O,
+        QWEN27B_ROLE_NORM_SCALE,
+        QWEN27B_ROLE_ATTN_Q,
+        QWEN27B_ROLE_ATTN_K,
+        QWEN27B_ROLE_ATTN_V,
+        QWEN27B_ROLE_ATTN_Q_NORM,
+        QWEN27B_ROLE_ATTN_K_NORM,
+        QWEN27B_ROLE_ATTN_O,
     ]
     out = []
     offset = 0

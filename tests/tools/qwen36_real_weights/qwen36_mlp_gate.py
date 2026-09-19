@@ -198,10 +198,10 @@ def run(args) -> dict:
     import torch
     from tapid.bench.abi import (
         Abi,
-        WEIGHT_ROLE_MLP_DOWN,
-        WEIGHT_ROLE_MLP_GATE,
-        WEIGHT_ROLE_MLP_NORM_SCALE,
-        WEIGHT_ROLE_MLP_UP,
+        QWEN27B_ROLE_MLP_DOWN,
+        QWEN27B_ROLE_MLP_GATE,
+        QWEN27B_ROLE_MLP_NORM_SCALE,
+        QWEN27B_ROLE_MLP_UP,
     )
     from tapid.bench.pipeline import Node, Pipeline
     from tapid.bench.session import DenseWeight, Session
@@ -229,10 +229,10 @@ def run(args) -> dict:
 
     oracle = torch_reference(x, weights, torch_dtype, args.gpu)
     dense = [
-        DenseWeight(args.layer, WEIGHT_ROLE_MLP_NORM_SCALE, weights["norm"]),
-        DenseWeight(args.layer, WEIGHT_ROLE_MLP_GATE, weights["gate"]),
-        DenseWeight(args.layer, WEIGHT_ROLE_MLP_UP, weights["up"]),
-        DenseWeight(args.layer, WEIGHT_ROLE_MLP_DOWN, weights["down"]),
+        DenseWeight(args.layer, QWEN27B_ROLE_MLP_NORM_SCALE, weights["norm"]),
+        DenseWeight(args.layer, QWEN27B_ROLE_MLP_GATE, weights["gate"]),
+        DenseWeight(args.layer, QWEN27B_ROLE_MLP_UP, weights["up"]),
+        DenseWeight(args.layer, QWEN27B_ROLE_MLP_DOWN, weights["down"]),
     ]
 
     request_id = 0x5136_0000 + args.layer

@@ -23,17 +23,17 @@ def test_full_attention_layer_oracle_includes_the_mlp_residual_branch():
 
 def test_full_attention_layer_binds_eleven_disjoint_roles_at_one_layer():
     roles = (
-        A.WEIGHT_ROLE_NORM_SCALE,
-        A.WEIGHT_ROLE_ATTN_Q,
-        A.WEIGHT_ROLE_ATTN_K,
-        A.WEIGHT_ROLE_ATTN_V,
-        A.WEIGHT_ROLE_ATTN_Q_NORM,
-        A.WEIGHT_ROLE_ATTN_K_NORM,
-        A.WEIGHT_ROLE_ATTN_O,
-        A.WEIGHT_ROLE_MLP_NORM_SCALE,
-        A.WEIGHT_ROLE_MLP_GATE,
-        A.WEIGHT_ROLE_MLP_UP,
-        A.WEIGHT_ROLE_MLP_DOWN,
+        A.QWEN27B_ROLE_NORM_SCALE,
+        A.QWEN27B_ROLE_ATTN_Q,
+        A.QWEN27B_ROLE_ATTN_K,
+        A.QWEN27B_ROLE_ATTN_V,
+        A.QWEN27B_ROLE_ATTN_Q_NORM,
+        A.QWEN27B_ROLE_ATTN_K_NORM,
+        A.QWEN27B_ROLE_ATTN_O,
+        A.QWEN27B_ROLE_MLP_NORM_SCALE,
+        A.QWEN27B_ROLE_MLP_GATE,
+        A.QWEN27B_ROLE_MLP_UP,
+        A.QWEN27B_ROLE_MLP_DOWN,
     )
     weights = fa._dense_weights({}, LAYER) + _mlp_dense_weights({}, LAYER)
 

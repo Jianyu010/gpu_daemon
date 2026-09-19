@@ -1,8 +1,8 @@
 """One reduced-width Qwen layer: GDN mixer followed by dense MLP."""
 
 from functools import lru_cache
-from ..abi import (WEIGHT_ROLE_MLP_DOWN, WEIGHT_ROLE_MLP_GATE,
-                   WEIGHT_ROLE_MLP_NORM_SCALE, WEIGHT_ROLE_MLP_UP)
+from ..abi import (QWEN27B_ROLE_MLP_DOWN, QWEN27B_ROLE_MLP_GATE,
+                   QWEN27B_ROLE_MLP_NORM_SCALE, QWEN27B_ROLE_MLP_UP)
 from ..case import Case
 from ..pipeline import Node
 from ..session import DenseWeight
@@ -31,10 +31,10 @@ def _mlp_weights():
 def _dense_weights(_abi, layer_idx=LAYER):
     scale, gate, up, down = _mlp_weights()
     return [
-        DenseWeight(layer_idx, WEIGHT_ROLE_MLP_NORM_SCALE, scale),
-        DenseWeight(layer_idx, WEIGHT_ROLE_MLP_GATE, gate),
-        DenseWeight(layer_idx, WEIGHT_ROLE_MLP_UP, up),
-        DenseWeight(layer_idx, WEIGHT_ROLE_MLP_DOWN, down),
+        DenseWeight(layer_idx, QWEN27B_ROLE_MLP_NORM_SCALE, scale),
+        DenseWeight(layer_idx, QWEN27B_ROLE_MLP_GATE, gate),
+        DenseWeight(layer_idx, QWEN27B_ROLE_MLP_UP, up),
+        DenseWeight(layer_idx, QWEN27B_ROLE_MLP_DOWN, down),
     ]
 
 

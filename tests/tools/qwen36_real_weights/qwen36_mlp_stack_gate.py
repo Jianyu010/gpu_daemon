@@ -106,23 +106,23 @@ def _checked(raw, name: str, shape: tuple[int, ...]):
 def layer_weights(raw, layer: int, _abi):
     """One layer's four DenseWeight bindings in TAPID layout."""
     from tapid.bench.abi import (
-        WEIGHT_ROLE_MLP_DOWN,
-        WEIGHT_ROLE_MLP_GATE,
-        WEIGHT_ROLE_MLP_NORM_SCALE,
-        WEIGHT_ROLE_MLP_UP,
+        QWEN27B_ROLE_MLP_DOWN,
+        QWEN27B_ROLE_MLP_GATE,
+        QWEN27B_ROLE_MLP_NORM_SCALE,
+        QWEN27B_ROLE_MLP_UP,
     )
     from tapid.bench.session import DenseWeight
 
     names = mlp_tensor_names(layer)
     H, F = common.HIDDEN, common.INTERMEDIATE
     return [
-        DenseWeight(layer, WEIGHT_ROLE_MLP_NORM_SCALE,
+        DenseWeight(layer, QWEN27B_ROLE_MLP_NORM_SCALE,
                     common.qwen_rms_scale(_checked(raw, names["post_norm"], (H,)))),
-        DenseWeight(layer, WEIGHT_ROLE_MLP_GATE,
+        DenseWeight(layer, QWEN27B_ROLE_MLP_GATE,
                     common.linear_kmajor(_checked(raw, names["mlp_gate"], (F, H)))),
-        DenseWeight(layer, WEIGHT_ROLE_MLP_UP,
+        DenseWeight(layer, QWEN27B_ROLE_MLP_UP,
                     common.linear_kmajor(_checked(raw, names["mlp_up"], (F, H)))),
-        DenseWeight(layer, WEIGHT_ROLE_MLP_DOWN,
+        DenseWeight(layer, QWEN27B_ROLE_MLP_DOWN,
                     common.linear_kmajor(_checked(raw, names["mlp_down"], (H, F)))),
     ]
 
