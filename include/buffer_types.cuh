@@ -1317,6 +1317,11 @@ struct CoordRequestQueue {
     cuda::atomic<uint32_t, cuda::thread_scope_system> count{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> head{0};
     cuda::atomic<uint32_t, cuda::thread_scope_system> tail{0};
+#ifdef TAPID_TEST_COORD
+    // Urgency probe publication barrier: all reverse-slot-order requests are PENDING before any
+    // provider may select one. Without this gate the old test raced its own sequential posting.
+    cuda::atomic<uint32_t, cuda::thread_scope_system> test_granter_batch_ready{0};
+#endif
 };
 
 // provider components

@@ -697,15 +697,18 @@ __device__ void CoordSegmentProbe()
 __device__ void CoordGranterInject()
 {
     if (d_config.rt_cfg->test_granter_go != 1u) return;
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    crq->test_granter_batch_ready.store(0u, cuda::memory_order_release);
     PostTestLayerRequest(CoordType::LayerEcho, 2u, TEST_ECHO_EXPERT_ID - 2u,
                          TEST_GRANTER_COOKIE);
     PostTestLayerRequest(CoordType::LayerEcho, 1u, TEST_ECHO_EXPERT_ID - 1u,
                          TEST_GRANTER_COOKIE);
     PostTestLayerRequest(CoordType::LayerEcho, 0u, TEST_ECHO_EXPERT_ID - 0u,
                          TEST_GRANTER_COOKIE);
-    // Mark all three as one controlled serving probe. CoordRequestSeeker uses this marker to
-    // constrain the probe to provider 1, whose device-side order log is deterministic. This
-    // removes host snapshot timing and multi-provider completion races from the priority proof.
+    // All three status release-stores precede this batch-ready release. Providers acquire the gate
+    // before considering a marked request, proving that reverse slot order—not sequential publish
+    // timing—is what the selector sees. Provider 1 logs the exact device-side serving order.
+    crq->test_granter_batch_ready.store(1u, cuda::memory_order_release);
     d_config.rt_cfg->test_granter_go = 0u;
     __threadfence_system();
     printf("[CoordRequester gpu%u] granter probe posted 3 layer requests (slots 2,1,0)\n",
@@ -1021,7 +1024,8 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
 #ifdef TAPID_TEST_COORD
                 if (crq->slots[slot].type == CoordType::LayerEcho &&
                     crq->slots[slot].user[1] == TEST_GRANTER_COOKIE &&
-                    d_config.self_device_id != 1u) continue;
+                    (d_config.self_device_id != 1u ||
+                     crq->test_granter_batch_ready.load(cuda::memory_order_acquire) == 0u)) continue;
 #endif
                 uint32_t layer = crq->slots[slot].urgency_layer;
                 if (layer < best_layer) {
