@@ -6,8 +6,8 @@ activations are hundreds of megabytes and are regenerated, not versioned.
 That creates a trap this file exists to close: several tools that *are* merged
 into `vllm_qwen3-6-27B_dev` take `--reference-dir` and `--prompts` pointing
 here, so they look runnable anywhere while in fact depending on data that
-exists on exactly one machine. `qwen36_prefill_core_profile.py` and
-`qwen36_per_sop_profile.py` are both in that category.
+exists on exactly one machine. `scripts/benchmark/prefill_core_profile.py` and
+`scripts/benchmark/prefill_per_sop_profile.py` are both in that category.
 
 **What is tracked:** this README, and the prompt files — they are under 7 KB
 each, they are the input that determines everything else, and without them a
@@ -44,11 +44,11 @@ tests/golden/real/issue122-core-profile-prompts.json     <-- actual
 tests/golden/real/issue122-core-profile/prompts.json     <-- does not exist
 ```
 
-`tests/tools/qwen36_real_weights/README.md` documents the second form. The
+`tests/st/real_weights/README.md` documents the second form. The
 first is what `--prompts` must be given.
 
 Note also that `--prompts` **defaults** to
-`tests/tools/qwen36_real_weights/prompts.json`, which is a different, tracked
+`tests/st/real_weights/prompts.json`, which is a different, tracked
 10-prompt set. Passing no `--prompts` silently captures against that set
 instead, and the resulting manifest will not match anything here. Always pass
 it explicitly.
@@ -95,7 +95,7 @@ gpu run --gpus 2 --wait 60m --timeout 90m \
   --note "issue122 Qwen27B Transformers FP32 prefill reference" -- bash -lc '
 cd /data/ljy/software/gpu_daemon
 PYTHONPATH=python:. python3 \
-  tests/tools/qwen36_real_weights/qwen36_prefill_reference.py \
+  tests/st/real_weights/qwen36_prefill_reference.py \
   --checkpoint /data/models/models--Qwen--Qwen3.6-27B/snapshots/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9 \
   --prompts tests/golden/real/issue122-core-profile-prompts.json \
   --output-dir tests/golden/real/issue122-core-profile/reference
@@ -105,11 +105,11 @@ PYTHONPATH=python:. python3 \
 Then verify the new `manifest.json` carries the `prompts_sha256` in the table
 above. If it does not, the wrong `--prompts` was used.
 
-Consumers of the result — see `tests/tools/qwen36_real_weights/README.md` for
-full invocations:
+Consumers of the result — see `tests/st/real_weights/README.md` and
+`scripts/benchmark/README.md` for full invocations:
 
-- `qwen36_prefill_core_profile.py` — `--profile-mode off|aggregate|sampled`
-- `qwen36_per_sop_profile.py` — per-SOP breakdown, `--repeats N`
+- `scripts/benchmark/prefill_core_profile.py` — `--profile-mode off|aggregate|sampled`
+- `scripts/benchmark/prefill_per_sop_profile.py` — per-SOP breakdown, `--repeats N`
 - `qwen36_prefill_tapid.py` / `qwen36_prefill_compare.py` — correctness replay
 
 ## Note on wall-clock comparability

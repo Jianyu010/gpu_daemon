@@ -1,0 +1,393 @@
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[3]
+for _p in (REPO_ROOT, REPO_ROOT / "python", REPO_ROOT / "tests/st/real_weights"):
+    _p = str(_p)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "tests/st/real_weights/qwen36_prefill_compare.py",
+        "scripts/benchmark/prefill_latency.py",
+    ],
+)
+def test_scripts_ignore_an_installed_models_shadow(tmp_path, script):
+    # prefill.py is imported as `models.model_assembly.qwen3_6_27b_dense`, and
+    # `models` is a generic top-level name another installed package can claim.
+    # Put a poisoned `models` first on PYTHONPATH and run from an unrelated cwd:
+    # the script's own sys.path bootstrap must still resolve the repo package.
+    shadow = tmp_path / "models"
+    shadow.mkdir()
+    (shadow / "__init__.py").write_text(
+        "raise ImportError('shadow models package was imported')\n",
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = str(tmp_path)
+    completed = subprocess.run(
+        [sys.executable, str(REPO_ROOT / script), "--help"],
+        cwd=tmp_path,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "shadow models package" not in completed.stderr
+
+
+PROMPTS_PATH = REPO_ROOT / "tests/st/real_weights/prompts.json"
+FINAL_NORM_SOURCE = REPO_ROOT / "models/sop/qwen3_6_27b_dense/final_norm_sop.cu"
+FULL_ATTN_SOURCE = REPO_ROOT / "models/workerop/qwen3_6_27b_dense/full_attn_prefill.cu"
+
+
+def _common():
+    return importlib.import_module(
+        "models.model_assembly.qwen3_6_27b_dense.prefill"
+    )
+
+
+class _FakeAbi:
+    def __init__(self, max_program_sections=3):
+        from tapid.bench.abi import (
+            MAX_PROGRAM_SECTIONS,
+            MAX_PROGRAM_STEPS,
+            MAX_SECTION_STEPS,
+            STEP_FLAG_TERMINAL,
+            STEP_FLAG_TERMINAL_META,
+        )
+
+        self.values = {
+            MAX_PROGRAM_SECTIONS: max_program_sections,
+            MAX_SECTION_STEPS: 8,
+            MAX_PROGRAM_STEPS: 512,
+            STEP_FLAG_TERMINAL: 1,
+            STEP_FLAG_TERMINAL_META: 2,
+        }
+        self.SetProgramPayload = _payload_type(max_program_sections)
+
+    def __getitem__(self, index):
+        return self.values[index]
+
+    @staticmethod
+    def registry():
+        names = (
+            "qwen27b_gdn",
+            "qwen27b_fa",
+            "qwen27b_mlp",
+            "qwen27b_final_norm",
+            "qwen27b_route_to_dev1",
+        )
+        return [("Sop", 35 + index, name) for index, name in enumerate(names)]
+
+
+def _payload_type(max_program_sections=3):
+    import ctypes
+
+    from tapid.bench.abi import Step
+
+    class Section(ctypes.Structure):
+        _fields_ = [
+            ("tag", ctypes.c_uint8),
+            ("n_steps", ctypes.c_uint8),
+            ("base_layer", ctypes.c_uint16),
+            ("layer_stride", ctypes.c_uint16),
+            ("_pad", ctypes.c_uint16),
+            ("count", ctypes.c_uint32),
+            ("steps", Step * 8),
+        ]
+
+    class Payload(ctypes.Structure):
+        _fields_ = [
+            ("entry_pc", ctypes.c_uint32),
+            ("n_sections", ctypes.c_uint8),
+            ("_pad", ctypes.c_uint8 * 3),
+            ("sections", Section * max_program_sections),
+        ]
+
+    return Payload
+
+
+def test_prompt_file_has_ten_independent_nonempty_prompts():
+    common = _common()
+    prompts = common.load_prompts(PROMPTS_PATH)
+    assert len(prompts) == 10
+    assert len(set(prompts)) == 10
+    assert all(isinstance(prompt, str) and prompt.strip() for prompt in prompts)
+    assert len(common.prompts_sha256(prompts)) == 64
+
+
+def test_gdn_tensor_names_and_layout_concatenation_order():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    names = common.layer_tensor_names(0, "linear_attention")
+    assert names["input_norm"].endswith("layers.0.input_layernorm.weight")
+    assert names["a_log"].endswith("layers.0.linear_attn.A_log")
+
+    qkv = torch.tensor([[1, 2], [3, 4]], dtype=torch.bfloat16)
+    z = torch.tensor([[5, 6]], dtype=torch.bfloat16)
+    b = torch.tensor([[7, 8]], dtype=torch.bfloat16)
+    a = torch.tensor([[9, 10]], dtype=torch.bfloat16)
+    conv = torch.arange(8, dtype=torch.bfloat16).reshape(2, 1, 4)
+    laid_out = common.layout_gdn_projections(qkv, z, b, a, conv)
+    assert laid_out["qkvz"].float().tolist() == [[1, 3, 5], [2, 4, 6]]
+    assert laid_out["ba"].float().tolist() == [[7, 9], [8, 10]]
+    assert laid_out["conv"].float().tolist() == [
+        [0, 1, 2, 3],
+        [4, 5, 6, 7],
+    ]
+    assert all(tensor.is_contiguous() for tensor in laid_out.values())
+
+
+def test_fa_and_mlp_linear_weights_are_transposed_contiguously():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    names = common.layer_tensor_names(3, "full_attention")
+    assert names["attn_q"].endswith("layers.3.self_attn.q_proj.weight")
+    assert names["mlp_down"].endswith("layers.3.mlp.down_proj.weight")
+
+    weight = torch.arange(6, dtype=torch.bfloat16).reshape(2, 3)
+    got = common.linear_kmajor(weight)
+    assert got.shape == (3, 2)
+    assert got.float().tolist() == [[0, 3], [1, 4], [2, 5]]
+    assert got.is_contiguous()
+
+
+def test_fa_q_projection_deinterleaves_per_head_q_and_gate():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    # HF rows: h0[q0,q1,g0,g1], h1[q0,q1,g0,g1].
+    weight = torch.arange(16, dtype=torch.bfloat16).reshape(8, 2)
+    got = common.layout_fa_q_gate(weight, num_heads=2, head_dim=2)
+    assert got.shape == (2, 8)
+    assert got.float().tolist() == [
+        [0, 2, 8, 10, 4, 6, 12, 14],
+        [1, 3, 9, 11, 5, 7, 13, 15],
+    ]
+    assert got.is_contiguous()
+
+
+def test_zero_centered_qwen_rmsnorm_is_materialized_as_bf16_scale():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    centered = torch.tensor([0.0, 0.125, -0.25], dtype=torch.bfloat16)
+    scale = common.qwen_rms_scale(centered)
+    assert scale.dtype == torch.bfloat16
+    assert scale.is_contiguous()
+    assert scale.float().tolist() == [1.0, 1.125, 0.75]
+
+
+def test_production_pipeline_has_129_steps_and_three_sections():
+    common = _common()
+    pipeline = common.production_pipeline(_FakeAbi(), include_final_norm=True)
+    assert pipeline._n_steps == 129
+    assert len(pipeline._sections) == 3
+    assert pipeline.names[-1] == "qwen27b_final_norm"
+
+
+def test_two_card_pp_pipeline_splits_32_plus_32_with_route_boundary():
+    common = _common()
+    pipeline = common.production_pp_2card_pipeline(
+        _FakeAbi(max_program_sections=4)
+    )
+    assert pipeline._n_steps == 130
+    assert [section[0] for section in pipeline._sections] == [
+        "repeat", "flat", "repeat", "flat"
+    ]
+    assert pipeline._sections[0][2:] == (8, 4, 0)
+    assert pipeline._sections[1][1][0][1] == 31
+    assert pipeline._sections[2][2:] == (8, 4, 32)
+    assert pipeline.names[8] == "qwen27b_route_to_dev1"
+    assert pipeline.names[-1] == "qwen27b_final_norm"
+
+
+def test_diagnostic_prefix_pipeline_stops_after_requested_node():
+    common = _common()
+    mixer = common.production_prefix_pipeline(_FakeAbi(), steps=1)
+    layer = common.production_prefix_pipeline(_FakeAbi(), steps=2)
+    first_group = common.production_prefix_pipeline(_FakeAbi(), steps=8)
+    decoder = common.production_prefix_pipeline(_FakeAbi(), steps=128)
+    assert mixer._n_steps == 1
+    assert mixer.names == ["qwen27b_gdn"]
+    assert mixer.layer_indices == [0]
+    assert layer._n_steps == 2
+    assert layer.names == ["qwen27b_gdn", "qwen27b_mlp"]
+    assert layer.layer_indices == [0, 0]
+    assert first_group._n_steps == 8
+    assert first_group.names[-2:] == ["qwen27b_fa", "qwen27b_mlp"]
+    assert decoder._n_steps == 128
+    assert decoder._n_steps == 128
+    assert len(decoder._sections) == 2
+    assert decoder._sections[0][-3:] == (15, 4, 0)
+    assert decoder._sections[1][0] == "flat"
+    assert decoder.names[-2:] == ["qwen27b_fa", "qwen27b_mlp"]
+
+
+def test_artifact_round_trip_rejects_shape_mismatch(tmp_path):
+    torch = pytest.importorskip("torch")
+    common = _common()
+    path = tmp_path / "prompt-00.safetensors"
+    tensors = {
+        "input_ids": torch.tensor([[1, 2]], dtype=torch.int64),
+        "embedding": torch.zeros((2, common.HIDDEN), dtype=torch.float32),
+        "decoder_output": torch.ones((2, common.HIDDEN), dtype=torch.float32),
+        "lm_head_input": torch.full(
+            (2, common.HIDDEN), 2.0, dtype=torch.float32
+        ),
+        "layer_00_mixer_output": torch.full(
+            (2, common.HIDDEN), 3.0, dtype=torch.float32
+        ),
+        "layer_00_output": torch.full(
+            (2, common.HIDDEN), 4.0, dtype=torch.float32
+        ),
+    }
+    common.save_tensor_artifact(path, tensors)
+    loaded = common.load_reference_artifact(path, expected_tokens=2)
+    assert torch.equal(loaded["embedding"], tensors["embedding"])
+    with pytest.raises(ValueError, match="token"):
+        common.load_reference_artifact(path, expected_tokens=3)
+
+
+def test_metrics_report_relative_rms_cosine_and_worst_coordinate():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    want = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    got = torch.tensor([[1.0, 2.0], [3.0, 5.0]])
+    result = common.matrix_metrics(got, want)
+    assert result["max_abs"] == 1.0
+    assert result["worst_coordinate"] == [1, 1]
+    assert 0.0 < result["rel_rms"] < 1.0
+    assert 0.0 < result["cosine_similarity"] < 1.0
+
+
+def test_final_norm_source_uses_f32_rmsnorm_and_alias_role():
+    source = FINAL_NORM_SOURCE.read_text(encoding="utf-8")
+    assert "qwen27b::op::RmsNorm" in source
+    assert "DType::F32" in source
+    assert "qwen27b::role::GdnNormScale" in source
+    assert "REGISTER_SOP(qwen27b_final_norm" in source
+
+
+def test_full_attention_uses_transformers_sigmoid_output_gate():
+    source = FULL_ATTN_SOURCE.read_text(encoding="utf-8")
+    assert "SigmoidGate" in source
+    assert "attn_out *= SigmoidGate(gate_val)" in source
+
+    torch = pytest.importorskip("torch")
+    golden = importlib.import_module("tapid.phase5b.golden_cases")
+    x = torch.ones((1, 2), dtype=torch.float32)
+    gate = torch.zeros((1, 2), dtype=torch.float32)
+    assert golden.ref_sigmoid_gate(x, gate).tolist() == [[0.5, 0.5]]
+
+
+def test_required_tensor_names_cover_all_layers_and_final_norm():
+    common = _common()
+    names = common.required_tensor_names()
+    assert len(names) == 849
+    assert len(set(names)) == 849
+    assert names[-1] == common.FINAL_NORM_NAME
+    assert "model.language_model.layers.62.linear_attn.in_proj_qkv.weight" in names
+    assert "model.language_model.layers.63.self_attn.q_proj.weight" in names
+
+
+def test_prompt_indices_are_sorted_unique_and_bounded():
+    common = _common()
+    assert common.parse_prompt_indices(None, 10) == list(range(10))
+    assert common.parse_prompt_indices("9,0,3,3", 10) == [0, 3, 9]
+    with pytest.raises(ValueError, match="range"):
+        common.parse_prompt_indices("10", 10)
+
+
+def test_manifest_pair_requires_identical_provenance():
+    common = _common()
+    reference = {
+        "schema": "reference",
+        "model_id": common.MODEL_ID,
+        "revision": common.REVISION,
+        "index_sha256": "abc",
+        "prompts_sha256": "def",
+    }
+    tapid = {
+        "schema": "tapid",
+        "model_id": common.MODEL_ID,
+        "revision": common.REVISION,
+        "index_sha256": "abc",
+        "prompts_sha256": "def",
+    }
+    common.validate_manifest_pair(reference, tapid)
+    tapid["revision"] = "wrong"
+    with pytest.raises(ValueError, match="revision"):
+        common.validate_manifest_pair(reference, tapid)
+
+
+def test_aggregate_metrics_reports_mean_median_and_max():
+    common = _common()
+    rows = [
+        {"max_abs": 1.0, "rel_rms": 0.1, "worst_coordinate": [0, 0]},
+        {"max_abs": 3.0, "rel_rms": 0.3, "worst_coordinate": [0, 1]},
+        {"max_abs": 2.0, "rel_rms": 0.2, "worst_coordinate": [1, 0]},
+    ]
+    got = common.aggregate_metrics(rows)
+    assert got["max_abs"] == {"mean": 2.0, "median": 2.0, "max": 3.0}
+    assert got["rel_rms"]["median"] == pytest.approx(0.2)
+    assert "worst_coordinate" not in got
+
+
+def test_reference_resolves_the_qwen_text_decoder():
+    torch = pytest.importorskip("torch")
+    reference = importlib.import_module(
+        "qwen36_prefill_reference"
+    )
+
+    class TextDecoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(8, 2)
+            self.layers = torch.nn.ModuleList([torch.nn.Linear(2, 2)])
+            self.norm = torch.nn.LayerNorm(2)
+
+    class Container(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.language_model = TextDecoder()
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = Container()
+
+    model = Model()
+    assert reference.resolve_text_decoder(model) is model.model.language_model
+
+
+def test_tapid_required_shards_fail_closed_on_missing_tensor():
+    tapid_tool = importlib.import_module(
+        "qwen36_prefill_tapid"
+    )
+    names = _common().required_tensor_names()
+    weight_map = {name: "one.safetensors" for name in names[:-1]}
+    with pytest.raises(ValueError, match="missing required tensors"):
+        tapid_tool.required_shards(weight_map)
+
+
+def test_compare_diagnostic_trigger_is_not_a_pass_fail_verdict():
+    compare = importlib.import_module(
+        "qwen36_prefill_compare"
+    )
+    assert not compare.diagnostic_trigger({"rel_rms": 1e-4, "rel_max": 1e-3})
+    assert compare.diagnostic_trigger({"rel_rms": 2e-3, "rel_max": 1e-3})
+    assert compare.diagnostic_trigger({"rel_rms": 1e-4, "rel_max": 2e-2})

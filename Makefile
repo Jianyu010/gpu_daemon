@@ -135,7 +135,7 @@ SETFLAGS_none  :=
 
 # vpath lets one pattern rule per set cover every source directory. Basenames are
 # unique across these directories; a collision would silently build the wrong file.
-vpath %.cu $(SRC_DIR) $(MODELS_DIR)/workerop/common $(MODELS_DIR)/sop/common $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests/st/core tests/st/core/step6p5 tests/st/core/step6p5/phase5a_step6p5_kernels tests/st/models $(MODELS_DIR)/workerop/$(MODEL) $(MODELS_DIR)/sop/$(MODEL) tests/tile_dyn_bench
+vpath %.cu $(SRC_DIR) $(MODELS_DIR)/workerop/common $(MODELS_DIR)/sop/common $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests/st/core tests/st/core/step6p5 tests/st/core/step6p5/phase5a_step6p5_kernels tests/st/models $(MODELS_DIR)/workerop/$(MODEL) $(MODELS_DIR)/sop/$(MODEL) scripts/benchmark
 vpath %.cpp $(SRC_DIR)
 
 # setobj: source list -> object paths inside a set's directory.
@@ -589,7 +589,7 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/tapid/%.cu | $(BUILD_DIR)
 $(BUILD_DIR)/%.o: $(MODELS_DIR)/workerop/$(MODEL)/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/%.o: tests/tile_dyn_bench/%.cu | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: scripts/benchmark/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 # compile C++ files

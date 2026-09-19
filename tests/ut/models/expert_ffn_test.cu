@@ -1,7 +1,7 @@
 // expert_ffn_test.cu — standalone correctness test for the expert-FFN kernel cores.
 //
 // Validates GateUpSwiGLUTile (stage 0) and DownTile (stage 1) against an in-file CPU
-// reference. Mirrors scripts/eplb_sim/ffn_reference.py math: H = SiLU(X·Wg)⊙(X·Wu),
+// reference. Mirrors scripts/research/eplb_sim/ffn_reference.py math: H = SiLU(X·Wg)⊙(X·Wu),
 // Y = H·Wd. No DeviceConfig / daemon needed.
 //
 // Build + run on the GPU node:
