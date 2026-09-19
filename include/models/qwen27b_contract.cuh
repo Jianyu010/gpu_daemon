@@ -149,7 +149,7 @@ inline constexpr FuncType GdnScanPrep     = (FuncType)77;  // L2 norm + g/beta p
 // `kdev.sh example_scale` proves the toolchain on a fresh checkout.
 inline constexpr FuncType ExampleScale     = (FuncType)127;
 
-// GateUpSwiGLU (FuncType::GateUpSwiGLU) and Down (FuncType::Down) are ALREADY
+// GateUpSwiGLU (common_op::GateUpSwiGLU) and Down (common_op::Down) are ALREADY
 // registered by the in-tree expert-FFN body TU and are reused verbatim for the dense
 // MLP: gate [17408,5120], up [17408,5120], down [5120,17408] each hold exactly
 // 17408*5120 = 89,128,960 elements, so the existing uniform weight stride

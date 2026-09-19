@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"
 #include <cstddef>
 #include <cstdint>
 #include <cassert>
@@ -188,7 +189,7 @@ SOP MakeGroupSop()
     sop.stage[0].dep = StageDependency::RowStripe;
     sop.stage[0].params.gemm.tile_n = qwen27b::kHidden;
     sop.stage[0].params.gemm.tile_k = qwen27b::kHidden;
-    sop.stage[1].func = FuncType::GateUpSwiGLU;
+    sop.stage[1].func = common_op::GateUpSwiGLU;
     SetStageDirectiveShape(sop.stage[1], StageShape::Uniform);
     sop.stage[1].dep = StageDependency::RowStripe;
     sop.stage[1].params.gemm.tile_n = qwen27b::kIntermediate;
@@ -411,7 +412,7 @@ void TestEveryDynamicQwenSopDrainsAtAcceptanceRows()
 void TestHostTileStrategyMirror()
 {
     StageDirective standard_stage{};
-    standard_stage.func = FuncType::Gemm;
+    standard_stage.func = common_op::Gemm;
     standard_stage.shape = StageShape::Uniform;
     const tapid::TileStrategyInput standard_input{
         nullptr, &standard_stage, 257u, 5120u, nullptr, nullptr};
@@ -450,7 +451,7 @@ SOP MakeBarrierSop(uint16_t n_stages)
     SOP sop{};
     sop.n_stages = n_stages;
     for (uint32_t i = 0; i < n_stages && i < MAX_PIPELINE_STAGES; ++i) {
-        sop.stage[i].func = FuncType::GateUpSwiGLU;
+        sop.stage[i].func = common_op::GateUpSwiGLU;
         sop.stage[i].shape = StageShape::Uniform;
         sop.stage[i].dep = StageDependency::FullBarrier;
         sop.stage[i].params.gemm.tile_m = 0u;
@@ -622,7 +623,7 @@ void TestMlpStaticSlabPlan()
     const SOP* sop = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
     assert(sop != nullptr);
     assert(tapid::HostWorkerDescriptorFor(qwen27b::op::RmsNorm) != nullptr);
-    assert(tapid::HostWorkerDescriptorFor(FuncType::GateUpSwiGLU) != nullptr);
+    assert(tapid::HostWorkerDescriptorFor(common_op::GateUpSwiGLU) != nullptr);
     assert(tapid::HostWorkerDescriptorFor(qwen27b::op::DownAccum) != nullptr);
 
     const Step step{qwen27b_sopdev::kMlpNodeKind, 0u, 0u,

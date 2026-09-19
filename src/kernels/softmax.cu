@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"
 #include "kernels/softmax.cuh"
 #include <float.h>
 
@@ -55,4 +56,4 @@ constexpr tapid::KernelDescriptor ROW_REDUCE_DESC{
 
 }  // namespace
 
-REGISTER_WORKER_OP(softmax, FuncType::Softmax, SoftmaxBody, ROW_REDUCE_DESC);
+REGISTER_WORKER_OP(softmax, common_op::Softmax, SoftmaxBody, ROW_REDUCE_DESC);

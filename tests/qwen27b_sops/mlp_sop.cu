@@ -1,6 +1,7 @@
 // Qwen3.6-27B dense MLP vertical slice:
 //   RmsNorm(x) -> GateUpSwiGLU(Wg, Wu) -> DownAccum(Wd, residual=x)
 
+#include "kernels/op_ids.cuh"
 #include "mlp_sop.cuh"
 #include "qwen_tiling.cuh"
 #include "tapid/weights.cuh"
@@ -48,7 +49,7 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
     s.out_pc = OutputPcPolicy::DefaultNext;
     s.has_combine = 0u;
     for (uint32_t i = 0u; i < 3u; ++i) {
-        s.stage[i] = StageDirective{FuncType::MatrixSum, StageShape::Uniform,
+        s.stage[i] = StageDirective{common_op::MatrixSum, StageShape::Uniform,
                                     StageDependency::TileLocal, 0u,
                                     KernelParams{}};
     }
@@ -65,7 +66,7 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
         rows, d_model, d_model,
         tapid::PackDenseWeightRoles(WeightRole::MlpNormScale)}};
 
-    s.stage[1].func = FuncType::GateUpSwiGLU;
+    s.stage[1].func = common_op::GateUpSwiGLU;
     s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep = StageDependency::RowStripe;
     s.stage[1].params = KernelParams{GemmParams{

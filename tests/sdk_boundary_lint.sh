@@ -2,7 +2,8 @@
 # sdk_boundary_lint.sh — Phase 5a Step 6 boundary gate (DESIGN §5 "Boundary lint").
 #
 # A developer drop-in TU (sdk_dropin_*.cu) must include ONLY public tapid/*.cuh
-# headers (plus standard <...> headers). Including a private core header
+# headers (plus standard <...> headers and the common op ID vocabulary).
+# Including a private core header
 # (scheduler/coordination daemon/agent/pool/queue/scoreboard/registry-storage
 # internals) must fail CI. The runtime_api_test.cu harness is NOT a drop-in TU
 # (it legitimately drives HostScheduler) and is excluded from this lint.
@@ -84,7 +85,7 @@ done
 # public tapid/*.cuh headers re-export the shared ABI (buffer_types.cuh /
 # config.cuh) transitively, so a drop-in TU never needs to name a private core
 # header itself.
-PRIVATE_CORE='scheduler_daemons\.cuh|coordinate_daemons\.cuh|device_agent\.cuh|host_scheduler\.cuh|workers\.cuh|sop_registry\.cuh|device_config\.cuh|pipeline_validate\.cuh|data_substrate\.cuh|ipc_server\.cuh|ipc_protocol\.h|result_store\.cuh|control_registry\.cuh|func_registry\.cuh|auxiliary\.cuh|kernels/'
+PRIVATE_CORE='scheduler_daemons\.cuh|coordinate_daemons\.cuh|device_agent\.cuh|host_scheduler\.cuh|workers\.cuh|sop_registry\.cuh|device_config\.cuh|pipeline_validate\.cuh|data_substrate\.cuh|ipc_server\.cuh|ipc_protocol\.h|result_store\.cuh|control_registry\.cuh|func_registry\.cuh|auxiliary\.cuh'
 
 # 1. Every drop-in TU exists.
 for f in "${DROPIN_TUS[@]}"; do
@@ -94,6 +95,13 @@ done
 # 2. No drop-in TU (Step-6 set + any --extra-dropin-dir) includes a private core header.
 #    ${EXTRA_TUS[@]+"..."} is the bash-3.2-safe empty-array idiom (set -u nounset).
 reject "$PRIVATE_CORE" "${DROPIN_TUS[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"}
+# Common ids temporarily live beside kernels until the Phase 3 layout move.
+# Permit that exact ID-only include; every other kernels/ dependency is private.
+for f in "${DROPIN_TUS[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"}; do
+  if sed '/^[[:space:]]*#include "kernels\/op_ids\.cuh"[[:space:]]*$/d' "$f" | grep 'kernels/' >/dev/null; then
+    echo "forbidden kernel dependency in $f" >&2; exit 1
+  fi
+done
 
 # 3. Each drop-in TU includes its expected public tapid/*.cuh surface.
 search '#include "tapid/layer_shape\.cuh"'    tests/sdk_dropin_layer_shape_test.cu

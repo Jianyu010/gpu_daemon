@@ -7,6 +7,7 @@
 // a raw AF_UNIX client socket and drives requests through the wire protocol —
 // the same bytes a Python DaemonClient would send.
 
+#include "kernels/op_ids.cuh"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -208,7 +209,7 @@ bool CaseUpdateDirective(int fd) {
     // Patch stage 0 to a Gemm/RowReduce directive with explicit tile params.
     UpdateDirectivePayload ud{};
     ud.stage_idx = 0;
-    ud.directive.func = FuncType::Gemm;
+    ud.directive.func = common_op::Gemm;
     ud.directive.shape = StageShape::RowReduce;
     ud.directive.dep = StageDependency::TileLocal;
     ud.directive.params.gemm = {128u, 64u, 32u, 1u};
@@ -230,7 +231,7 @@ bool CaseSetPipeline(int fd, HostScheduler& sched) {
 
     SetPipelinePayload sp{};
     sp.n_stages = 3;
-    const FuncType funcs[3] = {FuncType::Gemm, FuncType::Softmax, FuncType::GELU};
+    const FuncType funcs[3] = {common_op::Gemm, common_op::Softmax, common_op::GELU};
     const StageShape shapes[3] = {
         StageShape::Uniform, StageShape::RowReduce, StageShape::Uniform};
     // A contiguous run of non-FullBarrier stages must not exceed
@@ -257,9 +258,9 @@ bool CaseSetPipeline(int fd, HostScheduler& sched) {
     // Readback on every device — confirms the descriptor was applied, not just acked.
     bool readback_ok = true;
     for (int dev = 0; dev < (int)MAX_DEVICES; dev++) {
-        uint32_t ver = 0, n = 0; FuncType first = FuncType::MatrixSum;
+        uint32_t ver = 0, n = 0; FuncType first = common_op::MatrixSum;
         sched.ReadAgentPipeline(dev, &ver, &n, &first);
-        bool dev_ok = (n == 3) && (first == FuncType::Gemm) && (ver > ver_before);
+        bool dev_ok = (n == 3) && (first == common_op::Gemm) && (ver > ver_before);
         std::printf("[ipc set-pipeline] readback dev%d n_stages=%u first=%d version=%u (was %u) %s\n",
                     dev, n, (int)first, ver, ver_before, dev_ok ? "PASS" : "FAIL");
         readback_ok = readback_ok && dev_ok;

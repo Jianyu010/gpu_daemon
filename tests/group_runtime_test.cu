@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"
 #include <cassert>
 #include <cstdio>
 
@@ -18,7 +19,7 @@ SOP MakeSop()
     sop.stage[0].dep = StageDependency::RowStripe;
     sop.stage[0].params.gemm.tile_n = qwen27b::kHidden;
     sop.stage[0].params.gemm.tile_k = qwen27b::kHidden;
-    sop.stage[1].func = FuncType::GateUpSwiGLU;
+    sop.stage[1].func = common_op::GateUpSwiGLU;
     SetStageDirectiveShape(sop.stage[1], StageShape::Uniform);
     sop.stage[1].dep = StageDependency::RowStripe;
     sop.stage[1].params.gemm.tile_n = qwen27b::kIntermediate;

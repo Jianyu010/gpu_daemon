@@ -1,7 +1,7 @@
 // sop_test_sops.cu — Step-3 Gate B/C/D developer TU.
 //
-// This TU plays the role of an EXTERNAL op author: it includes ONLY the public
-// tapid/*.cuh SDK headers and registers through the public macros (Gate A source
+// This TU plays the role of an EXTERNAL op author: it includes public
+// tapid/*.cuh SDK headers, common/test op ids, and uses public macros (Gate A source
 // contract enforces this). It must never include private scheduler / scoreboard /
 // queue / pool headers or touch registry tables directly.
 //
@@ -37,6 +37,8 @@
 // StageTag stage 0 adds 10, stage 1 adds 100.
 // Program TestA→TestB→FullBarrier(5)→TestA(TERM): out = in + 1 + 110 + 110 + 1 = in + 222.
 
+#include "kernels/op_ids.cuh"
+#include "sop_test_ids.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
 
@@ -130,7 +132,7 @@ SOP MakeSopA()
     s.weight_src = WeightSource::RoutedExpert;
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
-    s.stage[0].func      = FuncType::MatrixSum;
+    s.stage[0].func      = common_op::MatrixSum;
     s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::TileLocal;
     return s;
@@ -147,10 +149,10 @@ SOP MakeSopB()
     s.weight_src = WeightSource::None;
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
-    s.stage[0].func      = FuncType::StageTag;
+    s.stage[0].func      = sop_test_op::StageTag;
     s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::RowStripe;   // gates stage-1 tiles per row-stripe (M1/M4)
-    s.stage[1].func      = FuncType::StageTag;
+    s.stage[1].func      = sop_test_op::StageTag;
     s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep       = StageDependency::TileLocal;
     return s;
@@ -167,7 +169,7 @@ SOP MakeFatDemandSop()
     s.n_stages   = 3u;
     s.n_pingpong = 2u;
     s.stage[1].dep       = StageDependency::RowStripe;
-    s.stage[2].func      = FuncType::StageTag;
+    s.stage[2].func      = sop_test_op::StageTag;
     s.stage[2].shape = StageShape::Uniform;
     s.stage[2].dep       = StageDependency::TileLocal;
     return s;
@@ -207,13 +209,13 @@ SOP MakeFfnSop()
     s.weight_src = WeightSource::RoutedExpert;
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
-    s.stage[0].func      = FuncType::GateUpSwiGLU;
+    s.stage[0].func      = common_op::GateUpSwiGLU;
     s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::RowStripe;
     s.stage[0].params.gemm.tile_m = 130u;
     s.stage[0].params.gemm.tile_k = 80u;
     s.stage[0].params.gemm.tile_n = 140u;
-    s.stage[1].func      = FuncType::Down;
+    s.stage[1].func      = common_op::Down;
     s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep       = StageDependency::TileLocal;
     s.stage[1].params.gemm.tile_m = 130u;
@@ -232,7 +234,7 @@ SOP MakeGateExpandSop()
     s.weight_src = WeightSource::RoutedExpert;
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
-    s.stage[0].func      = FuncType::GateUpSwiGLU;
+    s.stage[0].func      = common_op::GateUpSwiGLU;
     s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::TileLocal;
     s.stage[0].params.gemm.tile_m = 130u;
@@ -272,7 +274,7 @@ REGISTER_SOP(sop_ffn, (BlockClass)6, SOP_FFN);
 REGISTER_SOP(sop_residual, (BlockClass)7, SOP_RESIDUAL);
 REGISTER_SOP(sop_gate_expand, (BlockClass)8, SOP_GATE_EXPAND);
 
-REGISTER_WORKER_OP(stage_tag, FuncType::StageTag, StageTagBody, STAGE_TAG_DESC);
+REGISTER_WORKER_OP(stage_tag, sop_test_op::StageTag, StageTagBody, STAGE_TAG_DESC);
 REGISTER_WORKER_OP(residual_add, (FuncType)24, ResidualAddBody, RESIDUAL_ADD_DESC);
 // MatrixSum's registration comes from src/kernels/matrix_sum.cu.
 
@@ -287,7 +289,7 @@ bool VerifyBuiltinMatrixSumRegistration()
     for (uint32_t i = 0u; i < list.n; ++i) {
         const tapid::Registration& registration = list.items[i];
         if (registration.plane != tapid::Plane::WorkerOp ||
-            registration.id != (uint16_t)FuncType::MatrixSum) {
+            registration.id != (uint16_t)common_op::MatrixSum) {
             continue;
         }
         ++matches;

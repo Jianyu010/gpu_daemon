@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"
 #include "kernels/gemm.cuh"
 
 // K-tile size for shared-memory blocking.
@@ -146,4 +147,4 @@ constexpr tapid::KernelDescriptor EXPERT_GEMM_DESC{
 
 }  // namespace
 
-REGISTER_WORKER_OP(gemm, FuncType::Gemm, GemmBody, EXPERT_GEMM_DESC);
+REGISTER_WORKER_OP(gemm, common_op::Gemm, GemmBody, EXPERT_GEMM_DESC);

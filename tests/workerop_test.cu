@@ -5,6 +5,7 @@
 // TileCtx/WorkerBodyFor, derive non-square runtime shape from KernelDescriptor,
 // and keep operand/output access behind the public WorkerOP ABI.
 
+#include "kernels/op_ids.cuh"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -69,16 +70,16 @@ __device__ static inline ThreadLayout MakeLayout()
 
 __global__ void DescriptorProbe(uint32_t* out)
 {
-    WorkerDescLookup gate = WorkerDescFor(FuncType::GateUpSwiGLU);
-    WorkerDescLookup down = WorkerDescFor(FuncType::Down);
+    WorkerDescLookup gate = WorkerDescFor(common_op::GateUpSwiGLU);
+    WorkerDescLookup down = WorkerDescFor(common_op::Down);
     out[0] = gate.available ? 1u : 0u;
     out[1] = down.available ? 1u : 0u;
     out[2] = (gate.available && gate.desc->n_inputs == 1u && gate.desc->n_weights == 2u &&
               gate.desc->produces_dep == StageDependency::RowStripe) ? 1u : 0u;
     out[3] = (down.available && down.desc->n_inputs == 1u && down.desc->n_weights == 1u &&
               down.desc->produces_dep == StageDependency::RowStripe) ? 1u : 0u;
-    out[4] = (WorkerBodyFor(FuncType::GateUpSwiGLU) != nullptr &&
-              WorkerBodyFor(FuncType::Down) != nullptr) ? 1u : 0u;
+    out[4] = (WorkerBodyFor(common_op::GateUpSwiGLU) != nullptr &&
+              WorkerBodyFor(common_op::Down) != nullptr) ? 1u : 0u;
     out[5] = (WorkerBodyFor((FuncType)15) == nullptr) ? 1u : 0u;
 
     KernelParams gp{};
@@ -106,7 +107,7 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
     const ThreadLayout t = MakeLayout();
 
     StageDirective sd{};
-    sd.func = FuncType::GateUpSwiGLU;
+    sd.func = common_op::GateUpSwiGLU;
     sd.params.gemm.tile_m = 0u;      // rows come from the block's token_row_n
     sd.params.gemm.tile_k = 96u;
     sd.params.gemm.tile_n = 176u;
@@ -130,7 +131,7 @@ __global__ void WrapperBuildProbe(ScoreBoard* sb, DataBlock* blk, DestRoute* rou
     j.weight_stride = 176u;
     j.active_cols = 176u;
 
-    WorkerDescLookup gate = WorkerDescFor(FuncType::GateUpSwiGLU);
+    WorkerDescLookup gate = WorkerDescFor(common_op::GateUpSwiGLU);
     tapid::TileCtx ctx = BuildTileCtx(j, t, gate.available ? gate.desc : nullptr);
     out[0] = (ctx.K == 96u && ctx.N == 176u) ? 1u : 0u;
     out[1] = (ctx.in_stride == 193u && ctx.out_stride == 211u &&
@@ -338,7 +339,7 @@ __global__ void RunGateUpViaWorkerOp(const float* X, const float* Wg, const floa
     ctx.stage_idx = 0u;
     ctx.tl = t;
 
-    tapid::WorkerBodyFn body = WorkerBodyFor(FuncType::GateUpSwiGLU);
+    tapid::WorkerBodyFn body = WorkerBodyFor(common_op::GateUpSwiGLU);
     if (body != nullptr) (void)body(ctx);
 }
 
@@ -371,7 +372,7 @@ __global__ void RunDownViaWorkerOp(const float* H, const float* Wd, float* Y,
     ctx.stage_idx = 1u;
     ctx.tl = t;
 
-    tapid::WorkerBodyFn body = WorkerBodyFor(FuncType::Down);
+    tapid::WorkerBodyFn body = WorkerBodyFor(common_op::Down);
     if (body != nullptr) (void)body(ctx);
 }
 

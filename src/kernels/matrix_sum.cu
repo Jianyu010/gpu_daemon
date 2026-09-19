@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"
 #include "kernels/matrix_sum.cuh"
 
 __device__ bool MatrixSumBody(tapid::TileCtx& ctx)
@@ -38,4 +39,4 @@ constexpr tapid::KernelDescriptor EXPERT_ELEMENTWISE_DESC{
 
 }  // namespace
 
-REGISTER_WORKER_OP(matrix_sum, FuncType::MatrixSum, MatrixSumBody, EXPERT_ELEMENTWISE_DESC);
+REGISTER_WORKER_OP(matrix_sum, common_op::MatrixSum, MatrixSumBody, EXPERT_ELEMENTWISE_DESC);

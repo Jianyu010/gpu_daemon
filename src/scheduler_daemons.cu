@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"  // Temporary Down special case; removed in Phase 1c.6.
 #include "buffer_types.cuh"
 #include "scheduler_daemons.cuh"
 #include "device_config.cuh"
@@ -3291,7 +3292,7 @@ __device__ void JobIssuer()
 	                                j.wt[wi] = (char*)expert_head + wi * stride_bytes;
 	                                j.wt_dtype[wi] = WeightDType();
 	                            }
-	                            if (j.func_type == FuncType::Down) {
+	                            if (j.func_type == common_op::Down) {
 	                                j.wt[0] = (char*)expert_head + 2u * stride_bytes;
 	                            }
 	                        }

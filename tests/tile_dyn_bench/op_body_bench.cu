@@ -18,6 +18,7 @@
 // Compare a thin tree with a base tree by building it in both worktrees.
 // ====================================================================
 
+#include "kernels/op_ids.cuh"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -176,7 +177,7 @@ constexpr uint32_t BA = qwen27b::kLinValueHeads * 2u;
 constexpr uint32_t QG = 2u * qwen27b::kQDim;
 
 const OpSpec kOps[] = {
-    {"gate_up", FuncType::GateUpSwiGLU, 1, 2, H, I, I, {H, H, 0}, {I, I, 0}},
+    {"gate_up", common_op::GateUpSwiGLU, 1, 2, H, I, I, {H, H, 0}, {I, I, 0}},
     {"down_accum", qwen27b::op::DownAccum, 2, 1, I, H, H, {I, 0, 0}, {H, 0, 0}},
     {"gdn_input_proj", qwen27b::op::GdnInputProj, 1, 2, H, QKVZ + BA, 0, {H, H, 0}, {QKVZ, BA, 0}},
     {"out_proj_accum", qwen27b::op::OutProjAccum, 2, 1, qwen27b::kLinVDim, H, H,

@@ -28,6 +28,8 @@
 // contract enforces that); the builtin MatrixSum WorkerOP that SOP_A names comes
 // from src/kernels/matrix_sum.cu. This binary must NOT link src/sops_builtin.cu.
 
+#include "kernels/op_ids.cuh"
+#include "sop_test_ids.cuh"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -241,9 +243,9 @@ static void gate_h() {
         tapid::KernelDescriptor descs[MAX_WORKER_OP]{};
         uint8_t available[MAX_WORKER_OP]{};
         SOP bad = *base;
-        bad.stage[0].func = FuncType::Gemm;
+        bad.stage[0].func = common_op::Gemm;
         bad.weight_src = WeightSource::None;
-        const uint32_t id = (uint32_t)FuncType::Gemm;
+        const uint32_t id = (uint32_t)common_op::Gemm;
         descs[id].n_weights = 1u;
         available[id] = 1u;
         report("H9 registration rejects n_weights>0 with WeightSource::None",
@@ -259,11 +261,11 @@ static void gate_h() {
         tapid::KernelDescriptor descs[MAX_WORKER_OP]{};
         uint8_t available[MAX_WORKER_OP]{};
         SOP bad = *base;
-        bad.stage[0].func = FuncType::Gemm;
+        bad.stage[0].func = common_op::Gemm;
         bad.weight_src = WeightSource::DenseWeight;
         bad.stage[0].params.weights.weight_roles =
             tapid::PackDenseWeightRoles(WeightRole::MlpGate);
-        const uint32_t id = (uint32_t)FuncType::Gemm;
+        const uint32_t id = (uint32_t)common_op::Gemm;
         descs[id].n_weights = 2u;
         available[id] = 1u;
         report("H10 registration rejects a missing DenseWeight role",
@@ -284,9 +286,9 @@ __global__ void SopRegistryProbe(uint32_t* out) {
     out[5] = b.available ? (uint32_t)b.sop->stage[0].dep : 99u;       // RowStripe
     out[6] = b.available ? (uint32_t)b.sop->n_pingpong : 99u;         // 1
     out[7] = TileStrategyFor(StageShape::Uniform).available ? 1u : 0u;
-    WorkerDescLookup dl = WorkerDescFor(FuncType::StageTag);
+    WorkerDescLookup dl = WorkerDescFor(sop_test_op::StageTag);
     out[8] = (dl.available && dl.desc->n_weights == 0u) ? 1u : 0u;
-    out[9] = (WorkerBodyFor(FuncType::StageTag) != nullptr) ? 1u : 0u;
+    out[9] = (WorkerBodyFor(sop_test_op::StageTag) != nullptr) ? 1u : 0u;
     out[10] = SopWorkDemand(BlockClass::TestB, 0u);                   // 3 (device half)
 }
 

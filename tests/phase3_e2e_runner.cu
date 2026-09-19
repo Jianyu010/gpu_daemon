@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -35,7 +36,7 @@ void PrintUsage(const char* argv0) {
 
 StageDirective MatrixSumStage(StageDependency dep = StageDependency::TileLocal) {
     StageDirective stage{};
-    stage.func = FuncType::MatrixSum;
+    stage.func = common_op::MatrixSum;
     stage.shape = StageShape::Uniform;
     stage.dep = dep;
     stage.params.gemm = {0u, 0u, 0u, 1u};
@@ -68,7 +69,7 @@ bool RunTwoPipeline(HostScheduler& scheduler) {
     constexpr uint32_t expert_hint = 1u;
 
     StageDirective sd = MatrixSumStage();
-    sd.func = FuncType::MatrixSum;
+    sd.func = common_op::MatrixSum;
     HostCommandResult ra = scheduler.set_pipeline({sd}, std::chrono::milliseconds(2000));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const uint64_t id_a = 0xFFFF'0001ULL;
@@ -78,7 +79,7 @@ bool RunTwoPipeline(HostScheduler& scheduler) {
     auto res_a = scheduler.FetchResult(id_a, std::chrono::milliseconds(15000));
     float sample_a = res_a.empty() ? std::numeric_limits<float>::quiet_NaN() : res_a[0];
 
-    sd.func = FuncType::ElemMul;
+    sd.func = common_op::ElemMul;
     HostCommandResult rb = scheduler.set_pipeline({sd}, std::chrono::milliseconds(2000));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     const uint64_t id_b = 0xFFFF'0002ULL;
@@ -117,7 +118,7 @@ bool RunMultistage(HostScheduler& scheduler) {
 
     StageDirective stage0 = MatrixSumStage();
     StageDirective stage1 = stage0;
-    stage1.func = FuncType::SiLU;
+    stage1.func = common_op::SiLU;
     HostCommandResult result =
         scheduler.set_pipeline({stage0, stage1}, std::chrono::milliseconds(2000));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -156,7 +157,7 @@ bool RunDescriptorStress(HostScheduler& scheduler) {
     }
 
     StageDirective silu_stage = stage;
-    silu_stage.func = FuncType::SiLU;
+    silu_stage.func = common_op::SiLU;
     std::vector<StageDirective> multi{stage, silu_stage};
     HostCommandResult multi_result =
         scheduler.set_pipeline(multi, std::chrono::milliseconds(1000));
@@ -210,7 +211,7 @@ bool RunDepSmoke(HostScheduler& scheduler, StageDependency dep, const char* labe
     const float tol = 1e-3f;
     StageDirective s0 = MatrixSumStage(dep);
     StageDirective s1 = s0;
-    s1.func = FuncType::SiLU;
+    s1.func = common_op::SiLU;
     s1.dep = StageDependency::TileLocal;
 
     HostCommandResult r = scheduler.set_pipeline({s0, s1}, std::chrono::milliseconds(2000));
@@ -242,7 +243,7 @@ bool RunUpdateTwoStage(HostScheduler& scheduler) {
     StageDirective base = MatrixSumStage();
     StageDirective s0a = base;
     StageDirective s1a = base;
-    s1a.func = FuncType::SiLU;
+    s1a.func = common_op::SiLU;
     HostCommandResult ra = scheduler.set_pipeline({s0a, s1a}, std::chrono::milliseconds(2000));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const uint64_t id_a = 0xFFFF'0040ULL;
@@ -304,7 +305,7 @@ bool RunUpdateTwoStage(HostScheduler& scheduler) {
 
 StageDirective ElemMulStage() {
     StageDirective stage{};
-    stage.func = FuncType::ElemMul;
+    stage.func = common_op::ElemMul;
     stage.shape = StageShape::Uniform;
     stage.dep = StageDependency::TileLocal;
     stage.params.gemm = {0u, 0u, 0u, 1u};

@@ -1,7 +1,7 @@
 // sops_builtin.cu — in-tree SOP registrations (Step 3 dogfood).
 //
-// This TU is a DEVELOPER TU: it includes only the public tapid/*.cuh SDK headers
-// and registers through the public macros — exactly the drop-in path an external
+// This TU is a DEVELOPER TU: it includes public tapid/*.cuh SDK headers plus
+// common op ids and registers through the public macros — the path an external
 // op author uses (Step 6 test gate "dogfood regression"). Private registry tables
 // are never touched here.
 //
@@ -15,6 +15,7 @@
 // byte-for-byte while the DISPATCH PATH moves from the inlined stub to
 // SopFor(node_kind). Real model node-kinds are 5b client registrations.
 
+#include "kernels/op_ids.cuh"
 #include "tapid/sop.cuh"
 
 namespace {
@@ -31,7 +32,7 @@ SOP MakeSingleStageMatSum()
     s.handler    = JobHandlerMode::WORKER;
     s.out_pc     = OutputPcPolicy::DefaultNext;
     s.has_combine = 0u;
-    s.stage[0].func      = FuncType::MatrixSum;
+    s.stage[0].func      = common_op::MatrixSum;
     s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep       = StageDependency::TileLocal;
     return s;

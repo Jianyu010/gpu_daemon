@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"
 #include "kernels/activations.cuh"
 
 // Shared tile-iteration macro — identical structure across all element-wise activations.
@@ -70,6 +71,6 @@ constexpr tapid::KernelDescriptor ACTIVE_UNARY_DESC{
 
 }  // namespace
 
-REGISTER_WORKER_OP(relu, FuncType::ReLU, ReLUBody, ACTIVE_UNARY_DESC);
-REGISTER_WORKER_OP(gelu, FuncType::GELU, GELUBody, ACTIVE_UNARY_DESC);
-REGISTER_WORKER_OP(silu, FuncType::SiLU, SiLUBody, ACTIVE_UNARY_DESC);
+REGISTER_WORKER_OP(relu, common_op::ReLU, ReLUBody, ACTIVE_UNARY_DESC);
+REGISTER_WORKER_OP(gelu, common_op::GELU, GELUBody, ACTIVE_UNARY_DESC);
+REGISTER_WORKER_OP(silu, common_op::SiLU, SiLUBody, ACTIVE_UNARY_DESC);

@@ -5,6 +5,7 @@
 // the host SOP mirror for load-time budget derivation, and tapid::InitRegistries()
 // (the Step-6 §2.1 shared registrar upload, pulled forward by Step 3).
 
+#include "kernels/op_ids.cuh"  // Temporary Softmax special case; removed in Phase 1c.5.
 #include <cstdio>
 #include <cstring>
 
@@ -52,7 +53,7 @@ __host__ __device__ bool UniformPlan(const tapid::TileStrategyInput& input,
                                         tapid::StageTilePlan& out)
 {
     const uint32_t tile_cols =
-        (input.stage != nullptr && input.stage->func == FuncType::Softmax)
+        (input.stage != nullptr && input.stage->func == common_op::Softmax)
             ? input.cols
             : (uint32_t)COL_DIM_PER_BLOCK;
     out = tapid::PlanRect2D(input.rows, input.cols,

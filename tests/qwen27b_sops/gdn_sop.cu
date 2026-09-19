@@ -1,6 +1,7 @@
 // GDN LinearMixer SOP: seven production WorkerOP stages plus a reduced-width
 // numerical acceptance registration that reuses those same op ids.
 
+#include "kernels/op_ids.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/weights.cuh"
 #include "models/qwen27b_contract.cuh"
@@ -92,7 +93,7 @@ constexpr SOP MakeGdnSop(
     s.handler = JobHandlerMode::WORKER;
     s.out_pc = OutputPcPolicy::DefaultNext;
     for (uint32_t i = 0u; i < 7u; ++i) {
-        s.stage[i] = StageDirective{FuncType::MatrixSum, StageShape::Uniform,
+        s.stage[i] = StageDirective{common_op::MatrixSum, StageShape::Uniform,
                                     StageDependency::TileLocal, 0u,
                                     KernelParams{}};
     }

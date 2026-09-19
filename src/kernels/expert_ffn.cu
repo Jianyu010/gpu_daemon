@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"
 #include "kernels/expert_ffn.cuh"
 #include "tapid/worker_op.cuh"
 
@@ -139,5 +140,5 @@ constexpr tapid::KernelDescriptor DOWN_DESC{
 
 }  // namespace
 
-REGISTER_WORKER_OP(gate_up_swiglu, FuncType::GateUpSwiGLU, GateUpSwiGLUBody, GATEUP_DESC);
-REGISTER_WORKER_OP(down, FuncType::Down, DownBody, DOWN_DESC);
+REGISTER_WORKER_OP(gate_up_swiglu, common_op::GateUpSwiGLU, GateUpSwiGLUBody, GATEUP_DESC);
+REGISTER_WORKER_OP(down, common_op::Down, DownBody, DOWN_DESC);

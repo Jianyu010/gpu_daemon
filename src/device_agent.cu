@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"  // Temporary default pipeline; removed in Phase 1c.6.
 #include <atomic>
 #include <cuda_runtime.h>
 #include <cuda/atomic>
@@ -950,7 +951,7 @@ bool DeviceAgent::DeviceMemAlloc()
     memset(h_pipeline_, 0, sizeof(PipelineDescriptor));
     h_pipeline_->version.store(0u, cuda::memory_order_relaxed);
     h_pipeline_->n_stages = 1;
-    h_pipeline_->stages[0].func = FuncType::MatrixSum;
+    h_pipeline_->stages[0].func = common_op::MatrixSum;
     h_pipeline_->stages[0].shape = StageShape::Uniform;
     h_pipeline_->stages[0].dep = StageDependency::TileLocal;
     // Zero logical extents mean "preserve the admitted active rectangle" for

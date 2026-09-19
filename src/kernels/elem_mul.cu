@@ -1,3 +1,4 @@
+#include "kernels/op_ids.cuh"
 #include "kernels/elem_mul.cuh"
 
 __device__ bool ElemMulBody(tapid::TileCtx& ctx)
@@ -38,4 +39,4 @@ constexpr tapid::KernelDescriptor EXPERT_ELEMENTWISE_DESC{
 
 }  // namespace
 
-REGISTER_WORKER_OP(elem_mul, FuncType::ElemMul, ElemMulBody, EXPERT_ELEMENTWISE_DESC);
+REGISTER_WORKER_OP(elem_mul, common_op::ElemMul, ElemMulBody, EXPERT_ELEMENTWISE_DESC);

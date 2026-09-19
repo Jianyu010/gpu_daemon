@@ -13,6 +13,7 @@
 //
 // TO ADD YOUR KERNEL: append one row to kKernels[] below. Nothing else.
 
+#include "kernels/op_ids.cuh"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -96,11 +97,11 @@ static const KernelSpec kKernels[] = {
      {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
     {"dense_gemm", qwen27b::op::DenseGemm, 1, 1,
      {"x", nullptr}, {"w_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
-    // Live: FuncType::GateUpSwiGLU is already implemented and registered in tapid
+    // Live: common_op::GateUpSwiGLU is already implemented and registered in tapid
     // (src/kernels/expert_ffn.cu), and this golden was generated for exactly it --
     // ref_gate_up_swiglu is SiLU(x @ wg_kmajor) * (x @ wu_kmajor), and wg_kmajor is
     // [K,N] row-major, which is the layout the body indexes. No dev kernel needed.
-    {"gateup_swiglu", FuncType::GateUpSwiGLU, 1, 2,
+    {"gateup_swiglu", common_op::GateUpSwiGLU, 1, 2,
      {"x", nullptr}, {"wg_kmajor", "wu_kmajor", nullptr}, "expected", 1e-4f, 1e-4f},
     // Residual carrier: in(1) is the SOP source. Issue #68 is FIXED (348e688 --
     // JobIssuer stamps the SOP source as in[1] for bodies declaring n_inputs=2),

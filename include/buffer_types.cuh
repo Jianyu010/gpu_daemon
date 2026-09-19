@@ -58,19 +58,10 @@ __host__ __device__ inline constexpr uint32_t DTypeBytes(DType d)
 // without introducing a circular include through func_registry.cuh.
 // ====================================================================
 
-enum class FuncType : uint8_t {
-    MatrixSum,   // element-wise matrix addition (A + B)
-    ElemMul,     // element-wise matrix multiply (A * B)
-    Gemm,        // tiled matrix multiply (A * B)
-    Softmax,     // row-wise softmax
-    ReLU,        // element-wise max(0, x)
-    GELU,        // element-wise GELU (tanh approximation)
-    SiLU,        // element-wise x * sigmoid(x)
-    StageTag,    // Step-3/4 test body: out = in + (stage-distinct tag); registered via
-                 // REGISTER_WORKER_OP + dispatched through the registered body table
-    GateUpSwiGLU,// Step-4 first real WorkerOP client: H = SiLU(X*Wg) * (X*Wu)
-    Down,        // Step-4 first real WorkerOP client: Y = H*Wd
-};
+// Opaque worker-op id: 0–63 are reserved for common ops and test fixtures;
+// 64+ are the model-op range. Named ids belong to their authors, not core.
+// Storage stays uint8_t; the MAX_WORKER_OP registry capacity is unchanged.
+enum class FuncType : uint8_t {};
 
 // A stage's logical output shape.  During the group-graph transition this is
 // carried by KernelDescriptor; the final ABI stores it in StageDirective's
@@ -806,7 +797,7 @@ struct DataBlock {
     uint8_t    retained_sink{0u};
 
     // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
-    FuncType      func_type{FuncType::MatrixSum};
+    FuncType      func_type{FuncType{}};
     StageShape directive_type{StageShape::Uniform};
     uint64_t request_id{0};
 

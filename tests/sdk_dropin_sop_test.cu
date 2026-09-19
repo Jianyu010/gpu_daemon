@@ -1,6 +1,6 @@
 // sdk_dropin_sop_test.cu — Phase 5a Step 6 SDK drop-in gate (DESIGN §5).
 //
-// A BRAND-NEW developer TU includes ONLY tapid/sop.cuh (plus standard headers),
+// A BRAND-NEW developer TU includes tapid/sop.cuh, common op ids and standard headers,
 // defines a static SOP descriptor, and registers a node kind with REGISTER_SOP.
 // The Step-3 gate (sop_test.cu) already proves a Pipeline step resolves the SOP
 // on a GPU without editing JobIssuer; this drop-in test proves the narrower
@@ -11,6 +11,7 @@
 //
 // Build: single-shot nvcc with src/registries.cu (Registrar ctor + HostSopFor).
 
+#include "kernels/op_ids.cuh"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -52,7 +53,7 @@ SOP MakeSdkDropinSop()
     s.has_combine = 0u;
     s.combine_rule = CombineRule{CombineKeyRule::SeqKey, CombineOp::Sum,
                                   EmitRule::EmitForwardBlock, 0, 0, 0};
-    s.stage[0].func = FuncType::MatrixSum;
+    s.stage[0].func = common_op::MatrixSum;
     s.stage[0].shape = (StageShape)SDK_WIDE_TILE_STRATEGY;
     s.stage[0].dep = StageDependency::FullBarrier;
     return s;
