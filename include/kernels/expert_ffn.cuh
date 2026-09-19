@@ -5,11 +5,9 @@
 
 #include <type_traits>
 
-#include "auxiliary.cuh"
-#include "buffer_types.cuh"
-#include "capacity.cuh"
 #include "tapid/thin_gemm.cuh"
 #include "tapid/worker_op.cuh"
+#include "tools/tile_staging.cuh"
 
 // ---------------------------------------------------------------------------
 // Storage-type adapters (issue #71). Storage type is a property of the OPERAND;

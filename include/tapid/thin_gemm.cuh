@@ -3,8 +3,7 @@
 
 #include <cuda_bf16.h>
 
-#include "buffer_types.cuh"   // DType
-#include "config.cuh"
+#include "tapid/worker_op.cuh"   // DType and worker thread capacity
 
 // ============================================================================
 // Thin-row GEMM: the body-private kernel for GEMM-shaped WorkerOP rectangles

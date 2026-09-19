@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "buffer_types.cuh"
+#include "tapid/sop.cuh"
 
 namespace qwen27b::gdn_e2e {
 

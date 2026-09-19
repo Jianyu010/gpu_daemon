@@ -22,9 +22,6 @@
 // qwen27b.py QWEN27B_TEXT_DEFAULTS for the same numbers on the host side.
 // ====================================================================
 
-#include "capacity.cuh"
-#include "config.cuh"
-#include "buffer_types.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
 
