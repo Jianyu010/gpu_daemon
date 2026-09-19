@@ -21,10 +21,11 @@ bool SyntheticExpertsRequested(bool arg_value)
     return std::strcmp(env, "0") != 0;
 }
 
-// The pre-set_program PipelineDescriptor is still a runnable compatibility
-// surface (pipeline gate B6).  S5 workers are graph-authoritative, so publish a
-// one-node graph for that startup descriptor instead of depending on the legacy
-// queues.  A later set_program transaction replaces this header atomically.
+// A PipelineDescriptor installed by set_pipeline (with no program loaded) is the
+// non-program execution path (pipeline gate B6, phase3 E2E).  S5 workers are
+// graph-authoritative, so set_pipeline publishes a one-node graph for it instead
+// of depending on the legacy queues.  A later set_program transaction replaces
+// this header atomically.
 bool BuildPipelineGraph(
     const StageDirective* stages, uint32_t n_stages, uint32_t n_devices,
     tapid::graph::GraphProgramHost* out)
@@ -40,9 +41,10 @@ bool BuildPipelineGraph(
     }
     Step step{};
     step.flags = STEP_FLAG_TERMINAL;
-    // The descriptor has no SOP identity (node_kind 0 is the registered
-    // one-stage Legacy SOP), and the issuer tiles it with the SDK default, so
-    // the host validates the same policy rather than node_kind 0's.
+    // The descriptor has no SOP identity: the node carries the zero node_kind
+    // only as an ABI placeholder (the non-program issuer never looks a SOP up),
+    // and the issuer tiles it with the SDK default, so the host validates that
+    // same policy rather than any registered SOP's.
     const tapid::SopTiling tiling = tapid::DefaultSopTiling((uint16_t)n_stages);
     tapid::graph::GroupNodeStorage group_node{};
     if (tapid::graph::BuildNodeGroupsWithTiling(
@@ -137,29 +139,11 @@ bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synt
         }
     }
 
-    tapid::graph::GraphProgramHost startup_graph;
-    const PipelineDescriptor* startup_pipeline = agents_[0]->GetHostPipeline();
-    if (BuildPipelineGraph(
-            startup_pipeline->stages, startup_pipeline->n_stages,
-            active_device_count_, &startup_graph)) {
-        for (uint32_t i = 0; i < active_device_count_; ++i) {
-            std::string graph_error;
-            if (!agents_[i]->UploadGraphProgram(startup_graph, graph_error)) {
-                fprintf(stderr,
-                        "[Scheduler] failed to upload startup graph on logical device %u: %s\n",
-                        i, graph_error.c_str());
-                for (uint32_t k = 0; k < active_device_count_; k++) agents_[k].reset();
-                active_device_count_ = 0u;
-                return false;
-            }
-        }
-    } else {
-        // SDK-pure test/deployment binaries may intentionally omit the default
-        // MatrixSum descriptor and install a pc-program before admitting work.
-        // Leave the graph header empty in that case; the installed program
-        // publishes its own graph before admission resumes.
-        printf("[Scheduler] startup pipeline has no graph; awaiting set_program\n");
-    }
+    // Nothing to run yet: the startup PipelineDescriptor is empty (n_stages == 0) and
+    // no program is loaded, so there is no graph to publish. The graph header stays
+    // empty until set_pipeline or set_program publishes one, and SubmitTokenTyped
+    // refuses work (NoExecutionPlan) until then.
+    printf("[Scheduler] no execution plan installed; awaiting set_program or set_pipeline\n");
     EnablePeerAccess();
     // Router map first: BindExpertPoolUnquiesced rewrites a device's column, and
     // AllocateSharedRouterMap seeds the whole table with the legacy home layout.

@@ -318,9 +318,13 @@ RequestHandle TapidRuntime::feed(const InputBatch& batch)
     if (shape != TensorShapeStatus::Ok) return RequestHandle{0u, false};
 
     const uint64_t rid = next_request_id_++;
-    if (sched_.SubmitToken(rid, batch.data, batch.n_elements,
-                           batch.rows, batch.cols, batch.expert_hint) !=
-        TensorShapeStatus::Ok) {
+    const TensorShapeStatus submitted = sched_.SubmitToken(
+        rid, batch.data, batch.n_elements, batch.rows, batch.cols, batch.expert_hint);
+    if (submitted == TensorShapeStatus::NoExecutionPlan) {
+        fprintf(stderr, "[tapid] feed refused: no model loaded (call load_model first)\n");
+        return RequestHandle{0u, false};
+    }
+    if (submitted != TensorShapeStatus::Ok) {
         return RequestHandle{0u, false};
     }
     runtime_ready_ = true;   // feed implies the scheduler is launched

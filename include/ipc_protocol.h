@@ -64,6 +64,10 @@ struct IpcResponseHeader {
 static_assert(sizeof(IpcResponseHeader) == 12, "IpcResponseHeader must be 12 bytes");
 
 // SUBMIT_TOKEN payload: this header, then n_floats * float32 immediately after.
+// Both submit forms answer IpcStatus::Ok (queued) or IpcStatus::Error + a message
+// and queue nothing: an invalid runtime shape, or no execution plan installed —
+// the daemon starts with no program and an empty pipeline, so a client must
+// SET_PIPELINE (or SET_PROGRAM) before its first submit.
 struct IpcSubmitTokenPayload {
     uint64_t request_id;   // client-chosen; key for later FETCH_RESULT
     uint32_t rows;         // runtime-active rows

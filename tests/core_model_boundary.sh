@@ -45,13 +45,12 @@ PATTERN='#[[:space:]]*include[[:space:]]*["<](models/|kernels/)|qwen27b::|model_
 # `set -u` (see tests/sdk_boundary_lint.sh); FILES is already checked non-empty
 # above, but the idiom is kept so this line stays safe if that guard is ever
 # refactored out from under it.
-hits=$(grep -nE "$PATTERN" ${FILES[@]+"${FILES[@]}"} 2>/dev/null)
-# Phase 1c.3 moves common ids out of core before removing the named special
-# cases in 1c.5/1c.6. scheduler_daemons.cu's Down special case is gone (Phase
-# 1c.6: expert_matrix_base lives on the KernelDescriptor instead), so it no
-# longer needs this exemption. Allow ONLY the ID header at the remaining site;
-# kernel implementation/model includes stay banned.
-hits=$(printf '%s\n' "$hits" | grep -vE '^src/device_agent\.cu:[0-9]+:#include "kernels/op_ids\.cuh"([[:space:]]*//.*)?$' || true)
+# No exemptions: since Phase 1c.6 no core file includes even the ID-only
+# headers (kernels/op_ids.cuh, kernels/node_ids.cuh). The last two named special
+# cases are gone — scheduler_daemons.cu's Down branch (expert_matrix_base on the
+# KernelDescriptor) and device_agent.cu's MatrixSum default pipeline (the
+# startup PipelineDescriptor is empty; clients install what they run).
+hits=$(grep -nE "$PATTERN" ${FILES[@]+"${FILES[@]}"} 2>/dev/null || true)
 n_hits=0
 if [ -n "$hits" ]; then
     n_hits=$(printf '%s\n' "$hits" | wc -l | tr -d ' ')

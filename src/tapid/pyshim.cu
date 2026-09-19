@@ -462,6 +462,11 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
         }
         const TensorShapeStatus shape =
             s->sched.SubmitToken(request_id, data, n, n_rows, n_cols, expert_hint);
+        if (shape == TensorShapeStatus::NoExecutionPlan) {
+            SetError("tapid_submit: no execution plan installed — call tapid_set_program() "
+                     "before submitting; nothing was queued");
+            return TAPID_ERR_STATE;
+        }
         if (shape != TensorShapeStatus::Ok) {
             SetError("tapid_submit: invalid runtime tensor shape");
             return TAPID_ERR_ARG;
@@ -503,6 +508,11 @@ int tapid_submit_v2(TapidSession* s, uint64_t request_id, const void* data, size
         }
         const TensorShapeStatus shape = s->sched.SubmitTokenTyped(
             request_id, data, n, (DType)dtype, n_rows, n_cols, expert_hint);
+        if (shape == TensorShapeStatus::NoExecutionPlan) {
+            SetError("tapid_submit_v2: no execution plan installed — call tapid_set_program() "
+                     "before submitting; nothing was queued");
+            return TAPID_ERR_STATE;
+        }
         if (shape != TensorShapeStatus::Ok) {
             SetError("tapid_submit_v2: invalid runtime tensor shape");
             return TAPID_ERR_ARG;

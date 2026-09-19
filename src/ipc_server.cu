@@ -20,6 +20,13 @@
 
 namespace {
 
+// Submit refused because no program / pipeline is installed on every device
+// (TensorShapeStatus::NoExecutionPlan). Rides the existing IpcStatus::Error frame;
+// the client sees this text (DaemonClient raises it as RuntimeError).
+constexpr const char* kNoExecutionPlanError =
+    "SubmitToken refused: no execution plan installed "
+    "(call set_program or set_pipeline first)";
+
 // Read exactly n bytes into buf. Returns false on EOF or error.
 bool ReadExact(int fd, void* buf, size_t n) {
     size_t done = 0;
@@ -197,6 +204,10 @@ void IpcServer::HandleClient(int fd) {
             const TensorShapeStatus shape = sched_->SubmitToken(
                 p->request_id, data, p->n_floats, p->rows, p->cols,
                 p->expert_hint);
+            if (shape == TensorShapeStatus::NoExecutionPlan) {
+                WriteError(fd, kNoExecutionPlanError);
+                break;
+            }
             if (shape != TensorShapeStatus::Ok) {
                 WriteError(fd, "SubmitToken invalid runtime shape");
                 break;
@@ -233,6 +244,10 @@ void IpcServer::HandleClient(int fd) {
             const TensorShapeStatus shape = sched_->SubmitTokenTyped(
                 p->request_id, data, p->n_elems, dt, p->rows,
                 p->cols, p->expert_hint);
+            if (shape == TensorShapeStatus::NoExecutionPlan) {
+                WriteError(fd, kNoExecutionPlanError);
+                break;
+            }
             if (shape != TensorShapeStatus::Ok) {
                 WriteError(fd, "SubmitTokenTyped invalid runtime shape");
                 break;

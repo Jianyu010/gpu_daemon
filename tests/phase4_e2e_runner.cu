@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "host_scheduler.cuh"
+#include "kernels/op_ids.cuh"   // common_op::MatrixSum — hotspot-threshold's explicit pipeline
 
 namespace {
 
@@ -147,8 +148,24 @@ bool RunZeroReject(HostScheduler& scheduler) {
 // Lower HotspotSbThreshold to 1, submit a token batch, verify system still
 // functions (no hang). The test is a liveness check, not a precise count:
 // with threshold=1, help requests may fire immediately; system must not deadlock.
+// Core ships no default pipeline (a submit with nothing installed is refused),
+// so the case installs the one-stage MatrixSum recipe it was written against.
 // -----------------------------------------------------------------------
 bool RunHotspotThreshold(HostScheduler& scheduler) {
+    if (!scheduler.HasExecutionPlan()) {
+        StageDirective matrix_sum{};
+        matrix_sum.func = common_op::MatrixSum;
+        matrix_sum.shape = StageShape::Uniform;
+        matrix_sum.dep = StageDependency::TileLocal;
+        matrix_sum.params.gemm = {0u, 0u, 0u, 1u};   // preserve the admitted rectangle
+        const HostCommandResult installed =
+            scheduler.set_pipeline({matrix_sum}, std::chrono::milliseconds(10000));
+        if (installed != HostCommandResult::Ok) {
+            std::cout << "[Phase4 HotspotThreshold] FAIL: set_pipeline(MatrixSum) result="
+                      << (uint32_t)installed << "\n";
+            return false;
+        }
+    }
     std::cout << "[Phase4 HotspotThreshold] Lowering threshold to 1...\n";
     HostCommandResult r = scheduler.update_config(
         ConfigField::HotspotSbThreshold, 1u,

@@ -1,4 +1,3 @@
-#include "kernels/op_ids.cuh"  // Temporary default pipeline; removed in Phase 1c.6.
 #include <atomic>
 #include <cuda_runtime.h>
 #include <cuda/atomic>
@@ -947,17 +946,13 @@ bool DeviceAgent::DeviceMemAlloc()
     printf("[DeviceMemAlloc] HostDrainSignal set\n");
 
     // Phase 3 PipelineDescriptor — pinned-mapped so host commands can update it in place.
+    // Starts EMPTY (n_stages == 0): core ships no default recipe and names no op. Until
+    // set_pipeline installs a descriptor (or set_program a program) the device claims no
+    // work and HostScheduler::SubmitTokenTyped refuses submits (NoExecutionPlan).
     CUDA_CHECK(cudaHostAlloc((void**)&h_pipeline_, sizeof(PipelineDescriptor), cudaHostAllocMapped));
     memset(h_pipeline_, 0, sizeof(PipelineDescriptor));
     h_pipeline_->version.store(0u, cuda::memory_order_relaxed);
-    h_pipeline_->n_stages = 1;
-    h_pipeline_->stages[0].func = common_op::MatrixSum;
-    h_pipeline_->stages[0].shape = StageShape::Uniform;
-    h_pipeline_->stages[0].dep = StageDependency::TileLocal;
-    // Zero logical extents mean "preserve the admitted active rectangle" for
-    // the Identity MatrixSum descriptor. Tiling comes from Uniform; it is
-    // not encoded in these model-shape parameters.
-    h_pipeline_->stages[0].params.gemm = {0u, 0u, 0u, 1u};
+    h_pipeline_->n_stages = 0u;
     CUDA_CHECK(cudaHostGetDevicePointer((void**)&d_pipeline_, (void*)h_pipeline_, 0));
     printf("[DeviceMemAlloc] PipelineDescriptor set\n");
 
@@ -1070,7 +1065,8 @@ bool DeviceAgent::DeviceMemAlloc()
 #endif
 
     // Phase 5a Step 2 — flat pc-program (HBM execution authority + host readback mirror).
-    // Zero-init: version=0, n_steps=0 (→ JobIssuer falls through to pipeline/Legacy until SetProgram),
+    // Zero-init: version=0, n_steps=0 (→ JobIssuer takes the non-program PipelineDescriptor path
+    // until SetProgram),
     // entry_pc=INVALID_PC. ApplySetProgram installs the real steps[] under the seqlock.
     {
         CUDA_CHECK(cudaMalloc(&d_program_, sizeof(PipelineProgram)));

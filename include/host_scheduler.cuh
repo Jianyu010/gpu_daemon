@@ -72,9 +72,22 @@ public:
 
     bool IsAllStopped() const;
 
+    // True when EVERY active device can run a submitted batch: a pc-program is
+    // installed (set_program) or a non-empty PipelineDescriptor is (set_pipeline).
+    // Every device, because RouteToDevice may pick any of them and a batch parked
+    // on a device without a plan would never be issued — and would then block the
+    // next set_* quiesce (WaitAcceptedInputDrained). Monotone: once true it stays
+    // true (neither install can be undone), so callers need no lock around it.
+    bool HasExecutionPlan() const;
+
     // Submit an explicit runtime-active tensor rectangle. The compile-time
     // DataBlock dimensions are allocation caps, never inferred active extents.
-    // Invalid shapes are rejected before admission or copying.
+    // Invalid shapes are rejected before admission or copying. A submit is also
+    // refused (TensorShapeStatus::NoExecutionPlan, nothing queued) while
+    // HasExecutionPlan() is false — the batch could never be issued. The check
+    // runs AFTER the admission wait, so a submit that races an in-flight
+    // set_program / set_pipeline sees its result, and set_* then submit from one
+    // thread always succeeds.
     TensorShapeStatus SubmitToken(uint64_t request_id, const float* data,
                                   size_t n_elements, uint32_t rows,
                                   uint32_t cols, uint32_t expert_hint);
@@ -131,8 +144,10 @@ public:
     bool IsExpertPoolBound() const;
 
     // Activate self-test mode: generates synthetic SubmitToken calls with
-    // TEST_INPUT_VALUE data and auto-incrementing request_ids.
-    void StartSelfTest();
+    // TEST_INPUT_VALUE data and auto-incrementing request_ids. Op-agnostic: the
+    // caller installs the program or pipeline to run first. Returns false (and
+    // starts nothing) when HasExecutionPlan() is false.
+    bool StartSelfTest();
 
     void CheckInputBufferStatus();
     void CheckOutputBufferStatus();

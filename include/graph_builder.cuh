@@ -563,7 +563,7 @@ inline GraphBuildStatus ValidateSopTilingSweep(
 }
 
 // Builds one node's group templates under an explicit tiling policy.  The
-// registered path below resolves the policy by node_kind; the startup pipeline
+// registered path below resolves the policy by node_kind; a set_pipeline
 // descriptor has no SOP identity and passes the SDK default directly.
 inline GraphBuildStatus BuildNodeGroupsWithTiling(
     const Step& step, const SOP& sop, const SopTiling& tiling,

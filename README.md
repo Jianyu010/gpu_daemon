@@ -59,8 +59,14 @@ The owner of the HBM — vLLM, a user PyTorch script, an HF loader — supplies 
 `cudaMemcpy`; the pool stays client-owned unless `take_ownership=true`. Until something
 binds, jobs fail weight resolution.
 
-For a run with no model, `build/tapid_test 0 1 2` is the self-test binary: it stands up a
-`SyntheticExpertPool` and feeds itself. `TAPID_SYNTHETIC_EXPERTS=1` forces synthetic
+It also comes up with **nothing to run**: no program is loaded and the pipeline
+descriptor is empty, so a `submit` is refused (an explicit error, nothing queued) until
+the client installs something — `set_pipeline(...)` over the socket, or a pc-program
+(`set_program` / the `load_model` facade) in-process.
+
+For a run with no model, `build/tapid_test 0 1 2` is the self-test binary
+(`tests/tapid_test_main.cu`): it stands up a `SyntheticExpertPool`, installs a one-stage
+MatrixSum pipeline, and feeds itself. `TAPID_SYNTHETIC_EXPERTS=1` forces synthetic
 weights on any entrypoint without a rebuild.
 
 Other subcommands:
@@ -81,12 +87,14 @@ pip install -e python/         # installs the `tapid` client library (pure stdli
 from tapid import DaemonClient, ConfigField, StageDirective, FuncType
 
 with DaemonClient("/tmp/tapid.sock") as rt:
-    rt.set_pipeline([StageDirective(FuncType.Gemm)])      # shape the pipeline (optional)
+    # Required before any submit: the daemon ships no default pipeline and refuses a
+    # submit while nothing is installed. One MatrixSum stage = out = in + expert matrix.
+    rt.set_pipeline([StageDirective(FuncType.MatrixSum)])
     rt.update_config(ConfigField.HotspotSbThreshold, 2)   # tune a runtime parameter
 
-    rt.submit(request_id=1, data=[1.0] * (8192 * 8192), expert_hint=1)
-    result = rt.fetch(request_id=1, timeout_ms=15000)     # blocks until the GPU is done
-    print(len(result), result[0])
+    rt.submit(request_id=1, data=[1.0] * (15 * 8192), rows=15, cols=8192, expert_hint=1)
+    result, rows, cols = rt.fetch(request_id=1, timeout_ms=15000)  # blocks until done
+    print(rows, cols, result[0])
 ```
 
 The script exits; the daemon keeps running. The next script connects to the same warm
@@ -398,7 +406,7 @@ include/
   workers.cuh / .cu            PersistentCore
   ipc_protocol.h               Unix Domain Socket wire protocol (framing + payload structs)
   ipc_server.cuh / .cu         IpcServer — host-side socket adapter over HostScheduler APIs
-src/main.cu                    default test entry point (build/tapid_test)
+tests/tapid_test_main.cu       self-test app entry point (build/tapid_test)
 src/tapid_main.cu              tapid service CLI: start | ping | status | stop (build/tapid)
 python/tapid/                  Python client library (DaemonClient, types, protocol) — pure stdlib
 python/tests/                  ABI guard + live client tests
@@ -587,7 +595,7 @@ indices. Run `make clean && make` when switching build environments (e.g., macOS
 ### Tests
 
 ```bash
-./build/ipc_e2e_runner 0 1 2 --all          # full IPC coverage (9 cases)
+./build/ipc_e2e_runner 0 1 2 --all          # full IPC coverage (10 cases)
 python3 python/tests/test_protocol_abi.py   # wire-ABI guard (no GPU needed)
 TAPID_SOCKET=/tmp/tapid.sock python3 python/tests/test_daemon_client.py   # live client (daemon must be running)
 ```

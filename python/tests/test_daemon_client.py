@@ -14,7 +14,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from tapid import ConfigField, DaemonClient  # noqa: E402
+from tapid import ConfigField, DaemonClient, FuncType, StageDirective  # noqa: E402
 
 SOCKET = os.environ.get("TAPID_SOCKET", "/tmp/tapid.sock")
 # EXPERT_DIM_0 = 8192 in config.cuh; this live test uses 15 active rows.
@@ -37,6 +37,11 @@ def main() -> int:
         client.update_config(ConfigField.NanosleepPollDelayNs, 128)
         client.update_config(ConfigField.NanosleepPollDelayNs, 100)  # restore-ish
         print("PASS update_config round-trip")
+
+        # The daemon ships no default pipeline and refuses submits until one is
+        # installed: one MatrixSum stage (out = in + expert matrix).
+        client.set_pipeline([StageDirective(FuncType.MatrixSum)])
+        print("PASS set_pipeline(MatrixSum)")
 
         # Submit + fetch a full token batch (expert 1), matching the C++ E2E shape.
         rows = 15

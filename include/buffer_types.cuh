@@ -18,7 +18,8 @@ enum class DType : uint16_t { F32 = 0, F16, BF16, F8E4M3, F8E5M2, I32, U8 };
 
 // Compile-time dimensions describe a DataBlock's allocation. These statuses
 // validate the runtime-active rectangle before any host queue or device copy
-// observes it.
+// observes it. They are also what HostScheduler::SubmitToken[Typed] returns, so
+// the one admission refusal that is not about shape rides here too.
 enum class TensorShapeStatus : uint8_t {
     Ok = 0,
     NullData,
@@ -26,6 +27,11 @@ enum class TensorShapeStatus : uint8_t {
     ElementCountMismatch,
     RowCapacityExceeded,
     ColumnCapacityExceeded,
+    // Not a shape error: a submit is refused while some active device has no
+    // execution plan — no program loaded AND an empty PipelineDescriptor — since
+    // nothing could ever issue the batch. Install one with set_program /
+    // set_pipeline (facade: load_model) first. ValidateTensorShape never returns it.
+    NoExecutionPlan,
 };
 
 __host__ inline TensorShapeStatus ValidateTensorShape(

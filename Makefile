@@ -50,7 +50,10 @@ KERNEL_OBJS  := $(patsubst $(SRC_DIR)/kernels/%.cu,$(BUILD_DIR)/%.o,$(KERNEL_SRC
 CPP_OBJS     := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 ALL_CU_OBJS  := $(CU_OBJS) $(KERNEL_OBJS)
 # Entrypoint objects each define main(); never link more than one into a binary.
-ENTRY_OBJS   := $(BUILD_DIR)/main.o $(BUILD_DIR)/tapid_main.o
+# src/tapid_main.cu is the only entrypoint under src/ (the service CLI); the
+# self-test app's entrypoint lives in tests/ (TAPID_TEST_MAIN_OBJ below), so the
+# CU_SRCS wildcard never picks it up.
+ENTRY_OBJS   := $(BUILD_DIR)/tapid_main.o
 LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
 
 # Consume the .d files DEPFLAGS emits. Wildcard rather than a derived list: only
@@ -142,6 +145,8 @@ endef
 
 DLINK_OBJ := $(BUILD_DIR)/dlink.o
 TARGET    := $(BUILD_DIR)/tapid_test
+# Self-test app entrypoint (build/tapid_test). Not core: it names the op it runs.
+TAPID_TEST_MAIN_OBJ := $(BUILD_DIR)/tapid_test_main.o
 
 # Phase 4.5 — tapid service daemon CLI
 TAPID_MAIN_OBJ := $(BUILD_DIR)/tapid_main.o
@@ -169,7 +174,7 @@ COORD_E2E_SRC     := tests/coord_registry_runner.cu
 COORD_E2E_TARGET  := $(BUILD_DIR)/coord_registry_runner
 COORD_REGISTRY_TEST_SRC := tests/coord_registry_test.cu
 COORD_REGISTRY_TEST_TARGET := $(BUILD_DIR)/coord_registry_test
-COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
 
 # Standalone expert-FFN kernel correctness test (no daemon objects; single-shot compile).
 EXPERT_FFN_TEST_TARGET := $(BUILD_DIR)/expert_ffn_test
@@ -334,11 +339,11 @@ $(DATABLOCK_TEST_TARGET): tests/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
 # real daemons via HostScheduler and reads the per-issue-round trace ring, so the target builds
 # all lib sources single-shot with -DTAPID_TEST_PIPELINE_TRACE (coord-e2e pattern: flagged
 # objects never land in build/, production targets unaffected). Gate B is runtime-gated on GPUs.
-PIPELINE_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+PIPELINE_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
 $(eval $(call LINK_SET,trace,$(PIPELINE_TEST_TARGET),\
     $(call setobj,trace,$(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/pipeline_test.cu)))
 
-SOP_TEST_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+SOP_TEST_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
 $(eval $(call LINK_SET,trace,$(SOP_TEST_TARGET),\
     $(call setobj,trace,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test.cu tests/sop_test_sops.cu)))
 
@@ -415,7 +420,7 @@ $(GROUP_RUNTIME_TEST_TARGET): tests/group_runtime_test.cu $(SRC_DIR)/registries.
 
 # Step 4.5 Tier 1: sop-test pattern (no production builtins — the SDK-pure developer TU
 # supplies all SOPs/WorkerOPs) + N_WORK_SLABS=9 so >= 2 batches can hold reservations.
-WHEEL_E2E_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+WHEEL_E2E_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
 $(eval $(call LINK_SET,wheel,$(WHEEL_E2E_TARGET),\
     $(call setobj,wheel,$(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/wheel_e2e_test.cu tests/wheel_e2e_sops.cu)))
 
@@ -443,9 +448,9 @@ $(SDK_DROPIN_COORD_TEST_TARGET): tests/sdk_dropin_coord_test.cu src/registries.c
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Phase 5a Step 6 — runtime facade smoke (full lib + the new facade/table TUs
-# under src/tapid/; excludes main.cu/tapid_main.cu). GPU test: load_model,
+# under src/tapid/; excludes the tapid_main.cu entrypoint). GPU test: load_model,
 # coord control, dump_config, feed/gather. No public set_program call (D6.7).
-RUNTIME_API_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/main.cu $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS) $(SRC_DIR)/tapid/tapid_runtime.cu $(SRC_DIR)/tapid/tapid_layer_shape.cu
+RUNTIME_API_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS) $(SRC_DIR)/tapid/tapid_runtime.cu $(SRC_DIR)/tapid/tapid_layer_shape.cu
 # Flagless: reuse the production objects in build/ rather than a private copy.
 NONE_LIB_OBJS := $(LIB_CU_OBJS) $(CPP_OBJS) $(BUILD_DIR)/tapid_runtime.o $(BUILD_DIR)/tapid_layer_shape.o
 $(eval $(call LINK_SET,none,$(RUNTIME_API_TEST_TARGET),\
@@ -455,7 +460,7 @@ $(eval $(call LINK_SET,none,$(DENSEWEIGHT_GPU_TEST_TARGET),\
     $(NONE_LIB_OBJS) $(BUILD_DIR)/denseweight_gpu_test.o))
 
 # Phase 5a Step 6.5 — thorough SDK + runtime procedure (DESIGN_step6p5). Single-shot
-# with the full lib (excludes main.cu/tapid_main.cu) + the tapid facade/table TUs
+# with the full lib (excludes the tapid_main.cu entrypoint) + the tapid facade/table TUs
 # + the SDK-only developer directory (workerops/sops/coord/layer_shape). Built with
 # the trace flag (harness-only boundary/coord diagnostics), the work-slab knob
 # (>= 2 concurrent batch reservations), and the test-coord flag (DirectWriteIntent
@@ -485,7 +490,7 @@ $(eval $(call LINK_SET,none,$(OP_BODY_BENCH_TARGET),\
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-$(TARGET): $(LIB_CU_OBJS) $(BUILD_DIR)/main.o $(CPP_OBJS) $(DLINK_OBJ)
+$(TARGET): $(LIB_CU_OBJS) $(TAPID_TEST_MAIN_OBJ) $(CPP_OBJS) $(DLINK_OBJ)
 	$(NVCC) $(NVCC_FLAGS) -o $@ $(NVCC_INPUTS)
 
 # compile CUDA files from src/
@@ -516,11 +521,11 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -x c++ -c $< -o $@
 
 # device link step (required with -rdc=true across multiple .cu files)
-# Only the default-app entrypoint (main.o); excludes tapid_main.o.
-$(DLINK_OBJ): $(LIB_CU_OBJS) $(BUILD_DIR)/main.o $(HEADERS) | $(BUILD_DIR)
+# Only the self-test app entrypoint (tapid_test_main.o); excludes tapid_main.o.
+$(DLINK_OBJ): $(LIB_CU_OBJS) $(TAPID_TEST_MAIN_OBJ) $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -dlink $(NVCC_INPUTS) -o $@
 
-# tapid service daemon — links the tapid_main entrypoint, not main.o
+# tapid service daemon — links the tapid_main entrypoint, not tapid_test_main.o
 $(TAPID_DLINK): $(LIB_CU_OBJS) $(TAPID_MAIN_OBJ) $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -dlink $(NVCC_INPUTS) -o $@
 
@@ -594,8 +599,8 @@ test-phase3-e2e-source:
 	@grep -q 'update_directive' tests/phase3_e2e_runner.cu
 	@grep -q 'TAPID_PHASE3_SWITCH_DRAIN' tests/phase3_e2e_runner.cu
 	@grep -q 'pipeline-switch-drain' tests/phase3_e2e_runner.cu
-	@if grep -q 'TAPID_PHASE3_' src/main.cu; then \
-		echo "Phase 3 E2E probes must not live in src/main.cu"; exit 1; \
+	@if grep -q 'TAPID_PHASE3_' tests/tapid_test_main.cu; then \
+		echo "Phase 3 E2E probes must not live in tests/tapid_test_main.cu"; exit 1; \
 	fi
 
 test-phase3c-source-contracts:

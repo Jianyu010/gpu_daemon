@@ -15,7 +15,8 @@
 //
 // Gate B (device, needs MAX_DEVICES GPUs): B1 pc-stamp/advance/TERMINAL (MatSum oracle),
 // B2 meta-pool, B3 seqlock install/read, B4 Mode T/L + budget/ledger (issue-trace, not
-// wall-clock), B5 block-conflict, B6 bounded Legacy regression, B7 release-before-cleaner
+// wall-clock), B5 block-conflict, B6 non-program (set_pipeline) regression + empty-submit
+// refusal, B7 release-before-cleaner
 // stress, B8 B_DROPPED suffix-drop. Runs the real daemons via HostScheduler and reads the
 // per-issue-round trace ring (TAPID_TEST_PIPELINE_TRACE — the pipeline-test Make target
 // builds all sources single-shot with the flag, like the coord-e2e target).
@@ -34,6 +35,7 @@
 #include "config.cuh"
 #include "buffer_types.cuh"
 #include "kernels/node_ids.cuh"
+#include "kernels/op_ids.cuh"     // common_op::MatrixSum (B6's explicit pipeline)
 #include "auxiliary.cuh"        // PollBackoffNext (A5)
 #include "pipeline_validate.cuh"
 #include "tapid/pipeline.cuh"
@@ -432,8 +434,34 @@ static bool check_block_conflict(const std::vector<IssueTraceRecord>& tr) {
 }
 
 static void gate_b(HostScheduler& scheduler) {
-    // ---- B6. Legacy regression (must run BEFORE any set_program: precedence is program-first). ----
-    report("B6 Legacy single-op regression (out == in + expert)",
+    // ---- B6a. Empty submit refused. Core installs no default recipe, so before any
+    //      set_program / set_pipeline a submit is refused outright (nothing queued) —
+    //      it used to park at pc = INVALID_PC where nothing would ever issue it. ----
+    {
+        std::vector<float> in(kNElems, TEST_INPUT_VALUE);
+        const bool had_plan = scheduler.HasExecutionPlan();
+        const TensorShapeStatus st = scheduler.SubmitToken(
+            0xB6A0u, in.data(), in.size(), (uint32_t)N_TOKEN_BUFFER,
+            (uint32_t)EXPERT_DIM_0, kExpertHint);
+        report("B6a submit before any program/pipeline is refused (NoExecutionPlan)",
+               !had_plan && st == TensorShapeStatus::NoExecutionPlan);
+    }
+
+    // ---- B6. Non-program regression: the client installs the one-stage MatrixSum
+    //      pipeline (formerly core's default descriptor) and runs it. Must run BEFORE
+    //      any set_program: precedence is program-first. ----
+    {
+        StageDirective matrix_sum{};
+        matrix_sum.func = common_op::MatrixSum;
+        matrix_sum.shape = StageShape::Uniform;
+        matrix_sum.dep = StageDependency::TileLocal;
+        matrix_sum.params.gemm = {0u, 0u, 0u, 1u};   // preserve the admitted rectangle
+        const HostCommandResult r =
+            scheduler.set_pipeline({matrix_sum}, std::chrono::milliseconds(10000));
+        report("B6 set_pipeline(MatrixSum) acked by every device; submit now admitted",
+               r == HostCommandResult::Ok && scheduler.HasExecutionPlan());
+    }
+    report("B6 pipeline single-op regression (out == in + expert)",
            run_batch(scheduler, 0xB600u, TEST_INPUT_VALUE + kExpertValue));
 
     // ---- B3a. Program install: all-device ack + header readback. ----

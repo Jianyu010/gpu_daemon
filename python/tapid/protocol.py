@@ -45,6 +45,8 @@ class RequestType:
 
 
 class Status:
+    # A refused submit (bad runtime shape, or no execution plan installed yet —
+    # the daemon has no default pipeline) is Error + a message; nothing is queued.
     Ok = 0x00
     Timeout = 0x01
     Error = 0x02

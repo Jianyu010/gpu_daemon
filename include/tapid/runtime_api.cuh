@@ -202,6 +202,8 @@ public:
     // feed — copy host input into terminal pools. Wraps SubmitToken with an
     // auto-incrementing request_id (the RequestHandle is the correlation key).
     // Returns immediately; the data is drained asynchronously by the feeder.
+    // Returns an invalid handle for a bad shape, or when nothing is loaded yet
+    // (no load_model: the scheduler refuses the submit rather than parking it).
     RequestHandle feed(const InputBatch& batch);
 
     // gather — block until the request's result is ready or timeout fires.

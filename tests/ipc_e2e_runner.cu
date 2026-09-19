@@ -1,7 +1,8 @@
 // Phase 4.5 IPC E2E runner — exercises the Unix Domain Socket path on Node_H200.
 //
 // Usage: ./ipc_e2e_runner <gpu0> ... <gpuN> [--case <name> | --all]
-// Cases: ping, submit-fetch, update-config, set-pipeline
+// Cases: ping, submit-no-plan, submit-fetch, concurrent, update-config,
+//        update-directive, set-pipeline, fetch-timeout, bad-frame, shutdown
 //
 // Starts a real HostScheduler + IpcServer in-process on a temp socket, then opens
 // a raw AF_UNIX client socket and drives requests through the wire protocol —
@@ -32,21 +33,23 @@ namespace {
 constexpr const char* kSocketPath = "/tmp/tapid_ipc_e2e.sock";
 
 // Order matters:
-//  - data-submitting cases (submit-fetch, concurrent) run BEFORE any pipeline/
-//    directive mutation, so they exercise the known-good default pipeline and
-//    can't be tripped by unsupported ops (Softmax tile-independence = Gap D,
-//    RowReduce = reserved).
+//  - "submit-no-plan" runs before anything is installed: core ships no default
+//    pipeline, so a submit is refused until a client installs one.
+//  - data-submitting cases (submit-fetch, concurrent) install the one-stage
+//    MatrixSum pipeline over the wire themselves (as any client must) and run
+//    BEFORE the directive/pipeline mutations, so they can't be tripped by
+//    unsupported ops (Softmax tile-independence = Gap D, RowReduce = reserved).
 //  - "shutdown" must run last (it flips the server's shutdown flag).
 constexpr const char* kAllCases[] = {
-    "ping", "submit-fetch", "concurrent", "update-config", "update-directive",
-    "set-pipeline", "fetch-timeout", "bad-frame", "shutdown",
+    "ping", "submit-no-plan", "submit-fetch", "concurrent", "update-config",
+    "update-directive", "set-pipeline", "fetch-timeout", "bad-frame", "shutdown",
 };
 
 void PrintUsage(const char* argv0) {
     std::fprintf(stderr,
         "Usage: %s <gpu0> ... <gpuN> [--case <name> | --all]\n"
-        "Cases: ping, submit-fetch, update-config, update-directive, set-pipeline,\n"
-        "       fetch-timeout, bad-frame, concurrent, shutdown\n",
+        "Cases: ping, submit-no-plan, submit-fetch, update-config, update-directive,\n"
+        "       set-pipeline, fetch-timeout, bad-frame, concurrent, shutdown\n",
         argv0);
 }
 
@@ -108,6 +111,27 @@ bool RecvResp(int fd, uint8_t& status, std::vector<uint8_t>& payload) {
     return ReadAll(fd, payload.data(), hdr.payload_len);
 }
 
+// Core ships no default pipeline: a client installs what it wants to run before
+// submitting (with nothing installed the submit is refused — submit-no-plan).
+// This is the one-stage MatrixSum recipe (out = in + expert matrix) that used to
+// be core's startup default; zero logical extents preserve the admitted rectangle.
+bool InstallMatrixSumPipeline(int fd, const char* who) {
+    SetPipelinePayload sp{};
+    sp.n_stages = 1;
+    sp.stages[0].func = common_op::MatrixSum;
+    sp.stages[0].shape = StageShape::Uniform;
+    sp.stages[0].dep = StageDependency::TileLocal;
+    sp.stages[0].params.gemm = {0u, 0u, 0u, 1u};
+    if (!SendReq(fd, IpcRequestType::SetPipeline, &sp, sizeof(sp))) return false;
+    uint8_t status; std::vector<uint8_t> payload;
+    if (!RecvResp(fd, status, payload)) return false;
+    const bool ok = status == static_cast<uint8_t>(IpcStatus::Ok);
+    std::printf("[ipc %s] set_pipeline(MatrixSum) status=%u (%s) %s\n", who, status,
+                payload.empty() ? "" : reinterpret_cast<const char*>(payload.data()),
+                ok ? "OK" : "FAIL");
+    return ok;
+}
+
 // ---- cases ----
 
 bool CasePing(int fd) {
@@ -123,7 +147,40 @@ bool CasePing(int fd) {
     return ok;
 }
 
+// Nothing installed yet (no program, empty PipelineDescriptor): the server must
+// refuse the submit with an explicit IpcStatus::Error naming the cause, instead
+// of acking a batch nothing could ever issue. Must run before any set_* case.
+bool CaseSubmitNoPlan(int fd, HostScheduler& sched) {
+    if (sched.HasExecutionPlan()) {
+        std::printf("[ipc submit-no-plan] a program/pipeline is already installed — "
+                    "run this case before any set_pipeline/set_program case FAIL\n");
+        return false;
+    }
+    const uint32_t rows = 1u, cols = 4u, n = rows * cols;
+    std::vector<uint8_t> buf(sizeof(IpcSubmitTokenPayload) + (size_t)n * sizeof(float));
+    auto* p = reinterpret_cast<IpcSubmitTokenPayload*>(buf.data());
+    p->request_id = 0x4950'00FFULL;
+    p->rows = rows;
+    p->cols = cols;
+    p->expert_hint = 1u;
+    p->n_floats = n;
+    const std::vector<float> data(n, TEST_INPUT_VALUE);
+    std::memcpy(buf.data() + sizeof(IpcSubmitTokenPayload), data.data(),
+                (size_t)n * sizeof(float));
+    if (!SendReq(fd, IpcRequestType::SubmitToken, buf.data(), buf.size())) return false;
+    uint8_t status; std::vector<uint8_t> payload;
+    if (!RecvResp(fd, status, payload)) return false;
+    const std::string msg = payload.empty()
+        ? std::string() : std::string(reinterpret_cast<const char*>(payload.data()));
+    const bool ok = status == static_cast<uint8_t>(IpcStatus::Error) &&
+                    msg.find("no execution plan") != std::string::npos;
+    std::printf("[ipc submit-no-plan] status=%u (%s) %s\n", status, msg.c_str(),
+                ok ? "PASS (refused)" : "FAIL");
+    return ok;
+}
+
 bool CaseSubmitFetch(int fd) {
+    if (!InstallMatrixSumPipeline(fd, "submit")) return false;
     // Match the phase4 hotspot shape so the GPU pipeline produces a result.
     const uint32_t rows = (uint32_t)N_TOKEN_BUFFER;
     const uint32_t cols = (uint32_t)EXPERT_DIM_0;
@@ -206,6 +263,8 @@ bool CaseUpdateConfig(int fd) {
 }
 
 bool CaseUpdateDirective(int fd) {
+    // update_directive patches an installed stage; there is none by default.
+    if (!InstallMatrixSumPipeline(fd, "update-directive")) return false;
     // Patch stage 0 to a Gemm/RowReduce directive with explicit tile params.
     UpdateDirectivePayload ud{};
     ud.stage_idx = 0;
@@ -325,7 +384,8 @@ bool CaseBadFrame(const std::string& path) {
 
 // Two concurrent clients each submit a distinct request_id and fetch their own
 // result. Verifies ResultStore isolation (request_id keying) under concurrency.
-bool CaseConcurrent(const std::string& path) {
+bool CaseConcurrent(int fd, const std::string& path) {
+    if (!InstallMatrixSumPipeline(fd, "concurrent")) return false;
     const uint32_t rows = (uint32_t)N_TOKEN_BUFFER;
     const uint32_t cols = (uint32_t)EXPERT_DIM_0;
     const uint32_t n = rows * cols;
@@ -395,13 +455,14 @@ bool CaseShutdown(const std::string& path, HostScheduler& sched) {
 
 bool RunCase(int fd, const std::string& path, HostScheduler& sched, const std::string& name) {
     if (name == "ping")             return CasePing(fd);
+    if (name == "submit-no-plan")   return CaseSubmitNoPlan(fd, sched);
     if (name == "submit-fetch")     return CaseSubmitFetch(fd);
     if (name == "update-config")    return CaseUpdateConfig(fd);
     if (name == "update-directive") return CaseUpdateDirective(fd);
     if (name == "set-pipeline")     return CaseSetPipeline(fd, sched);
     if (name == "fetch-timeout")    return CaseFetchTimeout(fd);
     if (name == "bad-frame")        return CaseBadFrame(path);
-    if (name == "concurrent")       return CaseConcurrent(path);
+    if (name == "concurrent")       return CaseConcurrent(fd, path);
     if (name == "shutdown")         return CaseShutdown(path, sched);
     std::fprintf(stderr, "[ipc-e2e] unknown case: %s\n", name.c_str());
     return false;

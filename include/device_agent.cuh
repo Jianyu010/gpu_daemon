@@ -92,6 +92,13 @@ public:
         return token_queue_.size();
     }
     bool HasUnissuedInput() const;
+    // Host view of "this device can run a submitted batch": set_program published a
+    // program entry (active_entry_pc_, release-stored after the all-device ack), or
+    // ApplySetPipeline wrote a non-empty descriptor into the pinned h_pipeline_ (the
+    // device stores n_stages, __threadfence_system()s, then acks — so a caller that saw
+    // set_pipeline return Ok reads n_stages >= 1 here). Both only ever go from "none"
+    // to "installed", so a true answer is stable.
+    bool HasExecutionPlan() const;
 
     bool IsMoveInRunning()      const { return move_in_running_.load(); }
     bool IsMoveOutRunning()     const { return move_out_running_.load(); }
@@ -144,8 +151,8 @@ public:
     bool StageGraphProgram(const tapid::graph::GraphProgramHost& host,
                            std::string& error);
     bool CommitGraphProgram(std::string& error);
-    // Single-device convenience used at startup, before any daemon is running:
-    // stage then commit on one card.
+    // Single-device convenience: stage then commit on one card (set_pipeline's
+    // per-device publish).
     bool UploadGraphProgram(const tapid::graph::GraphProgramHost& host,
                             std::string& error)
     {
@@ -460,7 +467,8 @@ private:
     tapid::graph::DeviceHealth*       d_health_{nullptr};
     tapid::graph::HealthTracker*      d_health_tracker_{nullptr};
     // Host-side feeder active-entry cache: stamped onto admitted terminal-input blocks. Set by
-    // HostScheduler::set_program ONLY after all devices ack (IMPLEMENT_step2 §18). INVALID_PC → Legacy path.
+    // HostScheduler::set_program ONLY after all devices ack (IMPLEMENT_step2 §18). INVALID_PC → the
+    // non-program (installed PipelineDescriptor) path.
     std::atomic<uint32_t> active_entry_pc_{INVALID_PC};
     HostCommandQueue*   h_hcq_{nullptr};
     HostCommandQueue*   d_hcq_{nullptr};

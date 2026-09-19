@@ -32,8 +32,8 @@ search 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu
 search 'phase3-e2e' tests/phase3_e2e_runner.cu
 search 'PHASE3_E2E_SRCS' Makefile
 search 'test-phase3-e2e-source' Makefile
-if search 'TAPID_PHASE3_' src/main.cu; then
-    echo "Phase 3 E2E probes must live in tests/phase3_e2e_runner.cu, not src/main.cu" >&2
+if search 'TAPID_PHASE3_' tests/tapid_test_main.cu; then
+    echo "Phase 3 E2E probes must live in tests/phase3_e2e_runner.cu, not tests/tapid_test_main.cu" >&2
     exit 1
 fi
 if search 'SampleFirstReadyOutput' src include tests/phase3_e2e_runner.cu; then

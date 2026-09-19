@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "host_scheduler.cuh"
+#include "kernels/op_ids.cuh"   // common_op::MatrixSum — the feeders' explicit pipeline
 
 #ifndef TAPID_TEST_COORD
 int main() {
@@ -62,6 +63,25 @@ uint32_t FindSlotByType(const CoordRequestQueue& q, CoordType type) {
         if (q.slots[i].type == type) return i;
     }
     return UINT32_MAX;
+}
+
+// The token-feeding cases need something to run: core ships no default pipeline
+// and refuses a submit until one is installed. Install the one-stage MatrixSum
+// recipe those cases were written against (it used to be core's startup default;
+// zero logical extents preserve the admitted rectangle). Idempotent: skips the
+// quiesce when a plan is already installed (e.g. by an earlier case in --all).
+bool EnsureMatrixSumPipeline(HostScheduler& scheduler) {
+    if (scheduler.HasExecutionPlan()) return true;
+    StageDirective matrix_sum{};
+    matrix_sum.func = common_op::MatrixSum;
+    matrix_sum.shape = StageShape::Uniform;
+    matrix_sum.dep = StageDependency::TileLocal;
+    matrix_sum.params.gemm = {0u, 0u, 0u, 1u};
+    const HostCommandResult r =
+        scheduler.set_pipeline({matrix_sum}, std::chrono::milliseconds(10000));
+    std::cout << "[CoordRegistry] set_pipeline(MatrixSum) result=" << (uint32_t)r
+              << (r == HostCommandResult::Ok ? " OK" : " FAIL") << "\n";
+    return r == HostCommandResult::Ok;
 }
 
 // -----------------------------------------------------------------------
@@ -676,6 +696,7 @@ bool RunSegmentStopAndUnreadyRearm(HostScheduler& scheduler) {
 // request tears down and the grant slot is reclaimed. This is the robust real-protocol proof.
 // -----------------------------------------------------------------------
 bool RunExpertShareFullHouse(HostScheduler& scheduler) {
+    if (!EnsureMatrixSumPipeline(scheduler)) return false;
     // Daemons a touch slowed for observability; threshold=1 fires on the serialized/admission-gated
     // feeder (occupancy hovers near 1); quick idle-retract so teardown is observable in-test.
     scheduler.update_config(ConfigField::NanosleepPollDelayNs, 200'000u,
@@ -962,6 +983,7 @@ bool RunDirectWriteTransport(HostScheduler& scheduler) {
 // word before publishing CR_FULFILLED.
 // -----------------------------------------------------------------------
 bool RunDirectWriteLargeCopy(HostScheduler& scheduler) {
+    if (!EnsureMatrixSumPipeline(scheduler)) return false;
     scheduler.update_config(ConfigField::NanosleepPollDelayNs, 200'000u,
                             std::chrono::milliseconds(2000));
     scheduler.update_config(ConfigField::HotspotSbThreshold, 1u,

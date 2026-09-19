@@ -111,6 +111,20 @@ bool DeviceAgent::HasUnissuedInput() const
     return false;
 }
 
+bool DeviceAgent::HasExecutionPlan() const
+{
+    // Program: acquire load of the feeder's entry cache (set_program release-stores it
+    // after every device acked the install, before admission resumes).
+    if (ActiveProgramEntryPc() != INVALID_PC) return true;
+    // Pipeline: the device-written pinned descriptor. volatile so every call re-reads
+    // host memory; ordering against the device write comes from set_pipeline's ack
+    // (SendCommand's acquire load of the slot the device completed after its
+    // __threadfence_system()).
+    if (h_pipeline_ == nullptr) return false;
+    const volatile uint32_t* n_stages = &h_pipeline_->n_stages;
+    return *n_stages != 0u;
+}
+
 void DeviceAgent::BumpTerminalMirror(bool term_in, uint32_t slot, BufferStatus status)
 {
     // Issue #162/#164 host→device mirror DMA — the written-to-HBM hint that
@@ -254,7 +268,8 @@ void DeviceAgent::DrainTokenQueue()
                     ti->dtype       = req.dtype;
                     // Step 2: stamp the program entry pc onto the admitted terminal-input block.
                     // Reads the host-side active-entry cache (set by set_program after all-device ack).
-                    // INVALID_PC (no program loaded) → block stays on the pipeline/Legacy path.
+                    // INVALID_PC (no program loaded) → block takes the non-program path (the
+                    // installed PipelineDescriptor; SubmitTokenTyped refused it if there was none).
                     ti->pc          = ActiveProgramEntryPc();
                     // R7: stamp per-row token identity at model ingest (D1.8). seq_id from the request id
                     //   (one sequence per terminal block today); pos = row index. The token_id arena is
@@ -525,6 +540,15 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const void* data,
 // HostScheduler — public I/O API
 // ============================================================
 
+bool HostScheduler::HasExecutionPlan() const
+{
+    if (active_device_count_ == 0u) return false;
+    for (uint32_t i = 0u; i < active_device_count_; i++) {
+        if (!agents_[i] || !agents_[i]->HasExecutionPlan()) return false;
+    }
+    return true;
+}
+
 TensorShapeStatus HostScheduler::SubmitToken(uint64_t request_id, const float* data,
                                              size_t n_elements, uint32_t rows,
                                              uint32_t cols, uint32_t expert_hint)
@@ -572,6 +596,17 @@ TensorShapeStatus HostScheduler::SubmitTokenTyped(
         });
     }
 
+    // Refuse a batch nothing could ever issue. Checked AFTER the admission wait:
+    // set_program / set_pipeline hold admission blocked across their install, so a
+    // submit racing one waits for it and then sees its result here — and set_* then
+    // submit from the same thread always passes (set_program release-publishes the
+    // entry pc before unblocking; set_pipeline returns only after the device acked
+    // its n_stages write). HasExecutionPlan is monotone, so no lock is needed
+    // between this check and the enqueue below.
+    if (!HasExecutionPlan()) {
+        return TensorShapeStatus::NoExecutionPlan;
+    }
+
     const size_t nbytes = n_elements * DTypeBytes(dtype);
     const uint8_t* bytes = static_cast<const uint8_t*>(data);
     FeedRequest req{request_id,
@@ -606,8 +641,16 @@ bool HostScheduler::FetchResultWithTokenIds(uint64_t request_id,
 // HostScheduler — self-test mode
 // ============================================================
 
-void HostScheduler::StartSelfTest()
+bool HostScheduler::StartSelfTest()
 {
+    // Op-agnostic: the caller installs what to run. Without an execution plan every
+    // synthetic submit would be refused, so say so once instead of spinning.
+    if (!HasExecutionPlan()) {
+        fprintf(stderr, "[SelfTest] refused: no program or pipeline installed "
+                        "(call set_program or set_pipeline first)\n");
+        return false;
+    }
+
     // Fixture shape, deliberately independent of ring depth, expert shape, and
     // DataBlock capacity. Those constants are allocation caps, not active dims.
     static constexpr uint32_t kSelfTestRows = 15u;
@@ -642,4 +685,5 @@ void HostScheduler::StartSelfTest()
                 std::this_thread::sleep_for(std::chrono::milliseconds(FEED_BATCH_SLEEP_MS));
         }
     });
+    return true;
 }
