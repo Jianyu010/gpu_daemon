@@ -278,11 +278,11 @@ tests/          → 不受限（测的就是内部）
 ### Phase 2 — core 搬家
 
 - [x] **2.1** 写 `scripts/migrate/relayout.py`（§4）+ 单测 `scripts/migrate/test_relayout.py`（临时目录里造 3 个文件 + 1 个 Makefile，断言 include 改写、路径改写、未解析报错）。
-- [ ] **2.2** 写 `scripts/migrate/p2_core.tsv`（§2 归属表的每一行；`src/tapid/{tapid_runtime,tapid_layer_shape,pyshim}.cu` → `src/core/host_side/`；`src/{main,tapid_main}.cu` → `src/core/apps/`）。
-- [ ] **2.3** `relayout.py p2_core.tsv` dry-run，检查输出无未解析项 → `--apply`。
-- [ ] **2.4** Makefile：`CU_SRCS`/`KERNEL_SRCS` 改为 `CORE_SRCS := $(wildcard src/core/shared/*.cu src/core/host_side/*.cu src/core/device_side/*/*.cu)`，入口 `src/core/apps/*.cu` 单列；`vpath %.cu` 目录表、各 `$(BUILD_DIR)/%.o: <dir>/%.cu` 规则、`LIB_CU_OBJS`、`test-daemon-layout` 的 grep 路径全部更新。`src/core/host_side/pyshim.cu`、`tapid_runtime.cu`、`tapid_layer_shape.cu` 必须**排除**在 `CORE_SRCS` 外（今天它们在 `src/tapid/` 正是为了不被通配进其他 target）。
-- [ ] **2.5** `sdk_boundary_lint.sh`：私有头黑名单正则换成一条规则——drop-in TU 不得 include `core/`。
-- [ ] **2.6** `VERIFY`（全部源码契约的路径由 relayout 改写，逐个确认 PASS）→ commit `refactor(layout): move core into include/core and src/core (host_side / device_side)` → push。
+- [x] **2.2** 写 `scripts/migrate/p2_core.tsv`（§2 归属表的每一行；`src/tapid/{tapid_runtime,tapid_layer_shape,pyshim}.cu` → `src/core/host_side/`；`src/{main,tapid_main}.cu` → `src/core/apps/`）。
+- [x] **2.3** `relayout.py p2_core.tsv` dry-run，检查输出无未解析项 → `--apply`。
+- [x] **2.4** Makefile：`CU_SRCS`/`KERNEL_SRCS` 改为 `CORE_SRCS := $(wildcard src/core/shared/*.cu src/core/host_side/*.cu src/core/device_side/*/*.cu)`，入口 `src/core/apps/*.cu` 单列；`vpath %.cu` 目录表、各 `$(BUILD_DIR)/%.o: <dir>/%.cu` 规则、`LIB_CU_OBJS`、`test-daemon-layout` 的 grep 路径全部更新。`src/core/host_side/pyshim.cu`、`tapid_runtime.cu`、`tapid_layer_shape.cu` 必须**排除**在 `CORE_SRCS` 外（今天它们在 `src/tapid/` 正是为了不被通配进其他 target）。
+- [x] **2.5** `sdk_boundary_lint.sh`：私有头黑名单正则换成一条规则——drop-in TU 不得 include `core/`。
+- [x] **2.6** `VERIFY`（全部源码契约的路径由 relayout 改写，逐个确认 PASS）→ commit `refactor(layout): move core into include/core and src/core (host_side / device_side)` → push。
 
 ### Phase 3 — models 搬家
 
@@ -374,3 +374,5 @@ tests/          → 不受限（测的就是内部）
 | 09-19 | Checkpoint A（部分） | 被测 7529ed3（节点冻结目录） | **E2E A/B（1 卡，2 轮）：bit-identical ✅**（4 种 token 数 rel_rms 与 base 完全一致）；ckA vs base 中位数 4/32/64/1024 tok = 0.1122/0.4180/0.8006/6.673 vs 0.1129/0.4192/0.8033/6.698 s（持平或略快）。4 卡 gates：17/20 PASS；phase3（15/15）、phase4（40/40）e2e 与 base 一致；ipc 的 `set-pipeline 3-stage InvalidPayload` 在 base 上同样失败（既有）；`tapid_test` 自检 45 s 两侧均无错误 | 未过：`graph_runtime`（1c.5 的测试回归，见下行）、`movement` T3.2b–f 5 FAIL、`coord` granter-urgency-serving FAIL（已知 flaky）——两者 base 对照与 head 重跑已用 `gpu run` 排队 |
 | 09-19 | P2.1 迁移工具 | cf39ba4 | 14 个单测通过（pytest + unittest）；对真仓库 dry-run 无改动 | `scripts/migrate/relayout.py`：按 TSV 映射 `git mv`，模拟 nvcc 搜索顺序改写 `#include`，改写 Makefile/sh/py/README 路径字面量（不动 docs/），校验 `.cu` 基名唯一，事后复核所有 include 仍解析到同一文件 |
 | 09-19 | 1c.5 测试回归修复 | 15ee005 | VERIFY `p1c5test`：33/33 ok，全部契约/host 检查 PASS，pytest 6 failed / 125 passed；graph_runtime 需 GPU，已排队 | graph_runtime_test / graph_builder_test 的合成 SOP 把 RmsNorm（RowReduce 描述符）放进 Uniform stage，1c.5 后变整行 tile；改用测试本地 Identity+Uniform op（id 126），恢复原断言（graph_builder_test 的 4 列组断言恢复，撤销 577a69c 的 4→1 削弱） |
+| 09-19 | P2 core 搬家 | d980412 | VERIFY `p2`：33/33 ok，25 项契约/host 检查 PASS，pytest 6 failed / 125 passed；33 个 target 搬家前后 `make -n` 链接集合逐一比对完全一致 | 37 个文件 → `include/core/{shared,host_side,device_side/{daemon,worker}}` 与 `src/core/{…,apps}`；176 处 include + 218 处路径字面量改写，31 处注释手工修；pyshim / tapid_runtime / tapid_layer_shape 仍排除在 core 通配外；lint 递归扫描 `include/core/**` `src/core/**`，模型侧禁止 include `core/`。**工具缺陷**：字面量改写误改了 `scripts/migrate/test_relayout.py` 自身夹具（已手工恢复），后续批次需先让工具跳过 `scripts/migrate/` |
+| 09-19 | Checkpoint A（续） | 15ee005（graph_runtime）/ ed3d279（base 对照） | graph_runtime + group_runtime GPU 复跑 ALL PASS（8/0、3/0）；base 上 movement 同样 T3.2b–f 5 FAIL（**既有，非回归**）；coord 在 base 15 例全 PASS，head 的 granter-urgency-serving FAIL 待 head 两次重跑判定 | — |
