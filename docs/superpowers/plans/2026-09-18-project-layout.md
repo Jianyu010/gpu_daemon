@@ -277,7 +277,7 @@ tests/          → 不受限（测的就是内部）
 
 ### Phase 2 — core 搬家
 
-- [ ] **2.1** 写 `scripts/migrate/relayout.py`（§4）+ 单测 `scripts/migrate/test_relayout.py`（临时目录里造 3 个文件 + 1 个 Makefile，断言 include 改写、路径改写、未解析报错）。
+- [x] **2.1** 写 `scripts/migrate/relayout.py`（§4）+ 单测 `scripts/migrate/test_relayout.py`（临时目录里造 3 个文件 + 1 个 Makefile，断言 include 改写、路径改写、未解析报错）。
 - [ ] **2.2** 写 `scripts/migrate/p2_core.tsv`（§2 归属表的每一行；`src/tapid/{tapid_runtime,tapid_layer_shape,pyshim}.cu` → `src/core/host_side/`；`src/{main,tapid_main}.cu` → `src/core/apps/`）。
 - [ ] **2.3** `relayout.py p2_core.tsv` dry-run，检查输出无未解析项 → `--apply`。
 - [ ] **2.4** Makefile：`CU_SRCS`/`KERNEL_SRCS` 改为 `CORE_SRCS := $(wildcard src/core/shared/*.cu src/core/host_side/*.cu src/core/device_side/*/*.cu)`，入口 `src/core/apps/*.cu` 单列；`vpath %.cu` 目录表、各 `$(BUILD_DIR)/%.o: <dir>/%.cu` 规则、`LIB_CU_OBJS`、`test-daemon-layout` 的 grep 路径全部更新。`src/core/host_side/pyshim.cu`、`tapid_runtime.cu`、`tapid_layer_shape.cu` 必须**排除**在 `CORE_SRCS` 外（今天它们在 `src/tapid/` 正是为了不被通配进其他 target）。
@@ -371,3 +371,6 @@ tests/          → 不受限（测的就是内部）
 | 09-19 | P1c.6b Legacy/default pipeline 方案 C | d5972b8 8073010 d816f0e 03837d4 4ac71fc 98b4466 7eb2699 | 本地 contracts / boundary lint 全 PASS，pytest 14 passed / 7 skipped；spec ✅，质量 ✅；节点 VERIFY 由 `p1c7` 补验 ✅ | `BlockClass` 变为 opaque，builtin/test node id 各自局部命名；删除 DataBlock 的 op fallback；core 默认 pipeline 为空，无 plan 的 host/IPC/pyshim/runtime submit 明确拒绝；依赖旧默认的测试与移到 `tests/tapid_test_main.cu` 的自检显式安装 MatrixSum；typed/untyped IPC 与两个 shim 分支均有契约覆盖 |
 | 09-19 | P1c.7 边界 lint 自动化 | 1a00921 7529ed3 | VERIFY `p1c7`（覆盖 1c.6b + 1c.7）：33/33 ok，25 项契约/host 检查全 PASS，pytest 6 failed / 125 passed（同 6 个既有失败）；控制者注入复验 ✅ | 两个 lint 共用标准库 tokenizer `tests/cpp_boundary_parser.py`，扫描 include/models、include/kernels、src/kernels、tools/；首轮 spec 实测出 4 类绕过（尖括号项目头、递归子目录、`#include /*c*/`、`common_op /**/ ::`）已修；复验注入：模型侧尖括号 include core 私有头、core 尖括号 include 模型头、tools include SDK 均 FAIL，两个 `--self-test` 通过 |
 | 09-19 | 流程备注 | — | — | 1c.6b / 1c.7 在另一会话完成（1c.6b 首个实现子代理限流中断后由其接续），本地提交未推 origin，由 `p1c7` 统一补验后推送 |
+| 09-19 | Checkpoint A（部分） | 被测 7529ed3（节点冻结目录） | **E2E A/B（1 卡，2 轮）：bit-identical ✅**（4 种 token 数 rel_rms 与 base 完全一致）；ckA vs base 中位数 4/32/64/1024 tok = 0.1122/0.4180/0.8006/6.673 vs 0.1129/0.4192/0.8033/6.698 s（持平或略快）。4 卡 gates：17/20 PASS；phase3（15/15）、phase4（40/40）e2e 与 base 一致；ipc 的 `set-pipeline 3-stage InvalidPayload` 在 base 上同样失败（既有）；`tapid_test` 自检 45 s 两侧均无错误 | 未过：`graph_runtime`（1c.5 的测试回归，见下行）、`movement` T3.2b–f 5 FAIL、`coord` granter-urgency-serving FAIL（已知 flaky）——两者 base 对照与 head 重跑已用 `gpu run` 排队 |
+| 09-19 | P2.1 迁移工具 | cf39ba4 | 14 个单测通过（pytest + unittest）；对真仓库 dry-run 无改动 | `scripts/migrate/relayout.py`：按 TSV 映射 `git mv`，模拟 nvcc 搜索顺序改写 `#include`，改写 Makefile/sh/py/README 路径字面量（不动 docs/），校验 `.cu` 基名唯一，事后复核所有 include 仍解析到同一文件 |
+| 09-19 | 1c.5 测试回归修复 | 15ee005 | VERIFY `p1c5test`：33/33 ok，全部契约/host 检查 PASS，pytest 6 failed / 125 passed；graph_runtime 需 GPU，已排队 | graph_runtime_test / graph_builder_test 的合成 SOP 把 RmsNorm（RowReduce 描述符）放进 Uniform stage，1c.5 后变整行 tile；改用测试本地 Identity+Uniform op（id 126），恢复原断言（graph_builder_test 的 4 列组断言恢复，撤销 577a69c 的 4→1 削弱） |
