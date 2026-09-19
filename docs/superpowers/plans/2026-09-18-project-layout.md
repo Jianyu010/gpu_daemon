@@ -273,7 +273,7 @@ tests/          → 不受限（测的就是内部）
   重跑：`pipeline` `sop` `sop_unsupported` `coord` `runtime_api` `step6p5` `sop_gate` + phase3 / phase4 / ipc e2e + `tapid_test` + CONTRACTS + `test_protocol_abi.py`。
 - [x] **1c.7 lint**：`sdk_boundary_lint.sh` 加模型侧规则（上面 1c.2 那些路径只许 include `tapid/`、`tools/`、`models/`、`kernels/`、同目录头、std/CUDA）与 tools 规则（只许 std/CUDA/`tools/`）；`core_model_boundary.sh` 加词表规则（core 文件不出现 `common_op::`、`common_role::`、`qwen27b::`、`FuncType::[A-Z]`、`WeightRole::` 除 `Invalid`）。每条规则都先造一个违例确认 FAIL，再恢复。
 - [x] **1c.8** 每个子项各一个 commit，各自 `VERIFY` 后 push。
-- [ ] **Checkpoint A（GPU，`gpu run` 排队，不 reserve）**：1c 全部完成后一起跑：Phase 1b 末尾列的 gate + `phase3-e2e` `phase4-e2e` `ipc-e2e` + E2E 4/32/64/1024 tok 与 base 对拍，要求 bit-identical、时延在噪声内。
+- [x] **Checkpoint A（GPU，`gpu run` 排队，不 reserve）**：1c 全部完成后一起跑：Phase 1b 末尾列的 gate + `phase3-e2e` `phase4-e2e` `ipc-e2e` + E2E 4/32/64/1024 tok 与 base 对拍，要求 bit-identical、时延在噪声内。
 
 ### Phase 2 — core 搬家
 
@@ -286,11 +286,11 @@ tests/          → 不受限（测的就是内部）
 
 ### Phase 3 — models 搬家
 
-- [ ] **3.1** `scripts/migrate/p3_models.tsv`（§3.1）→ dry-run → `--apply`。
-- [ ] **3.2** Makefile：`MODEL ?= qwen3_6_27b_dense`；`INC_FLAGS := -Iinclude -I.`；`QWEN27B_KERNEL_SRCS` → `MODEL_WORKEROP_SRCS := $(wildcard models/workerop/common/*.cu models/workerop/$(MODEL)/*.cu)`；`QWEN27B_SOP_SRCS` → `MODEL_SOP_SRCS := $(wildcard models/sop/common/*.cu models/sop/$(MODEL)/*.cu)`；`hf_format.cu` 进 model_format 测试的源列表。原来所有 lib 集合里的 `$(KERNEL_SRCS)` 换成 `$(COMMON_WORKEROP_SRCS)`（`models/workerop/common/*.cu`），原来含 `sops_builtin.cu` 的集合改含 `models/sop/common/builtin_sops.cu`，各 target 的链接集合保持与搬家前一一对应。
-- [ ] **3.2b** `HEADERS := $(shell find $(INC_DIR) -name '*.cuh' -o -name '*.h')` 扩到 `include models tests/common`——否则单次编译的 gate 二进制在 model 头改动后不会重建（Makefile 注释里写过这个"跑的是没编的代码"陷阱）。
-- [ ] **3.3** `sdk_boundary_lint --extra-dropin-dir` 改为 `models/workerop models/sop`；允许 models 内部互相 include `models/…` 与 `tools/…`，禁止 include `core/`。
-- [ ] **3.4** `VERIFY` → commit `refactor(layout): move WorkerOPs, SOPs and model spec into models/` → push。
+- [x] **3.1** `scripts/migrate/p3_models.tsv`（§3.1）→ dry-run → `--apply`。
+- [x] **3.2** Makefile：`MODEL ?= qwen3_6_27b_dense`；`INC_FLAGS := -Iinclude -I.`；`QWEN27B_KERNEL_SRCS` → `MODEL_WORKEROP_SRCS := $(wildcard models/workerop/common/*.cu models/workerop/$(MODEL)/*.cu)`；`QWEN27B_SOP_SRCS` → `MODEL_SOP_SRCS := $(wildcard models/sop/common/*.cu models/sop/$(MODEL)/*.cu)`；`hf_format.cu` 进 model_format 测试的源列表。原来所有 lib 集合里的 `$(KERNEL_SRCS)` 换成 `$(COMMON_WORKEROP_SRCS)`（`models/workerop/common/*.cu`），原来含 `sops_builtin.cu` 的集合改含 `models/sop/common/builtin_sops.cu`，各 target 的链接集合保持与搬家前一一对应。
+- [x] **3.2b** `HEADERS := $(shell find $(INC_DIR) -name '*.cuh' -o -name '*.h')` 扩到 `include models tests/common`——否则单次编译的 gate 二进制在 model 头改动后不会重建（Makefile 注释里写过这个"跑的是没编的代码"陷阱）。
+- [x] **3.3** `sdk_boundary_lint --extra-dropin-dir` 改为 `models/workerop models/sop`；允许 models 内部互相 include `models/…` 与 `tools/…`，禁止 include `core/`。
+- [x] **3.4** `VERIFY` → commit `refactor(layout): move WorkerOPs, SOPs and model spec into models/` → push。
 
 ### Phase 4 — tests 重排（ut / st）+ golden
 
@@ -376,3 +376,5 @@ tests/          → 不受限（测的就是内部）
 | 09-19 | 1c.5 测试回归修复 | 15ee005 | VERIFY `p1c5test`：33/33 ok，全部契约/host 检查 PASS，pytest 6 failed / 125 passed；graph_runtime 需 GPU，已排队 | graph_runtime_test / graph_builder_test 的合成 SOP 把 RmsNorm（RowReduce 描述符）放进 Uniform stage，1c.5 后变整行 tile；改用测试本地 Identity+Uniform op（id 126），恢复原断言（graph_builder_test 的 4 列组断言恢复，撤销 577a69c 的 4→1 削弱） |
 | 09-19 | P2 core 搬家 | d980412 | VERIFY `p2`：33/33 ok，25 项契约/host 检查 PASS，pytest 6 failed / 125 passed；33 个 target 搬家前后 `make -n` 链接集合逐一比对完全一致 | 37 个文件 → `include/core/{shared,host_side,device_side/{daemon,worker}}` 与 `src/core/{…,apps}`；176 处 include + 218 处路径字面量改写，31 处注释手工修；pyshim / tapid_runtime / tapid_layer_shape 仍排除在 core 通配外；lint 递归扫描 `include/core/**` `src/core/**`，模型侧禁止 include `core/`。**工具缺陷**：字面量改写误改了 `scripts/migrate/test_relayout.py` 自身夹具（已手工恢复），后续批次需先让工具跳过 `scripts/migrate/` |
 | 09-19 | Checkpoint A（续） | 15ee005（graph_runtime）/ ed3d279（base 对照） | graph_runtime + group_runtime GPU 复跑 ALL PASS（8/0、3/0）；base 上 movement 同样 T3.2b–f 5 FAIL（**既有，非回归**）；coord 在 base 15 例全 PASS，head 的 granter-urgency-serving FAIL 待 head 两次重跑判定 | — |
+| 09-19 | **Checkpoint A 结论：无回归** | 7529ed3 vs ed3d279 | E2E bit-identical、时延持平；gate 上剩余失败全部在 base 复现：movement T3.2b–f 5 FAIL（确定性，base 同）；ipc `set-pipeline 3-stage InvalidPayload`（base 同）；coord `granter-urgency-serving`（base 8 次失败 6 次，head 8/8，高频 flaky）；coord ExpertShare 拆除竞态（`staled=1 canceled=1 torn_down=0`，CANCELED→EMPTY 清理依赖 provider arm 的 baton，偶发缺失并因 FIFO head 连带后续用例；base 9 次 1 次、head 11 次 1 次） | 交替 A/B 8 轮定性（`coord_registry_test` 直接跑）。这几项是 dev 上的既有问题，不在本分支范围，另行跟进 |
+| 09-19 | P3 models 搬家 | 5a6f35b fcc179c | VERIFY `p3`：33/33 ok，全部契约/host 检查 PASS，pytest 6 failed / 125 passed；33 个 target 链接集合等价（映射 2 个改名基名） | 48 个 rename → `models/{workerop,sop}/{common,qwen3_6_27b_dense}`、`models/model_assembly/qwen3_6_27b_dense/{model_spec.cuh,hf_format.*}`、`tests/common/golden_loader.cuh`；Makefile 引入 `MODEL ?= qwen3_6_27b_dense`、`COMMON_WORKEROP_SRCS`、`MODEL_WORKEROP_SRCS`、`MODEL_SOP_SRCS`；lint 模型侧改为递归扫描 `models/**`，扩大后揪出 `hf_format.cuh` 直接 include core `buffer_types.cuh` 的旧泄漏，已改走 `tapid/weights.cuh`；迁移工具不再改写 `scripts/migrate/` 自身 |
