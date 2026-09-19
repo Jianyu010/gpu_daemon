@@ -231,6 +231,8 @@ bool CaseSetPipeline(int fd, HostScheduler& sched) {
     SetPipelinePayload sp{};
     sp.n_stages = 3;
     const FuncType funcs[3] = {FuncType::Gemm, FuncType::Softmax, FuncType::GELU};
+    const StageShape shapes[3] = {
+        StageShape::Uniform, StageShape::RowReduce, StageShape::Uniform};
     // A contiguous run of non-FullBarrier stages must not exceed
     // MAX_BARRIER_FREE_DEPTH (=2). Break the run with a FullBarrier on stage 1.
     const StageDependency deps[3] = {
@@ -240,7 +242,7 @@ bool CaseSetPipeline(int fd, HostScheduler& sched) {
     };
     for (int i = 0; i < 3; i++) {
         sp.stages[i].func = funcs[i];
-        sp.stages[i].shape = StageShape::Uniform;
+        sp.stages[i].shape = shapes[i];
         sp.stages[i].dep = deps[i];
     }
     if (!SendReq(fd, IpcRequestType::SetPipeline, &sp, sizeof(sp))) return false;
