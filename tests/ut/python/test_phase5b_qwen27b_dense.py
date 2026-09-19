@@ -12,7 +12,10 @@ from pathlib import Path
 import pytest
 import torch
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+_REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "..")
+for _p in (_REPO_ROOT, os.path.join(_REPO_ROOT, "python")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from tapid.phase5b.reference_harness import (  # noqa: E402
     DEFAULT_DENSE_TOLERANCES,
@@ -30,7 +33,7 @@ from tapid.phase5b.reference_harness import (  # noqa: E402
     save_reference_bundle,
     validate_dense_dump_schema,
 )
-from tapid.phase5b.qwen27b import (  # noqa: E402
+from models.model_assembly.qwen3_6_27b_dense.qwen27b import (  # noqa: E402
     QWEN27B_TEXT_DEFAULTS,
     QWEN27B_WEIGHT_ROLES,
     assert_text_only_supported,
@@ -119,16 +122,21 @@ def test_weight_role_contract_pins_all_model_owned_wire_values():
     }
 
     from tapid.bench import abi as bench_abi
+    from models.model_assembly.qwen3_6_27b_dense import qwen27b as model_qwen27b
 
-    assert bench_abi.QWEN27B_ROLE_MLP_GATE == QWEN27B_WEIGHT_ROLES["MlpGate"]
-    assert bench_abi.QWEN27B_ROLE_GDN_OUT == QWEN27B_WEIGHT_ROLES["GdnOut"]
+    assert model_qwen27b.QWEN27B_ROLE_MLP_GATE == QWEN27B_WEIGHT_ROLES["MlpGate"]
+    assert model_qwen27b.QWEN27B_ROLE_GDN_OUT == QWEN27B_WEIGHT_ROLES["GdnOut"]
+    # The SDK must not re-export model-owned role values (project-layout Phase
+    # 6 boundary rule: python/tapid/ may not import or name model code) — the
+    # role constants live only on the model module now.
     assert not any(name.startswith("WEIGHT_ROLE_") for name in vars(bench_abi))
+    assert not any(name.startswith("QWEN27B_ROLE_") for name in vars(bench_abi))
     assert bench_abi.SZ_DENSE_WEIGHT_SPEC_V2 == 19
     assert bench_abi.N_RECV_RING_DEPTH == 20
 
 
 def test_bench_abi_import_does_not_load_torch_or_reference_harness():
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[3]
     script = r'''
 import sys
 
@@ -136,13 +144,16 @@ class BlockHeavyImports:
     def find_spec(self, fullname, path=None, target=None):
         if fullname == "torch" or fullname.startswith("tapid.phase5b.reference_harness"):
             raise ImportError(f"blocked heavy import: {fullname}")
+        if fullname == "models" or fullname.startswith("models."):
+            raise ImportError(f"blocked heavy import: {fullname}")
         return None
 
 sys.meta_path.insert(0, BlockHeavyImports())
 from tapid.bench import abi
-assert abi.QWEN27B_ROLE_MLP_GATE == 4
+assert not hasattr(abi, "QWEN27B_ROLE_MLP_GATE")
 assert "torch" not in sys.modules
 assert "tapid.phase5b.reference_harness" not in sys.modules
+assert "models" not in sys.modules
 '''
     env = os.environ.copy()
     env["PYTHONPATH"] = str(repo / "python")
@@ -156,7 +167,7 @@ assert "tapid.phase5b.reference_harness" not in sys.modules
 
 
 def test_cpp_weight_role_vocabulary_matches_the_python_model_contract():
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     model_source = (root / "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh").read_text()
     model_roles = {
         name: int(value)

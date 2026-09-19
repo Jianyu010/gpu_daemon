@@ -1,6 +1,6 @@
-from tapid.bench import abi as A
-from tapid.bench.cases import gdn
-from tapid.bench.cases.gdn_mlp_layer import HIDDEN, ROWS, build, _dense_weights
+from models.model_assembly.qwen3_6_27b_dense import qwen27b as Q
+from pipeline_cases import gdn
+from pipeline_cases.gdn_mlp_layer import HIDDEN, ROWS, build, _dense_weights
 from tapid.bench.pipeline import Node
 from tapid.bench.session import Session
 
@@ -23,18 +23,18 @@ def test_one_layer_oracle_is_not_just_the_gdn_residual():
 
 def test_one_layer_binds_disjoint_gdn_and_mlp_roles():
     roles = (
-        A.QWEN27B_ROLE_MLP_GATE,
-        A.QWEN27B_ROLE_MLP_UP,
-        A.QWEN27B_ROLE_MLP_DOWN,
-        A.QWEN27B_ROLE_MLP_NORM_SCALE,
-        A.QWEN27B_ROLE_GDN_NORM_SCALE,
-        A.QWEN27B_ROLE_GDN_INPUT_QKVZ,
-        A.QWEN27B_ROLE_GDN_INPUT_BA,
-        A.QWEN27B_ROLE_GDN_CONV,
-        A.QWEN27B_ROLE_GDN_A_LOG,
-        A.QWEN27B_ROLE_GDN_DT_BIAS,
-        A.QWEN27B_ROLE_GDN_GATE_NORM,
-        A.QWEN27B_ROLE_GDN_OUT,
+        Q.QWEN27B_ROLE_MLP_GATE,
+        Q.QWEN27B_ROLE_MLP_UP,
+        Q.QWEN27B_ROLE_MLP_DOWN,
+        Q.QWEN27B_ROLE_MLP_NORM_SCALE,
+        Q.QWEN27B_ROLE_GDN_NORM_SCALE,
+        Q.QWEN27B_ROLE_GDN_INPUT_QKVZ,
+        Q.QWEN27B_ROLE_GDN_INPUT_BA,
+        Q.QWEN27B_ROLE_GDN_CONV,
+        Q.QWEN27B_ROLE_GDN_A_LOG,
+        Q.QWEN27B_ROLE_GDN_DT_BIAS,
+        Q.QWEN27B_ROLE_GDN_GATE_NORM,
+        Q.QWEN27B_ROLE_GDN_OUT,
     )
     weights = gdn._dense_weights({}) + _dense_weights({})
 

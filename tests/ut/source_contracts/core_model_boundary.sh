@@ -14,6 +14,16 @@
 #
 # Any hit means core still depends on model code; print the offending lines
 # and fail.
+#
+# project-layout Phase 6 additive extension: the same rule for the Python
+# side. python/tapid/ is the TAPID Python SDK -- core's host-side face -- and
+# must not import or name model code (models.*) or test-owned code
+# (pipeline_cases.*, tests.*); models/ python may import tapid.*, and tests
+# may import anything. This half is a python `ast` check
+# (cpp_boundary_parser.py's "pyboundary" mode), not a regex: a forbidden
+# import nested inside a function body, or reached only via
+# importlib.import_module("models...."), must be caught the same as a
+# top-level import.
 set -u
 
 RUN_SELF_TEST=0
@@ -79,6 +89,37 @@ if [ "$n_hits" -gt 0 ]; then
     exit 1
 fi
 
+# ---- Python SDK half (project-layout Phase 6) --------------------------
+# python/tapid/ (recursive; the phase5b subpackage and cases_dev/ live under
+# it) is the whole Python SDK scan set. It has no C++ counterpart to the
+# include/src split above -- one tree, scanned recursively.
+PY_FILES=()
+while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    PY_FILES+=("$f")
+done < <(find python/tapid -type f -name '*.py' -not -path '*/__pycache__/*' | sort)
+
+if [ "${#PY_FILES[@]}" -eq 0 ]; then
+    echo "core_model_boundary: FAIL (python scan set is empty — the python/tapid glob in tests/ut/source_contracts/core_model_boundary.sh matched nothing; fix the glob, do not treat an empty scan as a pass)" >&2
+    exit 1
+fi
+
+scan_python_files() {
+    python3 "$BOUNDARY_PARSER" pyboundary "$@"
+}
+
+py_hits=$(scan_python_files "${PY_FILES[@]}")
+n_py_hits=0
+if [ -n "$py_hits" ]; then
+    n_py_hits=$(printf '%s\n' "$py_hits" | wc -l | tr -d ' ')
+fi
+
+if [ "$n_py_hits" -gt 0 ]; then
+    printf '%s\n' "$py_hits"
+    echo "core_model_boundary: FAIL (python SDK->model/test dependency, $n_py_hits hit(s))" >&2
+    exit 1
+fi
+
 # Reproducible negative contract for the vocabulary rule. It intentionally
 # expects rejection and never modifies the repository:
 #   bash tests/ut/source_contracts/core_model_boundary.sh --self-test
@@ -106,6 +147,39 @@ if [ "$RUN_SELF_TEST" -eq 1 ]; then
         exit 1
     fi
     echo "core_model_boundary: negative self-test OK"
+
+    # Python half negatives. Each must be individually caught by the ast
+    # check -- a forbidden import buried inside a function body (the shape
+    # the pre-Phase-6 abi.py violation actually had: `from
+    # tapid.phase5b.qwen27b import QWEN27B_WEIGHT_ROLES` at module level is
+    # the easy case; a lazy import reached only when a function runs is the
+    # one a naive top-of-file grep would miss), and a dynamic
+    # importlib.import_module(...) string form.
+    printf 'def f():\n    from models.model_assembly.qwen3_6_27b_dense import qwen27b\n    return qwen27b\n' \
+        > "$_boundary_tmp/bad_nested_import.py"
+    if [ -z "$(scan_python_files "$_boundary_tmp/bad_nested_import.py")" ]; then
+        echo "core_model_boundary self-test: nested 'from models...' import was accepted" >&2
+        exit 1
+    fi
+    printf 'import importlib\n\n\ndef f():\n    return importlib.import_module("models.model_assembly.qwen3_6_27b_dense")\n' \
+        > "$_boundary_tmp/bad_import_module.py"
+    if [ -z "$(scan_python_files "$_boundary_tmp/bad_import_module.py")" ]; then
+        echo "core_model_boundary self-test: importlib.import_module(\"models...\") was accepted" >&2
+        exit 1
+    fi
+    printf 'import importlib\nimport pipeline_cases\nfrom tests import fixtures_shadow_case\n\n\ndef g():\n    return importlib.import_module("tests.ut.python.fixtures_shadow_case")\n' \
+        > "$_boundary_tmp/bad_pipeline_and_tests.py"
+    if [ "$(scan_python_files "$_boundary_tmp/bad_pipeline_and_tests.py" | wc -l | tr -d ' ')" -lt 3 ]; then
+        echo "core_model_boundary self-test: not every pipeline_cases/tests import form was caught" >&2
+        exit 1
+    fi
+    printf 'from __future__ import annotations\n\nimport ctypes\nimport os\n\nfrom tapid.bench.case import Case\n' \
+        > "$_boundary_tmp/ok.py"
+    if [ -n "$(scan_python_files "$_boundary_tmp/ok.py")" ]; then
+        echo "core_model_boundary self-test: a clean SDK file was rejected" >&2
+        exit 1
+    fi
+    echo "core_model_boundary: python negative self-test OK"
 fi
 
 echo "core_model_boundary: OK"

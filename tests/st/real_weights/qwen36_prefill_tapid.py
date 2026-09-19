@@ -79,7 +79,7 @@ def _checked(raw, name: str, shape: tuple[int, ...]):
 
 
 def _mlp_weights(raw, names, layer: int, _abi):
-    from tapid.bench.abi import (
+    from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
         QWEN27B_ROLE_MLP_DOWN,
         QWEN27B_ROLE_MLP_GATE,
         QWEN27B_ROLE_MLP_NORM_SCALE,
@@ -126,7 +126,7 @@ def _mlp_weights(raw, names, layer: int, _abi):
 
 
 def _gdn_weights(raw, names, layer: int, _abi):
-    from tapid.bench.abi import (
+    from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
         QWEN27B_ROLE_GDN_A_LOG,
         QWEN27B_ROLE_GDN_CONV,
         QWEN27B_ROLE_GDN_DT_BIAS,
@@ -182,7 +182,7 @@ def _gdn_weights(raw, names, layer: int, _abi):
 
 
 def _fa_weights(raw, names, layer: int, _abi):
-    from tapid.bench.abi import (
+    from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
         QWEN27B_ROLE_ATTN_K,
         QWEN27B_ROLE_ATTN_K_NORM,
         QWEN27B_ROLE_ATTN_O,
@@ -216,7 +216,7 @@ def _fa_weights(raw, names, layer: int, _abi):
 
 
 def build_dense_weights(raw, abi):
-    from tapid.bench.abi import QWEN27B_ROLE_GDN_NORM_SCALE
+    from models.model_assembly.qwen3_6_27b_dense.qwen27b import QWEN27B_ROLE_GDN_NORM_SCALE
     from tapid.bench.session import DenseWeight
 
     weights = []

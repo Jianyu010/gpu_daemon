@@ -196,8 +196,8 @@ def error_metrics(got, want) -> tuple[float, float, int]:
 
 def run(args) -> dict:
     import torch
-    from tapid.bench.abi import (
-        Abi,
+    from tapid.bench.abi import Abi
+    from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
         QWEN27B_ROLE_MLP_DOWN,
         QWEN27B_ROLE_MLP_GATE,
         QWEN27B_ROLE_MLP_NORM_SCALE,

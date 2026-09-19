@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tapid.phase5b.golden import read_case
 
-from ..abi import (
+from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
     QWEN27B_ROLE_ATTN_K,
     QWEN27B_ROLE_ATTN_K_NORM,
     QWEN27B_ROLE_ATTN_O,
@@ -16,8 +16,8 @@ from ..abi import (
     QWEN27B_ROLE_ATTN_V,
     QWEN27B_ROLE_NORM_SCALE,
 )
-from ..case import Case
-from ..session import DenseWeight
+from tapid.bench.case import Case
+from tapid.bench.session import DenseWeight
 
 
 ROWS = 257

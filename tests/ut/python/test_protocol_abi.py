@@ -1,14 +1,14 @@
 """ABI guard tests — run without a server. Verifies wire sizes and enum values
 match the C++ static_asserts in ipc_protocol.h / buffer_types.cuh.
 
-Run: python3 -m pytest python/tests/test_protocol_abi.py
- or: python3 python/tests/test_protocol_abi.py
+Run: python3 -m pytest tests/ut/python/test_protocol_abi.py
+ or: python3 tests/ut/python/test_protocol_abi.py
 """
 
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "python"))
 
 from tapid import protocol as P  # noqa: E402
 from tapid.types import (  # noqa: E402

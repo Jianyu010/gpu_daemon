@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from tapid.bench import abi as A
-from tapid.bench.cases import fa
+from models.model_assembly.qwen3_6_27b_dense import qwen27b as Q
+from pipeline_cases import fa
 
 
 def test_fa_runtime_goldens_are_present_in_a_fresh_checkout():
-    golden = Path(__file__).resolve().parents[2] / "tests/golden/tiny"
+    golden = Path(__file__).resolve().parents[3] / "tests/golden/tiny"
     for name in (
         "fa_prefill_e2e",
         "fa_qkv_proj",
@@ -25,13 +25,13 @@ def test_fa_fixture_splits_into_seven_layer_scoped_dense_weights(monkeypatch):
         lambda: {"packed_weights": np.zeros(fa.PACKED_ELEMENTS, dtype=np.float32)},
     )
     roles = (
-        A.QWEN27B_ROLE_NORM_SCALE,
-        A.QWEN27B_ROLE_ATTN_Q,
-        A.QWEN27B_ROLE_ATTN_K,
-        A.QWEN27B_ROLE_ATTN_V,
-        A.QWEN27B_ROLE_ATTN_Q_NORM,
-        A.QWEN27B_ROLE_ATTN_K_NORM,
-        A.QWEN27B_ROLE_ATTN_O,
+        Q.QWEN27B_ROLE_NORM_SCALE,
+        Q.QWEN27B_ROLE_ATTN_Q,
+        Q.QWEN27B_ROLE_ATTN_K,
+        Q.QWEN27B_ROLE_ATTN_V,
+        Q.QWEN27B_ROLE_ATTN_Q_NORM,
+        Q.QWEN27B_ROLE_ATTN_K_NORM,
+        Q.QWEN27B_ROLE_ATTN_O,
     )
     weights = fa._dense_weights({}, layer_idx=3)
 
@@ -61,7 +61,7 @@ def test_fa_golden_loader_accepts_numpy_without_torch(monkeypatch):
 
 
 def test_fa_sop_uses_denseweight_roles_and_separate_metadata_word():
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     source = (root / "models/sop/qwen3_6_27b_dense/fa_sop.cu").read_text(
         encoding="utf-8"
     )
@@ -74,7 +74,7 @@ def test_fa_sop_uses_denseweight_roles_and_separate_metadata_word():
 
 
 def test_fa_fixture_registry_ids_do_not_collide_with_gdn_or_mlp():
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     contract = (root / "models/workerop/qwen3_6_27b_dense/fa_prefill_e2e.cuh").read_text(
         encoding="utf-8"
     )
@@ -87,7 +87,7 @@ def test_fa_fixture_registry_ids_do_not_collide_with_gdn_or_mlp():
 
 
 def test_fa_workerops_no_longer_slice_one_packed_expert_weight():
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     qkv = (root / "models/workerop/qwen3_6_27b_dense/qkv_proj.cu").read_text(encoding="utf-8")
     qk = (root / "models/workerop/qwen3_6_27b_dense/qk_norm_rope.cu").read_text(encoding="utf-8")
     out = (root / "models/workerop/qwen3_6_27b_dense/fa_out_proj_accum.cu").read_text(

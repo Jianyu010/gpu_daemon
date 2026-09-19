@@ -12,8 +12,8 @@ stride 4 (layers 0..59), with the final group (layers 60..63) written explicitly
 as a flat tail so the terminal flag lands on a single step.
 """
 
-from ..case import Case
-from ..pipeline import Node, Repeat
+from tapid.bench.case import Case
+from tapid.bench.pipeline import Node, Repeat
 from . import fa, gdn
 from ._qwen27b_reference import ref_fa_prefill, ref_gdn_prefill
 from .gdn_mlp_layer import _apply_mlp, _dense_weights as _mlp_dense_weights

@@ -4,7 +4,7 @@ Start the service first:
     ./build/tapid start <gpu0> <gpu1> <gpu2> --socket /tmp/tapid.sock
 
 Then:
-    TAPID_SOCKET=/tmp/tapid.sock python3 python/tests/test_daemon_client.py
+    TAPID_SOCKET=/tmp/tapid.sock python3 tests/ut/python/test_daemon_client.py
 
 Exits 0 on success, 1 on failure. Skips (exit 0) if no service is reachable.
 """
@@ -12,7 +12,7 @@ Exits 0 on success, 1 on failure. Skips (exit 0) if no service is reachable.
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "python"))
 
 from tapid import ConfigField, DaemonClient, FuncType, StageDirective  # noqa: E402
 

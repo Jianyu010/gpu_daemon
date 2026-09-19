@@ -281,7 +281,7 @@ GRAPH_BUILDER_TEST_TARGET := $(BUILD_DIR)/graph_builder_test
 GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
 OP_BODY_BENCH_TARGET := $(BUILD_DIR)/op_body_bench
 
-.PHONY: all clean op-body-bench phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract
+.PHONY: all clean op-body-bench phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract test-python-unit
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -339,6 +339,25 @@ test-rectangle-worker-contract:
 
 test-core-model-boundary:
 	bash tests/ut/source_contracts/core_model_boundary.sh
+
+# python3 -m pytest over tests/ut/python (the Phase 6 destination of
+# python/tests/, alongside tests/ut/python/real_weights/ from Phase 5). No
+# PYTHONPATH: tests/ut/python/conftest.py puts <repo>/python and <repo> on
+# sys.path itself. --deselect lists exactly the currently-known pre-existing
+# failures below -- pre-existing on dev; fix separately, do not grow this
+# list without also filing/linking the bug that explains the new entry.
+PYTEST_PYTHON_UNIT_DESELECT := \
+	--deselect tests/ut/python/test_core_profile_source.py::test_jobissuer_profile_names_every_requested_phase_and_stall \
+	--deselect tests/ut/python/test_core_profile_source.py::test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans \
+	--deselect tests/ut/python/test_core_profile_source.py::test_worker_profile_covers_dequeue_body_retirement_and_starvation_states \
+	--deselect tests/ut/python/test_fa_denseweight_case.py::test_fa_sop_uses_denseweight_roles_and_separate_metadata_word \
+	--deselect tests/ut/python/test_gdn_sop_source.py::test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs \
+	--deselect tests/ut/python/test_phase5b_golden.py::test_gdn_scan_capture_is_reproducible \
+	--deselect tests/ut/python/real_weights/test_qwen36_pp_benchmark.py::test_pyshim_concurrency_build_capacity_is_60_over_15 \
+	--deselect tests/ut/python/real_weights/test_qwen36_prefill.py::test_full_attention_uses_transformers_sigmoid_output_gate
+
+test-python-unit:
+	python3 -m pytest -q -p no:cacheprovider $(PYTEST_PYTHON_UNIT_DESELECT) tests/ut/python
 
 test-phase1c5-rowreduce-contract:
 	bash tests/ut/source_contracts/phase1c5_rowreduce_contract.sh

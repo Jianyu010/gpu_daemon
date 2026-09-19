@@ -13,8 +13,8 @@ Run: ./scripts/pdev.sh --gpus 0,1 route_2card   (or python -m tapid.bench --gpus
 
 from __future__ import annotations
 
-from ..abi import EXPERT_DIM_0, N_TOKEN_BUFFER
-from ..case import Case
+from tapid.bench.abi import EXPERT_DIM_0, N_TOKEN_BUFFER
+from tapid.bench.case import Case
 from .example import elementwise_oracle, uniform_input
 
 

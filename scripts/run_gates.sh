@@ -111,6 +111,7 @@ CONTRACTS=(
   "test-core-model-boundary"
   "test-phase1c5-rowreduce-contract"
   "test-phase1c6-node-ids-contract"
+  "test-python-unit"
 )
 
 selected() {   # key -> 0 if it should run

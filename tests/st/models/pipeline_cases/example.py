@@ -10,8 +10,8 @@ A real new SOP gets its own file next to this one; see `example` for the shape.
 
 from __future__ import annotations
 
-from ..abi import EXPERT_DIM_0, N_TOKEN_BUFFER
-from ..case import Case
+from tapid.bench.abi import EXPERT_DIM_0, N_TOKEN_BUFFER
+from tapid.bench.case import Case
 
 # config.cuh: fill value for input buffers.
 TEST_INPUT_VALUE = 1.0

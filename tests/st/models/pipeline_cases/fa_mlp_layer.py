@@ -1,7 +1,7 @@
 """One reduced-width Qwen full-attention layer followed by its dense MLP."""
 
-from ..case import Case
-from ..pipeline import Node
+from tapid.bench.case import Case
+from tapid.bench.pipeline import Node
 from . import fa
 from .gdn_mlp_layer import _apply_mlp, _dense_weights as _mlp_dense_weights
 

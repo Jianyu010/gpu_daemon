@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Dict, Mapping, Optional, Sequence
 if TYPE_CHECKING:
     import torch
 
-    from .reference_harness import HookSpec
+    from tapid.phase5b.reference_harness import HookSpec
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +83,33 @@ QWEN27B_WEIGHT_ROLES = {
     "AttnKNorm": 21,
 }
 
+# Individual role-id constants, for callers that want a name instead of a dict
+# lookup (pipeline cases, real-weights scripts, tests). The QWEN27B_ROLE_
+# prefix makes the semantics distinct from tapid.bench.abi's tapid_abi_sizes
+# indexes and lets lint/grep catch accidental index use. These used to be
+# re-exported from tapid.bench.abi; that made the SDK depend on model code, so
+# they live only here now — import them from
+# models.model_assembly.qwen3_6_27b_dense.qwen27b.
+QWEN27B_ROLE_ATTN_Q = QWEN27B_WEIGHT_ROLES["AttnQ"]
+QWEN27B_ROLE_ATTN_K = QWEN27B_WEIGHT_ROLES["AttnK"]
+QWEN27B_ROLE_ATTN_V = QWEN27B_WEIGHT_ROLES["AttnV"]
+QWEN27B_ROLE_ATTN_O = QWEN27B_WEIGHT_ROLES["AttnO"]
+QWEN27B_ROLE_MLP_GATE = QWEN27B_WEIGHT_ROLES["MlpGate"]
+QWEN27B_ROLE_MLP_UP = QWEN27B_WEIGHT_ROLES["MlpUp"]
+QWEN27B_ROLE_MLP_DOWN = QWEN27B_WEIGHT_ROLES["MlpDown"]
+QWEN27B_ROLE_NORM_SCALE = QWEN27B_WEIGHT_ROLES["NormScale"]
+QWEN27B_ROLE_MLP_NORM_SCALE = QWEN27B_WEIGHT_ROLES["MlpNormScale"]
+QWEN27B_ROLE_GDN_NORM_SCALE = QWEN27B_WEIGHT_ROLES["GdnNormScale"]
+QWEN27B_ROLE_GDN_INPUT_QKVZ = QWEN27B_WEIGHT_ROLES["GdnInputQkvz"]
+QWEN27B_ROLE_GDN_INPUT_BA = QWEN27B_WEIGHT_ROLES["GdnInputBa"]
+QWEN27B_ROLE_GDN_CONV = QWEN27B_WEIGHT_ROLES["GdnConv"]
+QWEN27B_ROLE_GDN_A_LOG = QWEN27B_WEIGHT_ROLES["GdnALog"]
+QWEN27B_ROLE_GDN_DT_BIAS = QWEN27B_WEIGHT_ROLES["GdnDtBias"]
+QWEN27B_ROLE_GDN_GATE_NORM = QWEN27B_WEIGHT_ROLES["GdnGateNorm"]
+QWEN27B_ROLE_GDN_OUT = QWEN27B_WEIGHT_ROLES["GdnOut"]
+QWEN27B_ROLE_ATTN_Q_NORM = QWEN27B_WEIGHT_ROLES["AttnQNorm"]
+QWEN27B_ROLE_ATTN_K_NORM = QWEN27B_WEIGHT_ROLES["AttnKNorm"]
+
 
 def text_config_of(config: Mapping) -> Mapping:
     """Return the text sub-config. Qwen3.6-27B nests it under `text_config`
@@ -100,7 +127,7 @@ def layer_types_from_config(config: Mapping) -> Sequence[str]:
     `full_attention_interval`, so the schema cannot drift from the weights.
     """
 
-    from .reference_harness import LAYER_TYPE_FULL, LAYER_TYPE_LINEAR
+    from tapid.phase5b.reference_harness import LAYER_TYPE_FULL, LAYER_TYPE_LINEAR
 
     text = text_config_of(config)
 
@@ -227,7 +254,7 @@ def build_hook_map(
     unresolved one raises.
     """
 
-    from .reference_harness import (
+    from tapid.phase5b.reference_harness import (
         DENSE_GLOBAL_PREFIX,
         DENSE_GLOBAL_SUFFIX,
         LAYER_TYPE_FULL,
@@ -302,7 +329,7 @@ def missing_internal_dumps(
     inside the layer forward, not a module output (see build_hook_map).
     """
 
-    from .reference_harness import dense_dump_names_for_layer
+    from tapid.phase5b.reference_harness import dense_dump_names_for_layer
 
     wanted = []
     for idx, layer_type in enumerate(layer_types):
@@ -330,7 +357,7 @@ def truncated_fixture_config(n_periods: int = 1, **overrides) -> Dict:
     if n_periods < 1:
         raise ValueError("n_periods must be >= 1")
 
-    from .reference_harness import LAYER_TYPE_FULL, LAYER_TYPE_LINEAR
+    from tapid.phase5b.reference_harness import LAYER_TYPE_FULL, LAYER_TYPE_LINEAR
 
     interval = overrides.get("full_attention_interval", 4)
     n_layers = interval * n_periods

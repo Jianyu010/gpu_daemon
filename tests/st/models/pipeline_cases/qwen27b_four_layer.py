@@ -1,7 +1,7 @@
 """Reduced Qwen cadence: three GDN layers followed by one FullAttention layer."""
 
-from ..case import Case
-from ..pipeline import Node
+from tapid.bench.case import Case
+from tapid.bench.pipeline import Node
 from . import fa, gdn
 from ._qwen27b_reference import ref_fa_prefill, ref_gdn_prefill
 from .gdn_mlp_layer import _apply_mlp, _dense_weights as _mlp_dense_weights

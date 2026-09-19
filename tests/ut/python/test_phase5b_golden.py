@@ -8,7 +8,7 @@ import sys
 import pytest
 import torch
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "python"))
 
 from tapid.phase5b.golden import randn, read_case, write_case  # noqa: E402
 from tapid.phase5b.golden_cases import (  # noqa: E402
@@ -128,8 +128,14 @@ def test_dev_dropin_case_is_discovered():
 
 
 def test_dev_case_may_not_shadow_a_shipped_case():
+    # fixtures_shadow_case.py lives beside this test at tests/ut/python/ (moved
+    # there from python/tests/ in project-layout Phase 6, which also dropped
+    # python/tests/__init__.py). Nothing under tests/ carries an __init__.py,
+    # so "tests.ut.python.fixtures_shadow_case" resolves as an implicit
+    # namespace-package chain, provided the repo root is on sys.path — which
+    # conftest.py guarantees for every test under tests/ut/python/.
     with pytest.raises(ValueError, match="collide with shipped cases"):
-        resolve_cases(["tests.fixtures_shadow_case"])
+        resolve_cases(["tests.ut.python.fixtures_shadow_case"])
 
 
 def test_tier_dims_rejects_redefining_a_shipped_dim():

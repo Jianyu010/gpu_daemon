@@ -1,4 +1,4 @@
-from tapid.bench.cases.gdn import build
+from pipeline_cases.gdn import build
 
 
 def test_gdn_pipeline_case_is_discovered_shape():

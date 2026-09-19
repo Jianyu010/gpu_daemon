@@ -1,11 +1,12 @@
 """One reduced-width Qwen layer: GDN mixer followed by dense MLP."""
 
 from functools import lru_cache
-from ..abi import (QWEN27B_ROLE_MLP_DOWN, QWEN27B_ROLE_MLP_GATE,
-                   QWEN27B_ROLE_MLP_NORM_SCALE, QWEN27B_ROLE_MLP_UP)
-from ..case import Case
-from ..pipeline import Node
-from ..session import DenseWeight
+from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
+    QWEN27B_ROLE_MLP_DOWN, QWEN27B_ROLE_MLP_GATE,
+    QWEN27B_ROLE_MLP_NORM_SCALE, QWEN27B_ROLE_MLP_UP)
+from tapid.bench.case import Case
+from tapid.bench.pipeline import Node
+from tapid.bench.session import DenseWeight
 from . import gdn
 
 ROWS, HIDDEN, D_FFN, LAYER = gdn.ROWS, gdn.HIDDEN, 256, 0

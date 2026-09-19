@@ -18,14 +18,14 @@ from __future__ import annotations
 
 import math
 
-from ..abi import (
+from tapid.bench.abi import (
     DTYPE_F32,
     EXPERT_DIM_0,
     EXPERT_DIM_1,
     N_LOCAL_EXPERT_PER_DEVICE,
     TapidError,
 )
-from ..case import Case
+from tapid.bench.case import Case
 
 # tests/st/models/sop_gate_test.cu, kFfn* — keep these in step with that file.
 M = 130

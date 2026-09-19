@@ -1,7 +1,7 @@
-from tapid.bench import abi as A
-from tapid.bench.cases import fa
-from tapid.bench.cases.fa_mlp_layer import HIDDEN, LAYER, ROWS, build
-from tapid.bench.cases.gdn_mlp_layer import _dense_weights as _mlp_dense_weights
+from models.model_assembly.qwen3_6_27b_dense import qwen27b as Q
+from pipeline_cases import fa
+from pipeline_cases.fa_mlp_layer import HIDDEN, LAYER, ROWS, build
+from pipeline_cases.gdn_mlp_layer import _dense_weights as _mlp_dense_weights
 from tapid.bench.pipeline import Node
 
 
@@ -23,17 +23,17 @@ def test_full_attention_layer_oracle_includes_the_mlp_residual_branch():
 
 def test_full_attention_layer_binds_eleven_disjoint_roles_at_one_layer():
     roles = (
-        A.QWEN27B_ROLE_NORM_SCALE,
-        A.QWEN27B_ROLE_ATTN_Q,
-        A.QWEN27B_ROLE_ATTN_K,
-        A.QWEN27B_ROLE_ATTN_V,
-        A.QWEN27B_ROLE_ATTN_Q_NORM,
-        A.QWEN27B_ROLE_ATTN_K_NORM,
-        A.QWEN27B_ROLE_ATTN_O,
-        A.QWEN27B_ROLE_MLP_NORM_SCALE,
-        A.QWEN27B_ROLE_MLP_GATE,
-        A.QWEN27B_ROLE_MLP_UP,
-        A.QWEN27B_ROLE_MLP_DOWN,
+        Q.QWEN27B_ROLE_NORM_SCALE,
+        Q.QWEN27B_ROLE_ATTN_Q,
+        Q.QWEN27B_ROLE_ATTN_K,
+        Q.QWEN27B_ROLE_ATTN_V,
+        Q.QWEN27B_ROLE_ATTN_Q_NORM,
+        Q.QWEN27B_ROLE_ATTN_K_NORM,
+        Q.QWEN27B_ROLE_ATTN_O,
+        Q.QWEN27B_ROLE_MLP_NORM_SCALE,
+        Q.QWEN27B_ROLE_MLP_GATE,
+        Q.QWEN27B_ROLE_MLP_UP,
+        Q.QWEN27B_ROLE_MLP_DOWN,
     )
     weights = fa._dense_weights({}, LAYER) + _mlp_dense_weights({}, LAYER)
 

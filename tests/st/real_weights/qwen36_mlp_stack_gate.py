@@ -107,7 +107,7 @@ def _checked(raw, name: str, shape: tuple[int, ...]):
 
 def layer_weights(raw, layer: int, _abi):
     """One layer's four DenseWeight bindings in TAPID layout."""
-    from tapid.bench.abi import (
+    from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
         QWEN27B_ROLE_MLP_DOWN,
         QWEN27B_ROLE_MLP_GATE,
         QWEN27B_ROLE_MLP_NORM_SCALE,

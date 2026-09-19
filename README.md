@@ -409,7 +409,7 @@ include/
 tests/st/core/tapid_test_main.cu       self-test app entry point (build/tapid_test)
 src/core/apps/tapid_main.cu              tapid service CLI: start | ping | status | stop (build/tapid)
 python/tapid/                  Python client library (DaemonClient, types, protocol) — pure stdlib
-python/tests/                  ABI guard + live client tests
+tests/ut/python/                  ABI guard + live client tests
 ```
 
 ---
@@ -596,6 +596,6 @@ indices. Run `make clean && make` when switching build environments (e.g., macOS
 
 ```bash
 ./build/ipc_e2e_runner 0 1 2 --all          # full IPC coverage (10 cases)
-python3 python/tests/test_protocol_abi.py   # wire-ABI guard (no GPU needed)
-TAPID_SOCKET=/tmp/tapid.sock python3 python/tests/test_daemon_client.py   # live client (daemon must be running)
+python3 tests/ut/python/test_protocol_abi.py   # wire-ABI guard (no GPU needed)
+TAPID_SOCKET=/tmp/tapid.sock python3 tests/ut/python/test_daemon_client.py   # live client (daemon must be running)
 ```

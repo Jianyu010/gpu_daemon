@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import math
 
-from ..abi import DTYPE_F32
-from ..case import Case
-from ..session import DenseWeight
+from tapid.bench.abi import DTYPE_F32
+from tapid.bench.case import Case
+from tapid.bench.session import DenseWeight
 
 
 M = 8
@@ -29,7 +29,7 @@ TEST_INPUT_VALUE = 1.0
 
 
 def _dense_weights(session):
-    from ..abi import (
+    from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
         QWEN27B_ROLE_MLP_GATE, QWEN27B_ROLE_MLP_DOWN,
         QWEN27B_ROLE_MLP_NORM_SCALE, QWEN27B_ROLE_MLP_UP,
     )

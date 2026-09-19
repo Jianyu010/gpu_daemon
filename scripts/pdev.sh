@@ -11,15 +11,15 @@
 # kdev.sh benches ONE WorkerOP body with a hand-built TileCtx and no scheduler.
 # sdev.sh runs ONE SOP through the real daemons, but a case costs a C++ row and a
 # C++ oracle. pdev.sh runs the same real daemons from python: a case is one file
-# under python/tapid/bench/cases/ holding input, weights and oracle together, and
-# the oracle can call torch or read a golden.
+# under tests/st/models/pipeline_cases/ holding input, weights and oracle together,
+# and the oracle can call torch or read a golden.
 #
 # It does NOT replace sdev.sh. The ported cases (example, chain, residual) exist
 # to prove the two agree; if pdev.sh and sdev.sh disagree on those, the scaffold
 # is wrong, not the SOP.
 #
 # TO ADD YOUR CASE:
-#   1. python/tapid/bench/cases/<your>.py with build(abi) -> [Case(...)]
+#   1. tests/st/models/pipeline_cases/<your>.py with build(abi) -> [Case(...)]
 #   2. ./scripts/pdev.sh <your case name>
 # No Makefile edit, no recompile -- as long as your SOP TU is already in
 # models/sop/$MODEL/ (and its bodies in models/workerop/$MODEL/), both of
@@ -102,9 +102,11 @@ fi
 GPU_CSV="$(echo "$GPUS" | tr ' ' ',' | sed 's/,,*/,/g; s/^,//; s/,$//')"
 
 say "running (GPUS=$GPU_CSV, timeout=${TIMEOUT}s)"
+CASES_DIR="$REPO/tests/st/models/pipeline_cases"
 cd python
 PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" \
-  timeout "$TIMEOUT" python3 -u -m tapid.bench --gpus "$GPU_CSV" "${PASSTHRU[@]+"${PASSTHRU[@]}"}"
+  timeout "$TIMEOUT" python3 -u -m tapid.bench --gpus "$GPU_CSV" --cases-dir "$CASES_DIR" \
+    "${PASSTHRU[@]+"${PASSTHRU[@]}"}"
 rc=$?
 
 if [[ $rc -eq 124 ]]; then

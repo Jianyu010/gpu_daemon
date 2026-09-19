@@ -4,10 +4,16 @@
 This is intentionally not a C++ parser. It implements only the translation
 steps the gates need: backslash-newline splicing, comment removal, include
 directive extraction, and token-spacing-tolerant vocabulary checks.
+
+It also holds a small Python `ast`-based checker (mode "pyboundary") for the
+project-layout Phase 6 SDK boundary: python/tapid/ (the TAPID Python SDK) must
+not import or name model code (models.*) or test-owned code (pipeline_cases.*,
+tests.*), the same way core C++ must not name model code.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 from pathlib import Path
@@ -136,13 +142,74 @@ def emit_core_violations(path: Path, source: str) -> None:
         print(f"{path}:{line_number(tokens, offset)}: forbidden vocabulary {token}")
 
 
+PY_FORBIDDEN_ROOTS = ("models", "pipeline_cases", "tests")
+
+
+def _module_root(dotted: str) -> str:
+    return dotted.split(".", 1)[0]
+
+
+def _is_import_module_call(node: ast.Call) -> bool:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id == "import_module"
+    if isinstance(func, ast.Attribute):
+        return (
+            func.attr == "import_module"
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "importlib"
+        )
+    return False
+
+
+def emit_python_sdk_violations(path: Path, source: str) -> None:
+    """Flag `import`/`from import`/`importlib.import_module(...)` of a
+    forbidden root package (models, pipeline_cases, tests), anywhere in the
+    file -- including nested inside a function, which a grep-based check
+    would have to special-case indentation to find.
+    """
+    try:
+        tree = ast.parse(source, filename=str(path))
+    except SyntaxError as exc:
+        print(f"{path}: syntax error while checking python SDK boundary: {exc}")
+        return
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = _module_root(alias.name)
+                if root in PY_FORBIDDEN_ROOTS:
+                    print(f"{path}:{node.lineno}: forbidden import {alias.name!r}")
+        elif isinstance(node, ast.ImportFrom):
+            # node.level > 0 is a relative import (`from . import x`); those
+            # cannot name models/pipeline_cases/tests from python/tapid/ at
+            # all, so only absolute (level == 0) imports are in scope.
+            if node.level == 0 and node.module is not None:
+                root = _module_root(node.module)
+                if root in PY_FORBIDDEN_ROOTS:
+                    print(f"{path}:{node.lineno}: forbidden import from {node.module!r}")
+        elif isinstance(node, ast.Call) and _is_import_module_call(node):
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(
+                node.args[0].value, str
+            ):
+                root = _module_root(node.args[0].value)
+                if root in PY_FORBIDDEN_ROOTS:
+                    print(
+                        f"{path}:{node.lineno}: forbidden "
+                        f"importlib.import_module({node.args[0].value!r})"
+                    )
+
+
 def main() -> int:
-    if len(sys.argv) < 3 or sys.argv[1] not in ("includes", "core"):
-        print(f"usage: {sys.argv[0]} includes|core FILE...", file=sys.stderr)
+    if len(sys.argv) < 3 or sys.argv[1] not in ("includes", "core", "pyboundary"):
+        print(f"usage: {sys.argv[0]} includes|core|pyboundary FILE...", file=sys.stderr)
         return 2
     mode = sys.argv[1]
     for name in sys.argv[2:]:
         path = Path(name)
+        if mode == "pyboundary":
+            emit_python_sdk_violations(path, path.read_text(encoding="utf-8"))
+            continue
         source = normalize_source(path.read_text(encoding="utf-8"))
         if mode == "includes":
             emit_includes(path, source)

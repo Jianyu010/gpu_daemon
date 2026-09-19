@@ -20,7 +20,8 @@ Usage (run from the repo root on gpu_node, after `make tapid-profile-pyshim`):
 
 Each case is run in its own Session (one open/launch/close cycle), to match
 the python pipeline scaffold's per-case weight-staging window.  The script
-reuses tapid.bench.cases.* (the same case set pdev.sh exercises).
+reuses tests/st/models/pipeline_cases/* (the same case set pdev.sh exercises),
+loaded the same way pdev.sh's runner loads it -- see --cases-dir below.
 """
 
 from __future__ import annotations
@@ -189,6 +190,10 @@ def main(argv=None) -> int:
                    default=["mlp", "gdn", "fa", "final_norm"],
                    help="case names from `python -m tapid.bench --list`")
     p.add_argument("--out-dir", type=Path, default=Path("/tmp/per_sop_profile"))
+    p.add_argument("--cases-dir", type=Path,
+                   default=REPO_ROOT / "tests" / "st" / "models" / "pipeline_cases",
+                   help="directory of pipeline-case modules (default: "
+                        "tests/st/models/pipeline_cases)")
     args = p.parse_args(argv)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -204,7 +209,7 @@ def main(argv=None) -> int:
             f"library schema v{layout.schema_version} != runner schema "
             f"v{CORE_PROFILE_SCHEMA_VERSION}"
         )
-    all_cases = discover(abi)
+    all_cases = discover(abi, args.cases_dir)
     by_name = {c.name: c for c in all_cases}
     missing = [s for s in args.sops if s not in by_name]
     if missing:

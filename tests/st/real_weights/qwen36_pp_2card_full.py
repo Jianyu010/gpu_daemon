@@ -37,7 +37,7 @@ def _layer_names(layers, *, include_final_norm=False):
 
 
 def _build_layer_weights(raw, _abi, layers, *, include_final_norm=False):
-    from tapid.bench.abi import QWEN27B_ROLE_GDN_NORM_SCALE
+    from models.model_assembly.qwen3_6_27b_dense.qwen27b import QWEN27B_ROLE_GDN_NORM_SCALE
     from tapid.bench.session import DenseWeight
 
     weights = []

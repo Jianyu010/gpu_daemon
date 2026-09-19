@@ -1,9 +1,9 @@
 import numpy as np
 
-from tapid.bench import abi as A
-from tapid.bench.cases import fa, gdn
-from tapid.bench.cases._qwen27b_reference import ref_fa_prefill, ref_gdn_prefill
-from tapid.bench.cases.qwen27b_four_layer import (
+from models.model_assembly.qwen3_6_27b_dense import qwen27b as Q
+from pipeline_cases import fa, gdn
+from pipeline_cases._qwen27b_reference import ref_fa_prefill, ref_gdn_prefill
+from pipeline_cases.qwen27b_four_layer import (
     FA_LAYER, GDN_LAYERS, HIDDEN, ROWS, _all_weights, build,
 )
 from tapid.bench.pipeline import Node
@@ -44,16 +44,16 @@ def test_four_layer_case_has_eight_steps_with_shared_per_layer_indices():
 
 def test_four_layer_bundle_has_unique_layer_role_pairs():
     roles = (
-        A.QWEN27B_ROLE_NORM_SCALE, A.QWEN27B_ROLE_ATTN_Q,
-        A.QWEN27B_ROLE_ATTN_K, A.QWEN27B_ROLE_ATTN_V,
-        A.QWEN27B_ROLE_ATTN_Q_NORM, A.QWEN27B_ROLE_ATTN_K_NORM,
-        A.QWEN27B_ROLE_ATTN_O, A.QWEN27B_ROLE_MLP_NORM_SCALE,
-        A.QWEN27B_ROLE_MLP_GATE, A.QWEN27B_ROLE_MLP_UP,
-        A.QWEN27B_ROLE_MLP_DOWN, A.QWEN27B_ROLE_GDN_NORM_SCALE,
-        A.QWEN27B_ROLE_GDN_INPUT_QKVZ, A.QWEN27B_ROLE_GDN_INPUT_BA,
-        A.QWEN27B_ROLE_GDN_CONV, A.QWEN27B_ROLE_GDN_A_LOG,
-        A.QWEN27B_ROLE_GDN_DT_BIAS, A.QWEN27B_ROLE_GDN_GATE_NORM,
-        A.QWEN27B_ROLE_GDN_OUT,
+        Q.QWEN27B_ROLE_NORM_SCALE, Q.QWEN27B_ROLE_ATTN_Q,
+        Q.QWEN27B_ROLE_ATTN_K, Q.QWEN27B_ROLE_ATTN_V,
+        Q.QWEN27B_ROLE_ATTN_Q_NORM, Q.QWEN27B_ROLE_ATTN_K_NORM,
+        Q.QWEN27B_ROLE_ATTN_O, Q.QWEN27B_ROLE_MLP_NORM_SCALE,
+        Q.QWEN27B_ROLE_MLP_GATE, Q.QWEN27B_ROLE_MLP_UP,
+        Q.QWEN27B_ROLE_MLP_DOWN, Q.QWEN27B_ROLE_GDN_NORM_SCALE,
+        Q.QWEN27B_ROLE_GDN_INPUT_QKVZ, Q.QWEN27B_ROLE_GDN_INPUT_BA,
+        Q.QWEN27B_ROLE_GDN_CONV, Q.QWEN27B_ROLE_GDN_A_LOG,
+        Q.QWEN27B_ROLE_GDN_DT_BIAS, Q.QWEN27B_ROLE_GDN_GATE_NORM,
+        Q.QWEN27B_ROLE_GDN_OUT,
     )
     weights = _all_weights({})
     keys = {(weight.layer_idx, weight.role, weight.shard_id) for weight in weights}

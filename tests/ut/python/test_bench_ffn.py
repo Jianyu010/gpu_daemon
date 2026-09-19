@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from tapid.bench import abi as A
-from tapid.bench.cases import ffn
+from pipeline_cases import ffn
 
 
 class _FakePool:
