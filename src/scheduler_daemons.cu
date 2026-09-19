@@ -214,13 +214,10 @@ __device__ ScoreBoard* FetchScoreBoardForPipeline(uint32_t n_stages)
 
 
 
-// Token metadata compatibility policy (Task 14):
-// func_type and directive_type on the DataBlock (BlockClass::Legacy) are debug/compatibility
-// fallback fields. Priority rule: pipeline descriptor wins when pipeline != nullptr
-// && n_stages > 0; these token fields are used only when the pipeline pointer is null
-// (startup before any set_pipeline call). InitOutBuffer propagates them so the output
-// buffer reflects the token's original intent; JobIssuer overwrites with the descriptor
-// snapshot when one is available, and reads them back as fallback otherwise.
+// Copy the metadata that travels with a batch from its source to its sink. A block
+// carries no op of its own: the stage list comes from the program step's SOP or, on
+// the non-program path, from the installed PipelineDescriptor (JobIssuer never
+// fabricates one from block fields).
 __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
 {
     int32_t epoch_id = ti->epoch_id;
@@ -229,8 +226,6 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     to->token_col_n    = ti->token_col_n;
     to->token_row_n    = ti->token_row_n;
     to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
-    to->func_type      = ti->func_type;
-    to->directive_type = ti->directive_type;
     to->request_id     = ti->request_id;
     to->count.store(0u, cuda::memory_order_release);
     if (to->valid != nullptr) {
@@ -531,8 +526,6 @@ __device__ void InitRemoteOutBuffer(DataBlock* ti, DataBlock* to, uint32_t pc_ou
     to->token_col_n    = ti->token_col_n;
     to->token_row_n    = ti->token_row_n;
     to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
-    to->func_type      = ti->func_type;
-    to->directive_type = ti->directive_type;
     to->request_id     = ti->request_id;
     to->bound_sb       = nullptr;             // receiver owns it via land-!=-run admission
     to->pc             = pc_out;
@@ -1235,8 +1228,10 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
         // Single-pass, NON-blocking claim (round-robin cursor preserved). ClaimPipelineSource
         // must re-check ProgramLoaded() every JobIssuer iteration: a blocking FetchBuffer here
         // outlives a live SetProgram install, and the first post-install batch would then be
-        // claimed by the stale Legacy fetch and run single-op (Gate B1 catches exactly this).
+        // claimed by the stale non-program fetch and run the pipeline recipe (Gate B1 catches
+        // exactly this).
         DataBlock* src = nullptr;
+        bool pipeline_checked = false;
         for (size_t i = 0; i < d_config.term_in_size && src == nullptr; i++) {
             uint32_t idx = (uint32_t)((*legacy_cursor + i) % d_config.term_in_size);
             DataBlock* blk = d_config.term_in[idx];
@@ -1247,6 +1242,20 @@ __device__ bool ClaimPipelineSource(PipelineFrontier& frontier, uint32_t* legacy
             if (d_config.term_in_hint != nullptr &&
                 (BufferStatus)d_config.term_in_hint[idx].load(cuda::memory_order_acquire) != B_READY) {
                 continue;
+            }
+            // Without a program the ONLY recipe is the installed PipelineDescriptor.
+            // Leave the batch B_READY (never claimed, never lost) until one exists;
+            // JobIssuer's seqlocked snapshot re-checks after the claim. Read lazily,
+            // once per call and only with a candidate in hand, so an idle scan
+            // never touches the host-mapped descriptor. n_stages only goes
+            // 0 -> >= 1 (ApplySetPipeline rejects 0; ApplyUpdateDirective keeps it),
+            // so a plain volatile read is a sound gate.
+            if (!pipeline_checked) {
+                const PipelineDescriptor* pipeline = d_config.pipeline;
+                if (pipeline == nullptr) return false;
+                const volatile uint32_t* n_stages = &pipeline->n_stages;
+                if (*n_stages == 0u) return false;
+                pipeline_checked = true;
             }
             if (SubstrateTryClaimStatus(blk, B_READY, B_INUSE)) {
                 *legacy_cursor = (idx + 1u) % (uint32_t)d_config.term_in_size;
@@ -1984,7 +1993,6 @@ __device__ void JobIssuer()
     __shared__ tapid::RuntimeStageShape stage_runtime_shape[MAX_PIPELINE_STAGES];
     __shared__ uint32_t input_buf_cursor;
     __shared__ PipelineSnapshot pipeline_snapshot;
-    __shared__ bool has_pipeline_snapshot;
     __shared__ PipelineFrontier frontier;
     __shared__ uint32_t pc_out;
     // Step 3: SOP-selected issue state for the parallel stamp loop.
@@ -2206,8 +2214,9 @@ __device__ void JobIssuer()
             } else {
                 // ---- Step 3: resolve the issuing recipe BEFORE any budget/sink claim.
                 // A program node_kind with no registered SOP is an implementation error,
-                // never a Legacy fallback (DESIGN_step3 failure boundary): report, mark
-                // the source B_ERROR (not retryable — registry/program mismatch), stop.
+                // never a fallback to some default kind (DESIGN_step3 failure boundary):
+                // report, mark the source B_ERROR (not retryable — registry/program
+                // mismatch), stop.
                 const SOP* sop = nullptr;
                 SopTilingLookup sop_tiling_lookup{};
                 if (frontier.program_path) {
@@ -2248,7 +2257,22 @@ __device__ void JobIssuer()
                             b_exit = true;
                         }
 	                    }
-	                }
+	                } else if (!ReadPipelineSnapshot(pipeline_snapshot)) {
+                    // Non-program path: the recipe is the installed PipelineDescriptor,
+                    // snapshotted here under its seqlock (a torn read retries inside) and
+                    // used unchanged for the rest of this issue. No descriptor (n_stages
+                    // == 0), an out-of-range one, or shutdown mid-read: NOTHING is
+                    // fabricated. Nothing but the source has been claimed yet, so hand it
+                    // back exactly like the other pre-sink retry paths (B_READY + #162
+                    // mirror) and retry next round — never lost (it stays claimable),
+                    // never double-issued (no sink / scoreboard / job exists for it).
+                    // ClaimPipelineSource already declines to claim while no pipeline is
+                    // installed, so this is the race backstop, not the steady state.
+                    this_buffer_in->status.store(B_READY, cuda::memory_order_release);
+                    SubstrateTerminalHintStore(this_buffer_in, B_READY);
+                    __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+                    b_exit = true;
+                }
 
                 if (!b_exit && frontier.program_path && sop != nullptr &&
                     sop->fetch == FetchRule::GatherByKeyWindow) {
@@ -2491,20 +2515,10 @@ __device__ void JobIssuer()
                             pipeline_snapshot.n_stages = 1u;
                             pipeline_snapshot.stages[0] = sop->stage[1];
                         }
-                        has_pipeline_snapshot = false;
-                    } else {
-                        has_pipeline_snapshot = ReadPipelineSnapshot(pipeline_snapshot);
-                        n_pipeline_stages = has_pipeline_snapshot ? pipeline_snapshot.n_stages : 1u;
-                        if (has_pipeline_snapshot) {
-                            this_buffer_out->func_type = pipeline_snapshot.stages[0].func;
-                            this_buffer_out->directive_type = pipeline_snapshot.stages[0].shape;
-                        } else {
-                            pipeline_snapshot.n_stages = 1u;
-                            pipeline_snapshot.stages[0].func = this_buffer_out->func_type;
-                            pipeline_snapshot.stages[0].shape = this_buffer_out->directive_type;
-                            pipeline_snapshot.stages[0].dep = StageDependency::TileLocal;
-                        }
                     }
+                    // Non-program path: pipeline_snapshot already holds the installed
+                    // descriptor, read (and proven non-empty) when the recipe was resolved
+                    // above, before any sink claim.
                     n_pipeline_stages = pipeline_snapshot.n_stages;
                     if (frontier.program_path && !(win_recipe && !win_emit_phase)) {
                         // #34 consume: NEVER re-stamp the retained window sink — it lives
@@ -2515,7 +2529,8 @@ __device__ void JobIssuer()
                     // Issue #39: program-path SOPs use per-sb claimed scratch (Step 3), so ANY
                     // idle scoreboard works — the all-idle/sb[0] gate (a Phase-3C global-ring
                     // simplification) deadlocked two queued multi-stage batches (hold-and-wait
-                    // between budget admission and scoreboard fetch). Legacy path keeps it.
+                    // between budget admission and scoreboard fetch). The non-program path
+                    // keeps it.
 #ifdef TAPID_TEST_CORE_PROFILE
                     const uint64_t profile_scoreboard_start =
                         CoreProfileCaptureActive(core_profile) ? TapidGlobalClockNs() : 0u;
@@ -3092,7 +3107,7 @@ __device__ void JobIssuer()
                     // operands come from the load-time interval colouring —
                     // j.in/j.output are a table lookup by the stage's slab_slot,
                     // with no ping-pong modulo and no runtime role decision.
-                    // The Legacy no-program path keeps the Step-1 ring behavior.
+                    // The non-program (PipelineDescriptor) path keeps the Step-1 ring behavior.
                     DataBlock* graph_in = nullptr;
                     DataBlock* graph_out = nullptr;
                     if (graph_bound && stage < graph_slots.n_stages) {
@@ -3497,7 +3512,7 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
 __device__ bool ShouldZeroCompletedInput(ScoreBoard* sb)
 {
     // Program intermediates rely on logical extents and reserved-set ownership.
-    // Legacy / old PipelineDescriptor keeps existing full-buffer clear behavior.
+    // The non-program PipelineDescriptor path keeps the full-buffer clear behavior.
     return sb == nullptr || sb->output == nullptr || sb->output->pc == INVALID_PC;
 }
 

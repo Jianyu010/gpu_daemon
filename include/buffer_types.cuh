@@ -797,9 +797,9 @@ struct DataBlock {
     // firings; owned by the JobIssuer's window bookkeeping until the window closes.
     uint8_t    retained_sink{0u};
 
-    // legacy single-op compatibility (drives BlockClass::Legacy until Step 3)
-    FuncType      func_type{FuncType{}};
-    StageShape directive_type{StageShape::Uniform};
+    // Client correlation id (FetchResult key); stamped by the feeder, travels the advance.
+    // A block carries no op of its own: what runs on it is the program step's SOP, or on
+    // the non-program path the installed PipelineDescriptor — never a per-block fallback.
     uint64_t request_id{0};
 
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
@@ -963,7 +963,7 @@ struct Job {
     uint16_t dependency_row;
     uint16_t dependency_col;
 
-    FuncType      func_type;       // set by JobIssuer from TokenOutBuffer before enqueue
+    FuncType      func_type;       // set by JobIssuer from the stage directive before publish
     uint8_t accumulate;            // 0 = plain store, 1 = atomicAdd (TP/EP cross-worker, Phase 4+)
     uint8_t stage_idx;             // pipeline stage this job belongs to (0 = first stage)
     void*        output;  // matrix head pointer
