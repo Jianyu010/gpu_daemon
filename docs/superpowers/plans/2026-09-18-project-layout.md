@@ -355,7 +355,8 @@ tests/          → 不受限（测的就是内部）
 **当前状态（09-20 00:05）**：
 - **已完成并验证**：Phase 0、1、1b、1c（依赖准则全部落地：core 不引用模型，模型只走 SDK + `tools/`，lint 自动强制）；**Checkpoint A 通过**（Qwen3.6-27B 真权重 E2E 4/32/64/1024 tok 与 base bit-identical、时延持平；gate 剩余失败均在 base 复现）；Phase 2（core → `include/core` `src/core`）；Phase 3（→ `models/`）；Phase 4（tests → `tests/{ut,st}`、golden → `tests/golden`）；Phase 5（`scripts/benchmark`、`tests/st/real_weights`、`prefill.py` 进 models）。每步都过了节点编译门禁，Phase 2–5 另证 33 个 target 链接集合不变。
 - **旁路修复（独立分支，基于 ed3d279，不在本分支）**：`codex/fix-coord-teardown-race`（8d21fc8）与 `codex/fix-movement-ipc-gates`（f3728c6）GPU 验收全部通过，用户批准后已 squash 合入 dev（#173 → e901358，#174 → 47b828e）。
-- **剩余**：rebase 到新 dev（47b828e，含 #173/#174）→ Phase 6（python）→ Phase 7（文档）→ Checkpoint B（全量 gate + E2E 对拍）→ PR。
+- **基线变更**：本分支已 rebase 到 dev 47b828e（含 #173/#174），Checkpoint B 的 base 臂用 47b828e。
+- **剩余**：Phase 6（python）→ Phase 7（文档）→ Checkpoint B（全量 gate + E2E 对拍）→ PR。
 - **节点注意**：Phase 4 后旧 `golden/real/*` 不再被 gitignore，`git clean -fd` 会删掉它；编译门禁脚本已在 clean 前 `cp -an golden/real/. tests/golden/real/`（layout 工作树已迁，原数据另备份在节点 layout-verify 目录下）。其他节点工作树 checkout 本分支前先手工 `mv`。
 
 | 日期 | 步骤 | commit | 验证 | 备注 |
@@ -390,3 +391,4 @@ tests/          → 不受限（测的就是内部）
 | 09-20 | 旁路：movement + ipc 复验 ✅ | `codex/fix-movement-ipc-gates` f3728c6 | 同一 reservation：`ipc_e2e_runner 0 1 2 3 --all` rc=0，26 PASS / 0 FAIL（补落盘日志）；`run_gates --only movement` 25 passed / 0 failed / 1 blocked | 两个旁路分支均待用户决定是否合入 dev |
 | 09-20 | 旁路修复合入 dev | #173 e901358、#174 47b828e | 用户批准；两分支无共同文件 | dev 现为 47b828e；Checkpoint B 的 base 臂改用 47b828e（movement/ipc/coord 在 base 上应已全绿） |
 | 09-20 | P5 scripts / benchmark / real_weights | 737b489 | VERIFY `p5`：33/33 ok，全部契约/host 检查 PASS，pytest python/tests 6 failed / 125 passed，tests/ut/python 2 failed / 41 passed；33 个 target 链接集合一致；节点上 15 个 argparse 脚本从 /tmp `--help` 全通（`profint_report.py` 无 argparse，本来如此） | `p5_scripts.tsv` 55 项；`qwen36_per_sop_profile.py` → `prefill_per_sop_profile.py`（避免与 `per_sop_profile.py` 撞名）；每个脚本一段幂等 sys.path 引导，去掉 `from . import` 回退；shell 用 `PYTHONPATH=python:tests/st/real_weights:.`。real_weights 的 2 个失败（`test_pyshim_concurrency_build_capacity_is_60_over_15`、`test_full_attention_uses_transformers_sigmoid_output_gate`）搬家前本地即失败，节点同；节点 base 树为 6 failed。**评审修正**：子代理把 `tests` 影子测试改成 `-c` + cwd=仓库根的 `models` 影子，必然通过；改为从无关 cwd 以 `--help` 跑一个 gate 和一个 benchmark、PYTHONPATH 首位放会 raise 的 `models` 包，引导改成 append 的变异被抓到 |
+| 09-20 | rebase 到 dev 47b828e | 76a80ee（旧头备份为本地分支 `backup/layout-pre-rebase`） | VERIFY `p5rb`：33/33 ok，全部契约/host 检查 PASS，pytest python/tests 6 failed / 125 passed，tests/ut/python 2 failed / 41 passed | 54 个 commit；2 处冲突：`ipc_e2e_runner.cu`（#174 的 `shapes[3]` + 1c.3 的 `common_op::` 合并保留两者）、`phase5a_step4p5_source_contracts.sh`（#174 新检查改指 `src/core/device_side/daemon/scheduler_daemons.cu`）；#174 在 `phase3c_source_contracts.sh` 新增 3 行仍指旧 `tests/ipc_e2e_runner.cu` → 76a80ee 修正。#173/#174 合进搬家后文件的行为待 Checkpoint B GPU 复验 |
