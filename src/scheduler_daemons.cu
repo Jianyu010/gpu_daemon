@@ -2578,8 +2578,11 @@ __device__ void JobIssuer()
                         stage_inner_dim[s] = ext.inner_K;
 
                         tapid::TileChoice tile_choice{};
-                        const uint32_t tiling_stage =
-                            frontier.program_path && win_emit_phase ? s + 1u : s;
+                        // EmitPerSequence stores its alternate directive in SOP
+                        // stage[1], but each consume/emit firing is still the same
+                        // single-stage graph.  Its registered tiling policy therefore
+                        // has one firing-stage slot (stage 0), not an alternate slot 1.
+                        const uint32_t tiling_stage = s;
                         tapid::StageTilingFn tiling_fn =
                             frontier.program_path
                                 ? sop_tiling_lookup.tiling.stage[tiling_stage]
