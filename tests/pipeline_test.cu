@@ -33,6 +33,7 @@
 
 #include "config.cuh"
 #include "buffer_types.cuh"
+#include "kernels/node_ids.cuh"
 #include "auxiliary.cuh"        // PollBackoffNext (A5)
 #include "pipeline_validate.cuh"
 #include "tapid/pipeline.cuh"
@@ -49,14 +50,14 @@ static void report(const char* name, bool ok) {
 // Build a minimal valid program: TestA(layer r) → ... → Legacy TERMINAL.
 static SetProgramPayload make_valid_program() {
     Step tail[1] = {};
-    tail[0].node_kind = BlockClass::Legacy;
+    tail[0].node_kind = common_node::Legacy;
     tail[0].flags     = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
     // Build: 3 repeats of body (pc 0,1,2) + tail (pc 3). next_pc of each body step = its own+1.
     // We craft explicit next_pc per unrolled position by using flat sections (clearer for the test).
     Step steps[4] = {};
-    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = BlockClass::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
-    steps[2].node_kind = BlockClass::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
+    steps[0].node_kind = common_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = common_node::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
+    steps[2].node_kind = common_node::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
     steps[3] = tail[0];                     steps[3].next_pc = 3;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 4);
@@ -97,7 +98,7 @@ static void test_validation() {
     // unroll overflow — layer_idx wraps uint16_t
     {
         Step body[1] = {};
-        body[0].node_kind = BlockClass::TestA; body[0].next_pc = 0;
+        body[0].node_kind = common_node::TestA; body[0].next_pc = 0;
         SetProgramPayload p{};
         p.entry_pc = 0; p.n_sections = 1;
         p.sections[0].tag = SECTION_REPEAT; p.sections[0].n_steps = 1;
@@ -111,7 +112,7 @@ static void test_validation() {
     {
         Step body[MAX_SECTION_STEPS] = {};
         for (int i = 0; i < (int)MAX_SECTION_STEPS; i++) {
-            body[i].node_kind = BlockClass::TestA; body[i].next_pc = 0;
+            body[i].node_kind = common_node::TestA; body[i].next_pc = 0;
         }
         SetProgramPayload p{};
         p.entry_pc = 0; p.n_sections = 1;
@@ -130,14 +131,14 @@ static void test_unroll() {
     // The REPEAT body carries placeholder next_pc values: the validator owns
     // absolute fallthrough patching across repeats and into the following tail.
     Step tail[1] = {};
-    tail[0].node_kind = BlockClass::Legacy; tail[0].flags = STEP_FLAG_TERMINAL; tail[0].next_pc = 6;
+    tail[0].node_kind = common_node::Legacy; tail[0].flags = STEP_FLAG_TERMINAL; tail[0].next_pc = 6;
     SetProgramPayload folded{};
     folded.entry_pc = 0; folded.n_sections = 2;
     folded.sections[0].tag = SECTION_REPEAT; folded.sections[0].n_steps = 2;
     folded.sections[0].base_layer = 5; folded.sections[0].layer_stride = 1; folded.sections[0].count = 3;
-    folded.sections[0].steps[0].node_kind = BlockClass::TestA;
+    folded.sections[0].steps[0].node_kind = common_node::TestA;
     folded.sections[0].steps[0].next_pc = 0;   // placeholder, ignored by REPEAT unroll
-    folded.sections[0].steps[1].node_kind = BlockClass::TestB;
+    folded.sections[0].steps[1].node_kind = common_node::TestB;
     folded.sections[0].steps[1].next_pc = 0;   // placeholder, ignored by REPEAT unroll
     folded.sections[1].tag = SECTION_FLAT; folded.sections[1].n_steps = 1; folded.sections[1].count = 1;
     folded.sections[1].steps[0] = tail[0];
@@ -145,13 +146,13 @@ static void test_unroll() {
     ProgramUnroll u;
     bool ok = ValidateAndUnrollProgram(folded, u) == HostCommandResult::Ok && u.n_steps == 7;
     // expected explicit: pc0/1 L5, pc2/3 L6, pc4/5 L7, pc6 Legacy TERMINAL
-    ok = ok && u.staging[0].node_kind == BlockClass::TestA && u.staging[0].layer_idx == 5;
-    ok = ok && u.staging[1].node_kind == BlockClass::TestB && u.staging[1].layer_idx == 5;
-    ok = ok && u.staging[2].node_kind == BlockClass::TestA && u.staging[2].layer_idx == 6;
-    ok = ok && u.staging[3].node_kind == BlockClass::TestB && u.staging[3].layer_idx == 6;
-    ok = ok && u.staging[4].node_kind == BlockClass::TestA && u.staging[4].layer_idx == 7;
-    ok = ok && u.staging[5].node_kind == BlockClass::TestB && u.staging[5].layer_idx == 7;
-    ok = ok && u.staging[6].node_kind == BlockClass::Legacy &&
+    ok = ok && u.staging[0].node_kind == common_node::TestA && u.staging[0].layer_idx == 5;
+    ok = ok && u.staging[1].node_kind == common_node::TestB && u.staging[1].layer_idx == 5;
+    ok = ok && u.staging[2].node_kind == common_node::TestA && u.staging[2].layer_idx == 6;
+    ok = ok && u.staging[3].node_kind == common_node::TestB && u.staging[3].layer_idx == 6;
+    ok = ok && u.staging[4].node_kind == common_node::TestA && u.staging[4].layer_idx == 7;
+    ok = ok && u.staging[5].node_kind == common_node::TestB && u.staging[5].layer_idx == 7;
+    ok = ok && u.staging[6].node_kind == common_node::Legacy &&
                (u.staging[6].flags & STEP_FLAG_TERMINAL);
     bool chain_ok = ok;
     for (uint32_t i = 0u; i < 6u; i++) chain_ok = chain_ok && u.staging[i].next_pc == i + 1u;
@@ -168,12 +169,12 @@ static void test_unroll() {
 static void test_unroll_delta() {
     Step body[8] = {};
     for (int i = 0; i < 8; i++) {
-        body[i].node_kind   = (i & 1) ? BlockClass::TestB : BlockClass::TestA;
+        body[i].node_kind   = (i & 1) ? common_node::TestB : common_node::TestA;
         body[i].layer_delta = (uint8_t)(i / 2);   // {0,0,1,1,2,2,3,3}
         body[i].next_pc     = 0;                   // placeholder; REPEAT unroll owns fallthrough
     }
     Step tail[1] = {};
-    tail[0].node_kind = BlockClass::Legacy; tail[0].flags = STEP_FLAG_TERMINAL; tail[0].next_pc = 128;
+    tail[0].node_kind = common_node::Legacy; tail[0].flags = STEP_FLAG_TERMINAL; tail[0].next_pc = 128;
 
     SetProgramPayload folded{};
     folded.entry_pc = 0; folded.n_sections = 2;
@@ -192,7 +193,7 @@ static void test_unroll_delta() {
             ok = ok && u.staging[r * 8u + j].layer_idx == (r * 4u + j / 2u);
         }
     }
-    ok = ok && u.staging[128].node_kind == BlockClass::Legacy &&
+    ok = ok && u.staging[128].node_kind == common_node::Legacy &&
                (u.staging[128].flags & STEP_FLAG_TERMINAL);
     for (uint32_t i = 1u; ok && i < 128u; i++) {
         ok = ok && u.staging[i].layer_idx >= u.staging[i - 1].layer_idx;
@@ -210,10 +211,10 @@ static void test_abi() {
     SetProgramPayload a = make_valid_program();
     tapid::PipelineBuilder bld;
     Step steps[4] = {};
-    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = BlockClass::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
-    steps[2].node_kind = BlockClass::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
-    steps[3].node_kind = BlockClass::Legacy;
+    steps[0].node_kind = common_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = common_node::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
+    steps[2].node_kind = common_node::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
+    steps[3].node_kind = common_node::Legacy;
     steps[3].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[3].next_pc = 3;
     bld.set_entry_pc(0).add_flat_tail(steps, 4);
     SetProgramPayload b = bld.build();
@@ -311,10 +312,10 @@ static void test_poll_backoff() {
 // Dummy single-op MatSum per step ⇒ out = in + n_steps * expert_value (oracle, DESIGN §"Test Gate").
 static SetProgramPayload make_program_4step() {
     Step steps[4] = {};
-    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = BlockClass::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
-    steps[2].node_kind = BlockClass::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
-    steps[3].node_kind = BlockClass::Legacy;
+    steps[0].node_kind = common_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = common_node::TestA; steps[1].layer_idx = 1; steps[1].next_pc = 2;
+    steps[2].node_kind = common_node::TestB; steps[2].layer_idx = 2; steps[2].next_pc = 3;
+    steps[3].node_kind = common_node::Legacy;
     steps[3].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[3].next_pc = 3;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 4);
@@ -323,8 +324,8 @@ static SetProgramPayload make_program_4step() {
 
 static SetProgramPayload make_program_2step() {
     Step steps[2] = {};
-    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = BlockClass::Legacy;
+    steps[0].node_kind = common_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = common_node::Legacy;
     steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 2);

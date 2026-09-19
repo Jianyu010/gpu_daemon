@@ -16,6 +16,7 @@
 // SopFor(node_kind). Real model node-kinds are 5b client registrations.
 
 #include "kernels/op_ids.cuh"
+#include "kernels/node_ids.cuh"
 #include "tapid/sop.cuh"
 
 namespace {
@@ -44,6 +45,6 @@ const SOP TESTB_SOP  = MakeSingleStageMatSum();
 
 }  // namespace
 
-REGISTER_SOP(legacy, BlockClass::Legacy, LEGACY_SOP);
-REGISTER_SOP(test_a, BlockClass::TestA, TESTA_SOP);
-REGISTER_SOP(test_b, BlockClass::TestB, TESTB_SOP);
+REGISTER_SOP(legacy, common_node::Legacy, LEGACY_SOP);
+REGISTER_SOP(test_a, common_node::TestA, TESTA_SOP);
+REGISTER_SOP(test_b, common_node::TestB, TESTB_SOP);

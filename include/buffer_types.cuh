@@ -202,12 +202,12 @@ struct PipelineDescriptor {
 // node_kind = recurring kind (= one SOP); pc = position in the flat program.
 // ====================================================================
 
-// Pipeline node kind = SOP key (the old "BlockClass"). Step 2 keeps it generic:
-// Legacy (shipped) + two generic dummy kinds for the transition test. The MoE
-// node-kinds (AttnIn/NormRoute/Dispatch/ExpertIngress/CombineIn/OutputHead) are
-// SDK-registered by the first 5b MoE client, NOT hardcoded here. No daemon
-// branches on any id. uint16_t ⇒ MAX_BLOCK_CLASS bounds the registry.
-enum class BlockClass : uint16_t { Legacy = 0, TestA = 1, TestB = 2 };
+// Opaque pipeline node kind = SOP key (the old "BlockClass"). Named ids belong
+// to the SOPs' authors, not core: common/test kinds live in kernels/node_ids.cuh
+// and the test fixtures, model kinds in the model contract. A kind is valid
+// exactly when a SOP is registered for it. No daemon branches on any id.
+// Storage stays uint16_t; MAX_BLOCK_CLASS bounds the registry.
+enum class BlockClass : uint16_t {};
 
 // Step.flags bits (bit0/bit1 active in Step 2; rest reserved for 5b predicate-ref etc.).
 static const uint8_t STEP_FLAG_TERMINAL      = 0x1u;  // produced block is not re-queued into the program
@@ -325,7 +325,8 @@ struct SOP {
 static_assert(sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * sizeof(StageDirective),
               "SOP is a POD host-loadable descriptor (D3.1); no hidden padding drift");
 
-// Lookup result: a missing registry entry must be distinguishable from a valid Legacy SOP.
+// Lookup result: a missing registry entry must be distinguishable from a valid SOP at any id
+// (including id 0, the zero-initialized BlockClass{}).
 struct SopLookup {
     const SOP* sop;
     bool available;
@@ -762,7 +763,7 @@ struct DataBlock {
     uint32_t token_row_n;            // current logical rows  — updated at claim/stamp (§5)
     uint32_t token_col_n;            // current logical cols  — updated at claim/stamp (§5)
 
-    BlockClass block_class{BlockClass::Legacy};   // CACHE of program[pc].node_kind (Step 2)
+    BlockClass block_class{BlockClass{}};         // CACHE of program[pc].node_kind (Step 2)
     uint16_t   layer_idx{0};                       // CACHE of program[pc].layer_idx (Step 2)
     uint32_t   pc{INVALID_PC};                      // Step 2 ADVANCEMENT AUTHORITY. Authoritative only once
                                                     //   STAMPED (feeder writes entry_pc; InitOutBuffer writes

@@ -53,7 +53,8 @@ extern __device__ tapid::SopTiling        g_sop_tiling_table[MAX_BLOCK_CLASS];
 extern __device__ uint8_t                 g_sop_tiling_available[MAX_BLOCK_CLASS];
 
 // Table lookup, not switch(FuncType). A missing entry is an explicit
-// unavailable result — never a Legacy fallback (DESIGN_step3 failure boundary).
+// unavailable result — never a fallback to some default kind's SOP (DESIGN_step3
+// failure boundary).
 __device__ inline SopLookup SopFor(BlockClass c)
 {
     const uint16_t id = (uint16_t)c;
@@ -143,8 +144,9 @@ __host__ __device__ inline bool SopTopologySupported(FetchRule fetch, FanoutRule
 // the whole-program computation to the host loader). Defined in src/registries.cu:
 // host side reads the static-init mirror, device side reads g_sop_table. Falls
 // back to the Step-2 stub demand (1 source + 1 sink) when no SOP is registered
-// for the kind in this binary — load stays permissive; runtime SopFor is the
-// availability authority (Gate D needs load-accepted-but-SOP-absent programs).
+// for the kind in this binary. Program load never reaches that fallback — it
+// rejects an unregistered kind first (SopRegistered) — so it only answers
+// direct callers.
 __host__ __device__ uint32_t SopWorkDemand(BlockClass kind, uint8_t step_flags);
 
 // Interior buffers a node's stage chain needs, which is what the load-time
@@ -166,11 +168,10 @@ __host__ __device__ inline uint32_t SopChainScratchSlabs(const SOP& sop)
     return sop.n_stages == 2u ? 1u : 2u;
 }
 
-// Load-time vocabulary check: a node kind is program-loadable when it is either
-// in the Step-2 bring-up vocabulary (Legacy/TestA/TestB) or has a registered SOP
-// in this binary (the "real SOP registry" replacement IMPLEMENT_step3 §"Existing
-// Code Facts" calls for). Deliberately WEAKER than runtime SopFor availability:
-// Gate D loads vocabulary-valid programs whose SOP is absent on purpose.
+// Load-time vocabulary check: a node kind is program-loadable exactly when it has
+// a registered SOP in this binary (the "real SOP registry" replacement
+// IMPLEMENT_step3 §"Existing Code Facts" calls for). Core keeps no hard-coded
+// list of always-loadable kinds.
 __host__ __device__ bool SopRegistered(BlockClass kind);
 
 #endif  // SOP_REGISTRY_CUH

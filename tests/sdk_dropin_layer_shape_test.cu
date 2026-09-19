@@ -21,6 +21,7 @@
 #include <cstring>
 
 #include "tapid/layer_shape.cuh"   // the ONLY tapid header this TU includes
+#include "kernels/node_ids.cuh"      // common node-kind ids (ID-only leaf header)
 
 namespace {
 
@@ -31,7 +32,7 @@ struct TestLinearParams {
 };
 
 // Body: emit a small alternating two-node linear layer body. The 5a slice uses
-// BlockClass::TestA / TestB (canonical test kinds) so the fragment is loadable
+// common_node::TestA / TestB (canonical test kinds) so the fragment is loadable
 // by a binary that registers those SOPs (runtime_api_test does).
 uint8_t TestLinearBody(const void* params, const tapid::Placement& placement,
                        Step* out_steps, uint8_t cap)
@@ -98,7 +99,7 @@ int main()
 
     // L3: body emits the declared fragment shape with NO terminal flag (load_model
     // owns the terminal). The body must not self-mark terminal.
-    TestLinearParams params{3u, (uint16_t)BlockClass::TestA, (uint16_t)BlockClass::TestB};
+    TestLinearParams params{3u, (uint16_t)common_node::TestA, (uint16_t)common_node::TestB};
     tapid::Placement placement{(uint32_t)MAX_DEVICES, (uint32_t)N_LOCAL_EXPERT_PER_DEVICE};
     Step steps[7] = {};
     uint8_t n = 0u;
@@ -110,8 +111,8 @@ int main()
     }
     report("L3 no body step carries STEP_FLAG_TERMINAL", shape_ok);
     bool kinds_ok = (n >= 2u) &&
-                    (uint16_t)steps[0].node_kind == (uint16_t)BlockClass::TestA &&
-                    (uint16_t)steps[1].node_kind == (uint16_t)BlockClass::TestB;
+                    (uint16_t)steps[0].node_kind == (uint16_t)common_node::TestA &&
+                    (uint16_t)steps[1].node_kind == (uint16_t)common_node::TestB;
     report("L3 body node_kinds alternate TestA/TestB", kinds_ok);
 
     // L4: budget callback returns per-fragment demand (D6.10 — per-fragment, not global).
@@ -127,7 +128,7 @@ int main()
     report("L5 body(nullptr) returns 0", nbad == 0u);
 
     // L6: cap overflow rejected (body returns 0 when cap < n_nodes).
-    TestLinearParams big{9u, (uint16_t)BlockClass::TestA, (uint16_t)BlockClass::TestB};
+    TestLinearParams big{9u, (uint16_t)common_node::TestA, (uint16_t)common_node::TestB};
     uint8_t nbig = 1u;
     if (e != nullptr) nbig = e->body(&big, placement, steps, 7u);
     report("L6 body(cap=7, n_nodes=9) returns 0", nbig == 0u);

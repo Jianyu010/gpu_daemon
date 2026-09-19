@@ -25,24 +25,24 @@ struct ProgramUnroll {
     uint32_t entry_pc;
 };
 
-// Step-3 registered-kind check (replaces the Step-2 lean list): the bring-up
-// vocabulary (Legacy/TestA/TestB) stays loadable regardless of SOP registration
-// (runtime SopFor is the availability authority — Gate D relies on this), and any
-// SOP-registered kind is loadable too. No daemon branches on the id — this only
-// gates a malformed program at load.
+// Registered-kind check: a node kind is program-loadable exactly when a SOP is
+// registered for it in this binary. Core names no kind — the vocabulary is
+// whatever REGISTER_SOP put in the registry (host: static-init mirror; device:
+// the uploaded g_sop_available table; see SopRegistered). No daemon branches on
+// the id — this only gates a malformed program at load; runtime SopFor stays the
+// availability authority for anything that got past it.
 __host__ __device__ inline bool IsRegisteredNodeKind(BlockClass k)
 {
-    if (k == BlockClass::Legacy || k == BlockClass::TestA || k == BlockClass::TestB) return true;
     return SopRegistered(k);
 }
 
 // Step 3 (2026-07-03): per-step demand now comes from the node kind's DECLARED
 // SOP block-set via SopWorkDemand (src + sink + n_pingpong + n_pinned; D6.10 —
 // load computes the whole-program suffix-max, templates/authors declare only
-// per-node demand). When the kind has no SOP registered in this binary, the
-// Step-2 conservative stub demand (1 source + 1 sink; terminal-meta = 1) is
-// the fallback so load stays permissive and runtime SopFor remains the
-// availability authority (Gate D loads SOP-absent programs on purpose).
+// per-node demand). Every step reaching this has passed IsRegisteredNodeKind,
+// so the SOP is always present here; SopWorkDemand's Step-2 stub fallback
+// (1 source + 1 sink; terminal-meta = 1) only answers direct callers asking
+// about an unregistered kind.
 __host__ __device__ inline uint32_t Step2StubWorkDemand(const Step& st)
 {
     return SopWorkDemand(st.node_kind, st.flags);

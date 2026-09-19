@@ -3,8 +3,8 @@
 # include or name model code (docs/superpowers/plans/2026-09-18-project-layout-baseline.md).
 #
 # Scans the core surface (include/*.cuh, include/tapid/*.cuh, src/*.cu,
-# src/tapid/*.cu — excluding the two model-side public headers that have not
-# moved out yet) for any of:
+# src/tapid/*.cu — excluding the model-side files that have not moved out yet,
+# see EXCLUDE_RE) for any of:
 #   #include "models/          (a core file pulling in model headers)
 #   #include "kernels/          (a core file pulling in op-kernel code: include/kernels +
 #                               src/kernels are op-authoring surface, not core; ops reach
@@ -18,7 +18,10 @@ set -u
 
 cd "$(dirname "$0")/.."
 
-EXCLUDE_RE='^(include/tapid/thin_gemm\.cuh|include/tapid/model_format_hf_qwen\.cuh|src/tapid/model_format_hf_qwen\.cu)$'
+# Model-side files still living under core paths. src/sops_builtin.cu is the
+# builtin SOP authoring TU (a developer TU on the public SDK that names the
+# common op / node-kind ids); it moves to models/sop/common in Phase 3.
+EXCLUDE_RE='^(include/tapid/thin_gemm\.cuh|include/tapid/model_format_hf_qwen\.cuh|src/tapid/model_format_hf_qwen\.cu|src/sops_builtin\.cu)$'
 
 FILES=()
 for f in include/*.cuh include/tapid/*.cuh src/*.cu src/tapid/*.cu; do
@@ -46,10 +49,9 @@ hits=$(grep -nE "$PATTERN" ${FILES[@]+"${FILES[@]}"} 2>/dev/null)
 # Phase 1c.3 moves common ids out of core before removing the named special
 # cases in 1c.5/1c.6. scheduler_daemons.cu's Down special case is gone (Phase
 # 1c.6: expert_matrix_base lives on the KernelDescriptor instead), so it no
-# longer needs this exemption. Allow ONLY the ID header at the remaining sites
-# and at the builtin SOP authoring TU; kernel implementation/model includes
-# stay banned.
-hits=$(printf '%s\n' "$hits" | grep -vE '^(src/device_agent\.cu|src/sops_builtin\.cu):[0-9]+:#include "kernels/op_ids\.cuh"([[:space:]]*//.*)?$' || true)
+# longer needs this exemption. Allow ONLY the ID header at the remaining site;
+# kernel implementation/model includes stay banned.
+hits=$(printf '%s\n' "$hits" | grep -vE '^src/device_agent\.cu:[0-9]+:#include "kernels/op_ids\.cuh"([[:space:]]*//.*)?$' || true)
 n_hits=0
 if [ -n "$hits" ]; then
     n_hits=$(printf '%s\n' "$hits" | wc -l | tr -d ' ')

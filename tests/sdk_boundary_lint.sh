@@ -2,7 +2,8 @@
 # sdk_boundary_lint.sh — Phase 5a Step 6 boundary gate (DESIGN §5 "Boundary lint").
 #
 # A developer drop-in TU (sdk_dropin_*.cu) must include ONLY public tapid/*.cuh
-# headers (plus standard <...> headers and the common op ID vocabulary).
+# headers (plus standard <...> headers and the common op / node-kind ID
+# vocabulary).
 # Including a private core header
 # (scheduler/coordination daemon/agent/pool/queue/scoreboard/registry-storage
 # internals) must fail CI. The runtime_api_test.cu harness is NOT a drop-in TU
@@ -96,9 +97,10 @@ done
 #    ${EXTRA_TUS[@]+"..."} is the bash-3.2-safe empty-array idiom (set -u nounset).
 reject "$PRIVATE_CORE" "${DROPIN_TUS[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"}
 # Common ids temporarily live beside kernels until the Phase 3 layout move.
-# Permit that exact ID-only include; every other kernels/ dependency is private.
+# Permit those exact ID-only includes (op ids, node-kind ids), with or without a
+# trailing // comment; every other kernels/ dependency is private.
 for f in "${DROPIN_TUS[@]}" ${EXTRA_TUS[@]+"${EXTRA_TUS[@]}"}; do
-  if sed '/^[[:space:]]*#include "kernels\/op_ids\.cuh"[[:space:]]*$/d' "$f" | grep 'kernels/' >/dev/null; then
+  if sed -E '/^[[:space:]]*#include "kernels\/(op_ids|node_ids)\.cuh"[[:space:]]*(\/\/.*)?$/d' "$f" | grep 'kernels/' >/dev/null; then
     echo "forbidden kernel dependency in $f" >&2; exit 1
   fi
 done

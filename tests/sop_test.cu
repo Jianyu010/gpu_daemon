@@ -19,7 +19,8 @@
 //   per-stage grids, cross-extent RowStripe promotion, and issuer weight
 //   offset stamping.
 // Gate D (device, LAST — stops the daemons; ONE error case per process):
-//   default        → unavailable SOP (D_SOP_NOT_AVAILABLE, no Legacy fallback)
+//   default        → SOP-absent program refused at load (payload validation),
+//                    the previously installed program keeps running
 //   --unsupported  → reserved-capability SOP (D_SOP_UNSUPPORTED, never silent)
 //   Run both invocations on the node.
 //
@@ -29,6 +30,7 @@
 // from src/kernels/matrix_sum.cu. This binary must NOT link src/sops_builtin.cu.
 
 #include "kernels/op_ids.cuh"
+#include "kernels/node_ids.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "sop_test_ids.cuh"
 #include <algorithm>
@@ -72,10 +74,10 @@ bool VerifyBuiltinMatrixSumRegistration();
 // Exercises BOTH the per-stripe and the whole-stage M4 predicates on the SOP path.
 static SetProgramPayload make_program_step3() {
     Step steps[4] = {};
-    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = BlockClass::TestB; steps[1].layer_idx = 1; steps[1].next_pc = 2;
+    steps[0].node_kind = common_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = common_node::TestB; steps[1].layer_idx = 1; steps[1].next_pc = 2;
     steps[2].node_kind = (BlockClass)5;     steps[2].layer_idx = 2; steps[2].next_pc = 3;
-    steps[3].node_kind = BlockClass::TestA;
+    steps[3].node_kind = common_node::TestA;
     steps[3].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[3].next_pc = 3;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 4);
@@ -88,18 +90,19 @@ static SetProgramPayload make_program_step3() {
 static SetProgramPayload make_program_reserved_entry() {
     Step steps[2] = {};
     steps[0].node_kind = (BlockClass)4;     steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = BlockClass::TestA;
+    steps[1].node_kind = common_node::TestA;
     steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 2);
     return bld.build();
 }
 
-// Gate D: vocabulary-valid program whose pc-1 node kind (Legacy) has NO SOP here.
+// Gate D: program whose pc-1 node kind (common_node::Legacy, id 0) has NO SOP in this
+// binary (it does not link src/sops_builtin.cu) — refused at load (H5, D0).
 static SetProgramPayload make_program_sop_absent() {
     Step steps[2] = {};
-    steps[0].node_kind = BlockClass::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = BlockClass::Legacy;
+    steps[0].node_kind = common_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = common_node::Legacy;
     steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 2);
@@ -110,7 +113,7 @@ static SetProgramPayload make_program_sop_absent() {
 static SetProgramPayload make_program_fat_entry() {
     Step steps[2] = {};
     steps[0].node_kind = (BlockClass)3;     steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = BlockClass::TestA;
+    steps[1].node_kind = common_node::TestA;
     steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 2);
@@ -125,18 +128,18 @@ static void gate_h() {
 
     // H1: static-init host mirror — registered kinds visible, absent kinds null.
     report("H1 HostSopFor: TestA/TestB registered, Legacy absent, cap-guarded",
-           tapid::HostSopFor((uint16_t)BlockClass::TestA) != nullptr &&
-           tapid::HostSopFor((uint16_t)BlockClass::TestB) != nullptr &&
-           tapid::HostSopFor((uint16_t)BlockClass::Legacy) == nullptr &&
+           tapid::HostSopFor((uint16_t)common_node::TestA) != nullptr &&
+           tapid::HostSopFor((uint16_t)common_node::TestB) != nullptr &&
+           tapid::HostSopFor((uint16_t)common_node::Legacy) == nullptr &&
            tapid::HostSopFor(63u) == nullptr &&
            tapid::HostSopFor(64u) == nullptr);
 
     // H2: declared block-set demand + stub fallback.
     report("H2 SopWorkDemand: TestB(2-stage => 1 derived scratch)=3; unregistered fallback=2/1",
-           SopWorkDemand(BlockClass::TestB, 0u) == 3u &&
-           SopWorkDemand(BlockClass::TestA, 0u) == 2u &&
-           SopWorkDemand(BlockClass::Legacy, 0u) == 2u &&
-           SopWorkDemand(BlockClass::Legacy, STEP_FLAG_TERMINAL_META) == 1u);
+           SopWorkDemand(common_node::TestB, 0u) == 3u &&
+           SopWorkDemand(common_node::TestA, 0u) == 2u &&
+           SopWorkDemand(common_node::Legacy, 0u) == 2u &&
+           SopWorkDemand(common_node::Legacy, STEP_FLAG_TERMINAL_META) == 1u);
 
     // H3: reserve_peak derives from the per-step block-set (suffix-max over the program).
     {
@@ -156,28 +159,34 @@ static void gate_h() {
                    HostCommandResult::InvalidPayload);
     }
 
-    // H5: the payload validator still says YES — a SOP-absent program is
-    // vocabulary-valid, and that layer only checks the vocabulary. What changed
-    // is that vocabulary validity is no longer sufficient for LOADABILITY: the
-    // graph is the acquisition authority, so set_program refuses a program it
-    // cannot template (H5b, and Gate D end to end).
+    // H5: a node kind with no registered SOP can no longer LOAD. Core keeps no
+    // list of always-loadable kinds: the payload validator's vocabulary is the
+    // SOP registry itself, so a SOP-absent program is refused right there —
+    // before any graph build, quiesce, or device round-trip (Gate D end to end).
     {
         ProgramUnroll u;
-        report("H5 vocabulary-valid SOP-absent program passes payload validation",
-               ValidateAndUnrollProgram(make_program_sop_absent(), u) == HostCommandResult::Ok);
+        report("H5 SOP-absent program rejected by payload validation (registry = vocabulary)",
+               ValidateAndUnrollProgram(make_program_sop_absent(), u) ==
+                   HostCommandResult::InvalidPayload);
     }
 
-    // H5b: ...and the graph builder is where it fails, with the reason named.
+    // H5b: defense in depth behind H5 — if a SOP-absent step ever reached the
+    // graph builder it still fails there with the reason named. Validate the
+    // loadable twin (terminal TestA), then swap the terminal step back to the
+    // absent kind in the unroll, bypassing the validator.
     {
         ProgramUnroll u;
         tapid::graph::GraphProgramHost g;
-        bool ok = ValidateAndUnrollProgram(make_program_sop_absent(), u) ==
-                  HostCommandResult::Ok;
+        SetProgramPayload twin = make_program_sop_absent();
+        twin.sections[0].steps[1].node_kind = common_node::TestA;
+        bool ok = ValidateAndUnrollProgram(twin, u) == HostCommandResult::Ok &&
+                  u.n_steps == 2u;
+        u.staging[1].node_kind = common_node::Legacy;   // no SOP in this binary
         ok = ok && tapid::graph::BuildDynamicGraphProgram(
                        u, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &g,
                        (uint32_t)MAX_DEVICES) ==
                        tapid::graph::GraphBuildStatus::MissingSop;
-        report("H5b SOP-absent program has no graph (MissingSop)", ok);
+        report("H5b graph builder still refuses a SOP-absent step (MissingSop)", ok);
     }
 
     // H6: movement topology and compute tiling are separate axes.
@@ -197,7 +206,7 @@ static void gate_h() {
     // H8: registration-time 5a-envelope validation — each rejection rule, unit-level
     // (the same checks InitRegistries applies to every REGISTER_SOP entry).
     {
-        const SOP* base = tapid::HostSopFor((uint16_t)BlockClass::TestA);
+        const SOP* base = tapid::HostSopFor((uint16_t)common_node::TestA);
         bool ok = base != nullptr && tapid::ValidateSopEnvelope(*base, "h8-accept", false);
 
         SOP bad = *base;
@@ -240,7 +249,7 @@ static void gate_h() {
     // H9: a registered WorkerOP that declares weights cannot hide behind
     // WeightSource::None; reject the vocabulary before daemon launch.
     {
-        const SOP* base = tapid::HostSopFor((uint16_t)BlockClass::TestA);
+        const SOP* base = tapid::HostSopFor((uint16_t)common_node::TestA);
         tapid::KernelDescriptor descs[MAX_WORKER_OP]{};
         uint8_t available[MAX_WORKER_OP]{};
         SOP bad = *base;
@@ -258,7 +267,7 @@ static void gate_h() {
     // packer leaves omitted slots at the invalid 0xff sentinel, so a two-weight
     // WorkerOP cannot silently alias its second tensor to AttnQ.
     {
-        const SOP* base = tapid::HostSopFor((uint16_t)BlockClass::TestA);
+        const SOP* base = tapid::HostSopFor((uint16_t)common_node::TestA);
         tapid::KernelDescriptor descs[MAX_WORKER_OP]{};
         uint8_t available[MAX_WORKER_OP]{};
         SOP bad = *base;
@@ -278,11 +287,11 @@ static void gate_h() {
 // ---- Gate B — device registry probe ----
 
 __global__ void SopRegistryProbe(uint32_t* out) {
-    out[0] = SopFor(BlockClass::TestA).available ? 1u : 0u;
-    out[1] = SopFor(BlockClass::TestB).available ? 1u : 0u;
-    out[2] = SopFor(BlockClass::Legacy).available ? 1u : 0u;          // expect 0 (absent ≠ Legacy fallback)
+    out[0] = SopFor(common_node::TestA).available ? 1u : 0u;
+    out[1] = SopFor(common_node::TestB).available ? 1u : 0u;
+    out[2] = SopFor(common_node::Legacy).available ? 1u : 0u;          // expect 0 (absent ≠ Legacy fallback)
     out[3] = SopFor((BlockClass)63).available ? 1u : 0u;              // expect 0 (in-cap, unregistered)
-    const SopLookup b = SopFor(BlockClass::TestB);
+    const SopLookup b = SopFor(common_node::TestB);
     out[4] = b.available ? (uint32_t)b.sop->n_stages : 0u;            // 2
     out[5] = b.available ? (uint32_t)b.sop->stage[0].dep : 99u;       // RowStripe
     out[6] = b.available ? (uint32_t)b.sop->n_pingpong : 99u;         // 1
@@ -290,7 +299,7 @@ __global__ void SopRegistryProbe(uint32_t* out) {
     WorkerDescLookup dl = WorkerDescFor(sop_test_op::StageTag);
     out[8] = (dl.available && dl.desc->n_weights == 0u) ? 1u : 0u;
     out[9] = (WorkerBodyFor(sop_test_op::StageTag) != nullptr) ? 1u : 0u;
-    out[10] = SopWorkDemand(BlockClass::TestB, 0u);                   // 3 (device half)
+    out[10] = SopWorkDemand(common_node::TestB, 0u);                   // 3 (device half)
 }
 
 // Gate B unit — the colouring's runtime half (BuildGraphSlabTable +
@@ -1043,10 +1052,11 @@ static void gate_r(HostScheduler& scheduler) {
 // layers that must refuse it. Selected by invocation because the second one
 // stops the daemons (Termination sets the stop flag), and that is one error
 // case per PROCESS:
-//   default        → D1: node_kind with NO registered SOP. Refused AT LOAD:
-//                        no graph can be built, so no list would ever be
-//                        published and no worker could ever acquire a job.
-//                        set_program rejects; the installed program is untouched.
+//   default        → D1: node_kind with NO registered SOP. Refused AT LOAD by
+//                        the payload validator (the SOP registry is the whole
+//                        vocabulary; the graph builder would refuse it too —
+//                        H5b). set_program rejects before any quiesce; the
+//                        installed program is untouched.
 //   --unsupported  → D2: registered SOP declaring a still-reserved capability
 //                        (LocalScatter). It TEMPLATES fine — capability is not a
 //                        topology question — so it loads, and the refusal is the
@@ -1057,7 +1067,7 @@ static void gate_d(HostScheduler& scheduler, bool unsupported_mode) {
     if (!unsupported_mode) {
         HostCommandResult r = scheduler.set_program(
             make_program_sop_absent(), std::chrono::milliseconds(10000));
-        report("D0 SOP-absent program is REJECTED at load (no graph, no schedule)",
+        report("D0 SOP-absent program is REJECTED at load (unregistered node kind)",
                r == HostCommandResult::InvalidPayload);
         // The rejection is free: it happens before the quiesce, so the program
         // Gate R installed is still the live one and still runs. This is the
