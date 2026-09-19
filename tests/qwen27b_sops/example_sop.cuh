@@ -18,9 +18,10 @@ namespace qwen27b_sopdev {
 // so a collision fails at InitRegistries with a named reason rather than at run.
 inline constexpr BlockClass kExampleNodeKind = (BlockClass)50;
 
-// Tier-2 WorkerOP ids: any free value < MAX_WORKER_OP (256) that is not in the
-// FuncType enum (0..10), not 24 (sop_test_sops ResidualAdd), and not 64..75/127
-// (qwen27b_contract.cuh op namespace).
+// WorkerOP ids stay below MAX_WORKER_OP (256); 0..63 are the common/test range.
+// common_op in kernels/op_ids.cuh owns 0..6, 8, 9; the SOP fixture owns
+// StageTag=7 and ResidualAdd=24. Model ids start at 64 and are named in
+// models/qwen27b_contract.cuh; avoid its allocations and other linked test ids.
 inline constexpr FuncType kExampleScaleOp = (FuncType)110;
 inline constexpr FuncType kExampleBiasOp  = (FuncType)111;
 

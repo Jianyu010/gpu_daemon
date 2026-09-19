@@ -757,10 +757,11 @@ Session(...)  →  setup(): torch alloc + fill + bind_expert_pool  →  launch()
 
 1. `tests/qwen27b_ops/<your>.cu` — copy `example_workerop.cu`. Public
    `tapid/*.cuh` + `models/qwen27b_contract.cuh` only.
-2. Pick an op id: a free `FuncType` under `MAX_WORKER_OP` (256) that is not in the
-   `FuncType` enum (0..10), not `24`, and not in the contract's `64..77`/`127`
-   range. Prefer adding a named constant to `models/qwen27b_contract.cuh` for a
-   real model op; a scratch id in a companion header is fine for a private one.
+2. Pick a free `FuncType` under `MAX_WORKER_OP` (256). IDs `0..63` are the
+   common/test range: `common_op` in `kernels/op_ids.cuh` owns `0..6`, `8`, `9`;
+   the SOP fixture owns `StageTag=7` and `ResidualAdd=24`. Model IDs start at
+   `64`; add their named constants to `models/qwen27b_contract.cuh`. Avoid its
+   allocations and other linked test IDs; keep private test names in a companion header.
 3. Golden: add `python/tapid/phase5b/cases_dev/<your>.py` (auto-discovered), then
    `./scripts/kdev.sh --goldens` — or hand-write the `.tapidgold`.
 4. One row in `kKernels[]` (`tests/qwen27b_kernel_test.cu`), binding golden tensor
