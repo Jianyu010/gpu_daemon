@@ -46,6 +46,12 @@ if search 'n_stages > 1' src/coordinate_daemons.cu; then
     echo "Phase 3C must remove the temporary n_stages > 1 decoder gate" >&2
     exit 1
 fi
+# The IPC multi-stage descriptor must satisfy the same WorkerOP shape contract
+# as HostScheduler::set_pipeline's compatibility-graph build.  In particular,
+# Softmax is registered as RowReduce rather than Uniform.
+search 'const StageShape shapes\[3\]' tests/ipc_e2e_runner.cu
+search 'StageShape::Uniform,[[:space:]]*StageShape::RowReduce,[[:space:]]*StageShape::Uniform' tests/ipc_e2e_runner.cu
+search 'sp\.stages\[i\]\.shape[[:space:]]*=[[:space:]]*shapes\[i\]' tests/ipc_e2e_runner.cu
 # P3-SW host admission-barrier contracts.
 if search 'drain_pending' include src tests/phase3_e2e_runner.cu tests/phase3_host_command_contracts.cu; then
     echo "Phase 3-SW must use host-side admission barrier, not PipelineDescriptor::drain_pending" >&2
