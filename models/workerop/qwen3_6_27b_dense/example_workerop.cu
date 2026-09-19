@@ -7,7 +7,7 @@
 // Private core headers (the scheduler, daemon, device-agent, worker, substrate
 // and in-tree kernel headers) are rejected by the boundary lint:
 //
-//   bash tests/sdk_boundary_lint.sh --extra-dropin-dir models/workerop/qwen3_6_27b_dense
+//   bash tests/ut/source_contracts/sdk_boundary_lint.sh --extra-dropin-dir models/workerop/qwen3_6_27b_dense
 //
 // NOTE: the lint greps raw file content, not just #include lines — so do not
 // spell a private header's filename even inside a comment. It will fail.

@@ -6,7 +6,7 @@
 //
 // Lets a CUDA unit test do this, with no Python, no checkpoint, no pipeline:
 //
-//   GoldenCase c = LoadGoldenCase("golden/tiny/rmsnorm.tapidgold");
+//   GoldenCase c = LoadGoldenCase("tests/golden/tiny/rmsnorm.tapidgold");
 //   const GoldenTensor& x   = c.at("x");
 //   const GoldenTensor& w   = c.at("weight");
 //   const GoldenTensor& exp = c.at("expected");

@@ -6,7 +6,7 @@
 #include <vector>
 
 // DType only; a model-side file must not reach into core/ directly (Phase 3
-// core/model boundary — see tests/sdk_boundary_lint.sh, tests/core_model_boundary.sh).
+// core/model boundary — see tests/ut/source_contracts/sdk_boundary_lint.sh, tests/ut/source_contracts/core_model_boundary.sh).
 // tapid/weights.cuh is the public DenseWeight surface and re-exports DType via
 // its own core/shared/buffer_types.cuh include.
 #include "tapid/weights.cuh"

@@ -32,7 +32,7 @@ QKV = 2 * KEY_HEADS * KEY_HEAD_DIM + VALUE_HEADS * VALUE_HEAD_DIM
 VALUE = VALUE_HEADS * VALUE_HEAD_DIM
 GOLDEN_PATH = (
     Path(__file__).resolve().parents[4]
-    / "golden/tiny/gdn_prefill_e2e.tapidgold"
+    / "tests/golden/tiny/gdn_prefill_e2e.tapidgold"
 )
 
 

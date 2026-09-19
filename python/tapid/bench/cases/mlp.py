@@ -1,6 +1,6 @@
 """DenseWeight MLP — RmsNorm -> GateUpSwiGLU(Wg,Wu) -> DownAccum(Wd, residual).
 
-Mirrors the `mlp` case in tests/sop_gate_test.cu: synthetic DenseWeight
+Mirrors the `mlp` case in tests/st/models/sop_gate_test.cu: synthetic DenseWeight
 binding (MlpNormScale, MlpGate, MlpUp, MlpDown) at layer 0 over the
 reduced test shape (kMlpM=8 x kMlpDModel=16, kMlpDFfn=32).  Closed-form
 oracle for uniform input.

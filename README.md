@@ -65,7 +65,7 @@ the client installs something — `set_pipeline(...)` over the socket, or a pc-p
 (`set_program` / the `load_model` facade) in-process.
 
 For a run with no model, `build/tapid_test 0 1 2` is the self-test binary
-(`tests/tapid_test_main.cu`): it stands up a `SyntheticExpertPool`, installs a one-stage
+(`tests/st/core/tapid_test_main.cu`): it stands up a `SyntheticExpertPool`, installs a one-stage
 MatrixSum pipeline, and feeds itself. `TAPID_SYNTHETIC_EXPERTS=1` forces synthetic
 weights on any entrypoint without a rebuild.
 
@@ -177,7 +177,7 @@ Failures name the registration and abort startup rather than surfacing at run ti
 ### 2. Supporting SDK surface (not macros, but part of the boundary)
 
 An op developer legitimately uses these. Everything else in `include/` is private core
-and is rejected by `tests/sdk_boundary_lint.sh`.
+and is rejected by `tests/ut/source_contracts/sdk_boundary_lint.sh`.
 
 | Surface | Header | For |
 |---|---|---|
@@ -406,7 +406,7 @@ include/
   workers.cuh / .cu            PersistentCore
   ipc_protocol.h               Unix Domain Socket wire protocol (framing + payload structs)
   ipc_server.cuh / .cu         IpcServer — host-side socket adapter over HostScheduler APIs
-tests/tapid_test_main.cu       self-test app entry point (build/tapid_test)
+tests/st/core/tapid_test_main.cu       self-test app entry point (build/tapid_test)
 src/core/apps/tapid_main.cu              tapid service CLI: start | ping | status | stop (build/tapid)
 python/tapid/                  Python client library (DaemonClient, types, protocol) — pure stdlib
 python/tests/                  ABI guard + live client tests

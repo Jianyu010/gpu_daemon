@@ -83,7 +83,7 @@ Every script takes its roots from the environment, defaulting to `gpu_node`:
 
 `TAPID_ARTIFACTS` must hold `prompts.json`, `prompts-1024.json`, `reference/` and
 `reference-1024/`. Those are captured artifacts, not tracked here — see
-[`golden/real/README.md`](../../golden/real/README.md) for how to regenerate them and for
+[`tests/golden/real/README.md`](../../tests/golden/real/README.md) for how to regenerate them and for
 the `--prompts` path gotcha.
 
 All CUDA work goes through `gpu run`, which owns the reservation, `CUDA_VISIBLE_DEVICES`,

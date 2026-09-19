@@ -3525,7 +3525,7 @@ __device__ bool ShouldZeroCompletedInput(ScoreBoard* sb)
 // invariants they carried live on where they are actually enforced:
 //   * "do not recycle a board under an in-flight completion" -> the worker's
 //     active_workers[] claim spans MarkJobFinished and the graph retire
-//     (src/core/device_side/worker/workers.cu), asserted by tests/graph_completion_order_contract.sh.
+//     (src/core/device_side/worker/workers.cu), asserted by tests/ut/source_contracts/graph_completion_order_contract.sh.
 //   * "a board with an outstanding claim is running, not wedged" -> SampleHealth
 //     (src/core/device_side/daemon/graph_orchestration.cu).
 

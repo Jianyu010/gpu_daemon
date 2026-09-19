@@ -49,7 +49,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tier", default="tiny", choices=sorted(TIERS))
-    ap.add_argument("--out", default="golden", help="output root (default: ./golden)")
+    ap.add_argument("--out", default="tests/golden", help="output root (default: ./tests/golden)")
     ap.add_argument("--case", nargs="*", default=[], help="subset of case names")
     ap.add_argument("--gdn-from-transformers", action="store_true",
                     help="also emit the HF-backed gdn_scan case")

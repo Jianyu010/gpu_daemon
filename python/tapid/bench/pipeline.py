@@ -1,6 +1,6 @@
 """Pipeline — a list of SOP node kinds -> a SetProgramPayload.
 
-Deliberately identical in behaviour to BuildProgram() in tests/sop_gate_test.cu:
+Deliberately identical in behaviour to BuildProgram() in tests/st/models/sop_gate_test.cu:
 one step per node kind, running straight through. Bare nodes use position as
 layer_idx; explicit Node objects let several SOPs share a transformer layer.
 The last step is TERMINAL | TERMINAL_META so its sink comes from the host-output pool and

@@ -27,7 +27,7 @@ from ..abi import (
 )
 from ..case import Case
 
-# tests/sop_gate_test.cu, kFfn* — keep these in step with that file.
+# tests/st/models/sop_gate_test.cu, kFfn* — keep these in step with that file.
 M = 130
 D_MODEL = 80
 D_FFN = 140

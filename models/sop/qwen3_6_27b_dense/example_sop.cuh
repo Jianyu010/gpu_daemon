@@ -5,7 +5,7 @@
 //
 // A developer SOP TU declares its node kind (and any op ids a test needs to
 // name) in a companion header like this one, so the acceptance runner
-// (tests/sop_gate_test.cu) references a symbol instead of a magic number. Public
+// (tests/st/models/sop_gate_test.cu) references a symbol instead of a magic number. Public
 // SDK headers only — the boundary lint scans this directory.
 
 #include "tapid/sop.cuh"   // BlockClass, FuncType

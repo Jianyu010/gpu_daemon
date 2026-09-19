@@ -4,7 +4,7 @@ Nothing in the model depends on it. It exists so a developer can run the whole
 loop green once, on a fresh checkout, before writing anything real:
 
     python scripts/gen_golden.py --case example_dev_scale
-    ls golden/tiny/example_dev_scale.tapidgold
+    ls tests/golden/tiny/example_dev_scale.tapidgold
 
 It is the Python mirror of `models/workerop/qwen3_6_27b_dense/example_workerop.cu`. Dropping a
 file in this directory is the only step — no shared registry to edit, no
@@ -37,7 +37,7 @@ def ref_example_dev_scale(x: torch.Tensor, weight: torch.Tensor,
 # The case. Returns every tensor the CUDA runner needs, by name.
 #
 # The names here are what you write in the `kKernels[]` row in
-# tests/qwen27b_kernel_test.cu:
+# tests/ut/models/qwen27b_kernel_test.cu:
 #
 #   {"example_dev_scale", qwen27b::op::YourOp, /*n_in=*/1, /*n_wt=*/2,
 #    {"x", nullptr}, {"weight", "bias", nullptr}, "expected", 1e-4f, 1e-4f},

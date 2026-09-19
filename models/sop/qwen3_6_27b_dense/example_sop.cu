@@ -7,7 +7,7 @@
 // headers (scheduler, daemon, device-agent, worker, substrate, registry storage)
 // are rejected by the boundary lint:
 //
-//   bash tests/sdk_boundary_lint.sh --extra-dropin-dir models/sop/qwen3_6_27b_dense
+//   bash tests/ut/source_contracts/sdk_boundary_lint.sh --extra-dropin-dir models/sop/qwen3_6_27b_dense
 //
 // NOTE: the lint greps raw file content, not just #include lines — so do not
 // spell a private header's filename even inside a comment. It will fail.
@@ -47,7 +47,7 @@
 //   stage 0  out = 2 * in     -> lands in claimed scratch, RowStripe edge
 //   stage 1  out = in + 5     -> reads the scratch, writes the terminal sink
 // Net: out = 2*in + 5, which is the oracle the "example" row of
-// tests/sop_gate_test.cu asserts.
+// tests/st/models/sop_gate_test.cu asserts.
 //
 // To watch the harness catch a real error, change the 5.0f below to 6.0f and
 // re-run ./scripts/sdev.sh example — it reports the first bad element with the

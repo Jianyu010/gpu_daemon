@@ -28,7 +28,7 @@ EXPERT = 1
 PACKED_ELEMENTS = 131072
 GOLDEN_PATH = (
     Path(__file__).resolve().parents[4]
-    / "golden/tiny/fa_prefill_e2e.tapidgold"
+    / "tests/golden/tiny/fa_prefill_e2e.tapidgold"
 )
 
 

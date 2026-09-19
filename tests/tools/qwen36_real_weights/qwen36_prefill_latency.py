@@ -499,7 +499,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--reference-dir", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, default=Path("golden/real/issue122-latency"))
+    parser.add_argument("--output-dir", type=Path, default=Path("tests/golden/real/issue122-latency"))
     parser.add_argument(
         "--prompts", type=Path, default=Path(__file__).with_name("prompts.json")
     )

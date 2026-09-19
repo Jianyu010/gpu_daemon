@@ -8,7 +8,7 @@
 // weights, no compute -- so 1-card and 2-card outputs are expected to be
 // bit-identical, which is the correctness signal.
 //
-// Modeled on tests/wheel_e2e_sops.cu BulkRouteMask(1<<1), but dimensioned for
+// Modeled on tests/st/core/wheel_e2e_sops.cu BulkRouteMask(1<<1), but dimensioned for
 // the real 5120-hidden Qwen activation (not the 64-col test vocabulary) and
 // linked into libtapid_py.so via QWEN27B_SOP_SRCS (wildcard).
 

@@ -1,6 +1,6 @@
 """Model-wide final RMSNorm (1-stage, full hidden width).
 
-Mirrors the `final_norm` case in tests/sop_gate_test.cu: a 1-stage SOP over
+Mirrors the `final_norm` case in tests/st/models/sop_gate_test.cu: a 1-stage SOP over
 qwen27b::node::FinalNorm with qwen27b::role::GdnNormScale bound at layer 0
 over the production hidden width (qwen27b::kHidden = 5120).
 """

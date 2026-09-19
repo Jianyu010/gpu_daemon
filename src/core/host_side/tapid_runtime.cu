@@ -2,7 +2,7 @@
 //
 // Implements the public runtime API declared in include/tapid/runtime_api.cuh.
 // This TU includes host_scheduler.cuh PRIVATELY (exactly like src/core/apps/tapid_main.cu
-// and tests/tapid_test_main.cu already do) — the public facade header
+// and tests/st/core/tapid_test_main.cu already do) — the public facade header
 // forward-declares HostScheduler so developer drop-in TUs never see private core. load_model
 // resolves registered layer-shape templates, concatenates fragments into a flat
 // program, and installs it through HostScheduler::set_program; the global

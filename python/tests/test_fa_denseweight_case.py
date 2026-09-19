@@ -5,7 +5,7 @@ from tapid.bench.cases import fa
 
 
 def test_fa_runtime_goldens_are_present_in_a_fresh_checkout():
-    golden = Path(__file__).resolve().parents[2] / "golden/tiny"
+    golden = Path(__file__).resolve().parents[2] / "tests/golden/tiny"
     for name in (
         "fa_prefill_e2e",
         "fa_qkv_proj",

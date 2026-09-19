@@ -1,6 +1,6 @@
 """Case — one pipeline acceptance test.
 
-The python counterpart of a row in kCases[] (tests/sop_gate_test.cu). Same
+The python counterpart of a row in kCases[] (tests/st/models/sop_gate_test.cu). Same
 fields, same meaning; the difference is that make_input/expect are python, so an
 oracle can call torch or read a golden instead of being a C++ lambda that has to
 be compiled in.

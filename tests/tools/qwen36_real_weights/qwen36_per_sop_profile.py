@@ -20,8 +20,8 @@ Usage (after `make tapid-profile-pyshim`):
 
   python3 tests/tools/qwen36_real_weights/qwen36_per_sop_profile.py \\
       --checkpoint /data/models/models--Qwen--Qwen3.6-27B/snapshots/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9 \\
-      --reference-dir golden/real/issue122-core-profile/reference \\
-      --prompts golden/real/issue122-core-profile-prompts.json \\
+      --reference-dir tests/golden/real/issue122-core-profile/reference \\
+      --prompts tests/golden/real/issue122-core-profile-prompts.json \\
       --prompt-indices 0 \\
       --lib build/libtapid_profile_py.so \\
       --gpu 0 \\

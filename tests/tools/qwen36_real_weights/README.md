@@ -36,7 +36,7 @@ python3 tests/tools/qwen36_real_weights/qwen36_mlp_gate.py \
   --layer 0 \
   --activation-dtype auto \
   --cache-dir /datapool/BESTTOOLBOX/hf-cache \
-  --report golden/real/qwen36_layer0_mlp_bf16.json
+  --report tests/golden/real/qwen36_layer0_mlp_bf16.json
 ```
 
 The default revision is an immutable official Qwen checkpoint commit. Override
@@ -45,7 +45,7 @@ snapshot, pass `--checkpoint /path/to/snapshot`; no network call is then made.
 
 The JSON report records the revision, index SHA256, resolved shards, every tensor
 name/shape/dtype, GPU/CUDA version, tolerances, and maximum absolute/relative
-error. Large model files and reports stay outside git (`golden/real/` is ignored).
+error. Large model files and reports stay outside git (`tests/golden/real/` is ignored).
 
 ## Fast unit gate
 
@@ -114,7 +114,7 @@ cd "$HOME/software/gpu_daemon_issue121_prefill"
 PYTHONPATH=python:. python3 \
   tests/tools/qwen36_real_weights/qwen36_prefill_reference.py \
   --checkpoint "$issue121_checkpoint" \
-  --output-dir golden/real/issue121-prefill/reference
+  --output-dir tests/golden/real/issue121-prefill/reference
 '
 ```
 
@@ -129,8 +129,8 @@ cd "$HOME/software/gpu_daemon_issue121_prefill"
 TAPID_PY_LIB="$PWD/build/libtapid_py.so" PYTHONPATH=python:. python3 \
   tests/tools/qwen36_real_weights/qwen36_prefill_tapid.py \
   --checkpoint "$issue121_checkpoint" \
-  --reference-dir golden/real/issue121-prefill/reference \
-  --output-dir golden/real/issue121-prefill/tapid
+  --reference-dir tests/golden/real/issue121-prefill/reference \
+  --output-dir tests/golden/real/issue121-prefill/tapid
 '
 ```
 
@@ -139,9 +139,9 @@ Comparison is CPU-only:
 ```bash
 PYTHONPATH=python:. python3 \
   tests/tools/qwen36_real_weights/qwen36_prefill_compare.py \
-  --reference-dir golden/real/issue121-prefill/reference \
-  --tapid-dir golden/real/issue121-prefill/tapid \
-  --report golden/real/issue121-prefill/comparison.json
+  --reference-dir tests/golden/real/issue121-prefill/reference \
+  --tapid-dir tests/golden/real/issue121-prefill/tapid \
+  --report tests/golden/real/issue121-prefill/comparison.json
 ```
 
 If the report names a diagnostic prompt, rerun just that index with
@@ -167,9 +167,9 @@ TAPID_PY_LIB="$PWD/build/libtapid_profile_py.so" \
 PYTHONPATH=python:tests/tools:. python3 \
   tests/tools/qwen36_real_weights/qwen36_prefill_core_profile.py \
   --checkpoint /path/to/Qwen3.6-27B/snapshot \
-  --prompts golden/real/issue122-core-profile/prompts.json \
-  --reference-dir golden/real/issue122-core-profile/reference \
-  --output-dir golden/real/issue122-core-profile/aggregate-4 \
+  --prompts tests/golden/real/issue122-core-profile/prompts.json \
+  --reference-dir tests/golden/real/issue122-core-profile/reference \
+  --output-dir tests/golden/real/issue122-core-profile/aggregate-4 \
   --prompt-indices 0 --profile-mode aggregate --warmups 1 --repeats 3
 '
 ```

@@ -14,7 +14,7 @@
 #
 # TO ADD YOUR SOP:
 #   1. models/sop/$MODEL/<your>.cu + <your>.cuh  (copy example_sop.*)
-#   2. one row in kCases[] in tests/sop_gate_test.cu
+#   2. one row in kCases[] in tests/st/models/sop_gate_test.cu
 #   3. ./scripts/sdev.sh <your case name>
 #
 # Env:
@@ -62,7 +62,7 @@ say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 # A SOP TU that reaches into the scheduler compiles fine and quietly stops being
 # a drop-in. Cheaper to fail here than to find out at review.
 say "boundary lint (models/sop/$MODEL must include public headers only)"
-bash tests/sdk_boundary_lint.sh --extra-dropin-dir "models/sop/$MODEL"
+bash tests/ut/source_contracts/sdk_boundary_lint.sh --extra-dropin-dir "models/sop/$MODEL"
 rc=$?
 if [[ $rc -ne 0 ]]; then
   echo ""

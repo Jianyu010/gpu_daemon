@@ -14,7 +14,7 @@
 //
 // Kernel-developer surface: this TU includes ONLY public `tapid/*.cuh` headers
 // plus the frozen contract header `models/model_assembly/qwen3_6_27b_dense/model_spec.cuh`. It must keep
-// passing `bash tests/sdk_boundary_lint.sh --extra-dropin-dir models/workerop/qwen3_6_27b_dense`.
+// passing `bash tests/ut/source_contracts/sdk_boundary_lint.sh --extra-dropin-dir models/workerop/qwen3_6_27b_dense`.
 //
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"

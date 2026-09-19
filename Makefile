@@ -87,7 +87,7 @@ CPP_OBJS     := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
 ALL_CU_OBJS  := $(CU_OBJS) $(COMMON_WORKEROP_OBJS)
 # Entrypoint objects each define main(); never link more than one into a binary.
 # src/core/apps/tapid_main.cu is the only entrypoint under src/ (the service CLI); the
-# self-test app's entrypoint lives in tests/ (TAPID_TEST_MAIN_OBJ below), so the
+# self-test app's entrypoint lives in tests/st/core/ (TAPID_TEST_MAIN_OBJ below), so the
 # CU_SRCS wildcard never picks it up.
 ENTRY_OBJS   := $(BUILD_DIR)/tapid_main.o
 LIB_CU_OBJS  := $(filter-out $(ENTRY_OBJS),$(ALL_CU_OBJS))
@@ -135,7 +135,7 @@ SETFLAGS_none  :=
 
 # vpath lets one pattern rule per set cover every source directory. Basenames are
 # unique across these directories; a collision would silently build the wrong file.
-vpath %.cu $(SRC_DIR) $(MODELS_DIR)/workerop/common $(MODELS_DIR)/sop/common $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests tests/phase5a_step6p5_kernels $(MODELS_DIR)/workerop/$(MODEL) $(MODELS_DIR)/sop/$(MODEL) tests/tile_dyn_bench
+vpath %.cu $(SRC_DIR) $(MODELS_DIR)/workerop/common $(MODELS_DIR)/sop/common $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests/st/core tests/st/core/step6p5 tests/st/core/step6p5/phase5a_step6p5_kernels tests/st/models $(MODELS_DIR)/workerop/$(MODEL) $(MODELS_DIR)/sop/$(MODEL) tests/tile_dyn_bench
 vpath %.cpp $(SRC_DIR)
 
 # setobj: source list -> object paths inside a set's directory.
@@ -189,16 +189,16 @@ TAPID_MAIN_OBJ := $(BUILD_DIR)/tapid_main.o
 TAPID_DLINK    := $(BUILD_DIR)/tapid_dlink.o
 TAPID_TARGET   := $(BUILD_DIR)/tapid
 
-IPC_E2E_SRCS   := tests/ipc_e2e_runner.cu
+IPC_E2E_SRCS   := tests/st/core/ipc_e2e_runner.cu
 IPC_E2E_OBJ    := $(BUILD_DIR)/ipc_e2e_runner.o
 IPC_E2E_DLINK  := $(BUILD_DIR)/ipc_e2e_dlink.o
 IPC_E2E_TARGET := $(BUILD_DIR)/ipc_e2e_runner
-PHASE3_E2E_SRCS   := tests/phase3_e2e_runner.cu
+PHASE3_E2E_SRCS   := tests/st/core/phase3_e2e_runner.cu
 PHASE3_E2E_OBJ    := $(BUILD_DIR)/phase3_e2e_runner.o
 PHASE3_E2E_DLINK  := $(BUILD_DIR)/phase3_e2e_dlink.o
 PHASE3_E2E_TARGET := $(BUILD_DIR)/phase3_e2e_runner
 
-PHASE4_E2E_SRCS   := tests/phase4_e2e_runner.cu
+PHASE4_E2E_SRCS   := tests/st/core/phase4_e2e_runner.cu
 PHASE4_E2E_OBJ    := $(BUILD_DIR)/phase4_e2e_runner.o
 PHASE4_E2E_DLINK  := $(BUILD_DIR)/phase4_e2e_dlink.o
 PHASE4_E2E_TARGET := $(BUILD_DIR)/phase4_e2e_runner
@@ -206,9 +206,9 @@ PHASE4_E2E_TARGET := $(BUILD_DIR)/phase4_e2e_runner
 # Phase 4B coord-registry E2E — built with -DTAPID_TEST_COORD so the TestEcho dummy is
 # compiled in. Standalone single-shot compile (own flag set), so it never mixes objects
 # with the flagless production targets above.
-COORD_E2E_SRC     := tests/coord_registry_runner.cu
+COORD_E2E_SRC     := tests/st/core/coord_registry_runner.cu
 COORD_E2E_TARGET  := $(BUILD_DIR)/coord_registry_runner
-COORD_REGISTRY_TEST_SRC := tests/coord_registry_test.cu
+COORD_REGISTRY_TEST_SRC := tests/st/core/coord_registry_test.cu
 COORD_REGISTRY_TEST_TARGET := $(BUILD_DIR)/coord_registry_test
 COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS)
 
@@ -250,10 +250,10 @@ RUNTIME_SHAPE_TEST_TARGET          := $(BUILD_DIR)/runtime_shape_test
 GROUP_RUNTIME_TEST_TARGET          := $(BUILD_DIR)/group_runtime_test
 # Step 6.5 target + developer-TU list (defined early so the phony alias below
 # resolves; the build rule lives further down with the other single-shot rules).
-STEP6P5_KERNEL_SRCS := tests/phase5a_step6p5_kernels/step6p5_workerops.cu \
-                       tests/phase5a_step6p5_kernels/step6p5_sops.cu \
-                       tests/phase5a_step6p5_kernels/step6p5_coord.cu \
-                       tests/phase5a_step6p5_kernels/step6p5_layer_shape.cu
+STEP6P5_KERNEL_SRCS := tests/st/core/step6p5/phase5a_step6p5_kernels/step6p5_workerops.cu \
+                       tests/st/core/step6p5/phase5a_step6p5_kernels/step6p5_sops.cu \
+                       tests/st/core/step6p5/phase5a_step6p5_kernels/step6p5_coord.cu \
+                       tests/st/core/step6p5/phase5a_step6p5_kernels/step6p5_layer_shape.cu
 STEP6P5_TEST_TARGET := $(BUILD_DIR)/phase5a_step6p5_full_procedure_test
 
 # Phase 5b Step 1 — host-side Hugging Face Qwen model-format adapter gate.
@@ -326,37 +326,37 @@ graph-runtime-test: $(GRAPH_RUNTIME_TEST_TARGET)
 # every other drop-in surface: a SOP TU that reaches into the scheduler is a
 # gate failure, not a review comment.
 test-tile-strategy-host-contract:
-	bash tests/tile_strategy_host_contract.sh
+	bash tests/ut/source_contracts/tile_strategy_host_contract.sh
 
 test-graph-completion-order:
-	bash tests/graph_completion_order_contract.sh
+	bash tests/ut/source_contracts/graph_completion_order_contract.sh
 
 test-dynamic-production-cutover:
-	bash tests/dynamic_production_cutover_contract.sh
+	bash tests/ut/source_contracts/dynamic_production_cutover_contract.sh
 
 test-rectangle-worker-contract:
-	bash tests/rectangle_worker_contract.sh
+	bash tests/ut/source_contracts/rectangle_worker_contract.sh
 
 test-core-model-boundary:
-	bash tests/core_model_boundary.sh
+	bash tests/ut/source_contracts/core_model_boundary.sh
 
 test-phase1c5-rowreduce-contract:
-	bash tests/phase1c5_rowreduce_contract.sh
+	bash tests/ut/source_contracts/phase1c5_rowreduce_contract.sh
 
 test-phase1c6-node-ids-contract:
-	bash tests/phase1c6_node_ids_contract.sh
+	bash tests/ut/source_contracts/phase1c6_node_ids_contract.sh
 
 sdk-boundary-lint:
-	bash tests/sdk_boundary_lint.sh --extra-dropin-dir $(MODELS_DIR)/sop/$(MODEL)
+	bash tests/ut/source_contracts/sdk_boundary_lint.sh --extra-dropin-dir $(MODELS_DIR)/sop/$(MODEL)
 
 test-phase5a-step4p5-source-contracts:
-	bash tests/phase5a_step4p5_source_contracts.sh
+	bash tests/ut/source_contracts/phase5a_step4p5_source_contracts.sh
 
 test-phase5a-step5-source-contracts:
-	bash tests/phase5a_step5_source_contracts.sh
+	bash tests/ut/source_contracts/phase5a_step5_source_contracts.sh
 
 test-phase5a-step6p5-source-contracts:
-	bash tests/phase5a_step6p5_source_contracts.sh
+	bash tests/ut/source_contracts/phase5a_step6p5_source_contracts.sh
 
 # Single-shot build with the test flag: nvcc compiles + device-links all sources in one
 # invocation (-rdc=true), keeping flagged objects out of build/ so other targets are unaffected.
@@ -367,11 +367,11 @@ $(eval $(call LINK_SET,coord,$(COORD_REGISTRY_TEST_TARGET),\
 
 # Expert-FFN kernel test: compile the test + the kernel core together in one nvcc
 # invocation (-rdc device-link is automatic for a single-call executable build).
-$(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(SRC_DIR)/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
+$(EXPERT_FFN_TEST_TARGET): tests/ut/models/expert_ffn_test.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(SRC_DIR)/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # DataBlock substrate gate: test only (headers are self-contained; no daemon objects).
-$(DATABLOCK_TEST_TARGET): tests/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
+$(DATABLOCK_TEST_TARGET): tests/ut/core/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
 # Pipeline gate (Step 2). Gate A is host-only (validator/builder/unroll/ABI). Gate B runs the
@@ -380,23 +380,23 @@ $(DATABLOCK_TEST_TARGET): tests/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
 # objects never land in build/, production targets unaffected). Gate B is runtime-gated on GPUs.
 PIPELINE_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS)
 $(eval $(call LINK_SET,trace,$(PIPELINE_TEST_TARGET),\
-    $(call setobj,trace,$(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/pipeline_test.cu)))
+    $(call setobj,trace,$(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/st/core/pipeline_test.cu)))
 
 SOP_TEST_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu $(MODELS_DIR)/sop/common/builtin_sops.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS)
 $(eval $(call LINK_SET,trace,$(SOP_TEST_TARGET),\
-    $(call setobj,trace,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test.cu tests/sop_test_sops.cu)))
+    $(call setobj,trace,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/st/core/sop_test.cu tests/st/core/sop_test_sops.cu)))
 
 # Registered-SOP acceptance runner. Same lib/flag set as sop_test (no builtins, so
 # the registrar path is the only source of SOPs) plus the Step-3 gate SOPs — which
 # is what lets a case row reuse an existing gate — plus every developer SOP TU.
 $(eval $(call LINK_SET,sopdev,$(SOP_GATE_TEST_TARGET),\
-    $(call setobj,sopdev,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(MODEL_SOP_SRCS) $(MODEL_WORKEROP_SRCS))))
+    $(call setobj,sopdev,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/st/models/sop_gate_test.cu tests/st/core/sop_test_sops.cu $(MODEL_SOP_SRCS) $(MODEL_WORKEROP_SRCS))))
 
 # Python pipeline scaffold (./scripts/pdev.sh). Shared library over the flat C ABI
 # in src/core/host_side/pyshim.cu; python drives it with ctypes and owns the weights.
 #
 # TU set = sop_gate_test's, with the entrypoint TU swapped:
-#   tests/sop_gate_test.cu is OUT (it owns main() and a C++ case table), and
+#   tests/st/models/sop_gate_test.cu is OUT (it owns main() and a C++ case table), and
 #   src/core/host_side/pyshim.cu is IN — the boundary itself. pyshim.cu lives under
 #   src/tapid/, which CU_SRCS does not wildcard, so it cannot leak into any
 #   other target.
@@ -413,7 +413,7 @@ $(eval $(call LINK_SET,sopdev,$(SOP_GATE_TEST_TARGET),\
 # models/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu. Before that landed, such a SOP resolved
 # its stages to nothing under sdev.sh. See scripts/README.md §2 for the full
 # source-to-binary matrix.)
-PYSHIM_SRCS   := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test_sops.cu \
+PYSHIM_SRCS   := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/st/core/sop_test_sops.cu \
                  $(MODEL_SOP_SRCS) $(MODEL_WORKEROP_SRCS) $(SRC_DIR)/core/host_side/pyshim.cu
 $(eval $(call LINK_SHARED,pyshim,$(PYSHIM_TARGET),$(call setobj,pyshim,$(PYSHIM_SRCS))))
 $(eval $(call LINK_SHARED,profilepy,$(PROFILE_PYSHIM_TARGET),$(call setobj,profilepy,$(PYSHIM_SRCS))))
@@ -423,13 +423,13 @@ $(eval $(call LINK_SHARED,profilepy,$(PROFILE_PYSHIM_TARGET),$(call setobj,profi
 # TOKEN_BUFFERS override) so --profile-bin can dump a raw CoreProfile blob per
 # SOP. Source set is identical to sop_gate_test (sopdev), only the SETFLAGS
 # change.
-SOP_GATE_PROFILE_SRCS := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(MODEL_SOP_SRCS) $(MODEL_WORKEROP_SRCS)
+SOP_GATE_PROFILE_SRCS := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/st/models/sop_gate_test.cu tests/st/core/sop_test_sops.cu $(MODEL_SOP_SRCS) $(MODEL_WORKEROP_SRCS)
 $(eval $(call LINK_SET,sopgate_profile,$(SOP_GATE_PROFILE_TEST_TARGET),$(call setobj,sopgate_profile,$(SOP_GATE_PROFILE_SRCS))))
 
-$(CORE_PROFILE_TEST_TARGET): tests/core_profile_test.cu $(HEADERS) | $(BUILD_DIR)
+$(CORE_PROFILE_TEST_TARGET): tests/ut/core/core_profile_test.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_CORE_PROFILE $< -o $@
 
-$(GRAPH_BUILDER_TEST_TARGET): tests/graph_builder_test.cu $(SRC_DIR)/core/shared/registries.cu \
+$(GRAPH_BUILDER_TEST_TARGET): tests/ut/core/graph_builder_test.cu $(SRC_DIR)/core/shared/registries.cu \
 		$(MODELS_DIR)/sop/common/builtin_sops.cu $(COMMON_WORKEROP_SRCS) $(MODEL_WORKEROP_SRCS) \
 		models/sop/qwen3_6_27b_dense/gdn_sop.cu models/sop/qwen3_6_27b_dense/fa_sop.cu \
 		models/sop/qwen3_6_27b_dense/mlp_sop.cu models/sop/qwen3_6_27b_dense/final_norm_sop.cu \
@@ -438,20 +438,20 @@ $(GRAPH_BUILDER_TEST_TARGET): tests/graph_builder_test.cu $(SRC_DIR)/core/shared
 
 # Same standalone shape as graph-builder-test plus the graph runtime TU: the
 # whole point of the S1 ABI is that InitBatch needs no daemon to run.
-$(GRAPH_RUNTIME_TEST_TARGET): tests/graph_runtime_test.cu \
+$(GRAPH_RUNTIME_TEST_TARGET): tests/ut/core/graph_runtime_test.cu \
 		$(SRC_DIR)/core/device_side/daemon/graph_orchestration.cu $(SRC_DIR)/core/shared/registries.cu \
 		$(MODELS_DIR)/workerop/common/expert_ffn.cu models/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu \
 		models/workerop/qwen3_6_27b_dense/down_accum_workerop.cu models/sop/qwen3_6_27b_dense/mlp_sop.cu \
 		$(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
-$(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/core/shared/registries.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
+$(WORKEROP_TEST_TARGET): tests/ut/core/workerop_test.cu $(SRC_DIR)/core/shared/registries.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
-$(RUNTIME_SHAPE_TEST_TARGET): tests/runtime_shape_test.cu $(HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) tests/runtime_shape_test.cu -o $@
+$(RUNTIME_SHAPE_TEST_TARGET): tests/ut/core/runtime_shape_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) tests/ut/core/runtime_shape_test.cu -o $@
 
-$(GROUP_RUNTIME_TEST_TARGET): tests/group_runtime_test.cu $(SRC_DIR)/core/shared/registries.cu \
+$(GROUP_RUNTIME_TEST_TARGET): tests/ut/core/group_runtime_test.cu $(SRC_DIR)/core/shared/registries.cu \
 		$(MODELS_DIR)/workerop/common/expert_ffn.cu models/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu \
 		models/workerop/qwen3_6_27b_dense/down_accum_workerop.cu models/sop/qwen3_6_27b_dense/mlp_sop.cu \
 		$(HEADERS) | $(BUILD_DIR)
@@ -461,29 +461,29 @@ $(GROUP_RUNTIME_TEST_TARGET): tests/group_runtime_test.cu $(SRC_DIR)/core/shared
 # supplies all SOPs/WorkerOPs) + N_WORK_SLABS=9 so >= 2 batches can hold reservations.
 WHEEL_E2E_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu $(MODELS_DIR)/sop/common/builtin_sops.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS)
 $(eval $(call LINK_SET,wheel,$(WHEEL_E2E_TARGET),\
-    $(call setobj,wheel,$(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/wheel_e2e_test.cu tests/wheel_e2e_sops.cu)))
+    $(call setobj,wheel,$(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/st/core/wheel_e2e_test.cu tests/st/core/wheel_e2e_sops.cu)))
 
 # Step 4.5 Tiers 2/3: full runtime + the SDK-pure movement vocabulary (same pattern as
 # wheel-e2e-test). Trace flag for the boundary-lineage asserts; slab knob for concurrency.
 $(eval $(call LINK_SET,wheel,$(MOVEMENT_E2E_TARGET),\
-    $(call setobj,wheel,$(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/movement_e2e_test.cu tests/wheel_e2e_sops.cu)))
+    $(call setobj,wheel,$(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/st/core/movement_e2e_test.cu tests/st/core/wheel_e2e_sops.cu)))
 
 # Phase 5a Step 6 — layer-shape template SDK drop-in (host-only registry; no
 # daemon objects, no GPU launch). Single-shot with the g_layer_shapes[] table
 # owner in src/tapid/. The drop-in TU includes only tapid/layer_shape.cuh.
-$(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET): tests/sdk_dropin_layer_shape_test.cu src/core/host_side/tapid_layer_shape.cu $(HEADERS) | $(BUILD_DIR)
+$(SDK_DROPIN_LAYER_SHAPE_TEST_TARGET): tests/ut/core/sdk/sdk_dropin_layer_shape_test.cu src/core/host_side/tapid_layer_shape.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Phase 5a Step 6 — WorkerOP/SOP/coord drop-in registration smokes. Single-shot
 # with src/core/shared/registries.cu (Registrar ctor + RegistryList + HostSopFor). No GPU
 # launch; the drop-in TU includes only the matching tapid/*.cuh public header.
-$(SDK_DROPIN_WORKEROP_TEST_TARGET): tests/sdk_dropin_workerop_test.cu src/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
+$(SDK_DROPIN_WORKEROP_TEST_TARGET): tests/ut/core/sdk/sdk_dropin_workerop_test.cu src/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
-$(SDK_DROPIN_SOP_TEST_TARGET): tests/sdk_dropin_sop_test.cu src/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
+$(SDK_DROPIN_SOP_TEST_TARGET): tests/ut/core/sdk/sdk_dropin_sop_test.cu src/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
-$(SDK_DROPIN_COORD_TEST_TARGET): tests/sdk_dropin_coord_test.cu src/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
+$(SDK_DROPIN_COORD_TEST_TARGET): tests/ut/core/sdk/sdk_dropin_coord_test.cu src/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Phase 5a Step 6 — runtime facade smoke (full lib + the new facade/table TUs
@@ -507,9 +507,9 @@ $(eval $(call LINK_SET,none,$(DENSEWEIGHT_GPU_TEST_TARGET),\
 # protocols). GPU test: load_model, feed/gather with CPU oracle, coordination
 # control + injection, perf guard.
 $(eval $(call LINK_SET,full,$(STEP6P5_TEST_TARGET),\
-    $(call setobj,full,$(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(STEP6P5_KERNEL_SRCS) tests/phase5a_step6p5_full_procedure_test.cu)))
+    $(call setobj,full,$(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(STEP6P5_KERNEL_SRCS) tests/st/core/step6p5/phase5a_step6p5_full_procedure_test.cu)))
 
-$(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/phase5b_step1_model_format_test.cu models/model_assembly/qwen3_6_27b_dense/hf_format.cu $(HEADERS) | $(BUILD_DIR)
+$(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/ut/models/phase5b_step1_model_format_test.cu models/model_assembly/qwen3_6_27b_dense/hf_format.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Phase 5b — Qwen3.6-27B golden-driven kernel gate. Single-shot compile of the
@@ -567,8 +567,18 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/core/device_side/worker/%.cu | $(BUILD_DIR)
 $(BUILD_DIR)/%.o: $(SRC_DIR)/core/apps/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
-# compile CUDA integration runners from tests/
-$(BUILD_DIR)/%.o: tests/%.cu | $(BUILD_DIR)
+# compile CUDA integration runners from tests/st/core/ (tapid_test_main.o,
+# ipc_e2e_runner.o, phase3_e2e_runner.o, phase4_e2e_runner.o, plus
+# runtime_api_test.o / denseweight_gpu_test.o pulled in via LINK_SET(none, ...)
+# above) — these are the flat build/ objects that still come from a single .cu
+# rather than a whole-source-list single-shot compile.
+$(BUILD_DIR)/%.o: tests/st/core/%.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+# compile CUDA integration runners from tests/ut/models/ (qwen27b_kernel_test.o,
+# pulled in via LINK_SET(none, ...) above for op-body-bench and
+# qwen27b-kernel-test).
+$(BUILD_DIR)/%.o: tests/ut/models/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 # compile the tapid facade/table TUs into the flagless set
@@ -631,19 +641,19 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 test-contracts: $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) tests/phase3_contracts.cu -o $(BUILD_DIR)/phase3_contracts
+	$(NVCC) $(NVCC_FLAGS) tests/ut/core/phase3_contracts.cu -o $(BUILD_DIR)/phase3_contracts
 	$(BUILD_DIR)/phase3_contracts
 
 test-device-agent-contracts: $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) tests/phase3_device_agent_contracts.cu -o $(BUILD_DIR)/phase3_device_agent_contracts
+	$(NVCC) $(NVCC_FLAGS) tests/ut/core/phase3_device_agent_contracts.cu -o $(BUILD_DIR)/phase3_device_agent_contracts
 	$(BUILD_DIR)/phase3_device_agent_contracts
 
 test-decoder-contracts: $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) tests/phase3_decoder_contracts.cu -o $(BUILD_DIR)/phase3_decoder_contracts
+	$(NVCC) $(NVCC_FLAGS) tests/ut/core/phase3_decoder_contracts.cu -o $(BUILD_DIR)/phase3_decoder_contracts
 	$(BUILD_DIR)/phase3_decoder_contracts
 
 test-host-command-contracts: $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) tests/phase3_host_command_contracts.cu -o $(BUILD_DIR)/phase3_host_command_contracts
+	$(NVCC) $(NVCC_FLAGS) tests/ut/core/phase3_host_command_contracts.cu -o $(BUILD_DIR)/phase3_host_command_contracts
 	$(BUILD_DIR)/phase3_host_command_contracts
 
 test-daemon-layout:
@@ -658,40 +668,40 @@ test-jobissuer-pipeline-source:
 test-command-exercise-source: test-phase3-e2e-source
 
 test-phase3-e2e-source:
-	@grep -q 'phase3-e2e' tests/phase3_e2e_runner.cu
-	@grep -q 'TAPID_PHASE3_EXERCISE_COMMANDS' tests/phase3_e2e_runner.cu
-	@grep -q 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu
-	@grep -q 'set_pipeline' tests/phase3_e2e_runner.cu
-	@grep -q 'update_directive' tests/phase3_e2e_runner.cu
-	@grep -q 'TAPID_PHASE3_SWITCH_DRAIN' tests/phase3_e2e_runner.cu
-	@grep -q 'pipeline-switch-drain' tests/phase3_e2e_runner.cu
-	@if grep -q 'TAPID_PHASE3_' tests/tapid_test_main.cu; then \
-		echo "Phase 3 E2E probes must not live in tests/tapid_test_main.cu"; exit 1; \
+	@grep -q 'phase3-e2e' tests/st/core/phase3_e2e_runner.cu
+	@grep -q 'TAPID_PHASE3_EXERCISE_COMMANDS' tests/st/core/phase3_e2e_runner.cu
+	@grep -q 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/st/core/phase3_e2e_runner.cu
+	@grep -q 'set_pipeline' tests/st/core/phase3_e2e_runner.cu
+	@grep -q 'update_directive' tests/st/core/phase3_e2e_runner.cu
+	@grep -q 'TAPID_PHASE3_SWITCH_DRAIN' tests/st/core/phase3_e2e_runner.cu
+	@grep -q 'pipeline-switch-drain' tests/st/core/phase3_e2e_runner.cu
+	@if grep -q 'TAPID_PHASE3_' tests/st/core/tapid_test_main.cu; then \
+		echo "Phase 3 E2E probes must not live in tests/st/core/tapid_test_main.cu"; exit 1; \
 	fi
 
 test-phase3c-source-contracts:
-	bash tests/phase3c_source_contracts.sh
+	bash tests/ut/source_contracts/phase3c_source_contracts.sh
 
 test-phase5a-step2-source-contracts:
-	bash tests/phase5a_step2_source_contracts.sh
+	bash tests/ut/source_contracts/phase5a_step2_source_contracts.sh
 
 test-phase5a-step3-source-contracts:
-	bash tests/phase5a_step3_source_contracts.sh
+	bash tests/ut/source_contracts/phase5a_step3_source_contracts.sh
 
 test-phase5a-step4-source-contracts:
-	bash tests/phase5a_step4_source_contracts.sh
+	bash tests/ut/source_contracts/phase5a_step4_source_contracts.sh
 
 test-phase4-contracts: $(BUILD_DIR)
-	$(NVCC) $(NVCC_FLAGS) tests/phase4_contracts.cu -o $(BUILD_DIR)/phase4_contracts
+	$(NVCC) $(NVCC_FLAGS) tests/ut/core/phase4_contracts.cu -o $(BUILD_DIR)/phase4_contracts
 	$(BUILD_DIR)/phase4_contracts
 
 test-phase4b-shutdown-contracts:
-	bash tests/phase4b_shutdown_contracts.sh
+	bash tests/ut/source_contracts/phase4b_shutdown_contracts.sh
 
 test-phase4-e2e-source:
-	@grep -q 'phase4-e2e' tests/phase4_e2e_runner.cu
-	@grep -q 'TAPID_PHASE4_DEFAULTS' tests/phase4_e2e_runner.cu
-	@grep -q 'TAPID_PHASE4_ROUND_TRIP' tests/phase4_e2e_runner.cu
-	@grep -q 'TAPID_PHASE4_ZERO_REJECT' tests/phase4_e2e_runner.cu
-	@grep -q 'TAPID_PHASE4_HOTSPOT_THRESHOLD' tests/phase4_e2e_runner.cu
-	@grep -q 'update_config' tests/phase4_e2e_runner.cu
+	@grep -q 'phase4-e2e' tests/st/core/phase4_e2e_runner.cu
+	@grep -q 'TAPID_PHASE4_DEFAULTS' tests/st/core/phase4_e2e_runner.cu
+	@grep -q 'TAPID_PHASE4_ROUND_TRIP' tests/st/core/phase4_e2e_runner.cu
+	@grep -q 'TAPID_PHASE4_ZERO_REJECT' tests/st/core/phase4_e2e_runner.cu
+	@grep -q 'TAPID_PHASE4_HOTSPOT_THRESHOLD' tests/st/core/phase4_e2e_runner.cu
+	@grep -q 'update_config' tests/st/core/phase4_e2e_runner.cu

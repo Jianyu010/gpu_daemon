@@ -3,7 +3,7 @@
 These exist to prove the python scaffold is FAITHFUL: same node kinds, same
 input, same oracle, same tolerance as the C++ rows, so `pdev.sh example` and
 `sdev.sh example` must agree. Divergence means the scaffold is wrong, not the
-SOP. Keep them in step with tests/sop_gate_test.cu.
+SOP. Keep them in step with tests/st/models/sop_gate_test.cu.
 
 A real new SOP gets its own file next to this one; see `example` for the shape.
 """
@@ -43,7 +43,7 @@ def build(abi):
     rows, cols = _block_dims(abi)
 
     return [
-        # tests/sop_gate_test.cu "example" — the drop-in template SOP.
+        # tests/st/models/sop_gate_test.cu "example" — the drop-in template SOP.
         # 2 stages over a ping-pong scratch, out = 2*in + 5.
         Case(
             name="example",
@@ -56,7 +56,7 @@ def build(abi):
             ports_from="example",
         ),
 
-        # tests/sop_gate_test.cu "chain" — Gate C's value oracle. Four stages
+        # tests/st/models/sop_gate_test.cu "chain" — Gate C's value oracle. Four stages
         # over three registered SOPs, one RowStripe edge and one FullBarrier
         # edge: proves SopFor drives the stage lists, both M4 predicate shapes
         # clear, and claimed scratch chains.
@@ -72,7 +72,7 @@ def build(abi):
             ports_from="chain",
         ),
 
-        # tests/sop_gate_test.cu "residual" — Gate R. The stage-1 body declares
+        # tests/st/models/sop_gate_test.cu "residual" — Gate R. The stage-1 body declares
         # n_inputs=2 and reads the SOP SOURCE through ctx.in(1): the transformer
         # fork-join h = x + Mixer(x).
         Case(

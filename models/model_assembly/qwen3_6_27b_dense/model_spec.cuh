@@ -5,7 +5,7 @@
 // model_spec.cuh — Day-0 frozen contract for the Qwen3.6-27B port (formerly qwen27b_contract.cuh).
 //
 // This is CLIENT code, not TAPID core. It includes only public SDK headers
-// and must keep passing tests/sdk_boundary_lint.sh.
+// and must keep passing tests/ut/source_contracts/sdk_boundary_lint.sh.
 //
 // It exists so the two implementation tracks can proceed independently:
 //
