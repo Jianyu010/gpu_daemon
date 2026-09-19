@@ -109,6 +109,7 @@ CONTRACTS=(
   "test-graph-completion-order"
   "test-phase4b-shutdown-contracts"
   "test-core-model-boundary"
+  "test-phase1c5-rowreduce-contract"
 )
 
 selected() {   # key -> 0 if it should run

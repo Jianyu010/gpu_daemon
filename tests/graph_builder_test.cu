@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <type_traits>
 
 #include "graph_orchestration.cuh"
@@ -382,11 +383,33 @@ void TestEveryDynamicQwenSopDrainsAtAcceptanceRows()
     constexpr uint32_t rows_to_scan[] = {
         1u, 4u, 13u, 32u, 64u, 80u, 81u, 160u,
         1024u, 4096u, 10240u};
+    // This target also links src/sops_builtin.cu (for
+    // TestUniformPlanUsesRegisteredDescriptorShape's registry-wide audit),
+    // which registers the fixture SOPs Legacy/TestA/TestB (node kinds
+    // 0/1/2): a 1-stage MatrixSum body with params.gemm left entirely zero.
+    // Those trip the dynamic_rows filter below the same way a real dynamic
+    // Qwen SOP would (tile_m == 0 reads as "dynamic"), but their tile_k is
+    // also 0 — not a Qwen SOP forgetting to set it, just a non-Qwen fixture
+    // this scan was never meant to visit. Scope the scan to Qwen SOPs by
+    // registration name: every REGISTER_SOP in tests/qwen27b_sops/*.cu tags
+    // itself with a "qwen27b_" prefix (REGISTER_SOP(qwen27b_gdn, ...),
+    // REGISTER_SOP(qwen27b_fa, ...), etc.) while the builtins register as
+    // bare "legacy"/"test_a"/"test_b". Filtering on the name prefix keeps
+    // the input_cols != 0 assertion strict for every Qwen SOP — unlike
+    // skipping tile_k == 0 entries, which would hide a Qwen SOP that itself
+    // forgot to set tile_k.
+    constexpr char kQwenSopPrefix[] = "qwen27b_";
+    constexpr size_t kQwenSopPrefixLen = sizeof(kQwenSopPrefix) - 1u;
     const tapid::RegistrationList& registrations = tapid::RegistryList();
+    uint32_t qwen_sop_total = 0u;
     uint32_t scanned = 0u;
     for (uint32_t i = 0u; i < registrations.n; ++i) {
         const tapid::Registration& reg = registrations.items[i];
         if (reg.plane != tapid::Plane::Sop) continue;
+        if (std::strncmp(reg.name, kQwenSopPrefix, kQwenSopPrefixLen) != 0) {
+            continue;
+        }
+        ++qwen_sop_total;
         const SOP& sop = *(const SOP*)reg.payload;
         bool dynamic_rows = true;
         for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
@@ -412,6 +435,15 @@ void TestEveryDynamicQwenSopDrainsAtAcceptanceRows()
         }
         ++scanned;
     }
+    // Every REGISTER_SOP(qwen27b_*, ...) linked into this target must be
+    // visited by the name filter above, so a prefix typo (or a future SOP
+    // registered under a name that doesn't match) can't silently shrink
+    // this scan: gdn_sop.cu contributes 4 (qwen27b_gdn[_bf16],
+    // qwen27b_gdn_e2e[_bf16]), fa_sop.cu contributes 4 (qwen27b_fa[_bf16],
+    // qwen27b_fa_e2e[_bf16]), mlp_sop.cu contributes 5 (qwen27b_mlp[_bf16],
+    // qwen27b_mlp_gdn_e2e[_bf16], qwen27b_mlp_gate_test), and
+    // final_norm_sop.cu contributes 1 (qwen27b_final_norm) == 14 total.
+    assert(qwen_sop_total == 14u);
     // MLP/FA/GDN production F32+BF16 and final norm are all dynamic.
     assert(scanned >= 7u);
 }
@@ -634,9 +666,23 @@ void TestBuilderUsesRegisteredDimensionRule()
     identity.stage[0].params.gemm.tile_k = 512u;
     const Step step{BlockClass::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     NodeGraphStorage graph{};
-    assert(BuildNodeGraph(step, identity, kLegacyRows, 512u, &graph) ==
-           GraphBuildStatus::Ok);
-    assert(graph.lists[0].plan.completion_cols == 4u);
+    uint32_t out_cols = 0u;
+    assert(BuildNodeGraph(step, identity, kLegacyRows, 512u, &graph, true,
+                          nullptr, &out_cols) == GraphBuildStatus::Ok);
+    // RmsNorm's registered descriptor (qwen27b::desc::RmsNorm) uses
+    // KernelDimRule::Identity, so the resolved width must come from tile_k
+    // (512) and ignore the decoy tile_n (1024) — this is the "registered
+    // dimension rule" the test name refers to: BuildNodeGraph must consult
+    // the descriptor's dim_rule rather than defaulting to a GEMM-shaped
+    // (tile_n) read.
+    assert(out_cols == 512u);
+    // RmsNorm's descriptor also declares StageShape::RowReduce. Since
+    // 6ffcb34 (registry-derived row-reduce tiling), UniformPlan reads that
+    // shape off the registered descriptor and gives such ops a single
+    // full-row column group — completion_cols == 1 here — rather than the
+    // pre-6ffcb34 COL_DIM_PER_BLOCK-tiled split this SOP is unrelated to
+    // (512 / 128 would have been 4).
+    assert(graph.lists[0].plan.completion_cols == 1u);
 }
 
 void TestProgramBuildUsesGlobalCsrOffsets()
