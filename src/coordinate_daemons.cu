@@ -930,13 +930,20 @@ __device__ bool ProcessRequestSlot(uint32_t slot)
             uint32_t grant_slot = req.grant_slot_idx;
             if (prov_dev >= d_config.active_device_count || grant_slot >= GRANT_LIST_CAPACITY) return true;
             CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
+
+            // Publish requester intent before making CG_REVOKED visible. If the grant CAS comes
+            // first, the provider can complete its fast drain, store CR_CANCELED, and reclaim the
+            // grant before this requester resumes; a later CR_STALED store would then regress the
+            // terminal request with no provider left to cancel it again. The system fence makes
+            // STALED visible before either the revoke CAS/audit path or its readiness baton.
+            req.status.store(CR_STALED, cuda::memory_order_release);
+            __threadfence_system();
             CoordGrantStatus expected = CG_ACTIVE;
             if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
                 cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
                 ArmGrantBaton(d_config.peer_ready[prov_dev], grant.urgency_layer,
                               (uint16_t)grant_slot, grant.generation, /*revoke=*/true);
             }
-            req.status.store(CR_STALED, cuda::memory_order_release);
             return false;
         }
         return true;   // still fulfilled/active; self-rearm to keep monitoring retract condition
