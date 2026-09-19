@@ -449,6 +449,11 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
                      "is not resident, so nothing would ever drain this batch");
             return TAPID_ERR_STATE;
         }
+        if (!s->sched.HasExecutionPlan()) {
+            SetError("tapid_submit: no execution plan installed — call tapid_set_program() "
+                     "before submitting; nothing was queued");
+            return TAPID_ERR_STATE;
+        }
         for (uint32_t logical_id = 0u; logical_id < s->n_devices; logical_id++) {
             if (!s->sched.IsWeightBound((int)logical_id)) {
                 SetError("tapid_submit: a logical device has neither DenseWeight nor "
@@ -494,6 +499,11 @@ int tapid_submit_v2(TapidSession* s, uint64_t request_id, const void* data, size
         }
         if (!s->launched) {
             SetError("tapid_submit_v2: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        if (!s->sched.HasExecutionPlan()) {
+            SetError("tapid_submit_v2: no execution plan installed — call tapid_set_program() "
+                     "before submitting; nothing was queued");
             return TAPID_ERR_STATE;
         }
         for (uint32_t logical_id = 0u; logical_id < s->n_devices; logical_id++) {

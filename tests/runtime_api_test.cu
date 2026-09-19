@@ -16,7 +16,8 @@
 // so the first submitted row is input + one expert matrix per repeated node +
 // one terminal node. Rich SOP chains stay sop_test's scope.
 //
-// Build: single-shot nvcc with the full lib (excludes main.cu/tapid_main.cu);
+// Build: single-shot nvcc with the full lib (excluding the service entrypoint
+// src/tapid_main.cu; the self-test entrypoint is tests/tapid_test_main.cu);
 // src/tapid_runtime.cu + src/tapid_layer_shape.cu are pulled in via CU_SRCS.
 
 #include <algorithm>

@@ -105,7 +105,8 @@ handed. `vpath` (Makefile line 91) lets a single pattern rule reach into
 | Source | `qwen27b_kernel_test` | `sop_gate_test` | `libtapid_py.so` |
 |---|:--:|:--:|:--:|
 | `src/*.cu` except entrypoints | ✅ | ✅ | ✅ |
-| &nbsp;&nbsp;↳ `src/main.cu`, `src/tapid_main.cu` | ❌ | ❌ | ❌ |
+| &nbsp;&nbsp;↳ `src/tapid_main.cu` | ❌ | ❌ | ❌ |
+| `tests/tapid_test_main.cu` (self-test entrypoint) | ❌ | ❌ | ❌ |
 | &nbsp;&nbsp;↳ `src/sops_builtin.cu` | ✅ | ❌ | ❌ |
 | `src/kernels/*.cu` | ✅ | ✅ | ✅ |
 | `src/*.cpp` (`CPP_SRCS`) | ✅ | ✅ | ✅ |

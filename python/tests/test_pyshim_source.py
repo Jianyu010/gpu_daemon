@@ -7,6 +7,38 @@ def _shim_source() -> str:
     )
 
 
+def _function_source(source: str, name: str, next_name: str) -> str:
+    return source.split(f"int {name}(", 1)[1].split(f"int {next_name}(", 1)[0]
+
+
+def test_submit_entrypoints_prioritize_missing_plan_and_keep_race_defense():
+    source = _shim_source()
+    cases = (
+        ("tapid_submit", "tapid_submit_v2", "s->sched.SubmitToken("),
+        ("tapid_submit_v2", "tapid_fetch", "s->sched.SubmitTokenTyped("),
+    )
+
+    for name, next_name, dispatch in cases:
+        body = _function_source(source, name, next_name)
+        launched = body.find("s->launched")
+        plan = body.find("s->sched.HasExecutionPlan()")
+        weights = body.find("s->sched.IsWeightBound")
+        submit = body.find(dispatch)
+        race = body.find("shape == TensorShapeStatus::NoExecutionPlan", submit)
+
+        assert launched >= 0, f"{name} must validate launched state"
+        assert launched < plan < weights < submit, (
+            f"{name} must report a missing execution plan before weight state "
+            "and before scheduler submission"
+        )
+        assert race > submit, (
+            f"{name} must retain the post-submit NoExecutionPlan race defense"
+        )
+        plan_branch = body[plan:weights]
+        assert "return TAPID_ERR_STATE;" in plan_branch
+        assert "no execution plan" in plan_branch
+
+
 def test_tapid_submit_rejects_out_of_range_expert_before_forwarding():
     source = _shim_source()
     submit = source.split("int tapid_submit(", 1)[1].split("int64_t tapid_fetch(", 1)[0]

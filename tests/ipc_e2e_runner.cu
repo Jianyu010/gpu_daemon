@@ -147,9 +147,25 @@ bool CasePing(int fd) {
     return ok;
 }
 
+bool ExpectNoPlanError(int fd, IpcRequestType type, const void* payload,
+                       size_t payload_size, const char* form) {
+    if (!SendReq(fd, type, payload, payload_size)) return false;
+    uint8_t status;
+    std::vector<uint8_t> response;
+    if (!RecvResp(fd, status, response)) return false;
+    const std::string msg = response.empty()
+        ? std::string() : std::string(reinterpret_cast<const char*>(response.data()));
+    const bool ok = status == static_cast<uint8_t>(IpcStatus::Error) &&
+                    msg.find("no execution plan") != std::string::npos;
+    std::printf("[ipc submit-no-plan:%s] status=%u (%s) %s\n", form, status,
+                msg.c_str(), ok ? "PASS (refused)" : "FAIL");
+    return ok;
+}
+
 // Nothing installed yet (no program, empty PipelineDescriptor): the server must
 // refuse the submit with an explicit IpcStatus::Error naming the cause, instead
-// of acking a batch nothing could ever issue. Must run before any set_* case.
+// of acking a batch nothing could ever issue. Both wire submit forms are checked
+// independently. Must run before any set_* case.
 bool CaseSubmitNoPlan(int fd, HostScheduler& sched) {
     if (sched.HasExecutionPlan()) {
         std::printf("[ipc submit-no-plan] a program/pipeline is already installed — "
@@ -167,16 +183,29 @@ bool CaseSubmitNoPlan(int fd, HostScheduler& sched) {
     const std::vector<float> data(n, TEST_INPUT_VALUE);
     std::memcpy(buf.data() + sizeof(IpcSubmitTokenPayload), data.data(),
                 (size_t)n * sizeof(float));
-    if (!SendReq(fd, IpcRequestType::SubmitToken, buf.data(), buf.size())) return false;
-    uint8_t status; std::vector<uint8_t> payload;
-    if (!RecvResp(fd, status, payload)) return false;
-    const std::string msg = payload.empty()
-        ? std::string() : std::string(reinterpret_cast<const char*>(payload.data()));
-    const bool ok = status == static_cast<uint8_t>(IpcStatus::Error) &&
-                    msg.find("no execution plan") != std::string::npos;
-    std::printf("[ipc submit-no-plan] status=%u (%s) %s\n", status, msg.c_str(),
-                ok ? "PASS (refused)" : "FAIL");
-    return ok;
+    const bool untyped_ok = ExpectNoPlanError(
+        fd, IpcRequestType::SubmitToken, buf.data(), buf.size(), "untyped");
+
+    std::vector<uint8_t> typed_buf(
+        sizeof(IpcSubmitTokenTypedPayload) + (size_t)n * sizeof(float));
+    auto* typed = reinterpret_cast<IpcSubmitTokenTypedPayload*>(typed_buf.data());
+    typed->request_id = 0x4950'00FEULL;
+    typed->rows = rows;
+    typed->cols = cols;
+    typed->expert_hint = 1u;
+    typed->n_elems = n;
+    typed->dtype = static_cast<uint32_t>(DType::F32);
+    typed->element_size = sizeof(float);
+    std::memcpy(typed_buf.data() + sizeof(IpcSubmitTokenTypedPayload), data.data(),
+                (size_t)n * sizeof(float));
+    const bool typed_ok = ExpectNoPlanError(
+        fd, IpcRequestType::SubmitTokenTyped, typed_buf.data(), typed_buf.size(), "typed");
+
+    const bool still_empty = !sched.HasExecutionPlan();
+    if (!still_empty) {
+        std::printf("[ipc submit-no-plan] a submit unexpectedly installed a plan FAIL\n");
+    }
+    return untyped_ok && typed_ok && still_empty;
 }
 
 bool CaseSubmitFetch(int fd) {
