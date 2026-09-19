@@ -584,7 +584,8 @@ __device__ void CoordHostSignalOrderProbe()
 // queue is full (caller retries next pass — its pending count is not consumed). Mirrors the
 // generic CAS post path; the per-layer synthetic expert id keeps distinct layers from colliding
 // on the same swap resource.
-__device__ bool PostTestLayerRequest(CoordType type, uint32_t layer, uint32_t expert_id)
+__device__ bool PostTestLayerRequest(CoordType type, uint32_t layer, uint32_t expert_id,
+                                     uint32_t probe_cookie = 0u)
 {
     CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
     uint32_t head = crq->head.load(cuda::memory_order_acquire);
@@ -606,6 +607,7 @@ __device__ bool PostTestLayerRequest(CoordType type, uint32_t layer, uint32_t ex
     req.type                = type;
     req.urgency_layer       = (uint8_t)layer;
     req.user[0]             = 0u;
+    req.user[1]             = probe_cookie;
     req.generation++;
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
@@ -695,13 +697,69 @@ __device__ void CoordSegmentProbe()
 __device__ void CoordGranterInject()
 {
     if (d_config.rt_cfg->test_granter_go != 1u) return;
-    PostTestLayerRequest(CoordType::LayerEcho, 2u, TEST_ECHO_EXPERT_ID - 2u);
-    PostTestLayerRequest(CoordType::LayerEcho, 1u, TEST_ECHO_EXPERT_ID - 1u);
-    PostTestLayerRequest(CoordType::LayerEcho, 0u, TEST_ECHO_EXPERT_ID - 0u);
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    crq->test_granter_batch_ready.store(0u, cuda::memory_order_release);
+    PostTestLayerRequest(CoordType::LayerEcho, 2u, TEST_ECHO_EXPERT_ID - 2u,
+                         TEST_GRANTER_COOKIE);
+    PostTestLayerRequest(CoordType::LayerEcho, 1u, TEST_ECHO_EXPERT_ID - 1u,
+                         TEST_GRANTER_COOKIE);
+    PostTestLayerRequest(CoordType::LayerEcho, 0u, TEST_ECHO_EXPERT_ID - 0u,
+                         TEST_GRANTER_COOKIE);
+    // All three status release-stores precede this batch-ready release. Providers acquire the gate
+    // before considering a marked request, proving that reverse slot order—not sequential publish
+    // timing—is what the selector sees. Provider 1 logs the exact device-side serving order.
+    crq->test_granter_batch_ready.store(1u, cuda::memory_order_release);
     d_config.rt_cfg->test_granter_go = 0u;
     __threadfence_system();
     printf("[CoordRequester gpu%u] granter probe posted 3 layer requests (slots 2,1,0)\n",
         d_config.self_device_id);
+}
+
+// Request-queue FIFO-reclaim probe. The Request tracker audit is disabled by the host while this
+// runs, so the probe alone owns the two synthetic slots. It intentionally cleans the younger slot
+// first, matching the real multi-provider teardown order that exposed the CR_CANCELED stall.
+__device__ void CoordCrqReclaimProbe()
+{
+    if (d_config.rt_cfg->test_crq_reclaim_go != 1u) return;
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    uint32_t head0 = crq->head.load(cuda::memory_order_acquire);
+    uint32_t tail0 = crq->tail.load(cuda::memory_order_acquire);
+    uint32_t count0 = crq->count.load(cuda::memory_order_acquire);
+    bool setup_ok = (head0 == tail0 && count0 == 0u);
+    uint32_t adv_young = UINT32_MAX, count_young = UINT32_MAX;
+    uint32_t adv_old = UINT32_MAX, count_old = UINT32_MAX;
+
+    if (setup_ok) {
+        CoordRequest& older = crq->slots[head0 % CR_QUEUE_CAPACITY];
+        CoordRequest& younger = crq->slots[(head0 + 1u) % CR_QUEUE_CAPACITY];
+        older.generation++;
+        younger.generation++;
+        older.status.store(CR_GRANTED, cuda::memory_order_release);
+        younger.status.store(CR_CANCELED, cuda::memory_order_release);
+        crq->count.store(2u, cuda::memory_order_release);
+        crq->tail.store(head0 + 2u, cuda::memory_order_release);
+        __threadfence_system();
+
+        CoordRequestCleaner(head0 + 1u);
+        adv_young = crq->head.load(cuda::memory_order_acquire) - head0;
+        count_young = crq->count.load(cuda::memory_order_acquire);
+
+        older.status.store(CR_CANCELED, cuda::memory_order_release);
+        CoordRequestCleaner(head0);
+        adv_old = crq->head.load(cuda::memory_order_acquire) - head0;
+        count_old = crq->count.load(cuda::memory_order_acquire);
+    }
+
+    d_config.rt_cfg->test_crq_reclaim_setup_ok = setup_ok ? 1u : 0u;
+    d_config.rt_cfg->test_crq_reclaim_count0 = count0;
+    d_config.rt_cfg->test_crq_reclaim_head_adv_young = adv_young;
+    d_config.rt_cfg->test_crq_reclaim_count_after_young = count_young;
+    d_config.rt_cfg->test_crq_reclaim_head_adv_old = adv_old;
+    d_config.rt_cfg->test_crq_reclaim_count_after_old = count_old;
+    __threadfence_system();
+    d_config.rt_cfg->test_crq_reclaim_result_ready = 1u;
+    d_config.rt_cfg->test_crq_reclaim_go = 0u;
+    __threadfence_system();
 }
 #endif
 
@@ -757,17 +815,41 @@ __device__ void CoordGrantPermitter()
 
 __device__ void CoordRequestCleaner(uint32_t slot)
 {
-    // Cleans a CANCELED/STALED/FULFILLED request slot.
-    // slot: raw queue index (before modulo) passed in by the caller.
+    // Mark a terminal slot consumed, then reclaim only the contiguous consumed run at FIFO head.
+    // Providers complete independently, so a younger CR_CANCELED may arrive first. Advancing head
+    // for that slot would skip an older live request; merely storing EMPTY is also insufficient,
+    // because EMPTY is the initial state of a tail slot reserved before its CR_PENDING publish.
+    // CR_RECLAIMED is therefore the release-published consumed marker. The single Request tracker
+    // scans it with acquire, clears the run to EMPTY while capacity is still withheld, accounts the
+    // exact run with an atomic decrement (safe against concurrent producer increments), and only
+    // then release-publishes the new head so the producer may reuse those slots.
+    // `slot` is the raw queue index (before modulo) passed in by the caller.
 
     const ThreadLayout t = LinearThreadLayout();
     if (t.linear_id != 0) return;
 
     CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
     CoordRequest& req = crq->slots[slot % CR_QUEUE_CAPACITY];
-    req.status.store(CR_EMPTY, cuda::memory_order_release);
-    crq->count.fetch_sub(1u, cuda::memory_order_release);
-    crq->head.fetch_add(1u, cuda::memory_order_release);
+    req.status.store(CR_RECLAIMED, cuda::memory_order_release);
+
+    uint32_t head = crq->head.load(cuda::memory_order_acquire);
+    uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
+    uint32_t next = head;
+    while (next != tail) {
+        CoordRequest& candidate = crq->slots[next % CR_QUEUE_CAPACITY];
+        if (candidate.status.load(cuda::memory_order_acquire) != CR_RECLAIMED) break;
+        next++;
+    }
+    uint32_t reclaimed = next - head;
+    if (reclaimed == 0u) return;
+
+    // Clear before publishing head: after head moves, the producer may immediately reserve/reuse
+    // these cells, so no cleaner store may touch them afterward.
+    for (uint32_t s = head; s != next; s++) {
+        crq->slots[s % CR_QUEUE_CAPACITY].status.store(CR_EMPTY, cuda::memory_order_release);
+    }
+    crq->count.fetch_sub(reclaimed, cuda::memory_order_acq_rel);
+    crq->head.store(next, cuda::memory_order_release);
 }
 
 __device__ uint32_t RequestRawIndexForSlot(CoordRequestQueue* crq, uint32_t slot)
@@ -848,13 +930,24 @@ __device__ bool ProcessRequestSlot(uint32_t slot)
             uint32_t grant_slot = req.grant_slot_idx;
             if (prov_dev >= d_config.active_device_count || grant_slot >= GRANT_LIST_CAPACITY) return true;
             CoordGrant& grant = d_config.peer_hgl[prov_dev]->slots[grant_slot];
+
+            // Claim the requester transition before making CG_REVOKED visible. A plain STALED
+            // store is not sufficient: provider-initiated idle retract can race this path, publish
+            // CR_CANCELED, and reclaim the grant after we read FULFILLED but before we write. The
+            // CAS makes CANCELED terminal: losing the request transition means the provider already
+            // advanced it, so this requester must not overwrite the request or touch the grant.
+            CoordStatus expected_req = CR_FULFILLED;
+            if (!req.status.compare_exchange_strong(expected_req, CR_STALED,
+                    cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+                return false;
+            }
+            __threadfence_system();
             CoordGrantStatus expected = CG_ACTIVE;
             if (grant.status.compare_exchange_strong(expected, CG_REVOKED,
                 cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
                 ArmGrantBaton(d_config.peer_ready[prov_dev], grant.urgency_layer,
                               (uint16_t)grant_slot, grant.generation, /*revoke=*/true);
             }
-            req.status.store(CR_STALED, cuda::memory_order_release);
             return false;
         }
         return true;   // still fulfilled/active; self-rearm to keep monitoring retract condition
@@ -939,6 +1032,12 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
             for (uint32_t s = head; s != tail; s++) {
                 uint32_t slot = s % CR_QUEUE_CAPACITY;
                 if (crq->slots[slot].status.load(cuda::memory_order_acquire) != CR_PENDING) continue;
+#ifdef TAPID_TEST_COORD
+                if (crq->slots[slot].type == CoordType::LayerEcho &&
+                    crq->slots[slot].user[1] == TEST_GRANTER_COOKIE &&
+                    (d_config.self_device_id != 1u ||
+                     crq->test_granter_batch_ready.load(cuda::memory_order_acquire) == 0u)) continue;
+#endif
                 uint32_t layer = crq->slots[slot].urgency_layer;
                 if (layer < best_layer) {
                     best_layer       = layer;
@@ -1064,6 +1163,16 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     // Publish: CG_PENDING visible only after all fields are written.
     grant.status.store(CG_PENDING, cuda::memory_order_release);
     d_config.local_cgl->count.fetch_add(1u, cuda::memory_order_release);
+#ifdef TAPID_TEST_COORD
+    if (req.type == CoordType::LayerEcho && req.user[1] == TEST_GRANTER_COOKIE) {
+        uint32_t n = d_config.rt_cfg->test_granter_claim_n;
+        if (n < COORD_URGENCY_LEVELS) d_config.rt_cfg->test_granter_claim_order[n] = req.urgency_layer;
+        d_config.rt_cfg->test_granter_claim_n = n + 1u;
+        __threadfence_system();
+        d_config.rt_cfg->test_granter_claim_ready = n + 1u;
+        __threadfence_system();
+    }
+#endif
     // D5.11 baton: arm this local grant's forward readiness so the Grant daemon picks it up as a
     // targeted hand-off (creation arms the first bit, §3).
     ArmGrantBaton(d_config.local_ready, grant.urgency_layer, (uint16_t)grant_slot,
@@ -1104,6 +1213,7 @@ __device__ bool ExpertShareCondition(const RequesterCooldownState& st)
         CoordEnabledTableScan();  // trigger daemon: scan enabled_by_layer under per-pass budget
         CoordSegmentProbe();      // test-only: exercise segment-burst stop/rearm semantics
         CoordGranterInject();     // test-only: post reverse-order layer requests for serving test
+        CoordCrqReclaimProbe();   // test-only: out-of-FIFO-order request cleanup
 #endif
         // Step A — unconditional every iteration: advance the batch-completion
         // counter by detecting in_use 1→0 transitions across all scoreboards.
@@ -1636,9 +1746,11 @@ __device__ void ConsumeRequestBatons(uint8_t* s_need, uint32_t& ready_n)
     for (uint32_t layer = 0; layer < COORD_URGENCY_LEVELS; layer++) {
         CoordReadyLayer& L = rq->layer[layer];
         for (uint32_t i = 0; i < CR_QUEUE_CAPACITY; i++) {
-            if (L.request_armed[i].load(cuda::memory_order_acquire) == 0u) continue;
+            // Atomically claim the armed bit. A load followed by store(0) loses a producer's
+            // concurrent store(1) in the window between them—the exact CR_CANCELED -> cleanup
+            // stall exercised by request-baton-authoritative with audit disabled.
+            if (L.request_armed[i].exchange(0u, cuda::memory_order_acq_rel) == 0u) continue;
             CoordReadyRef ref = L.request_ready[i];
-            L.request_armed[i].store(0u, cuda::memory_order_release);
             if (ref.slot < CR_QUEUE_CAPACITY &&
                 crq->slots[ref.slot].generation == ref.generation) {
                 s_need[ref.slot] = 1u;
@@ -1660,17 +1772,15 @@ __device__ void ConsumeGrantBatons(uint8_t* s_need, uint32_t& ready_n, uint32_t&
     for (uint32_t layer = 0; layer < COORD_URGENCY_LEVELS; layer++) {
         CoordReadyLayer& L = rq->layer[layer];
         for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
-            if (L.revoke_armed[i].load(cuda::memory_order_acquire) != 0u) {
+            if (L.revoke_armed[i].exchange(0u, cuda::memory_order_acq_rel) != 0u) {
                 CoordReadyRef ref = L.grant_revoke[i];
-                L.revoke_armed[i].store(0u, cuda::memory_order_release);
                 if (ref.slot < GRANT_LIST_CAPACITY &&
                     d_config.local_cgl->slots[ref.slot].generation == ref.generation) {
                     s_need[ref.slot] = 1u; revoke_n++;
                 }
             }
-            if (L.grant_armed[i].load(cuda::memory_order_acquire) != 0u) {
+            if (L.grant_armed[i].exchange(0u, cuda::memory_order_acq_rel) != 0u) {
                 CoordReadyRef ref = L.grant_ready[i];
-                L.grant_armed[i].store(0u, cuda::memory_order_release);
                 if (ref.slot < GRANT_LIST_CAPACITY &&
                     d_config.local_cgl->slots[ref.slot].generation == ref.generation) {
                     s_need[ref.slot] = 1u; ready_n++;

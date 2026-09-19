@@ -1115,7 +1115,15 @@ void HostScheduler::SetXportDirect(uint32_t val)
 
 void HostScheduler::TriggerGranterTest(int logical_id)
 {
+    // The controlled urgency probe is served exclusively by logical provider 1. Clear the log
+    // where it is written, not on requester logical_id (normally 0).
+    agents_[1]->ResetGranterClaimLog();
     agents_[logical_id]->TriggerGranterTest();
+}
+
+void HostScheduler::TriggerCrqReclaimProbe(int logical_id)
+{
+    agents_[logical_id]->TriggerCrqReclaimProbe();
 }
 #endif
 
