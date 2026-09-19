@@ -3,8 +3,8 @@
 
 #include <cstdint>
 
-#include "buffer_types.cuh"
-#include "capacity.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/capacity.cuh"
 #include "tapid/tiling.cuh"
 
 namespace tapid {

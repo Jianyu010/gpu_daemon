@@ -77,6 +77,15 @@ check_model_includes() {
             failed=1
           fi
           ;;
+        core/*)
+          # Phase 2: core/ is TAPID's private runtime tree (include/core/**,
+          # src/core/**). A model-side or drop-in TU reaching in directly —
+          # instead of through the public tapid/*.cuh surface — is a boundary
+          # violation regardless of which core/ subpath it names, so this is
+          # a blanket reject rather than an allow-list entry.
+          echo "forbidden core include at $source:$line: $inc" >&2
+          failed=1
+          ;;
         */*)
           if [ "$kind" = angle ] && ! printf '%s\n' "$inc" | grep -Eq '\.(cu|cuh)$'; then
             : # external standard/CUDA header namespace
@@ -253,7 +262,9 @@ if [ "$RUN_SELF_TEST" -eq 1 ]; then
       '#include <other/private.cuh>' \
       '#include /* token comment */ "host_scheduler.cuh"' \
       '#inc\
-lude "host_scheduler.cuh"'; do
+lude "host_scheduler.cuh"' \
+      '#include "core/host_side/host_scheduler.cuh"' \
+      '#include <core/shared/registries.cuh>'; do
     printf '%s\n' "$bad_include" > "$_lint_tmp/model/bad.cuh"
     if check_model_includes "$_lint_tmp/model/bad.cuh" >/dev/null 2>&1; then
       echo "sdk boundary self-test: model violation was accepted: $bad_include" >&2; exit 1

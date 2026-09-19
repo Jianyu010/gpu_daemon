@@ -6,7 +6,7 @@ runs the production single-card program with all 64 layers on `--gpu0`.
 `--label` tags the report so runs of different libraries can be pooled.
 
 One process, one weight load, every arm. `nanosleep_poll_max_ns` is runtime-
-switchable (ConfigField 9) and `src/workers.cu` re-reads it from
+switchable (ConfigField 9) and `src/core/device_side/worker/workers.cu` re-reads it from
 `d_config.rt_cfg` inside the idle-poll loop, so an arm change takes effect on
 the next idle poll with no rebuild and no 45 GiB reload. That matters more than
 convenience: `scripts/bench/README.md` shows two libraries swapping rank across

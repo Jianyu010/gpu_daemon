@@ -48,18 +48,18 @@
 
 #include <cuda_runtime.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
 #include "sop_test_ids.cuh"
-#include "device_config.cuh"
-#include "graph_builder.cuh"
-#include "host_scheduler.cuh"
-#include "pipeline_validate.cuh"
+#include "core/shared/device_config.cuh"
+#include "core/host_side/graph_builder.cuh"
+#include "core/host_side/host_scheduler.cuh"
+#include "core/shared/pipeline_validate.cuh"
 #include "tapid/pipeline.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
 #ifdef TAPID_TEST_CORE_PROFILE
-#include "core_profile.cuh"
+#include "core/shared/core_profile.cuh"
 #endif
 
 // Developer SOP id headers. One line per TU under tests/qwen27b_sops/.
@@ -71,7 +71,7 @@
 #include "qwen27b_sops/mlp_sop.cuh"
 #include "qwen27b_sops/fa_sop.cuh"
 
-// Per-device __constant__ (src/device_agent.cu), populated by HostScheduler::Initialize.
+// Per-device __constant__ (src/core/host_side/device_agent.cu), populated by HostScheduler::Initialize.
 // Read back host-side so a case can stamp weights into the expert region before its run.
 extern __constant__ DeviceConfig d_config;
 

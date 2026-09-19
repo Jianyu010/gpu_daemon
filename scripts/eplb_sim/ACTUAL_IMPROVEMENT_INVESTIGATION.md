@@ -322,7 +322,7 @@ for the isolated prefill MoE win.
   [HF model card](https://huggingface.co/deepseek-ai/DeepSeek-V2-Lite)
   (hidden 2048, moe_intermediate 1408, 64 routed experts, top_k 6, 2 shared, 27 layers)
 - In-tree: `scripts/eplb_sim/{config,eplb,simulator,tapid_sim,compare_tapid_eplb}.py`,
-  `src/kernels/matrix_sum.cu`, `src/coordinate_daemons.cu`, `include/config.cuh`,
+  `src/kernels/matrix_sum.cu`, `src/core/device_side/daemon/coordinate_daemons.cu`, `include/core/shared/config.cuh`,
   `doc/phase5_engine/GOVERNANCE.md`, `doc/grand_roadmap.md`.
 </content>
 </invoke>

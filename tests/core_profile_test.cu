@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <cstdint>
 
-#include "core_profile.cuh"
+#include "core/shared/core_profile.cuh"
 
 int main()
 {

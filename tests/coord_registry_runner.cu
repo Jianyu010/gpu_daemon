@@ -22,7 +22,7 @@
 #include <thread>
 #include <vector>
 
-#include "host_scheduler.cuh"
+#include "core/host_side/host_scheduler.cuh"
 #include "kernels/op_ids.cuh"   // common_op::MatrixSum — the feeders' explicit pipeline
 
 #ifndef TAPID_TEST_COORD

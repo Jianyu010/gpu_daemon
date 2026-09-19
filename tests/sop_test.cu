@@ -44,18 +44,18 @@
 
 #include <cuda_runtime.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
-#include "pipeline_validate.cuh"
-#include "sop_registry.cuh"     // harness-side probes (the developer TU never includes this)
-#include "scheduler_daemons.cuh"  // harness-side: colour-bind unit (Gate B)
-#include "device_config.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/pipeline_validate.cuh"
+#include "core/shared/sop_registry.cuh"     // harness-side probes (the developer TU never includes this)
+#include "core/device_side/daemon/scheduler_daemons.cuh"  // harness-side: colour-bind unit (Gate B)
+#include "core/shared/device_config.cuh"
 #include "tapid/pipeline.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
-#include "graph_builder.cuh"
+#include "core/host_side/graph_builder.cuh"
 #ifdef TAPID_TEST_PIPELINE_TRACE
-#include "host_scheduler.cuh"
+#include "core/host_side/host_scheduler.cuh"
 #endif
 
 static int g_pass = 0, g_fail = 0;
@@ -872,7 +872,7 @@ static constexpr float    kFfnWg     = 0.5f;
 static constexpr float    kFfnWu     = -0.25f;
 static constexpr float    kFfnWd     = 0.125f;
 
-// Per-device __constant__ defined in src/device_agent.cu; populated during
+// Per-device __constant__ defined in src/core/host_side/device_agent.cu; populated during
 // HostScheduler::Initialize. Read back host-side to locate the expert map.
 extern __constant__ DeviceConfig d_config;
 

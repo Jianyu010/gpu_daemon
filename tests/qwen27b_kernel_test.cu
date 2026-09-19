@@ -22,10 +22,10 @@
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
-#include "auxiliary.cuh"
-#include "func_registry.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/auxiliary.cuh"
+#include "core/device_side/worker/func_registry.cuh"
 #include "kernels/expert_ffn.cuh"   // EXPERT_FFN_MAX_SMEM_BYTES — the production reservation
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
@@ -37,7 +37,7 @@ using namespace tapid_golden;
 
 // Dynamic shared memory reserved for a body under test.
 //
-// This MUST be what omni_entry reserves (src/device_agent.cu), not the device
+// This MUST be what omni_entry reserves (src/core/host_side/device_agent.cu), not the device
 // maximum. Two reasons, and the second one cost an afternoon:
 //
 //   1. Faithfulness. A body that fits the bench but not the persistent launch

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if ! grep -q 'void StopAllThreads();' include/device_agent.cuh; then
+if ! grep -q 'void StopAllThreads();' include/core/host_side/device_agent.cuh; then
     echo "DeviceAgent::StopAllThreads must be callable by HostScheduler" >&2
     exit 1
 fi
@@ -14,7 +14,7 @@ if ! awk '
   in_fn && /while *\(/ { bad = 1 }
   in_fn && /^}/ { if (in_fn) exit }
   END { exit bad ? 1 : 0 }
-' src/graph_orchestration.cu; then
+' src/core/device_side/daemon/graph_orchestration.cu; then
     echo "AcquireJob must be a bounded scan; the only wait is PersistentCore's ShouldRun() loop" >&2
     exit 1
 fi
@@ -35,7 +35,7 @@ awk '
       exit 1
     }
   }
-' src/host_scheduler.cu
+' src/core/host_side/host_scheduler.cu
 
 awk '
   /void DeviceAgent::StopAllThreads\(\)/ { in_stop_all = 1 }
@@ -53,13 +53,13 @@ awk '
       exit 1
     }
   }
-' src/device_agent.cu
+' src/core/host_side/device_agent.cu
 
 # S5c/S6: the queue retry wait this used to pin is gone with the queues. The
 # property survives in a stronger form — the worker's ONLY wait is its main
 # loop, gated on ShouldRun(), and acquisition itself is a bounded scan with no
 # retry loop to get stuck in.
-if ! grep -qF 'while (ShouldRun()) {' src/workers.cu; then
+if ! grep -qF 'while (ShouldRun()) {' src/core/device_side/worker/workers.cu; then
     echo "PersistentCore's poll loop must observe ShouldRun() so shutdown drains" >&2
     exit 1
 fi
@@ -70,7 +70,7 @@ if ! awk '
   in_fn && /__nanosleep|PollBackoffSleep/ { bad = 1 }
   in_fn && /^}/ { in_fn = 0 }
   END { exit bad ? 1 : 0 }
-' src/workers.cu; then
+' src/core/device_side/worker/workers.cu; then
     echo "PersistentCore must not sleep in its idle poll (#161)" >&2
     exit 1
 fi
@@ -80,7 +80,7 @@ fi
 if awk '
   /while *\(true\)|while *\(1\)|for *\( *;; *\)/ { bad = NR }
   END { exit bad ? 1 : 0 }
-' src/scheduler_daemons.cu src/workers.cu; then
+' src/core/device_side/daemon/scheduler_daemons.cu src/core/device_side/worker/workers.cu; then
     :
 else
     echo "scheduler/worker poll loops must be ShouldRun()-gated, not while(true)" >&2
@@ -95,12 +95,12 @@ if ! awk '
   in_fn && /stop_flag/ { flag = 1 }
   in_fn && /^}/ { in_fn = 0 }
   END { exit (word && !flag) ? 0 : 1 }
-' src/workers.cu; then
+' src/core/device_side/worker/workers.cu; then
     echo "ShouldRun() must load d_config.stop_word (HBM) and must not read stop_flag" >&2
     exit 1
 fi
-if git grep -nE 'stop_flag->load' -- src/workers.cu src/scheduler_daemons.cu \
-        src/coordinate_daemons.cu src/graph_orchestration.cu include >/dev/null 2>&1; then
+if git grep -nE 'stop_flag->load' -- src/core/device_side/worker/workers.cu src/core/device_side/daemon/scheduler_daemons.cu \
+        src/core/device_side/daemon/coordinate_daemons.cu src/core/device_side/daemon/graph_orchestration.cu include >/dev/null 2>&1; then
     echo "device code must not load the host-mapped stop_flag; use ShouldRun()" >&2
     exit 1
 fi
@@ -117,7 +117,7 @@ awk '
       exit 1
     }
   }
-' src/device_agent.cu
+' src/core/host_side/device_agent.cu
 # Termination() stores both copies, HBM first, so a device-initiated stop still
 # stops every device loop AND the host threads.
 awk '
@@ -131,12 +131,12 @@ awk '
       exit 1
     }
   }
-' src/scheduler_daemons.cu
-if grep -qF '|| drain_head != h_hmq_->head.load(cuda::memory_order_acquire)' src/device_agent.cu; then
+' src/core/device_side/daemon/scheduler_daemons.cu
+if grep -qF '|| drain_head != h_hmq_->head.load(cuda::memory_order_acquire)' src/core/host_side/device_agent.cu; then
     echo "ActionMonitor must not wait for HMQ drain convergence after stop_flag is set" >&2
     exit 1
 fi
-if grep -qF 'CUDA_CHECK(cudaStreamSynchronize(action_stream_));' src/device_agent.cu; then
+if grep -qF 'CUDA_CHECK(cudaStreamSynchronize(action_stream_));' src/core/host_side/device_agent.cu; then
     echo "ActionMonitor stream wait must be stop-aware; use cudaStreamQuery polling" >&2
     exit 1
 fi

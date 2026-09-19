@@ -92,7 +92,7 @@ def test_serial_baseline_loader_rejects_incomplete_artifact(tmp_path):
 def test_pyshim_concurrency_build_capacity_is_60_over_15():
     repo = Path(__file__).resolve().parents[3]
     makefile = (repo / "Makefile").read_text()
-    config = (repo / "include/config.cuh").read_text()
+    config = (repo / "include/core/shared/config.cuh").read_text()
 
     for target in ("pyshim", "profilepy"):
         line = next(
@@ -108,7 +108,7 @@ def test_pyshim_concurrency_build_capacity_is_60_over_15():
 
 def test_receive_ring_depth_is_exported_by_abi_append_only():
     repo = Path(__file__).resolve().parents[3]
-    pyshim = (repo / "src/tapid/pyshim.cu").read_text()
+    pyshim = (repo / "src/core/host_side/pyshim.cu").read_text()
     abi = (repo / "python/tapid/bench/abi.py").read_text()
 
     assert "(uint32_t)N_RECV_RING_DEPTH" in pyshim

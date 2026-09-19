@@ -72,14 +72,14 @@ check "EmitPerSequence keeps graph schedule, disables only colouring" awk '
     in_phase && /graph_colour_ok[[:space:]]*=[[:space:]]*false/ { colour=1 }
     in_phase && --left == 0 { in_phase=0 }
     END { exit !(colour && !bad) }
-' src/scheduler_daemons.cu
+' src/core/device_side/daemon/scheduler_daemons.cu
 check "EmitPerSequence reuses the firing-stage tiling slot" awk '
     /const uint32_t tiling_stage/ { in_select=1; left=3 }
     in_select && /win_emit_phase[[:space:]]*\?[[:space:]]*s[[:space:]]*\+[[:space:]]*1u[[:space:]]*:[[:space:]]*s/ { bad=1 }
     in_select && /const uint32_t tiling_stage[[:space:]]*=[[:space:]]*s;/ { good=1 }
     in_select && --left == 0 { in_select=0 }
     END { exit !(good && !bad) }
-' src/scheduler_daemons.cu
+' src/core/device_side/daemon/scheduler_daemons.cu
 
 # Build wiring.
 check "Makefile has wheel-e2e-test target"            grep -q '^wheel-e2e-test:' Makefile

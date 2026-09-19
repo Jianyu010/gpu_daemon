@@ -24,9 +24,9 @@
 #include <thread>
 #include <vector>
 
-#include "config.cuh"
-#include "host_scheduler.cuh"
-#include "ipc_protocol.h"
+#include "core/shared/config.cuh"
+#include "core/host_side/host_scheduler.cuh"
+#include "core/shared/ipc_protocol.h"
 
 namespace {
 

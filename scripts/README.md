@@ -37,7 +37,7 @@ touching it anywhere, and whether the base contains it:
 | `scripts/pdev.sh` | `6327ccf` (2026-08-12, PR #90) | ✅ |
 | `tests/sop_gate_test.cu` | `d8b71e0` (2026-08-12) | ✅ |
 | `tests/qwen27b_kernel_test.cu` | `d4cac9d` (2026-08-12) | ✅ |
-| `src/tapid/pyshim.cu` | `7c668c3` (2026-08-12, PR #93) | ✅ |
+| `src/core/host_side/pyshim.cu` | `7c668c3` (2026-08-12, PR #93) | ✅ |
 | `Makefile` | `9937076` (2026-08-12) | ✅ |
 
 Two things this rules out, because both come up:
@@ -50,7 +50,7 @@ Two things this rules out, because both come up:
   and §9.4 describe.
 * **`pipeline_scaffold` (`81d0231`) and `codex/issue-91-runtime-shapes`
   (`5a8b0d2`) are behind, not ahead.** `codex/issue-91-runtime-shapes` has
-  byte-identical `src/tapid/pyshim.cu` and `python/tapid/bench/session.py` (its
+  byte-identical `src/core/host_side/pyshim.cu` and `python/tapid/bench/session.py` (its
   work landed as PR #93); `pipeline_scaffold` still carries the *pre*-#93 shim —
   `tapid_submit(..., expert_hint, n_rows)` with a `Case.n_rows_submit` legacy flag
   and a `tapid_fetch` with no `out_rows`/`out_cols`. §8 documents the post-#93 API.
@@ -105,13 +105,13 @@ handed. `vpath` (Makefile line 91) lets a single pattern rule reach into
 | Source | `qwen27b_kernel_test` | `sop_gate_test` | `libtapid_py.so` |
 |---|:--:|:--:|:--:|
 | `src/*.cu` except entrypoints | ✅ | ✅ | ✅ |
-| &nbsp;&nbsp;↳ `src/tapid_main.cu` | ❌ | ❌ | ❌ |
+| &nbsp;&nbsp;↳ `src/core/apps/tapid_main.cu` | ❌ | ❌ | ❌ |
 | `tests/tapid_test_main.cu` (self-test entrypoint) | ❌ | ❌ | ❌ |
 | &nbsp;&nbsp;↳ `src/sops_builtin.cu` | ✅ | ❌ | ❌ |
 | `src/kernels/*.cu` | ✅ | ✅ | ✅ |
 | `src/*.cpp` (`CPP_SRCS`) | ✅ | ✅ | ✅ |
-| `src/tapid/tapid_runtime.cu`, `tapid_layer_shape.cu` | ✅ | ❌ | ❌ |
-| `src/tapid/pyshim.cu` | ❌ | ❌ | ✅ |
+| `src/core/host_side/tapid_runtime.cu`, `tapid_layer_shape.cu` | ✅ | ❌ | ❌ |
+| `src/core/host_side/pyshim.cu` | ❌ | ❌ | ✅ |
 | `tests/qwen27b_ops/*.cu` (WorkerOP bodies) | ✅ | ✅ *(since `9937076`)* | ✅ |
 | `tests/qwen27b_sops/*.cu` (SOP descriptors) | ❌ | ✅ | ✅ |
 | `tests/sop_test_sops.cu` (Step-3 gate SOPs) | ❌ | ✅ | ✅ |
@@ -125,7 +125,7 @@ without a rule change.
 Read the last three rows together: **`sop_gate_test` and `libtapid_py.so` now
 differ by exactly one translation unit and one compiler flag.** The `.so` swaps
 `tests/sop_gate_test.cu` (which owns `main()` and a C++ case table) for
-`src/tapid/pyshim.cu` (which owns a flat C ABI and no `main()`), and adds `-fPIC`.
+`src/core/host_side/pyshim.cu` (which owns a flat C ABI and no `main()`), and adds `-fPIC`.
 Everything else — every daemon, every registered SOP, every WorkerOP body — is
 byte-identical source compiled with an identical `-D` set. That is deliberate: it
 is what makes "`pdev.sh example` and `sdev.sh example` must agree" a real check
@@ -299,7 +299,7 @@ Three things to notice:
 * The `Registrar` is a **static object**, so its constructor runs at **program
   static-init** — before `main()`, on the host, with no GPU involved. It appends
   one `Registration` to the single process-wide `tapid::RegistryList()`
-  (`src/registries.cu`, cap 256).
+  (`src/core/shared/registries.cu`, cap 256).
 * The `__device__` function pointer cannot be taken on the host. That is why the
   macro emits a `fetch_dev_fn` thunk: `InitRegistries()` calls it later, from host
   code, and it does the `cudaMemcpyFromSymbol` in the right context.
@@ -326,7 +326,7 @@ Where `InitRegistries()` is called from:
 | Binary | Call site |
 |---|---|
 | `qwen27b_kernel_test` | `main()` directly (`tests/qwen27b_kernel_test.cu:346`) |
-| `sop_gate_test` | inside `HostScheduler::Initialize`, per device (`src/host_scheduler.cu:78`) |
+| `sop_gate_test` | inside `HostScheduler::Initialize`, per device (`src/core/host_side/host_scheduler.cu:78`) |
 | `libtapid_py.so` | same — `tapid_open()` → `HostScheduler::Initialize` |
 
 ### 4.5 Reaching it from each gate
@@ -431,7 +431,7 @@ failure at `InitRegistries()` rather than a silent shadow.
   │       nvcc -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 \
   │            -Xcompiler -fPIC -c → build/o-pyshim/*.o
   │       sources: identical to sop_gate_test's, MINUS tests/sop_gate_test.cu,
-  │                PLUS src/tapid/pyshim.cu
+  │                PLUS src/core/host_side/pyshim.cu
   │       device link (NOT optional under -rdc=true — without it every cross-TU
   │         __device__ reference is unresolved at dlopen and ctypes reports a
   │         bare OSError with no hint):
@@ -443,7 +443,7 @@ failure at `InitRegistries()` rather than a silent shadow.
           timeout $TIMEOUT python3 -u -m tapid.bench --gpus <csv> [case...]
 ```
 
-`src/tapid/pyshim.cu` lives under `src/tapid/`, which `CU_SRCS := $(wildcard
+`src/core/host_side/pyshim.cu` lives under `src/tapid/`, which `CU_SRCS := $(wildcard
 src/*.cu)` does **not** match. It therefore cannot leak into any other target.
 
 ---
@@ -642,12 +642,12 @@ python -m tapid.bench --gpus 0 [case...]
 
 ## 8. The Python API, precisely
 
-Two layers: a flat C ABI in `src/tapid/pyshim.cu`, and a thin typed wrapper in
+Two layers: a flat C ABI in `src/core/host_side/pyshim.cu`, and a thin typed wrapper in
 `python/tapid/bench/`. The shim is a **boundary, not a second runtime** — every
 entry forwards to `HostScheduler` and adds only what ctypes cannot express (error
 strings instead of exceptions, integer status instead of `bool`/`optional`).
 
-This is **not** the tapid IPC service (`src/ipc_server.cu`). A client that only
+This is **not** the tapid IPC service (`src/core/host_side/ipc_server.cu`). A client that only
 needs submit/fetch over a socket should use `python/tapid/client.py` against
 `tapid start`. The in-process shim exists because **a socket cannot carry a device
 pointer**, and `BindExpertPool` takes one.
@@ -987,7 +987,7 @@ Some failures are not localizations at all:
 | `tests/sop_gate_test.cu` | `sdev` runner + `kCases[]` |
 | `tests/sop_test_sops.cu` | Step-3 gate SOPs (`sop_a/b/fullbar/ffn/residual`, …) |
 | `tests/sdk_boundary_lint.sh` | public-header-only boundary gate |
-| `src/tapid/pyshim.cu` | the flat C ABI `libtapid_py.so` exposes |
+| `src/core/host_side/pyshim.cu` | the flat C ABI `libtapid_py.so` exposes |
 | `python/tapid/bench/abi.py` | ctypes mirror, validated against the `.so` at import |
 | `python/tapid/bench/session.py` | `Session`: lifecycle, bind, submit, fetch |
 | `python/tapid/bench/pipeline.py` | node list → `SetProgramPayload` |

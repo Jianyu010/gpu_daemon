@@ -33,10 +33,10 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
-#include "auxiliary.cuh"
-#include "func_registry.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/auxiliary.cuh"
+#include "core/device_side/worker/func_registry.cuh"
 #include "kernels/expert_ffn.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"

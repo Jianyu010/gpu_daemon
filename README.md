@@ -407,7 +407,7 @@ include/
   ipc_protocol.h               Unix Domain Socket wire protocol (framing + payload structs)
   ipc_server.cuh / .cu         IpcServer — host-side socket adapter over HostScheduler APIs
 tests/tapid_test_main.cu       self-test app entry point (build/tapid_test)
-src/tapid_main.cu              tapid service CLI: start | ping | status | stop (build/tapid)
+src/core/apps/tapid_main.cu              tapid service CLI: start | ping | status | stop (build/tapid)
 python/tapid/                  Python client library (DaemonClient, types, protocol) — pure stdlib
 python/tests/                  ABI guard + live client tests
 ```

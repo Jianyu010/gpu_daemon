@@ -8,8 +8,8 @@
 
 #include <cuda_runtime.h>
 
-#include "data_substrate.cuh"
-#include "host_scheduler.cuh"
+#include "core/shared/data_substrate.cuh"
+#include "core/host_side/host_scheduler.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "tapid/runtime_api.cuh"
 #include "tapid/weights.cuh"

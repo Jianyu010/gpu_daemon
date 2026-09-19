@@ -2,7 +2,7 @@
 #include <type_traits>
 #include <vector>
 
-#include "host_scheduler.cuh"
+#include "core/host_side/host_scheduler.cuh"
 
 static_assert(std::is_same<
                   decltype(std::declval<DeviceAgent>().SendCommand(

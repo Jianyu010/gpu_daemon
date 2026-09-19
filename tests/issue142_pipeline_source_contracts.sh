@@ -29,7 +29,7 @@ for site in "${sites[@]}"; do
         fail "$site does not asynchronously stage the next B tile"
 done
 
-if grep -q '99 \* 1024' src/device_agent.cu; then
+if grep -q '99 \* 1024' src/core/host_side/device_agent.cu; then
     fail "the persistent launch must not reserve the device ceiling"
 fi
 echo "issue142 pipeline source contracts: PASS"

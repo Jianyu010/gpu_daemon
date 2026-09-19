@@ -11,7 +11,7 @@
 // buffer_types.cuh or any coordination daemon. No GPU launch — registration
 // smoke only.
 //
-// Build: single-shot nvcc with src/registries.cu (Registrar ctor + RegistryList).
+// Build: single-shot nvcc with src/core/shared/registries.cu (Registrar ctor + RegistryList).
 
 #include <cstdint>
 #include <cstdio>

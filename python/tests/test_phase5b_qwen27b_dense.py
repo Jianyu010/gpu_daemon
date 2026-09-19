@@ -177,7 +177,7 @@ def test_cpp_weight_role_vocabulary_matches_the_python_model_contract():
     }
     assert common_roles == {"ExpertGate": 7, "ExpertUp": 8, "ExpertDown": 9}
 
-    core_source = (root / "include/buffer_types.cuh").read_text()
+    core_source = (root / "include/core/shared/buffer_types.cuh").read_text()
     enum_body = core_source.split("enum class WeightRole : uint16_t {", 1)[1].split("};", 1)[0]
     assert enum_body.strip() == "Invalid = UINT16_MAX,"
 

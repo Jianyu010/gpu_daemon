@@ -1,6 +1,6 @@
 """Wire framing + struct packing for the tapid Unix Domain Socket protocol.
 
-Byte-identical to include/ipc_protocol.h and the buffer_types.cuh payload
+Byte-identical to include/core/shared/ipc_protocol.h and the buffer_types.cuh payload
 structs. Native byte order ("="), localhost IPC only.
 """
 

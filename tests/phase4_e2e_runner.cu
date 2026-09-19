@@ -14,7 +14,7 @@
 #include <thread>
 #include <vector>
 
-#include "host_scheduler.cuh"
+#include "core/host_side/host_scheduler.cuh"
 #include "kernels/op_ids.cuh"   // common_op::MatrixSum — hotspot-threshold's explicit pipeline
 
 namespace {

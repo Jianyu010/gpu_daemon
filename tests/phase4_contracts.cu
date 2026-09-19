@@ -4,8 +4,8 @@
 #include <chrono>
 #include <type_traits>
 
-#include "host_scheduler.cuh"
-#include "buffer_types.cuh"
+#include "core/host_side/host_scheduler.cuh"
+#include "core/shared/buffer_types.cuh"
 
 // -----------------------------------------------------------------------
 // RuntimeConfig / ConfigField / UpdateConfigPayload must exist in buffer_types.cuh

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-core="$root/include/buffer_types.cuh"
+core="$root/include/core/shared/buffer_types.cuh"
 builtin="$root/src/sops_builtin.cu"
 fixture="$root/tests/sop_test_ids.cuh"
 

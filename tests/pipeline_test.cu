@@ -32,15 +32,15 @@
 
 #include <cuda_runtime.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
 #include "sop_test_ids.cuh"
 #include "kernels/op_ids.cuh"     // common_op::MatrixSum (B6's explicit pipeline)
-#include "auxiliary.cuh"        // PollBackoffNext (A5)
-#include "pipeline_validate.cuh"
+#include "core/shared/auxiliary.cuh"        // PollBackoffNext (A5)
+#include "core/shared/pipeline_validate.cuh"
 #include "tapid/pipeline.cuh"
 #ifdef TAPID_TEST_PIPELINE_TRACE
-#include "host_scheduler.cuh"
+#include "core/host_side/host_scheduler.cuh"
 #endif
 
 static int g_pass = 0, g_fail = 0;

@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 def _shim_source() -> str:
-    return (Path(__file__).resolve().parents[2] / "src/tapid/pyshim.cu").read_text(
+    return (Path(__file__).resolve().parents[2] / "src/core/host_side/pyshim.cu").read_text(
         encoding="utf-8"
     )
 

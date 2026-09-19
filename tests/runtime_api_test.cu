@@ -17,8 +17,8 @@
 // one terminal node. Rich SOP chains stay sop_test's scope.
 //
 // Build: single-shot nvcc with the full lib (excluding the service entrypoint
-// src/tapid_main.cu; the self-test entrypoint is tests/tapid_test_main.cu);
-// src/tapid/tapid_runtime.cu + src/tapid/tapid_layer_shape.cu are linked
+// src/core/apps/tapid_main.cu; the self-test entrypoint is tests/tapid_test_main.cu);
+// src/core/host_side/tapid_runtime.cu + src/core/host_side/tapid_layer_shape.cu are linked
 // explicitly by the runtime-api-test target.
 
 #include <algorithm>
@@ -33,10 +33,10 @@
 
 #include <cuda_runtime.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
 #include "sop_test_ids.cuh"
-#include "host_scheduler.cuh"
+#include "core/host_side/host_scheduler.cuh"
 #include "tapid/layer_shape.cuh"
 #include "tapid/runtime_api.cuh"
 
@@ -45,7 +45,7 @@ namespace {
     // A minimal layer-shape template: one TestA node per layer. count=24 + a
     // TestA terminal => 25 total steps, intentionally beyond the old 21-step
     // flat-section workaround for issue #55. Registered here via the public macro;
-    // the g_layer_shapes[] table lives in src/tapid/tapid_layer_shape.cu
+    // the g_layer_shapes[] table lives in src/core/host_side/tapid_layer_shape.cu
     // (linked explicitly by the runtime-api-test target).
 struct RtTestParams {
     uint16_t node_kind;   // BlockClass as uint16 (TestA)

@@ -19,10 +19,10 @@
 #include <cuda_runtime.h>
 #include <cuda/atomic>
 
-#include "capacity.cuh"
-#include "config.cuh"
-#include "buffer_types.cuh"
-#include "data_substrate.cuh"
+#include "core/shared/capacity.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/data_substrate.cuh"
 
 // The substrate header's terminal-status hint seams are d_config-backed in
 // daemon builds. This standalone gate intentionally links no daemon object,

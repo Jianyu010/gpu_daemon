@@ -9,7 +9,7 @@
 // derivation sees it, and its REGISTER_SOP_TILING strategy lands next to it.
 // No GPU launch — registration smoke only.
 //
-// Build: single-shot nvcc with src/registries.cu (Registrar ctor + HostSopFor).
+// Build: single-shot nvcc with src/core/shared/registries.cu (Registrar ctor + HostSopFor).
 
 #include "kernels/op_ids.cuh"
 #include <cstdint>

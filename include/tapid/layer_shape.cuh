@@ -17,8 +17,8 @@
 // HOST-ONLY. No __device__ symbol, no device table upload — a template is pure
 // host logic producing steps[] + per-fragment demand data, consistent with
 // "Pipeline is data, not code" (DESIGN §2.6). The host g_layer_shapes[] table
-// is defined in src/tapid/tapid_layer_shape.cu (the same header/source split as
-// tapid/registry.cuh + src/registries.cu); a developer TU includes ONLY this
+// is defined in src/core/host_side/tapid_layer_shape.cu (the same header/source split as
+// tapid/registry.cuh + src/core/shared/registries.cu); a developer TU includes ONLY this
 // header and registers a template with REGISTER_LAYER_SHAPE.
 //
 // Budget-derivation split (D6.10, decided 2026-07-03): the template's budget
@@ -40,8 +40,8 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "config.cuh"
-#include "buffer_types.cuh"   // shared ABI: Step, BlockClass, STEP_FLAG_*
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"   // shared ABI: Step, BlockClass, STEP_FLAG_*
 
 namespace tapid {
 
@@ -119,7 +119,7 @@ struct LayerShapeEntry {
     bool               available;
 };
 
-// Process-wide host table (defined in src/tapid/tapid_layer_shape.cu). A developer
+// Process-wide host table (defined in src/core/host_side/tapid_layer_shape.cu). A developer
 // TU's REGISTER_LAYER_SHAPE static-init writes into this table; load_model
 // reads it by sparse LayerShapeId. Host-only — no device upload.
 extern LayerShapeEntry g_layer_shapes[MAX_LAYER_SHAPE];

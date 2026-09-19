@@ -420,7 +420,7 @@ inline constexpr tapid::KernelDescriptor GdnGateNorm{
 // >>> BLOCKED until issue #68 (https://github.com/Jianyu010/gpu_daemon/issues/68) lands. <<<
 // Today stages > 0 receive ONLY the previous scratch as in[0]; in[1] is nullptr
 // (multi-input operands are stamped only at stage 0). The fix is ~3 lines in
-// src/scheduler_daemons.cu. Do not write OutProjAccum / DownAccum against a
+// src/core/device_side/daemon/scheduler_daemons.cu. Do not write OutProjAccum / DownAccum against a
 // workaround — wait for the core change.
 //
 // What this convention is NOT:

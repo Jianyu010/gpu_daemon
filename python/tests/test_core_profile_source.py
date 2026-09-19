@@ -16,7 +16,7 @@ def test_core_profile_has_an_isolated_build_flag_and_object_set():
 
 
 def test_core_profile_is_sidecar_only():
-    header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
+    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
 
     assert "#ifdef TAPID_TEST_CORE_PROFILE" in header
     assert "struct CoreProfile" in header
@@ -26,10 +26,10 @@ def test_core_profile_is_sidecar_only():
 
 def test_core_profile_has_a_guarded_device_to_python_readback_path():
     required = {
-        "include/device_config.cuh": "CoreProfile* core_profile",
-        "include/device_agent.cuh": "ResetCoreProfile",
-        "include/host_scheduler.cuh": "ReadAgentCoreProfile",
-        "src/tapid/pyshim.cu": "tapid_core_profile_layout",
+        "include/core/shared/device_config.cuh": "CoreProfile* core_profile",
+        "include/core/host_side/device_agent.cuh": "ResetCoreProfile",
+        "include/core/host_side/host_scheduler.cuh": "ReadAgentCoreProfile",
+        "src/core/host_side/pyshim.cu": "tapid_core_profile_layout",
         "python/tapid/bench/session.py": "def read_core_profile",
     }
 
@@ -37,22 +37,22 @@ def test_core_profile_has_a_guarded_device_to_python_readback_path():
         source = (ROOT / relative).read_text(encoding="utf-8")
         assert symbol in source, f"{relative} is missing {symbol}"
 
-    pyshim = (ROOT / "src/tapid/pyshim.cu").read_text(encoding="utf-8")
+    pyshim = (ROOT / "src/core/host_side/pyshim.cu").read_text(encoding="utf-8")
     assert "tapid_read_core_profile" in pyshim
 
     for relative in (
-        "include/device_config.cuh",
-        "include/device_agent.cuh",
-        "include/host_scheduler.cuh",
-        "src/tapid/pyshim.cu",
+        "include/core/shared/device_config.cuh",
+        "include/core/host_side/device_agent.cuh",
+        "include/core/host_side/host_scheduler.cuh",
+        "src/core/host_side/pyshim.cu",
     ):
         source = (ROOT / relative).read_text(encoding="utf-8")
         assert "TAPID_TEST_CORE_PROFILE" in source
 
 
 def test_core_profile_readback_does_not_serialize_behind_persistent_kernel():
-    source = (ROOT / "src/device_agent.cu").read_text(encoding="utf-8")
-    header = (ROOT / "include/device_agent.cuh").read_text(encoding="utf-8")
+    source = (ROOT / "src/core/host_side/device_agent.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/core/host_side/device_agent.cuh").read_text(encoding="utf-8")
 
     assert "core_profile_stream_" in header
     assert "h_core_profile_staging_" in header
@@ -63,8 +63,8 @@ def test_core_profile_readback_does_not_serialize_behind_persistent_kernel():
 
 
 def test_jobissuer_profile_names_every_requested_phase_and_stall():
-    header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
-    scheduler = (ROOT / "src/scheduler_daemons.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
+    scheduler = (ROOT / "src/core/device_side/daemon/scheduler_daemons.cu").read_text(encoding="utf-8")
 
     for name in (
         "SourcePoll",
@@ -85,8 +85,8 @@ def test_jobissuer_profile_names_every_requested_phase_and_stall():
 
 
 def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
-    header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
-    scheduler = (ROOT / "src/scheduler_daemons.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
+    scheduler = (ROOT / "src/core/device_side/daemon/scheduler_daemons.cu").read_text(encoding="utf-8")
 
     for name in (
         "promotion_scan",
@@ -108,8 +108,8 @@ def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
 
 
 def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
-    worker = (ROOT / "src/workers.cu").read_text(encoding="utf-8")
-    header = (ROOT / "include/core_profile.cuh").read_text(encoding="utf-8")
+    worker = (ROOT / "src/core/device_side/worker/workers.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
 
     for symbol in (
         "CoreWorkerOnDequeue",

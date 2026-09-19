@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-registries="$root/src/registries.cu"
+registries="$root/src/core/shared/registries.cu"
 boundary="$root/tests/core_model_boundary.sh"
 host_test="$root/tests/graph_builder_test.cu"
 uniform_plan="$(sed -n '/bool UniformPlan/,/bool UniformDecode/p' "$registries")"

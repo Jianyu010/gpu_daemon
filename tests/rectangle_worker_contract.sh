@@ -27,7 +27,7 @@ check "ThreadLayout exposes only linear coordinates" \
         END { if (!in_layout) exit 1 }
     ' tools/thread_layout.cuh
 check "production worker CTA is one-dimensional" \
-    grep -Eq 'dim3 worker_block\(N_THREADS_PER_WORKER, 1, 1\)' src/device_agent.cu
+    grep -Eq 'dim3 worker_block\(N_THREADS_PER_WORKER, 1, 1\)' src/core/host_side/device_agent.cu
 check "worker wrapper copies the authoritative rectangle" \
     grep -Eq 'ctx\.row_beg[[:space:]]*=[[:space:]]*j\.output_row_beg' include/tapid/worker_op.cuh
 check "worker wrapper publishes the linear layout" \

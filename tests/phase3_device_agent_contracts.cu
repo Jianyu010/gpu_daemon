@@ -1,6 +1,6 @@
 #include <type_traits>
 
-#include "device_agent.cuh"
+#include "core/host_side/device_agent.cuh"
 
 static_assert(std::is_same<decltype(std::declval<DeviceAgent>().GetDevicePipeline()),
                            PipelineDescriptor*>::value,

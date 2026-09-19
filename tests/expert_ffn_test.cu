@@ -8,7 +8,7 @@
 //   make expert-ffn-test ARCH=sm_89
 //   ./build/expert_ffn_test
 // (or: nvcc -Iinclude -I. -std=c++17 -rdc=true tests/expert_ffn_test.cu \
-//        src/kernels/expert_ffn.cu src/registries.cu -o build/expert_ffn_test)
+//        src/kernels/expert_ffn.cu src/core/shared/registries.cu -o build/expert_ffn_test)
 
 #include <cmath>
 #include <cstdint>

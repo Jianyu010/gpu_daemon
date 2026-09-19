@@ -2,9 +2,9 @@
 # core_model_boundary.sh — project-layout plan Phase 1: core must NEVER
 # include or name model code (docs/superpowers/plans/2026-09-18-project-layout-baseline.md).
 #
-# Scans the core surface (include/*.cuh, include/tapid/*.cuh, src/*.cu,
-# src/tapid/*.cu — excluding the model-side files that have not moved out yet,
-# see EXCLUDE_RE) for any of:
+# Scans the core surface (include/*.cuh, include/tapid/*.cuh, include/core/**
+# {.cuh,.h}, src/*.cu, src/tapid/*.cu, src/core/**/*.cu — excluding the
+# model-side files that have not moved out yet, see EXCLUDE_RE) for any of:
 #   #include "models/          (a core file pulling in model headers)
 #   #include "kernels/          (a core file pulling in op-kernel code: include/kernels +
 #                               src/kernels are op-authoring surface, not core; ops reach
@@ -33,12 +33,23 @@ BOUNDARY_PARSER=tests/cpp_boundary_parser.py
 # Phase 3.
 EXCLUDE_RE='^(include/tapid/thin_gemm\.cuh|include/tapid/model_format_hf_qwen\.cuh|src/tapid/model_format_hf_qwen\.cu|src/sops_builtin\.cu)$'
 
+# include/*.cuh and src/*.cu stay in the scan (glob-only, no recursion) in case
+# a flat file lands there again before Phase 3; include/core/** and src/core/**
+# are the Phase 2 core locations and are scanned recursively.
 FILES=()
-for f in include/*.cuh include/tapid/*.cuh src/*.cu src/tapid/*.cu; do
+while IFS= read -r f; do
     [ -f "$f" ] || continue
     if printf '%s\n' "$f" | grep -Eq "$EXCLUDE_RE"; then continue; fi
     FILES+=("$f")
-done
+done < <(
+    { find include -maxdepth 1 -type f -name '*.cuh'
+      find include/tapid -maxdepth 1 -type f -name '*.cuh'
+      find include/core -type f \( -name '*.cuh' -o -name '*.h' \)
+      find src -maxdepth 1 -type f -name '*.cu'
+      find src/tapid -maxdepth 1 -type f -name '*.cu'
+      find src/core -type f -name '*.cu'
+    } 2>/dev/null | sort
+)
 
 if [ "${#FILES[@]}" -eq 0 ]; then
     echo "core_model_boundary: FAIL (scan set is empty — glob(s) in tests/core_model_boundary.sh matched nothing; fix the globs, do not treat an empty scan as a pass)" >&2

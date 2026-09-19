@@ -1,0 +1,40 @@
+# Phase 2: core into include/core and src/core (host_side / device_side). See docs/superpowers/plans/2026-09-18-project-layout.md §2.
+# Model-side files still under include/ and src/ (include/kernels, include/models, src/kernels, src/sops_builtin.cu,
+# include/tapid/thin_gemm.cuh, include/tapid/model_format_hf_qwen.cuh, src/tapid/model_format_hf_qwen.cu) move in Phase 3.
+include/capacity.cuh	include/core/shared/capacity.cuh
+include/config.cuh	include/core/shared/config.cuh
+include/buffer_types.cuh	include/core/shared/buffer_types.cuh
+include/device_config.cuh	include/core/shared/device_config.cuh
+include/data_substrate.cuh	include/core/shared/data_substrate.cuh
+include/pipeline_validate.cuh	include/core/shared/pipeline_validate.cuh
+include/graph_instance.cuh	include/core/shared/graph_instance.cuh
+include/auxiliary.cuh	include/core/shared/auxiliary.cuh
+include/core_profile.cuh	include/core/shared/core_profile.cuh
+include/sop_registry.cuh	include/core/shared/sop_registry.cuh
+include/ipc_protocol.h	include/core/shared/ipc_protocol.h
+include/host_scheduler.cuh	include/core/host_side/host_scheduler.cuh
+include/device_agent.cuh	include/core/host_side/device_agent.cuh
+include/ipc_server.cuh	include/core/host_side/ipc_server.cuh
+include/graph_builder.cuh	include/core/host_side/graph_builder.cuh
+include/result_store.cuh	include/core/host_side/result_store.cuh
+include/synthetic_expert_pool.cuh	include/core/host_side/synthetic_expert_pool.cuh
+include/scheduler_daemons.cuh	include/core/device_side/daemon/scheduler_daemons.cuh
+include/coordinate_daemons.cuh	include/core/device_side/daemon/coordinate_daemons.cuh
+include/graph_orchestration.cuh	include/core/device_side/daemon/graph_orchestration.cuh
+include/workers.cuh	include/core/device_side/worker/workers.cuh
+include/func_registry.cuh	include/core/device_side/worker/func_registry.cuh
+src/auxiliary.cu	src/core/shared/auxiliary.cu
+src/registries.cu	src/core/shared/registries.cu
+src/host_scheduler.cu	src/core/host_side/host_scheduler.cu
+src/device_agent.cu	src/core/host_side/device_agent.cu
+src/io_interface.cu	src/core/host_side/io_interface.cu
+src/ipc_server.cu	src/core/host_side/ipc_server.cu
+src/synthetic_expert_pool.cu	src/core/host_side/synthetic_expert_pool.cu
+src/tapid/tapid_runtime.cu	src/core/host_side/tapid_runtime.cu
+src/tapid/tapid_layer_shape.cu	src/core/host_side/tapid_layer_shape.cu
+src/tapid/pyshim.cu	src/core/host_side/pyshim.cu
+src/scheduler_daemons.cu	src/core/device_side/daemon/scheduler_daemons.cu
+src/coordinate_daemons.cu	src/core/device_side/daemon/coordinate_daemons.cu
+src/graph_orchestration.cu	src/core/device_side/daemon/graph_orchestration.cu
+src/workers.cu	src/core/device_side/worker/workers.cu
+src/tapid_main.cu	src/core/apps/tapid_main.cu

@@ -14,12 +14,12 @@
 
 #include <cuda_runtime.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
-#include "device_config.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/device_config.cuh"
 #include "kernels/expert_ffn.cuh"
 #include "models/qwen27b_contract.cuh"
-#include "sop_registry.cuh"
+#include "core/shared/sop_registry.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
 

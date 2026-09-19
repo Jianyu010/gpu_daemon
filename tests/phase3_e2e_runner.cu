@@ -9,7 +9,7 @@
 #include <thread>
 #include <vector>
 
-#include "host_scheduler.cuh"
+#include "core/host_side/host_scheduler.cuh"
 
 namespace {
 

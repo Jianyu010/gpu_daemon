@@ -2,7 +2,7 @@
 #include <cassert>
 #include <cstdio>
 
-#include "graph_builder.cuh"
+#include "core/host_side/graph_builder.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "qwen27b_sops/mlp_sop.cuh"
 

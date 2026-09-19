@@ -21,10 +21,10 @@
 #include <cstdio>          // printf in emit_row's routing-error branch (issue #70)
 #include <cuda_runtime.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
-#include "auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
-#include "data_substrate.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
+#include "core/shared/data_substrate.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "tapid/tiling.cuh"

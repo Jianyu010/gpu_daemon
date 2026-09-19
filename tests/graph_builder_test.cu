@@ -7,13 +7,13 @@
 #include <cstring>
 #include <type_traits>
 
-#include "graph_orchestration.cuh"
-#include "graph_builder.cuh"
-#include "capacity.cuh"
+#include "core/device_side/daemon/graph_orchestration.cuh"
+#include "core/host_side/graph_builder.cuh"
+#include "core/shared/capacity.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "qwen27b_sops/mlp_sop.cuh"
 #include "qwen27b_sops/qwen_tiling.cuh"
-#include "sop_registry.cuh"
+#include "core/shared/sop_registry.cuh"
 
 namespace {
 

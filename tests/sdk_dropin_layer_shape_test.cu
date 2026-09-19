@@ -13,7 +13,7 @@
 // runtime_api_test.cu, which has a running scheduler; this drop-in test stays
 // host-only (no GPU, no HostScheduler) and proves the FRAGMENT contract only.
 //
-// Build: single-shot nvcc with src/tapid/tapid_layer_shape.cu (the
+// Build: single-shot nvcc with src/core/host_side/tapid_layer_shape.cu (the
 // g_layer_shapes table owner). No daemon objects, no GPU launch.
 
 #include <cstdint>

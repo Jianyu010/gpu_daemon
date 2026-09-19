@@ -9,29 +9,29 @@ search() {
     fi
 }
 
-search 'struct PipelineFrontier' include/scheduler_daemons.cuh
-search 'ClaimPipelineSource' src/scheduler_daemons.cu
-search 'ClaimPipelineSink' src/scheduler_daemons.cu
-search 'FetchHighestPcReady' src/scheduler_daemons.cu
+search 'struct PipelineFrontier' include/core/device_side/daemon/scheduler_daemons.cuh
+search 'ClaimPipelineSource' src/core/device_side/daemon/scheduler_daemons.cu
+search 'ClaimPipelineSink' src/core/device_side/daemon/scheduler_daemons.cu
+search 'FetchHighestPcReady' src/core/device_side/daemon/scheduler_daemons.cu
 # Step 3 replaces the temporary WorkerOP stub with SOP descriptor lookup; keep the
 # Step-2 gate pinned to "there is still a program-path implementation" instead of
 # the removed stub token.
-search 'SopFor\(frontier\.step\.node_kind\)' src/scheduler_daemons.cu
+search 'SopFor\(frontier\.step\.node_kind\)' src/core/device_side/daemon/scheduler_daemons.cu
 # Trace ring is implemented (was STEP2_TRACE_STUB): flagged emit + shared ring types.
-search 'TAPID_TEST_PIPELINE_TRACE' src/scheduler_daemons.cu include/buffer_types.cuh include/device_config.cuh
-search 'EmitPipelineTrace' src/scheduler_daemons.cu
+search 'TAPID_TEST_PIPELINE_TRACE' src/core/device_side/daemon/scheduler_daemons.cu include/core/shared/buffer_types.cuh include/core/shared/device_config.cuh
+search 'EmitPipelineTrace' src/core/device_side/daemon/scheduler_daemons.cu
 # Mode L traced fetch is implemented (was STEP2_MODE_L_STUB).
-search 'ClaimPipelineSourceTraced' src/scheduler_daemons.cu
-search 'MODE_L_AWAIT_TERMINAL' src/scheduler_daemons.cu
+search 'ClaimPipelineSourceTraced' src/core/device_side/daemon/scheduler_daemons.cu
+search 'MODE_L_AWAIT_TERMINAL' src/core/device_side/daemon/scheduler_daemons.cu
 # B_DROPPED has a real producer (mark) + finalizer, not just the enum.
-search 'DropSurplusReserved' src/scheduler_daemons.cu
-search 'FinalizeDroppedReserved' src/scheduler_daemons.cu
-search 'B_DROPPED' src/scheduler_daemons.cu
-search 'TryClaimCleanBlock' src/scheduler_daemons.cu
-search 'ReleaseIssueClaims' src/scheduler_daemons.cu
-search 'ShouldZeroCompletedInput' src/scheduler_daemons.cu
-search 'struct ReservedSet' include/buffer_types.cuh
-search 'work_pool_free' include/device_config.cuh src/host_scheduler.cu src/device_agent.cu src/coordinate_daemons.cu src/scheduler_daemons.cu
+search 'DropSurplusReserved' src/core/device_side/daemon/scheduler_daemons.cu
+search 'FinalizeDroppedReserved' src/core/device_side/daemon/scheduler_daemons.cu
+search 'B_DROPPED' src/core/device_side/daemon/scheduler_daemons.cu
+search 'TryClaimCleanBlock' src/core/device_side/daemon/scheduler_daemons.cu
+search 'ReleaseIssueClaims' src/core/device_side/daemon/scheduler_daemons.cu
+search 'ShouldZeroCompletedInput' src/core/device_side/daemon/scheduler_daemons.cu
+search 'struct ReservedSet' include/core/shared/buffer_types.cuh
+search 'work_pool_free' include/core/shared/device_config.cuh src/core/host_side/host_scheduler.cu src/core/host_side/device_agent.cu src/core/device_side/daemon/coordinate_daemons.cu src/core/device_side/daemon/scheduler_daemons.cu
 
 # S5c: D2.10a's worker-queue rotation, WorkerQueueTarget and the rule against
 # raw job_id modulo routing are all gone with the per-worker queues themselves.
@@ -50,7 +50,7 @@ if ! awk '
     if (!board || !live || !acquire || !derive) exit 1
     if (!(board < live && live < acquire && acquire < derive)) exit 2
   }
-' src/workers.cu; then
+' src/core/device_side/worker/workers.cu; then
     echo "PersistentCore must scan live ScoreBoards, acquire a dynamic job, then clone its stage prototype" >&2
     exit 1
 fi
@@ -60,7 +60,7 @@ if awk '
   in_fn && /WorkerQueueTarget\(j\)|try_enqueue\(|try_enqueue_waiting\(/ { bad = 1 }
   in_fn && /^}/ { if (in_fn) exit }
   END { exit bad ? 0 : 1 }
-' src/scheduler_daemons.cu; then
+' src/core/device_side/daemon/scheduler_daemons.cu; then
     echo "S5b JobIssuer must publish stage prototypes without per-tile enqueue" >&2
     exit 1
 fi
@@ -81,7 +81,7 @@ if ! awk '
     if (!(source < sink && sink < init)) exit 2
     if (bad_term_out) exit 3
   }
-' src/scheduler_daemons.cu; then
+' src/core/device_side/daemon/scheduler_daemons.cu; then
     echo "JobIssuer must claim source, resolve pc_out, claim the correct sink pool, then InitOutBuffer; no unconditional term_out claim" >&2
     exit 1
 fi
@@ -97,7 +97,7 @@ if ! awk '
     if (!flag || !term || !work) exit 1
     if (bad_successor_lookup) exit 2
   }
-' src/scheduler_daemons.cu; then
+' src/core/device_side/daemon/scheduler_daemons.cu; then
     echo "ClaimPipelineSink must route current-step TERMINAL_META to term_out and non-terminal output to work_pool; must not inspect successor pc_out" >&2
     exit 1
 fi
@@ -107,7 +107,7 @@ if ! awk '
   in_enum && /^[[:space:]]*B_DROPPED[[:space:]]*,/ { dropped = NR }
   in_enum && /^};/ { in_enum = 0 }
   END { if (!dropped) exit 1 }
-' include/buffer_types.cuh; then
+' include/core/shared/buffer_types.cuh; then
     echo "BufferStatus must include concrete B_DROPPED enum value, not a TODO comment" >&2
     exit 1
 fi
@@ -117,14 +117,14 @@ if ! awk '
   in_struct && /ScoreBoard\*[[:space:]]+bound_sb/ { bound = NR }
   in_struct && /^};/ { in_struct = 0 }
   END { if (!bound) exit 1 }
-' include/buffer_types.cuh; then
+' include/core/shared/buffer_types.cuh; then
     echo "DataBlock must carry ScoreBoard* bound_sb for the bound ReservedSet ledger" >&2
     exit 1
 fi
 
 if search 'K_MAX_STUB|admission_credit_held|DeviceConfig\.credits|d_config\.credits' \
-    include/config.cuh include/device_config.cuh include/data_substrate.cuh \
-    src/coordinate_daemons.cu src/scheduler_daemons.cu; then
+    include/core/shared/config.cuh include/core/shared/device_config.cuh include/core/shared/data_substrate.cuh \
+    src/core/device_side/daemon/coordinate_daemons.cu src/core/device_side/daemon/scheduler_daemons.cu; then
     echo "Frozen Step 2 policy must not use scalar K_MAX_STUB/admission_credit_held/credits in live code" >&2
     exit 1
 fi

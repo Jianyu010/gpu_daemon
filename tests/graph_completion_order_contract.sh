@@ -53,7 +53,7 @@ check "worker claim spans MarkJobFinished and the graph retire" awk '
         if (!raise || !dispatch || !mark || !retire || !release) exit 1
         exit !(raise < dispatch && dispatch < mark && mark < retire && retire < release)
     }
-' src/workers.cu
+' src/core/device_side/worker/workers.cu
 
 # 2. Watchdog: an outstanding claim means RUNNING, never stalled — and the
 #    claim scan sits behind the age test, so a healthy sweep never pays for it
@@ -64,7 +64,7 @@ check "SampleHealth treats an outstanding claim as running, behind the age test"
     in_fn && /sb->active_workers\[w\] != 0u/ { scan = NR }
     in_fn && /if \(worker_active\) continue;/ { skip = NR }
     END { exit !(age && scan && skip && age < scan && scan < skip) }
-' src/graph_orchestration.cu
+' src/core/device_side/daemon/graph_orchestration.cu
 
 # 2b. Nothing polls a board for completion any more: the promoter-era readiness
 #     predicates are gone, and with them the per-stage completion bookkeeping.
@@ -80,10 +80,10 @@ check "AcquireJob invalidates its cache on board or epoch change" awk '
     in_fn && /w\.current_list = nullptr;/ && board && epoch { clear = 1 }
     in_fn && /^}/ { if (in_fn) exit }
     END { exit !(board && epoch && clear) }
-' src/graph_orchestration.cu
+' src/core/device_side/daemon/graph_orchestration.cu
 
-check "WorkerCtx carries the owning board and batch" grep -Eq 'ScoreBoard\* current_sb;' include/graph_orchestration.cuh
-check "WorkerCtx carries the owning epoch" grep -Eq 'int32_t current_epoch;' include/graph_orchestration.cuh
+check "WorkerCtx carries the owning board and batch" grep -Eq 'ScoreBoard\* current_sb;' include/core/device_side/daemon/graph_orchestration.cuh
+check "WorkerCtx carries the owning epoch" grep -Eq 'int32_t current_epoch;' include/core/device_side/daemon/graph_orchestration.cuh
 
 if [ "$fail" -ne 0 ]; then
     echo "graph completion-order contract: FAIL" >&2

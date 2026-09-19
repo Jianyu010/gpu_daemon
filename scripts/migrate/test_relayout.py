@@ -322,14 +322,14 @@ class RealRepoSmokeTest(unittest.TestCase):
         ).stdout.strip()
         if not repo_root:
             self.skipTest("not inside a git repository")
-        target = Path(repo_root) / "include" / "result_store.cuh"
+        target = Path(repo_root) / "include" / "core" / "host_side" / "result_store.cuh"
         if not target.exists():
-            self.skipTest("sample file include/result_store.cuh not present")
+            self.skipTest("sample file include/core/host_side/result_store.cuh not present")
 
         with tempfile.TemporaryDirectory() as tmp:
             map_path = Path(tmp) / "map.tsv"
             map_path.write_text(
-                "include/result_store.cuh\tinclude/core/host_side/result_store.cuh\n"
+                "include/core/host_side/result_store.cuh\tinclude/core/host_side/result_store.cuh\n"
             )
             result = subprocess.run(
                 [sys.executable, str(RELAYOUT_PY), str(map_path), "--repo", repo_root],

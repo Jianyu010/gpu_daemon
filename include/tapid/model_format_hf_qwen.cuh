@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "buffer_types.cuh"
+#include "core/shared/buffer_types.cuh"
 
 namespace tapid {
 

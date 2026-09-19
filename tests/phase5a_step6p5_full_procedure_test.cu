@@ -30,9 +30,9 @@
 
 #include <cuda_runtime.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
-#include "host_scheduler.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/host_side/host_scheduler.cuh"
 #include "tapid/layer_shape.cuh"
 #include "tapid/runtime_api.cuh"
 

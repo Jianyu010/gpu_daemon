@@ -21,7 +21,7 @@ from pathlib import Path
 
 from tapid.phase5b.qwen27b import QWEN27B_WEIGHT_ROLES
 
-# --- core-only index order of tapid_abi_sizes(); mirrors src/tapid/pyshim.cu.
+# --- core-only index order of tapid_abi_sizes(); mirrors src/core/host_side/pyshim.cu.
 (
     SZ_STEP,
     SZ_SECTION,
@@ -132,7 +132,7 @@ class DenseWeightSpecV2(ctypes.Structure):
 
 
 # Issue #122 latency probe: device-side trace record mirror.
-# Layout MUST match `IssueTraceRecord` in include/buffer_types.cuh. The struct
+# Layout MUST match `IssueTraceRecord` in include/core/shared/buffer_types.cuh. The struct
 # is naturally aligned: every field is on its natural boundary, so no
 # ctypes._pack_ is needed (matches the buffer_types.cuh ABI which spells out
 # padding explicitly via _lin_pad[2]).
@@ -162,7 +162,7 @@ class IssueTraceRecord(ctypes.Structure):
 
 
 # TraceEvent enum mirrors `enum class TraceEvent : uint8_t` in
-# include/buffer_types.cuh. Used by the issue #122 latency analysis tool.
+# include/core/shared/buffer_types.cuh. Used by the issue #122 latency analysis tool.
 TRACE_EVENT_NAMES = {
     0: "Issue",
     1: "BudgetAdmit",

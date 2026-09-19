@@ -9,7 +9,7 @@
 // the right plane/id/name + descriptor payload, and the body symbol links. No
 // GPU launch, no InitRegistries call — registration smoke only.
 //
-// Build: single-shot nvcc with src/registries.cu (Registrar ctor + RegistryList).
+// Build: single-shot nvcc with src/core/shared/registries.cu (Registrar ctor + RegistryList).
 
 #include <cstdint>
 #include <cstdio>

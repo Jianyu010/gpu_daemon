@@ -2,7 +2,7 @@
 # tile_strategy_host_contract.sh — every registered tile strategy must be
 # host-callable.
 #
-# The load-time graph builder (include/graph_builder.cuh) runs a strategy's
+# The load-time graph builder (include/core/host_side/graph_builder.cuh) runs a strategy's
 # plan and decode functions ON THE HOST to derive a program's topology. A
 # __device__-only function still compiles into REGISTER_TILE_STRATEGY's host
 # payload, but the recorded address is not callable from the host, so the

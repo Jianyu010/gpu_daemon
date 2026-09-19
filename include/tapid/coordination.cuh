@@ -5,7 +5,7 @@
 
 #include <cuda_runtime.h>
 
-#include "buffer_types.cuh"
+#include "core/shared/buffer_types.cuh"
 #include "tapid/registry.cuh"
 
 namespace tapid {

@@ -1,7 +1,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "buffer_types.cuh"
+#include "core/shared/buffer_types.cuh"
 #include "kernels/expert_ffn.cuh"
 #include "models/fa_prefill_e2e.cuh"
 #include "models/qwen27b_contract.cuh"

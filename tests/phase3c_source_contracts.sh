@@ -12,21 +12,21 @@ search() {
 # S5b: workers acquire from the graph frontier.  Queue declarations and the
 # promoter remain until S5c, but PersistentCore must no longer read either
 # per-worker queue.
-search 'AcquireDynamicJob' src/workers.cu
-search 's_dynamic_job\.rect' src/workers.cu
-if search 'd_config\.(pq|jq)\[worker_id\]' src/workers.cu; then
+search 'AcquireDynamicJob' src/core/device_side/worker/workers.cu
+search 's_dynamic_job\.rect' src/core/device_side/worker/workers.cu
+if search 'd_config\.(pq|jq)\[worker_id\]' src/core/device_side/worker/workers.cu; then
     echo "PersistentCore must acquire from ScoreBoard frontiers, not worker queues" >&2
     exit 1
 fi
 # S5c: the per-ScoreBoard WaitList is gone; dependencies are resolved by
 # RetireJob against the graph, not by scanning a list of waiting jobs.
-search 'StageDependency::RowStripe' src/scheduler_daemons.cu
+search 'StageDependency::RowStripe' src/core/device_side/daemon/scheduler_daemons.cu
 if search 'StageDependency::CrossStripe' include src tests python \
         --glob '!phase3c_source_contracts.sh'; then
     echo "CrossStripe dependency must be removed" >&2
     exit 1
 fi
-search 'pipeline_snapshot\.n_stages' src/scheduler_daemons.cu
+search 'pipeline_snapshot\.n_stages' src/core/device_side/daemon/scheduler_daemons.cu
 search 'TAPID_PHASE3_MULTISTAGE' tests/phase3_e2e_runner.cu
 search 'TAPID_PHASE3_UPDATE_TWOSTAGE' tests/phase3_e2e_runner.cu
 search 'phase3-e2e' tests/phase3_e2e_runner.cu
@@ -41,8 +41,8 @@ if search 'SampleFirstReadyOutput' src include tests/phase3_e2e_runner.cu; then
     exit 1
 fi
 search 'multi_stage_accepted' tests/phase3_e2e_runner.cu
-search 'ApplySetPipeline\(const SetPipelinePayload& payload\)' src/coordinate_daemons.cu
-if search 'n_stages > 1' src/coordinate_daemons.cu; then
+search 'ApplySetPipeline\(const SetPipelinePayload& payload\)' src/core/device_side/daemon/coordinate_daemons.cu
+if search 'n_stages > 1' src/core/device_side/daemon/coordinate_daemons.cu; then
     echo "Phase 3C must remove the temporary n_stages > 1 decoder gate" >&2
     exit 1
 fi
@@ -57,10 +57,10 @@ if search 'drain_pending' include src tests/phase3_e2e_runner.cu tests/phase3_ho
     echo "Phase 3-SW must use host-side admission barrier, not PipelineDescriptor::drain_pending" >&2
     exit 1
 fi
-search 'input_admission_blocked_' include/host_scheduler.cuh
-search 'BlockInputAdmission' include/host_scheduler.cuh
-search 'WaitAcceptedInputDrained' include/host_scheduler.cuh
-search 'HasUnissuedInput' include/device_agent.cuh
-search 'B_READY' src/io_interface.cu
-search 'B_FILLING' src/io_interface.cu
+search 'input_admission_blocked_' include/core/host_side/host_scheduler.cuh
+search 'BlockInputAdmission' include/core/host_side/host_scheduler.cuh
+search 'WaitAcceptedInputDrained' include/core/host_side/host_scheduler.cuh
+search 'HasUnissuedInput' include/core/host_side/device_agent.cuh
+search 'B_READY' src/core/host_side/io_interface.cu
+search 'B_FILLING' src/core/host_side/io_interface.cu
 search 'RunPipelineSwitchDrain' tests/phase3_e2e_runner.cu

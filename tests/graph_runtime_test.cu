@@ -24,11 +24,11 @@
 
 #include <cuda_runtime.h>
 
-#include "graph_builder.cuh"
-#include "graph_orchestration.cuh"
+#include "core/host_side/graph_builder.cuh"
+#include "core/device_side/daemon/graph_orchestration.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "qwen27b_sops/mlp_sop.cuh"
-#include "sop_registry.cuh"
+#include "core/shared/sop_registry.cuh"
 
 namespace {
 

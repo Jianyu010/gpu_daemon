@@ -1,8 +1,8 @@
 #include <type_traits>
 
-#include "buffer_types.cuh"
-#include "config.cuh"
-#include "host_scheduler.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/config.cuh"
+#include "core/host_side/host_scheduler.cuh"
 #include "tapid/coordination.cuh"
 
 static_assert(MAX_COORD_TYPE == 32, "Step 5 coord type cap must be centralized");

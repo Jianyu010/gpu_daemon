@@ -1,9 +1,9 @@
 #include <type_traits>
 
-#include "buffer_types.cuh"
-#include "config.cuh"
-#include "device_config.cuh"
-#include "graph_orchestration.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/device_config.cuh"
+#include "core/device_side/daemon/graph_orchestration.cuh"
 
 static_assert(MAX_PIPELINE_STAGES == 16, "Phase 3 D8 fixes MAX_PIPELINE_STAGES at 16");
 static_assert(CMD_PAYLOAD_BYTES == 440, "32+32 PP needs four 108-byte folded sections");

@@ -3,8 +3,8 @@
 
 #include <cstdint>
 #include <stdexcept>
-#include "config.cuh"
-#include "buffer_types.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
 
 // ====================================================================
 // tapid::PipelineBuilder — minimal host-side program builder.

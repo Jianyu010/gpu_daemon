@@ -16,8 +16,8 @@
 // header without changing this authoring surface.
 // ====================================================================
 
-#include "config.cuh"
-#include "buffer_types.cuh"   // shared ABI: SOP, StageDirective, BlockClass, strategy enums
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"   // shared ABI: SOP, StageDirective, BlockClass, strategy enums
 #include "tapid/registry.cuh"
 #include "tapid/tiling.cuh"
 
