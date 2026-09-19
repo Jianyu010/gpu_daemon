@@ -1136,7 +1136,11 @@ enum CoordStatus {
     CR_GRANTED,     // permission issued to provider (provider might abort the help)
     CR_FULFILLED,    // provider finished weight transfer and is actively sharing workload
     CR_STALED,      // requester signals retraction needed (hotspot gone)
-    CR_CANCELED     // provider confirmed full retraction (written by provider via P2P, not requester)
+    CR_CANCELED,    // provider confirmed full retraction (written by provider via P2P, not requester)
+    // Requester consumed this terminal slot, but an older FIFO slot still prevents reclaim.
+    // Distinct from EMPTY so the cleaner cannot mistake a reserved-but-not-yet-published tail
+    // slot for a completed slot while advancing the contiguous FIFO head.
+    CR_RECLAIMED
 };
 
 // Phase 4B: the coordination type keys the per-leaf dispatch (condition / provider-initiate /

@@ -812,17 +812,41 @@ __device__ void CoordGrantPermitter()
 
 __device__ void CoordRequestCleaner(uint32_t slot)
 {
-    // Cleans a CANCELED/STALED/FULFILLED request slot.
-    // slot: raw queue index (before modulo) passed in by the caller.
+    // Mark a terminal slot consumed, then reclaim only the contiguous consumed run at FIFO head.
+    // Providers complete independently, so a younger CR_CANCELED may arrive first. Advancing head
+    // for that slot would skip an older live request; merely storing EMPTY is also insufficient,
+    // because EMPTY is the initial state of a tail slot reserved before its CR_PENDING publish.
+    // CR_RECLAIMED is therefore the release-published consumed marker. The single Request tracker
+    // scans it with acquire, clears the run to EMPTY while capacity is still withheld, accounts the
+    // exact run with an atomic decrement (safe against concurrent producer increments), and only
+    // then release-publishes the new head so the producer may reuse those slots.
+    // `slot` is the raw queue index (before modulo) passed in by the caller.
 
     const ThreadLayout t = LinearThreadLayout();
     if (t.linear_id != 0) return;
 
     CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
     CoordRequest& req = crq->slots[slot % CR_QUEUE_CAPACITY];
-    req.status.store(CR_EMPTY, cuda::memory_order_release);
-    crq->count.fetch_sub(1u, cuda::memory_order_release);
-    crq->head.fetch_add(1u, cuda::memory_order_release);
+    req.status.store(CR_RECLAIMED, cuda::memory_order_release);
+
+    uint32_t head = crq->head.load(cuda::memory_order_acquire);
+    uint32_t tail = crq->tail.load(cuda::memory_order_acquire);
+    uint32_t next = head;
+    while (next != tail) {
+        CoordRequest& candidate = crq->slots[next % CR_QUEUE_CAPACITY];
+        if (candidate.status.load(cuda::memory_order_acquire) != CR_RECLAIMED) break;
+        next++;
+    }
+    uint32_t reclaimed = next - head;
+    if (reclaimed == 0u) return;
+
+    // Clear before publishing head: after head moves, the producer may immediately reserve/reuse
+    // these cells, so no cleaner store may touch them afterward.
+    for (uint32_t s = head; s != next; s++) {
+        crq->slots[s % CR_QUEUE_CAPACITY].status.store(CR_EMPTY, cuda::memory_order_release);
+    }
+    crq->count.fetch_sub(reclaimed, cuda::memory_order_acq_rel);
+    crq->head.store(next, cuda::memory_order_release);
 }
 
 __device__ uint32_t RequestRawIndexForSlot(CoordRequestQueue* crq, uint32_t slot)

@@ -43,6 +43,7 @@ const char* StatusName(CoordStatus s) {
         case CR_FULFILLED:return "FULFILLED";
         case CR_STALED:   return "STALED";
         case CR_CANCELED: return "CANCELED";
+        case CR_RECLAIMED:return "RECLAIMED";
         default:          return "?";
     }
 }
