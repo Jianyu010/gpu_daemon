@@ -1117,6 +1117,11 @@ void HostScheduler::TriggerGranterTest(int logical_id)
 {
     agents_[logical_id]->TriggerGranterTest();
 }
+
+void HostScheduler::TriggerCrqReclaimProbe(int logical_id)
+{
+    agents_[logical_id]->TriggerCrqReclaimProbe();
+}
 #endif
 
 void HostScheduler::ReadAgentPipeline(int logical_id, uint32_t* version,

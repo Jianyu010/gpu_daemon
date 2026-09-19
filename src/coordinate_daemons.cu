@@ -584,7 +584,8 @@ __device__ void CoordHostSignalOrderProbe()
 // queue is full (caller retries next pass — its pending count is not consumed). Mirrors the
 // generic CAS post path; the per-layer synthetic expert id keeps distinct layers from colliding
 // on the same swap resource.
-__device__ bool PostTestLayerRequest(CoordType type, uint32_t layer, uint32_t expert_id)
+__device__ bool PostTestLayerRequest(CoordType type, uint32_t layer, uint32_t expert_id,
+                                     uint32_t probe_cookie = 0u)
 {
     CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
     uint32_t head = crq->head.load(cuda::memory_order_acquire);
@@ -606,6 +607,7 @@ __device__ bool PostTestLayerRequest(CoordType type, uint32_t layer, uint32_t ex
     req.type                = type;
     req.urgency_layer       = (uint8_t)layer;
     req.user[0]             = 0u;
+    req.user[1]             = probe_cookie;
     req.generation++;
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
@@ -695,13 +697,66 @@ __device__ void CoordSegmentProbe()
 __device__ void CoordGranterInject()
 {
     if (d_config.rt_cfg->test_granter_go != 1u) return;
-    PostTestLayerRequest(CoordType::LayerEcho, 2u, TEST_ECHO_EXPERT_ID - 2u);
-    PostTestLayerRequest(CoordType::LayerEcho, 1u, TEST_ECHO_EXPERT_ID - 1u);
-    PostTestLayerRequest(CoordType::LayerEcho, 0u, TEST_ECHO_EXPERT_ID - 0u);
+    PostTestLayerRequest(CoordType::LayerEcho, 2u, TEST_ECHO_EXPERT_ID - 2u,
+                         TEST_GRANTER_COOKIE);
+    PostTestLayerRequest(CoordType::LayerEcho, 1u, TEST_ECHO_EXPERT_ID - 1u,
+                         TEST_GRANTER_COOKIE);
+    PostTestLayerRequest(CoordType::LayerEcho, 0u, TEST_ECHO_EXPERT_ID - 0u,
+                         TEST_GRANTER_COOKIE);
+    // Mark all three as one controlled serving probe. CoordRequestSeeker uses this marker to
+    // constrain the probe to provider 1, whose device-side order log is deterministic. This
+    // removes host snapshot timing and multi-provider completion races from the priority proof.
     d_config.rt_cfg->test_granter_go = 0u;
     __threadfence_system();
     printf("[CoordRequester gpu%u] granter probe posted 3 layer requests (slots 2,1,0)\n",
         d_config.self_device_id);
+}
+
+// Request-queue FIFO-reclaim probe. The Request tracker audit is disabled by the host while this
+// runs, so the probe alone owns the two synthetic slots. It intentionally cleans the younger slot
+// first, matching the real multi-provider teardown order that exposed the CR_CANCELED stall.
+__device__ void CoordCrqReclaimProbe()
+{
+    if (d_config.rt_cfg->test_crq_reclaim_go != 1u) return;
+    CoordRequestQueue* crq = d_config.peer_crq[d_config.self_device_id];
+    uint32_t head0 = crq->head.load(cuda::memory_order_acquire);
+    uint32_t tail0 = crq->tail.load(cuda::memory_order_acquire);
+    uint32_t count0 = crq->count.load(cuda::memory_order_acquire);
+    bool setup_ok = (head0 == tail0 && count0 == 0u);
+    uint32_t adv_young = UINT32_MAX, count_young = UINT32_MAX;
+    uint32_t adv_old = UINT32_MAX, count_old = UINT32_MAX;
+
+    if (setup_ok) {
+        CoordRequest& older = crq->slots[head0 % CR_QUEUE_CAPACITY];
+        CoordRequest& younger = crq->slots[(head0 + 1u) % CR_QUEUE_CAPACITY];
+        older.generation++;
+        younger.generation++;
+        older.status.store(CR_GRANTED, cuda::memory_order_release);
+        younger.status.store(CR_CANCELED, cuda::memory_order_release);
+        crq->count.store(2u, cuda::memory_order_release);
+        crq->tail.store(head0 + 2u, cuda::memory_order_release);
+        __threadfence_system();
+
+        CoordRequestCleaner(head0 + 1u);
+        adv_young = crq->head.load(cuda::memory_order_acquire) - head0;
+        count_young = crq->count.load(cuda::memory_order_acquire);
+
+        older.status.store(CR_CANCELED, cuda::memory_order_release);
+        CoordRequestCleaner(head0);
+        adv_old = crq->head.load(cuda::memory_order_acquire) - head0;
+        count_old = crq->count.load(cuda::memory_order_acquire);
+    }
+
+    d_config.rt_cfg->test_crq_reclaim_setup_ok = setup_ok ? 1u : 0u;
+    d_config.rt_cfg->test_crq_reclaim_count0 = count0;
+    d_config.rt_cfg->test_crq_reclaim_head_adv_young = adv_young;
+    d_config.rt_cfg->test_crq_reclaim_count_after_young = count_young;
+    d_config.rt_cfg->test_crq_reclaim_head_adv_old = adv_old;
+    d_config.rt_cfg->test_crq_reclaim_count_after_old = count_old;
+    __threadfence_system();
+    d_config.rt_cfg->test_crq_reclaim_result_ready = 1u;
+    d_config.rt_cfg->test_crq_reclaim_go = 0u;
+    __threadfence_system();
 }
 #endif
 
@@ -939,6 +994,11 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
             for (uint32_t s = head; s != tail; s++) {
                 uint32_t slot = s % CR_QUEUE_CAPACITY;
                 if (crq->slots[slot].status.load(cuda::memory_order_acquire) != CR_PENDING) continue;
+#ifdef TAPID_TEST_COORD
+                if (crq->slots[slot].type == CoordType::LayerEcho &&
+                    crq->slots[slot].user[1] == TEST_GRANTER_COOKIE &&
+                    d_config.self_device_id != 1u) continue;
+#endif
                 uint32_t layer = crq->slots[slot].urgency_layer;
                 if (layer < best_layer) {
                     best_layer       = layer;
@@ -1064,6 +1124,14 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     // Publish: CG_PENDING visible only after all fields are written.
     grant.status.store(CG_PENDING, cuda::memory_order_release);
     d_config.local_cgl->count.fetch_add(1u, cuda::memory_order_release);
+#ifdef TAPID_TEST_COORD
+    if (req.type == CoordType::LayerEcho && req.user[1] == TEST_GRANTER_COOKIE) {
+        uint32_t n = d_config.rt_cfg->test_granter_claim_n;
+        if (n < COORD_URGENCY_LEVELS) d_config.rt_cfg->test_granter_claim_order[n] = req.urgency_layer;
+        d_config.rt_cfg->test_granter_claim_n = n + 1u;
+        __threadfence_system();
+    }
+#endif
     // D5.11 baton: arm this local grant's forward readiness so the Grant daemon picks it up as a
     // targeted hand-off (creation arms the first bit, §3).
     ArmGrantBaton(d_config.local_ready, grant.urgency_layer, (uint16_t)grant_slot,
@@ -1104,6 +1172,7 @@ __device__ bool ExpertShareCondition(const RequesterCooldownState& st)
         CoordEnabledTableScan();  // trigger daemon: scan enabled_by_layer under per-pass budget
         CoordSegmentProbe();      // test-only: exercise segment-burst stop/rearm semantics
         CoordGranterInject();     // test-only: post reverse-order layer requests for serving test
+        CoordCrqReclaimProbe();   // test-only: out-of-FIFO-order request cleanup
 #endif
         // Step A — unconditional every iteration: advance the batch-completion
         // counter by detecting in_use 1→0 transitions across all scoreboards.

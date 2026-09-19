@@ -485,6 +485,19 @@ struct RuntimeConfig {
     // order (slot order = layer 2,1,0) in one pass, so slot order contradicts layer priority. The
     // provider's per-layer seeker must still claim layer 0 first — proving serving-side priority.
     uint32_t test_granter_go;
+    uint32_t test_granter_claim_order[COORD_URGENCY_LEVELS];
+    uint32_t test_granter_claim_n;
+    // Request-queue FIFO-reclaim probe: create two CR slots and clean the younger one first.
+    // The younger cleanup may mark its slot EMPTY, but must not advance head/count past the
+    // still-live older slot. Cleaning the older slot then reclaims the contiguous EMPTY run.
+    uint32_t test_crq_reclaim_go;
+    uint32_t test_crq_reclaim_result_ready;
+    uint32_t test_crq_reclaim_setup_ok;
+    uint32_t test_crq_reclaim_count0;
+    uint32_t test_crq_reclaim_head_adv_young;
+    uint32_t test_crq_reclaim_count_after_young;
+    uint32_t test_crq_reclaim_head_adv_old;
+    uint32_t test_crq_reclaim_count_after_old;
     // Host-signal FIFO-reclaim order probe (Case host-signal-order-reclaim): emit TWO cells on the
     // same local HMQ, wait both done, then reclaim OUT of ring order (younger cell first). Proves
     // ReclaimHostSignal advances head only over the contiguous consumed run — reclaiming the younger
@@ -522,6 +535,7 @@ static constexpr uint32_t COORD_SEG_STOP_UNREADY = 3u;
 // Test-only sentinel expert id for TestEcho coordination requests. A valid router-map
 // index that no real workload routes to during the coord-registry test (no tokens submitted).
 static constexpr uint32_t TEST_ECHO_EXPERT_ID = MAX_EXPERT_ID - 1u;
+static constexpr uint32_t TEST_GRANTER_COOKIE = 0x4752414Eu;  // "GRAN"
 #endif
 
 enum class ConfigField : uint32_t {

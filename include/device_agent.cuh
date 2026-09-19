@@ -194,6 +194,7 @@ public:
                          uint32_t input_ready, bool reset_progress);  // segment-burst probe (Case 8)
     void SetXportDirect(uint32_t val);   // arm test DirectWriteIntent proposal (propose_transport)
     void TriggerGranterTest();           // post reverse-order layer requests (per-layer serving)
+    void TriggerCrqReclaimProbe();       // out-of-FIFO-order CRQ reclaim probe
 #endif
     // Bind an externally-produced expert weight pool (vLLM, a user PyTorch
     // script, an HF loader, or SyntheticExpertPool in tests). This is the ONLY

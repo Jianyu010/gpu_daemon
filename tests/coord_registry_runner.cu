@@ -488,6 +488,46 @@ bool RunHostSignalOrderReclaim(HostScheduler& scheduler) {
 }
 
 // -----------------------------------------------------------------------
+// Case: request-queue-order-reclaim
+// Regression for independent providers canceling request slots out of FIFO order. The device
+// probe creates two adjacent CRQ records, cleans the younger canceled slot first, then the older.
+// Capacity is tail-head, so the first cleanup must not move head or reduce count; the second may
+// advance over the now-contiguous pair of EMPTY slots.
+// -----------------------------------------------------------------------
+bool RunRequestQueueOrderReclaim(HostScheduler& scheduler) {
+    scheduler.update_config(ConfigField::CoordRequestAuditBudget, UINT32_MAX,
+                            std::chrono::milliseconds(2000));
+    scheduler.TriggerCrqReclaimProbe(0);
+
+    RuntimeConfig r{};
+    bool got = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        RuntimeConfig cfg = scheduler.ReadAgentRtCfg(0);
+        if (cfg.test_crq_reclaim_result_ready == 1u) { r = cfg; got = true; break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    scheduler.update_config(ConfigField::CoordRequestAuditBudget, 0u,
+                            std::chrono::milliseconds(2000));
+
+    bool pass = true;
+    auto check = [&](const char* what, bool ok) {
+        std::cout << "[CoordRegistry] " << what << " " << (ok ? "PASS" : "FAIL") << "\n";
+        pass = pass && ok;
+    };
+    check("request-queue reclaim probe completed", got);
+    check("request queue was empty before probe", r.test_crq_reclaim_setup_ok == 1u);
+    check("younger cleanup does NOT advance CRQ head",
+          r.test_crq_reclaim_head_adv_young == 0u);
+    check("younger cleanup preserves two reserved capacity slots",
+          r.test_crq_reclaim_count_after_young == 2u);
+    check("older cleanup advances over both contiguous EMPTY slots",
+          r.test_crq_reclaim_head_adv_old == 2u);
+    check("both request slots reclaimed", r.test_crq_reclaim_count_after_old == 0u);
+    return pass;
+}
+
+// -----------------------------------------------------------------------
 // Case: layer-arbitration
 // Enable three coordination entries across FaultControl(0) / EfficiencyCritical(1) /
 // Background(2) urgency layers, all raising LayerEcho. Seed deterministic per-layer pending
@@ -1001,38 +1041,22 @@ bool RunGranterUrgencyServing(HostScheduler& scheduler) {
     scheduler.update_config(ConfigField::NanosleepPollDelayNs, 5'000'000u,
                             std::chrono::milliseconds(2000));
 
-    CoordRequestQueue pre{};
-    scheduler.ReadAgentCRQ(0, pre);
-    uint32_t base = pre.tail.load(cuda::memory_order_relaxed);
-    // Post order (slots): base -> layer2, base+1 -> layer1, base+2 -> layer0.
-    uint32_t slot_of_layer[3];
-    slot_of_layer[2] = (base + 0u) % CR_QUEUE_CAPACITY;
-    slot_of_layer[1] = (base + 1u) % CR_QUEUE_CAPACITY;
-    slot_of_layer[0] = (base + 2u) % CR_QUEUE_CAPACITY;
-
     std::cout << "[CoordRegistry] Posting 3 layer requests reverse-order (slots layer2,1,0)...\n";
     scheduler.TriggerGranterTest(0);
 
-    // For each layer, the observation step at which it first reached CR_CLAIMED+.
-    int claim_step[3] = {-1, -1, -1};
-    int step = 0;
-    CoordRequestQueue q{};
+    RuntimeConfig provider{};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     while (std::chrono::steady_clock::now() < deadline) {
-        scheduler.ReadAgentCRQ(0, q);
-        for (int layer = 0; layer < 3; layer++) {
-            if (claim_step[layer] >= 0) continue;
-            const CoordRequest& r = q.slots[slot_of_layer[layer]];
-            CoordStatus st = r.status.load(cuda::memory_order_relaxed);
-            if (st >= CR_CLAIMED && st <= CR_CANCELED) claim_step[layer] = step;
-        }
-        if (claim_step[0] >= 0 && claim_step[1] >= 0 && claim_step[2] >= 0) break;
-        step++;
+        provider = scheduler.ReadAgentRtCfg(1);
+        if (provider.test_granter_claim_n >= 3u) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
-    std::cout << "[CoordRegistry] claim steps: layer0=" << claim_step[0]
-              << " layer1=" << claim_step[1] << " layer2=" << claim_step[2] << "\n";
+    std::cout << "[CoordRegistry] device claim order = {";
+    for (uint32_t i = 0; i < provider.test_granter_claim_n && i < COORD_URGENCY_LEVELS; i++) {
+        std::cout << provider.test_granter_claim_order[i] << " ";
+    }
+    std::cout << "}\n";
 
     bool pass = true;
     auto check = [&](const char* what, bool ok) {
@@ -1040,13 +1064,13 @@ bool RunGranterUrgencyServing(HostScheduler& scheduler) {
         pass = pass && ok;
     };
 
-    bool all_claimed = claim_step[0] >= 0 && claim_step[1] >= 0 && claim_step[2] >= 0;
+    bool all_claimed = provider.test_granter_claim_n == 3u;
     check("all three layer requests were claimed", all_claimed);
-    // The distinguishing assertion: layer 0 (highest slot / posted last) is served before layer 2.
-    check("layer 0 (FaultControl) claimed before layer 2 (Background) despite higher slot",
-          all_claimed && claim_step[0] < claim_step[2]);
-    check("layer 2 (Background) is claimed last",
-          all_claimed && claim_step[2] >= claim_step[0] && claim_step[2] >= claim_step[1]);
+    check("device-side serving order is FaultControl, EfficiencyCritical, Background",
+          provider.test_granter_claim_n == 3u &&
+          provider.test_granter_claim_order[0] == 0u &&
+          provider.test_granter_claim_order[1] == 1u &&
+          provider.test_granter_claim_order[2] == 2u);
 
     return pass;
 }
@@ -1097,6 +1121,7 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
     if (name == "same-type-contention") return RunSameTypeContention(scheduler);
     if (name == "host-signal-and-aba") return RunHostSignalAndAba(scheduler);
     if (name == "host-signal-order-reclaim") return RunHostSignalOrderReclaim(scheduler);
+    if (name == "request-queue-order-reclaim") return RunRequestQueueOrderReclaim(scheduler);
     if (name == "lifecycle-hook-validation") return RunLifecycleHookValidation(scheduler);
     if (name == "layer-arbitration") return RunLayerArbitration(scheduler);
     if (name == "segment-stop-and-unready-rearm") return RunSegmentStopAndUnreadyRearm(scheduler);
@@ -1114,6 +1139,7 @@ bool RunCase(HostScheduler& scheduler, const std::string& name) {
 constexpr const char* kAllCases[] = {
     "testecho-persistent-lifecycle", "oneshot-echo-reclaim",
     "same-type-contention", "host-signal-and-aba", "host-signal-order-reclaim",
+    "request-queue-order-reclaim",
     "lifecycle-hook-validation", "layer-arbitration", "segment-stop-and-unready-rearm",
     "expertshare-full-house", "direct-write-transport", "granter-urgency-serving",
     "mixed-runtime-control",
@@ -1129,6 +1155,7 @@ int main(int argc, char** argv) {
             "Usage: %s <gpu0> ... <gpuN> [--all | --case <name>]\n"
             "Cases: testecho-persistent-lifecycle, oneshot-echo-reclaim, "
             "same-type-contention, host-signal-and-aba, host-signal-order-reclaim, "
+            "request-queue-order-reclaim, "
             "layer-arbitration, "
             "segment-stop-and-unready-rearm, mixed-runtime-control\n", argv[0]);
         return 1;

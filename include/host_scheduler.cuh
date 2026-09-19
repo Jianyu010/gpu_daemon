@@ -230,6 +230,7 @@ public:
                          uint32_t input_ready, bool reset_progress);
     void SetXportDirect(uint32_t val);   // broadcast: arm/disarm test DirectWriteIntent proposal
     void TriggerGranterTest(int logical_id);   // per-layer serving probe
+    void TriggerCrqReclaimProbe(int logical_id); // out-of-FIFO-order CRQ reclaim probe
 #endif
 
     // Read back PipelineDescriptor fields (pinned-mapped, host-readable) for a

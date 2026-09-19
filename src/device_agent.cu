@@ -508,8 +508,25 @@ void DeviceAgent::SetXportDirect(uint32_t val)
 void DeviceAgent::TriggerGranterTest()
 {
     cudaSetDevice(gpu_);
+    uint32_t zero = 0u;
+    uint32_t zeros[COORD_URGENCY_LEVELS] = {};
+    CUDA_CHECK(cudaMemcpy(d_rt_cfg_->test_granter_claim_order, zeros,
+                          sizeof(zeros), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_granter_claim_n, &zero,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
     uint32_t one = 1u;
     CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_granter_go, &one,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+}
+
+void DeviceAgent::TriggerCrqReclaimProbe()
+{
+    cudaSetDevice(gpu_);
+    uint32_t zero = 0u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_crq_reclaim_result_ready, &zero,
+                          sizeof(uint32_t), cudaMemcpyHostToDevice));
+    uint32_t one = 1u;
+    CUDA_CHECK(cudaMemcpy(&d_rt_cfg_->test_crq_reclaim_go, &one,
                           sizeof(uint32_t), cudaMemcpyHostToDevice));
 }
 
@@ -1143,6 +1160,9 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.test_xport_direct           = 0u;
         h_rt.test_xport_direct_count     = 0u;
         h_rt.test_granter_go             = 0u;
+        h_rt.test_granter_claim_n        = 0u;
+        h_rt.test_crq_reclaim_go         = 0u;
+        h_rt.test_crq_reclaim_result_ready = 0u;
         h_rt.test_hso_go                 = 0u;
         h_rt.test_hso_emit_ok            = 0u;
         h_rt.test_hso_both_done          = 0u;
