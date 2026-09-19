@@ -767,6 +767,39 @@ bool RunExpertShareFullHouse(HostScheduler& scheduler) {
         std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
 
+    if (!torn_down) {
+        uint32_t h = q.head.load(cuda::memory_order_relaxed);
+        uint32_t t = q.tail.load(cuda::memory_order_relaxed);
+        uint32_t c = q.count.load(cuda::memory_order_relaxed);
+        std::cout << "[CoordRegistry] teardown timeout CRQ head=" << h << " tail=" << t
+                  << " count=" << c << "\n";
+        for (uint32_t raw = h; raw != t; raw++) {
+            uint32_t i = raw % CR_QUEUE_CAPACITY;
+            const CoordRequest& r = q.slots[i];
+            CoordStatus st = r.status.load(cuda::memory_order_relaxed);
+            if (st == CR_EMPTY) continue;
+            std::cout << "[CoordRegistry] CRQ raw=" << raw << " slot=" << i
+                      << " type=" << (uint32_t)r.type << " expert=" << r.expert_id
+                      << " status=" << StatusName(st) << " gen=" << r.generation
+                      << " provider=" << r.provider_device_id
+                      << " grant=" << r.grant_slot_idx << "\n";
+        }
+        for (int d = 0; d < (int)MAX_DEVICES; d++) {
+            CoordGrantList gl{};
+            scheduler.ReadAgentCGL(d, gl);
+            for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
+                const CoordGrant& g = gl.slots[i];
+                CoordGrantStatus gs = g.status.load(cuda::memory_order_relaxed);
+                if (gs == CG_EMPTY) continue;
+                std::cout << "[CoordRegistry] CGL dev=" << d << " slot=" << i
+                          << " status=" << (uint32_t)gs << " type=" << (uint32_t)g.type
+                          << " expert=" << g.expert_id << " gen=" << g.generation
+                          << " requester=" << g.requester_device_id
+                          << " cr_slot=" << g.cr_slot_idx << " swap=" << g.swap_slot_idx << "\n";
+            }
+        }
+    }
+
     // Restore defaults for any following case.
     scheduler.update_config(ConfigField::HotspotSbThreshold, HOTSPOT_SB_THRESHOLD,
                             std::chrono::milliseconds(2000));
