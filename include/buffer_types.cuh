@@ -487,6 +487,7 @@ struct RuntimeConfig {
     uint32_t test_granter_go;
     uint32_t test_granter_claim_order[COORD_URGENCY_LEVELS];
     uint32_t test_granter_claim_n;
+    uint32_t test_granter_claim_ready;  // published last, after a system fence
     // Request-queue FIFO-reclaim probe: create two CR slots and clean the younger one first.
     // The younger cleanup may mark its slot EMPTY, but must not advance head/count past the
     // still-live older slot. Cleaning the older slot then reclaims the contiguous EMPTY run.

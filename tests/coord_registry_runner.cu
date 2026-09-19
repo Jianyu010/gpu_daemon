@@ -1049,7 +1049,12 @@ bool RunGranterUrgencyServing(HostScheduler& scheduler) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     while (std::chrono::steady_clock::now() < deadline) {
         provider = scheduler.ReadAgentRtCfg(1);
-        if (provider.test_granter_claim_n >= 3u) break;
+        if (provider.test_granter_claim_ready >= 3u) {
+            // Read once more after observing the independent publish word. The device writes the
+            // order and count, executes a system fence, then publishes ready.
+            provider = scheduler.ReadAgentRtCfg(1);
+            break;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
@@ -1065,7 +1070,8 @@ bool RunGranterUrgencyServing(HostScheduler& scheduler) {
         pass = pass && ok;
     };
 
-    bool all_claimed = provider.test_granter_claim_n == 3u;
+    bool all_claimed = provider.test_granter_claim_ready == 3u &&
+                       provider.test_granter_claim_n == 3u;
     check("all three layer requests were claimed", all_claimed);
     check("device-side serving order is FaultControl, EfficiencyCritical, Background",
           provider.test_granter_claim_n == 3u &&

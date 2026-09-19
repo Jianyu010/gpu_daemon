@@ -1158,6 +1158,8 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
         if (n < COORD_URGENCY_LEVELS) d_config.rt_cfg->test_granter_claim_order[n] = req.urgency_layer;
         d_config.rt_cfg->test_granter_claim_n = n + 1u;
         __threadfence_system();
+        d_config.rt_cfg->test_granter_claim_ready = n + 1u;
+        __threadfence_system();
     }
 #endif
     // D5.11 baton: arm this local grant's forward readiness so the Grant daemon picks it up as a
