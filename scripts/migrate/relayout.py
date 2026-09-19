@@ -479,6 +479,13 @@ def apply_include_rewrites_to_text(text: str, rewrites: List[IncludeRewrite]) ->
 def is_literal_target(repo_relative_path: str) -> bool:
     if repo_relative_path.startswith("docs/"):
         return False
+    # scripts/migrate/ holds this tool itself, its tests/fixtures, and the
+    # historical MAP.tsv files documenting past migrations. Content there
+    # must never be rewritten as a side effect of running a later migration
+    # (Phase 2 corrupted test_relayout.py's embedded path-literal fixtures
+    # this way) — those old-path strings are the point, not stale leftovers.
+    if repo_relative_path.startswith("scripts/migrate/"):
+        return False
     base = posixpath.basename(repo_relative_path)
     if repo_relative_path in LITERAL_EXACT_NAMES or base in ("Makefile", "Dockerfile"):
         return True
@@ -580,6 +587,17 @@ def compute_literal_rewrites(
 # --------------------------------------------------------------------------
 
 
+def _skip_residual_scan(path: str) -> bool:
+    if path.startswith("docs/"):
+        return True
+    # Historical MAP.tsv files (e.g. scripts/migrate/p2_core.tsv) are
+    # expected to keep mentioning old paths forever — that is their job as a
+    # record of a past migration, not a residual leftover to flag.
+    if path.startswith("scripts/migrate/") and path.endswith(".tsv"):
+        return True
+    return False
+
+
 def scan_residual_mentions(
     repo: str, tracked_files_post: Set[str], move_map: Dict[str, str]
 ) -> List[str]:
@@ -589,7 +607,7 @@ def scan_residual_mentions(
     if pattern is None:
         return warnings
     for f in sorted(tracked_files_post):
-        if f.startswith("docs/"):
+        if _skip_residual_scan(f):
             continue
         full = Path(repo) / f
         try:
@@ -879,7 +897,7 @@ def scan_residual_mentions_pre_move(repo: str, tracked_files: Set[str], plan: Pl
 
     warnings: List[str] = []
     for old_f in sorted(tracked_files):
-        if old_f.startswith("docs/"):
+        if _skip_residual_scan(old_f):
             continue
         new_f = plan.move_map.get(old_f, old_f)
         if old_f in literal_content:

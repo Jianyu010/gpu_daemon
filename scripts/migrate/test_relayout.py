@@ -252,6 +252,41 @@ class PathLiteralRewriteTest(RelayoutTestCase):
         self.assertIn("See tests/x.cu for history.", self.read("docs/notes.md"))
 
 
+class MigrateToolSelfExclusionTest(RelayoutTestCase):
+    """scripts/migrate/ holds this tool, its tests/fixtures, and historical
+    MAP.tsv files. A later migration must never rewrite path-literal content
+    there (it would corrupt test fixtures that intentionally embed old-path
+    strings, as happened to test_relayout.py in Phase 2), and must not flag
+    a historical TSV's old-path references as residual mentions.
+    """
+
+    def test_migrate_dir_python_not_rewritten(self):
+        self.write("tests/x.cu", "// test\n")
+        # Mimics a test fixture that embeds an old-path string on purpose.
+        self.write("scripts/migrate/test_relayout.py", 'FIXTURE = "tests/x.cu"\n')
+        self.commit()
+
+        result = self.run_tool(["tests/x.cu\ttests/ut/x.cu"], apply=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Content must be byte-for-byte unchanged: no literal rewrite inside
+        # scripts/migrate/, even though .py is otherwise a rewrite target.
+        self.assertEqual(
+            self.read("scripts/migrate/test_relayout.py"), 'FIXTURE = "tests/x.cu"\n'
+        )
+        self.assertIn("Path-literal rewrites (0)", result.stdout)
+
+    def test_historical_tsv_not_reported_as_residual(self):
+        self.write("tests/x.cu", "// test\n")
+        # A historical MAP.tsv documenting a past migration: it is *supposed*
+        # to keep mentioning the old path forever.
+        self.write("scripts/migrate/p_old.tsv", "tests/x.cu\ttests/ut/x.cu\n")
+        self.commit()
+
+        result = self.run_tool(["tests/x.cu\ttests/ut/x.cu"], apply=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("scripts/migrate/p_old.tsv", result.stdout)
+
+
 class BasenameCollisionTest(RelayoutTestCase):
     def test_basename_collision_after_move_is_an_error(self):
         self.write("src/a/foo.cu", "// a\n")
