@@ -19,7 +19,7 @@ namespace qwen27b_sopdev {
 inline constexpr BlockClass kExampleNodeKind = (BlockClass)50;
 
 // WorkerOP ids stay below MAX_WORKER_OP (256); 0..63 are the common/test range.
-// common_op in kernels/op_ids.cuh owns 0..6, 8, 9; the SOP fixture owns
+// common_op owns 0..6, 8, 9; the SOP fixture owns
 // StageTag=7 and ResidualAdd=24. Model ids start at 64 and are named in
 // models/qwen27b_contract.cuh; avoid its allocations and other linked test ids.
 inline constexpr FuncType kExampleScaleOp = (FuncType)110;
