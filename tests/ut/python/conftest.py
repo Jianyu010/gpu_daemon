@@ -20,7 +20,11 @@ from pathlib import Path
 # tests/ut/python/conftest.py -> tests/ut/python -> tests/ut -> tests -> <repo root>.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-for _p in (REPO_ROOT, REPO_ROOT / "python"):
+# This directory too, so fixture modules beside the tests (fixtures_shadow_case)
+# import as top-level names. Never import them as `tests.<...>`: a machine can
+# have an unrelated regular `tests` package in site-packages, which beats the
+# namespace path through this repo.
+for _p in (REPO_ROOT, REPO_ROOT / "python", Path(__file__).resolve().parent):
     _p = str(_p)
     if _p not in sys.path:
         sys.path.insert(0, _p)
