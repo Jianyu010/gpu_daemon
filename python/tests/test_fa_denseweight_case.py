@@ -62,7 +62,7 @@ def test_fa_golden_loader_accepts_numpy_without_torch(monkeypatch):
 
 def test_fa_sop_uses_denseweight_roles_and_separate_metadata_word():
     root = Path(__file__).resolve().parents[2]
-    source = (root / "tests/qwen27b_sops/fa_sop.cu").read_text(
+    source = (root / "models/sop/qwen3_6_27b_dense/fa_sop.cu").read_text(
         encoding="utf-8"
     )
 
@@ -75,7 +75,7 @@ def test_fa_sop_uses_denseweight_roles_and_separate_metadata_word():
 
 def test_fa_fixture_registry_ids_do_not_collide_with_gdn_or_mlp():
     root = Path(__file__).resolve().parents[2]
-    contract = (root / "include/models/fa_prefill_e2e.cuh").read_text(
+    contract = (root / "models/workerop/qwen3_6_27b_dense/fa_prefill_e2e.cuh").read_text(
         encoding="utf-8"
     )
 
@@ -88,9 +88,9 @@ def test_fa_fixture_registry_ids_do_not_collide_with_gdn_or_mlp():
 
 def test_fa_workerops_no_longer_slice_one_packed_expert_weight():
     root = Path(__file__).resolve().parents[2]
-    qkv = (root / "tests/qwen27b_ops/qkv_proj.cu").read_text(encoding="utf-8")
-    qk = (root / "tests/qwen27b_ops/qk_norm_rope.cu").read_text(encoding="utf-8")
-    out = (root / "tests/qwen27b_ops/fa_out_proj_accum.cu").read_text(
+    qkv = (root / "models/workerop/qwen3_6_27b_dense/qkv_proj.cu").read_text(encoding="utf-8")
+    qk = (root / "models/workerop/qwen3_6_27b_dense/qk_norm_rope.cu").read_text(encoding="utf-8")
+    out = (root / "models/workerop/qwen3_6_27b_dense/fa_out_proj_accum.cu").read_text(
         encoding="utf-8"
     )
 

@@ -8,9 +8,9 @@ fail() {
 
 helper=tools/tile_staging.cuh
 sites=(
-    src/kernels/gemm.cu
-    include/kernels/expert_ffn.cuh
-    tests/qwen27b_ops/down_accum_workerop.cu
+    models/workerop/common/gemm.cu
+    models/workerop/common/expert_ffn.cuh
+    models/workerop/qwen3_6_27b_dense/down_accum_workerop.cu
 )
 
 grep -q 'AsyncStageBTile' "$helper" ||

@@ -8,7 +8,7 @@
 //   make expert-ffn-test ARCH=sm_89
 //   ./build/expert_ffn_test
 // (or: nvcc -Iinclude -I. -std=c++17 -rdc=true tests/expert_ffn_test.cu \
-//        src/kernels/expert_ffn.cu src/core/shared/registries.cu -o build/expert_ffn_test)
+//        models/workerop/common/expert_ffn.cu src/core/shared/registries.cu -o build/expert_ffn_test)
 
 #include <cmath>
 #include <cstdint>
@@ -17,7 +17,7 @@
 #include <cstring>
 #include <vector>
 
-#include "kernels/expert_ffn.cuh"
+#include "models/workerop/common/expert_ffn.cuh"
 
 // Build a ThreadLayout from the launch config without linking auxiliary.cu
 // (replicates LinearThreadLayout()).

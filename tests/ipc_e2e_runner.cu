@@ -8,7 +8,7 @@
 // a raw AF_UNIX client socket and drives requests through the wire protocol —
 // the same bytes a Python DaemonClient would send.
 
-#include "kernels/op_ids.cuh"
+#include "models/workerop/common/op_ids.cuh"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>

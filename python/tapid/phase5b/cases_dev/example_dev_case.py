@@ -6,7 +6,7 @@ loop green once, on a fresh checkout, before writing anything real:
     python scripts/gen_golden.py --case example_dev_scale
     ls golden/tiny/example_dev_scale.tapidgold
 
-It is the Python mirror of `tests/qwen27b_ops/example_workerop.cu`. Dropping a
+It is the Python mirror of `models/workerop/qwen3_6_27b_dense/example_workerop.cu`. Dropping a
 file in this directory is the only step — no shared registry to edit, no
 Makefile, no import to add anywhere.
 """

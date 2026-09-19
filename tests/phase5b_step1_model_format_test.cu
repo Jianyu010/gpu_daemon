@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "tapid/model_format_hf_qwen.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/hf_format.cuh"
 
 namespace {
 

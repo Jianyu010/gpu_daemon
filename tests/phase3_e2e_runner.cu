@@ -1,4 +1,4 @@
-#include "kernels/op_ids.cuh"
+#include "models/workerop/common/op_ids.cuh"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

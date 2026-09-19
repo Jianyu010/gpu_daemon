@@ -15,7 +15,7 @@
 // casts are bounded by; no scheduler/daemon/registry-storage header is named.
 //
 // Id ranges are chosen to avoid collisions when the developer TUs are linked
-// into the same binary as the in-tree builtins (sops_builtin.cu registers
+// into the same binary as the in-tree builtins (builtin_sops.cu registers
 // BlockClass 0-2 / FuncType 0-9) and the production coordination vocabulary
 // (CoordType::ExpertShare=0, ConditionType::ExpertHotspot=0,
 // SignalId::ExpertShareDma=0). The Step-6.5 range starts at 0x28 (40) for node

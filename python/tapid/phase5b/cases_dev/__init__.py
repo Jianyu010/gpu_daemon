@@ -1,6 +1,6 @@
 """Drop-in golden cases — the Python half of the kernel-developer surface.
 
-The C++ side of this scaffold is drop-in: put a `.cu` in `tests/qwen27b_ops/`
+The C++ side of this scaffold is drop-in: put a `.cu` in `models/workerop/qwen3_6_27b_dense/`
 and the Makefile globs it up, no shared file edited. This package is the same
 deal for goldens. Put a `.py` here and `gen_golden.py` finds it.
 

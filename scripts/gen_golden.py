@@ -6,7 +6,7 @@
     python scripts/gen_golden.py --case rmsnorm gemm      # subset
     python scripts/gen_golden.py --gdn-from-transformers  # HF-backed GDN scan
 
-Output: <out>/<tier>/<case>.tapidgold, consumed by include/models/golden_loader.cuh.
+Output: <out>/<tier>/<case>.tapidgold, consumed by tests/common/golden_loader.cuh.
 
 The tiny tier is meant to be committed. The real tier is NOT: a single gate
 weight at real width is 356 MiB. Generate it on the node.

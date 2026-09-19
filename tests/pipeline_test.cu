@@ -35,7 +35,7 @@
 #include "core/shared/config.cuh"
 #include "core/shared/buffer_types.cuh"
 #include "sop_test_ids.cuh"
-#include "kernels/op_ids.cuh"     // common_op::MatrixSum (B6's explicit pipeline)
+#include "models/workerop/common/op_ids.cuh"     // common_op::MatrixSum (B6's explicit pipeline)
 #include "core/shared/auxiliary.cuh"        // PollBackoffNext (A5)
 #include "core/shared/pipeline_validate.cuh"
 #include "tapid/pipeline.cuh"

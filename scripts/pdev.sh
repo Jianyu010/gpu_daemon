@@ -22,13 +22,14 @@
 #   1. python/tapid/bench/cases/<your>.py with build(abi) -> [Case(...)]
 #   2. ./scripts/pdev.sh <your case name>
 # No Makefile edit, no recompile -- as long as your SOP TU is already in
-# tests/qwen27b_sops/ (and its bodies in tests/qwen27b_ops/), both of which the
-# shim links.
+# models/sop/$MODEL/ (and its bodies in models/workerop/$MODEL/), both of
+# which the shim links.
 #
 # Env:
 #   ARCH=sm_89     GPU arch (sm_89 = L20X; sm_80 = A100)
 #   GPUS="0"       comma- or space-separated PHYSICAL gpu ids
 #   TIMEOUT=900    seconds before the run is killed
+#   MODEL=qwen3_6_27b_dense  which models/{workerop,sop}/<MODEL>/ tree to link
 #
 # Exit code is the runner's. It is NEVER taken through a pipe — piped exit codes
 # have burned this project before (see the node memory note).
@@ -38,6 +39,7 @@ set -u -o pipefail
 ARCH="${ARCH:-sm_89}"
 GPUS="${GPUS:-0}"
 TIMEOUT="${TIMEOUT:-900}"
+MODEL="${MODEL:-qwen3_6_27b_dense}"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
@@ -77,14 +79,14 @@ if [[ $DO_CLEAN -eq 1 ]]; then
   make clean
 fi
 
-say "building tapid-pyshim (ARCH=$ARCH)"
-make tapid-pyshim ARCH="$ARCH"
+say "building tapid-pyshim (ARCH=$ARCH MODEL=$MODEL)"
+make tapid-pyshim ARCH="$ARCH" MODEL="$MODEL"
 rc=$?
 if [[ $rc -ne 0 ]]; then
   echo ""
   echo "BUILD FAILED (exit $rc)."
-  echo "  - new SOP TU not picked up? it must be tests/qwen27b_sops/*.cu (wildcard),"
-  echo "    its bodies tests/qwen27b_ops/*.cu, and each basename unique across the"
+  echo "  - new SOP TU not picked up? it must be models/sop/$MODEL/*.cu (wildcard),"
+  echo "    its bodies models/workerop/$MODEL/*.cu, and each basename unique across the"
   echo "    vpath directories."
   echo "  - changed a .cuh and it did not take effect? re-run with --clean once."
   exit $rc

@@ -22,7 +22,7 @@
 // full acceptance test for one SOP.
 //
 // TO ADD YOUR SOP:
-//   1. Write the SOP + its WorkerOP bodies in a new TU under tests/qwen27b_sops/
+//   1. Write the SOP + its WorkerOP bodies in a new TU under models/sop/qwen3_6_27b_dense/
 //      (copy example_sop.cu). Public tapid/*.cuh headers only — the boundary lint
 //      enforces it. The Makefile picks the file up by wildcard; no build edit.
 //   2. Append one row to kCases below.
@@ -62,14 +62,14 @@
 #include "core/shared/core_profile.cuh"
 #endif
 
-// Developer SOP id headers. One line per TU under tests/qwen27b_sops/.
-#include "models/qwen27b_contract.cuh"
-#include "models/gdn_prefill_e2e.cuh"
-#include "models/golden_loader.cuh"
-#include "qwen27b_sops/example_sop.cuh"
-#include "qwen27b_sops/gdn_sop.cuh"
-#include "qwen27b_sops/mlp_sop.cuh"
-#include "qwen27b_sops/fa_sop.cuh"
+// Developer SOP id headers. One line per TU under models/sop/qwen3_6_27b_dense/.
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "models/workerop/qwen3_6_27b_dense/gdn_prefill_e2e.cuh"
+#include "tests/common/golden_loader.cuh"
+#include "models/sop/qwen3_6_27b_dense/example_sop.cuh"
+#include "models/sop/qwen3_6_27b_dense/gdn_sop.cuh"
+#include "models/sop/qwen3_6_27b_dense/mlp_sop.cuh"
+#include "models/sop/qwen3_6_27b_dense/fa_sop.cuh"
 
 // Per-device __constant__ (src/core/host_side/device_agent.cu), populated by HostScheduler::Initialize.
 // Read back host-side so a case can stamp weights into the expert region before its run.
@@ -398,9 +398,9 @@ static const std::vector<SopCase>& AllCases()
             ElementwiseOracle([](double x) { return 2.0 * x + 10.0; }),
         },
 
-        // -------- developer SOPs (tests/qwen27b_sops/) --------
+        // -------- developer SOPs (models/sop/qwen3_6_27b_dense/) --------
 
-        // The template. Copy tests/qwen27b_sops/example_sop.cu and this row.
+        // The template. Copy models/sop/qwen3_6_27b_dense/example_sop.cu and this row.
         SopCase{
             "example",
             "template: 2-stage SOP over a ping-pong scratch, out = 2*in + 5",

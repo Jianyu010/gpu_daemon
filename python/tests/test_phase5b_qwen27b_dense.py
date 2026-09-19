@@ -157,7 +157,7 @@ assert "tapid.phase5b.reference_harness" not in sys.modules
 
 def test_cpp_weight_role_vocabulary_matches_the_python_model_contract():
     root = Path(__file__).resolve().parents[2]
-    model_source = (root / "include/models/qwen27b_contract.cuh").read_text()
+    model_source = (root / "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh").read_text()
     model_roles = {
         name: int(value)
         for name, value in re.findall(
@@ -167,7 +167,7 @@ def test_cpp_weight_role_vocabulary_matches_the_python_model_contract():
     }
     assert model_roles == QWEN27B_WEIGHT_ROLES
 
-    common_source = (root / "include/kernels/op_ids.cuh").read_text()
+    common_source = (root / "models/workerop/common/op_ids.cuh").read_text()
     common_roles = {
         name: int(value)
         for name, value in re.findall(

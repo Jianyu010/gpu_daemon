@@ -70,8 +70,18 @@ check_model_includes() {
             failed=1
           fi
           ;;
-        tapid/*|models/*|kernels/*)
+        tapid/*)
           target="include/$inc"
+          if [ ! -f "$target" ]; then
+            echo "missing allowed model include at $source:$line: $inc" >&2
+            failed=1
+          fi
+          ;;
+        models/*)
+          # Phase 3: models/** is a top-level tree (no longer include/models/**),
+          # so a "models/..." include string is root-relative (-I. resolves it),
+          # not include/-relative.
+          target="$inc"
           if [ ! -f "$target" ]; then
             echo "missing allowed model include at $source:$line: $inc" >&2
             failed=1
@@ -229,8 +239,12 @@ search '#include "tapid/coordination\.cuh"'   tests/sdk_dropin_coord_test.cu
 # new model/kernel file cannot silently evade the boundary gate. Parsing is
 # limited to actual #include directives: comments and documentation may discuss
 # private paths without becoming dependencies.
-MODEL_FILES=(include/tapid/thin_gemm.cuh)
-for model_dir in include/models include/kernels src/kernels tests/qwen27b_ops tests/qwen27b_sops; do
+#
+# Phase 3: all model-side code lives under models/** (models/workerop/{common,
+# <model>}/, models/sop/{common,<model>}/, models/model_assembly/<model>/), so
+# one recursive scan of models/ replaces the old fixed per-tree list.
+MODEL_FILES=()
+for model_dir in models; do
   [ -d "$model_dir" ] || { echo "missing model scan directory: $model_dir" >&2; exit 1; }
   while IFS= read -r f; do
     [ -n "$f" ] || continue

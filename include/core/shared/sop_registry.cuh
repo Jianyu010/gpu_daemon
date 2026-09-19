@@ -26,7 +26,7 @@
 // the movement vocabulary (RouteByMask, id 16) overflowed the old cap.
 //
 // Now the WHOLE uint8_t id space, because that is what FuncType is. Raising it
-// by another notch would just move the next collision: models/qwen27b_contract.cuh
+// by another notch would just move the next collision: models/model_assembly/qwen3_6_27b_dense/model_spec.cuh
 // documents "client range starts at 64" and allocates 64..75 plus 127, so a cap of
 // 32 contradicted the contract outright (`REGISTER_WORKER_OP qwen27b_example_scale:
 // id 127 >= MAX_WORKER_OP 32`). The tables are indexed by id, so covering the full

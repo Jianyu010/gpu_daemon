@@ -5,6 +5,11 @@ BUILD_DIR := build
 
 ARCH ?= sm_80
 DEBUG ?= 0
+# Model-side source tree (Phase 3): models/workerop/{common,$(MODEL)}/*.cu and
+# models/sop/{common,$(MODEL)}/*.cu. MODEL selects which per-model directory
+# the *_WORKEROP_SRCS/*_SOP_SRCS wildcards below pick up; models/*/common/ is
+# always linked regardless of MODEL.
+MODEL ?= qwen3_6_27b_dense
 
 INC_FLAGS := -I$(INC_DIR) -I.
 STD_FLAGS := -std=c++17
@@ -36,7 +41,9 @@ DEPFLAGS := -MMD -MP
 # Coarse on purpose (any header rebuilds every single-shot binary): these are gate
 # binaries built rarely, and the alternative is trusting a stale pass.
 TOOLS_DIR := tools
-HEADERS := $(shell find $(INC_DIR) $(TOOLS_DIR) -name '*.cuh' -o -name '*.h')
+MODELS_DIR := models
+TESTS_COMMON_DIR := tests/common
+HEADERS := $(shell find $(INC_DIR) $(MODELS_DIR) $(TESTS_COMMON_DIR) $(TOOLS_DIR) -name '*.cuh' -o -name '*.h')
 # Recipes below pass $(NVCC_INPUTS) instead of $^: the header prerequisites exist to
 # trigger a rebuild, and nvcc must not be handed a .cuh ("nvcc fatal: Don't know what
 # to do with 'include/core/device_side/worker/func_registry.cuh'"). Recursive '=' so it expands per recipe.
@@ -44,8 +51,8 @@ NVCC_INPUTS = $(filter-out $(HEADERS),$^)
 
 # Core source tree (Phase 2): host+device-shared / host-only / device-daemon /
 # device-worker .cu files live under src/core/*, mirroring include/core/*. Each
-# wildcard is one directory level, same shape as the pre-existing kernels/
-# wildcard below, so basenames stay flat under build/ (see CU_OBJS/KERNEL_OBJS).
+# wildcard is one directory level, same shape as the models/workerop/common/
+# wildcard below, so basenames stay flat under build/ (see CU_OBJS/COMMON_WORKEROP_OBJS).
 # pyshim.cu, tapid_runtime.cu and tapid_layer_shape.cu stay OUT of the
 # core/host_side wildcard on purpose — same as when they lived in src/tapid/
 # and were outside the old flat $(SRC_DIR)/*.cu wildcard: they are single-shot
@@ -57,19 +64,27 @@ CORE_DAEMON_SRCS     := $(wildcard $(SRC_DIR)/core/device_side/daemon/*.cu)
 CORE_WORKER_SRCS     := $(wildcard $(SRC_DIR)/core/device_side/worker/*.cu)
 CORE_SRCS            := $(CORE_SHARED_SRCS) $(CORE_HOST_SIDE_SRCS) $(CORE_DAEMON_SRCS) $(CORE_WORKER_SRCS)
 
-CU_SRCS      := $(wildcard $(SRC_DIR)/*.cu) $(CORE_SRCS)
-KERNEL_SRCS  := $(wildcard $(SRC_DIR)/kernels/*.cu)
+# models/sop/common/*.cu (the in-tree Legacy/TestA/TestB SOP registrations,
+# formerly src/sops_builtin.cu) lived directly under src/ pre-Phase-3, so the
+# flat $(SRC_DIR)/*.cu wildcard below picked it up automatically — folding it
+# into CU_SRCS here keeps that same automatic membership post-move. The two
+# targets that used to filter src/sops_builtin.cu OUT of $(CU_SRCS)
+# (SOP_TEST_LIB_CU_SRCS, WHEEL_E2E_LIB_CU_SRCS) now filter out its new path.
+SOP_COMMON_SRCS      := $(wildcard $(MODELS_DIR)/sop/common/*.cu)
+
+CU_SRCS      := $(wildcard $(SRC_DIR)/*.cu) $(CORE_SRCS) $(SOP_COMMON_SRCS)
+COMMON_WORKEROP_SRCS := $(wildcard $(MODELS_DIR)/workerop/common/*.cu)
 CPP_SRCS     := $(wildcard $(SRC_DIR)/*.cpp)
 # CU_SRCS now spans several directories at different depths (flat src/,
-# src/core/shared/, src/core/host_side/, src/core/device_side/{daemon,worker}/),
-# so a single patsubst prefix no longer works. Objects stay flat under build/ by
-# basename instead — the same convention the flag-set `setobj` macro already
-# uses below, and safe because basenames are unique across these directories
-# (see the vpath comment).
+# src/core/shared/, src/core/host_side/, src/core/device_side/{daemon,worker}/,
+# models/sop/common/), so a single patsubst prefix no longer works. Objects stay
+# flat under build/ by basename instead — the same convention the flag-set
+# `setobj` macro already uses below, and safe because basenames are unique
+# across these directories (see the vpath comment).
 CU_OBJS      := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(basename $(notdir $(CU_SRCS)))))
-KERNEL_OBJS  := $(patsubst $(SRC_DIR)/kernels/%.cu,$(BUILD_DIR)/%.o,$(KERNEL_SRCS))
+COMMON_WORKEROP_OBJS := $(patsubst $(MODELS_DIR)/workerop/common/%.cu,$(BUILD_DIR)/%.o,$(COMMON_WORKEROP_SRCS))
 CPP_OBJS     := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SRCS))
-ALL_CU_OBJS  := $(CU_OBJS) $(KERNEL_OBJS)
+ALL_CU_OBJS  := $(CU_OBJS) $(COMMON_WORKEROP_OBJS)
 # Entrypoint objects each define main(); never link more than one into a binary.
 # src/core/apps/tapid_main.cu is the only entrypoint under src/ (the service CLI); the
 # self-test app's entrypoint lives in tests/ (TAPID_TEST_MAIN_OBJ below), so the
@@ -120,7 +135,7 @@ SETFLAGS_none  :=
 
 # vpath lets one pattern rule per set cover every source directory. Basenames are
 # unique across these directories; a collision would silently build the wrong file.
-vpath %.cu $(SRC_DIR) $(SRC_DIR)/kernels $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests tests/phase5a_step6p5_kernels tests/qwen27b_ops tests/qwen27b_sops tests/tile_dyn_bench
+vpath %.cu $(SRC_DIR) $(MODELS_DIR)/workerop/common $(MODELS_DIR)/sop/common $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests tests/phase5a_step6p5_kernels $(MODELS_DIR)/workerop/$(MODEL) $(MODELS_DIR)/sop/$(MODEL) tests/tile_dyn_bench
 vpath %.cpp $(SRC_DIR)
 
 # setobj: source list -> object paths inside a set's directory.
@@ -195,7 +210,7 @@ COORD_E2E_SRC     := tests/coord_registry_runner.cu
 COORD_E2E_TARGET  := $(BUILD_DIR)/coord_registry_runner
 COORD_REGISTRY_TEST_SRC := tests/coord_registry_test.cu
 COORD_REGISTRY_TEST_TARGET := $(BUILD_DIR)/coord_registry_test
-COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS)
 
 # Standalone expert-FFN kernel correctness test (no daemon objects; single-shot compile).
 EXPERT_FFN_TEST_TARGET := $(BUILD_DIR)/expert_ffn_test
@@ -245,13 +260,13 @@ STEP6P5_TEST_TARGET := $(BUILD_DIR)/phase5a_step6p5_full_procedure_test
 PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET := $(BUILD_DIR)/phase5b_step1_model_format_test
 
 # Phase 5b — Qwen3.6-27B kernel-developer TUs + golden-driven runner.
-# Add new kernel TUs to QWEN27B_KERNEL_SRCS; nothing else in the Makefile changes.
-QWEN27B_KERNEL_SRCS := $(wildcard tests/qwen27b_ops/*.cu)
+# Add new kernel TUs to MODEL_WORKEROP_SRCS; nothing else in the Makefile changes.
+MODEL_WORKEROP_SRCS := $(wildcard $(MODELS_DIR)/workerop/$(MODEL)/*.cu)
 QWEN27B_KERNEL_TEST_TARGET := $(BUILD_DIR)/qwen27b_kernel_test
 
 # Registered-SOP acceptance runner (./scripts/sdev.sh). Drop a SOP TU into
-# tests/qwen27b_sops/ and it is picked up by this wildcard — no Makefile edit.
-QWEN27B_SOP_SRCS := $(wildcard tests/qwen27b_sops/*.cu)
+# models/sop/$(MODEL)/ and it is picked up by this wildcard — no Makefile edit.
+MODEL_SOP_SRCS := $(wildcard $(MODELS_DIR)/sop/$(MODEL)/*.cu)
 SOP_GATE_TEST_TARGET := $(BUILD_DIR)/sop_gate_test
 
 # Python pipeline scaffold shared library (./scripts/pdev.sh). Declared HERE, not
@@ -332,7 +347,7 @@ test-phase1c6-node-ids-contract:
 	bash tests/phase1c6_node_ids_contract.sh
 
 sdk-boundary-lint:
-	bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_sops
+	bash tests/sdk_boundary_lint.sh --extra-dropin-dir $(MODELS_DIR)/sop/$(MODEL)
 
 test-phase5a-step4p5-source-contracts:
 	bash tests/phase5a_step4p5_source_contracts.sh
@@ -352,7 +367,7 @@ $(eval $(call LINK_SET,coord,$(COORD_REGISTRY_TEST_TARGET),\
 
 # Expert-FFN kernel test: compile the test + the kernel core together in one nvcc
 # invocation (-rdc device-link is automatic for a single-call executable build).
-$(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(SRC_DIR)/kernels/expert_ffn.cu $(SRC_DIR)/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
+$(EXPERT_FFN_TEST_TARGET): tests/expert_ffn_test.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(SRC_DIR)/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # DataBlock substrate gate: test only (headers are self-contained; no daemon objects).
@@ -363,11 +378,11 @@ $(DATABLOCK_TEST_TARGET): tests/datablock_test.cu $(HEADERS) | $(BUILD_DIR)
 # real daemons via HostScheduler and reads the per-issue-round trace ring, so the target builds
 # all lib sources single-shot with -DTAPID_TEST_PIPELINE_TRACE (coord-e2e pattern: flagged
 # objects never land in build/, production targets unaffected). Gate B is runtime-gated on GPUs.
-PIPELINE_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+PIPELINE_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS)
 $(eval $(call LINK_SET,trace,$(PIPELINE_TEST_TARGET),\
     $(call setobj,trace,$(PIPELINE_LIB_CU_SRCS) $(CPP_SRCS) tests/pipeline_test.cu)))
 
-SOP_TEST_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+SOP_TEST_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu $(MODELS_DIR)/sop/common/builtin_sops.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS)
 $(eval $(call LINK_SET,trace,$(SOP_TEST_TARGET),\
     $(call setobj,trace,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test.cu tests/sop_test_sops.cu)))
 
@@ -375,7 +390,7 @@ $(eval $(call LINK_SET,trace,$(SOP_TEST_TARGET),\
 # the registrar path is the only source of SOPs) plus the Step-3 gate SOPs — which
 # is what lets a case row reuse an existing gate — plus every developer SOP TU.
 $(eval $(call LINK_SET,sopdev,$(SOP_GATE_TEST_TARGET),\
-    $(call setobj,sopdev,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS))))
+    $(call setobj,sopdev,$(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(MODEL_SOP_SRCS) $(MODEL_WORKEROP_SRCS))))
 
 # Python pipeline scaffold (./scripts/pdev.sh). Shared library over the flat C ABI
 # in src/core/host_side/pyshim.cu; python drives it with ctypes and owns the weights.
@@ -387,19 +402,19 @@ $(eval $(call LINK_SET,sopdev,$(SOP_GATE_TEST_TARGET),\
 #   other target.
 #
 # That is the WHOLE difference. Since the sopdev rule above grew
-# $(QWEN27B_KERNEL_SRCS), sop_gate_test and libtapid_py.so link an otherwise
+# $(MODEL_WORKEROP_SRCS), sop_gate_test and libtapid_py.so link an otherwise
 # identical set — same daemons, same -D flags, same developer SOP and WorkerOP
 # TUs — and differ only by that one file plus the -fPIC in SETFLAGS_pyshim.
 # Keep it that way: the equivalence is what makes "pdev.sh <case> agrees with
 # sdev.sh <case>" a real check rather than two runners that both emit numbers.
 #
-# (Both targets link tests/qwen27b_ops/*.cu because a SOP's stages routinely name
+# (Both targets link models/workerop/$(MODEL)/*.cu because a SOP's stages routinely name
 # bodies that live there — the GDN SOP's stage 0 is qwen27b::op::RmsNorm from
-# tests/qwen27b_ops/rmsnorm_workerop.cu. Before that landed, such a SOP resolved
+# models/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu. Before that landed, such a SOP resolved
 # its stages to nothing under sdev.sh. See scripts/README.md §2 for the full
 # source-to-binary matrix.)
 PYSHIM_SRCS   := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_test_sops.cu \
-                 $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS) $(SRC_DIR)/core/host_side/pyshim.cu
+                 $(MODEL_SOP_SRCS) $(MODEL_WORKEROP_SRCS) $(SRC_DIR)/core/host_side/pyshim.cu
 $(eval $(call LINK_SHARED,pyshim,$(PYSHIM_TARGET),$(call setobj,pyshim,$(PYSHIM_SRCS))))
 $(eval $(call LINK_SHARED,profilepy,$(PROFILE_PYSHIM_TARGET),$(call setobj,profilepy,$(PYSHIM_SRCS))))
 
@@ -408,16 +423,16 @@ $(eval $(call LINK_SHARED,profilepy,$(PROFILE_PYSHIM_TARGET),$(call setobj,profi
 # TOKEN_BUFFERS override) so --profile-bin can dump a raw CoreProfile blob per
 # SOP. Source set is identical to sop_gate_test (sopdev), only the SETFLAGS
 # change.
-SOP_GATE_PROFILE_SRCS := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(QWEN27B_SOP_SRCS) $(QWEN27B_KERNEL_SRCS)
+SOP_GATE_PROFILE_SRCS := $(SOP_TEST_LIB_CU_SRCS) $(CPP_SRCS) tests/sop_gate_test.cu tests/sop_test_sops.cu $(MODEL_SOP_SRCS) $(MODEL_WORKEROP_SRCS)
 $(eval $(call LINK_SET,sopgate_profile,$(SOP_GATE_PROFILE_TEST_TARGET),$(call setobj,sopgate_profile,$(SOP_GATE_PROFILE_SRCS))))
 
 $(CORE_PROFILE_TEST_TARGET): tests/core_profile_test.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_CORE_PROFILE $< -o $@
 
 $(GRAPH_BUILDER_TEST_TARGET): tests/graph_builder_test.cu $(SRC_DIR)/core/shared/registries.cu \
-		$(SRC_DIR)/sops_builtin.cu $(KERNEL_SRCS) $(QWEN27B_KERNEL_SRCS) \
-		tests/qwen27b_sops/gdn_sop.cu tests/qwen27b_sops/fa_sop.cu \
-		tests/qwen27b_sops/mlp_sop.cu tests/qwen27b_sops/final_norm_sop.cu \
+		$(MODELS_DIR)/sop/common/builtin_sops.cu $(COMMON_WORKEROP_SRCS) $(MODEL_WORKEROP_SRCS) \
+		models/sop/qwen3_6_27b_dense/gdn_sop.cu models/sop/qwen3_6_27b_dense/fa_sop.cu \
+		models/sop/qwen3_6_27b_dense/mlp_sop.cu models/sop/qwen3_6_27b_dense/final_norm_sop.cu \
 		$(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
@@ -425,26 +440,26 @@ $(GRAPH_BUILDER_TEST_TARGET): tests/graph_builder_test.cu $(SRC_DIR)/core/shared
 # whole point of the S1 ABI is that InitBatch needs no daemon to run.
 $(GRAPH_RUNTIME_TEST_TARGET): tests/graph_runtime_test.cu \
 		$(SRC_DIR)/core/device_side/daemon/graph_orchestration.cu $(SRC_DIR)/core/shared/registries.cu \
-		$(SRC_DIR)/kernels/expert_ffn.cu tests/qwen27b_ops/rmsnorm_workerop.cu \
-		tests/qwen27b_ops/down_accum_workerop.cu tests/qwen27b_sops/mlp_sop.cu \
+		$(MODELS_DIR)/workerop/common/expert_ffn.cu models/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu \
+		models/workerop/qwen3_6_27b_dense/down_accum_workerop.cu models/sop/qwen3_6_27b_dense/mlp_sop.cu \
 		$(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
-$(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/core/shared/registries.cu $(SRC_DIR)/kernels/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
+$(WORKEROP_TEST_TARGET): tests/workerop_test.cu $(SRC_DIR)/core/shared/registries.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 $(RUNTIME_SHAPE_TEST_TARGET): tests/runtime_shape_test.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) tests/runtime_shape_test.cu -o $@
 
 $(GROUP_RUNTIME_TEST_TARGET): tests/group_runtime_test.cu $(SRC_DIR)/core/shared/registries.cu \
-		$(SRC_DIR)/kernels/expert_ffn.cu tests/qwen27b_ops/rmsnorm_workerop.cu \
-		tests/qwen27b_ops/down_accum_workerop.cu tests/qwen27b_sops/mlp_sop.cu \
+		$(MODELS_DIR)/workerop/common/expert_ffn.cu models/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu \
+		models/workerop/qwen3_6_27b_dense/down_accum_workerop.cu models/sop/qwen3_6_27b_dense/mlp_sop.cu \
 		$(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Step 4.5 Tier 1: sop-test pattern (no production builtins — the SDK-pure developer TU
 # supplies all SOPs/WorkerOPs) + N_WORK_SLABS=9 so >= 2 batches can hold reservations.
-WHEEL_E2E_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu $(SRC_DIR)/sops_builtin.cu,$(CU_SRCS)) $(KERNEL_SRCS)
+WHEEL_E2E_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu $(MODELS_DIR)/sop/common/builtin_sops.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS)
 $(eval $(call LINK_SET,wheel,$(WHEEL_E2E_TARGET),\
     $(call setobj,wheel,$(WHEEL_E2E_LIB_CU_SRCS) $(CPP_SRCS) tests/wheel_e2e_test.cu tests/wheel_e2e_sops.cu)))
 
@@ -474,7 +489,7 @@ $(SDK_DROPIN_COORD_TEST_TARGET): tests/sdk_dropin_coord_test.cu src/core/shared/
 # Phase 5a Step 6 — runtime facade smoke (full lib + the new facade/table TUs
 # under src/tapid/; excludes the tapid_main.cu entrypoint). GPU test: load_model,
 # coord control, dump_config, feed/gather. No public set_program call (D6.7).
-RUNTIME_API_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(KERNEL_SRCS) $(SRC_DIR)/core/host_side/tapid_runtime.cu $(SRC_DIR)/core/host_side/tapid_layer_shape.cu
+RUNTIME_API_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS) $(SRC_DIR)/core/host_side/tapid_runtime.cu $(SRC_DIR)/core/host_side/tapid_layer_shape.cu
 # Flagless: reuse the production objects in build/ rather than a private copy.
 NONE_LIB_OBJS := $(LIB_CU_OBJS) $(CPP_OBJS) $(BUILD_DIR)/tapid_runtime.o $(BUILD_DIR)/tapid_layer_shape.o
 $(eval $(call LINK_SET,none,$(RUNTIME_API_TEST_TARGET),\
@@ -494,21 +509,21 @@ $(eval $(call LINK_SET,none,$(DENSEWEIGHT_GPU_TEST_TARGET),\
 $(eval $(call LINK_SET,full,$(STEP6P5_TEST_TARGET),\
     $(call setobj,full,$(RUNTIME_API_LIB_CU_SRCS) $(CPP_SRCS) $(STEP6P5_KERNEL_SRCS) tests/phase5a_step6p5_full_procedure_test.cu)))
 
-$(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/phase5b_step1_model_format_test.cu src/tapid/model_format_hf_qwen.cu $(HEADERS) | $(BUILD_DIR)
+$(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/phase5b_step1_model_format_test.cu models/model_assembly/qwen3_6_27b_dense/hf_format.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 # Phase 5b — Qwen3.6-27B golden-driven kernel gate. Single-shot compile of the
 # developer kernel TUs plus the runner. This is the binary interns iterate on;
 # see doc/.../HOWTO_run_kernels.md.
 $(eval $(call LINK_SET,none,$(QWEN27B_KERNEL_TEST_TARGET),\
-    $(NONE_LIB_OBJS) $(patsubst %,$(BUILD_DIR)/%.o,$(basename $(notdir $(QWEN27B_KERNEL_SRCS)))) \
+    $(NONE_LIB_OBJS) $(patsubst %,$(BUILD_DIR)/%.o,$(basename $(notdir $(MODEL_WORKEROP_SRCS)))) \
     $(BUILD_DIR)/qwen27b_kernel_test.o))
 
 # Time the registered production Qwen GEMM bodies at arbitrary job rectangles.
 # This is a calibration tool, not a gate.
 op-body-bench: $(OP_BODY_BENCH_TARGET)
 $(eval $(call LINK_SET,none,$(OP_BODY_BENCH_TARGET),\
-    $(NONE_LIB_OBJS) $(patsubst %,$(BUILD_DIR)/%.o,$(basename $(notdir $(QWEN27B_KERNEL_SRCS)))) \
+    $(NONE_LIB_OBJS) $(patsubst %,$(BUILD_DIR)/%.o,$(basename $(notdir $(MODEL_WORKEROP_SRCS)))) \
     $(BUILD_DIR)/op_body_bench.o))
 
 $(BUILD_DIR):
@@ -521,13 +536,19 @@ $(TARGET): $(LIB_CU_OBJS) $(TAPID_TEST_MAIN_OBJ) $(CPP_OBJS) $(DLINK_OBJ)
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
-# compile CUDA files from src/kernels/
-$(BUILD_DIR)/%.o: $(SRC_DIR)/kernels/%.cu | $(BUILD_DIR)
+# compile CUDA files from models/workerop/common/
+$(BUILD_DIR)/%.o: $(MODELS_DIR)/workerop/common/%.cu | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+# compile CUDA files from models/sop/common/ (the in-tree Legacy/TestA/TestB
+# SOP registrations, formerly src/sops_builtin.cu — see the SOP_COMMON_SRCS
+# comment above for why it is folded into CU_SRCS/CU_OBJS).
+$(BUILD_DIR)/%.o: $(MODELS_DIR)/sop/common/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 # compile CUDA files from the core tree (src/core/{shared,host_side,device_side/{daemon,worker},apps}/).
-# One pattern rule per directory, same shape as the kernels/ rule above, so
-# objects land flat in build/ by basename (see CU_OBJS).
+# One pattern rule per directory, same shape as the models/workerop/common/ rule
+# above, so objects land flat in build/ by basename (see CU_OBJS).
 $(BUILD_DIR)/%.o: $(SRC_DIR)/core/shared/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
@@ -555,7 +576,7 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/tapid/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 # compile the Qwen kernel-developer TUs into the flagless set
-$(BUILD_DIR)/%.o: tests/qwen27b_ops/%.cu | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: $(MODELS_DIR)/workerop/$(MODEL)/%.cu | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: tests/tile_dyn_bench/%.cu | $(BUILD_DIR)

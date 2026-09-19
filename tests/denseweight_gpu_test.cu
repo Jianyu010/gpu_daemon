@@ -10,7 +10,7 @@
 
 #include "core/shared/data_substrate.cuh"
 #include "core/host_side/host_scheduler.cuh"
-#include "models/qwen27b_contract.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "tapid/runtime_api.cuh"
 #include "tapid/weights.cuh"
 #include "tapid/weights_host.cuh"

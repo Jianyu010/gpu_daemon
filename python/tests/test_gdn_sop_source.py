@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_gdn_fixture_contract_is_public_and_core_free():
-    contract = (ROOT / "include/models/gdn_prefill_e2e.cuh").read_text(encoding="utf-8")
+    contract = (ROOT / "models/workerop/qwen3_6_27b_dense/gdn_prefill_e2e.cuh").read_text(encoding="utf-8")
 
     assert "kRows = 257u" in contract
     assert "kHidden = 128u" in contract
@@ -31,14 +31,14 @@ def test_every_weighted_gdn_body_consumes_independent_denseweight_pointers():
     ]
 
     for name in files:
-        source = (ROOT / "tests/qwen27b_ops" / name).read_text(encoding="utf-8")
-        assert 'models/gdn_prefill_e2e.cuh' in source
+        source = (ROOT / "models/workerop/qwen3_6_27b_dense" / name).read_text(encoding="utf-8")
+        assert 'gdn_prefill_e2e.cuh' in source
         assert "HasEncodedDims(ctx.params.extended.metadata)" in source
         assert "MakeWeightLayout" not in source
 
 
 def test_fused_gdn_weight_extents_are_explicitly_op_defined():
-    contract = (ROOT / "include/models/qwen27b_contract.cuh").read_text(
+    contract = (ROOT / "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh").read_text(
         encoding="utf-8"
     )
 
@@ -48,7 +48,7 @@ def test_fused_gdn_weight_extents_are_explicitly_op_defined():
 
 
 def test_gdn_sop_has_two_scratch_slabs_real_dependencies_and_test_fixture():
-    source = (ROOT / "tests/qwen27b_sops/gdn_sop.cu").read_text(encoding="utf-8")
+    source = (ROOT / "models/sop/qwen3_6_27b_dense/gdn_sop.cu").read_text(encoding="utf-8")
 
     assert "REGISTER_TILE_STRATEGY(qwen27b_gdn_full_row" in source
     assert "REGISTER_TILE_STRATEGY(qwen27b_gdn_sequence_scan" in source
@@ -85,5 +85,5 @@ def test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs():
     ) in makefile
     link_start = makefile.index("# Registered-SOP acceptance runner. Same")
     link = makefile[link_start:makefile.index("# Python pipeline scaffold", link_start)]
-    assert "QWEN27B_KERNEL_SRCS" in link
+    assert "MODEL_WORKEROP_SRCS" in link
     assert "LINK_SET,sopdev" in link

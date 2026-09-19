@@ -45,12 +45,12 @@ search 'set_route' include/tapid/worker_op.cuh
 search 'route' include/tapid/worker_op.cuh
 
 # FFN is the first real WorkerOP client and dogfoods only public SDK headers.
-search '#include "tapid/worker_op.cuh"' src/kernels/expert_ffn.cu
-search 'GateUpSwiGLUBody' src/kernels/expert_ffn.cu include/kernels/expert_ffn.cuh
-search 'DownBody' src/kernels/expert_ffn.cu include/kernels/expert_ffn.cuh
-search 'REGISTER_WORKER_OP\(gate_up_swiglu' src/kernels/expert_ffn.cu
-search 'REGISTER_WORKER_OP\(down' src/kernels/expert_ffn.cu
-reject 'scheduler_daemons\.cuh|device_config\.cuh|sop_registry\.cuh|workers\.cuh' src/kernels/expert_ffn.cu
+search '#include "tapid/worker_op.cuh"' models/workerop/common/expert_ffn.cu
+search 'GateUpSwiGLUBody' models/workerop/common/expert_ffn.cu models/workerop/common/expert_ffn.cuh
+search 'DownBody' models/workerop/common/expert_ffn.cu models/workerop/common/expert_ffn.cuh
+search 'REGISTER_WORKER_OP\(gate_up_swiglu' models/workerop/common/expert_ffn.cu
+search 'REGISTER_WORKER_OP\(down' models/workerop/common/expert_ffn.cu
+reject 'scheduler_daemons\.cuh|device_config\.cuh|sop_registry\.cuh|workers\.cuh' models/workerop/common/expert_ffn.cu
 
 # Worker-side semantic expert lookup leaves the worker entirely; JobIssuer's
 # ResolveExpertWeightById is the only expert-map resolve on the issue path.
@@ -59,7 +59,7 @@ search 'ResolveExpertWeightById' src/core/device_side/daemon/scheduler_daemons.c
 
 # No fixed-square descriptor mode: stage extents are runtime-derived once by
 # JobIssuer, then BuildTileCtx copies the stamped layout.
-reject 'LegacySquare' include/tapid/worker_op.cuh src/core/device_side/daemon/scheduler_daemons.cu src/sops_builtin.cu
+reject 'LegacySquare' include/tapid/worker_op.cuh src/core/device_side/daemon/scheduler_daemons.cu models/sop/common/builtin_sops.cu
 search 'ctx\.K = j\.inner_dim' include/tapid/worker_op.cuh
 search 'ctx\.in_stride  = j\.input_stride' include/tapid/worker_op.cuh
 

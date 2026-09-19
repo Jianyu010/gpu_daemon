@@ -3,7 +3,7 @@
 // GEMM-shaped stages at any job rectangle, outside the scheduler.
 //
 // tile_dyn_bench measures body *shapes* copied into one TU; this binary links
-// the real bodies (tests/qwen27b_ops, src/kernels) and calls them the way a
+// the real bodies (models/workerop/qwen3_6_27b_dense, models/workerop/common) and calls them the way a
 // worker does: through WorkerBodyFor(op), an indirect call on a TileCtx, from
 // a W x 16x16 launch with the persistent worker's shared-memory reservation.
 // So it answers "what does op X cost per job at rows R x cols C" with the
@@ -18,7 +18,7 @@
 // Compare a thin tree with a base tree by building it in both worktrees.
 // ====================================================================
 
-#include "kernels/op_ids.cuh"
+#include "models/workerop/common/op_ids.cuh"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -37,10 +37,10 @@
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/auxiliary.cuh"
 #include "core/device_side/worker/func_registry.cuh"
-#include "kernels/expert_ffn.cuh"
+#include "models/workerop/common/expert_ffn.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
-#include "models/qwen27b_contract.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 
 #define CU_OK(call)                                                            \
     do {                                                                       \

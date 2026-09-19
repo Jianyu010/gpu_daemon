@@ -67,20 +67,20 @@ def test_registry_lists_the_example_sop(abi):
     assert entries, "registration list is empty — no REGISTER_* ran at static init"
     sops = {name: rid for plane, rid, name in entries if plane == "Sop"}
     # The drop-in template SOP. If this is missing, the shim linked the engine but
-    # not tests/qwen27b_sops/, and no developer SOP would be reachable.
+    # not models/sop/qwen3_6_27b_dense/, and no developer SOP would be reachable.
     assert "qwen27b_example_sop" in sops
 
 
 def test_registry_lists_bodies_from_both_developer_dirs(abi):
-    """The reason the shim links QWEN27B_KERNEL_SRCS as well as QWEN27B_SOP_SRCS.
+    """The reason the shim links MODEL_WORKEROP_SRCS as well as MODEL_SOP_SRCS.
 
-    sop_gate_test links only tests/qwen27b_sops/, so a SOP whose stages name a
-    body defined under tests/qwen27b_ops/ resolves it to nothing there. This
+    sop_gate_test links only models/sop/qwen3_6_27b_dense/, so a SOP whose stages name a
+    body defined under models/workerop/qwen3_6_27b_dense/ resolves it to nothing there. This
     asserts the shim does not inherit that hole.
     """
     ops = {name for plane, _, name in abi.registry() if plane == "WorkerOp"}
-    assert "qwen27b_example_scale_stage" in ops   # tests/qwen27b_sops/
-    assert "qwen27b_example_scale" in ops         # tests/qwen27b_ops/
+    assert "qwen27b_example_scale_stage" in ops   # models/sop/qwen3_6_27b_dense/
+    assert "qwen27b_example_scale" in ops         # models/workerop/qwen3_6_27b_dense/
 
 
 def test_abi_sizes_reports_count_with_null_buffer(abi):

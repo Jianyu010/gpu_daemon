@@ -26,8 +26,8 @@
 
 #include "core/host_side/graph_builder.cuh"
 #include "core/device_side/daemon/graph_orchestration.cuh"
-#include "models/qwen27b_contract.cuh"
-#include "qwen27b_sops/mlp_sop.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "models/sop/qwen3_6_27b_dense/mlp_sop.cuh"
 #include "core/shared/sop_registry.cuh"
 
 namespace {

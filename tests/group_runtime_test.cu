@@ -1,10 +1,10 @@
-#include "kernels/op_ids.cuh"
+#include "models/workerop/common/op_ids.cuh"
 #include <cassert>
 #include <cstdio>
 
 #include "core/host_side/graph_builder.cuh"
-#include "models/qwen27b_contract.cuh"
-#include "qwen27b_sops/mlp_sop.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "models/sop/qwen3_6_27b_dense/mlp_sop.cuh"
 
 namespace {
 

@@ -17,7 +17,7 @@ Two size tiers:
 
 WEIGHT LAYOUT. Hugging Face stores projections as [out_features, in_features].
 TAPID's GEMM bodies index B as K-major, i.e. [in, out] (see
-`Wg[global_k * N + global_col]` in src/kernels/expert_ffn.cu). Every weight in a
+`Wg[global_k * N + global_col]` in models/workerop/common/expert_ffn.cu). Every weight in a
 golden case is stored ALREADY TRANSPOSED into TAPID's k-major layout under a
 `*_kmajor` name, and the original HF-layout tensor is stored beside it as
 `*_hf`. The transpose is therefore explicit, inspectable, and independently
@@ -527,7 +527,7 @@ TIERS = {"tiny": TINY, "real": REAL}
 # CASES above is the model port's own set and is NOT a registry every kernel
 # author edits. A new kernel's golden goes in a module under
 # `cases_dev/` (or any importable module named with --module), and is merged
-# here. Same drop-in shape as tests/qwen27b_ops/*.cu on the C++ side.
+# here. Same drop-in shape as models/workerop/qwen3_6_27b_dense/*.cu on the C++ side.
 # ---------------------------------------------------------------------------
 
 def resolve_cases(extra_modules: Sequence[str] = ()):

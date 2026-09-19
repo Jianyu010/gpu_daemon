@@ -23,7 +23,7 @@
 #include <vector>
 
 #include "core/host_side/host_scheduler.cuh"
-#include "kernels/op_ids.cuh"   // common_op::MatrixSum — the feeders' explicit pipeline
+#include "models/workerop/common/op_ids.cuh"   // common_op::MatrixSum — the feeders' explicit pipeline
 
 #ifndef TAPID_TEST_COORD
 int main() {

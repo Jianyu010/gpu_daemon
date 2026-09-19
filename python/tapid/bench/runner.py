@@ -31,7 +31,7 @@ def discover(abi: Abi) -> "list[Case]":
 
     A module contributes by defining build(abi) -> list[Case]. Dropping a file in
     is the whole registration step -- no table to edit, mirroring how a SOP TU
-    lands in tests/qwen27b_sops/ by wildcard.
+    lands in models/sop/qwen3_6_27b_dense/ by wildcard.
     """
     pkg = importlib.import_module(_CASE_PACKAGE)
     cases: "list[Case]" = []

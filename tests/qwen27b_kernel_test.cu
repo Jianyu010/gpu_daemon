@@ -13,7 +13,7 @@
 //
 // TO ADD YOUR KERNEL: append one row to kKernels[] below. Nothing else.
 
-#include "kernels/op_ids.cuh"
+#include "models/workerop/common/op_ids.cuh"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -26,12 +26,12 @@
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/auxiliary.cuh"
 #include "core/device_side/worker/func_registry.cuh"
-#include "kernels/expert_ffn.cuh"   // EXPERT_FFN_MAX_SMEM_BYTES — the production reservation
+#include "models/workerop/common/expert_ffn.cuh"   // EXPERT_FFN_MAX_SMEM_BYTES — the production reservation
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
-#include "models/qwen27b_contract.cuh"
-#include "models/golden_loader.cuh"
-#include "models/fa_prefill_e2e.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "tests/common/golden_loader.cuh"
+#include "models/workerop/qwen3_6_27b_dense/fa_prefill_e2e.cuh"
 
 using namespace tapid_golden;
 
@@ -46,7 +46,7 @@ using namespace tapid_golden;
 //   2. The cap is not free space. The default per-block limit on sm_80 is 49152
 //      bytes and it covers static + dynamic. Requesting `48 * 1024` dynamic — as
 //      this file used to — leaves ZERO room for static __shared__, and this
-//      binary links kernels that have some (src/kernels/gemm.cu holds 16 KB in
+//      binary links kernels that have some (models/workerop/common/gemm.cu holds 16 KB in
 //      sA/sB, reachable from the indirect call through g_worker_fn_table under
 //      -rdc=true). The launch then fails with cudaErrorInvalidValue, the kernel
 //      never runs, and the memset-zero output is compared against the golden:
@@ -98,7 +98,7 @@ static const KernelSpec kKernels[] = {
     {"dense_gemm", qwen27b::op::DenseGemm, 1, 1,
      {"x", nullptr}, {"w_kmajor", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
     // Live: common_op::GateUpSwiGLU is already implemented and registered in tapid
-    // (src/kernels/expert_ffn.cu), and this golden was generated for exactly it --
+    // (models/workerop/common/expert_ffn.cu), and this golden was generated for exactly it --
     // ref_gate_up_swiglu is SiLU(x @ wg_kmajor) * (x @ wu_kmajor), and wg_kmajor is
     // [K,N] row-major, which is the layout the body indexes. No dev kernel needed.
     {"gateup_swiglu", common_op::GateUpSwiGLU, 1, 2,
@@ -407,7 +407,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir,
                 if (bug.Passes(atol, rtol)) {
                     std::printf("         >>> DIAGNOSIS: output matches the OVERWRITE BUG. "
                                 "This body assigns where it must ACCUMULATE.\n"
-                                "         >>> See qwen27b_contract.cuh §5 (residual convention).\n");
+                                "         >>> See model_spec.cuh §5 (residual convention).\n");
                 }
             }
         }

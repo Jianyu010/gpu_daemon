@@ -168,7 +168,7 @@ python main.py sample --model deepseek-ai/DeepSeek-V2-Lite --trust-remote-code \
 - Output is reusable forever; the measured harness then needs **no model**, only the JSON.
 
 ### 4-B. A real expert FFN to replace `MatrixSum` — *the core kernel work*
-Today `src/kernels/matrix_sum.cu` is `output = input + expert_head` — a placeholder. The real
+Today `models/workerop/common/matrix_sum.cu` is `output = input + expert_head` — a placeholder. The real
 DeepSeek expert FFN per token batch `X∈[T,2048]` is:
 ```
 G = X · Wgate        # [T,2048]·[2048,1408] -> [T,1408]
@@ -183,7 +183,7 @@ Two implementation routes — **pick the route by goal**:
   layer, runs the three GEMMs + SwiGLU per expert (a *grouped* / batched GEMM) and times it
   with CUDA events. This is exactly what vLLM's fused MoE does internally and is all the
   measured harness needs. ~1 file; no daemon, no `WeightPool`, no `ModelConfig`. Reuse
-  `src/kernels/gemm.cu` + a new `swiglu` kernel, or call cuBLAS/CUTLASS grouped GEMM for a
+  `models/workerop/common/gemm.cu` + a new `swiglu` kernel, or call cuBLAS/CUTLASS grouped GEMM for a
   stronger (and fairer) baseline.
 - **Route 2 (for the real engine, later): wire FFN into the daemon.** Needs Phase 5.0-C
   (`Job.secondary_input` for the up/gate pair), 5.1-B (`FuncType::SwiGLU`), and the
@@ -322,7 +322,7 @@ for the isolated prefill MoE win.
   [HF model card](https://huggingface.co/deepseek-ai/DeepSeek-V2-Lite)
   (hidden 2048, moe_intermediate 1408, 64 routed experts, top_k 6, 2 shared, 27 layers)
 - In-tree: `scripts/eplb_sim/{config,eplb,simulator,tapid_sim,compare_tapid_eplb}.py`,
-  `src/kernels/matrix_sum.cu`, `src/core/device_side/daemon/coordinate_daemons.cu`, `include/core/shared/config.cuh`,
+  `models/workerop/common/matrix_sum.cu`, `src/core/device_side/daemon/coordinate_daemons.cu`, `include/core/shared/config.cuh`,
   `doc/phase5_engine/GOVERNANCE.md`, `doc/grand_roadmap.md`.
 </content>
 </invoke>

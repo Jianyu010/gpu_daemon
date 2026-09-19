@@ -27,10 +27,10 @@
 // The SOPs and test WorkerOPs used here are registered in tests/sop_test_sops.cu — a
 // developer TU restricted to the public tapid/*.cuh SDK surface (Gate A source
 // contract enforces that); the builtin MatrixSum WorkerOP that SOP_A names comes
-// from src/kernels/matrix_sum.cu. This binary must NOT link src/sops_builtin.cu.
+// from models/workerop/common/matrix_sum.cu. This binary must NOT link models/sop/common/builtin_sops.cu.
 
-#include "kernels/op_ids.cuh"
-#include "models/qwen27b_contract.cuh"
+#include "models/workerop/common/op_ids.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "sop_test_ids.cuh"
 #include <algorithm>
 #include <chrono>
@@ -97,7 +97,7 @@ static SetProgramPayload make_program_reserved_entry() {
 }
 
 // Gate D: program whose pc-1 node kind (sop_test_node::Legacy, id 0) has NO SOP in this
-// binary (it does not link src/sops_builtin.cu) — refused at load (H5, D0).
+// binary (it does not link models/sop/common/builtin_sops.cu) — refused at load (H5, D0).
 static SetProgramPayload make_program_sop_absent() {
     Step steps[2] = {};
     steps[0].node_kind = sop_test_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;

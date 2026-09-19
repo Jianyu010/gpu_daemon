@@ -1,4 +1,4 @@
-#include "kernels/op_ids.cuh"
+#include "models/workerop/common/op_ids.cuh"
 #include "sop_test_ids.cuh"
 #include <cstddef>
 #include <cstdint>
@@ -10,9 +10,9 @@
 #include "core/device_side/daemon/graph_orchestration.cuh"
 #include "core/host_side/graph_builder.cuh"
 #include "core/shared/capacity.cuh"
-#include "models/qwen27b_contract.cuh"
-#include "qwen27b_sops/mlp_sop.cuh"
-#include "qwen27b_sops/qwen_tiling.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "models/sop/qwen3_6_27b_dense/mlp_sop.cuh"
+#include "models/sop/qwen3_6_27b_dense/qwen_tiling.cuh"
 #include "core/shared/sop_registry.cuh"
 
 namespace {
@@ -402,7 +402,7 @@ void TestEveryDynamicQwenSopDrainsAtAcceptanceRows()
     constexpr uint32_t rows_to_scan[] = {
         1u, 4u, 13u, 32u, 64u, 80u, 81u, 160u,
         1024u, 4096u, 10240u};
-    // This target also links src/sops_builtin.cu (for
+    // This target also links models/sop/common/builtin_sops.cu (for
     // TestUniformPlanUsesRegisteredDescriptorShape's registry-wide audit),
     // which registers the fixture SOPs Legacy/TestA/TestB (node kinds
     // 0/1/2): a 1-stage MatrixSum body with params.gemm left entirely zero.
@@ -410,7 +410,7 @@ void TestEveryDynamicQwenSopDrainsAtAcceptanceRows()
     // Qwen SOP would (tile_m == 0 reads as "dynamic"), but their tile_k is
     // also 0 — not a Qwen SOP forgetting to set it, just a non-Qwen fixture
     // this scan was never meant to visit. Scope the scan to Qwen SOPs by
-    // registration name: every REGISTER_SOP in tests/qwen27b_sops/*.cu tags
+    // registration name: every REGISTER_SOP in models/sop/qwen3_6_27b_dense/*.cu tags
     // itself with a "qwen27b_" prefix (REGISTER_SOP(qwen27b_gdn, ...),
     // REGISTER_SOP(qwen27b_fa, ...), etc.) while the builtins register as
     // bare "legacy"/"test_a"/"test_b". Filtering on the name prefix keeps

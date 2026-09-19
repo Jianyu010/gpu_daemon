@@ -5,10 +5,10 @@
 // contract enforces this). It must never include private scheduler / scoreboard /
 // queue / pool headers or touch registry tables directly.
 //
-// Registered here (this binary does NOT link src/sops_builtin.cu):
+// Registered here (this binary does NOT link models/sop/common/builtin_sops.cu):
 //   TestA — SOP_A: 1 stage, MatrixSum (Single/SingleSink, no scratch)  [Gate B]
-//           (the MatrixSum WorkerOP itself is registered by src/kernels/matrix_sum.cu,
-//           which this binary links; this binary excludes sops_builtin.cu only)
+//           (the MatrixSum WorkerOP itself is registered by models/workerop/common/matrix_sum.cu,
+//           which this binary links; this binary excludes builtin_sops.cu only)
 //   TestB — SOP_B: 2 stages, StageTag with a RowStripe edge, 1 ping-pong scratch
 //           [Gate B/C: exercises WaitList/PromotionQueue + claimed-scratch path]
 //   StageTag WorkerOP — TileCtx body via REGISTER_WORKER_OP, dispatched through
@@ -37,7 +37,7 @@
 // StageTag stage 0 adds 10, stage 1 adds 100.
 // Program TestA→TestB→FullBarrier(5)→TestA(TERM): out = in + 1 + 110 + 110 + 1 = in + 222.
 
-#include "kernels/op_ids.cuh"
+#include "models/workerop/common/op_ids.cuh"
 #include "sop_test_ids.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
@@ -277,7 +277,7 @@ REGISTER_SOP(sop_gate_expand, (BlockClass)8, SOP_GATE_EXPAND);
 
 REGISTER_WORKER_OP(stage_tag, sop_test_op::StageTag, StageTagBody, STAGE_TAG_DESC);
 REGISTER_WORKER_OP(residual_add, (FuncType)24, ResidualAddBody, RESIDUAL_ADD_DESC);
-// MatrixSum's registration comes from src/kernels/matrix_sum.cu.
+// MatrixSum's registration comes from models/workerop/common/matrix_sum.cu.
 
 // Host gate front door: before InitRegistries uploads anything, verify this
 // binary linked exactly one MatrixSum WorkerOP registration and that its real

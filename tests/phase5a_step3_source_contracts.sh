@@ -85,10 +85,10 @@ if ! awk '
 fi
 
 # --- Developer TUs stay on the public SDK surface. ---
-search '#include "tapid/sop.cuh"' tests/sop_test_sops.cu src/sops_builtin.cu
-search 'REGISTER_SOP\(' tests/sop_test_sops.cu src/sops_builtin.cu
-search 'REGISTER_WORKER_OP\(' tests/sop_test_sops.cu src/sops_builtin.cu
-for tu in tests/sop_test_sops.cu src/sops_builtin.cu; do
+search '#include "tapid/sop.cuh"' tests/sop_test_sops.cu models/sop/common/builtin_sops.cu
+search 'REGISTER_SOP\(' tests/sop_test_sops.cu models/sop/common/builtin_sops.cu
+search 'REGISTER_WORKER_OP\(' tests/sop_test_sops.cu models/sop/common/builtin_sops.cu
+for tu in tests/sop_test_sops.cu models/sop/common/builtin_sops.cu; do
     if grep -nE '#include "(scheduler_daemons|sop_registry|func_registry|device_config|data_substrate|host_scheduler|coordinate_daemons)' "$tu"; then
         echo "developer TU $tu includes a private core header" >&2; exit 1
     fi

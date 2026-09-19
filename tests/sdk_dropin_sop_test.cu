@@ -11,7 +11,7 @@
 //
 // Build: single-shot nvcc with src/core/shared/registries.cu (Registrar ctor + HostSopFor).
 
-#include "kernels/op_ids.cuh"
+#include "models/workerop/common/op_ids.cuh"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>

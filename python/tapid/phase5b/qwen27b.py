@@ -59,7 +59,7 @@ QWEN27B_TEXT_DEFAULTS = {
 
 # DenseWeight role ids are part of the model contract, not the TAPID core ABI.
 # Keep these values synchronized with qwen27b::role in
-# include/models/qwen27b_contract.cuh. The explicit mapping makes checkpoint
+# models/model_assembly/qwen3_6_27b_dense/model_spec.cuh. The explicit mapping makes checkpoint
 # loaders and benchmark cases independent of tapid_abi_sizes() array layout.
 QWEN27B_WEIGHT_ROLES = {
     "AttnQ": 0,

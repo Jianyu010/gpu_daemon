@@ -13,7 +13,7 @@
 #include <thread>
 
 #include "core/host_side/host_scheduler.cuh"
-#include "kernels/op_ids.cuh"   // common_op::MatrixSum — the self-test's pipeline
+#include "models/workerop/common/op_ids.cuh"   // common_op::MatrixSum — the self-test's pipeline
 
 void signal_handler(int sig) {
     std::cout << "\nCaught signal " << sig << ", shutting down..." << std::endl;

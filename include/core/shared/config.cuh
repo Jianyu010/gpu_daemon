@@ -71,7 +71,7 @@ static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // TOKEN_COL_CAP is the allocated column width of a DataBlock row. It USED to be an
 // alias of EXPERT_DIM_1, which pinned it to the synthetic 8192-wide expert matrices.
 // Qwen3.6-27B is dense with a 17408-wide MLP intermediate, so an activation row did
-// not fit a block at all (models/qwen27b_contract.cuh tripped a static_assert on it).
+// not fit a block at all (models/model_assembly/qwen3_6_27b_dense/model_spec.cuh tripped a static_assert on it).
 // Now it is stated independently, and the row budget below pays for the extra width.
 static const size_t TOKEN_COL_CAP     = 17408;   // >= the selected model's MLP intermediate width
 // Rows per buffer. Lowered from 8192 in the same change that widened TOKEN_COL_CAP:

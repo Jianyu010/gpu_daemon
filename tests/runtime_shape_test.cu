@@ -2,9 +2,9 @@
 #include <vector>
 
 #include "core/shared/buffer_types.cuh"
-#include "kernels/expert_ffn.cuh"
-#include "models/fa_prefill_e2e.cuh"
-#include "models/qwen27b_contract.cuh"
+#include "models/workerop/common/expert_ffn.cuh"
+#include "models/workerop/qwen3_6_27b_dense/fa_prefill_e2e.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "tapid/worker_op.cuh"

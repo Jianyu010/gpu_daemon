@@ -3,11 +3,10 @@
 # include or name model code (docs/superpowers/plans/2026-09-18-project-layout-baseline.md).
 #
 # Scans the core surface (include/*.cuh, include/tapid/*.cuh, include/core/**
-# {.cuh,.h}, src/*.cu, src/tapid/*.cu, src/core/**/*.cu — excluding the
-# model-side files that have not moved out yet, see EXCLUDE_RE) for any of:
+# {.cuh,.h}, src/*.cu, src/tapid/*.cu, src/core/**/*.cu) for any of:
 #   #include "models/          (a core file pulling in model headers)
-#   #include "kernels/          (a core file pulling in op-kernel code: include/kernels +
-#                               src/kernels are op-authoring surface, not core; ops reach
+#   #include "kernels/          (a core file pulling in op-kernel code: models/workerop/**
+#                               is op-authoring surface, not core; ops reach
 #                               the core only through REGISTER_WORKER_OP)
 #   qwen27b::                  (a core file naming the Qwen model namespace)
 #   model_config                (the pre-Phase-1 model-owned capacity namespace)
@@ -27,19 +26,18 @@ fi
 cd "$(dirname "$0")/.."
 BOUNDARY_PARSER=tests/cpp_boundary_parser.py
 
-# Model-side files still living under core paths. src/sops_builtin.cu is the
-# builtin SOP authoring TU (a developer TU on the public SDK that names the
-# common op ids and private builtin node ids); it moves to models/sop/common in
-# Phase 3.
-EXCLUDE_RE='^(include/tapid/thin_gemm\.cuh|include/tapid/model_format_hf_qwen\.cuh|src/tapid/model_format_hf_qwen\.cu|src/sops_builtin\.cu)$'
+# Phase 3: thin_gemm.cuh, model_format_hf_qwen.{cuh,cu} and sops_builtin.cu
+# (the builtin SOP authoring TU that names the common op ids and private
+# builtin node ids) have all moved out of include/tapid, src/tapid and src/
+# into models/**, so they no longer land in the scan globs below and the
+# temporary exclusion list Phase 1/2 needed for them is gone.
 
 # include/*.cuh and src/*.cu stay in the scan (glob-only, no recursion) in case
-# a flat file lands there again before Phase 3; include/core/** and src/core/**
-# are the Phase 2 core locations and are scanned recursively.
+# a flat file lands there again; include/core/** and src/core/** are the
+# Phase 2 core locations and are scanned recursively.
 FILES=()
 while IFS= read -r f; do
     [ -f "$f" ] || continue
-    if printf '%s\n' "$f" | grep -Eq "$EXCLUDE_RE"; then continue; fi
     FILES+=("$f")
 done < <(
     { find include -maxdepth 1 -type f -name '*.cuh'

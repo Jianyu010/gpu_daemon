@@ -38,8 +38,8 @@ def test_correctness_tool_package_ignores_installed_tests_shadow(tmp_path):
 
 
 PROMPTS_PATH = HERE / "prompts.json"
-FINAL_NORM_SOURCE = REPO_ROOT / "tests/qwen27b_sops/final_norm_sop.cu"
-FULL_ATTN_SOURCE = REPO_ROOT / "tests/qwen27b_ops/full_attn_prefill.cu"
+FINAL_NORM_SOURCE = REPO_ROOT / "models/sop/qwen3_6_27b_dense/final_norm_sop.cu"
+FULL_ATTN_SOURCE = REPO_ROOT / "models/workerop/qwen3_6_27b_dense/full_attn_prefill.cu"
 
 
 def _common():

@@ -5,7 +5,7 @@
 // TileCtx/WorkerBodyFor, derive non-square runtime shape from KernelDescriptor,
 // and keep operand/output access behind the public WorkerOP ABI.
 
-#include "kernels/op_ids.cuh"
+#include "models/workerop/common/op_ids.cuh"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -17,8 +17,8 @@
 #include "core/shared/config.cuh"
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/device_config.cuh"
-#include "kernels/expert_ffn.cuh"
-#include "models/qwen27b_contract.cuh"
+#include "models/workerop/common/expert_ffn.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "core/shared/sop_registry.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
