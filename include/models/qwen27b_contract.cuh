@@ -109,7 +109,9 @@ static_assert(N_ROWS_BUFFER % ROW_DIM_PER_BLOCK == 0u,
 //                MAX_BLOCK_CLASS (= 64). Test code holds 20..32.
 //   FuncType   — WorkerOP key, WHICH COMPUTE BODY runs.
 //                REGISTER_WORKER_OP(tag, op_id, body, desc). uint8_t.
-//                Built-ins hold 0..9; test code holds 10..18.
+//                common_op owns 0..6, 8, 9; StageTag=7 and ResidualAdd=24
+//                belong to SOP fixtures; model contract ids start at 64.
+//                Isolated graph-test binaries may use local ids such as 124/125.
 //
 // One SOP holds up to MAX_PIPELINE_STAGES stages, each naming a FuncType.
 // Ids are allocated by plain cast, which is why a new kernel needs no core

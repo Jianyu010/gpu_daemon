@@ -182,8 +182,10 @@ the `REGISTER_*` macro lines that publish them.
 * They are picked up by **wildcard** (`$(wildcard tests/qwen27b_ops/*.cu)`), so
   adding a file needs no Makefile edit — but it does need a rebuild, and the
   binaries that link that directory are exactly the ones in the §2 matrix.
-* They may include **only** public `tapid/*.cuh` headers plus `models/*.cuh` and
-  a companion header of their own. The boundary lint greps *raw file content*, so
+* They may include **only** public `tapid/*.cuh` headers, the precise public
+  `kernels/op_ids.cuh` common-op vocabulary, plus `models/*.cuh` and a companion
+  header of their own. Other `kernels/` or private core headers remain forbidden.
+  The boundary lint greps *raw file content*, so
   naming a private header inside a comment fails the gate.
 
 ### 3.2 Test case descriptions and numerical oracles — *what "expected" means*
