@@ -20,7 +20,8 @@ cd "$(dirname "$0")/.."
 
 # Model-side files still living under core paths. src/sops_builtin.cu is the
 # builtin SOP authoring TU (a developer TU on the public SDK that names the
-# common op / node-kind ids); it moves to models/sop/common in Phase 3.
+# common op ids and private builtin node ids); it moves to models/sop/common in
+# Phase 3.
 EXCLUDE_RE='^(include/tapid/thin_gemm\.cuh|include/tapid/model_format_hf_qwen\.cuh|src/tapid/model_format_hf_qwen\.cu|src/sops_builtin\.cu)$'
 
 FILES=()
@@ -45,9 +46,9 @@ PATTERN='#[[:space:]]*include[[:space:]]*["<](models/|kernels/)|qwen27b::|model_
 # `set -u` (see tests/sdk_boundary_lint.sh); FILES is already checked non-empty
 # above, but the idiom is kept so this line stays safe if that guard is ever
 # refactored out from under it.
-# No exemptions: since Phase 1c.6 no core file includes even the ID-only
-# headers (kernels/op_ids.cuh, kernels/node_ids.cuh). The last two named special
-# cases are gone — scheduler_daemons.cu's Down branch (expert_matrix_base on the
+# No exemptions: since Phase 1c.6 no core file includes even the ID-only op
+# header (kernels/op_ids.cuh). The last two named special cases are gone —
+# scheduler_daemons.cu's Down branch (expert_matrix_base on the
 # KernelDescriptor) and device_agent.cu's MatrixSum default pipeline (the
 # startup PipelineDescriptor is empty; clients install what they run).
 hits=$(grep -nE "$PATTERN" ${FILES[@]+"${FILES[@]}"} 2>/dev/null || true)

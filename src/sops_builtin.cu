@@ -16,10 +16,17 @@
 // SopFor(node_kind). Real model node-kinds are 5b client registrations.
 
 #include "kernels/op_ids.cuh"
-#include "kernels/node_ids.cuh"
 #include "tapid/sop.cuh"
 
 namespace {
+
+// These ids are private to this registrar. BlockClass is intentionally opaque
+// in core; clients and test fixtures own their node-kind vocabularies.
+namespace builtin_node {
+inline constexpr BlockClass Legacy{0};
+inline constexpr BlockClass TestA{1};
+inline constexpr BlockClass TestB{2};
+}  // namespace builtin_node
 
 SOP MakeSingleStageMatSum()
 {
@@ -45,6 +52,6 @@ const SOP TESTB_SOP  = MakeSingleStageMatSum();
 
 }  // namespace
 
-REGISTER_SOP(legacy, common_node::Legacy, LEGACY_SOP);
-REGISTER_SOP(test_a, common_node::TestA, TESTA_SOP);
-REGISTER_SOP(test_b, common_node::TestB, TESTB_SOP);
+REGISTER_SOP(legacy, builtin_node::Legacy, LEGACY_SOP);
+REGISTER_SOP(test_a, builtin_node::TestA, TESTA_SOP);
+REGISTER_SOP(test_b, builtin_node::TestB, TESTB_SOP);

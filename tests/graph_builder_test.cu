@@ -1,5 +1,5 @@
 #include "kernels/op_ids.cuh"
-#include "kernels/node_ids.cuh"
+#include "sop_test_ids.cuh"
 #include <cstddef>
 #include <cstdint>
 #include <cassert>
@@ -242,7 +242,7 @@ void TestGroupBuilderContracts()
 
 void TestGroupBuilderRejectsInvalidContractsTransactionally()
 {
-    const Step step{common_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
+    const Step step{sop_test_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     GroupNodeStorage graph{};
     graph.node.group_count = 0xA5A5A5A5u;
 
@@ -614,7 +614,7 @@ void TestMlpTopologyAndCsr()
 
 void TestBarrierAndZeroRows()
 {
-    const Step step{common_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
+    const Step step{sop_test_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     const SOP barrier = MakeBarrierSop(2u);
     NodeGraphStorage graph{};
     assert(BuildNodeGraph(step, barrier, kLegacyRows, 512u, &graph) ==
@@ -635,7 +635,7 @@ void TestBarrierAndZeroRows()
 
 void TestLocalDependenciesAndInvalidTopologies()
 {
-    const Step step{common_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
+    const Step step{sop_test_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     for (StageDependency dep : {StageDependency::TileLocal,
                                 StageDependency::RowStripe}) {
         SOP sop = MakeBarrierSop(2u);
@@ -665,7 +665,7 @@ void TestBuilderUsesRegisteredDimensionRule()
     identity.stage[0].func = qwen27b::op::RmsNorm;
     identity.stage[0].params.gemm.tile_n = 1024u;
     identity.stage[0].params.gemm.tile_k = 512u;
-    const Step step{common_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
+    const Step step{sop_test_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     NodeGraphStorage graph{};
     uint32_t out_cols = 0u;
     assert(BuildNodeGraph(step, identity, kLegacyRows, 512u, &graph, true,
@@ -921,7 +921,7 @@ void TestIntervalColoringFanoutAndMalformedRead()
 
 void TestCapacityFailuresAreTransactional()
 {
-    const Step step{common_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
+    const Step step{sop_test_node::TestA, 0u, 0u, 0u, 0u, {0u, 0u}};
     NodeGraphStorage graph{};
     graph.node.list_count = 0xA5A5A5A5u;
 

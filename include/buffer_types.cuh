@@ -209,9 +209,10 @@ struct PipelineDescriptor {
 // ====================================================================
 
 // Opaque pipeline node kind = SOP key (the old "BlockClass"). Named ids belong
-// to the SOPs' authors, not core: common/test kinds live in kernels/node_ids.cuh
-// and the test fixtures, model kinds in the model contract. A kind is valid
-// exactly when a SOP is registered for it. No daemon branches on any id.
+// to each SOP registrar, not core: builtin registrars keep their ids local,
+// tests share fixture-only names, and model kinds live in model contracts. A
+// kind is valid exactly when a SOP is registered for it. No daemon branches on
+// any id.
 // Storage stays uint16_t; MAX_BLOCK_CLASS bounds the registry.
 enum class BlockClass : uint16_t {};
 

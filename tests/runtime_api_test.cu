@@ -33,7 +33,7 @@
 
 #include "config.cuh"
 #include "buffer_types.cuh"
-#include "kernels/node_ids.cuh"
+#include "sop_test_ids.cuh"
 #include "host_scheduler.cuh"
 #include "tapid/layer_shape.cuh"
 #include "tapid/runtime_api.cuh"
@@ -124,7 +124,7 @@ int main(int argc, char** argv)
     tapid::TapidRuntime rt(scheduler);
 
     // ---- load_model ----
-    RtTestParams params{(uint16_t)common_node::TestA};
+    RtTestParams params{(uint16_t)sop_test_node::TestA};
     tapid::Placement placement{(uint32_t)MAX_DEVICES, (uint32_t)N_LOCAL_EXPERT_PER_DEVICE};
     constexpr uint32_t kRepeatedLayers = 24u;
     tapid::LayerShapeRef ref{tapid::LayerShapeId::TestLinearLayer, kRepeatedLayers, (const void*)&params};
@@ -134,7 +134,7 @@ int main(int argc, char** argv)
         /*layer_shapes=*/&ref,
         /*n_layer_shapes=*/1u,
         /*placement=*/placement,
-        /*terminal_kind=*/common_node::TestA,
+        /*terminal_kind=*/sop_test_node::TestA,
     };
     tapid::ModelHandle model = rt.load_model(manifest, std::chrono::milliseconds(10000));
     report("R1 load_model installs the derived program", model.valid);

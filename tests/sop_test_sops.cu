@@ -38,7 +38,6 @@
 // Program TestA→TestB→FullBarrier(5)→TestA(TERM): out = in + 1 + 110 + 110 + 1 = in + 222.
 
 #include "kernels/op_ids.cuh"
-#include "kernels/node_ids.cuh"
 #include "sop_test_ids.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/worker_op.cuh"
@@ -267,8 +266,8 @@ const SOP SOP_GATE_EXPAND = MakeGateExpandSop();
 
 }  // namespace
 
-REGISTER_SOP(sop_a, common_node::TestA, SOP_A);
-REGISTER_SOP(sop_b, common_node::TestB, SOP_B);
+REGISTER_SOP(sop_a, sop_test_node::TestA, SOP_A);
+REGISTER_SOP(sop_b, sop_test_node::TestB, SOP_B);
 REGISTER_SOP(sop_fat, (BlockClass)3, SOP_FAT);
 REGISTER_SOP(sop_reserved, (BlockClass)4, SOP_RESERVED);
 REGISTER_SOP(sop_fullbar, (BlockClass)5, SOP_FULLBAR);

@@ -50,7 +50,7 @@
 
 #include "config.cuh"
 #include "buffer_types.cuh"
-#include "kernels/node_ids.cuh"
+#include "sop_test_ids.cuh"
 #include "device_config.cuh"
 #include "graph_builder.cuh"
 #include "host_scheduler.cuh"
@@ -343,7 +343,7 @@ static const std::vector<SopCase>& AllCases()
         SopCase{
             "chain",
             "multi-SOP program: RowStripe + FullBarrier edges, claimed-scratch chaining",
-            {common_node::TestA, common_node::TestB, (BlockClass)5, common_node::TestA},
+            {sop_test_node::TestA, sop_test_node::TestB, (BlockClass)5, sop_test_node::TestA},
             (uint32_t)N_TOKEN_BUFFER, (uint32_t)EXPERT_DIM_0,
             /*expert_hint=*/1u, /*tol=*/1e-5,
             /*setup=*/nullptr,

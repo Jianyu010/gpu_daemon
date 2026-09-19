@@ -30,7 +30,6 @@
 // from src/kernels/matrix_sum.cu. This binary must NOT link src/sops_builtin.cu.
 
 #include "kernels/op_ids.cuh"
-#include "kernels/node_ids.cuh"
 #include "models/qwen27b_contract.cuh"
 #include "sop_test_ids.cuh"
 #include <algorithm>
@@ -74,10 +73,10 @@ bool VerifyBuiltinMatrixSumRegistration();
 // Exercises BOTH the per-stripe and the whole-stage M4 predicates on the SOP path.
 static SetProgramPayload make_program_step3() {
     Step steps[4] = {};
-    steps[0].node_kind = common_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = common_node::TestB; steps[1].layer_idx = 1; steps[1].next_pc = 2;
+    steps[0].node_kind = sop_test_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = sop_test_node::TestB; steps[1].layer_idx = 1; steps[1].next_pc = 2;
     steps[2].node_kind = (BlockClass)5;     steps[2].layer_idx = 2; steps[2].next_pc = 3;
-    steps[3].node_kind = common_node::TestA;
+    steps[3].node_kind = sop_test_node::TestA;
     steps[3].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[3].next_pc = 3;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 4);
@@ -90,19 +89,19 @@ static SetProgramPayload make_program_step3() {
 static SetProgramPayload make_program_reserved_entry() {
     Step steps[2] = {};
     steps[0].node_kind = (BlockClass)4;     steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = common_node::TestA;
+    steps[1].node_kind = sop_test_node::TestA;
     steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 2);
     return bld.build();
 }
 
-// Gate D: program whose pc-1 node kind (common_node::Legacy, id 0) has NO SOP in this
+// Gate D: program whose pc-1 node kind (sop_test_node::Legacy, id 0) has NO SOP in this
 // binary (it does not link src/sops_builtin.cu) — refused at load (H5, D0).
 static SetProgramPayload make_program_sop_absent() {
     Step steps[2] = {};
-    steps[0].node_kind = common_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = common_node::Legacy;
+    steps[0].node_kind = sop_test_node::TestA; steps[0].layer_idx = 0; steps[0].next_pc = 1;
+    steps[1].node_kind = sop_test_node::Legacy;
     steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 2);
@@ -113,7 +112,7 @@ static SetProgramPayload make_program_sop_absent() {
 static SetProgramPayload make_program_fat_entry() {
     Step steps[2] = {};
     steps[0].node_kind = (BlockClass)3;     steps[0].layer_idx = 0; steps[0].next_pc = 1;
-    steps[1].node_kind = common_node::TestA;
+    steps[1].node_kind = sop_test_node::TestA;
     steps[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META; steps[1].next_pc = 1;
     tapid::PipelineBuilder bld;
     bld.set_entry_pc(0).add_flat_tail(steps, 2);
@@ -128,18 +127,18 @@ static void gate_h() {
 
     // H1: static-init host mirror — registered kinds visible, absent kinds null.
     report("H1 HostSopFor: TestA/TestB registered, Legacy absent, cap-guarded",
-           tapid::HostSopFor((uint16_t)common_node::TestA) != nullptr &&
-           tapid::HostSopFor((uint16_t)common_node::TestB) != nullptr &&
-           tapid::HostSopFor((uint16_t)common_node::Legacy) == nullptr &&
+           tapid::HostSopFor((uint16_t)sop_test_node::TestA) != nullptr &&
+           tapid::HostSopFor((uint16_t)sop_test_node::TestB) != nullptr &&
+           tapid::HostSopFor((uint16_t)sop_test_node::Legacy) == nullptr &&
            tapid::HostSopFor(63u) == nullptr &&
            tapid::HostSopFor(64u) == nullptr);
 
     // H2: declared block-set demand + stub fallback.
     report("H2 SopWorkDemand: TestB(2-stage => 1 derived scratch)=3; unregistered fallback=2/1",
-           SopWorkDemand(common_node::TestB, 0u) == 3u &&
-           SopWorkDemand(common_node::TestA, 0u) == 2u &&
-           SopWorkDemand(common_node::Legacy, 0u) == 2u &&
-           SopWorkDemand(common_node::Legacy, STEP_FLAG_TERMINAL_META) == 1u);
+           SopWorkDemand(sop_test_node::TestB, 0u) == 3u &&
+           SopWorkDemand(sop_test_node::TestA, 0u) == 2u &&
+           SopWorkDemand(sop_test_node::Legacy, 0u) == 2u &&
+           SopWorkDemand(sop_test_node::Legacy, STEP_FLAG_TERMINAL_META) == 1u);
 
     // H3: reserve_peak derives from the per-step block-set (suffix-max over the program).
     {
@@ -178,10 +177,10 @@ static void gate_h() {
         ProgramUnroll u;
         tapid::graph::GraphProgramHost g;
         SetProgramPayload twin = make_program_sop_absent();
-        twin.sections[0].steps[1].node_kind = common_node::TestA;
+        twin.sections[0].steps[1].node_kind = sop_test_node::TestA;
         bool ok = ValidateAndUnrollProgram(twin, u) == HostCommandResult::Ok &&
                   u.n_steps == 2u;
-        u.staging[1].node_kind = common_node::Legacy;   // no SOP in this binary
+        u.staging[1].node_kind = sop_test_node::Legacy;   // no SOP in this binary
         ok = ok && tapid::graph::BuildDynamicGraphProgram(
                        u, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP, &g,
                        (uint32_t)MAX_DEVICES) ==
@@ -206,7 +205,7 @@ static void gate_h() {
     // H8: registration-time 5a-envelope validation — each rejection rule, unit-level
     // (the same checks InitRegistries applies to every REGISTER_SOP entry).
     {
-        const SOP* base = tapid::HostSopFor((uint16_t)common_node::TestA);
+        const SOP* base = tapid::HostSopFor((uint16_t)sop_test_node::TestA);
         bool ok = base != nullptr && tapid::ValidateSopEnvelope(*base, "h8-accept", false);
 
         SOP bad = *base;
@@ -249,7 +248,7 @@ static void gate_h() {
     // H9: a registered WorkerOP that declares weights cannot hide behind
     // WeightSource::None; reject the vocabulary before daemon launch.
     {
-        const SOP* base = tapid::HostSopFor((uint16_t)common_node::TestA);
+        const SOP* base = tapid::HostSopFor((uint16_t)sop_test_node::TestA);
         tapid::KernelDescriptor descs[MAX_WORKER_OP]{};
         uint8_t available[MAX_WORKER_OP]{};
         SOP bad = *base;
@@ -267,7 +266,7 @@ static void gate_h() {
     // packer leaves omitted slots at the invalid 0xff sentinel, so a two-weight
     // WorkerOP cannot silently alias its second tensor to AttnQ.
     {
-        const SOP* base = tapid::HostSopFor((uint16_t)common_node::TestA);
+        const SOP* base = tapid::HostSopFor((uint16_t)sop_test_node::TestA);
         tapid::KernelDescriptor descs[MAX_WORKER_OP]{};
         uint8_t available[MAX_WORKER_OP]{};
         SOP bad = *base;
@@ -287,11 +286,11 @@ static void gate_h() {
 // ---- Gate B — device registry probe ----
 
 __global__ void SopRegistryProbe(uint32_t* out) {
-    out[0] = SopFor(common_node::TestA).available ? 1u : 0u;
-    out[1] = SopFor(common_node::TestB).available ? 1u : 0u;
-    out[2] = SopFor(common_node::Legacy).available ? 1u : 0u;          // expect 0 (absent ≠ Legacy fallback)
+    out[0] = SopFor(sop_test_node::TestA).available ? 1u : 0u;
+    out[1] = SopFor(sop_test_node::TestB).available ? 1u : 0u;
+    out[2] = SopFor(sop_test_node::Legacy).available ? 1u : 0u;          // expect 0 (absent ≠ Legacy fallback)
     out[3] = SopFor((BlockClass)63).available ? 1u : 0u;              // expect 0 (in-cap, unregistered)
-    const SopLookup b = SopFor(common_node::TestB);
+    const SopLookup b = SopFor(sop_test_node::TestB);
     out[4] = b.available ? (uint32_t)b.sop->n_stages : 0u;            // 2
     out[5] = b.available ? (uint32_t)b.sop->stage[0].dep : 99u;       // RowStripe
     out[6] = b.available ? (uint32_t)b.sop->n_pingpong : 99u;         // 1
@@ -299,7 +298,7 @@ __global__ void SopRegistryProbe(uint32_t* out) {
     WorkerDescLookup dl = WorkerDescFor(sop_test_op::StageTag);
     out[8] = (dl.available && dl.desc->n_weights == 0u) ? 1u : 0u;
     out[9] = (WorkerBodyFor(sop_test_op::StageTag) != nullptr) ? 1u : 0u;
-    out[10] = SopWorkDemand(common_node::TestB, 0u);                   // 3 (device half)
+    out[10] = SopWorkDemand(sop_test_node::TestB, 0u);                   // 3 (device half)
 }
 
 // Gate B unit — the colouring's runtime half (BuildGraphSlabTable +
