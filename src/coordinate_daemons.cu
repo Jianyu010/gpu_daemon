@@ -1735,9 +1735,11 @@ __device__ void ConsumeRequestBatons(uint8_t* s_need, uint32_t& ready_n)
     for (uint32_t layer = 0; layer < COORD_URGENCY_LEVELS; layer++) {
         CoordReadyLayer& L = rq->layer[layer];
         for (uint32_t i = 0; i < CR_QUEUE_CAPACITY; i++) {
-            if (L.request_armed[i].load(cuda::memory_order_acquire) == 0u) continue;
+            // Atomically claim the armed bit. A load followed by store(0) loses a producer's
+            // concurrent store(1) in the window between them—the exact CR_CANCELED -> cleanup
+            // stall exercised by request-baton-authoritative with audit disabled.
+            if (L.request_armed[i].exchange(0u, cuda::memory_order_acq_rel) == 0u) continue;
             CoordReadyRef ref = L.request_ready[i];
-            L.request_armed[i].store(0u, cuda::memory_order_release);
             if (ref.slot < CR_QUEUE_CAPACITY &&
                 crq->slots[ref.slot].generation == ref.generation) {
                 s_need[ref.slot] = 1u;
@@ -1759,17 +1761,15 @@ __device__ void ConsumeGrantBatons(uint8_t* s_need, uint32_t& ready_n, uint32_t&
     for (uint32_t layer = 0; layer < COORD_URGENCY_LEVELS; layer++) {
         CoordReadyLayer& L = rq->layer[layer];
         for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; i++) {
-            if (L.revoke_armed[i].load(cuda::memory_order_acquire) != 0u) {
+            if (L.revoke_armed[i].exchange(0u, cuda::memory_order_acq_rel) != 0u) {
                 CoordReadyRef ref = L.grant_revoke[i];
-                L.revoke_armed[i].store(0u, cuda::memory_order_release);
                 if (ref.slot < GRANT_LIST_CAPACITY &&
                     d_config.local_cgl->slots[ref.slot].generation == ref.generation) {
                     s_need[ref.slot] = 1u; revoke_n++;
                 }
             }
-            if (L.grant_armed[i].load(cuda::memory_order_acquire) != 0u) {
+            if (L.grant_armed[i].exchange(0u, cuda::memory_order_acq_rel) != 0u) {
                 CoordReadyRef ref = L.grant_ready[i];
-                L.grant_armed[i].store(0u, cuda::memory_order_release);
                 if (ref.slot < GRANT_LIST_CAPACITY &&
                     d_config.local_cgl->slots[ref.slot].generation == ref.generation) {
                     s_need[ref.slot] = 1u; ready_n++;
