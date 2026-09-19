@@ -46,8 +46,8 @@ from tapid.phase5b.qwen27b import QWEN27B_WEIGHT_ROLES
     N_RECV_RING_DEPTH,
 ) = range(21)
 
-# Model-owned role values. Their QWEN27B_ prefix is intentionally distinct from
-# tapid_abi_sizes indexes so using a model role as an ABI index fails loudly.
+# Model-owned role values. Their QWEN27B_ prefix makes the semantics distinct
+# from tapid_abi_sizes indexes and lets lint/grep catch accidental index use.
 QWEN27B_ROLE_ATTN_Q = QWEN27B_WEIGHT_ROLES["AttnQ"]
 QWEN27B_ROLE_ATTN_K = QWEN27B_WEIGHT_ROLES["AttnK"]
 QWEN27B_ROLE_ATTN_V = QWEN27B_WEIGHT_ROLES["AttnV"]
