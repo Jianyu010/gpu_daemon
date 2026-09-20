@@ -126,69 +126,103 @@ def correlate_critical_path(records, *, token_count=None):
             left["pc"] == right["pc"] and left["pc_out"] == right["pc_out"]
         )
 
-    def next_match(candidates, predicate, after):
-        for candidate in candidates:
+    invalid = 0xFFFFFFFF
+    used = {"stamp_start": set(), "stamp_complete": set(), "first_job": set(),
+            "last_job": set(), "publish": set()}
+
+    def next_match(candidates, predicate, after, kind=None):
+        for index, candidate in enumerate(candidates):
+            if kind is not None and index in used[kind]:
+                continue
             if candidate["clock_ns"] > after and predicate(candidate):
+                if kind is not None:
+                    used[kind].add(index)
                 return candidate
         return None
+
+    def worker_lineage(issue, item):
+        return (
+            item["batch_id"] == issue["batch_id"] and
+            item["source_dblock"] in (invalid, issue["source_dblock"]) and
+            item["sink_dblock"] in (invalid, issue["sink_dblock"]) and
+            item["pc"] in (invalid, issue["pc"]) and
+            item["pc_out"] == issue["pc_out"]
+        )
 
     rows = []
     for issue in issues:
         matching_starts = [item for item in starts if same_step(issue, item)]
         if any(item["clock_ns"] <= issue["clock_ns"] for item in matching_starts):
             raise ValueError("critical-path trace contains a negative interval")
-        start = next_match(starts, lambda item: same_step(issue, item), issue["clock_ns"])
-        # An Issue that is only present as the next-step anchor is not a new
-        # per-SOP row yet.  Its source block is still used below to close the
-        # preceding row's publication-to-next-issue intervals.
-        if start is None and any(
-            item["batch_id"] == issue["batch_id"] and
-            item["sink_dblock"] == issue["source_dblock"] and
-            item["pc_out"] == issue["pc"]
-            for item in publishes
+        matching_completes = [item for item in completes if same_step(issue, item)]
+        if any(item["clock_ns"] <= issue["clock_ns"] for item in matching_completes):
+            raise ValueError("critical-path trace contains a negative interval")
+        start = next_match(
+            starts, lambda item: same_step(issue, item), issue["clock_ns"],
+            "stamp_start")
+        if start is not None and any(
+            item["clock_ns"] <= start["clock_ns"] for item in matching_completes
         ):
-            continue
+            raise ValueError("critical-path trace contains a negative interval")
         complete = next_match(
             completes,
             lambda item: same_step(issue, item),
             start["clock_ns"] if start else issue["clock_ns"],
+            "stamp_complete",
         )
+        worker_candidates = [item for item in first_jobs if worker_lineage(issue, item)]
+        last_candidates = [item for item in last_jobs if worker_lineage(issue, item)]
+        publish_candidates = [item for item in publishes if (
+            item["batch_id"] == issue["batch_id"] and
+            item["sink_dblock"] == issue["sink_dblock"] and
+            item["pc_out"] == issue["pc_out"]
+        )]
         first = next_match(
             first_jobs,
-            lambda item: (
-                item["batch_id"] == issue["batch_id"] and
-                item["pc_out"] == issue["pc_out"] and
-                item["sink_dblock"] in (0xFFFFFFFF, issue["sink_dblock"])
-            ),
+            lambda item: worker_lineage(issue, item),
             complete["clock_ns"] if complete else issue["clock_ns"],
+            "first_job",
         )
+        if complete is not None and any(
+            item["clock_ns"] <= complete["clock_ns"] for item in worker_candidates
+        ):
+            raise ValueError("critical-path trace contains a negative interval")
         last = next_match(
             last_jobs,
-            lambda item: (
-                item["batch_id"] == issue["batch_id"] and
-                item["pc_out"] == issue["pc_out"] and
-                item["sink_dblock"] in (0xFFFFFFFF, issue["sink_dblock"])
-            ),
+            lambda item: worker_lineage(issue, item),
             first["clock_ns"] if first else (complete["clock_ns"] if complete else issue["clock_ns"]),
+            "last_job",
         )
+        if first is not None and any(
+            item["clock_ns"] <= first["clock_ns"] for item in last_candidates
+        ):
+            raise ValueError("critical-path trace contains a negative interval")
         publish = next_match(
             publishes,
             lambda item: (
                 item["batch_id"] == issue["batch_id"] and
-                item["pc_out"] == issue["pc_out"] and
-                item["sink_dblock"] == issue["sink_dblock"]
+                item["sink_dblock"] == issue["sink_dblock"] and
+                item["pc_out"] == issue["pc_out"]
             ),
             last["clock_ns"] if last else (first["clock_ns"] if first else issue["clock_ns"]),
+            "publish",
         )
+        if last is not None and any(
+            item["clock_ns"] <= last["clock_ns"] for item in publish_candidates
+        ):
+            raise ValueError("critical-path trace contains a negative interval")
         next_issue = None
         if publish is not None:
             next_issue = next_match(
                 issues,
                 lambda item: (
                     item["batch_id"] == publish["batch_id"] and
-                    item["source_dblock"] == publish["sink_dblock"]
+                    item["source_dblock"] == publish["sink_dblock"] and
+                    (publish["pc_out"] == invalid or item["pc"] == publish["pc_out"])
                 ),
                 publish["clock_ns"],
+                # Issue records are not consumed: one issue is the row for the
+                # next SOP and also the successor anchor for its predecessor.
             )
 
         def delta(left, right):
