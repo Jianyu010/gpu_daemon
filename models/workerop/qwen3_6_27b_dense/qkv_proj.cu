@@ -19,6 +19,7 @@
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
 #include "models/workerop/common/thin_gemm.cuh"
+#include "tools/tile_fragment.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "fa_prefill_e2e.cuh"
 
@@ -37,56 +38,20 @@ static constexpr uint32_t BK = 16u;
 constexpr uint32_t kAElements = (uint32_t)ROW_DIM_PER_BLOCK * BK;
 constexpr uint32_t kBElements = BK * (uint32_t)COL_DIM_PER_BLOCK;
 
-// One thread's 8 consecutive values of a shared-memory row, as 16-byte vector
-// loads: two float4 for 8 floats, one float4 for 8 bf16 (exactly 16 bytes).
-// B rows: the warp's lanes hit 4 distinct 16-byte windows (broadcast within a
-// window). A rows: pure broadcast.
+// Worst-case staging bytes: 3 buffers x (A tile + B tile) x 4 B (all-f32)
+// = 48 KiB — 8 KiB under omni_entry's kWorkerSmemBytes reservation (whose
+// 56 KiB maximum is owned by the expert-FFN GateUp body). Compile-time guard:
+// if the tile dims or buffer count grow past the reservation, this fails the
+// build instead of silently stomping a neighbour's smem at runtime.
+static_assert(3u * (kAElements + kBElements) * sizeof(float) <=
+                  tapid::capacity::kWorkerSmemBytes,
+              "triple-buffered K-tiles must fit omni_entry's reservation");
+
+// Fragment vector loads are shared, not per-file: LoadFrag8 (the B-side
+// 8-wide row fragment) and LoadA4 (the A-side 4-k chunk) come from
+// tools/tile_fragment.cuh.
 static_assert(ROW_DIM_PER_THREAD == 8u && COL_DIM_PER_THREAD == 8u,
               "the fragment loads are written for the 8x8 micro-tile");
-__device__ __forceinline__ void LoadFragment(const float* row, float* dst)
-{
-    const float4 v0 = *reinterpret_cast<const float4*>(row);
-    const float4 v1 = *reinterpret_cast<const float4*>(row + 4u);
-    dst[0] = v0.x; dst[1] = v0.y; dst[2] = v0.z; dst[3] = v0.w;
-    dst[4] = v1.x; dst[5] = v1.y; dst[6] = v1.z; dst[7] = v1.w;
-}
-
-__device__ __forceinline__ void LoadFragment(const __nv_bfloat16* row, float* dst)
-{
-    // One float4 covers all 8 bf16 values; each float component holds one
-    // bf16 pair. (The previous version unpacked two OVERLAPPING float4s and
-    // handed the MAC the element sequence 0,1,4,5,4,5,8,9 — wrong weights.)
-    const float4 v = *reinterpret_cast<const float4*>(row);
-    const float2 f0 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v.x));
-    const float2 f1 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v.y));
-    const float2 f2 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v.z));
-    const float2 f3 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v.w));
-    dst[0] = f0.x; dst[1] = f0.y; dst[2] = f1.x; dst[3] = f1.y;
-    dst[4] = f2.x; dst[5] = f2.y; dst[6] = f3.x; dst[7] = f3.y;
-}
-
-// Four k-consecutive values of one sA row in ONE vector load: sA is
-// [row][k], so k..k+3 are contiguous (f32: 16 B float4; bf16: 8 B uint2,
-// unpacked as two bf16 pairs). Replaces four scalar shared loads per row;
-// the values land in the same order, so the MAC is unchanged.
-__device__ __forceinline__ void LoadA4(const float* p, float* dst)
-{
-    const float4 v = *reinterpret_cast<const float4*>(p);
-    dst[0] = v.x; dst[1] = v.y; dst[2] = v.z; dst[3] = v.w;
-}
-__device__ __forceinline__ void LoadA4(const __nv_bfloat16* p, float* dst)
-{
-    const uint2 v = *reinterpret_cast<const uint2*>(p);
-    const float2 f0 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v.x));
-    const float2 f1 = __bfloat1622float2(
-        *reinterpret_cast<const __nv_bfloat162*>(&v.y));
-    dst[0] = f0.x; dst[1] = f0.y; dst[2] = f1.x; dst[3] = f1.y;
-}
 
 // K-loop pipelining (same scheme as down_accum_workerop.cu): sA (input dtype)
 // keeps source order ([row][k] — cp.async cannot transpose) and sB (weight
@@ -272,7 +237,7 @@ __device__ void GemmMicroTile(
                     for (uint32_t kk = 0; kk < 4u; kk++) {
                         const uint32_t k = k4 * 4u + kk;
                         float b[COL_DIM_PER_THREAD];
-                        LoadFragment(current_b + k * COL_DIM_PER_BLOCK +
+                        LoadFrag8(current_b + k * COL_DIM_PER_BLOCK +
                                          (t.linear_id & 15u) * COL_DIM_PER_THREAD, b);
                         #pragma unroll
                         for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
