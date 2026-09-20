@@ -195,6 +195,32 @@ and is rejected by `tests/ut/source_contracts/sdk_boundary_lint.sh`.
 | `tapid::InitRegistries()`, `tapid::RegistryList()` | `tapid/registry.cuh` | startup upload; introspection |
 | `tapid::PipelineBuilder` | `tapid/pipeline.cuh` | **internal mechanism.** `load_model` uses it. Not an op-authoring surface — the boundary lint rejects it in a drop-in TU |
 
+### 2b. Python-side surface
+
+`python/tapid/` is the Python face of core. It never imports model code — the boundary
+is enforced by the Python half of `tests/ut/source_contracts/core_model_boundary.sh`.
+
+| Surface | Where | For |
+|---|---|---|
+| `DaemonClient` and the wire types | `tapid/` (pure stdlib) | talking to a running `build/tapid` over the socket |
+| `Abi`, `Session`, `DenseWeight`, `Pipeline`, `Node` | `tapid.bench.*` | driving `libtapid_py.so` in-process with ctypes (this is what `pdev.sh` runs) |
+| `Case` | `tapid.bench.case` | one pipeline case: input, weights and oracle in one file |
+| `discover(abi, cases_dir=DEFAULT_CASES_DIR)`, `load_cases_package(cases_dir)`, `run_case` | `tapid.bench.runner` | case discovery by **directory**: the directory is loaded as the package `pipeline_cases`, and every module in it exporting `build(abi) -> [Case]` contributes |
+| `QWEN27B_ROLE_*`, `QWEN27B_WEIGHT_ROLES` | `models.model_assembly.qwen3_6_27b_dense.qwen27b` | model weight-role ids. They are **not** in `tapid.bench.abi`: the role vocabulary belongs to the model, not to core |
+
+Cases live in `tests/st/models/pipeline_cases/` (the default `--cases-dir`), not inside
+the `tapid` package, so adding one never touches the SDK:
+
+```bash
+scripts/pdev.sh example                                  # default cases directory
+python3 -m tapid.bench --gpus 0 --cases-dir <other-dir>  # any other directory
+```
+
+A case module imports the SDK absolutely (`from tapid.bench.case import Case`) and its
+neighbours relatively (`from . import fa`). Running the bench by hand needs both the
+repo root and `python/` on `PYTHONPATH` — the repo root because cases import
+`models.model_assembly.…`; `pdev.sh` sets both.
+
 ### 3. Control API — the capability matrix
 
 Columns: the public C++ facade (`tapid::TapidRuntime`), the private-core host wrapper
@@ -422,6 +448,12 @@ models/                                model-specific code — depends only on t
 tests/st/core/tapid_test_main.cu      self-test app entry point (build/tapid_test)
 tests/ut/python/                      ABI guard + live client tests
 python/tapid/                         Python client library (DaemonClient, types, protocol) — pure stdlib
+  bench/                              ctypes harness over libtapid_py.so (pdev.sh drives this)
+tests/st/models/pipeline_cases/       pdev.sh cases — the default --cases-dir
+scripts/                              one-shot entry points: run_gates.sh kdev.sh sdev.sh pdev.sh gen_golden.py
+  benchmark/                          latency / throughput / profiling tooling and op_body_bench.cu
+  research/eplb_sim/                  MoE EPLB simulation (archival; unrelated to the dense path)
+  migrate/                            relayout tool + per-phase path maps; deleted once in-flight branches land
 ```
 
 See [`models/README.md`](models/README.md), [`tests/README.md`](tests/README.md) and

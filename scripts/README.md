@@ -74,6 +74,38 @@ If PR #86 lands, update §5.1's trace and the `--list` row in §3.3.
 
 ---
 
+## 0. What lives in `scripts/`
+
+```text
+scripts/run_gates.sh      the whole gate sweep (build + GPU gates + source contracts + python unit tests)
+scripts/kdev.sh           one WorkerOP body vs a golden
+scripts/sdev.sh           one SOP's stage plan through the real daemons
+scripts/pdev.sh           the same daemons driven from Python (cases in tests/st/models/pipeline_cases/)
+scripts/gen_golden.py     (re)generate golden vectors into tests/golden/
+scripts/benchmark/        latency / throughput / profiling; not part of any gate
+scripts/research/eplb_sim/  MoE EPLB simulation, archival
+scripts/migrate/          relayout tool + per-phase path maps (temporary; see docs/PATH_MIGRATION.md)
+```
+
+`scripts/benchmark/` was `scripts/bench/` before the project relayout, and the
+real-weight benchmark tools moved there from `tests/tools/qwen36_real_weights/`
+without their `qwen36_` prefix:
+
+| Before | Now |
+|---|---|
+| `scripts/bench/*` (`ceilab.sh`, `profint.sh`, `runint.sh`, `profall.sh`, `buildlib.sh`, the two report scripts) | `scripts/benchmark/` (same names) |
+| `tests/tools/qwen36_real_weights/qwen36_prefill_latency.py` | `scripts/benchmark/prefill_latency.py` |
+| `tests/tools/qwen36_real_weights/qwen36_pp_2card_benchmark.py` | `scripts/benchmark/pp_2card_benchmark.py` |
+| `tests/tools/qwen36_real_weights/qwen36_backoff_ceiling_sweep.py` | `scripts/benchmark/backoff_ceiling_sweep.py` |
+| `tests/tools/qwen36_real_weights/qwen36_prefill_core_profile.py` | `scripts/benchmark/prefill_core_profile.py` |
+| `tests/tools/qwen36_real_weights/qwen36_per_sop_profile.py` | `scripts/benchmark/prefill_per_sop_profile.py` (the plain `per_sop_profile.py` beside it is the pdev-case profiler, formerly `tests/tools/per_sop_profile.py`) |
+| `tests/tools/qwen36_real_weights/*` (correctness gates) | `tests/st/real_weights/` (names unchanged) |
+
+Every Python tool under `scripts/benchmark/` and `tests/st/real_weights/` puts the repo
+root and `python/` on `sys.path` itself, so it runs from any working directory with no
+`PYTHONPATH` set; the shell harnesses beside them (`ceilab.sh`, `profint.sh`, `runint.sh`,
+`profall.sh`) export `PYTHONPATH=python:tests/st/real_weights:.` for the tree they drive.
+
 ## 1. The three loops at a glance
 
 | | **`kdev.sh`** | **`sdev.sh`** | **`pdev.sh`** |
