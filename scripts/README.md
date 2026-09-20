@@ -98,14 +98,18 @@ If PR #86 lands, update §5.1's trace and the `--list` row in §3.3.
 
 There is no "test copy" of anything. Every gate compiles the **original** `.cu`
 files in place; the differences are entirely in which file lists each link rule is
-handed. `vpath` (Makefile line 91) lets a single pattern rule reach into
-`src/`, `models/workerop/common/`, `models/sop/common/`, `src/tapid/`, `tests/`,
-`tests/st/core/step6p5/phase5a_step6p5_kernels/`, `models/workerop/qwen3_6_27b_dense/` and
-`models/sop/qwen3_6_27b_dense/`.
+handed. `vpath` (Makefile line 138) lets a single pattern rule reach into
+`src/core/{shared,host_side,device_side/daemon,device_side/worker}/`,
+`models/workerop/common/`, `models/sop/common/`, `tests/st/core/`,
+`tests/st/core/step6p5/`, `tests/st/core/step6p5/phase5a_step6p5_kernels/`,
+`tests/st/models/`, `models/workerop/qwen3_6_27b_dense/`,
+`models/sop/qwen3_6_27b_dense/` and `scripts/benchmark/` (the line also lists
+`src` and `src/tapid` for pattern-rule compatibility; neither directory holds
+any `.cu` files post-relayout).
 
 | Source | `qwen27b_kernel_test` | `sop_gate_test` | `libtapid_py.so` |
 |---|:--:|:--:|:--:|
-| `src/*.cu` except entrypoints | ✅ | ✅ | ✅ |
+| `src/core/{shared,host_side,device_side/daemon,device_side/worker}/*.cu` (`CORE_SRCS`) except `pyshim.cu`/`tapid_runtime.cu`/`tapid_layer_shape.cu`/entrypoints | ✅ | ✅ | ✅ |
 | &nbsp;&nbsp;↳ `src/core/apps/tapid_main.cu` | ❌ | ❌ | ❌ |
 | `tests/st/core/tapid_test_main.cu` (self-test entrypoint) | ❌ | ❌ | ❌ |
 | &nbsp;&nbsp;↳ `models/sop/common/builtin_sops.cu` | ✅ | ❌ | ❌ |
@@ -382,7 +386,7 @@ Then either add a `kCases[]` row (`sdev`) or drop a
   │                                                       into CU_SRCS, same automatic
   │                                                       membership it had at src/sops_builtin.cu)
   │         build/%.o : models/workerop/common/%.cu
-  │         build/%.o : src/tapid/%.cu      (tapid_runtime, tapid_layer_shape only)
+  │         build/%.o : src/core/host_side/%.cu  (tapid_runtime, tapid_layer_shape only)
   │         build/%.o : models/workerop/$(MODEL)/%.cu
   │         build/%.o : tests/%.cu          (qwen27b_kernel_test.o)
   │       device link:  nvcc -rdc=true -dlink <objs> -o build/qwen27b_kernel_test_dlink.o
@@ -411,8 +415,8 @@ does mean a compile error anywhere in the scheduler breaks `kdev` too.
   ├─ 2. make sop-gate-test ARCH=$ARCH MODEL=$MODEL
   │     → build/sop_gate_test, object set `sopdev`
   │       nvcc -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -c → build/o-sopdev/*.o
-  │       sources: SOP_TEST_LIB_CU_SRCS (src/*.cu + CORE_SRCS, minus main/tapid_main,
-  │                minus models/sop/common/builtin_sops.cu)
+  │       sources: SOP_TEST_LIB_CU_SRCS (CU_SRCS = CORE_SRCS + SOP_COMMON_SRCS,
+  │                minus main/tapid_main, minus models/sop/common/builtin_sops.cu)
   │              + models/workerop/common/*.cu + src/*.cpp
   │              + tests/st/models/sop_gate_test.cu + tests/st/core/sop_test_sops.cu
   │              + models/sop/$(MODEL)/*.cu + models/workerop/$(MODEL)/*.cu
@@ -448,8 +452,10 @@ a duplicate id is a hard failure at `InitRegistries()` rather than a silent shad
           timeout $TIMEOUT python3 -u -m tapid.bench --gpus <csv> [case...]
 ```
 
-`src/core/host_side/pyshim.cu` lives under `src/tapid/`, which `CU_SRCS := $(wildcard
-src/*.cu)` does **not** match. It therefore cannot leak into any other target.
+`src/core/host_side/pyshim.cu` is filtered out of `CORE_HOST_SIDE_SRCS` by name
+(alongside `tapid_runtime.cu` and `tapid_layer_shape.cu`), so it never lands in
+`CU_SRCS` / `CORE_SRCS`. It therefore cannot leak into any other target — only
+`PYSHIM_SRCS` names it explicitly.
 
 ---
 

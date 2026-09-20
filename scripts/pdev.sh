@@ -103,8 +103,12 @@ GPU_CSV="$(echo "$GPUS" | tr ' ' ',' | sed 's/,,*/,/g; s/^,//; s/,$//')"
 
 say "running (GPUS=$GPU_CSV, timeout=${TIMEOUT}s)"
 CASES_DIR="$REPO/tests/st/models/pipeline_cases"
+# The runner lives in python/; the cases under tests/st/models/pipeline_cases/
+# import the model package (models.model_assembly...), so the repo root has to
+# be on PYTHONPATH too -- without it every case dies with
+# "ModuleNotFoundError: No module named 'models'".
 cd python
-PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" \
+PYTHONPATH="$PWD:$REPO${PYTHONPATH:+:$PYTHONPATH}" \
   timeout "$TIMEOUT" python3 -u -m tapid.bench --gpus "$GPU_CSV" --cases-dir "$CASES_DIR" \
     "${PASSTHRU[@]+"${PASSTHRU[@]}"}"
 rc=$?

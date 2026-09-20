@@ -394,23 +394,39 @@ Whoever implements #89 takes `0x0A`/`0x0B` and nothing else.
 ## File Structure
 
 ```text
-include/
-  config.cuh                  compile-time constants (N_DEVICES, expert dims, buffer sizes)
-  buffer_types.cuh             all shared structs: TokenInBuffer, JobQueue, ExpertRouterMap, …
-  auxiliary.cuh                thread layout helpers, status enums
-  device_config.cuh            DeviceConfig __constant__ struct — per-device state bundle
-  device_agent.cuh / .cu       host-side per-GPU manager (alloc, launch, host threads)
-  host_scheduler.cuh / .cu     multi-GPU coordinator (peer access, routing, data feeder)
-  scheduler_daemons.cuh / .cu  JobIssuer, ScoreBoardWatcher
-  coordinate_daemons.cuh / .cu CoordRequester, CoordRequestTracker, CoordProvider, CoordGrantTracker
-  workers.cuh / .cu            PersistentCore
-  ipc_protocol.h               Unix Domain Socket wire protocol (framing + payload structs)
-  ipc_server.cuh / .cu         IpcServer — host-side socket adapter over HostScheduler APIs
-tests/st/core/tapid_test_main.cu       self-test app entry point (build/tapid_test)
-src/core/apps/tapid_main.cu              tapid service CLI: start | ping | status | stop (build/tapid)
-python/tapid/                  Python client library (DaemonClient, types, protocol) — pure stdlib
-tests/ut/python/                  ABI guard + live client tests
+include/tapid/                        public SDK headers — the only headers models/ may include
+  worker_op.cuh sop.cuh coordination.cuh registry.cuh pipeline.cuh layer_shape.cuh
+  runtime_api.cuh runtime_tensor.cuh tiling.cuh stage_tiling.cuh weights.cuh weights_host.cuh
+include/core/                         core internals — models/ and tests/ must not include these
+  shared/config.cuh                   compile-time constants (N_DEVICES, expert dims, buffer sizes)
+  shared/buffer_types.cuh             all shared structs: TokenInBuffer, JobQueue, ExpertRouterMap, …
+  shared/auxiliary.cuh                status enums (thread-layout / staging templates moved to tools/)
+  shared/device_config.cuh            DeviceConfig __constant__ struct — per-device state bundle
+  shared/ipc_protocol.h               Unix Domain Socket wire protocol (framing + payload structs)
+  host_side/device_agent.cuh          host-side per-GPU manager (alloc, launch, host threads)
+  host_side/host_scheduler.cuh        multi-GPU coordinator (peer access, routing, data feeder)
+  host_side/ipc_server.cuh            IpcServer — host-side socket adapter over HostScheduler APIs
+  device_side/daemon/scheduler_daemons.cuh    JobIssuer, ScoreBoardWatcher
+  device_side/daemon/coordinate_daemons.cuh   CoordRequester/Tracker, CoordProvider/GrantTracker
+  device_side/worker/workers.cuh              PersistentCore
+src/core/                             mirrors include/core/ (shared/host_side/device_side), plus:
+  apps/tapid_main.cu                  tapid service CLI: start | ping | status | stop (build/tapid)
+tools/                                leaf helpers core and models both depend on (std/CUDA only)
+  thread_layout.cuh tile_staging.cuh device_clock.cuh
+models/                                model-specific code — depends only on tapid/, tools/, models/
+  workerop/common/                    Tier-1 built-in WorkerOPs (MatrixSum, Gemm, Softmax, …)
+  workerop/qwen3_6_27b_dense/         Qwen3.6-27B WorkerOP bodies (one .cu per op)
+  sop/common/                         built-in SOPs (Legacy/TestA/TestB)
+  sop/qwen3_6_27b_dense/              Qwen3.6-27B SOP descriptors + tiling
+  model_assembly/qwen3_6_27b_dense/   model_spec.cuh, hf_format.{cuh,cu}, prefill.py, qwen27b.py
+tests/st/core/tapid_test_main.cu      self-test app entry point (build/tapid_test)
+tests/ut/python/                      ABI guard + live client tests
+python/tapid/                         Python client library (DaemonClient, types, protocol) — pure stdlib
 ```
+
+See [`models/README.md`](models/README.md), [`tests/README.md`](tests/README.md) and
+[`docs/PATH_MIGRATION.md`](docs/PATH_MIGRATION.md) for the full old→new path map from
+the pre-relayout tree.
 
 ---
 
@@ -589,8 +605,11 @@ make phase4-e2e ARCH=sm_80      # RuntimeConfig E2E     → build/phase4_e2e_run
 ```
 
 `ARCH` defaults to `sm_80` (A100); set it to your GPU (Ada / L20X = `sm_89`, Hopper =
-`sm_90`). All binaries take exactly `N_DEVICES` (config.cuh, default 3) physical GPU
-indices. Run `make clean && make` when switching build environments (e.g., macOS → Docker).
+`sm_90`). All binaries take exactly `N_DEVICES` (`include/core/shared/config.cuh`,
+default 3) physical GPU indices. `MODEL` (default `qwen3_6_27b_dense`) selects which
+`models/workerop/$(MODEL)/` and `models/sop/$(MODEL)/` directory gets linked in
+alongside the always-linked `models/*/common/`. Run `make clean && make` when
+switching build environments (e.g., macOS → Docker).
 
 ### Tests
 
@@ -598,4 +617,16 @@ indices. Run `make clean && make` when switching build environments (e.g., macOS
 ./build/ipc_e2e_runner 0 1 2 --all          # full IPC coverage (10 cases)
 python3 tests/ut/python/test_protocol_abi.py   # wire-ABI guard (no GPU needed)
 TAPID_SOCKET=/tmp/tapid.sock python3 tests/ut/python/test_daemon_client.py   # live client (daemon must be running)
+
+python3 -m pytest -q tests/ut/python        # the same python unit tree, run as a whole
+make test-python-unit                       # equivalent, via the Makefile wrapper
+scripts/run_gates.sh                        # the broader CPU+GPU gate sweep (core + SDK + source contracts)
 ```
+
+A Qwen3.6-27B WorkerOP / SOP / pipeline change goes through the three development
+loops instead — `scripts/kdev.sh` (one WorkerOP body vs. a golden), `scripts/sdev.sh`
+(a SOP's stage plan through the real daemons), `scripts/pdev.sh` (the same engine,
+driven and weight-bound from Python). See [`scripts/README.md`](scripts/README.md)
+for what each one actually builds and runs, and
+[`scripts/benchmark/`](scripts/benchmark/) for latency/throughput/profiling tooling
+once a kernel is green.
